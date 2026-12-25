@@ -1,16 +1,29 @@
 import "./team-provider-profiles-test-support";
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import {
+  defaultScheduler,
   matchMutation,
+  notifyManager,
+  onlineManager,
   type MutationKey,
   type QueryClient,
 } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { describe, expect, it } from "vitest";
-import { TeamProviders } from "@/components/settings/environment/team-providers";
+import { EnvironmentProviderSource } from "@/components/settings/environment/environment-provider-source";
 import { environmentMutationKeys } from "@/lib/query-keys";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import {
+  controlTeamSignIn,
+  deferTeamProfileRecordAnswer,
   mountPersonalProvidersThroughBoundary,
   mountVerifiedTeamProvidersPage,
   poolSource,
@@ -32,6 +45,7 @@ import {
   AMBIGUOUS_WITH_REMOVED,
   ENTRY_ID,
   FOLDED_ID,
+  GROK_ID,
   MEMBER_BEFORE_NAME_CHOICE,
   MEMBER_ID,
   ONE_ACCOUNT_SCENARIOS,
@@ -40,6 +54,7 @@ import {
   RECORD_ITEM_REVISION,
   REMOVED_FOLDED,
   storedProfileRow,
+  UNLINKED_GROK_ID,
 } from "./team-one-account-record-test-support";
 
 const SOLO_ID = "9e2b6c14-3f8a-4d75-a0e3-7c1d5b9f2a68";
@@ -73,6 +88,70 @@ function itemPutBodies(environmentId: string): unknown[] {
         ) && call.method === "PUT",
     )
     .map((call): unknown => JSON.parse(call.body ?? "null"));
+}
+
+function itemDeleteBodies(environmentId: string): unknown[] {
+  return teamProfileRecordHttpBoundary.calls
+    .filter(
+      (call) =>
+        call.url.endsWith(
+          `/api/v3/environments/${environmentId}/items/managed_profile`,
+        ) && call.method === "DELETE",
+    )
+    .map((call): unknown => JSON.parse(call.body ?? "null"));
+}
+
+function recordRemoveCalls(environmentId: string, profileId: string) {
+  return teamProfileRecordHttpBoundary.calls.filter(
+    (call) =>
+      call.method === "POST" &&
+      call.url.endsWith(
+        `/api/v3/environments/${environmentId}/profile-records/${profileId}/remove`,
+      ),
+  );
+}
+
+function getCallCount(pathnameSuffix: string): number {
+  return teamProfileRecordHttpBoundary.calls.filter(
+    (call) =>
+      call.method === "GET" &&
+      new URL(call.url).pathname.endsWith(pathnameSuffix),
+  ).length;
+}
+
+function seedSoloPersonalProfile(): void {
+  teamProfileRecordHttpBoundary.list = {
+    status: 200,
+    body: oneAccountRecordList({
+      profileId: SOLO_ID,
+      name: "Solo",
+      otherNames: [],
+      aliasedIds: [],
+    }),
+  };
+  teamProfileRecordHttpBoundary.items = {
+    status: 200,
+    body: {
+      items: [
+        storedProfileRow({
+          profileId: SOLO_ID,
+          name: "Solo",
+          mergedInto: null,
+          revision: 3,
+          harnessId: "claude",
+          needsLink: false,
+        }),
+      ],
+    },
+  };
+}
+
+async function openRemoveConfirmation(name: string): Promise<HTMLElement> {
+  const editor = await openProfileEditor();
+  await userEvent.click(
+    within(editor).getByRole("button", { name: "Remove profile" }),
+  );
+  return screen.findByRole("dialog", { name: `Remove ${name}?` });
 }
 
 async function switchProfileOff(name: string): Promise<void> {
@@ -111,7 +190,7 @@ async function openPersonalPicker(
     body: { items: answer.items },
   };
   const harness = mountPersonalProvidersThroughBoundary(handlers(() => []));
-  render(<TeamProviders />, { wrapper: harness.Wrapper });
+  render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
   await screen.findByRole("button", { name: /^Claude Code profile: / });
   if (providerName !== "Claude Code")
     await userEvent.click(railButton(providerName));
@@ -140,14 +219,14 @@ function releasedProfileValue(change: {
   };
 }
 
-describe("TeamProviders with one account record", () => {
+describe("EnvironmentProviderSource with one account record", () => {
   it.each(ONE_ACCOUNT_SCENARIOS)(
     "lists one Personal row for $record",
     async ({ items, list, rowName }) => {
       teamProfileRecordHttpBoundary.list = { status: 200, body: list };
       teamProfileRecordHttpBoundary.items = { status: 200, body: { items } };
       const harness = mountPersonalProvidersThroughBoundary(handlers(() => []));
-      render(<TeamProviders />, { wrapper: harness.Wrapper });
+      render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
 
       await userEvent.click(
         await screen.findByRole("button", { name: /^Claude Code profile: / }),
@@ -171,7 +250,7 @@ describe("TeamProviders with one account record", () => {
         body: { items: MEMBER_BEFORE_NAME_CHOICE.items },
       };
       const harness = mountPersonalProvidersThroughBoundary(handlers(() => []));
-      render(<TeamProviders />, { wrapper: harness.Wrapper });
+      render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
 
       await userEvent.click(
         await screen.findByRole("button", { name: /^Claude Code profile: / }),
@@ -258,7 +337,7 @@ describe("TeamProviders with one account record", () => {
         handlers(() => []),
         null,
       );
-      render(<TeamProviders />, { wrapper: harness.Wrapper });
+      render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
       await screen.findByRole("button", {
         name: profileTriggerName("Chosen", false),
       });
@@ -343,32 +422,9 @@ describe("TeamProviders with one account record", () => {
   ])(
     "sends $write without the item's server-owned fields",
     async ({ mutationKey, act, body }) => {
-      teamProfileRecordHttpBoundary.list = {
-        status: 200,
-        body: oneAccountRecordList({
-          profileId: SOLO_ID,
-          name: "Solo",
-          otherNames: [],
-          aliasedIds: [],
-        }),
-      };
-      teamProfileRecordHttpBoundary.items = {
-        status: 200,
-        body: {
-          items: [
-            storedProfileRow({
-              profileId: SOLO_ID,
-              name: "Solo",
-              mergedInto: null,
-              revision: 3,
-              harnessId: "claude",
-              needsLink: false,
-            }),
-          ],
-        },
-      };
+      seedSoloPersonalProfile();
       const harness = mountPersonalProvidersThroughBoundary(handlers(() => []));
-      render(<TeamProviders />, { wrapper: harness.Wrapper });
+      render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
       await screen.findByRole("button", {
         name: profileTriggerName("Solo", false),
       });
@@ -397,7 +453,7 @@ describe("TeamProviders with one account record", () => {
       body: { items: REAL_SHAPE.items },
     };
     const harness = mountPersonalProvidersThroughBoundary(handlers(() => []));
-    render(<TeamProviders />, { wrapper: harness.Wrapper });
+    render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
     await screen.findByRole("button", {
       name: profileTriggerName("Account 01", false),
     });
@@ -449,5 +505,307 @@ describe("TeamProviders with one account record", () => {
     expect(
       await openPersonalPicker(AMBIGUOUS_WITH_REMOVED, "Claude Code"),
     ).toEqual(["Account L", "Mixed id", "Two removed"]);
+  });
+
+  it("removes an adopted Personal profile through its record action with Personal copy, handover, and rereads", async () => {
+    seedSoloPersonalProfile();
+    teamProfileRecordHttpBoundary.action = {
+      status: 200,
+      body: {
+        profileId: SOLO_ID,
+        harnessId: "claude",
+        recordRevision: "2",
+      },
+    };
+    const harness = mountPersonalProvidersThroughBoundary({
+      ...handlers(() => []),
+      "environment.readNow": () => ({ applied: true }),
+    });
+    render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
+    await screen.findByRole("button", {
+      name: profileTriggerName("Solo", false),
+    });
+
+    const confirmation = await openRemoveConfirmation("Solo");
+    expect(
+      within(confirmation).getByText(
+        "Remove Solo from every list in Personal. Running work finishes first.",
+      ),
+    ).toBeTruthy();
+    expect(within(confirmation).queryByText(/from the team/i)).toBeNull();
+
+    const recordReadsBefore = getCallCount(
+      "/api/v3/environments/env-personal/profile-records",
+    );
+    const itemReadsBefore = getCallCount(
+      "/api/v3/environments/env-personal/items",
+    );
+    const settled = writeSettled(
+      harness.queryClient,
+      environmentMutationKeys.providersRemove(),
+    );
+
+    await userEvent.click(
+      within(confirmation).getByRole("button", { name: "Remove" }),
+    );
+    await settled;
+
+    expect(recordRemoveCalls("env-personal", SOLO_ID)).toEqual([
+      expect.objectContaining({
+        method: "POST",
+        hasBearerAuthorization: true,
+        body: JSON.stringify({ harnessId: "claude" }),
+      }),
+    ]);
+    expect(itemDeleteBodies("env-personal")).toEqual([]);
+    expect(harness.paramsOf("environment.readNow")).toEqual([
+      { environmentId: "env-personal" },
+    ]);
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog", { name: "Remove Solo?" })).toBeNull();
+      expect(
+        getCallCount("/api/v3/environments/env-personal/profile-records"),
+      ).toBeGreaterThan(recordReadsBefore);
+      expect(
+        getCallCount("/api/v3/environments/env-personal/items"),
+      ).toBeGreaterThan(itemReadsBefore);
+    });
+  });
+
+  it("removes a folded Personal member record through its live record id instead of the entry id", async () => {
+    teamProfileRecordHttpBoundary.list = {
+      status: 200,
+      body: MEMBER_BEFORE_NAME_CHOICE.list,
+    };
+    teamProfileRecordHttpBoundary.items = {
+      status: 200,
+      body: { items: MEMBER_BEFORE_NAME_CHOICE.items },
+    };
+    teamProfileRecordHttpBoundary.action = {
+      status: 200,
+      body: {
+        profileId: MEMBER_ID,
+        harnessId: "claude",
+        recordRevision: "2",
+      },
+    };
+    const harness = mountPersonalProvidersThroughBoundary(handlers(() => []));
+    render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
+    await screen.findByRole("button", {
+      name: profileTriggerName("EntryName", false),
+    });
+
+    const confirmation = await openRemoveConfirmation("EntryName");
+    const settled = writeSettled(
+      harness.queryClient,
+      environmentMutationKeys.providersRemove(),
+    );
+    await userEvent.click(
+      within(confirmation).getByRole("button", { name: "Remove" }),
+    );
+    await settled;
+
+    expect(recordRemoveCalls("env-personal", MEMBER_ID)).toEqual([
+      expect.objectContaining({
+        method: "POST",
+        hasBearerAuthorization: true,
+        body: JSON.stringify({ harnessId: "claude" }),
+      }),
+    ]);
+    expect(recordRemoveCalls("env-personal", ENTRY_ID)).toEqual([]);
+    expect(itemDeleteBodies("env-personal")).toEqual([]);
+  });
+
+  it("routes adopted non-Claude Personal removal to profile-records and falls back to item delete with Personal copy for unadopted rows", async () => {
+    teamProfileRecordHttpBoundary.list = {
+      status: 200,
+      body: REAL_SHAPE.list,
+    };
+    teamProfileRecordHttpBoundary.items = {
+      status: 200,
+      body: { items: REAL_SHAPE.items },
+    };
+    teamProfileRecordHttpBoundary.action = {
+      status: 200,
+      body: {
+        profileId: GROK_ID,
+        harnessId: "grok",
+        recordRevision: "2",
+      },
+    };
+    const harness = mountPersonalProvidersThroughBoundary(handlers(() => []));
+    render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
+    await screen.findByRole("button", { name: /^Claude Code profile: / });
+    await userEvent.click(railButton("Grok"));
+    await screen.findByRole("button", { name: "Grok profile: Grok account" });
+
+    const adoptedConfirm = await openRemoveConfirmation("Grok account");
+    expect(
+      within(adoptedConfirm).getByText(
+        "Remove Grok account from every list in Personal. Running work finishes first.",
+      ),
+    ).toBeTruthy();
+    const recordSettled = writeSettled(
+      harness.queryClient,
+      environmentMutationKeys.providersRemove(),
+    );
+    await userEvent.click(
+      within(adoptedConfirm).getByRole("button", { name: "Remove" }),
+    );
+    await recordSettled;
+
+    expect(recordRemoveCalls("env-personal", GROK_ID)).toEqual([
+      expect.objectContaining({
+        method: "POST",
+        body: JSON.stringify({ harnessId: "grok" }),
+      }),
+    ]);
+    expect(itemDeleteBodies("env-personal")).toEqual([]);
+
+    await waitFor(() => {
+      expect(
+        screen.queryByRole("dialog", { name: "Remove Grok account?" }),
+      ).toBeNull();
+    });
+    await userEvent.click(
+      screen.getByRole("button", { name: "Grok profile: Grok account" }),
+    );
+    await userEvent.click(
+      await screen.findByRole("menuitem", { name: "Unlinked grok" }),
+    );
+    await screen.findByRole("button", { name: "Grok profile: Unlinked grok" });
+
+    const unadoptedConfirm = await openRemoveConfirmation("Unlinked grok");
+    expect(
+      within(unadoptedConfirm).getByText("Remove this profile from Personal."),
+    ).toBeTruthy();
+    expect(within(unadoptedConfirm).queryByText(/from the team/i)).toBeNull();
+    const itemSettled = writeSettled(
+      harness.queryClient,
+      environmentMutationKeys.configurationItemsDelete(),
+    );
+    await userEvent.click(
+      within(unadoptedConfirm).getByRole("button", { name: "Remove" }),
+    );
+    await itemSettled;
+
+    expect(itemDeleteBodies("env-personal")).toEqual([
+      {
+        key: `grok:${UNLINKED_GROK_ID}`,
+        os: null,
+        revision: 1,
+        upload: null,
+      },
+    ]);
+    expect(recordRemoveCalls("env-personal", UNLINKED_GROK_ID)).toEqual([]);
+  });
+
+  it("sends one Personal record remove on two quick presses, keeps the dialog open on failure, and permits retry", async () => {
+    seedSoloPersonalProfile();
+    const harness = mountPersonalProvidersThroughBoundary(handlers(() => []));
+    render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
+    await screen.findByRole("button", {
+      name: profileTriggerName("Solo", false),
+    });
+
+    const confirmation = await openRemoveConfirmation("Solo");
+    const removeButton = within(confirmation).getByRole("button", {
+      name: "Remove",
+    });
+    const firstAnswer = deferTeamProfileRecordAnswer();
+    teamProfileRecordHttpBoundary.nextActionAnswer = firstAnswer;
+    const firstSettled = writeSettled(
+      harness.queryClient,
+      environmentMutationKeys.providersRemove(),
+    );
+
+    const held: Array<() => void> = [];
+    notifyManager.setScheduler((callback) => {
+      held.push(callback);
+    });
+    try {
+      act(() => {
+        fireEvent.click(removeButton);
+        fireEvent.click(removeButton);
+      });
+    } finally {
+      notifyManager.setScheduler(defaultScheduler);
+      act(() => {
+        for (const callback of held) callback();
+      });
+    }
+
+    await waitFor(() =>
+      expect(recordRemoveCalls("env-personal", SOLO_ID)).toHaveLength(1),
+    );
+    firstAnswer.resolve({
+      status: 500,
+      body: { statusCode: 500, error: "private-remove-error-canary" },
+    });
+    await firstSettled;
+
+    expect(recordRemoveCalls("env-personal", SOLO_ID)).toHaveLength(1);
+    expect(toast.error).toHaveBeenCalledWith("Couldn't remove profile.");
+    expect(document.body.textContent).not.toContain(
+      "private-remove-error-canary",
+    );
+    const retryDialog = screen.getByRole("dialog", { name: "Remove Solo?" });
+
+    teamProfileRecordHttpBoundary.action = {
+      status: 200,
+      body: {
+        profileId: SOLO_ID,
+        harnessId: "claude",
+        recordRevision: "2",
+      },
+    };
+    const retrySettled = writeSettled(
+      harness.queryClient,
+      environmentMutationKeys.providersRemove(),
+    );
+    await userEvent.click(
+      within(retryDialog).getByRole("button", { name: "Remove" }),
+    );
+    await retrySettled;
+
+    expect(recordRemoveCalls("env-personal", SOLO_ID)).toHaveLength(2);
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog", { name: "Remove Solo?" })).toBeNull();
+    });
+  });
+
+  it("sends a held Personal record remove to no one, and hands nothing to the computer, when sign-in switches before release", async () => {
+    seedSoloPersonalProfile();
+    const harness = mountPersonalProvidersThroughBoundary({
+      ...handlers(() => []),
+      "environment.readNow": () => ({ applied: true }),
+    });
+    await waitFor(() => {
+      expect(useAuthStore.getState().contextMetadata?.userId).toBe(
+        "team-test-user",
+      );
+    });
+    const signIn = controlTeamSignIn(harness);
+    render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
+    await screen.findByRole("button", {
+      name: profileTriggerName("Solo", false),
+    });
+
+    const confirmation = await openRemoveConfirmation("Solo");
+    onlineManager.setOnline(false);
+    await userEvent.click(
+      within(confirmation).getByRole("button", { name: "Remove" }),
+    );
+    await waitFor(() =>
+      expect(harness.queryClient.isMutating()).toBeGreaterThan(0),
+    );
+
+    signIn.switchTo("user-b");
+    act(() => onlineManager.setOnline(true));
+    await waitFor(() => expect(harness.queryClient.isMutating()).toBe(0));
+
+    expect(recordRemoveCalls("env-personal", SOLO_ID)).toEqual([]);
+    expect(harness.paramsOf("environment.readNow")).toEqual([]);
+    expect(toast.error).not.toHaveBeenCalled();
   });
 });

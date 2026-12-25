@@ -108,7 +108,7 @@ beforeEach(() => {
   session.store
     .getState()
     .applyChatRecords([lookupRow(BOT.id, { chatKind: "bot" })], null);
-  host = createLookupHost(13, LOOKUP_VIEWER);
+  host = createLookupHost(17, LOOKUP_VIEWER);
   detach = attachChatLookupTransport(session.store, host.transport);
   __getOpenEpicRegistryForTests().acquire(TASK, () => session);
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
@@ -275,9 +275,13 @@ describe("opening a chat of the task the task does not hold", () => {
           }}
         >
           <CourierBotExchangeLine
+            findUnitId="unit-1"
             exchange={{
               direction: "sent",
               peers: ["chat-archived"],
+              messages: 1,
+              failed: 0,
+              failedPeers: [],
               messageId: "message-1",
             }}
           />

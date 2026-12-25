@@ -2,14 +2,16 @@ import {
   SettingsDefaultHost,
   useOpenSettingsHost,
 } from "@/components/settings/settings-default-host";
-import type { ReactNode } from "react";
+import { use, useLayoutEffect, useRef, type ReactNode } from "react";
 import { ArtifactProofRoute } from "@/routes/settings-dev-artifact-proof-route-components";
 import { CanvasProofRoute } from "@/routes/settings-dev-canvas-proof-route-components";
 import { GettingStartedSettingsPanel } from "./panels/getting-started-settings-panel";
 import { SettingsDensityContext } from "@/providers/settings-density-context";
+import { SettingsPaneContext } from "@/components/settings/settings-pane-context";
 import { SettingsSidebar } from "@/components/settings/settings-sidebar";
 import {
   isSettingsSectionVisible,
+  RETIRED_SECTION_HOST_TABS,
   shownSettingsSection,
   type SettingsSectionId,
 } from "@/lib/settings-sections";
@@ -17,12 +19,11 @@ import { BrowserSettingsPanel } from "@/components/settings/panels/browser-setti
 import { SecretsSettingsPanel } from "@/components/settings/panels/secrets-settings-panel";
 import { GeneralSettingsPanel } from "@/components/settings/panels/general-settings-panel";
 import { AppearanceSettingsPanel } from "@/components/settings/panels/appearance-settings-panel";
-import { LayoutSettingsPanel } from "@/components/settings/panels/layout-settings-panel";
 import { OpeningBehaviorPanel } from "@/components/settings/panels/opening-behavior-panel";
 import { KeybindingsSettingsPanel } from "@/components/settings/panels/keybindings-settings-panel";
 import { ShellSettingsPanel } from "@/components/settings/panels/shell-settings-panel";
 import { WorktreesSettingsPanel } from "@/components/settings/panels/worktrees-settings-panel";
-import { HostSettingsPanel } from "@/components/settings/panels/host-settings-panel";
+import { HostsPage } from "@/components/settings/hosts/hosts-page";
 import { DevicesSessionsPanel } from "@/components/settings/panels/devices-sessions-panel";
 import { LinkPhonePanel } from "@/components/settings/panels/link-phone-panel";
 import { DeleteAccountSettingsPanel } from "@/components/settings/panels/delete-account-settings-panel";
@@ -30,10 +31,8 @@ import { AppDiagnosticsSettingsPanel } from "@/components/settings/panels/app-di
 import { AppNotificationsSettingsPanel } from "@/components/settings/panels/app-notifications-settings-panel";
 import { AlertsSettingsPanel } from "@/components/settings/panels/alerts-settings-panel";
 import { DiagnosticsSettingsPanel } from "@/components/settings/panels/diagnostics-settings-panel";
-import {
-  McpServersSettingsPanel,
-  ProvidersSettingsPanel,
-} from "@/components/settings/panels/providers-settings-panel";
+import { ProvidersSettingsPanel } from "@/components/settings/panels/providers-settings-panel";
+import { McpServersSettingsPanel } from "@/components/settings/environment/environment-mcp-servers";
 import { SkillsSettingsPage } from "@/components/settings/skill-store/skills-settings-page";
 import { AgentsSettingsPanel } from "@/components/settings/panels/agents-settings-panel";
 import { PermissionsSettingsPanel } from "@/components/settings/panels/permissions-settings-panel";
@@ -41,15 +40,20 @@ import { FallbackSettingsPanel } from "@/components/settings/panels/fallback-set
 import { UsageSettingsPanel } from "@/components/settings/panels/usage-settings-panel";
 import { CreditsSettingsPanel } from "@/components/settings/panels/credits-settings-panel";
 import { SandboxesSettingsPanel } from "@/components/settings/environment/sandboxes-page-slot";
-import { EnvironmentPickUpkeep } from "@/components/settings/environment-picker";
+import { EnvironmentPickUpkeep } from "@/components/settings/environment/environment-pick-upkeep";
+import { EnvironmentsPage } from "@/components/settings/environments/environments-page";
 import { LocalMovePageOr } from "@/components/settings/environment/local-move-page";
 import { StorageSettingsPanel } from "@/components/settings/environment/storage-settings-panel";
+import { TeamMessageReview } from "@/components/settings/environment/team-message-review";
 import { MembersSettingsPanel } from "@/components/settings/environment/members-settings-panel";
 import { useSandboxesPageStore } from "@/stores/sandboxes/sandboxes-page-store";
 import { useSystemTabModalActions } from "@/stores/tabs/use-system-tab-modal";
 import { useApplyRequestedSandboxesConfiguration } from "@/hooks/sandboxes/use-apply-requested-sandboxes-configuration";
+import { useAdoptRetiredLayout } from "@/components/settings/appearance/use-adopt-retired-layout";
 import { useSettingsAnchorReveal } from "@/components/settings/use-settings-anchor-reveal";
+import { revealSandboxesSetup } from "@/lib/settings-search/reveal-sandboxes-setup";
 import { SettingsSectionContext } from "@/components/settings/settings-section-context";
+import { SettingsRetiredHostTabContext } from "@/components/settings/panels/host-overview-tab-state";
 import { PersonalPageFrame } from "@/components/settings/personal/personal-page-frame";
 import { useSkillReviewEndsWithSkills } from "@/stores/tabs/settings-open-intent-store";
 import "./settings-search.css";
@@ -72,12 +76,15 @@ export function SettingsModalContent(
   props: SettingsModalContentProps,
 ): ReactNode {
   const { setSection } = useSystemTabModalActions();
-  const shown = shownSettingsSection(props.section ?? "general");
+  const requested = props.section ?? "general";
+  const shown = shownSettingsSection(requested);
   const section: SettingsSectionId = isSettingsSectionVisible(shown)
     ? shown
     : "general";
   useSkillReviewEndsWithSkills(section);
+  useAdoptRetiredLayout(props.section, setSection);
   const held = useOpenSettingsHost();
+  const paneRef = useRef<HTMLDivElement | null>(null);
   const content = (
     <SettingsDensityContext.Provider value="compact">
       <div className="flex min-h-0 min-w-0 flex-1">
@@ -93,10 +100,17 @@ export function SettingsModalContent(
               `useSettingsAnchorReveal`. Marked here, by the surface, rather
               than by each panel, so a bespoke panel cannot opt out of it. */}
         <div
+          ref={paneRef}
           data-settings-panel-pane
-          className="min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto"
+          className="relative min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto"
         >
-          <SettingsPanelForSection section={section} />
+          <SettingsPaneContext value={paneRef}>
+            {/* The id asked for, not the page it resolves to: a retired one
+                also names the tab to open there. */}
+            <SettingsPanelForSection
+              section={section === shown ? requested : section}
+            />
+          </SettingsPaneContext>
         </div>
       </div>
     </SettingsDensityContext.Provider>
@@ -119,10 +133,12 @@ const SETTINGS_PANELS = {
   // (`shownSettingsSection`), as their routes redirect there.
   "browser-agent-access": PermissionsSettingsPanel,
   appearance: AppearanceSettingsPanel,
-  layout: LayoutSettingsPanel,
+  // Retired: a tab of Customization, opened by its route.
+  layout: AppearanceSettingsPanel,
   "opening-behavior": OpeningBehaviorPanel,
   "app-notifications": AppNotificationsSettingsPanel,
   alerts: AlertsSettingsPanel,
+  environments: EnvironmentsPage,
   providers: ProvidersSettingsPanel,
   secrets: SecretsSettingsPanel,
   "mcp-servers": McpServersSettingsPanel,
@@ -132,12 +148,13 @@ const SETTINGS_PANELS = {
   // Retired with notification hooks; opens Alerts like its route.
   notifications: AlertsSettingsPanel,
   permissions: PermissionsSettingsPanel,
+  "message-review": TeamMessageReview,
   agents: AgentsSettingsPanel,
   fallback: FallbackSettingsPanel,
   keybindings: KeybindingsSettingsPanel,
   shell: ShellSettingsPanel,
   worktrees: WorktreesSettingsPanel,
-  host: HostSettingsPanel,
+  host: HostsPage,
   devices: DevicesSessionsPanel,
   "link-phone": LinkPhonePanel,
   "delete-account": DeleteAccountSettingsPanel,
@@ -153,6 +170,7 @@ const SETTINGS_PANELS = {
 export function SettingsPanelForSection(props: {
   readonly section: SettingsSectionId;
 }): ReactNode {
+  const retiredHostTab = RETIRED_SECTION_HOST_TABS[props.section] ?? null;
   // Resolved before anything reads it: a tab can remember a retired section's
   // path without its route's redirect ever running.
   const section = shownSettingsSection(props.section);
@@ -160,21 +178,28 @@ export function SettingsPanelForSection(props: {
   // it sits here rather than in either surface: both the modal and the routed
   // tab render their panel THROUGH this function, so one watcher covers both
   // and there is no arrangement of surfaces that gets two of them.
-  useSettingsAnchorReveal(section);
+  useSettingsAnchorReveal(section, use(SettingsPaneContext));
+  const retiredSetup = props.section === "machine-setup";
+  // Before paint, so the page never shows its list first.
+  useLayoutEffect(() => {
+    if (retiredSetup) revealSandboxesSetup();
+  }, [retiredSetup]);
   const Panel = SETTINGS_PANELS[section];
   const pendingSandboxRequest = useSandboxesPageStore(
     (state) => section === "sandboxes" && state.requestedConfiguration !== null,
   );
   return (
     <SettingsSectionContext value={section}>
-      <EnvironmentPickUpkeep />
-      {pendingSandboxRequest ? <ApplySandboxesPageRequest /> : null}
-      {/* Outside the frame: a Local pick's offer page reads no configuration. */}
-      <LocalMovePageOr section={section}>
-        <PersonalPageFrame section={section}>
-          <Panel />
-        </PersonalPageFrame>
-      </LocalMovePageOr>
+      <SettingsRetiredHostTabContext value={retiredHostTab}>
+        <EnvironmentPickUpkeep />
+        {pendingSandboxRequest ? <ApplySandboxesPageRequest /> : null}
+        {/* Outside the frame: a Local pick's offer page reads no configuration. */}
+        <LocalMovePageOr section={section}>
+          <PersonalPageFrame section={section}>
+            <Panel />
+          </PersonalPageFrame>
+        </LocalMovePageOr>
+      </SettingsRetiredHostTabContext>
     </SettingsSectionContext>
   );
 }

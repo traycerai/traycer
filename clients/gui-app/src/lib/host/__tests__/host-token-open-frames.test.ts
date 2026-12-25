@@ -12,6 +12,8 @@ import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/hos
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import {
   FakeNativeWebSocket,
+  holdEveryGateSlot,
+  HOLDER_URL,
   liveBearer,
   newProvider,
   sentFramesOfKind,
@@ -21,6 +23,9 @@ import {
   openAckFrame,
   USER_A,
 } from "@traycer-clients/shared/test-fixtures/dial-gate-harness";
+import { hostDialGate } from "@traycer-clients/shared/host-transport/ws-dial-gate";
+import { signalsBackoff } from "@traycer-clients/shared/host-transport/i-stream-session";
+import { processReleasedHosts } from "@traycer-clients/shared/host-transport/released-sign-on";
 import { DefaultRequestContextProvider } from "@traycer-clients/shared/auth/request-context-provider";
 import { buildHostStreamClient } from "@/hooks/host/use-host-stream-client-for";
 import {
@@ -170,6 +175,147 @@ describe("local stream host-token open frame", () => {
     return { client, session, socket };
   }
 
+  describe("a tokenless probe at launch", () => {
+    const sockets = () =>
+      FakeNativeWebSocket.instances.filter(
+        (socket) => socket.url !== HOLDER_URL,
+      );
+    const cleanup: Array<() => void> = [];
+    afterEach(() => {
+      for (const close of cleanup.splice(0)) close();
+      processReleasedHosts.forgetAll();
+    });
+
+    async function launch(hostId: string) {
+      const target = { ...LOCAL_DOOR_CASES[0].entry, hostId };
+      const provider = newProvider();
+      signIn(provider, USER_A, SIGN_IN_TOKEN);
+      const purchase = Promise.withResolvers<HostTokenMintOutcome>();
+      const mint = vi.fn(() => purchase.promise);
+      const hostTokens = createHostTokenSource({
+        persistence: createMemoryHostTokenPersistence(),
+        mint,
+        signIn: () => SIGN_IN_TOKEN,
+        now: Date.now,
+      });
+      await hostTokens.whenLoaded();
+      const client = buildLocalClient(target, provider, hostTokens);
+      const session = client.subscribe("epic.subscribe", { epicId: "epic-a" });
+      cleanup.push(() => {
+        session.close();
+        client.close("test complete");
+        clearHostDoorState(target.hostId);
+      });
+      if (!signalsBackoff(session)) throw new Error("expected backoff signals");
+      const backoff = vi.fn();
+      session.onBackoffEntered(backoff);
+      await settle();
+      async function storeToken() {
+        purchase.resolve({
+          kind: "ok",
+          token: {
+            token: "first-host-token",
+            expiresAtMs: Date.now() + 60_000,
+          },
+        });
+        await settle();
+        expect(hostTokens.current(USER_A, target.hostId)?.token).toBe(
+          "first-host-token",
+        );
+      }
+      return { backoff, mint, storeToken };
+    }
+
+    async function openProbe() {
+      expect(sockets()).toHaveLength(1);
+      sockets()[0].fireOpen();
+      await settle();
+      expect(sentTokens()).toEqual([NO_HOST_TOKEN_PROBE]);
+    }
+
+    async function refuse(socket: FakeNativeWebSocket, doorReason: string) {
+      const retryable = doorReason === "keys_unavailable";
+      socket.fireMessage(
+        JSON.stringify({
+          kind: "fatalError",
+          details: {
+            code: retryable ? "NETWORK_ERROR" : "UNAUTHORIZED",
+            reason: "open refused",
+            doorReason,
+            retryable,
+            incompatibleMethods: null,
+            upgradeGuidance: null,
+          },
+        }),
+      );
+      await settle();
+    }
+
+    it.each([
+      {
+        hostId: "launch-queued",
+        reason: "owner_sign_in",
+        order: "before the dial grant",
+      },
+      {
+        hostId: "launch-open",
+        reason: "owner_sign_in",
+        order: "after OPEN",
+      },
+      {
+        hostId: "launch-not-admitted",
+        reason: "not_admitted",
+        order: "after OPEN",
+      },
+    ])(
+      "redials once on $reason when the token arrived $order",
+      async ({ hostId, reason, order }) => {
+        const holders =
+          order === "before the dial grant" ? await holdEveryGateSlot() : [];
+        const { backoff, mint, storeToken } = await launch(hostId);
+        if (holders.length > 0) {
+          expect(hostDialGate.stats().queued).toBe(1);
+          await storeToken();
+          holders[0].fireOpen();
+          await settle();
+          await openProbe();
+        } else {
+          await openProbe();
+          await storeToken();
+        }
+        expect(sockets()).toHaveLength(1);
+        await refuse(sockets()[0], reason);
+        expect(backoff).toHaveBeenCalledOnce();
+        expect(sockets()).toHaveLength(2);
+        sockets()[1].fireOpen();
+        await settle();
+        expect(sentTokens()).toEqual([NO_HOST_TOKEN_PROBE, "first-host-token"]);
+        // Leave no active socket to mask an uncancelled first retry.
+        await refuse(sockets()[1], "keys_unavailable");
+        await vi.advanceTimersByTimeAsync(2 * DEFAULT_INITIAL_BACKOFF_MS - 1);
+        expect(sockets()).toHaveLength(2);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(sockets()).toHaveLength(3);
+        expect(mint).toHaveBeenCalledOnce();
+      },
+    );
+
+    it("keeps the original timer when the token arrives after the refusal", async () => {
+      const { storeToken } = await launch("launch-late-token");
+      await openProbe();
+      await refuse(sockets()[0], "not_admitted");
+      await vi.advanceTimersByTimeAsync(55);
+      await storeToken();
+      await vi.advanceTimersByTimeAsync(DEFAULT_INITIAL_BACKOFF_MS - 56);
+      expect(sockets()).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(sockets()).toHaveLength(2);
+      sockets()[1].fireOpen();
+      await settle();
+      expect(sentTokens()).toEqual([NO_HOST_TOKEN_PROBE, "first-host-token"]);
+    });
+  });
+
   it.each(LOCAL_DOOR_CASES)(
     "opens a $name with a host token and never puts sign-in in OPEN",
     async ({ entry }) => {
@@ -305,6 +451,7 @@ describe("local stream host-token open frame", () => {
         targetHostId: entry.hostId,
         leases: [{ hostId: entry.hostId, status: "ready", dead: null }],
         hasBeenServed: true,
+        servedByComputer: true,
         localHostExpected: true,
         discoveryConcluded: true,
         discoveryFailed: false,

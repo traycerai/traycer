@@ -22,8 +22,8 @@ export interface ArtifactExportSource {
    * size of the selection. Text has no such lifetime, so the caller can
    * serialize and release one artifact at a time.
    *
-   * `null` is "this client could not read it", and it still fails the export
-   * by title rather than exporting an empty file.
+   * `null` means the body could not be read. A guarded archive can keep
+   * this row's path without writing a file for it.
    */
   readonly markdown: string | null;
   /**
@@ -43,6 +43,7 @@ export interface ArtifactExportRequest {
   readonly format: ArtifactExportFormat;
   readonly archive: boolean;
   readonly archiveTitle: string;
+  readonly skipUnreadable?: boolean;
 }
 
 export interface ArtifactExportResult {
@@ -606,36 +607,42 @@ export async function createArtifactExport(
     ? archivePaths(request.artifacts, extension)
     : [`${safeFileStem(request.artifacts[0].title)}.${extension}`];
   const markdownFiles = request.artifacts.map((artifact) =>
-    requireAvailableMarkdown(artifact),
+    request.skipUnreadable === true
+      ? artifact.markdown
+      : requireAvailableMarkdown(artifact),
   );
   // One conversion at a time: a nested export has no cap on its size, and
   // starting every PDF build together would make the whole selection's layout
   // work concurrent.
-  const fileBytes: Uint8Array<ArrayBuffer>[] = [];
-  for (const markdown of markdownFiles) {
-    fileBytes.push(await exportFileBytes(request.format, markdown));
+  const files = new Map<string, Uint8Array<ArrayBuffer>>();
+  for (const [index, markdown] of markdownFiles.entries()) {
+    if (markdown === null) continue;
+    files.set(
+      filenames[index],
+      await exportFileBytes(request.format, markdown),
+    );
+  }
+  const first = files.get(filenames[0]);
+  if (files.size === 0) {
+    throw new Error("No artifacts could be exported.");
   }
   if (request.archive) {
     const { zipSync } = await import("fflate");
-    const entries = fileBytes.reduce<Record<string, Uint8Array<ArrayBuffer>>>(
-      (files, bytes, index) => {
-        files[filenames[index]] = bytes;
-        return files;
-      },
-      {},
-    );
     return {
-      blob: new Blob([zipSync(entries)], { type: "application/zip" }),
+      blob: new Blob([zipSync(Object.fromEntries(files))], {
+        type: "application/zip",
+      }),
       suggestedName: `${safeFileStem(request.archiveTitle)}.zip`,
     };
   }
+  if (first === undefined) throw new Error("No artifacts could be exported.");
 
   const mimeType =
     request.format === "markdown"
       ? "text/markdown;charset=utf-8"
       : "application/pdf";
   return {
-    blob: new Blob([Uint8Array.from(fileBytes[0])], { type: mimeType }),
+    blob: new Blob([Uint8Array.from(first)], { type: mimeType }),
     suggestedName: filenames[0],
   };
 }

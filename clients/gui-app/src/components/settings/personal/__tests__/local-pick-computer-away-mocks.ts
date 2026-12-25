@@ -9,6 +9,7 @@ import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/hos
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostLeaseSnapshot } from "@traycer-clients/shared/host-selection/selection-authority-contract";
 import type { HostListItem } from "@traycer/protocol/host/host-status";
+import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import type { HostRpcRegistry } from "@/lib/host";
 
 /** What the mocked host lists answer, and which stand-in client each computer gets. */
@@ -34,8 +35,11 @@ export const world = {
 export const hostBinding: {
   useEffectiveHostId: () => string | null;
   useWindowClient: () => HostClient<HostRpcRegistry>;
+  /** The sandbox list's rows, which the host list shows beside its own. */
+  useSandboxRows: () => readonly SandboxSummary[] | null;
 } = {
   useEffectiveHostId: () => null,
+  useSandboxRows: () => null,
   useWindowClient: () => {
     throw new Error("mount the window harness first");
   },
@@ -70,13 +74,24 @@ export function cloudChatQueriesModule(actual: object): object {
   return { ...actual, useCloudChatViewerId: () => "user-me" };
 }
 
+type RegisteredStatusesModule =
+  typeof import("@/hooks/environment/use-registered-host-environment-statuses");
+
 /**
  * The Environment dropdown reads every computer's status itself, under the
  * same query key as the Move pages' own read, so a G-addressed request could
  * not be told from the page's. It is stood in as "no answers yet".
  */
-export function registeredStatusesModule(actual: object): object {
-  return { ...actual, useRegisteredHostEnvironmentStatuses: () => new Map() };
+export function registeredStatusesModule(
+  actual: RegisteredStatusesModule,
+): RegisteredStatusesModule {
+  return {
+    ...actual,
+    useRegisteredHostEnvironmentStatuses: () => ({
+      statuses: new Map(),
+      failedHostIds: new Set<string>(),
+    }),
+  };
 }
 
 /** The floor is read through a getter so one case can raise it. */
@@ -94,9 +109,12 @@ export async function hostOptionsModule(): Promise<object> {
     await import("@/components/settings/host-scope/host-scope-fixture");
   const { buildHostScopeOptions } =
     await import("@/components/settings/host-scope/host-scope-model");
+  let shown: readonly SandboxSummary[] | null = null;
   return {
     useHostOptions: (): HostOptions => {
-      if (world.options === null) {
+      const sandboxes = hostBinding.useSandboxRows();
+      if (world.options === null || shown !== sandboxes) {
+        shown = sandboxes;
         const hosts = buildHostScopeOptions({
           directory: world.directory,
           registry: world.registry,
@@ -109,7 +127,8 @@ export async function hostOptionsModule(): Promise<object> {
           authorityAttached: true,
           localHostSettingUp: false,
           localHostTerminalRunNote: null,
-          sandboxes: null,
+          sandboxes,
+          sandboxListFailed: false,
           nowMs: Date.now(),
         });
         world.options = hostOptionsFixture({

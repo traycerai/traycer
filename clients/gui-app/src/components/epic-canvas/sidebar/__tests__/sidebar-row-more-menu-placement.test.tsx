@@ -32,13 +32,15 @@ function entries(): ReadonlyArray<SidebarRowMenuEntry> {
   ];
 }
 
-function renderMoreMenu(edge: "left" | "right" | null): void {
+function renderMoreMenu(
+  edge: "left" | "right" | null,
+  drawn: { readonly className: string; readonly size: "icon-xs" } | null,
+): void {
   const trigger = (
     <SidebarRowMoreMenu
       nodeId={ROW_ID}
       label="Row actions"
-      className=""
-      size="icon-xs"
+      drawn={drawn}
       entries={entries()}
     />
   );
@@ -53,10 +55,11 @@ function renderMoreMenu(edge: "left" | "right" | null): void {
   );
 }
 
-function openMoreMenu(): void {
+function openMoreMenu(pointerType: "mouse" | "touch"): void {
   fireEvent.pointerDown(screen.getByTestId(`epic-sidebar-more-${ROW_ID}`), {
     button: 0,
-    pointerType: "mouse",
+    pointerType,
+    isPrimary: true,
   });
 }
 
@@ -65,23 +68,50 @@ describe("<SidebarRowMoreMenu /> placement (D7)", () => {
     cleanup();
   });
 
-  it("opens a never-touched row's More menu on the content-facing side under a right sidebar", () => {
-    renderMoreMenu("right");
+  for (const placement of [
+    {
+      name: "under a right sidebar",
+      edge: "right" as const,
+      side: "left",
+      align: "start",
+    },
+    {
+      name: "outside a column",
+      edge: null,
+      side: "bottom",
+      align: "end",
+    },
+  ]) {
+    it(`opens a drawn trigger ${placement.name}`, () => {
+      renderMoreMenu(placement.edge, { className: "", size: "icon-xs" });
+      const trigger = screen.getByTestId(`epic-sidebar-more-${ROW_ID}`);
+      expect(trigger.querySelector("svg")).not.toBeNull();
+      expect(trigger.hasAttribute("data-row-press-trigger")).toBe(false);
 
-    openMoreMenu();
+      openMoreMenu("mouse");
 
-    const menu = screen.getByRole("menu");
-    expect(menu.getAttribute("data-side")).toBe("left");
-    expect(menu.getAttribute("data-align")).toBe("start");
-  });
+      const menu = screen.getByRole("menu");
+      expect(menu.getAttribute("data-side")).toBe(placement.side);
+      expect(menu.getAttribute("data-align")).toBe(placement.align);
+    });
 
-  it("keeps the bottom/end placement outside a column", () => {
-    renderMoreMenu(null);
+    it(`opens an undrawn trigger ${placement.name} on touch`, () => {
+      renderMoreMenu(placement.edge, null);
+      const trigger = screen.getByTestId(`epic-sidebar-more-${ROW_ID}`);
+      expect(trigger.querySelector("svg")).toBeNull();
+      expect(trigger.getAttribute("aria-label")).toBe("Row actions");
+      expect(trigger.getAttribute("data-row-press-trigger")).toBe("ring");
 
-    openMoreMenu();
+      openMoreMenu("touch");
 
-    const menu = screen.getByRole("menu");
-    expect(menu.getAttribute("data-align")).toBe("end");
-    expect(menu.getAttribute("data-side")).toBe("bottom");
-  });
+      expect(
+        screen
+          .getByTestId(`epic-sidebar-more-${ROW_ID}`)
+          .getAttribute("data-row-press-trigger"),
+      ).toBe("no-ring");
+      const menu = screen.getByRole("menu");
+      expect(menu.getAttribute("data-side")).toBe(placement.side);
+      expect(menu.getAttribute("data-align")).toBe(placement.align);
+    });
+  }
 });

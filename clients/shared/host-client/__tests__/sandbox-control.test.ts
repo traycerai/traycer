@@ -43,6 +43,7 @@ import {
   type SandboxWakeBudget,
   type SandboxWakeLimit,
 } from "../sandbox-control";
+import { sandboxSummarySchema } from "@traycer/protocol/host/sandbox-control";
 import { createOpaqueRedirectResponse } from "../../test-fixtures/opaque-redirect";
 
 const BASE = "https://server.example.test";
@@ -161,7 +162,129 @@ describe("runSandboxVerbViaHttp", () => {
       kind: "ok",
       settled: false,
       state: "starting",
+      sandbox: expect.objectContaining({ id: wake.id, state: "starting" }),
       wakeOperationId: WAKE_OPERATION_ID,
+    });
+  });
+
+  it.each(["suspend", "stop", "resume", "start"] as const)(
+    "asks %s to answer once recorded, beside the gesture and the capacity opt-in",
+    async (verb) => {
+      const fetchMock = stubFetch(async () =>
+        jsonResponse(202, { sandbox: SUMMARY }),
+      );
+      await runSandboxVerbViaHttp(
+        BASE,
+        BEARER,
+        null,
+        SUMMARY.id,
+        verb,
+        "send",
+        VERB_TIMEOUT_MS,
+        true,
+        true,
+      );
+      expect(JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body))).toEqual({
+        gesture: "send",
+        ...(verb === "start" || verb === "resume"
+          ? { waitForCapacity: true }
+          : {}),
+        answerOnceRecorded: true,
+      });
+    },
+  );
+
+  it("sends no answerOnceRecorded unless asked", async () => {
+    const fetchMock = stubFetch(async () =>
+      jsonResponse(200, { sandbox: SUMMARY }),
+    );
+    await runSandboxVerbViaHttp(
+      BASE,
+      BEARER,
+      null,
+      SUMMARY.id,
+      "suspend",
+      null,
+      VERB_TIMEOUT_MS,
+      false,
+      false,
+    );
+    expect(fetchMock.mock.calls[0]?.[1]?.body).toBe("{}");
+  });
+
+  it("sends force only for an explicit suspend and retains answerOnceRecorded", async () => {
+    const fetchMock = stubFetch(async () =>
+      jsonResponse(200, { sandbox: SUMMARY }),
+    );
+    await runSandboxVerbViaHttp(
+      BASE,
+      BEARER,
+      null,
+      SUMMARY.id,
+      "suspend",
+      null,
+      VERB_TIMEOUT_MS,
+      false,
+      true,
+      true,
+    );
+    expect(JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body))).toEqual({
+      answerOnceRecorded: true,
+      force: true,
+    });
+
+    await runSandboxVerbViaHttp(
+      BASE,
+      BEARER,
+      null,
+      SUMMARY.id,
+      "resume",
+      null,
+      VERB_TIMEOUT_MS,
+      false,
+      true,
+      true,
+    );
+    expect(JSON.parse(String(fetchMock.mock.calls[1]?.[1]?.body))).toEqual({
+      answerOnceRecorded: true,
+    });
+
+    await runSandboxVerbViaHttp(
+      BASE,
+      BEARER,
+      null,
+      SUMMARY.id,
+      "suspend",
+      null,
+      VERB_TIMEOUT_MS,
+      false,
+      true,
+      false,
+    );
+    expect(JSON.parse(String(fetchMock.mock.calls[2]?.[1]?.body))).toEqual({
+      answerOnceRecorded: true,
+    });
+  });
+
+  it("sends force on a stop, as signing out everywhere asks", async () => {
+    const fetchMock = stubFetch(async () =>
+      jsonResponse(200, { sandbox: SUMMARY }),
+    );
+    await runSandboxVerbViaHttp(
+      BASE,
+      BEARER,
+      null,
+      SUMMARY.id,
+      "stop",
+      null,
+      VERB_TIMEOUT_MS,
+      false,
+      true,
+      true,
+    );
+    expect(JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body))).toEqual({
+      answerOnceRecorded: true,
+      force: true,
     });
   });
 
@@ -278,7 +401,12 @@ describe("runSandboxVerbViaHttp", () => {
         null,
         VERB_TIMEOUT_MS,
       ),
-    ).toEqual({ kind: "ok", settled: true, state: SUMMARY.state });
+    ).toEqual({
+      kind: "ok",
+      settled: true,
+      state: SUMMARY.state,
+      sandbox: expect.objectContaining({ id: SUMMARY.id }),
+    });
   });
 
   it("a verb's 200 carries the row's state", async () => {
@@ -295,7 +423,12 @@ describe("runSandboxVerbViaHttp", () => {
         null,
         VERB_TIMEOUT_MS,
       ),
-    ).toEqual({ kind: "ok", settled: true, state: "stopped" });
+    ).toEqual({
+      kind: "ok",
+      settled: true,
+      state: "stopped",
+      sandbox: expect.objectContaining({ state: "stopped" }),
+    });
   });
 
   it("a verb's 2xx with a body that does not parse still succeeds, with no state", async () => {
@@ -313,6 +446,50 @@ describe("runSandboxVerbViaHttp", () => {
     ).toEqual({ kind: "ok", settled: true, state: null });
   });
 
+  it.each([
+    { name: "a body that does not parse", body: {} },
+    {
+      name: "another sandbox's awake row",
+      body: { sandbox: { ...SUMMARY, id: "sbx_2" } },
+    },
+    {
+      name: "its own row still starting",
+      body: { sandbox: { ...SUMMARY, state: "starting" } },
+    },
+  ])("does not read a Start's 200 with $name as settled", async ({ body }) => {
+    stubFetch(async () => jsonResponse(200, body));
+    const result = await runSandboxVerbViaHttp(
+      BASE,
+      BEARER,
+      null,
+      "sbx_1",
+      "start",
+      null,
+      VERB_TIMEOUT_MS,
+    );
+    expect(result).toMatchObject({ kind: "ok", settled: false });
+  });
+
+  it("reads a Resume's 200 with its own awake row as settled", async () => {
+    stubFetch(async () => jsonResponse(200, { sandbox: SUMMARY }));
+    expect(
+      await runSandboxVerbViaHttp(
+        BASE,
+        BEARER,
+        null,
+        "sbx_1",
+        "resume",
+        null,
+        VERB_TIMEOUT_MS,
+      ),
+    ).toEqual({
+      kind: "ok",
+      settled: true,
+      state: "awake",
+      sandbox: expect.objectContaining({ id: SUMMARY.id }),
+    });
+  });
+
   it("reads 202 as ok but not settled", async () => {
     stubFetch(async () => jsonResponse(202, { sandbox: SUMMARY }));
     expect(
@@ -325,7 +502,12 @@ describe("runSandboxVerbViaHttp", () => {
         null,
         VERB_TIMEOUT_MS,
       ),
-    ).toEqual({ kind: "ok", settled: false, state: SUMMARY.state });
+    ).toEqual({
+      kind: "ok",
+      settled: false,
+      state: SUMMARY.state,
+      sandbox: expect.objectContaining({ id: SUMMARY.id }),
+    });
   });
 
   it("reads 402 sandbox_frozen as a typed refusal carrying the code and status", async () => {
@@ -354,7 +536,12 @@ describe("runSandboxVerbViaHttp", () => {
   });
 
   it("reads 409 sandbox_busy as a typed refusal", async () => {
-    stubFetch(async () => jsonResponse(409, { code: "sandbox_busy" }));
+    stubFetch(async () =>
+      jsonResponse(409, {
+        code: "sandbox_busy",
+        forceSuspendSupported: true,
+      }),
+    );
     const result = await runSandboxVerbViaHttp(
       BASE,
       BEARER,
@@ -368,6 +555,7 @@ describe("runSandboxVerbViaHttp", () => {
       kind: "refused",
       status: 409,
       code: "sandbox_busy",
+      forceSuspendSupported: true,
     });
   });
 
@@ -787,7 +975,11 @@ describe("runSandboxVerbViaHttp request deadline", () => {
         null,
         -5_000,
       ),
-    ).resolves.toEqual({ kind: "ok", settled: true, state: SUMMARY.state });
+    ).resolves.toMatchObject({
+      kind: "ok",
+      settled: true,
+      state: SUMMARY.state,
+    });
   });
 
   it("leaves no timer behind once the request has answered", async () => {
@@ -1008,6 +1200,30 @@ describe("destroySandboxViaHttp", () => {
     );
   });
 
+  it("sends the offline-only precondition (onlyIfIdle=offline) and preserves the typed CAS conflict", async () => {
+    const fetchMock = stubFetch(async () =>
+      jsonResponse(409, {
+        code: "sandbox_transition_conflict",
+        sandboxId: "sbx_1",
+        state: "suspended",
+      }),
+    );
+    expect(
+      await destroySandboxViaHttp(BASE, BEARER, null, "sbx_1", "offline", true),
+    ).toMatchObject({
+      kind: "refused",
+      status: 409,
+      code: "sandbox_transition_conflict",
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(String(fetchMock.mock.calls[0][0])).toBe(
+      `${BASE}/api/sandboxes/sbx_1?onlyIfIdle=offline`,
+    );
+    expect(fetchMock.mock.calls[0][1]?.body).toBe(
+      JSON.stringify({ answerOnceRecorded: true }),
+    );
+  });
+
   it("DELETEs the sandbox with an empty JSON object and reads 200 as settled, 202 as still destroying", async () => {
     const fetchMock = stubFetch(async () => jsonResponse(200, {}));
     expect(
@@ -1031,6 +1247,22 @@ describe("destroySandboxViaHttp", () => {
       kind: "ok",
       settled: false,
     });
+  });
+
+  it("asks for the answered row in the body and returns the row the server sends", async () => {
+    const fetchMock = stubFetch(async () =>
+      jsonResponse(202, { sandbox: SUMMARY }),
+    );
+    expect(
+      await destroySandboxViaHttp(BASE, BEARER, null, "sbx_1", false, true),
+    ).toMatchObject({
+      kind: "ok",
+      settled: false,
+      sandbox: expect.objectContaining({ id: SUMMARY.id }),
+    });
+    expect(fetchMock.mock.calls[0][1]?.body).toBe(
+      JSON.stringify({ answerOnceRecorded: true }),
+    );
   });
 
   it("refuses an id that is not one plain path segment before any request", async () => {
@@ -1562,6 +1794,130 @@ describe("the other sandbox routes parse or fail the same way", () => {
   });
 });
 
+describe("a row's setupBuild through every call that answers a row", () => {
+  const rowBody = (sandbox: object): object => ({ sandbox });
+  const calls: ReadonlyArray<{
+    readonly name: string;
+    readonly body: (sandbox: object) => object;
+    readonly read: () => Promise<object | undefined>;
+  }> = [
+    {
+      name: "list",
+      body: (sandbox) => ({ sandboxes: [sandbox] }),
+      read: async () => {
+        const result = await listSandboxesViaHttp(BASE, BEARER, null);
+        return result.kind === "ok" ? result.response.sandboxes[0] : undefined;
+      },
+    },
+    {
+      name: "get",
+      body: rowBody,
+      read: async () => {
+        const result = await fetchSandboxViaHttp(BASE, BEARER, null, ULID);
+        return result.kind === "ok" ? result.sandbox : undefined;
+      },
+    },
+    {
+      name: "lifecycle verb",
+      body: rowBody,
+      read: async () => {
+        const result = await runSandboxVerbViaHttp(
+          BASE,
+          BEARER,
+          null,
+          ULID,
+          "suspend",
+          null,
+          VERB_TIMEOUT_MS,
+        );
+        return result.kind === "ok" ? result.sandbox : undefined;
+      },
+    },
+    {
+      name: "destroy",
+      body: rowBody,
+      read: async () => {
+        const result = await destroySandboxViaHttp(
+          BASE,
+          BEARER,
+          null,
+          ULID,
+          false,
+          true,
+        );
+        return result.kind === "ok" ? result.sandbox : undefined;
+      },
+    },
+    {
+      name: "create",
+      body: (sandbox) => ({ sandboxId: ULID, hostId: SUMMARY.hostId, sandbox }),
+      read: async () => {
+        const result = await createSandboxViaHttp(BASE, BEARER, null, {
+          os: "linux",
+          cpus: 2,
+          memoryMb: 4096,
+          diskMb: null,
+          region: null,
+          displayName: "build-box",
+          idleMinutes: null,
+          burst: true,
+          createdByHostId: null,
+          createdByAgentId: null,
+          environmentId: null,
+          destroyAfterRestingMinutes: null,
+          createdByTaskId: null,
+          clientRequestId: null,
+        });
+        return result.kind === "ok" ? result.accepted.sandbox : undefined;
+      },
+    },
+    {
+      name: "Automations read",
+      body: (sandbox) => ({ available: true, sandbox }),
+      read: async () => {
+        const result = await getSandboxAutomationViaHttp(
+          BASE,
+          BEARER,
+          null,
+          null,
+        );
+        return result.kind === "ok"
+          ? (result.automation.sandbox ?? undefined)
+          : undefined;
+      },
+    },
+    {
+      name: "Automations open",
+      body: rowBody,
+      read: async () => {
+        const result = await openSandboxAutomationViaHttp(
+          BASE,
+          BEARER,
+          null,
+          null,
+        );
+        return result.kind === "ok" ? result.sandbox : undefined;
+      },
+    },
+  ];
+
+  it.each(calls)(
+    "$name keeps true and false and leaves an unsent field absent",
+    async ({ name, body, read }) => {
+      const seen: unknown[] = [];
+      for (const sent of [{ setupBuild: true }, { setupBuild: false }, {}]) {
+        stubFetch(async () =>
+          jsonResponse(200, body({ ...SUMMARY, id: ULID, ...sent })),
+        );
+        const sandbox = await read();
+        if (sandbox === undefined) throw new Error(`${name} answered no row`);
+        seen.push("setupBuild" in sandbox ? sandbox.setupBuild : "absent");
+      }
+      expect(seen).toEqual([true, false, "absent"]);
+    },
+  );
+});
+
 describe("getSandboxAutomationViaHttp", () => {
   it("GETs the automation route with the user bearer and parses the body", async () => {
     const automationRow = { ...SUMMARY, kind: "automation" };
@@ -2036,7 +2392,13 @@ describe("ensureSandboxAwake", () => {
       }),
     );
     expect(resumed).toEqual({ kind: "awake" });
-    expect(wake).toHaveBeenLastCalledWith("sbx_1", "resume", 5_000, false);
+    expect(wake).toHaveBeenLastCalledWith(
+      "sbx_1",
+      "resume",
+      5_000,
+      false,
+      expect.any(AbortSignal),
+    );
 
     const started = await ensureSandboxAwake(
       deps({
@@ -2046,7 +2408,13 @@ describe("ensureSandboxAwake", () => {
       }),
     );
     expect(started).toEqual({ kind: "awake" });
-    expect(wake).toHaveBeenLastCalledWith("sbx_1", "start", 5_000, false);
+    expect(wake).toHaveBeenLastCalledWith(
+      "sbx_1",
+      "start",
+      5_000,
+      false,
+      expect.any(AbortSignal),
+    );
   });
 
   it("starts a released row (the Automations pod) and polls until awake", async () => {
@@ -2060,7 +2428,13 @@ describe("ensureSandboxAwake", () => {
     );
     expect(outcome).toEqual({ kind: "awake" });
     expect(wake).toHaveBeenCalledTimes(1);
-    expect(wake).toHaveBeenLastCalledWith("sbx_1", "start", 5_000, false);
+    expect(wake).toHaveBeenLastCalledWith(
+      "sbx_1",
+      "start",
+      5_000,
+      false,
+      expect.any(AbortSignal),
+    );
   });
 
   it("passes the wake what is left of its budget: the timeout minus the time already spent", async () => {
@@ -2090,7 +2464,13 @@ describe("ensureSandboxAwake", () => {
     expect(outcome).toEqual({ kind: "awake" });
     // timeoutMs 5_000 - 700.
     expect(wake).toHaveBeenCalledTimes(1);
-    expect(wake).toHaveBeenCalledWith("sbx_1", "resume", 4_300, false);
+    expect(wake).toHaveBeenCalledWith(
+      "sbx_1",
+      "resume",
+      4_300,
+      false,
+      expect.any(AbortSignal),
+    );
   });
 
   it("passes the whole budget to a wake sent the moment it starts", async () => {
@@ -2100,7 +2480,13 @@ describe("ensureSandboxAwake", () => {
       deps({ initial: suspended, wake, reads: [awake] }),
     );
 
-    expect(wake).toHaveBeenCalledWith("sbx_1", "resume", 5_000, false);
+    expect(wake).toHaveBeenCalledWith(
+      "sbx_1",
+      "resume",
+      5_000,
+      false,
+      expect.any(AbortSignal),
+    );
   });
 
   it("sends no verb to a row already coming up", async () => {
@@ -2264,6 +2650,174 @@ describe("ensureSandboxAwake", () => {
       expect(wake).toHaveBeenCalledTimes(1);
     },
   );
+
+  describe("a wake answered awake", () => {
+    const answeredRow = sandboxSummarySchema.parse({
+      ...SUMMARY,
+      wakeOperationId: WAKE_OPERATION_ID,
+      lastTransitionAt: suspended.lastTransitionAt + 1,
+    });
+
+    it.each([
+      { name: "without", waitForCapacity: false },
+      { name: "with", waitForCapacity: true },
+    ])(
+      "ends on the answer with no list read, $name a capacity wait",
+      async ({ waitForCapacity }) => {
+        const initial = waitForCapacity ? supported : suspended;
+        const base = deps({
+          initial,
+          wake: async () => ({
+            kind: "ok",
+            settled: true,
+            sandbox: answeredRow,
+            wakeOperationId: WAKE_OPERATION_ID,
+          }),
+          reads: [awake],
+        });
+        const readFacts = vi.fn(base.readFacts);
+        // The observer beside a held capacity POST is left in its first pause.
+        const sleep = vi.fn(
+          waitForCapacity
+            ? () => new Promise<void>(() => undefined)
+            : base.sleep,
+        );
+        const reported = Promise.withResolvers<void>();
+        const onAnsweredAwake = vi.fn(() => reported.promise);
+        let ended = false;
+        const outcome = ensureSandboxAwake({
+          ...base,
+          supportsCapacityWait: waitForCapacity,
+          readFacts,
+          sleep,
+          onAnsweredAwake,
+        }).finally(() => {
+          ended = true;
+        });
+
+        await vi.waitFor(() => expect(onAnsweredAwake).toHaveBeenCalled());
+        expect(onAnsweredAwake.mock.calls).toEqual([[answeredRow]]);
+        expect(ended).toBe(false);
+        reported.resolve();
+
+        expect(await outcome).toEqual({ kind: "awake" });
+        expect(readFacts).not.toHaveBeenCalled();
+        expect(sleep).toHaveBeenCalledTimes(waitForCapacity ? 1 : 0);
+      },
+    );
+
+    it("rejects the wake when taking the answered row fails", async () => {
+      const failure = new Error("row not taken");
+
+      await expect(
+        ensureSandboxAwake({
+          ...deps({
+            initial: suspended,
+            wake: async () => ({
+              kind: "ok",
+              settled: true,
+              sandbox: answeredRow,
+              wakeOperationId: WAKE_OPERATION_ID,
+            }),
+            reads: [awake],
+          }),
+          onAnsweredAwake: async () => {
+            throw failure;
+          },
+        }),
+      ).rejects.toBe(failure);
+    });
+
+    it.each([
+      {
+        name: "is not settled",
+        initial: suspended,
+        settled: false,
+        sandbox: answeredRow,
+      },
+      {
+        name: "has no row",
+        initial: suspended,
+        settled: true,
+        sandbox: undefined,
+      },
+      {
+        name: "has a row that is not awake",
+        initial: suspended,
+        settled: true,
+        sandbox: { ...answeredRow, state: "resuming" as const },
+      },
+      {
+        name: "has a frozen row",
+        initial: suspended,
+        settled: true,
+        sandbox: { ...answeredRow, frozen: true },
+      },
+      {
+        name: "has another sandbox's row",
+        initial: suspended,
+        settled: true,
+        sandbox: { ...answeredRow, id: "sbx_2" },
+      },
+      {
+        name: "has a row with no operation id",
+        initial: suspended,
+        settled: true,
+        sandbox: { ...answeredRow, wakeOperationId: undefined },
+      },
+      {
+        name: "repeats the starting row's operation id",
+        initial: { ...suspended, wakeOperationId: WAKE_OPERATION_ID },
+        settled: true,
+        sandbox: answeredRow,
+      },
+      {
+        name: "has a row that has not moved on",
+        initial: suspended,
+        settled: true,
+        sandbox: {
+          ...answeredRow,
+          lastTransitionAt: suspended.lastTransitionAt,
+        },
+      },
+      {
+        name: "has a row older than the starting one",
+        initial: suspended,
+        settled: true,
+        sandbox: {
+          ...answeredRow,
+          lastTransitionAt: suspended.lastTransitionAt - 1,
+        },
+      },
+    ])(
+      "leaves the outcome to the list when the answer $name",
+      async ({ initial, settled, sandbox }) => {
+        const base = deps({
+          initial,
+          wake: async () => ({
+            kind: "ok",
+            settled,
+            sandbox,
+            wakeOperationId: sandbox?.wakeOperationId,
+          }),
+          reads: [awake],
+        });
+        const readFacts = vi.fn(base.readFacts);
+        const onAnsweredAwake = vi.fn(async () => undefined);
+
+        const outcome = await ensureSandboxAwake({
+          ...base,
+          readFacts,
+          onAnsweredAwake,
+        });
+
+        expect(outcome).toEqual({ kind: "awake" });
+        expect(readFacts).toHaveBeenCalledTimes(1);
+        expect(base.clock.t).toBe(1_000);
+        expect(onAnsweredAwake).not.toHaveBeenCalled();
+      },
+    );
+  });
 
   describe("with the CLI signal", () => {
     const creating: SandboxDialFacts = { ...suspended, state: "creating" };
@@ -2466,7 +3020,13 @@ describe("ensureSandboxAwake", () => {
           ...deps({ initial, wake, reads: [awake] }),
           supportsCapacityWait: host,
         });
-        expect(wake).toHaveBeenCalledWith("sbx_1", "resume", 5_000, expected);
+        expect(wake).toHaveBeenCalledWith(
+          "sbx_1",
+          "resume",
+          5_000,
+          expected,
+          expect.any(AbortSignal),
+        );
       },
     );
 
@@ -2691,6 +3251,7 @@ describe("ensureSandboxAwake", () => {
             verb,
             expect.any(Number),
             true,
+            expect.any(AbortSignal),
           );
           expect(onCapacityWait).toHaveBeenCalledTimes(1);
         },
@@ -2914,6 +3475,38 @@ describe("ensureSandboxAwake", () => {
       expect(outcome.kind).toBe("failed");
       expect(onCapacityWait).not.toHaveBeenCalled();
       expect(wake).toHaveBeenCalledTimes(1);
+    });
+
+    it("aborts the wake's request signal at the request's own cutoff while the wait goes on", async () => {
+      vi.useFakeTimers();
+      try {
+        let wakeSignal: AbortSignal | undefined;
+        const base = deps({
+          initial: supported,
+          wake: (_id, _verb, _timeoutMs, _waitForCapacity, signal) => {
+            wakeSignal = signal;
+            return new Promise<SandboxVerbFetchResult>(() => undefined);
+          },
+          reads: [queued],
+        });
+        let settled = false;
+        void ensureSandboxAwake({
+          ...base,
+          supportsCapacityWait: true,
+          sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+        }).then(() => {
+          settled = true;
+        });
+
+        await vi.advanceTimersByTimeAsync(4_999);
+        expect(wakeSignal?.aborted).toBe(false);
+
+        await vi.advanceTimersByTimeAsync(1);
+        expect(wakeSignal?.aborted).toBe(true);
+        expect(settled).toBe(false);
+      } finally {
+        vi.useRealTimers();
+      }
     });
   });
 

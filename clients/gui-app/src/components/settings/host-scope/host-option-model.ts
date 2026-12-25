@@ -7,6 +7,7 @@ import {
   isSandboxAsleep,
   sandboxCapacityWait,
 } from "@traycer-clients/shared/host-client/sandbox-control";
+import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import { isRemoteHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
 import {
   formatPlatform,
@@ -104,13 +105,17 @@ export const AVAILABLE_HOST_ROW_SURFACE_STATE: HostRowSurfaceState = {
  * explanation, or explained but still clickable — which is exactly why the
  * surface state is an argument here and not a second `&&` at each container.
  */
+/** A host that is gone: removed from the registry or answered `destroyed`. */
+function isHostEnded(host: HostScopeOption): boolean {
+  return host.health.state === "removed" || host.sandbox?.state === "destroyed";
+}
+
 export function isHostOptionSelectable(
   host: HostScopeOption,
   intent: HostPickIntent,
   surfaceState: HostRowSurfaceState,
 ): boolean {
-  if (surfaceState.kind !== "available" || host.health.state === "removed")
-    return false;
+  if (surfaceState.kind !== "available" || isHostEnded(host)) return false;
   if (intent === "view") return true;
   if (host.sandbox !== null && host.sandbox.frozen) return false;
   return host.connectable || isSleepingSandboxPick(host);
@@ -475,9 +480,20 @@ export function hostOptionKindLabel(host: HostScopeOption): string {
  * Frozen is a condition shown beside the lifecycle, never in its place.
  */
 export function sandboxStateWord(sandbox: HostScopeSandbox): string {
-  if (sandbox.summary !== null && sandboxCapacityWait(sandbox.summary) !== null)
-    return WAITING_FOR_CAPACITY;
+  if (sandboxWaitingForCapacity(sandbox) !== null) return WAITING_FOR_CAPACITY;
   return hostSandboxStateWord(sandbox.state);
+}
+
+/**
+ * The summary of a sandbox waiting for capacity, only while the list row is
+ * the lifecycle's source: once the registry speaks for it, the row is older.
+ */
+export function sandboxWaitingForCapacity(
+  sandbox: HostScopeSandbox,
+): SandboxSummary | null {
+  const { summary } = sandbox;
+  if (summary === null || sandbox.lifecycleFromRegistry === true) return null;
+  return sandboxCapacityWait(summary) === null ? null : summary;
 }
 
 /**
@@ -486,9 +502,10 @@ export function sandboxStateWord(sandbox: HostScopeSandbox): string {
  * - `personal`: the user's own machines, the list's first group.
  * - `team-computer`: a physical computer under its owning team.
  * - `sandbox`: a personal or team sandbox a person can start work on.
- * - `agent-sandbox`: a burst sandbox an agent created for one task. Shown ONLY
- *   by the host list, in a collapsed sub-group; never offered by a picker,
- *   where starting work on it would outlive the task it was made for.
+ * - `agent-sandbox`: a burst sandbox an agent created for one task. The host
+ *   list shows it in a collapsed sub-group. A picker lists it after every
+ *   other host, and a picker with a short list keeps it out of that list:
+ *   work started on it ends when the sandbox does.
  * - `hidden`: left out of this list.
  *
  * The Automations host (`kind: "automation"`) runs shells and refuses
@@ -496,10 +513,13 @@ export function sandboxStateWord(sandbox: HostScopeSandbox): string {
  * no list offers it: it is reached by its `automation` alias and listed on
  * the configuration's Sandboxes page.
  *
- * `listsAgentSandboxes` is the host list (Settings), every other surface is a
- * picker. A picker fails CLOSED on a sandbox whose control-plane row has not
- * answered (`summary === null`): until `GET /api/sandboxes` says it is not
- * burst, it might be, and a burst sandbox offered once is the leak.
+ * A sandbox building a setup image (`setupBuild`) stays out of every picker:
+ * the server removes it when the build ends.
+ *
+ * `forHostList` is the host list (Settings), every other surface is a
+ * picker. A picker fails CLOSED on a sandbox no host row stands for yet, and
+ * on one whose control-plane row has not answered (`summary === null`): until
+ * `GET /api/sandboxes` says it is not the Automations host, it might be.
  *
  * The server pool (`kind: "pool"`) is hidden from every list: it serves the
  * cloud's own read paths and is not a machine anyone picks or manages.
@@ -513,21 +533,20 @@ export type HostPickerGroup =
 
 export function hostOptionPickerGroup(
   host: HostScopeOption,
-  listsAgentSandboxes: boolean,
+  forHostList: boolean,
 ): HostPickerGroup {
-  if (host.health.state === "removed" || host.entry?.kind === "pool")
-    return "hidden";
+  if (isHostEnded(host) || host.entry?.kind === "pool") return "hidden";
   if (host.sandbox === null) {
     return hostOptionTeamOwner(host) === null ? "personal" : "team-computer";
   }
   // A sandbox no host row stands for yet: never offered as a
   // host. The host list groups it by the rules below, like any sandbox.
-  if (!listsAgentSandboxes && isUnenrolledSandboxOption(host)) return "hidden";
+  if (!forHostList && isUnenrolledSandboxOption(host)) return "hidden";
   const summary = host.sandbox.summary;
-  if (summary === null) return listsAgentSandboxes ? "sandbox" : "hidden";
+  if (summary === null) return forHostList ? "sandbox" : "hidden";
   if (summary.kind === "automation") return "hidden";
-  if (summary.burst) return listsAgentSandboxes ? "agent-sandbox" : "hidden";
-  return "sandbox";
+  if (!forHostList && summary.setupBuild === true) return "hidden";
+  return summary.burst ? "agent-sandbox" : "sandbox";
 }
 
 /**
@@ -581,7 +600,7 @@ interface MutableTeamGroup {
  */
 export function groupHostOptions(
   hosts: readonly HostScopeOption[],
-  listsAgentSandboxes: boolean,
+  forHostList: boolean,
   keepHostId: string | null,
 ): HostPickerGroups {
   const personal: HostScopeOption[] = [];
@@ -589,7 +608,7 @@ export function groupHostOptions(
   const agentSandboxes: HostScopeOption[] = [];
   const teams = new Map<string, MutableTeamGroup>();
   for (const host of hosts) {
-    const group = hostOptionPickerGroup(host, listsAgentSandboxes);
+    const group = hostOptionPickerGroup(host, forHostList);
     const owner = hostOptionTeamOwner(host);
     let target = { computers: personal, sandboxes, agentSandboxes };
     if (owner !== null) {
@@ -607,7 +626,7 @@ export function groupHostOptions(
       target.computers.push(host);
     else if (group === "sandbox") target.sandboxes.push(host);
     else if (group === "agent-sandbox") target.agentSandboxes.push(host);
-    else if (host.hostId === keepHostId && host.health.state !== "removed")
+    else if (host.hostId === keepHostId && !isHostEnded(host))
       target.sandboxes.push(host);
   }
   return {
@@ -632,7 +651,7 @@ export function groupHostOptions(
 /**
  * {@link groupHostOptions} flattened for a surface that draws one flat list
  * (the browser sidebar, a sweep): personal hosts first, then the person's own
- * pickable sandboxes, then each team's in team order, never a burst one.
+ * sandboxes, then each team's in team order, then agent-created sandboxes.
  */
 export function pickableHostOptions(
   hosts: readonly HostScopeOption[],
@@ -643,5 +662,7 @@ export function pickableHostOptions(
     ...groups.personal,
     ...groups.sandboxes,
     ...groups.teams.flatMap((team) => [...team.computers, ...team.sandboxes]),
+    ...groups.agentSandboxes,
+    ...groups.teams.flatMap((team) => team.agentSandboxes),
   ];
 }

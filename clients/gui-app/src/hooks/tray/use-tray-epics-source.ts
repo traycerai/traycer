@@ -45,6 +45,7 @@ export function useTrayEpicsSource(): void {
     useHistoryQuery({
       search: DEFAULT_HISTORY_SEARCH,
       nowMs,
+      filterOptions: false,
     });
   // This source stays mounted while History is closed. Share the panel's
   // bounded activity reconciliation so its cached Recent page and tray order

@@ -1,0 +1,623 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { TaskMoveCall } from "@traycer-clients/shared/host-client/task-move";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import { useTaskMoveSetupStore } from "@/stores/task-move/task-move-setup-store";
+import { useTabsStore } from "@/stores/tabs/store";
+import {
+  moveDraftKey,
+  useTaskMoveDialogStore,
+} from "@/stores/task-move/task-move-dialog-store";
+import type { MoveInputs } from "@/lib/task-move/task-move-overview";
+import {
+  buildPreMoveSetup,
+  type DestinationSecretsRead,
+} from "@/lib/task-move/task-move-dependencies";
+import { INPUTS } from "@/lib/task-move/__tests__/task-move-fixtures";
+import { Dialog, DialogContent } from "@/components/ui/dialog";
+import { TaskMoveSetupDetailsView } from "../task-move-views";
+
+const harness = vi.hoisted(() => ({
+  taskMove: vi.fn<(call: TaskMoveCall) => Promise<unknown>>(),
+  inputs: null as MoveInputs | null,
+  refreshDestinationSetup: vi.fn(),
+  recheckingSources: false,
+  pathname: "/",
+  search: "",
+  navigate: vi.fn(),
+}));
+
+vi.mock("@tanstack/react-router", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@tanstack/react-router")>()),
+  useNavigate: () => harness.navigate,
+  useRouterState: (options: {
+    readonly select: (state: {
+      readonly location: { readonly pathname: string; readonly search: string };
+    }) => unknown;
+  }) =>
+    options.select({
+      location: { pathname: harness.pathname, search: harness.search },
+    }),
+}));
+vi.mock("@/lib/host", () => ({
+  useHostBinding: () => ({ auth: { taskMove: harness.taskMove } }),
+}));
+vi.mock("@/lib/settings-navigation", () => ({
+  navigateToSettingsSection: (section: string) => {
+    harness.navigate(section);
+    return true;
+  },
+  closeSystemOverlay: vi.fn(),
+}));
+vi.mock("@/hooks/chats/use-cloud-chat-queries", () => ({
+  useCloudChatViewerId: () => "user-me",
+}));
+vi.mock("@/hooks/task-move/use-task-move-reads", () => ({
+  useTaskMoveReads: () => ({
+    inputs: harness.inputs,
+    loading: false,
+    recheckingSources: harness.recheckingSources,
+    failed: false,
+    outsideOwner: false,
+    refreshDestinationSetup: harness.refreshDestinationSetup,
+  }),
+}));
+
+const { TaskMoveDialogHost } = await import("../task-move-dialog");
+let queryClient: QueryClient;
+
+function mount() {
+  const view = render(
+    <QueryClientProvider client={queryClient}>
+      <TaskMoveDialogHost />
+    </QueryClientProvider>,
+  );
+  useTaskMoveDialogStore.getState().openOverview({
+    taskId: "task-1",
+    taskTitle: "Checkout latency",
+    environmentId: "env-acme",
+    teamName: "Acme Platform",
+  });
+  return view;
+}
+
+beforeEach(() => {
+  queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  useAuthStore.setState({ status: "signed-in" });
+  useTaskMoveDialogStore.setState(
+    useTaskMoveDialogStore.getInitialState(),
+    true,
+  );
+  harness.inputs = {
+    ...INPUTS,
+    sources: INPUTS.sources.filter((source) => source.state === "ok"),
+  };
+  harness.refreshDestinationSetup.mockReset();
+  harness.recheckingSources = false;
+  harness.pathname = "/";
+  harness.search = "";
+  harness.navigate.mockReset();
+  useTaskMoveSetupStore.setState((state) => ({
+    ...state,
+    records: new Map(),
+    dismissedKeys: new Set(),
+  }));
+  useTabsStore.setState(useTabsStore.getInitialState(), true);
+  harness.taskMove.mockReset();
+  harness.taskMove.mockImplementation((call) =>
+    Promise.resolve(
+      call.op === "preview"
+        ? { kind: "preview", preview: harness.inputs?.preview ?? null }
+        : { kind: "move", move: null, startsAllowed: true },
+    ),
+  );
+});
+
+afterEach(() => {
+  cleanup();
+  queryClient.clear();
+  useTaskMoveDialogStore.getState().reset();
+  const setup = useTaskMoveSetupStore.getState();
+  useTaskMoveSetupStore.setState({
+    ...setup,
+    records: new Map(),
+    dismissedKeys: new Set(),
+  });
+});
+
+describe("task move review", () => {
+  it("renders one review screen with the inline Computer select and no secret or OAuth editor", async () => {
+    mount();
+    expect(
+      await screen.findByRole("combobox", { name: "Computer" }),
+    ).toBeTruthy();
+    expect(screen.getByTestId("task-move-overview")).toBeTruthy();
+    expect(screen.queryByLabelText(/Add secret/i)).toBeNull();
+    expect(screen.queryByLabelText(/OAuth/i)).toBeNull();
+  });
+
+  it("keeps a suspended sandbox selectable and says moving will not wake it", async () => {
+    const currentInputs = harness.inputs;
+    if (currentInputs === null) throw new Error("expected loaded move inputs");
+    harness.inputs = {
+      ...currentInputs,
+      targets: [
+        {
+          hostId: "sandbox-1",
+          label: "Build sandbox",
+          sandbox: true,
+          providerIds: null,
+          off: false,
+          sandboxState: "suspended",
+        },
+      ],
+    };
+    mount();
+    expect(await screen.findByText("Moving won’t wake it.")).toBeTruthy();
+    expect(screen.getByTestId("task-move-start")).toHaveProperty(
+      "disabled",
+      false,
+    );
+  });
+
+  it("refreshes destination setup and keeps private choices through Details and Done", async () => {
+    const user = userEvent.setup();
+    harness.inputs = INPUTS;
+    mount();
+    await user.click(await screen.findByRole("button", { name: "Share some" }));
+    await user.click(await screen.findByText("Flame graph scratch"));
+    await user.click(screen.getByRole("button", { name: "Details" }));
+    await user.click(
+      await screen.findByTestId("task-move-details-check-again"),
+    );
+    expect(harness.refreshDestinationSetup).toHaveBeenCalledTimes(1);
+    await user.click(await screen.findByRole("button", { name: "Done" }));
+    const details = screen.getByRole("button", { name: "Details" });
+    expect(document.activeElement).toBe(details);
+    expect(
+      useTaskMoveDialogStore
+        .getState()
+        .draftsByKey.get(moveDraftKey("task-1", "env-acme"))
+        ?.privateTicked.has("c-scratch"),
+    ).toBe(true);
+  });
+
+  it.each([
+    ["editable destination", true, false, true],
+    ["viewer destination", false, false, false],
+    ["transport read-only destination", true, true, false],
+  ] as const)(
+    "shows Slack Open Connectors only for %s",
+    async (_name, canEdit, transportReadOnly, visible) => {
+      const currentInputs = harness.inputs;
+      if (currentInputs === null || currentInputs.preview === null)
+        throw new Error("expected loaded preview");
+      harness.inputs = {
+        ...currentInputs,
+        destinationAccess: { canEdit, transportReadOnly },
+        preview: {
+          ...currentInputs.preview,
+          bindingImpacts: [
+            {
+              chatId: "c-api",
+              provider: "slack",
+              scopeLabel: "#eng",
+              outcome: "may_pause",
+              canConnectToPrevent: true,
+            },
+          ],
+        },
+      };
+      const user = userEvent.setup();
+      mount();
+      await user.click(await screen.findByRole("button", { name: "Details" }));
+      const connectorButton = screen.queryByRole("button", {
+        name: "Open Connectors ↗",
+      });
+      expect(connectorButton !== null).toBe(visible);
+    },
+  );
+
+  it("opens the setup details breadcrumb without inline secret or OAuth controls", async () => {
+    const user = userEvent.setup();
+    mount();
+    await user.click(await screen.findByRole("button", { name: "Details" }));
+    expect(await screen.findByText(/Integrations & secrets/)).toBeTruthy();
+    expect(screen.queryByLabelText(/Add secret/i)).toBeNull();
+    expect(screen.queryByLabelText(/OAuth/i)).toBeNull();
+  });
+
+  it("shows a link that keeps running without pause guidance beside one that will pause", async () => {
+    const inputs = harness.inputs;
+    if (inputs === null || inputs.preview === null)
+      throw new Error("expected move preview");
+    harness.inputs = {
+      ...inputs,
+      preview: {
+        ...inputs.preview,
+        bindingImpacts: [
+          {
+            chatId: "c-api",
+            provider: "linear",
+            scopeLabel: "OPS Operations",
+            outcome: "may_pause",
+            keepsRunning: true,
+            canConnectToPrevent: false,
+          },
+          {
+            chatId: "c-api",
+            provider: "linear",
+            scopeLabel: "ENG Engineering",
+            outcome: "will_pause",
+            canConnectToPrevent: false,
+          },
+        ],
+      },
+    };
+    const user = userEvent.setup();
+    mount();
+    await user.click(await screen.findByRole("button", { name: "Details" }));
+    const kept = (await screen.findByText("Linear · OPS Operations")).closest(
+      "li",
+    );
+    expect(kept?.textContent).toContain("Keeps running");
+    expect(kept?.textContent).not.toContain(
+      "Recreate in Bot Settings after move",
+    );
+    const paused = screen.getByText("Linear · ENG Engineering").closest("li");
+    expect(paused?.textContent).toContain("Will pause");
+  });
+
+  it("shows the workspace re-linking guidance and a real Slack controls summary", async () => {
+    const inputs = harness.inputs;
+    if (inputs === null || inputs.preview === null)
+      throw new Error("expected move preview");
+    harness.inputs = {
+      ...inputs,
+      preview: {
+        ...inputs.preview,
+        bindingImpacts: [
+          {
+            chatId: "c-api",
+            provider: "slack",
+            scopeLabel: "#eng",
+            outcome: "may_pause",
+            canConnectToPrevent: true,
+          },
+          {
+            chatId: "c-api",
+            provider: "discord",
+            scopeLabel: "#ops",
+            outcome: "may_pause",
+            canConnectToPrevent: true,
+          },
+        ],
+      },
+    };
+    harness.recheckingSources = true;
+    const user = userEvent.setup();
+    mount();
+    await user.click(await screen.findByRole("button", { name: "Details" }));
+    expect(document.body.textContent).toContain(
+      "Re-links if workspace matches; otherwise pauses",
+    );
+    expect(
+      screen.getByRole("button", { name: "Open Connectors ↗" }),
+    ).toBeTruthy();
+    expect(
+      screen
+        .getByTestId("task-move-details-check-again")
+        .querySelectorAll("span").length,
+    ).toBeGreaterThan(0);
+  });
+
+  it("discards saved setup and invalidates preview on a definite start refusal", async () => {
+    const user = userEvent.setup();
+    harness.taskMove.mockImplementation((call) => {
+      if (call.op === "preview")
+        return Promise.resolve({
+          kind: "preview",
+          preview: harness.inputs?.preview ?? null,
+        });
+      if (call.op === "start")
+        return Promise.resolve({ kind: "refused", code: "CHAT_NOT_MOVABLE" });
+      return Promise.resolve({ kind: "move", move: null, startsAllowed: true });
+    });
+    mount();
+    await waitFor(() =>
+      expect(screen.getByTestId("task-move-start")).toHaveProperty(
+        "disabled",
+        false,
+      ),
+    );
+    const previewsBefore = harness.taskMove.mock.calls.filter(
+      ([call]) => call.op === "preview",
+    ).length;
+    await user.click(screen.getByTestId("task-move-start"));
+    await waitFor(() =>
+      expect(useTaskMoveSetupStore.getState().records.size).toBe(0),
+    );
+    await waitFor(() =>
+      expect(
+        harness.taskMove.mock.calls.filter(([call]) => call.op === "preview")
+          .length,
+      ).toBeGreaterThan(previewsBefore),
+    );
+  });
+
+  it("locks Close while starting and keeps setup pending after a transport failure", async () => {
+    const user = userEvent.setup();
+    let failStart: (error: Error) => void = () => undefined;
+    harness.taskMove.mockImplementation((call) => {
+      if (call.op === "preview")
+        return Promise.resolve({
+          kind: "preview",
+          preview: harness.inputs?.preview ?? null,
+        });
+      if (call.op === "start") {
+        return new Promise((_resolve, reject) => {
+          failStart = reject;
+        });
+      }
+      return Promise.resolve({ kind: "move", move: null, startsAllowed: true });
+    });
+    mount();
+    await waitFor(() =>
+      expect(screen.getByTestId("task-move-start")).toHaveProperty(
+        "disabled",
+        false,
+      ),
+    );
+    await user.click(screen.getByTestId("task-move-start"));
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Close" })).toHaveProperty(
+        "disabled",
+        true,
+      ),
+    );
+    expect(useTaskMoveSetupStore.getState().records.size).toBe(1);
+    failStart(new Error("network down"));
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Close" })).toHaveProperty(
+        "disabled",
+        false,
+      ),
+    );
+    expect(useTaskMoveSetupStore.getState().records.size).toBe(1);
+  });
+
+  it("suspends in Settings and resumes on Details with refreshed reads on the same route", async () => {
+    const inputs = harness.inputs;
+    if (inputs === null || inputs.preview === null)
+      throw new Error("expected move inputs");
+    harness.inputs = {
+      ...inputs,
+      preview: {
+        ...inputs.preview,
+        bindingImpacts: [
+          {
+            chatId: "c-api",
+            provider: "slack",
+            scopeLabel: "#eng",
+            outcome: "may_pause",
+            canConnectToPrevent: true,
+          },
+        ],
+      },
+    };
+    const user = userEvent.setup();
+    const view = mount();
+    await user.click(await screen.findByRole("button", { name: "Details" }));
+    await user.click(
+      await screen.findByRole("button", { name: "Open Connectors ↗" }),
+    );
+    expect(
+      useTaskMoveDialogStore.getState().suspendedForConnectors,
+    ).not.toBeNull();
+    expect(harness.navigate).toHaveBeenCalledWith("mcp-servers");
+    harness.pathname = "/settings";
+    view.rerender(
+      <QueryClientProvider client={queryClient}>
+        <TaskMoveDialogHost />
+      </QueryClientProvider>,
+    );
+    harness.pathname = "/";
+    view.rerender(
+      <QueryClientProvider client={queryClient}>
+        <TaskMoveDialogHost />
+      </QueryClientProvider>,
+    );
+    expect(await screen.findByTestId("task-move-setup-details")).toBeTruthy();
+    await waitFor(() =>
+      expect(harness.refreshDestinationSetup).toHaveBeenCalled(),
+    );
+  });
+
+  it("purges suspended choices when Settings returns on another route or a new move replaces it", async () => {
+    const inputs = harness.inputs;
+    if (inputs === null || inputs.preview === null)
+      throw new Error("expected move inputs");
+    harness.inputs = {
+      ...inputs,
+      preview: {
+        ...inputs.preview,
+        bindingImpacts: [
+          {
+            chatId: "c-api",
+            provider: "slack",
+            scopeLabel: "#eng",
+            outcome: "may_pause",
+            canConnectToPrevent: true,
+          },
+        ],
+      },
+    };
+    const user = userEvent.setup();
+    const view = mount();
+    await user.click(await screen.findByRole("button", { name: "Details" }));
+    await user.click(
+      await screen.findByRole("button", { name: "Open Connectors ↗" }),
+    );
+    const draftKey = moveDraftKey("task-1", "env-acme");
+    expect(useTaskMoveDialogStore.getState().draftsByKey.has(draftKey)).toBe(
+      true,
+    );
+    harness.pathname = "/settings";
+    view.rerender(
+      <QueryClientProvider client={queryClient}>
+        <TaskMoveDialogHost />
+      </QueryClientProvider>,
+    );
+    harness.pathname = "/epics/task-2/chat";
+    view.rerender(
+      <QueryClientProvider client={queryClient}>
+        <TaskMoveDialogHost />
+      </QueryClientProvider>,
+    );
+    expect(useTaskMoveDialogStore.getState().suspendedForConnectors).toBeNull();
+    expect(useTaskMoveDialogStore.getState().draftsByKey.has(draftKey)).toBe(
+      false,
+    );
+    useTaskMoveDialogStore.getState().openOverview({
+      taskId: "task-1",
+      taskTitle: "Checkout latency",
+      environmentId: "env-acme",
+      teamName: "Acme Platform",
+    });
+    await user.click(await screen.findByRole("button", { name: "Details" }));
+    await user.click(
+      await screen.findByRole("button", { name: "Open Connectors ↗" }),
+    );
+    useTaskMoveDialogStore.getState().openOverview({
+      taskId: "task-2",
+      taskTitle: "Other task",
+      environmentId: "env-other",
+      teamName: "Other",
+    });
+    expect(useTaskMoveDialogStore.getState().suspendedForConnectors).toBeNull();
+    expect(useTaskMoveDialogStore.getState().draftsByKey.has(draftKey)).toBe(
+      false,
+    );
+  });
+
+  it("resumes after a split-pane Settings tab closes on the same route", async () => {
+    const inputs = harness.inputs;
+    if (inputs === null || inputs.preview === null)
+      throw new Error("expected move inputs");
+    harness.inputs = {
+      ...inputs,
+      preview: {
+        ...inputs.preview,
+        bindingImpacts: [
+          {
+            chatId: "c-api",
+            provider: "slack",
+            scopeLabel: "#eng",
+            outcome: "may_pause",
+            canConnectToPrevent: true,
+          },
+        ],
+      },
+    };
+    const user = userEvent.setup();
+    const view = mount();
+    await user.click(await screen.findByRole("button", { name: "Details" }));
+    await user.click(
+      await screen.findByRole("button", { name: "Open Connectors ↗" }),
+    );
+    const tabs = useTabsStore.getState();
+    useTabsStore.setState({
+      ...tabs,
+      activeItemId: "split-settings",
+      items: [
+        {
+          kind: "split",
+          id: "split-settings",
+          left: { kind: "tab", ref: { kind: "epic", id: "task-1" } },
+          right: { kind: "tab", ref: { kind: "settings", id: "settings" } },
+          focusedSide: "left",
+          routeBackingSide: "left",
+          leftRatio: 0.5,
+        },
+      ],
+    });
+    view.rerender(
+      <QueryClientProvider client={queryClient}>
+        <TaskMoveDialogHost />
+      </QueryClientProvider>,
+    );
+    expect(
+      useTaskMoveDialogStore.getState().suspendedForConnectors,
+    ).not.toBeNull();
+    const splitState = useTabsStore.getState();
+    useTabsStore.setState({ ...splitState, items: [], activeItemId: null });
+    view.rerender(
+      <QueryClientProvider client={queryClient}>
+        <TaskMoveDialogHost />
+      </QueryClientProvider>,
+    );
+    expect(await screen.findByTestId("task-move-setup-details")).toBeTruthy();
+    await waitFor(() =>
+      expect(harness.refreshDestinationSetup).toHaveBeenCalled(),
+    );
+  });
+});
+
+describe("the setup details of a move", () => {
+  function details(destinationSecrets: DestinationSecretsRead): string {
+    const bot = { chatId: "a", title: "Alpha", appearance: null };
+    render(
+      <Dialog open>
+        <DialogContent>
+          <TaskMoveSetupDetailsView
+            breadcrumbLabel="Move to Acme"
+            destinationLabel="Acme"
+            setup={buildPreMoveSetup({
+              movingBots: [bot],
+              sourceFactsByChatId: new Map([
+                ["a", { requestedSecrets: ["STRIPE_KEY"], mcpServers: [] }],
+              ]),
+              bindingImpacts: [],
+              destination: {
+                label: "Acme",
+                kind: "team",
+                canEdit: true,
+                transportReadOnly: false,
+                targetHost: { label: "MacBook", sandbox: false },
+                secretsReachComputers: true,
+              },
+              destinationSecrets,
+              destinationConnectors: {
+                services: { status: "ok", services: [] },
+                servers: { status: "ok", servers: [] },
+              },
+            })}
+            rechecking={false}
+            focusCrumb={false}
+            onBack={vi.fn()}
+            onCheckAgain={vi.fn()}
+            onOpenConnectors={vi.fn()}
+          />
+        </DialogContent>
+      </Dialog>,
+    );
+    return screen.getByTestId("task-move-setup-details").textContent;
+  }
+
+  it("says that everything is configured only once the destination's secrets are read", () => {
+    const configured = "Everything moving bots use is configured in Acme.";
+    const reading = details({ status: "loading" });
+    expect(reading).toContain("Checking the setup in Acme…");
+    expect(reading).not.toContain(configured);
+    cleanup();
+
+    const names = new Set(["STRIPE_KEY"]);
+    expect(details({ status: "ok", names, computerNames: names })).toContain(
+      configured,
+    );
+  });
+});

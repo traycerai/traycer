@@ -12,6 +12,7 @@ import {
   bindingWithDirectory,
   waitForButton,
   newQueryClient,
+  panelElement,
   renderPanel,
   multiVersionManifest,
   installRecord,
@@ -28,10 +29,13 @@ import {
   renderUpdatesHookWithWritable,
 } from "@/components/settings/panels/__tests__/host-overview-updates-fixture";
 import type { ReactNode } from "react";
+import { ConfigurationSourceContext } from "@/components/settings/environment/configuration-source";
+import { teamConfigSource } from "@/components/settings/panels/__tests__/team-config-source-fixture";
 import {
   act,
   cleanup,
   fireEvent,
+  render,
   renderHook,
   screen,
   waitFor,
@@ -109,6 +113,8 @@ import {
 } from "@/lib/sandboxes/__tests__/sandbox-host-directory-fixture";
 import {
   buildOverviewHostFixture,
+  hostUpdateAttempt,
+  parkedHostStatus,
   selectHostOverviewTab,
 } from "@/components/settings/panels/__tests__/host-overview-test-support";
 import { hostQueryKeys } from "@/lib/query-keys";
@@ -420,6 +426,7 @@ function renderTransportUpdatesHook(
         checkDegrade: null,
         installDegrade: null,
         busy: false,
+        inFlight: false,
         writable: true,
         incarnation: "transport-settings-test",
         foregroundUpdateLine: null,
@@ -1092,21 +1099,23 @@ describe("Overview updates — CLI floor remedy", () => {
       await queryClient.invalidateQueries();
     });
     await waitFor(() => expect(checks).toBeGreaterThan(checksBeforeFailure));
-    // checks=4: the check itself now fails (`cli-failed`), so there is no
-    // manifest to derive a remedy or an offer from — no floor, no fix, and
-    // (still in flight, no debt) no answer sentence at all. Only the
-    // failed line is assertable here; deleting only the guarded
-    // checkRefutesForceRefusal/setForceRefusal(null) retirement block would
-    // keep every earlier repair assertion green but revive the old floor
-    // text on this later failed check, so this negative current-failure pin
-    // must turn RED under that concrete ablation.
+    // checks=4: the check itself now fails (`cli-failed`), dropping
+    // `actionableManifest` (so Force update… withdraws) while withholding the
+    // catalog check failure in flight. Because `retireForceRefusalIfRefuted`
+    // retired `forceRefusal` on `checks=3`, `attemptFailureDescription` stays
+    // null too — deleting that retirement block would keep every earlier repair
+    // assertion green, then revive the old floor refusal into
+    // `attemptFailureDescription` (`host-overview-update-attempt-failed`) once
+    // this failed check loses the catalog.
     await waitFor(() => {
-      const notice = screen.getByTestId("host-overview-update-attempt-failed");
-      expect(notice.textContent).toBe(
-        "host-a's Traycer CLI couldn't complete the request.",
-      );
-      expect(notice.textContent).not.toContain("needs Traycer CLI");
+      expect(
+        screen.queryByTestId("host-overview-operation-force-update"),
+      ).toBeNull();
     });
+    expect(
+      screen.queryByTestId("host-overview-update-attempt-failed"),
+    ).toBeNull();
+    expect(screen.queryByTestId("host-overview-answer-card")).toBeNull();
     expect(screen.queryByTestId("host-overview-updates")).toBeNull();
     expect(installCalls).toEqual([]);
   });
@@ -1590,6 +1599,21 @@ describe("Overview updates — CLI floor remedy", () => {
   });
 });
 
+async function waitForCheckSettled(
+  queryClient: QueryClient,
+  hostId: string,
+): Promise<void> {
+  await waitFor(() => {
+    const queries = queryClient.getQueryCache().findAll({
+      queryKey: hostQueryKeys.methodScope(hostId, "host.update.check"),
+    });
+    expect(queries.some((query) => query.state.status === "success")).toBe(
+      true,
+    );
+  });
+  await act(async () => {});
+}
+
 // A FIRST `host.update.check` that settles with no catalog and a
 // failure (`cli-failed` / `invalid-output`) is a SETTLED answer, not a still-
 // pending one. `describeCheckState` used to fall through this exact input
@@ -1603,21 +1627,6 @@ describe("Overview updates — CLI floor remedy", () => {
 // reason in the footer. The control is a check that never settles, to pin the genuine first-load arm this fix must
 // leave alone: a QUIET answer, so no card, with Check now spinning instead.
 describe("Overview updates — a settled first check with no catalog (T2 fixup 1)", () => {
-  async function waitForCheckSettled(
-    queryClient: QueryClient,
-    hostId: string,
-  ): Promise<void> {
-    await waitFor(() => {
-      const queries = queryClient.getQueryCache().findAll({
-        queryKey: hostQueryKeys.methodScope(hostId, "host.update.check"),
-      });
-      expect(queries.some((query) => query.state.status === "success")).toBe(
-        true,
-      );
-    });
-    await act(async () => {});
-  }
-
   it("a first check answering invalid-output settles as check-failed, not Checking…", async () => {
     const fixture = buildOverviewHostFixture({
       hostId: "host-a",
@@ -1725,6 +1734,205 @@ describe("Overview updates — a settled first check with no catalog (T2 fixup 1
     expect(
       screen.queryByTestId("host-overview-update-attempt-failed"),
     ).toBeNull();
+  });
+});
+
+describe("Overview updates — catalog check failures withheld while an update is in flight", () => {
+  it("withholds a cli-failed check above a parked automatic update's ready Restart row", async () => {
+    const operation = hostUpdateAttempt({
+      attemptId: "attempt-auto-park",
+      generation: 1,
+      sequence: 2,
+      targetVersion: "1.6.0",
+      trigger: "automatic",
+      phase: "waiting-for-work",
+      execution: "parked",
+      continuation: "resume-apply",
+      liveness: "parked",
+      busySessionCount: 1,
+    });
+    const fixture = buildOverviewHostFixture({
+      hostId: "host-a",
+      isLocalMachine: false,
+      hostVersion: "1.5.0",
+      installation: managedInstallation(
+        installRecord("1.5.0", null),
+        stagedRecord("1.6.0"),
+      ),
+      overrideHandlers: {
+        "host.status": () => ({
+          ...parkedHostStatus(operation, true, 1),
+          updateProgress: { state: "updating" as const, error: null },
+        }),
+        "host.update.check": () =>
+          Promise.resolve({ outcome: "cli-failed" as const }),
+      },
+    });
+    recordOverviewHostMethods(
+      "host-a",
+      [...ALL_OVERVIEW_METHODS, "host.update.continue", "host.update.activate"],
+      2,
+      6,
+    );
+    hostBindingMock.current = bindingWith(fixture.client);
+    scopeOverrides.current = {
+      ...scopeFrom("host-a", fixture),
+      host: hostScopeOptionFixture({
+        hostId: "host-a",
+        isLocalMachine: false,
+        connectable: true,
+      }),
+    };
+    const { queryClient } = renderPanel();
+    await selectHostOverviewTab("updates");
+
+    await waitForCheckSettled(queryClient, "host-a");
+
+    const row = await screen.findByTestId("host-overview-machine-update-row");
+    expect(
+      within(row).getByTestId("host-overview-machine-update-state").textContent,
+    ).toBe("v1.6.0 ready");
+    expect(
+      within(row)
+        .getByRole("button", { name: "Restart" })
+        .hasAttribute("disabled"),
+    ).toBe(false);
+    expect(screen.queryByTestId("host-overview-answer-card")).toBeNull();
+    expect(
+      screen.queryByTestId("host-overview-update-attempt-failed"),
+    ).toBeNull();
+    expect(screen.queryByTestId("host-overview-update-check")).toBeNull();
+  });
+
+  it("withholds a cli-failed check while an update is verifying after restart", async () => {
+    const operation = hostUpdateAttempt({
+      attemptId: "attempt-verifying",
+      generation: 1,
+      sequence: 4,
+      targetVersion: "1.6.0",
+      trigger: "automatic",
+      phase: "verifying",
+      execution: "active",
+      continuation: null,
+      liveness: "active",
+      busySessionCount: null,
+    });
+    const fixture = buildOverviewHostFixture({
+      hostId: "host-a",
+      isLocalMachine: false,
+      hostVersion: "1.6.0",
+      overrideHandlers: {
+        "host.status": () => ({
+          ...parkedHostStatus(operation, false, 0),
+          hostVersion: "1.6.0",
+          updateProgress: { state: "updating" as const, error: null },
+        }),
+        "host.update.check": () =>
+          Promise.resolve({ outcome: "cli-failed" as const }),
+      },
+    });
+    recordOverviewHostMethods(
+      "host-a",
+      [...ALL_OVERVIEW_METHODS, "host.update.continue", "host.update.activate"],
+      2,
+      6,
+    );
+    hostBindingMock.current = bindingWith(fixture.client);
+    scopeOverrides.current = {
+      ...scopeFrom("host-a", fixture),
+      host: hostScopeOptionFixture({
+        hostId: "host-a",
+        isLocalMachine: false,
+        connectable: true,
+      }),
+    };
+    const { queryClient } = renderPanel();
+    await selectHostOverviewTab("updates");
+
+    await waitForCheckSettled(queryClient, "host-a");
+
+    const card = await screen.findByTestId("host-overview-operation-card");
+    expect(
+      within(card).getByTestId("host-overview-operation-phase").textContent,
+    ).toContain("Verifying");
+    expect(screen.queryByTestId("host-overview-answer-card")).toBeNull();
+    expect(
+      screen.queryByTestId("host-overview-update-attempt-failed"),
+    ).toBeNull();
+    expect(screen.queryByTestId("host-overview-update-check")).toBeNull();
+  });
+
+  it("control: still renders data-answer='failed-attempt' for a refused Force update… during a parked update after a cli-failed check", async () => {
+    let checks = 0;
+    const installCalls: Array<{ version: string; force: boolean }> = [];
+    const fixture = buildOverviewHostFixture({
+      hostId: "host-a",
+      isLocalMachine: true,
+      busy: true,
+      busySessionCount: 1,
+      hostVersion: "1.5.0",
+      installation: managedInstallation(
+        installRecord("1.5.0", null),
+        stagedRecord("1.6.0"),
+      ),
+      overrideHandlers: {
+        "host.update.check": () => {
+          checks += 1;
+          if (checks >= 2) {
+            return Promise.resolve({ outcome: "cli-failed" as const });
+          }
+          return Promise.resolve({
+            outcome: "ok" as const,
+            effectiveIncludePreReleases: false,
+            includePreReleasesSource: "stable-default" as const,
+            manifest: multiVersionManifest(["1.6.0"]),
+          });
+        },
+        "host.update.install": (request) => {
+          installCalls.push({ version: request.version, force: request.force });
+          return { outcome: "accepted" as const, attemptId: null };
+        },
+      },
+    });
+    recordNegotiatedHostMethods("host-a", ALL_OVERVIEW_METHODS);
+    hostBindingMock.current = bindingWith(fixture.client);
+    scopeOverrides.current = scopeFrom("host-a", fixture);
+    const { queryClient } = renderPanel();
+    await selectHostOverviewTab("updates");
+
+    fireEvent.click(
+      await screen.findByTestId("host-overview-operation-force-update"),
+    );
+    await screen.findByTestId("host-busy-force-defer-dialog");
+
+    await act(async () => {
+      await queryClient.invalidateQueries();
+    });
+    await waitFor(() => {
+      expect(checks).toBe(2);
+      expect(
+        screen.queryByTestId("host-overview-operation-force-update"),
+      ).toBeNull();
+    });
+    expect(screen.queryByTestId("host-overview-answer-card")).toBeNull();
+    expect(
+      screen.queryByTestId("host-overview-update-attempt-failed"),
+    ).toBeNull();
+
+    fireEvent.click(screen.getByTestId("host-busy-force"));
+    await waitFor(() => {
+      expect(screen.queryByTestId("host-busy-force-defer-dialog")).toBeNull();
+      const card = screen.getByTestId("host-overview-answer-card");
+      expect(card.getAttribute("data-answer")).toBe("failed-attempt");
+      expect(
+        within(card).getByTestId("host-overview-update-attempt-failed")
+          .textContent,
+      ).toBe(
+        "Traycer couldn't verify that v1.6.0 can be installed on host-a. Select Check now and try again.",
+      );
+    });
+    expect(screen.queryByTestId("host-overview-updates")).toBeNull();
+    expect(installCalls).toEqual([]);
   });
 });
 
@@ -2133,6 +2341,7 @@ describe("Overview updates — stagedEntryOfferable", () => {
           checkDegrade: null,
           installDegrade: null,
           busy: false,
+          inFlight: false,
           writable: true,
           incarnation: "test-incarnation",
           foregroundUpdateLine: null,
@@ -2216,6 +2425,7 @@ describe("Overview updates — stagedEntryOfferable", () => {
             checkDegrade: null,
             installDegrade: null,
             busy: false,
+            inFlight: false,
             writable: true,
             incarnation: "test-incarnation",
             foregroundUpdateLine: null,
@@ -3066,7 +3276,6 @@ describe("Settings picks refused by the update restart OPEN", () => {
       vi.mocked(toast.error).mockClear();
       useAppLocalNotificationsStore.getState().activateIdentity("user-1");
       useDesktopDialogStore.setState({ reportIssueAvailable: true });
-      const fallbackShown = observeAnySettingsToast();
       const socketReady = dial.nextSocket();
 
       await act(async () => {
@@ -3079,15 +3288,20 @@ describe("Settings picks refused by the update restart OPEN", () => {
           kind: "fatalError",
           details,
         });
-        await fallbackShown;
       });
 
+      // Outside `act`: one that never ends leaves every later case in this
+      // worker with an empty page.
+      await waitFor(
+        () =>
+          expect(vi.mocked(toast.error).mock.calls[0]?.[0]).toBe(
+            "host is restarting for an update",
+          ),
+        { timeout: 3_000 },
+      );
       expect(vi.mocked(toast)).not.toHaveBeenCalledWith(
         "host-a is already installing an update.",
         { id: "host-transport-notice" },
-      );
-      expect(vi.mocked(toast.error).mock.calls[0]?.[0]).toBe(
-        "host is restarting for an update",
       );
       expect(vi.mocked(toast.error).mock.calls[0][1]?.cancel).toMatchObject({
         label: "Report issue",
@@ -4050,5 +4264,62 @@ describe("Settings local shutdown response refusals", () => {
     expect(useAppLocalNotificationsStore.getState().orderedIds).toEqual([]);
     expect(useDesktopDialogStore.getState().reportIssueAvailable).toBe(true);
     expect(retryPolicy.sleep).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("Overview updates — a team viewer on a team's computer", () => {
+  function renderAsViewer(): void {
+    render(
+      <ConfigurationSourceContext.Provider value={teamConfigSource("viewer")}>
+        {panelElement(newQueryClient())}
+      </ConfigurationSourceContext.Provider>,
+    );
+  }
+
+  it("gets Update now", async () => {
+    const fixture = buildOverviewHostFixture({
+      hostId: "host-a",
+      isLocalMachine: false,
+      hostVersion: "1.5.0",
+      overrideHandlers: {
+        "host.update.check": () =>
+          Promise.resolve({
+            outcome: "ok" as const,
+            effectiveIncludePreReleases: false,
+            includePreReleasesSource: "stable-default" as const,
+            manifest: multiVersionManifest(["1.6.0"]),
+          }),
+      },
+    });
+    recordNegotiatedHostMethods("host-a", ALL_OVERVIEW_METHODS);
+    hostBindingMock.current = bindingWith(fixture.client);
+    scopeOverrides.current = scopeFrom("host-a", fixture);
+    renderAsViewer();
+    await selectHostOverviewTab("updates");
+
+    const update = await screen.findByRole("button", { name: "Update now" });
+    expect(update.hasAttribute("disabled")).toBe(false);
+  });
+
+  it("does not get the restart that finishes an old host's update", async () => {
+    const fixture = buildOverviewHostFixture({
+      hostId: "host-a",
+      isLocalMachine: true,
+      hostVersion: "1.3.0-rc.2",
+      installation: managedInstallation(
+        installRecord("1.3.0-rc.3", null),
+        null,
+      ),
+    });
+    recordNegotiatedHostMethods("host-a", ALL_OVERVIEW_METHODS);
+    hostBindingMock.current = bindingWith(fixture.client);
+    scopeOverrides.current = scopeFrom("host-a", fixture);
+    renderAsViewer();
+
+    const card = await screen.findByTestId("host-overview-operation-card");
+    expect(card.textContent).toContain(
+      "Update installed — restart host to finish",
+    );
+    expect(screen.queryByTestId("host-overview-operation-restart")).toBeNull();
   });
 });

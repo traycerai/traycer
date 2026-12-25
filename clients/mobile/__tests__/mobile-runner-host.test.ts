@@ -24,6 +24,11 @@ import type {
 } from "@traycer-clients/shared/platform/runner-host";
 import { createAuthenticatedUserFixture } from "@traycer-clients/shared/test-fixtures/authenticated-user";
 import {
+  ENVIRONMENT_PROVIDERS_RESULT,
+  ENVIRONMENT_SECRETS_ANSWERS,
+  environmentProvidersFetch,
+} from "@traycer-clients/shared/test-fixtures/environment-providers-answers";
+import {
   AUTH_ERROR_STORE_UNAVAILABLE,
   AuthService,
 } from "@/lib/auth/auth-service";
@@ -32,6 +37,13 @@ import {
   type FleetHostRow,
   type MobileRunnerHostOptions,
 } from "../src/mobile-runner-host";
+import { MobileConnectorReturns } from "../src/connector-returns";
+import {
+  CONNECTOR_RETURN_CONFIG,
+  CONNECTOR_RETURN_SCHEME,
+  connectorReturnDelivery,
+  connectorReturnUrl,
+} from "./connector-return-fixtures";
 import { createAuthBoundHostDirectory } from "@/lib/host/auth-bound-host-directory";
 import type { HostDirectoryService } from "@/lib/host/host-directory-service";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -359,6 +371,7 @@ const runnerOptions: MobileRunnerHostOptions = {
   linkCodeScanner: null,
   deviceDescriber: null,
   linkLoginDeepLinks: null,
+  connectorReturns: null,
   // The native save leg has its own suite (`file-save.test.ts`); `null` is
   // the dev-web answer, and keeps the plugin pair out of these tests.
   fileSave: null,
@@ -369,6 +382,7 @@ const runnerOptions: MobileRunnerHostOptions = {
   // `null` is every other platform's answer.
   systemBack: null,
   statusBarTap: null,
+  haptics: null,
   deviceDictation: null,
   appBadge: null,
   hostPageView: null,
@@ -549,10 +563,12 @@ function runnerAround(
     linkCodeScanner: null,
     deviceDescriber: null,
     linkLoginDeepLinks: null,
+    connectorReturns: null,
     fileSave: null,
     canCopyImages: true,
     systemBack: null,
     statusBarTap: null,
+    haptics: null,
     deviceDictation: null,
     appBadge: null,
     hostPageView: null,
@@ -629,10 +645,12 @@ function runnerWithAuthSheet(
     linkCodeScanner: null,
     deviceDescriber: null,
     linkLoginDeepLinks: null,
+    connectorReturns: null,
     fileSave: null,
     canCopyImages: true,
     systemBack: null,
     statusBarTap: null,
+    haptics: null,
     deviceDictation: null,
     appBadge: null,
     hostPageView: null,
@@ -708,10 +726,12 @@ function runnerWithVoiceAudio(voiceAudio: MobileVoiceAudio): MobileRunnerHost {
     linkCodeScanner: null,
     deviceDescriber: null,
     linkLoginDeepLinks: null,
+    connectorReturns: null,
     fileSave: null,
     canCopyImages: true,
     systemBack: null,
     statusBarTap: null,
+    haptics: null,
     deviceDictation: null,
     appBadge: null,
     hostPageView: null,
@@ -998,6 +1018,59 @@ describe("MobileRunnerHost", () => {
     ]);
   });
 
+  it.each(ENVIRONMENT_SECRETS_ANSWERS)(
+    "counts an environment's providers from $server",
+    async ({ secrets }) => {
+      const fetchMock = vi.fn<typeof fetch>(environmentProvidersFetch(secrets));
+      vi.stubGlobal("fetch", fetchMock);
+
+      await expect(
+        runner(null).getEnvironmentProviders("fake-bearer", "env-1"),
+      ).resolves.toEqual(ENVIRONMENT_PROVIDERS_RESULT);
+      expect(fetchMock.mock.calls.map(([input]) => input)).toEqual([
+        "http://localhost:32350/api/v3/environments/env-1/secrets?omit=holders,removed",
+        "http://localhost:32350/api/v3/environments/env-1/secrets/harness-connections",
+      ]);
+    },
+  );
+
+  it("sends force only for a manual suspend through the phone transport", async () => {
+    const host = runner(null);
+    const sandboxFetch = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(new Response(null, { status: 202 }))
+      .mockResolvedValueOnce(new Response(null, { status: 202 }));
+    vi.stubGlobal("fetch", sandboxFetch);
+
+    await host.runSandboxVerb(
+      "fake-bearer",
+      "sbx_test",
+      "suspend",
+      null,
+      5_000,
+      false,
+      true,
+      true,
+    );
+    await host.runSandboxVerb(
+      "fake-bearer",
+      "sbx_test",
+      "resume",
+      null,
+      5_000,
+      false,
+      true,
+      true,
+    );
+
+    expect(
+      sandboxFetch.mock.calls.map(([, init]) => JSON.parse(String(init?.body))),
+    ).toEqual([
+      { answerOnceRecorded: true, force: true },
+      { answerOnceRecorded: true },
+    ]);
+  });
+
   afterEach(() => {
     vi.unstubAllGlobals();
   });
@@ -1057,6 +1130,7 @@ describe("MobileRunnerHost", () => {
       { status: 200, data: { builds: [] } },
       { status: 200, data: { text: "build log", before: null, detail: null } },
       { status: 200, data: { buildId: "build-new" } },
+      { status: 200, data: { buildIds: ["build-new"] } },
       {
         status: 200,
         data: {
@@ -1096,6 +1170,9 @@ describe("MobileRunnerHost", () => {
       host.rebuildSandboxSetup("bearer", "env-1", approval),
     ).resolves.toEqual({ kind: "ok", value: { buildId: "build-new" } });
     await expect(
+      host.cancelSandboxSetupBuild("bearer", "env-1", approval),
+    ).resolves.toEqual({ kind: "ok", value: { buildIds: ["build-new"] } });
+    await expect(
       host.useSandboxSetupBuild("bearer", "env-1", "build-1", 7),
     ).resolves.toEqual({
       kind: "ok",
@@ -1126,6 +1203,11 @@ describe("MobileRunnerHost", () => {
       },
       {
         url: "http://localhost:5010/api/sandboxes/setup/environments/env-1/rebuild",
+        method: "POST",
+        data: approval,
+      },
+      {
+        url: "http://localhost:5010/api/sandboxes/setup/environments/env-1/cancel",
         method: "POST",
         data: approval,
       },
@@ -4018,6 +4100,34 @@ describe("MobileRunnerHost", () => {
 
       dispose();
     });
+  });
+
+  it("exposes the registered connector scheme and delegates return events", async () => {
+    expect(runner(null).connectorReturnScheme).toBeNull();
+    const connectorReturns = new MobileConnectorReturns(
+      CONNECTOR_RETURN_CONFIG,
+    );
+    const host = new MobileRunnerHost({ ...runnerOptions, connectorReturns });
+    const receive = vi.fn();
+    const subscription = host.onConnectorReturn(receive);
+
+    expect(host.connectorReturnScheme).toBeNull();
+    await connectorReturns.checkRegistration({
+      hasReturnScheme: async () => ({ registered: true }),
+    });
+    expect(host.connectorReturnScheme).toBe(CONNECTOR_RETURN_SCHEME);
+
+    connectorReturns.offer(connectorReturnUrl(0x35));
+    expect(receive).toHaveBeenCalledWith(connectorReturnDelivery(0x35));
+    subscription.dispose();
+
+    connectorReturns.offer(connectorReturnUrl(0x36));
+    const nextReceive = vi.fn();
+    const nextSubscription = host.onConnectorReturn(nextReceive);
+
+    expect(receive).toHaveBeenCalledTimes(1);
+    expect(nextReceive).toHaveBeenCalledWith(connectorReturnDelivery(0x36));
+    nextSubscription.dispose();
   });
 
   describe("onAuthCallback", () => {

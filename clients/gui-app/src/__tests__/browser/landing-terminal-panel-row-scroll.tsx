@@ -1,4 +1,4 @@
-import { useEffect, type ReactElement, type ReactNode } from "react";
+import type { ReactElement } from "react";
 import { createRoot } from "react-dom/client";
 import { DndContext } from "@dnd-kit/core";
 import {
@@ -8,7 +8,7 @@ import {
   createRouter,
   RouterProvider,
 } from "@tanstack/react-router";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import {
   MockRunnerHost,
   MockTraycerCli,
@@ -33,6 +33,7 @@ import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useTabsStore } from "@/stores/tabs/store";
 import type { TabRef } from "@/stores/tabs/types";
 import "@/index.css";
+import { createPageQueryClient } from "./page-query-client";
 
 /**
  * THE START PAGE'S ROW WITH ITS COLLAPSED TERMINAL PANEL PARKED PAST IT.
@@ -65,9 +66,7 @@ const localHost = {
 
 const PLACEHOLDER_INSTANCE_ID = "landing-panel-row-scroll-placeholder";
 const windowsBridgeValue = { bridge: null, hasHydrated: true } as const;
-const queryClient = new QueryClient({
-  defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
-});
+const queryClient = createPageQueryClient();
 
 let requestCounter = 0;
 const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
@@ -104,28 +103,6 @@ const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
       "terminal.list": () => ({ sessions: [], homeCwd: "/home/fixture" }),
     },
   });
-
-export function SignedInFixture(props: {
-  readonly children: ReactNode;
-}): ReactElement {
-  const authStatus = useAuthStore((state) => state.status);
-  useEffect(() => {
-    if (authStatus === "signed-in") return;
-    useAuthStore.getState().setSignedIn(
-      {
-        userId: "landing-panel-row-scroll-user",
-        userName: "Row Scroll User",
-        email: "row-scroll@example.invalid",
-      },
-      {
-        userId: "landing-panel-row-scroll-user",
-        username: "Row Scroll User",
-      },
-      [],
-    );
-  }, [authStatus]);
-  return <>{props.children}</>;
-}
 
 const TASK_TAB_ID = "landing-panel-row-scroll-task";
 
@@ -166,6 +143,20 @@ function seedCollapsedPanelWithActiveTab(): void {
   useLandingPanelStore.getState().openPlaceholder(PLACEHOLDER_INSTANCE_ID, 0);
 }
 
+// Signed in before any draft is made: landing drafts are per account, and a
+// sign-in after the seeding below would reset them as an account change.
+useAuthStore.getState().setSignedIn(
+  {
+    userId: "landing-panel-row-scroll-user",
+    userName: "Row Scroll User",
+    email: "row-scroll@example.invalid",
+  },
+  {
+    userId: "landing-panel-row-scroll-user",
+    username: "Row Scroll User",
+  },
+  [],
+);
 const tabRefs = seedTabs();
 seedCollapsedPanelWithActiveTab();
 /** Selects the nth tab in the strip (0 the Start Page, 1 the task), as clicking it does. */
@@ -222,9 +213,7 @@ function buildRouter() {
           >
             <WindowsBridgeContext.Provider value={windowsBridgeValue}>
               <TooltipProvider>
-                <SignedInFixture>
-                  <AppSurface />
-                </SignedInFixture>
+                <AppSurface />
               </TooltipProvider>
             </WindowsBridgeContext.Provider>
           </HostRuntimeProvider>

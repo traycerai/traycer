@@ -30,6 +30,8 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
+import { useTaskBotOrder } from "@/hooks/organization/organization-bot-orders";
+import { ownBotsInOrder } from "@/lib/bots-in-tasks/bot-order";
 import { requestComposerMention } from "@/lib/composer/composer-mention-request";
 import { subscribeHostOlderThanDataRefusal } from "@/lib/chats/host-older-than-data-refusals";
 import { displayTitle } from "@/lib/display-title";
@@ -118,13 +120,23 @@ export function MessageBotButton(props: {
         return;
       }
       requestComposerMention({ epicId, chatId: bot.id }, mention);
-      openBotTab(epicId, bot, sessionHostId);
+      openBotTab(epicId, bot, sessionHostId, null);
     },
     [chatId, epicId, handle, refresh, sessionHostId],
   );
   useEffect(() => {
     runPickRef.current = message;
   }, [message]);
+  // The menu lists the other bots in the person's Bots order; the main button
+  // still names the bot the chat belongs to.
+  const order = useTaskBotOrder(epicId);
+  const others = useMemo(
+    () =>
+      targets === null
+        ? []
+        : ownBotsInOrder(targets.others, (bot) => bot.id, order),
+    [order, targets],
+  );
   if (targets === null) return null;
   return (
     // On a phone, or in a bar narrower than 36rem (a split pane), the
@@ -150,7 +162,7 @@ export function MessageBotButton(props: {
             {messageLabel(targets.primary)}
           </span>
         </Button>
-        {targets.others.length === 0 ? null : (
+        {others.length === 0 ? null : (
           <DropdownMenu
             onOpenChange={(open) => {
               if (!open) return;
@@ -183,7 +195,7 @@ export function MessageBotButton(props: {
               }}
             >
               <DropdownMenuLabel>Message another bot</DropdownMenuLabel>
-              {targets.others.map((bot) => (
+              {others.map((bot) => (
                 <DropdownMenuItem
                   key={bot.id}
                   data-testid="message-bot-menu-item"
@@ -233,8 +245,6 @@ function useMessageBotTargets(
   readonly refresh: () => void;
 } {
   const chats = useTaskSlice(handle, selectChats);
-  const artifacts = useTaskSlice(handle, selectArtifacts);
-  const deletedArtifacts = useTaskSlice(handle, selectDeletedArtifacts);
   const chatMigration = useTaskSlice(handle, selectChatMigration);
   const [version, refresh] = useReducer((count: number) => count + 1, 0);
   const hostKey = useMemo(() => {
@@ -268,36 +278,19 @@ function useMessageBotTargets(
   }, [hostKey, taskId]);
   const targets = useMemo(() => {
     void version;
-    if (
-      chats === null ||
-      artifacts === null ||
-      deletedArtifacts === null ||
-      chatMigration === null ||
-      sessionHostId === null
-    ) {
+    if (chats === null || chatMigration === null || sessionHostId === null) {
       return null;
     }
     if (chatRow(chats.byId, chatId) === null) return null;
     const state = {
       epicId: taskId,
       chats,
-      artifacts,
-      deletedArtifacts,
       chatMigration,
     };
     return messageBotTargets(state, chatId, (bot) =>
       personCanWriteIn(state, bot, sessionHostId),
     );
-  }, [
-    artifacts,
-    chatId,
-    chatMigration,
-    chats,
-    deletedArtifacts,
-    sessionHostId,
-    taskId,
-    version,
-  ]);
+  }, [chatId, chatMigration, chats, sessionHostId, taskId, version]);
   return { targets, refresh };
 }
 
@@ -311,11 +304,6 @@ function taskTiles(taskId: string): object | null {
 
 const selectChats = (state: OpenEpicState): OpenEpicState["chats"] =>
   state.chats;
-const selectArtifacts = (state: OpenEpicState): OpenEpicState["artifacts"] =>
-  state.artifacts;
-const selectDeletedArtifacts = (
-  state: OpenEpicState,
-): OpenEpicState["deletedArtifacts"] => state.deletedArtifacts;
 const selectChatMigration = (
   state: OpenEpicState,
 ): OpenEpicState["chatMigration"] => state.chatMigration;

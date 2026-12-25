@@ -268,3 +268,35 @@ paths = [
   '''^clients/gui-app/browser-tests/new-task-send-to-snapshot\.spec\.ts$''',
 ]
 regexes = ['''^Alt\+Shift\+KeyM$''']
+
+[[rules.allowlists]]
+description = "Published example install UUID in the connector return projection test on integration/connect-return. The full-history scan includes the fixture introduced by #6837."
+condition = "AND"
+regexTarget = "secret"
+paths = ['''^protocol/src/environment/__tests__/connector-returns\.test\.ts$''']
+regexes = ['''^7c9e6679-7425-40de-944b-e07fc1f90ae7$''']
+
+[[rules.allowlists]]
+description = "Made-up install UUID in the computer Connectors suite: `installKey` `660e8400-e29b-41d4-a716-446655440023` is one of a run of fixture ids (…0021, …0023, …0024) that count up from the RFC 4122 example UUID. It names no real installation; the generic-api-key rule fires on the constant name. Scoped to the exact value and the one suite so any other value there still reports. The full-history Secret scan reads the unmerged branch that introduces it (`connectors/not-connected-word`, #7068), so main needs this before it lands."
+condition = "AND"
+regexTarget = "secret"
+paths = [
+  '''^clients/gui-app/src/components/settings/hosts/tabs/__tests__/host-extension-segments\.test\.tsx$''',
+]
+regexes = ['''^660e8400-e29b-41d4-a716-446655440023$''']
+
+[[rules.allowlists]]
+description = "Made-up secret id in the revision reread suite: `SECRET_ID` `3f2b0c1e-6a55-4d0e-9a39-1c9d6f0b6a11` is the id the test's service gives a secret it creates. The id names a secret and never holds its value; the generic-api-key rule fires on the constant name. Scoped to the exact value and the one suite so any other value there still reports."
+condition = "AND"
+regexTarget = "secret"
+paths = [
+  '''^clients/gui-app/src/hooks/environment/__tests__/revision-rereads\.test\.tsx$''',
+]
+regexes = ['''^3f2b0c1e-6a55-4d0e-9a39-1c9d6f0b6a11$''']
+
+[[rules.allowlists]]
+description = "Made-up install UUID in the Discord connector page suite: `installKey` `4a1f0c52-6d3e-4b7a-9c8d-2e1f0a3b4c5d` is the id of a connector install in the suite's fixture. It names no real installation and is never a credential; the generic-api-key rule fires on the field name. Scoped to the exact value and the one suite so any other value there still reports. The full-history Secret scan reads the unmerged branch that introduces it (`integration/connectors-redesign-discord`), so main needs this before it lands."
+condition = "AND"
+regexTarget = "secret"
+paths = ['''^protocol/src/environment/__tests__/connector-discord\.test\.ts$''']
+regexes = ['''^4a1f0c52-6d3e-4b7a-9c8d-2e1f0a3b4c5d$''']

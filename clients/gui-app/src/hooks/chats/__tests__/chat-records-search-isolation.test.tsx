@@ -35,7 +35,7 @@ function wrapper(props: { readonly children: ReactNode }): ReactNode {
 
 beforeEach(() => {
   vi.useFakeTimers();
-  negotiateListChatRecords(13);
+  negotiateListChatRecords(17);
   host = createTitleSearchHost();
   host.rows = [chatRow({ chatId: "live", title: "alpha live" })];
 });

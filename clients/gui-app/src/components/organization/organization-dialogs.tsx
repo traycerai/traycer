@@ -1,10 +1,10 @@
-import { useEpicCollaboratorsQuery } from "@/hooks/epics/use-epic-collaborators-query";
 import { useMutation } from "@tanstack/react-query";
 import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
 import { useWritePress, type WritePress } from "@/hooks/use-write-press";
 import { organizationKeys } from "@/lib/query-keys/organization-query-keys";
 import { useId, useRef, useState, type ReactNode, type RefObject } from "react";
-import { Copy, MoreHorizontal, Pencil, Plus, Trash2, X } from "lucide-react";
+import { MoreHorizontal, Pencil, Plus, Trash2 } from "lucide-react";
+import { labelNameKey } from "@traycer/protocol/host/organization/label-name";
 import type {
   LabelDefinition,
   TaskLabel,
@@ -24,11 +24,21 @@ import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { TabColorPicker } from "@/components/layout/tabs/tab-appearance-menu";
 import { LABEL_COLORS } from "./label-colors";
 import {
+  useCreatesLabelsIn,
   useOrganization,
   useOrganizationTasks,
   useOrganizationView,
+  useTaskCatalogOwnerId,
   type OrganizationCommandAction,
 } from "@/hooks/organization/organization-context";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import { OrganizationDot, OrganizationSyncNote } from "./organization-metadata";
 import { Checkbox } from "@/components/ui/checkbox";
 import {
@@ -37,12 +47,12 @@ import {
   DropdownMenuContent,
   DropdownMenuItem,
 } from "@/components/ui/dropdown-menu";
-import {
-  hasSharedLabelOwner,
-  labelOwnerName,
-} from "./organization-label-owner";
+import { labelCatalogs, type LabelCatalog } from "./label-catalogs";
+import { compareLabels } from "./label-order";
 import { captureOrganizationDialogOpener } from "./organization-dialog-focus";
 import {
+  createLabelCommand,
+  labelNameTakenRefusal,
   refusesSystemLabelName,
   sendLabelCommandOnPress,
   SYSTEM_LABEL_NAME_REFUSAL,
@@ -55,7 +65,6 @@ import {
 export type OrganizationDialog =
   | { kind: "labels"; taskId: string; canEdit: boolean }
   | { kind: "manage-labels" }
-  | { kind: "copy-label"; taskId: string; label: TaskLabel }
   | ({ kind: "task-labels-sheet" } & TaskLabelsSheetRequest);
 
 export function OrganizationDialogHost(props: {
@@ -96,7 +105,7 @@ export function OrganizationDialogHost(props: {
           opener.focus({ preventScroll: true });
         }}
       >
-        <OrganizationDialogBody dialog={dialog} onClose={onClose} />
+        <OrganizationDialogBody dialog={dialog} />
       </DialogContent>
     </Dialog>
   );
@@ -104,10 +113,8 @@ export function OrganizationDialogHost(props: {
 
 function OrganizationDialogBody({
   dialog,
-  onClose,
 }: {
   readonly dialog: Exclude<OrganizationDialog, { kind: "task-labels-sheet" }>;
-  readonly onClose: () => void;
 }) {
   switch (dialog.kind) {
     case "labels":
@@ -120,15 +127,6 @@ function OrganizationDialogBody({
       );
     case "manage-labels":
       return <ManageLabels />;
-    case "copy-label":
-      return (
-        <LabelEditor
-          key={`${dialog.label.ownerId}:${dialog.label.labelId}`}
-          editor={{ kind: "copy", label: dialog.label, taskId: dialog.taskId }}
-          applyTaskId={dialog.taskId}
-          onClose={onClose}
-        />
-      );
   }
 }
 
@@ -137,7 +135,6 @@ function NameColorFields(props: {
   readonly color: string;
   readonly onName: (name: string) => void;
   readonly onColor: (color: string) => void;
-  readonly colorReadOnly?: boolean;
 }) {
   const id = useId();
   return (
@@ -153,15 +150,11 @@ function NameColorFields(props: {
       </div>
       <div className="space-y-1.5">
         <Label>Color</Label>
-        {props.colorReadOnly ? (
-          <OrganizationDot color={props.color} />
-        ) : (
-          <TabColorPicker
-            menu={false}
-            color={props.color}
-            onChange={props.onColor}
-          />
-        )}
+        <TabColorPicker
+          menu={false}
+          color={props.color}
+          onChange={props.onColor}
+        />
       </div>
     </div>
   );
@@ -187,23 +180,63 @@ function SaveButton(props: {
 }
 
 type LabelEditorState =
-  | { kind: "create" }
-  | { kind: "edit"; label: LabelDefinition }
-  | { kind: "copy"; label: TaskLabel; taskId: string };
+  | {
+      kind: "create";
+      /** The catalog the label joins unless another is chosen. */
+      ownerId: string;
+      /** The catalogs to choose from; no choice is offered for one. */
+      catalogs: readonly LabelCatalog[];
+    }
+  | { kind: "edit"; label: LabelDefinition };
 type LabelDialogState =
   | LabelEditorState
   | { kind: "delete"; label: LabelDefinition };
 
 function labelEditorDescription(
-  kind: LabelEditorState["kind"],
+  editor: LabelEditorState,
   taskId: string | null,
 ): string {
-  if (kind === "edit") return "Changes apply to every task using this label.";
-  if (kind === "copy")
-    return "Create an independent label in your catalog. The task's labels stay the same.";
-  return taskId === null
-    ? "Add a label to your catalog."
-    : "Create a label and apply it to this task.";
+  if (editor.kind === "edit")
+    return "Changes apply to every task using this label.";
+  if (taskId !== null) return "Create a label and apply it to this task.";
+  return editor.catalogs.length > 1
+    ? "Add a label to your labels or a team's."
+    : "Add a label to your labels.";
+}
+
+function labelSaveText(
+  editor: LabelEditorState,
+  taskId: string | null,
+): string {
+  if (editor.kind === "edit") return "Save";
+  return taskId === null ? "Create label" : "Create and apply";
+}
+
+function LabelCatalogPicker(props: {
+  readonly editor: LabelEditorState;
+  readonly ownerId: string;
+  readonly onOwnerId: (ownerId: string) => void;
+}) {
+  const catalogId = useId();
+  if (props.editor.kind !== "create" || props.editor.catalogs.length <= 1)
+    return null;
+  return (
+    <div className="space-y-1.5">
+      <Label htmlFor={catalogId}>Add to</Label>
+      <Select value={props.ownerId} onValueChange={props.onOwnerId}>
+        <SelectTrigger id={catalogId} className="w-full">
+          <SelectValue />
+        </SelectTrigger>
+        <SelectContent>
+          {props.editor.catalogs.map((entry) => (
+            <SelectItem key={entry.ownerId} value={entry.ownerId}>
+              {entry.heading}
+            </SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
+    </div>
+  );
 }
 
 function LabelEditor(props: {
@@ -212,58 +245,46 @@ function LabelEditor(props: {
   readonly onClose: () => void;
 }) {
   const organization = useOrganization();
-  const source = props.editor.kind === "create" ? null : props.editor.label;
-  const [name, setName] = useState(source?.name ?? "");
-  const [color, setColor] = useState(source?.color ?? LABEL_COLORS[1].value);
-  const normalized = name.trim().toLocaleLowerCase();
+  const editing = props.editor.kind === "edit" ? props.editor.label : null;
+  const [name, setName] = useState(editing?.name ?? "");
+  const [color, setColor] = useState(editing?.color ?? LABEL_COLORS[1].value);
+  const [ownerId, setOwnerId] = useState(
+    props.editor.kind === "edit"
+      ? props.editor.label.ownerId
+      : props.editor.ownerId,
+  );
+  const key = labelNameKey(name.trim());
   const catalog = useOrganizationView((view) => view?.catalog, Object.is);
+  // A name is taken only within the label's own catalog.
   const collision = catalog?.find(
     (l) =>
-      l.name.toLocaleLowerCase() === normalized &&
-      (props.editor.kind !== "edit" ||
-        l.labelId !== props.editor.label.labelId),
+      l.ownerId === ownerId &&
+      labelNameKey(l.name) === key &&
+      l.labelId !== editing?.labelId,
   );
-  const reserved = refusesSystemLabelName(
-    name,
-    props.editor.kind === "edit" ? props.editor.label.name : null,
-  );
+  const reserved = refusesSystemLabelName(name, editing?.name ?? null);
   const capturePress = useWritePress();
-  const saveLabel = usePressCapturedMutation<void, Error, boolean, WritePress>(
+  const saveLabel = usePressCapturedMutation<void, Error, void, WritePress>(
     capturePress,
     {
       mutationKey: organizationKeys.workflow("save-label"),
-      mutationFn: async (reuse, write) => {
+      mutationFn: async (_variables, write) => {
         if (organization === null) return;
         const command = (action: OrganizationCommandAction): Promise<void> =>
           sendLabelCommandOnPress(organization, write, action);
-        const editor = props.editor;
-        let labelId: string = crypto.randomUUID();
-        if (editor.kind === "edit") labelId = editor.label.labelId;
-        if (reuse && collision) labelId = collision.labelId;
-        if (editor.kind === "copy")
-          await command({
-            kind: "catalog",
-            command: {
-              operation: "copy",
-              taskId: editor.taskId,
-              sourceOwnerId: editor.label.ownerId,
-              sourceLabelId: editor.label.labelId,
-              choice: reuse
-                ? { kind: "reuse", labelId }
-                : { kind: "create", labelId, name: name.trim() },
-            },
-          });
-        else
-          await command({
-            kind: "catalog",
-            command: {
-              operation: editor.kind === "edit" ? "update" : "create",
-              labelId,
-              name: name.trim(),
-              color,
-            },
-          });
-        if (props.applyTaskId !== null && editor.kind === "create")
+        const labelId = editing?.labelId ?? crypto.randomUUID();
+        await command({
+          kind: "catalog",
+          command:
+            editing === null
+              ? createLabelCommand(
+                  { labelId, name: name.trim(), color },
+                  ownerId,
+                  organization.userId,
+                )
+              : { operation: "update", labelId, name: name.trim(), color },
+        });
+        if (props.applyTaskId !== null && editing === null)
           await command({
             kind: "labels",
             taskId: props.applyTaskId,
@@ -274,45 +295,44 @@ function LabelEditor(props: {
     },
   );
   const pending = saveLabel.isPending;
-  function save(reuse: boolean) {
+  const saveText = labelSaveText(props.editor, props.applyTaskId);
+  function save() {
     if (
       organization === null ||
       pending ||
       !name.trim() ||
       reserved ||
-      (collision && !reuse)
+      collision
     )
       return;
-    saveLabel.mutate(reuse);
+    saveLabel.mutate();
   }
   return (
     <form
       className="space-y-4"
       onSubmit={(e) => {
         e.preventDefault();
-        void save(false);
+        save();
       }}
     >
       <DialogHeader>
         <DialogTitle>
-          {
-            {
-              copy: "Copy to my labels",
-              edit: "Edit label everywhere",
-              create: "Create label",
-            }[props.editor.kind]
-          }
+          {editing === null ? "Create label" : "Edit label everywhere"}
         </DialogTitle>
         <DialogDescription>
-          {labelEditorDescription(props.editor.kind, props.applyTaskId)}
+          {labelEditorDescription(props.editor, props.applyTaskId)}
         </DialogDescription>
       </DialogHeader>
+      <LabelCatalogPicker
+        editor={props.editor}
+        ownerId={ownerId}
+        onOwnerId={setOwnerId}
+      />
       <NameColorFields
         name={name}
         color={color}
         onName={setName}
         onColor={setColor}
-        colorReadOnly={props.editor.kind === "copy"}
       />
       {reserved ? (
         <p className="text-ui-xs text-destructive">
@@ -321,20 +341,7 @@ function LabelEditor(props: {
       ) : null}
       {/* A pending create may already be present in the optimistic catalog. */}
       {collision && !pending ? (
-        <div className="space-y-2 text-ui-xs">
-          <p>You already have a label named “{collision.name}”.</p>
-          {props.editor.kind === "copy" ? (
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              disabled={pending}
-              onClick={() => void save(true)}
-            >
-              Use existing label
-            </Button>
-          ) : null}
-        </div>
+        <p className="text-ui-xs">{labelNameTakenRefusal(collision.name)}</p>
       ) : null}
       <DialogFooter>
         <Button type="button" variant="outline" onClick={props.onClose}>
@@ -344,16 +351,7 @@ function LabelEditor(props: {
           pending={pending}
           disabled={!name.trim() || !!collision || reserved}
         >
-          {
-            {
-              copy: "Copy label",
-              edit: "Save",
-              create:
-                props.applyTaskId === null
-                  ? "Create label"
-                  : "Create and apply",
-            }[props.editor.kind]
-          }
+          {saveText}
         </SaveButton>
       </DialogFooter>
     </form>
@@ -364,56 +362,80 @@ function TaskLabelsEditor(props: {
   readonly taskId: string;
   readonly canEdit: boolean;
 }) {
-  const taskLabels = useOrganizationView(
-    (view) => view?.taskLabels[props.taskId]?.labels,
+  const { taskId, canEdit } = props;
+  const applied = useOrganizationView(
+    (view) => view?.taskLabels[taskId]?.labels,
     Object.is,
   );
-  const organization = useOrganizationTasks([props.taskId]);
-  const collaborators = useEpicCollaboratorsQuery(props.taskId, {
-    client: organization?.client ?? null,
-    enabled: organization?.supported ?? false,
-    poll: false,
-    staleTime: 30000,
-  });
+  useOrganizationTasks([taskId]);
+  const catalogOwnerId = useTaskCatalogOwnerId(taskId);
+  const creatable = useCreatesLabelsIn(catalogOwnerId) && canEdit;
+  const catalog = useOrganizationView((view) => view?.catalog, Object.is);
+  // The task's catalog to tick from, where the person may change the task,
+  // and whatever is on the task.
+  const labels = [
+    ...(canEdit ? (catalog ?? []) : []).filter(
+      (label) => label.kind === "custom" && label.ownerId === catalogOwnerId,
+    ),
+    ...(applied ?? []),
+  ]
+    .filter(
+      (label, index, all) =>
+        all.findIndex((entry) => labelKey(entry) === labelKey(label)) === index,
+    )
+    .sort(compareLabels);
+  if (catalogOwnerId === null) return null;
   return (
     <>
       <DialogHeader>
         <DialogTitle>Task organization</DialogTitle>
         <DialogDescription>
-          {props.canEdit
-            ? "Labels are visible to everyone with access to this task."
-            : "You can inspect labels and copy them to your catalog."}
+          {canEdit
+            ? "Choose this task's labels."
+            : "You can view this task's labels."}
         </DialogDescription>
       </DialogHeader>
       <LabelCatalogList
-        task={{
-          taskId: props.taskId,
-          canEdit: props.canEdit,
-          labels: taskLabels,
-        }}
-        ownerNames={
-          new Map(
-            collaborators.data?.flatRows.flatMap((row) =>
-              row.userId === null ? [] : [[row.userId, row.displayName]],
-            ),
-          )
-        }
+        task={{ taskId, canEdit, labels: applied }}
+        catalogs={[
+          { ownerId: catalogOwnerId, heading: null, labels, creatable },
+        ]}
       />
     </>
   );
 }
 
 function ManageLabels() {
+  const organization = useOrganization();
+  const teams = useAuthStore((state) => state.shareableTeams);
+  const catalog = useOrganizationView((view) => view?.catalog, Object.is);
+  const userId = organization?.userId ?? null;
+  const catalogs =
+    userId === null
+      ? []
+      : labelCatalogs(
+          catalog ?? [],
+          userId,
+          teams,
+          organization?.createsTeamLabels === true,
+        );
   return (
     <>
       <DialogHeader>
         <DialogTitle>Manage Labels</DialogTitle>
         <DialogDescription>
-          Edits apply everywhere your labels are used. Deleting a label removes
-          it from every task.
+          Edits apply everywhere a label is used. Deleting a label removes it
+          from every task.
         </DialogDescription>
       </DialogHeader>
-      <LabelCatalogList task={null} ownerNames={new Map()} />
+      <LabelCatalogList
+        task={null}
+        catalogs={
+          catalogs.length > 1
+            ? catalogs
+            : catalogs.map((entry) => ({ ...entry, heading: null }))
+        }
+      />
     </>
   );
 }
@@ -424,6 +446,11 @@ type LabelListTask = {
   readonly labels: TaskLabel[] | undefined;
 };
 
+/** A catalog as the list draws it; one alone needs no heading. */
+type ListedLabelCatalog = Omit<LabelCatalog, "heading"> & {
+  readonly heading: string | null;
+};
+
 function labelKey(label: LabelDefinition): string {
   return `${label.ownerId}:${label.labelId}`;
 }
@@ -431,7 +458,7 @@ function labelKey(label: LabelDefinition): string {
 /** Both entry points keep their list mounted while a focused child dialog is open. */
 function LabelCatalogList(props: {
   readonly task: LabelListTask | null;
-  readonly ownerNames: ReadonlyMap<string, string>;
+  readonly catalogs: readonly ListedLabelCatalog[];
 }) {
   const organization = useOrganization();
   const [search, setSearch] = useState("");
@@ -440,12 +467,24 @@ function LabelCatalogList(props: {
     opener: HTMLElement | null;
   } | null>(null);
   const searchRef = useRef<HTMLInputElement>(null);
-  const catalog = useOrganizationView((view) => view?.catalog, Object.is);
-  const labels = catalogListLabels(catalog ?? [], props.task, search);
-  const showOwners =
-    props.task !== null &&
-    hasSharedLabelOwner(labels, organization?.userId ?? null);
-  const canCreate = props.task === null || props.task.canEdit;
+  const query = search.toLocaleLowerCase();
+  const shown = props.catalogs
+    .map((entry) => ({
+      ...entry,
+      labels: entry.labels.filter((label) =>
+        label.name.toLocaleLowerCase().includes(query),
+      ),
+    }))
+    // A search lists only the catalogs it finds a label in.
+    .filter((entry) => query === "" || entry.labels.length > 0);
+  const labels = shown.flatMap((entry) => entry.labels);
+  const creatable = props.catalogs.flatMap((entry) =>
+    entry.creatable && entry.heading !== null
+      ? [{ ...entry, heading: entry.heading }]
+      : [],
+  );
+  const createIn =
+    props.catalogs.find((entry) => entry.creatable)?.ownerId ?? null;
   const taskId = props.task?.taskId ?? null;
 
   function openEditor(editor: LabelDialogState, opener: HTMLElement | null) {
@@ -485,12 +524,8 @@ function LabelCatalogList(props: {
       <Input
         ref={searchRef}
         type="search"
-        aria-label={
-          props.task === null ? "Search your labels" : "Search labels"
-        }
-        placeholder={
-          props.task === null ? "Search your labels…" : "Search labels…"
-        }
+        aria-label="Search labels"
+        placeholder="Search labels…"
         value={search}
         onChange={(event) => setSearch(event.target.value)}
       />
@@ -498,37 +533,50 @@ function LabelCatalogList(props: {
         aria-label="Labels"
         className="max-h-[45vh] min-h-0 space-y-0.5 overflow-y-auto"
       >
-        {labels.map((label) => (
-          <TaskLabelCatalogRow
-            key={labelKey(label)}
-            label={label}
-            task={props.task}
-            ownerNames={props.ownerNames}
-            showOwners={showOwners}
-            pendingLabel={pendingLabel}
-            onToggle={() => void toggle(label)}
-            onOpenEditor={openEditor}
-          />
+        {shown.map((entry) => (
+          <LabelCatalogGroup key={entry.ownerId} heading={entry.heading}>
+            {entry.labels.map((label) => (
+              <TaskLabelCatalogRow
+                key={labelKey(label)}
+                label={label}
+                task={props.task}
+                pendingLabel={pendingLabel}
+                onToggle={() => void toggle(label)}
+                onOpenEditor={openEditor}
+              />
+            ))}
+            {entry.heading !== null && entry.labels.length === 0 ? (
+              <p className="px-2 py-1.5 text-ui-sm text-muted-foreground">
+                No labels yet
+              </p>
+            ) : null}
+          </LabelCatalogGroup>
         ))}
         <LabelListEmptyState
           loading={props.task !== null && props.task.labels === undefined}
-          empty={labels.length === 0}
+          empty={
+            labels.length === 0 &&
+            shown.every((entry) => entry.heading === null)
+          }
           search={search}
         />
       </section>
       <DialogFooter>
-        {canCreate ? (
+        {createIn === null ? null : (
           <Button
             variant="outline"
             className="mr-auto"
             onClick={(event) =>
-              openEditor({ kind: "create" }, event.currentTarget)
+              openEditor(
+                { kind: "create", ownerId: createIn, catalogs: creatable },
+                event.currentTarget,
+              )
             }
           >
             <Plus />
             Create label
           </Button>
-        ) : null}
+        )}
         <OrganizationSyncNote taskId={taskId} labels={labels} />
       </DialogFooter>
       {child ? (
@@ -544,22 +592,27 @@ function LabelCatalogList(props: {
   );
 }
 
-function catalogListLabels(
-  catalog: LabelDefinition[],
-  task: LabelListTask | null,
-  search: string,
-): LabelDefinition[] {
-  const definitions = new Map<string, LabelDefinition>();
-  if (task === null || task.canEdit) {
-    for (const label of catalog) definitions.set(labelKey(label), label);
-  }
-  for (const label of task?.labels ?? []) {
-    if (!definitions.has(labelKey(label)))
-      definitions.set(labelKey(label), label);
-  }
-  const query = search.toLocaleLowerCase();
-  return [...definitions.values()].filter((label) =>
-    label.name.toLocaleLowerCase().includes(query),
+/** One catalog's rows, under its heading where several catalogs are listed. */
+function LabelCatalogGroup(props: {
+  readonly heading: string | null;
+  readonly children: ReactNode;
+}) {
+  const headingId = useId();
+  if (props.heading === null) return props.children;
+  return (
+    <div
+      role="group"
+      aria-labelledby={headingId}
+      className="space-y-0.5 border-t border-border pt-1 first:border-t-0 first:pt-0"
+    >
+      <h3
+        id={headingId}
+        className="px-2 pt-1 pb-0.5 text-ui-xs font-medium text-muted-foreground"
+      >
+        {props.heading}
+      </h3>
+      {props.children}
+    </div>
   );
 }
 
@@ -584,23 +637,9 @@ function LabelListEmptyState(props: {
   );
 }
 
-function rowOwnerName(
-  label: LabelDefinition,
-  userId: string | null,
-  showOwners: boolean,
-  ownerNames: ReadonlyMap<string, string>,
-): string | null {
-  if (label.kind === "system") return "System";
-  if (!showOwners) return null;
-  if (label.ownerId === userId) return "You";
-  return ownerNames.get(label.ownerId) ?? labelOwnerName(label, userId);
-}
-
 function TaskLabelCatalogRow(props: {
   readonly label: LabelDefinition;
   readonly task: LabelListTask | null;
-  readonly ownerNames: ReadonlyMap<string, string>;
-  readonly showOwners: boolean;
   readonly pendingLabel: string | null;
   readonly onToggle: () => void;
   readonly onOpenEditor: (
@@ -608,63 +647,49 @@ function TaskLabelCatalogRow(props: {
     opener: HTMLElement | null,
   ) => void;
 }) {
-  const organization = useOrganization();
-  const owned =
-    props.label.kind === "custom" &&
-    props.label.ownerId === organization?.userId;
-  const source = props.task?.labels?.find(
-    (label) => labelKey(label) === labelKey(props.label),
+  const { label, task } = props;
+  // Only a label of the person's catalogs, their own or a team's, is theirs
+  // to rename or delete.
+  const inCatalogs = useOrganizationView(
+    (view) =>
+      view?.catalog.some((entry) => labelKey(entry) === labelKey(label)) ===
+      true,
+    Object.is,
   );
-  const foreign = props.label.kind === "custom" && !owned;
-  const canEdit = props.task?.canEdit === true;
-  const disabled =
-    props.pendingLabel !== null || props.task?.labels === undefined;
+  const custom = label.kind === "custom";
   return (
     <LabelCatalogRow
-      label={props.label}
-      owner={rowOwnerName(
-        props.label,
-        organization?.userId ?? null,
-        props.showOwners,
-        props.ownerNames,
-      )}
-      owned={owned}
+      label={label}
+      editable={custom ? inCatalogs : false}
       assignment={
-        canEdit && owned ? { checked: source !== undefined, disabled } : null
+        task?.canEdit === true && custom
+          ? {
+              checked:
+                task.labels?.some(
+                  (applied) => labelKey(applied) === labelKey(label),
+                ) === true,
+              disabled:
+                props.pendingLabel !== null || task.labels === undefined,
+            }
+          : null
       }
-      pending={props.pendingLabel === labelKey(props.label)}
+      pending={props.pendingLabel === labelKey(label)}
       onToggle={props.onToggle}
       onEdit={(editor) =>
         props.onOpenEditor(editor, captureOrganizationDialogOpener())
       }
-      onCopy={
-        foreign
-          ? (opener) => {
-              if (props.task && source)
-                props.onOpenEditor(
-                  { kind: "copy", label: source, taskId: props.task.taskId },
-                  opener,
-                );
-            }
-          : null
-      }
-      onRemove={canEdit && foreign ? props.onToggle : null}
-      removeDisabled={disabled}
     />
   );
 }
 
 function LabelCatalogRow(props: {
   readonly label: LabelDefinition;
-  readonly owner: string | null;
-  readonly owned: boolean;
+  /** Whether the label may be renamed, recoloured or deleted from here. */
+  readonly editable: boolean;
   readonly assignment: { checked: boolean; disabled: boolean } | null;
   readonly pending: boolean;
   readonly onToggle: () => void;
   readonly onEdit: (editor: LabelDialogState) => void;
-  readonly onCopy: ((opener: HTMLElement) => void) | null;
-  readonly onRemove: (() => void) | null;
-  readonly removeDisabled: boolean;
 }) {
   const id = useId();
   return (
@@ -686,9 +711,9 @@ function LabelCatalogRow(props: {
         className="min-w-0 flex-1 text-ui-sm"
       >
         <span className="block break-words">{props.label.name}</span>
-        {props.owner ? (
+        {props.label.kind === "system" ? (
           <span className="mt-0.5 block break-words text-ui-xs text-muted-foreground">
-            {props.owner}
+            System
           </span>
         ) : null}
       </label>
@@ -699,7 +724,7 @@ function LabelCatalogRow(props: {
           variant="dots"
         />
       ) : null}
-      {props.owned ? (
+      {props.editable ? (
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
             <Button
@@ -730,27 +755,6 @@ function LabelCatalogRow(props: {
             </DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>
-      ) : null}
-      {props.onCopy ? (
-        <Button
-          variant="ghost"
-          size="icon-xs"
-          aria-label={`Copy ${props.label.name} to my labels`}
-          onClick={(event) => props.onCopy?.(event.currentTarget)}
-        >
-          <Copy />
-        </Button>
-      ) : null}
-      {props.onRemove ? (
-        <Button
-          variant="ghost"
-          size="icon-xs"
-          disabled={props.removeDisabled}
-          aria-label={`Remove ${props.label.name} from task`}
-          onClick={props.onRemove}
-        >
-          <X />
-        </Button>
       ) : null}
     </div>
   );
@@ -819,7 +823,7 @@ function DeleteLabelEditor(props: {
       <DialogHeader>
         <DialogTitle>Delete label</DialogTitle>
         <DialogDescription>
-          Delete “{props.label.name}” from your catalog and every task?
+          Delete “{props.label.name}” from every task?
         </DialogDescription>
       </DialogHeader>
       <DialogFooter>

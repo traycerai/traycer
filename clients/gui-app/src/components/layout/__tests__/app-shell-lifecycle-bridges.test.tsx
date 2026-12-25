@@ -208,6 +208,7 @@ import { setNativeKeyboardState } from "@/lib/native-keyboard";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { useLayoutEditorStore } from "@/stores/layout/layout-editor-store";
 import { useMobileNavStore } from "@/stores/layout/mobile-nav-store";
+import { useFillScreen } from "@/stores/layout/screen-filling-tile-store";
 import { useTabsStore } from "@/stores/tabs/store";
 
 // The status-bar toggle is a dynamic handler, and dynamic dispatch never
@@ -347,12 +348,34 @@ describe("<AppShell /> across a form change", () => {
     expect(screen.queryByTestId("phone-tab-commands-stub")).toBeNull();
   }
 
-  // The installed app mounts a drawer beside the strip so the edge swipe still
-  // has one to open, and a pending confirmation outlives the drawer it left.
-  it("mounts the swipe drawer beside the strip and keeps a pending sign-out confirmation across a rotation in the installed app", async () => {
+  /** A tile that needs the whole screen, as a board in full view does. */
+  function TileFillingTheScreen(): null {
+    useFillScreen(true);
+    return null;
+  }
+
+  it("takes the app's header away while a tile fills the screen, and brings it back", async () => {
+    setRootWidth(root, 400);
+    queryClient = renderAppShell();
+    await screen.findByTestId("app-header");
+
+    const tile = render(<TileFillingTheScreen />);
+    expect(screen.queryByTestId("app-header")).toBeNull();
+
+    tile.unmount();
+    expect(screen.getByTestId("app-header")).not.toBeNull();
+  });
+
+  // A pending confirmation outlives the menu it was opened from.
+  it("holds the hidden sidebar in the swipe drawer and keeps a pending sign-out confirmation across a rotation in the installed app", async () => {
     await rotateToStrip();
 
-    expect(screen.getByTestId("mobile-nav-drawer-stub")).not.toBeNull();
+    expect(screen.queryByTestId("mobile-nav-drawer-stub")).toBeNull();
+    expect(
+      screen
+        .getByTestId("mobile-nav-drawer")
+        .contains(screen.getByTestId("side-tab-strip")),
+    ).toBe(true);
     expect(screen.getByTestId("confirm-destructive-dialog")).not.toBeNull();
   });
 

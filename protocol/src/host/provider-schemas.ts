@@ -38,14 +38,15 @@ import {
   modelProviderAuthPollContextSchema,
   modelProviderAuthResultSchema,
   modelProvidersListResultSchema,
+  modelProvidersListResultSchemaV10,
   nativeAuthActionSchema,
-  nativeAuthCancelContextSchema,
   nativeAuthPollContextSchema,
   nativeAuthResultSchema,
   nativeListQuerySchema,
   nativeListQuerySchemaV1016,
   nativeListResultSchema,
   nativeListResultSchemaV1016,
+  nativeListResultSchemaV1022,
   nativeListResultSchemaBeforeMcpRemedies,
   nativeListResultSchemaV101Preimage,
   nativeListResultSchemaV70Preimage,
@@ -64,13 +65,13 @@ import {
   providerNativeCapabilitiesSchemaBeforeMcpRemedies,
   providerNativeCapabilitiesSchemaV70,
   providerNativeCapabilitiesSchemaV70Preimage,
+  providerSkillRemovalIdSchema,
   type ModelProviderAuthAction,
   type ModelProviderAuthCancelContext,
   type ModelProviderAuthPollContext,
   type ModelProviderAuthResult,
   type ModelProvidersListResult,
   type NativeAuthAction,
-  type NativeAuthCancelContext,
   type NativeAuthPollContext,
   type NativeAuthResult,
   type NativeListQuery,
@@ -1728,7 +1729,6 @@ const providerProfileProjectionSchemaV1010 = lazySchema(() =>
 
 export const ANTIGRAVITY_LOGIN_METHODS = [
   "oauth-personal",
-  "oauth-business",
   "agent-platform",
 ] as const;
 
@@ -2087,6 +2087,49 @@ export type ProviderManagedLine = z.infer<typeof providerManagedLineSchema>;
  * to re-derive `enabled`.
  */
 
+export const providerSettingProvenanceSchema = lazySchema(() =>
+  z.enum(["host_override", "environment", "local", "default"]),
+);
+export type ProviderSettingProvenance = z.infer<
+  typeof providerSettingProvenanceSchema
+>;
+
+export const providerOptionsProvenanceSchema = lazySchema(() =>
+  z.union([
+    providerSettingProvenanceSchema,
+    z.object({
+      nativeSubagents: providerSettingProvenanceSchema.optional(),
+      nativeMemory: providerSettingProvenanceSchema.optional(),
+      claudeArtifacts: providerSettingProvenanceSchema.optional(),
+      claudeAgentLaunchNativeMemory: providerSettingProvenanceSchema.optional(),
+      claudeAgentLaunchLeanSkills: providerSettingProvenanceSchema.optional(),
+      claudeSessionNameTemplate: providerSettingProvenanceSchema.optional(),
+      catalogProbeTimeoutSeconds: providerSettingProvenanceSchema.optional(),
+    }),
+  ]),
+);
+export type ProviderOptionsProvenance = z.infer<
+  typeof providerOptionsProvenanceSchema
+>;
+
+export const providerCliStateProvenanceSchema = lazySchema(() =>
+  z.object({
+    enabled: providerSettingProvenanceSchema.optional(),
+    selected: providerSettingProvenanceSchema.optional(),
+    autoJudge: providerSettingProvenanceSchema.optional(),
+    options: providerOptionsProvenanceSchema.optional(),
+    envOverrides: z
+      .record(z.string().min(1), providerSettingProvenanceSchema)
+      .optional(),
+    hiddenModelProviders: z
+      .record(z.string().min(1), providerSettingProvenanceSchema)
+      .optional(),
+  }),
+);
+export type ProviderCliStateProvenance = z.infer<
+  typeof providerCliStateProvenanceSchema
+>;
+
 const providerCliStateBaseShape = {
   // List-only, first published by providers.list@10.2. Older hosts omit it;
   // malformed future values degrade quietly without dropping the provider.
@@ -2297,6 +2340,11 @@ const providerCliStateBaseShape = {
   // and "not applicable" everywhere else, and readers spell the `[]` default
   // themselves.
   hiddenModelProviders: lazySchema(() => z.array(z.string().min(1)).optional()),
+  // Per-field source provenance (`host_override` | `environment` | `local` |
+  // `default`), first published by `providers.list@10.21` as a single optional
+  // sibling object so `enabled`, `autoJudge` and `hiddenModelProviders` keep
+  // their released wire types unchanged.
+  provenance: lazySchema(() => providerCliStateProvenanceSchema.optional()),
 };
 
 const providerCliStateBaseShapeV10 = {
@@ -2345,14 +2393,16 @@ const providerCliStateBaseShapeV20 = {
  * Provider list row through 10.12. Mutation echoes use their own frozen shape.
  */
 const providerCliStateSchemaV1012Preimage = lazySchema(() =>
-  z.object({
-    providerId: providerIdSchema,
-    ...providerCliStateBaseShape,
-    auth: PROVIDER_AUTH_SCHEMA_V20,
-    nativeCapabilities: providerNativeCapabilitiesSchema.catch(
-      DEFAULT_PROVIDER_NATIVE_CAPABILITIES,
-    ),
-  }),
+  z
+    .object({
+      providerId: providerIdSchema,
+      ...providerCliStateBaseShape,
+      auth: PROVIDER_AUTH_SCHEMA_V20,
+      nativeCapabilities: providerNativeCapabilitiesSchema.catch(
+        DEFAULT_PROVIDER_NATIVE_CAPABILITIES,
+      ),
+    })
+    .omit({ provenance: true }),
 );
 /** List-only record routing; absent means the computer reports legacy key custody. */
 export const providerCliStateSchemaV1015Preimage = lazySchema(() =>
@@ -2374,8 +2424,8 @@ const providerCliStateSchemaV1017Preimage = lazySchema(() =>
   }),
 );
 
-/** List-only record routing, the CLI picker flag and the observed Antigravity CLI. */
-export const providerCliStateSchema = lazySchema(() =>
+/** Frozen 10.18..10.20 provider row, before 10.21 added `provenance`. */
+const providerCliStateSchemaV1018Preimage = lazySchema(() =>
   providerCliStateSchemaV1017Preimage.extend({
     antigravityCli: z
       .object({
@@ -2387,6 +2437,14 @@ export const providerCliStateSchema = lazySchema(() =>
       .catch(undefined),
   }),
 );
+
+/** List-only record routing, the CLI picker flag, the observed Antigravity CLI, and sibling provenance. */
+const providerCliStateSchemaV1021Preimage = lazySchema(() =>
+  providerCliStateSchemaV1018Preimage.extend({
+    provenance: providerCliStateBaseShape.provenance,
+  }),
+);
+export const providerCliStateSchema = providerCliStateSchemaV1021Preimage;
 export type ProviderCliState = z.infer<typeof providerCliStateSchema>;
 
 /**
@@ -3038,7 +3096,7 @@ export const providersListResponseSchemaV1017Preimage = lazySchema(() =>
 export const providersListResponseSchemaV1018Preimage = lazySchema(() =>
   providersListResponseSchemaV1017Preimage.extend({
     providers: z.array(
-      providerCliStateSchema.extend({
+      providerCliStateSchemaV1018Preimage.extend({
         usageReporting: z.boolean().optional(),
         profiles: z.array(providerProfileProjectionSchema).catch([]),
       }),
@@ -3086,13 +3144,33 @@ export type ProvidersListRequestV1020 = z.infer<
   typeof providersListRequestSchemaV1020
 >;
 
-export const providersListResponseSchema = lazySchema(() =>
+/** Frozen 10.20 response before 10.21 added `provenance` on the provider row. */
+export const providersListResponseSchemaV1020Preimage = lazySchema(() =>
   providersListResponseSchemaV1019Preimage.extend({
     providers: z.array(
       providersListResponseSchemaV1019Preimage.shape.providers.element.extend({
         localSignIn: providerLocalSignInSchema.optional(),
       }),
     ),
+  }),
+);
+
+/** Frozen 10.21 response with provider provenance and no skill removal IDs. */
+export const providersListResponseSchemaV1021Preimage = lazySchema(() =>
+  providersListResponseSchemaV1020Preimage.extend({
+    providers: z.array(
+      providerCliStateSchemaV1021Preimage.extend({
+        usageReporting: z.boolean().optional(),
+        profiles: z.array(providerProfileProjectionSchema).catch([]),
+        localSignIn: providerLocalSignInSchema.optional(),
+      }),
+    ),
+  }),
+);
+
+export const providersListResponseSchema = lazySchema(() =>
+  providersListResponseSchemaV1021Preimage.extend({
+    native: nativeListResultSchemaV1022.nullable().default(null),
   }),
 );
 export type ProvidersListResponse = z.infer<typeof providersListResponseSchema>;
@@ -4400,9 +4478,8 @@ export type ProvidersStartLoginResponseV10 = z.infer<
 >;
 
 /**
- * `providers.startLogin@1.1` request (classic provider login only). MCP auth
- * does NOT fold onto this released carrier - it rides the dedicated optional
- * `providers.mcpAuth@1.0` method (see `registry.ts`).
+ * `providers.startLogin@1.1` handles classic provider login.
+ * MCP authentication uses the optional `providers.mcpAuth@1.0` method.
  */
 export const providersStartLoginRequestSchema = lazySchema(() =>
   z.object({
@@ -4532,9 +4609,9 @@ export const PROVIDERS_ANTIGRAVITY_LOGIN_METHOD_MIN_VERSION = {
 
 /**
  * `providers.startLogin@1.8` request - adds `antigravityMethod` so an
- * Antigravity CLI sign-in can choose personal Google OAuth, Gemini Enterprise,
- * or Google Cloud Application Default Credentials. Null/absent preserves
- * personal OAuth (or an existing profile's stored method).
+ * Antigravity CLI sign-in can choose personal Google OAuth or Google Cloud
+ * Application Default Credentials. Null/absent preserves personal OAuth (or an
+ * existing profile's stored method).
  */
 export const providersStartLoginRequestSchemaV18 = lazySchema(() =>
   providersStartLoginRequestSchemaV15.extend({
@@ -5038,8 +5115,7 @@ export type ProvidersCancelLoginResponseV10 = z.infer<
 >;
 
 /**
- * `providers.cancelLogin@1.1` request (classic provider login only). MCP
- * cancel rides the dedicated optional `providers.cancelMcpAuth@1.0` method.
+ * `providers.cancelLogin@1.1` request (classic provider login only).
  */
 export const providersCancelLoginRequestSchema = lazySchema(() =>
   z.object({
@@ -5148,33 +5224,6 @@ export type ProvidersAwaitMcpAuthResponse = z.infer<
   typeof providersAwaitMcpAuthResponseSchema
 >;
 
-/** `providers.cancelMcpAuth@1.0` request. */
-export const providersCancelMcpAuthRequestSchema = lazySchema(() =>
-  z.object({
-    providerId: providerIdSchema,
-    context: nativeAuthCancelContextSchema,
-  }),
-);
-export type ProvidersCancelMcpAuthRequest = z.infer<
-  typeof providersCancelMcpAuthRequestSchema
->;
-
-/**
- * `providers.cancelMcpAuth@1.0` response. `cancelled` reports whether a
- * pending auth was actually found and torn down, distinct from `result`, which
- * describes the server's resulting auth state - cancelling something that was
- * never in flight is `cancelled: false` with a perfectly normal result.
- */
-export const providersCancelMcpAuthResponseSchema = lazySchema(() =>
-  z.object({
-    cancelled: z.boolean(),
-    result: nativeAuthResultSchema,
-  }),
-);
-export type ProvidersCancelMcpAuthResponse = z.infer<
-  typeof providersCancelMcpAuthResponseSchema
->;
-
 /**
  * `providers.nativeMutate@1.1` request - MCP/plugins/skills mutations, with
  * the MCP remedies. The scope tuple and its `scope`/`workspaceRoot` invariant
@@ -5254,6 +5303,26 @@ export type ProvidersNativeMutateRequestV16 = z.infer<
   typeof providersNativeMutateRequestSchemaV16
 >;
 
+/** Guarded removals require the 1.7 send floor, since older parsers strip the guard. */
+export const providersNativeMutateRequestSchemaV17 = lazySchema(() =>
+  providersNativeMutateRequestSchemaV16
+    .extend({
+      expectedSkillRemovalId: providerSkillRemovalIdSchema.optional(),
+    })
+    .refine(
+      ({ expectedSkillRemovalId, mutation }) =>
+        expectedSkillRemovalId === undefined ||
+        (mutation.kind === "skills" && mutation.mutation.action === "remove"),
+      {
+        path: ["expectedSkillRemovalId"],
+        message: "A folder identity is only valid for skill removal",
+      },
+    ),
+);
+export type ProvidersNativeMutateRequestV17 = z.infer<
+  typeof providersNativeMutateRequestSchemaV17
+>;
+
 /**
  * `providers.nativeMutate@1.0` response. Returns only the mutated native
  * collection: the old `setEnabled` carrier also echoed the full
@@ -5325,7 +5394,17 @@ export type ProvidersListModelProvidersRequest = z.infer<
   typeof providersListModelProvidersRequestSchema
 >;
 
-/** `providers.listModelProviders@1.0` response. */
+/** `providers.listModelProviders@1.0` frozen response (before `origin`). */
+export const providersListModelProvidersResponseSchemaV10 = lazySchema(() =>
+  z.object({
+    result: modelProvidersListResultSchemaV10,
+  }),
+);
+export type ProvidersListModelProvidersResponseV10 = z.infer<
+  typeof providersListModelProvidersResponseSchemaV10
+>;
+
+/** `providers.listModelProviders@1.1` live response. */
 export const providersListModelProvidersResponseSchema = lazySchema(() =>
   z.object({
     result: modelProvidersListResultSchema,
@@ -5397,8 +5476,7 @@ export type ProvidersCancelModelProviderAuthRequest = z.infer<
  * whether a pending attempt was actually found and torn down, distinct from
  * `result`, which describes the resulting auth state - cancelling an attempt
  * that already completed, expired or was superseded is `cancelled: false` with
- * a perfectly normal result. Same split as
- * `providersCancelMcpAuthResponseSchema`.
+ * a perfectly normal result.
  *
  * Cancel is best-effort and LOCAL: upstream exposes no OAuth-cancel endpoint,
  * so this discards the pending attempt and releases its server lease. It never
@@ -5421,7 +5499,6 @@ export type {
   ModelProviderAuthResult,
   ModelProvidersListResult,
   NativeAuthAction,
-  NativeAuthCancelContext,
   NativeAuthPollContext,
   NativeAuthResult,
   NativeListQuery,
@@ -6391,6 +6468,8 @@ export type DowngradableToV10ProviderState = (
   antigravityCliPicker?: ProviderCliState["antigravityCliPicker"];
   // (v10.18) the observed Antigravity CLI, absent from earlier rows.
   antigravityCli?: ProviderCliState["antigravityCli"];
+  // (v10.21) per-field source provenance, absent from earlier rows.
+  provenance?: ProviderCliState["provenance"];
   // List-only fields with no representation on v1.0.
   usageReporting?: boolean;
   localSignIn?: ProviderLocalSignIn;
@@ -6487,6 +6566,8 @@ export function downgradeProviderCliStateToV10(
     antigravityCliPicker: _antigravityCliPicker,
     // (v10.18) the observed Antigravity CLI.
     antigravityCli: _antigravityCli,
+    // (v10.21) per-field source provenance.
+    provenance: _provenance,
     usageReporting: _usageReporting,
     localSignIn: _localSignIn,
     ...rest

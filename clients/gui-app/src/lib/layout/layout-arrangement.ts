@@ -45,16 +45,9 @@ export type EdgeSide = "left" | "right";
 /**
  * Where the header task tabs draw: horizontal at the top, or a vertical strip
  * at either edge. A new install starts with the strip at the left edge and
- * the task panel docked beside it, between the strip and the canvas.
+ * the task panel at the right, with the canvas between them.
  */
 export type TabStripPlacement = "top" | EdgeSide;
-
-/**
- * What the vertical strip shows: `layered` keeps it to tabs, `activity`
- * also lists the active task's live agents under its row. A new install
- * starts in `activity`.
- */
-export type SideStripView = "layered" | "activity";
 
 /** How the task tabs fit when there are more than the strip holds. */
 export type TaskTabLayout = "scroll" | "shrink";
@@ -188,6 +181,18 @@ export type StatusBarShownProfiles = Readonly<
   Record<string, StatusBarHostShownProfiles>
 >;
 
+/**
+ * The task menu's actions that can also show as buttons beside the task's
+ * title, in the menu's order, which is the order the buttons draw in.
+ */
+export const TASK_TITLE_ACTION_IDS = [
+  "dashboard",
+  "workerOffice",
+  "cleanUpWorktrees",
+] as const;
+
+export type TaskTitleActionId = (typeof TASK_TITLE_ACTION_IDS)[number];
+
 export interface LayoutArrangement {
   readonly dock: ReadonlyArray<DockRegionId>;
   readonly toolbarLeft: ReadonlyArray<ToolbarRegionId>;
@@ -243,7 +248,7 @@ export interface LayoutArrangement {
   readonly tabStripPlacement: TabStripPlacement;
   /**
    * Which side of the epic canvas the per-epic sidebar draws on, independent
-   * of the tab strip's own placement. Shipped on the left. Every record names
+   * of the tab strip's own placement. Shipped on the right. Every record names
    * it, so a side a stored record holds is kept whatever the default says.
    */
   readonly sidebarSide: EdgeSide;
@@ -257,11 +262,10 @@ export interface LayoutArrangement {
    */
   readonly sidebarStartCollapsed: boolean;
   /**
-   * What the vertical strip shows; ignored while the tabs are at the top.
-   * Shipped as `activity`; an install from before that default was
-   * `layered` keeps `layered` (`layout-store.ts`).
+   * The menu actions shown as buttons beside the task's title, always in the
+   * menu's order. Arrangement rather than a value, so a preset leaves it alone.
    */
-  readonly sideStripView: SideStripView;
+  readonly taskTitleActions: ReadonlyArray<TaskTitleActionId>;
   /** Tab overflow: scroll the tabs, or shrink them to fit. */
   readonly taskTabLayout: TaskTabLayout;
   /**
@@ -302,10 +306,12 @@ export const USAGE_PROVIDER_IDS: ReadonlyArray<RateLimitProviderId> =
  * at the FRONT, and a stored `queue` from before G1-G2 is an id this build
  * does not know and is dropped. Sandboxes CLOSES the list, so a dock order
  * written before it existed rehydrates with it directly after Background,
- * wherever Background was put.
+ * wherever Background was put. A Codex chat's Goal follows Todo, so it
+ * rehydrates directly after Todo, wherever Todo was put.
  */
 export const DEFAULT_DOCK_ORDER: ReadonlyArray<DockRegionId> = [
   "todo",
+  "goal",
   "changedFiles",
   "runningAgents",
   "background",
@@ -392,9 +398,9 @@ export const DEFAULT_ARRANGEMENT: LayoutArrangement = {
   mobileFooter: false,
   dividerSeq: DEFAULT_RAIL_DIVIDER_SEQ,
   tabStripPlacement: "left",
-  sidebarSide: "left",
+  sidebarSide: "right",
   sidebarStartCollapsed: false,
-  sideStripView: "activity",
+  taskTitleActions: [],
   taskTabLayout: "scroll",
   readingWidth: "comfortable",
   wideReadingWidthPx: WIDE_READING_WIDTH_MIN_PX,
@@ -643,18 +649,6 @@ export function sideTabStripEdge(
   placement: TabStripPlacement,
 ): EdgeSide | null {
   return placement === "top" ? null : placement;
-}
-
-/**
- * Whether the strip lists the active task's live agents under its row (D9):
- * only the expanded vertical strip in the Activity view has room for them.
- */
-export function liveAgentsInStrip(
-  placement: TabStripPlacement,
-  stripCollapsed: boolean,
-  view: SideStripView,
-): boolean {
-  return placement !== "top" && !stripCollapsed && view === "activity";
 }
 
 /**

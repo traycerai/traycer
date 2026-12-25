@@ -1,7 +1,7 @@
 import { createElement } from "react";
 import { act, cleanup, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createMemoryHistory } from "@tanstack/react-router";
+import { buildProviderRouterSource } from "@/providers/__tests__/keybinding-router-source";
 import { startNewTask } from "@/components/task-bots/new-conversation-actions";
 import {
   dispatchAction,
@@ -12,7 +12,6 @@ import {
   resolveLeaderOwner,
   type KeybindingRouter,
 } from "@/lib/keybindings/dispatch";
-import type { KeybindingRouterSource } from "@/lib/keybindings/router-adapter";
 import { paneTabRefs } from "@/stores/epics/canvas/actions";
 import { collectPanes } from "@/stores/epics/canvas/tile-tree";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
@@ -145,7 +144,7 @@ function buildRouter(initialPath: string): MockRouter {
       } else if (intent.kind === "sample-workspace") {
         calls.push({ kind: "home", epicId: null, sectionId: null });
         pathname = "/sample-workspace";
-      } else {
+      } else if (intent.kind === "settings") {
         calls.push({
           kind: "section",
           epicId: null,
@@ -759,26 +758,6 @@ function seedEpicTabs(): void {
       .getState()
       .openTabOrder.map((id) => ({ kind: "epic", id })),
   }));
-}
-
-// Builds the lightweight `KeybindingRouterSource` `<KeybindingProvider>`
-// itself takes (distinct from the `KeybindingRouter` seam `dispatchAction`
-// takes above) - just enough for `routerAdapterFor` to read a pathname and
-// hand off a no-op `navigate`. Digit-chord tab switches update
-// `useEpicCanvasStore` directly (see the `dispatchAction`/`fireDigit` tests
-// above), so a real TanStack router isn't needed to observe them.
-function buildProviderRouterSource(
-  initialPathname: string,
-): KeybindingRouterSource {
-  const history = createMemoryHistory({ initialEntries: [initialPathname] });
-  const navigate: KeybindingRouterSource["navigate"] = () => Promise.resolve();
-  return {
-    get state() {
-      return { location: { pathname: history.location.pathname } };
-    },
-    history,
-    navigate,
-  };
 }
 
 // Renders the real `<KeybindingProvider>` (so its actual window `keydown`

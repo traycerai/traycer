@@ -39,6 +39,7 @@ import { serveComputer } from "@/lib/host/test-support/serving-computer";
 import { AllowedTab } from "@/components/settings/panels/permissions/allowed-tab";
 import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
+import type { ChatSearchTask } from "@/lib/chat-search/chat-search-results";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 
 const hostMock = vi.hoisted(
@@ -47,9 +48,11 @@ const hostMock = vi.hoisted(
     binding: null,
   }),
 );
-const taskTitles = vi.hoisted((): { current: ReadonlyMap<string, string> } => ({
-  current: new Map(),
-}));
+const listedTasks = vi.hoisted(
+  (): { current: ReadonlyMap<string, ChatSearchTask> } => ({
+    current: new Map(),
+  }),
+);
 const viewer = vi.hoisted((): { current: string } => ({ current: "user-me" }));
 const navigateMock = vi.hoisted(() => vi.fn());
 const openResultMock = vi.hoisted(() => vi.fn());
@@ -87,8 +90,8 @@ vi.mock("@/components/settings/host-scope/use-host-options", async () => {
 vi.mock("@/hooks/host/use-host-client-for", () => ({
   useHostClientFor: () => null,
 }));
-vi.mock("@/hooks/chats/use-chat-search-task-titles", () => ({
-  useChatSearchTaskTitles: () => taskTitles.current,
+vi.mock("@/hooks/chats/use-chat-search-tasks", () => ({
+  useChatSearchTasks: () => listedTasks.current,
 }));
 vi.mock("@tanstack/react-router", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@tanstack/react-router")>()),
@@ -284,7 +287,7 @@ const neverRemoved = (): Promise<PermissionAllowsRemoveResponse> =>
 beforeEach(() => {
   serveComputer(mockLocalHostEntry.hostId);
   viewer.current = "user-me";
-  taskTitles.current = new Map();
+  listedTasks.current = new Map();
   navigateMock.mockReset();
   openResultMock.mockReset();
   closeModalMock.mockReset();
@@ -568,8 +571,34 @@ describe("<AllowedTab />", () => {
         present: ["In /tmp/scratch"],
         absent: [],
       },
+      {
+        name: "a synced rule, by its whole repository address",
+        allow: rule({ repo: "github.com/traycerai/traycer", synced: true }),
+        present: [
+          "Every conversation in github.com/traycerai/traycer",
+          "On all your computers",
+        ],
+        absent: ["This computer only"],
+      },
+      {
+        name: "a rule kept on this computer only",
+        allow: rule({ synced: false }),
+        present: ["Every conversation in traycer", "This computer only"],
+        absent: ["On all your computers", "/Users/me"],
+      },
+      {
+        name: "a rule from a host that cannot say where it applies",
+        allow: rule({}),
+        present: ["Every conversation in traycer"],
+        absent: ["On all your computers", "This computer only"],
+      },
     ])("renders $name", async ({ allow: row, present, absent }) => {
-      taskTitles.current = new Map([["task-known", "Release train"]]);
+      listedTasks.current = new Map([
+        [
+          "task-known",
+          { title: "Release train", kind: null, appearance: null },
+        ],
+      ]);
       renderWith([row], true, neverRemoved);
 
       const table = await screen.findByRole("table");
@@ -582,7 +611,9 @@ describe("<AllowedTab />", () => {
     });
 
     it("renders a bot's conversation as a plain title with no link and no task name", async () => {
-      taskTitles.current = new Map([[BOT_TASK, "Nightly bot"]]);
+      listedTasks.current = new Map([
+        [BOT_TASK, { title: "Nightly bot", kind: null, appearance: null }],
+      ]);
       renderWith([allow({ taskId: BOT_TASK })], true, neverRemoved);
 
       const table = await screen.findByRole("table");
@@ -760,6 +791,33 @@ describe("<AllowedTab />", () => {
       expect(screen.getByText("git push origin main")).toBeTruthy();
     });
 
+    it("removes a synced rule by its id", async () => {
+      const page = renderPage({
+        negotiated: BOTH_METHODS,
+        list: () =>
+          Promise.resolve(
+            answer(
+              [
+                rule({
+                  ruleId: "rule-synced",
+                  repo: "github.com/traycerai/traycer",
+                  synced: true,
+                }),
+              ],
+              true,
+            ),
+          ),
+        remove: () => Promise.resolve({ removed: true }),
+      });
+
+      fireEvent.click(
+        await screen.findByRole("button", { name: "Remove: bun run lint" }),
+      );
+
+      expect(await screen.findByText(REMOVED_LINE)).toBeTruthy();
+      expect(page.ruleRemoves).toEqual([{ ruleId: "rule-synced" }]);
+    });
+
     it("hides Remove on a rule row when the host cannot remove rules", async () => {
       renderPage({
         negotiated: ["permissionAllows.list", "permissionAllows.remove"],
@@ -795,7 +853,41 @@ describe("<AllowedTab />", () => {
       );
       expect(screen.getByText("rm -rf build")).toBeTruthy();
       expect(screen.queryByText(REMOVED_LINE)).toBeNull();
-      expect(page.lists.count).toBe(1);
+      await waitFor(() => expect(page.lists.count).toBe(2));
+      expect(screen.getByText("rm -rf build")).toBeTruthy();
+    });
+
+    it("drops a synced rule the host stopped itself when its removal fails", async () => {
+      let remaining: ReadonlyArray<PermissionAllow> = [
+        rule({
+          ruleId: "rule-synced",
+          repo: "github.com/traycerai/traycer",
+          synced: true,
+        }),
+      ];
+      const page = renderPage({
+        negotiated: BOTH_METHODS,
+        list: () => Promise.resolve(answer(remaining, true)),
+        remove: () => {
+          remaining = [];
+          return Promise.reject(failure("permissionAllows.removeRule"));
+        },
+      });
+
+      fireEvent.click(
+        await screen.findByRole("button", { name: "Remove: bun run lint" }),
+      );
+
+      await waitFor(() =>
+        expect(screen.queryByText("bun run lint")).toBeNull(),
+      );
+      expect(page.ruleRemoves).toEqual([{ ruleId: "rule-synced" }]);
+      expect(page.lists.count).toBe(2);
+      expect(toastFromHostError).toHaveBeenCalledTimes(1);
+      expect(toastFromHostError.mock.calls[0][1]).toBe(
+        "Couldn't remove the allowed action.",
+      );
+      expect(screen.queryByText(REMOVED_LINE)).toBeNull();
     });
   });
 });

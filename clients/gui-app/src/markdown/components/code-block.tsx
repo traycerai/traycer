@@ -3,18 +3,22 @@ import {
   useCallback,
   useEffect,
   useReducer,
+  useRef,
   useState,
   type ReactNode,
+  type RefObject,
 } from "react";
+import { flushSync } from "react-dom";
 import {
   STREAMING_HIGHLIGHT_SETTLE_MS,
   STREAMING_HIGHLIGHT_THROTTLE_MS,
   useIsMarkdownStreaming,
   type HighlightOutput,
-  type StreamingHighlighter,
 } from "@tailmark/react";
+import { useChatRowTurnId } from "@/components/chat/chat-row-turn-context";
 import { useClipboardCopy } from "@/hooks/ui/use-clipboard-copy";
 import { cn } from "@/lib/utils";
+import { MAX_HIGHLIGHT_CHARS } from "../shiki-highlighter";
 import { extractText } from "./extract-react-node-text";
 import {
   createCodeBlockHighlighter,
@@ -80,7 +84,8 @@ function FencedCodeBlock({
   }, [highlighter]);
   // Empty fence info stays unhighlighted (plain path) but still quoteable.
   const highlightLang = language.length > 0 ? language : null;
-  const highlightedNodes = useCodeBlockHighlight(
+  const inReply = useChatRowTurnId() !== null;
+  const { highlightedNodes, fallback, cold } = useCodeBlockHighlight(
     code,
     highlightLang ?? "text",
     highlightLang === null ? null : highlighter,
@@ -109,6 +114,8 @@ function FencedCodeBlock({
       )}
     >
       <div
+        // The language is the app's label for the code, not part of the reply.
+        data-find-skip=""
         className={cn(
           "flex items-center justify-between gap-2 px-3 py-1.5",
           "border-b border-border/40",
@@ -138,12 +145,10 @@ function FencedCodeBlock({
         </button>
       </div>
 
-      <div className="overflow-x-auto px-3.5 py-3 font-mono text-code">
-        {highlightedNodes !== null ? (
-          <div className="traycer-md-shiki">{highlightedNodes}</div>
-        ) : (
-          <pre className="m-0 bg-transparent p-0">
-            <code className="font-mono text-code text-foreground">{code}</code>
+      <div className="traycer-md-shiki overflow-x-auto px-3.5 py-3 font-mono text-code">
+        {highlightedNodes ?? (
+          <pre ref={inReply && cold && !isStreaming ? fallback : null}>
+            <code className="text-foreground">{code}</code>
           </pre>
         )}
       </div>
@@ -161,6 +166,7 @@ interface DrawnHighlight {
   readonly node: ReactNode | null;
   /** Set when the highlight was computed, not read from the cache. */
   readonly fresh: HighlightOutput | null;
+  readonly cold: boolean;
   /**
    * Whether new code may be drawn at once: always after a settled draw, and
    * {@link STREAMING_HIGHLIGHT_THROTTLE_MS} after a streaming one.
@@ -185,7 +191,7 @@ interface Drawing {
  * readiness re-rendered it, and a theme switch kept the old theme's colours.
  */
 function drawHighlight(
-  highlighter: StreamingHighlighter,
+  highlighter: CodeBlockHighlighter,
   { code, lang, readiness, windowOpen }: Drawing,
 ): DrawnHighlight {
   const cached = highlighter.getCached(code, lang);
@@ -196,7 +202,73 @@ function drawHighlight(
     readiness,
     node: cached ?? output?.node ?? null,
     fresh: output,
+    cold: highlighter.cold && code.length <= MAX_HIGHLIGHT_CHARS,
     windowOpen,
+  };
+}
+
+// A cold grammar can take several frames to tokenize its first fence. Let
+// a measuring transcript show the plain reply before starting that work.
+// A hidden tab need not keep a frame loop alive waiting for its reader.
+const MAX_REVEAL_FRAMES = 16;
+
+function subscribeToHighlight(
+  highlighter: CodeBlockHighlighter,
+  fallback: RefObject<HTMLPreElement | null>,
+  notify: () => void,
+): () => void {
+  let frame: number | null = null;
+  let frames = 0;
+  let waitingForSelection = false;
+
+  function draw(): void {
+    frame = null;
+    waitingForSelection = false;
+    const plain = fallback.current;
+    const selection = document.getSelection();
+    // Replacing the selected nodes would silently drop a copy or quote.
+    if (
+      plain &&
+      selection &&
+      !selection.isCollapsed &&
+      selection.containsNode(plain, true)
+    ) {
+      waitingForSelection = true;
+      document.addEventListener("selectionchange", draw, { once: true });
+      return;
+    }
+    // Commit the replacement before another selection can start in the plain text.
+    flushSync(notify);
+  }
+
+  function afterReveal(): void {
+    const plain = fallback.current;
+    frame = requestAnimationFrame(
+      plain &&
+        ++frames < MAX_REVEAL_FRAMES &&
+        typeof plain.checkVisibility === "function" &&
+        !plain.checkVisibility({ opacityProperty: true })
+        ? afterReveal
+        : draw,
+    );
+  }
+
+  function schedule(): void {
+    if (fallback.current === null) {
+      notify();
+      return;
+    }
+    if (frame !== null || waitingForSelection) return;
+    frames = 0;
+    frame = requestAnimationFrame(afterReveal);
+  }
+  const unsubscribe = highlighter.subscribe(schedule);
+  // The shared engine can finish between render and this subscription.
+  if (fallback.current !== null && !highlighter.cold) schedule();
+  return () => {
+    unsubscribe();
+    if (frame !== null) cancelAnimationFrame(frame);
+    document.removeEventListener("selectionchange", draw);
   };
 }
 
@@ -219,12 +291,13 @@ function useCodeBlockHighlight(
   lang: string,
   highlighter: CodeBlockHighlighter | null,
   isStreaming: boolean,
-): ReactNode | null {
+) {
+  const fallback = useRef<HTMLPreElement>(null);
   const [readiness, notifyReady] = useReducer((value: number) => value + 1, 0);
   useEffect(() => {
     if (highlighter === null) return;
-    return highlighter.subscribe(notifyReady);
-  }, [highlighter]);
+    return subscribeToHighlight(highlighter, fallback, notifyReady);
+  }, [fallback, highlighter]);
 
   // Nothing drawn and the window open: the first render draws, from the cache
   // when it holds this code.
@@ -234,6 +307,7 @@ function useCodeBlockHighlight(
     readiness,
     node: null,
     fresh: null,
+    cold: false,
     windowOpen: true,
   }));
   let shown = drawn;
@@ -279,7 +353,11 @@ function useCodeBlockHighlight(
     return () => clearTimeout(timer);
   }, [isStreaming, highlighter, code, fresh, drawnCode, drawnLang]);
 
-  return highlighter === null ? null : shown.node;
+  return {
+    highlightedNodes: highlighter === null ? null : shown.node,
+    fallback,
+    cold: highlighter !== null && shown.cold,
+  };
 }
 
 export function PreBlock({ children }: { children?: ReactNode }) {

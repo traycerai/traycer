@@ -77,6 +77,14 @@ describe("moveRowLabel", () => {
       },
       "ANTHROPIC_BASE_URL (Claude Code)",
     ],
+    [
+      {
+        kind: "env_override",
+        key: "claude:ANTHROPIC_BASE_URL",
+        label: "ANTHROPIC_BASE_URL",
+      },
+      "ANTHROPIC_BASE_URL (Claude Code)",
+    ],
   ])("names the row %j as %s", (row, label) => {
     expect(moveRowLabel(row)).toBe(label);
   });
@@ -85,6 +93,7 @@ describe("moveRowLabel", () => {
 describe("envOverrideProviderName", () => {
   it.each([
     ["claude-code:ANTHROPIC_BASE_URL", "Claude Code"],
+    ["claude:ANTHROPIC_BASE_URL", "Claude Code"],
     ["no-such-provider:X", null],
     ["NO_SEPARATOR", null],
   ])("reads %s as %s", (key, name) => {
@@ -154,10 +163,8 @@ describe("personalPageItemKinds", () => {
     expect(personalPageItemKinds("browser-agent-access")).toBeNull();
   });
 
-  it("lists the item kinds the MCP servers and Machine setup pages edit", () => {
-    expect([...(personalPageItemKinds("mcp-servers") ?? [])]).toEqual([
-      "mcp_server",
-    ]);
+  it("lists the item kinds the Machine setup page edits, and none for Connectors", () => {
+    expect(personalPageItemKinds("mcp-servers")).toBeNull();
     expect(personalPageItemKinds("agent-definitions")).toBeNull();
     expect([...(personalPageItemKinds("machine-setup") ?? [])]).toEqual([
       "setup_script",

@@ -119,13 +119,12 @@ export interface ComposerToolbarCatalog {
   /** Discovery settled without any catalog for this account. */
   readonly modelsFailed: boolean;
   /**
-   * The host is a sandbox: the person's pick is presented and sent as it is,
-   * never swapped for the first runnable harness. A sandbox reports a harness
-   * whose install is still running as unavailable, so a swap there replaces
-   * the model the person chose with one they did not; the surface holds the
-   * send until the install is done (the pack gate) and refuses a harness that
-   * cannot run there (`useSandboxAgentGate`). A stage arriving keeps the pick shown at
-   * that moment, a reroute or a healed model included (`shownPickValues`).
+   * The person's pick is presented and sent as it is, never swapped for the
+   * first runnable harness: either the send goes to a sandbox that is staged
+   * or resting, so this catalog is not its destination's, or the picked
+   * agent is downloading on this host and the pack gate holds Send until it is
+   * installed. A stage arriving keeps the pick shown at that moment, a
+   * reroute or a healed model included (`shownPickValues`).
    */
   readonly keepsUnavailablePick: boolean;
   readonly defaultsSignedOutAccount?: boolean;
@@ -176,6 +175,10 @@ interface ComposerToolbarDerived {
 }
 
 export interface ComposerToolbarState extends ComposerToolbarDerived {
+  /** Only a deliberate pick, never catalog normalization or restored memory. */
+  readonly onExplicitPick?:
+    | ((values: Partial<ChatRunSettings>) => void)
+    | undefined;
   readonly onUserSettingsChange?: (settings: ChatRunSettings) => void;
   readonly seedKey: string;
   /** Destination for the carried account validation and whether it awaits a list. */
@@ -197,6 +200,8 @@ export interface ComposerToolbarState extends ComposerToolbarDerived {
    * resting one is never described as an offline host.
    */
   readonly sandboxRunTarget: "staged" | "resting" | null;
+  /** The picked agent is downloading on this host, with nothing else to run it. */
+  readonly pickDownloading: boolean;
   /**
    * Where a stage's kept pick (`shownPickValues`) is written: the surface's
    * own draft, so a reload that shows the draft shows that pick. `null` on a
@@ -205,8 +210,8 @@ export interface ComposerToolbarState extends ComposerToolbarDerived {
    */
   readonly onShownPickKept: ((settings: ChatRunSettings) => void) | null;
   /**
-   * Whether the last catalog push derived under a stage's model hold. A stage
-   * can come or go with no change to the catalog, on a sandbox host.
+   * Whether the last catalog push derived under a sandbox's model hold. A
+   * stage or a resting sandbox can come or go with no change to the catalog.
    */
   readonly modelHeld: boolean;
   /** The stage in place is a pick, not a draft's returned sandbox restored. */
@@ -374,12 +379,12 @@ export function createComposerToolbarStore(
   const policy: ToolbarSurfacePolicy = {
     purpose,
     reasoningFallback: input.reasoningFallback,
-    staged: false,
+    holdsModel: false,
     account: null,
   };
   const policyFor = (state: ComposerToolbarState): ToolbarSurfacePolicy => ({
     ...policy,
-    staged: state.sandboxRunTarget === "staged",
+    holdsModel: sandboxHoldsModel(state),
     account: presentedAccount(state),
   });
   const initialCatalog: ComposerToolbarCatalog = {
@@ -541,6 +546,7 @@ export function createComposerToolbarStore(
       onSettingsChange: input.onSettingsChange,
       pendingSettingsEmit: false,
       sandboxRunTarget: null,
+      pickDownloading: false,
       onShownPickKept: null,
       modelHeld: false,
       stageKeepsShownPick: false,
@@ -550,6 +556,7 @@ export function createComposerToolbarStore(
 
       setPermission: (next) => {
         update({ permission: next });
+        get().onExplicitPick?.({ permissionMode: next });
       },
       // No permission clamp here: the derived `permission` clamps against the
       // (possibly new) harness's supported modes in one place, for display
@@ -608,19 +615,29 @@ export function createComposerToolbarStore(
       },
       setReasoning: (next) => {
         update({ reasoning: next });
+        get().onExplicitPick?.({ reasoningEffort: next || null });
       },
       setServiceTier: (next) => {
         update({ serviceTier: next });
+        get().onExplicitPick?.({ serviceTier: next || null });
       },
       setUltracode: (next) => {
         update({
           ultracode: get().values.selection.harnessId === "claude" && next,
         });
+        get().onExplicitPick?.({ ultracode: next });
       },
 
       applySeed: (seedKey, values) => {
         const state = get();
         if (state.seedKey === seedKey) return;
+        // A seed that names what the box already holds takes nothing from an
+        // edit that still waits for its provider's models.
+        if (state.pendingSettingsEmit && seedNamesHeldValues(values, state)) {
+          seedAccount = accountOf(values);
+          set({ seedKey, values });
+          return;
+        }
         const derived = deriveToolbarState(
           values,
           state.catalog,
@@ -707,8 +724,8 @@ export function createComposerToolbarStore(
 
       setCatalog: (catalog) => {
         const state = get();
-        const { staged } = policyFor(state);
-        if (settledOn(state, catalog, staged)) return;
+        const { holdsModel } = policyFor(state);
+        if (settledOn(state, catalog, holdsModel)) return;
         const keptDerived = deriveToolbarState(
           state.values,
           catalog,
@@ -748,7 +765,7 @@ export function createComposerToolbarStore(
         set({
           catalog,
           values: releasedValues,
-          modelHeld: staged,
+          modelHeld: holdsModel,
           ...releasedDerived,
           // Only an emit clears the deferred flag; a silent push leaves it as-is.
           pendingSettingsEmit:
@@ -850,6 +867,23 @@ export interface SelectionOnList {
   readonly onList: AccountOnList;
 }
 
+function seedNamesHeldValues(
+  seed: ComposerToolbarValues,
+  state: ComposerToolbarState,
+): boolean {
+  const held = state.values;
+  return (
+    seed.selection.harnessId === held.selection.harnessId &&
+    seed.selection.profileId === held.selection.profileId &&
+    seed.selection.modelSlug === held.selection.modelSlug &&
+    seed.reasoning === held.reasoning &&
+    seed.serviceTier === held.serviceTier &&
+    seed.ultracode === held.ultracode &&
+    (seed.permission === held.permission ||
+      seed.permission === state.permission)
+  );
+}
+
 function accountOf(values: ComposerToolbarValues): SelectionAccount {
   const { harnessId, profileId } = values.selection;
   return { harnessId, profileId };
@@ -899,6 +933,47 @@ function profileIdForRunHistory(
     : null;
 }
 
+/**
+ * Whether another agent or model is shown, and launched, in place of the
+ * person's own: their agent cannot run here, or its list lacks their model.
+ */
+export function showsAnotherPick(
+  state: Pick<
+    ComposerToolbarState,
+    "values" | "selection" | "selectionHealedForDisplay"
+  >,
+): boolean {
+  return (
+    state.selection.harnessId !== state.values.selection.harnessId ||
+    state.selectionHealedForDisplay
+  );
+}
+
+/**
+ * Whether Send waits for the model list of the agent shown. That list settles
+ * an edit, and names the model when none is. One that answered or failed is
+ * never waited for: without a model from it, Send asks for one. Nor is an edit
+ * held only because another agent or model is shown in the pick's place: Send
+ * launches on the one shown, and the edit is written once the pick is back.
+ *
+ * `launchesShown` is whether Send launches with the settings shown. A thread
+ * whose bot's settings are unread sends none, so it needs no model.
+ */
+export function launchSettingsPending(
+  state: ComposerToolbarState,
+  launchesShown: boolean,
+): boolean {
+  const { catalog, selection } = state;
+  const listPending =
+    !catalogMatchesSelection(catalog, selection) ||
+    (!catalog.modelsLoaded && !catalog.modelsFailed);
+  return (
+    listPending &&
+    (state.pendingSettingsEmit ||
+      (launchesShown && selection.modelSlug.length === 0))
+  );
+}
+
 export type RunHistoryOverride = Pick<ChatRunSettings, "profileId"> &
   Partial<ChatRunSettings>;
 
@@ -911,11 +986,7 @@ export function runHistoryOverride(
   state: ComposerToolbarState,
 ): RunHistoryOverride | undefined {
   const { values } = state;
-  if (
-    values.selection.harnessId !== state.selection.harnessId ||
-    state.selectionHealedForDisplay
-  )
-    return buildChatRunSettings(values);
+  if (showsAnotherPick(state)) return buildChatRunSettings(values);
   const profileId = profileIdForRunHistory(state);
   if (profileId === undefined || profileId === state.selection.profileId)
     return undefined;
@@ -954,16 +1025,40 @@ export function settingsFromDerived(
   });
 }
 
+/**
+ * What an agent started while the first message is written launches with, or
+ * `null` while the picked agent downloads. The host fails such a start, and a
+ * failed start is not tried again for the same launch, so a Send after the
+ * install would find no agent started.
+ */
+export function earlyStartSettings(
+  state: ComposerToolbarState,
+): ChatRunSettings | null {
+  return state.pickDownloading ? null : settingsFromDerived(state);
+}
+
+/**
+ * A resting chat's Traycer models are listed by the cloud catalog, which does
+ * speak for its sandbox: one no longer offered resolves as in an awake chat.
+ */
+function sandboxHoldsModel(state: ComposerToolbarState): boolean {
+  return (
+    state.sandboxRunTarget === "staged" ||
+    (state.sandboxRunTarget === "resting" &&
+      state.values.selection.harnessId !== "traycer")
+  );
+}
+
 /** The surface's fixed choices, threaded into every derive together. */
 interface ToolbarSurfacePolicy {
   readonly purpose: ComposerToolbarPurpose;
   readonly reasoningFallback: ReasoningFallback;
   /**
-   * A sandbox is staged, so the pick's model is held as it is, name included,
-   * whatever this catalog lists. No catalog moves the chip off it; a model the
-   * sandbox does not run is refused at Send.
+   * The send runs on a sandbox this catalog does not speak for, so the pick's
+   * model is held as it is, name included, whatever is listed here. No catalog
+   * moves the chip off it; the sandbox says whether it runs that model.
    */
-  readonly staged: boolean;
+  readonly holdsModel: boolean;
   readonly account: DefaultAccount | null;
 }
 
@@ -973,7 +1068,7 @@ function deriveToolbarState(
   previous: ComposerToolbarDerived | null,
   policy: ToolbarSurfacePolicy,
 ): ComposerToolbarDerived {
-  const { reasoningFallback, staged } = policy;
+  const { reasoningFallback, holdsModel } = policy;
   const availabilitySelection = presentedHarnessSelection(
     values.selection,
     catalog,
@@ -1012,7 +1107,7 @@ function deriveToolbarState(
       models,
       catalogLoadedForSelection,
     );
-  const selectedModel = presentedModel(models, selection, previous, staged);
+  const selectedModel = presentedModel(models, selection, previous, holdsModel);
   // Harness-level capabilities (currently just supportedPermissionModes) come
   // from `listGuiHarnesses`. `null` covers both "catalog still loading" and
   // "selected harness id isn't in it"; `normalizePermissionMode`
@@ -1141,11 +1236,10 @@ function classifyResolvedSlug(
  * it at Send.
  *
  * Only a stage the person picked: a restored stage returns its draft's own
- * pick, a resting chat keeps its own, and a sandbox host's reroute is an
- * install still running, which keeping exists to ride out. Written to this
- * store and the surface's draft (`onShownPickKept`), never emitted: the
- * surface's emit also writes per-host last-used settings and harness memory,
- * which are not this composer's to move.
+ * pick, a resting chat keeps its own, and an agent downloading on this host is
+ * held as the raw pick. Written to this store and the surface's draft
+ * (`onShownPickKept`), never emitted: the surface's emit also writes per-host
+ * last-used settings and harness memory, which are not this composer's to move.
  */
 function shownPickValues(
   state: ComposerToolbarState,
@@ -1190,15 +1284,15 @@ function keptPickSettings(
     : null;
 }
 
-/** The model listed for `selection`, or the one a stage holds it on. */
+/** The model listed for `selection`, or the one a held pick stays on. */
 function presentedModel(
   models: ReadonlyArray<ModelOption>,
   selection: HarnessModelSelection,
   previous: ComposerToolbarDerived | null,
-  staged: boolean,
+  holdsModel: boolean,
 ): ModelOption | null {
   const listed = findSelectedModel(models, selection);
-  if (listed !== null || !staged || previous === null) return listed;
+  if (listed !== null || !holdsModel || previous === null) return listed;
   return sameShownPick(previous.selection, selection)
     ? previous.selectedModel
     : null;
@@ -1255,9 +1349,9 @@ function decideCatalogTransition(
 function settledOn(
   state: ComposerToolbarState,
   catalog: ComposerToolbarCatalog,
-  staged: boolean,
+  holdsModel: boolean,
 ): boolean {
-  return state.modelHeld === staged && sameCatalog(state.catalog, catalog);
+  return state.modelHeld === holdsModel && sameCatalog(state.catalog, catalog);
 }
 
 function sameCatalog(
@@ -1370,7 +1464,7 @@ function presentedModelSlug(
   policy: ToolbarSurfacePolicy,
 ): string {
   if (
-    (policy.purpose === "setting" || policy.staged) &&
+    (policy.purpose === "setting" || policy.holdsModel) &&
     selection.modelSlug.length > 0
   ) {
     return selection.modelSlug;

@@ -1,17 +1,29 @@
 import { taskOrganizationSchema } from "@traycer/protocol/host/organization/schemas";
 import type {
+  AccessType,
   PermissionRole,
   ListTaskLight,
   TaskOwnershipScope,
   TaskWorkspaceIdentifier,
+  WirePermissionRole,
 } from "@traycer/protocol/host/epic/unary-schemas";
 import type { WorktreeHostEntryV12 } from "@traycer/protocol/host/worktree-schemas";
 import { formatDistanceToNow } from "date-fns";
 import { displayTitle } from "@/lib/display-title";
+import {
+  listedTaskKindOf,
+  type ListedTaskKind,
+} from "@/lib/epics/listed-task-kind";
 import { taskOwningTeamId } from "@/lib/epics/team-task-owner";
 import { isEditableRole } from "@/lib/epic-permissions";
 import { grantedRole } from "@traycer/protocol/common/permission-role";
 import type { HistoryListedTask } from "@/lib/history-composition/history-row-peer";
+import {
+  resolveCloudEnvironmentPlacement,
+  taskBadgeColor,
+  type TaskListBadgeColor,
+  type TaskListEnvironmentOption,
+} from "@/components/layout/tabs/side-strip/task-list-grouping";
 import type { DrawnTaskOrganization } from "@/hooks/organization/organization-context";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 
@@ -42,6 +54,17 @@ export interface HistoryItem {
   id: string;
   epicId: string;
   taskType: HistoryItemTaskType;
+  /**
+   * Whether the task is a plain task or a factory (`epic.listTasks@1.11`,
+   * `epic.listPinned`, `epic.getTaskContexts@1.5`). `null` (or absent, in a
+   * hand-built item or pre-`@1.11` row) draws as an ordinary task.
+   */
+  kind?: ListedTaskKind | null;
+  /**
+   * The drawn badge colour from the task's `appearance`, or `null` when unset
+   * or unknown.
+   */
+  badgeColor?: TaskListBadgeColor | null;
   title: string;
   // Raw user prompt (empty for phases); render sites derive the display-title
   // fallback from it via `epicDisplayTitle`.
@@ -70,6 +93,20 @@ export interface HistoryItem {
    * absent, in a hand-built item) for a task no team owns.
    */
   teamId?: string | null;
+  /** Explicit environment owner from the wire row (`ownerEnvironmentId`), when present. */
+  ownerEnvironmentId?: string | null;
+  /** Winning wire permission access type, used strictly for environment placement. */
+  permissionAccessType?: AccessType | null;
+  /** Unmodified wire permission role (before `historyPermissionRole` Mine promotion), used strictly for environment placement. */
+  rawPermissionRole?: WirePermissionRole | null;
+  /** Winning wire permission user id, used strictly for environment placement. */
+  permissionUserId?: string | null;
+  /** Winning wire permission organization id (epics and phases alike), used strictly for environment placement. */
+  permissionOrganizationId?: string | null;
+  /** Who gave the person this task, as a user id. */
+  permissionGrantedBy?: string;
+  /** Raw creator id of the task row. */
+  creatorId?: string | null;
   pullRequestNumbers: ReadonlyArray<string>;
   worktreeBranches: ReadonlyArray<string>;
   worktreePaths: ReadonlyArray<string>;
@@ -79,6 +116,7 @@ export interface HistoryItem {
   /** True only for a host-synthesized local-home task row. Missing legacy
    *  fixtures and callers are cloud-backed. */
   isLocalHome?: boolean;
+  syncPending?: true;
   /** Storage home supplied by the row itself. Legacy rows can leave it unknown. */
   home?: "local" | "cloud";
   /** Peer that supplied this History row, independent of its storage home. */
@@ -187,10 +225,13 @@ export function buildHistoryItemsFromTasks(
   return tasks.flatMap((task, index): HistoryItem[] => {
     const epic = task.epic?.light;
     if (epic !== null && epic !== undefined) {
+      const kind = listedTaskKindOf(task.kind, epic);
+      if (kind === undefined) return [];
       return [
         buildHistoryItem({
           light: epic,
           taskType: "epic",
+          kind,
           initialUserPrompt: epic.initialUserPrompt,
           task,
           index,
@@ -213,6 +254,7 @@ export function buildHistoryItemsFromTasks(
       buildHistoryItem({
         light: phase,
         taskType: "phase",
+        kind: null,
         // Phases have no user prompt; epic-only field stays empty.
         initialUserPrompt: "",
         task,
@@ -256,6 +298,50 @@ export function formatUpdatedLabel(updatedAtMs: number): string {
   return UNDER_A_MINUTE_LABELS.has(label) ? "just now" : label;
 }
 
+function readOwnerEnvironmentId(task: HistoryListedTask): string | null {
+  if (!("ownerEnvironmentId" in task)) return null;
+  return typeof task.ownerEnvironmentId === "string" &&
+    task.ownerEnvironmentId.length > 0
+    ? task.ownerEnvironmentId
+    : null;
+}
+
+function readHistoryOrganization(task: HistoryListedTask) {
+  return "organization" in task
+    ? taskOrganizationSchema.safeParse(task.organization).data
+    : undefined;
+}
+
+function readHistoryPlacementMetadata(
+  taskType: "epic" | "phase",
+  task: HistoryListedTask,
+  createdBy: string,
+): Pick<
+  HistoryItem,
+  | "teamId"
+  | "ownerEnvironmentId"
+  | "permissionAccessType"
+  | "rawPermissionRole"
+  | "permissionUserId"
+  | "permissionOrganizationId"
+  | "permissionGrantedBy"
+  | "creatorId"
+> {
+  const wirePermission =
+    taskType === "epic" ? task.epic?.permission : task.phase?.permission;
+  return {
+    teamId:
+      taskType === "epic" ? taskOwningTeamId(task.epic?.permission) : null,
+    ownerEnvironmentId: readOwnerEnvironmentId(task),
+    permissionAccessType: wirePermission?.accessType ?? null,
+    rawPermissionRole: wirePermission?.role ?? null,
+    permissionUserId: wirePermission?.userId ?? null,
+    permissionOrganizationId: wirePermission?.organizationId ?? null,
+    permissionGrantedBy: wirePermission?.grantedBy,
+    creatorId: createdBy.length > 0 ? createdBy : null,
+  };
+}
+
 function buildHistoryItem(args: {
   light: {
     id: string;
@@ -265,6 +351,7 @@ function buildHistoryItem(args: {
     createdBy: string;
   };
   taskType: "epic" | "phase";
+  kind: ListedTaskKind | null;
   initialUserPrompt: string;
   task: HistoryListedTask;
   index: number;
@@ -278,6 +365,7 @@ function buildHistoryItem(args: {
   const {
     light,
     taskType,
+    kind,
     initialUserPrompt,
     task,
     index,
@@ -290,23 +378,23 @@ function buildHistoryItem(args: {
   } = args;
   const ownership = light.createdBy === userId ? "mine" : "shared";
   const recentAt = Math.max(light.updatedAt, task.recentAt ?? light.updatedAt);
+  const isEpic = taskType === "epic";
   return {
     listedByPeerId: task.listedByPeerId,
+    ...(task.syncPending ? { syncPending: true as const } : {}),
     ...(task.home === undefined ? {} : { home: task.home }),
-    organization:
-      "organization" in task
-        ? taskOrganizationSchema.safeParse(task.organization).data
-        : undefined,
+    organization: readHistoryOrganization(task),
     id: itemId(light.id, taskType, index),
     epicId: light.id,
     taskType,
+    kind,
+    badgeColor: isEpic ? taskBadgeColor(task.appearance) : null,
     // Epics keep the RAW title - it flows into tab-store mutations via
     // `openEpicFromList` -> `resolveTargetTabForEpic`, so the empty-title
     // fallback must be applied at the render site only. Phases render verbatim
     // downstream, so the fallback is baked here (single-sourced via
     // `displayTitle`).
-    title:
-      taskType === "epic" ? light.title : displayTitle(light.title, "phase"),
+    title: isEpic ? light.title : displayTitle(light.title, "phase"),
     initialUserPrompt,
     createdAtMs: light.createdAt,
     updatedAtMs: light.updatedAt,
@@ -318,8 +406,7 @@ function buildHistoryItem(args: {
     linkedRepos: readTaskRepos(task),
     linkedWorkspaces: readTaskWorkspaces(task),
     chatHostIds: task.chatHostIds ?? null,
-    teamId:
-      taskType === "epic" ? taskOwningTeamId(task.epic?.permission) : null,
+    ...readHistoryPlacementMetadata(taskType, task, light.createdBy),
     pullRequestNumbers: [],
     worktreeBranches: [],
     worktreePaths: [],
@@ -329,6 +416,36 @@ function buildHistoryItem(args: {
     isLocalHome,
     isPreservedOrphan,
   };
+}
+
+/**
+ * Resolves a cloud `HistoryItem`'s real directory environment id using the
+ * exact same 3-tier placement rule as server SQL and sidebar `placementOf`.
+ * Returns `null` for local-home rows, preserved orphans, Shared tasks, or
+ * unknown environments.
+ */
+export function resolveHistoryItemEnvironmentId(
+  item: HistoryItem,
+  environments: readonly TaskListEnvironmentOption[],
+  viewerId: string | null,
+  directoryLoaded: boolean,
+): string | null {
+  if (item.isLocalHome === true || item.isPreservedOrphan === true) {
+    return null;
+  }
+  const placement = resolveCloudEnvironmentPlacement(
+    {
+      ownerEnvironmentId: item.ownerEnvironmentId,
+      accessType: item.permissionAccessType,
+      permissionRole: item.rawPermissionRole,
+      permissionUserId: item.permissionUserId,
+      organizationId: item.permissionOrganizationId,
+    },
+    environments,
+    viewerId,
+    directoryLoaded,
+  );
+  return placement.shared ? null : placement.directoryId;
 }
 
 /**
@@ -665,12 +782,15 @@ export function sortHistoryItems(
     case "recent":
       return items
         .slice()
-        .sort(
-          (left, right) =>
-            comparePinnedHistoryItems(left, right) ||
-            (right.recentAtMs ?? right.updatedAtMs) -
-              (left.recentAtMs ?? left.updatedAtMs) ||
-            compareRecentEpicIds(left.epicId, right.epicId),
+        .sort((left, right) =>
+          compareWithPinnedOrder(
+            left,
+            right,
+            (a, b) =>
+              (b.recentAtMs ?? b.updatedAtMs) -
+                (a.recentAtMs ?? a.updatedAtMs) ||
+              compareRecentEpicIds(a.epicId, b.epicId),
+          ),
         );
     case "last-viewed":
       // The central list endpoint already returns the complete eligible set in
@@ -680,41 +800,57 @@ export function sortHistoryItems(
     case "created-desc":
       return items
         .slice()
-        .sort(
-          (left, right) =>
-            comparePinnedHistoryItems(left, right) ||
-            right.createdAtMs - left.createdAtMs ||
-            compareRecentEpicIds(left.epicId, right.epicId),
+        .sort((left, right) =>
+          compareWithPinnedOrder(
+            left,
+            right,
+            (a, b) =>
+              b.createdAtMs - a.createdAtMs ||
+              compareRecentEpicIds(a.epicId, b.epicId),
+          ),
         );
     case "oldest":
       return items
         .slice()
-        .sort(
-          (left, right) =>
-            comparePinnedHistoryItems(left, right) ||
-            left.updatedAtMs - right.updatedAtMs ||
-            BUCKET_ORDER[right.updatedBucket] -
-              BUCKET_ORDER[left.updatedBucket],
+        .sort((left, right) =>
+          compareWithPinnedOrder(
+            left,
+            right,
+            (a, b) =>
+              a.updatedAtMs - b.updatedAtMs ||
+              BUCKET_ORDER[b.updatedBucket] - BUCKET_ORDER[a.updatedBucket],
+          ),
         );
     case "title-asc":
       return items
         .slice()
-        .sort(
-          (left, right) =>
-            comparePinnedHistoryItems(left, right) ||
-            left.title.localeCompare(right.title),
+        .sort((left, right) =>
+          compareWithPinnedOrder(left, right, (a, b) =>
+            a.title.localeCompare(b.title),
+          ),
         );
     case "title-desc":
       return items
         .slice()
-        .sort(
-          (left, right) =>
-            comparePinnedHistoryItems(left, right) ||
-            right.title.localeCompare(left.title),
+        .sort((left, right) =>
+          compareWithPinnedOrder(left, right, (a, b) =>
+            b.title.localeCompare(a.title),
+          ),
         );
     case "relevance":
       return sortHistoryItems(items, "recent");
   }
+}
+
+function compareWithPinnedOrder(
+  left: HistoryItem,
+  right: HistoryItem,
+  compareUnpinned: (left: HistoryItem, right: HistoryItem) => number,
+): number {
+  if (left.isPinned || right.isPinned) {
+    return comparePinnedHistoryItems(left, right);
+  }
+  return compareUnpinned(left, right);
 }
 
 function compareRecentEpicIds(left: string, right: string): number {
@@ -736,8 +872,13 @@ function comparePinnedHistoryItems(
   left: HistoryItem,
   right: HistoryItem,
 ): number {
-  if (left.isPinned === right.isPinned) return 0;
-  return left.isPinned ? -1 : 1;
+  if (left.isPinned !== right.isPinned) return left.isPinned ? -1 : 1;
+  if (left.isPinned) {
+    return (
+      Number(left.isLocalHome === true) - Number(right.isLocalHome === true)
+    );
+  }
+  return 0;
 }
 
 export function groupHistoryItems(

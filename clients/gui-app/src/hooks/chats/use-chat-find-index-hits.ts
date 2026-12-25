@@ -1,47 +1,41 @@
 /**
- * The chat tile find's question to the host's search index: which OLDER,
- * unloaded messages of this chat contain the text (`chat-find-index.ts`).
- *
- * The History surfaces' `chat.search` read, narrowed to one chat: the same
- * host gate ({@link useChatSearchHost}), query options and page fold, with
- * `scope: chat`, `mode: substring` (the literal text, as the bar matches it,
- * not ranked words) and every tier including card text.
+ * The chat tile find's question to the host: which OLDER, unloaded messages
+ * of this chat contain the text (`chat-find-index.ts`). The host answers it
+ * with `chat.find`, from the chat's own records.
  *
  * ## Pages are on demand
  *
- * A chat-scoped `substring` page is three `LIKE` passes over the chat's
- * documents on the host's shared read pool, and `OFFSET` re-scans every
- * earlier match - measured at p95 143-201 ms a pass on the largest chat. So
- * one request goes out per settled query, for page 1, and a further page only
+ * One request goes out per settled query, for page 1, and a further page only
  * when the demand grows ({@link ChatFindIndexDemand.pages}), which the adapter
- * does when the reader steps back from the oldest stop it has. A query
- * that changes, or a bar that closes, drops the request's observer, and the
- * query layer aborts it.
+ * does when the reader steps back from the oldest stop it has - or when the
+ * pages so far named no message, and there is nothing to step back from. A
+ * query that changes, or a bar that closes, drops the request's observer, and
+ * the query layer aborts it.
  *
- * ## No date bound
+ * ## No bound on the loaded rows
  *
- * The request carries no `dateRange`, although one would spare the host the
- * hydrated tail's documents - the newest ones, which fill page 1 first and
- * come back only to be dropped as held. No bound the client can derive is
- * safe. The skeleton orders rows by a placement key, and a record's
+ * The host reads the newest messages first, the hydrated tail included, and
+ * its hits there come back only to be dropped as held. No bound the client can
+ * derive is safe. The skeleton orders rows by a placement key, and a record's
  * timestamp can be LATER than that of a row sorting after it: a
  * notification-anchor row stamped mid-turn sorts after the whole turn, whose
  * rows sit at its start, and a turn adopted from a notification keeps the
  * notification's early position while its records carry the run's time. A
- * bound taken from the hydrated rows silently excluded those records. So the
- * held documents are read and dropped, and a page of nothing but held ones
- * is paged past on the reader's press like any other.
+ * bound taken from the hydrated rows silently excluded those records. So a
+ * page of nothing but held messages is paged past on the reader's press like
+ * any other.
  */
 import { useMemo, useState } from "react";
 import type { UseQueryResult } from "@tanstack/react-query";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import {
-  CHAT_SEARCH_MAX_PAGE_SIZE,
-  CHAT_SEARCH_MAX_QUERY_CHARS,
-  type ChatSearchResponse,
-  type ChatSearchTier,
-} from "@traycer/protocol/host/chat-search/schemas";
+  CHAT_FIND_MAX_PAGE_SIZE,
+  CHAT_FIND_MAX_QUERY_CHARS,
+  type ChatFindCorpus,
+  type ChatFindRequest,
+  type ChatFindResponse,
+} from "@traycer/protocol/host/chat-find/schemas";
 import {
   CHAT_FIND_INDEX_ABSENT,
   CHAT_FIND_INDEX_MAX_PAGES,
@@ -50,28 +44,15 @@ import {
   type ChatFindIndexHit,
   type ChatFindSearch,
 } from "@/components/chat/chat-find-index";
-import { useChatSearchHost } from "@/hooks/chats/use-chat-search-host";
-import {
-  CHAT_SEARCH_QUERY_OPTIONS,
-  type ChatSearchBaseRequest,
-} from "@/hooks/chats/use-chat-search-query";
-import {
-  useHostQueries,
-  type HostRequestSpec,
-} from "@/hooks/host/use-host-queries";
-import {
-  CHAT_SEARCH_BODY_MIN_QUERY_CHARS,
-  mergeChatSearchExpansionPages,
-} from "@/lib/chat-search/chat-search-results";
+import { useCourierNames } from "@/components/courier/use-courier-names";
+import { CHAT_SEARCH_QUERY_OPTIONS } from "@/hooks/chats/use-chat-search-query";
+import { useHostQueries } from "@/hooks/host/use-host-queries";
+import { useHostMethodSupport } from "@/hooks/host/use-host-supports-method";
+import { useReactiveHostReadiness } from "@/hooks/host/use-reactive-host-readiness";
+import { CHAT_SEARCH_BODY_MIN_QUERY_CHARS } from "@/lib/chat-search/chat-search-results";
 import type { HostRpcRegistry } from "@/lib/host";
 
-/** Every tier the index holds: card text is where tool command lines live. */
-const CHAT_FIND_INDEX_TIERS: ReadonlyArray<ChatSearchTier> = [
-  "user",
-  "assistant",
-  "notice",
-  "card",
-];
+type ChatFindBaseRequest = Omit<ChatFindRequest, "cursor" | "limit">;
 
 type ChatFindIndexPages =
   | { readonly kind: "idle" }
@@ -93,30 +74,21 @@ type ChatFindIndexPages =
  * from rescanning the transcript on every streaming token.
  */
 function combineChatFindIndexPages(
-  results: Array<UseQueryResult<ChatSearchResponse, HostRpcError>>,
+  results: Array<UseQueryResult<ChatFindResponse, HostRpcError>>,
 ): ChatFindIndexPages {
   if (results.length === 0) return { kind: "idle" };
-  // Refused, unsupported, or failed after its retries: every one degrades
-  // find to the client scan alone. A later page failing drops the pages
-  // before it too - rare, and the degrade is the honest reading.
+  // Refused or unsupported: find degrades to the client scan alone. A later
+  // page refused drops the pages before it too - rare, and the degrade is the
+  // honest reading.
   if (results.some((result) => result.isError)) return { kind: "failed" };
   if (results[0].data === undefined) return { kind: "loading" };
-  const merged = mergeChatSearchExpansionPages(
-    results.map((result) => result.data),
-  );
-  const pagesRead = results.filter(
-    (result) => result.data !== undefined,
-  ).length;
+  const pages = results.flatMap(({ data }) => (data === undefined ? [] : data));
   return {
     kind: "ready",
-    hits: merged.messages.map((hit) => ({
-      messageId: hit.messageId,
-      createdAt: hit.createdAt,
-      snippet: hit.snippet.text,
-    })),
-    pagesRead,
-    nextCursor: merged.nextCursor,
-    loadingMore: pagesRead < results.length,
+    hits: pages.flatMap((page) => page.hits),
+    pagesRead: pages.length,
+    nextCursor: results.at(-1)?.data?.nextCursor ?? null,
+    loadingMore: pages.length < results.length,
   };
 }
 
@@ -129,48 +101,18 @@ interface IndexWalk {
 const NO_CURSORS: ReadonlyArray<string> = [];
 const NO_WALK: IndexWalk = { key: null, cursors: NO_CURSORS };
 
-/**
- * The query to send, or `null` when the index cannot answer it: no search, no
- * host that serves `chat.search`, or a query outside the protocol's bounds -
- * past the cap the request fails validation outright.
- *
- * The host trims too; trimming here keeps a trailing space typed mid-word
- * from being a second request for the same answer. The bar's own matcher
- * re-checks the untrimmed query against every snippet.
- */
-function askableIndexQuery(
-  search: ChatFindSearch | null,
-  hostServes: boolean,
-): string | null {
-  if (search === null || !hostServes) return null;
-  const query = search.query.trim();
-  return query.length >= CHAT_SEARCH_BODY_MIN_QUERY_CHARS &&
-    query.length <= CHAT_SEARCH_MAX_QUERY_CHARS
-    ? query
-    : null;
-}
-
-/** Page 1, then one request per cursor the walk has taken. */
-function indexPageRequests(
-  base: ChatSearchBaseRequest,
-  cursors: ReadonlyArray<string>,
-): ReadonlyArray<HostRequestSpec<HostRpcRegistry, "chat.search">> {
-  return [null, ...cursors].map((cursor) => ({
-    method: "chat.search",
-    params: {
-      ...base,
-      // A chat scope answers no title section.
-      chatCursor: null,
-      chatLimit: 1,
-      messageCursor: cursor,
-      messageLimit: CHAT_SEARCH_MAX_PAGE_SIZE,
-    },
-  }));
+/** Whether the host is worth asking: past the protocol's cap it refuses. */
+function askable(search: ChatFindSearch): boolean {
+  return (
+    search.query.trim().length >= CHAT_SEARCH_BODY_MIN_QUERY_CHARS &&
+    search.query.length <= CHAT_FIND_MAX_QUERY_CHARS
+  );
 }
 
 /**
  * The cursor to ask for next: only once the reader has asked past what is
- * loaded (`wantedPages`), the last page named one, and nothing is in flight.
+ * loaded (`wantedPages`) or nothing has been found yet, the last page named
+ * one, and nothing is in flight.
  */
 function nextIndexCursor(
   pages: ChatFindIndexPages,
@@ -180,7 +122,9 @@ function nextIndexCursor(
   if (pages.kind !== "ready" || pages.loadingMore) return null;
   const cursor = pages.nextCursor;
   if (cursor === null || cursors.includes(cursor)) return null;
-  return cursors.length + 1 < wantedPages ? cursor : null;
+  const upTo =
+    pages.hits.length === 0 ? CHAT_FIND_INDEX_MAX_PAGES : wantedPages;
+  return cursors.length + 1 < upTo ? cursor : null;
 }
 
 export function useChatFindIndexHits(args: {
@@ -188,31 +132,28 @@ export function useChatFindIndexHits(args: {
   readonly hostId: string | null;
   readonly epicId: string;
   readonly chatId: string;
+  readonly corpus: ChatFindCorpus;
+  readonly drawsNames: boolean;
   /** `null` while there is nothing to ask: no query, or nothing unhydrated. */
   readonly demand: ChatFindIndexDemand | null;
 }): ChatFindIndexAnswer {
-  const { chatId, client, demand, epicId, hostId } = args;
-  const { hostReachable, methodUnsupported } = useChatSearchHost(
-    hostId,
-    client,
-  );
+  const { chatId, client, corpus, demand, drawsNames, epicId, hostId } = args;
+  const served = useHostMethodSupport(hostId, "chat.find") === true;
+  const { canExecute } = useReactiveHostReadiness(client);
   const search = demand === null ? null : demand.search;
-  const query = askableIndexQuery(search, hostReachable && !methodUnsupported);
-  const base = useMemo<ChatSearchBaseRequest | null>(
+  const readNames = useCourierNames();
+  const base = useMemo<ChatFindBaseRequest | null>(
     () =>
-      query === null
+      search === null || !served || !canExecute || !askable(search)
         ? null
         : {
-            query,
-            scope: { kind: "chat", epicId, chatId },
-            tiers: [...CHAT_FIND_INDEX_TIERS],
-            roleFilter: "any",
-            // Deliberately unbounded; see "No date bound" above.
-            dateRange: null,
-            harness: null,
-            mode: "substring",
+            epicId,
+            chatId,
+            corpus,
+            ...search,
+            ids: drawsNames ? readNames().idsNamed(search) : [],
           },
-    [chatId, epicId, query],
+    [canExecute, chatId, corpus, drawsNames, epicId, readNames, search, served],
   );
 
   // The host is part of the walk's identity: a cursor is the answering host's.
@@ -221,11 +162,17 @@ export function useChatFindIndexHits(args: {
   const cursors = walk.key === walkKey ? walk.cursors : NO_CURSORS;
   const pages = useHostQueries<
     HostRpcRegistry,
-    "chat.search",
+    "chat.find",
     ChatFindIndexPages
   >({
     client,
-    requests: base === null ? [] : indexPageRequests(base, cursors),
+    requests:
+      base === null
+        ? []
+        : [null, ...cursors].map((cursor) => ({
+            method: "chat.find" as const,
+            params: { ...base, cursor, limit: CHAT_FIND_MAX_PAGE_SIZE },
+          })),
     cacheKeyIdentity: undefined,
     options: CHAT_SEARCH_QUERY_OPTIONS,
     combine: combineChatFindIndexPages,
@@ -240,9 +187,9 @@ export function useChatFindIndexHits(args: {
   if (next !== null) setWalk({ key: walkKey, cursors: [...cursors, next] });
 
   return useMemo<ChatFindIndexAnswer>(() => {
-    if (search === null || pages.kind !== "ready") {
-      return CHAT_FIND_INDEX_ABSENT;
-    }
+    if (search === null) return CHAT_FIND_INDEX_ABSENT;
+    if (pages.kind === "loading") return { kind: "pending", search };
+    if (pages.kind !== "ready") return CHAT_FIND_INDEX_ABSENT;
     return {
       kind: "ready",
       search,

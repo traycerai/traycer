@@ -26,6 +26,7 @@ import {
   installTabSyncCoordinator,
 } from "@/lib/tab-sync/tab-sync-coordinator";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { landingDraftKey } from "@/lib/persist";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { EMPTY_LANDING_DRAFT_CONTENT } from "@/stores/home/landing-draft-content";
 import { draftRuntimeRegistry } from "@/stores/home/draft-runtime-registry";
@@ -34,7 +35,6 @@ import {
   applyLandingHostDocuments,
   collectLandingDirtyWrites,
   isOpenLandingDraft,
-  LANDING_DRAFT_PERSIST_KEY,
   resumableLandingDraftId,
   useLandingDraftStore,
   type LandingDraftTab,
@@ -44,6 +44,7 @@ import { useTabsStore } from "@/stores/tabs/store";
 import { openIntroDraft } from "../intro-drafts";
 
 const HOST = "host-owner";
+const LANDING_DRAFT_PERSIST_KEY = landingDraftKey("user-1");
 const ADOPTED = "adopted-empty";
 
 const PENDING_FILE = {
@@ -136,10 +137,7 @@ function openAdoptedAsResume(
 ): void {
   expect(applyLandingHostDocuments([document])).toEqual([{ taken: true }]);
   const ref = { kind: "draft" as const, id: document.draftId };
-  useLandingDraftStore.setState({
-    activeDraftId: document.draftId,
-    resumeDraftId: document.draftId,
-  });
+  useLandingDraftStore.getState().openDraft(document.draftId);
   const layout = {
     version: 2 as const,
     items: [{ kind: "tab" as const, id: tabItemId(ref), ref }],
@@ -175,7 +173,7 @@ beforeEach(async () => {
   useAuthStore
     .getState()
     .setSignedIn(
-      { userId: "user-1", userName: "U", email: "u@example.com" },
+      { userId: "user-1", userName: "U", email: "" },
       { userId: "user-1", username: "U" },
       [],
     );
@@ -409,35 +407,20 @@ describe("New task pressed over an older marked draft the mirror holds", () => {
     await useLandingDraftStore.persist.rehydrate();
   }
 
-  it("opens a fresh draft and leaves the synced one to the mirror", async () => {
+  it("lands on the synced marked draft, still marked", async () => {
     openAdoptedAsResume(hostDocument(ADOPTED, 3, {}));
     markAsTask(ADOPTED);
     await rehydrate();
-    const before = rowOf(ADOPTED);
-    expect(before?.adoption.state).toBe("adopted");
+    const marker = rowOf(ADOPTED)?.intro;
+    expect(rowOf(ADOPTED)?.adoption.state).toBe("adopted");
 
     press();
 
-    const active = useLandingDraftStore.getState().activeDraftId;
-    if (active === null) throw new Error("expected an active draft");
-    expect(active).not.toBe(ADOPTED);
-    expect(rowOf(active)?.intro?.kind).toBe("task");
-    expect(rowOf(ADOPTED)?.content).toEqual(before?.content);
-    expect(rowOf(ADOPTED)?.adoption.state).toBe("adopted");
-    expect(rowOf(ADOPTED)?.closedOnThisDevice).toBe(true);
-    expect(openIds()).toEqual([active]);
-    const listed = [
-      ...listDraftInventory({
-        scope: { surface: "landing", activeDraftId: active },
-        filter: "current",
-        landing: rows(),
-        composer: {},
-        newChat: {},
-        openChatDraftKeys: new Set(),
-        liveSessionHostIds: new Set(),
-      }),
-    ].map(({ id }) => id);
-    expect(listed).not.toContain(ADOPTED);
+    expect(useLandingDraftStore.getState().activeDraftId).toBe(ADOPTED);
+    expect(rows().map(({ id }) => id)).toEqual([ADOPTED]);
+    expect(marker).toBeDefined();
+    expect(rowOf(ADOPTED)?.intro).toEqual(marker);
+    expect(openIds()).toEqual([ADOPTED]);
   });
 
   it.each(["an unwritten edit", "an upload hold"] as const)(

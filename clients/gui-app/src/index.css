@@ -4,6 +4,7 @@
 @import "@fontsource-variable/figtree";
 @import "./editor-core/styles/editor.css";
 @import "./styles/usage-analytics-chart.css";
+@import "./styles/caret-rest.css";
 @import "./styles/image-preview.css";
 @import "./styles/theme-fallback.css";
 @import "./styles/theme-surfaces.css";
@@ -275,29 +276,51 @@
   border-top-right-radius: var(--radius-lg);
 }
 
+/* The lower-surfaces overlay uses overflow: hidden only so scrollbar-gutter:
+   stable keeps the dock aligned with the transcript. While the composer sheet
+   is expanded over the tile (`useComposerSheetPin`), allow it to paint outside
+   the dock strip and layer above transcript overlays inside the tile. */
+[data-chat-lower-surfaces-overlay]:has([data-composer-expanded]) {
+  overflow: visible;
+  z-index: 40;
+}
+
+[data-restored-chat-dock-pane]:has([data-composer-expanded]) {
+  z-index: 40;
+}
+
+/* Soft edge fades when a compact composer editor scrolls past its height cap.
+   Masking the editor's own alpha works across every theme preset and wallpaper
+   without introducing an opaque gradient band. */
+[data-composer-editor-frame][data-scroll-fade="top"] [data-composer-editor] {
+  mask-image: linear-gradient(to bottom, transparent, black 20px);
+}
+
+[data-composer-editor-frame][data-scroll-fade="bottom"] [data-composer-editor] {
+  mask-image: linear-gradient(to top, transparent, black 20px);
+}
+
+[data-composer-editor-frame][data-scroll-fade="both"] [data-composer-editor] {
+  mask-image: linear-gradient(
+    to bottom,
+    transparent,
+    black 20px,
+    black calc(100% - 20px),
+    transparent
+  );
+}
+
 /* A segment of the joined pill rings inward: the pill clips what lies outside
    its outline, and a ring outside a segment would land on its neighbours. */
 [data-chat-dock-chip][data-chip-segment] {
   --dock-chip-ring-inset: inset;
 }
 
-/* The side strip's meter: a running agent's pip breathes. The component sets
-   `data-breathing` only while motion is enabled, so reduced motion and the
-   app's animation switch leave the pip static at full strength. */
-@keyframes side-strip-pip-breathe {
-  0%,
-  100% {
-    opacity: 0.35;
-  }
-  50% {
-    opacity: 1;
-  }
-}
-
-[data-pip][data-breathing="true"] {
-  animation: side-strip-pip-breathe 1.6s ease-in-out infinite;
-  animation-delay: var(--pip-delay);
-}
+/* The side strip's meter: `SideTabMeter` drives `[data-pip][data-breathing="true"]`
+   opacity at 20 Hz from `lib/animation/status-animation-clock.ts` rather than
+   a compositor CSS animation, which otherwise submits every display refresh
+   and holds a one-frame-behind Viz state after a long main-thread task. Do not
+   add `animation:` back to `[data-pip]`. */
 
 /* A task going into waiting: its row or tile rings out twice in the warning
    role, 1.2s in total, then stays still. Set only on the transition, and
@@ -391,6 +414,29 @@
   }
 }
 
+/* A connector row that has just connected: a success tint that holds, then
+   fades. With no motion there is none, because the row says it connected. */
+@keyframes connector-row-connected {
+  0%,
+  40% {
+    background-color: color-mix(in srgb, var(--color-success) 14%, transparent);
+  }
+}
+
+.connector-row-connected {
+  animation: connector-row-connected 2.4s ease-out;
+}
+
+:root[data-reduce-panel-motion] .connector-row-connected {
+  animation: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .connector-row-connected {
+    animation: none;
+  }
+}
+
 /* Transcript jump highlight (`.chat-navigation-highlight` and
    `.courier-navigation-highlight`): isolates the host so `::before` (`z-index: -1`)
    paints the tint above the bubble/row background and strictly below message
@@ -479,6 +525,59 @@
   inset-block: var(--chat-row-pad-top, 0px) var(--chat-row-pad-bottom, 0px);
   inset-inline: calc(1rem + var(--chat-column-extra-left, 0px))
     calc(1rem + var(--chat-column-extra-right, 0px));
+}
+
+/* A bubble's actions show in a capsule on its top edge
+   (`courier-bubble-actions.tsx`) that rises 1.25rem less a pixel over the gap
+   above the bubble, out of its row. A row of a bot's conversation and the
+   list's item around it contain their paint; their clip reaches 1.5rem past
+   their box, growing with the text as the capsule does, so the capsule is
+   drawn whole while every row stays contained. The item of the
+   row the pointer, a key's focus or an open menu is in stands over the rows
+   around it, so the capsule draws over the row above; it steps back only
+   once the capsule's 100ms fade-out is over. */
+[data-courier-row-box] > [data-row-key],
+[data-chat-transcript] div:has(> [data-courier-row-box]) {
+  overflow-clip-margin: 1.5rem;
+}
+
+[data-chat-transcript] div:has(> [data-courier-row-box]) {
+  transition: z-index 0s linear 100ms;
+}
+
+[data-chat-transcript]
+  div:has(
+    > [data-courier-row-box]:is(
+      :hover,
+      :focus-within,
+      :has([data-courier-line] [data-state="open"])
+    )
+  ) {
+  z-index: 1;
+  transition: none;
+}
+
+/* Where the clip cannot reach past the box, the shown row and its item drop
+   their paint containment instead while the pointer, a key's focus or an open
+   menu is in it; the item's containment is the virtual list's own inline
+   style, hence `!important`. */
+@supports not (overflow-clip-margin: 1.5rem) {
+  [data-courier-row-box]:is(
+      :hover,
+      :focus-within,
+      :has([data-courier-line] [data-state="open"])
+    )
+    > [data-row-key],
+  [data-chat-transcript]
+    div:has(
+      > [data-courier-row-box]:is(
+        :hover,
+        :focus-within,
+        :has([data-courier-line] [data-state="open"])
+      )
+    ) {
+    contain: layout style !important;
+  }
 }
 
 /* In Focused view, a row-level highlight paints on the bubble(s) inside the
@@ -815,6 +914,16 @@
   syntax: "<number>";
   inherits: false;
   initial-value: 1;
+}
+
+/* How much of a chat's foot the message box covers, on the list's scroller
+   (chat-timeline.tsx). It changes with each line the box grows by; inherited,
+   it would restyle every element of the chat. What stands inside the list and
+   needs it reads `TranscriptEndInsetContext`. */
+@property --transcript-end-inset {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
 }
 
 /* Animated per element that wears the glow; the bridge's arcs inherit it. */
@@ -1279,6 +1388,15 @@
     padding: 0 !important;
     border: 0 !important;
   }
+
+  /*
+   * The block's own box sets the code size. Typography gives both the `<pre>`
+   * and the `<code>` in it an `em` size, so without this they shrink it twice.
+   */
+  .traycer-md-shiki pre,
+  .traycer-md-shiki pre code {
+    font-size: inherit !important;
+  }
 }
 
 /*
@@ -1494,6 +1612,18 @@ html[data-chips-as-twins]
     "SFMono-Regular", "SF Mono", "Cascadia Code", "Roboto Mono", ui-monospace,
     monospace;
 
+  --shell-gap: 6px;
+
+  --radius: 0.375rem;
+}
+
+/*
+ * Worked out from a theme's tokens, so declared again wherever one theme is
+ * painted on a subtree (`ThemeScope`): an inherited value is already the
+ * window's colour.
+ */
+:root,
+[data-theme-scope] {
   --app-background: var(--background);
   --app-canvas: var(--canvas);
   /* Reflect at black so AMOLED also has a distinct ground. */
@@ -1501,9 +1631,27 @@ html[data-chips-as-twins]
     oklch(from var(--canvas) max(calc(l - 0.08), calc(0.08 - l)) c h),
     oklch(from var(--canvas) max(calc(l - 0.18), calc(0.18 - l)) c h)
   );
-  --shell-gap: 6px;
+}
 
-  --radius: 0.375rem;
+/*
+ * The scheme of a `ThemeScope`, here and not as its inline style. For iOS 17.4
+ * the phone build turns `light-dark()` into variables that only a stylesheet's
+ * `color-scheme` sets, so an inline one would leave the subtree in the window's
+ * colours there.
+ */
+[data-theme-scope="light"] {
+  color-scheme: light;
+}
+[data-theme-scope="dark"] {
+  color-scheme: dark;
+}
+/*
+ * What the window has under everything: the theme's background, on the page
+ * colour of its scheme. A theme's colours can be see-through, and without this
+ * the surface the scope stands on would show in it.
+ */
+[data-theme-scope] {
+  background: linear-gradient(var(--background), var(--background)) Canvas;
 }
 
 :root.dark {
@@ -1550,6 +1698,17 @@ html[data-chips-as-twins]
   --safe-area-width: calc(
     100dvw - var(--safe-area-inset-left) - var(--safe-area-inset-right)
   );
+
+  /*
+   * The edge a surface that floats over the viewport actually wants: its own
+   * 1rem gutter, or the device inset where that is larger. `max()` and not a
+   * sum, so an inset is never stacked on top of a gutter that already clears
+   * it - and off-device every one of these is exactly the 1rem it replaces.
+   */
+  --safe-area-gutter-top: max(1rem, var(--safe-area-inset-top));
+  --safe-area-gutter-right: max(1rem, var(--safe-area-inset-right));
+  --safe-area-gutter-bottom: max(1rem, var(--safe-area-inset-bottom));
+  --safe-area-gutter-left: max(1rem, var(--safe-area-inset-left));
 }
 
 /*
@@ -1586,6 +1745,15 @@ html[data-chips-as-twins]
   transition: bottom 250ms cubic-bezier(0.38, 0.7, 0.125, 1);
 }
 
+/* The same for a drawer, beside the transition `vaul` closes and drags with. */
+.traycer-native-keyboard
+  [data-slot="drawer-content"][data-vaul-drawer-direction="bottom"] {
+  transition:
+    transform 0.5s cubic-bezier(0.32, 0.72, 0, 1),
+    bottom 250ms cubic-bezier(0.38, 0.7, 0.125, 1),
+    height 250ms cubic-bezier(0.38, 0.7, 0.125, 1);
+}
+
 @theme inline {
   /*
    * Safe-area spacing scale: `pt-safe-top`, `pb-safe-bottom`, `top-safe-top`,
@@ -1619,16 +1787,10 @@ html[data-chips-as-twins]
   --spacing-safe-bottom: var(--safe-area-inset-bottom);
   --spacing-safe-left: var(--safe-area-inset-left);
 
-  /*
-   * The edge a surface that floats over the viewport actually wants: its own
-   * 1rem gutter, or the device inset where that is larger. `max()` and not a
-   * sum, so an inset is never stacked on top of a gutter that already clears
-   * it - and off-device every one of these is exactly the 1rem it replaces.
-   */
-  --spacing-safe-top-gutter: max(1rem, var(--safe-area-inset-top));
-  --spacing-safe-right-gutter: max(1rem, var(--safe-area-inset-right));
-  --spacing-safe-bottom-gutter: max(1rem, var(--safe-area-inset-bottom));
-  --spacing-safe-left-gutter: max(1rem, var(--safe-area-inset-left));
+  --spacing-safe-top-gutter: var(--safe-area-gutter-top);
+  --spacing-safe-right-gutter: var(--safe-area-gutter-right);
+  --spacing-safe-bottom-gutter: var(--safe-area-gutter-bottom);
+  --spacing-safe-left-gutter: var(--safe-area-gutter-left);
 
   /*
    * Viewport heights measured from BELOW the reserved strip - the replacements
@@ -1801,6 +1963,11 @@ html[data-chips-as-twins]
   --color-card: var(--card);
   --color-foreground: var(--foreground);
   --color-shell-ground: var(--shell-ground);
+  /* The empty part of a usage bar. */
+  --color-usage-track: light-dark(
+    color-mix(in oklab, var(--muted-foreground) 35%, transparent),
+    color-mix(in oklab, var(--muted-foreground) 40%, transparent)
+  );
   --color-canvas: var(--canvas);
   --color-canvas-foreground: var(--canvas-foreground);
   --color-canvas-border: var(--canvas-border);
@@ -2217,4 +2384,15 @@ html[data-chips-as-twins]
 .react-flow__edge:focus-visible .react-flow__edge-path {
   stroke: var(--ring);
   stroke-width: 2;
+}
+
+/*
+ * A line an ellipsis cuts, while the find bar's current match is in it
+ * (`chat-find-highlighter.ts`): the match can be in the part that is cut.
+ */
+[data-find-whole-line] {
+  overflow: visible;
+  overflow-wrap: anywhere;
+  white-space: normal;
+  -webkit-line-clamp: none;
 }

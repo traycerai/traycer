@@ -44,11 +44,7 @@ import { useRefreshHostDirectoryOnOpen } from "@/hooks/host/use-refresh-host-dir
 import { dialableHostEndpoint } from "@/lib/host/transport-key";
 import { useTerminalList } from "@/hooks/terminal/use-terminal-list-query";
 import { useTerminalWorkspaceBindingsForClient } from "@/hooks/worktree/use-worktree-list-bindings-for-epic-query";
-import {
-  useHostBinding,
-  useHostClient,
-  type HostRpcRegistry,
-} from "@/lib/host";
+import { useHostClient, type HostRpcRegistry } from "@/lib/host";
 import { UNKNOWN_HOST_PLACEHOLDER } from "@/lib/host/constants";
 import { openTileIntoTargetGroup } from "@/lib/commands/actions";
 import { makeListedEpicTerminalRef } from "@/lib/terminals/listed-epic-terminal-ref";
@@ -489,8 +485,7 @@ function useNewTerminalWorkspaceItems(
     epicId: ctx.activeEpicId ?? "",
     enabled: ctx.activeEpicId !== null && resolvedHostId !== null,
   });
-  const binding = useHostBinding();
-  useRefreshHostDirectoryOnOpen(true, binding?.directory ?? null);
+  useRefreshHostDirectoryOnOpen(true);
   const { hosts, readHosts } = useHostOptions();
   const otherHosts = useOtherTerminalWorkspaceHosts(resolvedHostId, hosts);
   const retryBindings = bindings.refetch;

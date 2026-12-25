@@ -70,7 +70,6 @@ export const sampleWorkspaceTabModule: TabKindModule<"sample-workspace", null> =
       requestClose: (tab, close) => {
         close({ kind: tab.kind, id: tab.id });
       },
-      requiresCloseConfirm: () => false,
       openInNewWindow: () => undefined,
       matchesPath: (tab, pathname) => pathname === tab.route,
     },

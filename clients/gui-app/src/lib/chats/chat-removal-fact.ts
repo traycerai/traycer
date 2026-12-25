@@ -1,4 +1,5 @@
 import type { ChatRecordRemovalReason } from "@traycer/protocol/host/epic/chat-records";
+import { agreedChatRetraction } from "@/stores/epics/open-epic/chat-retraction";
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 
@@ -109,8 +110,9 @@ export const NO_CLOUD_EVIDENCE: ChatCloudEvidence = Object.freeze({
  * Whether `fact` removes the chat whatever else a reader holds under its id,
  * whichever host its tile is bound to, and while its create is still marked
  * pending. Only an own confirmed delete does: it matches the chat's owner and
- * host exactly. A retraction names a bare id, which another host or owner can
- * share, so it removes only a chat no exemption keeps.
+ * host exactly. A retraction is matched with what the reader knows of the
+ * chat, which may leave its owner or host open, so it removes only a chat no
+ * exemption keeps.
  */
 export function removalOutranksPresence(fact: ChatRemovalFact | null): boolean {
   return fact === "ownDelete";
@@ -201,7 +203,5 @@ function removalOf(
         deletion.originHostId === hostId,
     );
   if (ownDelete) return "ownDelete";
-  return Object.hasOwn(state.chatRetractions, chatId)
-    ? state.chatRetractions[chatId]
-    : null;
+  return agreedChatRetraction(state.chatRetractions, subject);
 }

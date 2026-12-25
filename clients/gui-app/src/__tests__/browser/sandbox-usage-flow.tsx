@@ -6,7 +6,7 @@ import {
   createRootRoute,
   createRouter,
 } from "@tanstack/react-router";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import { credentialsIdentityFromAuthenticatedUser } from "@traycer-clients/shared/auth/auth-validation";
@@ -27,6 +27,7 @@ import {
   hostBucket,
   response as usageSummaryResponse,
 } from "@/components/usage-analytics/__tests__/usage-summary-fixtures";
+import { taskSandboxUsageAnswer } from "@/components/usage-analytics/__tests__/sandbox-usage-answers";
 import { EpicUsageDialog } from "@/components/epic-canvas/panels/epic-usage-dialog";
 import {
   Dialog,
@@ -48,17 +49,20 @@ import {
 } from "@/lib/host";
 import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
-import { useSandboxDetailsStore } from "@/stores/sandboxes/sandbox-details-store";
+import { useSandboxPageRequestStore } from "@/stores/sandboxes/sandbox-page-request-store";
+import { setSystemTabModalApi } from "@/stores/tabs/system-tab-modal-bridge";
+import { systemTabModalApiFixture } from "@/stores/tabs/__tests__/system-tab-modal-api-fixture";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
-import type { EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
 import {
   clearSandboxUsage,
   useSandboxUsageNavigation,
 } from "@/stores/sandboxes/sandbox-usage-navigation";
 import nativeStylesheet from "../../../../mobile/src/web/index.native.css?raw";
+import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import "@/index.css";
 import "@/components/layout/shell/mobile-shell-touch-targets.css";
+import { createPageQueryClient } from "./page-query-client";
 
 /**
  * `?native=1` loads the installed app's rules for a dialog's width, the ones
@@ -182,18 +186,10 @@ useAuthStore.getState().setSignedIn(
   { userId: USER.user.id, username: "Fixture" },
   [],
 );
-const noopStream: EpicStreamClientFactory = () => ({
-  applyUpdate: () => undefined,
-  awareness: () => undefined,
-  applyArtifactRoomUpdate: () => undefined,
-  artifactRoomAwareness: () => undefined,
-  retryMigration: () => undefined,
-  close: () => undefined,
-});
 const epic = openStoreForTest({
   epicId: EPIC,
   userId: USER.user.id,
-  factories: { streamClientFactory: noopStream, laneSelection: null },
+  factories: silentLaneFactories(),
   writeCommand: null,
 });
 const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
@@ -209,23 +205,41 @@ const router = createRouter({
 /**
  * `?usage=1` gives the task's Usage dialog a host that answers its summary, so
  * its overview has figures and its footer the export buttons, and adds the
- * open buttons `?native=1` has.
+ * open buttons `?native=1` has. `?charged=1` gives it a host that also reports
+ * a charge for each sandbox, so its overview lists them.
  */
 const USAGE = new URLSearchParams(window.location.search).get("usage") === "1";
 
-const queryClient = new QueryClient({
-  defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
-});
-const usageClient = USAGE
-  ? createUsageHostClient(
-      () =>
-        usageSummaryResponse({
-          servedBy: "cloud",
-          hostBuckets: [hostBucket("usage-host", 2.5)],
-        }),
-      null,
-    ).client
-  : null;
+const CHARGED =
+  new URLSearchParams(window.location.search).get("charged") === "1";
+
+const queryClient = createPageQueryClient();
+const usageClient =
+  USAGE || CHARGED
+    ? createUsageHostClient(
+        () =>
+          usageSummaryResponse({
+            servedBy: "cloud",
+            hostBuckets: [hostBucket("usage-host", 2.5)],
+          }),
+        null,
+        CHARGED
+          ? (request) =>
+              taskSandboxUsageAnswer(request, {
+                window: { fromAtMs: 0, toAtMs: 1 },
+                coverage: "complete",
+                sandboxes: ROWS.map((row) => ({
+                  sandboxId: row.id,
+                  settledAmountMc: 1250,
+                  awakeMinutes: 35,
+                  suspendedMinutes: 8,
+                  lifetimeAwakeMinutes: 900,
+                  days: [],
+                })),
+              })
+          : null,
+      ).client
+    : null;
 
 const taskHosts = {
   epicId: EPIC,
@@ -241,8 +255,13 @@ const taskHosts = {
   },
 };
 
+// A failure's Details is drawn only while Settings can open.
+setSystemTabModalApi(systemTabModalApiFixture(() => undefined));
+
 export function Surface(): ReactNode {
-  const detailsId = useSandboxDetailsStore((state) => state.sandboxId);
+  const detailsId = useSandboxPageRequestStore(
+    (state) => state.request?.sandboxId ?? null,
+  );
   const request = useSandboxUsageNavigation((state) => state.request);
   const [overviewOpen, setOverviewOpen] = useState(false);
   const [plainOpen, setPlainOpen] = useState(false);
@@ -259,8 +278,6 @@ export function Surface(): ReactNode {
         >
           <LiveSandboxStatusRow
             summary={row}
-            density="card"
-            creatingSince={null}
             readOnly={false}
             className="p-3"
             testId={undefined}

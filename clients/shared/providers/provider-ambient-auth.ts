@@ -219,7 +219,7 @@ function isUsableNamedAccount(
 
 /** Resolve a remembered id on the target computer, including a folded alias. */
 export function usableNamedProfileId(
-  provider: DefaultAccountSources,
+  provider: Pick<DefaultAccountSources, "profiles">,
   profileId: string | null,
 ): string | null {
   if (profileId === null) return null;
@@ -249,37 +249,17 @@ export function defaultProfileForSignedOutTerminal(
   );
 }
 
-/**
- * The rail can already know the ambient verdict from the harness catalog.
- * Older callers only have the rows, including the ambient row.
- */
-export type ProviderAccountRows =
-  | DefaultAccountSources["profiles"]
-  | {
-      readonly profiles: DefaultAccountSources["profiles"];
-      readonly ambientSignedOut: boolean;
-    };
-
-function signedInProfilesBesideSignedOutLocalSignIn(
-  rows: ProviderAccountRows,
-): DefaultAccountSources["profiles"] {
-  const profiles = "profiles" in rows ? rows.profiles : rows;
-  const signedOut =
-    ("profiles" in rows && rows.ambientSignedOut) ||
-    isProviderAmbientSignedOut({ auth: { status: "unknown" }, profiles });
-  return signedOut ? profiles.filter(isUsableNamedAccount) : [];
-}
-
-export function signedOutTerminalBesideSignedInProfile(
-  rows: ProviderAccountRows,
-): boolean {
-  return signedInProfilesBesideSignedOutLocalSignIn(rows).length > 0;
-}
-
-/** A provider rail click may commit an account only if the row is unambiguous. */
-export function soleSignedInProfileFromRows(
-  rows: ProviderAccountRows,
-): string | null {
-  const usable = signedInProfilesBesideSignedOutLocalSignIn(rows);
-  return usable.length === 1 ? usable[0].profileId : null;
+/** The catalog may have observed sign-out before the local account row. */
+export function signedOutTerminalBesideSignedInProfile({
+  profiles,
+  ambientSignedOut,
+}: {
+  readonly profiles: DefaultAccountSources["profiles"];
+  readonly ambientSignedOut: boolean;
+}): boolean {
+  return (
+    (ambientSignedOut ||
+      isProviderAmbientSignedOut({ auth: { status: "unknown" }, profiles })) &&
+    profiles.some(isUsableNamedAccount)
+  );
 }

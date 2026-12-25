@@ -2,6 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { DraftDocument } from "@traycer/protocol/host";
 import { withDraftTestRequestMethods } from "@/lib/drafts/__tests__/draft-test-request-methods";
+import { landingDraftKey } from "@/lib/persist";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   landingDocument,
   listDraftsOnHost,
@@ -25,6 +27,7 @@ import {
 import { resetLandingDraftRetirementsForTests } from "@/lib/drafts/landing-draft-retirement";
 import { STAGED_NEW_TARGET } from "@/stores/composer/__tests__/staged-sandbox-fixtures";
 import { useStagedSandboxStore } from "@/stores/composer/staged-sandbox-store";
+import { setMobileApp } from "@/lib/mobile-app";
 import { EMPTY_LANDING_DRAFT_CONTENT } from "@/stores/home/landing-draft-content";
 import { draftRuntimeRegistry } from "@/stores/home/draft-runtime-registry";
 import {
@@ -34,13 +37,14 @@ import {
   emptyLandingDraftWorkspaceSnapshot,
   freshLandingMirrorState,
   isOpenLandingDraft,
-  LANDING_DRAFT_PERSIST_KEY,
   useLandingDraftStore,
   type LandingDraftTab,
 } from "@/stores/home/landing-draft-store";
 
 const HOST_A = "host-this-device";
 const HOST_B = "host-other-device";
+const TEST_OWNER = "closed-draft-test-owner";
+const LANDING_DRAFT_PERSIST_KEY = landingDraftKey(TEST_OWNER);
 const A_HASH = "a".repeat(64);
 const B_HASH = "b".repeat(64);
 
@@ -190,7 +194,13 @@ function resetStores(): void {
 }
 
 beforeEach(() => {
+  setMobileApp(true);
   resetStores();
+  useAuthStore.setState({
+    status: "signed-in",
+    profile: { userId: TEST_OWNER, userName: TEST_OWNER, email: "" },
+    contextMetadata: { userId: TEST_OWNER, username: TEST_OWNER },
+  });
   mirrorCalls.edits.length = 0;
   mirrorCalls.flushes.length = 0;
   mirrorCalls.deletes.length = 0;
@@ -200,9 +210,15 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  setMobileApp(false);
   setDraftLocalEditListener(null);
   setDraftLocalFlushListener(null);
   setDraftLocalDeleteListener(null);
+  useAuthStore.setState({
+    status: "signed-out",
+    profile: null,
+    contextMetadata: null,
+  });
   resetStores();
 });
 
@@ -235,7 +251,12 @@ function saveUpgradePayload(): void {
       state: {
         drafts: upgradedRows(),
         omittedDrafts: [
-          { id: "up-omitted", adoptionHostId: HOST_A, closed: false },
+          {
+            id: "up-omitted",
+            adoptionHostId: HOST_A,
+            closed: false,
+            closedOnThisDevice: false,
+          },
         ],
         activeDraftId: ACTIVE,
         resumeDraftId: null,
@@ -297,7 +318,7 @@ async function listOnHost(
 }
 
 describe("a store upgraded with many open drafts", () => {
-  it("keeps one open here, flags every other draft with its content intact, lists them in the Drafts control and tells the mirror nothing", async () => {
+  it("on the phone keeps one open here, flags every other draft with its content intact, lists them in the Drafts control and tells the mirror nothing", async () => {
     saveUpgradePayload();
 
     await rehydrate();
@@ -505,7 +526,8 @@ describe("what the rule meets while it runs", () => {
     });
   });
 
-  it("converges two windows with different drafts in front on one open draft, never none, without writing in turn", () => {
+  it("keeps independently open desktop drafts through two projections without writing in turn", () => {
+    setMobileApp(false);
     const projected = (value: string) => ({
       type: "doc",
       content: [
@@ -539,11 +561,11 @@ describe("what the rule meets while it runs", () => {
     });
 
     project("window-a-draft");
-    expect(openIds()).toHaveLength(1);
+    expect(openIds()).toHaveLength(2);
     project("window-b-draft");
-    expect(openIds()).toHaveLength(1);
+    expect(openIds()).toHaveLength(2);
     project("window-a-draft");
-    expect(openIds()).toHaveLength(1);
+    expect(openIds()).toHaveLength(2);
     stop();
 
     expect(writes).toBeLessThanOrEqual(12);

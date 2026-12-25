@@ -1,4 +1,12 @@
-import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import { ChatStreamClient } from "@traycer-clients/shared/host-transport/chat-stream-client";
 import {
   IDS,
@@ -21,20 +29,31 @@ import {
   hostRpcRegistry,
   hostStreamRpcRegistry,
 } from "@traycer/protocol/host/registry";
+import type { SchemaVersion } from "@traycer/protocol/framework/versioned-stream-rpc";
 import { buildStreamManifest } from "@traycer/protocol/framework/stream-compat";
 import { SERVES_EVERY_INSTALLED_MAJOR } from "@traycer/protocol/framework/capability-manifest";
 import { MuxFrameType, QosClass } from "@traycer/protocol/host-transport/mux";
-import { appLogger } from "@/lib/logger";
+import { appLogger, type AppLogFields } from "@/lib/logger";
 import {
   openLaneRig,
   EDITOR_OF_LIVE_TASK,
 } from "@/stores/epics/open-epic/test-support/lane-arm-rig";
 import { absentLaneUnaries } from "@/stores/epics/open-epic/test-support/absent-lane-unaries";
 import type { IStreamClient } from "@traycer-clients/shared/host-transport/i-stream-client";
+import type { StreamDialCapture } from "@traycer-clients/shared/host-transport/i-stream-session";
 import { createChatSessionStore } from "@/stores/chats/chat-session-store";
 import { IMMEDIATE_STREAM_FLUSH_COORDINATOR } from "@/stores/chats/stream-flush-coordinator";
 import { CHAT_STORE_TEST_ENVIRONMENT } from "@/stores/chats/test-support/chat-store-test-environment";
 import { setDesktopWindowOnScreen } from "@/lib/dom/document-visibility";
+import {
+  CHAT_A,
+  pane,
+} from "@/stores/epics/canvas/__tests__/canvas-test-fixtures";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
+import { tabItemId } from "@/stores/tabs/layout";
+import { useTabsStore } from "@/stores/tabs/store";
+import { installOpenSelection } from "../open-selection";
 import {
   selectOpen,
   displayTaskStore,
@@ -54,9 +73,11 @@ const target = {
 function subscribeChat(
   wsStreamClient: IStreamClient<typeof hostStreamRpcRegistry>,
   hostId: string,
+  chatId: string,
 ) {
   const handle = createChatSessionStore({
-    ...IDS,
+    epicId: IDS.epicId,
+    chatId,
     hostId,
     userId: null,
     environment: CHAT_STORE_TEST_ENVIRONMENT,
@@ -64,8 +85,8 @@ function subscribeChat(
     onProviderAuthError: null,
     wakeTransport: null,
     streamFlushCoordinator: IMMEDIATE_STREAM_FLUSH_COORDINATOR,
-    streamClientFactory: (epicId, chatId, callbacks) =>
-      new ChatStreamClient({ wsStreamClient, epicId, chatId, callbacks }),
+    streamClientFactory: (epicId, id, callbacks) =>
+      new ChatStreamClient({ wsStreamClient, epicId, chatId: id, callbacks }),
   });
   onTestFinished(() => handle.dispose());
   return handle;
@@ -74,7 +95,7 @@ function subscribeChat(
 function consumeChat(
   wsStreamClient: IStreamClient<typeof hostStreamRpcRegistry>,
 ) {
-  const handle = subscribeChat(wsStreamClient, "host-1");
+  const handle = subscribeChat(wsStreamClient, "host-1", IDS.chatId);
   onTestFinished(displayChatStore(target.instanceId, handle.store.getState));
   return handle;
 }
@@ -109,7 +130,10 @@ it("logs the first task and chat frames once and ignores a superseded subscripti
     kind: "stream/open",
     open: {
       method: "epic.state.subscribe",
-      params: { epicId: IDS.epicId, resume: null },
+      params: {
+        state1: { epicId: IDS.epicId, resume: null },
+        state2: { epicId: IDS.epicId, resume: null },
+      },
       streamId: 1,
       withParamsProvider: true,
     },
@@ -358,7 +382,7 @@ it.each(["snapshot", "fatal"])(
     const peer = createRecordingStreamClient();
     const chosen = stubClientAtVersion({ major: 1, minor: 44 });
     selectOpen(target, performance.now(), null);
-    subscribeChat(peer.client, "peer-host");
+    subscribeChat(peer.client, "peer-host", IDS.chatId);
     const sibling = peer.opened()[0];
     sibling.setNegotiatedVersion({ major: 1, minor: 44 });
     vi.advanceTimersByTime(12);
@@ -412,7 +436,10 @@ it("drops an uninstalled worker's frame and fatal close before its successor is 
       open: {
         streamId,
         method: "epic.state.subscribe",
-        params: { epicId: IDS.epicId, resume: null },
+        params: {
+          state1: { epicId: IDS.epicId, resume: null },
+          state2: { epicId: IDS.epicId, resume: null },
+        },
         withParamsProvider: true,
       },
     });
@@ -530,7 +557,7 @@ it("accepts a fatal close only after the failing store is actually displayed", (
   const log = vi.spyOn(appLogger, "info");
   const recording = createRecordingStreamClient();
   selectOpen(target, performance.now(), null);
-  const handle = subscribeChat(recording.client, "host-1");
+  const handle = subscribeChat(recording.client, "host-1", IDS.chatId);
   recording.opened()[0].emitStatus("closed", {
     kind: "fatalError",
     details: {
@@ -546,5 +573,450 @@ it("accepts a fatal close only after the failing store is actually displayed", (
   expect(log).toHaveBeenCalledWith(
     "[open-timing]",
     expect.objectContaining({ outcome: "failed" }),
+  );
+});
+
+describe("streams issued before the selection microtask", () => {
+  const SCHEMA_1_44: SchemaVersion = { major: 1, minor: 44 };
+  const tile = (name: string): EpicCanvasTileRef => ({
+    ...CHAT_A,
+    id: `chat-${name}`,
+    instanceId: `inst-chat-${name}`,
+    name,
+  });
+  const CHAT_B = tile("b");
+  const CHAT_C = tile("c");
+  const CHAT_D = tile("d");
+  const CHATS = [CHAT_A, CHAT_B, CHAT_C, CHAT_D];
+
+  function dialClientAt(grantDelayMs: number) {
+    const client = stubClientAtVersion(SCHEMA_1_44);
+    const capture = vi.fn((value: StreamDialCapture) => {
+      const now = performance.now();
+      value.dial = {
+        enqueuedAt: now,
+        grantedAt: now + grantDelayMs,
+        openedAt: now + grantDelayMs,
+      };
+    });
+    Object.assign(client.session, { captureFirstSubscribeDial: capture });
+    return { ...client, capture };
+  }
+
+  const snapshotFor = (chatId: string) => ({
+    ...snapshotEnvelope([], []),
+    chatId,
+  });
+
+  function consume(
+    chat: EpicCanvasTileRef,
+    wsStreamClient: IStreamClient<typeof hostStreamRpcRegistry>,
+  ) {
+    const handle = subscribeChat(wsStreamClient, "host-1", chat.id);
+    onTestFinished(displayChatStore(chat.instanceId, handle.store.getState));
+    return handle;
+  }
+
+  const activate = (chat: EpicCanvasTileRef) =>
+    useEpicCanvasStore
+      .getState()
+      .setActiveTileTab(target.tabId, "p1", chat.instanceId);
+
+  const queuedTick = (): Promise<void> =>
+    new Promise((resolve) => queueMicrotask(resolve));
+
+  const entriesOf = (
+    calls: ReadonlyArray<readonly [string, AppLogFields]>,
+  ): ReadonlyArray<AppLogFields> =>
+    calls
+      .filter(([name]) => name === "[open-timing]")
+      .map(([, fields]) => fields);
+
+  function seedTab(
+    chats: ReadonlyArray<EpicCanvasTileRef>,
+    tabId: string,
+  ): void {
+    const originalTabs = useTabsStore.getState();
+    const originalCanvas = useEpicCanvasStore.getState();
+    const ref = { kind: "epic", id: tabId } as const;
+    const itemId = tabItemId(ref);
+    const tilesByInstanceId: Record<string, EpicCanvasTileRef> = {};
+    for (const chat of chats) tilesByInstanceId[chat.instanceId] = chat;
+
+    useEpicCanvasStore
+      .getState()
+      .seedEpic(IDS.epicId, { tabId, name: "Timing Epic" }, []);
+    useEpicCanvasStore.setState({
+      canvasByTabId: {
+        [tabId]: {
+          root:
+            chats.length === 0
+              ? null
+              : pane(
+                  "p1",
+                  chats.map((c) => c.instanceId),
+                ),
+          tilesByInstanceId,
+          activePaneId: chats.length === 0 ? null : "p1",
+          sizesByGroupId: {},
+        },
+      },
+    });
+    useTabsStore.setState({
+      items: [{ kind: "tab", id: itemId, ref }],
+      activeItemId: itemId,
+      stripOrder: [ref],
+    });
+    onTestFinished(() => {
+      useTabsStore.setState(originalTabs, true);
+      useEpicCanvasStore.setState(originalCanvas, true);
+    });
+  }
+
+  it("times the displayed chat when an earlier subscriber queues its mount first", async () => {
+    const log = vi.spyOn(appLogger, "info");
+    seedTab(CHATS, target.tabId);
+
+    const peer = createRecordingStreamClient();
+    const chosen = dialClientAt(4);
+    let snapshotLoaded = false;
+
+    let scheduleGap = false;
+    const stopEarlySubscriber = useEpicCanvasStore.subscribe(() => {
+      if (!scheduleGap) return;
+      scheduleGap = false;
+      queueMicrotask(() => {
+        subscribeChat(peer.client, "peer-host", CHAT_B.id);
+        const sibling = peer.opened()[0];
+        sibling.setNegotiatedVersion(SCHEMA_1_44);
+        vi.advanceTimersByTime(2);
+        sibling.emitFrame(snapshotFor(CHAT_B.id), null);
+
+        vi.advanceTimersByTime(3);
+        const handle = consume(CHAT_B, chosen.wsStreamClient);
+        vi.advanceTimersByTime(6);
+        chosen.session.deliver(snapshotFor(CHAT_B.id));
+        snapshotLoaded = handle.store.getState().snapshotLoaded;
+      });
+    });
+    onTestFinished(stopEarlySubscriber);
+    onTestFinished(installOpenSelection());
+
+    scheduleGap = true;
+    activate(CHAT_B);
+    await queuedTick();
+
+    expect(snapshotLoaded).toBe(true);
+    expect(entriesOf(log.mock.calls)).toEqual([]);
+
+    setDesktopWindowOnScreen(false);
+    expect(chosen.capture).toHaveBeenCalledTimes(1);
+    expect(entriesOf(log.mock.calls)).toEqual([
+      expect.objectContaining({
+        chatId: CHAT_B.id,
+        outcome: "hidden",
+        issueMs: 5,
+        chatIssueMs: 5,
+        chatSnapshotMs: 11,
+        chatReaderCommittedMs: 5,
+        enqueueMs: 5,
+        grantMs: 9,
+        connectionReused: false,
+        legUnknown: false,
+        streamAmbiguous: false,
+      }),
+    ]);
+  });
+
+  it("ignores a round trip and keeps only the final chat on two quick switches", async () => {
+    const log = vi.spyOn(appLogger, "info");
+    seedTab(CHATS, target.tabId);
+    onTestFinished(installOpenSelection());
+
+    const bouncedB = dialClientAt(3);
+    activate(CHAT_B);
+    vi.advanceTimersByTime(3);
+    consume(CHAT_B, bouncedB.wsStreamClient);
+    bouncedB.session.deliver(snapshotFor(CHAT_B.id));
+    activate(CHAT_A);
+    await queuedTick();
+    expect(entriesOf(log.mock.calls)).toEqual([]);
+
+    const intermediateB = dialClientAt(2);
+    const chosenC = dialClientAt(3);
+    activate(CHAT_B);
+    vi.advanceTimersByTime(2);
+    consume(CHAT_B, intermediateB.wsStreamClient);
+    intermediateB.session.deliver(snapshotFor(CHAT_B.id));
+    vi.advanceTimersByTime(2);
+    activate(CHAT_C);
+    vi.advanceTimersByTime(5);
+    consume(CHAT_C, chosenC.wsStreamClient);
+    await queuedTick();
+
+    vi.advanceTimersByTime(8);
+    chosenC.session.deliver(snapshotFor(CHAT_C.id));
+    setDesktopWindowOnScreen(false);
+
+    expect(entriesOf(log.mock.calls)).toEqual([
+      expect.objectContaining({
+        chatId: CHAT_C.id,
+        outcome: "hidden",
+        issueMs: 9,
+        chatIssueMs: 9,
+        chatSnapshotMs: 17,
+        chatReaderCommittedMs: 9,
+        enqueueMs: 9,
+        grantMs: 12,
+        connectionReused: false,
+        legUnknown: false,
+        streamAmbiguous: false,
+      }),
+    ]);
+  });
+
+  it("keeps the original task clock when the chat tile becomes available", async () => {
+    const log = vi.spyOn(appLogger, "info");
+    const taskTabId = target.tabId;
+    const taskItemId = tabItemId({ kind: "epic", id: taskTabId });
+    seedTab([], taskTabId);
+    useTabsStore.setState({ activeItemId: null });
+    onTestFinished(installOpenSelection());
+
+    const taskStreams = createRecordingStreamClient();
+    const taskProxy = createStreamProxyHost(
+      taskStreams.client,
+      vi.fn(),
+      vi.fn(),
+    );
+    onTestFinished(() => taskProxy.dispose());
+    const taskStore = {};
+    bindTaskStreams(taskStore, taskStreams.client);
+    onTestFinished(displayTaskStore(taskTabId, taskStore));
+
+    useTabsStore.setState({ activeItemId: taskItemId });
+    vi.advanceTimersByTime(5);
+    taskProxy.handle({
+      kind: "stream/open",
+      open: {
+        streamId: 1,
+        method: "epic.state.subscribe",
+        params: {
+          state1: { epicId: IDS.epicId, resume: null },
+          state2: { epicId: IDS.epicId, resume: null },
+        },
+        withParamsProvider: true,
+      },
+    });
+    await queuedTick();
+
+    vi.advanceTimersByTime(5);
+    const chosenB = dialClientAt(2);
+    useEpicCanvasStore.setState((state) => ({
+      canvasByTabId: {
+        ...state.canvasByTabId,
+        [taskTabId]: {
+          root: pane("p1", [CHAT_B.instanceId]),
+          tilesByInstanceId: { [CHAT_B.instanceId]: CHAT_B },
+          activePaneId: "p1",
+          sizesByGroupId: {},
+        },
+      },
+    }));
+    vi.advanceTimersByTime(3);
+    consume(CHAT_B, chosenB.wsStreamClient);
+    vi.advanceTimersByTime(7);
+    chosenB.session.deliver(snapshotFor(CHAT_B.id));
+    await queuedTick();
+    setDesktopWindowOnScreen(false);
+
+    expect(entriesOf(log.mock.calls)).toEqual([
+      expect.objectContaining({
+        chatId: CHAT_B.id,
+        outcome: "hidden",
+        issueMs: 5,
+        chatIssueMs: 13,
+        chatSnapshotMs: 20,
+        chatReaderCommittedMs: 13,
+        // The task stream had no dial measurement. Its chat cannot supply it.
+        enqueueMs: null,
+        grantMs: null,
+        connectionReused: null,
+        legUnknown: true,
+        streamAmbiguous: false,
+      }),
+    ]);
+  });
+
+  it("keeps new streams separate on supersession and catches a synchronous failure", async () => {
+    const log = vi.spyOn(appLogger, "info");
+    seedTab(CHATS, target.tabId);
+    onTestFinished(installOpenSelection());
+
+    const activeB = dialClientAt(2);
+    activate(CHAT_B);
+    await queuedTick();
+    consume(CHAT_B, activeB.wsStreamClient);
+
+    vi.advanceTimersByTime(10);
+    const replacementC = dialClientAt(2);
+    activate(CHAT_C);
+    vi.advanceTimersByTime(4);
+    consume(CHAT_C, replacementC.wsStreamClient);
+    vi.advanceTimersByTime(8);
+    replacementC.session.deliver(snapshotFor(CHAT_C.id));
+    await queuedTick();
+    setDesktopWindowOnScreen(false);
+
+    setDesktopWindowOnScreen(true);
+    const recording = createRecordingStreamClient();
+    activate(CHAT_B);
+    vi.advanceTimersByTime(3);
+    consume(CHAT_B, recording.client);
+    recording.opened()[0].emitStatus("closed", {
+      kind: "fatalError",
+      details: {
+        code: "FORBIDDEN",
+        reason: "denied",
+        incompatibleMethods: null,
+        upgradeGuidance: null,
+      },
+      signInVerdict: null,
+    });
+    await queuedTick();
+
+    const entries = entriesOf(log.mock.calls);
+    expect(entries).toEqual([
+      expect.objectContaining({
+        chatId: CHAT_B.id,
+        outcome: "superseded",
+        issueMs: 0,
+        chatIssueMs: 0,
+        chatSnapshotMs: null,
+        streamAmbiguous: false,
+      }),
+      expect.objectContaining({
+        chatId: CHAT_C.id,
+        outcome: "hidden",
+        issueMs: 4,
+        chatIssueMs: 4,
+        chatSnapshotMs: 12,
+        chatReaderCommittedMs: 4,
+        enqueueMs: 4,
+        grantMs: 6,
+        connectionReused: false,
+        legUnknown: false,
+        streamAmbiguous: false,
+      }),
+      expect.objectContaining({
+        chatId: CHAT_B.id,
+        outcome: "failed",
+        issueMs: 3,
+        chatIssueMs: 3,
+        chatSnapshotMs: null,
+        chatReaderCommittedMs: 3,
+        streamAmbiguous: false,
+      }),
+    ]);
+    expect(entries[0].openId).not.toBe(entries[1].openId);
+  });
+
+  it("attributes a retry on the same reader to the replacement stream", async () => {
+    const log = vi.spyOn(appLogger, "info");
+    seedTab(CHATS, target.tabId);
+    onTestFinished(installOpenSelection());
+    const recording = createRecordingStreamClient();
+    activate(CHAT_B);
+    const handle = consume(CHAT_B, recording.client);
+    recording.opened()[0].emitStatus("closed", {
+      kind: "fatalError",
+      details: {
+        code: "FORBIDDEN",
+        reason: "denied",
+        incompatibleMethods: null,
+        upgradeGuidance: null,
+      },
+      signInVerdict: null,
+    });
+    vi.advanceTimersByTime(2);
+    handle.store.getState().retryKeepingTranscript();
+    const replacement = recording.opened()[1];
+    replacement.setNegotiatedVersion(SCHEMA_1_44);
+    vi.advanceTimersByTime(4);
+    replacement.emitFrame(snapshotFor(CHAT_B.id), null);
+    expect(handle.store.getState().snapshotLoaded).toBe(true);
+    await queuedTick();
+    setDesktopWindowOnScreen(false);
+    expect(entriesOf(log.mock.calls)).toEqual([
+      expect.objectContaining({
+        outcome: "hidden",
+        chatIssueMs: 2,
+        chatSnapshotMs: 6,
+      }),
+    ]);
+  });
+
+  it.each(["ready", "opening"])(
+    "excludes a pre-existing %s chat from the new selection",
+    async (state) => {
+      const log = vi.spyOn(appLogger, "info");
+      seedTab(CHATS, target.tabId);
+      onTestFinished(installOpenSelection());
+      const prior = dialClientAt(4);
+      consume(CHAT_D, prior.wsStreamClient);
+      if (state === "ready") prior.session.deliver(snapshotFor(CHAT_D.id));
+      vi.advanceTimersByTime(1);
+      activate(CHAT_D);
+      await queuedTick();
+      if (state === "opening") prior.session.deliver(snapshotFor(CHAT_D.id));
+      setDesktopWindowOnScreen(false);
+      expect(entriesOf(log.mock.calls)).toEqual([
+        expect.objectContaining({
+          chatId: CHAT_D.id,
+          outcome: "hidden",
+          chatIssueMs: null,
+          chatSnapshotMs: null,
+          chatReaderCommittedMs: null,
+        }),
+      ]);
+    },
+  );
+
+  it.each(["before", "after"])(
+    "keeps a displayed retry on a round trip when hidden %s selection settles",
+    async (when) => {
+      const log = vi.spyOn(appLogger, "info");
+      seedTab(CHATS, target.tabId);
+      onTestFinished(installOpenSelection());
+      activate(CHAT_B);
+      await queuedTick();
+      consume(CHAT_B, dialClientAt(1).wsStreamClient);
+      vi.advanceTimersByTime(5);
+      activate(CHAT_C);
+      subscribeChat(dialClientAt(1).wsStreamClient, "host-1", CHAT_C.id);
+      activate(CHAT_B);
+      vi.advanceTimersByTime(2);
+      const retry = dialClientAt(2);
+      consume(CHAT_B, retry.wsStreamClient);
+      vi.advanceTimersByTime(3);
+      retry.session.deliver(snapshotFor(CHAT_B.id));
+      if (when === "after") await queuedTick();
+      setDesktopWindowOnScreen(false);
+      if (when === "before") await queuedTick();
+      expect(entriesOf(log.mock.calls)).toEqual([
+        expect.objectContaining({
+          chatId: CHAT_B.id,
+          outcome: "hidden",
+          issueMs: 7,
+          chatIssueMs: 7,
+          chatSnapshotMs: 10,
+          chatReaderCommittedMs: 7,
+          streamAmbiguous: false,
+        }),
+      ]);
+      const idle = dialClientAt(1);
+      subscribeChat(idle.wsStreamClient, "host-1", CHAT_D.id);
+      expect(idle.capture).not.toHaveBeenCalled();
+    },
   );
 });

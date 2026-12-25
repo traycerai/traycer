@@ -1,4 +1,4 @@
-import { suggestionIsEditable } from "@/components/composer/use-pool-sandbox-default";
+import { suggestionIsEditable } from "@/lib/sandboxes/sandbox-suggestions";
 import { useLayoutEffect, useRef } from "react";
 import {
   AVAILABLE_HOST_ROW_SURFACE_STATE,
@@ -12,10 +12,22 @@ import type {
 import { useHostOptions } from "@/components/settings/host-scope/use-host-options";
 import { useEpicNodeHostIds } from "@/hooks/epic/use-epic-node-host-ids";
 import { useTaskHostsView } from "@/hooks/epic/use-task-hosts-view";
+import { useHostLease } from "@/hooks/host/use-host-lease";
 import type { StageConfiguration } from "@/lib/sandboxes/sandbox-stage-model";
+import { readTerminalRequest } from "@/lib/sandboxes/pending-stage-storage";
+import { fleetMembershipMatchesAccount } from "@traycer-clients/shared/host-selection/selection-authority-contract";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
+import {
+  isTaskTerminalSurface,
+  surfacePinFleetMissing,
+  useSurfaceHostSelectionStore,
+} from "@/stores/host/surface-host-selection-store";
 import {
   readStagedSandbox,
+  useStagedSandbox,
   useStagedSandboxStore,
+  type StagedSandbox,
   type StagedSandboxTarget,
 } from "@/stores/composer/staged-sandbox-store";
 
@@ -90,7 +102,97 @@ function restingConfiguration(
   return null;
 }
 
-/** A default stages the same first action as picking the row, with no wake on open. */
+/** The resting sandbox `surfaceKey` stages by default: none while a task tab's saved terminal request takes its place. */
+function taskDefaultTarget(
+  surfaceKey: string,
+  host: HostScopeOption | null,
+  userId: string | null,
+): Extract<StagedSandboxTarget, { kind: "existing" }> | null {
+  if (host === null) return null;
+  if (
+    isTaskTerminalSurface(surfaceKey) &&
+    readTerminalRequest(userId, surfaceKey) !== null
+  )
+    return null;
+  return restingTargetFor(host);
+}
+
+const restingPicks = new WeakSet<StagedSandboxTarget>();
+
+/** Whether `stage` is a picked sandbox {@link useStageRestingHost} staged, not a pick of a resting row. */
+export function stageIsRestingPick(stage: StagedSandbox): boolean {
+  return stage.phase === "staged" && restingPicks.has(stage.target);
+}
+
+/** {@link useStageRestingHost} for the Start page's picked sandbox. */
+export function useStageRestingPick(input: {
+  readonly surfaceKey: string;
+  readonly hosts: readonly HostScopeOption[];
+  readonly active: boolean;
+}): void {
+  const { surfaceKey } = input;
+  const pickedHostId = useSurfaceHostSelectionStore(
+    (state) => state.selections[surfaceKey] ?? null,
+  );
+  useStageRestingHost({ ...input, pickedHostId });
+}
+
+/**
+ * A composer's own sandbox stays its host when it falls asleep: it is staged
+ * as picking its resting row stages it, so Send wakes it. A stage already
+ * there wins. Once the sandbox serves again or has left the account, or the
+ * composer is on another host, the stage put here goes.
+ */
+export function useStageRestingHost(input: {
+  readonly surfaceKey: string;
+  readonly pickedHostId: string | null;
+  readonly hosts: readonly HostScopeOption[];
+  readonly active: boolean;
+}): void {
+  const { surfaceKey, pickedHostId, hosts, active } = input;
+  const picked = hosts.find((host) => host.hostId === pickedHostId) ?? null;
+  const serves = useHostLease(pickedHostId)?.status === "ready";
+  const accountId = useAuthStore((state) => state.profile?.userId ?? null);
+  const gone = useSelectionAuthorityStore(
+    (state) =>
+      pickedHostId !== null &&
+      surfacePinFleetMissing(
+        {
+          authorityAttached:
+            state.attached &&
+            fleetMembershipMatchesAccount(state.fleetMembership, accountId),
+          leases: state.leases,
+          membership: state.fleetMembership,
+        },
+        pickedHostId,
+      ),
+  );
+  const stage = useStagedSandbox(surfaceKey);
+  useLayoutEffect(() => {
+    if (!active) return;
+    const target = picked === null || gone ? null : restingTargetFor(picked);
+    const store = useStagedSandboxStore.getState();
+    if (stage === null) {
+      if (target === null) return;
+      restingPicks.add(target);
+      store.stage(surfaceKey, target);
+      return;
+    }
+    if (!stageIsRestingPick(stage) || stage.target.kind !== "existing") return;
+    if (
+      stage.target.hostId !== pickedHostId ||
+      gone ||
+      (target === null && serves)
+    )
+      store.clear(surfaceKey);
+  }, [active, gone, picked, pickedHostId, serves, stage, surfaceKey]);
+}
+
+/**
+ * A default stages the same first action as picking the row, with no wake on
+ * open. A task tab's saved terminal request takes its place: the picker
+ * stages that request again (`useTaskTerminalRequest`).
+ */
 export function useStageTaskSandboxDefault(
   surfaceKey: string,
   host: HostScopeOption | null,
@@ -99,8 +201,9 @@ export function useStageTaskSandboxDefault(
     StagedSandboxTarget,
     { kind: "existing" }
   > | null>(null);
+  const userId = useAuthStore((state) => state.contextMetadata?.userId ?? null);
   useLayoutEffect(() => {
-    const target = host === null ? null : restingTargetFor(host);
+    const target = taskDefaultTarget(surfaceKey, host, userId);
     const previous = applied.current;
     if (
       previous?.sandboxId === target?.sandboxId &&
@@ -118,7 +221,7 @@ export function useStageTaskSandboxDefault(
     } else if (stage === null || ownsStage || suggestionIsEditable(stage)) {
       store.stage(surfaceKey, target);
     }
-  }, [host, surfaceKey]);
+  }, [host, surfaceKey, userId]);
   useLayoutEffect(
     () => () => {
       const stage = readStagedSandbox(surfaceKey);

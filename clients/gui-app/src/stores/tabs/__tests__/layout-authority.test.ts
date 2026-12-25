@@ -1278,6 +1278,37 @@ describe("migrateTabsPersistedState", () => {
     expect(migrated.systemTabs.history?.lastPath).toBe("/epics");
   });
 
+  it("restores whether Settings was opened as a tab", () => {
+    const held = migrateTabsPersistedState({
+      stripOrder: [SETTINGS],
+      systemTabs: {
+        history: null,
+        settings: {
+          id: "settings",
+          kind: "settings",
+          name: "Settings",
+          lastPath: "/settings/general",
+          openedAsTab: true,
+        },
+      },
+    });
+    const modalOnly = migrateTabsPersistedState({
+      stripOrder: [SETTINGS],
+      systemTabs: {
+        history: null,
+        settings: {
+          id: "settings",
+          kind: "settings",
+          name: "Settings",
+          lastPath: "/settings/general",
+        },
+      },
+    });
+
+    expect(held.systemTabs.settings?.openedAsTab).toBe(true);
+    expect(modalOnly.systemTabs.settings?.openedAsTab).toBeUndefined();
+  });
+
   it("persists and repairs top-level activation history", () => {
     const migrated = migrateTabsPersistedState({
       version: 2,

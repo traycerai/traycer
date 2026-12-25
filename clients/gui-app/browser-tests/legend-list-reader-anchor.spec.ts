@@ -59,6 +59,23 @@ interface UnderLockPlan {
   readonly step: "recheck" | "retire-and-scroll";
 }
 
+interface ViewableEntry {
+  readonly start: number;
+  readonly end: number;
+  readonly startBuffered: number;
+  readonly endBuffered: number;
+}
+
+interface ScrollToOffsetResult {
+  readonly lockBeforePosition: number | null;
+  readonly commandIssued: boolean;
+  readonly shrinks: ReadonlyArray<{
+    readonly previous: number;
+    readonly size: number;
+    readonly inCommand: boolean;
+  }>;
+}
+
 interface Metrics {
   readonly scrollTop: number;
   readonly scrollHeight: number;
@@ -67,6 +84,7 @@ interface Metrics {
 
 declare global {
   interface Window {
+    __jumpedFrom?: number;
     __capture?: (spec: AnchorSpec) => unknown;
     __retire?: () => boolean;
     __setPaneHeight?: (height: number) => void;
@@ -76,6 +94,11 @@ declare global {
     __scrollToEndOnRead?: () => void;
     __retireOnViewable?: () => void;
     __scrollToOffset?: (offset: number) => void;
+    __scrollToOffsetAsync?: (
+      offset: number,
+      observedContentId: string,
+      minDrop: number,
+    ) => Promise<ScrollToOffsetResult>;
     __recheck?: () => boolean;
     __setOverflow?: (extent: number) => void;
     __reindexWithoutHeader?: () => void;
@@ -96,6 +119,12 @@ declare global {
     __armUnderLock?: (plan: UnderLockPlan) => void;
     __readerAnchorArmed?: { frame: number; framePending: boolean } | null;
     __log?: LogEntry[];
+    __viewableLog?: ViewableEntry[];
+    __bufferedRange?: () => {
+      readonly startBuffered: number;
+      readonly endBuffered: number;
+    };
+    __prependRows?: () => void;
     __wheelPlan?: { retire: boolean; resize: BlockResize | null } | null;
   }
 }
@@ -1172,6 +1201,53 @@ test.describe("the hold and the list's other writes", () => {
     });
   }
 
+  test("a jump to the start the app makes while the first paint to the end is finishing keeps the view there", async ({
+    page,
+  }) => {
+    await page.goto(
+      `${fixture("legend-list-reader-anchor")}?initial=end&estimate=90&jump=0`,
+    );
+    await expect(page.locator("[data-reading]").first()).toBeAttached();
+    await nextFrames(page, 20);
+
+    // A list that never left the start stands there without the jump, too.
+    const jumpedFrom = await page.evaluate(() => window.__jumpedFrom ?? 0);
+    expect(jumpedFrom).toBeGreaterThan(0);
+    expect((await metrics(page)).scrollTop).toBe(0);
+    // The first row stands under the 40px header.
+    expect(await page.evaluate(() => window.__rowTop?.("c0") ?? null)).toBe(40);
+  });
+
+  test("a reader who takes the view before a first paint to the end has run stays where they are", async ({
+    page,
+  }) => {
+    await page.goto(`${fixture("legend-list-reader-anchor")}?initial=end`);
+    await expectAtEnd(page);
+    await place(page, "c30", 300);
+    await capture(page, { generation: 1, contentIds: ["c30"], withNode: true });
+    await page.evaluate(() => window.__refuseHold?.());
+    await nextFrames(page, 4);
+    const { scrollTop } = await metrics(page);
+    const start = await logLength(page);
+    await page.evaluate(() => {
+      if (window.__refill === undefined || window.__retire === undefined)
+        throw new Error("no fixture");
+      // Fresh data arms the first paint to the end; the reader's input comes
+      // before it has written.
+      window.__refill();
+      window.__retire();
+    });
+    await nextFrames(page, 20);
+    const view = await metrics(page);
+    const end = view.scrollHeight - view.clientHeight;
+    // The offset, not the row under it: fresh data drops the measured heights,
+    // so the rows above are laid out anew and nothing is anchored for a reader.
+    expect(view.scrollTop).toBe(scrollTop);
+    for (const write of await writesSince(page, start)) {
+      expect(write.to).toBeLessThan(end - 1000);
+    }
+  });
+
   test("a generation retired before any anchor of it is supplied is never held, and the next generation is", async ({
     page,
   }) => {
@@ -1718,5 +1794,368 @@ test.describe("a candidate whose row is replaced", () => {
     expect(Math.abs((await rowTop(page, "c40")) - first)).toBeLessThanOrEqual(
       POSITION_TOLERANCE,
     );
+  });
+});
+
+test.describe("a reader anchor waiting for container height to commit", () => {
+  const PREPENDED_C51_INDEX = 35 + 51;
+  const MIN_EXPECTED_INDEX = 35 + 45;
+
+  async function placeClippedC51(page: Page): Promise<void> {
+    await open(page);
+    await place(page, "c51", 42);
+    const start = await logLength(page);
+    await capture(page, {
+      generation: 1,
+      contentIds: ["c51", "c52"],
+      withNode: true,
+    });
+    await expectSettled(page, start);
+    const top = await page.evaluate(() => window.__rowTop?.("c51") ?? null);
+    // Clip above the -10px fully-on-screen boundary so protectedContainerKeys
+    // excludes c51 when a data update runs.
+    expect(top).not.toBeNull();
+    expect(top ?? 0).toBeLessThan(-10);
+  }
+
+  function watchC51Attachment(page: Page) {
+    return page.evaluateHandle(() => {
+      const scroller = document.querySelector<HTMLElement>(
+        '[data-testid="list"]',
+      );
+      const readingEl = document.querySelector<HTMLElement>(
+        '[data-reading="c51"]',
+      );
+      if (scroller === null || readingEl === null) {
+        throw new Error("missing clipped c51 reading element");
+      }
+      let detached = false;
+      const observer = new MutationObserver((records) => {
+        for (const record of records) {
+          for (const removed of record.removedNodes) {
+            if (
+              removed === readingEl ||
+              (removed instanceof Element && removed.contains(readingEl))
+            ) {
+              detached = true;
+            }
+          }
+        }
+      });
+      observer.observe(scroller, { childList: true, subtree: true });
+      return () => {
+        observer.disconnect();
+        return (
+          !detached &&
+          readingEl.isConnected &&
+          document.querySelector('[data-reading="c51"]') === readingEl
+        );
+      };
+    });
+  }
+
+  function viewableLength(page: Page): Promise<number> {
+    return page.evaluate(() => window.__viewableLog?.length ?? 0);
+  }
+
+  async function expectBufferedC51AndNoEarlyViewable(
+    page: Page,
+    viewableStart: number,
+  ): Promise<void> {
+    const [range, entries] = await page.evaluate((from) => {
+      return [
+        window.__bufferedRange?.() ?? null,
+        (window.__viewableLog ?? []).slice(from),
+      ] as const;
+    }, viewableStart);
+    expect(range).not.toBeNull();
+    expect(range?.startBuffered).toBeGreaterThanOrEqual(MIN_EXPECTED_INDEX);
+    expect(range?.startBuffered).toBeLessThanOrEqual(PREPENDED_C51_INDEX);
+    expect(range?.endBuffered).toBeGreaterThanOrEqual(PREPENDED_C51_INDEX);
+    for (const entry of entries) {
+      if (entry.start >= 0) {
+        expect(entry.start).toBeGreaterThanOrEqual(MIN_EXPECTED_INDEX);
+      }
+      if (entry.startBuffered >= 0) {
+        expect(entry.startBuffered).toBeGreaterThanOrEqual(MIN_EXPECTED_INDEX);
+      }
+    }
+  }
+
+  test("keeps clipped c51 attached and covers its buffered range across a large prepend", async ({
+    page,
+  }) => {
+    await placeClippedC51(page);
+    const attached = await watchC51Attachment(page);
+    try {
+      const start = await logLength(page);
+      const viewableStart = await viewableLength(page);
+      await page.evaluate(() => {
+        window.__prependRows?.();
+      });
+      await waitForHeld(page, start, (held) => held.pending);
+      await waitForHeld(
+        page,
+        start,
+        (held) => !held.pending && held.remainder === 0,
+      );
+      await expectBufferedC51AndNoEarlyViewable(page, viewableStart);
+      expect(await attached.evaluate((finish) => finish())).toBe(true);
+      await expectReadingAt(page, "c51", 42);
+      expect((await heldSince(page, start)).at(-1)).toMatchObject({
+        candidate: 0,
+        generation: 1,
+        key: "g0-51",
+        pending: false,
+        refused: false,
+        remainder: 0,
+      });
+    } finally {
+      await attached.dispose();
+    }
+  });
+
+  test("retains clipped c51 attachment and buffered range when touch debt accompanies an uncommitted prepend", async ({
+    page,
+  }) => {
+    await placeClippedC51(page);
+    const attached = await watchC51Attachment(page);
+    const initialMetrics = await metrics(page);
+    const box = await page.locator('[data-testid="list"]').boundingBox();
+    if (box === null) throw new Error("no scroller box");
+    const cdp = await page.context().newCDPSession(page);
+    const touchStartLog = await logLength(page);
+    await cdp.send("Input.dispatchTouchEvent", {
+      type: "touchStart",
+      touchPoints: [{ x: box.x + box.width / 2, y: box.y + box.height / 2 }],
+    });
+    let releasedAt = touchStartLog;
+    try {
+      await resize(page, [{ contentId: "c50", block: "tail", height: 700 }]);
+      await waitForHeld(page, touchStartLog, (held) => held.pending);
+      const viewableStart = await viewableLength(page);
+      const prependStart = await logLength(page);
+      await page.evaluate(() => {
+        window.__prependRows?.();
+      });
+      await waitForHeld(
+        page,
+        prependStart,
+        (held) => held.pending && held.remainder > 0,
+      );
+      await expect
+        .poll(async () => (await metrics(page)).scrollHeight)
+        .toBeGreaterThan(initialMetrics.scrollHeight + 8000);
+      await expectBufferedC51AndNoEarlyViewable(page, viewableStart);
+      await nextFrames(page, 2);
+      expect(await writesSince(page, touchStartLog)).toEqual([]);
+      expect((await metrics(page)).scrollTop).toBe(initialMetrics.scrollTop);
+      expect(await attached.evaluate((finish) => finish())).toBe(true);
+    } finally {
+      releasedAt = await logLength(page);
+      await cdp.send("Input.dispatchTouchEvent", {
+        type: "touchEnd",
+        touchPoints: [],
+      });
+      await cdp.detach();
+      await attached.dispose();
+    }
+    await waitForWrite(page, releasedAt);
+    await waitForHeld(
+      page,
+      releasedAt,
+      (held) => !held.pending && held.remainder === 0,
+    );
+    await expectReadingAt(page, "c51", 42);
+  });
+
+  test("drops pending-hold range projection if synchronous held callback retires and supersedes ownership", async ({
+    page,
+  }) => {
+    await placeClippedC51(page);
+    const start = await logLength(page);
+    const retireEntries = await page.evaluate(() => {
+      const scroller = document.querySelector<HTMLElement>(
+        '[data-testid="list"]',
+      );
+      if (scroller === null) throw new Error("no scroller");
+      let retireViewableStart = -1;
+      scroller.addEventListener(
+        "legend-list-reader-anchor-held",
+        () => {
+          window.__retire?.();
+          window.__scrollToEnd?.();
+          retireViewableStart = window.__viewableLog?.length ?? 0;
+        },
+        { once: true },
+      );
+      window.__prependRows?.();
+      if (retireViewableStart < 0) {
+        throw new Error("held listener did not run before prepend returned");
+      }
+      return (window.__viewableLog ?? []).slice(retireViewableStart);
+    });
+    expect(retireEntries.length).toBeGreaterThan(0);
+    const firstRangeAfterRetire = retireEntries[0];
+    expect(firstRangeAfterRetire.start).toBeLessThan(MIN_EXPECTED_INDEX);
+    expect(firstRangeAfterRetire.endBuffered).toBeLessThan(PREPENDED_C51_INDEX);
+    await expect
+      .poll(async () => {
+        const current = await metrics(page);
+        return (
+          current.scrollHeight > 25000 &&
+          Math.abs(
+            current.scrollHeight - current.clientHeight - current.scrollTop,
+          ) <= POSITION_TOLERANCE
+        );
+      })
+      .toBe(true);
+    await nextFrames(page, 2);
+    const endMetrics = await metrics(page);
+    expect(
+      Math.abs(
+        endMetrics.scrollHeight -
+          endMetrics.clientHeight -
+          endMetrics.scrollTop,
+      ),
+    ).toBeLessThanOrEqual(POSITION_TOLERANCE);
+    // Retiring inside the Commit 1 report prevents Commit 2's recheck from
+    // firing another hold or pulling the scroller away from the end.
+    expect(await heldSince(page, start)).toHaveLength(1);
+  });
+});
+
+test.describe("a moving scrollToOffset clears an old data lock", () => {
+  test("keeps the destination in view when a row below it shrinks", async ({
+    page,
+  }) => {
+    await open(page);
+    await place(page, "c10", 0);
+    const destScrollTop = (await metrics(page)).scrollTop;
+
+    await place(page, "c57", 100);
+
+    // Lock the tail row with a data update, immediately jump to `c10` via
+    // non-animated `scrollToOffset`, shrink and measure `c12` (below `c10`,
+    // above the old tail) as soon as `c12` mounts during that command, and
+    // verify the shrink ran while that exact command still owned `scrollingTo`.
+    const tailMetrics = await metrics(page);
+    const shrinkInfo = await page.evaluate(async (targetOffset) => {
+      const scroller = document.querySelector<HTMLElement>(
+        '[data-testid="list"]',
+      );
+      if (
+        scroller === null ||
+        window.__makePlaceholder === undefined ||
+        window.__scrollToOffsetAsync === undefined ||
+        window.__resizeBlock === undefined ||
+        window.__measureRow === undefined ||
+        window.__log === undefined
+      ) {
+        throw new Error("no fixture");
+      }
+      const nextRow = document.querySelector<HTMLElement>(
+        '[data-content="c58"]',
+      );
+      const nextHeight = nextRow?.parentElement?.getBoundingClientRect().height;
+      if (nextHeight === undefined) throw new Error("missing c58 row");
+
+      const waitForElement = (selector: string): Promise<HTMLElement> => {
+        const existing = document.querySelector<HTMLElement>(selector);
+        if (existing !== null) return Promise.resolve(existing);
+        return new Promise((resolve, reject) => {
+          const observer = new MutationObserver(() => {
+            const match = document.querySelector<HTMLElement>(selector);
+            if (match === null) return;
+            observer.disconnect();
+            clearTimeout(timeout);
+            resolve(match);
+          });
+          const timeout = setTimeout(() => {
+            observer.disconnect();
+            reject(new Error(`timed out waiting for ${selector}`));
+          }, 2000);
+          observer.observe(scroller, { childList: true, subtree: true });
+        });
+      };
+
+      window.__makePlaceholder("c58", nextHeight);
+      const scrollState = { settled: false };
+      const scrollDone = window
+        .__scrollToOffsetAsync(targetOffset, "c12", 140)
+        .then((result) => {
+          scrollState.settled = true;
+          return result;
+        });
+      const tail12 = await waitForElement('[data-tail="c12"]');
+      const row12 = document.querySelector<HTMLElement>('[data-content="c12"]');
+      if (row12 === null) throw new Error("missing c12 row after jump");
+
+      const tailBefore = tail12.getBoundingClientRect().height;
+      const rowBefore = row12.getBoundingClientRect().height;
+      if (tailBefore <= 100) {
+        throw new Error(`expected c12 tail > 100, got ${String(tailBefore)}`);
+      }
+      if (scrollState.settled) {
+        throw new Error("scroll command settled before c12 resized");
+      }
+      const scrollHeightBefore = scroller.scrollHeight;
+      const shrinkStart = window.__log.length;
+      window.__resizeBlock({ contentId: "c12", block: "tail", height: 40 });
+      window.__measureRow("c12");
+      const commandResult = await scrollDone;
+      return {
+        commandResult,
+        shrinkStart,
+        rowBefore,
+        scrollHeightBefore,
+      };
+    }, destScrollTop);
+
+    expect(shrinkInfo.commandResult.commandIssued).toBe(true);
+    expect(shrinkInfo.commandResult.lockBeforePosition).not.toBeNull();
+    expect(shrinkInfo.commandResult.lockBeforePosition).toBeGreaterThanOrEqual(
+      tailMetrics.scrollTop - tailMetrics.clientHeight,
+    );
+    expect(shrinkInfo.commandResult.shrinks).toHaveLength(1);
+    expect(shrinkInfo.commandResult.shrinks[0].inCommand).toBe(true);
+
+    await expect
+      .poll(async () => (await metrics(page)).scrollHeight)
+      .toBeLessThanOrEqual(shrinkInfo.scrollHeightBefore - 140);
+    await nextFrames(page, 4);
+
+    const c12After = await page.evaluate(() => {
+      const tail12 = document.querySelector<HTMLElement>('[data-tail="c12"]');
+      const row12 = document.querySelector<HTMLElement>('[data-content="c12"]');
+      if (tail12 === null || row12 === null) {
+        throw new Error("missing c12 at completion");
+      }
+      return {
+        tailHeight: tail12.getBoundingClientRect().height,
+        rowHeight: row12.getBoundingClientRect().height,
+      };
+    });
+    expect(c12After.tailHeight).toBe(40);
+    expect(shrinkInfo.rowBefore - c12After.rowHeight).toBeGreaterThanOrEqual(
+      150,
+    );
+    expect(await writesSince(page, shrinkInfo.shrinkStart)).toEqual([]);
+    expect(
+      Math.abs((await metrics(page)).scrollTop - destScrollTop),
+    ).toBeLessThanOrEqual(POSITION_TOLERANCE);
+    await expectReadingAt(page, "c10", 0);
+
+    // Shrinking a row above `c10` still compensates once and keeps `c10` at 0.
+    const aboveScrollHeightBefore = (await metrics(page)).scrollHeight;
+    const aboveStart = await logLength(page);
+    await resize(page, [{ contentId: "c9", block: "tail", height: 60 }]);
+    await waitForWrite(page, aboveStart);
+    await expect
+      .poll(async () => (await metrics(page)).scrollHeight)
+      .toBeLessThanOrEqual(aboveScrollHeightBefore - 120);
+    await nextFrames(page, 4);
+    expect(await writesSince(page, aboveStart)).toHaveLength(1);
+    await expectReadingAt(page, "c10", 0);
   });
 });

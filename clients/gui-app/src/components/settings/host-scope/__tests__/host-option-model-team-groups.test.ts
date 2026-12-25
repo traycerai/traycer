@@ -18,9 +18,9 @@ import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtu
  * The host list groups a team's sandboxes and pods
  * under the team's name, from the registry row's `?include=owner` principal.
  *
- * A team row follows the SAME picker rules as an own row - burst hidden from a
- * picker, a pod only where the surface lists or offers it, an unconfirmed row
- * (`summary === null`) listed by the host list and hidden from a picker - it
+ * A team row follows the SAME picker rules as an own row - burst grouped as an
+ * agent sandbox, a pod only where the surface lists or offers it, an unconfirmed
+ * row (`summary === null`) listed by the host list and hidden from a picker - it
  * only lands in its team's group instead of the user's own `sandboxes`.
  */
 
@@ -73,6 +73,7 @@ function sandboxRow(
     item: registryItem(hostId, owner),
     sandbox: {
       state: "awake",
+      registryState: "awake",
       frozen: false,
       summary:
         summary === null ? null : sandboxSummaryFixture({ hostId, ...summary }),
@@ -158,42 +159,26 @@ describe("groupHostOptions teams", () => {
     expect(ids(group.agentSandboxes)).toEqual([]);
   });
 
-  it("puts a team's burst sandbox in the team's agentSandboxes on the host list", () => {
-    const groups = groupHostOptions(
-      [
-        sandboxRow("team-a-1", TEAM_A, {}),
-        sandboxRow("team-a-burst", TEAM_A, { burst: true }),
-      ],
-      true,
-      null,
-    );
-    expect(ids(groups.agentSandboxes)).toEqual([]);
-    expect(ids(groups.sandboxes)).toEqual([]);
-    expect(ids(groups.teams[0].sandboxes)).toEqual(["team-a-1"]);
-    expect(ids(groups.teams[0].agentSandboxes)).toEqual(["team-a-burst"]);
-  });
-
-  it("hides a team's burst sandbox from a picker, in every group", () => {
-    const groups = groupHostOptions(
-      [
-        sandboxRow("team-a-1", TEAM_A, {}),
-        sandboxRow("team-a-burst", TEAM_A, { burst: true }),
-      ],
-      false,
-      null,
-    );
-    const everywhere = [
-      ...ids(groups.personal),
-      ...ids(groups.sandboxes),
-      ...ids(groups.agentSandboxes),
-      ...groups.teams.flatMap((team) => [
-        ...ids(team.sandboxes),
-        ...ids(team.agentSandboxes),
-      ]),
-    ];
-    expect(everywhere).toEqual(["team-a-1"]);
-    expect(ids(groups.teams[0].sandboxes)).toEqual(["team-a-1"]);
-  });
+  it.each([
+    { surface: "the host list", forHostList: true },
+    { surface: "a picker", forHostList: false },
+  ])(
+    "puts a team's burst sandbox in the team's agentSandboxes on $surface",
+    ({ forHostList }) => {
+      const groups = groupHostOptions(
+        [
+          sandboxRow("team-a-1", TEAM_A, {}),
+          sandboxRow("team-a-burst", TEAM_A, { burst: true }),
+        ],
+        forHostList,
+        null,
+      );
+      expect(ids(groups.agentSandboxes)).toEqual([]);
+      expect(ids(groups.sandboxes)).toEqual([]);
+      expect(ids(groups.teams[0].sandboxes)).toEqual(["team-a-1"]);
+      expect(ids(groups.teams[0].agentSandboxes)).toEqual(["team-a-burst"]);
+    },
+  );
 
   it("never lists a team's pod on the host list", () => {
     const groups = groupHostOptions(
@@ -269,6 +254,7 @@ describe("groupHostOptions teams", () => {
       item: null,
       sandbox: {
         state: "awake",
+        registryState: "awake",
         frozen: false,
         summary: sandboxSummaryFixture({ hostId: "no-item" }),
         ownerKind: "unknown",
@@ -281,6 +267,7 @@ describe("groupHostOptions teams", () => {
       item: null,
       sandbox: {
         state: "awake",
+        registryState: "awake",
         frozen: false,
         summary: sandboxSummaryFixture({
           hostId: "no-item-burst",
@@ -347,15 +334,17 @@ describe("groupHostOptions teams", () => {
     expect(ids(picker.sandboxes)).toEqual([]);
   });
 
-  it("keeps a hidden team burst row that keepHostId names, in that team's sandboxes", () => {
+  it("keeps a hidden team row that keepHostId names, in that team's sandboxes", () => {
     const rows = [
       sandboxRow("team-a-1", TEAM_A, {}),
-      sandboxRow("team-a-burst", TEAM_A, { burst: true }),
+      sandboxRow("team-a-unconfirmed", TEAM_A, null),
     ];
-    const kept = groupHostOptions(rows, false, "team-a-burst");
+    const kept = groupHostOptions(rows, false, "team-a-unconfirmed");
     expect(kept.teams).toHaveLength(1);
-    expect(ids(kept.teams[0].sandboxes)).toEqual(["team-a-1", "team-a-burst"]);
-    expect(ids(kept.teams[0].agentSandboxes)).toEqual([]);
+    expect(ids(kept.teams[0].sandboxes)).toEqual([
+      "team-a-1",
+      "team-a-unconfirmed",
+    ]);
     expect(ids(kept.sandboxes)).toEqual([]);
 
     const notKept = groupHostOptions(rows, false, "someone-else");
@@ -364,7 +353,7 @@ describe("groupHostOptions teams", () => {
 });
 
 describe("pickableHostOptions teams", () => {
-  it("lists personal, then own sandboxes, then each team's sandboxes in team order, never a burst one", () => {
+  it("lists personal, then own sandboxes, then each team's sandboxes in team order, then own and each team's agent sandboxes", () => {
     const flat = pickableHostOptions(
       [
         sandboxRow("bravo-1", TEAM_B, {}),
@@ -385,6 +374,21 @@ describe("pickableHostOptions teams", () => {
       "alpha-1",
       "bravo-1",
       "bravo-2",
+      "own-burst",
+      "alpha-burst",
     ]);
+  });
+});
+
+describe("a sandbox building a setup image", () => {
+  it("is left out of every picker and stays on the host list", () => {
+    const building = sandboxRow("setup-build", ME, {
+      burst: true,
+      setupBuild: true,
+    });
+
+    expect(hostOptionPickerGroup(building, false)).toBe("hidden");
+    expect(pickableHostOptions([building], null)).toEqual([]);
+    expect(hostOptionPickerGroup(building, true)).toBe("agent-sandbox");
   });
 });

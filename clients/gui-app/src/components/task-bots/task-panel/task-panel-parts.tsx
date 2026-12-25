@@ -4,10 +4,12 @@ import { SIDEBAR_REVEAL_HIGHLIGHT_CLASS } from "@/components/epic-canvas/sidebar
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
-import { useEpicSnapshotLoaded } from "@/lib/epic-selectors";
+import { useEpicShown } from "@/lib/epic-selectors";
 import { cn } from "@/lib/utils";
+import type { NeedsYouReason } from "@/stores/notifications/needs-you-items";
+import { needsYouAsk } from "./task-thread-state";
 import { ListNamedByPanelHeaderContext } from "./task-rail-context";
-import type { TaskPanelChatDrag } from "./use-task-panel-chat-drag";
+import type { RowDragSource } from "./use-task-panel-chat-drag";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 
 /**
@@ -42,8 +44,8 @@ export function PanelGroupHeading(props: {
   readonly add: ReactNode;
   readonly end: ReactNode;
 }): ReactNode {
-  const loaded = useEpicSnapshotLoaded();
-  const count = props.count === 0 && !loaded ? null : props.count;
+  const shown = useEpicShown();
+  const count = props.count === 0 && !shown ? null : props.count;
   return (
     <div className="flex min-h-7 items-center gap-1.5 px-2 pt-2.5 pb-1 text-ui-xs tracking-wider text-muted-foreground uppercase">
       {props.lead ?? null}
@@ -102,17 +104,20 @@ export function PanelIconButton(props: {
   );
 }
 
-/** A thread row's needs-you dot, which names itself on hover. */
-export function PanelNeedsYouDot(): ReactNode {
+/** A thread row's needs-you dot, naming what it asks on hover. */
+export function PanelNeedsYouDot(props: {
+  readonly reason: NeedsYouReason;
+}): ReactNode {
   return (
     <TooltipWrapper
-      label="Needs you"
+      label={`Needs you: ${needsYouAsk(props.reason)}`}
       side="top"
       sideOffset={undefined}
       align={undefined}
     >
-      <span className="flex shrink-0">
+      <span data-testid="thread-needs-you-glyph" className="flex shrink-0">
         <NeedsYouDot />
+        <span className="sr-only">Needs you</span>
       </span>
     </TooltipWrapper>
   );
@@ -142,13 +147,15 @@ export function PanelRow(props: {
   /** The node a tile's "Reveal in Sidebar" names this row by, if any. */
   readonly nodeId: string | null;
   /** The row as a drag source, for a bot's or a thread's row. */
-  readonly drag: TaskPanelChatDrag | null;
+  readonly drag: RowDragSource | null;
 }): ReactNode {
   const { drag } = props;
   const row = (
     <button
       ref={drag === null ? undefined : drag.setNodeRef}
       onPointerDown={drag === null ? undefined : drag.onPointerDown}
+      onTouchStart={drag === null ? undefined : drag.onTouchStart}
+      onTouchMove={drag === null ? undefined : drag.onTouchMove}
       type="button"
       data-testid={props.testId}
       data-sidebar-node-id={props.nodeId ?? undefined}
@@ -217,8 +224,8 @@ export function PanelEmpty(props: {
   readonly text: string | null;
   readonly action: ReactNode;
 }): ReactNode {
-  const loaded = useEpicSnapshotLoaded();
-  if (!loaded) return <PanelLoadingRows />;
+  const shown = useEpicShown();
+  if (!shown) return <PanelLoadingRows />;
   if (props.text === null) return null;
   return (
     <div className="flex flex-col items-start gap-2 px-2 py-3">

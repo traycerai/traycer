@@ -202,6 +202,8 @@ function surfacesProps(
       canAct: true,
       readOnlyNotice: null,
       messageInput: true,
+      accessPending: false,
+      onRetryAccess: undefined,
     },
     turn: {
       activeTurnStatus: null,
@@ -254,6 +256,7 @@ function surfacesProps(
     },
     composer: {
       sessionSettingsSeed: null,
+      supplyFiles: () => null,
       fallbackSettingsSeed: null,
       nodeId: CHAT_ID,
       isActive: true,
@@ -277,6 +280,7 @@ function surfacesProps(
       onContinueOnTeamHosts: () => undefined,
     },
     todo: null,
+    codexGoal: null,
     restoreContext: EMPTY_RESTORE,
     backgroundItems: NO_BACKGROUND_ITEMS,
     providerFallback: NO_PROVIDER_FALLBACK,

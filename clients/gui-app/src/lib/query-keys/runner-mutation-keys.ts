@@ -22,6 +22,7 @@ export function supportBridgeQueryScopeId(
 }
 
 export const runnerMutationKeys = {
+  connectorLaunch: () => ["runner.connectorLaunch"] as const,
   requestHostRespawn: () => ["runner.requestHostRespawn"] as const,
   forceRestartUnresponsiveHost: () =>
     ["runner.forceRestartUnresponsiveHost"] as const,
@@ -126,6 +127,7 @@ export const runnerMutationKeys = {
   logLevelsSet: () => ["runner.logLevels.set"] as const,
   agentFeedbackEnabledSet: () =>
     ["runner.featureSettings.agentFeedback.set"] as const,
+  checkForAppUpdates: () => ["runner.appUpdates.checkForUpdates"] as const,
   setAllowPrereleaseUpdates: () =>
     ["runner.appUpdates.setAllowPrerelease"] as const,
   globalShortcutsSet: (id: GlobalShortcutId) =>
@@ -350,7 +352,7 @@ export const runnerQueryKeys = {
   // platform bridge. Machine-local, so not host-scoped.
   logLevels: () => ["runner.logLevels"] as const,
   featureSettings: () => ["runner.featureSettings"] as const,
-  // Fonts installed on this machine (Settings → Appearance font pickers).
+  // Fonts installed on this machine (Settings → Customization font pickers).
   // Machine-local and effectively static for the session, so a single
   // static key suffices.
   installedFonts: () => ["runner.installedFonts"] as const,

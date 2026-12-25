@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, cleanup, render, screen } from "@testing-library/react";
+import { act, cleanup, render, screen, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   recordNegotiatedHostManifest,
@@ -7,8 +7,13 @@ import {
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { CHAT_POWERS_ROW_LINE } from "@/lib/bots-in-tasks/chat-powers";
+import {
+  forgetChatCreatedHere,
+  noteChatCreatedHere,
+} from "@/lib/bots-in-tasks/created-here";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
 import type { ChatMigrationResult } from "@/stores/epics/open-epic/runtime/chat-migration-slice";
+import type { ChatRecordSummaryV12 } from "@traycer/protocol/host/epic/chat-records";
 import { TaskHoverCard } from "../task-hover-card";
 import { chatProjection, coolAllEpics, warmEpic } from "./warm-epic-fixture";
 
@@ -49,7 +54,7 @@ const DONE: ChatMigrationResult = {
   outcome: "done",
   reason: null,
   kindlessAreUpdating: false,
-  exemptChatIds: [],
+  chatCreateReadiness: "ready",
   uncheckedChatIds: [],
   setAsideChatIds: [],
   counts: { labelled: 0, unchecked: 0, setAside: 0, waiting: 0 },
@@ -66,6 +71,7 @@ afterEach(() => {
   coolAllEpics();
   resetNegotiatedManifests();
   closedTask.rows = [];
+  forgetChatCreatedHere("bot-1");
 });
 
 function renderCard(taskId: string): void {
@@ -84,6 +90,7 @@ function renderCard(taskId: string): void {
             tabId: "tab-1",
             factoryBadge: null,
             environmentName: null,
+            counts: null,
             close: {
               label: "Close",
               testId: "tab-close-task-1",
@@ -144,6 +151,23 @@ function openTaskWithBot(chatKind: "bot" | null): void {
       ...(chatKind === null ? {} : { chatKind }),
     }),
   ]);
+}
+
+function ordinaryTeamStatus(): void {
+  const handle = __getOpenEpicRegistryForTests().peek(OPEN_TASK);
+  if (handle === null) throw new Error("the task is not open");
+  const teamChat = handle.store.getState().chats.byId["bot-1"];
+  act(() => {
+    handle.store.setState({
+      ordinaryTeamCensusHostId: SESSION_HOST,
+      chatRecords: { byId: { [teamChat.id]: teamChat }, allIds: [teamChat.id] },
+      chatRecordListAuthoritative: true,
+      hostTransportStatus: "open",
+      snapshotLoaded: true,
+      accessLost: false,
+      permissionRole: "editor",
+    });
+  });
 }
 
 const READ_ONLY_ROWS = [
@@ -220,6 +244,82 @@ describe("a bot row on the hover card of an open task", () => {
 
     expect(screen.getByTestId("bot-activity-word").textContent).toBe("Idle");
     expect(offersNewThread()).toBe(true);
+    for (const line of Object.values(CHAT_POWERS_ROW_LINE)) {
+      expect(screen.queryByText(line)).toBeNull();
+    }
+  });
+
+  it("omits New thread for an ordinary team chat made here while offering it for a stated bot", () => {
+    noteChatCreatedHere("bot-1");
+    warmEpic(OPEN_TASK, [
+      chatProjection("bot-1", {
+        title: "A team chat",
+        userId: OWNER,
+        hostId: SESSION_HOST,
+      }),
+      chatProjection("personal-bot", {
+        title: "A personal bot",
+        userId: OWNER,
+        hostId: SESSION_HOST,
+        chatKind: "bot",
+      }),
+    ]);
+    ordinaryTeamStatus();
+    renderCard(OPEN_TASK);
+    setResult({ runId: 0 });
+
+    const team =
+      screen
+        .getByText("A team chat")
+        .closest("[data-testid='task-hover-card-bot']")?.parentElement ?? null;
+    const stated =
+      screen
+        .getByText("A personal bot")
+        .closest("[data-testid='task-hover-card-bot']")?.parentElement ?? null;
+    if (team === null || stated === null)
+      throw new Error("Expected both bot rows");
+    expect(screen.queryByText(CHAT_POWERS_ROW_LINE.unknown)).toBeNull();
+    expect(screen.queryByText(CHAT_POWERS_ROW_LINE.updating)).toBeNull();
+    expect(
+      within(team).queryByRole("button", { name: "New thread" }),
+    ).toBeNull();
+    expect(
+      within(stated).queryByRole("button", { name: "New thread" }),
+    ).not.toBeNull();
+
+    const handle = __getOpenEpicRegistryForTests().peek(OPEN_TASK);
+    if (handle === null) throw new Error("the task is not open");
+    act(() => handle.store.setState({ ordinaryTeamCensusHostId: null }));
+    expect(
+      within(team).queryByRole("button", { name: "New thread" }),
+    ).not.toBeNull();
+  });
+
+  it("shows no migration status for a bot on a closed task hover card", () => {
+    closedTask.rows = [
+      {
+        chatId: "closed-bot",
+        ownerUserId: OWNER,
+        originHostId: SESSION_HOST,
+        title: "A closed bot",
+        isTitleEditedByUser: false,
+        parentChatId: null,
+        createdAt: 1,
+        updatedAt: 1,
+        archived: false,
+        archivedAt: null,
+        runSettingsSummary: null,
+        revision: 1,
+        visibility: "private",
+        origin: "own",
+        docResident: false,
+      } satisfies ChatRecordSummaryV12,
+    ];
+    renderCard("closed-task");
+
+    expect(screen.getByTestId("task-hover-card-bot").textContent).toContain(
+      "A closed bot",
+    );
     for (const line of Object.values(CHAT_POWERS_ROW_LINE)) {
       expect(screen.queryByText(line)).toBeNull();
     }

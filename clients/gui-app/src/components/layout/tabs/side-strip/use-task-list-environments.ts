@@ -26,8 +26,15 @@ const NO_LOCAL_HOSTS: readonly TaskListLocalHost[] = [];
  * heading does "The host" while it has none; two computers of one name are
  * still two groups.
  */
-export function useTaskListEnvironments(): readonly TaskListEnvironmentOption[] {
+export interface TaskListEnvironmentsRead {
+  readonly environments: readonly TaskListEnvironmentOption[];
+  /** True once `environment.list` has returned a real directory payload. */
+  readonly answered: boolean;
+}
+
+export function useTaskListEnvironmentsRead(): TaskListEnvironmentsRead {
   const query = useEnvironmentListQuery(true);
+  const answered = query.data !== undefined;
   const directory = query.data?.environments ?? EMPTY_DIRECTORY;
   const hostIds = useHostLocalTasksStore((state) => state.localGroupHostIds);
   const localHosts = useHostNames(hostIds);
@@ -35,7 +42,8 @@ export function useTaskListEnvironments(): readonly TaskListEnvironmentOption[] 
     () => taskListEnvironments(directory, localHosts),
     [directory, localHosts],
   );
-  return useConfirmedTeamsWhileLoading(listed, query.data !== undefined);
+  const environments = useConfirmedTeamsWhileLoading(listed, answered);
+  return useMemo(() => ({ environments, answered }), [answered, environments]);
 }
 
 /**

@@ -7,13 +7,16 @@
 import type { ChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
 
 import { chatNoun } from "@/lib/display-title";
-import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
+import type { CloudChatSummaryV16 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 
 import {
   CHAT_NOT_ADOPTED_COPY,
   type ChatWriteRoute,
 } from "@/stores/epics/open-epic/chat-write-routing";
-import { type CloudChatVisibilitySupport } from "@/hooks/epic/use-chat-sharing-support";
+import {
+  useChatPrivacyHierarchyHost,
+  type CloudChatVisibilitySupport,
+} from "@/hooks/epic/use-chat-sharing-support";
 import { useEpicSetCloudChatVisibility } from "@/hooks/epic/use-epic-chat-visibility-mutations";
 
 import { useChatSharingInFlight } from "@/lib/chats/chat-sharing-inflight";
@@ -25,7 +28,6 @@ import {
   APPROVAL_TONE,
   attentionTone,
   FAILURE_TONE,
-  FORK_TONE,
   INTERVIEW_TONE,
   terminalFailureTone,
 } from "@/components/notifications/notification-indicator-tones";
@@ -41,13 +43,15 @@ import {
 import {
   decideChatSharingMenuEntry,
   shouldShowSharedWithTaskIndicator,
+  taskHasCollaborators,
+  taskSharesOnlyWithTeam,
   type ChatSharingMenuDecision,
 } from "@/lib/chats/chat-sharing-ux";
 
 import {
   Archive,
   ArchiveRestore,
-  Lock,
+  EyeOff,
   Pencil,
   Trash2,
   Users,
@@ -82,6 +86,7 @@ import {
   type TreeDeleteDisclosure,
 } from "@/lib/epic-tree-cascade";
 import { useEpicNodeArchived, useEpicNodeHostId } from "@/lib/epic-selectors";
+import { useIsAssistantTask } from "@/hooks/epic/use-is-assistant-task";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
 import { useRecordWriteServingHostId } from "@/hooks/epic/use-epic-record-mutation-client";
 import { useHostSupportsMethod } from "@/hooks/host/use-host-supports-method";
@@ -96,7 +101,7 @@ import { prepareAgentDelete } from "@/lib/epics/prepare-agent-delete";
 import { useCloudChatVisibilitySupport } from "@/hooks/epic/use-chat-sharing-support";
 import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
 import { useEpicCollaboratorsQuery } from "@/hooks/epics/use-epic-collaborators-query";
-import { taskHasCollaborators } from "@/lib/chats/chat-sharing-ux";
+
 import {
   useEpicChatIds,
   useEpicChatPublicationRedirectRevision,
@@ -109,7 +114,10 @@ import {
   publicationTargetMap,
   useChatPublicationTargets,
 } from "@/hooks/chats/use-chat-publication-targets";
-import { indexOwnCloudChatsByLocalId } from "@/lib/chats/unified-chat-list";
+import {
+  cloudRowIsViewersOwn,
+  indexOwnCloudChatsByLocalId,
+} from "@/lib/chats/unified-chat-list";
 
 import { type SidebarRowMenuEntry } from "@/components/epic-canvas/sidebar/sidebar-row-menu-items";
 
@@ -117,13 +125,23 @@ import { useExistingChatSessionHandle } from "@/lib/registries/chat-session-regi
 import { chatActivityIndicator } from "@/components/epic-canvas/renderers/chat-tile-session-state";
 import type { IndicatorRunningKind } from "@/components/notifications/notification-indicator-icon";
 
-interface SidebarChatSharingValue {
+export interface SidebarChatSharingValue {
   readonly visibilitySupport: CloudChatVisibilitySupport;
-  readonly ownCloudChatByLocalId: ReadonlyMap<string, CloudChatSummary>;
+  readonly ownCloudChatByLocalId: ReadonlyMap<string, CloudChatSummaryV16>;
+  /** The same rows keyed by cloud chat id so ancestry links resolve to the right publication. */
+  readonly ownCloudChatByCloudId: ReadonlyMap<string, CloudChatSummaryV16>;
+  /**
+   * Whether privacy runs down a bot's chats on this task: the session's host
+   * passes it through and the list states the task's sharing default, which
+   * only a server that keeps the hierarchy does, and only for a personal
+   * task. A row's own controls also need the row's `ownVisibility`.
+   */
+  readonly privacyHierarchy: boolean;
   readonly hasCollaborators: boolean;
 }
 
-const EMPTY_OWN_CLOUD_CHATS: ReadonlyMap<string, CloudChatSummary> = new Map();
+const EMPTY_OWN_CLOUD_CHATS: ReadonlyMap<string, CloudChatSummaryV16> =
+  new Map();
 
 /**
  * Per-chat sharing facts that are identical for every row (capability, the
@@ -134,11 +152,13 @@ export const SidebarChatSharingContext = createContext<SidebarChatSharingValue>(
   {
     visibilitySupport: "hidden",
     ownCloudChatByLocalId: EMPTY_OWN_CLOUD_CHATS,
+    ownCloudChatByCloudId: EMPTY_OWN_CLOUD_CHATS,
+    privacyHierarchy: false,
     hasCollaborators: false,
   },
 );
 
-const NO_CLOUD_CHATS: readonly CloudChatSummary[] = [];
+const NO_CLOUD_CHATS: readonly CloudChatSummaryV16[] = [];
 
 /**
  * The task's sharing facts for its chat rows: whether the host can change a
@@ -148,7 +168,7 @@ const NO_CLOUD_CHATS: readonly CloudChatSummary[] = [];
  * already holds.
  */
 export function useChatSharingValue(epicId: string): SidebarChatSharingValue {
-  const visibilitySupport = useCloudChatVisibilitySupport();
+  const hostVisibilitySupport = useCloudChatVisibilitySupport();
   const sessionHostClient = useEpicSessionHostClient();
   // A cloud read waits on a verdict; while there is none the task reads as
   // solo, so the shared glyph stays hidden rather than claiming anything.
@@ -161,7 +181,14 @@ export function useChatSharingValue(epicId: string): SidebarChatSharingValue {
     poll: undefined,
     staleTime: undefined,
   });
-  const hasCollaborators = taskHasCollaborators(collaboratorsQuery.data);
+  const teamOnly = taskSharesOnlyWithTeam(collaboratorsQuery.data);
+  // The assistant task is never shared, so its chats have no one to share with.
+  const assistantTask = useIsAssistantTask(epicId);
+  const visibilitySupport =
+    teamOnly || assistantTask ? "hidden" : hostVisibilitySupport;
+  const hierarchyHost = useChatPrivacyHierarchyHost(sessionHostClient);
+  const hasCollaborators =
+    !teamOnly && taskHasCollaborators(collaboratorsQuery.data);
   const localChatIds = useEpicChatIds();
   const recordListStore = useMaybeOpenEpicHandle()?.store ?? null;
   const publicationRedirectRevision = useEpicChatPublicationRedirectRevision();
@@ -199,14 +226,74 @@ export function useChatSharingValue(epicId: string): SidebarChatSharingValue {
       }),
     [cloudChats.data, localChatIds, publicationTargets.data],
   );
+  const privacyHierarchy =
+    visibilitySupport === "available" &&
+    hierarchyHost &&
+    cloudChats.data?.sharingDefault !== undefined;
+  const ownCloudChatByCloudId = useMemo(
+    () =>
+      new Map(
+        (cloudChats.data?.chats ?? NO_CLOUD_CHATS)
+          .filter(cloudRowIsViewersOwn)
+          .map((chat) => [chat.identity.chatId, chat]),
+      ),
+    [cloudChats.data],
+  );
   return useMemo(
     () => ({
       visibilitySupport,
       ownCloudChatByLocalId,
+      ownCloudChatByCloudId,
+      privacyHierarchy,
       hasCollaborators,
     }),
-    [hasCollaborators, ownCloudChatByLocalId, visibilitySupport],
+    [
+      hasCollaborators,
+      ownCloudChatByCloudId,
+      ownCloudChatByLocalId,
+      privacyHierarchy,
+      visibilitySupport,
+    ],
   );
+}
+
+/**
+ * A row's own cloud row when it states its own choice on a host that passes
+ * the hierarchy through, else `null`: privacy controls and marks show only
+ * where both the host and the server keep privacy down a bot's chats.
+ */
+export function hierarchyCloudChat(
+  sharing: SidebarChatSharingValue,
+  chat: CloudChatSummaryV16 | undefined,
+): CloudChatSummaryV16 | null {
+  if (!sharing.privacyHierarchy || chat?.ownVisibility === undefined) {
+    return null;
+  }
+  return chat;
+}
+
+/**
+ * Whether an own bot or thread row shows its Private mark: a private bot, or a
+ * thread made private on its own under a shared bot. A thread under a private
+ * bot needs no mark of its own, and a task nobody else is in shows none.
+ */
+export function useOwnChatPrivateMark(
+  chatId: string,
+  role: "bot" | "thread",
+): boolean {
+  const sharing = useContext(SidebarChatSharingContext);
+  if (!sharing.hasCollaborators) return false;
+  const chat = hierarchyCloudChat(
+    sharing,
+    sharing.ownCloudChatByLocalId.get(chatId),
+  );
+  if (chat === null) return false;
+  if (role === "bot") return chat.visibility === "private";
+  const bot =
+    chat.threadOf === undefined
+      ? undefined
+      : sharing.ownCloudChatByCloudId.get(chat.threadOf);
+  return chat.ownVisibility === "private" && bot?.visibility === "task";
 }
 
 /**
@@ -215,7 +302,6 @@ export function useChatSharingValue(epicId: string): SidebarChatSharingValue {
  */
 type ChatOwnStatusKind =
   | "failure"
-  | "fork"
   | "interview"
   | "approval"
   | "working"
@@ -227,7 +313,7 @@ type ChatOwnStatusKind =
 
 /**
  * The precedence lattice, reused unchanged from the per-row notification icon
- * (`NotificationIndicatorIcon`): attention tone (failure > fork > interview >
+ * (`NotificationIndicatorIcon`): attention tone (failure > interview >
  * approval) > running turn > background > unread-done > terminal failure >
  * default.
  *
@@ -244,7 +330,6 @@ function chatOwnStatusKind(
 ): ChatOwnStatusKind {
   const tone = attentionTone(state);
   if (tone === FAILURE_TONE) return "failure";
-  if (tone === FORK_TONE) return "fork";
   if (tone === INTERVIEW_TONE) return "interview";
   if (tone === APPROVAL_TONE) return "approval";
   if (running === "turn") return "working";
@@ -555,7 +640,7 @@ function sharingMenuEntries(
       id: "share",
       label: makePrivate ? "Make private" : "Share with task",
       icon: makePrivate ? (
-        <Lock className="size-3.5" />
+        <EyeOff className="size-3.5" />
       ) : (
         <Users className="size-3.5" />
       ),
@@ -586,6 +671,17 @@ export function useChatRowSharing(
   const sharingInFlight = useChatSharingInFlight(epicId);
   const cloudChat = sharing.ownCloudChatByLocalId.get(nodeId);
   const visibility = cloudChat?.visibility ?? null;
+  // A thread cannot be shared on its own while its bot is private: the server
+  // refuses it, so the entry says so instead.
+  const hierarchyChat = hierarchyCloudChat(sharing, cloudChat);
+  const parentBot =
+    hierarchyChat?.threadOf === undefined
+      ? null
+      : hierarchyCloudChat(
+          sharing,
+          sharing.ownCloudChatByCloudId.get(hierarchyChat.threadOf),
+        );
+  const parentBotPrivate = parentBot?.visibility === "private";
   // A visibility flip is a CLOUD write. The cached cloud-chat rows survive a
   // demotion to `unverified` (TanStack retains the last success), so the
   // row's own verdict has to gate the control - the retained data is not
@@ -601,12 +697,14 @@ export function useChatRowSharing(
       canMutate: mayMutate,
       visibility,
       pending: sharingInFlight,
+      parentBotPrivate,
     }),
     onToggle: () => {
       if (
         !mayMutate ||
         sharing.visibilitySupport !== "available" ||
         sharingInFlight ||
+        parentBotPrivate ||
         cloudChat === undefined
       ) {
         return;

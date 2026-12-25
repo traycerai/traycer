@@ -18,10 +18,12 @@ import { AppearanceSettingsPanel } from "@/components/settings/panels/appearance
 import { BrowserSettingsPanel } from "@/components/settings/panels/browser-settings-panel";
 import { GeneralSettingsPanel } from "@/components/settings/panels/general-settings-panel";
 import { GettingStartedSettingsPanel } from "@/components/settings/panels/getting-started-settings-panel";
-import { HostSettingsPanel } from "@/components/settings/panels/host-settings-panel";
-import { LayoutSettingsPanel } from "@/components/settings/panels/layout-settings-panel";
+import { HostsPage } from "@/components/settings/hosts/hosts-page";
+import { LAYOUT_REGION_ENTRIES } from "@/components/layout-editor/layout-search.definitions";
+import { LAYOUT_REGION_LIST } from "@/components/layout-editor/regions/region-facts";
 import { OpeningBehaviorPanel } from "@/components/settings/panels/opening-behavior-panel";
 import { PermissionsSettingsPanel } from "@/components/settings/panels/permissions-settings-panel";
+import { SandboxesSettingsPanel } from "@/components/settings/environment/sandboxes-page-slot";
 import { useSettingsAvailabilityContext } from "@/hooks/settings/use-settings-availability-context";
 import type { RecordingSaveChannel } from "@/lib/soundtrack/recording";
 import { setMobileApp, setPhoneLayoutOnly } from "@/lib/mobile-app";
@@ -33,6 +35,7 @@ import {
   DEFAULT_LAYOUT_SNAPSHOT,
   useLayoutStore,
 } from "@/stores/layout/layout-store";
+import { useAppearancePageStore } from "@/stores/settings/appearance-page-store";
 import { useSettingsSearchStore } from "@/stores/settings/settings-search-store";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 
@@ -51,7 +54,11 @@ vi.mock("@/hooks/epics/use-cloud-epic-tasks-query", () => ({
   useCloudEpicTasksQuery: () => ({ tasks: [] }),
 }));
 
-vi.mock("@/hooks/auth/use-auth-user-query", () => ({
+// The query options stay real: Sandboxes observes the signed-in user with them.
+vi.mock("@/hooks/auth/use-auth-user-query", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/hooks/auth/use-auth-user-query")
+  >()),
   useAuthUser: () => ({ data: null }),
 }));
 
@@ -116,19 +123,30 @@ const hostScopeState = vi.hoisted((): { current: "connecting" | null } => ({
 vi.mock("@/components/settings/host-scope/use-host-scope", async () => {
   const { hostScopeFixture: fixture } =
     await import("@/components/settings/host-scope/host-scope-fixture");
-  const useScope = () =>
-    fixture(
+  const useScope = () => ({
+    ...fixture(
       hostScopeState.current === "connecting" ? { status: "connecting" } : {},
-    );
+    ),
+    shownFromRow: false,
+    waitingPersonalHost: false,
+    accountListsAnswered: true,
+  });
+  // Every panel mounts here without a host runtime. Check the entire mock
+  // when a new scope is added, before a panel tries to call it.
   return {
     WINDOW_HOST_SELECTION: {
       scopedHostId: null,
       setScopedHostId: () => undefined,
+      defaultsToFirstHost: false,
     },
     useHostScope: useScope,
     usePersonalHostScope: useScope,
+    usePersonalComputerScope: useScope,
+    useNamedHostScope: useScope,
+    useAccountHostScope: useScope,
     useHostScopeFor: useScope,
-  };
+    useStillLocalHostScope: useScope,
+  } satisfies typeof import("@/components/settings/host-scope/use-host-scope");
 });
 
 // The Layout panel wraps itself directly in the shared watched-usage read
@@ -177,14 +195,14 @@ const MOUNTS: {
   "getting-started": <GettingStartedSettingsPanel />,
   general: <GeneralSettingsPanel />,
   appearance: <AppearanceSettingsPanel />,
-  layout: <LayoutSettingsPanel />,
   "opening-behavior": <OpeningBehaviorPanel />,
   permissions: <PermissionsSettingsPanel />,
   browser: <BrowserSettingsPanel />,
   alerts: <AlertsSettingsPanel />,
   "app-notifications": <AppNotificationsSettingsPanel />,
   "app-diagnostics": <AppDiagnosticsSettingsPanel />,
-  host: <HostSettingsPanel />,
+  host: <HostsPage />,
+  sandboxes: <SandboxesSettingsPanel />,
 };
 
 const executed = new Set<string>();
@@ -203,6 +221,7 @@ afterEach(() => {
     pendingReveal: null,
     handoffPending: false,
   });
+  useAppearancePageStore.getState().reset();
 });
 
 describe("settings search fixtures", () => {
@@ -217,7 +236,7 @@ describe("settings search fixtures", () => {
           (context) => {
             mounted = context;
           },
-          fixture.section === "permissions",
+          fixture.section === "permissions" || fixture.section === "sandboxes",
         );
 
         // The context the contract is judged by must be the shell the panel
@@ -228,10 +247,13 @@ describe("settings search fixtures", () => {
         // each is checked after navigating to it, the way a real search
         // result would.
         const assert =
-          fixture.section === "layout" || fixture.section === "appearance"
+          fixture.section === "appearance"
             ? assertSettingsSearchTargetsByNavigation
             : assertSettingsSearchTargets;
         assert(fixture.section, shell.context, container);
+        if (fixture.section === "appearance") {
+          assertLayoutRegionMatchesForm(shell.context, container);
+        }
         executed.add(`${fixture.section} / ${shell.name}`);
       });
     }
@@ -246,6 +268,35 @@ describe("settings search fixtures", () => {
     expect([...executed].sort()).toEqual([...registered].sort());
   });
 });
+
+/**
+ * The regions search offers for this shell are the regions the form draws.
+ * Dividers and provider rows carry `data-sortable-id` too, so only registry
+ * region ids count. Access is checked by name: read off its gate alone, both
+ * sides of the comparison would move together.
+ */
+function assertLayoutRegionMatchesForm(
+  context: SettingsAvailabilityContext,
+  container: HTMLElement,
+): void {
+  const regionIds = new Set<string>(
+    LAYOUT_REGION_LIST.map((region) => region.id),
+  );
+  const offered = LAYOUT_REGION_ENTRIES.flatMap((entry) =>
+    entry.region !== null && entry.availableWhen(context) ? [entry.region] : [],
+  );
+  const drawn = [
+    ...container.querySelectorAll("[data-sortable-id], [data-region-section]"),
+  ].flatMap((node) => {
+    const id =
+      node.getAttribute("data-sortable-id") ??
+      node.getAttribute("data-region-section");
+    return id !== null && regionIds.has(id) ? [id] : [];
+  });
+  const drawnIds = [...new Set(drawn)].sort();
+  expect(drawnIds).toEqual([...new Set(offered)].sort());
+  expect(drawnIds.includes("access")).toBe(!context.phoneLayout);
+}
 
 /**
  * Mounts `panel` in exactly the shell `context` describes: its runner host (or

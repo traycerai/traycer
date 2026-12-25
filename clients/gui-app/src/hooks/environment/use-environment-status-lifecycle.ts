@@ -16,17 +16,14 @@ import {
   type UseHostQueryOptions,
 } from "@/hooks/host/use-host-query";
 
-import { useEnvironmentHostLists } from "@/hooks/environment/use-environment-host-lists-query";
-import type {
-  EnvironmentHostListResponseV12,
-  EnvironmentListResponseV11,
-} from "@traycer/protocol/host/environment/contracts";
+import type { EnvironmentListResponseV11 } from "@traycer/protocol/host/environment/contracts";
+import type { EnvironmentHostSummaries } from "@traycer-clients/shared/environment/configuration-hosts";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import {
   ENVIRONMENT_CLOUD_QUERY_SCOPE,
   environmentCloudQuery,
 } from "@/hooks/environment/use-environment-cloud";
-import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
+import { hostListKeyIdentity } from "@/hooks/environment/environment-host-list-key";
 import { useHostBinding, type HostRpcRegistry } from "@/lib/host";
 import { authQueryKeys, hostQueryKeys } from "@/lib/query-keys";
 import { subscribeToQueryFamily } from "@/lib/query/subscribe-to-query-family";
@@ -66,23 +63,37 @@ function knownFactChanged(
   return previous !== undefined && next !== undefined && previous !== next;
 }
 
-/** The Environment picker keeps the placement sources mounted. */
-export function useEnvironmentStatusPlacementLists(): void {
-  const catalog = useEnvironmentListQuery(true);
-  const environmentIds =
-    catalog.data?.environments.map(
-      (environment) => environment.environmentId,
-    ) ?? [];
-  useEnvironmentHostLists(environmentIds, true);
+/** The environment's host lists that have answered, the later answer first. */
+function answeredHostLists(
+  queryClient: QueryClient,
+  environmentId: string,
+  viewerId: string,
+): ReadonlyArray<EnvironmentHostSummaries["hosts"]> {
+  return (["listed", "left-out"] as const)
+    .map((idleSandboxes) =>
+      queryClient.getQueryState<EnvironmentHostSummaries>(
+        environmentCloudQuery(
+          HOST_LIST_METHOD,
+          { environmentId },
+          viewerId,
+          hostListKeyIdentity(idleSandboxes),
+        ).queryKey,
+      ),
+    )
+    .flatMap((list) =>
+      list?.status === "success" && list.data !== undefined
+        ? [{ at: list.dataUpdatedAt, hosts: list.data.hosts }]
+        : [],
+    )
+    .sort((one, other) => other.at - one.at)
+    .map(({ hosts }) => hosts);
 }
 
+/** Answers a computer's environment: null in none, undefined while that is unknown. */
 function readPlacements(
   queryClient: QueryClient,
   viewerId: string,
-): {
-  readonly byHost: ReadonlyMap<string, string>;
-  readonly complete: boolean;
-} {
+): (hostId: string) => string | null | undefined {
   const catalog = queryClient
     .getQueriesData<EnvironmentListResponseV11>({
       queryKey: hostQueryKeys.methodScope(
@@ -94,25 +105,27 @@ function readPlacements(
     .at(-1)?.[1];
 
   const byHost = new Map<string, string>();
+  const perhapsIdle = new Set<string>();
   let complete = catalog !== undefined;
   for (const { environmentId } of catalog?.environments ?? []) {
-    const { queryKey } = environmentCloudQuery(
-      HOST_LIST_METHOD,
-      { environmentId },
-      viewerId,
-      [],
-    );
-    const list =
-      queryClient.getQueryState<EnvironmentHostListResponseV12>(queryKey);
-    if (list?.status !== "success" || list.data === undefined) {
+    const lists = answeredHostLists(queryClient, environmentId, viewerId);
+    const latest = lists.at(0);
+    if (latest === undefined) {
       complete = false;
       continue;
     }
-    for (const host of list.data.hosts) {
+    for (const host of latest) {
       byHost.set(host.hostId, environmentId);
     }
+    for (const host of lists.at(1) ?? []) {
+      if (host.kind === "sandbox") perhapsIdle.add(host.hostId);
+    }
   }
-  return { byHost, complete };
+  // An unavailable list cannot prove that a computer left an environment, and
+  // a sandbox that only one of the two lists carries may be idle.
+  return (hostId) =>
+    byHost.get(hostId) ??
+    (complete && !perhapsIdle.has(hostId) ? null : undefined);
 }
 
 function isPlacementQuery(key: readonly unknown[], viewerId: string): boolean {
@@ -187,7 +200,7 @@ export function useEnvironmentStatusLifecycle(
       const listed = new Map(
         registry?.hosts.map((host) => [host.hostId, host]),
       );
-      const placements = readPlacement
+      const placementOf = readPlacement
         ? readPlacements(queryClient, viewerId)
         : null;
       for (const [hash, hostId] of subjectsByHash) {
@@ -195,10 +208,7 @@ export function useEnvironmentStatusLifecycle(
         if (query === undefined) continue;
         const entry = directory?.findById(hostId) ?? null;
         const owner = ownerOf(entry, listed.get(hostId));
-        // An unavailable list cannot prove that a computer left an environment.
-        const placement =
-          placements?.byHost.get(hostId) ??
-          (placements?.complete === true ? null : undefined);
+        const placement = placementOf?.(hostId);
         const previous = readFacts.get(query);
         if (previous === undefined) {
           readFacts.set(query, { owner, placement, attemptedEntry: entry });

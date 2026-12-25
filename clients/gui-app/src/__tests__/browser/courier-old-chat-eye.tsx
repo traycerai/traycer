@@ -1,6 +1,6 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import {
   createMemoryHistory,
   createRootRoute,
@@ -12,6 +12,7 @@ import { LazyMotion, domAnimation } from "motion/react";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import { createRendererContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
+import { chatQueueStateSchema } from "@traycer/protocol/host/agent/gui/subscribe";
 import {
   guiAgentModelOptionSchema,
   guiHarnessOptionSchema,
@@ -26,6 +27,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { ChatTile } from "@/components/epic-canvas/renderers/chat-tile";
 import { TileFindScope } from "@/components/epic-canvas/tile-find/tile-find-scope";
+import { SAMPLE_QUEUE } from "@/components/sample-workspace/sample-workspace-scene";
 import { SampleSceneProvider } from "@/components/sample-workspace/sample-scene-provider";
 import { Toaster } from "@/components/ui/sonner";
 import { TabHostProvider } from "@/components/epic-canvas/tab-host-provider";
@@ -51,29 +53,37 @@ import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
 import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
 import { messageSchema } from "@traycer/protocol/persistence/epic/messages";
 import type { Chat } from "@traycer/protocol/persistence/epic/schemas";
-import type { ChatOldHistory } from "@traycer/protocol/host/epic/chat-records";
+import type {
+  ChatHistoryFact,
+  ChatOldHistory,
+} from "@traycer/protocol/host/epic/chat-records";
 import { useSettingsStore } from "@/stores/settings/settings-store";
+import { saveChatTabState } from "@/stores/chats/chat-tab-state-cache";
+import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
 import { setCourierDetailedView } from "@/stores/courier/courier-detailed-view-store";
 import { useLayoutEditorStore } from "@/stores/layout/layout-editor-store";
 import { useLayoutStore } from "@/stores/layout/layout-store";
 import { useTileFindStore } from "@/stores/tile-find";
-import type { EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import "@/lib/theme-applier";
 import "@/index.css";
 import { BRANCH_COMPUTER_METHODS } from "@/lib/bots-in-tasks/test-support/negotiated-methods";
+import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
+import { createPageQueryClient } from "./page-query-client";
 
 /**
  * AN OLD BOT CHAT'S TILE, in real Chrome.
  *
  * The real `ChatTile` over the real chat session store and a real task store;
  * only the stream and the host's RPCs are fakes. The chat is the viewer's own
- * bot, made long ago, holding a few classic exchanges. `?history=unfolded|
- * folded|none` is what its host states about its old conversation
- * (`oldHistory`; none = absent), `unfolded` by default.
+ * bot, made long ago, holding a few classic exchanges (or a fresh `new` bot).
+ * `?history=new|unfolded|folded|none` is what its host states about its
+ * history (`oldHistory`; none = absent/pending), `unfolded` by default.
  *
  * `?thread=1` makes the tile a thread of that bot, and `?theme=dark` the dark
- * theme.
+ * theme. `?uneven=<turns>` makes the chat long, `?held` keeps its host's
+ * answer back until `__eyeProbe.answer()`, and `?leftAt=<row key>` is the row
+ * the person was reading when they last left the chat.
  *
  * `window.__eyeProbe` is the driver: `hostRecordsSend` is the host after her
  * first message since the migration (the chat folds and the message and a reply
@@ -83,6 +93,8 @@ import { BRANCH_COMPUTER_METHODS } from "@/lib/bots-in-tasks/test-support/negoti
 
 interface EyeProbe {
   readonly ready: boolean;
+  /** The host's answer, kept back by `?held`: the chat's rows arrive. */
+  readonly answer: () => void;
   readonly hostRecordsSend: (text: string) => void;
   readonly chooseView: (detailed: boolean) => void;
   readonly beginLayoutSession: () => void;
@@ -105,12 +117,14 @@ const BOT_ID = "chat-old-chat-eye";
 const OWNER_ID = "owner-old-chat-eye";
 const HOST_ID = "host-old-chat-eye";
 
-type HistoryParam = "unfolded" | "folded" | "none";
+type HistoryParam = "new" | "unfolded" | "folded" | "none";
 const HISTORY_PARAM = new URLSearchParams(window.location.search).get(
   "history",
 );
 const HISTORY: HistoryParam =
-  HISTORY_PARAM === "folded" || HISTORY_PARAM === "none"
+  HISTORY_PARAM === "new" ||
+  HISTORY_PARAM === "folded" ||
+  HISTORY_PARAM === "none"
     ? HISTORY_PARAM
     : "unfolded";
 
@@ -136,6 +150,19 @@ const SAMPLE_SCENE = PARAMS.get("sampleScene") === "1";
 const FIND = PARAMS.get("find") === "1";
 /** `?long=1`: repeats exchanges so both views scroll. */
 const LONG = PARAMS.get("long") === "1";
+/**
+ * `?uneven=<turns>`: a long chat whose rows differ much in height. The first
+ * two thirds of its answers run over screens, the rest over a few lines.
+ */
+const UNEVEN_TURNS = Number(PARAMS.get("uneven") ?? 0);
+/** `?held`: the chat's host answers when `__eyeProbe.answer()` says so. */
+const HELD = PARAMS.has("held");
+/** `?leftAt=<row key>`: a saved reading place, whether the chat has that row or not. */
+const LEFT_AT = PARAMS.get("leftAt");
+/** `?draft=<lines>`: an unsent message in the box, and messages waiting above it. */
+const DRAFT_LINES = Number(PARAMS.get("draft") ?? 0);
+/** `?late=<turns>`: the first answer lacks the first turns; the second has them. */
+const LATE_TURNS = Number(PARAMS.get("late") ?? 0);
 /** `?subagent=1`: includes a subagent card that can be opened as a chat. */
 const SUBAGENT = PARAMS.get("subagent") === "1";
 const SUBAGENT_BLOCK_ID = "subagent-block-1";
@@ -145,21 +172,27 @@ const TILE_INSTANCE_ID = "inst-old-chat-eye";
 const NEW_AT = Date.UTC(2026, 11, 12, 9, 0);
 const NEW_MESSAGE_ID = "message-new";
 
+function oldHistoryValueFor(state: HistoryParam): ChatOldHistory | null {
+  if (state === "none") return null;
+  if (state === "new") return { version: 1, state: "new" };
+  if (state === "unfolded") return { version: 1, state: "unfolded" };
+  return {
+    version: 1,
+    state: "folded",
+    messageId: NEW_MESSAGE_ID,
+    at: NEW_AT,
+  };
+}
+
 function oldHistoryFor(
   state: HistoryParam,
 ): { oldHistory: ChatOldHistory } | Record<string, never> {
-  if (state === "none") return {};
-  if (state === "unfolded") {
-    return { oldHistory: { version: 1, state: "unfolded" } };
-  }
-  return {
-    oldHistory: {
-      version: 1,
-      state: "folded",
-      messageId: NEW_MESSAGE_ID,
-      at: NEW_AT,
-    },
-  };
+  const oldHistory = oldHistoryValueFor(state);
+  return oldHistory === null ? {} : { oldHistory };
+}
+
+function liveHistoryFactFor(state: HistoryParam): ChatHistoryFact {
+  return oldHistoryValueFor(state) ?? { version: 1, state: "pending" };
 }
 
 function userMessage(
@@ -266,7 +299,32 @@ const OLD_EXCHANGES: ReadonlyArray<readonly [string, string]> = [
   ],
 ];
 
+function unevenAnswer(turn: number): string {
+  const long = turn < (UNEVEN_TURNS * 2) / 3;
+  const paragraphs = long ? 9 + (turn % 5) : 1 + (turn % 2);
+  return Array.from({ length: paragraphs }, (_unused, paragraph) => {
+    const sentences = ((turn * 7 + paragraph * 3) % 9) + 1;
+    return `Part ${String(paragraph)} of answer ${String(turn)}. ${"The quick brown fox jumps over the lazy dog. ".repeat(sentences)}`;
+  }).join("\n\n");
+}
+
+function unevenMessages(): Chat["messages"] {
+  return Array.from({ length: UNEVEN_TURNS }, (_unused, turn) => [
+    userMessage(
+      `message-uneven-user-${String(turn)}`,
+      `Question ${String(turn)}: how does this part work?`,
+      100 + turn * 10,
+    ),
+    assistantMessage(
+      `message-uneven-assistant-${String(turn)}`,
+      unevenAnswer(turn),
+      101 + turn * 10,
+    ),
+  ]).flat();
+}
+
 function oldMessages(): Chat["messages"] {
+  if (UNEVEN_TURNS > 0) return unevenMessages();
   const repeats = LONG ? 6 : 1;
   const result: Chat["messages"] = [];
   for (let cycle = 0; cycle < repeats; cycle += 1) {
@@ -366,19 +424,27 @@ function subagentMessage(): Chat["messages"][number] {
   });
 }
 
+let currentHistory: HistoryParam = HISTORY;
+let currentHistoryRevision = 1;
+
 let transcript: Chat["messages"] = EMPTY
   ? []
   : [
-      ...oldMessages(),
-      ...(HISTORY === "folded"
+      ...(HISTORY === "new" ? [] : oldMessages()),
+      ...(HISTORY === "folded" || HISTORY === "new"
         ? [...sendRows("Now add a tag to it"), ...extraFoldedRows()]
         : []),
       ...(SUBAGENT ? [subagentMessage()] : []),
     ];
 
 let liveCallbacks: ChatStreamCallbacks | null = null;
+/** `__eyeProbe.answer()` was called. */
+let answered = false;
 
-function sendSnapshot(callbacks: ChatStreamCallbacks): void {
+function sendSnapshot(
+  callbacks: ChatStreamCallbacks,
+  messages: Chat["messages"],
+): void {
   callbacks.onConnectionStatus("open", null, null, null);
   callbacks.onSnapshot({
     kind: "snapshot",
@@ -408,13 +474,22 @@ function sendSnapshot(callbacks: ChatStreamCallbacks): void {
         },
         activeSessionChain: null,
         claudePendingWakes: [],
-        messages: transcript,
+        messages,
         events: [],
         archivedAt: null,
         pinnedUserProviderHandle: null,
       },
       access: { role: "owner", ownerUserId: OWNER_ID, canAct: true },
-      queue: { status: "idle", items: [] },
+      chatRole: { kind: THREAD ? "thread" : "bot" },
+      accessVerdict: { kind: "allowed" },
+      publication: { kind: "published" },
+      history: {
+        value: liveHistoryFactFor(currentHistory),
+        revision: currentHistoryRevision,
+      },
+      queue: chatQueueStateSchema.parse(
+        DRAFT_LINES > 0 ? SAMPLE_QUEUE : { status: "idle", items: [] },
+      ),
       runStatus: "idle",
       turnInProgress: false,
       sendWouldQueue: false,
@@ -462,13 +537,29 @@ useAuthStore.setState({
   contextMetadata: { userId: OWNER_ID, username: "Owner" },
 });
 
+if (DRAFT_LINES > 0) {
+  const content = Array.from({ length: DRAFT_LINES }, (_, line) => ({
+    type: "paragraph",
+    content: [{ type: "text", text: `Draft line ${String(line + 1)}` }],
+  }));
+  useComposerDraftStore
+    .getState()
+    .setSnapshot(
+      { epicId: EPIC_ID, chatId: CHAT_ID },
+      { type: "doc", content },
+      null,
+    );
+}
+
 __setChatStreamClientFactoryForTests((_epicId, _chatId, callbacks) => {
   liveCallbacks = callbacks;
-  setTimeout(() => sendSnapshot(callbacks), 0);
+  if (!HELD) setTimeout(() => sendSnapshot(callbacks, transcript), 0);
   return {
     sendAction: () => undefined,
     sameTurnSteeringProtocolSupported: () => true,
     queuedWorktreeIntentProtocolSupported: () => true,
+    accessPublicationProtocolSupported: () => true,
+    historyFactProtocolSupported: () => true,
     draftBlobBridgeSupported: () => false,
     requestTranscriptRange: () => undefined,
     requestResnapshot: () => undefined,
@@ -477,22 +568,10 @@ __setChatStreamClientFactoryForTests((_epicId, _chatId, callbacks) => {
   };
 });
 
-const noopEpicStreamClientFactory: EpicStreamClientFactory = () => ({
-  applyUpdate: () => undefined,
-  awareness: () => undefined,
-  applyArtifactRoomUpdate: () => undefined,
-  artifactRoomAwareness: () => undefined,
-  retryMigration: () => undefined,
-  close: () => undefined,
-});
-
 const SESSION = openStoreForTest({
   epicId: EPIC_ID,
   userId: OWNER_ID,
-  factories: {
-    streamClientFactory: noopEpicStreamClientFactory,
-    laneSelection: null,
-  },
+  factories: silentLaneFactories(),
   writeCommand: null,
 });
 handleHostIds.set(SESSION, HOST_ID);
@@ -526,6 +605,7 @@ function chatRecord(
     head: null,
     evicted: false,
     pendingMove: false,
+    ownerEpoch: 0,
     ...extra,
   };
 }
@@ -534,7 +614,12 @@ function listChat(state: HistoryParam, revision: number): void {
   const history = oldHistoryFor(state);
   const records = THREAD
     ? [
-        { ...chatRecord(BOT_ID, "An old bot", revision, {}), ...BOT_KIND },
+        {
+          ...chatRecord(BOT_ID, "An old bot", revision, {
+            oldHistory: { version: 1, state: "new" },
+          }),
+          ...BOT_KIND,
+        },
         {
           ...chatRecord(CHAT_ID, "A thread", revision, {
             threadOf: BOT_ID,
@@ -552,6 +637,21 @@ function listChat(state: HistoryParam, revision: number): void {
   SESSION.store.getState().applyChatRecords(records, null);
 }
 listChat(HISTORY, 1);
+
+if (LEFT_AT !== null)
+  saveChatTabState({
+    identity: {
+      tileInstanceId: TILE_INSTANCE_ID,
+      epicId: EPIC_ID,
+      chatId: CHAT_ID,
+      hostId: HOST_ID,
+    },
+    mode: "free-scrolling",
+    anchorMessageId: LEFT_AT,
+    anchorRowKey: LEFT_AT,
+    anchorIndex: null,
+    offset: 0,
+  });
 
 if (PARAMS.get("theme") === "dark")
   useSettingsStore.getState().setTheme("dark");
@@ -582,9 +682,7 @@ const MODEL = guiAgentModelOptionSchema.parse({
   metadata: {},
 });
 
-const queryClient = new QueryClient({
-  defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
-});
+const queryClient = createPageQueryClient();
 
 // The mock host never reports ready, so the composer's catalog reads stay
 // disabled; seed the rows they would fetch, for a model to send with.
@@ -769,10 +867,20 @@ createRoot(container).render(<RouterProvider router={router} />);
 
 window.__eyeProbe = {
   ready: true,
+  answer: () => {
+    if (liveCallbacks === null) throw new Error("the chat asked nothing yet");
+    sendSnapshot(
+      liveCallbacks,
+      answered ? transcript : transcript.slice(LATE_TURNS * 2),
+    );
+    answered = true;
+  },
   hostRecordsSend: (text) => {
     transcript = [...transcript, ...sendRows(text)];
-    listChat("folded", 2);
-    if (liveCallbacks !== null) sendSnapshot(liveCallbacks);
+    if (currentHistory === "unfolded") currentHistory = "folded";
+    currentHistoryRevision += 1;
+    listChat(currentHistory, currentHistoryRevision);
+    if (liveCallbacks !== null) sendSnapshot(liveCallbacks, transcript);
   },
   chooseView: (detailed) => {
     setCourierDetailedView(CHAT_ID, detailed);

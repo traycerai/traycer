@@ -1,15 +1,19 @@
+import type { ExternalToast } from "sonner";
+import { withFollowUpNotice } from "@/lib/persist/phone-draft-journal";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import {
   retireNewTaskOpening,
   selectInitialChatHandoff,
+  taskFollowUpBlocks,
   useInitialChatHandoffStore,
   withdrawInitialChatHandoff,
 } from "@/stores/epics/initial-chat-handoff-store";
 import {
   composerDraftRowIsForeign,
   readComposerDraftSnapshot,
-  recordComposerAuthoredEdit,
+  replaceForeignComposerDraft,
   useComposerDraftStore,
+  type DraftSelection,
 } from "@/stores/composer/composer-draft-store";
 import {
   prepareGuardedEpicTab,
@@ -17,7 +21,6 @@ import {
 } from "@/stores/epics/canvas/store";
 import { contentHasInput } from "@/lib/composer/composer-content";
 import { draftWithBoxBelow } from "@/components/chat/composer/draft-with-box-below";
-import { plainTextParagraphs } from "@/lib/composer/plain-text-paragraphs";
 import { reportableErrorToast } from "@/lib/reportable-error-toast";
 import type { ReservedTask, TaskReservationStores } from "./pending-task";
 
@@ -42,10 +45,11 @@ function heldBlocks(held: JsonContent | null): JsonContent[] {
 }
 
 /** The task was created; what was typed in its box meanwhile was not stored. */
-function reportFollowUpNotSaved(): void {
+function reportFollowUpNotSaved(options: ExternalToast | undefined): void {
   reportableErrorToast(
     "Couldn't save your follow-up.",
     {
+      ...options,
       description:
         "It is still in the message box. Send it before you close this window.",
     },
@@ -57,6 +61,42 @@ function reportFollowUpNotSaved(): void {
       source: "Task creation",
     },
   );
+}
+
+/** Adds `typed` below the chat's draft, on the computer the chat runs on. */
+export function addTypedToChatDraft(
+  chat: {
+    readonly epicId: string;
+    readonly chatId: string;
+    readonly hostId: string;
+    readonly userId: string | null;
+  },
+  typed: JsonContent,
+  selection: DraftSelection | null,
+): void {
+  if (!contentHasInput(typed)) return;
+  const address = { epicId: chat.epicId, chatId: chat.chatId };
+  const prior = readComposerDraftSnapshot(address);
+  const joined = draftWithBoxBelow(prior.content, typed, selection);
+  try {
+    const store = useComposerDraftStore.getState();
+    const replace = () => {
+      if (
+        prior.draftId !== null &&
+        composerDraftRowIsForeign(prior, chat.hostId)
+      )
+        replaceForeignComposerDraft(address, joined.content, joined.selection);
+      else store.replaceDraft(address, joined.content, joined.selection);
+    };
+    if (chat.userId === null) replace();
+    else
+      withFollowUpNotice(chat.userId, address, reportFollowUpNotSaved, replace);
+  } catch {
+    // The task exists, so a storage error must not undo its placement. The
+    // draft's row in memory is written before it is stored, so the box
+    // still shows the text; only a reload would lose it.
+    reportFollowUpNotSaved(undefined);
+  }
 }
 
 /** Withdraws the record of a task that does not exist, and its names' marks. */
@@ -83,8 +123,23 @@ export const pendingTaskStores: TaskReservationStores = {
     return claim.tab;
   },
   takeBack: (task, taskMayExist, held) => {
+    if (taskMayExist) {
+      const row = selectInitialChatHandoff(
+        useInitialChatHandoffStore.getState(),
+        scopeOf(task),
+      );
+      if (
+        row?.opening !== undefined &&
+        row.clientActionId === task.ids.clientActionId &&
+        row.status !== "failed"
+      ) {
+        // A lost answer leaves the queue with this opening, including across restart.
+        if (held !== null) pendingTaskStores.keepTyped(task, held, null);
+        return [];
+      }
+    }
     const queued = queuedFollowUps(task);
-    const paragraphs = queued.flatMap((item) => plainTextParagraphs(item.text));
+    const paragraphs = taskFollowUpBlocks(queued);
     try {
       // A task that may exist keeps its record, minus the queue.
       if (taskMayExist && queued.length > 0)
@@ -116,25 +171,16 @@ export const pendingTaskStores: TaskReservationStores = {
     forgetTask(task);
   },
   keepTyped: (task, typed, selection) => {
-    if (!contentHasInput(typed)) return;
-    const address = { epicId: task.ids.epicId, chatId: task.ids.chatId };
-    const prior = readComposerDraftSnapshot(address);
-    const joined = draftWithBoxBelow(prior.content, typed, selection);
-    try {
-      const store = useComposerDraftStore.getState();
-      if (
-        prior.draftId !== null &&
-        composerDraftRowIsForeign(prior, task.hostId)
-      )
-        store.detachDraftIdentity(address);
-      store.replaceDraft(address, joined.content, joined.selection);
-      recordComposerAuthoredEdit(address);
-    } catch {
-      // The task exists, so a storage error must not undo its placement. The
-      // draft's row in memory is written before it is stored, so the box
-      // still shows the text; only a reload would lose it.
-      reportFollowUpNotSaved();
-    }
+    addTypedToChatDraft(
+      {
+        epicId: task.ids.epicId,
+        chatId: task.ids.chatId,
+        hostId: task.hostId,
+        userId: task.userId,
+      },
+      typed,
+      selection,
+    );
   },
   retireOpening: retireNewTaskOpening,
   isTabOpen: (tabId) =>

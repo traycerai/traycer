@@ -172,11 +172,15 @@ function useAskOnLookupFacts<T>(
             retractions: state.chatRetractions,
             deletions: state.confirmedChatDeletions,
             refs: state.chatRecordRefs,
-            answer: state.chatRecordListAnswerSequence,
             snapshot: state.chatRecordSnapshotSequence,
             epoch: state.absentIdsGeneration,
           },
     ),
+  );
+  const answers = store.getState().chatRecordListAnswerSequence;
+  // Constant while every chat is listed, so an answer then re-renders nothing.
+  const answer = useSyncExternalStore(answers.subscribe, () =>
+    facts.coverage === "whole" ? 0 : answers.getState(),
   );
   const viewerGeneration = useSyncExternalStore(
     subscribeViewerGeneration,
@@ -184,7 +188,7 @@ function useAskOnLookupFacts<T>(
   );
   useEffect(() => {
     if (facts.coverage !== "whole") ask(store, wanted);
-  }, [ask, store, wanted, facts, sender, viewerGeneration]);
+  }, [ask, store, wanted, facts, answer, sender, viewerGeneration]);
 }
 
 /** The chats `canvas`'s open tiles name, each once, sorted. */

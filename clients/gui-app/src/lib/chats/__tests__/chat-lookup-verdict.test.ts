@@ -34,7 +34,7 @@ let detach: () => void;
 beforeEach(() => {
   signInLookupViewer(LOOKUP_VIEWER);
   session = openLookupSession();
-  host = createLookupHost(13, LOOKUP_VIEWER);
+  host = createLookupHost(17, LOOKUP_VIEWER);
   detach = attachChatLookupTransport(session.store, host.transport);
 });
 
@@ -86,6 +86,8 @@ describe("what the task knows of a chat id it may not hold", () => {
           title: "Listed",
           publicId: null,
           pendingMove: false,
+          ownerEpoch: 0,
+          runSettingsSummary: null,
         },
       ],
       null,
@@ -101,7 +103,11 @@ describe("what the task knows of a chat id it may not hold", () => {
     ensureChatsHeld(session.store, ["asked-gone"]);
     await expect.poll(() => verdictOf("asked-gone")).toBe("gone");
 
-    session.store.setState({ chatRetractions: { retracted: "deleted" } });
+    session.store.setState({
+      chatRetractions: {
+        retracted: { "host-1": { [LOOKUP_VIEWER]: "deleted" } },
+      },
+    });
 
     expect(verdictOf("retracted")).toBe("gone");
   });
@@ -237,9 +243,9 @@ describe("waiting for what the task knows of a chat id", () => {
 
 describe("the chat references a read by id writes", () => {
   /** The reference the task holds of `chatId` under `ownerUserId`, as a list names it. */
-  function refOf(chatId: string, ownerUserId: string) {
+  function refOf(chatId: string, ownerUserId: string, hostId: string) {
     const refs = session.store.getState().chatRecordRefs.byKey;
-    const key = chatRecordKey(ownerUserId, chatId);
+    const key = chatRecordKey(ownerUserId, hostId, chatId);
     return Object.hasOwn(refs, key) ? refs[key] : undefined;
   }
 
@@ -262,7 +268,7 @@ describe("the chat references a read by id writes", () => {
     ensureChatsHeld(session.store, ["listed-by-read"]);
 
     await expect.poll(() => verdictOf("listed-by-read")).toBe("held");
-    expect(refOf("listed-by-read", LOOKUP_VIEWER)).toMatchObject({
+    expect(refOf("listed-by-read", LOOKUP_VIEWER, "host-read")).toMatchObject({
       chatId: "listed-by-read",
       ownerUserId: LOOKUP_VIEWER,
       hostId: "host-read",
@@ -284,10 +290,10 @@ describe("the chat references a read by id writes", () => {
         }),
       ],
       LOOKUP_VIEWER,
-      state.chatIngestSeq,
+      state.peekChatIngestSeq(),
     );
 
-    expect(refOf("teammate-chat", "teammate")).toMatchObject({
+    expect(refOf("teammate-chat", "teammate", "host-1")).toMatchObject({
       readById: "unprojected",
     });
     expect(verdictOf("teammate-chat")).toBe("held");
@@ -300,13 +306,16 @@ describe("the chat references a read by id writes", () => {
         ...held,
         byKey: {
           ...held.byKey,
-          [chatRecordKey(LOOKUP_VIEWER, "own-chat")]: {
+          [chatRecordKey(LOOKUP_VIEWER, "host-1", "own-chat")]: {
             chatId: "own-chat",
             ownerUserId: LOOKUP_VIEWER,
             hostId: "host-1",
             title: "Own",
             publicId: undefined,
             pendingMove: false,
+            ownerEpoch: 0,
+            listedHarnessId: null,
+            runSettingsSummary: null,
             deltaSeq: held.seq + 1,
             readById: "projected",
           },
@@ -354,7 +363,7 @@ describe("the chat references a read by id writes", () => {
       });
       ensureChatsHeld(session.store, ["withdrawn"]);
       await expect.poll(() => verdictOf("withdrawn")).toBe("held");
-      expect(refOf("withdrawn", "teammate")).toBeDefined();
+      expect(refOf("withdrawn", "teammate", "host-1")).toBeDefined();
       session.store.setState({
         chatRecordSnapshotSequence:
           session.store.getState().chatRecordSnapshotSequence + 1,
@@ -363,7 +372,9 @@ describe("the chat references a read by id writes", () => {
 
       ensureChatsHeld(session.store, ["withdrawn"]);
 
-      await expect.poll(() => refOf("withdrawn", "teammate")).toBeUndefined();
+      await expect
+        .poll(() => refOf("withdrawn", "teammate", "host-1"))
+        .toBeUndefined();
       expect(verdictOf("withdrawn")).toBe(verdict);
       expect(session.store.getState().absentIds.has("withdrawn")).toBe(
         recordsAbsent,
@@ -380,11 +391,13 @@ describe("the chat references a read by id writes", () => {
       title: "listed-chat",
       publicId: "agt-listed-chat",
       pendingMove: false,
+      ownerEpoch: 0,
+      runSettingsSummary: null,
     };
     session.store
       .getState()
       .applyChatRecordRefs([listed], null, true, LOOKUP_VIEWER);
-    expect(refOf("listed-chat", "teammate")).toMatchObject({
+    expect(refOf("listed-chat", "teammate", "host-1")).toMatchObject({
       readById: null,
     });
 
@@ -397,10 +410,10 @@ describe("the chat references a read by id writes", () => {
         }),
       ],
       LOOKUP_VIEWER,
-      state.chatIngestSeq,
+      state.peekChatIngestSeq(),
     );
 
-    expect(refOf("listed-chat", "teammate")).toMatchObject({
+    expect(refOf("listed-chat", "teammate", "host-1")).toMatchObject({
       readById: null,
     });
   });
@@ -415,6 +428,8 @@ describe("the chat references a read by id writes", () => {
           title: "Listed",
           publicId: null,
           pendingMove: false,
+          ownerEpoch: 0,
+          runSettingsSummary: null,
         },
       ],
       null,
@@ -424,7 +439,7 @@ describe("the chat references a read by id writes", () => {
 
     session.store.getState().withdrawReadChatRecordRefs(["listed-chat"]);
 
-    expect(refOf("listed-chat", LOOKUP_VIEWER)).toBeDefined();
+    expect(refOf("listed-chat", LOOKUP_VIEWER, "host-1")).toBeDefined();
   });
 
   it("leaves a stream upsert of the chat written after the read left alone", async () => {
@@ -432,12 +447,17 @@ describe("the chat references a read by id writes", () => {
     host.answer = () => gate.promise;
     ensureChatsHeld(session.store, ["streamed"]);
     await expect.poll(() => host.requests).toEqual([["streamed"]]);
-    session.store.getState().applyChatRecordRefDelta(
-      {
-        kind: "upsert",
-        epicId: "epic-lookups",
-        record: streamedChatRecord("streamed", LOOKUP_VIEWER, "Streamed title"),
-      },
+    session.store.getState().applyChatRecordRefDeltas(
+      [
+        {
+          kind: "upsert",
+          epicId: "epic-lookups",
+          record: {
+            ...streamedChatRecord("streamed", LOOKUP_VIEWER, "Streamed title"),
+            originHostId: "host-1",
+          },
+        },
+      ],
       LOOKUP_VIEWER,
     );
 
@@ -453,7 +473,9 @@ describe("the chat references a read by id writes", () => {
     // means this answer has been applied.
     ensureChatsHeld(session.store, ["control"]);
     await expect.poll(() => host.requests).toEqual([["streamed"], ["control"]]);
-    expect(refOf("streamed", LOOKUP_VIEWER)?.title).toBe("Streamed title");
+    expect(refOf("streamed", LOOKUP_VIEWER, "host-1")?.title).toBe(
+      "Streamed title",
+    );
   });
 
   it("does not bring back a chat the stream removed after the read left", async () => {
@@ -461,13 +483,18 @@ describe("the chat references a read by id writes", () => {
     host.answer = () => gate.promise;
     ensureChatsHeld(session.store, ["removed"]);
     await expect.poll(() => host.requests).toEqual([["removed"]]);
-    session.store.getState().applyChatRecordRefDelta(
-      {
-        kind: "remove",
-        epicId: "epic-lookups",
-        chatId: "removed",
-        reason: "deleted",
-      },
+    session.store.getState().applyChatRecordRefDeltas(
+      [
+        {
+          kind: "remove",
+          epicId: "epic-lookups",
+          chatId: "removed",
+          ownerUserId: LOOKUP_VIEWER,
+          originHostId: "host-1",
+          ownerEpoch: 0,
+          reason: "deleted",
+        },
+      ],
       LOOKUP_VIEWER,
     );
 
@@ -482,6 +509,6 @@ describe("the chat references a read by id writes", () => {
     // means this answer has been applied.
     ensureChatsHeld(session.store, ["control"]);
     await expect.poll(() => host.requests).toEqual([["removed"], ["control"]]);
-    expect(refOf("removed", LOOKUP_VIEWER)).toBeUndefined();
+    expect(refOf("removed", LOOKUP_VIEWER, "host-1")).toBeUndefined();
   });
 });

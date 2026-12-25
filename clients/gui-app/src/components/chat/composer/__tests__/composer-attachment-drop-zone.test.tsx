@@ -312,6 +312,42 @@ describe("a box whose chat is not on screen", () => {
       expect(handleRef.current?.isEmpty()).toBe(false);
     });
   });
+
+  it("stops showing its overlay when the drag resting over it is marked stale, with no pointer movement", async () => {
+    const { source, target } = await renderHarness(
+      FILE_SOURCE,
+      null,
+      ON_SCREEN,
+    );
+    vi.spyOn(target, "getBoundingClientRect").mockReturnValue(
+      rect(200, 0, 400, 100),
+    );
+    act(() => {
+      fireEvent.pointerDown(source, {
+        pointerId: 1,
+        isPrimary: true,
+        button: 0,
+        clientX: 10,
+        clientY: 10,
+      });
+    });
+    for (const clientX of [30, 300]) {
+      act(() => {
+        fireEvent.pointerMove(source, { pointerId: 1, clientX, clientY: 20 });
+      });
+    }
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(screen.queryByText("Drop to attach")).not.toBeNull();
+
+    act(() => useEpicDndStore.getState().activeSourceStaleChanged(true));
+
+    expect(screen.queryByText("Drop to attach")).toBeNull();
+    act(() => {
+      fireEvent.pointerUp(source, { pointerId: 1, clientX: 300, clientY: 20 });
+    });
+  });
 });
 
 async function renderHarness(
@@ -413,6 +449,7 @@ function EditorDropTarget({
           viewTabId={VIEW_TAB_ID}
           hostId={TARGET_HOST_ID}
           chatId={chatId}
+          mentionRoots={[]}
           editorRef={handleRef}
         >
           {/* The editor itself stays on screen; only the box's drop zone is asked. */}

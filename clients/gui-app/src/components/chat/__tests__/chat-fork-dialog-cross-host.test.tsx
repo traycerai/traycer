@@ -20,6 +20,10 @@ import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe
 import type { WorktreeIntent } from "@traycer/protocol/host/worktree-schemas";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import {
+  installHostConnectionRegistrySource,
+  resetHostConnectionRegistryForTest,
+} from "@traycer-clients/shared/host-client/host-connection-registry";
+import {
   recordNegotiatedHostManifest,
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
@@ -28,6 +32,7 @@ import type { LandingDraftWorkspaceSnapshot } from "@/stores/home/landing-draft-
 import { emptyLandingDraftWorkspaceSnapshot } from "@/stores/home/landing-draft-store";
 import type { SeedIntentOverride } from "@/lib/worktree/worktree-intent-seeding";
 import type { WorktreeStagingKey } from "@/stores/worktree/worktree-intent-staging-store";
+import type { SideConversation } from "@/lib/bots-in-tasks/start-thread";
 
 /**
  * Cross-host fork dialog: the reported bug was that picking a host called
@@ -59,6 +64,14 @@ interface ChatForkCreateInput {
   readonly settings: ChatRunSettings;
   readonly worktreeIntent: WorktreeIntent | null;
   readonly forkSource: ChatForkCreateSource;
+  readonly parentId: string | null;
+  readonly thread:
+    | {
+        readonly botChatId: string;
+        readonly anchorMessageId: null;
+        readonly anchorAt: null;
+      }
+    | undefined;
 }
 
 interface CreateVariables {
@@ -142,7 +155,21 @@ const dialogMocks = vi.hoisted(() => ({
   cloneOwnerCalls: [] as readonly unknown[],
   /** What `useCloneSourceOwnerUserId` resolves to for this render. */
   cloneOwnerReturn: null as string | null,
+  /** Where a fork of the source goes, as `sideConversationOf` answers it. */
+  sideConversation:
+    vi.fn<
+      (epicId: string, chatId: string, hostId: string) => SideConversation
+    >(),
+  openForkedThread: vi.fn<(input: { readonly chatId: string }) => void>(),
+  toastError: vi.fn<(message: string) => void>(),
 }));
+
+vi.mock("@/lib/bots-in-tasks/start-thread", async (importActual) => ({
+  ...(await importActual<typeof import("@/lib/bots-in-tasks/start-thread")>()),
+  forkDestinationOf: dialogMocks.sideConversation,
+  openForkedThread: dialogMocks.openForkedThread,
+}));
+vi.mock("sonner", () => ({ toast: { error: dialogMocks.toastError } }));
 
 // The cloud's Traycer catalog, read only for a Traycer pick sent to a sandbox.
 vi.mock("@/components/settings/host-scope/use-host-options", async () => {
@@ -269,6 +296,8 @@ vi.mock(
 );
 
 vi.mock("@/hooks/host/use-host-query", () => ({
+  useHostQueryEntryHash: () => "host-query-entry",
+  useHostQueryWithResponseMap: () => ({ data: undefined }),
   useHostQuery: (args: {
     readonly method?: string;
     readonly client?: unknown;
@@ -521,6 +550,10 @@ import {
   useComposerDraftStore,
 } from "@/stores/composer/composer-draft-store";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
+import {
+  newBotSurfaceKey,
+  useSurfaceHostSelectionStore,
+} from "@/stores/host/surface-host-selection-store";
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 
 function buildHostClient(hostId: string): HostClient<HostRpcRegistry> {
@@ -725,6 +758,44 @@ function selectedHostScopeHostId(): string | null {
   return scope?.kind === "selected" ? scope.hostId : null;
 }
 
+function mayPickAtDispatch(hostId: string): boolean | undefined {
+  const scope = dialogMocks.lastWorkspace?.hostScope;
+  return scope?.kind === "selected"
+    ? scope.canPickAtDispatch?.(hostId)
+    : undefined;
+}
+
+/** The computers list, whose `hostId` row reports `version` once told to. */
+function listReporting(
+  hostId: string,
+  version: string,
+): { readonly report: () => void } {
+  let reported = false;
+  const listeners = new Set<() => void>();
+  installHostConnectionRegistrySource({
+    directory: {
+      findById: (id) => {
+        const entry = dialogMocks.directoryHosts.find(
+          (host) => host.hostId === id,
+        );
+        if (entry === undefined) return null;
+        return reported && id === hostId ? { ...entry, version } : entry;
+      },
+      onDirectoryChanged: (listener) => {
+        listeners.add(listener);
+        return { dispose: () => listeners.delete(listener) };
+      },
+    },
+    leases: null,
+  });
+  return {
+    report: () => {
+      reported = true;
+      for (const listener of listeners) listener();
+    },
+  };
+}
+
 function advertiseSourcePublication(): void {
   recordNegotiatedHostManifest(TAB_HOST_ID, {
     "epic.createChat": { major: 1, minor: 1 },
@@ -765,7 +836,12 @@ function seedHostSlot(hostId: string, path: string): void {
 
 describe("ChatForkDialog cross-host routing", () => {
   beforeEach(() => {
+    useSurfaceHostSelectionStore.setState({ selections: {} });
     dialogMocks.createMutate.mockReset();
+    dialogMocks.sideConversation.mockReset();
+    dialogMocks.sideConversation.mockReturnValue({ kind: "fork" });
+    dialogMocks.openForkedThread.mockReset();
+    dialogMocks.toastError.mockReset();
     dialogMocks.selectById.mockReset();
     dialogMocks.lastCreateClient = null;
     dialogMocks.createPending = false;
@@ -817,6 +893,7 @@ describe("ChatForkDialog cross-host routing", () => {
 
   afterEach(() => {
     resetNegotiatedManifests();
+    resetHostConnectionRegistryForTest();
     useWorktreeIntentStagingStore.getState().resetForTests();
     useSeededWorkspaceSnapshotStore.getState().resetForTests();
     useSelectionAuthorityStore.getState().reset();
@@ -831,6 +908,112 @@ describe("ChatForkDialog cross-host routing", () => {
     expect(dialogMocks.lastCreateClient).toBe(TAB_HOST_CLIENT);
     expect(dialogMocks.selectById).not.toHaveBeenCalled();
     expect(request.forkSource.sourceOwnerUserId).toBeNull();
+  });
+
+  describe("a fork of a bot's or a thread's chat", () => {
+    const BOT_CHAT_ID = "bot-chat-1";
+
+    it("on the bot's host is a thread of the bot, parented to it, beside the fork source, and opens as a thread", async () => {
+      dialogMocks.sideConversation.mockReturnValue({
+        kind: "thread",
+        botChatId: BOT_CHAT_ID,
+      });
+      const onOpenChange = vi.fn();
+      renderDialog(forkTarget({}), onOpenChange);
+
+      const request = await submitFork();
+
+      expect(dialogMocks.sideConversation).toHaveBeenCalledWith(
+        "epic-test",
+        "source-chat",
+        TAB_HOST_ID,
+      );
+      expect(request.parentId).toBe(BOT_CHAT_ID);
+      expect(request.thread).toEqual({
+        botChatId: BOT_CHAT_ID,
+        anchorMessageId: null,
+        anchorAt: null,
+      });
+      expect(request.forkSource.sourceChatId).toBe("source-chat");
+
+      act(() => {
+        dialogMocks.createMutate.mock.calls[0][1].onSuccess({
+          chatId: "forked-thread-1",
+        });
+      });
+      expect(dialogMocks.openForkedThread).toHaveBeenCalledWith(
+        expect.objectContaining({
+          taskId: "epic-test",
+          chatId: "forked-thread-1",
+          hostId: TAB_HOST_ID,
+          name: "Sibling fork",
+        }),
+      );
+      expect(onOpenChange).toHaveBeenCalledWith(false);
+    });
+
+    it.each([
+      { side: { kind: "fork" } as const, pinAfter: undefined },
+      {
+        side: { kind: "thread", botChatId: "bot-chat-1" } as const,
+        pinAfter: OTHER_HOST_ID,
+      },
+    ])(
+      "an accepted $side.kind leaves the task's pin as $pinAfter",
+      async ({ side, pinAfter }) => {
+        dialogMocks.sideConversation.mockReturnValue(side);
+        const pinKey = newBotSurfaceKey("epic-test");
+        useSurfaceHostSelectionStore.setState({
+          selections: { [pinKey]: OTHER_HOST_ID },
+        });
+        renderDialog(forkTarget({}), ignoreOpenChange);
+        await submitFork();
+        expect(useSurfaceHostSelectionStore.getState().selections[pinKey]).toBe(
+          OTHER_HOST_ID,
+        );
+
+        act(() => {
+          dialogMocks.createMutate.mock.calls[0][1].onSuccess({
+            chatId: "forked-1",
+          });
+        });
+
+        expect(useSurfaceHostSelectionStore.getState().selections[pinKey]).toBe(
+          pinAfter,
+        );
+      },
+    );
+
+    it("on another host asks where the fork goes for that host, and sends no thread when it is a plain fork", async () => {
+      renderDialog(forkTarget({}), ignoreOpenChange);
+      fireEvent.click(screen.getByTestId(`fork-host-${OTHER_HOST_ID}`));
+
+      const request = await submitFork();
+
+      expect(dialogMocks.sideConversation).toHaveBeenLastCalledWith(
+        "epic-test",
+        "source-chat",
+        OTHER_HOST_ID,
+      );
+      expect(request.thread).toBeUndefined();
+      expect(request.parentId).toBeNull();
+    });
+
+    it("refused shows the notice and creates nothing", () => {
+      dialogMocks.sideConversation.mockReturnValue({
+        kind: "refused",
+        message: "You can't write to this bot right now.",
+      });
+      renderDialog(forkTarget({}), ignoreOpenChange);
+
+      fillTitle();
+      fireEvent.click(forkButton());
+
+      expect(dialogMocks.toastError).toHaveBeenCalledWith(
+        "You can't write to this bot right now.",
+      );
+      expect(dialogMocks.createMutate).not.toHaveBeenCalled();
+    });
   });
 
   it("picking another host never calls directory.selectById and submits on that host's client", async () => {
@@ -888,6 +1071,35 @@ describe("ChatForkDialog cross-host routing", () => {
     // old host.
     expect(selectedUnselectableExceptHostId()).toBeNull();
   });
+
+  it.each([
+    ["another computer", UNKNOWN_HOST_ID, "Unknown host"],
+    ["the chat's own computer", TAB_HOST_ID, "Tab host"],
+  ])(
+    "refuses %s, already chosen, once it is known to need an update",
+    (_which, hostId, label) => {
+      const list = listReporting(hostId, "1.5.4");
+      renderDialog(forkTarget({}), ignoreOpenChange);
+      fireEvent.click(screen.getByTestId(`fork-host-${hostId}`));
+      fillTitle();
+      expect(forkButton().disabled).toBe(false);
+      expect(mayPickAtDispatch(hostId)).toBe(true);
+
+      act(() => {
+        list.report();
+      });
+
+      expect(selectedHostScopeHostId()).toBe(hostId);
+      expect(selectedRefusalWord(hostId)).toBe("needs update");
+      expect(mayPickAtDispatch(hostId)).toBe(false);
+      expect(forkButton().disabled).toBe(true);
+      expect(
+        screen.getByText(
+          `${label} runs an older Traycer. Update Traycer there to use it from here.`,
+        ),
+      ).toBeTruthy();
+    },
+  );
 
   it("folders staged against host A never reach a submit against host B", async () => {
     seedHostSlot(TAB_HOST_ID, "/repo/on-tab");
@@ -1779,6 +1991,45 @@ describe("ChatForkDialog cross-host routing", () => {
     );
 
     expect(selectedHostScopeHostId()).toBe(TAB_HOST_ID);
+  });
+
+  describe("a chat on another person's computer", () => {
+    // Another person's computer is in no list of this person's.
+    beforeEach(() => {
+      dialogMocks.directoryHosts = [directoryEntry(OTHER_HOST_ID, "Own host")];
+    });
+
+    it("starts on this window's computer and forks there", async () => {
+      mountTestSelectionAuthority({
+        hosts: [
+          {
+            hostId: OTHER_HOST_ID,
+            kind: "local",
+            teamOwned: false,
+            route: "relay" as const,
+          },
+        ],
+        localHostId: OTHER_HOST_ID,
+        readyComputers: [OTHER_HOST_ID],
+      });
+      renderDialog(forkTarget({}), ignoreOpenChange);
+
+      expect(selectedHostScopeHostId()).toBe(OTHER_HOST_ID);
+      const request = await submitFork();
+      expect(request.hostId).toBe(OTHER_HOST_ID);
+      expect(dialogMocks.lastCreateClient).toBe(OTHER_HOST_CLIENT);
+    });
+
+    it("holds Fork until an own computer is picked while none serves the window", () => {
+      renderDialog(forkTarget({}), ignoreOpenChange);
+      fillTitle();
+
+      expect(selectedHostScopeHostId()).toBe(TAB_HOST_ID);
+      expect(forkButton().disabled).toBe(true);
+
+      fireEvent.click(screen.getByTestId(`fork-host-${OTHER_HOST_ID}`));
+      expect(forkButton().disabled).toBe(false);
+    });
   });
 
   it("a null-boundary target preselected onto a remote host submits a latest-boundary forkSource carrying the source owner", async () => {

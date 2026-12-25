@@ -6,7 +6,7 @@
  * `createStreamProxyHost`, and the assertion is on what the RECORDING CLIENT -
  * standing in for the socket, the one thing a suite cannot have - actually saw.
  *
- * That chain is the claim worth pinning. The four wrappers all declare
+ * That chain is the claim worth pinning. The three wrappers all declare
  * `wsStreamClient: IStreamClient<HostStreamRpcRegistry>`, so the proxy is
  * type-substitutable for the real client; whether it is BEHAVIOURALLY
  * substitutable is what these tests answer.
@@ -17,7 +17,6 @@ import { createStreamProxyHost } from "@traycer-clients/shared/replica-runtime/w
 import { createRecordingStreamClient } from "@traycer-clients/shared/replica-runtime/worker/test-support/recording-stream-client";
 import {
   INERT_ARTIFACT_CALLBACKS,
-  INERT_LEGACY_CALLBACKS,
   INERT_STATE_CALLBACKS,
   INERT_STATUS_CALLBACKS,
 } from "../test-support/epic-stream-callback-fixtures";
@@ -40,14 +39,7 @@ function proxied() {
           worker.deliverFrame(event.frame);
           return;
         case "stream/status":
-          worker.deliverStatus(
-            event.status.streamId,
-            event.status.status,
-            event.status.reason,
-            event.status.retryCause,
-            event.status.continuity,
-            event.status.openRequestSent,
-          );
+          worker.deliverStatus(event.status);
           return;
         default:
           return;
@@ -59,25 +51,6 @@ function proxied() {
 }
 
 describe("buildProxiedStreamFactories", () => {
-  it("opens the legacy arm's subscription on the PROXY", () => {
-    const { recording, worker } = proxied();
-    const factories = buildProxiedStreamFactories({
-      streams: worker.client,
-      support: () => "unknown",
-      subscribeSupport: () => () => {},
-      unaries: absentLaneUnaries(),
-    });
-
-    factories.streamClientFactory("epic-1", INERT_LEGACY_CALLBACKS, () => null);
-
-    // The wrapper reached a real session through the real proxy host. Asserting
-    // on the recording client rather than on the worker's own bookkeeping is
-    // what makes this end-to-end: the worker could open a stream nobody serves
-    // and look identical from its own side.
-    expect(recording.opened()).toHaveLength(1);
-    expect(recording.opened()[0]?.method).toBe("epic.subscribe");
-  });
-
   it("opens all three lanes on the same proxied client", () => {
     const { recording, worker } = proxied();
     const factories = buildProxiedStreamFactories({
@@ -87,10 +60,13 @@ describe("buildProxiedStreamFactories", () => {
       unaries: absentLaneUnaries(),
     });
     const lanes = factories.laneSelection;
-    expect(lanes).not.toBeNull();
-    if (lanes === null) return;
 
-    lanes.stateStreamClientFactory("epic-1", INERT_STATE_CALLBACKS, () => null);
+    lanes.stateStreamClientFactory(
+      "epic-1",
+      INERT_STATE_CALLBACKS,
+      () => null,
+      undefined,
+    );
     lanes.statusStreamClientFactory("epic-1", INERT_STATUS_CALLBACKS);
     lanes.artifactStreamClientFactory({
       epicId: "epic-1",
@@ -125,10 +101,10 @@ describe("buildProxiedStreamFactories", () => {
     // On main this read casts the method to the registry's key type. Here it is
     // a lookup in a replicated snapshot: an unknown method answers `"unknown"`,
     // which selection already treats as "not a selection".
-    expect(factories.laneSelection?.support("epic.state.subscribe")).toBe(
+    expect(factories.laneSelection.support("epic.state.subscribe")).toBe(
       "supported",
     );
-    expect(factories.laneSelection?.support("not.a.method")).toBe("unknown");
+    expect(factories.laneSelection.support("not.a.method")).toBe("unknown");
     expect(seen).toEqual(["epic.state.subscribe", "not.a.method"]);
   });
 
@@ -141,7 +117,7 @@ describe("buildProxiedStreamFactories", () => {
       unaries: absentLaneUnaries(),
     });
     const statuses: string[] = [];
-    factories.laneSelection?.statusStreamClientFactory("epic-1", {
+    factories.laneSelection.statusStreamClientFactory("epic-1", {
       ...INERT_STATUS_CALLBACKS,
       onConnectionStatus: (status) => statuses.push(status),
     });

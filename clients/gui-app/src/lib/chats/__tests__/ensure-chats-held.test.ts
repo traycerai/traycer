@@ -11,6 +11,7 @@ import {
 import { useAuthStore } from "@/stores/auth/auth-store";
 import type { OpenedStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import {
+  answerListUnchanged,
   allAbsent,
   createLookupHost,
   LOOKUP_VIEWER,
@@ -28,7 +29,7 @@ let detach: () => void;
 beforeEach(() => {
   signInLookupViewer(LOOKUP_VIEWER);
   session = openLookupSession();
-  host = createLookupHost(13, LOOKUP_VIEWER);
+  host = createLookupHost(17, LOOKUP_VIEWER);
   detach = attachChatLookupTransport(session.store, host.transport);
 });
 
@@ -98,9 +99,7 @@ describe("reading chats by id", () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(host.requests.slice(3)).toEqual([["control"]]);
 
-    session.store.setState({
-      chatRecordListAnswerSequence: state.chatRecordListAnswerSequence + 1,
-    });
+    answerListUnchanged(session.store);
     ensureChatsHeld(session.store, ["flaky"]);
     await vi.advanceTimersByTimeAsync(0);
     expect(host.requests[4]).toEqual(["flaky"]);
@@ -164,10 +163,7 @@ describe("reading chats by id", () => {
       ["thread-root"],
     ]);
 
-    session.store.setState({
-      chatRecordListAnswerSequence:
-        session.store.getState().chatRecordListAnswerSequence + 1,
-    });
+    answerListUnchanged(session.store);
     ensureChatsHeld(session.store, ["control"]);
     await vi.advanceTimersByTimeAsync(0);
     expect(host.requests.slice(4)).toEqual([["control"]]);
@@ -212,10 +208,7 @@ describe("reading chats by id", () => {
       ["shared-parent"],
       ["shared-parent"],
     ]);
-    session.store.setState({
-      chatRecordListAnswerSequence:
-        session.store.getState().chatRecordListAnswerSequence + 1,
-    });
+    answerListUnchanged(session.store);
 
     ensureChatsHeld(session.store, ["first"]);
     await vi.advanceTimersByTimeAsync(0);
@@ -258,10 +251,7 @@ describe("reading chats by id", () => {
     await vi.advanceTimersByTimeAsync(31_000);
     expect(host.requests).toEqual([["t1"], ["x"], ["x"], ["x"]]);
     xFails = false;
-    session.store.setState({
-      chatRecordListAnswerSequence:
-        session.store.getState().chatRecordListAnswerSequence + 1,
-    });
+    answerListUnchanged(session.store);
 
     ensureChatsHeld(session.store, ["t2"]);
     await vi.waitFor(() => {
@@ -326,10 +316,7 @@ describe("reading chats by id", () => {
       expect(session.store.getState().chats.byId.H).toBeDefined();
     });
     qFails = false;
-    session.store.setState({
-      chatRecordListAnswerSequence:
-        session.store.getState().chatRecordListAnswerSequence + 1,
-    });
+    answerListUnchanged(session.store);
 
     ensureChatsHeld(session.store, ["T"]);
     ensureChatParentsHeld(session.store, [{ chatId: "H", parentId: "P" }]);
@@ -366,21 +353,20 @@ describe("reading chats by id", () => {
     await vi.advanceTimersByTimeAsync(31_000);
     await vi.advanceTimersByTimeAsync(31_000);
     expect(host.requests).toEqual([["t"], ["x"], ["p"], ["p"], ["p"]]);
-    session.store.setState({
-      chatRecordListAnswerSequence:
-        session.store.getState().chatRecordListAnswerSequence + 1,
-    });
+    answerListUnchanged(session.store);
 
-    session.store.getState().applyChatRecordRefDelta(
-      {
-        kind: "upsert",
-        epicId: session.store.getState().epicId,
-        record: lookupRow("x", {
-          archived: true,
-          archivedAt: 5,
-          parentChatId: "p",
-        }),
-      },
+    session.store.getState().applyChatRecordRefDeltas(
+      [
+        {
+          kind: "upsert",
+          epicId: session.store.getState().epicId,
+          record: lookupRow("x", {
+            archived: true,
+            archivedAt: 5,
+            parentChatId: "p",
+          }),
+        },
+      ],
       LOOKUP_VIEWER,
     );
 
@@ -412,10 +398,7 @@ describe("reading chats by id", () => {
     await vi.advanceTimersByTimeAsync(31_000);
     await vi.advanceTimersByTimeAsync(31_000);
     expect(host.requests).toEqual([["t"], ["x"], ["p"], ["p"], ["p"]]);
-    session.store.setState({
-      chatRecordListAnswerSequence:
-        session.store.getState().chatRecordListAnswerSequence + 1,
-    });
+    answerListUnchanged(session.store);
 
     ensureChatParentsHeld(session.store, [{ chatId: "x", parentId: "p" }]);
     await vi.advanceTimersByTimeAsync(0);
@@ -553,12 +536,14 @@ describe("reading chats by id", () => {
         notChat: [],
       });
 
-      session.store.getState().applyChatRecordRefDelta(
-        {
-          kind: "upsert",
-          epicId: session.store.getState().epicId,
-          record: lookupRow("terminal-1", { pendingMove: false }),
-        },
+      session.store.getState().applyChatRecordRefDeltas(
+        [
+          {
+            kind: "upsert",
+            epicId: session.store.getState().epicId,
+            record: lookupRow("terminal-1", { pendingMove: false }),
+          },
+        ],
         LOOKUP_VIEWER,
       );
       ensureChatsHeld(session.store, ["terminal-1"]);
@@ -583,6 +568,8 @@ describe("reading chats by id", () => {
               title: "Other",
               publicId: null,
               pendingMove: false,
+              ownerEpoch: 0,
+              runSettingsSummary: null,
             },
           ],
           null,
@@ -651,13 +638,13 @@ describe("reading chats by id", () => {
 
   it("sends nothing to a host below the minor that serves reads by id", async () => {
     recordNegotiatedHostManifest(host.hostId, {
-      "epic.listChatRecords": { major: 1, minor: 12 },
+      "epic.listChatRecords": { major: 1, minor: 16 },
     });
     ensureChatsHeld(session.store, ["dropped"]);
     // The pump was queued before this continuation, so it has run.
     await Promise.resolve();
     recordNegotiatedHostManifest(host.hostId, {
-      "epic.listChatRecords": { major: 1, minor: 13 },
+      "epic.listChatRecords": { major: 1, minor: 17 },
     });
 
     ensureChatsHeld(session.store, ["read"]);

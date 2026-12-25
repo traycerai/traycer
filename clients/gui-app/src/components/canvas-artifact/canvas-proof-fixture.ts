@@ -1,25 +1,68 @@
-import * as Y from "yjs";
-import { Awareness } from "y-protocols/awareness";
-import {
-  applyCanvasJson,
-  openCanvasLayout,
-  type CanvasBoard,
-} from "@traycer/protocol/persistence/epic/canvas-layout";
+import type { IStreamSession } from "@traycer/protocol/host-transport/stream-session";
+import { CANVAS_SUBSCRIBE_NUMBERED_EDITS_MINOR } from "@traycer/protocol/host/epic/canvas-subscribe";
+import type { CanvasLayoutSnapshot } from "@traycer/protocol/persistence/epic/canvas-layout";
 import type { ArtifactObjectRef } from "@traycer/protocol/persistence/epic/artifacts";
 import type { ArtifactProjection } from "@/stores/epics/open-epic/types";
 import type { CanvasArtifactFixture } from "./canvas-surface-context";
+import { RecordsCanvasLayoutStore } from "./records-canvas-layout-store";
+
+/**
+ * The canvas on a server that sends it once and answers no edit. The store
+ * shows unanswered edits on top, so every change stays until the page closes.
+ */
+export function openProofCanvas(
+  artifactId: string,
+  layout: CanvasLayoutSnapshot,
+): RecordsCanvasLayoutStore {
+  const session: IStreamSession = {
+    sendClientFrame: () => undefined,
+    onServerFrame: (handler) =>
+      handler(
+        {
+          kind: "snapshot",
+          hasBinaryPayload: false,
+          artifactId,
+          snapshot: layout,
+          canUndo: false,
+          canRedo: false,
+          revision: 1,
+          byteLength: 0,
+          tooLarge: false,
+          readOnly: false,
+          position: 1,
+          answeredEditSeq: 0,
+          savedEditSeq: 0,
+          restoreEpoch: "canvas-proof",
+        },
+        null,
+      ),
+    onStatusChange: () => undefined,
+    requestReconnect: () => undefined,
+    hasSentOpenRequest: () => true,
+    getNegotiatedSchemaVersion: () => ({
+      major: 1,
+      minor: CANVAS_SUBSCRIBE_NUMBERED_EDITS_MINOR,
+    }),
+    close: () => undefined,
+  };
+  const store = new RecordsCanvasLayoutStore("canvas-proof", artifactId);
+  store.setPeer({
+    hostId: "canvas-proof",
+    client: { subscribeWithParamsProvider: () => session },
+  });
+  return store;
+}
+
 export interface CanvasProofFixture {
   readonly artifact: ArtifactProjection;
-  readonly binding: CanvasArtifactFixture;
-  readonly dispose: () => void;
+  readonly layout: CanvasLayoutSnapshot;
+  readonly binding: Omit<CanvasArtifactFixture, "store">;
 }
 export function createCanvasProofFixture(): CanvasProofFixture {
-  const doc = new Y.Doc();
-  const awareness = new Awareness(doc);
   const artifactId = "canvas-surface-proof";
   const files: Record<string, ArtifactObjectRef> = {};
   const blobs = new Map<string, Uint8Array>();
-  const boards: Record<string, CanvasBoard> = {};
+  const boards: Record<string, CanvasLayoutSnapshot["boards"][string]> = {};
   const encoder = new TextEncoder();
   for (let index = 0; index < 12; index++) {
     const path = `boards/screen-${index + 1}.html`;
@@ -43,6 +86,7 @@ export function createCanvasProofFixture(): CanvasProofFixture {
       title,
       page: index < 10 ? "flow" : "details",
       is_interactive: index === 1,
+      pos: String(index).padStart(2, "0"),
     };
   }
   const svg = encoder.encode(
@@ -56,56 +100,53 @@ export function createCanvasProofFixture(): CanvasProofFixture {
     mediaType: "image/svg+xml",
     status: "local-only",
   };
-  applyCanvasJson(
-    openCanvasLayout(doc, artifactId),
-    {
-      v: 1,
-      title: "Project flow",
-      pages: [
-        { id: "flow", name: "Flow" },
-        { id: "details", name: "Details" },
-      ],
-      boards,
-      notes: {
-        title: {
-          type: "title",
-          x: 0,
-          y: -150,
-          w: 500,
-          h: 70,
-          text: "From idea to project",
-        },
-        sticky: {
-          type: "sticky",
-          x: -260,
-          y: 30,
-          w: 200,
-          h: 160,
-          text: "Keep the first step simple.",
-        },
-        arrow: {
-          type: "arrow",
-          x: 480,
-          y: 180,
-          x2: 560,
-          y2: 180,
-          w: 80,
-          h: 12,
-        },
-        image: {
-          type: "image",
-          x: -260,
-          y: 250,
-          w: 200,
-          h: 120,
-          src: "assets/image.svg",
-          text: "Reference",
-        },
+  const layout: CanvasLayoutSnapshot = {
+    v: 1,
+    title: "Project flow",
+    pages: [
+      { id: "flow", name: "Flow", pos: "0" },
+      { id: "details", name: "Details", pos: "1" },
+    ],
+    boards,
+    notes: {
+      title: {
+        type: "title",
+        x: 0,
+        y: -150,
+        w: 500,
+        h: 70,
+        text: "From idea to project",
       },
-      order: Object.keys(boards),
+      sticky: {
+        type: "sticky",
+        x: -260,
+        y: 30,
+        w: 200,
+        h: 160,
+        text: "Keep the first step simple.",
+      },
+      arrow: {
+        type: "arrow",
+        x: 480,
+        y: 180,
+        x2: 560,
+        y2: 180,
+        w: 80,
+        h: 12,
+      },
+      image: {
+        type: "image",
+        x: -260,
+        y: 250,
+        w: 200,
+        h: 120,
+        src: "assets/image.svg",
+        text: "Reference",
+      },
     },
-    { baseline: null, protectedBoardPaths: [] },
-  );
+    order: Object.keys(boards),
+    extra: {},
+  };
   const artifact: ArtifactProjection = {
     id: artifactId,
     kind: "canvas",
@@ -122,9 +163,8 @@ export function createCanvasProofFixture(): CanvasProofFixture {
   };
   return {
     artifact,
+    layout,
     binding: {
-      doc,
-      awareness,
       treePath: "canvas-proof",
       user: { name: "You", color: "#14b8a6" },
       resolveOutsideReference: () => null,
@@ -139,33 +179,6 @@ export function createCanvasProofFixture(): CanvasProofFixture {
           mediaType: hash === sha256 ? "image/svg+xml" : "text/html",
         });
       },
-    },
-    dispose: () => {
-      awareness.destroy();
-      doc.destroy();
-    },
-  };
-}
-
-/** Allocate live Yjs/awareness resources at subscription, including Strict Mode remounts. */
-export function createCanvasProofStore() {
-  let current: CanvasProofFixture | null = null;
-  const listeners = new Set<() => void>();
-  return {
-    getSnapshot: (): CanvasProofFixture | null => current,
-    subscribe: (notify: () => void): (() => void) => {
-      listeners.add(notify);
-      if (current === null) {
-        current = createCanvasProofFixture();
-        for (const listener of listeners) listener();
-      }
-      return () => {
-        listeners.delete(notify);
-        if (listeners.size === 0) {
-          current?.dispose();
-          current = null;
-        }
-      };
     },
   };
 }

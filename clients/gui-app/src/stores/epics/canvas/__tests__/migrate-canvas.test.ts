@@ -11,9 +11,16 @@
  * input), the result always satisfies the tiles/tree/sizes invariants, and the
  * current-shape round-trip (`parse(serialize(state))`) deep-equals the input.
  */
+import {
+  savedMarkOf,
+  tileSavedWithMark,
+} from "@/components/task-bots/__tests__/chat-mark-fixture";
+import { UNKNOWN_HOST_PLACEHOLDER } from "@/lib/host/constants";
+import { makePublishedChatTileRef } from "@/stores/epics/canvas/tile-schema/published-chat-tile";
 import { describe, expect, it } from "vitest";
 import {
   parseCanvasByTabId,
+  parseDesktopEpicCanvasState,
   parseEpicCanvasState,
   serializeEpicCanvasState,
   serializeTileNode,
@@ -30,9 +37,12 @@ import type { TileGroup, TilePane } from "@/stores/epics/canvas/tile-tree";
 import {
   CHAT_A,
   GIT_FILE_B,
+  SPEC_A,
   SPEC_B,
   TICKET_C,
+  TEST_HOST_ID,
   expectCanvasInvariants,
+  pane,
   reachableInstanceIds,
 } from "./canvas-test-fixtures";
 
@@ -46,6 +56,61 @@ function requireParse(value: unknown): EpicCanvasState {
   if (parsed === null) throw new Error("expected a parsed canvas");
   return parsed;
 }
+
+const PUBLISHED_COPY = makePublishedChatTileRef({
+  taskId: "task-1",
+  chatId: "chat-a",
+  ownerUserId: "owner-1",
+  ownerHostId: TEST_HOST_ID,
+  name: "Copy",
+  hostId: TEST_HOST_ID,
+});
+
+const FULL_BOT_MARK: DesktopJsonValue = {
+  kind: "bot",
+  appearance: {
+    mark: { kind: "mascot", shape: "cat" },
+    color: "#e5484d",
+    eyewear: "round",
+    accessory: "bow",
+    createdColor: "#30a46c",
+  },
+};
+
+describe("a chat tile's remembered mark", () => {
+  it.each<{
+    readonly tile: EpicCanvasTileRef;
+    readonly mark: DesktopJsonValue;
+  }>([
+    { tile: CHAT_A, mark: FULL_BOT_MARK },
+    { tile: CHAT_A, mark: { kind: "bot", appearance: null } },
+    { tile: PUBLISHED_COPY, mark: FULL_BOT_MARK },
+    { tile: PUBLISHED_COPY, mark: { kind: "thread" } },
+    { tile: PUBLISHED_COPY, mark: { kind: "agent" } },
+  ])(
+    "survives a save and a load on a $tile.type tile: $mark",
+    ({ tile, mark }) => {
+      const loaded = tileSavedWithMark(tile, mark);
+
+      expect(savedMarkOf(tileSavedWithMark(tile, savedMarkOf(loaded)))).toEqual(
+        mark,
+      );
+    },
+  );
+
+  // Guards: an older build drops any mark, so these pass there too.
+  it.each<{ readonly saved: string; readonly mark: DesktopJsonValue }>([
+    { saved: "an unknown kind", mark: { kind: "squad" } },
+    {
+      saved: "a damaged look",
+      mark: { kind: "bot", appearance: { color: 7 } },
+    },
+    { saved: "something that is no mark", mark: "bot" },
+  ])("loses only the mark, keeping the tile, for $saved", ({ mark }) => {
+    expect(tileSavedWithMark(CHAT_A, mark)).toEqual(CHAT_A);
+    expect(tileSavedWithMark(PUBLISHED_COPY, mark)).toEqual(PUBLISHED_COPY);
+  });
+});
 
 describe("parseEpicCanvasState", () => {
   it("returns null only for non-object input", () => {
@@ -181,6 +246,61 @@ describe("parseEpicCanvasState", () => {
 });
 
 describe("parseEpicCanvasState current N-ary round-trip", () => {
+  it("restores long chat ids under their cloud id and leaves terminal ids alone", () => {
+    const phaseChatId =
+      "0b6f0c1e-7d52-4c3a-9a11-2f5d8e4b7c90-phase-conversation";
+    const cloudChatId = "c8f38387-e5f8-5019-8f4f-a609a3f4f27e";
+    const ordinaryChatId = "4b3d6e4a-3cc1-4f32-8ef3-8ed5b1666fc7";
+    const phaseChat = { ...CHAT_A, id: phaseChatId };
+    const ordinaryChat = {
+      ...CHAT_A,
+      id: ordinaryChatId,
+      instanceId: "inst-ordinary-chat",
+    };
+    const terminal = {
+      id: phaseChatId,
+      instanceId: "inst-terminal",
+      type: "terminal",
+      name: "Terminal",
+      hostId: TEST_HOST_ID,
+      cwd: "/repo",
+    };
+    const pane: TilePane = {
+      kind: "pane",
+      id: "pane-restored-chat-ids",
+      tabInstanceIds: [
+        phaseChat.instanceId,
+        ordinaryChat.instanceId,
+        terminal.instanceId,
+      ],
+      activeTabId: phaseChat.instanceId,
+      previewTabId: null,
+      activationHistory: [phaseChat.instanceId],
+    };
+
+    const restored = requireParse({
+      root: serializeTileNode(pane),
+      activePaneId: pane.id,
+      tilesByInstanceId: {
+        [phaseChat.instanceId]: ser(phaseChat),
+        [ordinaryChat.instanceId]: ser(ordinaryChat),
+        [terminal.instanceId]: terminal,
+      },
+      sizesByGroupId: {},
+    });
+
+    expect(restored.tilesByInstanceId[phaseChat.instanceId]?.id).toBe(
+      cloudChatId,
+    );
+    expect(restored.tilesByInstanceId[ordinaryChat.instanceId]?.id).toBe(
+      ordinaryChatId,
+    );
+    expect(restored.tilesByInstanceId[terminal.instanceId]?.id).toBe(
+      phaseChatId,
+    );
+    expectCanvasInvariants(restored);
+  });
+
   it("restores a persisted agent conversation tab after a restart", () => {
     const ref = makeAgentConversationTileRef({
       epicId: "epic-restored-conversation",
@@ -420,5 +540,44 @@ describe("parseCanvasByTabId", () => {
     if (canvas.root?.kind !== "pane") throw new Error("expected pane");
     expect(canvas.root.activationHistory).toEqual([CHAT_A.instanceId]);
     expectCanvasInvariants(canvas);
+  });
+});
+
+describe("a chat that is still opening, in the saved canvas", () => {
+  const opening: EpicCanvasTileRef = {
+    type: "chat-opening",
+    id: "chat-opening-1",
+    instanceId: "inst-opening",
+    name: "New chat",
+    hostId: UNKNOWN_HOST_PLACEHOLDER,
+  };
+  const held: EpicCanvasState = {
+    root: pane("pane-1", [SPEC_A.instanceId, opening.instanceId]),
+    activePaneId: "pane-1",
+    tilesByInstanceId: {
+      [SPEC_A.instanceId]: SPEC_A,
+      [opening.instanceId]: opening,
+    },
+    sizesByGroupId: {},
+  };
+
+  it("stays in the window that holds it when desktop echoes the save", () => {
+    const echoed = parseDesktopEpicCanvasState(
+      serializeEpicCanvasState(held),
+      held,
+    );
+
+    expect(echoed?.tilesByInstanceId[opening.instanceId]).toEqual(opening);
+    expect(echoed === null ? [] : reachableInstanceIds(echoed)).toEqual([
+      SPEC_A.instanceId,
+      opening.instanceId,
+    ]);
+  });
+
+  it("is not there for a window that reads the save without holding it", () => {
+    const fresh = requireParse(serializeEpicCanvasState(held));
+
+    expect(reachableInstanceIds(fresh)).toEqual([SPEC_A.instanceId]);
+    expectCanvasInvariants(fresh);
   });
 });

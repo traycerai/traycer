@@ -14,6 +14,7 @@ import {
   extendBodyCarryBatch,
   stageBodyCarries,
 } from "../stage-body-carries";
+import { NO_SESSION_RECORDS, type SessionRecords } from "../../session-records";
 import { inspectBodyCarrySources } from "../body-carry-source-reader";
 
 const artifactId = "steps-artifact";
@@ -206,6 +207,61 @@ it("reports a carry the candidate cannot hold as unplaced, and an extension with
   expect(retried.getXmlFragment(bodyName).toJSON()).toBe(
     "<paragraph>published wordsab</paragraph>",
   );
+});
+
+it("starts over where the next key deletes a held one no server told of", () => {
+  const { carries } = heldCarries(3, ["a", "b", "<"]);
+  const [a, b, backspace] = carries;
+  const seed = withParagraph(doc(rebuiltSeedClient, null), "published words");
+  const authority = Y.snapshot(seed);
+  function heldTwo(records: SessionRecords) {
+    const candidate = new Y.Doc({ guid: "served" });
+    Y.applyUpdate(candidate, Y.encodeStateAsUpdate(seed));
+    const batch = new BodyCarryBatch(
+      artifactId,
+      { candidate, authority, attempt: new BodyCarryAttempt(), records },
+      inspectBodyCarrySources(
+        artifactId,
+        carries.map(({ source }) => source),
+      ).intervals,
+      authority,
+    );
+    batch.stage([a, b]);
+    return batch;
+  }
+  expect(heldTwo(NO_SESSION_RECORDS).extends([backspace])).toBe(false);
+  const nothingArrived = new Map([[guid, [Y.emptySnapshot]]]);
+  expect(heldTwo(nothingArrived).extends([backspace])).toBe(true);
+
+  const candidate = new Y.Doc({ guid: "served" });
+  Y.applyUpdate(candidate, Y.encodeStateAsUpdate(seed));
+  const attempt = new BodyCarryAttempt();
+  stageBodyCarries(artifactId, { candidate, authority, attempt }, carries);
+  expect(leaf(candidate).toJSON()).toBe("published wordsa");
+});
+
+it("starts over where the next key deletes a letter no held edit typed", () => {
+  const { carries } = heldCarries(3, ["a", "<", "<"]);
+  const seed = withParagraph(doc(rebuiltSeedClient, null), "published words");
+  const authority = Y.snapshot(seed);
+  function heldTwo(records: SessionRecords) {
+    const candidate = new Y.Doc({ guid: "served" });
+    Y.applyUpdate(candidate, Y.encodeStateAsUpdate(seed));
+    const batch = new BodyCarryBatch(
+      artifactId,
+      { candidate, authority, attempt: new BodyCarryAttempt(), records },
+      inspectBodyCarrySources(
+        artifactId,
+        carries.map(({ source }) => source),
+      ).intervals,
+      authority,
+    );
+    batch.stage(carries.slice(0, 2));
+    return batch;
+  }
+  expect(heldTwo(NO_SESSION_RECORDS).extends([carries[2]])).toBe(false);
+  const nothingArrived = new Map([[guid, [Y.emptySnapshot]]]);
+  expect(heldTwo(nothingArrived).extends([carries[2]])).toBe(true);
 });
 
 /**

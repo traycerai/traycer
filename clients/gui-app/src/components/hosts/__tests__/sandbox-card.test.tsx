@@ -1,4 +1,12 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import type { ReactNode } from "react";
 import {
   act,
@@ -9,6 +17,7 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
+import { formatSandboxDate } from "@/lib/sandboxes/sandbox-row-lines";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   DropdownMenu,
@@ -18,6 +27,7 @@ import {
 import { HOST_SANDBOX_STATES } from "@traycer/protocol/host/host-status";
 import type { HostListItem } from "@traycer/protocol/host/host-status";
 import type { SandboxEgressEvent } from "@traycer/protocol/host/sandbox-egress";
+import type { SandboxPolicyObservation } from "@/hooks/sandboxes/use-sandbox-egress-events";
 import type {
   SandboxGrant,
   SandboxGrantsSummary,
@@ -26,12 +36,14 @@ import { hostListItemToDirectoryEntry } from "@traycer-clients/shared/host-clien
 import type {
   SandboxCatalogue,
   SandboxCost,
+  SandboxSummary,
   UserSandboxCost,
 } from "@traycer/protocol/host/sandbox-control";
 import {
   frozenDestroyAt,
   type SandboxRunwayWarning,
 } from "@/lib/sandboxes/sandbox-balance";
+import { SANDBOX_REFUSAL_CODE_BUSY } from "@traycer/protocol/host/sandbox-control";
 import {
   createFakeSandboxBinding,
   refusal,
@@ -45,7 +57,20 @@ import {
   expectGrowingRestingAwakeRateCard,
   GROWING_RESTING_CARD_OVERRIDES,
 } from "@/components/hosts/__tests__/sandbox-growing-card-test-support";
+import { sandboxQueryKeys } from "@/lib/query-keys";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { ConfigurationSourceContext } from "@/components/settings/environment/configuration-source";
+import { teamConfigSource } from "@/components/settings/panels/__tests__/team-config-source-fixture";
+import { observeSandboxSetup } from "@/lib/host/return-watch";
+import {
+  nextListRead,
+  recordSetupRead,
+  useSetupAfter,
+} from "@/hooks/sandboxes/use-sandbox-setup-held";
+import {
+  offlineSandboxHost,
+  sandboxHostEntry,
+} from "@/lib/sandboxes/__tests__/sandbox-host-directory-fixture";
 import { SANDBOX_VERB_FETCH_TIMEOUT_MS } from "@traycer-clients/shared/host-client/sandbox-control";
 
 const WINDOWS_SANDBOX_LIMITATION =
@@ -70,7 +95,10 @@ const mocks = vi.hoisted(() => ({
   costs: null as UserSandboxCost | null,
   warning: { kind: "none" } as SandboxRunwayWarning,
   /** What `useSandboxEgressEvents` returns; the hook spy records its argument. */
-  egressEvents: [] as readonly SandboxEgressEvent[],
+  egressEvents: {
+    events: [] as readonly SandboxEgressEvent[],
+    applied: null as SandboxPolicyObservation | null,
+  },
   useEgressEvents: vi.fn<(hostId: string | null) => void>(),
   /** What `useHostSupportsMethod` answers for every method. */
   supportsMethod: false,
@@ -81,8 +109,15 @@ const mocks = vi.hoisted(() => ({
   /** What `useSandboxGrants` returns; the hook spy records its argument. */
   grantsData: undefined as SandboxGrantsSummary | null | undefined,
   grantsError: false,
+  grantsFetchStatus: "idle" as "idle" | "paused" | "fetching",
   grantsFetching: false,
-  grantsRefetch: vi.fn<() => void>(),
+  grantsSuccess: false,
+  grantsRefetch: vi.fn<
+    () => Promise<{
+      data: SandboxGrantsSummary | null | undefined;
+      isSuccess: boolean;
+    }>
+  >(),
   useGrants:
     vi.fn<(environmentId: string | null, hostId: string | null) => void>(),
   openEnvironmentPage:
@@ -135,7 +170,10 @@ vi.mock("@/hooks/sandboxes/use-sandbox-grants-query", () => ({
     return {
       data: mocks.grantsData,
       isError: mocks.grantsError,
+      fetchStatus: mocks.grantsFetchStatus,
       isFetching: mocks.grantsFetching,
+      isSuccess: mocks.grantsSuccess,
+      isEnabled: true,
       refetch: mocks.grantsRefetch,
     };
   },
@@ -175,6 +213,13 @@ vi.mock("@/hooks/home-focus/use-focus-model", async () => {
     await import("@/lib/home-focus/build-focus-model");
   return { useFocusModel: () => EMPTY_FOCUS_MODEL };
 });
+// The sandbox's own host answers this one; `useSandboxSettingsStatus` has its own tests.
+vi.mock("@/hooks/sandboxes/use-sandbox-settings-status", () => ({
+  useSandboxSettingsStatus: () => ({ data: undefined }),
+}));
+vi.mock("@/hooks/sandboxes/use-sandbox-cost-query", () => ({
+  useSandboxCost: () => ({ data: undefined, isLoading: false }),
+}));
 vi.mock("@/hooks/sandboxes/use-sandbox-runway-warning", () => ({
   useSandboxRunwayWarning: () => mocks.warning,
 }));
@@ -201,12 +246,29 @@ import {
   buildHostScopeOptions,
   type HostScopeSandbox,
 } from "@/components/settings/host-scope/host-scope-model";
+import { setSystemTabModalApi } from "@/stores/tabs/system-tab-modal-bridge";
+import { systemTabModalApiFixture } from "@/stores/tabs/__tests__/system-tab-modal-api-fixture";
 
 const NAME = "build-box";
-const TEAM_AUTOMATION_PRICE = { awakeMc: 120, suspendedMc: 40, stoppedMc: 20 };
+const AUTOMATION_PRICE = { awakeMc: 120, suspendedMc: 40, stoppedMc: 20 };
 
-function renderCard(sandbox: HostScopeSandbox): void {
-  renderCardOnHost(sandbox, null, "online");
+/** The card's GitHub block: one list item per line, with no bare GitHub label above them. */
+function expectGithubLines(lines: readonly string[]): void {
+  const block = screen.getByTestId("sandbox-card-github");
+  expect(block.closest("details:not([open])")).toBeNull();
+  expect(within(block).queryByText("GitHub", { exact: true })).toBeNull();
+  expect(within(block).queryByRole("heading")).toBeNull();
+  expect(block.querySelectorAll("ul")).toHaveLength(1);
+  expect(block.querySelector(":scope > ul")).not.toBeNull();
+  expect(
+    within(block)
+      .getAllByRole("listitem")
+      .map((item) => item.textContent),
+  ).toEqual(lines);
+}
+
+function renderCard(sandbox: HostScopeSandbox): () => void {
+  return renderCardOnHost(sandbox, null, "online");
 }
 
 function renderCardDestroyed(
@@ -220,11 +282,11 @@ function renderCardOnHost(
   sandbox: HostScopeSandbox,
   onDestroyed: (() => void) | null,
   hostState: HostHealthState,
-): void {
+): () => void {
   const queryClient = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
-  render(
+  const tree = () => (
     <QueryClientProvider client={queryClient}>
       <SandboxHeaderActions
         hostName="Host name"
@@ -240,8 +302,10 @@ function renderCardOnHost(
       {sandbox.summary === null ? null : (
         <HostOverviewSecretsTab hostState={hostState} sandbox={sandbox} />
       )}
-    </QueryClientProvider>,
+    </QueryClientProvider>
   );
+  const view = render(tree());
+  return () => view.rerender(tree());
 }
 
 function renderSandboxHeaderActions(
@@ -270,6 +334,7 @@ function sandboxOf(
 ): HostScopeSandbox {
   return {
     state,
+    registryState: state,
     frozen,
     summary: sandboxSummaryFixture({
       displayName: NAME,
@@ -341,17 +406,24 @@ function costToday(millicredits: number): SandboxCost {
 }
 
 beforeEach(() => {
+  useSetupAfter.setState(new Map(), true);
   mocks.binding = createFakeSandboxBinding();
   mocks.catalogue = null;
   mocks.costs = null;
   mocks.warning = { kind: "none" };
-  mocks.egressEvents = [];
+  mocks.egressEvents = {
+    events: [],
+    applied: null,
+  };
   mocks.supportsMethod = false;
   mocks.repairPending = false;
   mocks.grantsData = undefined;
   mocks.grantsError = false;
+  mocks.grantsFetchStatus = "idle";
   mocks.grantsFetching = false;
-  mocks.grantsRefetch.mockClear();
+  mocks.grantsSuccess = false;
+  mocks.grantsRefetch.mockReset();
+  mocks.grantsRefetch.mockResolvedValue({ data: undefined, isSuccess: false });
   mocks.openEnvironmentPage.mockClear();
   mocks.useGrants.mockClear();
   mocks.useEgressEvents.mockClear();
@@ -362,7 +434,40 @@ beforeEach(() => {
   mocks.toastWarning.mockClear();
   mocks.toastFromAuthError.mockClear();
 });
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  setSystemTabModalApi(null);
+});
+
+const FIRECRACKER_CATALOGUE: SandboxCatalogue = {
+  providers: [
+    {
+      provider: "firecracker",
+      os: ["linux"],
+      shape: {
+        cpuMin: 1,
+        cpuMax: 16,
+        cpuStep: 1,
+        memoryPerCpuMinMb: 1024,
+        memoryPerCpuMaxMb: 8192,
+        memoryMinMb: 1024,
+        memoryMaxMb: 65536,
+        memoryStepMb: 512,
+        diskMinMb: 10240,
+        diskMaxMb: 102400,
+        diskDefaultMb: 20480,
+      },
+      suspendFidelity: "memory",
+      stoppedStorage: "snapshot",
+      wakeClass: "resume",
+      shapes: null,
+      dockerInGuest: true,
+      creatable: true,
+      notCreatableReason: null,
+      regions: [],
+    },
+  ],
+};
 
 describe("per state", () => {
   const ACTIONS: Record<string, readonly string[]> = {
@@ -392,7 +497,7 @@ describe("per state", () => {
   });
 
   it.each([
-    ["creating", false, "This takes about 10 seconds once capacity is found."],
+    ["creating", false, "This takes about 10 seconds once there is room."],
     ["stopping", false, "Its disk is kept; running processes end."],
     [
       "stopped",
@@ -473,11 +578,19 @@ describe("per state", () => {
   it.each([
     [
       "start:firecracker-node-slot-unavailable",
-      "No room to start this sandbox right now. Try again in a few minutes.",
+      "No room to start this sandbox right now. Its files are safe.",
+    ],
+    [
+      "resume:firecracker-node-slot-unavailable",
+      "No room to start this sandbox right now. Its files are safe.",
     ],
     [
       "start:provider-timeout",
       "The last start didn't finish (SBX-0508). Start tries again.",
+    ],
+    [
+      "start:firecracker-node-template-mismatch",
+      "The sandbox image failed verification. The sandbox was stopped.",
     ],
   ])("shows the stopped row's explanation for %s", (failureCode, expected) => {
     renderCard(sandboxOf("stopped", false, { failureCode }));
@@ -511,7 +624,7 @@ describe("per state", () => {
     expect(actionTestIds()).toEqual(["sandbox-card-destroy"]);
   });
 
-  it("shows its shape, region, rate and idle rule, and the Created-by line only for a burst row", () => {
+  it("shows its shape, region, rate and idle rule, and who started it", () => {
     renderCard(
       sandboxOf("awake", false, {
         burst: true,
@@ -529,15 +642,137 @@ describe("per state", () => {
     expect(screen.queryByTestId("sandbox-card-region")).toBeNull();
     expect(screen.getByText("$0.12 an hour")).toBeTruthy();
     expect(screen.getByTestId("sandbox-card-idle").textContent).toBe(
-      "Destroyed after 2 h idle",
+      "Suspends after 2 h",
     );
-    expect(screen.getByText("An agent, for one task")).toBeDefined();
+    expect(screen.getByTestId("sandbox-card-started-by").textContent).toBe(
+      "An agent",
+    );
     cleanup();
 
     renderCard(sandboxOf("awake", false, { burst: false }));
-    expect(screen.queryByText("An agent, for one task")).toBeNull();
+    // No `createdBy`, and the teams are not read: it may be a team's.
+    expect(screen.queryByTestId("sandbox-card-started-by")).toBeNull();
     expect(screen.getByTestId("sandbox-card-idle").textContent).toBe(
-      "Suspends after 10 min idle",
+      "Suspends after 10 min",
+    );
+  });
+
+  it("says a setup build's sandbox is removed when the build ends, awake or kept, and still offers Suspend", () => {
+    renderCard(sandboxOf("awake", false, { burst: true, setupBuild: true }));
+    expect(screen.getByTestId("sandbox-card-idle").textContent).toBe(
+      "Removed when the setup build ends",
+    );
+    expect(screen.getByRole("button", { name: "Suspend" })).toBeTruthy();
+    cleanup();
+
+    renderCard(sandboxOf("awake", false, { burst: false, setupBuild: true }));
+    expect(screen.getByTestId("sandbox-card-idle").textContent).toBe(
+      "Removed when the setup build ends",
+    );
+  });
+
+  it.each([null, "boot-timeout", "stop:provider-error"])(
+    "gives a failed setup build's sandbox its build lifetime (%s)",
+    (failureCode) => {
+      renderCard(
+        sandboxOf("failed", false, {
+          burst: true,
+          setupBuild: true,
+          failureCode,
+        }),
+      );
+      expect(screen.getByTestId("sandbox-card-idle").textContent).toBe(
+        "Removed when the setup build ends",
+      );
+      cleanup();
+      renderCard(
+        sandboxOf("failed", false, {
+          burst: true,
+          setupBuild: false,
+          failureCode,
+        }),
+      );
+      expect(screen.getByTestId("sandbox-card-idle").textContent).toBe(
+        "Destroyed after 10 min",
+      );
+    },
+  );
+
+  const removalDate = Date.UTC(2027, 0, 15, 12);
+  const removalDay = formatSandboxDate(removalDate, true);
+
+  it.each([
+    [0, "Kept until you destroy it"],
+    [null, "Kept until you destroy it"],
+    [10_080, "Destroyed after 7 days"],
+  ] as const)(
+    "says how long a sandbox is kept asleep (resting period %s)",
+    (period, line) => {
+      renderCard(
+        sandboxOf("suspended", false, { destroyAfterRestingMinutes: period }),
+      );
+      expect(screen.getByTestId("sandbox-card-asleep").textContent).toBe(line);
+      expect(screen.queryByTestId("sandbox-card-destroyed-on")).toBeNull();
+    },
+  );
+
+  it.each([
+    { kind: "automation" },
+    { burst: true, setupBuild: true },
+    { withdrawalEndsAt: removalDate },
+    { burst: true, destroyAfterRestingMinutes: null },
+  ] as const)("says nothing about sleep for %o", (overrides) => {
+    renderCard(sandboxOf("stopped", false, overrides));
+    expect(screen.queryByTestId("sandbox-card-asleep")).toBeNull();
+  });
+
+  it.each([
+    { rowFrozen: true, summaryFrozen: false },
+    { rowFrozen: false, summaryFrozen: true },
+  ])(
+    "says nothing about sleep out of credits (row $rowFrozen, summary $summaryFrozen)",
+    ({ rowFrozen, summaryFrozen }) => {
+      renderCard(
+        sandboxOf("stopped", rowFrozen, {
+          frozen: summaryFrozen,
+          destroyAfterRestingMinutes: 10_080,
+        }),
+      );
+      expect(screen.queryByTestId("sandbox-card-asleep")).toBeNull();
+    },
+  );
+
+  it.each([
+    [false, `${removalDay} unless used`],
+    [true, removalDay],
+  ])("names the day it is destroyed (frozen: %s)", (frozen, line) => {
+    renderCard(sandboxOf("suspended", frozen, { destroyAt: removalDate }));
+    expect(screen.getByTestId("sandbox-card-destroyed-on").textContent).toBe(
+      line,
+    );
+  });
+
+  it.each([{ lifecycleFromRegistry: true }, { cachedListOnly: true }] as const)(
+    "names no destroy day after a failed list refresh (%o)",
+    (stale) => {
+      renderCard({
+        ...sandboxOf("suspended", false, { destroyAt: removalDate }),
+        ...stale,
+      });
+      expect(screen.queryByTestId("sandbox-card-destroyed-on")).toBeNull();
+    },
+  );
+
+  it("shows no keeps suffix on an agent's sandbox when the provider's suspend fidelity is unknown", () => {
+    mocks.catalogue = {
+      providers: FIRECRACKER_CATALOGUE.providers.map((provider) => ({
+        ...provider,
+        suspendFidelity: "future-fidelity",
+      })),
+    };
+    renderCard(sandboxOf("awake", false, { burst: true }));
+    expect(screen.getByTestId("sandbox-card-idle").textContent).toBe(
+      "Suspends after 10 min",
     );
   });
 
@@ -545,6 +780,10 @@ describe("per state", () => {
     ["guest-config", "Sandbox settings couldn't be applied."],
     ["canary", "The sandbox couldn't connect to Traycer."],
     ["guest-runtime-unavailable", "Sandbox setup isn't available right now."],
+    [
+      "disk-full",
+      "This sandbox's disk is full. Agents can't start here until you free up space.",
+    ],
     [
       "<b>broker</b> unreachable",
       "Settings did not apply. Agents can't start here until they do.",
@@ -570,6 +809,33 @@ describe("per state", () => {
     expect(
       screen.queryByTestId("sandbox-card-guest-config-failure"),
     ).toBeNull();
+  });
+
+  it.each([
+    [{ lowDiskFreeMb: 3072 }, "3 GB"],
+    [{ lowDiskFreeMb: 400 }, "400 MB"],
+    [{ lowDiskFreeMb: 0 }, "less than 100 MB"],
+  ])("warns of an almost full disk: %o", (overrides, left) => {
+    renderCard(sandboxOf("suspended", false, overrides));
+    expect(screen.getByTestId("sandbox-card-low-disk").textContent).toBe(
+      `This sandbox's disk is almost full: ${left} left.`,
+    );
+  });
+
+  it.each([
+    ["there is room", { lowDiskFreeMb: null }],
+    ["the server doesn't say", {}],
+    [
+      "the disk is full",
+      {
+        lowDiskFreeMb: 0,
+        guestConfigured: false,
+        guestConfigFailureReason: "disk-full",
+      },
+    ],
+  ])("shows no almost-full warning when %s", (_when, overrides) => {
+    renderCard(sandboxOf("awake", false, overrides));
+    expect(screen.queryByTestId("sandbox-card-low-disk")).toBeNull();
   });
 
   // The day the notice names is pinned where it is formatted, against both
@@ -657,44 +923,22 @@ describe("per state", () => {
     );
   });
 
-  it("says what a suspend keeps from the provider's catalogue, but not on a burst sandbox", () => {
-    mocks.catalogue = {
-      providers: [
-        {
-          provider: "firecracker",
-          os: ["linux"],
-          shape: {
-            cpuMin: 1,
-            cpuMax: 16,
-            cpuStep: 1,
-            memoryPerCpuMinMb: 1024,
-            memoryPerCpuMaxMb: 8192,
-            memoryMinMb: 1024,
-            memoryMaxMb: 65536,
-            memoryStepMb: 512,
-            diskMinMb: 10240,
-            diskMaxMb: 102400,
-            diskDefaultMb: 20480,
-          },
-          suspendFidelity: "memory",
-          stoppedStorage: "snapshot",
-          wakeClass: "resume",
-          shapes: null,
-          dockerInGuest: true,
-          creatable: true,
-          notCreatableReason: null,
-          regions: [],
-        },
-      ],
-    };
+  it("says what a suspend keeps from the provider's catalogue, on an agent's sandbox as on any, but not on a failed agent's", () => {
+    mocks.catalogue = FIRECRACKER_CATALOGUE;
     renderCard(sandboxOf("awake", false, { burst: false }));
     expect(screen.getByTestId("sandbox-card-idle").textContent).toContain(
       "keeps memory",
     );
     cleanup();
     renderCard(sandboxOf("awake", false, { burst: true }));
-    expect(screen.getByTestId("sandbox-card-idle").textContent).not.toContain(
+    expect(screen.getByTestId("sandbox-card-idle").textContent).toContain(
       "keeps memory",
+    );
+    cleanup();
+    // A failed agent's sandbox is destroyed once idle, never suspended.
+    renderCard(sandboxOf("failed", false, { burst: true }));
+    expect(screen.getByTestId("sandbox-card-idle").textContent).toBe(
+      "Destroyed after 10 min",
     );
     cleanup();
     // An Automations row is released, never suspended.
@@ -702,7 +946,7 @@ describe("per state", () => {
       sandboxOf("released", false, { burst: false, kind: "automation" }),
     );
     expect(screen.getByTestId("sandbox-card-idle").textContent).toBe(
-      "Stops after 10 min idle",
+      "Stops after 10 min",
     );
   });
 
@@ -885,14 +1129,18 @@ describe("rates", () => {
  * row, then directory entry) when it has them, the sandbox list's summary
  * otherwise. `listed` is what `GET /api/v3/hosts?include=sandboxState` said;
  * `null` is a registry row that carried no sandbox facts (and no directory
- * entry to copy them from).
+ * entry to copy them from). `"absent"` leaves both host lists empty.
  */
 function resolvedSandbox(input: {
-  readonly listed: {
-    readonly state: HostScopeSandbox["state"];
-    readonly frozen: boolean;
-  } | null;
-  readonly summaryFrozen: boolean;
+  readonly listed:
+    | {
+        readonly state: HostScopeSandbox["state"];
+        readonly frozen: boolean;
+      }
+    | "absent"
+    | null;
+  readonly sandboxListFailed: boolean;
+  readonly summary: Partial<SandboxSummary>;
 }): HostScopeSandbox {
   const item: HostListItem = {
     hostId: "sbx-host",
@@ -911,7 +1159,7 @@ function resolvedSandbox(input: {
       lastSeenAt: "2026-01-01T00:00:00Z",
     },
     profile: "agent",
-    ...(input.listed === null
+    ...(input.listed === null || input.listed === "absent"
       ? {}
       : {
           sandboxState: input.listed.state,
@@ -922,10 +1170,10 @@ function resolvedSandbox(input: {
     leases: [],
     authorityAttached: false,
     directory:
-      input.listed === null
+      input.listed === null || input.listed === "absent"
         ? []
         : [hostListItemToDirectoryEntry(item, "wss://relay.example.test")],
-    registry: [item],
+    registry: input.listed === "absent" ? [] : [item],
     localHostId: null,
     activeHostId: null,
     localService: undefined,
@@ -939,9 +1187,10 @@ function resolvedSandbox(input: {
         hostId: "sbx-host",
         displayName: NAME,
         state: "suspended",
-        frozen: input.summaryFrozen,
+        ...input.summary,
       }),
     ],
+    sandboxListFailed: input.sandboxListFailed,
     nowMs: 0,
   });
   const sandbox = options.find(
@@ -954,12 +1203,122 @@ function resolvedSandbox(input: {
 }
 
 describe("facts as the scope resolves them", () => {
-  it("shows the host list's thaw, not the stale summary's frozen flag", () => {
+  const resolvedLifecycleCases = [
+    {
+      label: "registry failure over a cached creating burst",
+      listed: { state: "failed", frozen: false },
+      summaryState: "creating",
+      setupBuild: false,
+      expectedIdle: "Destroyed after 12 min",
+    },
+    {
+      label: "registry awake over a cached failed burst",
+      listed: { state: "awake", frozen: false },
+      summaryState: "failed",
+      setupBuild: false,
+      expectedIdle: "Suspends after 12 min · keeps memory",
+    },
+    {
+      label: "failed setup build before ordinary burst policy",
+      listed: { state: "failed", frozen: false },
+      summaryState: "creating",
+      setupBuild: true,
+      expectedIdle: "Removed when the setup build ends",
+    },
+  ] satisfies readonly {
+    readonly label: string;
+    readonly listed: {
+      readonly state: Exclude<HostScopeSandbox["state"], null>;
+      readonly frozen: boolean;
+    };
+    readonly summaryState: SandboxSummary["state"];
+    readonly setupBuild: boolean;
+    readonly expectedIdle: string;
+  }[];
+
+  it.each(resolvedLifecycleCases)(
+    "uses resolved lifecycle state for $label",
+    ({ listed, summaryState, setupBuild, expectedIdle }) => {
+      const sandbox = resolvedSandbox({
+        listed,
+        sandboxListFailed: true,
+        summary: {
+          state: summaryState,
+          burst: true,
+          setupBuild,
+          idleMinutes: 12,
+        },
+      });
+      expect(sandbox.state).toBe(listed.state);
+      expect(sandbox.lifecycleFromRegistry).toBe(true);
+
+      mocks.catalogue = FIRECRACKER_CATALOGUE;
+      renderCard(sandbox);
+
+      expect(screen.getByTestId("sandbox-card-idle").textContent).toBe(
+        expectedIdle,
+      );
+    },
+  );
+
+  const unknownSummaryStates = [
+    { summaryState: "creating", listed: null },
+    { summaryState: "failed", listed: null },
+    { summaryState: "failed", listed: "absent" },
+  ] satisfies readonly {
+    readonly summaryState: SandboxSummary["state"];
+    readonly listed: "absent" | null;
+  }[];
+
+  it.each(unknownSummaryStates)(
+    "makes no ordinary-burst idle promise when the host state is unknown over stale $summaryState data (registry $listed)",
+    ({ summaryState, listed }) => {
+      const sandbox = resolvedSandbox({
+        listed,
+        sandboxListFailed: true,
+        summary: {
+          state: summaryState,
+          burst: true,
+          idleMinutes: 12,
+        },
+      });
+      expect(sandbox).toMatchObject(
+        listed === "absent"
+          ? { cachedListOnly: true, state: summaryState }
+          : { lifecycleFromRegistry: true, state: null },
+      );
+
+      mocks.catalogue = FIRECRACKER_CATALOGUE;
+      renderCard(sandbox);
+
+      expect(screen.getByTestId("sandbox-card-last-active")).toBeDefined();
+      expect(screen.queryByTestId("sandbox-card-idle")).toBeNull();
+    },
+  );
+
+  it("shows the control plane's frozen flag, not the host list's thaw", () => {
     const sandbox = resolvedSandbox({
       listed: { state: "suspended", frozen: false },
-      summaryFrozen: true,
+      sandboxListFailed: false,
+      summary: {
+        frozen: true,
+      },
     });
-    // The builder prefers the host list: thawed.
+    // The control plane's row is the record: it says frozen.
+    expect(sandbox.frozen).toBe(true);
+
+    renderCard(sandbox);
+
+    expect(screen.queryByTestId("sandbox-card-state-line")).toBeNull();
+    expect(actionTestIds()).toEqual(["sandbox-card-destroy"]);
+  });
+
+  it("shows the control plane's thaw while the host list still says frozen", () => {
+    const sandbox = resolvedSandbox({
+      listed: { state: "suspended", frozen: true },
+      sandboxListFailed: false,
+      summary: {},
+    });
     expect(sandbox.frozen).toBe(false);
 
     renderCard(sandbox);
@@ -972,21 +1331,14 @@ describe("facts as the scope resolves them", () => {
     ]);
   });
 
-  it("keeps a frozen row's payer unknown when the creator-less summary has no environment", () => {
-    const sandbox = resolvedSandbox({
-      listed: { state: "suspended", frozen: true },
-      summaryFrozen: false,
-    });
-    expect(sandbox.frozen).toBe(true);
-
-    renderCard(sandbox);
-
-    expect(screen.queryByTestId("sandbox-card-state-line")).toBeNull();
-    expect(actionTestIds()).toEqual(["sandbox-card-destroy"]);
-  });
-
   it("keeps a frozen summary's payer unknown when the host list carries no sandbox facts", () => {
-    const sandbox = resolvedSandbox({ listed: null, summaryFrozen: true });
+    const sandbox = resolvedSandbox({
+      listed: null,
+      sandboxListFailed: false,
+      summary: {
+        frozen: true,
+      },
+    });
     // The builder's fallback, not a hand-written prop.
     expect(sandbox.frozen).toBe(true);
     expect(sandbox.state).toBe("suspended");
@@ -1154,6 +1506,7 @@ describe("without a summary", () => {
   function renderWithoutSummary(state: HostScopeSandbox["state"]): void {
     renderCard({
       state,
+      registryState: state,
       frozen: false,
       summary: null,
       ownerKind: "unknown",
@@ -1251,7 +1604,7 @@ describe("verbs", () => {
 
     expect(
       await screen.findByText(
-        /No room to start this sandbox right now\. Try again in a few minutes\./,
+        /No room to start this sandbox right now\. Its files are safe\./,
       ),
     ).toBeTruthy();
   });
@@ -1267,7 +1620,7 @@ describe("verbs", () => {
 
     expect(
       await screen.findByText(
-        /No room to start this sandbox right now\. Try again in a few minutes\./,
+        /No room to start this sandbox right now\. Its files are safe\./,
       ),
     ).toBeTruthy();
   });
@@ -1295,10 +1648,49 @@ describe("verbs", () => {
     expect(mocks.binding?.auth.runSandboxVerb).toHaveBeenCalledWith(
       "sbx_1",
       "suspend",
-      null,
+      { gesture: null, answerOnceRecorded: true },
       SANDBOX_VERB_FETCH_TIMEOUT_MS,
     );
     expect(mocks.toastInfo).not.toHaveBeenCalled();
+  });
+
+  it("offers Suspend anyway after a Suspend is refused as busy", async () => {
+    useAuthStore.setState({
+      status: "signed-in",
+      contextMetadata: { userId: "u1", username: "ada" },
+    });
+    onTestFinished(() => {
+      useAuthStore.setState({ status: "signed-out", contextMetadata: null });
+    });
+    const binding = mocks.binding;
+    const sandbox = sandboxOf("awake", false, {});
+    if (binding === null || sandbox.summary === null) {
+      throw new Error("Expected the signed-in binding and a summary");
+    }
+    binding.auth.runSandboxVerb.mockResolvedValue({
+      ...refusal(409, SANDBOX_REFUSAL_CODE_BUSY),
+      forceSuspendSupported: true,
+    });
+    const client = new QueryClient();
+    // The card reads the list its surface has read; it starts no read itself.
+    client.setQueryData(sandboxQueryKeys.list(binding.auth, "u1"), {
+      sandboxes: [sandbox.summary],
+    });
+    render(
+      <QueryClientProvider client={client}>
+        <SandboxHeaderActions
+          hostName="Host name"
+          sandbox={sandbox}
+          onDestroyed={null}
+          renderActions={renderSandboxHeaderActions}
+        />
+      </QueryClientProvider>,
+    );
+    suspend();
+
+    expect(
+      await screen.findByRole("button", { name: "Suspend anyway" }),
+    ).toBeTruthy();
   });
 
   it("a Suspend the server answers with a stopped row toasts Stopped, not Suspended", async () => {
@@ -1392,7 +1784,9 @@ describe("Automations row", () => {
       todayYoursMillicredits: 0,
       todayByEnvironment: [],
     };
-    renderCard(sandboxOf("awake", false, { kind: "automation" }));
+    renderCard(
+      sandboxOf("awake", false, { kind: "automation", priceMcPerHour: null }),
+    );
     expect(actionTestIds()).toEqual([]);
     expect(screen.queryByTestId("sandbox-card-stop")).toBeNull();
     expect(screen.queryByTestId("sandbox-card-destroy")).toBeNull();
@@ -1402,9 +1796,35 @@ describe("Automations row", () => {
     );
     expect(screen.queryByTestId("sandbox-card-state-line")).toBeNull();
     expect(screen.getByTestId("sandbox-card-idle").textContent).toBe(
-      "Stops after 10 min idle · files kept · the next shell starts it",
+      "Stops after 10 min · files kept · the next shell starts it",
     );
     expect(screen.queryByTestId("sandbox-card-other-rate")).toBeNull();
+  });
+
+  it("shows a priced personal Automations row's rates and today's cost, never Free", () => {
+    mocks.costs = {
+      sandboxes: [costToday(3)],
+      awakeBurnMillicreditsPerHour: 120,
+      todayYoursMillicredits: 0,
+      todayByEnvironment: [],
+    };
+
+    renderCard(
+      sandboxOf("awake", false, {
+        kind: "automation",
+        priceMcPerHour: AUTOMATION_PRICE,
+      }),
+    );
+
+    expect(screen.queryAllByText("Free", { exact: true })).toHaveLength(0);
+    expect(screen.getByText("$0.12 an hour", { exact: true })).toBeTruthy();
+    expect(screen.getByText("Storage rate", { exact: true })).toBeTruthy();
+    expect(screen.getByTestId("sandbox-card-other-rate").textContent).toBe(
+      "$0.04 an hour",
+    );
+    expect(screen.getByTestId("sandbox-card-cost-today").textContent).toBe(
+      "under $0.01 today",
+    );
   });
 
   it("shows the listed rate for a team-owned awake Automations row", () => {
@@ -1417,7 +1837,7 @@ describe("Automations row", () => {
     const sandbox = {
       ...sandboxOf("awake", false, {
         kind: "automation",
-        priceMcPerHour: TEAM_AUTOMATION_PRICE,
+        priceMcPerHour: AUTOMATION_PRICE,
       }),
       teamOwned: true,
     };
@@ -1452,7 +1872,12 @@ describe("Automations row", () => {
   });
 
   it("guard: keeps a personal Automations row free during a transition", () => {
-    renderCard(sandboxOf("resuming", false, { kind: "automation" }));
+    renderCard(
+      sandboxOf("resuming", false, {
+        kind: "automation",
+        priceMcPerHour: null,
+      }),
+    );
 
     expect(screen.getByText("Free", { exact: true })).toBeTruthy();
   });
@@ -1462,6 +1887,71 @@ describe("Automations row", () => {
     expect(actionTestIds()).toEqual([]);
   });
 });
+
+it.each(["suspend", "destroy"] as const)(
+  "keeps the failed %s details visible and lets a team viewer Retry, a Destroy asking again first",
+  async (action) => {
+    // Settings can open, so only the header itself keeps Details off.
+    setSystemTabModalApi(systemTabModalApiFixture(() => undefined));
+    const request =
+      action === "destroy"
+        ? mocks.binding?.auth.destroySandbox
+        : mocks.binding?.auth.runSandboxVerb;
+    request?.mockResolvedValueOnce(refusal(502, "provider_failed"));
+    const sandbox = sandboxOf("awake", false, {});
+    const onDestroyed = vi.fn<() => void>();
+    const queryClient = new QueryClient({
+      defaultOptions: {
+        mutations: { retry: false },
+        queries: { retry: false },
+      },
+    });
+    render(
+      <QueryClientProvider client={queryClient}>
+        <ConfigurationSourceContext.Provider value={teamConfigSource("viewer")}>
+          <SandboxHeaderActions
+            hostName="Host name"
+            sandbox={sandbox}
+            onDestroyed={onDestroyed}
+            renderActions={renderSandboxHeaderActions}
+          />
+        </ConfigurationSourceContext.Provider>
+      </QueryClientProvider>,
+    );
+    const confirmDestroy = async (): Promise<void> => {
+      fireEvent.change(
+        await screen.findByTestId("sandbox-confirm-destroy-typed"),
+        { target: { value: NAME } },
+      );
+      fireEvent.click(screen.getByTestId("confirm-action"));
+    };
+    fireEvent.click(screen.getByTestId(`sandbox-card-${action}`));
+    if (action === "destroy") await confirmDestroy();
+    await screen.findByRole("alert");
+
+    const failure = within(screen.getByRole("alert"));
+    // The header is on the sandbox's own page, so there is nowhere to go.
+    expect(failure.queryByRole("button", { name: "Details" })).toBeNull();
+    const retry = failure.getByRole<HTMLButtonElement>("button", {
+      name: "Retry",
+    });
+    expect(retry.disabled).toBe(false);
+    fireEvent.click(retry);
+    if (action === "destroy") {
+      await screen.findByTestId("confirm-destructive-dialog");
+      expect(request).toHaveBeenCalledTimes(1);
+      fireEvent.click(screen.getByTestId("confirm-cancel"));
+      await waitFor(() =>
+        expect(screen.queryByTestId("confirm-destructive-dialog")).toBeNull(),
+      );
+      expect(request).toHaveBeenCalledTimes(1);
+      fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+      await confirmDestroy();
+      await waitFor(() => expect(onDestroyed).toHaveBeenCalledTimes(1));
+    }
+    await waitFor(() => expect(request).toHaveBeenCalledTimes(2));
+  },
+);
 
 describe("destroy", () => {
   function openDestroy(): void {
@@ -1490,6 +1980,7 @@ describe("destroy", () => {
       expect(mocks.binding?.auth.destroySandbox).toHaveBeenCalledWith(
         "sbx_1",
         false,
+        true,
       );
     });
     await waitFor(() => {
@@ -1595,6 +2086,7 @@ describe("destroy", () => {
         expect(mocks.binding?.auth.destroySandbox).toHaveBeenCalledWith(
           "sbx_1",
           false,
+          true,
         );
       });
       await waitFor(() => {
@@ -1646,6 +2138,7 @@ describe("destroy", () => {
         expect(mocks.binding?.auth.destroySandbox).toHaveBeenCalledWith(
           "sbx_1",
           false,
+          true,
         );
       });
     });
@@ -1743,7 +2236,10 @@ describe("inline secrets readiness", () => {
 });
 
 describe("secrets section", () => {
-  function untrustedRefusalEvent(): SandboxEgressEvent {
+  function untrustedRefusalEvent(): Extract<
+    SandboxEgressEvent,
+    { kind: "egress.refused" }
+  > {
     return {
       kind: "egress.refused",
       id: "ev-refused",
@@ -1798,7 +2294,10 @@ describe("secrets section", () => {
 
   it("shows a refused network event inline", () => {
     mocks.grantsData = { version: 3, grants: [], github: null };
-    mocks.egressEvents = [untrustedRefusalEvent()];
+    mocks.egressEvents = {
+      events: [untrustedRefusalEvent()],
+      applied: null,
+    };
 
     renderCard(sandboxOf("awake", false, { phase: "ready" }));
 
@@ -1811,6 +2310,22 @@ describe("secrets section", () => {
     const item = screen.getByTestId("sandbox-card-egress-event");
     expect(item.getAttribute("data-tone")).toBe("refused");
     expect(item.textContent).toContain("reported by the sandbox");
+  });
+
+  it("shows an allowed connection without a warning", () => {
+    mocks.egressEvents = {
+      events: [{ ...untrustedRefusalEvent(), code: "egress_unlisted" }],
+      applied: null,
+    };
+
+    renderCard(sandboxOf("awake", false, { phase: "ready" }));
+
+    const item = screen.getByTestId("sandbox-card-egress-event");
+    expect(item.className).not.toContain("warning");
+    expect(item.textContent).toContain("Not on your allowed list");
+    expect(item.textContent).toContain(
+      "A connection to db.internal was allowed.",
+    );
   });
 
   it("subscribes to the egress events of the summary's host while awake", () => {
@@ -1910,6 +2425,10 @@ describe("secrets section", () => {
       ["guest-config", "Sandbox settings couldn't be applied."],
       ["canary", "The sandbox couldn't connect to Traycer."],
       ["guest-runtime-unavailable", "Sandbox setup isn't available right now."],
+      [
+        "disk-full",
+        "This sandbox's disk is full. Agents can't start here until you free up space.",
+      ],
       [null, "Settings did not apply. Agents can't start here until they do."],
       [
         "unknown-step",
@@ -1970,6 +2489,71 @@ describe("secrets section", () => {
   });
 });
 
+describe("host overview holds stale setup evidence", () => {
+  it("hides stale guest failure on a frozen row while keeping credits and lifecycle actions", () => {
+    const sandbox = sandboxOf("suspended", true, {
+      guestConfigured: false,
+      frozenAt: new Date(2026, 9, 9, 12).getTime(),
+    });
+    const summary = sandbox.summary;
+    if (summary === null) throw new Error("expected sandbox summary");
+    renderCard(sandbox);
+    expect(
+      screen.getByTestId("sandbox-card-guest-config-failure"),
+    ).toBeTruthy();
+
+    act(() => {
+      observeSandboxSetup([offlineSandboxHost(summary.hostId)], new Set());
+    });
+
+    expect(
+      screen.queryByTestId("sandbox-card-guest-config-failure"),
+    ).toBeNull();
+    expect(screen.getByTestId("sandbox-card-state-line").textContent).toMatch(
+      /^Your credits ran out · Will be removed on /,
+    );
+    expect(actionTestIds()).toEqual(["sandbox-card-destroy"]);
+  });
+
+  it("restores failure and Repair setup after the same pair has a fresh list read", () => {
+    mocks.supportsMethod = true;
+    const sandbox = sandboxOf("awake", false, {
+      phase: "ready",
+      guestConfigured: false,
+    });
+    const original = sandbox.summary;
+    if (original === null) throw new Error("expected sandbox summary");
+    renderCard(sandbox);
+    expect(
+      screen.getByTestId("sandbox-card-guest-config-failure"),
+    ).toBeTruthy();
+    expect(screen.getByTestId("sandbox-card-repair")).toBeTruthy();
+
+    act(() => {
+      observeSandboxSetup([offlineSandboxHost(original.hostId)], new Set());
+    });
+    expect(
+      screen.queryByTestId("sandbox-card-guest-config-failure"),
+    ).toBeNull();
+    expect(screen.queryByTestId("sandbox-card-repair")).toBeNull();
+    expect(screen.getByTestId("sandbox-card-suspend")).toBeTruthy();
+
+    const fresh = { ...original, guestConfigured: false };
+    act(() => {
+      observeSandboxSetup([sandboxHostEntry(original.hostId, null)], new Set());
+      const seq = nextListRead();
+      recordSetupRead([fresh], seq);
+    });
+    cleanup();
+    renderCard({ ...sandbox, summary: fresh });
+
+    expect(
+      screen.getByTestId("sandbox-card-guest-config-failure"),
+    ).toBeTruthy();
+    expect(screen.getByTestId("sandbox-card-repair")).toBeTruthy();
+  });
+});
+
 describe("egress events without refusals", () => {
   it.each([
     [
@@ -1999,7 +2583,7 @@ describe("egress events without refusals", () => {
       "Connection held while waking",
     ],
   ] as const)("shows inline events for a %s list", (_name, event, headline) => {
-    mocks.egressEvents = [event];
+    mocks.egressEvents = { events: [event], applied: null };
 
     renderCard(sandboxOf("awake", false, { phase: "ready" }));
 
@@ -2056,9 +2640,14 @@ describe("inline secrets and network", () => {
     mocks.grantsData = {
       ...mocks.grantsData,
       github: {
+        reach: "available",
         linked: true,
         installations: [
-          { account: "traycerai", repositorySelection: "selected" },
+          {
+            account: "traycerai",
+            repositorySelection: "selected",
+            repositories: ["traycerai/traycer"],
+          },
         ],
       },
     };
@@ -2096,14 +2685,80 @@ describe("inline secrets and network", () => {
     expect(screen.getByTestId("sandbox-card-grant-rotation").textContent).toBe(
       "New value enforced: postgres, 1 session closed.",
     );
-    expect(screen.getByTestId("sandbox-card-github").textContent).toBe(
-      "GitHub: traycerai (selected repositories)",
-    );
+    expectGithubLines(["GitHub: traycerai: traycerai/traycer"]);
     fireEvent.click(within(row).getByRole("button", { name: "Manage" }));
     expect(mocks.openEnvironmentPage).toHaveBeenCalledWith({
       configurationId: "personal",
       pageId: "secrets",
     });
+  });
+
+  it("waits for a fresh grants read after observation and recovers on a later matching read", async () => {
+    const target = {
+      policyRevision: 12,
+      bindingGeneration: 4,
+      sharingGeneration: 8,
+      registrationGen: 3,
+    };
+    const freshTarget = { ...target };
+    const summary = { ...grantsOf([]), policyTarget: target };
+    const pendingInitial = Promise.withResolvers<{
+      data: SandboxGrantsSummary | null | undefined;
+      isSuccess: boolean;
+    }>();
+    const pendingCheck = Promise.withResolvers<{
+      data: SandboxGrantsSummary | null | undefined;
+      isSuccess: boolean;
+    }>();
+    mocks.grantsData = undefined;
+    mocks.grantsFetchStatus = "fetching";
+    mocks.grantsFetching = true;
+    mocks.grantsRefetch
+      .mockImplementationOnce(() => pendingInitial.promise)
+      .mockImplementationOnce(() => pendingCheck.promise);
+    mocks.egressEvents = {
+      events: [],
+      applied: { ...target, isFresh: () => true, remainingMs: () => 90_000 },
+    };
+    const rerender = renderCard(sandboxOf("awake", false, { phase: "ready" }));
+
+    expect(screen.getByText("Network policy · Unconfirmed")).toBeTruthy();
+    expect(mocks.grantsRefetch).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      mocks.grantsData = summary;
+      mocks.grantsFetchStatus = "idle";
+      mocks.grantsFetching = false;
+      mocks.grantsSuccess = true;
+      pendingInitial.resolve({ data: summary, isSuccess: true });
+      await pendingInitial.promise;
+      rerender();
+    });
+    await waitFor(() => expect(mocks.grantsRefetch).toHaveBeenCalledTimes(2));
+    expect(screen.getByText("Network policy · Unconfirmed")).toBeTruthy();
+
+    await act(async () => {
+      mocks.grantsError = true;
+      mocks.grantsSuccess = false;
+      pendingCheck.resolve({ data: summary, isSuccess: false });
+      await pendingCheck.promise;
+      rerender();
+    });
+    expect(screen.getByText("Network policy · Unconfirmed")).toBeTruthy();
+
+    // A successful focus read can first lack the mirror's target.
+    mocks.grantsError = false;
+    mocks.grantsSuccess = true;
+    mocks.grantsData = grantsOf([]);
+    rerender();
+    expect(screen.getByText("Network policy · Unconfirmed")).toBeTruthy();
+
+    mocks.grantsData = { ...summary, policyTarget: freshTarget };
+    rerender();
+    await waitFor(() =>
+      expect(
+        screen.getByText("Network policy · Last confirmed revision 12"),
+      ).toBeTruthy(),
+    );
   });
 
   it("shows failed routes inline and keeps Manage available", () => {
@@ -2241,25 +2896,175 @@ describe("inline secrets and network", () => {
 
   it.each([
     [
-      "not linked",
-      { linked: false, installations: [] },
-      "GitHub: not linked. Git on this sandbox can't reach your repositories.",
+      "unknown",
+      { reach: "unknown", linked: true, installations: [] },
+      "Couldn't check GitHub access.",
     ],
     [
-      "has no installations",
-      { linked: true, installations: [] },
-      "GitHub: linked, with the Traycer App installed nowhere yet.",
+      "no_grant",
+      { reach: "no_grant", linked: true, installations: [] },
+      "No GitHub grant on this sandbox",
     ],
-  ] as const)("marks GitHub %s as not working", (_state, github, exactLine) => {
+    [
+      "available with no installations",
+      { reach: "available", linked: true, installations: [] },
+      "No GitHub repositories are available.",
+    ],
+  ] as const)("says GitHub reach is %s", (_state, github, exactLine) => {
     mocks.grantsData = { ...grantsOf([]), github };
     renderCard(sandboxOf("awake", false, { phase: "ready" }));
 
     expect(
       screen.getByTestId("sandbox-card-github").closest("details:not([open])"),
     ).toBeNull();
-    expect(screen.getByTestId("sandbox-card-github").textContent).toBe(
-      exactLine,
-    );
+    expectGithubLines([exactLine]);
+  });
+
+  it("gives each account its own line with the account when its repositories are unavailable or none", () => {
+    mocks.grantsData = {
+      ...grantsOf([]),
+      github: {
+        reach: "available",
+        linked: true,
+        installations: [
+          { account: "traycerai", repositorySelection: "all" },
+          {
+            account: "alice",
+            repositorySelection: "selected",
+            repositories: [],
+          },
+          {
+            account: "bob",
+            repositorySelection: "selected",
+            repositories: ["bob/site"],
+          },
+        ],
+      },
+    };
+    renderCard(sandboxOf("awake", false, { phase: "ready" }));
+
+    expectGithubLines([
+      "traycerai · Repository list unavailable",
+      "alice · No repositories",
+      "GitHub: bob: bob/site",
+    ]);
+  });
+
+  it("lists an account with no repositories on its own line", () => {
+    mocks.grantsData = {
+      ...grantsOf([]),
+      github: {
+        reach: "available",
+        linked: true,
+        installations: [
+          {
+            account: "alice",
+            repositorySelection: "selected",
+            repositories: [],
+          },
+        ],
+      },
+    };
+    renderCard(sandboxOf("awake", false, { phase: "ready" }));
+
+    expectGithubLines(["alice · No repositories"]);
+  });
+
+  it.each([
+    ["unknown", "Couldn't check GitHub access."],
+    ["no_grant", "No GitHub grant on this sandbox"],
+  ] as const)(
+    "names no repository when reach is %s, even with installations present",
+    (reach, exactLine) => {
+      mocks.grantsData = {
+        ...grantsOf([]),
+        github: {
+          reach,
+          linked: true,
+          installations: [
+            {
+              account: "traycerai",
+              repositorySelection: "selected",
+              repositories: ["traycerai/private"],
+            },
+          ],
+        },
+      };
+      renderCard(sandboxOf("awake", false, { phase: "ready" }));
+
+      expectGithubLines([exactLine]);
+      expect(document.body.textContent).not.toContain("traycerai/private");
+    },
+  );
+
+  it("shows no GitHub line for a legacy host that sends no reach, even when linked", () => {
+    mocks.grantsData = {
+      ...grantsOf([]),
+      github: {
+        linked: true,
+        installations: [
+          {
+            account: "traycerai",
+            repositorySelection: "all",
+            repositories: ["traycerai/private"],
+          },
+        ],
+      },
+    };
+    renderCard(sandboxOf("awake", false, { phase: "ready" }));
+
+    expect(screen.queryByTestId("sandbox-card-github")).toBeNull();
+    expect(document.body.textContent).not.toContain("traycerai/private");
+  });
+
+  describe("GitHub reach beside a grants read that is not current", () => {
+    const AVAILABLE = {
+      reach: "available",
+      linked: true,
+      installations: [
+        {
+          account: "traycerai",
+          repositorySelection: "selected",
+          repositories: ["traycerai/traycer"],
+        },
+      ],
+    } as const;
+
+    it("replaces stale GitHub names on error, hides them on pause and keeps the grants", () => {
+      mocks.grantsData = {
+        ...grantsOf([grant("PROD_DB", "route-1", "db.internal")]),
+        github: AVAILABLE,
+      };
+      mocks.grantsError = true;
+      renderCard(sandboxOf("awake", false, { phase: "ready" }));
+      expectGithubLines(["Couldn't check GitHub access."]);
+      expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+      expect(
+        within(screen.getByTestId("sandbox-card-grants")).getByTestId(
+          "sandbox-card-grant",
+        ).textContent,
+      ).toContain("PROD_DB");
+      cleanup();
+
+      mocks.grantsError = false;
+      mocks.grantsFetchStatus = "paused";
+      renderCard(sandboxOf("awake", false, { phase: "ready" }));
+      expect(screen.queryByTestId("sandbox-card-github")).toBeNull();
+      expect(
+        within(screen.getByTestId("sandbox-card-grants")).getByTestId(
+          "sandbox-card-grant",
+        ).textContent,
+      ).toContain("PROD_DB");
+    });
+
+    it("keeps the GitHub line while a refetch is in flight", () => {
+      mocks.grantsData = { ...grantsOf([]), github: AVAILABLE };
+      mocks.grantsFetching = true;
+      mocks.grantsFetchStatus = "fetching";
+      renderCard(sandboxOf("awake", false, { phase: "ready" }));
+
+      expectGithubLines(["GitHub: traycerai: traycerai/traycer"]);
+    });
   });
 
   it("shows a failed rotation inline beside its granted secret", () => {
@@ -2282,30 +3087,33 @@ describe("inline secrets and network", () => {
 
   it("joins a known route address for an inline event beside a refusal", () => {
     mocks.grantsData = grantsOf([grant("PROD_DB", "route-1", "db.internal")]);
-    mocks.egressEvents = [
-      {
-        kind: "egress.teardown",
-        id: "ev-closed",
-        at: new Date(2026, 9, 1, 12).getTime(),
-        emitter: "gateway",
-        untrusted: false,
-        route: "route-1",
-        reason: "secret_rotated",
-      },
-      {
-        kind: "egress.refused",
-        id: "ev-refused",
-        at: new Date(2026, 9, 1, 12).getTime(),
-        emitter: "reporter",
-        untrusted: true,
-        code: "grant_missing",
-        route: null,
-        host: "db.internal",
-        protocol: "postgres",
-        secret: "PROD_DB",
-        howToRequest: null,
-      },
-    ];
+    mocks.egressEvents = {
+      events: [
+        {
+          kind: "egress.teardown",
+          id: "ev-closed",
+          at: new Date(2026, 9, 1, 12).getTime(),
+          emitter: "gateway",
+          untrusted: false,
+          route: "route-1",
+          reason: "secret_rotated",
+        },
+        {
+          kind: "egress.refused",
+          id: "ev-refused",
+          at: new Date(2026, 9, 1, 12).getTime(),
+          emitter: "reporter",
+          untrusted: true,
+          code: "grant_missing",
+          route: null,
+          host: "db.internal",
+          protocol: "postgres",
+          secret: "PROD_DB",
+          howToRequest: null,
+        },
+      ],
+      applied: null,
+    };
     renderCard(sandboxOf("awake", false, { phase: "ready" }));
 
     expect(
@@ -2349,7 +3157,7 @@ describe("Overview Costs and Secrets tabs", () => {
       kind: "automation",
       state: "awake",
       createdBy: null,
-      priceMcPerHour: TEAM_AUTOMATION_PRICE,
+      priceMcPerHour: AUTOMATION_PRICE,
     });
     const options = buildHostScopeOptions({
       directory: [],
@@ -2364,6 +3172,7 @@ describe("Overview Costs and Secrets tabs", () => {
       hasLiveSession: () => false,
       localHostSettingUp: false,
       localHostTerminalRunNote: null,
+      sandboxListFailed: false,
       nowMs: 0,
     });
     const sandbox = options[0]?.sandbox;
@@ -2508,17 +3317,33 @@ describe("Overview Costs and Secrets tabs", () => {
   });
 
   it("guard: keeps a personal Automations row free with no storage rate", () => {
-    renderCosts(sandboxOf("awake", false, { kind: "automation" }));
+    renderCosts(
+      sandboxOf("awake", false, { kind: "automation", priceMcPerHour: null }),
+    );
     expect(screen.getByText("Free")).toBeTruthy();
     expect(screen.queryByText("Storage rate")).toBeNull();
     expect(screen.queryByText(/while suspended or stopped/)).toBeNull();
+  });
+
+  it("shows a priced personal Automations row's awake and storage rates", () => {
+    renderCosts(
+      sandboxOf("awake", false, {
+        kind: "automation",
+        priceMcPerHour: AUTOMATION_PRICE,
+      }),
+    );
+
+    const cost = screen.getByTestId("sandbox-card-cost").textContent;
+    expect(cost).not.toContain("Free");
+    expect(cost).toContain("$0.12 an hour while awake");
+    expect(cost).toContain("$0.04 an hour while suspended or stopped");
   });
 
   it("shows a team Automations row's awake and storage rates", () => {
     const sandbox = {
       ...sandboxOf("awake", false, {
         kind: "automation",
-        priceMcPerHour: TEAM_AUTOMATION_PRICE,
+        priceMcPerHour: AUTOMATION_PRICE,
       }),
       teamOwned: true,
     };
@@ -2601,21 +3426,24 @@ describe("Overview Costs and Secrets tabs", () => {
       ],
       github: null,
     };
-    mocks.egressEvents = [
-      {
-        kind: "egress.refused",
-        id: "ev-refused",
-        at: new Date(2026, 9, 1, 12).getTime(),
-        emitter: "reporter",
-        untrusted: true,
-        code: "grant_missing",
-        route: null,
-        host: "db.internal",
-        protocol: "postgres",
-        secret: "PROD_DB",
-        howToRequest: null,
-      },
-    ];
+    mocks.egressEvents = {
+      events: [
+        {
+          kind: "egress.refused",
+          id: "ev-refused",
+          at: new Date(2026, 9, 1, 12).getTime(),
+          emitter: "reporter",
+          untrusted: true,
+          code: "grant_missing",
+          route: null,
+          host: "db.internal",
+          protocol: "postgres",
+          secret: "PROD_DB",
+          howToRequest: null,
+        },
+      ],
+      applied: null,
+    };
     const sandbox = sandboxOf("awake", false, {
       phase: "ready",
       routes: [{ route: "route-1", state: "ready", code: null }],

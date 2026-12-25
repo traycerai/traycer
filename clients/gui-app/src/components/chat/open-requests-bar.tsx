@@ -7,7 +7,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { ChevronDown, ChevronUp } from "lucide-react";
+import { ChevronDown, ChevronUp, Reply } from "lucide-react";
 import { useStore } from "zustand";
 import type { ChatRequest } from "@traycer/protocol/host/agent/gui/subscribe";
 import { approvalDisplay } from "@traycer/protocol/host/agent/gui/agent-runtime-accumulator";
@@ -25,10 +25,12 @@ import {
   useChatDockListFit,
 } from "@/components/chat/chat-dock-overlay-list";
 import { OpenRequestsShownContext } from "@/components/chat/open-requests-shown";
-import {
-  RequestPermissionCard,
-  type PermissionSubject,
-} from "@/components/chat/segments/request-permission-card";
+import type { PermissionSubject } from "@/components/chat/segments/request-card-text";
+import { RequestPermissionCard } from "@/components/chat/segments/request-permission-card";
+import { questionReplyText } from "@/components/chat/segments/request-question-values";
+import { useCourierSkin } from "@/components/courier/courier-skin-context";
+import { courierBotNameOf } from "@/components/courier/use-courier-chat-scope";
+import { focusIntroComposer } from "@/components/task-bots/intro-choices";
 import {
   KIND_NOUN,
   kindsText,
@@ -51,6 +53,7 @@ import {
   DrawerTitle,
 } from "@/components/ui/drawer";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
+import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import { useEpicAgentOpenRef } from "@/hooks/epic/use-epic-agent-open-ref";
 import { mentionRootsFromWorktreeBinding } from "@/hooks/composer/use-workspace-mention-roots";
 import { useEpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
@@ -64,6 +67,41 @@ import {
   chatDockKey,
   useChatDockOpenStore,
 } from "@/stores/chats/chat-dock-open-store";
+import { setCourierReply } from "@/stores/courier/courier-reply-store";
+
+type InputChatRequest = Extract<ChatRequest, { kind: "input" }>;
+
+interface OpenRequestReplyAction {
+  readonly chatId: string;
+  readonly reply: (request: InputChatRequest) => void;
+}
+
+function useOpenRequestReply(): OpenRequestReplyAction | null {
+  const courierSkin = useCourierSkin();
+  const attachmentScope = useChatAttachmentScope();
+  const botName = useMaybeEpicStore(
+    (s) =>
+      courierSkin && attachmentScope !== null
+        ? courierBotNameOf(s, attachmentScope.chatId)
+        : null,
+    null,
+  );
+  if (attachmentScope === null || botName === null) return null;
+  const { hostId, chatId } = attachmentScope;
+  return {
+    chatId,
+    reply: (request) => {
+      setCourierReply(
+        { hostId, chatId },
+        {
+          author: botName,
+          text: questionReplyText(request.payload),
+          quoted: { kind: "block", blockId: request.blockId },
+        },
+      );
+    },
+  };
+}
 
 function requestTitle(
   request: ChatRequest,
@@ -137,6 +175,7 @@ export function OpenRequestsList(props: {
   const phoneLine = use(ChatDockPhoneLineContext);
   const tab = phoneLine === null ? null : phoneLine.tab;
   const jumpToBlock = useRequestJump();
+  const replyAction = useOpenRequestReply();
   const store = useScopedChatSession();
   const worktreeBinding = useStore(store, (state) => state.worktreeBinding);
   const [currentId, setCurrentId] = useState<string | null>(null);
@@ -228,6 +267,15 @@ export function OpenRequestsList(props: {
         workspaceRoots={mentionRootsFromWorktreeBinding(worktreeBinding)}
         current={current === -1 ? null : current}
         expandedId={expandedId}
+        onReply={
+          replyAction === null
+            ? null
+            : (request) => {
+                replyAction.reply(request);
+                onClose();
+                focusIntroComposer(replyAction.chatId);
+              }
+        }
         onSelect={(entry) => {
           if (entry.child !== null && expandedId === entry.request.id) {
             setExpandedId(null);
@@ -264,42 +312,67 @@ function OpenRequestRows(props: {
   readonly current: number | null;
   /** The child request whose card is open under its row, or `null`. */
   readonly expandedId: string | null;
+  readonly onReply: ((request: InputChatRequest) => void) | null;
   readonly onSelect: (entry: OpenRequestEntry) => void;
 }): ReactNode {
-  return props.entries.map((entry, at) => (
-    <Fragment key={entry.request.id}>
-      <button
-        type="button"
-        data-request-row={entry.request.id}
-        aria-current={props.current === at ? "true" : undefined}
-        aria-expanded={
-          entry.child === null
-            ? undefined
-            : props.expandedId === entry.request.id
-        }
-        onClick={() => {
-          props.onSelect(entry);
-        }}
-        className={cn(
-          "flex w-full min-w-0 flex-col gap-0.5 rounded-md px-2 py-1.5 text-start outline-none hover:bg-foreground/5 focus-visible:ring-3 focus-visible:ring-ring/50 active:bg-foreground/8 pointer-coarse:min-h-11",
-          props.current === at && "bg-foreground/8",
-        )}
-      >
-        <span className="text-ui-xs font-semibold text-muted-foreground">
-          {KIND_NOUN[entry.request.kind].label}
-          {entry.childName === null ? null : ` · ${entry.childName}`}
-        </span>
-        <span className="text-ui-sm font-medium break-words text-foreground">
-          {requestTitle(entry.request, props.workspaceRoots)}
-        </span>
-      </button>
-      {entry.child !== null && props.expandedId === entry.request.id ? (
-        <div className="min-w-0 px-1 pb-1">
-          <ChildRequestCard entry={entry.child} />
+  const phone = useIsMobileViewport();
+  return props.entries.map((entry, at) => {
+    const title = requestTitle(entry.request, props.workspaceRoots);
+    const onReply = props.onReply;
+    const inputRequest =
+      onReply !== null && entry.child === null && entry.request.kind === "input"
+        ? entry.request
+        : null;
+    return (
+      <Fragment key={entry.request.id}>
+        <div className="flex min-w-0 items-center gap-1">
+          <button
+            type="button"
+            data-request-row={entry.request.id}
+            aria-current={props.current === at ? "true" : undefined}
+            aria-expanded={
+              entry.child === null
+                ? undefined
+                : props.expandedId === entry.request.id
+            }
+            onClick={() => {
+              props.onSelect(entry);
+            }}
+            className={cn(
+              "flex min-w-0 flex-1 flex-col gap-0.5 rounded-md px-2 py-1.5 text-start outline-none hover:bg-foreground/5 focus-visible:ring-3 focus-visible:ring-ring/50 active:bg-foreground/8 pointer-coarse:min-h-11",
+              props.current === at && "bg-foreground/8",
+            )}
+          >
+            <span className="text-ui-xs font-semibold text-muted-foreground">
+              {KIND_NOUN[entry.request.kind].label}
+              {entry.childName === null ? null : ` · ${entry.childName}`}
+            </span>
+            <span className="text-ui-sm font-medium break-words text-foreground">
+              {title}
+            </span>
+          </button>
+          {inputRequest === null || onReply === null ? null : (
+            <Button
+              type="button"
+              variant="ghost"
+              size={phone ? "icon-sm-touch" : "icon-xs"}
+              aria-label={`Reply to ${title}`}
+              onClick={() => {
+                onReply(inputRequest);
+              }}
+            >
+              <Reply className={phone ? "size-4" : "size-3.5"} aria-hidden />
+            </Button>
+          )}
         </div>
-      ) : null}
-    </Fragment>
-  ));
+        {entry.child !== null && props.expandedId === entry.request.id ? (
+          <div className="min-w-0 px-1 pb-1">
+            <ChildRequestCard entry={entry.child} />
+          </div>
+        ) : null}
+      </Fragment>
+    );
+  });
 }
 
 /**
@@ -477,6 +550,8 @@ export function OpenRequestsSheetChip(props: {
   }, [slot]);
   // A child's row opens its card in the sheet: it has no transcript block.
   const [expandedId, setExpandedId] = useState<string | null>(null);
+  const focusComposerOnClose = useRef(false);
+  const replyAction = useOpenRequestReply();
   const jumpToBlock = useRequestJump();
   const store = useScopedChatSession();
   const worktreeBinding = useStore(store, (state) => state.worktreeBinding);
@@ -487,6 +562,7 @@ export function OpenRequestsSheetChip(props: {
   return (
     <Drawer direction="bottom" open={open} onOpenChange={setOpen}>
       <ChatDockCompactChip
+        caption={null}
         variant="pill"
         tone="attention"
         icon={<NeedsYouDot />}
@@ -509,6 +585,12 @@ export function OpenRequestsSheetChip(props: {
         data-testid="open-requests-sheet"
         data-theme={themePreset}
         className={cn(resolvedTheme === "dark" && "dark")}
+        onCloseAutoFocus={(event) => {
+          if (!focusComposerOnClose.current || replyAction === null) return;
+          focusComposerOnClose.current = false;
+          event.preventDefault();
+          focusIntroComposer(replyAction.chatId);
+        }}
       >
         <DrawerHeader>
           <DrawerTitle>Open requests</DrawerTitle>
@@ -519,6 +601,15 @@ export function OpenRequestsSheetChip(props: {
             workspaceRoots={mentionRootsFromWorktreeBinding(worktreeBinding)}
             current={null}
             expandedId={expandedId}
+            onReply={
+              replyAction === null
+                ? null
+                : (request) => {
+                    replyAction.reply(request);
+                    focusComposerOnClose.current = true;
+                    setOpen(false);
+                  }
+            }
             onSelect={(entry) => {
               if (entry.child !== null) {
                 setExpandedId(

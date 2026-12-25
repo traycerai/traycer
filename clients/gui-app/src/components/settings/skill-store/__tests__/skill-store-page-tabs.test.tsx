@@ -1,5 +1,6 @@
 import "../../../../../__tests__/test-browser-apis";
-import { render, screen } from "@testing-library/react";
+import { act, render, screen } from "@testing-library/react";
+import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { SkillsSettingsPage } from "@/components/settings/skill-store/skills-settings-page";
 import {
@@ -13,16 +14,22 @@ import {
   teamEnvironments,
 } from "@/components/settings/environment/__tests__/mcp-skills-test-support";
 import { resetNegotiatedManifests } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
-import { environmentPick } from "@/lib/skill-store/skills-pick";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import { useSkillsPickStore } from "@/stores/settings/skills-pick-store";
+import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import {
   ACME_PLACE,
+  ENVIRONMENT_ID,
+  PERSONAL_ENVIRONMENT_ID,
   SIGNED_IN_USER,
   SkillStoreShell,
+  deletedSkill,
   findListRow,
   listedSkill,
+  mountSkillsPage,
+  mountSkillsPageInApp,
+  searchBoxText,
   unmountSkillsPage,
+  waitingChange,
 } from "./skill-store-test-support";
 
 // The window's host client is the one a retired read would go through, so a
@@ -46,8 +53,28 @@ afterEach(() => {
   resetNegotiatedManifests();
 });
 
+const TABS = ["Skills", "Needs approval", "Activity", "Deleted", "Settings"];
+
+/** Each tab with its number, in the order drawn. */
+function tabTexts(): (string | null)[] {
+  return screen.getAllByRole("tab").map((tab) => tab.textContent);
+}
+
+function tabIsSelected(name: RegExp): boolean {
+  return (
+    screen.getByRole("tab", { name }).getAttribute("aria-selected") === "true"
+  );
+}
+
+async function search(user: UserEvent, words: string): Promise<void> {
+  await user.type(
+    await screen.findByRole("searchbox", { name: "Search skills" }),
+    words,
+  );
+}
+
 describe("the Skills page as Settings mounts it", () => {
-  it("shows the Skills and Deleted tabs and asks no host for the retired skills methods", async () => {
+  it("shows its five tabs and asks no host for the retired skills methods", async () => {
     const shell = new SkillStoreShell();
     shell.skills = [listedSkill({ skillId: "notes" })];
     const source = poolSource("admin");
@@ -69,7 +96,9 @@ describe("the Skills page as Settings mounts it", () => {
       },
       contextMetadata: { userId: SIGNED_IN_USER, username: "me" },
     });
-    useSkillsPickStore.setState({ pick: environmentPick(ACME_PLACE) });
+    useSettingsEnvironmentPickStore.setState({
+      pick: { kind: "team", environmentId: ACME_PLACE.environmentId },
+    });
     const { Wrapper } = harness;
 
     render(
@@ -79,14 +108,112 @@ describe("the Skills page as Settings mounts it", () => {
     );
     await findListRow("notes");
 
-    expect(screen.getAllByRole("tab").map((tab) => tab.textContent)).toEqual([
-      "Skills1",
-      "Deleted",
-    ]);
+    expect(tabTexts()).toEqual(TABS);
     expect(
       harness.messenger.calls.filter((call) =>
         call.method.startsWith("environment.configuration.skills."),
       ),
     ).toEqual([]);
+  });
+});
+
+describe("the page's frame", () => {
+  it("has its title, its line and Add skill over the tabs, with no picker and no New skills control above them", async () => {
+    mountSkillsPage(new SkillStoreShell(), "team", "admin");
+    const user = userEvent.setup();
+
+    expect(await screen.findByRole("heading", { name: "Skills" })).toBeTruthy();
+    expect(await screen.findByText(/^in Acme/)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Add skill" })).toBeTruthy();
+    // On a tab that holds neither, neither is left on screen above it.
+    await user.click(screen.getByRole("tab", { name: "Needs approval" }));
+    expect(await screen.findByText("Nothing waits.")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Acme" })).toBeNull();
+    expect(screen.queryByText(/New skills in/)).toBeNull();
+  });
+
+  it.each([
+    { who: "an admin", role: "admin", reviewer: true },
+    { who: "a member", role: "editor", reviewer: false },
+  ] as const)(
+    "numbers Needs approval alone for $who, by the skills that wait",
+    async ({ role, reviewer }) => {
+      const shell = new SkillStoreShell();
+      shell.reviewer = reviewer;
+      shell.skills = [
+        listedSkill({
+          skillId: "notes",
+          reviewer,
+          waiting: [
+            waitingChange({ version: "notes-w1", name: "notes" }),
+            waitingChange({ version: "notes-w2", name: "notes" }),
+          ],
+        }),
+        listedSkill({
+          skillId: "deploy",
+          reviewer,
+          waiting: [waitingChange({ version: "deploy-w1", name: "deploy" })],
+        }),
+        listedSkill({ skillId: "quiet", reviewer }),
+      ];
+      shell.deleted = [deletedSkill({ skillId: "gone" })];
+      mountSkillsPage(shell, "team", role);
+
+      await findListRow("quiet");
+
+      expect(tabTexts()).toEqual([
+        "Skills",
+        "Needs approval2",
+        "Activity",
+        "Deleted",
+        "Settings",
+      ]);
+    },
+  );
+
+  it("keeps the search over a visit to another tab, and starts another environment on Skills with nothing searched", async () => {
+    const shell = new SkillStoreShell();
+    shell.skillsIn.set(ENVIRONMENT_ID, [
+      listedSkill({ skillId: "acme-deploy" }),
+      listedSkill({ skillId: "acme-notes" }),
+    ]);
+    shell.skillsIn.set(PERSONAL_ENVIRONMENT_ID, [
+      listedSkill({ skillId: "own-notes" }),
+    ]);
+    useSettingsEnvironmentPickStore.setState({
+      pick: { kind: "team", environmentId: ENVIRONMENT_ID },
+    });
+    mountSkillsPageInApp(shell, "admin");
+    const user = userEvent.setup();
+    await findListRow("acme-notes");
+    await search(user, "deploy");
+
+    await user.click(screen.getByRole("tab", { name: "Settings" }));
+    await user.click(screen.getByRole("tab", { name: "Skills" }));
+
+    expect(searchBoxText()).toBe("deploy");
+    expect(await findListRow("acme-deploy")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /^acme-notes/ })).toBeNull();
+
+    await user.click(screen.getByRole("tab", { name: "Needs approval" }));
+    act(() => {
+      useSettingsEnvironmentPickStore.getState().setPick({ kind: "personal" });
+    });
+
+    expect(await findListRow("own-notes")).toBeTruthy();
+    expect(tabIsSelected(/^Skills$/)).toBe(true);
+    expect(searchBoxText()).toBe("");
+
+    await search(user, "own");
+    await user.click(screen.getByRole("tab", { name: "Deleted" }));
+    act(() => {
+      useSettingsEnvironmentPickStore
+        .getState()
+        .setPick({ kind: "team", environmentId: ENVIRONMENT_ID });
+    });
+
+    expect(await findListRow("acme-notes")).toBeTruthy();
+    expect(tabIsSelected(/^Skills$/)).toBe(true);
+    expect(searchBoxText()).toBe("");
   });
 });

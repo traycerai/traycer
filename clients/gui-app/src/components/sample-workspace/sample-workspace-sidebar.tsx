@@ -23,6 +23,7 @@ import {
 } from "@/components/ui/sidebar";
 import { TreeChevronSpacer } from "@/components/ui/tree-chevron";
 import { ArtifactRowView } from "@/components/epic-canvas/sidebar/artifact-row-view";
+import { POINTER_ARTIFACT_ROW_HEIGHT } from "@/components/epic-canvas/sidebar/artifact-tree-surface";
 import { ChatRowView } from "@/components/epic-canvas/sidebar/chat-row-view";
 import { ChatRowIdleTime } from "@/components/epic-canvas/sidebar/chat-row-status-marks";
 import {
@@ -189,6 +190,7 @@ export function SampleWorkspaceSidebar(): ReactNode {
               })}
               tint={tabAutoTint(SAMPLE_EPIC_ID)}
               tinted
+              unread={false}
             />
           }
           title={SAMPLE_TASK_TITLE}
@@ -310,6 +312,7 @@ function SampleRailTile(props: {
       buttonRef={ref}
       handleListeners={undefined}
       panelId={leftPanelIdForRailRegion(props.regionId)}
+      attentionPanelIds={[leftPanelIdForRailRegion(props.regionId)]}
       label={props.label}
       orientation="horizontal"
       active={props.active}
@@ -384,6 +387,7 @@ function SampleAgentsBody(): ReactNode {
                   mutedClassName="text-muted-foreground/70"
                   testId="sample-sidebar-agent-icon"
                   defaultIcon={undefined}
+                  presentation="glyph"
                 />
               }
               nodeName={agent.title}
@@ -426,6 +430,7 @@ function SampleArtifactsBody(): ReactNode {
         >
           <div
             className={artifactRowClassName({
+              heightClass: POINTER_ARTIFACT_ROW_HEIGHT.className,
               isDragging: false,
               padRightClass: "pr-2",
               selectionMode: false,
@@ -450,7 +455,6 @@ function SampleArtifactsBody(): ReactNode {
               }
               statusValue={null}
               showStatusDot={false}
-              unreadMarkerVariant={null}
             />
           </div>
         </SampleTreeItem>
@@ -528,6 +532,7 @@ function SampleTreeItem(props: {
         nodeId={props.nodeId}
         panelId={props.panelId}
         contextMenu={null}
+        pressOpensMenu={false}
       >
         {props.children}
       </SidebarReparentRowDropWrapper>

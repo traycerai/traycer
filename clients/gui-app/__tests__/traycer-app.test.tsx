@@ -2,7 +2,15 @@ import {
   installAuthValidationFetch,
   installMockLocalStorage,
 } from "./test-browser-apis";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import {
   act,
   cleanup,
@@ -23,6 +31,8 @@ import {
   type HostRpcRegistry,
   type MessengerFactory,
 } from "../index";
+import { useCloudNotificationsStore } from "@/stores/notifications/cloud-notifications-store";
+import { collabInviteRow } from "@/stores/notifications/__tests__/collab-invite-row-fixture";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useAppDialogStore } from "@/stores/dialogs/app-dialog-store";
 import { useOnboardingStore } from "@/stores/onboarding/onboarding-store";
@@ -32,18 +42,14 @@ import { runnerQueryKeys } from "@/lib/query-keys/runner-mutation-keys";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { epicCanvasKey } from "@/lib/persist";
 import {
-  __resetNotificationsStoreForTests,
-  useNotificationsStore,
-} from "@/stores/notifications/notifications-store";
+  CARET_REST_DELAY_MS,
+  CARET_RESTING_ATTRIBUTE,
+} from "@/lib/dom/caret-rest";
 import type { ListTasksResponse } from "@traycer/protocol/host/epic/unary-schemas";
 import type {
   GuiHarnessId,
   GuiHarnessOption,
 } from "@traycer/protocol/host/index";
-import {
-  NOTIFICATION_EVENT_TYPES,
-  type NotificationEntry,
-} from "@traycer/protocol/notifications/notification-entry";
 
 // A leaf that always mounts inside the root error boundary. Armed, it crashes
 // the runtime subtree so the root error screen is what the window shows.
@@ -189,7 +195,6 @@ describe("<TraycerApp />", () => {
     installMockLocalStorage();
     window.localStorage.clear();
     resetEpicCanvasStore();
-    __resetNotificationsStoreForTests();
     queryClient.clear();
     document.documentElement.className = "";
     mockMatchMedia();
@@ -207,7 +212,6 @@ describe("<TraycerApp />", () => {
   afterEach(() => {
     cleanup();
     resetEpicCanvasStore();
-    __resetNotificationsStoreForTests();
     queryClient.clear();
     useAuthStore.getState().setSignedOut();
     injectedCrash.armed = false;
@@ -235,6 +239,32 @@ describe("<TraycerApp />", () => {
     // User menu (which now hosts the Switch host action) should not
     // appear while signed-out.
     expect(screen.queryByTestId("user-menu-trigger")).toBeNull();
+  });
+
+  it("rests the caret of a text box left untouched", async () => {
+    render(
+      <TraycerApp
+        runnerHost={buildHost()}
+        registry={hostRpcRegistry}
+        remoteFetcher={null}
+      />,
+    );
+    await screen.findByRole("button", { name: "Sign in" });
+    const box = document.createElement("textarea");
+    document.body.append(box);
+    onTestFinished(() => box.remove());
+
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    box.focus();
+    act(() => {
+      vi.advanceTimersByTime(CARET_REST_DELAY_MS);
+    });
+    expect(document.documentElement.hasAttribute(CARET_RESTING_ATTRIBUTE)).toBe(
+      true,
+    );
   });
 
   it("starts the device flow and opens the verification page through openExternalLink on sign-in", async () => {
@@ -551,27 +581,25 @@ describe("<TraycerApp />", () => {
       epicCanvasKey("test@example.com"),
     );
 
-    const staleNotification: NotificationEntry = {
-      id: "stale-notification",
-      createdAt: 1,
-      readAt: null,
-      event: {
-        kind: NOTIFICATION_EVENT_TYPES.INVITED,
-        epicId: "stale-epic",
-        actorName: "Alice",
-      },
-    };
-
     act(() => {
       useEpicCanvasStore.getState().openEpicTab("stale-epic", "Stale Epic");
-      useNotificationsStore.setState({
-        entries: [staleNotification],
-        unreadCount: 1,
+      useCloudNotificationsStore.getState().applySnapshot({
+        version: 1,
+        rows: [
+          collabInviteRow({
+            entryId: "stale-notification",
+            epicId: "stale-epic",
+            readAt: null,
+          }),
+        ],
+        summary: { totalCount: 1, unreadCount: 1, attentionCount: 1 },
       });
     });
 
     expect(useEpicCanvasStore.getState().openTabOrder).toHaveLength(1);
-    expect(useNotificationsStore.getState().entries).toHaveLength(1);
+    expect(
+      Object.keys(useCloudNotificationsStore.getState().rows),
+    ).toHaveLength(1);
 
     const binding = getHostBindingSnapshot();
     if (binding === null) {
@@ -585,7 +613,9 @@ describe("<TraycerApp />", () => {
     await waitFor(() => {
       expect(useAuthStore.getState().status).toBe("signed-out");
       expect(useEpicCanvasStore.getState().openTabOrder).toEqual([]);
-      expect(useNotificationsStore.getState().entries).toEqual([]);
+      expect(Object.keys(useCloudNotificationsStore.getState().rows)).toEqual(
+        [],
+      );
     });
     expect(useEpicCanvasStore.persist.getOptions().name).toBe(
       epicCanvasKey(null),

@@ -13,7 +13,7 @@ import {
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import type {
   EnvironmentStatusResponseV12,
-  EnvironmentStatusResponseV13,
+  EnvironmentStatusResponseV14,
 } from "@traycer/protocol/host/environment-schemas";
 import { localRowCohort } from "@/components/settings/environment/local-row-cohort";
 import { useRegisteredHostEnvironmentStatuses } from "@/hooks/environment/use-registered-host-environment-statuses";
@@ -77,7 +77,7 @@ it("re-enables a failed status observer when the route returns", async () => {
     },
   );
   await waitFor(() =>
-    expect(queryClient.getQueryState(queryKey)?.status).toBe("error"),
+    expect(hook.result.current.failedHostIds.has(hostId)).toBe(true),
   );
   hook.rerender({ connectable: false });
   await act(async () => {
@@ -85,7 +85,10 @@ it("re-enables a failed status observer when the route returns", async () => {
   });
   expect(reads).toBe(1);
   hook.rerender({ connectable: true });
-  await waitFor(() => expect(hook.result.current.get(hostId)).toEqual(answer));
+  await waitFor(() =>
+    expect(hook.result.current.statuses.get(hostId)).toEqual(answer),
+  );
+  expect(hook.result.current.failedHostIds.size).toBe(0);
   expect(reads).toBe(2);
 });
 
@@ -105,7 +108,7 @@ describe("status polling while a computer's move runs", () => {
   function answer(
     planes: "local" | "moved",
     move: "running" | "done" | null,
-  ): EnvironmentStatusResponseV13 {
+  ): EnvironmentStatusResponseV14 {
     return environmentStatusFixture({
       planes: { records: planes, broker: planes, room: planes },
       move:
@@ -122,7 +125,7 @@ describe("status polling while a computer's move runs", () => {
 
   function mountStatuses(
     hostIds: readonly string[],
-    answerForRead: (read: number) => EnvironmentStatusResponseV13,
+    answerForRead: (read: number) => EnvironmentStatusResponseV14,
   ) {
     let reads = 0;
     const fixture = buildEnvironmentClient({
@@ -147,13 +150,16 @@ describe("status polling while a computer's move runs", () => {
       defaultOptions: { queries: { retry: false } },
     });
     const hosts = hostIds.map((hostId) => ({ hostId, connectable: true }));
-    const hook = renderHook(() => useRegisteredHostEnvironmentStatuses(hosts), {
-      wrapper: ({ children }: { readonly children: ReactNode }) => (
-        <QueryClientProvider client={queryClient}>
-          {children}
-        </QueryClientProvider>
-      ),
-    });
+    const hook = renderHook(
+      () => useRegisteredHostEnvironmentStatuses(hosts).statuses,
+      {
+        wrapper: ({ children }: { readonly children: ReactNode }) => (
+          <QueryClientProvider client={queryClient}>
+            {children}
+          </QueryClientProvider>
+        ),
+      },
+    );
     const keyOf = (hostId: string) =>
       queryKeys.hostMethod<HostRpcRegistry, "environment.status">(
         hostId,

@@ -3,7 +3,6 @@ import { useCommandPaletteStore } from "@/stores/command-palette/command-palette
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
 import { useComposerHarnessMemoryStore } from "@/stores/composer/composer-harness-memory-store";
 import { useComposerRunSettingsStore } from "@/stores/composer/composer-run-settings-store";
-import { useArtifactReadStateStore } from "@/stores/epics/artifact-read-state-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useNewConversationModalStore } from "@/stores/epics/new-conversation-modal-store";
 import { useGitPanelStore } from "@/stores/epics/git-panel-store";
@@ -12,6 +11,7 @@ import { useStagedSandboxStore } from "@/stores/composer/staged-sandbox-store";
 import { usePendingSandboxSendStore } from "@/stores/sandboxes/pending-sandbox-send-store";
 import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
 import { usePrPanelStore } from "@/stores/epics/pr-panel-store";
+import { useDashboardPreferencesStore } from "@/stores/epics/dashboard-preferences-store";
 import { usePrPresenceStore } from "@/stores/epics/pr-presence-store";
 import { useFileTreeStore } from "@/stores/file-tree/file-tree-store";
 import { useHistorySearchStore } from "@/stores/home/history-search-store";
@@ -82,14 +82,14 @@ const STORE_PERSIST_NAME_CASES: ReadonlyArray<
   // persists one localStorage key per (task, chat, block) via `interviewDraftKey`
   // for cross-window isolation — the same reason the app-local display-receipt
   // store is not listed here.
-  [
-    "useArtifactReadStateStore",
-    useArtifactReadStateStore,
-    "traycer-gui-app:artifact-read-state",
-  ],
   ["useGitPanelStore", useGitPanelStore, "traycer-gui-app:git-panel"],
   ["usePrPanelStore", usePrPanelStore, "traycer-gui-app:pr-panel"],
   ["usePrPresenceStore", usePrPresenceStore, "traycer-gui-app:pr-presence"],
+  [
+    "useDashboardPreferencesStore",
+    useDashboardPreferencesStore,
+    "traycer-gui-app:dashboard-preferences",
+  ],
   [
     "useInitialChatHandoffStore",
     useInitialChatHandoffStore,
@@ -110,9 +110,13 @@ const STORE_PERSIST_NAME_CASES: ReadonlyArray<
   [
     "useHistorySearchStore",
     useHistorySearchStore,
-    "traycer-gui-app:history-search",
+    "traycer-gui-app:history-search:anon",
   ],
-  ["useLandingDraftStore", useLandingDraftStore, "traycer-gui-app:draft"],
+  [
+    "useLandingDraftStore",
+    useLandingDraftStore,
+    "traycer-gui-app:draft:account:anon",
+  ],
   [
     "useHostUpdateBannerStore",
     useHostUpdateBannerStore,

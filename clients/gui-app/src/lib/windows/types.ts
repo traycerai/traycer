@@ -41,7 +41,10 @@ export interface DesktopOwnershipEntry {
 
 export type DesktopOwnershipClaimResult =
   | { readonly ok: true }
-  | { readonly ok: false; readonly currentOwner: string };
+  | { readonly ok: false; readonly currentOwner: string }
+  | { readonly ok: false; readonly unadmitted: true };
+
+export type DesktopOwnershipReleaseResult = { readonly released: boolean };
 
 /**
  * One window's currently VISIBLE Epics. Distinct from
@@ -106,6 +109,13 @@ export interface DesktopPerWindowLandingDraft {
   readonly accountFollowsDefault?: boolean;
   /** The host the draft was opened for; present only while set. */
   readonly namedHostId?: string;
+  /**
+   * The host the renderer's order for a new bot placed the draft on while no
+   * computer served the app; present only while set.
+   */
+  readonly ruleHostId?: string;
+  /** The computer's folders, kept while the draft is on a sandbox. */
+  readonly keptWorkspace?: DesktopJsonValue;
   /** Host that owns or is adopting the mirrored row. */
   readonly mirrorHostId?: string;
   /** Closed on this device only, never sent to a host; present only while set. */
@@ -1082,9 +1092,20 @@ export interface DesktopWindowsBridge {
     completion: DesktopMarkedDraftMoveCompletion | null,
   ): Promise<boolean>;
   ownership: {
-    snapshot(): Promise<readonly DesktopOwnershipEntry[]>;
-    claim(tabId: string, epicId: string): Promise<DesktopOwnershipClaimResult>;
-    release(tabId: string): Promise<void>;
+    /** `null` when the window is not bound to the account it asks under. */
+    snapshot(
+      admission: number | undefined,
+    ): Promise<readonly DesktopOwnershipEntry[] | null>;
+    claim(
+      tabId: string,
+      epicId: string,
+      admission: number | undefined,
+    ): Promise<DesktopOwnershipClaimResult>;
+    /** An older desktop answers nothing: the release counts as done. */
+    release(
+      tabId: string,
+      admission: number | undefined,
+    ): Promise<DesktopOwnershipReleaseResult | void>;
     onChange(handler: (entries: readonly DesktopOwnershipEntry[]) => void): {
       dispose(): void;
     };

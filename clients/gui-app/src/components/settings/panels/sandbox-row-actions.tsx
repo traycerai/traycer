@@ -1,44 +1,63 @@
 import { sandboxCapacityWait } from "@traycer-clients/shared/host-client/sandbox-control";
-import { SandboxCapacityWait } from "@/components/hosts/sandbox-capacity-wait";
-import { useState, type ReactNode } from "react";
-import { MoreHorizontal } from "lucide-react";
+import { isRemoteHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
+import type { HostSandboxState } from "@traycer/protocol/host/host-status";
+import { useState, type ReactNode, type Ref } from "react";
 import { useNavigate } from "@tanstack/react-router";
 import { openNewEpicIntent } from "@/lib/commands/actions/new-epic";
+import { letGoOfPickedSandbox } from "@/lib/composer/composer-host-snapshot";
 import { activateTabIntent } from "@/lib/tab-navigation";
 import { toast } from "sonner";
-import type {
-  SandboxLifecycleVerb,
-  SandboxSummary,
-} from "@traycer/protocol/host/sandbox-control";
-import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
-import { Button } from "@/components/ui/button";
 import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
+  SANDBOX_REFUSAL_CODE_FROZEN,
+  type SandboxLifecycleVerb,
+  type SandboxSummary,
+} from "@traycer/protocol/host/sandbox-control";
 import {
   SandboxDestroyDialog,
   SandboxIdleSettingsDialog,
   SandboxKeepDialog,
   SandboxRenameDialog,
   SandboxStopDialog,
+  SandboxSuspendAnywayDialog,
   SandboxSuspendDialog,
 } from "@/components/hosts/sandbox-confirm-dialogs";
-import { useOpenAutomationTerminal } from "@/components/settings/panels/use-open-automation-terminal";
+import {
+  useOpenAutomationTerminal,
+  type AutomationTerminalControls,
+} from "@/components/settings/panels/use-open-automation-terminal";
 import { useOpenSandboxOnLanding } from "@/components/settings/panels/use-open-sandbox-on-landing";
-import { SandboxOperationFailure } from "@/components/hosts/sandbox-operation-failure";
-import { SandboxFailedRowActions } from "@/components/hosts/sandbox-failed-row-actions";
+import type { SandboxRowFix } from "@/components/settings/panels/sandbox-row-quick-look";
+import {
+  useSandboxRowMenu,
+  type SandboxRowMenuState,
+} from "@/components/settings/panels/use-sandbox-row-menu";
+import { sandboxCardActions } from "@/components/hosts/sandbox-card-model";
+import {
+  SandboxFailedRow,
+  type SandboxFailedRowState,
+} from "@/components/hosts/sandbox-failed-row-actions";
+import { SandboxRowMenu } from "@/components/settings/panels/sandbox-row-menu";
 import { toastSandboxVerbOutcome } from "@/components/hosts/sandbox-confirm-model";
 import { useComposerSurfaceHostKey } from "@/hooks/host/use-composer-surface-host-pin";
-import { useSandboxDestroy } from "@/hooks/sandboxes/use-sandbox-destroy-mutation";
+import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
+import {
+  useCapacityWaitCancel,
+  type CapacityWaitCancel,
+} from "@/hooks/sandboxes/use-capacity-wait-cancel";
 import {
   sandboxOperationShown,
-  useSandboxOperation,
+  sandboxRetryConfirmation,
+  suspendAnywayTarget,
+  useSandboxOperationInFlight,
+  useSandboxRowOperation,
+  type SandboxRowOperation,
   type SandboxRowVerb,
 } from "@/hooks/sandboxes/use-sandbox-operation";
+import {
+  creditRefusalOf,
+  sandboxOperationFailureReason,
+  shortfallRefusalOf,
+} from "@/hooks/sandboxes/use-sandbox-operation-failure";
 import { useSandboxPatch } from "@/hooks/sandboxes/use-sandbox-patch-mutation";
 import {
   useSandboxGuestSetupRepairSupported,
@@ -48,44 +67,76 @@ import {
   useSandboxSettingsOperation,
 } from "@/hooks/sandboxes/use-sandbox-repair-guest-configuration-mutation";
 import { useSandboxVerb } from "@/hooks/sandboxes/use-sandbox-verb-mutation";
+import { useSandboxWaitCanceller } from "@/hooks/sandboxes/use-sandbox-wait-canceller";
+import { useIsMutatingOf } from "@/hooks/use-mutation-state-of";
 import { useOpenLink } from "@/lib/links/open-link";
-import { useSampledNow } from "@/lib/relative-time";
+import { sandboxMutationKeys } from "@/lib/query-keys";
 import {
   sandboxAddCreditsUrl,
   sandboxGiveAnotherLabel,
-  sandboxRowActionLabel,
   sandboxRowActions,
+  sandboxRowMenu,
+  sandboxRowName,
+  sandboxWaitMenu,
   type SandboxPageConfiguration,
   type SandboxRowAction,
+  type SandboxRowActions as SandboxRowActionSet,
+  type SandboxRowMenuGroup,
+  type SandboxRowMenuRuns,
+  type SandboxRowOutcome,
+  type SandboxRowPendingAction,
+  type SandboxRowPod,
 } from "@/lib/sandboxes/sandbox-row-lines";
-import {
-  DETAILS,
-  alreadyDestroyedLine,
-  sandboxVerbPendingLine,
-} from "@/lib/sandboxes/sandbox-strings";
+import { sandboxRowFix } from "@/lib/sandboxes/sandbox-row-need";
+import { alreadyDestroyedLine } from "@/lib/sandboxes/sandbox-strings";
 import { useRunnerHost } from "@/providers/use-runner-host";
 import { useStagedSandboxStore } from "@/stores/composer/staged-sandbox-store";
-import { openSandboxDetails } from "@/stores/sandboxes/sandbox-details-store";
+import {
+  usePublishSandboxRowUse,
+  type SandboxRowFactsStore,
+} from "@/stores/sandboxes/sandbox-row-facts-store";
+import {
+  noteSandboxCreditsPressed,
+  useSandboxesPageStore,
+} from "@/stores/sandboxes/sandboxes-page-store";
 import { useSystemTabModalActions } from "@/stores/tabs/use-system-tab-modal";
 
 type RowDialog = "suspend" | "stop" | "destroy" | "keep" | "rename" | "idle";
 
-const DIALOG_OF: Partial<Record<SandboxRowAction, RowDialog>> = {
-  suspend: "suspend",
-  stop: "stop",
-  destroy: "destroy",
-  keep: "keep",
-  rename: "rename",
-  "idle-settings": "idle",
-};
+/** What a row says and offers that only its actions know. */
+export interface SandboxRowUse {
+  /** Where the person's last action on it stands; `null` once its state says it. */
+  readonly outcome: SandboxRowOutcome | null;
+  readonly menu: ReactNode;
+  /** The menu's first item, where it puts right a row that needs the person. */
+  readonly fix: SandboxRowFix | null;
+  /** The button that folds the row out. */
+  readonly rowRef: Ref<HTMLButtonElement>;
+  readonly focusRow: () => void;
+}
 
 interface SandboxRowActionsProps {
   readonly summary: SandboxSummary;
+  /** `null` on every row but a team pod's. */
+  readonly pod: SandboxRowPod | null;
   readonly configuration: SandboxPageConfiguration;
   readonly credits: SandboxPageConfiguration | null;
   readonly unreachable: boolean;
   readonly frozenOffersAddCredits: boolean;
   readonly settingsFailed: boolean;
+  /** The list's last read failed, so the row may have changed since. */
+  readonly listFailed: boolean;
+  readonly facts: SandboxRowFactsStore;
+  /**
+   * Draws the row, or nothing where the row is not shown. The hooks and the
+   * dialogs are above it, so they stay either way.
+   */
+  readonly children: (use: SandboxRowUse) => ReactNode;
+  /**
+   * The list's minute clock. The actions read the row's rather than their
+   * own: a reader joining the clock wakes every reader of it.
+   */
+  readonly now: number;
 }
 
 /**
@@ -116,444 +167,685 @@ function useRowDialog(
 }
 
 /**
- * One primary button, inline recovery and Details controls, and a More menu.
- * Give it another <period> appears before the retention deadline.
- * Interrupting and ending actions confirm in their dialogs; a wake is one click
- * after the row says who pays.
+ * The confirmation "Suspend anyway" opens, held above the failure that offers
+ * it. A newer refusal, a changed row or a busy one closes it, as
+ * `useRowDialog` closes the others.
+ */
+function useSuspendAnyway(input: {
+  readonly summary: SandboxSummary;
+  readonly offered: boolean;
+  readonly listFailed: boolean;
+  readonly busy: boolean;
+  readonly failure: SandboxRowOperation | null;
+  readonly onCloseAutoFocus: (event: Event) => void;
+}): {
+  readonly dialog: ReactNode;
+  readonly dialogOpen: boolean;
+  /** `null` while nothing may be suspended anyway. */
+  readonly onOpen: (() => void) | null;
+} {
+  const { failure } = input;
+  const [confirming, setConfirming] = useState<string | null>(null);
+  const refusal = failure?.kind === "failed" ? failure.busySuspend : undefined;
+  const target = input.busy ? null : suspendAnywayTarget(input);
+  // One refusal, of one stretch awake.
+  const key =
+    target === null || refusal === undefined
+      ? null
+      : `${refusal} ${target.key}`;
+  if (confirming !== null && confirming !== key) setConfirming(null);
+  if (target === null || key === null) {
+    return { dialog: null, dialogOpen: false, onOpen: null };
+  }
+  return {
+    dialog: (
+      <SandboxSuspendAnywayDialog
+        key={key}
+        sandbox={target.sandbox}
+        open={confirming === key}
+        onOpenChange={(open) => setConfirming(open ? key : null)}
+        onCloseAutoFocus={input.onCloseAutoFocus}
+      />
+    ),
+    dialogOpen: confirming === key,
+    onOpen: () => setConfirming(key),
+  };
+}
+
+/** The row's wait for a machine, and the Cancel that ends it. */
+interface RowCapacityWait {
+  readonly waiting: boolean;
+  /** `null` where the viewer has none to press. */
+  readonly cancel: CapacityWaitCancel | null;
+  /** A Cancel has not settled, whether or not its wait is still listed. */
+  readonly cancelling: boolean;
+}
+
+function useRowCapacityWait(summary: SandboxSummary): RowCapacityWait {
+  const wait = sandboxCapacityWait(summary);
+  const userId = useSandboxWaitCanceller();
+  const cancel = useCapacityWaitCancel({
+    sandboxId: summary.id,
+    operationId: wait?.operationId ?? "",
+    userId,
+    onCancelled: null,
+  });
+  const cancels = useIsMutatingOf({
+    mutationKey: sandboxMutationKeys.cancelWakes(userId, summary.id),
+  });
+  return {
+    waiting: wait !== null,
+    cancel: userId === null ? null : cancel,
+    cancelling: cancels > 0,
+  };
+}
+
+/**
+ * Everything a row offers, in one menu, and where the person's last action on
+ * it stands. Interrupting and ending actions confirm in their dialogs; a wake
+ * is one click.
  */
 export function SandboxRowActions(props: SandboxRowActionsProps): ReactNode {
   if (props.summary.state === "failed" && props.summary.kind !== "automation") {
-    return (
-      <SandboxFailedRowActions
-        summary={props.summary}
-        configuration={props.configuration}
-        credits={props.credits}
-      />
-    );
+    return <FailedRowActions {...props} />;
   }
-  return (
+  const settingsFailure =
+    props.settingsFailed || props.summary.guestConfigured === false;
+  return props.summary.kind === "automation" ? (
+    <AutomationsLifecycleRowActions
+      {...props}
+      settingsFailure={settingsFailure}
+    />
+  ) : (
     <SandboxLifecycleRowActions
       {...props}
-      settingsFailure={
-        props.settingsFailed || props.summary.guestConfigured === false
-      }
+      settingsFailure={settingsFailure}
+      automationTerminal={null}
     />
   );
 }
 
-function useRowAutomationTerminal(
-  summary: SandboxSummary,
-  configuration: SandboxPageConfiguration,
-) {
-  return useOpenAutomationTerminal({
+function FailedRowActions(props: SandboxRowActionsProps): ReactNode {
+  const { summary, configuration, credits, facts, children } = props;
+  const menu = useSandboxRowMenu();
+  const rowOperation = useSandboxRowOperation(summary);
+  return (
+    <SandboxFailedRow
+      summary={summary}
+      configuration={configuration}
+      credits={credits}
+      onCloseAutoFocus={menu.returnFocus}
+    >
+      {(row) => {
+        const operation = row.operation === null ? null : rowOperation;
+        const groups = sandboxRowMenu({
+          actions: row.actions,
+          failedVerb: failedVerbOf(operation),
+          addCredits: null,
+          giveAnother: null,
+          setupFailed: false,
+          runs: {
+            retry: row.retry,
+            destroy: row.destroy,
+            "retry-failed": row.retryDestroy,
+          },
+        });
+        return (
+          <>
+            <PublishRowUse
+              facts={facts}
+              sandboxId={summary.id}
+              menuOpen={menu.open}
+              dialogOpen={row.dialogOpen}
+              inFlight={row.inFlight}
+            />
+            {children({
+              outcome: failedRowOutcome(
+                row,
+                operationOutcome(operation, props),
+              ),
+              menu: (
+                <SandboxRowMenu
+                  name={summary.displayName}
+                  labelled={false}
+                  busy={row.busy}
+                  open={menu.open}
+                  onOpenChange={menu.setOpen}
+                  triggerRef={menu.triggerRef}
+                  groups={groups}
+                />
+              ),
+              fix: rowFix(menu, groups, row.busy),
+              rowRef: menu.rowRef,
+              focusRow: menu.focusRow,
+            })}
+          </>
+        );
+      }}
+    </SandboxFailedRow>
+  );
+}
+
+function rowFix(
+  menu: SandboxRowMenuState,
+  groups: readonly SandboxRowMenuGroup[],
+  busy: boolean,
+): SandboxRowFix | null {
+  const entry = sandboxRowFix(groups);
+  if (entry === null) return null;
+  return {
+    label: entry.label,
+    busy,
+    run: () => {
+      menu.startFromRow();
+      entry.run();
+    },
+  };
+}
+
+function failedRowOutcome(
+  row: SandboxFailedRowState,
+  settled: SandboxRowOutcome | null,
+): SandboxRowOutcome | null {
+  if (!row.busy) return settled;
+  return { kind: "pending", action: row.pendingVerb ?? "retry" };
+}
+
+/** What a settled action left to say. */
+function operationOutcome(
+  operation: SandboxRowOperation | null,
+  payer: Pick<SandboxRowActionsProps, "credits" | "frozenOffersAddCredits">,
+): SandboxRowOutcome | null {
+  switch (operation?.kind) {
+    case "failed":
+      return {
+        kind: "failed",
+        verb: operation.verb,
+        reference: operation.reference,
+        reason: sandboxOperationFailureReason(
+          operation.error,
+          payer.credits,
+          payer.frozenOffersAddCredits,
+        ),
+      };
+    case "skipped":
+      return { kind: "destroy-skipped", reason: operation.message };
+    case "pending":
+    case undefined:
+      return null;
+  }
+}
+
+function pendingVerbOf(
+  operation: SandboxRowOperation | null,
+): SandboxRowVerb | null {
+  return operation?.kind === "pending" ? operation.verb : null;
+}
+
+function failedVerbOf(
+  operation: SandboxRowOperation | null,
+): SandboxRowVerb | null {
+  return operation?.kind === "failed" ? operation.verb : null;
+}
+
+function PublishRowUse(props: {
+  readonly facts: SandboxRowFactsStore;
+  readonly sandboxId: string;
+  readonly menuOpen: boolean;
+  readonly dialogOpen: boolean;
+  readonly inFlight: boolean;
+}): ReactNode {
+  usePublishSandboxRowUse(props.facts, props.sandboxId, props);
+  return null;
+}
+
+/** Only an Automations row holds the Automations reads and its retry claim. */
+function AutomationsLifecycleRowActions(
+  props: SandboxRowActionsProps & { readonly settingsFailure: boolean },
+): ReactNode {
+  const { summary, configuration } = props;
+  const automationTerminal = useOpenAutomationTerminal({
     existing: {
       hostId: summary.hostId,
       sandboxId: summary.id,
       awake: summary.state === "awake",
     },
     teamEnvironmentId:
-      summary.kind === "automation" && configuration.kind === "team"
-        ? summary.environmentId
-        : null,
+      configuration.kind === "team" ? summary.environmentId : null,
   });
+  // Another client may start this pod and see it fail again before we
+  // ever see it awake. Only a Retry during this failure owns an alert.
+  const failedPod = summary.state === "failed" ? summary.id : null;
+  const [retriedPod, setRetriedPod] = useState<string | null>(null);
+  if (retriedPod !== null && retriedPod !== failedPod) setRetriedPod(null);
+  return (
+    <SandboxLifecycleRowActions
+      {...props}
+      automationTerminal={{
+        ...automationTerminal,
+        retry: () => {
+          automationTerminal.retry();
+          setRetriedPod(failedPod);
+        },
+        failure: retriedPod === null ? null : automationTerminal.failure,
+      }}
+    />
+  );
 }
 
-function SandboxLifecycleRowActions(
-  props: SandboxRowActionsProps & { readonly settingsFailure: boolean },
-): ReactNode {
-  const { summary, configuration } = props;
-  const chooseAnother = useChooseAnotherHost();
-  const verb = useSandboxVerb(summary);
-  const destroy = useSandboxDestroy(summary);
-  const operation = useSandboxOperation(summary.id);
-  const pendingVerb = operation?.kind === "pending" ? operation.verb : null;
-  const patch = useSandboxPatch(summary.id);
+/**
+ * The row's actions, and on a team pod the viewer may act on, its lifecycle:
+ * Stop while awake, Start while released, and Destroy where the host card
+ * offers it. A pod has no Resume or Suspend, and a pod that reads stopped is
+ * in a VM state its Start does not cover.
+ */
+function settingsRowActions(
+  props: SandboxRowActionsProps,
+  settingsRetry: SettingsRetryAction | null,
+): SandboxRowActionSet {
+  const { summary } = props;
+  const matrix = sandboxRowActions(props);
+  const actions =
+    matrix.primary === "retry-applying"
+      ? { primary: settingsRetry, menu: matrix.menu }
+      : matrix;
+  if (props.pod === null || !props.pod.lifecycle) return actions;
+  const lifecycle = sandboxCardActions(
+    summary.state,
+    summary.frozen,
+    summary.kind,
+    true,
+  ).filter(
+    (action) =>
+      action === "destroy" ||
+      action === "stop" ||
+      (action === "start" && summary.state === "released"),
+  );
+  return { primary: actions.primary, menu: [...actions.menu, ...lifecycle] };
+}
+
+/**
+ * The host registry's state for the row's host, which can see a pod wake
+ * before its row does; `null` while the registry has no answer.
+ */
+function useRegistryState(hostId: string): HostSandboxState | null {
+  const entry = useHostDirectoryEntry(hostId);
+  if (entry === null || !isRemoteHostDirectoryEntry(entry)) return null;
+  return entry.sandbox?.state ?? null;
+}
+
+type SettingsRetryAction = "retry-applying" | "repair-setup";
+
+/**
+ * Applying a sandbox's settings again: the whole of them, or on a host that
+ * only knows the older repair, its own setup.
+ */
+function useSettingsRetry(summary: SandboxSummary): {
+  readonly action: SettingsRetryAction | null;
+  readonly pending: SettingsRetryAction | null;
+  readonly failed: boolean;
+  readonly retryApplying: () => void;
+  readonly repairSetup: () => void;
+} {
   const repair = useSandboxRepairGuestConfigurationOnHost(summary.hostId);
   const repairGuestSetup = useSandboxRepairGuestSetupOnHost(summary.hostId);
-  const applyingOperation = useSandboxSettingsOperation(summary.hostId);
-  const openLink = useOpenLink();
-  const runnerHost = useRunnerHost();
-  const openOnLanding = useOpenSandboxOnLanding();
-  const openAutomationTerminal = useRowAutomationTerminal(
-    summary,
-    configuration,
-  );
-  const now = useSampledNow();
-  const actions = sandboxRowActions({
-    summary,
-    unreachable: props.unreachable,
-    frozenOffersAddCredits: props.frozenOffersAddCredits,
-    settingsFailed: props.settingsFailed,
-  });
-  const primary = useSandboxSettingsPrimaryAction(summary, actions.primary);
-  const giveAnother = sandboxGiveAnotherLabel(summary, now);
-  const inlineActions = settingsFailureInlineActions(
-    actions.menu,
-    props.settingsFailure,
-    pendingVerb,
-  );
-  const menuActions =
-    pendingVerb === null
-      ? actions.menu.filter((action) => !inlineActions.includes(action))
-      : [];
-  const offered = (action: SandboxRowAction): boolean =>
-    actions.primary === action || actions.menu.includes(action);
-  const [dialog, setDialog] = useRowDialog(offered);
-  const shownOperation = sandboxOperationShown(operation, offered);
-  const busy =
-    pendingVerb !== null ||
-    patch.isPending ||
-    repair.isPending ||
-    repairGuestSetup.isPending ||
-    applyingOperation === "pending" ||
-    openAutomationTerminal.starting;
-
-  // A team wake no longer asks first: its payer is said where it is picked.
-  const wake = (pressed: SandboxLifecycleVerb): void => {
-    verb.mutate(pressed, {
-      onSuccess: (outcome) =>
-        toastSandboxVerbOutcome(pressed, outcome, summary.displayName),
-    });
+  const operation = useSandboxSettingsOperation(summary.hostId);
+  let pending: SettingsRetryAction | null = null;
+  if (repairGuestSetup.isPending) pending = "repair-setup";
+  if (repair.isPending || operation === "pending") pending = "retry-applying";
+  return {
+    action: useSettingsRetryAction(summary),
+    pending,
+    failed: operation === "failed",
+    retryApplying: () => repair.mutate({}),
+    repairSetup: () => repairGuestSetup.mutate({}),
   };
-  // The actions that act at once; the rest open their dialog.
-  const immediate: Partial<Record<SandboxRowAction, () => void>> = {
-    resume: () => wake("resume"),
-    start: () => wake("start"),
-    "add-credits": () =>
-      void openLink(
-        sandboxAddCreditsUrl(runnerHost.signInUrl, configuration),
-        "account",
-        null,
-      ),
-    retry: () => openAutomationTerminal.retry(),
-    "retry-applying": () => repair.mutate({}),
-    "repair-setup": () => repairGuestSetup.mutate({}),
-    "open-tab": () =>
-      openOnLanding(summary, configuration, { terminal: false }),
-    "open-terminal": () =>
-      summary.kind === "automation"
-        ? openAutomationTerminal.run()
-        : openOnLanding(summary, configuration, { terminal: true }),
-  };
-
-  const run = (action: SandboxRowAction): void => {
-    const opens = DIALOG_OF[action];
-    if (opens !== undefined) {
-      setDialog(opens);
-      return;
-    }
-    immediate[action]?.();
-  };
-
-  return (
-    <div className="flex max-w-full min-w-0 flex-wrap items-center gap-2">
-      {openAutomationTerminal.failure ? (
-        <p role="alert" className="text-ui-xs text-destructive">
-          {openAutomationTerminal.failure}
-        </p>
-      ) : null}
-      <SettingsApplyFailure
-        operation={applyingOperation}
-        name={summary.displayName}
-      />
-      {giveAnother === null ? null : (
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          disabled={busy}
-          data-testid="sandbox-row-give-another"
-          onClick={() =>
-            patch.mutate(
-              {
-                displayName: null,
-                idleMinutes: null,
-                destroyAfterRestingMinutes: summary.destroyAfterRestingMinutes,
-              },
-              {
-                onSuccess: (outcome) => {
-                  if (outcome === "gone") {
-                    toast.info(alreadyDestroyedLine(summary.displayName));
-                  }
-                },
-              },
-            )
-          }
-        >
-          {patch.isPending ? (
-            <AgentSpinningDots
-              className={undefined}
-              testId={undefined}
-              variant={undefined}
-            />
-          ) : null}
-          {giveAnother}
-        </Button>
-      )}
-      {sandboxCapacityWait(summary) !== null ? (
-        <SandboxCapacityWait summary={summary} />
-      ) : (
-        <SandboxRowPrimaryAction
-          primary={primary}
-          pendingVerb={pendingVerb}
-          busy={busy}
-          resumeOffered={offered("resume")}
-          dialogOpen={dialog !== null}
-          run={run}
-        />
-      )}
-      {inlineActions.map((action) => (
-        <Button
-          key={action}
-          type="button"
-          variant="outline"
-          size="sm"
-          disabled={busy}
-          onClick={() => run(action)}
-        >
-          {sandboxRowActionLabel(action)}
-        </Button>
-      ))}
-      {props.settingsFailure ? (
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          onClick={chooseAnother}
-        >
-          Choose another host
-        </Button>
-      ) : null}
-      <Button
-        type="button"
-        variant="outline"
-        size="sm"
-        onClick={() => openSandboxDetails(summary.id)}
-      >
-        {DETAILS}
-      </Button>
-      <SandboxRowMenu
-        actions={menuActions}
-        name={summary.displayName}
-        busy={busy}
-        run={run}
-      />
-      <SandboxOperationFailure
-        sandboxId={summary.id}
-        name={summary.displayName}
-        configuration={props.credits ?? undefined}
-        operation={
-          sandboxCapacityWait(summary) === null ? shownOperation : null
-        }
-        busy={busy}
-        onRetry={(pressed) => {
-          if (pressed === "destroy")
-            destroy.mutate(
-              operation?.kind === "failed"
-                ? operation.destroyRequest
-                : undefined,
-            );
-          else wake(pressed);
-        }}
-      />
-      <SandboxSuspendDialog
-        sandbox={summary}
-        open={dialog === "suspend"}
-        onOpenChange={(open) => setDialog(open ? "suspend" : null)}
-      />
-      <SandboxStopDialog
-        sandbox={summary}
-        open={dialog === "stop"}
-        onOpenChange={(open) => setDialog(open ? "stop" : null)}
-      />
-      <SandboxDestroyDialog
-        sandbox={summary}
-        open={dialog === "destroy"}
-        onOpenChange={(open) => setDialog(open ? "destroy" : null)}
-        onDestroyed={null}
-      />
-      <SandboxKeepDialog
-        sandbox={summary}
-        open={dialog === "keep"}
-        onOpenChange={(open) => setDialog(open ? "keep" : null)}
-      />
-      <SandboxRenameDialog
-        sandbox={summary}
-        open={dialog === "rename"}
-        onOpenChange={(open) => setDialog(open ? "rename" : null)}
-      />
-      <SandboxIdleSettingsDialog
-        sandbox={summary}
-        open={dialog === "idle"}
-        onOpenChange={(open) => setDialog(open ? "idle" : null)}
-      />
-    </div>
-  );
 }
 
-/** Setup remedies stay inline only while the lifecycle still offers them. */
-function settingsFailureInlineActions(
-  menu: readonly SandboxRowAction[],
-  settingsFailure: boolean,
-  pendingVerb: SandboxRowVerb | null,
-): readonly SandboxRowAction[] {
-  if (!settingsFailure || pendingVerb !== null) return [];
-  return menu.filter(
-    (action) => action === "open-terminal" || action === "stop",
-  );
-}
-
-/** A lone secondary action stays visible; larger groups share a menu. */
-function SandboxRowMenu(props: {
-  readonly actions: readonly SandboxRowAction[];
-  readonly name: string;
-  readonly busy: boolean;
-  readonly run: (action: SandboxRowAction) => void;
-}): ReactNode {
-  if (props.actions.length === 0) return null;
-  const [onlyAction] = props.actions;
-  if (props.actions.length === 1) {
-    return (
-      <Button
-        type="button"
-        variant={onlyAction === "destroy" ? "destructive-ghost" : "outline"}
-        size="sm"
-        disabled={props.busy}
-        data-testid={`sandbox-row-menu-${onlyAction}`}
-        aria-label={`${sandboxRowActionLabel(onlyAction)} ${props.name}`}
-        onClick={() => props.run(onlyAction)}
-      >
-        {sandboxRowActionLabel(onlyAction)}
-      </Button>
-    );
-  }
-  return (
-    <DropdownMenu>
-      <DropdownMenuTrigger asChild>
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon-sm"
-          aria-label={`More actions for ${props.name}`}
-          data-testid="sandbox-row-menu"
-        >
-          <MoreHorizontal className="size-3.5" aria-hidden />
-        </Button>
-      </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" data-testid="sandbox-row-menu-content">
-        {props.actions
-          .filter((action) => action !== "destroy")
-          .map((action) => (
-            <DropdownMenuItem
-              key={action}
-              disabled={props.busy}
-              data-testid={`sandbox-row-menu-${action}`}
-              onSelect={() => props.run(action)}
-            >
-              {sandboxRowActionLabel(action)}
-            </DropdownMenuItem>
-          ))}
-        {props.actions.includes("destroy") ? (
-          <>
-            <DropdownMenuSeparator />
-            <DropdownMenuItem
-              variant="destructive"
-              data-testid="sandbox-row-menu-destroy"
-              onSelect={() => props.run("destroy")}
-            >
-              {sandboxRowActionLabel("destroy")}
-            </DropdownMenuItem>
-          </>
-        ) : null}
-      </DropdownMenuContent>
-    </DropdownMenu>
-  );
-}
-
-function useSandboxSettingsPrimaryAction(
+/** The repair its host knows; `null` where it knows neither. */
+function useSettingsRetryAction(
   summary: SandboxSummary,
-  primary: SandboxRowAction | null,
-): SandboxRowAction | null {
+): SettingsRetryAction | null {
   const retryApplyingSupported = useSandboxRetryApplyingSupported(
     summary.hostId,
   );
   const repairGuestSetupSupported = useSandboxGuestSetupRepairSupported(
     summary.hostId,
   );
-  if (primary !== "retry-applying" || retryApplyingSupported) return primary;
+  if (retryApplyingSupported) return "retry-applying";
   return summary.guestConfigured === false && repairGuestSetupSupported
     ? "repair-setup"
     : null;
 }
 
-function SandboxRowPrimaryAction(props: {
-  readonly primary: SandboxRowAction | null;
-  readonly pendingVerb: SandboxRowVerb | null;
-  readonly busy: boolean;
-  readonly dialogOpen: boolean;
+/** What the row has in flight, in the word its state line uses for it. */
+function pendingActionOf(input: {
+  readonly verb: SandboxRowVerb | null;
   readonly resumeOffered: boolean;
-  readonly run: (action: SandboxRowAction) => void;
-}): ReactNode {
-  const { primary } = props;
-  const pendingVerb =
-    props.pendingVerb === "resume" && !props.resumeOffered
-      ? null
-      : props.pendingVerb;
-  if (pendingVerb !== null) {
-    return (
-      <Button type="button" variant="outline" size="sm" disabled>
-        <AgentSpinningDots
-          className={undefined}
-          testId={undefined}
-          variant={undefined}
-        />
-        <span role="status">{sandboxVerbPendingLine(pendingVerb)}</span>
-      </Button>
-    );
+  readonly settings: SettingsRetryAction | null;
+  readonly retrying: boolean;
+}): SandboxRowPendingAction | null {
+  // A Resume whose sandbox is already waking has its state to say so.
+  if (input.verb !== null && (input.verb !== "resume" || input.resumeOffered))
+    return input.verb;
+  return input.settings ?? (input.retrying ? "retry" : null);
+}
+
+function rowOutcome(input: {
+  readonly wait: RowCapacityWait;
+  readonly pending: SandboxRowPendingAction | null;
+  /** `operationOutcome`. */
+  readonly settled: SandboxRowOutcome | null;
+  readonly terminal: AutomationTerminalControls | null;
+  readonly retryOffered: boolean;
+  readonly applyingFailed: boolean;
+}): SandboxRowOutcome | null {
+  const { wait, pending, settled } = input;
+  if (wait.waiting) {
+    if (wait.cancelling) return { kind: "pending", action: "cancel-wait" };
+    return wait.cancel?.failed === true ? { kind: "cancel-failed" } : null;
   }
-  if (primary === null) return null;
+  if (pending !== null) return { kind: "pending", action: pending };
+  if (settled !== null) return settled;
+  const reason = input.terminal?.failure ?? null;
+  if (reason !== null && input.retryOffered) {
+    return { kind: "retry-failed", reason };
+  }
+  return input.applyingFailed ? { kind: "applying-failed" } : null;
+}
+
+function retryFailedRun(input: {
+  readonly kind: SandboxSummary["kind"];
+  readonly shown: SandboxRowOperation | null;
+  readonly onDialog: (dialog: "stop" | "destroy") => void;
+  readonly onWake: (verb: SandboxLifecycleVerb) => void;
+}): (() => void) | null {
+  const { shown } = input;
+  if (shown?.kind !== "failed") return null;
+  const retry = sandboxRetryConfirmation(input.kind, shown.verb);
+  return () => {
+    if (retry.asks !== null) input.onDialog(retry.asks);
+    else input.onWake(retry.run);
+  };
+}
+
+function SandboxRowDialogs(props: {
+  readonly summary: SandboxSummary;
+  readonly name: string;
+  readonly registryState: HostSandboxState | null;
+  readonly dialog: RowDialog | null;
+  readonly setDialog: (dialog: RowDialog | null) => void;
+  readonly onCloseAutoFocus: (event: Event) => void;
+}): ReactNode {
+  const { summary, name, dialog, setDialog, onCloseAutoFocus } = props;
   return (
-    <Button
-      type="button"
-      variant={primary === "destroy" ? "destructive" : "outline"}
-      size="sm"
-      disabled={props.busy}
-      data-testid={`sandbox-row-${primary}`}
-      onClick={() => props.run(primary)}
-    >
-      {props.busy &&
-      !props.dialogOpen &&
-      !(props.pendingVerb === "resume" && !props.resumeOffered) ? (
-        <AgentSpinningDots
-          className={undefined}
-          testId={undefined}
-          variant={undefined}
-        />
-      ) : null}
-      {sandboxRowActionLabel(primary)}
-    </Button>
+    <>
+      <SandboxSuspendDialog
+        sandbox={summary}
+        open={dialog === "suspend"}
+        onOpenChange={(open) => setDialog(open ? "suspend" : null)}
+        onCloseAutoFocus={onCloseAutoFocus}
+      />
+      <SandboxStopDialog
+        sandbox={summary}
+        name={name}
+        open={dialog === "stop"}
+        onOpenChange={(open) => setDialog(open ? "stop" : null)}
+        onCloseAutoFocus={onCloseAutoFocus}
+      />
+      <SandboxDestroyDialog
+        sandbox={summary}
+        name={name}
+        hostState={props.registryState}
+        open={dialog === "destroy"}
+        onOpenChange={(open) => setDialog(open ? "destroy" : null)}
+        onCloseAutoFocus={onCloseAutoFocus}
+        onDestroyed={null}
+      />
+      <SandboxKeepDialog
+        sandbox={summary}
+        open={dialog === "keep"}
+        onOpenChange={(open) => setDialog(open ? "keep" : null)}
+        onCloseAutoFocus={onCloseAutoFocus}
+      />
+      <SandboxRenameDialog
+        sandbox={summary}
+        open={dialog === "rename"}
+        onOpenChange={(open) => setDialog(open ? "rename" : null)}
+        onCloseAutoFocus={onCloseAutoFocus}
+      />
+      <SandboxIdleSettingsDialog
+        sandbox={summary}
+        open={dialog === "idle"}
+        onOpenChange={(open) => setDialog(open ? "idle" : null)}
+        onCloseAutoFocus={onCloseAutoFocus}
+      />
+    </>
   );
 }
 
-function useChooseAnotherHost(): () => void {
+function lifecycleMenuGroups(input: {
+  readonly wait: RowCapacityWait;
+  readonly actions: SandboxRowActionSet;
+  readonly shown: SandboxRowOperation | null;
+  readonly frozenOffersAddCredits: boolean;
+  readonly creditsPressedFor: ReadonlySet<number>;
+  readonly summary: SandboxSummary;
+  readonly now: number;
+  readonly settingsFailure: boolean;
+  readonly terminal: AutomationTerminalControls | null;
+  readonly runs: SandboxRowMenuRuns;
+}): readonly SandboxRowMenuGroup[] {
+  const { wait, shown, settingsFailure, terminal } = input;
+  if (wait.waiting) return sandboxWaitMenu(wait.cancel?.run ?? null);
+  return sandboxRowMenu({
+    actions: input.actions,
+    failedVerb: failedVerbOf(shown),
+    addCredits: input.frozenOffersAddCredits
+      ? addCreditsPlace(shown, input.creditsPressedFor)
+      : null,
+    giveAnother: sandboxGiveAnotherLabel(input.summary, input.now),
+    setupFailed: settingsFailure && terminal === null,
+    runs: input.runs,
+  });
+}
+
+function SandboxLifecycleRowActions(
+  props: SandboxRowActionsProps & {
+    readonly settingsFailure: boolean;
+    readonly automationTerminal: AutomationTerminalControls | null;
+  },
+): ReactNode {
+  const { summary, configuration, settingsFailure } = props;
+  const menu = useSandboxRowMenu();
+  const name = sandboxRowName(summary, props.pod);
+  const chooseAnother = useChooseAnotherHost(summary.hostId);
+  const verb = useSandboxVerb(summary);
+  const operation = useSandboxRowOperation(summary);
+  const operationInFlight = useSandboxOperationInFlight(summary.id);
+  const pendingVerb = pendingVerbOf(operation);
+  const wait = useRowCapacityWait(summary);
+  const patch = useSandboxPatch(summary.id);
+  const settings = useSettingsRetry(summary);
+  const openLink = useOpenLink();
+  const runnerHost = useRunnerHost();
+  const openOnLanding = useOpenSandboxOnLanding();
+  const creditsPressedFor = useSandboxesPageStore(
+    (state) => state.creditsPressedFor,
+  );
+  const terminal = props.automationTerminal;
+  const registryState = useRegistryState(summary.hostId);
+  const actions = settingsRowActions(props, settings.action);
+  const offered = (action: SandboxRowAction): boolean =>
+    actions.primary === action || actions.menu.includes(action);
+  const [dialog, setDialog] = useRowDialog(offered);
+  const retrying = terminal?.starting === true;
+  const busy =
+    pendingVerb !== null ||
+    patch.isPending ||
+    settings.pending !== null ||
+    retrying;
+  const shown = wait.waiting
+    ? null
+    : sandboxOperationShown(summary.kind, operation, offered);
+  const suspendAnyway = useSuspendAnyway({
+    summary,
+    offered: offered("suspend"),
+    listFailed: props.listFailed,
+    busy,
+    failure: shown,
+    onCloseAutoFocus: menu.returnFocus,
+  });
+  usePublishSandboxRowUse(props.facts, summary.id, {
+    menuOpen: menu.open,
+    dialogOpen: dialog !== null || suspendAnyway.dialogOpen,
+    inFlight: busy || operationInFlight || wait.cancelling,
+  });
+
+  // A team wake no longer asks first: its payer is said where it is picked.
+  const wake = (pressed: SandboxLifecycleVerb): void => {
+    verb.mutate(pressed, {
+      onSuccess: (outcome) => toastSandboxVerbOutcome(pressed, outcome, name),
+    });
+  };
+  const retryFailed = retryFailedRun({
+    kind: summary.kind,
+    shown,
+    onDialog: setDialog,
+    onWake: wake,
+  });
+  const giveAnother = (): void =>
+    patch.mutate(
+      {
+        displayName: null,
+        idleMinutes: null,
+        destroyAfterRestingMinutes: summary.destroyAfterRestingMinutes,
+      },
+      {
+        onSuccess: (outcome) => {
+          if (outcome === "gone") {
+            toast.info(alreadyDestroyedLine(summary.displayName));
+          }
+        },
+      },
+    );
+
+  // A wait can be cancelled for as long as it lasts.
+  const menuBusy = busy && !wait.waiting;
+  const groups = lifecycleMenuGroups({
+    wait,
+    actions,
+    shown,
+    frozenOffersAddCredits: props.frozenOffersAddCredits,
+    creditsPressedFor,
+    summary,
+    now: props.now,
+    settingsFailure,
+    terminal,
+    runs: {
+      suspend: () => setDialog("suspend"),
+      "suspend-anyway": suspendAnyway.onOpen,
+      resume: () => wake("resume"),
+      start: () => wake("start"),
+      stop: () => setDialog("stop"),
+      keep: () => setDialog("keep"),
+      retry: terminal === null ? null : terminal.retry,
+      "retry-failed": retryFailed,
+      "retry-applying": settings.retryApplying,
+      "repair-setup": settings.repairSetup,
+      "add-credits": () => {
+        if (shown?.kind === "failed") noteSandboxCreditsPressed(shown.record);
+        void openLink(
+          sandboxAddCreditsUrl(runnerHost.signInUrl, configuration),
+          "account",
+          null,
+        );
+      },
+      "open-tab": () =>
+        openOnLanding(summary, configuration, { terminal: false }),
+      "open-terminal": () =>
+        terminal !== null
+          ? terminal.run()
+          : openOnLanding(summary, configuration, { terminal: true }),
+      "choose-another-host": settingsFailure ? chooseAnother : null,
+      rename: () => setDialog("rename"),
+      "idle-settings": () => setDialog("idle"),
+      "give-another": giveAnother,
+      destroy: () => setDialog("destroy"),
+    },
+  });
+  return (
+    <>
+      {props.children({
+        outcome: rowOutcome({
+          wait,
+          pending: pendingActionOf({
+            verb: pendingVerb,
+            resumeOffered: offered("resume"),
+            settings: settings.pending,
+            retrying,
+          }),
+          settled: operationOutcome(shown, props),
+          terminal,
+          retryOffered: offered("retry"),
+          applyingFailed: settingsFailure && settings.failed,
+        }),
+        menu: (
+          <SandboxRowMenu
+            name={name}
+            labelled={props.pod !== null}
+            busy={menuBusy}
+            open={menu.open}
+            onOpenChange={menu.setOpen}
+            triggerRef={menu.triggerRef}
+            groups={groups}
+          />
+        ),
+        fix: rowFix(menu, groups, menuBusy),
+        rowRef: menu.rowRef,
+        focusRow: menu.focusRow,
+      })}
+      <SandboxRowDialogs
+        summary={summary}
+        name={name}
+        registryState={registryState}
+        dialog={dialog}
+        setDialog={setDialog}
+        onCloseAutoFocus={menu.returnFocus}
+      />
+      {suspendAnyway.dialog}
+    </>
+  );
+}
+
+/**
+ * Where Add credits stands by the Retry of a refused action. A Retry is refused
+ * again until there are credits, so Add credits leads until it was pressed for
+ * this refusal. It never leads where credits lift nothing, such as over a seat
+ * waiting on payment, which is settled on the same page.
+ */
+function addCreditsPlace(
+  operation: SandboxRowOperation | null,
+  pressedFor: ReadonlySet<number>,
+): "before-retry" | "after-retry" | null {
+  if (operation?.kind !== "failed") return null;
+  if (
+    operation.code === SANDBOX_REFUSAL_CODE_FROZEN ||
+    shortfallRefusalOf(operation.error) !== null
+  ) {
+    return pressedFor.has(operation.record) ? "after-retry" : "before-retry";
+  }
+  return creditRefusalOf(operation.error) === null ? null : "after-retry";
+}
+
+function useChooseAnotherHost(sandboxHostId: string | null): () => void {
   const surfaceKey = useComposerSurfaceHostKey();
   const navigate = useNavigate();
   const { close } = useSystemTabModalActions();
   return () => {
+    letGoOfPickedSandbox(surfaceKey, sandboxHostId);
     void useStagedSandboxStore.getState().pick(surfaceKey, null, null);
     close();
     activateTabIntent(navigate, openNewEpicIntent(), undefined);
   };
-}
-
-function SettingsApplyFailure(props: {
-  readonly operation: "pending" | "failed" | null;
-  readonly name: string;
-}): ReactNode {
-  if (props.operation !== "failed") return null;
-  return (
-    <p role="alert" className="text-ui-xs text-destructive">
-      {props.name}'s settings still didn't apply · SBX-0520
-    </p>
-  );
 }

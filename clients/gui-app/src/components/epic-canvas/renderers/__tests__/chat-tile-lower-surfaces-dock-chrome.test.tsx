@@ -241,6 +241,8 @@ import {
   type FakeSandboxBinding,
 } from "@/hooks/sandboxes/__tests__/sandbox-binding-fixture";
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
+import type { CodexGoal } from "@traycer/protocol/host/agent/gui/codex-goal";
+import { codexGoal } from "@/components/chat/__tests__/codex-goal-fixture";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   CourierSkinContext,
@@ -549,6 +551,8 @@ function surfacesProps(patch: {
       canAct: true,
       readOnlyNotice: null,
       messageInput: true,
+      accessPending: false,
+      onRetryAccess: undefined,
     },
     turn: {
       activeTurnStatus: null,
@@ -605,6 +609,7 @@ function surfacesProps(patch: {
     },
     composer: {
       sessionSettingsSeed: null,
+      supplyFiles: () => null,
       fallbackSettingsSeed: null,
       nodeId: CHAT_ID,
       isActive: true,
@@ -625,6 +630,7 @@ function surfacesProps(patch: {
       onContinueOnTeamHosts: () => undefined,
     },
     todo: null,
+    codexGoal: null,
     restoreContext: patch.restoreContext,
     backgroundItems: patch.backgroundItems,
     // No fallback in flight: this suite is about the dock chrome, and the
@@ -1594,12 +1600,13 @@ describe("useChatDockChrome via ChatDockCompactStrip", () => {
     expect(screen.getByTestId("chat-dock-chip-todo")).not.toBeNull();
   });
 
-  // The Default preset draws every dock member as a full row rather than a
-  // chip - no `setRegionValues` call in this test folds anything. The queue
+  // The Detailed preset draws every dock member as a full row rather than a
+  // chip. The queue
   // still draws below every one of them, exactly as it does when members are
   // chips (G1-G2): its fixed position does not depend on how the rows above
   // it are sized.
-  it("draws the queue below the other rows in the Default preset", () => {
+  it("draws the queue below the other rows in the Detailed preset", () => {
+    useLayoutStore.getState().applyPreset("detailed");
     const props = surfacesProps({
       restoreContext: {
         ...EMPTY_RESTORE,
@@ -1806,6 +1813,7 @@ describe("useChatDockChrome's Sandboxes pill", () => {
         sandboxes,
         queue: { status: "idle", items: [] },
         todo: null,
+        codexGoal: null,
       }),
     ).result.current;
   }
@@ -1853,10 +1861,128 @@ describe("useChatDockChrome's Sandboxes pill", () => {
   });
 
   it("leaves a full-size member unfolded, with content", () => {
+    useLayoutStore.getState().setRegionValues("sandboxes", { size: "full" });
     const chrome = chromeFor([sandboxSummaryFixture({})]);
 
     expect(chrome.folded.has("sandboxes")).toBe(false);
     expect(chrome.hotspots.sandboxes.hasContent).toBe(true);
+  });
+});
+
+describe("useChatDockChrome's Goal pill", () => {
+  // Long enough that any fixed cut would show; the chip carries it whole.
+  const LONG_OBJECTIVE =
+    "Ship all release notes\nand tags for staging, then announce the release";
+
+  function chromeFor(goal: CodexGoal | null, snapshotLoaded: boolean) {
+    return renderHook(() =>
+      useChatDockChrome({
+        snapshotLoaded,
+        epicId: EPIC_ID,
+        chatId: CHAT_ID,
+        restore: EMPTY_RESTORE,
+        selfAgent: null,
+        activeAgents: [],
+        activeAgentsVisible: false,
+        backgroundVisible: false,
+        backgroundItems: [],
+        runningManagedCommands: [],
+        heldManagedCommands: [],
+        backgroundFailureToken: null,
+        portForwardCount: 0,
+        sandboxes: [],
+        queue: { status: "idle", items: [] },
+        todo: null,
+        codexGoal: goal,
+      }),
+    ).result.current;
+  }
+
+  function foldToChip(): void {
+    useLayoutStore.getState().setRegionValues("goal", { size: "chip" });
+  }
+
+  it("prints the status as its short form and the whole objective on one line as its caption", () => {
+    foldToChip();
+
+    const chrome = chromeFor(
+      codexGoal({ status: "active", objective: LONG_OBJECTIVE }),
+      true,
+    );
+
+    expect(chrome.folded.has("goal")).toBe(true);
+    expect(chrome.strip.chips).toEqual([
+      expect.objectContaining({
+        section: "goal",
+        glyph: "goal",
+        text: "Active",
+        caption:
+          "Ship all release notes and tags for staging, then announce the release",
+        label:
+          "Goal. Active. Ship all release notes and tags for staging, then announce the release.",
+        working: true,
+        pulseToken: "goal:active",
+      }),
+    ]);
+  });
+
+  it("rests while the goal is not active, and rings on its status", () => {
+    foldToChip();
+
+    const chrome = chromeFor(codexGoal({ status: "blocked" }), true);
+
+    expect(chrome.strip.chips).toEqual([
+      expect.objectContaining({
+        text: "Blocked",
+        caption: "Ship the release notes",
+        working: false,
+        pulseToken: "goal:blocked",
+      }),
+    ]);
+  });
+
+  it.each<{
+    readonly goal: CodexGoal | null;
+    readonly snapshotLoaded: boolean;
+  }>([
+    { goal: null, snapshotLoaded: true },
+    { goal: codexGoal({}), snapshotLoaded: false },
+  ])(
+    "makes no pill and folds nothing with no goal to draw (snapshot loaded: $snapshotLoaded)",
+    ({ goal, snapshotLoaded }) => {
+      foldToChip();
+
+      const chrome = chromeFor(goal, snapshotLoaded);
+
+      expect(chrome.strip.chips).toEqual([]);
+      expect(chrome.folded.has("goal")).toBe(false);
+      expect(chrome.hotspots.goal.hasContent).toBe(false);
+    },
+  );
+
+  it("draws nothing for a Hidden goal, neither row nor pill", async () => {
+    useLayoutStore.getState().setRegionValues("goal", { size: "full" });
+    renderSurfaces({
+      ...surfacesProps({
+        restoreContext: EMPTY_RESTORE,
+        queueItems: [],
+        backgroundItems: [],
+      }),
+      codexGoal: codexGoal({ status: "active" }),
+    });
+    expect(screen.getByTestId("codex-goal-panel")).toBeTruthy();
+
+    act(() => {
+      useLayoutStore.getState().setRegionValues("goal", { shown: "hidden" });
+    });
+
+    await waitFor(() =>
+      expect(screen.queryByTestId("codex-goal-panel")).toBeNull(),
+    );
+    expect(screen.queryByTestId("chat-dock-chip-goal")).toBeNull();
+    expect(
+      screen.getByTestId("composer-stub").getAttribute("data-top-spacing"),
+    ).toBe("normal");
   });
 });
 
@@ -1901,6 +2027,7 @@ describe("the dock's Sandboxes member over the sandbox list", () => {
   });
 
   it("prints the sandbox's own idle period on the row", async () => {
+    useLayoutStore.getState().setRegionValues("sandboxes", { size: "full" });
     const binding = createFakeSandboxBinding();
     binding.auth.listSandboxes.mockResolvedValue({
       kind: "ok",
@@ -1940,10 +2067,11 @@ describe("the dock's Sandboxes member over the sandbox list", () => {
 
     expect(
       (await screen.findByTestId("sandbox-status-row-details")).textContent,
-    ).toBe("Linux · 2 vCPU · 4 GB · Destroys itself after 45 idle min");
+    ).toBe("Linux · 2 vCPU · 4 GB · Suspends after 45 idle min");
   });
 
   it("gives the composer its own top padding while the member is Hidden", async () => {
+    useLayoutStore.getState().setRegionValues("sandboxes", { size: "full" });
     const binding = createFakeSandboxBinding();
     binding.auth.listSandboxes.mockResolvedValue({
       kind: "ok",

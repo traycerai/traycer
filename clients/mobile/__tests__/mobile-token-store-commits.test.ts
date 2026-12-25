@@ -1,6 +1,21 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type {
+  ConnectorAttemptRecord,
+  ConnectorAttemptScope,
+} from "@traycer-clients/shared/platform/connector-return";
 import type { StoredCredentials } from "@traycer-clients/shared/platform/runner-host";
 import { MobileRunnerHost } from "../src/mobile-runner-host";
+
+const connectorStorage = vi.hoisted(() => ({
+  native: false,
+  registered: false,
+  readAvailable: true,
+  values: new Map<string, string>(),
+  readPartitions: new Array<string>(),
+  read: vi.fn(),
+  write: vi.fn(),
+  clear: vi.fn(),
+}));
 
 const storage = vi.hoisted(() => ({
   values: new Map<string, string>(),
@@ -15,6 +30,26 @@ const authMocks = vi.hoisted(() => ({
   validate: vi.fn(),
   identity: vi.fn(),
 }));
+
+vi.mock("@capacitor/core", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@capacitor/core")>();
+  return {
+    ...actual,
+    Capacitor: {
+      ...actual.Capacitor,
+      isNativePlatform: () => connectorStorage.native,
+      getPlatform: () => (connectorStorage.native ? "ios" : "web"),
+      isPluginAvailable: (name: string) =>
+        name === "ConnectorReturnStorage"
+          ? connectorStorage.registered
+          : actual.Capacitor.isPluginAvailable(name),
+    },
+    registerPlugin: (name: string) =>
+      name === "ConnectorReturnStorage"
+        ? connectorStorage
+        : actual.registerPlugin(name),
+  };
+});
 
 vi.mock("capacitor-secure-storage-plugin", () => ({
   SecureStoragePlugin: {
@@ -38,9 +73,13 @@ interface CommitValue {
 }
 
 function host(): MobileRunnerHost {
+  return hostAt("http://localhost:32350");
+}
+
+function hostAt(authnBaseUrl: string): MobileRunnerHost {
   return new MobileRunnerHost({
     signInUrl: "http://localhost:32352/sign-in",
-    authnBaseUrl: "http://localhost:32350",
+    authnBaseUrl,
     hostLabel: "test-slot",
     relayBaseUrl: "ws://localhost:8787/attach",
     poolBaseUrl: "",
@@ -55,10 +94,12 @@ function host(): MobileRunnerHost {
     linkCodeScanner: null,
     deviceDescriber: null,
     linkLoginDeepLinks: null,
+    connectorReturns: null,
     fileSave: null,
     canCopyImages: true,
     systemBack: null,
     statusBarTap: null,
+    haptics: null,
     deviceDictation: null,
     appBadge: null,
     deliveredNotifications: null,
@@ -128,6 +169,52 @@ function storedCredentials(userId: string): StoredCredentials {
   };
 }
 
+function connectorScope(
+  userId: string,
+  familyId: string,
+): ConnectorAttemptScope {
+  return { userId, familyId };
+}
+
+function connectorRecord(
+  overrides: Partial<ConnectorAttemptRecord>,
+): ConnectorAttemptRecord {
+  return {
+    attemptId: "11111111-1111-4111-8111-111111111111",
+    verifier: "A".repeat(43),
+    environmentId: "environment-a",
+    provider: "slack",
+    selection: {
+      catalogueId: "slack",
+      part: "events",
+      offer: { tools: null, events: "connected" },
+      actionSnapshot: { tools: null, install: null },
+      serverId: null,
+    },
+    phaseId: "22222222-2222-4222-8222-222222222222",
+    expiresAtMs: Date.now() + 60_000,
+    copies: 0,
+    ...overrides,
+  };
+}
+
+function enableNativeConnectorStorage(): void {
+  connectorStorage.native = true;
+  connectorStorage.registered = true;
+}
+
+async function signInWithFamily(
+  app: MobileRunnerHost,
+  userId: string,
+  familyId: string,
+  refreshToken: string,
+): Promise<void> {
+  await app.tokenStore.signIn(
+    { token: accessToken(familyId), refreshToken },
+    identity(userId),
+  );
+}
+
 function seedStored(credentials: StoredCredentials): void {
   storage.values.set(CREDENTIALS_KEY, JSON.stringify(credentials));
 }
@@ -146,6 +233,39 @@ function deferred<T>(): {
 }
 
 beforeEach(() => {
+  connectorStorage.native = false;
+  connectorStorage.registered = false;
+  connectorStorage.readAvailable = true;
+  connectorStorage.values.clear();
+  connectorStorage.readPartitions.length = 0;
+  connectorStorage.read.mockReset();
+  connectorStorage.read.mockImplementation(
+    async ({ partition }: { readonly partition: string }) => {
+      connectorStorage.readPartitions.push(partition);
+      return connectorStorage.readAvailable
+        ? {
+            available: true,
+            value: connectorStorage.values.get(partition) ?? null,
+          }
+        : { available: false };
+    },
+  );
+  connectorStorage.write.mockReset();
+  connectorStorage.write.mockImplementation(
+    async ({
+      partition,
+      value,
+    }: {
+      readonly partition: string;
+      readonly value: string;
+    }) => {
+      connectorStorage.values.set(partition, value);
+    },
+  );
+  connectorStorage.clear.mockReset();
+  connectorStorage.clear.mockImplementation(async () => {
+    connectorStorage.values.clear();
+  });
   storage.values.clear();
   storage.keys.mockReset();
   storage.get.mockReset();
@@ -180,6 +300,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
@@ -341,6 +462,270 @@ describe("MobileTokenStore commit feed", () => {
     });
     for (let turn = 0; turn < 8; turn += 1) await Promise.resolve();
     expect(changes).toEqual([]);
+  });
+});
+
+describe("MobileConnectorReturnStore", () => {
+  it("restores across host restart, preserves same-family refreshes, updates phase, and removes an attempt", async () => {
+    vi.useFakeTimers();
+    enableNativeConnectorStorage();
+    const firstHost = host();
+    await signInWithFamily(firstHost, "user-a", "family-user-a", "refresh-a");
+    const scope = connectorScope("user-a", "family-user-a");
+    const first = connectorRecord({});
+    await firstHost.connectorReturnStore.save(scope, first);
+
+    authMocks.refresh.mockResolvedValue({
+      kind: "refreshed",
+      token: accessToken("family-user-a"),
+      refreshToken: "refresh-a-rotated",
+    });
+    await firstHost.tokenStore.rotate({
+      userId: "user-a",
+      token: accessToken("family-user-a"),
+    });
+    expect(connectorStorage.clear).not.toHaveBeenCalled();
+
+    const updated = connectorRecord({
+      phaseId: "33333333-3333-4333-8333-333333333333",
+      copies: 1,
+    });
+    await firstHost.connectorReturnStore.save(scope, updated);
+
+    const restartedHost = host();
+    await expect(
+      restartedHost.connectorReturnStore.restore(scope),
+    ).resolves.toEqual([updated]);
+    await restartedHost.connectorReturnStore.remove(scope, first.attemptId);
+    await expect(
+      restartedHost.connectorReturnStore.restore(scope),
+    ).resolves.toEqual([]);
+    expect(connectorStorage.clear).toHaveBeenCalledOnce();
+
+    await restartedHost.tokenStore.delete(undefined);
+    await firstHost.tokenStore.delete(undefined);
+  });
+
+  it("clears attempts on family replacement and logout", async () => {
+    vi.useFakeTimers();
+    enableNativeConnectorStorage();
+    const app = host();
+    await signInWithFamily(app, "user-a", "family-user-a", "refresh-a");
+    await app.connectorReturnStore.save(
+      connectorScope("user-a", "family-user-a"),
+      connectorRecord({}),
+    );
+
+    await signInWithFamily(app, "user-a", "family-next", "refresh-next");
+    expect(connectorStorage.clear).toHaveBeenCalledTimes(1);
+    expect(connectorStorage.values.size).toBe(0);
+
+    const nextScope = connectorScope("user-a", "family-next");
+    await app.connectorReturnStore.save(nextScope, connectorRecord({}));
+
+    await signInWithFamily(app, "user-b", "family-user-b", "refresh-b");
+    expect(connectorStorage.clear).toHaveBeenCalledTimes(2);
+    expect(connectorStorage.values.size).toBe(0);
+
+    await app.connectorReturnStore.save(
+      connectorScope("user-b", "family-user-b"),
+      connectorRecord({}),
+    );
+    await app.tokenStore.delete(undefined);
+
+    expect(connectorStorage.clear).toHaveBeenCalledTimes(3);
+    expect(connectorStorage.values.size).toBe(0);
+  });
+
+  it("rejects another user or family and isolates records by authn origin", async () => {
+    vi.useFakeTimers();
+    enableNativeConnectorStorage();
+    const app = host();
+    await signInWithFamily(app, "user-a", "family-user-a", "refresh-a");
+    const scope = connectorScope("user-a", "family-user-a");
+    await app.connectorReturnStore.save(scope, connectorRecord({}));
+
+    await expect(
+      app.connectorReturnStore.restore(
+        connectorScope("user-b", "family-user-a"),
+      ),
+    ).rejects.toMatchObject({
+      message: "Connector return storage unavailable",
+    });
+    await expect(
+      app.connectorReturnStore.restore(
+        connectorScope("user-a", "family-other"),
+      ),
+    ).rejects.toMatchObject({
+      message: "Connector return storage unavailable",
+    });
+    expect(connectorStorage.read).toHaveBeenCalledTimes(1);
+
+    const otherAuthn = hostAt("https://authn.other.example");
+    await expect(
+      otherAuthn.connectorReturnStore.restore(scope),
+    ).resolves.toEqual([]);
+    expect(connectorStorage.readPartitions[0]).not.toBe(
+      connectorStorage.readPartitions[1],
+    );
+
+    await otherAuthn.tokenStore.delete(undefined);
+    await app.tokenStore.delete(undefined);
+  });
+
+  it("rejects extra fields and verifier replacement without writing, and sanitizes native errors", async () => {
+    vi.useFakeTimers();
+    enableNativeConnectorStorage();
+    const app = host();
+    await signInWithFamily(app, "user-a", "family-user-a", "refresh-a");
+    const scope = connectorScope("user-a", "family-user-a");
+    const record = connectorRecord({});
+    await app.connectorReturnStore.save(scope, record);
+    expect(connectorStorage.write).toHaveBeenCalledTimes(1);
+
+    await expect(
+      app.connectorReturnStore.save(
+        scope,
+        connectorRecord({
+          verifier: `${"A".repeat(42)}E`,
+          phaseId: null,
+        }),
+      ),
+    ).rejects.toMatchObject({
+      message: "Connector return storage unavailable",
+    });
+
+    const extraField = connectorRecord({});
+    Reflect.set(extraField, "launchUrl", "https://vendor.example/return");
+    await expect(
+      app.connectorReturnStore.save(scope, extraField),
+    ).rejects.toMatchObject({
+      message: "Connector return storage unavailable",
+    });
+
+    const extraSelectionField = connectorRecord({});
+    Reflect.set(extraSelectionField.selection, "accountName", "synthetic");
+    await expect(
+      app.connectorReturnStore.save(scope, extraSelectionField),
+    ).rejects.toMatchObject({
+      message: "Connector return storage unavailable",
+    });
+    expect(connectorStorage.write).toHaveBeenCalledTimes(1);
+
+    connectorStorage.read.mockRejectedValueOnce(
+      new Error("private native bridge detail"),
+    );
+    await expect(app.connectorReturnStore.restore(scope)).rejects.toMatchObject(
+      {
+        message: "Connector return storage unavailable",
+      },
+    );
+    await app.tokenStore.delete(undefined);
+  });
+
+  it("enforces the 24 hour readback cutoff without advancing the cleanup timer", async () => {
+    vi.useFakeTimers();
+    const now = Date.UTC(2026, 0, 1);
+    vi.setSystemTime(now);
+    enableNativeConnectorStorage();
+    const app = host();
+    await signInWithFamily(app, "user-a", "family-user-a", "refresh-a");
+    const scope = connectorScope("user-a", "family-user-a");
+    const expired = connectorRecord({
+      expiresAtMs: now + 1_000,
+    });
+    const stillRetained = connectorRecord({
+      attemptId: "44444444-4444-4444-8444-444444444444",
+      expiresAtMs: now + 5_000,
+    });
+    await app.connectorReturnStore.save(scope, expired);
+    await app.connectorReturnStore.save(scope, stillRetained);
+
+    vi.setSystemTime(now + 24 * 60 * 60 * 1000 + 1_000);
+    const restarted = host();
+    await expect(
+      restarted.connectorReturnStore.restore(scope),
+    ).resolves.toEqual([stillRetained]);
+    expect(connectorStorage.write).toHaveBeenLastCalledWith(
+      expect.objectContaining({ value: JSON.stringify([stillRetained]) }),
+    );
+
+    await restarted.tokenStore.delete(undefined);
+    await app.tokenStore.delete(undefined);
+  });
+
+  it("keeps web and unavailable backing in memory without native writes", async () => {
+    vi.useFakeTimers();
+    const web = host();
+    await signInWithFamily(web, "user-a", "family-user-a", "refresh-a");
+    const record = connectorRecord({});
+    const scope = connectorScope("user-a", "family-user-a");
+    await web.connectorReturnStore.save(scope, record);
+    await expect(web.connectorReturnStore.restore(scope)).resolves.toEqual([
+      record,
+    ]);
+    expect(connectorStorage.read).not.toHaveBeenCalled();
+    expect(connectorStorage.write).not.toHaveBeenCalled();
+    expect(connectorStorage.clear).not.toHaveBeenCalled();
+
+    connectorStorage.native = true;
+    const unregistered = host();
+    await unregistered.tokenStore.get();
+    await unregistered.connectorReturnStore.save(scope, record);
+    await expect(
+      unregistered.connectorReturnStore.restore(scope),
+    ).resolves.toEqual([record]);
+    expect(connectorStorage.read).not.toHaveBeenCalled();
+    expect(connectorStorage.write).not.toHaveBeenCalled();
+    expect(connectorStorage.clear).not.toHaveBeenCalled();
+
+    connectorStorage.registered = true;
+    connectorStorage.readAvailable = false;
+    const memoryOnly = host();
+    await memoryOnly.tokenStore.get();
+    await memoryOnly.connectorReturnStore.save(scope, record);
+    await expect(
+      memoryOnly.connectorReturnStore.restore(scope),
+    ).resolves.toEqual([record]);
+    expect(connectorStorage.read).toHaveBeenCalledTimes(1);
+    expect(connectorStorage.write).not.toHaveBeenCalled();
+    expect(connectorStorage.clear).not.toHaveBeenCalled();
+  });
+
+  it("holds a save ahead of logout on the credential transaction queue", async () => {
+    vi.useFakeTimers();
+    enableNativeConnectorStorage();
+    const app = host();
+    await signInWithFamily(app, "user-a", "family-user-a", "refresh-a");
+    const writeEntered = deferred<void>();
+    const releaseWrite = deferred<void>();
+    connectorStorage.write.mockImplementationOnce(
+      async ({
+        partition,
+        value,
+      }: {
+        readonly partition: string;
+        readonly value: string;
+      }) => {
+        writeEntered.resolve();
+        await releaseWrite.promise;
+        connectorStorage.values.set(partition, value);
+      },
+    );
+
+    const save = app.connectorReturnStore.save(
+      connectorScope("user-a", "family-user-a"),
+      connectorRecord({}),
+    );
+    await writeEntered.promise;
+    const logout = app.tokenStore.delete(undefined);
+    expect(connectorStorage.clear).not.toHaveBeenCalled();
+
+    releaseWrite.resolve();
+    await Promise.all([save, logout]);
+
+    expect(connectorStorage.clear).toHaveBeenCalledOnce();
+    expect(connectorStorage.values.size).toBe(0);
   });
 });
 

@@ -8,15 +8,12 @@
  */
 import { stubMainCallHandlers } from "../test-support/stub-main-call-handlers";
 import { describe, expect, it } from "vitest";
-import { createWorkerStreamClient } from "../worker-stream-client";
-import { createStreamProxyHost } from "../stream-proxy-host";
 import {
   EPIC_WORKER_STREAM_METHOD_LIST,
   OPEN_PARAMS_SCHEMA_SOURCES,
   parseStreamProxyFrame,
   STREAM_PROXY_UNKNOWN_METHOD_CODE,
 } from "../stream-proxy-protocol";
-import { createRecordingStreamClient } from "../test-support/recording-stream-client";
 import { createFakeBridgePair } from "../test-support/fake-bridge-pair";
 import { stubRuntimeWorkerCallHandlers } from "../test-support/stub-runtime-worker-call-handlers";
 import {
@@ -24,129 +21,52 @@ import {
   createWorkerBridgeEndpoint,
 } from "../bridge-endpoint";
 import { hostStreamRpcRegistry } from "@traycer/protocol/host/registry";
+import { buildStreamManifest } from "@traycer/protocol/framework/stream-compat";
+import { CLIENT_SERVED_STREAM_MAJORS } from "@traycer-clients/shared/host-transport/served-stream-majors";
+import { connect } from "../test-support/stream-proxy-rig";
 import type { FatalErrorDetails } from "@traycer/protocol/framework/ws-protocol";
 import {
   CALL_RESPONSE_PARSERS,
-  isStreamProxyEvent,
+  MAIN_CALL_RESPONSE_PARSERS,
   isWorkerToMainFrame,
   MAIN_CALL_KINDS,
   RUNTIME_WORKER_CALL_KINDS,
   MAIN_TO_WORKER_EVENT_KINDS,
   RUNTIME_BRIDGE_PROTOCOL_VERSION,
   WORKER_TO_MAIN_EVENT_KINDS,
-  type MainToWorkerEvent,
 } from "../bridge-protocol";
 
-/**
- * Wires the two halves through the REAL bridge pair.
- *
- * An earlier version of this helper handed each side's event straight to the
- * other through a callback. Every pin in this file passed against it - and one
- * of them was asserting about traffic that, in production, was posted into a
- * bridge that had already been disposed. A harness that bypasses the channel
- * cannot observe the channel; it reports on a path the code does not take. So
- * the pipe here is the production pipe, and only the thread is not.
- */
-function connect() {
-  const recording = createRecordingStreamClient();
-  const pair = createFakeBridgePair("sync");
-  const toWorker: MainToWorkerEvent[] = [];
-  const rejected: string[] = [];
-
-  const workerBridge = createWorkerBridgeEndpoint(
-    pair.worker,
-    stubRuntimeWorkerCallHandlers({}),
-  );
-  const worker = createWorkerStreamClient(
-    (event, transfer) => {
-      workerBridge.emit(event, transfer);
-    },
-    (reason) => rejected.push(reason),
-  );
-  const mainBridge = createMainBridgeEndpoint(
-    pair.main,
-    stubMainCallHandlers({}),
-  );
-  const host = createStreamProxyHost(
-    recording.client,
-    (event, transfer) => {
-      toWorker.push(event);
-      mainBridge.emit(event, transfer);
-    },
-    (reason) => rejected.push(reason),
-  );
-
-  mainBridge.onEvent((event) => {
-    // The SAME peel main does in `spawn-epic-runtime-worker.ts`, through the
-    // same imported predicate. This rig used to forward the whole worker->main
-    // union and lean on the host's `default` arm to ignore what was not its
-    // own - so it exercised `handle` on inputs production never delivers, and
-    // it is the reason that arm looked load-bearing. The host now takes the
-    // narrowed family, and this line is where the rig earns it.
-    if (isStreamProxyEvent(event)) host.handle(event);
-  });
-  workerBridge.onEvent((event) => {
-    switch (event.kind) {
-      case "stream/frame":
-        worker.deliverFrame(event.frame);
-        return;
-      case "stream/session-version":
-        worker.deliverSessionVersion(
-          event.version.streamId,
-          event.version.version,
-        );
-        return;
-      case "stream/status":
-        worker.deliverStatus(
-          event.status.streamId,
-          event.status.status,
-          event.status.reason,
-          event.status.retryCause,
-          event.status.continuity,
-          event.status.openRequestSent,
-        );
-        return;
-      case "stream/manifest":
-        worker.deliverManifest(event.manifest);
-        return;
-      default:
-        return;
-    }
-  });
-
-  return { recording, worker, host, toWorker, rejected, mainBridge, pair };
-}
-
 describe("the closed method union", () => {
-  it("names exactly the four methods the epic's wrappers subscribe", () => {
-    // BY NAME, not counted: `toHaveLength(4)` would survive a member being
-    // swapped for a different method, and which four is the whole ruling.
+  it("names exactly the three methods the epic's wrappers subscribe", () => {
     expect([...EPIC_WORKER_STREAM_METHOD_LIST].sort()).toEqual([
       "artifact.subscribe",
       "epic.state.subscribe",
       "epic.status.subscribe",
-      "epic.subscribe",
     ]);
   });
 
-  it("parses each method's params with the registry's HIGHEST installed line", () => {
-    // The drift this guards is silent by construction. `OPEN_PARAMS_PARSERS`
-    // names each contract BY HAND (there is no latest-line accessor for a
-    // stream registry). When a method grows a new line, the worker - built from
-    // the registry - emits latest-line params while main still parses with the
-    // old schema: a strict schema rejects the open, a loose one strips the new
-    // field, and NEITHER is a compile error, because `ParamsOf`'s union still
-    // contains the old output. `epic.subscribe` is already at @1.3.
+  it("parses each method's params with the open schema of the version the client advertises", () => {
+    // Guards a CHANGED open schema. `OPEN_PARAMS_SCHEMA_SOURCES` names each
+    // contract by hand, so when the advertised version moves to a contract with
+    // another open schema, the worker emits params that main still parses with
+    // the old one: a strict schema rejects the open, a loose one strips the new
+    // field, and neither is a compile error because `ParamsOf`'s union still
+    // contains the old output.
     //
-    // Identity (`toBe`), not shape: two schemas for adjacent minors can have
-    // identical shapes, which is exactly when the drift is most invisible.
+    // Identity (`toBe`), not shape: two schemas can have identical shapes,
+    // which is exactly when the drift is most invisible.
+    const manifest = buildStreamManifest(
+      hostStreamRpcRegistry,
+      CLIENT_SERVED_STREAM_MAJORS,
+    );
     for (const method of EPIC_WORKER_STREAM_METHOD_LIST) {
+      if (method === "epic.state.subscribe") continue;
+      const advertised = manifest[method];
       const methodRegistry: unknown = hostStreamRpcRegistry[method];
       expect(isRecord(methodRegistry)).toBe(true);
       if (!isRecord(methodRegistry)) continue;
 
-      const highestMajor = highestNumericKey(methodRegistry);
-      const line: unknown = methodRegistry[String(highestMajor)];
+      const line: unknown = methodRegistry[String(advertised.major)];
       expect(isRecord(line)).toBe(true);
       if (!isRecord(line)) continue;
 
@@ -154,8 +74,7 @@ describe("the closed method union", () => {
       expect(isRecord(versions)).toBe(true);
       if (!isRecord(versions)) continue;
 
-      const highestMinor = highestNumericKey(versions);
-      const entry: unknown = versions[String(highestMinor)];
+      const entry: unknown = versions[String(advertised.minor)];
       expect(isRecord(entry)).toBe(true);
       if (!isRecord(entry)) continue;
 
@@ -201,13 +120,24 @@ describe("the bridge vocabulary and its version", () => {
     // 26 allows the renderer to repeat an unanswered held-body prepare.
     // 27 returns only captured bodies and their completeness in a carry
     // manifest. 28 sends the chat migration's Try again.
-    expect(RUNTIME_BRIDGE_PROTOCOL_VERSION).toBe(32);
+    // 29 removes the root-state transfer and direct root mutations.
+    // 30 separates remote archive confirmation from confirmed removal.
+    // 31 removes the attachment calls.
+    // 32 asks what the server holds of the documents held edits were made in.
+    // 33 reports a refused placing and carries what a placing states.
+    // 34 carries separate state open candidates for the two wire majors.
+    // 35 carries main's pin answers for lane writes to the worker's queue (`observe-lane-pins`).
+    // 36 names, in the activation of a carried prefix, the lane writes whose proof was complete.
+    // 37 carries the required state line for a task-authorized declaration.
+    // 38 adds looked-up chat rows and the scoped chat snapshot and refresh.
+    expect(RUNTIME_BRIDGE_PROTOCOL_VERSION).toBe(38);
     expect(MAIN_TO_WORKER_EVENT_KINDS).toEqual([
       "bootstrap",
       "current-user",
       "stream/frame",
       "stream/session-version",
       "stream/status",
+      "stream/state-declaration",
       "stream/manifest",
       "accounting/demote",
       "runtime/command",
@@ -229,6 +159,7 @@ describe("the bridge vocabulary and its version", () => {
       "body/doc-in",
       "body/cuts-covered",
       "body/offered",
+      "body/placed-refused",
       "body/awareness-in",
     ]);
     // CALLS too, which this pin did not cover until `mutation/apply` was added
@@ -236,7 +167,6 @@ describe("the bridge vocabulary and its version", () => {
     // were not, so the one direction that can silently do nothing was the one
     // direction nothing watched.
     expect(RUNTIME_WORKER_CALL_KINDS).toEqual([
-      "attachment/read",
       "body/materialize",
       // `body/release` reached the vocabulary in `38b903ca` ("body/release
       // forward-only lifecycle both sides") and this pin was not moved with it.
@@ -250,6 +180,7 @@ describe("the bridge vocabulary and its version", () => {
       "body/demote",
       "body/accept-carry",
       "body/takeover-seed",
+      "body/session-records",
       "body/read-carry",
       "body/pause-sending",
       "body/update",
@@ -259,10 +190,6 @@ describe("the bridge vocabulary and its version", () => {
       "chat-creations/read",
       "chat-records/apply-scoped-snapshot",
       "chat-records/settle-scoped-refresh",
-      "root/encode",
-      "root/apply",
-      "attachment/await",
-      "attachment/cancel",
     ]);
   });
 });
@@ -355,6 +282,7 @@ describe("the worker->main calls", () => {
     const answered = worker.call("main/write-command", {
       commandId: "cmd-1",
       intent: { kind: "noop" },
+      attempt: 1,
     });
     await pair.flush();
 
@@ -367,6 +295,37 @@ describe("the worker->main calls", () => {
         kind: "unknown-outcome",
         reason: "keyed attempt went ambiguous",
       },
+    });
+    worker.dispose();
+  });
+
+  it("carries main's refusal at its last check as an abandoned resolution", async () => {
+    const pair = createFakeBridgePair("queued");
+    createMainBridgeEndpoint(
+      pair.main,
+      stubMainCallHandlers({
+        "main/write-command": () =>
+          Promise.resolve({
+            ok: false,
+            failure: { kind: "rejected", resolution: { kind: "abandoned" } },
+          }),
+      }),
+    );
+    const worker = createWorkerBridgeEndpoint(
+      pair.worker,
+      stubRuntimeWorkerCallHandlers({}),
+    );
+
+    const answered = worker.call("main/write-command", {
+      commandId: "cmd-1",
+      intent: { kind: "noop" },
+      attempt: 2,
+    });
+    await pair.flush();
+
+    await expect(answered).resolves.toEqual({
+      ok: false,
+      failure: { kind: "rejected", resolution: { kind: "abandoned" } },
     });
     worker.dispose();
   });
@@ -406,11 +365,99 @@ describe("the worker->main calls", () => {
     const pending = worker.call("main/write-command", {
       commandId: "cmd-1",
       intent: null,
+      attempt: 1,
     });
 
     await expect(pending).rejects.toThrow("The main thread answered");
     worker.dispose();
     void pair;
+  });
+
+  describe("the ok reply to a write command", () => {
+    const parse = MAIN_CALL_RESPONSE_PARSERS["main/write-command"];
+    const sighting = {
+      attempt: 2,
+      heardUnder: { authorityEpoch: "epoch-1", cycle: 3 },
+      answer: {
+        state: "live",
+        identity: { kind: "spec", createdAt: 7 },
+        title: "Title",
+        status: null,
+        parentId: "p",
+      },
+    };
+
+    it("takes a null sighting and a well-formed one, as it was sent", () => {
+      expect(parse({ ok: true, hostId: "host-1", lane: null })).toEqual({
+        ok: true,
+        hostId: "host-1",
+        lane: null,
+      });
+      expect(parse({ ok: true, hostId: "host-1", lane: sighting })).toEqual({
+        ok: true,
+        hostId: "host-1",
+        lane: sighting,
+      });
+      expect(
+        parse({
+          ok: true,
+          hostId: "host-1",
+          lane: { ...sighting, heardUnder: null, answer: { state: "deleted" } },
+        }),
+      ).toEqual({
+        ok: true,
+        hostId: "host-1",
+        lane: { ...sighting, heardUnder: null, answer: { state: "deleted" } },
+      });
+    });
+
+    it.each([
+      ["no lane", { ok: true, hostId: "host-1" }],
+      [
+        "a lane that is not a sighting",
+        { ok: true, hostId: "host-1", lane: 1 },
+      ],
+      [
+        "a sighting with no attempt",
+        {
+          ok: true,
+          hostId: "host-1",
+          lane: { ...sighting, attempt: undefined },
+        },
+      ],
+      [
+        "an answer in a state the lane does not have",
+        {
+          ok: true,
+          hostId: "host-1",
+          lane: { ...sighting, answer: { state: "pending" } },
+        },
+      ],
+      [
+        "a record mode whose cycle is not a number",
+        {
+          ok: true,
+          hostId: "host-1",
+          lane: {
+            ...sighting,
+            heardUnder: { authorityEpoch: "epoch-1", cycle: "3" },
+          },
+        },
+      ],
+      [
+        "a live answer with no identity",
+        {
+          ok: true,
+          hostId: "host-1",
+          lane: {
+            ...sighting,
+            answer: { ...sighting.answer, identity: undefined },
+          },
+        },
+      ],
+    ])("refuses a reply with %s", (_label, reply) => {
+      expect(parse(reply)).toBeNull();
+    });
   });
 
   it("takes a chat migration Try again answer in the contract's shape, and refuses one outside it", async () => {
@@ -509,6 +556,43 @@ describe("stream proxy — opening", () => {
       epicId: "epic-1",
       resume: { authorityEpoch: "epoch-1", position: 7 },
     });
+  });
+
+  it("passes a v1 state cursor to main intact under the pin the client serves", () => {
+    const { recording, worker } = connect();
+    const resume = { authorityEpoch: "epoch-1", position: 7 };
+
+    worker.client.subscribe("epic.state.subscribe", {
+      epicId: "epic-1",
+      resume,
+    });
+
+    expect(recording.opened()).toHaveLength(1);
+    expect(recording.opened()[0]?.initialParams).toEqual({
+      epicId: "epic-1",
+      resume,
+    });
+  });
+
+  it("refuses a v2-only state cursor at main under that pin, opening no session", () => {
+    const { recording, worker } = connect();
+
+    // The sync fake bridge carries main's parse failure back to this call, so
+    // it is caught here to let the test go on; in production the bridge is
+    // async and the call never throws. What holds in both is that main opens
+    // no session.
+    expect(() =>
+      worker.client.subscribe("epic.state.subscribe", {
+        epicId: "epic-1",
+        resume: {
+          major: 2,
+          authorityEpoch: "epoch-1",
+          projectedPosition: 7,
+        },
+      }),
+    ).toThrow();
+
+    expect(recording.opened()).toHaveLength(0);
   });
 
   it("refuses a method outside the union with its OWN fatal code", () => {
@@ -629,12 +713,15 @@ describe("stream proxy — versions", () => {
 
     worker.deliverManifest({
       methodVersions: [
-        { method: "epic.subscribe", version: { major: 1, minor: 1 } },
+        { method: "epic.status.subscribe", version: { major: 1, minor: 1 } },
       ],
-      methodSupport: [{ method: "epic.subscribe", support: "supported" }],
-      docArm: null,
+      methodSupport: [
+        { method: "epic.status.subscribe", support: "supported" },
+      ],
     });
-    expect(worker.client.getMethodSchemaVersion("epic.subscribe")).toEqual({
+    expect(
+      worker.client.getMethodSchemaVersion("epic.status.subscribe"),
+    ).toEqual({
       major: 1,
       minor: 1,
     });
@@ -644,12 +731,15 @@ describe("stream proxy — versions", () => {
     // version would gate an additive minor-line feature on the wrong answer.
     worker.deliverManifest({
       methodVersions: [
-        { method: "epic.subscribe", version: { major: 1, minor: 3 } },
+        { method: "epic.status.subscribe", version: { major: 1, minor: 3 } },
       ],
-      methodSupport: [{ method: "epic.subscribe", support: "supported" }],
-      docArm: null,
+      methodSupport: [
+        { method: "epic.status.subscribe", support: "supported" },
+      ],
     });
-    expect(worker.client.getMethodSchemaVersion("epic.subscribe")).toEqual({
+    expect(
+      worker.client.getMethodSchemaVersion("epic.status.subscribe"),
+    ).toEqual({
       major: 1,
       minor: 3,
     });
@@ -825,18 +915,4 @@ describe("stream proxy — disposal", () => {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
-}
-
-/**
- * The highest numeric key of a registry level.
- *
- * Walked rather than read off a field, because the point of this pin is to
- * agree with the registry as it IS - a helper that trusted `latestMinor` would
- * be trusting the same declaration the drift can move.
- */
-function highestNumericKey(record: Record<string, unknown>): number {
-  return Object.keys(record)
-    .map((key) => Number(key))
-    .filter((key) => Number.isInteger(key))
-    .reduce((highest, key) => (key > highest ? key : highest), -1);
 }

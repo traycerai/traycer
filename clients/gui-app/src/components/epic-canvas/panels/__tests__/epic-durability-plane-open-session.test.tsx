@@ -63,6 +63,7 @@ import {
   EpicConnectionStatusReader,
 } from "@/components/epic-canvas/panels/epic-connection-pill";
 import { CLOUD_LINK_GRACE_MS } from "@/components/epic-canvas/panels/use-cloud-link-grace";
+import { LINK_DOWN_ESCALATION_MS } from "@/lib/link-down-escalation";
 import { useEpicDurabilityPlane } from "@/components/epic-canvas/panels/epic-durability-plane";
 import { useSampledNow } from "@/lib/relative-time";
 import { useCreateCommentThreadForClient } from "@/hooks/comments/use-comment-thread-mutations";
@@ -80,6 +81,7 @@ import {
   __setHostAgentActivityHealthForTests,
 } from "@/stores/agent-activity-store";
 import {
+  installTestOwedBodyWorkOwner,
   openStoreForTestAtHost,
   type OpenStoreForTestOptions,
   type OpenedStoreForTest,
@@ -205,6 +207,14 @@ function advanceClock(milliseconds: number): void {
   });
 }
 
+/** Timeouts at their real pace, which `waitForSettled` can step. */
+function useSteppedClock(): void {
+  vi.useFakeTimers({
+    toFake: ["setTimeout", "clearTimeout"],
+    shouldAdvanceTime: true,
+  });
+}
+
 function useGraceClock(): void {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
 }
@@ -230,22 +240,32 @@ function readPillPresentation(): PillPresentation {
 
 async function captureIconOnlySaveStages(
   epicId: string,
-  handle: OpenedStoreForTest,
+  rig: StatusRig,
 ): Promise<{
   readonly synced: PillPresentation;
   readonly saving: PillPresentation;
 }> {
-  const view = renderStatusForEpic(epicId, handle, undefined);
+  const view = renderStatusForEpic(epicId, rig.handle, undefined);
   await waitForPill();
   await waitForSyncedPill();
   const synced = readPillPresentation();
-  await act(async () => {
-    handle.doc.getMap("epic").set("title", `${epicId} is saving`);
-    await drain(handle);
-  });
-  const saving = readPillPresentation();
-  view.unmount();
-  return { synced, saving };
+  try {
+    const commandId = await rig.handle.store.getState().enqueueWriteCommand({
+      kind: "update-epic-title",
+      title: `${epicId} is saving`,
+      updatedAt: 2000,
+    });
+    if (commandId === null) throw new Error("the title command was not queued");
+    await act(async () => {
+      await drain(rig.handle);
+    });
+    expect(rig.handle.store.getState().writeCommands).toContainEqual(
+      expect.objectContaining({ commandId, state: "pending" }),
+    );
+    return { synced, saving: readPillPresentation() };
+  } finally {
+    view.unmount();
+  }
 }
 
 function pillLiveRegion(container: HTMLElement): HTMLElement {
@@ -262,8 +282,28 @@ async function waitForPill(): Promise<void> {
   });
 }
 
+/**
+ * How long the pill holds "Saving changes" before it may say "All changes
+ * synced" (`SYNCED_SETTLE_MS`).
+ */
+const SYNCED_HOLD_MS = 750;
+
+/**
+ * Waits for `check`, stepping the clock over the hold instead of sitting it
+ * out. The wait's own limit is on that clock too, so it is counted in steps.
+ */
+async function waitForSettled(check: () => void): Promise<void> {
+  await waitFor(
+    () => {
+      vi.advanceTimersByTime(SYNCED_HOLD_MS);
+      check();
+    },
+    { timeout: 20 * SYNCED_HOLD_MS },
+  );
+}
+
 async function waitForSyncedPill(): Promise<void> {
-  await waitFor(() => {
+  await waitForSettled(() => {
     expect(pill().getAttribute("data-text")).toBe("All changes synced");
     expect(pill().getAttribute("data-severity")).toBe("steady");
   });
@@ -397,10 +437,67 @@ function statusSnapshotWithoutDurability(): EpicStatusSnapshotFrame {
   });
 }
 
+function statusSnapshotPaused(authorityEpoch: string): EpicStatusSnapshotFrame {
+  return parseStatusSnapshot({
+    ...POOL_SNAPSHOT,
+    authorityEpoch,
+    durability: "paused",
+    pauseReason: "access-revoked",
+  });
+}
+
 async function drain(handle: OpenedStoreForTest): Promise<void> {
   await handle.flush();
   await handle.flush();
   await handle.flush();
+}
+
+async function editUnacknowledgedStatusBody(
+  { handle, artifactLanes }: StatusRig,
+  text: string,
+): Promise<() => void> {
+  const releaseBody = handle.store
+    .getState()
+    .acquireArtifactBodyLease(BODY_ARTIFACT_ID);
+  try {
+    await waitFor(() => expect(artifactLanes).toHaveLength(1));
+    const lane = artifactLanes.at(0);
+    if (lane === undefined) throw new Error("missing artifact lane");
+    const seed = new Y.Doc();
+    try {
+      const frame = artifactSubscribeServerFrameSchemaV13.parse({
+        kind: "doc",
+        hasBinaryPayload: true,
+        authorityEpoch: lane.authorityEpoch,
+        artifactId: BODY_ARTIFACT_ID,
+        docGuid: "status-pill-edit-body",
+        stateVectorBase64: encodeDocStateVectorBase64(seed),
+      });
+      if (frame.kind !== "doc") throw new Error("expected body seed");
+      await act(async () => {
+        lane.callbacks.onConnectionStatus("open", null, null, null);
+        lane.callbacks.onDoc(frame, Y.encodeStateAsUpdate(seed));
+        await drain(handle);
+      });
+    } finally {
+      seed.destroy();
+    }
+    const fragment = handle.store
+      .getState()
+      .getArtifactFragment(BODY_ARTIFACT_ID);
+    if (fragment === null) throw new Error("expected a seeded body");
+    const paragraph = new Y.XmlElement("paragraph");
+    paragraph.insert(0, [new Y.XmlText(text)]);
+    await act(async () => {
+      fragment.insert(fragment.length, [paragraph]);
+      await drain(handle);
+    });
+    expect(lane.updates).toHaveLength(1);
+    return releaseBody;
+  } catch (error) {
+    releaseBody();
+    throw error;
+  }
 }
 
 function titleDelta(
@@ -506,9 +603,6 @@ async function openStatusRigForEpic(
       epicId,
       userId: "user-a",
       factories: {
-        streamClientFactory: () => {
-          throw new Error("the real status lane must own the control snapshot");
-        },
         laneSelection,
       },
       writeCommand,
@@ -689,6 +783,13 @@ function signInForCommentWrite(): void {
   );
 }
 
+const PAUSED_ACCESS_REVOKED = "Sync blocked — access revoked";
+
+/** Everything the pill says: its text and its spoken sentences. */
+function pillSurface(): string {
+  return `${pillText()} ${pill().getAttribute("aria-label") ?? ""}`;
+}
+
 function pill(): HTMLElement {
   return screen.getByTestId("epic-connection-status-probe");
 }
@@ -699,6 +800,7 @@ function expectNoRedDot(): void {
 }
 
 beforeEach(() => {
+  useSteppedClock();
   routePresenceFeed(null);
   __resetAgentActivityStoreForTests();
 });
@@ -715,15 +817,16 @@ afterEach(() => {
 
 describe("open-session durability status in the connection pill", () => {
   it("uses the pool's explicit unknown dirty snapshot and keeps renderer edits pending", async () => {
-    const { handle } = await openStatusRig(
+    const rig = await openStatusRig(
       POOL_HOST_ID,
       POOL_SNAPSHOT,
       null,
-      null,
+      BODY_ARTIFACT_ID,
     );
+    const { handle } = rig;
     try {
       renderStatus(handle, undefined);
-      await waitFor(() => {
+      await waitForSettled(() => {
         expect(pill().getAttribute("aria-label")).toBe("All changes synced");
         expect(
           screen.getByTestId("comment-room-availability").textContent,
@@ -732,17 +835,19 @@ describe("open-session durability status in the connection pill", () => {
       expect(handle.store.getState().rootDirty).toBeNull();
       expectNoRedDot();
 
-      await act(async () => {
-        handle.doc
-          .getMap("epic")
-          .set("title", "Renderer has an unacknowledged edit");
-        await drain(handle);
-      });
-      expect(handle.store.getState().isDirty).toBe(true);
-      await waitFor(() => {
-        expect(pill().getAttribute("aria-label")).toBe("Saving changes");
-      });
-      expectNoRedDot();
+      const releaseBody = await editUnacknowledgedStatusBody(
+        rig,
+        "Renderer has an unacknowledged edit",
+      );
+      try {
+        expect(handle.store.getState().isDirty).toBe(true);
+        await waitFor(() => {
+          expect(pill().getAttribute("aria-label")).toBe("Saving changes");
+        });
+        expectNoRedDot();
+      } finally {
+        releaseBody();
+      }
     } finally {
       handle.dispose();
     }
@@ -761,7 +866,7 @@ describe("open-session durability status in the connection pill", () => {
 
     try {
       renderStatus(handle, undefined);
-      await waitFor(() => {
+      await waitForSettled(() => {
         expect(pill().getAttribute("aria-label")).toBe("All changes synced");
       });
 
@@ -798,7 +903,7 @@ describe("open-session durability status in the connection pill", () => {
         answer.resolve({ hostId: POOL_HOST_ID });
         await drain(handle);
       });
-      await waitFor(() => {
+      await waitForSettled(() => {
         const settled = handle.store
           .getState()
           .writeCommands.find((command) => command.commandId === commandId);
@@ -825,7 +930,7 @@ describe("open-session durability status in the connection pill", () => {
 
     try {
       renderStatus(handle, undefined);
-      await waitFor(() => {
+      await waitForSettled(() => {
         expect(pill().getAttribute("aria-label")).toBe("All changes synced");
       });
 
@@ -946,7 +1051,7 @@ describe("open-session durability status in the connection pill", () => {
         lane.callbacks.onBodySync(frame("synced"));
         await drain(handle);
       });
-      await waitFor(() =>
+      await waitForSettled(() =>
         expect(pill().getAttribute("aria-label")).toBe("All changes synced"),
       );
       const fragment = handle.store
@@ -986,7 +1091,7 @@ describe("open-session durability status in the connection pill", () => {
         lane.callbacks.onBodySync(frame("synced"));
         await drain(handle);
       });
-      await waitFor(() =>
+      await waitForSettled(() =>
         expect(pill().getAttribute("aria-label")).toBe("All changes synced"),
       );
     } finally {
@@ -1034,7 +1139,7 @@ describe("open-session durability status in the connection pill", () => {
         lane.callbacks.onDoc(doc, Y.encodeStateAsUpdate(seed));
         await drain(handle);
       });
-      await waitFor(() =>
+      await waitForSettled(() =>
         expect(pill().getAttribute("aria-label")).toBe("All changes synced"),
       );
       await act(async () => {
@@ -1044,6 +1149,114 @@ describe("open-session durability status in the connection pill", () => {
       expect(pill().getAttribute("aria-label")).toBe("All changes synced");
     } finally {
       seed.destroy();
+      releaseBody();
+      handle.dispose();
+    }
+  });
+
+  it('says "Saving changes" until an edit the computer refused is stored and synced', async () => {
+    const rig = await openStatusRig(
+      COMPUTER_HOST_ID,
+      statusSnapshotForComputerWithArmedProtection(),
+      null,
+      BODY_ARTIFACT_ID,
+    );
+    const { handle, callbacks, artifactLanes } = rig;
+    installTestOwedBodyWorkOwner(handle);
+    const texts: string[] = [];
+    // The hover text: the drawn state holds "Saving changes" a moment longer.
+    const hover = (): string => pill().getAttribute("aria-label") ?? "";
+    const watched = handle.store.subscribe(() => {
+      const probe = screen.queryByTestId("epic-connection-status-probe");
+      if (probe !== null) texts.push(probe.getAttribute("aria-label") ?? "");
+    });
+    let releaseBody = (): void => undefined;
+    const reopened = new Y.Doc();
+    try {
+      renderStatus(handle, undefined);
+      await waitForPill();
+      await waitForSyncedPill();
+      releaseBody = await editUnacknowledgedStatusBody(rig, "Typed text");
+      expect(hover()).toBe("Saving changes");
+
+      // A full disk: the computer cannot store the edit and opens the
+      // document again from what it has, without the edit.
+      const lane = artifactLanes[0];
+      const address = {
+        authorityEpoch: lane.authorityEpoch,
+        artifactId: BODY_ARTIFACT_ID,
+      };
+      const unavailable = artifactSubscribeServerFrameSchemaV13.parse({
+        kind: "unavailable",
+        ...address,
+        code: "bodyUnavailable",
+        reason: "log write",
+        terminal: false,
+        hasBinaryPayload: false,
+      });
+      const doc = artifactSubscribeServerFrameSchemaV13.parse({
+        kind: "doc",
+        ...address,
+        docGuid: "status-pill-reopened-body",
+        stateVectorBase64: encodeDocStateVectorBase64(reopened),
+        hasBinaryPayload: true,
+      });
+      if (unavailable.kind !== "unavailable" || doc.kind !== "doc")
+        throw new Error("unexpected frame");
+      texts.length = 0;
+      await act(async () => {
+        lane.callbacks.onUnavailable(unavailable);
+        await drain(handle);
+      });
+      texts.push(hover());
+      await act(async () => {
+        lane.callbacks.onDoc(doc, Y.encodeStateAsUpdate(reopened));
+        await drain(handle);
+      });
+      await waitFor(() =>
+        expect(lane.updates.at(-1)?.docGuid).toBe("status-pill-reopened-body"),
+      );
+      expect(hover()).toBe("Saving changes");
+
+      // Stored on the computer, not sent on yet.
+      for (const { docGuid, update } of lane.updates)
+        if (docGuid === doc.docGuid) Y.applyUpdate(reopened, update);
+      const ack = artifactSubscribeServerFrameSchemaV13.parse({
+        kind: "docAck",
+        ...address,
+        docGuid: doc.docGuid,
+        coverageStateVectorBase64: encodeDocStateVectorBase64(reopened),
+        hasBinaryPayload: false,
+      });
+      if (ack.kind !== "docAck") throw new Error("expected an ack");
+      const dirty = (value: boolean) => {
+        const frame = epicStatusSubscribeServerFrameSchemaV12.parse({
+          kind: "dirtyChanged",
+          authorityEpoch: lane.authorityEpoch,
+          dirty: value,
+          hasBinaryPayload: false,
+        });
+        if (frame.kind !== "dirtyChanged")
+          throw new Error("expected a dirty change");
+        return frame;
+      };
+      await act(async () => {
+        callbacks.onTransition(dirty(true), true);
+        lane.callbacks.onDocAck(ack);
+        await drain(handle);
+      });
+      expect(handle.store.getState().isDirty).toBe(false);
+      expect(hover()).toBe("Saving changes");
+      expect(texts).not.toContain("All changes synced");
+
+      await act(async () => {
+        callbacks.onTransition(dirty(false), true);
+        await drain(handle);
+      });
+      await waitForSyncedPill();
+    } finally {
+      watched();
+      reopened.destroy();
       releaseBody();
       handle.dispose();
     }
@@ -1246,7 +1459,7 @@ describe("open-session durability status in the connection pill", () => {
 
         if (coverageFirst) {
           await acknowledgeCoverage();
-          await waitFor(() => {
+          await waitForSettled(() => {
             expect(pill().getAttribute("aria-label")).toBe(
               "All changes synced",
             );
@@ -1260,7 +1473,7 @@ describe("open-session durability status in the connection pill", () => {
           await acknowledgeCoverage();
         }
 
-        await waitFor(() => {
+        await waitForSettled(() => {
           expect(pill().getAttribute("aria-label")).toBe("All changes synced");
           expect(epicHasUnsyncedEdits(EPIC_ID)).toBe(false);
         });
@@ -1296,9 +1509,11 @@ describe("open-session durability status in the connection pill", () => {
         const button = await screen.findByRole("button", {
           name: "Create comment",
         });
-        expect(pill().getAttribute("aria-label") === "All changes synced").toBe(
-          statusFirst,
-        );
+        await waitForSettled(() => {
+          expect(
+            pill().getAttribute("aria-label") === "All changes synced",
+          ).toBe(statusFirst);
+        });
 
         fireEvent.click(button);
         await waitFor(() => {
@@ -1316,9 +1531,12 @@ describe("open-session durability status in the connection pill", () => {
         }
 
         act(() => {
-          answer.resolve({ threadId: "thread-comment-status" });
+          answer.resolve({
+            threadId: "thread-comment-status",
+            commentId: "comment-1",
+          });
         });
-        await waitFor(() => {
+        await waitForSettled(() => {
           expect(pill().getAttribute("aria-label")).toBe("All changes synced");
         });
       } finally {
@@ -1350,6 +1568,7 @@ describe("open-session durability status in the connection pill", () => {
 
       try {
         renderStatus(handle, <CommentWriteButton client={client} />);
+        await waitForSyncedPill();
         fireEvent.click(
           await screen.findByRole("button", { name: "Create comment" }),
         );
@@ -1391,6 +1610,7 @@ describe("open-session durability status in the connection pill", () => {
         expect(notice.duration).toBeUndefined();
         expect(handle.store.getState().poolCommentWrites.size).toBe(0);
         if (!detach) {
+          await waitForSyncedPill();
           expect(pill().getAttribute("aria-label")).toBe("All changes synced");
         }
       } finally {
@@ -1529,7 +1749,7 @@ describe("open-session durability status in the connection pill", () => {
       expect(pill().getAttribute("aria-label")).toContain(STALE_AGENT_MESSAGE);
       expect(pillLiveRegion(rendered.container).textContent).toBe("");
 
-      vi.useRealTimers();
+      useSteppedClock();
       const statusLine = screen.getByTestId("epic-connection-status");
       expect(statusLine.textContent).toContain("All changes synced");
       expect(statusLine.textContent).toContain(STALE_AGENT_MESSAGE);
@@ -1575,11 +1795,15 @@ describe("open-session durability status in the connection pill", () => {
   });
 
   it("keeps ordinary pool and computer save visuals icon-only", async () => {
+    const poolAnswer = Promise.withResolvers<{ readonly hostId: string }>();
+    const computerAnswer = Promise.withResolvers<{ readonly hostId: string }>();
+    const poolWrite = vi.fn(() => poolAnswer.promise);
+    const computerWrite = vi.fn(() => computerAnswer.promise);
     const poolRig = await openStatusRigForEpic({
       epicId: "status-pill-icon-only-pool",
       hostId: POOL_HOST_ID,
       snapshot: POOL_SNAPSHOT,
-      writeCommand: null,
+      writeCommand: poolWrite,
       artifactId: null,
       stateAuthorityEpoch: POOL_EPOCH,
     });
@@ -1587,7 +1811,7 @@ describe("open-session durability status in the connection pill", () => {
       epicId: "status-pill-icon-only-computer",
       hostId: COMPUTER_HOST_ID,
       snapshot: statusSnapshotForComputerWithArmedProtection(),
-      writeCommand: null,
+      writeCommand: computerWrite,
       artifactId: null,
       stateAuthorityEpoch: "computer-armed-status-epoch-1",
     });
@@ -1596,13 +1820,15 @@ describe("open-session durability status in the connection pill", () => {
       routePresenceFeed(null);
       const poolStages = await captureIconOnlySaveStages(
         "status-pill-icon-only-pool",
-        poolRig.handle,
+        poolRig,
       );
       const computerStages = await captureIconOnlySaveStages(
         "status-pill-icon-only-computer",
-        computerRig.handle,
+        computerRig,
       );
 
+      expect(poolWrite).toHaveBeenCalledOnce();
+      expect(computerWrite).toHaveBeenCalledOnce();
       expect(poolStages.synced).toEqual(computerStages.synced);
       expect(poolStages.saving).toEqual(computerStages.saving);
       expect(poolStages.synced.text).toBe("All changes synced");
@@ -1612,6 +1838,8 @@ describe("open-session durability status in the connection pill", () => {
     } finally {
       poolRig.handle.dispose();
       computerRig.handle.dispose();
+      poolAnswer.resolve({ hostId: POOL_HOST_ID });
+      computerAnswer.resolve({ hostId: COMPUTER_HOST_ID });
     }
   });
 
@@ -1695,15 +1923,13 @@ describe("open-session durability status in the connection pill", () => {
       hostId: POOL_HOST_ID,
       snapshot: statusSnapshotWithArtifactSync(POOL_EPOCH, "retrying"),
       writeCommand: null,
-      artifactId: null,
+      artifactId: BODY_ARTIFACT_ID,
       stateAuthorityEpoch: POOL_EPOCH,
     });
-    await act(async () => {
-      artifactSync.handle.doc
-        .getMap("epic")
-        .set("title", "A local edit is saving");
-      await drain(artifactSync.handle);
-    });
+    const releaseBody = await editUnacknowledgedStatusBody(
+      artifactSync,
+      "A local edit is saving",
+    );
     const queryClient = new QueryClient({
       defaultOptions: { queries: { retry: false, gcTime: 0 } },
     });
@@ -1739,6 +1965,7 @@ describe("open-session durability status in the connection pill", () => {
       expect(pill().getAttribute("aria-label")).toContain(STALE_AGENT_MESSAGE);
       expect(pillLiveRegion(rendered.container).textContent).toBe("");
     } finally {
+      releaseBody();
       control.handle.dispose();
       artifactSync.handle.dispose();
     }
@@ -1823,6 +2050,83 @@ describe("open-session durability status in the connection pill", () => {
         expect(pillLiveRegion(rendered.container).textContent).toContain(
           STALE_AGENT_MESSAGE,
         );
+      } finally {
+        rig.handle.dispose();
+      }
+    },
+  );
+
+  it.each([
+    { route: "computer", hostId: COMPUTER_HOST_ID },
+    { route: "pool", hostId: POOL_HOST_ID },
+  ])(
+    "names a connection problem on the $route during a migration only when the connection is down",
+    async ({ hostId }) => {
+      // Healthy, the server states no cloud sync until the task is migrated.
+      const migrating = (cloudSyncStatus: "disconnected" | "reconnecting") =>
+        parseStatusSnapshot({
+          ...POOL_SNAPSHOT,
+          cloudSyncStatus,
+          migration: {
+            state: "running",
+            progress: { phase: "prepare", chunksDone: 0, chunksTotal: 1 },
+          },
+          deletion: { state: "unknown" },
+        });
+      const rig = await openStatusRig(
+        hostId,
+        migrating("disconnected"),
+        null,
+        null,
+      );
+      try {
+        // As the task's menu reads it until the task has loaded.
+        renderStatus(
+          rig.handle,
+          <EpicConnectionStatusReader epicId={EPIC_ID} durability={null}>
+            {(status) => (
+              <output data-testid="unloaded-status">{status.text}</output>
+            )}
+          </EpicConnectionStatusReader>,
+        );
+        const shown = () => screen.getByTestId("unloaded-status").textContent;
+        await waitForPill();
+        useGraceClock();
+        // Its records are withheld until the migration is done.
+        act(() => {
+          rig.stateCallbacks.onConnectionStatus(
+            "reconnecting",
+            null,
+            null,
+            null,
+          );
+        });
+        advanceClock(LINK_DOWN_ESCALATION_MS);
+        expect(shown()).toBe("Connected");
+
+        act(() => {
+          rig.callbacks.onSnapshot(migrating("reconnecting"), false);
+        });
+        expect(shown()).toBe("Connecting…");
+        advanceClock(LINK_DOWN_ESCALATION_MS);
+        expect(shown()).toBe("Still connecting…");
+
+        // What the last connection said of the cloud says nothing of this one.
+        act(() => {
+          rig.callbacks.onConnectionStatus("reconnecting", null, null, null);
+          rig.callbacks.onConnectionStatus("open", null, null, null);
+        });
+        expect(shown()).toBe("Connected");
+
+        act(() => {
+          rig.callbacks.onSnapshot(migrating("disconnected"), false);
+        });
+        expect(shown()).toBe("Connected");
+
+        act(() => {
+          rig.callbacks.onConnectionStatus("reconnecting", null, null, null);
+        });
+        expect(shown()).toBe("Connecting…");
       } finally {
         rig.handle.dispose();
       }
@@ -1975,6 +2279,131 @@ describe("open-session durability status in the connection pill", () => {
       computerA.handle.dispose();
       poolCandidate.handle.dispose();
       computerB.handle.dispose();
+    }
+  });
+
+  it("does not give a room-free status that omits durability the paused state of the task it replaces", async () => {
+    const paused = await openStatusRigForEpic({
+      epicId: "status-paused-task",
+      hostId: POOL_HOST_ID,
+      snapshot: statusSnapshotPaused("pool-paused-epoch-1"),
+      writeCommand: null,
+      artifactId: null,
+      stateAuthorityEpoch: "pool-paused-epoch-1",
+    });
+    const unknown = await openStatusRigForEpic({
+      epicId: "status-unknown-task",
+      hostId: POOL_HOST_ID,
+      snapshot: statusSnapshotWithoutDurability(),
+      writeCommand: null,
+      artifactId: null,
+      stateAuthorityEpoch: "pool-unknown-epoch-1",
+    });
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: 0 } },
+    });
+    const runnerHost = buildRunnerHost();
+    setHealthyPresenceFeed();
+
+    try {
+      const rendered = render(
+        statusTree(
+          { epicId: "status-paused-task", handle: paused.handle },
+          undefined,
+          queryClient,
+          runnerHost,
+        ),
+      );
+      await waitForPill();
+      const pausedText = pillText();
+      expect(pillSurface()).toContain(PAUSED_ACCESS_REVOKED);
+      expect(pillSurface()).not.toContain("Storage status unknown");
+
+      rendered.rerender(
+        statusTree(
+          { epicId: "status-unknown-task", handle: unknown.handle },
+          undefined,
+          queryClient,
+          runnerHost,
+        ),
+      );
+
+      await waitFor(() => {
+        expect(pill().getAttribute("aria-label")).toContain(
+          "Storage status unknown",
+        );
+      });
+      expect(pillText()).not.toBe(pausedText);
+      expect(pillSurface()).not.toContain(PAUSED_ACCESS_REVOKED);
+      expect(pill().getAttribute("aria-label")).not.toContain(
+        "All changes synced",
+      );
+    } finally {
+      paused.handle.dispose();
+      unknown.handle.dispose();
+    }
+  });
+
+  it("does not keep a paused state on the replacement handle of the same task when its status omits durability", async () => {
+    const epicId = "status-paused-replaced";
+    const paused = await openStatusRigForEpic({
+      epicId,
+      hostId: POOL_HOST_ID,
+      snapshot: statusSnapshotPaused("pool-paused-epoch-2"),
+      writeCommand: null,
+      artifactId: null,
+      stateAuthorityEpoch: "pool-paused-epoch-2",
+    });
+    const replacement = await openStatusRigForEpic({
+      epicId,
+      hostId: POOL_HOST_ID,
+      snapshot: statusSnapshotWithoutDurability(),
+      writeCommand: null,
+      artifactId: null,
+      stateAuthorityEpoch: "pool-unknown-epoch-1",
+    });
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: 0 } },
+    });
+    const runnerHost = buildRunnerHost();
+    setHealthyPresenceFeed();
+
+    try {
+      const rendered = render(
+        statusTree(
+          { epicId, handle: paused.handle },
+          undefined,
+          queryClient,
+          runnerHost,
+        ),
+      );
+      await waitForPill();
+      const pausedText = pillText();
+      expect(pillSurface()).toContain(PAUSED_ACCESS_REVOKED);
+      expect(pillSurface()).not.toContain("Storage status unknown");
+
+      rendered.rerender(
+        statusTree(
+          { epicId, handle: replacement.handle },
+          undefined,
+          queryClient,
+          runnerHost,
+        ),
+      );
+
+      await waitFor(() => {
+        expect(pill().getAttribute("aria-label")).toContain(
+          "Storage status unknown",
+        );
+      });
+      expect(pillText()).not.toBe(pausedText);
+      expect(pillSurface()).not.toContain(PAUSED_ACCESS_REVOKED);
+      expect(pill().getAttribute("aria-label")).not.toContain(
+        "All changes synced",
+      );
+    } finally {
+      paused.handle.dispose();
+      replacement.handle.dispose();
     }
   });
 });

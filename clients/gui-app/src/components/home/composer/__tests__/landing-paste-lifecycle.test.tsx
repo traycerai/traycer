@@ -23,6 +23,7 @@ import {
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { setMobileApp } from "@/lib/mobile-app";
 import { type ReactElement } from "react";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
@@ -32,6 +33,7 @@ import {
 } from "@/lib/composer/composer-clipboard";
 import { bytesToBase64 } from "@/lib/composer/image-base64";
 import { collectImageAtoms } from "@/lib/composer/image-atoms";
+import { landingDraftKey } from "@/lib/persist";
 import { imageHashKeys } from "@/lib/composer/landing-image-store";
 import {
   LANDING_IMAGE_BUDGET_BYTES,
@@ -43,10 +45,10 @@ import {
   emptyLandingDraftWorkspaceSnapshot,
   freshLandingMirrorState,
   isOpenLandingDraft,
-  LANDING_DRAFT_PERSIST_KEY,
   setLandingDraftDesktopProjectionBridge,
   useLandingDraftStore,
 } from "@/stores/home/landing-draft-store";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { putOnlyRequester } from "@/lib/composer/__tests__/file-attachment-fixtures";
 import {
   attachedFileNames,
@@ -55,6 +57,11 @@ import {
   typedPathSpans,
 } from "@/lib/composer/__tests__/file-drop-fixtures";
 import { useComposerSurfaceHostKey } from "@/hooks/host/use-composer-surface-host-pin";
+import {
+  installHostDirectoryRows,
+  resetHostDirectoryRows,
+  sandboxHostEntry,
+} from "@/lib/sandboxes/__tests__/sandbox-host-directory-fixture";
 import {
   useStagedSandboxStore,
   type StagedSandboxTarget,
@@ -66,6 +73,9 @@ import {
 import type { DesktopPerWindowStatePatch } from "@/lib/windows/types";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import { LandingComposer } from "../landing-composer";
+
+const TEST_OWNER = "paste-lifecycle-test-owner";
+const LANDING_DRAFT_PERSIST_KEY = landingDraftKey(TEST_OWNER);
 
 /** A keyed real composer for every draft that is open, as the tab host mounts them. */
 function OpenDraftsHarness(): ReactElement {
@@ -86,7 +96,49 @@ function OpenDraftsHarness(): ReactElement {
   );
 }
 
+/** Drafts persist only under a signed-in account, so every case binds one. */
+function signInTestOwner(store: typeof useAuthStore): void {
+  store.setState({
+    status: "signed-in",
+    profile: { userId: TEST_OWNER, userName: TEST_OWNER, email: "" },
+    contextMetadata: { userId: TEST_OWNER, username: TEST_OWNER },
+  });
+}
+
+beforeEach(() => {
+  window.localStorage.clear();
+  signInTestOwner(useAuthStore);
+});
+
+afterEach(() => {
+  useAuthStore.setState({
+    status: "signed-out",
+    profile: null,
+    contextMetadata: null,
+  });
+  window.localStorage.clear();
+});
+
 describe("landing paste lifecycle (real draft-runtime registry + keyed LandingComposer)", () => {
+  it("saves nothing and throws nothing while no account is signed in", () => {
+    useAuthStore.setState({
+      status: "signed-out",
+      profile: null,
+      contextMetadata: null,
+    });
+
+    const draftId = useLandingDraftStore.getState().createDraft(null);
+    useLandingDraftStore
+      .getState()
+      .setDraftContent(draftId, typed("typed while signed out"), null);
+
+    expect(
+      useLandingDraftStore.getState().drafts.map((draft) => draft.id),
+    ).toContain(draftId);
+    expect(window.localStorage.getItem(LANDING_DRAFT_PERSIST_KEY)).toBeNull();
+    expect(window.localStorage.getItem(landingDraftKey(null))).toBeNull();
+  });
+
   it("keeps the editor on the pool and restores its persisted draft when a computer is ready", async () => {
     const authority = mountTestSelectionAuthority({
       hosts: [
@@ -150,6 +202,7 @@ describe("landing paste lifecycle (real draft-runtime registry + keyed LandingCo
     useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
     window.localStorage.setItem(LANDING_DRAFT_PERSIST_KEY, savedBytes);
     vi.resetModules();
+    signInTestOwner((await import("@/stores/auth/auth-store")).useAuthStore);
     const freshLandingDraftModule =
       await import("@/stores/home/landing-draft-store");
     expect(freshLandingDraftModule.useLandingDraftStore).not.toBe(
@@ -415,7 +468,7 @@ describe("landing paste lifecycle (real draft-runtime registry + keyed LandingCo
     });
   });
 
-  it("keeps a pasted image whose draft another draft was opened over before the debounce flush, listed in the Drafts control, with one open draft once it settles", async () => {
+  it("keeps a pasted image's draft open beside the new draft until the debounce flush settles", async () => {
     const bytes = bytesOf([7, 7, 7]);
     const hash = await sha256Hex(bytes);
     const first = useLandingDraftStore.getState().createDraft(null);
@@ -456,8 +509,9 @@ describe("landing paste lifecycle (real draft-runtime registry + keyed LandingCo
         useLandingDraftStore
           .getState()
           .drafts.filter(isOpenLandingDraft)
-          .map(({ id }) => id),
-      ).toEqual([second]),
+          .map(({ id }) => id)
+          .sort(),
+      ).toEqual([first, second].sort()),
     );
 
     // A reload: the image is in the saved draft, which the control lists.
@@ -486,7 +540,7 @@ describe("landing paste lifecycle (real draft-runtime registry + keyed LandingCo
     ).toContain(first);
     expect(
       useLandingDraftStore.getState().drafts.filter(isOpenLandingDraft),
-    ).toHaveLength(1);
+    ).toHaveLength(2);
   });
 
   it("leaves a non-storable format INLINE and stores no bytes for it", async () => {
@@ -549,6 +603,9 @@ describe("landing paste lifecycle (real draft-runtime registry + keyed LandingCo
       flush: () => Promise.resolve(),
       dispose: () => undefined,
     });
+    const storedBeforePaste = window.localStorage.getItem(
+      LANDING_DRAFT_PERSIST_KEY,
+    );
 
     const bytes = bytesOf([3, 3, 3]);
     render(<KeyedLandingComposerHarness />);
@@ -569,13 +626,10 @@ describe("landing paste lifecycle (real draft-runtime registry + keyed LandingCo
     );
     expect(inMemoryAtoms[0]?.b64content).not.toBeNull();
 
-    // localStorage partialize strips the pending node entirely.
-    await waitFor(() => {
-      const raw = window.localStorage.getItem(LANDING_DRAFT_PERSIST_KEY);
-      expect(raw).not.toBeNull();
-      expect(serializedHasStringB64(raw)).toBe(false);
-      expect(raw).not.toContain("imageAttachment");
-    });
+    // With a desktop projection installed the paste writes nothing to localStorage.
+    expect(window.localStorage.getItem(LANDING_DRAFT_PERSIST_KEY)).toBe(
+      storedBeforePaste,
+    );
 
     // Desktop projection strips the pending node entirely.
     const outbound = latestProjectedContent(desktopPatches);
@@ -1200,7 +1254,9 @@ describe("landing composer: a file dropped while a sandbox is staged", () => {
     mocks.placementClient = putOnlyRequester(mocks.putBlob);
     mocks.putBlob.mockResolvedValue({ ok: true });
     mocks.resolveDroppedFilePaths.mockResolvedValue([REPORT_PATH]);
+    installHostDirectoryRows([sandboxHostEntry("host-test", null)]);
   });
+  afterEach(resetHostDirectoryRows);
 
   it("is typed as a path, and not uploaded, when nothing is staged", async () => {
     render(<KeyedLandingComposerHarness />);
@@ -1221,28 +1277,28 @@ describe("landing composer: a file dropped while a sandbox is staged", () => {
       target: stagedExistingTarget("sandbox-host"),
     },
   ])(
-    "is uploaded as an attachment, with no path typed, when $staged is staged",
+    "is attached once this device keeps it, with no path typed and no upload, when $staged is staged",
     async ({ target }) => {
       render(<KeyedLandingComposerHarness />);
       await waitForEditorReady();
       stageOnLandingSurface(target);
 
       dropReport();
+      await waitFor(() => expect(setGates.size).toBe(1));
+      expect(attachedFileNames(editorDocument())).toEqual([]);
+      for (const gate of setGates.values()) gate.release();
       await waitForPasteToSettle();
 
       expect(typedPathSpans(editorDocument())).toEqual([]);
       expect(attachedFileNames(editorDocument())).toEqual(["report.pdf"]);
-      expect(mocks.putBlob).toHaveBeenCalledTimes(1);
-      expect(mocks.putBlob.mock.calls[0][1]).toMatchObject({
-        kind: "file",
-        fileName: "report.pdf",
-        mediaType: "application/pdf",
-      });
+      expect(mocks.putBlob).not.toHaveBeenCalled();
     },
   );
 });
 
 describe("attachment work and dictation keep their draft open on this device", () => {
+  beforeEach(() => setMobileApp(true));
+  afterEach(() => setMobileApp(false));
   const REPORT_PATH = "/Users/me/report.pdf";
 
   function rowOfDraft(draftId: string) {
@@ -1348,11 +1404,11 @@ describe("attachment work and dictation keep their draft open on this device", (
     });
   });
 
-  it("holds a dropped file through its read and upload on the staged sandbox route, attaches it once, and keeps it in the saved drafts", async () => {
+  it("holds a dropped file through its read and its store write while a sandbox is staged, attaches it once, and keeps it in the saved drafts", async () => {
     mocks.localHostId = "host-test";
-    mocks.placementClient = putOnlyRequester(mocks.putBlob);
-    mocks.putBlob.mockResolvedValue({ ok: true });
     mocks.resolveDroppedFilePaths.mockResolvedValue([REPORT_PATH]);
+    const body = new TextEncoder().encode("pdf body");
+    const hash = await sha256Hex(body);
     const read = Promise.withResolvers<ArrayBuffer>();
     const report = pdfFile("report.pdf");
     Object.defineProperty(report, "arrayBuffer", { value: () => read.promise });
@@ -1369,12 +1425,17 @@ describe("attachment work and dictation keep their draft open on this device", (
         });
       },
       finish: async () => {
-        read.resolve(new TextEncoder().encode("pdf body").buffer);
-        await waitFor(() => expect(mocks.putBlob).toHaveBeenCalledTimes(1));
+        read.resolve(body.buffer);
+        await waitFor(() => expect(setGates.has(hash)).toBe(true));
+        // Still held at the store write, after the read is over.
+        expectHeldOpen(first);
+        await act(async () => {
+          setGates.get(hash)?.release();
+          await Promise.resolve();
+        });
       },
-      landed: (content) => JSON.stringify(content).includes("report.pdf"),
+      landed: (content) => attachedFileNames(content).join() === "report.pdf",
     });
-    expect(mocks.putBlob).toHaveBeenCalledTimes(1);
   });
 
   it("holds a dropped path while it resolves, then types it into the draft and the saved drafts", async () => {

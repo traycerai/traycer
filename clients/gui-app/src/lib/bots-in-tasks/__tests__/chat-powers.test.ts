@@ -22,7 +22,7 @@ const DONE: ChatMigrationResult = {
   outcome: "done",
   reason: null,
   kindlessAreUpdating: false,
-  exemptChatIds: [],
+  chatCreateReadiness: "ready",
   uncheckedChatIds: [],
   setAsideChatIds: [],
   counts: { labelled: 0, unchecked: 0, setAside: 0, waiting: 0 },
@@ -104,26 +104,28 @@ describe("chatPowers", () => {
       expect(powers({ result: null })).toBe("unknown");
     });
 
-    it("is as the result says: unchecked, exempt or being updated", () => {
+    it("is as the result says: unchecked or being updated", () => {
       expect(powers({ result: { uncheckedChatIds: NAMED_UNCHECKED } })).toBe(
         "unchecked",
       );
-      expect(powers({ result: { exemptChatIds: NAMED } })).toBe("full");
       expect(powers({ result: { kindlessAreUpdating: true } })).toBe(
         "updating",
       );
       expect(powers({})).toBe("updating");
     });
 
-    it("could not be checked after a run that could not finish, unless exempt", () => {
+    it("opens an existing chat on a held file unless the host is updating it", () => {
+      const result = { chatCreateReadiness: "file-converting" } as const;
+      expect(powers({ result })).toBe("full");
+      expect(powers({ result: { ...result, kindlessAreUpdating: true } })).toBe(
+        "updating",
+      );
+    });
+
+    it("could not be checked after a run that could not finish", () => {
       expect(
         powers({ result: { outcome: "could-not-finish", reason: "storage" } }),
       ).toBe("unchecked");
-      expect(
-        powers({
-          result: { outcome: "could-not-finish", exemptChatIds: NAMED },
-        }),
-      ).toBe("full");
     });
 
     it("honors the host's unchecked reason even for a chat created in this window", () => {

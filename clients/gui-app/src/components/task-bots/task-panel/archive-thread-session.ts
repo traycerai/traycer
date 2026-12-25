@@ -14,7 +14,6 @@ import {
   type PreviewArchivedThreadsResponse as Response,
 } from "@traycer/protocol/host/epic/archived-thread-preview";
 import { lastingHostRefusal } from "@/lib/host/lasting-host-refusal";
-import { GUI_PROJECTS_EPIC_DOC_REPLICA } from "@/stores/epics/open-epic/projection-helpers";
 import { compareNewestStarted } from "../chat-rows";
 
 // The Host retains this many exact parents in a view, including empty pages.
@@ -538,7 +537,7 @@ export function createArchiveThreadSession(
     const first: Parent[] = [];
     const scope = {
       epicId: source.epicId,
-      hasDocReplica: GUI_PROJECTS_EPIC_DOC_REPLICA,
+      hasDocReplica: false,
     };
     for (const key of demand) {
       const group = groups.get(key);

@@ -1,5 +1,12 @@
 import type { UseMutateFunction } from "@tanstack/react-query";
-import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { useNavigate } from "@tanstack/react-router";
 import { AlertTriangle, Paintbrush } from "lucide-react";
 import { toast } from "sonner";
@@ -62,6 +69,7 @@ import {
 import {
   bannersFromSessionOutcomes,
   captureReviewSnapshot,
+  consentCoversRow,
   isBulkScopeRow,
   mergeSessionOutcomes,
   reconcileSessionOutcomes,
@@ -70,6 +78,7 @@ import {
   selectionIsSafeOnly,
   selectAllCountCopy,
   sharedRowHint,
+  SWEEP_UNCHECKED_COPY,
   unprovenRowHint,
   unknownConsequenceForRow,
   worktreeIdentity,
@@ -201,10 +210,6 @@ export function SweepWorktreesDialog(props: SweepWorktreesDialogProps) {
   const [sessionOutcomes, setSessionOutcomes] = useState<
     ReadonlyMap<string, SweepSessionOutcome>
   >(() => new Map());
-  const sessionOutcomesRef = useRef(sessionOutcomes);
-  useEffect(() => {
-    sessionOutcomesRef.current = sessionOutcomes;
-  }, [sessionOutcomes]);
   const claimRefreshKey = useBareKeyClaimer("r", (event) => {
     event.preventDefault();
     triggerRefresh();
@@ -223,12 +228,8 @@ export function SweepWorktreesDialog(props: SweepWorktreesDialogProps) {
     sweepSessionHost(props.fleetPending, hostUnchosen, hostId),
     epicIds,
   );
-  const activeSessionKeyRef = useRef(selectionKey);
-  useEffect(() => {
-    if (selectionKey !== null) {
-      activeSessionKeyRef.current = selectionKey;
-    }
-  }, [selectionKey]);
+  const isActiveSession = useIsActiveSweepSession(selectionKey);
+  const latestOutcomes = useLatestSessionOutcomes(sessionOutcomes);
   const [previousSelectionKey, setPreviousSelectionKey] =
     useState(selectionKey);
   const [previousInUseByPath, setPreviousInUseByPath] = useState<
@@ -260,17 +261,19 @@ export function SweepWorktreesDialog(props: SweepWorktreesDialogProps) {
     setPreviousInUseByPath,
     setCheckOverrides,
   });
-  const proving = useSweepSessionParking({
+  const provingPaths = useSweepSessionParking({
     selectionKey,
     onParkedReview: (review) => {
-      sessionOutcomesRef.current = review.outcomes;
       setSessionOutcomes(review.outcomes);
       setReviewSnapshot(review.snapshot);
-      setInventoryChanged(false);
+      setInventoryChanged(true);
       setStep("review");
     },
   });
-  const sweepingPaths = useSweepingWorktreePaths(hostId);
+  const removingPaths = useSweepingWorktreePaths(hostId);
+  // To the person a sweep starts at the click, so its rows read as sweeping
+  // while they are checked as well as while they are removed.
+  const sweepingPaths = new Set([...removingPaths, ...(provingPaths ?? [])]);
   const activeSweepCount = rows.filter((row) =>
     sweepingPaths.has(row.entry.worktreePath),
   ).length;
@@ -327,51 +330,38 @@ export function SweepWorktreesDialog(props: SweepWorktreesDialogProps) {
     cloudAuthorized,
   );
   const kickoff = (targets: ReadonlyArray<EpicSweepWorktreeRow>): void => {
-    const kickoffSessionKey = selectionKey;
-    // A confirmed batch is now represented by the per-row shared mutation
-    // state. Park the session on Choose before closing so reopening shows the
-    // live rows, rather than a spent confirmation receipt.
-    setStep("choose");
-    setInventoryChanged(false);
     startSweepKickoff({
       hostId,
       epicId: epicIds?.length === 1 ? epicIds[0] : undefined,
       targets,
       mutate: sweepMutation.mutate,
-      onClose: () => onOpenChange(false),
       onSweepOutcome: (result) => {
-        if (
-          kickoffSessionKey === null ||
-          activeSessionKeyRef.current !== kickoffSessionKey
-        ) {
-          return;
-        }
-        setInventoryChanged(true);
+        if (!isActiveSession(selectionKey)) return;
         setCheckOverrides((current) =>
           uncheckNonResubmittableOverrides(current, result),
         );
         const identityByPath = identityByPathFromRows(rows, reviewSnapshot);
-        const nextOutcomes = mergeSessionOutcomes(
-          sessionOutcomesRef.current,
-          // Session outcomes are per-PATH row state; the failure reason rides
-          // the toast, not the dialog's re-review model.
-          {
-            removed: result.removed,
-            uncertain: result.uncertain,
-            failed: result.failed.map((failure) => failure.worktreePath),
-          },
-          identityByPath,
-        );
-        sessionOutcomesRef.current = nextOutcomes;
-        setSessionOutcomes(nextOutcomes);
-        setReviewSnapshot((current) =>
-          applySweepOutcome(current, result, nextOutcomes),
+        // Session outcomes are per-PATH row state; the failure reason rides the
+        // toast, not the dialog's re-review model.
+        setSessionOutcomes((current) =>
+          mergeSessionOutcomes(
+            current,
+            {
+              removed: result.removed,
+              uncertain: result.uncertain,
+              failed: result.failed.map((failure) => failure.worktreePath),
+            },
+            identityByPath,
+          ),
         );
       },
     });
   };
-  const handlePrimary = (hostName: string | null): void => {
-    startSweepPrimary({
+  const sweepInBackground = (
+    consentedRows: ReadonlyArray<EpicSweepWorktreeRow>,
+    hostName: string | null,
+  ): void => {
+    startBackgroundSweep({
       sessionKey: selectionKey,
       hostId,
       hostName,
@@ -413,12 +403,37 @@ export function SweepWorktreesDialog(props: SweepWorktreesDialogProps) {
           taskTitle,
         });
       },
-      checkedRows,
+      consentedRows,
+      selectedEpicIds,
       prove: proveCandidates,
       kickoff,
-      sessionOutcomes,
-      setSessionOutcomes,
+      // Another sweep of this session can settle while this one is checking.
+      currentOutcomes: () =>
+        isActiveSession(selectionKey) ? latestOutcomes() : sessionOutcomes,
+      setSessionOutcomes: (next) => {
+        if (isActiveSession(selectionKey)) setSessionOutcomes(next);
+      },
     });
+    // Back to Choose before closing, so reopening shows the sweeping rows
+    // rather than a spent review.
+    setStep("choose");
+    setInventoryChanged(false);
+    onOpenChange(false);
+  };
+  const handlePrimary = (hostName: string | null): void => {
+    if (selectionIsSafeOnly(checkedRows)) {
+      sweepInBackground(checkedRows, hostName);
+      return;
+    }
+    setReviewSnapshot(
+      captureReviewSnapshot(
+        checkedRows,
+        selectedEpicIds,
+        bannersFromSessionOutcomes(sessionOutcomes),
+      ),
+    );
+    setInventoryChanged(false);
+    setStep("review");
   };
 
   const { hostChoice } = props;
@@ -431,9 +446,8 @@ export function SweepWorktreesDialog(props: SweepWorktreesDialogProps) {
     hostChoice.hostId !== null &&
     props.hostClient === null;
   // A Review is a receipt for ONE machine's proof, so it may not be shown
-  // without one. `startSweepPrimary` already refuses to ENTER review with no
-  // host; this is the other half - a review PARKED from a previous session
-  // must not paint over a dialog that has since lost its host, which is a
+  // without one. Remove is already disabled with no host; this is the other
+  // half - a review PARKED from a previous session must not paint over a dialog that has since lost its host, which is a
   // destructive confirmation naming a machine it is no longer pointed at.
   const censusReproving = useCensusReproving({
     selectionKey,
@@ -461,12 +475,13 @@ export function SweepWorktreesDialog(props: SweepWorktreesDialogProps) {
         }}
         onCancel={() => onOpenChange(false)}
         onConfirm={() =>
-          kickoff(
+          sweepInBackground(
             reviewSnapshot.all.filter(
               (row) =>
                 sessionOutcomes.get(row.entry.worktreePath)?.kind !==
                 "uncertain",
             ),
+            host?.hostName ?? null,
           )
         }
       />
@@ -519,10 +534,12 @@ export function SweepWorktreesDialog(props: SweepWorktreesDialogProps) {
         }
         onCancel={() => onOpenChange(false)}
         onPrimary={() => handlePrimary(host?.hostName ?? null)}
-        // NOT disabled by a refresh or an unsettled proof: the click itself
-        // proves before anything destructive, joining whatever is in flight.
-        // Only a click already being answered for this session locks it.
-        primaryDisabled={hostId === null || proving || checkedRows.length === 0}
+        // NOT disabled by a refresh or an unsettled proof: every sweep proves
+        // before anything destructive, joining whatever is in flight. Only a
+        // sweep already being checked for this session locks it.
+        primaryDisabled={
+          hostId === null || provingPaths !== null || checkedRows.length === 0
+        }
         elevated={!selectionIsSafeOnly(checkedRows)}
         activeSweepCount={activeSweepCount}
         selectedEpicIds={selectedEpicIds}
@@ -567,6 +584,38 @@ export function SweepWorktreesDialog(props: SweepWorktreesDialogProps) {
 }
 
 /**
+ * Whether a session is still the one this dialog is about. A sweep's outcome
+ * can land after the dialog closed, which keeps its session, or after it was
+ * pointed at another host or Task set, which does not.
+ */
+function useIsActiveSweepSession(
+  selectionKey: string | null,
+): (sessionKey: string | null) => boolean {
+  const activeSessionKeyRef = useRef(selectionKey);
+  useEffect(() => {
+    if (selectionKey !== null) {
+      activeSessionKeyRef.current = selectionKey;
+    }
+  }, [selectionKey]);
+  return useCallback(
+    (sessionKey) =>
+      sessionKey !== null && activeSessionKeyRef.current === sessionKey,
+    [],
+  );
+}
+
+/** Reads the outcomes as they are when called, not as they were at the click. */
+function useLatestSessionOutcomes(
+  sessionOutcomes: ReadonlyMap<string, SweepSessionOutcome>,
+): () => ReadonlyMap<string, SweepSessionOutcome> {
+  const latestRef = useRef(sessionOutcomes);
+  useEffect(() => {
+    latestRef.current = sessionOutcomes;
+  }, [sessionOutcomes]);
+  return useCallback(() => latestRef.current, []);
+}
+
+/**
  * Whether a refresh is RE-PROVING a census this session has already seen
  * settle - the one state the host chip locks for.
  *
@@ -599,19 +648,18 @@ function useCensusReproving(input: {
 }
 
 /**
- * The flow never holds the user: a Remove click's proof runs as a plain
- * promise chain that outlives the dialog, and the session store is where it
- * leaves its answer. This is the dialog's side of that contract. It says when
- * a dialog is on screen for a session (so the chain knows whether to toast
- * instead of relying on a screen nobody is looking at), reports whether a
- * click is still being answered (so Remove cannot be clicked twice), and
- * hands over a review the chain parked - whether the chain settled while the
- * dialog was open, or after it was closed and reopened on the same session.
+ * The flow never holds the user: a sweep's proof runs as a plain promise chain
+ * after the dialog closes, and the session store is where it leaves its answer.
+ * This is the dialog's side of that contract. It says when a dialog is on
+ * screen for a session (so the chain knows whether to toast instead of relying
+ * on a screen nobody is looking at), reports the worktrees still being checked
+ * (so they read as sweeping and cannot be swept twice), and hands over a review
+ * the chain parked.
  */
 function useSweepSessionParking(input: {
   readonly selectionKey: string | null;
   readonly onParkedReview: (review: ParkedSweepReview) => void;
-}): boolean {
+}): ReadonlySet<string> | null {
   const { selectionKey, onParkedReview } = input;
   useEffect(() => {
     if (selectionKey === null) return;
@@ -619,8 +667,8 @@ function useSweepSessionParking(input: {
     store.setOpen(selectionKey, true);
     return () => store.setOpen(selectionKey, false);
   }, [selectionKey]);
-  const proving = useSweepSessionStore(
-    (s) => selectionKey !== null && s.proving.has(selectionKey),
+  const provingPaths = useSweepSessionStore((s) =>
+    selectionKey === null ? null : (s.proving.get(selectionKey) ?? null),
   );
   const parkedReview = useSweepSessionStore((s) =>
     selectionKey === null ? null : (s.parked.get(selectionKey) ?? null),
@@ -636,7 +684,7 @@ function useSweepSessionParking(input: {
     const taken = useSweepSessionStore.getState().take(selectionKey);
     if (taken !== null) onParkedReviewRef.current(taken);
   }, [parkedReview, selectionKey]);
-  return proving;
+  return provingPaths;
 }
 
 /**
@@ -743,99 +791,90 @@ function applyInUseConsentDrop(input: {
 }
 
 /**
- * What a Remove click does: record the intent, prove, then either remove or
- * ask - without ever holding the person in the dialog for it.
+ * Sweeps rows the person agreed to, without holding them in the dialog:
+ * acknowledge, prove, then either remove or ask again.
  *
- * Every click re-proves, the safe-looking selection included. Cached
- * classifications are never the basis for deletion; the proof joins a refresh
- * already in flight or starts a forced one. And the chain is a plain promise,
- * not a per-call mutation callback, so it keeps running if the dialog is
- * closed or the surface it sits on is left (TanStack drops `mutate(vars,
- * { onSuccess })` callbacks on unmount; a `.then` is nobody's to drop). What
- * it decides lands in the session store: a safe selection starts the
- * background removal wherever the person is; one that needs consent is
- * PARKED for the session, and toasted when no dialog is open to show it.
- * Consent is never inferred - a parked review removes nothing until confirmed.
+ * Every sweep re-proves; a classification read earlier is never the basis for
+ * deletion. The chain is a plain promise, not a per-call mutation callback, so
+ * it outlives the dialog and the surface it sits on (TanStack drops
+ * `mutate(vars, { onSuccess })` callbacks on unmount). When the proof stays
+ * within what was agreed to, the removal starts. When it finds a consequence
+ * the person was not shown, nothing is removed: the whole selection is PARKED
+ * as a review for the session, and toasted when no dialog is open to show it.
  */
-function startSweepPrimary(input: {
+function startBackgroundSweep(input: {
   readonly sessionKey: string | null;
   readonly hostId: string | null;
   readonly hostName: string | null;
   readonly onReview: () => void;
-  readonly checkedRows: ReadonlyArray<EpicSweepWorktreeRow>;
+  readonly consentedRows: ReadonlyArray<EpicSweepWorktreeRow>;
+  readonly selectedEpicIds: ReadonlySet<string>;
   readonly prove: () => Promise<ReadonlyArray<EpicSweepWorktreeRow>>;
   readonly kickoff: (targets: ReadonlyArray<EpicSweepWorktreeRow>) => void;
-  readonly sessionOutcomes: ReadonlyMap<string, SweepSessionOutcome>;
+  readonly currentOutcomes: () => ReadonlyMap<string, SweepSessionOutcome>;
   readonly setSessionOutcomes: (
     next: ReadonlyMap<string, SweepSessionOutcome>,
   ) => void;
 }): void {
   const { sessionKey } = input;
-  if (
-    sessionKey === null ||
-    input.hostId === null ||
-    input.checkedRows.length === 0
-  ) {
+  const count = input.consentedRows.length;
+  if (sessionKey === null || input.hostId === null || count === 0) {
     return;
   }
   const store = useSweepSessionStore.getState();
   if (store.proving.has(sessionKey)) return;
-  const selectedPaths = new Set(
-    input.checkedRows.map((row) => row.entry.worktreePath),
+  // Keyed by PATH - the row's identity - so a stale target is never deleted.
+  const consentedByPath = new Map(
+    input.consentedRows.map((row) => [row.entry.worktreePath, row]),
   );
-  const previouslyInUse = new Set(
-    input.checkedRows
-      .filter((row) => row.note === "in-use")
-      .map((row) => row.entry.worktreePath),
+  store.beginProving(sessionKey, new Set(consentedByPath.keys()));
+  toast.info(
+    `Sweeping ${String(count)} worktree${count === 1 ? "" : "s"} in the background…`,
   );
-  store.beginProving(sessionKey);
   void input
     .prove()
     .then((freshRows) => {
       const nextOutcomes = reconcileSessionOutcomes(
-        input.sessionOutcomes,
+        input.currentOutcomes(),
         freshRows,
       );
       input.setSessionOutcomes(nextOutcomes);
-      // Reconciled by PATH - the row's identity - so a stale target is never
-      // deleted: a row that vanished, turned uncertain, or newly became in
-      // use since the click drops out of the intent.
-      const selected = freshRows.filter((row) => {
-        if (!selectedPaths.has(row.entry.worktreePath) || row.disabled) {
-          return false;
-        }
-        if (nextOutcomes.get(row.entry.worktreePath)?.kind === "uncertain") {
-          return false;
-        }
-        if (
-          row.note === "in-use" &&
-          !previouslyInUse.has(row.entry.worktreePath)
-        ) {
-          return false;
-        }
-        return true;
-      });
-      const dialogOpen = useSweepSessionStore.getState().open.has(sessionKey);
+      const selected = freshRows.filter((row) =>
+        consentedByPath.has(row.entry.worktreePath),
+      );
       if (selected.length === 0) {
-        if (!dialogOpen) {
-          toast.info(
-            "Nothing was removed — the selected worktrees changed while they were being checked.",
-          );
-        }
+        toast.info(
+          "Nothing was removed — the selected worktrees changed while they were being checked.",
+        );
         return;
       }
-      if (selectionIsSafeOnly(selected)) {
+      // An in-use row stays selectable while its facts are unknown.
+      if (
+        selected.some((row) => row.disabled || row.entry.resolvedAt === null)
+      ) {
+        toast.error(SWEEP_UNCHECKED_COPY);
+        return;
+      }
+      const covered = selected.every((row) => {
+        const consented = consentedByPath.get(row.entry.worktreePath);
+        return (
+          consented !== undefined &&
+          consentCoversRow(consented, row, input.selectedEpicIds)
+        );
+      });
+      if (covered) {
         input.kickoff(selected);
         return;
       }
       useSweepSessionStore.getState().park(sessionKey, {
         snapshot: captureReviewSnapshot(
           selected,
+          input.selectedEpicIds,
           bannersFromSessionOutcomes(nextOutcomes),
         ),
         outcomes: nextOutcomes,
       });
-      if (!dialogOpen) {
+      if (!useSweepSessionStore.getState().open.has(sessionKey)) {
         toast.info(
           input.hostName === null
             ? "Sweep needs your confirmation."
@@ -845,7 +884,7 @@ function startSweepPrimary(input: {
       }
     })
     .catch(() => {
-      // The proof already toasted. Intent dropped; nothing is removed.
+      // `prove` has said that nothing was removed.
     })
     .finally(() => {
       useSweepSessionStore.getState().endProving(sessionKey);
@@ -861,7 +900,6 @@ function startSweepKickoff(input: {
     Error,
     SweepWorktreesVariables
   >;
-  readonly onClose: () => void;
   readonly onSweepOutcome: (result: SweepWorktreesResult) => void;
 }): void {
   if (input.hostId === null) return;
@@ -882,10 +920,6 @@ function startSweepKickoff(input: {
       },
     },
   );
-  // The mutation cache owns the run after kickoff. Do not hold the user in a
-  // modal while the host streams cleanup; reopening reads that shared pending
-  // state and resumes this dialog session.
-  input.onClose();
 }
 
 function toggleSweepSelectAll(input: {
@@ -911,30 +945,6 @@ function toggleSweepSelectAll(input: {
     next.set(row.entry.worktreePath, true);
   }
   input.setCheckOverrides(next);
-}
-
-function applySweepOutcome(
-  current: SweepReviewSnapshot | null,
-  result: SweepWorktreesResult,
-  sessionOutcomes: ReadonlyMap<string, SweepSessionOutcome>,
-): SweepReviewSnapshot | null {
-  if (current === null) return current;
-  const removed = new Set(result.removed);
-  const remaining = current.all.filter((row) => {
-    const path = row.entry.worktreePath;
-    if (removed.has(path)) return false;
-    const outcome = sessionOutcomes.get(path);
-    if (outcome?.kind === "uncertain") return false;
-    if (result.failed.some((failure) => failure.worktreePath === path)) {
-      return false;
-    }
-    return true;
-  });
-  if (remaining.length === 0) return null;
-  return captureReviewSnapshot(
-    remaining,
-    bannersFromSessionOutcomes(sessionOutcomes),
-  );
 }
 
 function identityByPathFromRows(

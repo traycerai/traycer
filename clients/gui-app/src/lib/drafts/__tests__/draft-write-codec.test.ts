@@ -1,4 +1,5 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   blobHashesFromContent,
   composerDraftWrite,
@@ -11,6 +12,10 @@ import { readInterviewDraftSnapshot } from "@/stores/composer/interview-draft-st
 import type { DraftDocument } from "@traycer/protocol/host";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import { epic1Chat } from "@/lib/drafts/__tests__/epic-1-chat";
+import {
+  docOfFileNodes,
+  fileNodeAttrs,
+} from "@/lib/composer/__tests__/file-attachment-fixtures";
 
 const HASH = "ab".repeat(32);
 
@@ -44,7 +49,48 @@ describe("portable composer writes", () => {
   });
 });
 
+describe("an attached file in a published draft", () => {
+  it("is not among the draft's blob hashes", () => {
+    const files = docOfFileNodes([fileNodeAttrs({ hash: "cd".repeat(32) })]);
+
+    expect(
+      portableComposerFromLocal({
+        content: {
+          type: "doc",
+          content: [
+            ...(imageDoc(HASH).content ?? []),
+            ...(files.content ?? []),
+          ],
+        },
+        selection: null,
+        runSettings: null,
+        closed: false,
+      }).blobHashes,
+    ).toEqual([HASH]);
+  });
+});
+
 describe("interview answers across the host round-trip", () => {
+  beforeEach(() => {
+    useAuthStore.setState({
+      status: "signed-in",
+      contextMetadata: { userId: "user-1", username: "user-1" },
+      profile: {
+        userId: "user-1",
+        userName: "user-1",
+        email: "user-1@example.test",
+      },
+    });
+  });
+
+  afterEach(() => {
+    useAuthStore.setState({
+      status: "signed-out",
+      contextMetadata: null,
+      profile: null,
+    });
+  });
+
   it("keeps questionIdentity and selectedOptionIndices on both legs", () => {
     const target = requiredChatTarget({
       epicId: "epic-1",

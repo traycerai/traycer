@@ -10,6 +10,7 @@ import {
 import type { ReactNode } from "react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import {
+  hashKey,
   QueryClient,
   QueryClientProvider,
   queryOptions,
@@ -21,14 +22,7 @@ import type {
   EpicListHtmlArtifactVersionsResponse,
   HtmlArtifactVersion,
 } from "@traycer/protocol/host/epic/html-artifact-versions";
-import type {
-  EpicReadArtifactObjectRequest,
-  EpicReadArtifactObjectResponse,
-} from "@traycer/protocol/host/epic/artifact-objects";
-import type {
-  ReadChatAttachmentRequest,
-  ReadChatAttachmentResponse,
-} from "@traycer/protocol/host/epic/chat-attachment";
+import type { EpicReadArtifactObjectResponse } from "@traycer/protocol/host/epic/artifact-objects";
 import {
   ChatAttachmentScopeContext,
   type ChatAttachmentReadClient,
@@ -40,37 +34,40 @@ import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
 import type { SandboxFrameProps } from "@/components/sandbox/sandbox-frame";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import type { SandboxStatus } from "@/lib/sandbox/bridge-host";
+import { setPhoneLayoutOnly } from "@/lib/mobile-app";
 import type {
   ArtifactProjection,
   ArtifactsSlice,
   DeletedArtifactsSlice,
 } from "@/stores/epics/open-epic/types";
+import {
+  readComposerDraftSnapshot,
+  useComposerDraftStore,
+} from "@/stores/composer/composer-draft-store";
+import { mentionAttachmentFromAttrs } from "@/lib/composer/tiptap-json-content";
 import { ArtifactRow } from "@/components/chat/segments/artifact-row";
+import {
+  ARTIFACT_ID,
+  HEAD_SHA,
+  OTHER_SHA,
+  SCOPE_BASE,
+  STAMP,
+  STAMP_SHA,
+  UNKNOWN_SHA,
+  makeArtifactReadClient,
+  savedVersion,
+  scopeWithClient,
+} from "./artifact-row-fixtures";
+import {
+  CHAT_ARTIFACT_DND_TYPE,
+  type EpicCanvasDragSourceData,
+} from "@/components/epic-canvas/dnd/dnd";
+import { dragWithMouse } from "@/components/epic-canvas/dnd/__tests__/drag-gesture-test-support";
+import { DragSurface } from "@/components/epic-canvas/dnd/__tests__/drag-surface-test-support";
 import type { TileOpenIntent } from "@/lib/canvas/tile-open/intent";
 
-const STAMP_SHA = "a".repeat(64);
-const HEAD_SHA = "b".repeat(64);
-const OTHER_SHA = "c".repeat(64);
-const UNKNOWN_SHA = "d".repeat(64);
-const ARTIFACT_ID = "art-1";
 const HEAD_BYTES_BASE64 = "aGVhZCBieXRlcw=="; // "head bytes"
 const HEAD_BYTES_LENGTH = 10;
-
-const STAMP: ToolCallArtifactStamp = {
-  artifactId: ARTIFACT_ID,
-  title: "My Artifact",
-  manifest: {
-    files: {
-      "index.html": {
-        sha256: STAMP_SHA,
-        byteLength: 100,
-        mediaType: "text/html",
-      },
-    },
-    capturedAt: 1_000,
-  },
-  originChatId: "chat-1",
-};
 
 const PROJECTION: ArtifactProjection = {
   id: ARTIFACT_ID,
@@ -114,6 +111,22 @@ const PROJECTION_STAMP_IS_HEAD: ArtifactProjection = {
       },
     },
     capturedAt: 1_000,
+  },
+};
+
+/** The stamped files, under the instant the task gave them afterwards. */
+const PROJECTION_STAMP_FILES_ARE_HEAD: ArtifactProjection = {
+  ...PROJECTION,
+  head: {
+    files: {
+      "index.html": {
+        sha256: STAMP_SHA,
+        byteLength: 100,
+        mediaType: "text/html",
+        status: "published",
+      },
+    },
+    capturedAt: 2_000,
   },
 };
 
@@ -180,6 +193,8 @@ vi.mock("@/components/html-artifact/html-artifact-download-button", () => ({
 // runs for real.
 const historyMocks = vi.hoisted(() => ({
   page: null as EpicListHtmlArtifactVersionsResponse | null,
+  /** Answers any read with a cursor. */
+  olderPage: null as EpicListHtmlArtifactVersionsResponse | null,
 }));
 const commentsFlag = vi.hoisted(() => ({ enabled: true }));
 const NO_COMMENT_THREADS = vi.hoisted(() => []);
@@ -195,12 +210,20 @@ vi.mock("@/hooks/host/use-host-supports-method", async (importOriginal) => ({
 }));
 vi.mock("@/hooks/host/use-host-query", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/hooks/host/use-host-query")>()),
-  useHostQuery: (args: { readonly options: { readonly enabled: boolean } }) => {
-    const page = historyMocks.page;
+  // The entry the newest page is filed under below, which an older page reads
+  // the current version's number from.
+  useHostQueryEntryHash: () => hashKey(["artifact-row-test-history", null]),
+  useHostQuery: (args: {
+    readonly params: { readonly before: string | undefined };
+    readonly options: { readonly enabled: boolean };
+  }) => {
+    const { before } = args.params;
+    const page =
+      before === undefined ? historyMocks.page : historyMocks.olderPage;
     if (page === null) throw new Error("This test fed no version history.");
     return useQuery(
       queryOptions({
-        queryKey: ["artifact-row-test-history"],
+        queryKey: ["artifact-row-test-history", before ?? null],
         queryFn: () => Promise.resolve(page),
         initialData: page,
         staleTime: Infinity,
@@ -289,55 +312,6 @@ function latestArtifactFrame(): ArtifactFrame {
   return requireArtifactFrame(sandboxFrameMocks.renders.at(-1));
 }
 
-function isArtifactObjectRequest(
-  params: EpicReadArtifactObjectRequest | ReadChatAttachmentRequest,
-): params is EpicReadArtifactObjectRequest {
-  return "sha256" in params;
-}
-
-type ArtifactObjectResponder = (
-  params: EpicReadArtifactObjectRequest,
-  signal: AbortSignal | undefined,
-) => Promise<EpicReadArtifactObjectResponse>;
-
-function makeArtifactReadClient(
-  respond: ArtifactObjectResponder,
-): ChatAttachmentReadClient {
-  function requestWithSignal(
-    method: "epic.readArtifactObject",
-    params: EpicReadArtifactObjectRequest,
-    signal: AbortSignal | undefined,
-  ): Promise<EpicReadArtifactObjectResponse>;
-  function requestWithSignal(
-    method: "epic.readChatAttachment",
-    params: ReadChatAttachmentRequest,
-    signal: AbortSignal | undefined,
-  ): Promise<ReadChatAttachmentResponse>;
-  function requestWithSignal(
-    method: "epic.readArtifactObject" | "epic.readChatAttachment",
-    params: EpicReadArtifactObjectRequest | ReadChatAttachmentRequest,
-    signal: AbortSignal | undefined,
-  ): Promise<EpicReadArtifactObjectResponse | ReadChatAttachmentResponse> {
-    if (
-      method === "epic.readArtifactObject" &&
-      isArtifactObjectRequest(params)
-    ) {
-      return respond(params, signal);
-    }
-    return Promise.reject(
-      new Error(`Unexpected request in this test: ${method}`),
-    );
-  }
-  return {
-    requestWithSignal,
-    requestWithSignalRequiringHostMethodVersion() {
-      return Promise.reject(
-        new Error("Unexpected attachment read in artifact row test"),
-      );
-    },
-  };
-}
-
 /** The stamped object is evicted; the live head's sha serves real bytes; any other sha is a test-setup bug. */
 function makeEvictionClient(): ChatAttachmentReadClient {
   return makeArtifactReadClient((params) => {
@@ -357,21 +331,6 @@ function makeEvictionClient(): ChatAttachmentReadClient {
       new Error(`Unexpected sha256 in this test: ${params.sha256}`),
     );
   });
-}
-
-const SCOPE_BASE = {
-  epicId: "epic-1",
-  chatId: "chat-1",
-  hostId: "host-1",
-  servingHostId: "host-1",
-  computerOutOfReach: false,
-  hostVersion: "1.30.0",
-};
-
-function scopeWithClient(
-  client: ChatAttachmentReadClient | null,
-): ChatAttachmentScopeValue {
-  return { ...SCOPE_BASE, client };
 }
 
 function renderRow(
@@ -433,31 +392,14 @@ beforeEach(() => {
   expandMocks.openTile.mockClear();
   expandMocks.coarsePointer.current = false;
   historyMocks.page = null;
+  historyMocks.olderPage = null;
   commentsFlag.enabled = true;
 });
 
 afterEach(() => {
   cleanup();
+  useComposerDraftStore.setState({ drafts: {} });
 });
-
-function savedVersion(
-  versionNumber: number,
-  sha256: string,
-  byteLength: number,
-  capturedAt: number,
-): HtmlArtifactVersion {
-  return {
-    id: sha256,
-    versionNumber,
-    entryPath: "index.html",
-    manifest: {
-      files: {
-        "index.html": { sha256, byteLength, mediaType: "text/html" },
-      },
-      capturedAt,
-    },
-  };
-}
 
 /** The version the stamp captured, as the artifact's history lists it. */
 const V1 = savedVersion(1, STAMP_SHA, 100, 1_000);
@@ -501,6 +443,15 @@ function taskTree(
       </TooltipProvider>
     </QueryClientProvider>
   );
+}
+
+function openInPanelButton(): HTMLElement {
+  return screen.getByRole("button", { name: "Open in panel" });
+}
+
+/** A drag of Open in panel, released away from the card. */
+function dragOpenInPanel(): void {
+  dragWithMouse(openInPanelButton(), document.body);
 }
 
 function toolbarButtons(): (string | null)[] {
@@ -1127,6 +1078,7 @@ describe("<ArtifactRow />", () => {
       expect(servedEntrySha256()).toBe(STAMP_SHA);
       expect(toolbarButtons()).toEqual([
         "HTML version history: Latest",
+        "Quote in chat",
         "Download",
         "Open in panel",
         "Expand",
@@ -1142,11 +1094,145 @@ describe("<ArtifactRow />", () => {
       expect(servedEntrySha256()).toBe(STAMP_SHA);
       expect(toolbarButtons()).toEqual([
         "HTML version history: v1 of 3",
+        "Quote in chat",
         "Download",
         "Open in panel",
         "Expand",
       ]);
       expect(commentsButton(raiseCard()).disabled).toBe(true);
+    });
+
+    it("reads a capture with the head's files as the current version, though the task timed it differently", () => {
+      serveArtifact(PROJECTION_STAMP_FILES_ARE_HEAD);
+      historyMocks.page = historyOf([savedVersion(1, STAMP_SHA, 100, 2_000)]);
+      renderTaskRow(makeArtifactReadClient(neverRespond));
+
+      expect(versionButtonLabel()).toBe("HTML version history: Latest");
+      fireEvent.click(screen.getByRole("button", { name: "Open in panel" }));
+      expect(lastOpenedIntent().node).not.toHaveProperty("htmlVersion");
+      expect(commentsButton(raiseCard()).disabled).toBe(false);
+    });
+
+    it("numbers an older capture by the listed version with its files when none has its instant", async () => {
+      serveArtifact(PROJECTION_WITH_HEAD);
+      historyMocks.page = historyOf([
+        V3,
+        savedVersion(2, STAMP_SHA, 100, 1_200),
+        savedVersion(1, OTHER_SHA, 20, 500),
+      ]);
+      renderTaskRow(makeArtifactReadClient(neverRespond));
+
+      expect(versionButtonLabel()).toBe("HTML version history: v2 of 3");
+      await userEvent
+        .setup()
+        .click(screen.getByRole("button", { name: /HTML version history/ }));
+
+      expect(
+        screen.getByRole("menuitemradio", { checked: true }).textContent,
+      ).toContain("Version 2");
+      expect(
+        screen.queryByRole("menuitemradio", { name: /Saved version/ }),
+      ).toBeNull();
+    });
+
+    it("numbers the capture by the version nearest it in time when several have its files", () => {
+      serveArtifact(PROJECTION_WITH_HEAD);
+      // One sha under three numbers, so each row needs an id of its own.
+      historyMocks.page = historyOf([
+        savedVersion(4, HEAD_SHA, HEAD_BYTES_LENGTH, 2_000),
+        { ...savedVersion(3, STAMP_SHA, 100, 1_900), id: "3".repeat(64) },
+        { ...savedVersion(2, STAMP_SHA, 100, 1_100), id: "2".repeat(64) },
+        { ...savedVersion(1, STAMP_SHA, 100, 200), id: "1".repeat(64) },
+      ]);
+      renderTaskRow(makeArtifactReadClient(neverRespond));
+
+      expect(versionButtonLabel()).toBe("HTML version history: v2 of 4");
+    });
+
+    it("calls a capture whose files no listed version has a saved version", () => {
+      serveArtifact(PROJECTION_WITH_HEAD);
+      historyMocks.page = historyOf([V3, V2]);
+      renderTaskRow(makeArtifactReadClient(neverRespond));
+
+      expect(versionButtonLabel()).toBe("HTML version history: Saved version");
+    });
+
+    async function showOlderCardVersions(user: UserEvent): Promise<void> {
+      await user.click(
+        screen.getByRole("button", { name: /HTML version history/ }),
+      );
+      await user.click(
+        screen.getByRole("menuitem", { name: "Older versions" }),
+      );
+      await screen.findByRole("menuitemradio", { name: /Version 1/ });
+    }
+
+    it("keeps the number the newest page gives the capture while an older page is on show", async () => {
+      serveArtifact(PROJECTION_WITH_HEAD);
+      historyMocks.page = {
+        ...historyOf([V3, savedVersion(2, STAMP_SHA, 100, 1_200)]),
+        nextCursor: V2.id,
+      };
+      historyMocks.olderPage = {
+        ...historyOf([savedVersion(1, OTHER_SHA, 20, 500)]),
+        currentVersionNumber: V3.versionNumber,
+      };
+      renderTaskRow(makeArtifactReadClient(neverRespond));
+      expect(versionButtonLabel()).toBe("HTML version history: v2 of 3");
+      const user = userEvent.setup();
+
+      await showOlderCardVersions(user);
+
+      expect(
+        screen.getByRole("menuitemradio", { checked: true }).textContent,
+      ).toContain("Version 2");
+      await user.keyboard("{Escape}");
+      expect(versionButtonLabel()).toBe("HTML version history: v2 of 3");
+    });
+
+    it("does not renumber the capture from an older page that holds its files", async () => {
+      serveArtifact(PROJECTION_WITH_HEAD);
+      historyMocks.page = { ...historyOf([V3, V2]), nextCursor: V2.id };
+      historyMocks.olderPage = {
+        ...historyOf([savedVersion(1, STAMP_SHA, 100, 500)]),
+        currentVersionNumber: V3.versionNumber,
+      };
+      renderTaskRow(makeArtifactReadClient(neverRespond));
+      const user = userEvent.setup();
+
+      await showOlderCardVersions(user);
+      await user.keyboard("{Escape}");
+
+      expect(versionButtonLabel()).toBe("HTML version history: Saved version");
+    });
+
+    it("inserts only the artifact mention chip into the same chat after the existing draft", () => {
+      serveChangedSinceCapture();
+      const draft = {
+        type: "paragraph",
+        content: [{ type: "text", text: "I approve" }],
+      };
+      useComposerDraftStore
+        .getState()
+        .replaceDraft(SCOPE_BASE, { type: "doc", content: [draft] }, null);
+      renderTaskRow(makeArtifactReadClient(neverRespond));
+      fireEvent.click(
+        within(raiseCard()).getByRole("button", { name: "Quote in chat" }),
+      );
+
+      expect(screen.queryByRole("dialog", { name: "My Artifact" })).toBeNull();
+      const blocks =
+        readComposerDraftSnapshot(SCOPE_BASE).content.content ?? [];
+      expect(blocks).toHaveLength(2);
+      expect(blocks[0]).toEqual(draft);
+      expect(blocks[1]?.type).toBe("paragraph");
+      expect(
+        mentionAttachmentFromAttrs(blocks[1]?.content?.[0]?.attrs),
+      ).toMatchObject({
+        artifactId: ARTIFACT_ID,
+        artifactType: "html",
+        label: "My Artifact",
+      });
     });
 
     it("moves to the current version when the reader picks Latest, and Open in panel then follows Latest", async () => {
@@ -1240,6 +1326,7 @@ describe("<ArtifactRow />", () => {
       ).toBeTruthy();
       for (const name of [
         "HTML version history: Latest",
+        "Quote in chat",
         "Download",
         "Open in panel",
         "Comments",
@@ -1360,6 +1447,151 @@ describe("<ArtifactRow />", () => {
         expect(
           within(after).getByRole("button", { name: "Comments" }),
         ).toHaveProperty("disabled", false);
+      });
+    });
+
+    describe("dragging Open in panel", () => {
+      function renderDraggableRow(viewTabId: string | null) {
+        const onDrag =
+          vi.fn<(source: EpicCanvasDragSourceData | null) => void>();
+        render(
+          <DragSurface onDrag={onDrag}>
+            {taskTree(
+              viewTabId,
+              scopeWithClient(makeArtifactReadClient(neverRespond)),
+              STAMP,
+            )}
+          </DragSurface>,
+        );
+        return onDrag;
+      }
+
+      it("carries the older version the card shows", () => {
+        serveChangedSinceCapture();
+        const onDrag = renderDraggableRow("tab-1");
+        expect(openInPanelButton().classList).toContain("cursor-grab");
+
+        dragOpenInPanel();
+
+        expect(onDrag.mock.calls).toMatchObject([
+          [
+            {
+              kind: CHAT_ARTIFACT_DND_TYPE,
+              epicId: "epic-1",
+              viewTabId: "tab-1",
+              artifact: {
+                id: ARTIFACT_ID,
+                type: "html",
+                name: "My Artifact",
+                hostId: "host-1",
+                shownHtmlVersion: {
+                  manifest: { files: STAMP.manifest.files, capturedAt: 1_000 },
+                  entryPath: "index.html",
+                },
+              },
+            },
+          ],
+        ]);
+      });
+
+      it("carries Latest once the reader picks it", async () => {
+        serveChangedSinceCapture();
+        const onDrag = renderDraggableRow("tab-1");
+        await pickFromVersionMenu(userEvent.setup(), /Latest/);
+
+        dragOpenInPanel();
+
+        expect(onDrag.mock.calls).toMatchObject([
+          [{ artifact: { shownHtmlVersion: null } }],
+        ]);
+      });
+
+      it.each(["[Enter]", "[Space]"])(
+        "opens the tile on %s instead of starting a drag",
+        async (key) => {
+          serveChangedSinceCapture();
+          const onDrag = renderDraggableRow("tab-1");
+          act(() => openInPanelButton().focus());
+
+          await userEvent.setup().keyboard(key);
+
+          expect(onDrag).not.toHaveBeenCalled();
+          expect(expandMocks.openTile).toHaveBeenCalledOnce();
+        },
+      );
+
+      it.each([
+        {
+          where: "in the expanded view",
+          viewTabId: "tab-1",
+          coarsePointer: false,
+          raised: true,
+        },
+        {
+          where: "with no owning view tab",
+          viewTabId: null,
+          coarsePointer: false,
+          raised: false,
+        },
+        {
+          where: "on a coarse pointer",
+          viewTabId: "tab-1",
+          coarsePointer: true,
+          raised: false,
+        },
+      ])(
+        "neither drags nor shows a grab cursor $where, and still opens on a click",
+        ({ viewTabId, coarsePointer, raised }) => {
+          serveChangedSinceCapture();
+          expandMocks.coarsePointer.current = coarsePointer;
+          const onDrag = renderDraggableRow(viewTabId);
+          if (raised) raiseCard();
+
+          dragOpenInPanel();
+
+          expect(onDrag).not.toHaveBeenCalled();
+          expect(openInPanelButton().classList).not.toContain("cursor-grab");
+          fireEvent.click(openInPanelButton());
+          expect(expandMocks.openTile).toHaveBeenCalledOnce();
+        },
+      );
+    });
+  });
+
+  describe("on a phone", () => {
+    beforeEach(() => setPhoneLayoutOnly(true));
+    afterEach(() => setPhoneLayoutOnly(false));
+
+    it("is a preview with one button, which opens the artifact at the version shown", () => {
+      storeMocks.current = {
+        artifacts: {
+          byId: { [ARTIFACT_ID]: PROJECTION_WITH_HEAD },
+          allIds: [ARTIFACT_ID],
+        },
+        deletedArtifacts: EMPTY_DELETED,
+      };
+      historyMocks.page = historyOf([V3, V2, V1]);
+      render(
+        taskTree(
+          "tab-1",
+          scopeWithClient(makeArtifactReadClient(neverRespond)),
+          STAMP,
+        ),
+      );
+
+      const buttons = screen.getAllByRole("button");
+      expect(buttons.map((button) => button.textContent)).toEqual(["Open"]);
+      fireEvent.click(buttons[0]);
+
+      expect(lastOpenedIntent()).toMatchObject({
+        node: {
+          id: ARTIFACT_ID,
+          htmlVersion: {
+            manifest: { files: STAMP.manifest.files, capturedAt: 1_000 },
+            entryPath: "index.html",
+          },
+        },
+        adoptHtmlVersion: true,
       });
     });
   });

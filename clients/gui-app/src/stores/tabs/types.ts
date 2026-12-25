@@ -30,6 +30,13 @@ export interface SystemTab {
   readonly kind: "history" | "settings";
   readonly name: string;
   readonly lastPath: string | null;
+  /**
+   * Set when the person moved the modal into this tab ("Open as a tab"). Such
+   * a tab stays a tab on a window wider than a phone, where Settings and
+   * History otherwise show only as modals (`systemTabHeldAsTab`). Absent on
+   * the phone's page and on the page a gated startup shows.
+   */
+  readonly openedAsTab?: true;
 }
 
 export type TabIcon = ComponentType<{ className: string | undefined }>;
@@ -259,16 +266,6 @@ export interface TabKindDescriptor<K extends HeaderTabKind> {
     tab: Extract<HeaderTab, { kind: K }>,
     close: (ref: TabRef) => void,
   ) => void;
-  /**
-   * Returns `true` when closing this tab should prompt the user first
-   * (e.g., an epic tab with unsynced edits). Returns `false` when the
-   * close is safe to perform silently. Drives the bulk-close skip
-   * behavior in `closeOtherTabs` and the single-close prompt decision
-   * in `useUnsyncedCloseDialog`.
-   */
-  readonly requiresCloseConfirm: (
-    tab: Extract<HeaderTab, { kind: K }>,
-  ) => boolean;
   /**
    * Opens this tab in a new desktop window. Caller MUST first guard on
    * `tab.canOpenInNewWindow` - a kind that does not support new-window

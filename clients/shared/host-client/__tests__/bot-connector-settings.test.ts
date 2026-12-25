@@ -4,7 +4,14 @@ import type {
   EnvironmentTransportAnswer,
   EnvironmentTransportRequest,
 } from "../../environment/environment-cloud";
-import type { ConnectorBindingWrite } from "@traycer/protocol/environment/connector-bot-settings";
+import type {
+  ConnectorBindingAllowRequest,
+  ConnectorBindingDetails,
+  ConnectorBindingStateWrite,
+  ConnectorBindingWrite,
+} from "@traycer/protocol/environment/connector-bot-settings";
+import type { ConnectorMentionUpdate } from "@traycer/protocol/environment/connector-mentions";
+import type { ConnectorUsageResponse } from "@traycer/protocol/environment/connector-bindings";
 import {
   botConnectorSettingsViaHttp,
   type BotConnectorSettingsRequest,
@@ -25,7 +32,7 @@ const BOT_QUERY = {
 };
 const STAMP = "2026-12-12T08:30:00.000Z";
 
-const BINDING: ConnectorBindingWrite = {
+const BINDING_WRITE: ConnectorBindingWrite = {
   id: "binding-1",
   provider: "slack",
   installKey: "T1",
@@ -38,6 +45,42 @@ const BINDING: ConnectorBindingWrite = {
   createdByUserId: "user-1",
   createdAt: STAMP,
   updatedAt: STAMP,
+};
+
+const BINDING: ConnectorBindingDetails = {
+  ...BINDING_WRITE,
+  paused: false,
+  origin: "manual",
+};
+
+const ALLOW_WRITE: ConnectorBindingAllowRequest = {
+  ...BOT,
+  proposalRef: "proposal-block-1",
+  installKey: "S1",
+  installSnapshot: { state: "connected", installKeys: ["S1"] },
+  catalogueId: "sentry",
+  scopeKey: "project:checkout-web",
+  eventKind: "issue.created",
+  filters: { levels: ["fatal"] },
+};
+
+const ALLOW_BINDING_WRITE: ConnectorBindingWrite = {
+  id: "binding-sentry-1",
+  provider: "sentry",
+  installKey: "S1",
+  ...BOT,
+  scopeKey: ALLOW_WRITE.scopeKey,
+  triggers: [{ kind: ALLOW_WRITE.eventKind, parameters: ALLOW_WRITE.filters }],
+  createdByUserId: "user-1",
+  createdAt: STAMP,
+  updatedAt: STAMP,
+};
+
+const MANUAL_DUPLICATE: ConnectorBindingDetails = {
+  ...ALLOW_BINDING_WRITE,
+  paused: false,
+  origin: "manual",
+  originRef: null,
 };
 
 const ENABLED_CHANNEL = {
@@ -79,6 +122,79 @@ async function call(
 }
 
 describe("botConnectorSettingsViaHttp routes", () => {
+  it("reads environment usage through the connector-bindings usage route", async () => {
+    const usage: ConnectorUsageResponse = {
+      environmentId: "env_01J0000000000000000000000A",
+      installs: [
+        {
+          provider: "slack",
+          installKey: "T1",
+          complete: true,
+          total: 1,
+          bots: [{ ...BOT, title: "Build bot" }],
+        },
+      ],
+    };
+    const { transport, sent } = transportAnswering(json(200, usage));
+
+    expect(
+      await call(transport, {
+        op: "usage.list",
+        environmentId: usage.environmentId,
+      }),
+    ).toEqual({
+      kind: "ok",
+      answer: { op: "usage.list", usage },
+    });
+    expect(sent).toHaveLength(1);
+    expect(sent[0]?.request.method).toBe("GET");
+    expect(sent[0]?.url.pathname).toBe("/api/connector-bindings/usage");
+    expect(Object.fromEntries(sent[0]?.url.searchParams ?? [])).toEqual({
+      environmentId: usage.environmentId,
+    });
+    expect(sent[0]?.request.body).toBeNull();
+    expect(sent[0]?.request.headers).toEqual({
+      Authorization: `Bearer ${BEARER}`,
+      Accept: "application/json",
+      "x-traycer-host-capabilities": "connector-usage-appearance",
+    });
+  });
+
+  it("keeps the picture a usage answer carries for a bot", async () => {
+    const usage: ConnectorUsageResponse = {
+      environmentId: "env_01J0000000000000000000000A",
+      installs: [
+        {
+          provider: "slack",
+          installKey: "T1",
+          complete: true,
+          total: 1,
+          bots: [
+            {
+              ...BOT,
+              title: "Build bot",
+              appearance: {
+                mark: { kind: "mascot", shape: "cat" },
+                color: "#e5484d",
+              },
+            },
+          ],
+        },
+      ],
+    };
+    const { transport } = transportAnswering(json(200, usage));
+
+    expect(
+      await call(transport, {
+        op: "usage.list",
+        environmentId: usage.environmentId,
+      }),
+    ).toEqual({
+      kind: "ok",
+      answer: { op: "usage.list", usage },
+    });
+  });
+
   it("lists channel options with the cursor only when one is given", async () => {
     const page = {
       options: [{ key: "channel:C1", label: "general" }],
@@ -120,22 +236,178 @@ describe("botConnectorSettingsViaHttp routes", () => {
     ).toBe("c1");
   });
 
+  it("keeps the selected Teams or Discord destination from the options answer", async () => {
+    const selectedScopeKey = "team:team-1";
+    const query = {
+      ...BOT,
+      provider: "teams",
+      installKey: "T1",
+      scopeKind: "team",
+    } as const;
+    const page = {
+      options: [{ key: selectedScopeKey, label: "Engineering" }],
+      nextCursor: null,
+      selectedScopeKey,
+    };
+    const { transport, sent } = transportAnswering(json(200, page));
+
+    expect(await call(transport, { op: "options.list", query })).toEqual({
+      kind: "ok",
+      answer: { op: "options.list", page },
+    });
+    expect(Object.fromEntries(sent[0]?.url.searchParams ?? [])).toEqual({
+      ...BOT_QUERY,
+      provider: "teams",
+      installKey: "T1",
+      scopeKind: "team",
+    });
+  });
+
   it("lists bindings by the bot's key alone", async () => {
     const { transport, sent } = transportAnswering(
-      json(200, { bindings: [{ ...BINDING, environmentId: "env-1" }] }),
+      json(200, {
+        bindings: [
+          {
+            ...BINDING_WRITE,
+            environmentId: "env-1",
+            serverNote: "ignored by the reader",
+          },
+          { ...BINDING_WRITE, id: "binding-2", origin: "chat" },
+        ],
+        supportsPause: true,
+        serverRevision: 2,
+      }),
     );
 
     const result = await call(transport, { op: "bindings.list", bot: BOT });
 
     expect(result).toEqual({
       kind: "ok",
-      answer: { op: "bindings.list", bindings: [BINDING] },
+      answer: {
+        op: "bindings.list",
+        bindings: [BINDING, { ...BINDING, id: "binding-2", origin: "chat" }],
+        supportsPause: true,
+      },
     });
     expect(sent[0]?.request.method).toBe("GET");
     expect(sent[0]?.url.pathname).toBe("/api/connector-bindings");
     expect(Object.fromEntries(sent[0]?.url.searchParams ?? [])).toEqual(
       BOT_QUERY,
     );
+  });
+
+  it("reads a proposal decision with proposalRef and requires matching receipt evidence", async () => {
+    const proposalRef = "proposal-block-1";
+    const answer = {
+      bindings: [MANUAL_DUPLICATE],
+      supportsPause: true,
+      proposalDecision: {
+        state: "bound",
+        bindingId: MANUAL_DUPLICATE.id,
+        createdAt: MANUAL_DUPLICATE.createdAt,
+      },
+    };
+    const valid = transportAnswering(json(200, answer));
+    const request = {
+      op: "bindings.list",
+      bot: { ...BOT, proposalRef },
+    } as const;
+
+    expect(await call(valid.transport, request)).toEqual({
+      kind: "ok",
+      answer: {
+        op: "bindings.list",
+        bindings: [MANUAL_DUPLICATE],
+        supportsPause: true,
+        proposalDecision: answer.proposalDecision,
+      },
+    });
+    expect(valid.sent[0]?.request.method).toBe("GET");
+    expect(valid.sent[0]?.url.pathname).toBe("/api/connector-bindings");
+    expect(Object.fromEntries(valid.sent[0]?.url.searchParams ?? [])).toEqual({
+      ...BOT_QUERY,
+      proposalRef,
+    });
+    expect(valid.sent[0]?.request.body).toBeNull();
+
+    const mismatched = transportAnswering(
+      json(200, {
+        ...answer,
+        proposalDecision: {
+          ...answer.proposalDecision,
+          bindingId: "another-binding",
+        },
+      }),
+    );
+    expect(await call(mismatched.transport, request)).toEqual({
+      kind: "unavailable",
+    });
+  });
+
+  it("allows through from-proposal and preserves an already-added manual binding", async () => {
+    const { transport, sent } = transportAnswering(
+      json(200, { binding: MANUAL_DUPLICATE, alreadyAdded: true }),
+    );
+
+    expect(
+      await call(transport, { op: "bindings.allow", write: ALLOW_WRITE }),
+    ).toEqual({
+      kind: "ok",
+      answer: {
+        op: "bindings.allow",
+        binding: MANUAL_DUPLICATE,
+        alreadyAdded: true,
+      },
+    });
+    expect(sent[0]?.request.method).toBe("POST");
+    expect(sent[0]?.url.pathname).toBe("/api/connector-bindings/from-proposal");
+    expect(sent[0]?.url.search).toBe("");
+    expect(sent[0]?.request.body).toEqual(ALLOW_WRITE);
+    expect(sent[0]?.request.headers["Content-Type"]).toBe("application/json");
+  });
+
+  it("refuses Allow responses whose bot or selected install disagrees with the request", async () => {
+    const responses = [
+      {
+        binding: {
+          ...MANUAL_DUPLICATE,
+          taskId: "another-task",
+        },
+        alreadyAdded: false,
+      },
+      {
+        binding: {
+          ...MANUAL_DUPLICATE,
+          installKey: "replacement-install",
+        },
+        alreadyAdded: false,
+      },
+    ];
+
+    for (const body of responses) {
+      const { transport } = transportAnswering(json(200, body));
+      expect(
+        await call(transport, { op: "bindings.allow", write: ALLOW_WRITE }),
+      ).toEqual({ kind: "unavailable" });
+    }
+  });
+
+  it("projects legacy binding rows to manual and hides pause when the server omits support", async () => {
+    const { transport } = transportAnswering(
+      json(200, {
+        bindings: [BINDING_WRITE],
+        futureField: "not part of the client contract",
+      }),
+    );
+
+    expect(await call(transport, { op: "bindings.list", bot: BOT })).toEqual({
+      kind: "ok",
+      answer: {
+        op: "bindings.list",
+        bindings: [BINDING],
+        supportsPause: false,
+      },
+    });
   });
 
   it("creates a binding with POST and the binding as the body", async () => {
@@ -145,7 +417,7 @@ describe("botConnectorSettingsViaHttp routes", () => {
 
     const result = await call(transport, {
       op: "bindings.create",
-      binding: BINDING,
+      binding: BINDING_WRITE,
     });
 
     expect(result).toEqual({
@@ -155,7 +427,7 @@ describe("botConnectorSettingsViaHttp routes", () => {
     expect(sent[0]?.request.method).toBe("POST");
     expect(sent[0]?.url.pathname).toBe("/api/connector-bindings");
     expect(sent[0]?.url.search).toBe("");
-    expect(sent[0]?.request.body).toEqual(BINDING);
+    expect(sent[0]?.request.body).toEqual(BINDING_WRITE);
     expect(sent[0]?.request.headers["Content-Type"]).toBe("application/json");
   });
 
@@ -168,7 +440,7 @@ describe("botConnectorSettingsViaHttp routes", () => {
 
     const result = await call(transport, {
       op: "bindings.update",
-      binding: BINDING,
+      binding: BINDING_WRITE,
     });
 
     expect(result).toEqual({
@@ -180,7 +452,29 @@ describe("botConnectorSettingsViaHttp routes", () => {
     });
     expect(sent[0]?.request.method).toBe("PUT");
     expect(sent[0]?.url.pathname).toBe("/api/connector-bindings");
-    expect(sent[0]?.request.body).toEqual(BINDING);
+    expect(sent[0]?.request.body).toEqual(BINDING_WRITE);
+  });
+
+  it("writes only pause state with the binding version and reads the projected row", async () => {
+    const write: ConnectorBindingStateWrite = {
+      ...BOT,
+      bindingId: BINDING.id,
+      paused: true,
+      updatedAt: STAMP,
+    };
+    const paused = { ...BINDING, paused: true };
+    const { transport, sent } = transportAnswering(
+      json(200, { binding: paused, serverRevision: 3 }),
+    );
+
+    expect(await call(transport, { op: "bindings.state", write })).toEqual({
+      kind: "ok",
+      answer: { op: "bindings.state", binding: paused },
+    });
+    expect(sent[0]?.request.method).toBe("PUT");
+    expect(sent[0]?.url.pathname).toBe("/api/connector-bindings/state");
+    expect(sent[0]?.url.search).toBe("");
+    expect(sent[0]?.request.body).toEqual(write);
   });
 
   it("removes a binding with DELETE, naming bot and binding in the query", async () => {
@@ -318,17 +612,17 @@ describe("botConnectorSettingsViaHttp routes", () => {
   });
 
   it("reads the audience by the bot's key and writes it with the read version", async () => {
-    const answer = { audience: "environment", updatedAt: STAMP };
+    const answer = {
+      audience: "environment",
+      whoCanMessage: "anyone",
+      updatedAt: STAMP,
+    };
     const read = transportAnswering(json(200, { ...answer, extra: 1 }));
     const readResult = await call(read.transport, {
       op: "audience.get",
       bot: BOT,
     });
-    const write = {
-      ...BOT,
-      audience: "environment",
-      updatedAt: null,
-    } as const;
+    const write = { ...BOT, audience: "anyone", updatedAt: null } as const;
     const put = transportAnswering(json(200, answer));
     const putResult = await call(put.transport, {
       op: "audience.update",
@@ -367,7 +661,16 @@ describe("botConnectorSettingsViaHttp routes", () => {
   it("names no environment in any route's query or body", async () => {
     const requests: BotConnectorSettingsRequest[] = [
       { op: "bindings.list", bot: BOT },
-      { op: "bindings.create", binding: BINDING },
+      { op: "bindings.create", binding: BINDING_WRITE },
+      {
+        op: "bindings.state",
+        write: {
+          ...BOT,
+          bindingId: BINDING.id,
+          paused: true,
+          updatedAt: STAMP,
+        },
+      },
       { op: "bindings.remove", query: { ...BOT, bindingId: "binding-1" } },
       { op: "channels.list", bot: BOT },
       { op: "audience.get", bot: BOT },
@@ -524,7 +827,7 @@ describe("botConnectorSettingsViaHttp answers for another subject", () => {
     for (const op of ["bindings.create", "bindings.update"] as const) {
       const { transport } = transportAnswering(json(200, { binding: answer }));
 
-      expect(await call(transport, { op, binding: BINDING })).toEqual({
+      expect(await call(transport, { op, binding: BINDING_WRITE })).toEqual({
         kind: "unavailable",
       });
     }
@@ -701,7 +1004,7 @@ describe("botConnectorSettingsViaHttp malformed requests", () => {
       "a binding with a timestamp that is not a timestamp",
       {
         op: "bindings.create",
-        binding: { ...BINDING, createdAt: "yesterday" },
+        binding: { ...BINDING_WRITE, createdAt: "yesterday" },
       },
     ],
     [
@@ -975,5 +1278,384 @@ describe("botConnectorSettingsViaHttp trigger descriptors", () => {
     const { transport } = transportAnswering({ status: 200, text: "<html>" });
 
     expect(await call(transport, request)).toEqual({ kind: "unavailable" });
+  });
+});
+
+describe("botConnectorSettingsViaHttp mentions and workspace names", () => {
+  const LINEAR_NAME = {
+    mentionName: "Reviewer",
+    version: "00000000-0000-4000-8000-000000000001",
+    workspaceLabel: "Traycer",
+    workspaceKey: "a".repeat(64),
+    followsDisplayName: false,
+  };
+  const LINEAR_SCOPE = {
+    ...BOT,
+    provider: "linear",
+    installKey: "linear-install",
+  } as const;
+  const NAME_QUERY = { ...LINEAR_SCOPE, scopeKey: null };
+  const NAME_WRITE = {
+    ...LINEAR_SCOPE,
+    scopeKey: null,
+    mentionName: "Reviewer 2",
+    version: LINEAR_NAME.version,
+  } as const;
+
+  it("lists mention choices and preserves workspace identity metadata", async () => {
+    const mentions = [
+      {
+        provider: "linear",
+        state: "everywhere",
+        scopes: [],
+        names: [
+          {
+            installKey: LINEAR_SCOPE.installKey,
+            scopeKey: null,
+            mentionName: LINEAR_NAME.mentionName,
+            workspaceLabel: LINEAR_NAME.workspaceLabel,
+            workspaceKey: LINEAR_NAME.workspaceKey,
+            followsDisplayName: LINEAR_NAME.followsDisplayName,
+          },
+        ],
+      },
+    ];
+    const { transport, sent } = transportAnswering(json(200, { mentions }));
+
+    expect(await call(transport, { op: "mentions.list", bot: BOT })).toEqual({
+      kind: "ok",
+      answer: {
+        op: "mentions.list",
+        mentions,
+        gitlabProjects: null,
+        chatMentions: null,
+        gitlabConnected: null,
+      },
+    });
+    expect(sent[0]?.request.method).toBe("GET");
+    expect(sent[0]?.url.pathname).toBe("/api/connector-bindings/mentions");
+    expect(Object.fromEntries(sent[0]?.url.searchParams ?? [])).toEqual(
+      BOT_QUERY,
+    );
+    expect(sent[0]?.request.body).toBeNull();
+  });
+
+  it("carries the GitLab projects and known chat choices beside the choices", async () => {
+    const gitlabProjects = [
+      {
+        installKey: "gitlab-install",
+        scopeKey: "project:43",
+        replies: "plan",
+      },
+    ];
+    const chat = {
+      provider: "teams",
+      installKey: "tenant-1",
+      state: "everywhere",
+      names: [],
+    };
+    const connected = {
+      installKey: "gitlab-install",
+      scopeKey: "project:44",
+      label: "acme/three",
+      state: "setting-up",
+    };
+    const { transport } = transportAnswering(
+      json(200, {
+        mentions: [],
+        gitlabProjects,
+        chatMentions: [chat, { provider: "matrix" }],
+        gitlabConnected: [connected, { state: "archived" }],
+      }),
+    );
+
+    expect(await call(transport, { op: "mentions.list", bot: BOT })).toEqual({
+      kind: "ok",
+      answer: {
+        op: "mentions.list",
+        mentions: [],
+        gitlabProjects,
+        chatMentions: [chat],
+        gitlabConnected: [connected],
+      },
+    });
+  });
+
+  it("reads a non-GitLab name without putting a null scope in the URL", async () => {
+    const { transport, sent } = transportAnswering(json(200, LINEAR_NAME));
+
+    expect(
+      await call(transport, { op: "mention-name.get", query: NAME_QUERY }),
+    ).toEqual({
+      kind: "ok",
+      answer: { op: "mention-name.get", name: LINEAR_NAME },
+    });
+    expect(sent[0]?.request.method).toBe("GET");
+    expect(sent[0]?.url.pathname).toBe("/api/connector-bindings/mention-name");
+    expect(Object.fromEntries(sent[0]?.url.searchParams ?? [])).toEqual({
+      ...BOT_QUERY,
+      provider: "linear",
+      installKey: LINEAR_SCOPE.installKey,
+    });
+  });
+
+  it("checks and saves the exact workspace name write", async () => {
+    const check = transportAnswering(json(200, { available: true }));
+    const update = transportAnswering(
+      json(200, {
+        ...LINEAR_NAME,
+        mentionName: NAME_WRITE.mentionName,
+      }),
+    );
+
+    expect(
+      await call(check.transport, {
+        op: "mention-name.check",
+        write: NAME_WRITE,
+      }),
+    ).toEqual({
+      kind: "ok",
+      answer: { op: "mention-name.check", available: true },
+    });
+    expect(check.sent[0]?.request.method).toBe("POST");
+    expect(check.sent[0]?.url.pathname).toBe(
+      "/api/connector-bindings/mention-name/check",
+    );
+    expect(check.sent[0]?.request.body).toEqual(NAME_WRITE);
+
+    expect(
+      await call(update.transport, {
+        op: "mention-name.update",
+        write: NAME_WRITE,
+      }),
+    ).toEqual({
+      kind: "ok",
+      answer: {
+        op: "mention-name.update",
+        name: { ...LINEAR_NAME, mentionName: NAME_WRITE.mentionName },
+      },
+    });
+    expect(update.sent[0]?.request.method).toBe("PUT");
+    expect(update.sent[0]?.url.pathname).toBe(
+      "/api/connector-bindings/mention-name",
+    );
+    expect(update.sent[0]?.request.body).toEqual(NAME_WRITE);
+  });
+
+  it("updates mention scope separately from channel connection state", async () => {
+    const write: ConnectorMentionUpdate = {
+      ...BOT,
+      provider: "linear",
+      installKey: LINEAR_SCOPE.installKey,
+      scopeKeys: ["team:engineering"],
+    };
+    const mention = {
+      provider: "linear",
+      state: "narrowed",
+      scopes: [
+        { installKey: LINEAR_SCOPE.installKey, scopeKey: "team:engineering" },
+      ],
+    } as const;
+    const { transport, sent } = transportAnswering(json(200, { mention }));
+
+    expect(await call(transport, { op: "mentions.update", write })).toEqual({
+      kind: "ok",
+      answer: { op: "mentions.update", mention },
+    });
+    expect(sent[0]?.request.method).toBe("PUT");
+    expect(sent[0]?.url.pathname).toBe("/api/connector-bindings/mentions");
+    expect(sent[0]?.request.body).toEqual(write);
+  });
+
+  it.each([
+    { scopeKeys: ["all"], state: "everywhere", opposite: "removed" },
+    { scopeKeys: [], state: "removed", opposite: "everywhere" },
+  ])(
+    "accepts a chat save only for its install in the $state state",
+    async ({ scopeKeys, state, opposite }) => {
+      const write: ConnectorMentionUpdate = {
+        ...BOT,
+        provider: "discord",
+        installKey: "guild-1",
+        scopeKeys,
+      };
+      const mention = {
+        provider: "discord",
+        installKey: "guild-1",
+        state,
+        names: [],
+      };
+      const saved = transportAnswering(json(200, { mention }));
+
+      expect(
+        await call(saved.transport, { op: "mentions.update", write }),
+      ).toEqual({
+        kind: "ok",
+        answer: { op: "mentions.update", mention },
+      });
+      expect(saved.sent[0]?.request.body).toEqual(write);
+      for (const other of [{ installKey: "guild-2" }, { state: opposite }]) {
+        const { transport } = transportAnswering(
+          json(200, { mention: { ...mention, ...other } }),
+        );
+        expect(await call(transport, { op: "mentions.update", write })).toEqual(
+          { kind: "unavailable" },
+        );
+      }
+    },
+  );
+
+  it.each([
+    ["taken", "CONNECTOR_MENTION_CONFLICT", { kind: "mention_taken" }],
+    ["stale", "CONNECTOR_MENTION_STALE", { kind: "stale" }],
+  ] as const)("maps a %s name check", async (_label, code, expected) => {
+    const { transport } = transportAnswering(json(409, { code }));
+
+    expect(
+      await call(transport, { op: "mention-name.check", write: NAME_WRITE }),
+    ).toEqual(expected);
+  });
+
+  it("routes GitLab name reads by the concrete project scope", async () => {
+    const query = {
+      ...BOT,
+      provider: "gitlab",
+      installKey: "gitlab-install",
+      scopeKey: "project:42",
+    } as const;
+    const { transport, sent } = transportAnswering(json(200, LINEAR_NAME));
+
+    expect(await call(transport, { op: "mention-name.get", query })).toEqual({
+      kind: "ok",
+      answer: { op: "mention-name.get", name: LINEAR_NAME },
+    });
+    expect(Object.fromEntries(sent[0]?.url.searchParams ?? [])).toEqual({
+      ...BOT_QUERY,
+      provider: "gitlab",
+      installKey: "gitlab-install",
+      scopeKey: "project:42",
+    });
+  });
+
+  it("does not send a non-GitLab name query with a workspace scope", async () => {
+    const { transport, sent } = transportAnswering(json(200, LINEAR_NAME));
+
+    expect(
+      await call(transport, {
+        op: "mention-name.get",
+        query: { ...NAME_QUERY, scopeKey: "project:42" },
+      }),
+    ).toEqual({ kind: "unavailable" });
+    expect(sent).toHaveLength(0);
+  });
+});
+
+describe("botConnectorSettingsViaHttp a bot's own Slack app", () => {
+  const INSTALL_KEY = "22222222-2222-4222-8222-222222222222";
+  const CONNECTED = {
+    state: "connected",
+    installKey: INSTALL_KEY,
+    name: "Triage Bot",
+    openUrl: "https://slack.com/app_redirect?app=A1&team=T1",
+  } as const;
+  const get: BotConnectorSettingsRequest = { op: "slack-app.get", bot: BOT };
+  const connect: BotConnectorSettingsRequest = {
+    op: "slack-app.connect",
+    bot: BOT,
+  };
+  const disconnect: BotConnectorSettingsRequest = {
+    op: "slack-app.disconnect",
+    write: { ...BOT, installKey: INSTALL_KEY },
+  };
+
+  it.each([
+    ["reads", get, "GET", "channels/slack-app", BOT_QUERY, null],
+    ["connects", connect, "POST", "channels/slack-app/connect", {}, BOT],
+    [
+      "disconnects",
+      disconnect,
+      "POST",
+      "channels/slack-app/disconnect",
+      {},
+      { ...BOT, installKey: INSTALL_KEY },
+    ],
+  ])("%s it", async (_name, request, method, path, query, body) => {
+    const { transport, sent } = transportAnswering(
+      json(200, { slackApp: CONNECTED }),
+    );
+
+    expect(await call(transport, request)).toEqual({
+      kind: "ok",
+      answer: { op: request.op, slackApp: CONNECTED },
+    });
+    expect(sent).toHaveLength(1);
+    expect(sent[0]?.request.method).toBe(method);
+    expect(sent[0]?.url.pathname).toBe(`/api/connector-bindings/${path}`);
+    expect(Object.fromEntries(sent[0]?.url.searchParams ?? [])).toEqual(query);
+    expect(sent[0]?.request.body).toEqual(body);
+  });
+
+  it("reads a server without the route as a bot that cannot have its own app", async () => {
+    const { transport } = transportAnswering(json(404, { code: "ANY" }));
+
+    expect(await call(transport, get)).toEqual({
+      kind: "ok",
+      answer: { op: "slack-app.get", slackApp: { state: "unavailable" } },
+    });
+  });
+
+  it.each([connect, disconnect])(
+    "keeps the 404 of $op a refusal",
+    async (request) => {
+      const { transport } = transportAnswering(json(404, { code: "ANY" }));
+
+      expect(await call(transport, request)).toEqual({ kind: "not_found" });
+    },
+  );
+
+  it("ignores fields a newer server adds", async () => {
+    const { transport } = transportAnswering(
+      json(200, { slackApp: { ...CONNECTED, added: 1 }, also: true }),
+    );
+
+    expect(await call(transport, get)).toStrictEqual({
+      kind: "ok",
+      answer: { op: "slack-app.get", slackApp: CONNECTED },
+    });
+  });
+
+  it("reads a state this app does not know as a failure", async () => {
+    const { transport } = transportAnswering(
+      json(200, { slackApp: { state: "something_new" } }),
+    );
+
+    expect(await call(transport, get)).toEqual({ kind: "unavailable" });
+  });
+
+  it.each([
+    [
+      "an install page on another site",
+      {
+        state: "install",
+        installKey: INSTALL_KEY,
+        url: "https://slack.com.example.test/oauth",
+      },
+    ],
+    [
+      "an install page without TLS",
+      {
+        state: "install",
+        installKey: INSTALL_KEY,
+        url: "http://slack.com/oauth",
+      },
+    ],
+    [
+      "an app link on another site",
+      { ...CONNECTED, openUrl: "https://notslack.com/app_redirect" },
+    ],
+  ])("refuses %s", async (_name, slackApp) => {
+    const { transport } = transportAnswering(json(200, { slackApp }));
+
+    expect(await call(transport, get)).toEqual({ kind: "unavailable" });
   });
 });

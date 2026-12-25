@@ -29,7 +29,7 @@ export function waitingStepCopy(args: {
   readonly startingCopy: ProviderLoginStartCopy | null;
   readonly cancelRequested: boolean;
   readonly deviceCode: boolean;
-  readonly manualCode: boolean;
+  readonly antigravityCode: "fallback" | "required" | null;
 }): WaitingStepCopy {
   if (args.cancelRequested) {
     return {
@@ -55,17 +55,26 @@ export function waitingStepCopy(args: {
       guidance: null,
     };
   }
+  const title = "Approve sign-in in your browser";
   if (args.deviceCode) {
     return {
-      title: "Approve sign-in in your browser",
+      title,
       guidance:
         "Open the page, enter this code, then return here. We'll continue automatically after you approve.",
     };
   }
+  if (args.antigravityCode === "fallback") {
+    return {
+      title,
+      guidance:
+        "After approval, sign-in finishes automatically. If it doesn’t, paste the code or the final URL below.",
+    };
+  }
   return {
-    title: "Approve sign-in in your browser",
-    guidance: args.manualCode
-      ? "Paste the code shown after approval."
-      : "We opened the sign-in page in your browser. We'll continue automatically after you approve.",
+    title,
+    guidance:
+      args.antigravityCode === "required"
+        ? "Paste the code shown after approval."
+        : "We opened the sign-in page in your browser. We'll continue automatically after you approve.",
   };
 }

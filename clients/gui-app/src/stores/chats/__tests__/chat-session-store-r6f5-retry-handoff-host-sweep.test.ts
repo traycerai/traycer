@@ -53,6 +53,7 @@ import {
   resetHandedOffDrafts,
   waitForHandedOffDraft,
 } from "@/stores/chats/__tests__/handoff-draft-observer";
+import { sendable } from "@/lib/composer/__tests__/supply-files-fixtures";
 
 vi.mock("@/lib/drafts/draft-mirror-coordinator", () => ({
   draftMirrorClientForHost: () => null,
@@ -178,6 +179,9 @@ function emitOwnerSnapshot(callbacks: ChatStreamCallbacks): void {
     snapshot: {
       chat,
       access: { role: "owner", ownerUserId: OWNER_ID, canAct: true },
+      chatRole: { kind: "bot" },
+      accessVerdict: { kind: "allowed" },
+      publication: { kind: "published" },
       queue: { status: "idle", items: [] },
       runStatus: "idle",
       activeTurn: null,
@@ -200,7 +204,7 @@ function sendMessageWithContent(
   content: JsonContent,
 ): { readonly clientActionId: string } {
   const action = harness.handle.store.getState().sendMessage({
-    content,
+    content: sendable(content),
     sender: { type: "user", userId: OWNER_ID },
     settings: SETTINGS,
     attachments: buildAttachmentsFromJSONContent(content),

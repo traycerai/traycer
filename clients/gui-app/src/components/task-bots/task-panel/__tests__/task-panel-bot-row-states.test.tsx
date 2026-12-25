@@ -30,27 +30,23 @@ import {
   handleHostIds,
 } from "@/lib/registries/epic-session-registry";
 import { disposeAllChatSessions } from "@/lib/registries/chat-session-registry";
+import { holdChatSession } from "@/stores/chats/test-support/held-chat-session";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import {
+  registerInitialChatHandoff,
+  useInitialChatHandoffStore,
+} from "@/stores/epics/initial-chat-handoff-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { findPaneByRole } from "@/stores/epics/canvas/tile-tree";
 import { useTaskPanelStore } from "@/stores/task-bots/task-panel-store";
 import { useWorkerListOpen } from "@/stores/task-bots/working-agents-open-store";
 import { useThreadReadStore } from "@/stores/task-bots/thread-read-store";
-import {
-  __resetAgentActivityStoreForTests,
-  __setAgentActivityStateForTests,
-} from "@/stores/agent-activity-store";
-import { __resetHostNotificationsStoreForTests } from "@/stores/notifications/host-notifications-store";
-import { useAppLocalNotificationsStore } from "@/stores/notifications/app-local-notifications-store";
-import type { ChatProjection } from "@/stores/epics/open-epic/types";
-import { useAuthStore } from "@/stores/auth/auth-store";
-import { chatRecordKey } from "@/stores/epics/open-epic/chat-record-head";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import { taskPanelLayout } from "@/components/task-bots/task-panel/__tests__/task-panel-virtual-layout";
 import { TaskPanelBotsTab } from "../task-panel-bots-tab";
 import { TaskPanelScrollerContext } from "../task-rail-context";
 import type { TaskBotActivity, TaskBotState } from "../task-bots-model";
 import { useOpenTaskBots } from "../use-task-bots";
-import { reportChatApproval, reportChatFailure } from "./bot-marks-reads";
 import {
   activityWords,
   drawn,
@@ -82,8 +78,6 @@ let client: HostClient<HostRpcRegistry>;
 let tabId = "";
 let current: TaskBotState = restState();
 let tooltipsSuppressed = true;
-/** Whether the panel draws the bots as summarized, not with `current` laid over them. */
-let summarized = false;
 
 function restState(): TaskBotState {
   return {
@@ -104,16 +98,16 @@ function stateFrom(state: Partial<TaskBotState>): TaskBotState {
   };
 }
 
-const BOT_CHAT = chatProjection(BOT_ID, {
-  title: "Needle helper",
-  userId: OWNER_ID,
-  hostId: HOST_ID,
-  chatKind: "bot",
-  updatedAt: UPDATED_AT,
-});
-
-function warmTask(chats: ReadonlyArray<ChatProjection>): void {
-  warmEpic(EPIC_ID, chats);
+function warmTask(): void {
+  warmEpic(EPIC_ID, [
+    chatProjection(BOT_ID, {
+      title: "Needle helper",
+      userId: OWNER_ID,
+      hostId: HOST_ID,
+      chatKind: "bot",
+      updatedAt: UPDATED_AT,
+    }),
+  ]);
   const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
   if (handle === null) throw new Error(`${EPIC_ID} is not warm`);
   handleHostIds.set(handle, HOST_ID);
@@ -131,9 +125,7 @@ function Panel(): ReactNode {
           epicId={EPIC_ID}
           tabId={tabId}
           sessionHostId={HOST_ID}
-          bots={
-            summarized ? bots : bots.map((bot) => ({ ...bot, state: current }))
-          }
+          bots={bots.map((bot) => ({ ...bot, state: current }))}
           frontBotId={null}
         />
       </TaskPanelScrollerContext>
@@ -215,7 +207,7 @@ beforeEach(() => {
   queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
-  warmTask([BOT_CHAT]);
+  warmTask();
   const messenger = new MockHostMessenger<HostRpcRegistry>({
     registry: hostRpcRegistry,
     requestId: () => "task-bot-row-states",
@@ -233,23 +225,17 @@ beforeEach(() => {
   client = spine.createRequester(mockLocalHostEntry);
   current = restState();
   tooltipsSuppressed = true;
-  summarized = false;
 });
 
 afterEach(() => {
   cleanup();
-  useAuthStore.setState({ profile: null });
-  __resetAgentActivityStoreForTests();
-  __resetHostNotificationsStoreForTests();
-  act(() => {
-    useAppLocalNotificationsStore.getState().reset();
-    useAppLocalNotificationsStore.getState().deactivateIdentity();
-  });
   disposeAllChatSessions();
   coolAllEpics();
   queryClient.clear();
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
   useTaskPanelStore.setState(useTaskPanelStore.getInitialState(), true);
+  useInitialChatHandoffStore.getState().resetForTests();
+  useAuthStore.setState(useAuthStore.getInitialState());
   act(() => {
     useThreadReadStore.setState({ byViewer: {}, byChatId: {} });
   });
@@ -341,7 +327,7 @@ describe("a bot's resting words", () => {
     expect(activityWord(row)).toMatch(/^Idle · \S+/);
   });
 
-  it("says Replied with its time for a bot that moved since the person saw it, only at rest", () => {
+  it("does not mistake local activity for an unread reply", () => {
     act(() => {
       useThreadReadStore.setState({
         byChatId: {
@@ -350,7 +336,7 @@ describe("a bot's resting words", () => {
       });
     });
     const resting = renderRow({});
-    expect(activityWord(resting)).toMatch(/^Replied · \S+/);
+    expect(activityWord(resting)).toMatch(/^Idle · \S+/);
     cleanup();
 
     const working = renderRow({ activity: "working" });
@@ -371,7 +357,7 @@ describe("a bot's resting words", () => {
     });
     const row = renderRow({ needsYou: "approval", failed: true });
 
-    expect(activityWord(row)).toMatch(/^Replied · \S+/);
+    expect(activityWord(row)).toMatch(/^Idle · \S+/);
     expect(within(row).getByTestId("bot-needs-you-label")).toBeTruthy();
     expect(onlyDrawn(row, "side-tab-failed-chip")).toBeTruthy();
   });
@@ -543,156 +529,72 @@ describe("a bot's row as something to press", () => {
       renderHook(() => useWorkerListOpen(EPIC_ID, BOT_ID)).result.current,
     ).toBeNull();
   });
-});
 
-describe("each row of a bot and its threads shows its own marks", () => {
-  const THREAD_ID = "row-states-thread";
-  const WORKER_ID = "row-states-worker";
-
-  function chatOf(
-    id: string,
-    overrides: Partial<ChatProjection>,
-  ): ChatProjection {
-    return chatProjection(id, {
-      title: id,
-      userId: OWNER_ID,
-      hostId: HOST_ID,
-      updatedAt: UPDATED_AT,
-      ...overrides,
-    });
-  }
-
-  const THREAD = chatOf(THREAD_ID, { chatKind: "thread", threadOf: BOT_ID });
-
-  // The thread is the person's own: they started it.
-  beforeEach(() => {
+  it("drops the opening Working override once the live chat session has recorded message delivery", () => {
     useAuthStore.setState({
-      profile: { userId: OWNER_ID, userName: "Owner", email: "o@example.test" },
+      status: "signed-in",
+      profile: {
+        userId: OWNER_ID,
+        userName: "Owner",
+        email: "owner@example.com",
+      },
+      contextMetadata: { userId: OWNER_ID, username: "Owner" },
     });
-  });
+    registerInitialChatHandoff({
+      hostId: HOST_ID,
+      userId: OWNER_ID,
+      epicId: EPIC_ID,
+      chatId: BOT_ID,
+      content: {
+        type: "doc",
+        content: [
+          { type: "paragraph", content: [{ type: "text", text: "Hi" }] },
+        ],
+      },
+      settings: {
+        ultracode: false,
+        harnessId: "codex",
+        model: "codex-test",
+        permissionMode: "supervised",
+        reasoningEffort: "high",
+        serviceTier: null,
+        agentMode: "epic",
+        profileId: null,
+      },
+      worktreeIntent: null,
+      placement: null,
+      opensNewTask: true,
+      messageId: "msg-opening",
+      clientActionId: "cai-opening",
+      createdAt: 1,
+    });
+    const session = holdChatSession({
+      epicId: EPIC_ID,
+      chatId: BOT_ID,
+      hostId: HOST_ID,
+      connectionStatus: "open",
+      pendingApprovals: [],
+      accessVerdict: { kind: "allowed" },
+    });
 
-  /** Draws the Bots panel of a task of `chats`, over the real summaries. */
-  function renderSummarized(chats: ReadonlyArray<ChatProjection>): {
-    readonly bot: HTMLElement;
-    readonly thread: HTMLElement;
-  } {
-    coolAllEpics();
-    warmTask([BOT_CHAT, ...chats]);
-    summarized = true;
-    const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
-    if (handle === null) throw new Error(`${EPIC_ID} is not warm`);
+    const row = renderRow({ activity: "idle" });
+    expect(onlyDrawn(row, "bot-activity-word").textContent).toBe("Working");
+
     act(() => {
-      handle.store.setState({
-        chatRecordStarters: {
-          [chatRecordKey(OWNER_ID, THREAD_ID)]: OWNER_ID,
+      session.store.setState({
+        messageDelivery: {
+          messageId: "msg-opening",
+          revision: 1,
+          state: {
+            phase: "started",
+            turnId: "turn-1",
+            assistantMessageId: "asst-1",
+          },
+          worktreeIntent: null,
         },
       });
     });
-    render(<Panel />, { wrapper: Providers });
-    return {
-      bot: screen.getByTestId("task-panel-bot-row"),
-      thread: screen.getByTestId("task-panel-thread-row"),
-    };
-  }
 
-  function working(...ids: ReadonlyArray<string>): void {
-    act(() => {
-      __setAgentActivityStateForTests(
-        { [EPIC_ID]: { working: [...ids], turn: [...ids] } },
-        "local",
-        "connected",
-      );
-    });
-  }
-
-  function workingInBackground(...ids: ReadonlyArray<string>): void {
-    act(() => {
-      __setAgentActivityStateForTests(
-        { [EPIC_ID]: { working: [...ids], turn: [] } },
-        "local",
-        "connected",
-      );
-    });
-  }
-
-  it("reads Idle on the bot's row while only its thread works, and draws the working dots on the thread's row", () => {
-    working(THREAD_ID);
-    const { bot, thread } = renderSummarized([THREAD]);
-
-    expect(activityWord(bot)).toMatch(/^Idle · \S/);
-    expect(drawn(bot, ".working-dots")).toHaveLength(0);
-    expect(drawn(thread, ".working-dots")).toHaveLength(1);
+    expect(onlyDrawn(row, "bot-activity-word").textContent).toBe("Idle");
   });
-
-  it("reads Replied on the bot's row while only its thread works, once the bot moved since the person saw it", () => {
-    act(() => {
-      useThreadReadStore.setState({
-        byViewer: { [OWNER_ID]: { [BOT_ID]: { lastSeenAt: SEEN_AT } } },
-        byChatId: { [BOT_ID]: { lastSeenAt: SEEN_AT } },
-      });
-    });
-    working(THREAD_ID);
-    const { bot } = renderSummarized([THREAD]);
-
-    expect(activityWord(bot)).toMatch(/^Replied · \S/);
-  });
-
-  it.each([
-    ["in a turn", "Working", working],
-    ["only in the background", "Waiting", workingInBackground],
-  ] as const)(
-    "reads %s a worker under the bot as %s on the bot's row",
-    (_when, word, workerIs) => {
-      workerIs(WORKER_ID);
-      const { bot } = renderSummarized([
-        THREAD,
-        chatOf(WORKER_ID, { chatKind: "agent", parentId: BOT_ID }),
-      ]);
-
-      expect(activityWord(bot)).toBe(word);
-    },
-  );
-
-  it("marks a thread's row, and not the bot's, for a worker under the thread that works", () => {
-    working(WORKER_ID);
-    const { bot, thread } = renderSummarized([
-      THREAD,
-      chatOf(WORKER_ID, { chatKind: "agent", parentId: THREAD_ID }),
-    ]);
-
-    expect(activityWord(bot)).toMatch(/^Idle /);
-    expect(drawn(bot, ".working-dots")).toHaveLength(0);
-    expect(drawn(thread, ".working-dots")).toHaveLength(1);
-  });
-
-  it("marks a thread's row, and not the bot's, for a worker under the thread that needs the person", () => {
-    reportChatApproval(EPIC_ID, WORKER_ID);
-    const { bot, thread } = renderSummarized([
-      THREAD,
-      chatOf(WORKER_ID, { chatKind: "agent", parentId: THREAD_ID }),
-    ]);
-
-    expect(drawnByTestId(bot, "bot-needs-you-label")).toHaveLength(0);
-    expect(drawn(thread, ".bg-warning")).toHaveLength(1);
-  });
-
-  it.each([
-    ["thread", THREAD_ID, null],
-    ["worker under the thread", WORKER_ID, THREAD_ID],
-  ] as const)(
-    "shows Failed on a thread's row, and not on the bot's, for a failure on the %s",
-    (_where, failedId, workerParent) => {
-      reportChatFailure(EPIC_ID, HOST_ID, failedId);
-      const { bot, thread } = renderSummarized([
-        THREAD,
-        ...(workerParent === null
-          ? []
-          : [chatOf(WORKER_ID, { chatKind: "agent", parentId: workerParent })]),
-      ]);
-
-      expect(drawnByTestId(bot, "side-tab-failed-chip")).toHaveLength(0);
-      expect(drawnByTestId(thread, "thread-failed-glyph")).toHaveLength(1);
-      expect(thread.textContent).toContain("Failed");
-    },
-  );
 });

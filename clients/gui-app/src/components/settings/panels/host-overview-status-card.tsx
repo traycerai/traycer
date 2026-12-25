@@ -329,6 +329,8 @@ function HostOverviewMenuAction(props: {
 
 export function HostOverviewHeaderActions(props: {
   readonly hostName: string;
+  /** Whether the person may restart and rename this host. */
+  readonly canEdit: boolean;
   /**
    * The one action the two callers do not share. The recovery console can be
    * looking at a machine with no host installed at all, where the only useful
@@ -355,7 +357,7 @@ export function HostOverviewHeaderActions(props: {
   readonly onOpenDoctor: () => void;
   readonly onCopyHostId: () => void;
 }): ReactNode {
-  const { hostName } = props;
+  const { hostName, canEdit } = props;
   return (
     <div className="flex max-w-full shrink-0 flex-wrap items-center gap-1.5">
       {props.primaryAction}
@@ -380,7 +382,7 @@ export function HostOverviewHeaderActions(props: {
             icon={<RotateCcw className="size-3.5" aria-hidden />}
             degrade={props.restartDegrade}
             pending={props.restartPending}
-            busy={props.anyPending}
+            busy={props.anyPending || !canEdit}
             testId="host-overview-restart"
             onSelect={props.onRestart}
           />
@@ -404,7 +406,7 @@ export function HostOverviewHeaderActions(props: {
               icon={<Undo2 className="size-3.5" aria-hidden />}
               degrade={props.resetNameDegrade}
               pending={false}
-              busy={props.anyPending}
+              busy={props.anyPending || !canEdit}
               testId="host-overview-reset-name"
               onSelect={props.onResetName}
             />

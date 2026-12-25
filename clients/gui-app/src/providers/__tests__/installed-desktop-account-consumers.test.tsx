@@ -32,6 +32,7 @@ import {
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   composerSurfaceKey,
+  tabSurfaceKey,
   useSurfaceHostSelectionStore,
 } from "@/stores/host/surface-host-selection-store";
 import { useComposerRunSettingsStore } from "@/stores/composer/composer-run-settings-store";
@@ -57,13 +58,16 @@ vi.mock("@/lib/drafts/stash-migration", () => ({
 vi.mock("@/hooks/host/use-composer-surface-host-pin", async () => {
   const { useSurfaceHostSelectionStore, composerSurfaceKey } =
     await import("@/stores/host/surface-host-selection-store");
+  // The drafts' mirror reads the pick, not the host a new task would start on.
+  const useComposerSurfacePick = () => ({
+    honoredSelection:
+      useSurfaceHostSelectionStore(
+        (state) => state.selections[composerSurfaceKey(null)],
+      ) ?? null,
+  });
   return {
-    useComposerSurfaceHostPin: () => ({
-      honoredSelection:
-        useSurfaceHostSelectionStore(
-          (state) => state.selections[composerSurfaceKey(null)],
-        ) ?? null,
-    }),
+    useComposerSurfaceHostPin: useComposerSurfacePick,
+    useComposerSurfacePick,
   };
 });
 vi.mock("@/hooks/host/use-effective-host-id", () => ({
@@ -77,6 +81,7 @@ vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
 const ACCOUNT = "alice";
 const PIN_KEY = "traycer-gui-app:surface-host-selection";
 const LANDING = composerSurfaceKey(null);
+const FILES_PANEL = tabSurfaceKey("file-tree", "tab-1");
 
 function nextInstalled(): Promise<void> {
   if (installedAccountPreferences() === ACCOUNT) return Promise.resolve();
@@ -102,7 +107,12 @@ async function openWithSavedPin(main: DesktopStateTestMain): Promise<void> {
   await main.service.setItem({
     requestId: "seed-pin",
     id: { key: PIN_KEY, accountId: ACCOUNT },
-    value: { version: 1, state: { selections: { [LANDING]: "saved-host" } } },
+    value: {
+      version: 1,
+      state: {
+        selections: { [LANDING]: "saved-host", [FILES_PANEL]: "saved-host" },
+      },
+    },
   });
 }
 
@@ -121,6 +131,7 @@ function FolderSeed({
     { surface: "landing", hostId: "saved-host", draftId },
     null,
     "saved-host",
+    null,
   );
   const hasFolder = workspace.folders.includes(workspacePath);
   useEffect(() => {
@@ -264,9 +275,10 @@ describe("installed desktop account consumers", () => {
       act(() =>
         useSurfaceHostSelectionStore.getState().clearPinsForHost("saved-host"),
       );
-      expect(
-        useSurfaceHostSelectionStore.getState().selections[LANDING],
-      ).toBeUndefined();
+      // The composer keeps its pick: only the panel's pin is pruned.
+      expect(useSurfaceHostSelectionStore.getState().selections).toEqual({
+        [LANDING]: "saved-host",
+      });
       expect(write.mock.calls[0]?.[0].edit?.operation).toEqual({
         kind: "pin-prune",
         hostId: "saved-host",
@@ -275,7 +287,7 @@ describe("installed desktop account consumers", () => {
         release.resolve();
         await vi.waitFor(() => {
           expect(
-            useSurfaceHostSelectionStore.getState().selections[LANDING],
+            useSurfaceHostSelectionStore.getState().selections[FILES_PANEL],
           ).toBe("saved-host");
         });
       });

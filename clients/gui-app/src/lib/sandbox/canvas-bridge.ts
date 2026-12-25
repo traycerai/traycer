@@ -13,9 +13,6 @@ export interface CanvasElement {
   readonly elementId: string | null;
   readonly classNames: readonly string[];
   readonly textPreview: string;
-  readonly inlineStyle: string;
-  /** Complete description only; null when larger than 64 KiB. Never truncated. */
-  readonly outerHtml?: string | null;
   /** Complete live text for retyping; null when the bounded snapshot cannot fit. */
   readonly textSnapshot?: CanvasTextSnapshot | null;
   readonly ariaRole: string | null;
@@ -129,6 +126,46 @@ function coordinate(value: unknown): value is number {
     Math.abs(value) <= 10_000_000
   );
 }
+export interface CanvasPoint {
+  readonly x: number;
+  readonly y: number;
+}
+export function parseCanvasPoint(value: unknown): CanvasPoint | null {
+  return canvasRecord(value) && coordinate(value.x) && coordinate(value.y)
+    ? { x: value.x, y: value.y }
+    : null;
+}
+/** How far a list inside the page is scrolled, and the selector to find it by. */
+export interface CanvasListScroll extends CanvasPoint {
+  readonly selector: string;
+}
+/** How far the page is scrolled, and every list inside it that is. */
+export interface CanvasScroll extends CanvasPoint {
+  readonly lists: readonly CanvasListScroll[];
+}
+export const CANVAS_SCROLLED_LISTS_MAX = 50;
+export const CANVAS_LIST_SELECTOR_MAX_CHARS = 4000;
+/** All lists together, as UTF-8 JSON. The bridge drops a whole answer over
+ * its own limit, and the page's position with it. */
+export const CANVAS_SCROLLED_LISTS_MAX_BYTES = 128 * 1024;
+export function parseCanvasScroll(value: unknown): CanvasScroll | null {
+  const position = parseCanvasPoint(value);
+  if (position === null || !canvasRecord(value)) return null;
+  const lists = Array.isArray(value.lists) ? value.lists : [];
+  return {
+    ...position,
+    lists: lists
+      .slice(0, CANVAS_SCROLLED_LISTS_MAX)
+      .flatMap((list: unknown) => {
+        const scrolled = parseCanvasPoint(list);
+        return scrolled !== null &&
+          canvasRecord(list) &&
+          text(list.selector, CANVAS_LIST_SELECTOR_MAX_CHARS)
+          ? [{ ...scrolled, selector: list.selector }]
+          : [];
+      }),
+  };
+}
 export function parseCanvasBox(value: unknown): CanvasBox | null {
   if (!canvasRecord(value)) return null;
   const { x, y, width, height } = value;
@@ -162,15 +199,6 @@ function parseStyles(value: unknown): CanvasElement["computedStyles"] | null {
     styles.push({ property: style.property, value: style.value });
   }
   return styles;
-}
-function optionalOuterHtml(value: unknown): value is string | null | undefined {
-  return (
-    value === undefined ||
-    value === null ||
-    (typeof value === "string" &&
-      value.length <= 65_536 &&
-      new TextEncoder().encode(value).length <= 65_536)
-  );
 }
 function optionalTextSnapshot(
   value: unknown,
@@ -209,24 +237,11 @@ function snapshotFields(
 }
 function parseCanvasMarkup(
   value: Record<string, unknown>,
-): Pick<
-  CanvasElement,
-  "inlineStyle" | "textPreview" | "outerHtml" | "textSnapshot"
-> | null {
-  const { inlineStyle, textPreview, outerHtml, textSnapshot } = value;
-  if (
-    !text(inlineStyle, 16_000) ||
-    !text(textPreview, 200) ||
-    !optionalOuterHtml(outerHtml) ||
-    !optionalTextSnapshot(textSnapshot)
-  )
+): Pick<CanvasElement, "textPreview" | "textSnapshot"> | null {
+  const { textPreview, textSnapshot } = value;
+  if (!text(textPreview, 200) || !optionalTextSnapshot(textSnapshot))
     return null;
-  return {
-    inlineStyle,
-    textPreview,
-    ...(outerHtml === undefined ? {} : { outerHtml }),
-    ...snapshotFields(textSnapshot),
-  };
+  return { textPreview, ...snapshotFields(textSnapshot) };
 }
 export function parseCanvasElement(value: unknown): CanvasElement | null {
   if (!canvasRecord(value)) return null;

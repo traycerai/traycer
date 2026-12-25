@@ -15,37 +15,49 @@ import {
 import type { AuthService } from "@/lib/auth/auth-service";
 import { signInReadMeta } from "@/lib/auth/sign-in-moves";
 import { mapWithConcurrency } from "@/lib/map-with-concurrency";
-import { isSkillListOf, skillStoreQueryKeys } from "@/lib/query-keys";
+import {
+  isSkillActivityOf,
+  isSkillListOf,
+  skillStoreQueryKeys,
+} from "@/lib/query-keys";
 import {
   PERSONAL_CONFIGURATION_ID,
   type ConfigurationId,
 } from "@/lib/settings-environment-pages";
+import { changedWithoutApproval } from "@/lib/skill-store/skill-activity";
 import { signedInUserId, useAuthStore } from "@/stores/auth/auth-store";
+import {
+  useSkillChangeLinesStore,
+  type SkillChangeLine,
+} from "@/stores/notifications/skill-change-lines-store";
 import {
   useSkillReviewRequestsStore,
   type SkillReviewRequest,
 } from "@/stores/notifications/skill-review-requests-store";
 import {
+  SKILL_STORE_ROUND_MS,
+  skillActivitySeenQueryOptions,
   skillListQueryOptions,
   useSkillStoreViewer,
+  type SkillActivityAnswer,
   type SkillListAnswer,
 } from "./use-skill-store-reads";
 
-/** How long a round stays current, and how often one runs while the person is at the window. */
-const REVIEW_ROUND_MS = 3 * 60 * 1000;
+/** Configurations read at once in a round, so a person in many teams does not ask for every one together. */
+const CONFIGURATIONS_READ_AT_ONCE = 4;
 
-/** Lists read at once in a round, so a person in many teams does not ask for every one together. */
-const LISTS_READ_AT_ONCE = 4;
-
-/** Whether a round sent every configuration's list, or left some unsent. */
+/** Whether a round sent every configuration's reads, or left some unsent. */
 type RoundReach = "every" | "some";
 
 /**
- * The bell's skill requests, read once per window and published for every
- * surface (`useSkillReviewRequests`).
+ * The bell's skill requests and changed-without-approval lines, read once per
+ * window and published for every surface (`useSkillReviewRequests`,
+ * `useSkillChangeLines`), with each environment's seen moment, which marks a
+ * waiting row read (`useBellSkillReviewRows`).
  *
- * A round reads every configuration's list into the entry the Skills page
- * reads, so a read by either is the other's. A round runs at each verified
+ * A round reads every configuration's list, and what changed there after the
+ * person's seen moment, into the entries the Skills page reads, so a read by
+ * either is the other's. A round runs at each verified
  * sign-in, when the person comes back to the window and the last round is
  * three minutes old, and every three minutes while they stay. Nothing is
  * read in a hidden or unfocused window, nor signed out, a configuration still
@@ -62,22 +74,23 @@ export function useSkillReviewReader(): void {
   const [signIn, setSignIn] = useState({ userId, count: 0 });
   if (signIn.userId !== userId) setSignIn({ userId, count: signIn.count + 1 });
   const queryClient = useQueryClient();
-  // A list read still out from before this sign-in belongs to the session
-  // that sent it: it is dropped before this sign-in's first round, which
-  // would otherwise join it. Within a sign-in, reads still join each other.
-  // Declared before the round so it runs first.
+  // A list or activity read still out from before this sign-in belongs to the
+  // session that sent it: it is dropped before this sign-in's first round,
+  // which would otherwise join it. Within a sign-in, reads still join each
+  // other. Declared before the round so it runs first.
   useEffect(() => {
     // The window's first sign-in has no earlier session to detach from.
     if (signIn.userId === null || signIn.count === 0) return;
-    const isList = (query: Query): boolean =>
-      isSkillListOf(signIn.userId, query.queryKey);
+    const isRoundRead = (query: Query): boolean =>
+      isSkillListOf(signIn.userId, query.queryKey) ||
+      isSkillActivityOf(signIn.userId, query.queryKey);
     void queryClient
-      .cancelQueries({ predicate: isList })
-      // A list a screen shows was waiting on one of them: it reads again,
+      .cancelQueries({ predicate: isRoundRead })
+      // A read a screen shows was waiting on one of them: it reads again,
       // joining this sign-in's first round where that has already begun.
       .then(() =>
         queryClient.invalidateQueries(
-          { predicate: isList },
+          { predicate: isRoundRead },
           { cancelRefetch: false },
         ),
       );
@@ -102,9 +115,9 @@ export function useSkillReviewReader(): void {
         environmentIds,
       ),
       queryFn: async ({ signal }): Promise<RoundReach> => {
-        // Asked as each list is sent, not once for the round: one still
-        // queued when the person leaves the window or signs out, or when a
-        // newer round replaces this one, is not sent.
+        // Asked as each configuration is sent, not once for the round: one
+        // still queued when the person leaves the window or signs out, or
+        // when a newer round replaces this one, is not sent.
         const mayRead = (): boolean =>
           !signal.aborted &&
           isWindowAttended() &&
@@ -112,22 +125,29 @@ export function useSkillReviewReader(): void {
         let unsent: readonly string[] = environmentIds;
         // Coming back while the round still runs joins it rather than
         // starting another, so what it skipped meanwhile is sent before it
-        // ends. Each pass sends at least one list, or ends the round.
+        // ends. Each pass sends at least one configuration, or ends the round.
         while (unsent.length > 0 && mayRead()) {
-          // Each list keeps its own answer or failure in its own entry, so a
-          // round never fails: it only asks again.
+          // Each read keeps its own answer or failure in its own entry, so a
+          // round never fails: it only asks again. A bell read that fails
+          // waits for the next round rather than trying again later, when the
+          // person may have left.
           const sent = await mapWithConcurrency(
             unsent,
-            LISTS_READ_AT_ONCE,
+            CONFIGURATIONS_READ_AT_ONCE,
             async (environmentId) => {
               if (!mayRead()) return false;
-              await queryClient.prefetchQuery({
-                ...skillListQueryOptions(auth, userId, environmentId),
-                staleTime: 0,
-                // A bell read that fails waits for the next round rather
-                // than trying again later, when the person may have left.
-                retry: false,
-              });
+              await Promise.all([
+                queryClient.prefetchQuery({
+                  ...skillListQueryOptions(auth, userId, environmentId),
+                  staleTime: 0,
+                  retry: false,
+                }),
+                queryClient.prefetchQuery({
+                  ...skillActivitySeenQueryOptions(auth, userId, environmentId),
+                  staleTime: 0,
+                  retry: false,
+                }),
+              ]);
               return true;
             },
           );
@@ -143,8 +163,8 @@ export function useSkillReviewReader(): void {
       // A round that left a list unsent is due again as soon as the person is
       // back, not three minutes later.
       staleTime: (query) =>
-        query.state.data === "every" ? REVIEW_ROUND_MS : 0,
-      refetchInterval: REVIEW_ROUND_MS,
+        query.state.data === "every" ? SKILL_STORE_ROUND_MS : 0,
+      refetchInterval: SKILL_STORE_ROUND_MS,
     }),
   );
   // What the rounds and the Skills page last read; nothing is read from here.
@@ -159,9 +179,31 @@ export function useSkillReviewReader(): void {
     () => reviewRequests(configurations, lists),
     [configurations, lists],
   );
+  const activities = useQueries({
+    queries: configurations.map((configuration) => ({
+      ...skillActivitySeenQueryOptions(
+        auth,
+        userId,
+        configuration.environmentId,
+      ),
+      enabled: false,
+    })),
+    combine: activitiesHeld,
+  });
+  const seenUpTo = useMemo(
+    () => seenMoments(configurations, activities),
+    [configurations, activities],
+  );
   useEffect(() => {
-    useSkillReviewRequestsStore.setState({ userId, requests });
-  }, [userId, requests]);
+    useSkillReviewRequestsStore.setState({ userId, requests, seenUpTo });
+  }, [userId, requests, seenUpTo]);
+  const lines = useMemo(
+    () => changeLines(configurations, activities),
+    [configurations, activities],
+  );
+  useEffect(() => {
+    useSkillChangeLinesStore.setState({ userId, lines });
+  }, [userId, lines]);
 }
 
 interface ReviewConfiguration {
@@ -200,7 +242,7 @@ function useReviewConfigurations(
       staleTime: Number.POSITIVE_INFINITY,
       retry: false,
       refetchInterval: (query) =>
-        query.state.status === "error" ? REVIEW_ROUND_MS : false,
+        query.state.status === "error" ? SKILL_STORE_ROUND_MS : false,
     }),
   );
   return useMemo(
@@ -223,6 +265,40 @@ function listsHeld(
   results: Array<UseQueryResult<SkillListAnswer>>,
 ): ReadonlyArray<SkillListAnswer> {
   return results.map((result) => result.data ?? null);
+}
+
+function activitiesHeld(
+  results: Array<UseQueryResult<SkillActivityAnswer>>,
+): ReadonlyArray<SkillActivityAnswer> {
+  return results.map((result) => result.data ?? null);
+}
+
+/** Each read configuration's seen moment, which the bell's waiting rows are read against too. */
+function seenMoments(
+  configurations: readonly ReviewConfiguration[],
+  activities: ReadonlyArray<SkillActivityAnswer>,
+): ReadonlyMap<string, number | null> {
+  const seen = new Map<string, number | null>();
+  configurations.forEach((configuration, index) => {
+    const activity = activities[index];
+    if (activity !== null)
+      seen.set(configuration.environmentId, activity.seenUpTo);
+  });
+  return seen;
+}
+
+/** One line for each configuration where a change counts for the person since they last looked. */
+function changeLines(
+  configurations: readonly ReviewConfiguration[],
+  activities: ReadonlyArray<SkillActivityAnswer>,
+): readonly SkillChangeLine[] {
+  return configurations.flatMap((configuration, index) => {
+    const line = changedWithoutApproval(
+      activities[index]?.skills ?? [],
+      configuration.environmentName,
+    );
+    return line === null ? [] : [{ ...configuration, ...line }];
+  });
 }
 
 /**

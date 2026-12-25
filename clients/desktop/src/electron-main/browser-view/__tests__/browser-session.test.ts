@@ -43,6 +43,16 @@ type BrowserDownloadListener = (
   item: FakeDownloadItem,
   webContents: FakeDownloadWebContents,
 ) => void;
+type BeforeSendHeadersListener = (
+  details: {
+    readonly url: string;
+    readonly method: string;
+    readonly requestHeaders: Record<string, string>;
+  },
+  callback: (response: {
+    readonly requestHeaders?: Record<string, string>;
+  }) => void,
+) => void;
 
 type PasskeyListener = (
   event: unknown,
@@ -155,6 +165,7 @@ class FakePolicySession {
         callback: (response: { readonly cancel?: boolean }) => void,
       ) => void)
     | null = null;
+  beforeSendHeadersListener: BeforeSendHeadersListener | null = null;
   readonly webRequest = {
     onBeforeRequest: (
       listener: (
@@ -163,6 +174,9 @@ class FakePolicySession {
       ) => void,
     ): void => {
       this.beforeRequestListener = listener;
+    },
+    onBeforeSendHeaders: (listener: BeforeSendHeadersListener): void => {
+      this.beforeSendHeadersListener = listener;
     },
   };
 
@@ -1015,6 +1029,33 @@ describe("browser view session policy", () => {
     stop();
   });
 
+  it("reports a certificate error on a private URL as its route", async () => {
+    const mod = await import("../browser-session");
+    const webContents = new FakeTrackedWebContents(43);
+    const certificateErrors: BrowserSessionCertificateErrorChange[] = [];
+    const stop = mod.onBrowserViewCertificateError((change) => {
+      certificateErrors.push(change);
+    });
+    mod.registerBrowserViewWebContents(webContents);
+
+    mod.handleBrowserViewCertificateError({
+      webContentsId: webContents.id,
+      url: "https://authn.dev.traycer.ai/api/connector-returns/callback/jira?code=synthetic-test",
+      hostname: "authn.dev.traycer.ai",
+      error: "net::ERR_CERT_AUTHORITY_INVALID",
+      fingerprint: "fingerprint",
+      certificate: new FakeCertificate(),
+    });
+
+    expect(certificateErrors).toHaveLength(1);
+    expect(certificateErrors[0]?.url).toBe(
+      "https://authn.dev.traycer.ai/api/connector-returns/callback/jira",
+    );
+    expect(JSON.stringify(certificateErrors)).not.toContain("synthetic-test");
+    webContents.emit("destroyed");
+    stop();
+  });
+
   it("cancels gated guest https until a disposer runs", async () => {
     const mod = await import("../browser-session");
     const session = electronState.browserSession;
@@ -1043,6 +1084,156 @@ describe("browser view session policy", () => {
     dispose();
     ask({ url: "https://example/", webContentsId: 77 });
     expect(replies).toEqual([{}]);
+  });
+
+  it.each([
+    ["without a webContents id", undefined],
+    ["with an unrelated webContents id", 78],
+  ])(
+    "denies connector launch routes independently of guest identity (%s)",
+    async (_label, webContentsId) => {
+      const mod = await import("../browser-session");
+      const session = electronState.browserSession;
+      if (session === null) throw new Error("browser session fake missing");
+      mod.ensureBrowserViewSession(PRIMARY);
+      const listener = session.beforeRequestListener;
+      if (listener === null) throw new Error("beforeRequest listener missing");
+
+      const replies: Array<{ readonly cancel?: boolean }> = [];
+      for (const url of [
+        "https://dev.traycer.ai/connect/launch?state=synthetic-test",
+        "https://authn.dev.traycer.ai/api/connector-returns/launch",
+        "traycer://connector/return?code=synthetic-test",
+      ]) {
+        listener(
+          {
+            url,
+            ...(webContentsId === undefined ? {} : { webContentsId }),
+          },
+          (response) => replies.push(response),
+        );
+      }
+
+      expect(replies).toEqual([
+        { cancel: true },
+        { cancel: true },
+        { cancel: true },
+      ]);
+    },
+  );
+
+  it.each([
+    [
+      "Jira",
+      "https://authn.dev.traycer.ai/api/connector-returns/callback/jira?code=fixture",
+    ],
+    [
+      "Sentry",
+      "https://authn.dev.traycer.ai/api/connector-returns/callback/sentry?code=fixture",
+    ],
+    [
+      "GitHub",
+      "https://authn.dev.traycer.ai/api/github-app/callback?code=fixture",
+    ],
+    [
+      "Teams",
+      "https://authn.dev.traycer.ai/api/connector-installs/teams/admin-consent?code=fixture",
+    ],
+  ])(
+    "forces guest ownership on a shared %s GET despite caller headers",
+    async (_label, url) => {
+      const mod = await import("../browser-session");
+      const session = electronState.browserSession;
+      if (session === null) throw new Error("browser session fake missing");
+      mod.ensureBrowserViewSession(PRIMARY);
+      const listener = session.beforeSendHeadersListener;
+      if (listener === null)
+        throw new Error("beforeSendHeaders listener missing");
+
+      let response: {
+        readonly requestHeaders?: Record<string, string>;
+      } | null = null;
+      listener(
+        {
+          url,
+          method: "GET",
+          requestHeaders: {
+            "User-Agent": "spoofed browser",
+            "x-traycer-browser-guest": "caller-value",
+            Accept: "text/html",
+          },
+        },
+        (next) => {
+          response = next;
+        },
+      );
+
+      expect(response).toEqual({
+        requestHeaders: {
+          "User-Agent": "spoofed browser",
+          Accept: "text/html",
+          "X-Traycer-Browser-Guest": "1",
+        },
+      });
+    },
+  );
+
+  it.each([
+    ["HEAD", true],
+    ["POST", false],
+  ])(
+    "marks shared callback %s requests only when they are reads",
+    async (method, shouldMark) => {
+      const mod = await import("../browser-session");
+      const session = electronState.browserSession;
+      if (session === null) throw new Error("browser session fake missing");
+      mod.ensureBrowserViewSession(PRIMARY);
+      const listener = session.beforeSendHeadersListener;
+      if (listener === null)
+        throw new Error("beforeSendHeaders listener missing");
+      const responses: Array<{
+        readonly requestHeaders?: Record<string, string>;
+      }> = [];
+
+      listener(
+        {
+          url: "https://authn.dev.traycer.ai/api/connector-returns/callback/jira?code=synthetic-test",
+          method,
+          requestHeaders: { "User-Agent": "synthetic agent" },
+        },
+        (response) => responses.push(response),
+      );
+
+      expect(responses).toHaveLength(1);
+      expect(
+        responses[0]?.requestHeaders?.["X-Traycer-Browser-Guest"] === "1",
+      ).toBe(shouldMark);
+    },
+  );
+
+  it("does not mark an unrelated GitHub dashboard query", async () => {
+    const mod = await import("../browser-session");
+    const session = electronState.browserSession;
+    if (session === null) throw new Error("browser session fake missing");
+    mod.ensureBrowserViewSession(PRIMARY);
+    const listener = session.beforeSendHeadersListener;
+    if (listener === null)
+      throw new Error("beforeSendHeaders listener missing");
+    let response: { readonly requestHeaders?: Record<string, string> } | null =
+      null;
+
+    listener(
+      {
+        url: "https://dev.traycer.ai/github?tab=home",
+        method: "GET",
+        requestHeaders: { Accept: "text/html" },
+      },
+      (next) => {
+        response = next;
+      },
+    );
+
+    expect(response).toEqual({});
   });
 
   describe("passkey requests", () => {

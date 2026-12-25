@@ -11,8 +11,8 @@ import {
 import {
   useMutationStateOf,
   selectMutationVariables,
-  selectMutationContext,
 } from "@/hooks/use-mutation-state-of";
+import { invalidateEpicListPinned } from "@/hooks/epic/use-epic-list-pinned-query";
 import { useHostMutation } from "@/hooks/host/use-host-query";
 import {
   useHostBinding,
@@ -29,10 +29,11 @@ import {
   type CloudEpicTasksCacheScope,
   epicPinReadingQueryKeyMatchesScope,
   epicTaskContextsQueryKeyMatchesScope,
+  restartInFlightFirstTaskContextsReads,
   setEpicPinnedInCloudTaskCaches,
   setEpicPinnedInTaskContextsCaches,
 } from "@/lib/cloud-epic-tasks-query/cache";
-import { cloudQueryKeys, epicMutationKeys } from "@/lib/query-keys";
+import { epicMutationKeys } from "@/lib/query-keys";
 import {
   resetCloudEpicTasksPagesForScope,
   setCloudEpicTasksPagePinned,
@@ -41,6 +42,7 @@ import { historyPinUnavailableTooltip } from "@/components/epics/history-pin-ava
 import { negotiatedSetPinnedServesLocalHome } from "@/lib/epic-pin-admission";
 import { readNegotiatedMethodVersion } from "@/lib/host/read-negotiated-method-version";
 import { noteHistoryConfirmedWrite } from "@/lib/view-replica/history-replica";
+import { notePinnedConfirmedWrite } from "@/lib/view-replica/pinned-replica";
 import {
   authorizesCloudCapability,
   useAuthStore,
@@ -218,9 +220,10 @@ export function useEpicSetPinned() {
       ) => {
         if (ctx.hostId === null || ctx.userId === null) return;
         const scope = { hostId: ctx.hostId, userId: ctx.userId };
-        // A cached History page from before this pin would put the old bit
-        // back on the next cold open.
+        // A cached History or Pinned page from before this pin would put the
+        // old bit back on the next cold open.
         noteHistoryConfirmedWrite(ctx.userId);
+        notePinnedConfirmedWrite(ctx.userId);
         // A computer pin patches `epic.getTaskContexts` instead of
         // invalidating it: a refetch there is a cloud batch of up to 50 ids. A
         // read that was issued before the write and lands after it would put
@@ -244,9 +247,10 @@ export function useEpicSetPinned() {
           ctx.userId,
           variables.epicId,
         );
+        const accountScope = { hostId: null, userId: ctx.userId };
         setEpicPinnedInTaskContextsCaches(
           queryClient,
-          { hostId: null, userId: ctx.userId },
+          accountScope,
           variables.epicId,
           variables.pinned,
         );
@@ -257,8 +261,9 @@ export function useEpicSetPinned() {
         // refetch cannot do this.
         await restartInFlightFirstTaskContextsReads(
           queryClient,
-          ctx.userId,
-          variables.epicId,
+          (queryKey) =>
+            epicTaskContextsQueryKeyMatchesScope(queryKey, accountScope) &&
+            taskContextsQueryKeyAsksFor(queryKey, variables.epicId),
         );
         const windowContexts =
           ctx.hostId === POOL_HOST_ID
@@ -279,7 +284,13 @@ export function useEpicSetPinned() {
             variables.pinned,
           );
         }
-        await reconcilePinPages(queryClient, scope);
+        await Promise.all([
+          reconcilePinPages(queryClient, scope),
+          invalidateEpicListPinned(
+            queryClient,
+            followingClient.getActiveHostId() ?? ctx.hostId,
+          ),
+        ]);
       },
       onError: async (error, variables, ctx) => {
         if (error.message === EPIC_PIN_UNAUTHORIZED_MESSAGE) {
@@ -306,6 +317,10 @@ export function useEpicSetPinned() {
             await queryClient.cancelQueries(contexts.filters, { revert: true });
           await Promise.all([
             reconcilePinPages(queryClient, scope),
+            invalidateEpicListPinned(
+              queryClient,
+              followingClient.getActiveHostId() ?? ctx.hostId,
+            ),
             contexts === null
               ? null
               : queryClient.invalidateQueries(contexts.filters),
@@ -349,21 +364,13 @@ function windowComputerPinContexts(
   };
 }
 
-async function reconcilePinPages(
+export async function reconcilePinPages(
   queryClient: QueryClient,
   scope: CloudEpicTasksCacheScope & { readonly hostId: string },
 ): Promise<void> {
-  const pinTailScope = cloudQueryKeys.currentTasksPinTailScope(
-    scope.hostId,
-    scope.userId,
-  );
   const matchesPage = (query: Query): boolean =>
     cloudEpicTasksQueryKeyMatchesScope(query.queryKey, scope) ||
     epicPinReadingQueryKeyMatchesScope(query.queryKey, scope);
-  await queryClient.cancelQueries(
-    { queryKey: pinTailScope },
-    { revert: false },
-  );
   if (scope.hostId === POOL_HOST_ID)
     await queryClient.cancelQueries(
       { predicate: matchesPage },
@@ -384,9 +391,6 @@ async function reconcilePinPages(
   await queryClient.invalidateQueries({
     type: "active",
     predicate: matchesPage,
-  });
-  await queryClient.invalidateQueries({
-    queryKey: pinTailScope,
   });
 }
 
@@ -496,50 +500,6 @@ async function cancelInFlightTaskContextsReads(
   );
 }
 
-/**
- * Restarts in-flight FIRST `epic.getTaskContexts` fetches that ask for this
- * epic, so a response requested before a pin write committed cannot become the
- * cached answer after it.
- *
- * {@link cancelInFlightTaskContextsReads} leaves these alone on purpose: they
- * hold no data a late response could overwrite, and cancelling one on its own
- * strands it pending and idle. But the response they will deliver is exactly
- * such a late answer, and `staleTime: Infinity` keeps it. Cancelling is
- * therefore only safe when followed by a fresh fetch, which is what this does.
- *
- * `refetchQueries({ cancelRefetch: true })` alone is NOT enough: TanStack only
- * cancels a running fetch on refetch when the query already has data, and
- * otherwise hands back the running promise - the very read being replaced.
- * The entries themselves are kept, so their observers receive the replacement.
- * A query with no observer is skipped by `refetchQueries` and left pending,
- * which is harmless: the next observer to mount fetches it from scratch.
- */
-async function restartInFlightFirstTaskContextsReads(
-  queryClient: QueryClient,
-  userId: string,
-  epicId: string,
-): Promise<void> {
-  const firstReads = new Set(
-    queryClient.getQueryCache().findAll({
-      fetchStatus: "fetching",
-      predicate: (query) =>
-        query.state.data === undefined &&
-        epicTaskContextsQueryKeyMatchesScope(query.queryKey, {
-          hostId: null,
-          userId,
-        }) &&
-        taskContextsQueryKeyAsksFor(query.queryKey, epicId),
-    }),
-  );
-  if (firstReads.size === 0) return;
-  const restarted = { predicate: (query: Query) => firstReads.has(query) };
-  // `revert: true`, as in the helper above: with no data to keep, reverting
-  // returns the entry to pending-idle quietly, where `revert: false` would
-  // dispatch the cancellation as a query ERROR (and log it).
-  await queryClient.cancelQueries(restarted, { revert: true });
-  void queryClient.refetchQueries(restarted);
-}
-
 function taskContextsQueryKeyAsksFor(
   queryKey: readonly unknown[],
   epicId: string,
@@ -592,36 +552,29 @@ export function usePendingSetPinnedEpicIds(): ReadonlySet<string> {
   );
 }
 
-export function useHasPendingSetPinnedForScope(
-  hostId: string | null,
-  userId: string | null,
-): boolean {
-  const pendingContexts = useMutationStateOf(
+/**
+ * In-flight `epic.setPinned` writes on this device, keyed by epic id to the
+ * requested `pinned` bit. The Pinned block applies these on top of the read so
+ * pin and unpin move a row on the click.
+ */
+export function usePendingSetPinnedChanges(): ReadonlyMap<string, boolean> {
+  const pendingVariables = useMutationStateOf(
     {
       mutationKey: epicMutationKeys.setPinned(),
       status: "pending",
     },
-    selectMutationContext,
+    selectMutationVariables,
   );
-  if (hostId === null || userId === null) return false;
-  return pendingContexts.some(
-    (context) =>
-      isSetEpicPinnedMutationContext(context) &&
-      context.hostId === hostId &&
-      context.userId === userId,
-  );
-}
 
-function isSetEpicPinnedMutationContext(
-  value: unknown,
-): value is SetEpicPinnedMutationContext {
-  if (value === null || typeof value !== "object") return false;
-  return (
-    "hostId" in value &&
-    (typeof value.hostId === "string" || value.hostId === null) &&
-    "userId" in value &&
-    (typeof value.userId === "string" || value.userId === null)
-  );
+  return useMemo(() => {
+    const changes = new Map<string, boolean>();
+    for (const variables of pendingVariables) {
+      if (isSetEpicPinnedVariables(variables)) {
+        changes.set(variables.epicId, variables.pinned);
+      }
+    }
+    return changes;
+  }, [pendingVariables]);
 }
 
 /**

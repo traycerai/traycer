@@ -4,10 +4,13 @@ import {
   SANDBOX_FROZEN_RETENTION_DAYS,
   SANDBOX_NOT_CREATABLE_REASON_PLAN_MEMORY,
   SANDBOX_REFUSAL_CODE_TEAM_PODS_FULL,
+  SANDBOX_RESUME_SLOT_UNAVAILABLE,
+  SANDBOX_START_SLOT_UNAVAILABLE,
   sandboxAutomationResponseSchema,
   sandboxCatalogueSchema,
   sandboxCreateAcceptedSchema,
   sandboxListResponseSchema,
+  sandboxNoRoomMessage,
   sandboxPodSchema,
   sandboxCancelWakeRequestSchema,
   sandboxCancelWakeResponseSchema,
@@ -817,6 +820,24 @@ describe("refusal body message", () => {
   });
 });
 
+describe("sandboxNoRoomMessage", () => {
+  it.each([
+    [
+      SANDBOX_START_SLOT_UNAVAILABLE,
+      "No room to start this sandbox right now. Its files are safe.",
+    ],
+    [
+      SANDBOX_RESUME_SLOT_UNAVAILABLE,
+      "No room to start this sandbox right now. Its files are safe.",
+    ],
+    ["start:provider-timeout", null],
+    [null, null],
+    [undefined, null],
+  ])("formats %s", (failureCode, expected) => {
+    expect(sandboxNoRoomMessage(failureCode)).toBe(expected);
+  });
+});
+
 describe("sandboxSupportReference", () => {
   it.each([
     ["create:kube-create-service-account", "SBX-0412"],
@@ -824,6 +845,9 @@ describe("sandboxSupportReference", () => {
     ["destroy:provider-delete", "SBX-0801"],
     ["wake-timeout:attaching", "SBX-0511"],
     ["envelope-delivery:x", "SBX-0520"],
+    ["firecracker-node-template-mismatch", "SBX-0512"],
+    ["start:firecracker-node-template-mismatch", "SBX-0512"],
+    ["resume:firecracker-node-template-mismatch", "SBX-0512"],
   ])("maps %s to %s by its class", (code, reference) => {
     expect(sandboxSupportReference(code)).toBe(reference);
   });

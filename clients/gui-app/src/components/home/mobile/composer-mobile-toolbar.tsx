@@ -135,7 +135,7 @@ function ComposerMobileToolbarImpl(props: ComposerMobileToolbarProps) {
     runTargetHostId === null
       ? null
       : autoModeOfferableHere(listHarnessesLine, chatLineCarriesAutoMode);
-  // Same two inputs as the desktop toolbar - see `ComposerToolbar`.
+  // Same inputs as the desktop toolbar - see `ComposerAccessLive`.
   const runHarnessId = useStore(store, (s) => s.selection.harnessId);
   const runModelSlug = useStore(store, (s) => s.selection.modelSlug);
   const runProfileId = useStore(store, (s) => s.selection.profileId);
@@ -168,8 +168,9 @@ function ComposerMobileToolbarImpl(props: ComposerMobileToolbarProps) {
       ? `${permissionOption.label} — Experimental`
       : permissionOption.label;
 
-  // Beside the editor while the keyboard is up, down to Send (and Stop), as on
-  // desktop; the rest stays mounted, so the pickers keep what they hold.
+  // On the box's one row the toolbar draws no line of its own: its two groups
+  // stand in the box's row, the first at the start and the second at the end,
+  // with the editor between them.
   const focusRow = use(ComposerFocusLayoutContext);
   // While dictation is active the whole row becomes the recording strip, as on
   // desktop - the controls return on stop.
@@ -181,7 +182,12 @@ function ComposerMobileToolbarImpl(props: ComposerMobileToolbarProps) {
 
   if (recordingDictation !== null) {
     return (
-      <div className="min-w-0 px-2.5 pb-2.5 pt-1">
+      <div
+        className={cn(
+          "min-w-0",
+          focusRow ? "flex-1 pr-1.5" : "px-2.5 pb-2.5 pt-1",
+        )}
+      >
         <DictationRecordingBar
           state={recordingDictation.state}
           getStream={recordingDictation.getStream}
@@ -194,12 +200,19 @@ function ComposerMobileToolbarImpl(props: ComposerMobileToolbarProps) {
 
   return (
     <div
-      className={cn(
-        "flex min-w-0 items-center",
-        focusRow ? "shrink-0 pr-1.5" : "gap-1 px-2.5 pb-2.5 pt-1",
-      )}
+      className={
+        focusRow
+          ? "contents"
+          : "flex min-w-0 items-center gap-1 px-2.5 pb-2.5 pt-1"
+      }
     >
-      <div hidden={focusRow} className="contents">
+      <div
+        className={
+          focusRow
+            ? "order-first flex shrink-0 items-center gap-1 pl-1.5"
+            : "contents"
+        }
+      >
         <ComposerAttachImageButton
           onAttachImages={onAttachImages}
           onAttachFiles={onAttachFiles}
@@ -234,36 +247,39 @@ function ComposerMobileToolbarImpl(props: ComposerMobileToolbarProps) {
           </ToolbarPillButton>
         )}
       </div>
-      <div className="ml-auto flex min-w-0 shrink items-center gap-1">
-        <div hidden={focusRow} className="contents">
-          {settingsPending ? (
-            <ToolbarLoadingButton label="Model" />
-          ) : (
-            <HarnessModelPicker
-              withUltracode
-              store={store}
-              maxModeContext={maxModeContext}
-              withServiceTier
-              withReasoning
-              disabled={settingsLocked}
-              registerActivation
-              createProfileHostId={createProfileHostId}
-              runTargetHostId={runTargetHostId}
-              terminalLoginSurface={terminalLoginSurface}
-              profileAdmission={null}
-              // Model name only: the row has room for it, but the thinking-effort
-              // suffix the desktop pill adds reads as clutter at this width.
-              labelDisplay="model-only"
-              embedding={null}
-            />
-          )}
-          {/* The slot, not the bare button: it is what honours Layout's
-          Microphone switch, which this row used to ignore. */}
-          <ComposerMicSlot
-            dictation={dictation}
-            dictationPreparing={dictationPreparing}
+      <div
+        className={cn(
+          "ml-auto flex min-w-0 shrink items-center gap-1",
+          focusRow && "pr-1.5",
+        )}
+      >
+        {settingsPending ? (
+          <ToolbarLoadingButton label="Model" />
+        ) : (
+          <HarnessModelPicker
+            withUltracode
+            store={store}
+            maxModeContext={maxModeContext}
+            withServiceTier
+            withReasoning
+            disabled={settingsLocked}
+            registerActivation
+            createProfileHostId={createProfileHostId}
+            runTargetHostId={runTargetHostId}
+            terminalLoginSurface={terminalLoginSurface}
+            profileAdmission={null}
+            // Model name only: the row has room for it, but the thinking-effort
+            // suffix the desktop pill adds reads as clutter at this width.
+            labelDisplay="model-only"
+            embedding={null}
           />
-        </div>
+        )}
+        {/* The slot, not the bare button: it is what honours Layout's
+          Microphone switch, which this row used to ignore. */}
+        <ComposerMicSlot
+          dictation={dictation}
+          dictationPreparing={dictationPreparing}
+        />
         <ComposerSendButton
           canSubmit={canSubmitResolved}
           attachmentPending={attachmentPending}

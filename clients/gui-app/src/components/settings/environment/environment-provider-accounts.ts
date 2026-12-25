@@ -4,19 +4,13 @@ import type {
   ProvidersListResponse,
 } from "@traycer/protocol/host/provider-schemas";
 import { providerDisplayName } from "@/lib/provider-ordering";
+import { hasUsableCredential } from "@/lib/rate-limit-providers";
 import type { EnvironmentProviderComputer } from "./use-environment-provider-computers";
 
 export type ComputerProviderState = ProvidersListResponse["providers"][number];
 
 export interface LocalSignInRow {
-  readonly computer: Pick<
-    EnvironmentProviderComputer,
-    "hostId" | "name" | "offline"
-  > & {
-    readonly authorizeWrite:
-      | EnvironmentProviderComputer["authorizeWrite"]
-      | null;
-  };
+  readonly computer: EnvironmentProviderComputer;
   readonly state: ComputerProviderState;
   readonly profile: ProviderProfile | null;
 }
@@ -44,10 +38,8 @@ export function environmentProviderAccounts(
     const state = computerProviderState(computer, providerId);
     if (state?.localSignIn === undefined) continue;
     const signIn = state.localSignIn;
-    if (signIn.status === "signed-in") {
-      const ambient = state.profiles.find(
-        (profile) => profile.kind === "ambient",
-      );
+    const ambient = listedLocalSignIn(state);
+    if (signIn.status === "signed-in" || ambient !== undefined) {
       const folded = state.profiles.find(
         (profile) => profile.terminalOnThisComputer === true,
       );
@@ -66,9 +58,11 @@ export function environmentProviderAccounts(
           localSignIns.push({ computer, state, profile });
       }
     } else if (
-      signIn.status === "disabled" &&
-      signIn.disabledProfile !== undefined
+      signIn.disabledProfile !== undefined &&
+      hasUsableCredential(signIn.disabledProfile.auth.status)
     ) {
+      // The computer's own page keeps the switch of an Off sign-in with nobody
+      // signed in behind it.
       localSignIns.push({ computer, state, profile: signIn.disabledProfile });
     } else if (signIn.needsSignIn) {
       localSignIns.push({ computer, state, profile: null });
@@ -83,6 +77,26 @@ export function environmentProviderAccounts(
     ),
     localSignIns,
   };
+}
+
+/** The local sign-in's own row, which a computer also lists for one it could not check, such as an API key. */
+function listedLocalSignIn(
+  state: ComputerProviderState,
+): ProviderProfile | undefined {
+  return state.profiles.find((profile) => profile.kind === "ambient");
+}
+
+export function matchedHostProfileForRow(
+  state: ComputerProviderState | undefined,
+  rowKey: string,
+  rows: ReadonlyMap<string, string>,
+): ProviderProfile | null {
+  if (state === undefined) return null;
+  for (const profile of state.profiles) {
+    if (profile.kind !== "managed") continue;
+    if (foldedRowId(profile, rows) === rowKey) return profile;
+  }
+  return null;
 }
 
 function foldedRowId(
@@ -117,15 +131,26 @@ export function environmentLocalSignInStatus(
   computers: readonly EnvironmentProviderComputer[],
   providerId: ProviderId,
 ): "local sign-in" | "not signed in" | null {
-  const statuses = computers.map(
-    (computer) =>
-      computer.list?.providers.find((row) => row.providerId === providerId)
-        ?.localSignIn?.status,
-  );
-  if (statuses.includes("signed-in")) return "local sign-in";
+  const statesOf = (some: readonly EnvironmentProviderComputer[]) =>
+    some.flatMap(
+      (computer) => computerProviderState(computer, providerId) ?? [],
+    );
   if (
-    statuses.length > 0 &&
-    statuses.every((status) => status === "signed-out")
+    statesOf(computers).some(
+      (state) =>
+        state.localSignIn?.status === "signed-in" ||
+        listedLocalSignIn(state) !== undefined,
+    )
+  )
+    return "local sign-in";
+  // An offline computer's last answer, or one with the provider off, cannot say
+  // that nobody is signed in now.
+  const checked = statesOf(
+    computers.filter((computer) => !computer.offline),
+  ).filter((state) => state.enabled);
+  if (
+    checked.length > 0 &&
+    checked.every((state) => state.localSignIn?.status === "signed-out")
   )
     return "not signed in";
   return null;

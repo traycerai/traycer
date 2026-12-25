@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import type {
-  UpdateChatRunSettingsRequestV12,
+  UpdateChatRunSettingsRequestV13,
   UpdateChatRunSettingsResponse,
 } from "@traycer/protocol/host/epic/unary-schemas";
 import { appLogger } from "@/lib/logger";
@@ -12,8 +12,8 @@ import {
 
 function makeRequest(
   chatId: string,
-  overrides: Partial<UpdateChatRunSettingsRequestV12>,
-): UpdateChatRunSettingsRequestV12 {
+  overrides: Partial<UpdateChatRunSettingsRequestV13>,
+): UpdateChatRunSettingsRequestV13 {
   return {
     epicId: "epic-1",
     chatId,
@@ -48,7 +48,7 @@ describe("enqueuePersistChatRunSettings", () => {
     const mutateAsync = vi
       .fn<
         (
-          params: UpdateChatRunSettingsRequestV12,
+          params: UpdateChatRunSettingsRequestV13,
         ) => Promise<UpdateChatRunSettingsResponse>
       >()
       .mockImplementationOnce(async () => {
@@ -64,11 +64,11 @@ describe("enqueuePersistChatRunSettings", () => {
         return Promise.resolve({ updated: true });
       });
 
-    enqueuePersistChatRunSettings(mutateAsync, makeRequest("chat-a", {}));
+    void enqueuePersistChatRunSettings(mutateAsync, makeRequest("chat-a", {}));
     // A settings change arriving while the first write is still in flight
     // must not start a second request until the first resolves.
     await Promise.resolve();
-    enqueuePersistChatRunSettings(
+    void enqueuePersistChatRunSettings(
       mutateAsync,
       makeRequest("chat-a", {
         settings: {
@@ -100,12 +100,12 @@ describe("enqueuePersistChatRunSettings", () => {
     const mutateAsync = vi
       .fn<
         (
-          params: UpdateChatRunSettingsRequestV12,
+          params: UpdateChatRunSettingsRequestV13,
         ) => Promise<UpdateChatRunSettingsResponse>
       >()
       .mockResolvedValue({ updated: true });
 
-    enqueuePersistChatRunSettings(
+    void enqueuePersistChatRunSettings(
       mutateAsync,
       makeRequest("chat-a", {
         settings: {
@@ -120,7 +120,7 @@ describe("enqueuePersistChatRunSettings", () => {
         },
       }),
     );
-    enqueuePersistChatRunSettings(
+    void enqueuePersistChatRunSettings(
       mutateAsync,
       makeRequest("chat-a", {
         settings: {
@@ -135,7 +135,7 @@ describe("enqueuePersistChatRunSettings", () => {
         },
       }),
     );
-    enqueuePersistChatRunSettings(
+    void enqueuePersistChatRunSettings(
       mutateAsync,
       makeRequest("chat-a", {
         settings: {
@@ -160,7 +160,7 @@ describe("enqueuePersistChatRunSettings", () => {
     const mutateAsync = vi
       .fn<
         (
-          params: UpdateChatRunSettingsRequestV12,
+          params: UpdateChatRunSettingsRequestV13,
         ) => Promise<UpdateChatRunSettingsResponse>
       >()
       .mockImplementation((params) => {
@@ -168,8 +168,8 @@ describe("enqueuePersistChatRunSettings", () => {
         return Promise.resolve({ updated: true });
       });
 
-    enqueuePersistChatRunSettings(mutateAsync, makeRequest("chat-a", {}));
-    enqueuePersistChatRunSettings(mutateAsync, makeRequest("chat-b", {}));
+    void enqueuePersistChatRunSettings(mutateAsync, makeRequest("chat-a", {}));
+    void enqueuePersistChatRunSettings(mutateAsync, makeRequest("chat-b", {}));
 
     await vi.waitFor(() => expect(mutateAsync).toHaveBeenCalledTimes(2));
     expect(startedFor.sort()).toEqual(["chat-a", "chat-b"]);
@@ -180,12 +180,12 @@ describe("enqueuePersistChatRunSettings", () => {
     const mutateAsync = vi
       .fn<
         (
-          params: UpdateChatRunSettingsRequestV12,
+          params: UpdateChatRunSettingsRequestV13,
         ) => Promise<UpdateChatRunSettingsResponse>
       >()
       .mockRejectedValue(unsupportedError());
 
-    enqueuePersistChatRunSettings(
+    void enqueuePersistChatRunSettings(
       mutateAsync,
       makeRequest("chat-unsupported", {}),
     );
@@ -207,12 +207,15 @@ describe("enqueuePersistChatRunSettings", () => {
     const mutateAsync = vi
       .fn<
         (
-          params: UpdateChatRunSettingsRequestV12,
+          params: UpdateChatRunSettingsRequestV13,
         ) => Promise<UpdateChatRunSettingsResponse>
       >()
       .mockRejectedValue(failure);
 
-    enqueuePersistChatRunSettings(mutateAsync, makeRequest("chat-failing", {}));
+    void enqueuePersistChatRunSettings(
+      mutateAsync,
+      makeRequest("chat-failing", {}),
+    );
 
     await vi.waitFor(() => expect(errorSpy).toHaveBeenCalledTimes(1));
     expect(errorSpy.mock.calls[0]?.[0]).toBe(
@@ -226,7 +229,7 @@ describe("enqueuePersistChatRunSettings", () => {
     const mutateAsync = vi
       .fn<
         (
-          params: UpdateChatRunSettingsRequestV12,
+          params: UpdateChatRunSettingsRequestV13,
         ) => Promise<UpdateChatRunSettingsResponse>
       >()
       .mockImplementationOnce(() => {
@@ -234,7 +237,7 @@ describe("enqueuePersistChatRunSettings", () => {
       })
       .mockImplementationOnce(() => Promise.resolve({ updated: true }));
 
-    enqueuePersistChatRunSettings(
+    void enqueuePersistChatRunSettings(
       mutateAsync,
       makeRequest("chat-sync-throw", {}),
     );
@@ -243,7 +246,7 @@ describe("enqueuePersistChatRunSettings", () => {
 
     // A later write for the SAME chat must still go through - the earlier
     // synchronous throw must not leave this chat's chain permanently rejected.
-    enqueuePersistChatRunSettings(
+    void enqueuePersistChatRunSettings(
       mutateAsync,
       makeRequest("chat-sync-throw", {}),
     );
@@ -265,19 +268,19 @@ describe("enqueuePersistChatRunSettings", () => {
     const mutateAsync = vi
       .fn<
         (
-          params: UpdateChatRunSettingsRequestV12,
+          params: UpdateChatRunSettingsRequestV13,
         ) => Promise<UpdateChatRunSettingsResponse>
       >()
       .mockRejectedValueOnce(failure)
       .mockImplementationOnce(() => Promise.resolve({ updated: true }));
 
-    enqueuePersistChatRunSettings(
+    void enqueuePersistChatRunSettings(
       mutateAsync,
       makeRequest("chat-logger-throw", {}),
     );
     await vi.waitFor(() => expect(mutateAsync).toHaveBeenCalledTimes(1));
 
-    enqueuePersistChatRunSettings(
+    void enqueuePersistChatRunSettings(
       mutateAsync,
       makeRequest("chat-logger-throw", {}),
     );
@@ -289,13 +292,16 @@ describe("enqueuePersistChatRunSettings", () => {
     const mutateAsync = vi
       .fn<
         (
-          params: UpdateChatRunSettingsRequestV12,
+          params: UpdateChatRunSettingsRequestV13,
         ) => Promise<UpdateChatRunSettingsResponse>
       >()
       .mockResolvedValue({ updated: true });
     const before = __chainCountForTests();
 
-    enqueuePersistChatRunSettings(mutateAsync, makeRequest("chat-cleanup", {}));
+    void enqueuePersistChatRunSettings(
+      mutateAsync,
+      makeRequest("chat-cleanup", {}),
+    );
     await vi.waitFor(() => expect(mutateAsync).toHaveBeenCalledTimes(1));
     await vi.waitFor(() => expect(__chainCountForTests()).toBe(before));
   });
@@ -307,7 +313,7 @@ describe("enqueuePersistChatRunSettings", () => {
     const mutateAsync = vi
       .fn<
         (
-          params: UpdateChatRunSettingsRequestV12,
+          params: UpdateChatRunSettingsRequestV13,
         ) => Promise<UpdateChatRunSettingsResponse>
       >()
       .mockImplementationOnce(async () => {
@@ -322,7 +328,7 @@ describe("enqueuePersistChatRunSettings", () => {
         return Promise.resolve({ updated: true });
       });
 
-    enqueuePersistChatRunSettings(
+    void enqueuePersistChatRunSettings(
       mutateAsync,
       makeRequest("chat-cleanup-race", {}),
     );
@@ -330,7 +336,7 @@ describe("enqueuePersistChatRunSettings", () => {
     // Queue a second write for the SAME chat while the first is still in
     // flight - it replaces the chains entry with a NEW chain before the
     // first one settles.
-    enqueuePersistChatRunSettings(
+    void enqueuePersistChatRunSettings(
       mutateAsync,
       makeRequest("chat-cleanup-race", {}),
     );

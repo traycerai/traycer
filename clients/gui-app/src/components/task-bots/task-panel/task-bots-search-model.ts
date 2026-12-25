@@ -1,28 +1,42 @@
-import type { CloudChatSummaryV13 } from "@traycer/protocol/host/epic/cloud-chat-kind";
+import type { CloudChatSummaryV14 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import type { ChatSearchMessageMatch } from "@traycer/protocol/host/chat-search/schemas";
-import type { ChatRecordSummaryV112 } from "@traycer/protocol/host/epic/chat-records";
+import type { ChatRecordSummaryV116 } from "@traycer/protocol/host/epic/chat-records";
+import { chatSearchMatcher } from "@/components/epic-canvas/sidebar/chat-search-fuzzy";
+import { threadWritten } from "@/components/task-bots/chat-authority";
 import {
-  chatSearchMatcher,
-  type ChatSearchRow,
-} from "@/components/epic-canvas/sidebar/chat-search-fuzzy";
-import {
+  awaitsParentKind,
   censusOf,
   classifiableChat,
   classifyTaskChat,
+  type TaskChatCensus,
   type TaskChatRole,
 } from "@/lib/bots-in-tasks";
 import type { ChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
-import { chatSearchSlice } from "@/lib/bots-in-tasks/chat-search-slice";
+import {
+  chatSearchSlice,
+  isBotByCensusAlone,
+  titleContains,
+} from "@/lib/bots-in-tasks/chat-search-slice";
+import { cloudChatRowKey } from "@/lib/chats/unified-chat-list";
 import { displayTitle } from "@/lib/display-title";
-import { chatProjectionFromRecord } from "@/stores/epics/open-epic/projection-helpers";
+import { chatProjectionFromAnswer } from "@/stores/epics/open-epic/projection-helpers";
+import { agreedChatRetraction } from "@/stores/epics/open-epic/chat-retraction";
 import type { ConfirmedChatDeletion } from "@/stores/epics/open-epic/store";
-import type { ChatProjection } from "@/stores/epics/open-epic/types";
+import type {
+  ChatProjection,
+  ChatRetractions,
+} from "@/stores/epics/open-epic/types";
 import type { TaskBotSummary, TaskChatRow } from "./task-bots-model";
 import type { TeammateTaskBot } from "./teammate-task-chats";
+import type { ThreadsOfOwnBots } from "./use-teammate-task-bots";
 
 /** What a search result is, as the Bots panel names and opens it. */
 export type TaskSearchSubject =
-  | { readonly kind: "bot"; readonly chat: TaskChatRow }
+  | {
+      readonly kind: "bot";
+      readonly chat: TaskChatRow;
+      readonly ordinaryTeamChat?: true;
+    }
   | {
       readonly kind: "thread";
       readonly chat: TaskChatRow;
@@ -34,11 +48,10 @@ export type TaskSearchSubject =
       readonly chat: TaskChatRow;
       readonly bot: TaskChatRow;
     }
-  | { readonly kind: "teammate-bot"; readonly chat: CloudChatSummaryV13 }
+  | { readonly kind: "teammate-bot"; readonly chat: CloudChatSummaryV14 }
   | {
       readonly kind: "teammate-thread";
-      readonly chat: CloudChatSummaryV13;
-      readonly bot: CloudChatSummaryV13;
+      readonly chat: CloudChatSummaryV14;
     }
   /**
    * A chat of the task the Bots list has no place for: an artifact's chat, an
@@ -142,58 +155,31 @@ const TITLE_KIND_OF_ROLE: Readonly<Record<TaskChatRole, ChatTitleKind>> = {
  */
 export interface TaskSearchIndex {
   readonly subjects: ReadonlyMap<string, TaskSearchSubject>;
-  /**
-   * The listed chats whose title matches `query`, best first, with untitled
-   * threads named by `threadTitles`.
-   */
-  readonly matchTitles: (
-    query: string,
-    threadTitles: ReadonlyMap<string, string>,
-  ) => ReadonlyArray<TaskSearchTitleMatch>;
+  /** The listed chats whose title matches `query`, best first. */
+  readonly matchTitles: (query: string) => ReadonlyArray<TaskSearchTitleMatch>;
 }
 
 /**
  * Titles are read from what the panel lists: chats that are not archived
- * unless `showArchived`, threads someone has written in or that branched from
- * a message (by the names their rows show), and teammates' bots and threads.
+ * unless `showArchived`, threads someone has written in, and teammates' bots
+ * and threads.
  */
 export function taskSearchIndex(input: {
   readonly chats: ReadonlyArray<TaskChatRow>;
-  /** `null` for a task whose artifacts are not known. */
-  readonly artifactIds: ReadonlyArray<string> | null;
   readonly uncheckedChatIds: ReadonlyArray<string>;
   readonly bots: ReadonlyArray<TaskBotSummary>;
   readonly teammates: ReadonlyArray<TeammateTaskBot>;
+  readonly threadsOfOwnBots: ThreadsOfOwnBots;
   readonly showArchived: boolean;
 }): TaskSearchIndex {
   const subjects = taskSearchSubjects(input);
-  let titles: {
-    /** The untitled threads' names the candidates were read with. */
-    readonly names: string;
-    readonly candidates: ReadonlyMap<string, TaskSearchSubject>;
-    readonly match: (query: string) => ReadonlyArray<ChatSearchRow>;
-  } | null = null;
+  const candidates = titleCandidates(input, subjects);
+  const match = chatSearchMatcher(
+    [...candidates].map(([id, subject]) => ({ id, title: titleOf(subject) })),
+  );
   return {
     subjects,
-    matchTitles: (query, threadTitles) => {
-      const names = JSON.stringify([...threadTitles]);
-      if (titles === null || titles.names !== names) {
-        const candidates = titleCandidates(
-          { ...input, threadTitles },
-          subjects,
-        );
-        titles = {
-          names,
-          candidates,
-          match: chatSearchMatcher(
-            [...candidates].map(([id, subject]) => ({
-              id,
-              title: threadTitles.get(id) ?? titleOf(subject),
-            })),
-          ),
-        };
-      }
-      const { candidates, match } = titles;
+    matchTitles: (query) => {
       return match(query).flatMap((row) => {
         const subject = candidates.get(row.id);
         return subject === undefined
@@ -217,8 +203,6 @@ export function taskSearchResults(
   index: TaskSearchIndex,
   input: {
     readonly query: string;
-    /** The names of threads with no title that branched from a message. */
-    readonly threadTitles: ReadonlyMap<string, string>;
     /** Matches in what the bots view draws: the person's words and the bot's replies. */
     readonly ownWords: ReadonlyArray<ChatSearchMessageMatch>;
   },
@@ -227,9 +211,7 @@ export function taskSearchResults(
   // The matcher answers a blank query with every row; a blank query matches
   // no title here.
   const titleMatches =
-    input.query.trim().length === 0
-      ? []
-      : index.matchTitles(input.query, input.threadTitles);
+    input.query.trim().length === 0 ? [] : index.matchTitles(input.query);
   const hits = messageHitsByChat(input, subjects);
   const results: TaskSearchResult[] = [];
   const listed = new Set<string>();
@@ -423,26 +405,28 @@ export interface ServedTitleMatches extends ServedTitlesPending {
  *  - a teammate's bot or thread is the one the panel lists from the cloud
  *    under that owner, id and computer, read again from the same rows when
  *    the cloud list catches up. The panel lists no archived teammate chat,
- *    so a row the host says is archived finds none either. A retraction
- *    (`retracted`) names a bare id, which another owner's or computer's chat
- *    can share, so it neither takes a listed teammate's chat away nor ends
- *    the wait for one;
+ *    so a row the host says is archived finds none either. That
+ *    list alone says a teammate's chat is gone: no retraction (`retracted`)
+ *    takes one away or ends the wait for one;
  *  - a bot or thread of the person's own (as the row's origin and owner
  *    say) the task does not hold is drawn from its row, under the row's own
  *    name, where the task reads a chat it does not hold by id (`readsUnheld`)
  *    and so can open it. Where it lists every chat, the row draws once the
- *    task holds its chat. Nothing keeps one whose id was retracted. One a
+ *    task holds its chat. A chat that was retracted matches nothing. One a
  *    replaced session still shows under the id waits for this session's
  *    first answer, as one not held does.
  * A held chat of another owner or computer under the same id is another
  * chat: it never stands in for the row, and the row's own chat, which the
  * task cannot hold beside it, is left out unless it is a teammate's.
+ *
+ * The held bots no host names ({@link isBotByCensusAlone}) follow, matched
+ * here by the same rule. One whose row now states its kind is matched above.
  */
 export function servedTitleMatches(
   input: ServedTitleInput,
 ): ServedTitleMatches {
   const held = new Map(input.chats.map((chat) => [chat.id, chat]));
-  const teammates = teammateSubjects(input.teammates);
+  const teammates = teammateSubjects(input.teammates, input.threadsOfOwnBots);
   const matches: TaskSearchTitleMatch[] = [];
   const awaitedOwn: string[] = [];
   let awaitsTeammates = false;
@@ -462,19 +446,47 @@ export function servedTitleMatches(
         break;
     }
   }
+  const placed = new Set(matches.map((match) => match.subject));
+  for (const match of censusBotMatches(input)) {
+    if (!placed.has(match.subject)) matches.push(match);
+  }
   return { matches, awaitsTeammates, awaitedOwn };
 }
 
+/** The held bots only the task's census reads as bots whose title contains the query. */
+function censusBotMatches(
+  input: ServedTitleInput,
+): ReadonlyArray<TaskSearchTitleMatch> {
+  const { census, provisional, query, showArchived, subjects } = input;
+  return input.chats.flatMap((chat): TaskSearchTitleMatch[] => {
+    const subject = subjects.get(chat.id);
+    if (
+      subject === undefined ||
+      Object.hasOwn(provisional, chat.id) ||
+      (chat.archivedAt !== null && !showArchived) ||
+      !isBotByCensusAlone(classifiableChat(chat), census) ||
+      !titleContains(chat.title, query)
+    ) {
+      return [];
+    }
+    return [{ key: chat.id, subject, identity: null }];
+  });
+}
+
 interface ServedTitleInput {
-  readonly rows: ReadonlyArray<ChatRecordSummaryV112>;
+  /** The text the host answered for. */
+  readonly query: string;
+  readonly census: TaskChatCensus;
+  readonly rows: ReadonlyArray<ChatRecordSummaryV116>;
   readonly subjects: ReadonlyMap<string, TaskSearchSubject>;
   readonly chats: ReadonlyArray<TaskChatRow>;
   readonly teammates: ReadonlyArray<TeammateTaskBot>;
+  readonly threadsOfOwnBots: ThreadsOfOwnBots;
   readonly viewerUserId: string;
   readonly sessionHostId: string;
   readonly readsUnheld: boolean;
   readonly showArchived: boolean;
-  readonly retracted: Readonly<Record<string, unknown>>;
+  readonly retracted: ChatRetractions;
   readonly deleted: ReadonlyArray<ConfirmedChatDeletion>;
   /**
    * The rows a replaced session showed, held until this session's first
@@ -493,7 +505,7 @@ type TitleRowPlace =
 const NO_PLACE: TitleRowPlace = { kind: "none" };
 
 function titleRowPlace(
-  row: ChatRecordSummaryV112,
+  row: ChatRecordSummaryV116,
   chat: TaskChatRow | undefined,
   teammates: ReadonlyMap<string, TaskSearchSubject>,
   input: ServedTitleInput,
@@ -504,19 +516,23 @@ function titleRowPlace(
   const heldAs =
     chat === undefined ? "unheld" : heldRowAgrees(chat, identity, input);
   if (heldAs === "hidden") return NO_PLACE;
+  const { viewerUserId } = input;
+  const projected = chatProjectionFromAnswer(row, viewerUserId);
   if (heldAs === "same") {
     const subject = input.subjects.get(row.chatId);
-    return subject === undefined
+    return subject === undefined ||
+      (subject.kind === "thread" && !threadWritten(subject.chat))
       ? NO_PLACE
       : { kind: "match", match: { key, subject, identity } };
   }
-  const { viewerUserId } = input;
-  const projected = chatProjectionFromRecord(row, viewerUserId, viewerUserId);
   if (!projected.ownedByViewer) return teammateRowPlace(row, key, teammates);
   // A chat a replaced session showed under the id is not this session's
   // answer for it: the row waits for that answer, as one not held does.
   if (heldAs === "provisional") return { kind: "awaits-own", key };
-  if (heldAs === "other" || Object.hasOwn(input.retracted, row.chatId)) {
+  if (
+    heldAs === "other" ||
+    agreedChatRetraction(input.retracted, identity) !== null
+  ) {
     return NO_PLACE;
   }
   const subject = ownUnheldSubject(row, projected);
@@ -529,11 +545,10 @@ function titleRowPlace(
 /**
  * A teammate's row: the bot or thread the cloud list publishes under its
  * owner, id and computer, or, while it lists none, a wait on that list. A
- * retraction of the id does not end it, as another computer's chat can
- * share the id.
+ * retraction does not end it: that list alone says a teammate's chat is gone.
  */
 function teammateRowPlace(
-  row: ChatRecordSummaryV112,
+  row: ChatRecordSummaryV116,
   key: string,
   teammates: ReadonlyMap<string, TaskSearchSubject>,
 ): TitleRowPlace {
@@ -570,7 +585,7 @@ function heldRowAgrees(
 /** Whether this app deleted the chat `row` names, and its host confirmed it. */
 function deletedHere(
   deleted: ReadonlyArray<ConfirmedChatDeletion>,
-  row: ChatRecordSummaryV112,
+  row: ChatRecordSummaryV116,
 ): boolean {
   return deleted.some(
     (deletion) =>
@@ -580,7 +595,7 @@ function deletedHere(
   );
 }
 
-function rowIdentity(row: ChatRecordSummaryV112): TaskSearchChatIdentity {
+function rowIdentity(row: ChatRecordSummaryV116): TaskSearchChatIdentity {
   return {
     chatId: row.chatId,
     ownerUserId: row.ownerUserId,
@@ -588,16 +603,17 @@ function rowIdentity(row: ChatRecordSummaryV112): TaskSearchChatIdentity {
   };
 }
 
-function rowIdentityKey(row: ChatRecordSummaryV112): string {
+function rowIdentityKey(row: ChatRecordSummaryV116): string {
   return JSON.stringify([row.ownerUserId, row.chatId, row.originHostId]);
 }
 
 /** The teammates' bots and threads the panel lists, by owner, id and computer. */
 function teammateSubjects(
   teammates: ReadonlyArray<TeammateTaskBot>,
+  threadsOfOwnBots: ThreadsOfOwnBots,
 ): ReadonlyMap<string, TaskSearchSubject> {
   const byIdentity = new Map<string, TaskSearchSubject>();
-  const keyOf = (chat: CloudChatSummaryV13): string =>
+  const keyOf = (chat: CloudChatSummaryV14): string =>
     JSON.stringify([
       chat.identity.ownerUserId,
       chat.identity.chatId,
@@ -605,28 +621,30 @@ function teammateSubjects(
     ]);
   for (const bot of teammates) {
     byIdentity.set(keyOf(bot.chat), { kind: "teammate-bot", chat: bot.chat });
-    for (const thread of bot.threads) {
-      byIdentity.set(keyOf(thread), {
-        kind: "teammate-thread",
-        chat: thread,
-        bot: bot.chat,
-      });
-    }
+  }
+  const threads = [
+    ...teammates.map((bot) => bot.threads),
+    ...threadsOfOwnBots.values(),
+  ].flat();
+  for (const thread of threads) {
+    byIdentity.set(keyOf(thread), { kind: "teammate-thread", chat: thread });
   }
   return byIdentity;
 }
 
 /**
  * The person's own bot or thread a row names that the task does not hold, as
- * `chat`, its projection, places it; `null` for a worker or one being moved.
+ * `chat`, its projection, places it; `null` for a worker, a thread nobody has
+ * written in, or one being moved.
  */
 function ownUnheldSubject(
-  row: ChatRecordSummaryV112,
+  row: ChatRecordSummaryV116,
   chat: ChatProjection,
 ): TaskSearchSubject | null {
   if (chat.pendingMove) return null;
   const slice = chatSearchSlice(classifiableChat(chat));
   if (slice === "workers") return null;
+  if (slice === "threads" && !threadWritten(chat)) return null;
   return {
     kind: "other",
     chatId: row.chatId,
@@ -699,8 +717,8 @@ function titleCandidates(
   input: {
     readonly chats: ReadonlyArray<TaskChatRow>;
     readonly teammates: ReadonlyArray<TeammateTaskBot>;
+    readonly threadsOfOwnBots: ThreadsOfOwnBots;
     readonly showArchived: boolean;
-    readonly threadTitles: ReadonlyMap<string, string>;
   },
   subjects: ReadonlyMap<string, TaskSearchSubject>,
 ): ReadonlyMap<string, TaskSearchSubject> {
@@ -710,23 +728,26 @@ function titleCandidates(
     if (chat.archivedAt !== null && !input.showArchived) continue;
     const subject = subjects.get(chat.id);
     if (subject === undefined) continue;
-    if (
-      subject.kind === "thread" &&
-      chat.title.length === 0 &&
-      !input.threadTitles.has(chat.id)
-    ) {
-      continue;
-    }
+    if (subject.kind === "thread" && !threadWritten(chat)) continue;
     candidates.set(chat.id, subject);
   }
   for (const bot of input.teammates) {
     candidates.set(bot.key, { kind: "teammate-bot", chat: bot.chat });
     for (const thread of bot.threads) {
-      if ((thread.title ?? "").length === 0) continue;
+      // The person's own is among `chats` above once its record has arrived.
+      if (thread.isOwnedByViewer && subjects.has(thread.identity.chatId))
+        continue;
       candidates.set(`${bot.key}:${thread.identity.chatId}`, {
         kind: "teammate-thread",
         chat: thread,
-        bot: bot.chat,
+      });
+    }
+  }
+  for (const threads of input.threadsOfOwnBots.values()) {
+    for (const thread of threads) {
+      candidates.set(cloudChatRowKey(thread.identity), {
+        kind: "teammate-thread",
+        chat: thread,
       });
     }
   }
@@ -761,13 +782,11 @@ function isOwnSubject(subject: TaskSearchSubject): boolean {
  */
 function taskSearchSubjects(input: {
   readonly chats: ReadonlyArray<TaskChatRow>;
-  readonly artifactIds: ReadonlyArray<string> | null;
   readonly uncheckedChatIds: ReadonlyArray<string>;
   readonly bots: ReadonlyArray<TaskBotSummary>;
 }): ReadonlyMap<string, TaskSearchSubject> {
   const census = censusOf({
     chatIds: input.chats.map((chat) => chat.id),
-    artifactIds: input.artifactIds,
     uncheckedChatIds: input.uncheckedChatIds,
   });
   const byId = new Map(input.chats.map((chat) => [chat.id, chat]));
@@ -776,8 +795,8 @@ function taskSearchSubjects(input: {
     role: classifyTaskChat(classifiableChat(chat), census),
   }));
   const roles = new Map(placed.map(({ chat, role }) => [chat.id, role]));
-  const botsById = new Map(input.bots.map((bot) => [bot.chat.id, bot.chat]));
-  const listedBotOf = (chat: TaskChatRow): TaskChatRow | null => {
+  const botsById = new Map(input.bots.map((bot) => [bot.chat.id, bot]));
+  const listedBotOf = (chat: TaskChatRow): TaskBotSummary | null => {
     const seen = new Set<string>();
     let current: TaskChatRow | undefined = chat;
     while (current !== undefined && !seen.has(current.id)) {
@@ -806,18 +825,27 @@ function taskSearchSubjects(input: {
 function subjectOf(
   chat: TaskChatRow,
   role: TaskChatRole,
-  bot: TaskChatRow | null,
+  bot: TaskBotSummary | null,
 ): TaskSearchSubject {
   if (bot !== null) {
-    if (role === "bot") return { kind: "bot", chat };
-    if (role === "thread") return { kind: "thread", chat, bot };
-    if (role === "agent") return { kind: "agent", chat, bot };
+    if (role === "bot") {
+      return {
+        kind: "bot",
+        chat,
+        ...(bot.ordinaryTeamChat === true ? { ordinaryTeamChat: true } : {}),
+      };
+    }
+    if (role === "thread") return { kind: "thread", chat, bot: bot.chat };
+    if (role === "agent") return { kind: "agent", chat, bot: bot.chat };
   }
   return {
     kind: "other",
     chatId: chat.id,
     title: chat.title,
-    titleKind: TITLE_KIND_OF_ROLE[role],
+    // A chat whose parent's kind is not confirmed yet is no bot to name.
+    titleKind: awaitsParentKind(classifiableChat(chat))
+      ? "chat"
+      : TITLE_KIND_OF_ROLE[role],
     ownerUserId: chat.userId,
     hostId: chat.hostId,
   };

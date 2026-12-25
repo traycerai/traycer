@@ -5,11 +5,11 @@ import { uiQueryKeys } from "@/lib/query-keys/ui-query-keys";
 export {
   cloudQueryKeys,
   isCloudEpicTasksQueryKey,
-  isCurrentTasksPinTailQueryKey,
   isEpicPinReadingQueryKey,
 } from "@/lib/query-keys/cloud-query-keys";
 export {
   hostQueryKeys,
+  isEpicListPinnedQueryKey,
   isEpicTaskContextsQueryKey,
   isPrimaryChatRecordsRead,
 } from "@/lib/query-keys/host-query-keys";
@@ -30,10 +30,16 @@ export {
   botConnectorMutationKeys,
   botConnectorQueryKeys,
   isBotConnectorRead,
+  isGitlabProjectCount,
+  isGitlabProjectRead,
   type BotConnectorReadScope,
 } from "@/lib/query-keys/bot-connector-query-keys";
 export { environmentMutationKeys } from "@/lib/query-keys/environment-mutation-keys";
 export { environmentQueryKeys } from "@/lib/query-keys/environment-query-keys";
+export {
+  taskMoveMutationKeys,
+  taskMoveQueryKeys,
+} from "@/lib/query-keys/task-move-query-keys";
 export { autoModeMutationKeys } from "@/lib/query-keys/auto-mode-mutation-keys";
 export {
   chatAutoArchiveMutationKeys,
@@ -42,7 +48,6 @@ export {
 } from "@/lib/query-keys/chat-auto-archive-keys";
 export { hostMaintenanceMutationKeys } from "@/lib/query-keys/host-maintenance-mutation-keys";
 export { epicMutationKeys } from "@/lib/query-keys/epic-mutation-keys";
-export { migrationMutationKeys } from "@/lib/query-keys/migration-mutation-keys";
 export { sessionImportQueryKeys } from "@/lib/query-keys/session-import-query-keys";
 export {
   editorMutationKeys,
@@ -57,6 +62,10 @@ export {
 } from "@/lib/query-keys/browser-mutation-keys";
 export { resourcesMutationKeys } from "@/lib/query-keys/resources-mutation-keys";
 export { chatContinueMutationKeys } from "@/lib/query-keys/chat-continue-mutation-keys";
+export {
+  chatCodexGoalMutationKeys,
+  chatCodexGoalWriteScope,
+} from "@/lib/query-keys/chat-codex-goal-mutation-keys";
 export { chatHydrateMutationKeys } from "@/lib/query-keys/chat-hydrate-mutation-keys";
 export { feedbackDraftMutationKeys } from "@/lib/query-keys/feedback-draft-mutation-keys";
 export { feedbackDraftQueryKeys } from "@/lib/query-keys/feedback-draft-query-keys";
@@ -130,6 +139,7 @@ export {
   sandboxQueryKeys,
 } from "@/lib/query-keys/sandbox-query-keys";
 export {
+  isSkillActivityOf,
   isSkillListOf,
   skillStoreMutationKeys,
   skillStoreQueryKeys,

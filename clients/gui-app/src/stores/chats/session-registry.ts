@@ -5,8 +5,10 @@ import {
   type SessionKey,
   type SessionRegistry,
 } from "@traycer-clients/shared/replica-runtime";
+import type { FatalErrorDetails } from "@traycer/protocol/framework/ws-protocol";
 import { createRendererRuntimeEnvironment } from "@/stores/epics/open-epic/runtime/runtime-environment";
 import { DESKTOP_RETENTION_PROFILE } from "@/stores/replica-memory/retention-profile";
+import { isSandboxHostId } from "@/lib/sandboxes/sandbox-host-directory";
 import { agentActivityTurnForHost } from "@/stores/agent-activity-store";
 import type {
   ChatSessionState,
@@ -17,11 +19,11 @@ import {
   composerTurnStatus,
 } from "@/stores/chats/chat-run-activity";
 import {
+  acceptedActionHoldsUnrecoveredSend,
   acceptedActionIsUnsettled,
   noticeCarriesOnlyCopy,
   QUEUE_EDIT_WORKSPACE_UNCONFIRMED_NOTICE_CODE,
 } from "@/stores/chats/chat-queue-reconciler";
-import { isSandboxHostId } from "@/lib/sandboxes/sandbox-host-directory";
 import { queueEditRecordsInCustody } from "@/stores/chats/queue-edit-custody";
 
 /**
@@ -131,6 +133,11 @@ export class ChatSessionRegistry {
     ChatSessionStoreHandle,
     string
   >();
+  // The sessions on a sandbox, with their keys (`noteSandbox`).
+  private readonly sandboxKeyByHandle = new WeakMap<
+    ChatSessionStoreHandle,
+    SessionKey
+  >();
 
   constructor(options: ChatSessionRegistryOptions) {
     this.sessions = createSessionRegistry<ChatSessionStoreHandle>({
@@ -153,12 +160,13 @@ export class ChatSessionRegistry {
         maxActiveDeferMs: MAX_ACTIVE_CHAT_IDLE_DEFER_MS,
         // A release stamps `lastUsedAt`, which is what the overflow sort reads.
         refreshOrderOnRelease: true,
-        // Every chat session is worth keeping warm; this plane has no
-        // unreattachable state. On a sandbox the stream goes at once
-        // (`isSandboxHostId`), unless it holds a prompt not yet recorded.
-        retainWhenIdle: (handle) =>
-          !isSandboxHostId(this.hostIdByHandle.get(handle) ?? null) ||
-          holdsUnrecordedPrompt(handle),
+        // An open stream is not use: it neither keeps a sandbox awake nor
+        // wakes it. So its chats are kept too, until their stream has closed
+        // for good.
+        retainWhenIdle: (handle) => {
+          const close = handle.store.getState().fatalClose;
+          return close === null || !this.endsWith(handle, close);
+        },
         hasActiveWork: (handle) =>
           chatCapHasActiveWork(handle, this.hostIdByHandle.get(handle) ?? null),
         activeWorkReason: (handle) =>
@@ -339,19 +347,17 @@ export class ChatSessionRegistry {
     factory: (epicId: string, chatId: string) => ChatSessionStoreHandle,
   ): ChatSessionStoreHandle {
     const { epicId, chatId, hostId, scopeKey, tileInstanceId } = target;
-    return this.sessions.acquire(
-      chatSessionKey(
-        epicId,
-        tileInstanceId === undefined ? chatId : { chatId, tileInstanceId },
-        hostId,
-      ),
-      scopeKey,
-      () => {
-        const handle = factory(epicId, chatId);
-        this.hostIdByHandle.set(handle, hostId);
-        return handle;
-      },
+    const key = chatSessionKey(
+      epicId,
+      tileInstanceId === undefined ? chatId : { chatId, tileInstanceId },
+      hostId,
     );
+    return this.sessions.acquire(key, scopeKey, () => {
+      const handle = factory(epicId, chatId);
+      this.hostIdByHandle.set(handle, hostId);
+      this.noteSandbox(handle, key, hostId);
+      return handle;
+    });
   }
 
   release(epicId: string, chatId: string, hostId: string): void {
@@ -364,21 +370,19 @@ export class ChatSessionRegistry {
     hostId: string,
     handle: ChatSessionStoreHandle,
   ): void {
+    const key = chatSessionKey(epicId, chat, hostId);
+    this.noteSandbox(handle, key, hostId);
     // React releases the outgoing tile before acquiring the incoming one.
     // At a full warm cap the oldest entry can be that incoming chat. Let it
     // reclaim its live stream before choosing which idle session to evict.
     if (typeof chat === "string") {
-      this.sessions.releaseHandle(
-        chatSessionKey(epicId, chat, hostId),
-        handle,
-        "warm-defer-cap",
-      );
+      this.sessions.releaseHandle(key, handle, "warm-defer-cap");
       return;
     }
     // Keep the terminal off-switch verdict while the canvas shows its copy.
     // A new tile instance gets its own slot and attempts the windows again.
     this.sessions.releaseHandle(
-      chatSessionKey(epicId, chat, hostId),
+      key,
       handle,
       handle.store.getState().fatalClose?.code === "CHAT_INDEX_UNAVAILABLE"
         ? "warm"
@@ -386,8 +390,77 @@ export class ChatSessionRegistry {
     );
   }
 
+  /**
+   * Ends a sandbox's chat that nobody has open, when its stream has closed
+   * for good, and says whether it did. The next open starts afresh, and the
+   * person isn't told about a chat they have left.
+   */
+  endLeftSandboxSession(
+    handle: ChatSessionStoreHandle,
+    close: FatalErrorDetails,
+  ): boolean {
+    const key = this.sandboxKeyByHandle.get(handle);
+    if (key === undefined || !this.endsWith(handle, close)) return false;
+    const entry = this.sessions.peekEntry(key);
+    if (entry?.session !== handle || entry.demand > 0) return false;
+    this.sessions.discard(key, "unusable");
+    return true;
+  }
+
+  /**
+   * Asked at the open and again when the chat is left: the directory may not
+   * list a sandbox yet, and lists a destroyed one no more.
+   */
+  private noteSandbox(
+    handle: ChatSessionStoreHandle,
+    key: SessionKey,
+    hostId: string,
+  ): void {
+    if (isSandboxHostId(hostId)) this.sandboxKeyByHandle.set(handle, key);
+  }
+
+  /**
+   * Whether this close of its stream ends the session. Only a sandbox's, and
+   * only a close that will not be retried, whether it came while the chat was
+   * shown or after it was left. Not while the session holds a prompt or an
+   * unconfirmed message.
+   */
+  private endsWith(
+    handle: ChatSessionStoreHandle,
+    close: FatalErrorDetails,
+  ): boolean {
+    return (
+      close.retryable !== true &&
+      this.sandboxKeyByHandle.has(handle) &&
+      !holdsUnrecordedPrompt(handle) &&
+      !holdsUnconfirmedMessage(handle)
+    );
+  }
+
   forceRelease(epicId: string, chatId: string, hostId: string): void {
     this.sessions.forceRelease(chatSessionKey(epicId, chatId, hostId));
+  }
+
+  /**
+   * Whether any live or warm session of one epic (shared or tile-instance
+   * keyed) matches `matches`, by chat id, bound host id, and session handle.
+   */
+  hasSessionWhere(
+    epicId: string,
+    matches: (
+      chatId: string,
+      hostId: string,
+      handle: ChatSessionStoreHandle,
+    ) => boolean,
+  ): boolean {
+    for (const entry of this.sessions.entries()) {
+      const handle = entry.session;
+      if (handle.epicId !== epicId) continue;
+      if (matches(handle.chatId, chatSessionKeyHostId(entry.key), handle)) {
+        return true;
+      }
+    }
+    return false;
   }
 
   /**
@@ -670,6 +743,35 @@ function holdsUnrecordedPrompt(handle: ChatSessionStoreHandle): boolean {
       noticeCarriesOnlyCopy(notice) &&
       notice.clientActionId !== null &&
       !state.deliveredLastCopyActionIds.has(notice.clientActionId),
+  );
+}
+
+/**
+ * A message the host has not confirmed: a send on the wire and not yet
+ * answered, a send answered and not yet in the transcript, an edit of a sent
+ * message not yet answered, or a queued prompt whose cancel is to hand it back
+ * and is not yet answered. Only the store hands such text back, and only its
+ * report says an edit didn't take, so the store has to hear such a session's
+ * stream close.
+ *
+ * Apart from {@link holdsUnrecordedPrompt} on purpose: that one also holds off
+ * the idle expiry of every chat. This one only keeps a left sandbox chat from
+ * ending with its stream, so the person is told and it is kept for the
+ * ordinary time, as on any other computer.
+ */
+function holdsUnconfirmedMessage(handle: ChatSessionStoreHandle): boolean {
+  const state = handle.store.getState();
+  return (
+    Object.values(state.pendingActions).some(
+      (action) =>
+        action.restore !== null || action.action === "editUserMessage",
+    ) ||
+    Object.values(state.acceptedActions).some(
+      acceptedActionHoldsUnrecoveredSend,
+    ) ||
+    Object.values(state.pendingCancelRestorations).some(
+      (held) => held !== undefined,
+    )
   );
 }
 

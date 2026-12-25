@@ -60,7 +60,12 @@ import {
 } from "@traycer/protocol/persistence/epic/content-blocks";
 import type { HostNotificationStoppedReason } from "@traycer/protocol/host/notifications/payloads";
 import { imageResolutionEntrySchema } from "@traycer/protocol/persistence/epic/messages";
-import { connectorProposalStampSchema } from "@traycer/protocol/persistence/epic/connector-proposal";
+import {
+  connectorProposalStampSchema,
+  triggerProposalStampSchema,
+  canCarryDeferredTrigger,
+  deferredTriggerProposalStampSchema,
+} from "@traycer/protocol/persistence/epic/connector-proposal";
 
 export {
   agentFailureSchema,
@@ -142,10 +147,10 @@ export const runtimeTokenUsageSchema = lazySchema(() =>
      */
     contextBaselineTokens: z.number().optional(),
     /**
-     * Cumulative billed cost for the turn in USD. Populated only where the SDK
-     * reports it (Claude: `SDKResultSuccess.total_cost_usd`; OpenCode:
-     * `StepFinishPart.cost` where available). Omitted by harnesses that don't
-     * surface a price (Codex/Cursor); the cost chip hides without it.
+     * Cumulative cost for the turn in USD, reported directly by the SDK
+     * (Claude: `SDKResultSuccess.total_cost_usd`; OpenCode:
+     * `StepFinishPart.cost` where available). Omitted when the provider does
+     * not report a cost; the cost row hides without it.
      */
     costUsd: z.number().optional(),
   }),
@@ -660,13 +665,33 @@ export const toolCallCompletedEventSchemaPreSkillChange = lazySchema(() =>
     nextSteps: toolCallNextStepsSchema.optional(),
   }),
 );
-export const toolCallCompletedEventSchema = lazySchema(() =>
+export const toolCallCompletedEventSchemaPreTriggerProposal = lazySchema(() =>
   toolCallCompletedEventSchemaPreSkillChange.extend({
     // The skill change an agent made, host-stamped on a card the host writes
     // itself (`chat.subscribe@1.61`). Optional for the same reason as
     // `quotedPersonMessage`.
     skillChange: toolCallSkillChangeSchema.optional(),
   }),
+);
+
+export const toolCallCompletedEventSchemaPreDeferredTriggerProposal =
+  lazySchema(() =>
+    toolCallCompletedEventSchemaPreTriggerProposal.extend({
+      triggerProposal: triggerProposalStampSchema.optional(),
+    }),
+  );
+
+export const toolCallCompletedEventSchema = lazySchema(() =>
+  toolCallCompletedEventSchemaPreDeferredTriggerProposal
+    .extend({
+      deferredTriggerProposal: deferredTriggerProposalStampSchema.optional(),
+    })
+    .refine(
+      (value) =>
+        value.deferredTriggerProposal === undefined ||
+        canCarryDeferredTrigger(value),
+      "Expected a standalone deferred trigger proposal",
+    ),
 );
 // Frozen through chat.subscribe@1.30.
 export const toolCallCompletedEventSchemaPreArtifact = lazySchema(() =>

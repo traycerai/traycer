@@ -15,7 +15,6 @@ import { getEpicRuntimeWorkerFactoryOverride } from "./epic-runtime-worker-facto
 import {
   OpenEpicSessionRegistry,
   type RetainedHandleIdentity,
-  type UnsyncedEditsEntry,
 } from "@/stores/epics/open-epic/session-registry";
 import { getRetentionProfile } from "@/stores/replica-memory/retention-profile";
 import { heldBodyJournal } from "@/lib/persist/held-body-journal";
@@ -33,6 +32,8 @@ export {
 export type { EpicSessionTransportCloseTrigger } from "@/stores/epics/open-epic/session-registry";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
+import type { ArtifactIndexAccount } from "@/stores/epics/open-epic/runtime/process-backed-accounting-port";
+import type { ChatsSlice } from "@/stores/epics/open-epic/types";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { IHostStreamClient } from "@traycer-clients/shared/host-transport/host-stream-client";
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
@@ -214,6 +215,17 @@ export const handleStreamClients = new WeakMap<
 >();
 
 /**
+ * Where the artifact index store opened beside a handle is charged: the book
+ * of the runtime the handle was built with. Beside {@link handleStreamClients}
+ * for its reason. A handle with no entry (one a test built) opens an index
+ * store that nothing charges.
+ */
+export const handleArtifactIndexAccounts = new WeakMap<
+  OpenEpicStoreHandle,
+  ArtifactIndexAccount
+>();
+
+/**
  * Registry is module-scoped so background Epic tabs survive route transitions
  * - a tab that is navigated away from but kept open in the tab strip stays
  * live (within the MRU cap) so re-entering the route is instant.
@@ -305,6 +317,25 @@ export function getOpenEpicRegistry(): OpenEpicSessionRegistry {
   return registry;
 }
 
+/**
+ * Awaits any in-flight `heldBodyJournal` write up to `timeoutMs`, clearing its
+ * timer on settle so review/reload/teardown paths never stall past main's IPC
+ * deadline or leak timers.
+ */
+export function boundedFlushHeldBodyJournal(
+  targetRegistry: OpenEpicSessionRegistry,
+  timeoutMs: number,
+): Promise<void> {
+  return new Promise<void>((resolve) => {
+    const timer = globalThis.setTimeout(resolve, timeoutMs);
+    const done = (): void => {
+      globalThis.clearTimeout(timer);
+      resolve();
+    };
+    void targetRegistry.flushHeldBodyJournal().then(done, done);
+  });
+}
+
 export function getEpicSessionHostId(epicId: string): string | null {
   const handle = registry.peek(epicId);
   return handle === null ? null : getEpicSessionHandleHostId(handle);
@@ -323,8 +354,9 @@ interface LiveSessionSnapshotCache<T> {
  *
  * Both public live-session readers share this: canonicalize, bind a store
  * listener per `registry.peek(epicId)`, rebind on every registry emission,
- * then cache the projection on a `JSON.stringify` signature. Only the
- * projection differs.
+ * then cache the projection on its signature: a `JSON.stringify` of the
+ * answer, or a version the projector bumps only when its answer changes. Only
+ * the projection differs.
  */
 function useEpicReadLiveSessionSnapshot<T>(
   epicIds: ReadonlyArray<string>,
@@ -384,27 +416,60 @@ function useEpicReadLiveSessionSnapshot<T>(
   return useSyncExternalStore(subscribe, getSnapshot, getServerSnapshot);
 }
 
-function projectLiveChatEpicIds(
+type LiveChatRecord = LiveSessionSnapshotCache<
+  Readonly<Record<string, string>>
+>;
+
+/**
+ * The record of `entries` (a later pair wins for a repeated chat id), keyed in
+ * `localeCompare` order. A large task's live sessions hold thousands of chats
+ * and every store write re-asks, so the previous record is returned whole while
+ * it already says the same, and only a changed answer is sorted.
+ */
+function projectLiveChatRecord(
+  previous: LiveChatRecord | null,
+  entries: ReadonlyArray<readonly [string, string]>,
+  nextSignature: () => string,
+): LiveChatRecord {
+  const byChat = new Map(entries);
+  if (previous !== null && sameChatRecord(previous.snapshot, byChat)) {
+    return previous;
+  }
+  const snapshot: Readonly<Record<string, string>> = Object.fromEntries(
+    [...byChat].sort(([left], [right]) => left.localeCompare(right)),
+  );
+  return { signature: nextSignature(), snapshot };
+}
+
+function sameChatRecord(
+  record: Readonly<Record<string, string>>,
+  byChat: ReadonlyMap<string, string>,
+): boolean {
+  if (Object.keys(record).length !== byChat.size) return false;
+  for (const [chatId, value] of byChat) {
+    if (!Object.hasOwn(record, chatId) || record[chatId] !== value) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function liveChatEpicEntries(
   canonicalEpicIds: ReadonlyArray<string>,
-): LiveSessionSnapshotCache<Readonly<Record<string, string>>> {
-  const entries = canonicalEpicIds.flatMap((epicId) =>
+): Array<readonly [string, string]> {
+  return canonicalEpicIds.flatMap((epicId) =>
     (registry.peek(epicId)?.store.getState().chats.allIds ?? []).map(
       (chatId): readonly [string, string] => [chatId, epicId],
     ),
   );
-  entries.sort(([left], [right]) => left.localeCompare(right));
-  const snapshot: Readonly<Record<string, string>> =
-    Object.fromEntries(entries);
-  return { signature: JSON.stringify(entries), snapshot };
 }
 
 function createLiveChatProjector() {
   let previousHandles: ReadonlyArray<unknown> = [];
   let previousIds: ReadonlyArray<ReadonlyArray<string> | undefined> = [];
   let previousEpicIds: ReadonlyArray<string> = [];
-  let previous: LiveSessionSnapshotCache<
-    Readonly<Record<string, string>>
-  > | null = null;
+  let previous: LiveChatRecord | null = null;
+  let version = 0;
   return (ids: ReadonlyArray<string>) => {
     const handles = ids.map((id) => registry.peek(id));
     const allIds = handles.map(
@@ -424,7 +489,10 @@ function createLiveChatProjector() {
     previousHandles = handles;
     previousIds = allIds;
     previousEpicIds = ids;
-    previous = projectLiveChatEpicIds(ids);
+    previous = projectLiveChatRecord(previous, liveChatEpicEntries(ids), () => {
+      version += 1;
+      return `live-chat-epic:${String(version)}`;
+    });
     return previous;
   };
 }
@@ -450,10 +518,10 @@ export function useLiveChatEpicIdsForEpics(
   );
 }
 
-function projectLiveChatHostIds(
+function liveChatHostEntries(
   canonicalEpicIds: ReadonlyArray<string>,
-): LiveSessionSnapshotCache<Readonly<Record<string, string>>> {
-  const entries = canonicalEpicIds.flatMap((epicId) => {
+): Array<readonly [string, string]> {
+  return canonicalEpicIds.flatMap((epicId) => {
     const chats = registry.peek(epicId)?.store.getState().chats;
     if (chats === undefined) return [];
     return chats.allIds.flatMap((chatId): Array<readonly [string, string]> => {
@@ -463,19 +531,42 @@ function projectLiveChatHostIds(
       return hostId === null ? [] : [[chatId, hostId]];
     });
   });
-  entries.sort(([left], [right]) => left.localeCompare(right));
-  const snapshot: Readonly<Record<string, string>> =
-    Object.fromEntries(entries);
-  return { signature: JSON.stringify(entries), snapshot };
+}
+
+/**
+ * Whether `previous` already holds every chat's host, given chat lists that
+ * have not changed since it was built. Conservative: a chat id repeated across
+ * sessions answers false, and the caller rebuilds.
+ */
+function holdsLiveChatHosts(
+  previous: LiveChatRecord,
+  chatsList: ReadonlyArray<ChatsSlice | undefined>,
+): boolean {
+  const record = previous.snapshot;
+  for (const chats of chatsList) {
+    if (chats === undefined) continue;
+    for (const chatId of chats.allIds) {
+      const hostId = Object.hasOwn(chats.byId, chatId)
+        ? chats.byId[chatId].hostId
+        : null;
+      if (
+        hostId === null
+          ? Object.hasOwn(record, chatId)
+          : !Object.hasOwn(record, chatId) || record[chatId] !== hostId
+      ) {
+        return false;
+      }
+    }
+  }
+  return true;
 }
 
 function createLiveChatHostProjector() {
   let previousHandles: ReadonlyArray<unknown> = [];
-  let previousChats: ReadonlyArray<unknown> = [];
+  let previousChats: ReadonlyArray<ChatsSlice | undefined> = [];
   let previousEpicIds: ReadonlyArray<string> = [];
-  let previous: LiveSessionSnapshotCache<
-    Readonly<Record<string, string>>
-  > | null = null;
+  let previous: LiveChatRecord | null = null;
+  let version = 0;
   return (ids: ReadonlyArray<string>) => {
     const handles = ids.map((id) => registry.peek(id));
     const chats = handles.map((handle) => handle?.store.getState().chats);
@@ -490,10 +581,27 @@ function createLiveChatHostProjector() {
       )
     )
       return previous;
+    const sameIds =
+      previous !== null &&
+      handles.length === previousHandles.length &&
+      handles.every(
+        (handle, index) =>
+          ids[index] === previousEpicIds[index] &&
+          handle === previousHandles[index] &&
+          chats[index]?.allIds === previousChats[index]?.allIds,
+      );
     previousHandles = handles;
     previousChats = chats;
     previousEpicIds = ids;
-    previous = projectLiveChatHostIds(ids);
+    // A chat's projection moves far more often than the chat list does, and
+    // the hosts rarely move with it.
+    if (sameIds && previous !== null && holdsLiveChatHosts(previous, chats)) {
+      return previous;
+    }
+    previous = projectLiveChatRecord(previous, liveChatHostEntries(ids), () => {
+      version += 1;
+      return `live-chat-host:${String(version)}`;
+    });
     return previous;
   };
 }
@@ -778,26 +886,10 @@ export function useEpicLocalHomeReading(epicId: string): EpicLocalHomeReading {
 
 /**
  * True when the Epic session for `epicId` currently has unsynced edits
- * that the host has not yet proven coverage for. Called synchronously
- * from the tab-close handler to decide whether to pop the discard-
- * confirmation dialog.
+ * that the host has not yet proven coverage for.
  */
 export function epicHasUnsyncedEdits(epicId: string): boolean {
   return registry.hasUnsyncedEdits(epicId);
-}
-
-/**
- * The epics holding work that can NEVER reach a server.
- *
- * Distinct from {@link epicHasUnsyncedEdits}, which asks whether there is
- * unsynced work at all. This asks whether that work is still SAVEABLE, and it
- * is the only honest basis for destroying it without asking: a dirty live
- * session drains through its transport, a buffer retained across a host
- * re-point had `detachTransport()` called on it and no epic `Y.Doc` has local
- * persistence anywhere, so the transport was its only route out.
- */
-export function unsyncableWork(): ReadonlyArray<UnsyncedEditsEntry> {
-  return registry.unsyncableWork();
 }
 
 /**
@@ -813,41 +905,16 @@ export function drainEpicUnsyncedEdits(epicId: string): void {
 }
 
 /**
- * The person discarded this task's unsaved words: Discard on the close of its
- * last tab in this window, or Discard and move. The words kept on the device
+ * The person discarded this task's unsaved words: Discard and move. The words kept on the device
  * go with them. Any other way a tab leaves keeps them for the next open.
  */
 export function discardEpicDeviceCopy(epicId: string): void {
+  registry.discardCanvasEdits(epicId);
   registry.discardHeldBodies(epicId);
 }
 
-/**
- * {@link discardEpicDeviceCopy} for a confirmed close of `tabId`, when it is
- * the task's last open tab in this window. With another tab still open the
- * session and its words stay, so the device copy does too.
- */
-export function discardEpicDeviceCopyOnClose(
-  epicId: string,
-  tabId: string,
-): void {
-  const state = useEpicCanvasStore.getState();
-  const stillOpen = state.openTabOrder.some(
-    (openTabId) =>
-      openTabId !== tabId && state.tabsById[openTabId]?.epicId === epicId,
-  );
-  if (!stillOpen) discardEpicDeviceCopy(epicId);
-}
-
-/**
- * Release (forcibly dispose) the Epic session for `epicId`. Called when the
- * user closes a tab in the strip.
- */
+/** Release after the last tab has moved to another window. */
 export function releaseOpenEpicSession(epicId: string): void {
-  // Tab close is the one release path where a decision was offered: the close
-  // confirmation reads `epicHasUnsyncedEdits`, which covers retained buffers,
-  // so reaching here means the user has already answered for them too.
-  // The user was ASKED about these edits, so the live handle goes with them:
-  // "discard" is the answer to a question, not an involuntary teardown.
   registry.release(epicId, "discard", null);
 }
 
@@ -861,12 +928,7 @@ export function releaseOpenEpicSession(epicId: string): void {
  * wrapper exists, and it is the only thing standing between an epic-keyed
  * registry and a tab-keyed UI.
  *
- * `retainedBuffers` is explicit at every call because the two answers are not
- * interchangeable. `"discard"` belongs to paths where the user was ASKED - the
- * close confirmation reads `epicHasUnsyncedEdits`, which covers retentions, so
- * arriving there means they answered for them. `"keep"` belongs to involuntary
- * paths, where nothing was shown and dropping the buffer would be a silent
- * loss.
+ * Callers choose how to handle preexisting retained buffers at this boundary.
  */
 export function releaseOpenEpicSessionIfUnused(
   epicId: string,

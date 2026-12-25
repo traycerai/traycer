@@ -1,9 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { landingDraftKey } from "@/lib/persist/keys";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 
 /** jsdom's localStorage quota, in UTF-16 code units (keys and values). */
 const QUOTA = 5_000_000;
 const FILLER_KEY = "unrelated-origin-data";
+const BROWSER_OWNER = "full-origin-test-owner";
 
 function text(value: string): JsonContent {
   return {
@@ -22,9 +24,26 @@ function storedUnits(): number {
   return units;
 }
 
-beforeEach(() => {
+async function coldStore() {
+  vi.resetModules();
+  const auth = await import("@/stores/auth/auth-store");
+  auth.useAuthStore.setState({
+    status: "signed-in",
+    profile: { userId: BROWSER_OWNER, userName: BROWSER_OWNER, email: "" },
+    contextMetadata: { userId: BROWSER_OWNER, username: BROWSER_OWNER },
+  });
+  return import("@/stores/home/landing-draft-store");
+}
+
+beforeEach(async () => {
   window.localStorage.clear();
   vi.resetModules();
+  const auth = await import("@/stores/auth/auth-store");
+  auth.useAuthStore.setState({
+    status: "signed-in",
+    profile: { userId: BROWSER_OWNER, userName: BROWSER_OWNER, email: "" },
+    contextMetadata: { userId: BROWSER_OWNER, username: BROWSER_OWNER },
+  });
 });
 
 afterEach(() => {
@@ -33,7 +52,7 @@ afterEach(() => {
 });
 
 describe("the landing draft store on a full origin", () => {
-  it("loads all eight saved open rows with one open though the flags no longer fit", async () => {
+  it("loads all eight saved open rows when the origin is full", async () => {
     const seed = await import("@/stores/home/landing-draft-store");
     const rows = Array.from({ length: 8 }, (_, index) => ({
       id: `saved-${String(index)}`,
@@ -52,7 +71,7 @@ describe("the landing draft store on a full origin", () => {
       supersedes: null,
       publication: null,
     }));
-    const persistKey = seed.LANDING_DRAFT_PERSIST_KEY;
+    const persistKey = landingDraftKey(BROWSER_OWNER);
     const payload = JSON.stringify({
       state: {
         drafts: rows,
@@ -74,6 +93,12 @@ describe("the landing draft store on a full origin", () => {
       window.localStorage.setItem(persistKey, `${payload}${" ".repeat(50)}`),
     ).toThrow();
     vi.resetModules();
+    const coldAuth = await import("@/stores/auth/auth-store");
+    coldAuth.useAuthStore.setState({
+      status: "signed-in",
+      profile: { userId: BROWSER_OWNER, userName: BROWSER_OWNER, email: "" },
+      contextMetadata: { userId: BROWSER_OWNER, username: BROWSER_OWNER },
+    });
 
     const cold = await import("@/stores/home/landing-draft-store");
 
@@ -84,6 +109,196 @@ describe("the landing draft store on a full origin", () => {
     expect(drafts.filter(cold.isOpenLandingDraft)).toHaveLength(1);
     for (const draft of drafts) {
       expect(draft.content).toEqual(rows[Number(draft.id.slice(-1))].content);
+    }
+  });
+
+  it("keeps 300 shared typed rows readable when the account copy barely fits", async () => {
+    const seed = await import("@/stores/home/landing-draft-store");
+    const rows = Array.from({ length: 300 }, (_, index) => ({
+      id: `legacy-${String(index)}`,
+      content: text(`legacy text ${String(index)}`),
+      selection: null,
+      lastTouchedAt: index,
+      settings: null,
+      workspace: seed.emptyLandingDraftWorkspaceSnapshot(),
+      ...seed.freshLandingMirrorState(),
+      adoption: { state: "unadopted" as const },
+      hostRevision: 0,
+      generation: 1,
+      syncedGeneration: 0,
+      ownerHostId: null,
+      origin: null,
+      supersedes: null,
+      publication: null,
+      closed: false,
+    }));
+    const shared = JSON.stringify({
+      state: {
+        drafts: rows,
+        omittedDrafts: [],
+        activeDraftId: null,
+        resumeDraftId: null,
+      },
+      version: seed.useLandingDraftStore.persist.getOptions().version,
+    });
+    window.localStorage.setItem(seed.LANDING_DRAFT_PERSIST_KEY, shared);
+    const spareAfterCopy = 1_500;
+    const fill =
+      QUOTA -
+      storedUnits() -
+      FILLER_KEY.length -
+      shared.length -
+      spareAfterCopy;
+    window.localStorage.setItem(FILLER_KEY, "x".repeat(fill));
+    expect(QUOTA - storedUnits()).toBe(shared.length + spareAfterCopy);
+
+    vi.resetModules();
+    const coldAuth = await import("@/stores/auth/auth-store");
+    coldAuth.useAuthStore.setState({
+      status: "signed-in",
+      profile: { userId: BROWSER_OWNER, userName: BROWSER_OWNER, email: "" },
+      contextMetadata: { userId: BROWSER_OWNER, username: BROWSER_OWNER },
+    });
+    const cold = await import("@/stores/home/landing-draft-store");
+    const drafts = cold.useLandingDraftStore.getState().drafts;
+    expect(drafts).toHaveLength(300);
+    expect(drafts.filter(cold.isOpenLandingDraft)).toHaveLength(1);
+    expect(drafts.find(({ id }) => id === "legacy-299")?.content).toEqual(
+      text("legacy text 299"),
+    );
+    expect(
+      window.localStorage.getItem(seed.LANDING_DRAFT_PERSIST_KEY),
+    ).toBeNull();
+    expect(
+      window.localStorage.getItem(landingDraftKey(BROWSER_OWNER)),
+    ).not.toBeNull();
+
+    cold.useLandingDraftStore
+      .getState()
+      .setDraftContent("legacy-299", text("saved after adoption"), null);
+    const afterOrdinaryWrite = await coldStore();
+    expect(
+      afterOrdinaryWrite.useLandingDraftStore.getState().drafts,
+    ).toHaveLength(300);
+    expect(
+      afterOrdinaryWrite.useLandingDraftStore
+        .getState()
+        .drafts.filter(afterOrdinaryWrite.isOpenLandingDraft),
+    ).toHaveLength(1);
+    expect(
+      afterOrdinaryWrite.useLandingDraftStore
+        .getState()
+        .drafts.find(({ id }) => id === "legacy-299")?.content,
+    ).toEqual(text("saved after adoption"));
+  });
+
+  it("keeps a new task's longer text after unsynced shared rows are adopted", async () => {
+    const seed = await import("@/stores/home/landing-draft-store");
+    const rows = Array.from({ length: 300 }, (_, index) => ({
+      id: `unsynced-legacy-${String(index)}`,
+      content: text(`legacy text ${String(index)}`),
+      selection: null,
+      lastTouchedAt: index,
+      settings: null,
+      workspace: seed.emptyLandingDraftWorkspaceSnapshot(),
+      ...seed.freshLandingMirrorState(),
+      adoption: { state: "unadopted" as const },
+      hostRevision: 0,
+      generation: 1,
+      syncedGeneration: 0,
+      ownerHostId: null,
+      origin: null,
+      supersedes: null,
+      publication: null,
+    }));
+    const shared = JSON.stringify({
+      state: {
+        drafts: rows,
+        omittedDrafts: [],
+        activeDraftId: null,
+        resumeDraftId: null,
+      },
+      version: seed.useLandingDraftStore.persist.getOptions().version,
+    });
+    window.localStorage.setItem(seed.LANDING_DRAFT_PERSIST_KEY, shared);
+    const loaded = await coldStore();
+    expect(loaded.useLandingDraftStore.getState().drafts).toHaveLength(300);
+    expect(
+      window.localStorage.getItem(seed.LANDING_DRAFT_PERSIST_KEY),
+    ).toBeNull();
+    const accountKey = landingDraftKey(BROWSER_OWNER);
+    const accountPayload = window.localStorage.getItem(accountKey);
+    if (accountPayload === null)
+      throw new Error("expected the account's landing draft entry");
+    const accountState: unknown = JSON.parse(accountPayload);
+    if (
+      typeof accountState !== "object" ||
+      accountState === null ||
+      !("state" in accountState) ||
+      typeof accountState.state !== "object" ||
+      accountState.state === null ||
+      !("drafts" in accountState.state) ||
+      !Array.isArray(accountState.state.drafts)
+    ) {
+      throw new Error("expected the account entry to hold its draft rows");
+    }
+    expect(accountState.state.drafts).toHaveLength(300);
+    const availableUnits = 20_000;
+    const fill = QUOTA - storedUnits() - FILLER_KEY.length - availableUnits;
+    window.localStorage.setItem(FILLER_KEY, "x".repeat(fill));
+    expect(QUOTA - storedUnits()).toBe(availableUnits);
+    expect(availableUnits).toBeLessThan(shared.length / 2);
+
+    const store = loaded.useLandingDraftStore.getState();
+    const newTaskId = store.createDraft(null);
+    store.setDraftIntro(newTaskId, {
+      kind: "task",
+      environment: {
+        id: "personal",
+        bucket: "personal",
+        ownerId: null,
+        hostId: null,
+      },
+      badgeColor: null,
+      openedAt: 1,
+      accountId: BROWSER_OWNER,
+      hostId: null,
+    });
+    expect(() =>
+      store.setDraftContent(newTaskId, text("before"), null),
+    ).not.toThrow();
+
+    for (const row of rows) {
+      expect(() =>
+        loaded.adoptLandingDraft(row.id, "placement-host"),
+      ).not.toThrow();
+    }
+    expect(() =>
+      loaded.useLandingDraftStore
+        .getState()
+        .setDraftContent(newTaskId, text("before and after adoption"), null),
+    ).not.toThrow();
+    for (const row of rows) {
+      expect(
+        loaded.useLandingDraftStore
+          .getState()
+          .drafts.find(({ id }) => id === row.id)?.adoption,
+      ).toEqual({ state: "adopted", hostId: "placement-host" });
+    }
+
+    const reloaded = await coldStore();
+    const finalRows = reloaded.useLandingDraftStore.getState().drafts;
+    expect(finalRows).toHaveLength(301);
+    expect(finalRows.find(({ id }) => id === newTaskId)?.content).toEqual(
+      text("before and after adoption"),
+    );
+    for (const row of rows) {
+      const finalRow = finalRows.find(({ id }) => id === row.id);
+      expect(finalRow?.content).toEqual(row.content);
+      expect(finalRow?.adoption).toEqual({
+        state: "adopted",
+        hostId: "placement-host",
+      });
     }
   });
 });

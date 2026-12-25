@@ -1,5 +1,4 @@
 import { type ReactNode } from "react";
-import { QueryClient } from "@tanstack/react-query";
 import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import type { EarlyMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
 import type { CloudChatSummaryV13 } from "@traycer/protocol/host/epic/cloud-chat-kind";
@@ -30,6 +29,7 @@ import {
 } from "./chat-tree-fixture-session";
 import "@/lib/theme-applier";
 import "@/index.css";
+import { createPageQueryClient } from "./page-query-client";
 
 /**
  * A TASK WHOSE ONLY CHATS ARE A TEAMMATE'S, none of them labelled yet, in
@@ -38,9 +38,8 @@ import "@/index.css";
  * The real Bots tab of the task panel, with no bot of the
  * viewer's own, over the rows the task's `epic.listCloudChats` answers: one
  * top-level chat of a teammate whose computer states no kind for it, and 46
- * chats under it, 44 of them archived. The list is answered on a computer
- * that states kinds, and the teammate list is the product's own hook
- * (`useTeammateTaskBots`) over that answer.
+ * chats under it, 44 of them archived. The teammate list is the product's own
+ * hook (`useTeammateTaskBots`) over that answer.
  *
  * `window.__teammateUnlabelledProbe` only says the page is ready.
  */
@@ -106,7 +105,6 @@ const CLOUD_ROWS: ReadonlyArray<CloudChatSummaryV13> = [
   ),
 ];
 
-// The computer answers `epic.listCloudChats` at the minor that carries kinds.
 recordNegotiatedHostManifest(
   HOST_ID,
   manifestOf(BRANCH_COMPUTER_METHODS, {
@@ -114,9 +112,7 @@ recordNegotiatedHostManifest(
   }),
 );
 
-const queryClient = new QueryClient({
-  defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
-});
+const queryClient = createPageQueryClient();
 const HOST_CLIENT = createFixtureSessionHostClient({
   queryClient,
   requestId: () => "task-panel-teammate-unlabelled",

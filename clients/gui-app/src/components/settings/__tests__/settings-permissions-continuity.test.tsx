@@ -82,8 +82,10 @@ vi.mock("@/components/settings/panels/providers-settings-panel", () => ({
   ProvidersSettingsPanel: (): ReactNode => (
     <div data-testid="providers-panel-probe" />
   ),
-  McpServersSettingsPanel: (): ReactNode => null,
   SkillsSettingsPanel: (): ReactNode => null,
+}));
+vi.mock("@/components/settings/environment/environment-mcp-servers", () => ({
+  McpServersSettingsPanel: (): ReactNode => null,
 }));
 // The Providers probe stands in for a Personal page. The status frame has
 // its own suite (`personal/__tests__/personal-page-frame.test.tsx`).
@@ -98,7 +100,7 @@ vi.mock("@/components/settings/personal/personal-page-frame", () => ({
 // Every section mounts the pick's upkeep, which reads the window's host scope
 // and the account's queries; it has its own cases (`local-move-page.test.tsx`)
 // and this file holds the pick fixed.
-vi.mock("@/components/settings/environment-picker", () => ({
+vi.mock("@/components/settings/environment/environment-pick-upkeep", () => ({
   EnvironmentPickUpkeep: () => null,
 }));
 

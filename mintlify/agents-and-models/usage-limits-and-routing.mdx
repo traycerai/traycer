@@ -37,7 +37,7 @@ If Claude Code shows **Usage limits unavailable - the CLI isn’t signed in**, s
 
 The status bar at the bottom of the window shows one reading per provider that reports a limit, with the percentage used or remaining and when the limit resets. Click it to open the [Usage limits](#usage-limits-popover) popover.
 
-What the readings show, and whether they sit in the status bar or the header, are set in [Layout](/settings/layout).
+What the readings show, and whether they sit in the status bar or the header, are set in [Customization](/settings/appearance#layout) › **Layout**.
 
 ### Usage Limits Popover
 
@@ -48,7 +48,7 @@ Press **⌘⇧U / Ctrl+Shift+U** to open **Usage limits**, or click the usage re
 - **Refresh all** re-reads every provider. A provider's own tab has a refresh button for that provider alone.
 - The eye button on an account shows or hides it in the status bar.
 - **Manage provider** opens that provider in [Providers](/settings/providers).
-- The settings button at the bottom opens the status bar settings in [Layout](/settings/layout).
+- The settings button at the bottom opens the status bar settings in [Customization](/settings/appearance#layout) › **Layout**.
 - The **Traycer** tab shows your Traycer plan and usage, for your personal account and each team. The tab requires a paid plan or active credit bundle on at least one personal or team account, and **Traycer Inference** enabled for the selected host in [Providers](/settings/providers).
 
 If you use more than one host, pick the host at the top of the popover. You can resize the popover by dragging its edges.
@@ -89,14 +89,14 @@ Costs are estimated from the providers' published prices, so they can differ fro
 
 ## Automatic Model Routing
 
-When a rate limit or another provider problem blocks an agent's turn, Traycer can recover for you. With **Route automatically** on, it works through your plan:
+When a rate limit or another provider problem blocks an agent's turn, Traycer can recover for you. With **Model routing** on, it works through your steps:
 
 1. Try another account on the same provider.
-2. Try an equivalent model on another provider.
+2. Try the next model in the tier.
 3. Wait for the limit to reset, if the provider says when.
 4. Notify you.
 
-**Route automatically** is on by default, and a host that already has saved routing settings keeps them. A switch uses the other account's plan or credits. It applies to agents using the message interface on the host you set it for. You set it up, reorder the steps, and choose which models count as equivalent in [Model routing](/settings/model-routing).
+**Model routing** is on by default. Your saved tiers and order of steps are kept. Steps you had set for a single problem no longer apply, so a problem you had turned off can switch again. A switch uses the plan or credits of the account it moves to, which can be the same account when only the model changes. It applies to agents using the message interface. You reorder the steps and set up tiers in [Model routing](/settings/model-routing).
 
 A switch starts a new agent session from the agent's history and retries the blocked message there. Messages waiting to run move with it.
 
@@ -111,7 +111,7 @@ Right-click an agent’s tab and open **On a usage limit or error**:
 | **Follow the device routing** | Uses the host’s [Model routing settings](/settings/model-routing). This is the default. |
 | **Wait it out here** | Keeps this agent on its current provider, account and model. When a usage limit gives a reset time within the host’s longest wait, the agent waits and retries there instead of switching. |
 
-**Wait it out here** works even when **Route automatically** is off. It still uses the host’s cancellation countdown and longest-wait limit. If waiting cannot help, Traycer notifies you instead of switching.
+**Wait it out here** works even when model routing is off. It still uses the host’s cancellation countdown and longest-wait limit. If waiting cannot help, Traycer notifies you instead of switching.
 
 The menu requires a current Host. It is disabled for an agent you do not own or that has not saved its run settings yet.
 
@@ -129,7 +129,7 @@ The card has no close button. It goes away when you answer it or when routing fi
 
 ### The Switch Countdown
 
-Before Traycer switches or starts waiting, the headline counts down. The countdown is 15 seconds by default.
+Before Traycer switches or starts waiting, the headline counts down. The countdown is 15 seconds.
 
 | Next step | Headline | Buttons |
 | --- | --- | --- |
@@ -162,7 +162,7 @@ When the original account's limit resets, what happens depends on your setting. 
 - **Switch back** moves the agent back from your next message on, along with messages waiting to run. It starts a new agent session from the agent's history.
 - **Stay on** _account_ keeps the agent where it is.
 
-You can make Traycer switch back automatically, or always stay, in [Model routing](/settings/model-routing#behavior).
+You can make Traycer switch back automatically, or always stay, in [Model routing](/settings/model-routing#when-the-first-model-is-available-again).
 
 ### When a Turn Fails
 
@@ -183,7 +183,7 @@ If the failure also blocks waiting messages, the [Message Queue](/panels/agents/
 If routing tries every step in your plan and none of them works, the failed turn's error becomes a single card. It shows what happened and a numbered list of what Traycer tried, such as "Switched to Sonnet 5 · Work" or "Waited until 3:00 PM for Personal", or "Nothing could be tried" when no step could run. The card offers the same **Retry**, **Switch to…** and **Wait until** buttons. Its gear opens Model routing settings, and its report button files a bug report with the full routing details.
 
 <Note>
-  Turning **Route automatically** off stops new switches and waits for agents
+  Turning **Model routing** off stops new switches and waits for agents
   following device routing. An agent set to **Wait it out here** can still wait
   for a usage-limit reset and retry on its current account. Agents already
   switching or waiting carry on; stop them from the card in the conversation. Your

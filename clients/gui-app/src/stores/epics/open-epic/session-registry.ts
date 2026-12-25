@@ -1,5 +1,7 @@
 import { HELD_BODY_RESTORE_HOLD_MS } from "./held-body-restore-hold";
+import type { ArtifactRecord } from "./artifact-record";
 import { OwedBodyWork } from "./runtime/worker/owed-body-work";
+import { OwnBodyEdits } from "./runtime/worker/own-body-edits";
 import type {
   OpenEpicState,
   OpenEpicStoreHandle,
@@ -55,7 +57,6 @@ import { appLogger, describeLogError } from "@/lib/logger";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { getRetentionProfile } from "@/stores/replica-memory/retention-profile";
 import { epicHoldsUnsavedDraft } from "@/lib/epics/epic-draft-guard";
-import { useSyncExternalStore } from "react";
 import {
   agentActivityPlaneAnswers,
   agentActivityPlaneCoversHost,
@@ -282,10 +283,17 @@ export function isEpicSessionHandleDead(handle: OpenEpicStoreHandle): boolean {
  */
 const EPIC_SESSION_SCOPE = "epic";
 
-interface PoolReplacementWrite {
+export interface PoolReplacementWrite {
   readonly command: AdoptedCommand<EpicWriteCommandIntent>;
   readonly dispatch: PoolReplacementWriteEvidence["dispatch"];
   readonly baseline: PoolReplacementWriteEvidence["baseline"];
+  /**
+   * See `PoolReplacementWriteEvidence.ended`. An ended write keeps its waiter
+   * here: only what its end tells the writes behind it moves.
+   */
+  readonly ended: PoolReplacementWriteEvidence["ended"];
+  /** See `PoolReplacementWriteEvidence.confirmed`. */
+  readonly confirmed: PoolReplacementWriteEvidence["confirmed"];
 }
 
 /**
@@ -313,16 +321,15 @@ function collectPoolReplacementWrites(
       .map((entry) => [entry.command.commandId, entry]),
   );
   const writes: PoolReplacementWrite[] = [];
-  for (const { commandId, dispatch, baseline } of evidence) {
-    const projected = commands.get(commandId);
-    const command = projected ?? preparing.get(commandId)?.command;
+  // Each write the fence listed, from its evidence: the person may have
+  // dismissed one that ended since.
+  for (const entry of evidence) {
+    const { commandId } = entry.command;
     preparing.delete(commandId);
-    if (
-      command !== undefined &&
-      (projected === undefined || projected.state === "pending")
-    ) {
-      writes.push({ command, dispatch, baseline });
-    }
+    writes.push({
+      ...entry,
+      command: commands.get(commandId) ?? entry.command,
+    });
   }
   for (const { command, activationPosted } of preparing.values()) {
     const projected = commands.get(command.commandId);
@@ -333,6 +340,8 @@ function collectPoolReplacementWrites(
       command,
       dispatch: activationPosted ? "sent-or-possibly-sent" : "not-sent",
       baseline: null,
+      ended: null,
+      confirmed: [],
     });
   }
   return writes;
@@ -356,7 +365,6 @@ interface HeldBodyRestoreState {
   readonly pending: Set<HeldBodyClaim>;
   read: {
     readonly gate: Promise<void>;
-    readonly done: Promise<void>;
     failed: boolean;
   } | null;
   again: boolean;
@@ -718,31 +726,8 @@ export interface UnsyncedEditsEntry {
   readonly unsyncable: boolean;
 }
 
-/**
- * The walk's own row.
- *
- * `unsyncable` used to be INTERNAL here, off the wire on purpose, because the
- * hops that rebuild the entry as a fresh object literal would each have
- * dropped an added field silently. Those hops are now enumerated on the field
- * itself and moved with it; the reason the exclusion existed - no main-side
- * consumer needed durability - stopped holding when `installUpdate()` had to
- * ask about other windows.
- *
- * The row type stays distinct anyway, because the WALK still has facts the
- * wire does not need, and because a name for "the row before it is narrowed"
- * is what keeps `toWireEntry` an explicit projection rather than a spread.
- */
-export interface UnsyncedExitRow extends UnsyncedEditsEntry {
-  readonly workRevision: string;
-}
-
-type UnsyncedRow = UnsyncedExitRow;
-
-const rendererWorkIdentity = globalThis.crypto.randomUUID();
-
 function liveWorkRevision(state: OpenEpicState): string {
   return JSON.stringify([
-    rendererWorkIdentity,
     state.ingestFenceIdentity,
     state.localRootEditRevision,
     state.localBodyEditRevision,
@@ -752,36 +737,12 @@ function liveWorkRevision(state: OpenEpicState): string {
   ]);
 }
 
-function toWireEntry(row: UnsyncedRow): UnsyncedEditsEntry {
-  return {
-    epicId: row.epicId,
-    title: row.title,
-    queueSize: row.queueSize,
-    isDirty: row.isDirty,
-    unsyncable: row.unsyncable,
-  };
-}
-
-/**
- * A dirty session preserved across a host re-point (F10).
- *
- * Below protocol `@1.2` the host sends no `roomId`, so the cross-host document
- * merge is unreachable and `replaceMounted` would otherwise destroy the
- * outgoing handle's unsynced edits outright. Retaining it keeps the user's work
- * addressable until they are actually offered a decision about it.
- *
- * The handle here has had `detachTransport()` called on it: it holds a live
- * `Y.Doc` and no socket. Its store is frozen at retention time, which is why
- * `queueSize` is captured on the record rather than read back through the
- * store - a merge has to be able to sum it.
- */
+/** A detached handle that still owns work the person may recover or discard. */
 interface RetainedUnsyncedBuffer {
   readonly epicId: string;
   /**
    * The construction stamp of the handle that was retained - the host it was
-   * built for. Never substituted: a retention whose stamp is unknown is kept
-   * separate rather than given a placeholder, because the merge decision keys
-   * on this and a placeholder would merge two different hosts' buffers.
+   * built for. An unknown stamp stays unknown.
    */
   readonly hostStamp: string | null;
   /**
@@ -796,8 +757,7 @@ interface RetainedUnsyncedBuffer {
   readonly keepsBodyCarrySource: boolean;
   /** Coverage of released bodies that this retained source can still offer. */
   readonly coveredBodyWork: Map<string, OwedBodyWork>;
-  /** Summed on merge; frozen otherwise. */
-  queueSize: number;
+  readonly queueSize: number;
 }
 
 /**
@@ -815,39 +775,28 @@ export interface RetainedHandleIdentity {
   readonly keepsBodyCarrySource?: true;
 }
 
-/**
- * What `replaceMounted` needs to know about the handle it is displacing: who
- * it was (for the retention's merge rules) and whether its edits ALREADY
- * reached the replacement.
- *
- * The second half exists because retention and the same-room document merge
- * are two answers to the same question, and only one of them can be right per
- * re-point. When both snapshots name the same room, `EpicSessionProvider`
- * applies the outgoing `Y.Doc` into the replacement under `LOCAL_ORIGIN`
- * FIRST, which makes those edits syncable again through the new handle's
- * transport. Retaining the outgoing handle as well leaves a second buffer
- * holding the same edits with no socket - one that can never observe the
- * acknowledgements the replacement is about to receive. `isDirty` on that
- * corpse never clears, so the epic is reported unsyncable forever and the
- * quit and update-install prompts keep naming work that synced long ago,
- * until the tab is closed or the buffer is explicitly discarded.
- *
- * So a transfer is a disposal, not a retention: the edits are not lost, they
- * are in the replacement. Retention stays the answer for the case it was
- * written for (F10) - a room swap, or a host below `@1.2` that sends no
- * `roomId` at all, where nothing was transferred and destroying the handle
- * would destroy the only copy.
- */
 export interface HeldArtifactBody {
   readonly artifactId: string;
   readonly source: OpenEpicStoreHandle;
+  /**
+   * What the held bytes are, from a source that reads its index lane, in
+   * order of evidence: the live record their writer was granted on; else the
+   * kind a tile showed the body as, the kind the words were typed in; else
+   * the source's pin answer. The two first can differ only for a tab opened
+   * as one kind whose artifact became another before its writer was
+   * granted; the grant is then what the words were written to. It is never
+   * the artifact's current state and never authority over it: adoption
+   * still needs a current live answer on the destination, of this kind. The
+   * source's lane closes with the move, so nothing else says what the bytes
+   * are. `null` for a source that reads its projection, read there as now.
+   */
+  readonly sourceRecord: ArtifactRecord | null;
   readonly binding: WriteBinding | undefined;
   readonly ownsBinding: () => boolean;
   readonly release: () => void;
 }
 
 export interface ReplacedHandleDisposition extends RetainedHandleIdentity {
-  readonly editsTransferredToReplacement: boolean;
   readonly heldBodies?: readonly HeldArtifactBody[];
   readonly poolRecovery?: true;
   /** The outgoing session's pending chat creations, read before the swap. */
@@ -878,38 +827,6 @@ function carryIntoSuccessor(
   }
   const shown = previous.store.getState();
   successorState.carryProvisionalRecords(shown.chats, shown.recordStandIns);
-}
-
-/**
- * The existing retention a new one should merge into, or `null` for none.
- *
- * **A merge requires positive proof on all three axes.** Same epic and same
- * host is not enough: an owner-identity rotation is only ever reachable on a
- * single host (the identity comparison returns "stable" whenever the reading
- * describes a different host), so two retentions straddling a rotation share
- * an epic and a stamp while belonging to different identities. Merging those
- * produces one buffer with no owner it can honestly flush to.
- *
- * A `null` on either side is absence of proof, not a match - including
- * `null === null`, which is why this cannot be a plain equality check. That
- * also keeps two retentions whose identity reading had not landed yet from
- * colliding on a shared "unknown" key. Costing an extra inert retention is the
- * safe direction; a wrong merge is not recoverable.
- */
-function findMergeTarget(
-  bucket: readonly RetainedUnsyncedBuffer[],
-  identity: RetainedHandleIdentity,
-): RetainedUnsyncedBuffer | null {
-  if (identity.hostStamp === null) return null;
-  if (identity.ownerIdentityKey === null) return null;
-  return (
-    bucket.find(
-      (buffer) =>
-        !buffer.keepsBodyCarrySource &&
-        buffer.hostStamp === identity.hostStamp &&
-        buffer.ownerIdentityKey === identity.ownerIdentityKey,
-    ) ?? null
-  );
 }
 
 /**
@@ -972,12 +889,23 @@ function handOnBodiesOnChain(
   if (onChain !== undefined) to.inheritBodiesOnChain?.(onChain);
 }
 
+/** A canvas whose edits its peer may still have to answer. The task's own store does not know them. */
+export interface CanvasEditsOwner {
+  readonly subscribe: (notify: () => void) => () => void;
+  /** Its peer has not answered them, so the canvas has to stay. */
+  readonly hasUnsentEdits: () => boolean;
+  /** Its peer has not even saved them, so closing now would lose them. */
+  readonly hasUnsavedEdits: () => boolean;
+  readonly discardUnsentEdits: () => void;
+}
+
 export class OpenEpicSessionRegistry {
   private readonly environment: RendererRuntimeEnvironment =
     createRendererRuntimeEnvironment();
   private readonly sessions: SessionRegistry<EpicRegistrySession>;
   /** Outstanding writes that hold a session, including uncommitted image bytes. */
   readonly owedWrites = new Map<string, number>();
+  private readonly canvases = new Map<string, Set<CanvasEditsOwner>>();
   private capExemptionEpisodes = new Map<string, EpicCapExemptionReason>();
   private readonly capExemptionSeenReasons = new Map<
     string,
@@ -1013,6 +941,12 @@ export class OpenEpicSessionRegistry {
     string,
     Map<string, RegistryBodyProgress>
   >();
+  /**
+   * This window's edits by task, then user and artifact. They outlive the
+   * custody record: what was placed on the way to one server is stated on the
+   * way back from it.
+   */
+  private readonly ownBodyEdits = new Map<string, Map<string, OwnBodyEdits>>();
   private readonly bodyCutObservers = new Map<
     OpenEpicStoreHandle,
     { unsubscribe: (() => void) | null }
@@ -1021,12 +955,6 @@ export class OpenEpicSessionRegistry {
     RendererBodyCutRef,
     OpenEpicStoreHandle
   >();
-  /**
-   * How many owed cuts each Epic has ever added. The revision of work only a
-   * cut still holds: it moves with new words and never as they are covered, so
-   * an exit answer does not go stale while the work drains.
-   */
-  private readonly bodyCutRevisions = new Map<string, number>();
   private readonly bodyProgressFences = new Set<string>();
   private readonly bodyHandoffs = new Set<string>();
   private readonly bodyHandoffWaiters = new Map<string, Set<() => void>>();
@@ -1040,6 +968,8 @@ export class OpenEpicSessionRegistry {
   >();
   private disposingBodyProgress = false;
   private readonly heldBodyJournal: HeldBodyJournal | null;
+  /** Body cuts still unstored after a bounded exit-review flush. */
+  private readonly stalledBodyCuts = new Set<RendererBodyCutRef>();
   /**
    * Set while cuts are retired for a reason other than a server covering them
    * or the person discarding them (a binding fence, an identity change): their
@@ -1048,37 +978,17 @@ export class OpenEpicSessionRegistry {
   private keepsHeldBodiesOnRetire = false;
   private readonly heldBodyRestores = new Map<string, HeldBodyRestoreState>();
   private readonly retained = new Map<string, RetainedUnsyncedBuffer[]>();
+  private readonly closing = new Map<string, () => void>();
   private retainedCount: number = 0;
   private retainedSoftCapLogged: boolean = false;
   private nextRetentionSeq: number = 0;
-  /**
-   * Bumped by `disposeAll` — the sign-out / user-switch boundary.
-   *
-   * A merge in flight (see {@link mergeRetainedThenDispose}) holds its source
-   * in NEITHER collection: it has left `sessions`, and it is not in `retained`
-   * because the whole point of the merge is that its edits went into the
-   * target. So neither teardown walk can see it, and a merge that fails after
-   * the walk would re-append a previous identity's handle into the registry
-   * that walk just cleared. These two counters are how the async tail learns
-   * that the world it was retaining into is gone.
-   */
+  /** The sign-out or viewer-change boundary. */
   private disposalGeneration: number = 0;
 
   /** Moves each time `disposeAll` ends the world its caller was reading. */
   getDisposalGeneration(): number {
     return this.disposalGeneration;
   }
-  /**
-   * The per-epic twin, bumped by `disposeRetainedForEpic` — tab close and the
-   * user's explicit discard.
-   *
-   * Separate from the global counter rather than folded into it, because the
-   * two have different blast radii and collapsing them would make a discard on
-   * one epic destroy an unrelated epic's in-flight edits. `disposeAll` is a
-   * security boundary and fences everything; a discard is one decision about
-   * one task and fences only that task.
-   */
-  private readonly epicDisposalGeneration = new Map<string, number>();
 
   constructor(options: OpenEpicSessionRegistryOptions) {
     this.heldBodyJournal = options.heldBodyJournal ?? null;
@@ -1087,8 +997,13 @@ export class OpenEpicSessionRegistry {
     this.heldBodyJournal?.observe({
       writerReleased: (account, epic) =>
         this.sessions.transact(() => this.retakeHeldBodies(account, epic)),
-      stored: () => this.sessions.notify(),
+      stored: () => {
+        this.clearStoredStalledBodyCuts();
+        this.sessions.notify();
+      },
+      faulted: () => this.sessions.notify(),
       cleared: () => {
+        this.stalledBodyCuts.clear();
         for (const state of this.heldBodyRestores.values()) {
           for (const claim of state.pending) claim.stop();
           state.pending.clear();
@@ -1135,8 +1050,10 @@ export class OpenEpicSessionRegistry {
         // An idle whole-session eviction ends its takeover scope.
         isEvictable: (session) =>
           !this.bodyProgress.has(session.epicId) &&
+          this.unsentCanvases(session.epicId).length === 0 &&
           holdsNothingToLose(session.handle.store.getState()),
         onBeforeDispose: (session, cause) => {
+          this.closing.get(session.epicId)?.();
           this.repointBodyProgress(session.epicId, null);
           if (cause !== "replaced") {
             this.capExemptionEpisodes.delete(session.epicId);
@@ -1220,6 +1137,54 @@ export class OpenEpicSessionRegistry {
     if (count > 0) this.owedWrites.set(epicId, count);
     else this.owedWrites.delete(epicId);
     this.sessions.notify();
+  }
+
+  /** Keep the canvas registered while its peer still owes an answer. */
+  holdCanvasEdits(epicId: string, canvas: CanvasEditsOwner): () => void {
+    const canvases = this.canvases.get(epicId) ?? new Set<CanvasEditsOwner>();
+    this.canvases.set(epicId, canvases.add(canvas));
+    let unsent = canvas.hasUnsentEdits();
+    let unsaved = canvas.hasUnsavedEdits();
+    const unsubscribe = canvas.subscribe(() => {
+      const wasUnsent = unsent;
+      const wasUnsaved = unsaved;
+      unsent = canvas.hasUnsentEdits();
+      unsaved = canvas.hasUnsavedEdits();
+      if (unsent !== wasUnsent || unsaved !== wasUnsaved)
+        this.sessions.notify();
+    });
+    return () => {
+      unsubscribe();
+      if (!canvases.delete(canvas)) return;
+      if (canvases.size === 0) this.canvases.delete(epicId);
+      if (unsent) this.sessions.notify();
+    };
+  }
+
+  private unsentCanvases(epicId: string): readonly CanvasEditsOwner[] {
+    return [...(this.canvases.get(epicId) ?? [])].filter((canvas) =>
+      canvas.hasUnsentEdits(),
+    );
+  }
+
+  /** The canvases to ask about: a computer that saved an edit sends it on by itself. */
+  private unsavedCanvases(epicId: string): readonly CanvasEditsOwner[] {
+    return this.unsentCanvases(epicId).filter((canvas) =>
+      canvas.hasUnsavedEdits(),
+    );
+  }
+
+  /** A write that no session of the task's own store holds. */
+  private owesWork(epicId: string, forExit: boolean): boolean {
+    return (
+      this.unsavedCanvases(epicId).length > 0 ||
+      (forExit && this.owedWrites.has(epicId))
+    );
+  }
+
+  discardCanvasEdits(epicId: string): void {
+    for (const canvas of this.unsentCanvases(epicId))
+      canvas.discardUnsentEdits();
   }
 
   private publishBodyProgress(epicId: string): void {
@@ -1364,6 +1329,20 @@ export class OpenEpicSessionRegistry {
     return port;
   }
 
+  private ownBodyEditsOf(
+    epicId: string,
+    artifactId: string,
+    userId: string,
+  ): OwnBodyEdits {
+    const key = JSON.stringify([userId, artifactId]);
+    const ofTask =
+      this.ownBodyEdits.get(epicId) ?? new Map<string, OwnBodyEdits>();
+    const own = ofTask.get(key) ?? new OwnBodyEdits();
+    ofTask.set(key, own);
+    this.ownBodyEdits.set(epicId, ofTask);
+    return own;
+  }
+
   private ensureBodyProgress(
     epicId: string,
     artifactId: string,
@@ -1395,6 +1374,7 @@ export class OpenEpicSessionRegistry {
       },
       retireCut: (covered) => {
         this.bodyCutOrigins.delete(covered);
+        this.stalledBodyCuts.delete(covered);
         if (!this.disposingBodyProgress && !this.keepsHeldBodiesOnRetire)
           this.heldBodyJournal?.release(covered);
         covered.retire();
@@ -1425,7 +1405,9 @@ export class OpenEpicSessionRegistry {
       },
     });
     const created: RegistryBodyProgress = {
-      work: coveredWork ?? new OwedBodyWork(),
+      work:
+        coveredWork ??
+        OwedBodyWork.on(this.ownBodyEditsOf(epicId, artifactId, userId)),
       userId,
       driver,
       heldBody: null,
@@ -1485,17 +1467,42 @@ export class OpenEpicSessionRegistry {
     if (live !== null && live.userId !== userId) return;
     const room = this.ensureBodyProgress(epicId, artifactId, userId);
     if (room === null) return;
-    this.bodyCutRevisions.set(
-      epicId,
-      (this.bodyCutRevisions.get(epicId) ?? 0) + 1,
-    );
     this.bodyCutOrigins.set(cut, handle);
     room.driver.add(cut);
-    this.heldBodyJournal?.hold(userId, epicId, cut);
+    if (this.heldBodyJournal !== null) {
+      this.heldBodyJournal.hold(userId, epicId, cut);
+      room.work.follow(cut, this.heldBodyJournal.placements(cut));
+    }
     this.updateBodyProgress(epicId, artifactId, room);
     room.driver.repoint(
       this.bodyProgressDestination(epicId, artifactId, room, live),
     );
+  }
+
+  /** Bounded: a device that does not answer does not keep edits from arriving. */
+  private notePlacing(
+    { epicId, userId }: OpenEpicStoreHandle,
+    artifactId: string,
+    docGuid: string,
+    waitMs: number,
+  ): Promise<void> | null {
+    if (userId === null || this.isBodyProgressFenced(epicId)) return null;
+    const noted = this.heldBodyJournal?.beginPlacing(
+      userId,
+      { epicId, artifactId },
+      docGuid,
+    );
+    if (!noted) return null;
+    const { promise, resolve } = Promise.withResolvers<void>();
+    const bound = this.environment.scheduler.schedule(waitMs, () => {
+      this.heldBodyJournal?.distrustPlaces(userId, epicId);
+      resolve();
+    });
+    void noted.finally(() => {
+      bound.cancel();
+      resolve();
+    });
+    return promise;
   }
 
   private applyBodyCutEvent(
@@ -1676,6 +1683,9 @@ export class OpenEpicSessionRegistry {
       unsubscribe: null,
     };
     this.bodyCutObservers.set(handle, observer);
+    handle.bindPlacingNotes?.((artifactId, docGuid, waitMs) =>
+      this.notePlacing(handle, artifactId, docGuid, waitMs),
+    );
     handle.bindOwedBodyWork?.((artifactId, sources, target, binding) => {
       if (
         handle.userId === null ||
@@ -1733,6 +1743,8 @@ export class OpenEpicSessionRegistry {
       if (state?.userId !== userId) return;
       for (const claim of state.pending) {
         if (claim.body.artifactId !== artifactId || !claim.deferred) continue;
+        // This session still asks which of the claim's edits arrived.
+        if (claim.handle === handle) continue;
         claim.deferred = false;
         claim.deadline =
           this.environment.clock.monotonicNow() + HELD_BODY_RESTORE_HOLD_MS;
@@ -1774,9 +1786,7 @@ export class OpenEpicSessionRegistry {
     if (!journal) return;
     const { epicId } = handle;
     const gate = Promise.withResolvers<void>();
-    const done = Promise.withResolvers<void>();
-    const read = { gate: gate.promise, done: done.promise, failed: false };
-    let failure: unknown;
+    const read = { gate: gate.promise, failed: false };
     const deadline = opening
       ? this.environment.clock.monotonicNow() + HELD_BODY_RESTORE_HOLD_MS
       : null;
@@ -1790,7 +1800,6 @@ export class OpenEpicSessionRegistry {
     );
     if (opening) handle.holdBodyInstallsUntil?.(gate.promise);
     state.read = read;
-    void done.promise.catch(() => undefined);
     void journal
       .take(state.userId, epicId)
       .then((bodies) => {
@@ -1815,17 +1824,12 @@ export class OpenEpicSessionRegistry {
             stop: () => undefined,
           };
           state.pending.add(claim);
-          this.bodyCutRevisions.set(
-            epicId,
-            (this.bodyCutRevisions.get(epicId) ?? 0) + 1,
-          );
           this.installClaim(state, claim, live);
         }
         this.sessions.notify();
       })
       .catch((cause: unknown) => {
         read.failed = true;
-        failure = cause;
         appLogger.warn(
           "[open-epic-session-registry] kept edits could not be read",
           { epicId, error: describeLogError(cause) },
@@ -1841,8 +1845,6 @@ export class OpenEpicSessionRegistry {
           this.retakeHeldBodies(state.userId, epicId);
         }
         this.sessions.notify();
-        if (read.failed) done.reject(failure);
-        else done.resolve();
       });
   }
 
@@ -1873,9 +1875,9 @@ export class OpenEpicSessionRegistry {
         Math.max(0, Math.round(claim.deadline - now)),
         () => {
           claim.stop();
-          claim.stop = () => undefined;
-          claim.handle = null;
           claim.deferred = true;
+          claim.deadline = null;
+          this.installClaimLate(state, claim, live);
         },
       );
       claim.stop = () => {
@@ -1906,6 +1908,31 @@ export class OpenEpicSessionRegistry {
     const pause = live.waitForBodyInput?.(artifactId, install);
     if (pause) claim.stop = pause;
     else install();
+  }
+
+  /**
+   * The body opened without the claim's edits because the server had not said
+   * which of them arrived. They are placed in it when it has.
+   */
+  private installClaimLate(
+    state: HeldBodyRestoreState,
+    claim: HeldBodyClaim,
+    live: OpenEpicStoreHandle,
+  ): void {
+    let active = true;
+    claim.stop = () => {
+      active = false;
+    };
+    const { artifactId, edits } = claim.body;
+    const asked =
+      live.readLateBodyRecords?.(artifactId, edits) ?? Promise.resolve(false);
+    void asked.then((ready) => {
+      if (!active) return;
+      claim.handle = null;
+      if (!ready || this.peek(live.epicId) !== live) return;
+      claim.deferred = false;
+      this.installClaim(state, claim, live);
+    });
   }
 
   private closeHeldBodies(epicId: string): void {
@@ -2026,6 +2053,7 @@ export class OpenEpicSessionRegistry {
       entry !== null &&
       entry.demand === 0 &&
       !this.bodyProgress.has(epicId) &&
+      this.unsentCanvases(epicId).length === 0 &&
       this.epicCapActivityBlocker(entry.session) === null &&
       holdsNothingToLose(entry.session.handle.store.getState())
     );
@@ -2046,6 +2074,7 @@ export class OpenEpicSessionRegistry {
     for (const entry of this.sessions.entries()) {
       if (entry.demand > 0) continue;
       if (this.bodyProgress.has(entry.key)) continue;
+      if (this.unsentCanvases(entry.key).length > 0) continue;
       if (!holdsNothingToLose(entry.session.handle.store.getState())) continue;
       const sinceMs = entry.session.unknownActivitySinceMs;
       if (sinceMs === null) continue;
@@ -2261,6 +2290,7 @@ export class OpenEpicSessionRegistry {
       // takes; a fresh surface with no prior session takes none of them and
       // would adopt a handle whose worker is gone - the identical defect, one
       // path over, which is exactly what a fix on ONE path to a state costs.
+      this.closing.get(epicId)?.();
       this.retireIfDead(epicId);
       const handle = this.sessions.acquire(epicId, EPIC_SESSION_SCOPE, () =>
         this.createSession(epicId, factory(epicId), false),
@@ -2281,9 +2311,7 @@ export class OpenEpicSessionRegistry {
    * WARM - the worst answer for this case, since the next surface to open the
    * epic would adopt the corpse. `release(…, "keep", …)` would offer to retain
    * its unsynced edits, and there is nothing to retain: those edits live in a
-   * worker that is not answering, so `encodeRootState` would hang on a bridge
-   * with nothing behind it and the retention would be an empty buffer competing
-   * with the replacement. `replaceMounted` needs a successor, and this path has
+   * worker that is no longer answering. `replaceMounted` needs a successor, and this path has
    * none - the caller's factory builds it a line later.
    *
    * A surviving surface's mounted REFERENCE goes with the entry, and that is
@@ -2307,6 +2335,65 @@ export class OpenEpicSessionRegistry {
     // Its restores ended with the worker and gave their records back: the
     // session that replaces it takes them as a first open does.
     this.sessions.discard(epicId, "released");
+  }
+
+  /**
+   * Give body edits a grace period before detaching. Commands live only on
+   * the original handle, so keep that handle warm until they settle or the
+   * person dismisses their failure. Closing never initiates a retry.
+   */
+  releaseAfterTabClose(
+    epicId: string,
+    identity: RetainedHandleIdentity | null,
+    mounted: boolean,
+  ): void {
+    // A second tab may close before acquiring its own handle. Preserve the
+    // first close's timer and retention identity in that case.
+    if (this.closing.has(epicId)) return;
+    const handle = this.peek(epicId);
+    if (
+      handle === null ||
+      identity === null ||
+      holdsNothingToLose(handle.store.getState())
+    ) {
+      this.release(epicId, "keep", identity);
+      return;
+    }
+    if (mounted) this.releaseMounted(epicId);
+    const entry = this.sessions.peekEntry(epicId);
+    if (entry?.session.handle !== handle || entry.demand > 0) return;
+
+    let graceExpired = false;
+    const canRelease = () => {
+      const state = handle.store.getState();
+      return graceExpired
+        ? !state.writeCommands.some(commandOwesWork)
+        : holdsNothingToLose(state);
+    };
+    const finish = () => {
+      if (this.closing.get(epicId) !== cancel || !canRelease()) return;
+      cancel();
+      const current = this.sessions.peekEntry(epicId);
+      if (current?.session.handle === handle && current.demand === 0)
+        this.release(epicId, "keep", {
+          ...identity,
+          keepsBodyCarrySource: true,
+        });
+    };
+    const timer = window.setTimeout(() => {
+      graceExpired = true;
+      finish();
+    }, 30_000);
+    const unsubscribe = handle.store.subscribe(() => {
+      if (canRelease()) queueMicrotask(finish);
+    });
+    const cancel = () => {
+      window.clearTimeout(timer);
+      unsubscribe();
+      this.closing.delete(epicId);
+    };
+    this.closing.set(epicId, cancel);
+    finish();
   }
 
   releaseMounted(epicId: string): void {
@@ -2365,6 +2452,7 @@ export class OpenEpicSessionRegistry {
     // rather than waiting for a fresh hide edge that may never come.
     if (epicHoldsUnsavedDraft(epicId)) return false;
     if (this.bodyProgress.has(epicId)) return false;
+    if (this.unsentCanvases(epicId).length > 0) return false;
     const entry = this.sessions.peekEntry(epicId);
     const chat = chatWorkProbe?.(epicId) ?? {
       unsettled: false,
@@ -2451,8 +2539,7 @@ export class OpenEpicSessionRegistry {
     return (
       disposition.keepsBodyCarrySource === true ||
       (disposition.heldBodies?.length ?? 0) > 0 ||
-      (!disposition.editsTransferredToReplacement &&
-        liveHandleHasUnsyncedEdits(handle.store.getState()))
+      liveHandleHasUnsyncedEdits(handle.store.getState())
     );
   }
 
@@ -2477,19 +2564,8 @@ export class OpenEpicSessionRegistry {
       if (entry === null || entry.session.handle !== previousHandle) {
         return false;
       }
-      // The one disposal path that used to ignore the rule `prune()` already
-      // follows: never destroy a session holding unsynced edits. Below `@1.2`
-      // the cross-host merge is unreachable, so this dispose WAS the data loss
-      // (F10). Only edits held by the outgoing handle require retaining it.
-      // A previous retention already has its own holder, and the transport
-      // being down says nothing about whether there are edits to keep.
-      //
-      // `editsTransferredToReplacement` is the second half of that rule and has
-      // to be checked as well: a transferred handle is still dirty (its own
-      // store never saw an acknowledgement and never will), so the dirty test
-      // alone cannot tell "the only copy" apart from "a duplicate of what the
-      // replacement now holds" - and retaining the duplicate is what pins the
-      // epic as permanently unsyncable. See `ReplacedHandleDisposition`.
+      // An outgoing dirty handle stays available until its work is covered
+      // or explicitly discarded.
       const heldBodies = previousDisposition.heldBodies ?? [];
       entry.session.pendingRetention = this.needsReplacementRetention(
         previousHandle,
@@ -2606,113 +2682,6 @@ export class OpenEpicSessionRegistry {
   }
 
   /**
-   * Transfers a merged-from handle's root state into its target, and disposes
-   * it ONLY once the target has affirmatively taken the update.
-   *
-   * ## Why an affirmative answer, and not `finally`
-   *
-   * `applyRootUpdate` returns a boolean that is a DATA-LOSS GUARD, and its own
-   * implementation says so: "a torn-down session answers `false`: nothing was
-   * applied, and the caller must not retire its source on the strength of it."
-   * This chain used to `.catch(() => false).finally(dispose)`, which discarded
-   * that answer and disposed in every outcome - so a `false` from a worker that
-   * had begun teardown destroyed the only copy of the source's unsynced edits
-   * while the target's `queueSize` had already been credited as if the transfer
-   * had happened. Credited-but-not-transferred is its own lie, so the failure
-   * path reverses it.
-   *
-   * `false` is reachable two ways and neither is exotic: a `BridgeDisposedError`
-   * resolves to `null` and becomes `false`, and the worker can answer
-   * `applied: false` outright. Both are teardown races, which is exactly when a
-   * window is closing and unsynced edits matter most.
-   *
-   * ## What the old `finally` argument got right, and where it stopped
-   *
-   * It reasoned about REJECTION - "a rejected apply still has to dispose the
-   * source, because leaving it alive is a handle with no transport that nothing
-   * will ever retire" - and that is a true statement about LEAVING IT ALIVE.
-   * The refusal case then rode the same branch silently, because a resolved
-   * `false` and a thrown error both reach a `finally`. They are different
-   * facts: one says "I could not ask", the other says "I asked and was told no".
-   *
-   * Retaining is not leaving it alive. The failure path hands the source to the
-   * retention, which is the mechanism that owns exactly this - a detached
-   * handle holding edits nothing else has - and which retires it on
-   * `disposeRetainedForEpic`. So the orphan the old argument feared cannot
-   * happen on either branch now, and neither branch has to trade the edits away
-   * to prevent it.
-   *
-   * NO GUARD against a second merge for the same source, because there is no
-   * second merge to guard against. `onBeforeDispose` nulls `pendingRetention`
-   * BEFORE calling here, and the session has left the registry by then - so a
-   * source is merged exactly once, structurally. A guard was written here and
-   * removed: it read as protection while its condition was excluded, which is
-   * the same defect as the `reparentArtifact` catch this change deleted.
-   *
-   * ## The disposal fence is NOT that guard
-   *
-   * `keepSourceAsItsOwnBuffer` does check two generation counters, and the
-   * paragraph above is not an argument against it - the excluded condition
-   * there is "the same source merges twice", which is still excluded. This one
-   * is "the registry was torn down while I was awaiting", which is not
-   * excluded by anything, and is reachable precisely BECAUSE of the property
-   * the paragraph above relies on: the source has left `sessions` and is not
-   * in `retained`, so it is invisible to both teardown walks. Being unreachable
-   * by a second merge and being unreachable by `disposeAll` are different
-   * claims, and only the first one was true.
-   */
-  private mergeRetainedThenDispose(
-    source: EpicRegistrySession,
-    identity: RetainedHandleIdentity,
-    target: RetainedUnsyncedBuffer,
-    creditedQueueSize: number,
-  ): void {
-    // Captured BEFORE the first await, so the comparison below is against the
-    // world this merge was started in.
-    const startedAtDisposal = this.disposalGeneration;
-    const startedAtEpicDisposal =
-      this.epicDisposalGeneration.get(source.epicId) ?? 0;
-    const keepSourceAsItsOwnBuffer = (): void => {
-      if (
-        this.disposalGeneration !== startedAtDisposal ||
-        (this.epicDisposalGeneration.get(source.epicId) ?? 0) !==
-          startedAtEpicDisposal
-      ) {
-        // The registry we would retain into has been torn down since. Both
-        // teardown walks missed this source (it was in neither collection), so
-        // re-appending it now is how a previous identity's Y.Doc and its
-        // unsynced row get back in AFTER a sign-out — the one thing
-        // `disposeAll` exists to make impossible. Dispose instead.
-        //
-        // The edits are lost, and that is the policy already applied on both
-        // teardown paths: `disposeAll` discards a dirty live session's edits
-        // for the same reason, and a discard is the user having said so. The
-        // target keeps its optimistic credit rather than having it reverted —
-        // the credit is bookkeeping for a `target` that no longer exists.
-        this.disposeHandle(source.handle);
-        return;
-      }
-      // The credit named a transfer that did not happen.
-      target.queueSize -= creditedQueueSize;
-      this.appendRetainedBuffer(source, identity, creditedQueueSize);
-    };
-    void source.handle
-      .encodeRootState()
-      .then((update) => target.handle.applyRootUpdate(update, false))
-      .then((applied) => {
-        if (!applied) {
-          keepSourceAsItsOwnBuffer();
-          return;
-        }
-        this.disposeHandle(source.handle);
-      })
-      .catch(() => {
-        // "I could not ask." The edits are still only here.
-        keepSourceAsItsOwnBuffer();
-      });
-  }
-
-  /**
    * Move a dirty handle out of the registry and into the retention, transport
    * first. The caller has already installed the replacement, or is closing the
    * tab, so this is only ever an outgoing handle the registry no longer tracks.
@@ -2727,40 +2696,9 @@ export class OpenEpicSessionRegistry {
     session.handle.detachTransport();
 
     const queueSize = session.handle.store.getState().unsyncedQueueSize;
-    const bucket = this.retained.get(session.epicId) ?? [];
-    // The legacy merge moves root bytes only. A carry source keeps its body
-    // replica and is retired separately after the successor covers it.
-    const mergeTarget = identity.keepsBodyCarrySource
-      ? null
-      : findMergeTarget(bucket, identity);
-    if (mergeTarget !== null) {
-      // Same epic, same host, same proven owner identity - so the same room,
-      // which is what makes this legal with no `roomId` and therefore legal
-      // below `@1.2`. Merge rather than append; a second slot for one room
-      // would show the user two rows for one task.
-      // Credited OPTIMISTICALLY, and reverted by the merge's own failure path.
-      // The credit has to happen here because the verdict this method serves is
-      // synchronous, and it has to be reversible because the transfer is not.
-      mergeTarget.queueSize += queueSize;
-      // Through the PORT, and asynchronously. The verdict this method serves is
-      // synchronous - its caller returns `"retain"` immediately - so the async
-      // tail owns exactly one thing: deciding what becomes of the merged-from
-      // handle once the transfer has settled. Nothing waits on a promise to
-      // decide anything.
-      //
-      // The window this opens is real and named: between here and the
-      // settlement, the source handle is DETACHED (line above), MERGED-FROM,
-      // and NOT YET DISPOSED. Its transport is already gone, so it cannot dial
-      // or claim anything; what it must not do is accept a second merge, which
-      // the guard below refuses.
-      this.mergeRetainedThenDispose(session, identity, mergeTarget, queueSize);
-      return;
-    }
-
     this.appendRetainedBuffer(session, identity, queueSize);
   }
 
-  /** The retention's one growth point, so the merge's failure path reuses it. */
   private appendRetainedBuffer(
     session: EpicRegistrySession,
     identity: RetainedHandleIdentity,
@@ -3070,14 +3008,6 @@ export class OpenEpicSessionRegistry {
   }
 
   private disposeRetainedForEpic(epicId: string): void {
-    // Bumped BEFORE the early return: a merge can be in flight for an epic
-    // whose bucket is momentarily absent, and that source is exactly the one
-    // this fence is for. Returning without bumping would let it re-append
-    // after the discard.
-    this.epicDisposalGeneration.set(
-      epicId,
-      (this.epicDisposalGeneration.get(epicId) ?? 0) + 1,
-    );
     for (const [artifactId, room] of this.bodyProgress.get(epicId) ?? []) {
       const held = room.heldBody;
       room.heldBody = null;
@@ -3192,13 +3122,7 @@ export class OpenEpicSessionRegistry {
   /**
    * Dispose the live session for an epic.
    *
-   * `retainedBuffers` is required, and every caller must state it, because
-   * this method has three callers meaning three different things and only one
-   * of them is a user decision:
-   *
-   *   - the tab-close wrappers - the user answered the close confirmation,
-   *     which reads the retained buffer too, so the answer covers it
-   *     (`"discard"`);
+   *   - ordinary tab closure keeps outstanding work for the next open;
    *   - a denied desktop ownership claim - an involuntary navigate-away when
    *     another window wins, no decision offered (`"keep"`);
    *   - the provider's rebuild arm, which is TWO conditions: a `userId`
@@ -3287,6 +3211,7 @@ export class OpenEpicSessionRegistry {
         // Ordered before the early return: a retention must not outlive the tab
         // that could have acted on it, even if the live entry is already gone.
         this.disposeRetainedForEpic(epicId);
+        this.discardCanvasEdits(epicId);
       }
       const entry = this.sessions.peekEntry(epicId);
       if (entry === null) {
@@ -3322,6 +3247,7 @@ export class OpenEpicSessionRegistry {
     // memory (a retained session) keeps its records here, or a later open
     // would place those words twice.
     if (this.bodyProgress.has(epicId) || this.retained.has(epicId)) return;
+    this.ownBodyEdits.delete(epicId);
     for (const userId of accounts)
       this.heldBodyJournal?.closeTask(userId, epicId, false);
   }
@@ -3347,6 +3273,7 @@ export class OpenEpicSessionRegistry {
           ?.handle.store.getState()
           .discardUnsyncedEdits();
         this.disposeRetainedForEpic(epicId);
+        this.discardCanvasEdits(epicId);
       });
       this.sessions.notify();
     });
@@ -3377,6 +3304,7 @@ export class OpenEpicSessionRegistry {
       // The device copy outlives the identity; its next open restores it.
       for (const epicId of this.heldBodyRestores.keys())
         this.closeHeldBodies(epicId);
+      this.stalledBodyCuts.clear();
       this.heldBodyJournal?.forgetHeld();
     });
   }
@@ -3384,6 +3312,8 @@ export class OpenEpicSessionRegistry {
   private disposeAllSessions(): void {
     this.sessions.disposeAll();
     forgetEveryReleasedChatListCoverage();
+    for (const epicId of [...this.canvases.keys()])
+      this.discardCanvasEdits(epicId);
     this.capExemptionEpisodes.clear();
     this.capExemptionSeenReasons.clear();
     Object.assign(this.capExemptionOccurrences, emptyCapExemptionCounts());
@@ -3402,6 +3332,10 @@ export class OpenEpicSessionRegistry {
     for (const epicId of this.bodyProgress.keys()) {
       this.discardBodyProgress(epicId);
     }
+    // What was placed where holds document text too. The words still owed do
+    // not depend on it: the same account's next open reads them, and where
+    // they were placed, from the device, as after a restart.
+    this.ownBodyEdits.clear();
     this.retained.clear();
     this.retainedCount = 0;
     this.retainedSoftCapLogged = false;
@@ -3414,17 +3348,13 @@ export class OpenEpicSessionRegistry {
   }
 
   /** One row per task across its live handle, retained replicas and held documents. */
-  private collectUnsyncedRows(
-    forExit: boolean,
-    requireHostAck: boolean,
-  ): UnsyncedRow[] {
-    const keptBodiesAreSafe = forExit && !requireHostAck;
+  private collectUnsyncedRows(forExit: boolean): UnsyncedEditsEntry[] {
     const epics = new Set([
       ...this.sessions.list().map((session) => session.epicId),
       ...this.retained.keys(),
       ...this.bodyProgress.keys(),
+      ...this.canvases.keys(),
       ...(forExit ? this.owedWrites.keys() : []),
-      ...(requireHostAck ? this.heldBodyRestores.keys() : []),
     ]);
     return Array.from(epics).flatMap((epicId) => {
       const live = this.peek(epicId);
@@ -3433,23 +3363,11 @@ export class OpenEpicSessionRegistry {
       const handles = retained.map((buffer) => buffer.handle);
       if (live) handles.unshift(live);
       const queueSize = sumRetainedQueueSize(retained) + work.queueSize;
-      const owesWrite = forExit && this.owedWrites.has(epicId);
-      const pendingRestore =
-        requireHostAck &&
-        (this.heldBodyRestores.get(epicId)?.pending.size ?? 0) > 0;
+      const owesWrite = this.owesWork(epicId, forExit);
       if (!owesWrite) {
-        if (
-          !pendingRestore &&
-          !this.bodyProgress.has(epicId) &&
-          !retained.length &&
-          !work.dirty
-        )
+        if (!this.bodyProgress.has(epicId) && !retained.length && !work.dirty)
           return [];
-        if (
-          keptBodiesAreSafe &&
-          !queueSize &&
-          this.onlyKeptBodyWork(epicId, handles)
-        )
+        if (forExit && !queueSize && this.onlyKeptBodyWork(epicId, handles))
           return [];
       }
       return [
@@ -3463,47 +3381,85 @@ export class OpenEpicSessionRegistry {
             ),
             epicId,
           ),
-          workRevision: this.unsyncedWorkRevision(
-            epicId,
-            handles,
-            requireHostAck,
-          ),
-          unsyncable: this.isUnsyncableWork(
+          unsyncable: this.isUnsyncableWork({
             epicId,
             live,
             retained,
-            owesWrite || pendingRestore,
-          ),
+            handles,
+            unresolvedLocalWork: owesWrite,
+          }),
         },
       ];
     });
   }
 
-  private unsyncedWorkRevision(
+  private hasBodyCutMatching(
     epicId: string,
     handles: readonly OpenEpicStoreHandle[],
-    requireHostAck: boolean,
-  ): string {
-    const revision = this.bodyCutRevisions.get(epicId) ?? 0;
-    return JSON.stringify([
-      ...(handles.length
-        ? handles.map((handle) => liveWorkRevision(handle.store.getState()))
-        : [rendererWorkIdentity, revision]),
-      ...(requireHostAck ? [revision] : []),
-    ]);
+    predicate: (cut: RendererBodyCutRef) => boolean,
+  ): boolean {
+    const rooms = this.bodyProgress.get(epicId);
+    if (rooms !== undefined) {
+      for (const room of rooms.values()) {
+        if (room.driver.cuts().some(predicate)) return true;
+      }
+    }
+    return handles.some((handle) =>
+      handle.store.getState().locallyDivergentRoomIds?.some((id) => {
+        const cuts = handle.readOwedBodyCuts?.(id);
+        return cuts !== undefined && cuts.some(predicate);
+      }),
+    );
   }
 
-  private isUnsyncableWork(
-    epicId: string,
-    live: OpenEpicStoreHandle | null,
-    retained: readonly RetainedUnsyncedBuffer[],
-    unresolvedLocalWork: boolean,
-  ): boolean {
+  private isUnsyncableWork(input: {
+    readonly epicId: string;
+    readonly live: OpenEpicStoreHandle | null;
+    readonly retained: readonly RetainedUnsyncedBuffer[];
+    readonly handles: readonly OpenEpicStoreHandle[];
+    readonly unresolvedLocalWork: boolean;
+  }): boolean {
+    const { epicId, live, retained, handles, unresolvedLocalWork } = input;
+    const journal = this.heldBodyJournal;
+    const unstoredJournalFault =
+      journal !== null &&
+      this.hasBodyCutMatching(
+        epicId,
+        handles,
+        (cut) =>
+          journal.isWriteFailed(cut) ||
+          (this.stalledBodyCuts.has(cut) && !journal.isStored(cut)),
+      );
+    const uncapturedLiveBodyWork = handles.some(
+      (handle) => handle.hasUnsyncableBodyWork?.() === true,
+    );
+    const unjournaledRendererBodyWork = this.hasUnjournaledRendererBodyCut(
+      handles,
+      journal,
+    );
     return (
       unresolvedLocalWork ||
       live === null ||
       retained.length > 0 ||
-      this.holdsUnreadableBody(epicId)
+      this.holdsUnreadableBody(epicId) ||
+      unstoredJournalFault ||
+      uncapturedLiveBodyWork ||
+      unjournaledRendererBodyWork
+    );
+  }
+
+  private hasUnjournaledRendererBodyCut(
+    handles: readonly OpenEpicStoreHandle[],
+    journal: HeldBodyJournal | null,
+  ): boolean {
+    return handles.some((handle) =>
+      (handle.readOwedBodyCuts?.(undefined) ?? []).some((cut) => {
+        const state = cut.state();
+        return (
+          (state === "pending" || state === "recoverable") &&
+          (journal === null || !this.bodyCutOrigins.has(cut))
+        );
+      }),
     );
   }
 
@@ -3562,72 +3518,15 @@ export class OpenEpicSessionRegistry {
     // that changes when an unrelated epic's title does. The walk is bounded by
     // `maxLive` (5) plus retentions and this is a gate on a user gesture, so it
     // stays unmemoized rather than borrowing an invalidation it does not fit.
-    return this.collectUnsyncedRows(false, false).some(
-      (row) => row.epicId === epicId,
-    );
+    return this.collectUnsyncedRows(false).some((row) => row.epicId === epicId);
   }
 
-  /**
-   * Snapshot of every epic with unsynced edits anywhere - live session or
-   * retained buffer.
-   * Keyed by epicId; value carries the best-available title (live Y.Doc
-   * title, falling back to snapshot-meta epicLight). Empty array means
-   * every tab is either fully synced or has no unresolved local dirty state.
-   */
-  getUnsyncedExitSnapshot(): ReadonlyArray<UnsyncedExitRow> {
-    return this.collectUnsyncedRows(true, false);
-  }
-
-  /** Ordinary Quit asks before leaving work only stored on this device. */
-  getUnsyncedQuitSnapshot(): ReadonlyArray<UnsyncedExitRow> {
-    return this.collectUnsyncedRows(true, true);
-  }
-
-  /**
-   * Quit counts edits saved on this device that still need to sync, whether
-   * queued or sent. A partial acknowledgement reduces the count even when
-   * the task row stays the same. A pending restore still needs local work,
-   * so it disables the timeout across all tasks.
-   */
-  countJournaledCutsAwaitingSync(): number {
-    const journal = this.heldBodyJournal;
-    if (!journal || this.retainedCount > 0) return 0;
-    for (const state of this.heldBodyRestores.values())
-      if (state.pending.size > 0) return 0;
-    let count = 0;
-    for (const rooms of this.bodyProgress.values()) {
-      for (const room of rooms.values()) {
-        if (room.carrySources.size || room.refusedInstall) continue;
-        for (const cut of room.driver.cuts())
-          if (journal.isStored(cut)) count++;
-      }
-    }
-    return count;
-  }
-
-  /** Wait for the device copies being read before reviewing Quit. */
-  async waitForHeldBodyReads(): Promise<void> {
-    for (;;) {
-      const reads = Array.from(this.heldBodyRestores.values()).flatMap(
-        (state) => (state.read === null ? [] : [state.read.done]),
-      );
-      if (reads.length === 0) return;
-      await Promise.all(reads);
-    }
-  }
-
-  hasUnresolvedHeldBodyReads(): boolean {
-    return Array.from(this.heldBodyRestores.values()).some(
-      (state) => state.read !== null,
-    );
+  flushHeldBodyJournal(): Promise<void> {
+    return this.heldBodyJournal?.flush() ?? Promise.resolve();
   }
 
   getUnsyncedEdits(): ReadonlyArray<UnsyncedEditsEntry> {
-    // Mapped rather than returned as-is: `UnsyncedRow` is structurally
-    // assignable to `UnsyncedEditsEntry`, so handing the walk's rows straight
-    // back would put `unsyncable` on the object at RUNTIME and send it over
-    // IPC, which is the thing the split exists to prevent.
-    const out = this.collectUnsyncedRows(true, false).map(toWireEntry);
+    const out = this.collectUnsyncedRows(true);
     // EVERY wire field is in the key. `unsyncable` was missing once: a dirty
     // live session re-pointed into a retained buffer with a clean replacement
     // leaves `queueSize` / `isDirty` / `title` unchanged while `unsyncable`
@@ -3650,12 +3549,48 @@ export class OpenEpicSessionRegistry {
   }
 
   /**
+   * Exit snapshot read right after a bounded `heldBodyJournal` flush: marks
+   * any body cut still unstored as stalled so it stays `unsyncable: true`
+   * across both the reply and any ambient push until stored or retired.
+   */
+  getUnsyncedEditsAfterFlush(): ReadonlyArray<UnsyncedEditsEntry> {
+    const journal = this.heldBodyJournal;
+    if (journal !== null) {
+      this.markUnstoredCutsStalled(journal);
+    }
+    return this.getUnsyncedEdits();
+  }
+
+  private clearStoredStalledBodyCuts(): void {
+    const journal = this.heldBodyJournal;
+    if (journal === null) {
+      this.stalledBodyCuts.clear();
+      return;
+    }
+    for (const cut of this.stalledBodyCuts) {
+      if (!cut.isOwed() || journal.isStored(cut)) {
+        this.stalledBodyCuts.delete(cut);
+      }
+    }
+  }
+
+  private markUnstoredCutsStalled(journal: HeldBodyJournal): void {
+    for (const rooms of this.bodyProgress.values()) {
+      for (const room of rooms.values()) {
+        for (const cut of room.driver.cuts()) {
+          if (this.bodyCutOrigins.has(cut) && !journal.isStored(cut)) {
+            this.stalledBodyCuts.add(cut);
+          }
+        }
+      }
+    }
+  }
+
+  /**
    * Tasks whose work needs confirmation before restarting to install an update.
    */
   unsyncableWork(): ReadonlyArray<UnsyncedEditsEntry> {
-    return this.collectUnsyncedRows(true, false)
-      .filter((row) => row.unsyncable)
-      .map(toWireEntry);
+    return this.collectUnsyncedRows(true).filter((row) => row.unsyncable);
   }
 
   subscribe(listener: () => void): () => void {
@@ -3735,40 +3670,9 @@ function sumRetainedQueueSize(
 }
 
 function readLiveTitle(handle: OpenEpicStoreHandle): string {
-  // The PROJECTION, not the doc. `projectEpicHeader` performs the identical
-  // read - `getEpicMap(doc)`, `readMaybeString(epic, "title")`, which is
-  // `typeof value === "string" ? value : ""` - so this is the same value by
-  // the same rule, one layer up.
-  //
-  // The `try`/`catch` that used to wrap this is gone with the doc access: it
-  // existed because `getMap` throws on a DESTROYED `Y.Doc`, and reading a
-  // projected slice cannot. Keeping it would have been a guard against a
-  // failure mode this line no longer has.
-  // Guarded, and the guard is the POINT rather than defensiveness. The doc read
-  // this replaced was total over any handle - `readMaybeString` answers `""`
-  // for a missing key, and `getMap("epic")` creates the map if absent - so it
-  // never depended on a complete projection. Three provider fixtures build a
-  // partial `OpenEpicState` with no `epic` slice, and an unguarded read threw
-  // on them: the VALUE substitution was exact, the TOTALITY was not.
+  // Guarded: a provider fixture may build a partial `OpenEpicState` with no
+  // `epic` slice.
   const state: Partial<OpenEpicState> = handle.store.getState();
   const epic = state.epic;
   return typeof epic?.title === "string" ? epic.title : "";
 }
-
-/**
- * React-side hook that returns the current aggregated unsynced-edits map
- * from a registry. The snapshot reference is cached - if nothing has
- * changed (same entries and queue sizes), the prior reference is returned
- * so consumers subscribed via `useSyncExternalStore` do not re-render.
- */
-export function useRegistryUnsyncedEdits(
-  registry: OpenEpicSessionRegistry,
-): ReadonlyArray<UnsyncedEditsEntry> {
-  return useSyncExternalStore(
-    (listener) => registry.subscribe(listener),
-    () => registry.getUnsyncedEdits(),
-    () => EMPTY_UNSYNCED,
-  );
-}
-
-const EMPTY_UNSYNCED: ReadonlyArray<UnsyncedEditsEntry> = [];

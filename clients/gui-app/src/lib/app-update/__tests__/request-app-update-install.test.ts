@@ -1,5 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { confirmAppUpdateInstall } from "@/lib/app-update/request-app-update-install";
+import {
+  confirmAppUpdateInstall,
+  requestAppUpdateInstall,
+} from "@/lib/app-update/request-app-update-install";
 import type {
   DesktopAppUpdateCheckIntent,
   DesktopAppUpdateChannelChange,
@@ -8,22 +11,9 @@ import type {
   DesktopCompatRecoveryPlan,
 } from "@/lib/windows/types";
 import type { UnsyncedEditsEntry } from "@/stores/epics/open-epic/session-registry";
-import {
-  useDesktopDialogStore,
-  type UpdateUnsyncedConfirmation,
-} from "@/stores/dialogs/desktop-dialog-store";
-
-/**
- * `confirmAppUpdateInstall` - the confirmation's Confirm.
- *
- * The claim under test: Confirm installs off a FRESH app-wide check, not off
- * the rows captured when the dialog opened. Between open and Confirm another
- * window can retain a new Epic; the update quit bypasses the unsynced-edits
- * interception, so a Confirm that installed off the stale list destroyed a
- * buffer the user was never shown. The cross-window answer is stubbed at the
- * same seam the module reads it from (`window.runnerHost.appLifecycle`), so
- * these arms drive the real desktop path, not the single-window fallback.
- */
+import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
+import { holdTypedOpening } from "@/components/layout/bridges/__tests__/window-reload-test-support";
+import { clearOpeningSends } from "@/stores/sandboxes/opening-send-store";
 
 const SNAPSHOT: DesktopAppUpdateSnapshot = {
   sequence: 0,
@@ -71,7 +61,6 @@ class FakeBridge implements DesktopAppUpdatesBridge {
 
 interface CrossWindowReport {
   readonly epics: ReadonlyArray<UnsyncedEditsEntry>;
-  readonly otherWindowsUnknown: boolean;
 }
 
 interface WindowWithLifecycle {
@@ -92,7 +81,6 @@ function entry(epicId: string): UnsyncedEditsEntry {
   };
 }
 
-/** Installs the cross-window answer main would give on the NEXT check. */
 function mainAnswers(report: CrossWindowReport): () => number {
   const read = vi.fn(() => Promise.resolve(report));
   (window as WindowWithLifecycle).runnerHost = {
@@ -101,148 +89,83 @@ function mainAnswers(report: CrossWindowReport): () => number {
   return () => read.mock.calls.length;
 }
 
-const shownA: UpdateUnsyncedConfirmation = {
-  epics: [entry("a")],
-  otherWindowsUnknown: false,
-};
-
-function openDialogWith(shown: UpdateUnsyncedConfirmation): void {
-  useDesktopDialogStore.getState().openUpdateUnsyncedConfirm(shown);
-  expect(useDesktopDialogStore.getState().activeDialog).toBe(
-    "update-unsynced-confirm",
-  );
-}
-
 beforeEach(() => {
   useDesktopDialogStore.getState().close();
 });
 
 afterEach(() => {
   delete (window as WindowWithLifecycle).runnerHost;
+  clearOpeningSends();
 });
 
-describe("confirmAppUpdateInstall", () => {
-  it("re-checks every window on Confirm and installs when the fresh set is exactly what was shown", async () => {
+describe("requestAppUpdateInstall and confirmAppUpdateInstall", () => {
+  it("prompts once for genuine unsyncable rows reported across windows", async () => {
     const bridge = new FakeBridge();
-    const checks = mainAnswers({
-      epics: [entry("a")],
-      otherWindowsUnknown: false,
-    });
-    openDialogWith(shownA);
+    const checks = mainAnswers({ epics: [entry("a")] });
 
-    const outcome = await confirmAppUpdateInstall(bridge, shownA);
+    await requestAppUpdateInstall(bridge);
 
-    expect(outcome).toBe("installed");
-    // The proof that Confirm asked again rather than trusting the capture.
     expect(checks()).toBe(1);
+    expect(bridge.installUpdate).not.toHaveBeenCalled();
+    const state = useDesktopDialogStore.getState();
+    expect(state.activeDialog).toBe("update-unsynced-confirm");
+    expect(state.updateUnsyncedEpics.map((epic) => epic.epicId)).toEqual(["a"]);
+  });
+
+  it("installs immediately when no unsyncable rows exist", async () => {
+    const bridge = new FakeBridge();
+    mainAnswers({ epics: [] });
+
+    await requestAppUpdateInstall(bridge);
+
     expect(bridge.installUpdate).toHaveBeenCalledTimes(1);
     expect(useDesktopDialogStore.getState().activeDialog).toBeNull();
   });
 
-  it("does NOT install when another window retained a NEW epic since the dialog opened: it re-asks with the fresh rows", async () => {
+  it.each([
+    { shell: "has no cross-window check", rejects: false },
+    { shell: "has a cross-window check that rejects", rejects: true },
+  ])(
+    "asks about text typed in this window's opening when the shell $shell",
+    async ({ rejects }) => {
+      if (rejects)
+        (window as WindowWithLifecycle).runnerHost = {
+          appLifecycle: {
+            unsyncableWorkAcrossWindows: () =>
+              Promise.reject(new Error("main did not answer")),
+          },
+        };
+      holdTypedOpening();
+      const bridge = new FakeBridge();
+
+      await requestAppUpdateInstall(bridge);
+
+      expect(bridge.installUpdate).not.toHaveBeenCalled();
+      const state = useDesktopDialogStore.getState();
+      expect(state.activeDialog).toBe("update-unsynced-confirm");
+      expect(state.updateUnsyncedEpics).toEqual([
+        {
+          epicId: "epic-opening",
+          title: "next",
+          queueSize: 0,
+          isDirty: true,
+          unsyncable: true,
+        },
+      ]);
+    },
+  );
+
+  it("confirmAppUpdateInstall closes the dialog and installs directly without re-polling", () => {
     const bridge = new FakeBridge();
-    const fresh: CrossWindowReport = {
-      epics: [entry("a"), entry("b")],
-      otherWindowsUnknown: false,
-    };
-    mainAnswers(fresh);
-    openDialogWith(shownA);
+    const checks = mainAnswers({ epics: [entry("a"), entry("b")] });
+    useDesktopDialogStore
+      .getState()
+      .openUpdateUnsyncedConfirm({ epics: [entry("a")] });
 
-    const outcome = await confirmAppUpdateInstall(bridge, shownA);
+    confirmAppUpdateInstall(bridge);
 
-    expect(outcome).toBe("reconfirm");
-    // OLD code: `installUpdate` fired here off the captured list and "b" was
-    // destroyed without ever being named in the confirmation.
-    expect(bridge.installUpdate).not.toHaveBeenCalled();
-    const state = useDesktopDialogStore.getState();
-    expect(state.activeDialog).toBe("update-unsynced-confirm");
-    expect(state.updateUnsyncedEpics.map((epic) => epic.epicId)).toEqual([
-      "a",
-      "b",
-    ]);
-    expect(state.updateUnsyncedOtherWindowsUnknown).toBe(false);
-  });
-
-  it("does NOT install when the other windows became UNKNOWN since the dialog opened", async () => {
-    // The dialog said "other windows checked, only 'a' is at risk"; by Confirm
-    // main can no longer vouch for them. Whatever the user consented to, it
-    // was not "and anything in the windows we could not check".
-    const bridge = new FakeBridge();
-    mainAnswers({ epics: [entry("a")], otherWindowsUnknown: true });
-    openDialogWith(shownA);
-
-    const outcome = await confirmAppUpdateInstall(bridge, shownA);
-
-    expect(outcome).toBe("reconfirm");
-    expect(bridge.installUpdate).not.toHaveBeenCalled();
-    const state = useDesktopDialogStore.getState();
-    expect(state.activeDialog).toBe("update-unsynced-confirm");
-    expect(state.updateUnsyncedOtherWindowsUnknown).toBe(true);
-  });
-
-  it("installs when the set SHRANK: a retention reclaimed while the dialog was up is less to lose, not more", async () => {
-    const bridge = new FakeBridge();
-    mainAnswers({ epics: [], otherWindowsUnknown: false });
-    const shown: UpdateUnsyncedConfirmation = {
-      epics: [entry("a"), entry("b")],
-      otherWindowsUnknown: false,
-    };
-    openDialogWith(shown);
-
-    const outcome = await confirmAppUpdateInstall(bridge, shown);
-
-    expect(outcome).toBe("installed");
+    expect(checks()).toBe(0);
     expect(bridge.installUpdate).toHaveBeenCalledTimes(1);
     expect(useDesktopDialogStore.getState().activeDialog).toBeNull();
-  });
-
-  it("installs when the user already consented to unknown other windows and the fresh check is no worse", async () => {
-    // Shown: "could not check other windows" + 'a'. Fresh: still unknown,
-    // still only 'a' locally. Nothing new is on the table.
-    const bridge = new FakeBridge();
-    mainAnswers({ epics: [entry("a")], otherWindowsUnknown: true });
-    const shown: UpdateUnsyncedConfirmation = {
-      epics: [entry("a")],
-      otherWindowsUnknown: true,
-    };
-    openDialogWith(shown);
-
-    const outcome = await confirmAppUpdateInstall(bridge, shown);
-
-    expect(outcome).toBe("installed");
-    expect(bridge.installUpdate).toHaveBeenCalledTimes(1);
-  });
-
-  it("compares by epicId, not row identity: a row whose title moved is the same consented-to buffer", async () => {
-    const bridge = new FakeBridge();
-    mainAnswers({
-      epics: [{ ...entry("a"), title: "Renamed", queueSize: 7 }],
-      otherWindowsUnknown: false,
-    });
-    openDialogWith(shownA);
-
-    const outcome = await confirmAppUpdateInstall(bridge, shownA);
-
-    expect(outcome).toBe("installed");
-    expect(bridge.installUpdate).toHaveBeenCalledTimes(1);
-  });
-
-  it("a fresh check that REJECTS fails closed like the opening check: other windows unknown, so re-ask rather than install", async () => {
-    const bridge = new FakeBridge();
-    (window as WindowWithLifecycle).runnerHost = {
-      appLifecycle: {
-        unsyncableWorkAcrossWindows: () =>
-          Promise.reject(new Error("ipc down")),
-      },
-    };
-    openDialogWith(shownA);
-
-    const outcome = await confirmAppUpdateInstall(bridge, shownA);
-
-    expect(outcome).toBe("reconfirm");
-    expect(bridge.installUpdate).not.toHaveBeenCalled();
-    expect(
-      useDesktopDialogStore.getState().updateUnsyncedOtherWindowsUnknown,
-    ).toBe(true);
   });
 });

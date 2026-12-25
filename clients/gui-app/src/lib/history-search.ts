@@ -1,4 +1,8 @@
 import { z } from "zod";
+import {
+  listedTaskKindSchema,
+  type ListedTaskKind,
+} from "@/lib/epics/listed-task-kind";
 import type {
   HistoryMatchMode,
   HistoryOwnershipScope,
@@ -14,8 +18,7 @@ import { appLogger, describeLogError } from "@/lib/logger";
 const historyMatchModeSchema = z.enum(["any", "all"]);
 const historyOwnershipSchema = z.enum(["mine", "shared"]);
 // `oldest` left the menu for `created-desc`, and stays here so a saved search
-// or URL that carries it still parses: a sort this rejects drops the whole
-// persisted search, filters included.
+// or URL that carries it still parses.
 const historySortSchema = z.enum([
   "recent",
   "last-viewed",
@@ -26,25 +29,103 @@ const historySortSchema = z.enum([
   "relevance",
 ]);
 
+function tolerantStringOrArraySchema() {
+  return z
+    .union([
+      z.string(),
+      z
+        .array(z.unknown())
+        .transform((items) =>
+          items.filter((item): item is string => typeof item === "string"),
+        ),
+    ])
+    .optional()
+    .catch(undefined);
+}
+
+function tolerantEnumOrArraySchema<T extends string>(itemSchema: z.ZodType<T>) {
+  return z
+    .union([
+      itemSchema,
+      z.array(z.unknown()).transform((items) =>
+        items.flatMap((item) => {
+          const parsed = itemSchema.safeParse(item);
+          return parsed.success ? [parsed.data] : [];
+        }),
+      ),
+    ])
+    .optional()
+    .catch(undefined);
+}
+
+function tolerantEnumArraySchema<T extends string>(itemSchema: z.ZodType<T>) {
+  return z
+    .array(z.unknown())
+    .transform((items) =>
+      items.flatMap((item) => {
+        const parsed = itemSchema.safeParse(item);
+        return parsed.success ? [parsed.data] : [];
+      }),
+    )
+    .optional()
+    .catch(undefined);
+}
+
+function tolerantStringArraySchema() {
+  return z
+    .array(z.unknown())
+    .transform((items) =>
+      items.filter((item): item is string => typeof item === "string"),
+    )
+    .optional()
+    .catch(undefined);
+}
+
+const persistedWorkspaceSchema = z.object({
+  hostId: z.string(),
+  workspacePath: z.string(),
+});
+
+function tolerantWorkspaceArraySchema() {
+  return z
+    .array(z.unknown())
+    .transform((items) =>
+      items.flatMap((item) => {
+        const parsed = persistedWorkspaceSchema.safeParse(item);
+        return parsed.success ? [parsed.data] : [];
+      }),
+    )
+    .optional()
+    .catch(undefined);
+}
+
+/**
+ * Per-field tolerant URL search parameter schema shared by route
+ * `validateSearch` and `parseHistorySearch`. A malformed parameter (such as an
+ * unrecognized `historyKinds` value) drops only that field instead of rejecting
+ * the route or wiping valid `historyQuery`, `historyLabels`, or other filters.
+ */
 export const historySearchParamsSchema = z.object({
-  historyQuery: z.string().optional(),
-  historyRepos: z.union([z.string(), z.array(z.string())]).optional(),
-  historyRepoMode: historyMatchModeSchema.optional(),
-  historyWorkspaces: z.union([z.string(), z.array(z.string())]).optional(),
-  historyWorkspaceMode: historyMatchModeSchema.optional(),
-  historyChatHosts: z.union([z.string(), z.array(z.string())]).optional(),
-  historyChatHostMode: historyMatchModeSchema.optional(),
-  historyOwnership: z
-    .union([historyOwnershipSchema, z.array(historyOwnershipSchema)])
-    .optional(),
-  historyLabels: z.union([z.string(), z.array(z.string())]).optional(),
-  historyLabelMode: historyMatchModeSchema.optional(),
-  historySort: historySortSchema.optional(),
+  historyQuery: z.string().optional().catch(undefined),
+  historyRepos: tolerantStringOrArraySchema(),
+  historyRepoMode: historyMatchModeSchema.optional().catch(undefined),
+  historyWorkspaces: tolerantStringOrArraySchema(),
+  historyWorkspaceMode: historyMatchModeSchema.optional().catch(undefined),
+  historyChatHosts: tolerantStringOrArraySchema(),
+  historyChatHostMode: historyMatchModeSchema.optional().catch(undefined),
+  historyOwnership: tolerantEnumOrArraySchema(historyOwnershipSchema),
+  historyKinds: tolerantEnumOrArraySchema(listedTaskKindSchema),
+  historyLabels: tolerantStringOrArraySchema(),
+  historyLabelMode: historyMatchModeSchema.optional().catch(undefined),
+  historyEnvironments: tolerantStringOrArraySchema(),
+  historySort: historySortSchema.optional().catch(undefined),
 });
 
 export interface HistorySearchState {
+  readonly taskKinds?: ReadonlyArray<ListedTaskKind>;
   readonly labelNames?: ReadonlyArray<string>;
   readonly labelMode?: HistoryMatchMode;
+  readonly environmentIds?: ReadonlyArray<string>;
   readonly query: string;
   readonly repos: ReadonlyArray<string>;
   readonly repoMode: HistoryMatchMode;
@@ -66,8 +147,10 @@ export interface HistorySearchState {
 export type HistorySearchPatch = Partial<
   Pick<
     HistorySearchState,
+    | "taskKinds"
     | "labelNames"
     | "labelMode"
+    | "environmentIds"
     | "query"
     | "repos"
     | "repoMode"
@@ -90,8 +173,10 @@ export function isHistoryPath(pathname: string): boolean {
 export const HISTORY_SEARCH_DEBOUNCE_MS = 250;
 
 export const DEFAULT_HISTORY_SEARCH: HistorySearchState = {
+  taskKinds: [],
   labelNames: [],
   labelMode: "any",
+  environmentIds: [],
   query: "",
   repos: [],
   repoMode: "any",
@@ -107,17 +192,25 @@ export const DEFAULT_HISTORY_SEARCH: HistorySearchState = {
 /**
  * Is History showing anything other than the account's whole task feed, in its
  * default order?
- *
- * The union of every narrowing the user can apply - the text query, the facet
- * filters, and an explicitly chosen non-default sort. Callers that must not
- * second-guess an explicit request read this: the empty state explains the
- * narrowing, and the phone's in-progress lift stands down under it (see
- * the optimistic activity projection), because reordering or backfilling a feed the
- * user has deliberately narrowed contradicts what they asked for.
  */
+/** How many filter choices narrow the list; the search text and the sort are not filters. */
+export function historyFilterActiveCount(search: HistorySearchState): number {
+  return (
+    (search.taskKinds?.length ?? 0) +
+    (search.labelNames?.length ?? 0) +
+    (search.environmentIds?.length ?? 0) +
+    search.ownershipScopes.length +
+    search.repos.length +
+    search.workspaces.length +
+    search.chatHosts.length
+  );
+}
+
 export function hasActiveHistoryFilters(search: HistorySearchState): boolean {
   return (
+    (search.taskKinds?.length ?? 0) > 0 ||
     (search.labelNames?.length ?? 0) > 0 ||
+    (search.environmentIds?.length ?? 0) > 0 ||
     search.repos.length > 0 ||
     search.workspaces.length > 0 ||
     search.chatHosts.length > 0 ||
@@ -127,39 +220,88 @@ export function hasActiveHistoryFilters(search: HistorySearchState): boolean {
   );
 }
 
+/**
+ * How many filters "Clear filters" would turn off. All / Tasks / Factories is a
+ * view of History, not a filter, so `taskKinds` is not counted; neither is the
+ * search text nor the sort.
+ */
+export function clearableHistoryFilterCount(
+  search: HistorySearchState,
+): number {
+  return (
+    (search.labelNames?.length ?? 0) +
+    (search.environmentIds?.length ?? 0) +
+    search.ownershipScopes.length +
+    search.chatHosts.length +
+    search.repos.length +
+    search.workspaces.length
+  );
+}
+
+/** Turns every filter off and every Any / All back to Any; keeps the view, the search text and the sort. */
+export const CLEARED_HISTORY_FILTERS: HistorySearchPatch = {
+  labelNames: [],
+  labelMode: "any",
+  environmentIds: [],
+  ownershipScopes: [],
+  chatHosts: [],
+  chatHostMode: "any",
+  repos: [],
+  repoMode: "any",
+  workspaces: [],
+  workspaceMode: "any",
+};
+
+/**
+ * What typing `query` changes: emptying the box also drops a picked Relevance,
+ * which orders nothing without a search.
+ */
+export function historyQueryPatch(
+  search: HistorySearchState,
+  query: string,
+): HistorySearchPatch {
+  return query.trim().length === 0 &&
+    search.sortExplicit &&
+    search.sort === "relevance"
+    ? { query, sort: DEFAULT_SORT, sortExplicit: false }
+    : { query };
+}
+
 const persistedHistorySearchSchema = z.object({
-  labelNames: z.array(z.string()).optional(),
-  labelMode: historyMatchModeSchema.optional(),
-  query: z.string().optional(),
-  repos: z.array(z.string()).optional(),
-  repoMode: historyMatchModeSchema.optional(),
-  workspaces: z
-    .array(z.object({ hostId: z.string(), workspacePath: z.string() }))
-    .optional(),
-  workspaceMode: historyMatchModeSchema.optional(),
-  chatHosts: z.array(z.string()).optional(),
-  chatHostMode: historyMatchModeSchema.optional(),
-  ownershipScopes: z.array(historyOwnershipSchema).optional(),
-  sort: historySortSchema.optional(),
-  sortExplicit: z.boolean().optional(),
+  taskKinds: tolerantEnumArraySchema(listedTaskKindSchema),
+  labelNames: tolerantStringArraySchema(),
+  labelMode: historyMatchModeSchema.optional().catch(undefined),
+  environmentIds: tolerantStringArraySchema(),
+  query: z.string().optional().catch(undefined),
+  repos: tolerantStringArraySchema(),
+  repoMode: historyMatchModeSchema.optional().catch(undefined),
+  workspaces: tolerantWorkspaceArraySchema(),
+  workspaceMode: historyMatchModeSchema.optional().catch(undefined),
+  chatHosts: tolerantStringArraySchema(),
+  chatHostMode: historyMatchModeSchema.optional().catch(undefined),
+  ownershipScopes: tolerantEnumArraySchema(historyOwnershipSchema),
+  sort: historySortSchema.optional().catch(undefined),
+  sortExplicit: z.boolean().optional().catch(undefined),
 });
 
 /**
- * Total over unknown persisted shapes. A stored `search` written by a build
- * that predates a field addition (e.g. `chatHosts`, #1303) is missing that
- * field entirely, and zustand's default rehydration merge takes the nested
- * object verbatim - so every reader of the new field would crash on
- * `undefined`. Fill absent fields from defaults instead of trusting the
- * persisted shape to match the current `HistorySearchState`.
+ * Total over unknown persisted shapes. Each field is parsed independently so a
+ * malformed field (such as an unknown kind from a newer build) falls back to
+ * its default without discarding unrelated saved search filters.
  */
 export function normalizePersistedHistorySearch(
   value: unknown,
 ): HistorySearchState {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    return DEFAULT_HISTORY_SEARCH;
+  }
   const parsed = persistedHistorySearchSchema.safeParse(value);
   if (!parsed.success) return DEFAULT_HISTORY_SEARCH;
   return {
-    labelNames: parsed.data.labelNames ?? [],
+    taskKinds: normalizeTaskKinds(parsed.data.taskKinds),
+    labelNames: normalizeTrimmedSortedStrings(parsed.data.labelNames),
     labelMode: parsed.data.labelMode ?? "any",
+    environmentIds: normalizeTrimmedSortedStrings(parsed.data.environmentIds),
     query: parsed.data.query ?? DEFAULT_HISTORY_SEARCH.query,
     repos: parsed.data.repos ?? DEFAULT_HISTORY_SEARCH.repos,
     repoMode: parsed.data.repoMode ?? DEFAULT_HISTORY_SEARCH.repoMode,
@@ -185,15 +327,19 @@ export function parseHistorySearch(
   const query = normalizeQuery(parsed.data.historyQuery);
   const sortExplicit = parsed.data.historySort !== undefined;
   return {
-    labelNames: normalizeRepos(parsed.data.historyLabels),
+    taskKinds: normalizeTaskKinds(parsed.data.historyKinds),
+    labelNames: normalizeTrimmedSortedStrings(parsed.data.historyLabels),
     labelMode: parsed.data.historyLabelMode ?? "any",
+    environmentIds: normalizeTrimmedSortedStrings(
+      parsed.data.historyEnvironments,
+    ),
     query,
-    repos: normalizeRepos(parsed.data.historyRepos),
+    repos: normalizeTrimmedSortedStrings(parsed.data.historyRepos),
     repoMode: parsed.data.historyRepoMode ?? DEFAULT_HISTORY_SEARCH.repoMode,
     workspaces: normalizeWorkspaces(parsed.data.historyWorkspaces),
     workspaceMode:
       parsed.data.historyWorkspaceMode ?? DEFAULT_HISTORY_SEARCH.workspaceMode,
-    chatHosts: normalizeChatHosts(parsed.data.historyChatHosts),
+    chatHosts: normalizeTrimmedSortedStrings(parsed.data.historyChatHosts),
     chatHostMode:
       parsed.data.historyChatHostMode ?? DEFAULT_HISTORY_SEARCH.chatHostMode,
     ownershipScopes: normalizeArray(parsed.data.historyOwnership),
@@ -232,15 +378,22 @@ function patchOrganizationSearch(
   patch: HistorySearchPatch,
 ) {
   return {
+    taskKinds: patch.taskKinds ?? current.taskKinds ?? [],
     labelNames: patch.labelNames ?? current.labelNames ?? [],
     labelMode: patch.labelMode ?? current.labelMode ?? "any",
+    environmentIds: patch.environmentIds ?? current.environmentIds ?? [],
   };
 }
+
 function organizationSearchParams(state: HistorySearchState) {
+  const environmentIds = normalizeTrimmedSortedStrings(state.environmentIds);
   return {
+    historyKinds: state.taskKinds?.length ? state.taskKinds : undefined,
     historyLabels: state.labelNames?.length ? state.labelNames : undefined,
+    // `Any / All` applies strictly to multiple Labels, never to Type alone.
     historyLabelMode:
       (state.labelNames?.length ?? 0) > 1 ? state.labelMode : undefined,
+    historyEnvironments: environmentIds.length > 0 ? environmentIds : undefined,
   };
 }
 
@@ -282,11 +435,14 @@ export function historySearchToParams(
 }
 
 export type HistorySearchParamKey =
+  | "historyKinds"
   | "historyLabels"
   | "historyLabelMode"
-  // Retired filters, still cleared so an old link's value leaves the URL.
+  | "historyEnvironments"
+  // Retired, still cleared so an old link's value leaves the URL.
   | "historyGroups"
   | "historyUngrouped"
+  | "historyScope"
   | "historyQuery"
   | "historyRepos"
   | "historyRepoMode"
@@ -309,10 +465,13 @@ export function clearHistorySearchParams<
   TPrev extends HistorySearchParamRecord,
 >(prev: TPrev): HistorySearchParamsCleared<TPrev> {
   const {
+    historyKinds: _historyKinds,
     historyLabels: _historyLabels,
     historyLabelMode: _historyLabelMode,
+    historyEnvironments: _historyEnvironments,
     historyGroups: _historyGroups,
     historyUngrouped: _historyUngrouped,
+    historyScope: _historyScope,
     historyQuery: _historyQuery,
     historyRepos: _historyRepos,
     historyRepoMode: _historyRepoMode,
@@ -333,42 +492,40 @@ function normalizeQuery(value: string | undefined): string {
 }
 
 function normalizeArray<T extends string>(
-  value: T | T[] | undefined,
+  value: T | readonly T[] | undefined,
 ): ReadonlyArray<T> {
   if (value === undefined) return [];
-  return Array.from(new Set(Array.isArray(value) ? value : [value]));
+  const values: readonly T[] = typeof value === "string" ? [value] : value;
+  return Array.from(new Set<T>(values));
 }
 
-function normalizeRepos(
-  value: string | string[] | undefined,
-): ReadonlyArray<string> {
-  const names = normalizeArray(value).flatMap((name) => {
-    const trimmed = name.trim();
-    return trimmed.length > 0 ? [trimmed] : [];
-  });
-  return Array.from(new Set(names)).sort((left, right) =>
+function normalizeTaskKinds(
+  value: ListedTaskKind | readonly ListedTaskKind[] | undefined,
+): ReadonlyArray<ListedTaskKind> {
+  return [...normalizeArray(value)].sort((left, right) =>
     left.localeCompare(right),
   );
 }
 
-function normalizeChatHosts(
-  value: string | string[] | undefined,
+/**
+ * Dedupe AFTER trimming so `"a"` and `" a "` collapse into one canonical entry,
+ * never truncating over-limit lists (enforced cleanly at query admission so
+ * every selected id remains visible and clearable).
+ */
+export function normalizeTrimmedSortedStrings(
+  value: string | readonly string[] | undefined,
 ): ReadonlyArray<string> {
-  // Dedupe AFTER trimming. `normalizeArray` dedupes raw values, so
-  // `"host-a"` and `" host-a "` survive it as two entries and then trim into
-  // the same id - which would serialize the same host twice into the URL and
-  // double its contribution to the active-filter count.
-  const hostIds = normalizeArray(value).flatMap((hostId) => {
-    const trimmed = hostId.trim();
+  const trimmedValues = normalizeArray(value).flatMap((entry) => {
+    const trimmed = entry.trim();
     return trimmed.length > 0 ? [trimmed] : [];
   });
-  return Array.from(new Set(hostIds)).sort((left, right) =>
+  return Array.from(new Set(trimmedValues)).sort((left, right) =>
     left.localeCompare(right),
   );
 }
 
 function normalizeWorkspaces(
-  value: string | string[] | undefined,
+  value: string | readonly string[] | undefined,
 ): ReadonlyArray<HistoryWorkspaceRef> {
   return dedupSortWorkspaces(
     normalizeArray(value).flatMap(parseWorkspaceParam),

@@ -50,7 +50,7 @@ interface Start {
   readonly chips: ChipsState;
   readonly view?: ViewState;
   readonly chat?: ChatMode;
-  readonly preset?: "compact" | "default";
+  readonly preset?: "compact" | "detailed";
   readonly agents?: number;
   readonly background?: number;
   readonly failed?: number;
@@ -1248,7 +1248,7 @@ function expectSameBox(
 }
 
 for (const width of [1280, 390] as const) {
-  for (const preset of ["compact", "default"] as const) {
+  for (const preset of ["compact", "detailed"] as const) {
     test.describe(`bot worker line parity between Focus and Detailed at ${String(width)}px (${preset} preset)`, () => {
       test.use({ viewport: { width, height: 800 }, deviceScaleFactor: 1 });
 
@@ -1347,7 +1347,7 @@ test.describe("Stop all in the open working workers list", () => {
   }
 });
 
-for (const preset of ["compact", "default"] as const) {
+for (const preset of ["compact", "detailed"] as const) {
   test.describe(`Stop all touch hit target at 390x800 (${preset} preset)`, () => {
     test.use({
       viewport: { width: 390, height: 800 },
@@ -1803,7 +1803,7 @@ test.describe("worker row mouse press guards at desktop width", () => {
     await expect(list).toBeVisible();
   });
 
-  test("does not open the covered row when clicking an open state tooltip", async ({
+  test("does not open the covered row when clicking an open title tooltip", async ({
     page,
   }) => {
     await open(page, {
@@ -1819,16 +1819,16 @@ test.describe("worker row mouse press guards at desktop width", () => {
     const workerRows = list.locator('[data-testid="courier-worker-row"]');
     await expect(workerRows).toHaveCount(3);
 
-    await workerRows.nth(2).getByText("Working").hover();
+    await workerRows.nth(2).getByRole("button").first().hover();
     const tooltip = page.locator('[data-slot="tooltip-content"]').first();
     await expect(tooltip).toBeVisible();
+    await expect(tooltip).toContainText("Open this worker");
 
     const tooltipBox = await boxOf(tooltip);
     const clickPoint = {
       x: Math.round(tooltipBox.x + tooltipBox.width / 2),
       y: Math.round(tooltipBox.y + tooltipBox.height / 2),
     };
-
     const rowBoxes = [
       await boxOf(workerRows.nth(0)),
       await boxOf(workerRows.nth(1)),
@@ -1846,7 +1846,26 @@ test.describe("worker row mouse press guards at desktop width", () => {
       `tooltip centre (${String(clickPoint.x)}, ${String(clickPoint.y)}) should cover a worker row`,
     ).toBe(true);
 
-    await page.mouse.click(clickPoint.x, clickPoint.y);
+    await workerRows.nth(0).dispatchEvent("pointerdown", {
+      button: 0,
+      clientX: clickPoint.x,
+      clientY: clickPoint.y,
+      pointerId: 1,
+      pointerType: "mouse",
+      isPrimary: true,
+    });
+    await workerRows.nth(0).dispatchEvent("pointerup", {
+      button: 0,
+      clientX: clickPoint.x,
+      clientY: clickPoint.y,
+      pointerId: 1,
+      pointerType: "mouse",
+      isPrimary: true,
+    });
+    await workerRows.nth(0).dispatchEvent("click", {
+      clientX: clickPoint.x,
+      clientY: clickPoint.y,
+    });
     await nextFrames(page, 4);
 
     expect(

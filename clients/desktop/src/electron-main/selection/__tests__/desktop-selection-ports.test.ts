@@ -31,6 +31,7 @@ import type { HostListFetchResult } from "@traycer-clients/shared/host-client/re
 import type {
   HostConnectivity,
   HostListItem,
+  HostOwnerPrincipal,
   HostSandboxState,
 } from "@traycer/protocol/host/host-status";
 import type {
@@ -2019,6 +2020,7 @@ describe("DesktopHostFleetSource publishRegistryResponse", () => {
     expect(published[0]).toEqual({
       identityKey: "user-a",
       response: { hosts: rows },
+      fleetRevision: 1,
     });
     // The FULL rows, not just ids: every field `buildHostListItem` sets
     // (the status DTO, publicKey, createdAt, ...) must survive intact - this
@@ -2235,6 +2237,7 @@ describe("DesktopHostFleetSource acceptPushedRows", () => {
     expect(published[0]).toEqual({
       identityKey: "user-a",
       response: { hosts: pushedRows },
+      fleetRevision: 1,
     });
     expect(
       fleet
@@ -2613,6 +2616,7 @@ describe("DesktopHostFleetSource acceptPushedRows", () => {
     expect(published[0]).toEqual({
       identityKey: "user-a",
       response: { hosts: [rowA, rowB, rowC] },
+      fleetRevision: 1,
     });
     expect(
       fleet
@@ -2669,6 +2673,7 @@ describe("DesktopHostFleetSource acceptPushedRows", () => {
     expect(control.published[0]).toEqual({
       identityKey: "user-a",
       response: { hosts: [rowA] },
+      fleetRevision: 1,
     });
     control.fleet.dispose();
   });
@@ -2754,6 +2759,7 @@ describe("DesktopHostFleetSource acceptPushedRows", () => {
       store: {
         read: async () => rowKey,
         pin: async (_hostId, publicKey) => publicKey,
+        readAllPq: () => Promise.reject(new Error("no shared reading")),
         readPq: () => {
           pqReadStarted.resolve();
           return pqRead.promise;
@@ -2840,6 +2846,7 @@ describe("DesktopHostFleetSource fences a read on its credential", () => {
       store: {
         read: async () => rowKey,
         pin: async (_hostId, publicKey) => publicKey,
+        readAllPq: () => Promise.reject(new Error("no shared reading")),
         readPq: () => {
           pqReadStarted.resolve();
           return pqRead.promise;
@@ -2993,7 +3000,7 @@ describe("DesktopHostFleetSource fences a read on its credential", () => {
     await pushing;
 
     expect(published).toEqual([
-      { identityKey: "user-a", response: { hosts: [row] } },
+      { identityKey: "user-a", response: { hosts: [row] }, fleetRevision: 1 },
     ]);
     expect(hostIds(fleet)).toContain("remote-host");
     fleet.dispose();
@@ -3034,6 +3041,7 @@ describe("DesktopHostFleetSource rechecks one scope after admitting the other", 
         store: {
           read: async (hostId) => staticKeyHex(hostId),
           pin: async (_hostId, publicKey) => publicKey,
+          readAllPq: () => Promise.reject(new Error("no shared reading")),
           readPq: (hostId) => {
             if (!holdTeamRead || hostId !== "team-host") {
               return Promise.resolve(null);
@@ -3401,6 +3409,7 @@ describe("a bearer read overtaken by a newer push", () => {
       store: {
         read: async (hostId) => staticKeyHex(hostId),
         pin: async (_hostId, publicKey) => publicKey,
+        readAllPq: () => Promise.reject(new Error("no shared reading")),
         readPq: (hostId) => {
           if (!holdKeyedRead || hostId !== "keyed-host") {
             return Promise.resolve(null);
@@ -3507,6 +3516,7 @@ describe("a registry read that completes while a push is turned away or admitted
       store: {
         read: async (hostId) => staticKeyHex(hostId),
         pin: async (_hostId, publicKey) => publicKey,
+        readAllPq: () => Promise.reject(new Error("no shared reading")),
         readPq: (hostId) => {
           if (hostId !== "keyed-host") return Promise.resolve(null);
           pinReadStarted.resolve();
@@ -4398,5 +4408,563 @@ describe("createDesktopLocalHostEnsurePort under the selection engine", () => {
     expect(engine.snapshot().servingPeer).toEqual({ kind: "pool" });
     expect(controller.convergeReadyCalls).toHaveLength(1);
     engine.dispose();
+  });
+});
+
+describe("DesktopHostFleetSource fast pool settlement", () => {
+  function openPoolEngine(
+    identity: AuthorityIdentitySource,
+    fleet: DesktopHostFleetSource,
+  ): SelectionAuthorityEngineImpl {
+    const engine = new SelectionAuthorityEngineImpl({
+      fleet,
+      identity,
+      localHostEnsure: unavailableLocalHostEnsurePort,
+      localOutage: inertLocalHostOutageSignal,
+      clock: createFakeAuthorityClock(0),
+      newIncarnationId: createIncrementingIncarnationIds(),
+      log: silentLog,
+      poolConfigured: true,
+    });
+    const seq = engine.allocateAttachSeq("window");
+    const attached = engine.attach("window", {
+      attachSeq: seq,
+      callerContractVersion: SELECTION_AUTHORITY_CONTRACT_VERSION,
+      liveSessions: [],
+    });
+    if (!attached.ok) throw new Error("expected the attach to succeed");
+    engine.ingestEvidence("window", attached.incarnationId, {
+      kind: "session",
+      hostId: "pool",
+      sessionId: "pool-session-1",
+      transition: "established",
+      transportKind: "pool-direct",
+      at: 0,
+    });
+    return engine;
+  }
+
+  it("refreshes immediately when an unverified session becomes verified so the open pool takes over without waiting for the 60s poll", async () => {
+    const authSession = new DesktopAuthSession();
+    authSession.set(signedInSnapshot("user-a", "token-1"));
+    const identity = new DesktopAuthorityIdentitySource(authSession);
+    const host = new FakeHostLifecycle();
+    const registry = recordingRegistryFetch();
+    const fleet = buildFleetSource({
+      identity,
+      authSession,
+      host,
+      listRegisteredHosts: registry.fetch,
+    });
+    const engine = openPoolEngine(identity, fleet);
+
+    // Unverified startup declines the cloud read; with no local host, discovery
+    // has not settled yet.
+    await expect(fleet.refresh()).resolves.toEqual({ kind: "unavailable" });
+    expect(registry.calls).toHaveLength(0);
+    expect(engine.snapshot().servingPeer).toBeNull();
+
+    // Verification lands for the same user (identity generation stays 0): the
+    // fleet port immediately fetches without any manual refresh or poll tick.
+    setVerifiedSession(authSession, signedInSnapshot("user-a", "token-1"));
+    await registry.started(0);
+    expect(registry.calls).toHaveLength(1);
+
+    const settled = nextSnapshotWhere(
+      fleet,
+      (snapshot) => snapshot.registryComplete === true,
+    );
+    registry.calls[0]?.resolve({ kind: "ok", response: { hosts: [] } });
+    await settled;
+
+    expect(engine.snapshot().servingPeer).toEqual({ kind: "pool" });
+    engine.dispose();
+    fleet.dispose();
+    identity.dispose();
+  });
+
+  it("does not double-fetch when signing in directly from signed-out to verified", async () => {
+    const authSession = new DesktopAuthSession();
+    const identity = new DesktopAuthorityIdentitySource(authSession);
+    const host = new FakeHostLifecycle();
+    const registry = recordingRegistryFetch();
+    const fleet = buildFleetSource({
+      identity,
+      authSession,
+      host,
+      listRegisteredHosts: registry.fetch,
+    });
+
+    setVerifiedSession(authSession, signedInSnapshot("user-a", "token-1"));
+    await registry.started(0);
+    const settled = nextSnapshotWhere(
+      fleet,
+      (snapshot) => snapshot.registryComplete === true,
+    );
+    registry.calls[0]?.resolve({ kind: "ok", response: { hosts: [] } });
+    await settled;
+
+    expect(registry.calls).toHaveLength(1);
+    fleet.dispose();
+    identity.dispose();
+  });
+
+  it.each([
+    {
+      label: "a non-ok registry result",
+      fail: () =>
+        Promise.resolve<HostListFetchResult>({ kind: "network-error" }),
+    },
+    {
+      label: "a thrown registry read",
+      fail: () => Promise.reject<HostListFetchResult>(new Error("offline")),
+    },
+  ])(
+    "emits onReadFailed on $label so the open pool serves instead of waiting on discovery",
+    async ({ fail }) => {
+      const authSession = new DesktopAuthSession();
+      setVerifiedSession(authSession, signedInSnapshot("user-a", "token-1"));
+      const identity = new DesktopAuthorityIdentitySource(authSession);
+      const host = new FakeHostLifecycle();
+      const fleet = buildFleetSource({
+        identity,
+        authSession,
+        host,
+        listRegisteredHosts: fail,
+      });
+      const failedGenerations: number[] = [];
+      fleet.onReadFailed((generation) => failedGenerations.push(generation));
+      const engine = openPoolEngine(identity, fleet);
+
+      expect(engine.snapshot().servingPeer).toBeNull();
+      await expect(fleet.refresh()).resolves.toEqual({ kind: "unavailable" });
+
+      expect(failedGenerations).toEqual([0]);
+      expect(engine.snapshot().servingPeer).toEqual({ kind: "pool" });
+      engine.dispose();
+      fleet.dispose();
+      identity.dispose();
+    },
+  );
+
+  it("suppresses onReadFailed when the failed read's bearer was rotated or superseded by a newer adopted read", async () => {
+    const authSession = new DesktopAuthSession();
+    setVerifiedSession(authSession, signedInSnapshot("user-a", "token-1"));
+    const identity = new FakeIdentitySource("user-a", 0);
+    const host = new FakeHostLifecycle();
+    const registry = recordingRegistryFetch();
+    const fleet = buildFleetSource({
+      identity,
+      authSession,
+      host,
+      listRegisteredHosts: registry.fetch,
+    });
+    const failedGenerations: number[] = [];
+    fleet.onReadFailed((generation) => failedGenerations.push(generation));
+
+    // Case 1: bearer rotates in flight, then the retired bearer's read fails.
+    // Initial discovery automatically reissues under token-2 (call 1) without
+    // emitting onReadFailed for the retired bearer's error.
+    const rotatedOut = fleet.refresh();
+    await registry.started(0);
+    setVerifiedSession(authSession, signedInSnapshot("user-a", "token-2"));
+    registry.calls[0]?.resolve({ kind: "unauthorized" });
+    await expect(rotatedOut).resolves.toEqual({ kind: "unavailable" });
+    expect(failedGenerations).toEqual([]);
+    await registry.started(1);
+    registry.calls[1]?.resolve({ kind: "ok", response: { hosts: [] } });
+    await nextSnapshotWhere(
+      fleet,
+      (snapshot) => snapshot.registryComplete === true,
+    );
+
+    // Case 2: a newer read succeeds before an older read fails.
+    const older = fleet.refresh();
+    await registry.started(2);
+    const newer = fleet.refresh();
+    await registry.started(3);
+    registry.calls[3]?.resolve({ kind: "ok", response: { hosts: [] } });
+    await expect(newer).resolves.toEqual({ kind: "published" });
+    registry.calls[2]?.resolve({ kind: "network-error" });
+    await expect(older).resolves.toEqual({ kind: "unavailable" });
+    expect(failedGenerations).toEqual([]);
+
+    fleet.dispose();
+  });
+
+  it("reissues the initial discovery read automatically when a verified bearer rotates mid-flight", async () => {
+    const authSession = new DesktopAuthSession();
+    authSession.set(signedInSnapshot("user-a", "token-1"));
+    const identity = new DesktopAuthorityIdentitySource(authSession);
+    const host = new FakeHostLifecycle();
+    const registry = recordingRegistryFetch();
+    const fleet = buildFleetSource({
+      identity,
+      authSession,
+      host,
+      listRegisteredHosts: registry.fetch,
+    });
+    const engine = openPoolEngine(identity, fleet);
+
+    // Verification starts initial discovery read #0 with token-1.
+    setVerifiedSession(authSession, signedInSnapshot("user-a", "token-1"));
+    await registry.started(0);
+
+    // Same-user verified rotation arrives before read #0 finishes.
+    setVerifiedSession(authSession, signedInSnapshot("user-a", "token-2"));
+    registry.calls[0]?.resolve({ kind: "unauthorized" });
+
+    // Read #0 is discarded and a replacement read #1 starts automatically.
+    await registry.started(1);
+    expect(engine.snapshot().servingPeer).toBeNull();
+
+    const settled = nextSnapshotWhere(
+      fleet,
+      (snapshot) => snapshot.registryComplete === true,
+    );
+    registry.calls[1]?.resolve({ kind: "ok", response: { hosts: [] } });
+    await settled;
+
+    expect(engine.snapshot().servingPeer).toEqual({ kind: "pool" });
+    engine.dispose();
+    fleet.dispose();
+    identity.dispose();
+  });
+
+  it("shares the in-flight verification-triggered read with adoptedInFleetRevision and returns null once it completes", async () => {
+    const authSession = new DesktopAuthSession();
+    authSession.set(signedInSnapshot("user-a", "token-1"));
+    const identity = new DesktopAuthorityIdentitySource(authSession);
+    const host = new FakeHostLifecycle();
+    const registry = recordingRegistryFetch();
+    const fleet = buildFleetSource({
+      identity,
+      authSession,
+      host,
+      listRegisteredHosts: registry.fetch,
+    });
+
+    setVerifiedSession(authSession, signedInSnapshot("user-a", "token-1"));
+    const verifiedSnapshot = authSession.get();
+    if (!verifiedSnapshot.verified) throw new Error("expected verified");
+    await registry.started(0);
+
+    const joined = fleet.joinPendingVerificationRead(verifiedSnapshot);
+    expect(joined).not.toBeNull();
+
+    const remoteHost = buildHostListItem("remote-1");
+    registry.calls[0]?.resolve({
+      kind: "ok",
+      response: { hosts: [remoteHost] },
+    });
+    await expect(joined).resolves.toEqual({
+      kind: "result",
+      result: {
+        kind: "ok",
+        response: { hosts: [remoteHost] },
+      },
+      adoptedInFleetRevision: 1,
+    });
+    expect(registry.calls).toHaveLength(1);
+    expect(fleet.joinPendingVerificationRead(verifiedSnapshot)).toBeNull();
+
+    fleet.dispose();
+    identity.dispose();
+  });
+
+  it.each<{
+    readonly name: string;
+    readonly kind: HostListItem["kind"];
+    readonly owner: HostOwnerPrincipal | null;
+    readonly canVerify: boolean;
+  }>([
+    {
+      name: "the person's own personal host",
+      kind: "personal",
+      owner: { kind: "user", id: "user-a" },
+      canVerify: true,
+    },
+    {
+      name: "the person's own sandbox host",
+      kind: "sandbox",
+      owner: { kind: "user", id: "user-a" },
+      canVerify: true,
+    },
+    {
+      name: "a team's sandbox",
+      kind: "sandbox",
+      owner: { kind: "team", id: "team-1", name: "Platform" },
+      canVerify: false,
+    },
+    {
+      name: "another person's sandbox",
+      kind: "sandbox",
+      owner: { kind: "user", id: "user-b" },
+      canVerify: false,
+    },
+    {
+      name: "a sandbox with no owner",
+      kind: "sandbox",
+      owner: null,
+      canVerify: false,
+    },
+  ])(
+    "reports a changed key of $name on the joined sign-in read without publishing it to the fleet",
+    async ({ kind, owner, canVerify }) => {
+      const authSession = new DesktopAuthSession();
+      authSession.set(signedInSnapshot("user-a", "token-1"));
+      const identity = new DesktopAuthorityIdentitySource(authSession);
+      const registry = recordingRegistryFetch();
+      const { fleet, published } = buildFleetSourceWithPublisher({
+        identity,
+        authSession,
+        host: new FakeHostLifecycle(),
+        listRegisteredHosts: registry.fetch,
+      });
+      installHostKeyPinStore({
+        store: {
+          read: async () => staticKeyHex("original"),
+          pin: async (_hostId, key) => key,
+          readAllPq: () => Promise.reject(new Error("no shared reading")),
+          readPq: async () => null,
+          pinPq: async (_hostId, _publicKey, key) => key,
+          describeLocation: () => "test host-key pins",
+        },
+        onMismatch: () => undefined,
+        onPinWriteFailed: () => undefined,
+      });
+      try {
+        setVerifiedSession(authSession, signedInSnapshot("user-a", "token-1"));
+        const session = authSession.get();
+        if (!session.verified) throw new Error("expected verified");
+        await registry.started(0);
+        const joined = fleet.joinPendingVerificationRead(session);
+        const remote = {
+          ...buildHostListItem("replaced"),
+          kind,
+          publicKey: staticKeyHex("new"),
+          ...(owner === null ? {} : { owner }),
+        };
+        registry.calls[0]?.resolve({
+          kind: "ok",
+          response: { hosts: [remote] },
+        });
+        await expect(joined).resolves.toEqual({
+          kind: "result",
+          result: {
+            kind: "ok",
+            response: {
+              hosts: [],
+              blockedHosts: [
+                {
+                  hostId: "replaced",
+                  displayName: null,
+                  staging: false,
+                  canVerify,
+                },
+              ],
+            },
+          },
+          adoptedInFleetRevision: 1,
+        });
+        expect(published.at(-1)?.response).toEqual({ hosts: [] });
+      } finally {
+        fleet.dispose();
+        identity.dispose();
+        clearHostKeyPinStore();
+      }
+    },
+  );
+
+  it("lets one post-verification claim adopt a just-completed verification read within the claim window, then requires a fresh fetch", async () => {
+    const authSession = new DesktopAuthSession();
+    authSession.set(signedInSnapshot("user-a", "token-1"));
+    const identity = new DesktopAuthorityIdentitySource(authSession);
+    const host = new FakeHostLifecycle();
+    const registry = recordingRegistryFetch();
+    const { fleet, published, setNow } = buildFleetSourceWithPublisher({
+      identity,
+      authSession,
+      host,
+      listRegisteredHosts: registry.fetch,
+    });
+
+    setVerifiedSession(authSession, signedInSnapshot("user-a", "token-1"));
+    const verifiedSnapshot = authSession.get();
+    if (!verifiedSnapshot.verified) throw new Error("expected verified");
+    await registry.started(0);
+
+    const remoteHost = buildHostListItem("remote-fast");
+    const adopted = nextSnapshotWhere(
+      fleet,
+      (snapshot) => snapshot.registryComplete === true,
+    );
+    registry.calls[0]?.resolve({
+      kind: "ok",
+      response: { hosts: [remoteHost] },
+    });
+    await adopted;
+    expect(published.at(-1)?.fleetRevision).toBe(1);
+
+    setNow(1_100);
+    const claimed = fleet.joinPendingVerificationRead(verifiedSnapshot);
+    expect(claimed).not.toBeNull();
+    await expect(claimed).resolves.toEqual({
+      kind: "result",
+      result: {
+        kind: "ok",
+        response: { hosts: [remoteHost] },
+      },
+      adoptedInFleetRevision: 1,
+    });
+    // One-shot: a subsequent call must fetch fresh rows.
+    expect(fleet.joinPendingVerificationRead(verifiedSnapshot)).toBeNull();
+    expect(registry.calls).toHaveLength(1);
+
+    fleet.dispose();
+    identity.dispose();
+  });
+
+  it("invalidates a completed verification claim and advances fleetRevision when a newer pushed listing is adopted", async () => {
+    const authSession = new DesktopAuthSession();
+    authSession.set(signedInSnapshot("user-a", "token-1"));
+    const identity = new DesktopAuthorityIdentitySource(authSession);
+    const host = new FakeHostLifecycle();
+    const registry = recordingRegistryFetch();
+    const { fleet, published } = buildFleetSourceWithPublisher({
+      identity,
+      authSession,
+      host,
+      listRegisteredHosts: registry.fetch,
+    });
+
+    setVerifiedSession(authSession, signedInSnapshot("user-a", "token-1"));
+    const verifiedSnapshot = authSession.get();
+    if (!verifiedSnapshot.verified) throw new Error("expected verified");
+    await registry.started(0);
+
+    const adopted = nextSnapshotWhere(
+      fleet,
+      (snapshot) => snapshot.registryComplete === true,
+    );
+    registry.calls[0]?.resolve({
+      kind: "ok",
+      response: { hosts: [buildHostListItem("remote-1")] },
+    });
+    await adopted;
+    expect(published.at(-1)?.fleetRevision).toBe(1);
+
+    await fleet.acceptPushedRows({
+      response: { hosts: [buildHostListItem("remote-2")] },
+      readAtMs: 2_000,
+      openedAtGeneration: identity.current().generation,
+    });
+    expect(published.at(-1)?.fleetRevision).toBe(2);
+    expect(fleet.joinPendingVerificationRead(verifiedSnapshot)).toBeNull();
+
+    fleet.dispose();
+    identity.dispose();
+  });
+
+  it("reissues initial discovery when a verified bearer rotates during await readLocalHostId() before listRegisteredHosts starts", async () => {
+    const authSession = new DesktopAuthSession();
+    authSession.set(signedInSnapshot("user-a", "token-1"));
+    const identity = new DesktopAuthorityIdentitySource(authSession);
+    const host = new FakeHostLifecycle();
+    const registry = recordingRegistryFetch();
+    const fetchedTokens: string[] = [];
+    const fleet = buildFleetSource({
+      identity,
+      authSession,
+      host,
+      listRegisteredHosts: (_authnBaseUrl, bearerToken) => {
+        fetchedTokens.push(bearerToken);
+        return registry.fetch();
+      },
+    });
+    const engine = openPoolEngine(identity, fleet);
+
+    // Verification starts read #0 with token-1 (suspended at await readLocalHostId),
+    // then immediately rotates verified token-1 -> verified token-2 before
+    // listRegisteredHosts is ever invoked for token-1.
+    setVerifiedSession(authSession, signedInSnapshot("user-a", "token-1"));
+    setVerifiedSession(authSession, signedInSnapshot("user-a", "token-2"));
+
+    await registry.started(0);
+    expect(fetchedTokens).toEqual(["token-2"]);
+
+    const settled = nextSnapshotWhere(
+      fleet,
+      (snapshot) => snapshot.registryComplete === true,
+    );
+    registry.calls[0]?.resolve({ kind: "ok", response: { hosts: [] } });
+    await settled;
+
+    expect(registry.calls).toHaveLength(1);
+    expect(engine.snapshot().servingPeer).toEqual({ kind: "pool" });
+    engine.dispose();
+    fleet.dispose();
+    identity.dispose();
+  });
+
+  it("settles a joined verification read as superseded and clears pending join when an ordinary refresh starts", async () => {
+    const authSession = new DesktopAuthSession();
+    authSession.set(signedInSnapshot("user-a", "token-1"));
+    const identity = new DesktopAuthorityIdentitySource(authSession);
+    const host = new FakeHostLifecycle();
+    const registry = recordingRegistryFetch();
+    const supersededDropped = deferred<void>();
+    const fleet = new DesktopHostFleetSource({
+      authnBaseUrl: "http://localhost:5005",
+      identity,
+      authSession,
+      host,
+      listRegisteredHosts: registry.fetch,
+      publishRegistryResponse: () => undefined,
+      now: () => 1_000,
+      log: {
+        ...silentLog,
+        debug: (message) => {
+          if (
+            message.includes(
+              "dropped a superseded registry read before publish",
+            )
+          ) {
+            supersededDropped.resolve();
+          }
+        },
+      },
+    });
+
+    setVerifiedSession(authSession, signedInSnapshot("user-a", "token-1"));
+    const verifiedSnapshot = authSession.get();
+    if (!verifiedSnapshot.verified) throw new Error("expected verified");
+    await registry.started(0);
+
+    const joined = fleet.joinPendingVerificationRead(verifiedSnapshot);
+    expect(joined).not.toBeNull();
+
+    // Ordinary refresh starts (e.g. after host removal): it clears the pending
+    // verification read and settles any joined waiter as superseded rather than
+    // synthetic network-error.
+    const ordinaryRefresh = fleet.refresh();
+    await registry.started(1);
+    expect(fleet.joinPendingVerificationRead(verifiedSnapshot)).toBeNull();
+    await expect(joined).resolves.toEqual({ kind: "superseded" });
+
+    // Even when ordinary refresh B resolves before stale verification read A,
+    // no stale completedVerificationRead is published for later callers.
+    registry.calls[1]?.resolve({ kind: "ok", response: { hosts: [] } });
+    await expect(ordinaryRefresh).resolves.toEqual({ kind: "published" });
+    registry.calls[0]?.resolve({
+      kind: "ok",
+      response: { hosts: [buildHostListItem("removed-host")] },
+    });
+    await supersededDropped.promise;
+    expect(fleet.snapshot().hosts).toEqual([]);
+    expect(fleet.joinPendingVerificationRead(verifiedSnapshot)).toBeNull();
+
+    fleet.dispose();
+    identity.dispose();
   });
 });

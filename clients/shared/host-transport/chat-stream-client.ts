@@ -11,6 +11,14 @@ import {
 import type { ChatLoadRangeRequest } from "@traycer/protocol/host/agent/gui/subscribe-windowed";
 import { chatSubscribeSupportsHeldRecords } from "@traycer/protocol/host/agent/gui/chat-subscribe-held-records";
 import {
+  CHAT_SUBSCRIBE_DEFERRED_TRIGGER_PROPOSAL_MINOR,
+  CHAT_SUBSCRIBE_HISTORY_FACT_MINOR,
+} from "@traycer/protocol/host/agent/gui/chat-subscribe-connector-minors";
+import {
+  chatSubscribeSupportsAccessPublication,
+  type ChatSubscribeAccessPublicationChangedServerFrame,
+} from "@traycer/protocol/host/agent/gui/chat-subscribe-access-publication";
+import {
   CHAT_SUBSCRIBE_OPEN_EXPECTATION_MINOR,
   type ChatOpenExpectation,
 } from "@traycer/protocol/host/agent/gui/subscribe";
@@ -29,9 +37,11 @@ import {
   normalizeV16InterviewFieldsInFrame,
   projectChatClientFrameForVersion,
   chatLineCarriesUltracode,
+  chatSubscribeSteerWithOtherSettingsEndsTurn,
   supportsAutoPermissionMode,
   supportsInterviewSettlementActions,
   type ProjectedChatSubscribeClientFrame,
+  chatSubscribeSupportsSecretSaved,
 } from "@traycer/protocol/host/agent/gui/chat-frame-compat";
 import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
 import type { FatalErrorDetails } from "@traycer/protocol/framework/ws-protocol";
@@ -82,6 +92,12 @@ export interface ChatStreamCallbacks {
     frame: Extract<
       ChatSubscribeServerFrame,
       { readonly kind: "turnStateChanged" }
+    >,
+  ) => void;
+  readonly onWaitingTriggerStatus?: (
+    frame: Extract<
+      OpenChatSubscribeWindowedServerFrame,
+      { kind: "waitingTriggerStatus" }
     >,
   ) => void;
   readonly onBlockDelta: (
@@ -217,6 +233,29 @@ export interface ChatStreamCallbacks {
     frame: Extract<
       ChatSubscribeServerFrame,
       { readonly kind: "personWriteChanged" }
+    >,
+  ) => void;
+  readonly onAccessPublicationChanged: (
+    frame: ChatSubscribeAccessPublicationChangedServerFrame,
+  ) => void;
+  /**
+   * The chat's revisioned history fact moved (`chat.subscribe@1.64`). A host
+   * below `1.64` never sends it, and its snapshot omits `history`.
+   */
+  readonly onChatHistoryChanged: (
+    frame: Extract<
+      ChatSubscribeServerFrame,
+      { readonly kind: "chatHistoryChanged" }
+    >,
+  ) => void;
+  /**
+   * A Codex chat's goal changed (`chat.subscribe@1.67`); `codexGoal` is `null`
+   * once it is cleared. A host below `1.67` never sends it.
+   */
+  readonly onCodexGoalChanged: (
+    frame: Extract<
+      ChatSubscribeServerFrame,
+      { readonly kind: "codexGoalChanged" }
     >,
   ) => void;
   /**
@@ -567,6 +606,16 @@ export class ChatStreamClient {
   }
 
   /**
+   * Whether this session's host ends the running turn for a person's steer
+   * with other settings, instead of running it after the turn.
+   */
+  steerWithOtherSettingsEndsTurn(): boolean {
+    return chatSubscribeSteerWithOtherSettingsEndsTurn(
+      this.session.getNegotiatedSchemaVersion(),
+    );
+  }
+
+  /**
    * Whether THIS session's line can carry a queued message's own workspace
    * choice on `queueEdit`. Below it the projection refuses a real choice and
    * this client drops the frame, so a caller must not build one.
@@ -594,6 +643,22 @@ export class ChatStreamClient {
     );
   }
 
+  /** Whether THIS session's line carries `requestSecretSaved`. */
+  secretSavedProtocolSupported(): boolean {
+    return chatSubscribeSupportsSecretSaved(
+      this.session.getNegotiatedSchemaVersion(),
+    );
+  }
+
+  deferredTriggerProtocolSupported(): boolean {
+    const version = this.session.getNegotiatedSchemaVersion();
+    return (
+      version !== null &&
+      version.major === 1 &&
+      version.minor >= CHAT_SUBSCRIBE_DEFERRED_TRIGGER_PROPOSAL_MINOR
+    );
+  }
+
   /**
    * The negotiated minor when THIS session's line carries held records
    * (`chat.subscribe@1.60`), or `null` below it. A caller keeps the records it
@@ -605,6 +670,17 @@ export class ChatStreamClient {
     return version !== null && chatSubscribeSupportsHeldRecords(version)
       ? version.minor
       : null;
+  }
+
+  /**
+   * Whether THIS session's negotiated line states `chatRole`, `accessVerdict`
+   * and `publication` (`chat.subscribe@1.63`), or `null` while the handshake has
+   * not yet reported a negotiated version.
+   */
+  accessPublicationProtocolSupported(): boolean | null {
+    const version = this.session.getNegotiatedSchemaVersion();
+    if (version === null) return null;
+    return chatSubscribeSupportsAccessPublication(version);
   }
 
   /** Whether THIS session's host can materialize hash-only draft images at send. */
@@ -674,6 +750,20 @@ export class ChatStreamClient {
       version !== null &&
       version.major === 1 &&
       version.minor >= CHAT_SUBSCRIBE_REMOTE_SHELLS_MINOR
+    );
+  }
+
+  /**
+   * Whether THIS session's negotiated line carries revisioned live history
+   * facts, `chatHistoryChanged`, and `retryHistoryBackfill`
+   * (`chat.subscribe@1.64`).
+   */
+  historyFactProtocolSupported(): boolean {
+    const version = this.session.getNegotiatedSchemaVersion();
+    return (
+      version !== null &&
+      version.major === 1 &&
+      version.minor >= CHAT_SUBSCRIBE_HISTORY_FACT_MINOR
     );
   }
 
@@ -831,6 +921,11 @@ export class ChatStreamClient {
         this.callbacks.onTurnStateChanged(frame);
         return;
       }
+      case "waitingTriggerStatus": {
+        if (this.deferredTriggerProtocolSupported())
+          this.callbacks.onWaitingTriggerStatus?.(frame);
+        return;
+      }
       case "blockDelta": {
         this.callbacks.onBlockDelta(frame);
         return;
@@ -911,6 +1006,18 @@ export class ChatStreamClient {
       }
       case "personWriteChanged": {
         this.callbacks.onPersonWriteChanged(frame);
+        return;
+      }
+      case "accessPublicationChanged": {
+        this.callbacks.onAccessPublicationChanged(frame);
+        return;
+      }
+      case "chatHistoryChanged": {
+        this.callbacks.onChatHistoryChanged(frame);
+        return;
+      }
+      case "codexGoalChanged": {
+        this.callbacks.onCodexGoalChanged(frame);
         return;
       }
       case "pong": {
@@ -1101,6 +1208,11 @@ export class ChatStreamClient {
         this.callbacks.onTurnStateChanged(frame);
         return;
       }
+      case "waitingTriggerStatus": {
+        if (this.deferredTriggerProtocolSupported())
+          this.callbacks.onWaitingTriggerStatus?.(frame);
+        return;
+      }
       case "blockDelta": {
         this.callbacks.onBlockDelta(frame);
         return;
@@ -1183,12 +1295,23 @@ export class ChatStreamClient {
         this.callbacks.onPersonWriteChanged(frame);
         return;
       }
+      case "accessPublicationChanged": {
+        this.callbacks.onAccessPublicationChanged(frame);
+        return;
+      }
+      case "chatHistoryChanged": {
+        this.callbacks.onChatHistoryChanged(frame);
+        return;
+      }
+      case "codexGoalChanged": {
+        this.callbacks.onCodexGoalChanged(frame);
+        return;
+      }
       case "pong": {
         return;
       }
       default: {
-        // Exhaustiveness check, matching `epic-stream-client`: adding a new
-        // ChatSubscribeServerFrame kind to the Zod schema without wiring it
+        // Adding a new ChatSubscribeServerFrame kind to the schema without wiring it
         // here is a compile-time error rather than a silent no-op that leaves
         // the renderer stale with no diagnostic. `heldUpdatesChanged` was added
         // without this arm present, so nothing would have caught the omission.

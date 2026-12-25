@@ -23,6 +23,7 @@ import {
 } from "@tanstack/react-query";
 import { hostQueryKeys } from "@/lib/query-keys";
 import type { A2aScreeningPolicyRead } from "@/hooks/environment/team/use-a2a-screening-policy-query";
+import { useA2aReviewQueueStore } from "@/stores/a2a-review/a2a-review-queue-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useCloudNotificationsStore } from "@/stores/notifications/cloud-notifications-store";
 import type { A2aReviewScreeningStatusResponse } from "@traycer/protocol/host/a2a-review/schemas";
@@ -84,6 +85,7 @@ afterEach(() => {
   statusHost.client = null;
   cleanup();
   vi.unstubAllEnvs();
+  useA2aReviewQueueStore.getState().close();
   resetTeamPageHarness();
   resetNegotiatedManifests();
   screeningStatus.answer = () => ({ status: "ok", autoAvailable: true });
@@ -1964,9 +1966,7 @@ describe("TeamMessageReview", () => {
         { wrapper: harness.Wrapper },
       );
       await screen.findByText("mounted");
-      expect(
-        screen.queryByRole("heading", { name: "Message review" }),
-      ).toBeNull();
+      expect(screen.queryByTestId("inline-review-queue")).toBeNull();
       expect(authn.gets).toBe(0);
     }
 
@@ -1978,19 +1978,43 @@ describe("TeamMessageReview", () => {
     });
 
     it.each(["editor", "viewer"] as const)(
-      "does not show it to a team %s",
+      "does not offer the queue to a team %s",
       async (role) => {
         await expectNothingShown(teamSource(role));
       },
     );
 
-    it("does not show it in a Personal environment", async () => {
+    it("does not offer the queue in a Personal environment", async () => {
       await expectNothingShown(personalPoolSource());
     });
 
-    it("does not show it in a build that is not a development build", async () => {
+    it("leaves a notification opening in control until it closes", async () => {
+      const { view } = mountReview(teamSource("admin"), SAVED);
+      await screen.findByLabelText("Judge instructions");
+      const store = useA2aReviewQueueStore.getState;
+      const first = store().signal;
+      act(() => store().open({ hostId: null, environmentId: ENV_B }));
+      expect(first?.aborted).toBe(true);
+      expect(store().target?.environmentId).toBe(ENV_B);
+      act(() => store().close());
+      expect(store().target?.environmentId).toBe(ENV_A);
+      expect(store().signal?.aborted).toBe(false);
+      act(() => store().open({ hostId: null, environmentId: ENV_B }));
+      view.unmount();
+      expect(store().target?.environmentId).toBe(ENV_B);
+    });
+
+    it("shows the queue alongside judge instructions in a release build and retires it on exit", async () => {
       vi.stubEnv("DEV", false);
-      await expectNothingShown(teamSource("admin"));
+      const { view } = mountReview(teamSource("admin"), SAVED);
+      expect(await screen.findByLabelText("Judge instructions")).toBeTruthy();
+      expect(screen.getByTestId("inline-review-queue")).toBeTruthy();
+      expect(screen.queryByRole("dialog")).toBeNull();
+      const { target, signal } = useA2aReviewQueueStore.getState();
+      expect(target?.environmentId).toBe(ENV_A);
+      expect(signal?.aborted).toBe(false);
+      view.unmount();
+      expect(signal?.aborted).toBe(true);
     });
   });
 });

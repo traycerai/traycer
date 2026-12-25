@@ -150,6 +150,12 @@ export interface CommandItem {
   readonly browserHostGestureKey?: string;
   /** Keep the current picker mounted for an inline action such as Retry. */
   readonly keepOpen?: boolean;
+  /**
+   * The query the serving computer matched this row for, by its own rule (an
+   * artifact title hit). Ranked under that query, the row is never dropped:
+   * where the palette's scorer finds no match, it ranks below every match.
+   */
+  readonly matchedFor?: string;
   /** Resolved bot mascot for root "Bots" rows, read from the source's live projection. */
   readonly botMark?: {
     readonly chatId: string;
@@ -165,8 +171,12 @@ export interface CommandItem {
   };
   /** Chat presentation metadata used by the Bots, Threads, and Workers openers. */
   readonly openerChatRow?: OpenerChatRowMeta;
-  /** Non-selectable status notice for an empty, loading, or failed opener sub-page. */
-  readonly statusNotice?: "loading" | "error" | "empty";
+  /**
+   * Non-selectable status notice for an empty, loading, or failed opener
+   * sub-page, or for a list shown cut short. The opener's root search leaves
+   * every notice out.
+   */
+  readonly statusNotice?: "loading" | "error" | "empty" | "truncated";
   /**
    * The row after a host's title search matches that loads its next page:
    * `loading` while that page is on its way, `failed` when it did not come.

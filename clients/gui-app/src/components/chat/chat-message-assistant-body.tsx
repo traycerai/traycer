@@ -1,3 +1,5 @@
+import { dashboardPreviewCall } from "@traycer/protocol/persistence/chat-transcript/dashboard-preview-call";
+import { personReactionOf } from "@traycer/protocol/persistence/chat-transcript/person-message";
 import {
   buildChatActivityTimeline,
   type ChatActivityTimelineItem,
@@ -14,14 +16,30 @@ import { StampedSandboxSetupProposal } from "@/components/sandbox-setup/stamped-
 import { RequestPermissionCard } from "./segments/request-permission-card";
 import { ExternalReplyStatus } from "./segments/external-reply-status";
 import { ReplyNextSteps } from "./segments/reply-next-steps";
+import { DashboardPreviewRequest } from "./segments/dashboard-preview-card";
+import { DeferredTriggerProposal } from "./segments/deferred-trigger-proposal";
+import { TriggerProposalLive } from "./segments/trigger-proposal-live";
+import { ConnectorProposalLive } from "./segments/connector-proposal-live";
+import {
+  ProposalRequestShell,
+  type RenderProposalRequest,
+} from "./segments/request-shell";
 import { RequestQuestionCard } from "./segments/request-question-card";
 import { RequestSecretCard } from "./segments/request-secret-card";
+import {
+  isWorkerSkillSegment,
+  workerSkillChanges,
+} from "./segments/worker-skills";
 import { chatFindSegmentUnitId } from "@/components/chat/chat-find";
 import { ChatBlockNavigationAnchor } from "@/components/chat/chat-navigation-highlight";
 import { useScrollToChatBlock } from "@/components/chat/chat-scroll-to-block";
 import { AssistantMetaRow } from "@/components/chat/assistant-meta-row";
 import { useTranscriptQueuePauseReasonSupport } from "@/components/chat/use-transcript-queue-pause-reason-support";
 import { segmentsShownInTranscript } from "@/stores/chats/hidden-transcript-notices";
+import {
+  ChatRetirementHoldContext,
+  RETIREMENT_HOLD_SHORT,
+} from "@/components/chat/composer/chat-retirement-hold-context";
 import {
   WorkingVerbContext,
   pickWorkingVerb,
@@ -47,10 +65,8 @@ import {
   useMemo,
   useRef,
   useState,
-  type CSSProperties,
   type ReactNode,
 } from "react";
-import { useTaskRecordRequester } from "@/hooks/epic/use-task-record-requester";
 import { useClipboardCopy } from "@/hooks/ui/use-clipboard-copy";
 import { useReadAloud } from "@/hooks/ui/use-read-aloud";
 import { useElapsedSeconds } from "@/hooks/use-elapsed-seconds";
@@ -58,23 +74,9 @@ import {
   collectAssistantReplyMarkdowns,
   collectAssistantReplyText,
 } from "@/lib/chat/collect-assistant-reply-text";
-import { QueryClientContext, type QueryClient } from "@tanstack/react-query";
-import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
-import { useOpenEpicId } from "@/lib/epic-selectors";
-import { useOptionalHostClient, type HostRpcRegistry } from "@/lib/host";
 import { spokenParagraphsFromRenderedReply } from "@/lib/speech/spoken-reply-dom";
-import {
-  spokenParagraphsFromReplyMarkdown,
-  type AgentLabelResolver,
-  type AgentReferenceDisplay,
-} from "@/markdown/spoken-paragraphs";
-import { EpicSessionGate } from "@/providers/epic-session-gate";
-import {
-  resolveAgentReference,
-  type ListedChatRow,
-} from "./agent-reference-resolution";
-import { readCachedTaskOrLocatedAgentLabel } from "./task-reference-resolution";
-import { useListedChatRows } from "./use-listed-chat-rows";
+import { spokenParagraphsFromReplyMarkdown } from "@/markdown/spoken-paragraphs";
+import { useReferenceChipLabels } from "./use-reference-chip-labels";
 import { knownHarnessId } from "@/lib/chat/sender-display";
 import { formatClockDuration, formatWorkedFor } from "@/lib/format-duration";
 import { formatUsd, pickElapsedVerb } from "@/lib/chat/turn-footer-format";
@@ -85,9 +87,9 @@ import {
 import { cn } from "@/lib/utils";
 import {
   COURIER_BOT_BUBBLE_WIDTH,
+  COURIER_BOT_CORNER,
   CourierBotBubble,
 } from "@/components/courier/courier-cards";
-import { COURIER_STRIP_ROOM } from "@/components/courier/courier-strip-room";
 import {
   CourierBotReactionCallLine,
   CourierSendReactPicker,
@@ -96,10 +98,10 @@ import {
 import { CourierAnsweredQuestionCard } from "@/components/courier/courier-answered-question-card";
 import { useCourierSkin } from "@/components/courier/courier-skin-context";
 import {
-  courierExchangeOf,
-  leadingExchangeCount,
-} from "@/components/courier/courier-bot-exchanges";
-import { CourierBotExchangeLine } from "@/components/courier/courier-bot-exchange-line";
+  isCourierLine,
+  leadingLineCount,
+} from "@/components/courier/courier-lines";
+import { CourierLine } from "@/components/courier/courier-line";
 import { useCourierThreadMarks } from "@/components/courier/courier-thread-context";
 import { courierSegmentKey } from "@/components/courier/courier-thread-marks";
 import { CourierBubbleQuote } from "@/components/courier/courier-bubble-quote";
@@ -112,8 +114,14 @@ import {
 import {
   CourierBubbleActions,
   CourierBubbleLine,
+  CourierQuestionBubbleActions,
 } from "@/components/courier/courier-bubble-actions";
-import { useCourierBesideActions } from "@/components/courier/use-courier-touch-line";
+import {
+  COURIER_TAP_RING,
+  courierBubbleTabIndex,
+  useCourierPointerBubbles,
+  useCourierTouchLine,
+} from "@/components/courier/use-courier-touch-line";
 import { useCopyTextEntry } from "@/components/courier/use-copy-text-entry";
 import { useCourierChatScope } from "@/components/courier/courier-chat-scope";
 import { CourierMessageDetailsButton } from "@/components/courier/courier-message-details";
@@ -122,6 +130,7 @@ import { CourierThreadChip } from "@/components/courier/courier-thread-chips";
 import type { ChatMessageForkAction } from "./chat-message";
 import type { InterviewDeliveryRetryAction } from "./segments/interview-delivery-retry-action";
 import { ActivityGroupSegment } from "./segments/activity-group-segment";
+import { questionReplyText } from "./segments/request-question-values";
 import { DecidedApprovalLine } from "./segments/approval-segment";
 import { isUncheckedCommandNotice } from "./segments/unchecked-command-notice";
 import { UncheckedCommandLine } from "./segments/unchecked-command-line";
@@ -142,6 +151,8 @@ import type { NextStepActionHandler } from "./segments/next-steps-action-group";
 import { PlanSegment } from "./segments/plan-segment";
 import { ProviderNoticeSegment } from "./segments/provider-notice-segment";
 import { ReasoningSegment } from "./segments/reasoning-segment";
+import { SandboxGroupSegment } from "./segments/sandbox-group-segment";
+import { SkillsLine } from "./segments/skills-line";
 import { SubagentSegment } from "./segments/subagent-segment";
 import { TextSegment } from "./segments/text-segment";
 import { TodoSegment } from "./segments/todo-segment";
@@ -430,7 +441,7 @@ export function AssistantMessageBody({
   // over the turn's own segments, as its row counts the lines it draws above
   // it, so a hidden notice among them leaves each line drawn once. Only the
   // bot view's projection marks lines.
-  const leadingLines = leadingExchangeCount(segments);
+  const leadingLines = leadingLineCount(segments);
   const timelineKeys = useMemo(
     () =>
       distinctRenderKeys(
@@ -546,6 +557,20 @@ export function AssistantMessageBody({
           if (item.kind === "activity_group") {
             return <ActivityGroupSegment key={key} group={item.group} />;
           }
+          if (item.kind === "sandbox_group") {
+            return <SandboxGroupSegment key={key} segments={item.segments} />;
+          }
+          if (item.kind === "worker_skills") {
+            return (
+              <SkillsLine
+                key={key}
+                lineId={item.id}
+                changes={workerSkillChanges(item.segments)}
+                // The row says who accepted, and when.
+                drawsProposal={null}
+              />
+            );
+          }
           if (item.kind === "promoted_subagent") {
             return (
               <PromotedSubagentItem
@@ -587,16 +612,9 @@ export function AssistantMessageBody({
           }
           const line = courierLineItem(item.segment, index < leadingLines, key);
           if (line !== undefined) return line;
-          if (courierSkin && item.segment.kind === "interview") {
-            return (
-              <ChatBlockNavigationAnchor
-                key={key}
-                blockId={item.id}
-                className="rounded-4xl"
-              >
-                <CourierAnsweredQuestionCard segment={item.segment} />
-              </ChatBlockNavigationAnchor>
-            );
+          if (courierSkin) {
+            const requestCard = courierRequestItem(key, item.id, item.segment);
+            if (requestCard !== null) return requestCard;
           }
           return (
             <ChatBlockNavigationAnchor key={key} blockId={item.id}>
@@ -673,21 +691,18 @@ export function AssistantMessageBody({
 }
 
 /**
- * What a turn draws for a line naming the chats its bot messaged: the line,
- * or nothing for a line the turn opens with, which its row draws above it;
- * `undefined` for a segment that is no line. Only the bot view's projection
- * marks lines.
+ * What a turn draws for a line naming the chats its bot messaged or the
+ * documents it changed: the line, or nothing for a line the turn opens with,
+ * which its row draws above it; `undefined` for a segment that is no line.
+ * Only the bot view's projection marks lines.
  */
 function courierLineItem(
   segment: MessageSegment,
   leading: boolean,
   key: string,
 ): ReactNode {
-  const exchange = courierExchangeOf(segment);
-  if (exchange === null) return undefined;
-  return leading ? null : (
-    <CourierBotExchangeLine key={key} exchange={exchange} />
-  );
+  if (!isCourierLine(segment)) return undefined;
+  return leading ? null : <CourierLine key={key} item={segment} />;
 }
 
 /**
@@ -726,19 +741,197 @@ function courierTurnDetails(input: {
   );
 }
 
+function courierRequestItem(
+  itemKey: string,
+  blockId: string,
+  segment: MessageSegment,
+): ReactNode {
+  if (
+    segment.kind === "tool" &&
+    segment.request === undefined &&
+    segment.agentMessageSend === null
+  ) {
+    const renderRequest: RenderProposalRequest = (request) => (
+      <CourierRequestBubble
+        blockId={blockId}
+        quotedBlockId={segment.id}
+        text={request.subject}
+      >
+        <ProposalRequestShell
+          blockId={segment.id}
+          request={request}
+          askedAt={segment.startedAt}
+        />
+      </CourierRequestBubble>
+    );
+    if (segment.deferredTriggerProposal !== undefined) {
+      return (
+        <DeferredTriggerProposal
+          key={itemKey}
+          blockId={segment.id}
+          proposal={segment.deferredTriggerProposal}
+          renderRequest={renderRequest}
+        />
+      );
+    }
+    if (segment.triggerProposal !== undefined) {
+      return (
+        <TriggerProposalLive
+          key={itemKey}
+          blockId={segment.id}
+          proposal={segment.triggerProposal}
+          renderRequest={renderRequest}
+        />
+      );
+    }
+    const connector = segment.connectorProposal;
+    if (connector !== undefined) {
+      return (
+        <ConnectorProposalLive
+          key={itemKey}
+          blockId={segment.id}
+          catalogueId={connector.catalogueId}
+          dismissed={connector.dismissed}
+          environmentResolver={undefined}
+          connect={undefined}
+          dismiss={undefined}
+          renderRequest={renderRequest}
+        />
+      );
+    }
+    const previewed = dashboardPreviewCall(segment);
+    if (previewed !== null) {
+      return (
+        <DashboardPreviewRequest
+          key={itemKey}
+          call={previewed}
+          renderRequest={renderRequest}
+        />
+      );
+    }
+  }
+  if (
+    segment.kind === "tool" &&
+    segment.request !== undefined &&
+    segment.request.secret === null &&
+    segment.request.input !== null
+  ) {
+    return (
+      <CourierRequestBubble
+        key={itemKey}
+        blockId={blockId}
+        quotedBlockId={segment.id}
+        text={questionReplyText(segment.request.input)}
+      >
+        <RequestQuestionCard
+          stamp={segment.request}
+          askedAt={segment.startedAt}
+        />
+      </CourierRequestBubble>
+    );
+  }
+  if (segment.kind === "interview") {
+    return (
+      <CourierRequestBubble
+        key={itemKey}
+        blockId={blockId}
+        quotedBlockId={segment.id}
+        text={questionReplyText({
+          title: null,
+          fields: segment.questions.map((question) => ({
+            label: question.question,
+          })),
+        })}
+      >
+        <CourierAnsweredQuestionCard segment={segment} />
+      </CourierRequestBubble>
+    );
+  }
+  return null;
+}
+
+/**
+ * A request card (open or settled) in a bot's conversation: the bot bubble's
+ * width and actions, which show on its top edge (and dock on touch), and its
+ * own box marked so a keyboard jump from a reply quote strip lands focus on
+ * it.
+ */
+function CourierRequestBubble(props: {
+  readonly blockId: string;
+  readonly quotedBlockId: string;
+  readonly text: string;
+  readonly children: ReactNode;
+}): ReactNode {
+  const scope = useCourierChatScope();
+  const touch = useCourierTouchLine();
+  const pointerBubbles = useCourierPointerBubbles();
+  const [bubble, setBubble] = useState<HTMLDivElement | null>(null);
+  const [column, setColumn] = useState<HTMLDivElement | null>(null);
+  if (scope === null) {
+    return (
+      <ChatBlockNavigationAnchor
+        blockId={props.blockId}
+        className="rounded-4xl"
+      >
+        {props.children}
+      </ChatBlockNavigationAnchor>
+    );
+  }
+  return (
+    <div
+      data-courier-bubble-group=""
+      className="group/courier-bubble flex w-full min-w-0 flex-col items-start"
+    >
+      <div ref={setColumn} className="relative w-full min-w-0">
+        <ChatBlockNavigationAnchor
+          blockId={props.blockId}
+          className={cn(
+            "w-full rounded-4xl",
+            pointerBubbles ? COURIER_BOT_BUBBLE_WIDTH : "max-w-full",
+          )}
+        >
+          <div
+            ref={setBubble}
+            data-courier-bubble-box=""
+            tabIndex={courierBubbleTabIndex(touch)}
+            className={cn(
+              "w-full min-w-0 rounded-4xl outline-none",
+              COURIER_TAP_RING,
+            )}
+          >
+            {props.children}
+          </div>
+        </ChatBlockNavigationAnchor>
+        <CourierBubbleLine
+          align="start"
+          actions={
+            <CourierQuestionBubbleActions
+              scope={scope}
+              blockId={props.quotedBlockId}
+              text={props.text}
+            />
+          }
+          bubble={bubble}
+          column={column}
+        />
+      </div>
+    </div>
+  );
+}
+
 /**
  * The anchor around a bot's bubble: the bubble's own fit/max-width cap, so a
  * highlight hugs the bubble; over next steps, the width it shares with them,
  * where that cap then stands.
  */
 function courierBubbleAnchorClass(
-  besideActions: boolean,
+  pointerBubbles: boolean,
   hasNextSteps: boolean,
 ): string {
   if (hasNextSteps) return "w-full max-w-full rounded-4xl";
   return cn(
     "w-fit rounded-4xl",
-    besideActions ? COURIER_BOT_BUBBLE_WIDTH : "max-w-full",
+    pointerBubbles ? COURIER_BOT_BUBBLE_WIDTH : "max-w-full",
   );
 }
 
@@ -752,19 +945,22 @@ function CourierBubbleWithNextSteps(props: {
   readonly blockId: string;
   readonly nextSteps: readonly string[];
   readonly nextStepActions: NextStepActionHandler | null;
-  readonly besideActions: boolean;
+  readonly pointerBubbles: boolean;
   readonly children: ReactNode;
 }) {
   if (props.nextSteps.length === 0) return props.children;
   return (
     <div
       className={cn(
-        "flex w-fit min-w-[min(100%,16rem)] flex-col",
-        props.besideActions ? COURIER_BOT_BUBBLE_WIDTH : "max-w-full",
+        "flex w-fit flex-col",
+        // Never narrower than a step can be read at, within the bubble's cap.
+        props.pointerBubbles
+          ? cn("min-w-[min(calc(100%_-_3rem),16rem)]", COURIER_BOT_BUBBLE_WIDTH)
+          : "min-w-[min(100%,16rem)] max-w-full",
       )}
     >
-      {/* Holds just the bubble, so the actions that float on its bottom
-          edge stand on the bubble and not under its steps. */}
+      {/* Holds just the bubble, so the actions on its top edge stand on
+          the bubble and not on its steps. */}
       <div className="relative">{props.children}</div>
       {/* Zero intrinsic width: a long step wraps at the bubble's width
           instead of widening the bubble's column. */}
@@ -773,6 +969,7 @@ function CourierBubbleWithNextSteps(props: {
           blockId={props.blockId}
           steps={props.nextSteps}
           actionHandler={props.nextStepActions}
+          rowCorner={COURIER_BOT_CORNER}
         />
       </div>
     </div>
@@ -812,7 +1009,7 @@ function CourierTextItem({
   const copyText = useCopyTextEntry(segment.markdown);
   const at = courierSegmentTime(segment) ?? sentAt;
   const liftedFrom = courierLiftedSendCard(segment);
-  const besideActions = useCourierBesideActions();
+  const pointerBubbles = useCourierPointerBubbles();
   const [bubble, setBubble] = useState<HTMLDivElement | null>(null);
   const [column, setColumn] = useState<HTMLDivElement | null>(null);
   const actions =
@@ -823,7 +1020,13 @@ function CourierTextItem({
         more={[copyText]}
         react={<CourierSendReactPicker blockId={segment.id} />}
         edit={null}
-        anchor={{ messageId: segment.id, at, text: segment.markdown }}
+        anchor={{
+          messageId: segment.id,
+          at,
+          text: segment.markdown,
+          from: "bot",
+        }}
+        rowId={liftedFrom === null ? messageId : null}
         quoted={{ kind: "block", blockId: segment.id }}
         details={
           <CourierMessageDetailsButton
@@ -855,28 +1058,22 @@ function CourierTextItem({
       className="group/courier-bubble flex w-full min-w-0 flex-col items-start"
     >
       <div className="flex w-full min-w-0 flex-col gap-2">
-        {/* Holds the bubble and its beside-strip in the column's full width,
-            which the bubble's actions measure their room in. */}
-        <div
-          ref={setColumn}
-          className="relative"
-          style={
-            { "--courier-strip-room": COURIER_STRIP_ROOM } as CSSProperties
-          }
-        >
+        {/* Holds the bubble in the column's full width, which the bubble's
+            actions stay inside. */}
+        <div ref={setColumn} className="relative">
           <CourierBubbleWithNextSteps
             blockId={segment.id}
             nextSteps={nextSteps}
             nextStepActions={nextStepActions}
-            besideActions={besideActions}
+            pointerBubbles={pointerBubbles}
           >
             <ChatBlockNavigationAnchor
               blockId={id}
-              className={courierBubbleAnchorClass(besideActions, hasNextSteps)}
+              className={courierBubbleAnchorClass(pointerBubbles, hasNextSteps)}
             >
               <CourierBotBubble
                 focusable={actions !== null}
-                besideActions={false}
+                pointerBubbles={false}
                 fills={hasNextSteps}
                 ref={setBubble}
               >
@@ -915,7 +1112,6 @@ function CourierTextItem({
           <CourierThreadChip
             scope={scope}
             anchorId={segment.id}
-            anchorText={segment.markdown}
             align="start"
           />
         )}
@@ -1032,13 +1228,17 @@ function shouldShowElapsedFooter(
  * error's card paints - is skipped too. A routing settlement appends its
  * notice AFTER the failed turn's error block, so the raw last block gave a
  * failed turn a success footer: under the settled card, and under the
- * failed-turn card once the user's own refusal wrote its (hidden) notice.
+ * failed-turn card once the user's own refusal wrote its (hidden) notice. A
+ * worker's skill change that stands after the error says nothing of the turn.
  */
 function lastSegmentDrawnOnItsOwn(
   segments: ReadonlyArray<MessageSegment>,
   absorbedNoticeId: string | null,
 ): MessageSegment | undefined {
-  return segments.findLast((segment) => segment.id !== absorbedNoticeId);
+  return segments.findLast(
+    (segment) =>
+      segment.id !== absorbedNoticeId && !isWorkerSkillSegment(segment),
+  );
 }
 
 /**
@@ -1399,138 +1599,24 @@ function readRenderedReply(
 }
 
 /**
- * The label a reference chip would show for `referenceId`, read synchronously
- * from what the window already holds (never sending a host request): first the
- * open task's agents, then a task chip or located agent chip.
- */
-function resolveCachedReferenceChipLabel(args: {
-  readonly queryClient: QueryClient | undefined;
-  readonly hostClient: HostClient<HostRpcRegistry> | null;
-  readonly openTask: {
-    readonly taskId: string;
-    readonly chats: ReadonlyArray<ListedChatRow>;
-  } | null;
-  readonly referenceId: string;
-  readonly display: AgentReferenceDisplay;
-}): string | null {
-  if (args.openTask !== null) {
-    const resolution = resolveAgentReference({
-      referenceId: args.referenceId,
-      chats: args.openTask.chats,
-    });
-    switch (resolution.kind) {
-      case "listed-chat":
-        return resolution.label;
-      case "tie":
-      case "pending-move":
-        return null;
-      case "none":
-        break;
-    }
-  }
-  if (args.queryClient === undefined || args.hostClient === null) return null;
-  return readCachedTaskOrLocatedAgentLabel({
-    queryClient: args.queryClient,
-    hostClient: args.hostClient,
-    openTaskId: args.openTask?.taskId ?? null,
-    referenceId: args.referenceId,
-    display: args.display,
-  });
-}
-
-/**
  * A stopped-boundary row's Play/Stop. Its reply is drawn by earlier rows of
  * the turn, which the virtualized transcript may have unmounted, so it is
  * projected from the same parsed parts those rows render. Id-shaped tokens
- * resolve synchronously to the label their chip would show from what the
- * window already holds, without starting any host read.
+ * read as the label their chip shows.
  */
 function BoundaryReplyReadAloudButton({
   segments,
 }: {
   segments: ReadonlyArray<MessageSegment>;
 }) {
-  return (
-    <EpicSessionGate
-      fallback={<UnscopedBoundaryReplyReadAloud segments={segments} />}
-    >
-      <ResolvedBoundaryReplyReadAloud segments={segments} />
-    </EpicSessionGate>
-  );
-}
-
-function UnscopedBoundaryReplyReadAloud({
-  segments,
-}: {
-  segments: ReadonlyArray<MessageSegment>;
-}) {
-  const queryClient = use(QueryClientContext);
-  // The peer the chips ask (Traycer cloud when it serves), so their answers
-  // are read under the key they were cached by.
-  const hostClient = useTaskRecordRequester(useOptionalHostClient());
-  const resolveAgentLabel = useCallback<AgentLabelResolver>(
-    (referenceId, display) =>
-      resolveCachedReferenceChipLabel({
-        queryClient,
-        hostClient,
-        openTask: null,
-        referenceId,
-        display,
-      }),
-    [queryClient, hostClient],
-  );
-  return (
-    <BoundaryReplyReadAloud
-      segments={segments}
-      resolveAgentLabel={resolveAgentLabel}
-    />
-  );
-}
-
-function ResolvedBoundaryReplyReadAloud({
-  segments,
-}: {
-  segments: ReadonlyArray<MessageSegment>;
-}) {
-  const queryClient = use(QueryClientContext);
-  // The peer the chips ask (Traycer cloud when it serves), so their answers
-  // are read under the key they were cached by.
-  const hostClient = useTaskRecordRequester(useOptionalHostClient());
-  const taskId = useOpenEpicId();
-  const chats = useListedChatRows();
-  const resolveAgentLabel = useCallback<AgentLabelResolver>(
-    (referenceId, display) =>
-      resolveCachedReferenceChipLabel({
-        queryClient,
-        hostClient,
-        openTask: { taskId, chats },
-        referenceId,
-        display,
-      }),
-    [queryClient, hostClient, taskId, chats],
-  );
-  return (
-    <BoundaryReplyReadAloud
-      segments={segments}
-      resolveAgentLabel={resolveAgentLabel}
-    />
-  );
-}
-
-function BoundaryReplyReadAloud({
-  segments,
-  resolveAgentLabel,
-}: {
-  segments: ReadonlyArray<MessageSegment>;
-  resolveAgentLabel: AgentLabelResolver;
-}) {
+  const readChipLabels = useReferenceChipLabels();
   const readParagraphs = useCallback(
     () =>
       spokenParagraphsFromReplyMarkdown(
         collectAssistantReplyMarkdowns(segments),
-        resolveAgentLabel,
+        readChipLabels().ofReference,
       ),
-    [resolveAgentLabel, segments],
+    [readChipLabels, segments],
   );
   return <ReadAloudButton readParagraphs={readParagraphs} />;
 }
@@ -1637,7 +1723,10 @@ function AssistantMetaTooltip({
           )}
           <AssistantSpeedMetaRow meta={meta} />
           {meta.costUsd !== null && meta.costUsd > 0 ? (
-            <AssistantMetaRow label="Cost" value={formatUsd(meta.costUsd)} />
+            <AssistantMetaRow
+              label={meta.costEstimated ? "Est. cost" : "Cost"}
+              value={formatAssistantCost(meta.costUsd, meta.costEstimated)}
+            />
           ) : null}
         </>
       )}
@@ -1655,6 +1744,11 @@ function AssistantMetaTooltip({
       />
     </div>
   );
+}
+
+function formatAssistantCost(costUsd: number, estimated: boolean): string {
+  const formatted = formatUsd(costUsd);
+  return estimated && !formatted.startsWith("<") ? `~${formatted}` : formatted;
 }
 
 function AssistantSpeedMetaRow(props: { readonly meta: AssistantTurnMeta }) {
@@ -1785,6 +1879,43 @@ function AssistantStoppedSection({
   );
 }
 
+function assistantRunVerb(
+  runState: ChatMessageRunState,
+  waitingForRetirement: boolean,
+  runVerb: string | null,
+  messageId: string,
+): string {
+  if (runState === "stopping") return "Stopping";
+  if (waitingForRetirement) return "Waiting";
+  return runVerb ?? pickWorkingVerb(messageId);
+}
+
+function assistantRunTooltip(
+  meta: AssistantTurnMeta | null,
+  waitingForRetirement: boolean,
+): ReactNode {
+  if (meta === null) return RETIREMENT_HOLD_SHORT;
+  // No Timing on the pre-turn indicator: this row's `createdAt` is a
+  // synthetic list anchor ("newest row + 1ms"), not an instant the turn
+  // actually started at, and the live counter beside it already answers
+  // how long the turn has been going.
+  const metaTooltip = (
+    <AssistantMetaTooltip
+      meta={meta}
+      stopped={null}
+      startedAt={null}
+      completedAt={null}
+    />
+  );
+  if (!waitingForRetirement) return metaTooltip;
+  return (
+    <div className="flex flex-col gap-1.5">
+      <div>{RETIREMENT_HOLD_SHORT}</div>
+      {metaTooltip}
+    </div>
+  );
+}
+
 function AssistantRunIndicator({
   runState,
   createdAt,
@@ -1802,14 +1933,18 @@ function AssistantRunIndicator({
 }) {
   // The tile latches the send-seeded verb across the host row remount.
   const runVerb = use(WorkingVerbContext);
+  const retirementHeld = use(ChatRetirementHoldContext);
   // A bot's conversation draws no run indicator: the line above its message
   // box says the bot is working.
   const courierSkin = useCourierSkin();
   if (courierSkin) return null;
-  const verb =
-    runState === "stopping"
-      ? "Stopping"
-      : (runVerb ?? pickWorkingVerb(messageId));
+  const waitingForRetirement = runState !== "stopping" && retirementHeld;
+  const verb = assistantRunVerb(
+    runState,
+    waitingForRetirement,
+    runVerb,
+    messageId,
+  );
   const indicator = (
     <div
       data-testid="assistant-run-indicator"
@@ -1844,21 +1979,10 @@ function AssistantRunIndicator({
       />
     </div>
   );
-  if (meta === null) return indicator;
+  if (meta === null && !waitingForRetirement) return indicator;
   return (
     <TooltipWrapper
-      label={
-        // No Timing on the pre-turn indicator: this row's `createdAt` is a
-        // synthetic list anchor ("newest row + 1ms"), not an instant the turn
-        // actually started at, and the live counter beside it already answers
-        // how long the turn has been going.
-        <AssistantMetaTooltip
-          meta={meta}
-          stopped={null}
-          startedAt={null}
-          completedAt={null}
-        />
-      }
+      label={assistantRunTooltip(meta, waitingForRetirement)}
       side="top"
       align="start"
       sideOffset={6}
@@ -2027,7 +2151,6 @@ export function AssistantSegment({
       // taxonomy, and for direct renders in tests.
       return (
         <ReasoningSegment
-          findUnitId={findUnitId}
           markdown={segment.markdown}
           isStreaming={segment.isStreaming}
           durationMs={segment.durationMs}
@@ -2061,11 +2184,12 @@ export function AssistantSegment({
           />
         );
       // The bot's reaction to the person's message: a plain line, never a card.
-      if (segment.personReaction !== undefined)
+      const reaction = personReactionOf(segment);
+      if (reaction !== null)
         return (
           <CourierBotReactionCallLine
-            messageId={segment.personReaction.messageId}
-            emoji={segment.personReaction.emoji}
+            messageId={reaction.messageId}
+            emoji={reaction.emoji}
           />
         );
       const isBackgroundRunning = backgroundToolBlockIds.has(segment.id);
@@ -2081,6 +2205,7 @@ export function AssistantSegment({
           managedCommand={segment.managedCommand}
           agentMessageReceipt={segment.agentMessageReceipt}
           agentMessageDelivery={segment.agentMessageDelivery}
+          status={segment.status}
           isStreaming={segment.isStreaming || isBackgroundRunning}
           endState={isBackgroundRunning ? null : segment.endState}
           stopped={segment.stopped}
@@ -2094,7 +2219,8 @@ export function AssistantSegment({
           mcpApp={segment.mcpApp}
           feedbackDraft={segment.feedbackDraft}
           connectorProposal={segment.connectorProposal}
-          sandbox={segment.sandbox ?? null}
+          triggerProposal={segment.triggerProposal}
+          deferredTriggerProposal={segment.deferredTriggerProposal}
           skillChange={segment.skillChange ?? null}
           personNextSteps={
             segment.nextSteps === undefined ? null : (
@@ -2102,6 +2228,9 @@ export function AssistantSegment({
                 blockId={segment.id}
                 steps={segment.nextSteps}
                 actionHandler={nextStepActions}
+                // The Detailed view draws the message as plain text, with no
+                // bubble whose corner the steps would match.
+                rowCorner={null}
               />
             )
           }
@@ -2140,7 +2269,6 @@ export function AssistantSegment({
           artifacts={segment.artifacts}
           checkpointManifest={segment.checkpointManifest}
           hasLaterOverlappingChanges={segment.hasLaterOverlappingChanges}
-          findUnitId={findUnitId}
         />
       );
     case "command": {
@@ -2234,7 +2362,12 @@ export function AssistantSegment({
       );
     case "provider_notice":
       if (isUncheckedCommandNotice(segment.id)) {
-        return <UncheckedCommandLine message={segment.message} />;
+        return (
+          <UncheckedCommandLine
+            message={segment.message}
+            findUnitId={findUnitId}
+          />
+        );
       }
       // Every notice kind is the one hairline divider, `fallback_wait_resumed`
       // included (clutter cuts, 2026-09-27): "Resumed on Surya 2 after the

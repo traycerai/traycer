@@ -1,8 +1,11 @@
 import { PerWindowState } from "../../../../../desktop/src/electron-main/windows/per-window-state";
+import type { VerifiedDesktopAuthSessionSnapshot } from "../../../../../desktop/src/electron-main/auth/desktop-auth-session";
+import { rm } from "node:fs/promises";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   DesktopPerWindowSnapshot,
   DesktopPerWindowStatePatch,
+  DesktopPerWindowStateUpdateAcknowledgement,
   DesktopWindowsBridge,
 } from "@/lib/windows/types";
 import {
@@ -13,6 +16,8 @@ import {
   flushDesktopTabsPersistence,
   hydrateDesktopTabs,
   installDesktopTabsPersistence,
+  noteDesktopStartupNavigation,
+  observeDesktopLandingRoute,
   shouldApplyDesktopTabsSnapshot,
   updateDesktopTabsActiveRoute,
 } from "@/stores/tabs/desktop-tabs-persistence";
@@ -195,6 +200,41 @@ describe("desktop tabs persistence", () => {
     expect(flattenLayoutRefs(useTabsStore.getState())).toEqual([
       { kind: "epic", id: tabId },
     ]);
+  });
+
+  it("writes the opened-as-tab setting into the desktop layout snapshot", async () => {
+    const updates: DesktopPerWindowStatePatch[] = [];
+    installDesktopTabsPersistence(acknowledgedBridge(updates), 0);
+    useTabsStore.getState().openSystemTab({
+      kind: "settings",
+      name: "Settings",
+      lastPath: "/settings/general",
+    });
+    useTabsStore.setState((state) => ({
+      ...state,
+      systemTabs: {
+        ...state.systemTabs,
+        settings: {
+          id: "settings",
+          kind: "settings",
+          name: "Settings",
+          lastPath: "/settings/general",
+          openedAsTab: true,
+        },
+      },
+    }));
+
+    updateDesktopTabsActiveRoute("/settings/general");
+    await flushDesktopTabsPersistence();
+
+    expect(updates[0]?.tabStripLayout).toMatchObject({
+      systemTabs: {
+        settings: {
+          openedAsTab: true,
+          lastPath: "/settings/general",
+        },
+      },
+    });
   });
 
   it("waits for route and active layout to agree before persisting one projection", async () => {
@@ -496,6 +536,55 @@ describe("desktop tabs persistence", () => {
     expect(getTabSplitCompatibility().supported).toBe(true);
   });
 
+  it("keeps desktop tab persistence enabled when a newer main snapshot is committed while a write is in flight", async () => {
+    const { tabA, tabB } = openTwoEpicTabs();
+    const tabs = useTabsStore.getState();
+    tabs.setStripOrder([
+      { kind: "epic", id: tabA },
+      { kind: "epic", id: tabB },
+    ]);
+    tabs.focusRef({ kind: "epic", id: tabA });
+    const firstAck =
+      Promise.withResolvers<DesktopPerWindowStateUpdateAcknowledgement>();
+    const updateStarted = Promise.withResolvers<void>();
+    let calls = 0;
+    const bridge: DesktopTabsBridge = {
+      perWindowState: {
+        get: () => Promise.resolve(emptySnapshot()),
+        capabilities: () => Promise.resolve(CAPABILITIES),
+        update: () => {
+          calls += 1;
+          if (calls === 1) {
+            updateStarted.resolve();
+            return firstAck.promise;
+          }
+          return Promise.resolve({ capabilities: CAPABILITIES, revision: 11 });
+        },
+        onChange: () => ({ dispose: () => undefined }),
+      },
+    };
+    installDesktopTabsPersistence(bridge, 5);
+    updateDesktopTabsActiveRoute("/epics/epic-a/tab-a");
+    const firstFlush = flushDesktopTabsPersistence();
+
+    await updateStarted.promise;
+    commitAppliedDesktopTabsSnapshot({ ...emptySnapshot(), revision: 10 });
+    firstAck.resolve({ capabilities: CAPABILITIES, revision: 6 });
+
+    await expect(firstFlush).resolves.toMatchObject({ revision: 6 });
+    expect(getTabSplitCompatibility().supported).toBe(true);
+    expect(
+      shouldApplyDesktopTabsSnapshot({ ...emptySnapshot(), revision: 9 }),
+    ).toBe(false);
+
+    tabs.focusRef({ kind: "epic", id: tabB });
+    updateDesktopTabsActiveRoute("/epics/epic-b/tab-b");
+    await expect(flushDesktopTabsPersistence()).resolves.toMatchObject({
+      revision: 11,
+    });
+    expect(getTabSplitCompatibility().supported).toBe(true);
+  });
+
   it("keeps browser tabs persistence enabled while splits are available", () => {
     const storageKey = tabsStorageKey();
     window.localStorage.removeItem(storageKey);
@@ -756,6 +845,125 @@ describe("desktop tabs persistence", () => {
       expect(hydration.route).toBe("/settings/general");
     });
 
+    function selectSettingsBeforeAdmission() {
+      const settings = { kind: "settings" as const, id: "settings" };
+      const settingsPage = {
+        id: "settings",
+        kind: "settings" as const,
+        name: "Settings",
+        lastPath: "/settings/general",
+      };
+      const settingsTab = { ...settingsPage, openedAsTab: true as const };
+      const neutral: DesktopPerWindowSnapshot = {
+        ...emptySnapshot(),
+        landingRoutePending: true,
+      };
+      hydrateDesktopTabs(neutral, true, null);
+      observeDesktopLandingRoute(neutral);
+      useTabsStore.setState({
+        items: [{ kind: "tab", id: tabItemId(settings), ref: settings }],
+        activeItemId: tabItemId(settings),
+        stripOrder: [],
+        systemTabs: { history: null, settings: settingsTab },
+      });
+      noteDesktopStartupNavigation();
+      return { settings, settingsPage, settingsTab };
+    }
+
+    it("keeps a saved split whose other side the startup navigation does not show, focused on the navigation's tab", () => {
+      const taskId = useEpicCanvasStore
+        .getState()
+        .openEpicTabWithId("tab-a", "epic-a", "Alpha");
+      const task = { kind: "epic" as const, id: taskId };
+      const { settings, settingsPage } = selectSettingsBeforeAdmission();
+      const history = { kind: "history" as const, id: "history" };
+      const historyTab = {
+        id: "history",
+        kind: "history" as const,
+        name: "History",
+        lastPath: "/epics",
+        openedAsTab: true as const,
+      };
+
+      const splitId = "task-settings-split";
+      const admitted: DesktopPerWindowSnapshot = {
+        ...emptySnapshot(),
+        landingAdmissionId: 41,
+        epicTabs: [{ id: taskId, epicId: "epic-a", name: "Alpha" }],
+        activeRoute: "/settings/general",
+        tabStripLayout: {
+          version: 2,
+          items: [
+            { kind: "tab", id: tabItemId(history), ref: history },
+            {
+              kind: "split",
+              id: splitId,
+              left: { kind: "tab", ref: task },
+              right: { kind: "tab", ref: settings },
+              focusedSide: "left",
+              routeBackingSide: "left",
+              leftRatio: 0.4,
+            },
+          ],
+          activeItemId: splitId,
+          systemTabs: { history: historyTab, settings: settingsPage },
+        },
+      };
+
+      hydrateDesktopTabs(admitted, true, null);
+
+      const tabs = useTabsStore.getState();
+      expect(tabs.activeItemId).toBe(splitId);
+      expect(tabs.items).toContainEqual(
+        expect.objectContaining({
+          kind: "split",
+          id: splitId,
+          left: { kind: "tab", ref: task },
+          right: { kind: "tab", ref: settings },
+          leftRatio: 0.4,
+          focusedSide: "right",
+          routeBackingSide: "right",
+        }),
+      );
+      expect(flattenLayoutRefs(tabs)).toContainEqual(history);
+      expect(tabs.systemTabs.settings?.openedAsTab).toBe(true);
+      expect(tabs.systemTabs.history?.openedAsTab).toBe(true);
+    });
+
+    it("keeps the empty pane when startup Settings selects the other side of a saved split", () => {
+      const { settings, settingsTab } = selectSettingsBeforeAdmission();
+      const splitId = "empty-settings-split";
+      const split = {
+        kind: "split",
+        id: splitId,
+        left: { kind: "empty" },
+        right: { kind: "tab", ref: settings },
+        focusedSide: "left",
+        routeBackingSide: "right",
+        leftRatio: 0.35,
+      } as const;
+      const admitted: DesktopPerWindowSnapshot = {
+        ...emptySnapshot(),
+        landingAdmissionId: 42,
+        activeRoute: "/settings/general",
+        tabStripLayout: {
+          version: 2,
+          items: [split],
+          activeItemId: splitId,
+          systemTabs: { history: null, settings: settingsTab },
+        },
+      };
+
+      hydrateDesktopTabs(admitted, true, null);
+
+      const tabs = useTabsStore.getState();
+      expect(tabs.activeItemId).toBe(splitId);
+      expect(tabs.items).toEqual([
+        { ...split, focusedSide: "right", routeBackingSide: "right" },
+      ]);
+      expect(tabs.systemTabs.settings?.openedAsTab).toBe(true);
+    });
+
     it("keeps a saved empty split side focused when its draft backs the route", () => {
       const first = useLandingDraftStore.getState().createDraft(null);
       const releaseFirst = holdDraftSubmission(first);
@@ -925,5 +1133,484 @@ describe("RG6: desktop-tabs-persistence's own legacySystemTabs recognizes every 
     expect(useTabsStore.getState().systemTabs.settings?.lastPath).toBe(
       "/settings/service",
     );
+  });
+});
+
+function recordingBridge(
+  updates: DesktopPerWindowStatePatch[],
+): DesktopTabsBridge {
+  let revision = 0;
+  return {
+    perWindowState: {
+      get: () => Promise.resolve(emptySnapshot()),
+      capabilities: () => Promise.resolve(CAPABILITIES),
+      update: (patch) => {
+        updates.push(patch);
+        revision += 1;
+        return Promise.resolve({ capabilities: CAPABILITIES, revision });
+      },
+      onChange: () => ({ dispose: () => undefined }),
+    },
+  };
+}
+
+// Each case isolates `preference-storage`, `desktop-tabs-persistence`, and their
+// backing stores in a fresh module graph, and tears down its main bridge so
+// later cases never observe a closed bridge or a stale desktop admission.
+describe("desktop tabs persistence before the landing admission is agreed", () => {
+  const cleanups: Array<() => Promise<void> | void> = [];
+
+  async function startAdmissionRuntime() {
+    vi.useRealTimers();
+    vi.resetModules();
+    const [
+      preferenceStorage,
+      tabsPersistence,
+      tabsLayout,
+      epicCanvasStore,
+      landingDraftStore,
+      layoutStore,
+      tabsStore,
+      tabCommandCoordinatorModule,
+      authStore,
+      testBridge,
+    ] = await Promise.all([
+      import("@/lib/persist/preference-storage"),
+      import("@/stores/tabs/desktop-tabs-persistence"),
+      import("@/stores/tabs/layout"),
+      import("@/stores/epics/canvas/store"),
+      import("@/stores/home/landing-draft-store"),
+      import("@/stores/layout/layout-store"),
+      import("@/stores/tabs/store"),
+      import("@/stores/tabs/tab-command-coordinator"),
+      import("@/stores/auth/auth-store"),
+      import("@/lib/persist/__tests__/desktop-state-test-bridge"),
+    ]);
+    epicCanvasStore.useEpicCanvasStore.setState(
+      epicCanvasStore.useEpicCanvasStore.getInitialState(),
+      true,
+    );
+    landingDraftStore.useLandingDraftStore.setState({
+      drafts: [],
+      activeDraftId: null,
+    });
+    tabsStore.useTabsStore.setState({
+      ...tabsLayout.emptyTabStripLayout(),
+      stripOrder: [],
+    });
+    layoutStore.useLayoutStore.setState({
+      ...layoutStore.DEFAULT_LAYOUT_SNAPSHOT,
+    });
+    layoutStore.useLayoutStore
+      .getState()
+      .setRegionValues("homeTab", { shown: "hidden" });
+    tabCommandCoordinatorModule.tabCommandCoordinator.resetReconciliationForTesting();
+    vi.useFakeTimers();
+    cleanups.push(() => {
+      tabsPersistence.clearDesktopTabsPersistence();
+      tabsPersistence.configureBrowserTabsPersistence();
+    });
+
+    async function admitAccount(accountId: string): Promise<{
+      readonly admission: number;
+      readonly bind: () => Promise<void>;
+    }> {
+      const session = new testBridge.DesktopStateTestAuthSession();
+      const verifiedSnapshot: VerifiedDesktopAuthSessionSnapshot = {
+        status: "signed-in",
+        token: "synthetic-verified-session-token",
+        profile: {
+          userId: accountId,
+          userName: "Synthetic account",
+          email: "synthetic-identity",
+        },
+        credentialVersion: 1,
+        verified: true,
+      };
+      session.set(verifiedSnapshot);
+      const main =
+        await testBridge.DesktopStateTestMain.createWithSession(session);
+      const authBefore = authStore.useAuthStore.getState();
+      const bindingBefore = preferenceStorage.boundAccountPreferences();
+      cleanups.push(async () => {
+        preferenceStorage.bindAccountPreferences(bindingBefore);
+        authStore.useAuthStore.setState(authBefore, true);
+        await main.close();
+        await rm(main.directory, { recursive: true, force: true });
+      });
+      await preferenceStorage.openDesktopPreferences(main.bridge);
+      authStore.useAuthStore.setState({
+        status: "signed-in",
+        profile: {
+          userId: accountId,
+          userName: "Synthetic account",
+          email: "synthetic-identity",
+        },
+        contextMetadata: { userId: accountId, username: "Synthetic account" },
+      });
+      await vi.waitFor(() =>
+        expect(preferenceStorage.desktopWriteAdmission()).not.toBeNull(),
+      );
+      const admission = preferenceStorage.desktopWriteAdmission();
+      if (admission === null)
+        throw new Error("expected a desktop write admission");
+      return {
+        admission: admission.writeAdmissionId ?? admission.admissionId,
+        bind: async () => {
+          preferenceStorage.bindAccountPreferences({
+            accountId,
+            legacyEmail: null,
+          });
+          await vi.waitFor(() =>
+            expect(preferenceStorage.installedAccountPreferences()).toBe(
+              accountId,
+            ),
+          );
+        },
+      };
+    }
+
+    async function bindAdmittedAccount(accountId: string): Promise<number> {
+      const { admission, bind } = await admitAccount(accountId);
+      await bind();
+      return admission;
+    }
+
+    function openTwoEpicTabs(): {
+      readonly tabA: string;
+      readonly tabB: string;
+    } {
+      const canvas = epicCanvasStore.useEpicCanvasStore.getState();
+      return {
+        tabA: canvas.openEpicTabWithId("tab-a", "epic-a", "Alpha"),
+        tabB: canvas.openEpicTabWithId("tab-b", "epic-b", "Beta"),
+      };
+    }
+
+    return {
+      preferenceStorage,
+      tabsPersistence,
+      tabsStore,
+      admitAccount,
+      bindAdmittedAccount,
+      openTwoEpicTabs,
+    };
+  }
+
+  afterEach(async () => {
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+    for (const cleanupFn of cleanups.splice(0).reverse()) {
+      await cleanupFn();
+    }
+    vi.resetModules();
+  });
+
+  it("sends no tab write before any admission, and writes it once under the admission applied later", async () => {
+    const runtime = await startAdmissionRuntime();
+    expect(runtime.preferenceStorage.desktopWriteAdmission()).toBeNull();
+    const { tabA, tabB } = runtime.openTwoEpicTabs();
+    runtime.tabsStore.useTabsStore.getState().setStripOrder([
+      { kind: "epic", id: tabA },
+      { kind: "epic", id: tabB },
+    ]);
+    runtime.tabsStore.useTabsStore
+      .getState()
+      .focusRef({ kind: "epic", id: tabA });
+    const updates: DesktopPerWindowStatePatch[] = [];
+    let revision = 0;
+    runtime.tabsPersistence.installDesktopTabsPersistence(
+      {
+        perWindowState: {
+          get: () => Promise.resolve(emptySnapshot()),
+          capabilities: () => Promise.resolve(CAPABILITIES),
+          // As main: a tab write without the window's admission is refused.
+          update: (patch) => {
+            updates.push(patch);
+            if (patch.landingAdmissionId === undefined)
+              return Promise.resolve({
+                capabilities: CAPABILITIES,
+                revision,
+                landingRejected: true,
+              });
+            revision += 1;
+            return Promise.resolve({ capabilities: CAPABILITIES, revision });
+          },
+          onChange: () => ({ dispose: () => undefined }),
+        },
+      },
+      0,
+    );
+    runtime.tabsPersistence.observeDesktopLandingRoute({
+      ...emptySnapshot(),
+      landingRoutePending: true,
+    });
+
+    runtime.tabsPersistence.updateDesktopTabsActiveRoute("/epics/epic-a/tab-a");
+    runtime.tabsStore.useTabsStore
+      .getState()
+      .focusRef({ kind: "epic", id: tabB });
+    runtime.tabsPersistence.updateDesktopTabsActiveRoute("/epics/epic-b/tab-b");
+    await vi.advanceTimersByTimeAsync(100);
+    expect(updates).toEqual([]);
+
+    const admission = await runtime.bindAdmittedAccount(
+      "tabs-admission-account",
+    );
+    runtime.tabsPersistence.observeDesktopLandingRoute({
+      ...emptySnapshot(),
+      landingAdmissionId: admission,
+    });
+    await vi.advanceTimersByTimeAsync(100);
+
+    expect(updates).toHaveLength(1);
+    expect(updates[0]).toMatchObject({
+      activeRoute: "/epics/epic-b/tab-b",
+      tabStripLayout: { activeItemId: "tab:epic:tab-b" },
+      landingAdmissionId: admission,
+    });
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(updates).toHaveLength(1);
+  });
+
+  it("writes a change made before the admission was agreed, once, when the agreed admission arrives", async () => {
+    const runtime = await startAdmissionRuntime();
+    const admission = await runtime.bindAdmittedAccount(
+      "tabs-admission-account",
+    );
+    const { tabA, tabB } = runtime.openTwoEpicTabs();
+    runtime.tabsStore.useTabsStore.getState().setStripOrder([
+      { kind: "epic", id: tabA },
+      { kind: "epic", id: tabB },
+    ]);
+    runtime.tabsStore.useTabsStore
+      .getState()
+      .focusRef({ kind: "epic", id: tabA });
+    const updates: DesktopPerWindowStatePatch[] = [];
+    runtime.tabsPersistence.installDesktopTabsPersistence(
+      recordingBridge(updates),
+      0,
+    );
+
+    runtime.tabsPersistence.updateDesktopTabsActiveRoute("/epics/epic-a/tab-a");
+    runtime.tabsStore.useTabsStore
+      .getState()
+      .focusRef({ kind: "epic", id: tabB });
+    runtime.tabsPersistence.updateDesktopTabsActiveRoute("/epics/epic-b/tab-b");
+    await vi.advanceTimersByTimeAsync(100);
+    expect(updates).toEqual([]);
+
+    runtime.tabsPersistence.observeDesktopLandingRoute({
+      ...emptySnapshot(),
+      landingAdmissionId: admission,
+    });
+    await vi.advanceTimersByTimeAsync(100);
+
+    expect(updates).toHaveLength(1);
+    expect(updates[0]).toMatchObject({
+      activeRoute: "/epics/epic-b/tab-b",
+      tabStripLayout: { activeItemId: "tab:epic:tab-b" },
+    });
+    expect(updates[0]).toMatchObject({ landingAdmissionId: admission });
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(updates).toHaveLength(1);
+  });
+
+  it("sends nothing when the admission changes and no write was declined", async () => {
+    const runtime = await startAdmissionRuntime();
+    const admission = await runtime.bindAdmittedAccount(
+      "tabs-admission-account",
+    );
+    const { tabA, tabB } = runtime.openTwoEpicTabs();
+    runtime.tabsStore.useTabsStore.getState().setStripOrder([
+      { kind: "epic", id: tabA },
+      { kind: "epic", id: tabB },
+    ]);
+    runtime.tabsStore.useTabsStore
+      .getState()
+      .focusRef({ kind: "epic", id: tabA });
+    const updates: DesktopPerWindowStatePatch[] = [];
+    runtime.tabsPersistence.installDesktopTabsPersistence(
+      recordingBridge(updates),
+      0,
+    );
+
+    runtime.tabsPersistence.observeDesktopLandingRoute({
+      ...emptySnapshot(),
+      landingAdmissionId: admission,
+    });
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(updates).toEqual([]);
+
+    runtime.tabsPersistence.updateDesktopTabsActiveRoute("/epics/epic-a/tab-a");
+    await vi.advanceTimersByTimeAsync(100);
+    expect(updates).toHaveLength(1);
+
+    runtime.tabsPersistence.observeDesktopLandingRoute({
+      ...emptySnapshot(),
+      landingAdmissionId: admission + 1,
+    });
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(updates).toHaveLength(1);
+  });
+
+  it("writes a change made before the account's preferences were bound, once, when they are", async () => {
+    const runtime = await startAdmissionRuntime();
+    const { admission, bind } = await runtime.admitAccount(
+      "tabs-admission-account",
+    );
+    const { tabA, tabB } = runtime.openTwoEpicTabs();
+    runtime.tabsStore.useTabsStore.getState().setStripOrder([
+      { kind: "epic", id: tabA },
+      { kind: "epic", id: tabB },
+    ]);
+    runtime.tabsStore.useTabsStore
+      .getState()
+      .focusRef({ kind: "epic", id: tabA });
+    const updates: DesktopPerWindowStatePatch[] = [];
+    runtime.tabsPersistence.installDesktopTabsPersistence(
+      recordingBridge(updates),
+      0,
+    );
+    runtime.tabsPersistence.observeDesktopLandingRoute({
+      ...emptySnapshot(),
+      landingAdmissionId: admission,
+    });
+
+    runtime.tabsPersistence.updateDesktopTabsActiveRoute("/epics/epic-a/tab-a");
+    runtime.tabsStore.useTabsStore
+      .getState()
+      .focusRef({ kind: "epic", id: tabB });
+    runtime.tabsPersistence.updateDesktopTabsActiveRoute("/epics/epic-b/tab-b");
+    await vi.advanceTimersByTimeAsync(100);
+    expect(updates).toEqual([]);
+
+    await bind();
+    await vi.advanceTimersByTimeAsync(100);
+
+    expect(updates).toHaveLength(1);
+    expect(updates[0]).toMatchObject({
+      activeRoute: "/epics/epic-b/tab-b",
+      tabStripLayout: { activeItemId: "tab:epic:tab-b" },
+    });
+    expect(updates[0]).toMatchObject({ landingAdmissionId: admission });
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(updates).toHaveLength(1);
+  });
+
+  it("stops listening for the account binding once disposed", async () => {
+    const runtime = await startAdmissionRuntime();
+    const { admission, bind } = await runtime.admitAccount(
+      "tabs-admission-account",
+    );
+    const subscribe = runtime.preferenceStorage.subscribeAccountPreferences;
+    let released = 0;
+    const spy = vi
+      .spyOn(runtime.preferenceStorage, "subscribeAccountPreferences")
+      .mockImplementation((listener) => {
+        const stop = subscribe(listener);
+        return () => {
+          released += 1;
+          stop();
+        };
+      });
+    const { tabA, tabB } = runtime.openTwoEpicTabs();
+    runtime.tabsStore.useTabsStore.getState().setStripOrder([
+      { kind: "epic", id: tabA },
+      { kind: "epic", id: tabB },
+    ]);
+    runtime.tabsStore.useTabsStore
+      .getState()
+      .focusRef({ kind: "epic", id: tabA });
+    const updates: DesktopPerWindowStatePatch[] = [];
+    runtime.tabsPersistence.installDesktopTabsPersistence(
+      recordingBridge(updates),
+      0,
+    );
+    runtime.tabsPersistence.observeDesktopLandingRoute({
+      ...emptySnapshot(),
+      landingAdmissionId: admission,
+    });
+    runtime.tabsPersistence.updateDesktopTabsActiveRoute("/epics/epic-a/tab-a");
+    runtime.tabsStore.useTabsStore
+      .getState()
+      .focusRef({ kind: "epic", id: tabB });
+    runtime.tabsPersistence.updateDesktopTabsActiveRoute("/epics/epic-b/tab-b");
+    await vi.advanceTimersByTimeAsync(100);
+    expect(updates).toEqual([]);
+    expect(released).toBe(0);
+
+    runtime.tabsPersistence.clearDesktopTabsPersistence();
+    expect(released).toBe(1);
+
+    await bind();
+    await vi.advanceTimersByTimeAsync(100);
+    expect(updates).toEqual([]);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(updates).toEqual([]);
+    expect(spy).toHaveBeenCalled();
+  });
+
+  it("does not permanently disable desktop tab persistence when main returns landingRejected before the renderer drops the admission", async () => {
+    const runtime = await startAdmissionRuntime();
+    const { getTabSplitCompatibility: readSplitCompatibility } =
+      await import("@/stores/tabs/tab-split-compatibility");
+    const admission = await runtime.bindAdmittedAccount(
+      "tabs-admission-account",
+    );
+    const { tabA, tabB } = runtime.openTwoEpicTabs();
+    runtime.tabsStore.useTabsStore.getState().setStripOrder([
+      { kind: "epic", id: tabA },
+      { kind: "epic", id: tabB },
+    ]);
+    runtime.tabsStore.useTabsStore
+      .getState()
+      .focusRef({ kind: "epic", id: tabA });
+    const updates: DesktopPerWindowStatePatch[] = [];
+    let calls = 0;
+    runtime.tabsPersistence.configureDesktopTabsAuthority(true);
+    runtime.tabsPersistence.installDesktopTabsPersistence(
+      {
+        perWindowState: {
+          get: () => Promise.resolve(emptySnapshot()),
+          capabilities: () => Promise.resolve(CAPABILITIES),
+          update: (patch) => {
+            calls += 1;
+            updates.push(patch);
+            if (calls === 1) {
+              return Promise.resolve({
+                capabilities: CAPABILITIES,
+                revision: 1,
+                landingRejected: true,
+              });
+            }
+            return Promise.resolve({ capabilities: CAPABILITIES, revision: 2 });
+          },
+          onChange: () => ({ dispose: () => undefined }),
+        },
+      },
+      0,
+    );
+    runtime.tabsPersistence.observeDesktopLandingRoute({
+      ...emptySnapshot(),
+      landingAdmissionId: admission,
+    });
+    runtime.tabsPersistence.updateDesktopTabsActiveRoute("/epics/epic-a/tab-a");
+
+    await expect(
+      runtime.tabsPersistence.flushDesktopTabsPersistence(),
+    ).rejects.toThrow("Desktop did not acknowledge a durable tab projection");
+    expect(readSplitCompatibility().supported).toBe(true);
+
+    // A later tab switch still persists instead of being permanently locked out.
+    runtime.tabsStore.useTabsStore
+      .getState()
+      .focusRef({ kind: "epic", id: tabB });
+    runtime.tabsPersistence.updateDesktopTabsActiveRoute("/epics/epic-b/tab-b");
+    await expect(
+      runtime.tabsPersistence.flushDesktopTabsPersistence(),
+    ).resolves.toMatchObject({ revision: 2 });
+    expect(updates).toHaveLength(2);
+    expect(updates[1]).toMatchObject({ activeRoute: "/epics/epic-b/tab-b" });
   });
 });

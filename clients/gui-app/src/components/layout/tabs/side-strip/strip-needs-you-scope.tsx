@@ -1,11 +1,15 @@
-import { useMemo, type ReactNode } from "react";
+import { useMemo, useState, type ReactNode } from "react";
 import { shallow } from "zustand/shallow";
 import { useSampleScene } from "@/components/sample-workspace/sample-scene-context";
 import { useStableValue } from "@/hooks/ui/use-stable-value";
 import {
   groupNeedsYouByEpic,
   useNeedsYouItems,
+  type NeedsYouItem,
 } from "@/stores/notifications/needs-you-items";
+import { useNeedsYouItemsStillWaiting } from "@/stores/task-bots/needs-you-prompts";
+import { usePhoneTaskList } from "./strip-agents-mode";
+import { stabilizerOf, useKeyedSource } from "./keyed-source";
 import {
   stripEpicIdsOf,
   stripItemTabsOf,
@@ -14,6 +18,7 @@ import {
 import {
   NO_STRIP_NEEDS_YOU,
   StripNeedsYouContext,
+  StripTaskNeedsYouContext,
   type StripNeedsYou,
 } from "./strip-needs-you-context";
 
@@ -30,9 +35,22 @@ export function StripNeedsYouScope(props: {
   readonly children: ReactNode;
 }): ReactNode {
   const { headerItemIds, layoutItems, tabs } = props.controller;
-  const items = useNeedsYouItems("all");
+  // On the phone a request a live session answers for is gone, as from its
+  // row's pill, so its nested row and its pill agree.
+  const items = useNeedsYouItemsStillWaiting(
+    useNeedsYouItems("all"),
+    usePhoneTaskList(),
+  );
   const sample = useSampleScene();
-  const byEpic = useMemo(() => groupNeedsYouByEpic(items), [items]);
+  // Each task's prompts keep their identity while unchanged, so only a task
+  // whose prompts changed re-renders its group.
+  const [stabilize] = useState(() =>
+    stabilizerOf<ReadonlyArray<NeedsYouItem>>(shallow),
+  );
+  const byEpic = useMemo(
+    () => stabilize(groupNeedsYouByEpic(items)),
+    [stabilize, items],
+  );
   const derivedRowless = useMemo(() => {
     const epicIds = stripEpicIdsOf(
       stripItemTabsOf({ headerItemIds, layoutItems, tabs }),
@@ -49,9 +67,12 @@ export function StripNeedsYouScope(props: {
     (): StripNeedsYou => (sample ? NO_STRIP_NEEDS_YOU : { byEpic, rowless }),
     [sample, byEpic, rowless],
   );
+  const source = useKeyedSource(value.byEpic);
   return (
     <StripNeedsYouContext.Provider value={value}>
-      {props.children}
+      <StripTaskNeedsYouContext value={source}>
+        {props.children}
+      </StripTaskNeedsYouContext>
     </StripNeedsYouContext.Provider>
   );
 }

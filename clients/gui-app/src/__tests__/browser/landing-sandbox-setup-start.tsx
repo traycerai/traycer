@@ -1,6 +1,6 @@
 import { useEffect, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import {
   createMemoryHistory,
   createRootRoute,
@@ -27,6 +27,8 @@ import {
   type MessengerFactory,
 } from "@/lib/host";
 import { AccountPreferencesGate } from "@/providers/account-preferences-gate";
+import { landingDraftKey } from "@/lib/persist";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { ThemeProvider } from "@/providers/theme-provider";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -37,7 +39,6 @@ import { PendingSandboxSendsDriver } from "@/components/sandboxes/pending-sandbo
 import {
   useLandingDraftStore,
   emptyLandingDraftWorkspaceSnapshot,
-  LANDING_DRAFT_PERSIST_KEY,
 } from "@/stores/home/landing-draft-store";
 import { useStagedSandboxStore } from "@/stores/composer/staged-sandbox-store";
 import { landingDraftOwnSurfaceKey } from "@/stores/host/surface-host-selection-store";
@@ -70,6 +71,7 @@ import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { MockHandlerMap } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import "@/lib/theme-applier";
 import "@/index.css";
+import { createPageQueryClient } from "./page-query-client";
 
 const HOST_A = "landing-start-host-a";
 const HOST_B = "landing-start-host-b";
@@ -120,13 +122,24 @@ const mode =
   new URLSearchParams(window.location.search).get("mode") === "resubmit"
     ? "resubmit"
     : "handoff";
+const fixtureName = "Fixture User";
 const baseUser = createAuthenticatedUserFixture(undefined);
 const user = createAuthenticatedUserFixture({
-  user: { ...baseUser.user, id: "landing-start-user", name: "Fixture User" },
+  user: { ...baseUser.user, id: "landing-start-user", name: fixtureName },
   userSubscription: {
     ...baseUser.userSubscription,
     totalPlanCredits: 100,
   },
+});
+const landingDraftPersistKey = landingDraftKey(user.user.id);
+useAuthStore.setState({
+  status: "signed-in",
+  profile: {
+    userId: user.user.id,
+    userName: fixtureName,
+    email: "",
+  },
+  contextMetadata: { userId: user.user.id, username: fixtureName },
 });
 const fileBytes = new TextEncoder().encode(
   `${JSON.stringify({ versionId: VERSION_ID, buildId: BUILD_ID, log: "end" })}\n\n${LOG_TEXT}`,
@@ -165,12 +178,8 @@ let directoryEntries: readonly HostDirectoryEntry[] = [];
 const sandboxCreates: SandboxCreateRequest[] = [];
 const messengers: Array<MockHostMessenger<HostRpcRegistry>> = [];
 let requestCounter = 0;
-const queryClient = new QueryClient({
-  defaultOptions: {
-    queries: { retry: false, gcTime: 0 },
-    mutations: { retry: false },
-  },
-});
+const queryClient = createPageQueryClient();
+queryClient.setQueryDefaults([], { gcTime: 0 });
 const localHost = {
   hostId: HOST_A,
   websocketUrl: "ws://127.0.0.1:9/host-a",
@@ -237,15 +246,19 @@ class FixtureRunnerHost extends MockRunnerHost {
     request: SandboxCreateRequest,
   ): Promise<SandboxCreateFetchResult> {
     sandboxCreates.push(request);
-    const createdSandbox = sandboxSummaryFixture({
+    const creating = sandboxSummaryFixture({
       id: SANDBOX_ID,
       hostId: HOST_B,
-      state: "awake",
+      state: "creating",
       environmentId: ENVIRONMENT_ID,
       os: "linux",
-      guestConfigured: true,
     });
-    sandbox = createdSandbox;
+    sandbox = {
+      ...creating,
+      state: "awake",
+      guestConfigured: true,
+      phase: "ready",
+    };
     const hostRow = sandboxHostListItemFixture(HOST_B, "awake", false);
     directoryEntries = [
       hostListItemToDirectoryEntry(
@@ -262,7 +275,7 @@ class FixtureRunnerHost extends MockRunnerHost {
       accepted: {
         sandboxId: SANDBOX_ID,
         hostId: HOST_B,
-        sandbox: { ...createdSandbox, state: "creating" },
+        sandbox: creating,
       },
     });
   }
@@ -375,7 +388,7 @@ async function installAndRehydrateDraft(): Promise<void> {
   });
   if (!installed) throw new Error("Fixture landing draft did not install");
   useLandingDraftStore.getState().setActiveDraft(DRAFT_ID);
-  const savedDraft = window.localStorage.getItem(LANDING_DRAFT_PERSIST_KEY);
+  const savedDraft = window.localStorage.getItem(landingDraftPersistKey);
   if (savedDraft === null)
     throw new Error("Fixture landing draft was not persisted");
   useLandingDraftStore.setState({
@@ -383,7 +396,7 @@ async function installAndRehydrateDraft(): Promise<void> {
     activeDraftId: null,
     resumeDraftId: null,
   });
-  window.localStorage.setItem(LANDING_DRAFT_PERSIST_KEY, savedDraft);
+  window.localStorage.setItem(landingDraftPersistKey, savedDraft);
   await useLandingDraftStore.persist.rehydrate();
   const restored = useLandingDraftStore
     .getState()
@@ -509,6 +522,7 @@ recordNegotiatedHostManifest(HOST_A, {
   "epic.createChat": { major: 1, minor: 2 },
 });
 recordNegotiatedHostManifest(HOST_B, {
+  "environment.status": { major: 1, minor: 4 },
   "drafts.putBlob": { major: 1, minor: 2 },
   "epic.create": { major: 1, minor: 2 },
   "epic.createChat": { major: 1, minor: 2 },

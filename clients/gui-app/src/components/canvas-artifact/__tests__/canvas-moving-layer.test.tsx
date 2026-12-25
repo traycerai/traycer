@@ -18,6 +18,7 @@ import {
 } from "vitest";
 import { CanvasMovingLayer } from "@/components/canvas-artifact/canvas-moving-layer";
 import { TabBodySelectedContext } from "@/components/epic-canvas/canvas/tab-body-selected-context";
+import { HOSTED_TILE_INSTANCE_ID_ATTRIBUTE } from "@/components/epic-canvas/surface-host/hosted-tile-dom";
 import { PaneVisibilityContext } from "@/components/epic-tabs/pane-visibility-context";
 import { useModalSurfaceContainment } from "@/components/layout/shell/use-modal-surface-containment";
 import {
@@ -26,7 +27,11 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { setCanvasPageOpener, type CanvasPage } from "@/lib/canvas-page";
+import {
+  KEEPS_CANVAS_TOUCHES_ATTRIBUTE,
+  setCanvasPageOpener,
+  type CanvasPage,
+} from "@/lib/canvas-page";
 
 // jsdom has no popovers. This gives it `showPopover()`, before the layer's
 // module asks whether popovers exist, and has a shown one match
@@ -432,6 +437,36 @@ describe("<CanvasMovingLayer /> with a canvas page", () => {
     );
   });
 
+  it("gives up the whole stage while a layer keeps canvas touches in the app page", async () => {
+    const { page } = installPage();
+    render(canvases([{ id: "a", zoom: 1 }]), { container: appRoot() });
+    show("a", new DOMRect(10, 20, 300, 400));
+    remeasure();
+
+    expect(page.setTouchAreas).toHaveBeenLastCalledWith(
+      [{ x: 10, y: 20, width: 300, height: 400 }],
+      [],
+    );
+
+    const layer = document.createElement("div");
+    layer.setAttribute(KEEPS_CANVAS_TOUCHES_ATTRIBUTE, "");
+    document.body.append(layer);
+    await nextFrame();
+
+    expect(page.setTouchAreas).toHaveBeenLastCalledWith(
+      [{ x: 10, y: 20, width: 300, height: 400 }],
+      [{ x: 10, y: 20, width: 300, height: 400 }],
+    );
+
+    layer.remove();
+    await nextFrame();
+
+    expect(page.setTouchAreas).toHaveBeenLastCalledWith(
+      [{ x: 10, y: 20, width: 300, height: 400 }],
+      [],
+    );
+  });
+
   it("leaves a menu portalled into the canvas's surface its own touches", () => {
     const { page } = installPage();
     const surface = document.createElement("div");
@@ -465,6 +500,19 @@ describe("<CanvasMovingLayer /> with a canvas page", () => {
     ]);
   });
 
+  /** A box kept over the canvas, with a control in it. */
+  function retainOverCanvas() {
+    const { page } = installPage();
+    render(canvases([{ id: "a", zoom: 1 }]), { container: appRoot() });
+    show("a", new DOMRect(10, 20, 300, 400));
+    const retained = document.createElement("div");
+    const control = document.createElement("button");
+    layOut(control, new DOMRect(20, 40, 100, 40));
+    retained.append(control);
+    document.body.append(retained);
+    return { page, retained };
+  }
+
   it.each([
     { how: "display: none", attribute: "style", value: "display: none" },
     {
@@ -476,21 +524,26 @@ describe("<CanvasMovingLayer /> with a canvas page", () => {
   ])(
     "gives up no touches to what is inside a box that is $how",
     ({ attribute, value }) => {
-      const { page } = installPage();
-      render(canvases([{ id: "a", zoom: 1 }]), { container: appRoot() });
-      show("a", new DOMRect(10, 20, 300, 400));
-      const retained = document.createElement("div");
+      const { page, retained } = retainOverCanvas();
       retained.setAttribute(attribute, value);
-      const control = document.createElement("button");
-      layOut(control, new DOMRect(20, 40, 100, 40));
-      retained.append(control);
-      document.body.append(retained);
 
       remeasure();
 
       expect(page.setTouchAreas.mock.lastCall?.[1]).toEqual([]);
     },
   );
+
+  it("gives up touches to a hosted chat only while it is shown", () => {
+    const { page, retained } = retainOverCanvas();
+    retained.setAttribute(HOSTED_TILE_INSTANCE_ID_ATTRIBUTE, "chat-1");
+    retained.setAttribute("aria-hidden", "false");
+    remeasure();
+    expect(page.setTouchAreas.mock.lastCall?.[1]).toHaveLength(1);
+
+    retained.setAttribute("aria-hidden", "true");
+    remeasure();
+    expect(page.setTouchAreas.mock.lastCall?.[1]).toEqual([]);
+  });
 
   it("cuts a box to the stage, and finds one placed over it from off the stage", () => {
     const { page } = installPage();

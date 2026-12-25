@@ -6,7 +6,15 @@
  * through the real router, the real tab navigation controller and its route
  * bridge; the resize-driven hook is covered in `settings-page-becomes-modal`.
  */
-import { act, cleanup, render, waitFor } from "@testing-library/react";
+import { useRef } from "react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import {
   Outlet,
   RouterProvider,
@@ -17,6 +25,8 @@ import {
 } from "@tanstack/react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { TabNavigationRouteBridge } from "@/components/layout/bridges/tab-navigation-route-bridge";
+import { useSandboxesTab } from "@/components/settings/panels/sandboxes-tab-state";
+import { useSettingsAnchorReveal } from "@/components/settings/use-settings-anchor-reveal";
 import {
   __resetTabNavigationControllerForTesting,
   activateTabIntent,
@@ -27,6 +37,15 @@ import { systemTabOverlaySearchSchema } from "@/lib/system-tab-overlay-search";
 import * as DesktopTabsPersistence from "@/stores/tabs/desktop-tabs-persistence";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { tabItemId } from "@/stores/tabs/layout";
+import { Route as DiagnosticsRoute } from "@/routes/settings.diagnostics";
+import { Route as MachineSetupRoute } from "@/routes/settings.machine-setup";
+import { resetSandboxesPage } from "@/stores/sandboxes/sandboxes-page-store";
+import { useHostsPageStore } from "@/stores/settings/hosts-page-store";
+import { useSettingsSearchStore } from "@/stores/settings/settings-search-store";
+import {
+  resetSettingsOpenIntentForTests,
+  useSettingsOpenIntentStore,
+} from "@/stores/tabs/settings-open-intent-store";
 import { useSettingsSectionStore } from "@/stores/tabs/settings-section-store";
 import { useTabsStore } from "@/stores/tabs/store";
 import {
@@ -39,6 +58,24 @@ import {
   restoreWindowWidth,
   setWindowWidth,
 } from "@/__tests__/window-width";
+
+/** The Sandboxes page's own tab state, and the watcher that spends its reveal. */
+function SandboxesPageProbe() {
+  const { tab, selectTab } = useSandboxesTab("personal");
+  const paneRef = useRef<HTMLDivElement | null>(null);
+  useSettingsAnchorReveal("sandboxes", paneRef);
+  return (
+    <div ref={paneRef}>
+      <button
+        type="button"
+        data-testid="sandboxes-tab"
+        onClick={() => selectTab("list")}
+      >
+        {tab}
+      </button>
+    </div>
+  );
+}
 
 function buildRouter(initialEntries: ReadonlyArray<string>) {
   const rootRoute = createRootRoute({
@@ -62,8 +99,31 @@ function buildRouter(initialEntries: ReadonlyArray<string>) {
       component: () => <div data-testid="settings-route" />,
     }),
   );
+  const sandboxesRoute = createRoute({
+    getParentRoute: () => rootRoute,
+    path: "/settings/sandboxes",
+    component: SandboxesPageProbe,
+  });
+  const aliases = [
+    ["diagnostics", DiagnosticsRoute],
+    ["machine-setup", MachineSetupRoute],
+  ] as const;
+  const redirects = aliases.map(([section, route]) =>
+    createRoute({
+      getParentRoute: () => rootRoute,
+      path: `/settings/${section}`,
+      beforeLoad: route.options.beforeLoad as (args: {
+        preload: boolean;
+      }) => void,
+    }),
+  );
   return createRouter({
-    routeTree: rootRoute.addChildren([epicRoute, ...settingsRoutes]),
+    routeTree: rootRoute.addChildren([
+      epicRoute,
+      ...settingsRoutes,
+      sandboxesRoute,
+      ...redirects,
+    ]),
     history: createMemoryHistory({
       initialEntries: [...initialEntries],
     }),
@@ -102,8 +162,25 @@ function seedSettingsTab(): void {
   }));
 }
 
+function seedHeldSettingsTab(): void {
+  seedSettingsTab();
+  useTabsStore.setState((state) => {
+    const settings = state.systemTabs.settings;
+    if (settings === null)
+      throw new Error("Expected the Settings tab to be seeded");
+    return {
+      ...state,
+      systemTabs: {
+        ...state.systemTabs,
+        settings: { ...settings, openedAsTab: true },
+      },
+    };
+  });
+}
+
 beforeEach(() => {
   window.localStorage.clear();
+  resetSandboxesPage();
   setWindowWidth(DESKTOP_WIDTH);
   publishModalApi();
   vi.spyOn(
@@ -113,6 +190,8 @@ beforeEach(() => {
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
   useTabsStore.setState(useTabsStore.getInitialState(), true);
   useSettingsSectionStore.setState({ section: null });
+  useHostsPageStore.getState().reset();
+  resetSettingsOpenIntentForTests();
   __resetTabNavigationControllerForTesting();
 });
 
@@ -124,7 +203,71 @@ afterEach(() => {
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
   useTabsStore.setState(useTabsStore.getInitialState(), true);
   useSettingsSectionStore.setState({ section: null });
+  useHostsPageStore.getState().reset();
+  resetSettingsOpenIntentForTests();
   __resetTabNavigationControllerForTesting();
+});
+
+it.each([
+  ["diagnostics", DESKTOP_WIDTH],
+  ["diagnostics", PHONE_WIDTH],
+] as const)(
+  "applies the %s redirect only when the Settings entry is admitted, at width %i",
+  async (tab, width) => {
+    setWindowWidth(width);
+    const epicPath = seedEpicTab();
+    const router = buildRouter([`/settings/${tab}`]);
+    await router.load();
+    expect(router.state.location.pathname).toBe("/settings/host");
+    expect(useSettingsOpenIntentStore.getState().intent).toBeNull();
+    expect(useHostsPageStore.getState()).toMatchObject({
+      tab: "overview",
+      mobileDetailOpen: false,
+    });
+
+    render(<RouterProvider router={router} />);
+    await waitFor(() => expect(useHostsPageStore.getState().tab).toBe(tab));
+    expect(useHostsPageStore.getState().mobileDetailOpen).toBe(
+      width === PHONE_WIDTH,
+    );
+    if (width === PHONE_WIDTH) {
+      expect(useTabsStore.getState().systemTabs.settings?.lastPath).toBe(
+        "/settings/host",
+      );
+    } else {
+      await waitFor(() =>
+        expect(router.state.location.pathname).toBe(epicPath),
+      );
+      expect(router.state.location.search).toMatchObject({
+        settingsOverlay: true,
+      });
+      expect(useSettingsSectionStore.getState().section).toBe("host");
+    }
+    expect(router.history.canGoBack()).toBe(false);
+  },
+);
+
+it("opens Setup from the Machine setup link once, not again on Back and Forward", async () => {
+  setWindowWidth(PHONE_WIDTH);
+  const router = buildRouter(["/settings/general"]);
+  render(<RouterProvider router={router} />);
+  await waitFor(() =>
+    expect(router.state.location.pathname).toBe("/settings/general"),
+  );
+  act(() => router.history.push("/settings/machine-setup"));
+  const tab = await screen.findByTestId("sandboxes-tab");
+  await waitFor(() => expect(tab.textContent).toBe("setup"));
+  fireEvent.click(tab);
+  expect(tab.textContent).toBe("list");
+
+  act(() => router.history.back());
+  await waitFor(() => {
+    expect(screen.queryByTestId("sandboxes-tab")).toBeNull();
+    expect(useSettingsSearchStore.getState().pendingReveal).toBeNull();
+  });
+  act(() => router.history.forward());
+
+  expect((await screen.findByTestId("sandboxes-tab")).textContent).toBe("list");
 });
 
 describe("a Settings intent on a wide window", () => {
@@ -176,6 +319,27 @@ describe("a Settings intent on a wide window", () => {
       useTabsStore.getState().stripOrder.some((ref) => ref.kind === "settings"),
     ).toBe(false);
   });
+
+  it("selects a held Settings tab for a Settings intent", async () => {
+    const epicPath = seedEpicTab();
+    seedHeldSettingsTab();
+    const router = buildRouter([epicPath]);
+    render(<RouterProvider router={router} />);
+    await waitFor(() => expect(router.state.location.pathname).toBe(epicPath));
+
+    act(() => {
+      activateTabIntent(router.navigate, settingsTabIntent("host"), undefined);
+    });
+
+    await waitFor(() =>
+      expect(router.state.location.pathname).toBe("/settings/host"),
+    );
+    expect(router.state.location.search).not.toHaveProperty("settingsOverlay");
+    expect(useTabsStore.getState().systemTabs.settings).toMatchObject({
+      openedAsTab: true,
+      lastPath: "/settings/host",
+    });
+  });
 });
 
 describe("a /settings/<section> location on a wide window", () => {
@@ -225,6 +389,43 @@ describe("a /settings/<section> location on a wide window", () => {
       );
     });
     expect(router.state.location.pathname).toBe(epicPath);
+  });
+
+  it("keeps a held Settings tab on a cold boot from a Settings route", async () => {
+    seedEpicTab();
+    seedHeldSettingsTab();
+    const router = buildRouter(["/settings/providers"]);
+    render(<RouterProvider router={router} />);
+
+    await waitFor(() =>
+      expect(router.state.location.pathname).toBe("/settings/providers"),
+    );
+    expect(router.state.location.search).not.toHaveProperty("settingsOverlay");
+    expect(useTabsStore.getState().systemTabs.settings).toMatchObject({
+      openedAsTab: true,
+      lastPath: "/settings/providers",
+    });
+  });
+
+  it("selects a held Settings tab when an external Settings route arrives", async () => {
+    const epicPath = seedEpicTab();
+    seedHeldSettingsTab();
+    const router = buildRouter([epicPath]);
+    render(<RouterProvider router={router} />);
+    await waitFor(() => expect(router.state.location.pathname).toBe(epicPath));
+
+    await act(async () => {
+      await router.navigate({ to: "/settings/providers" });
+    });
+
+    await waitFor(() =>
+      expect(router.state.location.pathname).toBe("/settings/providers"),
+    );
+    expect(router.state.location.search).not.toHaveProperty("settingsOverlay");
+    expect(useTabsStore.getState().systemTabs.settings).toMatchObject({
+      openedAsTab: true,
+      lastPath: "/settings/providers",
+    });
   });
 });
 

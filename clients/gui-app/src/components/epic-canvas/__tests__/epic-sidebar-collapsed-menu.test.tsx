@@ -9,6 +9,7 @@
 import { useState, useSyncExternalStore, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { EpicSidebarColumn } from "@/components/epic-canvas/sidebar/epic-sidebar-column";
@@ -21,6 +22,11 @@ import {
   DEFAULT_SIDEBAR_WIDTH_PX,
   useLeftPanelStore,
 } from "@/stores/epics/left-panel-store";
+import { setTaskTitleAction } from "@/lib/layout/arrangement-gestures";
+import {
+  DEFAULT_LAYOUT_SNAPSHOT,
+  useLayoutStore,
+} from "@/stores/layout/layout-store";
 import { useSidebarRailWidthStore } from "@/stores/epics/sidebar-rail-width-store";
 import { useTabsStore } from "@/stores/tabs/store";
 import {
@@ -113,12 +119,14 @@ vi.mock("@/components/epic-canvas/panels/epic-durability-plane", async () => ({
 }));
 
 vi.mock("@/components/epic-canvas/panels/epic-usage-entry-point", () => ({
+  TaskDashboardAction: () => null,
+  TaskDashboardMenuDialog: () => null,
   EpicUsageMenuItem: () => null,
   EpicUsageMenuDialog: () => null,
 }));
 
 vi.mock("@/components/epic-canvas/panels/epic-sweep-action", () => ({
-  EpicSweepMenuItem: () => null,
+  EpicSweepAction: () => null,
   EpicSweepMenuFlow: () => null,
 }));
 
@@ -135,6 +143,7 @@ vi.mock("@/lib/epic-selectors", async (importOriginal) => {
   return {
     ...actual,
     useEpicSnapshotLoaded: () => true,
+    useEpicShown: () => true,
     useEpicSnapshotFetchError: () => null,
     useEpicDurabilityView: () => ({
       kind: "stated" as const,
@@ -190,6 +199,7 @@ describe("EpicSidebarColumn collapsed strip task menu", () => {
   beforeEach(() => {
     window.localStorage.clear();
     statusMock.reset();
+    useLayoutStore.setState({ ...DEFAULT_LAYOUT_SNAPSHOT });
     useLeftPanelStore.setState({
       mainCollapsedByTabId: {},
       sidebarWidthPx: DEFAULT_SIDEBAR_WIDTH_PX,
@@ -252,6 +262,26 @@ describe("EpicSidebarColumn collapsed strip task menu", () => {
     });
     expect(screen.queryByTestId("epic-sidebar-collapsed-menu")).toBeNull();
     expect(screen.getAllByTestId("task-panel-more")).toHaveLength(1);
+    handle.dispose();
+  });
+
+  it("draws the chosen buttons in the title row alone: none on the collapsed strip, whose menu has no pins", async () => {
+    const handle = buildSessionHandle();
+    act(() => {
+      setTaskTitleAction("workerOffice", true);
+    });
+    renderColumn(handle);
+    expect(screen.getByRole("button", { name: "Worker office" })).toBeTruthy();
+
+    act(() => {
+      useLeftPanelStore.getState().setMainCollapsed(TAB_ID, true);
+    });
+    expect(screen.queryByRole("button", { name: "Worker office" })).toBeNull();
+    await userEvent.setup().click(screen.getByTestId("task-panel-more"));
+    expect(
+      screen.getByRole("menuitem", { name: "Worker office" }),
+    ).toBeTruthy();
+    expect(screen.queryAllByTestId(/^task-title-pin-/)).toEqual([]);
     handle.dispose();
   });
 

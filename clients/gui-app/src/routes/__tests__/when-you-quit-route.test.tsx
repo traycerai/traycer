@@ -67,16 +67,6 @@ vi.mock("@/hooks/epic/use-epic-record-viewed-mutation", () => ({
   useEpicRecordViewed: () => ({ mutate: () => undefined }),
 }));
 
-vi.mock("@/hooks/migration/use-phase-migrate-to-epic-mutation", () => ({
-  usePhaseMigrateToEpic: () => ({
-    data: undefined,
-    error: null,
-    isError: false,
-    isPending: true,
-    mutate: () => undefined,
-  }),
-}));
-
 vi.mock("@/components/onboarding/onboarding-page", () => ({
   OnboardingPage: () => <div data-testid="onboarding-page-stub" />,
 }));

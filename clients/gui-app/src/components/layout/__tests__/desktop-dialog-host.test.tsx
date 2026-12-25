@@ -1,5 +1,5 @@
 import { EMPTY_CHAT_RECORD_REFS } from "@/stores/epics/open-epic/chat-record-refs";
-import { INERT_ROOT_STATE_PORT } from "@/stores/epics/open-epic/test-support/root-state-port-fixture";
+import { INERT_ARTIFACT_RECORDS } from "@/stores/epics/open-epic/test-support/root-state-port-fixture";
 import { idleWriteAdmission } from "@/stores/epics/open-epic/test-support/write-admission-fixture";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { fetchEnvironmentTransport } from "@traycer-clients/shared/environment/environment-cloud";
@@ -19,7 +19,8 @@ import {
   RouterProvider,
 } from "@tanstack/react-router";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { create } from "zustand";
+import { Profiler } from "react";
+import { create, createStore } from "zustand";
 import * as Y from "yjs";
 import { Awareness } from "y-protocols/awareness";
 import type { IRunnerHost } from "@traycer-clients/shared/platform/runner-host";
@@ -95,6 +96,7 @@ vi.mock("@/hooks/epics/use-cloud-epic-tasks-query", () => ({
   }),
 }));
 
+import { NO_INDEX_WRITES } from "@/stores/epics/artifact-index/index-write-overlay";
 import { DesktopDialogHost } from "@/components/layout/dialogs/desktop-dialog-host";
 import { ReportIssueDialogHost } from "@/components/layout/dialogs/report-issue-dialog-host";
 
@@ -361,6 +363,7 @@ function createBaseRunnerHost(): IRunnerHost {
     listSandboxSetupBuilds: () => Promise.resolve({ kind: "route-missing" }),
     readSandboxSetupBuildLog: () => Promise.resolve({ kind: "route-missing" }),
     rebuildSandboxSetup: () => Promise.resolve({ kind: "route-missing" }),
+    cancelSandboxSetupBuild: () => Promise.resolve({ kind: "route-missing" }),
     useSandboxSetupBuild: () => Promise.resolve({ kind: "route-missing" }),
     getTeamChatAutoArchive: () =>
       Promise.resolve({ kind: "unauthorized" as const }),
@@ -371,6 +374,7 @@ function createBaseRunnerHost(): IRunnerHost {
       Promise.resolve({ kind: "unauthorized" as const }),
     botConnectorSettings: () =>
       Promise.resolve({ kind: "unauthorized" as const }),
+    taskMove: () => Promise.resolve({ kind: "unavailable" as const }),
     skillsRequest: () => Promise.resolve({ kind: "unauthorized" as const }),
     getSandboxCost: () => Promise.resolve({ kind: "unauthorized" as const }),
     getSandbox: () => Promise.resolve({ kind: "unauthorized" as const }),
@@ -403,6 +407,9 @@ function createBaseRunnerHost(): IRunnerHost {
     openFullDiskAccessSettings: () => Promise.resolve(),
     beginAuthAttempt: () => undefined,
     onAuthCallback: () => ({ dispose: () => undefined }),
+    connectorReturnScheme: null,
+    connectorReturnStore: null,
+    onConnectorReturn: () => ({ dispose: () => undefined }),
     deviceFlow: { start: () => Promise.resolve(null) },
     secureStorage: {
       get: () => Promise.resolve(null),
@@ -484,6 +491,7 @@ function createBaseRunnerHost(): IRunnerHost {
     appIconBadge: null,
     systemBack: null,
     statusBarTap: null,
+    haptics: null,
     deviceDictation: null,
   };
 }
@@ -548,6 +556,7 @@ function createDirtyEpicHandle(
 ): OpenEpicStoreHandle {
   const doc = new Y.Doc();
   const awareness = new Awareness(doc);
+  const chatRecordListAnswerSequence = createStore<number>(() => 0);
   const store = create<OpenEpicState>()((set, get) => ({
     ...idleWriteAdmission,
     displayedWriterByArtifactId: {},
@@ -557,10 +566,12 @@ function createDirtyEpicHandle(
     bindingVersion: 0,
     installedArm: null,
     poolTaskStatus: null,
+    artifactRecordMode: null,
+    artifactRecordDisplayMode: null,
     poolTaskUnserved: null,
+    indexWrites: NO_INDEX_WRITES,
     poolReplacementWriteEvidence: null,
     poolReplacementReparentFailures: [],
-    chatIngestSeq: 0,
     chatSnapshotIncompleteSeq: 0,
     chatDeltaIncompleteSeq: 0,
     ...EMPTY_PROJECTED_SLICES,
@@ -571,12 +582,13 @@ function createDirtyEpicHandle(
     chatRecordInitialPermissionModes: {},
     evictedChatIds: new Set(),
     chatRecordListAuthoritative: true,
+    ordinaryTeamCensusHostId: null,
     chatRecordListReaders: 0,
     chatRecordListFailed: false,
     chatPublicationRedirectRevision: null,
     chatPublicationRedirectRevisionSupported: false,
     chatPublicationTargetCoverage: [],
-    chatRecordListAnswerSequence: 0,
+    chatRecordListAnswerSequence,
     chatRecordSnapshotSequence: 0,
     scopedChatListStamp: null,
     chatRecordsStreamInvalidationSeq: 0,
@@ -611,6 +623,7 @@ function createDirtyEpicHandle(
     hasDirtySnapshotForOpenCycle: true,
     snapshotMeta: null,
     permissionRole: null,
+    confirmedPermissionRole: null,
     connectionStatus: "open",
     hostTransportStatus: "open",
     recordsTransportStatus: "open",
@@ -622,6 +635,9 @@ function createDirtyEpicHandle(
     localProtection: null,
     cloudFreshness: null,
     artifactSync: null,
+    liveUpdatesDelayed: false,
+    outboundSyncBlocked: false,
+    refusedChanges: [],
     durabilityLegsNegotiated: false,
     durabilityStatusNegotiated: false,
     retainedDurabilityStatus: null,
@@ -631,6 +647,7 @@ function createDirtyEpicHandle(
     accessLost: false,
     epicDeleted: null,
     snapshotLoaded: true,
+    reloading: false,
     snapshotFetchError: null,
     migration: {
       status: "idle",
@@ -678,6 +695,8 @@ function createDirtyEpicHandle(
     preparePoolReplacementWrites: () => new Map(),
     pendingPoolReplacementAdoptions: () => [],
     retainWriteCommandSend: () => undefined,
+    dispatchLaneWrite: () => null,
+    laneWriteApplied: () => null,
     writeCommandSend: () => null,
     followReplacementWrites: () => undefined,
     retryWriteCommand: () => undefined,
@@ -688,6 +707,7 @@ function createDirtyEpicHandle(
     applyChatRecordTouches: () => undefined,
     applyChatRecordEvictions: () => undefined,
     applyChatRecordRefs: () => undefined,
+    applyChatRecordSnapshot: () => undefined,
     peekChatIngestSeq: () => 0,
     markChatRecordListAuthoritative: () => undefined,
     setChatRecordListFailed: (failed) => {
@@ -703,7 +723,6 @@ function createDirtyEpicHandle(
       set({
         chatPublicationRedirectRevision: revision,
         chatPublicationRedirectRevisionSupported: supported,
-        chatRecordListAnswerSequence: answerSequence,
         ...(snapshotChatIds === null
           ? {}
           : {
@@ -712,9 +731,10 @@ function createDirtyEpicHandle(
               ],
             }),
       });
+      chatRecordListAnswerSequence.setState(answerSequence);
     },
-    applyChatRecordDelta: () => undefined,
-    applyChatRecordRefDelta: () => undefined,
+    applyChatRecordDeltas: () => undefined,
+    applyChatRecordRefDeltas: () => undefined,
     applyConfirmedChatMutation: () => undefined,
     applyLookedUpChatRows: () => undefined,
     republishChatRecordsForCurrentUser: () => undefined,
@@ -735,12 +755,6 @@ function createDirtyEpicHandle(
     ingestFenceIdentity: 0,
     deleteArtifact: () => Promise.resolve(false),
     reparentArtifact: () => Promise.resolve(false),
-    readAttachmentBytes: () => Promise.resolve(null),
-    hasAttachmentBytes: () => false,
-    // The WAITING leg, distinct from the prompt read above - see
-    // `epic-replica-reads.ts`, whose headers say the two must not be merged.
-    awaitAttachmentBytes: () => Promise.resolve(null),
-    heldAttachmentHashes: [],
     bodyResidencyVersion: 0,
     getArtifactFragment: () => null,
     getArtifactBodyAwareness: () => null,
@@ -774,7 +788,7 @@ function createDirtyEpicHandle(
     wakeTransport: () => undefined,
     isClean: () => !store.getState().isDirty,
     hotArtifactRoomIdsForTests: () => [],
-    ...INERT_ROOT_STATE_PORT,
+    ...INERT_ARTIFACT_RECORDS,
   };
 }
 
@@ -807,11 +821,21 @@ function buildEpicTask(
   };
 }
 
+/** The phase of every commit that drew the dialogs' host. */
+const dialogHostCommits: string[] = [];
+
 function buildRouter(runnerHost: IRunnerHost, initialPath: string) {
   const rootRoute = createRootRoute({
     component: () => (
       <RunnerHostProvider runnerHost={runnerHost}>
-        <DesktopDialogHost />
+        <Profiler
+          id="dialogs"
+          onRender={(_id, phase) => {
+            dialogHostCommits.push(phase);
+          }}
+        >
+          <DesktopDialogHost />
+        </Profiler>
         <ReportIssueDialogHost />
       </RunnerHostProvider>
     ),
@@ -871,6 +895,7 @@ async function flushDialogEffects(): Promise<void> {
 
 function resetStores(): void {
   cloudEpicTasks.data = [];
+  dialogHostCommits.length = 0;
   useDesktopDialogStore.getState().close();
   useDesktopDialogStore.setState({
     reportIssueAvailable: false,
@@ -897,6 +922,20 @@ describe("<DesktopDialogHost />", () => {
   afterEach(() => {
     cleanup();
     resetStores();
+  });
+
+  it("draws nothing in a task switch while no dialog is open", async () => {
+    const store = useEpicCanvasStore.getState();
+    const first = store.openEpicTab("e-first", "First");
+    store.openEpicTab("e-second", "Second");
+    renderDesktopDialogHost(createRunnerHost([], [], []), "/");
+    await waitFor(() => expect(dialogHostCommits).toContain("mount"));
+    dialogHostCommits.length = 0;
+
+    act(() => useEpicCanvasStore.getState().setActiveTab(first));
+
+    expect(useEpicCanvasStore.getState().activeTabId).toBe(first);
+    expect(dialogHostCommits).toEqual([]);
   });
 
   it("renders About Details from the desktop support snapshot", async () => {
@@ -1309,13 +1348,7 @@ describe("<DesktopDialogHost />", () => {
     expect(router.state.location.pathname).toBe("/");
   });
 
-  describe("update-unsynced confirmation: Confirm re-checks before installing", () => {
-    // The wiring half of `confirmAppUpdateInstall`'s contract: the dialog's
-    // Confirm must route through the door (which re-runs the cross-window
-    // check) and never call `installUpdate()` off the captured rows itself.
-    // The unit suite proves the door's predicate; this proves the button
-    // reaches it. The cross-window answer is stubbed at the seam the door
-    // reads (`window.runnerHost.appLifecycle`).
+  describe("update-unsynced confirmation: single-pass Confirm installs immediately", () => {
     const IDLE: DesktopAppUpdateSnapshot = {
       sequence: 0,
       status: "idle",
@@ -1362,97 +1395,27 @@ describe("<DesktopDialogHost />", () => {
       }
     }
 
-    interface CrossWindowReport {
-      readonly epics: ReadonlyArray<UnsyncedEditsEntry>;
-      readonly otherWindowsUnknown: boolean;
-    }
-    interface WindowWithLifecycle {
-      runnerHost?: {
-        appLifecycle?: {
-          unsyncableWorkAcrossWindows(): Promise<CrossWindowReport>;
-        };
-      };
-    }
     function unsyncable(epicId: string, title: string): UnsyncedEditsEntry {
       return { epicId, title, queueSize: 1, isDirty: true, unsyncable: true };
     }
-    function mainAnswers(report: CrossWindowReport): void {
-      (window as WindowWithLifecycle).runnerHost = {
-        appLifecycle: {
-          unsyncableWorkAcrossWindows: () => Promise.resolve(report),
-        },
-      };
-    }
 
-    afterEach(() => {
-      delete (window as WindowWithLifecycle).runnerHost;
-    });
-
-    it("re-asks with the fresh rows instead of installing when a new epic was retained since the dialog opened; installs on the second Confirm", async () => {
+    it("names the unsyncable tasks and installs on a single Confirm click", async () => {
       const bridge = new FakeAppUpdatesBridge();
       const runnerHost = Object.assign(createRunnerHost([], [], []), {
         appUpdates: bridge,
       });
       useDesktopDialogStore.getState().openUpdateUnsyncedConfirm({
         epics: [unsyncable("e-a", "Alpha")],
-        otherWindowsUnknown: false,
-      });
-      // Between open and Confirm, another window retained "Beta".
-      mainAnswers({
-        epics: [unsyncable("e-a", "Alpha"), unsyncable("e-b", "Beta")],
-        otherWindowsUnknown: false,
       });
       renderDesktopDialogHost(runnerHost, "/");
 
       const dialog = await screen.findByTestId("confirm-destructive-dialog");
-      expect(dialog.textContent).toContain("Alpha");
-      expect(dialog.textContent).not.toContain("Beta");
-
-      fireEvent.click(screen.getByTestId("confirm-action"));
-      await flushDialogEffects();
-
-      // OLD wiring: `installUpdate` fired here off the captured list.
-      expect(bridge.installUpdate).not.toHaveBeenCalled();
-      expect(useDesktopDialogStore.getState().activeDialog).toBe(
-        "update-unsynced-confirm",
+      expect(dialog.textContent).toContain(
+        "Install update and discard unsaved work?",
       );
-      expect(
-        useDesktopDialogStore
-          .getState()
-          .updateUnsyncedEpics.map((epic) => epic.epicId),
-      ).toEqual(["e-a", "e-b"]);
-      // The dialog now names what is new, and is no longer pending.
-      const reasked = screen.getByTestId("confirm-destructive-dialog");
-      expect(reasked.textContent).toContain("Beta");
-      expect(
-        screen.getByTestId("confirm-action").hasAttribute("disabled"),
-      ).toBe(false);
-
-      // Second Confirm against an unchanged set installs.
-      fireEvent.click(screen.getByTestId("confirm-action"));
-      await flushDialogEffects();
-      expect(bridge.installUpdate).toHaveBeenCalledTimes(1);
-      expect(useDesktopDialogStore.getState().activeDialog).toBeNull();
-    });
-
-    it("installs straight away when the fresh check matches what was shown", async () => {
-      const bridge = new FakeAppUpdatesBridge();
-      const runnerHost = Object.assign(createRunnerHost([], [], []), {
-        appUpdates: bridge,
-      });
-      useDesktopDialogStore.getState().openUpdateUnsyncedConfirm({
-        epics: [unsyncable("e-a", "Alpha")],
-        otherWindowsUnknown: false,
-      });
-      mainAnswers({
-        epics: [unsyncable("e-a", "Alpha")],
-        otherWindowsUnknown: false,
-      });
-      renderDesktopDialogHost(runnerHost, "/");
-      await screen.findByTestId("confirm-destructive-dialog");
+      expect(dialog.textContent).toContain("Alpha");
 
       fireEvent.click(screen.getByTestId("confirm-action"));
-      await flushDialogEffects();
 
       expect(bridge.installUpdate).toHaveBeenCalledTimes(1);
       expect(useDesktopDialogStore.getState().activeDialog).toBeNull();

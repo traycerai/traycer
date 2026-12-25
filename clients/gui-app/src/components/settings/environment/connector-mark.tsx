@@ -26,6 +26,7 @@ const MARKS: Readonly<Record<string, readonly [light: string, dark: string]>> =
     gitlab: ["gitlab-light.svg", "gitlab-dark.svg"],
     linear: ["linear-light.svg", "linear-dark.svg"],
     atlassian: ["atlassian-light.svg", "atlassian-dark.svg"],
+    jira: ["jira.svg", "jira.svg"],
     notion: ["notion.png", "notion.png"],
     slack: ["slack.svg", "slack.svg"],
     sentry: ["sentry-light.svg", "sentry-dark.svg"],
@@ -85,6 +86,18 @@ const MARK_SIZES: Readonly<Record<string, string>> = {
   asana: "size-9",
   paypal: "size-9",
   stripe: "size-8",
+};
+
+/** The same in the Connectors list, whose box is smaller. */
+const LIST_MARK_SIZES: Readonly<Record<string, string>> = {
+  figma: "size-9",
+  zapier: "size-8",
+  monday: "size-8",
+  asana: "size-8",
+  paypal: "size-8",
+  stripe: "size-8",
+  // GitLab's file leaves a wide margin around its mark.
+  gitlab: "size-9.5",
 };
 
 /** The bundled URL of a mark file; `null` for one this build does not carry. */
@@ -158,6 +171,44 @@ export function ConnectorMark(props: {
       )}
     >
       {content}
+    </span>
+  );
+}
+
+function listMarkGround(id: string | null): string {
+  if (id !== null && TILE_MARKS.has(id)) return "bg-white dark:bg-black";
+  // Square's file is black on nothing, for a light ground only.
+  if (id === "square") return "bg-white";
+  return "bg-foreground/6 group-enabled/tile:group-hover/tile:bg-transparent";
+}
+
+/** A mark in the Connectors list, on a row or a tile. */
+export function ConnectorListMark(props: {
+  readonly name: string;
+  readonly catalogueId: string | null;
+}): ReactNode {
+  const id = props.catalogueId;
+  const initial = props.name.trim().slice(0, 1).toUpperCase();
+  return (
+    <span
+      aria-hidden
+      className={cn(
+        "flex size-9 shrink-0 items-center justify-center overflow-hidden rounded-lg text-ui font-semibold in-[button]:@max-[560px]:size-8",
+        listMarkGround(id),
+      )}
+    >
+      {id === null ? (
+        initial
+      ) : (
+        <ConnectorMarkImage
+          id={id}
+          className={cn(
+            "shrink-0",
+            Object.hasOwn(LIST_MARK_SIZES, id) ? LIST_MARK_SIZES[id] : "size-5",
+          )}
+          fallback={initial}
+        />
+      )}
     </span>
   );
 }

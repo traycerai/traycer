@@ -86,22 +86,6 @@ vi.mock("@/lib/host", async (importOriginal) => {
   };
 });
 
-vi.mock("@/hooks/environment/team/use-configuration-read-client", () => ({
-  useConfigurationReadClient: () =>
-    clientRef.current?.createRequesterForHostId(POOL_HOST_ID) ?? null,
-}));
-
-vi.mock("@/components/settings/environment/configuration-source", () => ({
-  useConfigurationSource: () => ({
-    kind: "pool",
-    environmentId: "environment-1",
-  }),
-}));
-
-vi.mock("@/lib/host/cloud-verdict-preflight", () => ({
-  cloudVerdictPreflight: () => () => undefined,
-}));
-
 const poolEntry = poolHostDirectoryEntry("wss://pool.test/rpc");
 if (poolEntry === null) throw new Error("pool fixture must build");
 
@@ -118,7 +102,7 @@ describe("useHostQuery follows the answering peer for account-wide reads", () =>
     await viewReplicaStore.evict({ kind: "identity-retired" });
   });
 
-  it("refetches once when a personal manifest arrives and stays on the pool for a team peer", async () => {
+  it("keeps a Guide read on the pool as the serving peer changes", async () => {
     const plan = settleProcessHostRpcTierPlan(poolEntry);
     const queryClient = new QueryClient({
       defaultOptions: {
@@ -274,12 +258,22 @@ describe("useHostQuery follows the answering peer for account-wide reads", () =>
       </HostRuntimeContext.Provider>
     );
     const poolRequester = client.createRequesterForHostId(POOL_HOST_ID);
+    const guideRequester = client.createRequesterForHostId("team-computer");
+    recordNegotiatedHostMethods(poolEntry.hostId, [
+      "environment.configuration.guide.get",
+      "environment.configuration.guide.reset",
+      "environment.configuration.guide.set",
+    ]);
     const rendered = renderHook(
       () => {
         return {
           servingDecision: useAppServingDecision(null),
           autoPolicy: useAutoPolicyQuery(),
-          guide: useConfigurationGuideQuery(),
+          guide: useConfigurationGuideQuery({
+            client: guideRequester,
+            environmentId: "environment-1",
+            viewerId: "viewer-1",
+          }),
           title: useHostQuery({
             cacheKeyIdentity: ["viewer-1"],
             client: poolRequester,
@@ -326,13 +320,18 @@ describe("useHostQuery follows the answering peer for account-wide reads", () =>
       const teamPeer = hostById.get("team-computer");
       if (teamPeer === undefined) throw new Error("team fixture must exist");
       const currentManifest = accountWideManifestFixtures().current;
-      expect(currentManifest.size).toBe(19);
+      expect(currentManifest.size).toBe(18);
       const teamManifest: ConnectionManifest = Object.fromEntries(
-        [...currentManifest].map((method) => [
+        [
+          ...currentManifest,
+          "environment.configuration.guide.get",
+          "environment.configuration.guide.reset",
+          "environment.configuration.guide.set",
+        ].map((method) => [
           method,
           {
             major: 1,
-            minor: method === "environment.configuration.guide.get" ? 1 : 0,
+            minor: 0,
           },
         ]),
       );
@@ -370,18 +369,11 @@ describe("useHostQuery follows the answering peer for account-wide reads", () =>
         expect(rendered.result.current.autoPolicy.isFetching).toBe(false);
         expect(rendered.result.current.guide.isFetching).toBe(false);
         expect(rendered.result.current.tasks.query.isFetching).toBe(false);
-        expect(guideRequests).toBe(2);
       });
       expect(autoPolicyRequests).toBe(1);
       expect(titleRequests).toBe(1);
       expect(taskListRequests).toBe(1);
-      expect(
-        messenger.calls
-          .filter(
-            (call) => call.method === "environment.configuration.guide.get",
-          )
-          .map((call) => call.authority.endpoint.hostId),
-      ).toEqual(["pool", teamPeer.hostId]);
+      expect(guideRequests).toBe(1);
       expect(
         queryClient
           .getQueryCache()

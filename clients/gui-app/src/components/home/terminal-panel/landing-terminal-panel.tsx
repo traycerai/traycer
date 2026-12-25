@@ -1,3 +1,5 @@
+import { notePersonTileOpening } from "@/lib/browser-view/tiles/person-tile-opening";
+import type { BrowserLinkSelection } from "@/lib/browser-view/tiles/window-focus-restore";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { useServingPeerHostId } from "@/lib/host/serving-decision";
 import {
@@ -1213,6 +1215,7 @@ export function LandingTerminalPanel(): ReactNode {
     (instanceId: string) => {
       replaceDirectoryRequest(null);
       clearPending();
+      notePersonTileOpening(instanceId);
       activateTab(instanceId);
       // Neither the placeholder nor a browser tab has a terminal to hand the
       // keyboard to - the chooser and the browser tile take focus themselves -
@@ -1694,6 +1697,9 @@ export function LandingTerminalPanel(): ReactNode {
     const captured = capture();
     const request = directoryRequestFor(captured, "reuse-or-create", true);
     replaceDirectoryRequest(request);
+    if (state.activeInstanceId !== null) {
+      notePersonTileOpening(state.activeInstanceId);
+    }
     setPanelOpen(true);
     if (request === null) {
       // Same rule as every other hand-off in this file: only a terminal row
@@ -2051,6 +2057,7 @@ interface LandingTerminalPanelContentsProps {
     tab: LandingBrowserTabRef,
     url: string,
     disposition: "foreground" | "background",
+    select: BrowserLinkSelection,
   ) => void;
   readonly authorityEntries: LandingTerminalAuthorityEntries;
   readonly terminalViewModels: Readonly<
@@ -2937,6 +2944,7 @@ function LandingTerminalPanelBody(props: {
     tab: LandingBrowserTabRef,
     url: string,
     disposition: "foreground" | "background",
+    select: BrowserLinkSelection,
   ) => void;
   readonly onPickNewTabKind: (kind: LandingNewTabKind) => void;
   readonly onDismissPlaceholder: () => void;
@@ -3033,8 +3041,13 @@ function LandingTerminalPanelBody(props: {
                     tab.hostId,
                   )}
                   onRequestClose={() => props.onCloseTab(tab)}
-                  onOpenLinkInNewTile={(url, disposition) => {
-                    props.onOpenBrowserLink(tab, url, disposition);
+                  onOpenLinkInNewTile={(
+                    url,
+                    disposition,
+                    _provenance,
+                    select,
+                  ) => {
+                    props.onOpenBrowserLink(tab, url, disposition, select);
                   }}
                   onRequestNewTab={props.onOpenNewTab}
                 />

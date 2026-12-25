@@ -24,7 +24,7 @@ import { onMiddleClick } from "@/lib/dom/on-middle-click";
 import { useOptionalHostClient, type HostRpcRegistry } from "@/lib/host";
 import { useTaskRecordRequester } from "@/hooks/epic/use-task-record-requester";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
-import { cn } from "@/lib/utils";
+import { REFERENCE_CHIP_BUTTON } from "@/components/ui/reference-chip-styles";
 import { useAuthStore } from "@/stores/auth/auth-store";
 
 /**
@@ -211,10 +211,9 @@ function TaskReferenceButton(props: {
       type="button"
       onClick={openTask}
       onAuxClick={onMiddleClick(openTask)}
-      className={cn(
-        "mx-0.25 inline-flex max-w-[min(26rem,80vw)] items-center gap-1 rounded-md border border-primary/25 bg-primary/10 px-1.5 py-0.5 align-baseline",
-        "text-ui-sm font-medium text-primary transition-colors hover:bg-primary/15 hover:text-primary focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-none",
-      )}
+      className={REFERENCE_CHIP_BUTTON}
+      // Its name is a word of the reply it stands in.
+      data-find-include="true"
       data-task-reference={taskId}
       // Excluded from quote selection, as the agent chip is: a drag across it
       // must not append its title as quoted text.

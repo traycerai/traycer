@@ -48,18 +48,21 @@ import {
 import type { ChatStreamCallbacks } from "@traycer-clients/shared/host-transport/chat-stream-client";
 import {
   ChatMessages,
+  COURIER_KEY_PREFIX,
   type ChatMessageScrollRequest,
   type ChatScrollRequestOutcome,
 } from "@/components/chat/chat-messages";
 import { ElementHeightCapOverrideContext } from "@/components/chat/element-height-cap";
 import { CourierConversationScope } from "@/components/courier/courier-conversation-scope";
 import { CourierSkinContext } from "@/components/courier/courier-skin-context";
+import { setCourierDetailedView } from "@/stores/courier/courier-detailed-view-store";
 import { buildPinnedTodoRenderState } from "@/components/chat/chat-pinned-todos";
 import { queuedPromptMessageIds } from "@/components/chat/chat-queue-utils";
 import { withholdUnpaintedRows } from "@/components/chat/chat-special-segment";
 import { useSubagentDrillIn } from "@/components/chat/segments/subagent-open-as-chat";
 import { TileMinimapScope } from "@/components/epic-canvas/tile-minimap/tile-minimap-scope";
 import { foldBackgroundEventRows } from "@/stores/chats/background-event-fold";
+import { foldTraycerNoticeRows } from "@/stores/chats/traycer-notice-fold";
 import {
   composerTurnStatus,
   resolvedTurnStatus,
@@ -100,6 +103,7 @@ import {
   type HideKind,
 } from "./chat-scroll-model-support";
 import { BotsViewProviders } from "./chat-scroll-model-bots";
+import { sendable } from "@/lib/composer/__tests__/supply-files-fixtures";
 
 /**
  * THE WINDOWED LINE of `chat-scroll-model.tsx` (`?line=windowed`): the line
@@ -107,7 +111,7 @@ import { BotsViewProviders } from "./chat-scroll-model-bots";
  * environment, stream-flush coordinator and memory accountant - is fed by a
  * host double, and its state is projected to `ChatMessages` the way
  * `ChatTileSessionViewBody` does it (`useRenderedMessages` →
- * `withholdUnpaintedRows` → `foldBackgroundEventRows` →
+ * `withholdUnpaintedRows` → `foldBackgroundEventRows` → `foldTraycerNoticeRows` →
  * `buildPinnedTodoRenderState`), with the props `ChatSessionMessagesSurface`
  * passes: the window, the viewport and find reports wired to the store, its
  * baseline epoch, hydration sequence and cold-rewritten ids.
@@ -335,6 +339,10 @@ const INFLATE_PARAGRAPHS = Number(params.get("inflate") ?? 0);
  *  question and a one-line reply, so the split turn sits in the last
  *  screenful even while it is a placeholder. */
 const SHORT_AFTER_SPLIT = params.get("shortAfterSplit") === "1";
+const DAY_BOUNDARY_TURN = params.has("dayBoundaryTurn")
+  ? Number(params.get("dayBoundaryTurn"))
+  : null;
+const DAY_MS = 24 * 60 * 60_000;
 
 function isShortTurn(turn: number): boolean {
   return SHORT_AFTER_SPLIT && SPLIT_TURN !== null && turn > SPLIT_TURN;
@@ -476,10 +484,124 @@ function longTailReply(turn: number, timestamp: number): AssistantRecord {
   return { ...assistantRecord(messageId, turnId, timestamp), blocks };
 }
 
+/** A finished tool call: with `sendToPerson`, a message to the person;
+ *  without, a plain command. */
+function toolBlocks(
+  messageId: string,
+  timestamp: number,
+  sendToPerson: string | null,
+) {
+  const blockId = `${messageId}:tool`;
+  const toolName =
+    sendToPerson === null ? "Bash" : "mcp__traycer_a2a__traycer_send_message";
+  const agentMessageSend =
+    sendToPerson === null
+      ? null
+      : {
+          receiverAgentId: COURIER_PERSON_RECIPIENT,
+          message: sendToPerson,
+          responseId: null,
+          expectReply: false,
+        };
+  return accumulateEvent(
+    accumulateEvent([], {
+      type: "tool_call.started" as const,
+      blockId,
+      timestamp,
+      toolName,
+      input:
+        sendToPerson === null
+          ? { command: "ls -la" }
+          : {
+              receiverAgentId: COURIER_PERSON_RECIPIENT,
+              message: sendToPerson,
+            },
+      agentMessageSend,
+    }),
+    {
+      type: "tool_call.completed" as const,
+      blockId,
+      timestamp: timestamp + 1,
+      toolName,
+      agentMessageSend,
+      imageResults: [],
+    },
+  );
+}
+
+/**
+ * `?botSends=N`: N finished bot turns after the last turn, each one message
+ * to the person of `?botSendLines=` paragraphs, which the bots view draws as
+ * a bubble. `?unseenSends=K`: the person has last seen the chat just before
+ * the last K of them, and the chat was last written after the newest, so a
+ * `?view=bots` page opens with K new replies.
+ */
+const BOT_SENDS = Number(params.get("botSends") ?? 0);
+const BOT_SEND_LINES = Number(params.get("botSendLines") ?? 1);
+const UNSEEN_SENDS = params.has("unseenSends")
+  ? Number(params.get("unseenSends"))
+  : null;
+
+/** `?botWork=N`: N paragraphs of the bot's own work before each of its sends. */
+const BOT_WORK = Number(params.get("botWork") ?? 0);
+/** `?botTurnSends=N`: N such sends in each of the bot's turns, for one. */
+const BOT_TURN_SENDS = Number(params.get("botTurnSends") ?? 1);
+
+function botSendAt(index: number): number {
+  return 1_000_000 + index * 10;
+}
+
+const BOT_SEND_READING =
+  UNSEEN_SENDS === null
+    ? null
+    : {
+        lastSeenAt: botSendAt(BOT_SENDS - UNSEEN_SENDS) - 5,
+        updatedAt: botSendAt(BOT_SENDS - 1) + 5,
+      };
+
+function botSendBlocks(
+  sendId: string,
+  name: string,
+  timestamp: number,
+): AssistantRecord["blocks"] {
+  const text = Array.from(
+    { length: BOT_SEND_LINES },
+    (_line, line) => `Update ${name}, line ${String(line + 1)}.`,
+  ).join("\n\n");
+  return [
+    ...Array.from({ length: BOT_WORK }, (_work, part) => ({
+      ...replyFor(part, timestamp).blocks[0],
+      blockId: `${sendId}-work-${String(part)}`,
+    })),
+    ...toolBlocks(sendId, timestamp, text),
+  ];
+}
+
+function botSendRecords(): Message[] {
+  return Array.from({ length: BOT_SENDS }, (_unused, index) => {
+    const messageId = `bot-send-${String(index)}`;
+    const timestamp = botSendAt(index);
+    return {
+      ...assistantRecord(messageId, `turn-${messageId}`, timestamp),
+      blocks: Array.from({ length: BOT_TURN_SENDS }, (_send, send) =>
+        send === 0
+          ? botSendBlocks(messageId, String(index), timestamp)
+          : botSendBlocks(
+              `${messageId}-${String(send)}`,
+              `${String(index)}.${String(send)}`,
+              timestamp,
+            ),
+      ).flat(),
+    };
+  });
+}
+
 /** Varied heights: one to six paragraphs, and every ninth reply a long one. */
 function initialRecords(): Message[] {
   return Array.from({ length: TURNS }, (_unused, turn) => {
-    const timestamp = 1_000 + turn * 10;
+    const dayOffset =
+      DAY_BOUNDARY_TURN !== null && turn >= DAY_BOUNDARY_TURN ? DAY_MS : 0;
+    const timestamp = dayOffset + 1_000 + turn * 10;
     return [
       userRecord(
         `message-${String(turn * 2)}`,
@@ -512,7 +634,7 @@ interface PendingSend {
  * transcript; every frame it sends is derived from them at send time.
  */
 class WindowedHostDouble {
-  private records: Message[] = initialRecords();
+  private records: Message[] = [...initialRecords(), ...botSendRecords()];
   private digestReviewChanged = false;
   private unavailableTailActive = false;
   private callbacks: ChatStreamCallbacks | null = null;
@@ -525,7 +647,12 @@ class WindowedHostDouble {
   /** The running turn's reply while only its deltas have been sent. */
   private unwritten: AssistantRecord | null = null;
   private latencyMs = 120;
-  private clock = 2_000_000;
+  private pendingRanges = 0;
+
+  get rangeInFlight(): boolean {
+    return this.pendingRanges > 0;
+  }
+  private clock = (DAY_BOUNDARY_TURN !== null ? DAY_MS : 0) + 2_000_000;
   private readonly unaccepted: PendingSend[] = [];
   private readonly startedAt = performance.now();
   readonly log: string[] = [];
@@ -645,6 +772,9 @@ class WindowedHostDouble {
           pinnedUserProviderHandle: null,
         },
         access: { role: "owner", ownerUserId: OWNER_ID, canAct: true },
+        chatRole: { kind: "bot" },
+        accessVerdict: { kind: "allowed" },
+        publication: { kind: "published" },
         queue: { status: "idle", items: [] },
         runStatus: activeTurn === null ? "idle" : "running",
         activeTurn,
@@ -782,7 +912,14 @@ class WindowedHostDouble {
     this.note(
       `loadRange ${request.requestId} [${String(request.fromOrdinal)},${String(request.toOrdinal)}]`,
     );
-    const answer = (): void => this.answerRange(request);
+    this.pendingRanges += 1;
+    const answer = (): void => {
+      try {
+        this.answerRange(request);
+      } finally {
+        this.pendingRanges -= 1;
+      }
+    };
     if (this.heldRanges !== null) {
       this.heldRanges.push(answer);
       return;
@@ -1327,56 +1464,13 @@ class WindowedHostDouble {
     this.appendToolTurnRecord(messageId, turnId, sendToPerson);
   }
 
-  private toolBlocks(
-    messageId: string,
-    timestamp: number,
-    sendToPerson: string | null,
-  ) {
-    const blockId = `${messageId}:tool`;
-    const toolName =
-      sendToPerson === null ? "Bash" : "mcp__traycer_a2a__traycer_send_message";
-    const agentMessageSend =
-      sendToPerson === null
-        ? null
-        : {
-            receiverAgentId: COURIER_PERSON_RECIPIENT,
-            message: sendToPerson,
-            responseId: null,
-            expectReply: false,
-          };
-    return accumulateEvent(
-      accumulateEvent([], {
-        type: "tool_call.started" as const,
-        blockId,
-        timestamp,
-        toolName,
-        input:
-          sendToPerson === null
-            ? { command: "ls -la" }
-            : {
-                receiverAgentId: COURIER_PERSON_RECIPIENT,
-                message: sendToPerson,
-              },
-        agentMessageSend,
-      }),
-      {
-        type: "tool_call.completed" as const,
-        blockId,
-        timestamp: timestamp + 1,
-        toolName,
-        agentMessageSend,
-        imageResults: [],
-      },
-    );
-  }
-
   private appendToolTurnRecord(
     messageId: string,
     turnId: string,
     sendToPerson: string | null,
   ): void {
     const timestamp = this.now();
-    const blocks = this.toolBlocks(messageId, timestamp, sendToPerson);
+    const blocks = toolBlocks(messageId, timestamp, sendToPerson);
     this.records.push({
       ...assistantRecord(messageId, turnId, timestamp),
       blocks,
@@ -1439,7 +1533,7 @@ class WindowedHostDouble {
       ...reply,
       blocks: [
         ...(afterSend
-          ? this.toolBlocks(messageId, timestamp, "Earlier bot reply")
+          ? toolBlocks(messageId, timestamp, "Earlier bot reply")
           : completedText(`${messageId}:before`, "Working on it.")),
         {
           type: "steer" as const,
@@ -1721,7 +1815,7 @@ function runBurstStep(step: BurstStep): void {
 /** What the tile's `dispatchUserSend` does with a composer submit. */
 function sendFromComposer(text: string): string {
   const sent = handle.store.getState().sendMessage({
-    content: promptContent(text),
+    content: sendable(promptContent(text)),
     sender: { type: "user", userId: OWNER_ID },
     settings: SETTINGS,
     attachments: [],
@@ -1915,7 +2009,12 @@ export function WindowedFixture(): ReactElement {
       </QueryClientProvider>
     );
   return params.has("view") ? (
-    <BotsViewProviders epicId={EPIC_ID} chatId={TASK_ID} hostId={HOST_ID}>
+    <BotsViewProviders
+      epicId={EPIC_ID}
+      chatId={TASK_ID}
+      hostId={HOST_ID}
+      reading={BOT_SEND_READING}
+    >
       {body}
     </BotsViewProviders>
   ) : (
@@ -1954,11 +2053,52 @@ interface ReviewJumpIssue {
 }
 
 interface ReviewJumpPlacement {
+  readonly messageId: string;
   readonly native: (options: ScrollToOptions) => void;
   readonly node: HTMLElement;
   pending: ScrollToOptions | null;
   issued: ReviewJumpIssue | null;
   resumeSettlement: (() => void) | null;
+}
+
+/**
+ * The list settled its command while the fixture was withholding the native
+ * write. Start the quiet window on delivery of that scroll. A range answer
+ * can resize earlier rows, invalidating the first frame even when the end
+ * stays put. A stationary miss must still reach the app's validator.
+ */
+function resumeAfterJumpScroll(
+  node: HTMLElement,
+  messageId: string,
+  resume: () => void,
+): void {
+  const sample = (): void => {
+    if (host.rangeInFlight) {
+      requestAnimationFrame(sample);
+      return;
+    }
+    const hydration = handle.store.getState().transcriptHydrationSequence;
+    const scroll = node.scrollTop;
+    const extent = node.scrollHeight;
+    const top = rowElement(node, messageId)?.element.getBoundingClientRect()
+      .top;
+    requestAnimationFrame(() => {
+      if (
+        host.rangeInFlight ||
+        hydration !== handle.store.getState().transcriptHydrationSequence ||
+        scroll !== node.scrollTop ||
+        extent !== node.scrollHeight ||
+        top !== rowElement(node, messageId)?.element.getBoundingClientRect().top
+      ) {
+        sample();
+        return;
+      }
+      resume();
+    });
+  };
+  node.addEventListener("scroll", () => requestAnimationFrame(sample), {
+    once: true,
+  });
 }
 
 function fixtureRenderedRowIsCurrent(
@@ -2079,7 +2219,11 @@ function WindowedFixtureBody(): ReactElement {
   }, [state]);
   const unfolded = useMemo(() => withholdUnpaintedRows(rendered), [rendered]);
   const painted = useMemo(
-    () => foldBackgroundEventRows(unfolded, transcriptWindow),
+    () =>
+      foldTraycerNoticeRows(
+        foldBackgroundEventRows(unfolded, transcriptWindow),
+        transcriptWindow,
+      ),
     [unfolded, transcriptWindow],
   );
   const activeTurnId = state.activeTurn?.turnId ?? null;
@@ -2180,6 +2324,7 @@ function WindowedFixtureBody(): ReactElement {
         const node = scrollNode();
         if (node === null) throw new Error("Missing transcript scroll node");
         const placement: ReviewJumpPlacement = {
+          messageId,
           node,
           native: node.scrollTo.bind(node),
           pending: null,
@@ -2220,14 +2365,16 @@ function WindowedFixtureBody(): ReactElement {
         if (placement === null) throw new Error("No placement to release");
         Reflect.deleteProperty(placement.node, "scrollTo");
         reviewPlacement.current = null;
-        if (apply && placement.pending !== null)
-          placement.native(placement.pending);
         const resume = placement.resumeSettlement;
-        if (resume !== null) {
-          // Releasing a native placement begins a fresh layout quiet window
-          // before the app samples it, as an ordinary scroll settle would.
-          requestAnimationFrame(() => requestAnimationFrame(resume));
+        if (!apply) {
+          if (resume !== null)
+            requestAnimationFrame(() => requestAnimationFrame(resume));
+          return;
         }
+        if (placement.pending === null || resume === null)
+          throw new Error("Jump must hold both the write and its settlement");
+        resumeAfterJumpScroll(placement.node, placement.messageId, resume);
+        placement.native(placement.pending);
       },
       follow: (): void => {
         setReviewRequest({ kind: "end", animated: false, requestId: 702 });
@@ -2386,7 +2533,10 @@ function WindowedFixtureBody(): ReactElement {
     // paced by a round trip to the test. Resolves after the last step.
     Object.assign(window, {
       __burstProbe: {
-        setView: (next: FixtureView): void => setView(next),
+        setView: (next: FixtureView): void => {
+          setCourierDetailedView(TASK_ID, next === "detailed");
+          setView(next);
+        },
         hiddenRows: () => ({
           agent: [...host.hiddenAgentRowIds],
           tool: [...host.hiddenToolRowIds],
@@ -2473,11 +2623,13 @@ function WindowedFixtureBody(): ReactElement {
       // as durable storage hands it back (the fixture has no signed-in
       // account, so nothing reaches localStorage itself).
       seedSaved: (saved: SavedChatTabScrollState): void => {
+        // The bots view keeps its saved places under its own keys.
+        const prefix = INITIAL_VIEW === "bots" ? COURIER_KEY_PREFIX : "";
         saveChatTabState({
           identity: {
-            tileInstanceId: instance.id,
+            tileInstanceId: prefix + instance.id,
             epicId: EPIC_ID,
-            chatId: TASK_ID,
+            chatId: prefix + TASK_ID,
             hostId: params.has("proofSession") ? HOST_ID : null,
           },
           ...saved,
@@ -2545,7 +2697,7 @@ function WindowedFixtureBody(): ReactElement {
                   transcriptWindow={transcriptWindow}
                 >
                   <ChatMessages
-                    key={`${instance.id}:${String(instance.mount)}`}
+                    key={`${instance.id}:${String(instance.mount)}:${view}`}
                     taskTitle="Chat scroll model"
                     taskId={TASK_ID}
                     epicId={EPIC_ID}

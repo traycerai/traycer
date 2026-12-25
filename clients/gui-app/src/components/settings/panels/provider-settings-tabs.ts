@@ -193,26 +193,40 @@ export function providerSupportsManagedProfiles(
   );
 }
 
-/**
- * Which page the provider rail and tabs are drawn for. Providers keeps every
- * tab the provider has. A host-read MCP servers page (an older pick that
- * still reaches one) is the same rail narrowed to that one tab. The
- * `supportedTabs` wire is unchanged; the narrowing is here.
- */
-export type ProvidersPanelView = "providers" | "mcp-servers";
-
-const VIEW_TAB: Readonly<
-  Record<Exclude<ProvidersPanelView, "providers">, ProviderTabKey>
-> = {
-  "mcp-servers": "mcp",
+export const PROVIDERS_COPY = {
+  title: "Providers",
+  description: "Sign-ins, keys and tools for each coding agent.",
 };
 
-/** `tabs` as `view` shows them. */
-export function tabsForView(
-  tabs: readonly ProviderTabKey[],
-  view: ProvidersPanelView,
-): readonly ProviderTabKey[] {
-  if (view === "providers") return tabs;
-  const only = VIEW_TAB[view];
-  return tabs.filter((tab) => tab === only);
-}
+export const PROVIDER_DESCRIPTIONS: Record<ProviderId, string> = {
+  "claude-code": "Anthropic's Claude Code CLI.",
+  codex: "OpenAI's Codex CLI.",
+  opencode: "OpenCode CLI agent.",
+  cursor: "Cursor's coding agent, signed in with your Cursor API key.",
+  traycer:
+    "Traycer's managed harness uses the selected OpenCode CLI binary. Turning it on or off changes this computer only.",
+  openrouter:
+    "OpenRouter - OpenAI-compatible gateway authenticated with your OpenRouter API key.",
+  huggingface:
+    "Hugging Face - OpenAI-compatible router authenticated with your Hugging Face token.",
+  grok: "Grok agent - xAI's coding CLI via your SuperGrok / X subscription.",
+  qwen: "Qwen Code CLI agent.",
+  kiro: "Kiro agent - Kiro's coding CLI via login or KIRO_API_KEY.",
+  droid:
+    "Droid agent - Factory's coding CLI via your Factory account or API key.",
+  kimi: "Kimi agent - MoonshotAI's coding CLI via your Kimi account.",
+  copilot:
+    "GitHub Copilot CLI agent via your active Copilot subscription or policy.",
+  kilocode: "Kilo Code CLI agent via Kilo login or configured providers.",
+  amp: "Amp agent - Ampcode's coding CLI via your Amp account or API key.",
+  devin:
+    "Devin agent - Cognition's coding CLI via Windsurf/Devin login or API key.",
+  pi: "Pi agent - pi.dev coding agent via your configured model API key (BYOK).",
+  hermes: "Hermes Agent - Nous Research's coding CLI via your Hermes account.",
+  omp: "Oh My Pi - can1357's coding CLI via your linked provider subscriptions.",
+  reasonix:
+    "Reasonix - a coding CLI you point at your own model provider; keys live in Reasonix's own store, set up from its terminal wizard.",
+  antigravity: "Antigravity agent via your Google account.",
+  commandcode:
+    "Command Code - a coding CLI via your Command Code account; install it yourself and sign in from a terminal.",
+};

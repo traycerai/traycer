@@ -1,8 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import "fake-indexeddb/auto";
-import { readFile } from "node:fs/promises";
-import { join } from "node:path";
 import { UNDELIVERED_SEND_TOMBSTONE } from "@traycer-clients/shared/undelivered-sends-operations";
 import type { DraftDocument } from "@traycer/protocol/host/drafts/schemas";
 import { bindDesktopAccountRetirement } from "../../../../../desktop/src/electron-main/desktop-state/desktop-account-retirement";
@@ -16,6 +14,7 @@ import { launchDesktopDraftWindow } from "@/lib/persist/__tests__/desktop-draft-
 import { nodeUndeliveredSendsFs } from "../../../../../desktop/src/electron-main/desktop-state/undelivered-sends-store";
 import type { DesktopPerWindowSnapshot } from "@/lib/windows/types";
 import * as main from "@/lib/auth/__tests__/main-owns-retirement.fixture";
+import { savedLandingSends } from "../../../../../desktop/src/electron-main/desktop-state/__tests__/saved-landing-sends";
 
 function signInRenderer(
   authStore: typeof import("@/stores/auth/auth-store").useAuthStore,
@@ -51,6 +50,30 @@ function seedAwakeStage(
   if (!awake) return;
   begin();
   report();
+}
+
+async function settlePairSession(
+  activePair: main.Pair,
+  expectedUserId: string | null,
+): Promise<void> {
+  await main.waitInflight(activePair.bus);
+  await vi.waitFor(() => {
+    expect(activePair.session.get().status).toBe(
+      expectedUserId === null ? "signed-out" : "signed-in",
+    );
+    expect(main.windowFace(activePair.first).userId).toBe(expectedUserId);
+    expect(main.windowFace(activePair.second).userId).toBe(expectedUserId);
+  });
+  await activePair.main.service.flush();
+}
+
+/** A closed landing main stays drained and schedules no further window-file write. */
+function expectRetiredDiskQuiet(
+  retired: LandingSendsTestMain,
+  changeCount: number,
+): void {
+  expect(retired.disk.isDrained()).toBe(true);
+  expect(retired.disk.changeCount()).toBe(changeCount);
 }
 
 // Each case boots desktop windows that reset the module registry, so it loads
@@ -101,10 +124,22 @@ describe("pending sandbox sends across registered account sign-out", () => {
       const landingPort = await import("@/lib/persist/landing-sends-port");
       landingPort.installDesktopLandingSends(landingWindow.landingSends);
       const fixture = await import("./pending-sandbox-send-fixture");
+      fixture.answerReadySettings();
       const { EpicSessionLifecycleBridge } =
         await import("@/providers/auth-lifecycle-bridge");
       const { usePendingSandboxSendStore } =
         await import("@/stores/sandboxes/pending-sandbox-send-store");
+      const { pendingDispatchInFlight } =
+        await import("@/lib/sandboxes/pending-sandbox-dispatch");
+      async function waitForDispatchDelivered(id: string): Promise<void> {
+        await vi.waitFor(() => {
+          expect(pendingDispatchInFlight(id)).toBe(false);
+          expect(usePendingSandboxSendStore.getState().sends[id]).toBeDefined();
+          expect(
+            usePendingSandboxSendStore.getState().sends[id]?.delivery,
+          ).not.toBeNull();
+        });
+      }
       const { useAuthStore } = await import("@/stores/auth/auth-store");
       const landing = await import("@/stores/home/landing-draft-store");
       const { useLandingDraftStore } = landing;
@@ -137,10 +172,13 @@ describe("pending sandbox sends across registered account sign-out", () => {
         },
       );
       let signOut: Promise<boolean> | null = null;
+      let retiredLandingMain: LandingSendsTestMain | null = null;
+      let retiredDiskChangeCount = 0;
+      let authLifecycle: { unmount(): void } | null = null;
 
       try {
         signInRenderer(useAuthStore, main.ACCOUNT_A);
-        const authLifecycle = render(
+        authLifecycle = render(
           <EpicSessionLifecycleBridge>{null}</EpicSessionLifecycleBridge>,
         );
         const draftAddress = { epicId: "epic-1", chatId: "saved-composer" };
@@ -251,10 +289,7 @@ describe("pending sandbox sends across registered account sign-out", () => {
           pendingSurface,
         );
         expect(sendsMain.read(deliveredKey)).toBe(JSON.stringify(delivered));
-        const reservationFile = await readFile(
-          join(pair.main.directory, "landing-sends.json"),
-          "utf8",
-        );
+        const reservationFile = savedLandingSends(pair.main.directory);
         expect(reservationFile).toContain("sandboxReservation");
         expect(reservationFile).toContain(sendId);
         expect(reservationFile).toContain(draftId);
@@ -281,6 +316,8 @@ describe("pending sandbox sends across registered account sign-out", () => {
           ),
         ).toContain("send-1");
 
+        // The write to hold is the sign-out's, not one of the draft's.
+        await pair.main.service.flush();
         cleanupHold.left = 1;
         signOut = pair.first.service.signOut();
         await vi.waitFor(() => expect(cleanupHold.held).toBe(1));
@@ -303,19 +340,17 @@ describe("pending sandbox sends across registered account sign-out", () => {
         );
         main.releaseHold(cleanupHold);
         await expect(signOut).resolves.toBe(true);
-        await pair.main.service.flush();
+        await settlePairSession(pair, null);
         expect(sendsMain.read(pendingKey)).toBe(JSON.stringify(send));
         expect(sendsMain.read(stageKey)).toBe(
           JSON.stringify(pendingSandboxStage),
         );
-        const retainedReservation = await readFile(
-          join(pair.main.directory, "landing-sends.json"),
-          "utf8",
-        );
+        const retainedReservation = savedLandingSends(pair.main.directory);
         expect(retainedReservation).toContain(sendId);
         expect(retainedReservation).toContain(draftId);
         expect(retainedReservation).toContain(main.ACCOUNT_A.id);
         await main.signInAs(pair.first, pair.host, "account-b-token");
+        await settlePairSession(pair, main.ACCOUNT_B.id);
         const { prepareDesktopSandboxDraftReturn } =
           await import("@/lib/persist/landing-sends-port");
         signInRenderer(useAuthStore, main.ACCOUNT_B);
@@ -325,65 +360,18 @@ describe("pending sandbox sends across registered account sign-out", () => {
             main.ACCOUNT_B.id,
             draftSource.address,
           ),
-        ).toBe("ordinary");
+        ).toEqual({ outcome: "ordinary" });
         const sandbox = sandboxSummaryFixture({
           id: fixture.SANDBOX_ID,
           hostId: fixture.SANDBOX_HOST,
           state: "awake",
+          guestConfigured: true,
+          phase: "ready",
         });
         const sandboxReadAt = Date.now() + 120_000;
         fixture.answerSandboxRows([sandbox], sandboxReadAt);
         fixture.answerHost(fixture.SANDBOX_HOST, fixture.CODEX_READY);
-        const bSendId = "b-control-send";
-        const bSurface = pendingSendSurfaceKey(bSendId);
-        usePendingSandboxSendStore.getState().add(
-          pendingSend({
-            id: bSendId,
-            userId: main.ACCOUNT_B.id,
-            text: "B-owned control message",
-            content: {
-              type: "doc",
-              content: [
-                {
-                  type: "paragraph",
-                  content: [{ type: "text", text: "B-owned control message" }],
-                },
-              ],
-            },
-          }),
-        );
-        const stagedSends = useStagedSandboxStore.getState();
-        stagedSends.stage(bSurface, fixture.NEW_TARGET);
-        stagedSends.begin(bSurface, false, Date.now() - 24_000, false);
-        stagedSends.report(bSurface, {
-          ownerId: null,
-          sendTaken: true,
-          step: "delivering",
-          stepAt: Date.now(),
-          createdSandboxId: fixture.SANDBOX_ID,
-          createdHostId: fixture.SANDBOX_HOST,
-          phase: "handoff",
-        });
-        expect(useAuthStore.getState().profile?.userId).toBe(main.ACCOUNT_B.id);
-        expect(usePendingSandboxSendStore.getState().sends[sendId]?.text).toBe(
-          "private waiting message",
-        );
-        expect(
-          usePendingSandboxSendStore.getState().sends[sendId]?.settings,
-        ).toBeDefined();
-        expect(
-          usePendingSandboxSendStore.getState().sends[bSendId]?.settings,
-        ).toBeDefined();
-        const bView = fixture.mount();
-        expect(screen.queryByText("private waiting message")).toBeNull();
-        await fixture.waitForCreateChats(1);
-        expect(fixture.createChatCalls()).toHaveLength(1);
-        const bMessage = JSON.stringify(
-          fixture.createChatCalls()[0]?.input.initialMessage,
-        );
-        expect(bMessage).toContain("B-owned control message");
-        expect(bMessage).not.toContain("private waiting message");
-        bView.unmount();
+        await verifyBRunsOnlyItsOwnSend();
 
         if (outcome === "clears") {
           const { clearAllPersistedStores } =
@@ -414,15 +402,16 @@ describe("pending sandbox sends across registered account sign-out", () => {
               ).response,
             ),
           ).not.toContain("send-1");
-          const clearedReservation = await readFile(
-            join(pair.main.directory, "landing-sends.json"),
-            "utf8",
-          );
+          const clearedReservation = savedLandingSends(pair.main.directory);
           expect(clearedReservation).toContain(sendId);
           expect(clearedReservation).toContain(draftId);
           landingMain.closeWindow("driver-window");
           stopAccountRetirement();
-          await landingMain.close();
+          const retired = landingMain;
+          retiredLandingMain = retired;
+          await retired.close();
+          expect(retired.disk.isDrained()).toBe(true);
+          retiredDiskChangeCount = retired.disk.changeCount();
           landingMain = await LandingSendsTestMain.attachWithDraftAccount(
             pair.main.service,
             pair.main.directory,
@@ -448,7 +437,15 @@ describe("pending sandbox sends across registered account sign-out", () => {
         }
 
         await pair.first.service.signOut();
+        await settlePairSession(pair, null);
+        if (outcome === "clears") {
+          expectRetiredDiskQuiet(
+            requiredValue(retiredLandingMain, "missing retired landing main"),
+            retiredDiskChangeCount,
+          );
+        }
         await main.signInAs(pair.first, pair.host, "account-a-token");
+        await settlePairSession(pair, main.ACCOUNT_A.id);
         signInRenderer(useAuthStore, main.ACCOUNT_A);
         if (outcome === "clears") {
           expect(
@@ -497,12 +494,80 @@ describe("pending sandbox sends across registered account sign-out", () => {
           fixture.answerSandboxRows([sandbox], sandboxReadAt);
           fixture.answerHost(fixture.SANDBOX_HOST, fixture.CODEX_READY);
           await verifyClearedDriverOpportunity();
-          authLifecycle.unmount();
-          return;
+          expectRetiredDiskQuiet(
+            requiredValue(retiredLandingMain, "missing retired landing main"),
+            retiredDiskChangeCount,
+          );
+        } else if (outcome === "cancels") {
+          expect(
+            usePendingSandboxSendStore.getState().sends[sendId]?.text,
+          ).toBe("private waiting message");
+          await verifyCancelReturnsDraft();
+        } else {
+          await verifyDeliversForA();
         }
-        expect(usePendingSandboxSendStore.getState().sends[sendId]?.text).toBe(
-          "private waiting message",
-        );
+
+        async function verifyBRunsOnlyItsOwnSend(): Promise<void> {
+          const bSendId = "b-control-send";
+          const bSurface = pendingSendSurfaceKey(bSendId);
+          usePendingSandboxSendStore.getState().add(
+            pendingSend({
+              id: bSendId,
+              userId: main.ACCOUNT_B.id,
+              text: "B-owned control message",
+              content: {
+                type: "doc",
+                content: [
+                  {
+                    type: "paragraph",
+                    content: [
+                      { type: "text", text: "B-owned control message" },
+                    ],
+                  },
+                ],
+              },
+            }),
+          );
+          const stagedSends = useStagedSandboxStore.getState();
+          stagedSends.stage(bSurface, fixture.NEW_TARGET);
+          stagedSends.begin(bSurface, false, Date.now() - 24_000, false);
+          stagedSends.report(bSurface, {
+            ownerId: null,
+            sendTaken: true,
+            step: "delivering",
+            stepAt: Date.now(),
+            createdSandboxId: fixture.SANDBOX_ID,
+            createdHostId: fixture.SANDBOX_HOST,
+            phase: "handoff",
+          });
+          expect(useAuthStore.getState().profile?.userId).toBe(
+            main.ACCOUNT_B.id,
+          );
+          expect(
+            usePendingSandboxSendStore.getState().sends[sendId]?.text,
+          ).toBe("private waiting message");
+          expect(
+            usePendingSandboxSendStore.getState().sends[sendId]?.settings,
+          ).toBeDefined();
+          expect(
+            usePendingSandboxSendStore.getState().sends[bSendId]?.settings,
+          ).toBeDefined();
+          const bView = fixture.mount();
+          try {
+            expect(screen.queryByText("private waiting message")).toBeNull();
+            await fixture.waitForCreateChats(1);
+            expect(fixture.createChatCalls()).toHaveLength(1);
+            const bMessage = JSON.stringify(
+              fixture.createChatCalls()[0]?.input.initialMessage,
+            );
+            expect(bMessage).toContain("B-owned control message");
+            expect(bMessage).not.toContain("private waiting message");
+            await waitForDispatchDelivered(bSendId);
+          } finally {
+            bView.unmount();
+          }
+        }
+
         async function verifyCancelReturnsDraft(): Promise<void> {
           const preferences = await import("@/lib/persist/preference-storage");
           const { createDesktopPerWindowProjectionBridge } =
@@ -626,32 +691,49 @@ describe("pending sandbox sends across registered account sign-out", () => {
           }
         }
 
-        if (outcome === "cancels") {
-          await verifyCancelReturnsDraft();
-          authLifecycle.unmount();
-          return;
+        async function verifyDeliversForA(): Promise<void> {
+          expect(
+            usePendingSandboxSendStore.getState().sends[sendId]?.text,
+          ).toBe("private waiting message");
+          const create = fixture.deferred<CreateChatResponseV12>();
+          fixture.mocks.createChatDeferred = create.promise;
+          fixture.answerSandboxRows([sandbox], sandboxReadAt);
+          fixture.answerHost(fixture.SANDBOX_HOST, fixture.CODEX_READY);
+          const aView = fixture.mount();
+          try {
+            await fixture.waitForCreateChats(2);
+            expect(screen.getByText("private waiting message")).toBeDefined();
+            expect(
+              JSON.stringify(
+                fixture.createChatCalls()[1]?.input.initialMessage,
+              ),
+            ).toContain("private waiting message");
+            await fixture.resolvePendingCreate(create);
+            await waitForDispatchDelivered(sendId);
+            expect(fixture.createChatCalls()).toHaveLength(2);
+          } finally {
+            aView.unmount();
+          }
         }
-        const create = fixture.deferred<CreateChatResponseV12>();
-        fixture.mocks.createChatDeferred = create.promise;
-        fixture.answerSandboxRows([sandbox], sandboxReadAt);
-        fixture.answerHost(fixture.SANDBOX_HOST, fixture.CODEX_READY);
-        fixture.mount();
-        await fixture.waitForCreateChats(2);
-        expect(screen.getByText("private waiting message")).toBeDefined();
-        expect(
-          JSON.stringify(fixture.createChatCalls()[1]?.input.initialMessage),
-        ).toContain("private waiting message");
-        await fixture.resolvePendingCreate(create);
-        expect(fixture.createChatCalls()).toHaveLength(2);
-        authLifecycle.unmount();
       } finally {
         if (cleanupHold.release !== null) main.releaseHold(cleanupHold);
         await signOut?.catch(() => undefined);
+        authLifecycle?.unmount();
         stopAccountRetirement();
         stopRetirement();
         resetUndeliveredSendsForTests();
         await landingMain.close();
+        if (retiredLandingMain !== null) await retiredLandingMain.disk.flush();
         await sendsMain.close();
+        await pair.main.service.flush();
+      }
+      expect(landingMain.disk.isDrained()).toBe(true);
+      expect(pair.main.service.isDrained()).toBe(true);
+      if (outcome === "clears") {
+        expectRetiredDiskQuiet(
+          requiredValue(retiredLandingMain, "missing retired landing main"),
+          retiredDiskChangeCount,
+        );
       }
 
       async function verifyClearedDriverOpportunity(): Promise<void> {
@@ -714,6 +796,7 @@ describe("pending sandbox sends across registered account sign-out", () => {
           expect(
             JSON.stringify(fixture.createChatCalls()).toLowerCase(),
           ).not.toContain("private waiting message");
+          await waitForDispatchDelivered(aControlSendId);
         } finally {
           aView.unmount();
         }

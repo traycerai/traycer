@@ -232,10 +232,10 @@ function rebaseArrangement(
       previous.sidebarStartCollapsed,
       next.sidebarStartCollapsed,
     ),
-    sideStripView: pick(
-      entry.sideStripView,
-      previous.sideStripView,
-      next.sideStripView,
+    taskTitleActions: pick(
+      entry.taskTitleActions,
+      previous.taskTitleActions,
+      next.taskTitleActions,
     ),
     taskTabLayout: pick(
       entry.taskTabLayout,

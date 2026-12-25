@@ -1,4 +1,11 @@
-import { useAccountProfileSetEnabledForClient } from "@/hooks/providers/use-account-profile-set-enabled";
+import {
+  ComputerProviderSection,
+  ProviderEnabledAction,
+  ProviderTabPlaceholder,
+} from "./computer-provider-section";
+import { useAccountProfileSwitchesForClient } from "@/hooks/providers/use-account-profile-set-enabled";
+import { useWithKeptSaves } from "@/hooks/environment/use-kept-saves";
+import { keptProviderSaves } from "@/lib/environment/kept-saves";
 import { ConnectComputerAction } from "@/components/host/connect-computer-action";
 import { useConfigurationKey } from "@/components/settings/environment/use-configuration-key";
 import {
@@ -6,7 +13,6 @@ import {
   useCallback,
   useContext,
   useEffect,
-  useId,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -19,11 +25,6 @@ import {
   stripAntigravityNativeCapabilitiesForPreV1016,
   type ProviderCliState,
 } from "@traycer/protocol/host/provider-schemas";
-import {
-  ANTIGRAVITY_NATIVE_LIST_REQUIRED_HOST_VERSION,
-  ANTIGRAVITY_NATIVE_MUTATE_REQUIRED_HOST_VERSION,
-} from "@traycer/protocol/host";
-import { negotiatedVersionMeetsRequirement } from "@traycer/protocol/host-transport/remote/rpc-types";
 import { guardHostDispatch } from "@traycer/protocol/host-transport/dispatch-lifetime";
 import { RetryableTransportError } from "@traycer-clients/shared/host-transport/host-messenger";
 import type {
@@ -31,15 +32,7 @@ import type {
   ResponseOfMethod,
 } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { GuiHarnessId } from "@traycer/protocol/host/index";
-import { SettingsPanelShell } from "@/components/settings/settings-panel-shell";
-import {
-  SettingsDetailHeader,
-  SettingsMasterDetail,
-  SettingsMasterSelect,
-} from "@/components/settings/settings-master-detail";
-import { RefreshIconButton } from "@/components/refresh-icon-button";
-import { ProviderCatalogTimeoutGroup } from "@/components/settings/panels/provider-catalog-timeout-group";
-import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
+import { SettingsPageLoading } from "@/components/settings/settings-page-loading";
 import { ReportIssueAction } from "@/components/report-issue/report-issue-action";
 import { createReportIssueContext } from "@/lib/report-issue-context";
 import {
@@ -56,9 +49,6 @@ import {
   PROVIDER_SETTINGS_UNREADABLE_COPY,
   PROVIDER_STATE_UNREADABLE_COPY,
 } from "@/lib/providers/provider-settings-unreadable-error";
-import { Switch } from "@/components/ui/switch";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { HarnessIcon } from "@/components/home/pickers/harness-icon";
 import {
   useProvidersList,
   useProvidersListForClient,
@@ -69,20 +59,17 @@ import {
   readHostReadiness,
   useReactiveHostReadiness,
 } from "@/hooks/host/use-reactive-host-readiness";
-import { useProvidersSetEnabled } from "@/hooks/providers/use-providers-set-enabled-mutation";
 import { useProvidersSettingsFileStatus } from "@/hooks/providers/use-providers-settings-file-status-query";
 import {
   useHostMethodSchemaVersion,
-  useHostMethodSupport,
   useHostSupportsMethod,
 } from "@/hooks/host/use-host-supports-method";
 import { catalogLineKnowsAutoMode } from "@/components/home/data/landing-options";
-import { useProviderProfileEnablementPending } from "@/hooks/providers/use-providers-set-profile-enabled-mutation";
-import { useRefreshProviders } from "@/hooks/providers/use-refresh-providers";
+import { useProviderProfileSwitchHeld } from "@/hooks/providers/use-providers-set-profile-enabled-mutation";
 import { useHostClient } from "@/lib/host";
 import { useServedByCloud } from "@/lib/host/serving-decision";
-import { navigateToSettingsSection } from "@/lib/settings-navigation";
 import { useProvidersFocusStore } from "@/stores/settings/providers-focus-store";
+import { useSettingsScopeStore } from "@/stores/settings/settings-scope-store";
 import {
   HostScopeConnecting,
   HostScopeGate,
@@ -111,9 +98,12 @@ import { providerRailStateWord } from "./provider-rail-state-word";
 import type { HostRpcRegistry } from "@/lib/host";
 import { redialHostForRetry } from "@/lib/host/session-connectivity";
 import { HostRuntimeContext } from "@/lib/host/runtime";
-import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
+import {
+  ProvidersShell,
+  ProvidersLayout,
+  ProviderSections,
+} from "./providers-layout";
 import { useScopedHostBinding } from "@/components/settings/host-scope/use-scoped-host-binding";
-import { useRelativeTimestamp } from "@/lib/relative-time";
 import { cn } from "@/lib/utils";
 import {
   providerIdToGuiHarnessId,
@@ -123,16 +113,19 @@ import { ProviderAuthBadge, ProviderAuthLine } from "./provider-auth-display";
 import { TraycerSubscriptionSection } from "./traycer-subscription-section";
 import { ProviderRateLimitForProvider } from "./provider-rate-limit-section";
 import { ProviderMcpTab } from "./provider-mcp-tab";
-import { ProviderModelProvidersTab } from "./provider-model-providers-tab";
-import { ProviderPluginsTab } from "./provider-plugins-tab";
-import { ProviderSkillsTab } from "./provider-skills-tab";
-import type { AntigravityAccountTabContext } from "./antigravity-account-selection";
+import {
+  useAntigravityAccountTabsAllowed,
+  type AntigravityAccountTabContext,
+} from "./antigravity-account-selection";
 import { resolveRateLimitFetchEligibility } from "@/lib/rate-limit-providers";
 import {
   AddProviderProfileDialog,
   type FailedProviderProfileAttempt,
 } from "./add-provider-profile-dialog";
-import { ProviderProfileScopedSection } from "./provider-profile-scoped-section";
+import {
+  ProviderProfileScopedSection,
+  type LocalSignInStart,
+} from "./provider-profile-scoped-section";
 import { profileControlsHold } from "./provider-profile-controls-hold";
 import {
   ProvidersPageSignInHoldProvider,
@@ -154,10 +147,9 @@ import {
   resolvedProfileRow,
   type RemovedProviderProfile,
 } from "@/components/providers/provider-profile-model";
+import { LOCAL_SIGN_IN_LABEL } from "@traycer/protocol/host/agent/gui/profile-label";
 import { AMBIENT_PROFILE_ID_SENTINEL } from "@traycer/protocol/host/agent/shared";
-import { providerPackPreparingForProvider } from "@/components/providers/provider-pack-readiness";
 import { providerCanStartProfileOauth } from "@/components/providers/provider-signin-availability";
-import { EnvironmentLocalSignIns } from "@/components/settings/environment/environment-local-sign-ins";
 import {
   readLocalProviderSignInMode,
   useLocalProviderSignInMode,
@@ -169,38 +161,19 @@ import { computerNameFromLabel } from "@/lib/host/host-name";
 import { providersListQueryKey } from "@/lib/query-keys/providers-query-keys";
 import { LocalProviderSignInDialog } from "./local-provider-sign-in-dialog";
 import { ProviderApiKeySection } from "./provider-api-key-section";
-import { ProviderRailControls } from "./provider-rail-controls";
-import {
-  DEFAULT_PROVIDER_RAIL_VIEW,
-  filterProviderRail,
-  type ProviderRailView,
-} from "./provider-rail-filter";
-import { ProviderNativeMemoryGroup } from "./provider-native-memory-group";
-import { ClaudeAgentLaunchGroup } from "./claude-agent-launch-group";
-import { ClaudeArtifactsGroup } from "./claude-artifacts-group";
-import { ProviderNativeSubagentsGroup } from "./provider-native-subagents-group";
-import { ClaudeSessionNameGroup } from "./claude-session-name-group";
-import { ProviderAutoJudgeSection } from "./provider-auto-judge-section";
 import { ProviderEnvOverridesSection } from "./provider-env-overrides-section";
-import { ProviderSectionSelect } from "./provider-section-select";
-import { ProviderCliCandidatesSection } from "./provider-cli-candidates-section";
 import {
+  PROVIDERS_COPY,
   providerTabInputs,
   supportedTabsFor as resolveSupportedTabs,
-  tabsForView,
   type ProviderTabKey,
-  type ProvidersPanelView,
 } from "./provider-settings-tabs";
-
-import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 
 type ProviderId = ProviderCliState["providerId"];
 import { useConfigurationSource } from "@/components/settings/environment/configuration-source";
-import { TeamProviders } from "@/components/settings/environment/team-providers";
-import { EnvironmentMcpServersPage } from "@/components/settings/environment/environment-mcp-servers";
-import { EnvironmentProviderMcpTab } from "@/components/settings/environment/environment-provider-mcp-tab";
-import { ConfigurationSourceBoundary } from "@/components/settings/environment/configuration-source-boundary";
+import { EnvironmentProviderSource } from "@/components/settings/environment/environment-provider-source";
 import { ProvidersDeepLink } from "./providers-deep-link";
+import { ProvidersGlobalStatus } from "./providers-global-status";
 
 type ProviderProfile = ProviderCliState["profiles"][number];
 type ProvidersListResponse = ResponseOfMethod<
@@ -209,25 +182,6 @@ type ProvidersListResponse = ResponseOfMethod<
 >;
 type ProvidersListQuery = UseQueryResult<ProvidersListResponse, HostRpcError>;
 type ProviderListState = ProvidersListResponse["providers"][number];
-
-// Wire ids (`providerSettingsTabSchema`) are NOT display strings: they ride
-// `supportedTabs`, which a released client decodes through a single
-// `.catch(DEFAULT_PROVIDER_NATIVE_CAPABILITIES)` on the whole
-// `nativeCapabilities` object. An id this side renames that an older client
-// cannot parse fails the enum and drops that ENTIRE object, silently taking
-// MCP/Plugins/Skills with it. So every rename lands here, on the label, and
-// never on the id.
-const PROVIDER_TAB_LABELS: Record<ProviderTabKey, string> = {
-  general: "CLI & Args",
-  permissions: "Permissions",
-  account: "Account",
-  usage: "Profiles & Limits",
-  env: "Env",
-  mcp: "MCP",
-  plugins: "Plugins",
-  skills: "Skills",
-  modelProviders: "Model Providers",
-};
 
 // The provider to select on mount: the deep-link focus target (mapped from its
 // GUI harness id) when one was requested and is present,
@@ -246,48 +200,17 @@ function initialActiveProviderId(
 }
 
 /**
- * The tabs `state` shows on the page `view` draws.
+ * The tabs `state` shows.
  *
  * The key has one place: Account, whenever this provider takes a key.
  * Profiles & Limits stays the profiles and usage tab and does not take the key.
  */
-function viewTabs(
+function providerTabs(
   state: ProviderCliState,
   permissionsTab: boolean,
-  view: ProvidersPanelView,
 ): readonly ProviderTabKey[] {
-  return tabsForView(
-    resolveSupportedTabs(providerTabInputs(state, permissionsTab)),
-    view,
-  );
+  return resolveSupportedTabs(providerTabInputs(state, permissionsTab));
 }
-
-/** Which page this panel is drawn as; Providers unless a section says so. */
-const ProvidersPanelViewContext =
-  createContext<ProvidersPanelView>("providers");
-
-const VIEW_COPY: Readonly<
-  Record<
-    ProvidersPanelView,
-    {
-      readonly title: string;
-      readonly description: string;
-      readonly empty: string;
-    }
-  >
-> = {
-  providers: {
-    title: "Providers",
-    description: "Sign-ins, keys and tools for each coding agent.",
-    empty: "No providers on this host.",
-  },
-  "mcp-servers": {
-    title: "MCP servers",
-    description:
-      "The MCP servers each coding agent can use. Yours follow you to every host; one added on this computer stays here until you add it to Personal.",
-    empty: "No provider on this host supports MCP servers.",
-  },
-};
 
 /**
  * Providers on a Local row: the old page whole, about that one computer, so
@@ -297,34 +220,17 @@ function localProvidersDescription(hostName: string): string {
   return `Sign-ins, keys and tools for each coding agent on ${hostName}.`;
 }
 
-/**
- * Settings > Personal > MCP servers: the Providers rail and tab bodies,
- * narrowed to that one tab.
- */
-export function McpServersSettingsPanel(): ReactNode {
-  return (
-    <ProvidersPanelViewContext.Provider value="mcp-servers">
-      <ProvidersSettingsPanel />
-    </ProvidersPanelViewContext.Provider>
-  );
-}
-
 // Initial tab for the deep-linked (or first) provider: honor `focusTab` when
 // the target supports it, else the first supported tab in
 // {@link PROVIDER_TAB_ORDER} (account → usage → general → …).
 function initialActiveTab(
   state: ProviderCliState,
   permissionsTab: boolean,
-  view: ProvidersPanelView,
   resumedTab: ProviderTabKey | undefined,
 ): ProviderTabKey {
-  const tabs = viewTabs(state, permissionsTab, view);
+  const tabs = providerTabs(state, permissionsTab);
   // `focusTab` is a plain `string` in the store, so a deep link CAN name the
   // client-only `account` tab even though it is absent from the wire enum.
-  // The match is against `viewTabs`, which drops `account` when `usage` is
-  // also present — the key then lives at the top of Profiles & Limits, and
-  // a preferred `account` resolves to that tab. Amp keeps `account`. When no
-  // focusTab is set, restore the sign-in's tab or show the first tab.
   const focusTab = useProvidersFocusStore.getState().focusTab ?? resumedTab;
   if (focusTab !== undefined) {
     const match = tabs.find((tab) => tab === focusTab);
@@ -339,35 +245,29 @@ function resolveTabForProvider(
   state: ProviderCliState,
   preferred: ProviderTabKey,
   permissionsTab: boolean,
-  view: ProvidersPanelView,
 ): ProviderTabKey {
-  const tabs = viewTabs(state, permissionsTab, view);
+  const tabs = providerTabs(state, permissionsTab);
   if (tabs.includes(preferred)) return preferred;
   return tabs[0] ?? "general";
 }
 
+/** Opens on a usable account, though a switched-off own sign-in is listed first. */
 function initialSelectedProfileId(
-  profiles: readonly ProviderProfile[],
-  removedProfiles: readonly RemovedProviderProfile[],
-  focusProfileId: string | null,
+  focused: ProviderProfile | null,
+  openable: readonly ProviderProfile[],
 ): string | null {
-  if (focusProfileId !== null) {
-    const focused = focusedSettingsProfile(
-      profiles,
-      removedProfiles,
-      focusProfileId,
-    );
-    if (focused !== null) return profileCommitId(focused);
-  }
-  return defaultSelectedProfileId(profiles);
+  return focused === null
+    ? defaultSelectedProfileId(openable)
+    : profileCommitId(focused);
 }
 
 /** A removed or unknown id focuses nothing; the page opens on its first row. */
 function focusedSettingsProfile(
   profiles: readonly ProviderProfile[],
   removedProfiles: readonly RemovedProviderProfile[],
-  focusProfileId: string,
+  focusProfileId: string | null,
 ): ProviderProfile | null {
+  if (focusProfileId === null) return null;
   return resolvedProfileRow(
     profiles,
     removedProfiles,
@@ -375,122 +275,12 @@ function focusedSettingsProfile(
   );
 }
 
-// NOTE: the per-tab "has content" dot that used to render here is gone on
-// purpose, not by oversight. It claimed "this tab holds something" but could
-// not tell the truth about it: `general` lit up for every CLI-backed provider
-// (candidates are never empty) INCLUDING cursor/amp, whose tab rendered
-// nothing; `usage` lit up unconditionally for every rate-limit-capable
-// provider whether or not anything was configured; and mcp/plugins/skills -
-// the only three tabs that hold user-installed content - were hardcoded to
-// never light up, so the tabs with real content were the ones that looked
-// empty. It also drew in `bg-primary`, reading as "needs attention" for what
-// was at best "is configured", using the same 1.5-unit dot the provider rail
-// already spends on "provider disabled".
-//
-// If a per-tab signal comes back, split the two meanings and keep them split:
-// a muted COUNT on mcp/plugins/skills once their list query is cached, and a
-// warning-toned dot reserved for genuine attention (expired auth, config
-// parse failure). Never one glyph for both.
-
-const PROVIDER_DESCRIPTIONS: Record<ProviderId, string> = {
-  "claude-code": "Anthropic's Claude Code CLI.",
-  codex: "OpenAI's Codex CLI.",
-  opencode: "OpenCode CLI agent.",
-  cursor: "Cursor's coding agent, signed in with your Cursor API key.",
-  traycer:
-    "Traycer's managed harness uses the selected OpenCode CLI binary. Turning it on or off changes this computer only.",
-  openrouter:
-    "OpenRouter - OpenAI-compatible gateway authenticated with your OpenRouter API key.",
-  huggingface:
-    "Hugging Face - OpenAI-compatible router authenticated with your Hugging Face token.",
-  grok: "Grok agent - xAI's coding CLI via your SuperGrok / X subscription.",
-  qwen: "Qwen Code CLI agent.",
-  kiro: "Kiro agent - Kiro's coding CLI via login or KIRO_API_KEY.",
-  droid:
-    "Droid agent - Factory's coding CLI via your Factory account or API key.",
-  kimi: "Kimi agent - MoonshotAI's coding CLI via your Kimi account.",
-  copilot:
-    "GitHub Copilot CLI agent via your active Copilot subscription or policy.",
-  kilocode: "Kilo Code CLI agent via Kilo login or configured providers.",
-  amp: "Amp agent - Ampcode's coding CLI via your Amp account or API key.",
-  devin:
-    "Devin agent - Cognition's coding CLI via Windsurf/Devin login or API key.",
-  pi: "Pi agent - pi.dev coding agent via your configured model API key (BYOK).",
-  hermes: "Hermes Agent - Nous Research's coding CLI via your Hermes account.",
-  omp: "Oh My Pi - can1357's coding CLI via your linked provider subscriptions.",
-  reasonix:
-    "Reasonix - a coding CLI you point at your own model provider; keys live in Reasonix's own store, set up from its terminal wizard.",
-  antigravity: "Antigravity agent via your Google account.",
-  commandcode:
-    "Command Code - a coding CLI via your Command Code account; install it yourself and sign in from a terminal.",
-};
-
-function hasPendingProviderProbe(
-  providers: readonly ProviderCliState[],
-): boolean {
-  return providers.some(
-    (provider) =>
-      // A disabled provider's probes are irrelevant (the host clears these
-      // flags for disabled providers at the wire boundary); don't render a
-      // stuck "checking…" for one, and stay correct against an older host that
-      // still surfaces the flags.
-      provider.enabled &&
-      (provider.authPending ||
-        provider.availabilityPending ||
-        provider.candidates.some((candidate) => candidate.versionPending)),
-  );
-}
-
-function latestProviderCheckedAt(
-  providers: readonly ProviderCliState[],
-): number | null {
-  return providers.reduce<number | null>((latest, provider) => {
-    if (provider.checkedAt === null) return latest;
-    if (latest === null) return provider.checkedAt;
-    return Math.max(latest, provider.checkedAt);
-  }, null);
-}
-
-function ProviderLastChecked({
-  checkedAt,
-  checking,
-}: {
-  readonly checkedAt: number | null;
-  readonly checking: boolean;
-}) {
-  if (checking) {
-    return (
-      <span className="flex items-center gap-1.5 text-ui-xs text-muted-foreground">
-        <MutedAgentSpinner />
-        Checking providers
-      </span>
-    );
-  }
-  if (checkedAt === null) return null;
-  return <ProviderCheckedTimestamp checkedAt={checkedAt} />;
-}
-
-function ProviderCheckedTimestamp({
-  checkedAt,
-}: {
-  readonly checkedAt: number;
-}) {
-  const relative = useRelativeTimestamp(checkedAt);
-  return (
-    <span className="text-ui-xs text-muted-foreground">
-      Checked {relative.toLocaleLowerCase()}
-    </span>
-  );
-}
-
 export function ProvidersSettingsPanel() {
   const source = useConfigurationSource();
-  const view = useContext(ProvidersPanelViewContext);
   if (source.kind === "pool") {
-    if (view === "mcp-servers") return <EnvironmentMcpServersPage />;
     return (
       <ProvidersDeepLink shownHostId={null}>
-        <TeamProviders key={source.environmentId} />
+        <EnvironmentProviderSource key={source.environmentId} />
       </ProvidersDeepLink>
     );
   }
@@ -560,9 +350,6 @@ function ProvidersSettingsPanelInner({
   readonly hostId: string | null;
   readonly isSelectedHostLocal: boolean;
 }) {
-  const isMobile = useIsMobileViewport();
-  const view = useContext(ProvidersPanelViewContext);
-  const copy = VIEW_COPY[view];
   // On Traycer cloud with no computer listed, this view has nothing to read:
   // one line, the way to a computer, and no sentence.
   const noComputer =
@@ -573,34 +360,13 @@ function ProvidersSettingsPanelInner({
     !scope.listsFailed;
   const pick = useEnvironmentPick();
   const description =
-    view === "providers" && pick.kind === "local"
+    pick.kind === "local"
       ? localProvidersDescription(pick.hostName)
-      : copy.description;
+      : PROVIDERS_COPY.description;
   return (
-    <SettingsPanelShell
-      title={copy.title}
-      // The blurb is desktop-only, and its absence is what puts the global
-      // status control on the TITLE's line. The shell's header is a wrapping
-      // row of [title + description] and [action]; the description's flex base
-      // size is its max-content width, which on a phone exceeds the row on its
-      // own, so the action wraps to a line of its own and spends a whole row of
-      // the shortest viewport restating what the panel's contents already show.
-      description={isMobile ? undefined : description}
-      // Desktop only, and this is the whole mobile scroll model. `fillHeight`
-      // stretches the card to the settings scroll container and lets the ACTIVE
-      // PANE own an internal scroll, which needs `min-h-0` at every level
-      // between the two so each one may shrink past its content and hand the
-      // overflow down. That chain assumes the card is reliably BOUNDED: its
-      // levels have given up the automatic floor that would otherwise keep them
-      // as tall as their contents, so they follow whatever height arrives from
-      // above - including a height that arrives wrong.
-      //
-      // A phone has one scroll container already - the settings surface - so it
-      // needs no second one. Without `fillHeight` the card is sized by its
-      // contents, the panes below keep `min-height: auto`, and the surface
-      // scrolls the lot. That drops the bounded-ancestor contract entirely
-      // rather than relying on every level above holding up its end of it.
-      fillHeight={!isMobile}
+    <ProvidersShell
+      title={PROVIDERS_COPY.title}
+      description={description}
       // No host readout here — the sidebar states the scoped host one row
       // above and repeating it was the same fact printed twice.
       //
@@ -626,16 +392,8 @@ function ProvidersSettingsPanelInner({
       // override precisely because the ambient client already IS the scoped
       // host's. Gating on `ready` alone would hide the control in the ordinary
       // no-explicit-pick case.
-      //
-      // The Secrets link does not read a host, so it stays up on every scope.
-      // The status DOES belong here and only on a usable scope: it reports a
-      // max over every provider and refreshes all of them. Settings live in
-      // the body (the Model list timeout is in each provider's CLI & Args).
       headerAction={
-        <div className="flex min-w-0 flex-wrap items-center justify-end gap-2">
-          <OpenSecretsLink />
-          {isHostScopeUsable(scope.status) ? <ProvidersGlobalStatus /> : null}
-        </div>
+        isHostScopeUsable(scope.status) ? <ProvidersGlobalStatus /> : null
       }
     >
       {noComputer ? (
@@ -645,6 +403,7 @@ function ProvidersSettingsPanelInner({
       ) : (
         <HostScopeGate
           scope={scope}
+          loading={<SettingsPageLoading />}
           skeleton={<HostScopeConnecting hostName={scope.hostLabel} />}
         >
           <ProvidersScopedContent
@@ -653,66 +412,7 @@ function ProvidersSettingsPanelInner({
           />
         </HostScopeGate>
       )}
-    </SettingsPanelShell>
-  );
-}
-
-/**
- * "All providers · Checked …" plus Refresh, for the panel heading row.
- *
- * Named for its SCOPE because that is what was unclear: `checkedAt` is a max
- * over every provider and Refresh re-probes all of them, which read as
- * per-provider when it sat at the card's top-right.
- *
- * Mounted only on a USABLE scope - see `headerAction` above. Its hooks resolve
- * `useHostClient()`, so on `connecting` / `unreachable` / `vanished` they would
- * resolve the ambient host instead of the one the page names.
- */
-function OpenSecretsLink(): ReactNode {
-  return (
-    <Button
-      type="button"
-      variant="ghost"
-      size="sm"
-      className="h-auto min-w-0 max-w-full shrink whitespace-normal"
-      onClick={() => {
-        navigateToSettingsSection("secrets");
-      }}
-    >
-      Open Secrets
-    </Button>
-  );
-}
-
-function ProvidersGlobalStatus(): ReactNode {
-  // SUBSCRIBED, like the body's instance. `subscribed: false` was avoiding a
-  // duplicate that does not exist - two observers of one key share a fetch -
-  // while buying a real defect: an unsubscribed observer renders the cache at
-  // mount and then ignores it, so a refresh would update the rows below and
-  // leave this row's "Checked …" and its spinner frozen on the old answer.
-  // That is precisely the state this control exists to report.
-  const query = useProvidersList({ enabled: true, subscribed: true });
-  const providers = query.data?.providers ?? [];
-  const checking = query.isFetching || hasPendingProviderProbe(providers);
-  const refreshProviders = useRefreshProviders();
-  return (
-    <div
-      className="flex items-center gap-2"
-      data-testid="providers-global-status"
-    >
-      <span className="text-ui-xs font-medium text-muted-foreground">
-        All providers
-      </span>
-      <ProviderLastChecked
-        checkedAt={latestProviderCheckedAt(providers)}
-        checking={checking}
-      />
-      <RefreshIconButton
-        onRefresh={refreshProviders}
-        label="Refresh all providers"
-        refreshing={checking}
-      />
-    </div>
+    </ProvidersShell>
   );
 }
 
@@ -757,20 +457,17 @@ function ProvidersPanelBody({
   readonly hostId: string | null;
   readonly isSelectedHostLocal: boolean;
 }): ReactNode {
-  const view = useContext(ProvidersPanelViewContext);
   const { canReset, wholeFileUnreadable, unreadableProviderIds } =
     useProviderSettingsFileResets(hostId);
   const antigravityAccountTabsAllowed =
     useAntigravityAccountTabsAllowed(hostId);
   const signInWaiting = useSignInWaitingOnHost(hostId);
   const signInHolds = useProvidersPageSignInHolds();
+  const linkEpoch = useProviderLinkEpoch();
   const localSignIn = useContext(ScopedLocalSignInContext);
+  const withKeptSaves = useWithKeptSaves(keptProviderSaves, hostId);
   if (query.isPending) {
-    return (
-      <div className="flex items-center gap-2 px-6 py-8 text-ui-sm text-muted-foreground">
-        <MutedAgentSpinner /> Loading providers
-      </div>
-    );
+    return <SettingsPageLoading />;
   }
   let list: ProvidersListResponse;
   if (query.isError) {
@@ -829,10 +526,9 @@ function ProvidersPanelBody({
         !isSelectedHostLocal
       ) {
         return (
-          <div className="flex items-center gap-2 px-6 py-8 text-ui-sm text-muted-foreground">
-            <MutedAgentSpinner />
+          <SettingsPageLoading>
             Connecting to the remote host…
-          </div>
+          </SettingsPageLoading>
         );
       }
       // The host read its provider-settings file and failed - which it now
@@ -909,9 +605,9 @@ function ProvidersPanelBody({
         </div>
       );
     }
-    list = kept;
+    list = withKeptSaves(kept);
   } else {
-    list = query.data;
+    list = withKeptSaves(query.data);
   }
   if (list.providers.length === 0) {
     return (
@@ -925,37 +621,23 @@ function ProvidersPanelBody({
     : list.providers.map((state) =>
         stripAntigravityNativeCapabilitiesForPreV1016(state),
       );
-  // On MCP servers and Skills, only the providers that have that tab: the
-  // permissions tab is never one of them, so its gate does not matter here.
-  const providers =
-    view === "providers"
-      ? hostProviders.map((state) =>
-          state.profiles.some(
-            (profile) =>
-              profile.kind === "managed" &&
-              profile.terminalOnThisComputer === true,
-          )
-            ? {
-                ...state,
-                profiles: state.profiles.filter(
-                  (profile) => profile.kind !== "ambient",
-                ),
-              }
-            : state,
-        )
-      : hostProviders.filter(
-          (state) => viewTabs(state, false, view).length > 0,
-        );
-  if (providers.length === 0) {
-    return (
-      <div className="px-6 py-8 text-ui-sm text-muted-foreground">
-        {VIEW_COPY[view].empty}
-      </div>
-    );
-  }
+  const providers = hostProviders.map((state) =>
+    state.profiles.some(
+      (profile) =>
+        profile.kind === "managed" && profile.terminalOnThisComputer === true,
+    )
+      ? {
+          ...state,
+          profiles: state.profiles.filter(
+            (profile) => profile.kind !== "ambient",
+          ),
+        }
+      : state,
+  );
   const rail = (
     <ProvidersPageSignInHoldProvider value={signInHolds.hold}>
       <ProvidersRailLayout
+        key={linkEpoch}
         providers={providers}
         profileRecordsEnvironmentId={list.profileRecordsEnvironmentId}
         hostId={hostId}
@@ -1013,35 +695,6 @@ function listKeptForSignIn(
 }
 
 const NO_UNREADABLE_PROVIDER_IDS: readonly string[] = [];
-
-function useAntigravityAccountTabsAllowed(hostId: string | null): boolean {
-  const listVersion = useHostMethodSchemaVersion(hostId, "providers.list");
-  const mutateVersion = useHostMethodSchemaVersion(
-    hostId,
-    "providers.nativeMutate",
-  );
-  const mutateSupport = useHostMethodSupport(hostId, "providers.nativeMutate");
-  if (mutateSupport === false) return false;
-  if (
-    listVersion !== null &&
-    !negotiatedVersionMeetsRequirement(
-      listVersion,
-      ANTIGRAVITY_NATIVE_LIST_REQUIRED_HOST_VERSION,
-    )
-  ) {
-    return false;
-  }
-  if (
-    mutateVersion !== null &&
-    !negotiatedVersionMeetsRequirement(
-      mutateVersion,
-      ANTIGRAVITY_NATIVE_MUTATE_REQUIRED_HOST_VERSION,
-    )
-  ) {
-    return false;
-  }
-  return true;
-}
 
 /**
  * Which of the two settings-file resets the scoped host offers, and the status
@@ -1135,6 +788,23 @@ function UnreadableProviderRows({
   );
 }
 
+/**
+ * Counts links into Providers that arrive while its rail is mounted. The rail
+ * reads a link only when it mounts, so each new link remounts it: on the
+ * provider and tab a provider link names, or fresh for a plain one.
+ */
+function useProviderLinkEpoch(): string {
+  const opens = useSettingsScopeStore((state) => state.opens.providers);
+  const link = useProvidersFocusStore((state) => state.focusHarnessId);
+  const [seen, setSeen] = useState(link);
+  const [epoch, setEpoch] = useState(0);
+  if (link !== seen) {
+    setSeen(link);
+    if (link !== null) setEpoch((count) => count + 1);
+  }
+  return `${epoch}:${opens}`;
+}
+
 function ProvidersRailLayout({
   providers,
   profileRecordsEnvironmentId,
@@ -1146,7 +816,6 @@ function ProvidersRailLayout({
   readonly hostId: string | null;
   readonly isSelectedHostLocal: boolean;
 }) {
-  const view = useContext(ProvidersPanelViewContext);
   const localSignIn = useContext(ScopedLocalSignInContext);
   const orderedProviders = useMemo(
     () => sortProviderStatesByProviderOrder(providers),
@@ -1242,33 +911,15 @@ function ProvidersRailLayout({
   );
   const permissionsTab = catalogLineKnowsAutoMode(listHarnessesLine);
   const [activeTab, setActiveTab] = useState<ProviderTabKey>(() =>
-    initialActiveTab(active, permissionsTab, view, resumedAttempt?.tab),
+    initialActiveTab(active, permissionsTab, resumedAttempt?.tab),
   );
   useEffect(() => {
     const store = useProvidersFocusStore.getState();
     store.clearFocusHarnessId();
     store.clearFocusTab();
   }, []);
-  const resolvedTab = resolveTabForProvider(
-    active,
-    activeTab,
-    permissionsTab,
-    view,
-  );
+  const resolvedTab = resolveTabForProvider(active, activeTab, permissionsTab);
 
-  // The rail's own view state. Resolved against `orderedProviders` for the ROWS
-  // only - `active` above is deliberately unaffected, so narrowing the rail
-  // never yanks the detail pane onto a different provider mid-keystroke. The
-  // cost is that a filter can hide the selected row; that reads as "the rail is
-  // showing a subset", where re-selecting on every keystroke would silently
-  // discard whatever you were in the middle of doing on the right.
-  const [railView, setRailView] = useState<ProviderRailView>(
-    DEFAULT_PROVIDER_RAIL_VIEW,
-  );
-  const visibleProviders = useMemo(
-    () => filterProviderRail(orderedProviders, railView),
-    [orderedProviders, railView],
-  );
   const onSelectProvider = (providerId: ProviderId): void => {
     if (providerId !== active.providerId) localSignIn?.close();
     setInitialFocus({ harnessId: null, profileId: null, startSignIn: false });
@@ -1276,72 +927,27 @@ function ProvidersRailLayout({
     const next =
       orderedProviders.find((p) => p.providerId === providerId) ??
       orderedProviders[0];
-    setActiveTab(resolveTabForProvider(next, activeTab, permissionsTab, view));
+    setActiveTab(resolveTabForProvider(next, activeTab, permissionsTab));
   };
 
   return (
-    // From `md` up, fill the panel body (the shell stretches it to the settings
-    // scroll container), so switching providers never resizes the box and the
-    // detail pane - not the outer overlay - owns the scroll. Height follows the
-    // viewport: on shorter screens it shrinks to fit the modal instead of
-    // overflowing it. Below `md` the card is content-sized and the settings
-    // surface scrolls, so there is no height to fill and none is claimed.
-    // Below md the rail collapses into one full-width select of every
-    // provider. It lists `orderedProviders`, not the rail's filtered
-    // `visibleProviders` — search is a pointer affordance and must never
-    // narrow what a phone can reach. The detail pane stays the desktop one.
-    <SettingsMasterDetail
-      railLabel="Providers"
-      mobileSelect={
-        <SettingsMasterSelect
-          label="Provider"
-          value={active.providerId}
-          options={orderedProviders.map((provider) => ({
-            value: provider.providerId,
-            label: PROVIDER_DISPLAY_NAMES[provider.providerId],
-            icon: (
-              <HarnessIcon
-                harnessId={providerIdToGuiHarnessId(provider.providerId)}
-              />
-            ),
-            trailing: null,
-          }))}
-          onSelect={onSelectProvider}
-        />
-      }
-      rail={
-        // The search row is a pinned SIBLING of the scroll box rather than the
-        // first child of a scrolling column - the same shape the tab rail uses
-        // below, and for the same reason: scrolling the list must never carry
-        // the control that filters it out of reach.
-        <>
-          <ProviderRailControls
-            view={railView}
-            onViewChange={setRailView}
-            resultCount={visibleProviders.length}
-          />
-          <div className="min-h-0 flex-1 overflow-y-auto px-2 pt-1 pb-2">
-            {visibleProviders.length === 0 ? (
-              <p className="px-2.5 py-2 text-ui-xs text-muted-foreground">
-                No providers match.
-              </p>
-            ) : (
-              <HostProviderRailList
-                providers={visibleProviders}
-                activeId={active.providerId}
-                onSelect={onSelectProvider}
-              />
-            )}
-          </div>
-        </>
-      }
+    <ProvidersLayout
+      statusFilter
+      rows={orderedProviders.map((state) => ({
+        providerId: state.providerId,
+        enabled: state.enabled,
+        subtitle: providerRailStateWord(state),
+      }))}
+      providerId={active.providerId}
+      onSelect={onSelectProvider}
+      phone={{
+        revealKey: initialFocus.harnessId === null ? null : 0,
+        onReopen: () => undefined,
+      }}
     >
-      {/* From `md` up the detail COLUMN does not scroll - the active tab's body
-          does (see `ProviderDetail`), so the provider header and section rail
-          stay pinned. */}
       <ProviderDetail
         key={`${hostId}:${active.providerId}`}
-        state={active}
+        listed={active}
         providers={orderedProviders}
         profileRecordsEnvironmentId={profileRecordsEnvironmentId}
         activeTab={resolvedTab}
@@ -1353,72 +959,7 @@ function ProvidersRailLayout({
         onInitialSignInOpened={onInitialSignInOpened}
         permissionsTab={permissionsTab}
       />
-    </SettingsMasterDetail>
-  );
-}
-
-/** The rail's one word from `providerRailStateWord`. */
-function hostRailSubtitle(state: ProviderCliState): string | null {
-  return providerRailStateWord(state);
-}
-
-function HostProviderRailList(props: {
-  readonly providers: readonly ProviderCliState[];
-  readonly activeId: ProviderId;
-  readonly onSelect: (providerId: ProviderId) => void;
-}): ReactNode {
-  return (
-    <div className="flex min-w-0 flex-col gap-1">
-      {props.providers.map((state) => (
-        <HostProviderRailButton
-          key={state.providerId}
-          state={state}
-          selected={state.providerId === props.activeId}
-          onSelect={props.onSelect}
-        />
-      ))}
-    </div>
-  );
-}
-
-function HostProviderRailButton(props: {
-  readonly state: ProviderCliState;
-  readonly selected: boolean;
-  readonly onSelect: (providerId: ProviderId) => void;
-}): ReactNode {
-  const name = PROVIDER_DISPLAY_NAMES[props.state.providerId];
-  const subtitle = hostRailSubtitle(props.state);
-  return (
-    <button
-      type="button"
-      aria-current={props.selected ? "true" : undefined}
-      onClick={() => props.onSelect(props.state.providerId)}
-      data-settings-provider-id={props.state.providerId}
-      data-settings-provider-enabled={props.state.enabled}
-      className={hostRailButtonClass(props.selected)}
-    >
-      <span className="flex min-w-0 items-start gap-2">
-        <HarnessIcon
-          harnessId={providerIdToGuiHarnessId(props.state.providerId)}
-          className="mt-0.5"
-        />
-        <span className="min-w-0 whitespace-normal break-words">{name}</span>
-      </span>
-      {subtitle === null ? null : (
-        <span className="min-w-0 whitespace-normal break-words pl-6 text-ui-xs text-muted-foreground">
-          {subtitle}
-        </span>
-      )}
-    </button>
-  );
-}
-
-function hostRailButtonClass(selected: boolean): string {
-  return cn(
-    "flex h-auto w-full min-w-0 flex-col items-start gap-0.5 rounded-md px-2.5 py-2 text-left text-ui-sm whitespace-normal break-words transition-colors focus-visible:outline-2 focus-visible:-outline-offset-1 focus-visible:outline-ring",
-    selected
-      ? "bg-accent text-accent-foreground"
-      : "text-foreground/70 hover:bg-accent/60 hover:text-accent-foreground",
+    </ProvidersLayout>
   );
 }
 
@@ -1432,121 +973,6 @@ function TraycerSubscriptionForProvider({
 }): ReactNode {
   if (providerId !== "traycer") return null;
   return <TraycerSubscriptionSection />;
-}
-
-const ENABLEMENT_FLOOR_HINT = "At least one provider must stay enabled.";
-
-function providerEnablementDisabledReason(input: {
-  readonly enabled: boolean;
-  readonly enabledProviderCount: number;
-  readonly profileEnablementAvailable: boolean;
-  readonly enabledProfileCount: number;
-}): string | null {
-  if (input.enabled && input.enabledProviderCount <= 1) {
-    return ENABLEMENT_FLOOR_HINT;
-  }
-  if (
-    !input.enabled &&
-    input.profileEnablementAvailable &&
-    input.enabledProfileCount === 0
-  ) {
-    return "Enable a profile before enabling this provider.";
-  }
-  return null;
-}
-
-function ProviderEnableSwitch(props: {
-  readonly id: string;
-  readonly providerId: ProviderCliState["providerId"];
-  readonly enabled: boolean;
-  readonly isPending: boolean;
-  readonly enabledProviderCount: number;
-  readonly profileEnablementAvailable: boolean;
-  readonly enabledProfileCount: number;
-  readonly profileEnablementPending: boolean;
-  readonly onSetEnabled: (
-    providerId: ProviderCliState["providerId"],
-    enabled: boolean,
-  ) => void;
-}) {
-  const { id, providerId, enabled, isPending, onSetEnabled } = props;
-  const disabledReason = providerEnablementDisabledReason(props);
-  return (
-    <TooltipWrapper
-      label={disabledReason}
-      side="top"
-      sideOffset={undefined}
-      align={undefined}
-    >
-      {/* Guard span: the Switch stays focusable with aria-disabled when a
-          profile is guarded, while pending state disables pointer events. */}
-      <span className="inline-flex">
-        <Switch
-          id={id}
-          checked={enabled}
-          aria-disabled={disabledReason !== null || undefined}
-          onCheckedChange={(next) => {
-            if (
-              isPending ||
-              props.profileEnablementPending ||
-              disabledReason !== null
-            ) {
-              return;
-            }
-            onSetEnabled(providerId, next);
-          }}
-          disabled={isPending || props.profileEnablementPending}
-        />
-      </span>
-    </TooltipWrapper>
-  );
-}
-
-/**
- * The provider's enable/disable control: one switch, and the label that names
- * its state.
- *
- * A three-way Auto/On/Off control briefly lived here, where "Auto" derived
- * enablement from whether the host had detected an account. It is gone, and
- * the reason is worth keeping: nobody could tell what Auto meant from looking
- * at it, and a provider it enabled could silently switch itself off a few
- * seconds later when a background probe finally answered - the row a user had
- * just clicked would disappear from the picker and reappear somewhere else.
- * Enablement is a choice, so it is a switch, and it stays where it is put.
- */
-function ProviderEnablementControl(props: {
-  readonly id: string;
-  readonly providerId: ProviderCliState["providerId"];
-  readonly enabled: boolean;
-  readonly isPending: boolean;
-  readonly enabledProviderCount: number;
-  readonly profileEnablementAvailable: boolean;
-  readonly enabledProfileCount: number;
-  readonly profileEnablementPending: boolean;
-  readonly onSetEnabled: (
-    providerId: ProviderCliState["providerId"],
-    enabled: boolean,
-  ) => void;
-}) {
-  const { id, providerId, enabled, isPending } = props;
-  return (
-    <div className="flex shrink-0 items-center gap-2 text-ui-sm">
-      <label htmlFor={id} className="text-muted-foreground">
-        {enabled ? "Enabled" : "Disabled"}
-      </label>
-      <ProviderEnableSwitch
-        id={id}
-        providerId={providerId}
-        enabled={enabled}
-        isPending={isPending}
-        enabledProviderCount={props.enabledProviderCount}
-        profileEnablementAvailable={props.profileEnablementAvailable}
-        enabledProfileCount={props.enabledProfileCount}
-        profileEnablementPending={props.profileEnablementPending}
-        onSetEnabled={props.onSetEnabled}
-      />
-    </div>
-  );
 }
 
 interface ScopedLocalSignInInput {
@@ -1789,11 +1215,45 @@ function scopedLocalSignInNeeded(state: ProviderListState): boolean {
     : local.status === "signed-out" && local.needsSignIn;
 }
 
-function useScopedLocalSignIn(input: ScopedLocalSignInInput): {
-  readonly profile: ProviderProfile | undefined;
-  readonly disabledProfile: ProviderProfile | undefined;
-  readonly rows: ReactNode;
-} {
+/** The host lists no profile for a signed-out login, so its row is made here. */
+const SIGNED_OUT_LOCAL_PROFILE: ProviderProfile = {
+  profileId: AMBIENT_PROFILE_ID_SENTINEL,
+  kind: "ambient",
+  label: LOCAL_SIGN_IN_LABEL,
+  accentColor: null,
+  enabled: true,
+  authType: "oauth",
+  auth: {
+    status: "unauthenticated",
+    badgeText: null,
+    label: null,
+    detail: null,
+  },
+  identity: null,
+  usageUpdatedAt: null,
+  rateLimitStatus: "unknown",
+  rateLimitLimitedScopes: null,
+  duplicateOfProfileId: null,
+  ambientDriftNotice: null,
+};
+
+/** The provider's profiles with this computer's own sign-in first. */
+function profilesWithLocalSignIn(state: ProviderListState): ProviderProfile[] {
+  const local = state.localSignIn;
+  if (local === undefined) return state.profiles;
+  const own =
+    local.disabledProfile ??
+    (scopedLocalSignInNeeded(state) ? SIGNED_OUT_LOCAL_PROFILE : undefined);
+  if (own === undefined) return state.profiles;
+  return [
+    own,
+    ...state.profiles.filter((profile) => profile.kind !== "ambient"),
+  ];
+}
+
+function useScopedLocalSignIn(
+  input: ScopedLocalSignInInput,
+): LocalSignInStart | undefined {
   const {
     state,
     hostId,
@@ -1803,8 +1263,6 @@ function useScopedLocalSignIn(input: ScopedLocalSignInInput): {
   } = input;
   const open = useContext(ScopedLocalSignInContext)?.open;
   const hostName = computerNameFromLabel(usePersonalHostName(), hostId ?? "");
-  const needsSignIn = state.localSignIn?.needsSignIn === true;
-  const disabledProfile = state.localSignIn?.disabledProfile;
   const availableMode = useLocalProviderSignInMode(
     state,
     hostId,
@@ -1831,34 +1289,11 @@ function useScopedLocalSignIn(input: ScopedLocalSignInInput): {
       onInitialSignInOpened();
     }
   }, [focusMode, onInitialSignInOpened, request]);
-  const profile =
-    disabledProfile ??
-    (state.localSignIn?.status === "signed-in"
-      ? state.profiles.find((candidate) => candidate.kind === "ambient")
-      : undefined);
-  const rows =
-    hostId !== null && (needsSignIn || profile !== undefined) ? (
-      <EnvironmentLocalSignIns
-        inMenu={false}
-        canEdit
-        rows={[
-          {
-            computer: {
-              hostId,
-              name: hostName,
-              offline: false,
-              authorizeWrite: null,
-            },
-            state,
-            profile: profile ?? null,
-          },
-        ]}
-        onSignIn={() => {
-          if (availableMode !== null) request(availableMode);
-        }}
-      />
-    ) : null;
-  return { profile, disabledProfile, rows };
+  if (state.localSignIn === undefined) return undefined;
+  return {
+    needed: scopedLocalSignInNeeded(state),
+    start: availableMode === null ? null : () => request(availableMode),
+  };
 }
 
 function startsFocusedProfileReauth(input: {
@@ -1894,7 +1329,7 @@ function startsFocusedProfileReauth(input: {
 }
 
 function ProviderDetail({
-  state,
+  listed,
   providers,
   profileRecordsEnvironmentId,
   activeTab,
@@ -1906,7 +1341,7 @@ function ProviderDetail({
   onInitialSignInOpened,
   permissionsTab,
 }: {
-  readonly state: ProviderListState;
+  readonly listed: ProviderListState;
   readonly providers: readonly ProviderCliState[];
   readonly profileRecordsEnvironmentId: string | undefined;
   readonly activeTab: ProviderTabKey;
@@ -1919,7 +1354,7 @@ function ProviderDetail({
   /** Whether the host supports auto mode, which is what draws the Permissions tab. */
   readonly permissionsTab: boolean;
 }) {
-  const providerId = state.providerId;
+  const providerId = listed.providerId;
   // Whichever host `useHostClient()` currently resolves to - the app-wide
   // default, or the Settings-selected host if `ProvidersSettingsPanel`
   // re-provided `HostRuntimeContext` for a non-default selection. Every
@@ -1927,11 +1362,14 @@ function ProviderDetail({
   // internally to the same effect; the add-profile dialog needs it as an
   // explicit prop since it's also reused by the picker's tab-scoped flow.
   const hostClient = useHostClient();
-  const switchId = useId();
-  // Layout question ("is the window narrow?"), so the viewport signal - the
-  // rail is a pointer affordance, and a narrow desktop window wants the phone
-  // presentation for the same reason a phone does.
-  const isMobile = useIsMobileViewport();
+  const switches = useAccountProfileSwitchesForClient(hostClient, providerId, {
+    profiles: listed.profiles,
+    environmentId: profileRecordsEnvironmentId,
+  });
+  const state =
+    switches.profiles === listed.profiles
+      ? listed
+      : { ...listed, profiles: [...switches.profiles] };
   // The API-key draft outlives the `account` tab body that renders it. Radix
   // keeps every pane's div in the DOM but unmounts an inactive pane's BODY,
   // so holding this inside the section
@@ -1961,44 +1399,22 @@ function ProviderDetail({
   // changes.
   const list = useProvidersList({ enabled: true, subscribed: true }).data;
   const removedProfiles = removedProfilesForProvider(list, providerId);
-  const localSignInProfile = localSignIn.profile;
+  const profiles = profilesWithLocalSignIn(state);
   const [selectedProfileId, setSelectedProfileId] = useState<string | null>(
     () =>
       initialSelectedProfileId(
-        state.profiles,
-        removedProfiles,
-        initialProfileId,
+        focusedSettingsProfile(profiles, removedProfiles, initialProfileId),
+        localSignIn?.needed === true ? [] : state.profiles,
       ),
   );
-  const setEnabled = useProvidersSetEnabled();
-  const setProfileEnabled = useAccountProfileSetEnabledForClient(
+  const profileEnablementPending = useProviderProfileSwitchHeld(
     hostClient,
     providerId,
-    { profiles: state.profiles, environmentId: profileRecordsEnvironmentId },
-  );
-  const profileEnablementPending = useProviderProfileEnablementPending(
-    hostClient,
-    providerId,
-  );
-  const hasManagedProfiles = state.profiles.some(
-    (profile) => profile.kind === "managed",
   );
   const supportsProfileEnablement = useHostSupportsMethod(
     hostId,
     "providers.setProfileEnabled",
   );
-  // The provider's own switch waits on a profile only beside a managed
-  // sign-in: a provider that lists no profile can still be turned on. The
-  // profiles' switches, the terminal sign-in's included, show wherever the
-  // host takes them.
-  const profileEnablementAvailable =
-    hasManagedProfiles && supportsProfileEnablement;
-  const anyProfileEnablementPending =
-    state.profiles.some((profile) =>
-      profileEnablementPending(profileCommitId(profile)),
-    ) ||
-    (localSignIn.disabledProfile !== undefined &&
-      profileEnablementPending(null));
   // Whether the detail pane below the header is inert - the Account controls
   // included. The Profiles tab is the one exception (`tab !== "usage"` below)
   // and holds its own controls instead (`ProviderProfileScopedSection`),
@@ -2031,18 +1447,7 @@ function ProviderDetail({
     removedProfiles,
     canAddProfile,
   });
-  const enabledProviderCount = providers.filter(
-    (provider) => provider.enabled,
-  ).length;
-  const tabs = viewTabs(
-    state,
-    permissionsTab,
-    useContext(ProvidersPanelViewContext),
-  );
-  const tabLabel = (tab: ProviderTabKey): string =>
-    tab === "usage" && providerId === "antigravity"
-      ? "Profiles"
-      : PROVIDER_TAB_LABELS[tab];
+  const tabs = providerTabs(state, permissionsTab);
   // Bundled once here (rather than threaded as eight separate props) since
   // only the "usage" ("Profiles & Limits") tab body needs the profile-
   // management surface - the other tabs never see it.
@@ -2062,10 +1467,10 @@ function ProviderDetail({
     selectedProfileId,
     onSelectedProfileIdChange: setSelectedProfileId,
     profileEnablementAvailable: supportsProfileEnablement,
-    profileInventory: state.profiles,
+    localSignIn,
     profileEnablementPending,
     onSetProfileEnabled: (profileId, enabled) =>
-      setProfileEnabled.mutate({
+      switches.setEnabled({
         providerId,
         profileId: profileId ?? "ambient",
         enabled,
@@ -2073,210 +1478,51 @@ function ProviderDetail({
   };
 
   return (
-    // Three rows: provider header, section rail, section body. From `md` up
-    // only the last one scrolls, and `min-h-0` repeats down every level to
-    // allow it: a flex item's default `min-height: auto` refuses to shrink
-    // below its content, which would push the overflow back up to the column
-    // and un-pin the two rows above.
-    //
-    // Below `md` that default is the SAFETY, not the obstacle - it is what
-    // guarantees each level is at least as tall as its content, so the body
-    // renders whole and the settings surface scrolls it. Hence `md:` on every
-    // `min-h-0` from here down: a phone has no bounded card to distribute, and
-    // a subtree that has given up its own floor can only be as right as the
-    // height handed to it. Keeping the floor makes that moot.
-    <div className="flex flex-1 flex-col gap-4 md:min-h-0">
-      <SettingsDetailHeader
-        title={PROVIDER_DISPLAY_NAMES[providerId]}
+    <>
+      <ProviderSections
+        providerId={providerId}
         badge={
-          state.profiles.length === 0 ? (
-            <ProviderAuthBadge state={state} />
-          ) : null
+          profiles.length === 0 ? <ProviderAuthBadge state={state} /> : null
         }
-        description={PROVIDER_DESCRIPTIONS[providerId]}
         footer={
-          state.profiles.length === 0 ? (
+          profiles.length === 0 ? (
             <div className="mt-0.5 flex min-w-0 flex-wrap items-center gap-2">
               <ProviderAuthLine state={state} />
             </div>
           ) : null
         }
         action={
-          <ProviderEnablementControl
-            id={switchId}
-            providerId={providerId}
-            enabled={state.enabled}
-            isPending={setEnabled.isPending}
-            enabledProviderCount={enabledProviderCount}
-            profileEnablementAvailable={profileEnablementAvailable}
-            enabledProfileCount={
-              state.profiles.filter((profile) => profile.enabled).length
-            }
-            profileEnablementPending={anyProfileEnablementPending}
-            onSetEnabled={(id, enabled) =>
-              // Plain enable/disable - never a native mutation or profile
-              // rename/remove/recolor/drift-ack.
-              setEnabled.mutate({
-                providerId: id,
-                enabled,
-                profileAction: null,
-              })
+          <ProviderEnabledAction
+            state={state}
+            providers={providers}
+            hostId={hostId}
+            canEdit
+            disabledLocalProfile={
+              state.localSignIn?.disabledProfile !== undefined
             }
           />
         }
+        tabs={tabs}
+        activeTab={activeTab}
+        onActiveTabChange={onActiveTabChange}
+        inertTabs={detailPaneInert ? tabs.filter((tab) => tab !== "usage") : []}
+        offHintNamesKey
+        canEnable
+        environmentName={null}
+        renderSection={(tab) => (
+          <ProviderTabBody
+            tab={tab}
+            state={tab === "usage" ? { ...state, profiles } : state}
+            providers={providers}
+            hostId={hostId}
+            detailPaneInert={detailPaneInert}
+            profileTab={profileTab}
+            apiKeyDraft={apiKeyDraft}
+            onApiKeyDraftChange={setApiKeyDraft}
+            onActiveTabChange={onActiveTabChange}
+          />
+        )}
       />
-      {localSignIn.rows}
-      {activeTab === "usage" &&
-      localSignInProfile !== undefined &&
-      state.profiles.every((profile) => profile.kind === "ambient") &&
-      canAddProfile ? (
-        <Button
-          type="button"
-          size="sm"
-          variant="outline"
-          className="self-start"
-          onClick={openAddProfile}
-        >
-          Add a profile
-        </Button>
-      ) : null}
-      <div className="flex flex-1 flex-col md:min-h-0">
-        {/* Nothing renders between the provider header and the tab rail. The
-            key is the first block of Profiles & Limits when that tab exists,
-            and the whole body of Account when that is the only key home.
-            The rail is PINNED: a block parked here would occupy fixed height
-            at the top of the pane forever, not just until you scrolled. */}
-        <Tabs
-          value={activeTab}
-          onValueChange={(value) => {
-            const next = tabs.find((tab) => tab === value);
-            if (next === undefined) return;
-            onActiveTabChange(next);
-          }}
-          // `gap-0`, with the rail-to-body spacing moved INSIDE the scroll box
-          // as `pt-4`. With a gap here the scroll box would start 4 units below
-          // the rail's rule, so content vanished in mid-air above itself; owned
-          // by the body, the clip edge and the rule are the same line.
-          className="flex flex-1 flex-col gap-0 md:min-h-0"
-        >
-          {/* The one reason every OTHER tab is greyed, named once at the top
-              rather than left for the pointer-events-none pane to explain on
-              its own - the inert styling alone gave no reason at all. Usage
-              stays off this gate the same way it stays off the inert styling
-              below: its profile controls are deliberately still usable while
-              the provider is off, so the tab names no reason of its own. Its
-              key is the one inert part, and says why inside its own section. */}
-          {detailPaneInert && activeTab !== "usage" ? (
-            <ProviderOffHint providerId={providerId} />
-          ) : null}
-          {/* Two presentations of ONE selection, off the same `tabs` list and
-              the same labels. The pointer-width rail is the line bar; below
-              `md` it is a dropdown, because the bar's `flex-wrap` is what a
-              phone gets - two ragged rows of the pane's fourth chrome row.
-
-              The branch is presentation only. The desktop arm's triggers write
-              the `Tabs` value directly; the phone arm cannot (a select item is
-              not a tab trigger) and calls `onActiveTabChange` instead, which is
-              the same prop this component's `onValueChange` above calls. Either
-              way `Tabs` stays controlled from one place, so the bodies below
-              and the one-mounted-pane invariant are untouched by the swap. */}
-          {isMobile ? (
-            <ProviderSectionSelect
-              tabs={tabs}
-              activeTab={activeTab}
-              onSelect={onActiveTabChange}
-              labelFor={tabLabel}
-            />
-          ) : (
-            /* Line (underline) tabs, not the filled default. Seven unrelated
-               panes is NAVIGATION, and a filled track reads as a segmented
-               control - which is for re-presenting one dataset, and tops out
-               around four options. The old bar also cancelled the primitive's
-               `w-fit` with `w-full` while keeping content-width triggers, so
-               the filled slab spanned the pane and every unused pixel piled up
-               on the right as dead space. Full width is kept here for the
-               BORDER (a rail spanning the pane), while the track itself is
-               transparent, so there is nothing left to look empty. */
-            <TabsList
-              variant="line"
-              className="h-auto w-full max-w-full shrink-0 flex-wrap justify-start"
-            >
-              {tabs.map((tab) => (
-                <TabsTrigger key={tab} value={tab} className="flex-none">
-                  {tabLabel(tab)}
-                </TabsTrigger>
-              ))}
-            </TabsList>
-          )}
-
-          {/* From `md` up, the scroll owner. Radix keeps every pane's div in
-              the DOM but hides all except the active one and mounts only its
-              body, so there is exactly one live scroll box at a time and
-              switching sections starts it at the top - which is what you want
-              when the panes are unrelated. Pinning the rail this way (a sibling
-              row outside the scroll box) rather than with `position: sticky` is
-              what avoids the background problem: nothing ever passes UNDER the
-              rail, so it needs no opaque fill over the pane's translucent
-              `bg-card/40`.
-
-              Below `md` it owns no scroll and claims no height. A phone already
-              scrolls the settings surface, and a pane that scrolls inside a
-              page that also scrolls is two gestures competing for one flick -
-              so the body simply grows and the surface carries it. The rail
-              scrolls away with the content instead of staying pinned, which is
-              the cost of that, and the reason the rail is one row tall. */}
-          {tabs.map((tab) => (
-            <TabsContent
-              key={tab}
-              value={tab}
-              // Radix names a pane after the TRIGGER that selects it
-              // (`aria-labelledby={triggerId}`), which on a phone names an
-              // element that does not exist - the dropdown replaces the whole
-              // `TabsList`, triggers included. So the phone arm labels the pane
-              // by its section instead, and drops the reference that would
-              // otherwise dangle. Caller props spread AFTER Radix's own in
-              // `Tabs.Content`, so both keys land.
-              //
-              // Spread CONDITIONALLY, because on the desktop arm the trigger is
-              // real and Radix's wiring is the better one.
-              {...(isMobile
-                ? {
-                    "aria-labelledby": undefined,
-                    "aria-label": tabLabel(tab),
-                  }
-                : {})}
-              className={cn(
-                "-mx-5 mt-0 px-5 pt-4 pb-5 transition-opacity duration-150 md:min-h-0 md:overflow-y-auto",
-                detailPaneInert &&
-                  tab !== "usage" &&
-                  "pointer-events-none opacity-50",
-              )}
-              {...(detailPaneInert && tab !== "usage" ? { inert: true } : {})}
-            >
-              <ProviderTabBody
-                tab={tab}
-                state={
-                  tab === "usage" && localSignInProfile !== undefined
-                    ? {
-                        ...state,
-                        profiles: state.profiles.filter(
-                          (profile) => profile.kind !== "ambient",
-                        ),
-                      }
-                    : state
-                }
-                providers={providers}
-                hostId={hostId}
-                detailPaneInert={detailPaneInert}
-                profileTab={profileTab}
-                apiKeyDraft={apiKeyDraft}
-                onApiKeyDraftChange={setApiKeyDraft}
-                onActiveTabChange={onActiveTabChange}
-              />
-            </TabsContent>
-          ))}
-        </Tabs>
-      </div>
       {addProfileOpen ? (
         <AddProviderProfileDialog
           target={null}
@@ -2291,7 +1537,7 @@ function ProviderDetail({
           onProfileCreated={setSelectedProfileId}
         />
       ) : null}
-    </div>
+    </>
   );
 }
 
@@ -2320,7 +1566,7 @@ interface ProviderProfileTabProps {
   readonly selectedProfileId: string | null;
   readonly onSelectedProfileIdChange: (profileId: string | null) => void;
   readonly profileEnablementAvailable: boolean;
-  readonly profileInventory: readonly ProviderProfile[];
+  readonly localSignIn: LocalSignInStart | undefined;
   readonly profileEnablementPending: (profileId: string | null) => boolean;
   readonly onSetProfileEnabled: (
     profileId: string | null,
@@ -2345,18 +1591,6 @@ function ProviderEnvTab(props: {
   );
 }
 
-/** The reason a dimmed, inert pane gives: the provider is off. */
-function ProviderOffHint(props: {
-  readonly providerId: ProviderId;
-}): ReactNode {
-  return (
-    <p className="px-0 pb-2 text-ui-xs text-muted-foreground">
-      {PROVIDER_DISPLAY_NAMES[props.providerId]} is off. Turn it on to add a key
-      or change its settings.
-    </p>
-  );
-}
-
 function buildAntigravityAccountContext(
   state: ProviderCliState,
   profileTab: ProviderProfileTabProps,
@@ -2378,6 +1612,7 @@ function buildAntigravityAccountContext(
     profileEnablementAvailable: profileTab.profileEnablementAvailable,
     profileEnablementPending: profileTab.profileEnablementPending,
     onSetProfileEnabled: profileTab.onSetProfileEnabled,
+    computerName: null,
   };
 }
 
@@ -2407,39 +1642,6 @@ function ProviderTabBody({
     profileTab,
   );
   switch (tab) {
-    case "general":
-      return (
-        <div className="flex flex-col gap-3">
-          <ProviderCliCandidatesSection
-            state={state}
-            providers={providers}
-            hostId={hostId}
-          />
-          {/* Keyed by provider: the group holds a local echo of the user's
-              flip while the host's read-back is in flight, and that echo
-              belongs to one provider. */}
-          <ProviderNativeSubagentsGroup key={state.providerId} state={state} />
-          {/* Keyed by provider for the same reason. */}
-          <ProviderNativeMemoryGroup key={state.providerId} state={state} />
-          <ClaudeArtifactsGroup providerId={state.providerId} hostId={hostId} />
-          {state.providerId === "claude-code" && hostId !== null ? (
-            <ClaudeAgentLaunchGroup key={hostId} hostId={hostId} />
-          ) : null}
-          <ClaudeSessionNameGroup
-            providerId={state.providerId}
-            hostId={hostId}
-          />
-          <ProviderCatalogTimeoutGroup
-            providerId={state.providerId}
-            hostId={hostId}
-          />
-        </div>
-      );
-    case "permissions":
-      // Keyed by provider, not by the stored value: this section holds a local
-      // echo of the user's choice while the host's read-back is in flight, and
-      // that echo belongs to one provider. Switching providers must discard it.
-      return <ProviderAutoJudgeSection key={state.providerId} state={state} />;
     case "env":
       return <ProviderEnvTab state={state} />;
     // Account is the key's place. The draft is threaded in because this
@@ -2482,6 +1684,7 @@ function ProviderTabBody({
                 onSignIn={profileTab.onUsageSignIn}
                 profileId={null}
                 usageUpdatedAt={null}
+                canResetCredit
                 fetchEligible={resolveRateLimitFetchEligibility(state).ambient}
                 onOpenModelProviders={() => onActiveTabChange("modelProviders")}
               />
@@ -2500,46 +1703,13 @@ function ProviderTabBody({
           accountContext={antigravityAccountContext}
         />
       );
-    case "modelProviders": {
-      const modelProviders = state.nativeCapabilities.modelProviders;
-      if (modelProviders === null) {
-        // Unreachable through the tab bar - `supportedTabsFor` only returns a
-        // tab the host advertised, and a host that advertises this one fills
-        // the capability block. Kept because the switch is the only place that
-        // narrows the nullable block, and a `!` here would be the escape the
-        // repo's type rules exist to prevent.
-        return (
-          <ProviderTabPlaceholder
-            title="Model providers"
-            description="This provider does not support upstream model provider sign-in."
-          />
-        );
-      }
+    default:
       return (
-        <ProviderModelProvidersTab
-          providerId={state.providerId}
-          providerLabel={PROVIDER_DISPLAY_NAMES[state.providerId]}
-          capabilities={modelProviders}
-          // The catalog needs a managed server, so a pack that is still
-          // downloading reads as "the server would not start". The provider row
-          // is what tells the tab to render that as a WAIT rather than a
-          // failure - see `ModelProvidersBody`.
-          packPreparing={providerPackPreparingForProvider(state)}
-          hiddenModelProviders={state.hiddenModelProviders}
-        />
-      );
-    }
-    case "plugins":
-      return (
-        <ProviderPluginsTab
+        <ComputerProviderSection
+          tab={tab}
           state={state}
-          accountContext={antigravityAccountContext}
-        />
-      );
-    case "skills":
-      return (
-        <ProviderSkillsTab
-          state={state}
+          providers={providers}
+          hostId={hostId}
           accountContext={antigravityAccountContext}
         />
       );
@@ -2556,7 +1726,6 @@ function ProviderMcpTabBody(props: {
   readonly accountContext: AntigravityAccountTabContext | null;
 }): ReactNode {
   const { state, accountContext } = props;
-  const personal = useEnvironmentPick().kind === "personal";
   const mcp = state.nativeCapabilities.mcp;
   if (mcp === null) {
     return (
@@ -2566,12 +1735,6 @@ function ProviderMcpTabBody(props: {
       />
     );
   }
-  if (personal)
-    return (
-      <ConfigurationSourceBoundary target={{ kind: "personal" }} section={null}>
-        <EnvironmentProviderMcpTab providerId={state.providerId} />
-      </ConfigurationSourceBoundary>
-    );
   return (
     <ProviderMcpTab
       providerId={state.providerId}
@@ -2584,20 +1747,5 @@ function ProviderMcpTabBody(props: {
       // binary it knows nothing about.
       cliBinaryResolved={state.cliBinaryResolved ?? true}
     />
-  );
-}
-
-function ProviderTabPlaceholder({
-  title,
-  description,
-}: {
-  readonly title: string;
-  readonly description: string;
-}): ReactNode {
-  return (
-    <div className="flex flex-col gap-1 rounded-lg border border-border/60 p-4">
-      <div className="text-ui-sm font-medium text-foreground">{title}</div>
-      <p className="text-ui-xs text-muted-foreground">{description}</p>
-    </div>
   );
 }

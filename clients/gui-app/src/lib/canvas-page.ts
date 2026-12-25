@@ -49,6 +49,14 @@ export interface CanvasPage {
   readonly close: () => void;
 }
 
+/**
+ * Marks a non-modal layer of the app's page that closes on a touch anywhere
+ * outside it. While one is open, the app's page keeps every touch over a
+ * canvas drawn in a canvas page, as it does under a modal layer, so a touch on
+ * the canvas reaches the layer's outside-press handling instead of the canvas.
+ */
+export const KEEPS_CANVAS_TOUCHES_ATTRIBUTE = "data-keeps-canvas-touches";
+
 let opener: (() => CanvasPage | null) | null = null;
 
 /** Called once at start-up by a native shell that can draw the canvas page. */
@@ -272,6 +280,21 @@ export function focusForPress(
   page.defaultView?.focus();
 }
 
+/**
+ * Gives the keyboard to the canvas around `target`, for a key that takes
+ * `target` away or ends the typing in it: the browser would leave the keyboard
+ * on the page's body, where the canvas hears no key, undo among them. A field
+ * is left by it as by `blur()`, which is all a field without a canvas gets.
+ */
+export function focusCanvasAround(target: EventTarget | null): void {
+  if (!isElement(target)) return;
+  const canvas = inAppPage(target).closest<HTMLElement>(
+    "[data-canvas-surface]",
+  );
+  if (canvas !== null) focusForPress(canvas, target);
+  else if (target instanceof HTMLElement) target.blur();
+}
+
 /** Wheels handed on from a canvas page, and the element each happened on. */
 const wheelOrigins = new WeakMap<Event, Element>();
 
@@ -313,7 +336,7 @@ export function wheelOrigin(wheel: WheelEvent): Element | null {
 }
 
 /** Realm-free: `instanceof Element` is false for an element of the other page. */
-function isElement(target: EventTarget | null): target is Element {
+export function isElement(target: EventTarget | null): target is Element {
   return (
     target !== null &&
     "nodeType" in target &&

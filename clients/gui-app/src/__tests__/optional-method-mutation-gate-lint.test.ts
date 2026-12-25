@@ -132,9 +132,15 @@ const VERIFIED_ALTERNATE_GATE: Readonly<Record<string, string>> = {
   "epic.listChatRecords":
     "reachable from two reads with no control to hide: a post-write consistency read inside the already-gated useEpicArchiveChatMutation (use-epic-chat-mutations.ts), and useEpicDiscardCreatedIfEmpty's emptiness read, where an E_HOST_UNSUPPORTED rejects as a failed read that keeps the Task (use-epic-batch-delete-mutation.ts)",
   "chat.continueHere":
-    "target-choice gate plus call-and-catch: continueTargetHostId skips a host whose negotiated manifest (getNegotiatedHostMethods) lacks the method, and onError turns E_HOST_UNSUPPORTED into the Clone fallback (use-chat-continue-here.ts)",
+    "target-choice gate plus call-and-catch: useChatMoveDestinations offers no host known to lack the method (use-chat-move-destinations.ts), and onError turns E_HOST_UNSUPPORTED into the dialog's refusal, which offers Clone (use-chat-continue-here.ts)",
+  "epic.getTaskContexts":
+    "call-and-offer: Tracy's row asks for the task only with no computer serving, and a failed lookup opens nothing and offers to connect one (use-tracy-entry.ts)",
+  "epic.openAssistant":
+    "call-and-toast: Tracy's row is the only way to the person's assistant, so it stays, and onError says it did not open (use-epic-open-assistant-mutation.ts)",
   "epic.recordViewed":
     "doc comment: the local-home arm exists on every host this client negotiates with, unlike epic.setPinned's cloud arm (use-epic-record-viewed-mutation.ts)",
+  "epic.reorderPinned":
+    'sibling-method proxy gate: the Pinned block only renders and accepts drags when epic.listPinned has data (task-list.tsx); both methods entered the registry together; on a host lacking them without a pool, epic.listPinned answers E_HOST_UNSUPPORTED and removes the block, and if a drag lands from a saved copy onError restores the prior order and toasts "Couldn\'t save the order." (use-epic-reorder-pinned-mutation.ts)',
   "epic.setPinned":
     "render gate in JSX children outside the scan's call graph: HistoryPinControl in history-task-row.tsx (History and Current tasks), mobile-history-row.tsx, and tab-strip-context-menu.tsx use useEpicPinLocalHomeSupported -> useHostNegotiatedMethodVersion(client, 'epic.setPinned'); historyPinUnavailableReason / tabPinUnavailableReason blocks activation",
   "providers.clearProfileApiKey":
@@ -151,6 +157,18 @@ const VERIFIED_ALTERNATE_GATE: Readonly<Record<string, string>> = {
     "doc comment: onError deliberately omitted, the failure path is handled inline",
   "worktree.setAutoCleanupPolicy":
     "sibling-method proxy gate: worktree-auto-cleanup-chip.tsx gates on the always-co-shipped worktree.getAutoCleanupPolicy instead",
+  "host.factory.dashboard.copyLayout":
+    "this method's own gate, one importer further up than the scan looks: dashboard-controls.tsx reads useHostSupportsMethod(hostId, 'host.factory.dashboard.copyLayout') and draws the menu entry that opens DashboardCopyDialog, the only caller, only when it is true",
+  "host.factory.dashboard.edit":
+    "this method's own gate, one importer further up than the scan looks: use-task-dashboard.ts reads useHostSupportsMethod(hostId, 'host.factory.dashboard.edit') into canEdit, and dashboard-frame.tsx hands out the tabs' edits (edits) and the charts' (surface.canEdit) only when it is true",
+  "host.factory.dashboard.reset":
+    "this method's own gate, one importer further up than the scan looks: use-task-dashboard.ts reads useHostSupportsMethod(hostId, 'host.factory.dashboard.reset') into canReset, which decides whether a tab's reset is offered; resetting every tab is behind host.factory.dashboard.edit's gate, and both entered at the version with tabs",
+  "host.factory.dashboard.request":
+    "this method's own gate, one importer further up than the scan looks: dashboard-frame.tsx reads useHostMethodSupport(hostId, 'host.factory.dashboard.request') into surface.asksBy, and only \"request\" makes a request or draws a preview's and a request's buttons",
+  "host.factory.dashboard.undo":
+    'sibling-method proxy gate: change-notice.tsx draws Undo only when surface.asksBy is "request", host.factory.dashboard.request\'s gate; both methods entered the registry together',
+  "host.factory.dashboard.layoutDefault":
+    "sibling-method proxy gate: called only in DashboardCopyDialog, which opens only behind host.factory.dashboard.copyLayout's gate (dashboard-controls.tsx); both methods entered the registry together",
   "host.notifications.cloudFeed.markRead":
     "dispatched only from the cloud-feed code path, itself entered only once host.notifications.cloudFeed.subscribe negotiates (merged-notifications.ts / notification-feed-mode.ts)",
   "host.notifications.cloudFeed.markAllRead":
@@ -199,12 +217,12 @@ const FORMER_FLOOR_METHODS_WITH_CALL_SITES = [
   "epic.revokeCollaborator",
   "epic.setCommentThreadResolved",
   "epic.updateTitle",
-  "phase.migrateToEpic",
   "providers.addCustomPath",
   "providers.deleteEnvOverride",
   "providers.list",
   "providers.removeCustomPath",
   "providers.setEnabled",
+  "providers.setSelection",
   "providers.setEnvOverride",
   "snapshots.clearLocalSnapshots",
   "speech.ensureModel",
@@ -244,10 +262,6 @@ const UNVERIFIED_NO_GATE_FOUND: Readonly<Record<string, string>> = {
     "hooks/notifications/use-notification-mark-entity-read-mutation.ts:25 and stores/notifications/merged-notifications.ts:988 - no gate found",
   "providers.consumeRateLimitResetCredit":
     "hooks/providers/use-consume-rate-limit-reset-credit-mutation.ts:52 - no gate found",
-  "providers.fallbackPolicy.reset":
-    "hooks/providers/use-fallback-policy-reset-mutation.ts:69 - no gate found",
-  "providers.fallbackPolicy.restoreTierGroups":
-    "hooks/providers/use-fallback-policy-restore-tier-groups-mutation.ts:44 - no gate found",
   "providers.fallbackPolicy.set":
     "hooks/providers/use-fallback-policy-set-mutation.ts:42 - no gate found",
   "providers.submitLoginCode":

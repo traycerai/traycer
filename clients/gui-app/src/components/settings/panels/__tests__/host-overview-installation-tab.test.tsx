@@ -12,7 +12,13 @@ vi.mock("@/components/settings/host-scope/use-host-scope", async () => {
   const { hostScopeFixture } =
     await import("@/components/settings/host-scope/host-scope-fixture");
   return {
+    WINDOW_HOST_SELECTION: {
+      scopedHostId: null,
+      setScopedHostId: () => undefined,
+      defaultsToFirstHost: false,
+    },
     useHostScope: () => hostScopeFixture(scopeOverrides.current),
+    useHostScopeFor: () => hostScopeFixture(scopeOverrides.current),
   };
 });
 
@@ -20,8 +26,9 @@ interface HostBindingMock {
   readonly hostClient: unknown;
   readonly directory: {
     readonly getLocalEntry: () => { readonly hostId: string } | null;
+    readonly getLocalHostId: () => string | null;
     readonly list: () => Promise<readonly []>;
-    readonly findById: (hostId: string) => null;
+    readonly findById: (hostId: string) => HostDirectoryEntry | null;
     readonly onChange: (listener: () => void) => {
       readonly dispose: () => void;
     };
@@ -54,8 +61,10 @@ import {
   within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import type { ReactElement } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, describe, expect, it, vi, type Mock } from "vitest";
+import { HELD_PREVIOUS_ACCOUNT } from "../../../../../../shared/test-fixtures/previous-account";
 import type { HostInstallRecord } from "@traycer/protocol/config/installation-records";
 import type { HostListItem } from "@traycer/protocol/host/host-status";
 import type { HostGetInstallationInfoResponseV11 } from "@traycer/protocol/host/maintenance/index";
@@ -68,9 +77,31 @@ import type {
   CliInstallManifestSnapshot,
   IHostManagement,
 } from "@traycer-clients/shared/platform/runner-host";
-import { hostScopeOptionFixture } from "@/components/settings/host-scope/host-scope-fixture";
-import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
+import {
+  hostLeaseFixture,
+  hostScopeOptionFixture,
+} from "@/components/settings/host-scope/host-scope-fixture";
+import type { HostLeaseSnapshot } from "@traycer-clients/shared/host-selection/selection-authority-contract";
+import { buildHostScopeOptions } from "@/components/settings/host-scope/host-scope-model";
+import {
+  deriveHostScopeStatus,
+  hostReadsAway,
+  isHostScopeUsable,
+} from "@/components/settings/host-scope/host-scope-status";
+import { environmentStatusFixture } from "@/lib/environment/__tests__/environment-test-support";
+import {
+  agentSessionFixture,
+  sandboxHostListItemFixture,
+  sandboxOperationFixture,
+  sandboxSummaryFixture,
+  terminalSessionFixture,
+} from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
+import type { ResponseOfMethod } from "@traycer-clients/shared/host-transport/host-messenger";
+import type { HostRpcRegistry } from "@/lib/host";
+import { MINIMUM_HOST_VERSION } from "@traycer-clients/shared/host-client/minimum-host-version";
+import { hostListItemToDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
+import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import type { HostScopeOption } from "@/components/settings/host-scope/host-scope-model";
 import { HostSettingsPanel } from "@/components/settings/panels/host-settings-panel";
 import { hostQueryKeys } from "@/lib/query-keys";
@@ -78,6 +109,9 @@ import { formatSettingsDate } from "@/lib/settings/settings-date";
 import {
   buildOverviewHostFixture,
   buildOverviewManagement,
+  hostUpdateAttempt,
+  overviewHostDirectoryFixture,
+  parkedHostStatus,
   selectHostOverviewTab,
   type OverviewHostFixture,
 } from "@/components/settings/panels/__tests__/host-overview-test-support";
@@ -188,6 +222,8 @@ function managed(
 
 interface Mounted {
   readonly queryClient: QueryClient;
+  /** Draws the page again, for a scope that changed under it. */
+  readonly rerender: () => void;
 }
 
 /** Mounts the page against whatever `scopeOverrides` / `hostBindingMock` say. */
@@ -205,25 +241,21 @@ function mount(management: IHostManagement | null): Mounted {
     traycerCli: undefined,
     ...(management === null ? {} : { hostManagement: management }),
   });
-  render(
+  const page = (): ReactElement => (
     <QueryClientProvider client={queryClient}>
       <RunnerHostProvider runnerHost={runnerHost}>
         <HostSettingsPanel />
       </RunnerHostProvider>
-    </QueryClientProvider>,
+    </QueryClientProvider>
   );
-  return { queryClient };
+  const { rerender } = render(page());
+  return { queryClient, rerender: () => rerender(page()) };
 }
 
 function bindingWith(fixture: OverviewHostFixture): HostBindingMock {
   return {
     hostClient: fixture.client,
-    directory: {
-      getLocalEntry: () => null,
-      list: () => Promise.resolve([]),
-      findById: () => null,
-      onChange: () => ({ dispose: () => undefined }),
-    },
+    directory: overviewHostDirectoryFixture(),
   };
 }
 
@@ -324,7 +356,7 @@ function stubClipboard(): ClipboardWriteMock {
 type ClipboardWriteMock = Mock<(value: string) => Promise<void>>;
 
 function installationPane(): HTMLElement {
-  return screen.getByTestId("host-overview-tab-panel-installation");
+  return screen.getByTestId("host-overview-tab-panel-overview");
 }
 
 function inlineAbout(): HTMLElement {
@@ -636,6 +668,7 @@ describe("Overview ▸ Installation — account facts", () => {
     });
     const sandbox = {
       state: "awake" as const,
+      registryState: "awake" as const,
       frozen: false,
       summary,
       ownerKind: "unknown",
@@ -673,11 +706,13 @@ describe("Overview ▸ Installation — account facts", () => {
     ).toBe("under $0.01 an hour");
     expect(
       within(facts).getByTestId("sandbox-card-idle").textContent,
-    ).toContain("Destroyed after 10 min idle");
+    ).toContain("Suspends after 10 min");
     expect(
       within(facts).getByTestId("sandbox-card-last-active").textContent,
     ).toBe("No activity reported yet");
-    expect(within(facts).getByText("An agent, for one task")).toBeTruthy();
+    expect(
+      within(facts).getByTestId("sandbox-card-started-by").textContent,
+    ).toBe("An agent");
     expect(within(pane).getByTestId("host-overview-about-added")).toBeTruthy();
     expect(
       within(pane).queryByTestId("host-overview-install-record"),
@@ -697,6 +732,283 @@ describe("Overview ▸ Installation — account facts", () => {
     expect(screen.getByTestId("host-overview-about")).toBeTruthy();
     expect(screen.queryByTestId("host-overview-install-record")).toBeNull();
     expect(screen.queryByText("from this host now")).toBeNull();
+  });
+});
+
+describe("Overview ▸ Running", () => {
+  type HostStatus = ResponseOfMethod<HostRpcRegistry, "host.status">;
+
+  function statusNaming(agent: string): HostStatus {
+    return {
+      ...parkedHostStatus(hostUpdateAttempt({}), false, 0),
+      updateOperation: null,
+      updateTransaction: null,
+      sessions: {
+        agents: [agentSessionFixture({ name: agent })],
+        terminals: [terminalSessionFixture({ name: "make watch" })],
+      },
+    };
+  }
+
+  it("shows nothing from a sandbox's previous wake while its new one answers", async () => {
+    const next = Promise.withResolvers<HostStatus>();
+    let answer: () => Promise<HostStatus> = () =>
+      Promise.resolve(statusNaming("Planner"));
+    const fixture = fixtureFor(
+      false,
+      { "host.status": () => answer() },
+      undefined,
+    );
+    const wokenAt = (at: number): void => {
+      setReadyScope({
+        isLocalMachine: false,
+        item: registryItem({}),
+        fixture,
+        methods: OVERVIEW_METHODS,
+      });
+      pinSandbox({
+        state: "awake",
+        frozen: false,
+        teamOwned: false,
+        summary: sandboxSummaryFixture({
+          hostId: HOST_ID,
+          operation: sandboxOperationFixture({
+            at,
+            fromState: "suspended",
+            state: "awake",
+          }),
+        }),
+      });
+    };
+    wokenAt(NOW_MS);
+    const { rerender } = mount(null);
+    await selectHostOverviewTab("overview");
+    expect(await screen.findByText("Planner")).toBeTruthy();
+
+    answer = () => next.promise;
+    wokenAt(NOW_MS + THREE_HOURS_MS);
+    rerender();
+    expect(screen.queryByTestId("host-overview-running")).toBeNull();
+
+    next.resolve(statusNaming("Builder"));
+    expect(await screen.findByText("Builder")).toBeTruthy();
+  });
+
+  it("lists the sessions the host's status names", async () => {
+    const fixture = fixtureFor(
+      false,
+      { "host.status": () => statusNaming("Planner") },
+      undefined,
+    );
+    setReadyScope({
+      isLocalMachine: false,
+      item: registryItem({}),
+      fixture,
+      methods: OVERVIEW_METHODS,
+    });
+    mount(null);
+    await selectHostOverviewTab("overview");
+
+    const running = await screen.findByTestId("host-overview-running");
+    expect(within(running).getByText("Planner")).toBeTruthy();
+    expect(within(running).getByText("make watch")).toBeTruthy();
+  });
+});
+
+describe("Overview of a host the list shows offline", () => {
+  const ASKED_ONLINE = ["host.status", "host.previousAccount.read"];
+
+  interface OfflineCase {
+    readonly kind: string;
+    readonly scopeOf: (up: boolean) => {
+      readonly item: HostListItem;
+      readonly sandboxes: readonly SandboxSummary[];
+    };
+    /** Asked by Settings while offline, not by this page. */
+    readonly askedAnyway: readonly string[];
+    readonly asked: readonly string[];
+  }
+
+  function offlineFixture(): OverviewHostFixture {
+    recordNegotiatedHostMethods(HOST_ID, [
+      ...OVERVIEW_METHODS,
+      ...SERVICE_METHODS,
+      "environment.status",
+      "host.previousAccount.read",
+    ]);
+    return fixtureFor(
+      false,
+      {
+        "environment.status": () => environmentStatusFixture({}),
+        "host.previousAccount.read": () => HELD_PREVIOUS_ACCOUNT,
+      },
+      undefined,
+    );
+  }
+
+  /** The scope the app derives for `item`, from the same lists it reads. */
+  function scopeListed(options: {
+    readonly item: HostListItem;
+    readonly sandboxes: readonly SandboxSummary[];
+    readonly isLocalMachine: boolean;
+    readonly fixture: OverviewHostFixture;
+    /** This app's own lease; `null` before the authority attaches. */
+    readonly lease: HostLeaseSnapshot | null;
+  }): HostScopeOption {
+    const { item, fixture, lease } = options;
+    const [host] = buildHostScopeOptions({
+      leases: lease === null ? [] : [lease],
+      authorityAttached: lease !== null,
+      directory: [
+        hostListItemToDirectoryEntry(item, "wss://relay.example.test"),
+      ],
+      registry: [item],
+      localHostId: options.isLocalMachine ? HOST_ID : null,
+      activeHostId: null,
+      localService: undefined,
+      localPlatform: null,
+      hasLiveSession: () => false,
+      localHostSettingUp: false,
+      localHostTerminalRunNote: null,
+      sandboxes: options.sandboxes,
+      sandboxListFailed: false,
+      nowMs: Date.now(),
+    });
+    const status = deriveHostScopeStatus({
+      isFollowing: false,
+      host,
+      vanishedHostId: null,
+      overrideClient: fixture.client,
+      hasRequestAuthority: true,
+      listsResolved: true,
+      listedOffline: hostReadsAway(host, lease),
+    });
+    // The page can reach the host through the binding whatever the list says.
+    hostBindingMock.current = bindingWith(fixture);
+    scopeOverrides.current = {
+      host,
+      status,
+      client: isHostScopeUsable(status) ? fixture.client : null,
+      nowMs: NOW_MS,
+    };
+    return host;
+  }
+
+  /**
+   * `item` as the list has it. Seen moments ago, so an offline one is inside
+   * the hours in which the transport would still dial it.
+   */
+  function listed(item: HostListItem, up: boolean): HostListItem {
+    return {
+      ...item,
+      status: {
+        ...item.status,
+        connectivity: up ? "connectable" : "offline",
+        appVersion: MINIMUM_HOST_VERSION,
+        lastSeenAt: new Date().toISOString(),
+      },
+    };
+  }
+
+  it.each<OfflineCase>([
+    {
+      kind: "sandbox",
+      scopeOf: (up: boolean) => {
+        const state = up ? "awake" : "suspended";
+        return {
+          item: listed(sandboxHostListItemFixture(HOST_ID, state, false), up),
+          sandboxes: [sandboxSummaryFixture({ hostId: HOST_ID, state })],
+        };
+      },
+      askedAnyway: [],
+      asked: [...ASKED_ONLINE, "environment.status"],
+    },
+    {
+      kind: "computer",
+      scopeOf: (up: boolean) => ({
+        item: listed(registryItem({}), up),
+        sandboxes: [],
+      }),
+      // Every Settings page asks each computer which environment it is in.
+      askedAnyway: ["environment.status"],
+      asked: ASKED_ONLINE,
+    },
+  ])(
+    "asks a $kind only once it is online, with the page still open",
+    async ({ scopeOf, askedAnyway, asked }) => {
+      const fixture = offlineFixture();
+      scopeListed({
+        ...scopeOf(false),
+        isLocalMachine: false,
+        fixture,
+        lease: null,
+      });
+      const { rerender, queryClient } = mount(null);
+      await selectHostOverviewTab("overview");
+      // The page waits only for its reads, so a late request has gone out too
+      // once the one Settings makes has answered and none is in flight.
+      await waitFor(() => {
+        expect(fixture.requestedMethods()).toEqual(
+          expect.arrayContaining([...askedAnyway]),
+        );
+        expect(queryClient.isFetching()).toBe(0);
+      });
+      expect(
+        fixture
+          .requestedMethods()
+          .filter((method) => !askedAnyway.includes(method)),
+      ).toEqual([]);
+
+      scopeListed({
+        ...scopeOf(true),
+        isLocalMachine: false,
+        fixture,
+        lease: null,
+      });
+      rerender();
+      expect(
+        await screen.findByText(/^Previous account's settings are still on/),
+      ).toBeTruthy();
+      await waitFor(() => {
+        expect(fixture.requestedMethods()).toEqual(
+          expect.arrayContaining([...asked]),
+        );
+      });
+    },
+  );
+
+  it("still asks a computer the account lists as reachable and this app cannot reach", async () => {
+    const fixture = offlineFixture();
+    const host = scopeListed({
+      item: listed(registryItem({}), true),
+      sandboxes: [],
+      isLocalMachine: false,
+      fixture,
+      lease: hostLeaseFixture(HOST_ID, { reason: "offline" }),
+    });
+    expect(host.health.state).toBe("offline");
+    expect(host.item?.status.connectivity).toBe("connectable");
+
+    mount(null);
+    await selectHostOverviewTab("overview");
+    expect(
+      await screen.findByText(/^Previous account's settings are still on/),
+    ).toBeTruthy();
+  });
+
+  it("still asks this computer's own host", async () => {
+    const fixture = offlineFixture();
+    scopeListed({
+      item: listed(registryItem({}), false),
+      sandboxes: [],
+      isLocalMachine: true,
+      fixture,
+      lease: null,
+    });
+    mount(null);
+    expect(
+      await screen.findByText(/^Previous account's settings are still on/),
+    ).toBeTruthy();
   });
 });
 
@@ -1044,16 +1356,16 @@ describe("Overview ▸ Installation — the command-line tools dot follows the C
     const management = buildOverviewManagement({ cliManifest: manifestRead });
     readyLocal();
     const { queryClient } = mount(management);
-    await selectHostOverviewTab("installation");
+    await selectHostOverviewTab("updates");
 
-    const trigger = screen.getByTestId("host-overview-tab-installation");
+    const trigger = screen.getByTestId("host-overview-tab-updates");
     const dot = await within(trigger).findByTestId(
       "host-overview-installation-dot",
     );
     expect(dot.textContent).toBe(" (command-line tools need an upgrade)");
-    const group = await within(installationPane()).findByTestId(
-      "host-overview-command-line-tools",
-    );
+    const group = await within(
+      screen.getByTestId("host-overview-tab-panel-updates"),
+    ).findByTestId("host-overview-command-line-tools");
     expect(group.textContent).toContain("Command-line tools");
     expect(
       within(group).getByTestId("settings-host-package-manager-upgrade-command")
@@ -1121,27 +1433,27 @@ describe("Overview ▸ Installation — the command-line tools dot follows the C
     mount(
       buildOverviewManagement({ cliManifest: vi.fn(() => cliManifest(true)) }),
     );
-    await selectHostOverviewTab("installation");
+    await selectHostOverviewTab("updates");
 
     expect(
-      await within(installationPane()).findByTestId(
-        "host-overview-command-line-tools",
-      ),
+      await within(
+        screen.getByTestId("host-overview-tab-panel-updates"),
+      ).findByTestId("host-overview-command-line-tools"),
     ).not.toBeNull();
     expect(
-      within(screen.getByTestId("host-overview-tab-installation")).getByTestId(
+      within(screen.getByTestId("host-overview-tab-updates")).getByTestId(
         "host-overview-installation-dot",
       ),
     ).not.toBeNull();
   });
 
-  it("on a phone, rides the Installation option of the section select and its trigger once selected", async () => {
+  it("on a phone, rides the Updates option of the section select and its trigger once selected", async () => {
     window.innerWidth = 500;
     readyLocal();
     armSettingsOpenIntent({
       section: "host",
       resetToGeneral: false,
-      tab: "installation",
+      tab: "updates",
       draft: null,
       hostId: null,
     });
@@ -1156,11 +1468,11 @@ describe("Overview ▸ Installation — the command-line tools dot follows the C
     ).not.toBeNull();
 
     await userEvent.setup().click(select);
-    const option = await screen.findByRole("option", { name: /Installation/ });
+    const option = await screen.findByRole("option", { name: /Updates/ });
     expect(
       within(option).getByTestId("host-overview-installation-dot"),
     ).not.toBeNull();
-    // Only the Installation option carries it.
+    // Only the Overview option carries it. The retired Installation tab is Overview.
     const others = screen
       .getAllByRole("option")
       .filter((candidate) => candidate !== option);

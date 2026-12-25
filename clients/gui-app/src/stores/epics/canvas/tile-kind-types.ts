@@ -3,6 +3,7 @@ import type {
   BlankTileRef,
   BrowserSessionTileRef,
   CommGraphTileRef,
+  DashboardTileRef,
   DeletedArtifactsTileRef,
   EpicArtifactRef,
   EpicTerminalRef,
@@ -11,6 +12,8 @@ import type {
   PrDetailTileRef,
   PrDiffTileRef,
   PublishedChatTileRef,
+  ChatDraftTileRef,
+  ChatOpeningTileRef,
   SimulatorTileRef,
   SnapshotDiffTileRef,
   WorkspaceFileRef,
@@ -26,6 +29,7 @@ import type { TileKindId } from "./tile-kinds";
  * missing or extra key fails the registry assignment.
  */
 export interface TileKindToRefMap {
+  readonly "chat-draft": ChatDraftTileRef;
   readonly chat: EpicArtifactRef;
   readonly spec: EpicArtifactRef;
   readonly ticket: EpicArtifactRef;
@@ -41,9 +45,11 @@ export interface TileKindToRefMap {
   readonly "snapshot-diff": SnapshotDiffTileRef;
   readonly "managed-command-output": ManagedCommandOutputTileRef;
   readonly "comm-graph": CommGraphTileRef;
+  readonly dashboard: DashboardTileRef;
   readonly "deleted-artifacts": DeletedArtifactsTileRef;
   readonly "published-chat": PublishedChatTileRef;
   readonly "agent-conversation": AgentConversationTileRef;
+  readonly "chat-opening": ChatOpeningTileRef;
   readonly "pr-detail": PrDetailTileRef;
   readonly "pr-diff": PrDiffTileRef;
   readonly simulator: SimulatorTileRef;

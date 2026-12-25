@@ -21,7 +21,7 @@ import type { SchemaVersion } from "@traycer/protocol/framework/index";
 import { CHAT_SEARCH_MAX_QUERY_CHARS } from "@traycer/protocol/host/chat-search/schemas";
 import {
   CHAT_RECORD_SELECT_LIST_MINOR,
-  type ChatRecordSummaryV112,
+  type ChatRecordSummaryV116,
   type TaskChatRole,
 } from "@traycer/protocol/host/epic/chat-records";
 import {
@@ -35,7 +35,6 @@ import { CHAT_SEARCH_DEBOUNCE_MS } from "@/lib/chat-search/chat-search-results";
 import type { HostRpcRegistry } from "@/lib/host";
 import { lastingHostRefusal } from "@/lib/host/lasting-host-refusal";
 import { redialHostForRetry } from "@/lib/host/session-connectivity";
-import { GUI_PROJECTS_EPIC_DOC_REPLICA } from "@/stores/epics/open-epic/projection-helpers";
 
 const METHOD = "epic.listChatRecords";
 
@@ -119,12 +118,12 @@ export type ChatTitleSearch =
   | {
       readonly kind: "ready";
       /** Each chat once, in the order the peer answered. */
-      readonly rows: ReadonlyArray<ChatRecordSummaryV112>;
+      readonly rows: ReadonlyArray<ChatRecordSummaryV116>;
       readonly more: ChatTitleSearchMore;
     };
 
 interface SearchPage {
-  readonly chats: ReadonlyArray<ChatRecordSummaryV112>;
+  readonly chats: ReadonlyArray<ChatRecordSummaryV116>;
   readonly next: string | null;
 }
 
@@ -151,7 +150,7 @@ interface SearchChain {
    * The rows answered before the last restart, shown until the first page
    * answers again: a refused cursor does not take back the rows before it.
    */
-  readonly carried: ReadonlyArray<ChatRecordSummaryV112>;
+  readonly carried: ReadonlyArray<ChatRecordSummaryV116>;
 }
 
 const UNSERVED: ChatTitleSearch = { kind: "unserved" };
@@ -276,7 +275,7 @@ export function useChatTitleSearch(
       method: METHOD,
       params: {
         epicId,
-        hasDocReplica: GUI_PROJECTS_EPIC_DOC_REPLICA,
+        hasDocReplica: false,
         knownRevision: null,
         select: {
           kind: "search",
@@ -518,8 +517,8 @@ function searchAsks(request: ChatTitleSearchRequest, text: string): boolean {
 /** Each chat of `results`' answered pages once, in the order they came. */
 function answeredRows(
   results: ReadonlyArray<HostQueryResult<SearchPage>>,
-): ReadonlyArray<ChatRecordSummaryV112> {
-  const rows: ChatRecordSummaryV112[] = [];
+): ReadonlyArray<ChatRecordSummaryV116> {
+  const rows: ChatRecordSummaryV116[] = [];
   const seen = new Set<string>();
   for (const result of results) {
     for (const row of result.data?.chats ?? []) {
@@ -538,7 +537,7 @@ function answeredRows(
 function answerOf(args: {
   readonly pages: ReadonlyArray<PageCursor>;
   readonly results: ReadonlyArray<HostQueryResult<SearchPage>>;
-  readonly carried: ReadonlyArray<ChatRecordSummaryV112>;
+  readonly carried: ReadonlyArray<ChatRecordSummaryV116>;
   /** The page whose cursor the host refused, if any: its rows are not kept. */
   readonly staleAt: number | null;
   /** The refused cursor is starting the search over, which is no failure. */
@@ -579,7 +578,7 @@ function answerOf(args: {
 function unansweredPage(
   args: {
     readonly results: ReadonlyArray<HostQueryResult<SearchPage>>;
-    readonly carried: ReadonlyArray<ChatRecordSummaryV112>;
+    readonly carried: ReadonlyArray<ChatRecordSummaryV116>;
     readonly retry: (index: number) => void;
   },
   index: number,
@@ -725,7 +724,7 @@ function isRefusal(error: unknown): boolean {
 }
 
 function ready(
-  rows: ReadonlyArray<ChatRecordSummaryV112>,
+  rows: ReadonlyArray<ChatRecordSummaryV116>,
   more: ChatTitleSearchMore,
 ): ChatTitleSearch {
   return { kind: "ready", rows, more };

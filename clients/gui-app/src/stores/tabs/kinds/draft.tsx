@@ -68,7 +68,6 @@ export const draftTabModule: TabKindModule<"draft", LandingDraftTab> = {
     requestClose: (tab, close) => {
       close({ kind: "draft", id: tab.id });
     },
-    requiresCloseConfirm: () => false,
     openInNewWindow: (tab, deps) => {
       deps.draftFlow.requestOpenInNewWindow({ draftId: tab.id });
     },

@@ -11,6 +11,7 @@
  * wins over a message match - applied to everything on screen.
  */
 import type {
+  ChatSearchChatMark,
   ChatSearchChatMatch,
   ChatSearchDateRange,
   ChatSearchMessageHit,
@@ -18,7 +19,11 @@ import type {
   ChatSearchRange,
   ChatSearchResponse,
 } from "@traycer/protocol/host/chat-search/schemas";
-import { epicDisplayTitle } from "@/lib/display-title";
+import type {
+  TaskAppearance,
+  TaskKind,
+} from "@traycer/protocol/host/epic/task-kind";
+import { displayTitle, epicDisplayTitle } from "@/lib/display-title";
 import type { ChatSearchDatePreset } from "@/stores/chat-search/chat-search-store";
 import type { ChatTranscriptJumpTarget } from "@/stores/chats/chat-transcript-jump-store";
 
@@ -59,9 +64,9 @@ export interface ChatSearchMergedResults {
  * the dialog renders.
  *
  * `moreChats` pages contribute only their title rows and `moreMessages` pages
- * only their message groups: each such request also answers a first page of
- * the other section, which is already on screen. A page still in flight is
- * `undefined`.
+ * only their message groups: a host before `chat.search@1.2` answers rows of
+ * the other section with each, which are not asked for. A page still in flight
+ * is `undefined`.
  */
 export function mergeChatSearchPages(input: {
   readonly first: ChatSearchResponse;
@@ -103,6 +108,31 @@ export function mergeChatSearchPages(input: {
       (page) => page.messageNextCursor,
     ),
   };
+}
+
+/** Empty pages in a row a section reads past before it waits to be asked. */
+export const CHAT_SEARCH_MAX_EMPTY_PAGES = 20;
+
+/**
+ * Where a section's search goes on by itself, or `null`. The host answers a
+ * page with no row and a cursor when its time for one request ran out before
+ * it found any, so the search is not over and there is nothing to show for it
+ * yet. Bounded, so a search nobody is watching does not go on for good.
+ */
+export function chatSearchUnfinishedCursor(
+  pages: ReadonlyArray<ChatSearchResponse | undefined>,
+  section: "chats" | "messages",
+): string | null {
+  const last = pages.at(-1);
+  if (last === undefined) return null;
+  const lastWithRows = pages.findLastIndex(
+    (page) =>
+      page !== undefined &&
+      (section === "chats" ? page.chatMatches : page.messageMatches).length > 0,
+  );
+  const emptyPages = pages.length - 1 - lastWithRows;
+  if (emptyPages === 0 || emptyPages > CHAT_SEARCH_MAX_EMPTY_PAGES) return null;
+  return section === "chats" ? last.chatNextCursor : last.messageNextCursor;
 }
 
 function lastCursor(
@@ -362,32 +392,26 @@ export function chatSearchSnippetWindow(
   };
 }
 
-export type SearchCountProjection =
-  | { readonly kind: "count"; readonly value: number; readonly more: boolean }
-  | { readonly kind: "pending" }
-  | { readonly kind: "none" };
-
-export type SearchCountSource =
-  | { readonly kind: "absent" | "error" | "loading" }
-  | { readonly kind: "ready"; readonly count: number; readonly more: boolean };
-
-/** Loaded counts only: unavailable sources never masquerade as zero results. */
-export function projectSearchCount(
-  source: SearchCountSource,
-): SearchCountProjection {
-  switch (source.kind) {
-    case "absent":
-    case "error":
-      return { kind: "none" };
-    case "loading":
-      return { kind: "pending" };
-    case "ready":
-      return { kind: "count", value: source.count, more: source.more };
-  }
+/** A thread's bot in words, or null for a chat that is of no other. */
+export function chatSearchLineageLabel(
+  mark: ChatSearchChatMark | null,
+): string | null {
+  if (mark?.chatKind !== "thread" || mark.bot === null) return null;
+  return `Thread of ${displayTitle(mark.bot.title, "bot")}`;
 }
 
-/** The part of a task-list row (`TaskLight`) a task name is read from. */
-export interface ChatSearchTitledTask {
+/** A result's task, as its row names it. */
+export interface ChatSearchTask {
+  readonly title: string;
+  /** Null from a host or server that does not say. */
+  readonly kind: TaskKind | null;
+  readonly appearance: TaskAppearance | null;
+}
+
+/** The part of a task-list row {@link chatSearchTaskIndex} reads. */
+export interface ChatSearchListedTask {
+  readonly kind?: TaskKind | null;
+  readonly appearance?: TaskAppearance | null;
   readonly epic?: {
     readonly light: {
       readonly id: string;
@@ -398,18 +422,22 @@ export interface ChatSearchTitledTask {
 }
 
 /**
- * Task names by epic id from the account's task list, for results whose task
- * this window has not opened. A row with no epic contributes nothing; a listed
- * epic with an empty title gets the same derived name the task list shows.
+ * Tasks by epic id from the account's task list, for results whose task this
+ * window has not opened. A row with no epic contributes nothing; a listed epic
+ * with an empty title gets the same derived name the task list shows.
  */
-export function chatSearchTaskTitleIndex(
-  tasks: ReadonlyArray<ChatSearchTitledTask>,
-): ReadonlyMap<string, string> {
-  const titles = new Map<string, string>();
+export function chatSearchTaskIndex(
+  tasks: ReadonlyArray<ChatSearchListedTask>,
+): ReadonlyMap<string, ChatSearchTask> {
+  const index = new Map<string, ChatSearchTask>();
   for (const task of tasks) {
     const light = task.epic?.light;
     if (light === undefined || light === null) continue;
-    titles.set(light.id, epicDisplayTitle(light));
+    index.set(light.id, {
+      title: epicDisplayTitle(light),
+      kind: task.kind ?? null,
+      appearance: task.appearance ?? null,
+    });
   }
-  return titles;
+  return index;
 }

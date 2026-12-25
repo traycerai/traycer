@@ -1,5 +1,13 @@
 import type { ReactNode } from "react";
-import { Monitor, Share2, User, Users, type LucideIcon } from "lucide-react";
+import {
+  Factory,
+  Layers,
+  Monitor,
+  Share2,
+  User,
+  Users,
+  type LucideIcon,
+} from "lucide-react";
 import { SectionHeaderTitle } from "@/components/layout/section-header-title";
 import { useHostLease } from "@/hooks/host/use-host-lease";
 import { HOST_HEALTH_WORD, hostHealthOf } from "./side-strip-host-health";
@@ -15,6 +23,8 @@ const SECTION_ICON: Readonly<Record<TaskListHeadingKind, LucideIcon>> = {
   shared: Share2,
   mine: User,
   others: Users,
+  factories: Factory,
+  tasks: Layers,
 };
 
 /**
@@ -32,9 +42,8 @@ export function TaskListSectionHeading(props: {
 }): ReactNode {
   const { heading } = props;
   const word = useSectionHostWord(heading.hostId);
-  // One text run for a screen reader ("Personal, 5 open"): the drawn parts
-  // are separate boxes, which it would read with a gap before the comma.
-  const spoken = [heading.title, `${String(props.count)} open`, word]
+  // One text run for a screen reader ("Factories, 3", "Personal, 5").
+  const spoken = [heading.title, String(props.count), word]
     .filter((part) => part !== null)
     .join(", ");
   return (
@@ -78,7 +87,7 @@ export function TaskListSectionHeading(props: {
 function useSectionHostWord(hostId: string | null): string | null {
   const lease = useHostLease(hostId);
   const health =
-    hostId === null ? null : hostHealthOf(lease?.status ?? null, null);
+    hostId === null ? null : hostHealthOf(lease?.status ?? null, false);
   return health === "pending" || health === "down"
     ? HOST_HEALTH_WORD[health]
     : null;

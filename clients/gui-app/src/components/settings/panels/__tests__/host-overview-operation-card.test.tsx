@@ -15,7 +15,15 @@ vi.mock("@/components/settings/host-scope/use-host-scope", async () => {
   const { hostScopeFixture } =
     await import("@/components/settings/host-scope/host-scope-fixture");
   return {
+    WINDOW_HOST_SELECTION: {
+      scopedHostId: null,
+      setScopedHostId: () => undefined,
+      defaultsToFirstHost: false,
+    },
     useHostScope: () => hostScopeFixture(scopeOverrides.current),
+    // The Overview's upgrade card counts the window's computers through the
+    // scope for the window's own selection.
+    useHostScopeFor: () => hostScopeFixture(scopeOverrides.current),
   };
 });
 
@@ -92,6 +100,8 @@ import {
   HOST_UPDATE_COMPLETE_ACKNOWLEDGE_MS,
   useHostUpdateBannerStore,
 } from "@/stores/settings/host-update-banner-store";
+import { ConfigurationSourceContext } from "@/components/settings/environment/configuration-source";
+import { teamConfigSource } from "@/components/settings/panels/__tests__/team-config-source-fixture";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { HostSettingsPanel } from "@/components/settings/panels/host-settings-panel";
 import {
@@ -2210,6 +2220,46 @@ describe("HostOverviewOperationCard — onForceRestart (attempt park)", () => {
     await screen.findByTestId("host-overview-operation-force-restart");
   });
 
+  it("an attempt park on a team's computer offers a viewer no Force restart…", async () => {
+    let installationReads = 0;
+    const fixture = buildOverviewHostFixture({
+      hostId: "host-a",
+      isLocalMachine: true,
+      hostVersion: "1.5.0",
+      overrideHandlers: {
+        "host.status": () => attemptParkStatus(2),
+        "host.getInstallationInfo": () => {
+          installationReads += 1;
+          return { status: "unmanaged" as const };
+        },
+      },
+    });
+    recordNegotiatedHostMethods("host-a", ALL_OVERVIEW_METHODS);
+    hostBindingMock.current = bindingWith(fixture.client);
+    scopeOverrides.current = scopeFrom("host-a", fixture);
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: 0 } },
+    });
+    render(
+      <ConfigurationSourceContext.Provider value={teamConfigSource("viewer")}>
+        <QueryClientProvider client={queryClient}>
+          <RunnerHostProvider runnerHost={makeRunnerHost()}>
+            <HostSettingsPanel />
+          </RunnerHostProvider>
+        </QueryClientProvider>
+      </ConfigurationSourceContext.Provider>,
+    );
+
+    await screen.findByTestId("host-overview-operation-card");
+    await waitFor(() => {
+      expect(installationReads).toBeGreaterThan(0);
+      expect(queryClient.isFetching()).toBe(0);
+    });
+    expect(
+      screen.queryByTestId("host-overview-operation-force-restart"),
+    ).toBeNull();
+  });
+
   it("an attempt park with an OBSERVED staged wait offers no Force restart… - Restart cannot activate a stage", async () => {
     // The staged wait is a LEGACY fact from the records, independent of
     // this attempt's own park - Force restart would relaunch the host
@@ -2400,11 +2450,13 @@ describe("HostOverviewOperationCard — a work park under an unmet CLI floor", (
     scopeOverrides.current = scopeFrom("host-a", fixture);
     renderPanel();
 
-    // Wait for the REGION to have found the floor before reading the card:
-    // the remedy row is the observable that says the summary walk finished and
-    // `updates.cliFloor` is populated, and until it is the card is legitimately
-    // still showing the count. The remedy row and its "Show installation
-    // help" button are the answer card's, on Updates.
+    // While Overview is active, the operation card itself exposes the
+    // installation help button beside the CLI-floor sentence so the user
+    // does not have to hunt for the Updates tab first.
+    await screen.findByTestId("host-overview-operation-installation-help");
+
+    // Once on Updates, the Updates answer card owns "Show installation help"
+    // so the notice strip drops its duplicate button.
     await selectHostOverviewTab("updates");
     await screen.findByText(
       "Traycer couldn't determine how its command-line tools were installed on host-a.",
@@ -2416,6 +2468,9 @@ describe("HostOverviewOperationCard — a work park under an unmet CLI floor", (
         "Update waits for Traycer's command-line tools to be updated — see installation help",
       );
     });
+    expect(
+      screen.queryByTestId("host-overview-operation-installation-help"),
+    ).toBeNull();
     // The affordance the sentence points at is genuinely on screen. Without
     // this the pin would pass for a sentence sending people to a button the
     // floor gate never rendered.

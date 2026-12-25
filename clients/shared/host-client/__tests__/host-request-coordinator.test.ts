@@ -1,5 +1,6 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
+import { hostRpcRegistry } from "@traycer/protocol/host/registry";
 import {
   defineRpcContract,
   defineUpgradePath,
@@ -214,6 +215,66 @@ function makeCoordinator(): HostRequestCoordinator<typeof registry> {
 }
 
 describe("HostRequestCoordinator", () => {
+  it.each([false, true])(
+    "preserves providers.list scheduling with forced auth refresh %s",
+    async (forceAuthRefresh) => {
+      const coordinator = new HostRequestCoordinator({
+        registry: hostRpcRegistry,
+        schedulingPolicy: {
+          modeFor: () => (forceAuthRefresh ? "fifo" : "latest"),
+          joinResponseTimeoutMs: () => null,
+        },
+      });
+      const requestAuthority = authority("host-a", "user-a");
+      const authorityDomain = domain("same");
+      const started: string[] = [];
+
+      const send = (id: string) => {
+        const reached = Promise.withResolvers<void>();
+        const answer =
+          Promise.withResolvers<
+            ResponseOfMethod<typeof hostRpcRegistry, "providers.list">
+          >();
+        const result = coordinator.request({
+          hostId: "host-a",
+          userId: "user-a",
+          method: "providers.list",
+          params: { native: null, forceAuthRefresh },
+          copyReadRetryId: forceAuthRefresh ? id : undefined,
+          authority: requestAuthority,
+          authorityDomain,
+          signal: undefined,
+          execute: () => {
+            started.push(id);
+            reached.resolve();
+            return answer.promise;
+          },
+        });
+        return { result, reached: reached.promise, answer };
+      };
+
+      const first = send("first");
+      const second = send("second");
+      const third = send("third");
+      expect(started).toEqual(["first"]);
+      first.answer.resolve({ providers: [], native: null });
+      await second.reached;
+      expect(started).toEqual(["first", "second"]);
+      const secondAnswer = { providers: [], native: null };
+      second.answer.resolve(secondAnswer);
+      if (forceAuthRefresh) {
+        await third.reached;
+        third.answer.resolve({ providers: [], native: null });
+        expect(started).toEqual(["first", "second", "third"]);
+      } else {
+        expect(await third.result).toBe(secondAnswer);
+        expect(started).toEqual(["first", "second"]);
+      }
+      await Promise.all([first.result, second.result, third.result]);
+      coordinator.dispose();
+    },
+  );
+
   it("isolates latest reads selected with different caller contracts", async () => {
     const coordinator = makeCoordinator();
     const legacy = deferred<{ value: string; detail?: string }>();
@@ -957,5 +1018,181 @@ describe("a join request after the active job was aborted", () => {
     expect(started).toHaveLength(2);
     executions[1].resolve({ value: "new" });
     await expect(second).resolves.toEqual({ value: "new" });
+  });
+});
+
+describe("HostRequestCoordinator newest scheduling", () => {
+  interface Sent {
+    readonly signal: AbortSignal;
+    readonly answer: Deferred<{ value: string }>;
+  }
+
+  /** A coordinator whose every request is `newest`, and what it has sent. */
+  function newest() {
+    const coordinator = new HostRequestCoordinator({
+      registry,
+      schedulingPolicy: {
+        modeFor: () => "newest",
+        joinResponseTimeoutMs: () => null,
+      },
+    });
+    const sent: Sent[] = [];
+    const send = (
+      requestAuthority: HostRequestAuthority,
+      authorityDomain: HostRequestAuthorityDomain,
+    ) =>
+      submit(
+        coordinator,
+        "fifo.command",
+        { value: 1 },
+        requestAuthority,
+        authorityDomain,
+        (captured) => {
+          const answer = deferred<{ value: string }>();
+          sent.push({ signal: captured.abortSignal, answer });
+          return answer.promise;
+        },
+      );
+    return { coordinator, sent, send };
+  }
+
+  const out = (sent: readonly Sent[]): boolean[] =>
+    sent.map(({ signal }) => !signal.aborted);
+
+  it("sends each request at once, keeps only the last out, and answers every caller with its answer", async () => {
+    const { sent, send } = newest();
+    const requestAuthority = authority("host-a", "user-a");
+    const requestDomain = domain("same");
+
+    const requests = Array.from({ length: 20 }, (_, index) => {
+      const request = send(requestAuthority, requestDomain);
+      expect(sent).toHaveLength(index + 1);
+      expect(out(sent).filter(Boolean)).toHaveLength(1);
+      return request;
+    });
+    sent[19].answer.resolve({ value: "last" });
+
+    await expect(Promise.all(requests)).resolves.toEqual(
+      Array.from({ length: 20 }, () => ({ value: "last" })),
+    );
+  });
+
+  it("takes one listener off a caller's signal per replacement", async () => {
+    const { coordinator, sent, send } = newest();
+    const caller = new AbortController();
+    const removed = vi.spyOn(caller.signal, "removeEventListener");
+    const requestAuthority = authority("host-a", "user-a");
+    const requestDomain = domain("same");
+    const first = coordinator.request({
+      hostId: "host-a",
+      userId: "user-a",
+      method: "fifo.command",
+      params: { value: 1 },
+      authority: requestAuthority,
+      authorityDomain: requestDomain,
+      signal: caller.signal,
+      execute: () => deferred<{ value: string }>().promise,
+    });
+    const later = Array.from({ length: 20 }, () =>
+      send(requestAuthority, requestDomain),
+    );
+    sent[19].answer.resolve({ value: "last" });
+    await Promise.all([first, ...later]);
+
+    // Once for each replacement, and once as the caller is answered.
+    expect(removed).toHaveBeenCalledTimes(21);
+  });
+
+  it("aborts a request once its only caller leaves, though it was sent as the last one was answered", async () => {
+    const { coordinator, sent, send } = newest();
+    const requestAuthority = authority("host-a", "user-a");
+    const requestDomain = domain("same");
+    const caller = new AbortController();
+    let nextSignal: AbortSignal | null = null;
+    // The next request goes out before the answered one has ended.
+    const next = send(requestAuthority, requestDomain).then(() =>
+      coordinator.request({
+        hostId: "host-a",
+        userId: "user-a",
+        method: "fifo.command",
+        params: { value: 1 },
+        authority: requestAuthority,
+        authorityDomain: requestDomain,
+        signal: caller.signal,
+        execute: ({ abortSignal }) => {
+          nextSignal = abortSignal;
+          return deferred<{ value: string }>().promise;
+        },
+      }),
+    );
+    sent[0].answer.resolve({ value: "first" });
+    await flush();
+    expect(nextSignal).toHaveProperty("aborted", false);
+
+    caller.abort();
+
+    await expect(next).rejects.toMatchObject({ reason: "waiter-cancelled" });
+    expect(nextSignal).toHaveProperty("aborted", true);
+  });
+
+  it("ignores a replaced request's answer", async () => {
+    const { sent, send } = newest();
+    const requestAuthority = authority("host-a", "user-a");
+    const requestDomain = domain("same");
+    const first = send(requestAuthority, requestDomain);
+    const second = send(requestAuthority, requestDomain);
+
+    sent[0].answer.resolve({ value: "old" });
+    await flush();
+    sent[1].answer.resolve({ value: "new" });
+
+    await expect(Promise.all([first, second])).resolves.toEqual([
+      { value: "new" },
+      { value: "new" },
+    ]);
+  });
+
+  it("fails every caller when the newest request fails", async () => {
+    const { sent, send } = newest();
+    const requestAuthority = authority("host-a", "user-a");
+    const requestDomain = domain("same");
+    const first = send(requestAuthority, requestDomain);
+    const second = send(requestAuthority, requestDomain);
+    const failure = new Error("unreachable");
+
+    sent[1].answer.reject(failure);
+
+    await expect(first).rejects.toBe(failure);
+    await expect(second).rejects.toBe(failure);
+  });
+
+  it("does not hand an earlier sign-in's callers to a new sign-in's request", async () => {
+    const { sent, send } = newest();
+    const old = send(authority("host-a", "user-a"), domain("old"));
+    const current = send(authority("host-a", "user-a"), domain("new"));
+
+    await expect(old).rejects.toMatchObject({
+      reason: "authority-superseded",
+    });
+    sent[1].answer.resolve({ value: "current" });
+    await expect(current).resolves.toEqual({ value: "current" });
+  });
+
+  it("aborts the request that is out with its computer", async () => {
+    const { coordinator, sent, send } = newest();
+    const requestAuthority = authority("host-a", "user-a");
+    const requestDomain = domain("same");
+    const first = send(requestAuthority, requestDomain);
+    const second = send(requestAuthority, requestDomain);
+
+    coordinator.abortHost("host-a");
+
+    expect(out(sent)).toEqual([false, false]);
+    await expect(first).rejects.toMatchObject({
+      reason: "authority-superseded",
+    });
+    await expect(second).rejects.toMatchObject({
+      reason: "authority-superseded",
+    });
   });
 });

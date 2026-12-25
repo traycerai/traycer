@@ -1,5 +1,6 @@
 import {
   applyDraftEntryOperation,
+  recordOwnerlessClaim,
   type DraftEntryOperation,
 } from "@traycer-clients/shared/draft-entry-operations";
 import type {
@@ -18,6 +19,7 @@ import {
   removeFromDeviceList,
 } from "./device-preference-lists";
 import { ALL_NOTIFICATION_CATEGORIES } from "@/lib/notifications/notification-category";
+import { ALL_NOTIFICATION_SEVERITIES } from "@/lib/notifications/notification-severity";
 import { applyThemeLibraryOperation } from "@/lib/themes/theme-library-operations";
 import {
   addWorkspaceFolders,
@@ -144,15 +146,28 @@ function isThemeOperation(
   return operation.kind.startsWith("theme-");
 }
 
+function currentDeviceList(
+  state: PreferenceFieldRecord,
+  listName: ListOperation["list"],
+  field: string,
+): readonly DevicePreferenceListItem[] {
+  if (!Array.isArray(state[field])) {
+    if (listName === "notification-categories") {
+      return [...ALL_NOTIFICATION_CATEGORIES];
+    }
+    if (listName === "notification-severities") {
+      return [...ALL_NOTIFICATION_SEVERITIES];
+    }
+  }
+  return listOf(state[field]);
+}
+
 function applyListOperation(
   state: PreferenceFieldRecord,
   operation: ListOperation,
 ): StateResult {
   const { field } = DEVICE_PREFERENCE_LISTS[operation.list];
-  const list =
-    operation.list === "notification-categories" && !Array.isArray(state[field])
-      ? [...ALL_NOTIFICATION_CATEGORIES]
-      : listOf(state[field]);
+  const list = currentDeviceList(state, operation.list, field);
   switch (operation.kind) {
     case "list-add": {
       const added = addToDeviceList(list, operation.item, operation.list);
@@ -185,100 +200,16 @@ function claimed(
     : { kind: "refused", reason: CLAIM_TAKEN };
 }
 
-function recordOrEmpty(
-  value: PreferenceFieldValue | undefined,
-): PreferenceFieldRecord {
-  return isFieldRecord(value) ? value : {};
-}
-
-function applyArtifactRead(
-  state: PreferenceFieldRecord,
-  {
-    epicId,
-    seedAt,
-    artifacts,
-  }: Extract<StateOperation, { kind: "artifact-read" }>,
-): StateResult {
-  const seeds = recordOrEmpty(state.seedAtByEpic);
-  // Only the first window opening this task establishes its baseline.
-  if (seedAt !== null && Object.hasOwn(seeds, epicId))
-    return { kind: "state", state };
-  const seen = recordOrEmpty(state.lastSeenByArtifact);
-  const entries = { ...recordOrEmpty(seen[epicId]) };
-  for (const { id, updatedAt } of artifacts) {
-    const previous = entries[id];
-    if (typeof previous !== "number" || previous < updatedAt)
-      entries[id] = updatedAt;
-  }
-  return {
-    kind: "state",
-    state: {
-      ...state,
-      ...(seedAt !== null && { seedAtByEpic: { ...seeds, [epicId]: seedAt } }),
-      lastSeenByArtifact: { ...seen, [epicId]: entries },
-    },
-  };
-}
-
-function applyArtifactFilter(
-  state: PreferenceFieldRecord,
-  { epicId, change }: Extract<StateOperation, { kind: "artifact-filter" }>,
-): StateResult {
-  const filters = { ...recordOrEmpty(state.artifactFilterByEpicId) };
-  if (change.field === "clear") {
-    delete filters[epicId];
-    const sorts = { ...recordOrEmpty(state.artifactSortByEpicId) };
-    delete sorts[epicId];
-    return {
-      kind: "state",
-      state: {
-        ...state,
-        artifactFilterByEpicId: filters,
-        ...(change.resetSort && { artifactSortByEpicId: sorts }),
-      },
-    };
-  }
-  const current = recordOrEmpty(filters[epicId]);
-  const next: {
-    statuses: readonly PreferenceFieldValue[];
-    kinds: readonly PreferenceFieldValue[];
-    read: PreferenceFieldValue;
-  } = {
-    statuses: Array.isArray(current.statuses) ? current.statuses : [],
-    kinds: Array.isArray(current.kinds) ? current.kinds : [],
-    read: current.read ?? "all",
-  };
-  if (change.field === "read") next.read = change.read;
-  else {
-    const items = next[change.field];
-    if (change.included && !items.includes(change.item))
-      next[change.field] = [...items, change.item];
-    if (!change.included)
-      next[change.field] = items.filter(
-        (item: PreferenceFieldValue) => item !== change.item,
-      );
-  }
-  if (next.kinds.length || next.statuses.length || next.read !== "all")
-    filters[epicId] = next;
-  else delete filters[epicId];
-  return {
-    kind: "state",
-    state: { ...state, artifactFilterByEpicId: filters },
-  };
-}
-
 function applyRecordOperation(
   state: PreferenceFieldRecord,
-  operation: Exclude<
-    StateOperation,
-    ListOperation | { kind: "artifact-read" | "artifact-filter" }
-  >,
+  operation: Exclude<StateOperation, ListOperation>,
 ): StateResult {
   switch (operation.kind) {
     case "notification-filters-reset":
       return withFields(state, {
         unreadOnly: false,
         categories: [...ALL_NOTIFICATION_CATEGORIES],
+        severities: [...ALL_NOTIFICATION_SEVERITIES],
       });
     case "workspace-folders-add":
       return withFields(state, {
@@ -371,7 +302,10 @@ function applyRecordOperation(
 function isDraftOperation(
   operation: DevicePreferenceOperation,
 ): operation is DraftEntryOperation {
-  return operation.kind === "draft-fences-move";
+  return (
+    operation.kind === "draft-fences-move" ||
+    operation.kind === "drafts-claim-ownerless"
+  );
 }
 
 function isListOperation(
@@ -384,10 +318,6 @@ function applyToState(
   state: PreferenceFieldRecord,
   operation: StateOperation,
 ): StateResult {
-  if (operation.kind === "artifact-read")
-    return applyArtifactRead(state, operation);
-  if (operation.kind === "artifact-filter")
-    return applyArtifactFilter(state, operation);
   return isListOperation(operation)
     ? applyListOperation(state, operation)
     : applyRecordOperation(state, operation);
@@ -395,6 +325,31 @@ function applyToState(
 
 function sameJson(left: unknown, right: unknown): boolean {
   return JSON.stringify(left) === JSON.stringify(right);
+}
+
+function applyDraftDeviceOperation(
+  record: PreferenceFieldRecord | null,
+  version: number,
+  operation: Extract<
+    DevicePreferenceOperation,
+    {
+      readonly kind:
+        | "draft-entry-if-missing"
+        | "draft-fences-move"
+        | "drafts-claim-ownerless";
+    }
+  >,
+): PreferenceOperationOutcome {
+  if (operation.kind === "drafts-claim-ownerless") {
+    const existing = recordOwnerlessClaim(record);
+    if (existing !== null && existing !== operation.owner) {
+      return { kind: "refused", reason: CLAIM_TAKEN };
+    }
+  }
+  const next = applyDraftEntryOperation(record, operation);
+  return next === null
+    ? { kind: "unchanged" }
+    : { kind: "applied", record: { ...next, version } };
 }
 
 /**
@@ -420,10 +375,7 @@ export function applyDevicePreferenceOperation(
     typeof record?.version === "number" ? record.version : version;
   if (current > version) return { kind: "refused", reason: "newer-record" };
   if (isDraftOperation(operation)) {
-    const next = applyDraftEntryOperation(record, operation);
-    return next === null
-      ? { kind: "unchanged" }
-      : { kind: "applied", record: { ...next, version } };
+    return applyDraftDeviceOperation(record, version, operation);
   }
   const state = isFieldRecord(record?.state) ? record.state : {};
   const result = applyToState(state, operation);

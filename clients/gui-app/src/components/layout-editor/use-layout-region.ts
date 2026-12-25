@@ -1,13 +1,6 @@
-import {
-  useCallback,
-  useContext,
-  useEffect,
-  useRef,
-  type RefObject,
-} from "react";
-import { ChatStatusReadOnlyContext } from "@/components/chat/chat-status-capabilities";
+import { use, useCallback, useEffect, useRef, type RefObject } from "react";
 import { useEpicViewTabId } from "@/components/epic-canvas/view-tab-context";
-import { usePaneVisible } from "@/components/epic-tabs/pane-visibility-context";
+import { PaneVisibilityContext } from "@/components/epic-tabs/pane-visibility-context";
 import { useRegionValues } from "@/lib/layout-overrides";
 import { regionValuesHidden } from "@/lib/layout/layout-values";
 import { canvasOrderGroupForRegion } from "@/lib/layout/layout-arrangement";
@@ -37,13 +30,18 @@ import {
  *
  * NAMING the element is a separate lifetime from registering it (L-129). The
  * name - `data-layout-region`, plus the instance it belongs to - is on the
- * element for as long as the element is a visible region, session or not,
- * because a right-click has to be able to say which region it landed on while
- * the user is only using the app (L-19): the cluster menu resolves the region
- * from the DOM under the pointer, and with the name gated on a session every
- * pixel of every cluster answered "nothing customizable here". Everything the
- * EDITOR needs - the registry entry, the drag group, the decoration - stays
- * gated on the session exactly as before.
+ * element for as long as the element is a region, session or not, because a
+ * right-click has to be able to say which region it landed on while the user is
+ * only using the app (L-19): the cluster menu resolves the region from the DOM
+ * under the pointer, and with the name gated on a session every pixel of every
+ * cluster answered "nothing customizable here". Everything the EDITOR needs -
+ * the registry entry, the drag group, the decoration - is gated on the session,
+ * and on the pane being the one shown.
+ *
+ * A hidden pane's copy keeps its name (L-109). Every lookup by name starts from
+ * the element under the pointer and goes up (`closest`), and a hidden pane is
+ * never under the pointer. Outside a session nothing here depends on which pane
+ * is shown, so changing panes draws no region again.
  */
 export function useLayoutRegion(input: {
   regionId: RegionId;
@@ -62,9 +60,10 @@ export function useLayoutRegion(input: {
 } {
   const { regionId, instanceId } = input;
   const viewTabId = useEpicViewTabId();
-  const visible = usePaneVisible();
-  const readOnly = useContext(ChatStatusReadOnlyContext);
   const editing = useLayoutEditorStore((state) => state.session !== null);
+  // Read only in a session, so that a pane shown or hidden outside one does not
+  // draw its regions again.
+  const registers = editing && use(PaneVisibilityContext);
   const ghost = useRegionGhost(regionId);
   const nodeRef = useRef<HTMLElement | null>(null);
   const registered = useRef<RegionInstance | null>(null);
@@ -79,15 +78,14 @@ export function useLayoutRegion(input: {
   const sync = useCallback(() => {
     const previous = registered.current;
     const state = useLayoutEditorStore.getState();
-    const node = readOnly ? null : nodeRef.current;
+    const node = nodeRef.current;
     const sceneId = viewTabId ?? "shell";
     const key = `${regionId}@${sceneId}:${instanceId ?? "-"}`;
-    // A hidden pane's copy is named no more than it is registered (L-109): it
-    // cannot be pointed at, and naming it would put a second element with the
-    // same region name in the document for `closest` to find.
-    if (node === null || !visible) unnameNode(named);
+    if (node === null) unnameNode(named);
     else nameNode(named, node, regionId, instanceId);
-    const wanted = state.session !== null && node !== null && visible;
+    // The store is asked as well: it ends a session before this hook is drawn
+    // again, and the registration must not outlive it.
+    const wanted = state.session !== null && node !== null && registers;
     // Idempotent, because it runs twice on mount by construction: the `ref`
     // callback fires before effects, and the mount effect below has to run it
     // too for the case the ref callback cannot see (a pane becoming visible, a
@@ -129,7 +127,7 @@ export function useLayoutRegion(input: {
     state.registerInstance(instance);
     flag(node, "data-ghost", ghostRef.current);
     decorate(instance);
-  }, [regionId, instanceId, viewTabId, visible, readOnly]);
+  }, [regionId, instanceId, viewTabId, registers]);
 
   const ref = useCallback(
     (node: HTMLElement | null) => {
@@ -186,7 +184,7 @@ export function useLayoutRegion(input: {
     flag(node, "data-ghost", ghost);
   }, [ghost]);
 
-  return { ref, editing: editing && !readOnly, ghost };
+  return { ref, editing, ghost };
 }
 
 /**
@@ -203,12 +201,11 @@ export function useLayoutRegion(input: {
  * state word instead (4.9): a preview may not start work.
  */
 export function useRegionGhost(regionId: RegionId): boolean {
-  const readOnly = useContext(ChatStatusReadOnlyContext);
   const hidden = regionValuesHidden(useRegionValues(regionId));
   const requested = useLayoutEditorStore((state) =>
     regionGhostRequested(state, regionId),
   );
-  return !readOnly && hidden && requested;
+  return hidden && requested;
 }
 
 /**

@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { writeCredentialsFile } from "@traycer/protocol/config/credentials";
+import { writeManagedCliAuthMode } from "@traycer/protocol/config/managed-cli-auth";
 import { defaultShellArgs } from "@traycer/protocol/config/store";
 import { hostOsOfPlatform } from "@traycer/protocol/host/environment/host-os";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -11,10 +12,11 @@ const h = vi.hoisted(() => ({
   home: "",
   isAgentSession: vi.fn(),
   runByDesktop: vi.fn(),
-  resolveHostAuth: vi.fn(),
   resolveEndpoint: vi.fn(),
   actualResolveEndpoint: vi.fn(),
   callHostRpcAtResolvedEndpoint: vi.fn(),
+  callHostRpc: vi.fn(),
+  actualCallHostRpc: vi.fn(),
 }));
 
 vi.mock("node:os", async (importActual) => {
@@ -41,18 +43,15 @@ vi.mock("../../host/update-contender", async (importActual) => {
     await importActual<typeof import("../../host/update-contender")>();
   return { ...actual, runByDesktop: h.runByDesktop };
 });
-vi.mock("../../internal/host-auth", async (importActual) => {
-  const actual =
-    await importActual<typeof import("../../internal/host-auth")>();
-  return { ...actual, resolveHostAuth: h.resolveHostAuth };
-});
 vi.mock("../../internal/host-rpc", async (importActual) => {
   const actual = await importActual<typeof import("../../internal/host-rpc")>();
   h.actualResolveEndpoint.mockImplementation(actual.resolveEndpoint);
+  h.actualCallHostRpc.mockImplementation(actual.callHostRpc);
   return {
     ...actual,
     resolveEndpoint: h.resolveEndpoint,
     callHostRpcAtResolvedEndpoint: h.callHostRpcAtResolvedEndpoint,
+    callHostRpc: h.callHostRpc,
   };
 });
 
@@ -62,6 +61,7 @@ import {
   hostDevIdentityEnrollmentRecordPath,
   hostDevIdentityPoolRoot,
   hostEnrollmentRecordPath,
+  hostHomeDir,
   hostPidMetadataPath,
   cliCredentialsPath,
 } from "../../store/paths";
@@ -88,11 +88,12 @@ import { buildConfigShellAddCommand } from "../config-shell-add";
 import { buildConfigShellRemoveCommand } from "../config-shell-remove";
 import { buildConfigShellRevertArgsCommand } from "../config-shell-revert-args";
 import { configShellGetCommand } from "../config-shell-get";
+import { configShellListCommand } from "../config-shell-list";
 import { configShellResetCommand } from "../config-shell-reset";
 import { buildConfigShellSetCommand } from "../config-shell-set";
+import { signedOutCliError } from "../../internal/host-door-words";
+import type { CommandFn } from "../../runner/runner";
 import { makeCtx } from "./command-test-helpers";
-import { createAuthenticatedUserFixture } from "../../../../shared/test-fixtures/authenticated-user";
-import type { AuthenticatedUser } from "@traycer/protocol/auth";
 
 interface FetchCall {
   readonly method: string;
@@ -101,7 +102,6 @@ interface FetchCall {
   readonly expectedHostId: string | null;
 }
 
-const IDENTITY_PATH = "/api/v3/user/negotiated";
 const HOSTS_PATH =
   "/api/v3/hosts?include=binding,owner,remoteAccess,sandboxState";
 const VARIABLE_ROWS_PATH =
@@ -116,10 +116,6 @@ let shellRows: readonly Record<string, unknown>[];
 let hostPlacements: readonly Record<string, unknown>[];
 let responseOverrides: Map<string, Response>;
 let responseSequences: Map<string, Response[]>;
-/** What the identity route answers; it honours the request's own signal. */
-let identityAnswer: (
-  signal: AbortSignal | null | undefined,
-) => Promise<Response>;
 
 const signedInCredentials = {
   token: "test-token",
@@ -143,17 +139,19 @@ beforeEach(async () => {
   h.home = await mkdtemp(join(tmpdir(), "traycer-cli-env-direct-"));
   h.isAgentSession.mockReset().mockReturnValue(false);
   h.runByDesktop.mockReset().mockReturnValue(false);
-  h.resolveHostAuth.mockReset().mockResolvedValue(null);
   hostNotRunning();
   h.callHostRpcAtResolvedEndpoint.mockReset();
+  h.callHostRpc
+    .mockReset()
+    .mockImplementation((method: string, params: unknown) =>
+      h.actualCallHostRpc(method, params),
+    );
   calls = [];
   variableRows = [];
   shellRows = [];
-  hostPlacements = [{ hostId: "host-test-1", environmentId: "env-test-1" }];
+  hostPlacements = [personsComputer("env-test-1")];
   responseOverrides = new Map();
   responseSequences = new Map();
-  identityAnswer = async () =>
-    Response.json({ error: "not found" }, { status: 404 });
   vi.stubGlobal(
     "fetch",
     vi.fn(async (input: RequestInfo | URL, init: RequestInit | undefined) => {
@@ -184,9 +182,6 @@ beforeEach(async () => {
         return sequenced;
       if (method === "GET" && `${url.pathname}${url.search}` === HOSTS_PATH) {
         return Response.json({ hosts: hostPlacements });
-      }
-      if (method === "GET" && url.pathname === IDENTITY_PATH) {
-        return identityAnswer(init?.signal);
       }
       if (method === "POST" && url.pathname === "/api/v3/auth/refresh") {
         return Response.json(
@@ -263,6 +258,13 @@ beforeEach(async () => {
   );
 });
 
+/** This computer's row in the host list, owned by the person signed in. */
+function personsComputer(
+  environmentId: string | null,
+): Record<string, unknown> {
+  return { hostId: "host-test-1", environmentId, owner: { kind: "user" } };
+}
+
 /** No host answers: asking for one fails as it does when none is running. */
 function hostNotRunning(): void {
   h.resolveEndpoint.mockReset().mockRejectedValue(
@@ -302,11 +304,6 @@ function runHost(
   hostId: string,
   answers: Readonly<Record<string, unknown>>,
 ): void {
-  h.resolveHostAuth.mockResolvedValue({
-    token: "host-test-token",
-    authnBaseUrl: "https://authn.test.invalid",
-    userId: "user-test-1",
-  });
   h.resolveEndpoint.mockResolvedValue({
     hostId,
     websocketUrl: "ws://127.0.0.1:4321/rpc",
@@ -335,55 +332,6 @@ function hostRefusal(method: string): HostRpcError {
     requestId: "request-1",
     method,
     fatalDetails: null,
-  });
-}
-
-function teamSubscription(
-  teamId: string,
-  slug: string,
-): AuthenticatedUser["teamSubscriptions"][number] {
-  const { userSubscription } = createAuthenticatedUserFixture(undefined);
-  return {
-    ...userSubscription,
-    credit: {
-      id: "credit-test-1",
-      userId: signedInCredentials.user.id,
-      customerId: userSubscription.customerId,
-      bonusCredits: 0,
-      consumedFromPlan: 0,
-      consumedFromBonus: 0,
-      lastResetAt: new Date("2024-01-01T00:00:00Z"),
-      orgId: teamId,
-    },
-    team: {
-      id: teamId,
-      slug,
-      avatarUrl: null,
-      privacyMode: false,
-      createdAt: new Date("2024-01-01T00:00:00Z"),
-      updatedAt: new Date("2024-01-01T00:00:00Z"),
-    },
-    bundleSummary: { bundleTotal: 0, bundleConsumed: 0, bundleRemaining: 0 },
-    totalPlanCredits: 0,
-    hasActiveBundle: false,
-  };
-}
-
-/** The signed-in user's record, as the negotiated identity route serves it. */
-function identityRecord(overrides: Partial<AuthenticatedUser>): Response {
-  const user = createAuthenticatedUserFixture({
-    ...overrides,
-    user: {
-      ...createAuthenticatedUserFixture(undefined).user,
-      id: signedInCredentials.user.id,
-    },
-  });
-  return new Response(JSON.stringify(user), {
-    status: 200,
-    headers: {
-      "content-type": "application/json",
-      "x-traycer-user-record-version": "3.0",
-    },
   });
 }
 
@@ -519,126 +467,25 @@ describe("config env direct environment storage", () => {
     expect(await configFileContents()).toBe(before);
   });
 
-  describe("a refused unset of an environment variable", () => {
-    const TEAM_ID = "team-test-1";
-
-    async function refusedUnset(): Promise<unknown> {
-      await signInAndEnroll();
-      variableRows = [
-        {
-          key: "SHARED",
-          os: "any",
-          value: { value: "environment" },
-          revision: 1,
-        },
-      ];
-      const before = await configFileContents();
-      const error = await buildConfigEnvUnsetCommand({ key: "SHARED" })(
-        makeCtx(),
-      ).catch((value: unknown) => value);
-      expect(await configFileContents()).toBe(before);
-      expect(h.callHostRpcAtResolvedEndpoint).not.toHaveBeenCalled();
-      return error;
-    }
-
-    function refusalOf(page: string): { message: string; exitCode: number } {
-      return {
-        message: `Change this in ${page}, or use config env delete --key SHARED.`,
-        exitCode: 1,
-      };
-    }
-
-    function refreshCalls(): FetchCall[] {
-      return calls.filter(
-        (call) =>
-          call.method === "POST" && call.path === "/api/v3/auth/refresh",
-      );
-    }
-
-    const settingsPages: readonly (readonly [
-      string,
-      Partial<AuthenticatedUser>,
-      string,
-    ])[] = [
-      [
-        "Personal when the user's personal environment is the target",
-        { environments: { personal: "env-test-1", teams: [] } },
-        "Settings ▸ Personal",
-      ],
-      [
-        "the team's slug when a team subscription names one",
-        {
-          environments: {
-            personal: null,
-            teams: [{ teamId: TEAM_ID, environmentId: "env-test-1" }],
-          },
-          teamSubscriptions: [teamSubscription(TEAM_ID, "acme")],
-        },
-        "Settings ▸ acme",
-      ],
-      [
-        "your team when the team has no subscription slug",
-        {
-          environments: {
-            personal: null,
-            teams: [{ teamId: TEAM_ID, environmentId: "env-test-1" }],
-          },
-        },
-        "Settings ▸ your team",
-      ],
-      [
-        "Settings alone when the user does not list the environment",
-        { environments: { personal: "env-other", teams: [] } },
-        "Settings",
-      ],
+  it("saves an unset over a shared value and reads it back over the local file", async () => {
+    await signInAndEnroll();
+    await setEnvOverride("SHARED", "local");
+    variableRows = [
+      { key: "SHARED", os: null, value: { value: "environment" }, revision: 1 },
     ];
-
-    it.each(settingsPages)("names %s", async (_name, record, page) => {
-      identityAnswer = async () => identityRecord(record);
-
-      expect(await refusedUnset()).toMatchObject(refusalOf(page));
-      expect(refreshCalls()).toHaveLength(0);
+    const before = await configFileContents();
+    await buildConfigEnvUnsetCommand({ key: "SHARED" })(makeCtx());
+    expect(lastCall("PUT", VARIABLE_ITEM_PATH)?.body).toEqual({
+      key: "SHARED",
+      os: null,
+      value: { value: null },
+      revision: 1,
+      upload: null,
     });
-
-    it("names Settings alone, without a refresh, when the identity read is rejected", async () => {
-      identityAnswer = async () =>
-        Response.json({ error: "unauthorized" }, { status: 401 });
-
-      expect(await refusedUnset()).toMatchObject(refusalOf("Settings"));
-      expect(refreshCalls()).toHaveLength(0);
-    });
-
-    it("names Settings alone after 3 seconds when the identity read stalls, and never refreshes", async () => {
-      const asked = Promise.withResolvers<void>();
-      identityAnswer = (signal) =>
-        new Promise<Response>((_resolve, reject) => {
-          asked.resolve();
-          signal?.addEventListener("abort", () => reject(signal.reason));
-        });
-      await signInAndEnroll();
-      variableRows = [
-        {
-          key: "SHARED",
-          os: "any",
-          value: { value: "environment" },
-          revision: 1,
-        },
-      ];
-      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-      try {
-        const pending = buildConfigEnvUnsetCommand({ key: "SHARED" })(
-          makeCtx(),
-        ).catch((value: unknown) => value);
-        await asked.promise;
-        await vi.advanceTimersByTimeAsync(3_000);
-
-        expect(await pending).toMatchObject(refusalOf("Settings"));
-        expect(refreshCalls()).toHaveLength(0);
-        expect(h.callHostRpcAtResolvedEndpoint).not.toHaveBeenCalled();
-      } finally {
-        vi.useRealTimers();
-      }
-    });
+    expect(
+      (await buildConfigEnvGetCommand({ key: "SHARED" })(makeCtx())).data,
+    ).toEqual({ key: "SHARED", value: null });
+    expect(await configFileContents()).toBe(before);
   });
 
   it("sets with a null or existing any-row revision without changing the shared file", async () => {
@@ -774,7 +621,7 @@ describe("config env direct environment storage", () => {
 
   it("uses the shared file when authn confirms the host is Local", async () => {
     await signInAndEnroll();
-    hostPlacements = [{ hostId: "host-test-1", environmentId: null }];
+    hostPlacements = [personsComputer(null)];
     await buildConfigEnvSetCommand({ key: "LOCAL_KEY", value: "local-value" })(
       makeCtx(),
     );
@@ -832,11 +679,6 @@ describe("config env direct environment storage", () => {
 
   it("refuses to save when the enrollment record is truncated", async () => {
     await signInAndEnroll();
-    h.resolveHostAuth.mockResolvedValue({
-      token: "host-test-token",
-      authnBaseUrl: "https://authn.test.invalid",
-      userId: "user-test-1",
-    });
     h.resolveEndpoint.mockResolvedValue({
       hostId: "host-test-1",
       websocketUrl: "ws://127.0.0.1:4321/rpc",
@@ -875,11 +717,6 @@ describe("config env direct environment storage", () => {
     async ({ environmentId }) => {
       await signInAndEnroll();
       hostPlacements = [{ hostId: "host-test-1", environmentId }];
-      h.resolveHostAuth.mockResolvedValue({
-        token: "host-test-token",
-        authnBaseUrl: "https://authn.test.invalid",
-        userId: "user-test-1",
-      });
       h.resolveEndpoint.mockResolvedValue({
         hostId: "host-test-1",
         websocketUrl: "ws://127.0.0.1:4321/rpc",
@@ -903,11 +740,6 @@ describe("config env direct environment storage", () => {
     await signInAndEnroll();
     await setEnvOverride("KEEP_FILE", "unchanged");
     const before = await configFileContents();
-    h.resolveHostAuth.mockResolvedValue({
-      token: "host-test-token",
-      authnBaseUrl: "https://authn.test.invalid",
-      userId: "user-test-1",
-    });
     h.resolveEndpoint.mockResolvedValue({
       hostId: "host-test-1",
       websocketUrl: "ws://127.0.0.1:4321/rpc",
@@ -967,7 +799,7 @@ describe("config env direct environment storage", () => {
     });
     await replaceStoredSignInOnHostsRead(
       Response.json({
-        hosts: [{ hostId: "host-test-1", environmentId: null }],
+        hosts: [personsComputer(null)],
       }),
     );
 
@@ -993,11 +825,6 @@ describe("config env direct environment storage", () => {
         throw new Error("offline");
       }),
     );
-    h.resolveHostAuth.mockResolvedValue({
-      token: "different-host-token",
-      authnBaseUrl: "https://other-authn.test.invalid",
-      userId: "different-host-user",
-    });
     h.resolveEndpoint.mockResolvedValue({
       hostId: "host-test-1",
       websocketUrl: "ws://127.0.0.1:4321/rpc",
@@ -1021,17 +848,11 @@ describe("config env direct environment storage", () => {
       userId: signedInCredentials.user.id,
       authnBaseUrl: config.authnBaseUrl,
     });
-    expect(h.resolveHostAuth).not.toHaveBeenCalled();
   });
 
   it("pins a confirmed Local host write to the command sign-in", async () => {
     await signInAndEnroll();
-    hostPlacements = [{ hostId: "host-test-1", environmentId: null }];
-    h.resolveHostAuth.mockResolvedValue({
-      token: "different-host-token",
-      authnBaseUrl: "https://other-authn.test.invalid",
-      userId: "different-host-user",
-    });
+    hostPlacements = [personsComputer(null)];
     h.resolveEndpoint.mockResolvedValue({
       hostId: "host-test-1",
       websocketUrl: "ws://127.0.0.1:4321/rpc",
@@ -1055,16 +876,10 @@ describe("config env direct environment storage", () => {
       userId: signedInCredentials.user.id,
       authnBaseUrl: config.authnBaseUrl,
     });
-    expect(h.resolveHostAuth).not.toHaveBeenCalled();
   });
 
   it("writes environment env and shell settings to authn even when a host is running", async () => {
     await signInAndEnroll();
-    h.resolveHostAuth.mockResolvedValue({
-      token: "host-test-token",
-      authnBaseUrl: "https://authn.test.invalid",
-      userId: "user-test-1",
-    });
     h.resolveEndpoint.mockResolvedValue({
       hostId: "host-test-1",
       websocketUrl: "ws://127.0.0.1:4321/rpc",
@@ -1238,37 +1053,6 @@ describe("config env direct environment storage", () => {
     expect(hostMethodsAsked()).toEqual([]);
   });
 
-  it("writes the file without fetching when credentials are absent", async () => {
-    await buildConfigEnvSetCommand({
-      key: "SIGNED_OUT_KEY",
-      value: "file-value",
-    })(makeCtx());
-    expect(calls).toEqual([]);
-    expect(await getEnvOverride("SIGNED_OUT_KEY")).toBe("file-value");
-  });
-
-  it("uses a responding host without contacting authn", async () => {
-    h.resolveHostAuth.mockResolvedValue({
-      token: "host-token",
-      authnBaseUrl: "https://authn.test.invalid",
-      userId: "user-test-1",
-    });
-    h.resolveEndpoint.mockResolvedValue({
-      hostId: "host-test-1",
-      websocketUrl: "ws://127.0.0.1:4321/rpc",
-    });
-    h.callHostRpcAtResolvedEndpoint.mockResolvedValue({
-      key: "HOST_KEY",
-      value: "host-value",
-    });
-    await buildConfigEnvSetCommand({ key: "HOST_KEY", value: "requested" })(
-      makeCtx(),
-    );
-    expect(calls).toEqual([]);
-    expect(h.callHostRpcAtResolvedEndpoint).toHaveBeenCalledOnce();
-    expect(await configFileContents()).toBeNull();
-  });
-
   it("maps an unreachable authn fetch to CLOUD_UNREACHABLE without writing", async () => {
     await signInAndEnroll();
     vi.stubGlobal(
@@ -1296,11 +1080,6 @@ describe("config env direct environment storage", () => {
         throw new Error("offline");
       }),
     );
-    h.resolveHostAuth.mockResolvedValue({
-      token: "host-test-token",
-      authnBaseUrl: "https://authn.test.invalid",
-      userId: "user-test-1",
-    });
     h.resolveEndpoint.mockResolvedValue({
       hostId: "host-test-1",
       websocketUrl: "ws://127.0.0.1:4321/rpc",
@@ -1358,7 +1137,7 @@ describe("config env direct environment storage", () => {
     responseSequences.set(`GET ${HOSTS_PATH}`, [
       Response.json({ hosts: hostPlacements }),
       Response.json({
-        hosts: [{ hostId: "host-test-1", environmentId: "env-test-2" }],
+        hosts: [personsComputer("env-test-2")],
       }),
     ]);
     responseOverrides.set(
@@ -1458,7 +1237,7 @@ describe("config env direct environment storage", () => {
     responseSequences.set(`GET ${HOSTS_PATH}`, [
       Response.json({ hosts: hostPlacements }),
       Response.json({
-        hosts: [{ hostId: "host-test-1", environmentId: "env-test-2" }],
+        hosts: [personsComputer("env-test-2")],
       }),
     ]);
     responseOverrides.set(
@@ -1522,7 +1301,7 @@ describe("config env direct environment storage", () => {
     responseSequences.set(`GET ${HOSTS_PATH}`, [
       Response.json({ hosts: hostPlacements }),
       Response.json({
-        hosts: [{ hostId: "host-test-1", environmentId: "env-test-2" }],
+        hosts: [personsComputer("env-test-2")],
       }),
     ]);
     responseOverrides.set(
@@ -1603,11 +1382,6 @@ describe("config env direct environment storage", () => {
         return Response.json({ error: "not found" }, { status: 404 });
       }),
     );
-    h.resolveHostAuth.mockResolvedValue({
-      token: "host-test-token",
-      authnBaseUrl: "https://authn.test.invalid",
-      userId: "user-test-1",
-    });
     h.resolveEndpoint.mockResolvedValue({
       hostId: "host-test-1",
       websocketUrl: "ws://127.0.0.1:4321/rpc",
@@ -1713,7 +1487,7 @@ describe("config env direct environment storage", () => {
   it("saves to the shared file without asking the host when Desktop has Local placement", async () => {
     await signInAndEnroll();
     h.runByDesktop.mockReturnValue(true);
-    hostPlacements = [{ hostId: "host-test-1", environmentId: null }];
+    hostPlacements = [personsComputer(null)];
     runHost("host-test-1", {
       "config.env.set": { key: "LOCAL_KEY", value: "host-value" },
     });
@@ -1772,11 +1546,6 @@ describe("config env direct environment storage", () => {
         return Response.json({ error: "not found" }, { status: 404 });
       }),
     );
-    h.resolveHostAuth.mockResolvedValue({
-      token: "host-test-token",
-      authnBaseUrl: "https://authn.test.invalid",
-      userId: "user-test-1",
-    });
     h.resolveEndpoint.mockResolvedValue({
       hostId: "host-test-1",
       websocketUrl: "ws://127.0.0.1:4321/rpc",
@@ -1838,7 +1607,7 @@ describe("config env direct environment storage", () => {
 
   it("lists the running host's variables when authn confirms the host is Local", async () => {
     await signInAndEnroll();
-    hostPlacements = [{ hostId: "host-test-1", environmentId: null }];
+    hostPlacements = [personsComputer(null)];
     await setEnvOverride("FILE_VALUE", "file-value");
     runHost("host-test-1", {
       "config.env.list": {
@@ -1860,7 +1629,7 @@ describe("config env direct environment storage", () => {
     expect(calls).toEqual([]);
 
     await signInAndEnroll();
-    hostPlacements = [{ hostId: "host-test-1", environmentId: null }];
+    hostPlacements = [personsComputer(null)];
     const local = await buildConfigEnvListCommand()(makeCtx());
     expect(local.data).toEqual([{ key: "FILE_VALUE", value: "file-value" }]);
     expect(calls.map((call) => call.path)).toEqual([HOSTS_PATH]);
@@ -1906,11 +1675,6 @@ describe("config env direct environment storage", () => {
 
   it("does not fall back to a running host when authn rejects the stored sign-in", async () => {
     await signInAndEnroll();
-    h.resolveHostAuth.mockResolvedValue({
-      token: "host-test-token",
-      authnBaseUrl: "https://authn.test.invalid",
-      userId: "user-test-1",
-    });
     h.resolveEndpoint.mockResolvedValue({
       hostId: "host-test-1",
       websocketUrl: "ws://127.0.0.1:4321/rpc",
@@ -2042,7 +1806,7 @@ describe("config env get and shell get read what is in force", () => {
     {
       name: "authn confirms the host is Local",
       arrange: async () => {
-        hostPlacements = [{ hostId: "host-test-1", environmentId: null }];
+        hostPlacements = [personsComputer(null)];
       },
     },
   ];
@@ -2070,7 +1834,9 @@ describe("config env get and shell get read what is in force", () => {
       key: "ENV_ONLY",
       value: "environment-only",
     });
-    expect(await getEnv("SHARED")).toEqual({
+    expect(
+      (await buildConfigEnvGetCommand({ key: "SHARED" })(makeCtx())).data,
+    ).toEqual({
       key: "SHARED",
       value: "environment",
     });
@@ -2228,7 +1994,7 @@ describe("config env get and shell get read what is in force", () => {
     expect(calls).toEqual([]);
 
     await signInAndEnroll();
-    hostPlacements = [{ hostId: "host-test-1", environmentId: null }];
+    hostPlacements = [personsComputer(null)];
     expect(await getEnv("FILE_VALUE")).toEqual({
       key: "FILE_VALUE",
       value: "file-value",
@@ -2310,7 +2076,7 @@ describe("config reads when a running host gives no answer or none can be asked"
   describe("with Local placement and a populated shared file", () => {
     beforeEach(async () => {
       await signInAndEnroll();
-      hostPlacements = [{ hostId: "host-test-1", environmentId: null }];
+      hostPlacements = [personsComputer(null)];
       await writeFileValues();
     });
 
@@ -2554,8 +2320,12 @@ describe("config env on a dev slot whose host runs under a pooled identity", () 
     await enrollOwnSlot("host-old");
     await enrollPooledIdentity("host-new");
     hostPlacements = [
-      { hostId: "host-old", environmentId: "env-old" },
-      { hostId: "host-new", environmentId: "env-test-1" },
+      { hostId: "host-old", environmentId: "env-old", owner: { kind: "user" } },
+      {
+        hostId: "host-new",
+        environmentId: "env-test-1",
+        owner: { kind: "user" },
+      },
     ];
     await serveHost("host-new", HOST_ANSWERS, "proven");
     variableRows = ENV_ONLY_ROWS;
@@ -2628,7 +2398,13 @@ describe("config env on a dev slot whose host runs under a pooled identity", () 
     it("refuses set and delete, and lists from the host, when a live pid record has no stamp and its host has a pooled record", async () => {
       await signIn();
       await enrollPooledIdentity("host-b");
-      hostPlacements = [{ hostId: "host-b", environmentId: "env-test-1" }];
+      hostPlacements = [
+        {
+          hostId: "host-b",
+          environmentId: "env-test-1",
+          owner: { kind: "user" },
+        },
+      ];
       await serveHost("host-b", HOST_ANSWERS, "unproven");
 
       await expectSavesNothing();
@@ -2650,8 +2426,12 @@ describe("config env on a dev slot whose host runs under a pooled identity", () 
       await enrollOwnSlot("host-a");
       await enrollPooledIdentity("host-b");
       hostPlacements = [
-        { hostId: "host-a", environmentId: "env-a" },
-        { hostId: "host-b", environmentId: "env-test-1" },
+        { hostId: "host-a", environmentId: "env-a", owner: { kind: "user" } },
+        {
+          hostId: "host-b",
+          environmentId: "env-test-1",
+          owner: { kind: "user" },
+        },
       ];
       await serveHost("host-b", HOST_ANSWERS, "unproven");
 
@@ -2672,8 +2452,12 @@ describe("config env on a dev slot whose host runs under a pooled identity", () 
       await enrollOwnSlot("host-a");
       await enrollPooledIdentity("host-b");
       hostPlacements = [
-        { hostId: "host-a", environmentId: "env-a" },
-        { hostId: "host-b", environmentId: "env-test-1" },
+        { hostId: "host-a", environmentId: "env-a", owner: { kind: "user" } },
+        {
+          hostId: "host-b",
+          environmentId: "env-test-1",
+          owner: { kind: "user" },
+        },
       ];
       await serveHost("host-b", HOST_ANSWERS, "proven");
       variableRows = [
@@ -3131,7 +2915,7 @@ describe("config shell direct environment storage", () => {
 
   it("uses the shared file selection for Local placement without an item request", async () => {
     await signInAndEnroll();
-    hostPlacements = [{ hostId: "host-test-1", environmentId: null }];
+    hostPlacements = [personsComputer(null)];
     const selectedPath = join(h.home, "bin", "local-shell");
 
     await buildConfigShellSetCommand({ path: selectedPath, args: null })(
@@ -3192,11 +2976,6 @@ describe("config shell direct environment storage", () => {
         new Response(null, { status: 204 }),
         Response.json({}, { status }),
       ]);
-      h.resolveHostAuth.mockResolvedValue({
-        token: "host-test-token",
-        authnBaseUrl: "https://authn.test.invalid",
-        userId: "user-test-1",
-      });
       h.resolveEndpoint.mockResolvedValue({
         hostId: "host-test-1",
         websocketUrl: "ws://127.0.0.1:4321/rpc",
@@ -3261,9 +3040,7 @@ describe("config shell direct environment storage", () => {
       "fetch",
       vi.fn(async (input: RequestInfo | URL, init: RequestInit | undefined) => {
         if (init?.method === "DELETE" && ++deletes === 2)
-          hostPlacements = [
-            { hostId: "host-test-1", environmentId: "env-test-2" },
-          ];
+          hostPlacements = [personsComputer("env-test-2")];
         return realFetch(input, init);
       }),
     );
@@ -3413,5 +3190,490 @@ describe("environment item writes for this computer's OS", () => {
       { key: "BOTH_ROWS", os: ownOs, revision: 7, upload: null },
       { key: "BOTH_ROWS", os: null, revision: 6, upload: null },
     ]);
+  });
+});
+
+const SAVE_COMMANDS: ReadonlyArray<{
+  readonly name: string;
+  readonly command: CommandFn;
+}> = [
+  {
+    name: "env set",
+    command: buildConfigEnvSetCommand({ key: "SAVE_KEY", value: "new" }),
+  },
+  { name: "env unset", command: buildConfigEnvUnsetCommand({ key: "KEPT" }) },
+  { name: "env delete", command: buildConfigEnvDeleteCommand({ key: "KEPT" }) },
+  {
+    name: "shell set",
+    command: buildConfigShellSetCommand({ path: process.execPath, args: null }),
+  },
+  {
+    name: "shell add",
+    command: buildConfigShellAddCommand({ path: process.execPath }),
+  },
+  {
+    name: "shell remove",
+    command: buildConfigShellRemoveCommand({ path: "/file/shell" }),
+  },
+  { name: "shell reset", command: configShellResetCommand },
+  {
+    name: "shell revert-args",
+    command: buildConfigShellRevertArgsCommand({ path: "/file/shell" }),
+  },
+];
+
+const TEAM_COMPUTER_LINE =
+  "This computer belongs to a team. Change this in Settings \u25B8 your team.";
+
+/** A host credential as the host stores it; only its claims are read. */
+async function writeHostCredential(
+  filename: "device-credentials.json" | "team-credential.json",
+  claims: Readonly<Record<string, unknown>>,
+): Promise<void> {
+  const segment = (value: object): string =>
+    Buffer.from(JSON.stringify(value)).toString("base64url");
+  const token = `${segment({ alg: "none" })}.${segment({
+    aud: "host",
+    hostId: "host-test-1",
+    ...claims,
+  })}.signature`;
+  await writeEnrollmentRecord(
+    join(hostHomeDir(config.environment), "identity", filename),
+    JSON.stringify({ token, refreshToken: null }),
+  );
+}
+
+const TEAM_CLAIMS = {
+  principal: "team",
+  teamId: "team-test-1",
+  environmentId: "env-test-1",
+};
+
+async function makeManagedSandbox(): Promise<void> {
+  await mkdir(hostHomeDir(config.environment), { recursive: true });
+  await writeManagedCliAuthMode(hostHomeDir(config.environment));
+}
+
+function teamsComputer(name: string): Record<string, unknown> {
+  return {
+    hostId: "host-test-1",
+    environmentId: "env-test-1",
+    owner: { kind: "team", name },
+  };
+}
+
+/** A shared file and an environment that every save command could change. */
+async function seedSomethingToChange(): Promise<void> {
+  await setEnvOverride("KEPT", "file-value");
+  await setShell("/file/shell", ["--file"]);
+  variableRows = [
+    { key: "KEPT", os: "any", value: { value: "env-value" }, revision: 1 },
+  ];
+  shellRows = [
+    {
+      key: "shell",
+      os: "any",
+      value: { path: "/env/shell", args: ["--env"] },
+      revision: 1,
+    },
+  ];
+}
+
+/** The command is refused with `message`, and no store was written. */
+async function expectRefusedWithoutWriting(
+  command: CommandFn,
+  code: CliErrorCode,
+  message: string,
+): Promise<void> {
+  const before = await configFileContents();
+
+  const error = await command(makeCtx()).catch((value: unknown) => value);
+
+  expect(error).toMatchObject({ code, message, exitCode: 1 });
+  expect(calls.filter((call) => call.method !== "GET")).toEqual([]);
+  expect(h.callHostRpcAtResolvedEndpoint).not.toHaveBeenCalled();
+  expect(h.callHostRpc).not.toHaveBeenCalled();
+  expect(await configFileContents()).toBe(before);
+}
+
+describe("config saves on a team's computer or sandbox", () => {
+  const setOne = buildConfigEnvSetCommand({ key: "SAVE_KEY", value: "new" });
+
+  it.each(SAVE_COMMANDS)(
+    "refuses $name on a team's computer, naming the team, and writes nothing",
+    async ({ command }) => {
+      await signInAndEnroll();
+      await seedSomethingToChange();
+      hostPlacements = [teamsComputer("Acme")];
+      runHost("host-test-1", {});
+
+      await expectRefusedWithoutWriting(
+        command,
+        CLI_ERROR_CODES.CONFIG_TEAM_HOST,
+        "This computer belongs to Acme. Change this in Settings \u25B8 Acme.",
+      );
+    },
+  );
+
+  it.each(SAVE_COMMANDS)(
+    "refuses $name on a team's sandbox and writes nothing",
+    async ({ command }) => {
+      await makeManagedSandbox();
+      await writeHostCredential("device-credentials.json", TEAM_CLAIMS);
+      await seedSomethingToChange();
+      h.callHostRpc.mockResolvedValue({});
+
+      await expectRefusedWithoutWriting(
+        command,
+        CLI_ERROR_CODES.CONFIG_TEAM_HOST,
+        "This sandbox belongs to a team. Change this in Settings \u25B8 your team.",
+      );
+      expect(calls).toEqual([]);
+    },
+  );
+
+  it.each([
+    {
+      name: "authn's answer",
+      arrange: () => {
+        hostPlacements = [{ ...teamsComputer("Acme"), kind: "sandbox" }];
+      },
+      message:
+        "This sandbox belongs to Acme. Change this in Settings \u25B8 Acme.",
+    },
+    {
+      name: "the host's credential while authn is out of reach",
+      arrange: failFetch,
+      message:
+        "This sandbox belongs to a team. Change this in Settings \u25B8 your team.",
+    },
+  ])(
+    "calls a team's sandbox with a sign-in a sandbox, from $name",
+    async ({ arrange, message }) => {
+      await signInAndEnroll();
+      await writeHostCredential("device-credentials.json", TEAM_CLAIMS);
+      await seedSomethingToChange();
+      runHost("host-test-1", {});
+      arrange();
+
+      await expectRefusedWithoutWriting(
+        setOne,
+        CLI_ERROR_CODES.CONFIG_TEAM_HOST,
+        message,
+      );
+    },
+  );
+
+  it("still answers the four reads on a team's computer", async () => {
+    await signInAndEnroll();
+    await seedSomethingToChange();
+    hostPlacements = [teamsComputer("Acme")];
+
+    expect(
+      (await buildConfigEnvGetCommand({ key: "KEPT" })(makeCtx())).data,
+    ).toEqual({ key: "KEPT", value: "env-value" });
+    expect((await buildConfigEnvListCommand()(makeCtx())).data).toEqual([
+      { key: "KEPT", value: "env-value" },
+    ]);
+    expect((await configShellGetCommand(makeCtx())).data).toMatchObject({
+      path: "/env/shell",
+      args: ["--env"],
+    });
+    await expect(configShellListCommand(makeCtx())).resolves.toMatchObject({
+      exitCode: 0,
+    });
+  });
+
+  it("still answers the four reads on a team's sandbox", async () => {
+    await makeManagedSandbox();
+    await writeHostCredential("device-credentials.json", TEAM_CLAIMS);
+    await seedSomethingToChange();
+    h.callHostRpc.mockRejectedValue(
+      hostFailure(CLI_ERROR_CODES.HOST_NOT_RUNNING),
+    );
+
+    expect(
+      (await buildConfigEnvGetCommand({ key: "KEPT" })(makeCtx())).data,
+    ).toEqual({ key: "KEPT", value: "file-value" });
+    expect((await buildConfigEnvListCommand()(makeCtx())).data).toEqual([
+      { key: "KEPT", value: "file-value" },
+    ]);
+    expect((await configShellGetCommand(makeCtx())).data).toMatchObject({
+      path: "/file/shell",
+      args: ["--file"],
+    });
+    await expect(configShellListCommand(makeCtx())).resolves.toMatchObject({
+      exitCode: 0,
+    });
+  });
+
+  it.each([
+    {
+      name: "an authn row without an owner",
+      arrange: async () => {
+        await signInAndEnroll();
+        hostPlacements = [
+          { hostId: "host-test-1", environmentId: "env-test-1" },
+        ];
+      },
+    },
+    {
+      name: "the team file with nobody signed in",
+      arrange: () => writeHostCredential("team-credential.json", TEAM_CLAIMS),
+    },
+    {
+      name: "the team file with authn unreachable",
+      arrange: async () => {
+        await signInAndEnroll();
+        await writeHostCredential("team-credential.json", TEAM_CLAIMS);
+        failFetch();
+      },
+    },
+    {
+      name: "the team file when the person's list omits this computer",
+      arrange: async () => {
+        await signInAndEnroll();
+        await writeHostCredential("team-credential.json", TEAM_CLAIMS);
+        hostPlacements = [];
+      },
+    },
+    {
+      name: "an expired team file",
+      arrange: () =>
+        writeHostCredential("team-credential.json", {
+          ...TEAM_CLAIMS,
+          exp: 1,
+        }),
+    },
+    {
+      name: "a team file holding rubbish",
+      arrange: () =>
+        writeEnrollmentRecord(
+          join(
+            hostHomeDir(config.environment),
+            "identity",
+            "team-credential.json",
+          ),
+          "rubbish",
+        ),
+    },
+    {
+      name: "the team file beside a leftover personal device credential",
+      arrange: async () => {
+        await writeHostCredential("device-credentials.json", {
+          id: "user-test-1",
+        });
+        await writeHostCredential("team-credential.json", TEAM_CLAIMS);
+      },
+    },
+  ])("knows the team from $name", async ({ arrange }) => {
+    await seedSomethingToChange();
+    runHost("host-test-1", {});
+    await arrange();
+
+    await expectRefusedWithoutWriting(
+      setOne,
+      CLI_ERROR_CODES.CONFIG_TEAM_HOST,
+      TEAM_COMPUTER_LINE,
+    );
+  });
+
+  it("saves when authn says the computer is a person's, despite a leftover team file", async () => {
+    await signInAndEnroll();
+    await writeHostCredential("team-credential.json", TEAM_CLAIMS);
+
+    await setOne(makeCtx());
+
+    expect(lastCall("PUT", VARIABLE_ITEM_PATH)?.body).toMatchObject({
+      key: "SAVE_KEY",
+      value: { value: "new" },
+    });
+  });
+
+  /**
+   * The team file, its credential issued at `TEAM_ISSUED_AT`, beside the
+   * host's mark that the team's time here has ended.
+   */
+  const TEAM_ISSUED_AT = 1_700_000_000;
+  async function writeEndedTeamFile(mark: string): Promise<void> {
+    await writeHostCredential("team-credential.json", {
+      ...TEAM_CLAIMS,
+      iat: TEAM_ISSUED_AT,
+    });
+    await writeEnrollmentRecord(
+      join(
+        hostHomeDir(config.environment),
+        "identity",
+        "team-credential.json.ended",
+      ),
+      mark,
+    );
+  }
+
+  it.each([
+    { label: "the credential's own second", mark: String(TEAM_ISSUED_AT) },
+    { label: "nothing yet", mark: "" },
+  ])(
+    "asks for a sign-in when the team's ended mark holds $label",
+    async ({ mark }) => {
+      await writeEndedTeamFile(mark);
+      await seedSomethingToChange();
+      runHost("host-test-1", {});
+
+      await expectRefusedWithoutWriting(
+        setOne,
+        CLI_ERROR_CODES.AUTH_NO_CREDENTIALS,
+        signedOutCliError().message,
+      );
+    },
+  );
+
+  it("saves through the running host during an authn outage once the team's time has ended", async () => {
+    await signInAndEnroll();
+    await writeEndedTeamFile(String(TEAM_ISSUED_AT));
+    failFetch();
+    runHost("host-test-1", {
+      "config.env.set": { key: "SAVE_KEY", value: "new" },
+    });
+
+    await setOne(makeCtx());
+
+    expect(hostMethodsAsked()).toEqual(["config.env.set"]);
+  });
+
+  it("still knows the team from a credential issued after the ended mark", async () => {
+    await writeEndedTeamFile(String(TEAM_ISSUED_AT - 1));
+    await seedSomethingToChange();
+    runHost("host-test-1", {});
+
+    await expectRefusedWithoutWriting(
+      setOne,
+      CLI_ERROR_CODES.CONFIG_TEAM_HOST,
+      TEAM_COMPUTER_LINE,
+    );
+  });
+
+  it("refuses a save whose computer was given to a team before the write", async () => {
+    await signInAndEnroll();
+    await seedSomethingToChange();
+    responseSequences.set(`GET ${HOSTS_PATH}`, [
+      Response.json({ hosts: [personsComputer("env-test-1")] }),
+      Response.json({ hosts: [teamsComputer("Acme")] }),
+    ]);
+    responseOverrides.set(
+      `PUT ${VARIABLE_ITEM_PATH}`,
+      Response.json({ code: "host_not_bound" }, { status: 409 }),
+    );
+    const before = await configFileContents();
+
+    const error = await setOne(makeCtx()).catch((value: unknown) => value);
+
+    expect(error).toMatchObject({
+      code: CLI_ERROR_CODES.CONFIG_TEAM_HOST,
+      message:
+        "This computer belongs to Acme. Change this in Settings \u25B8 Acme.",
+    });
+    expect(calls.map(({ method, path }) => `${method} ${path}`)).toEqual([
+      `GET ${HOSTS_PATH}`,
+      `GET ${VARIABLE_ROWS_PATH}`,
+      `PUT ${VARIABLE_ITEM_PATH}`,
+      `GET ${HOSTS_PATH}`,
+    ]);
+    expect(h.callHostRpcAtResolvedEndpoint).not.toHaveBeenCalled();
+    expect(await configFileContents()).toBe(before);
+  });
+
+  it.each([
+    {
+      label: "line breaks and control characters",
+      name: "Ac\nme\u001b\u2028Co",
+      message:
+        "This computer belongs to Ac me  Co. Change this in Settings \u25B8 Ac me  Co.",
+    },
+    { label: "nothing", name: "", message: TEAM_COMPUTER_LINE },
+  ])("prints a team name holding $label on one line", async (row) => {
+    await signInAndEnroll();
+    hostPlacements = [teamsComputer(row.name)];
+
+    await expectRefusedWithoutWriting(
+      setOne,
+      CLI_ERROR_CODES.CONFIG_TEAM_HOST,
+      row.message,
+    );
+  });
+});
+
+describe("config saves with nobody signed in", () => {
+  const SIGN_IN_LINE = signedOutCliError().message;
+
+  it.each(SAVE_COMMANDS)(
+    "asks for a sign-in for $name on an enrolled computer and writes nothing",
+    async ({ command }) => {
+      await writeEnrollmentRecord(
+        hostEnrollmentRecordPath(config.environment),
+        JSON.stringify({ hostId: "host-test-1" }),
+      );
+      await seedSomethingToChange();
+      runHost("host-test-1", {});
+
+      await expectRefusedWithoutWriting(
+        command,
+        CLI_ERROR_CODES.AUTH_NO_CREDENTIALS,
+        SIGN_IN_LINE,
+      );
+      expect(calls).toEqual([]);
+    },
+  );
+
+  it("asks for a sign-in on a computer that was never enrolled", async () => {
+    await seedSomethingToChange();
+    runHost("host-test-1", {});
+
+    await expectRefusedWithoutWriting(
+      buildConfigEnvSetCommand({ key: "SAVE_KEY", value: "new" }),
+      CLI_ERROR_CODES.AUTH_NO_CREDENTIALS,
+      SIGN_IN_LINE,
+    );
+    expect(calls).toEqual([]);
+  });
+});
+
+describe("config saves on a managed or unreadable sign-in", () => {
+  const setOne = buildConfigEnvSetCommand({ key: "SAVE_KEY", value: "new" });
+
+  it("saves on a person's sandbox through its running host", async () => {
+    await makeManagedSandbox();
+    await writeHostCredential("device-credentials.json", {
+      id: "user-test-1",
+    });
+    h.resolveEndpoint.mockResolvedValue({
+      hostId: "host-test-1",
+      websocketUrl: "ws://127.0.0.1:4321/rpc",
+    });
+    h.callHostRpc.mockResolvedValue({ key: "SAVE_KEY", value: "new" });
+
+    await setOne(makeCtx());
+
+    expect(h.callHostRpc.mock.calls.map((call: unknown[]) => call[0])).toEqual([
+      "config.env.set",
+    ]);
+    expect(calls).toEqual([]);
+    expect(await configFileContents()).toBeNull();
+  });
+
+  it("refuses an unreadable sign-in mode as before, also with a team file", async () => {
+    await mkdir(join(hostHomeDir(config.environment), "cli-auth-mode"), {
+      recursive: true,
+    });
+    await writeHostCredential("team-credential.json", TEAM_CLAIMS);
+
+    const error = await setOne(makeCtx()).catch((value: unknown) => value);
+
+    expect(error).toMatchObject({ exitCode: 1 });
+    expect(error).not.toMatchObject({
+      code: CLI_ERROR_CODES.CONFIG_TEAM_HOST,
+    });
+    expect(calls).toEqual([]);
+    expect(await configFileContents()).toBeNull();
   });
 });

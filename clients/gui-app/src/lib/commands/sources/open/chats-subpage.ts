@@ -27,12 +27,15 @@ import { v4 as uuidv4 } from "uuid";
 import type { RpcErrorCode } from "@traycer/protocol/framework/index";
 import type { ChatAppearance } from "@traycer/protocol/host/epic/chat-appearance";
 import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
-import type { ChatRecordSummaryV112 } from "@traycer/protocol/host/epic/chat-records";
+import type { ChatRecordSummaryV116 } from "@traycer/protocol/host/epic/chat-records";
 import type { CloudChatSummaryV13 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { readHostDirectoryEntry } from "@traycer-clients/shared/host-client/host-connection-registry";
 import { isUnservedMethodCode } from "@traycer-clients/shared/host-client/host-rpc-routing";
-import { cloudChatRoles } from "@/components/task-bots/task-panel/cloud-chat-roles";
+import {
+  cloudChatRoles,
+  heldParentKindIn,
+} from "@/components/task-bots/task-panel/cloud-chat-roles";
 import { hostNameFromLabel } from "@/hooks/agent/use-host-reachability";
 import {
   publicationTargetMap,
@@ -67,7 +70,6 @@ import {
 import {
   classifiableChat,
   settledTaskChatRole,
-  taskArtifactIds,
   type ClassifiableTaskChat,
   type TaskChatCensus,
   type TaskChatRole,
@@ -76,18 +78,19 @@ import {
   chatSearchCensus,
   chatSearchSlice,
   heldChatIsRow,
+  isBotByCensusAlone,
+  titleContains,
 } from "@/lib/bots-in-tasks/chat-search-slice";
 import { taskChatCensus } from "@/lib/bots-in-tasks/task-chat-census";
-import { useCloudChatRowsStateKinds } from "@/lib/bots-in-tasks/unlabelled-cloud-chat";
 import {
   cloudChatOpensLive,
   makeChatOpenTileRef,
   makeCloudChatOpenTileRef,
 } from "@/lib/chats/chat-open-tile-ref";
 import { readChatOwnerPoolState } from "@/lib/chats/chat-owner-pool-state";
-import { ChatServingWitnessContext } from "@/lib/chats/chat-serving-witness";
 import { hostRefusesEpicStore } from "@/lib/chats/host-older-than-data-refusals";
-import { teamSandboxOwnerIdentity } from "@/lib/chats/team-sandbox-owner-identity";
+import { TEAM_COMPUTER_LABEL } from "@/lib/chats/locked-row-copy";
+import { publishedChatOwner } from "@/lib/chats/published-chat-owner";
 import {
   cloudChatLastActiveAt,
   cloudChatRowKey,
@@ -120,9 +123,10 @@ import {
   useAuthStore,
 } from "@/stores/auth/auth-store";
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
+import { useIsAssistantTask } from "@/hooks/epic/use-is-assistant-task";
 import { useNewConversationModalOpenStore } from "@/stores/epics/new-conversation-modal-open-store";
 import {
-  chatProjectionFromRecord,
+  chatProjectionFromAnswer,
   projectTreeSlice,
 } from "@/stores/epics/open-epic/projection-helpers";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
@@ -181,15 +185,14 @@ interface ClassifiedChat {
 
 interface PartitionInputs {
   readonly ctx: CommandContext;
+  readonly assistantTask: boolean;
   readonly projection: OpenEpicState | null;
   readonly allCloudRows: ReadonlyArray<CloudChatSummaryV13>;
-  readonly statesKinds: boolean;
   readonly publicationChatIdByChatId: ReadonlyMap<string, string>;
   readonly collaboratorRows: ReadonlyArray<EpicCollaboratorView>;
   readonly activeHostId: string | null;
   readonly defaultHostId: string;
   readonly hostLabelById: ReadonlyMap<string, string>;
-  readonly servingWitnessPresent: boolean;
   readonly directory: HostDirectoryService | null;
   readonly activity: ReadonlyMap<string, "turn" | "background">;
   readonly readLoading: boolean;
@@ -235,7 +238,7 @@ function ownerLabelFor(
 ): string | null {
   if (ownedByViewer) return null;
   if (ownerUserId !== null && ownerUserId.startsWith("env_")) {
-    return "Team computer";
+    return TEAM_COMPUTER_LABEL;
   }
   return collaboratorDisplayName(collaboratorRows, ownerUserId) ?? "Teammate";
 }
@@ -392,13 +395,27 @@ function classifyLocalChat(
   chat: ChatProjection,
   census: TaskChatCensus,
 ): ClassifiedChat {
-  const { ctx, collaboratorRows, defaultHostId, activity } = inputs;
+  const {
+    ctx,
+    projection,
+    collaboratorRows,
+    activeHostId,
+    defaultHostId,
+    activity,
+  } = inputs;
   const role = settledTaskChatRole(classifiableChat(chat), census);
   const kind = roleToOpenerKind(role);
   const refName = displayTitle(chat.title, chatTitleKind(chat, census));
   const displayLabel = pickerDisplayLabel(chat.title, kind);
   const hostBadge = badgeFor(chat.hostId);
-  const sandboxOwner = teamSandboxOwnerIdentity(chat.hostId, chat.userId);
+  const publishedOwner =
+    projection === null
+      ? null
+      : publishedChatOwner(projection, activeHostId, {
+          chatId: chat.id,
+          hostId: chat.hostId,
+          userId: chat.userId,
+        });
   const baseItem = openerExistingLeaf(
     "chats",
     ctx,
@@ -409,7 +426,7 @@ function classifyLocalChat(
       // Preserve existing tile ref name contract regardless of picker display fallback.
       name: refName,
       hostId: chat.hostId ?? defaultHostId,
-      ...(sandboxOwner === undefined ? {} : { ownerUserId: sandboxOwner }),
+      ...(publishedOwner === null ? {} : { ownerUserId: publishedOwner }),
     },
     hostBadge,
   );
@@ -454,25 +471,20 @@ function classifyCloudChats(
     ctx,
     projection,
     allCloudRows,
-    statesKinds,
     publicationChatIdByChatId,
     collaboratorRows,
     defaultHostId,
-    servingWitnessPresent,
     directory,
   } = inputs;
   const localChatIds = projection?.chats.allIds ?? EMPTY_IDS;
   const classified: ClassifiedChat[] = [];
   // Classify cloud rows BEFORE unfolding folded viewer copies, using the full
-  // authorized cloud response and live + deleted artifact ids (null before snapshot).
-  const artifactIds =
-    projection === null || !projection.snapshotLoaded
-      ? null
-      : taskArtifactIds(projection);
+  // authorized cloud response and the parent kinds the task's own record list
+  // states.
   const cloudRoles = cloudChatRoles({
     rows: allCloudRows,
-    statesKinds,
-    artifactIds,
+    heldParentKind:
+      projection === null ? () => null : heldParentKindIn(projection.chats),
     ownChatIds: localChatIds,
   });
   const unfoldedKeys = new Set(
@@ -511,14 +523,12 @@ function classifyCloudChats(
               name: refName,
               directory,
               readingHostId: defaultHostId,
-              servingWitnessPresent,
             }) ??
             makeCloudChatOpenTileRef({
               chat,
               name: refName,
               opensLive: cloudChatOpensLive(
                 readHostDirectoryEntry(chat.ownerHostId),
-                servingWitnessPresent,
               ),
               sessionHostId: defaultHostId,
             }),
@@ -699,13 +709,23 @@ function newBotLeaf(ctx: CommandContext): CommandItem {
   });
 }
 
+/** The action rows a page lists before its chats. An assistant task adds no bot. */
+function pageActions(
+  inputs: Pick<PartitionInputs, "ctx" | "assistantTask">,
+  slice: OpenerChatSlice,
+): ReadonlyArray<CommandItem> {
+  return slice === "bots" && !inputs.assistantTask
+    ? [newBotLeaf(inputs.ctx)]
+    : [];
+}
+
 function partitionOpenerChats(held: HeldOpenerChats): OpenerChatPartition {
   const { inputs, classified, orderedBots, parentBotOf } = held;
-  const { ctx, projection, readLoading, readFailed } = inputs;
+  const { projection, readLoading, readFailed } = inputs;
 
   // ── Bots ────────────────────────────────────────────────────────────────
   const botItems: CommandItem[] = [
-    newBotLeaf(ctx),
+    ...pageActions(inputs, "bots"),
     ...orderedBots.map((bot) => materializeChatItem(bot, null)),
   ];
   if (orderedBots.length === 0) {
@@ -938,10 +958,6 @@ function useOpenerChats(ctx: CommandContext): OpenerChats {
   const activeHostId = useActiveEpicHostId(ctx.activeEpicId);
   const defaultHostId = activeHostId ?? UNKNOWN_HOST_PLACEHOLDER;
   const projection = useActiveEpicProjection(ctx.activeEpicId);
-  // Whether the pool serves a sandbox's chat at rest - see
-  // `useOwnerSandboxOpensLive`. Absent above the palette, every owner's
-  // reachability decides alone, as in a build with no pool.
-  const servingWitnessPresent = use(ChatServingWitnessContext) !== null;
   const directoryList = useHostDirectoryList();
   const directory = useHostBinding()?.directory ?? null;
   const hostLabelById = useMemo(
@@ -965,13 +981,6 @@ function useOpenerChats(ctx: CommandContext): OpenerChats {
   });
   const rawCloudRows = cloudChats.data?.chats;
   const allCloudRows = rawCloudRows ?? EMPTY_CLOUD_CHATS;
-  const statesKinds = useCloudChatRowsStateKinds({
-    taskId: epicId,
-    dataUpdatedAt: cloudChats.dataUpdatedAt,
-    isFetching: cloudChats.isFetching,
-    hasData: rawCloudRows !== undefined,
-    refetch: cloudChats.refetch,
-  });
   const localChatIds = projection?.chats.allIds ?? EMPTY_IDS;
   const recordListStore = useActiveEpicHandle(ctx.activeEpicId)?.store ?? null;
   const recordList = projection ?? EMPTY_RECORD_LIST_STATE;
@@ -1002,19 +1011,19 @@ function useOpenerChats(ctx: CommandContext): OpenerChats {
     [epicAgentActivity],
   );
   const { readLoading, readFailed } = openerReadFlags(projection, cloudChats);
+  const assistantTask = useIsAssistantTask(ctx.activeEpicId);
 
   return useMemo(() => {
     const held = heldOpenerChats({
       ctx,
+      assistantTask,
       projection,
       allCloudRows,
-      statesKinds,
       publicationChatIdByChatId,
       collaboratorRows,
       activeHostId,
       defaultHostId,
       hostLabelById,
-      servingWitnessPresent,
       directory,
       activity,
       readLoading,
@@ -1025,17 +1034,16 @@ function useOpenerChats(ctx: CommandContext): OpenerChats {
     ctx,
     projection,
     allCloudRows,
-    statesKinds,
     publicationChatIdByChatId,
     collaboratorRows,
     activeHostId,
     defaultHostId,
     hostLabelById,
-    servingWitnessPresent,
     directory,
     activity,
     readLoading,
     readFailed,
+    assistantTask,
   ]);
 }
 
@@ -1159,19 +1167,19 @@ export function useOpenerChatPageItems(
     if (!served || search.kind === "unserved") return chats.partition[slice];
     const hits =
       search.kind === "ready"
-        ? openerSearchHits(chats.held, search.rows, viewerUserId).filter(
+        ? openerPageHits(chats.held, search.rows, viewerUserId, text).filter(
             (hit) => hit.slice === slice,
           )
         : [];
     return typed
       ? typedPageItems(
-          ctx,
+          pageActions(chats.held.inputs, slice),
           slice,
           search,
           hits.map((hit) => hit.item),
         )
       : browsePageItems(chats, slice, search, hits);
-  }, [chats, ctx, search, served, slice, typed, viewerUserId]);
+  }, [chats, search, served, slice, text, typed, viewerUserId]);
 }
 
 /**
@@ -1180,12 +1188,11 @@ export function useOpenerChatPageItems(
  * only once every scope has ended.
  */
 function typedPageItems(
-  ctx: CommandContext,
+  actions: ReadonlyArray<CommandItem>,
   slice: OpenerChatSlice,
   search: Exclude<ChatTitleSearch, { readonly kind: "unserved" }>,
   hits: ReadonlyArray<CommandItem>,
 ): ReadonlyArray<CommandItem> {
-  const actions = slice === "bots" ? [newBotLeaf(ctx)] : [];
   switch (search.kind) {
     case "idle":
     case "unsearchable":
@@ -1456,8 +1463,56 @@ interface OpenerSearchHit {
 }
 
 /**
+ * The held bots a search for the Bots page never names
+ * ({@link isBotByCensusAlone}): those whose title contains `text`, or with
+ * none typed the archived ones, which that page lists from the host.
+ */
+function censusBotHits(
+  held: HeldOpenerChats,
+  text: string,
+): ReadonlyArray<OpenerSearchHit> {
+  const { projection } = held.inputs;
+  if (projection === null) return [];
+  const census = taskChatCensus(projection);
+  const typed = text.trim().length > 0;
+  return held.orderedBots.flatMap((bot): OpenerSearchHit[] => {
+    if (
+      bot.source !== "local" ||
+      !(typed ? titleContains(bot.rawTitle, text) : bot.archived) ||
+      !isBotByCensusAlone(
+        classifiableChat(projection.chats.byId[bot.chatId]),
+        census,
+      )
+    ) {
+      return [];
+    }
+    const item = materializeChatItem(bot, null);
+    return [{ slice: "bots", item, heldItemId: item.id }];
+  });
+}
+
+/**
+ * What a page's search found: the host's matches, then the held bots only the
+ * task's census places, less any whose row now states its kind.
+ */
+function openerPageHits(
+  held: HeldOpenerChats,
+  rows: ReadonlyArray<ChatRecordSummaryV116>,
+  viewerUserId: string,
+  text: string,
+): ReadonlyArray<OpenerSearchHit> {
+  const named = openerSearchHits(held, rows, viewerUserId);
+  const placed = new Set(named.map((hit) => hit.heldItemId));
+  return [
+    ...named,
+    ...censusBotHits(held, text).filter((hit) => !placed.has(hit.heldItemId)),
+  ];
+}
+
+/**
  * The search's rows as opener rows, in the host's order, each under the page
- * the wire's role rules place its row on.
+ * the wire's role rules place its row on, or Bots for one the task lists as a
+ * bot by its own census ({@link isBotByCensusAlone}).
  *
  * A row the task already holds is that row, when its identity agrees: its
  * owner and its host, where the held row names them. A same-id row of another
@@ -1467,7 +1522,7 @@ interface OpenerSearchHit {
  */
 function openerSearchHits(
   held: HeldOpenerChats,
-  rows: ReadonlyArray<ChatRecordSummaryV112>,
+  rows: ReadonlyArray<ChatRecordSummaryV116>,
   viewerUserId: string,
 ): ReadonlyArray<OpenerSearchHit> {
   const { inputs, classified, parentBotOf } = held;
@@ -1483,9 +1538,11 @@ function openerSearchHits(
   }
   const census = chatSearchCensus(inputs.projection, rows);
   return rows.flatMap((row): OpenerSearchHit[] => {
-    const projected = chatProjectionFromRecord(row, viewerUserId, viewerUserId);
+    const projected = chatProjectionFromAnswer(row, viewerUserId);
     const facts = classifiableChat(projected);
-    const slice = chatSearchSlice(facts);
+    const slice = isBotByCensusAlone(facts, census)
+      ? "bots"
+      : chatSearchSlice(facts);
     const local = heldMatch(localById.get(row.chatId), row);
     const cloud = cloudByOwnerAndId.get(
       `${row.ownerUserId}\u0000${row.chatId}`,
@@ -1555,7 +1612,7 @@ function placedKind(
 /** `local` when it is the same chat as `row`: same owner and host, where known. */
 function heldMatch(
   local: ClassifiedChat | undefined,
-  row: ChatRecordSummaryV112,
+  row: ChatRecordSummaryV116,
 ): ClassifiedChat | undefined {
   if (local === undefined) return undefined;
   return heldChatIsRow(local, row) ? local : undefined;
@@ -1615,9 +1672,8 @@ export function poolChatOpenerRef(args: {
   readonly name: string;
   readonly directory: HostDirectoryService | null;
   readonly readingHostId: string;
-  readonly servingWitnessPresent: boolean;
 }): EpicCanvasTileRef | null {
-  const { chat, name, directory, readingHostId, servingWitnessPresent } = args;
+  const { chat, name, directory, readingHostId } = args;
   if (chat.headSha256 === null) return null;
   const ownerPoolState = readChatOwnerPoolState(chat.ownerHostId, directory);
   if (ownerPoolState === "legacy") return null;
@@ -1627,7 +1683,7 @@ export function poolChatOpenerRef(args: {
     chatId: chat.identity.chatId,
     ownerUserId: chat.identity.ownerUserId,
     ownerHostId: chat.ownerHostId,
-    ownerIsUnreachable: !cloudChatOpensLive(owner, servingWitnessPresent),
+    ownerIsUnreachable: !cloudChatOpensLive(owner),
     ownerRefusesStore: hostRefusesEpicStore({
       hostId: chat.ownerHostId,
       epicId: chat.identity.taskId,

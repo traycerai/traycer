@@ -13,12 +13,13 @@ import {
 } from "@traycer-clients/shared/host-transport/host-messenger";
 import { hostRefusalOf } from "@traycer-clients/shared/host-transport/host-door-state";
 import { guardHostDispatch } from "@traycer/protocol/host-transport/dispatch-lifetime";
-import type { EnvironmentHostListResponseV12 } from "@traycer/protocol/host/environment/contracts";
+import type { EnvironmentHostSummaries } from "@traycer-clients/shared/environment/configuration-hosts";
 import type {
   ProviderId,
   ProvidersListResponse,
 } from "@traycer/protocol/host/provider-schemas";
 import { environmentReadData } from "@/hooks/environment/environment-read-data";
+import { hostListKeyIdentity } from "@/hooks/environment/environment-host-list-key";
 import { environmentCloudQuery } from "@/hooks/environment/use-environment-cloud";
 import { useConnectableHostIds } from "@/hooks/host/use-connectable-host-ids";
 import { hostQueryOptions } from "@/hooks/host/use-host-queries";
@@ -79,7 +80,7 @@ function watchProviderInventory(
   });
   function retireDeparted(): void {
     const entry = queryClient.getQueryState<
-      EnvironmentHostListResponseV12,
+      EnvironmentHostSummaries,
       HostRpcError
     >(inventoryKey);
     const current =
@@ -139,7 +140,7 @@ function reportReadError(
 }
 
 function isMember(
-  inventory: EnvironmentHostListResponseV12 | undefined,
+  inventory: EnvironmentHostSummaries | undefined,
   hostId: string,
   personal: boolean,
 ): boolean {
@@ -158,6 +159,7 @@ export interface EnvironmentProviderComputer {
   readonly list: ProvidersListResponse | undefined;
   readonly query: {
     readonly isError: boolean;
+    readonly isFetching: boolean;
     readonly refetch: (() => Promise<unknown>) | null;
   };
   readonly authorizeWrite: (
@@ -171,7 +173,7 @@ export interface EnvironmentProviderComputer {
 }
 
 export function useEnvironmentProviderComputers(
-  inventory: UseQueryResult<EnvironmentHostListResponseV12, HostRpcError>,
+  inventory: UseQueryResult<EnvironmentHostSummaries, HostRpcError>,
   scope: CloudProviderKeyScope,
   personal: boolean,
 ): readonly EnvironmentProviderComputer[] {
@@ -187,16 +189,16 @@ export function useEnvironmentProviderComputers(
         "environment.host.list",
         { environmentId: scope.environmentId },
         scope.viewerId,
-        [],
+        hostListKeyIdentity("left-out"),
       ).queryKey,
     [scope.environmentId, scope.viewerId],
   );
   const inventoryHash = queryClient.defaultQueryOptions({
     queryKey: inventoryKey,
   }).queryHash;
-  const getMembership = (): EnvironmentHostListResponseV12 | undefined => {
+  const getMembership = (): EnvironmentHostSummaries | undefined => {
     const entry = queryClient.getQueryState<
-      EnvironmentHostListResponseV12,
+      EnvironmentHostSummaries,
       HostRpcError
     >(inventoryKey);
     return entry === undefined ? undefined : environmentReadData(entry);
@@ -358,6 +360,7 @@ export function useEnvironmentProviderComputers(
       list: refused ? undefined : report,
       query: {
         isError: query.isError || refused,
+        isFetching: query.isFetching,
         refetch: query.isEnabled ? query.refetch : null,
       },
       profilesReader: (providerId) => ({

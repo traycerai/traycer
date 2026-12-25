@@ -1,6 +1,12 @@
-import { useCallback, useId, useRef, type ReactNode } from "react";
+import {
+  useCallback,
+  useId,
+  useRef,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type ReactNode,
+} from "react";
 import { Dialog as DialogPrimitive } from "radix-ui";
-import { X } from "lucide-react";
+import { SquareArrowOutUpRight, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import {
@@ -12,6 +18,12 @@ import { useOverlayFocusReturn } from "@/components/ui/overlay-focus-return";
 import { useDialogSurfaceRef } from "@/components/ui/dialog-surfaces";
 import { useTitleBarDragSuppression } from "@/stores/layout/title-bar-drag-store";
 
+interface PromotableModalPromote {
+  readonly ariaLabel: string;
+  readonly testId: string;
+  readonly onPromote: () => void;
+}
+
 interface PromotableModalFrameProps {
   readonly icon: ReactNode;
   readonly title: string;
@@ -19,8 +31,10 @@ interface PromotableModalFrameProps {
   readonly contentClassName: string;
   /** Extra `data-*` attributes spread onto the content (debug/test hooks). */
   readonly dataAttributes: Record<string, string>;
-  /** Controls the body places in the title bar, before Close; `null` for none. */
+  /** Controls the body places in the title bar, before Promote and Close; `null` for none. */
   readonly headerActions: ReactNode;
+  /** The title bar's "Open as tab" button; `null` for a surface that is only a modal. */
+  readonly promote: PromotableModalPromote | null;
   readonly closeTestId: string;
   readonly onClose: () => void;
   /**
@@ -51,9 +65,34 @@ const FRAME_CONTENT_CLASS =
   "fixed top-safe-center-y left-safe-center-x z-50 flex max-w-safe-dvw -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-xl bg-background text-foreground ring-1 ring-foreground/10 shadow-2xl duration-100 outline-none data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95";
 
 /**
+ * Brings Tab round from one end of the frame to the other while a part of it
+ * is `inert`. Radix does so from the outermost control it finds, but counts
+ * the inert ones, which never have the keyboard: Tab then stays where it is.
+ */
+function bringTabRoundInertParts(
+  event: ReactKeyboardEvent<HTMLDivElement>,
+): void {
+  const frame = event.currentTarget;
+  if (event.key !== "Tab" || frame.querySelector("[inert]") === null) return;
+  const stops = [...frame.querySelectorAll<HTMLElement>("*")].filter(
+    (element) =>
+      element.tabIndex >= 0 &&
+      !element.matches(":disabled") &&
+      element.closest("[inert]") === null &&
+      element.getClientRects().length > 0,
+  );
+  const first = stops.at(0);
+  const last = stops.at(-1);
+  if (document.activeElement !== (event.shiftKey ? first : last)) return;
+  event.preventDefault();
+  (event.shiftKey ? last : first)?.focus();
+}
+
+/**
  * Shared floating-modal chrome for the system overlays (Settings, History):
- * dimmed overlay, centered frame, and a title bar with Close. Callers supply
- * the sizing and body.
+ * dimmed overlay, centered frame, and a title bar with Close and, for a
+ * surface that can also be a tab (Settings, History), "Open as tab". Callers supply the
+ * sizing and body.
  *
  * Render inside a `<DialogPrimitive.Root>` whose open state the caller owns.
  */
@@ -137,6 +176,7 @@ export function PromotableModalFrame(
         onPointerDownOutside={preventUnlessGenuineBackdropGesture}
         onInteractOutside={preventUnlessGenuineBackdropGesture}
         onEscapeKeyDown={props.onEscapeKeyDown}
+        onKeyDown={bringTabRoundInertParts}
         {...props.dataAttributes}
       >
         <header className="@container/title-strip flex shrink-0 items-center gap-2 border-b border-border/60 bg-secondary px-4 py-2">
@@ -149,6 +189,21 @@ export function PromotableModalFrame(
           </DialogPrimitive.Title>
           <div className="ml-auto flex min-w-0 items-center gap-1">
             {props.headerActions}
+            {/* No promote on phones: below md the modal is already
+                full-screen. */}
+            {props.promote === null ? null : (
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-sm"
+                className="max-md:hidden"
+                aria-label={props.promote.ariaLabel}
+                data-testid={props.promote.testId}
+                onClick={props.promote.onPromote}
+              >
+                <SquareArrowOutUpRight />
+              </Button>
+            )}
             <DialogPrimitive.Close asChild>
               <Button
                 type="button"

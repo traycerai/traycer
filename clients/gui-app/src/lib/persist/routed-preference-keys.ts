@@ -51,7 +51,6 @@ export const ROUTED_PREFERENCE_KEYS: readonly RoutedPreferenceKey[] = [
     members: null,
   },
   { key: "traycer-gui-app:command-palette", scope: "device", members: null },
-  { key: "traycer-gui-app:history-search", scope: "device", members: null },
   {
     key: "traycer-gui-app:rate-limit-popover",
     scope: "device",
@@ -95,16 +94,16 @@ export const ROUTED_PREFERENCE_KEYS: readonly RoutedPreferenceKey[] = [
   // Seen and told
   { key: "traycer-gui-app:onboarding", scope: "device", members: null },
   {
+    key: "traycer-gui-app:one-plan-kept-local",
+    scope: "device",
+    members: null,
+  },
+  {
     key: "traycer-gui-app:feature-announcements",
     scope: "device",
     members: null,
   },
   { key: "traycer-gui-app:share-on-x-nudge", scope: "device", members: null },
-  {
-    key: "traycer-gui-app:artifact-read-state",
-    scope: "device",
-    members: null,
-  },
   {
     key: "traycer-gui-app:team-host-disclosure-seen",
     scope: "device",
@@ -169,6 +168,7 @@ export const ROUTED_PREFERENCE_KEYS: readonly RoutedPreferenceKey[] = [
   },
 
   // Per-account memory
+  { key: "traycer-gui-app:history-search", scope: "account", members: null },
   {
     key: "traycer-gui-app:composer-run-settings",
     scope: "account",
@@ -191,11 +191,6 @@ export const ROUTED_PREFERENCE_KEYS: readonly RoutedPreferenceKey[] = [
   },
   {
     key: "traycer-gui-app:github-mention-filters",
-    scope: "account",
-    members: null,
-  },
-  {
-    key: "traycer-gui-app:settings-skills-pick",
     scope: "account",
     members: null,
   },

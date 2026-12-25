@@ -1,5 +1,5 @@
 import type { ComponentProps, ReactNode } from "react";
-import { cleanup, render, screen, within } from "@testing-library/react";
+import { act, cleanup, render, screen, within } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi, type Mock } from "vitest";
 import { pinShortDateLocale } from "@/components/chat-search/__tests__/pin-short-date-locale";
@@ -15,7 +15,14 @@ import {
   type ChatSearchExpansionTarget,
   type ChatSearchOpenTarget,
 } from "@/components/chat-search/chat-search-results-view";
-import type { ChatSearchMergedResults } from "@/lib/chat-search/chat-search-results";
+import type {
+  ChatSearchMergedResults,
+  ChatSearchTask,
+} from "@/lib/chat-search/chat-search-results";
+import {
+  findFactoryBadge,
+  requireFactoryBadge,
+} from "@/components/task-bots/__tests__/factory-badge-probe";
 import {
   chatProjection,
   coolAllEpics,
@@ -36,6 +43,7 @@ vi.mock("@/lib/epic-selectors", () => ({
 
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
   registeredTitles.clear();
   __getOpenEpicRegistryForTests().disposeAll();
   coolAllEpics();
@@ -54,6 +62,7 @@ function chatMatch(input: {
     title: input.title ?? `title-${input.chatId}`,
     lifecycleState: "active",
     updatedAt: Date.now(),
+    mark: null,
     titleHighlights: input.titleHighlights ?? [],
     messageMatchCount: input.messageMatchCount ?? 0,
   };
@@ -86,10 +95,15 @@ function messageMatch(input: {
     title: input.title ?? `title-${input.chatId}`,
     lifecycleState: "active",
     updatedAt: Date.now(),
+    mark: null,
     matchCount: input.matchCount ?? 1,
     best: input.best ?? messageHit({ messageId: `${input.chatId}-m1` }),
     messages: [],
   };
+}
+
+function listedTask(title: string): ChatSearchTask {
+  return { title, kind: null, appearance: null };
 }
 
 function results(
@@ -125,12 +139,13 @@ function renderView(
       results={results({})}
       loadingMore={false}
       loadMoreError={null}
+      indexing={false}
       messagesSearched
       onOpen={onOpen}
       onShowMoreChats={onShowMoreChats}
       onShowMoreMessages={onShowMoreMessages}
       renderExpansion={renderExpansion}
-      taskTitles={new Map()}
+      tasks={new Map()}
       {...overrides}
     />,
   );
@@ -179,12 +194,39 @@ describe("ChatSearchResultsView: sections", () => {
     expect(screen.queryByRole("separator")).toBeNull();
   });
 
-  it("shows 'No chats match.' when both sections are empty", () => {
+  it("shows 'No agents match.' when both sections are empty", () => {
     renderView({ results: results({}) });
 
     expect(screen.getByText("No agents match.")).not.toBeNull();
     expect(screen.queryByRole("heading", { name: "Agents" })).toBeNull();
     expect(screen.queryByRole("separator")).toBeNull();
+  });
+});
+
+describe("ChatSearchResultsView: nothing found yet", () => {
+  it("says messages are still being added while the host indexes", () => {
+    renderView({ indexing: true });
+
+    expect(
+      screen.getByText(
+        "No agents match yet. Some messages are still being added to search.",
+      ),
+    ).toBeTruthy();
+    expect(screen.queryByText("No agents match.")).toBeNull();
+  });
+
+  it("adds words to the dots of a show-more page that takes long", () => {
+    vi.useFakeTimers();
+    renderView({
+      results: results({ chatMatches: [chatMatch({ chatId: "c1" })] }),
+      loadingMore: true,
+    });
+
+    expect(screen.queryByText("Still searching…")).toBeNull();
+    act(() => {
+      vi.advanceTimersByTime(3_000);
+    });
+    expect(screen.getByText("Still searching…")).toBeTruthy();
   });
 });
 
@@ -279,7 +321,7 @@ describe("ChatSearchResultsView: a message-hit row", () => {
       results: results({
         messageMatches: [messageMatch({ chatId: "c1", matchCount: 13, best })],
       }),
-      taskTitles: new Map([["epic-1", "My Task"]]),
+      tasks: new Map([["epic-1", listedTask("My Task")]]),
     });
 
     const header = screen.getByRole("button", {
@@ -612,7 +654,7 @@ describe("ChatSearchResultsView: task names", () => {
           { ...messageMatch({ chatId: "c2" }), epicId: "epic-closed" },
         ],
       }),
-      taskTitles: new Map([["epic-closed", "Closed task title"]]),
+      tasks: new Map([["epic-closed", listedTask("Closed task title")]]),
     });
 
     expect(screen.getAllByText("Closed task title")).toHaveLength(2);
@@ -624,7 +666,7 @@ describe("ChatSearchResultsView: task names", () => {
       results: results({
         chatMatches: [{ ...chatMatch({ chatId: "c1" }), epicId: "epic-open" }],
       }),
-      taskTitles: new Map([["epic-open", "Stale listed title"]]),
+      tasks: new Map([["epic-open", listedTask("Stale listed title")]]),
     });
 
     expect(screen.getByText("Live open title")).toBeTruthy();
@@ -638,7 +680,7 @@ describe("ChatSearchResultsView: task names", () => {
           { ...chatMatch({ chatId: "c1" }), epicId: "epic-unknown" },
         ],
       }),
-      taskTitles: new Map([["epic-other", "Other task"]]),
+      tasks: new Map([["epic-other", listedTask("Other task")]]),
     });
 
     expect(screen.queryByText("Other task")).toBeNull();
@@ -655,7 +697,7 @@ describe("ChatSearchResultsView: an empty page that still has a cursor", () => {
       results: results({ chatMatches: [], chatNextCursor: "20" }),
     });
 
-    expect(screen.getByText("No matches on this page.")).toBeTruthy();
+    expect(screen.getByText("Nothing found so far.")).toBeTruthy();
     expect(screen.queryByText("No agents match.")).toBeNull();
     await userEvent.click(
       screen.getByRole("button", { name: "Show more agents" }),
@@ -672,7 +714,7 @@ describe("ChatSearchResultsView: an empty page that still has a cursor", () => {
     expect(
       screen.getByRole("separator", { name: "Matches in messages" }),
     ).toBeTruthy();
-    expect(screen.getByText("No matches on this page.")).toBeTruthy();
+    expect(screen.getByText("Nothing found so far.")).toBeTruthy();
     await userEvent.click(
       screen.getByRole("button", { name: "Show more matches" }),
     );
@@ -691,7 +733,7 @@ describe("ChatSearchResultsView: an empty page that still has a cursor", () => {
     });
 
     expect(screen.getByText("No agents match.")).toBeTruthy();
-    expect(screen.queryByText("No matches on this page.")).toBeNull();
+    expect(screen.queryByText("Nothing found so far.")).toBeNull();
     expect(screen.queryByRole("button", { name: /Show more/ })).toBeNull();
   });
 });
@@ -766,7 +808,7 @@ describe("MessageMatchRow: group separation", () => {
           onOpen={vi.fn<(target: ChatSearchOpenTarget) => void>()}
           onToggleExpanded={vi.fn<() => void>()}
           renderExpansion={() => null}
-          taskTitle={null}
+          task={null}
           variant="compact"
         />
       </ul>,
@@ -886,7 +928,11 @@ describe("an untitled match is named by its chat's kind in a task open here", ()
   it.each([
     ["a bot", {}, "New bot"],
     ["a thread", { chatKind: "thread" as const }, "New thread"],
-    ["a worker", { parentId: "root" }, "Untitled worker"],
+    [
+      "a worker",
+      { parentId: "root", parentKind: "chat" as const },
+      "Untitled worker",
+    ],
   ])("reads an untitled %s as %s", (_label, overrides, expected) => {
     openTask("epic-1", [heldChat({ id: "root" }), heldChat(overrides)]);
     renderMessageRow("epic-1");
@@ -928,7 +974,7 @@ describe("an untitled match is named by its chat's kind in a task open here", ()
           onOpen={vi.fn<(target: ChatSearchOpenTarget) => void>()}
           onToggleExpanded={vi.fn<() => void>()}
           renderExpansion={() => null}
-          taskTitle={null}
+          task={null}
           variant="full"
         />
       </ul>,
@@ -1002,4 +1048,92 @@ describe("search rows: bot mascots and chat marks", () => {
       expect(view.querySelector(`[data-testid="${testId}"]`)).toBeNull();
     },
   );
+});
+
+describe("search rows: the mark a match carries, with no task open", () => {
+  const releaseBot = {
+    chatId: "bot-release",
+    title: "Release bot",
+    appearance: null,
+  };
+
+  function renderBoth(mark: ChatSearchChatMatch["mark"]): {
+    readonly titleRow: HTMLElement;
+    readonly messageRow: HTMLElement;
+  } {
+    renderView({
+      results: results({
+        chatMatches: [{ ...chatMatch({ chatId: "c1" }), mark }],
+        messageMatches: [{ ...messageMatch({ chatId: "c2" }), mark }],
+      }),
+    });
+    return {
+      titleRow: screen.getByRole("button", { name: /title-c1/ }),
+      messageRow: screen.getByRole("button", { name: /title-c2/ }),
+    };
+  }
+
+  it("draws a bot's match with its own mascot and no thread mark", () => {
+    const rows = renderBoth({ chatKind: "bot", bot: releaseBot });
+
+    for (const row of [rows.titleRow, rows.messageRow]) {
+      expect(within(row).getByTestId("bot-mascot-bot-release")).toBeTruthy();
+      expect(within(row).queryByTestId("thread-mark")).toBeNull();
+    }
+  });
+
+  it("draws a thread's match with its bot's mascot before the thread mark, and names the bot", () => {
+    const rows = renderBoth({ chatKind: "thread", bot: releaseBot });
+
+    for (const row of [rows.titleRow, rows.messageRow]) {
+      const mascot = within(row).getByTestId("bot-mascot-bot-release");
+      const thread = within(row).getByTestId("thread-mark");
+      expect(
+        mascot.compareDocumentPosition(thread) &
+          Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy();
+    }
+    expect(
+      screen.getAllByRole("button", { name: /Thread of Release bot/ }),
+    ).toEqual([rows.titleRow, rows.messageRow]);
+  });
+
+  it("draws the thread mark alone for a thread whose bot is not held", () => {
+    const rows = renderBoth({ chatKind: "thread", bot: null });
+
+    for (const row of [rows.titleRow, rows.messageRow]) {
+      expect(within(row).getByTestId("thread-mark")).toBeTruthy();
+      expect(within(row).queryByTestId(/^bot-mascot-/)).toBeNull();
+    }
+    expect(screen.queryByRole("button", { name: /Thread of/ })).toBeNull();
+  });
+
+  it("draws the factory tile on a listed factory's task line and not on a task's", () => {
+    renderView({
+      results: results({
+        chatMatches: [
+          { ...chatMatch({ chatId: "c1" }), epicId: "epic-factory" },
+          { ...chatMatch({ chatId: "c2" }), epicId: "epic-task" },
+        ],
+      }),
+      tasks: new Map<string, ChatSearchTask>([
+        [
+          "epic-factory",
+          {
+            title: "Release line",
+            kind: "factory",
+            appearance: { color: "green" },
+          },
+        ],
+        ["epic-task", { title: "Plain task", kind: "task", appearance: null }],
+      ]),
+    });
+
+    const factoryRow = screen.getByRole("button", { name: /title-c1/ });
+    const taskRow = screen.getByRole("button", { name: /title-c2/ });
+    expect(within(factoryRow).getByText("Release line")).toBeTruthy();
+    expect(requireFactoryBadge(factoryRow).fill).toBe("#3fa66a");
+    expect(within(taskRow).getByText("Plain task")).toBeTruthy();
+    expect(findFactoryBadge(taskRow)).toBeNull();
+  });
 });

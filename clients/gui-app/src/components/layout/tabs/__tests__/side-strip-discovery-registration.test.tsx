@@ -1,8 +1,8 @@
 /**
- * What the real expanded row list registers for the Activity discovery of
- * each listed task, under the form the strip is drawn in: the phone form's
- * rows ask the tabs' hosts only, and a strip with no room for live agents
- * registers nothing.
+ * What the real side strip and the upright phone's menu register for the
+ * Activity discovery of each task they list, in each form they are drawn in:
+ * the desktop's rail, with no room for live agents, registers nothing, and
+ * neither does a phone's hidden sidebar before its first task has painted.
  */
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -17,15 +17,16 @@ import {
 } from "@tanstack/react-router";
 import { RootDndProvider } from "@/components/epic-canvas/dnd/root-dnd-provider";
 import {
+  FirstTaskPaintGate,
+  GateContext,
+} from "@/components/layout/shell/mobile-drawer-history-state";
+import { SidebarTaskHistory } from "@/components/layout/shell/sidebar-task-history";
+import {
   MobileStripFormContext,
   type MobileStripForm,
 } from "@/components/layout/tabs/mobile-strip-form-context";
-import { SideStripRowList } from "@/components/layout/tabs/side-strip/side-strip-row-list";
-import { StripNeedsYouScope } from "@/components/layout/tabs/side-strip/strip-needs-you-scope";
-import { StripSectionsScope } from "@/components/layout/tabs/side-strip/strip-sections-scope";
+import { SideTabStrip } from "@/components/layout/tabs/side-strip/side-tab-strip";
 import { resetTabDetachHandler } from "@/components/layout/tabs/tab-detach-channel";
-import { useTabStripController } from "@/components/layout/tabs/tab-strip-controller";
-import { TabStripIndicatorScope } from "@/components/layout/tabs/tab-strip-indicator-scope";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import type { TaskPinnedState } from "@/hooks/epic/use-epic-task-pinned-states-query";
 import { useTaskDiscoveryDemand } from "@/lib/chats/activity-discovery-demand";
@@ -37,6 +38,7 @@ import {
   DEFAULT_LAYOUT_SNAPSHOT,
   useLayoutStore,
 } from "@/stores/layout/layout-store";
+import { useSideTabStripStore } from "@/stores/layout/side-tab-strip-store";
 import { tabItemId } from "@/stores/tabs/layout";
 import { useTabsStore } from "@/stores/tabs/store";
 import type { TabRef } from "@/stores/tabs/types";
@@ -75,6 +77,19 @@ vi.mock("@/hooks/epic/use-epic-set-pinned-mutation", async (importOriginal) => {
     usePendingSetPinnedEpicIds: () => new Set<string>(),
   };
 });
+vi.mock("@/hooks/host/use-new-bot-host", async () =>
+  (
+    await import("@/hooks/host/__tests__/new-task-host-seams")
+  ).newBotHostModule(),
+);
+// The controls around the list need the runner host and sign-in providers;
+// neither lists a task.
+vi.mock("@/components/layout/tabs/side-strip/side-strip-foot", () => ({
+  SideStripFoot: () => null,
+}));
+vi.mock("@/components/layout/tabs/side-strip/side-strip-top-block", () => ({
+  SideStripTopBlock: () => null,
+}));
 vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
   useHostClientForHostId: () => null,
 }));
@@ -85,7 +100,10 @@ vi.mock("@/lib/host", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/host")>();
   return {
     ...actual,
-    useHostClient: () => ({ getActiveHostId: () => "host-a" }),
+    useHostClient: () => ({
+      getActiveHostId: () => "host-a",
+      onChange: () => () => undefined,
+    }),
   };
 });
 
@@ -106,31 +124,27 @@ function seedTabs(): void {
   });
 }
 
-function SideStripHost(props: { readonly epicId: string }): ReactNode {
-  const controller = useTabStripController();
-  const demand = useTaskDiscoveryDemand(props.epicId);
+function Registered(props: { readonly children: ReactNode }): ReactNode {
+  const demand = useTaskDiscoveryDemand(ALPHA.id);
   return (
     <>
       <output data-testid="registered">
         {demand === null ? "none" : JSON.stringify(demand)}
       </output>
-      <StripNeedsYouScope controller={controller}>
-        <TabStripIndicatorScope indicators={controller.indicators}>
-          <StripSectionsScope controller={controller}>
-            <SideStripRowList
-              controller={controller}
-              edge="left"
-              variant="expanded"
-            />
-          </StripSectionsScope>
-        </TabStripIndicatorScope>
-      </StripNeedsYouScope>
-      {controller.dialogs}
+      {props.children}
     </>
   );
 }
 
-async function mountSideStrip(form: MobileStripForm | null): Promise<void> {
+interface Shell {
+  readonly form: MobileStripForm | null;
+  /** Whether the window's first task has painted. */
+  readonly painted: boolean;
+}
+
+async function mountIn(shell: Shell, list: ReactNode): Promise<void> {
+  const gate = new FirstTaskPaintGate();
+  if (shell.painted) gate.markPainted();
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   });
@@ -139,9 +153,11 @@ async function mountSideStrip(form: MobileStripForm | null): Promise<void> {
       <QueryClientProvider client={queryClient}>
         <TooltipProvider>
           <RootDndProvider>
-            <MobileStripFormContext.Provider value={form}>
-              <SideStripHost epicId={ALPHA.id} />
-            </MobileStripFormContext.Provider>
+            <GateContext.Provider value={gate}>
+              <MobileStripFormContext.Provider value={shell.form}>
+                <Registered>{list}</Registered>
+              </MobileStripFormContext.Provider>
+            </GateContext.Provider>
           </RootDndProvider>
         </TooltipProvider>
       </QueryClientProvider>
@@ -179,7 +195,6 @@ beforeEach(() => {
     arrangement: {
       ...DEFAULT_ARRANGEMENT,
       tabStripPlacement: "left",
-      sideStripView: "activity",
     },
   });
 });
@@ -188,30 +203,50 @@ afterEach(() => {
   cleanup();
   resetTabDetachHandler();
   useLayoutStore.setState({ ...DEFAULT_LAYOUT_SNAPSHOT });
+  useSideTabStripStore.setState(useSideTabStripStore.getInitialState(), true);
   useTabsStore.setState(useTabsStore.getInitialState(), true);
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
 });
 
-describe("the demand the expanded row list registers for a listed task", () => {
-  it.each<{
-    readonly form: MobileStripForm | null;
-    readonly registered: string;
-  }>([
-    {
-      form: "expanded",
-      registered: JSON.stringify({ ownOrigins: false, tabHostIds: [] }),
-    },
-    {
-      form: null,
-      registered: JSON.stringify({ ownOrigins: false, tabHostIds: [] }),
-    },
-    { form: "rail", registered: "none" },
-  ])(
-    "registers $registered when the strip is drawn in form $form",
-    async ({ form, registered }) => {
-      await mountSideStrip(form);
+describe("the demand the strip registers for a listed task", () => {
+  const LISTED = JSON.stringify({ tabHostIds: [] });
+
+  it.each<Shell & { readonly collapsed: boolean; readonly registered: string }>(
+    [
+      {
+        form: "expanded",
+        painted: false,
+        collapsed: false,
+        registered: LISTED,
+      },
+      { form: "hidden", painted: true, collapsed: true, registered: LISTED },
+      { form: "hidden", painted: false, collapsed: true, registered: "none" },
+      { form: null, painted: true, collapsed: false, registered: LISTED },
+      { form: null, painted: true, collapsed: true, registered: "none" },
+    ],
+  )(
+    "registers $registered in form $form with the strip's collapse set to $collapsed and the first task painted $painted",
+    async ({ form, painted, collapsed, registered }) => {
+      useSideTabStripStore.getState().setCollapsed(collapsed);
+      await mountIn(
+        { form, painted },
+        <SideTabStrip edge="left" ownsTitleBar={false} />,
+      );
 
       expect(screen.getByTestId("registered").textContent).toBe(registered);
     },
   );
+
+  it("registers it from the upright phone's menu, which no strip surrounds", async () => {
+    useLayoutStore.setState({
+      ...DEFAULT_LAYOUT_SNAPSHOT,
+      arrangement: { ...DEFAULT_ARRANGEMENT, tabStripPlacement: "top" },
+    });
+    await mountIn(
+      { form: null, painted: true },
+      <SidebarTaskHistory onNavigate={() => undefined} shown surface="menu" />,
+    );
+
+    expect(screen.getByTestId("registered").textContent).toBe(LISTED);
+  });
 });

@@ -14,7 +14,7 @@ import {
   createAnswerNeedsFreshKey,
   createSandboxViaHttp,
   ensureSandboxAwake,
-  sandboxWakeCapacityRefusalMessage,
+  sandboxWakeRefusalMessage,
   sandboxCapacityWait,
   fetchSandboxCatalogueViaHttp,
   fetchTraycerModelsViaHttp,
@@ -355,11 +355,12 @@ export async function readyTaskSandbox(
       : (rows.find((row) => row.hostId === hostId) ?? null);
   };
   const initial = accepted ?? (await read(null));
-  if (initial === null || initial === undefined) throw unreachableTaskHost();
+  if (initial?.hostId !== hostId) throw unreachableTaskHost();
   if (selection !== null && !initial.frozen && isSandboxAsleep(initial.state)) {
     await checkTraycerSandboxModel(cloud, selection);
   }
   let last = initial;
+  let setupReported = initial.guestConfigured !== null;
   let lastState = initial.state;
   let reported: SandboxSummary["state"] | null = null;
   const reportWaiting = (row: SandboxSummary): void => {
@@ -398,14 +399,17 @@ export async function readyTaskSandbox(
       onCapacityWait: (sandboxId, operationId) => {
         if (!SANDBOX_ID_PATTERN.test(sandboxId)) return;
         reportBoundedWait(
-          `Waiting for capacity. To cancel, run ${cancelWakeInstruction(sandboxId, operationId)}`,
+          `Waiting for room. To cancel, run ${cancelWakeInstruction(sandboxId, operationId)}`,
         );
       },
-      wake: async (sandboxId, verb, timeoutMs, waitForCapacity) => {
+      wake: async (sandboxId, verb, timeoutMs, waitForCapacity, signal) => {
+        // The POST's own cutoff, not the whole wait's: a resend after a
+        // bearer refresh must not go out once the observer stopped waiting
+        // for this request.
         const proxy = await cliIapProxyToken();
-        waiting.signal.throwIfAborted();
+        signal.throwIfAborted();
         const result = await cloud.sendTask({
-          signal: waiting.signal,
+          signal,
           bearer: null,
           send: (token) =>
             runSandboxVerbViaHttpWithSignal(
@@ -416,20 +420,25 @@ export async function readyTaskSandbox(
               verb,
               "send",
               timeoutMs,
-              waiting.signal,
+              signal,
               waitForCapacity,
             ),
           isUnauthorized: isUnauthorized401,
         });
         if (result.kind === "unauthorized") throw signInChanged();
-        waiting.signal.throwIfAborted();
+        signal.throwIfAborted();
         await checkedTaskBearer(cloud);
-        waiting.signal.throwIfAborted();
-        // The reply can inform Ctrl-C before the first poll. Only a list
-        // read can establish that the host is ready to dial.
+        signal.throwIfAborted();
+        // The reply can inform Ctrl-C before the first poll. Only a row read
+        // from the list or answered awake can end the wait.
         if (result.kind === "ok" && result.state !== null)
           lastState = result.state;
         return result;
+      },
+      onAnsweredAwake: async (row) => {
+        // The list may have shown a later row while the answer was under way.
+        if (row.lastTransitionAt >= last.lastTransitionAt) last = row;
+        setupReported ||= row.guestConfigured !== null;
       },
       readFacts: async () => {
         const row = await read(waiting.signal).catch((error: unknown) => {
@@ -449,10 +458,14 @@ export async function readyTaskSandbox(
         )
           lastState = row.state;
         last = row;
+        setupReported ||= row.guestConfigured !== null;
         reportWaiting(last);
         return last;
       },
-      sleep: delay,
+      // The wake can end during a pause, on its request's own answer. A timer
+      // left behind would keep the process open for the rest of the pause.
+      sleep: (ms) =>
+        delay(ms, undefined, { signal: waiting.signal }).catch(() => undefined),
       pollIntervalMs: WAKE_POLL_INTERVAL_MS,
       limit: { kind: "until-stopped", signal: waiting.signal },
     });
@@ -474,20 +487,31 @@ export async function readyTaskSandbox(
       !row.frozen
     ) {
       last = row;
+      setupReported ||= row.guestConfigured !== null;
       answer = { kind: "awake" };
     }
   }
   switch (answer.kind) {
-    case "awake":
-      if (last.guestConfigured === false) {
+    case "awake": {
+      const host = await waitForTaskHost(cloud, hostId);
+      const row = await read(null);
+      if (row?.id !== initial.id) throw unreachableTaskHost();
+      if (row.lastTransitionAt < last.lastTransitionAt)
+        throw unreachableTaskHost();
+      if (isSandboxTerminalState(row.state)) throw terminalSandboxError(row);
+      if (row.frozen || row.state !== "awake") throw unreachableTaskHost();
+      if (setupReported && row.guestConfigured === null)
+        throw unreachableTaskHost();
+      if (row.guestConfigured === false) {
         throw sandboxError(
           "sandbox setup didn't finish. Check the sandbox in Traycer, then retry.",
         );
       }
-      return waitForTaskHost(cloud, hostId);
+      return host;
+    }
     case "stopped":
       if (answer.detail === SANDBOX_CAPACITY_WAIT_CANCELLED) {
-        throw sandboxError("the wait for sandbox capacity was cancelled.");
+        throw sandboxError("the wait for room was cancelled.");
       }
       writeStderr(`${stoppedWaitingLine(last.displayName, lastState)}\n`);
       throw new CommandCancelled(stoppedBy.signal ?? "SIGINT");
@@ -509,7 +533,7 @@ export async function readyTaskSandbox(
         );
       }
       throw sandboxError(
-        sandboxWakeCapacityRefusalMessage(answer.failureCode) ??
+        sandboxWakeRefusalMessage(answer.failureCode) ??
           (answer.failureCode === undefined
             ? "couldn't wake the sandbox."
             : `couldn't wake the sandbox (${answer.failureCode}).`),

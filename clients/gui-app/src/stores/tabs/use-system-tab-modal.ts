@@ -19,15 +19,28 @@ import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import {
   isSettingsPath,
   settingsRouteOptions,
+  settingsSectionPath,
 } from "@/stores/tabs/kinds/settings";
 import {
+  activateTabIntent,
   dropSystemTab,
+  promoteHistoryTabIntent,
+  promoteSettingsTabIntent,
   prepareSystemPageModal,
   systemModalReplacesPath,
   systemModalsShowAsModals,
+  systemTabHeldAsTab,
   tabNavigationController,
 } from "@/lib/tab-navigation";
-import { useSettingsSearchStore } from "@/stores/settings/settings-search-store";
+import {
+  resolveHistoryTabIntent,
+  resolveSettingsTabIntent,
+} from "@/lib/commands/actions/open-system-tab";
+import type { SystemTab } from "@/stores/tabs/types";
+import {
+  useSettingsSearchStore,
+  type SettingsRevealRequest,
+} from "@/stores/settings/settings-search-store";
 import {
   noteSystemModalRequest,
   systemModalRequestCount,
@@ -37,14 +50,25 @@ import {
   abandonRulesEditHandoff,
   beginRulesEditHandoff,
 } from "@/components/settings/panels/permissions/rules-edit-store";
+import { useAppearancePageStore } from "@/stores/settings/appearance-page-store";
+import { useEnvironmentsPageStore } from "@/stores/settings/environments-page-store";
+import { useSettingsScopeStore } from "@/stores/settings/settings-scope-store";
 import {
   parseSystemTabOverlayView,
   withOverlayCleared,
   type SystemTabOverlayView,
 } from "@/lib/system-tab-overlay-search";
-import type { SettingsSectionId } from "@/lib/settings-sections";
-import { armHistoryModalScope } from "@/lib/history-scope-handoff";
+import {
+  RETIRED_SECTION_HOST_TABS,
+  type SettingsSectionId,
+} from "@/lib/settings-sections";
 import { historySearchToParams, isHistoryPath } from "@/lib/history-search";
+import { historyStamp } from "@/lib/history-search-admission";
+import {
+  accountWriteLifetimeCurrent,
+  appliedClearCount,
+  captureAccountWriteLifetime,
+} from "@/lib/persist/preference-storage";
 import { useHistorySearchStore } from "@/stores/home/history-search-store";
 import {
   type OpenSettingsModalOpts,
@@ -91,13 +115,31 @@ export function useSystemTabModalActions(): SystemTabModalActions {
   const router = useRouter();
 
   const openSettings = useCallback(
-    (opts: OpenSettingsModalOpts) => {
+    (rawOpts: OpenSettingsModalOpts) => {
       noteSystemModalRequest();
+      const retiredHostTab =
+        rawOpts.section === null
+          ? undefined
+          : RETIRED_SECTION_HOST_TABS[rawOpts.section];
+      const opts: OpenSettingsModalOpts =
+        retiredHostTab === undefined
+          ? rawOpts
+          : {
+              ...rawOpts,
+              section: "host",
+              tab: rawOpts.tab ?? retiredHostTab,
+            };
       // The tab and draft ride a one-shot store rather than either navigation
       // below, because only the phone's is a route: armed first, so the page
       // reads the same intent whichever surface mounts it. A call with
       // neither clears what an earlier one left unconsumed.
       armSettingsOpenIntent(opts);
+      // A link names the environment's settings unless it asks for a host's.
+      if (
+        (opts.section === "providers" || opts.section === "shell") &&
+        opts.tab !== "host-overrides"
+      )
+        useSettingsScopeStore.getState().open(opts.section);
       // The modal opens only on a window wider than a phone once the app is up
       // past the host-readiness gate (`systemModalsShowAsModals`). Otherwise
       // Settings is its routed page: the phone's drill-down, or the page a
@@ -106,17 +148,48 @@ export function useSystemTabModalActions(): SystemTabModalActions {
       // so this one gate routes them all to `/settings` (the section list) or
       // straight to the requested section. History keeps its modal on every
       // viewport.
+      const pageShown = (): boolean => {
+        const { pathname, search } = router.state.location;
+        if (parseSystemTabOverlayView(search).settingsOverlay)
+          return useSettingsSectionStore.getState().section === opts.section;
+        return (
+          opts.section !== null &&
+          pathname === settingsSectionPath(opts.section)
+        );
+      };
       if (!systemModalsShowAsModals()) {
         // No `search` reducer: leaving the current route drops the overlay
         // params on its own, and the settings routes carry no search schema.
-        if (opts.section !== null) {
-          void router.navigate(settingsRouteOptions(opts.section));
-          return;
-        }
-        void router.navigate({ to: "/settings" });
+        const navigation =
+          opts.section === null
+            ? router.navigate({ to: "/settings" })
+            : router.navigate(settingsRouteOptions(opts.section));
+        reportOpening(navigation, opts, pageShown);
         return;
       }
-      // Wider than a phone, Settings is only ever the modal, over whatever
+      // Settings the person opened as a tab is one instance with the modal:
+      // opening Settings selects that tab, on the asked-for section.
+      if (systemTabHeldAsTab("settings")) {
+        activateTabIntent(
+          (to) => {
+            // The controller answers only for a turn it refuses. One it takes
+            // can still lose to a newer navigation.
+            const navigation = router.navigate(to);
+            reportOpening(navigation, opts, pageShown);
+            return navigation;
+          },
+          resolveSettingsTabIntent({
+            subSection: opts.section,
+            resetToGeneral: opts.resetToGeneral,
+          }),
+          {
+            search: (prev) => withOverlayCleared(prev),
+            onRejected: opts.onRejected,
+          },
+        );
+        return;
+      }
+      // Wider than a phone, Settings is otherwise the modal, over whatever
       // the window shows. The section lives in the store (not the URL), so
       // opening resets it: an explicit section / the reset flag wins,
       // otherwise fall back to General. Section navigation afterwards never
@@ -129,7 +202,7 @@ export function useSystemTabModalActions(): SystemTabModalActions {
       )
         return;
       // Opening Settings adds no history entry, so Back never reopens it.
-      void router.navigate({
+      const navigation = router.navigate({
         to: ".",
         replace: true,
         search: (prev) => ({
@@ -137,6 +210,7 @@ export function useSystemTabModalActions(): SystemTabModalActions {
           settingsOverlay: true,
         }),
       });
+      reportOpening(navigation, opts, pageShown);
     },
     [router],
   );
@@ -154,12 +228,20 @@ export function useSystemTabModalActions(): SystemTabModalActions {
     if (!systemModalsShowAsModals()) {
       void router.navigate({
         to: "/epics",
+        state: historyStamp(),
         search: historySearchToParams(useHistorySearchStore.getState().search),
       });
       return;
     }
-    // Opens on all scopes, adding no history entry, so Back never reopens it.
-    armHistoryModalScope("all");
+    // History the person opened as a tab is one instance with the modal:
+    // opening History selects that tab, where it left off.
+    if (systemTabHeldAsTab("history")) {
+      activateTabIntent(router.navigate, resolveHistoryTabIntent(), {
+        search: (prev) => withOverlayCleared(prev),
+      });
+      return;
+    }
+    // Opens adding no history entry, so Back never reopens it.
     if (parseSystemTabOverlayView(router.state.location.search).historyOverlay)
       return;
     void router.navigate({
@@ -199,6 +281,23 @@ export function useSystemTabModalActions(): SystemTabModalActions {
     }),
     [openSettings, openHistory, close, setSection],
   );
+}
+
+/**
+ * Tells the caller how `navigation` ended: with the page asked for shown, or
+ * not, because it failed or a newer navigation took its place.
+ */
+function reportOpening(
+  navigation: Promise<void>,
+  opts: OpenSettingsModalOpts,
+  shown: () => boolean,
+): void {
+  if (opts.onRejected === undefined && opts.onShown === undefined) return;
+  const report = (): void => {
+    if (shown()) opts.onShown?.();
+    else opts.onRejected?.();
+  };
+  void navigation.then(report, report);
 }
 
 /**
@@ -252,6 +351,87 @@ export function useSystemTabModalController(): SystemTabModalApi {
       isOverlayActive,
     ],
   );
+}
+
+/**
+ * "Open as a tab" for the open modal: Settings moves into its tab on the
+ * section it shows, History into its tab with the search, filters and scope
+ * it shows, and the modal closes. `null` while no modal is open. The modal's
+ * flag comes off the entry it was opened over first, so Back returns to that
+ * page rather than to the dialog; then the tab opens through the tab
+ * navigation like any other, marked as the person's
+ * (`promoteSettingsTabIntent`, `promoteHistoryTabIntent`). A refused
+ * navigation runs `onRejected` and opens the modal again.
+ */
+export function useSystemModalPromotion(
+  active: SystemModalActive | null,
+): ((onRejected: () => void) => void) | null {
+  const router = useRouter();
+  const kind = active?.kind ?? null;
+  const section = active?.kind === "settings" ? active.section : null;
+  const promote = useCallback(
+    (onRejected: () => void) => {
+      if (kind === null) return;
+      const originLifetime = captureAccountWriteLifetime();
+      const originClearCount = appliedClearCount();
+      const stillCurrent = (): boolean =>
+        accountWriteLifetimeCurrent(originLifetime) &&
+        appliedClearCount() === originClearCount;
+      const landing = useSettingsSearchStore.getState().pendingReveal;
+      const abortHandoff = (): void => {
+        if (kind === "settings") abandonSettingsHandOver(landing);
+      };
+      const reopen = (): void => {
+        if (!stillCurrent()) {
+          abortHandoff();
+          return;
+        }
+        onRejected();
+        void router.navigate({
+          to: ".",
+          replace: true,
+          search: (prev) => ({
+            ...withOverlayCleared(prev),
+            [kind === "settings" ? "settingsOverlay" : "historyOverlay"]: true,
+          }),
+        });
+      };
+      // Read before the modal closes: what the tab opens on.
+      const settingsSection = resolveSettingsTabIntent({
+        subSection: section,
+        resetToGeneral: false,
+      }).section;
+      const historyParams = historySearchToParams(
+        useHistorySearchStore.getState().search,
+      );
+      void router
+        .navigate({
+          to: ".",
+          replace: true,
+          search: (prev) => withOverlayCleared(prev),
+        })
+        .then(() => {
+          if (!stillCurrent()) {
+            abortHandoff();
+            return;
+          }
+          if (kind === "history") {
+            activateTabIntent(router.navigate, promoteHistoryTabIntent(), {
+              search: historyParams,
+              onRejected: reopen,
+            });
+            return;
+          }
+          activateTabIntent(
+            router.navigate,
+            promoteSettingsTabIntent(settingsSection),
+            { onRejected: reopen },
+          );
+        });
+    },
+    [kind, router, section],
+  );
+  return kind === null ? null : promote;
 }
 
 function activeFromOverlayFlags(
@@ -373,12 +553,21 @@ export function useSystemPageBecomesModal(): void {
     readTabNavigationHydrated,
     readTabNavigationHydrated,
   );
-  const settingsPageHeld = useTabsStore(
-    (state) => state.systemTabs.settings !== null,
+  // A tab the person opened from the modal is not the phone's page: it stays.
+  const settingsPageHeld = useTabsStore((state) =>
+    systemPageHeld(state.systemTabs.settings),
   );
-  const historyPageHeld = useTabsStore(
-    (state) => state.systemTabs.history !== null,
+  const historyPageHeld = useTabsStore((state) =>
+    systemPageHeld(state.systemTabs.history),
   );
+  const settingsHeldAsTab = useTabsStore(
+    (state) => state.systemTabs.settings?.openedAsTab === true,
+  );
+  const historyHeldAsTab = useTabsStore(
+    (state) => state.systemTabs.history?.openedAsTab === true,
+  );
+  const onSettingsPage = isSettingsPath(pathname) && !settingsHeldAsTab;
+  const onHistoryPage = isHistoryPath(pathname) && !historyHeldAsTab;
   const appUp = useSystemModalsAvailable();
   const router = useRouter();
   const wasMobileRef = useRef(isMobile);
@@ -396,20 +585,15 @@ export function useSystemPageBecomesModal(): void {
     const widened = wasMobileRef.current && !isMobile;
     wasMobileRef.current = isMobile;
     if (isMobile || !hydrated || !appUp) return;
-    const onSettings = isSettingsPath(pathname);
-    const onHistory = isHistoryPath(pathname);
+    const onSettings = onSettingsPage;
+    const onHistory = onHistoryPage;
     if (!onSettings && settingsPageHeld) dropSystemTab("settings");
     if (!onHistory && historyPageHeld) dropSystemTab("history");
     if (!onSettings && !onHistory) return;
     pendingHandOverRef.current?.();
     pendingHandOverRef.current = null;
-    // Settings' search reveal and unsaved Rules edit belong to the modal the
-    // page becomes: the page unmounting on the way is not a close.
-    if (onSettings) {
-      if (useSettingsSearchStore.getState().pendingReveal !== null)
-        useSettingsSearchStore.getState().beginRevealHandoff();
-      beginRulesEditHandoff();
-    }
+    const landing = useSettingsSearchStore.getState().pendingReveal;
+    if (onSettings) beginSettingsHandOver(pathname, landing);
     const { location } = router.state;
     const page = {
       pathname: location.pathname,
@@ -427,7 +611,7 @@ export function useSystemPageBecomesModal(): void {
     // A modal that never opens ends the hand-over: the step back has left the
     // page, so its search reveal and Rules edit go with it.
     const abandon = (): void => {
-      if (kind === "settings") abandonSettingsHandOver();
+      if (kind === "settings") abandonSettingsHandOver(landing);
     };
     // Settings or History asked for while the step is on its way is the
     // person's newer request: the hand-over then gives way to it.
@@ -458,10 +642,17 @@ export function useSystemPageBecomesModal(): void {
     historyPageHeld,
     hydrated,
     isMobile,
+    onHistoryPage,
+    onSettingsPage,
     pathname,
     router,
     settingsPageHeld,
   ]);
+}
+
+/** Whether `tab` is the phone's page (or a gated startup's), not a person's tab. */
+function systemPageHeld(tab: SystemTab | null): boolean {
+  return tab !== null && tab.openedAsTab !== true;
 }
 
 /**
@@ -484,14 +675,43 @@ function stepsBackBehindSystemPages(history: RouterHistory): number | null {
   return index - first + 1;
 }
 
-/** Ends Settings' hand-over to a modal that will not open (see `abandon`). */
-function abandonSettingsHandOver(): void {
+/**
+ * Settings' search reveal, unsaved Rules edit and open page belong to the modal
+ * the page at `pathname` becomes: the page unmounting on the way is not a
+ * close.
+ */
+function beginSettingsHandOver(
+  pathname: string,
+  landing: SettingsRevealRequest | null,
+): void {
+  if (landing !== null) useSettingsSearchStore.getState().beginRevealHandoff();
+  beginRulesEditHandoff();
+  useEnvironmentsPageStore.getState().beginHandoff();
+  if (pathname === settingsSectionPath("appearance"))
+    useAppearancePageStore.getState().beginHandoff();
+  useSettingsScopeStore.getState().beginHandoff();
+}
+
+/**
+ * Ends Settings' hand-over to a modal that will not open (see `abandon`), with
+ * the `landing` it carried. A newer landing the slot holds by now stays: it is
+ * on its way to a surface of its own.
+ */
+function abandonSettingsHandOver(landing: SettingsRevealRequest | null): void {
   const search = useSettingsSearchStore.getState();
   if (search.handoffPending) {
     search.endRevealHandoff();
-    search.clearReveal();
+    if (landing !== null) search.clearReveal(landing);
   }
   abandonRulesEditHandoff();
+  const environmentsPage = useEnvironmentsPageStore.getState();
+  if (environmentsPage.handoffPending) {
+    environmentsPage.reset();
+  }
+  const appearancePage = useAppearancePageStore.getState();
+  if (appearancePage.handoffPending) appearancePage.reset();
+  const scope = useSettingsScopeStore.getState();
+  if (scope.handoffPending) scope.reset();
 }
 
 function isSystemPagePath(pathname: string): boolean {

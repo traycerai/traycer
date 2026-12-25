@@ -1,5 +1,7 @@
+import { cloudChatIdOf } from "@traycer/protocol/persistence/chat-sync/cloud-chat-id";
+import { knownFeedPayload } from "./feed-payload";
 import type {
-  HostNotificationCloudEntryV212,
+  HostNotificationCloudEntryV214,
   HostNotificationsEntityRef,
   HostNotificationsPresenceEntity,
 } from "@traycer/protocol/host/notifications/contracts";
@@ -13,7 +15,22 @@ import type {
  * only, whose payloads are renderer-typed.
  */
 export function notificationEntityFromHostEntry(
-  entry: HostNotificationCloudEntryV212,
+  entry: HostNotificationCloudEntryV214,
+): HostNotificationsEntityRef | null {
+  if (entry.epicId === null) return null;
+  if (entry.chatId === null) return { epicId: entry.epicId };
+  const payload = knownFeedPayload(entry);
+  const terminal =
+    payload?.kind === "a2a_review_decided" && payload.surface === "terminal";
+  return {
+    epicId: entry.epicId,
+    chatId: terminal ? entry.chatId : cloudChatIdOf(entry.chatId),
+  };
+}
+
+/** Cloud snapshot admission already decoded the chat column. */
+export function acceptedNotificationEntity(
+  entry: HostNotificationCloudEntryV214,
 ): HostNotificationsEntityRef | null {
   if (entry.epicId === null) return null;
   return entry.chatId === null
@@ -33,7 +50,8 @@ export function notificationEntityFromPayload(
     record.kind === "terminal"
       ? readNonEmptyString(record.terminalId)
       : readNonEmptyString(record.chatId);
-  return chatId === null ? { epicId } : { epicId, chatId };
+  if (chatId === null) return { epicId };
+  return { epicId, chatId };
 }
 
 export function notificationEntitiesMatch(

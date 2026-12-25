@@ -1,6 +1,6 @@
 import { useCallback, useMemo, type ReactNode } from "react";
 import { create } from "zustand";
-import { confirmSandboxPick } from "@/components/composer/use-pool-sandbox-default";
+import { confirmSandboxPick } from "@/lib/sandboxes/sandbox-suggestions";
 import { usePoolComputerUnavailable } from "@/hooks/host/use-pool-computer-unavailable";
 import { useQueryClient } from "@tanstack/react-query";
 import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
@@ -8,6 +8,12 @@ import type { HostRpcRegistry } from "@traycer/protocol/host/index";
 import { hostQueryEntryKey } from "@/hooks/host/use-host-query";
 import { readEffectiveHostIdSnapshot } from "@/stores/host/selection-authority-store";
 import { readAppServingDecision } from "@/lib/host/app-serving-decision";
+import { letGoOfPickedSandbox } from "@/lib/composer/composer-host-snapshot";
+import {
+  letGoOfStagedNewBotHost,
+  releaseNewBotHost,
+} from "@/lib/composer/new-bot-pick";
+import { newBotTaskOfStage } from "@/stores/host/surface-host-selection-store";
 import { cloudChatListCacheKeyIdentity } from "@/lib/chats/cloud-chat-list-cache";
 import {
   authorizesCloudCapability,
@@ -17,6 +23,7 @@ import type { AuthenticatedUser } from "@traycer/protocol/auth";
 import type { EnvironmentStatusResponseV12 } from "@traycer/protocol/host/environment-schemas";
 import type {
   SandboxCatalogue,
+  SandboxSummary,
   UserSandboxCost,
 } from "@traycer/protocol/host/sandbox-control";
 import type {
@@ -67,7 +74,7 @@ import {
   restingTargetFor,
   restingVerb,
 } from "@/hooks/sandboxes/use-task-sandbox-placement";
-import { useStageFallbackHostLine } from "@/hooks/sandboxes/use-stage-fallback-host-line";
+import { stageFallbackHostLineIn } from "@/hooks/sandboxes/use-stage-fallback-host-line";
 import { useSandboxCosts } from "@/hooks/sandboxes/use-sandbox-costs-query";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import { useSampledNowForDisplay } from "@/lib/relative-time";
@@ -77,6 +84,7 @@ import { wakeSandboxOnPick } from "@/lib/sandboxes/sandbox-wake";
 import {
   SANDBOX_DEFAULT_IDLE_MINUTES,
   sandboxAwakeTodayMs,
+  sandboxIdleKind,
   sandboxPublicState,
   sandboxShapeAndCostLine,
   sandboxShapeLine,
@@ -101,7 +109,9 @@ import {
   AGENT_SANDBOX,
   agentSandboxCreatedByLine,
   burstIdleShortLine,
+  idleClause,
   LOCAL_SUB_LINE,
+  SETUP_BUILD_REMOVAL_CLAUSE,
   reachRemedyLine,
   reachSentence,
   stagedChipLabel,
@@ -222,6 +232,31 @@ export function openStagedShapeSheet(surfaceKey: string): void {
   setShapeSheet(surfaceKey, stageConfigurationKey(stage.target.configuration));
 }
 
+/** The surfaces whose picker is to show its list, which nobody pressed there. */
+const useAskedHostListStore = create<{
+  readonly surfaceKeys: ReadonlySet<string>;
+}>(() => ({ surfaceKeys: new Set() }));
+
+function setHostListAsked(surfaceKey: string, asked: boolean): void {
+  useAskedHostListStore.setState((state) => {
+    if (state.surfaceKeys.has(surfaceKey) === asked) return state;
+    const surfaceKeys = new Set(state.surfaceKeys);
+    if (asked) surfaceKeys.add(surfaceKey);
+    else surfaceKeys.delete(surfaceKey);
+    return { surfaceKeys };
+  });
+}
+
+/** Opens the surface's host list: a returned message's `Use another host`. */
+export function openHostList(surfaceKey: string): void {
+  setHostListAsked(surfaceKey, true);
+}
+
+/** For a box that went with its list open: the next one opens without it. */
+export function closeHostList(surfaceKey: string): void {
+  setHostListAsked(surfaceKey, false);
+}
+
 /** The surface a picker stages for: its pin key, and its task once one exists. */
 export interface SandboxStagingSurface {
   readonly surfaceKey: string;
@@ -313,7 +348,10 @@ export function useSandboxStaging(input: {
 }): SandboxStaging | null {
   const transfer = input.transfer === true;
   const { memoryHostId } = input;
-  const chooseAnotherHostLabel = useStageFallbackHostLine(memoryHostId);
+  const chooseAnotherHostLabel = stageFallbackHostLineIn(
+    input.hosts,
+    memoryHostId,
+  );
   const poolUnavailable = usePoolComputerUnavailable(memoryHostId);
   const { surface } = input;
   const surfaceKey = surface === null ? "" : surface.surfaceKey;
@@ -332,7 +370,8 @@ export function useSandboxStaging(input: {
     () => (reads ? input.hosts.filter(isEnvironmentComputer) : []),
     [input.hosts, reads],
   );
-  const computerStatuses = useRegisteredHostEnvironmentStatuses(computers);
+  const computerStatuses =
+    useRegisteredHostEnvironmentStatuses(computers).statuses;
   const remembered = useSandboxShapeMemoryStore((s) => s.byHost);
   const lastConfigurationByHost = useSandboxShapeMemoryStore(
     (s) => s.lastConfigurationByHost,
@@ -340,6 +379,7 @@ export function useSandboxStaging(input: {
   const stage = useStagedSandbox(surfaceKey);
   const { openSettings } = useSystemTabModalActions();
   const sheetKey = useShapeSheetStore((s) => s.openFor[surfaceKey] ?? null);
+  const listAsked = useAskedHostListStore((s) => s.surfaceKeys.has(surfaceKey));
   const setSheetKey = useCallback(
     (configurationKey: string | null): void => {
       setShapeSheet(surfaceKey, configurationKey);
@@ -430,6 +470,7 @@ export function useSandboxStaging(input: {
     (target: NewStagedSandboxTarget): void => {
       const namedTarget = { ...target, name: stagedSandboxName(target.name) };
       supersedeReturnedSandbox(surfaceKey);
+      releaseStagedTaskHost(surfaceKey);
       void useStagedSandboxStore.getState().pick(surfaceKey, namedTarget, null);
     },
     [surfaceKey],
@@ -454,6 +495,7 @@ export function useSandboxStaging(input: {
           stageConfigurationKey(facts.configuration)
       ) {
         confirmSandboxPick(current.target);
+        releaseStagedTaskHost(surfaceKey);
         return true;
       }
       const provider = stageProviderForShape(catalogue, facts.shape);
@@ -643,6 +685,8 @@ export function useSandboxStaging(input: {
         return facts !== undefined && stageNew(facts);
       },
       onOpenShape: setSheetKey,
+      listAsked,
+      onListClosed: () => closeHostList(surfaceKey),
       onManage: () => {
         requestSandboxesPageConfiguration(
           managedConfiguration(stage, input.hosts, memoryHostId),
@@ -668,6 +712,7 @@ export function useSandboxStaging(input: {
     inThisTask,
     input.hosts,
     lastConfigurationByHost,
+    listAsked,
     memoryHostId,
     now,
     openSettings,
@@ -745,12 +790,20 @@ export function useSandboxStaging(input: {
     sheet,
     chooseAnotherHost: () => {
       supersedeReturnedSandbox(surfaceKey);
+      letGoOfPickedSandbox(surfaceKey, null);
+      letGoOfStagedNewBotHost(surfaceKey);
       void useStagedSandboxStore
         .getState()
         .pick(surfaceKey, null, memoryHostId);
     },
     chooseAnotherHostLabel,
   };
+}
+
+/** A new sandbox takes the place of any host chosen for the task's next bot. */
+function releaseStagedTaskHost(surfaceKey: string): void {
+  const epicId = newBotTaskOfStage(surfaceKey);
+  if (epicId !== null) releaseNewBotHost(epicId);
 }
 
 /** A resting row needs an identifiable payer before staging or transferring. */
@@ -1017,10 +1070,31 @@ function teamSandboxTerms(
   return hostChoiceWakeCost(host, sandbox);
 }
 
+/** What idling does to an agent's sandbox, inside its picker line. */
+function agentSandboxIdleClause(
+  summary: SandboxSummary,
+  state: HostScopeSandbox["state"],
+): string | null {
+  // A build's lifetime is independent of an unknown host state.
+  if (state === null)
+    return summary.setupBuild === true ? SETUP_BUILD_REMOVAL_CLAUSE : null;
+  const current = state === summary.state ? summary : { ...summary, state };
+  if (!sandboxIdleClockRuns(current)) return null;
+  const minutes = summary.idleMinutes ?? SANDBOX_DEFAULT_IDLE_MINUTES;
+  switch (sandboxIdleKind(current)) {
+    case "destroys":
+      return burstIdleShortLine(minutes);
+    case "setup-build":
+      return SETUP_BUILD_REMOVAL_CLAUSE;
+    case "suspends":
+      return idleClause(minutes);
+  }
+}
+
 /**
  * A sandbox row's own line: an agent sandbox says who created it and, while
- * its idle clock runs, when it goes (`Agent sandbox · created by Planner ·
- * destroys itself after 10 idle min`); any other sandbox says whose it is
+ * its idle clock runs, what idling does (`Agent sandbox · created by Planner ·
+ * suspends after 10 idle min`); any other sandbox says whose it is
  * and what it cost today (`Personal · $0.03 today`). A computer has none
  * here.
  */
@@ -1034,8 +1108,9 @@ function sandboxRowLines(
     readonly wakesOnPick: boolean;
   },
 ): readonly string[] {
-  const summary = host.sandbox === null ? null : host.sandbox.summary;
-  if (summary === null) return [];
+  const { sandbox } = host;
+  if (sandbox === null || sandbox.summary === null) return [];
+  const { summary } = sandbox;
   const terms = teamSandboxTerms(host, context.wakesOnPick);
   if (summary.burst) {
     const creator =
@@ -1045,9 +1120,11 @@ function sandboxRowLines(
         : context.creatorName(summary.createdByAgentId);
     const made =
       creator === null ? AGENT_SANDBOX : agentSandboxCreatedByLine(creator);
-    const description = sandboxIdleClockRuns(summary)
-      ? `${made} · ${burstIdleShortLine(summary.idleMinutes ?? SANDBOX_DEFAULT_IDLE_MINUTES)}`
-      : made;
+    const idle = agentSandboxIdleClause(
+      summary,
+      sandbox.cachedListOnly === true ? null : sandbox.state,
+    );
+    const description = idle === null ? made : `${made} · ${idle}`;
     return terms === null ? [description] : [description, terms];
   }
   const cost =

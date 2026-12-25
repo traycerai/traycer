@@ -11,6 +11,7 @@ import { defineConfig, type Connect, type Plugin, type UserConfig } from "vite";
 import { asciiOnlyOutput } from "../gui-app/vite/ascii-only-output";
 import { pdfjsAssets } from "../gui-app/vite/pdfjs-assets";
 import { sandboxAssets } from "../gui-app/vite/sandbox-assets";
+import { unicodeLicense } from "../gui-app/vite/unicode-license";
 import { sanitizeDevDesktopSlot } from "../shared/platform/dev-desktop-slot";
 import {
   DEV_ALLOW_LAN_BACKEND_ENV,
@@ -25,6 +26,7 @@ import {
 import { checkoutCommit } from "./scripts/checkout-commit";
 import { iapKeyAsset, shippedIapFromEnv } from "./scripts/iap-key-asset";
 import { resolveMobileEnvironment } from "./scripts/mobile-environment";
+import { pageCsp } from "./scripts/page-csp";
 import { phoneTiersAtEveryWidth } from "./scripts/phone-tier-css";
 import { sentryDsnFromEnv } from "./scripts/sentry-dsn";
 import {
@@ -380,6 +382,9 @@ export default defineConfig(async (): Promise<UserConfig> => {
         host,
         port,
         strictPort: true,
+        // Tailwind adds every file it scans to the watcher, and half of
+        // gui-app's are tests, which the app never loads.
+        watch: { ignored: ["**/__tests__/**"] },
         // Pre-transform the app from its entry at server start instead of on
         // the first browser request: the entry pulls in effectively all of
         // gui-app through the react-compiler babel pass, which otherwise
@@ -399,11 +404,13 @@ export default defineConfig(async (): Promise<UserConfig> => {
       __TRAYCER_MOBILE_CONFIG__: JSON.stringify(config),
     },
     plugins: [
+      pageCsp(environment),
       ...(config.devHost === null
         ? []
         : [devHostEndpoint(config.devHost.host.label)]),
       ...(bundledDevelopment ? bundledBuildReload() : []),
-      ...(process.env[DEV_ALLOW_LAN_BACKEND_ENV] === "1"
+      ...(environment === "dev" &&
+      process.env[DEV_ALLOW_LAN_BACKEND_ENV] === "1"
         ? [lanRandomUuidShim()]
         : []),
       tanstackRouter({
@@ -422,6 +429,7 @@ export default defineConfig(async (): Promise<UserConfig> => {
       tailwindcss(),
       pdfjsAssets(),
       sandboxAssets(),
+      unicodeLicense(),
       // Emitted JS as pure ASCII: one character above U+00FF makes the engine
       // keep a whole chunk's source as UTF-16 (see the plugin).
       asciiOnlyOutput(),

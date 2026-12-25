@@ -1,7 +1,7 @@
 import { QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, renderHook } from "@testing-library/react";
 import type { ReactNode } from "react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import {
   clientsByHostId,
@@ -13,10 +13,6 @@ import {
   type TaskIndicatorChatsReply,
 } from "@/components/notifications/__tests__/chat-indicator-host-scopes-state";
 import { fetchesSettled } from "@/components/notifications/__tests__/chat-indicator-host-scopes-fixture";
-import {
-  MobileStripFormContext,
-  type MobileStripForm,
-} from "@/components/layout/tabs/mobile-strip-form-context";
 import { useStripDiscoveryDemand } from "@/components/layout/tabs/side-strip/use-strip-discovery-demand";
 import { epicTab } from "@/components/layout/tabs/side-strip/__tests__/strip-sections-fixture";
 import {
@@ -41,6 +37,7 @@ import {
 } from "@/lib/registries/epic-session-registry";
 import { stepAtCommit } from "@/lib/query/__tests__/step-at-commit";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { useSideTabStripStore } from "@/stores/layout/side-tab-strip-store";
 import type { HeaderTab } from "@/stores/tabs/types";
 import {
   ARCHIVED,
@@ -102,10 +99,8 @@ const HOST_D = "host-d";
 
 interface Readers {
   readonly tabs: ReadonlyArray<HeaderTab>;
-  readonly ownOrigins: boolean;
 }
 
-const strip: { form: MobileStripForm | null } = { form: null };
 let arranged: Arranged;
 
 function tabOn(hostId: string): HeaderTab {
@@ -127,9 +122,7 @@ function wrapper({ children }: { readonly children: ReactNode }) {
         value={arranged.lookup.transport.client}
       >
         <EpicSessionContext.Provider value={arranged.session}>
-          <MobileStripFormContext.Provider value={strip.form}>
-            {children}
-          </MobileStripFormContext.Provider>
+          {children}
         </EpicSessionContext.Provider>
       </EpicSessionHostClientContext.Provider>
     </QueryClientProvider>
@@ -138,7 +131,7 @@ function wrapper({ children }: { readonly children: ReactNode }) {
 
 /** One tab's readers of the task: the strip's registration and the lookups. */
 function useReaders(readers: Readers): void {
-  useStripDiscoveryDemand(readers.tabs, readers.ownOrigins);
+  useStripDiscoveryDemand(readers.tabs);
   useTaskLookups(arranged.session.store);
 }
 
@@ -252,13 +245,10 @@ function hostsOf(...hostIds: string[]) {
   };
 }
 
-beforeEach(() => {
-  strip.form = null;
-});
-
 afterEach(() => {
   cleanup();
   vi.useRealTimers();
+  useSideTabStripStore.setState(useSideTabStripStore.getInitialState(), true);
   resetDiscoveryState(arranged);
 });
 
@@ -266,7 +256,7 @@ describe("which chats a task's hosts say light an indicator", () => {
   it("reads an answered chat by id", async () => {
     arrange({ coverage: "unarchived", hostIds: [HOST_A] });
     answerWith(HOST_A, reply([ARCHIVED]));
-    mountReaders({ tabs: tabsOn(HOST_A), ownOrigins: false });
+    mountReaders({ tabs: tabsOn(HOST_A) });
 
     await vi.waitFor(() => {
       expect(arranged.lookup.requests).toEqual([[ARCHIVED]]);
@@ -276,7 +266,7 @@ describe("which chats a task's hosts say light an indicator", () => {
   it("reads nothing by id for an exact empty answer", async () => {
     arrange({ coverage: "unarchived", hostIds: [HOST_A] });
     answerWith(HOST_A, reply([]));
-    mountReaders({ tabs: tabsOn(HOST_A), ownOrigins: false });
+    mountReaders({ tabs: tabsOn(HOST_A) });
     await vi.waitFor(() => {
       expect(asks(HOST_A)).toBe(1);
     });
@@ -287,7 +277,7 @@ describe("which chats a task's hosts say light an indicator", () => {
   it("asks nothing while the task lists every chat, even with the strip's demand registered", async () => {
     arrange({ coverage: "whole", hostIds: [HOST_A] });
     answerWith(HOST_A, reply([ARCHIVED]));
-    mountReaders({ tabs: tabsOn(HOST_A), ownOrigins: true });
+    mountReaders({ tabs: tabsOn(HOST_A) });
     await settled();
 
     expect(allAsks()).toEqual([]);
@@ -299,18 +289,18 @@ describe("which chats a task's hosts say light an indicator", () => {
     arrange({ coverage: "unarchived", hostIds: [HOST_A] });
     arranged.session.store.setState({ chatRecordListAuthoritative: false });
     answerWith(HOST_A, reply([ARCHIVED]));
-    mountReaders({ tabs: tabsOn(HOST_A), ownOrigins: false });
+    mountReaders({ tabs: tabsOn(HOST_A) });
     await settled();
 
     expect(allAsks()).toEqual([]);
   });
 
   describe("asks nothing when no strip lists the task's live agents", () => {
-    it("with the phone strip drawn as the rail", async () => {
+    it("with the desktop strip collapsed to its rail", async () => {
       arrange({ coverage: "unarchived", hostIds: [HOST_A] });
       answerWith(HOST_A, reply([ARCHIVED]));
-      strip.form = "rail";
-      mountReaders({ tabs: tabsOn(HOST_A), ownOrigins: false });
+      useSideTabStripStore.getState().setCollapsed(true);
+      mountReaders({ tabs: tabsOn(HOST_A) });
       await settled();
 
       expect(allAsks()).toEqual([]);
@@ -329,7 +319,7 @@ describe("which chats a task's hosts say light an indicator", () => {
     it("with the strip registered and the task's lookups unmounted", async () => {
       arrange({ coverage: "unarchived", hostIds: [HOST_A] });
       answerWith(HOST_A, reply([ARCHIVED]));
-      renderHook(() => useStripDiscoveryDemand(tabsOn(HOST_A), true), {
+      renderHook(() => useStripDiscoveryDemand(tabsOn(HOST_A)), {
         wrapper,
       });
       await settled();
@@ -345,7 +335,7 @@ describe("which chats a task's hosts say light an indicator", () => {
     answerWith(HOST_A, reply([]));
     answerWith(HOST_B, reply([]));
     arranged.lookup.taskHostsAnswer = () => hostsOf(HOST_B);
-    mountReaders({ tabs: tabsOn(HOST_A), ownOrigins: true });
+    mountReaders({ tabs: tabsOn(HOST_A) });
     await vi.waitFor(() => {
       expect(asks(HOST_B)).toBe(1);
     });
@@ -370,7 +360,7 @@ describe("which chats a task's hosts say light an indicator", () => {
   it("asks nothing more when a chat is held, and nothing for a second tab of the task, mounted together or later", async () => {
     arrange({ coverage: "unarchived", hostIds: [HOST_A] });
     answerWith(HOST_A, reply([ARCHIVED]));
-    mountReaders({ tabs: tabsOn(HOST_A), ownOrigins: false });
+    mountReaders({ tabs: tabsOn(HOST_A) });
     await vi.waitFor(() => {
       expect(arranged.lookup.requests).toEqual([[ARCHIVED]]);
     });
@@ -378,7 +368,7 @@ describe("which chats a task's hosts say light an indicator", () => {
     act(() => {
       holdChats(arranged.session, [ownedChat("newly-held", HOST_A, {})]);
     });
-    mountReaders({ tabs: tabsOn(HOST_A), ownOrigins: false });
+    mountReaders({ tabs: tabsOn(HOST_A) });
     renderHook(() => useTaskLookups(arranged.session.store), { wrapper });
     await settled();
 
@@ -389,7 +379,7 @@ describe("which chats a task's hosts say light an indicator", () => {
   it("asks again after a gap with no reader: the failure the host gained meanwhile is found", async () => {
     arrange({ coverage: "unarchived", hostIds: [HOST_A] });
     answerWith(HOST_A, reply([]));
-    const first = mountReaders({ tabs: tabsOn(HOST_A), ownOrigins: false });
+    const first = mountReaders({ tabs: tabsOn(HOST_A) });
     await vi.waitFor(() => {
       expect(asks(HOST_A)).toBe(1);
     });
@@ -397,7 +387,7 @@ describe("which chats a task's hosts say light an indicator", () => {
     first.unmount();
 
     answerWith(HOST_A, reply([ARCHIVED]));
-    mountReaders({ tabs: tabsOn(HOST_A), ownOrigins: false });
+    mountReaders({ tabs: tabsOn(HOST_A) });
 
     await vi.waitFor(() => {
       expect(arranged.lookup.requests).toEqual([[ARCHIVED]]);
@@ -413,13 +403,13 @@ describe("which chats a task's hosts say light an indicator", () => {
       calls += 1;
       return calls === 1 ? late.promise : reply([]);
     });
-    const first = mountReaders({ tabs: tabsOn(HOST_A), ownOrigins: false });
+    const first = mountReaders({ tabs: tabsOn(HOST_A) });
     await vi.waitFor(() => {
       expect(asks(HOST_A)).toBe(1);
     });
     first.unmount();
 
-    mountReaders({ tabs: tabsOn(HOST_A), ownOrigins: false });
+    mountReaders({ tabs: tabsOn(HOST_A) });
     await vi.waitFor(() => {
       expect(asks(HOST_A)).toBe(2);
     });
@@ -437,7 +427,7 @@ describe("which chats a task's hosts say light an indicator", () => {
       calls += 1;
       return calls === 1 ? late.promise : reply(["chat-b"]);
     });
-    mountReaders({ tabs: tabsOn(HOST_A), ownOrigins: false });
+    mountReaders({ tabs: tabsOn(HOST_A) });
     await vi.waitFor(() => {
       expect(asks(HOST_A)).toBe(1);
     });
@@ -469,7 +459,7 @@ describe("which chats a task's hosts say light an indicator", () => {
       arrange({ coverage: "unarchived", hostIds: [HOST_A, HOST_B] });
       answerWith(HOST_A, reply([]));
       answerWith(HOST_B, reply([ARCHIVED]));
-      mountReaders({ tabs: tabsOn(HOST_A, HOST_B), ownOrigins: false });
+      mountReaders({ tabs: tabsOn(HOST_A, HOST_B) });
       await vi.waitFor(() => {
         expect(asks(HOST_A)).toBe(1);
       });
@@ -495,7 +485,7 @@ describe("which chats a task's hosts say light an indicator", () => {
         throw refusal();
       });
       answerWith(HOST_A, reply([ARCHIVED]));
-      mountReaders({ tabs: tabsOn(HOST_A, HOST_B), ownOrigins: false });
+      mountReaders({ tabs: tabsOn(HOST_A, HOST_B) });
 
       await vi.waitFor(() => {
         expect(arranged.lookup.requests).toEqual([[ARCHIVED]]);
@@ -508,7 +498,7 @@ describe("which chats a task's hosts say light an indicator", () => {
       arrange({ coverage: "unarchived", hostIds: [HOST_A, HOST_B] });
       answerWith(HOST_A, { kind: "overflow" });
       answerWith(HOST_B, reply([ARCHIVED]));
-      mountReaders({ tabs: tabsOn(HOST_A, HOST_B), ownOrigins: false });
+      mountReaders({ tabs: tabsOn(HOST_A, HOST_B) });
 
       await vi.waitFor(() => {
         expect(arranged.lookup.requests).toEqual([[ARCHIVED]]);
@@ -521,7 +511,7 @@ describe("which chats a task's hosts say light an indicator", () => {
       arrange({ coverage: "unarchived", hostIds: [HOST_A, HOST_B] });
       answerWith(HOST_A, reply([ARCHIVED, "chat-b"]));
       answerWith(HOST_B, reply([ARCHIVED, "chat-c"]));
-      mountReaders({ tabs: tabsOn(HOST_A, HOST_B), ownOrigins: false });
+      mountReaders({ tabs: tabsOn(HOST_A, HOST_B) });
 
       await vi.waitFor(() => {
         expect(arranged.lookup.requests).toHaveLength(1);
@@ -571,7 +561,6 @@ describe("which chats a task's hosts say light an indicator", () => {
         takeOffline(HOST_B);
         const view = mountReaders({
           tabs: tabsOn(HOST_A, HOST_B),
-          ownOrigins: false,
         });
         await vi.waitFor(() => {
           expect(arranged.lookup.requests).toEqual([[ARCHIVED]]);
@@ -581,7 +570,7 @@ describe("which chats a task's hosts say light an indicator", () => {
         act(() => {
           bringBack(HOST_B, requesterB);
         });
-        view.rerender({ tabs: tabsOn(HOST_A, HOST_B), ownOrigins: false });
+        view.rerender({ tabs: tabsOn(HOST_A, HOST_B) });
 
         await vi.waitFor(() => {
           expect(asks(HOST_B)).toBe(1);
@@ -599,7 +588,7 @@ describe("which chats a task's hosts say light an indicator", () => {
 
     it("asks none of 17 askable hosts", async () => {
       arrange({ coverage: "unarchived", hostIds: origins });
-      mountReaders({ tabs: tabsOn(...origins), ownOrigins: false });
+      mountReaders({ tabs: tabsOn(...origins) });
       await settled();
 
       expect(allAsks()).toEqual([]);
@@ -608,7 +597,7 @@ describe("which chats a task's hosts say light an indicator", () => {
     it("asks each of 16 askable hosts", async () => {
       const sixteen = origins.slice(0, 16);
       arrange({ coverage: "unarchived", hostIds: sixteen });
-      mountReaders({ tabs: tabsOn(...sixteen), ownOrigins: false });
+      mountReaders({ tabs: tabsOn(...sixteen) });
 
       await vi.waitFor(() => {
         expect(allAsks()).toHaveLength(16);
@@ -619,7 +608,7 @@ describe("which chats a task's hosts say light an indicator", () => {
       arrange({ coverage: "unarchived", hostIds: origins });
       clientsByHostId.value.delete("origin-0");
       clientsByHostId.value.delete("origin-1");
-      mountReaders({ tabs: tabsOn(...origins), ownOrigins: false });
+      mountReaders({ tabs: tabsOn(...origins) });
 
       await vi.waitFor(() => {
         expect(allAsks()).toHaveLength(15);
@@ -631,7 +620,7 @@ describe("which chats a task's hosts say light an indicator", () => {
     async function mountAnswered(): Promise<void> {
       arrange({ coverage: "unarchived", hostIds: [HOST_A] });
       answerWith(HOST_A, reply([]));
-      mountReaders({ tabs: tabsOn(HOST_A), ownOrigins: false });
+      mountReaders({ tabs: tabsOn(HOST_A) });
       await vi.waitFor(() => {
         expect(asks(HOST_A)).toBe(1);
       });
@@ -665,7 +654,7 @@ describe("which chats a task's hosts say light an indicator", () => {
       arrange({ coverage: "unarchived", hostIds: [HOST_A, HOST_B] });
       answerWith(HOST_A, reply([]));
       answerWith(HOST_B, reply([]));
-      mountReaders({ tabs: tabsOn(HOST_A, HOST_B), ownOrigins: false });
+      mountReaders({ tabs: tabsOn(HOST_A, HOST_B) });
       await vi.waitFor(() => {
         expect(asks(HOST_B)).toBe(1);
       });
@@ -761,7 +750,7 @@ describe("which chats a task's hosts say light an indicator", () => {
     function mountHook() {
       return renderHook(
         () => {
-          useStripDiscoveryDemand(tabsOn(HOST_A), false);
+          useStripDiscoveryDemand(tabsOn(HOST_A));
           return useTaskIndicatorChatsDiscovery(arranged.session.store);
         },
         { wrapper },
@@ -805,7 +794,7 @@ describe("which chats a task's hosts say light an indicator", () => {
       answerWith(HOST_B, reply([ARCHIVED]));
       const view = renderHook(
         () => {
-          useStripDiscoveryDemand(tabsOn(HOST_A, HOST_B), false);
+          useStripDiscoveryDemand(tabsOn(HOST_A, HOST_B));
           return useTaskIndicatorChatsDiscovery(arranged.session.store);
         },
         { wrapper },
@@ -839,14 +828,13 @@ describe("which chats a task's hosts say light an indicator", () => {
     arrange({ coverage: "unarchived", hostIds: [HOST_A] });
     const view = renderHook(
       () => {
-        useStripDiscoveryDemand([tabOn("a\u0000b")], false);
+        useStripDiscoveryDemand([tabOn("a\u0000b")]);
         return useTaskDiscoveryDemand(DISCOVERY_EPIC);
       },
       { wrapper },
     );
 
     expect(view.result.current).toEqual({
-      ownOrigins: false,
       tabHostIds: ["a\u0000b"],
     });
   });
@@ -862,7 +850,7 @@ describe("which chats a task's hosts say light an indicator", () => {
       arrange({ coverage: "unarchived", hostIds: [HOST_A, HOST_B, HOST_C] });
       holdChats(arranged.session, [ownedChat("held-on-b", HOST_B, {})]);
       arranged.lookup.taskHostsAnswer = () => hostsOf(HOST_C);
-      mountReaders({ tabs: tabsOn(HOST_A), ownOrigins: true });
+      mountReaders({ tabs: tabsOn(HOST_A) });
       await vi.waitFor(() => {
         expect(asks(HOST_C)).toBe(1);
       });
@@ -920,8 +908,8 @@ describe("which chats a task's hosts say light an indicator", () => {
           answerWith(HOST_D, reply([]));
           answerWith(HOST_A, reply([]));
           arranged.lookup.taskHostsAnswer = () => hostsOf(HOST_C);
-          mountReaders({ tabs: tabsOn(HOST_A), ownOrigins: true });
-          mountReaders({ tabs: tabsOn(HOST_A), ownOrigins: true });
+          mountReaders({ tabs: tabsOn(HOST_A) });
+          mountReaders({ tabs: tabsOn(HOST_A) });
           await vi.waitFor(() => {
             expect(asks(HOST_C)).toBe(1);
           });
@@ -960,7 +948,7 @@ describe("which chats a task's hosts say light an indicator", () => {
       calls += 1;
       return calls === 1 ? first.promise : second.promise;
     });
-    const view = mountReaders({ tabs: tabsOn(HOST_A), ownOrigins: false });
+    const view = mountReaders({ tabs: tabsOn(HOST_A) });
     await vi.waitFor(() => {
       expect(asks(HOST_A)).toBe(1);
     });
@@ -972,7 +960,7 @@ describe("which chats a task's hosts say light an indicator", () => {
     first.resolve(reply([ARCHIVED]));
     await settled();
     expect(query?.state.isInvalidated).toBe(true);
-    mountReaders({ tabs: tabsOn(HOST_A), ownOrigins: false });
+    mountReaders({ tabs: tabsOn(HOST_A) });
     await vi.waitFor(() => {
       expect(asks(HOST_A)).toBe(2);
     });
@@ -992,14 +980,14 @@ describe("which chats a task's hosts say light an indicator", () => {
       calls += 1;
       return calls === 1 ? first.promise : second.promise;
     });
-    const view = mountReaders({ tabs: tabsOn(HOST_A), ownOrigins: false });
+    const view = mountReaders({ tabs: tabsOn(HOST_A) });
     await vi.waitFor(() => {
       expect(asks(HOST_A)).toBe(1);
     });
 
     stepAtCommit(discoveryQuery(HOST_A, DISCOVERY_EPIC), () => {
       view.unmount();
-      mountReaders({ tabs: tabsOn(HOST_A), ownOrigins: false });
+      mountReaders({ tabs: tabsOn(HOST_A) });
     });
     first.resolve(reply([ARCHIVED]));
     await vi.waitFor(() => {
@@ -1016,7 +1004,7 @@ describe("which chats a task's hosts say light an indicator", () => {
     it("sends nothing to a host when a refetch comes after the task's session ended", async () => {
       arrange({ coverage: "unarchived", hostIds: [HOST_A] });
       answerWith(HOST_A, reply([]));
-      mountReaders({ tabs: tabsOn(HOST_A), ownOrigins: false });
+      mountReaders({ tabs: tabsOn(HOST_A) });
       await vi.waitFor(() => {
         expect(asks(HOST_A)).toBe(1);
       });
@@ -1035,7 +1023,7 @@ describe("which chats a task's hosts say light an indicator", () => {
       arrange({ coverage: "unarchived", hostIds: [HOST_A] });
       const late = deferredReply();
       taskIndicatorChatsHosts.answers.set(HOST_A, () => late.promise);
-      mountReaders({ tabs: tabsOn(HOST_A), ownOrigins: false });
+      mountReaders({ tabs: tabsOn(HOST_A) });
       await vi.waitFor(() => {
         expect(asks(HOST_A)).toBe(1);
       });
@@ -1058,7 +1046,7 @@ describe("which chats a task's hosts say light an indicator", () => {
     async function holdHostAnswer(hostId: string) {
       const late = deferredReply();
       taskIndicatorChatsHosts.answers.set(hostId, () => late.promise);
-      mountReaders({ tabs: tabsOn(hostId), ownOrigins: false });
+      mountReaders({ tabs: tabsOn(hostId) });
       await vi.waitFor(() => {
         expect(asks(hostId)).toBe(1);
       });
@@ -1068,7 +1056,7 @@ describe("which chats a task's hosts say light an indicator", () => {
     it("sends nothing to a host whose lease died before a refetch of its still-held read", async () => {
       arrange({ coverage: "unarchived", hostIds: [HOST_A] });
       answerWith(HOST_A, reply([]));
-      mountReaders({ tabs: tabsOn(HOST_A), ownOrigins: false });
+      mountReaders({ tabs: tabsOn(HOST_A) });
       await vi.waitFor(() => {
         expect(asks(HOST_A)).toBe(1);
       });
@@ -1087,7 +1075,7 @@ describe("which chats a task's hosts say light an indicator", () => {
       arrange({ coverage: "unarchived", hostIds: [HOST_A, HOST_C] });
       arranged.lookup.taskHostsAnswer = () => hostsOf(HOST_C);
       answerWith(HOST_C, reply([]));
-      mountReaders({ tabs: tabsOn(HOST_A), ownOrigins: true });
+      mountReaders({ tabs: tabsOn(HOST_A) });
       await vi.waitFor(() => {
         expect(asks(HOST_C)).toBe(1);
       });
@@ -1131,7 +1119,7 @@ describe("which chats a task's hosts say light an indicator", () => {
       arranged.lookup.taskHostsAnswer = () => hostsOf(HOST_C);
       const late = deferredReply();
       taskIndicatorChatsHosts.answers.set(HOST_C, () => late.promise);
-      mountReaders({ tabs: tabsOn(HOST_A), ownOrigins: true });
+      mountReaders({ tabs: tabsOn(HOST_A) });
       await vi.waitFor(() => {
         expect(asks(HOST_C)).toBe(1);
       });
@@ -1161,7 +1149,7 @@ describe("which chats a task's hosts say light an indicator", () => {
     it("sends nothing under the old account's key when an invalidation arrives before the readers have re-rendered", async () => {
       arrange({ coverage: "unarchived", hostIds: [HOST_A] });
       answerWith(HOST_A, reply([]));
-      mountReaders({ tabs: tabsOn(HOST_A), ownOrigins: false });
+      mountReaders({ tabs: tabsOn(HOST_A) });
       await vi.waitFor(() => {
         expect(asks(HOST_A)).toBe(1);
       });
@@ -1193,7 +1181,7 @@ describe("which chats a task's hosts say light an indicator", () => {
       arrange({ coverage: "unarchived", hostIds: [HOST_A] });
       const late = deferredReply();
       taskIndicatorChatsHosts.answers.set(HOST_A, () => late.promise);
-      mountReaders({ tabs: tabsOn(HOST_A), ownOrigins: false });
+      mountReaders({ tabs: tabsOn(HOST_A) });
       await vi.waitFor(() => {
         expect(asks(HOST_A)).toBe(1);
       });
@@ -1224,19 +1212,9 @@ describe("which chats a task's hosts say light an indicator", () => {
       arranged.lookup.taskHostsAnswer = () => hostsOf(HOST_C);
     }
 
-    it("asks only the tab hosts for a phone strip, and also the chats' hosts and the task's hosts for the desktop strip", async () => {
+    it("asks the tab hosts, the held chats' hosts and the task's hosts", async () => {
       mountDesktopTask();
-      strip.form = "expanded";
-      const view = mountReaders({ tabs: tabsOn(HOST_A), ownOrigins: false });
-      await vi.waitFor(() => {
-        expect(asks(HOST_A)).toBe(1);
-      });
-      await settled();
-      expect(allAsks()).toEqual([HOST_A]);
-      expect(arranged.lookup.taskHostsRequests).toEqual([]);
-
-      strip.form = null;
-      view.rerender({ tabs: tabsOn(HOST_A), ownOrigins: true });
+      mountReaders({ tabs: tabsOn(HOST_A) });
 
       await vi.waitFor(() => {
         expect(allAsks().sort()).toEqual([HOST_C, HOST_A, HOST_B]);
@@ -1246,7 +1224,7 @@ describe("which chats a task's hosts say light an indicator", () => {
 
     it("does not use the task's hosts once the cloud's authorization is gone, and still asks the tab hosts", async () => {
       mountDesktopTask();
-      const first = mountReaders({ tabs: tabsOn(HOST_A), ownOrigins: true });
+      const first = mountReaders({ tabs: tabsOn(HOST_A) });
       await vi.waitFor(() => {
         expect(asks(HOST_C)).toBe(1);
       });
@@ -1256,7 +1234,7 @@ describe("which chats a task's hosts say light an indicator", () => {
       act(() => {
         useAuthStore.setState({ status: "unverified" });
       });
-      mountReaders({ tabs: tabsOn(HOST_A), ownOrigins: true });
+      mountReaders({ tabs: tabsOn(HOST_A) });
       await vi.waitFor(() => {
         expect(asks(HOST_A)).toBe(2);
       });
@@ -1266,17 +1244,17 @@ describe("which chats a task's hosts say light an indicator", () => {
       expect(arranged.lookup.taskHostsRequests).toEqual([DISCOVERY_EPIC]);
     });
 
-    it("stops asking once the phone strip draws as the rail", async () => {
+    it("stops asking once the desktop strip collapses to its rail", async () => {
       mountDesktopTask();
-      strip.form = "expanded";
-      const view = mountReaders({ tabs: tabsOn(HOST_A), ownOrigins: false });
+      mountReaders({ tabs: tabsOn(HOST_A) });
       await vi.waitFor(() => {
         expect(asks(HOST_A)).toBe(1);
       });
       await settled();
 
-      strip.form = "rail";
-      view.rerender({ tabs: tabsOn(HOST_A), ownOrigins: false });
+      act(() => {
+        useSideTabStripStore.getState().setCollapsed(true);
+      });
       invalidateNotificationIndicators(
         arranged.harness.queryClient,
         HOST_A,

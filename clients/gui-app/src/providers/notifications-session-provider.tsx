@@ -1,21 +1,20 @@
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type ReactNode,
 } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import {
-  NotificationsStreamClient,
-  type NotificationsStreamCallbacks,
-} from "@traycer-clients/shared/host-transport/notifications-stream-client";
 import {
   acquireHostConnection,
   type HostConnectionLease,
 } from "@traycer-clients/shared/host-client/host-connection-registry";
 import type { IHostStreamClient } from "@traycer-clients/shared/host-transport/host-stream-client";
+import { subscribeNegotiatedManifests } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
 import { useHostStreamClientBindingFor } from "@/hooks/host/use-host-stream-client-for";
 import { useHostClientFor } from "@/hooks/host/use-host-client-for";
@@ -23,11 +22,6 @@ import { useRequestContextUserId } from "@/hooks/host/use-request-context-user-i
 import { remoteAwareOwnerIdentityKey } from "@/lib/host/transport-key";
 import { signInRecoveryForStream } from "@/lib/host/stream-presents-sign-in";
 import { useStreamAuthRevalidator } from "@/lib/host/stream-auth-revalidator";
-import {
-  openNotificationsStream,
-  useNotificationsStore,
-  type NotificationsStreamClientFactory,
-} from "@/stores/notifications/notifications-store";
 import {
   markAgentActivityReconnecting,
   openAgentActivityStream,
@@ -40,12 +34,20 @@ import {
   useHostNotificationsStore,
 } from "@/stores/notifications/host-notifications-store";
 import {
+  cloudNotificationFeedId,
   openCloudNotificationsStream,
   selectCloudLaneServing,
+  type CloudNotificationsState,
   useCloudNotificationsStore,
 } from "@/stores/notifications/cloud-notifications-store";
 import {
+  getNotificationHostPlane,
+  type NotificationHostPlane,
+} from "@/stores/notifications/host-copy-delta";
+import {
+  canMarkNotificationEntityRead,
   servesCloudNotificationPartition,
+  useNotificationFeedModeSettling,
   useHeldNotificationFeedMode,
   useNotificationFeedModeFor,
   type NotificationFeedMode,
@@ -68,7 +70,6 @@ import {
   type FocusedHostNotificationPresence,
   type HostNotificationPresenceFrame,
 } from "@/lib/notifications/notification-presence";
-import { getNotificationsStreamFactoryOverride } from "@/providers/notifications-stream-factory-override";
 import {
   admitsLocalPlane,
   authorizesCloudCapability,
@@ -85,9 +86,15 @@ import { useNotificationMarkEntityRead } from "@/hooks/notifications/use-notific
 import { useWindowsBridge } from "@/providers/windows-bridge-context";
 import { useRunnerHostOrNull } from "@/providers/use-runner-host";
 import {
+  dismissResolvedRequestNotificationToasts,
   displayCloudSnapshotArrivals,
   displayHostChannelEmission,
+  isResolvedRequestOpenedEntry,
   playNotificationChime,
+  requestOpenedIdOfEntry,
+  resetNotificationRequestToastTracking,
+  type ResolvedRequestToastTarget,
+  type ScopedHostNotificationId,
 } from "@/lib/notifications/notification-display";
 import {
   useAuthIdentityTransition,
@@ -109,7 +116,8 @@ import {
 } from "@/lib/notifications";
 import { useAppLocalNotificationsStore } from "@/stores/notifications/app-local-notifications-store";
 import type {
-  HostNotificationCloudEntryV212,
+  HostNotificationCloudEntryV214,
+  HostNotificationsCloudFeedRowV114,
   HostNotificationsEntityRef,
 } from "@traycer/protocol/host/notifications/contracts";
 import {
@@ -420,12 +428,6 @@ export function NotificationsSessionProvider(
   );
 }
 
-interface RoomSubscription {
-  readonly accountId: string | null;
-  readonly snapshotAtOpen: { readonly schemaVersion: string } | null;
-  readonly dispose: () => void;
-}
-
 interface NotificationsSessionBodyProps extends NotificationsSessionProviderProps {
   readonly servingHostEntry: HostDirectoryEntry | null;
   readonly servingStreamClient: IHostStreamClient<HostStreamRpcRegistry> | null;
@@ -513,7 +515,6 @@ function NotificationsSessionBody(
       });
     }
   }, [replicaFeed, cloudSessionEpoch, userId]);
-  const roomRef = useRef<RoomSubscription | null>(null);
   const activityDisposerRef = useRef<(() => void) | null>(null);
   /** The host whose lane `activityDisposerRef` holds - the slice a verdict loss clears. */
   const activityStreamHostIdRef = useRef<string | null>(null);
@@ -550,15 +551,28 @@ function NotificationsSessionBody(
       servingStreamClient,
     );
   const previousServingHostIdRef = useRef<string | null>(servingHostId);
-  // Start unset so an initially cloud-capable session also clears the legacy
-  // local sources before opening its first relay stream.
   const previousFeedModeRef = useRef<NotificationFeedMode | null>(null);
   const [fallbackWindowId] = useState(createFallbackNotificationsWindowId);
   const windowId = windowsBridge?.windowId ?? fallbackWindowId;
+  // An open stream can keep the same frame callback through renegotiation.
+  const feedModeSettling = useNotificationFeedModeSettling();
+  const settlingRef = useRef(feedModeSettling);
+  useLayoutEffect(() => {
+    settlingRef.current = feedModeSettling;
+  }, [feedModeSettling]);
   const markEntityReadMutation =
     useNotificationMarkEntityRead(servingHostClient);
   const markEntityRead = markEntityReadMutation.mutate;
+  const hostTakesEntityReads = useSyncExternalStore(
+    subscribeNegotiatedManifests,
+    () =>
+      servingHostId !== null && canMarkNotificationEntityRead(servingHostId),
+  );
+  const hostReadWithheldRef = useRef(false);
   const activeEntityRef = useRef<FocusedNotificationScope | null>(null);
+  const previousUnresolvedCloudRequestsRef = useRef<
+    ReadonlyMap<string, CloudRequestToastIdentity>
+  >(new Map());
   // Notification-feed delivery is independent from the live chat stream. A
   // newly observed row may describe an older turn that replicated late, so it
   // cannot causally consume a renderer-local transport failure. Seed every
@@ -568,7 +582,7 @@ function NotificationsSessionBody(
   const recordCompletions = useCallback(
     (
       inputs: ReadonlyArray<{
-        readonly entry: HostNotificationCloudEntryV212;
+        readonly entry: HostNotificationCloudEntryV214;
         readonly originHostId: string;
         readonly semanticId: string;
       }>,
@@ -680,11 +694,19 @@ function NotificationsSessionBody(
       // (`hostOriginWriteAuthorized` in `merged-notifications.ts`).
       if (
         hasServingHostClient &&
+        servingHostId !== null &&
         (acknowledgementScope.originHostId === null ||
           acknowledgementScope.originHostId === servingHostId) &&
         authorizesCloudCapability(useAuthStore.getState().status)
       ) {
-        markEntityRead(acknowledgementScope.entity);
+        if (
+          settlingRef.current ||
+          !canMarkNotificationEntityRead(servingHostId)
+        ) {
+          hostReadWithheldRef.current = true;
+        } else {
+          markEntityRead(acknowledgementScope.entity);
+        }
       }
       if (notificationFeedMode === "cloud") {
         markCloudEntityRead(acknowledgementScope);
@@ -704,6 +726,18 @@ function NotificationsSessionBody(
     },
     [consumeEntity],
   );
+  // Nothing else asks again for a read withheld above: the focus has not
+  // changed, and no further row has to arrive. Only what is in view now is
+  // read; a chat left meanwhile may hold rows the person has not seen.
+  useEffect(() => {
+    if (feedModeSettling || !hostTakesEntityReads) return;
+    if (!hostReadWithheldRef.current) return;
+    hostReadWithheldRef.current = false;
+    const focused = scopeFromFocusedPresence(
+      readFocusedHostNotificationPresence(),
+    );
+    if (focused !== null) consumeFocusedEntity(focused);
+  }, [feedModeSettling, hostTakesEntityReads, consumeFocusedEntity]);
   const onPresenceChanged = useCallback(
     (frame: HostNotificationPresenceFrame, hostId: string): void => {
       if (servingHostId !== hostId) return;
@@ -726,6 +760,9 @@ function NotificationsSessionBody(
   const onFeedFrame = useCallback(
     (frame: HostNotificationsFeedFrame, hostId: string): void => {
       if (servingHostId !== hostId) return;
+      dismissResolvedRequestNotificationToasts(
+        resolvedRequestTargetFromHostFeedFrame(frame, hostId),
+      );
       // `partitionSnapshot` is a `snapshot` for every purpose here: `@1.3`
       // defines it by extending the frozen `@1.2` snapshot, so it carries the
       // same `attention` / `recent` pages and only narrows WHICH rows they
@@ -844,13 +881,8 @@ function NotificationsSessionBody(
 
   const hostConnectionRef = useRef<HostConnectionLease | null>(null);
 
-  const closeRoom = useCallback((): void => {
-    const room = roomRef.current;
-    roomRef.current = null;
-    room?.dispose();
-  }, []);
-
-  const closeFeedAndActivityStreams = useCallback((): void => {
+  const tearDown = useCallback((): void => {
+    openedStreamClientRef.current = null;
     if (activityDisposerRef.current !== null) {
       const disposer = activityDisposerRef.current;
       activityDisposerRef.current = null;
@@ -868,37 +900,14 @@ function NotificationsSessionBody(
       cloudDisposerRef.current = null;
       disposer();
     }
-  }, []);
-
-  const tearDown = useCallback((): void => {
-    openedStreamClientRef.current = null;
-    closeRoom();
-    closeFeedAndActivityStreams();
     const lease = hostConnectionRef.current;
     hostConnectionRef.current = null;
     lease?.release();
-  }, [closeRoom, closeFeedAndActivityStreams]);
+  }, []);
 
-  // The CLOUD-AUTHORIZED lanes: the per-user Notifications room
-  // (collaboration), the cloud feed relay, and the agent-activity stream as it
-  // was OPENED. All three carry the account's server-side data, so all three
-  // are a cloud CAPABILITY and may only run while a `/api/v3/user` verdict is
-  // held.
-  //
-  // Activity's membership is a property of the SUBSCRIPTION, not of the
-  // method: a stream opened with `plane: "local-only"` reads this machine's
-  // own tracker and is not in this set at all. Every stream this function can
-  // find was opened by a verdict holder (that is the only cohort that opens
-  // one with the plane left to the host), so closing it unconditionally is
-  // right - but see `settleCloudVerdictEdge` for the reopen that has to
-  // follow on a connection that can be asked for the local plane.
-  //
-  // The host notification lane (`hostDisposerRef`) is deliberately untouched.
-  // It is this machine's own notifications - local-plane truth an unverified
-  // session still has every right to, and closing it is the local-first
-  // regression this whole ticket exists to prevent.
+  // Losing cloud access must leave the local host feed open. Activity can
+  // reopen on the local plane when the host supports that selection.
   const tearDownCloudLanes = useCallback((): void => {
-    closeRoom();
     if (cloudDisposerRef.current !== null) {
       const disposer = cloudDisposerRef.current;
       cloudDisposerRef.current = null;
@@ -923,7 +932,7 @@ function NotificationsSessionBody(
     if (activityHostId !== null) {
       useAgentActivityStore.getState().resetHost(activityHostId);
     }
-  }, [closeRoom]);
+  }, []);
 
   /**
    * Same recovery contract as `EpicSessionProvider`: an `UNAUTHORIZED`
@@ -1061,16 +1070,14 @@ function NotificationsSessionBody(
   // that would otherwise outlive the snapshot they were derived from and fire
   // against the next session's feed.
   const resetCloudRelaySession = useCallback((): void => {
+    previousUnresolvedCloudRequestsRef.current = new Map();
     useCloudNotificationsStore.getState().reset();
     resetCloudEntityReadDriver();
   }, []);
 
-  // Identity/sign-out owns the full reset: every user-owned replica (host,
-  // collaboration) is cleared so the incoming user never sees the prior
-  // user's entries.
   const resetIdentityReplica = useCallback((): void => {
     activeEntityRef.current = null;
-    useNotificationsStore.getState().reset();
+    resetNotificationRequestToastTracking();
     useAgentActivityStore.getState().reset();
     useHostNotificationsStore.getState().reset();
     resetCloudRelaySession();
@@ -1278,36 +1285,32 @@ function NotificationsSessionBody(
     });
   }, [notificationFeedMode, markCloudEntityRead]);
 
-  /**
-   * `cloudAuthorized` is the CLOUD VERDICT, threaded in rather than read here
-   * so the whole lane set is decided in one place. `false` withholds the three
-   * cloud-authorized lanes - the per-user Notifications room, the cloud feed
-   * relay and the agent-activity stream, the same set `tearDownCloudLanes`
-   * closes - and opens the host notification lane regardless. An `unverified`
-   * session is admitted to the local plane and holds no cloud capability, so
-   * its host notifications must open while its account-backed lanes stay
-   * shut.
-   *
-   * Agent activity is the one lane in that set whose membership is now
-   * NEGOTIATED rather than fixed. `agent.activity.subscribe` lets the host
-   * pick the plane, and when it picks the cloud union the host acquires a
-   * per-user Notifications room on the retained bearer - so on a host that
-   * cannot be told otherwise, an unverified session still opens nothing.
-   *
-   * `@1.2` is what lets it be told otherwise: the open request carries
-   * `plane: "local-only"`, the host serves its own tracker, no cloud room is
-   * acquired, and the unverified cohort gets back the activity of the agents
-   * running on the very machine it is talking to.
-   *
-   * The gate is the NEGOTIATED minor, not the host's own plane selection.
-   * Those are different facts: a host's default plane is its own business
-   * (the host tree moved to local-first, then to a merged view that serves
-   * its own agents at once and still acquires the room for the others), but
-   * nothing on the wire says which, and `servedBy` reports the choice only
-   * after the room it was gating has already been acquired. This comment
-   * previously asserted the host selection itself - it had gone stale, and
-   * the stale sentence was the stated reason for withholding the lane.
-   */
+  // Dismiss resolved or hidden `request.opened` toasts from the accepted
+  // copy-delta plane across both the serving host and other origins, honoring
+  // `host-copy-delta`'s copy-version and origin acceptance gates.
+  useEffect(() => {
+    let lastPlane: NotificationHostPlane | null = null;
+    const evaluate = (): void => {
+      const plane = getNotificationHostPlane();
+      if (plane === lastPlane) return;
+      lastPlane = plane;
+      dismissResolvedRequestNotificationToasts(
+        resolvedRequestTargetFromAcceptedPlane(
+          useCloudNotificationsStore.getState().rows,
+          plane,
+          servingHostId,
+        ),
+      );
+    };
+    evaluate();
+    const unsubscribeHost = useHostNotificationsStore.subscribe(evaluate);
+    const unsubscribeCloud = useCloudNotificationsStore.subscribe(evaluate);
+    return () => {
+      unsubscribeHost();
+      unsubscribeCloud();
+    };
+  }, [servingHostId]);
+
   // The cloud feed's lane: the account's feed, on the client it routes to.
   // Shared by both compositions so each opens it the same way.
   const openCloudFeedLane = useCallback(
@@ -1331,6 +1334,15 @@ function NotificationsSessionBody(
           const currentAccountId =
             useAuthStore.getState().contextMetadata?.userId ?? null;
           if (currentAccountId !== accountId) return;
+          const cloudRequestResolution = reconcileCloudResolvedRequests(
+            rows,
+            previousUnresolvedCloudRequestsRef.current,
+          );
+          previousUnresolvedCloudRequestsRef.current =
+            cloudRequestResolution.nextUnresolved;
+          dismissResolvedRequestNotificationToasts(
+            cloudRequestResolution.resolvedTarget,
+          );
           const accepted = useCloudNotificationsStore.getState();
           if (accepted.summary !== null && accepted.version !== null) {
             rememberNotificationFeed({
@@ -1412,79 +1424,6 @@ function NotificationsSessionBody(
     ],
   );
 
-  // Hosts that move collaboration notifications onto the cloud feed stop
-  // advertising `notifications.subscribe`. Skip opening the legacy room stream
-  // when the serving host declares it unsupported, and dispose it if that
-  // capability settles after the initial open.
-  const legacyNotificationsRoomSupport = useStreamMethodSupportFor(
-    servingStreamClient,
-    "notifications.subscribe",
-  );
-  const opensLegacyNotificationsRoom =
-    getNotificationsStreamFactoryOverride() !== null ||
-    legacyNotificationsRoomSupport !== "unsupported";
-
-  useEffect(() => {
-    if (opensLegacyNotificationsRoom || roomRef.current === null) return;
-    closeRoom();
-    useNotificationsStore.getState().reset();
-  }, [closeRoom, opensLegacyNotificationsRoom]);
-
-  const openLegacyNotificationsRoom = useCallback(
-    (settledFeedMode: NotificationFeedMode, cloudAuthorized: boolean): void => {
-      if (!opensLegacyNotificationsRoom || roomRef.current !== null) return;
-      if (!cloudAuthorized || servingHostId === null) return;
-      const hostConnection = hostConnectionRef.current;
-      if (hostConnection === null) return;
-      const override = getNotificationsStreamFactoryOverride();
-      if (override === null && servingStreamClient === null) return;
-      const openedAccountId =
-        useAuthStore.getState().contextMetadata?.userId ?? null;
-      const shouldOpen =
-        (settledFeedMode === "cloud" &&
-          openedAccountId !== null &&
-          cloudFeedStreamClient !== null) ||
-        settledFeedMode === "local";
-      if (!shouldOpen) return;
-      const onAuthError = signInRecoveryForStream(
-        servingHostId,
-        onStreamAuthError,
-      );
-      const createNotificationsStream: NotificationsStreamClientFactory = (
-        callbacks: NotificationsStreamCallbacks,
-      ) => {
-        if (override !== null) {
-          return override(callbacks);
-        }
-        if (servingStreamClient === null) {
-          throw new Error(
-            "NotificationsSessionProvider: serving host stream client missing at open time.",
-          );
-        }
-        return new NotificationsStreamClient({
-          wsStreamClient: servingStreamClient,
-          callbacks,
-        });
-      };
-      roomRef.current = {
-        accountId: openedAccountId,
-        snapshotAtOpen: useNotificationsStore.getState().snapshotMeta,
-        dispose: openNotificationsStream(
-          hostConnection.reconnect,
-          createNotificationsStream,
-          onAuthError,
-        ),
-      };
-    },
-    [
-      opensLegacyNotificationsRoom,
-      servingHostId,
-      servingStreamClient,
-      cloudFeedStreamClient,
-      onStreamAuthError,
-    ],
-  );
-
   const openForCurrentUser = useCallback(
     (settledFeedMode: NotificationFeedMode, cloudAuthorized: boolean): void => {
       const openedAccountId =
@@ -1493,12 +1432,7 @@ function NotificationsSessionBody(
         openCloudOnly(settledFeedMode, cloudAuthorized);
         return;
       }
-      if (
-        getNotificationsStreamFactoryOverride() === null &&
-        servingStreamClient === null
-      ) {
-        return;
-      }
+      if (servingStreamClient === null) return;
       const streamHostId = servingHostId;
       // For a stream that presented the sign-in only: the serving host's lanes present a host-only
       // token.
@@ -1521,10 +1455,6 @@ function NotificationsSessionBody(
       hostConnectionRef.current = hostConnection;
       const reconnect = hostConnection.reconnect;
       openedStreamClientRef.current = servingStreamClient;
-      // Host-selected activity planes (#906) replaced the notifications-room
-      // awareness reader that used to carry agent-activity presence, and moved
-      // it out of the cloud-only branch.
-      //
       // ONE stream, on the SERVING transport, in every mode - never a fan-out
       // over the hosts of open epics. `agent.activity.subscribe` is the only
       // renderer-facing activity stream and the host picks the view behind it;
@@ -1543,9 +1473,6 @@ function NotificationsSessionBody(
       // host connection lease already stored on `hostConnectionRef`, which is
       // what that opener reads for its reconnect policy.
       openActivityLane(cloudAuthorized);
-      // The account room can serve in either mode. Its admission is
-      // independent of the host feed's home partition.
-      openLegacyNotificationsRoom(settledFeedMode, cloudAuthorized);
       if (
         settledFeedMode === "cloud" &&
         cloudAuthorized &&
@@ -1566,11 +1493,7 @@ function NotificationsSessionBody(
       if (settledFeedMode === "upgrade-required") {
         useCloudNotificationsStore.getState().setConnectionState("unavailable");
       }
-      if (
-        hostDisposerRef.current === null &&
-        getNotificationsStreamFactoryOverride() === null &&
-        servingStreamClient !== null
-      ) {
+      if (hostDisposerRef.current === null) {
         hostDisposerRef.current = openHostNotificationsStream(
           reconnect,
           servingStreamClient,
@@ -1604,7 +1527,6 @@ function NotificationsSessionBody(
     },
     [
       servingStreamClient,
-      openLegacyNotificationsRoom,
       cloudFeedStreamClient,
       cloudFeedPeerHostId,
       openCloudOnly,
@@ -1678,40 +1600,7 @@ function NotificationsSessionBody(
     ],
   );
 
-  const canKeepRoomOnCloudAdmission = useCallback((): boolean => {
-    const room = roomRef.current;
-    if (
-      previousFeedModeRef.current !== "local" ||
-      notificationFeedMode !== "cloud" ||
-      !opensLegacyNotificationsRoom ||
-      !authorizesCloudCapability(status) ||
-      userId === null ||
-      room?.accountId !== userId ||
-      servingStreamClient === null ||
-      openedStreamClientRef.current !== servingStreamClient ||
-      cloudFeedStreamClient === null
-    )
-      return false;
-    // A cold baseline can still be in flight. Existing rows, however, must
-    // have been synchronized by this attachment before they can carry over.
-    const state = useNotificationsStore.getState();
-    return (
-      state.connectionStatus !== "closed" &&
-      state.connectionStatus !== "reconnecting" &&
-      (state.entries.length === 0 || state.snapshotMeta !== room.snapshotAtOpen)
-    );
-  }, [
-    notificationFeedMode,
-    opensLegacyNotificationsRoom,
-    status,
-    userId,
-    servingStreamClient,
-    cloudFeedStreamClient,
-  ]);
-
-  // Auth identity transitions own the replica-reset responsibility: sign-out
-  // and user-switch both require wiping the prior-user Y.Doc before the next
-  // `openForCurrentUser()` lands a fresh snapshot over empty state.
+  // A new account must never paint the previous account’s feed.
   const onAuthTransition = useCallback(
     (transition: AuthIdentityTransition) => {
       if (
@@ -1769,12 +1658,6 @@ function NotificationsSessionBody(
       tearDown();
       return;
     }
-    // Keyed on the HOST, not the client: `useHostStreamClientBindingFor` returns a
-    // client exactly when it is given an entry, so in production these two are
-    // the same condition - but the test stream-factory override supplies a
-    // stream with no client at all, and gating on the client would make that
-    // path unreachable. Client identity still matters below, for the respawn
-    // case where both sides are non-null.
     if (servingHostId === null && !cloudOnly) {
       tearDown();
       retainCloudRelayRows();
@@ -1791,10 +1674,8 @@ function NotificationsSessionBody(
       // retained across a remount (an offline client whose capability is still
       // pending) is exactly what must survive.
       const projectionChanged = previousFeedModeRef.current !== null;
-      const keepRoom = canKeepRoomOnCloudAdmission();
       previousFeedModeRef.current = notificationFeedMode;
-      if (keepRoom) closeFeedAndActivityStreams();
-      else tearDown();
+      tearDown();
       // The cloud relay is session-owned and must restart across a capability
       // change. The local feed is re-subscribed in both modes, so the STREAM
       // survives the transition - but its accumulated rows and cursors do not.
@@ -1813,11 +1694,6 @@ function NotificationsSessionBody(
       // screen. Renderer-local failure rows survive either direction because
       // no host or cloud feed can reproduce them.
       resetCloudRelaySession();
-      if (!keepRoom && notificationFeedMode !== "local") {
-        useNotificationsStore.getState().reset();
-      }
-      // The retained room owns the same lease. Explicitly reopen the other
-      // lanes here since the general "any stream open" gate would skip them.
       openForCurrentUser(notificationFeedMode, isSignedIn);
       return;
     }
@@ -1829,7 +1705,6 @@ function NotificationsSessionBody(
     // Evaluated twice on purpose, not hoisted: the second read must see the
     // effect of the `tearDown()` immediately below it.
     const openStreams = [
-      roomRef,
       activityDisposerRef,
       hostDisposerRef,
       cloudDisposerRef,
@@ -1860,7 +1735,6 @@ function NotificationsSessionBody(
     // no-op on every pass but the one where the admission arrives, and on a
     // verdict holder (whose lane is already open) it does nothing at all.
     openActivityLane(isSignedIn);
-    openLegacyNotificationsRoom(notificationFeedMode, isSignedIn);
   }, [
     servingHostId,
     status,
@@ -1871,8 +1745,6 @@ function NotificationsSessionBody(
     tearDown,
     settleCloudVerdictEdge,
     reconcileServingHostMove,
-    canKeepRoomOnCloudAdmission,
-    closeFeedAndActivityStreams,
     resetHostProjection,
     retainCloudRelayRows,
     resetCloudRelaySession,
@@ -1886,7 +1758,6 @@ function NotificationsSessionBody(
     // admission arriving could run a closure captured before it did - the
     // effect existing for a late signal while holding an early reading of it.
     openActivityLane,
-    openLegacyNotificationsRoom,
   ]);
 
   useEffect(() => {
@@ -1917,17 +1788,8 @@ function NotificationsSessionBody(
   );
 }
 
-/**
- * True when this provider still holds any of its streams open.
- *
- * Extracted because the reopen effect tests the same set twice - once as "any
- * open" and once as "none open" - and the activity disposer (host-selected
- * activity planes) made each of those a four-term boolean, pushing the effect
- * past the complexity ceiling. Structurally typed over `{ current }` so it
- * takes ref objects without this module depending on React's ref types.
- */
 function anyStreamOpen(
-  refs: readonly { readonly current: (() => void) | RoomSubscription | null }[],
+  refs: readonly { readonly current: (() => void) | null }[],
 ): boolean {
   return refs.some((ref) => ref.current !== null);
 }
@@ -1964,4 +1826,261 @@ function createFallbackNotificationsWindowId(): string {
     return `browser:${cryptoApi.randomUUID()}`;
   }
   return `browser:${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+}
+
+interface CloudRequestToastIdentity {
+  readonly requestId: string | null;
+  readonly cloudEntryId: string;
+}
+
+const EMPTY_RESOLVED_REQUEST_TARGET: ResolvedRequestToastTarget = {
+  requestIds: [],
+  cloudEntryIds: [],
+  hostNotificationIds: [],
+};
+
+function resolvedRequestTargetFromEntries(
+  entries: ReadonlyArray<HostNotificationCloudEntryV214>,
+  originHostId: string | null,
+): ResolvedRequestToastTarget {
+  const requestIds: string[] = [];
+  const hostNotificationIds: ScopedHostNotificationId[] = [];
+  for (const entry of entries) {
+    if (!isResolvedRequestOpenedEntry(entry)) continue;
+    const requestId = requestOpenedIdOfEntry(entry);
+    if (requestId !== null) {
+      requestIds.push(requestId);
+    }
+    hostNotificationIds.push({ originHostId, id: entry.id });
+  }
+  return { requestIds, cloudEntryIds: [], hostNotificationIds };
+}
+
+function requestIdsFromHostById(
+  ids: ReadonlyArray<string>,
+): ReadonlyArray<string> {
+  const byId = useHostNotificationsStore.getState().byId;
+  const requestIds: string[] = [];
+  for (const id of ids) {
+    if (!Object.hasOwn(byId, id)) continue;
+    const requestId = requestOpenedIdOfEntry(byId[id]);
+    if (requestId !== null) {
+      requestIds.push(requestId);
+    }
+  }
+  return requestIds;
+}
+
+function cloudRowRequestToastIdentity(
+  row: HostNotificationsCloudFeedRowV114,
+): CloudRequestToastIdentity | null {
+  if (row.entry.kind !== "request.opened") return null;
+  // Track the unique occurrence id (`row.entryId`), never `row.coalesceKey`
+  // so removing a replaced row cannot suppress its successor sharing the same
+  // grouping key.
+  return {
+    requestId: requestOpenedIdOfEntry(row.entry),
+    cloudEntryId: row.entryId,
+  };
+}
+
+function appendCloudIdentity(
+  identity: CloudRequestToastIdentity,
+  requestIds: string[],
+  cloudEntryIds: string[],
+): void {
+  if (identity.requestId !== null) {
+    requestIds.push(identity.requestId);
+  }
+  cloudEntryIds.push(identity.cloudEntryId);
+}
+
+function appendResolvedHostDeltaEntries(
+  entries: ReadonlyArray<HostNotificationCloudEntryV214>,
+  originHostId: string | null,
+  unresolvedDeltaRequestIds: Set<string>,
+  target: {
+    readonly requestIds: string[];
+    readonly hostNotificationIds: ScopedHostNotificationId[];
+  },
+): void {
+  for (const entry of entries) {
+    if (entry.kind !== "request.opened") continue;
+    const requestId = requestOpenedIdOfEntry(entry);
+    if (entry.resolvedAt === null) {
+      if (requestId !== null) {
+        unresolvedDeltaRequestIds.add(requestId);
+      }
+      continue;
+    }
+    if (requestId !== null) {
+      target.requestIds.push(requestId);
+    }
+    target.hostNotificationIds.push({ originHostId, id: entry.id });
+  }
+}
+
+function appendResolvedCloudCopyEntries(
+  cloudRows: CloudNotificationsState["rows"],
+  appliedJoin: NonNullable<NotificationHostPlane["appliedJoin"]>,
+  unresolvedDeltaRequestIds: ReadonlySet<string>,
+  target: { readonly requestIds: string[]; readonly cloudEntryIds: string[] },
+): void {
+  for (const [entryId, patch] of appliedJoin.patches) {
+    if (patch.resolvedAt === null) continue;
+    const row = cloudRows[cloudNotificationFeedId(entryId)];
+    const identity =
+      row === undefined ? null : cloudRowRequestToastIdentity(row);
+    if (identity !== null) {
+      appendCloudIdentity(identity, target.requestIds, target.cloudEntryIds);
+    }
+  }
+  for (const entryId of appliedJoin.hiddenIds) {
+    const row = cloudRows[cloudNotificationFeedId(entryId)];
+    const identity =
+      row === undefined ? null : cloudRowRequestToastIdentity(row);
+    if (identity === null) continue;
+    if (
+      identity.requestId !== null &&
+      unresolvedDeltaRequestIds.has(identity.requestId)
+    ) {
+      continue;
+    }
+    appendCloudIdentity(identity, target.requestIds, target.cloudEntryIds);
+  }
+}
+
+function resolvedRequestTargetFromAcceptedPlane(
+  cloudRows: CloudNotificationsState["rows"],
+  plane: NotificationHostPlane,
+  servingHostId: string | null,
+): ResolvedRequestToastTarget {
+  const requestIds: string[] = [];
+  const cloudEntryIds: string[] = [];
+  const hostNotificationIds: ScopedHostNotificationId[] = [];
+  const unresolvedDeltaRequestIds = new Set<string>();
+  if (plane.reading === "delta") {
+    appendResolvedHostDeltaEntries(
+      Object.values(plane.hostById),
+      servingHostId,
+      unresolvedDeltaRequestIds,
+      { requestIds, hostNotificationIds },
+    );
+  }
+  for (const origin of plane.otherOrigins) {
+    if (origin.reading !== "delta") continue;
+    appendResolvedHostDeltaEntries(
+      Object.values(origin.byId),
+      origin.hostId,
+      unresolvedDeltaRequestIds,
+      { requestIds, hostNotificationIds },
+    );
+  }
+  if (plane.appliedJoin !== null) {
+    appendResolvedCloudCopyEntries(
+      cloudRows,
+      plane.appliedJoin,
+      unresolvedDeltaRequestIds,
+      { requestIds, cloudEntryIds },
+    );
+  }
+  return { requestIds, cloudEntryIds, hostNotificationIds };
+}
+
+function scopeHostNotificationIds(
+  originHostId: string | null,
+  ids: ReadonlyArray<string>,
+): ScopedHostNotificationId[] {
+  return ids.map((id) => ({ originHostId, id }));
+}
+
+function resolvedRequestTargetFromHostFeedFrame(
+  frame: HostNotificationsFeedFrame,
+  originHostId: string | null,
+): ResolvedRequestToastTarget {
+  switch (frame.kind) {
+    case "snapshot":
+    case "partitionSnapshot":
+      return resolvedRequestTargetFromEntries(
+        [...frame.attention.entries, ...frame.recent.entries],
+        originHostId,
+      );
+    case "copyDelta":
+      // Accepted copy deltas (serving host and other origins) are reconciled
+      // through `getNotificationHostPlane()` so version checks are honored.
+      return EMPTY_RESOLVED_REQUEST_TARGET;
+    case "readStateChanged":
+      return {
+        requestIds:
+          frame.resolvedAt === null ? [] : requestIdsFromHostById(frame.ids),
+        cloudEntryIds: [],
+        hostNotificationIds: scopeHostNotificationIds(originHostId, [
+          ...(frame.resolvedAt === null ? [] : frame.ids),
+          ...frame.removedIds,
+        ]),
+      };
+    case "removed":
+    case "cleared":
+      return {
+        requestIds: [],
+        cloudEntryIds: [],
+        hostNotificationIds: scopeHostNotificationIds(
+          originHostId,
+          frame.removedIds,
+        ),
+      };
+    case "upserted": {
+      const resolved = isResolvedRequestOpenedEntry(frame.entry);
+      const requestId = resolved ? requestOpenedIdOfEntry(frame.entry) : null;
+      return {
+        requestIds: requestId === null ? [] : [requestId],
+        cloudEntryIds: [],
+        hostNotificationIds: scopeHostNotificationIds(
+          originHostId,
+          resolved ? [frame.entry.id, ...frame.removedIds] : frame.removedIds,
+        ),
+      };
+    }
+  }
+}
+
+function reconcileCloudResolvedRequests(
+  rows: ReadonlyArray<HostNotificationsCloudFeedRowV114>,
+  previousUnresolved: ReadonlyMap<string, CloudRequestToastIdentity>,
+): {
+  readonly resolvedTarget: ResolvedRequestToastTarget;
+  readonly nextUnresolved: ReadonlyMap<string, CloudRequestToastIdentity>;
+} {
+  const nextUnresolved = new Map<string, CloudRequestToastIdentity>();
+  const unresolvedRequestIds = new Set<string>();
+  const requestIds: string[] = [];
+  const cloudEntryIds: string[] = [];
+  for (const row of rows) {
+    if (row.entry.kind !== "request.opened") continue;
+    const identity = cloudRowRequestToastIdentity(row);
+    if (identity === null) continue;
+    if (row.entry.resolvedAt === null) {
+      nextUnresolved.set(row.entryId, identity);
+      if (identity.requestId !== null) {
+        unresolvedRequestIds.add(identity.requestId);
+      }
+    } else {
+      appendCloudIdentity(identity, requestIds, cloudEntryIds);
+    }
+  }
+  for (const [entryId, identity] of previousUnresolved) {
+    if (!nextUnresolved.has(entryId)) {
+      cloudEntryIds.push(identity.cloudEntryId);
+      if (
+        identity.requestId !== null &&
+        !unresolvedRequestIds.has(identity.requestId)
+      ) {
+        requestIds.push(identity.requestId);
+      }
+    }
+  }
+  return {
+    resolvedTarget: { requestIds, cloudEntryIds, hostNotificationIds: [] },
+    nextUnresolved,
+  };
 }

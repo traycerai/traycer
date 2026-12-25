@@ -1,6 +1,6 @@
 import { createRoot } from "react-dom/client";
 import { LazyMotion, domMax } from "motion/react";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { DndContext } from "@dnd-kit/core";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import {
@@ -15,7 +15,6 @@ import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock
 import type { LocalHostSnapshot } from "@traycer-clients/shared/platform/runner-host";
 import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
-import type { EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
 import { NotificationConsumptionContext } from "@/components/notifications/notification-consumption-context";
 import { TabStrip } from "@/components/epic-canvas/canvas/tab-strip";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
@@ -23,7 +22,9 @@ import { makeBlankTileRef } from "@/stores/epics/canvas/tile-schema/blank-tile";
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
 import { useEpicDndStore } from "@/components/epic-canvas/dnd/dnd-store";
 import type { EpicCanvasDropPreview } from "@/components/epic-canvas/dnd/dnd";
+import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import "@/index.css";
+import { createPageQueryClient } from "./page-query-client";
 
 /**
  * Real-layout fixture for the epic canvas tile's VS Code-style tab strip
@@ -124,15 +125,6 @@ const FIXTURE_LOCAL_HOST: LocalHostSnapshot = {
   availability: "available",
 };
 
-const fixtureStreamClientFactory: EpicStreamClientFactory = () => ({
-  applyUpdate: () => undefined,
-  awareness: () => undefined,
-  applyArtifactRoomUpdate: () => undefined,
-  artifactRoomAwareness: () => undefined,
-  retryMigration: () => undefined,
-  close: () => undefined,
-});
-
 const fixtureMessengerFactory: MessengerFactory<HostRpcRegistry> = (args) =>
   new MockHostMessenger<HostRpcRegistry>({
     registry: args.registry,
@@ -215,8 +207,8 @@ export function CanvasTabStripOverflowFixture(props: {
         onCloseAll: () => undefined,
         onSplit: () => undefined,
         onRevealInSidebar: () => undefined,
-        onRename: (_groupId, tabId, title) => {
-          committedRenames.push({ tabId, title });
+        onRename: (tab, title) => {
+          committedRenames.push({ tabId: tab.instanceId, title });
         },
       }}
     />
@@ -287,16 +279,11 @@ const runnerHost = new MockRunnerHost({
 const epicHandle = openStoreForTest({
   epicId: EPIC_ID,
   userId: null,
-  factories: {
-    streamClientFactory: fixtureStreamClientFactory,
-    laneSelection: null,
-  },
+  factories: silentLaneFactories(),
   writeCommand: null,
 });
 
-const queryClient = new QueryClient({
-  defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
-});
+const queryClient = createPageQueryClient();
 
 const container = document.querySelector("#root");
 if (container === null) throw new Error("probe root missing");

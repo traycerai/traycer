@@ -142,12 +142,19 @@ vi.mock("@/lib/host", () => {
     findById: () => null,
     onChange: () => ({ dispose: () => undefined }),
     getLocalHostId: () => null,
+    isRefreshing: () => false,
+    onRefreshStateChange: () => ({ dispose: () => undefined }),
   } satisfies Pick<
     HostDirectoryService,
-    "findById" | "onChange" | "getLocalHostId"
+    | "findById"
+    | "onChange"
+    | "getLocalHostId"
+    | "isRefreshing"
+    | "onRefreshStateChange"
   >;
   return {
     useHostBinding: () => ({
+      auth: null,
       directory: {
         selectById: mocks.selectHost,
         refresh: mocks.refreshDirectory,
@@ -476,6 +483,7 @@ function renderStackedStaging(surfaceKey: string): void {
     <QueryClientProvider client={queryClient}>
       <TooltipProvider>
         <ActiveHostWorkspaceControls
+          folderless={false}
           sandboxStaging={{
             surfaceKey,
             task: null,
@@ -520,6 +528,7 @@ function renderControls(layout: "inline" | "stacked"): {
     <QueryClientProvider client={queryClient}>
       <TooltipProvider>
         <ActiveHostWorkspaceControls
+          folderless={false}
           sandboxStaging={null}
           disabled={false}
           stagingKey={{

@@ -1,3 +1,6 @@
+import { phoneDraftRowKey } from "@/lib/persist/phone-draft-journal";
+import { installFakeWebLocks } from "@/lib/persist/test-support/fake-web-locks";
+import { withAccountStorageLock } from "@/lib/persist/account-storage-lock";
 import { putAndEnd } from "@/lib/composer/__tests__/ended-image-writes";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { del as idbDel, get as idbGet, set as idbSet } from "idb-keyval";
@@ -19,10 +22,13 @@ import {
   installIdbWorking,
 } from "@/lib/browser-view/annotation/__tests__/browser-annotation-idb-fixtures";
 import {
+  retainUnsentOpening,
   useComposerDraftStore,
   type DraftState,
 } from "../composer-draft-store";
 import { CHAT_STORE_TEST_ENVIRONMENT } from "@/stores/chats/test-support/chat-store-test-environment";
+import { stampDraftKey } from "@traycer-clients/shared/draft-entry-operations";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { epic1Chat } from "@/lib/drafts/__tests__/epic-1-chat";
 import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
 
@@ -41,6 +47,15 @@ vi.mock("idb-keyval", async () => {
 const EMPTY_DOC: DraftState["content"] = {
   type: "doc",
   content: [{ type: "paragraph" }],
+};
+const EDITED_DOC: DraftState["content"] = {
+  type: "doc",
+  content: [
+    {
+      type: "paragraph",
+      content: [{ type: "text", text: "typed after Send" }],
+    },
+  ],
 };
 
 let urlCounter = 0;
@@ -98,6 +113,15 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+function persistedComposerRowKey(taskId: string): string {
+  return phoneDraftRowKey(
+    STORAGE_KEY,
+    "user-browser-annotations",
+    "drafts",
+    stampDraftKey("user-browser-annotations", chatDraftKey(epic1Chat(taskId))),
+  );
+}
+
 function persistedAnnotationOf(
   stored: string | null,
   taskId: string,
@@ -112,7 +136,10 @@ function persistedAnnotationOf(
   if (!isRecord(parsed.state.drafts)) {
     throw new Error("persist payload has no drafts");
   }
-  const draft = parsed.state.drafts[chatDraftKey(epic1Chat(taskId))];
+  const draft =
+    parsed.state.drafts[
+      stampDraftKey("user-browser-annotations", chatDraftKey(epic1Chat(taskId)))
+    ];
   if (!isRecord(draft) || !Array.isArray(draft.browserAnnotations)) {
     throw new Error(`persist draft ${taskId} has no browserAnnotations`);
   }
@@ -129,6 +156,8 @@ function persistedAnnotationOf(
   return { annotationId: first.annotationId, imageHash: first.imageHash };
 }
 
+beforeEach(() => installFakeWebLocks().restore);
+
 beforeEach(async () => {
   URL.createObjectURL = createObjectURL;
   URL.revokeObjectURL = revokeObjectURL;
@@ -137,12 +166,20 @@ beforeEach(async () => {
   vi.clearAllMocks();
   installIdbWorking(idbData, idbGet, idbSet, idbDel);
   window.localStorage.clear();
+  useAuthStore.setState({
+    status: "signed-in",
+    contextMetadata: {
+      userId: "user-browser-annotations",
+      username: "user-browser-annotations",
+    },
+  });
   useComposerDraftStore.setState({ drafts: {} });
   markLandingDraftsReady();
 });
 
 afterEach(async () => {
   await drainImages();
+  useAuthStore.getState().setSignedOut();
   window.localStorage.clear();
   useComposerDraftStore.setState({ drafts: {} });
 });
@@ -349,6 +386,7 @@ describe("composer draft store browserAnnotations", () => {
     );
 
     await useComposerDraftStore.persist.rehydrate();
+    await withAccountStorageLock(() => undefined);
 
     const draft = draftOf("chat-persist");
     expect(draft.browserAnnotations).toEqual([persistedRecord]);
@@ -365,7 +403,9 @@ describe("composer draft store browserAnnotations", () => {
       sessionId: "session-roundtrip",
       comment: "persisted add",
     });
-    const stored = window.localStorage.getItem(STORAGE_KEY);
+    await withAccountStorageLock(() => undefined);
+    const storageKey = persistedComposerRowKey("chat-roundtrip");
+    const stored = window.localStorage.getItem(storageKey);
     expect(stored).not.toBeNull();
     const persisted = persistedAnnotationOf(stored, "chat-roundtrip");
     expect(persisted).toEqual({
@@ -375,8 +415,10 @@ describe("composer draft store browserAnnotations", () => {
 
     // setState persists; write the captured payload back so rehydrate sees it.
     useComposerDraftStore.setState({ drafts: {} });
-    window.localStorage.setItem(STORAGE_KEY, stored ?? "");
+    await withAccountStorageLock(() => undefined);
+    window.localStorage.setItem(storageKey, stored ?? "");
     await useComposerDraftStore.persist.rehydrate();
+    await withAccountStorageLock(() => undefined);
 
     const restored = draftOf("chat-roundtrip").browserAnnotations;
     expect(restored).toHaveLength(1);
@@ -403,6 +445,7 @@ describe("composer draft store browserAnnotations", () => {
     );
 
     await useComposerDraftStore.persist.rehydrate();
+    await withAccountStorageLock(() => undefined);
 
     const draft = draftOf("chat-legacy");
     expect(draft.browserAnnotations).toEqual([]);
@@ -478,6 +521,19 @@ describe("composer draft store browserAnnotations", () => {
     expect(after.resetEpoch).toBe(before.resetEpoch + 1);
     expect(after.revision).toBe(before.revision + 1);
     expect(hasLandingImageBytes(attached.hash)).toBe(true);
+  });
+
+  it("A mismatched edit is kept unsent at its destination, and never overwrites a draft already there", () => {
+    const free = epic1Chat("chat-mismatch-free");
+    const occupied = epic1Chat("chat-mismatch-occupied");
+    useComposerDraftStore.getState().setSnapshot(occupied, EDITED_DOC, null);
+    const before = draftOf("chat-mismatch-occupied");
+
+    expect(retainUnsentOpening(free, EDITED_DOC, [])).toBe(true);
+    expect(retainUnsentOpening(occupied, EMPTY_DOC, [])).toBe(false);
+
+    expect(draftOf("chat-mismatch-free").content).toEqual(EDITED_DOC);
+    expect(draftOf("chat-mismatch-occupied")).toEqual(before);
   });
 
   it("Rejected send: restoreBrowserAnnotations puts records back without duplication", async () => {

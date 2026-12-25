@@ -9,9 +9,11 @@ import {
 } from "../../../../../desktop/src/electron-main/desktop-state/desktop-state-service";
 import { DESKTOP_STATE_ROUTES } from "../../../../../desktop/src/electron-main/desktop-state/desktop-state-routes";
 import { LandingSendStore } from "../../../../../desktop/src/electron-main/desktop-state/landing-send-store";
+import { drainQuitState } from "../../../../../desktop/src/electron-main/desktop-state/quit-state-drain";
 import {
   nodeUndeliveredSendsFs,
   type UndeliveredSendsFs,
+  type WriteAtEnd,
 } from "../../../../../desktop/src/electron-main/desktop-state/undelivered-sends-store";
 import {
   registerLandingSendsIpc,
@@ -48,17 +50,31 @@ const quietLogger: DesktopStateLogger = {
 export class FaultyLandingSendsFs implements UndeliveredSendsFs {
   /** Writes the next calls fail, by step. */
   failNext: "write" | "rename" | null = null;
+  /** While it holds for what a save writes, a line or the whole list, that save fails. */
+  refusesSave: (data: string) => boolean = () => false;
 
   readFile(path: string): string {
     return nodeUndeliveredSendsFs.readFile(path);
   }
 
   writeFile(path: string, data: string): void {
+    if (this.refusesSave(data)) throw new Error("save refused");
     if (this.failNext === "write") {
       this.failNext = null;
       throw new Error("disk full");
     }
     nodeUndeliveredSendsFs.writeFile(path, data);
+  }
+
+  writeUnforced(path: string, data: string): void {
+    nodeUndeliveredSendsFs.writeUnforced(path, data);
+  }
+
+  writeAt(path: string, at: number, data: string, end: WriteAtEnd): void {
+    // The save then writes the whole list, whose own step fails as well.
+    if (this.failNext !== null || this.refusesSave(data))
+      throw new Error("no line may be added");
+    nodeUndeliveredSendsFs.writeAt(path, at, data, end);
   }
 
   rename(from: string, to: string): void {
@@ -250,21 +266,23 @@ export class LandingSendsTestMain implements LandingSendsIpcBridge {
       logger: { warn: () => undefined, error: () => undefined },
     });
     await disk.load();
-    disk.bindClearFence(service);
-    const fs = new FaultyLandingSendsFs();
-    const store = new LandingSendStore({
-      directory: folder,
-      fs,
-      clock,
-      logger: quietLogger,
-      ledger: service,
-    });
-    if (session !== null) store.bindDraftAccountSession(session);
-    store.load();
-    const windows = new PerWindowState(disk);
-    const disposeBinding = bindWindows(windows);
+    const stopClearFence = disk.bindClearFence(service);
+    let store: LandingSendStore | null = null;
+    let disposeBinding: (() => void) | null = null;
     let attached: LandingSendsTestMain;
     try {
+      const fs = new FaultyLandingSendsFs();
+      store = new LandingSendStore({
+        directory: folder,
+        fs,
+        clock,
+        logger: quietLogger,
+        ledger: service,
+      });
+      if (session !== null) store.bindDraftAccountSession(session);
+      store.load();
+      const windows = new PerWindowState(disk);
+      disposeBinding = bindWindows(windows);
       attached = new LandingSendsTestMain({
         directory: folder,
         service,
@@ -275,10 +293,28 @@ export class LandingSendsTestMain implements LandingSendsIpcBridge {
         clock,
       });
     } catch (error) {
-      disposeBinding();
-      throw error;
+      const failures: unknown[] = [error];
+      for (const cleanup of [
+        disposeBinding,
+        stopClearFence,
+        store === null ? null : () => store?.dispose(),
+      ]) {
+        if (cleanup === null) continue;
+        try {
+          cleanup();
+        } catch (cleanupError) {
+          failures.push(cleanupError);
+        }
+      }
+      try {
+        await disk.flush();
+      } catch (flushError) {
+        failures.push(flushError);
+      }
+      if (failures.length === 1) throw error;
+      throw new AggregateError(failures);
     }
-    attached.disposeFns.push(disposeBinding);
+    attached.disposeFns.push(stopClearFence, disposeBinding);
     return attached;
   }
 
@@ -449,13 +485,28 @@ export class LandingSendsTestMain implements LandingSendsIpcBridge {
 
   /** Quit: main drains its writes, then stops. */
   async close(): Promise<void> {
+    let drainError: unknown = null;
+    let drainFailed = false;
     try {
-      await this.service.flush();
+      await drainQuitState({
+        endPicksCopy: () => this.store.flushLandingRetirementsAtQuit(),
+        windows: this.disk,
+        service: this.service,
+      });
+    } catch (error) {
+      drainFailed = true;
+      drainError = error;
     } finally {
-      await this.store.flushLandingRetirementsAtQuit();
       this.stop();
     }
-    await this.disk.flush();
+    const settled = await Promise.allSettled([
+      this.disk.flush(),
+      this.service.flush(),
+    ]);
+    if (drainFailed) throw drainError;
+    for (const result of settled) {
+      if (result.status === "rejected") throw result.reason;
+    }
   }
 
   /** Stop without a graceful flush. */

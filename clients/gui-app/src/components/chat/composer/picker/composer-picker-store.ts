@@ -224,6 +224,12 @@ export interface ComposerPickerState {
    */
   readonly textOnly: boolean;
   /**
+   * The chat this box writes to, or `null` where there is none yet. A pasted
+   * mention of it lands as text, as the @-menu and a drop never offer it
+   * (`chatMentionableInBox`). Hook-owned like `knownSlashCommands`.
+   */
+  readonly ownChatId: string | null;
+  /**
    * Which suggestion session currently owns this store.
    *
    * Several suggestion plugins (`/`, `$`, `@`) drive one store, and a single
@@ -299,6 +305,7 @@ export interface ComposerPickerActions {
     observer: ((entry: MentionMenuEntry) => void) | null,
   ) => void;
   readonly setTextOnly: (textOnly: boolean) => void;
+  readonly setOwnChatId: (chatId: string | null) => void;
   /** Unconditional close, for callers that are not a suggestion session. */
   readonly close: () => void;
   /** Close only if `sessionId` still owns the store. See {@link ComposerPickerState.sessionId}. */
@@ -338,6 +345,7 @@ const INITIAL_STATE: ComposerPickerState = {
   knownSlashCommands: null,
   onMentionPick: null,
   textOnly: false,
+  ownChatId: null,
 };
 
 /** The state a composer's hooks own, which a popover's close keeps. */
@@ -345,12 +353,13 @@ function hookOwned(
   state: ComposerPickerState,
 ): Pick<
   ComposerPickerState,
-  "knownSlashCommands" | "onMentionPick" | "textOnly"
+  "knownSlashCommands" | "onMentionPick" | "textOnly" | "ownChatId"
 > {
   return {
     knownSlashCommands: state.knownSlashCommands,
     onMentionPick: state.onMentionPick,
     textOnly: state.textOnly,
+    ownChatId: state.ownChatId,
   };
 }
 
@@ -417,6 +426,25 @@ export function commitHighlightedByKey(
   return "acted";
 }
 
+/** A workspace refresh may hold the previous query's rows, but never a
+ * withdrawn teammate. Keep the original query stamp on the remaining rows. */
+export function pruneHeldTeamMentions(
+  store: ComposerPickerStore,
+  sessionId: number,
+  members: ReadonlyArray<{ readonly userId: string | null }>,
+): void {
+  const previous = store.getState();
+  if (previous.sessionId !== sessionId || previous.step.kind !== "root") return;
+  const items = previous.items.filter((item) => {
+    if (item.kind !== "mention") return true;
+    const action = item.entry.action;
+    if (action.kind !== "mention-user") return true;
+    return members.some((member) => member.userId === action.userId);
+  });
+  if (items.length !== previous.items.length) {
+    store.setState({ items, activeIndex: carriedActiveIndex(previous, items) });
+  }
+}
 /**
  * A commit that puts something in the prompt. Category rows and Back only
  * move between steps, and recording those would nudge a category row the
@@ -424,7 +452,11 @@ export function commitHighlightedByKey(
  */
 function isMentionPick(entry: MentionMenuEntry): boolean {
   const kind = entry.action.kind;
-  return kind === "complete" || kind === "attach-tab-preview";
+  return (
+    kind === "complete" ||
+    kind === "mention-user" ||
+    kind === "attach-tab-preview"
+  );
 }
 
 function stepIdOf(step: MentionFlowStep): string {
@@ -734,6 +766,11 @@ export function createComposerPickerStore(): ComposerPickerStore {
     setTextOnly: (textOnly) => {
       if (get().textOnly === textOnly) return;
       set({ textOnly });
+    },
+
+    setOwnChatId: (chatId) => {
+      if (get().ownChatId === chatId) return;
+      set({ ownChatId: chatId });
     },
 
     // `close`/`reset` clear transient popover state but preserve the hook-owned

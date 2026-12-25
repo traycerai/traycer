@@ -1,7 +1,8 @@
 import { keylessDirectoryPq } from "@traycer-clients/shared/test-fixtures/remote-host-identity";
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
-import { createElement, type ReactNode } from "react";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { createElement } from "react";
+import { QueryClientProvider } from "@tanstack/react-query";
+import { createAppQueryClient } from "@/lib/query-client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   act,
@@ -49,6 +50,12 @@ import {
   teamComputerOptionFixture,
 } from "@/components/settings/host-scope/host-scope-fixture";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
+import {
+  forgetListedSandboxStates,
+  recordListedSandboxStates,
+} from "@/stores/sandboxes/listed-sandbox-states-store";
+import { offlineSandboxHost } from "@/lib/sandboxes/__tests__/sandbox-host-directory-fixture";
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import type { HostScopeOption } from "@/components/settings/host-scope/host-scope-model";
 import {
   sandboxHostEntryFixture,
@@ -64,8 +71,6 @@ import type { OpenTileIntoTargetGroupArgs } from "@/lib/commands/actions/open-in
 import type { NavigateNestedFocus } from "@/lib/epic-nested-focus-navigation";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 import { EMPTY_CHAT_MIGRATION_SLICE } from "@/stores/epics/open-epic/runtime/chat-migration-slice";
-import { ChatServingWitnessContext } from "@/lib/chats/chat-serving-witness";
-import type { RetainingChatServingWitness } from "@/lib/chats/pool-chat-serving-witness";
 import {
   EMPTY_PROJECTED_SLICES,
   type ArtifactProjection,
@@ -87,6 +92,7 @@ const spies = vi.hoisted(() => ({
         url: string,
       ) => Promise<{ readonly sessionId: string; readonly tabId: string }>
     >(),
+  openBrowserTabOnWindow: vi.fn<BrowserSessionsState["openTabOnWindow"]>(),
   retryBrowserSessions: vi.fn(),
   retryTerminalBindings: vi.fn(),
   setBrowserPinSelection: vi.fn(),
@@ -172,6 +178,9 @@ const browserLifecycleMock = vi.hoisted<{
 const browserInventoryReadyMock = vi.hoisted<{ current: boolean }>(() => ({
   current: true,
 }));
+const browserAcceptanceMock = vi.hoisted<{
+  current: BrowserSessionsState["remoteDesktopAcceptance"];
+}>(() => ({ current: null }));
 
 function browserSessionsStateFor(hostId: string | null): BrowserSessionsState {
   const openTab: BrowserSessionsState["openTab"] = (sessionId, url) =>
@@ -187,10 +196,11 @@ function browserSessionsStateFor(hostId: string | null): BrowserSessionsState {
     lifecycle: browserLifecycleMock.current,
     inventoryReady: browserInventoryReadyMock.current,
     canMaterializeElectron: false,
-    remoteDesktopAcceptance: null,
+    remoteDesktopAcceptance: browserAcceptanceMock.current,
     remoteDesktopPlacementPending: false,
     reopenTabHere: null,
-    openTabOnWindow: () => Promise.reject(new Error("not used")),
+    openTabOnWindow: (sessionId, tabId, url, desktopWindowId) =>
+      spies.openBrowserTabOnWindow(sessionId, tabId, url, desktopWindowId),
     prepareOpenTabOnWindow: () => {
       throw new Error("not used");
     },
@@ -321,6 +331,7 @@ function chat(
     id,
     title,
     parentId,
+    parentKind: parentId === null ? "none" : "chat",
     createdAt: 0,
     updatedAt: 0,
     userId: null,
@@ -483,17 +494,6 @@ vi.mock("@/hooks/epics/use-epic-collaborators-query", () => ({
     data: { flatRows: collaboratorsMock.current },
   }),
 }));
-// Whether the cloud list states each row's kind; off, an unlabelled row has
-// no role and stays an unclassified chat.
-vi.mock(
-  "@/lib/bots-in-tasks/unlabelled-cloud-chat",
-  async (importOriginal) => ({
-    ...(await importOriginal<
-      typeof import("@/lib/bots-in-tasks/unlabelled-cloud-chat")
-    >()),
-    useCloudChatRowsStateKinds: () => false,
-  }),
-);
 const activityMock = vi.hoisted<{
   current: {
     working: ReadonlySet<string>;
@@ -520,9 +520,24 @@ const publicationTargetsMock = vi.hoisted<{
 // The directory rows a cloud-only leaf reads when it RUNS, to choose between
 // the owner's live chat and its published copy. A host absent here is one
 // the directory does not list: unreachable.
+// Whether the build has a pool, where a chat's copy is read on its own tile.
 const directoryRowsMock = vi.hoisted<{
   current: Record<string, HostDirectoryEntry>;
 }>(() => ({ current: {} }));
+/** Off, the build has no pool, as most of this suite runs. */
+const poolMock = vi.hoisted((): { built: boolean; sessions: Set<string> } => ({
+  built: false,
+  sessions: new Set(),
+}));
+vi.mock(
+  "@traycer-clients/shared/host-transport/remote",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@traycer-clients/shared/host-transport/remote")
+    >()),
+    hasReadyRemoteSession: (hostId: string) => poolMock.sessions.has(hostId),
+  }),
+);
 vi.mock(
   "@traycer-clients/shared/host-client/host-rpc-routing",
   async (importOriginal) => {
@@ -530,9 +545,14 @@ vi.mock(
       await importOriginal<
         typeof import("@traycer-clients/shared/host-client/host-rpc-routing")
       >();
+    const { poolEntry } =
+      await import("@traycer-clients/shared/host-client/__tests__/routing-entry-fixtures");
     return {
       ...actual,
-      readProcessHostRpcTierPlan: () => actual.NO_POOL_HOST_RPC_TIER_PLAN,
+      readProcessHostRpcTierPlan: () =>
+        poolMock.built
+          ? actual.createHostRpcTierPlan(poolEntry)
+          : actual.NO_POOL_HOST_RPC_TIER_PLAN,
     };
   },
 );
@@ -577,6 +597,7 @@ function cloudChat(args: {
   readonly title: string | null;
   readonly publishedAt: number | null;
   readonly creatorUserId?: string | null;
+  readonly parentChatId?: string | null;
   readonly chatKind?: ChatKind;
   readonly threadOf?: string;
   readonly createdAt?: number;
@@ -592,7 +613,7 @@ function cloudChat(args: {
     visibility: "task",
     title: args.title,
     isTitleEditedByUser: false,
-    parentChatId: null,
+    parentChatId: args.parentChatId ?? null,
     isArchived: false,
     runSettingsSummary: null,
     metadataUpdatedAt: 1,
@@ -744,6 +765,9 @@ vi.mock("@/lib/host", () => ({
       refresh: spies.refreshHostDirectory,
       onChange: () => ({ dispose() {} }),
       getLocalHostId: () => null,
+      findById: (hostId: string) => directoryRowsMock.current[hostId] ?? null,
+      hasConcludedDiscovery: () => true,
+      hasFailedDiscovery: () => false,
     },
   }),
   useHostClient: () => ({
@@ -1060,46 +1084,10 @@ describe("rendered Open palette on a cold pool", () => {
 function renderItems(
   hook: (ctx: CommandContext) => ReadonlyArray<CommandItem>,
 ): ReadonlyArray<CommandItem> {
+  const queryClient = createAppQueryClient();
   return renderHook<ReadonlyArray<CommandItem>, unknown>(() => hook(CTX), {
-    wrapper: QueryClientWrapper,
-  }).result.current;
-}
-
-// The chat pages read through the query cache even when the host serves no
-// title search.
-function QueryClientWrapper(props: {
-  readonly children: ReactNode;
-}): ReactNode {
-  return createElement(
-    QueryClientProvider,
-    { client: new QueryClient() },
-    props.children,
-  );
-}
-
-const poolServingWitness: RetainingChatServingWitness = {
-  verdictFor: () => "unknown",
-  endedUnservedFor: () => false,
-  subscribe: () => () => undefined,
-  retain: () => () => undefined,
-  reopen: () => undefined,
-  servingFor: () => null,
-};
-
-function renderItemsWithPoolServingWitness(
-  hook: (ctx: CommandContext) => ReadonlyArray<CommandItem>,
-): ReadonlyArray<CommandItem> {
-  return renderHook(() => hook(CTX), {
     wrapper: ({ children }) =>
-      createElement(
-        QueryClientWrapper,
-        null,
-        createElement(
-          ChatServingWitnessContext.Provider,
-          { value: poolServingWitness },
-          children,
-        ),
-      ),
+      createElement(QueryClientProvider, { client: queryClient }, children),
   }).result.current;
 }
 
@@ -1153,6 +1141,7 @@ afterEach(() => {
   });
   vi.clearAllMocks();
   spies.openBrowserTab.mockReset();
+  spies.openBrowserTabOnWindow.mockReset();
   cloudChatsMock.current = [];
   cloudListMock.current = {
     isEnabled: true,
@@ -1168,6 +1157,9 @@ afterEach(() => {
     doing: new Map(),
   };
   directoryRowsMock.current = {};
+  poolMock.built = false;
+  poolMock.sessions = new Set();
+  forgetListedSandboxStates();
   activeHostIdMock.current = "default-host";
   browserHostIdMock.current = "default-host";
   browserPinSelectionMock.current = null;
@@ -1178,6 +1170,7 @@ afterEach(() => {
   hostEntryOverride.current = null;
   browserLifecycleMock.current = "live";
   browserInventoryReadyMock.current = true;
+  browserAcceptanceMock.current = null;
   remoteHostAvailableMock.current = true;
   extraHostsMock.directory = [];
   extraHostsMock.options = [];
@@ -2089,9 +2082,40 @@ describe("Workers opener sub-page", () => {
     expect(itemOf(items, "open:chats:w-named").label).toBe("Named");
   });
 
+  it("lists a teammate's unlabelled chat whose parent kind nothing states as a plain chat in Workers, and in no Bots or Threads list", () => {
+    activeEpicProjectionMock.current = projectionOf(
+      [localChat("host-bot", { title: "Host bot" })],
+      EMPTY_PROJECTION.artifacts,
+    );
+    cloudChatsMock.current = [
+      cloudChat({
+        chatId: "legacy-under-unknown",
+        ownerUserId: "collaborator-1",
+        ownerHostId: "default-host",
+        title: "Their older chat",
+        publishedAt: 1,
+        parentChatId: "parent-not-held",
+      }),
+    ];
+    const rowId = "open:chats:cloud:collaborator-1:legacy-under-unknown";
+
+    const workers = renderItems(useAgentsOpenerItems);
+
+    expect(chatMeta(workers, rowId)).toMatchObject({ kind: "legacy-chat" });
+    expect(itemOf(workers, rowId).label).toBe("Their older chat");
+    expect(idsOf(renderItems(useBotsOpenerItems))).not.toContain(rowId);
+    expect(idsOf(renderItems(useThreadsOpenerItems))).not.toContain(rowId);
+  });
+
   it("keeps an artifact's chat in Workers as an untitled legacy chat, without renaming its tile", () => {
     activeEpicProjectionMock.current = projectionOf(
-      [localChat("artifact-chat", { title: "", parentId: "s1" })],
+      [
+        localChat("artifact-chat", {
+          title: "",
+          parentId: "s1",
+          parentKind: "artifact",
+        }),
+      ],
       FAKE_PROJECTION.artifacts,
     );
     const items = renderItems(useAgentsOpenerItems);
@@ -2104,12 +2128,13 @@ describe("Workers opener sub-page", () => {
     expect(lastTileOpen().ref.name.length).toBeGreaterThan(0);
   });
 
-  it("keeps cloud rows with no stated kind in Workers as legacy chats, and a stated worker as a worker", () => {
+  it("keeps unlabelled cloud rows under an artifact in Workers as legacy chats, and a stated worker as a worker", () => {
     cloudChatsMock.current = [
       cloudChat({
         chatId: "unlabelled",
         ownerUserId: "collaborator-1",
         ownerHostId: "default-host",
+        parentChatId: "s1",
         title: null,
         publishedAt: 1,
       }),
@@ -2185,6 +2210,7 @@ describe("Workers opener sub-page", () => {
         chatId: "remote-unstated",
         ownerUserId: "user-test",
         ownerHostId: "default-host",
+        parentChatId: "s1",
         title: null,
         publishedAt: 8,
       }),
@@ -2234,6 +2260,7 @@ describe("Workers opener sub-page", () => {
         ownerUserId: "user-test",
         ownerHostId: "chat-host",
         title: null,
+        chatKind: "agent",
         publishedAt: 10,
       }),
       // Folds into local `c1` by chatId: not a second row.
@@ -2249,6 +2276,7 @@ describe("Workers opener sub-page", () => {
         ownerUserId: "collaborator-2",
         ownerHostId: "default-host",
         title: "Tied b",
+        chatKind: "agent",
         publishedAt: 20,
       }),
       cloudChat({
@@ -2256,6 +2284,7 @@ describe("Workers opener sub-page", () => {
         ownerUserId: "collaborator-1",
         ownerHostId: "default-host",
         title: "Remote chat",
+        chatKind: "agent",
         publishedAt: 20,
       }),
     ];
@@ -2272,7 +2301,7 @@ describe("Workers opener sub-page", () => {
       idsOf(renderItems(useBotsOpenerItems)).filter((id) => id.endsWith(":c1")),
     ).toEqual(["open:chats:c1"]);
     const olderItem = itemOf(items, older);
-    expect(olderItem.label).toBe("Untitled chat");
+    expect(olderItem.label).toBe("Untitled worker");
     expect(olderItem.hostBadge).toBe("Other Mac");
     expect(olderItem.agentTreeRow).toMatchObject({
       nodeId: "cloud:user-test:older-remote",
@@ -2320,18 +2349,23 @@ describe("Workers opener sub-page", () => {
         ownerTeamId: "team-1",
       },
     };
+    poolMock.built = true;
     directoryRowsMock.current[owner.hostId] = owner;
     cloudChatsMock.current = [
-      cloudChat({
-        chatId: "creator-sandbox-chat",
-        ownerUserId: "env_team",
-        creatorUserId: "user-test",
-        ownerHostId: owner.hostId,
-        title: "Creator chat",
-        publishedAt: 10,
-      }),
+      {
+        ...cloudChat({
+          chatId: "creator-sandbox-chat",
+          ownerUserId: "env_team",
+          creatorUserId: "user-test",
+          ownerHostId: owner.hostId,
+          title: "Creator chat",
+          chatKind: "agent",
+          publishedAt: 10,
+        }),
+        headSha256: "head-creator",
+      },
     ];
-    const items = renderItemsWithPoolServingWitness(useAgentsOpenerItems);
+    const items = renderItems(useAgentsOpenerItems);
 
     runById(items, "open:chats:cloud:env_team:creator-sandbox-chat");
 
@@ -2347,6 +2381,45 @@ describe("Workers opener sub-page", () => {
     ).toBe("Team computer");
   });
 
+  it.each([
+    { cloud: "with", sessions: [POOL_HOST_ID] },
+    { cloud: "without", sessions: [] },
+  ])(
+    "opens a sandbox's chat in the chat tile just after a wake, $cloud a cloud connection",
+    ({ sessions }) => {
+      const owner = offlineSandboxHost("own-sandbox");
+      directoryRowsMock.current[owner.hostId] = owner;
+      poolMock.built = true;
+      poolMock.sessions = new Set(sessions);
+      recordListedSandboxStates([
+        sandboxSummaryFixture({ hostId: owner.hostId, state: "awake" }),
+      ]);
+      cloudChatsMock.current = [
+        {
+          ...cloudChat({
+            chatId: "woken-chat",
+            ownerUserId: "user-test",
+            ownerHostId: owner.hostId,
+            title: "Woken chat",
+            chatKind: "agent",
+            publishedAt: 10,
+          }),
+          headSha256: "a".repeat(64),
+        },
+      ];
+      const items = renderItems(useAgentsOpenerItems);
+
+      runById(items, "open:chats:cloud:user-test:woken-chat");
+
+      expect(lastTileOpen().ref).toMatchObject({
+        id: "woken-chat",
+        type: "chat",
+        hostId: owner.hostId,
+        ownerUserId: "user-test",
+      });
+    },
+  );
+
   // The live tile's own published-copy fallback recovers the owner from a
   // same-host projection row, and a cloud-only chat has none - so the leaf
   // itself opens the copy, carrying the cloud identity, as the sidebar's
@@ -2358,6 +2431,7 @@ describe("Workers opener sub-page", () => {
         ownerUserId: "collaborator-1",
         ownerHostId: "gone-host",
         title: "Gone chat",
+        chatKind: "agent",
         publishedAt: 5,
       }),
     ];
@@ -2604,7 +2678,7 @@ describe("Terminals opener sub-page", () => {
     expect(launchedTerminalCwd(opened.ref)).toBe("/remote/feature-worktree");
   });
 
-  it("offers the personal host, never the Automations pod, an agent's burst sandbox or an unanswered sandbox", () => {
+  it("offers the personal host and an agent's burst sandbox, never the Automations pod or an unanswered sandbox", () => {
     const dialable = (hostId: string, label: string): HostDirectoryEntry => ({
       hostId,
       label,
@@ -2627,6 +2701,7 @@ describe("Terminals opener sub-page", () => {
         kind: "sandbox",
         sandbox: {
           state: "awake",
+          registryState: "awake",
           frozen: false,
           summary,
           ownerKind: "unknown",
@@ -2664,7 +2739,7 @@ describe("Terminals opener sub-page", () => {
 
     expect(labels).toContain("Create terminal on Remote Terminal Mac");
     expect(labels).not.toContain("Create terminal on Automations");
-    expect(labels).not.toContain("Create terminal on Task box");
+    expect(labels).toContain("Create terminal on Task box");
     expect(labels).not.toContain("Create terminal on Unanswered box");
   });
 
@@ -2690,6 +2765,7 @@ describe("Terminals opener sub-page", () => {
         kind: "sandbox",
         sandbox: {
           state: "suspended",
+          registryState: "suspended",
           frozen: false,
           summary: sandboxSummaryFixture({
             hostId: "sleeping-host",
@@ -2740,6 +2816,7 @@ describe("Terminals opener sub-page", () => {
         kind: "sandbox",
         sandbox: {
           state: "suspended",
+          registryState: "suspended",
           frozen: false,
           summary: sandboxSummaryFixture({
             hostId: "sleeping-host",
@@ -2823,6 +2900,7 @@ describe("Terminals opener sub-page", () => {
         item,
         sandbox: {
           state: "released",
+          registryState: "released",
           frozen: false,
           summary: sandboxSummaryFixture({
             id: POD_ID,
@@ -3317,6 +3395,7 @@ describe("Browser opener sub-page", () => {
       kind: "sandbox",
       sandbox: {
         state: "suspended",
+        registryState: "suspended",
         frozen: false,
         summary: sandboxSummaryFixture({
           hostId: "team-browser-sandbox",
@@ -3341,6 +3420,7 @@ describe("Browser opener sub-page", () => {
         kind: "sandbox",
         sandbox: {
           state: "suspended",
+          registryState: "suspended",
           frozen: true,
           summary: sandboxSummaryFixture({
             hostId: "frozen-host",
@@ -3540,6 +3620,7 @@ describe("Browser opener sub-page", () => {
         kind: "sandbox",
         sandbox: {
           state: "suspended",
+          registryState: "suspended",
           frozen: true,
           summary: sandboxSummaryFixture({
             hostId: "linux-exact",
@@ -3804,6 +3885,7 @@ describe("Browser opener sub-page", () => {
       null,
       DEFAULT_BROWSER_TILE_URL,
     );
+    expect(spies.openBrowserTabOnWindow).not.toHaveBeenCalled();
     await waitFor(() => {
       expect(spies.openTileIntoTargetGroup).toHaveBeenCalledOnce();
     });
@@ -3816,6 +3898,41 @@ describe("Browser opener sub-page", () => {
       sessionId: "session-new",
       tabId: "tab-new",
       viewportPreset: DEFAULT_BROWSER_VIEWPORT_PRESET,
+    });
+  });
+
+  it("opens New browser on the accepted remote desktop window and places the tab it returns", async () => {
+    browserAcceptanceMock.current = {
+      desktopWindowId: "win-1",
+      accepted: true,
+      refusalReason: null,
+    };
+    spies.openBrowserTabOnWindow.mockResolvedValueOnce({
+      ok: true,
+      placement: "placed",
+      sessionId: "session-window",
+      tabId: "tab-window",
+      handoffToken: null,
+    });
+    const items = renderBrowserItems([]);
+
+    act(() => runById(items, "open:browser:new"));
+
+    expect(spies.openBrowserTabOnWindow).toHaveBeenCalledWith(
+      null,
+      null,
+      DEFAULT_BROWSER_TILE_URL,
+      "win-1",
+    );
+    expect(spies.openBrowserTab).not.toHaveBeenCalled();
+    await waitFor(() => {
+      expect(spies.openTileIntoTargetGroup).toHaveBeenCalledOnce();
+    });
+    expect(lastTileOpen().ref).toMatchObject({
+      type: "browser-session",
+      hostId: "default-host",
+      sessionId: "session-window",
+      tabId: "tab-window",
     });
   });
 

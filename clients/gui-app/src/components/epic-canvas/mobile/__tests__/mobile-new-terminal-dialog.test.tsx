@@ -191,6 +191,8 @@ vi.mock("@/lib/host", async () => ({
       selectById: () => undefined,
       findById: () => null,
       onChange: () => ({ dispose() {} }),
+      isRefreshing: () => false,
+      onRefreshStateChange: () => ({ dispose: () => undefined }),
       getLocalHostId: () => null,
     },
   }),
@@ -231,6 +233,7 @@ import { sandboxMutationKeys } from "@/lib/query-keys";
 import {
   created,
   harness as stagedSandboxHarness,
+  LEGACY_READY_SETTINGS,
   listOf,
   PERSONAL_NEW,
   row,
@@ -293,6 +296,7 @@ function stoppedSandboxOption(hostId: string, name: string): HostScopeOption {
     item,
     sandbox: {
       state: "stopped",
+      registryState: "stopped",
       frozen: false,
       summary: sandboxSummaryFixture({ hostId, state: "stopped" }),
       ownerKind: "user",
@@ -508,11 +512,16 @@ describe("<MobileNewTerminalDialog />", () => {
     const { tabId, onOpenChange } = renderDialogForDismissal(onLaunched);
     const surfaceKey = tabSurfaceKey("new-terminal", tabId);
     const settingsRequested = Promise.withResolvers<void>();
-    const settingsAnswer = Promise.withResolvers<"unsupported">();
-    onTestFinished(() => settingsAnswer.resolve("unsupported"));
+    const settingsAnswer =
+      Promise.withResolvers<typeof LEGACY_READY_SETTINGS>();
+    onTestFinished(() => settingsAnswer.resolve(LEGACY_READY_SETTINGS));
     const { auth, deps } = stagedSandboxHarness(
       {
-        lists: [listOf(row({ state: "awake", guestConfigured: true }))],
+        lists: [
+          listOf(
+            row({ state: "awake", guestConfigured: true, phase: "ready" }),
+          ),
+        ],
       },
       true,
       Date.now(),
@@ -562,7 +571,7 @@ describe("<MobileNewTerminalDialog />", () => {
     );
 
     await act(async () => {
-      settingsAnswer.resolve("unsupported");
+      settingsAnswer.resolve(LEGACY_READY_SETTINGS);
       await running;
     });
 
@@ -583,7 +592,7 @@ describe("<MobileNewTerminalDialog />", () => {
     expect(screen.getByText("Open a terminal")).toBeDefined();
     expect(
       screen.getByText(
-        "The terminal lives on the machine you pick, for its lifetime.",
+        "The terminal lives on the computer you pick, for its lifetime.",
       ),
     ).toBeDefined();
     expect(screen.getByText("Folders")).toBeDefined();

@@ -4,6 +4,8 @@ import { cn } from "@/lib/utils";
 export interface SettingsSegmentedOption<Value extends string> {
   readonly value: Value;
   readonly label: string;
+  /** How many items this option holds, drawn after its label. */
+  readonly count?: number;
   readonly disabled?: boolean;
 }
 
@@ -19,6 +21,11 @@ interface SettingsSegmentedControlProps<Value extends string> {
    * pressed segment keeps showing the stored value.
    */
   readonly disabled: boolean;
+  /**
+   * Span the row with equal segments, for a filter that heads a list, so the
+   * segments line up with the list's width instead of bunching at its start.
+   */
+  readonly fill?: boolean;
 }
 
 /**
@@ -34,14 +41,15 @@ interface SettingsSegmentedControlProps<Value extends string> {
 export function SettingsSegmentedControl<Value extends string>(
   props: SettingsSegmentedControlProps<Value>,
 ): ReactNode {
-  const { value, options, onChange, ariaLabel, disabled } = props;
+  const { value, options, onChange, ariaLabel, disabled, fill } = props;
   return (
     <div
       role="group"
       aria-label={ariaLabel}
       aria-disabled={disabled || undefined}
       className={cn(
-        "inline-flex items-center gap-1 rounded-md border border-border bg-foreground/3 p-0.5",
+        "items-center gap-1 rounded-md border border-border bg-foreground/3 p-0.5",
+        fill === true ? "flex w-full" : "inline-flex",
         disabled && "opacity-50",
       )}
     >
@@ -58,14 +66,21 @@ export function SettingsSegmentedControl<Value extends string>(
               onChange(option.value);
             }}
             className={cn(
-              "inline-flex items-center rounded-sm px-3 py-1 text-ui-sm transition-colors",
+              "inline-flex items-center rounded-sm py-1 text-ui-sm transition-colors",
+              fill === true ? "flex-1 justify-center px-2" : "px-3",
+              option.count === undefined ? null : "gap-1.5",
               "focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50",
               active
-                ? "bg-card text-foreground shadow-sm"
+                ? "bg-foreground/8 text-foreground dark:bg-foreground/15"
                 : "text-muted-foreground enabled:hover:text-foreground",
             )}
           >
             {option.label}
+            {option.count === undefined ? null : (
+              // In the segment's own ink: muted ink is too faint on the picked
+              // one's fill.
+              <span className="tabular-nums">{option.count}</span>
+            )}
           </button>
         );
       })}

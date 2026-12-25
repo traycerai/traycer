@@ -56,7 +56,12 @@ const censusRows: ReadonlyArray<{
       {
         name: "Phone History Pin",
         source: "src/components/epics/mobile/mobile-history-row.tsx",
-        evidence: "args.onSetPinned(item.epicId, !item.isPinned)",
+        evidence: "onSetPinned(item.epicId, !item.isPinned);",
+      },
+      {
+        name: "Home Current tasks Pin",
+        source: "src/components/home/current-tasks-section.tsx",
+        evidence: "fromPinnedList(item) ? pinnedPeerId : listPeerId,",
       },
     ],
   },
@@ -66,20 +71,20 @@ const censusRows: ReadonlyArray<{
     sites: [
       {
         name: "Desktop History row Delete",
-        source: "src/components/epics/epics-list-panel.tsx",
+        source: "src/components/epics/use-history-selection.ts",
         evidence:
           "historyRowPeerId(listPeerId, peerId, pendingRows.get(id), false)",
         relatedEvidence: ["const deleteMutation = useEpicBatchDelete()"],
       },
       {
         name: "Desktop History bulk Delete",
-        source: "src/components/epics/epics-list-panel.tsx",
+        source: "src/components/epics/use-history-selection.ts",
         evidence: "acceptedRows: pendingRows",
       },
       {
         name: "Phone History row Delete",
         source: "src/components/epics/mobile/mobile-history-row.tsx",
-        evidence: "args.onRequestDelete([item.epicId])",
+        evidence: "onRequestDelete([item.epicId]);",
       },
     ],
   },
@@ -89,7 +94,7 @@ const censusRows: ReadonlyArray<{
     sites: [
       {
         name: "Worktree census",
-        source: "src/components/epics/epics-list-panel.tsx",
+        source: "src/components/epics/use-history-selection.ts",
         evidence:
           "useTaskDeleteWorktreeCandidates(worktreeDeleteIds, worktreeHostId)",
       },
@@ -116,11 +121,17 @@ const censusRows: ReadonlyArray<{
   {
     firstId: 10,
     route: "task-session-peer",
+    exceptionReason:
+      "With a pool, a pinned tab with no live session unpins through the peer answering epic.listPinned.",
     sites: [
       {
         name: "Open-task Pin",
         source: "src/components/layout/tabs/tab-strip-controller.tsx",
         evidence: "setEpicPinned(variables,",
+        relatedEvidence: [
+          "? resolvePoolTaskPinHostId(",
+          "return pinnedPeerId !== null && addressedReading.hostId === pinnedPeerId",
+        ],
       },
     ],
   },
@@ -144,9 +155,13 @@ const censusRows: ReadonlyArray<{
     sites: [
       {
         name: "Desktop History Rename",
-        source: "src/components/epics/epics-list-panel.tsx",
+        source: "src/components/epics/history-page-row.tsx",
         evidence: "useHistoryTitleRename(",
         relatedSourceEvidence: [
+          {
+            source: "src/components/epics/history-list-row.tsx",
+            evidence: "useHistoryTitleRename(",
+          },
           {
             source: "src/components/epics/history-title-rename.tsx",
             evidence: "renameEpicTitle({",
@@ -230,8 +245,7 @@ const censusRows: ReadonlyArray<{
       {
         name: "Phone switcher thread actions",
         source: "src/components/epic-canvas/mobile/switcher-comments-list.tsx",
-        evidence:
-          "<CommentSidebarPanel epicId={epicId} activeArtifactId={artifactId} />",
+        evidence: "<CommentSidebarPanel\n",
       },
     ],
   },
@@ -267,8 +281,7 @@ const censusRows: ReadonlyArray<{
       {
         name: "Canvas anchored thread creation",
         source: "src/components/canvas-artifact/canvas-selection-provider.tsx",
-        evidence:
-          "renderCommentDraft: () =>\n        props.viewOnly === true ? null : (\n          <AnchoredDraftPopover",
+        evidence: "renderCommentDraft: () => (\n        <AnchoredDraftPopover",
       },
     ],
   },
@@ -333,7 +346,7 @@ const censusRows: ReadonlyArray<{
         name: "Root/sidebar drag reparent",
         source: "src/components/epic-canvas/dnd/root-dnd-commits.ts",
         evidence:
-          'kind: "reparent-artifact",\n    artifactId: input.sourceNodeId,',
+          'kind: "reparent-artifact",\n      artifactId: input.sourceNodeId,',
         relatedEvidence: ["submitWriteCommand({"],
       },
     ],
@@ -399,13 +412,13 @@ const censusRows: ReadonlyArray<{
         name: "Document stream update",
         source: "../shared/host-transport/artifact-stream-client.ts",
         evidence:
-          "applyUpdate(docGuid: string, updateBytes: Uint8Array): void {",
+          "applyUpdate(\n    docGuid: string,\n    updateBytes: Uint8Array,\n    placed: ArtifactPlacing | null,\n  ): void {",
       },
       {
         name: "Canvas stream update",
         source: "../shared/host-transport/artifact-stream-client.ts",
         evidence:
-          "applyUpdate(docGuid: string, updateBytes: Uint8Array): void {",
+          "applyUpdate(\n    docGuid: string,\n    updateBytes: Uint8Array,\n    placed: ArtifactPlacing | null,\n  ): void {",
       },
     ],
   },
@@ -465,6 +478,52 @@ const censusRows: ReadonlyArray<{
       },
     ],
   },
+  {
+    firstId: 43,
+    route: "pinned-list-peer",
+    sites: [
+      {
+        name: "Side strip pinned row Unpin",
+        source: "src/components/layout/tabs/side-strip/task-list.tsx",
+        evidence: "setEpicPinned(variables,",
+        relatedSourceEvidence: [
+          {
+            source: "src/components/layout/tabs/side-strip/task-list.tsx",
+            evidence: "isLocal || readProcessHostRpcTierPlan().pool !== null",
+          },
+        ],
+      },
+    ],
+  },
+  {
+    firstId: 44,
+    route: "original-pin-requester",
+    exceptionReason: "Undo keeps the peer of the original Pin write.",
+    sites: [
+      {
+        name: "Side strip pinned row Unpin Undo",
+        source: "src/components/layout/tabs/side-strip/task-list.tsx",
+        evidence: "setEpicPinned(undo)",
+      },
+    ],
+  },
+  {
+    firstId: 45,
+    route: "task-session-index-confirmed-delete",
+    exceptionReason:
+      "The fallback is tied to the confirmed index selection and its pins. Passing it to the replayable queue would let it outlive that proof.",
+    sites: [
+      {
+        name: "Indexed artifact Delete on a host without checked Delete",
+        source: "src/hooks/epic/use-epic-index-checked-delete.ts",
+        evidence: "legacyDispatchOptions,",
+        relatedEvidence: [
+          "() => batch.isCurrent() && pinIsCurrent(),",
+          "requester: client.createRequesterForHostId(authority.hostId),",
+        ],
+      },
+    ],
+  },
 ];
 
 const dispatchSites: readonly DispatchSite[] = censusRows.flatMap((row) =>
@@ -478,24 +537,10 @@ const dispatchSites: readonly DispatchSite[] = censusRows.flatMap((row) =>
 
 const dispatchExceptions = [
   {
-    name: "History navigation from the mobile drawer",
-    source: "src/components/layout/shell/mobile-nav-drawer.tsx",
+    name: "History navigation from the phone task list",
+    source: "src/components/layout/shell/sidebar-task-history.tsx",
     evidence: "openEpicFromList(navigate, item.epicId",
     reason: "This opens a History route and dispatches no write RPC.",
-  },
-  {
-    name: "Unmounted AddImageToArtifactButton",
-    source: "src/components/artifacts/add-image-to-artifact-button.tsx",
-    evidence: "operations.prepareBytes",
-    reason:
-      "The component has no production mount at this head, so it is not a live dispatch site.",
-  },
-  {
-    name: "Unmounted AddImageToArtifactButton commit",
-    source: "src/components/artifacts/add-image-to-artifact-button.tsx",
-    evidence: "operations.commit",
-    reason:
-      "The component has no production mount at this head, so its image finish is not a live dispatch site.",
   },
 ] as const;
 
@@ -558,8 +603,8 @@ const methodCensus: readonly (readonly [
     "Private replacement preparation and activation",
     {},
     [
-      '"command/adopt-replacement",\n                { phase: "prepare", commands: prefix }',
-      '"command/adopt-replacement",\n                    { phase }',
+      '"command/adopt-replacement",\n                { phase: "prepare", commands: rows }',
+      '"command/adopt-replacement",\n                  cancelled\n                    ? { phase: "cancel" }\n                    : { phase: "activate", proven }',
     ],
   ],
   [
@@ -583,6 +628,11 @@ const methodCensus: readonly (readonly [
       "epic.updateArtifactStatus": 1,
       "epic.renameArtifact": 1,
     },
+  ],
+  [
+    "src/hooks/epic/use-epic-index-checked-delete.ts",
+    "Addressed indexed Delete under the live summary and pin guard",
+    { "epic.deleteArtifact": 1 },
   ],
   [
     "src/hooks/epic/use-epic-set-pinned-mutation.ts",
@@ -620,23 +670,15 @@ const methodCensus: readonly (readonly [
     },
   ],
   [
+    "src/lib/comments/pending-comment-sender.ts",
+    "Task session comment sends that outlive their surface",
+    { "epic.createCommentThread": 1 },
+  ],
+  [
     "src/components/layout/tabs/use-strip-tab-item.ts",
     "Tab-requester exception and press failure label",
     { "epic.updateTitle": 2 },
     ['onWritePress(write, "epic.updateTitle", null, () =>'],
-  ],
-  [
-    "src/components/artifacts/add-image-to-artifact-button.tsx",
-    "Mention: press failure labels for unmounted image operations",
-    { "epic.prepareArtifactImage": 4, "epic.finishArtifactImage": 2 },
-    [
-      "failedOnPress(write, PREPARE_ARTIFACT_IMAGE_METHOD, ADD_FAILED, () =>",
-      "sendOnPress(write, PREPARE_ARTIFACT_IMAGE_METHOD, null, run)",
-      "write,\n            PREPARE_ARTIFACT_IMAGE_METHOD,\n            ADD_FAILED,\n            null,",
-      "write,\n          PREPARE_ARTIFACT_IMAGE_METHOD,\n          ADD_FAILED,\n          reason.answer,",
-      "sendOnPress(write, FINISH_ARTIFACT_IMAGE_METHOD, null, () =>\n              operations.commit",
-      "sendOnPress(write, FINISH_ARTIFACT_IMAGE_METHOD, null, () =>\n          operations.abort",
-    ],
   ],
   [
     "src/hooks/epic/use-epic-send-queued-invites-mutation.ts",
@@ -1001,11 +1043,8 @@ describe("T7 task-write dispatch census", () => {
   });
 
   it("generates one source-checkable entry for each audited send marker", () => {
-    // 3 was the old start page's Current tasks pin, removed with that page.
     expect(dispatchSites.map((site) => site.id)).toEqual(
-      Array.from({ length: 42 }, (_, index) => index + 1).filter(
-        (id) => id !== 3,
-      ),
+      Array.from({ length: 45 }, (_, index) => index + 1),
     );
 
     for (const site of dispatchSites) {
@@ -1017,6 +1056,7 @@ describe("T7 task-write dispatch census", () => {
           "tab-requester-exception",
           "named-creation-host",
           "original-pin-requester",
+          "task-session-index-confirmed-delete",
         ].includes(site.route)
       ) {
         expect(site.exceptionReason, site.name).not.toBeNull();
@@ -1123,6 +1163,9 @@ describe("T7 task-write dispatch census", () => {
   it("keeps History and no-handle title routes outside the task session queue", () => {
     for (const path of [
       "src/components/epics/epics-list-panel.tsx",
+      "src/components/epics/history-list-row.tsx",
+      "src/components/epics/history-page-row.tsx",
+      "src/components/epics/use-history-selection.ts",
       "src/components/epics/mobile/mobile-history-row.tsx",
       "src/components/epics/history-title-rename.tsx",
       "src/hooks/epic/use-epic-title-mutation.ts",
@@ -1239,6 +1282,7 @@ describe("T7 task-write dispatch census", () => {
     expect(routes).toEqual(
       new Set([
         "history-row-peer",
+        "pinned-list-peer",
         "accepted-history-rows",
         "computer-worktree-census-and-cleanup",
         "named-creation-host",
@@ -1253,6 +1297,7 @@ describe("T7 task-write dispatch census", () => {
         "task-session-queue",
         "task-session-reparent",
         "task-session-queue-confirmed-delete",
+        "task-session-index-confirmed-delete",
         "task-session-image-finish",
         "task-session-stream",
       ]),

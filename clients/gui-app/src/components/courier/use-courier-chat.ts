@@ -2,15 +2,17 @@ import {
   readFocusedHostNotificationPresence,
   subscribeHostNotificationPresence,
 } from "@/lib/notifications/notification-presence";
+import { use, useEffect, useState, useSyncExternalStore } from "react";
+import type {
+  ChatHistoryFact,
+  ChatOldHistory,
+} from "@traycer/protocol/host/epic/chat-records";
 import {
-  createContext,
-  use,
-  useEffect,
-  useMemo,
-  useState,
-  useSyncExternalStore,
-} from "react";
-import type { ChatOldHistory } from "@traycer/protocol/host/epic/chat-records";
+  OpeningBotContext,
+  PublishedCloudChatHistoryContext,
+  useResolvedChatHistoryFact,
+  type OpeningBot,
+} from "@/components/courier/chat-history-fact";
 import { useTabBodySelected } from "@/components/epic-canvas/canvas/tab-body-selected-context";
 import { usePaneVisible } from "@/components/epic-tabs/pane-visibility-context";
 import { taskChatRole } from "@/components/task-bots/chat-rows";
@@ -23,7 +25,10 @@ import {
 } from "@/lib/bots-in-tasks/new-task-bot";
 import { useHostRunsOlderTraycer } from "@/lib/bots-in-tasks/older-computer";
 import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
-import { useCourierDetailedView } from "@/stores/courier/courier-detailed-view-store";
+import {
+  useCourierDetailedView,
+  useCourierViewChoice,
+} from "@/stores/courier/courier-detailed-view-store";
 import {
   isTailHydrated,
   type TranscriptWindow,
@@ -32,22 +37,11 @@ import type { ChatMessage } from "@/stores/composer/chat-store";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 import { useThreadReadStore } from "@/stores/task-bots/thread-read-store";
 
-/**
- * A new task's first chat drawn before its task opens, from the message Send
- * saved: the chat, and the host it was sent to.
- */
-export interface OpeningBot {
-  /** Only images in this window's own first message may reuse their paste previews. */
-  readonly previews?: {
-    readonly messageId: string;
-    readonly urls: ReadonlyMap<string, string>;
-  } | null;
-  readonly chatId: string;
-  readonly hostId: string;
-}
+export { OpeningBotContext, type OpeningBot };
 
-/** The new task's first chat drawn here before its task opens, or `null`. */
-export const OpeningBotContext = createContext<OpeningBot | null>(null);
+/** The prompts of a box too narrow for the full one: a thread's, and an unnamed bot's. */
+export const NARROW_THREAD_PLACEHOLDER = "Reply in this thread…";
+export const NARROW_BOT_PLACEHOLDER = "Message this bot…";
 
 /**
  * Whether this task's GUI chat is drawn as a conversation: a bot's chat or a
@@ -59,9 +53,10 @@ export const OpeningBotContext = createContext<OpeningBot | null>(null);
  * (`new-task-bot.ts`), is its bot before its record arrives: its host makes
  * it the task's bot, so its first paint is already the conversation. The
  * chat's host is the tile's, or with no tile the task's. Before its task
- * opens, it is drawn from its first message (`OpeningBotContext`), from the
- * press. A host on an older Traycer labels no chat, so there it waits for
- * the record like any other. Once the record is here it decides.
+ * opens, and while its record is still absent from an open task, it is drawn
+ * from its first message (`OpeningBotContext`), from the press. A host on an
+ * older Traycer labels no chat, so there it waits for the record like any
+ * other. Once the record is here it decides.
  */
 export function useIsCourierChat(chatId: string): boolean {
   const createdHere = useChatCreatedHere(chatId);
@@ -74,11 +69,20 @@ export function useIsCourierChat(chatId: string): boolean {
     openingBot?.hostId ?? "",
   );
   const opening = openingBot?.chatId === chatId && !openingHostRunsOlder;
+  const cloudContext = use(PublishedCloudChatHistoryContext);
+  const cloudCourier =
+    cloudContext !== null &&
+    cloudContext.chatId === chatId &&
+    (cloudContext.chatKind === "bot" ||
+      cloudContext.chatKind === "thread" ||
+      cloudContext.threadOf !== undefined);
   return useMaybeEpicStore((s) => {
     if (!Object.hasOwn(s.chats.byId, chatId)) {
       return (
-        !laneHostRunsOlder &&
-        isNewTaskBotPending(tabHostId ?? laneHostId, s.epicId, chatId)
+        opening ||
+        cloudCourier ||
+        (!laneHostRunsOlder &&
+          isNewTaskBotPending(tabHostId ?? laneHostId, s.epicId, chatId))
       );
     }
     const role = taskChatRole(s, chatId);
@@ -87,7 +91,7 @@ export function useIsCourierChat(chatId: string): boolean {
     return (
       createdHere || chat.chatKind !== undefined || chat.threadOf !== undefined
     );
-  }, opening);
+  }, opening || cloudCourier);
 }
 
 /**
@@ -97,65 +101,40 @@ export function useIsCourierChat(chatId: string): boolean {
 export function useCourierNarrowPlaceholder(chatId: string): string | null {
   return useMaybeEpicStore((s) => {
     const role = taskChatRole(s, chatId);
-    if (role === "thread") return "Reply in this thread…";
+    if (role === "thread") return NARROW_THREAD_PLACEHOLDER;
     if (role !== "bot") return null;
     const title = s.chats.byId[chatId].title;
-    return title.length === 0 ? "Message this bot…" : `Message ${title}…`;
+    return title.length === 0 ? NARROW_BOT_PLACEHOLDER : `Message ${title}…`;
   }, null);
-}
-
-function oldHistoryOf(
-  state: OpenEpicState,
-  chatId: string,
-): ChatOldHistory | null {
-  if (!Object.hasOwn(state.chats.byId, chatId)) return null;
-  return state.chats.byId[chatId].oldHistory ?? null;
-}
-
-/**
- * The old conversation the open task's record says this chat holds, or `null`
- * when it says none: the cut its view draws.
- */
-function useChatOldHistory(chatId: string): ChatOldHistory | null {
-  const state = useMaybeEpicStore(
-    (s) => oldHistoryOf(s, chatId)?.state ?? null,
-    null,
-  );
-  const messageId = useMaybeEpicStore((s) => {
-    const oldHistory = oldHistoryOf(s, chatId);
-    return oldHistory?.state === "folded" ? oldHistory.messageId : null;
-  }, null);
-  const at = useMaybeEpicStore((s) => {
-    const oldHistory = oldHistoryOf(s, chatId);
-    return oldHistory?.state === "folded" ? oldHistory.at : null;
-  }, null);
-  return useMemo((): ChatOldHistory | null => {
-    if (state === null) return null;
-    if (state !== "folded") return { version: 1, state };
-    if (messageId === null || at === null) return null;
-    return { version: 1, state, messageId, at };
-  }, [at, messageId, state]);
 }
 
 /**
  * The old conversation a chat's list draws: only a chat drawn as a
- * conversation folds one, and one its host says never folds draws none.
+ * conversation folds one, and only when its history fact is `unfolded` or
+ * `folded`.
  */
 export function useDrawnOldHistory(
   chatId: string,
   courierSkin: boolean,
 ): ChatOldHistory | null {
-  const oldHistory = useChatOldHistory(chatId);
-  return courierSkin && oldHistory?.state !== "never" ? oldHistory : null;
+  const history = useResolvedChatHistoryFact(chatId);
+  if (!courierSkin || history === null) return null;
+  return history.state === "unfolded" || history.state === "folded"
+    ? history
+    : null;
 }
 
 /**
- * Whether this chat draws as a conversation: a bot's chat this device does
- * not keep in Detailed view.
+ * Whether this chat draws as a conversation: a bot's chat or thread this
+ * device does not show in Detailed view, once its history is settled (`pending`
+ * and `unavailable` select neither view).
  */
 export function useCourierChatSkin(chatId: string): boolean {
   const courierChat = useIsCourierChat(chatId);
   const detailed = useCourierDetailedView(chatId);
+  const history = useResolvedChatHistoryFact(chatId);
+  const chosen = useCourierViewChoice(chatId) !== null;
+  if (!viewSelectable(history, chosen)) return false;
   return courierChat && !detailed;
 }
 
@@ -199,25 +178,46 @@ export function useChatViewPending(
 export function useCourierViewSwitchOffered(chatId: string): boolean {
   const courierChat = useIsCourierChat(chatId);
   const detailed = useCourierDetailedView(chatId);
-  const unfolded = useMaybeEpicStore(
-    (s) => oldHistoryOf(s, chatId)?.state === "unfolded",
-    false,
-  );
-  return courierChat && (detailed || !unfolded);
+  const history = useResolvedChatHistoryFact(chatId);
+  const chosen = useCourierViewChoice(chatId) !== null;
+  if (!viewSelectable(history, chosen)) return false;
+  return courierChat && (detailed || history?.state !== "unfolded");
+}
+
+/**
+ * Whether a view can be selected for this chat: never under an `unavailable`
+ * history, and under a `pending` one only when the person chose a view.
+ */
+function viewSelectable(
+  history: ChatHistoryFact | null,
+  chosen: boolean,
+): boolean {
+  if (history?.state === "unavailable") return false;
+  return history?.state !== "pending" || chosen;
 }
 
 /**
  * Whether this is a bot's chat that, as loaded here, holds nothing yet: a
- * view picked in it is also the view the bots made after it start in.
+ * view picked in it is also this device's default view. A published copy whose
+ * record the task does not hold is a bot's when its summary says so.
  */
 export function useIsUnwrittenBot(
   chatId: string,
   loaded: boolean,
   hasMessages: boolean,
 ): boolean {
+  const cloudContext = use(PublishedCloudChatHistoryContext);
+  const cloudBot =
+    cloudContext !== null &&
+    cloudContext.chatId === chatId &&
+    cloudContext.chatKind === "bot" &&
+    cloudContext.threadOf === undefined;
   const bot = useMaybeEpicStore(
-    (s) => taskChatRole(s, chatId) === "bot",
-    false,
+    (s) =>
+      Object.hasOwn(s.chats.byId, chatId)
+        ? taskChatRole(s, chatId) === "bot"
+        : cloudBot,
+    cloudBot,
   );
   return bot && loaded && !hasMessages;
 }

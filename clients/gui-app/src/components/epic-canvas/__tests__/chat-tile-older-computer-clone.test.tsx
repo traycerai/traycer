@@ -1,30 +1,63 @@
 import "./chat-tile-queue-edit-stubs";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, fireEvent, screen, waitFor } from "@testing-library/react";
+import { openMovedChatTab } from "@/hooks/chats/__tests__/chat-move-hosts-fixture";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
+import {
+  act,
+  fireEvent,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
+import type {
+  ChatAccessVerdict,
+  ChatRoleFact,
+} from "@traycer/protocol/host/agent/gui/chat-subscribe-access-publication";
 import type {
   ChatKind,
-  ChatRecordSummaryV17,
-  ChatRecordSummaryV110,
+  CompatibleChatRecordSummary,
 } from "@traycer/protocol/host/epic/chat-records";
-import {
-  recordNegotiatedHostMethods,
-  resetNegotiatedManifests,
-} from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import {
   __getOpenEpicRegistryForTests,
   handleHostIds,
 } from "@/lib/registries/epic-session-registry";
-import { forgetChatCreatedHere } from "@/lib/bots-in-tasks/created-here";
-import { BASE_COMPUTER_METHODS } from "@/lib/bots-in-tasks/test-support/negotiated-methods";
-import type { ChatMigrationResult } from "@/stores/epics/open-epic/runtime/chat-migration-slice";
+import {
+  recordNegotiatedHostMethods,
+  resetNegotiatedManifests,
+} from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import { chatRecordKey } from "@/stores/epics/open-epic/chat-record-head";
+import type { ChatSandboxState } from "@/lib/sandboxes/chat-sandbox-state";
+import { sessionRunSettings } from "./../renderers/clone-retry-settings";
 import type { UseChatCloneOnHostSwitchArgs } from "./../renderers/use-chat-clone-on-host-switch";
+import {
+  listedCloneSession,
+  listedCloneComputer,
+} from "../renderers/__tests__/listed-clone-wire-test-support";
+import { liveCloneFixture } from "./chat-tile-queue-edit-captures";
+import { useComposerRunSettingsStore } from "@/stores/composer/composer-run-settings-store";
+import { __getChatSessionRegistryForTests } from "@/lib/registries/chat-session-registry";
+import {
+  bindAccountPreferences,
+  boundAccountPreferences,
+} from "@/lib/persist/preference-storage";
 import {
   CHAT_ARTIFACT,
   chatHarness,
+  QUEUED_SETTINGS,
   cleanUpQueueEditTileTest,
   EPIC_ID,
   hostState,
   renderChatTile,
+  renderChatTileForOwner,
+  renderChatTileWithSession,
   resetQueueEditTileTest,
 } from "./chat-tile-queue-edit-harness";
 
@@ -36,24 +69,15 @@ import {
 
 const OLDER_NOTICE =
   /^This bot is on .+, which runs an older Traycer\. Update Traycer there to use it from here\.$/;
-const NEUTRAL_NOTICE = "This bot is read-only until Traycer has checked it.";
 const UPDATING_NOTICE = "This bot is read-only until its update finishes.";
 const UNCHECKED_NOTICE =
   "We couldn't finish checking this bot. It's read-only for now.";
 const AGENT_NOTICE =
   "Workers take their work from their bot. Message the bot instead.";
 const OWNER = "owner-1";
+const COLLABORATOR = "collaborator-1";
 /** The task's own computer when a case puts the chat on another. */
 const TASK_HOST = "host-task";
-
-/** The computers the host directory says run an older Traycer than this app. */
-const directory = vi.hoisted(() => ({ older: new Set<string>() }));
-
-vi.mock("@/lib/bots-in-tasks/older-computer-version", () => ({
-  useHostReportsOlderTraycer: (hostId: string | null): boolean =>
-    hostId !== null && directory.older.has(hostId),
-  useHostReportsCurrentTraycer: (): boolean => false,
-}));
 
 /** The clone action this banner wires: what it was given, and what it answers. */
 const cloneOffer = vi.hoisted(() => ({
@@ -63,52 +87,91 @@ const cloneOffer = vi.hoisted(() => ({
   cloning: false,
   unavailableOnPool: false,
   readUnavailableOnPool: false,
+  real: false,
 }));
 
 vi.mock(
   "@/components/epic-canvas/renderers/use-chat-clone-on-host-switch",
-  () => ({
-    useChatCloneOnHostSwitch: (args: unknown) => {
-      cloneOffer.seen.push(args);
-      return {
-        clone: () => {
-          cloneOffer.calls.push(args);
-        },
-        cloning: cloneOffer.cloning,
-        unavailableOnPool: cloneOffer.unavailableOnPool,
-        readUnavailableOnPool: () => cloneOffer.readUnavailableOnPool,
-        profileRecovery: null,
-      };
-    },
-  }),
+  async (importActual) => {
+    const actual =
+      await importActual<
+        typeof import("@/components/epic-canvas/renderers/use-chat-clone-on-host-switch")
+      >();
+    return {
+      ...actual,
+      useChatCloneOnHostSwitch: (args: UseChatCloneOnHostSwitchArgs) => {
+        cloneOffer.seen.push(args);
+        if (cloneOffer.real) return actual.useChatCloneOnHostSwitch(args);
+        return {
+          clone: () => {
+            cloneOffer.calls.push(args);
+          },
+          cloning: cloneOffer.cloning,
+          unavailableOnPool: cloneOffer.unavailableOnPool,
+          readUnavailableOnPool: () => cloneOffer.readUnavailableOnPool,
+        };
+      },
+    };
+  },
 );
 
-const DONE: ChatMigrationResult = {
-  runId: 1,
-  quiet: false,
-  outcome: "done",
-  reason: null,
-  kindlessAreUpdating: false,
-  exemptChatIds: [],
-  uncheckedChatIds: [],
-  setAsideChatIds: [],
-  counts: { labelled: 0, unchecked: 0, setAside: 0, waiting: 0 },
-};
+const liveSandbox = vi.hoisted(() => ({
+  state: null as ChatSandboxState | null,
+  offline: false,
+}));
+
+vi.mock(
+  "@/hooks/sandboxes/use-live-chat-sandbox-state",
+  async (importActual) => {
+    const actual =
+      await importActual<
+        typeof import("@/hooks/sandboxes/use-live-chat-sandbox-state")
+      >();
+    return {
+      ...actual,
+      useLiveChatSandboxState: (
+        input: Parameters<typeof actual.useLiveChatSandboxState>[0],
+      ) =>
+        liveSandbox.state === null
+          ? actual.useLiveChatSandboxState(input)
+          : { state: liveSandbox.state, reachable: false },
+    };
+  },
+);
+
+vi.mock("@/hooks/agent/use-host-reachability", async (importActual) => {
+  const actual =
+    await importActual<typeof import("@/hooks/agent/use-host-reachability")>();
+  return {
+    ...actual,
+    useHostReachability: (hostId: string) => {
+      const real = actual.useHostReachability(hostId);
+      return liveSandbox.offline && hostId === CHAT_ARTIFACT.hostId
+        ? { status: "unreachable", hostLabel: "Source computer" }
+        : real;
+    },
+  };
+});
 
 beforeEach(() => {
+  resetNegotiatedManifests();
   resetQueueEditTileTest();
   hostState.turnRunning = false;
-  directory.older.clear();
   cloneOffer.calls = [];
   cloneOffer.seen = [];
   cloneOffer.cloning = false;
   cloneOffer.unavailableOnPool = false;
   cloneOffer.readUnavailableOnPool = false;
+  cloneOffer.real = false;
+  liveSandbox.state = null;
+  liveSandbox.offline = false;
+  liveCloneFixture.current = null;
 });
 afterEach(() => {
   resetNegotiatedManifests();
+  liveCloneFixture.current?.spine.dispose();
+  liveCloneFixture.current = null;
   cleanUpQueueEditTileTest();
-  directory.older.clear();
 });
 
 function liveHandle() {
@@ -120,7 +183,7 @@ function liveHandle() {
 function record(
   chatKind: ChatKind | null,
   hostId: string,
-): ChatRecordSummaryV17 & Pick<ChatRecordSummaryV110, "chatKind"> {
+): CompatibleChatRecordSummary {
   return {
     chatId: CHAT_ARTIFACT.id,
     ownerUserId: OWNER,
@@ -132,7 +195,7 @@ function record(
     updatedAt: 0,
     archived: false,
     archivedAt: null,
-    runSettingsSummary: null,
+    runSettingsSummary: "claude",
     revision: 2,
     visibility: "private",
     origin: "own",
@@ -140,6 +203,7 @@ function record(
     head: null,
     evicted: false,
     pendingMove: false,
+    ownerEpoch: 0,
     ...(chatKind === null ? {} : { chatKind }),
   };
 }
@@ -149,67 +213,316 @@ function cloneButton(): HTMLElement | null {
 }
 
 interface Setup {
+  readonly tileOwner?: string | undefined;
   readonly kind: ChatKind | null;
-  /** Whether the task's own computer is the chat's, or another. */
-  readonly onTaskComputer: boolean;
-  /** `null`: the lane has said nothing; else the lane's answer. */
-  readonly result: Partial<ChatMigrationResult> | null;
-  /** The chat's computer shows a handshake of the older line. */
-  readonly handshakeOlder: boolean;
-  /** The host directory says the chat's computer is older. */
-  readonly directoryOlder: boolean;
+  /** Whether the connected chat stream omits `1.63` access verdicts. */
+  readonly olderHost: boolean;
+  /** Optional host verdict override after opening on `1.63`. */
+  readonly verdict?: {
+    readonly chatRole: ChatRoleFact;
+    readonly accessVerdict: ChatAccessVerdict;
+  };
 }
 
-/** A chat this window did not make, set up as `input` says. */
+/** A chat set up on a `1.63` or older `<1.63` stream. */
 async function openChat(input: Setup): Promise<void> {
-  renderChatTile();
+  hostState.accessPublicationSupported = !input.olderHost;
+  if (input.olderHost) {
+    recordNegotiatedHostMethods(CHAT_ARTIFACT.hostId, ["epic.listChatRecords"]);
+  }
+  if (input.tileOwner === undefined) renderChatTile();
+  else renderChatTileForOwner(input.tileOwner);
   await waitFor(() => {
     expect(
       document.querySelector('[data-testid^="chat-tile-pre-content-"]'),
     ).toBeNull();
   });
-  await screen.findByRole("button", { name: "Send" });
+  await screen.findByText("Host chat content");
   act(() => {
-    forgetChatCreatedHere(CHAT_ARTIFACT.id);
-    if (!input.onTaskComputer) handleHostIds.set(liveHandle(), TASK_HOST);
-    if (input.directoryOlder) directory.older.add(CHAT_ARTIFACT.hostId);
-    if (input.handshakeOlder) {
-      recordNegotiatedHostMethods(CHAT_ARTIFACT.hostId, BASE_COMPUTER_METHODS);
+    if (input.kind !== null) {
+      liveHandle()
+        .store.getState()
+        .applyChatRecords([record(input.kind, CHAT_ARTIFACT.hostId)], null);
     }
-    liveHandle()
-      .store.getState()
-      .applyChatRecords([record(input.kind, CHAT_ARTIFACT.hostId)], null);
-    liveHandle().store.setState({
-      chatMigration:
-        input.result === null
-          ? { generation: null, seq: null, result: null, lastFinished: null }
-          : {
-              generation: "generation-1",
-              seq: 1,
-              result: { ...DONE, ...input.result },
-              lastFinished: null,
-            },
-    });
+    if (input.verdict !== undefined && !input.olderHost) {
+      chatHarness.callbacks().onAccessPublicationChanged({
+        kind: "accessPublicationChanged",
+        hasBinaryPayload: false,
+        epicId: EPIC_ID,
+        chatId: CHAT_ARTIFACT.id,
+        chatRole: input.verdict.chatRole,
+        accessVerdict: input.verdict.accessVerdict,
+        publication: { kind: "published" },
+      });
+    }
   });
 }
 
 const OLDER_BY_HANDSHAKE: Setup = {
   kind: null,
-  onTaskComputer: true,
-  result: null,
-  handshakeOlder: true,
-  directoryOlder: false,
+  olderHost: true,
 };
 
-const OLDER_BY_DIRECTORY: Setup = {
-  kind: null,
-  onTaskComputer: false,
-  result: {},
-  handshakeOlder: false,
-  directoryOlder: true,
-};
+it.each([
+  [
+    "destroyed sandbox, snapshot owner",
+    false,
+    { tag: undefined, expected: COLLABORATOR },
+    "traycer",
+  ],
+  [
+    "destroyed sandbox, owned by viewer",
+    false,
+    { tag: undefined, expected: OWNER },
+    null,
+  ],
+  [
+    "destroyed sandbox, explicit owner",
+    false,
+    { tag: "other-owner", expected: "other-owner" },
+    null,
+  ],
+  [
+    "offline restored tile, snapshot owner",
+    true,
+    { tag: undefined, expected: COLLABORATOR },
+    "traycer",
+  ],
+  [
+    "offline restored tile, explicit owner",
+    true,
+    { tag: "other-owner", expected: "other-owner" },
+    null,
+  ],
+  [
+    "offline restored tile, owned by viewer",
+    true,
+    { tag: undefined, expected: OWNER },
+    null,
+  ],
+] as const)(
+  "uses the admitted or explicit owner for a %s",
+  async (_scenario, offline, owner, harnessId) => {
+    const target = listedCloneComputer("destination-host", OWNER);
+    liveCloneFixture.current = {
+      hostId: "destination-host",
+      spine: target.spine,
+      directory: target.directory,
+    };
+    cloneOffer.real = true;
+    hostState.sessionSettings = null;
+    const snapshotOwner = owner.expected === OWNER ? OWNER : COLLABORATOR;
+    hostState.sessionOwnerUserId = snapshotOwner;
+    if (snapshotOwner !== OWNER) chatHarness.install("viewer", []);
+    liveSandbox.state = offline
+      ? null
+      : {
+          kind: "destroyed",
+          ended: {
+            name: "Source sandbox",
+            end: {
+              state: "destroyed",
+              destroyedAt: 1,
+              actor: "you",
+              cause: "verb",
+              idleMinutes: null,
+            },
+          },
+        };
+    const previous = boundAccountPreferences();
+    bindAccountPreferences({ accountId: OWNER, legacyEmail: null });
+    onTestFinished(() => bindAccountPreferences(previous));
+    useComposerRunSettingsStore.getState().setGlobalRunSettings(
+      "destination-host",
+      {
+        ...QUEUED_SETTINGS,
+        harnessId: "traycer",
+        model: "target-model",
+        profileId: null,
+        profileBinding: undefined,
+      },
+      Date.now(),
+    );
+    openMovedChatTab({
+      tabId: "tab-queue-edit-steer",
+      epicId: EPIC_ID,
+      chatId: CHAT_ARTIFACT.id,
+      hostId: CHAT_ARTIFACT.hostId,
+    });
+    onTestFinished(() => {
+      useEpicCanvasStore.getState().discardTabState("tab-queue-edit-steer");
+    });
+    const { rerender } = renderChatTileForOwner(owner.tag);
+    const registry = __getChatSessionRegistryForTests();
+    await waitFor(() => {
+      const source = registry
+        .listHandlesForHost(EPIC_ID, CHAT_ARTIFACT.hostId)
+        .find((handle) => handle.chatId === CHAT_ARTIFACT.id);
+      expect(source?.store.getState()).toMatchObject({
+        snapshotLoaded: true,
+        access: { ownerUserId: snapshotOwner },
+        chat: { settings: null },
+      });
+    });
+    act(() => {
+      liveHandle()
+        .store.getState()
+        .applyChatRecordRefs(
+          [
+            {
+              chatId: CHAT_ARTIFACT.id,
+              ownerUserId: snapshotOwner,
+              originHostId: CHAT_ARTIFACT.hostId,
+              ownerEpoch: 0,
+              title: "Source sandbox chat",
+              runSettingsSummary: "traycer",
+              pendingMove: false,
+            },
+          ],
+          null,
+          false,
+          OWNER,
+        );
+    });
+
+    if (offline) {
+      liveSandbox.offline = true;
+      rerender();
+    }
+    const actions = offline
+      ? within(await screen.findByTestId(`chat-dead-tile-${CHAT_ARTIFACT.id}`))
+      : screen;
+    // Its owner changes the chat's host; anybody else clones it.
+    if (snapshotOwner === OWNER) {
+      fireEvent.click(
+        await actions.findByRole("button", { name: "Change host" }),
+      );
+      expect(
+        await screen.findByRole("dialog", { name: "Change host" }),
+      ).toBeTruthy();
+      expect(target.requests).toEqual([]);
+      return;
+    }
+    fireEvent.click(await actions.findByRole("button", { name: "Clone" }));
+    await target.retried;
+
+    expect(target.requests[0].forkSource?.sourceOwnerUserId).toBe(
+      owner.expected,
+    );
+    expect(target.requests[1].settings?.harnessId ?? null).toBe(harnessId);
+  },
+);
 
 describe("a chat that states no kind, on a computer this app reached that runs an older Traycer", () => {
+  it("clones the tile owner's listed harness when another owner has the same chat id", async () => {
+    const target = listedCloneComputer("destination-host", OWNER);
+    liveCloneFixture.current = {
+      hostId: "destination-host",
+      spine: target.spine,
+      directory: target.directory,
+    };
+    cloneOffer.real = true;
+    hostState.sessionSettings = null;
+    hostState.accessPublicationSupported = false;
+    recordNegotiatedHostMethods(CHAT_ARTIFACT.hostId, ["epic.listChatRecords"]);
+    const session = listedCloneSession(EPIC_ID);
+    onTestFinished(() => session.dispose());
+    handleHostIds.set(session, TASK_HOST);
+    act(() => {
+      session.store.getState().applyChatRecords(
+        [
+          {
+            ...record("bot", CHAT_ARTIFACT.hostId),
+            title: "Personal title",
+            revision: 0,
+            docResident: true,
+            origin: "own",
+          },
+        ],
+        null,
+      );
+    });
+    await waitFor(() =>
+      expect(
+        session.store.getState().chats.byId[CHAT_ARTIFACT.id],
+      ).toMatchObject({
+        chatKind: "bot",
+        title: "Personal title",
+        settings: null,
+      }),
+    );
+    const previous = boundAccountPreferences();
+    bindAccountPreferences({ accountId: OWNER, legacyEmail: null });
+    onTestFinished(() => bindAccountPreferences(previous));
+    act(() => {
+      session.store.getState().applyChatRecordRefs(
+        [
+          {
+            chatId: CHAT_ARTIFACT.id,
+            ownerUserId: OWNER,
+            originHostId: CHAT_ARTIFACT.hostId,
+            ownerEpoch: 0,
+            title: "Personal",
+            pendingMove: false,
+            runSettingsSummary: "codex",
+          },
+          {
+            chatId: CHAT_ARTIFACT.id,
+            ownerUserId: "team-owner",
+            originHostId: CHAT_ARTIFACT.hostId,
+            ownerEpoch: 0,
+            title: "Team",
+            pendingMove: false,
+            runSettingsSummary: "traycer",
+          },
+        ],
+        null,
+        false,
+        OWNER,
+      );
+      useComposerRunSettingsStore.getState().setGlobalRunSettings(
+        "destination-host",
+        {
+          ...QUEUED_SETTINGS,
+          harnessId: "traycer",
+          model: "target-model",
+          profileId: null,
+          profileBinding: undefined,
+        },
+        Date.now(),
+      );
+    });
+    expect(
+      session.store.getState().chatRecordRefs.byKey[
+        chatRecordKey("team-owner", CHAT_ARTIFACT.hostId, CHAT_ARTIFACT.id)
+      ],
+    ).toMatchObject({
+      hostId: CHAT_ARTIFACT.hostId,
+      runSettingsSummary: "traycer",
+      pendingMove: false,
+    });
+    renderChatTileWithSession("team-owner", session);
+    const clone = await screen.findByTestId("chat-older-computer-clone");
+    expect(cloneOffer.seen.at(-1)).toMatchObject({
+      epicId: EPIC_ID,
+      sourceHostId: CHAT_ARTIFACT.hostId,
+      listedSourceOwnerUserId: "team-owner",
+    });
+    fireEvent.click(clone);
+    await target.retried;
+    expect(target.requests).toHaveLength(2);
+    expect(target.requests[0].settings).toBeNull();
+    expect(target.requests[0].forkSource).toMatchObject({
+      sourceOwnerUserId: "team-owner",
+    });
+    expect(target.requests[1].title).toBe("");
+    expect(target.requests[1].settings).toMatchObject({
+      harnessId: "traycer",
+      model: "target-model",
+      profileId: null,
+    });
+  });
+
   it("offers Clone beside the notice and Update now, and a click clones this chat from its computer with its own record", async () => {
     await openChat(OLDER_BY_HANDSHAKE);
 
@@ -233,7 +546,18 @@ describe("a chat that states no kind, on a computer this app reached that runs a
       sourceOwnerUserId: OWNER,
     });
     expect(typeof args.tabId).toBe("string");
-    expect(args.sourceSettings).toBeNull();
+  });
+
+  it("leaves the open tile's own session as the first stale place a clone's retry reads the chat's settings", async () => {
+    await openChat(OLDER_BY_HANDSHAKE);
+
+    expect(
+      sessionRunSettings({
+        epicId: EPIC_ID,
+        chatId: CHAT_ARTIFACT.id,
+        sourceHostId: CHAT_ARTIFACT.hostId,
+      }),
+    ).toEqual(QUEUED_SETTINGS);
   });
 
   it("offers no Clone for a chat that states a kind there, which keeps the notice and Update now", async () => {
@@ -243,52 +567,27 @@ describe("a chat that states no kind, on a computer this app reached that runs a
     expect(screen.getByTestId("chat-older-computer-update")).not.toBeNull();
     expect(cloneButton()).toBeNull();
   });
-});
 
-describe("a chat nothing says is open, on another computer", () => {
-  it("offers Clone beside the older notice when the directory says that computer is older", async () => {
-    await openChat(OLDER_BY_DIRECTORY);
+  it("never offers the older-computer Update or Clone notice to a non-owner viewer on an older computer", async () => {
+    chatHarness.install("viewer", []);
+    await openChat(OLDER_BY_HANDSHAKE);
 
-    expect(screen.getByText(OLDER_NOTICE)).not.toBeNull();
-    expect(screen.getByTestId("chat-older-computer-update")).not.toBeNull();
-    expect(cloneButton()).not.toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Clone" }));
-    expect(cloneOffer.calls).toHaveLength(1);
-    expect(cloneOffer.calls[0]).toMatchObject({
-      chatId: CHAT_ARTIFACT.id,
-      sourceHostId: CHAT_ARTIFACT.hostId,
-    });
-  });
-
-  it("offers none while the directory says nothing of it, only the neutral notice", async () => {
-    await openChat({ ...OLDER_BY_DIRECTORY, directoryOlder: false });
-
-    expect(screen.getByText(NEUTRAL_NOTICE)).not.toBeNull();
+    expect(screen.getByText("Read-only viewer.")).not.toBeNull();
+    expect(screen.queryByText(OLDER_NOTICE)).toBeNull();
+    expect(screen.queryByTestId("chat-older-computer-update")).toBeNull();
     expect(cloneButton()).toBeNull();
   });
 });
 
 describe("a notice that is not the older-computer one", () => {
-  it("offers no Clone beside the task's own computer's not-yet-checked chat, though the directory says it is older", async () => {
-    await openChat({
-      kind: null,
-      onTaskComputer: true,
-      result: null,
-      handshakeOlder: false,
-      directoryOlder: true,
-    });
-
-    expect(screen.getByText(NEUTRAL_NOTICE)).not.toBeNull();
-    expect(cloneButton()).toBeNull();
-  });
-
   it("offers none beside a chat being updated", async () => {
     await openChat({
       kind: null,
-      onTaskComputer: true,
-      result: { kindlessAreUpdating: true },
-      handshakeOlder: false,
-      directoryOlder: true,
+      olderHost: false,
+      verdict: {
+        chatRole: { kind: "historical", historical: { state: "updating" } },
+        accessVerdict: { kind: "refused", code: "updating" },
+      },
     });
 
     expect(screen.getByText(UPDATING_NOTICE)).not.toBeNull();
@@ -298,33 +597,14 @@ describe("a notice that is not the older-computer one", () => {
   it("offers none beside a chat that could not be checked", async () => {
     await openChat({
       kind: null,
-      onTaskComputer: true,
-      result: {
-        uncheckedChatIds: [
-          { ownerUserId: OWNER, chatId: "chat-1", reason: "no-evidence" },
-        ],
+      olderHost: false,
+      verdict: {
+        chatRole: {
+          kind: "historical",
+          historical: { state: "unchecked", reason: "no-evidence" },
+        },
+        accessVerdict: { kind: "refused", code: "unchecked-no-evidence" },
       },
-      handshakeOlder: false,
-      directoryOlder: true,
-    });
-
-    expect(screen.getByText(UNCHECKED_NOTICE)).not.toBeNull();
-    expect(cloneButton()).toBeNull();
-  });
-
-  it("offers none beside the notice of a chat its computer says it could not check, on another computer", async () => {
-    await openChat(OLDER_BY_DIRECTORY);
-    expect(cloneButton()).not.toBeNull();
-
-    act(() => {
-      chatHarness.callbacks().onPersonWriteChanged({
-        kind: "personWriteChanged",
-        hasBinaryPayload: false,
-        epicId: EPIC_ID,
-        chatId: CHAT_ARTIFACT.id,
-        chatKind: null,
-        personWriteRefusal: { code: "CHAT_NOT_CHECKED", reason: "unchecked" },
-      });
     });
 
     expect(screen.getByText(UNCHECKED_NOTICE)).not.toBeNull();
@@ -334,10 +614,11 @@ describe("a notice that is not the older-computer one", () => {
   it("offers none beside an agent chat's notice", async () => {
     await openChat({
       kind: "agent",
-      onTaskComputer: true,
-      result: {},
-      handshakeOlder: false,
-      directoryOlder: true,
+      olderHost: false,
+      verdict: {
+        chatRole: { kind: "agent" },
+        accessVerdict: { kind: "refused", code: "agent" },
+      },
     });
 
     expect(screen.getByText(AGENT_NOTICE)).not.toBeNull();

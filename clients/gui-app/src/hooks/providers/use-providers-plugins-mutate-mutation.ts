@@ -1,6 +1,9 @@
 import type { UseMutationResult } from "@tanstack/react-query";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import {
+  HostMethodVersionUnsatisfiedError,
+  type HostRpcError,
+} from "@traycer-clients/shared/host-transport/host-messenger";
 import { ANTIGRAVITY_NATIVE_MUTATE_REQUIRED_HOST_VERSION } from "@traycer/protocol/host";
 import type {
   ProvidersPluginsMutateAction,
@@ -15,11 +18,14 @@ import {
   type PluginsListData,
   type PluginsMutateData,
 } from "@/hooks/providers/native-response-map";
-import { providersMutationKeys } from "@/lib/query-keys";
+import { cloudVerdictPreflight } from "@/lib/host/cloud-verdict-preflight";
+import { hostQueryKeys, providersMutationKeys } from "@/lib/query-keys";
 import { providersNativeQueryKeys } from "@/lib/query-keys/providers-native-query-keys";
 import { toastFromHostError } from "@/lib/host-error-toast";
 
 export type PluginsMutateVariables = {
+  /** Captured by the environment surface; fences the write to the edited environment. */
+  readonly environmentId: string | null;
   readonly providerId: ProviderId;
   readonly scope: ProviderNativeScope;
   readonly workspaceRoot: string | null;
@@ -61,12 +67,17 @@ export function useProvidersPluginsMutate(): UseMutationResult<
   >({
     mutationKey: providersMutationKeys.pluginsMutate(),
     mutationFn: async (variables) => {
+      const environmentId = variables.environmentId;
+      if (environmentId !== null)
+        cloudVerdictPreflight("providers.nativeMutate")();
       const hasAccount =
         variables.account !== undefined && variables.account !== null;
+      const requiresAccountFloor =
+        hasAccount || variables.providerId === "antigravity";
       const request = {
         providerId: variables.providerId,
         executableWriteGrant: null,
-        expectedEnvironmentId: null,
+        expectedEnvironmentId: environmentId,
         ...(hasAccount ? { account: variables.account } : {}),
         mutation: {
           kind: "plugins" as const,
@@ -75,15 +86,30 @@ export function useProvidersPluginsMutate(): UseMutationResult<
           mutation: variables.mutation,
         },
       };
+      let requiredVersion:
+        | typeof ANTIGRAVITY_NATIVE_MUTATE_REQUIRED_HOST_VERSION
+        | {
+            readonly method: "providers.nativeMutate";
+            readonly version: { readonly major: 1; readonly minor: 4 };
+          }
+        | null = null;
+      if (requiresAccountFloor) {
+        requiredVersion = ANTIGRAVITY_NATIVE_MUTATE_REQUIRED_HOST_VERSION;
+      } else if (environmentId !== null) {
+        requiredVersion = {
+          method: "providers.nativeMutate",
+          version: { major: 1, minor: 4 },
+        } as const;
+      }
       const response =
-        hasAccount || variables.providerId === "antigravity"
-          ? await client.requestWithSignalRequiringHostMethodVersion(
+        requiredVersion === null
+          ? await client.request("providers.nativeMutate", request)
+          : await client.requestWithSignalRequiringHostMethodVersion(
               "providers.nativeMutate",
               request,
               undefined,
-              ANTIGRAVITY_NATIVE_MUTATE_REQUIRED_HOST_VERSION,
-            )
-          : await client.request("providers.nativeMutate", request);
+              requiredVersion,
+            );
       return mapNativeMutateToPluginsMutate({ response });
     },
     onMutate: (variables) => ({
@@ -114,6 +140,22 @@ export function useProvidersPluginsMutate(): UseMutationResult<
       });
     },
     onError: (error, variables) => {
+      // A dispatch refusal wrote nothing; the tab names the update remedy.
+      if (error instanceof HostMethodVersionUnsatisfiedError) return;
+      if (
+        isProviderNativeRpcError(error) &&
+        error.nativeCode === "environment_mismatch"
+      ) {
+        // The refusal proves this host no longer serves the edited environment.
+        void queryClient.invalidateQueries({
+          predicate: (query) =>
+            hostQueryKeys.matchesMethodOnAnyHost(
+              query.queryKey,
+              "environment.host.list",
+            ),
+        });
+        return;
+      }
       if (variables.suppressToast === true && isProviderNativeRpcError(error)) {
         return;
       }

@@ -30,8 +30,8 @@ import {
   isHistoryPath,
   parseHistorySearch,
 } from "@/lib/history-search";
-import { armHistoryModalScope } from "@/lib/history-scope-handoff";
 import { createPersistentMemoryHistory } from "@/lib/persistent-history";
+import { bindAccountPreferences } from "@/lib/persist/preference-storage";
 import { epicPathname } from "@/lib/routes";
 import { systemTabOverlaySearchSchema } from "@/lib/system-tab-overlay-search";
 import { __resetTabNavigationControllerForTesting } from "@/lib/tab-navigation";
@@ -149,11 +149,14 @@ function historyFor(kind: HistoryKind, entries: ReadonlyArray<string>) {
       initialEntries: [...entries],
       initialIndex: entries.length - 1,
     });
+  // History is reached signed in: the saved stack is that account's own.
   const windowId = "history-widening-query";
+  const accountId = "history-widening-account";
   window.localStorage.setItem(
     `traycer-gui-app:last-route:${windowId}`,
-    JSON.stringify({ entries, index: entries.length - 1 }),
+    JSON.stringify({ entries, index: entries.length - 1, account: accountId }),
   );
+  bindAccountPreferences({ accountId, legacyEmail: null });
   return createPersistentMemoryHistory(null, windowId);
 }
 
@@ -175,20 +178,19 @@ beforeEach(() => {
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
   useTabsStore.setState(useTabsStore.getInitialState(), true);
   useHistorySearchStore.setState({ search: DEFAULT_HISTORY_SEARCH });
-  armHistoryModalScope("all");
   searchControl.current = null;
   __resetTabNavigationControllerForTesting();
 });
 
 afterEach(() => {
   cleanup();
+  bindAccountPreferences(null);
   clearModalApi();
   restoreWindowWidth();
   vi.restoreAllMocks();
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
   useTabsStore.setState(useTabsStore.getInitialState(), true);
   useHistorySearchStore.setState({ search: DEFAULT_HISTORY_SEARCH });
-  armHistoryModalScope("all");
   __resetTabNavigationControllerForTesting();
 });
 
@@ -265,11 +267,11 @@ describe("the History search memory across links", () => {
     });
 
     act(() => {
-      router.history.push("/epics?historyQuery=foo&historyScope=tasks");
+      router.history.push("/epics?historyQuery=foo&historySort=oldest");
     });
     await waitFor(() => {
       expect(router.state.location.search).toMatchObject({
-        historyScope: "tasks",
+        historySort: "oldest",
       });
     });
     act(() => {

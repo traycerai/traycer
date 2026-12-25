@@ -1,4 +1,8 @@
 export const environmentQueryKeys = {
+  gitlabProjectChoices: (environmentId: string, viewerId: string) =>
+    ["environment", "gitlab-project-choices", environmentId, viewerId] as const,
+  removalPreviews: (environmentId: string) =>
+    ["environment", "members", "removal-preview", environmentId] as const,
   removalPreview: (environmentId: string, userId: string, viewerId: string) =>
     [
       "environment",
@@ -8,6 +12,9 @@ export const environmentQueryKeys = {
       userId,
       viewerId,
     ] as const,
+  /** The person's own GitHub link, which belongs to no environment. */
+  githubPersonLink: (viewerId: string) =>
+    ["environment", "github-person-link", viewerId] as const,
   personalForMove: (viewerId: string) =>
     ["environment", "move", "personal", viewerId] as const,
   /**

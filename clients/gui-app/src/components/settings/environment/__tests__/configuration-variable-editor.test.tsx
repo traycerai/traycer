@@ -10,7 +10,20 @@ import {
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { EnvironmentConfigurationItem } from "@traycer/protocol/host/environment/configuration-contracts";
+import { z } from "zod";
+import { sameConfigurationOs } from "@traycer-clients/shared/environment/configuration-item-os";
+import {
+  environmentConfigurationItemDeleteRequestSchema,
+  environmentConfigurationItemPutRequestSchema,
+  type EnvironmentConfigurationItem,
+  type EnvironmentConfigurationItemDeleteRequest,
+  type EnvironmentConfigurationItemPutRequest,
+  type EnvironmentConfigurationItemWriteResponse,
+} from "@traycer/protocol/host/environment/configuration-contracts";
+import {
+  canonicalEnvOverrideKey,
+  chooseEnvOverrideRow,
+} from "@traycer/protocol/host/environment/env-override-key";
 import type { EnvironmentOs } from "@traycer/protocol/host/environment-schemas";
 import type { ConfigurationSource } from "@/components/settings/environment/configuration-source";
 import { ConfigurationSourceContext } from "@/components/settings/environment/configuration-source";
@@ -30,7 +43,9 @@ import {
   configurationItem,
   mountTeamPage,
   poolSource,
+  requireTeamEnvironmentAuthnBinding,
   resetTeamPageHarness,
+  type TeamPageHarness,
 } from "./team-configuration-test-support";
 
 vi.mock("@/hooks/chats/use-cloud-chat-queries", async (importOriginal) => ({
@@ -40,10 +55,37 @@ vi.mock("@/hooks/chats/use-cloud-chat-queries", async (importOriginal) => ({
   useCloudChatViewerId: () => "user-me",
 }));
 
+// Off unless a case needs a computer to hand its save to.
+const servingComputer = vi.hoisted(() => ({ serves: false }));
+vi.mock("@/lib/host", async (importOriginal) => {
+  const original = await importOriginal<typeof import("@/lib/host")>();
+  return {
+    ...original,
+    useHostBinding: () =>
+      servingComputer.serves
+        ? requireTeamEnvironmentAuthnBinding()
+        : original.useHostBinding(),
+  };
+});
+vi.mock("@/hooks/host/use-effective-host-id", async (importOriginal) => {
+  const { mockLocalHostEntry } =
+    await import("@traycer-clients/shared/host-client/mock/mock-host-directory");
+  const original =
+    await importOriginal<typeof import("@/hooks/host/use-effective-host-id")>();
+  return {
+    ...original,
+    useEffectiveHostId: () => {
+      const hostId = original.useEffectiveHostId();
+      return servingComputer.serves ? mockLocalHostEntry.hostId : hostId;
+    },
+  };
+});
+
 afterEach(() => {
   cleanup();
   restorePhoneViewport();
   resetTeamPageHarness();
+  servingComputer.serves = false;
 });
 
 function VariableEditor(): ReactNode {
@@ -114,18 +156,54 @@ function ControlledVariableEditorContents(props: {
   );
 }
 
-function ProviderVariableEditor(): ReactNode {
+function ProviderVariableEditor(props: {
+  readonly onOutcome: (
+    result: EnvironmentConfigurationItemWriteResponse,
+  ) => void;
+}): ReactNode {
+  const [os, setOs] = useState<EnvironmentOs>("any");
   const query = useConfigurationProviderItemsQuery();
-  const writes = useConfigurationItemWrites(query, () => undefined);
+  const writes = useConfigurationItemWrites(query, props.onOutcome);
   return (
-    <ConfigurationVariableEditor
-      items={query.data ?? []}
-      kind="env_override"
-      os="any"
-      providerId="claude"
-      writes={writes}
-      renderDetails={() => null}
-    />
+    <>
+      <ConfigurationOsPicker value={os} onChange={setOs} />
+      <ConfigurationVariableEditor
+        items={query.data ?? []}
+        kind="env_override"
+        os={os}
+        providerId="claude"
+        writes={writes}
+        renderDetails={() => null}
+      />
+    </>
+  );
+}
+
+function poolSourceForEnvironment(
+  environmentId: string,
+  roomId: string,
+): ConfigurationSource {
+  const base = poolSource("editor");
+  if (base.kind !== "pool") throw new Error("Expected pool source");
+  return { ...base, environmentId, roomId };
+}
+
+function EnvironmentSwitchSource(props: {
+  readonly children: ReactNode;
+}): ReactNode {
+  const [source, setSource] = useState(() =>
+    poolSourceForEnvironment("env-a", "room-a"),
+  );
+  return (
+    <ConfigurationSourceContext.Provider value={source}>
+      <button
+        type="button"
+        onClick={() => setSource(poolSourceForEnvironment("env-b", "room-b"))}
+      >
+        Switch environment
+      </button>
+      {props.children}
+    </ConfigurationSourceContext.Provider>
   );
 }
 
@@ -143,12 +221,17 @@ function renderEditor(
   return harness;
 }
 
-function renderProviderEditor(handlers: Parameters<typeof mountTeamPage>[1]) {
+function renderProviderEditor(
+  handlers: Parameters<typeof mountTeamPage>[1],
+  onOutcome:
+    | ((result: EnvironmentConfigurationItemWriteResponse) => void)
+    | undefined,
+) {
   const source = poolSource("editor");
   const harness = mountTeamPage(source, handlers);
   render(
     <ConfigurationSourceContext.Provider value={source}>
-      <ProviderVariableEditor />
+      <ProviderVariableEditor onOutcome={onOutcome ?? (() => undefined)} />
     </ConfigurationSourceContext.Provider>,
     { wrapper: harness.Wrapper },
   );
@@ -191,6 +274,117 @@ describe("Variables and shells service variables", () => {
           os: "any",
           value: { value: "production" },
           revision: 6,
+          from: null,
+        },
+      ]);
+    });
+  });
+
+  it("unlocks the page while the computer has not read the save", async () => {
+    servingComputer.serves = true;
+    const rows = (nodeEnv: string, nodeEnvRevision: number) =>
+      [
+        { key: "NODE_ENV", value: nodeEnv, revision: nodeEnvRevision },
+        { key: "PAGER", value: "less", revision: 2 },
+      ].map(({ key, value, revision }) =>
+        configurationItem({
+          kind: "variable",
+          key,
+          os: "any",
+          value: { value },
+          revision,
+        }),
+      );
+    let items = rows("development", 6);
+    const harness = renderEditor(poolSource("editor"), {
+      "environment.configuration.items": () => ({ items }),
+      "environment.configuration.items.put": () => {
+        items = rows("production", 7);
+        return { outcome: "saved", revision: 7 };
+      },
+      "environment.readNow": () => new Promise(() => undefined),
+    });
+    const input = (key: string) =>
+      screen.findByRole("textbox", { name: `Value for ${key}` });
+
+    const nodeEnv = await input("NODE_ENV");
+    await userEvent.clear(nodeEnv);
+    await userEvent.type(nodeEnv, "production");
+    fireEvent.blur(nodeEnv);
+    await waitFor(() =>
+      expect(harness.paramsOf("environment.readNow")).toHaveLength(1),
+    );
+    const pager = await input("PAGER");
+    await waitFor(() => expect(pager).toHaveProperty("disabled", false));
+    await userEvent.clear(pager);
+    await userEvent.type(pager, "cat");
+    fireEvent.blur(pager);
+
+    await waitFor(() =>
+      expect(
+        harness.paramsOf("environment.configuration.items.put"),
+      ).toHaveLength(2),
+    );
+  });
+
+  it("adds an unset for a name inherited from the host", async () => {
+    const harness = renderEditor(poolSource("editor"), {
+      "environment.configuration.items": () => ({ items: [] }),
+      "environment.configuration.items.put": () => ({
+        outcome: "saved",
+        revision: 1,
+      }),
+    });
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Add a variable" }),
+    );
+    await userEvent.type(screen.getByLabelText("New variable name"), "FOO");
+    await userEvent.click(screen.getByLabelText("New variable value action"));
+    await userEvent.click(await screen.findByRole("option", { name: "Unset" }));
+    expect(screen.getByLabelText("New variable value")).toHaveProperty(
+      "disabled",
+      true,
+    );
+    await userEvent.click(
+      screen.getByRole("button", { name: "Apply variable" }),
+    );
+    await waitFor(() => {
+      expect(harness.paramsOf("environment.configuration.items.put")).toEqual([
+        expect.objectContaining({ key: "FOO", value: { value: null } }),
+      ]);
+    });
+  });
+
+  it("saves Unset as a mask even when the previous value was empty", async () => {
+    const item = configurationItem({
+      kind: "variable",
+      key: "GEMINI_API_KEY",
+      os: "any",
+      value: { value: "" },
+      revision: 3,
+    });
+    const harness = renderEditor(poolSource("editor"), {
+      "environment.configuration.items": () => ({ items: [item] }),
+      "environment.configuration.items.put": () => ({
+        outcome: "saved",
+        revision: 4,
+      }),
+    });
+    const action = await screen.findByRole("combobox", {
+      name: "Value for GEMINI_API_KEY action",
+    });
+    await userEvent.click(action);
+    await userEvent.click(await screen.findByRole("option", { name: "Unset" }));
+    fireEvent.blur(action);
+    await waitFor(() => {
+      expect(harness.paramsOf("environment.configuration.items.put")).toEqual([
+        {
+          environmentId: "env-a",
+          kind: "variable",
+          key: "GEMINI_API_KEY",
+          os: "any",
+          value: { value: null },
+          revision: 3,
           from: null,
         },
       ]);
@@ -556,7 +750,9 @@ describe("Variables and shells service variables", () => {
     expect(value.tagName).toBe("TEXTAREA");
     await userEvent.clear(value);
     await userEvent.type(value, "linux-after");
-    await userEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+    await userEvent.click(
+      within(dialog).getByRole("button", { name: "Save for this team" }),
+    );
 
     await waitFor(() => {
       expect(harness.paramsOf("environment.configuration.items.put")).toEqual([
@@ -609,7 +805,9 @@ describe("Variables and shells service variables", () => {
     });
     await userEvent.click(preview);
     const dialog = await screen.findByRole("dialog");
-    const save = within(dialog).getByRole("button", { name: "Save" });
+    const save = within(dialog).getByRole("button", {
+      name: "Save for this team",
+    });
     const remove = within(dialog).getByRole("button", {
       name: "Remove NODE_ENV",
     });
@@ -1178,91 +1376,6 @@ describe("Variables and shells service variables", () => {
     expect(puts).toHaveLength(1);
   });
 
-  it("forgets a refused rename reverted to its saved key and value after the row remounts", async () => {
-    const saved = configurationItem({
-      kind: "variable",
-      key: "NODE_ENV",
-      os: "any",
-      value: { value: "development" },
-      revision: 1,
-    });
-    const occupied = configurationItem({
-      kind: "variable",
-      key: "NEXT_ENV",
-      os: "any",
-      value: { value: "other" },
-      revision: 2,
-    });
-    let items = [saved, occupied];
-    const puts: unknown[] = [];
-    let resolvePutStarted: (value: void | PromiseLike<void>) => void = () => {
-      throw new Error("The mocked PUT handler has not started");
-    };
-    const putStarted = new Promise<void>((resolve) => {
-      resolvePutStarted = resolve;
-    });
-    const source = poolSource("editor");
-    const harness = mountTeamPage(source, {
-      "environment.configuration.items": () => ({ items }),
-    });
-    harness.cloudResponses.set(
-      "PUT /api/v3/environments/env-a/items/variable",
-      (request) => {
-        puts.push(request.body);
-        resolvePutStarted(undefined);
-        return authnAnswer(409, {
-          code: "revision_conflict",
-          current: {
-            kind: "variable",
-            key: "NEXT_ENV",
-            os: "any",
-            value: { value: "other" },
-            revision: 2,
-            updatedAt: 2,
-            writtenBy: { source: "live", hostId: null, hostName: null },
-          },
-        });
-      },
-    );
-    render(
-      <ConfigurationSourceContext.Provider value={source}>
-        <VariableEditor />
-      </ConfigurationSourceContext.Provider>,
-      { wrapper: harness.Wrapper },
-    );
-    const name = await screen.findByRole("textbox", {
-      name: "Name for NODE_ENV",
-    });
-    fireEvent.change(name, { target: { value: "NEXT_ENV" } });
-    fireEvent.blur(name);
-    await putStarted;
-    expect(puts).toHaveLength(1);
-    await waitFor(() => {
-      const heldName = screen.getByLabelText("Name for NODE_ENV");
-      expect(heldName).toHaveProperty("value", "NEXT_ENV");
-      expect(heldName).toHaveProperty("disabled", false);
-    });
-
-    const heldName = screen.getByLabelText("Name for NODE_ENV");
-    fireEvent.change(heldName, { target: { value: "NODE_ENV" } });
-    fireEvent.blur(heldName);
-    items = [configurationItem({ ...saved, revision: 2 }), occupied];
-    await act(async () => {
-      await harness.queryClient.refetchQueries();
-    });
-
-    await waitFor(() => {
-      const remounted = screen.getByLabelText("Name for NODE_ENV");
-      expect(remounted).not.toBe(heldName);
-      expect(remounted).toHaveProperty("value", "NODE_ENV");
-      expect(screen.getByLabelText("Value for NODE_ENV")).toHaveProperty(
-        "value",
-        "development",
-      );
-    });
-    expect(puts).toHaveLength(1);
-  });
-
   it("keeps a phone Remove sheet open while waiting and places refusal feedback inside it", async () => {
     const item = configurationItem({
       kind: "variable",
@@ -1337,13 +1450,16 @@ describe("Variables and shells service variables", () => {
       value: { value: "https://old.example" },
       revision: 7,
     });
-    const harness = renderProviderEditor({
-      "environment.configuration.items": () => ({ items: [item] }),
-      "environment.configuration.items.put": () => ({
-        outcome: "saved",
-        revision: 8,
-      }),
-    });
+    const harness = renderProviderEditor(
+      {
+        "environment.configuration.items": () => ({ items: [item] }),
+        "environment.configuration.items.put": () => ({
+          outcome: "saved",
+          revision: 8,
+        }),
+      },
+      undefined,
+    );
 
     const value = await screen.findByRole("textbox", {
       name: "Value for ANTHROPIC_BASE_URL",
@@ -1367,7 +1483,1106 @@ describe("Variables and shells service variables", () => {
     });
   });
 
-  it("renames a variable in one service write while preserving its value", async () => {
+  describe("a Claude Code variable under the old claude-code key form", () => {
+    const BASE_URL = "ANTHROPIC_BASE_URL";
+    const canonicalRow = configurationItem({
+      kind: "env_override",
+      key: `claude:${BASE_URL}`,
+      os: "any",
+      value: { value: "https://shadowed.example" },
+      revision: 4,
+    });
+    const oldFormRow = configurationItem({
+      kind: "env_override",
+      key: `claude-code:${BASE_URL}`,
+      os: "any",
+      value: { value: "https://winner.example" },
+      revision: 9,
+    });
+
+    interface MockClaudeEnvServer {
+      readonly harness: TeamPageHarness;
+      readonly puts: EnvironmentConfigurationItemPutRequest[];
+      readonly deletes: EnvironmentConfigurationItemDeleteRequest[];
+      readonly setItems: (
+        next: readonly EnvironmentConfigurationItem[],
+      ) => void;
+      readonly getItems: () => readonly EnvironmentConfigurationItem[];
+      readonly failNextPut: () => void;
+      readonly failNextDelete: () => void;
+      readonly holdNextRead: () => {
+        readonly entered: Promise<void>;
+        readonly release: () => void;
+      };
+      readonly holdNextDelete: () => {
+        readonly entered: Promise<void>;
+        readonly release: () => void;
+      };
+    }
+
+    function renderClaudeEnvServer(
+      initialItems: readonly EnvironmentConfigurationItem[],
+      onOutcome:
+        | ((result: EnvironmentConfigurationItemWriteResponse) => void)
+        | undefined,
+    ): MockClaudeEnvServer {
+      let items = [...initialItems];
+      let revisionCounter = items.reduce(
+        (max, item) => Math.max(max, item.revision),
+        0,
+      );
+      const puts: EnvironmentConfigurationItemPutRequest[] = [];
+      const deletes: EnvironmentConfigurationItemDeleteRequest[] = [];
+      let shouldFailNextPut = false;
+      let shouldFailNextDelete = false;
+      let nextReadGate: {
+        readonly signalEntered: () => void;
+        readonly promise: Promise<void>;
+      } | null = null;
+      let nextDeleteGate: {
+        readonly signalEntered: () => void;
+        readonly promise: Promise<void>;
+      } | null = null;
+
+      const source = poolSource("editor");
+      const harness = mountTeamPage(source, {});
+
+      harness.cloudResponses.set(
+        "GET /api/v3/environments/env-a/items",
+        async (request) => {
+          const kind = new URL(request.url).searchParams.get("kind");
+          const gate = kind === "env_override" ? nextReadGate : null;
+          if (gate !== null) {
+            nextReadGate = null;
+            gate.signalEntered();
+            await gate.promise;
+          }
+          return authnAnswer(200, {
+            items:
+              kind === null
+                ? [...items]
+                : items.filter((item) => item.kind === kind),
+          });
+        },
+      );
+
+      harness.cloudResponses.set(
+        "PUT /api/v3/environments/env-a/items/env_override",
+        (request) => {
+          const body =
+            request.body === null
+              ? {}
+              : z.record(z.string(), z.unknown()).parse(request.body);
+          const params = environmentConfigurationItemPutRequestSchema.parse({
+            environmentId: "env-a",
+            kind: "env_override",
+            ...body,
+          });
+          puts.push(params);
+          if (shouldFailNextPut) {
+            shouldFailNextPut = false;
+            return authnAnswer(500, { code: "internal" });
+          }
+          const existing = items.find(
+            (item) =>
+              item.kind === "env_override" &&
+              item.key === params.key &&
+              sameConfigurationOs(item.os, params.os),
+          );
+          if (existing === undefined) {
+            if (params.revision !== null) {
+              return authnAnswer(409, {
+                code: "revision_conflict",
+                current: null,
+              });
+            }
+            const revision = ++revisionCounter;
+            items = [
+              ...items,
+              configurationItem({
+                kind: "env_override",
+                key: params.key,
+                os: params.os,
+                value: params.value,
+                revision,
+              }),
+            ];
+            return authnAnswer(200, {
+              item: null,
+              replayed: false,
+              revision,
+            });
+          }
+          if (params.revision !== existing.revision) {
+            return authnAnswer(409, {
+              code: "revision_conflict",
+              current: existing,
+            });
+          }
+          const revision = ++revisionCounter;
+          const updated: EnvironmentConfigurationItem = {
+            ...existing,
+            value: params.value,
+            revision,
+            updatedAt: existing.updatedAt + 1,
+          };
+          items = items.map((item) => (item === existing ? updated : item));
+          return authnAnswer(200, { item: null, replayed: false, revision });
+        },
+      );
+
+      harness.cloudResponses.set(
+        "DELETE /api/v3/environments/env-a/items/env_override",
+        async (request) => {
+          const body =
+            request.body === null
+              ? {}
+              : z.record(z.string(), z.unknown()).parse(request.body);
+          const params = environmentConfigurationItemDeleteRequestSchema.parse({
+            environmentId: "env-a",
+            kind: "env_override",
+            ...body,
+          });
+          deletes.push(params);
+          const gate = nextDeleteGate;
+          if (gate !== null) {
+            nextDeleteGate = null;
+            gate.signalEntered();
+            await gate.promise;
+          }
+          if (shouldFailNextDelete) {
+            shouldFailNextDelete = false;
+            return authnAnswer(500, { code: "internal" });
+          }
+          const existing = items.find(
+            (item) =>
+              item.kind === "env_override" &&
+              item.key === params.key &&
+              sameConfigurationOs(item.os, params.os),
+          );
+          if (existing === undefined || params.revision !== existing.revision) {
+            return authnAnswer(409, {
+              code: "revision_conflict",
+              current: existing ?? null,
+            });
+          }
+          const scope =
+            existing.os === "any" || existing.os === null ? null : existing.os;
+          const targetCanonical = canonicalEnvOverrideKey(existing.key);
+          items = items.filter((item) => {
+            if (item === existing) return false;
+            if (
+              item.kind !== "env_override" ||
+              canonicalEnvOverrideKey(item.key) !== targetCanonical ||
+              !sameConfigurationOs(item.os, existing.os)
+            ) {
+              return true;
+            }
+            return (
+              chooseEnvOverrideRow([existing, item], scope)?.key === item.key
+            );
+          });
+          const revision = ++revisionCounter;
+          return authnAnswer(200, { item: null, replayed: false, revision });
+        },
+      );
+
+      render(
+        <ConfigurationSourceContext.Provider value={source}>
+          <ProviderVariableEditor onOutcome={onOutcome ?? (() => undefined)} />
+        </ConfigurationSourceContext.Provider>,
+        { wrapper: harness.Wrapper },
+      );
+
+      const createGate = () => {
+        const entered = Promise.withResolvers<void>();
+        const release = Promise.withResolvers<void>();
+        return {
+          gate: {
+            signalEntered: () => entered.resolve(),
+            promise: release.promise,
+          },
+          control: {
+            entered: entered.promise,
+            release: () => release.resolve(),
+          },
+        };
+      };
+
+      return {
+        harness,
+        puts,
+        deletes,
+        setItems: (next) => {
+          items = [...next];
+          revisionCounter = items.reduce(
+            (max, item) => Math.max(max, item.revision),
+            revisionCounter,
+          );
+        },
+        getItems: () => [...items],
+        failNextPut: () => {
+          shouldFailNextPut = true;
+        },
+        failNextDelete: () => {
+          shouldFailNextDelete = true;
+        },
+        holdNextRead: () => {
+          const { gate, control } = createGate();
+          nextReadGate = gate;
+          return control;
+        },
+        holdNextDelete: () => {
+          const { gate, control } = createGate();
+          nextDeleteGate = gate;
+          return control;
+        },
+      };
+    }
+
+    it("shows an old-form variable once and edits it at its stored key and revision", async () => {
+      const harness = renderProviderEditor(
+        {
+          "environment.configuration.items": () => ({ items: [oldFormRow] }),
+          "environment.configuration.items.put": () => ({
+            outcome: "saved",
+            revision: 10,
+          }),
+        },
+        undefined,
+      );
+
+      const value = await screen.findByRole("textbox", {
+        name: `Value for ${BASE_URL}`,
+      });
+      await userEvent.clear(value);
+      await userEvent.type(value, "https://new.example");
+      fireEvent.blur(value);
+
+      await waitFor(() => {
+        expect(harness.paramsOf("environment.configuration.items.put")).toEqual(
+          [
+            expect.objectContaining({
+              key: `claude-code:${BASE_URL}`,
+              revision: 9,
+              value: { value: "https://new.example" },
+            }),
+          ],
+        );
+      });
+    });
+
+    it("shows both key forms at one OS once, as the higher revision, and edits that row", async () => {
+      const harness = renderProviderEditor(
+        {
+          "environment.configuration.items": () => ({
+            items: [canonicalRow, oldFormRow],
+          }),
+          "environment.configuration.items.put": () => ({
+            outcome: "saved",
+            revision: 10,
+          }),
+        },
+        undefined,
+      );
+
+      const value = await screen.findByRole("textbox", {
+        name: `Value for ${BASE_URL}`,
+      });
+      expect(value).toHaveProperty("value", "https://winner.example");
+      await userEvent.clear(value);
+      await userEvent.type(value, "https://new.example");
+      fireEvent.blur(value);
+
+      await waitFor(() => {
+        expect(harness.paramsOf("environment.configuration.items.put")).toEqual(
+          [
+            expect.objectContaining({
+              key: `claude-code:${BASE_URL}`,
+              revision: 9,
+            }),
+          ],
+        );
+      });
+    });
+
+    it("sends one delete for the winning row when both key forms exist", async () => {
+      let items = [canonicalRow, oldFormRow];
+      const harness = renderProviderEditor(
+        {
+          "environment.configuration.items": () => ({ items }),
+          "environment.configuration.items.delete": (params) => {
+            const target = canonicalEnvOverrideKey(params.key);
+            items = items.filter(
+              (item) => canonicalEnvOverrideKey(item.key) !== target,
+            );
+            return { outcome: "saved", revision: 10 };
+          },
+        },
+        undefined,
+      );
+
+      await userEvent.click(
+        await screen.findByRole("button", { name: `Remove ${BASE_URL}` }),
+      );
+
+      await waitFor(() => {
+        expect(
+          screen.queryByRole("textbox", { name: `Value for ${BASE_URL}` }),
+        ).toBeNull();
+      });
+      expect(
+        harness.paramsOf("environment.configuration.items.delete"),
+      ).toEqual([
+        expect.objectContaining({
+          key: `claude-code:${BASE_URL}`,
+          os: "any",
+          revision: 9,
+        }),
+      ]);
+      expect(items).toEqual([]);
+    });
+
+    it("sends add of a shown old-form name to the stored key, attaches the conflict draft, and saves at its revision", async () => {
+      const existingRow = configurationItem({
+        kind: "env_override",
+        key: `claude-code:${BASE_URL}`,
+        os: "any",
+        value: { value: "https://old.example" },
+        revision: 7,
+      });
+      const onOutcome =
+        vi.fn<(result: EnvironmentConfigurationItemWriteResponse) => void>();
+      const server = renderClaudeEnvServer([existingRow], onOutcome);
+
+      await userEvent.click(
+        await screen.findByRole("button", { name: "Add a variable" }),
+      );
+      await userEvent.type(
+        screen.getByLabelText("New variable name"),
+        BASE_URL,
+      );
+      await userEvent.type(
+        screen.getByLabelText("New variable value"),
+        "https://draft.example",
+      );
+      await userEvent.click(
+        screen.getByRole("button", { name: "Apply variable" }),
+      );
+
+      await waitFor(() => {
+        expect(onOutcome).toHaveBeenCalledExactlyOnceWith({
+          outcome: "conflict",
+          current: {
+            revision: 7,
+            changedBy: null,
+            changedAt: existingRow.updatedAt,
+          },
+          refusedAt: "key",
+          movedTo: null,
+        });
+      });
+      expect(server.puts).toMatchObject([
+        {
+          key: `claude-code:${BASE_URL}`,
+          os: "any",
+          revision: null,
+          value: { value: "https://draft.example" },
+        },
+      ]);
+      expect(screen.queryByLabelText("New variable name")).toBeNull();
+      const rowValue = screen.getByRole("textbox", {
+        name: `Value for ${BASE_URL}`,
+      });
+      expect(rowValue).toHaveProperty("value", "https://draft.example");
+
+      fireEvent.blur(rowValue);
+
+      await waitFor(() => {
+        expect(server.puts).toHaveLength(2);
+      });
+      expect(server.puts[1]).toMatchObject({
+        environmentId: "env-a",
+        kind: "env_override",
+        key: `claude-code:${BASE_URL}`,
+        os: "any",
+        value: { value: "https://draft.example" },
+        revision: 7,
+      });
+      await waitFor(() => {
+        expect(onOutcome).toHaveBeenNthCalledWith(2, {
+          outcome: "saved",
+          revision: 8,
+          refusedAt: null,
+          movedTo: null,
+        });
+      });
+      expect(server.getItems()).toMatchObject([
+        {
+          key: `claude-code:${BASE_URL}`,
+          revision: 8,
+          value: { value: "https://draft.example" },
+        },
+      ]);
+    });
+
+    it("attaches the conflict draft to the visible old-form winner when both forms exist, then saves at its revision", async () => {
+      const onOutcome =
+        vi.fn<(result: EnvironmentConfigurationItemWriteResponse) => void>();
+      const server = renderClaudeEnvServer(
+        [canonicalRow, oldFormRow],
+        onOutcome,
+      );
+
+      await userEvent.click(
+        await screen.findByRole("button", { name: "Add a variable" }),
+      );
+      await userEvent.type(
+        screen.getByLabelText("New variable name"),
+        BASE_URL,
+      );
+      await userEvent.type(
+        screen.getByLabelText("New variable value"),
+        "https://draft.example",
+      );
+      await userEvent.click(
+        screen.getByRole("button", { name: "Apply variable" }),
+      );
+
+      await waitFor(() => {
+        expect(onOutcome).toHaveBeenCalledExactlyOnceWith({
+          outcome: "conflict",
+          current: {
+            revision: 9,
+            changedBy: null,
+            changedAt: oldFormRow.updatedAt,
+          },
+          refusedAt: "key",
+          movedTo: null,
+        });
+      });
+      expect(server.puts).toMatchObject([
+        {
+          key: `claude-code:${BASE_URL}`,
+          os: "any",
+          revision: null,
+          value: { value: "https://draft.example" },
+        },
+      ]);
+      expect(screen.queryByLabelText("New variable name")).toBeNull();
+      const rowValue = screen.getByRole("textbox", {
+        name: `Value for ${BASE_URL}`,
+      });
+      expect(rowValue).toHaveProperty("value", "https://draft.example");
+
+      fireEvent.blur(rowValue);
+
+      await waitFor(() => {
+        expect(server.puts).toHaveLength(2);
+      });
+      expect(server.puts[1]).toMatchObject({
+        key: `claude-code:${BASE_URL}`,
+        os: "any",
+        revision: 9,
+        value: { value: "https://draft.example" },
+      });
+      await waitFor(() => {
+        expect(onOutcome).toHaveBeenNthCalledWith(2, {
+          outcome: "saved",
+          revision: 10,
+          refusedAt: null,
+          movedTo: null,
+        });
+      });
+    });
+
+    it("keeps a failed edit and its error on screen when a later save under the other form takes over, then hits conflict before saving", async () => {
+      const edited = configurationItem({
+        kind: "env_override",
+        key: `claude-code:${BASE_URL}`,
+        os: "any",
+        value: { value: "https://old.example" },
+        revision: 4,
+      });
+      const later = configurationItem({
+        kind: "env_override",
+        key: `claude:${BASE_URL}`,
+        os: "any",
+        value: { value: "https://later.example" },
+        revision: 5,
+      });
+      const alsoLater = configurationItem({
+        kind: "env_override",
+        key: "claude:ALSO_LATER",
+        os: "any",
+        value: { value: "yes" },
+        revision: 5,
+      });
+      const onOutcome =
+        vi.fn<(result: EnvironmentConfigurationItemWriteResponse) => void>();
+      const server = renderClaudeEnvServer([edited], onOutcome);
+      server.failNextPut();
+      const valueInput = (): HTMLElement =>
+        screen.getByRole("textbox", { name: `Value for ${BASE_URL}` });
+
+      await screen.findByRole("textbox", { name: `Value for ${BASE_URL}` });
+      fireEvent.change(valueInput(), {
+        target: { value: "https://draft.example" },
+      });
+      fireEvent.blur(valueInput());
+      await waitFor(() => expect(server.puts).toHaveLength(1));
+      await screen.findByRole("alert");
+
+      server.setItems([edited, later, alsoLater]);
+      await server.harness.queryClient.refetchQueries();
+      await screen.findByRole("textbox", { name: "Value for ALSO_LATER" });
+
+      expect(valueInput()).toHaveProperty("value", "https://draft.example");
+      expect(
+        screen.getAllByRole("textbox", { name: `Value for ${BASE_URL}` }),
+      ).toHaveLength(1);
+      expect(screen.getByRole("alert").textContent).not.toBe("");
+
+      fireEvent.blur(valueInput());
+      await waitFor(() =>
+        expect(onOutcome).toHaveBeenCalledExactlyOnceWith({
+          outcome: "conflict",
+          current: {
+            revision: 5,
+            changedBy: null,
+            changedAt: later.updatedAt,
+          },
+          refusedAt: "key",
+          movedTo: null,
+        }),
+      );
+      expect(server.puts).toHaveLength(2);
+      expect(valueInput()).toHaveProperty("value", "https://draft.example");
+
+      fireEvent.blur(valueInput());
+      await waitFor(() => expect(server.puts).toHaveLength(3));
+      expect(server.puts).toMatchObject([
+        { key: `claude-code:${BASE_URL}`, revision: 4 },
+        { key: `claude:${BASE_URL}`, revision: 4 },
+        {
+          key: `claude:${BASE_URL}`,
+          revision: 5,
+          value: { value: "https://draft.example" },
+        },
+      ]);
+      await waitFor(() => {
+        expect(onOutcome).toHaveBeenNthCalledWith(2, {
+          outcome: "saved",
+          revision: 6,
+          refusedAt: null,
+          movedTo: null,
+        });
+      });
+    });
+
+    it("commits an unsubmitted edit on row unmount to the canonical key at the typed revision when the other name takes over", async () => {
+      const initial = configurationItem({
+        kind: "env_override",
+        key: "claude-code:X",
+        os: "any",
+        value: { value: "old" },
+        revision: 4,
+      });
+      const later = configurationItem({
+        kind: "env_override",
+        key: "claude:X",
+        os: "any",
+        value: { value: "later" },
+        revision: 5,
+      });
+      const onOutcome =
+        vi.fn<(result: EnvironmentConfigurationItemWriteResponse) => void>();
+      const server = renderClaudeEnvServer([initial], onOutcome);
+      const valueInput = (): HTMLElement =>
+        screen.getByRole("textbox", { name: "Value for X" });
+
+      await screen.findByRole("textbox", { name: "Value for X" });
+      await userEvent.clear(valueInput());
+      await userEvent.type(valueInput(), "typed-draft");
+
+      server.setItems([initial, later]);
+      await server.harness.queryClient.refetchQueries();
+
+      await waitFor(() => {
+        expect(onOutcome).toHaveBeenCalledExactlyOnceWith({
+          outcome: "conflict",
+          current: {
+            revision: 5,
+            changedBy: null,
+            changedAt: later.updatedAt,
+          },
+          refusedAt: "key",
+          movedTo: null,
+        });
+      });
+      expect(server.puts).toMatchObject([
+        {
+          key: "claude:X",
+          os: "any",
+          revision: 4,
+          value: { value: "typed-draft" },
+        },
+      ]);
+      expect(server.getItems()).toContainEqual(later);
+      expect(valueInput()).toHaveProperty("value", "typed-draft");
+
+      fireEvent.blur(valueInput());
+
+      await waitFor(() => expect(server.puts).toHaveLength(2));
+      expect(server.puts[1]).toMatchObject({
+        key: "claude:X",
+        os: "any",
+        revision: 5,
+        value: { value: "typed-draft" },
+      });
+      await waitFor(() => {
+        expect(onOutcome).toHaveBeenNthCalledWith(2, {
+          outcome: "saved",
+          revision: 6,
+          refusedAt: null,
+          movedTo: null,
+        });
+      });
+    });
+
+    it("reconciles an accepted edit whose readback shows the other name took over at a higher revision", async () => {
+      const initial = configurationItem({
+        kind: "env_override",
+        key: "claude-code:X",
+        os: "any",
+        value: { value: "old" },
+        revision: 4,
+      });
+      const server = renderClaudeEnvServer([initial], undefined);
+      const valueInput = (): HTMLElement =>
+        screen.getByRole("textbox", { name: "Value for X" });
+
+      await screen.findByRole("textbox", { name: "Value for X" });
+      await userEvent.clear(valueInput());
+      await userEvent.type(valueInput(), "edited");
+      const readback = server.holdNextRead();
+      fireEvent.blur(valueInput());
+
+      await readback.entered;
+      expect(
+        await screen.findByText("Saved. Checking latest settings…"),
+      ).toBeTruthy();
+      expect(valueInput()).toHaveProperty("disabled", true);
+
+      const editedAtRev5 = configurationItem({
+        ...initial,
+        value: { value: "edited" },
+        revision: 5,
+      });
+      const otherAtRev6 = configurationItem({
+        kind: "env_override",
+        key: "claude:X",
+        os: "any",
+        value: { value: "other" },
+        revision: 6,
+      });
+      server.setItems([editedAtRev5, otherAtRev6]);
+      readback.release();
+
+      await waitFor(() => {
+        expect(screen.getByRole("status").textContent).toBe(
+          "Saved. These settings changed again.",
+        );
+      });
+      expect(valueInput()).toHaveProperty("value", "other");
+      expect(valueInput()).toHaveProperty("disabled", false);
+      expect(
+        screen.getByRole("button", { name: "Add a variable" }),
+      ).toHaveProperty("disabled", false);
+    });
+
+    it("reconciles a pending remove when a higher-revision other-name row survives at a lower revision than the delete commit", async () => {
+      const initial = configurationItem({
+        kind: "env_override",
+        key: "claude-code:X",
+        os: "any",
+        value: { value: "old" },
+        revision: 4,
+      });
+      const survivor = configurationItem({
+        kind: "env_override",
+        key: "claude:X",
+        os: "any",
+        value: { value: "other" },
+        revision: 5,
+      });
+      const server = renderClaudeEnvServer([initial], undefined);
+      await screen.findByRole("textbox", { name: "Value for X" });
+
+      const heldDelete = server.holdNextDelete();
+      await userEvent.click(screen.getByRole("button", { name: "Remove X" }));
+      await heldDelete.entered;
+
+      server.setItems([initial, survivor]);
+      await server.harness.queryClient.refetchQueries();
+      await waitFor(() => {
+        expect(
+          screen.getByRole("textbox", { name: "Value for X" }),
+        ).toHaveProperty("value", "other");
+      });
+      expect(screen.getByRole("status").textContent).toContain("Removing");
+
+      heldDelete.release();
+
+      await waitFor(() => {
+        expect(screen.getByRole("status").textContent).toBe(
+          "Removed. These settings changed again.",
+        );
+      });
+      const rowValue = screen.getByRole("textbox", { name: "Value for X" });
+      expect(rowValue).toHaveProperty("value", "other");
+      expect(rowValue).toHaveProperty("disabled", false);
+      expect(
+        screen.getByRole("button", { name: "Add a variable" }),
+      ).toHaveProperty("disabled", false);
+      expect(server.deletes).toMatchObject([
+        { key: "claude-code:X", os: "any", revision: 4 },
+      ]);
+      expect(server.getItems()).toEqual([survivor]);
+    });
+
+    it("keeps a failed remove error visible when the other name takes over, then removes at the new key and revision", async () => {
+      const initial = configurationItem({
+        kind: "env_override",
+        key: "claude-code:X",
+        os: "any",
+        value: { value: "old" },
+        revision: 4,
+      });
+      const later = configurationItem({
+        kind: "env_override",
+        key: "claude:X",
+        os: "any",
+        value: { value: "later" },
+        revision: 5,
+      });
+      const server = renderClaudeEnvServer([initial], undefined);
+      await screen.findByRole("textbox", { name: "Value for X" });
+
+      server.failNextDelete();
+      await userEvent.click(screen.getByRole("button", { name: "Remove X" }));
+      await screen.findByRole("alert");
+
+      server.setItems([initial, later]);
+      await server.harness.queryClient.refetchQueries();
+      await waitFor(() => {
+        expect(
+          screen.getByRole("textbox", { name: "Value for X" }),
+        ).toHaveProperty("value", "later");
+      });
+      const row = screen
+        .getByRole("textbox", { name: "Value for X" })
+        .closest("li");
+      expect(row).not.toBeNull();
+      if (row === null) throw new Error("X row is missing");
+      expect(within(row).getByRole("alert").textContent).not.toBe("");
+
+      await userEvent.click(screen.getByRole("button", { name: "Remove X" }));
+
+      await waitFor(() => {
+        expect(
+          screen.queryByRole("textbox", { name: "Value for X" }),
+        ).toBeNull();
+      });
+      expect(server.deletes).toMatchObject([
+        { key: "claude-code:X", os: "any", revision: 4 },
+        { key: "claude:X", os: "any", revision: 5 },
+      ]);
+      expect(server.getItems()).toEqual([]);
+    });
+
+    it("sends remove on a row overtaken after a failed edit to the canonical key at the held revision, then removes both on retry", async () => {
+      const initial = configurationItem({
+        kind: "env_override",
+        key: "claude-code:X",
+        os: "any",
+        value: { value: "old" },
+        revision: 4,
+      });
+      const later = configurationItem({
+        kind: "env_override",
+        key: "claude:X",
+        os: "any",
+        value: { value: "later" },
+        revision: 5,
+      });
+      const alsoLater = configurationItem({
+        kind: "env_override",
+        key: "claude:ALSO_LATER",
+        os: "any",
+        value: { value: "yes" },
+        revision: 5,
+      });
+      const onOutcome =
+        vi.fn<(result: EnvironmentConfigurationItemWriteResponse) => void>();
+      const server = renderClaudeEnvServer([initial], onOutcome);
+      server.failNextPut();
+
+      const valueInput = await screen.findByRole("textbox", {
+        name: "Value for X",
+      });
+      fireEvent.change(valueInput, { target: { value: "draft-val" } });
+      fireEvent.blur(valueInput);
+      await waitFor(() => expect(server.puts).toHaveLength(1));
+      await screen.findByRole("alert");
+
+      server.setItems([initial, later, alsoLater]);
+      await server.harness.queryClient.refetchQueries();
+      await screen.findByRole("textbox", { name: "Value for ALSO_LATER" });
+      expect(screen.getByRole("alert")).toBeTruthy();
+
+      await userEvent.click(screen.getByRole("button", { name: "Remove X" }));
+      await waitFor(() => {
+        expect(onOutcome).toHaveBeenCalledExactlyOnceWith({
+          outcome: "conflict",
+          current: {
+            revision: 5,
+            changedBy: null,
+            changedAt: later.updatedAt,
+          },
+          refusedAt: "key",
+        });
+      });
+      expect(server.deletes).toMatchObject([
+        { key: "claude:X", os: "any", revision: 4 },
+      ]);
+      expect(server.getItems()).toEqual([initial, later, alsoLater]);
+
+      await userEvent.click(screen.getByRole("button", { name: "Remove X" }));
+      await waitFor(() => {
+        expect(
+          screen.queryByRole("textbox", { name: "Value for X" }),
+        ).toBeNull();
+      });
+      expect(server.deletes).toMatchObject([
+        { key: "claude:X", os: "any", revision: 4 },
+        { key: "claude:X", os: "any", revision: 5 },
+      ]);
+      expect(server.getItems()).toEqual([alsoLater]);
+      expect(onOutcome).toHaveBeenNthCalledWith(2, {
+        outcome: "saved",
+        revision: 6,
+        refusedAt: null,
+      });
+    });
+
+    it("allows adding the same Claude Code variable name at a different OS under claude:", async () => {
+      const existingRow = configurationItem({
+        kind: "env_override",
+        key: `claude-code:${BASE_URL}`,
+        os: "any",
+        value: { value: "https://any.example" },
+        revision: 7,
+      });
+      const onOutcome =
+        vi.fn<(result: EnvironmentConfigurationItemWriteResponse) => void>();
+      const harness = renderProviderEditor(
+        {
+          "environment.configuration.items": () => ({ items: [existingRow] }),
+          "environment.configuration.items.put": () => ({
+            outcome: "saved",
+            revision: 8,
+          }),
+        },
+        onOutcome,
+      );
+
+      await screen.findByRole("textbox", { name: `Value for ${BASE_URL}` });
+      await userEvent.click(
+        screen.getByRole("combobox", { name: "Operating system" }),
+      );
+      await userEvent.click(
+        await screen.findByRole("option", { name: "Linux" }),
+      );
+      await userEvent.click(
+        await screen.findByRole("button", { name: "Add a variable" }),
+      );
+      await userEvent.type(
+        screen.getByLabelText("New variable name"),
+        BASE_URL,
+      );
+      await userEvent.type(
+        screen.getByLabelText("New variable value"),
+        "https://linux.example",
+      );
+      await userEvent.click(
+        screen.getByRole("button", { name: "Apply variable" }),
+      );
+
+      await waitFor(() => {
+        expect(harness.paramsOf("environment.configuration.items.put")).toEqual(
+          [
+            {
+              environmentId: "env-a",
+              kind: "env_override",
+              key: `claude:${BASE_URL}`,
+              os: "linux",
+              value: { value: "https://linux.example" },
+              revision: null,
+              from: null,
+            },
+          ],
+        );
+      });
+      expect(onOutcome).toHaveBeenCalledWith({
+        outcome: "saved",
+        revision: 8,
+        refusedAt: null,
+        movedTo: null,
+      });
+    });
+  });
+
+  describe("switching environments in place", () => {
+    it("commits an unsubmitted provider variable edit on environment switch to env-a's stored key and revision", async () => {
+      const itemA = configurationItem({
+        kind: "env_override",
+        key: "claude-code:X",
+        os: "any",
+        value: { value: "from-a" },
+        revision: 4,
+      });
+      const itemB = configurationItem({
+        kind: "env_override",
+        key: "claude:X",
+        os: "any",
+        value: { value: "from-b" },
+        revision: 7,
+      });
+      const harness = mountTeamPage(poolSource("editor"), {
+        "environment.configuration.items": ({ environmentId }) => ({
+          items: environmentId === "env-a" ? [itemA] : [itemB],
+        }),
+        "environment.configuration.items.put": () => ({
+          outcome: "saved",
+          revision: 5,
+        }),
+      });
+      render(
+        <EnvironmentSwitchSource>
+          <ProviderVariableEditor onOutcome={() => undefined} />
+        </EnvironmentSwitchSource>,
+        { wrapper: harness.Wrapper },
+      );
+
+      const valueInput = await screen.findByRole("textbox", {
+        name: "Value for X",
+      });
+      expect(valueInput).toHaveProperty("value", "from-a");
+      await userEvent.clear(valueInput);
+      await userEvent.type(valueInput, "typed-for-a");
+      expect(harness.paramsOf("environment.configuration.items.put")).toEqual(
+        [],
+      );
+
+      fireEvent.click(
+        screen.getByRole("button", {
+          name: "Switch environment",
+          hidden: true,
+        }),
+      );
+
+      await waitFor(() => {
+        expect(
+          screen.getByRole("textbox", { name: "Value for X" }),
+        ).toHaveProperty("value", "from-b");
+      });
+      await waitFor(() => {
+        expect(harness.paramsOf("environment.configuration.items.put")).toEqual(
+          [
+            {
+              environmentId: "env-a",
+              kind: "env_override",
+              key: "claude-code:X",
+              os: "any",
+              value: { value: "typed-for-a" },
+              revision: 4,
+              from: null,
+            },
+          ],
+        );
+      });
+    });
+
+    it("sends no further put for a held refused service variable draft when switching from env-a to env-b", async () => {
+      const itemA = configurationItem({
+        kind: "variable",
+        key: "X",
+        os: "any",
+        value: { value: "from-a" },
+        revision: 4,
+      });
+      const itemB = configurationItem({
+        kind: "variable",
+        key: "X_IN_B",
+        os: "any",
+        value: { value: "from-b" },
+        revision: 2,
+      });
+      const harness = mountTeamPage(poolSource("editor"), {
+        "environment.configuration.items": ({ environmentId }) => ({
+          items: environmentId === "env-a" ? [itemA] : [itemB],
+        }),
+        "environment.configuration.items.put": () => {
+          throw new Error("write refused");
+        },
+      });
+      render(
+        <EnvironmentSwitchSource>
+          <VariableEditor />
+        </EnvironmentSwitchSource>,
+        { wrapper: harness.Wrapper },
+      );
+
+      // The second save is typed on the row that already shows the held draft.
+      const refused = ["first-draft", "second-draft"];
+      for (const [index, value] of refused.entries()) {
+        const input = await screen.findByRole("textbox", {
+          name: "Value for X",
+        });
+        fireEvent.change(input, { target: { value } });
+        fireEvent.blur(input);
+        await waitFor(() => {
+          expect(
+            harness.paramsOf("environment.configuration.items.put"),
+          ).toHaveLength(index + 1);
+        });
+        await screen.findByRole("alert");
+      }
+
+      fireEvent.click(
+        screen.getByRole("button", {
+          name: "Switch environment",
+          hidden: true,
+        }),
+      );
+
+      await screen.findByRole("textbox", { name: "Value for X_IN_B" });
+      expect(harness.paramsOf("environment.configuration.items.put")).toEqual(
+        refused.map((value) => ({
+          environmentId: "env-a",
+          kind: "variable",
+          key: "X",
+          os: "any",
+          value: { value },
+          revision: 4,
+          from: null,
+        })),
+      );
+    });
+  });
+
+  it("locks the Name input on saved variables while keeping new draft row names editable", async () => {
     const item = configurationItem({
       kind: "variable",
       key: "OLD_NAME",
@@ -1377,30 +2592,20 @@ describe("Variables and shells service variables", () => {
     });
     const harness = renderEditor(poolSource("editor"), {
       "environment.configuration.items": () => ({ items: [item] }),
-      "environment.configuration.items.put": () => ({
-        outcome: "saved",
-        revision: 5,
-      }),
     });
     const name = await screen.findByRole("textbox", {
       name: "Name for OLD_NAME",
     });
-    fireEvent.change(name, { target: { value: "NEW_NAME" } });
-    fireEvent.blur(name);
+    expect(name).toHaveProperty("disabled", true);
+    expect(harness.paramsOf("environment.configuration.items.put")).toEqual([]);
 
-    await waitFor(() => {
-      expect(harness.paramsOf("environment.configuration.items.put")).toEqual([
-        {
-          environmentId: "env-a",
-          kind: "variable",
-          key: "NEW_NAME",
-          os: "any",
-          value: { value: "keep-me" },
-          revision: null,
-          from: { key: "OLD_NAME", os: "any", revision: 4 },
-        },
-      ]);
+    await userEvent.click(
+      screen.getByRole("button", { name: "Add a variable" }),
+    );
+    const draftName = screen.getByRole("textbox", {
+      name: "New variable name",
     });
+    expect(draftName).toHaveProperty("disabled", false);
   });
 
   it("shows a Viewer the listed value without variable write controls", async () => {
@@ -1490,7 +2695,9 @@ describe("Variables and shells service variables", () => {
       name: "Shell path",
     });
     fireEvent.change(shellPath, { target: { value: "/bin/fish" } });
-    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    await userEvent.click(
+      screen.getByRole("button", { name: "Save for this team" }),
+    );
 
     await waitFor(() => {
       expect(harness.paramsOf("environment.configuration.items.put")).toEqual([
@@ -1571,12 +2778,13 @@ describe("Variables and shells service variables", () => {
       name: "Shell path",
     });
     expect(shellPath).toHaveProperty("value", "");
-    expect(screen.getByRole("button", { name: "Save" })).toHaveProperty(
-      "disabled",
-      true,
-    );
+    expect(
+      screen.getByRole("button", { name: "Save for this team" }),
+    ).toHaveProperty("disabled", true);
     fireEvent.change(shellPath, { target: { value: "/bin/fish" } });
-    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    await userEvent.click(
+      screen.getByRole("button", { name: "Save for this team" }),
+    );
 
     await waitFor(() => {
       expect(harness.paramsOf("environment.configuration.items.put")).toEqual([

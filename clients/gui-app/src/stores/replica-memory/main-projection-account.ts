@@ -1,3 +1,4 @@
+import { rowsOrigin } from "@/stores/epics/open-epic/runtime/changed-rows";
 import {
   estimatedStringBytesFromWidth,
   retainedValueSize,
@@ -16,7 +17,18 @@ function hasShortJsonEscape(code: number): boolean {
   );
 }
 
+// Printable ASCII other than `"` and `\` is one JSON byte per character, so
+// a string made only of it (ids, field names, most titles) needs no per-code
+// walk. The result is the walk's.
+const PLAIN_JSON_ASCII = /^[\x20\x21\x23-\x5b\x5d-\x7e]*$/;
+
 function stringSize(value: string): RetainedValueSize {
+  if (PLAIN_JSON_ASCII.test(value)) {
+    return {
+      rawBytes: value.length + 2,
+      estimatedHeapBytes: estimatedStringBytesFromWidth(value.length, 1),
+    };
+  }
   let rawBytes = 2;
   let width: 1 | 2 = 1;
   for (let index = 0; index < value.length; index += 1) {
@@ -65,12 +77,15 @@ interface TrackedValue {
   readonly primitiveSize: RetainedValueSize | null;
 }
 
+/** With more rows replaced, a table is counted anew: finding each costs more. */
+const MAX_REPLACED_ROWS = 64;
+
 interface ObjectNode {
   // A cached node measures only its own container, keys, and primitive fields.
   // Child objects are charged separately so aliases anywhere in the graph
   // contribute once, even when distinct top-level slices share rows.
   readonly ownSize: RetainedValueSize;
-  readonly children: readonly object[];
+  readonly children: readonly ObjectNode[];
   // JSON emits every reference, even when the heap shares its target.
   serializedRawBytes: number;
   references: number;
@@ -101,13 +116,51 @@ export function createMainProjectionAccount(): {
     return size;
   };
 
-  const nodeFor = (
+  /**
+   * The node of a table that says which rows it replaced: its other rows, its
+   * keys and its own size are those of the table it was made from.
+   */
+  const derivedNode = (
+    value: object,
+    keySizes: Map<string, number>,
+  ): ObjectNode | null => {
+    const origin = rowsOrigin(value);
+    if (origin === null || origin.changed.length > MAX_REPLACED_ROWS)
+      return null;
+    const source = nodes.get(origin.from);
+    if (source === undefined) return null;
+    const children = [...source.children];
+    let { serializedRawBytes } = source;
+    for (const id of origin.changed) {
+      const before = origin.from[id];
+      const after: unknown = Reflect.get(value, id);
+      if (typeof before !== "object" || before === null) return null;
+      if (typeof after !== "object" || after === null) return null;
+      const replaced = nodeFor(before, keySizes);
+      const added = nodeFor(after, keySizes);
+      children[children.indexOf(replaced)] = added;
+      serializedRawBytes +=
+        added.serializedRawBytes - replaced.serializedRawBytes;
+    }
+    const node = {
+      ownSize: source.ownSize,
+      children,
+      serializedRawBytes,
+      references: 0,
+    };
+    nodes.set(value, node);
+    return node;
+  };
+
+  const nodeFor = (value: object, keySizes: Map<string, number>): ObjectNode =>
+    nodes.get(value) ??
+    derivedNode(value, keySizes) ??
+    countedNode(value, keySizes);
+
+  const countedNode = (
     value: object,
     keySizes: Map<string, number>,
   ): ObjectNode => {
-    const cached = nodes.get(value);
-    if (cached !== undefined) return cached;
-
     const prototype = Reflect.getPrototypeOf(value);
     if (
       !(
@@ -131,14 +184,14 @@ export function createMainProjectionAccount(): {
 
     let ownRawBytes = 2;
     let ownEstimatedHeapBytes: number;
-    const children: object[] = [];
+    const entries: object[] = [];
     if (Array.isArray(value)) {
       ownRawBytes += Math.max(0, value.length - 1);
       ownEstimatedHeapBytes = 32 + value.length * 8;
       for (const entry of value as readonly unknown[]) {
         const child = entry === undefined ? null : entry;
         if (typeof child === "object" && child !== null) {
-          children.push(child);
+          entries.push(child);
         } else {
           const size = primitiveSize(child);
           ownRawBytes += size.rawBytes;
@@ -146,16 +199,18 @@ export function createMainProjectionAccount(): {
         }
       }
     } else {
-      const entries = Object.entries(value as Record<string, unknown>);
-      ownEstimatedHeapBytes = 40 + entries.length * 16;
+      const record = value as Record<string, unknown>;
+      const keys = Object.keys(record);
+      ownEstimatedHeapBytes = 40 + keys.length * 16;
       let included = 0;
-      for (const [key, entry] of entries) {
+      for (const key of keys) {
+        const entry = record[key];
         if (entry === undefined) continue;
         if (included > 0) ownRawBytes += 1;
         included += 1;
         ownRawBytes += sizeOfKey(key, keySizes) + 1;
         if (typeof entry === "object" && entry !== null) {
-          children.push(entry);
+          entries.push(entry);
         } else {
           const size = primitiveSize(entry);
           ownRawBytes += size.rawBytes;
@@ -163,6 +218,7 @@ export function createMainProjectionAccount(): {
         }
       }
     }
+    const children: ObjectNode[] = [];
     const node = {
       ownSize: {
         rawBytes: ownRawBytes,
@@ -175,26 +231,26 @@ export function createMainProjectionAccount(): {
     nodes.set(value, node);
     // Cache the raw size of this JSON subtree. A changed root can then count
     // every serialized alias without re-encoding unchanged row text.
-    for (const child of children) {
-      node.serializedRawBytes += nodeFor(child, keySizes).serializedRawBytes;
+    for (const entry of entries) {
+      const child = nodeFor(entry, keySizes);
+      children.push(child);
+      node.serializedRawBytes += child.serializedRawBytes;
     }
     return node;
   };
 
-  const attachObject = (value: object, keySizes: Map<string, number>): void => {
-    const node = nodeFor(value, keySizes);
+  const attachNode = (node: ObjectNode): void => {
     node.references += 1;
     if (node.references !== 1) return;
     estimatedHeapBytes += node.ownSize.estimatedHeapBytes;
-    for (const child of node.children) attachObject(child, keySizes);
+    for (const child of node.children) attachNode(child);
   };
 
-  const detachObject = (value: object, keySizes: Map<string, number>): void => {
-    const node = nodeFor(value, keySizes);
+  const detachNode = (node: ObjectNode): void => {
     node.references -= 1;
     if (node.references !== 0) return;
     estimatedHeapBytes -= node.ownSize.estimatedHeapBytes;
-    for (const child of node.children) detachObject(child, keySizes);
+    for (const child of node.children) detachNode(child);
   };
 
   const attach = (
@@ -202,8 +258,9 @@ export function createMainProjectionAccount(): {
     keySizes: Map<string, number>,
   ): void => {
     if (typeof tracked.value === "object" && tracked.value !== null) {
-      rawBytes += nodeFor(tracked.value, keySizes).serializedRawBytes;
-      attachObject(tracked.value, keySizes);
+      const node = nodeFor(tracked.value, keySizes);
+      rawBytes += node.serializedRawBytes;
+      attachNode(node);
       return;
     }
     if (tracked.primitiveSize === null) return;
@@ -216,8 +273,9 @@ export function createMainProjectionAccount(): {
     keySizes: Map<string, number>,
   ): void => {
     if (typeof tracked.value === "object" && tracked.value !== null) {
-      rawBytes -= nodeFor(tracked.value, keySizes).serializedRawBytes;
-      detachObject(tracked.value, keySizes);
+      const node = nodeFor(tracked.value, keySizes);
+      rawBytes -= node.serializedRawBytes;
+      detachNode(node);
       return;
     }
     if (tracked.primitiveSize === null) return;

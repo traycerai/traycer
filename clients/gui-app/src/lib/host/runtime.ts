@@ -10,6 +10,7 @@ import { useEffectiveHostId } from "@/hooks/host/use-effective-host-id";
 import { readEffectiveHostIdSnapshot } from "@/stores/host/selection-authority-store";
 import { hostRpcSchedulingPolicy } from "@/lib/host-rpc-policy/host-method-policy-table";
 import { HOST_STATUS_CREDENTIAL_RENEWAL_PROBE } from "@/lib/host/host-messenger";
+import { openPoolSessionIfNeeded } from "@/lib/host/pool-session-opener";
 import {
   resolveAppWideHostClient,
   resolveSubtreeHostClient,
@@ -55,6 +56,7 @@ const runtime = createHostRuntime<HostRpcRegistry>(
   hostRpcSchedulingPolicy,
   createStableHostRuntimeState(),
   HOST_STATUS_CREDENTIAL_RENEWAL_PROBE,
+  openPoolSessionIfNeeded,
 );
 
 export const HostRuntimeProvider = runtime.HostRuntimeProvider;

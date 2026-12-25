@@ -71,7 +71,14 @@ vi.mock("@/lib/auth-error-toast", () => ({
 }));
 
 import { NO_SERVING_PEER_DECISION } from "@traycer-clients/shared/host-client/host-rpc-routing";
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import type { JSX } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -85,11 +92,17 @@ import {
   type RemoteHostDirectoryEntry,
 } from "@traycer-clients/shared/host-client/remote-fetcher";
 import type { SelectionIncompatibility } from "@traycer-clients/shared/host-selection/selection-authority-contract";
-import type { IHostManagement } from "@traycer-clients/shared/platform/runner-host";
+import type {
+  IHostManagement,
+  OlderHostUpdateState,
+} from "@traycer-clients/shared/platform/runner-host";
 import { hostRpcRegistry, type HostRpcRegistry } from "@traycer/protocol/host";
 import { WindowHostModal } from "@/components/layout/dialogs/window-host-modal";
 import { HostUpdateRequiredAction } from "@/components/settings/host-scope/host-update-required-action";
-import { buildOverviewManagement } from "@/components/settings/panels/__tests__/host-overview-test-support";
+import {
+  buildOverviewManagement,
+  NOT_INSTALLED_CONTROLLER_STATUS,
+} from "@/components/settings/panels/__tests__/host-overview-test-support";
 import { installAuthValidationFetch } from "../../../../__tests__/test-browser-apis";
 import { AuthService } from "@/lib/auth/auth-service";
 import { createAuthBoundHostDirectory } from "@/lib/host/auth-bound-host-directory";
@@ -206,12 +219,15 @@ function installPolicyFetch(): void {
 
 function managementFor(
   applyStaged: IHostManagement["applyStaged"] | null,
+  olderHostUpdate: OlderHostUpdateState | null,
 ): IHostManagement | null {
   if (applyStaged === null) {
     return null;
   }
   return buildOverviewManagement({
     applyStaged,
+    getHostControllerStatus: () =>
+      Promise.resolve({ ...NOT_INSTALLED_CONTROLLER_STATUS, olderHostUpdate }),
     convergeReady: () =>
       Promise.resolve({
         kind: "ok",
@@ -267,6 +283,8 @@ async function renderSignedIn(
     readonly localHostId: string | null;
     readonly entry: HostDirectoryEntry | null;
     readonly applyStaged: IHostManagement["applyStaged"] | null;
+    /** What desktop main says of the update, as a surface that did not ask sees it. */
+    readonly olderHostUpdate?: OlderHostUpdateState;
   },
   narration: JSX.Element | undefined,
 ): Promise<SignedInHarness> {
@@ -281,7 +299,10 @@ async function renderSignedIn(
     workspaceFolderPickerPaths: undefined,
     hasLocalHost: args.localHostId !== null,
     traycerCli: undefined,
-    hostManagement: managementFor(args.applyStaged),
+    hostManagement: managementFor(
+      args.applyStaged,
+      args.olderHostUpdate ?? null,
+    ),
     lastKnownLocalHostId: args.localHostId,
   });
   const auth = new AuthService({ runnerHost });
@@ -346,14 +367,12 @@ function hostNarration(isTargetHost: boolean): JSX.Element {
     <WindowHostModal
       cause="no-usable-host"
       variant={olderHostUpdateVariant(HOST_ID, isTargetHost, "1.5.4")}
-      progress={null}
-      bootBody={null}
+      failureBody={null}
       onRetry={null}
       retryPending={false}
       onOpenSettings={() => undefined}
       showReportIssue={false}
       settingsEmphasis="button"
-      settingsOnly={false}
     />
   );
 }
@@ -546,12 +565,12 @@ describe("useOlderHostUpdate remote write", () => {
     },
   );
 
-  it("shows the local host's busy answer where the update was requested", async () => {
+  it("says that the update waits for the agents where it was requested", async () => {
     const applyStaged: IHostManagement["applyStaged"] = () =>
       Promise.resolve({
         kind: "busy",
         continuation: "retry-with-force",
-        message: "The host has work in progress. Try again when it finishes.",
+        message: "The host has work in progress.",
       });
     await renderSignedIn(
       { localHostId: HOST_ID, entry: null, applyStaged },
@@ -561,9 +580,99 @@ describe("useOlderHostUpdate remote write", () => {
     updateButton().click();
 
     expect((await screen.findByRole("status")).textContent).toBe(
-      "The host has work in progress. Try again when it finishes.",
+      "Your agents are still working. This computer updates when they finish. If one is waiting for your answer, stop it to update.",
     );
     expect(patchCalls).toEqual([]);
+  });
+
+  it("asks before it stops the agents to update", async () => {
+    const applyCalls: Array<readonly [string, boolean]> = [];
+    await renderSignedIn(
+      {
+        localHostId: HOST_ID,
+        entry: null,
+        applyStaged: (trigger, force) => {
+          applyCalls.push([trigger, force]);
+          return new Promise(() => undefined);
+        },
+        olderHostUpdate: {
+          kind: "host-busy",
+          message: "The host has work in progress.",
+        },
+      },
+      undefined,
+    );
+
+    expect((await screen.findByRole("status")).textContent).toBe(
+      "Your agents are still working. This computer updates when they finish. If one is waiting for your answer, stop it to update.",
+    );
+    const stop = screen.getByRole("button", { name: "Stop agents and update" });
+    fireEvent.click(stop);
+    expect(
+      within(screen.getByTestId("host-busy-force-defer-dialog")).getByText(
+        "The host has work in progress.",
+      ),
+    ).toBeTruthy();
+    fireEvent.click(screen.getByTestId("host-busy-defer"));
+    expect(screen.queryByTestId("host-busy-force-defer-dialog")).toBeNull();
+    expect(applyCalls).toEqual([]);
+
+    fireEvent.click(stop);
+    fireEvent.click(screen.getByRole("button", { name: "Force update" }));
+    await waitFor(() => {
+      expect(applyCalls).toEqual([["manual", true]]);
+    });
+    expect(screen.queryByTestId("host-busy-force-defer-dialog")).toBeNull();
+    expect(screen.getByRole("status").textContent).toBe(
+      "Stopping your agents to update this computer…",
+    );
+  });
+
+  it.each([
+    [
+      "check-failed",
+      "Couldn't check for updates. The app tries again on its own.",
+    ],
+    [
+      "no-update",
+      "No update is available for this computer yet. The app checks again on its own.",
+    ],
+  ] as const)("says that the app looks again (%s)", async (kind, line) => {
+    await renderSignedIn(
+      {
+        localHostId: HOST_ID,
+        entry: null,
+        applyStaged: () => Promise.reject(new Error("not asked")),
+        olderHostUpdate: { kind },
+      },
+      undefined,
+    );
+
+    expect((await screen.findByRole("status")).textContent).toBe(line);
+    expect(
+      screen.queryByRole("button", { name: "Stop agents and update" }),
+    ).toBeNull();
+  });
+
+  it("shows why the app's own attempt failed", async () => {
+    await renderSignedIn(
+      {
+        localHostId: HOST_ID,
+        entry: null,
+        applyStaged: () => Promise.reject(new Error("not asked")),
+        olderHostUpdate: {
+          kind: "failed",
+          message: "The background service failed to start.",
+          errorCode: null,
+        },
+      },
+      undefined,
+    );
+
+    expect(
+      (await screen.findByTestId("host-ensure-failure-message")).textContent,
+    ).toBe("The background service failed to start.");
+    expect(screen.queryByRole("status")).toBeNull();
   });
 
   it("acknowledges a running host when the apply placed no new bytes", async () => {

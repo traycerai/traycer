@@ -16,6 +16,7 @@ import {
 } from "@/stores/chats/chat-session-store";
 import { IMMEDIATE_STREAM_FLUSH_COORDINATOR } from "@/stores/chats/stream-flush-coordinator";
 import { CHAT_STORE_TEST_ENVIRONMENT } from "@/stores/chats/test-support/chat-store-test-environment";
+import { sendable } from "@/lib/composer/__tests__/supply-files-fixtures";
 
 export const EPIC_ID = "epic-x";
 export const CHAT_ID = "chat-x";
@@ -47,6 +48,7 @@ export function createHarness(): ChatTileHarness {
           sent.push(frame);
         },
         sameTurnSteeringProtocolSupported: () => true,
+        accessPublicationProtocolSupported: () => true,
         draftBlobBridgeSupported: () => true,
         requestTranscriptRange: () => undefined,
         requestResnapshot: () => undefined,
@@ -104,6 +106,9 @@ export function emitSnapshotWithQueue(
         pinnedUserProviderHandle: null,
       },
       access: { role: "owner", ownerUserId: OWNER_ID, canAct: true },
+      chatRole: { kind: "bot" },
+      accessVerdict: { kind: "allowed" },
+      publication: { kind: "published" },
       queue: { status: "idle", items: [...queueItems] },
       runStatus: "idle",
       activeTurn: null,
@@ -127,7 +132,7 @@ export function sendTestMessage(
   settings: ChatRunSettings,
 ): void {
   harness.handle.store.getState().sendMessage({
-    content,
+    content: sendable(content),
     sender: { type: "user", userId: OWNER_ID },
     settings,
     attachments: buildAttachmentsFromJSONContent(content),

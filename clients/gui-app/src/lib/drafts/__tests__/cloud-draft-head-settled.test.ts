@@ -167,6 +167,13 @@ async function ingest(
   });
 }
 
+beforeEach(() => {
+  useAuthStore.setState({
+    status: "signed-in",
+    contextMetadata: { userId: "user-1", username: "user-1" },
+  });
+});
+
 afterEach(() => {
   resetDraftMirrorCoordinatorForTests();
   resetCloudDraftImageRecoveryForTests();
@@ -991,7 +998,7 @@ describe("cloudDraftHeadReading", () => {
   it("still applies and settles a read whose account matches the window's", async () => {
     const summary = summaryFor(DRAFT_ID, OWNER_HOST_ID, HEAD_ONE);
     useAuthStore.setState({
-      contextMetadata: { userId: "user-a", username: "a" },
+      contextMetadata: { userId: "user-1", username: "a" },
     });
     beginCloudDraftHeadRead(summary);
 
@@ -1347,7 +1354,7 @@ describe("noteCloudDraftHeadHost", () => {
     expect(sources.count()).toBe(afterMount + 1);
   });
 
-  it("does not mark the host while the window serves another account, so the account's return still registers it", async () => {
+  it("does not mark the host while the window serves another account; on the account's return the head is read again and registers it", async () => {
     const summary = summaryFor(DRAFT_ID, OWNER_HOST_ID, HEAD_ONE);
     mountSession(HOST_ID);
     mountSession(SECOND_HOST_ID);
@@ -1368,10 +1375,16 @@ describe("noteCloudDraftHeadHost", () => {
     useAuthStore.setState({
       contextMetadata: { userId: OWNER_USER_ID, username: OWNER_USER_ID },
     });
-    noteCloudDraftHeadHost(summary, SECOND_HOST_ID);
-
-    expect(sources.count()).toBe(1);
-    expect(cloudDraftImageSourceVersion()).toBe(versionBefore + 1);
+    // The switch ended the sessions and forgot the settled head, so the
+    // returning account's mirror mounts anew and reads the head once more.
+    expect(cloudDraftHeadSettled(summary)).toBe(false);
+    mountSession(HOST_ID);
+    mountSession(SECOND_HOST_ID);
+    await Promise.resolve();
+    await ingestWithImage(HOST_ID, summary);
+    expect(cloudDraftHeadSettled(summary)).toBe(true);
+    expect(sources.count()).toBeGreaterThan(0);
+    expect(cloudDraftImageSourceVersion()).toBeGreaterThan(versionBefore);
   });
 
   it("is a no-op for another head of the row than the settled one", async () => {
@@ -1407,6 +1420,9 @@ describe("noteCloudDraftHeadHost", () => {
     useAuthStore.setState({
       contextMetadata: { userId: OWNER_USER_ID, username: OWNER_USER_ID },
     });
+    // The switch ended the session; the returning account's mirror mounts anew.
+    mountSession(HOST_ID);
+    await Promise.resolve();
     expect(cloudDraftHeadSettled(summary)).toBe(false);
     const sources = countSourceChanges();
     const versionBefore = cloudDraftImageSourceVersion();

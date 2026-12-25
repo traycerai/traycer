@@ -1,5 +1,4 @@
-import { useEffect, useState, type ReactNode } from "react";
-import { QueryClient } from "@tanstack/react-query";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import type { MockHandlerMap } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
@@ -19,6 +18,7 @@ import { SidebarProvider } from "@/components/ui/sidebar";
 import { ColumnEdgeContext } from "@/components/layout/column-edge-context";
 import { TaskPanel } from "@/components/task-bots/task-panel/task-panel";
 import { TaskPanelDrawerContext } from "@/components/task-bots/task-panel/task-panel-drawer-context";
+import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
 import {
   drawerPanelForTaskPanelView,
   type TaskPanelView,
@@ -54,6 +54,7 @@ import {
 } from "./chat-tree-fixture-session";
 import "@/lib/theme-applier";
 import "@/index.css";
+import { createPageQueryClient } from "./page-query-client";
 
 /**
  * THE TASK PANEL'S TAB ROW, in real Chrome.
@@ -103,9 +104,7 @@ useAuthStore.setState({
   },
 });
 
-const queryClient = new QueryClient({
-  defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
-});
+const queryClient = createPageQueryClient();
 const runnerHost = createFixtureRunnerHost();
 // The host serves the legacy terminal list: its rows rename through
 // `terminal.rename`.
@@ -131,6 +130,7 @@ function manyMatches(): ChatSearchMessageMatch[] {
     title: `Many hit ${index}`,
     lifecycleState: "active",
     updatedAt: NOW - 60_000 - index,
+    mark: null,
     matchCount: 1,
     best: {
       messageId: `task-panel-tabs-many-message-${index}`,
@@ -154,6 +154,7 @@ function botMatch(
     title: "Release helper",
     lifecycleState: "active",
     updatedAt: NOW - 60_000,
+    mark: null,
     matchCount: 1,
     best,
     messages: [],
@@ -356,6 +357,17 @@ const TREE_ARTIFACTS = [
     { age: 9_000_000, kind: "spec", parentId: null, layout: "folder" },
   ),
 ];
+const WITH_SCROLL_TREE =
+  new URLSearchParams(window.location.search).get("scrolltree") === "1";
+const SCROLL_TREE_ARTIFACTS = Array.from({ length: 24 }, (_, index) => {
+  const id = `task-panel-tabs-scroll-${String(index + 1)}`;
+  return artifact(id, `Scrollable artifact ${String(index + 1)}`, {
+    age: 10_000_000 + index,
+    kind: "ticket",
+    parentId: null,
+    layout: "folder",
+  });
+});
 const TREE_CHATS = {
   "task-panel-tabs-bot-docs": chatProjection("task-panel-tabs-bot-docs", {
     title: "Docs helper",
@@ -520,7 +532,11 @@ const CONDUCTOR_CHATS = Object.fromEntries(
 );
 
 const SEEDED_ARTIFACTS = WITH_TREE
-  ? [...ARTIFACTS, ...TREE_ARTIFACTS]
+  ? [
+      ...ARTIFACTS,
+      ...TREE_ARTIFACTS,
+      ...(WITH_SCROLL_TREE ? SCROLL_TREE_ARTIFACTS : []),
+    ]
   : ARTIFACTS;
 const SEEDED_CHATS = {
   "task-panel-tabs-bot": chatProjection("task-panel-tabs-bot", {
@@ -678,6 +694,8 @@ if (PAGE_PARAMS.get("theme") === "dark") {
 }
 const DRAWER =
   new URLSearchParams(window.location.search).get("drawer") === "1";
+const SHEET =
+  DRAWER && new URLSearchParams(window.location.search).get("sheet") === "1";
 
 function openedTiles(): ReadonlyArray<string> {
   const tiles: string[] = [];
@@ -698,6 +716,7 @@ export function Panel(): ReactNode {
   // The drawer's own close: the real drawer unmounts its panel, so the fixture
   // does too and leaves a marker the specs can wait on.
   const [drawerOpen, setDrawerOpen] = useState(true);
+  const sheetContentRef = useRef<HTMLDivElement | null>(null);
   useEffect(() => {
     window.__taskPanelProbe = {
       ready: true,
@@ -741,6 +760,36 @@ export function Panel(): ReactNode {
     );
   }
   if (!drawerOpen) return <div data-testid="task-panel-drawer-closed" />;
+  if (SHEET) {
+    return (
+      <Sheet open={drawerOpen} onOpenChange={setDrawerOpen}>
+        <SheetContent
+          side="right"
+          showCloseButton={false}
+          className="gap-0 pb-safe-bottom data-[side=right]:w-[87%]"
+          data-testid="mobile-task-panel-drawer"
+          data-mobile-shell-touch-scope=""
+          ref={sheetContentRef}
+          onOpenAutoFocus={(event) => {
+            const content = sheetContentRef.current;
+            if (content === null) return;
+            event.preventDefault();
+            content.focus({ preventScroll: true });
+          }}
+        >
+          <SheetTitle className="sr-only">In this task</SheetTitle>
+          <TaskPanelDrawerContext
+            value={() => {
+              closeCount += 1;
+              setDrawerOpen(false);
+            }}
+          >
+            {panel}
+          </TaskPanelDrawerContext>
+        </SheetContent>
+      </Sheet>
+    );
+  }
   return (
     <div
       data-testid="task-panel-column"

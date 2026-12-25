@@ -3,7 +3,7 @@ import {
   triggerInput,
   OWNER_ID,
   dialogState,
-  openDialog,
+  openDialogAtTab,
   saveButton,
   setupDialogChannelsHooks,
 } from "./bot-settings-dialog-channels-support";
@@ -21,17 +21,39 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import { userEvent } from "@testing-library/user-event";
+import { userEvent, type UserEvent } from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
+import { openService } from "@/components/task-bots/bot-triggers/__tests__/bot-triggers-test-support";
 import {
   createServer,
   DISABLED_SLACK,
-  nth,
   opsOf,
+  type Server,
 } from "@/components/task-bots/bot-channels/__tests__/bot-channels-test-fixtures";
 import { useBotSettingsDialogStore } from "@/components/task-bots/bot-settings-dialog-store";
 
 setupDialogChannelsHooks();
+
+async function openNewTrigger(server: Server, name: string): Promise<void> {
+  openDialogAtTab(server, OWNER_ID, false, "triggers");
+  await openService(name);
+}
+
+async function openStoredTriggers(
+  server: Server,
+  user: UserEvent,
+): Promise<void> {
+  openDialogAtTab(server, OWNER_ID, false, "triggers");
+  const dialog = await screen.findByRole("dialog");
+  const triggers = await within(dialog).findByRole("region", {
+    name: "Triggers",
+  });
+  for (const edit of await within(triggers).findAllByRole("button", {
+    name: "Edit",
+  })) {
+    await user.click(edit);
+  }
+}
 
 describe("bot settings dialog trigger drafts", () => {
   it.each([
@@ -48,27 +70,34 @@ describe("bot settings dialog trigger drafts", () => {
         moreOptions: laterPage ? [{ key: "repo:2", label: "Repo Two" }] : null,
       });
       const user = userEvent.setup();
-      openDialog(server, OWNER_ID, false);
+      await openNewTrigger(server, "GitHub (acme-org)");
 
       const dialog = await screen.findByRole("dialog");
-      const githubCards = await within(dialog).findAllByTestId(
-        "bot-trigger-service-github",
-      );
-      const g1 = nth(githubCards, 0);
-      const g2 = nth(githubCards, 1);
+      const g1 = within(dialog).getByRole("group", {
+        name: "GitHub (acme-org)",
+      });
       const g1Scope = await within(g1).findByRole("combobox", {
         name: "Scope",
+      });
+      // One finished place is chosen by itself; a list with More is not.
+      await waitFor(() =>
+        expect(g1Scope.textContent).toBe(
+          laterPage ? "Choose a repository" : "Repo One",
+        ),
+      );
+      await user.click(within(g1).getByRole("checkbox", { name: "Push" }));
+      await openService("GitHub (octo-org)");
+      const g2 = within(dialog).getByRole("group", {
+        name: "GitHub (octo-org)",
       });
       const g2Scope = await within(g2).findByRole("combobox", {
         name: "Scope",
       });
-      if (!laterPage) await chooseScope(user, g1Scope, "Repo One");
-      await user.click(within(g1).getByRole("checkbox", { name: "Push" }));
       if (laterPage) {
         server.state.optionsClosed = ["G1"];
         await user.click(within(g1).getByTestId("bot-trigger-more-github"));
       } else {
-        fireEvent.change(within(g1).getByRole("textbox", { name: "branch" }), {
+        fireEvent.change(within(g1).getByRole("textbox", { name: "Branch" }), {
           target: { value: "g1-branch" },
         });
         expect(saveButton().disabled).toBe(false);
@@ -85,7 +114,7 @@ describe("bot settings dialog trigger drafts", () => {
 
       await chooseScope(user, g2Scope, "Repo One");
       await user.click(within(g2).getByRole("checkbox", { name: "Push" }));
-      fireEvent.change(within(g2).getByRole("textbox", { name: "branch" }), {
+      fireEvent.change(within(g2).getByRole("textbox", { name: "Branch" }), {
         target: { value: "g2-branch" },
       });
       await user.click(saveButton());
@@ -118,7 +147,7 @@ describe("bot settings dialog trigger drafts", () => {
             .getAttribute("aria-checked"),
         ).toBe("true");
         await chooseScope(user, scope, "Repo One");
-        fireEvent.change(within(g1).getByRole("textbox", { name: "branch" }), {
+        fireEvent.change(within(g1).getByRole("textbox", { name: "Branch" }), {
           target: { value: "g1-branch" },
         });
       } else {
@@ -151,7 +180,7 @@ describe("bot settings dialog trigger drafts", () => {
       options: [{ key: "repo:1", label: "Repo One" }],
     });
     const user = userEvent.setup();
-    openDialog(server, OWNER_ID, false);
+    await openStoredTriggers(server, user);
 
     const dialog = await screen.findByRole("dialog");
     const g1Branch = await within(dialog).findByTestId(
@@ -209,6 +238,12 @@ describe("bot settings dialog trigger drafts", () => {
         }),
       ]);
     });
+    // The returned row is collapsed again; its held edit shows once it is opened.
+    await user.click(
+      await within(
+        await within(dialog).findByRole("group", { name: "GitHub (acme-org)" }),
+      ).findByRole("button", { name: "Edit" }),
+    );
     expect(await within(dialog).findByDisplayValue("g1-release")).toBeTruthy();
     await waitFor(() => {
       expect(saveButton().disabled).toBe(false);
@@ -235,16 +270,18 @@ describe("bot settings dialog trigger drafts", () => {
       channels: [DISABLED_SLACK],
       descriptors: [GITHUB_DESCRIPTOR],
       bindings: [],
-      options: [{ key: "repo:1", label: "Repo One" }],
+      options: [
+        { key: "repo:1", label: "Repo One" },
+        { key: "repo:2", label: "Repo Two" },
+      ],
     });
     const user = userEvent.setup();
-    openDialog(server, OWNER_ID, false);
+    await openNewTrigger(server, "GitHub (acme-org)");
 
     const dialog = await screen.findByRole("dialog");
-    const card = nth(
-      await within(dialog).findAllByTestId("bot-trigger-service-github"),
-      0,
-    );
+    const card = within(dialog).getByRole("group", {
+      name: "GitHub (acme-org)",
+    });
     await within(card).findByRole("combobox", { name: "Scope" });
     await user.click(within(card).getByRole("checkbox", { name: "Push" }));
     expect(saveButton().disabled).toBe(true);
@@ -271,7 +308,7 @@ describe("bot settings dialog trigger drafts", () => {
     expect(opsOf(server, "bindings.remove")).toHaveLength(0);
   });
 
-  it("requires an event, and Clear resets a Sentry scope and event", async () => {
+  it("writes nothing for a Sentry place with no event, or after its event is unticked", async () => {
     const server = createServer({
       channels: [DISABLED_SLACK],
       bindings: [],
@@ -282,40 +319,22 @@ describe("bot settings dialog trigger drafts", () => {
       ],
     });
     const user = userEvent.setup();
-    openDialog(server, OWNER_ID, false);
+    await openNewTrigger(server, "Sentry");
 
     const dialog = await screen.findByRole("dialog");
-    const card = await within(dialog).findByTestId(
-      "bot-trigger-service-sentry",
-    );
+    const card = within(dialog).getByRole("group", { name: "Sentry" });
     const scope = await within(card).findByRole("combobox", { name: "Scope" });
-    expect(
-      within(card).queryByRole("combobox", { name: "Scope kind" }),
-    ).toBeNull();
-    await chooseScope(user, scope, "All projects");
-    expect(scope.textContent).toContain("All projects");
-    expect(saveButton().disabled).toBe(true);
-    expect(opsOf(server, "bindings.create")).toHaveLength(0);
+    await chooseScope(user, scope, "Inbox");
+    expect(scope.textContent).toContain("Inbox");
+    expect(saveButton().disabled).toBe(false);
 
-    await user.click(
-      within(card).getByRole("checkbox", { name: "Issue resolved" }),
-    );
-    expect(
-      within(dialog).getByText("Select Save to apply your trigger changes."),
-    ).not.toBeNull();
-    await waitFor(() => {
-      expect(saveButton().disabled).toBe(false);
+    const event = within(card).getByRole("checkbox", {
+      name: "Issue resolved",
     });
-    await user.click(within(card).getByRole("button", { name: "Clear" }));
-    expect(scope.textContent).toBe("Choose a project");
-    expect(
-      within(dialog).queryByText("Select Save to apply your trigger changes."),
-    ).toBeNull();
-    expect(
-      within(card)
-        .getByRole("checkbox", { name: "Issue resolved" })
-        .getAttribute("aria-checked"),
-    ).toBe("false");
+    await user.click(event);
+    expect(event.getAttribute("aria-checked")).toBe("true");
+    await user.click(event);
+    expect(event.getAttribute("aria-checked")).toBe("false");
     expect(saveButton().disabled).toBe(false);
     await user.click(saveButton());
 

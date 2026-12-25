@@ -16,6 +16,8 @@ import type {
   FocusTaskRow,
 } from "@/lib/home-focus/focus-model";
 import type { MergedNotificationRow } from "@/stores/notifications/merged-notifications";
+import { chatRecordsSlice } from "@/stores/epics/open-epic/projection-helpers";
+import { THREAD_FAMILY_RECORDS } from "@/stores/epics/open-epic/test-support/thread-family-records";
 
 /**
  * The join Home codes against. Everything here is a pure call on a literal
@@ -43,7 +45,6 @@ function activation(feedId: string): MergedNotificationRow {
     payload: null,
     hostKind: "approval.requested",
     appLocalKind: null,
-    globalEntry: null,
     severity: "needs_action",
     outcome: null,
     resolvedAt: null,
@@ -735,6 +736,32 @@ describe("selectTaskGroupBody via labels", () => {
       agentRow({ agentId: "child", title: "reviewer", parentId: "root" }),
     ]);
     expect(chats.map((chat) => chat.via)).toEqual([null, "impl"]);
+  });
+
+  it("names the bot for a thread whose stored origin is another thread", () => {
+    const projected = chatRecordsSlice(THREAD_FAMILY_RECORDS, null, null);
+    const agents = ["B", "X", "Y"].map((id) => {
+      const chat = projected.byId[id];
+      return agentRow({
+        agentId: id,
+        title: chat.title,
+        parentId: chat.parentId,
+      });
+    });
+    const groups = selectTaskGroups(
+      model({ tasks: [taskRow({ epicId: "epic-a", agents })] }),
+    );
+
+    expect(
+      selectTaskGroupBody(groups[0]).chats.map((entry) => [
+        entry.agent.agentId,
+        entry.via,
+      ]),
+    ).toEqual([
+      ["B", null],
+      ["X", "B"],
+      ["Y", "B"],
+    ]);
   });
 
   it("names an untitled parent Agent", () => {

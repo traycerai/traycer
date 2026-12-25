@@ -16,7 +16,7 @@ import { TaskPanelScrollerContext } from "./task-rail-context";
 
 export const ARCHIVE_PAGE_SIZE = 3;
 
-interface ThreadPage {
+export interface ThreadPage {
   readonly expanded: boolean;
   readonly limit: number;
 }

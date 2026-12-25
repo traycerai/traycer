@@ -25,7 +25,10 @@ import type {
   StagedSandbox,
   StagedSandboxFailure,
 } from "@/stores/composer/staged-sandbox-store";
-import { useSandboxDetailsStore } from "@/stores/sandboxes/sandbox-details-store";
+import {
+  clearSandboxPageRequest,
+  useSandboxPageRequestStore,
+} from "@/stores/sandboxes/sandbox-page-request-store";
 
 vi.mock("@/hooks/sandboxes/use-configuration-billing-url", () => ({
   useConfigurationBillingUrl: () => "https://example.test/billing",
@@ -36,7 +39,7 @@ vi.mock("@/lib/links/open-link", () => ({
 
 beforeEach(() => {
   vi.clearAllMocks();
-  useSandboxDetailsStore.setState({ sandboxId: null });
+  clearSandboxPageRequest();
 });
 
 const clipboardDescriptor = Object.getOwnPropertyDescriptor(
@@ -46,6 +49,7 @@ const clipboardDescriptor = Object.getOwnPropertyDescriptor(
 
 afterEach(() => {
   cleanup();
+  clearSandboxPageRequest();
   if (clipboardDescriptor === undefined) {
     Reflect.deleteProperty(navigator, "clipboard");
   } else {
@@ -58,6 +62,7 @@ const onStop = vi.fn();
 const ACTIONS: SandboxSetupLineActions = {
   onKeepWaiting: vi.fn(),
   onCancel: vi.fn(),
+  onWaitCancelled: null,
   onChooseAnotherHost: vi.fn(),
   chooseAnotherHostLabel: "Use This computer",
   onRetryCreation: vi.fn(),
@@ -80,6 +85,7 @@ function facts(smallerShapeAffordable: boolean): SandboxSetupLineFacts {
     sandboxStoppable: true,
     sandboxResting: false,
     sandboxWakeRefusalMessage: null,
+    terminalOnly: false,
   };
 }
 
@@ -157,6 +163,31 @@ function buttonLabels(line: HTMLElement): string[] {
     .map((button) => button.textContent);
 }
 
+it.each([true, false])(
+  "keeps Stop on a held setup and offers withdrawal only for a message (terminalOnly=%s)",
+  (terminalOnly) => {
+    renderWithQueryClient(
+      <SandboxSetupLine
+        stage={created()}
+        name="api-refactor"
+        facts={{ ...facts(false), setupHeld: "held", terminalOnly }}
+        actions={{ ...ACTIONS, onOpenTerminal: vi.fn() }}
+        withdrawalAllowed
+      />,
+    );
+
+    const line = screen.getByTestId("sandbox-setup-line");
+    expect(buttonLabels(line)).toEqual([
+      "Stop",
+      "Use This computer",
+      ...(terminalOnly ? [] : ["Cancel the message"]),
+      "Details",
+    ]);
+    fireEvent.click(within(line).getByRole("button", { name: "Stop" }));
+    expect(onStop).toHaveBeenCalledTimes(1);
+  },
+);
+
 describe("withdrawing a message from every refusal or failure", () => {
   const failures: readonly StagedSandboxFailure[] = [
     { kind: "credits", shortfallMc: 120 },
@@ -227,6 +258,14 @@ describe("withdrawing a message from every refusal or failure", () => {
       );
       expect(onCancel).toHaveBeenCalledTimes(1);
       expect(onOpenTerminal).not.toHaveBeenCalled();
+      if (!resuming && failure.kind !== "settings") {
+        fireEvent.click(within(line).getByRole("button", { name: "Details" }));
+        expect(useSandboxPageRequestStore.getState().request).toEqual({
+          sandboxId: "sbx_made_1",
+          created: null,
+          returnTo: null,
+        });
+      }
     },
   );
 });
@@ -954,14 +993,14 @@ describe("SandboxSetupLine when the settings did not apply", () => {
     const detail = mountSettings(false, ACTIONS);
 
     expect(
-      screen.getByText(
+      within(screen.getByTestId("sandbox-setup-line-toggle")).getByText(
         "api-refactor is awake, but Personal's settings didn't apply",
       ),
     ).toBeTruthy();
     const lines = within(detail)
       .getAllByText(/./, { selector: "p" })
       .map((line) => line.textContent);
-    expect(lines).not.toContain("Compute is charged while it is awake.");
+    expect(lines).not.toContain("You pay while it is awake.");
     expect(lines).toContain(sandboxSettingsStepsLine(STEPS));
     expect(detail.textContent).not.toMatch(
       /permission_denied|ANTHROPIC_API_KEY|envelope-delivery/,
@@ -1047,7 +1086,11 @@ describe("SandboxSetupLine when the settings did not apply", () => {
     expect(onStop).toHaveBeenCalledOnce();
     expect(onChooseAnotherHost).toHaveBeenCalledOnce();
     expect(onCancel).toHaveBeenCalledOnce();
-    expect(useSandboxDetailsStore.getState().sandboxId).toBe("sbx_made_1");
+    expect(useSandboxPageRequestStore.getState().request).toEqual({
+      sandboxId: "sbx_made_1",
+      created: null,
+      returnTo: null,
+    });
   });
 
   it("keeps Stop reachable once whether the person collapses the failure or leaves it expanded", () => {

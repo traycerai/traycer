@@ -14,7 +14,6 @@ import {
   isSurfacePinDeposed,
   surfacePinFleetMissing,
   isTaskPanelSurfaceKey,
-  resolvedSurfaceHostId,
   tabSurfaceKey,
   useSurfaceHostSelectionStore,
   type SurfaceHostSelection,
@@ -22,7 +21,9 @@ import {
   type SurfacePinFleetView,
 } from "@/stores/host/surface-host-selection-store";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import type { NewBotHostTier } from "@/lib/composer/new-bot-host";
 import type { HostRpcRegistry } from "@/lib/host";
+import { readSurfacePinFleet } from "@/lib/host/surface-pin-fleet";
 import {
   accountWriteLifetimeCurrent,
   captureAccountWriteLifetime,
@@ -83,13 +84,23 @@ export interface SurfaceHostPin {
   readonly computerNeeded: boolean;
 }
 
+/** Whether a surface acts on the computer it is pinned to. */
+export type SurfacePinRule = (
+  pinnedHostId: string,
+  fleet: SurfacePinFleetView,
+) => boolean;
+
+const honorsWhileServing: SurfacePinRule = (pinnedHostId, fleet) =>
+  !isSurfacePinDeposed(pinnedHostId, fleet);
+
 /**
- * Which tier answered {@link SurfaceHostPin.resolvedHostId} for a pin that
- * carries a default (see {@link useSurfaceHostPinWithDefault}): the pin, the
- * default, or `effective`. A surface reads this to know whether a move of the
- * effective host re-points it - only the `effective` tier follows one.
+ * Which tier answered {@link SurfaceHostPin.resolvedHostId}: the pin, the
+ * caller's default ({@link useSurfaceHostPinWithDefault}), `effective`, or, for
+ * a new bot (`useNewBotHostPin`), the tier of `newBotHost`. A surface reads
+ * this to know whether a move of the effective host re-points it - only the
+ * `effective` tier follows one.
  */
-export type SurfaceHostPinTier = "pin" | "default" | "effective";
+export type SurfaceHostPinTier = "pin" | "default" | NewBotHostTier;
 
 export interface SurfaceHostPinWithDefault extends SurfaceHostPin {
   readonly resolvedFrom: SurfaceHostPinTier;
@@ -101,10 +112,21 @@ export interface SurfaceHostPinWithDefault extends SurfaceHostPin {
  * multi-host tasks keep the existing fallback. This never persists a pin.
  *
  * A pinned surface follows its defaults while its host is down and
- * returns to the pin when the lease recovers. See {@link resolvedSurfaceHostId}.
+ * returns to the pin when the lease recovers. See {@link isSurfacePinDeposed}.
  */
 export function useSurfaceHostPin(surfaceKey: string): SurfaceHostPin {
-  return useSurfaceHostPinResolved(surfaceKey, null);
+  return useSurfaceHostPinResolved(surfaceKey, null, honorsWhileServing);
+}
+
+/**
+ * The same pin for a surface with its own rule for when the pin is in force:
+ * the composer's is `composerHonorsPin`.
+ */
+export function useSurfaceHostPinByRule(
+  surfaceKey: string,
+  honors: SurfacePinRule,
+): SurfaceHostPin {
+  return useSurfaceHostPinResolved(surfaceKey, null, honors);
 }
 
 /**
@@ -114,7 +136,7 @@ export function useSurfaceHostPin(surfaceKey: string): SurfaceHostPin {
  * the default exactly as for the pin ({@link isSurfacePinDeposed}), so the
  * three tiers cannot disagree about what "cannot serve" means, and the
  * default is never written anywhere - it is a fallback the caller derives
- * (the in-Epic modal passes the Epic session's host), not a second pin.
+ * (the New terminal picker passes the Epic session's host), not a second pin.
  * For task panels, a usable sole agent host precedes this caller fallback.
  *
  * `resolvedFrom` names the tier that answered. Only the `effective` tier
@@ -125,7 +147,11 @@ export function useSurfaceHostPinWithDefault(
   surfaceKey: string,
   defaultHostId: string | null,
 ): SurfaceHostPinWithDefault {
-  return useSurfaceHostPinResolved(surfaceKey, defaultHostId);
+  return useSurfaceHostPinResolved(
+    surfaceKey,
+    defaultHostId,
+    honorsWhileServing,
+  );
 }
 
 function resolvedTier(
@@ -149,9 +175,30 @@ function resolveDefault(
   );
 }
 
+/** What this account's pins are judged by, as the authority publishes it. */
+export function useSurfacePinFleet(): SurfacePinFleetView {
+  const leases = useHostLeases();
+  const authorityAttached = useSelectionAuthorityAttached();
+  const membership = useSelectionAuthorityStore(
+    (state) => state.fleetMembership,
+  );
+  const accountId = useAuthStore((state) => state.profile?.userId ?? null);
+  return useMemo(
+    () => ({
+      authorityAttached:
+        authorityAttached &&
+        fleetMembershipMatchesAccount(membership, accountId),
+      leases,
+      membership,
+    }),
+    [authorityAttached, leases, membership, accountId],
+  );
+}
+
 function useSurfaceHostPinResolved(
   surfaceKey: string,
   defaultHostId: string | null,
+  honors: SurfacePinRule,
 ): SurfaceHostPinWithDefault {
   const nodeHostIds = useEpicNodeHostIds();
   const epic = useMaybeOpenEpicHandle();
@@ -175,26 +222,9 @@ function useSurfaceHostPinResolved(
   );
   const effectiveHostId = useEffectiveHostId();
   const servedByCloud = useServedByCloud();
-  const leases = useHostLeases();
-  const authorityAttached = useSelectionAuthorityAttached();
-  const membership = useSelectionAuthorityStore(
-    (state) => state.fleetMembership,
-  );
-  const accountId = useAuthStore((state) => state.profile?.userId ?? null);
-  const fleet = useMemo<SurfacePinFleetView>(
-    () => ({
-      authorityAttached:
-        authorityAttached &&
-        fleetMembershipMatchesAccount(membership, accountId),
-      leases,
-      membership,
-    }),
-    [authorityAttached, leases, membership, accountId],
-  );
+  const fleet = useSurfacePinFleet();
   const honoredSelection: SurfaceHostSelection =
-    selection !== null && isSurfacePinDeposed(selection, fleet)
-      ? null
-      : selection;
+    selection !== null && honors(selection, fleet) ? selection : null;
   // A task's sole agent host precedes the caller's own fallback. Apply the
   // pin's lease rule to both, so a dead task host falls through while an
   // expected restart holds its selection.
@@ -204,11 +234,7 @@ function useSurfaceHostPinResolved(
   // (`resolvedHostId !== followingHostId`). That question is only answerable
   // while both are the same expression, so they must not be able to drift.
   const followingHostId = honoredDefaultHostId ?? effectiveHostId;
-  const resolvedHostId = resolvedSurfaceHostId(
-    selection,
-    followingHostId,
-    fleet,
-  );
+  const resolvedHostId = honoredSelection ?? followingHostId;
   const resolvedFrom = resolvedTier(honoredSelection, honoredDefaultHostId);
   const accountLifetime = captureAccountWriteLifetime();
 
@@ -262,27 +288,17 @@ function useSurfaceHostPinResolved(
     setSelection,
     resolvedHostId,
     readResolvedHostId: () => {
-      const state = useSelectionAuthorityStore.getState();
-      const membership = state.fleetMembership;
-      const fleet = {
-        authorityAttached:
-          state.attached &&
-          fleetMembershipMatchesAccount(
-            membership,
-            useAuthStore.getState().profile?.userId ?? null,
-          ),
-        leases: state.leases,
-        membership,
-      };
+      const fleet = readSurfacePinFleet();
       const taskHostId =
         isTaskPanel && epic !== null
           ? selectSoleEpicNodeHostId(epic.store.getState())
           : null;
-      return resolvedSurfaceHostId(
-        useSurfaceHostSelectionStore.getState().selections[surfaceKey] ?? null,
+      const pinned =
+        useSurfaceHostSelectionStore.getState().selections[surfaceKey];
+      if (pinned !== undefined && honors(pinned, fleet)) return pinned;
+      return (
         resolveDefault(taskHostId, defaultHostId, fleet) ??
-          servingComputerHostIdOf(state),
-        fleet,
+        servingComputerHostIdOf(useSelectionAuthorityStore.getState())
       );
     },
     followingHostId,

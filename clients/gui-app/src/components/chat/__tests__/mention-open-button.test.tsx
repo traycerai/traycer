@@ -10,6 +10,7 @@ import {
   cleanup,
   fireEvent,
   render,
+  screen,
   waitFor,
 } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -44,6 +45,10 @@ import {
   warmEpic,
 } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { dragWithMouse } from "@/components/epic-canvas/dnd/__tests__/drag-gesture-test-support";
+import { DragSurface } from "@/components/epic-canvas/dnd/__tests__/drag-surface-test-support";
+import type { EpicCanvasDragSourceData } from "@/components/epic-canvas/dnd/dnd";
+import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
 import {
   selectMobileSecondaryTile,
   selectMobileTile,
@@ -79,6 +84,7 @@ const mocks = vi.hoisted(() => {
     activateTabIntent: vi.fn<(navigate: unknown, intent: unknown) => void>(),
     operations: [] as Array<Promise<unknown>>,
     twoTilesFit: false,
+    dragged: vi.fn<(source: EpicCanvasDragSourceData | null) => void>(),
   };
 });
 
@@ -131,6 +137,7 @@ vi.mock("@/lib/query/host-query-error-boundary", async (importOriginal) => {
 });
 
 const OPEN_TASK = "open-task";
+const VIEW_TAB = "view-tab";
 const MORE_THAN_ONE = "This mention could name more than one chat";
 const GONE = "This chat is no longer in the task";
 const NOT_YET = "This chat can't be opened yet";
@@ -264,19 +271,23 @@ function Surroundings(props: {
 }): ReactNode {
   const handle = __getOpenEpicRegistryForTests().peek(OPEN_TASK);
   const body = (
-    <QueryClientProvider client={queryClient}>
-      <TooltipProvider>
-        <MobileTileOpenTargetContext
-          value={
-            props.tabId === null
-              ? null
-              : { tabId: props.tabId, slot: "secondary" }
-          }
-        >
-          {props.children}
-        </MobileTileOpenTargetContext>
-      </TooltipProvider>
-    </QueryClientProvider>
+    <DragSurface onDrag={mocks.dragged}>
+      <QueryClientProvider client={queryClient}>
+        <TooltipProvider>
+          <EpicViewTabContext value={VIEW_TAB}>
+            <MobileTileOpenTargetContext
+              value={
+                props.tabId === null
+                  ? null
+                  : { tabId: props.tabId, slot: "secondary" }
+              }
+            >
+              {props.children}
+            </MobileTileOpenTargetContext>
+          </EpicViewTabContext>
+        </TooltipProvider>
+      </QueryClientProvider>
+    </DragSurface>
   );
   if (!props.inOpenTask) return body;
   if (handle === null) throw new Error("the task is not warm");
@@ -372,9 +383,11 @@ function applyListedChats(
         chatId: row.chatId,
         ownerUserId: row.ownerUserId,
         originHostId: HOST_ID,
+        ownerEpoch: 0,
         title: "A teammate's chat",
         publicId: null,
         pendingMove: row.pendingMove,
+        runSettingsSummary: null,
       })),
       null,
       true,
@@ -523,6 +536,32 @@ describe.each(RENDERERS)(
         { role: "bots", tabs: ["bot"] },
       ]);
       expect(toastError).not.toHaveBeenCalled();
+    });
+
+    it("opens the migrated chat named by a saved phase mention", async () => {
+      warmAnsweredTask([]);
+      const tabId = openTaskTab();
+      const chatId = "c8f38387-e5f8-5019-8f4f-a609a3f4f27e";
+      applyListedChats([
+        { chatId, ownerUserId: "teammate", pendingMove: false },
+      ]);
+      await drawn(
+        draw(
+          chatAttrs(
+            OPEN_TASK,
+            "0b6f0c1e-7d52-4c3a-9a11-2f5d8e4b7c90-phase-conversation",
+          ),
+        ),
+        {
+          inOpenTask: true,
+          tabId: null,
+        },
+      );
+      await userEvent.click(chip());
+      expect(paneLayout(canvasOf(tabId))).toEqual([
+        { role: "bots", tabs: ["bot"] },
+        { role: "threads", tabs: [chatId] },
+      ]);
     });
 
     it("opens a teammate's chat the task's list names but its own chats do not", async () => {
@@ -891,5 +930,116 @@ describe("where a mention's chip is not a control", () => {
     );
 
     expect(chip().tagName).toBe("SPAN");
+  });
+});
+
+describe.each(RENDERERS)("dragging a sent chat mention, %s", (_name, draw) => {
+  const OWN = chatProjection("mine", { userId: USER_ID, hostId: "host-a" });
+
+  /** Points at the chip and drags it away, as a mouse does. */
+  async function pointAndDrag(): Promise<void> {
+    await userEvent.hover(chip());
+    dragWithMouse(chip(), document.body);
+  }
+
+  it("carries the person's own chat, as the tile its click opens", async () => {
+    warmAnsweredTask([OWN]);
+    const tabId = openTaskTab();
+    await drawn(draw(chatAttrs(OPEN_TASK, "mine")), {
+      inOpenTask: true,
+      tabId: null,
+    });
+
+    await pointAndDrag();
+
+    expect(mocks.dragged.mock.calls).toEqual([
+      [
+        {
+          kind: "sidebar-node",
+          epicId: OPEN_TASK,
+          viewTabId: VIEW_TAB,
+          hostId: "host-a",
+          nodeId: "mine",
+          ownerUserId: USER_ID,
+          chatRow: true,
+          mentionOnly: false,
+          rowKind: null,
+          title: null,
+        },
+      ],
+    ]);
+    const opened = () =>
+      Object.values(canvasOf(tabId).tilesByInstanceId).filter(
+        (tile) => tile?.id === "mine",
+      );
+    expect(opened()).toEqual([]);
+    await userEvent.click(chip());
+    expect(opened()).toMatchObject([{ type: "chat", hostId: "host-a" }]);
+  });
+
+  it.each([
+    {
+      chat: "a teammate's chat",
+      arrange: () => {
+        warmOpenTask([]);
+        applyListedChats([
+          { chatId: "other", ownerUserId: "teammate", pendingMove: false },
+        ]);
+      },
+    },
+    {
+      chat: "a chat before the task's list has answered",
+      arrange: () => {
+        warmOpenTask([chatProjection("other", { userId: USER_ID })]);
+      },
+    },
+  ])("offers no drag on $chat", async ({ arrange }) => {
+    arrange();
+    await drawn(draw(chatAttrs(OPEN_TASK, "other")), {
+      inOpenTask: true,
+      tabId: null,
+    });
+
+    await pointAndDrag();
+
+    expect(chip().classList).not.toContain("cursor-grab");
+    expect(mocks.dragged).not.toHaveBeenCalled();
+    expect(toastError).not.toHaveBeenCalled();
+  });
+
+  it("offers no drag on the person's own chat before its parent has arrived, which a click refuses", async () => {
+    warmAnsweredTask([
+      chatProjection("child", { userId: USER_ID, parentId: "absent" }),
+    ]);
+    await drawn(draw(chatAttrs(OPEN_TASK, "child")), {
+      inOpenTask: true,
+      tabId: null,
+    });
+
+    await pointAndDrag();
+
+    expect(chip().classList).not.toContain("cursor-grab");
+    expect(mocks.dragged).not.toHaveBeenCalled();
+    await userEvent.click(chip());
+    expect(toastError).toHaveBeenCalledExactlyOnceWith(NOT_YET);
+  });
+
+  it("closes its tooltip on a press, though the press can start a drag", async () => {
+    warmAnsweredTask([OWN]);
+    await drawn(draw(chatAttrs(OPEN_TASK, "mine")), {
+      inOpenTask: true,
+      tabId: null,
+    });
+    await userEvent.hover(chip());
+    expect(chip().classList).toContain("cursor-grab");
+    expect(await screen.findByRole("tooltip")).toBeTruthy();
+
+    const press = { pointerType: "mouse", isPrimary: true, button: 0 };
+    fireEvent.pointerDown(chip(), press);
+
+    await waitFor(() => {
+      expect(screen.queryByRole("tooltip")).toBeNull();
+    });
+    fireEvent.pointerUp(chip(), press);
   });
 });

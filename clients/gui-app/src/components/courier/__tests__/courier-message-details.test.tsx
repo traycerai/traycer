@@ -1,3 +1,4 @@
+import { FULL_META } from "@/components/courier/__tests__/courier-send-fixtures";
 import { NO_EXCHANGE_PEERS } from "@/components/courier/courier-bot-exchanges";
 import { cleanup, render, screen, within } from "@testing-library/react";
 import { DeliverableResizeObserver } from "@/__tests__/deliverable-resize-observer";
@@ -73,19 +74,6 @@ const SENT_AT = new Date(2026, 2, 3, 9, 20, 45).getTime();
 const TURN_STARTED_AT = new Date(2026, 2, 3, 9, 10, 0).getTime();
 const TURN_COMPLETED_AT = new Date(2026, 2, 3, 9, 30, 0).getTime();
 
-const FULL_META: AssistantTurnMeta = {
-  provider: "claude",
-  providerLabel: "Claude Code",
-  profileLabel: "Work profile",
-  envCredentialVar: null,
-  modelLabel: "Opus 5",
-  reasoningEffort: "high",
-  reasoningEffortLabel: "High",
-  serviceTier: "fast",
-  serviceTierLabel: "Fast",
-  costUsd: 0.42,
-};
-
 /** The turn's segments as the bots view draws them. */
 function projected(
   segments: ReadonlyArray<MessageSegment>,
@@ -158,6 +146,7 @@ function mountBubble(overrides: Partial<BubbleInput>): void {
       userId: "owner-1",
       hostId: "host-1",
       chatKind: "bot",
+      oldHistory: { version: 1, state: "new" },
     }),
   ]);
   const handle = __getOpenEpicRegistryForTests().peek(SCOPE.taskId);
@@ -218,7 +207,7 @@ function valueOf(card: HTMLElement, label: string): string | null {
 }
 
 beforeEach(() => {
-  // jsdom has no ResizeObserver, which the strip beside a bubble measures with.
+  // jsdom has no ResizeObserver for the message action capsule layout.
   vi.stubGlobal("ResizeObserver", DeliverableResizeObserver);
   setCourierDetailedView(SCOPE.chatId, false);
 });
@@ -259,6 +248,29 @@ describe("a bot's bubble Message details", () => {
     expect(
       within(card).getByRole("button", { name: "Open in Detailed view" }),
     ).toBeTruthy();
+  });
+
+  it("labels model-priced cost as Est. cost with ~ unless formatted with <", async () => {
+    mountBubble({
+      meta: { ...FULL_META, costUsd: 0.7833, costEstimated: true },
+      skin: true,
+      scrollToBlock: null,
+    });
+    const card = await openCard();
+
+    expect(within(card).queryByText("Cost")).toBeNull();
+    expect(valueOf(card, "Est. cost")).toBe("~$0.7833");
+  });
+
+  it("omits ~ on sub-threshold estimated costs so it does not print ~<", async () => {
+    mountBubble({
+      meta: { ...FULL_META, costUsd: 0.00001, costEstimated: true },
+      skin: true,
+      scrollToBlock: null,
+    });
+    const card = await openCard();
+
+    expect(valueOf(card, "Est. cost")).toBe("<$0.0001");
   });
 
   it("sits in the line's actions after Reply and before Copy text", () => {

@@ -13,10 +13,7 @@ import { SearchPanel } from "./task-panel-bots-search-harness";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import {
-  recordNegotiatedHostManifest,
-  resetNegotiatedManifests,
-} from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { coolAllEpics } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import {
   createLookupHost,
@@ -43,6 +40,7 @@ import {
   handleHostIds,
 } from "@/lib/registries/epic-session-registry";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { chatRecordKey } from "@/stores/epics/open-epic/chat-record-head";
 import type { OpenedStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 
 const LONE_THREAD = "task-search-lone-thread";
@@ -73,10 +71,10 @@ beforeEach(() => {
     null,
   );
   handleHostIds.set(session, HOST_ID);
-  host = createLookupHost(13, LOOKUP_VIEWER);
+  host = createLookupHost(17, LOOKUP_VIEWER);
   recordNegotiatedHostManifest(HOST_ID, {
     "chat.search": { major: 1, minor: 0 },
-    "epic.listChatRecords": { major: 1, minor: 13 },
+    "epic.listChatRecords": { major: 1, minor: 17 },
   });
   detach = attachChatLookupTransport(session.store, host.transport);
   act(() => {
@@ -206,13 +204,16 @@ describe("a served message hit in a chat the task is still reading by id", () =>
         ...refs,
         byKey: {
           ...refs.byKey,
-          "lone-thread-ref": {
+          [chatRecordKey(LOOKUP_VIEWER, HOST_ID, LONE_THREAD)]: {
             chatId: LONE_THREAD,
             ownerUserId: LOOKUP_VIEWER,
             hostId: HOST_ID,
             title: "Lone thread",
             publicId: undefined,
             pendingMove: false,
+            ownerEpoch: 0,
+            listedHarnessId: null,
+            runSettingsSummary: null,
             deltaSeq: null,
             readById: null,
           },
@@ -243,29 +244,6 @@ describe("a served message hit in a chat the task is still reading by id", () =>
       );
     });
     await screen.findByRole("region", { name: OTHER_CHATS });
-  });
-
-  it("gives no loading row on a host without title search while a read is out", async () => {
-    resetNegotiatedManifests();
-    recordNegotiatedHostManifest(HOST_ID, {
-      "chat.search": { major: 1, minor: 0 },
-      "epic.listChatRecords": { major: 1, minor: 12 },
-    });
-    const gate = Promise.withResolvers<void>();
-    const read = host.answer;
-    host.answer = async (ids) => {
-      if (ids.length > 0) await gate.promise;
-      return read(ids);
-    };
-    render(<SearchPanel />);
-
-    await userEvent.setup().type(searchInput(), "passage");
-
-    await waitFor(() => {
-      expect(requests.length).toBeGreaterThan(0);
-    });
-    expect(screen.queryByTestId(LOADING)).toBeNull();
-    gate.resolve();
   });
 
   it("gives the plain verdict when the read finds no such chat", async () => {

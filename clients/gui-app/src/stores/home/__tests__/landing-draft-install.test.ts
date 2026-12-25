@@ -2,15 +2,19 @@ import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   emptyLandingDraftWorkspaceSnapshot,
-  LANDING_DRAFT_PERSIST_KEY,
   UNADOPTED_LANDING_DRAFT,
   useLandingDraftStore,
   type InstallLandingDraftInput,
 } from "@/stores/home/landing-draft-store";
+import { landingDraftKey } from "@/lib/persist";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   resetLandingDraftRetirementsForTests,
   retireLandingDraft,
 } from "@/lib/drafts/landing-draft-retirement";
+
+const TEST_OWNER = "landing-install-test-owner";
+const LANDING_DRAFT_PERSIST_KEY = landingDraftKey(TEST_OWNER);
 
 const SETTINGS: ChatRunSettings = {
   ultracode: false,
@@ -70,6 +74,11 @@ function readDraft(id: string) {
 
 describe("landing draft store: installLandingDraft", () => {
   beforeEach(() => {
+    useAuthStore.setState({
+      status: "signed-in",
+      profile: { userId: TEST_OWNER, userName: TEST_OWNER, email: "" },
+      contextMetadata: { userId: TEST_OWNER, username: TEST_OWNER },
+    });
     useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
     resetLandingDraftRetirementsForTests();
   });
@@ -77,6 +86,11 @@ describe("landing draft store: installLandingDraft", () => {
   afterEach(() => {
     useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
     resetLandingDraftRetirementsForTests();
+    useAuthStore.setState({
+      status: "signed-out",
+      profile: null,
+      contextMetadata: null,
+    });
   });
 
   it("inserts the snapshot verbatim as a closed, dirty, unadopted row", () => {

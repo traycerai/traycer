@@ -42,9 +42,12 @@ import type { RemovedWorktreeRefs } from "@/lib/worktree/removed-worktree-refs";
 import { HANDOFF_IMAGE_RESOLUTION_TIMEOUT_MS } from "@/lib/drafts/unrecorded-prompt-handoff";
 import {
   deleteLandingDraftOnHost,
-  LANDING_DRAFT_PERSIST_KEY,
   useLandingDraftStore,
 } from "@/stores/home/landing-draft-store";
+import {
+  browserLandingDraftKey,
+  installBrowserDraftOwner,
+} from "@/stores/home/__tests__/browser-draft-storage.fixture";
 import {
   landingDraftIsRetired,
   resetLandingDraftRetirementsForTests,
@@ -81,6 +84,7 @@ import {
   MAX_ACTIVE_CHAT_IDLE_DEFER_MS,
   type ChatSessionTarget,
 } from "@/stores/chats/session-registry";
+import { sendable } from "@/lib/composer/__tests__/supply-files-fixtures";
 
 vi.mock("@/lib/drafts/draft-mirror-coordinator", () => ({
   draftMirrorClientForHost: () => null,
@@ -256,6 +260,9 @@ function emitOwnerSnapshot(callbacks: ChatStreamCallbacks): void {
     snapshot: {
       chat,
       access: { role: "owner", ownerUserId: OWNER_ID, canAct: true },
+      chatRole: { kind: "bot" },
+      accessVerdict: { kind: "allowed" },
+      publication: { kind: "published" },
       queue: { status: "idle", items: [] },
       runStatus: "idle",
       activeTurn: null,
@@ -278,7 +285,7 @@ function sendMessageWithContent(
   content: JsonContent,
 ): { readonly clientActionId: string; readonly messageId: string } {
   const action = harness.handle.store.getState().sendMessage({
-    content,
+    content: sendable(content),
     sender: { type: "user", userId: OWNER_ID },
     settings: SETTINGS,
     attachments: buildAttachmentsFromJSONContent(content),
@@ -542,7 +549,7 @@ describe("R5F2: lastCopyPrompts covers a notice created well before disposal", (
       droppedElementCount: 0,
     };
     const action = harness.handle.store.getState().sendMessage({
-      content: plainContent(text),
+      content: sendable(plainContent(text)),
       sender: { type: "user", userId: OWNER_ID },
       settings: SETTINGS,
       attachments: buildAttachmentsFromJSONContent(plainContent(text)),
@@ -1292,6 +1299,14 @@ describe("R5F2: the four-state x cap matrix (each state protects the session, an
 });
 
 describe("a disposed chat's prompt whose draft the browser refuses to save", () => {
+  beforeEach(() => {
+    window.localStorage.clear();
+    installBrowserDraftOwner(OWNER_ID);
+  });
+  afterEach(() => {
+    resetHandedOffDrafts();
+    window.localStorage.clear();
+  });
   it("stays readable in Drafts for the session: the chat held the last copy", async () => {
     const text = "unrecorded message whose chat is disposed";
     harness = createHarness();
@@ -1307,10 +1322,11 @@ describe("a disposed chat's prompt whose draft the browser refuses to save", () 
       harness.handle.store.getState().failedSendRestoration?.content,
     ).toEqual(plainContent(text));
     const write = localStorage.setItem.bind(localStorage);
+    const draftStorageKey = browserLandingDraftKey();
     const refuse = vi
       .spyOn(Storage.prototype, "setItem")
       .mockImplementation((name, value) => {
-        if (name === LANDING_DRAFT_PERSIST_KEY)
+        if (name === draftStorageKey)
           throw new DOMException("No room", "QuotaExceededError");
         write(name, value);
       });
@@ -1336,6 +1352,8 @@ describe("a disposed chat's prompt whose draft the browser refuses to save", () 
     afterEach(() => {
       landingWriteRefusal?.mockRestore();
       landingWriteRefusal = null;
+      resetHandedOffDrafts();
+      window.localStorage.clear();
       resetLandingDraftRetirementsForTests();
       pinnedV4Ids.length = 0;
     });
@@ -1347,11 +1365,12 @@ describe("a disposed chat's prompt whose draft the browser refuses to save", () 
     }
 
     function refuseLandingWrites(): void {
+      const draftStorageKey = browserLandingDraftKey();
       const write = localStorage.setItem.bind(localStorage);
       landingWriteRefusal = vi
         .spyOn(Storage.prototype, "setItem")
         .mockImplementation((name, value) => {
-          if (name === LANDING_DRAFT_PERSIST_KEY)
+          if (name === draftStorageKey)
             throw new DOMException("No room", "QuotaExceededError");
           write(name, value);
         });
@@ -1405,7 +1424,7 @@ describe("a disposed chat's prompt whose draft the browser refuses to save", () 
     ): Promise<{ readonly clientActionId: string; readonly seen: string[][] }> {
       emitOwnerSnapshot(chat.callbacks());
       const action = chat.handle.store.getState().sendMessage({
-        content,
+        content: sendable(content),
         sender: { type: "user", userId: OWNER_ID },
         settings: SETTINGS,
         attachments: buildAttachmentsFromJSONContent(content),

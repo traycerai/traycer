@@ -1,9 +1,7 @@
 import "../../../../../__tests__/test-browser-apis";
-import { screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { requireViewingHostClient } from "@/components/settings/environment/__tests__/team-configuration-test-support";
-import { reachableHost } from "@/components/settings/environment/__tests__/mcp-skills-test-support";
 import { skillStoreQueryKeys } from "@/lib/query-keys";
 import {
   ACME_PLACE,
@@ -20,8 +18,9 @@ import {
   listedSkill,
   minutesAgo,
   mountSkillsPage,
-  mountSkillsPageWithHandlers,
   taskRow,
+  tooltipOf,
+  UNAVAILABLE_WHILE_WAITING,
   unmountSkillsPage,
   waitingChange,
   type ListedSkill,
@@ -29,7 +28,6 @@ import {
 } from "./skill-store-test-support";
 
 const TYPING_PAUSE_MS = 200;
-const VIEWING_HOST = { ...reachableHost, hostId: "mock-remote" };
 
 const RELEASE_BOT: Place = {
   kind: "bot",
@@ -51,11 +49,6 @@ const HIDDEN_BOT: Place = {
   chatId: "chat-secret",
   name: null,
 };
-
-vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
-  useHostClientForHostId: (hostId: string | null) =>
-    hostId === null ? null : requireViewingHostClient(),
-}));
 
 vi.mock("@/components/diff/diff-content-primitive", async () => {
   const { DiffStandIn, DiffFrameStandIn } = await import("./diff-stand-in");
@@ -135,33 +128,178 @@ async function openSkillAndPanel(
   return screen.findByRole("dialog", { name: "Applies to" });
 }
 
-function shippedFiles(
-  name: string,
-): { readonly path: string; readonly content: string }[] {
-  return [
-    {
-      path: "SKILL.md",
-      content: btoa(`---\nname: ${name}\ndescription: Shipped.\n---\nBody.\n`),
-    },
-  ];
+/** The panel's tasks and bots from the top down, each with its box; a task that is only named over its bots without one. */
+function rowsIn(panel: HTMLElement): readonly string[] {
+  return within(panel)
+    .queryAllByRole("listitem")
+    .map((row) => {
+      const box = within(row).queryByRole("checkbox");
+      if (box === null) return row.textContent;
+      const ticked = box.getAttribute("aria-checked") === "true";
+      return `${ticked ? "[x]" : "[ ]"} ${row.textContent}`;
+    });
 }
 
-function mountBuiltInPage(shell: SkillStoreShell, name: string) {
-  return mountSkillsPageWithHandlers(shell, "team", "admin", {
-    "environment.host.list": () => ({ hosts: [VIEWING_HOST] }),
-    "environment.builtInSkills.list": () => ({
-      outcome: "listed",
-      release: "app-v1",
-      skills: [{ id: name, name, description: "Shipped instructions." }],
-    }),
-    "environment.builtInSkills.read": () => ({
-      outcome: "read",
-      id: name,
-      release: "app-v1",
-      files: shippedFiles(name),
-    }),
+function skillAppliedTo(places: readonly Place[]): ListedSkill {
+  return teamSkill({
+    skillId: "notes",
+    inUse: {
+      version: "notes-v1",
+      name: "notes",
+      description: null,
+      places: [...places],
+      changedAt: minutesAgo(10),
+    },
   });
 }
+
+describe("what a skill applies to now, in the panel", () => {
+  it("stands on top, ticked, each bot under its task, before the list has loaded, and not again where the list loads it", async () => {
+    const shell = shellWithSkill(
+      skillAppliedTo([
+        {
+          kind: "bot",
+          taskId: "task-roadmap",
+          chatId: "chat-planner",
+          name: "Planner",
+          taskName: "Roadmap",
+        },
+        { ...REVIEW_BOT, taskName: "Code review" },
+        { kind: "factory", taskId: "task-roadmap", name: "Roadmap" },
+      ]),
+    );
+    shell.places = [
+      environmentRow(ACME_PLACE),
+      taskRow("task-journal", "Journal", ACME_PLACE),
+      botRow("task-review", "chat-review", "Review bot", ACME_PLACE),
+      taskRow("task-roadmap", "Roadmap", ACME_PLACE),
+      botRow("task-release", "chat-release", "Release bot", ACME_PLACE),
+    ];
+    shell.placesPageSize = 2;
+    const letTheListLoad = shell.hold("places");
+    mountSkillsPage(shell, "team", "admin");
+    const user = setupUser();
+    const onTop = [
+      "[x] Roadmap",
+      "[x] Planner",
+      "Code review",
+      "[x] Review bot",
+    ];
+
+    const panel = await openSkillAndPanel(user, "notes", "Only Planner +2");
+    expect(rowsIn(panel)).toEqual(onTop);
+
+    letTheListLoad();
+    await within(panel).findByRole("checkbox", { name: "Journal" });
+    expect(rowsIn(panel)).toEqual([...onTop, "[ ] Journal"]);
+
+    const pane = within(panel).getAllByRole("list")[0].parentElement;
+    if (pane === null) throw new Error("the list scrolls in nothing");
+    fireEvent.scroll(pane);
+    await waitFor(() => {
+      expect(shell.callsTo("places")).toHaveLength(2);
+    });
+    fireEvent.scroll(pane);
+    await within(panel).findByRole("checkbox", { name: "Release bot" });
+    expect(rowsIn(panel)).toEqual([...onTop, "[ ] Journal", "[ ] Release bot"]);
+  });
+
+  it("keeps its place while boxes are ticked and unticked, and is told anew when the panel opens again", async () => {
+    const shell = shellWithSkill(
+      skillAppliedTo([{ ...REVIEW_BOT, taskName: "Code review" }]),
+    );
+    mountSkillsPage(shell, "team", "admin");
+    const user = setupUser();
+    const panel = await openSkillAndPanel(user, "notes", "Only Review bot");
+    await within(panel).findByRole("checkbox", { name: "Roadmap" });
+
+    await user.click(
+      within(panel).getByRole("checkbox", { name: "Review bot" }),
+    );
+    await user.click(
+      within(panel).getByRole("checkbox", { name: "Release bot" }),
+    );
+    expect(rowsIn(panel)).toEqual([
+      "Code review",
+      "[ ] Review bot",
+      "[ ] Roadmap",
+      "[x] Release bot",
+    ]);
+
+    shell.skills = [
+      skillAppliedTo([{ ...RELEASE_BOT, taskName: "Release 2.1" }]),
+    ];
+    await user.click(within(panel).getByRole("button", { name: "Apply" }));
+    await user.click(await screen.findByRole("button", { name: "Narrow" }));
+    const dialog = await screen.findByRole("dialog", { name: "notes" });
+    await user.click(
+      await waitFor(() => appliesToButton(dialog, "Only Release bot")),
+    );
+    const again = await screen.findByRole("dialog", { name: "Applies to" });
+    await within(again).findByRole("checkbox", { name: "Roadmap" });
+    expect(rowsIn(again)).toEqual([
+      "Release 2.1",
+      "[x] Release bot",
+      "[ ] Roadmap",
+      "[ ] Review bot",
+    ]);
+  });
+
+  it("gives way to the matches of a search, in their own order, and is back when the search is empty", async () => {
+    const shell = shellWithSkill(
+      skillAppliedTo([{ ...REVIEW_BOT, taskName: "Code review" }]),
+    );
+    mountSkillsPage(shell, "team", "admin");
+    const user = setupUser();
+    const panel = await openSkillAndPanel(user, "notes", "Only Review bot");
+    await within(panel).findByRole("checkbox", { name: "Roadmap" });
+    const search = within(panel).getByRole("searchbox");
+
+    await user.type(search, "bot");
+    await waitFor(() => {
+      expect(rowsIn(panel)).toEqual(["[ ] Release bot", "[x] Review bot"]);
+    });
+
+    await user.clear(search);
+    await waitFor(() => {
+      expect(rowsIn(panel)).toEqual([
+        "Code review",
+        "[x] Review bot",
+        "[ ] Roadmap",
+        "[ ] Release bot",
+      ]);
+    });
+  });
+
+  it("names one the person cannot open as the table does, ticked and off, until the skill goes wider, and never under another's task", async () => {
+    const shell = shellWithSkill(
+      skillAppliedTo([
+        { ...REVIEW_BOT, taskName: "Code review" },
+        HIDDEN_BOT,
+        { kind: "factory", taskId: "task-plans", name: null },
+      ]),
+    );
+    mountSkillsPage(shell, "team", "admin");
+    const user = setupUser();
+    const panel = await openSkillAndPanel(user, "notes", "Only Review bot +2");
+    await within(panel).findByRole("checkbox", { name: "Roadmap" });
+
+    expect(rowsIn(panel).slice(0, 5)).toEqual([
+      "Code review",
+      "[x] Review bot",
+      "A task",
+      "[x] A bot",
+      "[x] A task",
+    ]);
+    const hidden = within(panel).getByRole("checkbox", { name: "A bot" });
+    expect(hidden.hasAttribute("disabled")).toBe(true);
+
+    await user.click(
+      within(panel).getByRole("checkbox", { name: "All of Acme" }),
+    );
+    expect(rowsIn(panel).slice(3, 5)).toEqual(["[ ] A bot", "[ ] A task"]);
+  });
+});
 
 describe("Applies to in an opened skill", () => {
   it("shows Applies to with its reach, replaces Widen to, offers team options and narrows checkboxes via search", async () => {
@@ -425,7 +563,47 @@ describe("Applies to in an opened skill", () => {
     },
   );
 
-  it("disables Applies to while a visible change waits", async () => {
+  it("says why a bot's own copy under a Traycer skill's name cannot be widened by hand", async () => {
+    const shell = shellWithSkill(
+      teamSkill({
+        skillId: "copy-review",
+        inUse: {
+          version: "copy-review-v1",
+          name: "traycer-review",
+          description: null,
+          places: [RELEASE_BOT],
+          changedAt: minutesAgo(10),
+        },
+      }),
+    );
+    shell.onWrite = () => ({
+      status: 409,
+      body: { code: "skill_name_bots_and_tasks_only" },
+    });
+    mountSkillsPage(shell, "team", "admin");
+    const user = setupUser();
+
+    const panel = await openSkillAndPanel(
+      user,
+      "traycer-review",
+      "Only Release bot",
+    );
+    await user.click(
+      within(panel).getByRole("checkbox", { name: "All of Acme" }),
+    );
+    await user.click(within(panel).getByRole("button", { name: "Apply" }));
+
+    const notice = await findNotice(
+      "Couldn't change where traycer-review applies.",
+    );
+    expect(
+      within(notice).getByText(
+        "Under this name it can apply only to bots and tasks.",
+      ),
+    ).toBeTruthy();
+  });
+
+  it("draws Applies to off, saying why, while a visible change waits, and opens no panel when it is pressed", async () => {
     const shell = shellWithSkill(
       teamSkill({
         skillId: "notes",
@@ -443,132 +621,13 @@ describe("Applies to in an opened skill", () => {
     const dialog = await screen.findByRole("dialog", { name: "notes" });
     const trigger = appliesToButton(dialog, "All of Acme");
 
-    expect(trigger.hasAttribute("disabled")).toBe(true);
-  });
-});
-
-describe("Applies to on a built-in that follows Traycer", () => {
-  it("writes directly on the copy's shared version when a copy already exists", async () => {
-    const shell = new SkillStoreShell();
-    shell.places = teamPlaces();
-    shell.skills = [
-      teamSkill({
-        skillId: "copy-1",
-        shared: "copy-v1",
-        builtIn: {
-          name: "traycer-plan",
-          settled: "app-v1",
-          places: [WHOLE_ENVIRONMENT],
-        },
-        inUse: null,
-        waiting: [],
-      }),
-    ];
-    mountBuiltInPage(shell, "traycer-plan");
-    const user = setupUser();
-
-    await user.click(await findListRow("traycer-plan"));
-    const dialog = await screen.findByRole("dialog", { name: "traycer-plan" });
-    const trigger = appliesToButton(dialog, "All of Acme");
-    await waitFor(() => {
-      expect(trigger.hasAttribute("disabled")).toBe(false);
-    });
-
-    await user.click(trigger);
-    const panel = await screen.findByRole("dialog", { name: "Applies to" });
-    await user.click(
-      await within(panel).findByRole("checkbox", { name: "Release bot" }),
+    expect(trigger.getAttribute("aria-disabled")).toBe("true");
+    expect(trigger.hasAttribute("disabled")).toBe(false);
+    expect(trigger.getAttribute("aria-description")).toBe(
+      UNAVAILABLE_WHILE_WAITING,
     );
-    await user.click(within(panel).getByRole("button", { name: "Apply" }));
-    const confirm = await screen.findByRole("dialog", {
-      name: "Narrow traycer-plan?",
-    });
-    await user.click(within(confirm).getByRole("button", { name: "Narrow" }));
-
-    expect(await findNotice("Applied")).toBeTruthy();
-    expect(shell.writes()).toEqual([
-      {
-        kind: "place",
-        skillId: "copy-1",
-        base: "copy-v1",
-        appliesTo: {
-          kind: "only",
-          places: [
-            { kind: "bot", taskId: "task-release", chatId: "chat-release" },
-          ],
-        },
-        reason: "Applies to: Only Release bot",
-      },
-    ]);
-  });
-
-  it("adopts first and then writes when the built-in has no copy yet", async () => {
-    const shell = new SkillStoreShell();
-    shell.places = teamPlaces();
-    shell.onWrite = (operation) => {
-      if (operation.kind === "adopt") {
-        shell.skills = [
-          teamSkill({
-            skillId: "adopted-1",
-            shared: "adopted-v1",
-            builtIn: {
-              name: "traycer-plan",
-              settled: "adopted-v1",
-              places: [WHOLE_ENVIRONMENT],
-            },
-            inUse: null,
-            waiting: [],
-          }),
-        ];
-        return answered({
-          outcome: "adopted",
-          skillId: "adopted-1",
-          version: "adopted-v1",
-        });
-      }
-      return answered({ outcome: "live", skillId: "adopted-1" });
-    };
-    mountBuiltInPage(shell, "traycer-plan");
-    const user = setupUser();
-
-    await user.click(await findListRow("traycer-plan"));
-    const dialog = await screen.findByRole("dialog", { name: "traycer-plan" });
-    const trigger = appliesToButton(dialog, "All of Acme");
-    await waitFor(() => {
-      expect(trigger.hasAttribute("disabled")).toBe(false);
-    });
-
+    expect(await tooltipOf(trigger)).toBe(UNAVAILABLE_WHILE_WAITING);
     await user.click(trigger);
-    const panel = await screen.findByRole("dialog", { name: "Applies to" });
-    await user.click(
-      await within(panel).findByRole("checkbox", { name: "Release bot" }),
-    );
-    await user.click(within(panel).getByRole("button", { name: "Apply" }));
-    const confirm = await screen.findByRole("dialog", {
-      name: "Narrow traycer-plan?",
-    });
-    await user.click(within(confirm).getByRole("button", { name: "Narrow" }));
-
-    expect(await findNotice("Applied")).toBeTruthy();
-    expect(shell.writes()).toEqual([
-      {
-        kind: "adopt",
-        builtInId: "traycer-plan",
-        release: "app-v1",
-        files: shippedFiles("traycer-plan"),
-      },
-      {
-        kind: "place",
-        skillId: "adopted-1",
-        base: "adopted-v1",
-        appliesTo: {
-          kind: "only",
-          places: [
-            { kind: "bot", taskId: "task-release", chatId: "chat-release" },
-          ],
-        },
-        reason: "Applies to: Only Release bot",
-      },
-    ]);
+    expect(screen.queryByRole("dialog", { name: "Applies to" })).toBeNull();
   });
 });

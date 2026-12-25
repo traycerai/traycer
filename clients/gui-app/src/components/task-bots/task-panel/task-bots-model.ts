@@ -1,16 +1,25 @@
 import type { ChatAppearance } from "@traycer/protocol/host/epic/chat-appearance";
-import type { ChatKind } from "@traycer/protocol/host/epic/chat-records";
+import type {
+  ChatKind,
+  ChatParentKind,
+} from "@traycer/protocol/host/epic/chat-records";
 import type { EpicAgentActivity } from "@/lib/agent-activity";
-import { threadListedUnderBot } from "@/components/task-bots/chat-authority";
 import {
+  threadListedUnderBot,
+  threadWritten,
+} from "@/components/task-bots/chat-authority";
+import {
+  awaitsParentKind,
   botsForPane,
   censusOf,
   classifiableChat,
   classifyTaskChat,
+  isSettledBot,
   settledTaskChatRole,
   type TaskChatCensus,
   type TaskChatRole,
-} from "@/lib/bots-in-tasks";
+} from "@/lib/bots-in-tasks/classify-task-chat";
+import { keepHeldValues } from "@/stores/epics/open-epic/runtime/keep-held-values";
 import { chatRecordKey } from "@/stores/epics/open-epic/chat-record-head";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import { chatFailureKey } from "@/stores/notifications/notification-indicator-state";
@@ -24,6 +33,8 @@ export interface TaskChatRow {
   readonly parentId: string | null;
   readonly threadOf: string | null;
   readonly chatKind: ChatKind | null;
+  /** What `parentId` names, `unconfirmed` where no row stated it. */
+  readonly parentKind: ChatParentKind;
   readonly appearance: ChatAppearance | undefined;
   readonly createdAt: number;
   readonly updatedAt: number;
@@ -39,6 +50,16 @@ export interface TaskChatRow {
   readonly starterUserId: string | null;
   /** See {@link ChatProjection.pendingMove}. */
   readonly pendingMove: boolean;
+  /** See {@link ChatProjection.firstMessageAt}. */
+  readonly firstMessageAt?: number | null | undefined;
+  /** The message a thread branched from; absent on every other chat. */
+  readonly anchorMessageId?: string | undefined;
+  /**
+   * The chat id of the thread this thread was started from, which the Bots
+   * list draws it under and its header path names; `null` or absent when it
+   * was not started from one.
+   */
+  readonly originThreadId?: string | null | undefined;
 }
 
 /** One chat that goes with a bot, and the host it is on. */
@@ -71,44 +92,39 @@ export type TaskChatState =
   | { readonly kind: "idle" };
 
 /**
- * What a bot or a thread is doing across its own chat and the workers under
- * it: `working` while any is in a turn, else `waiting` while any works only
- * in the background (a command, a monitor, a timer), else `idle`.
+ * What a bot is doing across its own chat and the workers under it (threads
+ * and their workers stay on their own rows): `working` while any is in a turn,
+ * else `waiting` while any works only in the background (a command, a monitor,
+ * a timer), else `idle`.
  */
 export type TaskBotActivity = "working" | "waiting" | "idle";
 
 /**
- * A bot's or a thread's marks, read together and each independent of the
+ * A bot's state as three marks read together, each independent of the
  * others: what it is doing, whether it needs the person, and whether a
- * failure is unread. Each is read over its own chat and the workers under
- * it, never another row's: a bot's marks leave its threads out.
+ * failure is unread.
  */
-export interface TaskChatMarks {
+export interface TaskBotState {
   readonly activity: TaskBotActivity;
   /**
-   * Why it or a worker under it waits on the person: its own chat's prompt
-   * first, then its workers'. `null` when nothing does.
+   * Why the bot or a worker under it waits on the person: the first prompt in
+   * the order the bot's own chat, then its workers. `null` when nothing does.
    */
   readonly needsYou: NeedsYouReason | null;
   /**
-   * Its own chat or a worker under it shows the classic per-chat failure,
-   * each read under its own host. An archived worker is left out with
-   * everything under it.
+   * Its own chat or a worker under it shows the classic per-chat failure, each
+   * read under its own host. Archived workers are left out.
    */
   readonly failed: boolean;
-}
-
-/** A bot's marks, with what the selected Tasks-list row also reads. */
-export interface TaskBotState extends TaskChatMarks {
   /**
    * Its own chat shows the failure, workers aside: what the selected
    * Tasks-list row reads ({@link botSlotState}).
    */
   readonly ownFailed: boolean;
   /**
-   * How many distinct workers under it work, in a turn or in the background.
-   * Read by the selected Tasks-list row alone ({@link botSlotState}); a bot's
-   * own row shows no count.
+   * How many distinct workers directly under it work, in a turn or in the
+   * background. Read by the selected Tasks-list row alone ({@link botSlotState});
+   * a bot's own row shows no count.
    */
   readonly activeWorkers: number;
 }
@@ -132,16 +148,27 @@ export function botSlotState(state: TaskBotState): TaskChatState {
 export interface TaskThreadSummary {
   readonly chat: TaskChatRow;
   readonly botId: string;
-  readonly state: TaskChatMarks;
+  readonly activity: TaskBotActivity;
+  /** Activity across child workers under this thread alone (excluding the thread itself). */
+  readonly workerActivity: TaskBotActivity;
+  readonly needsYou: NeedsYouReason | null;
+  /** The thread or a non-archived worker under it has an unread failure. */
+  readonly failed: boolean;
   /**
-   * The hosts of the thread's own chat and its workers that show the failure
-   * behind `state.failed`. A surface bound to one host shows Failed only for
-   * a failure under that host.
+   * The hosts of non-archived child workers under this thread that show a
+   * failure (excluding the thread itself). A host-bound thread tab shows a
+   * child-worker failure only when its own host is listed here.
+   */
+  readonly workerFailedHostIds: ReadonlyArray<string>;
+  /**
+   * The hosts of the thread and its workers that show the failure behind
+   * `failed`. A surface bound to one host shows Failed only for a failure
+   * under that host.
    */
   readonly failedHostIds: ReadonlyArray<string>;
 }
 
-/** Known authorities must match; legacy rows may not state their identity. */
+/** Known owners must match; legacy rows may not state one. */
 function hasThreadParent(
   thread: TaskChatRow,
   bot: TaskChatRow | undefined,
@@ -152,28 +179,17 @@ function hasThreadParent(
 export interface TaskBotSummary {
   /** The first message is visible while its bot record is on its way. */
   readonly opening?: true;
+  readonly ordinaryTeamChat?: true;
   readonly chat: TaskChatRow;
   readonly state: TaskBotState;
-  /**
-   * What the bot, its threads and every worker under them are doing, read
-   * as `state.activity` reads the bot alone: what waits for the whole bot
-   * (its message box's Add folder).
-   */
-  readonly groupActivity: TaskBotActivity;
-  /**
-   * Whether the bot, a thread of it or a worker under them shows the
-   * failure, read as `state.failed` reads the bot alone, over every thread
-   * it has, written in or not: what the task's own Failed reads.
-   */
-  readonly groupFailed: boolean;
   /** Newest first. */
   readonly threads: ReadonlyArray<TaskThreadSummary>;
   /** The bot's archived threads, which Restore brings back. */
   readonly archivedThreadIds: ReadonlyArray<string>;
   /**
-   * The hosts of the bot's own chat and its workers that show the failure
-   * behind `state.failed`. A surface bound to one host shows Failed only for
-   * a failure under that host.
+   * The hosts of the bot's own chat and its direct workers that show the
+   * failure behind `state.failed`. A surface bound to one host shows Failed
+   * only for a failure under that host.
    */
   readonly failedHostIds: ReadonlyArray<string>;
   /**
@@ -197,6 +213,7 @@ export function taskChatRowOf(
     parentId: chat.parentId,
     threadOf: nonEmpty(chat.threadOf),
     chatKind: chat.chatKind ?? null,
+    parentKind: chat.parentKind ?? "unconfirmed",
     appearance: chat.appearance,
     createdAt: chat.createdAt,
     updatedAt: chat.updatedAt,
@@ -204,19 +221,40 @@ export function taskChatRowOf(
     ownedByViewer: chat.ownedByViewer,
     hostId: chat.hostId,
     userId: chat.userId,
-    starterUserId: recordedStarter(starters, chat.userId, chat.id),
+    starterUserId: recordedStarter(starters, chat.userId, chat.hostId, chat.id),
     pendingMove: chat.pendingMove,
+    firstMessageAt: chat.firstMessageAt,
+    anchorMessageId: chat.anchorMessageId,
+    originThreadId: threadOriginOf(chat),
   };
+}
+
+/**
+ * The id of the thread `chat` was started from; `null` when it was not
+ * started from one. The only place the app reads where that is stored: the
+ * projection's `originThreadId` (`chatProjectionFromRecord`), for the Bots
+ * list and a thread's header path.
+ */
+function threadOriginOf(chat: ChatProjection): string | null {
+  return chat.originThreadId ?? null;
 }
 
 /** The starter the task's records hold for an owner's chat; `null` for none. */
 export function recordedStarter(
   starters: Readonly<Record<string, string>>,
   ownerUserId: string | null,
+  originHostId: string | null,
   chatId: string,
 ): string | null {
-  if (ownerUserId === null || ownerUserId.length === 0) return null;
-  const key = chatRecordKey(ownerUserId, chatId);
+  if (
+    ownerUserId === null ||
+    ownerUserId.length === 0 ||
+    originHostId === null ||
+    originHostId.length === 0
+  ) {
+    return null;
+  }
+  const key = chatRecordKey(ownerUserId, originHostId, chatId);
   return Object.hasOwn(starters, key) ? starters[key] : null;
 }
 
@@ -238,18 +276,14 @@ export function needsYouByChat(
  * The task's bots, in the order they were added, each with its state and the
  * threads branched from it.
  *
- * A bot's agents are the agent chats under it, and a thread's are the agent
- * chats under that thread; a chat a person started under another chat is a
- * bot of its own, not one of its agents. A bot's state and a thread's are
- * each read over its own chat and its own agents, so a thread's agents show
- * on the thread's row and not in its bot's state. The bot's group fields
- * read the bot, its threads and all their agents together.
+ * A bot's agents are the agent chats under it. A thread's agents are that
+ * thread's, and stay on the thread's own summary rather than aggregating up to
+ * its bot; a chat a person started under another chat is a bot of its own, not
+ * one of its agents.
  */
 export function summarizeTaskBots(input: {
   readonly chats: ReadonlyArray<TaskChatRow>;
-  /** `null` for a task whose artifacts are not known. */
-  readonly artifactIds: ReadonlyArray<string> | null;
-  readonly uncheckedChatIds: ReadonlyArray<string>;
+  readonly census: TaskChatCensus;
   readonly activity: EpicAgentActivity;
   readonly needsYou: ReadonlyMap<string, NeedsYouReason>;
   /**
@@ -258,11 +292,7 @@ export function summarizeTaskBots(input: {
    */
   readonly failures: ReadonlyMap<string, boolean>;
 }): ReadonlyArray<TaskBotSummary> {
-  const census = censusOf({
-    chatIds: input.chats.map((chat) => chat.id),
-    artifactIds: input.artifactIds,
-    uncheckedChatIds: input.uncheckedChatIds,
-  });
+  const { census } = input;
   const byId = new Map(input.chats.map((chat) => [chat.id, chat]));
   const roles = new Map(
     input.chats.map((chat) => [chat.id, roleOf(chat, census)]),
@@ -282,9 +312,11 @@ export function summarizeTaskBots(input: {
     census,
   );
   const archivedThreads = archivedThreadsByBot(input.chats, census);
-  // Read under each chat's own host; a chat with no host shows none.
+  // Read under each chat's own host; a chat with no host shows none. No key is
+  // built while nothing failed: every agent start or stop comes through here.
+  const anyFailed = [...input.failures.values()].includes(true);
   const failedIds = new Set(
-    input.chats
+    (anyFailed ? input.chats : [])
       .filter(
         (chat) =>
           chat.hostId !== null &&
@@ -306,18 +338,6 @@ export function summarizeTaskBots(input: {
     if (list === undefined) threadsByBot.set(thread.threadOf, [thread]);
     else list.push(thread);
   }
-  const runOf = (chat: TaskChatRow): ChatRun => ({
-    chat,
-    agentIds: subtreeOf(chat.id),
-    workers: agentsUnder([chat.id], children, byId).map(
-      (worker) => worker.chat,
-    ),
-  });
-  const reads = {
-    activity: input.activity,
-    needsYou: input.needsYou,
-    failedIds,
-  };
   const summaries: TaskBotSummary[] = [];
   for (const bot of bots) {
     const chat = byId.get(bot.id);
@@ -325,31 +345,55 @@ export function summarizeTaskBots(input: {
     const threads = (threadsByBot.get(chat.id) ?? [])
       .sort((left, right) => right.updatedAt - left.updatedAt)
       .map((thread): TaskThreadSummary => {
-        const run = runOf(thread);
+        const agentIds = subtreeOf(thread.id);
+        const ids = [thread.id, ...agentIds];
+        const threadWorkers = agentsUnder([thread.id], children, byId).map(
+          (worker) => worker.chat,
+        );
+        const threadFailedWorkers = threadWorkers.filter((entry) =>
+          failedIds.has(entry.id),
+        );
+        const threadFailedChats = failedIds.has(thread.id)
+          ? [thread, ...threadFailedWorkers]
+          : threadFailedWorkers;
         return {
           chat: thread,
           botId: chat.id,
-          state: chatMarks(run, reads),
-          failedHostIds: failedHostIdsOf(run, failedIds),
+          activity: runActivity(ids, input.activity),
+          workerActivity: runActivity(agentIds, input.activity),
+          needsYou: firstNeedsYou(ids, input.needsYou),
+          failed: threadFailedChats.length > 0,
+          workerFailedHostIds: uniqueHostIds(threadFailedWorkers),
+          failedHostIds: uniqueHostIds(threadFailedChats),
         };
       });
-    const own = runOf(chat);
-    const state = botState(own, reads);
+    // Only the bot's own workers (not those under a thread), any depth, each
+    // once, an archived one left out with everything under it.
+    const workers = agentsUnder([chat.id], children, byId).map(
+      (worker) => worker.chat,
+    );
+    const failedChats = [chat, ...workers].filter((entry) =>
+      failedIds.has(entry.id),
+    );
     summaries.push({
+      ...(census.ordinaryTeamChatIds?.has(chat.id)
+        ? { ordinaryTeamChat: true }
+        : {}),
       chat,
-      state,
-      groupActivity: groupActivityOf([
-        state.activity,
-        ...threads.map((thread) => thread.state.activity),
-      ]),
-      groupFailed:
-        state.failed || threads.some((thread) => thread.state.failed),
+      state: botState(
+        { id: chat.id, agentIds: subtreeOf(chat.id) },
+        {
+          ...input,
+          failedIds,
+          workersFailed: workers.some((worker) => failedIds.has(worker.id)),
+        },
+      ),
       threads,
       archivedThreadIds: (archivedThreads.get(chat.id) ?? []).map(
         (thread) => thread.id,
       ),
       archivedThreads: archivedThreads.get(chat.id) ?? [],
-      failedHostIds: failedHostIdsOf(own, failedIds),
+      failedHostIds: uniqueHostIds(failedChats),
     });
   }
   return summaries;
@@ -357,17 +401,69 @@ export function summarizeTaskBots(input: {
 
 /**
  * `bots` with each bot's threads cut to those someone has written in
- * (`writtenIds`, by `threadWritten`). Every thread has already counted
- * toward its bot's group fields.
+ * (`threadWritten`).
  */
 export function writtenThreadsOnly(
   bots: ReadonlyArray<TaskBotSummary>,
-  writtenIds: ReadonlySet<string>,
 ): ReadonlyArray<TaskBotSummary> {
   return bots.map((bot) => ({
     ...bot,
-    threads: bot.threads.filter((thread) => writtenIds.has(thread.chat.id)),
+    threads: bot.threads.filter((thread) => threadWritten(thread.chat)),
   }));
+}
+
+/**
+ * `bots` with `next` in the place of `held`, the same chat's earlier row. A
+ * title, a look and the time of the last change only show on the chat's own
+ * line. `null` when the change can move more than that line, so the bots have
+ * to be derived again.
+ */
+export function summariesWithRow(
+  bots: ReadonlyArray<TaskBotSummary>,
+  held: TaskChatRow,
+  next: TaskChatRow,
+): ReadonlyArray<TaskBotSummary> | null {
+  const { title, appearance, updatedAt } = held;
+  const line = { ...next, title, appearance, updatedAt };
+  if (keepHeldValues(held, line) !== held) return null;
+  const lists = (bot: TaskBotSummary): boolean =>
+    bot.chat.id === next.id || bot.chat.id === next.threadOf;
+  const listing = bots.filter(lists);
+  if (listing.length === 0) return bots;
+  if (listing.some((bot) => movesThread(bot.threads, held, next))) return null;
+  const inPlace = (chat: TaskChatRow): TaskChatRow =>
+    chat.id === next.id ? next : chat;
+  return bots.map((bot) =>
+    lists(bot)
+      ? {
+          ...bot,
+          chat: inPlace(bot.chat),
+          threads: bot.threads.map((thread) =>
+            thread.chat.id === next.id ? { ...thread, chat: next } : thread,
+          ),
+          archivedThreads: bot.archivedThreads.map(inPlace),
+        }
+      : bot,
+  );
+}
+
+/**
+ * Whether `next` can take another place among `threads`, which are listed
+ * newest first, and those of the same time in the chats' order.
+ */
+function movesThread(
+  threads: ReadonlyArray<TaskThreadSummary>,
+  held: TaskChatRow,
+  next: TaskChatRow,
+): boolean {
+  if (next.updatedAt === held.updatedAt) return false;
+  const index = threads.findIndex(({ chat }) => chat.id === next.id);
+  if (index === -1) return false;
+  return threads.some(({ chat }, at) =>
+    at < index
+      ? chat.updatedAt <= next.updatedAt
+      : at > index && chat.updatedAt >= next.updatedAt,
+  );
 }
 
 /** One of a bot's agents, as the Agents tab lists it. */
@@ -390,16 +486,14 @@ export interface TaskBotAgents {
 }
 
 /**
- * The agents of each of `bots`: the agent chats started under the bot or
- * under one of its threads, at any depth, each chat's role read as
- * {@link summarizeTaskBots} reads it. An archived agent is left out with
+ * The agents of each of `bots`, as {@link summarizeTaskBots} counts them: the
+ * agent chats started under the bot or under one of its threads, at any depth,
+ * by the same reading of each chat's role. An archived agent is left out with
  * everything under it.
  */
 export function taskBotAgents(input: {
   readonly bots: ReadonlyArray<TaskBotSummary>;
   readonly chats: ReadonlyArray<TaskChatRow>;
-  /** `null` for a task whose artifacts are not known. */
-  readonly artifactIds: ReadonlyArray<string> | null;
   readonly uncheckedChatIds: ReadonlyArray<string>;
   readonly activity: EpicAgentActivity;
   readonly needsYou: ReadonlyMap<string, NeedsYouReason>;
@@ -408,7 +502,6 @@ export function taskBotAgents(input: {
 }): ReadonlyArray<TaskBotAgents> {
   const census = censusOf({
     chatIds: input.chats.map((chat) => chat.id),
-    artifactIds: input.artifactIds,
     uncheckedChatIds: input.uncheckedChatIds,
   });
   const byId = new Map(input.chats.map((chat) => [chat.id, chat]));
@@ -450,13 +543,10 @@ export function taskBotAgents(input: {
 export function chatWorkerRows(input: {
   readonly chatId: string;
   readonly chats: ReadonlyArray<TaskChatRow>;
-  /** `null` for a task whose artifacts are not known. */
-  readonly artifactIds: ReadonlyArray<string> | null;
   readonly uncheckedChatIds: ReadonlyArray<string>;
 }): ReadonlyArray<TaskChatRow> {
   const census = censusOf({
     chatIds: input.chats.map((chat) => chat.id),
-    artifactIds: input.artifactIds,
     uncheckedChatIds: input.uncheckedChatIds,
   });
   const byId = new Map(input.chats.map((chat) => [chat.id, chat]));
@@ -542,8 +632,6 @@ function agentStateOf(
 export function taskAgentsOutsideBots(input: {
   readonly placed: ReadonlyArray<TaskBotAgents>;
   readonly chats: ReadonlyArray<TaskChatRow>;
-  /** `null` for a task whose artifacts are not known. */
-  readonly artifactIds: ReadonlyArray<string> | null;
   readonly uncheckedChatIds: ReadonlyArray<string>;
   readonly activity: EpicAgentActivity;
   readonly needsYou: ReadonlyMap<string, NeedsYouReason>;
@@ -551,7 +639,6 @@ export function taskAgentsOutsideBots(input: {
 }): ReadonlyArray<TaskAgentRow> {
   const census = censusOf({
     chatIds: input.chats.map((chat) => chat.id),
-    artifactIds: input.artifactIds,
     uncheckedChatIds: input.uncheckedChatIds,
   });
   const placed = new Set(
@@ -579,12 +666,12 @@ export interface ArchivedTaskBot {
 }
 
 /**
- * Whether anyone wrote in an archived chat. A bot added to a task or a thread
- * is made untitled and its first message titles it, so one with no title was
- * never used and is not offered for restore.
+ * Whether an archived bot is offered for restore: its host states a message
+ * was sent in it, or it has a name. A bot is made with no name unless the call
+ * that made it gave one, so a bot with neither was never used.
  */
 function restorable(chat: TaskChatRow): boolean {
-  return chat.title.length > 0;
+  return chat.firstMessageAt !== null || chat.title.length > 0;
 }
 
 /**
@@ -593,13 +680,10 @@ function restorable(chat: TaskChatRow): boolean {
  */
 export function archivedTaskBots(input: {
   readonly chats: ReadonlyArray<TaskChatRow>;
-  /** `null` for a task whose artifacts are not known. */
-  readonly artifactIds: ReadonlyArray<string> | null;
   readonly uncheckedChatIds: ReadonlyArray<string>;
 }): ReadonlyArray<ArchivedTaskBot> {
   const census = censusOf({
     chatIds: input.chats.map((chat) => chat.id),
-    artifactIds: input.artifactIds,
     uncheckedChatIds: input.uncheckedChatIds,
   });
   const threadsByBot = archivedThreadsByBot(input.chats, census);
@@ -608,8 +692,14 @@ export function archivedTaskBots(input: {
     if (chat.archivedAt === null) continue;
     if (!restorable(chat) && !threadsByBot.has(chat.id)) continue;
     // A terminal agent the host is still converting is no bot yet, archived
-    // or not; its id stays in the census above, for its children.
-    if (chat.pendingMove || roleOf(chat, census) !== "bot") continue;
+    // or not; its id stays in the census above, for its children. Nor is a
+    // chat whose parent's kind is not confirmed yet.
+    if (
+      chat.pendingMove ||
+      awaitsParentKind(classifiableChat(chat)) ||
+      roleOf(chat, census) !== "bot"
+    )
+      continue;
     archived.push({ chat, at: chat.archivedAt });
   }
   const archivedIds = new Set(archived.map(({ chat }) => chat.id));
@@ -672,20 +762,17 @@ function archivedAgentsByBot(
 
 /**
  * A bot's threads and the agents started under it or under one of its
- * threads (the group a bot's `groupActivity` reads): the archived ones when
- * `archived` is true, else the ones that are not.
+ * threads (the subtree {@link summarizeTaskBots} counts as the bot's agents):
+ * the archived ones when `archived` is true, else the ones that are not.
  */
 export function botGroup(input: {
   readonly botId: string;
   readonly chats: ReadonlyArray<TaskChatRow>;
-  /** `null` for a task whose artifacts are not known. */
-  readonly artifactIds: ReadonlyArray<string> | null;
   readonly uncheckedChatIds: ReadonlyArray<string>;
   readonly archived: boolean;
 }): BotGroup {
   const census = censusOf({
     chatIds: input.chats.map((chat) => chat.id),
-    artifactIds: input.artifactIds,
     uncheckedChatIds: input.uncheckedChatIds,
   });
   const bot = input.chats.find((chat) => chat.id === input.botId);
@@ -749,6 +836,39 @@ function archivedThreadsByBot(
   return byBot;
 }
 
+/**
+ * The threads of the bot `botId` a thread's header path can name, in the
+ * order of `chats`: each the Bots list lists under that bot, a written one
+ * that is not archived or an archived one, whoever started it, and the
+ * thread `threadId` itself. None while the bot is not listed. Where each sits
+ * is the list's own rule (`threadDisplayParents`), so an archived thread,
+ * which the list draws apart, can still be named above a thread it started.
+ */
+export function threadPathCandidates(input: {
+  readonly chats: ReadonlyArray<TaskChatRow>;
+  readonly census: TaskChatCensus;
+  readonly botId: string;
+  readonly threadId: string;
+}): ReadonlyArray<TaskChatRow> {
+  const { census, botId, threadId } = input;
+  const bot = input.chats.find((chat) => chat.id === botId);
+  if (
+    bot === undefined ||
+    bot.archivedAt !== null ||
+    !isSettledBot(classifiableChat(bot), census)
+  ) {
+    return [];
+  }
+  return input.chats.filter((chat) => {
+    if (chat.threadOf !== botId || !hasThreadParent(chat, bot)) return false;
+    if (chat.id === threadId) return true;
+    if (chat.archivedAt !== null) {
+      return settledTaskChatRole(classifiableChat(chat), census) === "thread";
+    }
+    return roleOf(chat, census) === "thread" && threadWritten(chat);
+  });
+}
+
 /** Threads whose bot is not among the task's bots stay out. */
 export function threadsOf(
   bots: ReadonlyArray<TaskBotSummary>,
@@ -756,83 +876,66 @@ export function threadsOf(
   return bots.flatMap((bot) => bot.threads);
 }
 
-/** A bot's or a thread's own chat, and the agents under it. */
-interface ChatRun {
-  readonly chat: TaskChatRow;
-  /** Every agent under it, at any depth, each once. */
+/** A chat a bot runs in, its own or a thread, and the agents under it. */
+interface BotRun {
+  readonly id: string;
   readonly agentIds: ReadonlyArray<string>;
-  /**
-   * The agents under it at any depth, an archived one left out with
-   * everything under it.
-   */
-  readonly workers: ReadonlyArray<TaskChatRow>;
-}
-
-/** What a run's marks read: the task's activity, prompts and failures. */
-interface MarkReads {
-  readonly activity: EpicAgentActivity;
-  readonly needsYou: ReadonlyMap<string, NeedsYouReason>;
-  /** The chats that show the classic failure, each read under its host. */
-  readonly failedIds: ReadonlySet<string>;
 }
 
 /**
- * A bot's or a thread's marks across its own chat and its agents, each read
- * on its own: it works while any of them is in a turn, waits while any works
- * only in the background, needs the person when any of them does (its own
- * chat first), and has failed while its own chat or a worker it lists shows
- * the classic failure, whatever it is doing.
+ * A bot's state across its own chat and the workers directly under it, each
+ * mark read on its own: it works while any of them is in a turn, waits while
+ * any works only in the background, needs the person when any of them does
+ * (its own chat first), and has failed while its own chat or a worker under it
+ * shows the classic failure, whatever it is doing. Its own chat alone is kept
+ * apart as `ownFailed`. Threads and their workers are excluded and stay on
+ * each {@link TaskThreadSummary}.
  */
-function chatMarks(run: ChatRun, reads: MarkReads): TaskChatMarks {
-  const ids = [run.chat.id, ...run.agentIds];
-  let needsYou: NeedsYouReason | null = null;
-  for (const id of ids) {
-    const reason = reads.needsYou.get(id);
-    if (reason !== undefined) {
-      needsYou = reason;
-      break;
-    }
-  }
+function botState(
+  bot: BotRun,
+  input: {
+    readonly activity: EpicAgentActivity;
+    readonly needsYou: ReadonlyMap<string, NeedsYouReason>;
+    readonly failedIds: ReadonlySet<string>;
+    /** Whether a worker under the bot shows the failure. */
+    readonly workersFailed: boolean;
+  },
+): TaskBotState {
+  const ids = [bot.id, ...bot.agentIds];
+  const needsYou = firstNeedsYou(ids, input.needsYou);
+  const activity = runActivity(ids, input.activity);
+  const activeWorkers = new Set(
+    bot.agentIds.filter((id) => input.activity.working.has(id)),
+  ).size;
+  const ownFailed = input.failedIds.has(bot.id);
   return {
-    activity: runActivity(ids, reads.activity),
+    activity,
     needsYou,
-    failed:
-      reads.failedIds.has(run.chat.id) ||
-      run.workers.some((worker) => reads.failedIds.has(worker.id)),
+    failed: ownFailed || input.workersFailed,
+    ownFailed,
+    activeWorkers,
   };
 }
 
-/** A bot's marks, with its own failure and how many of its workers work. */
-function botState(bot: ChatRun, reads: MarkReads): TaskBotState {
-  return {
-    ...chatMarks(bot, reads),
-    ownFailed: reads.failedIds.has(bot.chat.id),
-    activeWorkers: bot.agentIds.filter((id) => reads.activity.working.has(id))
-      .length,
-  };
+function firstNeedsYou(
+  ids: ReadonlyArray<string>,
+  needsYou: ReadonlyMap<string, NeedsYouReason>,
+): NeedsYouReason | null {
+  for (const id of ids) {
+    const reason = needsYou.get(id);
+    if (reason !== undefined) return reason;
+  }
+  return null;
 }
 
-/** The hosts of a run's own chat and workers that show the failure. */
-function failedHostIdsOf(
-  run: ChatRun,
-  failedIds: ReadonlySet<string>,
+function uniqueHostIds(
+  chats: ReadonlyArray<Pick<TaskChatRow, "hostId">>,
 ): ReadonlyArray<string> {
   return [
     ...new Set(
-      [run.chat, ...run.workers].flatMap((entry) =>
-        entry.hostId === null || !failedIds.has(entry.id) ? [] : [entry.hostId],
-      ),
+      chats.flatMap((entry) => (entry.hostId === null ? [] : [entry.hostId])),
     ),
   ];
-}
-
-/** Working while any run is in a turn, else waiting while any works. */
-function groupActivityOf(
-  activities: ReadonlyArray<TaskBotActivity>,
-): TaskBotActivity {
-  if (activities.includes("working")) return "working";
-  if (activities.includes("waiting")) return "waiting";
-  return "idle";
 }
 
 /** Working while any of `ids` is in a turn, else waiting while any works. */

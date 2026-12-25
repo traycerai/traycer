@@ -10,7 +10,6 @@ import {
 } from "@playwright/test";
 
 import { fixture, nextFrames } from "./support/fixtures.ts";
-import { hitAreaOf } from "./support/hit-area.ts";
 
 // A thread's own menu in the Bots panel: Rename, Archive, Share with task and
 // Delete, from a right-click and from the row's "..." at the desktop width
@@ -164,23 +163,30 @@ test.describe("phone drawer, 390 wide", () => {
     deviceScaleFactor: 1,
   });
 
-  test("the ... is shown without hover, a finger tall, and opens the menu", async ({
+  test("the trigger is undrawn on touch, and a bare click opens its menu", async ({
     page,
   }, testInfo) => {
     await openPanel(page, "&view=bots", true);
     const more = moreButton(page, THREAD);
 
-    expect(await opacityOf(more)).toBe(1);
-    expect((await hitAreaOf(more)).width).toBeGreaterThanOrEqual(35.5);
-    await more.tap();
+    await expect(more.locator("svg")).toHaveCount(0);
+    expect(
+      await more.evaluate((node) => getComputedStyle(node).pointerEvents),
+    ).toBe("none");
+    await more.evaluate((node) =>
+      node.dispatchEvent(
+        new MouseEvent("click", {
+          bubbles: true,
+          cancelable: true,
+        }),
+      ),
+    );
 
     expect(await menuLabels(page)).toEqual(THREAD_ENTRIES);
     await picture(page, testInfo, "thread-menu-390");
   });
 
-  test("a long press on the row opens the menu under its ...", async ({
-    page,
-  }) => {
+  test("a long press on the row opens the menu", async ({ page }) => {
     await openPanel(page, "&view=bots", true);
 
     await longPress(threadRow(page, THREAD));
@@ -202,7 +208,10 @@ test.describe("phone drawer, 390 wide", () => {
         .getByTestId("task-panel-archived-thread-row")
         .filter({ hasText: "Old review thread" }),
     ).toHaveCount(1);
-    await moreButton(page, ARCHIVED_THREAD).tap();
+    const archived = page
+      .getByTestId("task-panel-archived-thread-row")
+      .filter({ hasText: "Old review thread" });
+    await longPress(archived);
     const labels = await menuLabels(page);
     expect(labels).toContain("Unarchive");
     await picture(page, testInfo, "show-archived-390");

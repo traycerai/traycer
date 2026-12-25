@@ -14,6 +14,7 @@ import {
   mentionProviderRegistry,
   type MentionFlowStep,
 } from "@/lib/composer/mentions";
+import { AsleepSandboxContext } from "@/lib/host/asleep-sandbox-context";
 import { setNativeKeyboardState } from "@/lib/native-keyboard";
 import { DialogOverlayBoundaryContext } from "@/providers/dialog-overlay-boundary-context";
 import { useGithubMentionFilterStore } from "@/stores/composer/github-mention-filter-store";
@@ -545,4 +546,53 @@ describe("ComposerMenu inside a modal dialog's overlay boundary", () => {
       popover.closest("[data-radix-popper-content-wrapper]")?.parentElement,
     ).toBe(document.body);
   });
+});
+
+describe("ComposerMenu over a sleeping sandbox", () => {
+  const LINE = "The rest is listed once test-box is running.";
+
+  it.each([
+    { lists: "its own", read: ["plan"], listsFromIt: true, line: LINE },
+    { lists: "its own", read: [], listsFromIt: true, line: LINE },
+    { lists: "another computer's", read: [], listsFromIt: false, line: null },
+  ])(
+    "over a list that is $lists, with $read.length commands read before",
+    async ({ read, listsFromIt, line }) => {
+      const store = createComposerPickerStore();
+      openSlashPicker(store);
+      store.getState().setItems({
+        sessionId: SESSION_ID,
+        kind: "slash",
+        query: "",
+        slashScope: "all",
+        step: { kind: "root" },
+        items: read.map(describedSlashItem),
+        loading: false,
+        loadFailed: false,
+        retryLoad: null,
+      });
+
+      render(
+        <AsleepSandboxContext
+          value={{
+            hostId: "host-sbx",
+            name: "test-box",
+            listsFromIt,
+            start: () => undefined,
+          }}
+        >
+          <ComposerMenu
+            pickerStore={store}
+            replyRow={null}
+            menuCopy={mentionProviderRegistry.menuCopy}
+            listboxId={null}
+          />
+        </AsleepSandboxContext>,
+      );
+      await flush();
+
+      expect(screen.queryByText(LINE)?.textContent ?? null).toBe(line);
+      expect(screen.queryAllByRole("option")).toHaveLength(read.length);
+    },
+  );
 });

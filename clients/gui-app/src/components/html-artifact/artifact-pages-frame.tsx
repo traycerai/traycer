@@ -1,12 +1,16 @@
 import { ChatStickyOffsetContext } from "@/components/chat/chat-sticky-offset-context";
 import { useArtifactExpanded } from "@/components/artifacts/artifact-expanded-context";
 import { useTabBodySelected } from "@/components/epic-canvas/canvas/tab-body-selected-context";
+import { TileFindBarPlace } from "@/components/epic-canvas/tile-find/tile-find-bar-place";
+import { TilePageFindContext } from "@/components/epic-canvas/tile-find/tile-page-find-context";
 import { usePaneVisible } from "@/components/epic-tabs/pane-visibility-context";
 import { ArtifactExpandButton } from "@/components/artifacts/artifact-expand-button";
 import {
+  use,
   useContext,
   useEffect,
   useEffectEvent,
+  useId,
   useImperativeHandle,
   useLayoutEffect,
   useRef,
@@ -21,7 +25,6 @@ import {
   ZoomLevelField,
 } from "@/components/epic-canvas/zoom-controls/zoom-controls";
 import { useCoarsePointer } from "@/hooks/ui/use-coarse-pointer";
-import { useIsNarrowWindow } from "@/hooks/ui/use-narrow-window";
 import {
   SandboxFrame,
   type SandboxPageNavigation,
@@ -39,6 +42,7 @@ import { Separator } from "@/components/ui/separator";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import {
   artifactPagePaths,
+  resolveManifestPath,
   type ArtifactManifest,
 } from "@/lib/sandbox/artifact-serving";
 import type {
@@ -51,7 +55,13 @@ import type {
 import type { CanvasTextSelection } from "@/lib/sandbox/canvas-bridge";
 import { cn } from "@/lib/utils";
 import { registerHistoryGestureFrame } from "@/components/layout/shell/desktop-history-frame-wheel";
+import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { useHtmlArtifactLinkOpener } from "./html-artifact-link-context";
+import {
+  HtmlArtifactPhoneControls,
+  type PageNavigationState,
+} from "./html-artifact-phone-controls";
+import { readablePageName } from "./readable-page-name";
 
 const NO_PERMISSIONS = [] as const;
 const noop = (): void => undefined;
@@ -78,9 +88,8 @@ function useControlsInset(
     ? ESTIMATED_CONTROLS_BOTTOM_PX.coarse
     : ESTIMATED_CONTROLS_BOTTOM_PX.fine;
   const [measured, setMeasured] = useState<number | null>(null);
-  // A narrow window lays the chip out in flow above the frame (its `max-md`
-  // classes), where it covers nothing and takes no room.
-  const chipInFlow = useIsNarrowWindow();
+  // The phone has a row above the page in the chip's place.
+  const phone = useIsMobileViewport();
   useLayoutEffect(() => {
     if (!active || controls === null) return;
     // An observer reports once as it starts, so this also takes the first
@@ -94,8 +103,14 @@ function useControlsInset(
     observer.observe(controls);
     return () => observer.disconnect();
   }, [controls, active]);
-  if (!active || chipInFlow) return 0;
+  if (!active || phone) return 0;
   return measured ?? estimate;
+}
+
+/** Where the reader last was on a page. */
+interface PageScroll {
+  readonly path: string;
+  readonly scroll: SandboxHtmlScroll;
 }
 
 /**
@@ -109,20 +124,17 @@ function useHtmlScrollRestore(options: {
   readonly bridgeRef: RefObject<SandboxBridgeHost | null>;
   readonly provenPage: ProvenPage | null;
   readonly ready: boolean;
+  readonly scrollRef: RefObject<PageScroll | null>;
 }): {
   readonly onNavigate: (path: string) => void;
   readonly onHtmlScroll: (scroll: SandboxHtmlScroll) => void;
 } {
-  const { bridgeRef, provenPage, ready } = options;
+  const { bridgeRef, provenPage, ready, scrollRef } = options;
   // Both default to `true`, so an isolated render behaves as on screen. Read
   // separately so the second hook is never called conditionally.
   const paneVisible = usePaneVisible();
   const tabSelected = useTabBodySelected();
   const onScreen = paneVisible && tabSelected;
-  const scrollRef = useRef<{
-    readonly path: string;
-    readonly scroll: SandboxHtmlScroll;
-  } | null>(null);
   // Track which `provenPage` was last restored while on screen: a reload that
   // finished while hidden still restores unconditionally once visible, whereas
   // returning to the same document only restores if Chromium dropped its
@@ -169,10 +181,28 @@ function useHtmlScrollRestore(options: {
   };
 }
 
-/** Back and Home's state, or `null` where there is no other page to be on. */
-interface PageNavigationState {
-  readonly canGoBack: boolean;
-  readonly canGoHome: boolean;
+/** Hands the page on show to the tile's find bar. */
+function useSearchedPage(options: {
+  readonly bridgeRef: RefObject<SandboxBridgeHost | null>;
+  readonly provenPage: ProvenPage | null;
+  readonly ready: boolean;
+}): void {
+  const { bridgeRef, provenPage, ready } = options;
+  const finder = use(TilePageFindContext)?.adapter;
+  // `useHtmlScrollRestore` puts the reader back on a page that reloads in this
+  // frame, and only there.
+  const frameId = useId();
+  useEffect(() => {
+    const bridge = bridgeRef.current;
+    if (
+      finder === undefined ||
+      !ready ||
+      provenPage === null ||
+      bridge === null
+    )
+      return;
+    return finder.showPage(bridge, `${frameId}${provenPage.path}`, null);
+  }, [bridgeRef, finder, frameId, provenPage, ready]);
 }
 
 /**
@@ -194,28 +224,69 @@ function pageNavigationFor(
   return { canGoBack, canGoHome: awayFromEntry || history.missing };
 }
 
-/**
- * Inline controls stick within the preview; filling pages keep their
- * controls over the top-right corner.
- */
-function ArtifactPageControls(props: {
+interface PageControlsProps {
   /** Hands over the chip's element, for measuring the room it takes. */
   readonly onElement: (element: HTMLDivElement | null) => void;
-  /** Inline previews keep their controls in the transcript scrollport. */
-  readonly inline: boolean;
   readonly controlSize: "icon-touch" | "icon-sm";
   readonly pages: PageNavigationState | null;
   readonly onBack: () => void;
   readonly onHome: () => void;
-  /** The zoom cluster, or `null` for a page that does not zoom. */
+  /**
+   * The zoom of a page that fills its tile, or `null` for an inline preview,
+   * which does not zoom and keeps its controls in the transcript scrollport.
+   */
   readonly zoom: { readonly ready: boolean; readonly scale: number } | null;
   readonly onScale: (scale: number) => void;
   readonly toolbarControls: ReactNode;
   readonly menuItems: ReactNode;
-}) {
+}
+
+function PageControls(
+  props: PageControlsProps & {
+    readonly pageName: string;
+    readonly versionItem: ReactNode;
+  },
+) {
+  const phone = useIsMobileViewport();
+  if (!phone) return <ArtifactPageControls {...props} />;
+  return props.zoom === null ? (
+    <PhonePreviewControls>{props.toolbarControls}</PhonePreviewControls>
+  ) : (
+    <HtmlArtifactPhoneControls {...props} zoom={props.zoom} />
+  );
+}
+
+/**
+ * What a preview in a phone's chat has over its corner, kept in reach as the
+ * chat scrolls and leaving with the preview's end. It takes no row from the
+ * page.
+ */
+function PhonePreviewControls(props: { readonly children: ReactNode }) {
+  const stickyOffset = useContext(ChatStickyOffsetContext);
+  return (
+    <div
+      data-legend-list-anchor-skip=""
+      className="pointer-events-none absolute inset-0 z-30"
+    >
+      <div
+        data-mobile-shell-touch-scope=""
+        style={{ top: stickyOffset }}
+        // The chat's own round button hangs over the card's edge beside it.
+        className="pointer-events-auto sticky ml-auto w-fit py-2 pr-5"
+      >
+        {props.children}
+      </div>
+    </div>
+  );
+}
+
+/**
+ * Inline controls stick within the preview; filling pages keep their
+ * controls over the top-right corner.
+ */
+function ArtifactPageControls(props: PageControlsProps) {
   const {
     onElement,
-    inline,
     controlSize,
     pages,
     onBack,
@@ -225,6 +296,7 @@ function ArtifactPageControls(props: {
     toolbarControls,
     menuItems,
   } = props;
+  const inline = zoom === null;
   const stickyOffset = useContext(ChatStickyOffsetContext);
   const anythingAfterPages =
     zoom !== null || toolbarControls !== undefined || menuItems !== undefined;
@@ -237,7 +309,7 @@ function ArtifactPageControls(props: {
         "z-30 flex items-start",
         inline
           ? "sticky w-full shrink-0 justify-end border-b bg-canvas p-1"
-          : "pointer-events-none absolute top-2 right-2 max-w-[calc(100%-1rem)] max-md:static max-md:max-w-full max-md:shrink-0 max-md:justify-end max-md:p-1",
+          : "pointer-events-none absolute top-2 right-2 max-w-[calc(100%-1rem)]",
       )}
     >
       <div
@@ -343,6 +415,95 @@ function freshHistory(entryPath: string): PageHistory {
   };
 }
 
+/** Where the reader is in an artifact: its pages, and the place on this one. */
+interface ReadingPlace {
+  readonly history: PageHistory;
+  readonly scroll: PageScroll | null;
+  readonly scale: number;
+}
+
+/**
+ * Where the reader of each artifact is: asked of the frame that shows it, and
+ * kept once it is gone. The phone mounts only the tile on screen, so another
+ * tab and back mounts the frame afresh, and so does picking another version.
+ */
+const placesByArtifact = new Map<string, () => ReadingPlace>();
+
+/** Where an artifact opens: where its reader left it, else the top of the first page. */
+function openingPlace(
+  artifactId: string | undefined,
+  source: ArtifactPagesFrameProps["source"],
+  entryPath: string,
+): ReadingPlace {
+  const place =
+    artifactId === undefined ? undefined : placesByArtifact.get(artifactId)?.();
+  const hasPage = (path: string): boolean =>
+    resolveManifestPath(source.manifest, path) !== null;
+  if (
+    place === undefined ||
+    place.history.entryPath !== entryPath ||
+    !hasPage(place.history.currentPath)
+  )
+    return { history: freshHistory(entryPath), scroll: null, scale: 1 };
+  // This version may lack pages the reader came through on another one.
+  // Without them a page can follow itself, and Back would seem to do nothing.
+  const backStack = place.history.backStack
+    .filter(hasPage)
+    .filter(
+      (path, index, kept) =>
+        path !== (kept[index + 1] ?? place.history.currentPath),
+    );
+  return { ...place, history: { ...place.history, backStack } };
+}
+
+function useKeepPlace(
+  artifactId: string | undefined,
+  place: () => ReadingPlace,
+) {
+  const readPlace = useRef(place);
+  useLayoutEffect(() => {
+    readPlace.current = place;
+  });
+  useEffect(() => {
+    if (artifactId === undefined) return;
+    placesByArtifact.set(artifactId, () => readPlace.current());
+    return () => {
+      const last = readPlace.current();
+      placesByArtifact.set(artifactId, () => last);
+    };
+  }, [artifactId]);
+}
+
+/**
+ * What the page the reader asked for is called: the title it reported while on
+ * show, else its file's name.
+ */
+function usePageName(
+  provenPage: ProvenPage | null,
+  { currentPath, entryPath }: PageHistory,
+  artifactTitle: string,
+): {
+  readonly pageName: string;
+  readonly onHtmlTitle: (title: string) => void;
+} {
+  const [titles, setTitles] = useState<
+    Readonly<Record<string, string | undefined>>
+  >({});
+  return {
+    pageName:
+      titles[currentPath] ??
+      readablePageName(currentPath, entryPath, artifactTitle),
+    onHtmlTitle: (title) => {
+      if (provenPage === null) return;
+      const { path } = provenPage;
+      const named = title === "" ? undefined : title;
+      setTitles((previous) =>
+        previous[path] === named ? previous : { ...previous, [path]: named },
+      );
+    },
+  };
+}
+
 /** A page the frame showed, a fresh object for each document that proved itself. */
 export interface ProvenPage {
   readonly path: string;
@@ -419,10 +580,16 @@ interface ArtifactPagesFrameProps {
   readonly sourceEquivalent:
     | ((previous: SandboxSource, next: SandboxSource) => boolean)
     | undefined;
+  /** Loads the page again from its file when it changes. */
+  readonly remountKey?: string;
   /** Controls shown in the floating chip, after zoom. */
   readonly toolbarControls?: ReactNode;
   /** Rows for the chip's "More actions" menu, after Actual size. */
   readonly menuItems?: ReactNode;
+  /** The version list as a row of the phone's "More actions" menu. */
+  readonly versionItem?: ReactNode;
+  /** The artifact whose reader finds their page again when it is shown again. */
+  readonly keepPlaceFor?: string;
 }
 
 /**
@@ -479,8 +646,12 @@ export function ArtifactPagesFrame(props: ArtifactPagesFrameProps) {
   const [controlsElement, setControlsElement] = useState<HTMLDivElement | null>(
     null,
   );
-  const scaleRef = useRef(1);
-  const [scale, setScale] = useState(1);
+  const [opening] = useState(() =>
+    openingPlace(props.keepPlaceFor, source, entryPath),
+  );
+  const scaleRef = useRef(opening.scale);
+  const [scale, setScale] = useState(opening.scale);
+  const scrollRef = useRef(opening.scroll);
   const [ready, setReady] = useState(false);
   // The page of the document that last proved itself. Back and Home move
   // `currentPath` at once while the page they leave is still loaded, so the
@@ -488,13 +659,18 @@ export function ArtifactPagesFrame(props: ArtifactPagesFrameProps) {
   const [provenPage, setProvenPage] = useState<ProvenPage | null>(null);
   const coarsePointer = useCoarsePointer();
   const controlSize = coarsePointer ? "icon-touch" : "icon-sm";
-  const [history, setHistory] = useState(() => freshHistory(entryPath));
+  const [history, setHistory] = useState(opening.history);
   let current = history;
   if (history.entryPath !== entryPath) {
     current = freshHistory(entryPath);
     setHistory(current);
   }
   const { currentPath } = current;
+  useKeepPlace(props.keepPlaceFor, () => ({
+    history: current,
+    scroll: scrollRef.current,
+    scale: scaleRef.current,
+  }));
 
   const goBack = (): void => {
     setHistory((previous) => {
@@ -594,7 +770,15 @@ export function ArtifactPagesFrame(props: ArtifactPagesFrameProps) {
     // `tellReadyPage` reads the live scale, so the reader keeps theirs.
   }, [provenPage, commentingHere, fills]);
   // After the view above: the offsets were taken at the reader's zoom.
-  const scrollRestore = useHtmlScrollRestore({ bridgeRef, provenPage, ready });
+  const scrollRestore = useHtmlScrollRestore({
+    bridgeRef,
+    provenPage,
+    ready,
+    scrollRef,
+  });
+  // After the restore: a hit to bring into view has the last word on where
+  // the page stands.
+  useSearchedPage({ bridgeRef, provenPage, ready });
   const pageNavigation: SandboxPageNavigation = {
     path: currentPath,
     visit: current.visit,
@@ -616,10 +800,13 @@ export function ArtifactPagesFrame(props: ArtifactPagesFrameProps) {
     // One load has one answer, so each of these displaces the other rather
     // than stacking a second overlay on the first.
     onPageMissing: () => {
+      // Without its entry page, the artifact's contents have not all arrived.
+      const arrived =
+        resolveManifestPath(source.manifest, current.entryPath) !== null;
       setHistory((previous) => ({
         ...previous,
-        missing: true,
-        unreachable: false,
+        missing: arrived,
+        unreachable: !arrived,
       }));
     },
     onPageUnreachable: () => {
@@ -633,13 +820,14 @@ export function ArtifactPagesFrame(props: ArtifactPagesFrameProps) {
   const pages = pageNavigationFor(source.manifest, current);
   const zoom = fills ? { ready, scale } : null;
   const pageInsetTop = useControlsInset(controlsElement, fills, coarsePointer);
+  const { pageName, onHtmlTitle } = usePageName(provenPage, current, title);
   return (
     <div className={cn("relative flex w-full flex-col", fills && "h-full")}>
-      <ArtifactPageControls
+      <PageControls
         onElement={setControlsElement}
-        inline={!fills}
         controlSize={controlSize}
         pages={pages}
+        pageName={pageName}
         onBack={goBack}
         onHome={goHome}
         zoom={zoom}
@@ -650,6 +838,7 @@ export function ArtifactPagesFrame(props: ArtifactPagesFrameProps) {
             <ArtifactExpandButton />
           </>
         }
+        versionItem={props.versionItem}
         menuItems={props.menuItems}
       />
       <div className={cn("relative w-full", fills && "min-h-0 flex-1")}>
@@ -681,14 +870,17 @@ export function ArtifactPagesFrame(props: ArtifactPagesFrameProps) {
             scaleRef.current = next;
             setScale(next);
           }}
+          onHtmlTitle={onHtmlTitle}
           onHtmlScroll={scrollRestore.onHtmlScroll}
           onTextSelection={(selection) => onTextSelection?.(selection)}
           onArtifactLink={openArtifactLink}
           pageNavigation={pageNavigation}
           sourceEquivalent={sourceEquivalent}
+          remountKey={props.remountKey}
           ref={attachFrame}
         />
         {overlay}
+        <TileFindBarPlace top={pageInsetTop} />
         {standIn ??
           (commenting && uncommentable ? (
             <PageStandIn

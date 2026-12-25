@@ -101,6 +101,7 @@ const SURFACE_OWNED_LEAVES: Readonly<
 
 const EVERY_REGION_HIDDEN: LayoutOverrides = {
   homeTab: { shown: "hidden" },
+  tracyTab: { shown: "hidden" },
   usageLimits: { shown: "hidden" },
   resourceMonitor: { shown: "hidden" },
   minimap: { shown: "hidden" },
@@ -112,6 +113,7 @@ const EVERY_REGION_HIDDEN: LayoutOverrides = {
   background: { shown: "hidden" },
   sandboxes: { shown: "hidden" },
   todo: { shown: "hidden" },
+  goal: { shown: "hidden" },
   attachImage: { shown: "hidden" },
   // Access, Model and Tool activity have no Shown - each floor is never
   // hidden.
@@ -174,9 +176,9 @@ function keysReachableFromRows(region: RegionId): ReadonlyArray<string> {
 }
 
 describe("the region registry covers every region", () => {
-  it("lists all twenty-seven regions, grouped by surface", () => {
-    expect(LAYOUT_REGION_IDS).toHaveLength(27);
-    expect(new Set(LAYOUT_REGION_IDS).size).toBe(27);
+  it("lists all twenty-nine regions, grouped by surface", () => {
+    expect(LAYOUT_REGION_IDS).toHaveLength(29);
+    expect(new Set(LAYOUT_REGION_IDS).size).toBe(29);
     const surfaceOrder = LAYOUT_REGION_IDS.map(
       (id) => regionFacts(id).surface,
     ).map((surface) =>
@@ -184,6 +186,15 @@ describe("the region registry covers every region", () => {
     );
     expect(surfaceOrder).toEqual([...surfaceOrder].sort((a, b) => a - b));
     expect(surfaceOrder).not.toContain(-1);
+  });
+
+  it("shows Tracy by default in every preset, unlike Home", () => {
+    for (const preset of ["default", "compact", "detailed"] as const) {
+      expect(effectiveLayoutValues(preset, {}).tracyTab.shown, preset).toBe(
+        "shown",
+      );
+    }
+    expect(effectiveLayoutValues("default", {}).homeTab.shown).toBe("hidden");
   });
 
   it("gives every region a name, a place and something to search it by", () => {
@@ -201,7 +212,7 @@ describe("the region registry covers every region", () => {
 
   /**
    * The dock's membership, asked of the registry rather than of the model
-   * (L-139, L-142). Todo and Sandboxes have exactly the semantics the
+   * (L-139, L-142). Todo, Goal and Sandboxes have exactly the semantics the
    * other three have, so the claim is that nothing about their grammar reads
    * differently - not that one more id exists somewhere. Message queue is
    * deliberately NOT one of these (G1-G2): it is a fixed slot, never a dock
@@ -216,6 +227,7 @@ describe("the region registry covers every region", () => {
     expect([...dockMembers].sort()).toEqual([
       "background",
       "changedFiles",
+      "goal",
       "runningAgents",
       "sandboxes",
       "todo",
@@ -361,7 +373,7 @@ describe("state words", () => {
     expect(
       regionStateWord(
         "runningAgents",
-        PRESET_VALUES.default,
+        PRESET_VALUES.detailed,
         DEFAULT_ARRANGEMENT,
         FACTS,
       ),

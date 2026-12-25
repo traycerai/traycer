@@ -1,3 +1,4 @@
+import { censusOf } from "@/lib/bots-in-tasks/classify-task-chat";
 import { describe, expect, it } from "vitest";
 import type { EpicAgentActivity } from "@/lib/agent-activity";
 import { EMPTY_EPIC_AGENT_ACTIVITY } from "@/lib/agent-activity";
@@ -10,16 +11,13 @@ import {
   taskAgentsOutsideBots,
   taskBotAgents,
   type TaskBotState,
-  type TaskBotSummary,
   type TaskChatRow,
-  type TaskThreadSummary,
 } from "../task-bots-model";
 
 /**
  * A bot's three marks (what it is doing, whether it needs the person, whether
- * a failure is unread) read across its own chat and its own workers, and a
- * thread's across the thread and the workers under it, each on its own. A
- * bot's marks never count a thread or a worker under one.
+ * a failure is unread) read across its own chat and its direct workers, while
+ * threads and their workers stay on their own summaries.
  */
 
 const HOST = "host-a";
@@ -29,6 +27,7 @@ function chat(id: string, overrides: Partial<TaskChatRow>): TaskChatRow {
     id,
     title: id,
     parentId: null,
+    parentKind: "none",
     threadOf: null,
     chatKind: null,
     appearance: undefined,
@@ -69,10 +68,11 @@ function inputOf(chats: ReadonlyArray<TaskChatRow>, reads: Reads) {
     turn,
     working: new Set([...turn, ...(reads.background ?? [])]),
   };
+  const ids = { uncheckedChatIds: [] };
   return {
     chats,
-    artifactIds: [],
-    uncheckedChatIds: [],
+    ...ids,
+    census: censusOf({ chatIds: chats.map((chat) => chat.id), ...ids }),
     activity,
     needsYou: new Map(reads.needsYou ?? []),
     failures: new Map(
@@ -81,35 +81,15 @@ function inputOf(chats: ReadonlyArray<TaskChatRow>, reads: Reads) {
   };
 }
 
-function summaryOf(
-  chats: ReadonlyArray<TaskChatRow>,
-  reads: Reads,
-): TaskBotSummary {
-  const found = summarizeTaskBots(inputOf(chats, reads)).find(
-    (summary) => summary.chat.id === "bot",
-  );
-  if (found === undefined) throw new Error("no bot");
-  return found;
-}
-
 function stateOf(
   chats: ReadonlyArray<TaskChatRow>,
   reads: Reads,
 ): TaskBotState {
-  return summaryOf(chats, reads).state;
-}
-
-/** The marks of thread `id` of the bot. */
-function threadOf(
-  chats: ReadonlyArray<TaskChatRow>,
-  reads: Reads,
-  id: string,
-): TaskThreadSummary {
-  const found = summarizeTaskBots(inputOf(chats, reads))
-    .flatMap((summary) => summary.threads)
-    .find((entry) => entry.chat.id === id);
-  if (found === undefined) throw new Error(`no thread ${id}`);
-  return found;
+  const found = summarizeTaskBots(inputOf(chats, reads)).find(
+    (summary) => summary.chat.id === "bot",
+  );
+  if (found === undefined) throw new Error("no bot");
+  return found.state;
 }
 
 describe("a bot's activity, needs you and failed, each on its own", () => {
@@ -151,29 +131,35 @@ describe("a bot's activity, needs you and failed, each on its own", () => {
     });
   });
 
-  it("reads a worker in a turn under a thread on the thread alone", () => {
+  it("keeps a worker in a turn under a thread on the thread, not on the bot", () => {
     const chats = [
       BOT,
       thread("t1", {}),
       chat("deep", { chatKind: "agent", parentId: "t1" }),
     ];
-    const reads = { turn: ["deep"] };
-    expect(stateOf(chats, reads)).toMatchObject({
+    const summary = summarizeTaskBots(inputOf(chats, { turn: ["deep"] }))[0];
+    expect(summary.state).toMatchObject({
       activity: "idle",
       activeWorkers: 0,
     });
-    expect(threadOf(chats, reads, "t1").state.activity).toBe("working");
+    expect(summary.threads[0]).toMatchObject({
+      activity: "working",
+      needsYou: null,
+      failed: false,
+    });
   });
 
-  it("reads Waiting for background work alone, in a worker of the bot or in a thread", () => {
+  it("reads Waiting for background work in a direct worker, and keeps a waiting thread on the thread", () => {
     const chats = [BOT, thread("t1", {}), worker("w1", {})];
     expect(stateOf(chats, { background: ["w1"] }).activity).toBe("waiting");
-    const reads = { background: ["t1"] };
-    expect(stateOf(chats, reads)).toMatchObject({
+    const summary = summarizeTaskBots(
+      inputOf(chats, { background: ["t1"] }),
+    )[0];
+    expect(summary.state).toMatchObject({
       activity: "idle",
       activeWorkers: 0,
     });
-    expect(threadOf(chats, reads, "t1").state.activity).toBe("waiting");
+    expect(summary.threads[0].activity).toBe("waiting");
   });
 
   it("reads Failed while the bot is Working, which it did not before", () => {
@@ -183,26 +169,28 @@ describe("a bot's activity, needs you and failed, each on its own", () => {
     });
   });
 
-  it.each([
-    ["thread", "t1"],
-    ["worker under the thread", "tw"],
-  ] as const)(
-    "reads a failed %s on the thread alone, whatever the bot is doing",
-    (_where, failedId) => {
-      const chats = [
-        BOT,
-        thread("t1", {}),
-        chat("tw", { chatKind: "agent", parentId: "t1" }),
-      ];
-      const reads = { background: ["bot"], failed: [failedId] };
-      expect(stateOf(chats, reads)).toMatchObject({
-        activity: "waiting",
-        failed: false,
-        ownFailed: false,
-      });
-      expect(threadOf(chats, reads, "t1").state.failed).toBe(true);
-    },
-  );
+  it("keeps a failed thread on the thread, not on the bot", () => {
+    const chats = [BOT, thread("t1", {})];
+    const idleSummary = summarizeTaskBots(
+      inputOf(chats, { failed: ["t1"] }),
+    )[0];
+    expect(idleSummary.state).toMatchObject({
+      activity: "idle",
+      failed: false,
+      ownFailed: false,
+    });
+    expect(idleSummary.threads[0].failed).toBe(true);
+    expect(idleSummary.threads[0].failedHostIds).toEqual([HOST]);
+
+    const waitingSummary = summarizeTaskBots(
+      inputOf(chats, { background: ["bot"], failed: ["t1"] }),
+    )[0];
+    expect(waitingSummary.state).toMatchObject({
+      activity: "waiting",
+      failed: false,
+    });
+    expect(waitingSummary.threads[0].failed).toBe(true);
+  });
 
   it("reads Failed for a failed worker, and keeps it apart from the bot's own failure", () => {
     const chats = [BOT, worker("w1", {})];
@@ -229,7 +217,7 @@ describe("a bot's activity, needs you and failed, each on its own", () => {
       "w1xx",
     ],
   ] as const)(
-    "reads Failed for a failed worker %s, with the failure its own host's",
+    "reads Failed for a failed direct worker %s, with the failure its own host's",
     (_where, chats, failedId) => {
       expect(stateOf(chats, { failed: [failedId] })).toMatchObject({
         failed: true,
@@ -237,6 +225,21 @@ describe("a bot's activity, needs you and failed, each on its own", () => {
       });
     },
   );
+
+  it("keeps a failed worker under a thread on the thread, not on the bot", () => {
+    const chats = [
+      BOT,
+      thread("t1", {}),
+      chat("tw", { chatKind: "agent", parentId: "t1" }),
+    ];
+    const summary = summarizeTaskBots(inputOf(chats, { failed: ["tw"] }))[0];
+    expect(summary.state).toMatchObject({
+      failed: false,
+      ownFailed: false,
+    });
+    expect(summary.threads[0].failed).toBe(true);
+    expect(summary.threads[0].failedHostIds).toEqual([HOST]);
+  });
 
   it("does not read Failed for a worker's failure filed under another host", () => {
     const chats = [BOT, worker("w1", {})];
@@ -249,12 +252,13 @@ describe("a bot's activity, needs you and failed, each on its own", () => {
     expect(found.failedHostIds).toEqual([]);
   });
 
-  it("names the hosts of a failed worker on the bot once, and a thread's on the thread alone", () => {
+  it("names the hosts of a bot's own chat and direct workers separately from its thread's failed hosts", () => {
     const chats = [
       BOT,
       worker("w1", { hostId: "host-b" }),
       worker("w2", { hostId: "host-b" }),
-      thread("t1", {}),
+      thread("t1", { hostId: HOST }),
+      chat("tw", { chatKind: "agent", parentId: "t1", hostId: "host-d" }),
     ];
     const input = inputOf(chats, {});
     const found = summarizeTaskBots({
@@ -263,10 +267,14 @@ describe("a bot's activity, needs you and failed, each on its own", () => {
         [chatFailureKey("host-b", "w1"), true],
         [chatFailureKey("host-b", "w2"), true],
         [chatFailureKey(HOST, "t1"), true],
+        [chatFailureKey("host-d", "tw"), true],
       ]),
     })[0];
     expect(found.failedHostIds).toEqual(["host-b"]);
-    expect(found.threads[0].failedHostIds).toEqual([HOST]);
+    expect([...found.threads[0].failedHostIds].sort()).toEqual([
+      HOST,
+      "host-d",
+    ]);
   });
 
   it("does not read Failed for an archived worker's failure, nor for what is under it", () => {
@@ -279,15 +287,13 @@ describe("a bot's activity, needs you and failed, each on its own", () => {
     expect(stateOf(chats, { failed: ["under"] }).failed).toBe(false);
   });
 
-  it("does not read Failed for a failed worker of an archived thread, on the bot or in the task's Failed", () => {
+  it("does not read Failed for a failed worker of an archived thread", () => {
     const chats = [
       BOT,
       thread("gone", { archivedAt: 5 }),
       chat("gone-worker", { chatKind: "agent", parentId: "gone" }),
     ];
-    const found = summaryOf(chats, { failed: ["gone-worker", "gone"] });
-    expect(found.state.failed).toBe(false);
-    expect(found.groupFailed).toBe(false);
+    expect(stateOf(chats, { failed: ["gone-worker"] }).failed).toBe(false);
   });
 
   it("reads each failure under the worker's own host", () => {
@@ -316,39 +322,43 @@ describe("a bot's Needs you reason when several chats ask", () => {
   const chats = [
     BOT,
     worker("w1", {}),
-    thread("t1", {}),
-    chat("t1-worker", { chatKind: "agent", parentId: "t1" }),
+    thread("old", { updatedAt: 5 }),
+    thread("new", { updatedAt: 9 }),
+    chat("old-worker", { chatKind: "agent", parentId: "old" }),
+    chat("new-worker", { chatKind: "agent", parentId: "new" }),
   ];
 
-  it("takes the bot's own first, then its workers, and never a thread's", () => {
+  it("takes the bot's own first, then its direct workers, and keeps thread prompts on each thread", () => {
     const all = [
       ["bot", "approval"],
       ["w1", "reply"],
-      ["t1", "secret"],
+      ["new", "secret"],
+      ["new-worker", "reply"],
+      ["old", "reply"],
     ] as const;
     expect(stateOf(chats, { needsYou: all }).needsYou).toBe("approval");
     expect(stateOf(chats, { needsYou: all.slice(1) }).needsYou).toBe("reply");
     expect(stateOf(chats, { needsYou: all.slice(2) }).needsYou).toBeNull();
-    expect(
-      stateOf(chats, { needsYou: [["t1-worker", "reply"]] }).needsYou,
-    ).toBeNull();
-  });
 
-  it("takes a thread's own first, then the workers under it, and never the bot's", () => {
-    const all = [
-      ["bot", "approval"],
-      ["t1", "secret"],
-      ["t1-worker", "reply"],
-    ] as const;
-    expect(threadOf(chats, { needsYou: all }, "t1").state.needsYou).toBe(
+    const summary = summarizeTaskBots(
+      inputOf(chats, { needsYou: all.slice(2) }),
+    )[0];
+    expect(summary.threads.find((t) => t.chat.id === "new")?.needsYou).toBe(
       "secret",
     );
-    expect(
-      threadOf(chats, { needsYou: all.slice(2) }, "t1").state.needsYou,
-    ).toBe("reply");
-    expect(
-      threadOf(chats, { needsYou: [["bot", "approval"]] }, "t1").state.needsYou,
-    ).toBeNull();
+    expect(summary.threads.find((t) => t.chat.id === "old")?.needsYou).toBe(
+      "reply",
+    );
+  });
+
+  it("takes the thread's own worker prompt when the thread itself has none", () => {
+    const summary = summarizeTaskBots(
+      inputOf(chats, { needsYou: [["old-worker", "approval"]] }),
+    )[0];
+    expect(summary.state.needsYou).toBeNull();
+    expect(summary.threads.find((t) => t.chat.id === "old")?.needsYou).toBe(
+      "approval",
+    );
   });
 
   it("is none when nothing asks", () => {
@@ -357,7 +367,7 @@ describe("a bot's Needs you reason when several chats ask", () => {
 });
 
 describe("a bot's active workers", () => {
-  it("counts each of the bot's own workers once, in a turn or in the background, and not a thread's", () => {
+  it("counts each direct worker once, in a turn or in the background, excluding workers under threads", () => {
     const chats = [
       BOT,
       worker("w1", {}),
@@ -399,9 +409,6 @@ describe("a bot's state and the archive", () => {
       ownFailed: false,
       activeWorkers: 0,
     });
-    expect(summaryOf(chats, { turn: ["gone-worker"] }).groupActivity).toBe(
-      "idle",
-    );
   });
 
   it("still counts an archived worker and a worker under an archived worker, as before", () => {
@@ -546,7 +553,6 @@ describe("a bot's archived threads", () => {
   it("lists an archived bot's archived threads, most recently archived first, as rows and as ids", () => {
     const [archived] = archivedTaskBots({
       chats,
-      artifactIds: [],
       uncheckedChatIds: [],
     });
 
@@ -558,7 +564,7 @@ describe("a bot's archived threads", () => {
     expect(archived.threadIds).toEqual(["old-latest", "old-first"]);
   });
 
-  it("lists an untitled archived bot that has an archived thread, and not one that has none", () => {
+  it("lists every untitled archived bot, with the archived threads it has", () => {
     const archived = archivedTaskBots({
       chats: [
         chat("blank-bot", { chatKind: "bot", archivedAt: 5, title: "" }),
@@ -568,12 +574,75 @@ describe("a bot's archived threads", () => {
         }),
         chat("bare-bot", { chatKind: "bot", archivedAt: 5, title: "" }),
       ],
-      artifactIds: [],
       uncheckedChatIds: [],
     });
 
-    expect(archived.map((entry) => entry.chat.id)).toEqual(["blank-bot"]);
-    expect(archived[0].threadIds).toEqual(["blank-bot-thread"]);
+    expect(archived.map((entry) => entry.chat.id).sort()).toEqual([
+      "bare-bot",
+      "blank-bot",
+    ]);
+    const byId = new Map(archived.map((entry) => [entry.chat.id, entry]));
+    expect(byId.get("blank-bot")?.threadIds).toEqual(["blank-bot-thread"]);
+    expect(byId.get("bare-bot")?.threadIds).toEqual([]);
+  });
+
+  it("offers an archived bot only if it was written in, has a name, or has an archived thread listed under it", () => {
+    const archived = archivedTaskBots({
+      chats: [
+        chat("never-bot", {
+          title: "",
+          chatKind: "bot",
+          archivedAt: 5,
+          firstMessageAt: null,
+        }),
+        chat("named-never-bot", {
+          chatKind: "bot",
+          archivedAt: 5,
+          firstMessageAt: null,
+        }),
+        chat("never-bot-with-thread", {
+          title: "",
+          chatKind: "bot",
+          archivedAt: 5,
+          firstMessageAt: null,
+        }),
+        thread("its-thread", {
+          threadOf: "never-bot-with-thread",
+          archivedAt: 6,
+        }),
+        chat("written-bot", {
+          chatKind: "bot",
+          archivedAt: 5,
+          firstMessageAt: 3,
+        }),
+        chat("older-host-bot", { chatKind: "bot", archivedAt: 5 }),
+      ],
+      uncheckedChatIds: [],
+    });
+
+    expect(archived.map((entry) => entry.chat.id).sort()).toEqual([
+      "named-never-bot",
+      "never-bot-with-thread",
+      "older-host-bot",
+      "written-bot",
+    ]);
+  });
+
+  it("leaves out an archived unlabelled chat whose parent's kind is unconfirmed, and lists one whose kind is settled", () => {
+    const archived = archivedTaskBots({
+      chats: [
+        chat("top", {}),
+        chat("settled", { archivedAt: 5 }),
+        chat("pending", {
+          parentId: "top",
+          parentKind: "unconfirmed",
+          archivedAt: 6,
+        }),
+      ],
+      uncheckedChatIds: [],
+    });
+
+    expect(archived.map((entry) => entry.chat.id)).toEqual(["settled"]);
   });
 
   it("leaves out an agent that states a parent bot and a chat the host is still moving", () => {

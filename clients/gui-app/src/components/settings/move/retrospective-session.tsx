@@ -21,7 +21,8 @@ import {
   planesHaveSharedUnrecorded,
   planesOfferStopSharing,
 } from "@/components/settings/move/status-planes";
-import { useEnvironmentHostLists } from "@/hooks/environment/use-environment-host-lists-query";
+import { readConfigurationHostList } from "@traycer-clients/shared/environment/configuration-hosts";
+import { useEnvironmentCloudOwnRead } from "@/hooks/environment/use-environment-cloud";
 import { usePersonalEnvironment } from "@/hooks/environment/use-addressed-environment";
 import { useEnvironmentReviewRecordMutation } from "@/hooks/environment/use-environment-review-record-mutation";
 import {
@@ -30,7 +31,7 @@ import {
   type EnvironmentRead,
 } from "@/hooks/environment/use-environment-reads";
 import type { HostRpcRegistry } from "@/lib/host";
-import { useMoveSheetStore } from "@/stores/settings/move-sheet-store";
+import { openMoveDialog } from "@/stores/settings/one-plan-move-store";
 
 interface RetrospectiveSessionProps {
   readonly client: HostClient<HostRpcRegistry>;
@@ -94,7 +95,6 @@ function UnaskedUploadSession(
   );
   const record = useEnvironmentReviewRecordMutation(props.client);
   const recordMutate = record.mutate;
-  const openMoveSheet = useMoveSheetStore((state) => state.openSheet);
 
   const onShown = useCallback((): void => {
     recordMutate({ event: "shown" });
@@ -134,9 +134,10 @@ function UnaskedUploadSession(
           ? null
           : () => {
               props.onOpenChange(false);
-              openMoveSheet({
+              openMoveDialog({
                 hostId: props.hostId,
-                hostName: props.hostName,
+                from: "local",
+                to: { kind: "personal" },
               });
             }
       }
@@ -176,12 +177,16 @@ function reviewEvidence(
 
 function useAppliedOnHosts(open: boolean): readonly string[] {
   const personalEnvironmentId = usePersonalEnvironment(open).environmentId;
-  const hostLists = useEnvironmentHostLists(
-    personalEnvironmentId === null ? [] : [personalEnvironmentId],
-    open && personalEnvironmentId !== null,
-  );
-  if (personalEnvironmentId === null) return [];
-  return appliedOnHostNames(
-    hostLists.hostsByEnvironmentId.get(personalEnvironmentId) ?? [],
-  );
+  const environmentId = personalEnvironmentId ?? "";
+  const enabled = open && personalEnvironmentId !== null;
+  const reports = useEnvironmentCloudOwnRead({
+    method: "environment.host.list",
+    params: { environmentId },
+    cacheKeyIdentity: ["reports"],
+    read: (cloud) => readConfigurationHostList(cloud, environmentId),
+    enabled,
+  });
+  return enabled && reports.isSuccess
+    ? appliedOnHostNames(reports.data.hosts)
+    : [];
 }

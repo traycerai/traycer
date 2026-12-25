@@ -90,8 +90,8 @@ test("a message sent while a turn runs reads sent and waiting for the bot once t
   await expect(statusText(page)).toHaveCount(0);
   await expect(stampOf(page, messageId).locator("time")).toHaveCount(0);
   await expect(
-    rowOf(page, messageId).getByTestId("courier-waiting"),
-  ).toHaveText("Waiting");
+    rowOf(page, messageId).getByTestId("courier-waiting-bar"),
+  ).toBeVisible();
   await expect(page.getByTestId("queued-message-row")).toHaveCount(0);
 });
 
@@ -139,11 +139,11 @@ for (const { name, shot, use } of VIEWPORTS) {
       await expect(liveRegionOf(page, "take this next")).toHaveText(
         `Sent · waiting for ${SHORT_BOT}`,
       );
-      // While the host holds the message, "Waiting" sits in place of the clock.
+      // While the host holds the message, the waiting bar sits in place of the clock.
       await expect(stampOf(page, id).locator("time")).toHaveCount(0);
-      await expect(rowOf(page, id).getByTestId("courier-waiting")).toHaveText(
-        "Waiting",
-      );
+      await expect(
+        rowOf(page, id).getByTestId("courier-waiting-bar"),
+      ).toBeVisible();
       await expect(statusText(page)).toHaveCount(0);
       await expect(sendingBar(page)).toHaveCount(1);
       expect(await contentOpacity(page, id)).toBe(1);
@@ -256,9 +256,9 @@ for (const { name, shot, use } of VIEWPORTS) {
       await expect(sendingBar(page)).toHaveCount(1);
       await expect(stampOf(page, id)).toHaveCount(1);
       await expect(rowOf(page, id).locator("time")).toHaveCount(0);
-      await expect(rowOf(page, id).getByTestId("courier-waiting")).toHaveText(
-        "Waiting",
-      );
+      await expect(
+        rowOf(page, id).getByTestId("courier-waiting-bar"),
+      ).toBeVisible();
       await expect(statusText(page)).toHaveCount(0);
 
       await dropFromHostQueue(page);
@@ -653,11 +653,8 @@ async function storeOnHost(page: Page, messageId: string): Promise<void> {
   }, messageId);
 }
 
-// The Message queue block is drawn in a bot's chat only while the queue, or an
-// item in it, is paused: nothing merely waiting or on its way to its turn
-// mounts it, not even for one frame. A MutationObserver started before the
-// send counts every mount of the block through each state the host can send.
-test("a message sent while a turn runs never mounts the queue block, whatever the host does with it, until something is paused", async ({
+// Observe every mount, including a queue block removed before the next frame.
+test("Focused view keeps the queue hidden even when the host holds a saved message", async ({
   page,
 }) => {
   await page.goto(
@@ -749,21 +746,18 @@ test("a message sent while a turn runs never mounts the queue block, whatever th
   await expect(page.getByText("ship it")).toBeVisible();
   expect(await page.evaluate(() => window.__queueBlockAppearances)).toBe(0);
 
-  // The observer is live: a paused item does mount the block, without manual playback controls.
-  await page.evaluate(() => {
-    window.__followDriver?.host.queueStatus(
-      "paused-check",
-      "paused",
-      "next_turn",
-    );
-  });
-  await expect(page.getByTestId("queued-message-rows")).toBeVisible();
+  await page.evaluate((messageId) => {
+    window.__followDriver?.host.queueStatus(messageId, "paused", "next_turn");
+  }, id);
+  await expect(page.getByTestId("probe-run-state")).toHaveAttribute(
+    "data-queue-status",
+    "paused",
+  );
+  await expect(rowOf(page, id).getByText("ship it")).toBeVisible();
   await expect(
     page.getByRole("button", {
       name: /^(Pause|Resume(?: queue)?|Keep paused)$/,
     }),
   ).toHaveCount(0);
-  expect(
-    await page.evaluate(() => window.__queueBlockAppearances),
-  ).toBeGreaterThan(0);
+  expect(await page.evaluate(() => window.__queueBlockAppearances)).toBe(0);
 });

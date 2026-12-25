@@ -1,28 +1,17 @@
 /**
- * The forever-unknown-support pin.
- *
- * `epic-adapter-selection.ts` names three verdicts - `"lanes"`, `"legacy"`,
- * `"undecided"` - and states that `"undecided"` is not a selection: nothing
- * may be installed while it holds. `epic-replica-runtime.ts`'s
- * `applySelection()` is supposed to answer that with a PROBE
- * (`laneArm.probe()`) rather than silence, because a client only learns a
- * method's support from a subscribe completing. A runtime that installed no
- * arm while undecided would open no subscribe, learn nothing, and stall
- * forever on a connection whose support never resolves on its own - which is
- * exactly what a remote mux transport does (`RemoteStreamClient` hardcodes
- * `"unknown"`).
- *
- * A prior round of tests covered `readEpicAdapterVerdict` and
- * `planEpicAdapterTransition` in isolation and never started a real runtime
- * with unresolved support, so the probe wiring itself went unpinned. Every
- * test below drives the real `createEpicReplicaRuntime` - the same
- * construction `store.ts` uses, minus the zustand wrapper - through real
- * (counting) client factories, and asserts on how many times each factory
- * was invoked or told to close. Nothing here asserts on the verdict function
- * alone: that function was already correct, and the bug lived in what the
- * runtime DID with an undecided answer.
+ * A relay with unresolved method support first opens the status probe. A
+ * successful probe unlocks the records lane, and a refusal closes the
+ * required lanes while keeping the replica and unacknowledged body work.
  */
-import { afterEach, describe, expect, it, onTestFinished } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import * as Y from "yjs";
 import { artifactBodyFragmentName } from "@traycer/protocol/persistence/epic/artifacts";
 import { encodeDocStateVectorBase64 } from "../runtime/dirty-watermark";
@@ -54,13 +43,17 @@ import {
   type EpicLaneSelectionSources,
   type EpicReplicaRuntime,
 } from "../runtime/epic-replica-runtime";
-import type { EpicStreamClientFactory } from "../runtime/legacy-epic-stream-adapter";
 import type { EpicMethodSupportReader } from "../runtime/epic-adapter-selection";
-import type { EpicWriteCommandIntent } from "../runtime/epic-write-command";
+import type {
+  EpicWriteCommandIntent,
+  EpicWriteCommandSent,
+} from "../runtime/epic-write-command";
 import { createRendererRuntimeEnvironment } from "../runtime/runtime-environment";
 import { createRecordingAccountingPort } from "../runtime/__tests__/accounting-port-fixture";
-import { createBatchingDelivery } from "../runtime/projection-delivery";
-import { DOC_IS_THE_ONLY_RECORD_SOURCE } from "../projection-helpers";
+import {
+  createBatchingDelivery,
+  type EpicRuntimeDelivery,
+} from "../runtime/projection-delivery";
 import { absentLaneUnaries } from "../test-support/absent-lane-unaries";
 
 // ── A controllable support reader ───────────────────────────────────────────
@@ -129,6 +122,7 @@ interface CountingArtifactFactory {
    * in this file reads it, and `close()` itself stays a no-op otherwise.
    */
   closeCount(): number;
+  nextClose(): Promise<void>;
   /**
    * Deliver a terminal `staleAuthorityEpoch` for the named body, the way the
    * host does when the generation it attached under is no longer served.
@@ -151,6 +145,7 @@ interface CountingArtifactFactory {
 function createCountingArtifactFactory(): CountingArtifactFactory {
   let opens = 0;
   let closes = 0;
+  let closed = Promise.withResolvers<void>();
   const live = new Map<string, ArtifactStreamCallbacks>();
   const factory: ArtifactStreamClientFactory = ({ artifactId, callbacks }) => {
     opens += 1;
@@ -160,6 +155,8 @@ function createCountingArtifactFactory(): CountingArtifactFactory {
       awareness: () => undefined,
       close: () => {
         closes += 1;
+        closed.resolve();
+        closed = Promise.withResolvers<void>();
       },
     };
   };
@@ -174,6 +171,7 @@ function createCountingArtifactFactory(): CountingArtifactFactory {
     factory,
     openCount: () => opens,
     closeCount: () => closes,
+    nextClose: () => closed.promise,
     callbacks: requireLive,
     deliverStaleAuthorityEpoch(artifactId): void {
       const callbacks = requireLive(artifactId);
@@ -219,6 +217,7 @@ interface CountingStatusFactory {
   readonly factory: EpicStatusStreamClientFactory;
   openCount(): number;
   closeCount(): number;
+  nextClose(): Promise<void>;
   deliverSnapshot(): void;
   deliverMethodUnsupported(): void;
 }
@@ -226,6 +225,7 @@ interface CountingStatusFactory {
 function createCountingStatusFactory(): CountingStatusFactory {
   let opens = 0;
   let closes = 0;
+  let closed = Promise.withResolvers<void>();
   let live: EpicStatusStreamCallbacks | null = null;
   const factory: EpicStatusStreamClientFactory = (_epicId, callbacks) => {
     opens += 1;
@@ -233,6 +233,8 @@ function createCountingStatusFactory(): CountingStatusFactory {
     return {
       close: () => {
         closes += 1;
+        closed.resolve();
+        closed = Promise.withResolvers<void>();
       },
     };
   };
@@ -240,6 +242,7 @@ function createCountingStatusFactory(): CountingStatusFactory {
     factory,
     openCount: () => opens,
     closeCount: () => closes,
+    nextClose: () => closed.promise,
     /**
      * Deliver the control lane's first frame, the way a served subscription
      * does. This is the SUCCESS signal the probe reads: a frame can only
@@ -366,46 +369,28 @@ function createCountingStateFactory(): CountingStateFactory {
   };
 }
 
-interface CountingLegacyFactory {
-  readonly factory: EpicStreamClientFactory;
-  openCount(): number;
-  /**
-   * How many `@1` clients have been closed. The mirror of the status lane's
-   * own `closeCount`, and what makes "legacy was RETIRED, not left running
-   * beside the lanes" observable on the re-probe upgrade path.
-   */
-  closeCount(): number;
-}
-
-/** The `epic.subscribe@1` factory - the "speculative fat stream" this pin forbids. */
-function createCountingLegacyFactory(): CountingLegacyFactory {
-  let opens = 0;
-  let closes = 0;
-  const factory: EpicStreamClientFactory = (
-    _epicId,
-    _callbacks,
-    _seedOfferProvider,
-  ) => {
-    opens += 1;
-    return {
-      applyUpdate: () => undefined,
-      awareness: () => undefined,
-      applyArtifactRoomUpdate: () => undefined,
-      artifactRoomAwareness: () => undefined,
-      retryMigration: () => undefined,
-      close: () => {
-        closes += 1;
+/** Counts how often the runtime tells the app that the task loads again. */
+function createReloadCountingDelivery(): {
+  readonly delivery: EpicRuntimeDelivery;
+  readonly reloadCount: () => number;
+} {
+  const inner = createBatchingDelivery(() => {});
+  let reloads = 0;
+  return {
+    delivery: {
+      ...inner,
+      publish: (patch) => {
+        if (patch.snapshotLoaded === false) reloads += 1;
+        inner.publish(patch);
       },
-    };
+    },
+    reloadCount: () => reloads,
   };
-  return { factory, openCount: () => opens, closeCount: () => closes };
 }
-
-// ── Runtime construction ─────────────────────────────────────────────────────
 
 interface RuntimeRig {
   readonly runtime: EpicReplicaRuntime;
-  readonly legacy: CountingLegacyFactory;
+  readonly reloadCount: () => number;
   readonly status: CountingStatusFactory;
   readonly state: CountingStateFactory;
   /** `null` on the forever-unknown rig - there is nothing to control. */
@@ -422,64 +407,14 @@ let nextEpicSequence = 0;
  * on it physically cannot resolve support by hand - which is the mistake the
  * first version of this suite made.
  */
-type SupportMode =
-  | "forever-unknown"
-  | "forever-unknown-notifiable"
-  | "controllable";
+type SupportMode = "forever-unknown" | "controllable";
 
-/**
- * The relay case AFTER the worker's manifest-registry subscription exists.
- *
- * Support is still `"unknown"` for every method and forever - this is a relay,
- * and `RemoteStreamClient` has nothing to report - but the listener CAN fire.
- * That pairing is not a contrivance: `spawn-epic-runtime-worker` re-emits its
- * manifest on `subscribeNegotiatedManifests`, and the negotiated registry is
- * rewritten on every session re-attach, so a relay reconnect now reaches
- * `applySelection` while every support answer it reads stays `"unknown"`.
- *
- * `FOREVER_UNKNOWN_SUPPORT` deliberately cannot do this - its listener is a
- * no-op - which is why the re-probe pins need their own source rather than a
- * flag on that one.
- */
-function createForeverUnknownNotifiableSupport(): SupportController {
-  const listeners = new Set<() => void>();
-  return {
-    support: () => "unknown",
-    subscribeSupport: (listener) => {
-      listeners.add(listener);
-      return () => {
-        listeners.delete(listener);
-      };
-    },
-    set() {
-      throw new Error(
-        "this source is forever-unknown by construction; resolving support by hand is the mistake it exists to prevent",
-      );
-    },
-    notify() {
-      for (const listener of listeners) listener();
-    },
-  };
-}
-
-/** `null` for `"forever-unknown"`, which has no controller by design. */
 function buildSupportSource(mode: SupportMode): SupportController | null {
-  if (mode === "controllable") return createSupportController();
-  if (mode === "forever-unknown-notifiable") {
-    return createForeverUnknownNotifiableSupport();
-  }
-  return null;
+  return mode === "controllable" ? createSupportController() : null;
 }
 
-/**
- * Builds a real `createEpicReplicaRuntime`, with a real (lane-capable)
- * `laneSelection` wired to counting factories. `createRendererRuntimeEnvironment`,
- * `createBatchingDelivery` and `DOC_IS_THE_ONLY_RECORD_SOURCE` supply the
- * environment, delivery and doc arm.
- */
 function buildRuntimeRig(mode: SupportMode, userId: string | null): RuntimeRig {
   nextEpicSequence += 1;
-  const legacy = createCountingLegacyFactory();
   const status = createCountingStatusFactory();
   const state = createCountingStateFactory();
   const artifacts = createCountingArtifactFactory();
@@ -493,26 +428,25 @@ function buildRuntimeRig(mode: SupportMode, userId: string | null): RuntimeRig {
     artifactStreamClientFactory: artifacts.factory,
     unaries: absentLaneUnaries(),
   };
+  const { delivery, reloadCount } = createReloadCountingDelivery();
   const runtime = createEpicReplicaRuntime({
     epicId: `epic-lane-probe-${nextEpicSequence}`,
     environment: createRendererRuntimeEnvironment(),
-    streamClientFactory: legacy.factory,
-    delivery: createBatchingDelivery(() => {}),
+    delivery,
     accounting: createRecordingAccountingPort(),
     getCurrentUserId: () => userId,
-    getDocArm: () => DOC_IS_THE_ONLY_RECORD_SOURCE,
     onAuthError: null,
     commandIdFactory: { next: () => "command-id" },
     writeCommandSender: {
       currentHostId: () => null,
       send: (_commandId: string, _intent: EpicWriteCommandIntent) =>
-        Promise.reject<{ readonly hostId: string }>(
+        Promise.reject<EpicWriteCommandSent>(
           new Error("write command sender not exercised in this suite"),
         ),
     },
     laneSelection,
   });
-  return { runtime, legacy, status, state, support, artifacts };
+  return { runtime, reloadCount, status, state, support, artifacts };
 }
 
 /**
@@ -545,12 +479,9 @@ describe("lane adapter probe - forever-unknown support must still reach the lane
 
     rig.runtime.start();
 
-    // Exactly one status stream client was constructed (the probe), and ZERO
-    // state clients - the records lane must not open before the arm is
-    // settled. No speculative fat `epic.subscribe@1` either.
+    // Only the status probe may open until a host answers it.
     expect(rig.status.openCount()).toBe(1);
     expect(rig.state.openCount()).toBe(0);
-    expect(rig.legacy.openCount()).toBe(0);
 
     // The host serves the subscription: its first control frame arrives.
     //
@@ -569,167 +500,134 @@ describe("lane adapter probe - forever-unknown support must still reach the lane
     // was adopted, not replaced. A fix that opened a second status stream on
     // resolution would still look like it "worked" and must fail here.
     expect(rig.status.openCount()).toBe(1);
-    expect(rig.legacy.openCount()).toBe(0);
     // Nothing asked for a body, so no body lane opened.
     expect(rig.artifacts.openCount()).toBe(0);
   });
 
-  it("(b) forever-unknown then a typed method-incompatible close installs legacy and closes the probe", () => {
+  it("keeps the original body demand when an extra lease comes and goes during refusal", async () => {
+    const rig = buildRuntimeRig("forever-unknown", "local-editor");
+    runtimes.push(rig.runtime);
+    rig.runtime.start();
+    rig.status.deliverSnapshot();
+    rig.state.deliverSnapshot();
+    const release = rig.runtime.acquireArtifactBodyLease("art-1");
+    expect(rig.artifacts.openCount()).toBe(1);
+
+    const statusClosed = rig.status.nextClose();
+    rig.state.deliverMethodUnsupported();
+    await statusClosed;
+    expect(rig.artifacts.closeCount()).toBe(1);
+
+    const releaseDuplicate = rig.runtime.acquireArtifactBodyLease("art-1");
+    expect(rig.artifacts.openCount()).toBe(1);
+    releaseDuplicate();
+
+    rig.runtime.requestFreshSnapshot(false);
+    rig.status.deliverSnapshot();
+    rig.state.deliverSnapshot();
+    expect(rig.artifacts.openCount()).toBe(2);
+    expect(rig.artifacts.closeCount()).toBe(1);
+
+    release();
+    expect(rig.artifacts.closeCount()).toBe(2);
+  });
+
+  it("reopens once when fresh positive support follows a refusal on an installed connection", async () => {
+    const rig = buildRuntimeRig("controllable", "local-editor");
+    runtimes.push(rig.runtime);
+    const support = requireSupport(rig);
+    markAllLaneMethodsSupported(support);
+    rig.runtime.start();
+    rig.status.deliverSnapshot();
+    rig.state.deliverSnapshot();
+    const release = rig.runtime.acquireArtifactBodyLease("art-1");
+    const reloads = rig.reloadCount();
+
+    const statusClosed = rig.status.nextClose();
+    rig.state.deliverMethodUnsupported();
+    await statusClosed;
+    support.notify();
+    expect(rig.status.openCount()).toBe(1);
+    expect(rig.state.openCount()).toBe(1);
+
+    for (const method of EPIC_LANE_METHODS) support.set(method, "unknown");
+    support.notify();
+    expect(rig.status.openCount()).toBe(1);
+    expect(rig.state.openCount()).toBe(1);
+
+    support.set("epic.status.subscribe", "supported");
+    support.set("epic.state.subscribe", "supported");
+    support.notify();
+    expect(rig.status.openCount()).toBe(1);
+    expect(rig.state.openCount()).toBe(1);
+
+    support.set("artifact.subscribe", "supported");
+    support.notify();
+    expect(rig.status.openCount()).toBe(2);
+    expect(rig.state.openCount()).toBe(2);
+    rig.status.deliverSnapshot();
+    rig.state.deliverSnapshot();
+    expect(rig.artifacts.openCount()).toBe(2);
+    expect(rig.reloadCount()).toBe(reloads);
+
+    support.notify();
+    expect(rig.status.openCount()).toBe(2);
+    expect(rig.state.openCount()).toBe(2);
+    release();
+  });
+
+  it("closes a refused relay probe and opens a fresh probe on explicit Retry", async () => {
     const rig = buildRuntimeRig("forever-unknown", null);
     runtimes.push(rig.runtime);
-
     rig.runtime.start();
-    expect(rig.status.openCount()).toBe(1);
-    expect(rig.legacy.openCount()).toBe(0);
 
-    // The mux refuses the method: a fatal close carrying `INCOMPATIBLE`.
-    // This is the ONLY capability evidence a remote session produces - it
-    // never updates `getMethodSupport` - so a runtime that waits for the
-    // manifest waits forever here too.
+    const statusClosed = rig.status.nextClose();
     rig.status.deliverMethodUnsupported();
-
-    // The legacy adapter is now open.
-    expect(rig.legacy.openCount()).toBe(1);
-    // One attempted open (the probe), not zero and not two.
-    expect(rig.status.openCount()).toBe(1);
-    // The probe must not leak a socket once its question is answered.
+    await statusClosed;
     expect(rig.status.closeCount()).toBe(1);
-    // The records lane was never attached on this connection.
-    expect(rig.state.openCount()).toBe(0);
-  });
-
-  /**
-   * (b2) The RE-PROBE, and the reason the arm's single answer is per
-   * ATTACHMENT rather than per runtime.
-   *
-   * Over a relay the verdict is `"undecided"` for the life of the runtime, so
-   * the manifest can never move an arm. Once (b) installs legacy, the whole
-   * "a host that upgrades under this tab moves onto the lanes" contract used
-   * to be dead on exactly the transport that needs it most: the tab stayed on
-   * `@1` until something recreated the runtime.
-   *
-   * The stimulus is a support NOTIFY with support still unknown - which is
-   * what a relay re-attach now delivers, since the negotiated-manifest
-   * registry is rewritten on every re-handshake and the worker re-emits on it.
-   */
-  it("(b2) a relay host upgraded in place re-probes on the reconnect edge and moves the legacy tab onto the lanes", () => {
-    const rig = buildRuntimeRig("forever-unknown-notifiable", null);
-    runtimes.push(rig.runtime);
-    const support = requireSupport(rig);
-
-    rig.runtime.start();
-    rig.status.deliverMethodUnsupported();
-    expect(rig.legacy.openCount()).toBe(1);
-    expect(rig.status.openCount()).toBe(1);
-    expect(rig.status.closeCount()).toBe(1);
-
-    // The re-handshake. Support has NOT moved and cannot - this source has no
-    // `set` - so nothing here resolves a manifest verdict. The only thing that
-    // can decide is another subscribe.
-    support.notify();
-
-    // THE REDDENING ASSERTION: a second status stream was opened. Under the
-    // old `installedArm === null` guard this stayed at 1 forever.
-    expect(rig.status.openCount()).toBe(2);
-    // The legacy arm is still serving while the question is outstanding - a
-    // probe must not blank the epic it is asking about.
-    expect(rig.legacy.closeCount()).toBe(0);
     expect(rig.state.openCount()).toBe(0);
 
-    // The upgraded host serves it.
-    rig.status.deliverSnapshot();
-
-    expect(rig.state.openCount()).toBe(1);
-    // The re-probe's own stream was adopted, exactly as the first probe's is
-    // on the (a) path - not replaced by a third.
+    rig.runtime.requestFreshSnapshot(false);
     expect(rig.status.openCount()).toBe(2);
-    // And legacy was retired rather than left running beside the lanes.
-    expect(rig.legacy.closeCount()).toBe(1);
-  });
-
-  /**
-   * (b3) A refused RE-probe has to clean up after itself, or there is exactly
-   * ONE re-probe ever.
-   *
-   * The first refusal is tidied by `attachArm("legacy")`, which detaches the
-   * arm on its way to installing `@1`. A refusal that finds legacy ALREADY
-   * installed plans no transition steps, so it never reaches that code - which
-   * left the probe's stream open and the arm's single answer spent. The next
-   * reconnect's `probe()` then found the status lane attached, emitted no
-   * subscribe, and every re-probe after the first was silently inert.
-   *
-   * This is the pin that distinguishes "re-probes once" from "re-probes".
-   */
-  it("(b3) a refused re-probe retires its own stream, so the NEXT reconnect probes again", () => {
-    const rig = buildRuntimeRig("forever-unknown-notifiable", null);
-    runtimes.push(rig.runtime);
-    const support = requireSupport(rig);
-
-    rig.runtime.start();
-    rig.status.deliverMethodUnsupported();
-    support.notify();
-    expect(rig.status.openCount()).toBe(2);
-
-    // Still an old host: the re-probe is refused the same typed way.
-    rig.status.deliverMethodUnsupported();
-    expect(rig.legacy.openCount()).toBe(1);
-    // The refused re-probe closed its own socket - 2 opens, 2 closes.
-    expect(rig.status.closeCount()).toBe(2);
-
-    // A THIRD reconnect. This is the one that was inert.
-    support.notify();
-    expect(rig.status.openCount()).toBe(3);
-
-    // And it can still succeed, so the inertness was the only thing fixed -
-    // the arm did not burn its answer on the refusal.
+    expect(rig.state.openCount()).toBe(0);
     rig.status.deliverSnapshot();
     expect(rig.state.openCount()).toBe(1);
-    expect(rig.legacy.closeCount()).toBe(1);
   });
 
-  /**
-   * (b4) CONTROL, green both sides. A host whose support genuinely RESOLVED to
-   * unsupported answers `"legacy"`, not `"undecided"`, so it must not re-probe
-   * on every support change - that would be a refused subscribe per edge on a
-   * population that has already told us the answer.
-   *
-   * Without this, the (b2)/(b3) pins would also pass on a re-probe keyed on
-   * "legacy is installed" alone, which is a different and wrong rule.
-   */
-  it("(b4) a host whose support RESOLVED to unsupported does not re-probe on a support change", () => {
+  it("keeps installed lanes during a reconnect with unresolved support", () => {
     const rig = buildRuntimeRig("controllable", null);
     runtimes.push(rig.runtime);
     const support = requireSupport(rig);
-
-    for (const method of EPIC_LANE_METHODS) support.set(method, "unsupported");
+    markAllLaneMethodsSupported(support);
     rig.runtime.start();
+    rig.status.deliverSnapshot();
+    const reloads = rig.reloadCount();
 
-    // A decided `"legacy"` verdict installs `@1` with no probe at all.
-    expect(rig.legacy.openCount()).toBe(1);
-    expect(rig.status.openCount()).toBe(0);
-
-    support.notify();
+    for (const method of EPIC_LANE_METHODS) support.set(method, "unknown");
     support.notify();
 
-    // Still zero. The verdict is decided, so the manifest is the authority and
-    // there is nothing for a subscribe to add.
-    expect(rig.status.openCount()).toBe(0);
-    expect(rig.legacy.openCount()).toBe(1);
+    expect(rig.status.openCount()).toBe(1);
+    expect(rig.state.openCount()).toBe(1);
+    expect(rig.status.closeCount()).toBe(0);
+    expect(rig.state.closeCount()).toBe(0);
+    expect(rig.reloadCount()).toBe(reloads);
   });
 
-  it("(e) one epoch change reported TWICE rebuilds the replica exactly once", () => {
+  it("(e) a body stream that names a newer epoch puts the task back to loading", () => {
     const rig = buildRuntimeRig("forever-unknown", null);
     runtimes.push(rig.runtime);
 
     rig.runtime.start();
     rig.status.deliverSnapshot();
     expect(rig.state.openCount()).toBe(1);
+
+    rig.state.deliverSnapshot();
 
     // Open one body, so a body lane exists to report a stale epoch.
     const release = rig.runtime.acquireArtifactBodyLease("art-1");
     expect(rig.artifacts.openCount()).toBe(1);
 
-    const before = rig.runtime.replicaGeneration();
+    const before = rig.reloadCount();
 
     // ONE frame, which the adapter reports through TWO paths: its translated
     // `doc-unavailable` (which `lane-body-translation` turns into
@@ -737,18 +635,13 @@ describe("lane adapter probe - forever-unknown support must still reach the lane
     // after. Both are true statements about the same event.
     rig.artifacts.deliverStaleAuthorityEpoch("art-1");
 
-    // Exactly one rebuild. `replaceForAuthority` used to claim this
-    // coalescing in its doc comment while `replicaGenerationCounter += 1` ran
-    // unconditionally, so one epoch change bumped the generation twice and
-    // asked every consumer to rebuild twice. `toBe(before + 1)` rather than
-    // `toBeGreaterThan(before)`: the whole defect is the SIZE of the step.
-    expect(rig.runtime.replicaGeneration()).toBe(before + 1);
+    expect(rig.reloadCount()).toBe(before + 1);
 
     release();
   });
 
   describe("(c) the already-resolved paths are unchanged", () => {
-    it("support already SUPPORTED at start() attaches the lanes directly - legacy never opens", () => {
+    it("support already confirmed at start attaches both task lanes directly", () => {
       const rig = buildRuntimeRig("controllable", null);
       runtimes.push(rig.runtime);
       markAllLaneMethodsSupported(requireSupport(rig));
@@ -756,20 +649,6 @@ describe("lane adapter probe - forever-unknown support must still reach the lane
       rig.runtime.start();
 
       expect(rig.state.openCount()).toBe(1);
-      expect(rig.legacy.openCount()).toBe(0);
-    });
-
-    it("support already UNSUPPORTED at start() installs legacy directly - no status client is ever constructed", () => {
-      const rig = buildRuntimeRig("controllable", null);
-      runtimes.push(rig.runtime);
-      requireSupport(rig).set("epic.state.subscribe", "unsupported");
-
-      rig.runtime.start();
-
-      expect(rig.legacy.openCount()).toBe(1);
-      // Nothing to probe when the answer is already known at start().
-      expect(rig.status.openCount()).toBe(0);
-      expect(rig.state.openCount()).toBe(0);
     });
   });
 
@@ -801,138 +680,45 @@ describe("lane adapter probe - forever-unknown support must still reach the lane
     });
   });
 
-  it("(f) status success -> state INCOMPATIBLE -> legacy, while support stays unknown throughout", () => {
+  it("closes the status lane when the records lane refuses an unresolved transport", async () => {
     const rig = buildRuntimeRig("forever-unknown", null);
     runtimes.push(rig.runtime);
-
     rig.runtime.start();
     rig.status.deliverSnapshot();
     expect(rig.state.openCount()).toBe(1);
-    expect(rig.legacy.openCount()).toBe(0);
 
-    // The records lane is REQUIRED, and support on this rig never moves off
-    // "unknown" - see `FOREVER_UNKNOWN_SUPPORT`. Nothing but this typed close
-    // could have produced the fallback below.
+    const statusClosed = rig.status.nextClose();
     rig.state.deliverMethodUnsupported();
 
-    expect(rig.legacy.openCount()).toBe(1);
-    // One attempted open (the records lane never reopens on this arm), not
-    // zero and not two.
-    expect(rig.state.openCount()).toBe(1);
-    expect(rig.state.closeCount()).toBe(1);
-    // The status lane is part of the same arm and comes down with it.
+    await statusClosed;
     expect(rig.status.closeCount()).toBe(1);
+    expect(rig.state.closeCount()).toBe(1);
+    expect(rig.state.openCount()).toBe(1);
   });
 
-  it("(g) status + state success -> first body INCOMPATIBLE -> legacy, exactly ONE replacement with N>1 tiles", () => {
+  it("closes all three open bodies on one incompatibility without replacing the replica", async () => {
     const rig = buildRuntimeRig("forever-unknown", null);
     runtimes.push(rig.runtime);
-
     rig.runtime.start();
     rig.status.deliverSnapshot();
-    expect(rig.state.openCount()).toBe(1);
-
     const releaseA = rig.runtime.acquireArtifactBodyLease("art-1");
     const releaseB = rig.runtime.acquireArtifactBodyLease("art-2");
     const releaseC = rig.runtime.acquireArtifactBodyLease("art-3");
     expect(rig.artifacts.openCount()).toBe(3);
+    const reloads = rig.reloadCount();
 
-    const before = rig.runtime.replicaGeneration();
-
-    // Only ONE of the three open tiles reports the refusal - the arm's
-    // contract is to coalesce across every body under it, not to fall back
-    // per tile.
+    const bodyClosed = rig.artifacts.nextClose();
     rig.artifacts.deliverMethodUnsupported("art-1");
 
-    // Exactly one whole-epic legacy install, not one per open tile.
-    expect(rig.legacy.openCount()).toBe(1);
-    // `toBe`, not `toBeGreaterThan`: a per-tile fallback that replaced once
-    // per open body would still "work" (end up on legacy) and must fail
-    // here on the generation step count alone.
-    expect(rig.runtime.replicaGeneration()).toBe(before + 1);
+    await bodyClosed;
+    expect(rig.artifacts.closeCount()).toBe(3);
+    expect(rig.state.closeCount()).toBe(1);
+    expect(rig.status.closeCount()).toBe(1);
+    expect(rig.reloadCount()).toBe(reloads);
 
     releaseA();
     releaseB();
     releaseC();
-  });
-
-  it("(h) the typed manifest answer agrees with the close answer: artifact.subscribe unsupported installs legacy, not lanes", () => {
-    const rig = buildRuntimeRig("controllable", null);
-    runtimes.push(rig.runtime);
-    const support = requireSupport(rig);
-    markAllLaneMethodsSupported(support);
-    // The real wire method name, read off the shared tuple rather than typed
-    // by hand - `EPIC_LANE_METHODS` orders them state, status, artifact.
-    support.set(EPIC_LANE_METHODS[2], "unsupported");
-
-    rig.runtime.start();
-
-    // Same destination as (g), reached through the manifest instead of a
-    // close: one required lane refused is enough to keep the arm off
-    // "lanes" entirely - never a partial install with two lanes serving and
-    // one missing.
-    expect(rig.legacy.openCount()).toBe(1);
-    expect(rig.status.openCount()).toBe(0);
-    expect(rig.state.openCount()).toBe(0);
-    expect(rig.artifacts.openCount()).toBe(0);
-  });
-
-  it("(i) the required-lane latch is per ARM, not per session: two transitions on one arm object", () => {
-    // The "controllable" rig, not the frozen one: this pin needs a SECOND
-    // manifest resolution after the first fallback to legacy, and
-    // `FOREVER_UNKNOWN_SUPPORT.subscribeSupport` is a hardcoded
-    // `() => () => {}` with no `set` and nothing to `notify` - a rig built on
-    // it cannot express that resolve at all. Building a second runtime for
-    // that half would prove two transitions on TWO arm objects, not the one
-    // this pin is about - `createEpicLaneArm` is constructed once per runtime
-    // and outlives every arm it serves (see its own module doc). Left
-    // entirely unset before `start()`, every method reads "unknown" by
-    // `createSupportController`'s own default, which is the same undecided
-    // verdict the frozen rig starts on - so the probe half below runs exactly
-    // like (a)/(b) until the manifest is deliberately resolved.
-    const rig = buildRuntimeRig("controllable", null);
-    runtimes.push(rig.runtime);
-    const support = requireSupport(rig);
-
-    rig.runtime.start();
-    expect(rig.status.openCount()).toBe(1);
-    expect(rig.state.openCount()).toBe(0);
-    expect(rig.legacy.openCount()).toBe(0);
-
-    // The probe succeeds: lanes install as arm #1.
-    rig.status.deliverSnapshot();
-    expect(rig.state.openCount()).toBe(1);
-    expect(rig.legacy.openCount()).toBe(0);
-
-    // Transition 1: the records lane - required - is refused on arm #1.
-    rig.state.deliverMethodUnsupported();
-    expect(rig.legacy.openCount()).toBe(1);
-
-    // A later host upgrade re-selects lanes on the SAME `laneArm` object -
-    // the manifest resolving "lanes" mid-session, which is exactly what
-    // `subscribeSupport`'s listener (registered in `start()`) exists to
-    // carry without a reopen.
-    markAllLaneMethodsSupported(support);
-    support.notify();
-
-    // Lanes are attached again as arm #2, on the object that already fell
-    // back once: a fresh state client was opened, and legacy has not opened
-    // a second time from this alone.
-    expect(rig.state.openCount()).toBe(2);
-    expect(rig.legacy.openCount()).toBe(1);
-
-    // Transition 2: the records lane is refused again, on arm #2. With the
-    // latch cleared in `detach()` this is arm #2's own first report and goes
-    // through; with a session-scoped latch, arm #1's report already set it
-    // and this call is silently swallowed - `onRequiredLaneUnsupported` never
-    // fires, `installedArm` stays "lanes" on a dead records lane, and the
-    // epic renders nothing with no path left to repair it.
-    rig.state.deliverMethodUnsupported();
-
-    // Asserted on the COUNT, not on a boolean "is legacy installed" - a
-    // boolean would already read true from transition 1 and pass under the
-    // bug. Only the second transition actually happening moves this to 2.
-    expect(rig.legacy.openCount()).toBe(2);
   });
 
   it("(j) acquireArtifactBodyLease's lease closure is idempotent on the demand half, not just the tier half", () => {
@@ -1079,6 +865,14 @@ function createControllableStateFactory(): ControllableStateFactory {
   };
 }
 
+interface CoalescingRig {
+  readonly runtime: EpicReplicaRuntime;
+  readonly reloadCount: () => number;
+  readonly status: ControllableStatusFactory;
+  readonly state: ControllableStateFactory;
+  readonly sentCommandCount: () => number;
+}
+
 /**
  * A lane-capable runtime with CONTROLLABLE status/state factories and a
  * recording write-command sender, for driving replacement coalescing
@@ -1086,14 +880,8 @@ function createControllableStateFactory(): ControllableStateFactory {
  * fully supported before `start()`, so both lanes attach immediately -
  * unlike `buildRuntimeRig`, this rig is not about arm SELECTION.
  */
-function buildCoalescingRig(): {
-  readonly runtime: EpicReplicaRuntime;
-  readonly status: ControllableStatusFactory;
-  readonly state: ControllableStateFactory;
-  readonly sentCommandCount: () => number;
-} {
+function buildCoalescingRig(): CoalescingRig {
   nextEpicSequence += 1;
-  const legacy = createCountingLegacyFactory();
   const status = createControllableStatusFactory();
   const state = createControllableStateFactory();
   const artifacts = createCountingArtifactFactory();
@@ -1109,14 +897,13 @@ function buildCoalescingRig(): {
   };
   let sentCommands = 0;
   let nextCommandId = 0;
+  const { delivery, reloadCount } = createReloadCountingDelivery();
   const runtime = createEpicReplicaRuntime({
     epicId: `epic-replacement-coalescing-${nextEpicSequence}`,
     environment: createRendererRuntimeEnvironment(),
-    streamClientFactory: legacy.factory,
-    delivery: createBatchingDelivery(() => {}),
+    delivery,
     accounting: createRecordingAccountingPort(),
     getCurrentUserId: () => null,
-    getDocArm: () => DOC_IS_THE_ONLY_RECORD_SOURCE,
     onAuthError: null,
     commandIdFactory: {
       next: () => `coalescing-command-${(nextCommandId += 1)}`,
@@ -1125,36 +912,61 @@ function buildCoalescingRig(): {
       currentHostId: () => "coalescing-test-host",
       send: (_commandId: string, _intent: EpicWriteCommandIntent) => {
         sentCommands += 1;
-        return Promise.resolve({ hostId: "coalescing-test-host" });
+        return Promise.resolve({ hostId: "coalescing-test-host", lane: null });
       },
     },
     laneSelection,
   });
-  return { runtime, status, state, sentCommandCount: () => sentCommands };
+  return {
+    runtime,
+    reloadCount,
+    status,
+    state,
+    sentCommandCount: () => sentCommands,
+  };
 }
 
-/** Drains the command queue's async send chain - native Promises only, so one macrotask flushes it regardless of chain depth. */
+/** Drains the command queue's async send chain - native Promises only, so one step of the fake clock flushes it regardless of chain depth. */
 async function flushMicrotasks(): Promise<void> {
-  await new Promise<void>((resolve) => setTimeout(resolve, 0));
+  await vi.advanceTimersByTimeAsync(0);
+}
+
+/** A rebuild too many forgets that this person may write, and nothing leaves. */
+async function expectWritesStillSent(rig: CoalescingRig): Promise<void> {
+  const before = rig.sentCommandCount();
+  rig.runtime.enqueueWriteCommand({
+    kind: "update-epic-title",
+    title: "after the replacement",
+    updatedAt: 1000,
+  });
+  await flushMicrotasks();
+  expect(rig.sentCommandCount()).toBe(before + 1);
 }
 
 describe("replacement coalescing across the state and status lanes (FIX B)", () => {
   const runtimes: EpicReplicaRuntime[] = [];
 
-  afterEach(() => {
-    for (const runtime of runtimes.splice(0)) runtime.dispose();
+  beforeEach(() => {
+    vi.useFakeTimers();
   });
 
-  it("the state lane and the status lane both reporting the SAME authority epoch produce exactly ONE replica-generation bump", () => {
+  afterEach(() => {
+    for (const runtime of runtimes.splice(0)) runtime.dispose();
+    vi.useRealTimers();
+  });
+
+  it("the state lane and the status lane both reporting the SAME authority epoch rebuild the replica exactly ONCE", async () => {
     const rig = buildCoalescingRig();
     runtimes.push(rig.runtime);
     rig.runtime.start();
+    rig.status.open();
+    rig.state.open();
 
     // Establish epoch-1 on both lanes; the first snapshot on each lane never
     // requests a replacement.
     rig.status.deliverSnapshot(statusSnapshotFrameAt("epoch-1", null));
     rig.state.deliverSnapshot(stateSnapshotFrameAt("epoch-1", "cold", 1));
-    const before = rig.runtime.replicaGeneration();
+    const before = rig.reloadCount();
 
     // ONE authority transition, reported by BOTH lanes. The status lane's
     // own epoch fold fires first and requests the replacement; its own
@@ -1174,13 +986,16 @@ describe("replacement coalescing across the state and status lanes (FIX B)", () 
     // cleared its reason-keyed latch microseconds after requesting, so the
     // state lane's report of the SAME epoch change fired a second,
     // guard-erasing `resetAllPlanes`.
-    expect(rig.runtime.replicaGeneration()).toBe(before + 1);
+    expect(rig.reloadCount()).toBe(before + 1);
+    await expectWritesStillSent(rig);
   });
 
-  it("two reports naming DIFFERENT reasons for the same epoch still collapse to ONE rebuild", () => {
+  it("two reports naming DIFFERENT reasons for the same epoch still collapse to ONE rebuild", async () => {
     const rig = buildCoalescingRig();
     runtimes.push(rig.runtime);
     rig.runtime.start();
+    rig.status.open();
+    rig.state.open();
 
     // epoch-1, with a migration RUNNING - the fact that makes the status
     // lane call the upcoming epoch change "migration-completed" rather than
@@ -1189,7 +1004,7 @@ describe("replacement coalescing across the state and status lanes (FIX B)", () 
       statusSnapshotFrameAt("epoch-1", { state: "running", progress: null }),
     );
     rig.state.deliverSnapshot(stateSnapshotFrameAt("epoch-1", "cold", 1));
-    const before = rig.runtime.replicaGeneration();
+    const before = rig.reloadCount();
 
     // The status lane names this transition "migration-completed" (a
     // migration was in flight under the previous epoch); the state lane,
@@ -1203,46 +1018,55 @@ describe("replacement coalescing across the state and status lanes (FIX B)", () 
       stateSnapshotFrameAt("epoch-2", "authorityEpochChanged", 2),
     );
 
-    expect(rig.runtime.replicaGeneration()).toBe(before + 1);
+    expect(rig.reloadCount()).toBe(before + 1);
+    await expectWritesStillSent(rig);
   });
 
-  it("a LATER, genuinely different epoch still rebuilds - the anti-latch control", () => {
+  it("a LATER, genuinely different epoch still rebuilds - the anti-latch control", async () => {
     const rig = buildCoalescingRig();
     runtimes.push(rig.runtime);
     rig.runtime.start();
+    rig.status.open();
+    rig.state.open();
 
     rig.status.deliverSnapshot(statusSnapshotFrameAt("epoch-1", null));
     rig.state.deliverSnapshot(stateSnapshotFrameAt("epoch-1", "cold", 1));
-    const before = rig.runtime.replicaGeneration();
+    const before = rig.reloadCount();
 
-    // epoch-1 -> epoch-2, reported by both lanes and coalesced to one bump.
+    // epoch-1 -> epoch-2, reported by both lanes and coalesced to one rebuild.
     rig.status.deliverSnapshot(statusSnapshotFrameAt("epoch-2", null));
     rig.state.deliverSnapshot(
       stateSnapshotFrameAt("epoch-2", "authorityEpochChanged", 2),
     );
-    expect(rig.runtime.replicaGeneration()).toBe(before + 1);
+    expect(rig.reloadCount()).toBe(before + 1);
 
     // epoch-2 -> epoch-3: a SECOND, genuinely different transition. Without
     // this control a guard that simply never released (a latch, rather than
-    // a coalescer) would also read as "exactly one bump" on the tests
-    // above - it would just never bump again for the rest of the session.
+    // a coalescer) would also read as "exactly one rebuild" on the tests
+    // above - it would just never rebuild again for the rest of the session.
     rig.status.deliverSnapshot(statusSnapshotFrameAt("epoch-3", null));
     rig.state.deliverSnapshot(
       stateSnapshotFrameAt("epoch-3", "authorityEpochChanged", 3),
     );
 
-    expect(rig.runtime.replicaGeneration()).toBe(before + 2);
+    expect(rig.reloadCount()).toBe(before + 2);
+    await expectWritesStillSent(rig);
   });
 });
 
 describe("resume-too-old replacement scope (FIX C)", () => {
   const runtimes: EpicReplicaRuntime[] = [];
 
-  afterEach(() => {
-    for (const runtime of runtimes.splice(0)) runtime.dispose();
+  beforeEach(() => {
+    vi.useFakeTimers();
   });
 
-  it("does not clear the write gate and does not bump the generation, unlike an authority-epoch-changed replacement", async () => {
+  afterEach(() => {
+    for (const runtime of runtimes.splice(0)) runtime.dispose();
+    vi.useRealTimers();
+  });
+
+  it("does not clear the write gate, unlike an authority-epoch-changed replacement", async () => {
     const rig = buildCoalescingRig();
     runtimes.push(rig.runtime);
     rig.runtime.start();
@@ -1269,8 +1093,6 @@ describe("resume-too-old replacement scope (FIX C)", () => {
     await flushMicrotasks();
     expect(rig.sentCommandCount()).toBe(1);
 
-    const before = rig.runtime.replicaGeneration();
-
     // A resume-too-old reply on the STATE lane, under the SAME authority
     // epoch: the offered cursor could no longer be served, which
     // `resetStateRecordsOnly` treats as a records-plane-only fact and never
@@ -1282,8 +1104,6 @@ describe("resume-too-old replacement scope (FIX C)", () => {
       stateSnapshotFrameAt("epoch-1", "resumeTooOld", 2),
     );
 
-    // Neither half of a full replacement happened.
-    expect(rig.runtime.replicaGeneration()).toBe(before);
     expect(
       rig.runtime.enqueueWriteCommand({
         kind: "update-epic-title",
@@ -1297,13 +1117,12 @@ describe("resume-too-old replacement scope (FIX C)", () => {
     expect(rig.sentCommandCount()).toBe(2);
 
     // Contrast, driven the SAME way (through the state lane alone): a
-    // genuine authority-epoch-changed replacement DOES both. This is the
+    // genuine authority-epoch-changed replacement DOES. This is the
     // point of pairing the two cases in one test.
     rig.state.deliverSnapshot(
       stateSnapshotFrameAt("epoch-2", "authorityEpochChanged", 3),
     );
 
-    expect(rig.runtime.replicaGeneration()).toBe(before + 1);
     rig.runtime.enqueueWriteCommand({
       kind: "update-epic-title",
       title: "after an authority-epoch-changed replacement",
@@ -1318,7 +1137,7 @@ describe("resume-too-old replacement scope (FIX C)", () => {
   });
 });
 
-it("retains a closed editor's unacknowledged worker archive when lanes become unsupported", () => {
+it("retains a closed editor's unacknowledged worker archive when lanes become unsupported", async () => {
   const rig = buildRuntimeRig("controllable", "local-editor");
   onTestFinished(() => rig.runtime.dispose());
   const support = requireSupport(rig);
@@ -1391,10 +1210,10 @@ it("retains a closed editor's unacknowledged worker archive when lanes become un
     authored.getXmlFragment(artifactBodyFragmentName(artifactId)).toJSON(),
   ).toBe("<paragraph>unsaved saved</paragraph>");
 
+  const statusClosed = rig.status.nextClose();
   support.set("artifact.subscribe", "unsupported");
   support.notify();
-  expect({
-    reopenedLegacy: rig.legacy.openCount(),
-    archivedUpdate: readArchive()?.localUpdate,
-  }).toEqual({ reopenedLegacy: 0, archivedUpdate: source.localUpdate });
+  await statusClosed;
+  expect(rig.status.closeCount()).toBe(1);
+  expect(readArchive()?.localUpdate).toEqual(source.localUpdate);
 });

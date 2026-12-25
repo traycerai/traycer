@@ -35,10 +35,11 @@ import {
 import type { AppLocalNotificationEntry } from "@/stores/notifications/app-local-notifications-store";
 import type {
   HostNotificationChatSender,
-  HostNotificationCloudEntryV212,
-  HostNotificationsCloudFeedRowV112,
+  HostNotificationCloudEntryV214,
+  HostNotificationsCloudFeedRowV114,
 } from "@traycer/protocol/host/notifications/contracts";
 import {
+  acceptedNotificationEntity,
   notificationEntityFromHostEntry,
   notificationEntityFromPayload,
   notificationEntityMatchesPresence,
@@ -82,20 +83,375 @@ interface NativeNotificationDisplayOptions {
   readonly foregroundAppLocal: NotificationForegroundAppLocal | null;
 }
 
+export interface ScopedHostNotificationId {
+  readonly originHostId: string | null;
+  readonly id: string;
+}
+
+export interface ResolvedRequestToastTarget {
+  readonly requestIds: ReadonlyArray<string>;
+  /** Globally unique cloud occurrence IDs (`row.entryId`), never `coalesceKey`. */
+  readonly cloudEntryIds: ReadonlyArray<string>;
+  /** Origin-scoped host wire IDs (`{ originHostId, id }`). */
+  readonly hostNotificationIds: ReadonlyArray<ScopedHostNotificationId>;
+}
+
+interface RequestNotificationIdentity {
+  readonly requestId: string | null;
+  readonly cloudEntryId: string | null;
+  readonly hostNotificationId: ScopedHostNotificationId | null;
+}
+
+interface ActiveRequestToast {
+  readonly token: number;
+  readonly identity: RequestNotificationIdentity;
+}
+
 // A renderer keeps its receipts across stream reconnects and serving-host
 // changes. Account + origin identity prevents unrelated feeds colliding.
 const feedDisplayReceipts = new NotificationDeliveryReceipts(5_000);
 const pendingFeedOccurrences = new Map<string, Promise<void>>();
+const pendingRequestOccurrences = new Map<
+  string,
+  RequestNotificationIdentity
+>();
+const resolvedRequestIdentities = new NotificationDeliveryReceipts(2_000);
+const REQUEST_OPENED_ENTRY_ID_PREFIX = "request.opened:";
+let nextRequestToastToken = 0;
+/**
+ * Tracks which active in-app toast slot (`replaceKey`) currently displays a
+ * `request.opened` notification by its request id and wire notification ids.
+ * Any later toast reusing the same `replaceKey` (such as `agent.stopped` or a
+ * newer request on that chat) overwrites or clears the entry so resolving an
+ * older request never dismisses a newer toast.
+ */
+const activeRequestToastByReplaceKey = new Map<string, ActiveRequestToast>();
+
+export function resetNotificationRequestToastTracking(): void {
+  activeRequestToastByReplaceKey.clear();
+  pendingRequestOccurrences.clear();
+  resolvedRequestIdentities.clear();
+}
 
 export function resetNotificationFeedDisplayReceiptsForTests(): void {
   feedDisplayReceipts.clear();
   pendingFeedOccurrences.clear();
+  resetNotificationRequestToastTracking();
+}
+
+export function isResolvedRequestOpenedEntry(
+  entry: HostNotificationCloudEntryV214,
+): boolean {
+  return entry.kind === "request.opened" && entry.resolvedAt !== null;
+}
+
+export function requestOpenedIdOfEntry(
+  entry: HostNotificationCloudEntryV214,
+): string | null {
+  if (entry.kind !== "request.opened") return null;
+  const sourceRef = nonEmptyId(entry.sourceRef);
+  if (sourceRef !== null) return sourceRef;
+  const known = knownFeedPayload(entry);
+  return known?.kind === "agent_request" ? nonEmptyId(known.requestId) : null;
+}
+
+function nonEmptyId(value: string | null | undefined): string | null {
+  return value !== null && value !== undefined && value.length > 0
+    ? value
+    : null;
+}
+
+function scopedHostNotificationKey(entry: ScopedHostNotificationId): string {
+  return JSON.stringify([entry.originHostId, entry.id]);
+}
+
+function resolvedRequestKey(
+  kind: "req" | "cloud" | "host",
+  accountId: string | null,
+  value: string,
+): string {
+  return JSON.stringify([kind, accountId, value]);
+}
+
+function requestIdentityMatchesTarget(
+  identity: RequestNotificationIdentity,
+  requestIds: ReadonlySet<string>,
+  cloudEntryIds: ReadonlySet<string>,
+  hostNotificationKeys: ReadonlySet<string>,
+): boolean {
+  if (identity.requestId !== null && requestIds.has(identity.requestId)) {
+    return true;
+  }
+  if (
+    identity.cloudEntryId !== null &&
+    cloudEntryIds.has(identity.cloudEntryId)
+  ) {
+    return true;
+  }
+  return (
+    identity.hostNotificationId !== null &&
+    hostNotificationKeys.has(
+      scopedHostNotificationKey(identity.hostNotificationId),
+    )
+  );
+}
+
+function isRequestIdentityResolved(
+  identity: RequestNotificationIdentity,
+  accountId: string | null,
+): boolean {
+  if (
+    identity.requestId !== null &&
+    resolvedRequestIdentities.has(
+      resolvedRequestKey("req", accountId, identity.requestId),
+    )
+  ) {
+    return true;
+  }
+  if (
+    identity.cloudEntryId !== null &&
+    resolvedRequestIdentities.has(
+      resolvedRequestKey("cloud", accountId, identity.cloudEntryId),
+    )
+  ) {
+    return true;
+  }
+  return (
+    identity.hostNotificationId !== null &&
+    resolvedRequestIdentities.has(
+      resolvedRequestKey(
+        "host",
+        accountId,
+        scopedHostNotificationKey(identity.hostNotificationId),
+      ),
+    )
+  );
+}
+
+function buildRequestIdentity(input: {
+  readonly requestId: string | null | undefined;
+  readonly cloudEntryId: string | null | undefined;
+  readonly hostNotificationId: ScopedHostNotificationId | null;
+}): RequestNotificationIdentity | null {
+  const requestId = nonEmptyId(input.requestId);
+  const cloudEntryId = nonEmptyId(input.cloudEntryId);
+  const hostId =
+    input.hostNotificationId === null
+      ? null
+      : nonEmptyId(input.hostNotificationId.id);
+  const hostNotificationId =
+    hostId === null || input.hostNotificationId === null
+      ? null
+      : { originHostId: input.hostNotificationId.originHostId, id: hostId };
+  if (
+    requestId === null &&
+    cloudEntryId === null &&
+    hostNotificationId === null
+  ) {
+    return null;
+  }
+  return { requestId, cloudEntryId, hostNotificationId };
+}
+
+function requestIdentityFromRow(
+  row: MergedNotificationRow,
+  fallbackOriginHostId: string | null,
+): RequestNotificationIdentity | null {
+  if (row.hostKind !== "request.opened") return null;
+  if (row.source === "cloud") {
+    return buildRequestIdentity({
+      requestId: row.sourceRef,
+      cloudEntryId: row.sourceId,
+      hostNotificationId: null,
+    });
+  }
+  return buildRequestIdentity({
+    requestId: row.sourceRef,
+    cloudEntryId: null,
+    hostNotificationId: {
+      originHostId: row.originHostId ?? fallbackOriginHostId,
+      id: row.sourceId,
+    },
+  });
+}
+
+function requestIdentityFromHostEntry(
+  entry: HostNotificationCloudEntryV214,
+  originHostId: string | null,
+): RequestNotificationIdentity | null {
+  if (entry.kind !== "request.opened") return null;
+  return buildRequestIdentity({
+    requestId: requestOpenedIdOfEntry(entry),
+    cloudEntryId: null,
+    hostNotificationId: { originHostId, id: entry.id },
+  });
+}
+
+function requestIdentityFromCloudRow(
+  row: HostNotificationsCloudFeedRowV114,
+): RequestNotificationIdentity | null {
+  if (row.entry.kind !== "request.opened") return null;
+  // Use the unique occurrence id (`row.entryId`), never `row.coalesceKey`
+  // which is a shared grouping key across replaced occurrences.
+  return buildRequestIdentity({
+    requestId: requestOpenedIdOfEntry(row.entry),
+    cloudEntryId: row.entryId,
+    hostNotificationId: null,
+  });
+}
+
+export function dismissResolvedRequestNotificationToasts(
+  target: ResolvedRequestToastTarget,
+): void {
+  const requestIds = new Set(
+    target.requestIds.filter((value) => value.length > 0),
+  );
+  const cloudEntryIds = new Set(
+    target.cloudEntryIds.filter((value) => value.length > 0),
+  );
+  const hostNotificationKeys = new Set(
+    target.hostNotificationIds
+      .filter((entry) => entry.id.length > 0)
+      .map(scopedHostNotificationKey),
+  );
+  if (
+    requestIds.size === 0 &&
+    cloudEntryIds.size === 0 &&
+    hostNotificationKeys.size === 0
+  ) {
+    return;
+  }
+  const accountId = currentAccountId();
+  for (const requestId of requestIds) {
+    resolvedRequestIdentities.record(
+      resolvedRequestKey("req", accountId, requestId),
+    );
+  }
+  for (const cloudEntryId of cloudEntryIds) {
+    resolvedRequestIdentities.record(
+      resolvedRequestKey("cloud", accountId, cloudEntryId),
+    );
+  }
+  for (const hostKey of hostNotificationKeys) {
+    resolvedRequestIdentities.record(
+      resolvedRequestKey("host", accountId, hostKey),
+    );
+  }
+  for (const [key, identity] of pendingRequestOccurrences) {
+    if (
+      requestIdentityMatchesTarget(
+        identity,
+        requestIds,
+        cloudEntryIds,
+        hostNotificationKeys,
+      )
+    ) {
+      claimFeedOccurrence(key);
+    }
+  }
+  for (const [replaceKey, active] of [...activeRequestToastByReplaceKey]) {
+    if (
+      !requestIdentityMatchesTarget(
+        active.identity,
+        requestIds,
+        cloudEntryIds,
+        hostNotificationKeys,
+      )
+    ) {
+      continue;
+    }
+    activeRequestToastByReplaceKey.delete(replaceKey);
+    toast.dismiss(replaceKey);
+  }
+}
+
+function recordDisplayedToast(
+  replaceKey: string,
+  identity: RequestNotificationIdentity | null,
+): (() => void) | undefined {
+  if (identity === null) {
+    activeRequestToastByReplaceKey.delete(replaceKey);
+    return undefined;
+  }
+  const token = ++nextRequestToastToken;
+  activeRequestToastByReplaceKey.set(replaceKey, { token, identity });
+  return (): void => {
+    const active = activeRequestToastByReplaceKey.get(replaceKey);
+    if (active?.token === token) {
+      activeRequestToastByReplaceKey.delete(replaceKey);
+    }
+  };
+}
+
+function parseRequestOpenedOccurrenceKey(key: string): {
+  readonly originHostId: string | null;
+  readonly coalesceKey: string;
+  readonly requestId: string | null;
+} | null {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(key);
+  } catch {
+    return null;
+  }
+  if (!Array.isArray(parsed) || parsed[0] !== "feed-occurrence-v1") {
+    return null;
+  }
+  const parsedOrigin: unknown = parsed[2];
+  const coalesceKey: unknown = parsed[3];
+  const sourceRef: unknown = parsed[5];
+  if (
+    typeof coalesceKey !== "string" ||
+    !coalesceKey.startsWith(REQUEST_OPENED_ENTRY_ID_PREFIX)
+  ) {
+    return null;
+  }
+  return {
+    originHostId: typeof parsedOrigin === "string" ? parsedOrigin : null,
+    coalesceKey,
+    requestId: typeof sourceRef === "string" ? sourceRef : null,
+  };
+}
+
+function requestIdentityFromFeedOccurrence(
+  occurrence: NotificationFeedOccurrence,
+): RequestNotificationIdentity | null {
+  const keyParts = parseRequestOpenedOccurrenceKey(occurrence.key);
+  if (keyParts === null) return null;
+  const envelope =
+    occurrence.payload === null
+      ? null
+      : parseNotificationActivationPayload(occurrence.payload);
+  const feed = envelope?.kind === "v1" ? envelope.envelope.feed : null;
+  if (feed?.source === "cloud" || occurrence.feedSource === "cloud") {
+    // Cloud relays must never treat `coalesceKey` as a unique occurrence id.
+    return buildRequestIdentity({
+      requestId: keyParts.requestId,
+      cloudEntryId: feed?.id ?? null,
+      hostNotificationId: null,
+    });
+  }
+  return buildRequestIdentity({
+    requestId: keyParts.requestId,
+    cloudEntryId: null,
+    hostNotificationId: {
+      originHostId: occurrence.originHostId ?? keyParts.originHostId,
+      id: feed?.id ?? keyParts.coalesceKey,
+    },
+  });
+}
+
+function singleRelayedRequestOpenedIdentity(
+  display: NotificationForegroundDisplay,
+): RequestNotificationIdentity | null {
+  if (display.feedOccurrences?.length !== 1) return null;
+  return requestIdentityFromFeedOccurrence(display.feedOccurrences[0]);
 }
 
 function feedOccurrenceKey(
   originHostId: string | null,
   coalesceKey: string,
-  entry: HostNotificationCloudEntryV212,
+  entry: HostNotificationCloudEntryV214,
 ): string {
   const payload =
     entry.kind === "agent.stopped" && entry.outcome !== "errored"
@@ -103,13 +459,17 @@ function feedOccurrenceKey(
       : null;
   const burstAt =
     payload?.kind === "chat" ? payload.personReply?.burstAt : undefined;
+  const occurrenceRef =
+    entry.kind === "request.opened"
+      ? requestOpenedIdOfEntry(entry)
+      : entry.sourceRef;
   return JSON.stringify([
     "feed-occurrence-v1",
     useAuthStore.getState().contextMetadata?.userId ?? null,
     originHostId,
     coalesceKey,
     burstAt ?? entry.updatedAt,
-    entry.sourceRef,
+    occurrenceRef,
   ]);
 }
 
@@ -176,10 +536,20 @@ export function displayForwardedForegroundNotification(
         ),
       )
     : eligible.title;
+  const clearTrackedToast =
+    eligible.replaceKey !== null
+      ? recordDisplayedToast(
+          eligible.replaceKey,
+          singleRelayedRequestOpenedIdentity(eligible),
+        )
+      : undefined;
   toast(title, {
     description: actionable ? undefined : eligible.body,
     id: eligible.replaceKey ?? undefined,
     icon: relayedToastIcon(eligible, parsed),
+    ...(clearTrackedToast === undefined
+      ? {}
+      : { onDismiss: clearTrackedToast, onAutoClose: clearTrackedToast }),
   });
   target.playChime(chimeEventType);
 }
@@ -220,6 +590,14 @@ function eligibleForegroundDisplay(
   const fresh = display.feedOccurrences.filter((occurrence) => {
     if (!feedOccurrenceMatchesAccount(occurrence)) return false;
     if (feedDisplayReceipts.has(occurrence.key)) return false;
+    const requestIdentity = requestIdentityFromFeedOccurrence(occurrence);
+    if (
+      requestIdentity !== null &&
+      isRequestIdentityResolved(requestIdentity, occurrence.userId)
+    ) {
+      claimFeedOccurrence(occurrence.key);
+      return false;
+    }
     if (feedOccurrenceIsFocused(occurrence)) return false;
     // Claimed before the Notify check, so a kind turned on later never
     // replays an occurrence that arrived while it was off.
@@ -377,9 +755,16 @@ async function displayNotificationRowsAwaitNative(
   // through that relay, and Notify off must not take it out of that window's
   // bell. It shows nothing here and the shell raises nothing for it.
   const inboxOnly = options.foregroundAppLocal?.inboxOnly === true;
+  const accountId = currentAccountId();
   const shown = inboxOnly
     ? rows
-    : rows.filter((row) => target.notifies(chimeEventTypeForRows([row])));
+    : rows.filter((row) => {
+        if (!target.notifies(chimeEventTypeForRows([row]))) return false;
+        const identity = requestIdentityFromRow(row, options.originHostId);
+        return (
+          identity === null || !isRequestIdentityResolved(identity, accountId)
+        );
+      });
   if (shown.length === 0) return;
   const content = buildNotificationToastContent(shown);
   const nativePayload =
@@ -409,7 +794,14 @@ async function displayNotificationRowsAwaitNative(
       senderMark: toastSenderMark(content),
     });
   } catch (error) {
-    if (!inboxOnly) renderNotificationToast(content, target, "focused");
+    if (!inboxOnly) {
+      renderNotificationToast(
+        content,
+        target,
+        "focused",
+        requestIdentityFromRow(content.row, options.originHostId),
+      );
+    }
     throw error;
   }
   if (inboxOnly) {
@@ -417,7 +809,12 @@ async function displayNotificationRowsAwaitNative(
     await nativeDisplay;
     return;
   }
-  const renderChimed = renderNotificationToast(content, target, "focused");
+  const renderChimed = renderNotificationToast(
+    content,
+    target,
+    "focused",
+    requestIdentityFromRow(content.row, options.originHostId),
+  );
   const outcome = await nativeDisplay;
   // `undeliverable`: the platform cannot present notifications and no window
   // was focused, so nothing was shown or relayed and the burnt delivery key
@@ -479,6 +876,7 @@ function renderNotificationToast(
   content: NotificationToastContent,
   target: NotificationDisplayTarget,
   chime: "focused" | "always" | "never",
+  requestIdentity: RequestNotificationIdentity | null,
 ): boolean {
   const isActionable = content.row.payload !== null;
   const toastTitle = isActionable
@@ -506,12 +904,19 @@ function renderNotificationToast(
         ),
       )
     : content.title;
+  const clearTrackedToast = recordDisplayedToast(
+    content.replaceKey,
+    content.single ? requestIdentity : null,
+  );
   toast(toastTitle, {
     description: isActionable ? undefined : content.body,
     id: content.replaceKey,
     icon: content.single
       ? chatToastIcon(content.payload, toastChatSender(content))
       : undefined,
+    ...(clearTrackedToast === undefined
+      ? {}
+      : { onDismiss: clearTrackedToast, onAutoClose: clearTrackedToast }),
   });
   // Only the CHIME is focus-gated, never the toast. The main process treats a
   // focused sender as already-delivered and relays nothing back to it, so a
@@ -588,20 +993,34 @@ function activationRoute(
 
 /** Keep host batching while sharing occurrence receipts with cloud arrivals. */
 export async function displayHostChannelEmission(
-  entries: ReadonlyArray<HostNotificationCloudEntryV212>,
+  entries: ReadonlyArray<HostNotificationCloudEntryV214>,
   target: NotificationDisplayTarget,
   originHostId: string | null,
 ): Promise<void> {
   const focused = readFocusedHostNotificationPresence();
+  const userId = currentAccountId();
   const rows: MergedNotificationRow[] = [];
   const kept: {
     readonly key: string;
-    readonly entry: HostNotificationCloudEntryV212;
+    readonly entry: HostNotificationCloudEntryV214;
+    readonly requestIdentity: RequestNotificationIdentity | null;
   }[] = [];
   for (const entry of entries) {
     if (!isLiveAnnouncedNotification(entry, null)) continue;
     const key = feedOccurrenceKey(originHostId, entry.id, entry);
-    if (feedDisplayReceipts.has(key) || entry.readAt !== null) {
+    const requestIdentity = requestIdentityFromHostEntry(entry, originHostId);
+    if (
+      feedDisplayReceipts.has(key) ||
+      entry.readAt !== null ||
+      isResolvedRequestOpenedEntry(entry)
+    ) {
+      continue;
+    }
+    if (
+      requestIdentity !== null &&
+      isRequestIdentityResolved(requestIdentity, userId)
+    ) {
+      claimFeedOccurrence(key);
       continue;
     }
     const entity = notificationEntityFromHostEntry(entry);
@@ -616,9 +1035,8 @@ export async function displayHostChannelEmission(
     const row = rowFromHostEntry(entry);
     if (settledAsRefused(row, key, target)) continue;
     rows.push(row);
-    kept.push({ key, entry });
+    kept.push({ key, entry, requestIdentity });
   }
-  const userId = currentAccountId();
   await displayFeedOccurrences(
     rows,
     rows.map((row, index) =>
@@ -631,6 +1049,7 @@ export async function displayHostChannelEmission(
         entry: kept[index].entry,
       }),
     ),
+    kept.map((item) => item.requestIdentity),
     target,
   );
 }
@@ -654,10 +1073,11 @@ function settledAsRefused(
 
 /** Cloud copies use the origin's semantic key, never their replica row id. */
 export async function displayCloudSnapshotArrivals(
-  entries: ReadonlyArray<HostNotificationsCloudFeedRowV112>,
+  entries: ReadonlyArray<HostNotificationsCloudFeedRowV114>,
   target: NotificationDisplayTarget,
 ): Promise<void> {
   const focused = readFocusedHostNotificationPresence();
+  const userId = currentAccountId();
   const deliveries: Promise<void>[] = [];
   for (const entry of entries) {
     // An arrival is a row the cloud store already KEPT, so the read policy has
@@ -668,10 +1088,22 @@ export async function displayCloudSnapshotArrivals(
       entry.coalesceKey,
       entry.entry,
     );
-    if (feedDisplayReceipts.has(key) || entry.entry.readAt !== null) {
+    const requestIdentity = requestIdentityFromCloudRow(entry);
+    if (
+      feedDisplayReceipts.has(key) ||
+      entry.entry.readAt !== null ||
+      isResolvedRequestOpenedEntry(entry.entry)
+    ) {
       continue;
     }
-    const entity = notificationEntityFromHostEntry(entry.entry);
+    if (
+      requestIdentity !== null &&
+      isRequestIdentityResolved(requestIdentity, userId)
+    ) {
+      claimFeedOccurrence(key);
+      continue;
+    }
+    const entity = acceptedNotificationEntity(entry.entry);
     if (
       focused !== null &&
       notificationOriginMatchesFocus(
@@ -692,12 +1124,13 @@ export async function displayCloudSnapshotArrivals(
           feedOccurrenceDisplay({
             row,
             key,
-            userId: currentAccountId(),
+            userId,
             originHostId: entry.originHostId,
             feedSource: "cloud",
             entry: entry.entry,
           }),
         ],
+        [requestIdentity],
         target,
       ),
     );
@@ -718,7 +1151,7 @@ function feedOccurrenceDisplay({
   readonly userId: string | null;
   readonly originHostId: string | null;
   readonly feedSource: "host" | "cloud";
-  readonly entry: HostNotificationCloudEntryV212;
+  readonly entry: HostNotificationCloudEntryV214;
 }): NotificationFeedOccurrence {
   const content = buildNotificationToastContent([row]);
   return {
@@ -746,29 +1179,50 @@ function feedOccurrenceDisplay({
   };
 }
 
-async function displayFeedOccurrences(
-  rows: ReadonlyArray<MergedNotificationRow>,
+function requestIdentityMapForOccurrences(
   occurrences: ReadonlyArray<NotificationFeedOccurrence>,
-  target: NotificationDisplayTarget,
-): Promise<void> {
-  // Keep a concurrent copy available to retry if the first submission fails.
-  // Waiting also prevents host/cloud races from claiming the same local toast.
-  for (;;) {
-    const pending = occurrences.flatMap((occurrence) => {
-      const delivery = pendingFeedOccurrences.get(occurrence.key);
-      return delivery === undefined ? [] : [delivery];
-    });
-    if (pending.length === 0) break;
-    await Promise.all(pending);
+  requestIdentities: ReadonlyArray<RequestNotificationIdentity | null>,
+): ReadonlyMap<string, RequestNotificationIdentity> {
+  const byKey = new Map<string, RequestNotificationIdentity>();
+  for (const [index, occurrence] of occurrences.entries()) {
+    const identity = requestIdentities[index];
+    if (identity !== null && !byKey.has(occurrence.key)) {
+      byKey.set(occurrence.key, identity);
+    }
   }
+  return byKey;
+}
+
+function isOccurrenceRequestResolved(
+  occurrence: NotificationFeedOccurrence,
+  requestIdentityByKey: ReadonlyMap<string, RequestNotificationIdentity>,
+): boolean {
+  const requestIdentity =
+    requestIdentityByKey.get(occurrence.key) ??
+    requestIdentityFromFeedOccurrence(occurrence);
+  return (
+    requestIdentity !== null &&
+    isRequestIdentityResolved(requestIdentity, occurrence.userId)
+  );
+}
+
+function selectReadyFeedOccurrences(
+  occurrences: ReadonlyArray<NotificationFeedOccurrence>,
+  requestIdentityByKey: ReadonlyMap<string, RequestNotificationIdentity>,
+  target: NotificationDisplayTarget,
+): NotificationFeedOccurrence[] {
   const seen = new Set<string>();
-  const ready = occurrences.filter((occurrence) => {
+  return occurrences.filter((occurrence) => {
     if (
       feedDisplayReceipts.has(occurrence.key) ||
       !feedOccurrenceMatchesAccount(occurrence) ||
       seen.has(occurrence.key) ||
       feedOccurrenceIsFocused(occurrence)
     ) {
+      return false;
+    }
+    if (isOccurrenceRequestResolved(occurrence, requestIdentityByKey)) {
+      claimFeedOccurrence(occurrence.key);
       return false;
     }
     seen.add(occurrence.key);
@@ -779,57 +1233,158 @@ async function displayFeedOccurrences(
     claimFeedOccurrence(occurrence.key);
     return false;
   });
-  const display = projectNotificationFeedDisplay(ready);
-  if (display === null) return;
+}
+
+function claimAcceptedFeedKeys(
+  accepted: ReadonlyArray<NotificationFeedOccurrence>,
+  requestIdentityByKey: ReadonlyMap<string, RequestNotificationIdentity>,
+): Set<string> {
+  return new Set(
+    accepted
+      .filter((occurrence) => {
+        if (!feedOccurrenceMatchesAccount(occurrence)) return false;
+        if (feedOccurrenceIsFocused(occurrence)) return false;
+        if (isOccurrenceRequestResolved(occurrence, requestIdentityByKey)) {
+          claimFeedOccurrence(occurrence.key);
+          return false;
+        }
+        return claimFeedOccurrence(occurrence.key);
+      })
+      .map((occurrence) => occurrence.key),
+  );
+}
+
+function pendingDeliveriesForOccurrences(
+  occurrences: ReadonlyArray<NotificationFeedOccurrence>,
+): Promise<void>[] {
+  const pending: Promise<void>[] = [];
+  for (const occurrence of occurrences) {
+    const delivery = pendingFeedOccurrences.get(occurrence.key);
+    if (delivery !== undefined) {
+      pending.push(delivery);
+    }
+  }
+  return pending;
+}
+
+function reservePendingFeedOccurrences(
+  ready: ReadonlyArray<NotificationFeedOccurrence>,
+  requestIdentityByKey: ReadonlyMap<string, RequestNotificationIdentity>,
+): () => void {
   let release = (): void => {};
   const pending = new Promise<void>((resolve) => {
     release = resolve;
   });
   for (const occurrence of ready) {
     pendingFeedOccurrences.set(occurrence.key, pending);
+    const requestIdentity = requestIdentityByKey.get(occurrence.key);
+    if (requestIdentity !== undefined) {
+      pendingRequestOccurrences.set(occurrence.key, requestIdentity);
+    }
   }
+  return (): void => {
+    for (const occurrence of ready) {
+      pendingFeedOccurrences.delete(occurrence.key);
+      pendingRequestOccurrences.delete(occurrence.key);
+    }
+    release();
+  };
+}
+
+function collectFreshFeedEntries(
+  rows: ReadonlyArray<MergedNotificationRow>,
+  occurrences: ReadonlyArray<NotificationFeedOccurrence>,
+  requestIdentities: ReadonlyArray<RequestNotificationIdentity | null>,
+  freshKeys: Set<string>,
+): ReadonlyArray<{
+  readonly row: MergedNotificationRow;
+  readonly requestIdentity: RequestNotificationIdentity | null;
+}> {
+  const freshEntries: {
+    readonly row: MergedNotificationRow;
+    readonly requestIdentity: RequestNotificationIdentity | null;
+  }[] = [];
+  for (const [index, row] of rows.entries()) {
+    if (freshKeys.delete(occurrences[index].key)) {
+      freshEntries.push({
+        row,
+        requestIdentity: requestIdentities[index],
+      });
+    }
+  }
+  return freshEntries;
+}
+
+function chimeForFeedOutcome(
+  result: NotificationShowOutcome | "local-fallback",
+): "always" | "focused" | "never" {
+  const outcome = typeof result === "string" ? result : result.outcome;
+  if (outcome === "undeliverable") return "always";
+  return typeof result === "string" ? "focused" : "never";
+}
+
+async function displayFeedOccurrences(
+  rows: ReadonlyArray<MergedNotificationRow>,
+  occurrences: ReadonlyArray<NotificationFeedOccurrence>,
+  requestIdentities: ReadonlyArray<RequestNotificationIdentity | null>,
+  target: NotificationDisplayTarget,
+): Promise<void> {
+  // Keep the empty-pending check and reservation synchronous: yielding before
+  // reserving would let same-turn host and cloud copies both observe an empty
+  // pending map and submit the same occurrence twice.
+  for (;;) {
+    const pending = pendingDeliveriesForOccurrences(occurrences);
+    if (pending.length === 0) break;
+    await Promise.all(pending);
+  }
+  const requestIdentityByKey = requestIdentityMapForOccurrences(
+    occurrences,
+    requestIdentities,
+  );
+  const ready = selectReadyFeedOccurrences(
+    occurrences,
+    requestIdentityByKey,
+    target,
+  );
+  const display = projectNotificationFeedDisplay(ready);
+  if (display === null) return;
+  const releasePending = reservePendingFeedOccurrences(
+    ready,
+    requestIdentityByKey,
+  );
   try {
-    const result = await submitFeedDisplay(display, target);
+    const result = await submitFeedDisplay(
+      display,
+      requestIdentityByKey,
+      target,
+    );
     if (result === "duplicate") return;
     const accepted =
       typeof result === "string"
         ? ready
         : (result.display?.feedOccurrences ?? []);
-    const freshKeys = new Set(
-      accepted
-        .filter(
-          (occurrence) =>
-            feedOccurrenceMatchesAccount(occurrence) &&
-            !feedOccurrenceIsFocused(occurrence) &&
-            claimFeedOccurrence(occurrence.key),
-        )
-        .map((occurrence) => occurrence.key),
+    const freshKeys = claimAcceptedFeedKeys(accepted, requestIdentityByKey);
+    const freshEntries = collectFreshFeedEntries(
+      rows,
+      occurrences,
+      requestIdentities,
+      freshKeys,
     );
-    const freshRows = rows.filter((_row, index) =>
-      freshKeys.delete(occurrences[index].key),
-    );
-    if (freshRows.length === 0) return;
-    const outcome = typeof result === "string" ? result : result.outcome;
-    // A native banner owns its sound. Only an unsupported platform grants
-    // this caller the fallback chime; foreground delivery uses the relay.
-    let chime: "always" | "focused" | "never" =
-      typeof result === "string" ? "focused" : "never";
-    if (outcome === "undeliverable") chime = "always";
+    if (freshEntries.length === 0) return;
     renderNotificationToast(
-      buildNotificationToastContent(freshRows),
+      buildNotificationToastContent(freshEntries.map((entry) => entry.row)),
       target,
-      chime,
+      chimeForFeedOutcome(result),
+      freshEntries.length === 1 ? freshEntries[0].requestIdentity : null,
     );
   } finally {
-    for (const occurrence of ready) {
-      pendingFeedOccurrences.delete(occurrence.key);
-    }
-    release();
+    releasePending();
   }
 }
 
 async function submitFeedDisplay(
   display: NotificationFeedDisplay,
+  requestIdentityByKey: ReadonlyMap<string, RequestNotificationIdentity>,
   target: NotificationDisplayTarget,
 ): Promise<NotificationShowOutcome | "local-fallback"> {
   try {
@@ -841,14 +1396,24 @@ async function submitFeedDisplay(
     });
   } catch {
     // A host-only or remote-only arrival may never have another feed copy.
-    // Retry once, fencing account/focus changes during the failed request.
+    // Retry once, fencing account/focus/resolution changes during the failure.
     const retry = projectNotificationFeedDisplay(
-      display.feedOccurrences.filter(
-        (occurrence) =>
-          feedOccurrenceMatchesAccount(occurrence) &&
-          !feedDisplayReceipts.has(occurrence.key) &&
-          !feedOccurrenceIsFocused(occurrence),
-      ),
+      display.feedOccurrences.filter((occurrence) => {
+        if (
+          !feedOccurrenceMatchesAccount(occurrence) ||
+          feedDisplayReceipts.has(occurrence.key) ||
+          feedOccurrenceIsFocused(occurrence)
+        ) {
+          return false;
+        }
+        const requestIdentity =
+          requestIdentityByKey.get(occurrence.key) ??
+          requestIdentityFromFeedOccurrence(occurrence);
+        return (
+          requestIdentity === null ||
+          !isRequestIdentityResolved(requestIdentity, occurrence.userId)
+        );
+      }),
     );
     if (retry === null) return "duplicate";
     try {
@@ -981,11 +1546,14 @@ function hostEntityReplaceKey(
     // separate results, and replacing the first toast with the second would
     // hide a failure behind a later success.
     case "hostSurface":
+    case "sandboxSetup":
     case "session":
       return null;
     // One queue per environment: a newer count replaces the older row.
     case "a2aReviewQueue":
       return `host:a2a-review-queue:${payload.environmentId}`;
+    case "taskMoveRequest":
+      return `host:task-move-request:${payload.moveId}`;
   }
 }
 

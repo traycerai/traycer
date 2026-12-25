@@ -38,6 +38,14 @@ import {
 } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
+import { dragWithMouse } from "@/components/epic-canvas/dnd/__tests__/drag-gesture-test-support";
+import { DragSurface } from "@/components/epic-canvas/dnd/__tests__/drag-surface-test-support";
+import {
+  BROWSER_TILE_DND_TYPE,
+  CHAT_ARTIFACT_DND_TYPE,
+  TERMINAL_TILE_DND_TYPE,
+  type EpicCanvasDragSourceData,
+} from "@/components/epic-canvas/dnd/dnd";
 import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
@@ -108,6 +116,7 @@ const spies = vi.hoisted(() => ({
   openTile: vi.fn(),
   toast: vi.fn(),
   toastError: vi.fn(),
+  dragged: vi.fn<(source: EpicCanvasDragSourceData | null) => void>(),
 }));
 
 vi.mock("@tanstack/react-router", async (importOriginal) => ({
@@ -209,11 +218,14 @@ let messenger: MockHostMessenger<HostRpcRegistry>;
 let sessionClient: HostClient<HostRpcRegistry>;
 /** Whether the open task's `terminal.list` has been answered yet. */
 let terminalListAnswers: boolean;
+/** The answer a `terminal.list` read waits for while it has none. */
+let terminalList: PromiseWithResolvers<typeof EMPTY_TERMINAL_LIST>;
 let fileRead: PromiseWithResolvers<void>;
 const releasers: Array<() => void> = [];
 
 beforeEach(() => {
   terminalListAnswers = true;
+  terminalList = Promise.withResolvers<typeof EMPTY_TERMINAL_LIST>();
   fileRead = Promise.withResolvers<void>();
   harness.terminalReachable = true;
   queryClient = new QueryClient({
@@ -226,9 +238,7 @@ beforeEach(() => {
       "epic.getTaskContexts": (params) =>
         lookupAnswer({ [OTHER_TASK]: OTHER_TITLE }, params),
       "terminal.list": () =>
-        terminalListAnswers
-          ? EMPTY_TERMINAL_LIST
-          : new Promise<typeof EMPTY_TERMINAL_LIST>(() => undefined),
+        terminalListAnswers ? EMPTY_TERMINAL_LIST : terminalList.promise,
       "workspace.readFile": async ({ workspacePath, filePath }) => {
         await fileRead.promise;
         return {
@@ -318,26 +328,28 @@ function Surroundings(props: {
   const handle = __getOpenEpicRegistryForTests().peek(OPEN_TASK);
   if (handle === null) throw new Error("the task is not warm");
   return (
-    <QueryClientProvider client={queryClient}>
-      <EpicSessionContext.Provider value={handle}>
-        <EpicSessionHostClientContext.Provider value={sessionClient}>
-          <EpicViewTabContext value={VIEW_TAB}>
-            <MarkdownLinkContext
-              value={
-                props.links
-                  ? {
-                      openFileLink: spies.openFileLink,
-                      supersedePendingFileLink: () => undefined,
-                    }
-                  : null
-              }
-            >
-              {props.children}
-            </MarkdownLinkContext>
-          </EpicViewTabContext>
-        </EpicSessionHostClientContext.Provider>
-      </EpicSessionContext.Provider>
-    </QueryClientProvider>
+    <DragSurface onDrag={spies.dragged}>
+      <QueryClientProvider client={queryClient}>
+        <EpicSessionContext.Provider value={handle}>
+          <EpicSessionHostClientContext.Provider value={sessionClient}>
+            <EpicViewTabContext value={VIEW_TAB}>
+              <MarkdownLinkContext
+                value={
+                  props.links
+                    ? {
+                        openFileLink: spies.openFileLink,
+                        supersedePendingFileLink: () => undefined,
+                      }
+                    : null
+                }
+              >
+                {props.children}
+              </MarkdownLinkContext>
+            </EpicViewTabContext>
+          </EpicSessionHostClientContext.Provider>
+        </EpicSessionContext.Provider>
+      </QueryClientProvider>
+    </DragSurface>
   );
 }
 
@@ -1148,4 +1160,310 @@ describe("a mention chosen during a markdown file lookup", () => {
       ]);
     },
   );
+});
+
+/** Points at the chip and drags it away, as a mouse does. */
+async function pointAndDrag(): Promise<void> {
+  await userEvent.hover(chip());
+  dragWithMouse(chip(), document.body);
+}
+
+/** What the last drag carried. */
+function dragged(): EpicCanvasDragSourceData | null | undefined {
+  return spies.dragged.mock.calls.at(-1)?.[0];
+}
+
+/** The click opened the dragged tile, as an instance of its own. */
+function expectOpenedAsNewInstance(tile: { readonly id: string }): void {
+  const node: unknown = {
+    ...tile,
+    instanceId: expect.any(String) as string,
+  };
+  expect(spies.openTile).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ node }),
+    "user",
+  );
+}
+
+function expectNothingOpenedOrSaid(): void {
+  for (const spy of [
+    spies.openTile,
+    spies.openTaskArtifact,
+    spies.openTaskChat,
+    spies.openEpicFromList,
+    spies.activateTabIntent,
+    spies.openLink,
+    spies.openFileLink,
+    spies.toast,
+    spies.toastError,
+  ]) {
+    expect(spy).not.toHaveBeenCalled();
+  }
+}
+
+describe.each(RENDERERS)("dragging a sent mention, %s", (_name, draw) => {
+  it("carries the artifact a click opens, and opens nothing itself", async () => {
+    drawn(draw, artifact(OPEN_TASK, "art-1"), true);
+
+    await pointAndDrag();
+
+    const source = dragged();
+    if (source?.kind !== CHAT_ARTIFACT_DND_TYPE) {
+      throw new Error("no artifact was dragged");
+    }
+    expect(source).toMatchObject({
+      epicId: OPEN_TASK,
+      viewTabId: VIEW_TAB,
+      artifact: { id: "art-1", type: "spec", name: "A spec" },
+    });
+    expectNothingOpenedOrSaid();
+    await userEvent.click(chip());
+    expect(spies.openTaskArtifact).toHaveBeenCalledExactlyOnceWith(
+      OPEN_TASK,
+      expect.objectContaining({ id: "art-1" }),
+      source.artifact.hostId,
+    );
+  });
+
+  it("carries the terminal a click opens, on the computer that lists it", async () => {
+    authority.collection = listing("complete-fleet", [
+      terminalOn(HOST_B, "term-1"),
+    ]);
+    drawn(draw, terminal(OPEN_TASK), true);
+    await readsAnswered("terminal.list");
+
+    await pointAndDrag();
+
+    const source = dragged();
+    if (source?.kind !== TERMINAL_TILE_DND_TYPE) {
+      throw new Error("no terminal was dragged");
+    }
+    expect(source).toMatchObject({
+      epicId: OPEN_TASK,
+      viewTabId: VIEW_TAB,
+      tile: { id: "term-1", hostId: HOST_B },
+    });
+    expectNothingOpenedOrSaid();
+    await userEvent.click(chip());
+    expectOpenedAsNewInstance(source.tile);
+  });
+
+  it("drags at the first press a terminal listed while the pointer rested on its chip", async () => {
+    terminalListAnswers = false;
+    authority.collection = listing("complete-fleet", [
+      terminalOn(HOST_B, "term-1"),
+    ]);
+    drawn(draw, terminal(OPEN_TASK), true);
+    await userEvent.hover(chip());
+    expect(chip().classList).not.toContain("cursor-grab");
+
+    terminalList.resolve(EMPTY_TERMINAL_LIST);
+    await readsAnswered("terminal.list");
+    expect(chip().classList).toContain("cursor-grab");
+    dragWithMouse(chip(), document.body);
+
+    expect(dragged()).toMatchObject({
+      kind: TERMINAL_TILE_DND_TYPE,
+      tile: { id: "term-1", hostId: HOST_B },
+    });
+  });
+
+  it("carries the browser tab a click opens", async () => {
+    openCoordinator(OPEN_TASK, HOST_B).lists([
+      sessionWithTab(HOST_B, OPEN_TASK, "tab-1"),
+    ]);
+    drawn(draw, TAB, true);
+
+    await pointAndDrag();
+
+    const source = dragged();
+    if (source?.kind !== BROWSER_TILE_DND_TYPE) {
+      throw new Error("no browser tab was dragged");
+    }
+    expect(source).toMatchObject({
+      epicId: OPEN_TASK,
+      viewTabId: VIEW_TAB,
+      tile: { hostId: HOST_B, sessionId: "session-1", tabId: "tab-1" },
+    });
+    expectNothingOpenedOrSaid();
+    await userEvent.click(chip());
+    expectOpenedAsNewInstance(source.tile);
+  });
+
+  it("offers no drag, and says nothing until the click, for a terminal whose computer is unreachable", async () => {
+    harness.terminalReachable = false;
+    authority.collection = listing("complete-fleet", [
+      terminalOn(HOST_B, "term-1"),
+    ]);
+    drawn(draw, terminal(OPEN_TASK), true);
+    await readsAnswered("terminal.list");
+
+    await pointAndDrag();
+
+    expect(chip().classList).not.toContain("cursor-grab");
+    expect(spies.dragged).not.toHaveBeenCalled();
+    expectNothingOpenedOrSaid();
+    await userEvent.click(chip());
+    expect(spies.toast).toHaveBeenCalledOnce();
+  });
+
+  it.each<{
+    readonly chipFor: string;
+    readonly attrs: Record<string, unknown>;
+    readonly arrange: () => void;
+    /** The read whose answer the chip waits for. */
+    readonly read: string | null;
+  }>([
+    {
+      chipFor: "an artifact the task no longer holds",
+      attrs: artifact(OPEN_TASK, "art-gone"),
+      arrange: () => undefined,
+      read: null,
+    },
+    {
+      chipFor: "a terminal id two computers list",
+      attrs: terminal(OPEN_TASK),
+      arrange: () => {
+        authority.collection = listing("complete-fleet", [
+          terminalOn(HOST_A, "term-1"),
+          terminalOn(HOST_B, "term-1"),
+        ]);
+      },
+      read: "terminal.list",
+    },
+    {
+      chipFor: "a terminal before every computer has listed",
+      attrs: terminal(OPEN_TASK),
+      arrange: () => {
+        authority.collection = listing("partial-serving-host", [
+          terminalOn(HOST_A, "term-1"),
+        ]);
+      },
+      read: "terminal.list",
+    },
+    {
+      chipFor: "a terminal that is gone",
+      attrs: terminal(OPEN_TASK),
+      arrange: () => {
+        authority.collection = listing("complete-fleet", []);
+      },
+      read: "terminal.list",
+    },
+    {
+      chipFor: "a closed browser tab",
+      attrs: TAB,
+      arrange: () => {
+        openCoordinator(OPEN_TASK, HOST_A).lists([]);
+      },
+      read: null,
+    },
+    {
+      chipFor: "a browser tab two computers list",
+      attrs: TAB,
+      arrange: () => {
+        for (const host of [HOST_A, HOST_B]) {
+          openCoordinator(OPEN_TASK, host).lists([
+            sessionWithTab(host, OPEN_TASK, "tab-1"),
+          ]);
+        }
+      },
+      read: null,
+    },
+    {
+      chipFor: "a browser tab before every computer has listed",
+      attrs: TAB,
+      arrange: () => {
+        openCoordinator(OPEN_TASK, HOST_A).lists([
+          sessionWithTab(HOST_A, OPEN_TASK, "tab-1"),
+        ]);
+        openCoordinator(OPEN_TASK, HOST_B);
+      },
+      read: null,
+    },
+    {
+      chipFor: "another task",
+      attrs: {
+        contextType: "epic",
+        epicId: OTHER_TASK,
+        id: OTHER_TASK,
+        label: "A task",
+        description: "A task",
+      },
+      arrange: () => undefined,
+      read: "epic.getTaskContexts",
+    },
+    {
+      chipFor: "another task's chat",
+      attrs: chat(OTHER_TASK, "chat-9"),
+      arrange: () => undefined,
+      read: "epic.getTaskContexts",
+    },
+    {
+      chipFor: "a pull request",
+      attrs: PR,
+      arrange: () => undefined,
+      read: null,
+    },
+  ])("offers no drag on $chipFor", async ({ attrs, arrange, read }) => {
+    arrange();
+    drawn(draw, attrs, true);
+    if (read !== null) await readsAnswered(read);
+
+    await pointAndDrag();
+
+    expect(chip().classList).not.toContain("cursor-grab");
+    expect(spies.dragged).not.toHaveBeenCalled();
+    expectNothingOpenedOrSaid();
+  });
+
+  // Neither closing re-renders the chip, so only the press can see it.
+  it.each([
+    {
+      closes: "a browser tab that closes",
+      attrs: TAB,
+      arrange: () => {
+        const coordinator = openCoordinator(OPEN_TASK, HOST_A);
+        coordinator.lists([sessionWithTab(HOST_A, OPEN_TASK, "tab-1")]);
+        return () => coordinator.lists([]);
+      },
+    },
+    {
+      closes: "an artifact that is deleted",
+      attrs: artifact(OPEN_TASK, "art-1"),
+      arrange: () => () => {
+        __getOpenEpicRegistryForTests()
+          .peek(OPEN_TASK)
+          ?.store.setState({ artifacts: { allIds: [], byId: {} } });
+      },
+    },
+  ])(
+    "starts no drag for $closes while the pointer rests on its chip",
+    async ({ attrs, arrange }) => {
+      const close = arrange();
+      drawn(draw, attrs, true);
+      await userEvent.hover(chip());
+      expect(chip().classList).toContain("cursor-grab");
+
+      close();
+      dragWithMouse(chip(), document.body);
+
+      expect(spies.dragged).not.toHaveBeenCalled();
+      expectNothingOpenedOrSaid();
+    },
+  );
+
+  it("still opens on a click, Enter and Space once it can drag", async () => {
+    drawn(draw, artifact(OPEN_TASK, "art-1"), true);
+    const user = userEvent.setup();
+    await user.hover(chip());
+    expect(chip().classList).toContain("cursor-grab");
+
+    await user.click(chip());
+    act(() => chip().focus());
+    await user.keyboard("{Enter}");
+    await user.keyboard(" ");
+
+    expect(spies.openTaskArtifact).toHaveBeenCalledTimes(3);
+    expect(spies.dragged).not.toHaveBeenCalled();
+  });
 });

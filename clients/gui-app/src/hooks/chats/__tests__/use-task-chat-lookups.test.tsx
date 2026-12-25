@@ -2,7 +2,7 @@ import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import type { ChatRecordSummaryV112 } from "@traycer/protocol/host/epic/chat-records";
+import type { ChatRecordSummaryV116 } from "@traycer/protocol/host/epic/chat-records";
 import { resetNegotiatedManifests } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { useChatViewPending } from "@/components/courier/use-courier-chat";
 import {
@@ -77,7 +77,7 @@ function wrapper({ children }: { readonly children: ReactNode }) {
 }
 
 /** Rows keyed by id, for ids not named an `absent` answer. */
-function serve(rows: ReadonlyMap<string, ChatRecordSummaryV112>): void {
+function serve(rows: ReadonlyMap<string, ChatRecordSummaryV116>): void {
   host.answer = (ids): LookupReply => ({
     kind: "rows",
     chats: ids.flatMap((id) => rows.get(id) ?? []),
@@ -89,7 +89,7 @@ function serve(rows: ReadonlyMap<string, ChatRecordSummaryV112>): void {
 beforeEach(() => {
   signInLookupViewer(LOOKUP_VIEWER);
   session = openLookupSession();
-  host = createLookupHost(13, LOOKUP_VIEWER);
+  host = createLookupHost(17, LOOKUP_VIEWER);
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
   useEpicCanvasStore.getState().openEpicTabWithId(TAB_ID, EPIC_ID, "Task");
 });

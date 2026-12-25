@@ -494,6 +494,62 @@ const REPRESENTATIVE_ENTRIES: Readonly<
       revision: 1,
     },
   },
+  "task.move.requested": {
+    ...ENTRY_BASE,
+    kind: "task.move.requested",
+    chatId: null,
+    severity: "needs_action",
+    outcome: "completed",
+    payload: {
+      kind: "task_move_requested",
+      moveId: "6f1c2a4e-8d3b-4c5a-9e7f-0a1b2c3d4e5f",
+    },
+  },
+  "task.move.ended": {
+    ...ENTRY_BASE,
+    kind: "task.move.ended",
+    chatId: null,
+    severity: "info",
+    outcome: "completed",
+    payload: {
+      kind: "task_move_ended",
+      to: "team",
+      endReason: "moved",
+      readerLostAccess: false,
+    },
+  },
+  "setup.image.failed": {
+    ...ENTRY_BASE,
+    kind: "setup.image.failed",
+    severity: "failure",
+    outcome: "errored",
+    payload: {
+      kind: "setup_image_failed",
+      environmentId: "environment-1",
+      os: "linux",
+      versionNumber: 4,
+      origin: {
+        epicId: "epic-1",
+        chatId: "chat-1",
+        hostId: "host-1",
+        surface: "chat",
+      },
+    },
+  },
+  "setup.proposal.sent": {
+    ...ENTRY_BASE,
+    kind: "setup.proposal.sent",
+    chatId: null,
+    severity: "needs_action",
+    outcome: "completed",
+    payload: {
+      kind: "setup_proposal_sent",
+      environmentId: "environment-1",
+      versionId: "version-1",
+      actorName: "Ada",
+      repositories: ["web"],
+    },
+  },
 };
 
 // ---- per-method wire embedding ------------------------------------------ //

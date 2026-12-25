@@ -10,7 +10,7 @@ import {
   type DoctorIssue,
   type DoctorResult,
 } from "../doctor";
-import { retryWhileHostNotYet } from "../doctor/host-not-yet";
+import { isHostNotYet, retryWhileHostNotYet } from "../doctor/host-not-yet";
 import { lifecycleSnapshotRows } from "../host/lifecycle-snapshot";
 import {
   readHostPidMetadata,
@@ -23,11 +23,8 @@ import {
   readPreviousAccount,
   REMOVE_PREVIOUS_COMMAND,
 } from "../host/previous-account";
-import {
-  callHostRpcWithDispatch,
-  parseCanonicalHostResponse,
-  PLAIN_DISPATCH,
-} from "../internal/host-rpc";
+import { callHostRpcWithDispatch, PLAIN_DISPATCH } from "../internal/host-rpc";
+import { parseCanonicalHostResponse } from "../internal/canonical-host-response";
 import { MANAGED_ACCOUNT_UNCONFIRMED } from "../internal/managed-host-auth";
 import { createCliLogger, errorFromUnknown } from "../logger";
 import type { CommandFn, CommandResult } from "../runner/runner";
@@ -227,16 +224,18 @@ async function readRunningHostIssues(): Promise<
         pollIntervalMs: 0,
       },
       () =>
-        retryWhileHostNotYet(() =>
-          callHostRpcWithDispatch(
-            "host.doctor",
-            {},
-            {
-              ...PLAIN_DISPATCH,
-              responseTimeoutMs: HOST_DOCTOR_RESPONSE_BUDGET_MS,
-              failFast: true,
-            },
-          ),
+        retryWhileHostNotYet(
+          () =>
+            callHostRpcWithDispatch(
+              "host.doctor",
+              {},
+              {
+                ...PLAIN_DISPATCH,
+                responseTimeoutMs: HOST_DOCTOR_RESPONSE_BUDGET_MS,
+                failFast: true,
+              },
+            ),
+          isHostNotYet,
         ),
     );
     if (leased.kind === "busy") return null;

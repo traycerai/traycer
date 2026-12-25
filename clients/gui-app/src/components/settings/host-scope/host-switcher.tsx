@@ -1,4 +1,4 @@
-import { sandboxCapacityWait } from "@traycer-clients/shared/host-client/sandbox-control";
+import { HostPickerRefreshControl } from "@/components/settings/host-scope/host-refresh-buttons";
 import { SandboxCapacityWait } from "@/components/hosts/sandbox-capacity-wait";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Badge } from "@/components/ui/badge";
@@ -42,6 +42,7 @@ import {
   AVAILABLE_HOST_ROW_SURFACE_STATE,
   hostOptionStatusWord,
   hostOptionUpdateBadge,
+  sandboxWaitingForCapacity,
   type HostPickIntent,
 } from "@/components/settings/host-scope/host-option-model";
 import { HOST_SWITCHER_LIST_ATTRIBUTE } from "@/components/settings/host-scope/host-switcher-portal";
@@ -49,7 +50,6 @@ import type { HostScopeOption } from "@/components/settings/host-scope/host-scop
 import { useRefreshHostDirectoryOnOpen } from "@/hooks/host/use-refresh-host-directory-on-open";
 import { useCoarsePointerOpenAutoFocus } from "@/hooks/ui/use-coarse-pointer-open-autofocus";
 import { preserveWhenNestedOverlay } from "@/components/home/host-workspace-selector/preserve-when-nested-overlay";
-import { useHostBinding } from "@/lib/host";
 import type { FleetUpdateView } from "@/lib/host/fleet-update/fleet-update-view";
 import { cn } from "@/lib/utils";
 import { CONFIGURATION_HOSTS_HIDDEN_LINE } from "@/components/settings/host-scope/configuration-hosts-hidden-copy";
@@ -133,6 +133,9 @@ export interface HostSwitcherComposerMode {
   readonly onPickNew: (configurationKey: string) => void | boolean;
   /** A New row's gear, or the staged chip's gear: the shape sheet. */
   readonly onOpenShape: (configurationKey: string) => void;
+  /** A button elsewhere asked for this list. It is open until it is closed. */
+  readonly listAsked?: boolean;
+  readonly onListClosed?: () => void;
   readonly onManage: () => void;
 }
 
@@ -340,11 +343,16 @@ interface HostSwitcherProps {
 }
 
 export function HostSwitcher(props: HostSwitcherProps): ReactNode {
-  const [open, setOpen] = useState(false);
+  const [pressedOpen, setPressedOpen] = useState(false);
+  const { composer } = props;
+  const open = pressedOpen || composer?.listAsked === true;
+  const setOpen = (next: boolean): void => {
+    setPressedOpen(next);
+    if (!next) composer?.onListClosed?.();
+  };
   const { contentRef, onOpenAutoFocus: coarseOpenAutoFocus } =
     useCoarsePointerOpenAutoFocus();
-  const binding = useHostBinding();
-  useRefreshHostDirectoryOnOpen(open, binding?.directory ?? null);
+  useRefreshHostDirectoryOnOpen(open);
   const { hosts, selected } = props;
   const surface = HOST_SWITCHER_SURFACES[props.surface];
 
@@ -359,7 +367,8 @@ export function HostSwitcher(props: HostSwitcherProps): ReactNode {
   if (
     hosts.length === 0 &&
     props.composer === null &&
-    selected?.health.state !== "removed"
+    selected?.health.state !== "removed" &&
+    selected?.sandbox?.state !== "destroyed"
   ) {
     return (
       <HostSwitcherEmptyList
@@ -630,7 +639,8 @@ function unavailableSelection(
       ? null
       : "Staged sandbox unavailable. Choose another destination.";
   }
-  return props.selected?.health.state === "removed"
+  return props.selected?.health.state === "removed" ||
+    props.selected?.sandbox?.state === "destroyed"
     ? "Selected host unavailable. Choose another destination."
     : null;
 }
@@ -763,6 +773,7 @@ function HostSwitcherMenu(
         heading={props.consequence?.heading ?? "Choose a host"}
         alwaysShowSearch={composer !== null || props.intent !== "view"}
         onChoose={choose}
+        refreshControl={<HostPickerRefreshControl />}
         onDismiss={onDismiss}
         getRowDetails={(choice) => composerRowFacts(composer, choice)}
         renderRow={(choice) => {
@@ -773,10 +784,12 @@ function HostSwitcherMenu(
         }}
         renderAction={(choice) => {
           const row = byId.get(choice.hostId);
-          const summary = row?.host.sandbox?.summary;
-          return row?.surfaceState.kind !== "inert" &&
-            summary &&
-            sandboxCapacityWait(summary) !== null ? (
+          const sandbox = row?.host.sandbox;
+          const summary =
+            sandbox === undefined || sandbox === null
+              ? null
+              : sandboxWaitingForCapacity(sandbox);
+          return row?.surfaceState.kind !== "inert" && summary !== null ? (
             <SandboxCapacityWait summary={summary} actionOnly />
           ) : null;
         }}

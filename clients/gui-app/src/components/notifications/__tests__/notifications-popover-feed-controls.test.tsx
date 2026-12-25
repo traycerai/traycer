@@ -1,3 +1,6 @@
+import { NotificationFeedModeContext } from "@/lib/notifications/notification-feed-mode-context";
+import { useCloudNotificationsStore } from "@/stores/notifications/cloud-notifications-store";
+import { publishCloudRows, commentEntry } from "./collaboration-feed-fixture";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   act,
@@ -9,7 +12,6 @@ import {
   within,
 } from "@testing-library/react";
 import { useRef, type ReactNode } from "react";
-import * as Y from "yjs";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   createMemoryHistory,
@@ -22,7 +24,6 @@ import {
 } from "@tanstack/react-router";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
-import { createHostReconnectEngine } from "@traycer-clients/shared/host-client/host-connection-reconnect-engine";
 import { NotificationsPopover } from "@/components/notifications/notifications-popover";
 import {
   __resetAppLocalNotificationsStoreForTests,
@@ -32,40 +33,38 @@ import {
   __resetHostNotificationsStoreForTests,
   useHostNotificationsStore,
 } from "@/stores/notifications/host-notifications-store";
-import {
-  __resetNotificationsStoreForTests,
-  openNotificationsStream,
-} from "@/stores/notifications/notifications-store";
 import { useNotificationsPopoverStore } from "@/stores/notifications/notifications-popover-store";
+import {
+  skillChangeFeedId,
+  useSkillChangeLinesStore,
+} from "@/stores/notifications/skill-change-lines-store";
 import {
   useSkillReviewRequestsStore,
   type SkillReviewRequest,
 } from "@/stores/notifications/skill-review-requests-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
-import { useSkillsPickStore } from "@/stores/settings/skills-pick-store";
 import { setSystemTabModalApi } from "@/stores/tabs/system-tab-modal-bridge";
+import {
+  resetSettingsOpenIntentForTests,
+  useSettingsOpenIntentStore,
+} from "@/stores/tabs/settings-open-intent-store";
 import { PERSONAL_CONFIGURATION_ID } from "@/lib/settings-environment-pages";
-import type { NotificationsStreamCallbacks } from "@traycer-clients/shared/host-transport/notifications-stream-client";
-import {
-  type NotificationEntry,
-  NOTIFICATION_EVENT_TYPES,
-} from "@traycer/protocol/notifications/notification-entry";
-import {
-  type NotificationRoomEntryMap,
-  NOTIFICATIONS_ARRAY_KEY,
-  createNotificationRoomEntryMap,
-} from "@traycer/protocol/notifications/notification-room";
 import type {
   HostNotificationEntry,
   HostNotificationsAttentionCursor,
   HostNotificationsChronologicalCursor,
 } from "@traycer/protocol/host/notifications/contracts";
 import { ALL_NOTIFICATION_CATEGORIES } from "@/lib/notifications/notification-category";
+import { ALL_NOTIFICATION_SEVERITIES } from "@/lib/notifications/notification-severity";
+import { DEFAULT_NOTIFICATION_NOTIFY } from "@/lib/notifications/notification-notify";
+import { useSettingsStore } from "@/stores/settings/settings-store";
 import { useNotificationCenterGeometry } from "@/hooks/notifications/use-notification-center-geometry";
 import { Analytics, AnalyticsEvent } from "@/lib/analytics";
-
-const reconnectEngine = createHostReconnectEngine();
+import {
+  changedWithoutApprovalLine,
+  waitingSkillRequest,
+} from "./skill-bell-fixtures";
 
 const hostRequestMock = vi.hoisted(() => vi.fn());
 
@@ -137,43 +136,6 @@ vi.mock("@/lib/host-error-toast", () => ({
 }));
 
 const TASK_TITLE = "Checkout notification title";
-
-function seedEntries(
-  callbacks: NotificationsStreamCallbacks,
-  entries: ReadonlyArray<NotificationEntry>,
-): void {
-  const donor = new Y.Doc();
-  const arr = donor.getArray<NotificationRoomEntryMap>(NOTIFICATIONS_ARRAY_KEY);
-  donor.transact(() => {
-    for (const entry of entries) {
-      arr.push([createNotificationRoomEntryMap(entry)]);
-    }
-  });
-  callbacks.onSnapshot({ schemaVersion: "2" }, Y.encodeStateAsUpdate(donor));
-}
-
-function openGlobalStream(): {
-  readonly seed: (entries: ReadonlyArray<NotificationEntry>) => void;
-} {
-  let current: NotificationsStreamCallbacks | null = null;
-  openNotificationsStream(
-    reconnectEngine,
-    (callbacks) => {
-      current = callbacks;
-      return {
-        applyUpdate: () => {},
-        close: () => {},
-      };
-    },
-    null,
-  );
-  return {
-    seed: (entries) => {
-      if (current === null) throw new Error("stream factory not invoked");
-      seedEntries(current, entries);
-    },
-  };
-}
 
 function hostPrompt(id: string, updatedAt: number): HostNotificationEntry {
   return {
@@ -300,10 +262,19 @@ function notificationIds(rows: ReadonlyArray<HTMLElement>) {
   return rows.map((row) => row.dataset.notificationId);
 }
 
+// A skill row's id sits on its group, around the body button the test id
+// names and the tick beside it; a notification's row carries both itself.
+function feedRowOf(element: HTMLElement): HTMLElement {
+  const row = element.closest<HTMLElement>("[data-notification-id]");
+  if (row === null) throw new Error("not inside a feed row");
+  return row;
+}
+
 function resetPopoverFilters(): void {
   useNotificationsPopoverStore.setState({
     open: false,
     unreadOnly: false,
+    severities: ALL_NOTIFICATION_SEVERITIES,
     categories: ALL_NOTIFICATION_CATEGORIES,
   });
 }
@@ -377,13 +348,19 @@ function buildRouter(component: () => ReactNode): AnyRouter {
 
 function renderPopover(): void {
   render(
-    <QueryClientProvider client={createTestQueryClient()}>
-      <RouterProvider
-        router={buildRouter(() => (
-          <PopoverShell />
-        ))}
-      />
-    </QueryClientProvider>,
+    <NotificationFeedModeContext.Provider
+      value={
+        useCloudNotificationsStore.getState().hasSnapshot ? "cloud" : "local"
+      }
+    >
+      <QueryClientProvider client={createTestQueryClient()}>
+        <RouterProvider
+          router={buildRouter(() => (
+            <PopoverShell />
+          ))}
+        />
+      </QueryClientProvider>
+    </NotificationFeedModeContext.Provider>,
   );
 }
 
@@ -495,34 +472,14 @@ function listError(): HostRpcError {
   });
 }
 
-function globalEntry(
-  id: string,
-  createdAt: number,
-  readAt: number | null,
-): NotificationEntry {
-  return {
-    id,
-    createdAt,
-    readAt,
-    event: {
-      kind: NOTIFICATION_EVENT_TYPES.COMMENT_ADDED,
-      epicId: "epic-1",
-      artifactId: "art-1",
-      artifactType: "ticket",
-      threadId: "thread-1",
-      actorName: "Alice",
-    },
-  };
-}
-
 describe("NotificationsPopover feed controls (T05)", () => {
   let getBoundingClientRectSpy: { mockRestore: () => void } | null = null;
 
   beforeEach(() => {
+    useCloudNotificationsStore.getState().reset();
     hostRequestMock.mockReset();
     hostBindingState.current = null;
     window.localStorage.clear();
-    __resetNotificationsStoreForTests();
     __resetHostNotificationsStoreForTests();
     __resetAppLocalNotificationsStoreForTests();
     resetPopoverFilters();
@@ -542,11 +499,18 @@ describe("NotificationsPopover feed controls (T05)", () => {
     cleanup();
     hostBindingState.current = null;
     __resetHostNotificationsStoreForTests();
+    useSkillChangeLinesStore.setState(
+      useSkillChangeLinesStore.getInitialState(),
+      true,
+    );
     useSkillReviewRequestsStore.setState(
       useSkillReviewRequestsStore.getInitialState(),
       true,
     );
     useAuthStore.setState(useAuthStore.getInitialState(), true);
+    useSettingsStore.setState({
+      notificationNotify: DEFAULT_NOTIFICATION_NOTIFY,
+    });
     if (getBoundingClientRectSpy !== null) {
       getBoundingClientRectSpy.mockRestore();
       getBoundingClientRectSpy = null;
@@ -594,15 +558,20 @@ describe("NotificationsPopover feed controls (T05)", () => {
         message: "Worktree failed",
         detail: null,
       });
-      const stream = openGlobalStream();
-      stream.seed([globalEntry("collab", 60, null)]);
+      publishCloudRows([
+        commentEntry({
+          id: "collab",
+          updatedAt: 60,
+          epicId: "epic-1",
+          artifactId: "art-1",
+          threadId: "thread-1",
+        }),
+      ]);
 
       renderPopover();
 
       await screen.findByText("Needs attention");
-      // Unread app-local failures are Attention (not Recent), so filters
-      // never hide them - same invariance as host prompts/failures.
-      const attentionAlways = [
+      const attentionAll = [
         "host:prompt",
         "host:fail-unread",
         "app-local:sys-1",
@@ -612,74 +581,106 @@ describe("NotificationsPopover feed controls (T05)", () => {
       const defaultIds = notificationIds(
         screen.getAllByTestId("notification-entry"),
       );
-      expect(defaultIds.slice(0, attentionAlways.length)).toEqual(
-        attentionAlways,
-      );
-      expect(new Set(defaultIds.slice(attentionAlways.length))).toEqual(
-        new Set(["host:task-unread", "host:task-read", "global:collab"]),
+      expect(defaultIds.slice(0, attentionAll.length)).toEqual(attentionAll);
+      expect(new Set(defaultIds.slice(attentionAll.length))).toEqual(
+        new Set(["host:task-unread", "host:task-read", "cloud:collab"]),
       );
 
       // Drive the full filter matrix through the store (same state the menu
-      // mutates). Filters apply to Recent only.
+      // mutates). Filters apply across both Attention and Recent.
       act(() => {
         useNotificationsPopoverStore.setState({
           unreadOnly: true,
-          categories: ALL_NOTIFICATION_CATEGORIES,
+          severities: ALL_NOTIFICATION_SEVERITIES,
         });
       });
       await waitFor(() => {
         const ids = notificationIds(
           screen.getAllByTestId("notification-entry"),
         );
-        expect(ids.slice(0, attentionAlways.length)).toEqual(attentionAlways);
+        expect(ids.slice(0, attentionAll.length)).toEqual(attentionAll);
         expect(ids).not.toContain("host:task-read");
         expect(ids).toContain("host:task-unread");
-        expect(ids).toContain("global:collab");
+        expect(ids).toContain("cloud:collab");
       });
 
       act(() => {
         useNotificationsPopoverStore.setState({
           unreadOnly: true,
-          categories: new Set(["collaboration"]),
+          severities: new Set(["failure", "info"]),
         });
       });
       await waitFor(() => {
         const ids = notificationIds(
           screen.getAllByTestId("notification-entry"),
         );
-        expect(ids.slice(0, attentionAlways.length)).toEqual(attentionAlways);
-        // Task Recent rows drop; collab remains; Attention unchanged.
-        expect(ids).not.toContain("host:task-unread");
-        expect(ids).toContain("global:collab");
+        // Needs action (prompt) and Done (task-unread) drop; Failures and Info remain.
+        expect(ids).toEqual([
+          "host:fail-unread",
+          "app-local:sys-1",
+          "cloud:collab",
+        ]);
       });
 
       act(() => {
         useNotificationsPopoverStore.setState({
           unreadOnly: true,
-          categories: new Set(),
+          severities: new Set(),
         });
       });
       await waitFor(() => {
-        // Recent fully filtered out; Attention (including app-local) still present.
-        expect(
-          notificationIds(screen.getAllByTestId("notification-entry")),
-        ).toEqual(attentionAlways);
-        expect(screen.getByText("Needs attention")).not.toBeNull();
+        // Whole feed filtered out: Attention hides and Reset filters appears.
+        expect(screen.queryAllByTestId("notification-entry")).toEqual([]);
+        expect(screen.queryByText("Needs attention")).toBeNull();
         expect(screen.getByTestId("notifications-filter-empty")).not.toBeNull();
       });
 
-      // Filter-empty Reset filters recovers Recent without closing the center.
+      // Filter-empty Reset filters recovers the whole feed without closing the center.
       fireEvent.click(screen.getByTestId("notifications-filter-reset"));
       await waitFor(() => {
         expect(screen.queryByTestId("notifications-filter-empty")).toBeNull();
         expect(
           notificationIds(screen.getAllByTestId("notification-entry")).length,
-        ).toBeGreaterThan(attentionAlways.length);
+        ).toBeGreaterThan(attentionAll.length);
       });
       expect(useNotificationsPopoverStore.getState().unreadOnly).toBe(false);
       expect(
+        [...useNotificationsPopoverStore.getState().severities].sort(),
+      ).toEqual([...ALL_NOTIFICATION_SEVERITIES].sort());
+      expect(
         [...useNotificationsPopoverStore.getState().categories].sort(),
       ).toEqual([...ALL_NOTIFICATION_CATEGORIES].sort());
+    });
+
+    it("hides Needs attention and its Load more control when Needs action and Failure are both unchecked", async () => {
+      bindHostClient();
+      applyHostSnapshot({
+        entries: [hostPrompt("prompt-a", 100), hostDone("done-a", 90, null)],
+        summary: { unreadCount: 2, attentionCount: 1 },
+        recentCursor: null,
+        attentionCursor: attentionCursor(100, "prompt-a"),
+      });
+
+      renderPopover();
+      expect(
+        await screen.findByTestId("notifications-load-more-attention"),
+      ).not.toBeNull();
+
+      act(() => {
+        useNotificationsPopoverStore.setState({
+          severities: new Set(["done", "info"]),
+        });
+      });
+
+      await waitFor(() => {
+        expect(screen.queryByText("Needs attention")).toBeNull();
+        expect(
+          screen.queryByTestId("notifications-load-more-attention"),
+        ).toBeNull();
+      });
+      expect(
+        notificationIds(screen.getAllByTestId("notification-entry")),
+      ).toEqual(["host:done-a"]);
     });
   });
 
@@ -1358,13 +1359,20 @@ describe("NotificationsPopover feed controls (T05)", () => {
         recentCursor: null,
         attentionCursor: null,
       });
-      const stream = openGlobalStream();
-      stream.seed([globalEntry("collab-pre", 50, null)]);
+      publishCloudRows([
+        commentEntry({
+          id: "collab-pre",
+          updatedAt: 50,
+          epicId: "epic-1",
+          artifactId: "art-1",
+          threadId: "thread-1",
+        }),
+      ]);
 
       renderPopover();
       await screen.findByText("Recent activity");
 
-      // Hide collaboration while at top so it is part of the full baseline.
+      // Hide info while at top so it is part of the full baseline.
       fireEvent.pointerDown(
         screen.getByTestId("notifications-filter-trigger"),
         {
@@ -1372,9 +1380,7 @@ describe("NotificationsPopover feed controls (T05)", () => {
         },
       );
       fireEvent.click(
-        await screen.findByTestId(
-          "notifications-filter-category-collaboration",
-        ),
+        await screen.findByTestId("notifications-filter-kind-info"),
       );
       await waitFor(() => {
         expect(
@@ -1398,16 +1404,14 @@ describe("NotificationsPopover feed controls (T05)", () => {
         (await screen.findByTestId("notifications-new-arrivals")).textContent,
       ).toMatch(/1 new notification$/);
 
-      // Re-enable collaboration: the pre-baseline collab row must not bump N.
+      // Re-enable info: the pre-baseline collab row must not bump N.
       fireEvent.click(
-        await screen.findByTestId(
-          "notifications-filter-category-collaboration",
-        ),
+        await screen.findByTestId("notifications-filter-kind-info"),
       );
       await waitFor(() => {
         expect(
           notificationIds(screen.getAllByTestId("notification-entry")),
-        ).toContain("global:collab-pre");
+        ).toContain("cloud:collab-pre");
       });
       expect(
         screen.getByTestId("notifications-new-arrivals").textContent,
@@ -1506,7 +1510,7 @@ describe("NotificationsPopover feed controls (T05)", () => {
       });
       useSkillReviewRequestsStore.setState({
         userId: "user-a",
-        requests: [waitingNotesRequest()],
+        requests: [waitingSkillRequest("notes", "Notes")],
       });
       renderPopover();
       await screen.findByTestId("notification-entry");
@@ -2222,6 +2226,262 @@ describe("NotificationsPopover feed controls (T05)", () => {
       expect(visited.has("app-local:sys-read")).toBe(true);
     });
 
+    it("walks the waiting skill rows among Recent's, in the order drawn, and back", async () => {
+      seedTraversalFeed();
+      signInUserA();
+      // The team's group is newer than Recent's notifications (90 and below)
+      // and Personal's row older, so they sit around them.
+      useSkillReviewRequestsStore.setState({
+        userId: "user-a",
+        requests: [
+          waitingRequestOf("gamma", 150),
+          {
+            ...waitingRequestOf("journal", 50),
+            configurationId: PERSONAL_CONFIGURATION_ID,
+            environmentId: "env-personal",
+            environmentName: "Personal",
+          },
+          waitingRequestOf("alpha", 10),
+        ],
+      });
+      renderPopover();
+
+      await screen.findByText("Recent activity");
+      const shell = screen.getByTestId("notifications-popover");
+      const ids = notificationIds(
+        screen
+          .getAllByTestId(
+            /^(skill-review-environment-item|skill-review-item|notification-entry)$/,
+          )
+          .map(feedRowOf),
+      );
+      expect(ids).toEqual([
+        "host:prompt",
+        "skill-review-environment:env-team",
+        "host:done-unread",
+        "host:done-read",
+        "app-local:sys-read",
+        "skill-review:journal:journal-w",
+      ]);
+
+      for (const id of ids) {
+        fireEvent.keyDown(shell, { key: "ArrowDown" });
+        expect(focusedRowId()).toBe(id);
+      }
+      for (const id of ids.slice(0, -1).reverse()) {
+        fireEvent.keyDown(shell, { key: "ArrowUp" });
+        expect(focusedRowId()).toBe(id);
+      }
+    });
+
+    it("hands focus to the heading when the focused skill row leaves, and Down then reaches Recent", async () => {
+      applyHostSnapshot({
+        entries: [hostDone("recent", 100, null)],
+        summary: { unreadCount: 1, attentionCount: 0 },
+        recentCursor: null,
+        attentionCursor: null,
+      });
+      signInUserA();
+      useSkillReviewRequestsStore.setState({
+        userId: "user-a",
+        requests: [waitingRequestOf("notes", 300)],
+      });
+      renderPopover();
+      const review = await screen.findByTestId("skill-review-item");
+      review.focus();
+      expect(document.activeElement).toBe(review);
+
+      // Another reviewer decides the change: the row goes.
+      act(() => {
+        useSkillReviewRequestsStore.setState({
+          userId: "user-a",
+          requests: [],
+        });
+      });
+
+      await waitFor(() =>
+        expect(screen.queryByTestId("skill-review-item")).toBeNull(),
+      );
+      expect(document.activeElement).toBe(
+        screen.getByRole("heading", { name: "Notifications" }),
+      );
+      fireEvent.keyDown(screen.getByTestId("notifications-popover"), {
+        key: "ArrowDown",
+      });
+      expect(focusedRowId()).toBe("host:recent");
+    });
+
+    it("steps from the notification above a changed-without-approval line onto it, then onto the one below, and back", async () => {
+      const now = Date.now();
+      applyHostSnapshot({
+        entries: [
+          hostDone("above", now - 60_000, null),
+          hostDone("below", now - 600_000, null),
+        ],
+        summary: { unreadCount: 2, attentionCount: 0 },
+        recentCursor: null,
+        attentionCursor: null,
+      });
+      signInUserA();
+      const line = changedWithoutApprovalLine(0, now - 120_000);
+      useSkillChangeLinesStore.setState({ userId: "user-a", lines: [line] });
+      renderPopover();
+
+      await screen.findByTestId("skill-change-line");
+      const shell = screen.getByTestId("notifications-popover");
+      const order = ["host:above", skillChangeFeedId(line), "host:below"];
+      for (const id of order) {
+        fireEvent.keyDown(shell, { key: "ArrowDown" });
+        expect(focusedRowId()).toBe(id);
+      }
+      for (const id of order.slice(0, -1).reverse()) {
+        fireEvent.keyDown(shell, { key: "ArrowUp" });
+        expect(focusedRowId()).toBe(id);
+      }
+    });
+
+    describe("on a changed-without-approval line", () => {
+      afterEach(() => {
+        useSettingsEnvironmentPickStore.setState({ pick: null });
+        resetSettingsOpenIntentForTests();
+      });
+
+      /** A line between two notifications, which the feed draws in that order. */
+      async function renderLineBetweenTwoNotifications(): Promise<{
+        readonly shell: HTMLElement;
+        readonly row: HTMLElement;
+        readonly rowId: string;
+      }> {
+        const now = Date.now();
+        applyHostSnapshot({
+          entries: [
+            hostDone("above", now - 60_000, null),
+            hostDone("below", now - 600_000, null),
+          ],
+          summary: { unreadCount: 2, attentionCount: 0 },
+          recentCursor: null,
+          attentionCursor: null,
+        });
+        signInUserA();
+        const line = changedWithoutApprovalLine(0, now - 120_000);
+        useSkillChangeLinesStore.setState({ userId: "user-a", lines: [line] });
+        renderPopover();
+        const row = await screen.findByTestId("skill-change-line");
+        return {
+          shell: screen.getByTestId("notifications-popover"),
+          row,
+          rowId: skillChangeFeedId(line),
+        };
+      }
+
+      it("steps on from its tick, Down to the notification below and Up to the one above", async () => {
+        const { shell, row } = await renderLineBetweenTwoNotifications();
+        const tick = within(row).getByRole("button", { name: "Mark as read" });
+
+        tick.focus();
+        expect(document.activeElement).toBe(tick);
+        fireEvent.keyDown(shell, { key: "ArrowDown" });
+        expect(focusedRowId()).toBe("host:below");
+
+        tick.focus();
+        fireEvent.keyDown(shell, { key: "ArrowUp" });
+        expect(focusedRowId()).toBe("host:above");
+      });
+
+      it("opens that environment's Activity on Enter on the row, and not on Enter on its tick", async () => {
+        const { shell, row, rowId } = await renderLineBetweenTwoNotifications();
+        for (const id of ["host:above", rowId]) {
+          fireEvent.keyDown(shell, { key: "ArrowDown" });
+          expect(focusedRowId()).toBe(id);
+        }
+        expect(document.activeElement).toBe(row);
+
+        fireEvent.keyDown(
+          within(row).getByRole("button", { name: "Mark as read" }),
+          { key: "Enter" },
+        );
+        expect(useSettingsOpenIntentStore.getState().intent).toBeNull();
+
+        fireEvent.keyDown(row, { key: "Enter" });
+        expect(useSettingsOpenIntentStore.getState().intent).toMatchObject({
+          section: "skills",
+          page: { environmentId: "env-0", opens: "activity" },
+        });
+      });
+    });
+
+    describe("on a waiting skill row", () => {
+      /** An unread row and a read one among Recent's, each beside notifications, under a prompt in Attention. */
+      async function renderWaitingRowsBesideNotifications(): Promise<{
+        readonly shell: HTMLElement;
+        readonly unread: HTMLElement;
+      }> {
+        applyHostSnapshot({
+          entries: [
+            hostPrompt("prompt", 400),
+            hostDone("newer", 250, null),
+            hostDone("older", 150, null),
+          ],
+          summary: { unreadCount: 3, attentionCount: 1 },
+          recentCursor: null,
+          attentionCursor: null,
+        });
+        signInUserA();
+        useSkillReviewRequestsStore.setState({
+          userId: "user-a",
+          requests: [
+            waitingRequestOf("notes", 300),
+            personalWaitingRequestOf("journal", 200),
+          ],
+          seenUpTo: new Map([["env-personal", 200]]),
+        });
+        renderPopover();
+        const recent = sectionLabelled(
+          await screen.findByText("Recent activity"),
+        );
+        return {
+          shell: screen.getByTestId("notifications-popover"),
+          unread: feedRowOf(
+            within(recent).getAllByTestId("skill-review-item")[0],
+          ),
+        };
+      }
+
+      it("lands on an unread row and a read one among Recent's, in the order drawn, and back", async () => {
+        const { shell } = await renderWaitingRowsBesideNotifications();
+        const order = [
+          "host:prompt",
+          "skill-review:notes:notes-w",
+          "host:newer",
+          "skill-review:journal:journal-w",
+          "host:older",
+        ];
+
+        for (const id of order) {
+          fireEvent.keyDown(shell, { key: "ArrowDown" });
+          expect(focusedRowId()).toBe(id);
+        }
+        for (const id of order.slice(0, -1).reverse()) {
+          fireEvent.keyDown(shell, { key: "ArrowUp" });
+          expect(focusedRowId()).toBe(id);
+        }
+      });
+
+      it("steps on from its tick, Down to the row below and Up to the one above", async () => {
+        const { shell, unread } = await renderWaitingRowsBesideNotifications();
+        const tick = within(unread).getByTestId("skill-review-item-mark-read");
+
+        tick.focus();
+        expect(document.activeElement).toBe(tick);
+        fireEvent.keyDown(shell, { key: "ArrowDown" });
+        expect(focusedRowId()).toBe("host:newer");
+
+        tick.focus();
+        fireEvent.keyDown(shell, { key: "ArrowUp" });
+        expect(focusedRowId()).toBe("host:prompt");
+      });
+    });
+
     it("leaves modified arrows to the rest of the app", async () => {
       seedTraversalFeed();
       renderPopover();
@@ -2232,6 +2492,349 @@ describe("NotificationsPopover feed controls (T05)", () => {
       expect(focusedRowId()).toBeUndefined();
       fireEvent.keyDown(shell, { key: "ArrowDown", altKey: true });
       expect(focusedRowId()).toBeUndefined();
+    });
+  });
+
+  describe("unread waiting skill rows among Recent activity's rows", () => {
+    it("places a waiting row by its time among Recent activity's notifications and a changed-without-approval line", async () => {
+      const now = Date.now();
+      applyHostSnapshot({
+        entries: [
+          hostDone("newest", now - 60_000, null),
+          hostDone("oldest", now - 900_000, null),
+        ],
+        summary: { unreadCount: 2, attentionCount: 0 },
+        recentCursor: null,
+        attentionCursor: null,
+      });
+      signInUserA();
+      const line = changedWithoutApprovalLine(0, now - 300_000);
+      useSkillChangeLinesStore.setState({ userId: "user-a", lines: [line] });
+      useSkillReviewRequestsStore.setState({
+        userId: "user-a",
+        requests: [waitingRequestOf("notes", now - 600_000)],
+      });
+      renderPopover();
+
+      const recent = sectionLabelled(
+        await screen.findByText("Recent activity"),
+      );
+      const rows = within(recent).getAllByTestId(
+        /^(notification-entry|skill-change-line|skill-review-item)$/,
+      );
+      expect(notificationIds(rows.map(feedRowOf))).toEqual([
+        "host:newest",
+        skillChangeFeedId(line),
+        "skill-review:notes:notes-w",
+        "host:oldest",
+      ]);
+    });
+
+    it("draws no Needs attention section for waiting rows alone", async () => {
+      signInUserA();
+      useSkillReviewRequestsStore.setState({
+        userId: "user-a",
+        requests: [waitingRequestOf("notes", 300)],
+      });
+      renderPopover();
+
+      await screen.findByTestId("skill-review-item");
+      expect(screen.queryByText("Needs attention")).toBeNull();
+    });
+
+    it("holds only prompts in the drawer's Needs you group, and draws the waiting rows under Recent activity", async () => {
+      applyHostSnapshot({
+        entries: [hostPrompt("prompt", 100)],
+        summary: { unreadCount: 1, attentionCount: 1 },
+        recentCursor: null,
+        attentionCursor: null,
+      });
+      signInUserA();
+      useSkillReviewRequestsStore.setState({
+        userId: "user-a",
+        requests: [
+          waitingRequestOf("alpha", 300),
+          waitingRequestOf("gamma", 200),
+        ],
+      });
+      renderInboxPopover();
+
+      const needsYou = await screen.findByTestId("needs-you-group");
+      expect(needsYou.textContent).toContain("Needs you · 1");
+      const prompts = within(needsYou).getAllByTestId("needs-you-item");
+      expect(notificationIds(prompts)).toEqual(["host:prompt"]);
+      expect(within(needsYou).queryByTestId(/^skill-review/)).toBeNull();
+      // The team's two skills are one row, under Recent activity.
+      const recent = sectionLabelled(screen.getByText("Recent activity"));
+      expect(
+        notificationIds(
+          within(recent)
+            .getAllByTestId(/^skill-review(-environment)?-item$/)
+            .map(feedRowOf),
+        ),
+      ).toEqual(["skill-review-environment:env-team"]);
+    });
+  });
+
+  describe("waiting skill rows' look, filters and Needs action", () => {
+    const UNREAD_ID = "skill-review:notes:notes-w";
+    const READ_ID = "skill-review:journal:journal-w";
+
+    /** notes waits in the team with no seen moment, journal in Personal asked for at the moment itself. */
+    function seedUnreadAndReadRows(): void {
+      signInUserA();
+      useSkillReviewRequestsStore.setState({
+        userId: "user-a",
+        requests: [
+          waitingRequestOf("notes", 300),
+          personalWaitingRequestOf("journal", 200),
+        ],
+        seenUpTo: new Map([["env-personal", 200]]),
+      });
+    }
+
+    function waitingRowIds(): Array<string | undefined> {
+      return notificationIds(
+        screen
+          .queryAllByTestId(/^skill-review(-environment)?-item$/)
+          .map(feedRowOf),
+      );
+    }
+
+    it("draws an unread row with its dot, medium title and tick, and a read one in the read look with no tick, among Recent activity's rows", async () => {
+      applyHostSnapshot({
+        entries: [hostDone("newer", 250, null), hostDone("older", 150, null)],
+        summary: { unreadCount: 2, attentionCount: 0 },
+        recentCursor: null,
+        attentionCursor: null,
+      });
+      seedUnreadAndReadRows();
+      renderPopover();
+
+      const recent = sectionLabelled(
+        await screen.findByText("Recent activity"),
+      );
+      const rows = within(recent).getAllByTestId(
+        /^(notification-entry|skill-review-item)$/,
+      );
+      expect(notificationIds(rows.map(feedRowOf))).toEqual([
+        UNREAD_ID,
+        "host:newer",
+        READ_ID,
+        "host:older",
+      ]);
+      const unread = rows[0];
+      const read = rows[2];
+      expect(lookOf(feedRowOf(unread), "notes")).toEqual({
+        dot: "shown",
+        title: "medium",
+      });
+      expect(
+        within(feedRowOf(unread)).getByTestId("skill-review-item-mark-read"),
+      ).toBeTruthy();
+      expect(lookOf(feedRowOf(read), "journal")).toEqual({
+        dot: "hidden",
+        title: "normal",
+      });
+      expect(
+        within(feedRowOf(read)).queryByTestId("skill-review-item-mark-read"),
+      ).toBeNull();
+    });
+
+    it.each([
+      {
+        filter: "Unread only",
+        keeps: [UNREAD_ID],
+        turnOn: () =>
+          useNotificationsPopoverStore.setState({ unreadOnly: true }),
+        turnOff: () =>
+          useNotificationsPopoverStore.setState({ unreadOnly: false }),
+      },
+      {
+        filter: "Needs action off",
+        keeps: [],
+        turnOn: () =>
+          useNotificationsPopoverStore.setState({
+            severities: new Set(
+              [...ALL_NOTIFICATION_SEVERITIES].filter(
+                (severity) => severity !== "needs_action",
+              ),
+            ),
+          }),
+        turnOff: () =>
+          useNotificationsPopoverStore.setState({
+            severities: ALL_NOTIFICATION_SEVERITIES,
+          }),
+      },
+      {
+        filter: "Collaboration off",
+        keeps: [],
+        turnOn: () =>
+          useNotificationsPopoverStore.setState({
+            categories: new Set(
+              [...ALL_NOTIFICATION_CATEGORIES].filter(
+                (category) => category !== "collaboration",
+              ),
+            ),
+          }),
+        turnOff: () =>
+          useNotificationsPopoverStore.setState({
+            categories: ALL_NOTIFICATION_CATEGORIES,
+          }),
+      },
+    ])(
+      "under $filter keeps $keeps among the waiting rows, and draws both again once it is off",
+      async ({ keeps, turnOn, turnOff }) => {
+        // An unread task notification stays under either filter: it says the feed is drawn.
+        applyHostSnapshot({
+          entries: [hostDone("anchor", 250, null)],
+          summary: { unreadCount: 1, attentionCount: 0 },
+          recentCursor: null,
+          attentionCursor: null,
+        });
+        seedUnreadAndReadRows();
+        turnOn();
+        renderPopover();
+
+        await screen.findByTestId("notification-entry");
+        expect(waitingRowIds()).toEqual(keeps);
+
+        act(() => {
+          turnOff();
+        });
+
+        await waitFor(() =>
+          expect(waitingRowIds()).toEqual([UNREAD_ID, READ_ID]),
+        );
+      },
+    );
+
+    it("keeps listing waiting rows in Recent activity while Needs action is switched off", async () => {
+      useSettingsStore.setState({
+        notificationNotify: {
+          ...DEFAULT_NOTIFICATION_NOTIFY,
+          needs_action: false,
+        },
+      });
+      seedUnreadAndReadRows();
+      renderPopover();
+
+      await screen.findByText("Recent activity");
+      expect(waitingRowIds()).toEqual([UNREAD_ID, READ_ID]);
+    });
+  });
+
+  describe("changed-without-approval lines among Recent activity's rows", () => {
+    it("draws a line as a row of Recent activity between a newer and an older notification, with its age and its tick", async () => {
+      const now = Date.now();
+      applyHostSnapshot({
+        entries: [
+          hostDone("newer", now - 60_000, null),
+          hostDone("older", now - 600_000, null),
+        ],
+        summary: { unreadCount: 2, attentionCount: 0 },
+        recentCursor: null,
+        attentionCursor: null,
+      });
+      signInUserA();
+      useSkillChangeLinesStore.setState({
+        userId: "user-a",
+        lines: [changedWithoutApprovalLine(0, now - 120_000)],
+      });
+      renderPopover();
+
+      const recent = sectionLabelled(
+        await screen.findByText("Recent activity"),
+      );
+      const rows = within(recent).getAllByTestId(
+        /^(notification-entry|skill-change-line)$/,
+      );
+      expect(rows.map((row) => row.dataset.testid)).toEqual([
+        "notification-entry",
+        "skill-change-line",
+        "notification-entry",
+      ]);
+      expect(within(rows[1]).getByText("Skill 0 changed")).toBeTruthy();
+      expect(within(rows[1]).getByText("2m ago")).toBeTruthy();
+      expect(
+        within(rows[1]).getByRole("button", { name: "Mark as read" }),
+      ).toBeTruthy();
+      expect(screen.queryByText("Changed without approval")).toBeNull();
+    });
+
+    it("puts a line from yesterday under a Yesterday separator of its own among today's notifications", async () => {
+      const startOfToday = new Date();
+      startOfToday.setHours(0, 0, 0, 0);
+      // Today's notification stays today even a minute past midnight.
+      const today = Math.max(startOfToday.getTime() + 1, Date.now() - 60_000);
+      applyHostSnapshot({
+        entries: [hostDone("today", today, null)],
+        summary: { unreadCount: 1, attentionCount: 0 },
+        recentCursor: null,
+        attentionCursor: null,
+      });
+      signInUserA();
+      useSkillChangeLinesStore.setState({
+        userId: "user-a",
+        lines: [
+          changedWithoutApprovalLine(
+            0,
+            startOfToday.getTime() - 12 * 3_600_000,
+          ),
+        ],
+      });
+      renderPopover();
+
+      const recent = sectionLabelled(
+        await screen.findByText("Recent activity"),
+      );
+      const items = within(recent).getAllByTestId(
+        /^(notification-temporal-separator|notification-entry|skill-change-line)$/,
+      );
+      expect(
+        items.map((item) =>
+          item.dataset.testid === "notification-temporal-separator"
+            ? item.textContent
+            : item.dataset.testid,
+        ),
+      ).toEqual([
+        "Today",
+        "notification-entry",
+        "Yesterday",
+        "skill-change-line",
+      ]);
+    });
+
+    it("hides the line under a kind filter without info and shows the filter-empty state, then shows it again", async () => {
+      signInUserA();
+      useSkillChangeLinesStore.setState({
+        userId: "user-a",
+        lines: [changedWithoutApprovalLine(0, Date.now() - 120_000)],
+      });
+      useNotificationsPopoverStore.setState({
+        severities: new Set(
+          [...ALL_NOTIFICATION_SEVERITIES].filter(
+            (severity) => severity !== "info",
+          ),
+        ),
+      });
+      renderPopover();
+
+      expect(
+        within(
+          await screen.findByTestId("notifications-filter-empty"),
+        ).getByText("No activity matches this filter."),
+      ).toBeTruthy();
+      expect(screen.queryByTestId("skill-change-line")).toBeNull();
+
+      act(() => {
+        useNotificationsPopoverStore.setState({
+          severities: ALL_NOTIFICATION_SEVERITIES,
+        });
+      });
+
+      expect(await screen.findByTestId("skill-change-line")).toBeTruthy();
+      expect(screen.queryByTestId("notifications-filter-empty")).toBeNull();
     });
   });
 
@@ -2261,43 +2864,29 @@ describe("NotificationsPopover feed controls (T05)", () => {
 
     afterEach(() => {
       setSystemTabModalApi(null);
-      useSkillsPickStore.setState({ pick: null });
       useSettingsEnvironmentPickStore.setState({ pick: null });
+      resetSettingsOpenIntentForTests();
     });
 
     it.each([
       {
-        request: waitingNotesRequest(),
-        skillsPick: {
-          kind: "environment",
-          environment: {
-            environmentId: "env-team",
-            name: "Acme",
-            personal: false,
-          },
-        },
+        request: waitingSkillRequest("notes", "Notes"),
+        shownIn: "Acme",
         environmentPick: { kind: "team", environmentId: "env-team" },
       },
       {
         request: {
-          ...waitingNotesRequest(),
+          ...waitingSkillRequest("notes", "Notes"),
           configurationId: PERSONAL_CONFIGURATION_ID,
           environmentId: "env-personal",
           environmentName: "Personal",
         },
-        skillsPick: {
-          kind: "environment",
-          environment: {
-            environmentId: "env-personal",
-            name: "Personal",
-            personal: true,
-          },
-        },
+        shownIn: "Personal",
         environmentPick: { kind: "personal" },
       },
     ])(
-      "opens Settings on Skills for $skillsPick.environment.name, the environment the change waits in",
-      async ({ request, skillsPick, environmentPick }) => {
+      "opens Settings on Skills for $shownIn, the environment the change waits in",
+      async ({ request, environmentPick }) => {
         useSkillReviewRequestsStore.setState({
           userId: "user-a",
           requests: [request],
@@ -2309,50 +2898,116 @@ describe("NotificationsPopover feed controls (T05)", () => {
         expect(settings.openSettings).toHaveBeenCalledExactlyOnceWith(
           expect.objectContaining({ section: "skills" }),
         );
-        expect(useSkillsPickStore.getState().pick).toEqual(skillsPick);
         expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(
           environmentPick,
         );
       },
     );
+
+    it("opens Review on Enter on the row, and not on Enter on its tick", async () => {
+      useSkillReviewRequestsStore.setState({
+        userId: "user-a",
+        requests: [waitingRequestOf("notes", 300)],
+      });
+      renderPopover();
+      const row = feedRowOf(await screen.findByTestId("skill-review-item"));
+
+      fireEvent.keyDown(
+        within(row).getByTestId("skill-review-item-mark-read"),
+        { key: "Enter" },
+      );
+      expect(settings.openSettings).not.toHaveBeenCalled();
+
+      fireEvent.keyDown(row, { key: "Enter" });
+      expect(settings.openSettings).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ section: "skills" }),
+      );
+    });
+
+    it("opens Settings on the team's Skills from the grouped row, with no review asked, and asks for its Needs approval list", async () => {
+      useSkillReviewRequestsStore.setState({
+        userId: "user-a",
+        requests: [
+          waitingRequestOf("alpha", 300),
+          waitingRequestOf("gamma", 200),
+        ],
+      });
+      renderPopover();
+
+      fireEvent.click(
+        await screen.findByTestId("skill-review-environment-item"),
+      );
+
+      expect(settings.openSettings).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ section: "skills" }),
+      );
+      expect(useSettingsEnvironmentPickStore.getState().pick).toEqual({
+        kind: "team",
+        environmentId: "env-team",
+      });
+      expect(useSettingsOpenIntentStore.getState().intent).toMatchObject({
+        section: "skills",
+        review: null,
+        page: { environmentId: "env-team", opens: "needs approval" },
+      });
+    });
   });
 });
 
-/** A change on Notes waiting for the signed-in reviewer: the bell's skill request. */
-function waitingNotesRequest(): SkillReviewRequest {
-  const change = {
-    version: "w1",
-    environment: { kind: "team" as const, name: "Acme", environmentId: null },
-    gone: false,
-    name: "Notes",
-    by: { person: null, bot: { name: "Scribe" }, traycer: false, agent: null },
-    reason: "",
-    at: 1_000,
-    places: [],
-  };
+/** `waitingSkillRequest` for `skillId`, asked at `at`. */
+function waitingRequestOf(skillId: string, at: number): SkillReviewRequest {
+  const request = waitingSkillRequest(skillId, skillId);
+  const change = { ...request.change, at };
   return {
-    configurationId: "env-team",
-    environmentId: "env-team",
-    environmentName: "Acme",
-    skill: {
-      skillId: "notes",
-      owner: { kind: "team", name: "Acme", environmentId: null },
-      frozen: false,
-      reviewer: true,
-      builtIn: null,
-      followsBuiltIn: null,
-      usedInstead: null,
-      shared: "v1",
-      inUse: {
-        version: "v1",
-        name: "Notes",
-        description: null,
-        places: [{ kind: "environment" }],
-        changedAt: 1_000,
-        by: null,
-      },
-      waiting: [change],
-    },
+    ...request,
+    skill: { ...request.skill, waiting: [change] },
     change,
   };
+}
+
+/** `waitingRequestOf` in Personal, a different environment from the team's, so the two have their own seen moments. */
+function personalWaitingRequestOf(
+  skillId: string,
+  at: number,
+): SkillReviewRequest {
+  return {
+    ...waitingRequestOf(skillId, at),
+    configurationId: PERSONAL_CONFIGURATION_ID,
+    environmentId: "env-personal",
+    environmentName: "Personal",
+  };
+}
+
+/** A waiting row's dot and the weight of its title, which say whether the person has read it. */
+function lookOf(
+  row: HTMLElement,
+  title: string,
+): {
+  readonly dot: "shown" | "hidden";
+  readonly title: "normal" | "medium";
+} {
+  const dot = row.querySelector(".bg-info");
+  if (dot === null) throw new Error("A waiting row has no dot");
+  return {
+    dot: dot.classList.contains("invisible") ? "hidden" : "shown",
+    title: within(row).getByText(title).classList.contains("font-normal")
+      ? "normal"
+      : "medium",
+  };
+}
+
+/** The section whose label is `label`. */
+function sectionLabelled(label: HTMLElement): HTMLElement {
+  const section = label.closest("section");
+  if (section === null) throw new Error("The label has no section");
+  return section;
+}
+
+/** The person the skill stores answer for. */
+function signInUserA(): void {
+  useAuthStore.setState({
+    status: "signed-in",
+    profile: { userId: "user-a", userName: "A", email: "a@example.test" },
+    contextMetadata: { userId: "user-a", username: "a" },
+  });
 }

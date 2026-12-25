@@ -56,6 +56,7 @@ function historyResult(
     },
     worktreesByEpicId: new Map<string, readonly WorktreeHostEntryV12[]>(),
     chatHostFilterUnsupported: false,
+    filterUnsupported: null,
     // `null` = the host made no completeness statement about this page, which
     // is the honest fixture value: the palette source under test never reads
     // it, so claiming a definite answer here would be inventing evidence.
@@ -68,6 +69,7 @@ function historyResult(
     data,
     isPending: false,
     isFetching: false,
+    isSearching: false,
     error: null,
     hostId: "host-1",
     sort: "recent",

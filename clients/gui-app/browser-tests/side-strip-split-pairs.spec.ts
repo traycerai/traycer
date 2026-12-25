@@ -2,6 +2,7 @@ import { expect, test, type Locator, type Page } from "@playwright/test";
 import { z } from "zod";
 
 import { centreOf, fixture, nextFrames } from "./support/fixtures.ts";
+import { readNameToneColor } from "./support/read-name-tone.ts";
 
 // A split pair in the vertical strip, in real Chrome: one row of the split icon
 // and two halves, the current pair's row joined to the sheet, the drop preview
@@ -113,6 +114,36 @@ test("draws a pair as one 32px row of the split icon and two equal halves", asyn
   expect(left.y).toBeCloseTo(right.y, 0);
   expect(left.width).toBeCloseTo(right.width, 0);
   expect(right.x - (left.x + left.width)).toBeCloseTo(4, 0);
+});
+
+test("keeps inactive desktop split titles at the resting read-name tone", async ({
+  page,
+}) => {
+  await open(page, "");
+  await page.mouse.move(1200, 850);
+  const readTone = await readNameToneColor(page);
+  const foreground = await page.evaluate(() => {
+    const reference = document.createElement("span");
+    reference.className = "text-foreground";
+    document.body.append(reference);
+    const color = getComputedStyle(reference).color;
+    reference.remove();
+    return color;
+  });
+
+  for (const id of ["release", "host"]) {
+    const title = page
+      .getByTestId(`tab-epic-fixture-${id}`)
+      .getByTestId("side-tab-title")
+      .locator(".header-tab-title-text");
+    await expect(title).toBeVisible();
+    await expect
+      .poll(() => title.evaluate((node) => getComputedStyle(node).color))
+      .toBe(readTone);
+    expect(
+      await title.evaluate((node) => getComputedStyle(node).color),
+    ).not.toBe(foreground);
+  }
 });
 
 test("fades a half's cut title at its edge, as a row's title does, with no ellipsis", async ({
@@ -244,70 +275,11 @@ test("forms a pair in its target's place and separates it, with no row overlappe
   ]);
 });
 
-// A pair's section detail and its agents drawn under it are the open tabs'
-// rows', which the phone shell's strip keeps (`form=expanded`).
-test("drops a pair's Needs you line once its waiting agent is drawn below, with no row overlapped on any frame", async ({
-  page,
-}) => {
-  await open(page, "&scene=sections&agents=waiting&form=expanded");
-  const pair = page.getByTestId("split-tab-group-split-current");
-  await expect(pair.getByTestId("side-tab-section-detail")).toBeVisible();
-  expect((await pair.boundingBox())?.height).toBeCloseTo(52, 0);
-
-  // React UI Performance Audit's Perf agent waits on an approval. The chevron
-  // takes its room on hover.
-  const react = page.getByTestId("tab-epic-fixture-react");
-  await react.hover();
-  await react.getByTestId("side-tab-disclosure").click();
-
-  const opening = await framesOver(page, 12);
-  expect(opening.map(overlaps)).not.toContain(true);
-  await expectSettled(page);
-  await expect(pair.getByTestId("side-tab-section-detail")).toHaveCount(0);
-  const row = await pair.boundingBox();
-  const agent = await page
-    .getByTestId("strip-agent-fixture-react-chat")
-    .boundingBox();
-  if (row === null || agent === null) throw new Error("no layout");
-  expect(row.height).toBeCloseTo(32, 0);
-  expect(agent.y).toBeGreaterThanOrEqual(row.y + row.height);
-});
-
 test.describe("the arrow keys", () => {
   const focusedTestId = (page: Page): Promise<string | null> =>
     page.evaluate(
       () => document.activeElement?.getAttribute("data-testid") ?? null,
     );
-
-  test("move through a pair's halves and across a section boundary, and stop at the ends, on the open tabs' rows", async ({
-    page,
-  }) => {
-    await open(page, "&scene=sections&form=expanded");
-    // Cookie Sync working puts the current pair in Working, above Idle.
-    await page.evaluate(`(async () => {
-      const { __setAgentActivityStateForTests } = await import("/src/stores/agent-activity-store.ts");
-      __setAgentActivityStateForTests({ "fixture-cookie": { working: ["a"], turn: ["a"] } }, "local", "connected");
-    })()`);
-    await expect(page.getByTestId("side-strip-section-working")).toBeVisible();
-    await page.getByTestId("tab-epic-fixture-cookie").focus();
-
-    await page.keyboard.press("ArrowUp");
-    expect(await focusedTestId(page)).toBe("tab-epic-fixture-cookie");
-    await page.keyboard.press("ArrowRight");
-    expect(await focusedTestId(page)).toBe("tab-epic-fixture-react");
-    await page.keyboard.press("ArrowRight");
-    expect(await focusedTestId(page)).toBe("tab-epic-fixture-react");
-    await page.keyboard.press("ArrowLeft");
-    expect(await focusedTestId(page)).toBe("tab-epic-fixture-cookie");
-    // Down from the pair's left half is its right half, then the next
-    // section's first task.
-    await page.keyboard.press("ArrowDown");
-    expect(await focusedTestId(page)).toBe("tab-epic-fixture-react");
-    await page.keyboard.press("ArrowDown");
-    expect(await focusedTestId(page)).toBe("tab-epic-fixture-gui");
-    await page.keyboard.press("ArrowUp");
-    expect(await focusedTestId(page)).toBe("tab-epic-fixture-react");
-  });
 
   // The task list keeps one category here: Gui, the current pair, the other
   // pair and Start, top to bottom.

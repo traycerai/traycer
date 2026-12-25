@@ -20,11 +20,12 @@ import type { HostClient } from "@traycer-clients/shared/host-client/host-client
 import type {
   HostRpcError,
   RequestOfMethod,
-  ResponseOfMethod,
 } from "@traycer-clients/shared/host-transport/host-messenger";
 import {
   readConfigurationHistory,
-  readConfigurationHostList,
+  readConfigurationHostSummaries,
+  type EnvironmentHostSummaries,
+  type IdleSandboxes,
 } from "@traycer-clients/shared/environment/configuration-hosts";
 import {
   writeConfigurationItemForHost,
@@ -35,15 +36,23 @@ import type {
   EnvironmentHistoryRequest,
   EnvironmentHistoryResponse,
 } from "@traycer/protocol/host/environment/configuration-contracts";
-import type { EnvironmentHostListResponseV12 } from "@traycer/protocol/host/environment/contracts";
+
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
+import {
+  noteHostListReadStarted,
+  withAnsweredVersionPolicies,
+} from "@/hooks/environment/answered-version-policies";
 import { useSaveNotice } from "@/hooks/environment/use-save-notice";
 import type { HostScopedMutationContext } from "@/hooks/host/use-host-scoped-mutation";
 import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
 import {
   callEnvironmentCloud,
   environmentCloudHostError,
+  readEnvironmentCloud,
+  type AwaitedEnvironmentHandOver,
+  type EnvironmentCloudFollowedSend,
   type EnvironmentCloudMethod,
+  type EnvironmentCloudOwnReadQuery,
   type EnvironmentCloudResponse,
   type EnvironmentCloudSend,
   type EnvironmentHandOver,
@@ -63,6 +72,7 @@ import {
 } from "@/lib/environment/settings-save-follow";
 import { toastFromHostError } from "@/lib/host-error-toast";
 import { signInReadMeta } from "@/lib/auth/sign-in-moves";
+import { keepLaterAsked } from "@/lib/environment/secrets-list-asks";
 import { stampHostRpcMethod } from "@/lib/host-rpc-policy/host-method-policy-table";
 import { getConditionPollEpisodeCoordinator } from "@/lib/query/condition-poll-episode-coordinator";
 import { withHostQueryErrorBoundary } from "@/lib/query/host-query-error-boundary";
@@ -83,13 +93,15 @@ interface EnvironmentCloudQueryIdentity<
 > {
   readonly queryKey: QueryKey;
   readonly meta: Record<string, unknown> & { readonly hostRpcMethod: Method };
+  readonly structuralSharing: (held: unknown, answer: unknown) => unknown;
 }
 
 /**
  * The one place its key is built, so a caller that names the entry reads the
  * page's own. The key comes with its method stamp: TanStack keeps the options
  * of whichever reader wrote last, and the poll coordinator reads the method
- * from them, so every reader of the entry carries it.
+ * from them, so every reader of the entry carries it. So does the rule that a
+ * secrets list never gives way to one asked for earlier.
  */
 export function environmentCloudQuery<
   Method extends keyof HostRpcRegistry & string,
@@ -113,6 +125,7 @@ export function environmentCloudQuery<
       ...stampHostRpcMethod(undefined, method),
       ...signInReadMeta(viewerId, null),
     },
+    structuralSharing: keepLaterAsked,
   };
 }
 
@@ -143,11 +156,27 @@ function readOnOperation<T>(
   method: keyof HostRpcRegistry & string,
   read: (cloud: EnvironmentCloud) => Promise<T>,
 ): Promise<T> {
+  return beginEnvironmentCloudRead(
+    cloud === null ? null : () => cloud,
+    method,
+    read,
+  );
+}
+
+/**
+ * Runs one cloud `read` of `method` on the sign-in current when it begins,
+ * failing with the `HostRpcError` the host gives for `method`.
+ */
+export function beginEnvironmentCloudRead<T>(
+  source: EnvironmentCloudSource | null,
+  method: keyof HostRpcRegistry & string,
+  read: (cloud: EnvironmentCloud) => Promise<T>,
+): Promise<T> {
   return withHostQueryErrorBoundary(method, async () => {
     cloudVerdictPreflight(method)();
-    if (cloud === null) throw hostClientUnavailableError(method);
+    if (source === null) throw hostClientUnavailableError(method);
     try {
-      return await read(cloud);
+      return await read(source());
     } catch (error) {
       throw environmentCloudHostError(method, error);
     }
@@ -157,26 +186,68 @@ function readOnOperation<T>(
 /**
  * Where a write the app made is handed over: the host this surface is scoped
  * to and, when it is another computer, the app's active one, the computer a
- * person launches on next. Each answers once a read it began after the call
- * is applied, at once when it serves another environment, and a host that is
- * older, unreachable or out of time leaves the write as today.
+ * person launches on next. Nothing here waits for either.
  */
 export function useEnvironmentHandOver(): EnvironmentHandOver {
+  const handOver = useHandOverToOwnAndActive();
+  return useCallback(
+    (environmentId) => {
+      handOver(environmentId);
+    },
+    [handOver],
+  );
+}
+
+/**
+ * {@link useEnvironmentHandOver} for a save whose next step reads this
+ * surface's computer, or is refused by it until it has read the save. That
+ * computer answers once a read it began after the call is applied, at once when
+ * it serves another environment; one that is older, unreachable or out of time
+ * ends the wait. Nothing waits for the app's active one.
+ */
+export function useAwaitedEnvironmentHandOver(): AwaitedEnvironmentHandOver {
+  const handOver = useHandOverToOwnAndActive();
+  return useCallback(
+    async (environmentId) => {
+      await handOver(environmentId).own;
+    },
+    [handOver],
+  );
+}
+
+/** {@link useAwaitedEnvironmentHandOver} for a step that says what each computer did. */
+export function useHandOverAwaitingBoth(): AwaitedEnvironmentHandOver {
+  const handOver = useHandOverToOwnAndActive();
+  return useCallback(
+    async (environmentId) => {
+      const { own, active } = handOver(environmentId);
+      await Promise.all([own, active]);
+    },
+    [handOver],
+  );
+}
+
+function useHandOverToOwnAndActive(): (environmentId: string) => {
+  readonly own: Promise<boolean>;
+  readonly active: Promise<boolean>;
+} {
   const binding = useHostBinding();
   const activeHostId = useEffectiveHostId();
   return useCallback(
-    async (environmentId) => {
-      await handOverToComputerAndActive(
-        binding,
-        activeHostId,
-        {
-          client: resolveSubtreeHostClient(binding, activeHostId),
-          hostId:
-            typeof binding?.hostId === "string" ? binding.hostId : activeHostId,
-        },
+    (environmentId) => ({
+      own: handOverToHost(
+        resolveSubtreeHostClient(binding, activeHostId),
         environmentId,
-      );
-    },
+      ),
+      active: handOverToHost(
+        activeClientApartFrom(
+          typeof binding?.hostId === "string" ? binding.hostId : activeHostId,
+          binding,
+          activeHostId,
+        ),
+        environmentId,
+      ),
+    }),
     [binding, activeHostId],
   );
 }
@@ -188,50 +259,35 @@ export type ClientHandOver = (
 ) => Promise<boolean>;
 
 /**
- * {@link useEnvironmentHandOver} for a write that belongs to the list one
- * computer draws, made through that computer's `client`: it is handed to that
- * computer and, when the app's active one is another computer, to that one
- * too.
+ * {@link useAwaitedEnvironmentHandOver} for a write that belongs to the list
+ * one computer draws, made through that computer's `client`: it is handed to that
+ * computer, which answers, and when the app's active one is another computer,
+ * to that one too.
  */
 export function useHandOverFromClient(): ClientHandOver {
   const binding = useHostBinding();
   const activeHostId = useEffectiveHostId();
   return useCallback(
-    (client, environmentId) =>
-      handOverToComputerAndActive(
-        binding,
-        activeHostId,
-        { client, hostId: client.getActiveHostId() },
+    (client, environmentId) => {
+      void handOverToHost(
+        activeClientApartFrom(client.getActiveHostId(), binding, activeHostId),
         environmentId,
-      ),
+      );
+      return handOverToHost(client, environmentId);
+    },
     [binding, activeHostId],
   );
 }
 
-/**
- * Hands a write to `computer` and to the app's active host when it is another
- * computer. Answers for `computer`.
- */
-async function handOverToComputerAndActive(
+/** The app's active host, or null when it is the computer `hostId`. */
+function activeClientApartFrom(
+  hostId: string | null,
   binding: HostRuntimeBinding<HostRpcRegistry> | null,
   activeHostId: string | null,
-  computer: {
-    readonly client: HostClient<HostRpcRegistry> | null;
-    readonly hostId: string | null;
-  },
-  environmentId: string,
-): Promise<boolean> {
-  const active =
-    activeHostId === null || activeHostId === computer.hostId
-      ? null
-      : resolveNamedHostClient(binding, activeHostId);
-  const [computerRead] = await Promise.all([
-    computer.client === null
-      ? false
-      : handOverToHost(computer.client, environmentId),
-    active === null ? false : handOverToHost(active, environmentId),
-  ]);
-  return computerRead;
+): HostClient<HostRpcRegistry> | null {
+  return activeHostId === null || activeHostId === hostId
+    ? null
+    : resolveNamedHostClient(binding, activeHostId);
 }
 
 /**
@@ -241,9 +297,10 @@ async function handOverToComputerAndActive(
  * unreachable or out of time, which leaves the write as today.
  */
 async function handOverToHost(
-  client: HostClient<HostRpcRegistry>,
+  client: HostClient<HostRpcRegistry> | null,
   environmentId: string,
 ): Promise<boolean> {
+  if (client === null) return false;
   try {
     const answer = await client.request("environment.readNow", {
       environmentId,
@@ -258,12 +315,21 @@ async function handOverToHost(
 /** Call it once at the operation's start and send every request of the operation through its answer. */
 export function beginEnvironmentCloudOperation(
   source: EnvironmentCloudSource | null,
-  handOver: EnvironmentHandOver,
+  handOver: EnvironmentHandOver | AwaitedEnvironmentHandOver,
 ): EnvironmentCloudSend {
+  const send = beginFollowedEnvironmentCloudOperation(source, handOver);
+  return (method, request) => send(method, request, () => undefined);
+}
+
+/** {@link beginEnvironmentCloudOperation}, telling each send's answer as authn gives it. */
+export function beginFollowedEnvironmentCloudOperation(
+  source: EnvironmentCloudSource | null,
+  handOver: EnvironmentHandOver | AwaitedEnvironmentHandOver,
+): EnvironmentCloudFollowedSend {
   const cloud = source === null ? null : source();
-  return (method, request) =>
+  return (method, request, onAnswer) =>
     readOnOperation(cloud, method, (bound) =>
-      callEnvironmentCloud(bound, method, request, handOver),
+      callEnvironmentCloud(bound, method, request, { handOver, onAnswer }),
     );
 }
 
@@ -275,11 +341,14 @@ export type EnvironmentItemWriteForHost = (
 
 /**
  * {@link beginEnvironmentCloudOperation}'s item write, naming the computer
- * whose placement chose its environment. It is handed over as any write is.
+ * whose placement chose its environment. `onAnswer` hands the write over to
+ * that computer, and the write lasts as long as it does.
  */
 export function beginEnvironmentItemWriteForHost(
   source: EnvironmentCloudSource | null,
-  handOver: EnvironmentHandOver,
+  onAnswer: (
+    answer: ConfigurationItemWriteForHostAnswer,
+  ) => Promise<void> | void,
 ): EnvironmentItemWriteForHost {
   const cloud = source === null ? null : source();
   return (write, hostId) =>
@@ -294,7 +363,7 @@ export function beginEnvironmentItemWriteForHost(
           write,
           hostId,
         );
-        await handOver(write.request.environmentId);
+        await onAnswer(answer);
         return answer;
       },
     );
@@ -307,7 +376,8 @@ export function beginEnvironmentItemWriteForHost(
 export interface EnvironmentCloudAnswers {
   readonly hostList: (
     environmentId: string,
-  ) => Promise<EnvironmentHostListResponseV12>;
+    idleSandboxes: IdleSandboxes,
+  ) => Promise<EnvironmentHostSummaries>;
   readonly history: (
     request: EnvironmentHistoryRequest,
   ) => Promise<EnvironmentHistoryResponse>;
@@ -318,10 +388,18 @@ export function beginEnvironmentCloudAnswers(
 ): EnvironmentCloudAnswers {
   const cloud = source === null ? null : source();
   return {
-    hostList: (environmentId) =>
-      readOnOperation(cloud, "environment.host.list", (bound) =>
-        readConfigurationHostList(bound, environmentId),
-      ),
+    // Every reader of a host list sends it here, so each read is ordered
+    // against version-policy answers whichever query observer sent it.
+    hostList: async (environmentId, idleSandboxes) => {
+      const readOrder = noteHostListReadStarted();
+      const answer = await readOnOperation(
+        cloud,
+        "environment.host.list",
+        (bound) =>
+          readConfigurationHostSummaries(bound, environmentId, idleSandboxes),
+      );
+      return withAnsweredVersionPolicies(answer, readOrder);
+    },
     history: (request) =>
       readOnOperation(cloud, "environment.history", (bound) =>
         readConfigurationHistory(bound, request),
@@ -334,12 +412,21 @@ export function useEnvironmentCloudAnswers(): () => EnvironmentCloudAnswers {
   return useCallback(() => beginEnvironmentCloudAnswers(source), [source]);
 }
 
-export function useEnvironmentCloudOperation(): () => EnvironmentCloudSend {
+/** Reads `method` for one page's query, on the sign-in current when it begins. */
+type EnvironmentCloudRead = <Method extends EnvironmentCloudMethod>(
+  method: Method,
+  request: RequestOfMethod<HostRpcRegistry, Method>,
+  query: EnvironmentCloudOwnReadQuery,
+) => Promise<EnvironmentCloudResponse<Method>>;
+
+export function useEnvironmentCloudRead(): EnvironmentCloudRead {
   const source = useEnvironmentCloud();
-  const handOver = useEnvironmentHandOver();
   return useCallback(
-    () => beginEnvironmentCloudOperation(source, handOver),
-    [source, handOver],
+    (method, request, query) =>
+      beginEnvironmentCloudRead(source, method, (cloud) =>
+        readEnvironmentCloud(cloud, method, request, query),
+      ),
+    [source],
   );
 }
 
@@ -350,9 +437,7 @@ interface UseEnvironmentCloudQueryArgs<
   readonly method: Method;
   readonly params: RequestOfMethod<HostRpcRegistry, Method>;
   readonly cacheKeyIdentity: ReadonlyArray<unknown>;
-  readonly mapResponse: (
-    response: ResponseOfMethod<HostRpcRegistry, Method>,
-  ) => TData;
+  readonly mapResponse: (response: EnvironmentCloudResponse<Method>) => TData;
   readonly enabled: boolean;
   readonly poll: boolean;
 }
@@ -366,7 +451,7 @@ export function useEnvironmentCloudQuery<
 ): UseQueryResult<TData, HostRpcError> {
   const { method, params, mapResponse } = args;
   const cloud = useEnvironmentCloud();
-  const begin = useEnvironmentCloudOperation();
+  const read = useEnvironmentCloudRead();
   const viewerId = useCloudChatViewerId();
   const authorized = useAuthStore((state) =>
     authorizesCloudCapability(state.status),
@@ -379,20 +464,13 @@ export function useEnvironmentCloudQuery<
     queryOptions<TData, HostRpcError, TData>({
       ...tablePolling,
       ...environmentCloudQuery(method, params, viewerId, args.cacheKeyIdentity),
-      queryFn: async () => mapResponse(await begin()(method, params)),
+      // The context is handed on whole, so its `signal` is touched only by a
+      // read that uses it.
+      queryFn: async (query) => mapResponse(await read(method, params, query)),
       enabled:
         args.enabled && cloud !== null && viewerId.length > 0 && authorized,
     }),
   );
-}
-
-/**
- * The query an own read answers. TanStack aborts `signal` when it cancels the
- * query, and only once a read has touched `signal`: a read that never does is
- * not cancelled.
- */
-export interface EnvironmentCloudOwnReadQuery {
-  readonly signal: AbortSignal;
 }
 
 /** Keyed where a host read of `method` would be, with `params` naming the environment. */
@@ -410,6 +488,7 @@ export function useEnvironmentCloudOwnRead<
   /** A mounted review must see proposals that do not move the live revision. */
   readonly staleTime?: number;
   readonly poll?: boolean;
+  readonly cacheKeyIdentity?: readonly unknown[];
 }): UseQueryResult<TData, HostRpcError> {
   const { method, params, read } = args;
   const cloud = useEnvironmentCloud();
@@ -437,6 +516,7 @@ export function useEnvironmentCloudOwnRead<
         method,
         params,
         viewerId,
+        ...(args.cacheKeyIdentity ?? []),
       ],
       meta: {
         ...stampHostRpcMethod(undefined, method),
@@ -445,15 +525,7 @@ export function useEnvironmentCloudOwnRead<
       // The context is handed on whole, so its `signal` is touched only by a
       // read that uses it.
       queryFn: (query) =>
-        withHostQueryErrorBoundary(method, async () => {
-          cloudVerdictPreflight(method)();
-          if (cloud === null) throw hostClientUnavailableError(method);
-          try {
-            return await read(cloud(), query);
-          } catch (error) {
-            throw environmentCloudHostError(method, error);
-          }
-        }),
+        beginEnvironmentCloudRead(cloud, method, (bound) => read(bound, query)),
       enabled:
         args.enabled && cloud !== null && viewerId.length > 0 && authorized,
     }),

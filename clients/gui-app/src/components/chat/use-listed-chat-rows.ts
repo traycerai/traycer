@@ -1,6 +1,8 @@
 import { useMemo } from "react";
 import type { ReferencedAgent } from "@traycer/protocol/host/agent/reference";
 import { useEpicStore } from "@/hooks/use-epic-store";
+import { chatTitleKindIn } from "@/lib/bots-in-tasks/task-chat-census";
+import { displayTitle } from "@/lib/display-title";
 import {
   useEpicArtifactRecords,
   type EpicTreeRecord,
@@ -64,27 +66,41 @@ function chatRows(
         : undefined,
       pendingMove:
         ref.pendingMove || projectionPendingMove(chatsById, ref.chatId),
+      listedHarnessId: ref.listedHarnessId,
     });
   }
   for (const record of treeRecords) {
     if (record.type !== "chat" || !Object.hasOwn(chatsById, record.id)) {
       continue;
     }
-    const ownerUserId = chatsById[record.id].userId;
-    const held =
-      ownerUserId === null
-        ? listedChatIds.has(record.id)
-        : Object.hasOwn(refs, chatRecordKey(ownerUserId, record.id));
-    if (held) continue;
+    const chat = chatsById[record.id];
+    const ownerUserId = chat.userId;
+    if (projectionChatHeldInRefs(refs, listedChatIds, chat)) continue;
     rows.push({
       record: { ...record, type: "chat" },
       ownerUserId,
       publicId: undefined,
       projectionOwnerUserId: ownerUserId,
       pendingMove: chatsById[record.id].pendingMove,
+      // This row IS the projection's chat, so its harness is that entry's.
+      listedHarnessId: chatsById[record.id].listedHarnessId ?? null,
     });
   }
   return rows;
+}
+
+function projectionChatHeldInRefs(
+  refs: Readonly<Record<string, ChatRecordRef>>,
+  listedChatIds: ReadonlySet<string>,
+  chat: ChatProjection,
+): boolean {
+  if (chat.userId === null) return listedChatIds.has(chat.id);
+  if (chat.hostId === null || chat.hostId.length === 0) {
+    return Object.values(refs).some(
+      (ref) => ref.chatId === chat.id && ref.ownerUserId === chat.userId,
+    );
+  }
+  return Object.hasOwn(refs, chatRecordKey(chat.userId, chat.hostId, chat.id));
 }
 
 /**
@@ -114,7 +130,7 @@ function projectionPendingMove(
  * The rows chips are drawn from: {@link listedChatRows} without a chat only a
  * read by id brought, neither its row nor the projection's copy of it, so
  * the read a click starts never redraws, and so cancels, the chip it was
- * made on. The click and its checks read every row ({@link listedChatRowsIn}).
+ * made on. The click and its checks read every row ({@link listedChatRowsOf}).
  */
 export function useListedChatRows(): ReadonlyArray<ListedChatRow> {
   const treeRecords = useEpicArtifactRecords();
@@ -123,6 +139,17 @@ export function useListedChatRows(): ReadonlyArray<ListedChatRow> {
   return useMemo(
     () => chatRows(refs, chatsById, treeRecords, true),
     [refs, chatsById, treeRecords],
+  );
+}
+
+/** {@link listedChatRows} of the task as `state` stands, outside a render. */
+export function listedChatRowsOf(
+  state: OpenEpicState,
+): ReadonlyArray<ListedChatRow> {
+  return listedChatRows(
+    state.chatRecordRefs.byKey,
+    state.chats.byId,
+    chatTreeRecordsOf(state),
   );
 }
 
@@ -227,26 +254,17 @@ export function listedChipStillNamedAt(input: {
   readonly text: string;
   readonly chatId: string;
   readonly ownerUserId: string | null;
+  readonly hostId: string | null;
 }): boolean {
   const resolution = resolveAgentReference({
     referenceId: input.text,
-    chats: listedChatRowsIn(input.state),
+    chats: listedChatRowsOf(input.state),
   });
   return (
     resolution.kind === "listed-chat" &&
     resolution.chat.record.id === input.chatId &&
-    resolution.chat.ownerUserId === input.ownerUserId
-  );
-}
-
-/** {@link listedChatRows} of the task as its store stands now. */
-export function listedChatRowsIn(
-  state: OpenEpicState,
-): ReadonlyArray<ListedChatRow> {
-  return listedChatRows(
-    state.chatRecordRefs.byKey,
-    state.chats.byId,
-    chatTreeRecordsOf(state),
+    resolution.chat.ownerUserId === input.ownerUserId &&
+    (input.hostId === null || resolution.chat.record.hostId === input.hostId)
   );
 }
 
@@ -256,7 +274,7 @@ function chatTreeRecordsOf(state: OpenEpicState): EpicTreeRecord[] {
     return {
       id,
       parentId: chat.parentId,
-      name: chat.title,
+      name: displayTitle(chat.title, chatTitleKindIn(state, id)),
       type: "chat",
       status: null,
       hostId: chat.hostId ?? "",
@@ -293,7 +311,11 @@ export function listedOwnersOf(
   const held =
     chat.userId === null
       ? rows.length > 0
-      : rows.some((row) => row.ownerUserId === chat.userId);
+      : rows.some(
+          (row) =>
+            row.ownerUserId === chat.userId &&
+            (chat.hostId === null || row.hostId === chat.hostId),
+        );
   if (!held) {
     rows.push({
       ownerUserId: chat.userId,

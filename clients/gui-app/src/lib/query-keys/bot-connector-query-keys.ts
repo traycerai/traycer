@@ -34,6 +34,9 @@ function botParts(bot: ConnectorBotKey): readonly string[] {
   return [bot.taskId, bot.botOwnerKey, bot.botChatId];
 }
 
+const bindingsPrefix = ["bot-connector-settings", "bindings"] as const;
+const usagePrefix = ["bot-connector-settings", "usage"] as const;
+
 /**
  * Keys for a bot's connector settings on traycer-server. Every read is keyed
  * to the client and sign-in session it went through and the bot's full key,
@@ -41,12 +44,27 @@ function botParts(bot: ConnectorBotKey): readonly string[] {
  * answer that lands after the session moved stays under the old key.
  */
 export const botConnectorQueryKeys = {
+  bindingsPrefix,
+  usagePrefix,
+  usage: (scope: BotConnectorReadScope, environmentId: string | null) =>
+    [...usagePrefix, ...scopeParts(scope), environmentId] as const,
+  proposal: (
+    scope: BotConnectorReadScope,
+    bot: ConnectorBotKey,
+    blockId: string,
+  ) =>
+    [
+      ...bindingsPrefix,
+      ...scopeParts(scope),
+      ...botParts(bot),
+      "proposal",
+      blockId,
+    ] as const,
   bindings: (
     scope: BotConnectorReadScope,
     bot: ConnectorBotKey,
   ): readonly unknown[] => [
-    "bot-connector-settings",
-    "bindings",
+    ...bindingsPrefix,
     ...scopeParts(scope),
     ...botParts(bot),
   ],
@@ -63,6 +81,41 @@ export const botConnectorQueryKeys = {
     options.installKey,
     options.scopeKind,
   ],
+  mentions: (
+    scope: BotConnectorReadScope,
+    bot: ConnectorBotKey,
+  ): readonly unknown[] => [
+    "bot-connector-settings",
+    "mentions",
+    ...scopeParts(scope),
+    ...botParts(bot),
+  ],
+  /** Under `mentions`, so a refresh of that read also drops this one. */
+  renamedMentions: (
+    scope: BotConnectorReadScope,
+    bot: ConnectorBotKey,
+    rename: { readonly title: string; readonly at: number } | null,
+  ): readonly unknown[] => [
+    "bot-connector-settings",
+    "mentions",
+    ...scopeParts(scope),
+    ...botParts(bot),
+    "renamed",
+    rename,
+  ],
+  mentionName: (
+    scope: BotConnectorReadScope,
+    bot: ConnectorBotKey,
+    provider: string,
+    workspaceKey: string,
+  ): readonly unknown[] => [
+    "bot-connector-settings",
+    "mention-name",
+    ...scopeParts(scope),
+    ...botParts(bot),
+    provider,
+    workspaceKey,
+  ],
   channels: (
     scope: BotConnectorReadScope,
     bot: ConnectorBotKey,
@@ -72,21 +125,21 @@ export const botConnectorQueryKeys = {
     ...scopeParts(scope),
     ...botParts(bot),
   ],
+  slackApp: (
+    scope: BotConnectorReadScope,
+    bot: ConnectorBotKey,
+  ): readonly unknown[] => [
+    "bot-connector-settings",
+    "slack-app",
+    ...scopeParts(scope),
+    ...botParts(bot),
+  ],
   audience: (
     scope: BotConnectorReadScope,
     bot: ConnectorBotKey,
   ): readonly unknown[] => [
     "bot-connector-settings",
     "audience",
-    ...scopeParts(scope),
-    ...botParts(bot),
-  ],
-  picture: (
-    scope: BotConnectorReadScope,
-    bot: ConnectorBotKey,
-  ): readonly unknown[] => [
-    "bot-connector-settings",
-    "picture",
     ...scopeParts(scope),
     ...botParts(bot),
   ],
@@ -119,10 +172,33 @@ export function isBotConnectorRead(
   scope: BotConnectorReadScope,
   bot: ConnectorBotKey,
 ): boolean {
-  const owner = [...scopeParts(scope), ...botParts(bot)];
+  const owner =
+    queryKey[1] === usagePrefix[1]
+      ? scopeParts(scope)
+      : [...scopeParts(scope), ...botParts(bot)];
   return (
     queryKey[0] === "bot-connector-settings" &&
     owner.every((part, index) => queryKey[index + 2] === part)
+  );
+}
+
+/** The reads that show which GitLab projects reach a bot, for every bot. */
+export function isGitlabProjectRead(queryKey: readonly unknown[]): boolean {
+  const [area, kind] = queryKey;
+  return (
+    area === "bot-connector-settings" &&
+    (kind === "mentions" ||
+      (kind === "options" && queryKey.at(-3) === "gitlab"))
+  );
+}
+
+/** How many GitLab projects are on, in any environment. */
+export function isGitlabProjectCount(queryKey: readonly unknown[]): boolean {
+  const [area, kind] = queryKey;
+  return (
+    area === "environment" &&
+    kind === "connector-services" &&
+    queryKey.at(-1) === "gitlab-projects"
   );
 }
 
@@ -143,8 +219,24 @@ function channelWrites(scope: BotConnectorReadScope, bot: ConnectorBotKey) {
 }
 
 export const botConnectorMutationKeys = {
+  proposal: (
+    scope: BotConnectorReadScope,
+    bot: ConnectorBotKey,
+    blockId: string,
+  ) =>
+    [
+      "bot-connector-settings.proposal",
+      hashAppQueryKey(botConnectorQueryKeys.proposal(scope, bot, blockId)),
+    ] as const,
   updateChannel: channelWrites,
+  editMentionName: () => ["bot-connector-settings.editMentionName"] as const,
+  checkMentionName: () => ["bot-connector-settings.checkMentionName"] as const,
   claimTelegram: () => ["bot-connector-settings.claimTelegram"] as const,
+  writeSlackApp: (scope: BotConnectorReadScope, bot: ConnectorBotKey) =>
+    [
+      "bot-connector-settings.slackApp",
+      hashAppQueryKey(botConnectorQueryKeys.slackApp(scope, bot)),
+    ] as const,
   webhookWrites,
   createWebhook: (scope: BotConnectorReadScope, bot: ConnectorBotKey) =>
     [...webhookWrites(scope, bot), "create"] as const,

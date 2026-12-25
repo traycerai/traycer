@@ -47,85 +47,97 @@ afterEach(() => {
 });
 
 describe("a team sign-in whose row is not listed yet", () => {
-  it("waits for the row before selecting it and writing the picked colour", async () => {
-    let revision = "10";
-    const harness = await mountTeamProviders({
-      records: [],
-      revision: () => revision,
-      answerAfterRequest: () =>
-        teamAwaitLoginOutcomeAnswer({
-          kind: "signed-in",
-          profileId: "team-completed-profile",
-        }),
-    });
-    await userEvent.click(
-      await screen.findByRole("button", { name: "Add a profile" }),
-    );
-    const dialog = await screen.findByRole("dialog", { name: "Add a profile" });
-    await userEvent.click(
-      within(dialog).getByRole("button", { name: `Use color ${PICKED_COLOR}` }),
-    );
-    await userEvent.click(
-      within(dialog).getByRole("button", { name: "Sign in" }),
-    );
-
-    expect(
-      await within(dialog).findByText("Couldn't confirm sign-in."),
-    ).toBeTruthy();
-    expect(within(dialog).getByRole("button", { name: "Retry" })).toBeTruthy();
-    expect(colourWrites()).toEqual([]);
-
-    // The record lands in the cloud and moves the environment's revision.
-    teamProfileRecordHttpBoundary.items = {
-      status: 200,
-      body: {
-        items: [
-          configurationItem({
-            kind: "managed_profile",
-            key: "claude:team-completed-profile",
-            value: {
-              name: "Team account ready",
-              color: null,
-              harnessId: "claude",
-              accountIdentity: null,
-              needsLink: false,
-              enabled: true,
-            },
-            revision: 1,
+  it.each([
+    { picks: "the picked colour", picked: PICKED_COLOR },
+    // The environment gave the profile its colour: the preview is not saved.
+    { picks: "no colour when none was picked", picked: null },
+  ])(
+    "waits for the row before selecting it and writing $picks",
+    async ({ picked }) => {
+      let revision = "10";
+      const harness = await mountTeamProviders({
+        records: [],
+        revision: () => revision,
+        answerAfterRequest: () =>
+          teamAwaitLoginOutcomeAnswer({
+            kind: "signed-in",
+            profileId: "team-completed-profile",
           }),
-        ],
-      },
-    };
-    teamProfileRecordHttpBoundary.list = {
-      status: 200,
-      body: teamProfileRecordsBody([
-        teamProfileRecord({
-          profileId: "team-completed-profile",
-          harnessId: "claude",
-          name: "Team account ready",
-          readerLabel: "live",
-          kind: "oauth_code",
-        }),
-      ]),
-    };
-    revision = "11";
-    await advance(POLL_MS);
+      });
+      await userEvent.click(
+        await screen.findByRole("button", { name: "Add a profile" }),
+      );
+      const dialog = await screen.findByRole("dialog", {
+        name: "Add a profile",
+      });
+      if (picked !== null)
+        await userEvent.click(
+          within(dialog).getByRole("button", { name: `Use color ${picked}` }),
+        );
+      await userEvent.click(
+        within(dialog).getByRole("button", { name: "Sign in" }),
+      );
 
-    expect(
-      await screen.findByRole("button", {
-        name: "Claude Code profile: Team account ready",
-      }),
-    ).toBeTruthy();
-    await waitFor(() => {
-      expect(colourWrites()).toHaveLength(1);
-    });
-    const written = colourWrites()[0]?.body;
-    expect(typeof written === "string" ? written : null).toContain(
-      `"color":"${PICKED_COLOR}"`,
-    );
-    expect(harness.paramsOf("providers.startLogin")).toHaveLength(1);
-    expect(harness.paramsOf("providers.awaitLogin")).toHaveLength(2);
-  });
+      expect(
+        await within(dialog).findByText("Couldn't confirm sign-in."),
+      ).toBeTruthy();
+      expect(
+        within(dialog).getByRole("button", { name: "Retry" }),
+      ).toBeTruthy();
+      expect(colourWrites()).toEqual([]);
+
+      // The record lands in the cloud and moves the environment's revision.
+      teamProfileRecordHttpBoundary.items = {
+        status: 200,
+        body: {
+          items: [
+            configurationItem({
+              kind: "managed_profile",
+              key: "claude:team-completed-profile",
+              value: {
+                name: "Team account ready",
+                color: null,
+                harnessId: "claude",
+                accountIdentity: null,
+                needsLink: false,
+                enabled: true,
+              },
+              revision: 1,
+            }),
+          ],
+        },
+      };
+      teamProfileRecordHttpBoundary.list = {
+        status: 200,
+        body: teamProfileRecordsBody([
+          teamProfileRecord({
+            profileId: "team-completed-profile",
+            harnessId: "claude",
+            name: "Team account ready",
+            readerLabel: "live",
+            kind: "oauth_code",
+          }),
+        ]),
+      };
+      revision = "11";
+      await advance(POLL_MS);
+
+      expect(
+        await screen.findByRole("button", {
+          name: "Claude Code profile: Team account ready",
+        }),
+      ).toBeTruthy();
+      // The dialog closes once the sign-in is confirmed, after any colour write.
+      await waitFor(() => {
+        expect(screen.queryByRole("dialog")).toBeNull();
+      });
+      expect(colourWrites().map(({ body }) => body)).toEqual(
+        picked === null ? [] : [expect.stringContaining(`"color":"${picked}"`)],
+      );
+      expect(harness.paramsOf("providers.startLogin")).toHaveLength(1);
+      expect(harness.paramsOf("providers.awaitLogin")).toHaveLength(2);
+    },
+  );
 
   it.each(["Add a profile", "Sign in again"] as const)(
     "keeps %s on Not ready yet while the host answers with no profile past the old re-ask cap, and Done cancels nothing",
@@ -137,7 +149,9 @@ describe("a team sign-in whose row is not listed yet", () => {
           teamAwaitLoginOutcomeAnswer({ kind: "waiting-for-profile" }),
       });
       await userEvent.click(await screen.findByRole("button", { name: entry }));
-      const dialog = await screen.findByRole("dialog", { name: entry });
+      const dialog = await screen.findByRole("dialog", {
+        name: entry === "Add a profile" ? entry : /^Sign in to /,
+      });
       if (entry === "Add a profile")
         await userEvent.click(
           within(dialog).getByRole("button", { name: "Sign in" }),
@@ -334,5 +348,29 @@ describe("a team Switch account whose destination is not listed yet", () => {
         name: "Claude Code profile: Zelda's team account",
       }),
     ).toBeTruthy();
+  });
+});
+
+describe("the team's Add a profile dialog", () => {
+  it("previews the first color the team's profiles leave free", async () => {
+    const [first, second] = PROVIDER_PROFILE_ACCENT_COLORS;
+    // The computer it signs in on lists none of the team's profiles.
+    await mountTeamProviders({
+      records: [{ ...EXISTING, color: first }],
+      revision: () => "10",
+      answerAfterRequest: () =>
+        teamAwaitLoginOutcomeAnswer({ kind: "waiting-for-profile" }),
+    });
+
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Add a profile" }),
+    );
+    const dialog = await screen.findByRole("dialog", { name: "Add a profile" });
+
+    expect(
+      within(dialog)
+        .getByRole("button", { name: `Use color ${second}` })
+        .getAttribute("aria-pressed"),
+    ).toBe("true");
   });
 });

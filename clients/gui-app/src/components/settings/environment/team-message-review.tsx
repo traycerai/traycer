@@ -1,3 +1,4 @@
+import { SettingsPanelShell } from "@/components/settings/settings-panel-shell";
 import { useId, useState, type ReactNode } from "react";
 import {
   ENVIRONMENT_A2A_SCREENING_GUIDE_MAX_BYTES,
@@ -26,8 +27,7 @@ import {
 } from "@/hooks/environment/team/use-a2a-screening-policy-query";
 import { useBoundedRead } from "@/hooks/environment/team/use-bounded-read";
 import { environmentReadData } from "@/hooks/environment/environment-read-data";
-import { messageReviewEditorSupported } from "@/lib/a2a-review/message-review-gate";
-import { openA2aReviewQueue } from "@/lib/a2a-review/open-a2a-review-queue";
+import { InlineReviewQueue } from "@/components/a2a-review/a2a-review-queue-dialog";
 import { useConfigurationSource } from "./configuration-source";
 import { ConfigurationConflict } from "./configuration-conflict";
 import { ConfigurationReadFailed } from "./team-read-failed";
@@ -61,9 +61,9 @@ const MODE_DESCRIPTION: Readonly<Record<EnvironmentA2aScreeningMode, string>> =
 const utf8 = new TextEncoder();
 
 /**
- * A team environment's message review, for its current Admins: Human review
- * or Auto, and the team's optional Judge instructions. The editor belongs to
- * one verified session in one environment: a sign-out, another account, the
+ * A team's review queue and its policy
+ * editor, for current Admins with a verified session. The editor belongs to
+ * one session in one environment: a sign-out, another account, the
  * same account signed in again, a regained cloud verdict, or another
  * environment starts it with nothing from before, and a write still in flight
  * answers nothing into it. The session's own reads, polls and token
@@ -72,14 +72,25 @@ const utf8 = new TextEncoder();
 export function TeamMessageReview(): ReactNode {
   const source = useConfigurationSource();
   const session = useVerifiedSession();
-  if (
-    !messageReviewEditorSupported() ||
-    session === null ||
-    source.kind !== "pool" ||
-    source.configuration !== "team" ||
-    source.effectiveRole !== "admin"
-  )
-    return null;
+  if (source.kind !== "pool" || source.configuration !== "team")
+    return (
+      <SettingsPanelShell
+        title="Message review"
+        description="Choose a team to review its messages."
+      >
+        {null}
+      </SettingsPanelShell>
+    );
+  if (session === null) return null;
+  if (source.effectiveRole !== "admin")
+    return (
+      <SettingsPanelShell
+        title="Message review"
+        description="Only team admins can review messages."
+      >
+        {null}
+      </SettingsPanelShell>
+    );
   return (
     <MessageReviewBlock
       key={JSON.stringify([session, source.environmentId])}
@@ -283,9 +294,16 @@ function MessageReviewBlock(props: {
       <ConfigurationReadFailed page="message review" onRetry={read.retry} />
     );
   return (
-    <MessageReviewSection environmentId={environmentId}>
-      {body}
-    </MessageReviewSection>
+    <SettingsPanelShell
+      title="Message review"
+      wide
+      bodyClassName="flex flex-col gap-5 overflow-visible rounded-none border-none bg-transparent"
+    >
+      <div className="flex flex-col gap-4 rounded-xl border border-border/60 bg-card/40 p-4 @container">
+        {body}
+      </div>
+      <InlineReviewQueue environmentId={environmentId} />
+    </SettingsPanelShell>
   );
 }
 
@@ -340,48 +358,52 @@ function MessageReviewEditor(props: {
   return (
     <>
       {state.conflict ? <ConfigurationConflict changedBy={null} /> : null}
-      <div className="flex flex-col gap-2">
-        <SettingsSegmentedControl
-          value={policy.mode}
-          options={modeOptions(policy.mode, props.canChooseAuto)}
-          ariaLabel="Message review"
-          disabled={pending}
-          onChange={(mode) => send(policy.revision, { kind: "mode", mode })}
-        />
-        {pending && mutation.variables.change.kind === "mode" ? (
-          <span
-            role="status"
-            className="flex items-center gap-1 text-ui-xs text-muted-foreground"
-          >
-            <MutedAgentSpinner />
-            Saving review mode…
-          </span>
-        ) : null}
-        <p className="text-ui-xs text-muted-foreground">
-          {MODE_DESCRIPTION[policy.mode]}
-        </p>
-        {props.canChooseAuto ? null : (
+      <div className="grid gap-4 @3xl:grid-cols-[minmax(0,1fr)_minmax(0,2fr)]">
+        <div className="flex flex-col gap-2">
+          <SettingsSegmentedControl
+            value={policy.mode}
+            options={modeOptions(policy.mode, props.canChooseAuto)}
+            ariaLabel="Message review"
+            disabled={pending}
+            onChange={(mode) => send(policy.revision, { kind: "mode", mode })}
+          />
+          {pending && mutation.variables.change.kind === "mode" ? (
+            <span
+              role="status"
+              className="flex items-center gap-1 text-ui-xs text-muted-foreground"
+            >
+              <MutedAgentSpinner />
+              Saving review mode…
+            </span>
+          ) : null}
           <p className="text-ui-xs text-muted-foreground">
-            Auto isn't available to turn on right now.
+            {MODE_DESCRIPTION[policy.mode]}
           </p>
-        )}
+          {props.canChooseAuto ? null : (
+            <p className="text-ui-xs text-muted-foreground">
+              Auto isn't available to turn on right now.
+            </p>
+          )}
+        </div>
+        <InstructionsField
+          view={view}
+          pending={pending}
+          saving={savingInstructions}
+          canReset={policy.guide !== null}
+          onChange={(text) =>
+            setState((current) => ({
+              ...current,
+              draft: editedDraft(policy, current.draft, text),
+            }))
+          }
+          onSave={() =>
+            send(view.revision, { kind: "guide", guide: view.text })
+          }
+          onReset={() =>
+            setResetting({ revision: policy.revision, guide: policy.guide })
+          }
+        />
       </div>
-      <InstructionsField
-        view={view}
-        pending={pending}
-        saving={savingInstructions}
-        canReset={policy.guide !== null}
-        onChange={(text) =>
-          setState((current) => ({
-            ...current,
-            draft: editedDraft(policy, current.draft, text),
-          }))
-        }
-        onSave={() => send(view.revision, { kind: "guide", guide: view.text })}
-        onReset={() =>
-          setResetting({ revision: policy.revision, guide: policy.guide })
-        }
-      />
       <UnsavedInstructions text={state.unsaved} />
       {state.issue === null ? null : (
         <p role="status" className="text-ui-sm text-muted-foreground">
@@ -483,37 +505,5 @@ function UnsavedInstructions(props: {
         data-testid="team-message-review-unsaved"
       />
     </div>
-  );
-}
-
-function MessageReviewSection(props: {
-  readonly environmentId: string;
-  readonly children: ReactNode;
-}): ReactNode {
-  return (
-    <section
-      className="flex flex-col gap-3"
-      aria-labelledby="team-message-review-heading"
-    >
-      <div className="flex items-baseline justify-between gap-2">
-        <h2 id="team-message-review-heading" className="text-ui-sm font-medium">
-          Message review
-        </h2>
-        <Button
-          type="button"
-          variant="link"
-          size="inline"
-          onClick={() =>
-            openA2aReviewQueue({
-              hostId: null,
-              environmentId: props.environmentId,
-            })
-          }
-        >
-          Open review queue
-        </Button>
-      </div>
-      {props.children}
-    </section>
   );
 }

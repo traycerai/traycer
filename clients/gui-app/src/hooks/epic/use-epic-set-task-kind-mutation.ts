@@ -5,34 +5,45 @@ import type { SetTaskKindRequest } from "@traycer/protocol/host/epic/task-kind";
 import { useHostMutation } from "@/hooks/host/use-host-query";
 import { useHostBinding, type HostRpcRegistry } from "@/lib/host";
 import { resolveNamedHostClient } from "@/lib/host/binding-host-client";
+import type { ListedTaskKind } from "@/lib/epics/listed-task-kind";
 import { toastFromHostError } from "@/lib/host-error-toast";
 import {
   cloudEpicTasksQueryKeyMatchesScope,
+  epicListPinnedQueryKeyMatchesScope,
   epicTaskContextsQueryKeyMatchesScope,
+  markCloudEpicTasksResettingInvalidationForScope,
 } from "@/lib/cloud-epic-tasks-query/cache";
 import { isTaskListReadKey } from "@/lib/query-keys/host-query-keys";
+import { noteHistoryConfirmedWrite } from "@/lib/view-replica/history-replica";
+import { notePinnedConfirmedWrite } from "@/lib/view-replica/pinned-replica";
 import { useAuthStore } from "@/stores/auth/auth-store";
 
 /** The request, plus the host that serves the task. */
 export interface SetTaskKindVariables extends SetTaskKindRequest {
+  readonly kind: ListedTaskKind;
   readonly hostId: string;
 }
 
 /**
  * Refetch every task list the person holds, and every read of `epicId` on
- * its own. A task's kind decides where it is listed and how it is drawn, and
- * a read before the write still names the old one.
+ * its own. A task's kind (or its owner, after a move) decides where it is
+ * listed and how it is drawn, and a read before the write still names the
+ * old one.
  */
-function invalidateTaskListsAfterKindChange(
+export function invalidateTaskListsAfterTaskChange(
   queryClient: QueryClient,
+  userId: string | null,
   epicId: string,
 ): void {
-  const userId = useAuthStore.getState().profile?.userId ?? null;
   if (userId === null) return;
+  noteHistoryConfirmedWrite(userId);
+  notePinnedConfirmedWrite(userId);
   const scope = { hostId: null, userId };
+  markCloudEpicTasksResettingInvalidationForScope(queryClient, scope);
   void queryClient.invalidateQueries({
     predicate: (query) =>
       cloudEpicTasksQueryKeyMatchesScope(query.queryKey, scope) ||
+      epicListPinnedQueryKeyMatchesScope(query.queryKey, scope) ||
       (epicTaskContextsQueryKeyMatchesScope(query.queryKey, scope) &&
         readsTask(query.queryKey, epicId)),
   });
@@ -55,7 +66,7 @@ function readsTask(queryKey: readonly unknown[], epicId: string): boolean {
 }
 
 /** What a failed change of kind says, by the kind asked for. */
-function setTaskKindFailed(kind: SetTaskKindRequest["kind"]): string {
+function setTaskKindFailed(kind: ListedTaskKind): string {
   return kind === "factory"
     ? "Couldn't make this task a factory."
     : "Couldn't make this factory a task.";
@@ -78,7 +89,7 @@ export function useEpicSetTaskKind() {
   return useHostMutation<
     HostRpcRegistry,
     "epic.setTaskKind",
-    unknown,
+    string | null,
     SetTaskKindVariables
   >({
     client: clientForVariables,
@@ -89,8 +100,16 @@ export function useEpicSetTaskKind() {
       appearance,
     }),
     options: {
-      onSuccess: (_data, variables) => {
-        invalidateTaskListsAfterKindChange(queryClient, variables.epicId);
+      onMutate: () => {
+        const auth = useAuthStore.getState();
+        return auth.profile?.userId ?? auth.contextMetadata?.userId ?? null;
+      },
+      onSuccess: (_data, variables, userId) => {
+        invalidateTaskListsAfterTaskChange(
+          queryClient,
+          userId,
+          variables.epicId,
+        );
       },
       onError: (error, variables) => {
         const failed = setTaskKindFailed(variables.kind);

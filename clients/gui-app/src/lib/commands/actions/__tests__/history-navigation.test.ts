@@ -18,6 +18,7 @@ import {
   getOpenEpicRegistry,
   handleHostIds,
 } from "@/lib/registries/epic-session-registry";
+import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 import {
   openStoreForTest,
   type OpenedStoreForTest,
@@ -43,6 +44,11 @@ import {
 import { prepareAgentDelete } from "@/lib/epics/prepare-agent-delete";
 import { commitPlainTerminalDeletion } from "@/lib/terminals/plain-terminal-presentation-invalidation";
 import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
+import {
+  cacheChatSession,
+  holdsCachedChatSession,
+} from "@/lib/registries/__tests__/cached-chat-session-fixture";
+import { __getChatSessionRegistryForTests } from "@/lib/registries/chat-session-registry";
 
 const VIEWER_USER_ID = "viewer-a";
 
@@ -104,7 +110,7 @@ function bindActiveHost(): string {
 
 /** A chat tile ref bound to the active host - the only ref kind the cloud-known
  * exemption applies to. */
-function chatRef(hostId: string): EpicNodeRef {
+function chatRef(hostId: string): EpicArtifactRef {
   return {
     id: "chat-a",
     instanceId: "inst-chat-a",
@@ -1597,6 +1603,15 @@ describe("back and forward over a closed chat tile and its removal facts", () =>
     readonly cloudList: CloudListState;
   }
 
+  /** The viewer's copy of `chatId` on `hostId`, as the stream retracted it. */
+  function retractedOn(
+    hostId: string,
+    chatId: string,
+    reason: "deleted" | "revoked",
+  ): OpenEpicState["chatRetractions"] {
+    return { [chatId]: { [hostId]: { [VIEWER_USER_ID]: reason } } };
+  }
+
   /** Closes a chat tile, gives its task `seeding`, and goes back onto it. */
   function goBackOntoClosedChat(
     seeding: Seeding,
@@ -1662,7 +1677,13 @@ describe("back and forward over a closed chat tile and its removal facts", () =>
 
   it("keeps the payload of a retracted chat while the cloud list has not answered, under whole coverage", () => {
     const { tabId, chat } = goBackOntoClosedChat((handle, chatId) => {
-      handle.store.setState({ chatRetractions: { [chatId]: "deleted" } });
+      handle.store.setState({
+        chatRetractions: retractedOn(
+          mockLocalHostEntry.hostId,
+          chatId,
+          "deleted",
+        ),
+      });
     }, "unanswered");
 
     expect(requirePreviewTabId(tabId)).toBe(chat.instanceId);
@@ -1691,7 +1712,11 @@ describe("back and forward over a closed chat tile and its removal facts", () =>
     const { tabId, chat } = goBackOntoClosedChat((handle, chatId) => {
       handle.store.setState({
         chatListCoverage: "unarchived",
-        chatRetractions: { [chatId]: "revoked" },
+        chatRetractions: retractedOn(
+          mockLocalHostEntry.hostId,
+          chatId,
+          "revoked",
+        ),
       });
     }, "unanswered");
 
@@ -1702,7 +1727,11 @@ describe("back and forward over a closed chat tile and its removal facts", () =>
     const { tabId, chat } = goBackOntoClosedChat((handle, chatId) => {
       handle.store.setState({
         chatListCoverage: "unarchived",
-        chatRetractions: { [chatId]: "deleted" },
+        chatRetractions: retractedOn(
+          mockLocalHostEntry.hostId,
+          chatId,
+          "deleted",
+        ),
       });
     }, "answered-with-row");
 
@@ -1739,7 +1768,7 @@ describe("back and forward over a closed chat tile and its removal facts", () =>
       seeding: (handle, chatId) => {
         handle.store.setState({
           chatListCoverage: "unarchived",
-          chatRetractions: { [chatId]: "deleted" },
+          chatRetractions: retractedOn("host-elsewhere", chatId, "deleted"),
           confirmedChatDeletions: [
             {
               ownerUserId: VIEWER_USER_ID,
@@ -1763,7 +1792,11 @@ describe("back and forward over a closed chat tile and its removal facts", () =>
       seeding: (handle, chatId) => {
         handle.store.setState({
           chatListCoverage: "unarchived",
-          chatRetractions: { [chatId]: "deleted" },
+          chatRetractions: retractedOn(
+            mockLocalHostEntry.hostId,
+            chatId,
+            "deleted",
+          ),
         });
       },
       cloudList: "unanswered",
@@ -1780,7 +1813,11 @@ describe("back and forward over a closed chat tile and its removal facts", () =>
       seeding: (handle, chatId) => {
         handle.store.setState({
           chatListCoverage: "unarchived",
-          chatRetractions: { [chatId]: "revoked" },
+          chatRetractions: retractedOn(
+            mockLocalHostEntry.hostId,
+            chatId,
+            "revoked",
+          ),
         });
       },
       cloudList: "unanswered",
@@ -1840,27 +1877,32 @@ describe("back and forward over a closed chat tile and its removal facts", () =>
       .closeCanvasTab(tabId, requirePaneId(tabId), chat.instanceId);
 
     // A row for the chat arrives, which ends the absent answer.
-    handle.store.getState().applyChatRecordDelta({
-      kind: "upsert",
-      epicId: "e1",
-      record: {
-        chatId: chat.id,
-        ownerUserId: VIEWER_USER_ID,
-        originHostId: hostId,
-        title: "Chat A",
-        isTitleEditedByUser: false,
-        parentChatId: null,
-        createdAt: 1,
-        updatedAt: 2,
-        archived: false,
-        archivedAt: null,
-        runSettingsSummary: "claude",
-        revision: 1,
-        visibility: "private",
-        origin: "own",
-        pendingMove: false,
+    handle.store.getState().applyChatRecordDeltas([
+      {
+        kind: "upsert",
+        epicId: "e1",
+        record: {
+          chatId: chat.id,
+          ownerUserId: VIEWER_USER_ID,
+          originHostId: hostId,
+          title: "Chat A",
+          isTitleEditedByUser: false,
+          parentChatId: null,
+          createdAt: 1,
+          updatedAt: 2,
+          archived: false,
+          archivedAt: null,
+          runSettingsSummary: "claude",
+          revision: 1,
+          visibility: "private",
+          origin: "own",
+          pendingMove: false,
+          publicId: null,
+          ownerEpoch: 0,
+          parentKind: "none",
+        },
       },
-    });
+    ]);
     expect(handle.store.getState().absentIds.size).toBe(0);
 
     // A list answer issued after every push leaves the row out, which drops
@@ -1903,7 +1945,7 @@ describe("back and forward over a closed chat tile and its removal facts", () =>
     });
     handle.store.setState({
       chatListCoverage: "unarchived",
-      chatRetractions: { [chat.id]: "deleted" },
+      chatRetractions: retractedOn(hostId, chat.id, "deleted"),
       confirmedChatDeletions: [
         { ownerUserId: VIEWER_USER_ID, originHostId: hostId, chatId: chat.id },
       ],
@@ -2182,7 +2224,6 @@ describe("back and forward over a closed chat tile and its removal facts", () =>
         {
           hostStamp: "host-a",
           ownerIdentityKey: "owner-a",
-          editsTransferredToReplacement: false,
         },
       );
 
@@ -2193,5 +2234,81 @@ describe("back and forward over a closed chat tile and its removal facts", () =>
       expect(getOpenEpicRegistry().park("e1")).toBe(true);
       expect(releasedChatListCoverage("e1", VIEWER_USER_ID)).toBe("whole");
     });
+  });
+});
+
+describe("goBack — a closed chat tile whose bot moved computers", () => {
+  afterEach(() => {
+    __getChatSessionRegistryForTests().disposeAll();
+  });
+
+  /** Opens then closes the viewer's chat, and steps back onto its entry. */
+  function goBackOntoMovedChat(meanwhile: (tabId: string) => void): {
+    readonly tabId: string;
+    readonly closed: EpicArtifactRef;
+  } {
+    const hostId = bindActiveHost();
+    const closed = { ...chatRef(hostId), ownerUserId: VIEWER_USER_ID };
+    const store = useEpicCanvasStore.getState();
+    const tabId = store.openEpicTab("e1", "Task");
+    store.openTileInTab(tabId, closed);
+    const paneId = requirePaneId(tabId);
+    store.closeCanvasTab(tabId, paneId, closed.instanceId);
+    seedCloudChatList(hostId, [cloudRow(closed.id, true, "host-new")]);
+    meanwhile(tabId);
+
+    const landing = nestedHref("e1", tabId, paneId, closed.instanceId);
+    const history = seedPersistentHistory([landing, `/epics/e1/${tabId}`], 1);
+    vi.spyOn(history, "go").mockImplementation(() => {});
+    goBack({ history });
+    return { tabId, closed };
+  }
+
+  it("restores it on the new computer under a fresh instance, forgetting the old one", () => {
+    const { tabId, closed } = goBackOntoMovedChat(() => {});
+
+    const restoredId = requirePreviewTabId(tabId);
+    expect(restoredId).not.toBe(closed.instanceId);
+    expect(tileByContentId(tabId, closed.id)).toEqual({
+      ...closed,
+      instanceId: restoredId,
+      hostId: "host-new",
+    });
+    expect(
+      useEpicCanvasStore.getState().closedTilePayloadsByTabId[tabId]?.[
+        closed.instanceId
+      ],
+    ).toBeUndefined();
+  });
+
+  it("ends the new computer's stale refusal from an earlier move", () => {
+    const destination = { epicId: "e1", chatId: "chat-a", hostId: "host-new" };
+
+    goBackOntoMovedChat(() => {
+      cacheChatSession(destination, "CHAT_NOT_VISIBLE");
+    });
+
+    expect(holdsCachedChatSession(destination)).toBe(false);
+  });
+
+  it("goes to the tab already open on the new computer rather than adding one", () => {
+    const current: EpicArtifactRef = {
+      ...chatRef("host-new"),
+      instanceId: "inst-chat-current",
+      ownerUserId: VIEWER_USER_ID,
+    };
+    const { tabId } = goBackOntoMovedChat((openTabId) => {
+      const store = useEpicCanvasStore.getState();
+      store.openTileInTab(openTabId, current);
+      store.openTileInTab(openTabId, SPEC_A);
+    });
+
+    const canvas = useEpicCanvasStore.getState().canvasByTabId[tabId];
+    const pane = findPaneById(canvas?.root ?? null, requirePaneId(tabId));
+    expect(pane?.tabInstanceIds).toEqual([
+      current.instanceId,
+      SPEC_A.instanceId,
+    ]);
+    expect(pane?.activeTabId).toBe(current.instanceId);
   });
 });

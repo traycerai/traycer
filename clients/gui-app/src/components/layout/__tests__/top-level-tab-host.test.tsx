@@ -1,4 +1,11 @@
-import { use, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import {
+  memo,
+  use,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import type { UseNavigateResult } from "@tanstack/react-router";
 import type { InterviewQuestion } from "@traycer/protocol/persistence/epic/schemas";
 import {
@@ -37,6 +44,7 @@ import {
   MAX_RETAINED_TOP_LEVEL_SURFACES,
   TopLevelTabHost,
 } from "@/components/layout/top-level-tab-host";
+import { TabSurfaceActivityContext } from "@/components/layout/tab-surface-activity-context";
 import { ROUTE_PENDING_MS } from "@/components/loading/route-pending-screen";
 import {
   HostReadinessControllerContext,
@@ -107,6 +115,7 @@ import {
 import { tabResolveIntent } from "@/stores/tabs/registry";
 import { resetTileSurfaceMembershipForTesting } from "@/components/epic-canvas/surface-host/tile-surface-membership";
 import { buildSyntheticTileSurfaceEnvironment } from "@/components/epic-canvas/surface-host/__tests__/synthetic-tile-surface-fixture";
+import { actPastEvictionFrameAndTask } from "@/components/epic-canvas/surface-host/__tests__/evicted-surface-hold-fixture";
 import { useSurfaceActivity } from "@/components/home/composer/surface-activity-hooks";
 import { registerComposerFocus } from "@/lib/composer/composer-focus-registry";
 import {
@@ -140,6 +149,9 @@ const hostedSurfaceBodyTestState = vi.hoisted(() => ({
 const epicSurfaceExtraTestState = vi.hoisted(() => ({
   render: null as ((tabId: string) => ReactNode) | null,
 }));
+const composerDraws = vi.hoisted(() =>
+  vi.fn<(draftId: string | null) => void>(),
+);
 const deferredTabBodyImports = vi.hoisted(() => ({
   history: {
     hold: false,
@@ -278,6 +290,7 @@ vi.mock(
 );
 vi.mock("@/components/home/composer/landing-composer", () => ({
   LandingComposer: (props: { readonly draftId: string | null }) => {
+    composerDraws(props.draftId);
     const active = useSurfaceActivity();
     const isPaneFocusedNow = usePaneFocusProbe();
     const ref = useRef<HTMLButtonElement | null>(null);
@@ -585,6 +598,32 @@ function setSingle(ref: TabRef, refs: ReadonlyArray<TabRef>) {
   }));
 }
 
+interface ActivityCommit {
+  readonly tabId: string;
+  readonly visible: boolean;
+  readonly focused: boolean;
+  /** What the tab's own mount says in the same commit. */
+  readonly mountFocused: string | undefined;
+}
+
+/** Commits only when the activity its tab is handed changes. */
+const ActivityReader = memo(function ActivityReader(props: {
+  readonly tabId: string;
+  readonly onCommit: (commit: ActivityCommit) => void;
+}) {
+  const { tabId, onCommit } = props;
+  const { visible, focused } = use(TabSurfaceActivityContext);
+  useLayoutEffect(() => {
+    onCommit({
+      tabId,
+      visible,
+      focused,
+      mountFocused: surfaceRef({ kind: "epic", id: tabId }).dataset.focused,
+    });
+  });
+  return null;
+});
+
 describe("<TopLevelTabHost />", () => {
   // The draft tab kind renders through TWO chained `React.lazy()` boundaries
   // (`draft-surface-provider` wrapping `landing-draft-surface`), each a real
@@ -733,6 +772,86 @@ describe("<TopLevelTabHost />", () => {
     expect(screen.getByTestId("epic-surface-content-epic-a")).toBeTruthy();
   });
 
+  describe("the activity each mounted tab reads", () => {
+    let commits: ActivityCommit[] = [];
+
+    beforeEach(() => {
+      commits = [];
+      const onCommit = (commit: ActivityCommit): void => {
+        commits.push(commit);
+      };
+      epicSurfaceExtraTestState.render = (tabId) => (
+        <ActivityReader tabId={tabId} onCommit={onCommit} />
+      );
+    });
+
+    afterEach(() => {
+      epicSurfaceExtraTestState.render = null;
+    });
+
+    it("wakes the tab left and the tab shown on a switch, and no other mounted tab", () => {
+      const refs = [EPIC_A, EPIC_B, EPIC_C];
+      seedSources(refs);
+      setSingle(EPIC_A, refs);
+      render(<TopLevelTabHost />);
+      act(() => setSingle(EPIC_B, refs));
+      act(() => setSingle(EPIC_C, refs));
+      expect(surfaceRef(EPIC_A)).toBeTruthy();
+      commits = [];
+
+      act(() => setSingle(EPIC_B, refs));
+
+      expect(
+        commits.toSorted((a, b) => a.tabId.localeCompare(b.tabId)),
+      ).toEqual([
+        { tabId: "epic-b", visible: true, focused: true, mountFocused: "true" },
+        {
+          tabId: "epic-c",
+          visible: false,
+          focused: false,
+          mountFocused: "false",
+        },
+      ]);
+    });
+
+    it("draws a hidden Start page on no switch between two others, and draws it as it is shown", () => {
+      const refs = [EPIC_A, EPIC_B, DRAFT_A];
+      seedSources(refs);
+      setSingle(DRAFT_A, refs);
+      render(<TopLevelTabHost />);
+      act(() => setSingle(EPIC_A, refs));
+      act(() => setSingle(EPIC_B, refs));
+      composerDraws.mockClear();
+
+      act(() => setSingle(EPIC_A, refs));
+      expect(composerDraws).not.toHaveBeenCalled();
+
+      act(() => setSingle(DRAFT_A, refs));
+      expect(composerDraws).toHaveBeenCalledWith(DRAFT_A.id);
+    });
+
+    it("tells a split side it lost focus in the commit that moves the focus", () => {
+      seedSources([EPIC_A, EPIC_B]);
+      setSplit(EPIC_A, EPIC_B, "left");
+      render(<TopLevelTabHost />);
+      commits = [];
+
+      act(() => setSplit(EPIC_A, EPIC_B, "right"));
+
+      expect(
+        commits.toSorted((a, b) => a.tabId.localeCompare(b.tabId)),
+      ).toEqual([
+        {
+          tabId: "epic-a",
+          visible: true,
+          focused: false,
+          mountFocused: "false",
+        },
+        { tabId: "epic-b", visible: true, focused: true, mountFocused: "true" },
+      ]);
+    });
+  });
+
   it("keeps split partner keys mounted while swapping their slots", () => {
     seedSources([EPIC_A, DRAFT_A]);
     setSplit(EPIC_A, DRAFT_A, "left");
@@ -867,50 +986,57 @@ describe("<TopLevelTabHost />", () => {
     render(<TopLevelTabHost />);
 
     const evictedBody = await screen.findByTestId("epic-surface-body-epic-a");
-    refs.slice(1).forEach((ref) => {
-      act(() => setSingle(ref, refs));
-    });
+    vi.useFakeTimers();
+    try {
+      refs.slice(1).forEach((ref) => {
+        act(() => setSingle(ref, refs));
+      });
 
-    await waitFor(() => {
+      // The press that evicts epic-a decides it; the unmount waits for the
+      // first frame after the press and the task it posts.
+      expect(screen.getByTestId("epic-surface-body-epic-a")).toBe(evictedBody);
+      actPastEvictionFrameAndTask();
       expect(screen.queryByTestId("epic-surface-body-epic-a")).toBeNull();
-    });
 
-    act(() => setSingle(EPIC_A, refs));
+      act(() => setSingle(EPIC_A, refs));
 
-    await waitFor(() => {
       expect(screen.getByTestId("epic-surface-body-epic-a")).not.toBe(
         evictedBody,
       );
-    });
+      act(() => {
+        useTabsStore.setState((state) => ({
+          ...state,
+          items: [
+            {
+              kind: "split",
+              id: "chooser",
+              left: { kind: "tab", ref: EPIC_A },
+              right: { kind: "empty" },
+              focusedSide: "right",
+              routeBackingSide: "left",
+              leftRatio: 0.5,
+            },
+            ...refs
+              .filter((ref) => ref !== EPIC_A)
+              .map((ref) => ({
+                kind: "tab" as const,
+                id: `tab:${ref.kind}:${ref.id}`,
+                ref,
+              })),
+          ],
+          activeItemId: "chooser",
+          stripOrder: refs,
+        }));
+      });
 
-    act(() => {
-      useTabsStore.setState((state) => ({
-        ...state,
-        items: [
-          {
-            kind: "split",
-            id: "chooser",
-            left: { kind: "tab", ref: EPIC_A },
-            right: { kind: "empty" },
-            focusedSide: "right",
-            routeBackingSide: "left",
-            leftRatio: 0.5,
-          },
-          ...refs
-            .filter((ref) => ref !== EPIC_A)
-            .map((ref) => ({
-              kind: "tab" as const,
-              id: `tab:${ref.kind}:${ref.id}`,
-              ref,
-            })),
-        ],
-        activeItemId: "chooser",
-        stripOrder: refs,
-      }));
-    });
-
-    expect(screen.getByTestId("top-level-fillable-slot-right")).not.toBeNull();
-    expect(screen.getAllByTestId(/^top-level-surface-/)).toHaveLength(5);
+      expect(
+        screen.getByTestId("top-level-fillable-slot-right"),
+      ).not.toBeNull();
+      actPastEvictionFrameAndTask();
+      expect(screen.getAllByTestId(/^top-level-surface-/)).toHaveLength(5);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   // A tab locked while it is dragged over an empty split slot must stop the

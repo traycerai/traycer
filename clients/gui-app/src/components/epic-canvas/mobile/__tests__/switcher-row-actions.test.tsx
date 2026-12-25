@@ -87,6 +87,24 @@ vi.mock("@/hooks/epic/use-epic-export-artifacts-mutation", () => ({
   useEpicExportArtifacts,
 }));
 
+const indexedExportCalls = vi.hoisted(() => ({ count: 0 }));
+
+vi.mock("@/hooks/epic/use-index-artifact-export", async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import("@/hooks/epic/use-index-artifact-export")
+    >();
+  return {
+    ...actual,
+    useIndexArtifactExport: (
+      ...args: Parameters<typeof actual.useIndexArtifactExport>
+    ) => {
+      indexedExportCalls.count += 1;
+      return actual.useIndexArtifactExport(...args);
+    },
+  };
+});
+
 vi.mock("@/hooks/epic/use-epic-chat-mutations", () => ({
   useEpicDeleteChat: () => ({ mutate: deleteChatMutate, isPending: false }),
   useEpicRenameChat: () => ({
@@ -248,6 +266,7 @@ describe("SwitcherRowActions chat delete", () => {
         kind="chat"
         nodeId={NODE_ID}
         name="Shared agent"
+        pressHandle={null}
       />,
       { wrapper: Wrapper },
     );
@@ -278,6 +297,7 @@ describe("SwitcherRowActions chat controls when the owner's computer cannot take
         kind="chat"
         nodeId={NODE_ID}
         name="Shared agent"
+        pressHandle={null}
       />,
       { wrapper: Wrapper },
     );
@@ -436,6 +456,7 @@ describe("artifact export", () => {
         kind="artifact"
         nodeId={ARTIFACT_NODE_ID}
         name="Artifact One"
+        pressHandle={null}
       />,
       { wrapper: Wrapper },
     );
@@ -508,6 +529,7 @@ describe("artifact export", () => {
         kind="artifact"
         nodeId={ARTIFACT_NODE_ID}
         name="Artifact One"
+        pressHandle={null}
       />,
       { wrapper: Wrapper },
     );
@@ -540,6 +562,7 @@ describe("artifact export", () => {
         kind="artifact"
         nodeId={ARTIFACT_NODE_ID}
         name="Artifact One"
+        pressHandle={null}
       />,
       { wrapper: Wrapper },
     );
@@ -568,6 +591,7 @@ describe("artifact export", () => {
         kind="artifact"
         nodeId={ARTIFACT_NODE_ID}
         name="Artifact One"
+        pressHandle={null}
       />,
       { wrapper: Wrapper },
     );
@@ -579,7 +603,9 @@ describe("artifact export", () => {
     expect(document.activeElement).toBe(items[0]);
   });
 
-  it("has no export items on a chat row", () => {
+  it("has no export items on a chat row, and mounts neither exporter for it", () => {
+    useEpicExportArtifacts.mockClear();
+    indexedExportCalls.count = 0;
     render(
       <SwitcherRowActions
         epicId={EPIC_ID}
@@ -587,6 +613,7 @@ describe("artifact export", () => {
         kind="chat"
         nodeId={NODE_ID}
         name="Shared agent"
+        pressHandle={null}
       />,
       { wrapper: Wrapper },
     );
@@ -599,11 +626,16 @@ describe("artifact export", () => {
       screen.queryByTestId(`switcher-export-markdown-${NODE_ID}`),
     ).toBeNull();
     expect(screen.queryByTestId(`switcher-export-pdf-${NODE_ID}`)).toBeNull();
+    expect(useEpicExportArtifacts).not.toHaveBeenCalled();
+    expect(indexedExportCalls.count).toBe(0);
   });
 
   it("keeps the artifact menu without a role, with export enabled and Rename disabled", () => {
     // A stored viewer seat is retired and decodes to no role at all.
-    handle.store.setState({ permissionRole: null });
+    handle.store.setState({
+      permissionRole: null,
+      confirmedPermissionRole: null,
+    });
 
     render(
       <SwitcherRowActions
@@ -612,6 +644,7 @@ describe("artifact export", () => {
         kind="artifact"
         nodeId={ARTIFACT_NODE_ID}
         name="Artifact One"
+        pressHandle={null}
       />,
       { wrapper: Wrapper },
     );
@@ -644,6 +677,7 @@ describe("artifact export", () => {
           kind="artifact"
           nodeId={ARTIFACT_NODE_ID}
           name="Artifact One"
+          pressHandle={null}
         />,
         { wrapper: Wrapper },
       );
@@ -683,6 +717,7 @@ describe("artifact rename while the field becomes busy", () => {
         kind="artifact"
         nodeId={ARTIFACT_NODE_ID}
         name="Artifact One"
+        pressHandle={null}
       />,
       { wrapper: Wrapper },
     );
@@ -815,6 +850,7 @@ describe("delete disclosure", () => {
         kind={kind}
         nodeId={nodeId}
         name="Row"
+        pressHandle={null}
       />,
       { wrapper: Wrapper },
     );
@@ -1026,6 +1062,7 @@ it("submits the switcher delete witness for a pool parent with a moved child", a
             kind="artifact"
             nodeId={ARTIFACT_NODE_ID}
             name="Original artifact title"
+            pressHandle={null}
           />
         </EpicSessionContext.Provider>
       </QueryClientProvider>,

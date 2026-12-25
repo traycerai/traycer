@@ -124,6 +124,8 @@ vi.mock("@/hooks/epic/use-epic-attach-environment-mutation", () => ({
 }));
 
 vi.mock("@/hooks/host/use-host-query", () => ({
+  useHostQueryEntryHash: () => "host-query-entry",
+  useHostQueryWithResponseMap: () => ({ data: undefined }),
   useHostQuery: () => ({ data: undefined }),
 }));
 

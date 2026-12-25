@@ -23,13 +23,16 @@ import {
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { hostRpcRegistry } from "@traycer/protocol/host/index";
-import type { EnvironmentStatusResponseV13 } from "@traycer/protocol/host/environment-schemas";
+import type { EnvironmentStatusResponseV14 } from "@traycer/protocol/host/environment-schemas";
 import type { EnvironmentHostBinding } from "@traycer/protocol/host/environment/contracts";
 import type { HostRpcRegistry } from "@/lib/host";
 import type { HostScopeOption } from "@/components/settings/host-scope/host-scope-model";
 import { localPickerRow } from "@/components/settings/environment/environment-picker-model";
 import type { LocalPickerRow } from "@/components/settings/environment/environment-picker-model";
 import { queryKeys } from "@/lib/query-keys";
+import { useHostEntryResolution } from "@/components/settings/host-scope/use-settings-host-entry";
+import { readCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
+import { hostEnvironmentBindingQueryKey } from "@/hooks/environment/use-host-environment-bindings-query";
 
 const harness = vi.hoisted(() => ({
   hosts: [] as HostScopeOption[],
@@ -43,6 +46,7 @@ const harness = vi.hoisted(() => ({
   personalMembershipHostIds: [] as string[],
   teamMembershipHostIds: [] as string[],
   bindingRequests: [] as string[],
+  retryFailedBindings: vi.fn(),
   membershipState: "ready" as "ready" | "loading" | "failed",
   defaultPick: { kind: "personal" } as EnvironmentPick,
 }));
@@ -81,7 +85,6 @@ vi.mock(
         : harness.personalMembershipHostIds
       ).map((hostId) => ({ hostId, name: `Name ${hostId}` })),
       state: harness.membershipState,
-      collisions: [],
       retry: () => undefined,
       thisComputerUnread: false,
       readFailed: false,
@@ -92,7 +95,6 @@ vi.mock(
         state: "ready" as const,
         thisComputerUnread: false,
         readFailed: false,
-        collisions: [],
         retry: () => undefined,
       }),
       useHostsRunningConfiguration: membership,
@@ -121,59 +123,66 @@ vi.mock(
     }),
   }),
 );
-vi.mock("@/hooks/environment/use-host-environment-bindings-query", () => ({
-  useHostEnvironmentBindings: (hostIds: readonly string[]) => {
-    harness.bindingRequests.push(...hostIds);
-    return {
-      byHostId: new Map<string, EnvironmentHostBinding>([
-        ...(harness.bindingHostId === null
-          ? []
-          : [
-              [
-                harness.bindingHostId,
-                {
-                  hostId: harness.bindingHostId,
-                  explicit: true,
-                  environment: {
-                    environmentId: "team-sandbox",
-                    ownerKind: "organization",
-                    ownerId: "fixture-team",
-                    roomId: "team-room",
-                    label: "Team",
+vi.mock(
+  "@/hooks/environment/use-host-environment-bindings-query",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@/hooks/environment/use-host-environment-bindings-query")
+    >()),
+    useHostEnvironmentBindings: (hostIds: readonly string[]) => {
+      harness.bindingRequests.push(...hostIds);
+      return {
+        byHostId: new Map<string, EnvironmentHostBinding>([
+          ...(harness.bindingHostId === null
+            ? []
+            : [
+                [
+                  harness.bindingHostId,
+                  {
+                    hostId: harness.bindingHostId,
+                    explicit: true,
+                    environment: {
+                      environmentId: "team-sandbox",
+                      ownerKind: "organization",
+                      ownerId: "fixture-team",
+                      roomId: "team-room",
+                      label: "Team",
+                    },
+                    enrolledByUserId: null,
+                    canUnbind: false,
                   },
-                  enrolledByUserId: null,
-                  canUnbind: false,
-                },
-              ] as const,
-            ]),
-        ...harness.resolvedBindingHostIds
-          .filter((hostId) => hostId !== harness.bindingHostId)
-          .map(
-            (hostId) =>
-              [
-                hostId,
-                {
+                ] as const,
+              ]),
+          ...harness.resolvedBindingHostIds
+            .filter((hostId) => hostId !== harness.bindingHostId)
+            .map(
+              (hostId) =>
+                [
                   hostId,
-                  explicit: false,
-                  environment: {
-                    environmentId: "personal",
-                    ownerKind: "user",
-                    ownerId: "fixture-owner",
-                    roomId: "personal-room",
-                    label: "Personal",
+                  {
+                    hostId,
+                    explicit: false,
+                    environment: {
+                      environmentId: "personal",
+                      ownerKind: "user",
+                      ownerId: "fixture-owner",
+                      roomId: "personal-room",
+                      label: "Personal",
+                    },
+                    enrolledByUserId: null,
+                    canUnbind: false,
                   },
-                  enrolledByUserId: null,
-                  canUnbind: false,
-                },
-              ] as const,
-          ),
-      ]),
-      ownSettingsHostIds: [],
-      failedHostIds: [],
-      retryFailed: () => undefined,
-    };
-  },
-}));
+                ] as const,
+            ),
+        ]),
+        ownSettingsHostIds: [],
+        failedHostIds: [],
+        accountByHostId: new Map(),
+        retryFailed: harness.retryFailedBindings,
+      };
+    },
+  }),
+);
 vi.mock("@/lib/host", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/host")>();
   return { ...actual, useHostClient: () => entryClient };
@@ -242,11 +251,8 @@ vi.mock("@/hooks/environment/use-environment-list-query", () => ({
 }));
 let entryClient: HostClient<HostRpcRegistry>;
 
-import {
-  hostScopeFixture,
-  hostScopeOptionFixture,
-} from "@/components/settings/host-scope/host-scope-fixture";
-import { EnvironmentPicker } from "@/components/settings/environment-picker";
+import { hostScopeOptionFixture } from "@/components/settings/host-scope/host-scope-fixture";
+import { EnvironmentsPage } from "@/components/settings/environments/environments-page";
 import {
   useHostScope,
   type SettingsHostScope,
@@ -322,6 +328,7 @@ function targetOption(
       kind === "sandbox"
         ? {
             state: "awake",
+            registryState: "awake",
             frozen: false,
             summary: null,
             ownerKind: "unknown",
@@ -410,6 +417,7 @@ async function neverReadOfflineOutcome(
   rendered.unmount();
   useSettingsHostScopeStore.getState().reset();
   harness.bindingRequests = [];
+  harness.retryFailedBindings.mockReset();
   return outcome;
 }
 
@@ -548,7 +556,7 @@ describe("Settings entry host resolution", () => {
       isLocalMachine: false,
     };
     const { rendered, queryClient } = requestEntry(target);
-    const statusRead = Promise.withResolvers<EnvironmentStatusResponseV13>();
+    const statusRead = Promise.withResolvers<EnvironmentStatusResponseV14>();
     const queryKey = queryKeys.hostMethod<
       HostRpcRegistry,
       "environment.status"
@@ -1341,10 +1349,10 @@ describe("Settings entry host resolution", () => {
       const { rendered, queryClient } = requestEntry(target);
       const reads = {
         count: 0,
-        answer: null as EnvironmentStatusResponseV13 | null,
+        answer: null as EnvironmentStatusResponseV14 | null,
         hold: null as Promise<void> | null,
       };
-      const read = (): Promise<EnvironmentStatusResponseV13> =>
+      const read = (): Promise<EnvironmentStatusResponseV14> =>
         queryClient.fetchQuery(
           queryOptions({
             queryKey: queryKeys.hostMethod<
@@ -1616,7 +1624,7 @@ describe("Settings entry host resolution", () => {
       entryClient = makeClient();
       const target = targetOption("retained-status", "local");
       const { rendered, queryClient } = requestEntry(target);
-      const retry = Promise.withResolvers<EnvironmentStatusResponseV13>();
+      const retry = Promise.withResolvers<EnvironmentStatusResponseV14>();
       const oldStatus = environmentStatusFixture({});
       const queryKey = queryKeys.hostMethod<
         HostRpcRegistry,
@@ -1683,7 +1691,7 @@ describe("Settings entry host resolution", () => {
       const target = targetOption("offline-computer", "remote");
       const expected = await neverReadOfflineOutcome(target);
       const { rendered, queryClient } = requestEntry(target);
-      const retry = Promise.withResolvers<EnvironmentStatusResponseV13>();
+      const retry = Promise.withResolvers<EnvironmentStatusResponseV14>();
       const queryKey = queryKeys.hostMethod<
         HostRpcRegistry,
         "environment.status"
@@ -1808,6 +1816,45 @@ describe("Settings entry host resolution", () => {
     );
   });
 
+  it("retries failed bindings, and reads this one again, when an abandoned resolution is retried", async () => {
+    entryClient = makeClient();
+    const target = {
+      ...targetOption("not-a-member", "remote"),
+      isLocalMachine: false,
+    };
+    harness.hosts = [target];
+    harness.answeredStatusHostIds = [target.hostId];
+    harness.resolvedBindingHostIds = [target.hostId];
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const readBinding = vi.fn(() => Promise.resolve("binding"));
+    await queryClient.fetchQuery(
+      queryOptions({
+        queryKey: hostEnvironmentBindingQueryKey(
+          target.hostId,
+          readCloudChatViewerId(),
+        ),
+        queryFn: readBinding,
+      }),
+    );
+    const rendered = renderHook(() => useHostEntryResolution(target.hostId), {
+      wrapper: ({ children }: { readonly children: ReactNode }) => (
+        <QueryClientProvider client={queryClient}>
+          {children}
+        </QueryClientProvider>
+      ),
+    });
+    await waitFor(() =>
+      expect(rendered.result.current.outcome?.kind).toBe("abandon"),
+    );
+
+    act(() => rendered.result.current.retry());
+
+    await waitFor(() => expect(readBinding).toHaveBeenCalledTimes(2));
+    expect(harness.retryFailedBindings).toHaveBeenCalledOnce();
+  });
+
   it.each([
     ["loading", true, false, false],
     ["failed", false, true, true],
@@ -1853,22 +1900,12 @@ describe("Settings entry host resolution after a later pick in the sidebar", () 
     );
     render(
       <QueryClientProvider client={queryClient}>
-        <EnvironmentPicker
-          scope={hostScopeFixture({
-            hosts: [target, spare],
-            host: target,
-            activeHostId: "ambient",
-          })}
-        />
+        <EnvironmentsPage />
       </QueryClientProvider>,
     );
 
-    fireEvent.pointerDown(screen.getByTestId("environment-picker-trigger"), {
-      button: 0,
-      ctrlKey: false,
-      pointerType: "mouse",
-    });
-    fireEvent.click(screen.getByTestId("environment-picker-local-spare"));
+    fireEvent.click(screen.getByTestId("environments-row-local-spare"));
+    fireEvent.click(screen.getByTestId("environments-open-settings"));
     const sparePick = {
       kind: "local",
       hostId: "spare",

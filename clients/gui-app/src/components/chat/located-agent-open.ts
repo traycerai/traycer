@@ -12,13 +12,15 @@ import {
   publicIdsEqual,
 } from "@/lib/chats/chat-open-expectations";
 import {
-  chatAbsenceFact,
   chatRemovalFact,
   chatRemovalStateOf,
   NO_CLOUD_EVIDENCE,
-  removalOutranksPresence,
 } from "@/lib/chats/chat-removal-fact";
-import type { OpenEpicState } from "@/stores/epics/open-epic/store";
+import type { ArtifactRecord } from "@/stores/epics/open-epic/artifact-record";
+import type {
+  OpenEpicState,
+  OpenEpicStoreHandle,
+} from "@/stores/epics/open-epic/store";
 import { listedOwnersOf } from "./use-listed-chat-rows";
 
 export { AGENT_NOT_IDENTIFIED_NOTICE } from "@/lib/chats/address-open-notices";
@@ -57,9 +59,9 @@ export function sameAgentAddress(
  * keyed by the bare chat id. A string, so a store selector can return it.
  *
  * `pending`: no collision is known, but the task has not said what holds the
- * id: it lists only unarchived chats and has no row of it and no removal
- * fact for this agent. It never authorizes an open: a check waits on it, as a
- * read by id answers, or refuses.
+ * id: its index lane has not answered whether an artifact does, or it lists
+ * only unarchived chats and has no row of it ({@link agentChatUnanswered}).
+ * It never authorizes an open: a check waits on what is missing, or refuses.
  */
 export type ListedAgentMatch =
   | "absent"
@@ -69,33 +71,45 @@ export type ListedAgentMatch =
   | "pending";
 
 /**
+ * Whether the task cannot say if it holds this agent's chat: it lists only
+ * unarchived chats, has no row under the chat id, and holds no removal of it
+ * at this owner and host nor a read by id that found none. A read by id
+ * answers it.
+ */
+export function agentChatUnanswered(
+  state: OpenEpicState,
+  agent: Pick<ReferencedAgent, "identity" | "ownerHostId">,
+): boolean {
+  const { chatId, ownerUserId } = agent.identity;
+  return (
+    state.chatListCoverage === "unarchived" &&
+    listedOwnersOf(state, chatId).length === 0 &&
+    chatRemovalFact(
+      chatRemovalStateOf(state),
+      { chatId, ownerUserId, hostId: agent.ownerHostId },
+      NO_CLOUD_EVIDENCE,
+    ) === null
+  );
+}
+
+/**
  * `fallbackHostId` is the host a projection chat without its own `hostId` is
- * served from. While the task lists only unarchived chats, a chat id with no
- * row is `absent` only on an own delete of this agent's owner and host, or on
- * a read by id that found no chat of the id. A retraction names a bare id,
- * which another host or owner can share, so it decides no such match.
+ * served from. `pinned` is the record of the chat id the task's index lane
+ * answers (`OpenEpicStoreHandle.pinnedArtifactRecordIn`), `null` where the
+ * projection holds every artifact: only a live one collides, and one not
+ * answered yet leaves the match `pending` unless the chat rows collide.
  */
 export function listedAgentMatch(
   state: OpenEpicState,
   agent: Pick<ReferencedAgent, "identity" | "ownerHostId" | "publicId">,
   fallbackHostId: string,
+  pinned: ArtifactRecord | null,
 ): ListedAgentMatch {
   const { chatId, ownerUserId } = agent.identity;
+  // A collision the projection already shows refuses whatever the lane says.
   if (Object.hasOwn(state.artifacts.byId, chatId)) return "collides";
+  if (pinned?.state === "live") return "collides";
   const rows = listedOwnersOf(state, chatId);
-  if (rows.length === 0) {
-    if (state.chatListCoverage === "whole") return "absent";
-    const removal = chatRemovalStateOf(state);
-    return removalOutranksPresence(
-      chatRemovalFact(
-        removal,
-        { chatId, ownerUserId, hostId: agent.ownerHostId },
-        NO_CLOUD_EVIDENCE,
-      ),
-    ) || chatAbsenceFact(removal, chatId, NO_CLOUD_EVIDENCE) !== null
-      ? "absent"
-      : "pending";
-  }
   const sameAddress = rows.every(
     (row) =>
       row.ownerUserId === ownerUserId &&
@@ -103,6 +117,10 @@ export function listedAgentMatch(
       !row.pendingMove,
   );
   if (!sameAddress) return "collides";
+  if (pinned?.state === "pending") return "pending";
+  if (rows.length === 0) {
+    return agentChatUnanswered(state, agent) ? "pending" : "absent";
+  }
   const publicId = agent.publicId;
   return publicId !== null &&
     rows.some(
@@ -112,6 +130,24 @@ export function listedAgentMatch(
     )
     ? "public-id-changed"
     : "same";
+}
+
+/**
+ * {@link listedAgentMatch} in `handle`'s task now: its store's state, and the
+ * record its index lane answers for the chat id against that same state.
+ */
+export function listedAgentMatchIn(
+  handle: OpenEpicStoreHandle,
+  agent: Pick<ReferencedAgent, "identity" | "ownerHostId" | "publicId">,
+  fallbackHostId: string,
+): ListedAgentMatch {
+  const state = handle.store.getState();
+  return listedAgentMatch(
+    state,
+    agent,
+    fallbackHostId,
+    handle.pinnedArtifactRecordIn(state, agent.identity.chatId),
+  );
 }
 
 /**

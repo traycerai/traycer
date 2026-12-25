@@ -3,7 +3,7 @@ import {
   useQuery,
   type UseQueryResult,
 } from "@tanstack/react-query";
-import type { HostListResponse } from "@traycer/protocol/host/host-status";
+import type { RegisteredHostList } from "@traycer-clients/shared/host-client/remote-fetcher";
 import type { AuthService } from "@/lib/auth/auth-service";
 import { signInReadMeta } from "@/lib/auth/sign-in-moves";
 import { useHostBinding } from "@/lib/host";
@@ -39,13 +39,13 @@ function registeredHostsQueryOptions(
     // No host-runtime binding yet (auth still booting, or a surface rendered
     // outside the provider) — disable and hold an empty result rather than
     // throw, so host surfaces can render their signed-out state anywhere.
-    return queryOptions<HostListResponse | null>({
+    return queryOptions<RegisteredHostList | null>({
       queryKey: authQueryKeys.registeredHostsMissing(),
       queryFn: () => Promise.resolve(null),
       enabled: false,
     });
   }
-  return queryOptions<HostListResponse | null>({
+  return queryOptions<RegisteredHostList | null>({
     queryKey: authQueryKeys.registeredHosts(auth, userId),
     meta: signInReadMeta(userId, null),
     // An ambient reader: this query runs on a poll, on focus, and on mount,
@@ -90,7 +90,7 @@ function registeredHostsQueryOptions(
  * A surface that genuinely renders liveness opts in with
  * {@link useRegisteredHostsPollLiveness}.
  */
-export function useRegisteredHosts(): UseQueryResult<HostListResponse | null> {
+export function useRegisteredHosts(): UseQueryResult<RegisteredHostList | null> {
   const binding = useHostBinding();
   const auth = binding === null ? null : binding.auth;
   const signedIn = useAuthStore((s) => s.status === "signed-in");

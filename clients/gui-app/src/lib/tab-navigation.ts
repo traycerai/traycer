@@ -79,9 +79,20 @@ import {
   noteSystemModalRequest,
 } from "@/stores/tabs/system-tab-modal-bridge";
 import { useHistorySearchStore } from "@/stores/home/history-search-store";
-import { parseHistorySearch } from "@/lib/history-search";
-import { parseHistoryScope } from "@/lib/history-scope";
-import { armHistoryModalScope } from "@/lib/history-scope-handoff";
+import { appliedClearCount } from "@/lib/persist/preference-storage";
+import {
+  clearHistorySearchParams,
+  historySearchToParams,
+  parseHistorySearch,
+} from "@/lib/history-search";
+import {
+  historyStamp,
+  isStaleHistory,
+  type HistoryStamp,
+} from "@/lib/history-search-admission";
+import { revealSandboxesSetup } from "@/lib/settings-search/reveal-sandboxes-setup";
+import { useHostsPageStore } from "@/stores/settings/hosts-page-store";
+import { openRetiredLayout } from "@/stores/settings/appearance-page-store";
 import { useSettingsSectionStore } from "@/stores/tabs/settings-section-store";
 
 export {
@@ -96,6 +107,8 @@ export {
   openExactEpicTabIntent,
   openEpicTabIntent,
   openPhaseMigrationIntent,
+  promoteHistoryTabIntent,
+  promoteSettingsTabIntent,
   resourceEpicTabIntent,
   settingsTabIntent,
   type EpicPostResolvePreparation,
@@ -106,6 +119,10 @@ export {
 
 type NavigateFn = UseNavigateResult<string>;
 type HistoryAction = "PUSH" | "REPLACE" | "BACK" | "FORWARD" | "GO";
+
+function isHistoryStepAction(action: HistoryAction): boolean {
+  return action === "BACK" || action === "FORWARD" || action === "GO";
+}
 type CorrectionKind = "repair-replace" | "external-replace" | "landing-replace";
 
 export type TabNavigationDestination =
@@ -182,6 +199,7 @@ interface PendingNavigation {
   readonly expectedRef: TabRef | null;
   readonly intent: TabNavigationIntent | null;
   readonly routeOptions: NavigateOptions;
+  readonly historyOriginStamp: HistoryStamp | null;
   readonly activation: CoordinatedTabActivation | null;
   readonly preparedSwap: PreparedDraftSwap | null;
   readonly preparedPair: PreparedPairRestore | null;
@@ -221,6 +239,7 @@ interface CorrectionRequest {
   readonly kind: CorrectionKind;
   readonly attempt: 0 | 1;
   readonly correctionKey: string;
+  readonly historyOriginStamp: HistoryStamp | null | undefined;
 }
 
 const HISTORY_ENVELOPE_KEY = "__traycerTabNavigation";
@@ -418,12 +437,13 @@ function isLandingPath(pathname: string): boolean {
  * `pathname` shows REPLACES it with the page beneath and the modal over that,
  * instead of opening over it: the phone's Settings and History pages, the
  * landing, and the signed-out quit surface handing off once admitted are no
- * page to keep under the modal.
+ * page to keep under the modal. A Settings or History tab the person opened
+ * (`systemTabHeldAsTab`) is a page like any other.
  */
 export function systemModalReplacesPath(pathname: string): boolean {
   return (
-    isSettingsPath(pathname) ||
-    isHistoryPath(pathname) ||
+    (isSettingsPath(pathname) && !systemTabHeldAsTab("settings")) ||
+    (isHistoryPath(pathname) && !systemTabHeldAsTab("history")) ||
     isLandingPath(pathname) ||
     pathname === "/when-you-quit"
   );
@@ -582,14 +602,37 @@ function currentBackingMatches(destination: TabNavigationDestination): boolean {
   return ref !== null && tabRefKey(ref) === destination.refKey;
 }
 
+function hasHistoryStamp(
+  location: { readonly state: unknown } | undefined,
+): boolean {
+  return (
+    location !== undefined &&
+    isRecord(location.state) &&
+    "historySearchScope" in location.state
+  );
+}
+
+function originHistoryStamp(
+  intent: TabNavigationIntent | null,
+  routeOptions: NavigateOptions,
+): HistoryStamp | null {
+  return intent?.kind === "history" || routeOptions.to === "/epics"
+    ? historyStamp()
+    : null;
+}
+
 function applyEnvelope(
   options: NavigateOptions,
   envelope: TabNavigationEnvelope,
+  originStamp: HistoryStamp | null,
 ): NavigateOptions {
+  const stamp =
+    options.to === "/epics" ? (originStamp ?? historyStamp()) : undefined;
   return {
     ...options,
     state: (previous) => ({
       ...previous,
+      ...(stamp ?? {}),
       [HISTORY_ENVELOPE_KEY]: envelope,
     }),
   };
@@ -620,10 +663,28 @@ export function systemModalsShowAsModals(): boolean {
 }
 
 /**
+ * Whether this window holds the `kind` tab the person opened from its modal
+ * ("Open as a tab"). That tab is `kind`'s form on every width: opening `kind`
+ * selects it, and its route shows it rather than the modal.
+ */
+export function systemTabHeldAsTab(kind: SystemModalKind): boolean {
+  return useTabsStore.getState().systemTabs[kind]?.openedAsTab === true;
+}
+
+/**
+ * Whether opening `kind` shows its modal: modals show
+ * (`systemModalsShowAsModals`) and the person has not opened `kind` as a tab
+ * (`systemTabHeldAsTab`).
+ */
+export function systemShowsAsModal(kind: SystemModalKind): boolean {
+  return systemModalsShowAsModals() && !systemTabHeldAsTab(kind);
+}
+
+/**
  * Removes the `kind` tab, a split's pane included (the split collapses to its
- * other side): a wide window shows Settings and History only as modals, so a
- * page of either it still holds (restored from an earlier build or from the
- * phone width) is dropped.
+ * other side): a wide window shows Settings and History as modals, so a page
+ * of either it still holds (restored from the phone width, or from a gated
+ * startup) is dropped. Never called for a tab the person opened as one.
  */
 export function dropSystemTab(kind: SystemModalKind): void {
   if (!tabCommandCoordinator.closeRef({ kind, id: kind }))
@@ -638,10 +699,10 @@ const SYSTEM_MODAL_FLAG = {
 } as const satisfies Record<SystemModalKind, SystemOverlayParamKey>;
 
 function onlySystemOverlayChanged(
-  previous: TabNavigationLocation,
+  previous: TabNavigationLocation | null,
   next: TabNavigationLocation,
 ): boolean {
-  if (previous.pathname !== next.pathname) return false;
+  if (previous?.pathname !== next.pathname) return false;
   const before = parseSystemTabOverlayView(previous.search);
   const after = parseSystemTabOverlayView(next.search);
   if (
@@ -680,7 +741,7 @@ function withSystemModal(
 
 /**
  * Sets what the modal replacing the Settings or History page at `location`
- * shows (Settings' section; History's search and scope), and returns which
+ * shows (Settings' section; History's search), and returns which
  * modal that is. Done before any navigation, so what the page itself keeps as
  * it unmounts (History's typed but unwritten query) lands after it.
  */
@@ -688,13 +749,34 @@ export function prepareSystemPageModal(
   location: TabNavigationLocation,
 ): SystemModalKind {
   if (isHistoryPath(location.pathname)) {
-    seedHistoryModalFrom(location.search);
+    seedHistoryModalFrom(
+      isStaleHistory(location, undefined) ? undefined : location.search,
+    );
     return "history";
   }
   useSettingsSectionStore
     .getState()
     .setSection(settingsSectionFromPath(location.pathname));
   return "settings";
+}
+
+/**
+ * Selects the tab a retired settings page became. Both the phone page and the
+ * wide-window modal start at its committed redirect. Internal activations
+ * spread the previous entry's state, so neither those nor a history step should
+ * replay its one-shot tab hint.
+ */
+function applyRetiredSectionHint(location: TabNavigationLocation): void {
+  const { pathname, state } = location;
+  if (!isRecord(state) || HISTORY_ENVELOPE_KEY in state) return;
+  if (pathname === "/settings/sandboxes" && state.retiredMachineSetup === true)
+    revealSandboxesSetup();
+  if (pathname !== "/settings/host") return;
+  const tab = state.retiredHostTab;
+  if (tab !== "diagnostics") return;
+  const hosts = useHostsPageStore.getState();
+  hosts.selectTab(tab);
+  if (isMobileViewport()) hosts.openMobileDetail();
 }
 
 /** The system modal `search` has open, if any. */
@@ -708,17 +790,20 @@ function openSystemModal(
 }
 
 /**
- * A `/epics` link's search and scope, carried into the History modal: the page
- * reads them from its URL, the modal from its store. A link with none keeps
- * the search the modal remembers.
+ * A `/epics` link's search, carried into the History modal: the page reads it
+ * from its URL, the modal from its store. A link with none, or with only the
+ * retired `historyScope`, keeps the search the modal remembers.
  */
 function seedHistoryModalFrom(
   search: Readonly<Record<string, unknown>> | undefined,
 ): void {
   const params = search ?? {};
-  if (Object.keys(params).some((key) => key.startsWith("history")))
-    useHistorySearchStore.setState({ search: parseHistorySearch(params) });
-  armHistoryModalScope(parseHistoryScope(params));
+  if (
+    Object.keys(params).some(
+      (key) => key.startsWith("history") && key !== "historyScope",
+    )
+  )
+    useHistorySearchStore.getState().update(parseHistorySearch(params));
 }
 
 /** The search a navigation with `search` lands on, from `prev`. */
@@ -733,14 +818,22 @@ function routeSearch(
 }
 
 function systemActivationTarget(
-  intent: Extract<TabNavigationIntent, { kind: "history" | "settings" }>,
+  intent: Extract<
+    TabActivationIntent,
+    {
+      kind: "history" | "settings" | "promote-settings" | "promote-history";
+    }
+  >,
 ): CoordinatedTabActivationTarget {
-  if (intent.kind === "history") {
+  if (intent.kind === "history" || intent.kind === "promote-history") {
     return {
       kind: "system",
       systemKind: "history",
       name: DEFAULT_HISTORY_TAB_NAME,
       lastPath: "/epics",
+      ...(intent.kind === "promote-history"
+        ? { openedAsTab: true as const }
+        : {}),
     };
   }
   return {
@@ -748,6 +841,9 @@ function systemActivationTarget(
     systemKind: "settings",
     name: DEFAULT_SETTINGS_TAB_NAME,
     lastPath: `/settings/${intent.section}`,
+    ...(intent.kind === "promote-settings"
+      ? { openedAsTab: true as const }
+      : {}),
   };
 }
 
@@ -770,9 +866,12 @@ export class TabNavigationController {
   private navigator: NavigateFn | null = null;
   private queuedActivation: QueuedActivation | null = null;
   private queuedExternal: QueuedExternal | null = null;
+  /** Set around a rewrite of the current entry's state, which is no visit. */
+  private rewritingEntry = false;
   private resolutionFailure: TabNavigationResolutionFailure | null = null;
   private readonly pending = new Map<string, PendingNavigation>();
   private readonly latestRouteByRef = new Map<string, RepairRoute>();
+  private stopHistoryClears: (() => void) | undefined;
   private readonly correctionKeys = new Set<string>();
   private readonly failureListeners = new Set<() => void>();
   private readonly hydrationListeners = new Set<() => void>();
@@ -871,6 +970,7 @@ export class TabNavigationController {
       expectedRef: focusedRef,
       intent: canonical,
       routeOptions,
+      historyOriginStamp: originHistoryStamp(canonical, routeOptions),
       activation: null,
       preparedSwap: null,
       preparedPair: {
@@ -894,12 +994,15 @@ export class TabNavigationController {
     action: HistoryAction,
     navigate: NavigateFn,
   ): void {
+    if (isHistoryPath(location.pathname) && isStaleHistory(location, undefined))
+      return;
     this.navigator = navigate;
     const previous = this.currentLocation;
     this.currentLocation = location;
     this.clearResolutionFailureFor(location);
     const key = locationKey(location.state);
     this.lastObservedKey = key;
+    if (this.rewritingEntry) return;
 
     if (!this.hydrationReady) {
       this.establishExternalAuthority();
@@ -912,7 +1015,7 @@ export class TabNavigationController {
       return;
     }
 
-    if (action === "BACK" || action === "FORWARD" || action === "GO") {
+    if (isHistoryStepAction(action)) {
       this.establishExternalAuthority();
       // The one caller that is a STEP: the user moved through their own
       // history. Every other path into the resolver is the app arriving
@@ -926,9 +1029,7 @@ export class TabNavigationController {
     // Opening or closing a system modal over the page changes only its flag:
     // the page, its tab and the focused pane stay what they were, so the
     // commit is not a visit to resolve.
-    if (previous !== null && onlySystemOverlayChanged(previous, location)) {
-      return;
-    }
+    if (onlySystemOverlayChanged(previous, location)) return;
 
     // Bookkeeping commits carry no activation envelope, so they must be told
     // apart BEFORE the external split - and a bookkeeping replace of an entry
@@ -978,6 +1079,23 @@ export class TabNavigationController {
     this.resolveExternalLocation(location, false, false, navigate);
   }
 
+  /** Clears pre-replay history tracking when the restored route replaces the startup entry. */
+  noteRestoredRouteReplay(): void {
+    this.lastObservedKey = null;
+    this.queuedExternal = null;
+  }
+
+  private hasPreHydrationNavigationAt(
+    location: TabNavigationLocation,
+  ): boolean {
+    return (
+      !this.hydrationReady &&
+      this.queuedExternal !== null &&
+      !this.queuedExternal.preserveStartupFocus &&
+      sameQueuedLocation(this.queuedExternal, location)
+    );
+  }
+
   synchronizeInitialLocation(): void {
     const location = this.readCurrentLocation();
     const navigate = this.navigator;
@@ -986,7 +1104,9 @@ export class TabNavigationController {
     const previousKey = this.lastObservedKey;
     const synchronizationOnly =
       previousKey !== null && key !== null && previousKey === key;
-    const preserveStartupFocus = previousKey === null || synchronizationOnly;
+    const preserveStartupFocus =
+      (previousKey === null || synchronizationOnly) &&
+      !this.hasPreHydrationNavigationAt(location);
     this.currentLocation = location;
     this.lastObservedKey = key;
     if (!this.hydrationReady) {
@@ -1112,6 +1232,8 @@ export class TabNavigationController {
     this.queuedExternal = null;
     this.resolutionFailure = null;
     this.pending.clear();
+    this.stopHistoryClears?.();
+    this.stopHistoryClears = undefined;
     this.latestRouteByRef.clear();
     this.correctionKeys.clear();
     this.notifyFailureListeners();
@@ -1181,6 +1303,7 @@ export class TabNavigationController {
       expectedRef: activation.ref,
       intent,
       routeOptions,
+      historyOriginStamp: originHistoryStamp(intent, routeOptions),
       activation,
       preparedSwap: null,
       preparedPair: null,
@@ -1230,7 +1353,12 @@ export class TabNavigationController {
         name: intent.name,
       };
     }
-    if (intent.kind === "history" || intent.kind === "settings") {
+    if (
+      intent.kind === "history" ||
+      intent.kind === "settings" ||
+      intent.kind === "promote-settings" ||
+      intent.kind === "promote-history"
+    ) {
       return systemActivationTarget(intent);
     }
     if (intent.kind === "home") return { kind: "home" };
@@ -1268,6 +1396,14 @@ export class TabNavigationController {
         nestedFocus: requested.includeNestedFocus ? nestedFocus : null,
       });
     }
+    if (requested.kind === "promote-settings") {
+      return ref.kind === "settings"
+        ? settingsTabIntent(requested.section)
+        : null;
+    }
+    if (requested.kind === "promote-history") {
+      return ref.kind === "history" ? historyTabIntent() : null;
+    }
     if (requested.kind === "open-phase-migration") {
       if (ref.kind !== "epic") return null;
       return existingEpicTabIntentWithNestedFocus({
@@ -1297,10 +1433,20 @@ export class TabNavigationController {
     ref: TabRef,
     requestedSearch: TabNavigationOptions["search"],
   ): TabNavigationOptions["search"] {
-    const rememberedHistorySearch =
+    const committedHistorySearch =
       intent.kind === "history"
         ? this.latestRouteByRef.get(tabRefKey(ref))?.committedSearch
         : undefined;
+    // Memory can be ahead of the URL when the person leaves while typing.
+    // Rebinding an account with no saved search resets the store to defaults,
+    // which must not erase the same account's committed tab search.
+    const memory =
+      committedHistorySearch !== undefined && systemTabHeldAsTab("history")
+        ? useHistorySearchStore.getState()
+        : null;
+    const rememberedHistorySearch = memory?.hasMemory
+      ? { ...committedHistorySearch, ...historySearchToParams(memory.search) }
+      : committedHistorySearch;
     if (
       typeof requestedSearch === "function" &&
       rememberedHistorySearch !== undefined
@@ -1395,6 +1541,7 @@ export class TabNavigationController {
       expectedRef: ref,
       intent,
       routeOptions,
+      historyOriginStamp: originHistoryStamp(intent, routeOptions),
       activation: null,
       preparedSwap: swap,
       preparedPair: null,
@@ -1412,7 +1559,13 @@ export class TabNavigationController {
   ): void {
     this.pending.set(pending.envelope.token, pending);
     try {
-      void navigate(applyEnvelope(pending.routeOptions, pending.envelope)).then(
+      void navigate(
+        applyEnvelope(
+          pending.routeOptions,
+          pending.envelope,
+          pending.historyOriginStamp,
+        ),
+      ).then(
         () => this.settle(pending.envelope.token, navigate),
         () => this.cancelUserNavigation(pending.envelope.token, navigate),
       );
@@ -1500,6 +1653,7 @@ export class TabNavigationController {
           kind: "repair-replace",
           attempt: 0,
           correctionKey: locationIdentity(location),
+          historyOriginStamp: undefined,
         });
         return;
       }
@@ -1519,7 +1673,10 @@ export class TabNavigationController {
     if (ref === null) return;
     const intent =
       intentForRef(ref, location.pathname, location.search) ?? pending.intent;
-    if (intent !== null) this.rememberRoute(ref, intent, location.search);
+    if (intent !== null)
+      this.rememberRoute(ref, intent, location.search, {
+        state: pending.historyOriginStamp ?? location.state,
+      });
     if (ref.kind === "history" || ref.kind === "settings") {
       useTabsStore
         .getState()
@@ -1563,6 +1720,7 @@ export class TabNavigationController {
         kind: "repair-replace",
         attempt: 0,
         correctionKey: locationIdentity(current),
+        historyOriginStamp: undefined,
       });
     }
   }
@@ -1614,6 +1772,7 @@ export class TabNavigationController {
       kind: "repair-replace",
       attempt: 0,
       correctionKey: key,
+      historyOriginStamp: undefined,
     });
   }
 
@@ -1697,6 +1856,10 @@ export class TabNavigationController {
       expectedRef: navigation.ref,
       intent: navigation.intent,
       routeOptions,
+      historyOriginStamp:
+        request.historyOriginStamp !== undefined
+          ? request.historyOriginStamp
+          : originHistoryStamp(navigation.intent, routeOptions),
       activation: null,
       preparedSwap: null,
       preparedPair: null,
@@ -1708,7 +1871,9 @@ export class TabNavigationController {
     this.pending.set(envelope.token, pending);
     if (kind === "repair-replace") this.repairCount += 1;
     try {
-      void navigate(applyEnvelope(routeOptions, envelope)).then(
+      void navigate(
+        applyEnvelope(routeOptions, envelope, pending.historyOriginStamp),
+      ).then(
         () => this.settle(envelope.token, navigate),
         () => this.handleCorrectionFailure(pending, navigate),
       );
@@ -1738,6 +1903,7 @@ export class TabNavigationController {
         attempt: 1,
         correctionKey:
           correctionKey ?? locationIdentity(this.currentLocationOrLanding()),
+        historyOriginStamp: live.historyOriginStamp,
       });
       return;
     }
@@ -1780,12 +1946,61 @@ export class TabNavigationController {
       return;
     }
     const ref = routed.ref;
+    if (!historyStep) {
+      applyRetiredSectionHint(location);
+      this.takeLayoutHint(location, navigate);
+    }
     if (preserveStartupFocus && activeEmptyFocusKeepsBackingRef(ref)) {
       const intent = intentForRef(ref, location.pathname, location.search);
-      if (intent !== null) this.rememberRoute(ref, intent, location.search);
+      if (intent !== null)
+        this.rememberRoute(ref, intent, location.search, {
+          state: location.state,
+        });
       return;
     }
     this.resolveExternalRoutedRef(location, routed, navigate);
+  }
+
+  /**
+   * {@link applyRetiredSectionHint} for the retired Layout page, whose hint is
+   * taken out of the entry as it is applied.
+   */
+  private takeLayoutHint(
+    location: TabNavigationLocation,
+    navigate: NavigateFn,
+  ): void {
+    const { pathname, state } = location;
+    if (pathname !== "/settings/appearance") return;
+    if (!isRecord(state) || HISTORY_ENVELOPE_KEY in state) return;
+    if (state.retiredLayout !== true) return;
+    openRetiredLayout();
+    // A Settings tab that still remembers the retired page would follow it
+    // again once another tab has the route.
+    useTabsStore.getState().rememberSystemTabPath("settings", pathname);
+    this.dropLayoutHint(state, navigate);
+  }
+
+  /**
+   * Rewrites the current entry without its Layout hint: a browser keeps an
+   * entry's state across a reload, which would follow the link again. The visit
+   * is still the one being resolved, with whatever focus a launch asked it to
+   * leave alone, so the rewrite is recorded but resolves nothing of its own.
+   */
+  private dropLayoutHint(
+    { retiredLayout: _taken, ...state }: Readonly<Record<string, unknown>>,
+    navigate: NavigateFn,
+  ): void {
+    this.rewritingEntry = true;
+    try {
+      void navigate({
+        to: "/settings/appearance",
+        state,
+        replace: true,
+        ignoreBlocker: true,
+      });
+    } finally {
+      this.rewritingEntry = false;
+    }
   }
 
   /** The per-kind arm of {@link resolveExternalLocation}. */
@@ -1831,7 +2046,9 @@ export class TabNavigationController {
       this.issueLandingCorrection(location, navigate);
       return;
     }
-    this.rememberRoute(HOME_TAB_REF, homeTabIntent(), location.search);
+    this.rememberRoute(HOME_TAB_REF, homeTabIntent(), location.search, {
+      state: location.state,
+    });
   }
 
   /**
@@ -1882,6 +2099,7 @@ export class TabNavigationController {
       kind: "repair-replace",
       attempt: 0,
       correctionKey: locationIdentity(location),
+      historyOriginStamp: undefined,
     });
   }
 
@@ -1905,7 +2123,10 @@ export class TabNavigationController {
       // backs this route, and re-focusing it there is a real move.
       if (refsEqual(focusedRefOfLayout(currentLayout()), ref)) {
         const intent = intentForRef(ref, location.pathname, location.search);
-        if (intent !== null) this.rememberRoute(ref, intent, location.search);
+        if (intent !== null)
+          this.rememberRoute(ref, intent, location.search, {
+            state: location.state,
+          });
         return;
       }
       const activation = this.activateExternalTarget({ kind: "ref", ref });
@@ -1914,7 +2135,10 @@ export class TabNavigationController {
         return;
       }
       const intent = intentForRef(ref, location.pathname, location.search);
-      if (intent !== null) this.rememberRoute(ref, intent, location.search);
+      if (intent !== null)
+        this.rememberRoute(ref, intent, location.search, {
+          state: location.state,
+        });
       return;
     }
     if (routed.epicId === null) {
@@ -1944,7 +2168,9 @@ export class TabNavigationController {
       },
     });
     if (activation.ref.id === ref.id) {
-      this.rememberRoute(activation.ref, intent, location.search);
+      this.rememberRoute(activation.ref, intent, location.search, {
+        state: location.state,
+      });
       return;
     }
     this.issueCorrection(navigate, {
@@ -1961,6 +2187,7 @@ export class TabNavigationController {
       kind: "external-replace",
       attempt: 0,
       correctionKey: locationIdentity(location),
+      historyOriginStamp: undefined,
     });
   }
 
@@ -1982,7 +2209,10 @@ export class TabNavigationController {
     }
     const activation = this.activateExternalTarget({ kind: "ref", ref });
     if (activation === null) this.issueLandingCorrection(location, navigate);
-    else this.rememberRoute(ref, draftTabIntent(draftId), location.search);
+    else
+      this.rememberRoute(ref, draftTabIntent(draftId), location.search, {
+        state: location.state,
+      });
   }
 
   /**
@@ -2013,29 +2243,27 @@ export class TabNavigationController {
 
   /**
    * Opens the modal a Settings or History intent asks for while they show as
-   * modals (`systemModalsShowAsModals`); `false` for any other intent, or
-   * while they show as pages.
+   * modals (`systemShowsAsModal`); `false` for any other intent, or while
+   * that one shows as its page or as the tab the person opened.
    */
   private openSystemModalFor(
     navigate: NavigateFn,
     intent: TabActivationIntent,
   ): boolean {
-    if (!systemModalsShowAsModals()) return false;
+    if (intent.kind !== "settings" && intent.kind !== "history") return false;
+    if (!systemShowsAsModal(intent.kind)) {
+      if (systemModalsShowAsModals()) noteSystemModalRequest();
+      return false;
+    }
     if (intent.kind === "settings") {
       noteSystemModalRequest();
       useSettingsSectionStore.getState().setSection(intent.section);
       this.showSystemModal(navigate, "settings");
       return true;
     }
-    if (intent.kind === "history") {
-      // A plain History open starts on all scopes, as `openHistory` does; a
-      // link carries its own scope through `prepareSystemPageModal`.
-      noteSystemModalRequest();
-      armHistoryModalScope("all");
-      this.showSystemModal(navigate, "history");
-      return true;
-    }
-    return false;
+    noteSystemModalRequest();
+    this.showSystemModal(navigate, "history");
+    return true;
   }
 
   private showSystemPageAsModalAt(
@@ -2091,6 +2319,7 @@ export class TabNavigationController {
       kind: "landing-replace",
       attempt: 0,
       correctionKey: locationIdentity(location),
+      historyOriginStamp: undefined,
     });
   }
 
@@ -2099,8 +2328,8 @@ export class TabNavigationController {
     kind: "history" | "settings",
     navigate: NavigateFn,
   ): void {
-    if (systemModalsShowAsModals()) {
-      noteSystemModalRequest();
+    if (systemModalsShowAsModals()) noteSystemModalRequest();
+    if (systemShowsAsModal(kind)) {
       this.showSystemPageAsModalAt(navigate, location);
       return;
     }
@@ -2116,7 +2345,9 @@ export class TabNavigationController {
       this.issueLandingCorrection(location, navigate);
       return;
     }
-    this.rememberRoute(ref, systemIntent, location.search);
+    this.rememberRoute(ref, systemIntent, location.search, {
+      state: location.state,
+    });
     useTabsStore.getState().rememberSystemTabPath(kind, location.pathname);
   }
 
@@ -2157,7 +2388,9 @@ export class TabNavigationController {
     if (isHomeTabEnabled()) {
       if (this.activateExternalTarget({ kind: "home" }) === null) return;
       const intent = homeTabIntent();
-      this.rememberRoute(HOME_TAB_REF, intent, location.search);
+      this.rememberRoute(HOME_TAB_REF, intent, location.search, {
+        state: location.state,
+      });
       this.issueCorrection(navigate, {
         navigation: {
           destination: destinationForRef(HOME_TAB_REF),
@@ -2168,6 +2401,7 @@ export class TabNavigationController {
         kind: "external-replace",
         attempt: 0,
         correctionKey: locationIdentity(location),
+        historyOriginStamp: undefined,
       });
       return;
     }
@@ -2206,6 +2440,7 @@ export class TabNavigationController {
       kind: resolved === null ? "landing-replace" : "external-replace",
       attempt: 0,
       correctionKey: locationIdentity(location),
+      historyOriginStamp: undefined,
     });
   }
 
@@ -2269,6 +2504,7 @@ export class TabNavigationController {
       kind: "landing-replace",
       attempt: 0,
       correctionKey: locationIdentity(location),
+      historyOriginStamp: undefined,
     });
   }
 
@@ -2283,7 +2519,9 @@ export class TabNavigationController {
     }
     const intent = intentForRef(routed.ref, location.pathname, location.search);
     if (intent !== null)
-      this.rememberRoute(routed.ref, intent, location.search);
+      this.rememberRoute(routed.ref, intent, location.search, {
+        state: location.state,
+      });
   }
 
   /**
@@ -2294,15 +2532,48 @@ export class TabNavigationController {
     ref: TabRef,
     intent: TabNavigationIntent,
     committedSearch: Readonly<Record<string, unknown>> | undefined,
+    historyLocation: { readonly state: unknown } | undefined,
   ): void {
     // A system modal open over the tab is not part of its route: a later
     // return to the tab must not reopen it.
-    this.latestRouteByRef.set(tabRefKey(ref), {
+    let search = committedSearch && withOverlayCleared(committedSearch);
+    const key = tabRefKey(ref);
+    if (intent.kind !== "history") {
+      this.latestRouteByRef.set(key, { intent, committedSearch: search });
+      return;
+    }
+
+    this.stopHistoryClears?.();
+    this.stopHistoryClears = undefined;
+    if (isStaleHistory(historyLocation, undefined)) {
+      this.latestRouteByRef.delete(key);
+      return;
+    }
+    const history = hasHistoryStamp(historyLocation)
+      ? historyLocation
+      : { state: historyStamp() };
+    const clears = appliedClearCount();
+    // A clear from another window can arrive while this tab is inactive.
+    // Apply it before sign-out resets the account's search memory.
+    this.stopHistoryClears = useHistorySearchStore.subscribe((memory) => {
+      if (
+        memory.hasMemory &&
+        memory.search.query === "" &&
+        search !== undefined &&
+        systemTabHeldAsTab("history") &&
+        !isStaleHistory(history, undefined)
+      )
+        search = { ...search, ...historySearchToParams(memory.search) };
+    });
+    this.latestRouteByRef.set(key, {
       intent,
-      committedSearch:
-        committedSearch === undefined
-          ? undefined
-          : withOverlayCleared(committedSearch),
+      get committedSearch() {
+        if (isStaleHistory(history, undefined)) return undefined;
+        // Local-data Clear also covers a History tab that was inactive.
+        if (search !== undefined && clears !== appliedClearCount())
+          return clearHistorySearchParams(search);
+        return search;
+      },
     });
   }
 

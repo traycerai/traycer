@@ -15,6 +15,7 @@ import {
   ensureChatsHeld,
 } from "@/lib/chats/ensure-chats-held";
 import {
+  answerListUnchanged,
   createLookupHost,
   LOOKUP_VIEWER,
   lookupFailure,
@@ -43,7 +44,7 @@ beforeEach(() => {
   signInLookupViewer(LOOKUP_VIEWER);
   session = openLookupSession();
   session.store.setState({ chatRecordListAuthoritative: true });
-  host = createLookupHost(13, LOOKUP_VIEWER);
+  host = createLookupHost(17, LOOKUP_VIEWER);
   detach = attachChatLookupTransport(session.store, host.transport);
 });
 
@@ -95,10 +96,7 @@ describe("a read by id settled for one visit and one bound host", () => {
       });
       vi.useRealTimers();
       expect(result.current).toBe("failed");
-      session.store.setState({
-        chatRecordListAnswerSequence:
-          session.store.getState().chatRecordListAnswerSequence + 1,
-      });
+      answerListUnchanged(session.store);
       ensureChatsHeld(session.store, [CHAT]);
       await waitFor(() => {
         expect(host.requests.length).toBeGreaterThan(1);

@@ -12,23 +12,32 @@ import {
   desktopLandingSends,
 } from "@/lib/persist/landing-sends-port";
 
+import { availablePhoneDraftLifetime } from "@/lib/persist/phone-draft-journal";
+
 let writes = new AbortController();
+let phoneLifetime: string | null | undefined;
 let revision: number | null = null;
 const draftSignals = new Map<string, AbortSignal>();
 const parentSignals = new WeakMap<AbortSignal, AbortSignal>();
 
-subscribeDraftsClear(() => {
+export function endDraftMirrorWrites(): void {
   const before = writes;
   writes = new AbortController();
   revision = null;
   draftSignals.clear();
   before.abort();
-});
+}
 
-/** One signal for every write created under the same applied desktop Clear. */
+subscribeDraftsClear(endDraftMirrorWrites);
+
+/** One signal for every write created in this account since the last Clear. */
 export function draftMirrorWriteSignal(): AbortSignal {
   const seen = preferenceStorage.editClearRevision();
-  if (revision !== seen) {
+  const captured = desktopLandingSends()
+    ? undefined
+    : availablePhoneDraftLifetime();
+  if (revision !== seen || phoneLifetime !== captured) {
+    phoneLifetime = captured;
     if (revision !== null) {
       writes.abort();
       writes = new AbortController();
@@ -36,6 +45,12 @@ export function draftMirrorWriteSignal(): AbortSignal {
     }
     revision = seen;
     guardHostDispatch(writes.signal, () => {
+      // Check storage at dispatch as another tab's event may still be queued.
+      if (
+        captured === null ||
+        (captured !== undefined && availablePhoneDraftLifetime() !== captured)
+      )
+        return false;
       const accepted = currentDesktopClearRevision();
       return accepted === null || accepted === seen;
     });
@@ -85,9 +100,17 @@ export function draftMirrorRequestLifetime(signal: AbortSignal): {
 }
 
 export function draftMirrorWriteIsCurrent(signal: AbortSignal): boolean {
+  return draftMirrorWriteIsOpen(signal) && hostDispatchIsCurrent(signal);
+}
+
+/**
+ * {@link draftMirrorWriteIsCurrent} by what this window has heard, without
+ * asking the main process, whose Clear can still be on its way here. For the
+ * steps before one that asks.
+ */
+export function draftMirrorWriteIsOpen(signal: AbortSignal): boolean {
   return (
     (signal === writes.signal || parentSignals.get(signal) === writes.signal) &&
-    !signal.aborted &&
-    hostDispatchIsCurrent(signal)
+    !signal.aborted
   );
 }

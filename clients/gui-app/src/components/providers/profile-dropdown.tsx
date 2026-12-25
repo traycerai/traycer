@@ -1,5 +1,6 @@
+import { ProfilePickerList } from "@/components/providers/profile-picker-list";
 import { ProfileUsageSignInMenuItem } from "@/components/providers/profile-usage-sign-in-menu-item";
-import { CheckIcon, ChevronDown, Plus } from "lucide-react";
+import { CheckIcon, ChevronDown, LogIn, Plus } from "lucide-react";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -8,6 +9,7 @@ import {
   DropdownMenuShortcut,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { returnToMenuRow } from "@/components/ui/menu-row-control-keys";
 import { Badge } from "@/components/ui/badge";
 import {
   LOCAL_SIGN_IN_LABEL,
@@ -26,6 +28,7 @@ import {
   profileAuthStatusText,
   profileRowStatusSuffix,
   profileOtherNames,
+  profilePickerSection,
   profileTerminalAccountLine,
   type ProfilePinResolution,
   type ProfileRowAdmission,
@@ -47,6 +50,7 @@ import { cn } from "@/lib/utils";
 import type { ProviderProfile } from "@traycer/protocol/host/provider-schemas";
 import {
   Fragment,
+  useCallback,
   useId,
   useImperativeHandle,
   useState,
@@ -89,6 +93,8 @@ export interface ProfileDropdownShortcutHint {
 }
 
 export interface ProfileDropdownEligibilityControls {
+  /** Whether this profile has a switch at all. */
+  readonly offered: (profile: ProviderProfile) => boolean;
   readonly pending: (profileId: string | null) => boolean;
   readonly disabledReason: (profile: ProviderProfile) => string | null;
   readonly onSetEnabled:
@@ -149,25 +155,8 @@ interface ProfileDropdownProps {
   readonly localSignIns?: ReactNode;
 }
 
-/**
- * Shared profile switcher (multi-profile UX overhaul, 2026-07-09 wireframe):
- * one compact dropdown reused by the model picker (replacing the old chip
- * strip) and Settings' profile-scoped provider section. Closed: accent dot +
- * active profile name + chevron. Open: one row per profile (dot + name +
- * status suffix for signed-out/unavailable + optional shortcut hint), then a
- * separator and a final "Add a profile" row.
- */
 export function ProfileDropdown(props: ProfileDropdownProps) {
-  return <ProfileDropdownView props={props} trigger={null} openHandle={null} />;
-}
-
-export function ProfileDropdownWithTrigger({
-  trigger,
-  ...props
-}: ProfileDropdownProps & { readonly trigger: ReactNode }) {
-  return (
-    <ProfileDropdownView props={props} trigger={trigger} openHandle={null} />
-  );
+  return <ProfileDropdownView props={props} picker={null} />;
 }
 
 /** Opens the dropdown from outside it, as a press on its trigger does. */
@@ -175,26 +164,33 @@ export interface ProfileDropdownOpenHandle {
   readonly open: () => void;
 }
 
-/** A {@link ProfileDropdown} that a control elsewhere can open. */
+interface PickerControls {
+  readonly openHandle: Ref<ProfileDropdownOpenHandle>;
+  readonly onManageProfiles: () => void;
+  /** Starts a sign-in of one listed account; null offers none. */
+  readonly onSignInProfile: ((profileId: string | null) => void) | null;
+}
+
 export function ProfileDropdownWithOpenHandle({
   openHandle,
+  onManageProfiles,
+  onSignInProfile,
   ...props
-}: ProfileDropdownProps & {
-  readonly openHandle: Ref<ProfileDropdownOpenHandle>;
-}) {
+}: ProfileDropdownProps & PickerControls) {
   return (
-    <ProfileDropdownView props={props} trigger={null} openHandle={openHandle} />
+    <ProfileDropdownView
+      props={props}
+      picker={{ openHandle, onManageProfiles, onSignInProfile }}
+    />
   );
 }
 
 function ProfileDropdownView({
   props,
-  trigger,
-  openHandle,
+  picker,
 }: {
   readonly props: ProfileDropdownProps;
-  readonly trigger: ReactNode | null;
-  readonly openHandle: Ref<ProfileDropdownOpenHandle> | null;
+  readonly picker: PickerControls | null;
 }) {
   const {
     providerLabel,
@@ -223,47 +219,45 @@ function ProfileDropdownView({
   // A non-row pin never checks a row; Settings may still display its fallback.
   const checkedProfile = pin.kind === "row" ? pin.profile : null;
   const triggerProfile = checkedProfile ?? unresolvedTriggerProfile;
-  const { identity: triggerIdentity, commitId: activeCommitId } =
-    profileDropdownTrigger(
-      pin,
-      triggerProfile,
-      showTerminalBadge,
-      terminalComputerName,
-    );
-  const [open, setOpen] = useState(false);
-  const [previewProfileId, setPreviewProfileId] = useState<string | null>(
-    activeCommitId,
+  const triggerIdentity = profileDropdownTrigger(
+    pin,
+    triggerProfile,
+    showTerminalBadge,
+    terminalComputerName,
   );
-  const [previewAnchor, setPreviewAnchor] = useState<HTMLElement | null>(null);
+  const [open, setOpen] = useState(false);
+  const [preview, setPreview] = useState<{
+    id: string | null;
+    anchor: HTMLElement;
+  } | null>(null);
+  const onAnchorRemoved = useCallback(
+    (anchor: HTMLElement) => {
+      setPreview((current) => (current?.anchor === anchor ? null : current));
+    },
+    [setPreview],
+  );
   const changeOpen = (nextOpen: boolean): void => {
     setOpen(nextOpen);
-    if (!nextOpen) {
-      setPreviewAnchor(null);
-      return;
-    }
-    setPreviewProfileId(activeCommitId);
+    if (!nextOpen) setPreview(null);
   };
-  useImperativeHandle(openHandle, () => ({ open: () => changeOpen(true) }));
-  const previewProfile = profiles.find(
-    (profile) => profileCommitId(profile) === previewProfileId,
-  );
-  const previewEntry = usagePresentation?.entries.get(previewProfileId);
+  useImperativeHandle(picker?.openHandle ?? null, () => ({
+    open: () => changeOpen(true),
+  }));
   const shortcutProfiles = resolveShortcutProfiles(
     profiles,
     profileEnablementPending,
     eligibilityControls,
   );
 
-  const preview = (profileId: string | null, anchor: HTMLElement): void => {
-    setPreviewProfileId(profileId);
-    setPreviewAnchor(anchor);
-  };
   const rowContext: ProfileDropdownRowContext = {
     checkedProfile,
+    picker,
     rowIdPrefix,
-    previewProfileId,
-    onPreview: preview,
-    onPreviewAnchor: setPreviewAnchor,
+    onAnchorRemoved,
+    onPreview: (id, anchor) => {
+      if (usagePresentation !== null && preview?.anchor !== anchor)
+        setPreview({ id, anchor });
+    },
     shortcutHintForIndex,
     usagePresentation,
     admissionByProfileId,
@@ -276,34 +270,77 @@ function ProfileDropdownView({
     accountDetails,
   };
 
+  // The digit assignments follow the host order even when filtering or grouping.
+  const shortcutIndices = new Map(
+    shortcutProfiles.map((profile, index) => [profile, index]),
+  );
+  const renderRow = (
+    profile: ProviderProfile,
+    showHints: boolean,
+    grouped: boolean,
+  ) => (
+    <Fragment key={profile.profileId}>
+      <ProfileDropdownRow
+        profile={profile}
+        shortcutIndex={showHints ? shortcutIndices.get(profile) : undefined}
+        grouped={grouped}
+        context={rowContext}
+      />
+      <ProfileUsageSignInMenuItem
+        profile={profile}
+        entry={usagePresentation?.entries.get(profileCommitId(profile))}
+        isHostReady={usagePresentation?.isHostReady === true}
+      />
+    </Fragment>
+  );
+  const addProfile =
+    onCreateProfile === null ? null : (
+      <TooltipWrapper
+        label={createProfileDisabledReason}
+        side="top"
+        sideOffset={undefined}
+        align={undefined}
+      >
+        {/* A shrink-to-fit tooltip trigger would narrow the add action. */}
+        <span className="flex w-full">
+          <DropdownMenuItem
+            className="w-full"
+            disabled={createProfileDisabled}
+            onSelect={onCreateProfile}
+          >
+            <Plus className="size-3.5" />
+            Add a profile
+          </DropdownMenuItem>
+        </span>
+      </TooltipWrapper>
+    );
   return (
     <DropdownMenu modal={false} open={open} onOpenChange={changeOpen}>
-      <div className={trigger === null ? "relative w-full" : "relative"}>
+      <div className="relative w-full">
         <DropdownMenuTrigger asChild>
-          {trigger ?? (
-            <button
-              id={triggerId}
-              type="button"
-              aria-label={profileTriggerAccessibleLabel(
-                providerLabel,
-                triggerIdentity,
-                triggerProfile?.enabled ?? true,
-              )}
-              className="flex h-8 w-full min-w-0 items-center justify-between gap-2 rounded-md border border-input bg-transparent px-2.5 text-ui-sm text-foreground outline-none transition-colors hover:bg-input/30 focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 data-open:bg-input/30 dark:bg-input/30 dark:hover:bg-input/50"
-            >
-              <ProfileTriggerContents
-                profile={triggerProfile}
-                identity={triggerIdentity}
-                besideSwitch={
-                  triggerProfile !== null && eligibilityControls !== null
-                }
-              />
-              <ChevronDown
-                data-slot="profile-dropdown-chevron"
-                className="size-4 shrink-0 text-muted-foreground"
-              />
-            </button>
-          )}
+          <button
+            id={triggerId}
+            type="button"
+            aria-label={profileTriggerAccessibleLabel(
+              providerLabel,
+              triggerIdentity,
+              triggerProfile?.enabled ?? true,
+            )}
+            className="flex h-8 w-full min-w-0 items-center justify-between gap-2 rounded-md border border-input bg-transparent px-2.5 text-ui-sm text-foreground outline-none transition-colors hover:bg-input/30 focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 data-open:bg-input/30 dark:bg-input/30 dark:hover:bg-input/50"
+          >
+            <ProfileTriggerContents
+              profile={triggerProfile}
+              identity={triggerIdentity}
+              besideSwitch={
+                triggerProfile !== null &&
+                eligibilityControls?.offered(triggerProfile) === true
+              }
+            />
+            <ChevronDown
+              data-slot="profile-dropdown-chevron"
+              className="size-4 shrink-0 text-muted-foreground"
+            />
+          </button>
         </DropdownMenuTrigger>
         <TriggerEnablementSwitch
           controls={eligibilityControls}
@@ -315,7 +352,10 @@ function ProfileDropdownView({
         align="start"
         sideOffset={4}
         container={contentContainer}
-        className="min-w-[var(--radix-dropdown-menu-trigger-width)]"
+        className={cn(
+          "min-w-[var(--radix-dropdown-menu-trigger-width)]",
+          picker !== null && "flex flex-col overflow-hidden",
+        )}
         onCloseAutoFocus={(event) => {
           if (onCloseAutoFocus === null) return;
           event.preventDefault();
@@ -331,6 +371,7 @@ function ProfileDropdownView({
           // without cancelling either same-target continuation.
           if (PROFILE_DROPDOWN_KEYS.has(event.key)) event.stopPropagation();
           if (
+            preview === null ||
             usagePresentation === null ||
             event.key.toLowerCase() !== "r" ||
             event.altKey ||
@@ -340,7 +381,7 @@ function ProfileDropdownView({
           ) {
             return;
           }
-          const entry = usagePresentation.entries.get(previewProfileId);
+          const entry = usagePresentation.entries.get(preview.id);
           if (
             entry === undefined ||
             !entry.fetchEligible ||
@@ -353,64 +394,61 @@ function ProfileDropdownView({
           void entry.refresh();
         }}
       >
-        {profiles.map((profile, index) => (
-          <Fragment key={profile.profileId}>
-            <ProfileDropdownRow
-              profile={profile}
-              index={index}
-              shortcutIndex={
-                profiles
-                  .slice(0, index)
-                  .filter((candidate) => shortcutProfiles.includes(candidate))
-                  .length
-              }
-              context={rowContext}
-            />
-            <ProfileUsageSignInMenuItem
-              profile={profile}
-              entry={usagePresentation?.entries.get(profileCommitId(profile))}
-              isHostReady={usagePresentation?.isHostReady === true}
-            />
-          </Fragment>
-        ))}
-        {localSignIns}
-        {onCreateProfile !== null ? (
+        {picker === null ? (
           <>
-            <DropdownMenuSeparator />
-            <TooltipWrapper
-              label={createProfileDisabledReason}
-              side="top"
-              sideOffset={undefined}
-              align={undefined}
-            >
-              {/* `flex w-full`, not `inline-flex`: the guard becomes the menu
-                  content's layout child, and a shrink-to-fit one would narrow
-                  the row to its text. */}
-              <span className="flex w-full">
-                <DropdownMenuItem
-                  disabled={createProfileDisabled}
-                  onSelect={onCreateProfile}
-                >
-                  <Plus className="size-3.5" />
-                  Add a profile
-                </DropdownMenuItem>
-              </span>
-            </TooltipWrapper>
+            {profiles.map((profile) => renderRow(profile, true, false))}
+            {localSignIns}
+            {addProfile !== null ? (
+              <>
+                <DropdownMenuSeparator />
+                {addProfile}
+              </>
+            ) : null}
           </>
-        ) : null}
+        ) : (
+          <ProfilePickerList
+            profiles={profiles}
+            selected={checkedProfile}
+            renderRow={renderRow}
+            addProfile={addProfile}
+            hasHints={
+              shortcutProfiles.length > 0 && shortcutHintForIndex(0) !== null
+            }
+            onManageProfiles={picker.onManageProfiles}
+            clearPreview={() => setPreview(null)}
+          />
+        )}
       </DropdownMenuContent>
-      {usagePresentation !== null &&
-      open &&
-      previewProfile !== undefined &&
-      previewEntry !== undefined ? (
-        <ProfileUsageSidecar
-          anchor={previewAnchor}
-          profile={previewProfile}
-          entry={previewEntry}
-          isHostReady={usagePresentation.isHostReady}
+      {preview !== null && usagePresentation !== null ? (
+        <ProfilePreview
+          profiles={profiles}
+          profileId={preview.id}
+          anchor={preview.anchor}
+          usage={usagePresentation}
         />
       ) : null}
     </DropdownMenu>
+  );
+}
+
+function ProfilePreview(props: {
+  readonly profiles: readonly ProviderProfile[];
+  readonly profileId: string | null;
+  readonly anchor: HTMLElement;
+  readonly usage: ProfileDropdownUsagePresentation;
+}) {
+  const profile = props.profiles.find(
+    (row) => profileCommitId(row) === props.profileId,
+  );
+  const entry = props.usage.entries.get(props.profileId);
+  if (profile === undefined || entry === undefined) return null;
+  return (
+    <ProfileUsageSidecar
+      anchor={props.anchor}
+      profile={profile}
+      entry={entry}
+      isHostReady={props.usage.isHostReady}
+    />
   );
 }
 
@@ -464,11 +502,11 @@ function ProfileTriggerContents(props: {
 }
 
 interface ProfileDropdownRowContext {
+  readonly picker: PickerControls | null;
   readonly checkedProfile: ProviderProfile | null;
   readonly rowIdPrefix: string;
-  readonly previewProfileId: string | null;
+  readonly onAnchorRemoved: (anchor: HTMLElement) => void;
   readonly onPreview: (profileId: string | null, anchor: HTMLElement) => void;
-  readonly onPreviewAnchor: (anchor: HTMLElement) => void;
   readonly shortcutHintForIndex: ProfileDropdownProps["shortcutHintForIndex"];
   readonly usagePresentation: ProfileDropdownUsagePresentation | null;
   readonly admissionByProfileId: ProfileDropdownProps["admissionByProfileId"];
@@ -498,8 +536,8 @@ interface ProfileDropdownRowState {
 
 function ProfileDropdownRow(props: {
   readonly profile: ProviderProfile;
-  readonly index: number;
-  readonly shortcutIndex: number;
+  readonly grouped: boolean;
+  readonly shortcutIndex: number | undefined;
   readonly context: ProfileDropdownRowContext;
 }): ReactNode {
   const commitId = profileCommitId(props.profile);
@@ -533,12 +571,13 @@ function ProfileDropdownRow(props: {
   });
   const enablementDisabledReason =
     props.context.eligibilityControls?.disabledReason(props.profile) ?? null;
-  const selectionId = `${props.context.rowIdPrefix}-profile-${props.index}`;
+  const selectionId = `${props.context.rowIdPrefix}-profile-${props.profile.profileId}`;
   const selection = (
     <ProfileSelectionControl
       profile={props.profile}
       state={state}
       selectionId={selectionId}
+      grouped={props.grouped}
       enablementPending={enablementPending}
       context={props.context}
     />
@@ -548,12 +587,27 @@ function ProfileDropdownRow(props: {
       role="group"
       aria-label={`${state.identity.label} profile controls`}
       className={cn(
-        "flex w-full items-center gap-1 rounded-sm pr-1",
-        profileRowFaded(props.profile, state, enablementPending) &&
+        "group/profile-row flex w-full items-center gap-1 rounded-sm pr-1",
+        !props.grouped &&
+          profileRowFaded(props.profile, state, enablementPending) &&
           "opacity-60",
+        // A disabled, refused or updating row is already faded by its menu item.
+        props.grouped &&
+          props.profile.enabled &&
+          !state.rowDisabled &&
+          !enablementPending &&
+          "opacity-60 focus-within:opacity-100 hover:opacity-100",
       )}
     >
-      {admissionTooltipRow(state.admission, selection)}
+      {refusalTooltipRow(state, props.grouped, selection)}
+      <ProfileRowSignIn
+        profile={props.profile}
+        grouped={props.grouped}
+        commitId={state.commitId}
+        label={state.identity.label}
+        selectionId={selectionId}
+        picker={props.context.picker}
+      />
       <ProfileEnablementSwitch
         controls={props.context.eligibilityControls}
         profile={props.profile}
@@ -568,7 +622,49 @@ function ProfileDropdownRow(props: {
   );
 }
 
+/** Shown while its row is hovered or focused, and always where nothing hovers. */
+function ProfileRowSignIn(props: {
+  readonly profile: ProviderProfile;
+  readonly grouped: boolean;
+  readonly commitId: string | null;
+  readonly label: string;
+  readonly selectionId: string;
+  readonly picker: PickerControls | null;
+}): ReactNode {
+  const onSignInProfile = props.picker?.onSignInProfile ?? null;
+  if (
+    onSignInProfile === null ||
+    !props.grouped ||
+    profilePickerSection(props.profile) !== "Needs sign-in"
+  ) {
+    return null;
+  }
+  return (
+    <TooltipWrapper
+      label="Sign in"
+      side="top"
+      sideOffset={undefined}
+      align={undefined}
+    >
+      <button
+        type="button"
+        data-profile-sign-in=""
+        aria-label={`Sign in to ${props.label}`}
+        tabIndex={-1}
+        className="flex size-6 shrink-0 items-center justify-center rounded-sm text-muted-foreground opacity-0 outline-none group-focus-within/profile-row:opacity-100 group-hover/profile-row:opacity-100 hover:bg-accent hover:text-foreground focus-visible:bg-accent focus-visible:text-foreground pointer-coarse:size-9 pointer-coarse:opacity-100"
+        onKeyDown={(event) => {
+          returnToMenuRow(event, document.getElementById(props.selectionId));
+        }}
+        onClick={() => onSignInProfile(props.commitId)}
+      >
+        <LogIn className="size-3.5" />
+      </button>
+    </TooltipWrapper>
+  );
+}
+
 function ProfileSelectionControl(props: {
+  readonly grouped: boolean;
   readonly profile: ProviderProfile;
   readonly state: ProfileDropdownRowState;
   readonly selectionId: string;
@@ -576,15 +672,23 @@ function ProfileSelectionControl(props: {
   readonly context: ProfileDropdownRowContext;
 }): ReactNode {
   const { profile, state, context } = props;
-  const visibleDisabledReason = visibleProfileDisabledReason(state);
+  const { onAnchorRemoved } = context;
+  const registerAnchor = useCallback(
+    (anchor: HTMLDivElement | null) => {
+      if (anchor === null) return;
+      return () => onAnchorRemoved(anchor);
+    },
+    [onAnchorRemoved],
+  );
+  const visibleDisabledReason =
+    props.grouped && !profile.enabled && !state.rowDisabled
+      ? null
+      : state.refusedPickReason;
   return (
     <DropdownMenuItem
+      ref={registerAnchor}
       id={props.selectionId}
-      ref={(node) => {
-        if (state.commitId === context.previewProfileId && node !== null) {
-          context.onPreviewAnchor(node);
-        }
-      }}
+      data-profile-choice=""
       disabled={state.rowDisabled}
       aria-disabled={
         state.rowDisabled ||
@@ -604,6 +708,7 @@ function ProfileSelectionControl(props: {
       aria-current={state.selected ? "true" : undefined}
       className={cn(
         "min-w-0 flex-1",
+        context.picker !== null && "min-h-8",
         visibleDisabledReason !== null && "flex-col items-start gap-0.5",
       )}
       onFocus={(event) =>
@@ -630,6 +735,7 @@ function ProfileSelectionControl(props: {
       <ProfileSelectionContents
         profile={profile}
         state={state}
+        grouped={props.grouped}
         enablementPending={props.enablementPending}
       />
       {visibleDisabledReason !== null ? (
@@ -642,6 +748,7 @@ function ProfileSelectionControl(props: {
 }
 
 function ProfileSelectionContents(props: {
+  readonly grouped: boolean;
   readonly profile: ProviderProfile;
   readonly state: ProfileDropdownRowState;
   readonly enablementPending: boolean;
@@ -663,34 +770,50 @@ function ProfileSelectionContents(props: {
       />
       <span className="flex min-w-0 flex-1 items-center gap-2">
         {terminalLine === null ? (
-          <span className={cn("min-w-0 truncate", nameGrows && "flex-1")}>
+          <span
+            className={cn(
+              "min-w-0 truncate",
+              nameGrows && !state.selected && "flex-1",
+            )}
+          >
             {state.identity.label}
           </span>
         ) : (
-          <span className={cn("flex min-w-0 flex-col", nameGrows && "flex-1")}>
+          <span
+            className={cn(
+              "flex min-w-0 flex-col",
+              nameGrows && !state.selected && "flex-1",
+            )}
+          >
             <span className="truncate">{state.identity.label}</span>
             <span className="truncate text-overline text-muted-foreground">
               {terminalLine}
             </span>
           </span>
         )}
+        {state.selected ? <CheckIcon className="size-4 text-primary" /> : null}
         {nameGrows ? null : (
           <span className="flex min-w-0 flex-1 items-center gap-1.5">
             <ProfileOtherNameChips otherNames={otherNames} />
           </span>
         )}
         <LocalSignInBadge label={state.identity.badge} />
-        <ProfileEnablementLabel
-          enabled={profile.enabled}
-          pending={props.enablementPending}
-        />
+        {!props.grouped || props.enablementPending ? (
+          <ProfileEnablementLabel
+            enabled={profile.enabled}
+            pending={props.enablementPending}
+          />
+        ) : null}
       </span>
-      {state.statusSuffix !== null ? (
+      {!props.grouped && state.statusSuffix !== null ? (
         <span className="min-w-0 max-w-1/3 truncate text-muted-foreground">
           {state.statusSuffix}
         </span>
       ) : null}
-      {state.usageEntry !== undefined ? (
+      {state.usageEntry !== undefined &&
+      profile.enabled &&
+      // Its row end holds the sign-in button instead.
+      !(props.grouped && profilePickerSection(profile) === "Needs sign-in") ? (
         <ProfileUsageCompactMeter entry={state.usageEntry} />
       ) : null}
       <ProfileShortcut
@@ -699,9 +822,6 @@ function ProfileSelectionContents(props: {
         profileEnabled={profile.enabled}
         enablementPending={props.enablementPending}
       />
-      <span className="pointer-events-none flex size-4 shrink-0 items-center justify-center">
-        {state.selected ? <CheckIcon className="size-4" /> : null}
-      </span>
     </span>
   );
 }
@@ -776,7 +896,7 @@ function ProfileEnablementSwitch(props: {
   readonly disabledReason: string | null;
   readonly className: string | undefined;
 }): ReactNode {
-  if (props.controls === null) return null;
+  if (props.controls?.offered(props.profile) !== true) return null;
   const onSetEnabled = props.controls.onSetEnabled;
   // A reader sees the state where an editor sees the switch.
   if (onSetEnabled === null) {
@@ -839,12 +959,6 @@ function profileRowFaded(
   );
 }
 
-function visibleProfileDisabledReason(
-  state: ProfileDropdownRowState,
-): string | null {
-  return state.refusedPickReason;
-}
-
 function profileSelectionBlocked(
   profile: ProviderProfile,
   eligibilityControls: ProfileDropdownEligibilityControls | null,
@@ -858,7 +972,9 @@ function profileSelectionBlocked(
 function focusSiblingProfileSwitch(event: ReactKeyboardEvent<HTMLElement>) {
   if (event.key !== "ArrowRight") return;
   const group = event.currentTarget.closest("[role='group']");
-  const profileSwitch = group?.querySelector("[role='switch']");
+  const profileSwitch = group?.querySelector(
+    "[role='switch'], [data-profile-sign-in]",
+  );
   if (!(profileSwitch instanceof HTMLElement)) return;
   event.preventDefault();
   profileSwitch.focus();
@@ -868,7 +984,7 @@ function focusSiblingProfileSwitch(event: ReactKeyboardEvent<HTMLElement>) {
  *  place - split out purely to keep that callback's branch count down. */
 function computeProfileRowState(input: {
   readonly profile: ProviderProfile;
-  readonly index: number;
+  readonly index: number | undefined;
   readonly checkedProfile: ProviderProfile | null;
   readonly shortcutHintForIndex: (
     index: number,
@@ -895,7 +1011,8 @@ function computeProfileRowState(input: {
     input.showTerminalBadge,
     input.terminalComputerName,
   );
-  const shortcutHint = input.shortcutHintForIndex(input.index);
+  const shortcutHint =
+    input.index === undefined ? null : input.shortcutHintForIndex(input.index);
   const usageEntry = input.usagePresentation?.entries.get(commitId);
   const selected =
     input.checkedProfile !== null &&
@@ -942,17 +1059,20 @@ function refusedPickReasonOf(
   return disabledPickRefused ? PROFILE_DISABLED_HINT : null;
 }
 
-/** Wraps a disabled-with-reason row in a tooltip; passes an admitted (or
- *  reasonless) row through unchanged. Split out of the row `.map()` purely to
- *  keep that callback's branch count down. */
-function admissionTooltipRow(
-  admission: ProfileRowAdmission | null,
+/** Wraps a row whose pick is refused in a tooltip naming why; passes any other
+ *  row through unchanged. */
+function refusalTooltipRow(
+  state: ProfileDropdownRowState,
+  grouped: boolean,
   row: ReactNode,
 ): ReactNode {
-  if (admission === null || admission.reason === null) return row;
+  // A sectioned row keeps its reason off the row itself.
+  const reason =
+    state.admission?.reason ?? (grouped ? state.refusedPickReason : null);
+  if (reason === null) return row;
   return (
     <TooltipWrapper
-      label={admission.reason}
+      label={reason}
       side="right"
       sideOffset={undefined}
       align={undefined}
@@ -972,26 +1092,15 @@ function profileDropdownTrigger(
   profile: ProviderProfile | null,
   showTerminalBadge: boolean,
   computerName: string | null,
-): {
-  readonly identity: ProfileDropdownIdentity;
-  readonly commitId: string | null;
-} {
-  if (profile !== null) {
-    return {
-      identity: profileDropdownIdentity(
-        profile,
-        showTerminalBadge,
-        computerName,
-      ),
-      commitId: profileCommitId(profile),
-    };
-  }
+): ProfileDropdownIdentity {
+  if (profile !== null)
+    return profileDropdownIdentity(profile, showTerminalBadge, computerName);
   const label =
     pin.kind === "row"
       ? ""
       : ((pin.kind === "terminal" ? pin.label : undefined) ??
         unlistedProfilePinText(pin.kind));
-  return { identity: { label, badge: null }, commitId: null };
+  return { label, badge: null };
 }
 
 function profileDropdownIdentity(

@@ -1,3 +1,4 @@
+import { useMobileStripForm } from "../mobile-strip-form-context";
 import { useColumnOverlayPlacement } from "@/components/layout/column-edge-context";
 import { useState } from "react";
 import type {
@@ -20,7 +21,7 @@ import { SESSION_TAB_LABEL_CLASS } from "../header-tab-visual";
 import { MonogramChip } from "../monogram-chip";
 import type { SideTabTile } from "../tab-identity";
 import { SideTabMeter, type SideTabLiveAgents } from "./agent-meter";
-import { SideTabRailBadge } from "./side-tab-rail-badge";
+import { TaskCountPings, type TaskCounts } from "./count-ping";
 import type { RailBadgeKind } from "./rail-badge-kind";
 import {
   SIDE_TAB_ACCENT_BAR_CLASS,
@@ -34,7 +35,7 @@ import {
   SIDE_TAB_ACTIVE_CLASS,
   SIDE_TAB_DROP_LINE_SEAT_CLASS,
   SIDE_TAB_HOVER_CLASS,
-  SIDE_TAB_RAIL_BADGE_POSITION_CLASS,
+  SIDE_TAB_TILE_PINGS_POSITION_CLASS,
   SIDE_TAB_ROW_CLASS,
   SIDE_TAB_TWO_LINE_ROW_CLASS,
   SIDE_TAB_TWO_LINE_TRAILING_CLASS,
@@ -45,7 +46,10 @@ import {
   SIDE_TAB_TILE_HOVER_CLASS,
   SIDE_TAB_TITLE_CLASS,
   SIDE_TAB_TRAILING_CLASS,
+  sideTabNameToneClass,
 } from "./side-strip-tokens";
+import { UnreadWord } from "./unread-word";
+import { useTouchPress } from "./use-touch-press";
 export type SideTabRowVariant = "expanded" | "collapsed";
 
 /**
@@ -73,12 +77,13 @@ export interface SideTabDisclosure {
 
 /**
  * What the Activity view's sections change about an expanded row: the title's
- * weight and tone, and, on a Needs you or To review row, the second line that
- * makes it a 52px two-line row. The Layered view passes `null`.
+ * tone, and, on a Needs you or failed To review row, the second line that
+ * makes it a 52px two-line row. The title's weight is never the section's: it
+ * is bold for an unread reply alone (`unread`). A list with no sections passes `null`.
  */
 export interface SideRowSection {
-  /** `strong` is a loud row's bold title, `muted` an idle one's. */
-  readonly title: "strong" | "normal" | "muted";
+  /** `muted` is an idle row's title. */
+  readonly title: "normal" | "muted";
   /** The second line, or `null` on a one-line row. */
   readonly detail: ReactNode | null;
 }
@@ -132,20 +137,29 @@ export interface SideTabRowProps {
   readonly titleIcon: ReactNode | null;
   /** The tab's tile: the collapsed row's content. */
   readonly tile: SideTabTile;
-  /**
-   * The one state that needs the user: the collapsed tile's badge, the
-   * meter's attention pip, and what starts the entry pulse.
-   */
+  /** The one state that needs the user: what starts the entry pulse. */
   readonly badge: RailBadgeKind | null;
+  /**
+   * The task's amber and red counts, drawn on the collapsed tile's corner as
+   * the expanded row draws them after its title.
+   */
+  readonly counts: TaskCounts;
   /** The task's live agents, drawn by the collapsed tile's meter. */
   readonly agents: SideTabLiveAgents;
   /** Expanded: the one trailing status, or `null` for a row with none. */
   readonly status: SideTabRowStatus | null;
   /**
-   * The Activity view's section treatment, or `null` in the Layered view:
+   * The Activity view's section treatment, or `null` in a list with no sections:
    * expanded, the row's weight and second line; collapsed, an idle tile's dim.
    */
   readonly section: SideRowSection | null;
+  /**
+   * Expanded: a bot in the task sent the person a message they have not read,
+   * so the title is bold, whatever the section's weight; read, the title is
+   * muted at rest. `null` for a row that is not a task's (Home, Settings,
+   * History, an empty half), whose title keeps the row's tone.
+   */
+  readonly unread: boolean | null;
   /** The chevron of a task with nested agents; `null` on every other row. */
   readonly disclosure: SideTabDisclosure | null;
   /**
@@ -239,8 +253,10 @@ export function SideTabRow(props: SideTabRowProps) {
   const { frame } = props;
   const collapsed = props.variant === "collapsed";
   const sessionActive = props.session === "active";
+  const phoneList = useMobileStripForm() !== null;
   const accent = tabAccentOf(props.colors, props.tile);
   const pulse = useWaitingPulse(props.badge);
+  const touchPress = useTouchPress(frame);
   const { ref: titleRef, isTruncated } = useIsTextTruncated<HTMLSpanElement>(
     typeof props.title === "string" ? props.title : "",
   );
@@ -259,6 +275,7 @@ export function SideTabRow(props: SideTabRowProps) {
     >
       <div
         {...frame}
+        {...touchPress}
         onPointerEnter={(event) => {
           frame.onPointerEnter?.(event);
           measureReach(event.currentTarget);
@@ -280,7 +297,9 @@ export function SideTabRow(props: SideTabRowProps) {
           collapsed
             ? cn(SIDE_TAB_TILE_CLASS, "shrink-0 justify-center self-center")
             : expandedBox(props.shape, props.section),
-          collapsed ? collapsedFill(props) : expandedFill(props, sessionActive),
+          collapsed
+            ? collapsedFill(props)
+            : expandedFill(props, sessionActive, phoneList),
           props.dragSource && "opacity-0",
           frame.className,
         )}
@@ -295,13 +314,7 @@ export function SideTabRow(props: SideTabRowProps) {
           <SideTabAccent variant={props.variant} colors={accent} />
         ) : null}
         {collapsed ? (
-          <>
-            <MonogramChip tile={props.tile} tint={null} tinted={false} />
-            {/* The corner badge says what the task needs; the meter under it
-                counts agents only, so the tile says it once. */}
-            <SideTabMeter agents={props.agents} attention={null} size="tile" />
-            <CornerBadge badge={props.badge} />
-          </>
+          <CollapsedTileContent {...props} />
         ) : (
           (props.pairPreview ?? (
             <ExpandedContent {...props} titleRef={titleRef} />
@@ -376,10 +389,16 @@ function expandedBox(
  * A half: the focused half of the current pair is raised as a selected tab;
  * every other half keeps its faint fill, which is what parts the two titles,
  * and the current pair's other half reads bright since it is on screen. A loud
- * or working row reads at full strength; only idle, and every row of the
- * Layered view, is muted until it is hovered.
+ * or working row reads at full strength; only idle, and every row of a
+ * list with no sections, is muted until it is hovered, except a whole row of the
+ * phone's plain list, which reads as a desktop task row does.
  */
-function expandedFill(props: SideTabRowProps, sessionActive: boolean): string {
+function expandedFill(
+  props: SideTabRowProps,
+  sessionActive: boolean,
+  /** The row is in the phone shell's strip, whose plain rows read as the desktop task list's. */
+  phoneList: boolean,
+): string {
   if (sessionActive) {
     return cn(SIDE_TAB_SESSION_ACTIVE_CLASS, SESSION_TAB_LABEL_CLASS);
   }
@@ -390,8 +409,13 @@ function expandedFill(props: SideTabRowProps, sessionActive: boolean): string {
       "text-foreground",
     );
   }
+  // A whole row of the phone's plain list reads at full strength, as a
+  // desktop task row does; every other row keeps its tone.
+  const phonePlainRow =
+    phoneList && props.shape === "row" && props.section === null;
   const quiet =
     props.shape !== "on-screen-half" &&
+    !phonePlainRow &&
     (props.section === null || props.section.title === "muted");
   return cn(
     half ? SIDE_SPLIT_HALF_REST_CLASS : SIDE_TAB_HOVER_CLASS,
@@ -508,13 +532,51 @@ function AccentPiece(props: { readonly color: string | undefined }) {
   );
 }
 
-function CornerBadge(props: { readonly badge: SideTabRowProps["badge"] }) {
-  if (props.badge === null) return null;
+/**
+ * The collapsed tile: its monogram, named for a screen reader as a task's
+ * tile, the agents' meter under it and the counts on its corner.
+ */
+function CollapsedTileContent(props: SideTabRowProps) {
+  return (
+    <>
+      <MonogramChip
+        tile={props.tile}
+        tint={null}
+        tinted={false}
+        unread={props.unread === true}
+      />
+      {/* The letters are hidden from a screen reader: a task's tile
+          says its name, and its unread reply, in words. */}
+      {props.unread !== null && typeof props.title === "string" ? (
+        <span className="sr-only">
+          {props.title}
+          {props.unread ? <UnreadWord /> : null}
+        </span>
+      ) : null}
+      {/* The corner pings say what the task needs; the meter under it
+          counts agents only, so the tile says it once. */}
+      <SideTabMeter agents={props.agents} attention={null} size="tile" />
+      <CornerPings counts={props.counts} />
+    </>
+  );
+}
+
+/**
+ * The tile's counts, one above the other on its right edge, half outside it,
+ * so two of them leave the monogram uncovered.
+ */
+function CornerPings(props: { readonly counts: SideTabRowProps["counts"] }) {
+  const { needsYou, failed } = props.counts;
+  if (needsYou === null && failed === null) return null;
   return (
     <span
-      className={cn(SIDE_TAB_RAIL_BADGE_POSITION_CLASS, "pointer-events-none")}
+      className={cn(SIDE_TAB_TILE_PINGS_POSITION_CLASS, "pointer-events-none")}
     >
-      <SideTabRailBadge kind={props.badge} testId="side-tab-rail-badge" />
+      <TaskCountPings
+        needsYou={needsYou}
+        failed={failed}
+        testIdPrefix="side-tab-tile"
+      />
     </span>
   );
 }
@@ -579,7 +641,14 @@ function ExpandedContent(
         SIDE_TAB_TITLE_CLASS,
         "flex min-w-0 items-center",
         detail === null && "flex-1",
-        props.section?.title === "strong" && "font-semibold",
+        props.unread !== null &&
+          sideTabNameToneClass(
+            props.unread,
+            // The current pair's other half is on screen too.
+            props.active ||
+              props.shape === "on-screen-half" ||
+              props.session === "active",
+          ),
       )}
     >
       {typeof props.title === "string" ? (
@@ -601,6 +670,7 @@ function ExpandedContent(
             >
               {props.title}
             </span>
+            {props.unread ? <UnreadWord /> : null}
           </span>
         </>
       ) : (

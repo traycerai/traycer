@@ -1,8 +1,9 @@
-import { CANVAS_STYLE_PROPERTIES } from "./canvas-bridge";
-import type {
-  CanvasLayoutNode,
-  CanvasSiblingLayout,
-} from "./canvas-layout-bridge";
+import {
+  CANVAS_LIST_SELECTOR_MAX_CHARS,
+  CANVAS_SCROLLED_LISTS_MAX,
+  CANVAS_SCROLLED_LISTS_MAX_BYTES,
+  CANVAS_STYLE_PROPERTIES,
+} from "./canvas-bridge";
 import type {
   CanvasBox,
   CanvasElement,
@@ -14,6 +15,9 @@ import type {
 export interface CanvasBootstrapConfig {
   readonly nonce: string;
   readonly styleProperties: readonly string[];
+  readonly scrolledListsMax: number;
+  readonly scrolledListsMaxBytes: number;
+  readonly listSelectorMaxChars: number;
   readonly canvasLinks?: "native";
 }
 /** Serialized into canvas documents only. Keep every runtime helper inside. */
@@ -50,10 +54,10 @@ export function canvasBootstrap(config: CanvasBootstrapConfig): void {
   });
   const normalize = (value: string): string =>
     value.replace(/\s+/g, " ").trim();
-  const selectorOf = (element: Element): string => {
+  const pathOf = (element: Element, maxDepth: number): string => {
     const parts: string[] = [];
     let node: Element | null = element;
-    for (let depth = 0; node !== null && depth < 8; depth += 1) {
+    for (let depth = 0; node !== null && depth < maxDepth; depth += 1) {
       if (node.id) {
         const selector = `#${CSS.escape(node.id)}`;
         if (document.querySelectorAll(selector).length === 1) {
@@ -73,8 +77,10 @@ export function canvasBootstrap(config: CanvasBootstrapConfig): void {
       if (parent === document.documentElement) break;
       node = parent;
     }
-    return parts.join(" > ").slice(0, 1000);
+    return parts.join(" > ");
   };
+  const selectorOf = (element: Element): string =>
+    pathOf(element, 8).slice(0, 1000);
   const roleOf = (element: Element): string | null => {
     const explicit = element.getAttribute("role");
     if (explicit !== null) return explicit.slice(0, 64);
@@ -122,7 +128,6 @@ export function canvasBootstrap(config: CanvasBootstrapConfig): void {
         .slice(0, 30)
         .map((name) => name.slice(0, 120)),
       textPreview: normalize(element.textContent).slice(0, 200),
-      inlineStyle: (element.getAttribute("style") ?? "").slice(0, 16_000),
       ariaRole: roleOf(element),
       accessibleName: name ? normalize(name).slice(0, 300) : null,
       box: boxOf(element.getBoundingClientRect()),
@@ -146,136 +151,6 @@ export function canvasBootstrap(config: CanvasBootstrapConfig): void {
     } else return null;
     const elements = document.querySelectorAll(selector);
     return elements.length === 1 ? elements.item(0) : null;
-  };
-  const px = (value: string): number | null =>
-    /^-?(?:\d+\.?\d*|\.\d+)px$/.test(value) ? Number.parseFloat(value) : null;
-  const transformed = (element: Element): boolean => {
-    for (
-      let node: Element | null = element;
-      node !== null;
-      node = node.parentElement
-    ) {
-      const style = getComputedStyle(node);
-      if (style.transform !== "none" && style.transform !== "") return true;
-      if (
-        [style.translate, style.rotate, style.scale].some(
-          (value) => value !== "none" && value !== "",
-        )
-      )
-        return true;
-      if (style.zoom !== "1" && style.zoom !== "normal" && style.zoom !== "")
-        return true;
-    }
-    return false;
-  };
-  const insetOffset = (
-    style: CSSStyleDeclaration,
-    start: string,
-    end: string,
-  ): number | null =>
-    px(style.getPropertyValue(start)) ??
-    (style.position === "relative"
-      ? -(px(style.getPropertyValue(end)) ?? 0)
-      : null);
-  const layoutOffsets = (
-    element: Element,
-    style: CSSStyleDeclaration,
-  ): { left: number | null; top: number | null } => {
-    // Resolved pixel sizes hide auto sizing: changing an inset can stretch the
-    // box. Typed computed values retain that distinction before layout.
-    const computed =
-      typeof element.computedStyleMap === "function"
-        ? element.computedStyleMap()
-        : null;
-    const fixedSize = (property: string): boolean => {
-      const value = computed?.get(property)?.toString();
-      return (
-        value !== undefined &&
-        value !== "auto" &&
-        value !== "stretch" &&
-        !value.startsWith("fit-content")
-      );
-    };
-    const absolute = style.position === "absolute";
-    const containingBlock =
-      element instanceof HTMLElement ? element.offsetParent : null;
-    const direction = absolute
-      ? getComputedStyle(containingBlock ?? document.documentElement).direction
-      : style.direction;
-    // An RTL containing block can make right win when writing left. Auto
-    // margins redistribute the free space instead of moving by the inset delta.
-    const rightControls =
-      direction === "rtl" && computed?.get("right")?.toString() !== "auto";
-    const fixedMargins = (start: string, end: string): boolean =>
-      [start, end].every((property) => {
-        const value = computed?.get(property)?.toString();
-        return value !== undefined && value !== "auto";
-      });
-    const horizontal =
-      !rightControls &&
-      (!absolute ||
-        (fixedSize("width") && fixedMargins("margin-left", "margin-right")));
-    const vertical =
-      !absolute ||
-      (fixedSize("height") && fixedMargins("margin-top", "margin-bottom"));
-    return {
-      left: horizontal ? insetOffset(style, "left", "right") : null,
-      top: vertical ? insetOffset(style, "top", "bottom") : null,
-    };
-  };
-  const layoutNode = (element: Element): CanvasLayoutNode => {
-    const raw = element.getAttribute("data-traycer-pos");
-    const marker = raw !== null && /^\d+$/.test(raw) ? Number(raw) : NaN;
-    const style = getComputedStyle(element);
-    return {
-      marker: Number.isSafeInteger(marker) ? marker : null,
-      tid: element.getAttribute("data-tid")?.slice(0, 300) ?? null,
-      tagName: element.tagName.toLowerCase().slice(0, 40),
-      box: boxOf(element.getBoundingClientRect()),
-      position: style.position,
-      ...layoutOffsets(element, style),
-      cssWidth: px(style.width),
-      cssHeight: px(style.height),
-      transformed: transformed(element),
-      order: Number(style.order),
-      gridPlacement: [
-        style.gridRowStart,
-        style.gridRowEnd,
-        style.gridColumnStart,
-        style.gridColumnEnd,
-      ].some((value) => value !== "auto"),
-    };
-  };
-  const siblingLayout = (
-    params: Record<string, unknown>,
-  ): CanvasSiblingLayout | null => {
-    const element = locate(params);
-    const parent = element?.parentElement;
-    if (parent === null || parent === undefined) return null;
-    const style = getComputedStyle(parent);
-    const row =
-      style.display.includes("flex") && style.flexDirection.startsWith("row");
-    const nodes = Array.from(parent.children).slice(0, 256).map(layoutNode);
-    const first = nodes.at(0)?.box;
-    const second = nodes.at(1)?.box;
-    const gridRow =
-      style.display.includes("grid") &&
-      first !== undefined &&
-      second !== undefined &&
-      Math.abs(second.x - first.x) > Math.abs(second.y - first.y);
-    const horizontal = row || gridRow;
-    const layout: CanvasSiblingLayout = {
-      parent: layoutNode(parent),
-      siblings: nodes,
-      axis: horizontal ? "x" : "y",
-      reverse:
-        style.flexDirection.endsWith("reverse") !==
-        (horizontal && style.direction === "rtl"),
-      truncated: parent.children.length > 256,
-    };
-    return new TextEncoder().encode(JSON.stringify(layout)).length <= 240_000
-      ? layout
-      : null;
   };
   const textSnapshot = (element: Element): CanvasTextSnapshot | null => {
     const content = element.textContent;
@@ -417,17 +292,8 @@ export function canvasBootstrap(config: CanvasBootstrapConfig): void {
   ): { element: CanvasElement | null } => {
     const element = locate(params);
     if (element === null) return { element: null };
-    const html = element.outerHTML;
     return {
-      element: {
-        ...capture(element),
-        textSnapshot: textSnapshot(element),
-        outerHtml:
-          html.length <= 65_536 &&
-          new TextEncoder().encode(html).length <= 65_536
-            ? html
-            : null,
-      },
+      element: { ...capture(element), textSnapshot: textSnapshot(element) },
     };
   };
   const retypeTarget = (target: Element | null): Element | null => {
@@ -524,6 +390,61 @@ export function canvasBootstrap(config: CanvasBootstrapConfig): void {
     element?.scrollIntoView({ block: "center", inline: "nearest" });
     return { revealed: element !== null };
   };
+  // Where what scrolls the element starts: a panel around it, or the page.
+  const scrollportTop = (element: Element): number => {
+    let around = element.parentElement;
+    while (around !== null) {
+      if (
+        around.scrollHeight > around.clientHeight &&
+        getComputedStyle(around).overflowY !== "visible"
+      )
+        return Math.max(around.getBoundingClientRect().top, 0);
+      around = around.parentElement;
+    }
+    return 0;
+  };
+  // The height of a bar kept over the top of what scrolls the element, such as
+  // a sticky header. Asked a little below the edge, where a bar set off from it
+  // is and a reading-progress line is not.
+  const pinnedBarHeight = (element: Element): number => {
+    const { left, width } = element.getBoundingClientRect();
+    const middle = Math.min(
+      Math.max(left + width / 2, 0),
+      window.innerWidth - 1,
+    );
+    const top = scrollportTop(element);
+    let over = document.elementFromPoint(middle, top + 12);
+    while (over !== null && !over.contains(element)) {
+      const { position } = getComputedStyle(over);
+      if (position === "sticky" || position === "fixed")
+        return over.getBoundingClientRect().bottom - top;
+      over = over.parentElement;
+    }
+    return 0;
+  };
+  // Moves the page only for an element that is out of view, or partly so: one
+  // the reader can see stays where they pressed it.
+  const scrollIntoClearView = (element: HTMLElement | SVGElement) => {
+    const { scrollMarginTop, scrollMarginBottom } = element.style;
+    element.style.scrollMarginTop = `${String(pinnedBarHeight(element) + 12)}px`;
+    element.style.scrollMarginBottom = "12px";
+    element.scrollIntoView({
+      block: "nearest",
+      inline: "nearest",
+      behavior: "instant",
+    });
+    element.style.scrollMarginTop = scrollMarginTop;
+    element.style.scrollMarginBottom = scrollMarginBottom;
+  };
+  const keepElementInView = (params: Record<string, unknown>) => {
+    const element = locate(params);
+    if (!(element instanceof HTMLElement || element instanceof SVGElement))
+      return {};
+    scrollIntoClearView(element);
+    // That scroll can itself bring a sticky bar to the top.
+    scrollIntoClearView(element);
+    return {};
+  };
   // Adopts a source-side tid insertion into the live document, so a first
   // comment resolves its pin here without reloading the board.
   const validStampParams = (
@@ -564,6 +485,43 @@ export function canvasBootstrap(config: CanvasBootstrapConfig): void {
     element.setAttribute("data-tid", params.tid);
     return { stamped: true };
   };
+  /** Changes one of an element's own texts as its file has it by now, with the
+   * element's id and the place of everything after it. */
+  const setText = (params: Record<string, unknown>) => {
+    const { index, before, after, tid, shifts } = params;
+    const element = locate(params);
+    // An emptied element gets its text back in a node of its own.
+    const isEmptied = before === "" && element?.childNodes.length === 0;
+    const node = isEmptied
+      ? document.createTextNode("")
+      : Array.from(element?.childNodes ?? [])
+          .filter((child) => child.nodeType === Node.TEXT_NODE)
+          .find((_child, place) => place === index);
+    if (
+      node === undefined ||
+      node.textContent !== before ||
+      typeof after !== "string" ||
+      typeof tid !== "string" ||
+      !Array.isArray(shifts)
+    )
+      return { changed: false };
+    // The file has no text node where there is no text.
+    if (after === "") node.remove();
+    else node.textContent = after;
+    if (isEmptied) element.append(node);
+    element?.setAttribute("data-tid", tid);
+    shifts.filter(record).forEach(shiftMarkers);
+    return { changed: true };
+  };
+  // The page's script can have copied the element since, with its id.
+  const unstampTid = (params: Record<string, unknown>) => {
+    if (typeof params.tid !== "string") return { unstamped: false };
+    for (const element of document.querySelectorAll(
+      `[data-tid="${CSS.escape(params.tid)}"]`,
+    ))
+      element.removeAttribute("data-tid");
+    return { unstamped: true };
+  };
   const navigate = (
     params: Record<string, unknown>,
   ): Record<string, unknown> | null => {
@@ -590,16 +548,72 @@ export function canvasBootstrap(config: CanvasBootstrapConfig): void {
     return {};
   };
 
+  // The lists inside the board that were scrolled. The page's own scroll has
+  // the document as its target, and is not one of them.
+  const scrolledLists = new Set<Element>();
+  document.addEventListener(
+    "scroll",
+    (event) => {
+      if (page || !(event.target instanceof Element)) return;
+      if (scrolledLists.size >= config.scrolledListsMax)
+        for (const list of scrolledLists)
+          if (!list.isConnected) scrolledLists.delete(list);
+      if (scrolledLists.size < config.scrolledListsMax)
+        scrolledLists.add(event.target);
+    },
+    { capture: true, passive: true },
+  );
+  const scrollPosition = () => {
+    let bytes = 0;
+    const lists = Array.from(scrolledLists)
+      .filter(
+        (list) =>
+          list.isConnected && (list.scrollLeft !== 0 || list.scrollTop !== 0),
+      )
+      .map((list) => ({
+        selector: pathOf(list, 200),
+        x: list.scrollLeft,
+        y: list.scrollTop,
+      }))
+      .filter((list) => {
+        if (list.selector.length > config.listSelectorMaxChars) return false;
+        bytes += new TextEncoder().encode(JSON.stringify(list)).length;
+        return bytes <= config.scrolledListsMaxBytes;
+      });
+    return { x: window.scrollX, y: window.scrollY, lists };
+  };
+  const scrollList = (scrolled: unknown): void => {
+    if (
+      !record(scrolled) ||
+      typeof scrolled.selector !== "string" ||
+      typeof scrolled.x !== "number" ||
+      typeof scrolled.y !== "number"
+    )
+      return;
+    let found: NodeListOf<Element>;
+    try {
+      found = document.querySelectorAll(scrolled.selector);
+    } catch {
+      return;
+    }
+    // The file changed, so the selector can fit another list as well.
+    if (found.length !== 1) return;
+    const list = found.item(0);
+    list.scrollTo({ left: scrolled.x, top: scrolled.y, behavior: "instant" });
+    // Its scroll event can come after the next question.
+    scrolledLists.add(list);
+  };
   const handlers: Record<
     string,
     (params: Record<string, unknown>) => Record<string, unknown> | null
   > = {
-    "traycer/canvas/sibling-layout": (params) => ({
-      layout: siblingLayout(params),
-    }),
     "traycer/canvas/hit-test": hitTest,
     "traycer/canvas/select-text-range": (params) => {
       selectTextRange(params);
+      return {};
+    },
+    "traycer/canvas/clear-text-selection": () => {
+      window.getSelection()?.removeAllRanges();
       return {};
     },
     "traycer/canvas/retype-at": retypeAt,
@@ -614,7 +628,10 @@ export function canvasBootstrap(config: CanvasBootstrapConfig): void {
       };
     },
     "traycer/canvas/reveal-element": revealElement,
+    "traycer/canvas/keep-element-in-view": keepElementInView,
     "traycer/canvas/stamp-tid": stampTid,
+    "traycer/canvas/unstamp-tid": unstampTid,
+    "traycer/canvas/set-text": setText,
     "traycer/canvas/shift-markers": shiftMarkers,
     "traycer/canvas/navigate": navigate,
     "traycer/canvas/set-mode": (params) => {
@@ -626,6 +643,13 @@ export function canvasBootstrap(config: CanvasBootstrapConfig): void {
     "traycer/canvas/set-covered": (params) => {
       if (typeof params.covered !== "boolean") return null;
       covered = params.covered;
+      return {};
+    },
+    "traycer/canvas/scroll-position": scrollPosition,
+    "traycer/canvas/scroll-to": ({ x, y, lists }) => {
+      if (typeof x !== "number" || typeof y !== "number") return null;
+      window.scrollTo({ left: x, top: y, behavior: "instant" });
+      if (Array.isArray(lists)) lists.forEach(scrollList);
       return {};
     },
   };
@@ -1190,15 +1214,29 @@ export function canvasBootstrap(config: CanvasBootstrapConfig): void {
       for (const error of startupErrors.splice(0))
         notify("traycer/canvas/page-error", { ...error });
       selectionObserver.observe(document.documentElement);
+      // A board that waits out of sight paints nothing. The browser hands out
+      // this entry once the first paint is on the screen, however long a large
+      // board takes to draw, which no animation frame can tell.
+      new PerformanceObserver((_entries, observer) => {
+        observer.disconnect();
+        notify("traycer/canvas/painted", {});
+      }).observe({ type: "paint", buffered: true });
     },
     { once: true },
   );
 }
 
+const PRELUDE_LIMITS = {
+  scrolledListsMax: CANVAS_SCROLLED_LISTS_MAX,
+  scrolledListsMaxBytes: CANVAS_SCROLLED_LISTS_MAX_BYTES,
+  listSelectorMaxChars: CANVAS_LIST_SELECTOR_MAX_CHARS,
+} as const;
+
 /** Only the artifact composer imports this; the ordinary loader stays small. */
 export function buildCanvasPrelude(nonce: string): string {
   return renderCanvasPrelude({
     nonce,
+    ...PRELUDE_LIMITS,
     styleProperties: CANVAS_STYLE_PROPERTIES,
   });
 }
@@ -1206,6 +1244,7 @@ export function buildCanvasPrelude(nonce: string): string {
 export function buildHtmlSelectionPrelude(nonce: string): string {
   return renderCanvasPrelude({
     nonce,
+    ...PRELUDE_LIMITS,
     styleProperties: CANVAS_STYLE_PROPERTIES,
     canvasLinks: "native",
   });

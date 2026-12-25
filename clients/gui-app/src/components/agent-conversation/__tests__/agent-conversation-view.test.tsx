@@ -2,7 +2,10 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { EarlyMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
-import { AgentConversationView } from "@/components/agent-conversation/agent-conversation-tile";
+import {
+  AgentConversationView,
+  type AgentConversationOlderPages,
+} from "@/components/agent-conversation/agent-conversation-tile";
 import { agentConversation } from "@/components/agent-conversation/agent-conversation-rows";
 import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { TileMinimapScope } from "@/components/epic-canvas/tile-minimap/tile-minimap-scope";
@@ -44,6 +47,10 @@ const TILE = makeAgentConversationTileRef({
   name: "Launch lead ⇄ Changelog bot",
 });
 const scrollFactory = vi.fn();
+
+vi.mock("@/lib/sandbox/sandbox-document", () => ({
+  buildDocument: () => "",
+}));
 
 function event(input: {
   readonly id: number;
@@ -159,11 +166,14 @@ function restoredTile(): typeof TILE {
   return tile;
 }
 
-function renderView(
-  historyComplete: boolean,
-  active: boolean,
-  visible: boolean,
-) {
+function renderView(options: {
+  readonly history: "loading" | "complete" | "unavailable";
+  readonly active: boolean;
+  readonly visible: boolean;
+  readonly older: AgentConversationOlderPages | null;
+  readonly empty: boolean;
+}) {
+  const { history, active, visible, older, empty } = options;
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   });
@@ -186,57 +196,62 @@ function renderView(
                   active={active}
                   visible={visible}
                   conversation={agentConversation(
-                    [
-                      event({
-                        id: 1,
-                        from: LEAD,
-                        to: CHANGELOG,
-                        text: "Please collect every change merged since the last release, grouped by package, and leave out the ones that only touch tests.",
-                        timestamp: YESTERDAY + 12 * 60 * 60_000,
-                      }),
-                      event({
-                        id: 2,
-                        from: CHANGELOG,
-                        to: LEAD,
-                        text: "Done. Twelve changes across three packages; two only touch tests.",
-                        timestamp: YESTERDAY + 12 * 60 * 60_000 + 4 * 60_000,
-                      }),
-                      event({
-                        id: 3,
-                        from: LEAD,
-                        to: CHANGELOG,
-                        text: [
-                          "Mark these entries as breaking:",
-                          "",
-                          "```",
-                          "api 2.0.0",
-                          "cli 1.4.0",
-                          "```",
-                          "",
-                          "Keep the others as they are.",
-                        ].join("\n"),
-                        timestamp: TODAY,
-                      }),
-                      event({
-                        id: 4,
-                        from: CHANGELOG_THREAD,
-                        to: LEAD,
-                        text: "Marked. The notes say what changes for each.",
-                        timestamp: TODAY + 3 * 60_000,
-                      }),
-                    ],
+                    empty
+                      ? []
+                      : [
+                          event({
+                            id: 1,
+                            from: LEAD,
+                            to: CHANGELOG,
+                            text: "Please collect every change merged since the last release, grouped by package, and leave out the ones that only touch tests.",
+                            timestamp: YESTERDAY + 12 * 60 * 60_000,
+                          }),
+                          event({
+                            id: 2,
+                            from: CHANGELOG,
+                            to: LEAD,
+                            text: "Done. Twelve changes across three packages; two only touch tests.",
+                            timestamp:
+                              YESTERDAY + 12 * 60 * 60_000 + 4 * 60_000,
+                          }),
+                          event({
+                            id: 3,
+                            from: LEAD,
+                            to: CHANGELOG,
+                            text: [
+                              "Mark these entries as breaking:",
+                              "",
+                              "```",
+                              "api 2.0.0",
+                              "cli 1.4.0",
+                              "```",
+                              "",
+                              "Keep the others as they are.",
+                            ].join("\n"),
+                            timestamp: TODAY,
+                          }),
+                          event({
+                            id: 4,
+                            from: CHANGELOG_THREAD,
+                            to: LEAD,
+                            text: "Marked. The notes say what changes for each.",
+                            timestamp: TODAY + 3 * 60_000,
+                          }),
+                        ],
                     {
                       a: new Set([LEAD]),
                       b: new Set([CHANGELOG, CHANGELOG_THREAD]),
                     },
                     null,
                   )}
-                  historyComplete={historyComplete}
+                  history={history}
                   landing={{
                     request: null,
+                    pending: false,
                     settled: vi.fn(),
                     readerMoved: vi.fn(),
                   }}
+                  older={older}
                 />
               </TileMinimapScope>
             </CourierChatScopeContext>
@@ -262,7 +277,13 @@ beforeEach(() => {
 describe("AgentConversationView read-only transcript", () => {
   it("renders without opening chat sessions or changing thread read state", async () => {
     useThreadReadStore.setState(threadReads);
-    renderView(true, true, true);
+    renderView({
+      history: "complete",
+      active: true,
+      visible: true,
+      older: null,
+      empty: false,
+    });
     await settleLegendList();
     const tile = screen.getByTestId("agent-conversation-tile");
     expect(tile.textContent).toContain("Launch lead");
@@ -300,13 +321,52 @@ describe("AgentConversationView read-only transcript", () => {
   });
 
   it("shows an incomplete history loading state without an error", () => {
-    renderView(false, true, true);
-    expect(screen.getByText("Loading earlier messages…")).toBeTruthy();
+    renderView({
+      history: "loading",
+      active: true,
+      visible: true,
+      older: null,
+      empty: false,
+    });
+    expect(screen.getByText("Loading this task's messages…")).toBeTruthy();
     expect(screen.queryByText(/error|failed/i)).toBeNull();
   });
 
+  it("shows the unavailable history notice for an empty pair", () => {
+    renderView({
+      history: "unavailable",
+      active: true,
+      visible: true,
+      older: null,
+      empty: true,
+    });
+    expect(
+      screen.getByText("Messages can't be loaded right now."),
+    ).toBeTruthy();
+    expect(document.querySelectorAll("[data-courier-bubble]")).toHaveLength(0);
+  });
+
+  it("shows the older-page loading line while a page is in flight", () => {
+    renderView({
+      history: "complete",
+      active: true,
+      visible: true,
+      older: { loading: true, onStartVisibleChange: vi.fn() },
+      empty: false,
+    });
+    expect(screen.getByTestId("agent-conversation-older").textContent).toBe(
+      "Loading earlier messages…",
+    );
+  });
+
   it("keeps hidden transcript content inactive and lets Page Down reach the body", async () => {
-    renderView(true, false, false);
+    renderView({
+      history: "complete",
+      active: false,
+      visible: false,
+      older: null,
+      empty: false,
+    });
     await settleLegendList();
     expect(document.querySelector('[data-active="false"]')).not.toBeNull();
     const pageDown = new KeyboardEvent("keydown", {

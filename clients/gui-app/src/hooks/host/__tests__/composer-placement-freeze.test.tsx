@@ -24,6 +24,14 @@ import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-st
 // The composer key is now the BROWSER TAB's identity, not the literal
 // `"browser"` every tab used to share. Pinned to a known id here so the key
 // this suite asserts against is the one the hook actually builds.
+vi.mock("@/lib/composer/new-bot-account-facts", async (importOriginal) =>
+  (await import("./new-task-host-seams")).newAccountFactsModule(
+    await importOriginal(),
+  ),
+);
+vi.mock("@/hooks/host/use-new-bot-host", async () =>
+  (await import("./new-task-host-seams")).newBotHostModule(),
+);
 vi.mock("@/lib/browser-tab-identity", () => ({
   browserTabId: () => "tab-test",
   // See `composer-surface-pin.test.tsx` - the hook subscribes, so a wholesale
@@ -99,7 +107,17 @@ afterEach(() => {
 
 describe("composer placement freezes its submit client", () => {
   it("resolves the READ client from the pin and the SUBMIT client from the resolution", () => {
-    const { result } = renderHook(() => useComposerPlacement(null));
+    // Following means the serving computer answered the order for a new task.
+    useSelectionAuthorityStore.getState().applyKernelSnapshot({
+      attached: true,
+      targetHostId: "host-effective",
+      effectiveHostId: "host-effective",
+      servingPeer: { kind: "computer", hostId: "host-effective" },
+      noPeerPresentation: null,
+      leases: [{ hostId: "host-effective", status: "ready", dead: null }],
+      selectionRevision: 1,
+    });
+    const { result } = renderHook(() => useComposerPlacement(null, null));
 
     // Following: `selection` is null, so the read client is the mutable
     // app-wide one - correct, because reads SHOULD re-point on a failover.
@@ -119,7 +137,7 @@ describe("composer placement freezes its submit client", () => {
     useSurfaceHostSelectionStore
       .getState()
       .setSelection(COMPOSER_KEY, "host-pinned");
-    const { result } = renderHook(() => useComposerPlacement(null));
+    const { result } = renderHook(() => useComposerPlacement(null, null));
 
     expect(result.current.target.client?.getActiveHostId()).toBe("host-pinned");
     expect(result.current.submitTarget.client?.getActiveHostId()).toBe(
@@ -131,7 +149,7 @@ describe("composer placement freezes its submit client", () => {
     useSurfaceHostSelectionStore
       .getState()
       .setSelection(COMPOSER_KEY, "host-pinned");
-    const { result } = renderHook(() => useComposerPlacement("host-row"));
+    const { result } = renderHook(() => useComposerPlacement("host-row", null));
 
     expect(result.current.target.resolvedHostId).toBe("host-row");
     expect(result.current.submitTarget.client?.getActiveHostId()).toBe(
@@ -143,7 +161,7 @@ describe("composer placement freezes its submit client", () => {
   });
 
   it("carries every other placement field through to the submit target", () => {
-    const { result } = renderHook(() => useComposerPlacement(null));
+    const { result } = renderHook(() => useComposerPlacement(null, null));
     const { client: _readClient, ...readRest } = result.current.target;
     const { client: _submitClient, ...submitRest } =
       result.current.submitTarget;
@@ -154,13 +172,9 @@ describe("composer placement freezes its submit client", () => {
     expect(submitRest).toEqual(readRest);
   });
 
-  it("a deposed pin's read client follows the resolved host, not the pin", () => {
-    // The defect this pins: the hook must read `pin.honoredSelection` for the
-    // READ client, never `pin.selection`. While the pin is deposed,
-    // `selection` still NAMES THE DEAD HOST ("host-a"), so reverting the hook
-    // to read `selection` would resolve the read client against "host-a"
-    // instead of following the live host - this case must fail if that
-    // happens.
+  it("keeps both clients on a picked host that died, and marks it dead", () => {
+    // Reads and creates must not part: neither may move to the live host
+    // while the chip names the picked one.
     useSurfaceHostSelectionStore
       .getState()
       .setSelection(COMPOSER_KEY, "host-a");
@@ -178,29 +192,14 @@ describe("composer placement freezes its submit client", () => {
     });
     mocks.effectiveHostId.current = "host-b";
 
-    const { result } = renderHook(() => useComposerPlacement(null));
+    const { result } = renderHook(() => useComposerPlacement(null, null));
 
-    // Confirms the deposed setup actually landed: the raw pin still names the
-    // dead host, while the honored one has fallen through to `null`.
-    expect(result.current.pin.selection).toBe("host-a");
-    expect(result.current.pin.honoredSelection).toBeNull();
-
-    // READ client: resolved via `honoredSelection` (`null` while deposed), so
-    // it lands on the mutable app-wide client - the same tag a following
-    // composer gets - rather than one pinned explicitly to "host-a".
-    expect(result.current.target.client?.getActiveHostId()).toBe(
-      "app-wide-mutable",
-    );
-    // SUBMIT client: resolved via `resolvedHostId`, which is "host-b" while
-    // deposed, so the two clients agree on the live host even though the pin
-    // still names the dead one.
+    expect(result.current.pin.honoredSelection).toBe("host-a");
+    expect(result.current.target.client?.getActiveHostId()).toBe("host-a");
     expect(result.current.submitTarget.client?.getActiveHostId()).toBe(
-      "host-b",
+      "host-a",
     );
-    // The literal ids requested from `useHostClientForHostId`, in call order:
-    // `null` for the read client (never "host-a"), then "host-b" for submit.
-    // Reverting the hook to `pin.selection` would push "host-a" first here,
-    // which is exactly what turns the two assertions above into failures.
-    expect(mocks.resolvedFor).toEqual([null, "host-b"]);
+    expect(result.current.submitTarget.namedHostDead).toBe(true);
+    expect(mocks.resolvedFor).toEqual(["host-a", "host-a"]);
   });
 });

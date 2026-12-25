@@ -8,7 +8,7 @@ import {
 } from "./marked-pending-send-harness";
 import { describe, expect, it } from "vitest";
 import { waitFor } from "@testing-library/react";
-import { recoverPendingSandboxSendsAfterTaskLoss } from "@/lib/sandboxes/pending-sandbox-send";
+import { tabCommandCoordinator } from "@/stores/tabs/tab-command-coordinator";
 
 describe("a marked claim whose task was deleted", () => {
   it("goes back to Drafts through main's task-deleted return", async () => {
@@ -21,7 +21,10 @@ describe("a marked claim whose task was deleted", () => {
     )
       throw new Error("main serves no claimed record");
 
-    recoverPendingSandboxSendsAfterTaskLoss([pending.epicId], pending.userId);
+    tabCommandCoordinator.handleEpicAccessLoss(
+      [pending.epicId],
+      pending.userId,
+    );
 
     await waitFor(() => {
       expect(main.commits).toBe(1);

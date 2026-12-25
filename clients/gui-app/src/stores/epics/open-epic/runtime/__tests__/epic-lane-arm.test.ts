@@ -56,11 +56,7 @@ import type {
   ReplicaReplacementReason,
   ReplicaTransitionToken,
 } from "@traycer-clients/shared/replica-runtime";
-import {
-  createEpicLaneArm,
-  type EpicLaneArm,
-  type EpicLaneProbeOutcome,
-} from "../epic-lane-arm";
+import { createEpicLaneArm, type EpicLaneArm } from "../epic-lane-arm";
 import { createRendererRuntimeEnvironment } from "../runtime-environment";
 
 // ── A real control-lane snapshot, through the wire schema's own `parse` ────
@@ -256,13 +252,7 @@ interface ArmRig {
   readonly status: CountingStatusFactory;
   readonly state: CountingStateFactory;
   readonly artifacts: UnusedArtifactFactory;
-  /** Every outcome `onProbeOutcome` has reported, in order. */
-  readonly probeOutcomes: EpicLaneProbeOutcome[];
-  /**
-   * How many times the arm has reported a REQUIRED lane refused. Counted
-   * rather than flagged: the contract is once per arm however many lanes and
-   * tiles hit the refusal.
-   */
+  readonly probeSuccesses: () => number;
   readonly requiredLaneUnsupportedCount: () => number;
   /** Every `(reason, transition)` the arm has funnelled upward, in order. */
   readonly replacements: Array<{
@@ -281,7 +271,7 @@ function buildArmRig(): ArmRig {
   const status = createCountingStatusFactory();
   const state = createCountingStateFactory();
   const artifacts = createUnusedArtifactFactory();
-  const probeOutcomes: EpicLaneProbeOutcome[] = [];
+  let probeSuccesses = 0;
   const replacements: Array<{
     readonly reason: ReplicaReplacementReason;
     readonly transition: ReplicaTransitionToken;
@@ -310,8 +300,8 @@ function buildArmRig(): ArmRig {
     readBodyPosition: () => null,
     readDocSeed: () => null,
     onRoomEvent: () => undefined,
-    onProbeOutcome: (outcome) => {
-      probeOutcomes.push(outcome);
+    onProbeSucceeded: () => {
+      probeSuccesses += 1;
     },
     onRequiredLaneUnsupported: () => {
       requiredLaneUnsupported += 1;
@@ -322,7 +312,7 @@ function buildArmRig(): ArmRig {
     status,
     state,
     artifacts,
-    probeOutcomes,
+    probeSuccesses: () => probeSuccesses,
     requiredLaneUnsupportedCount: () => requiredLaneUnsupported,
     replacements,
   };
@@ -389,17 +379,17 @@ describe("probe() is idempotent", () => {
 // ── 5. one probe answer per arm lifetime ────────────────────────────────────
 
 describe('the probe reports "succeeded" on the first control frame', () => {
-  it("fires onProbeOutcome once, and a second frame does not fire it again", () => {
+  it("reports the first control frame only once", () => {
     const rig = buildArmRig();
     rig.arm.probe();
 
     rig.status.deliverSnapshot();
-    expect(rig.probeOutcomes).toEqual<EpicLaneProbeOutcome[]>(["succeeded"]);
+    expect(rig.probeSuccesses()).toBe(1);
 
     // A second control frame on the same arm - the outcome is already
     // answered, so this must not report a second time.
     rig.status.deliverSnapshot();
-    expect(rig.probeOutcomes).toEqual<EpicLaneProbeOutcome[]>(["succeeded"]);
+    expect(rig.probeSuccesses()).toBe(1);
   });
 });
 
@@ -421,37 +411,15 @@ describe('the probe reports "unsupported" on a method-incompatible close', () =>
       },
     });
 
-    expect(rig.probeOutcomes).toEqual<EpicLaneProbeOutcome[]>(["unsupported"]);
-  });
-
-  it("a probe-only refusal does not spend the required-lane latch", () => {
-    const rig = buildArmRig();
-    rig.arm.probe();
-
-    rig.status.deliverClosed({
-      kind: "fatalError",
-      signInVerdict: null,
-      details: {
-        code: "INCOMPATIBLE",
-        reason: "epic.status.subscribe is not served by this host",
-        incompatibleMethods: null,
-        upgradeGuidance: null,
-      },
-    });
-
-    // The close IS the probe's answer, and nothing more: no arm was
-    // installed, so there is no required lane to have gone away. Reporting
-    // here used to set the latch AFTER the legacy install's detach had reset
-    // it, which left the next lanes arm with its one report already spent.
-    expect(rig.probeOutcomes).toEqual<EpicLaneProbeOutcome[]>(["unsupported"]);
-    expect(rig.requiredLaneUnsupportedCount()).toBe(0);
+    expect(rig.probeSuccesses()).toBe(0);
+    expect(rig.requiredLaneUnsupportedCount()).toBe(1);
   });
 
   it("an INCOMPATIBLE close under an INSTALLED arm reports the required lane refused", () => {
     const rig = buildArmRig();
     rig.arm.probe();
     rig.status.deliverSnapshot();
-    expect(rig.probeOutcomes).toEqual<EpicLaneProbeOutcome[]>(["succeeded"]);
+    expect(rig.probeSuccesses()).toBe(1);
 
     rig.status.deliverClosed({
       kind: "fatalError",
@@ -464,11 +432,11 @@ describe('the probe reports "unsupported" on a method-incompatible close', () =>
       },
     });
 
-    expect(rig.probeOutcomes).toEqual<EpicLaneProbeOutcome[]>(["succeeded"]);
+    expect(rig.probeSuccesses()).toBe(1);
     expect(rig.requiredLaneUnsupportedCount()).toBe(1);
   });
 
-  it("does NOT report an outcome on an UNAUTHORIZED close - a different failure must not install the legacy arm", () => {
+  it("keeps an unauthorized close on the access-error path", () => {
     const rig = buildArmRig();
     rig.arm.probe();
 
@@ -483,7 +451,8 @@ describe('the probe reports "unsupported" on a method-incompatible close', () =>
       },
     });
 
-    expect(rig.probeOutcomes).toEqual<EpicLaneProbeOutcome[]>([]);
+    expect(rig.probeSuccesses()).toBe(0);
+    expect(rig.requiredLaneUnsupportedCount()).toBe(0);
   });
 });
 

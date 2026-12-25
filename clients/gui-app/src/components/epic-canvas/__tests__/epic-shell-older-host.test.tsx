@@ -1,3 +1,4 @@
+import { EpicSurfaceActiveContext } from "@/components/epic-tabs/epic-surface-route-context";
 import { keylessDirectoryPq } from "@traycer-clients/shared/test-fixtures/remote-host-identity";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -488,6 +489,7 @@ function OriginalTaskSessionConsumers(): ReactNode {
           artifactType="spec"
           artifactId="original-host-artifact"
           thread={ORIGINAL_TASK_THREAD}
+          pinNumber={null}
           currentUserId={USER_ID}
           canModerate={false}
           isExpanded
@@ -776,7 +778,9 @@ function renderTabOnTheWindowsComputer(): void {
       <TooltipProvider>
         <HostReadinessControllerContext.Provider value={READY_CONTROLLER}>
           <TestEpicSessionTab epicId={EPIC_ID} tabId={TAB_ID}>
-            <EpicShell epicId={EPIC_ID} tabId={TAB_ID} active />
+            <EpicSurfaceActiveContext value>
+              <EpicShell epicId={EPIC_ID} tabId={TAB_ID} />
+            </EpicSurfaceActiveContext>
           </TestEpicSessionTab>
           <WindowHostModalHost bypassed={false} />
         </HostReadinessControllerContext.Provider>
@@ -795,7 +799,9 @@ function renderTabOnAnotherComputer(seededOnTabComputer: boolean): void {
     <QueryClientProvider client={queryClient}>
       <TooltipProvider>
         <TestEpicSessionTab epicId={EPIC_ID} tabId={TAB_ID}>
-          <EpicShell epicId={EPIC_ID} tabId={TAB_ID} active />
+          <EpicSurfaceActiveContext value>
+            <EpicShell epicId={EPIC_ID} tabId={TAB_ID} />
+          </EpicSurfaceActiveContext>
         </TestEpicSessionTab>
       </TooltipProvider>
     </QueryClientProvider>,
@@ -811,7 +817,9 @@ function renderFollowingTab(queryClient: QueryClient): {
       <TooltipProvider>
         <TestEpicSessionTab epicId={EPIC_ID} tabId={TAB_ID}>
           <>
-            <EpicShell epicId={EPIC_ID} tabId={TAB_ID} active />
+            <EpicSurfaceActiveContext value>
+              <EpicShell epicId={EPIC_ID} tabId={TAB_ID} />
+            </EpicSurfaceActiveContext>
             {seams.showSessionConsumers ? (
               <OriginalTaskSessionConsumers />
             ) : null}

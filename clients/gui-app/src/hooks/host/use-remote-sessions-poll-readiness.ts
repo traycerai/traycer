@@ -1,6 +1,6 @@
 import { useCallback, useMemo, useSyncExternalStore } from "react";
 import {
-  hasReadyRemoteSession,
+  readyRemoteSessionHostIds,
   subscribeRemoteSessionReadiness,
 } from "@traycer-clients/shared/host-transport/remote/index";
 
@@ -35,17 +35,27 @@ export function useRemoteSessionsPollReadiness(
       subscribeRemoteSessionReadiness(onStoreChange),
     [],
   );
-  const getSnapshot = useCallback(
-    () =>
-      idsKey
-        .split("\n")
-        .filter((hostId) => hostId.length > 0 && hasReadyRemoteSession(hostId))
-        .join("\n"),
-    [idsKey],
-  );
+  const getSnapshot = useMemo(() => readinessStampReader(idsKey), [idsKey]);
   const readyStamp = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
   return useMemo(() => {
     const ready = new Set(readyStamp.split("\n"));
     return (hostId: string) => ready.has(hostId);
   }, [readyStamp]);
+}
+
+/** Lists the ready hosts again only when some host's readiness changed. */
+function readinessStampReader(idsKey: string): () => string {
+  let listed: ReadonlySet<string> | null = null;
+  let stamp = "";
+  return () => {
+    const ready = readyRemoteSessionHostIds();
+    if (ready !== listed) {
+      listed = ready;
+      stamp = idsKey
+        .split("\n")
+        .filter((hostId) => hostId.length > 0 && ready.has(hostId))
+        .join("\n");
+    }
+    return stamp;
+  };
 }

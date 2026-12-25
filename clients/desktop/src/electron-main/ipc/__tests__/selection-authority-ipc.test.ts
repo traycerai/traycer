@@ -239,13 +239,14 @@ vi.mock("electron", () => ({
 }));
 
 const electronLogWarnMock = vi.hoisted(() => vi.fn());
+const electronLogDebugMock = vi.hoisted(() => vi.fn());
 vi.mock("electron-log", () => ({
   default: {
     transports: { file: { level: "info" }, console: { level: "info" } },
     info: vi.fn(),
     warn: electronLogWarnMock,
     error: vi.fn(),
-    debug: vi.fn(),
+    debug: electronLogDebugMock,
   },
 }));
 
@@ -442,7 +443,12 @@ class FakeWindowRegistry implements IpcWindowRegistry {
   private mruWindowId: string | null = null;
 
   add(windowId: string, webContentsId: number, window: IpcManagedWindow): void {
-    this.recordsByWindowId.set(windowId, { windowId, webContentsId, window });
+    this.recordsByWindowId.set(windowId, {
+      windowId,
+      webContentsId,
+      window,
+      initialRoute: null,
+    });
     this.windowIdByWebContentsId.set(webContentsId, windowId);
     this.mruWindowId = windowId;
     this.emitChange();
@@ -1554,6 +1560,287 @@ describe("an offline start", () => {
       }
     },
   );
+
+  it("joins the in-flight verification fleet read when listRegisteredHosts arrives right after authSessionSet and stamps adoptedInFleetRevision", async () => {
+    const key = createSigningKey("kid-1", "bearer");
+    const keys = recordedKeySource(key.publicJwk);
+    keys.answer();
+    const token = key.sign(userBearerClaims(USER_ID, Date.now() + 3_600_000));
+    const stored = buildStoredCredentials(USER_ID, token);
+    const tokenStore = new FakeAuthTokenStore(() => Promise.resolve(stored));
+    const { bridge, registry } = await buildBridge({
+      authTokenStore: tokenStore,
+    });
+    registry.add("window-a", 101, buildWindow());
+    bridge.install();
+
+    try {
+      await expect(
+        restoreLocalHandler()(sender(101), { userId: USER_ID, token }),
+      ).resolves.toBe("restored");
+
+      const pendingRead = Promise.withResolvers<HostListFetchResult>();
+      const callsBefore = fetchRegisteredHostsMock.mock.calls.length;
+      fetchRegisteredHostsMock.mockImplementationOnce(
+        () => pendingRead.promise,
+      );
+
+      await expect(
+        invokeHandler(RunnerHostInvoke.authSessionSet)(
+          sender(101),
+          handOver(token),
+        ),
+      ).resolves.toEqual({ outcome: "accepted", credentialVersion: 1 });
+
+      await vi.waitFor(() => {
+        expect(fetchRegisteredHostsMock.mock.calls.length).toBe(
+          callsBefore + 1,
+        );
+      });
+
+      const rendererListPromise = invokeHandler(
+        RunnerHostInvoke.listRegisteredHosts,
+      )(sender(101), token);
+      const remoteHost = buildHostListItem("team-host");
+      pendingRead.resolve({
+        kind: "ok",
+        response: { hosts: [remoteHost] },
+      });
+
+      await expect(rendererListPromise).resolves.toEqual({
+        kind: "ok",
+        response: { hosts: [remoteHost] },
+        adoptedInFleetRevision: 1,
+      });
+      // One fetch served both the desktop authority and the renderer invoke.
+      expect(fetchRegisteredHostsMock.mock.calls.length).toBe(callsBefore + 1);
+    } finally {
+      bridge.dispose();
+    }
+  });
+
+  it("claims a just-completed verification fleet read once with adoptedInFleetRevision, then fetches fresh on the next listRegisteredHosts", async () => {
+    const key = createSigningKey("kid-1", "bearer");
+    const keys = recordedKeySource(key.publicJwk);
+    keys.answer();
+    const token = key.sign(userBearerClaims(USER_ID, Date.now() + 3_600_000));
+    const stored = buildStoredCredentials(USER_ID, token);
+    const tokenStore = new FakeAuthTokenStore(() => Promise.resolve(stored));
+    const { bridge, registry } = await buildBridge({
+      authTokenStore: tokenStore,
+    });
+    registry.add("window-a", 101, buildWindow());
+    bridge.install();
+
+    try {
+      await expect(
+        restoreLocalHandler()(sender(101), { userId: USER_ID, token }),
+      ).resolves.toBe("restored");
+
+      const firstHost = buildHostListItem("team-host");
+      const secondHost = buildHostListItem("team-host-2");
+      const callsBefore = fetchRegisteredHostsMock.mock.calls.length;
+      fetchRegisteredHostsMock
+        .mockResolvedValueOnce({ kind: "ok", response: { hosts: [firstHost] } })
+        .mockResolvedValueOnce({
+          kind: "ok",
+          response: { hosts: [firstHost, secondHost] },
+        });
+
+      await expect(
+        invokeHandler(RunnerHostInvoke.authSessionSet)(
+          sender(101),
+          handOver(token),
+        ),
+      ).resolves.toEqual({ outcome: "accepted", credentialVersion: 1 });
+
+      // Wait for the verification read to finish and adopt before renderer asks.
+      await vi.waitFor(async () => {
+        expect(await listedHostIds(101)).toContain("team-host");
+      });
+
+      await expect(
+        invokeHandler(RunnerHostInvoke.listRegisteredHosts)(sender(101), token),
+      ).resolves.toEqual({
+        kind: "ok",
+        response: { hosts: [firstHost] },
+        adoptedInFleetRevision: 1,
+      });
+      expect(fetchRegisteredHostsMock.mock.calls.length).toBe(callsBefore + 1);
+
+      // Next call must perform a fresh read without claiming adoption.
+      await expect(
+        invokeHandler(RunnerHostInvoke.listRegisteredHosts)(sender(101), token),
+      ).resolves.toEqual({
+        kind: "ok",
+        response: { hosts: [firstHost, secondHost] },
+      });
+      expect(fetchRegisteredHostsMock.mock.calls.length).toBe(callsBefore + 2);
+    } finally {
+      bridge.dispose();
+    }
+  });
+
+  it("falls back to a fresh fenced list instead of network-error when a newer same-session refresh supersedes a joined verification read", async () => {
+    const key = createSigningKey("kid-1", "bearer");
+    const keys = recordedKeySource(key.publicJwk);
+    keys.answer();
+    const token = key.sign(userBearerClaims(USER_ID, Date.now() + 3_600_000));
+    const stored = buildStoredCredentials(USER_ID, token);
+    const tokenStore = new FakeAuthTokenStore(() => Promise.resolve(stored));
+    const { bridge, registry } = await buildBridge({
+      authTokenStore: tokenStore,
+    });
+    registry.add("window-a", 101, buildWindow());
+    bridge.install();
+
+    try {
+      await expect(
+        restoreLocalHandler()(sender(101), { userId: USER_ID, token }),
+      ).resolves.toBe("restored");
+
+      const verificationRead = Promise.withResolvers<HostListFetchResult>();
+      const freshHost = buildHostListItem("fresh-host");
+      const staleHost = buildHostListItem("stale-host");
+      const callsBefore = fetchRegisteredHostsMock.mock.calls.length;
+      fetchRegisteredHostsMock
+        .mockImplementationOnce(() => verificationRead.promise)
+        .mockResolvedValueOnce({ kind: "ok", response: { hosts: [freshHost] } })
+        .mockResolvedValueOnce({
+          kind: "ok",
+          response: { hosts: [freshHost] },
+        });
+
+      await expect(
+        invokeHandler(RunnerHostInvoke.authSessionSet)(
+          sender(101),
+          handOver(token),
+        ),
+      ).resolves.toEqual({ outcome: "accepted", credentialVersion: 1 });
+
+      await vi.waitFor(() => {
+        expect(fetchRegisteredHostsMock.mock.calls.length).toBe(
+          callsBefore + 1,
+        );
+      });
+
+      const rendererListPromise = invokeHandler(
+        RunnerHostInvoke.listRegisteredHosts,
+      )(sender(101), token);
+
+      // A newer same-session refresh starts and resolves before the
+      // verification read completes.
+      await expect(refreshFleetHandler()(sender(101))).resolves.toEqual({
+        kind: "published",
+      });
+
+      // Renderer receives fresh rows via fallback — never a synthetic network-error.
+      await expect(rendererListPromise).resolves.toEqual({
+        kind: "ok",
+        response: { hosts: [freshHost] },
+      });
+
+      // Stale verification read A resolves last and is dropped.
+      const supersededDropped = Promise.withResolvers<void>();
+      electronLogDebugMock.mockImplementation((message: unknown) => {
+        if (
+          typeof message === "string" &&
+          (message.includes("dropped an older registry read") ||
+            message.includes(
+              "dropped a superseded registry read before publish",
+            ))
+        ) {
+          supersededDropped.resolve();
+        }
+      });
+      verificationRead.resolve({
+        kind: "ok",
+        response: { hosts: [staleHost] },
+      });
+      await supersededDropped.promise;
+      expect(await listedHostIds(101)).toEqual(["fresh-host"]);
+    } finally {
+      electronLogDebugMock.mockReset();
+      bridge.dispose();
+    }
+  });
+
+  it("does not let a post-refresh listRegisteredHosts join a pre-refresh in-flight verification read", async () => {
+    const key = createSigningKey("kid-1", "bearer");
+    const keys = recordedKeySource(key.publicJwk);
+    keys.answer();
+    const token = key.sign(userBearerClaims(USER_ID, Date.now() + 3_600_000));
+    const stored = buildStoredCredentials(USER_ID, token);
+    const tokenStore = new FakeAuthTokenStore(() => Promise.resolve(stored));
+    const { bridge, registry } = await buildBridge({
+      authTokenStore: tokenStore,
+    });
+    registry.add("window-a", 101, buildWindow());
+    bridge.install();
+
+    try {
+      await expect(
+        restoreLocalHandler()(sender(101), { userId: USER_ID, token }),
+      ).resolves.toBe("restored");
+
+      const preRemovalRead = Promise.withResolvers<HostListFetchResult>();
+      const removedHost = buildHostListItem("removed-host");
+      const callsBefore = fetchRegisteredHostsMock.mock.calls.length;
+      fetchRegisteredHostsMock
+        .mockImplementationOnce(() => preRemovalRead.promise)
+        .mockResolvedValueOnce({ kind: "ok", response: { hosts: [] } })
+        .mockResolvedValueOnce({ kind: "ok", response: { hosts: [] } });
+
+      await expect(
+        invokeHandler(RunnerHostInvoke.authSessionSet)(
+          sender(101),
+          handOver(token),
+        ),
+      ).resolves.toEqual({ outcome: "accepted", credentialVersion: 1 });
+
+      await vi.waitFor(() => {
+        expect(fetchRegisteredHostsMock.mock.calls.length).toBe(
+          callsBefore + 1,
+        );
+      });
+
+      // Host removal triggers refreshFleet while the pre-removal verification
+      // read is still in flight.
+      await expect(refreshFleetHandler()(sender(101))).resolves.toEqual({
+        kind: "published",
+      });
+
+      // Post-removal listRegisteredHosts must fetch fresh rows omitting the
+      // removed host rather than joining preRemovalRead.
+      await expect(
+        invokeHandler(RunnerHostInvoke.listRegisteredHosts)(sender(101), token),
+      ).resolves.toEqual({
+        kind: "ok",
+        response: { hosts: [] },
+      });
+      const supersededDropped = Promise.withResolvers<void>();
+      electronLogDebugMock.mockImplementation((message: unknown) => {
+        if (
+          typeof message === "string" &&
+          (message.includes("dropped an older registry read") ||
+            message.includes(
+              "dropped a superseded registry read before publish",
+            ))
+        ) {
+          supersededDropped.resolve();
+        }
+      });
+      preRemovalRead.resolve({
+        kind: "ok",
+        response: { hosts: [removedHost] },
+      });
+      await supersededDropped.promise;
+      expect(await listedHostIds(101)).toEqual([]);
+    } finally {
+      electronLogDebugMock.mockReset();
+      bridge.dispose();
+    }
+  });
 });
 
 describe("selection authority IPC binding", () => {

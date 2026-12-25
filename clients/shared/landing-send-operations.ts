@@ -109,6 +109,9 @@ export const chatDraftSendSchema = z.strictObject({
   clientActionId: idSchema.optional(),
   retriesActionId: idSchema.optional(),
   submissionFingerprint: queueEditDraftProofSchema.shape.fingerprint.optional(),
+  /** Permitted downgraded wire submission (Focused steer -> after_turn when the session lacks steering). */
+  fallbackSubmissionFingerprint:
+    queueEditDraftProofSchema.shape.fingerprint.optional(),
   queueEdit: z.literal(true).optional(),
   queueEditProof: queueEditDraftEvidenceSchema.optional(),
   sandboxReservation: idSchema.optional(),
@@ -226,12 +229,6 @@ export const landingSendsRequestSchema = z.discriminatedUnion("kind", [
     returnedTo: z
       .strictObject({ address: draftTakeAddressSchema, draftId: idSchema })
       .optional(),
-  }),
-  z.strictObject({
-    kind: z.literal("occupy-draft-slot"),
-    address: draftTakeAddressSchema,
-    clearRevision: z.number().int().nonnegative(),
-    accountId: idSchema,
   }),
   z.strictObject({
     kind: z.literal("release-draft-slot"),

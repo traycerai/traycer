@@ -1,5 +1,4 @@
 import { type ReactNode } from "react";
-import { QueryClient } from "@tanstack/react-query";
 import type { EarlyMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
 import type { HostNotificationEntry } from "@traycer/protocol/host/notifications/contracts";
 import { NeedsYouItem } from "@/components/notifications/needs-you-item";
@@ -25,6 +24,7 @@ import {
 } from "./chat-tree-fixture-session";
 import "@/lib/theme-applier";
 import "@/index.css";
+import { createPageQueryClient } from "./page-query-client";
 
 /**
  * THE CHAT MARK ON NOTIFICATIONS, in real Chrome.
@@ -233,7 +233,6 @@ const BOT_ROW: MergedNotificationRow = {
   },
   hostKind: "approval.requested",
   appLocalKind: null,
-  globalEntry: null,
   severity: "needs_action",
   outcome: null,
   resolvedAt: null,
@@ -258,9 +257,7 @@ window.__notificationMarksProbe = {
   },
 };
 
-const queryClient = new QueryClient({
-  defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
-});
+const queryClient = createPageQueryClient();
 const runnerHost = createFixtureRunnerHost();
 const messengerFactory = createFixtureMessengerFactory({
   requestIdPrefix: "notification-chat-marks",

@@ -198,6 +198,8 @@ const PLACEMENT_CLIENT = vi.hoisted(() => {
       if (existing !== undefined) return existing;
       const client = {
         getActiveHostId: () => hostId,
+        getRequestContextUserId: () =>
+          useAuthStore.getState().contextMetadata?.userId ?? null,
         // Returning undefined skips the dialable check; null models a host still starting.
         getActiveHost: () => activeHost,
       };
@@ -536,9 +538,6 @@ vi.mock(
     useComposerSurfaceHostKey: () => LANDING_SURFACE,
   }),
 );
-vi.mock("@/hooks/sandboxes/use-sandbox-agent-gate", () => ({
-  useSandboxAgentGate: () => ({ blocked: false, hint: null, notice: null }),
-}));
 vi.mock("@/components/settings/host-scope/use-host-options", async () => {
   const { hostOptionsFixture, hostScopeOptionFixture } =
     await import("@/components/settings/host-scope/host-scope-fixture");
@@ -590,6 +589,9 @@ vi.mock("@/hooks/composer/use-landing-composer-paste", async (importActual) => {
 });
 vi.mock("@/hooks/workspace/use-resolved-workspace-folders-query", () => ({
   useResolvedWorkspaceFolders: () => ({ folders: [], isLoading: false }),
+}));
+vi.mock("@/components/epic-canvas/renderers/opening-chat-view", () => ({
+  OpeningChatView: (props: { readonly status: ReactNode }) => props.status,
 }));
 vi.mock("@/lib/composer/workspace-composer-availability", () => ({
   deriveFolderlessAllowedWorkspaceAvailability: () => ({ disabledHint: null }),

@@ -52,8 +52,8 @@ import { requestCommentThreadAnchorReveal } from "@/lib/comments/comment-editor-
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useCommentThreadsStore } from "@/stores/comments/comment-threads-store";
 import type { ArtifactProjection } from "@/stores/epics/open-epic/types";
-import type { EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
+import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import "@/lib/theme-applier";
 import "@/index.css";
 
@@ -203,12 +203,35 @@ function publishManifest(next: ArtifactManifest): void {
   for (const listener of manifestListeners) listener(next);
 }
 
+/**
+ * `?server=cloud` answers as Traycer cloud can: the page with the new id is
+ * shown, and loaded again, before the request that wrote the id is answered.
+ * A computer answers first.
+ */
+const SHOWS_PAGE_FIRST =
+  new URLSearchParams(window.location.search).get("server") === "cloud";
+
 /** The bytes a later navigation must be served, published once the comment lands. */
 let pendingStamp: {
   readonly path: string;
   readonly sha256: string;
   readonly bytes: Uint8Array;
 } | null = null;
+function publishStamp(): void {
+  if (pendingStamp === null) return;
+  const { path, sha256, bytes } = pendingStamp;
+  pendingStamp = null;
+  publishManifest({
+    files: {
+      ...currentManifest.files,
+      [path]: {
+        ...currentManifest.files[path],
+        sha256,
+        byteLength: bytes.length,
+      },
+    },
+  });
+}
 let stampCount = 0;
 let createdCount = 0;
 let lastCreatedThreadId: string | null = null;
@@ -244,6 +267,7 @@ class FixtureArtifactBridge implements SandboxArtifactBridge {
     (reply: SandboxArtifactReply) => void
   >();
   private requestCounter = 0;
+  private onLoad: () => void = () => undefined;
 
   artifactOrigin({ artifactId, mountId }: SandboxArtifactOriginParts): string {
     return `https://artifact-${artifactId}--${mountId}.traycer-artifact.invalid`;
@@ -276,7 +300,15 @@ class FixtureArtifactBridge implements SandboxArtifactBridge {
     });
   }
 
+  /** Settles when the frame next asks for a page. */
+  nextLoad(): Promise<void> {
+    return new Promise((resolve) => {
+      this.onLoad = resolve;
+    });
+  }
+
   async serve(url: string): Promise<ServedFile> {
+    this.onLoad();
     const address = parseArtifactAddress(url);
     if (address === null)
       return { status: 404, mediaType: "text/plain", base64: "" };
@@ -438,21 +470,10 @@ useAuthStore
     { userId: "user-1", username: "U" },
     [],
   );
-const noopEpicStreamClientFactory: EpicStreamClientFactory = () => ({
-  applyUpdate: () => undefined,
-  awareness: () => undefined,
-  applyArtifactRoomUpdate: () => undefined,
-  artifactRoomAwareness: () => undefined,
-  retryMigration: () => undefined,
-  close: () => undefined,
-});
 const epicHandle = openStoreForTest({
   epicId: EPIC_ID,
   userId: "user-1",
-  factories: {
-    streamClientFactory: noopEpicStreamClientFactory,
-    laneSelection: null,
-  },
+  factories: silentLaneFactories(),
   writeCommand: null,
 });
 epicHandle.store.setState({
@@ -538,12 +559,29 @@ const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
       "epic.listCommentThreads": (_request: ListCommentThreadsRequest) => ({
         threads,
       }),
-      "epic.editArtboard": (request: EpicEditArtboardRequest) => {
+      "epic.editArtboard": async (request: EpicEditArtboardRequest) => {
         if (request.edit.kind !== "insert-tid-only") {
           return {
             ok: false as const,
             reason: "unsupported",
             detail: "This fixture only stamps a comment id.",
+          };
+        }
+        const stored = currentManifest.files[request.boardPath].sha256;
+        if (request.locator.kind === "tid") {
+          const { tid } = request.locator;
+          return {
+            ok: true as const,
+            tid,
+            sha256After: stored,
+            splices: [],
+          };
+        }
+        if (request.servedSha256 !== stored) {
+          return {
+            ok: false as const,
+            reason: "stale",
+            detail: "The page changed since it was picked in.",
           };
         }
         const current = bytesBySha.get(request.servedSha256);
@@ -570,15 +608,20 @@ const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
         }
         const sha256After = stampCount.toString(16).padStart(64, "0");
         const stamped = new TextEncoder().encode(edited.text);
-        // Available to the next read immediately. The manifest the frame is
-        // serving moves only once the comment itself has been created, which
-        // is after the live document has adopted this revision.
+        // Available to the next read immediately. From a computer, the manifest
+        // the frame is serving moves only once the comment itself has been
+        // created, after the live document has adopted this revision.
         bytesBySha.set(sha256After, stamped);
         pendingStamp = {
           path: request.boardPath,
           sha256: sha256After,
           bytes: stamped,
         };
+        if (SHOWS_PAGE_FIRST) {
+          const loaded = artifactBridge.nextLoad();
+          publishStamp();
+          await loaded;
+        }
         return {
           ok: true as const,
           tid,
@@ -616,24 +659,10 @@ const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
           epicHandle.store.setState({
             commentThreads: { byArtifactId: { [ARTIFACT_ID]: threads } },
           });
-          if (pendingStamp !== null && pendingStamp.path === anchor.artboard) {
-            const stamped = pendingStamp;
-            const previous = currentManifest.files[stamped.path];
-            publishManifest({
-              files: {
-                ...currentManifest.files,
-                [stamped.path]: {
-                  ...previous,
-                  sha256: stamped.sha256,
-                  byteLength: stamped.bytes.length,
-                },
-              },
-            });
-            pendingStamp = null;
-          }
+          if (pendingStamp?.path === anchor.artboard) publishStamp();
         }
         lastCreatedThreadId = threadId;
-        return { threadId };
+        return { threadId, commentId: `${threadId}-c1` };
       },
     },
   });

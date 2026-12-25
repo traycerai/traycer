@@ -1,16 +1,17 @@
+import { taskAttention } from "@/components/task-bots/task-panel/task-attention-items";
+import { chatFailureKey } from "@/stores/notifications/notification-indicator-state";
 import { describe, expect, it } from "vitest";
 import { hostRpcRegistry } from "@traycer/protocol/host";
 import type {
   HostNotificationsCloudFeedRow,
   HostNotificationsCloudFeedRowV17,
   HostNotificationsCloudFeedRowV111,
-  HostNotificationsCloudFeedRowV112,
+  HostNotificationsCloudFeedRowV114,
   HostNotificationsIndicatorState,
   HostNotificationsIndicatorStateResponse,
 } from "@traycer/protocol/host/notifications/contracts";
 import {
   indicatorHasUnread,
-  mergeHostPendingForkIntoCloudIndicators,
   mergeLocalPartitionIntoCloudIndicators,
   selectCloudNotificationIndicatorProjection,
   selectCloudNotificationIndicators,
@@ -60,7 +61,7 @@ describe("notification indicator state", () => {
         chats: {
           "chat-1": {
             unreadFailure: false,
-            pendingFork: true,
+            pendingFork: false,
             pendingApproval: true,
             pendingInterview: false,
             unreadDone: true,
@@ -74,7 +75,6 @@ describe("notification indicator state", () => {
       unreadFailure: true,
       unreadNonTerminalFailure: false,
       unreadTerminalFailure: true,
-      pendingFork: true,
       pendingApproval: true,
       pendingInterview: false,
       unreadDone: true,
@@ -364,7 +364,7 @@ describe("cloud notification indicator derivation", () => {
   });
 
   it("keeps an unread waiting review count out of task and chat indicators", () => {
-    const pending: HostNotificationsCloudFeedRowV112 = {
+    const pending: HostNotificationsCloudFeedRowV114 = {
       entryId: "review-pending-1",
       originHostId: "00000000-0000-0000-0000-000000000000",
       coalesceKey: "a2a-review-queue:env-1",
@@ -734,6 +734,42 @@ describe("cloud notification indicator derivation", () => {
     expect(resultFor("long_turn")).toEqual(resultFor("provider_buffering"));
   });
 
+  it("keeps an unread task reachable even when only an archived worker replied", () => {
+    const chat = {
+      id: "worker",
+      hostId: "host-b",
+      updatedAt: 2,
+      archivedAt: 3,
+      chatKind: "agent",
+    };
+    const result = selectCloudNotificationIndicators(
+      rowsById([
+        stoppedAt({
+          entryId: "worker-done",
+          severity: "done",
+          readAt: null,
+          updatedAt: 2,
+          chatId: chat.id,
+        }),
+      ]),
+      ["epic-1"],
+      [chat.id],
+    );
+    expect(result.epics["epic-1"].unreadDone).toBe(true);
+    const unread = new Map([
+      [chatFailureKey(chat.hostId, chat.id), result.chats[chat.id].unreadDone],
+    ]);
+    expect(
+      taskAttention({
+        chats: [chat],
+        needsYou: new Map(),
+        failures: new Map(),
+        unread,
+        artifacts: [],
+      }),
+    ).toEqual([{ kind: "chat", id: "worker", tone: "unread", updatedAt: 2 }]);
+  });
+
   it("lets a later completion own the glyph while retaining the failure row", () => {
     const failure = stoppedAt({
       entryId: "0001-workspace-failure",
@@ -953,13 +989,72 @@ describe("cloud notification indicator derivation", () => {
       selectNotificationIndicatorState(local, entity, "host-c", indicators),
     ).toEqual({
       pendingApproval: false,
-      pendingFork: false,
       pendingInterview: false,
       unreadDone: false,
       unreadFailure: false,
       unreadNonTerminalFailure: false,
       unreadTerminalFailure: false,
     });
+  });
+
+  it("answers for the rows it is given, not those a held id list was last asked with", () => {
+    // The caller's lists, held across feed changes, one naming a chat twice.
+    const epicIds: ReadonlyArray<string> = [];
+    const chatIds: ReadonlyArray<string> = ["chat-1", "chat-1"];
+    const failure = stoppedAt({
+      entryId: "failure-unread",
+      severity: "failure",
+      readAt: null,
+      updatedAt: 100,
+      chatId: "chat-1",
+    });
+    const done = stoppedAt({
+      entryId: "done-unread",
+      severity: "done",
+      readAt: null,
+      updatedAt: 200,
+      chatId: "chat-1",
+    });
+    const answered = (rows: ReadonlyArray<HostNotificationsCloudFeedRow>) => {
+      const held = selectCloudNotificationIndicatorProjection(
+        rowsById(rows),
+        epicIds,
+        chatIds,
+      );
+      expect(held).toEqual(
+        selectCloudNotificationIndicatorProjection(
+          rowsById(rows),
+          [...epicIds],
+          [...chatIds],
+        ),
+      );
+      return held;
+    };
+
+    const oneComputer = answered([{ ...failure, originHostId: "host-a" }]);
+    expect(oneComputer.aggregate.chats["chat-1"]).toMatchObject({
+      unreadFailure: true,
+      unreadDone: false,
+      unreadCount: 1,
+    });
+
+    const twoComputers = answered([
+      { ...failure, originHostId: "host-a" },
+      { ...done, originHostId: "host-b" },
+    ]);
+    expect(Object.keys(twoComputers.byOriginHostId).sort()).toEqual([
+      "host-a",
+      "host-b",
+    ]);
+    expect(twoComputers.aggregate.chats["chat-1"]).toMatchObject({
+      unreadFailure: true,
+      unreadDone: true,
+      unreadCount: 2,
+    });
+
+    const none = answered([]);
+    expect(none.aggregate.chats).toEqual({});
+    expect(none.byOriginHostId).toEqual({});
   });
 
   it("does not let one chat's completion hide a sibling failure", () => {
@@ -1177,7 +1272,6 @@ describe("cloud notification indicator derivation", () => {
       unreadFailure: false,
       unreadNonTerminalFailure: false,
       unreadTerminalFailure: false,
-      pendingFork: false,
       pendingApproval: false,
       pendingInterview: false,
       unreadDone: false,
@@ -1298,7 +1392,7 @@ describe("an entity's unread count", () => {
         {
           epics: {
             "epic-1": counted(5),
-            "epic-2": { ...counted(4), pendingFork: true },
+            "epic-2": { ...counted(4), pendingApproval: true },
           },
           chats: {},
         },
@@ -1311,7 +1405,7 @@ describe("an entity's unread count", () => {
     // `epic-2` has no cloud record, so the host's own count stands for it.
     expect(merged.epics).toEqual({
       "epic-1": counted(2),
-      "epic-2": { ...counted(4), pendingFork: true },
+      "epic-2": { ...counted(4), pendingApproval: true },
     });
     expect(merged.byOriginHostId?.["host-a"].epics["epic-1"]).toEqual(
       counted(2),
@@ -1489,7 +1583,7 @@ describe("an entity's unread count", () => {
         },
         answer(
           {
-            epics: { "epic-1": { ...counted(1), pendingFork: true } },
+            epics: { "epic-1": { ...counted(1), pendingApproval: true } },
             chats: {},
           },
           complete,
@@ -1499,7 +1593,7 @@ describe("an entity's unread count", () => {
       );
 
       expect(merged.epics["epic-1"]).toMatchObject({
-        pendingFork: true,
+        pendingApproval: true,
         unreadFailure: true,
         unreadCount: 1,
       });
@@ -1537,26 +1631,10 @@ describe("cloud notification indicator authority", () => {
       "chat-1": {
         ...counted(3),
         unreadDone: true,
-        pendingFork: true,
       },
     },
     complete: true,
   };
-
-  it("takes only pendingFork from a whole-origin host answer when folding the fork bit alone", () => {
-    const merged = mergeHostPendingForkIntoCloudIndicators(
-      { ...cloudRead, byOriginHostId: { "host-b": cloudRead } },
-      hostStale,
-      "host-b",
-    );
-
-    const expected = { ...counted(0), pendingFork: true };
-    expect(merged.chats).toEqual({ "chat-1": expected });
-    expect(merged.byOriginHostId?.["host-b"].chats).toEqual({
-      "chat-1": expected,
-    });
-    expect(indicatorHasUnread(merged.chats["chat-1"])).toBe(false);
-  });
 
   it("folds the host's unread flag and count when folding its whole partition", () => {
     const merged = mergeLocalPartitionIntoCloudIndicators(
@@ -1566,7 +1644,7 @@ describe("cloud notification indicator authority", () => {
       CHAT,
     );
 
-    const expected = { ...counted(3), unreadDone: true, pendingFork: true };
+    const expected = { ...counted(3), unreadDone: true };
     expect(merged.chats).toEqual({ "chat-1": expected });
     expect(merged.byOriginHostId?.["host-b"].chats).toEqual({
       "chat-1": expected,

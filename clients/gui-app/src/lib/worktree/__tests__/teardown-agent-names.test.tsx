@@ -1,10 +1,11 @@
+import { createStore } from "zustand";
 import { afterEach, describe, expect, it } from "vitest";
 import { act, cleanup, render, screen } from "@testing-library/react";
 import type { WorktreeBusyHolder } from "@traycer/protocol/framework/worktree-busy-holders";
 import { TeardownForceDeleteDialog } from "@/components/worktree/teardown-force-delete-dialog";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
-import { INERT_ROOT_STATE_PORT } from "@/stores/epics/open-epic/test-support/root-state-port-fixture";
+import { INERT_ARTIFACT_RECORDS } from "@/stores/epics/open-epic/test-support/root-state-port-fixture";
 import {
   chatListRow,
   mountEpicSession,
@@ -34,11 +35,13 @@ function seedOpenEpicWithChatTitle(title: string): {
     "chat-1": { id: "chat-1", title },
   };
   const listeners = new Set<(state: unknown, prior: unknown) => void>();
+  const listAnswers = createStore<number>(() => 0);
   const stateOf = () => ({
     chats: { allIds: ["chat-1"] as const, byId: chatsById },
-    // A store always carries the task's chat migration; the chat-session
-    // registry watches it for every open task.
+    // A store always carries the task's chat migration and its list's answers;
+    // the chat-session registry watches both for every open task.
     chatMigration: EMPTY_CHAT_MIGRATION_SLICE,
+    chatRecordListAnswerSequence: listAnswers,
     snapshotMeta: null,
     isDirty: false,
     unsyncedQueueSize: 0,
@@ -77,7 +80,7 @@ function seedOpenEpicWithChatTitle(title: string): {
     wakeTransport: () => undefined,
     isClean: () => true,
     hotArtifactRoomIdsForTests: () => [],
-    ...INERT_ROOT_STATE_PORT,
+    ...INERT_ARTIFACT_RECORDS,
   };
   __getOpenEpicRegistryForTests().acquire("epic-1", () => handle);
   return {

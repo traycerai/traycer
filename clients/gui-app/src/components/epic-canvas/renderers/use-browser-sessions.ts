@@ -1,4 +1,6 @@
+import { RunnerHostContext } from "@/providers/runner-host-context";
 import {
+  use,
   useCallback,
   useEffect,
   useEffectEvent,
@@ -97,6 +99,7 @@ export function useBrowserSessions(
   args: UseBrowserSessionsArgs,
 ): BrowserSessionsHookResult {
   const { hostId, scope, localHostId } = args;
+  const deployment = use(RunnerHostContext);
   const navigateNested = useEpicNestedFocusNavigation();
   const viewTabId = useEpicViewTabId();
   const surfaceVisible = usePaneVisible();
@@ -152,6 +155,7 @@ export function useBrowserSessions(
         owner: selectedOwner,
         runtime: {
           browserView,
+          deployment,
           userId,
           localHostId,
           presentation,
@@ -176,6 +180,7 @@ export function useBrowserSessions(
     if (coordinatorKey === null) return;
     upsertBrowserSessionsCoordinatorConsumer(coordinatorKey, consumerId, {
       browserView,
+      deployment,
       userId,
       localHostId,
       presentation,
@@ -186,6 +191,7 @@ export function useBrowserSessions(
     browserView,
     consumerId,
     coordinatorKey,
+    deployment,
     localHostId,
     navigateNested,
     openTransport,

@@ -16,6 +16,10 @@ const mocks = vi.hoisted(() => ({
   pinSetSelection: vi.fn<(selection: string | null) => void>(),
   wakeSandboxOnPick: vi.fn(),
   extraHosts: [] as HostScopeOption[],
+  clientFor: vi.fn<(hostId: string | null) => null>(() => null),
+  /** The tier of `newBotHost` that answered the Start page's pin. */
+  pinTier: "effective" as "effective" | "sandbox",
+  pinHostId: "tab-host-id",
 }));
 
 vi.mock("@/lib/sandboxes/sandbox-wake", async (importOriginal) => ({
@@ -35,7 +39,7 @@ vi.mock("@/hooks/sandboxes/use-sandbox-catalogue-query", () => ({
 // Ours' pin arm resolves a per-host requester; `null` = follow the app-wide
 // client, which is all these scope-routing cases need.
 vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
-  useHostClientForHostId: () => null,
+  useHostClientForHostId: (hostId: string | null) => mocks.clientFor(hostId),
 }));
 
 vi.mock("@/lib/host", () => ({
@@ -48,6 +52,8 @@ vi.mock("@/lib/host", () => ({
       refresh: () => Promise.resolve([]),
       getLocalHostId: () => null,
       onChange: () => ({ dispose: () => undefined }),
+      isRefreshing: () => false,
+      onRefreshStateChange: () => ({ dispose: () => undefined }),
     },
   }),
   useHostClient: () => ({
@@ -72,9 +78,10 @@ vi.mock("@/hooks/host/use-composer-surface-host-pin", () => ({
     selection: null,
     honoredSelection: null,
     setSelection: mocks.pinSetSelection,
-    resolvedHostId: "tab-host-id",
+    resolvedHostId: mocks.pinHostId,
+    resolvedFrom: mocks.pinTier,
     readResolvedHostId: () =>
-      mocks.pinSetSelection.mock.lastCall?.[0] ?? "tab-host-id",
+      mocks.pinSetSelection.mock.lastCall?.[0] ?? mocks.pinHostId,
     isPinned: false,
     latchOnFirstUse: () => undefined,
   }),
@@ -127,6 +134,7 @@ vi.mock("@/components/settings/host-scope/use-host-options", async () => {
             kind: "sandbox",
             sandbox: {
               state: "awake",
+              registryState: "awake",
               frozen: false,
               ownerKind: "user",
               teamOwned: false,
@@ -219,6 +227,7 @@ function renderStacked(hostScope: HostWorkspaceControlsHostScope): void {
     <QueryClientProvider client={queryClient}>
       <TooltipProvider>
         <ActiveHostWorkspaceControls
+          folderless={false}
           sandboxStaging={null}
           disabled={false}
           // Scaffolding only — these cases assert on `hostScope`, never on
@@ -258,6 +267,9 @@ describe("ActiveHostWorkspaceControls selected scope", () => {
     mocks.pinSetSelection.mockReset();
     mocks.wakeSandboxOnPick.mockReset();
     mocks.extraHosts = [];
+    mocks.clientFor.mockClear();
+    mocks.pinTier = "effective";
+    mocks.pinHostId = "tab-host-id";
     cleanup();
     useAuthStore.setState({ status: "signed-out", contextMetadata: null });
   });
@@ -310,6 +322,21 @@ describe("ActiveHostWorkspaceControls selected scope", () => {
     expect(screen.getByRole("option", { name: /Other host/ })).toBeDefined();
     expect(mocks.selectById).not.toHaveBeenCalled();
     expect(mocks.onSelect).not.toHaveBeenCalled();
+  });
+
+  it("reads the folders of the host the order chose, not of the one that serves the app", () => {
+    mocks.pinTier = "sandbox";
+    mocks.pinHostId = "other-host-id";
+
+    renderStacked({ kind: "active" });
+
+    expect(mocks.clientFor).toHaveBeenCalledWith("other-host-id");
+  });
+
+  it("reads through the following client only when the serving computer answered", () => {
+    renderStacked({ kind: "active" });
+
+    expect(mocks.clientFor).not.toHaveBeenCalledWith("tab-host-id");
   });
 
   it("unselectableExceptHostId makes every other row inert with no word", () => {

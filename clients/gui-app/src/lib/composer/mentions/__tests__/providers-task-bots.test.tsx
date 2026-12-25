@@ -32,7 +32,9 @@ function context(
     workspaceEntries: [],
     epicEntries: [],
     currentEpicId: "epic-1",
+    teamMembers: [],
     botEntries: [],
+    botPageEntries: null,
     threadEntries: [],
     unlistedChatEntries: [],
     workerEntries: [],
@@ -46,6 +48,7 @@ function context(
       now: 0,
     },
     recentPicks: new Map(),
+    titleSearchRanks: new Map(),
     hostCount: 0,
     ...overrides,
   };
@@ -130,7 +133,7 @@ const THREADS = [
 const WORKER = chatEntry("worker-1", "Review worker", "Auth epic", 50);
 
 describe("Bots and Threads root rows", () => {
-  it("leads the root list with Bots, then Artifacts and Hosts, and keeps Threads before Workers", () => {
+  it("leads the root list with Bots, then Artifacts, Task and Hosts, and keeps Threads before Workers", () => {
     const entries = mentionProviderRegistry.entries(
       ROOT_MENTION_STEP,
       context({
@@ -143,6 +146,7 @@ describe("Bots and Threads root rows", () => {
     expect(labels(entries)).toEqual([
       "Bots",
       "Artifacts",
+      "Task",
       "Hosts",
       "Files",
       "Folders",
@@ -150,7 +154,6 @@ describe("Bots and Threads root rows", () => {
       "Git",
       "Pull requests",
       "Issues",
-      "Task",
       "Threads",
       "Workers",
       "Terminals",
@@ -486,7 +489,28 @@ describe("the @ menu of a real task", () => {
     ]);
   });
 
-  it("keeps the box's own chat and its own bot out of root search and of Workers", () => {
+  it("finds a thread's parent bot by part of its name in root search", () => {
+    const chats = [
+      chat("bot-a", "Release helper", { chatKind: "bot", createdAt: 1 }),
+      chat("thread-1", "Release notes", {
+        chatKind: "thread",
+        threadOf: "bot-a",
+        createdAt: 2,
+      }),
+    ];
+    const menu = taskMenuContext({
+      chats,
+      artifacts: NO_ARTIFACTS,
+      currentChatId: "thread-1",
+      query: "Release h",
+    });
+    const found = mentionProviderRegistry
+      .rootEntries(menu)
+      .entries.find((entry) => entry.id === "chat:epic-1:bot-a");
+    expect(found?.label).toBe("Release helper");
+  });
+
+  it("keeps the box's own chat out while its bot remains in root search", () => {
     const chats = [
       chat("bot-a", "Fix auth bot", { chatKind: "bot", createdAt: 1 }),
       chat("bot-b", "Fix build bot", { chatKind: "bot", createdAt: 2 }),
@@ -507,7 +531,7 @@ describe("the @ menu of a real task", () => {
       }),
     ];
 
-    for (const currentChatId of ["bot-a", "thread-1", "worker-1"]) {
+    for (const currentChatId of ["thread-1", "worker-1"]) {
       const menu = taskMenuContext({
         chats,
         artifacts: NO_ARTIFACTS,
@@ -518,12 +542,22 @@ describe("the @ menu of a real task", () => {
       const step = ids(
         mentionProviderRegistry.entries(stepFor("workers"), menu),
       );
-      expect(root).not.toContain("chat:epic-1:bot-a");
+      expect(root).toContain("chat:epic-1:bot-a");
       expect(root).not.toContain(`chat:epic-1:${currentChatId}`);
       expect(step).not.toContain(`chat:epic-1:${currentChatId}`);
       expect(root).toContain("chat:epic-1:bot-b");
       expect(step).toContain("chat:epic-1:worker-2");
     }
+
+    const ownBox = taskMenuContext({
+      chats,
+      artifacts: NO_ARTIFACTS,
+      currentChatId: "bot-a",
+      query: "fix",
+    });
+    const ownRoot = ids(mentionProviderRegistry.rootEntries(ownBox).entries);
+    expect(ownRoot).not.toContain("chat:epic-1:bot-a");
+    expect(ownRoot).toContain("chat:epic-1:bot-b");
   });
 });
 

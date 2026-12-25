@@ -1,3 +1,5 @@
+import type { ChatDraftSendScope } from "@traycer-clients/shared/landing-send-operations";
+
 // Centralized localStorage key construction for the gui-app persisted stores.
 // Mirrors the `src/lib/query-keys/` convention: durable builders live here and
 // are re-exported through the `index.ts` barrel, so no store rebuilds a key
@@ -73,6 +75,16 @@ export const worktreeIntentMemoryKey = (identity: string | null): string =>
 export const worktreeIntentStagingKey = (identity: string | null): string =>
   scopedPersistKey("worktree-intent-staging", scopeBucket(identity));
 
+export const historySearchKey = (identity: string | null): string =>
+  scopedPersistKey(STORE_KEYS.historySearch, scopeBucket(identity));
+
+export const landingDraftKey = (identity: string | null): string =>
+  scopedPersistKey(
+    STORE_KEYS.landingDraft,
+    "account",
+    encodeURIComponent(scopeBucket(identity)),
+  );
+
 export const epicCanvasKey = (identity: string | null): string =>
   scopedPersistKey("epic-canvas", scopeBucket(identity));
 
@@ -100,11 +112,6 @@ export const openEpicKey = (identity: string | null, epicId: string): string =>
 // the bucket on sign-out, same as composer run settings.
 export const githubMentionFiltersKey = (identity: string | null): string =>
   scopedPersistKey(STORE_KEYS.githubMentionFilters, scopeBucket(identity));
-
-// What Settings ▸ Skills last showed skills for, for one account. Wiped on
-// sign-out with the account's other buckets.
-export const settingsSkillsPickKey = (identity: string | null): string =>
-  scopedPersistKey(STORE_KEYS.settingsSkillsPick, scopeBucket(identity));
 
 // The configuration Settings ▸ Environment shows in one window, for one
 // account: a pick names that account's computers and teams. Wiped on sign-out.
@@ -216,16 +223,15 @@ export const interviewDraftKey = (
 export const retiredInterviewDraftKeyPrefix = (): string =>
   `${persistKey("interview-drafts")}:`;
 
-// A withdrawn opening prompt this device already put back in the chat's
-// composer, while the host has not yet confirmed the acknowledgement. One key
-// per chat in its task, for the same cross-window isolation as the interview
-// drafts above, and on the same device-local tier as the composer draft the
-// prompt went into.
-export const deliveryRestoreAckKey = (epicId: string, chatId: string): string =>
+// Only the composer owner on the original host can owe this acknowledgement.
+// An old task/chat-only key cannot prove whose draft received the prompt.
+export const deliveryRestoreAckKey = (scope: ChatDraftSendScope): string =>
   scopedPersistKey(
     "delivery-restore-ack-by-task",
-    encodeURIComponent(epicId),
-    encodeURIComponent(chatId),
+    encodeURIComponent(scope.accountId),
+    encodeURIComponent(scope.hostId),
+    encodeURIComponent(scope.epicId),
+    encodeURIComponent(scope.chatId),
   );
 
 // The retired per-chat records. They name no task, so none can be placed: the
@@ -276,7 +282,7 @@ export const PERSIST_STORES = [
     leaf: "sandbox-failed-row-retry",
     kind: "scoped",
   },
-  // ── Scoped zustand stores (11) ───────────────────────────────────────────
+  // ── Scoped zustand stores ───────────────────────────────────────────
   {
     camelName: "composerRunSettings",
     leaf: "composer-run-settings",
@@ -297,6 +303,8 @@ export const PERSIST_STORES = [
     leaf: "worktree-intent-staging",
     kind: "scoped",
   },
+  { camelName: "historySearch", leaf: "history-search", kind: "scoped" },
+  { camelName: "landingDraft", leaf: "draft", kind: "scoped" },
   { camelName: "epicCanvas", leaf: "epic-canvas", kind: "scoped" },
   {
     camelName: "landingTerminals",
@@ -318,11 +326,6 @@ export const PERSIST_STORES = [
   {
     camelName: "settingsEnvironmentPick",
     leaf: "settings-environment-pick",
-    kind: "scoped",
-  },
-  {
-    camelName: "settingsSkillsPick",
-    leaf: "settings-skills-pick",
     kind: "scoped",
   },
 
@@ -350,8 +353,14 @@ export const PERSIST_STORES = [
     kind: "scoped",
   },
 
-  // ── Static zustand stores (34) ───────────────────────────────────────────
+  // ── Static zustand stores ───────────────────────────────────────────
   { camelName: "onboarding", leaf: "onboarding", kind: "static" },
+  // Keep-local answers, per account, on this computer.
+  {
+    camelName: "onePlanKeptLocal",
+    leaf: "one-plan-kept-local",
+    kind: "static",
+  },
   { camelName: "commandPalette", leaf: "command-palette", kind: "static" },
   // Chat drafts keyed by task and chat (`chatDraftKey`).
   {
@@ -390,8 +399,7 @@ export const PERSIST_STORES = [
     kind: "static",
   },
   // Enumerated under the `delivery-restore-ack-by-task` leaf, but persisted as
-  // one key per chat in its task
-  // (`delivery-restore-ack-by-task:{encEpicId}:{encChatId}`, see
+  // one key per account, host, task and chat (see
   // `deliveryRestoreAckKey`). The `traycer-gui-app:` prefix sweep in `wipe.ts`
   // clears every one of them.
   {
@@ -405,14 +413,14 @@ export const PERSIST_STORES = [
     leaf: "delivery-restore-ack",
     kind: "static",
   },
-  {
-    camelName: "artifactReadState",
-    leaf: "artifact-read-state",
-    kind: "static",
-  },
   { camelName: "gitPanel", leaf: "git-panel", kind: "static" },
   { camelName: "prPanel", leaf: "pr-panel", kind: "static" },
   { camelName: "prPresence", leaf: "pr-presence", kind: "static" },
+  {
+    camelName: "dashboardPreferences",
+    leaf: "dashboard-preferences",
+    kind: "static",
+  },
   {
     camelName: "initialChatHandoff",
     leaf: "initial-chat-handoffs",
@@ -431,6 +439,8 @@ export const PERSIST_STORES = [
     leaf: "pending-sandbox-sends",
     kind: "static",
   },
+  // Messages a chat could not deliver, kept there as "Not sent".
+  { camelName: "unsentMessages", leaf: "unsent-messages", kind: "static" },
   { camelName: "leftPanel", leaf: "left-panel", kind: "static" },
   { camelName: "commGraphPanel", leaf: "comm-graph-panel", kind: "static" },
   {
@@ -439,8 +449,6 @@ export const PERSIST_STORES = [
     kind: "static",
   },
   { camelName: "fileTree", leaf: "file-tree", kind: "static" },
-  { camelName: "historySearch", leaf: "history-search", kind: "static" },
-  { camelName: "landingDraft", leaf: "draft", kind: "static" },
   {
     camelName: "hostUpdateBanner",
     leaf: "host-update-banner",
@@ -497,8 +505,9 @@ export const PERSIST_STORES = [
     leaf: "courier-detailed-view",
     kind: "static",
   },
-  // The view this device's next new bot starts in. Its own key, so a pick
-  // here and a chat's switch in another window never overwrite each other.
+  // The view every bot chat and thread the person has not switched shows on
+  // this device. Its own key, so a pick here and a chat's switch in another
+  // window never overwrite each other. Named for the new bots it once covered.
   {
     camelName: "courierNewBotsView",
     leaf: "courier-new-bots-view",

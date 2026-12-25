@@ -1,6 +1,6 @@
 import { lruMemoize, weakMapMemoize } from "reselect";
 import { useSyncExternalStore } from "react";
-import type { HostNotificationsCloudFeedRowV112 } from "@traycer/protocol/host/notifications/contracts";
+import type { HostNotificationsCloudFeedRowV114 } from "@traycer/protocol/host/notifications/contracts";
 import { useNotificationsServingHostId } from "@/hooks/host/use-notifications-serving-host-entry";
 import {
   isDroppedNotification,
@@ -120,9 +120,9 @@ export function joinMarkerPatch(
 /** One copy row under a delta: `null` when hidden, patched when a patch
  * names it, else the row itself. */
 export function copyRowUnderDelta(
-  row: HostNotificationsCloudFeedRowV112,
+  row: HostNotificationsCloudFeedRowV114,
   delta: CopyDeltaJoin | null,
-): HostNotificationsCloudFeedRowV112 | null {
+): HostNotificationsCloudFeedRowV114 | null {
   if (delta === null) return row;
   if (delta.hiddenIds.has(row.entryId)) return null;
   const patch = delta.patches.get(row.entryId);
@@ -132,10 +132,10 @@ export function copyRowUnderDelta(
 
 const patchedCopyRow = weakMapMemoize(
   (
-    row: HostNotificationsCloudFeedRowV112,
+    row: HostNotificationsCloudFeedRowV114,
     readAt: number | null,
     resolvedAt: number | null,
-  ): HostNotificationsCloudFeedRowV112 => {
+  ): HostNotificationsCloudFeedRowV114 => {
     const entry = joinMarkerPatch(row.entry, { readAt, resolvedAt });
     return entry === row.entry ? row : { ...row, entry };
   },
@@ -148,7 +148,7 @@ export function copyRowsUnderDelta(
   delta: CopyDeltaJoin | null,
 ): CloudCopyRows {
   if (delta === null) return copyRows;
-  const rows: Partial<Record<string, HostNotificationsCloudFeedRowV112>> = {};
+  const rows: Partial<Record<string, HostNotificationsCloudFeedRowV114>> = {};
   for (const [key, row] of Object.entries(copyRows)) {
     if (row === undefined) continue;
     const kept = copyRowUnderDelta(row, delta);
@@ -503,14 +503,14 @@ function otherOriginIndicatorKey(hostId: string, localId: string): string {
  * shows it, plus every accepted delta's rows, each filed under the host that
  * served it.
  *
- * `forkOnlyHostIds` names every host whose plane is not `released` - the
+ * `deltaHostIds` names every host whose plane is not `released` - the
  * notification host while its reading is `awaiting` or `delta`, and every
  * other origin with a slice that reported - and every host that has served
  * this client a delta since the lane stopped serving, whose slice or binding
  * has since gone (`deltaOriginIds`): the copy, not an older
  * whole-origin answer of that host, then stands for its origin, on the dots
- * as on the bell and the list. That host's own `indicatorState` answer then
- * gives `pendingFork` alone, and the rows here are the rest.
+ * as on the bell and the list. That host's `indicatorState` is then not
+ * asked: the rows here are the whole of it.
  *
  * `deltaRows` are the delta rows alone: facts each host attests now, while
  * the copy beside them is stale, so they can attest a surface without the
@@ -519,7 +519,7 @@ function otherOriginIndicatorKey(hostId: string, localId: string): string {
 export function useCloudIndicatorRows(): {
   readonly rows: Readonly<Partial<Record<string, CloudIndicatorRow>>>;
   readonly deltaRows: Readonly<Partial<Record<string, CloudIndicatorRow>>>;
-  readonly forkOnlyHostIds: ReadonlySet<string>;
+  readonly deltaHostIds: ReadonlySet<string>;
 } {
   const plane = useNotificationHostPlane();
   const servingHostId = useNotificationsServingHostId();
@@ -535,10 +535,10 @@ const cloudIndicatorRows = weakMapMemoize(
     servingHostId: string | null,
     deltaOriginIds: Readonly<Record<string, true>>,
   ) => {
-    const forkOnlyHostIds = new Set<string>(Object.keys(deltaOriginIds));
+    const deltaHostIds = new Set<string>(Object.keys(deltaOriginIds));
     const deltaRows: Partial<Record<string, CloudIndicatorRow>> = {};
     if (servingHostId !== null && plane.reading !== "released") {
-      forkOnlyHostIds.add(servingHostId);
+      deltaHostIds.add(servingHostId);
     }
     if (plane.reading === "delta" && servingHostId !== null) {
       for (const entry of Object.values(plane.hostById)) {
@@ -554,7 +554,7 @@ const cloudIndicatorRows = weakMapMemoize(
     }
     for (const origin of plane.otherOrigins) {
       if (origin.reading === "released") continue;
-      forkOnlyHostIds.add(origin.hostId);
+      deltaHostIds.add(origin.hostId);
       if (origin.reading !== "delta") continue;
       for (const entry of Object.values(origin.byId)) {
         if (isDroppedNotification(entry, null)) continue;
@@ -569,14 +569,13 @@ const cloudIndicatorRows = weakMapMemoize(
       return {
         rows: plane.copyRows,
         deltaRows: NO_ROWS,
-        forkOnlyHostIds:
-          forkOnlyHostIds.size === 0 ? NO_HOST_IDS : forkOnlyHostIds,
+        deltaHostIds: deltaHostIds.size === 0 ? NO_HOST_IDS : deltaHostIds,
       };
     }
     return {
       rows: { ...plane.copyRows, ...deltaRows },
       deltaRows,
-      forkOnlyHostIds,
+      deltaHostIds,
     };
   },
 );

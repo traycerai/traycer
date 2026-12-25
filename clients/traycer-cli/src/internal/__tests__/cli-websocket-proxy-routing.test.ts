@@ -50,6 +50,33 @@ async function listen(server: Server): Promise<number> {
   return address.port;
 }
 
+/** An origin that accepts every WebSocket upgrade, recording each path and socket. */
+function createUpgradeOrigin(): {
+  readonly origin: Server;
+  readonly upgradePaths: string[];
+  readonly upgradedSockets: Duplex[];
+} {
+  const upgradePaths: string[] = [];
+  const upgradedSockets: Duplex[] = [];
+  const origin = createServer();
+  origin.on("upgrade", (request, socket) => {
+    upgradePaths.push(request.url ?? "");
+    upgradedSockets.push(socket);
+    const key = request.headers["sec-websocket-key"];
+    if (typeof key !== "string") {
+      socket.destroy();
+      return;
+    }
+    const accept = createHash("sha1")
+      .update(`${key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`)
+      .digest("base64");
+    socket.write(
+      `HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`,
+    );
+  });
+  return { origin, upgradePaths, upgradedSockets };
+}
+
 describe("CLI stream WebSocket proxy routing", () => {
   afterEach(async () => {
     // A test that fails before its own cleanup still must not leak the process dispatcher.
@@ -93,25 +120,8 @@ describe("CLI stream WebSocket proxy routing", () => {
   });
 
   it("bypasses HTTP_PROXY for local /stream and keeps proxy routing for relay /stream", async () => {
-    const upgradePaths: string[] = [];
     const tunnelAuthorities: string[] = [];
-    const upgradedSockets: Duplex[] = [];
-    const origin = createServer();
-    origin.on("upgrade", (request, socket) => {
-      upgradePaths.push(request.url ?? "");
-      upgradedSockets.push(socket);
-      const key = request.headers["sec-websocket-key"];
-      if (typeof key !== "string") {
-        socket.destroy();
-        return;
-      }
-      const accept = createHash("sha1")
-        .update(`${key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`)
-        .digest("base64");
-      socket.write(
-        `HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`,
-      );
-    });
+    const { origin, upgradePaths, upgradedSockets } = createUpgradeOrigin();
 
     const proxy = createServer((_request, response) => {
       response.writeHead(502).end();
@@ -173,6 +183,25 @@ describe("CLI stream WebSocket proxy routing", () => {
         new Promise<void>((resolve) => proxy.close(() => resolve())),
         new Promise<void>((resolve) => origin.close(() => resolve())),
       ]);
+    }
+  });
+
+  it("accepts the managed stream door on the local host and upgrades at that path", async () => {
+    const { origin, upgradePaths, upgradedSockets } = createUpgradeOrigin();
+    const originPort = await listen(origin);
+    let socket: StreamWebSocketLike | undefined;
+    try {
+      socket = createCliLocalStreamWebSocketFactory().create(
+        `ws://127.0.0.1:${originPort}/cli-auth/v1/stream`,
+        "interactive",
+      );
+      await waitForOpen(socket);
+      expect(upgradePaths).toEqual(["/cli-auth/v1/stream"]);
+    } finally {
+      socket?.close(1000, "test complete");
+      for (const upgraded of upgradedSockets) upgraded.destroy();
+      origin.closeAllConnections();
+      await new Promise<void>((resolve) => origin.close(() => resolve()));
     }
   });
 

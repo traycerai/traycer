@@ -26,9 +26,12 @@ const localRecord = {
   chatId: "shared-bot",
   ownerUserId: "me",
   hostId: "host-a",
+  ownerEpoch: 0,
   title: "Shared bot",
   publicId: null,
   pendingMove: false,
+  listedHarnessId: null,
+  runSettingsSummary: null,
   deltaSeq: null,
   readById: null,
 };

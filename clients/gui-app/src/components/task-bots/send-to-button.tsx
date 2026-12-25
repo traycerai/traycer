@@ -1,13 +1,18 @@
-import { useRef, type ReactNode } from "react";
+import { useMemo, useRef, type ReactNode } from "react";
 import { ChevronDown, MessageSquareShare } from "lucide-react";
 import { BotMascot } from "@/components/task-bots/bot-mascot";
-import type { Recipient } from "@/components/task-bots/recipients";
+import {
+  recipientsInBotOrder,
+  type Recipient,
+} from "@/components/task-bots/recipients";
 import { ThreadMark } from "@/components/task-bots/thread-mark";
 import { useLastUsedChatId } from "@/components/task-bots/use-send-to-recipients";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { ButtonGroup } from "@/components/ui/button-group";
+import { useIsAssistantTask } from "@/hooks/epic/use-is-assistant-task";
+import { useTaskBotOrder } from "@/hooks/organization/organization-bot-orders";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -18,7 +23,10 @@ import {
 
 interface SendToButtonProps {
   readonly epicId: string;
-  /** In the task panel's order (`taskRecipients`). */
+  /**
+   * In the task panel's order before Bots orders (`taskRecipients`); the list
+   * draws them in the person's order.
+   */
   readonly recipients: ReadonlyArray<Recipient>;
   /** Whom the main part names and sends to; `null` when none can receive. */
   readonly sendTo: Recipient | null;
@@ -51,15 +59,23 @@ interface SendToButtonProps {
  * Send to, wherever a selection or a comment can go to a bot: one click sends
  * to the recipient the main part names, and the arrow lists every recipient
  * with "New bot" at the foot. With no recipient that can receive, the main
- * part is "New bot" itself.
+ * part is "New bot" itself. The assistant task holds one bot, so nothing here
+ * makes another.
  *
  * The list is non-modal: a modal menu writes overflow and padding onto
  * `<body>` for its scroll lock, and a layout change that reaches a terminal
  * pane refits the terminal, which drops the very selection being sent.
  */
 export function SendToButton(props: SendToButtonProps): ReactNode {
-  const { sendTo, onNewBot } = props;
+  const { sendTo } = props;
+  const assistantTask = useIsAssistantTask(props.epicId);
+  const onNewBot = assistantTask ? null : props.onNewBot;
   const lastUsedChatId = useLastUsedChatId(props.epicId);
+  const order = useTaskBotOrder(props.epicId);
+  const listed = useMemo(
+    () => recipientsInBotOrder(props.recipients, order),
+    [order, props.recipients],
+  );
   const busy = props.disabled || props.pending;
   // A pick from the list takes the person to the chat it sent to, so the list
   // must not hand focus back to the arrow as it leaves; Escape and a click
@@ -104,22 +120,11 @@ export function SendToButton(props: SendToButtonProps): ReactNode {
           ) : (
             <MessageSquareShare aria-hidden="true" />
           )}
-          {sendTo === null ? (
-            "New bot"
-          ) : (
-            <>
-              {/* Only the name shrinks; the words, icon and mark stay whole.
-                  Narrower still, the button clips from its end (its content
-                  starts at its left edge), so the icon is clipped last. */}
-              <span className="shrink-0">{props.verb}</span>
-              {/* Not drawn between flex items, but read: the button's name is
-                  "Send to <name>", not one run-on word. */}{" "}
-              <RecipientMark recipient={sendTo} />
-              <span className="min-w-0 shrink-100 truncate">
-                {sendTo.title}
-              </span>
-            </>
-          )}
+          <MainPartLabel
+            sendTo={sendTo}
+            verb={props.verb}
+            assistantTask={assistantTask}
+          />
         </Button>
       </TooltipWrapper>
       <DropdownMenu
@@ -154,7 +159,7 @@ export function SendToButton(props: SendToButtonProps): ReactNode {
             // The rows scroll and the footer stays: a short pane shrinks the
             // list rather than pushing "New bot" out of view.
             <div className="max-h-[40vh] min-h-0 flex-1 overflow-y-auto">
-              {props.recipients.map((recipient) => (
+              {listed.map((recipient) => (
                 <RecipientItem
                   key={recipient.chatId}
                   recipient={recipient}
@@ -178,6 +183,28 @@ export function SendToButton(props: SendToButtonProps): ReactNode {
         </DropdownMenuContent>
       </DropdownMenu>
     </ButtonGroup>
+  );
+}
+
+/** Whom the main part sends to or, with no recipient, what a press does. */
+function MainPartLabel(props: {
+  readonly sendTo: Recipient | null;
+  readonly verb: string;
+  readonly assistantTask: boolean;
+}): ReactNode {
+  const { sendTo, verb } = props;
+  if (sendTo === null) return props.assistantTask ? verb : "New bot";
+  return (
+    <>
+      {/* Only the name shrinks; the words, icon and mark stay whole. Narrower
+          still, the button clips from its end (its content starts at its left
+          edge), so the icon is clipped last. */}
+      <span className="shrink-0">{verb}</span>
+      {/* Not drawn between flex items, but read: the button's name is
+          "Send to <name>", not one run-on word. */}{" "}
+      <RecipientMark recipient={sendTo} />
+      <span className="min-w-0 shrink-100 truncate">{sendTo.title}</span>
+    </>
   );
 }
 

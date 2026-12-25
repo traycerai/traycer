@@ -210,3 +210,34 @@ describe("edits restored into a room", () => {
     await expect(placed).resolves.toBe(false);
   });
 });
+
+describe("edits acknowledged without a position", () => {
+  it("all take the position of a coverage that names only some of them as saved", () => {
+    const { obligations } = room();
+    const { cuts } = obligations.restore(KEY, [restoredEdit, restoredEdit]);
+    const [first, second] = cuts;
+    if (!first || !second) throw new Error("Expected two owed edits");
+    const { docGuid, attachment } = PROOF;
+    const positions = () =>
+      obligations
+        .readAcknowledgedCarry(() => true)
+        .map(({ publishedSeq }) => publishedSeq);
+
+    obligations.noteBodyCutCoverage({
+      docKey: KEY,
+      binding: first.binding,
+      sequences: [first.sequence, second.sequence],
+      acknowledgement: { docGuid, attachment },
+    });
+    expect(positions()).toEqual([null, null]);
+
+    obligations.noteBodyCutCoverage({
+      docKey: KEY,
+      binding: first.binding,
+      sequences: [],
+      savedSequences: [first.sequence],
+      acknowledgement: { docGuid, attachment, publishedSeq: 7 },
+    });
+    expect(positions()).toEqual([7, 7]);
+  });
+});

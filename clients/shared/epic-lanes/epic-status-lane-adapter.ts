@@ -41,6 +41,7 @@
  * epoch was doing. That is what this adapter remembers, and it is the whole of
  * its state.
  */
+import type { EpicArtifactPair } from "@traycer/protocol/host/epic/artifact-pair";
 import { grantedRole } from "@traycer/protocol/common/permission-role";
 import type {
   AdapterDescriptor,
@@ -62,7 +63,7 @@ import type {
   EpicStatusStreamCallbacks,
   EpicStatusTransitionFrame,
 } from "@traycer-clients/shared/host-transport/epic-status-stream-client";
-import type { EpicCloudSyncDurability } from "@traycer-clients/shared/host-transport/epic-stream-client";
+import type { EpicCloudSyncDurability } from "@traycer-clients/shared/epic/epic-status";
 import type {
   EpicMigrationStatus,
   EpicStatusDurabilityLegs,
@@ -87,7 +88,13 @@ import { EPIC_STATUS_LANE_ID } from "./lane-events";
  */
 function durabilityLegsOf(
   frame: EpicStatusDurabilityLegs &
-    Pick<EpicStatusSnapshotFrame, "artifactSync">,
+    Pick<
+      EpicStatusSnapshotFrame,
+      | "artifactSync"
+      | "liveUpdatesDelayed"
+      | "outboundSyncBlocked"
+      | "refusedChanges"
+    >,
   peerServesDurabilityLegs: boolean,
 ): EpicCloudSyncDurability {
   return {
@@ -98,6 +105,9 @@ function durabilityLegsOf(
     freshness: frame.freshness,
     peerSpeaksDurabilityLegs: peerServesDurabilityLegs,
     artifactSync: frame.artifactSync,
+    liveUpdatesDelayed: frame.liveUpdatesDelayed,
+    outboundSyncBlocked: frame.outboundSyncBlocked,
+    refusedChanges: frame.refusedChanges,
   };
 }
 
@@ -122,7 +132,16 @@ export interface EpicStatusLaneAdapterSources {
   readonly environment: RuntimeEnvironment;
   readonly streamClientFactory: EpicStatusStreamClientFactory;
   readonly isDisposed: () => boolean;
+  readonly onPairSupport?: (servesPair: boolean) => void;
+  readonly onArtifactPair?: (event: EpicStatusArtifactPairEvent) => void;
+  readonly onLegacySnapshot?: (authorityEpoch: string) => void;
 }
+
+export type EpicStatusArtifactPairEvent = {
+  readonly kind: "snapshot" | "selected";
+  readonly authorityEpoch: string;
+  readonly pair: EpicArtifactPair | "none" | null;
+};
 
 export interface EpicStatusLaneAdapter extends LaneAdapter<ControlEvent> {
   /** See the records adapter: close before a local reseed, open after. */
@@ -200,6 +219,8 @@ export function createEpicStatusLaneAdapter(
    * restatement would double-report one event.
    */
   let observedSecurityEpoch: number | null = null;
+  /** Whether the frame that carried it named a role. */
+  let observedAccess = false;
 
   function closeStreamClient(): void {
     if (client === null) return;
@@ -216,7 +237,12 @@ export function createEpicStatusLaneAdapter(
 
   /**
    * Fold a `securityEpoch` observation, asking for a rebuild only on a genuine
-   * INCREASE within one authority epoch.
+   * INCREASE within one authority epoch that takes access away or gives it
+   * back.
+   *
+   * The epoch also counts a move between owner and editor. Both read and write
+   * everything in the task, so what this client holds stays right, and a
+   * rebuild would drop the open document and the letters still on their way.
    *
    * The first observation establishes the value and asks for nothing - that is
    * the client learning where it stands, not authorization moving underneath
@@ -224,10 +250,16 @@ export function createEpicStatusLaneAdapter(
    * both the most ordinary path and the one where a fabricated recovery request
    * is hardest to notice.
    */
-  function foldSecurityEpoch(securityEpoch: number): void {
+  function foldSecurityEpoch(
+    frame: Pick<EpicStatusSnapshotFrame, "securityEpoch" | "permissionRole">,
+  ): void {
     const previous = observedSecurityEpoch;
+    const hadAccess = observedAccess;
+    const { securityEpoch } = frame;
     observedSecurityEpoch = securityEpoch;
+    observedAccess = grantedRole(frame.permissionRole) !== null;
     if (previous === null || securityEpoch <= previous) return;
+    if (hadAccess && observedAccess) return;
     host?.requestReplacement(
       "security-epoch-changed",
       securityEpochTransition(securityEpoch),
@@ -291,7 +323,7 @@ export function createEpicStatusLaneAdapter(
         // `observedSecurityEpoch` on an authority change, so running it first
         // is what makes the new epoch's first security value an ESTABLISHING
         // observation rather than a comparison against the old epoch's.
-        foldSecurityEpoch(frame.securityEpoch);
+        foldSecurityEpoch(frame);
         // The BOUNDARY first, because it is what makes this cycle's answer
         // authoritative and the facts below are that answer's contents.
         //
@@ -311,12 +343,21 @@ export function createEpicStatusLaneAdapter(
         });
         // Every field, restated, in the order a consumer needs them: the
         // permission verdict gates what the rest may do, so it lands first.
-        emit({
-          kind: "permission-changed",
-          role: grantedRole(frame.permissionRole),
-          canWrite: isWritablePermissionRole(grantedRole(frame.permissionRole)),
-          securityEpoch: frame.securityEpoch,
-        });
+        const role = grantedRole(frame.permissionRole);
+        // A pre-open status snapshot may precede authorization. Silence about
+        // the role on that snapshot must leave the migration and opening UI up.
+        if (
+          role !== null ||
+          !("artifactPair" in frame) ||
+          frame.artifactPair === "none"
+        ) {
+          emit({
+            kind: "permission-changed",
+            role,
+            canWrite: isWritablePermissionRole(role),
+            securityEpoch: frame.securityEpoch,
+          });
+        }
         emit({
           kind: "cloud-sync-status",
           status: frame.cloudSyncStatus,
@@ -358,12 +399,30 @@ export function createEpicStatusLaneAdapter(
           kind: "chat-migration-snapshot",
           generation: frame.chatMigrationGeneration ?? null,
         });
+        if (!accepts(generation)) return;
+        if ("artifactPair" in frame) {
+          sources.onArtifactPair?.({
+            kind: "snapshot",
+            authorityEpoch: frame.authorityEpoch,
+            pair: frame.artifactPair,
+          });
+        } else {
+          sources.onLegacySnapshot?.(frame.authorityEpoch);
+        }
       },
       onTransition: (
         frame: EpicStatusTransitionFrame,
         peerServesDurabilityLegs: boolean,
       ) => {
         if (!accepts(generation)) return;
+        if (frame.kind === "artifactPairSelected") {
+          sources.onArtifactPair?.({
+            kind: "selected",
+            authorityEpoch: frame.authorityEpoch,
+            pair: frame.artifactPair,
+          });
+          return;
+        }
         foldAuthorityEpoch(frame.authorityEpoch);
         switch (frame.kind) {
           case "permissionChanged": {
@@ -377,7 +436,7 @@ export function createEpicStatusLaneAdapter(
             // just adopted it. The socket stays open and owes nothing further,
             // so `currentRole` and the control-freshness latch stay cleared and
             // every write is refused for the life of the session.
-            foldSecurityEpoch(frame.securityEpoch);
+            foldSecurityEpoch(frame);
             emit({
               kind: "permission-changed",
               role: grantedRole(frame.permissionRole),
@@ -469,6 +528,9 @@ export function createEpicStatusLaneAdapter(
           continuity,
           closeReason: status === "closed" ? reason : null,
         });
+      },
+      onPairSupport: (servesPair) => {
+        if (accepts(generation)) sources.onPairSupport?.(servesPair);
       },
     };
   }

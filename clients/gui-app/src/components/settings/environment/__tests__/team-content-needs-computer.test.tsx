@@ -9,7 +9,7 @@ import {
 import type { ReactNode } from "react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { TeamProviders } from "@/components/settings/environment/team-providers";
+import { EnvironmentProviderSource } from "@/components/settings/environment/environment-provider-source";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
@@ -72,16 +72,18 @@ function withRunnerHost(
 }
 
 describe("a configuration's host-only content on Traycer cloud with no computer", () => {
-  it("offers a sandbox and a computer on Personal's Plans & limits, not the rate-limits line", async () => {
+  it("offers a sandbox and a computer on Personal's Profiles & Limits, not the rate-limits line", async () => {
     serveFromCloud();
     const harness = mountTeamPage(personalPoolSource(), {
       ...handlers(() => []),
       "environment.host.list": () => ({ hosts: [] }),
     });
-    render(<TeamProviders />, { wrapper: withRunnerHost(harness.Wrapper) });
+    render(<EnvironmentProviderSource />, {
+      wrapper: withRunnerHost(harness.Wrapper),
+    });
 
     await userEvent.click(
-      await screen.findByRole("tab", { name: "Plans & limits" }),
+      await screen.findByRole("tab", { name: "Profiles & Limits" }),
     );
     const panel = screen.getByRole("tabpanel");
     expect(
@@ -99,10 +101,12 @@ describe("a configuration's host-only content on Traycer cloud with no computer"
       ...handlers(() => []),
       "environment.host.list": () => ({ hosts: [] }),
     });
-    render(<TeamProviders />, { wrapper: withRunnerHost(harness.Wrapper) });
+    render(<EnvironmentProviderSource />, {
+      wrapper: withRunnerHost(harness.Wrapper),
+    });
 
     await userEvent.click(
-      await screen.findByRole("tab", { name: "Plans & limits" }),
+      await screen.findByRole("tab", { name: "Profiles & Limits" }),
     );
     await waitFor(() => {
       expect(
@@ -124,13 +128,15 @@ describe("a configuration's host-only content on Traycer cloud with no computer"
         hosts: [{ ...reachableHost, kind: "sandbox", reachable: false }],
       }),
     });
-    render(<TeamProviders />, { wrapper: withRunnerHost(harness.Wrapper) });
+    render(<EnvironmentProviderSource />, {
+      wrapper: withRunnerHost(harness.Wrapper),
+    });
     await userEvent.click(
-      await screen.findByRole("tab", { name: "Plans & limits" }),
+      await screen.findByRole("tab", { name: "Profiles & Limits" }),
     );
 
     expect(
-      await screen.findByText(/No computer running this team can be reached\./),
+      await screen.findByText(/No computer running Personal can be reached\./),
     ).toBeTruthy();
     expect(
       screen.queryByRole("button", { name: "Start a sandbox" }),

@@ -58,12 +58,13 @@ import {
   handleHostIds,
 } from "@/lib/registries/epic-session-registry";
 import { newEmptyEpicSession } from "@/stores/epics/open-epic/test-support/empty-epic-session";
-import type { ChatRecordSummaryV17 } from "@traycer/protocol/host/epic/chat-records";
+import type { CompatibleChatRecordSummary } from "@traycer/protocol/host/epic/chat-records";
 import { createMemoryHistory } from "@tanstack/react-router";
 import { observeNestedFocusTraversals } from "@/lib/nested-focus-history-traversal";
 import {
   markExplicitNestedFocusIntent,
   markReturnedToNestedFocusRequest,
+  nestedFocusRequestIdentity,
   resetNestedFocusNavigationIntentsForTests,
 } from "@/lib/nested-focus-navigation-intent";
 import type { ChatRecordRefRow } from "@/stores/epics/open-epic/chat-record-refs";
@@ -91,6 +92,7 @@ import {
   chatLookupVerdict,
 } from "@/lib/chats/ensure-chats-held";
 import {
+  answerListUnchanged,
   allAbsent,
   createLookupHost,
   LOOKUP_VIEWER,
@@ -300,6 +302,7 @@ vi.mock("@/lib/epic-selectors", () => ({
   useEpicLastFocusedArtifactId: () => null,
   useEpicSnapshotLoaded: () =>
     useSyncExternalStore(snapshotGate.subscribe, snapshotGate.get),
+  useEpicShown: () => true,
 }));
 
 function agentAnswer(taskId: string): ReferencedAgent {
@@ -488,7 +491,7 @@ function Route(props: { readonly intent: EpicRouteFocusIntent }): ReactNode {
 }
 
 /** The record of the chat the host is converting from a terminal agent. */
-function convertingRecord(): ChatRecordSummaryV17 {
+function convertingRecord(): CompatibleChatRecordSummary {
   return {
     chatId: CHAT_ID,
     ownerUserId: "owner-key-1",
@@ -507,6 +510,7 @@ function convertingRecord(): ChatRecordSummaryV17 {
     docResident: false,
     evicted: false,
     pendingMove: true,
+    ownerEpoch: 0,
   };
 }
 
@@ -1829,7 +1833,7 @@ describe("an answered agent whose chat the task stops listing, while it lists on
     expect(expectationOfTheChat()).toBeNull();
   });
 
-  it("places nothing for a request the person retired, though a plain refusal of its answer clears and the cached answer opens again, on the same URL and timestamp", async () => {
+  it("places nothing for a request the person retired, and says nothing, when another owner's record of the chat comes and goes on the same URL and timestamp", async () => {
     let session: OpenEpicStoreHandle | null = null;
     const viewer = useAuthStore.getState().contextMetadata?.userId ?? "";
     const otherOwnersRecord: ChatRecordRefRow = {
@@ -1839,6 +1843,8 @@ describe("an answered agent whose chat the task stops listing, while it lists on
       title: "Fix the build",
       publicId: PUBLIC_ID,
       pendingMove: false,
+      ownerEpoch: 0,
+      runSettingsSummary: null,
     };
     recordsStore.set([
       {
@@ -1887,23 +1893,14 @@ describe("an answered agent whose chat the task stops listing, while it lists on
         .getState()
         .applyChatRecordRefs([otherOwnersRecord], null, true, viewer);
     });
-    await waitFor(() => {
-      expect(toastError).toHaveBeenCalledWith(
-        AGENT_NOT_IDENTIFIED_NOTICE,
-        expect.anything(),
-      );
-    });
-    expect(seenRequest.latest?.agentTarget).toBeNull();
     expect(openTiles()).toEqual([]);
 
-    // Only that record goes: the cached answer is eligible to open again.
     act(() => {
       session?.store.getState().applyChatRecordRefs([], null, true, viewer);
     });
-    await waitFor(() => {
-      expect(seenRequest.latest?.agentTarget).toMatchObject({ id: CHAT_ID });
-    });
+    expect(seenRequest.latest?.agentTarget).toMatchObject({ id: CHAT_ID });
     expect(openTiles()).toEqual([]);
+    expect(toastError).not.toHaveBeenCalled();
     expect(expectationOfTheChat()).toBeNull();
     expect(hostMocks.request).toHaveBeenCalledTimes(1);
 
@@ -1955,6 +1952,12 @@ describe("an optional focus of a chat id the task does not hold, while it lists 
     };
   }
 
+  function bareRequest(): string {
+    const identity = nestedFocusRequestIdentity(BARE_INTENT);
+    if (identity === null) throw new Error("the intent names no request");
+    return identity;
+  }
+
   /** The route over a task for the viewer, whose reads by id `answer` serves, for a request bound to `boundHostId`. */
   function mountOptional(
     answer: () => LookupReply | Promise<LookupReply>,
@@ -1968,7 +1971,7 @@ describe("an optional focus of a chat id the task does not hold, while it lists 
     const task = openLookupSessionFor(EPIC_ID);
     task.store.setState({ chatRecordListAuthoritative: true });
     handleHostIds.set(task, HOST_ID);
-    const host = createLookupHost(13, LOOKUP_VIEWER);
+    const host = createLookupHost(17, LOOKUP_VIEWER);
     host.answer = answer;
     const detach = attachChatLookupTransport(task.store, host.transport);
     const { navigate, swap } = mountSwappable(BARE_INTENT, task);
@@ -2076,24 +2079,25 @@ describe("an optional focus of a chat id the task does not hold, while it lists 
     await vi.advanceTimersByTimeAsync(31_000);
     const requested = host.requests.length;
     expect(requested).toBeGreaterThan(0);
-    task.store.setState({
-      chatRecordListAnswerSequence:
-        task.store.getState().chatRecordListAnswerSequence + 1,
-    });
+    answerListUnchanged(task.store);
     await vi.advanceTimersByTimeAsync(31_000);
 
     expect(host.requests).toHaveLength(requested);
     expect(openTiles().map((tile) => tile.id)).toEqual([BYSTANDER_ID]);
   });
 
-  it("does not drop a request bound to another host the moment a retraction of the bare id arrives, and is over at the wait", async () => {
+  it("does not drop a request bound to another host the moment a retraction of another copy of the id arrives, and is over at the wait", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     recordsStore.set([bystander()]);
     const { task } = mountOptional(
       () => new Promise<LookupReply>(() => undefined),
       "host-other",
     );
-    task.store.setState({ chatRetractions: { [CHAT_ID]: "deleted" } });
+    task.store.setState({
+      chatRetractions: {
+        [CHAT_ID]: { [HOST_ID]: { [LOOKUP_VIEWER]: "deleted" } },
+      },
+    });
 
     await act(async () => {
       await vi.advanceTimersByTimeAsync(CHAT_READ_WAIT_MS - 1);
@@ -2134,10 +2138,7 @@ describe("an optional focus of a chat id the task does not hold, while it lists 
       expect(openTiles().map((tile) => tile.id)).toEqual([BYSTANDER_ID]);
     });
     failing = false;
-    task.store.setState({
-      chatRecordListAnswerSequence:
-        task.store.getState().chatRecordListAnswerSequence + 1,
-    });
+    answerListUnchanged(task.store);
     const readsBefore = host.requests.length;
 
     markOptionalFocusRequest(
@@ -2178,7 +2179,7 @@ describe("an optional focus of a chat id the task does not hold, while it lists 
     });
 
     act(() => {
-      markReturnedToNestedFocusRequest(EPIC_ID, TAB_ID);
+      markReturnedToNestedFocusRequest(EPIC_ID, TAB_ID, bareRequest());
     });
 
     await waitFor(() => {

@@ -116,6 +116,40 @@ export const usageSummaryChatBucketSchema = lazySchema(() =>
 );
 
 /**
+ * What a chat bucket is and what was counted into it.
+ *
+ * - `bot` and `thread`: `workerCount` workers with usage in the window are
+ *   counted into this bucket and have none of their own. A thread names its
+ *   bot in `botChatId`, `null` when its record names none.
+ * - `unknown`: what the chat is, or the bot or thread it works for, could not
+ *   be told, so the bucket holds that chat's own usage alone.
+ */
+export const usageSummaryChatLineageSchema = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    z.object({
+      kind: z.literal("bot"),
+      workerCount: nonNegativeIntSchema,
+    }),
+    z.object({
+      kind: z.literal("thread"),
+      botChatId: z.string().min(1).max(191).nullable(),
+      workerCount: nonNegativeIntSchema,
+    }),
+    z.object({ kind: z.literal("unknown") }),
+  ]),
+);
+
+/**
+ * `lineage` is absent when the reader told none: a locally served summary, a
+ * read not scoped to one task, or an older server.
+ */
+export const usageSummaryChatBucketSchemaV41 = lazySchema(() =>
+  usageSummaryChatBucketSchema.extend({
+    lineage: usageSummaryChatLineageSchema.optional(),
+  }),
+);
+
+/**
  * One host's totals within the window - the per-host grouping alongside
  * `chatBuckets`, same shape discipline (identity key + the four "known" sums
  * + weakest-wins provenance).
@@ -189,7 +223,9 @@ export const usageSummarySchema = lazySchema(() =>
      * Sorted by `chatId`. The contract on every version of this line: it is
      * guaranteed only for an epic- or chat-scoped read (`epicId` or `chatId`
      * set), where it groups BY chat regardless of whether the request
-     * filtered to one chat. On an account-wide read (neither set) its content
+     * filtered to one chat. The cloud plane counts an epic-scoped read's
+     * workers into their bot or thread, whichever line the caller negotiated;
+     * `@4.1`'s `lineage` says so. On an account-wide read (neither set) its content
      * is unspecified and consumers must not read it: the cloud plane and
      * current hosts return it empty, keeping no per-chat state there, while
      * a host whose local plane predates that may still fill it. No released
@@ -220,6 +256,12 @@ export const usageSummarySchema = lazySchema(() =>
     turnRows: z.array(usageTurnRowSchema).max(USAGE_TURN_ROWS_MAX).nullable(),
     /** `true` when `turnRows` was capped and older turns were omitted. Always `false` when `turnRows` is `null`. */
     turnRowsTruncated: z.boolean(),
+  }),
+);
+
+export const usageSummarySchemaV41 = lazySchema(() =>
+  usageSummarySchema.extend({
+    chatBuckets: z.array(usageSummaryChatBucketSchemaV41),
   }),
 );
 
@@ -397,6 +439,22 @@ export type HostUsageSummaryResponseV10 = z.infer<
   typeof hostUsageSummaryResponseSchemaV10
 >;
 
+export const hostUsageSummaryResponseSchemaV41 = lazySchema(() =>
+  hostUsageSummaryResponseSchemaV10.extend({ summary: usageSummarySchemaV41 }),
+);
+export type HostUsageSummaryResponse = z.infer<
+  typeof hostUsageSummaryResponseSchemaV41
+>;
+
+/** The most sandboxes one page of a task's sandbox usage can carry. */
+export const SANDBOX_USAGE_PAGE_LIMIT_MAX = 100;
+
+const sandboxUsageCursorSchema = lazySchema(() => z.string().min(1).max(256));
+
+/**
+ * A task's read takes exactly one of `page` and `sandboxId`; an account's
+ * takes neither.
+ */
 export const hostSandboxUsageSummaryRequestSchema = lazySchema(() =>
   z
     .object({
@@ -405,10 +463,21 @@ export const hostSandboxUsageSummaryRequestSchema = lazySchema(() =>
       timezone: z.string().min(1).max(100),
       windowDays: z.number().int().positive(),
       window: z.literal("epic").optional(),
+      /** The task's sandboxes charged in the window, largest charge first. */
+      page: z
+        .object({
+          limit: z.number().int().min(1).max(SANDBOX_USAGE_PAGE_LIMIT_MAX),
+          /** Opaque: the previous page's `nextCursor`, null for the first page. */
+          cursor: sandboxUsageCursorSchema.nullable(),
+        })
+        .strict()
+        .nullable(),
+      /** One sandbox of the task, whether or not it was charged. */
+      sandboxId: z.string().min(1).max(36).nullable(),
     })
     .strict(),
 );
-export type HostSandboxUsageSummaryRequest = z.infer<
+export type HostSandboxUsageSummaryRequestV10 = z.infer<
   typeof hostSandboxUsageSummaryRequestSchema
 >;
 
@@ -419,6 +488,18 @@ export const hostSandboxUsageSummaryResponseSchema = lazySchema(() =>
       toAtMs: nonNegativeIntSchema,
     }),
     coverage: z.enum(["complete", "partial", "unavailable"]),
+    /**
+     * Every sandbox of the task charged in the window, not only this page's.
+     * Both are null while charges are unavailable. Set only for a page.
+     */
+    totals: z
+      .object({
+        settledAmountMc: z.number().int().nullable(),
+        sandboxCount: nonNegativeIntSchema.nullable(),
+      })
+      .nullable(),
+    /** Null when no charged sandbox follows this page. */
+    nextCursor: sandboxUsageCursorSchema.nullable(),
     sandboxes: z.array(
       z.object({
         sandboxId: z.string().min(1).max(36),
@@ -436,8 +517,43 @@ export const hostSandboxUsageSummaryResponseSchema = lazySchema(() =>
     ),
   }),
 );
-export type HostSandboxUsageSummaryResponse = z.infer<
+export type HostSandboxUsageSummaryResponseV10 = z.infer<
   typeof hostSandboxUsageSummaryResponseSchema
+>;
+
+/**
+ * `host.usage.sandboxSummary@2.0`: a page also says its order, by charge
+ * (largest first, as `@1`) or by time awake (longest first).
+ */
+export const hostSandboxUsageSummaryRequestSchemaV20 = lazySchema(() =>
+  hostSandboxUsageSummaryRequestSchema
+    .extend({
+      page: z
+        .object({
+          limit: z.number().int().min(1).max(SANDBOX_USAGE_PAGE_LIMIT_MAX),
+          cursor: sandboxUsageCursorSchema.nullable(),
+          sortBy: z.enum(["charge", "awake"]),
+        })
+        .strict()
+        .nullable(),
+    })
+    .strict(),
+);
+export type HostSandboxUsageSummaryRequest = z.infer<
+  typeof hostSandboxUsageSummaryRequestSchemaV20
+>;
+
+/**
+ * `sortedBy` is the order a page was answered in, which is by charge when a
+ * task has too many sandboxes to order by time awake. Null without a page.
+ */
+export const hostSandboxUsageSummaryResponseSchemaV20 = lazySchema(() =>
+  hostSandboxUsageSummaryResponseSchema.extend({
+    sortedBy: z.enum(["charge", "awake"]).nullable(),
+  }),
+);
+export type HostSandboxUsageSummaryResponse = z.infer<
+  typeof hostSandboxUsageSummaryResponseSchemaV20
 >;
 
 const sandboxResourcesOwnerSchema = lazySchema(() =>

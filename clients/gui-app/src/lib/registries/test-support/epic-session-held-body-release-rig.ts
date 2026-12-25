@@ -13,7 +13,10 @@ import { act, waitFor } from "@testing-library/react";
 import { z } from "zod";
 import { expect, onTestFinished } from "vitest";
 import * as Y from "yjs";
-import { artifactSubscribeServerFrameSchemaV15 } from "@traycer/protocol/host/epic/artifact-subscribe";
+import {
+  artifactSubscribeServerFrameSchemaV15,
+  artifactSubscribeServerFrameSchemaV18,
+} from "@traycer/protocol/host/epic/artifact-subscribe";
 import type { ArtifactSeedCoverage } from "@traycer/protocol/host/epic/artifact-subscribe";
 import { artifactBodyFragmentName } from "@traycer/protocol/persistence/epic/artifacts";
 import { epicStateSubscribeServerFrameSchemaV11 } from "@traycer/protocol/host/epic/state-subscribe";
@@ -330,6 +333,8 @@ export interface ReleaseRig {
   readonly send: () => Promise<void>;
   /** The other window's word, at the end of the line on the pool. */
   readonly otherWindowTypesOnPool: (word: string) => void;
+  /** Someone else's edit on the pool, which reaches the window. */
+  readonly poolEdits: (edit: BodyEdit) => Promise<void>;
   /** The pool takes what w2 sent and answers it. */
   readonly poolAnswers: (
     position: number | undefined,
@@ -362,6 +367,8 @@ export interface ReleaseRig {
   readonly newPoolSeeds: (
     seed: Pick<SeedOptions, "paragraphs" | "position" | "receipt">,
   ) => Promise<void>;
+  /** Another computer serves the task instead of the one it was opened on. */
+  readonly otherComputerSeeds: (seed: SeedOptions) => Promise<void>;
   /** The same computer restarts and serves a fresh snapshot on a new session. */
   readonly restartComputer: (
     seed: Pick<SeedOptions, "paragraphs" | "position" | "makeBody">,
@@ -370,6 +377,8 @@ export interface ReleaseRig {
   readonly sameComputerAnswers: () => Promise<void>;
   /** That computer's lane drops. */
   readonly sameComputerAway: () => void;
+  /** Its lane comes back and serves the same document, as it is there now. */
+  readonly sameServerComesBack: () => Promise<void>;
   /**
    * That computer comes back with `paragraphs`, which may lack words it had
    * confirmed, on a new document, in a new authority epoch or the same one.
@@ -396,6 +405,23 @@ export interface ReleaseRig {
   readonly sameComputerPublishesConfirmedEdit: () => Promise<void>;
   /** From now on the computer takes what it is sent and never answers. */
   readonly computerStopsAnswering: () => void;
+  /**
+   * The computer refuses the next placing: another server's version, `edit`,
+   * reached it first. It takes nothing of the refused message, and nothing the
+   * window sends on that lane afterwards, and serves its document again.
+   * `typed` is typed in the window before the refusal arrives, and reaches the
+   * worker before it or only after it.
+   */
+  readonly computerRefusesNextPlacing: (
+    edit: BodyEdit,
+    typed: PlacingTyping | null,
+  ) => void;
+  /**
+   * Asked for its records, the computer first takes in another server's
+   * version, `edit`, and only then answers. Returns its position at each
+   * question.
+   */
+  readonly computerMergesBeforeItAnswers: (edit: BodyEdit) => readonly number[];
   /** That computer's lane drops. */
   readonly computerAway: () => void;
   /** The same computer's lane comes back, with what it saved; it answers again. */
@@ -406,6 +432,12 @@ export interface ReleaseRig {
   /** What the computer has saved, paragraph by paragraph. */
   readonly computerSaved: () => readonly string[];
   readonly computerSavedUpdate: () => Uint8Array;
+  /**
+   * From now on a server says that it took in all that the pool and the
+   * computer hold at this moment. With `sent` the pool also took what the
+   * window sent and it never answered. Without it, no server keeps a record.
+   */
+  readonly serversRecordWhatArrived: (pool: "answered" | "sent") => void;
   readonly poolSavedUpdate: () => Uint8Array;
   /** The person closes the document's tile, or opens it again. */
   readonly closeTile: () => void;
@@ -431,6 +463,14 @@ export interface ReleaseRig {
     position: number | undefined,
   ) => Promise<void>;
   readonly holdSecondPoolAnswer: () => void;
+  /**
+   * Keeps the computer's document, with all it takes in from here on, for
+   * `serveAgain`: the pool that serves then is gone, and the computer serves
+   * that same document on a new session.
+   */
+  readonly keepComputerDocument: () => {
+    readonly serveAgain: (position: number) => Promise<void>;
+  };
   readonly answerCurrentServer: () => Promise<void>;
   /** The computer takes in the pool's saved revision of w2's word. */
   readonly computerEdits: (
@@ -465,12 +505,15 @@ export interface ReleaseRigOptions {
   /**
    * The minor each host agreed for `artifact.subscribe` on its connection. A
    * real server always agrees on one; the app reads it before it decides
-   * whether a new server's copy may be taken. 5 is the current one.
+   * whether a new server's copy may be taken. From 7 on a server says which
+   * edits it took in.
    */
   readonly minors: { readonly pool: number; readonly computer: number };
   /** Keep the initial computer installed until the test moves the window. */
   readonly staysOnComputer: boolean;
   readonly startsOnPool?: true;
+  /** The servers serve other documents than those of the run before. */
+  readonly afterRestart?: true;
   readonly sourcePosition?: number;
   /** A test-owned recording handoff is registered separately when false. */
   readonly recordMountedEditor?: boolean;
@@ -480,6 +523,10 @@ export interface ReleaseRigOptions {
   /** The signed-in account the window runs as; `synthetic-user` when absent. */
   readonly userId?: string;
   /** Typed in the editor as soon as the pool's body is shown, before anything else runs. */
+  /** What the servers say they took in, by the document it was made in. */
+  readonly sessionRecords?: ReadonlyMap<string, Y.Snapshot>;
+  /** Gets the delivery of each answer about that, which is otherwise made at once. */
+  readonly deliverSessionRecords?: (deliver: () => void) => void;
   readonly typeOnceShown?: BodyEdit;
   /** What the mounted editor's hand-off answers to `drain`; true when absent. */
   readonly editorDrain?: () => boolean;
@@ -489,6 +536,11 @@ export interface ReleaseRigOptions {
   readonly seedGate?: Promise<void>;
   /** The rig reports the `fatal` of each runtime worker it spawns, as `workerFatals`. */
   readonly tapWorkerFatals?: true;
+}
+
+interface PlacingTyping {
+  readonly edit: BodyEdit;
+  readonly reachesWorker: "before" | "after";
 }
 
 /** Reset what the registry, workers and stores keep between tests. */
@@ -517,6 +569,16 @@ export function prepareHeldBodyReleaseWorld(): () => void {
   };
 }
 
+function prepareSessionRecords(
+  spy: PoolTaskTransportSpy,
+  { sessionRecords, deliverSessionRecords }: ReleaseRigOptions,
+): void {
+  for (const [docGuid, record] of sessionRecords ?? [])
+    spy.sessionRecords.set(docGuid, record);
+  if (deliverSessionRecords !== undefined)
+    spy.deliverSessionRecords = deliverSessionRecords;
+}
+
 export async function openReleaseRig(
   options: ReleaseRigOptions,
 ): Promise<ReleaseRig> {
@@ -533,6 +595,8 @@ export async function openReleaseRig(
     profile: { userId, userName: userId, email: userId },
     contextMetadata: { userId, username: userId },
   });
+  const minorOf = (hostId: string): number =>
+    hostId === POOL_HOST_ID ? options.minors.pool : options.minors.computer;
   installTestEpicSessionEnvironment({
     ...defaultTestEpicSessionEnvironment(),
     ...(options.resolveHostClient && {
@@ -540,8 +604,7 @@ export async function openReleaseRig(
     }),
     openTransport: (hostId) => {
       const transport = fakeDurableStreamTransports().opener(hostId);
-      const minor =
-        hostId === POOL_HOST_ID ? options.minors.pool : options.minors.computer;
+      const minor = minorOf(hostId);
       return {
         ...transport,
         wsStreamClient: {
@@ -555,6 +618,7 @@ export async function openReleaseRig(
   const controller = getEpicSessionController();
   const registry = __getOpenEpicRegistryForTests();
   const spy = installPoolTaskTransportSpy(COMPLETE_TEST_LANE_MANIFEST);
+  prepareSessionRecords(spy, options);
   const workerFatals =
     options.tapWorkerFatals === true ? tapRuntimeWorkerFatals() : [];
   const statusSnapshot = (epoch: string) => {
@@ -703,7 +767,8 @@ export async function openReleaseRig(
     const releaseLease = shownBy.store
       .getState()
       .acquireArtifactBodyLease(artifactId);
-    const unmount = shownBy.observeMountedBody?.(artifactId);
+    // The tile shows the seeded spec as a spec.
+    const unmount = shownBy.observeMountedBody?.(artifactId, "spec");
     let unregisterHandoff: (() => void) | null = null;
     let unsubscribeForBody: (() => void) | null = null;
     const ensureHandoff = (): boolean => {
@@ -782,6 +847,7 @@ export async function openReleaseRig(
     await waitFor(() => expect(spy.sessions).toHaveLength(index + 1));
     const session = spy.sessions.at(index);
     assertPoolTaskLanes(session, "expected the host's task lanes");
+    session.artifactMinor = minorOf(hostId);
     act(() => {
       session.status.onConnectionStatus("open", null, null, null);
       session.state.onConnectionStatus("open", null, null, null);
@@ -819,7 +885,7 @@ export async function openReleaseRig(
       lane,
       worker,
       epoch,
-      guid: `${epoch}-guid`,
+      guid: `${epoch}-guid${options.afterRestart === true ? "-next" : ""}`,
       releaseFirstLease,
     };
   };
@@ -971,7 +1037,13 @@ export async function openReleaseRig(
     answers: boolean;
     /** The position the server's copy stated. */
     position: number | undefined;
+    /** The versions that each make the server refuse one placing. */
+    readonly newerVersions: {
+      readonly edit: BodyEdit;
+      readonly typed: PlacingTyping | null;
+    }[];
   } = {
+    newerVersions: [],
     answers: true,
     position: undefined,
     doc: null,
@@ -980,6 +1052,50 @@ export async function openReleaseRig(
     epoch: "",
     guid: "",
     taken: 0,
+  };
+
+  const refusePlacing = async (
+    placedId: string,
+    { edit, typed }: (typeof computerRef.newerVersions)[number],
+  ) => {
+    const { lane, doc, worker, epoch, guid } = computerRef;
+    assertTestFixture(lane, "the server has no lane");
+    assertTestFixture(doc, "the server has no copy");
+    assertTestFixture(worker, "the server has no worker");
+    edit(bodyOf(doc));
+    typed?.edit(shownFragment());
+    if (typed?.reachesWorker === "before") await flushAll();
+    const frame = artifactSubscribeServerFrameSchemaV18.parse({
+      kind: "placedRefused",
+      hasBinaryPayload: false,
+      authorityEpoch: epoch,
+      artifactId,
+      docGuid: guid,
+      placedId,
+    });
+    if (frame.kind !== "placedRefused")
+      throw new Error("expected a refused placing");
+    await act(async () => {
+      lane.callbacks.onPlacedRefused(frame);
+      await worker.flush();
+    });
+    await flushAll();
+    const session = spy.sessions.at(-1);
+    const reopened = session?.bodyLanes.findLast(
+      (body) => body.artifactId === artifactId && !body.closed,
+    );
+    assertTestFixture(reopened, "expected the document to be opened again");
+    expect(reopened).not.toBe(lane);
+    computerRef.lane = reopened;
+    computerRef.taken = 0;
+    computerRef.position = (computerRef.position ?? 0) + 1;
+    await act(async () => {
+      sendDoc(reopened, guid, doc, {
+        position: computerRef.position,
+        receipt: undefined,
+      });
+      await worker.flush();
+    });
   };
 
   // The computer takes and acknowledges whatever w2 sends it.
@@ -991,6 +1107,13 @@ export async function openReleaseRig(
       const writes = lane.updates.slice(computerRef.taken);
       if (writes.length === 0) return;
       computerRef.taken = lane.updates.length;
+      const placing = writes.find(({ placed }) => placed !== null)?.placed;
+      const newerVersion = placing ? computerRef.newerVersions.shift() : null;
+      if (placing && newerVersion) {
+        await refusePlacing(placing.placedId, newerVersion);
+        await serveComputer();
+        return;
+      }
       for (const { update } of writes) Y.applyUpdate(doc, update);
       if (!computerRef.answers) continue;
       await act(async () => {
@@ -998,6 +1121,34 @@ export async function openReleaseRig(
         await worker.flush();
       });
     }
+  };
+
+  /** The pool's lanes drop and its session fails. */
+  const failPool = async (
+    session: CapturedPoolTaskSession,
+    lane: CapturedPoolBodyLane,
+  ) => {
+    assertPoolTaskLanes(session, "expected the pool's task lanes");
+    act(() => {
+      lane.callbacks.onConnectionStatus("reconnecting", null, null, null);
+      session.state.onConnectionStatus("reconnecting", null, null, null);
+      session.status.onConnectionStatus(
+        "closed",
+        {
+          kind: "fatalError",
+          signInVerdict: null,
+          details: {
+            code: "UNAUTHORIZED",
+            reason: "test host refusal",
+            incompatibleMethods: null,
+            upgradeGuidance: null,
+          },
+        },
+        null,
+        null,
+      );
+    });
+    await flushAll();
   };
 
   const seedSecondPool = async (
@@ -1077,6 +1228,34 @@ export async function openReleaseRig(
     } while (poolDelivery().owed);
   };
 
+  /** A computer serves the task from here on, with a document of its own. */
+  const serveFrom = async (
+    hostId: string,
+    epoch: string,
+    seed: SeedOptions,
+  ): Promise<void> => {
+    const next = await openHost(hostId, 1, epoch);
+    const doc = served(base + 6, seed.paragraphs, seed.makeBody);
+    computerSession = next.session;
+    computerRef.doc = doc;
+    computerRef.lane = next.lane;
+    computerRef.worker = next.worker;
+    computerRef.epoch = next.epoch;
+    computerRef.guid = next.guid;
+    computerRef.taken = 0;
+    computerRef.answers = true;
+    computerRef.position = seed.position;
+    await seed.beforeSeed?.({ lane: next.lane, guid: next.guid });
+    await act(async () => {
+      sendDoc(next.lane, next.guid, doc, {
+        position: seed.position,
+        receipt: undefined,
+      });
+      await next.worker.flush();
+    });
+    await serveComputer();
+  };
+
   return {
     transportSpy: spy,
     artifactId,
@@ -1114,6 +1293,7 @@ export async function openReleaseRig(
       expect(spy.sessions).toHaveLength(priorCount + 1);
       const session = spy.sessions.at(priorCount);
       assertPoolTaskLanes(session, "expected a newly retargeted session");
+      session.artifactMinor = minorOf(hostId);
       return session;
     },
     stageSecondPool: async () => {
@@ -1121,6 +1301,7 @@ export async function openReleaseRig(
       await waitFor(() => expect(spy.sessions).toHaveLength(4));
       const session = spy.sessions.at(3);
       assertPoolTaskLanes(session, "expected the next pool task lanes");
+      session.artifactMinor = minorOf(POOL_HOST_ID);
       const epoch = `${name}-pool-2`;
       return () => {
         session.status.onConnectionStatus("open", null, null, null);
@@ -1260,6 +1441,20 @@ export async function openReleaseRig(
         Y.encodeStateAsUpdate(otherWindow, poolBeforeOtherWindow.vector),
       );
     },
+    poolEdits: async (edit) => {
+      const before = Y.encodeStateVector(poolDoc);
+      edit(bodyOf(poolDoc));
+      await act(async () => {
+        sendUpdate(
+          pool().lane,
+          pool().guid,
+          Y.encodeStateAsUpdate(poolDoc, before),
+          undefined,
+        );
+        await pool().worker.flush();
+      });
+      await flushAll();
+    },
     poolAnswers: async (position, take) => {
       await waitFor(() =>
         expect(pool().lane.updates.length).toBeGreaterThan(poolTaken),
@@ -1285,6 +1480,29 @@ export async function openReleaseRig(
     },
     computerStopsAnswering: () => {
       computerRef.answers = false;
+    },
+    computerRefusesNextPlacing: (edit, typed) => {
+      computerRef.newerVersions.push({ edit, typed });
+    },
+    computerMergesBeforeItAnswers: (edit) => {
+      const askedAt: number[] = [];
+      spy.beforeRecordsAnswer = (lane) => {
+        const { doc, guid, position } = computerRef;
+        if (lane !== computerRef.lane || doc === null || position === undefined)
+          return;
+        askedAt.push(position);
+        if (askedAt.length > 1) return;
+        const before = Y.encodeStateVector(doc);
+        edit(bodyOf(doc));
+        computerRef.position = position + 1;
+        sendUpdate(
+          lane,
+          guid,
+          Y.encodeStateAsUpdate(doc, before),
+          computerRef.position,
+        );
+      };
+      return askedAt;
     },
     computerAway: () => {
       const { lane } = computerRef;
@@ -1313,6 +1531,21 @@ export async function openReleaseRig(
         await worker.flush();
       });
       if (autoAnswer !== false) await serveComputer();
+    },
+    serversRecordWhatArrived: (taken) => {
+      const { sessionRecords } = spy;
+      sessionRecords.set(source.guid, Y.snapshot(sourceDoc));
+      if (poolSession !== null) {
+        const held = new Y.Doc();
+        Y.applyUpdate(held, Y.encodeStateAsUpdate(poolDoc));
+        if (taken === "sent")
+          for (const { update } of poolSession.lane.updates)
+            Y.applyUpdate(held, update);
+        sessionRecords.set(poolSession.guid, Y.snapshot(held));
+        held.destroy();
+      }
+      if (computerRef.doc !== null)
+        sessionRecords.set(computerRef.guid, Y.snapshot(computerRef.doc));
     },
     poolSavedUpdate: () => Y.encodeStateAsUpdate(poolDoc),
     computerSavedUpdate: () => {
@@ -1383,6 +1616,37 @@ export async function openReleaseRig(
       );
       await seedSecondPool(next, paragraphs, position);
     },
+    keepComputerDocument: () => {
+      const { doc, guid } = computerRef;
+      assertTestFixture(doc, "the computer has not seeded yet");
+      return {
+        serveAgain: async (position) => {
+          const index = spy.sessions.length;
+          const session = spy.sessions.at(-1);
+          const { lane } = computerRef;
+          assertTestFixture(session, "expected the pool's session");
+          assertTestFixture(lane, "expected the pool's lane");
+          await failPool(session, lane);
+          const next = await openHost("host-a", index, `${name}-again`);
+          computerSession = next.session;
+          Object.assign(computerRef, {
+            doc,
+            guid,
+            lane: next.lane,
+            worker: next.worker,
+            epoch: next.epoch,
+            taken: 0,
+            answers: true,
+            position,
+          });
+          await act(async () => {
+            sendDoc(next.lane, guid, doc, { position, receipt: undefined });
+            await next.worker.flush();
+          });
+          await serveComputer();
+        },
+      };
+    },
     holdSecondPoolAnswer: () => {
       secondPoolAnswers = false;
     },
@@ -1423,6 +1687,19 @@ export async function openReleaseRig(
           null,
         ),
       ),
+    sameServerComesBack: async () => {
+      act(() =>
+        source.lane.callbacks.onConnectionStatus("open", null, null, null),
+      );
+      await act(async () => {
+        sendDoc(source.lane, source.guid, sourceDoc, {
+          position: 71,
+          receipt: undefined,
+        });
+        await source.worker.flush();
+      });
+      await flushAll();
+    },
     sameComputerReturns: async (
       paragraphs,
       epoch,
@@ -1530,27 +1807,7 @@ export async function openReleaseRig(
     },
     poolLeaves: async () => {
       const { session, lane, handle } = pool();
-      assertPoolTaskLanes(session, "expected the pool's task lanes");
-      act(() => {
-        lane.callbacks.onConnectionStatus("reconnecting", null, null, null);
-        session.state.onConnectionStatus("reconnecting", null, null, null);
-        session.status.onConnectionStatus(
-          "closed",
-          {
-            kind: "fatalError",
-            signInVerdict: null,
-            details: {
-              code: "UNAUTHORIZED",
-              reason: "test host refusal",
-              incompatibleMethods: null,
-              upgradeGuidance: null,
-            },
-          },
-          null,
-          null,
-        );
-      });
-      await flushAll();
+      await failPool(session, lane);
       expect(handle.store.getState().poolTaskStatus).toBe("failed");
     },
     beginComputerReturn: async () => {
@@ -1623,6 +1880,7 @@ export async function openReleaseRig(
       computerRef.worker = computer.worker;
       computerRef.epoch = computer.epoch;
       computerRef.guid = computer.guid;
+      computerRef.position = seed.position;
       let seedLane = computer.lane;
       let seedGuid = computer.guid;
       if (seed.beforeSeed !== undefined) {
@@ -1677,26 +1935,9 @@ export async function openReleaseRig(
       act(() => {
         source.session.status.onSnapshot(statusSnapshot(nextEpoch), true);
       });
-      const next = await openHost("host-a", 1, nextEpoch);
-      const doc = served(base + 6, seed.paragraphs, seed.makeBody);
-      computerSession = next.session;
-      computerRef.doc = doc;
-      computerRef.lane = next.lane;
-      computerRef.worker = next.worker;
-      computerRef.epoch = next.epoch;
-      computerRef.guid = next.guid;
-      computerRef.taken = 0;
-      computerRef.answers = true;
-      computerRef.position = seed.position;
-      await act(async () => {
-        sendDoc(next.lane, next.guid, doc, {
-          position: seed.position,
-          receipt: undefined,
-        });
-        await next.worker.flush();
-      });
-      await serveComputer();
+      await serveFrom("host-a", nextEpoch, seed);
     },
+    otherComputerSeeds: (seed) => serveFrom("host-b", `${name}-other`, seed),
     newPoolSeeds: async (seed) => {
       const old = pool();
       const nextEpoch = `${name}-pool-new`;

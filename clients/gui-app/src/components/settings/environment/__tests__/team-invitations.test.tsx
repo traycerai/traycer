@@ -1,5 +1,6 @@
 import "../../../../../__tests__/test-browser-apis";
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState, type ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -16,14 +17,9 @@ import {
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import { DefaultRequestContextProvider } from "@traycer-clients/shared/auth/request-context-provider";
 import { InviteAcceptDialog } from "@/components/settings/members/invite-accept-dialog";
-import { TeamRows } from "@/components/settings/environment/team-rows";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuRadioGroup,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
+import { useEnvironmentInvitationsQuery } from "@/hooks/environment/use-environment-invitations";
 import { PERSONAL_PICK } from "@/lib/settings-environment-pages";
+import { HostRuntimeContext } from "@/lib/host/runtime";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { resetNegotiatedManifests } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
@@ -70,7 +66,6 @@ afterEach(() => {
 });
 
 const V10 = { major: 1, minor: 0 } as const;
-const V11 = { major: 1, minor: 1 } as const;
 
 /** The pick Accept makes once the person has joined Beta. */
 const BETA_PICK = { kind: "team", environmentId: "env-beta" } as const;
@@ -185,65 +180,40 @@ function stubInvitationHttp(
   return calls;
 }
 
-function rowsElement(
-  onReview: (invitation: EnvironmentInvitation) => void,
-  onConnectComputer: () => void,
-  menuOpenMode: "controlled" | "defaultOpen",
-) {
-  return (
-    <DropdownMenu
-      open={menuOpenMode === "controlled" ? true : undefined}
-      defaultOpen={menuOpenMode === "defaultOpen"}
-    >
-      <DropdownMenuTrigger>open</DropdownMenuTrigger>
-      <DropdownMenuContent>
-        <DropdownMenuRadioGroup value="personal">
-          <TeamRows
-            pick={PERSONAL_PICK}
-            onPick={() => undefined}
-            onReview={onReview}
-            onConnectComputer={onConnectComputer}
-          />
-        </DropdownMenuRadioGroup>
-      </DropdownMenuContent>
-    </DropdownMenu>
-  );
-}
-
-function renderRows(
-  onReview: (invitation: EnvironmentInvitation) => void,
-  onConnectComputer: () => void,
-  menuOpenMode: "controlled" | "defaultOpen",
-) {
-  return (harnessWrapper: TeamPageHarness["Wrapper"]) =>
-    render(rowsElement(onReview, onConnectComputer, menuOpenMode), {
-      wrapper: harnessWrapper,
-    });
-}
-
 function InvitationFlow(props: { readonly onAccepted: () => void }): ReactNode {
+  const invitations = useEnvironmentInvitationsQuery();
   const [invitation, setInvitation] = useState<EnvironmentInvitation | null>(
     null,
   );
   return (
     <>
-      <DropdownMenu open>
-        <DropdownMenuTrigger>open</DropdownMenuTrigger>
-        <DropdownMenuContent>
-          <DropdownMenuRadioGroup value="personal">
-            <TeamRows
-              pick={PERSONAL_PICK}
-              onPick={() => undefined}
-              onReview={setInvitation}
-              onConnectComputer={() => undefined}
-            />
-          </DropdownMenuRadioGroup>
-        </DropdownMenuContent>
-      </DropdownMenu>
+      {invitations.isError ? (
+        <p data-testid="invitations-error" role="status">
+          {invitations.error.message}
+        </p>
+      ) : null}
+      {(invitations.data?.invitations ?? []).map((entry) => (
+        <div
+          key={entry.environmentId}
+          data-testid={`environment-invitation-${entry.environmentId}`}
+        >
+          <span>{entry.teamName}</span>
+          <button
+            type="button"
+            data-testid={`environment-invitation-review-${entry.environmentId}`}
+            onClick={() => setInvitation(entry)}
+          >
+            Review
+          </button>
+        </div>
+      ))}
       <InviteAcceptDialog
         invitation={invitation}
         onClose={() => setInvitation(null)}
-        onAccepted={props.onAccepted}
+        onAccepted={() => {
+          setInvitation(null);
+          props.onAccepted();
+        }}
       />
     </>
   );
@@ -259,10 +229,7 @@ async function assertExplicitHttpInvitationFlow(
 
   const row = await screen.findByTestId("environment-invitation-env-beta");
   expect(row.textContent).toContain("Beta");
-  expect(screen.getByText("Invitations")).toBeTruthy();
-  expect(
-    screen.queryByText("Your teams couldn't be read from here."),
-  ).toBeNull();
+  expect(screen.queryByTestId("invitations-error")).toBeNull();
   expect(calls.map((call) => call.method)).toEqual(["GET"]);
   expect(calls[0]?.url).toBe(
     `${AUTHN_BASE_URL}/api/v3/environments/me/invitations`,
@@ -299,228 +266,7 @@ async function assertExplicitHttpInvitationFlow(
   expect(harness.paramsOf("environment.invitations.accept")).toHaveLength(0);
 }
 
-describe("the invited rows of the Environment dropdown", () => {
-  it("shows invitation details and hands the grant to Review", async () => {
-    stubInvitationHttp(undefined);
-    const harness = mountTeamPage(poolSource("editor"), {
-      "environment.list": () => NO_ENVIRONMENTS,
-    });
-    const onReview = vi.fn();
-    renderRows(
-      onReview,
-      () => undefined,
-      "controlled",
-    )(wrapperWithInvitationAuth(harness, invitationAuth()));
-
-    const row = await screen.findByTestId("environment-invitation-env-beta");
-    expect(row.textContent).toContain("Beta");
-    expect(row.textContent).toContain(
-      "Invited you · not yours to edit until you accept",
-    );
-    expect(screen.getByText("Invitations")).toBeTruthy();
-    expect(screen.queryByRole("menuitemradio", { name: /Beta/ })).toBeNull();
-    await userEvent.click(
-      screen.getByTestId("environment-invitation-review-env-beta"),
-    );
-    expect(onReview).toHaveBeenCalledExactlyOnceWith(INVITATION);
-  });
-
-  it("keeps the Teams group loading while membership is pending", async () => {
-    negotiateMethods({
-      "environment.list": V11,
-    });
-    const teamsPending = Promise.withResolvers<typeof NO_ENVIRONMENTS>();
-    const harness = mountTeamPage(poolSource("editor"), {
-      "environment.list": () => teamsPending.promise,
-    });
-    renderRows(vi.fn(), () => undefined, "controlled")(harness.Wrapper);
-
-    expect(screen.getByText("Teams")).toBeTruthy();
-    expect(
-      screen.queryByText("Your teams couldn't be read from here."),
-    ).toBeNull();
-    const loading = screen.getByRole("status", { name: "Reading your teams" });
-    expect(loading.hasAttribute("aria-busy")).toBe(false);
-    teamsPending.resolve(NO_ENVIRONMENTS);
-    await waitFor(() => {
-      expect(
-        screen.queryByRole("status", { name: "Reading your teams" }),
-      ).toBeNull();
-    });
-  });
-
-  it("shows the exact membership error and retries the failed query without closing", async () => {
-    negotiateMethods({
-      "environment.list": V11,
-    });
-    const invitationCalls = stubInvitationHttp(() => []);
-    const onConnectComputer = vi.fn();
-    const harness = mountTeamPage(poolSource("editor"), {
-      "environment.list": () => {
-        throw new Error("membership unavailable");
-      },
-    });
-    renderRows(
-      vi.fn(),
-      onConnectComputer,
-      "defaultOpen",
-    )(wrapperWithInvitationAuth(harness, invitationAuth()));
-
-    expect(
-      await screen.findByText("Your teams couldn't be read from here."),
-    ).toBeTruthy();
-    await userEvent.click(screen.getByRole("menuitem", { name: "Try again" }));
-    await waitFor(() => {
-      expect(harness.paramsOf("environment.list")).toHaveLength(2);
-    });
-    expect(invitationCalls.map((call) => call.method)).toEqual(["GET"]);
-    expect(screen.getByRole("menu")).toBeTruthy();
-    expect(screen.getByText("Teams")).toBeTruthy();
-    expect(
-      screen.getByText("Your teams couldn't be read from here."),
-    ).toBeTruthy();
-    await userEvent.click(
-      screen.getByRole("menuitem", { name: "Connect a computer" }),
-    );
-    expect(onConnectComputer).toHaveBeenCalledOnce();
-    expect(screen.queryByRole("menu")).toBeNull();
-  });
-
-  it("omits Teams after an authoritative empty membership answer", async () => {
-    negotiateMethods({
-      "environment.list": V11,
-    });
-    stubInvitationHttp(() => []);
-    const harness = mountTeamPage(poolSource("editor"), {
-      "environment.list": () => NO_ENVIRONMENTS,
-    });
-    renderRows(
-      vi.fn(),
-      () => undefined,
-      "controlled",
-    )(wrapperWithInvitationAuth(harness, invitationAuth()));
-
-    await waitFor(() => {
-      expect(harness.paramsOf("environment.list")).toHaveLength(1);
-    });
-    await waitFor(() => {
-      expect(screen.queryByText("Teams")).toBeNull();
-      expect(
-        screen.queryByText("Your teams couldn't be read from here."),
-      ).toBeNull();
-    });
-  });
-
-  it("renders an answered team as an ordinary pickable row", async () => {
-    negotiateMethods({
-      "environment.list": V11,
-    });
-    const harness = mountTeamPage(poolSource("editor"), {
-      "environment.list": () => ({
-        environments: [
-          {
-            environmentId: "env-team",
-            ownerKind: "organization",
-            ownerId: "team-a",
-            roomId: "room-team",
-            label: "Acme Robotics",
-            effectiveRole: "editor",
-            kind: "team",
-            hostCount: 1,
-            providerHandle: "handle-a",
-          },
-        ],
-      }),
-    });
-    const onPick = vi.fn();
-    render(
-      <DropdownMenu open>
-        <DropdownMenuTrigger>open</DropdownMenuTrigger>
-        <DropdownMenuContent>
-          <DropdownMenuRadioGroup value="personal">
-            <TeamRows
-              pick={PERSONAL_PICK}
-              onPick={onPick}
-              onReview={vi.fn()}
-              onConnectComputer={() => undefined}
-            />
-          </DropdownMenuRadioGroup>
-        </DropdownMenuContent>
-      </DropdownMenu>,
-      { wrapper: harness.Wrapper },
-    );
-
-    const row = await screen.findByTestId("environment-team-env-team");
-    expect(row.textContent).toContain("Acme Robotics");
-    expect(row.textContent).toContain("You edit");
-    await userEvent.click(row);
-    expect(onPick).toHaveBeenCalledExactlyOnceWith({
-      kind: "team",
-      environmentId: "env-team",
-    });
-  });
-
-  it("keeps an invitation reviewable through membership and acceptance failures", async () => {
-    negotiateMethods({
-      "environment.list": V11,
-    });
-    const acceptancePending = Promise.withResolvers<never>();
-    const accept = vi.fn(() => acceptancePending.promise);
-    const harness = mountTeamPage(poolSource("editor"), {
-      "environment.list": () => {
-        throw new Error("membership unavailable");
-      },
-    });
-    stubInvitationHttp(undefined);
-    const onAccepted = vi.fn();
-    render(<InvitationFlow onAccepted={onAccepted} />, {
-      wrapper: wrapperWithInvitationAuth(harness, {
-        ...invitationAuth(),
-        acceptEnvironmentInvitation: accept,
-      }),
-    });
-
-    const row = await screen.findByTestId("environment-invitation-env-beta");
-    expect(row.textContent).toContain(
-      "Invited you · not yours to edit until you accept",
-    );
-    expect(
-      screen.getByText("Your teams couldn't be read from here."),
-    ).toBeTruthy();
-    await userEvent.click(
-      screen.getByTestId("environment-invitation-review-env-beta"),
-    );
-    expect(
-      screen.getByRole("heading", { name: "You're invited to Beta" }),
-    ).toBeTruthy();
-
-    await userEvent.click(screen.getByTestId("invite-accept"));
-    await waitFor(() => {
-      expect(screen.getByTestId("invite-accept").hasAttribute("disabled")).toBe(
-        true,
-      );
-    });
-    acceptancePending.reject(new Error("acceptance unavailable"));
-    await waitFor(() => {
-      expect(screen.getByTestId("invite-accept").hasAttribute("disabled")).toBe(
-        false,
-      );
-    });
-    expect(onAccepted).not.toHaveBeenCalled();
-    expect(accept).toHaveBeenCalledExactlyOnceWith("env-beta");
-
-    await userEvent.click(screen.getByRole("button", { name: "Close" }));
-    await waitFor(() => {
-      expect(screen.queryByTestId("invite-accept-dialog")).toBeNull();
-    });
-    await userEvent.click(
-      screen.getByTestId("environment-invitation-review-env-beta"),
-    );
-    expect(
-      screen.getByRole("heading", { name: "You're invited to Beta" }),
-    ).toBeTruthy();
-  });
-
+describe("invitation HTTP auth lifecycle", () => {
   it("lists and accepts over authenticated HTTP only after explicit review, even where the host offers both methods", async () => {
     negotiateMethods({
       "environment.invitations.list": V10,
@@ -552,11 +298,49 @@ describe("the invited rows of the Environment dropdown", () => {
     const harness = mountTeamPage(poolSource("editor"), {
       "environment.list": () => NO_ENVIRONMENTS,
     });
-    renderRows(vi.fn(), () => undefined, "controlled")(harness.Wrapper);
-
-    await waitFor(() => {
-      expect(harness.paramsOf("environment.list")).toHaveLength(1);
+    const listSpy = vi.spyOn(harness.auth, "listEnvironmentInvitations");
+    render(<InvitationFlow onAccepted={vi.fn()} />, {
+      wrapper: wrapperWithRunnerHost(harness.Wrapper),
     });
+
+    expect((await screen.findByTestId("invitations-error")).textContent).toBe(
+      "Sign in to review team invitations.",
+    );
+    expect(screen.queryByTestId("environment-invitation-env-beta")).toBeNull();
+    expect(listSpy).toHaveBeenCalledOnce();
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    cleanup();
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const runnerHost = new MockRunnerHost({
+      signInUrl: "https://auth.traycer.invalid/sign-in",
+      authnBaseUrl: "https://authn.traycer.invalid",
+      localHost: null,
+      hosts: [],
+      workspaceFolderPickerPaths: undefined,
+      hasLocalHost: undefined,
+      traycerCli: undefined,
+    });
+    vi.useFakeTimers();
+    try {
+      render(
+        <QueryClientProvider client={queryClient}>
+          <RunnerHostProvider runnerHost={runnerHost}>
+            <HostRuntimeContext.Provider value={null}>
+              <InvitationFlow onAccepted={vi.fn()} />
+            </HostRuntimeContext.Provider>
+          </RunnerHostProvider>
+        </QueryClientProvider>,
+      );
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1);
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(screen.queryByTestId("invitations-error")).toBeNull();
     expect(screen.queryByTestId("environment-invitation-env-beta")).toBeNull();
     expect(fetchMock).not.toHaveBeenCalled();
   });
@@ -569,15 +353,17 @@ describe("the invited rows of the Environment dropdown", () => {
     const calls = stubInvitationHttp(() =>
       viewerUserId.current === "user-me" ? [INVITATION] : [],
     );
-    const onReview = vi.fn();
+    const onAccepted = vi.fn();
     const wrapper = wrapperWithInvitationAuth(harness, invitationAuth());
-    const view = renderRows(onReview, () => undefined, "controlled")(wrapper);
+    const view = render(<InvitationFlow onAccepted={onAccepted} />, {
+      wrapper,
+    });
     expect(
       await screen.findByTestId("environment-invitation-env-beta"),
     ).toBeTruthy();
 
     viewerUserId.current = "user-other";
-    view.rerender(rowsElement(onReview, () => undefined, "controlled"));
+    view.rerender(<InvitationFlow onAccepted={onAccepted} />);
 
     await waitFor(() => {
       expect(calls.filter((call) => call.method === "GET")).toHaveLength(2);
@@ -649,10 +435,10 @@ describe("the invited rows of the Environment dropdown", () => {
       );
     });
 
-    renderRows(vi.fn(), () => undefined, "controlled")(harness.Wrapper);
-    expect(
-      await screen.findByText("Your teams couldn't be read from here."),
-    ).toBeTruthy();
+    render(<InvitationFlow onAccepted={vi.fn()} />, {
+      wrapper: harness.Wrapper,
+    });
+    expect(await screen.findByTestId("invitations-error")).toBeTruthy();
 
     refreshBearer("token-a2");
 
@@ -705,6 +491,40 @@ describe("InviteAcceptDialog", () => {
       );
     });
     expect(accept).toHaveBeenCalledExactlyOnceWith("env-beta");
+  });
+
+  it("joins the team but keeps a pick made while its Accept was answering", async () => {
+    const pending = Promise.withResolvers<{
+      readonly outcome: "accepted" | "not_found";
+    }>();
+    const accept = vi.fn(() => pending.promise);
+    const onAccepted = vi.fn();
+    const harness = mountTeamPage(poolSource("editor"), {});
+    render(
+      <InviteAcceptDialog
+        invitation={INVITATION}
+        onClose={() => undefined}
+        onAccepted={onAccepted}
+      />,
+      {
+        wrapper: wrapperWithInvitationAuth(harness, {
+          ...invitationAuth(),
+          acceptEnvironmentInvitation: accept,
+        }),
+      },
+    );
+
+    await userEvent.click(screen.getByTestId("invite-accept"));
+    useSettingsEnvironmentPickStore.getState().setPick(PERSONAL_PICK);
+    pending.resolve({ outcome: "accepted" });
+
+    await waitFor(() => {
+      expect(onAccepted).toHaveBeenCalledOnce();
+    });
+    expect(accept).toHaveBeenCalledExactlyOnceWith("env-beta");
+    expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(
+      PERSONAL_PICK,
+    );
   });
 
   it.each([
@@ -813,5 +633,53 @@ describe("InviteAcceptDialog", () => {
       );
     });
     expect(accept).toHaveBeenCalledExactlyOnceWith("env-beta");
+  });
+
+  it("keeps an invitation reviewable across acceptance failure and dialog reopen", async () => {
+    const acceptancePending = Promise.withResolvers<never>();
+    const accept = vi.fn(() => acceptancePending.promise);
+    const harness = mountTeamPage(poolSource("editor"), {});
+    stubInvitationHttp(undefined);
+    const onAccepted = vi.fn();
+    render(<InvitationFlow onAccepted={onAccepted} />, {
+      wrapper: wrapperWithInvitationAuth(harness, {
+        ...invitationAuth(),
+        acceptEnvironmentInvitation: accept,
+      }),
+    });
+
+    await screen.findByTestId("environment-invitation-env-beta");
+    await userEvent.click(
+      screen.getByTestId("environment-invitation-review-env-beta"),
+    );
+    expect(
+      screen.getByRole("heading", { name: "You're invited to Beta" }),
+    ).toBeTruthy();
+
+    await userEvent.click(screen.getByTestId("invite-accept"));
+    await waitFor(() => {
+      expect(screen.getByTestId("invite-accept").hasAttribute("disabled")).toBe(
+        true,
+      );
+    });
+    acceptancePending.reject(new Error("acceptance unavailable"));
+    await waitFor(() => {
+      expect(screen.getByTestId("invite-accept").hasAttribute("disabled")).toBe(
+        false,
+      );
+    });
+    expect(onAccepted).not.toHaveBeenCalled();
+    expect(accept).toHaveBeenCalledExactlyOnceWith("env-beta");
+
+    await userEvent.click(screen.getByRole("button", { name: "Close" }));
+    await waitFor(() => {
+      expect(screen.queryByTestId("invite-accept-dialog")).toBeNull();
+    });
+    await userEvent.click(
+      screen.getByTestId("environment-invitation-review-env-beta"),
+    );
+    expect(
+      screen.getByRole("heading", { name: "You're invited to Beta" }),
+    ).toBeTruthy();
   });
 });

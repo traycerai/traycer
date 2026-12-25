@@ -13,9 +13,12 @@ import {
   PopoverContent,
   PopoverTrigger,
 } from "@/components/ui/popover";
+import { KEEPS_CANVAS_TOUCHES_ATTRIBUTE } from "@/lib/canvas-page";
 import { cn } from "@/lib/utils";
 import type { CanvasLayoutSnapshot } from "@traycer/protocol/persistence/epic/canvas-layout";
+import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { boardName, type CanvasPageItems } from "./canvas-model";
+import { OutsidePressCatcher } from "./canvas-phone-controls";
 
 /**
  * Pages and the current page's reading order share one dropdown, so the canvas
@@ -42,18 +45,32 @@ export function CanvasPageMenu({
   readonly onRemove: (id: string) => void;
   readonly onCenterBoard: (path: string) => void;
 }) {
+  const phone = useIsMobileViewport();
   const [open, setOpen] = useState(false);
   const [renaming, setRenaming] = useState<string | null>(null);
   const current = pages.find((item) => item.id === page);
   return (
     <Popover open={open} onOpenChange={setOpen}>
+      <OutsidePressCatcher open={open} />
       <PopoverTrigger asChild>
-        <Button variant="ghost" size="sm" aria-label="Pages">
+        <Button
+          variant="ghost"
+          size="sm"
+          className="min-w-0 max-w-full shrink"
+          aria-label="Pages"
+        >
           <span className="max-w-40 truncate">{current?.name ?? "Page"}</span>
           <ChevronDown />
         </Button>
       </PopoverTrigger>
-      <PopoverContent align="start" className="w-64 overflow-hidden">
+      <PopoverContent
+        align="start"
+        className={cn(
+          "overflow-hidden",
+          phone ? "w-[min(88vw,22rem)]" : "w-64",
+        )}
+        {...{ [KEEPS_CANVAS_TOUCHES_ATTRIBUTE]: "" }}
+      >
         <ul
           aria-label="Canvas pages"
           className="-m-1 flex min-h-0 flex-col overflow-y-auto p-1"
@@ -73,7 +90,7 @@ export function CanvasPageMenu({
                   <Button
                     variant="ghost"
                     size="sm"
-                    className="min-w-0 flex-1"
+                    className="min-w-0 flex-1 pointer-coarse:min-h-11"
                     aria-current={item.id === page ? "page" : undefined}
                     onClick={() => {
                       onSelect(item.id);
@@ -156,6 +173,7 @@ function PageNameInput({
   return (
     <Input
       className="touch-auto"
+      data-canvas-page-name=""
       aria-label="Page name"
       size="xs"
       defaultValue={value}
@@ -199,7 +217,7 @@ function ReadingOrder({
           <Button
             variant="ghost"
             size="xs"
-            className="min-w-0 flex-1"
+            className="min-w-0 flex-1 pointer-coarse:min-h-11"
             onClick={() => onCenter(path)}
           >
             <span className="w-4 shrink-0 text-muted-foreground tabular-nums">

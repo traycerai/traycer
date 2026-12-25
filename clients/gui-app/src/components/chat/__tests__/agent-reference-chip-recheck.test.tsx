@@ -4,6 +4,7 @@
  * still converting, or a pending re-check outlives its chip.
  */
 import {
+  AT_THE_LINE,
   CHAT_A,
   CHAT_A_ID,
   CHAT_B_ID,
@@ -21,8 +22,10 @@ import {
   reCheckSignal,
   reference,
   renderMarkdown,
+  serving,
   servingChatSubscribe,
   setHostReady,
+  statePublicIds,
   toastError,
 } from "./agent-reference-chip-harness";
 import { startTransition, useLayoutEffect } from "react";
@@ -31,6 +34,8 @@ import { describe, expect, it, vi } from "vitest";
 import { CHAT_SUBSCRIBE_OPEN_EXPECTATION_MINOR } from "@traycer/protocol/host/agent/gui/subscribe";
 import { recordNegotiatedHostMethods } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
+import { remoteEntry } from "@traycer-clients/shared/host-client/__tests__/routing-entry-fixtures";
+import { FakeStreamClient } from "@traycer-clients/shared/host-transport/__testing__/fake-stream-client";
 import {
   HOST_ID,
   OPEN_TASK_ID,
@@ -45,6 +50,13 @@ import {
 } from "@/components/chat/__tests__/agent-reference-chip-support";
 import { readChatOpenExpectation } from "@/lib/chats/chat-open-expectations";
 import { type OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
+import { PoolChatServingWitness } from "@/lib/chats/pool-chat-serving-witness";
+import { handleHostIds } from "@/lib/registries/epic-session-registry";
+import { mountCopySurface } from "@/lib/chats/__tests__/mounted-surface-fixtures";
+import { makePublishedChatTileRef } from "@/stores/epics/canvas/tile-schema/published-chat-tile";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { makeOpenableNodeRef } from "@/stores/epics/canvas/types";
+import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 
 const BELOW_EXPECTATION = CHAT_SUBSCRIBE_OPEN_EXPECTATION_MINOR - 1;
 
@@ -54,15 +66,17 @@ describe("a click when the serving host's chat.subscribe is below the open expec
     const held = await clickAndHold(handle, CHAT_A_ID, BELOW_EXPECTATION);
     act(() => {
       handle.store.setState({ chats: { allIds: [], byId: {} } });
-      handle.store.getState().applyChatRecordRefDelta(
-        {
-          kind: "upsert",
-          epicId: OPEN_TASK_ID,
-          record: {
-            ...streamedChatRecord(CHAT_A_ID, OWNER_KEY, "Fix the build"),
-            publicId: PUBLIC_A,
+      handle.store.getState().applyChatRecordRefDeltas(
+        [
+          {
+            kind: "upsert",
+            epicId: OPEN_TASK_ID,
+            record: {
+              ...streamedChatRecord(CHAT_A_ID, OWNER_KEY, "Fix the build"),
+              publicId: PUBLIC_A,
+            },
           },
-        },
+        ],
         signedInViewerId(),
       );
     });
@@ -473,15 +487,17 @@ describe("a chat the host is still converting from a terminal agent", () => {
     [
       "another chat's public id",
       (handle: OpenEpicStoreHandle) => {
-        handle.store.getState().applyChatRecordRefDelta(
-          {
-            kind: "upsert",
-            epicId: OPEN_TASK_ID,
-            record: {
-              ...streamedChatRecord(CHAT_B_ID, OWNER_KEY, "Other"),
-              publicId: "b1c2d3e4-9999-4222-8333-444455556666",
+        handle.store.getState().applyChatRecordRefDeltas(
+          [
+            {
+              kind: "upsert",
+              epicId: OPEN_TASK_ID,
+              record: {
+                ...streamedChatRecord(CHAT_B_ID, OWNER_KEY, "Other"),
+                publicId: "b1c2d3e4-9999-4222-8333-444455556666",
+              },
             },
-          },
+          ],
           signedInViewerId(),
         );
       },
@@ -705,5 +721,160 @@ describe("a pending re-check and the chip that asked it", () => {
     expect(mocks.openTile).not.toHaveBeenCalled();
     expect(toastError).not.toHaveBeenCalled();
     expect(readChatOpenExpectation(addressOf(CHAT_A_ID))).toBeNull();
+  });
+});
+
+/** Where the open task's list comes from, and what it says of chat A. */
+interface ListedForAway {
+  readonly holds: boolean;
+  readonly published: boolean;
+  readonly listHostId: string;
+}
+
+const OTHER_LIST_HOST = "host-list";
+
+const NO_COPY: ListedForAway = {
+  holds: true,
+  published: false,
+  listHostId: OTHER_LIST_HOST,
+};
+
+/** Chat A's computer is offline, and the pool states the line a tile needs. */
+function ownerAway(listed: ListedForAway): OpenEpicStoreHandle {
+  serving.entry = remoteEntry(HOST_ID, null);
+  serving.pool = true;
+  serving.discovered = true;
+  serving.witness = new PoolChatServingWitness();
+  serving.witness.setStreamClient(new FakeStreamClient(true), null);
+  servingChatSubscribe(AT_THE_LINE, POOL_HOST_ID);
+  mountTestSelectionAuthority({
+    hosts: [
+      { hostId: HOST_ID, kind: "remote", teamOwned: false, route: "relay" },
+    ],
+  }).goCold(HOST_ID);
+  const handle = openEpicListing({ chats: [CHAT_A] });
+  handleHostIds.set(handle, listed.listHostId);
+  if (listed.holds) {
+    statePublicIds(handle, [{ chatId: CHAT_A_ID, publicId: PUBLIC_A }]);
+  }
+  if (listed.published) {
+    handle.store.getState().applyChatRecords(
+      [
+        {
+          ...streamedChatRecord(CHAT_A_ID, OWNER_KEY, "Fix the build"),
+          docResident: false,
+          evicted: false,
+          head: {
+            headSha256: "a".repeat(64),
+            throughRecordSeq: 3,
+            publishedAt: 100,
+          },
+        },
+      ],
+      null,
+    );
+  }
+  return handle;
+}
+
+/** Chat A's tab in the open task, reading a copy its older list does not state. */
+function openCopyTabOfChatA(): void {
+  const store = useEpicCanvasStore.getState();
+  store.openEpicTabWithId("tab-open", OPEN_TASK_ID, "Task");
+  store.openTileInTab(
+    "tab-open",
+    makeOpenableNodeRef({
+      id: CHAT_A_ID,
+      instanceId: "inst-copy",
+      type: "chat",
+      name: "Fix the build",
+      hostId: HOST_ID,
+    }),
+  );
+  mountCopySurface({
+    epicId: OPEN_TASK_ID,
+    chatId: CHAT_A_ID,
+    hostId: HOST_ID,
+    instanceId: "inst-copy",
+    ownerTag: undefined,
+    ref: makePublishedChatTileRef({
+      taskId: OPEN_TASK_ID,
+      chatId: CHAT_A_ID,
+      ownerUserId: OWNER_KEY,
+      ownerHostId: HOST_ID,
+      hostId: HOST_ID,
+      name: "Fix the build",
+    }),
+  });
+}
+
+async function clickChipOfChatA(handle: OpenEpicStoreHandle): Promise<void> {
+  answerWithPublicId();
+  renderMarkdown(handle, `Ask ${CHAT_A_ID} now.`);
+  fireEvent.click(await chipOfChatA());
+  await waitFor(() => {
+    expect(mocks.openTile).toHaveBeenCalledTimes(1);
+  });
+}
+
+describe("a chip for a chat whose computer is offline", () => {
+  it.each([
+    { line: "not known", lookup: "asked" },
+    { line: "known from an earlier connection", lookup: "asked" },
+    { line: "not known", lookup: "offline" },
+  ])(
+    "opens a chat the list holds without a published copy on its host, its line $line and the lookup $lookup",
+    async ({ line, lookup }) => {
+      const handle = ownerAway(NO_COPY);
+      if (line !== "not known") servingChatSubscribe(AT_THE_LINE, HOST_ID);
+      if (lookup === "offline") mocks.readiness.ready = false;
+
+      await clickChipOfChatA(handle);
+
+      expect(mocks.openTile.mock.calls[0]?.[0]).toMatchObject({
+        node: { id: CHAT_A_ID, hostId: HOST_ID },
+      });
+      expect(readChatOpenExpectation(addressOf(CHAT_A_ID))).toBeNull();
+      expect(toastError).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(["timeout", "unauthorized"] as const)(
+    "goes to the open tab that reads the chat's copy when the lookup cannot answer: %s",
+    async (failure) => {
+      const handle = ownerAway(NO_COPY);
+      openCopyTabOfChatA();
+      answerWithPublicId();
+      renderMarkdown(handle, `Ask ${CHAT_A_ID} now.`);
+      const chip = await chipOfChatA();
+      reference.current = failure;
+
+      fireEvent.click(chip);
+
+      await waitFor(() => {
+        expect(mocks.openTile).toHaveBeenCalledTimes(1);
+      });
+      expect(chatInstancesOnCanvas(CHAT_A_ID)).toEqual(["inst-copy"]);
+      expect(readChatOpenExpectation(addressOf(CHAT_A_ID))).toBeNull();
+      expect(toastError).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    {
+      list: "holds it with a published copy",
+      listed: { ...NO_COPY, published: true },
+    },
+    { list: "does not hold it", listed: { ...NO_COPY, holds: false } },
+    {
+      list: "is its own computer's",
+      listed: { ...NO_COPY, listHostId: HOST_ID },
+    },
+  ])("reads the chat from the pool when the list $list", async ({ listed }) => {
+    await clickChipOfChatA(ownerAway(listed));
+
+    expect(
+      readChatOpenExpectation(addressOf(CHAT_A_ID))?.expected.ownerUserId,
+    ).toBe(OWNER_KEY);
   });
 });

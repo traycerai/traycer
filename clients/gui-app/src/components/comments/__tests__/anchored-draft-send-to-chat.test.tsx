@@ -6,6 +6,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
   type RenderResult,
 } from "@testing-library/react";
 import {
@@ -50,9 +51,13 @@ import { useNewConversationModalStore } from "@/stores/epics/new-conversation-mo
 import { AnchoredDraftPopover } from "@/components/comments/anchored-draft-popover";
 import {
   BOARD_PATH,
+  disposeBridges,
   pendingSaves,
   quotedSelection,
+  realBridge,
 } from "@/components/canvas-artifact/__tests__/canvas-edit-test-support";
+import { CanvasFrameRegistry } from "@/components/canvas-artifact/canvas-frame-registry";
+import { openFrameCommentDraft } from "@/lib/comments/open-frame-comment-draft";
 import {
   useAnchoredDraftStore,
   type AnchoredCommentDraft,
@@ -62,6 +67,7 @@ import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   composerEditorAt,
+  createDeferred,
   typeIntoEditor,
 } from "./comment-submit-test-support";
 import { epic1Chat } from "@/lib/drafts/__tests__/epic-1-chat";
@@ -86,7 +92,7 @@ vi.mock("@/components/canvas-artifact/use-artboard-edit", async () =>
   ).artboardEditModule(),
 );
 vi.mock("@/components/ui/agent-spinning-dots", () => ({
-  AgentSpinningDots: () => null,
+  AgentSpinningDots: () => <span data-testid="spinner" />,
 }));
 
 interface AttachInput {
@@ -133,7 +139,11 @@ const SCOPE = {
   hostId: "host-1",
   viewTabId: "tab-1",
 };
-const SURFACE = { scope: SCOPE, frameFor: () => null };
+const SURFACE = {
+  scope: SCOPE,
+  frameFor: () => null,
+  authorityFor: () => null,
+};
 const onClosed = vi.fn<() => void>();
 const hostClientDisposers: Array<() => void> = [];
 
@@ -409,6 +419,7 @@ afterEach(() => {
   useNewConversationModalStore.setState({ draftPatchesByEpicId: {} });
   vi.restoreAllMocks();
   cleanup();
+  disposeBridges();
   coolAllEpics();
   useAnchoredDraftStore.setState({ byEpicId: {} });
   useComposerDraftStore.setState({ drafts: {} });
@@ -719,6 +730,109 @@ describe("the comment draft box's Send to", () => {
     expect(
       screen.queryByRole("button", { name: "Choose who to send to" }),
     ).toBeNull();
+  });
+});
+
+describe("the comment draft box while a send or a save is under way", () => {
+  function commentButton(): HTMLElement {
+    return screen.getByRole("button", { name: /^Comment/ });
+  }
+
+  /** The box with words in it, sent to a bot, the attach not landed yet. */
+  async function sending() {
+    const landing = createDeferred<CanvasAnnotationRecord>();
+    attach.mockImplementation(() => landing.promise);
+    storeDraft({});
+    renderPopover(SURFACE, null);
+    typeIntoEditor(composerEditorAt(0), "make this bolder");
+    await chooseChatOneFromList();
+    await waitFor(() => expect(attach).toHaveBeenCalledOnce());
+    return landing;
+  }
+
+  /** A pick, in another tile, of the element the box is open on. */
+  async function pickTheSameElementIn(tileId: string): Promise<void> {
+    const selection =
+      useAnchoredDraftStore.getState().byEpicId[EPIC_ID]?.selection;
+    if (selection === undefined || selection === null)
+      throw new Error("no box is open on an element");
+    const bridge = realBridge();
+    vi.spyOn(bridge, "describeElement").mockResolvedValue(null);
+    await act(() =>
+      openFrameCommentDraft({
+        epicId: EPIC_ID,
+        tileId,
+        artifactType: "canvas",
+        selection: { ...selection, textRange: null },
+        bridge,
+        frame: document.createElement("iframe"),
+        board: { adoptedText: null, source: null },
+        registry: new CanvasFrameRegistry(),
+        queryClient: new QueryClient(),
+        isCurrent: () => true,
+      }),
+    );
+  }
+
+  it("keeps the comment in its own pane when the same element is picked in another, and closes once the send lands", async () => {
+    const landing = await sending();
+
+    await pickTheSameElementIn("tile-2");
+
+    expect(useAnchoredDraftStore.getState().byEpicId[EPIC_ID]?.tileId).toBe(
+      TILE_ID,
+    );
+    await act(async () => {
+      landing.resolve(attach.mock.calls[0][0].record);
+      await landing.promise;
+    });
+    await waitFor(() => expect(onClosed).toHaveBeenCalledOnce());
+    expect(useAnchoredDraftStore.getState().byEpicId[EPIC_ID]).toBeUndefined();
+  });
+
+  it("locks the text, so it stays what was sent", async () => {
+    await sending();
+
+    expect(composerEditorAt(0).isEditable).toBe(false);
+  });
+
+  it("gives the text back to be edited when the send fails", async () => {
+    const landing = await sending();
+
+    landing.reject(new Error("Composer unavailable"));
+
+    expect((await screen.findByRole("alert")).textContent).toBe(
+      "Composer unavailable",
+    );
+    await waitFor(() => expect(composerEditorAt(0).isEditable).toBe(true));
+    expect(composerEditorAt(0).getText()).toBe("make this bolder");
+  });
+
+  it("turns Comment off and leaves the spinner to Send to, while it is sent", async () => {
+    await sending();
+
+    expect(commentButton().hasAttribute("disabled")).toBe(true);
+    expect(within(commentButton()).queryByTestId("spinner")).toBeNull();
+    expect(within(sendButton()).getByTestId("spinner")).toBeDefined();
+  });
+
+  it("spins Comment, and not Send to, while the comment itself is saved", async () => {
+    useAuthStore.setState({ status: "signed-in" });
+    recordNegotiatedHostManifest(POOL_HOST_ID, {
+      "epic.createCommentThread": epicCreateCommentThreadV12.schemaVersion,
+    });
+    const { client } = hostClientForPendingPoolUnknown("E_WRITE_NOT_STARTED");
+    storeDraft({});
+    renderPopover(SURFACE, client);
+    typeIntoEditor(composerEditorAt(0), "Needs attention");
+
+    fireEvent.click(commentButton());
+
+    await waitFor(() =>
+      expect(within(commentButton()).getByTestId("spinner")).toBeDefined(),
+    );
+    expect(commentButton().hasAttribute("disabled")).toBe(true);
+    expect(within(sendButton()).queryByTestId("spinner")).toBeNull();
   });
 });
 

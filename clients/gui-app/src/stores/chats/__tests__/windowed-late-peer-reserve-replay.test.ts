@@ -115,6 +115,7 @@ type WindowedFrameRoutes = {
 };
 
 const WINDOWED_FRAME_ROUTES: WindowedFrameRoutes = {
+  waitingTriggerStatus: (cb, frame) => cb.onWaitingTriggerStatus?.(frame),
   snapshot: (cb, frame) => cb.onWindowedSnapshot(frame),
   skeletonChunk: (cb, frame) => cb.onSkeletonChunk(frame),
   indexChanged: (cb, frame) => cb.onIndexChanged(frame),
@@ -144,6 +145,9 @@ const WINDOWED_FRAME_ROUTES: WindowedFrameRoutes = {
   portForwardsChanged: (cb, frame) => cb.onPortForwardsChanged(frame),
   heldUpdatesChanged: (cb, frame) => cb.onHeldUpdatesChanged(frame),
   personWriteChanged: (cb, frame) => cb.onPersonWriteChanged(frame),
+  accessPublicationChanged: (cb, frame) => cb.onAccessPublicationChanged(frame),
+  chatHistoryChanged: (cb, frame) => cb.onChatHistoryChanged(frame),
+  codexGoalChanged: (cb, frame) => cb.onCodexGoalChanged(frame),
   thinkingTokens: (cb, frame) => cb.onThinkingTokens(frame),
   requestOpened: (cb, frame) => cb.onRequestFrame(frame),
   requestChanged: (cb, frame) => cb.onRequestFrame(frame),

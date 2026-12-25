@@ -20,6 +20,7 @@ import {
   getTileSurfaceMembership,
   resetTileSurfaceMembershipForTesting,
 } from "@/components/epic-canvas/surface-host/tile-surface-membership";
+import { actPastEvictionFrameAndTask } from "@/components/epic-canvas/surface-host/__tests__/evicted-surface-hold-fixture";
 import { resetTileSurfaceGeometryCoordinatorForTesting } from "@/components/epic-canvas/surface-host/tile-surface-geometry-coordinator";
 import {
   buildSyntheticTileSurfaceEnvironment,
@@ -90,6 +91,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
   parking.parked = false;
   vi.restoreAllMocks();
   reportChatTileComposing(CHAT_ID, false);
@@ -175,6 +177,7 @@ function SettlementBody(props: { readonly verdict: boolean | null }) {
 it.each(["confirmed", "refused", "retired", "already mounted"] as const)(
   "releases the %s restored record on MRU eviction without admitting it again",
   (outcome) => {
+    vi.useFakeTimers();
     const tile = {
       epicId: "epic-1",
       chatId: CHAT_ID,
@@ -264,6 +267,12 @@ it.each(["confirmed", "refused", "retired", "already mounted"] as const)(
       }
     });
     expect(useEpicCanvasStore.getState().openTabOrder).toContain(VIEW_TAB_ID);
+    // The press that evicted it has committed; the record goes after the
+    // first frame and the task that follows it.
+    expect(getTileSurfaceMembership().has(CHAT_ID)).toBe(true);
+    expect(record.isConnected).toBe(true);
+    expect(screen.getByTestId(recordId)).toBe(record);
+    actPastEvictionFrameAndTask();
     expect(getTileSurfaceMembership().has(CHAT_ID)).toBe(false);
     expect(record.isConnected).toBe(false);
     expect(screen.queryByTestId(recordId)).toBeNull();
@@ -563,4 +572,76 @@ it("lets a composing restored record and its dock finish before applying inert",
   expect(rows.closest("[inert]")).not.toBeNull();
   expect(body.closest("[inert]")).not.toBeNull();
   expect(screen.getByTestId("confirmed-hosted-body")).toBe(body);
+});
+
+/** A settled restored record, shown, and its boxes. */
+function renderSettledRestore(mayEdit: () => boolean) {
+  const binding: BoundRestoredChatDraft = {
+    tile: {
+      epicId: "tab-1",
+      chatId: CHAT_ID,
+      viewTabId: VIEW_TAB_ID,
+      tileInstanceId: CHAT_ID,
+    },
+    hostId: TEST_HOST_ID,
+    canRetain: () => true,
+    mayConfirm: () => true,
+    mayEdit,
+  };
+  function publish(presented: boolean): void {
+    act(() => {
+      publishTileSurfaceEnvironment(
+        buildSyntheticTileSurfaceEnvironment(CHAT_ID, {
+          canvasActivity: { tabSelected: presented, canvasPaneActive: false },
+        }),
+      );
+    });
+  }
+  publish(true);
+  render(
+    <SelectedRestoredChatDraftContext value={binding}>
+      <StableTileSurfaceHost renderRecordBody={() => <ConfirmedBody />} />
+    </SelectedRestoredChatDraftContext>,
+  );
+  const record = screen.getByTestId(`stable-tile-surface-record-${CHAT_ID}`);
+  const surface = screen.getByTestId("confirmed-hosted-body").parentElement;
+  const dockPane = record.querySelector("[data-restored-chat-dock-pane]");
+  if (surface === null || dockPane === null)
+    throw new Error("the restored record's boxes are missing");
+  return { publish, record, surface, dockPane };
+}
+
+it("leaves the two boxes of a restored record as they are while the record rests", () => {
+  // The window hands the draft over on the first read and edits it no more,
+  // so the chat, not the restore, decides whether the record is shown.
+  const { publish, record, surface, dockPane } = renderSettledRestore(
+    vi.fn(() => false).mockReturnValueOnce(true),
+  );
+  const shown = [surface.className, dockPane.className];
+  expect(dockPane.hasAttribute("aria-hidden")).toBe(false);
+
+  publish(false);
+  expect(record.hasAttribute("data-resting")).toBe(true);
+  expect(record.getAttribute("aria-hidden")).toBe("true");
+  expect(dockPane.hasAttribute("aria-hidden")).toBe(false);
+  expect([surface.className, dockPane.className]).toEqual(shown);
+  expect(record.querySelector("[inert]")).toBeNull();
+
+  publish(true);
+  expect(record.hasAttribute("data-resting")).toBe(false);
+  expect(
+    dockPane.closest('[aria-hidden="true"], [inert], .invisible'),
+  ).toBeNull();
+});
+
+it("hides the dock by itself while the record is shown and its chat is not", () => {
+  // The restore still has the draft, which keeps the record on screen.
+  const { publish, record, dockPane } = renderSettledRestore(() => true);
+  expect(dockPane.hasAttribute("aria-hidden")).toBe(false);
+
+  publish(false);
+  expect(record.getAttribute("aria-hidden")).toBe("false");
+  expect(record.hasAttribute("data-resting")).toBe(false);
+  expect(dockPane.getAttribute("aria-hidden")).toBe("true");
+  expect(dockPane.classList.contains("invisible")).toBe(true);
 });

@@ -1,6 +1,10 @@
 import {
   useCallback,
+  useContext,
   useEffect,
+  useEffectEvent,
+  useId,
+  useLayoutEffect,
   useRef,
   useState,
   useSyncExternalStore,
@@ -23,12 +27,23 @@ import {
 } from "@/components/epic-canvas/renderers/browser-sessions-context";
 import { browserSessionsCoordinatorState } from "@/lib/browser-view/sessions/browser-sessions-coordinator";
 import { browserMutationKeys } from "@/lib/query-keys/browser-mutation-keys";
+import {
+  BrowserTileRebuildContext,
+  type BrowserTileHold,
+} from "./browser-tile-rebuild";
 import { useBrowserViewerId } from "./use-browser-viewer-id";
-import { isWindowBackWithoutInput } from "@/lib/browser-view/tiles/window-focus-restore";
+import {
+  browserWindowHasFocus,
+  endBrowserLinkOpening,
+  isWindowBackWithoutInput,
+  isWindowUnusedSinceLoad,
+} from "@/lib/browser-view/tiles/window-focus-restore";
 import { toastFromHostError } from "@/lib/host-error-toast";
+import { shouldYieldPaneActivationRouteFocus } from "@/components/epic-canvas/pane-activation";
 import { usePaneFocused } from "@/components/epic-tabs/pane-visibility-context";
 import { useCoarsePointer } from "@/hooks/ui/use-coarse-pointer";
 import { isMobileApp } from "@/lib/mobile-app";
+import { useDesktopWindowId } from "@/lib/windows/desktop-window-id";
 import {
   getNativeKeyboardState,
   readNativeKeyboardHeight,
@@ -71,7 +86,9 @@ export interface BrowserViewportController {
   readonly resizeScale: number;
   readonly setRatio: (ratio: number) => void;
   readonly fitOwnedHere: boolean;
-  readonly open: () => void;
+  readonly open: ((trigger: HTMLButtonElement | null) => void) | null;
+  readonly close: () => void;
+  readonly resetsToFit: boolean;
   readonly reset: () => Promise<void>;
   readonly resize: (
     width: number,
@@ -81,10 +98,16 @@ export interface BrowserViewportController {
   readonly setRatioLocked: (locked: boolean) => void;
   readonly claim: () => void;
   readonly setTrigger: (element: HTMLButtonElement | null) => void;
+  /**
+   * The value this viewport's size controls carry in `data-viewport-controls`,
+   * which tells them from another tile's when a close asks where focus is.
+   */
+  readonly controlsId: string;
 }
 
 export interface BrowserViewportPresentation {
   readonly controller: BrowserViewportController | null;
+  readonly captureArea: BrowserViewportGeometry | null;
   readonly areaRef: RefObject<HTMLDivElement | null>;
   readonly scrollRef: RefObject<HTMLDivElement | null>;
   readonly guestViewport: {
@@ -100,14 +123,33 @@ export interface BrowserViewportPresentation {
   } | null;
   readonly claim: () => void;
   readonly onInteraction: (event: SyntheticEvent) => void;
-  readonly takeoverRequired: boolean;
-  readonly claimRequired: boolean;
-  readonly canRelease: boolean;
   readonly nativeShape: boolean;
-  readonly watchOnly: boolean;
+  /** An agent is acting on the tab, whoever holds its size. */
+  readonly agentActing: boolean;
+  /**
+   * An agent is acting on a tab this viewer does not hold. The page keeps the
+   * agent's size, scaled into this pane, and this viewer claims nothing until
+   * the agent's step ends; its input still reaches the page. A native pane
+   * leaves the agent only a size it chose, and claims a default one at once.
+   */
+  readonly agentHoldsSize: boolean;
+  /**
+   * An agent is acting on a tab this viewer does not hold, on a host that
+   * refuses this viewer's input meanwhile.
+   */
+  readonly agentHoldsInput: boolean;
   readonly inputDisabled: boolean;
-  readonly takeOver: () => void;
-  readonly release: () => void;
+  /** A streamed opening's Fit claim went out and has not landed or ended. */
+  readonly openingPending: boolean;
+  /** The layout the list reports applied for that claim, once it has one. */
+  readonly openingLayout: BrowserViewportGeometry | null;
+  /** The tile saw the opening's picture, or lost its stream. */
+  readonly endOpening: () => void;
+  /** Explicitly repeat a still unconfirmed opening Fit for our headless tab. */
+  readonly retryOpeningFit: {
+    readonly settling: boolean;
+    readonly send: () => boolean;
+  } | null;
 }
 
 interface ViewportFailure {
@@ -116,44 +158,9 @@ interface ViewportFailure {
   readonly connectionGeneration: number;
 }
 
-interface WidthMeasurement {
-  readonly width: number;
-  readonly height: number;
-  readonly keyboardHeight: number;
-  readonly transitioning: boolean;
-}
-
 type ViewportShape = BrowserViewportGeometry & { readonly touch: boolean };
 
-function sameWidthMeasurement(
-  left: WidthMeasurement | null,
-  right: WidthMeasurement,
-): boolean {
-  return (
-    left !== null &&
-    left.width === right.width &&
-    left.height === right.height &&
-    left.keyboardHeight === right.keyboardHeight &&
-    left.transitioning === right.transitioning
-  );
-}
-
-function needsSettledWidth(input: {
-  readonly coarsePointer: boolean;
-  readonly native: boolean;
-  readonly transitioning: boolean;
-  readonly previousWidth: number | null;
-  readonly measuredWidth: number;
-}): boolean {
-  if (!input.coarsePointer) return false;
-  return (
-    (input.native && input.transitioning) ||
-    input.measuredWidth !== input.previousWidth
-  );
-}
-
-/** The host owns layout; this hook owns only this surface's presentation. */
-export function useBrowserViewport(input: {
+interface BrowserViewportInput {
   readonly hostId: string;
   readonly sessionId: string;
   readonly tabId: string;
@@ -163,19 +170,25 @@ export function useBrowserViewport(input: {
   readonly pageZoom: number;
   readonly native: boolean;
   readonly registrationId: string | null;
-}): BrowserViewportPresentation {
+}
+
+/** The host owns layout. This hook owns only this surface's presentation. */
+export function useBrowserViewport(
+  input: BrowserViewportInput,
+): BrowserViewportPresentation {
   const sessions = useMaybeBrowserSessionsContext();
   const coordinatorKey = useMaybeBrowserSessionsCoordinatorKey();
   const viewerId = useBrowserViewerId(input.instanceId);
   const {
     state,
     nativeShape,
-    takeoverRequired,
-    claimRequired,
-    canRelease,
     ownedHere,
-    watchOnly,
-  } = viewportOwnership(sessions, input.sessionId, input.tabId, viewerId);
+    agentActing,
+    agentHoldsSize,
+    agentHoldsInput,
+    hostSizesPage,
+    boundWindowId,
+  } = viewportOwnership(sessions, input, viewerId);
   const nativeViewport = useNativeViewportPresentation(
     input.registrationId,
     state,
@@ -183,204 +196,347 @@ export function useBrowserViewport(input: {
   );
   const paneFocused = usePaneFocused();
   const [opened, setOpened] = useState(false);
-  const [previewScaleSetting, setPreviewScale] = useState<number | null>(null);
-  const [previewOrigin, setPreviewOrigin] =
-    useState<BrowserViewportOrigin | null>(null);
   const [ratio, setRatio] = useState<number | null>(null);
   const [area, setArea] = useState({ width: 0, height: 0 });
+  const [captureArea, setCaptureArea] = useState<ViewportShape | null>(null);
+  const [chromeHeight, setChromeHeight] = useState(0);
   const [failure, setFailure] = useState<ViewportFailure | null>(null);
   const areaRef = useRef<HTMLDivElement | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
-  const geometryRef = useRef<
-    (BrowserViewportGeometry & { readonly touch?: boolean }) | null
-  >(null);
-  const heldWidthRef = useRef(false);
-  const pendingClaimRef = useRef<"claim" | "takeover" | null>(null);
+  const controlsId = useId();
+  const editor = useRef<{ readonly trigger: HTMLButtonElement | null } | null>(
+    null,
+  );
+  const [phoneSettling, setPhoneSettling] = useState(false);
+  const phoneSettlingRef = useRef(false);
+  const geometryRef = useRef<ViewportShape | null>(null);
   const lastShapeReportRef = useRef<{
     readonly generation: number | undefined;
-    readonly viewerId: string;
     readonly geometry: ViewportShape;
   } | null>(null);
   const actionRevision = useRef(0);
-  const activationPending = useRef(false);
-  const { reportViewport: report, takeOverTab } = sessions ?? {};
+  const {
+    openingPending: activationPending,
+    setOpening,
+    resumeOpening,
+    keepOpening,
+    holdBackOpening,
+    dropLostOpening,
+    owedOpening,
+  } = useHeldOpening(state, viewerId, openedByAgent(sessions, input.sessionId));
+  const {
+    afterLoss,
+    readHold,
+    noteHold,
+    end: endRebuild,
+  } = useContext(BrowserTileRebuildContext);
+  const { reportViewport: report } = sessions ?? {};
   const supported = state !== null;
   const connectionGeneration = sessions?.connectionGeneration;
   const lifecycle = sessions?.lifecycle;
   const canChange = !input.disabled && lifecycle === "live";
   const coarsePointer = useCoarsePointer();
-  const { expanded, nativePending, resetPreferences, clearAgentOrigin } =
-    viewportControlState(state, nativeViewport, {
-      opened,
-      scale: previewScaleSetting,
-      origin: previewOrigin,
-      retainPreview: nativeShape,
-    });
-
-  // Preview preferences belong to the responsive controls' lifetime, including
-  // when another viewer or agent exits that mode. Reset before children paint.
-  if (resetPreferences) {
-    setPreviewScale(null);
-    setPreviewOrigin(null);
-  }
+  const inDesktopApp = useDesktopWindowId() !== null;
+  const { takingFit, noteReport } = useNativeFitClaim({
+    paneFocused,
+    input,
+    nativeShape,
+    canChange,
+    viewerId,
+    connectionGeneration,
+    state,
+    agentHoldsSize,
+    afterLoss,
+  });
+  const {
+    expanded,
+    resetsToFit,
+    keepPeerFit,
+    startChoice,
+    finishChoice,
+    nativePending,
+    clearAgentOrigin,
+    previewOrigin,
+    setPreviewOrigin,
+    previewScaleSetting,
+    setPreviewScale,
+  } = useViewportPreview(state, nativeViewport, {
+    target: JSON.stringify([
+      input.hostId,
+      input.sessionId,
+      input.tabId,
+      viewerId,
+      connectionGeneration,
+    ]),
+    opened,
+    agentHoldsSize,
+    area,
+  });
 
   useEffect(() => {
     geometryRef.current = null;
-    heldWidthRef.current = false;
     lastShapeReportRef.current = null;
   }, [viewerId, input.hostId, input.sessionId, input.tabId]);
 
-  useEffect(() => {
-    if (!input.visible || !canChange) pendingClaimRef.current = null;
-    return () => {
-      pendingClaimRef.current = null;
-    };
-  }, [
-    viewerId,
-    input.hostId,
-    input.sessionId,
-    input.tabId,
-    input.visible,
-    canChange,
-    connectionGeneration,
-  ]);
-
+  const startOpening = useEffectEvent((opens: boolean) => {
+    if (afterLoss) resumeOpening(opens ? readHold() : null);
+    else setOpening(opens);
+  });
+  // The agent's size only qualifies an activation: a change of it is not one.
+  const holdBackActivation = useEffectEvent(() => {
+    if (input.native && agentHoldsSize) holdBackOpening();
+  });
   useEffect(() => {
     // Activation can precede the first nonzero measurement. Keep it pending
     // across geometry changes without treating those changes as new activity.
-    activationPending.current =
-      input.visible && paneFocused && document.hasFocus();
-  }, [input.visible, paneFocused, viewerId]);
-
-  useEffect(() => {
-    if (nativeShape) return;
-    heldWidthRef.current = false;
-    const element = areaRef.current;
-    if (element === null || !input.visible) return;
-    // Local to this subscription: reconnect and ownership/lifecycle changes
-    // still resend, but ResizeObserver's initial delivery need not repeat it.
-    let lastReported: BrowserViewportGeometry | null = null;
-    const measure = (): void => {
-      const width = element.clientWidth - (expanded ? 48 : 0);
-      const height = element.clientHeight - (expanded ? 48 : 0);
-      if (width <= 0 || height <= 0) return;
-      setArea((current) =>
-        current.width === width && current.height === height
-          ? current
-          : { width, height },
-      );
-      const geometry = {
-        width: Math.max(1, Math.round(width / input.pageZoom)),
-        height: Math.max(1, Math.round(height / input.pageZoom)),
-        dpr: Math.min(8, window.devicePixelRatio),
-      };
-      geometryRef.current = geometry;
-      if (
-        supported &&
-        canChange &&
-        (lastReported?.width !== geometry.width ||
-          lastReported.height !== geometry.height ||
-          lastReported.dpr !== geometry.dpr)
-      ) {
-        lastReported = geometry;
-        report?.({
-          sessionId: input.sessionId,
-          tabId: input.tabId,
-          viewerId,
-          geometry,
-          // A window coming back is not an activation: nobody opened the
-          // tile, whatever focus the window hands around on its return.
-          claim:
-            activationPending.current &&
-            document.hasFocus() &&
-            !isWindowBackWithoutInput(),
-        });
-        activationPending.current = false;
-      }
-    };
-    const observer = new ResizeObserver(measure);
-    observer.observe(element);
-    measure();
-    return () => observer.disconnect();
+    if (!input.visible) geometryRef.current = null;
+    if (!input.visible || !paneFocused) endBrowserLinkOpening(input.instanceId);
+    const area = areaRef.current;
+    // Pressing the page in an already visible split also focuses that pane.
+    // Its press handler owns the claim so Fit cannot get ahead of the click.
+    startOpening(
+      input.visible &&
+        paneFocused &&
+        browserWindowHasFocus(input.instanceId) &&
+        !(inDesktopApp && !input.native && isWindowUnusedSinceLoad()) &&
+        !(
+          geometryRef.current !== null &&
+          area !== null &&
+          shouldYieldPaneActivationRouteFocus(area)
+        ),
+    );
+    holdBackActivation();
   }, [
     input.visible,
-    input.pageZoom,
+    paneFocused,
+    input.instanceId,
+    viewerId,
     input.hostId,
     input.sessionId,
     input.tabId,
-    report,
-    supported,
-    viewerId,
-    connectionGeneration,
-    canChange,
-    expanded,
-    paneFocused,
-    nativeShape,
+    input.native,
+    inDesktopApp,
   ]);
 
+  const sendGeometry = useCallback(
+    (geometry: ViewportShape, claim: false | BrowserViewportIntent["mode"]) => {
+      if (!input.visible) return;
+      // Capture changes can retire an active input route. Publish only the
+      // same settled measurement as the page, never an intermediate preview.
+      if (!input.native) setCaptureArea(geometry);
+      if (!supported || !canChange || !report) return;
+      noteReport(claim === "fit");
+      if (nativeShape)
+        lastShapeReportRef.current = {
+          generation: connectionGeneration,
+          geometry,
+        };
+      const { width, height, dpr } = geometry;
+      report({
+        sessionId: input.sessionId,
+        tabId: input.tabId,
+        viewerId,
+        geometry: nativeShape ? geometry : { width, height, dpr },
+        claim: claim !== false,
+      });
+      if (input.native) endRebuild();
+    },
+    [
+      supported,
+      canChange,
+      input.visible,
+      input.native,
+      input.sessionId,
+      input.tabId,
+      nativeShape,
+      connectionGeneration,
+      noteReport,
+      report,
+      viewerId,
+      endRebuild,
+    ],
+  );
+
+  const openingClaim = useOpeningClaim({
+    coordinatorKey,
+    settling: phoneSettling,
+    resend: () => {
+      // Rotation events can precede the disabled button's render. A resize
+      // can even precede rotation, so only reuse a reported phone shape.
+      if (phoneSettlingRef.current) return false;
+      const geometry =
+        nativeShape && coarsePointer
+          ? lastShapeReportRef.current?.geometry
+          : geometryRef.current;
+      if (!geometry) return false;
+      sendGeometry(geometry, "fit");
+      return true;
+    },
+    input,
+    sessions,
+    state,
+    viewerId,
+    agentHoldsSize,
+    canChange,
+    connectionGeneration,
+  });
+  const noteOpeningClaim = openingClaim.note;
+  useNoteTileHold({
+    noteHold,
+    afterLoss,
+    state,
+    ownedHere,
+    takingFit,
+    claimPending: openingClaim.pending,
+    owedOpening,
+  });
+
+  // Only the whole pane can report geometry. Rows inside it change the
+  // preview, even while a splitter drag has suspended host measurements.
+  useLayoutEffect(() => {
+    const pane = areaRef.current;
+    const scroll = scrollRef.current;
+    if (pane === null || scroll === null || !input.visible) return;
+    const measureChrome = (): void => {
+      setChromeHeight(Math.max(0, pane.clientHeight - scroll.clientHeight));
+    };
+    const observer = new ResizeObserver(measureChrome);
+    observer.observe(scroll);
+    measureChrome();
+    return () => observer.disconnect();
+  }, [input.visible]);
+
+  // A Fit owner echo changes how we report, but must not restart the
+  // observer and discard a phone rotation's pending measurement.
+  const sendMeasurement = useEffectEvent(sendGeometry);
   useEffect(() => {
-    if (!nativeShape || !input.visible) return;
     const element = areaRef.current;
-    if (element === null) return;
-    const previousReport = lastShapeReportRef.current;
-    let lastGeometry =
-      previousReport !== null &&
-      previousReport.generation === connectionGeneration &&
-      previousReport.viewerId === viewerId
-        ? previousReport.geometry
-        : null;
+    if (element === null || !input.visible) return;
+    const phone = nativeShape && coarsePointer;
+    const reporting = supported && canChange;
+    const reportingShape = nativeShape && reporting;
+    const reportingAtOnce = hostSizesPage && reporting;
     let timer: number | null = null;
-    let pendingMeasurement: WidthMeasurement | null = null;
-    const emit = (geometry: ViewportShape): void => {
-      if (!supported || !canChange) return;
-      lastGeometry = geometry;
-      lastShapeReportRef.current = {
-        generation: connectionGeneration,
-        viewerId,
-        geometry,
-      };
-      report?.({
-        sessionId: input.sessionId,
-        tabId: input.tabId,
-        viewerId,
-        geometry,
-        claim: false,
-      });
+    type MeasureReason = "layout" | "rotation" | "release";
+    let lastReported = lastShapeReportRef.current?.geometry;
+    const noteSettling = (pending: boolean): void => {
+      if (phoneSettlingRef.current === pending) return;
+      phoneSettlingRef.current = pending;
+      setPhoneSettling(pending);
     };
-    const flushPendingClaim = (geometry: ViewportShape): void => {
-      const pending = pendingClaimRef.current;
-      if (pending === null || !supported || !canChange) return;
-      pendingClaimRef.current = null;
-      if (ownedHere) return;
-      if (takeoverRequired) {
-        if (pending !== "takeover" || takeOverTab === undefined) return;
-        takeOverTab(input.sessionId, input.tabId, viewerId);
-      }
-      report?.({
-        sessionId: input.sessionId,
-        tabId: input.tabId,
-        viewerId,
-        geometry,
-        claim: true,
-      });
+    const cancelMeasurement = (): void => {
+      noteSettling(false);
+      if (timer !== null) window.clearTimeout(timer);
+      timer = null;
     };
-    const applyMeasurement = (): void => {
-      const width = element.clientWidth - (expanded ? 48 : 0);
-      const height = element.clientHeight - (expanded ? 48 : 0);
-      if (width <= 0 || height <= 0) return;
-      const measuredWidth = Math.max(1, Math.round(width / input.pageZoom));
+    const reportChange = (geometry: ViewportShape): void => {
+      const previous = nativeShape
+        ? lastShapeReportRef.current?.geometry
+        : lastReported;
       if (
-        coarsePointer &&
-        isMobileApp() &&
-        getNativeKeyboardState().transitioning
-      ) {
-        heldWidthRef.current = true;
+        previous?.width === geometry.width &&
+        previous.height === geometry.height &&
+        previous.dpr === geometry.dpr &&
+        previous.touch === geometry.touch
+      )
+        return;
+      lastReported = geometry;
+      sendMeasurement(geometry, false);
+    };
+    // A fresh subscription advertises the existing pane without taking it.
+    const advertise = (
+      reported: ViewportShape,
+      measured: ViewportShape,
+      reason: MeasureReason,
+    ): void => {
+      lastReported = reported;
+      sendMeasurement(reported, false);
+      // A phone turned while it was away gets no rotation event for it.
+      if (
+        phone &&
+        reporting &&
+        reason === "layout" &&
+        reported.width !== measured.width
+      )
+        measure("rotation");
+    };
+    const endOpening = (): void => {
+      if (!reporting) return;
+      // A native pane's Fit held back by the agent's size waits for it.
+      if (input.native && agentHoldsSize) holdBackOpening();
+      else setOpening(false);
+      endBrowserLinkOpening(input.instanceId);
+    };
+    const publish = (
+      geometry: ViewportShape,
+      reason: MeasureReason,
+      opening: boolean,
+      settling: boolean,
+    ): void => {
+      const previous = lastShapeReportRef.current;
+      endOpening();
+      cancelMeasurement();
+      if (reporting && opening) {
+        lastReported = geometry;
+        sendMeasurement(geometry, "fit");
+        noteOpeningClaim(geometry);
         return;
       }
-      heldWidthRef.current = false;
+      if ((!nativeShape && reporting) || reason === "release") {
+        reportChange(geometry);
+        return;
+      }
+      if (previous && previous.generation !== connectionGeneration) {
+        advertise(previous.geometry, geometry, reason);
+        return;
+      }
+      if (reportingAtOnce) {
+        reportChange(geometry);
+        return;
+      }
+      if (phone && !settling) return;
+      // A stream without a sessions inventory still needs capture bounds.
+      if (!phone && lastReported === undefined) {
+        reportChange(geometry);
+        return;
+      }
+      if (reportingShape) lastReported = previous?.geometry;
+      noteSettling(phone);
+      timer = window.setTimeout(
+        () => {
+          timer = null;
+          // A deliberate claim may have already supplied a newer measurement.
+          if (previous === lastShapeReportRef.current) reportChange(geometry);
+          noteSettling(false);
+        },
+        phone ? 350 : 250,
+      );
+    };
+    const measure = (reason: MeasureReason): void => {
+      const width = element.clientWidth;
+      const height = element.clientHeight;
+      if (width <= 0 || height <= 0) return;
+      const previous = lastShapeReportRef.current?.geometry;
+      dropLostOpening();
+      const opening =
+        activationPending.current &&
+        browserWindowHasFocus(input.instanceId) &&
+        !isWindowBackWithoutInput() &&
+        !agentHoldsSize;
+      // Only a screen rotation can start a new phone measurement after open.
+      // ResizeObserver also sees split views, keyboard insets and browser chrome.
+      const settling =
+        phone &&
+        (reason === "rotation" ||
+          (timer !== null && previous === lastReported) ||
+          !previous?.touch);
+      const measuredWidth = Math.max(1, Math.round(width / input.pageZoom));
+      // Capture can start before the host advertises shape support. Even
+      // then, reuse this pane's keyboard-free measurement at the same width.
+      const priorShape = nativeShape ? previous : geometryRef.current;
       const fullHeight = measuredViewportHeight({
-        previous: lastShapeReportRef.current?.geometry,
+        previous: settling || opening ? undefined : (priorShape ?? undefined),
         measuredWidth,
         height,
         pageZoom: input.pageZoom,
@@ -398,93 +554,59 @@ export function useBrowserViewport(input: {
         touch: coarsePointer,
       };
       geometryRef.current = geometry;
-      if (coarsePointer) {
-        // At a stable phone width only a pointer-mode change needs a report.
-        // A new DPR can ride the next width, subscription or deliberate claim.
-        if (!lastGeometry?.touch || lastGeometry.width !== geometry.width)
-          emit(geometry);
-        flushPendingClaim(geometry);
-        return;
-      }
-      if (lastGeometry === null) {
-        emit(geometry);
-        flushPendingClaim(geometry);
-        return;
-      }
-      flushPendingClaim(geometry);
-      if (timer !== null) window.clearTimeout(timer);
-      timer = window.setTimeout(() => {
-        timer = null;
-        if (
-          lastGeometry?.touch !== geometry.touch ||
-          lastGeometry.width !== geometry.width ||
-          lastGeometry.height !== geometry.height ||
-          lastGeometry.dpr !== geometry.dpr
-        )
-          emit(geometry);
-      }, 250);
+      publish(geometry, reason, opening, settling);
     };
-    const measure = (): void => {
-      const width = element.clientWidth - (expanded ? 48 : 0);
-      if (width <= 0) return;
-      const measuredWidth = Math.max(1, Math.round(width / input.pageZoom));
-      const keyboard = getNativeKeyboardState();
-      const native = isMobileApp();
-      const previous = lastGeometry ?? geometryRef.current;
-      if (
-        needsSettledWidth({
-          coarsePointer,
-          native,
-          transitioning: keyboard.transitioning,
-          previousWidth: previous?.touch ? previous.width : null,
-          measuredWidth,
-        })
-      ) {
-        heldWidthRef.current = true;
-        const pending = {
-          width,
-          height: element.clientHeight,
-          keyboardHeight: native
-            ? readNativeKeyboardHeight()
-            : (readWebVirtualKeyboard()?.height ?? 0),
-          transitioning: native && keyboard.transitioning,
-        };
-        if (sameWidthMeasurement(pendingMeasurement, pending)) return;
-        pendingMeasurement = pending;
-        if (timer !== null) window.clearTimeout(timer);
-        timer = null;
-        if (!pending.transitioning)
-          timer = window.setTimeout(() => {
-            timer = null;
-            pendingMeasurement = null;
-            applyMeasurement();
-          }, 350);
-        return;
-      }
-      window.clearTimeout(timer ?? undefined);
-      timer = null;
-      pendingMeasurement = null;
-      applyMeasurement();
-    };
-    const observer = new ResizeObserver(measure);
+    const onLayout = (): void => measure("layout");
+    const observer = new ResizeObserver(onLayout);
     observer.observe(element);
-    measure();
-    let unsubscribeKeyboard = (): void => {};
-    if (coarsePointer) {
-      const unsubscribeNative = subscribeNativeKeyboardState(measure);
-      const unsubscribeViewport = subscribeToViewportChanges(measure);
-      const virtualKeyboard = readWebVirtualKeyboard();
-      virtualKeyboard?.target.addEventListener("geometrychange", measure);
-      unsubscribeKeyboard = () => {
-        unsubscribeNative();
-        unsubscribeViewport();
-        virtualKeyboard?.target.removeEventListener("geometrychange", measure);
-      };
+    onLayout();
+    const onRotation = (): void => measure("rotation");
+    const onCapture = (event: PointerEvent): void => {
+      if (
+        !(event.target instanceof Element) ||
+        !event.target.matches('[role="separator"]')
+      )
+        return;
+      // SplitDivider previews even a paused drag until it releases capture.
+      cancelMeasurement();
+      observer.disconnect();
+    };
+    const onRelease = (event: PointerEvent): void => {
+      if (
+        !(event.target instanceof Element) ||
+        !event.target.matches('[role="separator"]')
+      )
+        return;
+      observer.observe(element);
+      measure("release");
+    };
+    const orientation =
+      "orientation" in window.screen ? window.screen.orientation : null;
+    const virtualKeyboard = phone ? readWebVirtualKeyboard() : null;
+    const unsubscribeNative = phone
+      ? subscribeNativeKeyboardState(onLayout)
+      : null;
+    const unsubscribeViewport = phone
+      ? subscribeToViewportChanges(onLayout)
+      : null;
+    if (phone) {
+      if (orientation) orientation.addEventListener("change", onRotation);
+      else window.addEventListener("orientationchange", onRotation);
+      virtualKeyboard?.target.addEventListener("geometrychange", onLayout);
+    } else if (nativeShape) {
+      document.addEventListener("gotpointercapture", onCapture, true);
+      document.addEventListener("lostpointercapture", onRelease, true);
     }
     return () => {
       observer.disconnect();
-      unsubscribeKeyboard();
-      if (timer !== null) window.clearTimeout(timer);
+      cancelMeasurement();
+      unsubscribeNative?.();
+      unsubscribeViewport?.();
+      orientation?.removeEventListener("change", onRotation);
+      window.removeEventListener("orientationchange", onRotation);
+      virtualKeyboard?.target.removeEventListener("geometrychange", onLayout);
+      document.removeEventListener("gotpointercapture", onCapture, true);
+      document.removeEventListener("lostpointercapture", onRelease, true);
     };
   }, [
     nativeShape,
@@ -493,45 +615,58 @@ export function useBrowserViewport(input: {
     input.hostId,
     input.sessionId,
     input.tabId,
-    expanded,
+    input.native,
+    input.registrationId,
+    viewerId,
     coarsePointer,
     supported,
     canChange,
-    report,
-    viewerId,
+    noteOpeningClaim,
     connectionGeneration,
-    takeOverTab,
-    takeoverRequired,
-    ownedHere,
+    paneFocused,
+    input.instanceId,
+    agentHoldsSize,
+    hostSizesPage,
+    activationPending,
+    setOpening,
+    holdBackOpening,
+    dropLostOpening,
   ]);
 
-  const mayClaim = !nativeShape || !ownedHere;
-  const claim = useCallback(() => {
-    const geometry = geometryRef.current;
-    if (!supported || !canChange || !input.visible || !mayClaim) return;
-    if (geometry === null || heldWidthRef.current) {
-      if (nativeShape && pendingClaimRef.current === null)
-        pendingClaimRef.current = "claim";
-      return;
-    }
-    report?.({
-      sessionId: input.sessionId,
-      tabId: input.tabId,
-      viewerId,
-      geometry,
-      claim: true,
-    });
-  }, [
-    input.sessionId,
-    input.tabId,
-    input.visible,
-    report,
-    supported,
-    canChange,
-    viewerId,
-    mayClaim,
-    nativeShape,
-  ]);
+  const claimFor = useCallback(
+    (mode: BrowserViewportIntent["mode"]) => {
+      if (agentHoldsSize) {
+        // The person used the page: it fits this pane once the agent's step
+        // ends, with no second press.
+        if (input.native) keepOpening();
+        return;
+      }
+      const geometry = geometryRef.current;
+      if (geometry === null || (nativeShape && ownedHere)) return;
+      sendGeometry(geometry, mode);
+    },
+    [
+      agentHoldsSize,
+      input.native,
+      nativeShape,
+      ownedHere,
+      keepOpening,
+      sendGeometry,
+    ],
+  );
+  const claim = useCallback(() => claimFor("fit"), [claimFor]);
+
+  useNativeFitReclaim({
+    native: input.native,
+    ownedHere,
+    takingFit,
+    agentActing,
+    agentHoldsSize,
+    state,
+    boundWindowId,
+    claim,
+    keepOpening,
+  });
 
   const mutation = useMutation({
     mutationKey: browserMutationKeys.setViewport(
@@ -551,9 +686,8 @@ export function useBrowserViewport(input: {
         browserSessionsCoordinatorState(coordinatorKey) ?? sessions;
       if (
         !canChange ||
-        watchOnly ||
-        viewportOwnership(current, input.sessionId, input.tabId, viewerId)
-          .watchOnly
+        agentHoldsSize ||
+        viewportOwnership(current, input, viewerId).agentHoldsSize
       )
         throw new Error(
           "Viewport controls are unavailable for this browser view.",
@@ -573,9 +707,11 @@ export function useBrowserViewport(input: {
       }
       // Invalid drafts must never take Fit ownership or reflow the page.
       setPreviewOrigin(action.origin);
-      claim();
+      startChoice(intent, nativeShape && !ownedHere && !takingFit);
+      claimFor(intent.mode);
       await sessions.setViewport(input.sessionId, input.tabId, intent);
     },
+    onSettled: (_result, _error, action) => finishChoice(action.intent),
     onError: (error, action) => {
       // Rollback can publish before the RPC rejects. Anchor the failure to
       // that confirmed state, rather than hiding it against its own rollback.
@@ -616,55 +752,65 @@ export function useBrowserViewport(input: {
   ): Promise<void> => {
     await apply({ mode: "fixed", width, height }, origin);
   };
-  const reset = async (): Promise<void> => {
-    const applied = apply({ mode: "fit" }, null);
-    const revision = actionRevision.current;
-    await applied;
-    if (actionRevision.current !== revision) return;
+  const close = (): void => {
     setPreviewScale(null);
     setOpened(false);
-    triggerRef.current?.focus();
+    const opening = editor.current;
+    editor.current = null;
+    if (opening && closingStrandsFocus(controlsId))
+      (opening.trigger ?? triggerRef.current)?.focus();
   };
-  const open = (): void => {
-    if (state === null || expanded || !canChange || watchOnly) return;
-    const applied = apply(state.intent, previewOrigin);
-    const revision = actionRevision.current;
-    // The native apply path preserves annotations before the row can reflow Fit.
-    void applied
-      .then(() => {
-        if (actionRevision.current === revision) setOpened(true);
-      })
-      .catch(() => undefined);
+  const reset = async (): Promise<void> => {
+    if (resetsToFit) {
+      const opening = editor.current;
+      const applied = apply({ mode: "fit" }, null);
+      const revision = actionRevision.current;
+      await applied;
+      if (actionRevision.current !== revision || editor.current !== opening)
+        return;
+    }
+    close();
+  };
+  const open = (trigger: HTMLButtonElement | null): void => {
+    if (state === null || expanded) return;
+    // The same button can reopen the editor while a previous Fit is pending.
+    editor.current = { trigger };
+    // Opening changes only the preview. Actual size changes still go
+    // through the native apply path that preserves annotations first.
+    setOpened(true);
   };
   const onInteraction = (event: SyntheticEvent): void => {
-    if (nativeShape) return;
+    if (nativeShape && event.type === "focus") return;
     // Toolbar mutations claim when applied. Inspecting presets or changing
     // preview scale must not reflow another viewer's Fit.
     if (
       event.target === scrollRef.current ||
       (event.target instanceof Element &&
-        event.target.closest("[data-viewport-controls]") !== null)
+        event.target.closest(
+          "[data-viewport-controls], [data-viewport-action]",
+        ) !== null)
     )
       return;
     claim();
   };
-  const takeOver = (): void => {
-    if (takeoverRequired) {
-      if (!input.visible || !canChange || takeOverTab === undefined) return;
-      if (geometryRef.current === null || heldWidthRef.current) {
-        pendingClaimRef.current = "takeover";
-        return;
-      }
-      takeOverTab(input.sessionId, input.tabId, viewerId);
-    }
-    claim();
-  };
-  const release = (): void => {
-    if (nativeShape && ownedHere)
-      sessions?.releaseTab?.(input.sessionId, input.tabId, viewerId);
-  };
+  const keptArea = useSizeAtAgentStart({
+    hostSizesPage,
+    target: pageInThisFit({
+      ...input,
+      canChange,
+      ownedHere,
+      takingFit,
+      keepPeerFit,
+      nativeViewport,
+      state,
+      connectionGeneration,
+    }),
+    state,
+    area,
+  });
   if (state === null)
     return {
+      captureArea,
       areaRef,
       scrollRef,
       claim,
@@ -672,42 +818,49 @@ export function useBrowserViewport(input: {
       guestViewport: null,
       paintedSize: null,
       controller: null,
-      takeoverRequired,
-      claimRequired,
-      canRelease,
       nativeShape,
-      watchOnly,
-      inputDisabled: input.disabled || watchOnly,
-      takeOver,
-      release,
+      agentActing,
+      agentHoldsSize,
+      agentHoldsInput,
+      inputDisabled: input.disabled || agentHoldsInput,
+      openingPending: openingClaim.pending,
+      openingLayout: openingClaim.layout,
+      endOpening: openingClaim.end,
+      retryOpeningFit: null,
     };
   const { size, scale, resizeScale, fitOwnedHere, guestViewport, paintedSize } =
     viewportLayout({
       state,
       area,
+      chromeHeight,
       pageZoom: input.pageZoom,
       native: input.native,
       viewerId,
       expanded,
       previewScaleSetting,
       nativeViewport,
-      forceFit: takeoverRequired || claimRequired,
+      followPeerFit: (nativeShape && !ownedHere) || keepPeerFit,
+      takingFit,
+      hostSizesPage,
+      keptArea,
     });
   return {
+    captureArea,
     areaRef,
     scrollRef,
     claim,
     onInteraction,
     guestViewport,
     paintedSize,
-    takeoverRequired,
-    claimRequired,
-    canRelease,
     nativeShape,
-    watchOnly,
-    inputDisabled: input.disabled || watchOnly,
-    takeOver,
-    release,
+    agentActing,
+    agentHoldsSize,
+    agentHoldsInput,
+    inputDisabled: input.disabled || agentHoldsInput,
+    openingPending: openingClaim.pending,
+    openingLayout: openingClaim.layout,
+    endOpening: openingClaim.end,
+    retryOpeningFit: openingClaim.retry,
     controller: {
       state:
         nativeViewport === null
@@ -716,7 +869,7 @@ export function useBrowserViewport(input: {
       size,
       expanded,
       pending: mutation.isPending || nativePending,
-      disabled: !canChange || watchOnly,
+      disabled: !canChange || agentHoldsSize,
       error: viewportFailureMessage(
         failure,
         mutation.error,
@@ -726,10 +879,7 @@ export function useBrowserViewport(input: {
       dismissError: () => setFailure(null),
       previewScale: scale,
       previewScaleSetting,
-      setPreviewScale: (nextScale) => {
-        if (nextScale === null) setPreviewOrigin(null);
-        setPreviewScale(nextScale);
-      },
+      setPreviewScale,
       previewOrigin,
       ratioLocked: ratio !== null,
       ratio,
@@ -738,7 +888,9 @@ export function useBrowserViewport(input: {
         if (ratio !== null) setRatio(nextRatio);
       },
       fitOwnedHere,
-      open,
+      open: canChange ? open : null,
+      close,
+      resetsToFit,
       reset,
       resize,
       setRatioLocked: (locked) =>
@@ -747,8 +899,495 @@ export function useBrowserViewport(input: {
       setTrigger: (element) => {
         triggerRef.current = element;
       },
+      controlsId,
     },
   };
+}
+
+/**
+ * Whether closing the size controls leaves focus nowhere: it is inside them,
+ * or already on nothing. Only then does it go back to the toggle. A press that
+ * kept focus in the page's typing input leaves it there, so a phone's keyboard
+ * stays up. Focus that moved into another tile's size controls while this
+ * one's Fit was pending stays there too.
+ */
+function closingStrandsFocus(controlsId: string): boolean {
+  const active = document.activeElement;
+  return (
+    active === null ||
+    active === document.body ||
+    active.closest(`[data-viewport-controls="${controlsId}"]`) !== null
+  );
+}
+
+interface NativeFitClaim {
+  readonly target: string;
+  readonly previous: string | null;
+}
+
+function openingNativeFit(
+  instanceId: string,
+  target: string | null,
+  focused: boolean,
+  agentHoldsSize: boolean,
+): boolean {
+  return (
+    target !== null &&
+    focused &&
+    !agentHoldsSize &&
+    browserWindowHasFocus(instanceId) &&
+    !isWindowBackWithoutInput()
+  );
+}
+
+/**
+ * A new guest can already fill this pane while the inventory still describes
+ * the old window. Keep its Fit local from the claim through the holder echo.
+ * This affects presentation only. Access follows the host.
+ */
+function useNativeFitClaim({
+  paneFocused,
+  input,
+  nativeShape,
+  canChange,
+  viewerId,
+  connectionGeneration,
+  state,
+  agentHoldsSize,
+  afterLoss,
+}: {
+  readonly paneFocused: boolean;
+  readonly input: BrowserViewportInput;
+  readonly nativeShape: boolean;
+  readonly canChange: boolean;
+  readonly viewerId: string;
+  readonly connectionGeneration: number | undefined;
+  readonly state: BrowserViewportState | null;
+  readonly agentHoldsSize: boolean;
+  readonly afterLoss: boolean;
+}) {
+  const target =
+    input.native && nativeShape && input.visible && canChange
+      ? JSON.stringify([
+          input.hostId,
+          input.sessionId,
+          input.tabId,
+          input.registrationId,
+          viewerId,
+          connectionGeneration,
+        ])
+      : null;
+  const owner = state?.fitOwnerId ?? null;
+  const ownedHere = owner === viewerId;
+  // Before the first report, the initial inventory can land in a layout
+  // effect before the opening measurement runs. Don't pin it for that frame.
+  const [claim, setClaim] = useState<NativeFitClaim | null>();
+  if (claim) {
+    if (
+      claim.target !== target ||
+      ownedHere ||
+      agentHoldsSize ||
+      (claim.previous !== null && owner !== claim.previous)
+    ) {
+      setClaim(null);
+    } else if (owner !== claim.previous) {
+      // The old holder's first snapshot can arrive after the claim.
+      setClaim({ ...claim, previous: owner });
+    }
+  }
+  const noteReport = useCallback(
+    (taking: boolean) => {
+      if (target === null) return;
+      if (taking && !ownedHere) setClaim({ target, previous: owner });
+      else setClaim((current) => current ?? null);
+    },
+    [target, ownedHere, owner],
+  );
+  return {
+    takingFit:
+      claim === undefined
+        ? !afterLoss &&
+          openingNativeFit(
+            input.instanceId,
+            target,
+            paneFocused,
+            agentHoldsSize,
+          )
+        : claim !== null,
+    noteReport,
+  };
+}
+
+/**
+ * Whether an opening still owes its Fit claim. One the agent's size holds back
+ * remembers who held the tab then, and a viewer that took it since keeps it.
+ * Nothing here changes identity: the pane's measuring must not restart.
+ */
+function useHeldOpening(
+  state: BrowserViewportState | null,
+  viewerId: string,
+  agentTab: boolean,
+) {
+  const openingPending = useRef(false);
+  // `undefined` for an opening nothing held back: it takes the tab from anyone.
+  const heldFrom = useRef<string | null | undefined>(undefined);
+  // What a surface built after a lost connection opens for; else `null`.
+  const resumed = useRef<BrowserTileHold>(null);
+  const latest = useRef<{
+    readonly holderId: string | null;
+    readonly viewerId: string;
+    readonly keepsSize: boolean;
+  }>({ holderId: null, viewerId, keepsSize: false });
+  const holderId = state?.fitOwnerId ?? null;
+  // The host returns an agent's tab to the agent's size when its holder goes.
+  // On a person's tab a fixed size was chosen meanwhile, and stays.
+  const keepsSize = state?.intent.mode === "fixed" && !agentTab;
+  useLayoutEffect(() => {
+    latest.current = { holderId, viewerId, keepsSize };
+  }, [holderId, viewerId, keepsSize]);
+  const setOpening = useCallback((pending: boolean) => {
+    openingPending.current = pending;
+    heldFrom.current = undefined;
+    resumed.current = null;
+  }, []);
+  const resumeOpening = useCallback((hold: BrowserTileHold) => {
+    openingPending.current = hold !== null;
+    heldFrom.current = undefined;
+    resumed.current = hold;
+  }, []);
+  const keepOpening = useCallback(() => {
+    openingPending.current = true;
+    heldFrom.current = latest.current.holderId;
+    resumed.current = null;
+  }, []);
+  const holdBackOpening = useCallback(() => {
+    if (heldFrom.current === undefined)
+      heldFrom.current = latest.current.holderId;
+  }, []);
+  const dropLostOpening = useCallback(() => {
+    const { holderId: holder, viewerId: viewer } = latest.current;
+    // The first state after a loss decides: nobody may hold the tab now.
+    if (
+      resumed.current !== null &&
+      (holder !== null ||
+        (resumed.current === "held" && latest.current.keepsSize))
+    ) {
+      openingPending.current = false;
+      return;
+    }
+    if (heldFrom.current === undefined || holder === null) return;
+    if (holder !== viewer && holder !== heldFrom.current)
+      openingPending.current = false;
+  }, []);
+  const owedOpening = useCallback(
+    (): BrowserTileHold =>
+      openingPending.current ? (resumed.current ?? "owed") : null,
+    [],
+  );
+  return {
+    openingPending,
+    setOpening,
+    resumeOpening,
+    keepOpening,
+    holdBackOpening,
+    dropLostOpening,
+    owedOpening,
+  };
+}
+
+/**
+ * Leaves the tile what this surface had, for the one built after a lost
+ * connection. The loss empties the inventory, so only a known state counts.
+ * After a loss a tab nobody holds changes nothing: a viewer built again by a
+ * later update still has to find the hold this one came back for.
+ */
+function useNoteTileHold({
+  noteHold,
+  afterLoss,
+  state,
+  ownedHere,
+  takingFit,
+  claimPending,
+  owedOpening,
+}: {
+  readonly noteHold: (hold: BrowserTileHold) => void;
+  readonly afterLoss: boolean;
+  readonly state: BrowserViewportState | null;
+  readonly ownedHere: boolean;
+  readonly takingFit: boolean;
+  readonly claimPending: boolean;
+  readonly owedOpening: () => BrowserTileHold;
+}): void {
+  const claimed = takingFit || claimPending ? "owed" : null;
+  const held = state?.intent.mode === "fit" ? "held" : null;
+  const hold = ownedHere ? held : claimed;
+  const known =
+    state !== null &&
+    !(afterLoss && hold === null && state.fitOwnerId === null);
+  const last = useRef<BrowserTileHold | undefined>(undefined);
+  useLayoutEffect(() => {
+    if (known) last.current = hold;
+  }, [known, hold]);
+  useLayoutEffect(
+    () => () => {
+      const left = last.current ?? owedOpening();
+      // A surface that never saw the tab leaves what was there before it.
+      if (left !== null || last.current === null) noteHold(left);
+    },
+    [noteHold, owedOpening],
+  );
+}
+
+/** Sends a native pane's Fit again where the first claim could not hold. */
+function useNativeFitReclaim({
+  native,
+  ownedHere,
+  takingFit,
+  agentActing,
+  agentHoldsSize,
+  state,
+  boundWindowId,
+  claim,
+  keepOpening,
+}: {
+  readonly native: boolean;
+  readonly ownedHere: boolean;
+  readonly takingFit: boolean;
+  readonly agentActing: boolean;
+  readonly agentHoldsSize: boolean;
+  readonly state: BrowserViewportState | null;
+  readonly boundWindowId: string | null;
+  readonly claim: () => void;
+  readonly keepOpening: () => void;
+}): void {
+  // A size the agent chooses can end this native pane's own Fit. The pane
+  // takes it back once the agent's step ends, unless another viewer holds it.
+  const fittedHere = useRef(false);
+  const holderId = state?.fitOwnerId ?? null;
+  useEffect(() => {
+    if (!native) return;
+    if (ownedHere || takingFit) {
+      fittedHere.current = true;
+      return;
+    }
+    if (agentHoldsSize && fittedHere.current) keepOpening();
+    if (agentHoldsSize || holderId !== null) fittedHere.current = false;
+  }, [native, ownedHere, takingFit, agentHoldsSize, holderId, keepOpening]);
+
+  // The host can refuse a native pane's claim while the tab's window is not
+  // bound yet, and an older host while an agent acts. The claim stays unanswered,
+  // so it goes out again once either changes.
+  const reclaim = useEffectEvent(() => {
+    if (takingFit) claim();
+  });
+  const claimedUnder = useRef({ agentActing, boundWindowId });
+  useEffect(() => {
+    const before = claimedUnder.current;
+    if (
+      before.agentActing === agentActing &&
+      before.boundWindowId === boundWindowId
+    )
+      return;
+    claimedUnder.current = { agentActing, boundWindowId };
+    reclaim();
+  }, [agentActing, boundWindowId]);
+}
+
+function canRetryOpeningFit(
+  input: BrowserViewportInput,
+  sessions: BrowserSessionsState | null,
+  viewerId: string,
+): boolean {
+  if (
+    sessions?.hostId !== input.hostId ||
+    sessions.lifecycle !== "live" ||
+    !sessions.inventoryReady
+  )
+    return false;
+  const state = sessions.viewports[input.tabId];
+  if (
+    state?.sessionId !== input.sessionId ||
+    state.tabId !== input.tabId ||
+    state.fitOwnerId !== viewerId ||
+    state.applied !== null
+  )
+    return false;
+  const session = sessions.items.find(
+    (item) => item.sessionId === input.sessionId,
+  );
+  if (session?.runtime.kind !== "headless" || session.hostId !== input.hostId)
+    return false;
+  const tab = session.tabs.find((item) => item.tabId === input.tabId);
+  return tab?.status === "ready" && !tab.agentDriven;
+}
+
+interface OpeningClaim {
+  readonly target: string;
+  readonly holder: string | null;
+  readonly revision: number;
+  /** The layout applied when the claim went out. */
+  readonly from: BrowserViewportGeometry | null;
+  /** The size the claim asked for. */
+  readonly sent: BrowserViewportGeometry;
+}
+
+interface OpeningClaimView {
+  readonly coordinatorKey: string | null;
+  readonly settling: boolean;
+  readonly resend: () => boolean;
+  readonly input: BrowserViewportInput;
+  readonly sessions: BrowserSessionsState | null;
+  readonly state: BrowserViewportState | null;
+  readonly viewerId: string;
+  readonly agentHoldsSize: boolean;
+  readonly canChange: boolean;
+  readonly connectionGeneration: number | undefined;
+}
+
+/**
+ * A streamed opening's Fit claim, from its send until the tile shows the
+ * layout applied for it, or until it ends without landing.
+ */
+function useOpeningClaim(view: OpeningClaimView): {
+  readonly retry: BrowserViewportPresentation["retryOpeningFit"];
+  readonly pending: boolean;
+  readonly layout: BrowserViewportGeometry | null;
+  readonly note: (sent: BrowserViewportGeometry) => void;
+  readonly end: () => void;
+} {
+  const [claim, setClaim] = useState<OpeningClaim | null>(null);
+  const { state, viewerId } = view;
+  const target = openingClaimTarget(view);
+  // The claim is noted from the measuring effect, whose deps must not follow
+  // every inventory revision.
+  const stateRef = useRef(state);
+  useLayoutEffect(() => {
+    stateRef.current = state;
+  }, [state]);
+  const ended = claim !== null && openingClaimEnded(claim, view, target);
+  if (ended) setClaim(null);
+  const note = useCallback(
+    (sent: BrowserViewportGeometry) => {
+      const current = stateRef.current;
+      if (target === null || current === null) return;
+      setClaim({
+        target,
+        holder: current.fitOwnerId,
+        revision: current.revision,
+        from: current.applied,
+        sent,
+      });
+    },
+    [target],
+  );
+  const end = useCallback(() => {
+    setClaim(null);
+  }, []);
+  if (claim === null || ended)
+    return { pending: false, layout: null, note, end, retry: null };
+  // A holder echo can precede a successful write or be followed by another
+  // null layout on failure. Neither confirms a size. Explicit retry bypasses
+  // size deduplication and the ordinary claim's already-owned check.
+  const { input, sessions, coordinatorKey } = view;
+  const retry =
+    claim.from === null && canRetryOpeningFit(input, sessions, viewerId)
+      ? {
+          settling: view.settling,
+          send: () => {
+            const current =
+              coordinatorKey === null
+                ? sessions
+                : browserSessionsCoordinatorState(coordinatorKey);
+            if (
+              current?.connectionGeneration === view.connectionGeneration &&
+              canRetryOpeningFit(input, current, viewerId)
+            )
+              return view.resend();
+            return false;
+          },
+        }
+      : null;
+  const applied = state?.fitOwnerId === viewerId ? state.applied : null;
+  return {
+    pending: true,
+    layout: claimedLayout(claim, applied),
+    note,
+    end,
+    retry,
+  };
+}
+
+/** The tile, viewer and connection an opening's claim is for, if any. */
+function openingClaimTarget(view: OpeningClaimView): string | null {
+  const { input } = view;
+  if (input.native || view.state === null || !input.visible || !view.canChange)
+    return null;
+  return JSON.stringify([
+    input.hostId,
+    input.sessionId,
+    input.tabId,
+    view.viewerId,
+    view.connectionGeneration,
+  ]);
+}
+
+/**
+ * Whether the claim ended without landing: the tile hidden, the list's
+ * stream gone, an agent acting, the host moving on with another holder, or a
+ * headless page's write failing.
+ */
+function openingClaimEnded(
+  claim: OpeningClaim,
+  view: OpeningClaimView,
+  target: string | null,
+): boolean {
+  const { state } = view;
+  if (claim.target !== target || view.agentHoldsSize || state === null)
+    return true;
+  if (state.fitOwnerId !== view.viewerId)
+    return (
+      state.fitOwnerId !== claim.holder || state.revision !== claim.revision
+    );
+  // A headless page's layout gone under this holder is a failed write. A
+  // desktop's is a Fit kept unconfirmed, which its next frame confirms.
+  const session = view.sessions?.items.find(
+    (item) => item.sessionId === view.input.sessionId,
+  );
+  return (
+    session?.runtime.kind === "headless" &&
+    claim.from !== null &&
+    state.applied === null
+  );
+}
+
+/**
+ * `applied` when it is the claim's. The host names this viewer as holder
+ * before it lays the page out, so the list first shows the old layout under
+ * the new holder: only another layout, or the size asked for (a claim that
+ * needed no relayout), is the claim's.
+ */
+function claimedLayout(
+  claim: OpeningClaim,
+  applied: BrowserViewportGeometry | null,
+): BrowserViewportGeometry | null {
+  if (
+    applied === null ||
+    (nearSize(applied, claim.from) && !nearSize(applied, claim.sent))
+  )
+    return null;
+  return applied;
+}
+
+/** Whether two sizes are the same layout, to within a pixel of rounding. */
+function nearSize(
+  left: BrowserViewportGeometry,
+  right: BrowserViewportGeometry | null,
+): boolean {
+  return (
+    right !== null &&
+    Math.abs(left.width - right.width) <= 1 &&
+    Math.abs(left.height - right.height) <= 1
+  );
 }
 
 function measuredViewportHeight(input: {
@@ -805,81 +1444,252 @@ function readWebVirtualKeyboard(): {
   return null;
 }
 
-/**
- * Whether an agent is acting on the tab now (`agentDriven`) and whether an
- * agent opened its session. Release keys on the opener: it returns an agent's
- * tab to the agent's shape whether or not the agent is acting on it.
- */
-function agentTab(
+function tabRow(
   sessions: BrowserSessionsState | null,
   sessionId: string,
   tabId: string,
-): { readonly agentDriven: boolean; readonly agentOpened: boolean } {
-  const session = sessions?.items.find((item) => item.sessionId === sessionId);
-  return {
-    agentDriven:
-      session?.tabs.find((item) => item.tabId === tabId)?.agentDriven === true,
-    agentOpened: session?.openedBy === "agent",
-  };
+) {
+  return sessions?.items
+    .find((item) => item.sessionId === sessionId)
+    ?.tabs.find((item) => item.tabId === tabId);
+}
+
+function openedByAgent(
+  sessions: BrowserSessionsState | null,
+  sessionId: string,
+): boolean {
+  return (
+    sessions?.items.find((item) => item.sessionId === sessionId)?.openedBy ===
+    "agent"
+  );
 }
 
 function viewportOwnership(
   sessions: BrowserSessionsState | null,
-  sessionId: string,
-  tabId: string,
+  {
+    sessionId,
+    tabId,
+    native,
+  }: Pick<BrowserViewportInput, "sessionId" | "tabId" | "native">,
   viewerId: string,
 ): {
   readonly state: BrowserViewportState | null;
   readonly nativeShape: boolean;
-  readonly takeoverRequired: boolean;
-  readonly claimRequired: boolean;
-  readonly canRelease: boolean;
   readonly ownedHere: boolean;
-  readonly watchOnly: boolean;
+  readonly agentActing: boolean;
+  readonly agentHoldsSize: boolean;
+  readonly agentHoldsInput: boolean;
+  /**
+   * An agent acts on a native page: it keeps the size the host confirmed, and
+   * the pane only reports. The host changes it between two of the agent's
+   * pointer actions, never under one.
+   */
+  readonly hostSizesPage: boolean;
+  readonly boundWindowId: string | null;
 } {
   const observed = sessions?.viewports[tabId];
   const state = observed?.sessionId === sessionId ? observed : null;
   const nativeShape = sessions?.supportsNativeBrowserShape === true;
-  const { agentDriven, agentOpened } = agentTab(sessions, sessionId, tabId);
+  const tab = tabRow(sessions, sessionId, tabId);
   const ownedHere = state?.fitOwnerId === viewerId;
+  const agentActing = nativeShape && tab?.agentDriven === true;
+  const agentHoldsTab = agentActing && !ownedHere;
   return {
     state,
     nativeShape,
-    takeoverRequired: nativeShape && agentDriven && !ownedHere,
-    claimRequired: nativeShape && !agentDriven && !ownedHere,
-    canRelease: nativeShape && agentOpened && ownedHere,
     ownedHere,
-    watchOnly: nativeShape && !ownedHere,
+    agentActing,
+    // Fixed is a size the agent chose; Fit is the default nobody chose.
+    agentHoldsSize:
+      agentHoldsTab && (!native || state?.intent.mode === "fixed"),
+    agentHoldsInput:
+      agentHoldsTab && sessions.supportsSharedAgentInput !== true,
+    hostSizesPage: native && agentActing,
+    boundWindowId: tab?.boundWindowId ?? null,
   };
 }
 
-function viewportControlState(
+/** The page this pane's own Fit sizes, `null` for none. */
+function pageInThisFit(
+  input: Pick<BrowserViewportInput, "visible" | "registrationId"> & {
+    readonly canChange: boolean;
+    readonly ownedHere: boolean;
+    readonly takingFit: boolean;
+    readonly keepPeerFit: boolean;
+    readonly nativeViewport: BrowserGuestViewportPresentation | null;
+    readonly state: BrowserViewportState | null;
+    readonly connectionGeneration: number | undefined;
+  },
+): string | null {
+  const sizedHere =
+    input.visible &&
+    input.canChange &&
+    input.ownedHere &&
+    !input.takingFit &&
+    !input.keepPeerFit &&
+    input.nativeViewport === null &&
+    input.state?.intent.mode === "fit";
+  return sizedHere
+    ? JSON.stringify([input.registrationId, input.connectionGeneration])
+    : null;
+}
+
+interface AgentStep {
+  readonly acting: boolean;
+  readonly kept: {
+    readonly target: string;
+    readonly applied: BrowserViewportGeometry | null;
+    readonly area: { readonly width: number; readonly height: number };
+  } | null;
+}
+
+/**
+ * The size a page in this pane's Fit has when an agent starts on it. Such a
+ * page follows a resize at once, while `applied` stays the size before it
+ * until the host confirms the new one. So the page keeps what it has until the
+ * host applies another size; given up once, it is not kept again in that step.
+ */
+function useSizeAtAgentStart({
+  hostSizesPage,
+  target,
+  state,
+  area,
+}: {
+  readonly hostSizesPage: boolean;
+  readonly target: string | null;
+  readonly state: BrowserViewportState | null;
+  readonly area: { readonly width: number; readonly height: number };
+}): { readonly width: number; readonly height: number } | null {
+  const [step, setStep] = useState<AgentStep>({
+    acting: hostSizesPage,
+    kept: null,
+  });
+  const current = agentStep(
+    step,
+    hostSizesPage,
+    target === null || area.width === 0
+      ? null
+      : { target, applied: state?.applied ?? null, area },
+  );
+  if (current !== step) setStep(current);
+  return current.kept?.area ?? null;
+}
+
+function agentStep(
+  step: AgentStep,
+  acting: boolean,
+  now: AgentStep["kept"],
+): AgentStep {
+  if (step.acting !== acting) return { acting, kept: acting ? now : null };
+  const { kept } = step;
+  if (
+    kept === null ||
+    (kept.target === now?.target && sameGeometry(kept.applied, now.applied))
+  )
+    return step;
+  return { acting, kept: null };
+}
+
+function sameGeometry(
+  one: BrowserViewportGeometry | null,
+  other: BrowserViewportGeometry | null,
+): boolean {
+  return (
+    one?.width === other?.width &&
+    one?.height === other?.height &&
+    one?.dpr === other?.dpr
+  );
+}
+
+function previewLayout(
+  agentHoldsSize: boolean,
+  state: BrowserViewportState | null,
+  area: { readonly width: number; readonly height: number },
+): string | null {
+  // Only a viewer the agent's size holds can magnify the picture with the
+  // controls closed.
+  // A different holder can present a new layout at the same dimensions.
+  if (!agentHoldsSize || state === null)
+    return state?.source === "agent" ? state.intent.mode : null;
+  return `${area.width}x${area.height}/${state.applied?.width}x${state.applied?.height}/${state.intent.mode}/${state.fitOwnerId ?? ""}`;
+}
+
+function useViewportChoice(target: string, fixed: boolean) {
+  const [requested, setRequested] = useState<{
+    readonly target: string;
+    readonly intent: BrowserViewportIntent;
+    readonly keepPeerFit: boolean;
+  } | null>(null);
+  const pending = requested?.target === target ? requested : null;
+  // The next choice supersedes the last one sent, even while the inventory
+  // still describes the previous size.
+  const resetsToFit =
+    pending !== null ? pending.intent.mode === "fixed" : fixed;
+  return {
+    resetsToFit,
+    keepPeerFit: pending?.keepPeerFit === true,
+    startChoice: (intent: BrowserViewportIntent, followingPeer: boolean) => {
+      // The holder echo precedes the fixed apply. Keep the guest at its
+      // existing intrinsic size until native preservation and layout run.
+      setRequested({
+        target,
+        intent,
+        keepPeerFit:
+          intent.mode === "fixed" &&
+          (followingPeer || pending?.keepPeerFit === true),
+      });
+    },
+    finishChoice: (intent: BrowserViewportIntent) => {
+      // An older acknowledgement must not retire a later choice.
+      setRequested((current) => (current?.intent === intent ? null : current));
+    },
+  };
+}
+
+function useViewportPreview(
   state: BrowserViewportState | null,
   nativeViewport: BrowserGuestViewportPresentation | null,
-  preferences: {
+  {
+    target,
+    opened: expanded,
+    agentHoldsSize,
+    area,
+  }: {
+    readonly target: string;
     readonly opened: boolean;
-    readonly scale: number | null;
-    readonly origin: BrowserViewportOrigin | null;
-    readonly retainPreview: boolean;
+    readonly agentHoldsSize: boolean;
+    readonly area: { readonly width: number; readonly height: number };
   },
-): {
-  readonly expanded: boolean;
-  readonly nativePending: boolean;
-  readonly resetPreferences: boolean;
-  readonly clearAgentOrigin: boolean;
-} {
-  const expanded =
-    preferences.opened ||
-    state?.intent.mode === "fixed" ||
-    nativeViewport?.intent.mode === "fixed";
+) {
+  const [preview, setPreview] = useState<{
+    readonly scale: number;
+    readonly layout: string | null;
+  } | null>(null);
+  const [previewOrigin, setPreviewOrigin] =
+    useState<BrowserViewportOrigin | null>(null);
+  const fixed =
+    state?.intent.mode === "fixed" || nativeViewport?.intent.mode === "fixed";
+  const choice = useViewportChoice(target, fixed);
+  const layout = previewLayout(agentHoldsSize, state, area);
+  if (
+    preview !== null &&
+    (preview.layout !== layout || (!agentHoldsSize && !expanded))
+  ) {
+    setPreview(null);
+  }
+  if (!expanded && previewOrigin !== null) setPreviewOrigin(null);
   return {
     expanded,
+    ...choice,
     nativePending: nativeViewport?.confirmed === false,
-    resetPreferences:
-      !expanded &&
-      !preferences.retainPreview &&
-      (preferences.scale !== null || preferences.origin !== null),
-    clearAgentOrigin: state?.source === "agent" && preferences.origin !== null,
+    clearAgentOrigin: state?.source === "agent" && previewOrigin !== null,
+    previewOrigin,
+    setPreviewOrigin,
+    previewScaleSetting: preview?.scale ?? null,
+    setPreviewScale: (scale: number | null) => {
+      if (scale === null) setPreviewOrigin(null);
+      setPreview(scale === null ? null : { scale, layout });
+    },
   };
 }
 
@@ -897,7 +1707,40 @@ function viewportFailureMessage(
     : null;
 }
 
+function autoPreviewScale(
+  intrinsic: BrowserViewportPresentation["paintedSize"],
+  area: { readonly width: number; readonly height: number },
+  chromeHeight: number,
+  expanded: boolean,
+): number {
+  if (intrinsic === null || area.width === 0 || area.height === 0) return 1;
+  // The 24px handles on either edge live outside the page.
+  const inset = expanded ? 48 : 0;
+  return Math.min(
+    1,
+    Math.max(1, area.width - inset) / intrinsic.width,
+    Math.max(1, area.height - chromeHeight - inset) / intrinsic.height,
+  );
+}
+
+function fitsLocally(
+  input: {
+    readonly state: BrowserViewportState;
+    readonly followPeerFit: boolean;
+    readonly takingFit: boolean;
+    readonly hostSizesPage: boolean;
+  },
+  fitOwnedHere: boolean,
+): boolean {
+  return (
+    !input.hostSizesPage &&
+    input.state.intent.mode === "fit" &&
+    (input.takingFit || (fitOwnedHere && !input.followPeerFit))
+  );
+}
+
 function viewportLayout(input: {
+  readonly chromeHeight: number;
   readonly state: BrowserViewportState;
   readonly area: { readonly width: number; readonly height: number };
   readonly pageZoom: number;
@@ -906,7 +1749,10 @@ function viewportLayout(input: {
   readonly expanded: boolean;
   readonly previewScaleSetting: number | null;
   readonly nativeViewport: BrowserViewGuestViewportRequested | null;
-  readonly forceFit: boolean;
+  readonly followPeerFit: boolean;
+  readonly takingFit: boolean;
+  readonly hostSizesPage: boolean;
+  readonly keptArea: { readonly width: number; readonly height: number } | null;
 }): {
   readonly size: BrowserViewportController["size"];
   readonly scale: number;
@@ -917,22 +1763,21 @@ function viewportLayout(input: {
 } {
   const { state, area } = input;
   const request = input.nativeViewport;
-  const { size, intrinsic, zoom } = viewportDimensions(
-    state,
-    input.pageZoom,
-    request,
-  );
-  const scale =
-    input.previewScaleSetting ??
-    (intrinsic === null || area.width === 0 || area.height === 0
-      ? 1
-      : Math.min(
-          1,
-          area.width / intrinsic.width,
-          area.height / intrinsic.height,
-        ));
+  const dimensions = viewportDimensions(state, input.pageZoom, request);
+  const { size, zoom } = dimensions;
   const fitOwnedHere =
     state.fitOwnerId === null || state.fitOwnerId === input.viewerId;
+  const localFit =
+    input.native && request === null && fitsLocally(input, fitOwnedHere);
+  // A local Fit normally follows its CSS anchor. While controls are visible,
+  // pin the webview to the full pane and transform only its presentation.
+  const intrinsic =
+    localFit && area.width > 0
+      ? area
+      : (input.keptArea ?? dimensions.intrinsic);
+  const scale =
+    input.previewScaleSetting ??
+    autoPreviewScale(intrinsic, area, input.chromeHeight, input.expanded);
   const layout = {
     size,
     scale,
@@ -941,16 +1786,8 @@ function viewportLayout(input: {
     guestViewport: null,
     paintedSize: null,
   };
-  if (
-    input.native &&
-    request === null &&
-    state.intent.mode === "fit" &&
-    fitOwnedHere &&
-    !input.forceFit &&
-    input.previewScaleSetting === null
-  ) {
-    return { ...layout, paintedSize: input.expanded ? area : null };
-  }
+  if (localFit && !input.expanded && input.previewScaleSetting === null)
+    return layout;
   if (intrinsic === null) return layout;
   return {
     ...layout,
@@ -976,12 +1813,17 @@ function viewportDimensions(
   readonly intrinsic: BrowserViewportController["size"];
   readonly zoom: number;
 } {
-  if (request !== null)
+  if (request !== null) {
+    const size = nativeViewportSize(request);
     return {
-      size: nativeViewportSize(request),
-      intrinsic: { width: request.width, height: request.height },
+      size,
+      intrinsic:
+        request.densityScale !== undefined
+          ? size
+          : { width: request.width, height: request.height },
       zoom: request.zoom,
     };
+  }
   const size =
     state.applied ?? (state.intent.mode === "fixed" ? state.intent : null);
   return {
@@ -999,9 +1841,10 @@ function nativeViewportSize(request: BrowserViewGuestViewportRequested): {
   readonly height: number;
 } {
   if (request.intent.mode === "fixed") return request.intent;
+  const scale = request.densityScale ?? request.zoom;
   return {
-    width: Math.max(1, Math.round(request.width / request.zoom)),
-    height: Math.max(1, Math.round(request.height / request.zoom)),
+    width: Math.max(1, Math.round(request.width / scale)),
+    height: Math.max(1, Math.round(request.height / scale)),
   };
 }
 

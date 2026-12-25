@@ -27,8 +27,6 @@
  * One helper, not a pattern to copy. A second wiring is a second harness to
  * keep honest, and the two would drift in exactly the places that matter.
  */
-import type * as Y from "yjs";
-import type { Awareness } from "y-protocols/awareness";
 import type { CommandSendFailure } from "@traycer-clients/shared/replica-runtime";
 import type { RuntimeWorkerPort } from "@traycer-clients/shared/replica-runtime/worker/bridge-endpoint";
 import type { EpicReplicaRuntime } from "../runtime/epic-replica-runtime";
@@ -49,6 +47,7 @@ import { createProcessBackedAccountingPort } from "../runtime/process-backed-acc
 import { createRendererRuntimeEnvironment } from "../runtime/runtime-environment";
 import { spawnEpicRuntimeWorker } from "../runtime/worker/spawn-epic-runtime-worker";
 import { createLateBoundProjectionTarget } from "../runtime/worker/late-bound-projection-target";
+import type { ArtifactRecordPort } from "../artifact-record";
 import type { EpicRuntimeStreamFactories } from "../runtime/worker/epic-runtime-composition";
 import type { EpicRuntimeProjection } from "../runtime/epic-runtime-projection";
 import {
@@ -103,20 +102,6 @@ export interface OpenedStoreForTest extends OpenEpicStoreHandle {
    */
   holdMainFramesFrom(matches: (message: unknown) => boolean): () => void;
   /**
-   * The root replica's live doc and awareness, from the IN-PROCESS worker.
-   *
-   * These left `OpenEpicStoreHandle` because production's runtime is on
-   * another thread and a `Y.Doc` cannot cross it. They are here because this
-   * harness BUILT the runtime in this thread - a suite reading a doc it
-   * constructed itself is not production reaching across a boundary, and
-   * seeding through it is how these suites have always driven the replica.
-   *
-   * Named `doc` and `awareness` so a migrating suite's assertion lines do not
-   * move; the construction line is the only thing that changes.
-   */
-  readonly doc: Y.Doc;
-  readonly awareness: Awareness;
-  /**
    * The composed replica runtime itself, and the port the bridge reaches it by.
    *
    * For ONE caller: the arm-equality pin, which has to build a SECOND set of
@@ -147,7 +132,24 @@ export function openStoreForTest(
     createInProcessEpicRuntimeWorker(options.factories),
     options,
     "sync",
-    "test-host",
+    { hostId: "test-host", artifactRecords: undefined },
+  );
+}
+
+/**
+ * The same worker wiring for a handle whose artifacts are read through an
+ * index lane: `artifactRecords` is the record port the session controller
+ * builds in production, here over a test's own index session.
+ */
+export function openStoreForTestOnLane(
+  options: OpenStoreForTestOptions,
+  artifactRecords: ArtifactRecordPort,
+): OpenedStoreForTest {
+  return openStoreOver(
+    createInProcessEpicRuntimeWorker(options.factories),
+    options,
+    "sync",
+    { hostId: "test-host", artifactRecords },
   );
 }
 
@@ -184,7 +186,7 @@ export function openStoreForTestWithQueuedBridge(
     createInProcessEpicRuntimeWorker(options.factories),
     options,
     "queued",
-    "test-host",
+    { hostId: "test-host", artifactRecords: undefined },
   );
 }
 
@@ -197,7 +199,7 @@ export function openStoreForTestAtHost(
     createInProcessEpicRuntimeWorker(options.factories),
     options,
     "sync",
-    hostId,
+    { hostId, artifactRecords: undefined },
   );
 }
 
@@ -205,8 +207,13 @@ function openStoreOver(
   inProcessWorker: InProcessEpicRuntimeWorker,
   options: OpenStoreForTestOptions,
   deliveryAfterComposition: FakeBridgeDelivery,
-  hostId: string,
+  serving: {
+    readonly hostId: string;
+    /** The handle's index-lane record port; `undefined` reads the projection. */
+    readonly artifactRecords: ArtifactRecordPort | undefined;
+  },
 ): OpenedStoreForTest {
+  const { hostId, artifactRecords } = serving;
   const accounting = createProcessBackedAccountingPort({
     hostId,
     epicId: options.epicId,
@@ -242,7 +249,7 @@ function openStoreOver(
   const worker = spawnEpicRuntimeWorker<Partial<EpicRuntimeProjection>>({
     createWorker: () => inProcessWorker.createWorker(),
     relay: { log: () => {}, fatal: () => {} },
-    writeCommand: async (commandId, intent) => {
+    writeCommand: async (commandId, intent, attempt) => {
       if (options.writeCommand === null) {
         return {
           ok: false,
@@ -274,9 +281,21 @@ function openStoreOver(
           },
         };
       }
+      // Production's last check, so a lane write's attempt is marked or
+      // refused here exactly as `epic-session-handle-factory.ts` does.
+      const refusal = handle.store
+        .getState()
+        .dispatchLaneWrite(commandId, attempt, narrowed);
+      if (refusal !== null) {
+        return {
+          ok: false,
+          failure: { kind: "rejected", resolution: refusal },
+        };
+      }
       const sent = await options.writeCommand(commandId, narrowed);
-      if ("hostId" in sent) return { ok: true, ...sent };
-      return { ok: false, failure: sent };
+      if (!("hostId" in sent)) return { ok: false, failure: sent };
+      const lane = handle.store.getState().laneWriteApplied(commandId, attempt);
+      return { ok: true, ...sent, lane };
     },
     // UNREACHABLE in this harness, and answered rather than defaulted so it
     // stays that way. `main/lane-unary` is issued only by the factories
@@ -307,6 +326,7 @@ function openStoreOver(
       onBodyCutCoverage: (coverage) =>
         bodyTarget?.onBodyCutCoverage?.(coverage),
       onBodyOffered: (offered) => bodyTarget?.onBodyOffered?.(offered),
+      onPlacedRefused: (refused) => bodyTarget?.onPlacedRefused?.(refused),
       applyDocUpdate: (docKey, update, docGuid, attachment) => {
         bodyTarget?.applyDocUpdate(docKey, update, docGuid, attachment);
       },
@@ -329,6 +349,7 @@ function openStoreOver(
     // fixtures bound to the same host id as the worker runtime.
     hostId,
     accounting,
+    artifactRecords,
     onWakeTransport: () => undefined,
     runtime: {
       port: worker.port,
@@ -371,30 +392,6 @@ function openStoreOver(
     flush: () => inProcessWorker.flush(),
     holdMainFramesFrom: (matches) =>
       inProcessWorker.holdMainFramesFrom(matches),
-    // ADDED here, not carried by the spread above: `doc` and `awareness` are
-    // not members of `OpenEpicStoreHandle` at all - they left that interface
-    // when the runtime moved into the worker, and this harness is the only
-    // caller still holding the composed runtime directly, so it is the only
-    // one that can offer them.
-    //
-    // GETTERS rather than captured values, because the runtime REPLACES the
-    // replica underneath them - a viewer downgrade, a fresh snapshot, an
-    // authority-epoch change - and driving exactly those replacements is what
-    // these suites are for. Reading `runtime.doc` once here would hand a suite
-    // a doc that is destroyed the moment it exercises the behaviour it was
-    // written to cover, with the live one unreachable and no assertion able to
-    // tell the difference.
-    get doc(): Y.Doc {
-      return runtime.doc;
-    },
-    get awareness(): Awareness {
-      return runtime.awareness;
-    },
-    // A plain value, not a getter, and the asymmetry with `doc`/`awareness`
-    // above is the point: those two are REPLACED when the replica is (a viewer
-    // downgrade, a fresh snapshot), which is why they must be re-read. The
-    // composition itself is not - `installEpicRuntimeCore` builds it once per
-    // bootstrap and this harness bootstraps once.
     runtime,
     workerPort: worker.port,
   };

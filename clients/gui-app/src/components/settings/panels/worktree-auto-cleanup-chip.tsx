@@ -7,12 +7,14 @@ import {
   type ReactNode,
 } from "react";
 import { ChevronRight } from "lucide-react";
-import type { WorktreeAutoCleanupPolicyState } from "@traycer/protocol/host/worktree-auto-cleanup-schemas";
+import type {
+  WorktreeAutoCleanupPolicyState,
+  WorktreeAutoCleanupScope,
+} from "@traycer/protocol/host/worktree-auto-cleanup-schemas";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostRpcRegistry } from "@/lib/host";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
@@ -28,7 +30,10 @@ import {
   hostLabelAtSentenceStart,
   useHostReachability,
 } from "@/hooks/agent/use-host-reachability";
-import { useHostMethodSupport } from "@/hooks/host/use-host-supports-method";
+import {
+  useHostMethodSchemaVersion,
+  useHostMethodSupport,
+} from "@/hooks/host/use-host-supports-method";
 import {
   resolveAutoCleanupGate,
   type AutoCleanupGate,
@@ -38,10 +43,10 @@ import {
   useWorktreeAutoCleanupPolicy,
   useWorktreeSetAutoCleanupPolicy,
 } from "@/hooks/worktree/use-worktree-auto-cleanup";
+import { InactiveDaysField } from "@/components/settings/panels/inactive-days-field";
 import {
-  AUTO_CLEANUP_DAY_PRESETS,
   AUTO_CLEANUP_PAUSED_COPY,
-  autoCleanupDaysError,
+  AUTO_CLEANUP_SCOPE_COPY,
 } from "@/components/settings/panels/worktree-auto-cleanup-copy";
 import {
   formatResetCountdown,
@@ -49,6 +54,10 @@ import {
   useSampledNow,
 } from "@/lib/relative-time";
 import { useWorktreeCleanupViewStore } from "@/stores/settings/worktree-cleanup-view-store";
+import {
+  useCanEditConfiguration,
+  useCanEditConfigurationNow,
+} from "@/components/settings/environment/configuration-source";
 
 /**
  * Settings ▸ Worktrees ▸ Automatic cleanup — the per-HOST opt-in, as ONE chip
@@ -223,6 +232,8 @@ function AutoCleanupPolicyChip(props: {
   readonly onOpenHistory: () => void;
 }): ReactNode {
   const { client, onOpenHistory } = props;
+  const canEdit = useCanEditConfiguration();
+  const canEditNow = useCanEditConfigurationNow();
   const policyQuery = useWorktreeAutoCleanupPolicy(client, true);
   const setPolicy = useWorktreeSetAutoCleanupPolicy(client);
   const policy = policyQuery.data ?? null;
@@ -254,26 +265,49 @@ function AutoCleanupPolicyChip(props: {
 
   const setEnabled = useCallback(
     (next: boolean) => {
-      if (policy === null) return;
+      if (policy === null || !canEditNow()) return;
       setPolicy.mutate({
         enabled: next,
         inactivityDays: policy.inactivityDays,
+        scope: policy.scope,
         expectedRevision: policy.revision,
       });
     },
-    [policy, setPolicy],
+    [canEditNow, policy, setPolicy],
   );
   const commitDays = useCallback(
     (days: number) => {
-      if (policy === null) return;
+      if (policy === null || !canEditNow()) return;
       setPolicy.mutate({
         enabled: policy.enabled,
         inactivityDays: days,
+        scope: policy.scope,
         expectedRevision: policy.revision,
       });
     },
-    [policy, setPolicy],
+    [canEditNow, policy, setPolicy],
   );
+  const commitScope = useCallback(
+    (scope: WorktreeAutoCleanupScope) => {
+      if (policy === null || !canEditNow()) return;
+      setPolicy.mutate({
+        enabled: policy.enabled,
+        inactivityDays: policy.inactivityDays,
+        scope,
+        expectedRevision: policy.revision,
+      });
+    },
+    [canEditNow, policy, setPolicy],
+  );
+  // An older host drops the scope from a write, so the switches would snap
+  // back; it is not offered them.
+  const setPolicyVersion = useHostMethodSchemaVersion(
+    props.hostId,
+    "worktree.setAutoCleanupPolicy",
+  );
+  const scopeSupported =
+    setPolicyVersion !== null &&
+    (setPolicyVersion.major > 1 || setPolicyVersion.minor >= 1);
   const openHistory = useCallback(() => {
     setOpen(false);
     onOpenHistory();
@@ -301,6 +335,7 @@ function AutoCleanupPolicyChip(props: {
       <AutoCleanupPopoverPanel
         policy={policy}
         busy={setPolicy.isPending}
+        canEdit={canEdit}
         pending={policyQuery.isPending}
         readError={
           policyQuery.isError ? (
@@ -315,7 +350,9 @@ function AutoCleanupPolicyChip(props: {
         }
         conflicted={isAutoCleanupRevisionConflict(setPolicy.error)}
         onSetEnabled={setEnabled}
+        scopeSupported={scopeSupported}
         onCommitDays={commitDays}
+        onCommitScope={commitScope}
         onOpenHistory={openHistory}
       />
     </Popover>
@@ -347,14 +384,17 @@ function autoCleanupChipTone(
 function AutoCleanupPopoverPanel(props: {
   readonly policy: WorktreeAutoCleanupPolicyState | null;
   readonly busy: boolean;
+  readonly canEdit: boolean;
   readonly pending: boolean;
   readonly readError: ReactNode;
   readonly conflicted: boolean;
+  readonly scopeSupported: boolean;
   readonly onSetEnabled: (next: boolean) => void;
   readonly onCommitDays: (days: number) => void;
+  readonly onCommitScope: (scope: WorktreeAutoCleanupScope) => void;
   readonly onOpenHistory: () => void;
 }): ReactNode {
-  const { policy, busy } = props;
+  const { policy, busy, canEdit } = props;
   const enabled = policy !== null && policy.enabled;
   // Where the caret lands on open. Radix parks it on the content container, a
   // `tabIndex={-1}` div — but a keyboard arrival, and the Sweep dialog's deep
@@ -366,7 +406,7 @@ function AutoCleanupPopoverPanel(props: {
   // it claims the caret the moment the switch can hold it, and only FROM the
   // container Radix parked it on. Once the person has moved focus themselves,
   // it is theirs.
-  const focusable = policy !== null && !busy;
+  const focusable = policy !== null && !busy && canEdit;
   useEffect(() => {
     if (!focusable) return;
     const node = switchRef.current;
@@ -409,7 +449,7 @@ function AutoCleanupPopoverPanel(props: {
             ref={switchRef}
             aria-label="Automatic cleanup"
             checked={enabled}
-            disabled={policy === null || busy}
+            disabled={policy === null || busy || !canEdit}
             onCheckedChange={props.onSetEnabled}
           />
         </div>
@@ -422,8 +462,10 @@ function AutoCleanupPopoverPanel(props: {
       {enabled ? (
         <AutoCleanupThresholdEditor
           policy={policy}
-          busy={busy}
+          busy={busy || !canEdit}
+          scopeSupported={props.scopeSupported}
           onCommitDays={props.onCommitDays}
+          onCommitScope={props.onCommitScope}
         />
       ) : null}
       <AutoCleanupStatusLines
@@ -603,104 +645,82 @@ function AutoCleanupNextCheck(props: { readonly at: number }): ReactNode {
 }
 
 /**
- * What cleanup actually does, then the inactivity threshold — five presets plus
- * a validated free value.
- *
- * Validation reads the HOST's `bounds` rather than a constant here, so a host
- * that moves them needs no client release — and the control can never offer a
- * value the host is about to refuse.
+ * What cleanup removes, the inactivity threshold, and how far beyond
+ * proven-safe worktrees it may go. The threshold's bounds are the HOST's.
  */
 function AutoCleanupThresholdEditor(props: {
   readonly policy: WorktreeAutoCleanupPolicyState;
   readonly busy: boolean;
+  /** False on a host whose policy cannot carry a scope: the switches are absent. */
+  readonly scopeSupported: boolean;
   readonly onCommitDays: (days: number) => void;
+  readonly onCommitScope: (scope: WorktreeAutoCleanupScope) => void;
 }): ReactNode {
-  const { policy, busy, onCommitDays } = props;
-  const errorId = useId();
-  const [draft, setDraft] = useState(String(policy.inactivityDays));
-  const [hasLocalEdit, setHasLocalEdit] = useState(false);
-  // Adjusted during render (React's documented way to sync state off a
-  // changing external value): a write landing elsewhere — another window, the
-  // conflict re-read — reaches the field, but never mid-edit.
-  const [error, setError] = useState<string | null>(null);
-  if (!hasLocalEdit && draft !== String(policy.inactivityDays)) {
-    setDraft(String(policy.inactivityDays));
-    setError(null);
-  }
-
-  const commitDraft = useCallback(
-    (value: string) => {
-      const validationError = autoCleanupDaysError(value, policy.bounds);
-      setError(validationError);
-      if (validationError !== null) return;
-      setHasLocalEdit(false);
-      const days = Number(value.trim());
-      if (days === policy.inactivityDays) return;
-      onCommitDays(days);
-    },
-    [onCommitDays, policy.bounds, policy.inactivityDays],
-  );
-
+  const { policy, busy, onCommitScope } = props;
   return (
     <div className="flex min-w-0 flex-col gap-2">
       <p className="text-ui-xs text-pretty text-muted-foreground">
-        Removes worktrees on this host that have been inactive and stay proven
-        safe to delete. Age alone never makes one safe.
+        {AUTO_CLEANUP_SCOPE_COPY[policy.scope]}
       </p>
-      <span className="text-ui-xs font-medium text-foreground">
-        Inactive for
-      </span>
-      <div className="flex flex-wrap items-center gap-1.5">
-        {/* Presets commit without the custom input's validation, so a preset
-            the host's bounds exclude is not offered at all rather than being a
-            button that sends a value the host will refuse. */}
-        {AUTO_CLEANUP_DAY_PRESETS.filter(
-          (days) =>
-            days >= policy.bounds.minDays && days <= policy.bounds.maxDays,
-        ).map((days) => (
-          <Button
-            key={days}
-            type="button"
-            size="sm"
-            variant={days === policy.inactivityDays ? "secondary" : "outline"}
-            aria-pressed={days === policy.inactivityDays}
-            disabled={busy}
-            onClick={() => {
-              setHasLocalEdit(false);
-              setError(null);
-              setDraft(String(days));
-              if (days !== policy.inactivityDays) onCommitDays(days);
-            }}
-          >
-            {days} days
-          </Button>
-        ))}
-        <Input
-          value={draft}
-          inputMode="numeric"
-          aria-label="Custom inactivity days"
-          aria-invalid={error !== null}
-          aria-describedby={error !== null ? errorId : undefined}
+      <InactiveDaysField
+        days={policy.inactivityDays}
+        bounds={policy.bounds}
+        disabled={busy}
+        onCommitDays={props.onCommitDays}
+      />
+      {props.scopeSupported ? (
+        <AutoCleanupScopeSwitch
+          label="Include worktrees not proven landed"
+          description="Their branches and commits stay in the repository."
+          checked={policy.scope !== "proven"}
           disabled={busy}
-          className="h-8 w-[min(30vw,4.5rem)]"
-          onChange={(event) => {
-            setDraft(event.target.value);
-            setHasLocalEdit(true);
-            setError(null);
-          }}
-          onBlur={(event) => commitDraft(event.target.value)}
-          onKeyDown={(event) => {
-            if (event.key === "Enter") event.currentTarget.blur();
-          }}
-          size="sm"
+          onCheckedChange={(next) =>
+            onCommitScope(next ? "unproven" : "proven")
+          }
         />
-        <span className="text-ui-xs text-muted-foreground">days</span>
-      </div>
-      {error !== null ? (
-        <p id={errorId} role="alert" className="text-ui-xs text-destructive">
-          {error}
-        </p>
       ) : null}
+      {props.scopeSupported && policy.scope !== "proven" ? (
+        <AutoCleanupScopeSwitch
+          label="Even if work is lost"
+          description="Also deletes uncommitted changes, detached HEADs, and commits that exist only in a submodule."
+          checked={policy.scope === "everything"}
+          disabled={busy}
+          onCheckedChange={(next) =>
+            onCommitScope(next ? "everything" : "unproven")
+          }
+        />
+      ) : null}
+    </div>
+  );
+}
+
+function AutoCleanupScopeSwitch(props: {
+  readonly label: string;
+  readonly description: string;
+  readonly checked: boolean;
+  readonly disabled: boolean;
+  readonly onCheckedChange: (next: boolean) => void;
+}): ReactNode {
+  const descriptionId = useId();
+  return (
+    <div className="flex items-start justify-between gap-2">
+      <div className="min-w-0">
+        <p className="text-ui-xs font-medium text-foreground">{props.label}</p>
+        <p
+          id={descriptionId}
+          className="text-ui-xs text-pretty text-muted-foreground"
+        >
+          {props.description}
+        </p>
+      </div>
+      <Switch
+        className="shrink-0"
+        aria-label={props.label}
+        aria-describedby={descriptionId}
+        checked={props.checked}
+        disabled={props.disabled}
+        onCheckedChange={props.onCheckedChange}
+      />
     </div>
   );
 }

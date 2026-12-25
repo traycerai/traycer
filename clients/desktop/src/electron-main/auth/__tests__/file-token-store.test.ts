@@ -1842,6 +1842,13 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
   it.each(["cancel", "undo"] as const)(
     "does not restore a discarded attempt after a stale %s",
     async (discard) => {
+      // Keep startup reserve fills off the lock used by the sign-in mutations.
+      const path = credentialsPath();
+      mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+      const piece = Buffer.alloc(RESERVE_PIECE_BYTES, 0x5a);
+      for (let index = 0; index < RESERVE_PIECE_COUNT; index += 1) {
+        writeFileSync(`${path}.reserve.${index}`, piece, { mode: 0o600 });
+      }
       const store = await recoveredStore();
       const replacementUser = {
         id: "u2",
@@ -1866,7 +1873,7 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
         store.cancelPendingSignIn(replacementUser.id, second.token),
       ).resolves.toMatchObject({ kind: "deleted", token: second.token });
 
-      expect(await makeStore().get()).toBeNull();
+      expect(await makeStoreWithoutWatchDelivery().get()).toBeNull();
       expect(removed).not.toHaveBeenCalled();
     },
   );

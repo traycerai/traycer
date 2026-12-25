@@ -247,17 +247,19 @@ export function selectUnfoldedCloudChats(input: {
  * Only the viewer's own rows can fold — another owner's row that happens to
  * share a host-minted id is a different chat.
  */
-export function indexOwnCloudChatsByLocalId(input: {
-  readonly chats: readonly CloudChatSummary[];
+export function indexOwnCloudChatsByLocalId<
+  Chat extends CloudChatSummary,
+>(input: {
+  readonly chats: readonly Chat[];
   readonly localChatIds: readonly string[];
   readonly publicationChatIdByChatId: ReadonlyMap<string, string>;
-}): ReadonlyMap<string, CloudChatSummary> {
-  const ownByPublishedId = new Map<string, CloudChatSummary>();
+}): ReadonlyMap<string, Chat> {
+  const ownByPublishedId = new Map<string, Chat>();
   for (const chat of input.chats) {
     if (!cloudRowIsViewersOwn(chat)) continue;
     ownByPublishedId.set(chat.identity.chatId, chat);
   }
-  const byLocalId = new Map<string, CloudChatSummary>();
+  const byLocalId = new Map<string, Chat>();
   for (const localChatId of input.localChatIds) {
     const publishedId =
       input.publicationChatIdByChatId.get(localChatId) ?? localChatId;

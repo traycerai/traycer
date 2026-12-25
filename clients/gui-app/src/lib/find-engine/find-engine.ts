@@ -1,5 +1,9 @@
-import { findTextMatches } from "./find-text";
-import { getHighlights, RangeHighlighter } from "./range-highlighter";
+import { findTextMatches } from "@traycer/protocol/common/find-text";
+import {
+  getHighlights,
+  RangeHighlighter,
+  THEME_HIGHLIGHT,
+} from "./range-highlighter";
 export { getHighlights } from "./range-highlighter";
 
 const FIND_SKIP_ATTR = "data-find-skip";
@@ -33,7 +37,7 @@ export class FindEngine {
   private readonly matchCase: boolean;
   private ranges: Range[] = [];
   private activeIndex = 0;
-  private readonly highlighter = new RangeHighlighter();
+  private readonly highlighter = new RangeHighlighter(THEME_HIGHLIGHT);
 
   constructor(options: FindEngineOptions) {
     this.root = options.root;

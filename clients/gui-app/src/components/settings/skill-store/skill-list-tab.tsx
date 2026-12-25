@@ -1,643 +1,246 @@
-import type { ReactNode } from "react";
-import type { UseQueryResult } from "@tanstack/react-query";
-import { Bot, ChevronRight, Lock, Search } from "lucide-react";
-import { skillsReadFailed } from "@/components/settings/environment/mcp-skills-copy";
-import { TeamContentNeedsHost } from "@/components/settings/environment/team-content-needs-host";
-import { TeamReadFailed } from "@/components/settings/environment/team-read-failed";
-import { UnreadCountBadge } from "@/components/notifications/unread-count-badge";
-import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
-import { Badge } from "@/components/ui/badge";
+import { useRef, type ReactNode, type Ref } from "react";
+import { isSandboxHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
+import { ChevronRight, Search } from "lucide-react";
+import { useEnvironmentOverrideHosts } from "@/components/settings/environment/environment-host-controls-model";
+import { ClearFiltersButton } from "@/components/home/toolbar/clear-filters-button";
+import { BotMascot } from "@/components/task-bots/bot-mascot";
 import { Button } from "@/components/ui/button";
 import {
   InputGroup,
   InputGroupAddon,
   InputGroupInput,
 } from "@/components/ui/input-group";
-import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
-import { useCompactRelativeTime } from "@/lib/relative-time";
+import { useHostOverridesSummaryReadQuery } from "@/hooks/environment/use-host-overrides-summary-query";
+import { useIsTeamTask } from "@/hooks/epic/use-is-team-task";
+import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
+import { isCoarsePointer } from "@/hooks/ui/use-coarse-pointer";
 import {
-  skillName,
-  type Author,
-  type ListedSkill,
-  type SkillList,
-  type WaitingChange,
-} from "@/lib/skill-store/skill-store-answers";
-import {
-  FROZEN_LOCK_TOOLTIP,
-  WAITING_FOR_AN_ADMIN,
-  authorIsAgent,
-  authorName,
-  authorWhere,
-  reachesWholeEnvironment,
+  runsOnYourOwn,
+  type BotPlace,
 } from "@/lib/skill-store/skill-store-words";
-import { skillsPickName, type SkillsPick } from "@/lib/skill-store/skills-pick";
-import { cn } from "@/lib/utils";
-import { useJustAddedSkillStore } from "@/stores/settings/just-added-skill-store";
-import type { OpenOverList } from "./skill-open-selection";
-import { InfoTip } from "./info-tip";
+import type { SkillsPickEnvironment } from "@/lib/skill-store/skills-pick";
+import { SkillGroupByMenu } from "./skill-group-by-menu";
+import type { ListRow } from "./skill-list-model";
+import { SkillListRead } from "./skill-list-read";
 import {
-  FROM_TRAYCER,
-  listedRows,
-  rowMatches,
-  type ListRow,
-  type PickList,
-  type SubGroup,
-  type WaitingLine,
-} from "./skill-list-model";
-import { SkillPlaceChip } from "./skill-place-chip";
-import { SkillWaitingDot } from "./skill-waiting-dot";
-import type { PickListing, ShippedRead } from "./use-pick-listing";
+  AS_GROUPED,
+  NO_TICKS,
+  type ChangeSkillListView,
+  type SkillListView,
+} from "./skill-list-view";
+import type { OpenOverList } from "./skill-open-selection";
+import { SkillTable } from "./skill-table";
+import {
+  botTableContents,
+  matchingRows,
+  placeValue,
+  secondColumn,
+  tableContents,
+  ticksInTable,
+} from "./skill-table-model";
 
-/**
- * The Skills tab: Needs approval, the search and the pick's three groups. A
- * read that fails keeps the last list on screen, with what is open over it;
- * the failure is said only when there is nothing to show.
- */
-export function SkillListTab(props: {
-  readonly pick: SkillsPick;
-  readonly list: UseQueryResult<SkillList | null>;
-  readonly listing: PickListing;
-  /** The list or Deleted could not be read; said beside the last list, or alone with none. */
+/** A bot whose table shows. */
+export interface TableBot extends BotPlace {
+  readonly taskId: string;
+  /** The computer it runs on, null where its task names none. */
+  readonly hostId: string | null;
+}
+
+interface SkillListTabProps {
+  readonly environment: SkillsPickEnvironment;
+  /** The environment's; undefined until the list has answered. */
+  readonly rows: readonly ListRow[] | undefined;
+  /** The list could not be read; said beside the last list, or alone with none. */
   readonly failed: boolean;
   readonly onRetry: () => void;
-  readonly search: string;
-  readonly onSearch: (search: string) => void;
-  readonly onPickHost: () => void;
-  readonly onPick: (pick: SkillsPick) => void;
+  /** Whose skills the table holds; null for the whole list. */
+  readonly bot: TableBot | null;
+  /** Goes back from a bot's table to the whole list. */
+  readonly onWholeList: () => void;
+  /** The shown table's. */
+  readonly view: SkillListView;
+  readonly onView: ChangeSkillListView;
   readonly onOpen: (selection: OpenOverList) => void;
-  readonly onOpenSkill: (skill: ListedSkill, version: string) => void;
-}): ReactNode {
-  const { list, listing } = props;
-  const readFailure = (
-    <TeamReadFailed
-      message={skillsReadFailed(props.pick.environment.name)}
+}
+
+/** The Skills tab: the skills of the environment, or of one bot, in one table, with its search and its grouping over it. */
+export function SkillListTab(props: SkillListTabProps): ReactNode {
+  const { environment, bot, rows } = props;
+  const list = (
+    <SkillListRead
+      environmentName={environment.name}
+      failed={props.failed}
       onRetry={props.onRetry}
-    />
+    >
+      {rows === undefined ? null : <SkillList {...props} rows={rows} />}
+    </SkillListRead>
   );
-  if (
-    list.data !== undefined &&
-    list.data !== null &&
-    listing.list !== undefined
-  )
-    return (
-      <div className="flex flex-col gap-4">
-        {/* A failed re-read of the list or Deleted keeps the last list, with
-            Retry beside it: built-in actions stay off until both read again. */}
-        {props.failed ? readFailure : null}
-        <NeedsApproval
-          lines={listing.list.waiting}
-          reviewer={list.data.reviewer}
-          onOpenSkill={props.onOpenSkill}
-          onOpenReview={(skillId, version) =>
-            props.onOpen({ kind: "review", skillId, version })
-          }
-        />
-        <SkillSearch value={props.search} onChange={props.onSearch} />
-        <div
-          aria-label="Skills"
-          className="@container/skills flex flex-col overflow-hidden rounded-lg border border-border/60"
-        >
-          {props.search.trim() === "" ? (
-            <PickGroups
-              pick={props.pick}
-              list={listing.list.groups}
-              shipped={listing.shipped}
-              onPickHost={props.onPickHost}
-              onPick={props.onPick}
-              onOpen={props.onOpen}
-            />
-          ) : (
-            <>
-              <SearchedRows
-                list={listing.list.groups}
-                search={props.search}
-                onOpen={props.onOpen}
-              />
-              {/* Built-ins not yet read are not searched; say so, with its Retry. */}
-              <ShippedState
-                shipped={listing.shipped}
-                environmentName={props.pick.environment.name}
-                onPickHost={props.onPickHost}
-              />
-            </>
-          )}
-        </div>
-      </div>
-    );
-  if (props.failed) return readFailure;
+  if (bot === null) return list;
   return (
-    <p role="status" className="flex items-center">
-      <MutedAgentSpinner />
+    <div className="flex min-w-0 flex-col gap-3">
+      <div className="flex min-w-0 flex-col gap-1">
+        <BotCrumb
+          environment={environment}
+          bot={bot}
+          onWholeList={props.onWholeList}
+        />
+        {environment.personal ? (
+          <RunsOnLine bot={bot} personalId={environment.environmentId} />
+        ) : null}
+      </div>
+      {list}
+    </div>
+  );
+}
+
+/** Over a bot's table: whose it is, after the way back to the whole list. */
+function BotCrumb(props: {
+  readonly environment: SkillsPickEnvironment;
+  readonly bot: BotPlace;
+  readonly onWholeList: () => void;
+}): ReactNode {
+  const { environment, bot } = props;
+  return (
+    <div className="flex min-w-0 flex-wrap items-center gap-1.5 text-ui-sm text-muted-foreground">
+      <Button
+        type="button"
+        variant="plain-link"
+        size="inline"
+        className="max-w-full min-w-0 shrink"
+        onClick={props.onWholeList}
+      >
+        <span className="truncate">Skills in {environment.name}</span>
+      </Button>
+      <ChevronRight aria-hidden className="size-3.5 shrink-0" />
+      <span className="flex min-w-0 items-center gap-1.5">
+        <BotMascot chatId={bot.chatId} appearance={bot.appearance} size="xs" />
+        <span className="truncate font-medium text-foreground">
+          {placeValue(environment, bot).label}
+        </span>
+      </span>
+    </div>
+  );
+}
+
+/**
+ * Why a bot that works in a team's task has the person's own skills. Nothing
+ * for a computer the person's list no longer has, such as a destroyed sandbox.
+ */
+function RunsOnLine(props: {
+  readonly bot: TableBot;
+  readonly personalId: string;
+}): ReactNode {
+  const { taskId, hostId } = props.bot;
+  const teamTask = useIsTeamTask(taskId, props.personalId);
+  const computer = useHostDirectoryEntry(hostId);
+  if (!teamTask || computer === null) return null;
+  return (
+    <p className="text-ui-sm text-muted-foreground">
+      {runsOnYourOwn(isSandboxHostDirectoryEntry(computer))}
     </p>
   );
 }
 
+function SkillList(
+  props: SkillListTabProps & { readonly rows: readonly ListRow[] },
+): ReactNode {
+  const { environment, bot, onView } = props;
+  const table =
+    bot === null
+      ? tableContents(environment, props.rows)
+      : botTableContents(environment, bot, props.rows);
+  const view = { ...props.view, ticks: ticksInTable(table, props.view.ticks) };
+  const matching = matchingRows(table, view.search, view.ticks, null);
+  const searchField = useRef<HTMLInputElement>(null);
+  // "Clear" goes with what it cleared, so the keyboard goes on from the
+  // search. On a touch screen that would open the keyboard over the list.
+  const clear: ChangeSkillListView = (change) => {
+    onView(change);
+    if (!isCoarsePointer()) searchField.current?.focus();
+  };
+  const hosts = useEnvironmentOverrideHosts();
+  const summary = useHostOverridesSummaryReadQuery({
+    environmentId: environment.environmentId,
+    enabled: true,
+  });
+  const narrowed =
+    view.groupBy !== null ||
+    Object.values(view.ticks).some((ticked) => ticked.size > 0);
+  return (
+    <>
+      <div className="flex min-w-0 flex-wrap items-center gap-2">
+        <SkillSearch
+          field={searchField}
+          value={view.search}
+          onChange={(search) => onView((set) => ({ ...set, search }))}
+        />
+        <SkillGroupByMenu
+          columns={[secondColumn(table), "source"]}
+          groupBy={view.groupBy}
+          onGroupBy={(groupBy) =>
+            onView((set) => ({ ...set, groupBy, folding: AS_GROUPED }))
+          }
+          onFold={(folding) => onView((set) => ({ ...set, folding }))}
+        />
+        {narrowed ? (
+          <ClearFiltersButton
+            onClick={() =>
+              clear((set) => ({
+                ...set,
+                ticks: NO_TICKS,
+                groupBy: null,
+                folding: AS_GROUPED,
+              }))
+            }
+          />
+        ) : null}
+        <span className="ms-auto shrink-0 text-ui-xs whitespace-nowrap text-muted-foreground tabular-nums">
+          {countWords(matching.length, table.rows.length)}
+        </span>
+      </div>
+      <SkillTable
+        table={table}
+        matching={matching}
+        view={view}
+        onView={onView}
+        onClear={() =>
+          clear((set) => ({ ...set, search: "", ticks: NO_TICKS }))
+        }
+        rowOverrides={{ hosts, summary: summary.data }}
+        onOpen={props.onOpen}
+      />
+    </>
+  );
+}
+
+/** "168 skills", or "3 of 168" while a search or a tick leaves some out. */
+function countWords(shown: number, all: number): string {
+  if (shown < all)
+    return `${shown.toLocaleString()} of ${all.toLocaleString()}`;
+  return all === 1 ? "1 skill" : `${all.toLocaleString()} skills`;
+}
+
 function SkillSearch(props: {
+  readonly field: Ref<HTMLInputElement>;
   readonly value: string;
   readonly onChange: (value: string) => void;
 }): ReactNode {
+  const { field, value, onChange } = props;
   return (
     <InputGroup className="h-8 w-full sm:max-w-60">
       <InputGroupAddon align="inline-start">
         <Search className="size-3.5" aria-hidden />
       </InputGroupAddon>
       <InputGroupInput
+        ref={field}
         type="search"
-        value={props.value}
-        onChange={(event) => props.onChange(event.target.value)}
+        value={value}
+        onChange={(event) => onChange(event.target.value)}
         placeholder="Search skills"
         aria-label="Search skills"
         autoComplete="off"
         spellCheck={false}
       />
     </InputGroup>
-  );
-}
-
-/** The three groups, each heading with its line, in the words of the pick. */
-function PickGroups(props: {
-  readonly pick: SkillsPick;
-  readonly list: PickList;
-  readonly shipped: ShippedRead;
-  readonly onPickHost: () => void;
-  readonly onPick: (pick: SkillsPick) => void;
-  readonly onOpen: (selection: OpenOverList) => void;
-}): ReactNode {
-  const { pick, list } = props;
-  const name = skillsPickName(pick);
-  const whole = pick.kind === "environment";
-  return (
-    <>
-      <GroupHeading
-        text={whole ? `For all of ${name}` : `For ${name}`}
-        help={
-          pick.kind === "bot"
-            ? `Skills only ${name} uses.`
-            : `Skills every agent in ${name} uses.`
-        }
-      />
-      {list.own.length === 0 ? (
-        <p className="px-3 py-2.5 text-ui-xs text-muted-foreground">
-          Nothing here yet.
-        </p>
-      ) : (
-        <Rows rows={list.own} onOpen={props.onOpen} />
-      )}
-      {list.inside.length === 0 ? null : (
-        <>
-          <GroupHeading
-            text={
-              whole
-                ? `For specific tasks and bots in ${name}`
-                : `For specific bots in ${name}`
-            }
-            help={`Skills that only specific ${whole ? "tasks or bots" : "bots"} in ${name} use.`}
-          />
-          {list.inside.map((group) => (
-            <SubGroupRows
-              key={group.key}
-              group={group}
-              notice={null}
-              onPick={props.onPick}
-              onOpen={props.onOpen}
-            />
-          ))}
-        </>
-      )}
-      {list.outside.length === 0 ? null : (
-        <>
-          <GroupHeading
-            text={`From outside ${name}`}
-            help={`Skills that reach ${name} from somewhere else.`}
-          />
-          {list.outside.map((group) => (
-            <SubGroupRows
-              key={group.key}
-              group={group}
-              notice={
-                group.key === FROM_TRAYCER ? (
-                  <ShippedState
-                    shipped={props.shipped}
-                    environmentName={pick.environment.name}
-                    onPickHost={props.onPickHost}
-                  />
-                ) : null
-              }
-              onPick={props.onPick}
-              onOpen={props.onOpen}
-            />
-          ))}
-        </>
-      )}
-    </>
-  );
-}
-
-function GroupHeading(props: {
-  readonly text: string;
-  readonly help: string;
-}): ReactNode {
-  return (
-    <div className="flex items-center gap-1.5 border-t border-border/60 bg-foreground/3 px-3 pt-3 pb-1.5 text-ui-xs font-semibold first:border-t-0">
-      {props.text}
-      <InfoTip label={props.help} mark="info" side="bottom" />
-    </div>
-  );
-}
-
-/**
- * A task's, a bot's or a source's rows under its name. A name that names a
- * task, a bot or an environment picks it, so the page shows that place's
- * view without leaving Settings.
- */
-function SubGroupRows(props: {
-  readonly group: SubGroup;
-  /** Said under the rows: why Traycer's built-ins are not all listed. */
-  readonly notice: ReactNode;
-  readonly onPick: (pick: SkillsPick) => void;
-  readonly onOpen: (selection: OpenOverList) => void;
-}): ReactNode {
-  const { group } = props;
-  const { picks } = group;
-  return (
-    <>
-      <div className="border-t border-border/60 px-3 pt-2.5 pb-1 pl-6 text-ui-xs font-semibold text-muted-foreground">
-        {picks === null ? (
-          group.heading
-        ) : (
-          <Button
-            type="button"
-            variant="plain-link"
-            size="inline-xs"
-            onClick={() => props.onPick(picks)}
-          >
-            {group.heading}
-            <ChevronRight data-icon="inline-end" aria-hidden />
-          </Button>
-        )}
-      </div>
-      <Rows rows={group.rows} onOpen={props.onOpen} />
-      {props.notice}
-    </>
-  );
-}
-
-/** Under Traycer's built-ins: why the app's own are not listed, while they are not. */
-function ShippedState(props: {
-  readonly shipped: ShippedRead;
-  readonly environmentName: string;
-  readonly onPickHost: () => void;
-}): ReactNode {
-  const { shipped } = props;
-  if (shipped.kind === "listed") return null;
-  return (
-    <div className="border-t border-border/60 px-3 py-2.5">
-      {shipped.kind === "reading" ? <MutedAgentSpinner /> : null}
-      {shipped.kind === "needs-host" ? (
-        <TeamContentNeedsHost
-          content="skills"
-          teamName={props.environmentName}
-          onPickHost={props.onPickHost}
-        />
-      ) : null}
-      {shipped.kind === "failed" ? (
-        <TeamReadFailed
-          message={skillsReadFailed(props.environmentName)}
-          onRetry={shipped.retry}
-        />
-      ) : null}
-    </div>
-  );
-}
-
-/** While the search has text: the rows it leaves, each once, without headings. */
-function SearchedRows(props: {
-  readonly list: PickList;
-  readonly search: string;
-  readonly onOpen: (selection: OpenOverList) => void;
-}): ReactNode {
-  const seen = new Set<string>();
-  const rows = listedRows(props.list).filter((row) => {
-    if (seen.has(row.key) || !rowMatches(row, props.search)) return false;
-    seen.add(row.key);
-    return true;
-  });
-  if (rows.length === 0)
-    return (
-      <p className="px-3 py-4 text-ui-sm text-muted-foreground">
-        No skills match.
-      </p>
-    );
-  return <Rows rows={rows} onOpen={props.onOpen} />;
-}
-
-function Rows(props: {
-  readonly rows: readonly ListRow[];
-  readonly onOpen: (selection: OpenOverList) => void;
-}): ReactNode {
-  return props.rows.map((row) => (
-    <SkillListEntry
-      key={row.key}
-      row={row}
-      onOpen={() => props.onOpen(row.opens)}
-    />
-  ));
-}
-
-/**
- * A row opens its skill wherever it is pressed; it holds no other control.
- * Wide, the name's column is as wide on every row, so the descriptions start
- * together. Under 28rem the name keeps the row's width beside who changed it,
- * and the description and the chips each take a line of their own.
- */
-function SkillListEntry(props: {
-  readonly row: ListRow;
-  readonly onOpen: () => void;
-}): ReactNode {
-  const { row } = props;
-  const justAdded = useJustAddedSkillStore(
-    (state) => row.skill !== null && state.skillId === row.skill.skillId,
-  );
-  return (
-    <button
-      type="button"
-      onClick={props.onOpen}
-      className={cn(
-        justAdded && "skill-row-added",
-        "grid w-full grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-0.5 border-t border-border/60 px-3 py-1.5 text-left text-ui-sm outline-none hover:bg-foreground/5 focus-visible:bg-foreground/5 focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:ring-inset @min-[28rem]/skills:h-10 @min-[28rem]/skills:grid-cols-[min(12rem,30%)_minmax(0,1fr)_auto_minmax(4.5rem,20%)] @min-[28rem]/skills:py-0",
-      )}
-    >
-      <span className="col-start-1 row-start-1 flex min-w-0 items-center gap-1.5 font-medium">
-        {row.waiting.length === 0 ? null : (
-          <SkillWaitingDot
-            fromTraycer={row.waiting.some((change) => change.by.traycer)}
-          />
-        )}
-        <span
-          className={cn(
-            "truncate",
-            row.notInUse !== null && "text-muted-foreground",
-          )}
-        >
-          {row.name}
-        </span>
-        {row.frozen ? (
-          <TooltipWrapper
-            label={FROZEN_LOCK_TOOLTIP}
-            side="top"
-            sideOffset={undefined}
-            align="center"
-          >
-            <Lock
-              role="img"
-              aria-label="Frozen"
-              className="size-3 shrink-0 text-muted-foreground"
-            />
-          </TooltipWrapper>
-        ) : null}
-      </span>
-      <span className="col-span-2 col-start-1 row-start-2 min-w-0 truncate text-muted-foreground @min-[28rem]/skills:col-span-1 @min-[28rem]/skills:col-start-2 @min-[28rem]/skills:row-start-1">
-        {row.descriptionLine}
-      </span>
-      <span className="col-span-2 col-start-1 row-start-3 flex min-w-0 items-center gap-1.5 overflow-hidden @min-[28rem]/skills:col-span-1 @min-[28rem]/skills:col-start-3 @min-[28rem]/skills:row-start-1 @min-[28rem]/skills:justify-end">
-        {row.notInUse === null ? null : (
-          <NotInUse row={row} usedInstead={row.notInUse.usedInstead} />
-        )}
-        {row.builtIn === null ? null : (
-          <>
-            <TextChip text="Built-in" tooltip="Shipped with the app." />
-            {row.builtIn.customized ? (
-              <TextChip
-                text="Customized"
-                tooltip="This environment has its own version. Traycer's updates wait for approval."
-              />
-            ) : null}
-          </>
-        )}
-        {/* A built-in says only where it reaches less or more than all of its environment. */}
-        {row.builtIn !== null && reachesWholeEnvironment(row.places) ? null : (
-          <SkillPlaceChip places={row.places} owner={row.owner} />
-        )}
-      </span>
-      <span className="col-start-2 row-start-1 flex min-w-0 justify-end @min-[28rem]/skills:col-start-4">
-        {row.lastChange === null ? (
-          <TooltipWrapper
-            label="Shipped with the app."
-            side="top"
-            sideOffset={undefined}
-            align="end"
-          >
-            <span className="text-ui-xs text-muted-foreground">Traycer</span>
-          </TooltipWrapper>
-        ) : (
-          <ChangedBy
-            event="Last changed"
-            by={row.lastChange.by}
-            at={row.lastChange.at}
-          />
-        )}
-      </span>
-    </button>
-  );
-}
-
-function TextChip(props: {
-  readonly text: string;
-  readonly tooltip: string;
-}): ReactNode {
-  return (
-    <TooltipWrapper
-      label={props.tooltip}
-      side="top"
-      sideOffset={undefined}
-      align="end"
-    >
-      <Badge variant="muted" className="shrink-0">
-        {props.text}
-      </Badge>
-    </TooltipWrapper>
-  );
-}
-
-/** The "not in use" mark: another skill of this name wins for every agent this one reaches. */
-function NotInUse(props: {
-  readonly row: ListRow;
-  readonly usedInstead: ListedSkill | null;
-}): ReactNode {
-  const { usedInstead, row } = props;
-  const line =
-    usedInstead === null ||
-    usedInstead.owner.name === null ||
-    (usedInstead.owner.kind === row.owner.kind &&
-      usedInstead.owner.name === row.owner.name)
-      ? "Another skill with this name is used instead."
-      : `${usedInstead.owner.name}'s ${skillName(usedInstead)} is used instead.`;
-  return (
-    <TooltipWrapper label={line} side="top" sideOffset={undefined} align="end">
-      <span className="shrink-0 text-ui-xs text-muted-foreground">
-        not in use
-        <span className="sr-only"> {line}</span>
-      </span>
-    </TooltipWrapper>
-  );
-}
-
-/**
- * Who did something to a skill and how long ago: on a row, who made the text
- * in use, which a first reader would otherwise take for whoever created the
- * skill, so the tooltip says which `event` it was, and where an agent works.
- * A leaf, so the minute clock repaints only this.
- */
-export function ChangedBy(props: {
-  readonly event: "Last changed" | "Removed";
-  readonly by: Author | null;
-  readonly at: number;
-}): ReactNode {
-  const age = useCompactRelativeTime(props.at);
-  const when = age === "now" ? "just now" : `${age} ago`;
-  if (props.by === null)
-    return (
-      <span className="text-ui-xs text-muted-foreground tabular-nums">
-        {age}
-      </span>
-    );
-  const where = authorWhere(props.by);
-  const said = `${props.event} by ${authorName(props.by)}, ${when}.${where === null ? "" : ` ${where}`}`;
-  // The sentence is also the byline's accessible text: a row is one button,
-  // so a keyboard never lands on the tooltip's trigger inside it.
-  return (
-    <TooltipWrapper label={said} side="top" sideOffset={undefined} align="end">
-      <span className="flex min-w-0 items-center text-ui-xs whitespace-nowrap text-muted-foreground">
-        <span aria-hidden className="flex min-w-0 items-center">
-          <AuthorName author={props.by} />
-          <span className="shrink-0 tabular-nums">&nbsp;·&nbsp;{age}</span>
-        </span>
-        <span className="sr-only">{said}</span>
-      </span>
-    </TooltipWrapper>
-  );
-}
-
-/** An author's name, with the bot mark when an agent, a bot or its worker, made it. */
-function AuthorName(props: { readonly author: Author }): ReactNode {
-  return (
-    <span className="flex min-w-0 items-center gap-0.5">
-      {authorIsAgent(props.author) ? (
-        <Bot className="size-3 shrink-0" aria-hidden />
-      ) : null}
-      <span className="min-w-0 truncate">{authorName(props.author)}</span>
-    </span>
-  );
-}
-
-/**
- * The strip of changes waiting on the skills the pick lists, shown only while
- * one waits. Its reviewer reviews a change; anyone else may view it.
- */
-function NeedsApproval(props: {
-  readonly lines: readonly WaitingLine[];
-  readonly reviewer: boolean;
-  readonly onOpenSkill: (skill: ListedSkill, version: string) => void;
-  readonly onOpenReview: (skillId: string, version: string) => void;
-}): ReactNode {
-  const { lines } = props;
-  if (lines.length === 0) return null;
-  return (
-    <section
-      aria-label="Needs approval"
-      className="flex min-w-0 flex-col rounded-lg border border-border/60 bg-foreground/3 pb-1"
-    >
-      <div className="flex items-center gap-2 px-3 pt-2 pb-1 text-ui-sm font-medium">
-        Needs approval
-        <UnreadCountBadge
-          count={lines.length}
-          size="sm"
-          testId="skills-needs-approval-count"
-          corner={null}
-          noun="waiting"
-        />
-        <InfoTip
-          label={props.reviewer ? "Any admin can decide." : "An admin decides."}
-          mark="info"
-          side="top"
-        />
-      </div>
-      {lines.map((line) => (
-        <WaitingLineRow
-          key={`${line.skill.skillId}:${line.change.version}`}
-          skill={line.skill}
-          change={line.change}
-          opens={line.opens}
-          onOpenSkill={() => props.onOpenSkill(line.skill, line.change.version)}
-          onOpenReview={() =>
-            props.onOpenReview(line.skill.skillId, line.change.version)
-          }
-        />
-      ))}
-    </section>
-  );
-}
-
-function WaitingLineRow(props: {
-  readonly skill: ListedSkill;
-  readonly change: WaitingChange;
-  readonly opens: WaitingLine["opens"];
-  readonly onOpenSkill: () => void;
-  readonly onOpenReview: () => void;
-}): ReactNode {
-  const age = useCompactRelativeTime(props.change.at);
-  const name = skillName(props.skill);
-  return (
-    <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 px-3 py-1.5">
-      <span className="flex min-w-0 max-w-full flex-1 flex-wrap items-baseline gap-x-1.5 gap-y-0.5">
-        <Button
-          type="button"
-          variant="plain-link"
-          size="inline"
-          className="max-w-full min-w-0"
-          onClick={
-            props.opens === "skill" ? props.onOpenSkill : props.onOpenReview
-          }
-        >
-          <span className="truncate">{name}</span>
-        </Button>
-        {props.skill.shared === null ? (
-          <span className="text-ui-xs text-muted-foreground">new</span>
-        ) : null}
-        {/* Not truncated: a long name takes the line and this drops under it,
-            instead of shrinking to nothing beside a name that will not shrink. */}
-        <span className="flex max-w-full items-center text-muted-foreground wrap-anywhere">
-          <AuthorName author={props.change.by} />
-          &nbsp;· {age}
-        </span>
-      </span>
-      {props.skill.reviewer ? (
-        <Button
-          type="button"
-          size="sm"
-          className="shrink-0"
-          onClick={props.onOpenReview}
-        >
-          Review
-        </Button>
-      ) : (
-        <span className="flex max-w-full min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
-          {/* Bounded by the pane. The words wrap, and View stays a whole
-              control instead of running past a 146px edge. */}
-          <span className="min-w-0 text-ui-xs text-muted-foreground wrap-anywhere">
-            {WAITING_FOR_AN_ADMIN}
-          </span>
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            className="shrink-0"
-            onClick={props.onOpenReview}
-          >
-            View
-          </Button>
-        </span>
-      )}
-    </div>
   );
 }

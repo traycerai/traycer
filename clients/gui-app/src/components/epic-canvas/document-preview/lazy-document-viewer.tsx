@@ -26,6 +26,8 @@ import { appLogger } from "@/lib/logger";
 export interface DocumentViewerProps {
   /** Blob URL of the validated document bytes (from `useFileAsset`). */
   readonly url: string;
+  /** Canvas tile that owns the reading position across viewer remounts. */
+  readonly scrollInstanceId?: string;
   /** Toolbar caption; surfaces pass their path-like label of choice. */
   readonly fileName: string;
   /** Compact mode drops the toolbar label - for surfaces with their own title. */

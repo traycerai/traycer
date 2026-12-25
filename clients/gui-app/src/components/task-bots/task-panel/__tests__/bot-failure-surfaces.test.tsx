@@ -23,9 +23,6 @@ import type {
   HostNotificationsIndicatorState,
   HostNotificationsIndicatorStateResponse,
 } from "@traycer/protocol/host/notifications/contracts";
-import { makePublishedChatTileRef } from "@/stores/epics/canvas/tile-schema/published-chat-tile";
-import { useAuthStore } from "@/stores/auth/auth-store";
-import { mountLiveSurface } from "@/lib/chats/__tests__/mounted-surface-fixtures";
 import { MobileOpenTabsMenu } from "@/components/epic-canvas/mobile/mobile-open-tabs-menu";
 import {
   chatProjection,
@@ -37,6 +34,7 @@ import {
   __getOpenEpicRegistryForTests,
   EpicSessionContext,
 } from "@/lib/registries/epic-session-registry";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import {
   __resetHostNotificationsStoreForTests,
@@ -45,7 +43,7 @@ import {
 import { useAgentActivityStore } from "@/stores/agent-activity-store";
 import { useAppLocalNotificationsStore } from "@/stores/notifications/app-local-notifications-store";
 import { TaskPanel } from "../task-panel";
-import { drawn, drawnByTestId } from "./bot-marks-queries";
+import { drawnByTestId } from "./bot-marks-queries";
 
 /** The activity words the marks under `root` draw. */
 function wordsIn(root: HTMLElement): string[] {
@@ -73,6 +71,7 @@ vi.mock("@/hooks/notifications/use-fleet-notification-indicators", () => ({
       readonly hostId: string;
       readonly chatIds: ReadonlyArray<string>;
     }>;
+    readonly unaskedHostIds: ReadonlySet<string>;
   }) =>
     input.scopes.map((scope) => {
       const chats = answers.byHost.get(scope.hostId)?.chats ?? {};
@@ -81,6 +80,7 @@ vi.mock("@/hooks/notifications/use-fleet-notification-indicators", () => ({
         chatIds: scope.chatIds,
         dead: false,
         reachable: true,
+        asked: !input.unaskedHostIds.has(scope.hostId),
         data: {
           epics: {},
           chats: Object.fromEntries(
@@ -208,8 +208,16 @@ function Providers(props: { readonly children: ReactNode }): ReactNode {
   );
 }
 
-/** The task's tab in the canvas, with `chatId`'s tile served by `tileHostId`. */
-function openTaskWithTile(chatId: string, tileHostId: string): string {
+/** The task's tab in the canvas, with a chat tile served by `tileHostId`. */
+function openTaskWithChatTile(tileHostId: string): string {
+  return openTaskWithTile(tileHostId, BOT_ID, "Deploy checker");
+}
+
+function openTaskWithTile(
+  tileHostId: string,
+  chatId: string,
+  name: string,
+): string {
   const canvas = useEpicCanvasStore.getState();
   const tabId =
     canvas.resolveTabIdForEpic(EPIC_ID) ?? canvas.openEpicTab(EPIC_ID, "Task");
@@ -217,21 +225,10 @@ function openTaskWithTile(chatId: string, tileHostId: string): string {
     id: chatId,
     instanceId: `inst-${chatId}-${tileHostId}`,
     type: "chat",
-    name: "Deploy checker",
+    name,
     hostId: tileHostId,
   });
   return tabId;
-}
-
-/** The task's tab in the canvas, with the bot's tile served by `tileHostId`. */
-function openTaskWithChatTile(tileHostId: string): string {
-  return openTaskWithTile(BOT_ID, tileHostId);
-}
-
-function resetCanvas(): void {
-  act(() => {
-    useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
-  });
 }
 
 function openMenu(): Promise<HTMLElement> {
@@ -243,6 +240,13 @@ function openMenu(): Promise<HTMLElement> {
 
 beforeEach(() => {
   taskPanelLayout.reset();
+  useAuthStore.setState({
+    profile: {
+      userId: "viewer",
+      userName: "Viewer",
+      email: "viewer@example.com",
+    },
+  });
   queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
@@ -366,14 +370,14 @@ describe("a bot's Failed, on the surfaces the app mounts", () => {
     ).toHaveLength(0);
   });
 
-  it("the phone's open-tabs menu shows a failed thread on its own tab only, and only on a tile served by its host", async () => {
+  it("the phone's open-tabs menu keeps a failed thread on its thread tile (scoped by host), never on its parent bot tile", async () => {
     const threadId = "c-thread";
     warmEpic(EPIC_ID, [
       chatProjection(BOT_ID, {
         title: "Deploy checker",
         parentId: null,
         chatKind: "bot",
-        hostId: null,
+        hostId: HOST_A,
         updatedAt: 1,
       }),
       chatProjection(threadId, {
@@ -386,24 +390,27 @@ describe("a bot's Failed, on the surfaces the app mounts", () => {
     ]);
     hostReportsFailure(HOST_A, threadId);
 
-    renderMenu(openTaskWithTile(BOT_ID, HOST_A));
+    // Bot tile on host A does not show Failed.
+    renderMenu(openTaskWithTile(HOST_A, BOT_ID, "Deploy checker"));
     expect(
       drawnByTestId(await openMenu(), "side-tab-failed-chip"),
     ).toHaveLength(0);
     cleanup();
-    resetCanvas();
+    act(() => {
+      useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
+    });
 
-    renderMenu(openTaskWithTile(threadId, HOST_B));
-    expect(
-      drawnByTestId(await openMenu(), "side-tab-failed-chip"),
-    ).toHaveLength(0);
+    // Thread tile on host A shows Failed.
+    renderMenu(openTaskWithTile(HOST_A, threadId, "Why the deploy failed"));
+    expect((await openMenu()).textContent).toContain("Failed");
     cleanup();
-    resetCanvas();
+    act(() => {
+      useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
+    });
 
-    renderMenu(openTaskWithTile(threadId, HOST_A));
-    expect(
-      drawnByTestId(await openMenu(), "side-tab-failed-chip"),
-    ).toHaveLength(1);
+    // Thread tile on host B does not show host A's failure.
+    renderMenu(openTaskWithTile(HOST_B, threadId, "Why the deploy failed"));
+    expect((await openMenu()).textContent).not.toContain("Failed");
   });
 });
 
@@ -493,7 +500,7 @@ describe("a bot's marks in the phone's open-tabs menu", () => {
     ["Working", [BOT_ID], []],
     ["Waiting", [], [BOT_ID]],
   ] as const)(
-    "shows a hostless bot's %s on its tile whichever host serves it, and never its thread's failure",
+    "does not show a failed thread's Failed chip on its parent bot tile while %s",
     async (word, turn, background) => {
       const threadId = "c-thread";
       warmEpic(EPIC_ID, [
@@ -501,7 +508,7 @@ describe("a bot's marks in the phone's open-tabs menu", () => {
           title: "Deploy checker",
           parentId: null,
           chatKind: "bot",
-          hostId: null,
+          hostId: HOST_A,
           updatedAt: 1,
         }),
         chatProjection(threadId, {
@@ -515,54 +522,12 @@ describe("a bot's marks in the phone's open-tabs menu", () => {
       hostReportsFailure(HOST_A, threadId);
       hostReportsActivity(HOST_A, turn, background);
 
-      renderMenu(openTaskWithChatTile(HOST_B));
-      const onB = await openMenu();
-      expect(wordsIn(onB)).toEqual([word]);
-      expect(drawnByTestId(onB, "side-tab-failed-chip")).toHaveLength(0);
-      cleanup();
-      resetCanvas();
-
       renderMenu(openTaskWithChatTile(HOST_A));
       const onA = await openMenu();
       expect(wordsIn(onA)).toEqual([word]);
       expect(drawnByTestId(onA, "side-tab-failed-chip")).toHaveLength(0);
     },
   );
-
-  it("keeps a thread's Working and failure off its bot's tile, and on the thread's own", async () => {
-    const threadId = "c-thread";
-    warmEpic(EPIC_ID, [
-      chatProjection(BOT_ID, {
-        title: "Deploy checker",
-        parentId: null,
-        chatKind: "bot",
-        hostId: HOST_A,
-        updatedAt: 1,
-      }),
-      chatProjection(threadId, {
-        title: "Why the deploy failed",
-        chatKind: "thread",
-        threadOf: BOT_ID,
-        hostId: HOST_A,
-        updatedAt: 2,
-      }),
-    ]);
-    hostReportsFailure(HOST_A, threadId);
-    hostReportsActivity(HOST_A, [threadId], []);
-
-    renderMenu(openTaskWithTile(BOT_ID, HOST_A));
-    const botMenu = await openMenu();
-    expect(wordsIn(botMenu)).not.toContain("Working");
-    expect(drawn(botMenu, ".working-dots")).toHaveLength(0);
-    expect(drawnByTestId(botMenu, "side-tab-failed-chip")).toHaveLength(0);
-    cleanup();
-    resetCanvas();
-
-    renderMenu(openTaskWithTile(threadId, HOST_A));
-    const threadMenu = await openMenu();
-    expect(threadMenu.textContent).toContain("Working");
-    expect(drawnByTestId(threadMenu, "side-tab-failed-chip")).toHaveLength(1);
-  });
 
   it("shows Failed beside Working for the bot's own failure on a tile of its host", async () => {
     warmTask();
@@ -617,37 +582,32 @@ describe("a bot's marks in the phone's open-tabs menu", () => {
   });
 });
 
-describe("an untitled thread nobody wrote in", () => {
-  const THREAD_ID = "c-untitled-thread";
-
-  function warmUntitledThread(): void {
-    warmEpic(EPIC_ID, [
-      chatProjection(BOT_ID, {
-        title: "Deploy checker",
-        parentId: null,
-        chatKind: "bot",
-        hostId: HOST_A,
-        updatedAt: 1,
-      }),
-      chatProjection(THREAD_ID, {
-        title: "",
-        chatKind: "thread",
-        threadOf: BOT_ID,
-        hostId: HOST_A,
-        updatedAt: 2,
-      }),
-    ]);
-  }
-
+describe("the phone's open-tabs menu and panel keep an untitled failed thread on the thread, not its bot", () => {
   it.each([
     ["Working", [BOT_ID], []],
     ["Waiting", [], [BOT_ID]],
     ["at rest", [], []],
   ] as const)(
-    "leaves its failure off its bot's row and menu tile while the bot is %s",
+    "shows Failed on the thread row and not on the bot on host A while %s",
     async (_name, turn, background) => {
-      warmUntitledThread();
-      hostReportsFailure(HOST_A, THREAD_ID);
+      const threadId = "c-untitled-thread";
+      warmEpic(EPIC_ID, [
+        chatProjection(BOT_ID, {
+          title: "Deploy checker",
+          parentId: null,
+          chatKind: "bot",
+          hostId: HOST_A,
+          updatedAt: 1,
+        }),
+        chatProjection(threadId, {
+          title: "",
+          chatKind: "thread",
+          threadOf: BOT_ID,
+          hostId: HOST_A,
+          updatedAt: 2,
+        }),
+      ]);
+      hostReportsFailure(HOST_A, threadId);
       hostReportsActivity(HOST_A, turn, background);
 
       const tabId = openTaskWithChatTile(HOST_A);
@@ -656,155 +616,15 @@ describe("an untitled thread nobody wrote in", () => {
       });
       const row = screen.getByTestId("task-panel-bot-row");
       expect(drawnByTestId(row, "side-tab-failed-chip")).toHaveLength(0);
-      expect(screen.queryByTestId("task-panel-thread-row")).toBeNull();
+      const threadRow = screen.getByTestId("task-panel-thread-row");
+      expect(within(threadRow).getByTestId("thread-failed-glyph")).toBeTruthy();
       cleanup();
 
       renderMenu(openTaskWithChatTile(HOST_A));
-      expect(
-        drawnByTestId(await openMenu(), "side-tab-failed-chip"),
-      ).toHaveLength(0);
+      const menu = await openMenu();
+      expect(drawnByTestId(menu, "side-tab-failed-chip")).toHaveLength(0);
     },
   );
-
-  it("shows its failure and its first turn on its own tile, which no Bots row lists yet", async () => {
-    warmUntitledThread();
-    hostReportsFailure(HOST_A, THREAD_ID);
-    hostReportsActivity(HOST_A, [THREAD_ID], []);
-
-    renderMenu(openTaskWithTile(THREAD_ID, HOST_A));
-    const menu = await openMenu();
-    expect(drawnByTestId(menu, "side-tab-failed-chip")).toHaveLength(1);
-    expect(menu.textContent).toContain("Working");
-  });
-});
-
-describe("a teammate's published copy of a chat in the phone's open-tabs menu", () => {
-  const THREAD_ID = "c-shared-thread";
-  const VIEWER = "viewer-user";
-
-  function warmFailedThread(threadOwner: string | null): void {
-    warmEpic(EPIC_ID, [
-      chatProjection(BOT_ID, {
-        title: "Deploy checker",
-        parentId: null,
-        chatKind: "bot",
-        hostId: HOST_A,
-        userId: VIEWER,
-        updatedAt: 1,
-      }),
-      chatProjection(THREAD_ID, {
-        title: "Why the deploy failed",
-        chatKind: "thread",
-        threadOf: BOT_ID,
-        hostId: HOST_A,
-        userId: threadOwner,
-        updatedAt: 2,
-      }),
-    ]);
-    hostReportsFailure(HOST_A, THREAD_ID);
-  }
-
-  function openPublishedCopy(ownerUserId: string): string {
-    const canvas = useEpicCanvasStore.getState();
-    const tabId = canvas.openEpicTab(EPIC_ID, "Task");
-    useEpicCanvasStore.getState().openTileInTab(
-      tabId,
-      makePublishedChatTileRef({
-        taskId: EPIC_ID,
-        chatId: THREAD_ID,
-        ownerUserId,
-        ownerHostId: HOST_A,
-        name: "Why the deploy failed",
-        hostId: HOST_A,
-      }),
-    );
-    return tabId;
-  }
-
-  it("takes no failure from the person's own chat of the same id, and their own tile does", async () => {
-    warmFailedThread(VIEWER);
-
-    renderMenu(openPublishedCopy("teammate-user"));
-    expect(
-      drawnByTestId(await openMenu(), "side-tab-failed-chip"),
-    ).toHaveLength(0);
-    cleanup();
-    resetCanvas();
-
-    renderMenu(openTaskWithTile(THREAD_ID, HOST_A));
-    expect(
-      drawnByTestId(await openMenu(), "side-tab-failed-chip"),
-    ).toHaveLength(1);
-  });
-
-  it("takes no failure from a live tile opened for another owner than the chat's", async () => {
-    warmFailedThread(VIEWER);
-    const tabId = useEpicCanvasStore.getState().openEpicTab(EPIC_ID, "Task");
-    useEpicCanvasStore.getState().openTileInTab(tabId, {
-      id: THREAD_ID,
-      instanceId: "inst-owned-by-teammate",
-      type: "chat",
-      name: "Why the deploy failed",
-      hostId: HOST_A,
-      ownerUserId: "teammate-user",
-    });
-
-    renderMenu(tabId);
-    expect(
-      drawnByTestId(await openMenu(), "side-tab-failed-chip"),
-    ).toHaveLength(0);
-  });
-
-  it("takes no failure from an untagged live tile whose mounted chat is a team's, and its own untagged tile does", async () => {
-    warmFailedThread(VIEWER);
-    const instanceId = "inst-untagged";
-    function openUntagged(): string {
-      const tabId = useEpicCanvasStore.getState().openEpicTab(EPIC_ID, "Task");
-      useEpicCanvasStore.getState().openTileInTab(tabId, {
-        id: THREAD_ID,
-        instanceId,
-        type: "chat",
-        name: "Why the deploy failed",
-        hostId: HOST_A,
-      });
-      return tabId;
-    }
-
-    renderMenu(openUntagged());
-    expect(
-      drawnByTestId(await openMenu(), "side-tab-failed-chip"),
-    ).toHaveLength(1);
-    cleanup();
-    resetCanvas();
-
-    // The surface proves its owner only for the viewer who mounted it.
-    useAuthStore.setState({
-      profile: { userId: VIEWER, userName: "Viewer", email: "v@example.test" },
-    });
-    const surface = mountLiveSurface({
-      epicId: EPIC_ID,
-      chatId: THREAD_ID,
-      hostId: HOST_A,
-      instanceId,
-      ownerTag: undefined,
-      shownOwnerUserId: "team-owner",
-      viewerUserId: VIEWER,
-    });
-    renderMenu(openUntagged());
-    expect(
-      drawnByTestId(await openMenu(), "side-tab-failed-chip"),
-    ).toHaveLength(0);
-    surface.unmount();
-  });
-
-  it("takes no failure from a thread whose owner is not known", async () => {
-    warmFailedThread(null);
-
-    renderMenu(openPublishedCopy("teammate-user"));
-    expect(
-      drawnByTestId(await openMenu(), "side-tab-failed-chip"),
-    ).toHaveLength(0);
-  });
 });
 
 describe("the phone's open-tabs menu reads a worker's failure under its own host", () => {
@@ -841,45 +661,6 @@ describe("the phone's open-tabs menu reads a worker's failure under its own host
     });
 
     renderMenu(openTaskWithChatTile(HOST_A));
-    expect(
-      drawnByTestId(await openMenu(), "side-tab-failed-chip"),
-    ).toHaveLength(1);
-  });
-
-  it("shows a failed worker under a hostless thread on the thread's tile of the worker's host only", async () => {
-    warmEpic(EPIC_ID, [
-      chatProjection(BOT_ID, {
-        title: "Deploy checker",
-        parentId: null,
-        chatKind: "bot",
-        hostId: null,
-        updatedAt: 1,
-      }),
-      chatProjection("c-thread", {
-        title: "Why the deploy failed",
-        chatKind: "thread",
-        threadOf: BOT_ID,
-        hostId: null,
-        updatedAt: 2,
-      }),
-      chatProjection("c-worker", {
-        title: "Runner",
-        chatKind: "agent",
-        parentId: "c-thread",
-        hostId: HOST_A,
-        updatedAt: 3,
-      }),
-    ]);
-    hostReportsFailure(HOST_A, "c-worker");
-
-    renderMenu(openTaskWithTile("c-thread", HOST_B));
-    expect(
-      drawnByTestId(await openMenu(), "side-tab-failed-chip"),
-    ).toHaveLength(0);
-    cleanup();
-    resetCanvas();
-
-    renderMenu(openTaskWithTile("c-thread", HOST_A));
     expect(
       drawnByTestId(await openMenu(), "side-tab-failed-chip"),
     ).toHaveLength(1);

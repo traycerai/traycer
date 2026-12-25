@@ -16,6 +16,7 @@ function renderControl(input: {
         beforeHash="h0"
         afterHash="h1"
         title="Auth Spec"
+        subject={null}
       />
     </ChatDiffTargetContext.Provider>,
   );
@@ -29,11 +30,24 @@ describe("<OpenFullDiffControl />", () => {
   it("opens a preview on single click and pins on double click, by hash", () => {
     const onClick = vi.fn();
     const onDoubleClick = vi.fn();
-    const hash = vi.fn(() => ({ onClick, onDoubleClick }));
+    const hash = vi.fn(() => ({ onClick, onDoubleClick, dragData: null }));
     const opener: ChatSnapshotDiffOpener = {
-      segment: () => ({ onClick: vi.fn(), onDoubleClick: vi.fn() }),
-      cumulative: () => ({ onClick: vi.fn(), onDoubleClick: vi.fn() }),
-      cumulativeBundle: () => vi.fn(),
+      segment: () => ({
+        onClick: vi.fn(),
+        onDoubleClick: vi.fn(),
+        dragData: null,
+      }),
+      cumulative: () => ({
+        onClick: vi.fn(),
+        onDoubleClick: vi.fn(),
+        dragData: null,
+      }),
+      cumulativeBundle: () => ({ onClick: vi.fn(), dragData: null }),
+      text: () => ({
+        onClick: vi.fn(),
+        onDoubleClick: vi.fn(),
+        dragData: null,
+      }),
       hash,
     };
 

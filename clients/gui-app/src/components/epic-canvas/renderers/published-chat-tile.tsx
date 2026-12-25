@@ -1,19 +1,34 @@
 import { usePublishedChatSetAside } from "@/lib/bots-in-tasks/use-chat-powers";
 import { ChatTileSetAside } from "./chat-tile-runtime-gate";
 import {
+  boxSandboxOf,
+  UNREACHABLE_SANDBOX_COPY_NOTICE,
+  footerReplacesBox,
   resolveChatSandbox,
-  wakeOf,
   type ChatSandboxState,
   type ChatSandboxView,
 } from "@/lib/sandboxes/chat-sandbox-state";
 import { PendingSandboxSendForChat } from "@/components/sandboxes/pending-sandbox-sends";
-import { ChatSandboxFooter } from "@/components/chat/chat-sandbox-footer";
 import {
   PublishedFeedbackDraftContext,
   type PublishedFeedbackDraft,
 } from "@/components/chat/segments/published-feedback-draft-context";
 import { useChatSandboxState } from "@/hooks/sandboxes/use-chat-sandbox-state";
-import { use, useEffect, useMemo, useState, type ReactNode } from "react";
+import {
+  useChatSandboxStart,
+  useHeldChatMessage,
+  type ChatSandboxStart,
+} from "@/hooks/sandboxes/use-chat-sandbox-start";
+import {
+  use,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useState,
+  useSyncExternalStore,
+  type ReactNode,
+} from "react";
 import type { UseQueryResult } from "@tanstack/react-query";
 import { createStore, useStore } from "zustand";
 import type {
@@ -27,6 +42,8 @@ import { useTabHostClient } from "@/hooks/host/use-tab-host-client";
 import { useTabHostId } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { useTileBodyVisible } from "@/components/epic-canvas/hooks/use-tile-body-visible";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
+import { useServingPeerHostId } from "@/lib/host/serving-decision";
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { useHostQuery } from "@/hooks/host/use-host-query";
 import {
   type BoundedHostLoad,
@@ -56,6 +73,13 @@ import {
 } from "@/hooks/chats/use-chat-replica-read";
 import { useEpicChatRecordHead } from "@/hooks/chats/use-epic-chat-record-head";
 import { QualifiedPublishedCopyContext } from "@/lib/chats/chat-open-expectations";
+import { useCloudChatHasCloudAuthorization } from "@/hooks/chats/use-cloud-chat-queries";
+import { verifiedPublishedCloneSource } from "@/hooks/chats/use-clone-source-listing";
+import {
+  currentViewerGeneration,
+  subscribeViewerGeneration,
+} from "@/stores/auth/viewer-generation";
+import { PublishedCloneListingContext } from "./published-clone-listing-context";
 import { describeCloudChatRefusal } from "@/lib/chats/cloud-chat-refusal";
 import { isCloudChatsUnsupported } from "@/lib/chats/cloud-chat-read-port";
 import {
@@ -179,6 +203,10 @@ export interface PublishedChatTileProps {
  */
 interface AppliedPublishedCopy {
   readonly handle: PublishedChatSessionHandle;
+  readonly cloneListing: {
+    readonly summary: CloudChatSummary;
+    readonly viewerGeneration: number;
+  } | null;
   readonly publishedAt: number | null;
   readonly fidelityNotice: string | null;
   readonly unreadableCount: number;
@@ -266,6 +294,7 @@ interface PublishedChatOwner {
   readonly hostName: string | null;
   readonly sandboxState: ChatSandboxState;
   readonly sandbox: ChatSandboxView;
+  readonly startSandbox: ChatSandboxStart["start"];
   readonly lockFacts: PublishedCopyOwnerFacts;
 }
 
@@ -303,9 +332,15 @@ function usePublishedChatOwner(
     epicId,
     cloudChat?.creatorUserId ?? node.ownerUserId,
   );
+  const start = useChatSandboxStart(
+    { epicId, chatId: node.chatId },
+    sandboxState,
+    useHeldChatMessage(epicId, node.chatId),
+  );
   const sandbox = resolveChatSandbox(sandboxState, {
     ...ownership,
     reachable: reachability.status === "reachable",
+    startAsked: start.asked,
   });
   const ownerRefusesStore = useHostRefusesEpicStore(
     node.ownerHostId.length > 0 ? node.ownerHostId : null,
@@ -324,6 +359,7 @@ function usePublishedChatOwner(
     hostName,
     sandboxState,
     sandbox,
+    startSandbox: start.start,
     lockFacts: {
       ...ownership,
       ownerName,
@@ -351,6 +387,7 @@ function copyOwnerLabel(
     case "destroyed":
       return state.ended.name;
     case "moving":
+    case "connecting":
     case "failed":
     case "released":
     case "resting":
@@ -363,7 +400,7 @@ function copyOwnerLabel(
 function publishedFeedbackDraft(
   owner: PublishedChatOwner,
 ): PublishedFeedbackDraft {
-  if (owner.sandbox.composer.kind === "wake") return "held";
+  if (boxSandboxOf(owner.sandbox) !== undefined) return "held";
   // One's own chat on a computer that cannot be reached: the draft waits for
   // that computer, so its controls stay in view, disabled, and say so.
   if (
@@ -381,40 +418,40 @@ function copyReadOnlyNotice(
   owner: PublishedChatOwner,
   copyNotice: string,
 ): string | null {
-  const { line, composer } = owner.sandbox;
-  if (composer.kind === "wake") return null;
+  const { line } = owner.sandbox;
+  if (boxSandboxOf(owner.sandbox) !== undefined) return null;
   if (line?.place === "slot") return line.text;
   if (line?.state.kind === "unreachable")
-    return "This conversation stays readable while its sandbox reconnects.";
+    return UNREACHABLE_SANDBOX_COPY_NOTICE;
   return copyNotice;
 }
 
-/** The copy's sandbox state line, with a destroyed sandbox's actions. */
+/** The copy's sandbox state line, with an ended or failed sandbox's actions. */
 function PublishedSandboxStateLine(props: {
   readonly node: PublishedChatTileRef;
   readonly epicId: string;
   readonly tabId: string;
   readonly owner: PublishedChatOwner;
+  readonly sourceListing: CloudChatSummary | null;
   readonly children: ReactNode;
 }): ReactNode {
-  const state = props.owner.sandboxState;
-  const sandboxLine = props.owner.sandbox.line;
   const line = chatSandboxStateLine(
-    sandboxLine,
-    state.kind === "destroyed" ? (
-      <SandboxEndActions
-        epicId={props.epicId}
-        tabId={props.tabId}
-        chatId={props.node.chatId}
-        sourceHostId={props.node.ownerHostId}
-        sourceOwnerUserId={props.node.ownerUserId}
-        ended={state.ended}
-      />
-    ) : null,
+    props.owner.sandbox.line,
+    <SandboxEndActions
+      chat={{
+        epicId: props.epicId,
+        tabId: props.tabId,
+        chatId: props.node.chatId,
+        sourceHostId: props.node.ownerHostId,
+        sourceOwnerUserId: props.node.ownerUserId,
+        publishedSourceListing: props.sourceListing,
+      }}
+      sandbox={props.owner.sandboxState}
+    />,
   );
   return (
     <ChatSandboxFooterBlocksComposerContext
-      value={sandboxLine?.place === "footer" && !sandboxLine.allowsPoolActions}
+      value={footerReplacesBox(props.owner.sandbox)}
     >
       <ChatStateLineContext value={line}>{props.children}</ChatStateLineContext>
     </ChatSandboxFooterBlocksComposerContext>
@@ -439,6 +476,11 @@ function useQualifiedCloudCopy(
   qualified: boolean,
 ) {
   const { node, epicId, retryId } = props;
+  const cloudAuthorized = useCloudChatHasCloudAuthorization();
+  const viewerGeneration = useSyncExternalStore(
+    subscribeViewerGeneration,
+    currentViewerGeneration,
+  );
   const identity = useMemo(
     () => ({
       taskId: node.taskId,
@@ -454,6 +496,7 @@ function useQualifiedCloudCopy(
   const recordHead = useEpicChatRecordHead(
     epicId,
     node.ownerUserId,
+    node.ownerHostId,
     node.chatId,
   );
   const state = useCloudChatTranscript({
@@ -492,7 +535,15 @@ function useQualifiedCloudCopy(
     conversion,
     epicId: epicId,
     node,
+    matchingCloudChat,
+    cloudAuthorized,
+    viewerGeneration,
   });
+  const cloneListing =
+    cloudAuthorized && !cloudMismatch
+      ? (matchingCloudChat ??
+        displayedCloneListing({ applied, state, node, viewerGeneration }))
+      : null;
   const handle = applied?.handle ?? null;
 
   const cloudUnpublished =
@@ -504,6 +555,7 @@ function useQualifiedCloudCopy(
     identity,
     state,
     matchingCloudChat,
+    cloneListing,
     cloudMismatch,
     applied,
     handle,
@@ -511,27 +563,79 @@ function useQualifiedCloudCopy(
   };
 }
 
-function useQualifiedReplicaCopy(
+function displayedCloneListing(input: {
+  readonly applied: AppliedPublishedCopy | null;
+  readonly state: CloudChatTranscriptState;
+  readonly node: PublishedChatTileRef;
+  readonly viewerGeneration: number;
+}): CloudChatSummary | null {
+  const { applied, state, node, viewerGeneration } = input;
+  if (state.kind !== "loading" && state.kind !== "failed") return null;
+  if (applied?.cloneListing?.viewerGeneration !== viewerGeneration) return null;
+  return verifiedPublishedCloneSource(
+    {
+      epicId: node.taskId,
+      chatId: node.chatId,
+      sourceOwnerUserId: node.ownerUserId,
+      sourceHostId: node.ownerHostId,
+    },
+    applied.cloneListing.summary,
+  );
+}
+
+interface ReplicaReadArgs {
+  readonly cloudUnpublished: boolean;
+  readonly qualified: boolean;
+  readonly retryId: string | undefined;
+}
+
+/**
+ * The replica read. Only a computer can answer it, so a tab bound to Traycer
+ * cloud asks the computer that serves the app. The computer that answered is
+ * kept: text on screen must not disappear when that computer goes away.
+ */
+function useReplicaRead(
   node: PublishedChatTileRef,
   epicId: string,
-  client: HostClient<HostRpcRegistry> | null,
-  read: {
-    readonly cloudUnpublished: boolean;
-    readonly qualified: boolean;
-    readonly retryId: string | undefined;
-  },
+  read: ReplicaReadArgs,
 ) {
-  const { cloudUnpublished, qualified } = read;
-  const replicaQuery = useChatReplicaRead({
-    client,
+  const tabHostId = useTabHostId();
+  const servingHostId = useServingPeerHostId();
+  const [computerId, setComputerId] = useState<string | null>(null);
+  const answererId =
+    tabHostId === POOL_HOST_ID && computerId !== null ? computerId : tabHostId;
+  const query = useChatReplicaRead({
+    client: useHostClientForHostId(answererId),
     retryId: read.retryId,
-    epicId: epicId,
+    epicId,
     chatId: node.chatId,
-    enabled: cloudUnpublished,
-    expectedOwner: qualified
+    enabled: read.cloudUnpublished,
+    expectedOwner: read.qualified
       ? { userId: node.ownerUserId, hostId: node.ownerHostId }
       : undefined,
   });
+  if (
+    query.data === undefined &&
+    servingHostId !== null &&
+    servingHostId !== POOL_HOST_ID &&
+    servingHostId !== computerId
+  ) {
+    setComputerId(servingHostId);
+  }
+  return { query, answererId };
+}
+
+function useQualifiedReplicaCopy(
+  node: PublishedChatTileRef,
+  epicId: string,
+  read: ReplicaReadArgs,
+) {
+  const { cloudUnpublished, qualified } = read;
+  const { query: replicaQuery, answererId: replicaHostId } = useReplicaRead(
+    node,
+    epicId,
+    read,
+  );
   const replicaOutcome = replicaQuery.data?.outcome;
   const replicaMismatch =
     cloudUnpublished &&
@@ -573,15 +677,15 @@ function useQualifiedReplicaCopy(
       updatedAt: replicaOutcome.chat.updatedAt,
       conversion: replicaConversion,
     });
-  }, [
-    cloudUnpublished,
-    replicaOutcome,
-    replicaConversion,
-    epicId,
-    node.chatId,
-  ]);
+  }, [cloudUnpublished, replicaOutcome, replicaConversion, epicId, node]);
 
-  return { replicaQuery, replicaMismatch, replicaConversion, replicaHandle };
+  return {
+    replicaQuery,
+    replicaHostId,
+    replicaMismatch,
+    replicaConversion,
+    replicaHandle,
+  };
 }
 
 /**
@@ -669,10 +773,22 @@ type CopyReaderProps = PublishedChatTileProps & {
   readonly restartRead: () => void;
 };
 
+function useCopyRefresh(initialRetryId: string | undefined): {
+  readonly retryId: string | undefined;
+  readonly refreshRead: () => void;
+} {
+  const [refreshId, setRefreshId] = useState<string>();
+  const refreshRead = useCallback(() => setRefreshId(crypto.randomUUID()), []);
+  return { retryId: refreshId ?? initialRetryId, refreshRead };
+}
+
 function PublishedChatCopyTile(props: CopyReaderProps): ReactNode {
   const { node } = props;
+  const { retryId: activeRetryId, refreshRead: refreshPublishedRead } =
+    useCopyRefresh(props.retryId);
   const chatKind = useChatTitleKind(node.chatId);
   const qualified = use(QualifiedPublishedCopyContext);
+  const reportCloneListing = use(PublishedCloneListingContext);
   // The TAB's client, not the app's. The ref records which host was chosen to
   // serve this read at open, and `renderTile` binds exactly that host - so the
   // app-wide client silently moved an open tab's cloud reads onto whatever host
@@ -684,11 +800,16 @@ function PublishedChatCopyTile(props: CopyReaderProps): ReactNode {
     identity,
     state,
     matchingCloudChat,
+    cloneListing,
     cloudMismatch,
     applied,
     handle,
     cloudUnpublished,
-  } = useQualifiedCloudCopy(props, client, qualified);
+  } = useQualifiedCloudCopy(
+    { ...props, retryId: activeRetryId },
+    client,
+    qualified,
+  );
   const owner = usePublishedChatOwner(node, props.epicId, matchingCloudChat);
   const publishedSource = useMemo(
     () => ({ identity, client }),
@@ -700,6 +821,7 @@ function PublishedChatCopyTile(props: CopyReaderProps): ReactNode {
       epicId={props.epicId}
       tabId={props.viewTabId}
       owner={owner}
+      sourceListing={cloneListing}
       showsPublishedCopy={showsPublishedCopy}
     />
   );
@@ -721,12 +843,22 @@ function PublishedChatCopyTile(props: CopyReaderProps): ReactNode {
     ownerRefusesStore: owner.lockFacts.ownerRefusesStore,
     ownerIsThisHost: owner.lockFacts.ownerIsThisHost,
   });
-  const { replicaQuery, replicaMismatch, replicaConversion, replicaHandle } =
-    useQualifiedReplicaCopy(node, props.epicId, client, {
-      cloudUnpublished,
-      qualified,
-      retryId: props.retryId,
-    });
+  const {
+    replicaQuery,
+    replicaHostId,
+    replicaMismatch,
+    replicaConversion,
+    replicaHandle,
+  } = useQualifiedReplicaCopy(node, props.epicId, {
+    cloudUnpublished,
+    qualified,
+    retryId: props.retryId,
+  });
+  useLayoutEffect(() => {
+    if (reportCloneListing === null) return;
+    reportCloneListing(replicaMismatch ? null : cloneListing);
+    return () => reportCloneListing(null);
+  }, [reportCloneListing, replicaMismatch, cloneListing]);
 
   // At the surface the catalog names: this tile's reads go through
   // the TAB's client, and when that client is null every `useHostQuery` under
@@ -781,6 +913,7 @@ function PublishedChatCopyTile(props: CopyReaderProps): ReactNode {
         <TileHostLoadState
           load={boundedLoad}
           subject="agent"
+          pendingMessage="Loading a copy of this chat…"
           onRetry={retry}
           testId={`published-chat-tile-load-${node.id}`}
         />
@@ -802,15 +935,18 @@ function PublishedChatCopyTile(props: CopyReaderProps): ReactNode {
           epicId={props.epicId}
           tabId={props.viewTabId}
           owner={owner}
+          sourceListing={cloneListing}
         >
           <PublishedFeedbackDraftContext value={publishedFeedbackDraft(owner)}>
             <ChatTileSessionView
-              cloudChat={matchingCloudChat ?? undefined}
+              cloudChat={cloneListing ?? matchingCloudChat ?? undefined}
+              onRetryPublishedRead={props.restartRead}
               ownerHostId={node.ownerHostId}
               ownerUserId={node.ownerUserId}
               isLiveSession={false}
               preContent={null}
               handle={replicaHandle}
+              attachmentHostId={replicaHostId}
               node={{
                 id: node.chatId,
                 instanceId: node.instanceId,
@@ -820,7 +956,9 @@ function PublishedChatCopyTile(props: CopyReaderProps): ReactNode {
               tileId={props.tileId}
               isActive={props.isActive}
               currentEpicId={props.epicId}
-              restingSandbox={wakeOf(owner.sandbox)}
+              restingSandbox={boxSandboxOf(owner.sandbox)}
+              onStartSandbox={owner.startSandbox}
+              sandboxLine={owner.sandbox.line}
               readOnlyNotice={copyReadOnlyNotice(
                 owner,
                 replicaChatLockReason({
@@ -832,7 +970,6 @@ function PublishedChatCopyTile(props: CopyReaderProps): ReactNode {
             />
           </PublishedFeedbackDraftContext>
         </PublishedSandboxStateLine>
-        <ChatSandboxFooter line={owner.sandbox.line} />
       </div>
     );
   }
@@ -878,10 +1015,12 @@ function PublishedChatCopyTile(props: CopyReaderProps): ReactNode {
           epicId={props.epicId}
           tabId={props.viewTabId}
           owner={owner}
+          sourceListing={cloneListing}
         >
           <PublishedFeedbackDraftContext value={publishedFeedbackDraft(owner)}>
             <ChatTileSessionView
-              cloudChat={matchingCloudChat ?? undefined}
+              cloudChat={cloneListing ?? matchingCloudChat ?? undefined}
+              onRetryPublishedRead={refreshPublishedRead}
               ownerHostId={node.ownerHostId}
               ownerUserId={node.ownerUserId}
               isLiveSession={false}
@@ -896,7 +1035,9 @@ function PublishedChatCopyTile(props: CopyReaderProps): ReactNode {
               tileId={props.tileId}
               isActive={props.isActive}
               currentEpicId={props.epicId}
-              restingSandbox={wakeOf(owner.sandbox)}
+              restingSandbox={boxSandboxOf(owner.sandbox)}
+              onStartSandbox={owner.startSandbox}
+              sandboxLine={owner.sandbox.line}
               readOnlyNotice={copyReadOnlyNotice(
                 owner,
                 publishedChatLockReason({
@@ -913,7 +1054,6 @@ function PublishedChatCopyTile(props: CopyReaderProps): ReactNode {
           </PublishedFeedbackDraftContext>
         </PublishedSandboxStateLine>
       </PublishedChatSourceProvider>
-      <ChatSandboxFooter line={owner.sandbox.line} />
     </div>
   );
 }
@@ -938,12 +1078,30 @@ function useAppliedPublishedCopy(input: {
   readonly conversion: PublishedChatConversion | null;
   readonly epicId: string;
   readonly node: PublishedChatTileRef;
+  readonly matchingCloudChat: CloudChatSummary | null;
+  readonly cloudAuthorized: boolean;
+  readonly viewerGeneration: number;
 }): AppliedPublishedCopy | null {
-  const { state, conversion, epicId, node } = input;
+  const {
+    state,
+    conversion,
+    epicId,
+    node,
+    matchingCloudChat,
+    cloudAuthorized,
+    viewerGeneration,
+  } = input;
   const [appliedStore] = useState(() =>
     createStore<AppliedPublishedCopy | null>(() => null),
   );
   const applied = useStore(appliedStore);
+  useLayoutEffect(() => {
+    if (cloudAuthorized) return;
+    const displayed = appliedStore.getState();
+    if (displayed?.cloneListing) {
+      appliedStore.setState({ ...displayed, cloneListing: null });
+    }
+  }, [appliedStore, cloudAuthorized]);
   useEffect(() => {
     if (state.kind !== "ready" || conversion === null) return;
     const row = state.read.chat;
@@ -972,6 +1130,10 @@ function useAppliedPublishedCopy(input: {
     }
     appliedStore.setState({
       handle,
+      cloneListing:
+        cloudAuthorized && matchingCloudChat !== null
+          ? { summary: matchingCloudChat, viewerGeneration }
+          : null,
       publishedAt: row.publishedAt ?? null,
       fidelityNotice: state.fidelityNotice,
       unreadableCount: conversion.unreadableCount,
@@ -984,6 +1146,9 @@ function useAppliedPublishedCopy(input: {
     node.chatId,
     node.ownerUserId,
     node.name,
+    matchingCloudChat,
+    cloudAuthorized,
+    viewerGeneration,
   ]);
   return applied;
 }
@@ -1076,6 +1241,7 @@ function PublishedChatDeadTileBanner(props: {
   readonly epicId: string;
   readonly tabId: string;
   readonly owner: PublishedChatOwner;
+  readonly sourceListing: CloudChatSummary | null;
   readonly showsPublishedCopy: boolean;
 }): ReactNode {
   const { sandbox, reachability, hostName } = props.owner;
@@ -1093,6 +1259,7 @@ function PublishedChatDeadTileBanner(props: {
       showsPublishedCopy={props.showsPublishedCopy}
       testId={`published-chat-dead-tile-${props.node.chatId}`}
       sourceOwnerUserId={props.node.ownerUserId}
+      publishedSourceListing={props.sourceListing}
     />
   );
 }

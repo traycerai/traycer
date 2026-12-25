@@ -1,8 +1,14 @@
 import {
+  matchQuery,
   MutationCache,
   type MutationCacheNotifyEvent,
+  notifyManager,
+  type Query,
   QueryCache,
   QueryClient,
+  type InvalidateOptions,
+  type InvalidateQueryFilters,
+  type QueryFilters,
   type QueryKey,
 } from "@tanstack/react-query";
 import {
@@ -18,11 +24,18 @@ import {
 } from "@/lib/logger";
 import { CloudEpicTasksRequestContextTimeoutError } from "@/lib/cloud-epic-tasks-query/request-context-timeout-error";
 import { CloudEpicTasksVerdictWithdrawnError } from "@/lib/cloud-epic-tasks-query/verdict-withdrawn-error";
+import { UnsupportedHistoryFilterError } from "@/lib/cloud-epic-tasks-query/environment-filter-admission";
 import { lastingHostRefusal } from "@/lib/host/lasting-host-refusal";
 import { installTaskIndicatorChatsGapRule } from "@/lib/notifications/notification-indicator-cache";
 import { installConditionPollEpisodeCoordinator } from "@/lib/query/condition-poll-episode-coordinator";
 import { hashAppQueryKey } from "@/lib/query/query-key-hash";
 import { worktreeQuerySuccessOrderFor } from "@/lib/worktree/worktree-query-success-order";
+import {
+  isModelCatalogQuery,
+  markModelCatalogInvalidationsTracked,
+  noteModelCatalogInvalidation,
+} from "@/lib/query/model-catalog-invalidation";
+import { hostQueryKeys } from "@/lib/query-keys/host-query-keys";
 
 const SAFE_QUERY_KEY_MARKERS = new Set([
   "auth",
@@ -32,6 +45,32 @@ const SAFE_QUERY_KEY_MARKERS = new Set([
   "listChangedFiles",
   "fileDiff",
 ]);
+
+class AppQueryCache extends QueryCache {
+  /**
+   * TanStack answers an exact key by hashing it again for every query in the
+   * cache. Every query here is filed under `hashAppQueryKey`, so one lookup
+   * finds the only query that can match.
+   */
+  override findAll(filters: QueryFilters | undefined): Query[] {
+    if (filters?.exact !== true || filters.queryKey === undefined)
+      return super.findAll(filters);
+    const query = this.get(hashAppQueryKey(filters.queryKey));
+    return query !== undefined && matchQuery(filters, query) ? [query] : [];
+  }
+
+  override find<TQueryFnData, TError, TData>(
+    filters: QueryFilters & { readonly queryKey: QueryKey },
+  ): Query<TQueryFnData, TError, TData> | undefined {
+    if (filters.exact === false) return super.find(filters);
+    const query = this.get<TQueryFnData, TError, TData>(
+      hashAppQueryKey(filters.queryKey),
+    );
+    return query !== undefined && matchQuery({ ...filters, exact: true }, query)
+      ? query
+      : undefined;
+  }
+}
 
 class AppMutationCache extends MutationCache {
   override notify(event: MutationCacheNotifyEvent): void {
@@ -47,6 +86,45 @@ class AppMutationCache extends MutationCache {
   }
 }
 
+class AppQueryClient extends QueryClient {
+  override invalidateQueries<Key extends QueryKey = QueryKey>(
+    filters: InvalidateQueryFilters<Key> | undefined,
+    options: InvalidateOptions | undefined,
+  ): Promise<void> {
+    const key = filters?.queryKey ?? [];
+    if (key.length > 0 && key[0] !== "host")
+      return super.invalidateQueries(filters, options);
+    if (
+      key.length > 2 &&
+      !hostQueryKeys.matchesMethodOnAnyHost(key, "agent.gui.listModels")
+    )
+      return super.invalidateQueries(filters, options);
+
+    // Count even repeated invalidations. The refetch pass can select a
+    // different set, so only the base invalidation pass tracks generations.
+    const matches = filters?.predicate;
+    return notifyManager.batch(() => {
+      const invalidated = super.invalidateQueries(
+        {
+          ...filters,
+          refetchType: "none",
+          predicate: (query) => {
+            if (matches !== undefined && !matches(query)) return false;
+            if (isModelCatalogQuery(query)) noteModelCatalogInvalidation(query);
+            return true;
+          },
+        },
+        options,
+      );
+      if (filters?.refetchType === "none") return invalidated;
+      return this.refetchQueries(
+        { ...filters, type: filters?.refetchType ?? filters?.type ?? "active" },
+        options,
+      );
+    });
+  }
+}
+
 /**
  * Builds a `QueryClient` with the app's production configuration. Exported
  * (rather than only the singleton below) so integration tests can run against
@@ -56,8 +134,8 @@ class AppMutationCache extends MutationCache {
  * different behavior than production.
  */
 export function createAppQueryClient(): QueryClient {
-  const client = new QueryClient({
-    queryCache: new QueryCache({
+  const client = new AppQueryClient({
+    queryCache: new AppQueryCache({
       onError: (error, query) => {
         appLogger.warn("[query] request failed", {
           queryKey: summarizeQueryKey(query.queryKey),
@@ -97,6 +175,7 @@ export function createAppQueryClient(): QueryClient {
           !(error instanceof RetryableTransportError) &&
           !(error instanceof CloudEpicTasksRequestContextTimeoutError) &&
           !(error instanceof CloudEpicTasksVerdictWithdrawnError) &&
+          !(error instanceof UnsupportedHistoryFilterError) &&
           failureCount < 1,
         refetchOnWindowFocus: false,
         refetchOnReconnect: false,
@@ -121,6 +200,7 @@ export function createAppQueryClient(): QueryClient {
       },
     },
   });
+  markModelCatalogInvalidationsTracked(client);
   worktreeQuerySuccessOrderFor(client);
   installConditionPollEpisodeCoordinator(client);
   installTaskIndicatorChatsGapRule(client);
@@ -142,9 +222,8 @@ export const queryClient = createAppQueryClient();
  * The split is by error TYPE, because the two kinds have different AUTHORS:
  *
  * - `HostRpcError` is host-authored diagnostic text and the thing support
- *   reports actually need. Logged in full, plus the structured `code` /
- *   `method` / `requestId` the message does not carry and which were dropped
- *   entirely.
+ *   reports actually need. Logged in full, with the structured `code` /
+ *   `method` / `requestId` the message does not carry.
  * - Everything else reaching these callbacks is app-authored and can quote the
  *   USER. `use-epic-export-artifacts-mutation` throws
  *   `"<artifact.title>" is still loading.`, and SIX hooks feeding this cache
@@ -159,24 +238,18 @@ export const queryClient = createAppQueryClient();
  * request-derived text, so do not cite it as though it made arbitrary text
  * safe. What justifies the full message is the destination: it lands in a LOCAL
  * log file (`console.warn` -> the desktop shell's `console-message` handler ->
- * `traycer-desktop.log`) with no telemetry sink, and the support bundle that
- * log feeds already tails the HOST's own log verbatim (`diagnostics.logs.tail`),
- * which carries absolute paths by construction. A new sink for these logs
- * (telemetry, auto-upload) invalidates that, and this call site must be
- * revisited with it.
+ * `traycer-desktop.log`), and the support bundle that log feeds already tails
+ * the HOST's own log verbatim (`diagnostics.logs.tail`), which carries absolute
+ * paths by construction. Crash reports record the same console line, and each
+ * shell drops a host's message there before the line is kept
+ * (`clients/shared/platform/console-breadcrumb.ts`,
+ * `clients/mobile/src/report-egress.ts`). A new sink for these logs (telemetry,
+ * auto-upload) must drop it too.
  */
 function describeRequestError(error: unknown): AppLogFields {
-  if (!(error instanceof HostRpcError)) {
-    return describeLogErrorSummary(error);
-  }
-  // Structured attribution the message text does not carry, and which was
-  // previously dropped entirely.
-  return {
-    ...describeLogError(error),
-    code: error.code,
-    method: error.method,
-    requestId: error.requestId,
-  };
+  return error instanceof HostRpcError
+    ? describeLogError(error)
+    : describeLogErrorSummary(error);
 }
 
 function summarizeQueryKey(queryKey: QueryKey): AppLogValue {

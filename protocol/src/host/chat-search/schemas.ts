@@ -1,5 +1,7 @@
 import { z } from "zod";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
+import { chatAppearanceSchema } from "@traycer/protocol/host/epic/chat-appearance";
+import { chatKindSchema } from "@traycer/protocol/host/bot/schemas";
 
 /**
  * Host <-> client wire shapes for `chat.search`: full-text search over the
@@ -9,8 +11,10 @@ import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
  *
  * `chatMatches` holds chats whose TITLE matches; `messageMatches` holds chats
  * whose message text matches. The client draws the divider between them from
- * the structure rather than inferring it, and a chat never appears in both: a
- * title match carries `messageMatchCount` instead of being repeated below.
+ * the structure rather than inferring it. A request that asks for both lists
+ * gets each chat in one: a title match carries `messageMatchCount` instead of
+ * being repeated below. A request for the messages alone (`1.2`) gets every
+ * chat whose text matches, whatever its title.
  *
  * ## Owner rows only
  *
@@ -132,9 +136,15 @@ export const chatSearchRequestSchema = lazySchema(() =>
     harness: z.string().min(1).nullable(),
     mode: chatSearchModeSchema,
     chatCursor: cursorSchema,
-    chatLimit: pageSizeSchema,
+    /** `null` (`1.2`) leaves the list out: it comes back empty, no cursor. */
+    chatLimit: pageSizeSchema.nullable(),
+    /**
+     * A page goes on as the first one began: it leaves out the chats whose
+     * title matches exactly when the first page did.
+     */
     messageCursor: cursorSchema,
-    messageLimit: pageSizeSchema,
+    /** `null` (`1.2`) as above; title matches are still counted. */
+    messageLimit: pageSizeSchema.nullable(),
   }),
 );
 export type ChatSearchRequest = z.infer<typeof chatSearchRequestSchema>;
@@ -164,6 +174,26 @@ export const chatSearchLifecycleStateSchema = lazySchema(() =>
   z.enum(["active", "archived"]),
 );
 
+/**
+ * What a match's chat is, for a client that has not opened its task (`1.3`):
+ * its kind, and the bot it belongs to - itself for a bot, the bot a thread is
+ * of. `bot` is null when the host does not hold that bot for the same owner.
+ */
+export const chatSearchChatMarkSchema = lazySchema(() =>
+  z.object({
+    chatKind: chatKindSchema,
+    bot: z
+      .object({
+        chatId: z.string(),
+        title: z.string(),
+        /** Null for the mascot drawn from its chat id. */
+        appearance: chatAppearanceSchema.nullable(),
+      })
+      .nullable(),
+  }),
+);
+export type ChatSearchChatMark = z.infer<typeof chatSearchChatMarkSchema>;
+
 /** The chat a group belongs to; `(epicId, ownerUserId, chatId)` is its key. */
 const chatSearchChatFields = {
   epicId: lazySchema(() => z.string()),
@@ -172,6 +202,8 @@ const chatSearchChatFields = {
   title: lazySchema(() => z.string()),
   lifecycleState: chatSearchLifecycleStateSchema,
   updatedAt: lazySchema(() => z.number()),
+  /** Null for a chat whose kind was never stated, or that is not marked yet. */
+  mark: lazySchema(() => chatSearchChatMarkSchema.nullable()),
 };
 
 export const chatSearchMessageHitSchema = lazySchema(() =>
@@ -229,13 +261,32 @@ export const chatSearchResponseSchema = lazySchema(() =>
 export type ChatSearchResponse = z.infer<typeof chatSearchResponseSchema>;
 
 /**
+ * The answer up to `chat.search@1.2`, whose matches do not say what kind of
+ * chat they are in.
+ */
+export const chatSearchResponseSchemaV12 = lazySchema(() =>
+  chatSearchResponseSchema.extend({
+    chatMatches: z.array(chatSearchChatMatchSchema.omit({ mark: true })),
+    messageMatches: z.array(chatSearchMessageMatchSchema.omit({ mark: true })),
+  }),
+);
+
+/** `chat.search@1.1`: every request asks for both lists. */
+export const chatSearchRequestSchemaV11 = lazySchema(() =>
+  chatSearchRequestSchema.extend({
+    chatLimit: pageSizeSchema,
+    messageLimit: pageSizeSchema,
+  }),
+);
+
+/**
  * `chat.search@1.0`: the request and the answer with the tiers and role
  * filters 1.0 names, before `reply` and `person`. A 1.0 request cannot name
  * `reply`, and the default corpus does not hold it, so a host never has a
  * `reply` hit to send a 1.0 caller.
  */
 export const chatSearchRequestSchemaV10 = lazySchema(() =>
-  chatSearchRequestSchema.extend({
+  chatSearchRequestSchemaV11.extend({
     tiers: z.array(chatSearchTierSchemaV10).min(1).nullable(),
     roleFilter: chatSearchRoleFilterSchemaV10,
   }),
@@ -246,9 +297,9 @@ const chatSearchMessageHitSchemaV10 = lazySchema(() =>
 );
 
 export const chatSearchResponseSchemaV10 = lazySchema(() =>
-  chatSearchResponseSchema.extend({
+  chatSearchResponseSchemaV12.extend({
     messageMatches: z.array(
-      chatSearchMessageMatchSchema.extend({
+      chatSearchMessageMatchSchema.omit({ mark: true }).extend({
         best: chatSearchMessageHitSchemaV10,
         messages: z.array(chatSearchMessageHitSchemaV10),
       }),

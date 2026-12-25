@@ -4,7 +4,7 @@
  * does not make it the person's. The real tab over a real open-epic store.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { useState, type ReactNode } from "react";
+import { useMemo, useState, type ReactNode } from "react";
 import { act, cleanup, render, screen } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
@@ -52,6 +52,7 @@ vi.mock("@/lib/host", async (importOriginal) => ({
 vi.mock("@/hooks/host/use-older-host-update", () => ({
   useOlderHostUpdate: () => ({
     update: () => undefined,
+    stopWork: null,
     pending: false,
     writable: true,
     remotePending: false,
@@ -79,6 +80,7 @@ const HOST = "host-a";
 const ME = "user-me";
 const OTHER = "user-other";
 const TAB = "tab-1";
+let origins: Readonly<Record<string, string>> = {};
 
 function profile(userId: string | null): void {
   useAuthStore.setState({
@@ -134,19 +136,35 @@ function setStarters(starters: Readonly<Record<string, string>>): void {
 }
 
 const STARTERS = {
-  [chatRecordKey(ME, "started")]: ME,
-  [chatRecordKey(ME, "replied")]: OTHER,
-  [chatRecordKey(ME, "system")]: "system",
+  [chatRecordKey(ME, HOST, "started")]: ME,
+  [chatRecordKey(ME, HOST, "replied")]: OTHER,
+  [chatRecordKey(ME, HOST, "system")]: "system",
 };
 
 function BotsTab() {
   const bots = useOpenTaskBots(EPIC_ID);
+  const displayBots = useMemo(
+    () =>
+      Object.keys(origins).length === 0
+        ? bots
+        : bots.map((bot) => ({
+            ...bot,
+            threads: bot.threads.map((item) => ({
+              ...item,
+              chat: {
+                ...item.chat,
+                originThreadId: origins[item.chat.id] ?? null,
+              },
+            })),
+          })),
+    [bots],
+  );
   return (
     <TaskPanelBotsTab
       epicId={EPIC_ID}
       tabId={TAB}
       sessionHostId={HOST}
-      bots={bots}
+      bots={displayBots}
       frontBotId={null}
     />
   );
@@ -190,12 +208,24 @@ function listed(title: string): boolean {
   return screen.queryByText(title) !== null;
 }
 
+function threadPlace(row: HTMLElement): HTMLElement {
+  for (
+    let element = row.parentElement;
+    element !== null;
+    element = element.parentElement
+  ) {
+    if (element.classList.contains("ms-5.5")) return element;
+  }
+  throw new Error("no thread placement wrapper");
+}
+
 beforeEach(() => {
   taskPanelLayout.reset();
   profile(null);
   useThreadReadStore.setState({ byViewer: {}, byChatId: {} });
   profile(ME);
   useTaskPanelStore.setState({ threadFilterByTabId: {} });
+  origins = {};
   warmTask(STARTERS);
   // The person replied in the teammate's thread: an earlier version stored
   // that as following it.
@@ -226,7 +256,7 @@ describe("the threads under each bot in the Bots tab", () => {
     const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
     if (handle === null) throw new Error(`${EPIC_ID} is not warm`);
     const chats = handle.store.getState().chats;
-    setStarters({ ...STARTERS, [chatRecordKey(ME, "started")]: OTHER });
+    setStarters({ ...STARTERS, [chatRecordKey(ME, HOST, "started")]: OTHER });
     expect(handle.store.getState().chats).toBe(chats);
     expect(listed("Started by me")).toBe(false);
     setStarters({});
@@ -242,9 +272,9 @@ describe("the threads under each bot in the Bots tab", () => {
 
   it("lists every thread under All threads and keeps a bot row listed even with no thread shown", () => {
     setStarters({
-      [chatRecordKey(ME, "started")]: OTHER,
-      [chatRecordKey(ME, "replied")]: OTHER,
-      [chatRecordKey(ME, "system")]: "system",
+      [chatRecordKey(ME, HOST, "started")]: OTHER,
+      [chatRecordKey(ME, HOST, "replied")]: OTHER,
+      [chatRecordKey(ME, HOST, "system")]: "system",
     });
     renderBotsTab();
 
@@ -261,5 +291,14 @@ describe("the threads under each bot in the Bots tab", () => {
     expect(listed("Started by me")).toBe(true);
     expect(listed("Replied in, started by a teammate")).toBe(true);
     expect(listed("Started by the system")).toBe(true);
+  });
+
+  it("puts a person's thread under the bot when My threads hides its source", () => {
+    origins = { started: "replied" };
+    renderBotsTab();
+
+    const child = screen.getByTestId("task-panel-thread-row");
+    expect(child.getAttribute("data-sidebar-node-id")).toBe("started");
+    expect(threadPlace(child).getAttribute("style")).toBeNull();
   });
 });

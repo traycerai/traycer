@@ -78,13 +78,24 @@ const buttonVariants = cva(
         // taking the popover case from 1.000 - identical to the surface - up
         // to a visible 1.087. The `dark:*-input/*` fills stay: `--input`
         // never collapses.
-        outline: `border-border bg-background hover:bg-foreground/5 hover:text-foreground active:press-scrim dark:border-input dark:bg-input/30 dark:hover:bg-input/50 ${ON_STATE}`,
+        //
+        // Soft-disabled (`aria-disabled`, which keeps it focusable for the
+        // tooltip that says why), it keeps its resting fill under the
+        // pointer, so it reads as off rather than as something to press;
+        // keyboard focus still draws its ring. The attribute outranks the
+        // hover fill, and the `dark:` twin outranks the dark one.
+        outline: `border-border bg-background hover:bg-foreground/5 hover:text-foreground active:press-scrim dark:border-input dark:bg-input/30 dark:hover:bg-input/50 aria-disabled:hover:bg-background dark:aria-disabled:hover:bg-input/30 ${ON_STATE}`,
         // `outline`'s border with a translucent fill: a clickable ROW sitting
         // over other rows scrolling underneath it (session import's
         // already-imported task), where `outline`'s opaque `bg-background`
         // would occlude them. A row naming what is open beside it
         // (`aria-current`) takes the on state too.
         "card-row": `border-border bg-background/60 hover:bg-foreground/5 hover:text-foreground active:press-scrim dark:border-input dark:bg-input/30 dark:hover:bg-input/50 ${ON_STATE} aria-[current=true]:border-foreground/20 aria-[current=true]:bg-foreground/8 aria-[current=true]:text-foreground dark:aria-[current=true]:bg-foreground/15`,
+        // A list row naming what is open beside it (`aria-current`), drawn on
+        // only where the two share the width (`@2xl`): on a narrow page the
+        // list stands alone, with nothing open.
+        "pane-row":
+          "hover:bg-foreground/5 hover:text-foreground active:press-scrim @2xl:aria-[current=true]:bg-foreground/8 @2xl:aria-[current=true]:text-foreground dark:@2xl:aria-[current=true]:bg-foreground/15",
         secondary:
           "bg-secondary text-secondary-foreground hover:bg-secondary/80 active:press-scrim aria-expanded:bg-secondary aria-expanded:text-secondary-foreground",
         // Same two weights as `outline` above, and for the same reason: the
@@ -94,6 +105,9 @@ const buttonVariants = cva(
         // needing a `dark:` twin, and hover stays quieter than the pressed
         // and expanded states exactly as it was.
         ghost: `hover:bg-foreground/5 hover:text-foreground active:press-scrim ${ON_STATE}`,
+        // `ghost` for a menu row that opens a place: the row of the place the
+        // person is in (`aria-current="page"`) takes the on state.
+        "nav-row": `hover:bg-foreground/5 hover:text-foreground active:press-scrim aria-[current=page]:bg-foreground/8 aria-[current=page]:text-foreground dark:aria-[current=page]:bg-foreground/15`,
         // `ghost` with a quiet label: the toolbar / row-action button that
         // recedes until you point at it. This was written out at ~150 call
         // sites as `variant="ghost" className="text-muted-foreground
@@ -159,6 +173,30 @@ const buttonVariants = cva(
         // hover underline says it can be followed.
         "plain-link":
           "text-current underline-offset-4 hover:underline active:underline",
+        // A small action beside a field's label or its problem: quiet next to
+        // what it belongs to, and underlined at rest, because nothing else
+        // there says it can be pressed.
+        "quiet-link":
+          "font-normal text-muted-foreground underline underline-offset-3 hover:text-foreground",
+        // `plain-link` in a list of names and figures, at the list's own
+        // weight. A finger has no hover to find it by, so touch keeps the
+        // underline at rest.
+        "name-link":
+          "font-normal text-current underline-offset-4 decoration-foreground/35 hover:underline focus-visible:underline active:underline pointer-coarse:underline",
+        // `name-link` for the one thing a list or card is about: a work
+        // item's title, a count that opens what it counts. Underlined at rest
+        // on every pointer.
+        underlined:
+          "font-normal text-current underline decoration-foreground/35 underline-offset-4 hover:decoration-current",
+        // A word of a heading that changes what is under it (a chart's "Cost
+        // per day by harness"): the heading's own weight, underlined at rest.
+        "title-word":
+          "text-current underline decoration-foreground/35 underline-offset-4 hover:decoration-current aria-expanded:decoration-current",
+        // The `warning` status pill as a control: a count that needs someone
+        // and opens what it counts. Quiet neighbours are what make it stand
+        // out, so nothing else on its surface takes a fill.
+        warning:
+          "border-warning/30 bg-warning/10 text-warning-foreground hover:bg-warning/20 active:press-scrim",
       },
       size: {
         default: DEFAULT_BUTTON_SIZE,
@@ -172,6 +210,9 @@ const buttonVariants = cva(
         // A filter chip in a short row of them, at body weight: one choice of
         // a toggle group over the list beneath it.
         pill: "h-6 gap-1 rounded-full px-2.5 text-ui-xs font-normal",
+        // `pill` for a finger: one chip of a row that scrolls sideways, cut
+        // short rather than filling the screen with one long name.
+        chip: "h-8.5 max-w-60 gap-1.5 rounded-full px-3 text-ui-sm font-normal",
         // An icon that opens into words beside it (the chat's view eye):
         // round at rest, a pill while the words show. No gap, because the
         // words' own margin opens the space and animates with them.
@@ -187,6 +228,9 @@ const buttonVariants = cva(
         inline: "h-auto gap-1 p-0",
         "inline-xs":
           "h-auto gap-1 p-0 text-ui-xs [&_svg:not([class*='size-'])]:size-3",
+        // A `quiet-link` beside a field's label or line. The padding above and
+        // below is the room to press it.
+        "field-link": "h-auto gap-1 px-0 py-1 text-[0.8125rem]/4.75",
         // `inline-xs` for a label that is a SENTENCE: a transcript notice's
         // title-and-message toggle, which must wrap on a narrow tile rather
         // than run off it. Body weight and start-aligned, because it reads as
@@ -197,13 +241,11 @@ const buttonVariants = cva(
         // at the tile's edge instead of running past it.
         "inline-xs-wrap":
           "h-auto min-w-0 max-w-full shrink gap-1 p-0 text-left text-ui-xs font-normal whitespace-normal [&_svg:not([class*='size-'])]:size-3",
+        // `inline` for a card's headline number, which opens what it counts.
+        "inline-figure": "h-auto p-0 text-title-lg font-semibold tabular-nums",
         icon: "size-8",
         "icon-xs":
           "size-6 rounded-sm in-data-[slot=button-group]:rounded-md [&_svg:not([class*='size-'])]:size-3",
-        // A bubble's actions in a bot's conversation, on a pill that sits on
-        // the bubble's edge within its inset and the 8px gap under it.
-        "icon-2xs":
-          "size-5 rounded-sm in-data-[slot=button-group]:rounded-md [&_svg:not([class*='size-'])]:size-3",
         "icon-sm": "size-7 rounded-sm in-data-[slot=button-group]:rounded-md",
         // `icon-xs` in a tree row a finger uses: the 24px box stays, and its
         // hit area reaches 6px to each side, the room it has beside the row's
@@ -242,6 +284,9 @@ const buttonVariants = cva(
         // fixed height.
         "card-row":
           "h-auto min-w-0 justify-start gap-3 rounded-xl px-4 py-3 text-left",
+        // The last row of a table of fields, which adds one more.
+        "table-foot":
+          "h-auto w-full justify-start rounded-none px-2.5 py-2 text-[0.8125rem]/4.75 focus-visible:ring-inset",
         // `card-row` drawn as a chip under a message: the thread a bot's
         // conversation opened from it, two short lines in a tighter box.
         "thread-chip":
@@ -262,12 +307,33 @@ const buttonVariants = cva(
         // exactly as the static chip wraps.
         "route-chip":
           "h-auto min-h-7 min-w-0 max-w-full shrink flex-wrap justify-start gap-1.5 rounded-lg px-2.5 py-1 text-left text-ui-sm font-normal whitespace-normal has-data-[icon=inline-end]:pr-2 [&_svg:not([class*='size-'])]:size-3.5",
+        // A quiet activity row of a conversation, as the Detailed view's
+        // activity rows are drawn (`chat/segments/segment-row.tsx`): a muted
+        // one-line label at the text size of its neighbours, left-aligned and
+        // no taller than its line. The bot view's lines lay one under their
+        // words, so it is their hover and their click.
+        "activity-row":
+          "h-auto min-w-0 max-w-full shrink justify-start gap-2 rounded-sm px-1 py-1 text-left text-ui-sm font-normal",
+        // How many things a list row holds, opening them under it: `default`
+        // that gives its padding back to the row's text in a narrow list.
+        "row-count": cn(DEFAULT_BUTTON_SIZE, "@max-[560px]:px-1.5"),
         // A multiline disclosure spanning one row of a divided settings list.
         "disclosure-row":
           "h-auto min-h-11 min-w-0 items-start justify-start gap-3 rounded-none px-4 py-4 text-left whitespace-normal",
+        // One action row of a phone bottom sheet: comfortable touch height,
+        // centred label, and an inset keyboard ring that never clips at edges.
+        "sheet-row":
+          "h-auto min-h-12 min-w-0 items-center justify-start gap-3 rounded-none px-5 py-3 text-left text-ui font-normal whitespace-normal focus-visible:ring-inset",
         // Text actions that must remain comfortable to tap on a phone.
         touch:
           "h-auto min-h-11 min-w-0 max-w-full gap-1.5 px-2 py-2 text-ui-xs whitespace-normal",
+        // One action inside a phone's floating Material selection pill.
+        "touch-pill":
+          "h-auto min-h-10 min-w-0 max-w-full gap-1.5 rounded-full px-3.5 py-1.5 text-ui-sm font-normal whitespace-normal",
+        // One action inside iOS's floating selection capsule: 44px touch
+        // target with rounded-full ends and Safari-proportioned label padding.
+        "touch-callout":
+          "h-auto min-h-11 min-w-0 max-w-full gap-1.5 rounded-full px-3.5 py-2 text-ui-sm font-normal whitespace-normal",
       },
     },
     defaultVariants: {

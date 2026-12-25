@@ -7,6 +7,7 @@ import {
 import { useAuthStore } from "@/stores/auth/auth-store";
 import type { OpenedStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import {
+  answerListUnchanged,
   allAbsent,
   createLookupHost,
   LOOKUP_VIEWER,
@@ -54,7 +55,7 @@ function rowFor(chatId: string, title: string): LookupReply {
 beforeEach(() => {
   signInLookupViewer(LOOKUP_VIEWER);
   session = openLookupSession();
-  host = createLookupHost(13, LOOKUP_VIEWER);
+  host = createLookupHost(17, LOOKUP_VIEWER);
 });
 
 afterEach(() => {
@@ -77,7 +78,7 @@ describe("a reply to a read by id", () => {
     signInLookupViewer("user-b");
     ensureChatsHeld(session.store, ["a"]);
     late.release[0](rowFor("a", "late"));
-    const switched = createLookupHost(13, "user-b");
+    const switched = createLookupHost(17, "user-b");
     switched.answer = allAbsent;
     attach(switched);
 
@@ -91,7 +92,7 @@ describe("a reply to a read by id", () => {
     host.transport.client?.setRequestContext(requestContextFor("someone-else"));
     attach(host);
     ensureChatsHeld(session.store, ["a"]);
-    const sender = createLookupHost(13, LOOKUP_VIEWER);
+    const sender = createLookupHost(17, LOOKUP_VIEWER);
     sender.answer = allAbsent;
     attach(sender);
 
@@ -113,7 +114,7 @@ describe("a reply to a read by id", () => {
     host.transport.client?.setRequestContext(requestContextFor("someone-else"));
     await vi.advanceTimersByTimeAsync(31_000);
     expect(host.requests).toEqual([["a"]]);
-    const sender = createLookupHost(13, LOOKUP_VIEWER);
+    const sender = createLookupHost(17, LOOKUP_VIEWER);
     sender.answer = allAbsent;
     attach(sender);
     await vi.advanceTimersByTimeAsync(0);
@@ -165,12 +166,14 @@ describe("a reply to a read by id", () => {
 describe("a reply to a read by id that a stream write overtook", () => {
   /** A stream upsert for `chatId`, which moves what the task lists for it. */
   function streamUpsert(chatId: string): void {
-    session.store.getState().applyChatRecordRefDelta(
-      {
-        kind: "upsert",
-        epicId: session.store.getState().epicId,
-        record: lookupRow(chatId, {}),
-      },
+    session.store.getState().applyChatRecordRefDeltas(
+      [
+        {
+          kind: "upsert",
+          epicId: session.store.getState().epicId,
+          record: lookupRow(chatId, {}),
+        },
+      ],
       LOOKUP_VIEWER,
     );
   }
@@ -217,6 +220,8 @@ describe("a reply to a read by id that a stream write overtook", () => {
       title: "x",
       publicId: null,
       pendingMove: false,
+      ownerEpoch: 0,
+      runSettingsSummary: null,
     });
     session.store
       .getState()
@@ -247,6 +252,8 @@ describe("a reply to a read by id that a stream write overtook", () => {
           title: "x",
           publicId: null,
           pendingMove: false,
+          ownerEpoch: 0,
+          runSettingsSummary: null,
         },
       ],
       null,
@@ -390,6 +397,8 @@ describe("a reply to a read by id that a stream write overtook", () => {
           title: "x",
           publicId: null,
           pendingMove: false,
+          ownerEpoch: 0,
+          runSettingsSummary: null,
         },
       ],
       null,
@@ -580,7 +589,7 @@ describe("a reply to a read by id that a stream write overtook", () => {
     ensureChatsHeld(session.store, ["x"]);
     await expect.poll(() => host.requests).toEqual([["x"]]);
     await answerSettled();
-    const other = createLookupHost(13, LOOKUP_VIEWER);
+    const other = createLookupHost(17, LOOKUP_VIEWER);
     other.answer = allAbsent;
     attach(other);
 
@@ -669,7 +678,7 @@ describe("a read by id when the session that sends it is replaced", () => {
     attach(host);
     ensureChatsHeld(session.store, ["a"]);
     await expect.poll(() => late.release.length).toBe(1);
-    const replacement = createLookupHost(13, LOOKUP_VIEWER);
+    const replacement = createLookupHost(17, LOOKUP_VIEWER);
     replacement.answer = () => rowFor("a", "from the new sender");
 
     attach(replacement);
@@ -694,7 +703,7 @@ describe("a read by id when the session that sends it is replaced", () => {
     ensureChatsHeld(session.store, ["a"]);
     await vi.advanceTimersByTimeAsync(0);
     expect(host.requests).toEqual([["a"]]);
-    const replacement = createLookupHost(13, LOOKUP_VIEWER);
+    const replacement = createLookupHost(17, LOOKUP_VIEWER);
     replacement.answer = allAbsent;
 
     attach(replacement);
@@ -719,7 +728,7 @@ describe("a read by id that failed every attempt", () => {
     await vi.advanceTimersByTimeAsync(31_000);
     await vi.advanceTimersByTimeAsync(31_000);
     expect(host.requests).toEqual([["a"], ["a"], ["a"]]);
-    const replacement = createLookupHost(13, LOOKUP_VIEWER);
+    const replacement = createLookupHost(17, LOOKUP_VIEWER);
     replacement.answer = allAbsent;
     attach(replacement);
 
@@ -749,11 +758,8 @@ describe("a read by id in backoff when its walk is no longer wanted", () => {
     ensureChatsHeld(session.store, ["t"]);
     await vi.advanceTimersByTimeAsync(0);
     expect(host.requests).toEqual([["t"], ["p"]]);
-    session.store.setState({
-      chatRecordListAnswerSequence:
-        session.store.getState().chatRecordListAnswerSequence + 1,
-    });
-    const replacement = createLookupHost(13, LOOKUP_VIEWER);
+    answerListUnchanged(session.store);
+    const replacement = createLookupHost(17, LOOKUP_VIEWER);
     replacement.answer = allAbsent;
 
     attach(replacement);
@@ -789,10 +795,7 @@ describe("reads by id past one batch", () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(host.requests).toHaveLength(4);
 
-    session.store.setState({
-      chatRecordListAnswerSequence:
-        session.store.getState().chatRecordListAnswerSequence + 1,
-    });
+    answerListUnchanged(session.store);
     ensureChatsHeld(session.store, ids);
     await vi.advanceTimersByTimeAsync(0);
     expect(host.requests[4]).toEqual(ids.slice(0, 50));
@@ -811,15 +814,12 @@ describe("a lasting refusal of a read by id", () => {
     await vi.advanceTimersByTimeAsync(31_000);
     expect(host.requests).toEqual([["refused"]]);
 
-    session.store.setState({
-      chatRecordListAnswerSequence:
-        session.store.getState().chatRecordListAnswerSequence + 1,
-    });
+    answerListUnchanged(session.store);
     ensureChatsHeld(session.store, ["refused", "control"]);
     await vi.advanceTimersByTimeAsync(31_000);
     expect(host.requests.slice(1)).toEqual([["control"]]);
 
-    const replacement = createLookupHost(13, LOOKUP_VIEWER);
+    const replacement = createLookupHost(17, LOOKUP_VIEWER);
     replacement.answer = allAbsent;
     attach(replacement);
     ensureChatsHeld(session.store, ["refused"]);

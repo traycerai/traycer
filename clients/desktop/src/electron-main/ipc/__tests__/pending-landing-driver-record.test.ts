@@ -325,6 +325,39 @@ describe("marked pending driver record", () => {
     ).toBeNull();
   });
 
+  it("accepts a claim carrying the start it confirmed, plain or after a refused wake, and holds a malformed one", () => {
+    const confirmedStart = { lastTransitionAt: 1_000, stamp: 3, page: 1.5 };
+    const confirmed = { ...dispatch, confirmedStart };
+    expect(read({ ...pending, dispatch: confirmed }, stage)?.state).toBe(
+      "claimed",
+    );
+    for (const wake of [
+      { blocker: "wake" },
+      { blocker: "wake", wakeFailureCode: "credits" },
+    ])
+      expect(
+        read({ ...pending, dispatch: { ...confirmed, ...wake } }, stage)?.state,
+      ).toBe("claimed");
+    const { page: _page, ...missing } = confirmedStart;
+    for (const malformed of [
+      missing,
+      { ...confirmedStart, extra: 1 },
+      { ...confirmedStart, stamp: "3" },
+      { ...confirmedStart, page: null },
+      [1_000, 3, 1.5],
+      null,
+    ])
+      expect(
+        read(
+          {
+            ...pending,
+            dispatch: { ...dispatch, confirmedStart: malformed },
+          },
+          stage,
+        ),
+      ).toBeNull();
+  });
+
   it("proves an unclaimed record on a failed stage only for its return, never a claim", () => {
     const refused = { ...stage, failure: { kind: "not-sent" } };
     expect(read(pending, refused)).toBeNull();
@@ -376,5 +409,71 @@ describe("marked pending driver record", () => {
     ).toBe("claimed");
     expect(read({ ...retried, retryHandledId: "" }, stage)).toBeNull();
     expect(read({ ...retried, retryHandledId: 7 }, stage)).toBeNull();
+  });
+});
+
+describe("a claim for a message sent with no account chosen", () => {
+  const marked = { ...pending, accountFollowsDefault: true };
+  const claim = (settings: typeof dispatch.input.settings) => ({
+    ...dispatch,
+    input: {
+      ...dispatch.input,
+      settings,
+      initialMessage: { ...dispatch.input.initialMessage, settings },
+    },
+  });
+  const filled = { ...PICKED_SETTINGS, profileId: "work" };
+
+  const sentWithAccount = {
+    ...PICKED_SETTINGS,
+    profileId: "personal",
+  };
+
+  it.each([
+    { change: "fill in the account", sent: marked, settings: filled },
+    {
+      change: "replace a filled-in account",
+      sent: { ...marked, settings: sentWithAccount },
+      settings: filled,
+    },
+    {
+      change: "drop a filled-in account",
+      sent: { ...marked, settings: sentWithAccount },
+      settings: PICKED_SETTINGS,
+    },
+  ])("may $change", ({ sent, settings }) => {
+    expect(read({ ...sent, dispatch: claim(settings) }, stage)?.state).toBe(
+      "claimed",
+    );
+  });
+
+  it.each([
+    {
+      claimed: "an account without the mark",
+      record: pending,
+      settings: filled,
+    },
+    {
+      claimed: "another account than the one sent, without the mark",
+      record: { ...pending, settings: sentWithAccount },
+      settings: filled,
+    },
+    {
+      claimed: "no account where one was sent, without the mark",
+      record: { ...pending, settings: sentWithAccount },
+      settings: PICKED_SETTINGS,
+    },
+    {
+      claimed: "a different model too",
+      record: marked,
+      settings: { ...filled, model: "different" },
+    },
+    {
+      claimed: "a blank account",
+      record: marked,
+      settings: { ...PICKED_SETTINGS, profileId: "  " },
+    },
+  ])("is held for $claimed", ({ record, settings }) => {
+    expect(read({ ...record, dispatch: claim(settings) }, stage)).toBeNull();
   });
 });

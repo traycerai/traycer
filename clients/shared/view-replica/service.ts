@@ -64,6 +64,11 @@ export interface ViewReplicaServiceSpec<Page> {
    */
   join(shell: unknown, rows: readonly unknown[]): Page | null;
   /**
+   * What {@link join} would answer for a page just handed to {@link split}:
+   * the page itself, unless `join` derives something from the rows.
+   */
+  asJoined(page: Page): Page;
+  /**
    * The page as it paints from the replica: stating that it is not the
    * serving tier's current answer, and which scopes were withdrawn from it
    * after it was written.
@@ -83,6 +88,7 @@ export class ViewReplicaService<Page> {
   readonly service: string;
   readonly canonicalVersion: string;
   readonly #spec: ViewReplicaServiceSpec<Page>;
+  readonly #pages = new WeakMap<ViewReplicaPageParts, Page>();
   #contribution: {
     readonly token: ViewReplicaContributionToken;
     readonly value: ViewReplicaLocalContribution<Page>;
@@ -106,6 +112,45 @@ export class ViewReplicaService<Page> {
 
   asCached(page: Page, withdrawnScopes: readonly ViewReplicaRowScope[]): Page {
     return this.#spec.asCached(page, withdrawnScopes);
+  }
+
+  /**
+   * A write or scope withdrawal replaces the record. Reuse its validated
+   * page across unrelated stream updates, but always apply local contributions
+   * separately: those can change while the record stays the same.
+   */
+  readCached(
+    record: ViewReplicaPageParts & {
+      readonly withdrawnScopes: readonly ViewReplicaRowScope[];
+    },
+  ): Page | null {
+    const held = this.#pages.get(record);
+    if (held !== undefined) return held;
+    const joined = this.join(
+      record.shell,
+      record.rows.map((row) => row.value),
+    );
+    if (joined === null) return null;
+    const page = this.asCached(joined, record.withdrawnScopes);
+    this.#pages.set(record, page);
+    return page;
+  }
+
+  /**
+   * Holds the page `record` was split from, so a window reads back what it has
+   * just written without validating a second copy of it. Only for a record
+   * that kept every row of the page.
+   */
+  holdWritten(
+    record: ViewReplicaPageParts & {
+      readonly withdrawnScopes: readonly ViewReplicaRowScope[];
+    },
+    page: Page,
+  ): void {
+    this.#pages.set(
+      record,
+      this.asCached(this.#spec.asJoined(page), record.withdrawnScopes),
+    );
   }
 
   /**

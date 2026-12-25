@@ -5,8 +5,10 @@ import {
   type TaskListBadgeColor,
   type TaskListSection,
 } from "@/components/layout/tabs/side-strip/task-list-grouping";
-import { useComposerSurfaceHostKey } from "@/hooks/host/use-composer-surface-host-pin";
-import { useSurfaceHostPin } from "@/hooks/host/use-surface-host-pin";
+import {
+  useComposerSurfaceHostKey,
+  useComposerSurfaceHostPin,
+} from "@/hooks/host/use-composer-surface-host-pin";
 import { useHostOwnerTeamId } from "@/hooks/sandboxes/use-on-team-sandbox";
 import { useStagedSandbox } from "@/stores/composer/staged-sandbox-store";
 
@@ -31,8 +33,10 @@ export function useNewConversationTargets(
         nextFactoryBadgeColor(
           (
             environmentSections.find((section) => section.key === environmentId)
-              ?.factories ?? []
-          ).map((row) => row.badgeColor),
+              ?.rows ?? []
+          )
+            .filter((row) => row.kind === "factory")
+            .map((row) => row.badgeColor),
         ),
       taskEnvironmentId: (taskId) =>
         listedTaskEnvironmentId(environmentSections, taskId),
@@ -52,7 +56,7 @@ export function useNewConversationTargets(
 export function useNewTaskTeamId(): string | null {
   const surfaceKey = useComposerSurfaceHostKey();
   const staged = useStagedSandbox(surfaceKey);
-  const { resolvedHostId } = useSurfaceHostPin(surfaceKey);
+  const { resolvedHostId } = useComposerSurfaceHostPin();
   const hostTeamId = useHostOwnerTeamId(resolvedHostId);
   if (staged !== null && staged.phase !== "handoff") {
     const configuration = staged.target.configuration;
@@ -65,10 +69,8 @@ function listedTaskEnvironmentId(
   environmentSections: readonly TaskListSection[],
   taskId: string,
 ): string | null {
-  const section = environmentSections.find(
-    (candidate) =>
-      candidate.factories.some((row) => row.id === taskId) ||
-      candidate.tasks.some((row) => row.id === taskId),
+  const section = environmentSections.find((candidate) =>
+    candidate.rows.some((row) => row.id === taskId),
   );
   return section === undefined || section.key === TASK_LIST_SHARED_KEY
     ? null

@@ -19,7 +19,7 @@ import {
   ANTIGRAVITY_NATIVE_MUTATE_REQUIRED_HOST_VERSION,
 } from "@traycer/protocol/host";
 import type { EnvironmentHostReadResponseV11 } from "@traycer/protocol/host/environment/contracts";
-import type { EnvironmentStatusResponseV13 } from "@traycer/protocol/host/environment-schemas";
+import type { EnvironmentStatusResponseV14 } from "@traycer/protocol/host/environment-schemas";
 import type {
   NativeListResultV1016,
   NativeMutationResult,
@@ -240,6 +240,7 @@ vi.mock("@/lib/host", async (importOriginal) => {
               setProfileRecordEnabled: vi.fn(() =>
                 Promise.resolve({ kind: "ok" as const }),
               ),
+              getIdentityGeneration: () => 1,
               chosenSignIn: () => ({
                 identityGeneration: 1,
                 accountGeneration: 0,
@@ -274,6 +275,7 @@ vi.mock("@/lib/host/runtime", async (importOriginal) => {
               setProfileRecordEnabled: vi.fn(() =>
                 Promise.resolve({ kind: "ok" as const }),
               ),
+              getIdentityGeneration: () => 1,
               chosenSignIn: () => ({
                 identityGeneration: 1,
                 accountGeneration: 0,
@@ -599,7 +601,7 @@ function unattachedHostBinding(): EnvironmentHostReadResponseV11 {
   };
 }
 
-function defaultStatusResponse(): EnvironmentStatusResponseV13 {
+function defaultStatusResponse(): EnvironmentStatusResponseV14 {
   return environmentStatusFixture({});
 }
 
@@ -1205,6 +1207,7 @@ describe("<ProvidersSettingsPanel /> and Antigravity account tabs", () => {
                 profileEnablementAvailable: false,
                 profileEnablementPending: () => false,
                 onSetProfileEnabled: () => undefined,
+                computerName: null,
               }}
             />
           </TooltipProvider>
@@ -1276,6 +1279,7 @@ describe("<ProvidersSettingsPanel /> and Antigravity account tabs", () => {
                 profileEnablementAvailable: false,
                 profileEnablementPending: () => false,
                 onSetProfileEnabled: () => undefined,
+                computerName: null,
               }}
             />
           </TooltipProvider>
@@ -1495,6 +1499,7 @@ describe("<ProvidersSettingsPanel /> and Antigravity account tabs", () => {
                 profileEnablementAvailable: false,
                 profileEnablementPending: () => false,
                 onSetProfileEnabled: () => undefined,
+                computerName: null,
               }}
             />
           </TooltipProvider>
@@ -1539,6 +1544,7 @@ describe("<ProvidersSettingsPanel /> and Antigravity account tabs", () => {
       profileEnablementAvailable: false,
       profileEnablementPending: () => false,
       onSetProfileEnabled: () => undefined,
+      computerName: null,
     };
 
     render(
@@ -1632,6 +1638,7 @@ describe("<ProvidersSettingsPanel /> and Antigravity account tabs", () => {
       await expect(
         pluginsHook.result.current.mutateAsync({
           providerId: "antigravity",
+          environmentId: null,
           scope: "global",
           workspaceRoot: null,
           account: { kind: "terminal" },
@@ -1761,6 +1768,7 @@ describe("<ProvidersSettingsPanel /> and Antigravity account tabs", () => {
       profileEnablementAvailable: false,
       profileEnablementPending: () => false,
       onSetProfileEnabled: () => undefined,
+      computerName: null,
     };
 
     render(
@@ -1867,6 +1875,7 @@ describe("<ProvidersSettingsPanel /> and Antigravity account tabs", () => {
         profileEnablementAvailable: false,
         profileEnablementPending: () => false,
         onSetProfileEnabled: () => undefined,
+        computerName: null,
       };
     }
 
@@ -2417,6 +2426,7 @@ describe("<ProvidersSettingsPanel /> and Antigravity account tabs", () => {
       profileEnablementAvailable: false,
       profileEnablementPending: () => false,
       onSetProfileEnabled: () => undefined,
+      computerName: null,
     };
 
     render(

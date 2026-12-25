@@ -1,13 +1,20 @@
 import { createContext, use } from "react";
+import type { EpicCanvasDiffTileDragData } from "@/components/epic-canvas/dnd/dnd";
 import type { SnapshotSourceBlockIds } from "@/lib/chat/snapshot-source-block-ids";
 
 /**
- * Canvas-neutral click handlers for chat file-change rows. The chat package
- * owns the interaction contract; canvas renderers decide what those clicks
- * actually open.
+ * What a control of a chat's changed files opens, clicked or dragged. The chat
+ * package owns the interaction contract; canvas renderers decide which tile
+ * that is.
  */
-export interface DiffRowClickHandlers {
+export interface DiffTarget {
   readonly onClick: () => void;
+  /** `null` in a sample of a chat, whose controls open nothing. */
+  readonly dragData: EpicCanvasDiffTileDragData | null;
+}
+
+/** A file's row, whose click opens a preview that a double click pins. */
+export interface DiffRowTarget extends DiffTarget {
   readonly onDoubleClick: () => void;
 }
 
@@ -41,20 +48,36 @@ export interface ChatSnapshotHashDiffRequest {
   readonly title: string | null;
 }
 
+/** A diff of two texts that no snapshot holds. */
+export interface ChatSnapshotTextDiffRequest {
+  /** What the texts are of: two opens with one id share a tab. */
+  readonly textId: string;
+  /** Names the diff's language; it is never read. */
+  readonly filePath: string;
+  readonly beforeContent: string;
+  readonly afterContent: string;
+  readonly title: string;
+}
+
 export interface ChatSnapshotDiffOpener {
   /** Open one tool-call edit's before->after, keyed by source block ids. */
-  readonly segment: (
-    request: ChatSnapshotSegmentDiffRequest,
-  ) => DiffRowClickHandlers;
+  readonly segment: (request: ChatSnapshotSegmentDiffRequest) => DiffRowTarget;
   /** Open the chat-level cumulative change for a file. */
-  readonly cumulative: (filePath: string) => DiffRowClickHandlers;
+  readonly cumulative: (filePath: string) => DiffRowTarget;
   /** Open all currently-listed chat-level cumulative changes. */
-  readonly cumulativeBundle: (filePaths: ReadonlyArray<string>) => () => void;
+  readonly cumulativeBundle: (filePaths: ReadonlyArray<string>) => DiffTarget;
   /**
    * Open a diff addressed directly by a before/after hash pair (artifact
    * `index.md` edits, which have no `file_change` block to resolve from).
    */
-  readonly hash: (request: ChatSnapshotHashDiffRequest) => DiffRowClickHandlers;
+  readonly hash: (request: ChatSnapshotHashDiffRequest) => DiffRowTarget;
+  /**
+   * Open a diff of two texts the caller holds. Click only: a dragged tile is
+   * read back as data, and this one would have to carry both texts.
+   */
+  readonly text: (
+    request: ChatSnapshotTextDiffRequest,
+  ) => Omit<DiffRowTarget, "dragData">;
 }
 
 export const ChatDiffTargetContext =
@@ -62,7 +85,8 @@ export const ChatDiffTargetContext =
 
 /**
  * Returns openers that mirror the Git file list's interaction: single-click
- * opens a preview tab, double-click pins it. `null` when there is no chat
+ * opens a preview tab, double-click pins it, and a drag opens it where it is
+ * dropped. `null` when there is no chat
  * target in context (isolated render / tests) - callers then render the row as
  * non-interactive.
  */

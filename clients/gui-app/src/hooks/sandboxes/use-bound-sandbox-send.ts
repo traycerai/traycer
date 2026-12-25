@@ -5,7 +5,10 @@ import { handPendingSandboxSend } from "@/lib/sandboxes/pending-sandbox-send";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { readStagedWorktreeIntent } from "@/stores/worktree/worktree-intent-staging-store";
 import { useStagedSandboxStore } from "@/stores/composer/staged-sandbox-store";
-import { usePendingSandboxSendStore } from "@/stores/sandboxes/pending-sandbox-send-store";
+import {
+  holdsMessageForChat,
+  usePendingSandboxSendStore,
+} from "@/stores/sandboxes/pending-sandbox-send-store";
 
 /**
  * Capture a bound chat's send before the ordinary pending driver wakes it.
@@ -20,17 +23,8 @@ export function useBoundSandboxSend(input: {
     (submission: ChatComposerSubmitInput): boolean => {
       if (target === null) return false;
       const userId = useAuthStore.getState().profile?.userId ?? null;
-      const held = Object.values(
-        usePendingSandboxSendStore.getState().sends,
-      ).some(
-        (send) =>
-          send.epicId === epicId &&
-          send.userId === userId &&
-          send.request.kind === "message" &&
-          send.request.chatId === chatId &&
-          send.delivery === null,
-      );
-      if (held) return false;
+      const { sends } = usePendingSandboxSendStore.getState();
+      if (holdsMessageForChat(sends, { userId, epicId, chatId })) return false;
       const { sandbox } = target;
       const surfaceKey = JSON.stringify([
         "bound-sandbox-send",
@@ -65,6 +59,9 @@ export function useBoundSandboxSend(input: {
             deliveryPolicy: submission.deliveryPolicy,
           },
           content: submission.content,
+          ...(submission.restore.browserAnnotations.length > 0
+            ? { restoreContent: submission.restore.content }
+            : {}),
           ...(submission.restore.draftDeliveries === undefined
             ? {}
             : { draftDeliveries: submission.restore.draftDeliveries }),

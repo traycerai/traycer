@@ -1,18 +1,34 @@
-import { useCallback } from "react";
-import { hashKey, type Mutation } from "@tanstack/react-query";
+import { useCallback, useLayoutEffect } from "react";
 import {
+  hashKey,
+  useQueryClient,
+  type Mutation,
+  type MutationStatus,
+} from "@tanstack/react-query";
+import {
+  HOST_SANDBOX_STATES,
+  type HostSandboxState,
+} from "@traycer/protocol/host/host-status";
+import {
+  SANDBOX_REFUSAL_CODE_BUSY,
   SANDBOX_REFUSAL_CODE_TRANSITION_CONFLICT,
   sandboxSupportReference,
   type SandboxLifecycleVerb,
+  type SandboxSummary,
 } from "@traycer/protocol/host/sandbox-control";
 import { SandboxOperationError } from "@/hooks/sandboxes/sandbox-failure-copy";
-import { useMutationStateOf } from "@/hooks/use-mutation-state-of";
 import {
-  SandboxDestroySkippedError,
-  type SandboxDestroyRequest,
-} from "@/hooks/sandboxes/use-sandbox-destroy-mutation";
+  useIsMutatingOf,
+  useMutationStateOf,
+} from "@/hooks/use-mutation-state-of";
+import { SandboxDestroySkippedError } from "@/hooks/sandboxes/use-sandbox-destroy-mutation";
 import { sandboxMutationKeys } from "@/lib/query-keys";
+import { sandboxStateMoving } from "@/lib/sandboxes/sandbox-row-lines";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import {
+  dropSandboxActions,
+  useDroppedSandboxActions,
+} from "@/stores/sandboxes/sandboxes-page-store";
 
 export type SandboxRowVerb = SandboxLifecycleVerb | "destroy";
 
@@ -26,28 +42,73 @@ export type SandboxRowOperation =
   | { readonly kind: "skipped"; readonly message: string }
   | {
       readonly kind: "failed";
+      /** Its own for each press. */
+      readonly record: number;
       readonly verb: SandboxRowVerb;
       readonly error: Error;
       readonly code: string | null;
       readonly reference: string;
-      readonly destroyRequest: SandboxDestroyRequest;
+      /** Identifies the one ordinary refusal the confirmation belongs to. */
+      readonly busySuspend?: number;
     };
 
-/**
- * The newest operation for one sandbox, shared across rows, confirmations and
- * Details. A mutation key identifies records; it does not share an observer's
- * `isPending`. Read the cache itself, including settled failures, and use the
- * cache's monotonic order so two presses in one millisecond cannot tie.
- */
-export function useSandboxOperation(
+/** One verb or Destroy of a sandbox, as the mutation cache keeps it. */
+interface SandboxOperationRecord {
+  readonly order: number;
+  readonly verb: unknown;
+  readonly variables: unknown;
+  readonly status: MutationStatus;
+  readonly submittedAt: number;
+  readonly error: Error | null;
+  /** The state at rest it was pressed from; `null` if that is not known. */
+  readonly pressedFrom: HostSandboxState | null;
+}
+
+/** The state at rest a sandbox is in, or is headed for while it moves. */
+function restOf(state: HostSandboxState): HostSandboxState | null {
+  switch (state) {
+    case "creating":
+    case "resuming":
+    case "starting":
+      return "awake";
+    case "suspending":
+      return "suspended";
+    case "stopping":
+      return "stopped";
+    case "destroying":
+      return null;
+    default:
+      return state;
+  }
+}
+
+function pressedFromOf(context: unknown): HostSandboxState | null {
+  if (
+    typeof context !== "object" ||
+    context === null ||
+    !("pressedFrom" in context)
+  ) {
+    return null;
+  }
+  const from = HOST_SANDBOX_STATES.find(
+    (state) => state === context.pressedFrom,
+  );
+  return from === undefined ? null : restOf(from);
+}
+
+/** What this account did to one sandbox, for as long as the cache keeps it. */
+function useSandboxOperationRecords(
   sandboxId: string,
-): SandboxRowOperation | null {
+): readonly SandboxOperationRecord[] {
   const userId = useAuthStore((s) => s.contextMetadata?.userId ?? null);
   const verbKey = hashKey(sandboxMutationKeys.verb(sandboxId));
   const destroyKey = hashKey(sandboxMutationKeys.destroy(sandboxId));
   const predicate = useCallback(
     (mutation: Mutation) => {
-      const key = hashKey(mutation.options.mutationKey ?? []);
+      const { mutationKey } = mutation.options;
+      // Every row asks this of every record, and a hash costs far more.
+      if (mutationKey?.includes(sandboxId) !== true) return false;
+      const key = hashKey(mutationKey);
       const context = mutation.state.context;
       return (
         (key === verbKey || key === destroyKey) &&
@@ -57,28 +118,39 @@ export function useSandboxOperation(
         context.userId === userId
       );
     },
-    [verbKey, destroyKey, userId],
+    [sandboxId, verbKey, destroyKey, userId],
   );
   const select = useCallback(
-    (mutation: Mutation) => ({
+    (mutation: Mutation): SandboxOperationRecord => ({
       order: mutation.mutationId,
       verb:
         hashKey(mutation.options.mutationKey ?? []) === destroyKey
           ? "destroy"
-          : mutation.state.variables,
+          : displayVerb(mutation.state.variables),
       variables: mutation.state.variables,
       status: mutation.state.status,
       submittedAt: mutation.state.submittedAt,
       error: mutation.state.error,
+      pressedFrom: pressedFromOf(mutation.state.context),
     }),
     [destroyKey],
   );
-  const operations = useMutationStateOf({ predicate }, select);
-  const latest = operations.reduce<(typeof operations)[number] | null>(
-    (newest, entry) =>
-      newest === null || entry.order > newest.order ? entry : newest,
+  return useMutationStateOf({ predicate }, select);
+}
+
+function latestOf(
+  records: readonly SandboxOperationRecord[],
+): SandboxOperationRecord | null {
+  return records.reduce<SandboxOperationRecord | null>(
+    (newest, record) =>
+      newest === null || record.order > newest.order ? record : newest,
     null,
   );
+}
+
+function operationOf(
+  latest: SandboxOperationRecord | null,
+): SandboxRowOperation | null {
   if (latest === null || !isRowVerb(latest.verb)) return null;
   if (latest.status === "pending") {
     return {
@@ -101,29 +173,215 @@ export function useSandboxOperation(
   }
   return {
     kind: "failed",
+    record: latest.order,
     verb: latest.verb,
     error: latest.error,
     code,
     reference,
-    destroyRequest: destroyRetryRequest(latest.variables),
+    ...(confirmedSuspendOffered(latest.variables, latest.error)
+      ? { busySuspend: latest.order }
+      : {}),
   };
 }
 
 /**
- * The operation a surface shows, by what it offers now. A transition refused
- * as a conflict only says the sandbox moved; once the surface no longer
- * offers that verb, its state line says where, and a Retry would ask the same
- * question again. Every other failure stays: its Retry can still succeed.
+ * The newest operation for one sandbox, shared across rows, confirmations and
+ * Details. A mutation key identifies records; it does not share an observer's
+ * `isPending`. Read the cache itself, including settled failures, and use the
+ * cache's monotonic order so two presses in one millisecond cannot tie.
+ */
+export function useSandboxOperation(
+  sandboxId: string,
+): SandboxRowOperation | null {
+  return operationOf(latestOf(useSandboxOperationRecords(sandboxId)));
+}
+
+/** Where a sandbox stands against the state a failed action was pressed from. */
+function failureStanding(
+  { state, updating }: SandboxSummary,
+  pressedFrom: HostSandboxState | null,
+): "waiting" | "shown" | "left" {
+  if (updating || sandboxStateMoving(state)) return "waiting";
+  return pressedFrom === null || pressedFrom === state ? "shown" : "left";
+}
+
+/**
+ * Whether the row is done with a refused action for good. A failure goes once
+ * the sandbox rests in another state than it was pressed from, or a later
+ * action went through; a skip, once there is any later action.
+ */
+function leftBehind(
+  record: SandboxOperationRecord,
+  records: readonly SandboxOperationRecord[],
+  summary: SandboxSummary,
+): boolean {
+  if (record.status !== "error") return false;
+  const later = records.filter(({ order }) => order > record.order);
+  if (record.error instanceof SandboxDestroySkippedError)
+    return later.length > 0;
+  return (
+    later.some(({ status }) => status === "success") ||
+    failureStanding(summary, record.pressedFrom) === "left"
+  );
+}
+
+/**
+ * `useSandboxOperation` for a surface that follows the sandbox. A failure
+ * belongs to the state the action was pressed from: while the sandbox moves it
+ * waits, back at rest there it shows, and once it is left behind this surface
+ * drops it, so it cannot return with a later state. Each is judged on its own,
+ * so an older one that still holds shows once a newer one is dropped. The
+ * records stay, since the surfaces of `useSandboxOperation` still show them.
+ */
+export function useSandboxRowOperation(
+  summary: SandboxSummary,
+): SandboxRowOperation | null {
+  const cache = useQueryClient().getMutationCache();
+  const records = useSandboxOperationRecords(summary.id);
+  const dropped = useDroppedSandboxActions(records.map(({ order }) => order));
+  const left = records.filter(
+    (record) =>
+      !dropped.includes(record.order) && leftBehind(record, records, summary),
+  );
+  useLayoutEffect(() => {
+    if (left.length === 0) return;
+    dropSandboxActions(
+      left.map(({ order }) => order),
+      new Set(cache.getAll().map(({ mutationId }) => mutationId)),
+    );
+  }, [cache, left]);
+  const latest = latestOf(
+    records.filter(
+      (record) => !dropped.includes(record.order) && !left.includes(record),
+    ),
+  );
+  const operation = operationOf(latest);
+  return operation?.kind === "failed" &&
+    failureStanding(summary, latest?.pressedFrom ?? null) === "waiting"
+    ? null
+    : operation;
+}
+
+/**
+ * Whether a verb or a Destroy of this sandbox is unsettled, from the press on.
+ * `useSandboxOperation` answers a moment later, once the mutation carries the
+ * account that pressed.
+ */
+export function useSandboxOperationInFlight(sandboxId: string): boolean {
+  const verbs = useIsMutatingOf({
+    mutationKey: sandboxMutationKeys.verb(sandboxId),
+  });
+  const destroys = useIsMutatingOf({
+    mutationKey: sandboxMutationKeys.destroy(sandboxId),
+  });
+  return verbs + destroys > 0;
+}
+
+/**
+ * The operation a surface shows, by what it offers now. Failures follow a
+ * sandbox across surfaces, and a pod's Retry may act only where that surface
+ * offers the action now, so a pod's failure shows only there. For any other
+ * sandbox, a transition refused as a conflict only says the sandbox moved;
+ * once the surface no longer offers that verb, its state line says where,
+ * and a Retry would ask the same question again. A busy Suspend no longer
+ * applies after the sandbox comes to rest. A failed Destroy's Retry opens the
+ * confirmation, which stays open only where Destroy is offered. Every other
+ * failure stays: its Retry can still succeed.
  */
 export function sandboxOperationShown(
+  kind: SandboxSummary["kind"],
   operation: SandboxRowOperation | null,
   offers: (verb: SandboxRowVerb) => boolean,
 ): SandboxRowOperation | null {
   return operation?.kind === "failed" &&
-    operation.code === SANDBOX_REFUSAL_CODE_TRANSITION_CONFLICT &&
+    (kind === "automation" ||
+      operation.verb === "destroy" ||
+      operation.busySuspend !== undefined ||
+      operation.code === SANDBOX_REFUSAL_CODE_TRANSITION_CONFLICT) &&
     !offers(operation.verb)
     ? null
     : operation;
+}
+
+/**
+ * What a Retry does: reopens the confirmation `asks` names, or with none, runs
+ * its verb at once. A Destroy and a pod's Stop cannot be taken back, and the
+ * sandbox may have woken or been renamed since the press that failed, so they
+ * ask again, on what the surface shows now.
+ */
+export function sandboxRetryConfirmation(
+  kind: SandboxSummary["kind"],
+  verb: SandboxRowVerb,
+):
+  | { readonly asks: "stop" | "destroy" }
+  | { readonly asks: null; readonly run: SandboxLifecycleVerb } {
+  if (verb === "destroy" || (verb === "stop" && kind === "automation"))
+    return { asks: verb };
+  return { asks: null, run: verb };
+}
+
+function displayVerb(value: unknown): unknown {
+  return value === "force-suspend" || isAskedSuspend(value) ? "suspend" : value;
+}
+
+function isAskedSuspend(value: unknown): boolean {
+  return (
+    typeof value === "object" && value !== null && "askedSessions" in value
+  );
+}
+
+function confirmedSuspendOffered(action: unknown, error: Error): boolean {
+  if (
+    (action !== "suspend" && !isAskedSuspend(action)) ||
+    !(error instanceof SandboxOperationError)
+  )
+    return false;
+  const { failure } = error;
+  return (
+    failure.kind === "refused" &&
+    failure.status === 409 &&
+    failure.code === SANDBOX_REFUSAL_CODE_BUSY &&
+    failure.forceSuspendSupported === true
+  );
+}
+
+export function suspendTarget(
+  summary: SandboxSummary,
+  offered: boolean,
+): SandboxSummary | null {
+  return offered &&
+    summary.state === "awake" &&
+    !summary.frozen &&
+    !summary.updating &&
+    summary.os === "linux" &&
+    summary.kind !== "automation"
+    ? summary
+    : null;
+}
+
+/**
+ * What "Suspend anyway" may act on, on every surface that offers it: a sandbox
+ * its Suspend may act on, from a list whose last read answered. `key` names
+ * the one stretch awake, so a confirmation opened on another is out of date.
+ */
+export function suspendAnywayTarget(input: {
+  readonly summary: SandboxSummary | undefined;
+  readonly offered: boolean;
+  readonly listFailed: boolean;
+}): { readonly sandbox: SandboxSummary; readonly key: string } | null {
+  const { summary } = input;
+  if (summary === undefined || input.listFailed) return null;
+  const sandbox = suspendTarget(summary, input.offered);
+  if (sandbox === null) return null;
+  return {
+    sandbox,
+    key: JSON.stringify([
+      sandbox.id,
+      sandbox.hostId,
+      sandbox.environmentId,
+      sandbox.lastTransitionAt,
+    ]),
+  };
 }
 
 function isRowVerb(value: unknown): value is SandboxRowVerb {
@@ -134,18 +392,4 @@ function isRowVerb(value: unknown): value is SandboxRowVerb {
     value === "stop" ||
     value === "destroy"
   );
-}
-
-function destroyRetryRequest(value: unknown): SandboxDestroyRequest {
-  if (
-    typeof value === "object" &&
-    value !== null &&
-    "idleOnly" in value &&
-    value.idleOnly === true &&
-    "startedBy" in value &&
-    (typeof value.startedBy === "string" || value.startedBy === null)
-  ) {
-    return { idleOnly: true, startedBy: value.startedBy };
-  }
-  return undefined;
 }

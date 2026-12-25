@@ -1,15 +1,12 @@
 import type { ReactElement, ReactNode } from "react";
 import { createRoot } from "react-dom/client";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import {
   MockRunnerHost,
   MockTraycerCli,
 } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import { HostRuntimeBootFallback } from "@/components/host/host-runtime-boot-fallback";
-import {
-  BootOpenSettingsButton,
-  HostBootSurface,
-} from "@/components/host/host-boot-surface";
+import { HostBootSurface } from "@/components/host/host-boot-surface";
 import { LocalBootstrapAttempts } from "@/components/host/local-bootstrap-attempts";
 import { APP_HEADER_HEIGHT_CLASS } from "@/components/layout/header/app-header-height";
 import {
@@ -26,28 +23,22 @@ import {
 import {
   BootstrapLogDisclosure,
   LocalHostBodyShell,
-  LocalHostLoadingContent,
 } from "@/components/local-host-loading";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { TooltipProvider } from "@/components/ui/tooltip";
-import { buildHostProgressView } from "@/lib/host/host-progress-copy";
 import { cn } from "@/lib/utils";
 import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
 import "@/index.css";
+import { createPageQueryClient } from "./page-query-client";
 
 /**
  * THE BOOT-FAMILY GALLERY: every face a launch can show, one per page load,
- * selected by `?face=<name>` (and `?theme=dark` for the dark variant).
+ * selected by `?face=<name>`. The theme follows the system preference.
  *
- * WHY IT EXISTS. This family has been "unified" three times, and each time the
- * report was visual - "it looks very weird, non aligned", "a modal with only
- * the Open settings button". jsdom cannot see any of that: it has no layout
- * engine, so a card that is 64px wider than its neighbour, or 20px lower, or
- * empty but for one link, is invisible to every unit test in the tree. The
- * only instrument that sees the defect is a rendered screenshot, and this
- * fixture is what `scripts/host-boot-family-gallery-browser.mjs` renders to
- * take them - and to read the card's box on each face, so "one geometry" is a
- * measured claim rather than a described one.
+ * WHY IT EXISTS. jsdom has no layout engine, so a mark that jumps at a hand-off
+ * or a card wider than its neighbour is invisible to every unit test in the
+ * tree. `scripts/host-boot-family-gallery-browser.mjs` renders this fixture,
+ * screenshots each face and reads its box.
  *
  * NOT wired into CI. It is a manual instrument for the person changing this
  * family: run the driver, look at the images, read the table. Wiring an
@@ -56,16 +47,14 @@ import "@/index.css";
  *
  * WHAT IS REAL AND WHAT IS A STAND-IN, stated because a gallery that measures
  * its own scaffolding proves nothing:
- *  - Every CARD is the production component with production props:
- *    `HostRuntimeBootFallback`, `HostBootSurface`, `WindowHostStartupCard`,
- *    `SurfaceReadinessFallback`, `WindowHostModal`, and the bodies
- *    `buildBootBody` composes for the narrator (`LocalHostLoadingContent`,
- *    `LocalBootstrapAttempts` + `BootstrapLogDisclosure`).
+ *  - Every face is the production component with production props, including
+ *    the body `buildFailureBody` composes for the narrator
+ *    (`LocalBootstrapAttempts` + `BootstrapLogDisclosure`).
  *  - The header BAND is a stand-in (`FrameHeaderBand`). The real `AppHeader`
  *    needs the app's provider stack; the band only has to occupy the header's
  *    exact height (`APP_HEADER_HEIGHT_CLASS`) so the box under it is the box
  *    the real frame has. The gate frame's column and `p-6` slot are copied
- *    from `DefaultHostReadyGate` / `AttachPendingCard` for the same reason.
+ *    from `DefaultHostReadyGate` / `LaunchMark` for the same reason.
  *
  * The `dialog` face is the gallery's own CONTROL: it is the one member drawn
  * at a different width on purpose (a dialog over a live app), so a report in
@@ -76,9 +65,6 @@ const FACES = [
   "runtime",
   "attach",
   "restoring",
-  "narrator-idle",
-  "narrator-lane",
-  "narrator-slow",
   "narrator-failed",
   "narrator-no-host",
   "narrator-update",
@@ -92,10 +78,7 @@ const params = new URLSearchParams(location.search);
 const requestedFace = params.get("face");
 const face: GalleryFace = FACES.includes(requestedFace as GalleryFace)
   ? (requestedFace as GalleryFace)
-  : "narrator-idle";
-if (params.get("theme") === "dark") {
-  document.documentElement.classList.add("dark");
-}
+  : "attach";
 // The narrator's failed faces and the gate's provisioning-error card offer
 // `Report issue`, which gates on this store. Production sets it from the
 // desktop shell; here it is set so the row renders the way a user sees it.
@@ -138,24 +121,9 @@ function buildRunnerHost(): MockRunnerHost {
   });
 }
 
-const queryClient = new QueryClient({
-  defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
-});
+const queryClient = createPageQueryClient();
 
 const noop = (): void => undefined;
-
-const LANE_PROGRESS = buildHostProgressView({
-  kind: "ensure",
-  startedAt: "2026-01-01T00:00:00.000Z",
-  progress: {
-    stage: "download",
-    percent: 42,
-    bytes: 104_857_600,
-    totalBytes: 250_609_664,
-    workUnits: null,
-    message: "downloading host 1.2.3",
-  },
-});
 
 const PRESENTATION: DefaultHostReadinessPresentation = {
   targetKind: "local",
@@ -209,85 +177,35 @@ function GateFrame(props: { readonly children: ReactNode }): ReactElement {
   );
 }
 
-/** The failed-attempt body, exactly as `buildBootBody`'s settled arm composes it. */
+/** The failed-attempt body, exactly as `buildFailureBody` composes it. */
 function settledBody(): ReactNode {
   return (
     <LocalHostBodyShell>
       <LocalBootstrapAttempts />
-      <BootstrapLogDisclosure onConfigureShell={noop} trailing={null} />
+      <BootstrapLogDisclosure onConfigureShell={noop} />
     </LocalHostBodyShell>
   );
 }
 
-/** The healthy body, exactly as `buildBootBody`'s loading arm composes it. */
-function loadingBody(
-  progress: WindowHostModalProps["progress"],
-  settingsOnly: boolean,
-): ReactNode {
-  return (
-    <LocalHostLoadingContent
-      progress={progress}
-      onConfigureShell={noop}
-      footerTrailing={
-        settingsOnly ? <BootOpenSettingsButton onOpenSettings={noop} /> : null
-      }
-    />
-  );
-}
-
-const HEALTHY: WindowHostModalProps = {
+const FAILED: WindowHostModalProps = {
   cause: "cold-start",
   variant: { kind: "offline" },
-  progress: null,
-  bootBody: loadingBody(null, true),
-  onRetry: null,
+  failureBody: settledBody(),
+  onRetry: noop,
   retryPending: false,
   onOpenSettings: noop,
-  showReportIssue: false,
-  settingsEmphasis: "link",
-  settingsOnly: true,
+  showReportIssue: true,
+  settingsEmphasis: "button",
 };
 
 function narratorProps(which: GalleryFace): WindowHostModalProps {
   switch (which) {
-    case "narrator-lane":
-      return {
-        ...HEALTHY,
-        progress: LANE_PROGRESS,
-        bootBody: loadingBody(LANE_PROGRESS, true),
-      };
-    case "narrator-slow":
-      return {
-        ...HEALTHY,
-        progress: LANE_PROGRESS,
-        bootBody: loadingBody(LANE_PROGRESS, false),
-        onRetry: noop,
-        settingsEmphasis: "button",
-        settingsOnly: false,
-      };
-    case "narrator-failed":
-      return {
-        ...HEALTHY,
-        bootBody: settledBody(),
-        onRetry: noop,
-        showReportIssue: true,
-        settingsEmphasis: "button",
-        settingsOnly: false,
-      };
     case "narrator-no-host":
     case "dialog":
-      return {
-        ...HEALTHY,
-        cause: "no-usable-host",
-        bootBody: settledBody(),
-        onRetry: noop,
-        showReportIssue: true,
-        settingsEmphasis: "button",
-        settingsOnly: false,
-      };
+      return { ...FAILED, cause: "no-usable-host" };
     case "narrator-update":
       return {
-        ...HEALTHY,
+        ...FAILED,
         cause: "no-usable-host",
         variant: {
           kind: "update-host",
@@ -300,13 +218,11 @@ function narratorProps(which: GalleryFace): WindowHostModalProps {
             clientCompatibility: null,
           },
         },
-        bootBody: null,
-        showReportIssue: true,
-        settingsEmphasis: "button",
-        settingsOnly: false,
+        failureBody: null,
+        onRetry: null,
       };
     default:
-      return HEALTHY;
+      return FAILED;
   }
 }
 
@@ -334,23 +250,13 @@ function gatePresentation(
 function Face(): ReactElement {
   switch (face) {
     case "runtime":
-      return (
-        <HostRuntimeBootFallback
-          onConfigureShell={noop}
-          onOpenSettings={noop}
-          onMenuOpenSettings={noop}
-        />
-      );
+      return <HostRuntimeBootFallback onMenuOpenSettings={noop} />;
     case "attach":
       return (
         <GateFrame>
-          {/* `AttachPendingCard`'s slot, verbatim. */}
+          {/* `LaunchMark`'s slot, verbatim. */}
           <div className="flex flex-1 items-center justify-center p-6">
-            <HostBootSurface
-              testId="host-gate-attach-pending"
-              onConfigureShell={noop}
-              onOpenSettings={noop}
-            />
+            <HostBootSurface testId="host-gate-launch-mark" />
           </div>
         </GateFrame>
       );
@@ -384,8 +290,7 @@ function Face(): ReactElement {
         </>
       );
     default:
-      // The narrator's startup card floats in a fixed layer over the gate
-      // frame, whose own attach cover has yielded (`attached === true`).
+      // The narrator's startup card floats in a fixed layer over the app.
       return (
         <>
           <GateFrame>

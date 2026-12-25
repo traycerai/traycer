@@ -164,11 +164,17 @@ describe("question answer bubble actions", () => {
     expect(threadCalls.createBotThread).toHaveBeenCalledWith(
       SCOPE.taskId,
       SCOPE.botChatId,
-      { messageId: "request-answer:q1", at: NOW + 10, text: "US dollars" },
+      {
+        messageId: "request-answer:q1",
+        at: NOW + 10,
+        text: "US dollars",
+        from: "person",
+      },
+      null,
     );
   });
 
-  it("labels the action Open thread when the viewer already has a thread at the answer", () => {
+  it("offers Open thread and keeps the chip for the viewer's existing answer thread", () => {
     const handle = __getOpenEpicRegistryForTests().peek(REQUEST_IDS.epicId);
     if (handle === null) throw new Error("The answer action task is not open");
     const thread = chatProjection(THREAD_ID, {

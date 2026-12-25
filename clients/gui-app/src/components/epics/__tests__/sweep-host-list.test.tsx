@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   cleanup,
   fireEvent,
@@ -12,12 +13,17 @@ import type { HostChoice } from "@/components/settings/host-scope/host-choice-mo
 import { hostScopeOptionFixture } from "@/components/settings/host-scope/host-scope-fixture";
 import type { HostScopeOption } from "@/components/settings/host-scope/host-scope-model";
 import {
+  createFakeSandboxBinding,
+  type FakeSandboxBinding,
+} from "@/hooks/sandboxes/__tests__/sandbox-binding-fixture";
+import {
   sandboxHostEntryFixture,
   sandboxHostListItemFixture,
   sandboxSummaryFixture,
 } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
 
 const state = vi.hoisted(() => ({
+  binding: null as FakeSandboxBinding | null,
   unresolvableHostIds: [] as readonly string[],
   requesterHostIds: {} as Record<string, string | null>,
   requesterReads: [] as string[],
@@ -62,6 +68,10 @@ vi.mock("@/hooks/worktree/use-worktree-host-listing", () => ({
       : { isSuccess: false, isFetching: false, worktrees: [] };
   },
 }));
+vi.mock("@/lib/host", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/host")>()),
+  useHostBinding: () => state.binding,
+}));
 vi.mock("@/hooks/auth/use-registered-hosts-query", () => ({
   useRegisteredHostsPollLiveness: () => undefined,
 }));
@@ -99,6 +109,7 @@ function sandboxOption(
     entry: sandboxHostEntryFixture(hostId, stateName, frozen),
     sandbox: {
       state: stateName,
+      registryState: stateName,
       frozen,
       summary: sandboxSummaryFixture({
         hostId,
@@ -146,6 +157,7 @@ function option(hostId: string): HTMLElement {
 }
 
 beforeEach(() => {
+  state.binding = null;
   state.unresolvableHostIds = [];
   state.requesterHostIds = {};
   state.requesterReads = [];
@@ -382,5 +394,33 @@ describe("Sweep host list", () => {
     fireEvent.click(frozen);
     expect(onPick).not.toHaveBeenCalled();
     expect(state.listingReads.some((read) => read.enabled)).toBe(false);
+  });
+
+  it("keeps the refresh button available when the host list is empty", () => {
+    const binding = createFakeSandboxBinding();
+    state.binding = binding;
+    const queryClient = new QueryClient();
+    render(
+      <QueryClientProvider client={queryClient}>
+        <SweepHostList
+          rows={[]}
+          selectedEpicIds={new Set(["epic-1"])}
+          currentHostCount={null}
+          disabled={false}
+          isLoading={false}
+          listsFailed={false}
+          onRetryLists={() => undefined}
+          onPick={() => undefined}
+          onDismiss={() => undefined}
+        />
+      </QueryClientProvider>,
+    );
+
+    expect(screen.getByTestId("sweep-host-empty").textContent).toBe(
+      "No hosts to sweep on.",
+    );
+    const refresh = screen.getByRole("button", { name: "Refresh hosts" });
+    fireEvent.click(refresh);
+    expect(binding.directory.refresh).toHaveBeenCalledTimes(1);
   });
 });

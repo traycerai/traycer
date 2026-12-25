@@ -1,6 +1,6 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import {
   createMemoryHistory,
   createRootRoute,
@@ -17,6 +17,11 @@ import {
   guiHarnessOptionSchema,
 } from "@traycer/protocol/host/agent/gui/unary-schemas";
 import type { ChatStreamCallbacks } from "@traycer-clients/shared/host-transport/chat-stream-client";
+import type {
+  ChatAccessVerdict,
+  ChatPublicationFact,
+  ChatRoleFact,
+} from "@traycer/protocol/host/agent/gui/chat-subscribe-access-publication";
 import { recordNegotiatedHostMethods } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { ChatTile } from "@/components/epic-canvas/renderers/chat-tile";
 import { Toaster } from "@/components/ui/sonner";
@@ -42,7 +47,6 @@ import { ThemeProvider } from "@/providers/theme-provider";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
 import type { ChatMigrationResult } from "@/stores/epics/open-epic/runtime/chat-migration-slice";
-import type { EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import "@/lib/theme-applier";
 import "@/index.css";
@@ -50,6 +54,8 @@ import {
   BASE_COMPUTER_METHODS,
   BRANCH_COMPUTER_METHODS,
 } from "@/lib/bots-in-tasks/test-support/negotiated-methods";
+import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
+import { createPageQueryClient } from "./page-query-client";
 
 /**
  * A CHAT WITH NO STATED KIND, in real Chrome.
@@ -95,6 +101,37 @@ const HOST_ID = "host-unlabelled-closed";
 const sentFrames: string[] = [];
 /** When the transcript's message was written. */
 const SENT_AT = Date.UTC(2026, 11, 4, 9, 30);
+
+let stream: ChatStreamCallbacks | null = null;
+let currentChatRole: ChatRoleFact = { kind: "pending" };
+let currentAccessVerdict: ChatAccessVerdict = {
+  kind: "unavailable",
+  reason: "missing-chat-facts",
+};
+let currentPublication: ChatPublicationFact = {
+  kind: "owed",
+  reason: "unlabelled",
+  disposition: "retryable",
+};
+
+function emitAccessState(next: {
+  readonly chatRole: ChatRoleFact;
+  readonly accessVerdict: ChatAccessVerdict;
+  readonly publication: ChatPublicationFact;
+}): void {
+  currentChatRole = next.chatRole;
+  currentAccessVerdict = next.accessVerdict;
+  currentPublication = next.publication;
+  stream?.onAccessPublicationChanged({
+    kind: "accessPublicationChanged",
+    hasBinaryPayload: false,
+    epicId: EPIC_ID,
+    chatId: CHAT_ID,
+    chatRole: currentChatRole,
+    accessVerdict: currentAccessVerdict,
+    publication: currentPublication,
+  });
+}
 
 function sendSnapshot(callbacks: ChatStreamCallbacks): void {
   callbacks.onConnectionStatus("open", null, null, null);
@@ -153,6 +190,9 @@ function sendSnapshot(callbacks: ChatStreamCallbacks): void {
         pinnedUserProviderHandle: null,
       },
       access: { role: "owner", ownerUserId: OWNER_ID, canAct: true },
+      chatRole: currentChatRole,
+      accessVerdict: currentAccessVerdict,
+      publication: currentPublication,
       queue: { status: "idle", items: [] },
       runStatus: "idle",
       turnInProgress: false,
@@ -200,6 +240,7 @@ useAuthStore.setState({
 });
 
 __setChatStreamClientFactoryForTests((_epicId, _chatId, callbacks) => {
+  stream = callbacks;
   setTimeout(() => sendSnapshot(callbacks), 0);
   return {
     sendAction: (frame) => {
@@ -207,6 +248,7 @@ __setChatStreamClientFactoryForTests((_epicId, _chatId, callbacks) => {
     },
     sameTurnSteeringProtocolSupported: () => true,
     queuedWorktreeIntentProtocolSupported: () => true,
+    accessPublicationProtocolSupported: () => true,
     draftBlobBridgeSupported: () => false,
     requestTranscriptRange: () => undefined,
     requestResnapshot: () => undefined,
@@ -215,22 +257,10 @@ __setChatStreamClientFactoryForTests((_epicId, _chatId, callbacks) => {
   };
 });
 
-const noopEpicStreamClientFactory: EpicStreamClientFactory = () => ({
-  applyUpdate: () => undefined,
-  awareness: () => undefined,
-  applyArtifactRoomUpdate: () => undefined,
-  artifactRoomAwareness: () => undefined,
-  retryMigration: () => undefined,
-  close: () => undefined,
-});
-
 const SESSION = openStoreForTest({
   epicId: EPIC_ID,
   userId: OWNER_ID,
-  factories: {
-    streamClientFactory: noopEpicStreamClientFactory,
-    laneSelection: null,
-  },
+  factories: silentLaneFactories(),
   writeCommand: null,
 });
 handleHostIds.set(SESSION, HOST_ID);
@@ -242,7 +272,7 @@ const NO_REASON: ChatMigrationResult = {
   outcome: "done",
   reason: null,
   kindlessAreUpdating: false,
-  exemptChatIds: [],
+  chatCreateReadiness: "ready",
   uncheckedChatIds: [],
   setAsideChatIds: [],
   counts: { labelled: 0, unchecked: 0, setAside: 0, waiting: 0 },
@@ -285,7 +315,10 @@ function listChat(chatKind: "bot" | "thread" | null, revision: number): void {
         head: null,
         evicted: false,
         pendingMove: false,
-        ...(chatKind === null ? {} : { chatKind }),
+        ownerEpoch: 0,
+        ...(chatKind === null
+          ? {}
+          : { chatKind, oldHistory: { version: 1, state: "unfolded" } }),
       },
     ],
     null,
@@ -320,9 +353,7 @@ const MODEL = guiAgentModelOptionSchema.parse({
   metadata: {},
 });
 
-const queryClient = new QueryClient({
-  defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
-});
+const queryClient = createPageQueryClient();
 
 // The mock host never reports ready, so the composer's catalog reads stay
 // disabled; seed the rows they would fetch, for a model to send with.
@@ -443,7 +474,20 @@ createRoot(container).render(<RouterProvider router={router} />);
 
 window.__unlabelledClosed = {
   ready: true,
-  answer: setResult,
+  answer: (result) => {
+    setResult(result);
+    if (result.kindlessAreUpdating === true) {
+      emitAccessState({
+        chatRole: { kind: "historical", historical: { state: "updating" } },
+        accessVerdict: { kind: "refused", code: "updating" },
+        publication: {
+          kind: "owed",
+          reason: "unlabelled",
+          disposition: "retryable",
+        },
+      });
+    }
+  },
   clearAnswer: () => {
     SESSION.store.setState({
       chatMigration: {
@@ -453,10 +497,42 @@ window.__unlabelledClosed = {
         lastFinished: null,
       },
     });
+    emitAccessState({
+      chatRole: { kind: "pending" },
+      accessVerdict: { kind: "unavailable", reason: "missing-chat-facts" },
+      publication: {
+        kind: "owed",
+        reason: "unlabelled",
+        disposition: "retryable",
+      },
+    });
   },
-  stateKind: (kind) => listChat(kind, 2),
-  madeHere: () => noteChatCreatedHere(CHAT_ID),
-  runsOlder: () => recordNegotiatedHostMethods(HOST_ID, BASE_COMPUTER_METHODS),
-  runsCurrent: () => recordNegotiatedHostMethods(HOST_ID, CURRENT_METHODS),
+  stateKind: (kind) => {
+    listChat(kind, 2);
+    emitAccessState({
+      chatRole: { kind },
+      accessVerdict: { kind: "allowed" },
+      publication: { kind: "published" },
+    });
+  },
+  madeHere: () => {
+    noteChatCreatedHere(CHAT_ID);
+  },
+  runsOlder: () => {
+    recordNegotiatedHostMethods(HOST_ID, BASE_COMPUTER_METHODS);
+    emitAccessState({
+      chatRole: currentChatRole,
+      accessVerdict: { kind: "unavailable", reason: "older-host" },
+      publication: currentPublication,
+    });
+  },
+  runsCurrent: () => {
+    recordNegotiatedHostMethods(HOST_ID, CURRENT_METHODS);
+    emitAccessState({
+      chatRole: currentChatRole,
+      accessVerdict: { kind: "allowed" },
+      publication: { kind: "published" },
+    });
+  },
   sent: () => [...sentFrames],
 };

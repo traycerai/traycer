@@ -32,6 +32,12 @@ import type { LocalHostSnapshot } from "@traycer-clients/shared/platform/runner-
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { createFakeRunnerHost } from "../../../../__tests__/create-fake-runner-host";
 import { SandboxOperationError } from "@/hooks/sandboxes/sandbox-failure-copy";
+import {
+  clearSandboxPageRequest,
+  useSandboxPageRequestStore,
+} from "@/stores/sandboxes/sandbox-page-request-store";
+import { setSystemTabModalApi } from "@/stores/tabs/system-tab-modal-bridge";
+import { systemTabModalApiFixture } from "@/stores/tabs/__tests__/system-tab-modal-api-fixture";
 
 const mocks = vi.hoisted(() => ({
   binding: null as FakeSandboxBinding | null,
@@ -48,6 +54,17 @@ vi.mock("@/lib/host", async (importOriginal) => {
       mocks.useRuntimeBinding ? actual.useHostBinding() : mocks.binding,
   };
 });
+// The pod Stop dialog reads the host's running sessions; this suite has no
+// host runtime.
+vi.mock("@/hooks/sandboxes/use-sandbox-session-report", () => ({
+  useSandboxSessionReport: () => ({
+    report: { kind: "unknown" },
+    failed: false,
+  }),
+}));
+vi.mock("@/components/host/host-restart-sessions", () => ({
+  KnownHostSessionsList: () => null,
+}));
 vi.mock("@/lib/host/fleet-refresh", () => ({
   requestFleetRefresh: mocks.requestFleetRefresh,
 }));
@@ -132,8 +149,10 @@ function renderFooter(state: ChatSandboxState): {
             reachable: false,
             ownedByViewer: true,
             environmentOwned: false,
+            startAsked: false,
           }).line
         }
+        typingStarts
       />
     </SandboxBillingRuntime>
   );
@@ -170,8 +189,10 @@ function renderUnreachableFooter(state: ChatSandboxState): void {
               reachable: false,
               ownedByViewer: true,
               environmentOwned: false,
+              startAsked: false,
             }).line
           }
+          typingStarts
         />
       </QueryClientProvider>
     </RunnerHostProvider>,
@@ -246,6 +267,8 @@ beforeEach(() => {
   mocks.useRuntimeBinding = false;
   environmentListRequests.length = 0;
   mocks.requestFleetRefresh.mockReset();
+  clearSandboxPageRequest();
+  setSystemTabModalApi(systemTabModalApiFixture(() => undefined));
   signedInAs("viewer");
 });
 
@@ -253,6 +276,8 @@ afterEach(() => {
   cleanup();
   mocks.binding = null;
   mocks.useRuntimeBinding = false;
+  clearSandboxPageRequest();
+  setSystemTabModalApi(null);
   useAuthStore.setState({
     status: "signed-out",
     profile: null,
@@ -286,9 +311,10 @@ describe("<ChatSandboxFooter /> lifecycle failures", () => {
               error: new SandboxOperationError(refusal(402, "sandbox_frozen")),
               code: "sandbox_frozen",
               reference: "SBX-0507",
-              destroyRequest: undefined,
+              record: 1,
             }}
             busy={false}
+            onDetails={null}
             onRetry={null}
           />
         </QueryClientProvider>
@@ -315,6 +341,14 @@ describe("<ChatSandboxFooter /> lifecycle failures", () => {
     expect(alert.textContent).toContain("Couldn't stop e2e-sbx-live");
     expect(alert.textContent).toContain("SBX-0701");
     expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
+    await userEvent.click(
+      within(alert).getByRole("button", { name: "Details" }),
+    );
+    expect(useSandboxPageRequestStore.getState().request).toEqual({
+      sandboxId: "sbx-unreachable",
+      created: null,
+      returnTo: null,
+    });
 
     signedInAs("other-viewer");
     await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
@@ -324,9 +358,49 @@ describe("<ChatSandboxFooter /> lifecycle failures", () => {
     await userEvent.click(screen.getByRole("button", { name: "Retry" }));
     await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
     expect(binding.auth.runSandboxVerb.mock.calls).toEqual([
-      ["sbx-unreachable", "stop", null, expect.any(Number)],
-      ["sbx-unreachable", "stop", null, expect.any(Number)],
+      [
+        "sbx-unreachable",
+        "stop",
+        { gesture: null, answerOnceRecorded: true },
+        expect.any(Number),
+      ],
+      [
+        "sbx-unreachable",
+        "stop",
+        { gesture: null, answerOnceRecorded: true },
+        expect.any(Number),
+      ],
     ]);
+  });
+
+  it("asks again in the pod Stop dialog on Retry of an unreachable pod's refused Stop, and sends no second Stop", async () => {
+    const binding = mocks.binding;
+    if (binding === null) throw new Error("the sandbox binding is missing");
+    binding.auth.runSandboxVerb.mockResolvedValueOnce(
+      refusal(409, "sandbox_busy"),
+    );
+
+    renderUnreachableFooter({
+      kind: "unreachable",
+      sandbox: sandboxSummaryFixture({
+        id: "sbx-unreachable",
+        displayName: "e2e-pod",
+        kind: "automation",
+        state: "awake",
+      }),
+      lastSeenAt: null,
+    });
+    await userEvent.click(await screen.findByRole("button", { name: "Stop" }));
+    await screen.findByRole("alert");
+    expect(binding.auth.runSandboxVerb).toHaveBeenCalledTimes(1);
+
+    await userEvent.click(screen.getByRole("button", { name: "Retry" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(dialog.textContent).toContain("Stop e2e-pod?");
+    expect(dialog.textContent).toContain(
+      "Running shells stop. Files are kept. The next shell starts it again.",
+    );
+    expect(binding.auth.runSandboxVerb).toHaveBeenCalledTimes(1);
   });
 
   it("shows a failed Stop with the same action-level Retry", async () => {
@@ -344,6 +418,14 @@ describe("<ChatSandboxFooter /> lifecycle failures", () => {
     expect(alert.textContent).toContain("Couldn't stop e2e-sbx-live");
     expect(alert.textContent).toContain("SBX-0701");
     expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
+    await userEvent.click(
+      within(alert).getByRole("button", { name: "Details" }),
+    );
+    expect(useSandboxPageRequestStore.getState().request).toEqual({
+      sandboxId: "sbx-unreachable",
+      created: null,
+      returnTo: null,
+    });
   });
 
   it.each([
@@ -377,6 +459,15 @@ describe("<ChatSandboxFooter /> lifecycle failures", () => {
       expect(
         screen.getByRole("button", { name: "Add credits ↗" }),
       ).toBeTruthy();
+
+      await userEvent.click(
+        within(alert).getByRole("button", { name: "Details" }),
+      );
+      expect(useSandboxPageRequestStore.getState().request).toEqual({
+        sandboxId: "sbx-frozen-team",
+        created: null,
+        returnTo: null,
+      });
 
       await userEvent.click(screen.getByRole("button", { name: "Retry" }));
       await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());

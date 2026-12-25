@@ -8,9 +8,18 @@ import { useCallback } from "react";
 import { useHostClient, type HostRpcRegistry } from "@/lib/host";
 import { useHostMutation } from "@/hooks/host/use-host-query";
 import { hostQueryKeys, providersMutationKeys } from "@/lib/query-keys";
+import {
+  endKeptSave,
+  keptProviderSaves,
+  keptSavesOn,
+  type KeptSave,
+} from "@/lib/environment/kept-saves";
 import { getConditionPollEpisodeCoordinator } from "@/lib/query/condition-poll-episode-coordinator";
 import { toastFromHostError } from "@/lib/host-error-toast";
-import { commitAuthoritativeProvidersList } from "@/hooks/providers/commit-authoritative-providers-list";
+import {
+  commitAuthoritativeProvidersList,
+  invalidateProviderDependents,
+} from "@/hooks/providers/commit-authoritative-providers-list";
 
 type ProvidersListRequest = RequestOfMethod<HostRpcRegistry, "providers.list">;
 type ProvidersListResponse = ResponseOfMethod<
@@ -20,6 +29,8 @@ type ProvidersListResponse = ResponseOfMethod<
 
 type RefreshContext = {
   readonly hostId: string | null;
+  /** What the pages drew over the list at the press. */
+  readonly kept: readonly KeptSave<ProvidersListResponse>[];
 };
 
 /**
@@ -29,6 +40,19 @@ type RefreshContext = {
  */
 export function useRefreshProviders(): () => Promise<void> {
   return useRefreshProvidersForClient(useHostClient());
+}
+
+/**
+ * Environment-page variant of {@link useRefreshProviders}: fences the forced
+ * probe with `expectedEnvironmentId` so a computer that left the environment
+ * refuses the refresh instead of returning another environment's providers,
+ * and exposes `isRefreshing` while the forced probe is in flight.
+ */
+export function useRefreshEnvironmentProviders(expectedEnvironmentId: string): {
+  readonly refresh: () => Promise<void>;
+  readonly isRefreshing: boolean;
+} {
+  return useRefreshProvidersMutation(useHostClient(), expectedEnvironmentId);
 }
 
 /**
@@ -48,6 +72,16 @@ export function useRefreshProviders(): () => Promise<void> {
 export function useRefreshProvidersForClient(
   client: HostClient<HostRpcRegistry> | null,
 ): () => Promise<void> {
+  return useRefreshProvidersMutation(client, null).refresh;
+}
+
+function useRefreshProvidersMutation(
+  client: HostClient<HostRpcRegistry> | null,
+  expectedEnvironmentId: string | null,
+): {
+  readonly refresh: () => Promise<void>;
+  readonly isRefreshing: boolean;
+} {
   const queryClient = useQueryClient();
   const mutation = useHostMutation<
     HostRpcRegistry,
@@ -59,9 +93,22 @@ export function useRefreshProvidersForClient(
     mapVariables: (variables: ProvidersListRequest) => variables,
     options: {
       mutationKey: providersMutationKeys.refresh(),
-      onMutate: () => ({ hostId: client?.getActiveHostId() ?? null }),
+      onMutate: () => {
+        const hostId = client?.getActiveHostId() ?? null;
+        return {
+          hostId,
+          kept: hostId === null ? [] : keptSavesOn(keptProviderSaves, hostId),
+        };
+      },
       onSuccess: async (data: ProvidersListResponse, _variables, ctx) => {
         if (ctx.hostId === null) return;
+        if (expectedEnvironmentId !== null) {
+          // Do not populate the unscoped `providersListQueryKey` cache with an
+          // environment-fenced answer; the environment page's own fenced query
+          // owns that entry, so only invalidate dependent catalogs here.
+          await invalidateProviderDependents(queryClient, ctx.hostId);
+          return;
+        }
         // Drops the harness catalogs alongside the list, which is what makes
         // good on this hook's contract under auto-enablement: a refresh can
         // now change which providers are available at all - a terminal
@@ -70,6 +117,10 @@ export function useRefreshProvidersForClient(
         // commit helper invalidates every entry except `providers.list`, so
         // this single call covers it. Invalidating them again here would
         // re-stale what it just refetched.
+        //
+        // The person asked for what the computer has. It may have answered from
+        // before a save made since the press, so that one stays drawn.
+        for (const save of ctx.kept) endKeptSave(keptProviderSaves, save);
         await commitAuthoritativeProvidersList({
           queryClient,
           hostId: ctx.hostId,
@@ -86,16 +137,26 @@ export function useRefreshProvidersForClient(
   // the providers panel's `onRefresh`) churn on every render and re-render the
   // refresh control on each provider-fetch tick.
   const { mutateAsync } = mutation;
-  return useCallback(async () => {
+  const refresh = useCallback(async () => {
     const hostId = client?.getActiveHostId() ?? null;
     if (hostId === null) return;
-    getConditionPollEpisodeCoordinator(queryClient).resetQueryByKey(
-      hostQueryKeys.method<HostRpcRegistry, "providers.list">(
-        hostId,
-        "providers.list",
-        { native: null },
-      ),
-    );
-    await mutateAsync({ forceAuthRefresh: true, native: null });
-  }, [client, mutateAsync, queryClient]);
+    if (expectedEnvironmentId === null) {
+      getConditionPollEpisodeCoordinator(queryClient).resetQueryByKey(
+        hostQueryKeys.method<HostRpcRegistry, "providers.list">(
+          hostId,
+          "providers.list",
+          { native: null },
+        ),
+      );
+      await mutateAsync({ forceAuthRefresh: true, native: null });
+      return;
+    }
+    await mutateAsync({
+      forceAuthRefresh: true,
+      native: null,
+      expectedEnvironmentId,
+    });
+  }, [client, expectedEnvironmentId, mutateAsync, queryClient]);
+
+  return { refresh, isRefreshing: mutation.isPending };
 }

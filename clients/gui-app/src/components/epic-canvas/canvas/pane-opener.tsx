@@ -58,6 +58,7 @@ import {
   isSearchRunSubpageId,
   parseSearchRunSubpageId,
 } from "@/lib/commands/sources/open/search-target";
+import { useArtifactsPageRankedByComputer } from "@/lib/commands/sources/open/artifacts-subpage";
 import { isFilesResultSubpageId } from "@/lib/commands/sources/open/files-result-subpage";
 import type {
   CommandContext,
@@ -768,10 +769,15 @@ function AvailablePaneOpener(props: PaneOpenerProps) {
   // The Files step-2 result lists come pre-ranked from `workspace.searchPaths`
   // (host Fuse, typo/transposition tolerant). The opener must NOT re-score or
   // re-order them or drop typo matches, and must not hide the typed
-  // notice/truncation rows under a non-matching query. Ranking stays ON for
-  // the Files step-1 source picker and every other opener page.
+  // notice/truncation rows under a non-matching query. The Artifacts page of a
+  // task read through the index lane holds the serving computer's title hits,
+  // in its order, under the same rule. Ranking stays ON for the Files step-1
+  // source picker and every other opener page.
+  const artifactsRankedByComputer = useArtifactsPageRankedByComputer(epicId);
   const hostRankedResultSubpage =
-    activeSubpage !== null && isFilesResultSubpageId(activeSubpage.id);
+    activeSubpage !== null &&
+    (isFilesResultSubpageId(activeSubpage.id) ||
+      (activeSubpage.id === "open:artifacts" && artifactsRankedByComputer));
 
   const rootGridActive = activeSubpage === null && query.trim() === "";
   const rankQuery =

@@ -1,5 +1,5 @@
 import { useStore } from "zustand";
-import type { ReactNode, RefObject } from "react";
+import type { ComponentProps, ReactNode, RefObject } from "react";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 
 import {
@@ -10,6 +10,7 @@ import type {
   PastedComposerImage,
   PastedComposerImageOutcome,
 } from "@/components/chat/composer/editor/extensions/chat-paste-handler";
+import { FileUploadResumeContext } from "@/components/chat/composer/file-upload-resume-context";
 import type { ComposerPickerStore } from "@/components/chat/composer/picker/composer-picker-store";
 import type { UseComposerPasteResult } from "@/hooks/composer/use-composer-paste";
 import type { ComposerDictationControl } from "@/components/home/toolbar/composer-mic-button";
@@ -17,13 +18,27 @@ import type { DictationPreparingStatus } from "@/hooks/composer/use-dictation-av
 import type { ComposerExpansion } from "@/components/home/composer/composer-shell";
 import { ComposerShell } from "@/components/home/composer/composer-shell";
 import { ComposerMobileToolbar } from "@/components/home/mobile/composer-mobile-toolbar";
+import { useIsComposerNarrow } from "@/components/home/composer/composer-narrow-hooks";
 import { ComposerWorkspaceRow } from "@/components/home/composer/composer-workspace-mode-row";
 import { ComposerToolbar } from "@/components/home/toolbar/composer-toolbar";
 import { ComposerTileIdProvider } from "@/components/home/composer/composer-tile-context";
+import { STARTING_CONTROLS_CLASS } from "@/components/chat/composer/composer-frame";
+import { cn } from "@/lib/utils";
 import type { ComposerToolbarStore } from "@/stores/composer/composer-toolbar-store";
 import type { ProviderTerminalLoginSurface } from "@/lib/providers/provider-terminal-login-surface";
 
 const COMPOSER_PLACEHOLDER = "Ask Traycer anything. @ mention for context";
+
+export interface ComposerPlaceholder {
+  readonly wide: string;
+  /** Where the box is too narrow for `wide`. */
+  readonly narrow: string;
+}
+
+const COMPOSER_PLACEHOLDERS: ComposerPlaceholder = {
+  wide: COMPOSER_PLACEHOLDER,
+  narrow: COMPOSER_PLACEHOLDER,
+};
 
 export interface ComposerBodyProps {
   readonly pickerStore: ComposerPickerStore;
@@ -38,11 +53,19 @@ export interface ComposerBodyProps {
   } | null;
   readonly canSubmit: boolean;
   readonly isSubmitting: boolean;
+  readonly settingsPending?: boolean;
   readonly editorReadOnly: boolean;
   readonly attachmentPending: boolean;
   readonly workspaceDisabledHint: string | null;
   /** The editor's prompt in place of the composer's own; `null` for its own. */
-  readonly placeholder: string | null;
+  readonly placeholder: ComposerPlaceholder | null;
+  /**
+   * Whether the first message is on its way: the toolbar draws Stop, inert, as
+   * its chat's will, and the box takes the next message.
+   */
+  readonly turnStarting: boolean;
+  /** Whether the message already has the settings it goes with. */
+  readonly settingsLocked: boolean;
   readonly header: ReactNode;
   /**
    * Rendered between `header` and the composer card (`ComposerShell`) - the
@@ -114,10 +137,13 @@ export function ComposerBody({
   initialSelection,
   canSubmit,
   isSubmitting,
+  settingsPending,
   editorReadOnly,
   attachmentPending,
   workspaceDisabledHint,
   placeholder,
+  turnStarting,
+  settingsLocked,
   header,
   topBanner,
   toolbarLayout,
@@ -150,14 +176,14 @@ export function ComposerBody({
     canSubmit,
     attachmentPending,
     onSubmit,
-    activeTurnStatus: null,
-    stopDisabled: true,
+    activeTurnStatus: turnStarting ? "running" : null,
+    stopDisabled: !turnStarting,
     onStopTurn: null,
     composerDisabledHint: workspaceDisabledHint,
     dictation: dictationControl,
     dictationPreparing,
-    settingsLocked: isSubmitting,
-    settingsPending: false,
+    settingsLocked: isSubmitting || settingsLocked,
+    settingsPending: settingsPending === true,
     createProfileHostId: hostId,
     runTargetHostId: hostId,
     terminalLoginSurface,
@@ -183,44 +209,69 @@ export function ComposerBody({
         expansion={expansion}
         attachmentsStrip={attachmentsStrip}
         editor={
-          <ComposerPromptEditor
-            ref={editorRef}
-            pickerStore={pickerStore}
-            initialContent={initialContent}
-            initialSelection={initialSelection}
-            slashProviderId={harnessId}
-            hasPastedImageBytes={hasPastedImageBytes}
-            ingestPastedComposerImages={ingestPastedComposerImages}
-            isActive={chatEditorIsActive}
-            disabled={isSubmitting || editorReadOnly}
-            placeholder={placeholder ?? COMPOSER_PLACEHOLDER}
-            editorClassName={editorClassName}
-            stabilizeImageAttachmentCaret
-            onDocumentChange={onDocumentChange}
-            onAuthoredDocumentChange={onAuthoredDocumentChange}
-            onSelectionChange={onSelectionChange}
-            onSubmit={onSubmit}
-            onPaste={paste.onPaste}
-            onDragOver={paste.onDragOver}
-            onDrop={paste.onDrop}
-            onKeyDown={undefined}
-            onFocus={NOOP}
-            onBlur={NOOP}
-            onEditorReady={onEditorReady}
-          />
+          <FileUploadResumeContext value={paste.resumeFileUpload}>
+            <ComposerBodyEditor
+              ref={editorRef}
+              pickerStore={pickerStore}
+              initialContent={initialContent}
+              initialSelection={initialSelection}
+              slashProviderId={harnessId}
+              hasPastedImageBytes={hasPastedImageBytes}
+              ingestPastedComposerImages={ingestPastedComposerImages}
+              isActive={chatEditorIsActive}
+              disabled={isSubmitting || editorReadOnly}
+              placeholders={placeholder ?? COMPOSER_PLACEHOLDERS}
+              editorClassName={editorClassName}
+              stabilizeImageAttachmentCaret
+              onDocumentChange={onDocumentChange}
+              onAuthoredDocumentChange={onAuthoredDocumentChange}
+              onSelectionChange={onSelectionChange}
+              onSubmit={onSubmit}
+              onPaste={paste.onPaste}
+              onDragOver={paste.onDragOver}
+              onDrop={paste.onDrop}
+              onKeyDown={undefined}
+              onFocus={NOOP}
+              onBlur={NOOP}
+              onEditorReady={onEditorReady}
+            />
+          </FileUploadResumeContext>
         }
         toolbar={
           <ComposerTileIdProvider tileId="landing">
-            {toolbarLayout === "collapsed" ? (
-              <ComposerMobileToolbar {...sharedToolbarProps} />
-            ) : (
-              <ComposerToolbar {...sharedToolbarProps} />
-            )}
+            <div
+              className={cn(
+                "contents",
+                turnStarting && STARTING_CONTROLS_CLASS,
+              )}
+            >
+              {toolbarLayout === "collapsed" ? (
+                <ComposerMobileToolbar {...sharedToolbarProps} />
+              ) : (
+                <ComposerToolbar {...sharedToolbarProps} />
+              )}
+            </div>
           </ComposerTileIdProvider>
         }
       />
       <ComposerWorkspaceRow workspaceControls={workspaceControls} />
     </div>
+  );
+}
+
+/** Inside `ComposerShell`, whose width decides which prompt fits. */
+function ComposerBodyEditor(
+  props: Omit<ComponentProps<typeof ComposerPromptEditor>, "placeholder"> & {
+    readonly placeholders: ComposerPlaceholder;
+  },
+): ReactNode {
+  const { placeholders, ...editor } = props;
+  const isNarrow = useIsComposerNarrow();
+  return (
+    <ComposerPromptEditor
+      {...editor}
+      placeholder={isNarrow ? placeholders.narrow : placeholders.wide}
+    />
   );
 }
 

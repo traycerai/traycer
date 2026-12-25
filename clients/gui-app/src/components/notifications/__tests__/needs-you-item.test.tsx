@@ -20,7 +20,6 @@ const ROW: MergedNotificationRow = {
   payload: null,
   hostKind: "approval.requested",
   appLocalKind: null,
-  globalEntry: null,
   severity: "needs_action",
   outcome: null,
   resolvedAt: null,
@@ -101,7 +100,7 @@ describe("<NeedsYouItem />", () => {
     expect(button.textContent).not.toContain("·");
   });
 
-  it("leads a bot's item with its mascot and the reason's glyph as the badge", () => {
+  it("leads a bot's item with its mascot and a needs-you dot", () => {
     warmEpic("epic-1", [chatProjection("bot", { chatKind: "bot" })]);
     const row: MergedNotificationRow = {
       ...ROW,
@@ -117,10 +116,8 @@ describe("<NeedsYouItem />", () => {
     const mark = screen.getByTestId("notification-chat-mark");
     expect(mark.querySelector('[data-testid="bot-mascot-bot"]')).not.toBeNull();
     expect(
-      screen
-        .getByTestId("notification-mark-badge")
-        .querySelector('[data-status-glyph="approval"]'),
-    ).not.toBeNull();
+      screen.getByTestId("notification-mark-dot").getAttribute("data-tone"),
+    ).toBe("needs-you");
   });
 
   it("keeps the plain reason glyph for a chat whose task is not open", () => {

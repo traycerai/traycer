@@ -9,21 +9,19 @@ import {
 
 vi.mock("@traycer-clients/shared/environment/configuration-settings", () => {
   const fn = () => Promise.resolve({ outcome: "saved" });
-  return Object.fromEntries(
-    [
-      "deleteConfigurationItem",
-      "deleteConfigurationMcpServer",
-      "listConfigurationMcpServers",
-      "listConfigurationPlans",
-      "putA2aScreeningPolicy",
-      "putConfigurationItem",
-      "putConfigurationPolicy",
-      "readConfigurationItems",
-      "readConfigurationRevision",
-      "setConfigurationMcpServerEnabled",
-      "unlinkConfigurationPlan",
-    ].map((name) => [name, fn]),
-  );
+  return {
+    deleteConfigurationItem: fn,
+    deleteConfigurationMcpServer: fn,
+    listConfigurationMcpServers: fn,
+    listConfigurationPlans: fn,
+    putA2aScreeningPolicy: fn,
+    putConfigurationItem: fn,
+    putConfigurationPolicy: fn,
+    readConfigurationItems: () => Promise.resolve({ items: [] }),
+    readConfigurationRevision: fn,
+    setConfigurationMcpServerEnabled: fn,
+    unlinkConfigurationPlan: fn,
+  };
 });
 vi.mock("@traycer-clients/shared/environment/configuration-members", () => {
   const fn = () => Promise.resolve({ outcome: "saved" });
@@ -100,7 +98,7 @@ describe("environment cloud method hand-over", () => {
         cloud,
         method as EnvironmentCloudMethod,
         request,
-        handOver,
+        { handOver, onAnswer: () => undefined },
       );
       if (kind === "write")
         expect(handOver).toHaveBeenCalledExactlyOnceWith("env-1");

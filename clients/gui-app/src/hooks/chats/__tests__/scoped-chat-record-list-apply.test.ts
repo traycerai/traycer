@@ -66,7 +66,7 @@ describe("successive scoped answers with no stamp", () => {
     ensureChatsHeld(rig.store, ["old"]);
     await expect.poll(() => chatLookupVerdict(rig.store, "old")).toBe("held");
     const before = heldRefKeys();
-    expect(before).toContain(chatRecordKey(LOOKUP_VIEWER, "old"));
+    expect(before).toContain(chatRecordKey(LOOKUP_VIEWER, "host-1", "old"));
 
     await applyScoped(
       rig.store,
@@ -99,8 +99,8 @@ describe("a scoped answer's metadata planes", () => {
         null,
       ),
     );
-    const keyA = chatRecordKey(LOOKUP_VIEWER, "a");
-    const keyB = chatRecordKey(LOOKUP_VIEWER, "b");
+    const keyA = chatRecordKey(LOOKUP_VIEWER, "host-1", "a");
+    const keyB = chatRecordKey(LOOKUP_VIEWER, "host-1", "b");
     expect(Object.keys(rig.store.getState().chatRecordHeads).sort()).toEqual([
       keyA,
       keyB,
@@ -197,7 +197,7 @@ describe("one scoped answer", () => {
       expect(rig.store.getState().chats.byId.fresh).toBeDefined();
       expect(
         rig.store.getState().chatRecordRefs.byKey[
-          chatRecordKey(LOOKUP_VIEWER, "fresh")
+          chatRecordKey(LOOKUP_VIEWER, "host-1", "fresh")
         ],
       ).toBeDefined();
     },
@@ -225,9 +225,14 @@ describe("a stream removal and a replaced epoch", () => {
       kind: "remove",
       epicId: "epic-scoped-apply",
       chatId: "b",
+      ownerUserId: LOOKUP_VIEWER,
+      originHostId: "host-1",
+      ownerEpoch: 0,
       reason: "deleted",
     });
-    expect(rig.store.getState().chatRetractions.b).toBe("deleted");
+    expect(rig.store.getState().chatRetractions).toEqual({
+      b: { "host-1": { [LOOKUP_VIEWER]: "deleted" } },
+    });
     expect(rig.store.getState().chats.byId.b).toBeUndefined();
 
     await applyScoped(
@@ -303,10 +308,13 @@ describe("an epoch replacement requested before a stream frame", () => {
         kind: "remove",
         epicId: "epic-scoped-apply",
         chatId: "b",
+        ownerUserId: LOOKUP_VIEWER,
+        originHostId: "host-1",
+        ownerEpoch: 0,
         reason: "deleted",
       } as const;
       if (viaStream) applyStreamFrame(rig.store, frame);
-      else rig.store.getState().applyChatRecordDelta(frame);
+      else rig.store.getState().applyChatRecordDeltas([frame]);
 
       const stale = scopedSnapshot(
         rig.store,
@@ -315,7 +323,9 @@ describe("an epoch replacement requested before a stream frame", () => {
         unarchivedStamp("epoch-2", 1),
       );
       expect(await applyScoped(rig.store, stale)).toBe(false);
-      expect(rig.store.getState().chatRetractions.b).toBe("deleted");
+      expect(rig.store.getState().chatRetractions).toEqual({
+        b: { "host-1": { [LOOKUP_VIEWER]: "deleted" } },
+      });
       expect(rig.store.getState().chats.byId.b).toBeUndefined();
       expect(rig.store.getState().scopedChatListStamp).toBeNull();
 
@@ -346,7 +356,7 @@ describe("an epoch replacement requested before a stream frame", () => {
         record: pushed,
       } as const;
       if (viaStream) applyStreamFrame(rig.store, frame);
-      else rig.store.getState().applyChatRecordDelta(frame);
+      else rig.store.getState().applyChatRecordDeltas([frame]);
 
       const stale = scopedSnapshot(
         rig.store,
@@ -359,7 +369,7 @@ describe("an epoch replacement requested before a stream frame", () => {
       expect(
         Object.hasOwn(
           rig.store.getState().chatRecordRefs.byKey,
-          chatRecordKey(LOOKUP_VIEWER, "c"),
+          chatRecordKey(LOOKUP_VIEWER, "host-1", "c"),
         ),
       ).toBe(viaStream);
       expect(rig.store.getState().scopedChatListStamp).toBeNull();
@@ -413,6 +423,9 @@ describe("a delta that lands while a scoped list is in flight", () => {
       kind: "remove",
       epicId: "epic-scoped-apply",
       chatId: "b",
+      ownerUserId: LOOKUP_VIEWER,
+      originHostId: "host-1",
+      ownerEpoch: 0,
       reason: "revoked",
     });
 
@@ -427,7 +440,9 @@ describe("a delta that lands while a scoped list is in flight", () => {
     );
 
     expect(rig.store.getState().chats.byId.b).toBeUndefined();
-    expect(rig.store.getState().chatRetractions.b).toBe("revoked");
+    expect(rig.store.getState().chatRetractions).toEqual({
+      b: { "host-1": { [LOOKUP_VIEWER]: "revoked" } },
+    });
   });
 });
 

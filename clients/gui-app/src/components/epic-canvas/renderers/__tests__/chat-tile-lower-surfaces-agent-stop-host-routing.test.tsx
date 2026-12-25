@@ -35,6 +35,13 @@ import { expectScrollableDialogLayout } from "@/components/ui/__tests__/dialog-s
  * host identities in place of a real `<HostRuntimeProvider>`.
  */
 
+vi.mock("@/components/courier/worker-models", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/components/courier/worker-models")
+  >()),
+  WorkerModelsReader: () => null,
+}));
+
 vi.mock("@/lib/host/stream-runtime-context", async (importOriginal) => ({
   ...(await importOriginal<
     typeof import("@/lib/host/stream-runtime-context")
@@ -450,6 +457,8 @@ function surfacesProps(
       canAct: true,
       readOnlyNotice: null,
       messageInput: true,
+      accessPending: false,
+      onRetryAccess: undefined,
     },
     turn: {
       activeTurnStatus: null,
@@ -502,6 +511,7 @@ function surfacesProps(
     },
     composer: {
       sessionSettingsSeed: null,
+      supplyFiles: () => null,
       fallbackSettingsSeed: null,
       nodeId: CHAT_ID,
       isActive: true,
@@ -525,6 +535,7 @@ function surfacesProps(
       onContinueOnTeamHosts: () => undefined,
     },
     todo: null,
+    codexGoal: null,
     restoreContext: EMPTY_RESTORE,
     backgroundItems: [] as ReadonlyArray<BackgroundItem>,
     providerFallback: NO_PROVIDER_FALLBACK,

@@ -40,6 +40,7 @@ import {
 } from "@/lib/chats/activity-discovery-demand";
 import { notificationsQueryKeys } from "@/lib/query-keys";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { chatRecordRefRemovedFromHost } from "@/stores/epics/open-epic/chat-record-refs";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 import { readEffectiveHostIdSnapshot } from "@/stores/host/selection-authority-store";
 
@@ -69,10 +70,9 @@ type DiscoveryRequest = HostRequestSpec<
  * Asked only while the task's session is live, its list covers unarchived
  * chats only and has answered, a viewer is signed in, and a mounted strip
  * lists the task's live agents (`useTaskDiscoveryDemand`), and only of the
- * hosts that strip's indicator scopes ask: the task's tab hosts, and where
- * the strip also asks each chat's own host, those of the held chats and the
- * hosts `epic.listTaskHosts` names, which include hosts whose only chats are
- * archived (`useCurrentTaskHosts`).
+ * hosts that strip's indicator scopes ask: the task's tab hosts, those of the
+ * held chats, and the hosts `epic.listTaskHosts` names, which include hosts
+ * whose only chats are archived (`useCurrentTaskHosts`).
  * A host this window cannot ask for the viewer (no requester, not ready, a
  * dead lease, unreachable) is left out until it can be asked; it could not
  * light a chat either. The viewer, the host's session and whether a strip
@@ -95,17 +95,16 @@ export function useTaskIndicatorChatsDiscovery(
   const demand = useTaskDiscoveryDemand(listed ? epicId : null);
   const viewerUserId = useCloudChatViewerId();
   const active = demand !== null && viewerUserId.length > 0;
-  const ownOrigins = active && demand.ownOrigins;
   const heldHostIds = useStore(
     store,
     useShallow((state: OpenEpicState) =>
-      ownOrigins ? hostIdsOfHeldChats(state) : NO_IDS,
+      active ? hostIdsOfHeldChats(state) : NO_IDS,
     ),
   );
   const { hosts: listedHosts, now: listedHostsNow } = useCurrentTaskHosts(
     useEpicSessionHostClient(),
     epicId,
-    ownOrigins,
+    active,
   );
   const originIds = useStableValue(
     useMemo(
@@ -139,8 +138,8 @@ export function useTaskIndicatorChatsDiscovery(
       if (demandNow === null) return false;
       return discoveryOrigins(
         demandNow,
-        demandNow.ownOrigins ? hostIdsOfHeldChats(state) : NO_IDS,
-        demandNow.ownOrigins ? listedHostsNow() : undefined,
+        hostIdsOfHeldChats(state),
+        listedHostsNow(),
       ).includes(hostId);
     };
     const options = askable.map(({ hostId, client, readiness }) => {
@@ -451,7 +450,9 @@ function leftHost(
   hostId: string,
 ): boolean {
   return (
-    Object.hasOwn(state.chatRetractions, chatId) ||
+    (Object.hasOwn(state.chatRetractions, chatId) &&
+      Object.hasOwn(state.chatRetractions[chatId], hostId)) ||
+    chatRecordRefRemovedFromHost(state.chatRecordRefs, chatId, hostId) ||
     state.confirmedChatDeletions.some(
       (deletion) =>
         deletion.chatId === chatId && deletion.originHostId === hostId,
@@ -473,9 +474,8 @@ function liveListOfUnarchivedOnly(state: OpenEpicState): boolean {
 }
 
 /**
- * The hosts a strip asks about the task's chats: its tab hosts, and where it
- * also asks each chat's own host, those of the held chats and the hosts the
- * inventory names.
+ * The hosts a strip asks about the task's chats: its tab hosts, those of the
+ * held chats and the hosts the inventory names.
  */
 function discoveryOrigins(
   demand: TaskDiscoveryDemand,

@@ -12,7 +12,7 @@ import {
   HostRpcError,
   RetryableTransportError,
 } from "@traycer-clients/shared/host-transport/host-messenger";
-import { TeamProviders } from "@/components/settings/environment/team-providers";
+import { EnvironmentProviderSource } from "@/components/settings/environment/environment-provider-source";
 import { ENVIRONMENT_CLOUD_QUERY_SCOPE } from "@/hooks/environment/use-environment-cloud";
 import { hostQueryKeys } from "@/lib/query-keys/host-query-keys";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
@@ -30,6 +30,7 @@ import {
   resetTeamPageHarness,
   admitCurrentUserToTeamWindow,
   hostIdsOf,
+  registerBorrowableRemoteSession,
   TEAM_TEST_VIEWER,
 } from "./team-configuration-test-support";
 
@@ -152,10 +153,11 @@ async function mountPage(
     );
   });
   admitCurrentUserToTeamWindow();
+  registerBorrowableRemoteSession(viewingHost.hostId);
   negotiateMethodsOn(viewingHost.hostId, {
     "providers.list": { major: 10, minor: 20 },
   });
-  render(<TeamProviders />, {
+  render(<EnvironmentProviderSource />, {
     wrapper: (props) => (
       <harness.Wrapper>
         <RunnerHostProvider runnerHost={harness.runnerHost}>

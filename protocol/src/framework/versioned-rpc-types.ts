@@ -127,7 +127,7 @@ export const RPC_ERROR_CODES = [
   // be read safely. Distinct from FORBIDDEN: the caller may hold editor access
   // while the document itself is intentionally read-only.
   "E_EPIC_READ_ONLY",
-  // `environment.host.bind` refused: a live bot of the host's current
+  // Host binding refused: a live bot of the host's current
   // environment is bound to it, and a host belongs to exactly one
   // environment. Same additive degrade story as E_INVALID_ARGUMENT.
   "E_HOST_HAS_BOTS_OF_ANOTHER_ENVIRONMENT",
@@ -141,6 +141,9 @@ export const RPC_ERROR_CODES = [
   // No move waiting, or the request names another target. The app draws its own
   // line, so no message text is contract. Same additive degrade as E_INVALID_ARGUMENT.
   "E_MOVE_NOT_AWAITING",
+  // The move plan or source snapshot changed since the person reviewed it;
+  // re-read and confirm the updated plan. Same additive degrade as E_INVALID_ARGUMENT.
+  "E_MOVE_PLAN_STALE",
   // The cloud allowed a write and saved nothing: nothing changed, and the
   // same request may be sent again. The app draws its own line, so no message
   // text is contract. Same additive degrade as E_INVALID_ARGUMENT.
@@ -238,6 +241,19 @@ export const RPC_ERROR_CODES = [
   // gets one pending state from all of them. Same additive degrade story as
   // E_INVALID_ARGUMENT.
   "E_CHAT_PENDING_MOVE",
+  // A fork or clone named a source chat whose kind has not been committed yet.
+  // Retryable once the source chat's kind commits (409): nothing is created or
+  // altered on the source.
+  "E_CHAT_KIND_UNSTATED",
+  // A fork or clone named a source chat whose history fact has not settled yet
+  // (`pending`). Retryable (409): nothing is created or altered on the source,
+  // and the same call succeeds once the source chat's history backfill settles.
+  "E_CHAT_HISTORY_PENDING",
+  // A fork or clone named a source chat whose history fact is `unavailable`
+  // (`no-evidence`). Terminal (409): nothing is created or altered on the
+  // source, and the app offers Report rather than falling back to an empty
+  // destination.
+  "E_CHAT_HISTORY_UNAVAILABLE",
   // `worktree.setAutoCleanupPolicy` was called with an `expectedRevision` the
   // host no longer holds - another surface changed this host's automatic
   // cleanup policy first. A precondition failure on the CALLER's stale read,
@@ -423,6 +439,13 @@ export const RPC_ERROR_CODES = [
   "AGENT_CHAT_READ_ONLY",
   "CHAT_BEING_UPDATED",
   "CHAT_NOT_CHECKED",
+  "CHAT_KIND_CONFLICT",
+  "CHAT_ACCESS_UNAVAILABLE",
+  // A person's write to a task that is moving to another owner: nothing was
+  // written, and the same write can be made again once the move is done.
+  // The task move's cloud routes refuse with the same code. Additive, as
+  // above.
+  "TASK_MOVING",
   // ─── A whole draft saved or deleted through the pool ───────────────────
   //
   // `drafts.mutateWhole`: the person's drafts scope moved on before the
@@ -430,6 +453,11 @@ export const RPC_ERROR_CODES = [
   // Additive, as above.
   "CHAT_PUBLICATION_STALE_AUTHORITY",
   "NOT_FOUND",
+  // `drafts.saveForHost`: this id takes no save any more. The draft was
+  // deleted, is another kind of draft or another computer's, or was published
+  // by a computer that takes back no edit. Nothing was written; the text can
+  // be saved again under a new id. Additive, as above.
+  "DRAFT_ID_SPENT",
   // ─── A Factory's custom metrics (`host.factory.metrics.*`) ─────────────
   //
   // Additive, as above. Nothing was written on any of them.
@@ -442,6 +470,41 @@ export const RPC_ERROR_CODES = [
   // An observation key already recorded for that metric version with other
   // content (409); the message lists the keys.
   "E_FACTORY_METRIC_CONFLICT",
+  // First Send (`epic.createChat@1.8`): no chat or message committed.
+  // Older peers keep the status and message under RPC_ERROR.
+  // The bot's workspace binding isn't ready to copy (409, retryable).
+  "THREAD_WORKSPACE_PENDING",
+  // The anchored bot message does not exist on the parent bot chat (400).
+  "ANCHOR_NOT_FOUND",
+  // The parent isn't an accessible bot of this task (400).
+  "THREAD_BOT_INVALID",
+  // This Records host cannot create threads (409).
+  "NATIVE_THREADS_UNAVAILABLE",
+  // `epic.setCloudChatVisibility` asked to share a thread or worker whose bot
+  // or thread is private (409). Nothing was written; sharing the bot first
+  // lets it through. The cloud's own code, passed through. Additive, as
+  // above: an older peer narrows it to RPC_ERROR and keeps the status.
+  "CHAT_PARENT_PRIVATE",
+  // ─── A comment create (`epic.createCommentThread`) ─────────────────────
+  //
+  // The call saved no comment on any of them. Additive, as above.
+  //
+  // The board is no longer the one `insert.servedSha256` names (409).
+  "E_COMMENT_BOARD_STALE",
+  // The server that took the call, a computer or Traycer cloud, cannot write
+  // the board's file (409). Sending again to it is refused again.
+  "E_COMMENT_BOARD_UNAVAILABLE",
+  // The board already uses the element id to insert, on another element (409).
+  "E_COMMENT_TID_COLLISION",
+  // `ids.threadId` belongs to another comment (409).
+  "E_COMMENT_THREAD_ID_TAKEN",
+  // The comment these ids name was saved earlier and deleted since (409). The
+  // save did succeed, so a client drops its copy rather than show a failure.
+  "E_COMMENT_CREATED_THEN_DELETED",
+  // The artifact holds as many threads as it can (409).
+  "E_COMMENT_ARTIFACT_FULL",
+  // The quoted selection is over the size a thread can store (400).
+  "E_COMMENT_QUOTE_TOO_LONG",
 ] as const;
 
 export type RpcErrorCode = (typeof RPC_ERROR_CODES)[number];

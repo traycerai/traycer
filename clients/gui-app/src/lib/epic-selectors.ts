@@ -20,7 +20,12 @@
  * to satisfy `@typescript-eslint/no-unnecessary-condition` while keeping
  * runtime safety.
  */
-import { useLayoutEffect, useMemo, useSyncExternalStore } from "react";
+import {
+  useLayoutEffect,
+  useMemo,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import { useStore } from "zustand";
 import { useShallow } from "zustand/react/shallow";
 import { createSelector, lruMemoize } from "reselect";
@@ -38,7 +43,6 @@ import {
   useAuthStore,
 } from "@/stores/auth/auth-store";
 import type { PermissionRole } from "@traycer/protocol/host/epic/unary-schemas";
-import type { GuiHarnessId } from "@traycer/protocol/persistence/epic/schemas";
 import type { ChatRecordRemovalReason } from "@traycer/protocol/host/epic/chat-records";
 import type { WorktreeBindingOwnerKind } from "@traycer/protocol/host/worktree-schemas";
 import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
@@ -48,13 +52,16 @@ import type {
   EpicDurabilityStatusV15,
   EpicLocalProtection,
 } from "@traycer/protocol/host/epic/subscribe";
+import type { RefusedChange } from "@traycer/protocol/host/epic/refused-changes";
 import type { StreamConnectionStatus } from "@traycer-clients/shared/host-transport/i-stream-session";
 import type { EpicWriteCommandRow } from "@/lib/epic-write-command-copy";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import type { HostRpcRegistry } from "@/lib/host";
 import { displayTitle } from "@/lib/display-title";
-import { teamSandboxOwnerIdentity } from "@/lib/chats/team-sandbox-owner-identity";
+import { actingPermissionRole } from "@/stores/epics/open-epic/task-access";
+import { showsTask } from "@/stores/epics/open-epic/task-reload";
+import { publishedChatOwner } from "@/lib/chats/published-chat-owner";
 import { managedCommandTitle } from "@/lib/managed-commands/managed-command-copy";
 import { useManagedCommandOnHost } from "@/stores/managed-commands/managed-commands-for-chat";
 import {
@@ -74,7 +81,6 @@ import {
 import { useEpicAgentActivity } from "@/stores/agent-activity-store";
 import { useEpicStore, useMaybeEpicStore } from "@/hooks/use-epic-store";
 import { UNKNOWN_HOST_PLACEHOLDER } from "@/lib/host/constants";
-import { chatRecordKey } from "@/stores/epics/open-epic/chat-record-head";
 import { useTerminalDisplayTitle } from "@/hooks/terminal/use-terminal-display-title";
 import { useCloudChatList } from "@/hooks/chats/use-cloud-chat-queries";
 import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
@@ -105,6 +111,7 @@ import type {
   OpenEpicStoreHandle,
   SnapshotFetchError,
 } from "@/stores/epics/open-epic/store";
+import { chatRetractionReason } from "@/stores/epics/open-epic/chat-retraction";
 import type { ChatMigrationSlice } from "@/stores/epics/open-epic/runtime/chat-migration-slice";
 import type {
   HeldArtifactBody,
@@ -134,6 +141,13 @@ import {
   chatTitleKindIn,
   taskChatCensus,
 } from "@/lib/bots-in-tasks/task-chat-census";
+import type { EpicIndexArtifact } from "@traycer/protocol/host/epic/index-subscribe";
+import { isEpicArtifactKind } from "@/lib/artifacts/node-display";
+import { useArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session-context";
+import { useArtifactPin } from "@/stores/epics/artifact-index/use-artifact-pin";
+import { useDrawnIndexArtifact } from "@/stores/epics/artifact-index/use-drawn-index-artifact";
+import { drawableIndexArtifact } from "@/stores/epics/artifact-index/pinned-artifact";
+import type { TaskChatCensus } from "@/lib/bots-in-tasks/classify-task-chat";
 
 // ─── Type re-exports ──────────────────────────────────────────────────────
 
@@ -603,6 +617,29 @@ export function useEpicSyncPillState(): EpicSyncPillState {
   );
 }
 
+/**
+ * The link the pill reports. The records of a task that is not migrated yet
+ * are withheld, so their lane says nothing about the connection. The control
+ * lane does, with `reconnecting` for a cloud that cannot be reached.
+ */
+function pillTransportStatus(
+  s: OpenEpicState,
+  servedByPool: boolean,
+): StreamConnectionStatus {
+  if (s.migration.status !== "idle")
+    return s.controlTransportStatus === "open" &&
+      s.hasFreshCloudSyncStatus &&
+      s.cloudSyncStatus === "reconnecting"
+      ? "reconnecting"
+      : s.controlTransportStatus;
+  if (s.hostTransportStatus !== "open") return s.hostTransportStatus;
+  const bodiesBehind =
+    hasUnprovenArtifactBody(s.artifactRooms, s.isArtifactBodyReconnecting) ||
+    (servedByPool &&
+      Object.keys(s.artifactRooms.bodySyncingByArtifactId).length > 0);
+  return bodiesBehind ? "reconnecting" : "open";
+}
+
 function selectEpicSyncPillState(
   s: OpenEpicState,
   servedByPool: boolean,
@@ -610,15 +647,11 @@ function selectEpicSyncPillState(
   return deriveEpicSyncPillState({
     servedByPool,
     hasPendingPoolCommentWrite: servedByPool && s.poolCommentWrites.size > 0,
-    hostTransportStatus:
-      s.hostTransportStatus === "open" &&
-      (hasUnprovenArtifactBody(s.artifactRooms, s.isArtifactBodyReconnecting) ||
-        (servedByPool &&
-          Object.keys(s.artifactRooms.bodySyncingByArtifactId).length > 0))
-        ? "reconnecting"
-        : s.hostTransportStatus,
+    hostTransportStatus: pillTransportStatus(s, servedByPool),
     cloudSyncStatus: s.cloudSyncStatus,
-    hasFreshCloudSyncStatus: s.hasFreshCloudSyncStatus,
+    // Until a task is migrated its cloud sync is not stated, only the link.
+    hasFreshCloudSyncStatus:
+      s.hasFreshCloudSyncStatus && s.migration.status === "idle",
     hostDirtyState: selectHostDirtyState(s),
     hasUnsyncedDocClassChanges:
       s.isDirty || (servedByPool && s.unsyncedQueueSize > 0),
@@ -635,6 +668,9 @@ function selectEpicSyncPillState(
     // about where the work is going - `s5-mirror-first-serving`.
     cloudFreshness: s.cloudFreshness ?? undefined,
     artifactSync: s.artifactSync ?? undefined,
+    outboundSyncBlocked: s.outboundSyncBlocked,
+    hasRefusedChanges: s.refusedChanges.length > 0,
+    reloading: s.reloading,
   });
 }
 
@@ -646,6 +682,21 @@ export function useEpicArtifactSyncReading(): ArtifactSyncReading {
   );
   const pillState = useEpicSyncPillState();
   return { rooms, waitingNewArtifacts, pillState };
+}
+
+/** Whether live invalidations for the open epic are currently delayed. */
+export function useEpicLiveUpdatesDelayed(): boolean {
+  return useEpicStore((s) => s.liveUpdatesDelayed);
+}
+
+/** Whether outbound sync for the open epic is blocked by a refusal. */
+export function useEpicOutboundSyncBlocked(): boolean {
+  return useEpicStore((s) => s.outboundSyncBlocked);
+}
+
+/** The reader's changes to the open epic that were refused after the fact. */
+export function useEpicRefusedChanges(): readonly RefusedChange[] {
+  return useEpicStore((s) => s.refusedChanges);
 }
 
 /**
@@ -858,10 +909,17 @@ export function useEpicCloudFreshnessView(): EpicCloudFreshnessView {
 const selectWriteCommandRows = createSelector(
   (s: OpenEpicState) => s.writeCommands,
   (s: OpenEpicState) => s.poolReplacementReparentFailures,
-  (commands, failures): readonly EpicWriteCommandRow[] =>
-    failures.length === 0 ? commands : [...commands, ...failures],
+  (commands, failures): readonly EpicWriteCommandRow[] => [
+    ...commands.filter((command) => command.state !== "committed"),
+    ...failures,
+  ],
 );
 
+/**
+ * The changes a person may still have to wait for or look at. An applied one
+ * is neither. It stays in the queue, and is back here if another device's
+ * change replaces it later.
+ */
 export function useEpicWriteCommands(): readonly EpicWriteCommandRow[] {
   return useEpicStore(selectWriteCommandRows);
 }
@@ -896,12 +954,26 @@ export function useEpicHasFreshCloudSyncStatus(): boolean {
   return useEpicStore((s) => s.hasFreshCloudSyncStatus);
 }
 
+/**
+ * The role the person's own actions follow: this cycle's proved role, else
+ * the one last confirmed, which a reconnect keeps in force until the new
+ * answer. `null` before any answer and once access is lost or refused.
+ */
 export function useEpicPermissionRole(): PermissionRole | null {
-  return useMaybeEpicStore((s) => s.permissionRole, null);
+  return useMaybeEpicStore(actingPermissionRole, null);
 }
 
+/** Whether the task's records are current. What is drawn asks {@link useEpicShown}. */
 export function useEpicSnapshotLoaded(): boolean {
   return useMaybeEpicStore((s) => s.snapshotLoaded, false);
+}
+
+/**
+ * Whether the task's content belongs on screen, also while a task already
+ * shown loads again.
+ */
+export function useEpicShown(): boolean {
+  return useMaybeEpicStore(showsTask, false);
 }
 
 export function useEpicChatRecordListAuthoritative(): boolean {
@@ -926,11 +998,65 @@ export function useEpicChatPublicationRedirectRevisionSupported():
 }
 
 export function useEpicSnapshotFetchError(): SnapshotFetchError | null {
-  return useMaybeEpicStore((s) => s.snapshotFetchError, null);
+  return useMaybeEpicStore(
+    (s) =>
+      s.migration.status === "error" &&
+      s.snapshotFetchError?.code === "INCOMPATIBLE"
+        ? null
+        : s.snapshotFetchError,
+    null,
+  );
 }
 
 export function useEpicRequestFreshSnapshot(): () => void {
   return useEpicStore((s) => s.requestFreshSnapshot);
+}
+
+const WAITING_FOR_MIGRATION_CONNECTION: EpicMigrationSlice = {
+  status: "running",
+  phase: "prepare",
+  chunksDone: 0,
+  chunksTotal: 1,
+  waitingForConnection: true,
+};
+
+export type EpicMigrationSelectionState = Pick<
+  OpenEpicState,
+  | "migration"
+  | "controlTransportStatus"
+  | "cloudSyncStatus"
+  | "snapshotLoaded"
+  | "accessLost"
+  | "epicDeleted"
+  | "snapshotFetchError"
+>;
+
+export function selectEpicMigrationState(
+  s: EpicMigrationSelectionState,
+): EpicMigrationSlice {
+  const { migration, controlTransportStatus, cloudSyncStatus } = s;
+  if (
+    !s.snapshotLoaded &&
+    !s.accessLost &&
+    s.epicDeleted === null &&
+    s.snapshotFetchError === null &&
+    migration.status === "running" &&
+    (controlTransportStatus === "reconnecting" ||
+      (migration.phase === "prepare" && cloudSyncStatus === "reconnecting"))
+  )
+    return migration.phase !== null
+      ? { ...migration, waitingForConnection: true }
+      : WAITING_FOR_MIGRATION_CONNECTION;
+  return migration;
+}
+
+/**
+ * Whether the task is being converted, or its conversion failed. Its host
+ * refuses reads of the task's chats until the conversion is done. `false` with
+ * no session above, or before the host has said anything about a conversion.
+ */
+export function useEpicAwaitsConversion(): boolean {
+  return useMaybeEpicStore((s) => s.migration.status !== "idle", false);
 }
 
 /**
@@ -940,7 +1066,7 @@ export function useEpicRequestFreshSnapshot(): () => void {
  * leave the slice unchanged.
  */
 export function useEpicMigrationState(): EpicMigrationSlice {
-  return useEpicStore((s) => s.migration);
+  return useEpicStore(useShallow(selectEpicMigrationState));
 }
 
 /**
@@ -1115,7 +1241,7 @@ export function liveEpicTitleFromHandle(
 function liveEpicPermissionRoleFromHandle(
   handle: OpenEpicStoreHandle | null,
 ): PermissionRole | null {
-  return handle?.store.getState().permissionRole ?? null;
+  return handle === null ? null : actingPermissionRole(handle.store.getState());
 }
 
 function liveEpicUpdatedAtFromHandle(
@@ -1162,10 +1288,16 @@ function recordForArtifact(
   return record;
 }
 
+/**
+ * `held` is the record a reader already holds for this position. A chat's
+ * projection is a new object on every change to it, a streamed token
+ * included, so the record is kept whenever what it says is unchanged.
+ */
 function recordForChat(
   c: ChatProjection,
   fallbackHostId: string,
   titleKind: ChatTitleKind,
+  held: EpicTreeRecord | undefined,
 ): EpicTreeRecord {
   const hostId = c.hostId ?? fallbackHostId;
   // An untitled row is named by its kind ("New bot", "New thread", "Untitled
@@ -1174,6 +1306,17 @@ function recordForChat(
   const cached = chatRecordCache.get(c);
   if (cached !== undefined && cached.hostId === hostId && cached.name === name)
     return cached;
+  if (
+    held !== undefined &&
+    held.type === "chat" &&
+    held.id === c.id &&
+    held.parentId === c.parentId &&
+    held.name === name &&
+    held.hostId === hostId
+  ) {
+    chatRecordCache.set(c, held);
+    return held;
+  }
   const record: EpicTreeRecord = {
     id: c.id,
     parentId: c.parentId,
@@ -1197,6 +1340,7 @@ export function epicTreeRecordForNodeId(
       state.chats.byId[nodeId],
       fallbackHostId,
       chatTitleKindIn(state, nodeId),
+      undefined,
     );
   }
   if (Object.hasOwn(state.artifacts.byId, nodeId)) {
@@ -1209,22 +1353,150 @@ export function epicNodeRefForNodeId(
   state: OpenEpicState,
   nodeId: string,
   fallbackHostId: string,
+  sessionHostId: string | null,
 ): EpicNodeRef | null {
   const record = epicTreeRecordForNodeId(state, nodeId, fallbackHostId);
   if (record === null || !isOpenableEpicNodeKind(record.type)) return null;
   const chat = record.type === "chat" ? state.chats.byId[nodeId] : null;
   const ownerUserId =
     chat === null
-      ? undefined
-      : teamSandboxOwnerIdentity(chat.hostId, chat.userId);
+      ? null
+      : publishedChatOwner(state, sessionHostId, {
+          chatId: chat.id,
+          hostId: chat.hostId,
+          userId: chat.userId,
+        });
   return {
     id: record.id,
     instanceId: uuidv4(),
     type: record.type,
     name: record.name,
     hostId: record.hostId,
-    ...(ownerUserId === undefined ? {} : { ownerUserId }),
+    ...(ownerUserId === null ? {} : { ownerUserId }),
   };
+}
+
+/**
+ * The tile ref that opens a pinned artifact, as {@link epicNodeRefForNodeId}
+ * builds one from the projection: for a task read through the index lane.
+ * An artifact is served by the task's session, so `hostId` is that session's.
+ */
+export function epicNodeRefForIndexArtifact(
+  artifact: Pick<EpicIndexArtifact, "id" | "kind" | "title">,
+  hostId: string,
+): EpicNodeRef {
+  return {
+    id: artifact.id,
+    instanceId: uuidv4(),
+    type: artifact.kind,
+    name: displayTitle(artifact.title, artifact.kind),
+    hostId,
+  };
+}
+
+interface EpicTreeRecordsMemo {
+  readonly chats: OpenEpicState["chats"];
+  readonly artifacts: OpenEpicState["artifacts"];
+  readonly census: TaskChatCensus;
+  readonly fallbackHostId: string;
+  readonly records: ReadonlyArray<EpicTreeRecord>;
+}
+
+/**
+ * The next record list, built over the one already held: the held list itself
+ * while every record placed is the one it holds at that position.
+ */
+class HeldRecordList {
+  private readonly held: ReadonlyArray<EpicTreeRecord>;
+  private changed: EpicTreeRecord[] | null = null;
+  private index = 0;
+
+  constructor(held: ReadonlyArray<EpicTreeRecord>) {
+    this.held = held;
+  }
+
+  /** The held record at the position the next `place` fills. */
+  heldHere(): EpicTreeRecord | undefined {
+    return this.held.at(this.index);
+  }
+
+  place(record: EpicTreeRecord): void {
+    if (this.changed === null && this.heldHere() !== record) {
+      this.changed = this.held.slice(0, this.index);
+    }
+    this.changed?.push(record);
+    this.index += 1;
+  }
+
+  finish(): ReadonlyArray<EpicTreeRecord> {
+    if (this.changed !== null) return this.changed;
+    return this.index === this.held.length
+      ? this.held
+      : this.held.slice(0, this.index);
+  }
+}
+
+/** The last record list per open task, shared by every reader of it. */
+const epicTreeRecordsMemo = new WeakMap<object, EpicTreeRecordsMemo>();
+
+/**
+ * The task's chats then its artifacts as tree records. The list and each
+ * record keep their reference while what they say is unchanged, so a reader
+ * re-renders only on a change to a record, and the readers of one task share
+ * one pass over it.
+ */
+function epicTreeRecords(
+  task: object,
+  s: OpenEpicState,
+  fallbackHostId: string,
+): ReadonlyArray<EpicTreeRecord> {
+  if (s.chats.allIds.length === 0 && s.artifacts.allIds.length === 0) {
+    return EMPTY_RECORDS;
+  }
+  const census = taskChatCensus(s);
+  const memo = epicTreeRecordsMemo.get(task);
+  // One census means one list of chat ids and one of artifact ids, so a
+  // record sits where it sat in the held list.
+  const aligned =
+    memo !== undefined &&
+    memo.census === census &&
+    memo.fallbackHostId === fallbackHostId
+      ? memo
+      : undefined;
+  if (
+    aligned !== undefined &&
+    aligned.chats === s.chats &&
+    aligned.artifacts === s.artifacts
+  ) {
+    return aligned.records;
+  }
+  const list = new HeldRecordList(memo?.records ?? EMPTY_RECORDS);
+  for (const id of s.chats.allIds) {
+    const chat = s.chats.byId[id];
+    const held = list.heldHere();
+    list.place(
+      held !== undefined && aligned?.chats.byId[id] === chat
+        ? held
+        : recordForChat(
+            chat,
+            fallbackHostId,
+            chatTitleKind(chat, census),
+            held,
+          ),
+    );
+  }
+  for (const id of s.artifacts.allIds) {
+    list.place(recordForArtifact(s.artifacts.byId[id], fallbackHostId));
+  }
+  const records = list.finish();
+  epicTreeRecordsMemo.set(task, {
+    chats: s.chats,
+    artifacts: s.artifacts,
+    census,
+    fallbackHostId,
+    records,
+  });
+  return records;
 }
 
 export function useEpicArtifactRecords(): ReadonlyArray<EpicTreeRecord> {
@@ -1235,26 +1507,8 @@ export function useEpicArtifactRecords(): ReadonlyArray<EpicTreeRecord> {
   // consumers copy this field into tile refs that are bound for life.
   const fallbackHostId =
     getEpicSessionHandleHostId(handle) ?? UNKNOWN_HOST_PLACEHOLDER;
-  return useStore(
-    handle.store,
-    useShallow((s): ReadonlyArray<EpicTreeRecord> => {
-      if (s.chats.allIds.length === 0 && s.artifacts.allIds.length === 0) {
-        return EMPTY_RECORDS;
-      }
-      const records: EpicTreeRecord[] = [];
-      const census = taskChatCensus(s);
-      for (const id of s.chats.allIds) {
-        const chat = s.chats.byId[id];
-        records.push(
-          recordForChat(chat, fallbackHostId, chatTitleKind(chat, census)),
-        );
-      }
-      for (const id of s.artifacts.allIds) {
-        records.push(recordForArtifact(s.artifacts.byId[id], fallbackHostId));
-      }
-      return records;
-    }),
-  );
+  const { store } = handle;
+  return useStore(store, (s) => epicTreeRecords(store, s, fallbackHostId));
 }
 
 /**
@@ -1286,18 +1540,46 @@ export function epicNodeRecency(
   return recency;
 }
 
+// Dense ordered arrays keep their published reference when a changed input
+// yields the same rows.
+function retainRows<T>(
+  previous: readonly T[],
+  next: readonly T[],
+): readonly T[] {
+  if (previous.length !== next.length) return next;
+  for (let i = 0; i < next.length; i++) {
+    if (!Object.is(previous[i], next[i])) return next;
+  }
+  return previous;
+}
+
+function makeChatReader() {
+  let previous: OpenEpicState["chats"] | undefined;
+  let records: readonly ChatProjection[] = EMPTY_CHAT_PROJECTIONS;
+  // The immutable slice determines every row. The optional session can
+  // disappear while this hook stays mounted, so never retain its store.
+  return ({ chats }: OpenEpicState): readonly ChatProjection[] => {
+    if (chats !== previous) {
+      records =
+        chats.allIds.length === 0
+          ? EMPTY_CHAT_PROJECTIONS
+          : retainRows(
+              records,
+              chats.allIds.map((id) => chats.byId[id]),
+            );
+      previous = chats;
+    }
+    return records;
+  };
+}
+
 /**
  * Projected chat records for the sidebar / tabs and the initial-chat-handoff
  * adoption check. Single source of truth: the epic Y.Doc projection.
  */
 export function useEpicChatRecords(): ReadonlyArray<ChatProjection> {
-  return useMaybeEpicStore(
-    useShallow((s): ReadonlyArray<ChatProjection> => {
-      if (s.chats.allIds.length === 0) return EMPTY_CHAT_PROJECTIONS;
-      return s.chats.allIds.map((id) => s.chats.byId[id]);
-    }),
-    EMPTY_CHAT_PROJECTIONS,
-  );
+  const [select] = useState(makeChatReader);
+  return useMaybeEpicStore(select, EMPTY_CHAT_PROJECTIONS);
 }
 
 /**
@@ -1784,17 +2066,38 @@ function titleSourceVerdict(
   tabOwner: string | null,
   namesakeRecorded: (ownerUserId: string) => boolean,
 ): TitleSourceVerdict {
-  if (sourceOwner === null || tabOwner === null || sourceOwner === tabOwner) {
+  if (sourceOwner === null || !ownersDiffer(sourceOwner, tabOwner)) {
     return TITLE_SOURCE_TRUSTED;
   }
   return { show: !namesakeRecorded(sourceOwner), save: false };
 }
 
-/** Whether the task's record list holds a chat of `ownerUserId` under `chatId`. */
-function useNamesakeRecorded(chatId: string): (ownerUserId: string) => boolean {
-  const refs = useMaybeEpicStore((s) => s.chatRecordRefs.byKey, null);
+/** Whether two owners are both known and differ, so one's title may not stand for the other's tab. */
+function ownersDiffer(
+  sourceOwner: string | null,
+  tabOwner: string | null,
+): boolean {
+  return sourceOwner !== null && tabOwner !== null && sourceOwner !== tabOwner;
+}
+
+/**
+ * Whether the task's record list holds a chat of `ownerUserId` under `chatId`.
+ * The list changes with every record of the task, so it is read only while an
+ * owner is `inQuestion`.
+ */
+function useNamesakeRecorded(
+  chatId: string,
+  inQuestion: boolean,
+): (ownerUserId: string) => boolean {
+  const refs = useMaybeEpicStore(
+    (s) => (inQuestion ? s.chatRecordRefs.byKey : null),
+    null,
+  );
   return (ownerUserId) =>
-    refs !== null && Object.hasOwn(refs, chatRecordKey(ownerUserId, chatId));
+    refs !== null &&
+    Object.values(refs).some(
+      (ref) => ref.chatId === chatId && ref.ownerUserId === ownerUserId,
+    );
 }
 
 /** The owner of the projection row a chat's live title is read from. */
@@ -1819,7 +2122,10 @@ export function useOwnerCheckedLiveChatTitle(
 ): string | null {
   const title = useEpicLiveArtifactTitle(chatId);
   const sourceOwner = useEpicLiveChatTitleOwner(chatId);
-  const namesakeRecorded = useNamesakeRecorded(chatId);
+  const namesakeRecorded = useNamesakeRecorded(
+    chatId,
+    ownersDiffer(sourceOwner, titleOwner.ownerUserId),
+  );
   return titleSourceVerdict(
     sourceOwner,
     titleOwner.ownerUserId,
@@ -1841,6 +2147,30 @@ function tabMatchesProjectedHost(
   if (node.type !== "chat") return true;
   if (node.hostId === null || projectedHostId === null) return true;
   return node.hostId === projectedHostId;
+}
+
+/**
+ * The live title of a tab's record, `null` for none or an empty one. An
+ * artifact tab of a task read through the index lane takes it from its pin,
+ * the last answer heard while the pin waits; a chat tab, and every tab of a
+ * task that is not, from the projection.
+ */
+function useTabLiveRecordTitle(
+  node: EpicTabDisplayTitleNode,
+  matchesProjection: boolean,
+): string | null {
+  const indexSession = useArtifactIndexSession();
+  const pinsArtifact = indexSession !== null && isEpicArtifactKind(node.type);
+  const pinnedArtifact = useDrawnIndexArtifact(
+    drawableIndexArtifact(useArtifactPin(pinsArtifact ? node.id : null, "row")),
+  );
+  const projectedTitle = useEpicLiveArtifactTitle(
+    matchesProjection && !pinsArtifact ? node.id : null,
+  );
+  if (!pinsArtifact) return projectedTitle;
+  return pinnedArtifact !== null && pinnedArtifact.title.length > 0
+    ? pinnedArtifact.title
+    : null;
 }
 
 /**
@@ -2006,18 +2336,27 @@ export function useEpicTabDisplayTitle(
 ): EpicTabTitle {
   const projectedHostId = useEpicNodeHostId(node.id);
   const matchesProjection = tabMatchesProjectedHost(node, projectedHostId);
-  const liveArtifactTitle = useEpicLiveArtifactTitle(
-    matchesProjection ? node.id : null,
-  );
+  const liveArtifactTitle = useTabLiveRecordTitle(node, matchesProjection);
   const liveChatOwner = useEpicLiveChatTitleOwner(
     matchesProjection && node.type === "chat" ? node.id : null,
   );
-  const namesakeRecorded = useNamesakeRecorded(node.id);
   const cloudChatTitle = useCloudChatTitleForAbsentRecord(node, epicId);
   const armChatTitle = useArmChatTitle(
     epicId,
     node.type === "chat" ? node.id : null,
     node.hostId,
+  );
+  const tabOwner = node.titleOwner.ownerUserId;
+  const titleSources = [
+    { title: liveArtifactTitle, ownerUserId: liveChatOwner },
+    cloudChatTitle,
+    armChatTitle,
+  ];
+  const namesakeRecorded = useNamesakeRecorded(
+    node.id,
+    titleSources.some(
+      (source) => source !== null && ownersDiffer(source.ownerUserId, tabOwner),
+    ),
   );
   const isTerminal = node.type === "terminal";
   const liveTerminalTitle = useTerminalDisplayTitle(
@@ -2033,12 +2372,7 @@ export function useEpicTabDisplayTitle(
   if (node.titleOwner.withheld) {
     return { display: node.name, saveable: node.name };
   }
-  const tabOwner = node.titleOwner.ownerUserId;
-  const chatSources = [
-    { title: liveArtifactTitle, ownerUserId: liveChatOwner },
-    cloudChatTitle,
-    armChatTitle,
-  ].map((source) =>
+  const chatSources = titleSources.map((source) =>
     source === null || source.title === null
       ? null
       : {
@@ -2362,7 +2696,11 @@ export type { AgentActivityTier };
 
 const registeredLiveAgentIdsCache = new WeakMap<
   OpenEpicStoreHandle,
-  { readonly ids: ReadonlySet<string>; readonly key: string }
+  {
+    readonly source: readonly string[];
+    readonly ids: ReadonlySet<string>;
+    readonly key: string;
+  }
 >();
 
 /**
@@ -2449,14 +2787,17 @@ export function liveAgentIdsSnapshot(
   handle: OpenEpicStoreHandle | null,
 ): ReadonlySet<string> | null {
   if (handle === null) return null;
-  const state = handle.store.getState();
-  const key = [...state.chats.allIds].sort().join("\x00");
+  const source = handle.store.getState().chats.allIds;
   const cached = registeredLiveAgentIdsCache.get(handle);
-  if (cached !== undefined && cached.key === key) return cached.ids;
-  const ids = new Set<string>(state.chats.allIds);
-  const entry = { ids, key };
-  registeredLiveAgentIdsCache.set(handle, entry);
-  return entry.ids;
+  // Store updates that preserve the immutable ID list also preserve membership.
+  if (cached?.source === source) return cached.ids;
+  const key = [...source].sort().join("\x00");
+  const ids =
+    cached !== undefined && cached.key === key
+      ? cached.ids
+      : new Set<string>(source);
+  registeredLiveAgentIdsCache.set(handle, { source, ids, key });
+  return ids;
 }
 
 // ─── Tree slice hooks ─────────────────────────────────────────────────────
@@ -2597,13 +2938,17 @@ export function useDescendantIds(nodeId: string): readonly string[] {
  * subscribing to the raw `tree`/`artifacts` slices directly: those slices get
  * a fresh top-level identity on ANY artifact edit anywhere in the epic, which
  * would otherwise re-render every link consumer even when THIS artifact's own
- * chain is unchanged.
+ * chain is unchanged. A `null` id reads neither slice and gives `null`.
  */
 export function useArtifactFolderChain(
-  artifactId: string,
+  artifactId: string | null,
 ): readonly string[] | null {
   return useEpicStore(
-    useShallow((s) => artifactFolderChain(s.tree, s.artifacts, artifactId)),
+    useShallow((s) =>
+      artifactId === null
+        ? null
+        : artifactFolderChain(s.tree, s.artifacts, artifactId),
+    ),
   );
 }
 
@@ -2694,15 +3039,22 @@ export function useArtifactById(id: string | null): ArtifactProjection | null {
 /**
  * Whether an artifact is one loose file and not a folder. A loose HTML page
  * carries the same kind as an HTML folder, so its change is that one file's
- * own and never a folder of files. False outside an open epic.
+ * own and never a folder of files. From its pin where the task is read
+ * through the index lane, else the projection; false outside an open epic.
  */
 export function useIsLooseFileArtifact(id: string): boolean {
-  return useMaybeEpicStore(
+  const indexSession = useArtifactIndexSession();
+  const pinned = drawableIndexArtifact(
+    useArtifactPin(indexSession === null ? null : id, "row"),
+  );
+  const projected = useMaybeEpicStore(
     (s) =>
+      indexSession === null &&
       Object.hasOwn(s.artifacts.byId, id) &&
       s.artifacts.byId[id].layout === "file",
     false,
   );
+  return indexSession === null ? projected : pinned?.layout === "file";
 }
 
 /**
@@ -2733,7 +3085,9 @@ export function useChatById(id: string | null): ChatProjection | null {
 }
 
 /**
- * WHY a chat's record was retracted from this session, or `null` if it was not.
+ * WHY a chat's record was retracted from this session on `hostId`, the host a
+ * tab binds the chat on, or `null` if it was not. A chat removed from one host
+ * can live on on another: a tab bound there reads `null`.
  *
  * The record table can only say a row is GONE. This says which of the two
  * honest things an open tab may claim about that: `deleted` (the chat is gone
@@ -2743,19 +3097,32 @@ export function useChatById(id: string | null): ChatProjection | null {
  * `host.chatRecords.subscribe`, and the tab keeps the pre-existing
  * reachability-derived end states.
  *
- * A single per-id scalar, so a retraction of one chat re-renders only the tab
- * rendering that chat.
+ * A single per-chat scalar, so a retraction of one chat re-renders only the
+ * tab rendering that chat.
  */
 export function useEpicChatRetraction(
   chatId: string | null,
+  hostId: string,
+  ownerUserId: string | null,
 ): ChatRecordRemovalReason | null {
-  return useMaybeEpicStore((s) => {
-    if (chatId === null) return null;
-    if (Object.hasOwn(s.chatRetractions, chatId)) {
-      return s.chatRetractions[chatId];
-    }
-    return null;
-  }, null);
+  return useMaybeEpicStore(
+    (s) =>
+      chatId === null
+        ? null
+        : chatRetractionReason(s, { chatId, hostId, ownerUserId }),
+    null,
+  );
+}
+
+/**
+ * Whether a chat's record was retracted from this session on any host, for a
+ * surface that names the chat by its id alone.
+ */
+export function useEpicChatRetractedOnAnyHost(chatId: string): boolean {
+  return useMaybeEpicStore(
+    (s) => Object.hasOwn(s.chatRetractions, chatId),
+    false,
+  );
 }
 
 /**
@@ -2950,19 +3317,6 @@ export function useEpicNodeUpdatedAt(nodeId: string): number {
       return s.chats.byId[nodeId].updatedAt;
     }
     return 0;
-  });
-}
-
-/**
- * A GUI chat row's persisted harness id, selected as a primitive so unrelated
- * chat projection churn cannot re-render the sidebar icon. New chats normally
- * persist settings at creation; legacy or optimistic records can still have
- * no settings, in which case the caller keeps the generic chat glyph.
- */
-export function useEpicChatHarnessId(nodeId: string): GuiHarnessId | null {
-  return useEpicStore((s) => {
-    if (!Object.hasOwn(s.chats.byId, nodeId)) return null;
-    return s.chats.byId[nodeId].settings?.harnessId ?? null;
   });
 }
 

@@ -1,6 +1,7 @@
 import { showHostUpdateNeededForGesture } from "@/lib/host-error-toast";
 import { redialHostForRetry } from "@/lib/host/session-connectivity";
-import { useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { ArrowLeft } from "lucide-react";
 import type { UseQueryResult } from "@tanstack/react-query";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
@@ -34,20 +35,21 @@ import {
 import { formatDateRangeLabel } from "@/lib/usage-analytics/format-metric-value";
 import { USAGE_EXPORT_REGION_SELECTOR } from "@/lib/usage-analytics/usage-export-image";
 import { cn } from "@/lib/utils";
-import {
-  SandboxUsageDetail,
-  type SandboxDailyCharges,
-} from "@/components/sandboxes/sandbox-usage-detail";
 import { SandboxUsageSummary } from "@/components/usage-analytics/sandbox-usage-summary";
-import { useSandboxUsageSummary } from "@/hooks/usage-analytics/use-sandbox-usage-summary-query";
+import { TaskSandboxUsage } from "@/components/usage-analytics/task-sandbox-usage";
+import {
+  taskSandboxOverviewRows,
+  taskSandboxReporting,
+  useTaskSandboxList,
+  type SandboxReporting,
+} from "@/hooks/usage-analytics/use-task-sandbox-list";
+import { TASK_SANDBOX_PAGE_ROWS } from "@/hooks/usage-analytics/use-sandbox-usage-summary-query";
 import {
   useTaskSandboxRows,
   type TaskSandboxRows,
 } from "@/hooks/sandboxes/use-task-sandbox-rows";
-import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import { openSandboxUsage } from "@/stores/sandboxes/sandbox-usage-navigation";
 import { UsageCostFigure } from "@/components/usage-analytics/usage-cost-figure";
-import type { HostSandboxUsageSummaryResponse } from "@traycer/protocol/host/usage-analytics/schemas";
 import { UsageMetricToggle } from "@/components/usage-analytics/usage-metric-toggle";
 import { UsageChartGroupByToggle } from "@/components/usage-analytics/usage-chart-groupby-toggle";
 import { UsageDailyChart } from "@/components/usage-analytics/usage-daily-chart";
@@ -66,16 +68,6 @@ import {
   UsageDialogSkeleton,
   UsageDialogUnavailable,
 } from "@/components/usage-analytics/usage-dialog-states";
-import { FactoryDashboard } from "@/components/factory-dashboard/factory-dashboard";
-import {
-  useEpicWorkDashboard,
-  type EpicWorkDashboard,
-} from "@/hooks/factory-dashboard/use-epic-work-dashboard";
-import {
-  usageDialogCopy,
-  usagePanelView,
-} from "@/lib/factory-dashboard/factory-dashboard-layout";
-
 export interface EpicUsageDialogProps {
   readonly epicId: string;
   readonly client: HostClient<HostRpcRegistry> | null;
@@ -114,21 +106,14 @@ const COARSE_POINTER_TRIGGER =
  */
 export function EpicUsageDialog(props: EpicUsageDialogProps): ReactNode {
   const { epicId, client, open, onOpenChange, chatTitles } = props;
-  const hostId = client?.getActiveHostId() ?? null;
-  const selectedSandboxId = props.selectedSandboxId ?? null;
-  const work = useEpicWorkDashboard({ client, hostId, epicId, open });
   const [windowDays, setWindowDays] =
     useState<UsageSummaryWindowDays>(DEFAULT_WINDOW_DAYS);
-  // Held here rather than in the body: Radix unmounts `DialogContent` - and
-  // with it the body - while the dialog is closed, so a grouping picked
-  // there would silently reset on every reopen. This component outlives
-  // that (it lives as long as its `EpicShell`), which is the same reason
-  // the window selection above it is held here.
-  const [metricChoice, setMetric] = useState<UsageMetric | null>(null);
-  const [chartGroupByChoice, setChartGroupBy] =
-    useState<UsageChartGroupBy | null>(null);
-  const panel = usagePanelView({ work, metricChoice, chartGroupByChoice });
-  const copy = usageDialogCopy(work);
+  const hostId = client?.getActiveHostId() ?? null;
+  const selectedSandboxId = props.selectedSandboxId ?? null;
+  // Keep chart preferences across sandbox navigation and dialog reopens.
+  const [metric, setMetric] = useState<UsageMetric>("cost");
+  const [chartGroupBy, setChartGroupBy] =
+    useState<UsageChartGroupBy>("harness");
   const request = useMemo(
     () =>
       buildUsageSummaryRequest({
@@ -163,7 +148,6 @@ export function EpicUsageDialog(props: EpicUsageDialogProps): ReactNode {
   const contentRef = useRef<HTMLDivElement | null>(null);
   const exportReady = usageExportReady({
     selectedSandboxId,
-    panelShown: panel.shown,
     query,
   });
   const { pendingAction, copyImage, shareImage, downloadImage } =
@@ -173,12 +157,75 @@ export function EpicUsageDialog(props: EpicUsageDialogProps): ReactNode {
           USAGE_EXPORT_REGION_SELECTOR,
         ) ?? null,
       fileName: `traycer-usage-${String(windowDays)}d.png`,
+      subject: "usage",
       heading: "Usage",
       subheading: "Cost and token usage for this task.",
       errorSource: "Task usage dialog",
       analyticsSource: "epic_dialog",
     });
 
+  const footer = (
+    <>
+      {/* `sm:mr-auto` splits the band: export actions lead, the
+                  Settings hand-off keeps the trailing primary slot. On the
+                  sheet tier the footer column-reverses, so this group
+                  stacks below it, full width like its sibling. Stacked, on
+                  touch, each is finger-tall: the touch scope's slop would
+                  otherwise fill the gap between two, and a tap just under
+                  one would land on the next. */}
+      {exportReady ? (
+        <div className="flex gap-2 max-[28rem]:flex-col sm:mr-auto">
+          <UsageExportImageActions
+            exportReady={exportReady}
+            pendingAction={pendingAction}
+            copyImage={copyImage}
+            shareImage={shareImage}
+            downloadImage={downloadImage}
+            testIdPrefix="epic-usage"
+            variant="labelled"
+            buttonClassName="max-[28rem]:w-full max-[28rem]:pointer-coarse:min-h-11"
+          />
+        </div>
+      ) : null}
+      <Button
+        type="button"
+        variant="outline"
+        size="sm"
+        className="max-[28rem]:w-full max-[28rem]:pointer-coarse:min-h-11"
+        data-testid="epic-usage-view-full-dashboard"
+        onClick={() => {
+          onOpenChange(false);
+          openSettings({
+            section: "usage",
+            resetToGeneral: false,
+            tab: null,
+            draft: null,
+            hostId: null,
+          });
+        }}
+      >
+        View full usage →
+      </Button>
+    </>
+  );
+  const report = (
+    <EpicUsageContent
+      epicId={epicId}
+      hostId={hostId}
+      query={query}
+      client={client}
+      open={open}
+      selectedSandboxId={selectedSandboxId}
+      onOverview={props.onSandboxOverview ?? null}
+      windowDays={windowDays}
+      onWindowDaysChange={changeWindowDays}
+      metric={metric}
+      onMetricChange={setMetric}
+      chartGroupBy={chartGroupBy}
+      onChartGroupByChange={setChartGroupBy}
+      chatTitles={chatTitles}
+    />
+  );
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
@@ -198,8 +245,8 @@ export function EpicUsageDialog(props: EpicUsageDialogProps): ReactNode {
         data-testid="epic-usage-dialog"
       >
         <UsageDialogFrame
-          title={copy.title}
-          description={copy.description}
+          title="Usage"
+          description="Cost and token usage for this task."
           headerControls={
             <UsageWindowPicker
               windowDays={windowDays}
@@ -207,86 +254,21 @@ export function EpicUsageDialog(props: EpicUsageDialogProps): ReactNode {
               triggerClassName={COARSE_POINTER_TRIGGER}
             />
           }
-          footer={
-            <>
-              {/* `sm:mr-auto` splits the band: export actions lead, the
-                  Settings hand-off keeps the trailing primary slot. On the
-                  sheet tier the footer column-reverses, so this group
-                  stacks below it, full width like its sibling. Stacked, on
-                  touch, each is finger-tall: the touch scope's slop would
-                  otherwise fill the gap between two, and a tap just under
-                  one would land on the next. */}
-              {exportReady ? (
-                <div className="flex gap-2 max-[28rem]:flex-col sm:mr-auto">
-                  <UsageExportImageActions
-                    exportReady={exportReady}
-                    pendingAction={pendingAction}
-                    copyImage={copyImage}
-                    shareImage={shareImage}
-                    downloadImage={downloadImage}
-                    testIdPrefix="epic-usage"
-                    variant="labelled"
-                    buttonClassName="max-[28rem]:w-full max-[28rem]:pointer-coarse:min-h-11"
-                  />
-                </div>
-              ) : null}
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                className="max-[28rem]:w-full max-[28rem]:pointer-coarse:min-h-11"
-                data-testid="epic-usage-view-full-dashboard"
-                onClick={() => {
-                  onOpenChange(false);
-                  openSettings({
-                    section: "usage",
-                    resetToGeneral: false,
-                    tab: null,
-                    draft: null,
-                    hostId: null,
-                  });
-                }}
-              >
-                View full usage →
-              </Button>
-            </>
-          }
+          footer={footer}
         >
-          <EpicUsageContent
-            epicId={epicId}
-            hostId={hostId}
-            work={work}
-            query={query}
-            client={client}
-            open={open}
-            selectedSandboxId={selectedSandboxId}
-            onOverview={props.onSandboxOverview ?? null}
-            windowDays={windowDays}
-            onWindowDaysChange={changeWindowDays}
-            metric={panel.metric}
-            onMetricChange={setMetric}
-            chartGroupBy={panel.chartGroupBy}
-            onChartGroupByChange={setChartGroupBy}
-            chatTitles={chatTitles}
-          />
+          {report}
         </UsageDialogFrame>
       </DialogContent>
     </Dialog>
   );
 }
 
-/**
- * The image export captures the usage panel, so it is offered only while
- * that panel is on screen with facts to draw: not on a sandbox's page, and
- * not on an overview whose usage widget is a figure with its breakdowns shut.
- */
 function usageExportReady(input: {
   readonly selectedSandboxId: string | null;
-  readonly panelShown: boolean;
   readonly query: UsageSummaryQueryResult;
 }): boolean {
   const { query } = input;
-  if (input.selectedSandboxId !== null || !input.panelShown) return false;
+  if (input.selectedSandboxId !== null) return false;
   if (query.isLoading || query.error !== null) return false;
   return query.data !== undefined && query.data.summary.totals.factCount > 0;
 }
@@ -294,7 +276,6 @@ function usageExportReady(input: {
 interface EpicUsageContentProps {
   readonly epicId: string;
   readonly hostId: string | null;
-  readonly work: EpicWorkDashboard | null;
   readonly query: UsageSummaryQueryResult;
   readonly client: HostClient<HostRpcRegistry> | null;
   readonly open: boolean;
@@ -317,92 +298,89 @@ function EpicUsageContent(props: EpicUsageContentProps): ReactNode {
   );
 }
 
+const REPORT_ONLY: SandboxReporting = {
+  enabled: true,
+  membershipKey: null,
+  membershipPending: false,
+};
+
 function ReportOnlyEpicUsageContent(props: EpicUsageContentProps): ReactNode {
-  const query = useSandboxUsageSummary({
-    client: props.client,
-    epicId: props.epicId,
-    owner: null,
-    windowDays: props.windowDays,
-    enabled: props.open,
-    membershipKey: null,
-  });
-  const summary =
-    query.isError || query.isFetching ? null : (query.data ?? null);
-  const allowEmptyList =
-    query.isEnabled && !query.isPending && !query.isFetching;
   return (
-    <EpicUsageContentBody
-      {...props}
-      taskData={null}
-      allowEmptyList={allowEmptyList}
-      summary={summary}
-      reportLoading={query.isEnabled ? query.isFetching : false}
-      timezone={query.timezone}
-    />
+    <EpicUsageContentBody {...props} taskData={null} reporting={REPORT_ONLY} />
   );
 }
 
 function TaskAwareEpicUsageContent(props: EpicUsageContentProps): ReactNode {
   const taskData = useTaskSandboxRows(props.epicId);
-  const hosts = taskData.hosts;
-  const membershipFresh =
-    taskData.membershipResolved &&
-    !(hosts.kind === "hosts" && hosts.stale === true);
-  const hostIds =
-    hosts.kind === "hosts" ? hosts.hosts.map((host) => host.hostId).sort() : [];
-  const membershipKey = membershipFresh ? JSON.stringify(hostIds) : null;
-  const query = useSandboxUsageSummary({
-    client: props.client,
-    epicId: props.epicId,
-    owner: null,
-    windowDays: props.windowDays,
-    enabled: props.open && membershipFresh,
-    membershipKey,
-  });
-  const summary =
-    membershipFresh && !query.isError && !query.isFetching
-      ? (query.data ?? null)
-      : null;
   return (
     <EpicUsageContentBody
       {...props}
       taskData={taskData}
-      allowEmptyList={taskData.listResolved}
-      summary={summary}
-      reportLoading={
-        (hosts.kind === "none" && hosts.pending === true) ||
-        (query.isEnabled && query.isFetching)
-      }
-      timezone={query.timezone}
+      reporting={taskSandboxReporting(taskData)}
     />
   );
 }
 
-function EpicUsageContentBody(
-  props: EpicUsageContentProps & {
-    readonly taskData: TaskSandboxRows | null;
-    readonly allowEmptyList: boolean;
-    readonly summary: HostSandboxUsageSummaryResponse | null;
-    readonly reportLoading: boolean;
-    readonly timezone: string;
-  },
-): ReactNode {
+interface EpicUsageContentBodyProps extends EpicUsageContentProps {
+  readonly taskData: TaskSandboxRows | null;
+  readonly reporting: SandboxReporting;
+}
+
+function EpicUsageContentBody(props: EpicUsageContentBodyProps): ReactNode {
   const id = props.selectedSandboxId;
-  const sandboxOverview = (
-    <SandboxUsageOverview
-      epicId={props.epicId}
-      summary={props.summary}
-      loading={props.reportLoading}
-      allowEmptyList={props.allowEmptyList}
-      model={props.query.isError ? null : (props.query.data ?? null)}
-      canSelect={props.onOverview !== null}
-      {...taskSandboxOverviewRows(props.taskData)}
-    />
-  );
-  const standaloneSandbox = props.work?.usageWidget === null;
-  const usagePanel = (
-    <div className="space-y-4">
-      {standaloneSandbox ? null : sandboxOverview}
+  const list = useTaskSandboxList({
+    client: props.client,
+    epicId: props.epicId,
+    windowDays: props.windowDays,
+    sortBy: "charge",
+    pageRows: TASK_SANDBOX_PAGE_ROWS,
+    enabled: props.open,
+    reporting: props.reporting,
+  });
+  const root = useRef<HTMLDivElement | null>(null);
+  const leftSandboxId = useRef<string | null>(null);
+  // "All usage" unmounts with the detail it leaves, so focus moves to the
+  // row that opened it, or to the report when that row is not listed.
+  useEffect(() => {
+    const left = leftSandboxId.current;
+    if (id !== null || left === null) return;
+    leftSandboxId.current = null;
+    const row = [
+      ...(root.current?.querySelectorAll<HTMLElement>("[data-sandbox-id]") ??
+        []),
+    ].find((element) => element.dataset.sandboxId === left);
+    (row ?? root.current)?.focus();
+  }, [id]);
+  if (id !== null) {
+    const { onOverview } = props;
+    return (
+      <div className="space-y-4 [--rc-surface:var(--popover)]">
+        {onOverview === null ? null : (
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            data-testid="epic-usage-all-usage"
+            onClick={() => {
+              leftSandboxId.current = id;
+              onOverview();
+            }}
+          >
+            <ArrowLeft aria-hidden />
+            All usage
+          </Button>
+        )}
+        <TaskSandboxUsage key={id} {...props} sandboxId={id} />
+      </div>
+    );
+  }
+  const roster = taskSandboxOverviewRows(props.taskData);
+  return (
+    <div
+      ref={root}
+      tabIndex={-1}
+      className="space-y-4 outline-none [--rc-surface:var(--popover)]"
+    >
       <EpicUsageDialogBody
         epicId={props.epicId}
         hostId={props.hostId}
@@ -415,193 +393,18 @@ function EpicUsageContentBody(
         onChartGroupByChange={props.onChartGroupByChange}
         chatTitles={props.chatTitles}
       />
+      <SandboxUsageSummary
+        scope="task"
+        {...list}
+        onSelect={
+          props.onOverview === null
+            ? null
+            : (sandboxId, name) =>
+                openSandboxUsage(props.epicId, sandboxId, name)
+        }
+        {...roster}
+      />
     </div>
-  );
-  return (
-    <div className="space-y-4 [--rc-surface:var(--popover)]">
-      {props.onOverview === null ? null : (
-        <OverviewNavigation
-          epicId={props.epicId}
-          taskRows={props.taskData?.taskRows ?? []}
-          selected={id !== null}
-          onOverview={props.onOverview}
-        />
-      )}
-      {id === null ? (
-        <>
-          {standaloneSandbox ? sandboxOverview : null}
-          <EpicUsageOverview {...props} usagePanel={usagePanel} />
-        </>
-      ) : (
-        <SandboxUsageDetail
-          key={id}
-          epicId={props.epicId}
-          sandboxId={id}
-          reportLoading={props.reportLoading}
-          {...(props.taskData === null ? {} : { taskData: props.taskData })}
-          dailyCharges={selectedDailyCharges(
-            props.summary,
-            id,
-            props.windowDays,
-            props.timezone,
-          )}
-          lifetimeAwakeMinutes={selectedLifetimeAwake(props.summary, id)}
-        />
-      )}
-    </div>
-  );
-}
-
-/**
- * The task's overview: its usage panel alone, or the work dashboard around it
- * where the host serves work metrics.
- */
-function EpicUsageOverview(
-  props: EpicUsageContentProps & { readonly usagePanel: ReactNode },
-): ReactNode {
-  const { work, query } = props;
-  if (work === null) return props.usagePanel;
-  return (
-    <FactoryDashboard
-      epicId={props.epicId}
-      hostId={props.hostId}
-      client={props.client}
-      open={props.open}
-      windowDays={props.windowDays}
-      config={work.config}
-      widgets={work.widgets}
-      itemsSupported={work.itemsSupported}
-      attentionSupported={work.attentionSupported}
-      readSupported={work.readSupported}
-      customSupported={work.customSupported}
-      usageData={query.isError ? undefined : query.data}
-      usageFailed={query.isError}
-      usagePanel={props.usagePanel}
-      usageBreakdownsOpen={work.usageBreakdownsOpen}
-      onUsageBreakdownsOpenChange={work.onUsageBreakdownsOpenChange}
-    />
-  );
-}
-
-function taskSandboxOverviewRows(taskData: TaskSandboxRows | null): {
-  readonly taskRows?: readonly SandboxSummary[] | null;
-  readonly taskHosts?: TaskSandboxRows["hosts"];
-  readonly sandboxRows?: readonly SandboxSummary[];
-} {
-  if (taskData === null) return {};
-  const listKnown = taskData.membershipResolved && taskData.listAvailable;
-  return {
-    taskRows: listKnown ? taskData.taskRows : null,
-    taskHosts: taskData.hosts,
-    sandboxRows: taskData.listAvailable ? taskData.rows : undefined,
-  };
-}
-
-function selectedLifetimeAwake(
-  summary: HostSandboxUsageSummaryResponse | null,
-  sandboxId: string,
-): number | null {
-  if (summary === null || summary.coverage === "unavailable") return null;
-  return (
-    summary.sandboxes.find((row) => row.sandboxId === sandboxId)
-      ?.lifetimeAwakeMinutes ?? null
-  );
-}
-
-function selectedDailyCharges(
-  summary: HostSandboxUsageSummaryResponse | null,
-  sandboxId: string,
-  windowDays: number,
-  timezone: string,
-): SandboxDailyCharges | null {
-  if (summary === null || summary.coverage === "unavailable") return null;
-  const row = summary.sandboxes.find((entry) => entry.sandboxId === sandboxId);
-  if (
-    summary.coverage === "complete" &&
-    (row === undefined || row.settledAmountMc === null)
-  )
-    return null;
-  return {
-    coverage: summary.coverage,
-    days: row?.days ?? null,
-    windowDays,
-    timezone,
-    fromAtMs: summary.window.fromAtMs,
-    toAtMs: summary.window.toAtMs,
-  };
-}
-
-function SandboxUsageOverview(props: {
-  readonly epicId: string;
-  readonly summary: HostSandboxUsageSummaryResponse | null;
-  readonly model: UsageSummaryResponse | null;
-  readonly canSelect: boolean;
-  readonly allowEmptyList: boolean;
-  readonly loading: boolean;
-  readonly taskRows?: readonly SandboxSummary[] | null;
-  readonly taskHosts?: TaskSandboxRows["hosts"];
-  readonly sandboxRows?: readonly SandboxSummary[];
-}): ReactNode {
-  return (
-    <SandboxUsageSummary
-      scope="task"
-      allowEmptyList={props.allowEmptyList}
-      summary={props.summary}
-      loading={props.loading}
-      model={props.model}
-      {...(props.taskRows === undefined
-        ? {}
-        : {
-            taskRows: props.taskRows,
-            taskHosts: props.taskHosts,
-            sandboxRows: props.sandboxRows,
-          })}
-      onSelect={
-        props.canSelect
-          ? (id, name) => openSandboxUsage(props.epicId, id, name)
-          : null
-      }
-    />
-  );
-}
-
-function OverviewNavigation(props: {
-  readonly epicId: string;
-  readonly taskRows: readonly SandboxSummary[];
-  readonly selected: boolean;
-  readonly onOverview: () => void;
-}): ReactNode {
-  const firstSandbox = props.taskRows.at(0);
-  return (
-    <nav className="flex gap-2" aria-label="Task usage">
-      <Button
-        type="button"
-        variant={props.selected ? "ghost" : "secondary"}
-        size="sm"
-        aria-current={props.selected ? undefined : "page"}
-        onClick={props.onOverview}
-      >
-        Overview
-      </Button>
-      <Button
-        type="button"
-        variant={props.selected ? "secondary" : "ghost"}
-        size="sm"
-        aria-current={props.selected ? "page" : undefined}
-        disabled={!props.selected && firstSandbox === undefined}
-        onClick={() => {
-          if (props.selected) return;
-          if (firstSandbox === undefined) return;
-          openSandboxUsage(
-            props.epicId,
-            firstSandbox.id,
-            firstSandbox.displayName,
-          );
-        }}
-      >
-        Sandboxes
-      </Button>
-    </nav>
   );
 }
 

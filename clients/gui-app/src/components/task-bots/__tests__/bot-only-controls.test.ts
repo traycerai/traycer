@@ -1,3 +1,4 @@
+import { censusOf } from "@/lib/bots-in-tasks/classify-task-chat";
 import { describe, expect, it } from "vitest";
 import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import { EMPTY_EPIC_AGENT_ACTIVITY } from "@/lib/agent-activity";
@@ -19,7 +20,10 @@ import {
  */
 describe("a chat whose role rests on a parent the task has not shown", () => {
   const bot = chatProjection("bot", { chatKind: "bot" });
-  const adopted = chatProjection("adopted", { parentId: "not-arrived" });
+  const adopted = chatProjection("adopted", {
+    parentId: "not-arrived",
+    parentKind: "none",
+  });
   const chats = {
     byId: { bot, adopted },
     allIds: ["bot", "adopted"],
@@ -28,8 +32,7 @@ describe("a chat whose role rests on a parent the task has not shown", () => {
   it("is not one of the task's bots", () => {
     const bots = summarizeTaskBots({
       chats: [bot, adopted].map((chat) => taskChatRowOf(chat, {})),
-      artifactIds: [],
-      uncheckedChatIds: [],
+      census: censusOf({ chatIds: chats.allIds, uncheckedChatIds: [] }),
       activity: EMPTY_EPIC_AGENT_ACTIVITY,
       needsYou: new Map(),
       failures: new Map(),
@@ -55,8 +58,14 @@ describe("a chat whose role rests on a parent the task has not shown", () => {
  */
 describe("a chat its computer could not check, under a parent the task has not shown", () => {
   const bot = chatProjection("bot", { chatKind: "bot" });
-  const unchecked = chatProjection("unchecked", { parentId: "elsewhere" });
-  const child = chatProjection("child", { parentId: "bot" });
+  const unchecked = chatProjection("unchecked", {
+    parentId: "elsewhere",
+    parentKind: "none",
+  });
+  const child = chatProjection("child", {
+    parentId: "bot",
+    parentKind: "chat",
+  });
   const chats = {
     byId: { bot, unchecked, child },
     allIds: ["bot", "unchecked", "child"],
@@ -67,7 +76,7 @@ describe("a chat its computer could not check, under a parent the task has not s
     outcome: "done",
     reason: null,
     kindlessAreUpdating: false,
-    exemptChatIds: [],
+    chatCreateReadiness: "ready",
     uncheckedChatIds: [
       { chatId: "unchecked", ownerUserId: "user-1", reason: "no-evidence" },
       { chatId: "child", ownerUserId: "user-1", reason: "no-evidence" },
@@ -84,8 +93,10 @@ describe("a chat its computer could not check, under a parent the task has not s
   it("is one of the task's bots", () => {
     const bots = summarizeTaskBots({
       chats: [bot, unchecked, child].map((chat) => taskChatRowOf(chat, {})),
-      artifactIds: [],
-      uncheckedChatIds: ["unchecked", "child"],
+      census: censusOf({
+        chatIds: chats.allIds,
+        uncheckedChatIds: ["unchecked", "child"],
+      }),
       activity: EMPTY_EPIC_AGENT_ACTIVITY,
       needsYou: new Map(),
       failures: new Map(),

@@ -157,6 +157,11 @@ test("Release helper's tab dropped on the unfocused, pending Build runner box is
 
   // The whole page loads again, Build runner restored and pending as before:
   // its saved draft shows the one chip, in the one message box.
+  const saved = await page.evaluate(
+    (id) => window.__taskDragProbe?.storedDraft(id),
+    OTHER_BOT_ID,
+  );
+  expect(saved).toContain(BOT_ID);
   await page.reload();
   await page.waitForFunction(() => window.__taskDragProbe?.ready === true);
   await expect(box(page, RUNNER_TILE_ID)).toBeVisible();

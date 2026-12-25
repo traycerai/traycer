@@ -72,25 +72,10 @@ async function background(locator: Locator): Promise<string> {
   return locator.evaluate((el) => getComputedStyle(el).backgroundColor);
 }
 
-/** Asserts Home's icon and label line up with the first heading's icon and name. */
-async function expectAlignedWithHeading(
-  home: Locator,
-  heading: Locator,
-): Promise<void> {
-  const homeIcon = await boxOf(home.locator("svg").first());
-  const homeLabel = await boxOf(home.getByText("Home", { exact: true }));
-  const headingIcon = await boxOf(
-    heading.locator("[aria-hidden] > svg").first(),
-  );
-  const headingName = await boxOf(heading.locator("p").first());
-  expect(Math.abs(homeIcon.x - headingIcon.x)).toBeLessThanOrEqual(0.5);
-  expect(Math.abs(homeLabel.x - headingName.x)).toBeLessThanOrEqual(0.5);
-}
-
 test.describe("desktop 1280", () => {
   test.use({ viewport: DESKTOP });
 
-  test("two sections: Home lines up with the headings, under the controls and above the first section", async ({
+  test("two sections: Home lines up with task titles, under the controls and above the first section", async ({
     page,
   }) => {
     await openStrip(page, true, 3, GROUPED);
@@ -106,7 +91,14 @@ test.describe("desktop 1280", () => {
     expect(homeBox.y + homeBox.height).toBeLessThanOrEqual(
       firstSection.y + 0.5,
     );
-    await expectAlignedWithHeading(home, headingButtons(page).first());
+    const homeIcon = await boxOf(home.locator("svg").first());
+    const firstTaskTitle = await boxOf(
+      page
+        .locator("[data-task-list-row]")
+        .first()
+        .getByTestId("task-list-row-name"),
+    );
+    expect(Math.abs(homeIcon.x - firstTaskTitle.x)).toBeLessThanOrEqual(0.5);
   });
 
   test("two sections: Home's fill shows only while no task is in front", async ({
@@ -125,18 +117,18 @@ test.describe("desktop 1280", () => {
     expect(await background(home)).not.toBe(resting);
   });
 
-  test("flat list: Home draws above the first task row with no overlap with the controls", async ({
+  test("the only section draws no line under its last task, and one once it is folded", async ({
     page,
   }) => {
-    await openStrip(page, true, 3, "host=1&listing=1");
+    await openStrip(page, true, 3, "host=1&listing=1&group=environment");
+    const section = page.locator("[data-task-list-section]");
+    await expect(section).toHaveCount(1);
     await expect(page.locator("[data-task-list-row]")).toHaveCount(3);
-    await expect(headingButtons(page)).toHaveCount(0);
+    await expect(section).toHaveCSS("border-bottom-width", "0px");
 
-    const controls = await boxOf(page.getByTestId("side-strip-list-controls"));
-    const homeBox = await boxOf(homeRow(page));
-    const firstRow = await boxOf(page.locator("[data-task-list-row]").first());
-    expect(homeBox.y).toBeGreaterThanOrEqual(controls.y + controls.height);
-    expect(homeBox.y + homeBox.height).toBeLessThanOrEqual(firstRow.y + 0.5);
+    await headingButtons(page).click();
+    await expect(page.locator("[data-task-list-row]")).toHaveCount(0);
+    await expect(section).toHaveCSS("border-bottom-width", "1px");
   });
 
   test("collapsed rail: the divider, then Home's tile centred on the rail", async ({
@@ -203,10 +195,14 @@ test.describe("desktop 1280", () => {
         await shoot(page, testInfo, `rail-home-on-${colorScheme}`);
       });
 
-      test("rail: Home off", async ({ page }, testInfo) => {
+      test("rail: Home and Tracy off", async ({ page }, testInfo) => {
         await openStrip(page, false, 3, "");
         await collapseStrip(page);
+        await page.evaluate(
+          'import("/src/stores/layout/layout-store.ts").then((m) => { m.useLayoutStore.getState().setRegionValues("tracyTab", { shown: "hidden" }); })',
+        );
         await expect(homeRow(page)).toHaveCount(0);
+        await expect(page.getByTestId("tab-tracy")).toHaveCount(0);
         await expect(page.getByTestId("side-strip-rail-divider")).toHaveCount(
           0,
         );

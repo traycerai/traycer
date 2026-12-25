@@ -15,16 +15,19 @@ import {
   screen,
   within,
 } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { hostRpcRegistry } from "@traycer/protocol/host/index";
 import type {
   HostListItem,
   HostOwnerPrincipal,
+  HostSandboxState,
 } from "@traycer/protocol/host/host-status";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import type { HostRpcRegistry } from "@/lib/host";
 import type { HostScopeOption } from "@/components/settings/host-scope/host-scope-model";
 import {
+  buildAutomationHostScopeOptionFixture,
   hostScopeFixture,
   hostScopeOptionFixture,
 } from "@/components/settings/host-scope/host-scope-fixture";
@@ -32,6 +35,11 @@ import {
   HostDangerZone,
   LocalRecoveryDangerZone,
 } from "@/components/settings/host-scope/host-danger-zone";
+import {
+  ConfigurationSourceContext,
+  type ConfigurationRole,
+} from "@/components/settings/environment/configuration-source";
+import { teamConfigSource } from "@/components/settings/panels/__tests__/team-config-source-fixture";
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
 
 const destroySandbox = vi.hoisted(() => vi.fn());
@@ -43,6 +51,10 @@ vi.mock("@/hooks/sandboxes/use-sandbox-operation", () => ({
 }));
 vi.mock("@/hooks/sandboxes/use-sandbox-session-report", () => ({
   useSandboxSessionReport: () => ({ report: { kind: "unknown" } }),
+}));
+
+vi.mock("@/components/host/host-restart-sessions", () => ({
+  KnownHostSessionsList: () => null,
 }));
 
 import { isConcealed } from "@/components/settings/host-scope/concealment-test-helpers";
@@ -179,7 +191,22 @@ function registeredRemoteHost(
   });
 }
 
+function renderAsEditor(host: HostScopeOption) {
+  const scope = hostScopeFixture({ host, status: "unreachable" });
+  const queryClient = new QueryClient();
+  const tree = (role: ConfigurationRole) => (
+    <QueryClientProvider client={queryClient}>
+      <ConfigurationSourceContext.Provider value={teamConfigSource(role)}>
+        <HostDangerZone scope={scope} />
+      </ConfigurationSourceContext.Provider>
+    </QueryClientProvider>
+  );
+  const view = render(tree("editor"));
+  return (role: ConfigurationRole) => view.rerender(tree(role));
+}
+
 beforeEach(() => {
+  destroySandbox.mockClear();
   removeFromAccountSpy.mockClear();
   removeFromAccountHostIds.length = 0;
   runnerHostMock.hostManagement = null;
@@ -398,6 +425,50 @@ describe("HostDangerZone", () => {
     expect(screen.queryByText(/Remove Traycer/)).toBeNull();
   });
 
+  it("keeps the uninstall retry visible but blocked for a viewer, then enables it when access returns", () => {
+    runnerHostMock.hostManagement = { uninstallTraycer: vi.fn() };
+    uninstallMock.isSuccess = true;
+    uninstallMock.data = {
+      kind: "removed",
+      serviceRegistrationRetained: true,
+      serviceWarning: null,
+    };
+    const changeRole = renderAsEditor(
+      hostScopeOptionFixture({ hostId: "host-local" }),
+    );
+    changeRole("viewer");
+    const retry = screen.getByTestId<HTMLButtonElement>(
+      "settings-retry-uninstall",
+    );
+    expect(retry.disabled).toBe(true);
+    fireEvent.click(retry);
+    expect(uninstallMock.mutate).not.toHaveBeenCalled();
+
+    changeRole("editor");
+    fireEvent.click(screen.getByTestId("settings-retry-uninstall"));
+    expect(uninstallMock.mutate).toHaveBeenCalledOnce();
+  });
+
+  it.each(["Remove Traycer", "Remove from account"])(
+    "withdraws %s on demotion and keeps it closed when edit access returns",
+    (action) => {
+      runnerHostMock.hostManagement = { uninstallTraycer: vi.fn() };
+      const host =
+        action === "Remove Traycer"
+          ? hostScopeOptionFixture({ hostId: "host-local" })
+          : registeredRemoteHost("host-b", PERSON_OWNER);
+      const changeRole = renderAsEditor(host);
+      fireEvent.click(screen.getByRole("button", { name: action }));
+      screen.getByRole("dialog");
+      changeRole("viewer");
+      expect(screen.queryByRole("dialog")).toBeNull();
+      changeRole("editor");
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(uninstallMock.mutate).not.toHaveBeenCalled();
+      expect(removeFromAccountSpy).not.toHaveBeenCalled();
+    },
+  );
+
   it("offers Remove from account for a remote host, and never the word deregister", () => {
     // The remote counterpart to Remove Traycer, on a THIRD capability plane:
     // an account write that needs no route to the machine.
@@ -507,6 +578,7 @@ describe("HostDangerZone", () => {
             isLocalMachine: false,
             sandbox: {
               state: sandbox.state,
+              registryState: sandbox.state,
               frozen: false,
               summary: sandbox,
               ownerKind: "user",
@@ -533,6 +605,75 @@ describe("HostDangerZone", () => {
 
     expect(destroySandbox).toHaveBeenCalledTimes(1);
     expect(removeFromAccountSpy).not.toHaveBeenCalled();
+  });
+
+  describe("a team pod's Destroy, built from the registry with the list read standing", () => {
+    /** The real builder's host row for a released pod, as a team's. */
+    function teamPod(registryState: HostSandboxState | null): HostScopeOption {
+      const built = buildAutomationHostScopeOptionFixture({
+        state: "released",
+        registryState,
+        updating: false,
+        connectivity: "connectable",
+      });
+      if (built.sandbox === null) throw new Error("expected a sandbox row");
+      return {
+        ...built,
+        sandbox: { ...built.sandbox, ownerKind: "team", teamOwned: true },
+      };
+    }
+
+    function openDestroy(host: HostScopeOption): HTMLElement {
+      render(
+        <QueryClientProvider client={new QueryClient()}>
+          <HostDangerZone
+            scope={hostScopeFixture({ host, status: "unreachable" })}
+          />
+        </QueryClientProvider>,
+      );
+      fireEvent.click(screen.getByRole("button", { name: "Destroy" }));
+      return screen.getByRole("dialog");
+    }
+
+    it("lets a team viewer destroy a pod", () => {
+      const pod = teamPod("awake");
+      const changeRole = renderAsEditor(pod);
+      changeRole("viewer");
+      const destroy = screen.getByRole<HTMLButtonElement>("button", {
+        name: "Destroy",
+      });
+      expect(destroy.disabled).toBe(false);
+      fireEvent.click(destroy);
+      fireEvent.change(screen.getByLabelText("Type the name to confirm"), {
+        target: { value: pod.sandbox?.summary?.displayName },
+      });
+      fireEvent.click(screen.getByTestId("confirm-action"));
+      expect(destroySandbox).toHaveBeenCalledTimes(1);
+    });
+
+    it.each(["starting", "awake", null] as const)(
+      "warns of running shells while the registry has the pod %s",
+      (registryState) => {
+        const dialog = openDestroy(teamPod(registryState));
+        expect(dialog.textContent).toContain(
+          "Destroying this pod ends any running shells.",
+        );
+        expect(dialog.textContent).not.toContain("Nothing is running on it.");
+        expect(
+          within(dialog).getByTestId("sandbox-confirm-sessions"),
+        ).toBeDefined();
+      },
+    );
+
+    it("says nothing runs when the registry also has the pod released (V8)", () => {
+      const dialog = openDestroy(teamPod("released"));
+      expect(dialog.textContent).toContain(
+        "Nothing is running on it. The disk is not recoverable; files on it were never synced anywhere. Published conversations stay readable.",
+      );
+      expect(
+        within(dialog).queryByTestId("sandbox-confirm-sessions"),
+      ).toBeNull();
+    });
   });
 
   it("tells the truth in the confirmation: nothing is uninstalled, and the host does NOT come back on its own", () => {

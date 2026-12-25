@@ -1,3 +1,5 @@
+import { useMemo } from "react";
+import { listedSandboxRows } from "@/lib/sandboxes/listed-sandbox-rows";
 import {
   useSandboxList,
   useSandboxReadsEnabled,
@@ -9,12 +11,16 @@ import {
 import { useAuthStore } from "@/stores/auth/auth-store";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 
+const NO_ROWS: readonly SandboxSummary[] = [];
+
 export interface TaskSandboxRows {
   readonly hosts: TaskHostsView;
   readonly rows: readonly SandboxSummary[];
   readonly taskRows: readonly SandboxSummary[];
   readonly listResolved: boolean;
   readonly listError: boolean;
+  /** The first read of the list has not answered yet. */
+  readonly listPending: boolean;
   readonly listAvailable: boolean;
   readonly membershipResolved: boolean;
 }
@@ -25,10 +31,14 @@ export function useTaskSandboxRows(epicId: string): TaskSandboxRows {
   const hosts = useTaskHostsView(epicId);
   const enabled = useSandboxReadsEnabled();
   const userId = useAuthStore((state) => state.contextMetadata?.userId ?? null);
-  const rows =
-    !enabled || userId === null || list.isError
-      ? []
-      : (list.data?.sandboxes ?? []);
+  const data = list.data;
+  const listed = useMemo(
+    () =>
+      data === undefined || data === null ? NO_ROWS : listedSandboxRows(data),
+    [data],
+  );
+  const answered = data !== undefined && data !== null;
+  const rows = !enabled || userId === null || list.isError ? NO_ROWS : listed;
   const hostIds = new Set(
     hosts.kind === "hosts"
       ? hosts.hosts
@@ -46,18 +56,10 @@ export function useTaskSandboxRows(epicId: string): TaskSandboxRows {
     hosts,
     rows,
     taskRows,
-    listResolved:
-      !list.isFetching &&
-      !list.isError &&
-      list.data !== null &&
-      list.data !== undefined,
+    listResolved: !list.isFetching && !list.isError && answered,
     listError: list.isError,
-    listAvailable:
-      enabled &&
-      userId !== null &&
-      !list.isError &&
-      list.data !== null &&
-      list.data !== undefined,
+    listPending: enabled && !list.isError && list.isFetching && !answered,
+    listAvailable: enabled && userId !== null && !list.isError && answered,
     membershipResolved:
       hosts.kind === "hosts" ||
       (hosts.kind === "none" && hosts.resolved === true),

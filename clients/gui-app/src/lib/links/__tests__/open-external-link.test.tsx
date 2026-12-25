@@ -13,6 +13,7 @@ const toastFromRunnerError = vi.hoisted(() =>
 vi.mock("@/lib/runner-error-toast", () => ({ toastFromRunnerError }));
 
 const URL_UNDER_TEST = "https://example.test/docs";
+const AUTH_URL_UNDER_TEST = "https://example.test/authorize";
 
 function createRunnerHost(): MockRunnerHost {
   return new MockRunnerHost({
@@ -39,7 +40,10 @@ function renderBridge(runnerHost: IRunnerHost | null) {
       </QueryClientProvider>
     );
   }
-  return renderHook(() => useOpenExternalLink(), { wrapper }).result;
+  return {
+    queryClient,
+    result: renderHook(() => useOpenExternalLink(), { wrapper }).result,
+  };
 }
 
 afterEach(() => {
@@ -49,7 +53,7 @@ afterEach(() => {
 
 describe("useOpenExternalLink", () => {
   it("toasts and rejects with no runner host bound", async () => {
-    const result = renderBridge(null);
+    const { result } = renderBridge(null);
 
     await expect(result.current.mutateAsync(URL_UNDER_TEST)).rejects.toThrow(
       "The desktop link opener is unavailable.",
@@ -64,7 +68,7 @@ describe("useOpenExternalLink", () => {
     const cause = new Error("no browser on this machine");
     const host = createRunnerHost();
     host.openExternalLink = () => Promise.reject(cause);
-    const result = renderBridge(host);
+    const { result } = renderBridge(host);
 
     await expect(result.current.mutateAsync(URL_UNDER_TEST)).rejects.toBe(
       cause,
@@ -77,7 +81,7 @@ describe("useOpenExternalLink", () => {
 
   it("resolves quietly on a successful handoff", async () => {
     const host = createRunnerHost();
-    const result = renderBridge(host);
+    const { result } = renderBridge(host);
 
     await expect(
       result.current.mutateAsync(URL_UNDER_TEST),
@@ -95,7 +99,7 @@ describe("useOpenExternalLink", () => {
       new Promise<void>((resolve) => {
         release = resolve;
       });
-    const result = renderBridge(host);
+    const { result } = renderBridge(host);
 
     expect(result.current.isPending).toBe(false);
     let handoff: Promise<void> = Promise.resolve();
@@ -113,5 +117,60 @@ describe("useOpenExternalLink", () => {
     await waitFor(() => {
       expect(result.current.isPending).toBe(false);
     });
+  });
+
+  // An authorization URL carries a one-use secret in its query: it must reach
+  // the runner as given, beside an ordinary link, without staying readable as
+  // the mutation's variables.
+  it("hands two concurrent URLs to the runner unchanged and never exposes them as variables", async () => {
+    const releases: (() => void)[] = [];
+    const reached: string[] = [];
+    const host = createRunnerHost();
+    host.openExternalLink = (url) =>
+      new Promise<void>((resolve) => {
+        reached.push(url);
+        releases.push(resolve);
+      });
+    const { result, queryClient } = renderBridge(host);
+
+    let auth: Promise<void> = Promise.resolve();
+    let web: Promise<void> = Promise.resolve();
+    act(() => {
+      auth = result.current.mutateAsync(AUTH_URL_UNDER_TEST);
+      web = result.current.mutateAsync(URL_UNDER_TEST);
+    });
+    await waitFor(() => {
+      expect(reached).toHaveLength(2);
+    });
+
+    expect(reached).toEqual(
+      expect.arrayContaining([AUTH_URL_UNDER_TEST, URL_UNDER_TEST]),
+    );
+    await waitFor(() => {
+      expect(result.current.isPending).toBe(true);
+    });
+    expect(result.current.variables).toBeUndefined();
+    expect(
+      queryClient
+        .getMutationCache()
+        .getAll()
+        .map((m) => m.state.variables),
+    ).toEqual([undefined, undefined]);
+
+    await act(async () => {
+      for (const release of releases) release();
+      await Promise.all([auth, web]);
+    });
+    await waitFor(() => {
+      expect(result.current.isPending).toBe(false);
+    });
+    expect(result.current.variables).toBeUndefined();
+    expect(
+      queryClient
+        .getMutationCache()
+        .getAll()
+        .map((m) => m.state.variables),
+    ).toEqual([undefined, undefined]);
+    expect(toastFromRunnerError).not.toHaveBeenCalled();
   });
 });

@@ -1,7 +1,7 @@
-import { useLayoutEffect, type ReactNode } from "react";
-import { QueryClient } from "@tanstack/react-query";
+import { useLayoutEffect, useSyncExternalStore, type ReactNode } from "react";
 import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
 import type { EarlyMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
+import type { RowSkeletonEntry } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
 import { ChatMessages } from "@/components/chat/chat-messages";
 import { TranscriptQueuePauseReasonSupportContext } from "@/components/chat/use-transcript-queue-pause-reason-support";
 import { makeMessageAt } from "@/components/chat/__tests__/chat-message-fixtures";
@@ -29,6 +29,10 @@ import {
   handleHostIds,
 } from "@/lib/registries/epic-session-registry";
 import { useSettingsStore } from "@/stores/settings/settings-store";
+import {
+  emptyTranscriptWindow,
+  type TranscriptWindow,
+} from "@/stores/chats/transcript-window";
 import type {
   ChatMessage,
   MessageSegment,
@@ -45,6 +49,7 @@ import { setInstanceLive } from "./chat-scroll-model-support";
 import "@/lib/theme-applier";
 import "@/index.css";
 import "@/components/layout/shell/mobile-shell-touch-targets.css";
+import { createPageQueryClient } from "./page-query-client";
 
 /**
  * A BOT'S CONVERSATION WHERE IT EXCHANGED MESSAGES WITH OTHER BOTS, in real
@@ -56,7 +61,15 @@ import "@/components/layout/shell/mobile-shell-touch-targets.css";
  * `?case=two` two bots, `?case=many` four, `?case=thread` one of its own
  * threads and a thread of another bot, `?case=received` heard from two bots
  * one after another (and a worker, not drawn), `?case=received-thread`
- * messaged its own thread and heard back. `?theme=light` or `dark`.
+ * messaged its own thread and heard back, `?case=back-and-forth` heard from
+ * one bot and answered it, twice, `?case=sent-three` messaged one bot in
+ * three turns in a row, `?case=both-many` heard from four bots, two with
+ * long names, and answered all four, `?case=failed` a message to one bot
+ * that did not arrive, `?case=failed-in-three` three messages to one bot, the
+ * second of which did not arrive, `?case=three-one-failed` and
+ * `?case=three-two-failed` messages to three bots in one turn, the first one
+ * or two of which did not arrive, `?case=many-failed` messages to four bots,
+ * none of which arrived. `?theme=light` or `dark`.
  */
 
 const EPIC_ID = "exchange-line-epic";
@@ -66,6 +79,14 @@ const VIEW_TAB_ID = useEpicCanvasStore.getState().openEpicTab(EPIC_ID, "Task");
 const INSTANCE_ID = "exchange-line-instance";
 const PARAMS = new URLSearchParams(window.location.search);
 const CASE = PARAMS.get("case") ?? "one";
+/** Cases whose Changelog bot and Feed watcher have long names. */
+const LONG_NAMES = [
+  "many",
+  "both-many",
+  "many-failed",
+  "three-one-failed",
+  "three-two-failed",
+].includes(CASE);
 const LONG_RECEIVED_NAMES = PARAMS.has("long");
 
 const HOOK_ID = "exchange-hook-lab";
@@ -140,6 +161,22 @@ function turn(
   };
 }
 
+/** A send whose delivery to another computer `state`d without arriving. */
+function failedSend(
+  segment: ToolSegment,
+  state: "failed" | "expired",
+): ToolSegment {
+  return {
+    ...segment,
+    agentMessageDelivery: {
+      targetHostId: "other-host",
+      eventId: `${segment.id}-event`,
+      state,
+      targetHostOffline: false,
+    },
+  };
+}
+
 function bubble(id: string, text: string, at: number): ToolSegment {
   return send(id, COURIER_PERSON_RECIPIENT, text, at);
 }
@@ -174,6 +211,23 @@ const OPENING: ReadonlyArray<ChatMessage> = [
     ),
   ]),
 ];
+
+/** One turn of messages to `receivers`, the first `failing` of which expired. */
+function failedRun(
+  receivers: ReadonlyArray<string>,
+  failing: number,
+): ReadonlyArray<ChatMessage> {
+  const sends = receivers.map((to, index) => {
+    const segment = send(`to-${to}`, to, "Any release notes?", TODAY);
+    return index < failing ? failedSend(segment, "expired") : segment;
+  });
+  return [
+    turn(2, TODAY, [
+      ...sends,
+      bubble("asked", "I asked the other bots for notes.", TODAY + MINUTE),
+    ]),
+  ];
+}
 
 function today(): ReadonlyArray<ChatMessage> {
   switch (CASE) {
@@ -292,6 +346,105 @@ function today(): ReadonlyArray<ChatMessage> {
           bubble("got", "The summary reads better now.", TODAY + 2 * MINUTE),
         ]),
       ];
+    case "back-and-forth":
+      return [
+        received(2, HOOK_ID, "Changelog bot", TODAY),
+        turn(3, TODAY + MINUTE, [
+          send("reply-1", HOOK_ID, "Which release is this for?", TODAY + 1),
+        ]),
+        received(4, HOOK_ID, "Changelog bot", TODAY + 2 * MINUTE),
+        turn(5, TODAY + 3 * MINUTE, [
+          send("reply-2", HOOK_ID, "Thanks, that's all.", TODAY + 3 * MINUTE),
+        ]),
+        turn(6, TODAY + 4 * MINUTE, [
+          bubble(
+            "settled",
+            "Changelog bot sent the changelog for this release.",
+            TODAY + 4 * MINUTE,
+          ),
+        ]),
+      ];
+    case "failed":
+      return [
+        turn(2, TODAY, [
+          failedSend(
+            send("lost", DOCS_ID, "Which docs pages changed?", TODAY),
+            "failed",
+          ),
+          bubble(
+            "asked",
+            "I asked Docs keeper which pages changed.",
+            TODAY + MINUTE,
+          ),
+        ]),
+      ];
+    case "failed-in-three":
+      return [2, 3, 4]
+        .map((index) => {
+          const nudge = send(
+            `nudge-${String(index)}`,
+            HOOK_ID,
+            "Is the changelog ready?",
+            TODAY + index * MINUTE,
+          );
+          return turn(index, TODAY + index * MINUTE, [
+            index === 3 ? failedSend(nudge, "expired") : nudge,
+          ]);
+        })
+        .concat([
+          turn(5, TODAY + 5 * MINUTE, [
+            bubble(
+              "waiting",
+              "Still waiting on Changelog bot.",
+              TODAY + 5 * MINUTE,
+            ),
+          ]),
+        ]);
+    case "sent-three":
+      return [2, 3, 4]
+        .map((index) =>
+          turn(index, TODAY + index * MINUTE, [
+            send(
+              `nudge-${String(index)}`,
+              HOOK_ID,
+              "Is the changelog ready?",
+              TODAY + index * MINUTE,
+            ),
+          ]),
+        )
+        .concat([
+          turn(5, TODAY + 5 * MINUTE, [
+            bubble(
+              "waiting",
+              "Still waiting on Changelog bot.",
+              TODAY + 5 * MINUTE,
+            ),
+          ]),
+        ]);
+    case "both-many":
+      return [
+        received(2, HOOK_ID, "Changelog bot", TODAY),
+        received(3, FEED_ID, "Feed watcher", TODAY),
+        received(4, DOCS_ID, "Docs keeper", TODAY),
+        received(5, TRIAGE_ID, "Triage", TODAY),
+        turn(6, TODAY + MINUTE, [
+          send("to-hook", HOOK_ID, "Thanks.", TODAY + MINUTE),
+          send("to-feed", FEED_ID, "Thanks.", TODAY + MINUTE),
+          send("to-docs", DOCS_ID, "Thanks.", TODAY + MINUTE),
+          send("to-triage", TRIAGE_ID, "Thanks.", TODAY + MINUTE),
+          bubble(
+            "thanked",
+            "All four answered. Drafting the notes now.",
+            TODAY + 2 * MINUTE,
+          ),
+        ]),
+      ];
+    case "three-one-failed":
+      return failedRun([HOOK_ID, FEED_ID, DOCS_ID], 1);
+    case "three-two-failed":
+      return failedRun([HOOK_ID, FEED_ID, DOCS_ID], 2);
+    case "many-failed":
+      return failedRun([HOOK_ID, FEED_ID, DOCS_ID, TRIAGE_ID], 4);
     case "many":
       return [
         turn(2, TODAY, [
@@ -322,6 +475,203 @@ function today(): ReadonlyArray<ChatMessage> {
 }
 
 const MESSAGES: ReadonlyArray<ChatMessage> = [...OPENING, ...today()];
+
+/**
+ * The chat read through a transcript window, as a host serves it.
+ * `?case=window-page`: Changelog bot's message, then a turn opening with a
+ * send to it before a bubble. `?case=window-page-whole`: its message, a send,
+ * its message, then that turn. Thirty earlier rows come before them and more
+ * rows after. The rows before the turn are not loaded (`?missing=one`: only
+ * Changelog bot's first message), until `__exchangeRun.loadOlder()`.
+ * `?case=window-live`: a back and forth with Changelog bot ends the chat,
+ * every row loaded and indexed; `__exchangeRun.append()` adds a send the
+ * index does not hold yet, and `__exchangeRun.index()` indexes it
+ * (`__exchangeRun.indexes(rowId)` says whether the index holds a row).
+ */
+const WINDOWED = CASE.startsWith("window-");
+const RUN_FROM = 30;
+
+function windowAt(index: number): number {
+  return TODAY + index * MINUTE;
+}
+
+function earlierRows(from: number, to: number): ReadonlyArray<ChatMessage> {
+  return Array.from({ length: to - from }, (_, offset) => {
+    const index = from + offset;
+    return index % 2 === 0
+      ? person(index, windowAt(index), `Earlier message ${String(index)}.`)
+      : turn(index, windowAt(index), [
+          bubble(
+            `earlier-${String(index)}`,
+            `Earlier answer ${String(index)}.`,
+            windowAt(index),
+          ),
+        ]);
+  });
+}
+
+function windowSend(index: number, text: string): ChatMessage {
+  return turn(index, windowAt(index), [
+    send(`window-send-${String(index)}`, HOOK_ID, text, windowAt(index)),
+  ]);
+}
+
+function heard(index: number): ChatMessage {
+  return received(index, HOOK_ID, "Changelog bot", windowAt(index));
+}
+
+function windowRows(): ReadonlyArray<ChatMessage> {
+  if (CASE === "window-live") {
+    return [
+      ...earlierRows(0, 20),
+      heard(20),
+      windowSend(21, "Which release is this for?"),
+      heard(22),
+    ];
+  }
+  const opening = turn(RUN_FROM + 3, windowAt(RUN_FROM + 3), [
+    send("window-opening", HOOK_ID, "Thanks.", windowAt(RUN_FROM + 3)),
+    bubble(
+      "window-bubble",
+      "Changelog bot sent the changelog. Drafting the notes now.",
+      windowAt(RUN_FROM + 3),
+    ),
+  ]);
+  const run =
+    CASE === "window-page-whole"
+      ? [
+          heard(RUN_FROM),
+          windowSend(RUN_FROM + 1, "Which release?"),
+          heard(RUN_FROM + 2),
+          opening,
+        ]
+      : [heard(RUN_FROM + 2), opening];
+  return [
+    ...earlierRows(0, CASE === "window-page-whole" ? RUN_FROM : RUN_FROM + 2),
+    ...run,
+    ...earlierRows(RUN_FROM + 4, RUN_FROM + 24),
+  ];
+}
+
+function skeletonEntry(message: ChatMessage): RowSkeletonEntry {
+  return {
+    rowId: message.id,
+    createdAt: message.createdAt,
+    role: message.role,
+    byteLength: 1,
+    bodyDigest: message.id,
+    ...(message.agentSenderInfo === null ? {} : { sentByAgent: true }),
+  };
+}
+
+/**
+ * The index of `indexed`, with the bodies of `loaded` served: one span for
+ * each loaded row it holds.
+ */
+function windowOf(
+  indexed: ReadonlyArray<ChatMessage>,
+  loaded: ReadonlyArray<ChatMessage>,
+): TranscriptWindow {
+  const skeleton = indexed.map(skeletonEntry);
+  const served = new Set(loaded.map((message) => message.id));
+  return {
+    ...emptyTranscriptWindow(),
+    epoch: 1,
+    rowCount: skeleton.length,
+    skeleton,
+    skeletonComplete: true,
+    skeletonStreamCoveredThrough: skeleton.length,
+    indexRevisionRebuilding: false,
+    spans: indexed.flatMap((message, ordinal) =>
+      served.has(message.id)
+        ? [
+            {
+              fromOrdinal: ordinal,
+              rowIds: [message.id],
+              rowContext: {},
+              messageIds: [],
+              eventIds: [],
+              contextBytes: 0,
+            },
+          ]
+        : [],
+    ),
+  };
+}
+
+interface WindowView {
+  readonly messages: ReadonlyArray<ChatMessage>;
+  readonly transcriptWindow: TranscriptWindow | null;
+}
+
+const WINDOW_ROWS = WINDOWED ? windowRows() : [];
+const OPENING_ID = `message-${String(RUN_FROM + 3)}`;
+const LAST_HEARD_ID = `message-${String(RUN_FROM + 2)}`;
+
+/** The rows a windowed case first loads. */
+function firstLoadedRows(): ReadonlyArray<ChatMessage> {
+  if (CASE === "window-live") return WINDOW_ROWS;
+  if (PARAMS.get("missing") === "one") {
+    return WINDOW_ROWS.filter((message) => message.id !== LAST_HEARD_ID);
+  }
+  return WINDOW_ROWS.slice(
+    WINDOW_ROWS.findIndex((message) => message.id === OPENING_ID),
+  );
+}
+
+let windowView: WindowView = WINDOWED
+  ? {
+      messages: firstLoadedRows(),
+      transcriptWindow: windowOf(WINDOW_ROWS, firstLoadedRows()),
+    }
+  : { messages: MESSAGES, transcriptWindow: null };
+const windowListeners = new Set<() => void>();
+
+function showWindow(next: WindowView): void {
+  windowView = next;
+  for (const listener of windowListeners) listener();
+}
+
+function subscribeWindow(listener: () => void): () => void {
+  windowListeners.add(listener);
+  return () => windowListeners.delete(listener);
+}
+
+declare global {
+  interface Window {
+    __exchangeRun?: {
+      readonly loadOlder: () => void;
+      readonly append: () => void;
+      readonly index: () => void;
+      readonly indexes: (rowId: string) => boolean;
+    };
+  }
+}
+
+window.__exchangeRun = {
+  loadOlder: () => {
+    showWindow({
+      messages: WINDOW_ROWS,
+      transcriptWindow: windowOf(WINDOW_ROWS, WINDOW_ROWS),
+    });
+  },
+  append: () => {
+    showWindow({
+      ...windowView,
+      messages: [...windowView.messages, windowSend(23, "Thanks, that's all.")],
+    });
+  },
+  index: () => {
+    showWindow({
+      ...windowView,
+      transcriptWindow: windowOf(windowView.messages, windowView.messages),
+    });
+  },
+  indexes: (rowId) =>
+    windowView.transcriptWindow?.skeleton.some(
+      (entry) => entry?.rowId === rowId,
+    ) ?? false,
+};
 
 function makeMeta(): EarlyMetaEpic {
   return {
@@ -362,9 +712,9 @@ function taskChat(
   of: string,
 ) {
   let taskTitle = title;
-  if (CASE === "many" && id === HOOK_ID) {
+  if (LONG_NAMES && id === HOOK_ID) {
     taskTitle = "Changelog bot for long release notes and weekly updates";
-  } else if (CASE === "many" && id === FEED_ID) {
+  } else if (LONG_NAMES && id === FEED_ID) {
     taskTitle = "Feed watcher for long form updates and publication monitoring";
   } else if (CASE === "received" && LONG_RECEIVED_NAMES && id === HOOK_ID) {
     taskTitle = "Changelog bot for long release notes and weekly updates";
@@ -441,9 +791,7 @@ useSettingsStore
   .getState()
   .setTheme(PARAMS.get("theme") === "light" ? "light" : "dark");
 
-const queryClient = new QueryClient({
-  defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
-});
+const queryClient = createPageQueryClient();
 const runnerHost = createFixtureRunnerHost();
 const messengerFactory = createFixtureMessengerFactory({
   requestIdPrefix: "courier-bot-exchange-line",
@@ -462,6 +810,7 @@ const SCOPE: CourierChatScope = {
 
 function Transcript(): ReactNode {
   const subagentDrillIn = useSubagentDrillIn(true);
+  const view = useSyncExternalStore(subscribeWindow, () => windowView);
   useLayoutEffect(() => {
     setInstanceLive(INSTANCE_ID, true);
   }, []);
@@ -483,8 +832,8 @@ function Transcript(): ReactNode {
                 epicId={EPIC_ID}
                 hostId={null}
                 payerHostId={null}
-                messages={MESSAGES}
-                transcriptWindow={null}
+                messages={view.messages}
+                transcriptWindow={view.transcriptWindow}
                 onVisibleOrdinalRangeChange={() => undefined}
                 onFindReadOrdinalChange={() => undefined}
                 baselineEpoch={0}

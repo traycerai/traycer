@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { ReactNode } from "react";
 import {
   cleanup,
   fireEvent,
@@ -24,8 +25,10 @@ import {
 } from "@traycer-clients/shared/host-client/remote-fetcher";
 import {
   createFakeSandboxBinding,
+  refusal,
   type FakeSandboxBinding,
 } from "@/hooks/sandboxes/__tests__/sandbox-binding-fixture";
+import { StopElsewhere } from "@/hooks/sandboxes/__tests__/stop-elsewhere";
 import {
   installHostConnectionRegistrySource,
   resetHostConnectionRegistryForTest,
@@ -55,12 +58,11 @@ vi.mock("@/hooks/host/use-host-directory-entry", () => ({
   useHostDirectoryEntry: () => mocks.entry,
 }));
 vi.mock("@/hooks/sandboxes/use-sandbox-list-query", () => ({
-  useSandboxList: () => ({
-    data: mocks.list,
-    isError: false,
-    isFetching: false,
-    refetch: vi.fn(),
-  }),
+  useSandboxRow: (field: "hostId" | "id", id: string | null) =>
+    mocks.list?.sandboxes.find((row) => row[field] === id),
+  useSandboxRows: () => ({ data: mocks.list?.sandboxes ?? null }),
+  useSandboxListAnswered: () => ({ data: true }),
+  listedSandboxState: () => null,
 }));
 vi.mock("@/hooks/sandboxes/use-sandbox-costs-query", () => ({
   useSandboxCosts: () => ({ data: mocks.costs }),
@@ -134,7 +136,8 @@ function setEntry(input: {
   };
 }
 
-function renderFrame(): void {
+/** `beside` shares the frame's QueryClient, as another surface would. */
+function renderFrame(beside: ReactNode): void {
   const queryClient = new QueryClient({
     defaultOptions: { mutations: { retry: false } },
   });
@@ -143,6 +146,7 @@ function renderFrame(): void {
       <SandboxTileStateFrame chat={null}>
         <textarea data-testid="tile-body" />
       </SandboxTileStateFrame>
+      {beside}
     </QueryClientProvider>,
   );
 }
@@ -195,7 +199,7 @@ describe("<SandboxTileStateFrame /> wake on a team sandbox", () => {
         profile: "agent",
         summary: {},
       });
-      renderFrame();
+      renderFrame(null);
 
       fireEvent.click(screen.getByTestId("sandbox-tile-overlay-wake"));
 
@@ -203,7 +207,7 @@ describe("<SandboxTileStateFrame /> wake on a team sandbox", () => {
         expect(mocks.binding?.auth.runSandboxVerb).toHaveBeenCalledWith(
           "sbx_1",
           verb,
-          null,
+          { gesture: null, answerOnceRecorded: true },
           expect.any(Number),
         );
       });
@@ -219,7 +223,7 @@ describe("<SandboxTileStateFrame /> wake on a team sandbox", () => {
       profile: "automation",
       summary: { kind: "automation" },
     });
-    renderFrame();
+    renderFrame(null);
 
     fireEvent.click(screen.getByTestId("sandbox-tile-overlay-wake"));
 
@@ -227,10 +231,35 @@ describe("<SandboxTileStateFrame /> wake on a team sandbox", () => {
       expect(mocks.binding?.auth.runSandboxVerb).toHaveBeenCalledWith(
         "sbx_1",
         "start",
-        null,
+        { gesture: null, answerOnceRecorded: true },
         expect.any(Number),
       );
     });
+  });
+});
+
+describe("<SandboxTileStateFrame /> a team pod's failure from another surface", () => {
+  it("says nothing of a pod's failed Stop on the overlay, which offers only Start, and gives it no Retry", async () => {
+    mocks.binding?.auth.runSandboxVerb.mockResolvedValue(
+      refusal(409, "sandbox_busy"),
+    );
+    setEntry({
+      state: "released",
+      frozen: false,
+      owner: TEAM,
+      profile: "automation",
+      summary: { kind: "automation" },
+    });
+    renderFrame(<StopElsewhere sandboxId="sbx_1" />);
+    fireEvent.click(screen.getByRole("button", { name: "Stop elsewhere" }));
+    await screen.findByRole("button", { name: "Stop elsewhere failed" });
+
+    expect(screen.getByTestId("sandbox-tile-overlay-wake").textContent).toBe(
+      "Start",
+    );
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+    expect(mocks.binding?.auth.runSandboxVerb).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -245,7 +274,7 @@ describe("<SandboxTileStateFrame /> frozen team sandbox", () => {
       profile: "agent",
       summary: { wakePayer: ADA },
     });
-    renderFrame();
+    renderFrame(null);
 
     const overlay = screen.getByTestId("sandbox-tile-overlay");
     expect(overlay.getAttribute("data-kind")).toBe("frozen");
@@ -265,7 +294,7 @@ describe("<SandboxTileStateFrame /> frozen team sandbox", () => {
       profile: "agent",
       summary: { wakePayer: ADA, frozenAt },
     });
-    renderFrame();
+    renderFrame(null);
     const overlay = screen.getByTestId("sandbox-tile-overlay");
     expect(overlayParagraph(overlay, 0).textContent).toBe(
       `${hostSandboxStateWord("suspended")} · ${sandboxTeamFrozenLine("Alpha")}`,
@@ -287,7 +316,7 @@ describe("<SandboxTileStateFrame /> frozen team sandbox", () => {
     mocks.costs = {
       sandboxes: [sandboxCostFixture({ keptFilesMillicredits: 1_221 })],
     };
-    renderFrame();
+    renderFrame(null);
 
     expect(
       Array.from(
@@ -311,7 +340,7 @@ describe("<SandboxTileStateFrame /> frozen team sandbox", () => {
       summary: { wakePayer: ADA },
     });
     mocks.list = { sandboxes: [] };
-    renderFrame();
+    renderFrame(null);
     const overlay = screen.getByTestId("sandbox-tile-overlay");
     expect(overlayParagraph(overlay, 0).textContent).toBe(
       `${hostSandboxStateWord(state)} · ${sandboxTeamFrozenLine("Alpha")}`,
@@ -327,7 +356,7 @@ describe("<SandboxTileStateFrame /> frozen team sandbox", () => {
       profile: "agent",
       summary: { wakePayer: ADA },
     });
-    renderFrame();
+    renderFrame(null);
     const overlay = screen.getByTestId("sandbox-tile-overlay");
     const cause = `${hostSandboxStateWord("suspended")} · ${sandboxFrozenLine(null)}`;
     expect(overlayParagraph(overlay, 0).textContent).toBe(cause);
@@ -343,7 +372,7 @@ describe("<SandboxTileStateFrame /> frozen team sandbox", () => {
       profile: "agent",
       summary: { wakePayer: ADA },
     });
-    renderFrame();
+    renderFrame(null);
     const overlay = screen.getByTestId("sandbox-tile-overlay");
     expect(overlay.textContent).toBe(
       `${hostSandboxStateWord("suspended")} · ${SANDBOX_OUT_OF_CREDITS}`,
@@ -367,7 +396,7 @@ describe("<SandboxTileStateFrame /> frozen team sandbox", () => {
       ...mocks.entry,
       sandbox: { ...sandbox, ownerTeamName: null },
     };
-    renderFrame();
+    renderFrame(null);
     const overlay = screen.getByTestId("sandbox-tile-overlay");
     expect(overlay.textContent).toBe(
       `${hostSandboxStateWord("suspended")} · ${SANDBOX_OUT_OF_CREDITS}`,

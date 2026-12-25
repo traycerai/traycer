@@ -14,6 +14,7 @@ import {
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import type { CloudChatSummaryV13 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import type { ChatSearchMessageMatch } from "@traycer/protocol/host/chat-search/schemas";
+import type { ChatRecordSummaryV116 } from "@traycer/protocol/host/epic/chat-records";
 import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import {
   rpcFailure,
@@ -66,6 +67,12 @@ import {
   serveTitles,
   titlePage,
 } from "./task-panel-bots-title-search-host";
+import {
+  TEAM_ORPHAN,
+  TEAM_PARENT,
+  TEAM_RECORD_OWNER,
+  teamOrphanTaskState,
+} from "./team-orphan-fixture";
 import { openTaskChatAs } from "../task-panel-open";
 import { teammateTaskBots } from "../teammate-task-chats";
 
@@ -112,7 +119,7 @@ beforeEach(() => {
     chatListCoverage: "unarchived",
     chatRecordListAuthoritative: true,
   });
-  lookups = createLookupHost(13, OWNER_ID);
+  lookups = createLookupHost(17, OWNER_ID);
   lookups.answer = (ids): LookupReply => ({
     kind: "rows",
     chats: ids.map((id) =>
@@ -129,7 +136,7 @@ beforeEach(() => {
   // Recorded after the lookup host, which records its own for this host.
   recordNegotiatedHostManifest(HOST_ID, {
     "chat.search": { major: 1, minor: 0 },
-    "epic.listChatRecords": { major: 1, minor: 13 },
+    "epic.listChatRecords": { major: 1, minor: 17 },
   });
   detach = attachChatLookupTransport(handle.store, lookups.transport);
   // A failed page shows at once rather than after the retries' backoff.
@@ -153,7 +160,7 @@ function serveListVersion(minor: number): void {
     "chat.search": { major: 1, minor: 0 },
     "epic.listChatRecords": { major: 1, minor },
   });
-  if (minor < 13) {
+  if (minor < 17) {
     handleOfTask().store.setState({
       requestedChatListCoverage: "whole",
       chatListCoverage: "whole",
@@ -311,7 +318,7 @@ describe("what the panel asks the host for titles", () => {
   });
 
   it("asks nothing and matches the held titles itself on a host without title search", async () => {
-    serveListVersion(12);
+    serveListVersion(16);
 
     await search("needle");
 
@@ -534,7 +541,7 @@ describe("paging the titles and the messages together", () => {
 
   it("keeps paging the titles while the message page keeps failing, and its Retry asks only the messages", async () => {
     serveTitles([...THREE, ownRow("page-d", "Needle d", {})], 1);
-    serveMessagePages([[ownHit(BOT_ID, "first")], [], []]);
+    serveMessagePages([[ownHit(BOT_ID, "first")], []]);
     const base = panel.searchHandler;
     let failing = true;
     panel.searchHandler = (params) => {
@@ -649,16 +656,6 @@ describe("the empty verdict", () => {
     expect(screen.queryByTestId(EMPTY)).toBeNull();
   });
 
-  it("is withheld while the messages have a page left", async () => {
-    serveMessagePages([[], []]);
-    await search("needle");
-    await titlesAsked(1);
-    await screen.findByRole("button", { name: MORE });
-    await answeredAll();
-
-    expect(screen.queryByTestId(EMPTY)).toBeNull();
-  });
-
   it("is withheld when a message page failed", async () => {
     serveMessagePages([[], []]);
     const base = panel.searchHandler;
@@ -666,9 +663,8 @@ describe("the empty verdict", () => {
       if (params.messageCursor !== null) throw rpcFailure("E_INVALID_ARGUMENT");
       return base(params);
     };
-    const user = await search("needle");
+    await search("needle");
     await titlesAsked(1);
-    await user.click(await screen.findByRole("button", { name: MORE }));
     await screen.findByRole("button", { name: "Retry" });
     await answeredAll();
 
@@ -734,7 +730,7 @@ describe("a teammate's bot found by title", () => {
 
     panel.teammates = teammateTaskBots(
       [teammateChat("dana-bot", { title: "Needle dana" })],
-      { statesKinds: true, artifactIds: [] },
+      new Set(),
     );
     view.rerender(<SearchPanel />);
 
@@ -754,7 +750,7 @@ describe("a teammate's bot found by title", () => {
           ownerHostId: "another-host",
         }),
       ],
-      { statesKinds: true, artifactIds: [] },
+      new Set(),
     );
 
     await search("needle");
@@ -767,7 +763,7 @@ describe("a teammate's bot found by title", () => {
     serveTitles([ROW], 25);
     panel.teammates = teammateTaskBots(
       [teammateChat("dana-bot", { title: "Needle dana" })],
-      { statesKinds: true, artifactIds: [] },
+      new Set(),
     );
     const user = await search("needle");
 
@@ -905,7 +901,7 @@ describe("a teammate's row beside a held chat of the same id that is being moved
     );
     panel.teammates = teammateTaskBots(
       [teammateChat("moving-bot", { title: "Needle dana" })],
-      { statesKinds: true, artifactIds: [] },
+      new Set(),
     );
 
     await search("needle");
@@ -1076,7 +1072,9 @@ describe("an own row the task never comes to hold, where the task lists every ch
 
     act(() => {
       handleOfTask().store.setState({
-        chatRetractions: { "far-bot": "deleted" },
+        chatRetractions: {
+          "far-bot": { [HOST_ID]: { [OWNER_ID]: "deleted" } },
+        },
       });
     });
 
@@ -1281,7 +1279,7 @@ describe("an own row the task never comes to hold, where the task lists every ch
       );
       panel.teammates = teammateTaskBots(
         [teammateChat("dana-bot", { title: "Needle dana" })],
-        { statesKinds: true, artifactIds: [] },
+        new Set(),
       );
 
       await search("n");
@@ -1437,7 +1435,7 @@ describe("an own row the task never comes to hold, where the task lists every ch
     });
 
     it("opens a legacy host's result pressed after its held row came back carried", async () => {
-      serveListVersion(12);
+      serveListVersion(16);
       holdChat(
         chatProjection("drawn-bot", {
           title: "Needle drawn",
@@ -1539,7 +1537,7 @@ describe("a retraction of an id a teammate's published chat shares", () => {
   it("keeps the teammate's row, and drops an own unheld row of that id without waiting on it", async () => {
     handleOfTask().store.setState({
       chatListCoverage: "whole",
-      chatRetractions: { "dana-bot": "deleted" },
+      chatRetractions: { "dana-bot": { [HOST_ID]: { [OWNER_ID]: "deleted" } } },
     });
     serveTitles(
       [
@@ -1554,7 +1552,7 @@ describe("a retraction of an id a teammate's published chat shares", () => {
     );
     panel.teammates = teammateTaskBots(
       [teammateChat("dana-bot", { title: "Needle dana" })],
-      { statesKinds: true, artifactIds: [] },
+      new Set(),
     );
 
     await search("n");
@@ -1568,7 +1566,7 @@ describe("a retraction of an id a teammate's published chat shares", () => {
   it("gives the true verdict when only an own unheld row of a retracted id matched", async () => {
     handleOfTask().store.setState({
       chatListCoverage: "whole",
-      chatRetractions: { "far-bot": "deleted" },
+      chatRetractions: { "far-bot": { [HOST_ID]: { [OWNER_ID]: "deleted" } } },
     });
     serveTitles([ownRow("far-bot", "Needle far", {})], 25);
 
@@ -1665,7 +1663,7 @@ describe("a retraction of an id an unmatched teammate row shares", () => {
   it("still waits for the cloud list, with no verdict", async () => {
     cloudList.fetchStatus = "fetching";
     handleOfTask().store.setState({
-      chatRetractions: { "dana-bot": "deleted" },
+      chatRetractions: { "dana-bot": { [HOST_ID]: { [OWNER_ID]: "deleted" } } },
     });
     serveTitles(
       [
@@ -1791,7 +1789,7 @@ describe("a held chat that names neither computer nor owner", () => {
 
 describe("a held chat a replaced session carried, found on a host without title search", () => {
   it("still matches by its title, as the panel matches held titles itself", async () => {
-    serveListVersion(12);
+    serveListVersion(16);
     holdChat(
       chatProjection("legacy-carried", {
         title: "Needle carried",
@@ -1854,7 +1852,7 @@ describe("a served message hit in a held bot, pressed after the bot's row came b
 
 describe("a legacy host's result of a held chat that names no computer, pressed after the session moved to another host", () => {
   it("opens nothing, as the chat is now on the new host's", async () => {
-    serveListVersion(12);
+    serveListVersion(16);
     holdChat(
       chatProjection("nameless-bot", {
         title: "Needle nameless",
@@ -2095,7 +2093,7 @@ describe("a teammate's row beside a held chat of the same id", () => {
     );
     panel.teammates = teammateTaskBots(
       [teammateChat(BOT_ID, { title: "Needle teammate" })],
-      { statesKinds: true, artifactIds: [] },
+      new Set(),
     );
 
     await search("needle");
@@ -2123,7 +2121,7 @@ describe("a teammate's archived row", () => {
     );
     panel.teammates = teammateTaskBots(
       [teammateChat("dana-bot", { title: "Needle dana" })],
-      { statesKinds: true, artifactIds: [] },
+      new Set(),
     );
 
     await search("needle");
@@ -2136,8 +2134,8 @@ describe("a teammate's archived row", () => {
 
 describe("no verdict while a message page is on its way", () => {
   it.each([
-    { host: "serving title search", minor: 13 },
-    { host: "legacy", minor: 12 },
+    { host: "serving title search", minor: 17 },
+    { host: "legacy", minor: 16 },
   ])("on a $host host", async ({ minor }) => {
     serveListVersion(minor);
     const gate = Promise.withResolvers<void>();
@@ -2298,7 +2296,7 @@ describe("a teammate's chat the host's titles name before the cloud list answers
     listAnswered();
     panel.teammates = teammateTaskBots(
       [teammateChat("dana-bot", { title: "Needle dana" })],
-      { statesKinds: true, artifactIds: [] },
+      new Set(),
     );
     view.rerender(<SearchPanel />);
 
@@ -2323,7 +2321,7 @@ describe("a teammate's chat the host's titles name before the cloud list answers
     listAnswered();
     panel.teammates = teammateTaskBots(
       [teammateChat("dana-bot", { title: "Needle dana" })],
-      { statesKinds: true, artifactIds: [] },
+      new Set(),
     );
     view.rerender(<SearchPanel />);
 
@@ -2354,7 +2352,7 @@ describe("a teammate's chat the host's titles name before the cloud list answers
 
 describe("a title-only result of a host without title search", () => {
   it("goes the hit route, which opens no tile of its own here, and not the open-as route that opens the held chat's tile", async () => {
-    serveListVersion(12);
+    serveListVersion(16);
     holdChat(
       chatProjection("orphan-thread", {
         title: "Needle orphan",
@@ -2381,7 +2379,7 @@ describe("a host without title search while the list is widening to the whole on
     resetNegotiatedManifests();
     recordNegotiatedHostManifest(HOST_ID, {
       "chat.search": { major: 1, minor: 0 },
-      "epic.listChatRecords": { major: 1, minor: 12 },
+      "epic.listChatRecords": { major: 1, minor: 16 },
     });
     handleOfTask().store.setState({
       requestedChatListCoverage: "whole",
@@ -2492,6 +2490,81 @@ describe("a displayed host title page while the list widens to the whole one", (
     await titlesAsked(2);
     await waitFor(() => {
       expect(names()).toEqual(["Bot: Needle second"]);
+    });
+  });
+});
+
+describe("a Team bot the host's search gives no role", () => {
+  const ORPHAN_TITLE = "Needle team";
+
+  /** The task holds the orphan, and the host names it only to a search for every role. */
+  function holdOrphan(
+    settled: boolean,
+    namedKind: ChatRecordSummaryV116["chatKind"],
+  ): void {
+    const store = handleOfTask().store;
+    const { chats } = store.getState();
+    act(() => {
+      store.setState(
+        teamOrphanTaskState({
+          chats: chats.allIds.map((id) => chats.byId[id]),
+          hostId: HOST_ID,
+          title: ORPHAN_TITLE,
+          settled,
+        }),
+      );
+    });
+    serveTitles(
+      [
+        ownRow(BOT_ID, "Needle helper", {}),
+        ownRow(TEAM_ORPHAN, ORPHAN_TITLE, {
+          chatKind: namedKind,
+          ownerUserId: TEAM_RECORD_OWNER,
+          parentChatId: TEAM_PARENT,
+          parentKind: "none",
+        }),
+      ],
+      25,
+    );
+  }
+
+  it("is matched by its title beside the host's matches, once", async () => {
+    holdOrphan(true, undefined);
+
+    await search("needle");
+
+    await waitFor(() => {
+      expect(names()).toEqual(["Bot: Needle helper", `Bot: ${ORPHAN_TITLE}`]);
+    });
+  });
+
+  it("is left out of a search its title does not contain", async () => {
+    holdOrphan(true, undefined);
+
+    await search("helper");
+
+    await waitFor(() => {
+      expect(names()).toEqual(["Bot: Needle helper"]);
+    });
+  });
+
+  it("is not added before the task's census settles", async () => {
+    holdOrphan(false, undefined);
+
+    await search("needle");
+
+    await waitFor(() => {
+      expect(names()).toEqual(["Bot: Needle helper"]);
+    });
+  });
+
+  it("is listed once when the host's answer now names it a bot", async () => {
+    holdOrphan(true, "bot");
+
+    await search("needle");
+
+    await waitFor(() => {
+      expect(names()).toEqual(["Bot: Needle helper", `Bot: ${ORPHAN_TITLE}`]);
     });
   });
 });

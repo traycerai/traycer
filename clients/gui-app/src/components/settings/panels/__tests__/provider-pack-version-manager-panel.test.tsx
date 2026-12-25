@@ -1,4 +1,4 @@
-import { act, cleanup, render, screen } from "@testing-library/react";
+import { act, cleanup, render, screen, within } from "@testing-library/react";
 import type { ReactElement } from "react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -8,7 +8,12 @@ import type {
   ProvidersRefreshPackDiscoveryRequest,
   ProvidersRefreshPackDiscoveryResult,
 } from "@traycer/protocol/host/provider-schemas";
+import {
+  buildOverviewHostFixture,
+  type OverviewHostFixture,
+} from "@/components/settings/panels/__tests__/host-overview-test-support";
 import { ProviderPackVersionManagerPanel } from "@/components/settings/panels/provider-pack-version-manager-panel";
+import { ConfigurationSourceContext } from "@/components/settings/environment/configuration-source";
 import { PROVIDER_PACK_VERSION_MANAGER_CAPABILITY_METHODS } from "@/components/settings/panels/provider-pack-version-manager-capability";
 import { tooltipTextNear } from "@/components/ui/__tests__/tooltip-probe";
 
@@ -160,6 +165,7 @@ const mocks = vi.hoisted(() => {
   let useIsPending = false;
   let setPolicyIsPending = false;
   let checkIsPending = false;
+  let lastCheckClient: object | null | undefined = undefined;
   return {
     installMutate:
       vi.fn<
@@ -254,6 +260,12 @@ const mocks = vi.hoisted(() => {
     set checkIsPending(value: boolean) {
       checkIsPending = value;
     },
+    get lastCheckClient(): object | null | undefined {
+      return lastCheckClient;
+    },
+    set lastCheckClient(value: object | null | undefined) {
+      lastCheckClient = value;
+    },
   };
 });
 
@@ -284,36 +296,49 @@ vi.mock("@/hooks/host/use-host-supports-method", () => ({
   },
 }));
 
-vi.mock(
-  "@/hooks/providers/use-providers-install-pack-version-mutation",
-  () => ({
-    useProvidersInstallPackVersion: () => ({
-      mutate: mocks.installMutate,
-      isPending: mocks.installIsPending,
-    }),
-  }),
-);
+vi.mock("@/hooks/providers/use-providers-install-pack-version-mutation", () => {
+  const useHook = () => ({
+    mutate: mocks.installMutate,
+    isPending: mocks.installIsPending,
+  });
+  return {
+    useProvidersInstallPackVersion: useHook,
+    useProvidersInstallPackVersionForClient: useHook,
+  };
+});
 
-vi.mock("@/hooks/providers/use-providers-remove-pack-version-mutation", () => ({
-  useProvidersRemovePackVersion: () => ({
+vi.mock("@/hooks/providers/use-providers-remove-pack-version-mutation", () => {
+  const useHook = () => ({
     mutate: mocks.removeMutate,
     isPending: mocks.removeIsPending,
-  }),
-}));
+  });
+  return {
+    useProvidersRemovePackVersion: useHook,
+    useProvidersRemovePackVersionForClient: useHook,
+  };
+});
 
-vi.mock("@/hooks/providers/use-providers-use-pack-version-mutation", () => ({
-  useProvidersUsePackVersion: () => ({
+vi.mock("@/hooks/providers/use-providers-use-pack-version-mutation", () => {
+  const useHook = () => ({
     mutate: mocks.useMutate,
     isPending: mocks.useIsPending,
-  }),
-}));
+  });
+  return {
+    useProvidersUsePackVersion: useHook,
+    useProvidersUsePackVersionForClient: useHook,
+  };
+});
 
-vi.mock("@/hooks/providers/use-providers-set-pack-policy-mutation", () => ({
-  useProvidersSetPackPolicy: () => ({
+vi.mock("@/hooks/providers/use-providers-set-pack-policy-mutation", () => {
+  const useHook = () => ({
     mutate: mocks.setPolicyMutate,
     isPending: mocks.setPolicyIsPending,
-  }),
-}));
+  });
+  return {
+    useProvidersSetPackPolicy: useHook,
+    useProvidersSetPackPolicyForClient: useHook,
+  };
+});
 
 vi.mock(
   "@/hooks/providers/use-providers-refresh-pack-discovery-mutation",
@@ -322,6 +347,15 @@ vi.mock(
       mutate: mocks.checkMutate,
       isPending: mocks.checkIsPending,
     }),
+    useProvidersRefreshPackDiscoveryForClient: (
+      client: object | null | undefined,
+    ) => {
+      mocks.lastCheckClient = client;
+      return {
+        mutate: mocks.checkMutate,
+        isPending: mocks.checkIsPending,
+      };
+    },
   }),
 );
 
@@ -361,9 +395,11 @@ function renderPanel(options: {
 }): void {
   render(
     <ProviderPackVersionManagerPanel
+      environmentPin={null}
       refusedVersions={[]}
       runningMacos={null}
       hostId={options.hostId}
+      client={null}
       packId="opencode"
       packDisplayName="opencode CLI"
       managedVersions={managed(options.available, options.managedOverrides)}
@@ -405,6 +441,7 @@ describe("<ProviderPackVersionManagerPanel /> install-state surfaces", () => {
     mocks.useIsPending = false;
     mocks.setPolicyIsPending = false;
     mocks.checkIsPending = false;
+    mocks.lastCheckClient = undefined;
   });
 
   it("shows pending when hostId is null (scoped host not ready), not unsupported", () => {
@@ -664,7 +701,7 @@ describe("<ProviderPackVersionManagerPanel /> install-state surfaces", () => {
     ).toBeNull();
   });
 
-  it("clears the pin by sending version: null when Use latest automatically is clicked", async () => {
+  it("puts Latest first, keeps Current only on a current chosen version, and sends version: null when Latest Use is clicked", async () => {
     const user = userEvent.setup();
     renderPanel({
       hostId: "host-1",
@@ -682,8 +719,22 @@ describe("<ProviderPackVersionManagerPanel /> install-state surfaces", () => {
       managedOverrides: { pinnedVersion: "1.2.0", autoDownload: false },
     });
 
-    expect(screen.getByTestId("provider-pack-pinned-banner")).toBeTruthy();
-    const clear = screen.getByTestId("provider-pack-clear-pin");
+    expect(screen.queryByTestId("provider-pack-pinned-banner")).toBeNull();
+    expect(screen.queryByTestId("provider-pack-clear-pin")).toBeNull();
+    const latestRow = screen.getByTestId("provider-pack-latest-row");
+    expect(screen.getByRole("list").querySelector("li")).toBe(latestRow);
+    expect(
+      within(latestRow).queryByTestId("version-row-chip-selected"),
+    ).toBeNull();
+    const currentRow = screen.getByTestId("provider-pack-version-row-1.2.0");
+    expect(
+      within(currentRow).getByTestId("version-row-chip-current").textContent,
+    ).toBe("Current");
+    expect(
+      within(currentRow).queryByTestId("version-row-chip-selected"),
+    ).toBeNull();
+
+    const clear = screen.getByTestId("provider-pack-use-latest");
     await user.click(clear);
 
     expect(mocks.useMutate).toHaveBeenCalledTimes(1);
@@ -693,6 +744,62 @@ describe("<ProviderPackVersionManagerPanel /> install-state surfaces", () => {
       version: null,
       policy: { pinnedVersion: null, autoDownload: false },
     });
+  });
+
+  it("marks Latest Selected when unpinned and moves Selected onto a non-current chosen version", () => {
+    renderPanel({
+      hostId: "host-1",
+      available: [
+        version({
+          version: "1.2.0",
+          current: true,
+          installState: { status: "installed" },
+        }),
+        version({
+          version: "1.3.0",
+          installState: { status: "installed" },
+        }),
+      ],
+      managedOverrides: { pinnedVersion: null, autoDownload: false },
+    });
+
+    const latestWhenUnpinned = screen.getByTestId("provider-pack-latest-row");
+    expect(
+      within(latestWhenUnpinned).getByTestId("version-row-chip-selected")
+        .textContent,
+    ).toBe("Selected");
+    expect(screen.queryByTestId("provider-pack-use-latest")).toBeNull();
+
+    cleanup();
+
+    renderPanel({
+      hostId: "host-1",
+      available: [
+        version({
+          version: "1.2.0",
+          current: true,
+          installState: { status: "installed" },
+        }),
+        version({
+          version: "1.3.0",
+          installState: { status: "installed" },
+        }),
+      ],
+      managedOverrides: { pinnedVersion: "1.3.0", autoDownload: false },
+    });
+
+    const currentRow = screen.getByTestId("provider-pack-version-row-1.2.0");
+    expect(
+      within(currentRow).getByTestId("version-row-chip-current").textContent,
+    ).toBe("Current");
+    expect(
+      within(currentRow).queryByTestId("version-row-chip-selected"),
+    ).toBeNull();
+    const chosenRow = screen.getByTestId("provider-pack-version-row-1.3.0");
+    expect(
+      within(chosenRow).getByTestId("version-row-chip-selected").textContent,
+    ).toBe("Selected");
+    expect(screen.getByTestId("provider-pack-use-latest")).toBeTruthy();
   });
 
   // The regression this exists for: a clear-pin refusal used to be reported
@@ -732,9 +839,11 @@ describe("<ProviderPackVersionManagerPanel /> install-state surfaces", () => {
       },
     });
 
-    await user.click(screen.getByTestId("provider-pack-clear-pin"));
+    await user.click(screen.getByTestId("provider-pack-use-latest"));
 
-    const notice = screen.getByTestId("provider-pack-pin-notice");
+    const latestRow = screen.getByTestId("provider-pack-latest-row");
+    const notice = screen.getByTestId("provider-pack-latest-notice");
+    expect(latestRow.contains(notice)).toBe(true);
     // Mapped copy, not the raw host `detail` - operator strings are never the
     // primary sentence.
     expect(notice.textContent).toMatch(/security minimum/iu);
@@ -743,6 +852,73 @@ describe("<ProviderPackVersionManagerPanel /> install-state surfaces", () => {
       screen.queryByTestId("provider-pack-update-available-banner"),
     ).toBeNull();
   });
+
+  it.each([
+    { surface: "computer" as const },
+    { surface: "environment" as const },
+  ])(
+    "renders a chosen version missing from available right after Latest with Selected and no actions ($surface page)",
+    ({ surface }) => {
+      const onSelectVersion = vi.fn();
+      const baseProps = {
+        client: null,
+        hostId: "host-1",
+        packId: "opencode",
+        packDisplayName: "OpenCode CLI",
+        managedVersions: managed(
+          [
+            version({
+              version: "1.2.0",
+              current: true,
+              installState: { status: "installed" },
+            }),
+          ],
+          {
+            pinnedVersion: surface === "computer" ? "9.9.9" : null,
+            autoDownload: false,
+          },
+        ),
+        refusedVersions: [],
+        runningMacos: null,
+      };
+      render(
+        <ProviderPackVersionManagerPanel
+          {...baseProps}
+          environmentPin={
+            surface === "computer"
+              ? null
+              : {
+                  pinnedVersion: "9.9.9",
+                  pending: null,
+                  onSelectVersion,
+                }
+          }
+        />,
+      );
+
+      const items = within(screen.getByRole("list")).getAllByRole("listitem");
+      expect(items.map((el) => el.getAttribute("data-testid"))).toEqual([
+        "provider-pack-latest-row",
+        "provider-pack-version-row-9.9.9",
+        "provider-pack-version-row-1.2.0",
+      ]);
+
+      const latestRow = screen.getByTestId("provider-pack-latest-row");
+      expect(
+        within(latestRow).getByTestId("provider-pack-use-latest"),
+      ).toBeTruthy();
+      expect(
+        within(latestRow).queryByTestId("version-row-chip-selected"),
+      ).toBeNull();
+
+      const missingRow = screen.getByTestId("provider-pack-version-row-9.9.9");
+      expect(within(missingRow).getByText("9.9.9")).toBeTruthy();
+      expect(
+        within(missingRow).getByTestId("version-row-chip-selected").textContent,
+      ).toBe("Selected");
+      expect(within(missingRow).queryAllByRole("button")).toHaveLength(0);
+    },
+  );
 
   it("composes uncertified + unverified without claiming still usable", () => {
     renderPanel({
@@ -899,7 +1075,7 @@ describe("<ProviderPackVersionManagerPanel /> install-state surfaces", () => {
     },
     {
       code: "verification-failed" as const,
-      expectMatch: /verif/i,
+      expectMatch: /your choice was not saved$/u,
       forbid: /withdrawn/i,
     },
   ])(
@@ -1012,9 +1188,11 @@ describe("<ProviderPackVersionManagerPanel /> install-state surfaces", () => {
     ];
     const view = render(
       <ProviderPackVersionManagerPanel
+        environmentPin={null}
         refusedVersions={[]}
         runningMacos={null}
         hostId="host-1"
+        client={null}
         packId="opencode"
         packDisplayName="opencode CLI"
         managedVersions={managed(rows, null)}
@@ -1028,9 +1206,11 @@ describe("<ProviderPackVersionManagerPanel /> install-state surfaces", () => {
 
     view.rerender(
       <ProviderPackVersionManagerPanel
+        environmentPin={null}
         refusedVersions={[]}
         runningMacos={null}
         hostId="host-2"
+        client={null}
         packId="opencode"
         packDisplayName="opencode CLI"
         managedVersions={managed(rows, null)}
@@ -1265,9 +1445,11 @@ describe("<ProviderPackVersionManagerPanel /> install-state surfaces", () => {
 
       const { rerender } = render(
         <ProviderPackVersionManagerPanel
+          environmentPin={null}
           refusedVersions={[]}
           runningMacos={null}
           hostId="host-1"
+          client={null}
           packId="opencode"
           packDisplayName="opencode CLI"
           managedVersions={managed([version({ version: "1.0.0" })], null)}
@@ -1278,9 +1460,11 @@ describe("<ProviderPackVersionManagerPanel /> install-state surfaces", () => {
 
       rerender(
         <ProviderPackVersionManagerPanel
+          environmentPin={null}
           refusedVersions={[]}
           runningMacos={null}
           hostId={next.hostId}
+          client={null}
           packId={next.packId}
           packDisplayName="another CLI"
           managedVersions={managed([version({ version: "1.0.0" })], null)}
@@ -1311,9 +1495,11 @@ describe("<ProviderPackVersionManagerPanel /> install-state surfaces", () => {
 
     const { rerender } = render(
       <ProviderPackVersionManagerPanel
+        environmentPin={null}
         refusedVersions={[]}
         runningMacos={null}
         hostId="host-1"
+        client={null}
         packId="opencode"
         packDisplayName="opencode CLI"
         managedVersions={managed([version({ version: "1.0.0" })], null)}
@@ -1326,9 +1512,11 @@ describe("<ProviderPackVersionManagerPanel /> install-state surfaces", () => {
     mocks.checkIsPending = true;
     rerender(
       <ProviderPackVersionManagerPanel
+        environmentPin={null}
         refusedVersions={[]}
         runningMacos={null}
         hostId="host-1"
+        client={null}
         packId="codex"
         packDisplayName="codex CLI"
         managedVersions={managed([version({ version: "1.0.0" })], null)}
@@ -1368,9 +1556,11 @@ describe("<ProviderPackVersionManagerPanel /> install-state surfaces", () => {
 
     const { rerender } = render(
       <ProviderPackVersionManagerPanel
+        environmentPin={null}
         refusedVersions={[]}
         runningMacos={null}
         hostId="host-1"
+        client={null}
         packId="opencode"
         packDisplayName="opencode CLI"
         managedVersions={managed([version({ version: "1.0.0" })], null)}
@@ -1381,9 +1571,11 @@ describe("<ProviderPackVersionManagerPanel /> install-state surfaces", () => {
     mocks.checkIsPending = true;
     rerender(
       <ProviderPackVersionManagerPanel
+        environmentPin={null}
         refusedVersions={[]}
         runningMacos={null}
         hostId="host-1"
+        client={null}
         packId="codex"
         packDisplayName="codex CLI"
         managedVersions={managed([version({ version: "1.0.0" })], null)}
@@ -1404,8 +1596,8 @@ describe("<ProviderPackVersionManagerPanel /> install-state surfaces", () => {
     expect(
       screen
         .getByRole("button", { name: CHECK_BUTTON_NAME })
-        .hasAttribute("disabled"),
-    ).toBe(true);
+        .getAttribute("aria-disabled"),
+    ).toBe("true");
   });
 
   it("disables the check button while another panel action is pending", () => {
@@ -1422,9 +1614,9 @@ describe("<ProviderPackVersionManagerPanel /> install-state surfaces", () => {
 
   it("keeps rows and the auto-download switch enabled while a check is pending, but disables the check button itself", async () => {
     // `isPending: false` on the rows/switch is also the DEFAULT, so that half
-    // alone would be vacuous — asserting the check button IS disabled in the
-    // same render is what proves check.isPending was actually plumbed in and
-    // deliberately excluded from `anyPending`.
+    // alone would be vacuous — asserting the check button IS `aria-disabled` in
+    // the same render is what proves check.isPending was actually plumbed in
+    // and deliberately excluded from `anyPending`.
     //
     // The check has to be DISPATCHED rather than just flagged pending: the
     // button disables on the identity captured at dispatch, so a bare
@@ -1454,7 +1646,7 @@ describe("<ProviderPackVersionManagerPanel /> install-state surfaces", () => {
     expect(toggle.hasAttribute("disabled")).toBe(false);
 
     const checkButton = screen.getByRole("button", { name: CHECK_BUTTON_NAME });
-    expect(checkButton.hasAttribute("disabled")).toBe(true);
+    expect(checkButton.getAttribute("aria-disabled")).toBe("true");
   });
 
   it.each([
@@ -1728,7 +1920,9 @@ describe("<ProviderPackVersionManagerPanel /> macOS-ineligible versions", () => 
   ): void {
     render(
       <ProviderPackVersionManagerPanel
+        environmentPin={null}
         hostId="host-1"
+        client={null}
         packId="antigravity"
         packDisplayName="Antigravity CLI"
         managedVersions={managed(
@@ -1824,7 +2018,9 @@ describe("<ProviderPackVersionManagerPanel /> macOS-ineligible versions", () => 
   }): ReactElement {
     return (
       <ProviderPackVersionManagerPanel
+        environmentPin={null}
         hostId={args.hostId}
+        client={null}
         packId="antigravity"
         packDisplayName="Antigravity CLI"
         managedVersions={managed(
@@ -1963,7 +2159,9 @@ describe("<ProviderPackVersionManagerPanel /> macOS-ineligible versions", () => 
     ): void {
       render(
         <ProviderPackVersionManagerPanel
+          environmentPin={null}
           hostId="host-1"
+          client={null}
           packId="antigravity"
           packDisplayName="Antigravity CLI"
           managedVersions={managed(
@@ -2034,5 +2232,302 @@ describe("<ProviderPackVersionManagerPanel /> macOS-ineligible versions", () => 
         version: "2.0.0",
       });
     });
+  });
+
+  describe("read-only viewer on a team environment", () => {
+    it("shows versions and active pin while disabling all write controls", async () => {
+      const user = userEvent.setup();
+      render(
+        <ConfigurationSourceContext.Provider
+          value={{
+            kind: "pool",
+            configuration: "team",
+            environmentId: "env-team",
+            roomId: "room-team",
+            providerHandle: null,
+            effectiveRole: "viewer",
+          }}
+        >
+          <ProviderPackVersionManagerPanel
+            environmentPin={null}
+            hostId="host-a"
+            client={null}
+            packId="claude"
+            packDisplayName="claude CLI"
+            managedVersions={managed(
+              [
+                version({
+                  version: "2.1.0",
+                  current: true,
+                  installState: { status: "installed" },
+                }),
+                version({
+                  version: "2.0.0",
+                  current: false,
+                  installState: { status: "installed" },
+                }),
+                version({
+                  version: "2.2.0",
+                  current: false,
+                  installState: { status: "absent" },
+                }),
+              ],
+              {
+                pinnedVersion: "2.1.0",
+                autoDownload: true,
+                updateAvailable: { version: "2.2.0" },
+              },
+            )}
+            refusedVersions={[]}
+            runningMacos={null}
+          />
+        </ConfigurationSourceContext.Provider>,
+      );
+
+      expect(screen.getByTestId("provider-pack-latest-row")).toBeTruthy();
+      const clearPin = screen.getByTestId("provider-pack-use-latest");
+      const bannerDownload = screen.getByTestId(
+        "provider-pack-update-download",
+      );
+      const useBtn = screen.getByRole("button", {
+        name: rowActionName("Use", "2.0.0"),
+      });
+      const deleteBtn = screen.getByRole("button", {
+        name: rowActionName("Delete", "2.0.0"),
+      });
+      const downloadBtn = screen.getByRole("button", {
+        name: rowActionName("Download", "2.2.0"),
+      });
+      const checkBtn = screen.getByTestId("provider-pack-discovery-check");
+      const autoDownloadSwitch = screen.getByRole("switch", {
+        name: "Auto-download updates",
+      });
+
+      for (const control of [
+        clearPin,
+        bannerDownload,
+        useBtn,
+        deleteBtn,
+        downloadBtn,
+        checkBtn,
+        autoDownloadSwitch,
+      ]) {
+        expect(control.hasAttribute("disabled")).toBe(true);
+      }
+
+      await user.click(clearPin);
+      await user.click(bannerDownload);
+      await user.click(useBtn);
+      await user.click(deleteBtn);
+      await user.click(downloadBtn);
+      await user.click(checkBtn);
+      await user.click(autoDownloadSwitch);
+      expect(mocks.useMutate).not.toHaveBeenCalled();
+      expect(mocks.installMutate).not.toHaveBeenCalled();
+      expect(mocks.removeMutate).not.toHaveBeenCalled();
+      expect(mocks.setPolicyMutate).not.toHaveBeenCalled();
+      expect(mocks.checkMutate).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("environment pin mode with explicit client", () => {
+    afterEach(() => {
+      mocks.checkMutate.mockReset();
+    });
+
+    it("shows Check for updates routed through props.client, renders banner and row Use buttons, and runs without HostRuntimeProvider", async () => {
+      const user = userEvent.setup();
+      const fixture: OverviewHostFixture = buildOverviewHostFixture({
+        hostId: "host-a",
+        isLocalMachine: false,
+      });
+      const onSelectVersion = vi.fn();
+
+      render(
+        <ConfigurationSourceContext.Provider
+          value={{
+            kind: "pool",
+            configuration: "personal",
+            environmentId: "env-personal",
+            roomId: "room-personal",
+            providerHandle: null,
+            effectiveRole: "owner",
+          }}
+        >
+          <ProviderPackVersionManagerPanel
+            hostId="host-a"
+            client={fixture.client}
+            packId="claude"
+            packDisplayName="Claude Code CLI"
+            managedVersions={managed(
+              [
+                version({
+                  version: "2.1.0",
+                  current: true,
+                  installState: { status: "installed" },
+                }),
+                version({
+                  version: "2.2.0",
+                  installState: { status: "absent" },
+                }),
+              ],
+              {
+                pinnedVersion: "2.1.0",
+                updateAvailable: { version: "2.2.0" },
+              },
+            )}
+            refusedVersions={[]}
+            runningMacos={null}
+            environmentPin={{
+              pinnedVersion: "2.1.0",
+              pending: null,
+              onSelectVersion,
+            }}
+          />
+        </ConfigurationSourceContext.Provider>,
+      );
+
+      expect(mocks.lastCheckClient).toBe(fixture.client);
+
+      const bannerUse = screen.getByTestId("provider-pack-update-download");
+      expect(bannerUse.textContent).toBe("Use");
+      await user.click(bannerUse);
+      expect(onSelectVersion).toHaveBeenCalledWith("2.2.0");
+
+      const rowUse = screen.getByRole("button", {
+        name: rowActionName("Use", "2.2.0"),
+      });
+      expect(rowUse.textContent).toBe("Use");
+      await user.click(rowUse);
+      expect(onSelectVersion).toHaveBeenCalledWith("2.2.0");
+
+      const checkButton = screen.getByTestId("provider-pack-discovery-check");
+      expect(checkButton.textContent).toBe("Check for updates");
+      await user.click(checkButton);
+      expect(mocks.checkMutate).toHaveBeenCalledWith(
+        { packId: "claude" },
+        expect.any(Object),
+      );
+    });
+
+    it("fails closed when updateAvailable.version is absent from available versions in environment pin mode", async () => {
+      const user = userEvent.setup();
+      const onSelectVersion = vi.fn();
+      render(
+        <ProviderPackVersionManagerPanel
+          hostId="host-a"
+          client={null}
+          packId="claude"
+          packDisplayName="Claude Code CLI"
+          managedVersions={managed(
+            [
+              version({
+                version: "2.1.0",
+                current: true,
+                installState: { status: "installed" },
+              }),
+            ],
+            {
+              pinnedVersion: "2.1.0",
+              updateAvailable: { version: "2.3.0" },
+            },
+          )}
+          refusedVersions={[]}
+          runningMacos={null}
+          environmentPin={{
+            pinnedVersion: "2.1.0",
+            pending: null,
+            onSelectVersion,
+          }}
+        />,
+      );
+
+      const bannerUse = screen.getByTestId("provider-pack-update-download");
+      expect(bannerUse.textContent).toBe("Use");
+      expect(bannerUse.hasAttribute("disabled")).toBe(true);
+      expect(
+        screen.getByTestId("provider-pack-update-banner-disabled-reason")
+          .textContent,
+      ).toBe(
+        "Can't confirm this version is fetchable — reconnect to check updates",
+      );
+
+      await user.click(bannerUse);
+      expect(onSelectVersion).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      {
+        certification: "yanked" as const,
+        reason: "Withdrawn by publisher",
+      },
+      {
+        certification: "below-security-floor" as const,
+        reason: "Below the publisher's security minimum",
+      },
+      {
+        certification: "host-ineligible" as const,
+        reason: "This Traycer release cannot drive this version",
+      },
+      {
+        certification: "uncertified" as const,
+        reason: "No longer published · remains on disk",
+      },
+    ])(
+      "disables banner Use when updateAvailable.version is $certification in environment pin mode",
+      async ({ certification, reason }) => {
+        const user = userEvent.setup();
+        const onSelectVersion = vi.fn();
+        render(
+          <ProviderPackVersionManagerPanel
+            hostId="host-a"
+            client={null}
+            packId="claude"
+            packDisplayName="Claude Code CLI"
+            managedVersions={managed(
+              [
+                version({
+                  version: "2.1.0",
+                  current: true,
+                  installState: { status: "installed" },
+                }),
+                version({
+                  version: "2.2.0",
+                  certification,
+                  installState: { status: "absent" },
+                }),
+              ],
+              {
+                pinnedVersion: "2.1.0",
+                updateAvailable: { version: "2.2.0" },
+              },
+            )}
+            refusedVersions={[]}
+            runningMacos={null}
+            environmentPin={{
+              pinnedVersion: "2.1.0",
+              pending: null,
+              onSelectVersion,
+            }}
+          />,
+        );
+
+        const bannerUse = screen.getByTestId("provider-pack-update-download");
+        expect(bannerUse.textContent).toBe("Use");
+        expect(bannerUse.hasAttribute("disabled")).toBe(true);
+        expect(
+          screen.getByTestId("provider-pack-update-banner-disabled-reason")
+            .textContent,
+        ).toBe(reason);
+        expect(
+          screen
+            .getByRole("button", { name: rowActionName("Use", "2.2.0") })
+            .hasAttribute("disabled"),
+        ).toBe(true);
+
+        await user.click(bannerUse);
+        expect(onSelectVersion).not.toHaveBeenCalled();
+      },
+    );
   });
 });

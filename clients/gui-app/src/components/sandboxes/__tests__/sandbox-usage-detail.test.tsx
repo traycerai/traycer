@@ -400,6 +400,21 @@ afterEach(() => {
 });
 
 describe("sandbox resource history", () => {
+  it("says the sandbox's whole size and when it suspends", async () => {
+    fake.rows = [
+      sandboxSummaryFixture({
+        id: "a",
+        hostId: "host-a",
+        displayName: "Sandbox A",
+        idleMinutes: 45,
+      }),
+    ];
+    mountUsage("a", false, "task");
+
+    await screen.findByText("awake · Linux · 2 vCPU · 4 GB");
+    expect(screen.getByText("Suspends after 45 idle min")).toBeDefined();
+  });
+
   it("leaves installed mobile usage unchanged", async () => {
     setMobileApp(true);
     mountUsage("a", false, "task");
@@ -2126,10 +2141,14 @@ describe("sandbox usage process owners that are chats", () => {
     openTaskStore([
       chatRow("bot-1", { title: "Release bot" }),
       chatRow("thread-1", { title: "Fix flake", chatKind: "thread" }),
-      chatRow("agent-1", { title: "Runner", parentId: "bot-1" }),
+      chatRow("agent-1", {
+        title: "Runner",
+        parentId: "bot-1",
+        parentKind: "chat",
+      }),
       chatRow("bot-2", {}),
       chatRow("thread-2", { chatKind: "thread" }),
-      chatRow("agent-2", { parentId: "bot-1" }),
+      chatRow("agent-2", { parentId: "bot-1", parentKind: "chat" }),
     ]);
 
   it.each([

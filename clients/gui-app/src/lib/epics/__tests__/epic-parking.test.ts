@@ -26,7 +26,6 @@ import {
   resetAgentActivity,
 } from "@/__tests__/agent-activity-harness";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
-import { INERT_ROOT_STATE_PORT } from "@/stores/epics/open-epic/test-support/root-state-port-fixture";
 import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useTabsStore } from "@/stores/tabs/store";
@@ -84,6 +83,8 @@ import { PaneVisibilityContext } from "@/components/epic-tabs/pane-visibility-co
 import { useInitialChatHandoffDriver } from "@/hooks/chats/use-initial-chat-handoff-driver";
 import { plainRestoreTarget } from "@/hooks/chats/test-support/plain-restore-target";
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
+import { supplyWithNoComputer } from "@/lib/composer/__tests__/supply-files-fixtures";
+import { sendable } from "@/lib/composer/__tests__/supply-files-fixtures";
 
 // Pins 9c/9d drive the REAL toast layer, which speaks through sonner; the
 // toasts themselves are not under test, their delivery bookkeeping is.
@@ -128,6 +129,7 @@ function HandoffAndToasts(props: {
     // resend never runs and the getter is not called. `false` is the
     // conservative answer for a mount that is only present to own the
     // restore/state decision these cases are about.
+    supplyFiles: supplyWithNoComputer,
     getDraftBlobBridgeSupported: () => false,
     isQueueEditOpen: () => false,
   });
@@ -177,12 +179,6 @@ function buildParkableEpicHandle(epicId: string, dirty: boolean) {
   return {
     handle: {
       ...base,
-      get doc() {
-        return base.doc;
-      },
-      get awareness() {
-        return base.awareness;
-      },
       get store() {
         return base.store;
       },
@@ -191,7 +187,6 @@ function buildParkableEpicHandle(epicId: string, dirty: boolean) {
         realDispose();
       },
       hotArtifactRoomIdsForTests: () => [],
-      ...INERT_ROOT_STATE_PORT,
     },
     get disposed() {
       return disposed;
@@ -337,10 +332,9 @@ const SEND_SETTINGS: ChatRunSettings = {
   profileId: null,
 };
 
-/** An outbound frame these tests read; `attention` carries no action id. */
-type ChatOwnerFrame = Exclude<
+type ChatOwnerFrame = Extract<
   ChatSubscribeClientFrame,
-  { readonly kind: "attention" }
+  { readonly clientActionId: string } | { readonly kind: "ping" }
 >;
 
 /**
@@ -373,7 +367,8 @@ function buildTestChatHandleWithFrames(
       callbacks = nextCallbacks;
       return {
         sendAction: (frame) => {
-          if (frame.kind !== "attention") sent.push(frame);
+          if ("clientActionId" in frame || frame.kind === "ping")
+            sent.push(frame);
         },
         sameTurnSteeringProtocolSupported: () => true,
         draftBlobBridgeSupported: () => true,
@@ -431,6 +426,9 @@ function emitOwnerChatSnapshot(
     snapshot: {
       chat,
       access: { role: "owner", ownerUserId: "user-1", canAct: true },
+      chatRole: { kind: "bot" },
+      accessVerdict: { kind: "allowed" },
+      publication: { kind: "published" },
       queue: { status: "idle", items: [] },
       runStatus: "idle",
       activeTurn: null,
@@ -452,7 +450,7 @@ function sendChatTestMessage(
   handle: ChatSessionStoreHandle,
 ): SentChatMessageAction {
   const sent = handle.store.getState().sendMessage({
-    content: SEND_CONTENT,
+    content: sendable(SEND_CONTENT),
     sender: SEND_SENDER,
     settings: SEND_SETTINGS,
     attachments: buildAttachmentsFromJSONContent(SEND_CONTENT),
@@ -540,7 +538,7 @@ function sendHashOnlyChatTestMessage(
   handle: ChatSessionStoreHandle,
 ): SentChatMessageAction {
   const sent = handle.store.getState().sendMessage({
-    content: HASH_ONLY_SEND_CONTENT,
+    content: sendable(HASH_ONLY_SEND_CONTENT),
     sender: SEND_SENDER,
     settings: SEND_SETTINGS,
     attachments: buildAttachmentsFromJSONContent(HASH_ONLY_SEND_CONTENT),

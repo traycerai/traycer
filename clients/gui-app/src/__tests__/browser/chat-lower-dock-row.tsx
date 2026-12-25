@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState, type ReactElement } from "react";
 import { createRoot } from "react-dom/client";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import {
   createMemoryHistory,
   createRootRoute,
@@ -15,6 +15,7 @@ import { createRendererContextFixture } from "@traycer-clients/shared/test-fixtu
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { InterviewQuestion } from "@traycer/protocol/persistence/epic/schemas";
 import type { SandboxListResponse } from "@traycer/protocol/host/sandbox-control";
+import type { CodexGoal } from "@traycer/protocol/host/agent/gui/codex-goal";
 import {
   type BackgroundItem,
   type ChatQueuedPromptItem,
@@ -118,11 +119,12 @@ import {
   permissionRequest,
   questionInput,
 } from "@/stores/chats/__tests__/request-test-support";
-import type { EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
+import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import "@/lib/theme-applier";
 import "@/index.css";
 import "@/components/layout/shell/mobile-shell-touch-targets.css";
+import { createPageQueryClient } from "./page-query-client";
 
 /**
  * THE ROW ABOVE THE MESSAGE BOX, as a bot's tile draws it.
@@ -159,7 +161,9 @@ import "@/components/layout/shell/mobile-shell-touch-targets.css";
  *   stands where it does in the conversation);
  * - `chat`: `bot` (a bot's chat, with the working line in both views) or
  *   `agent` (not a bot's chat: no working line, skin off, Workers chip);
- * - `preset`: `compact` (default) or `default` (only as a query parameter);
+ * - `preset`: `compact` (default) or `detailed` (only as a query parameter);
+ * - `goal`: an active Codex goal whose objective is far longer than the line,
+ *   a Goal pill in the Compact preset;
  * - `question`: a pending question, which the working line gives way to;
  * - `requests`: how many open question requests the chat session holds
  *   (default 0), so the open-requests bar renders above the message box;
@@ -261,6 +265,7 @@ interface DockState {
   readonly queue: boolean;
   readonly reconnecting: boolean;
   readonly tintTranscript: boolean;
+  readonly goal: boolean;
 }
 
 interface RecordedStop {
@@ -343,6 +348,17 @@ const QUESTION: InterviewQuestion = {
 };
 
 const BACKGROUND: ReadonlyArray<BackgroundItem> = SAMPLE_BACKGROUND_ITEMS;
+
+/** An objective made up for this page, longer than any line it sits on. */
+const LONG_GOAL: CodexGoal = {
+  objective:
+    "Filler goal: rewrite every filler line on this page, then check each one twice, then write a short note about what changed and why it matters",
+  status: "active",
+  tokenBudget: null,
+  tokensUsed: 4_200,
+  timeUsedSeconds: 75,
+  updatedAt: 0,
+};
 
 function agentIds(count: number): string[] {
   return Array.from(
@@ -600,6 +616,9 @@ function seedOpenRequests(count: number): void {
     snapshotLoaded: true,
     connectionStatus: "open",
     access: { role: "owner", canAct: true, ownerUserId: "owner-lower-dock" },
+    chatRole: { kind: "bot" },
+    accessVerdict: { kind: "allowed" },
+    publication: { kind: "published" },
     requestsProtocolSupported: true,
     pendingRequests: [...openQuestionRequests(count)],
   });
@@ -661,6 +680,9 @@ function seedChildRequests(count: number): void {
     snapshotLoaded: true,
     connectionStatus: "open",
     access: { role: "owner", canAct: true, ownerUserId: "owner-lower-dock" },
+    chatRole: { kind: "bot" },
+    accessVerdict: { kind: "allowed" },
+    publication: { kind: "published" },
     requestsProtocolSupported: true,
     pendingRequests: requests,
   });
@@ -705,6 +727,8 @@ function surfaceProps(state: DockState): ChatLowerInteractionSurfacesProps {
       canAct: true,
       readOnlyNotice: null,
       messageInput: true,
+      accessPending: false,
+      onRetryAccess: undefined,
     },
     turn: {
       activeTurnStatus: running ? "running" : null,
@@ -769,6 +793,7 @@ function surfaceProps(state: DockState): ChatLowerInteractionSurfacesProps {
     },
     composer: {
       sessionSettingsSeed: SETTINGS,
+      supplyFiles: () => null,
       fallbackSettingsSeed: SETTINGS,
       nodeId: CHAT_ID,
       isActive: true,
@@ -785,6 +810,7 @@ function surfaceProps(state: DockState): ChatLowerInteractionSurfacesProps {
       onContinueOnTeamHosts: sampleNoop,
     },
     todo: state.chips === "many" ? longTodo : null,
+    codexGoal: state.goal ? LONG_GOAL : null,
     restoreContext:
       state.chips === "none"
         ? { ...SAMPLE_RESTORE, accumulatedFileChanges: [] }
@@ -840,6 +866,7 @@ function startState(): DockState {
     queue: query.get("queue") === "1",
     reconnecting: query.get("reconnecting") === "1",
     tintTranscript: query.get("tintTranscript") === "1",
+    goal: query.get("goal") === "1",
   };
 }
 
@@ -977,6 +1004,7 @@ export function LowerDockRowFixture(): ReactElement {
           workers={rowWorkers[rowShownList]}
           stopTargets={[]}
           self={BOT_AGENT}
+          surface="dock"
         />
       ),
   };
@@ -1163,9 +1191,7 @@ export function LowerDockRowFixture(): ReactElement {
   );
 }
 
-const queryClient = new QueryClient({
-  defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
-});
+const queryClient = createPageQueryClient();
 
 const recordedStops: RecordedStop[] = [];
 let stopsHeld = false;
@@ -1210,22 +1236,10 @@ const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
     },
   });
 
-const noopEpicStreamClientFactory: EpicStreamClientFactory = () => ({
-  applyUpdate: () => undefined,
-  awareness: () => undefined,
-  applyArtifactRoomUpdate: () => undefined,
-  artifactRoomAwareness: () => undefined,
-  retryMigration: () => undefined,
-  close: () => undefined,
-});
-
 const EPIC_SESSION = openStoreForTest({
   epicId: EPIC_ID,
   userId: null,
-  factories: {
-    streamClientFactory: noopEpicStreamClientFactory,
-    laneSelection: null,
-  },
+  factories: silentLaneFactories(),
   writeCommand: null,
 });
 getOpenEpicRegistry().acquire(EPIC_ID, () => EPIC_SESSION);
@@ -1235,7 +1249,7 @@ const EPIC_TAB_ID = useEpicCanvasStore
 const preset = new URLSearchParams(window.location.search).get("preset");
 useLayoutStore
   .getState()
-  .applyPreset(preset === "default" ? "default" : "compact");
+  .applyPreset(preset === "detailed" ? "detailed" : "compact");
 const theme = new URLSearchParams(window.location.search).get("theme");
 if (theme === "light" || theme === "dark") {
   useSettingsStore.getState().setTheme(theme);

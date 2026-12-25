@@ -1,13 +1,19 @@
-import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
+import { personMessageOf } from "@traycer/protocol/persistence/chat-transcript/person-message";
 import { chatTranscriptEventRowId } from "@traycer/protocol/persistence/chat-transcript/row-projection";
+import type { ChatRequestSettlement } from "@traycer/protocol/persistence/epic/content-blocks";
 import type { TranscriptRowLocator } from "@traycer/protocol/host/agent/gui/subscribe-windowed";
-import type { ChatMessage as ChatMessageModel } from "@/stores/composer/chat-store";
+import type {
+  ChatMessage as ChatMessageModel,
+  MessageSegment,
+} from "@/stores/composer/chat-store";
 import type { ChatTranscriptJumpTarget } from "@/stores/chats/chat-transcript-jump-store";
 import type {
   ChatApprovalState,
   ChatFileEditApprovalState,
 } from "@traycer/protocol/host/agent/gui/subscribe";
 import { normalizedQuoteLines } from "@/components/chat/quote/append-quote-to-draft";
+import { requestStampOf } from "@/components/chat/segments/request-answer-links";
+import { requestIdOfAnswerMessage } from "@/components/chat/segments/use-request-session";
 import { visibleComposerApprovals } from "@/components/epic-canvas/renderers/chat-approval-visibility";
 import {
   unhydratedRowCount,
@@ -188,15 +194,10 @@ function personReplyAnchor(
     readonly text: string;
   }> = [];
   const visit = (rowId: string, node: SegmentBlockNode): void => {
-    if (
-      "kind" in node &&
-      node.kind === "tool" &&
-      node.agentMessageSend !== null &&
-      node.agentMessageSend.receiverAgentId === COURIER_PERSON_RECIPIENT &&
-      node.status === "completed" &&
-      node.error === null
-    ) {
-      const text = node.agentMessageSend.message.trim();
+    const message =
+      "kind" in node && node.kind === "tool" ? personMessageOf(node) : null;
+    if (message !== null && message.reached) {
+      const text = message.text.trim();
       if (text.length > 0) {
         sends.push({ messageId: rowId, blockId: node.id, text });
       }
@@ -259,6 +260,58 @@ export function receiptAnchorBlockId(
       node.agentMessageReceipt !== null &&
       node.agentMessageReceipt.messageId === messageId
     ) {
+      return node.id;
+    }
+    for (const child of segmentBlockChildren(node)) {
+      const found = visit(child);
+      if (found !== null) return found;
+    }
+    return null;
+  };
+  for (const message of messages) {
+    for (const segment of message.segments) {
+      const found = visit(segment);
+      if (found !== null) return found;
+    }
+  }
+  return null;
+}
+
+/**
+ * A `request` target as the block that draws the request, or the target
+ * unchanged while nothing held names that block. `openBlockId` is the block
+ * the chat's open requests give, which places a card whose row is cold; a
+ * request already answered is found by the stamp on its rendered card.
+ */
+export function resolveRequestJumpTarget(
+  messages: ReadonlyArray<ChatMessageModel>,
+  target: ChatTranscriptJumpTarget,
+  openBlockId: string | null,
+): ChatTranscriptJumpTarget {
+  if (target.kind !== "request") return target;
+  const blockId =
+    openBlockId ?? stampedRequestBlockId(messages, target.requestId);
+  return blockId === null ? target : { kind: "block", blockId };
+}
+
+function requestIdOfSegment(segment: MessageSegment): string | null {
+  switch (segment.kind) {
+    case "tool":
+    case "approval":
+      return segment.request?.requestId ?? null;
+    case "file_change":
+      return segment.request?.stamp.requestId ?? null;
+    default:
+      return null;
+  }
+}
+
+function stampedRequestBlockId(
+  messages: ReadonlyArray<ChatMessageModel>,
+  requestId: string,
+): string | null {
+  const visit = (node: SegmentBlockNode): string | null => {
+    if ("kind" in node && requestIdOfSegment(node) === requestId) {
       return node.id;
     }
     for (const child of segmentBlockChildren(node)) {
@@ -426,6 +479,9 @@ export function coldJumpOrdinal(
     case "first-message":
       return transcriptWindow.skeleton[0] === undefined ? null : 0;
     case "end":
+      return null;
+    // Its block is not known yet; once it is, the target is that `block`.
+    case "request":
       return null;
     case "approval":
       // Composer-pending tool/file-edit approvals never reach here with a
@@ -602,7 +658,10 @@ export interface ReplyQuoteIndex {
   /** Every row of the chat is held: a miss means the message is gone. */
   readonly complete: boolean;
   readonly blockIds: ReadonlySet<string>;
-  /** Row ids, the durable ids assistant rows keep, and the skeleton's rows. */
+  /**
+   * Row ids, the durable ids assistant rows keep, and, once `complete`, the
+   * skeleton's rows: until then no miss is read from this set.
+   */
   readonly messageIds: ReadonlySet<string>;
   readonly sends: ReadonlyArray<{
     readonly blockId: string;
@@ -616,6 +675,11 @@ export interface ReplyQuoteIndex {
    * viewer's own.
    */
   readonly personAuthors: ReadonlyMap<string, string | null>;
+  /**
+   * Who settled the request each person's answer the rows hold answers, by
+   * the answer's row id; `null` while the rows do not hold the request.
+   */
+  readonly answeredBy: ReadonlyMap<string, ChatRequestSettlement["by"] | null>;
 }
 
 /**
@@ -643,6 +707,14 @@ function personAuthorOf(message: ChatMessageModel): string | null {
   return label === userId ? "" : label;
 }
 
+function skeletonRowIds(
+  transcriptWindow: TranscriptWindow | null,
+): ReadonlyArray<string> {
+  return (transcriptWindow?.skeleton ?? []).flatMap((entry) =>
+    entry === undefined ? [] : [entry.rowId],
+  );
+}
+
 export function buildReplyQuoteIndex(
   messages: ReadonlyArray<ChatMessageModel>,
   transcriptWindow: TranscriptWindow | null,
@@ -651,6 +723,8 @@ export function buildReplyQuoteIndex(
   const messageIds = new Set<string>();
   const sends: Array<ReplyQuoteIndex["sends"][number]> = [];
   const personAuthors = new Map<string, string | null>();
+  const requestOfAnswer = new Map<string, string>();
+  const settledBy = new Map<string, ChatRequestSettlement["by"]>();
   const visit = (node: SegmentBlockNode): void => {
     blockIds.add(node.id);
     // Only a send that reached its receiver is a message there: a refused
@@ -682,17 +756,34 @@ export function buildReplyQuoteIndex(
       messageIds.add(message.persistentMessageId);
     }
     for (const id of message.turnMessageIds ?? []) messageIds.add(id);
-    for (const segment of message.segments) visit(segment);
+    const requestId = requestIdOfAnswerMessage(message.id);
+    if (message.role === "user" && requestId !== null) {
+      requestOfAnswer.set(message.id, requestId);
+    }
+    for (const segment of message.segments) {
+      visit(segment);
+      const stamp = requestStampOf(segment);
+      if (stamp !== null && stamp.settlement !== null) {
+        settledBy.set(stamp.requestId, stamp.settlement.by);
+      }
+    }
   }
-  for (const entry of transcriptWindow?.skeleton ?? []) {
-    if (entry !== undefined) messageIds.add(entry.rowId);
+  const complete = replyQuoteRowsComplete(transcriptWindow);
+  if (complete) {
+    for (const rowId of skeletonRowIds(transcriptWindow)) messageIds.add(rowId);
   }
   return {
-    complete: replyQuoteRowsComplete(transcriptWindow),
+    complete,
     blockIds,
     messageIds,
     sends,
     personAuthors,
+    answeredBy: new Map(
+      [...requestOfAnswer].map(([messageId, requestId]) => [
+        messageId,
+        settledBy.get(requestId) ?? null,
+      ]),
+    ),
   };
 }
 

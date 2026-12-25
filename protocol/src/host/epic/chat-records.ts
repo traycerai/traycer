@@ -1,7 +1,3 @@
-import {
-  chatRunSettingsSchema,
-  chatRunSettingsSchemaPreProfileBinding,
-} from "@traycer/protocol/persistence/epic/foundation";
 import { z } from "zod";
 import { defineStreamRpcContract } from "@traycer/protocol/framework/versioned-stream-rpc";
 import { cloudChatVisibilitySchema } from "@traycer/protocol/host/epic/cloud-chat";
@@ -16,17 +12,18 @@ import {
 // partial WRITE from null-clobbering fields it never looked at. Parsing a
 // legacy record with it would fail the read outright.
 import {
-  agentModeSchema,
-  chatRunSettingsSchemaPreUltracode,
-  chatRunSettingsSchemaPreCommandCode,
-  guiHarnessIdSchema,
+  chatRunSettingsSchema,
   permissionModeSchema,
-  permissionModeSchemaPreAuto,
 } from "@traycer/protocol/persistence/epic/foundation";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 import { chatAppearanceSchema } from "@traycer/protocol/host/epic/chat-appearance";
 import { chatDescriptionSchema } from "@traycer/protocol/host/epic/chat-description";
-import { chatKindSchema } from "@traycer/protocol/host/bot/schemas";
+import {
+  chatHistoryFactSchema,
+  chatKindSchema,
+  chatOldHistorySchema,
+  chatRevisionedHistoryFactSchema,
+} from "@traycer/protocol/host/bot/schemas";
 import { CHAT_SEARCH_MAX_QUERY_CHARS } from "@traycer/protocol/host/chat-search/schemas";
 import { BULK_QOS_BODY_THRESHOLD_BYTES } from "@traycer/protocol/host-transport/chunking";
 import { utf8ByteLength } from "@traycer/protocol/utils/text/utf8";
@@ -576,41 +573,18 @@ export type ListChatRecordsResponseV17 = z.infer<
   typeof listChatRecordsResponseV17Schema
 >;
 
-export { chatKindSchema };
-export type { ChatKind } from "@traycer/protocol/host/bot/schemas";
-
-/**
- * Where a conversation from before bots in tasks ends, as the chat's own host
- * recorded it, so the app can fold that part away once the person writes
- * again.
- *
- * - `never`: a chat made since bots in tasks that the host labelled later (one
- *   made on a file the host was still holding): it never folds.
- * - `unfolded`: an old chat the host labelled a bot, with nothing sent since;
- *   the whole conversation is the old one.
- * - `folded`: the person's first new message was accepted. `messageId` names
- *   its row, and `at` is the host's row clock at that accept: every row created
- *   before it belongs to the old conversation, a turn still running then
- *   included. While no row named `messageId` exists (still queued, or rewound
- *   away), `at` alone is the cut.
- *
- * It returns to `unfolded` only when that message is withdrawn before it ran.
- * The host stores the same value, so `version` moves with any change of
- * meaning; a value a reader cannot parse reads as absent.
- */
-export const chatOldHistorySchema = lazySchema(() =>
-  z.discriminatedUnion("state", [
-    z.object({ version: z.literal(1), state: z.literal("never") }),
-    z.object({ version: z.literal(1), state: z.literal("unfolded") }),
-    z.object({
-      version: z.literal(1),
-      state: z.literal("folded"),
-      messageId: z.string().min(1),
-      at: z.number().int().nonnegative(),
-    }),
-  ]),
-);
-export type ChatOldHistory = z.infer<typeof chatOldHistorySchema>;
+export {
+  chatHistoryFactSchema,
+  chatKindSchema,
+  chatOldHistorySchema,
+  chatRevisionedHistoryFactSchema,
+};
+export type {
+  ChatHistoryFact,
+  ChatKind,
+  ChatOldHistory,
+  ChatRevisionedHistoryFact,
+} from "@traycer/protocol/host/bot/schemas";
 
 /**
  * What a chat says about itself as a bot, on both row forks from
@@ -821,11 +795,226 @@ export const chatRecordSummaryV112Schema = lazySchema(() =>
 );
 export type ChatRecordSummaryV112 = z.infer<typeof chatRecordSummaryV112Schema>;
 
+/**
+ * A chat's TRANSFER WATERMARK: the server's `owner_epoch` for the chat row,
+ * which the server creates at 0 and moves up by one on every authority move
+ * (a transfer or a claim), the same move that rewrites the row's owner host.
+ *
+ * A chat's identity is `(taskId, ownerUserId, originHostId, chatId)`, and a
+ * move rewrites `originHostId`, so it ends one identity and starts another.
+ * Every row and every removal states the watermark it was written at, and a
+ * client ignores a row or removal whose watermark is strictly below the one it
+ * already applied for that identity: a removal of `A`'s copy written when the
+ * chat moved `A -> B` cannot take down the copy the move `B -> A` installed
+ * after it. Equal watermarks are ordered by the revision and removal rules as
+ * before, so a deletion of an unmoved chat still applies.
+ *
+ * An own row states the epoch its copy was adopted at, and 0 for a chat its
+ * host created and never adopted: the server created that row at 0, so every
+ * source states the same number. A foreign row states the cloud row's.
+ */
+export const chatRecordOwnerEpochSchema = lazySchema(() =>
+  z.number().int().nonnegative(),
+);
+
+/**
+ * The watermark a row or a removal states: an owner epoch
+ * ({@link chatRecordOwnerEpochSchema}), or `"unstated"` for a replica a host
+ * stored before it kept the cloud row's epoch. `"unstated"` is ordered below
+ * every epoch: any stated row or removal of the identity replaces or removes
+ * it, an unstated row is absorbed by any stated removal, and an unstated
+ * removal never removes a stated row. The host's next list of the task states
+ * the epoch.
+ */
+export const chatRecordWatermarkSchema = lazySchema(() =>
+  z.union([chatRecordOwnerEpochSchema, z.literal("unstated")]),
+);
+export type ChatRecordWatermark = z.infer<typeof chatRecordWatermarkSchema>;
+
+/**
+ * The `@1.13` row: the `@1.12` row plus the transfer watermark.
+ *
+ * `ownerEpoch` is `null` ONLY on a row upgraded from a host below `@1.13`,
+ * which states none: the pre-T7 host's answer. A `@1.13` host always states a
+ * {@link chatRecordWatermarkSchema} watermark. A client records no row whose
+ * watermark is `null` and reads the host as an older Traycer; this arm goes
+ * when the compatibility epoch next moves.
+ */
+export const chatRecordSummaryV113Schema = lazySchema(() =>
+  chatRecordSummaryV111Schema
+    .extend({
+      external: externalThreadOriginSchema.nullable().optional(),
+      ownerEpoch: chatRecordWatermarkSchema.nullable(),
+    })
+    .superRefine(refineExternalThreadFacts),
+);
+export type ChatRecordSummaryV113 = z.infer<typeof chatRecordSummaryV113Schema>;
+
+/**
+ * When the first message was accepted into the chat, as its own host states
+ * it: `null` when nothing has ever been sent to it. Set once, at that first
+ * accept, and never cleared, whatever later happens to the message. A
+ * foreign row repeats the owning host's value.
+ *
+ * Optional, and an ABSENT key is not `null`: it is a peer that does not say,
+ * which a reader treats as written, so no row is hidden on a guess.
+ */
+export const chatRecordFirstMessageAtSchema = lazySchema(() =>
+  z.number().int().nonnegative().nullable().optional(),
+);
+
+/**
+ * The `@1.14` row: the `@1.13` row plus `firstMessageAt`
+ * ({@link chatRecordFirstMessageAtSchema}), an optional key a `@1.13` peer's
+ * schema strips.
+ */
+export const chatRecordSummaryV114Schema = lazySchema(() =>
+  chatRecordSummaryV111Schema
+    .extend({
+      external: externalThreadOriginSchema.nullable().optional(),
+      ownerEpoch: chatRecordWatermarkSchema.nullable(),
+      firstMessageAt: chatRecordFirstMessageAtSchema,
+    })
+    .superRefine(refineExternalThreadFacts),
+);
+export type ChatRecordSummaryV114 = z.infer<typeof chatRecordSummaryV114Schema>;
+
+/** First-message evidence shared by the list, stream and cloud row contracts. */
+export interface ChatRecordFirstMessageFields {
+  readonly firstMessageAt?: number | null | undefined;
+  readonly firstMessageWithoutTime?: true | undefined;
+}
+
+export type FirstMessageProjection = "absent" | "exact" | "full";
+
+export function firstMessageProjection(
+  minor: number,
+  fullMinor: number,
+): FirstMessageProjection {
+  if (minor >= fullMinor) return "full";
+  return minor === fullMinor - 1 ? "exact" : "absent";
+}
+
+export function projectFirstMessage(
+  { firstMessageAt, firstMessageWithoutTime }: ChatRecordFirstMessageFields,
+  view: FirstMessageProjection,
+): ChatRecordFirstMessageFields {
+  if (view === "absent") return {};
+  if (typeof firstMessageAt === "number" && firstMessageAt >= 0)
+    return { firstMessageAt };
+  if (view === "exact") return {};
+  if (firstMessageWithoutTime === true) return { firstMessageWithoutTime };
+  return firstMessageAt === null ? { firstMessageAt } : {};
+}
+
+export const chatRecordFirstMessageWithoutTimeSchema = lazySchema(() =>
+  z.literal(true).optional(),
+);
+
+export function refineChatRecordFirstMessage(
+  row: ChatRecordFirstMessageFields,
+  ctx: z.RefinementCtx,
+): void {
+  if (
+    row.firstMessageWithoutTime === true &&
+    row.firstMessageAt !== undefined
+  ) {
+    ctx.addIssue({
+      code: "custom",
+      path: ["firstMessageWithoutTime"],
+      message: "Writing without a known time cannot also state firstMessageAt",
+    });
+  }
+}
+
+/** The @1.14 list row plus positive evidence of writing without a known time. */
+export const chatRecordSummaryV115Schema = lazySchema(() =>
+  chatRecordSummaryV114Schema
+    .safeExtend({
+      firstMessageWithoutTime: chatRecordFirstMessageWithoutTimeSchema,
+    })
+    .superRefine(refineChatRecordFirstMessage),
+);
+export type ChatRecordSummaryV115 = z.infer<typeof chatRecordSummaryV115Schema>;
+
+/**
+ * What a chat's `parentChatId` names, stated by the serving computer from the
+ * task's index and chats, so classifying a chat needs no artifact index:
+ *
+ * - `artifact` - a live artifact of the task.
+ * - `deleted-artifact` - an artifact of the task that is deleted.
+ * - `chat` - a chat of the task.
+ * - `none` - confirmed: no parent, or a parent that is none of the above.
+ *   `parentChatId` still says which.
+ * - `unconfirmed` - the serving computer has not confirmed the parent's kind
+ *   yet (its index or chats are not loaded), or the row came from a peer
+ *   below the minor that carries the field. Never read as `none`.
+ *
+ * The kind can change while the chat does not: its parent artifact is deleted
+ * or restored, or the serving computer comes to hold the index. The chat's
+ * own `revision` does not move then.
+ *
+ * The serving computer must, on such a change:
+ *
+ * - move the task's list stamp, so a `knownRevision` request is never
+ *   answered `unchanged` over the old kind. A server that sends no stamp
+ *   answers every list request with a snapshot, which carries the kind
+ *   anyway;
+ * - upsert the row on the stream under the next list revision, with the
+ *   row's own `revision` unchanged and the new kind.
+ *
+ * A client must take `parentKind`, and only that field, from a row whose
+ * `revision` equals the one it holds from the same `originHostId`, unless the
+ * row says `unconfirmed`: an `unconfirmed` row at an equal revision never
+ * replaces a stated kind. The take is ordered by request: an answer to a list
+ * request sent before the client last took that row, from a delta or another
+ * answer, does not replace it. With no list stamp, two answers are ordered by
+ * when their requests were sent, so a late answer to an older request cannot
+ * put an old kind back.
+ */
+export const chatParentKindSchema = lazySchema(() =>
+  z.enum(["artifact", "deleted-artifact", "chat", "none", "unconfirmed"]),
+);
+export type ChatParentKind = z.infer<typeof chatParentKindSchema>;
+
+/** `artifact`, `deleted-artifact` and `chat` each name a parent. */
+function refineParentKindNamesAParent(
+  row: {
+    readonly parentChatId: string | null;
+    readonly parentKind: ChatParentKind;
+  },
+  ctx: z.RefinementCtx,
+): void {
+  if (
+    row.parentChatId !== null ||
+    row.parentKind === "none" ||
+    row.parentKind === "unconfirmed"
+  )
+    return;
+  ctx.addIssue({
+    code: "custom",
+    path: ["parentKind"],
+    message: "A parent kind other than none or unconfirmed names a parent.",
+  });
+}
+
+/**
+ * The `@1.16` row: the `@1.15` row plus `parentKind`, required. The list's
+ * upgrade path gives a row from a `@1.15` peer `unconfirmed`.
+ */
+export const chatRecordSummaryV116Schema = lazySchema(() =>
+  chatRecordSummaryV115Schema
+    .safeExtend({ parentKind: chatParentKindSchema })
+    .superRefine(refineParentKindNamesAParent),
+);
+export type ChatRecordSummaryV116 = z.infer<typeof chatRecordSummaryV116Schema>;
+
 /** A list row held by a client that may be connected to an older host. */
 export type CompatibleChatRecordSummary = ChatRecordSummaryV17 &
+  Pick<ChatRecordSummaryV115, "ownerEpoch"> &
   Partial<
     Pick<
-      ChatRecordSummaryV112,
+      ChatRecordSummaryV116,
       | "publicId"
       | "appearance"
       | "threadOf"
@@ -835,6 +1024,9 @@ export type CompatibleChatRecordSummary = ChatRecordSummaryV17 &
       | "oldHistory"
       | "description"
       | "external"
+      | "firstMessageAt"
+      | "firstMessageWithoutTime"
+      | "parentKind"
     >
   >;
 
@@ -857,6 +1049,71 @@ export const listChatRecordsResponseV112Schema = lazySchema(() =>
 );
 export type ListChatRecordsResponseV112 = z.infer<
   typeof listChatRecordsResponseV112Schema
+>;
+
+/** The `@1.8` response with `@1.13` rows on the `snapshot` arm. */
+export const listChatRecordsResponseV113Schema = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    z.object({
+      kind: z.literal("snapshot"),
+      listStamp: recordListStampSchema.nullable(),
+      chats: z.array(chatRecordSummaryV113Schema),
+      publicationRedirectRevision: z.string().nullable(),
+    }),
+    z.object({
+      kind: z.literal("unchanged"),
+      listStamp: recordListStampSchema,
+      touched: z.array(recordListRecencyPatchSchema),
+      publicationRedirectRevision: z.string().nullable(),
+    }),
+  ]),
+);
+export type ListChatRecordsResponseV113 = z.infer<
+  typeof listChatRecordsResponseV113Schema
+>;
+
+/** The `@1.8` response with `@1.14` rows on the `snapshot` arm. */
+export const listChatRecordsResponseV114Schema = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    z.object({
+      kind: z.literal("snapshot"),
+      listStamp: recordListStampSchema.nullable(),
+      chats: z.array(chatRecordSummaryV114Schema),
+      publicationRedirectRevision: z.string().nullable(),
+    }),
+    z.object({
+      kind: z.literal("unchanged"),
+      listStamp: recordListStampSchema,
+      touched: z.array(recordListRecencyPatchSchema),
+      publicationRedirectRevision: z.string().nullable(),
+    }),
+  ]),
+);
+export type ListChatRecordsResponseV114 = z.infer<
+  typeof listChatRecordsResponseV114Schema
+>;
+
+export const listChatRecordsResponseV115Schema = lazySchema(() => {
+  const [snapshot, unchanged] = listChatRecordsResponseV114Schema.options;
+  return z.discriminatedUnion("kind", [
+    snapshot.extend({ chats: z.array(chatRecordSummaryV115Schema) }),
+    unchanged,
+  ]);
+});
+export type ListChatRecordsResponseV115 = z.infer<
+  typeof listChatRecordsResponseV115Schema
+>;
+
+/** The `@1.15` response with `@1.16` rows on the `snapshot` arm. */
+export const listChatRecordsResponseV116Schema = lazySchema(() => {
+  const [snapshot, unchanged] = listChatRecordsResponseV115Schema.options;
+  return z.discriminatedUnion("kind", [
+    snapshot.extend({ chats: z.array(chatRecordSummaryV116Schema) }),
+    unchanged,
+  ]);
+});
+export type ListChatRecordsResponseV116 = z.infer<
+  typeof listChatRecordsResponseV116Schema
 >;
 
 /**
@@ -953,8 +1210,61 @@ export type ChatRecordSummaryStreamV111 = z.infer<
   typeof chatRecordSummaryStreamV111Schema
 >;
 
+/** The `@1.11` stream row plus the transfer watermark. */
+export const chatRecordSummaryStreamV112Schema = lazySchema(() =>
+  chatRecordSummaryStreamV110Schema
+    .extend({
+      external: externalThreadOriginSchema.nullable().optional(),
+      ownerEpoch: chatRecordWatermarkSchema,
+    })
+    .superRefine(refineExternalThreadFacts),
+);
+export type ChatRecordSummaryStreamV112 = z.infer<
+  typeof chatRecordSummaryStreamV112Schema
+>;
+
+/** The `@1.12` stream row plus `firstMessageAt`, an optional key. */
+export const chatRecordSummaryStreamV113Schema = lazySchema(() =>
+  chatRecordSummaryStreamV110Schema
+    .extend({
+      external: externalThreadOriginSchema.nullable().optional(),
+      ownerEpoch: chatRecordWatermarkSchema,
+      firstMessageAt: chatRecordFirstMessageAtSchema,
+    })
+    .superRefine(refineExternalThreadFacts),
+);
+export type ChatRecordSummaryStreamV113 = z.infer<
+  typeof chatRecordSummaryStreamV113Schema
+>;
+
+/** The @1.13 stream row plus positive evidence of writing without a known time. */
+export const chatRecordSummaryStreamV114Schema = lazySchema(() =>
+  chatRecordSummaryStreamV113Schema
+    .safeExtend({
+      firstMessageWithoutTime: chatRecordFirstMessageWithoutTimeSchema,
+    })
+    .superRefine(refineChatRecordFirstMessage),
+);
+export type ChatRecordSummaryStreamV114 = z.infer<
+  typeof chatRecordSummaryStreamV114Schema
+>;
+
 /**
- * `epic.getChatRunSettings@1.0` - ONE chat's full run-settings tuple.
+ * The `@1.14` stream row plus `parentKind`, required, as on the `@1.16` list
+ * row. A frame below `@1.15` parses at its own minor and carries no key; the
+ * client reads that as `unconfirmed`.
+ */
+export const chatRecordSummaryStreamV115Schema = lazySchema(() =>
+  chatRecordSummaryStreamV114Schema
+    .safeExtend({ parentKind: chatParentKindSchema })
+    .superRefine(refineParentKindNamesAParent),
+);
+export type ChatRecordSummaryStreamV115 = z.infer<
+  typeof chatRecordSummaryStreamV115Schema
+>;
+
+/**
+ * `epic.getChatRunSettings` - ONE chat's full run-settings tuple.
  *
  * ## Why a second read exists next to the row above
  *
@@ -1011,17 +1321,17 @@ export type GetChatRunSettingsRequest = z.infer<
   typeof getChatRunSettingsRequestSchema
 >;
 
-export const getChatRunSettingsResponseSchema = lazySchema(() =>
+export const getChatRunSettingsResponseSchemaV42 = lazySchema(() =>
   z.object({
-    settings: chatRunSettingsSchemaPreUltracode.nullable(),
+    settings: chatRunSettingsSchema.nullable(),
   }),
 );
-export type GetChatRunSettingsResponse = z.infer<
-  typeof getChatRunSettingsResponseSchema
+export type GetChatRunSettingsResponseV42 = z.infer<
+  typeof getChatRunSettingsResponseSchemaV42
 >;
 
 /**
- * `epic.getChatRunSettingsBatch@1.0` - the N-chat counterpart of the unary
+ * `epic.getChatRunSettingsBatch` - the N-chat counterpart of the unary
  * above. Same owner-scoped nulls, same store-first precedence, one round trip.
  *
  * Cap matches `epic.getTaskContexts` so id-batch methods share one number.
@@ -1042,220 +1352,20 @@ export type GetChatRunSettingsBatchRequest = z.infer<
   typeof getChatRunSettingsBatchRequestSchema
 >;
 
-export const getChatRunSettingsBatchEntrySchema = lazySchema(() =>
+export const getChatRunSettingsBatchEntrySchemaV22 = lazySchema(() =>
   z.object({
     chatId: z.string().min(1),
-    settings: chatRunSettingsSchemaPreUltracode.nullable(),
+    settings: chatRunSettingsSchema.nullable(),
   }),
 );
-export type GetChatRunSettingsBatchEntry = z.infer<
-  typeof getChatRunSettingsBatchEntrySchema
->;
 
-export const getChatRunSettingsBatchResponseSchema = lazySchema(() =>
+export const getChatRunSettingsBatchResponseSchemaV22 = lazySchema(() =>
   z.object({
-    entries: z.array(getChatRunSettingsBatchEntrySchema),
+    entries: z.array(getChatRunSettingsBatchEntrySchemaV22),
   }),
 );
-export type GetChatRunSettingsBatchResponse = z.infer<
-  typeof getChatRunSettingsBatchResponseSchema
->;
-
-/**
- * Frozen harness id set for `epic.getChatRunSettings@1.0`, as the v1.2.0 tags
- * (2026-08-24) shipped it.
- *
- * This method is the reason the freeze audit cannot stop at the three canonical
- * id-carrying methods: its response embeds the PERSISTED `guiHarnessIdSchema`
- * (`persistence/epic/foundation.ts`), a second, deliberately-independent copy of
- * the harness enum, and nothing about the method's name suggests a catalog. It
- * is also `degrade: unsupported` and outside `RELEASED_FLOOR`, so a plain
- * `bun run test` stays green - only the tag-based `protocol-compat` gate saw it,
- * which is exactly the shape of the Hermes A2A-profiles trap recorded in
- * `adding-a-harness.md`.
- *
- * `.extract()` off the live persisted enum rather than a hand-written list, the
- * same idiom `guiHarnessIdSchemaV70` uses in `agent/shared.ts`: removing an id
- * from the live enum then fails to compile here instead of silently narrowing a
- * released line. Do NOT add ids here - extend the persisted enum and let the
- * v2.0 line carry them.
- */
-export const chatRunSettingsHarnessIdSchemaV10 = lazySchema(() =>
-  guiHarnessIdSchema.extract([
-    "claude",
-    "codex",
-    "opencode",
-    "traycer",
-    "cursor",
-    "grok",
-    "qwen",
-    "kiro",
-    "droid",
-    "kimi",
-    "copilot",
-    "kilocode",
-    "openrouter",
-    "amp",
-    "devin",
-    "pi",
-    "hermes",
-    "omp",
-    "huggingface",
-  ]),
-);
-
-/**
- * Frozen `epic.getChatRunSettings@1.0` settings tuple. Hand-copied off
- * `chatRunSettingsSchemaPreUltracode` rather than `.extend()`ed from it, so a field added to
- * the persisted tuple cannot leak onto this released line - the same discipline
- * `providerLoginCapabilitySchemaV10` and `guiHarnessOptionBaseShapeV70` follow,
- * and for the same reason: pinning only the id over a LIVE body is a half
- * freeze.
- *
- * Keeps the persisted variant's `.default(...)` backstops verbatim (see the
- * import comment at the top of this file): this is a READ of a record that may
- * predate `serviceTier` / `profileId`, and the strict schema would fail it.
- *
- * `permissionMode` is pinned for the same half-freeze reason the id is: a v1.0
- * caller decodes this response against a three-mode enum, so an `auto` chat
- * read on that line would fail the whole response rather than one field. 2.0
- * below is RELEASED and carries the identical pin for the identical reason;
- * major 3 first carries `auto` through its frozen tuple. The separate current
- * line carries later additions.
- */
-export const chatRunSettingsSchemaV10 = lazySchema(() =>
-  z.object({
-    harnessId: chatRunSettingsHarnessIdSchemaV10,
-    model: z.string().min(1),
-    permissionMode: permissionModeSchemaPreAuto,
-    reasoningEffort: z.string().nullable(),
-    serviceTier: z.string().nullable().default(null),
-    agentMode: agentModeSchema,
-    profileId: z.string().nullable().default(null),
-  }),
-);
-export type ChatRunSettingsV10 = z.infer<typeof chatRunSettingsSchemaV10>;
-
-export const getChatRunSettingsResponseSchemaV10 = lazySchema(() =>
-  z.object({
-    settings: chatRunSettingsSchemaV10.nullable(),
-  }),
-);
-export type GetChatRunSettingsResponseV10 = z.infer<
-  typeof getChatRunSettingsResponseSchemaV10
->;
-
-/**
- * Frozen harness id set for `epic.getChatRunSettings@2.0`, as the `1.3.0` tags
- * shipped it - everything through Reasonix, before Antigravity.
- *
- * v2.0 was opened to carry the ids v1.0 froze off, and bound the live
- * persisted enum on the reading that it was the unreleased head. 1.3.0 was cut
- * from a branch that predates Antigravity, so the tag froze v2.0 here while
- * `main` widened the enum underneath it - the same trap one line down, which
- * is the argument for pinning a released line the moment it ships rather than
- * when the next id arrives.
- *
- * `.extract()` off the live persisted enum for the reason the V10 note gives:
- * removing an id upstream then fails to compile here instead of silently
- * narrowing a released line.
- */
-const chatRunSettingsHarnessIdSchemaV20 = lazySchema(() =>
-  guiHarnessIdSchema.extract([
-    "claude",
-    "codex",
-    "opencode",
-    "traycer",
-    "cursor",
-    "grok",
-    "qwen",
-    "kiro",
-    "droid",
-    "kimi",
-    "copilot",
-    "kilocode",
-    "openrouter",
-    "amp",
-    "devin",
-    "pi",
-    "hermes",
-    "omp",
-    "huggingface",
-    "reasonix",
-  ]),
-);
-
-/**
- * Frozen `epic.getChatRunSettings@2.0` settings tuple. Hand-copied off
- * `chatRunSettingsSchemaPreUltracode` for the same reason the V10 copy is: pinning only
- * the id over a LIVE body is a half freeze.
- */
-export const chatRunSettingsSchemaV20 = lazySchema(() =>
-  z.object({
-    harnessId: chatRunSettingsHarnessIdSchemaV20,
-    model: z.string().min(1),
-    // Pinned pre-`auto` for the same half-freeze reason the id is: 2.0 is
-    // RELEASED, so an `auto` chat read on that line would fail the whole
-    // response rather than one field. Major 3 first carries `auto` through
-    // its frozen tuple; later additions belong to the separate current line.
-    permissionMode: permissionModeSchemaPreAuto,
-    reasoningEffort: z.string().nullable(),
-    serviceTier: z.string().nullable().default(null),
-    agentMode: agentModeSchema,
-    profileId: z.string().nullable().default(null),
-  }),
-);
-export type ChatRunSettingsV20 = z.infer<typeof chatRunSettingsSchemaV20>;
-
-export const getChatRunSettingsResponseSchemaV20 = lazySchema(() =>
-  z.object({
-    settings: chatRunSettingsSchemaV20.nullable(),
-  }),
-);
-export type GetChatRunSettingsResponseV20 = z.infer<
-  typeof getChatRunSettingsResponseSchemaV20
->;
-
-/**
- * Frozen `epic.getChatRunSettings@3.0` response, as the 1.5.0 tags shipped it:
- * the settings tuple with `harnessId` pinned through Antigravity. 3.0 bound the
- * live tuple on the reading that it was the unreleased head, the same trap the
- * 1.0 and 2.0 notes above record. v4.0 is the head line.
- *
- * The tuple is `chatRunSettingsSchemaPreCommandCode`, shared with the other
- * released reads of a stored tuple rather than copied a third time here. It is
- * the first of these three lines able to spell `auto`.
- */
-export const getChatRunSettingsResponseSchemaV30 = lazySchema(() =>
-  z.object({
-    settings: chatRunSettingsSchemaPreCommandCode.nullable(),
-  }),
-);
-export type GetChatRunSettingsResponseV30 = z.infer<
-  typeof getChatRunSettingsResponseSchemaV30
->;
-
-/**
- * Frozen `epic.getChatRunSettingsBatch@1.0` entry and response, as the 1.5.0
- * tags shipped them. v2.0 carries the live tuple.
- */
-export const getChatRunSettingsBatchEntrySchemaV10 = lazySchema(() =>
-  z.object({
-    chatId: z.string().min(1),
-    settings: chatRunSettingsSchemaPreCommandCode.nullable(),
-  }),
-);
-export type GetChatRunSettingsBatchEntryV10 = z.infer<
-  typeof getChatRunSettingsBatchEntrySchemaV10
->;
-
-export const getChatRunSettingsBatchResponseSchemaV10 = lazySchema(() =>
-  z.object({
-    entries: z.array(getChatRunSettingsBatchEntrySchemaV10),
-  }),
-);
-export type GetChatRunSettingsBatchResponseV10 = z.infer<
-  typeof getChatRunSettingsBatchResponseSchemaV10
+export type GetChatRunSettingsBatchResponseV22 = z.infer<
+  typeof getChatRunSettingsBatchResponseSchemaV22
 >;
 
 /**
@@ -1301,12 +1411,14 @@ export type GetChatRunSettingsBatchResponseV10 = z.infer<
  *
  * ## Ordering and staleness
  *
- * `revision` is per-chat monotonic and the only ordering fact: apply an
- * `upsert` when its revision strictly exceeds the one held for that chat, drop
- * it otherwise. `remove` carries no revision because it needs none - removal is
- * TERMINAL AND ABSORBING, the one lifecycle rule in this design, so it applies
- * unconditionally and idempotently and no later `upsert` resurrects the row on
- * this client.
+ * `revision` is per-chat monotonic: apply an `upsert` when its revision
+ * strictly exceeds the one held for that chat, drop it otherwise. Below
+ * `@1.12`, `remove` carries no revision and is TERMINAL AND ABSORBING for the
+ * chat id. From `@1.12` both frames name a whole chat identity and carry its
+ * transfer watermark ({@link chatRecordWatermarkSchema}), which orders before
+ * the revision does: a frame below the watermark already applied for that
+ * identity is ignored, a removal absorbs every row at or below its own, and a
+ * row above it starts the identity again.
  *
  * ## Optional, with a degrade story
  *
@@ -1347,6 +1459,19 @@ export const chatRecordRemovalReasonSchema = lazySchema(() =>
 );
 export type ChatRecordRemovalReason = z.infer<
   typeof chatRecordRemovalReasonSchema
+>;
+
+/**
+ * The `@1.12` reasons: the two above plus `moved` - the chat's authority moved
+ * to another host, which ended this identity (its `originHostId`) and started
+ * the one the new host serves. Nothing about the chat ended: an open tab bound
+ * to the old host keeps its own end state, and the chat lists the new identity.
+ */
+export const chatRecordRemovalReasonV112Schema = lazySchema(() =>
+  z.enum(["deleted", "revoked", "moved"]),
+);
+export type ChatRecordRemovalReasonV112 = z.infer<
+  typeof chatRecordRemovalReasonV112Schema
 >;
 
 /**
@@ -1637,70 +1762,146 @@ export const hostChatRecordsSubscribeV111 = defineStreamRpcContract({
   clientFrameSchema: hostChatRecordsSubscribeClientFrameSchemaV10,
 });
 
-export const getChatRunSettingsResponseSchemaV41 = lazySchema(() =>
-  getChatRunSettingsResponseSchema.extend({
-    settings: chatRunSettingsSchemaPreProfileBinding.nullable(),
-  }),
+// `host.chatRecords.subscribe@1.12`: every frame addresses a whole chat
+// identity. The row states its transfer watermark, and a `remove` names the
+// owner, the origin host and the watermark of the identity it ends, with the
+// `moved` reason added - an older `remove` named the chat id alone, which a
+// client could only apply to every chat with that id.
+export const hostChatRecordsSubscribeServerFrameSchemaV112 = lazySchema(() =>
+  z
+    .discriminatedUnion("kind", [
+      z.object({
+        kind: z.literal("upsert"),
+        ...textFrameFields,
+        epicId: z.string().min(1),
+        chatId: z.string().min(1),
+        revision: z.number().int().nonnegative(),
+        listRevision: recordListRevisionSchema,
+        record: chatRecordSummaryStreamV112Schema,
+      }),
+      z.object({
+        kind: z.literal("remove"),
+        ...textFrameFields,
+        epicId: z.string().min(1),
+        chatId: z.string().min(1),
+        ownerUserId: z.string().min(1),
+        originHostId: z.string().min(1),
+        ownerEpoch: chatRecordWatermarkSchema,
+        listRevision: recordListRevisionSchema,
+        reason: chatRecordRemovalReasonV112Schema,
+      }),
+      z.object({
+        kind: z.literal("pong"),
+        ...textFrameFields,
+      }),
+    ])
+    .superRefine(refineChatUpsertEnvelope),
 );
-export type GetChatRunSettingsResponseV41 = z.infer<
-  typeof getChatRunSettingsResponseSchemaV41
->;
-export const getChatRunSettingsBatchEntrySchemaV21 = lazySchema(() =>
-  getChatRunSettingsBatchEntrySchema.extend({
-    settings: chatRunSettingsSchemaPreProfileBinding.nullable(),
-  }),
-);
-export const getChatRunSettingsBatchResponseSchemaV21 = lazySchema(() =>
-  getChatRunSettingsBatchResponseSchema.extend({
-    entries: z.array(getChatRunSettingsBatchEntrySchemaV21),
-  }),
-);
-export type GetChatRunSettingsBatchResponseV21 = z.infer<
-  typeof getChatRunSettingsBatchResponseSchemaV21
->;
-
-export function projectChatRunSettingsResponseBeforeUltracode(
-  response: GetChatRunSettingsResponseV41,
-): GetChatRunSettingsResponse {
-  if (response.settings === null) return response;
-  const { ultracode: _ultracode, ...settings } = response.settings;
-  return { settings };
-}
-export function projectChatRunSettingsBatchResponseBeforeUltracode(
-  response: GetChatRunSettingsBatchResponseV21,
-): GetChatRunSettingsBatchResponse {
-  return {
-    entries: response.entries.map((entry) => ({
-      chatId: entry.chatId,
-      ...projectChatRunSettingsResponseBeforeUltracode(entry),
-    })),
-  };
-}
-
-/** Portable provenance is absent on the released 4.1 / 2.1 read lines. */
-export const getChatRunSettingsResponseSchemaV42 = lazySchema(() =>
-  getChatRunSettingsResponseSchemaV41.extend({
-    settings: chatRunSettingsSchema.nullable(),
-  }),
-);
-export type GetChatRunSettingsResponseV42 = z.infer<
-  typeof getChatRunSettingsResponseSchemaV42
->;
-export const getChatRunSettingsBatchEntrySchemaV22 = lazySchema(() =>
-  getChatRunSettingsBatchEntrySchemaV21.extend({
-    settings: chatRunSettingsSchema.nullable(),
-  }),
-);
-export const getChatRunSettingsBatchResponseSchemaV22 = lazySchema(() =>
-  getChatRunSettingsBatchResponseSchemaV21.extend({
-    entries: z.array(getChatRunSettingsBatchEntrySchemaV22),
-  }),
-);
-export type GetChatRunSettingsBatchResponseV22 = z.infer<
-  typeof getChatRunSettingsBatchResponseSchemaV22
+export type HostChatRecordsSubscribeServerFrameV112 = z.infer<
+  typeof hostChatRecordsSubscribeServerFrameSchemaV112
 >;
 
-// ─── `epic.listChatRecords@1.13` - reading part of the list ─────────────────
+export const hostChatRecordsSubscribeV112 = defineStreamRpcContract({
+  method: "host.chatRecords.subscribe",
+  schemaVersion: { major: 1, minor: 12 } as const,
+  openRequestSchema: hostChatRecordsSubscribeOpenRequestSchemaV10,
+  serverFrameSchema: hostChatRecordsSubscribeServerFrameSchemaV112,
+  clientFrameSchema: hostChatRecordsSubscribeClientFrameSchemaV10,
+});
+
+// `host.chatRecords.subscribe@1.13`: the `@1.12` frames, with the row stating
+// `firstMessageAt`, an optional key a `@1.12` subscriber's schema strips.
+export const hostChatRecordsSubscribeServerFrameSchemaV113 = lazySchema(() =>
+  z
+    .discriminatedUnion("kind", [
+      z.object({
+        kind: z.literal("upsert"),
+        ...textFrameFields,
+        epicId: z.string().min(1),
+        chatId: z.string().min(1),
+        revision: z.number().int().nonnegative(),
+        listRevision: recordListRevisionSchema,
+        record: chatRecordSummaryStreamV113Schema,
+      }),
+      z.object({
+        kind: z.literal("remove"),
+        ...textFrameFields,
+        epicId: z.string().min(1),
+        chatId: z.string().min(1),
+        ownerUserId: z.string().min(1),
+        originHostId: z.string().min(1),
+        ownerEpoch: chatRecordWatermarkSchema,
+        listRevision: recordListRevisionSchema,
+        reason: chatRecordRemovalReasonV112Schema,
+      }),
+      z.object({
+        kind: z.literal("pong"),
+        ...textFrameFields,
+      }),
+    ])
+    .superRefine(refineChatUpsertEnvelope),
+);
+export type HostChatRecordsSubscribeServerFrameV113 = z.infer<
+  typeof hostChatRecordsSubscribeServerFrameSchemaV113
+>;
+
+export const hostChatRecordsSubscribeV113 = defineStreamRpcContract({
+  method: "host.chatRecords.subscribe",
+  schemaVersion: { major: 1, minor: 13 } as const,
+  openRequestSchema: hostChatRecordsSubscribeOpenRequestSchemaV10,
+  serverFrameSchema: hostChatRecordsSubscribeServerFrameSchemaV113,
+  clientFrameSchema: hostChatRecordsSubscribeClientFrameSchemaV10,
+});
+
+export const hostChatRecordsSubscribeServerFrameSchemaV114 = lazySchema(() => {
+  const [upsert, remove, pong] =
+    hostChatRecordsSubscribeServerFrameSchemaV113.options;
+  return z
+    .discriminatedUnion("kind", [
+      upsert.extend({ record: chatRecordSummaryStreamV114Schema }),
+      remove,
+      pong,
+    ])
+    .superRefine(refineChatUpsertEnvelope);
+});
+export type HostChatRecordsSubscribeServerFrameV114 = z.infer<
+  typeof hostChatRecordsSubscribeServerFrameSchemaV114
+>;
+
+export const hostChatRecordsSubscribeV114 = defineStreamRpcContract({
+  method: "host.chatRecords.subscribe",
+  schemaVersion: { major: 1, minor: 14 } as const,
+  openRequestSchema: hostChatRecordsSubscribeOpenRequestSchemaV10,
+  serverFrameSchema: hostChatRecordsSubscribeServerFrameSchemaV114,
+  clientFrameSchema: hostChatRecordsSubscribeClientFrameSchemaV10,
+});
+
+// `host.chatRecords.subscribe@1.15`: the `@1.14` frames, the chat row adding
+// the required `parentKind`, a key a `@1.14` subscriber's schema strips.
+export const hostChatRecordsSubscribeServerFrameSchemaV115 = lazySchema(() => {
+  const [upsert, remove, pong] =
+    hostChatRecordsSubscribeServerFrameSchemaV114.options;
+  return z
+    .discriminatedUnion("kind", [
+      upsert.extend({ record: chatRecordSummaryStreamV115Schema }),
+      remove,
+      pong,
+    ])
+    .superRefine(refineChatUpsertEnvelope);
+});
+export type HostChatRecordsSubscribeServerFrameV115 = z.infer<
+  typeof hostChatRecordsSubscribeServerFrameSchemaV115
+>;
+
+export const hostChatRecordsSubscribeV115 = defineStreamRpcContract({
+  method: "host.chatRecords.subscribe",
+  schemaVersion: { major: 1, minor: 15 } as const,
+  openRequestSchema: hostChatRecordsSubscribeOpenRequestSchemaV10,
+  serverFrameSchema: hostChatRecordsSubscribeServerFrameSchemaV115,
+  clientFrameSchema: hostChatRecordsSubscribeClientFrameSchemaV10,
+});
+
+// ─── `epic.listChatRecords@1.17` - reading part of the list ─────────────────
 //
 // The whole read (no `select`) is unchanged: every row, under today's stamp. A
 // `select` reads part of the same set: the unarchived rows whole, the archived
@@ -1710,10 +1911,10 @@ export type GetChatRunSettingsBatchResponseV22 = z.infer<
  * The first `epic.listChatRecords` minor that serves `select`. A floor a
  * caller compares the negotiated minor against, so it stays a literal.
  */
-export const CHAT_RECORD_SELECT_LIST_MINOR = 13;
+export const CHAT_RECORD_SELECT_LIST_MINOR = 17;
 
 /** The first list minor that accepts a coverage preference. */
-export const CHAT_RECORD_PREFER_UNARCHIVED_LIST_MINOR = 14;
+export const CHAT_RECORD_PREFER_UNARCHIVED_LIST_MINOR = 18;
 
 /**
  * Ids one `ids` select may name: {@link GET_CHAT_RUN_SETTINGS_BATCH_MAX_IDS},
@@ -1840,7 +2041,7 @@ const listChatRecordsPageLimitSchema = lazySchema(() =>
  *
  * Every select reads the set the whole read lists (`hasDocReplica` decides
  * the doc-resident rows, as there), under the identity rules below. Rows are
- * the `@1.12` row, and an archived row carries `archived: true`.
+ * the `@1.16` row, and an archived row carries `archived: true`.
  *
  * - `unarchived`: every unarchived row, whole. `knownRevision` is the stamp
  *   of the caller's last `unarchived` answer, advanced by the stream frames
@@ -1910,20 +2111,20 @@ export const listChatRecordsSelectSchema = lazySchema(() =>
 export type ListChatRecordsSelect = z.infer<typeof listChatRecordsSelectSchema>;
 
 /**
- * The `@1.13` request: the `@1.3` request plus `select`. Without it, the
- * whole read, exactly as at `@1.12`.
+ * The `@1.17` request: the `@1.3` request plus `select`. Without it, the
+ * whole read, exactly as at `@1.16`.
  *
  * `knownRevision` is the whole list's stamp, strict so that an `unarchived`
  * stamp merged into one is refused rather than stripped to a whole stamp. A
  * request with `select` carries `knownRevision: null`, because the whole
  * list's stamp gates the whole read only. That also settles an older peer: a
- * peer below `@1.13` never sees `select` (the request is projected onto its
+ * peer below `@1.17` never sees `select` (the request is projected onto its
  * minor, which strips the key), and the stampless whole read it is left with
  * is answered `snapshot`, never `unchanged`. A caller sends `select` only at
  * {@link CHAT_RECORD_SELECT_LIST_MINOR} or above, and reads the reply's `kind`,
  * which names the select it answers.
  */
-export const listChatRecordsRequestV113Schema = lazySchema(() =>
+export const listChatRecordsRequestV117Schema = lazySchema(() =>
   listChatRecordsRequestV13Schema
     .extend({
       knownRevision: recordListStampSchema.strict().nullable(),
@@ -1939,21 +2140,21 @@ export const listChatRecordsRequestV113Schema = lazySchema(() =>
       }
     }),
 );
-export type ListChatRecordsRequestV113 = z.infer<
-  typeof listChatRecordsRequestV113Schema
+export type ListChatRecordsRequestV117 = z.infer<
+  typeof listChatRecordsRequestV117Schema
 >;
 
 /**
- * The `@1.14` opt-in carries the caller's held cut in the preference, tagged
+ * The `@1.18` opt-in carries the caller's held cut in the preference, tagged
  * with its coverage. The server chooses coverage before comparing the stamp.
  * A different scope requires a snapshot even when the revision numbers match.
  * The sent stamp names the held membership. The reply may advance the touch
  * revision through its recency patches.
  *
- * Whole reads and the fixed selects keep their `@1.13` meanings. Only the
+ * Whole reads and the fixed selects keep their `@1.17` meanings. Only the
  * preference can be answered with either whole or unarchived coverage.
  */
-export const listChatRecordsRequestV114Schema = lazySchema(() =>
+export const listChatRecordsRequestV118Schema = lazySchema(() =>
   listChatRecordsRequestV13Schema
     .extend({
       knownRevision: recordListStampSchema.strict().nullable(),
@@ -1984,8 +2185,8 @@ export const listChatRecordsRequestV114Schema = lazySchema(() =>
       },
     ),
 );
-export type ListChatRecordsRequestV114 = z.infer<
-  typeof listChatRecordsRequestV114Schema
+export type ListChatRecordsRequestV118 = z.infer<
+  typeof listChatRecordsRequestV118Schema
 >;
 
 function refineDistinctChatIds(
@@ -2006,12 +2207,12 @@ function refineDistinctChatIds(
   });
 }
 
-type ListChatRecordsReplyV113 = z.infer<
-  typeof listChatRecordsResponseV113ArmsSchema
+type ListChatRecordsReplyV117 = z.infer<
+  typeof listChatRecordsResponseV117ArmsSchema
 >;
 
 function refinePageReply(
-  response: Extract<ListChatRecordsReplyV113, { kind: "page" }>,
+  response: Extract<ListChatRecordsReplyV117, { kind: "page" }>,
   context: z.RefinementCtx,
 ): void {
   if (response.next !== null && response.chats.length === 0) {
@@ -2039,7 +2240,7 @@ function refinePageReply(
 }
 
 function refineRowsReply(
-  response: Extract<ListChatRecordsReplyV113, { kind: "rows" }>,
+  response: Extract<ListChatRecordsReplyV117, { kind: "rows" }>,
   context: z.RefinementCtx,
 ): void {
   const notChat = response.notChat ?? [];
@@ -2083,7 +2284,7 @@ function refineRowsReply(
 }
 
 function refineSelectReply(
-  response: ListChatRecordsReplyV113,
+  response: ListChatRecordsReplyV117,
   context: z.RefinementCtx,
 ): void {
   switch (response.kind) {
@@ -2109,13 +2310,13 @@ function refineSelectReply(
   }
 }
 
-const listChatRecordsResponseV113ArmsSchema = lazySchema(() =>
+const listChatRecordsResponseV117ArmsSchema = lazySchema(() =>
   z.discriminatedUnion("kind", [
-    ...listChatRecordsResponseV112Schema.options,
+    ...listChatRecordsResponseV116Schema.options,
     z.object({
       kind: z.literal("unarchivedSnapshot"),
       listStamp: unarchivedRecordListStampSchema.nullable(),
-      chats: z.array(chatRecordSummaryV112Schema),
+      chats: z.array(chatRecordSummaryV116Schema),
       publicationRedirectRevision: z.string().nullable(),
     }),
     z.object({
@@ -2127,14 +2328,14 @@ const listChatRecordsResponseV113ArmsSchema = lazySchema(() =>
     z.object({
       kind: z.literal("page"),
       chats: z
-        .array(chatRecordSummaryV112Schema)
+        .array(chatRecordSummaryV116Schema)
         .max(LIST_CHAT_RECORDS_PAGE_MAX_ROWS),
       next: listChatRecordsCursorSchema.nullable(),
     }),
     z.object({
       kind: z.literal("rows"),
       chats: z
-        .array(chatRecordSummaryV112Schema)
+        .array(chatRecordSummaryV116Schema)
         .max(LIST_CHAT_RECORDS_MAX_IDS),
       absent: z.array(z.string().min(1)).max(LIST_CHAT_RECORDS_MAX_IDS),
       notChat: z
@@ -2146,7 +2347,7 @@ const listChatRecordsResponseV113ArmsSchema = lazySchema(() =>
 );
 
 /**
- * The `@1.13` response: the `@1.12` arms themselves answer the whole read,
+ * The `@1.17` response: the `@1.16` arms themselves answer the whole read,
  * and each select has its own.
  *
  * - `unarchivedSnapshot`: every unarchived row, under its stamp
@@ -2171,16 +2372,16 @@ const listChatRecordsResponseV113ArmsSchema = lazySchema(() =>
  *   or a failed authorization keeps a server from placing an id in one of
  *   the three, it fails the request.
  */
-export const listChatRecordsResponseV113Schema = lazySchema(() =>
-  listChatRecordsResponseV113ArmsSchema.superRefine(refineSelectReply),
+export const listChatRecordsResponseV117Schema = lazySchema(() =>
+  listChatRecordsResponseV117ArmsSchema.superRefine(refineSelectReply),
 );
-export type ListChatRecordsResponseV113 = z.infer<
-  typeof listChatRecordsResponseV113Schema
+export type ListChatRecordsResponseV117 = z.infer<
+  typeof listChatRecordsResponseV117Schema
 >;
 
 /**
  * The `rows` answer to an `ids` select, as a caller may use it: `value`
- * parsed against the `@1.13` response schema, a `rows` answer, and one that
+ * parsed against the `@1.17` response schema, a `rows` answer, and one that
  * accounts for exactly the ids the request named: each once, in `chats`,
  * `absent` or `notChat`, spelled exactly as requested, in any order, and no
  * other id. `null` otherwise, which the caller treats as a failed read. The
@@ -2189,8 +2390,8 @@ export type ListChatRecordsResponseV113 = z.infer<
 export function rowsAnswerForIds(
   ids: readonly string[],
   value: unknown,
-): Extract<ListChatRecordsResponseV113, { kind: "rows" }> | null {
-  const parsed = listChatRecordsResponseV113Schema.safeParse(value);
+): Extract<ListChatRecordsResponseV117, { kind: "rows" }> | null {
+  const parsed = listChatRecordsResponseV117Schema.safeParse(value);
   if (!parsed.success || parsed.data.kind !== "rows") return null;
   const response = parsed.data;
   const named = [

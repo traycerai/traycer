@@ -210,6 +210,7 @@ export interface ModelValues {
 
 export interface LayoutValues {
   readonly homeTab: ShownValues;
+  readonly tracyTab: ShownValues;
   readonly usageLimits: UsageLimitsValues;
   readonly resourceMonitor: ResourceMonitorValues;
   readonly minimap: ShownValues;
@@ -224,6 +225,7 @@ export interface LayoutValues {
   readonly background: SizedValues;
   readonly sandboxes: SizedValues;
   readonly todo: SizedValues;
+  readonly goal: SizedValues;
   readonly attachImage: ShownValues;
   readonly access: AccessValues;
   readonly model: ModelValues;

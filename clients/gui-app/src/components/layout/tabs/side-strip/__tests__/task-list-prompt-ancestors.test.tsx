@@ -2,7 +2,6 @@ import type { ReactNode } from "react";
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { ChatRecordSummaryV112 } from "@traycer/protocol/host/epic/chat-records";
 import { resetNegotiatedManifests } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { TestRouterProvider } from "@/__tests__/with-test-router";
 import {
@@ -35,6 +34,7 @@ import {
   lookupRow,
   openLookupSession,
   signInLookupViewer,
+  type ChatLookupRow,
   type LookupHost,
 } from "@/lib/chats/__tests__/chat-lookup-fixture";
 import { TaskList } from "../task-list";
@@ -45,6 +45,33 @@ import { epicTab, HANDLERS, tabItem } from "./strip-sections-fixture";
 const counts = vi.hoisted(() => new Map<string, { needsYou: number | null }>());
 const headerItems = vi.hoisted(() => ({ items: [] as HeaderStripItem[] }));
 
+// The list asks which computer a new task starts on; the real hook needs the
+// runner host and readiness providers.
+vi.mock("@/hooks/host/use-new-bot-host", async () =>
+  (
+    await import("@/hooks/host/__tests__/new-task-host-seams")
+  ).newBotHostModule(),
+);
+vi.mock("@/hooks/epic/use-epic-list-pinned-query", () => ({
+  useEpicListPinned: () => ({ data: undefined }),
+  useEpicListPinnedPeerId: () => null,
+}));
+vi.mock("@/hooks/epic/use-epic-reorder-pinned-mutation", () => ({
+  useEpicReorderPinned: () => ({ mutate: vi.fn(), isPending: false }),
+}));
+vi.mock(
+  "@/hooks/epic/use-epic-set-pinned-mutation",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@/hooks/epic/use-epic-set-pinned-mutation")
+    >()),
+    useEpicSetPinned: () => ({ mutate: vi.fn() }),
+  }),
+);
+vi.mock("@/lib/host", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/host")>()),
+  useHostClient: () => ({ getActiveHostId: () => null }),
+}));
 vi.mock("../task-list-tab-item", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../task-list-tab-item")>();
   return {
@@ -73,7 +100,10 @@ vi.mock("@/stores/tabs/use-header-tabs", async (importOriginal) => {
 vi.mock("../use-task-list-environments", async () => {
   const { taskListEnvironments } = await import("../task-list-grouping");
   return {
-    useTaskListEnvironments: () => taskListEnvironments([], []),
+    useTaskListEnvironmentsRead: () => ({
+      environments: taskListEnvironments([], []),
+      answered: true,
+    }),
   };
 });
 
@@ -86,7 +116,7 @@ const TASK = "epic-lookups";
 const TAB = epicTab(TASK);
 const ITEM = tabItem(TAB);
 
-type RowFacts = Partial<ChatRecordSummaryV112>;
+type RowFacts = Partial<ChatLookupRow>;
 
 let session: OpenedStoreForTest;
 let host: LookupHost;
@@ -98,6 +128,8 @@ function controller(): TabStripController {
     layoutItems: [ITEM],
     tabs: [TAB],
     activeItemId: ITEM.id,
+    tracy: null,
+    tracyItemIds: new Set(),
     homeTabDrawn: false,
     homeIsActive: false,
     isEmptyLanding: false,
@@ -251,7 +283,7 @@ beforeEach(() => {
   signInLookupViewer(LOOKUP_VIEWER);
   session = openLookupSession();
   session.store.setState({ chatRecordListAuthoritative: true });
-  host = createLookupHost(13, LOOKUP_VIEWER);
+  host = createLookupHost(17, LOOKUP_VIEWER);
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
   useEpicCanvasStore
     .getState()

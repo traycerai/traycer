@@ -1,4 +1,6 @@
-import { useCallback, useSyncExternalStore } from "react";
+import { useCallback, useMemo, useSyncExternalStore } from "react";
+import { threadStartMessageIn } from "@traycer/protocol/host/epic/thread-start-message";
+import type { ThreadStartMessage } from "@traycer/protocol/host/epic/thread-starts";
 import type { OpenMessage } from "@traycer/protocol/persistence/epic/open-harness-records";
 import { useExistingChatSessionHandle } from "@/lib/registries/chat-session-registry";
 
@@ -11,12 +13,23 @@ export interface ThreadAnchorSource {
   readonly anchorMessageId: string | null;
 }
 
+/** An anchor found in the bot's chat this window holds. */
+export interface ThreadAnchorSighting {
+  readonly seen: boolean;
+  /** What it says, or `null` when it is not seen or has no text of its own. */
+  readonly message: ThreadStartMessage | null;
+}
+
 /**
- * The text of the bot message a thread branched from, while the bot's own
- * conversation is open in this window and holds that message; `null`
- * otherwise.
+ * Whether the bot's chat open in this window holds the message a thread
+ * branched from, by its id or a bubble's block id, and what it says: an exact
+ * sighting, which outranks any answer read from elsewhere. Not seen for a
+ * fresh thread, and whenever this window does not hold the bot's chat or that
+ * message.
  */
-export function useThreadAnchorText(source: ThreadAnchorSource): string | null {
+export function useThreadAnchorSighting(
+  source: ThreadAnchorSource,
+): ThreadAnchorSighting {
   const { anchorMessageId } = source;
   const handle = useExistingChatSessionHandle(
     source.taskId,
@@ -34,42 +47,24 @@ export function useThreadAnchorText(source: ThreadAnchorSource): string | null {
     () =>
       handle === null || anchorMessageId === null
         ? null
-        : anchorTextIn(handle.store.getState().messages, anchorMessageId),
+        : (handle.store
+            .getState()
+            .messages.find((message) =>
+              holdsAnchor(message, anchorMessageId),
+            ) ?? null),
     [anchorMessageId, handle],
   );
-  return useSyncExternalStore(subscribe, getSnapshot, () => null);
-}
-
-/**
- * Whether the bot's chat open in this window holds the message a thread
- * branched from, by its id or a bubble's block id: an exact sighting, which
- * outranks any answer read from elsewhere. `false` for a fresh thread, and
- * whenever this window does not hold the bot's chat or that message.
- */
-export function useThreadAnchorSeen(source: ThreadAnchorSource): boolean {
-  const { anchorMessageId } = source;
-  const handle = useExistingChatSessionHandle(
-    source.taskId,
-    source.botChatId,
-    source.botHostId,
+  const holder = useSyncExternalStore(subscribe, getSnapshot, () => null);
+  return useMemo(
+    () => ({
+      seen: holder !== null,
+      message:
+        holder === null || anchorMessageId === null
+          ? null
+          : threadStartMessageIn([holder], anchorMessageId),
+    }),
+    [anchorMessageId, holder],
   );
-  const subscribe = useCallback(
-    (listener: () => void) =>
-      handle === null || anchorMessageId === null
-        ? () => undefined
-        : handle.store.subscribe(listener),
-    [anchorMessageId, handle],
-  );
-  const getSnapshot = useCallback(
-    () =>
-      handle !== null &&
-      anchorMessageId !== null &&
-      handle.store
-        .getState()
-        .messages.some((message) => holdsAnchor(message, anchorMessageId)),
-    [anchorMessageId, handle],
-  );
-  return useSyncExternalStore(subscribe, getSnapshot, () => false);
 }
 
 /** The anchor is this message: a person's message, or one of the bot's bubbles. */
@@ -79,33 +74,6 @@ function holdsAnchor(message: OpenMessage, anchorMessageId: string): boolean {
     message.role === "assistant" &&
     message.blocks.some((block) => block.blockId === anchorMessageId)
   );
-}
-
-/**
- * The bot message's text: a send's message, a text block's text, or, for a
- * thread Cross Question started on a question, the question asked, one line
- * each.
- */
-export function anchorTextIn(
-  messages: ReadonlyArray<OpenMessage>,
-  anchorMessageId: string,
-): string | null {
-  for (const message of messages) {
-    if (message.role !== "assistant") continue;
-    const block = message.blocks.find(
-      (candidate) => candidate.blockId === anchorMessageId,
-    );
-    if (block === undefined) continue;
-    if (block.type === "text") return block.text;
-    if (block.type === "tool_call") {
-      return block.agentMessageSend?.message ?? null;
-    }
-    if (block.type === "interview") {
-      return interviewAnchorText(block.questions);
-    }
-    return null;
-  }
-  return null;
 }
 
 /** A question card's questions, one line each; `null` when none has text. */

@@ -1,4 +1,4 @@
-import { use, useEffect } from "react";
+import { useEffect } from "react";
 import { create, useStore } from "zustand";
 import { useShallow } from "zustand/react/shallow";
 import type { OpenContentBlock } from "@traycer/protocol/host/agent/gui/open-harness-wire";
@@ -8,8 +8,8 @@ import type {
 } from "@traycer/protocol/persistence/epic/content-blocks";
 import type { ChatRequest } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { JsonContent } from "@traycer/protocol/common/registry";
+import { answeredCallSubject } from "@/components/chat/segments/request-card-text";
 import { useChatAttachmentScope } from "@/components/chat/chat-attachment-scope-context";
-import { ChatStatusReadOnlyContext } from "@/components/chat/chat-status-capabilities";
 import { useCollaboratorDisplayName } from "@/hooks/epics/use-collaborator-display-name";
 import { useExistingChatSessionHandle } from "@/lib/registries/chat-session-registry";
 import {
@@ -110,11 +110,7 @@ function recordedRequestOf(
   if (stamp.input !== null) {
     return { ...asked, kind: "question", input: stamp.input };
   }
-  const subject =
-    block.inputDetail?.kind === "command"
-      ? block.inputDetail.command
-      : (block.inputSummary ?? block.toolName ?? "Permission");
-  return { ...asked, kind: "permission", subject };
+  return { ...asked, kind: "permission", subject: answeredCallSubject(block) };
 }
 
 /** What the person has chosen for one field, before it is sent. */
@@ -176,6 +172,7 @@ export function updateRequestDraft(
 type CardSessionSlice = Pick<
   ChatSessionState,
   | "pendingRequests"
+  | "settledRequests"
   | "pendingActions"
   | "acceptedActions"
   | "access"
@@ -191,6 +188,7 @@ type CardSessionSlice = Pick<
 >;
 const noSessionSlice = create<CardSessionSlice>()(() => ({
   pendingRequests: [],
+  settledRequests: new Map(),
   pendingActions: {},
   acceptedActions: {},
   access: null,
@@ -208,6 +206,8 @@ const noSessionSlice = create<CardSessionSlice>()(() => ({
 /** What the chat's live session says about one request, for its card. */
 export interface RequestSession<K extends ChatRequest["kind"]> {
   readonly live: Extract<ChatRequest, { kind: K }> | null;
+  /** The settlement the stream told this client, kept once the request closes. */
+  readonly settlement: ChatRequest["settlement"];
   /** An answer or decision from here is in flight or accepted. */
   readonly busy: boolean;
   /** An interrupt for this request is in flight. */
@@ -274,17 +274,20 @@ export function useRequestSession<K extends ChatRequest["kind"]>(
   kind: K,
 ): RequestSession<K> {
   const scope = useChatAttachmentScope();
-  const readOnly = use(ChatStatusReadOnlyContext);
   const handle = useExistingChatSessionHandle(
     scope?.epicId ?? "",
     scope?.chatId ?? "",
-    scope === null || readOnly ? null : scope.hostId,
+    scope?.hostId ?? null,
   );
   const store = handle === null ? noSessionSlice : handle.store;
   const live = useStore(
     store,
     (state) =>
       state.pendingRequests.find((request) => request.id === requestId) ?? null,
+  );
+  const settlement = useStore(
+    store,
+    (state) => state.settledRequests.get(requestId) ?? null,
   );
   const busy = useStore(
     store,
@@ -334,6 +337,7 @@ export function useRequestSession<K extends ChatRequest["kind"]>(
   ): request is Extract<ChatRequest, { kind: K }> => request.kind === kind;
   return {
     live: live !== null && isKind(live) ? live : null,
+    settlement,
     busy,
     interrupting,
     interruptRefused,

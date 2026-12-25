@@ -65,7 +65,11 @@ import type {
   ToolInputDetail,
   WorkflowMeta,
 } from "@traycer/protocol/persistence/epic/content-blocks";
-import type { ConnectorProposalStamp } from "@traycer/protocol/persistence/epic/connector-proposal";
+import type {
+  ConnectorProposalStamp,
+  TriggerProposalStamp,
+  DeferredTriggerProposalStamp,
+} from "@traycer/protocol/persistence/epic/connector-proposal";
 import type { ParsedTaskTodo } from "@traycer/protocol/host/agent/gui/task-todo-tools";
 
 export type {
@@ -165,6 +169,14 @@ export interface FileEditRequest {
   readonly paths: ReadonlyArray<string>;
 }
 
+/** The worker that made a skill change shown in the chat of the bot or thread it works for. */
+export interface SkillChangeWorker {
+  readonly chatId: string;
+  readonly name: string;
+  /** Its chat is gone, so there is none to open. */
+  readonly deleted: boolean;
+}
+
 export interface ToolSegment {
   id: string;
   kind: "tool";
@@ -241,6 +253,8 @@ export interface ToolSegment {
   // A connector the host proposed on this call. Absent for every other call
   // and from an older host. The card reads the catalogue id and dismissal.
   readonly connectorProposal?: ConnectorProposalStamp;
+  readonly triggerProposal?: TriggerProposalStamp;
+  readonly deferredTriggerProposal?: DeferredTriggerProposalStamp;
   // The question or secret request this call raised for a person
   // (`chat.subscribe@1.54`); its `input` or its `secret` is never null here.
   // Absent for every other call and from an older host.
@@ -253,6 +267,14 @@ export interface ToolSegment {
   // (`chat.subscribe@1.61`). Routes the block to the skill card. Absent for
   // every call the agent made.
   readonly skillChange?: ToolCallSkillChange;
+  // Whose change that is, when one of the chat's workers made it: a segment the
+  // app lays into the turn it was made in, which no block of the chat holds.
+  // Absent for the agent's own.
+  readonly skillChangeBy?: SkillChangeWorker;
+  // Set with `skillChangeBy`: whether that change decided what waited on the
+  // skill. `skillChange` reads as any live change's, even when it left the
+  // skill as it was.
+  readonly skillChangeSettles?: boolean;
   // The person's message a send to them answers, as the host read it from the
   // conversation when it accepted the send (`chat.subscribe@1.52`). Absent for
   // every other call and from an older host.
@@ -486,6 +508,8 @@ export interface ArtifactOperationSegment {
   artifactId: string;
   title: string | null;
   change: ArtifactSegmentChange | null;
+  /** When the block last changed: its latest edit, for the day it is drawn in. */
+  changedAt: number;
 }
 
 /**
@@ -784,11 +808,17 @@ export interface AssistantTurnMeta {
   readonly serviceTier: string | null;
   readonly serviceTierLabel: string | null;
   /**
-   * Cumulative billed cost for the turn in USD, from the turn's final usage.
-   * `null` for harnesses that don't price the turn (Codex/Cursor) and for live/
-   * pending turns whose cost isn't known until completion.
+   * Cumulative cost for the turn in USD, from the turn's final usage (either
+   * reported by the provider SDK or estimated from public catalog rates).
+   * `null` when unavailable and for live/pending turns whose cost isn't known
+   * until completion.
    */
   readonly costUsd: number | null;
+  /**
+   * `true` when `costUsd` was estimated from public catalog rates rather than
+   * reported directly by the provider SDK. `false` when exact or absent.
+   */
+  readonly costEstimated: boolean;
 }
 
 /**
@@ -847,6 +877,14 @@ export interface FoldedBackgroundEvent {
   readonly key: string;
   readonly trigger: AutonomousResumeTrigger;
   readonly ending: BackgroundEventEnding;
+}
+
+/** One message Traycer sent the agent, in a row that draws a run of them. */
+export interface TraycerNotice {
+  /** The id of the notice's own row. */
+  readonly id: string;
+  readonly text: string;
+  readonly sentAt: number;
 }
 
 /**
@@ -979,6 +1017,13 @@ export interface ChatMessage {
    */
   foldedBackgroundEvents?: ReadonlyArray<FoldedBackgroundEvent>;
   /**
+   * The notices this row draws, its own last: one, or a run of them with
+   * nothing between (`foldTraycerNoticeRows`). Absent on every other row.
+   */
+  traycerNotices?: ReadonlyArray<TraycerNotice>;
+  /** Drawn with a small gap under it, beside a notice from Traycer. */
+  closeToNext?: boolean;
+  /**
    * The host turn this assistant row belongs to. Absent on user rows, on
    * synthesized event rows, and on records persisted before `turnId` existed.
    *
@@ -1088,6 +1133,13 @@ export interface ChatMessage {
    * turn, where every send is in `persistentMessageId`, and on every other row.
    */
   sendRecordIds?: ReadonlyMap<string, string>;
+  /**
+   * The bot's reactions of the row's whole turn, in the order they were
+   * saved, on every assistant row of a turn that made one inside a card, whose
+   * place in `segments` is the card's. Absent where the order of `segments` is
+   * the saved one.
+   */
+  savedReactions?: ReadonlyArray<ToolCallPersonReaction>;
   senderLabel: string | null;
   assistantMeta: AssistantTurnMeta | null;
   statusLabel: string | null;

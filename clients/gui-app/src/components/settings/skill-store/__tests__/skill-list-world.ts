@@ -1,13 +1,14 @@
-import {
-  environmentPick,
-  type SkillsPick,
-  type SkillsPickEnvironment,
+import type {
+  BotPick,
+  SkillsPick,
+  SkillsPickEnvironment,
 } from "@/lib/skill-store/skills-pick";
-import type { ShippedSkill } from "../skill-list-model";
+import type { TraycerSkill } from "@/lib/skill-store/skill-store-answers";
 import {
   ENVIRONMENT_ID,
   listedSkill,
   minutesAgo,
+  traycerSkill,
   waitingChange,
   type ListedSkill,
   type Owner,
@@ -72,36 +73,40 @@ export const DOCS_BOT: Place = {
   chatId: "chat-docs",
   name: "Docs bot",
 };
-export const HOTFIX_BOT: Place = {
+export const HOTFIX_BOT: Extract<Place, { readonly kind: "bot" }> = {
   kind: "bot",
   taskId: HOTFIX_TASK_ID,
   chatId: "chat-hotfix",
   name: "Hotfix bot",
 };
 
-export const TEAM_PICK: SkillsPick = environmentPick(TEAM_ENVIRONMENT);
-export const PERSONAL_PICK: SkillsPick = environmentPick(PERSONAL_ENVIRONMENT);
+export const TEAM_PICK: SkillsPick = {
+  kind: "environment",
+  environment: TEAM_ENVIRONMENT,
+};
+export const PERSONAL_PICK: SkillsPick = {
+  kind: "environment",
+  environment: PERSONAL_ENVIRONMENT,
+};
 export const RELEASE_TASK_PICK: SkillsPick = {
   kind: "task",
   taskId: RELEASE_TASK_ID,
   name: "Release 2.1",
   environment: TEAM_ENVIRONMENT,
 };
-export const RELEASE_BOT_PICK: SkillsPick = {
+export const RELEASE_BOT_PICK: BotPick = {
   kind: "bot",
   taskId: RELEASE_TASK_ID,
   chatId: "chat-release",
   name: "Release bot",
+  appearance: null,
+  taskName: "Release 2.1",
   environment: TEAM_ENVIRONMENT,
 };
 
-/** What the app on a computer of the environment ships: one built-in the environment never touched. */
-export const SHIPPED: readonly ShippedSkill[] = [
-  {
-    id: "traycer-review",
-    name: "traycer-review",
-    description: "Reviews a change.",
-  },
+/** Traycer's skills as this environment has them: one, which is on. */
+export const TRAYCER_SKILLS: readonly TraycerSkill[] = [
+  traycerSkill({ name: "traycer-review", description: "Reviews a change." }),
 ];
 
 type CopyInUse = NonNullable<ListedSkill["inUse"]>;
@@ -161,6 +166,7 @@ export function newSkillWaiting(
         version: `${name}-w`,
         name,
         places,
+        changes: { text: true, places: true },
         at: minutesAgo(minutes),
       }),
     ],

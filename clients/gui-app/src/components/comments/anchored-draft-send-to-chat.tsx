@@ -22,6 +22,8 @@ export interface AnchoredDraftSendToChatSurface {
   readonly scope: CanvasAnnotationScope;
   /** The mounted frame the selection's board is showing in, if any. */
   readonly frameFor: (boardPath: string) => HTMLIFrameElement | null;
+  /** What the board is read under now (`canvasSourceAuthority`). */
+  readonly authorityFor: (boardPath: string) => number | null;
 }
 
 interface AnchoredDraftSendToChatProps {
@@ -29,6 +31,8 @@ interface AnchoredDraftSendToChatProps {
   readonly selection: CanvasSelection;
   readonly readDraft: () => JsonContent;
   readonly disabled: boolean;
+  /** Told when a send starts, and when it has ended either way. */
+  readonly onSending: (sending: boolean) => void;
   readonly onSent: () => void;
   readonly onFailure: (text: string) => void;
 }
@@ -71,13 +75,17 @@ function AnchoredDraftSendToChat(props: AnchoredDraftSendToChatProps) {
   const menuClosed = useSendToMenuClosed();
   const send = useMutation({
     mutationKey: canvasMutationKeys.attach(scope.artifactId),
+    onMutate: () => props.onSending(true),
     mutationFn: async (chatId: string | null) => {
       // Read the text before anything moves: the capture and the attach are
       // async, and the box is gone once they land.
       const record = canvasSelectionAnnotationRecord(
         scope,
         props.selection,
-        source.data,
+        {
+          source: source.data,
+          authority: props.surface.authorityFor(props.selection.boardPath),
+        },
         commentDraftText(props.readDraft()),
       );
       const capture = {
@@ -90,23 +98,26 @@ function AnchoredDraftSendToChat(props: AnchoredDraftSendToChatProps) {
         awaitPickerClosed: menuClosed.awaitClosed,
       };
       if (chatId === null) {
-        await newChat.send({ ...capture, record });
-        return null;
+        const sent = await newChat.send({ ...capture, record });
+        return sent ? { chatId: null } : null;
       }
-      await captureAndAttachCanvasAnnotation({
+      const attached = await captureAndAttachCanvasAnnotation({
         ...capture,
         address: { epicId: scope.epicId, chatId },
         record,
       });
-      return chatId;
+      if (attached === null) return null;
+      return { chatId };
     },
-    onSuccess: (chatId) => {
+    onSuccess: (result) => {
+      if (result === null) return;
       props.onSent();
-      if (chatId !== null) revealChat(chatId);
+      if (result.chatId !== null) revealChat(result.chatId);
     },
     onError: (error: Error) => {
       props.onFailure(error.message);
     },
+    onSettled: () => props.onSending(false),
   });
   return (
     <SendToButton

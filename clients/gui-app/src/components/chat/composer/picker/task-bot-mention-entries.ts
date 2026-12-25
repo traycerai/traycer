@@ -1,4 +1,4 @@
-import type { ChatRecordSummaryV112 } from "@traycer/protocol/host/epic/chat-records";
+import type { ChatRecordSummaryV116 } from "@traycer/protocol/host/epic/chat-records";
 
 import {
   chatRow,
@@ -14,6 +14,8 @@ import {
   chatSearchCensus,
   chatSearchSlice,
   heldChatIsRow,
+  isBotByCensusAlone,
+  titleContains,
   type ChatSearchSlice,
 } from "@/lib/bots-in-tasks/chat-search-slice";
 import { chatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
@@ -21,10 +23,9 @@ import {
   taskChatCensus,
   type TaskChatCensusState,
 } from "@/lib/bots-in-tasks/task-chat-census";
-import { threadDisplayTitle } from "@/lib/bots-in-tasks/start-thread";
 import type { EpicChatMentionEntry } from "@/lib/composer/types";
 import { displayTitle } from "@/lib/display-title";
-import { chatProjectionFromRecord } from "@/stores/epics/open-epic/projection-helpers";
+import { chatProjectionFromAnswer } from "@/stores/epics/open-epic/projection-helpers";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 
 /** The open task's chats as the @-menu's Bots, Threads and Workers rows. */
@@ -62,9 +63,9 @@ export const NO_TASK_BOT_MENTION_ENTRIES: TaskBotMentionEntries = {
  * categories. Every row is the same chat mention - the host resolves it as a
  * chat - named the way the task panel names it.
  *
- * `currentChatId` is the chat whose composer the menu belongs to: its own bot
- * is not offered to it, and neither is the chat itself. `null` where there is
- * no chat yet (a new task or a new conversation).
+ * `currentChatId` is the chat whose composer the menu belongs to: the chat
+ * itself is not offered to it. `null` where there is no chat yet (a new task
+ * or a new conversation).
  */
 export function taskBotMentionEntries(input: {
   readonly state: TaskChatCensusState;
@@ -81,7 +82,7 @@ export function taskBotMentionEntries(input: {
   let botTitle = "";
   for (const { chat, kind, title } of taskPanelBotsAndThreads(state)) {
     if (kind === "bot") botTitle = title;
-    if (!chatMentionableInBox(state, chat.id, currentChatId)) continue;
+    if (!chatMentionableInBox(chat.id, currentChatId)) continue;
     const entry = chatMentionEntry(chat, {
       epicId,
       epicTitle,
@@ -98,7 +99,7 @@ export function taskBotMentionEntries(input: {
     if (
       chat === null ||
       listed.has(chat.id) ||
-      !chatMentionableInBox(state, chat.id, currentChatId)
+      !chatMentionableInBox(chat.id, currentChatId)
     ) {
       return [];
     }
@@ -125,8 +126,8 @@ export function taskBotMentionEntries(input: {
  * One chat of the open task as the @-menu's row for it, for a chat dragged
  * onto a message box: a bot named as the Bots category names it, a thread as
  * the Threads category does, any other chat as the Workers category does.
- * `null` where the menu of `currentChatId`'s box offers no such bot or
- * thread: the chat itself, and the box's own bot.
+ * `null` for the chat of `currentChatId`'s own box, which its menu does not
+ * offer.
  */
 export function taskChatMentionEntry(input: {
   readonly state: TaskChatCensusState;
@@ -136,7 +137,7 @@ export function taskChatMentionEntry(input: {
   readonly currentChatId: string | null;
 }): EpicChatMentionEntry | null {
   const { state, epicId, epicTitle, chatId, currentChatId } = input;
-  if (!chatMentionableInBox(state, chatId, currentChatId)) return null;
+  if (!chatMentionableInBox(chatId, currentChatId)) return null;
   const chat = chatRow(state.chats.byId, chatId);
   if (chat === null) return null;
   return namedChatMentionEntry({
@@ -174,14 +175,18 @@ export interface HeldTaskChats {
  * still converting, named as a held chat is. A teammate's is left out until
  * the task holds it.
  *
- * The box's own chat is never offered, nor any bot it descends from as far
- * as the held chats and the search's own rows together show its ancestry
- * (see `possibleOwningBotIds`). A bot reached only through a chat neither
- * shows can still be offered.
+ * Bots ends with the held bots no host names as bots
+ * ({@link isBotByCensusAlone}), matched here by the same rule, less any whose
+ * row now states its kind. Root needs no such rows: it asks for every role, so
+ * the host names them there.
+ *
+ * `chatMentionableInBox` applies to them as it does to the held rows.
  */
 export function chatTitleMentionHits(input: {
   readonly held: HeldTaskChats;
-  readonly rows: ReadonlyArray<ChatRecordSummaryV112>;
+  /** The text the host answered for. */
+  readonly text: string;
+  readonly rows: ReadonlyArray<ChatRecordSummaryV116>;
   readonly list: ChatMentionSearchList;
   readonly viewerUserId: string;
   readonly epicId: string;
@@ -193,25 +198,10 @@ export function chatTitleMentionHits(input: {
     listedEntries(held.entries, list).map((entry) => [entry.chatId, entry]),
   );
   const census = chatSearchCensus(state, rows);
-  const read = rows.map((row) => ({
-    row,
-    chat: chatProjectionFromRecord(row, viewerUserId, viewerUserId),
-  }));
-  const boxBots =
-    currentChatId === null
-      ? NO_CHAT_IDS
-      : possibleOwningBotIds(
-          currentChatId,
-          [
-            state.chats.byId,
-            Object.fromEntries(read.map(({ chat }) => [chat.id, chat])),
-          ],
-          census,
-        );
-  return read.flatMap(({ row, chat }): EpicChatMentionEntry[] => {
+  const named = rows.flatMap((row): EpicChatMentionEntry[] => {
+    const chat = chatProjectionFromAnswer(row, viewerUserId);
     if (
-      chat.id === currentChatId ||
-      boxBots.has(chat.id) ||
+      !chatMentionableInBox(chat.id, currentChatId) ||
       (list !== "root" && chatSearchSlice(classifiableChat(chat)) !== list)
     ) {
       return [];
@@ -237,6 +227,30 @@ export function chatTitleMentionHits(input: {
         epicTitle: held.epicTitle,
       }),
     ];
+  });
+  if (list !== "bots") return named;
+  const placed = new Set(named.map((entry) => entry.chatId));
+  return [
+    ...named,
+    ...censusBotEntries(held, input.text).filter(
+      (entry) => !placed.has(entry.chatId),
+    ),
+  ];
+}
+
+/** The held bots only the task's census reads as bots whose title contains `text`. */
+function censusBotEntries(
+  held: HeldTaskChats,
+  text: string,
+): ReadonlyArray<EpicChatMentionEntry> {
+  const census = taskChatCensus(held.state);
+  return held.entries.bots.filter((entry) => {
+    const chat = chatRow(held.state.chats.byId, entry.chatId);
+    return (
+      chat !== null &&
+      isBotByCensusAlone(classifiableChat(chat), census) &&
+      titleContains(chat.title, text)
+    );
   });
 }
 
@@ -283,7 +297,7 @@ function namedChatMentionEntry(input: {
     return chatMentionEntry(chat, {
       epicId,
       epicTitle,
-      label: threadDisplayTitle(chat.title, null),
+      label: displayTitle(chat.title, "thread"),
       description: displayTitle(bot.title, "bot"),
     });
   }
@@ -297,22 +311,16 @@ function namedChatMentionEntry(input: {
 
 /**
  * Whether the message box of `currentChatId` may mention `chatId`: any chat of
- * the task but the box's own chat and the bot that chat belongs to (a
- * thread's or a worker's bot). Every @-menu category (Bots, Threads, Workers,
- * root search) and a drop onto the box ask this one rule. `null` is a box
- * with no chat yet, which may mention any.
+ * the task but the box's own chat. A thread or a worker may mention the bot it
+ * belongs to. Every @-menu category (Bots, Threads, Workers, root search) and
+ * a drop onto the box ask this one rule. `null` is a box with no chat yet,
+ * which may mention any.
  */
 export function chatMentionableInBox(
-  state: TaskChatCensusState,
   chatId: string,
   currentChatId: string | null,
 ): boolean {
-  if (currentChatId === null) return true;
-  if (chatId === currentChatId) return false;
-  return (
-    owningBotId(state.chats.byId, currentChatId, taskChatCensus(state)) !==
-    chatId
-  );
+  return chatId !== currentChatId;
 }
 
 /**
@@ -339,40 +347,6 @@ export function owningBotId(
   }
   return null;
 }
-
-/**
- * Every bot `chatId` can belong to by any reading of `sources`, as far as they
- * show its ancestry: a parent no source holds ends the walk there. A chat
- * names its parent, and the box its chat, by id alone, and two sources can
- * read one id as two chats, so each step of the walk follows every source's
- * reading: leaving out each bot found offers the box none of the bots these
- * sources show it may belong to, whichever reading is the box's.
- */
-function possibleOwningBotIds(
-  chatId: string,
-  sources: ReadonlyArray<Readonly<Record<string, ChatProjection>>>,
-  census: TaskChatCensus,
-): ReadonlySet<string> {
-  const bots = new Set<string>();
-  const seen = new Set<string>();
-  const pending = [chatId];
-  for (let id = pending.pop(); id !== undefined; id = pending.pop()) {
-    if (seen.has(id)) continue;
-    seen.add(id);
-    for (const chats of sources) {
-      const chat = chatRow(chats, id);
-      if (chat === null) continue;
-      const threadOf = threadParentId(chat);
-      if (threadOf !== null) bots.add(threadOf);
-      else if (settledTaskChatRole(classifiableChat(chat), census) === "bot") {
-        bots.add(chat.id);
-      } else if (chat.parentId !== null) pending.push(chat.parentId);
-    }
-  }
-  return bots;
-}
-
-const NO_CHAT_IDS: ReadonlySet<string> = new Set();
 
 /**
  * A chat of the open task as an @-mention row: the chat mention the host

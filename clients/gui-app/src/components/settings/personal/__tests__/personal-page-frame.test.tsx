@@ -24,6 +24,7 @@ vi.mock("@/components/settings/host-scope/use-host-scope", async () => {
 vi.mock("@/hooks/host/use-older-host-update", () => ({
   useOlderHostUpdate: () => ({
     update: updateAction.update,
+    stopWork: null,
     pending: false,
     writable: true,
     remotePending: false,
@@ -48,7 +49,7 @@ import {
   recordNegotiatedHostMethods,
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
-import type { EnvironmentStatusResponseV13 } from "@traycer/protocol/host/environment-schemas";
+import type { EnvironmentStatusResponseV14 } from "@traycer/protocol/host/environment-schemas";
 import { hostScopeOptionFixture } from "@/components/settings/host-scope/host-scope-fixture";
 import {
   usePersonalRowNotes,
@@ -110,7 +111,7 @@ function FakePanel(props: {
   );
 }
 
-function LocalSecretsPageProbe(props: {
+function LocalVariablesPageProbe(props: {
   readonly client: HostClient<HostRpcRegistry>;
   readonly onOpen: () => void;
 }): ReactNode {
@@ -124,7 +125,7 @@ function LocalSecretsPageProbe(props: {
   return (
     <>
       <button type="button" onClick={props.onOpen}>
-        Open secrets
+        Add a variable
       </button>
       {result.data?.entries.map((entry) => (
         <span key={entry.key}>{entry.key}</span>
@@ -137,7 +138,7 @@ function renderFrame(options: {
   readonly section: SettingsSectionId;
   /** `null` records nothing: no handshake has completed yet. */
   readonly methods: readonly string[] | null;
-  readonly status: EnvironmentStatusResponseV13;
+  readonly status: EnvironmentStatusResponseV14;
   readonly target: PersonalRowNotesTarget;
 }): HostCalls {
   const calls: HostCalls = { status: 0 };
@@ -286,6 +287,37 @@ describe("<PersonalPageFrame /> around a page that is not a Personal page", () =
     expect(screen.queryByTestId("host-scope-update-needed")).toBeNull();
   });
 
+  it("leaves the Skills page, which is read from the cloud, available for a Local pick below the host minimum", () => {
+    const { client } = buildEnvironmentClient({
+      hostId: HOST_ID,
+      handlers: {},
+    });
+    useSettingsEnvironmentPickStore.setState({
+      pick: { kind: "local", hostId: HOST_ID, hostName: HOST_NAME },
+    });
+    scopeOverrides.current = {
+      host: hostScopeOptionFixture({
+        hostId: HOST_ID,
+        name: HOST_NAME,
+        entry: { ...mockLocalHostEntry, hostId: HOST_ID, version: "1.5.4" },
+      }),
+      hostId: HOST_ID,
+      status: "ready",
+      client,
+    };
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <PersonalPageFrame section="skills">
+          <FakePanel target={VARIABLE_TARGET} />
+        </PersonalPageFrame>
+      </QueryClientProvider>,
+    );
+
+    const edit = screen.getByRole("button", { name: "Edit the page" });
+    expect(edit.closest("[inert]")).toBeNull();
+    expect(screen.queryByTestId("host-scope-update-needed")).toBeNull();
+  });
+
   it("renders its children untouched and never asks the host for a status", async () => {
     const calls = renderFrame({
       section: "general",
@@ -311,8 +343,8 @@ describe("<PersonalPageFrame /> around a page that is not a Personal page", () =
   });
 });
 
-describe("<PersonalPageFrame /> for a Local Secrets page below the minimum", () => {
-  it("keeps secret reads and controls unavailable with a non-null scoped client, then enables them at the floor", async () => {
+describe("<PersonalPageFrame /> for a Local Variables & shells page below the minimum", () => {
+  it("keeps its reads and controls unavailable with a non-null scoped client, then enables them at the floor", async () => {
     const reads = { list: 0 };
     const { client } = buildEnvironmentClient({
       hostId: HOST_ID,
@@ -350,8 +382,8 @@ describe("<PersonalPageFrame /> for a Local Secrets page below the minimum", () 
       };
       return (
         <QueryClientProvider client={queryClient}>
-          <PersonalPageFrame section="secrets">
-            <LocalSecretsPageProbe client={client} onOpen={onOpen} />
+          <PersonalPageFrame section="shell">
+            <LocalVariablesPageProbe client={client} onOpen={onOpen} />
           </PersonalPageFrame>
         </QueryClientProvider>
       );
@@ -363,13 +395,13 @@ describe("<PersonalPageFrame /> for a Local Secrets page below the minimum", () 
     expect(
       screen.getByTestId("host-scope-update-needed").textContent,
     ).toContain("Host update needed");
-    expect(screen.queryByRole("button", { name: "Open secrets" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Add a variable" })).toBeNull();
 
     rerender(pageAt("2.0.0"));
 
     expect(await screen.findByText("API_TOKEN")).not.toBeNull();
     expect(reads.list).toBe(1);
-    screen.getByRole("button", { name: "Open secrets" }).click();
+    screen.getByRole("button", { name: "Add a variable" }).click();
     expect(onOpen).toHaveBeenCalledTimes(1);
   });
 });
@@ -447,7 +479,7 @@ describe("<PersonalPageFrame /> around a page that reads the variables", () => {
   it("requests config.env.list again when the host's received revision moves", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     try {
-      const facts: { status: EnvironmentStatusResponseV13 } = {
+      const facts: { status: EnvironmentStatusResponseV14 } = {
         status: environmentStatusFixture({
           receivedRevision: 1,
           appliedRevision: 1,

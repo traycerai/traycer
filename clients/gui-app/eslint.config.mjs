@@ -1296,7 +1296,10 @@ const restyleExemptions = [
     // its glyph stays legible over the wrapped text underneath; and
     // `@max-[30rem]:px-0` folds a row's stop control to an icon when its
     // CONTAINER narrows, which no size can be conditional on.
-    files: ["src/components/layout/shell/mobile-nav-drawer.tsx"],
+    files: [
+      "src/components/layout/shell/mobile-nav-drawer.tsx",
+      "src/components/layout/shell/sidebar-task-history.tsx",
+    ],
     contracts: [{ pattern: "^Button$", allow: ["spacing"] }],
   },
   {
@@ -1496,19 +1499,23 @@ const restyleExemptions = [
     // A script editor: a code well that fills its row, with its own gutter and
     // a focus ring drawn INSIDE the box because the box is flush with the
     // dialog's edge.
-    //
-    // And the FRAME around it: one box per OS, with the tab strip as that
-    // box's header. The frame, its fill and the header's rule belong to the
-    // panel being drawn rather than to the tabs, which is why they are on the
-    // root and the list rather than reachable by a variant;
-    // `focus-within:border-ring` lights the whole frame when the editor inside
-    // it takes focus.
     files: ["src/components/workspaces/repo-scripts-fields.tsx"],
     contracts: [
       {
         pattern: "^Textarea$",
         allow: ["color", "spacing", "effects", "focus-visible:ring-inset"],
       },
+    ],
+  },
+  {
+    // The FRAME around a script editor: one box per script, with the platform
+    // tab strip as that box's header. The frame, its fill and the header's
+    // rule belong to the panel being drawn rather than to the tabs, which is
+    // why they are on the root and the list rather than reachable by a
+    // variant; `focus-within:border-ring` lights the whole frame when the
+    // editor inside it takes focus.
+    files: ["src/components/workspaces/script-os-tabs.tsx"],
+    contracts: [
       {
         pattern: "^Tabs$|^TabsContent$",
         allow: ["color", "shape", "focus-within:border-ring"],
@@ -1759,6 +1766,9 @@ const hooksEpicAppWideByCallerExemptions = [
   "src/hooks/epic/use-epic-batch-delete-mutation.ts",
   // Epics list panel + tab strip.
   "src/hooks/epic/use-epic-set-pinned-mutation.ts",
+  // Account-wide pinned list and saved order (task list + Home).
+  "src/hooks/epic/use-epic-list-pinned-query.ts",
+  "src/hooks/epic/use-epic-reorder-pinned-mutation.ts",
   // Tab strip.
   "src/hooks/epic/use-epic-task-pinned-states-query.ts",
   // Sweep-worktrees dialog (app-wide).
@@ -1927,6 +1937,14 @@ const epicTabRouteConstructionBan = {
 };
 const tabNavigationStoreActionBans = tabNavigationStoreActionRestrictions([]);
 
+// A browser test page's query client comes from `createPageQueryClient`, which
+// hashes a service in a key by its instance, as the app's client does.
+const pageQueryClientBan = {
+  selector: "NewExpression[callee.name='QueryClient']",
+  message:
+    "Use createPageQueryClient from src/__tests__/browser/page-query-client.ts. A plain QueryClient hashes a service in a key by its fields, so a field that changes empties the query in the middle of a test.",
+};
+
 // Every general-purpose app file gets these regardless of the nested-focus-
 // boundary allowlist below - overrides that scope out a boundary action must
 // still spread this array back in, not drop it by writing a from-scratch
@@ -2033,6 +2051,24 @@ function syntaxRestrictions({ exempt, nestedFocus, tabNavigation }) {
       : tabNavigationStoreActionRestrictions(tabNavigation)),
   ];
 }
+
+// The `__tests__` block says why each exemption is here.
+const testSyntaxRestrictions = syntaxRestrictions({
+  exempt: [
+    "nativeTitleTooltip",
+    "forwardRef",
+    "selectById",
+    "selectionAuthority",
+    "tileOpen",
+    "linkEgressBridge",
+    "linkEgressHook",
+  ],
+  nestedFocus: null,
+  tabNavigation: [
+    "useEpicCanvasStore.setActiveTab",
+    "useLandingDraftStore.setActiveDraft",
+  ],
+});
 
 export default tseslint.config(
   // `src/lib/cn-tables.ts` is `cn build` output (see `cn.config.mjs`): machine
@@ -2363,11 +2399,13 @@ export default tseslint.config(
     },
   },
   {
-    // Two more raw-primitive consumers, restated here minus `overlayPortal`
-    // rather than folded into the block above so neither file inherits the
-    // shadcn-only rule turn-offs by accident.
+    // More raw-primitive consumers, restated here minus `overlayPortal`
+    // rather than folded into the block above so no file inherits the
+    // shadcn-only rule turn-offs by accident. The two task-surface modals
+    // (schema migration, task move) cover the task only, not the window.
     files: [
       "src/components/epic-canvas/dialogs/epic-migration-modal.tsx",
+      "src/components/task-move/task-move-moving.tsx",
       "src/components/command-palette/palette-item-row.tsx",
     ],
     rules: {
@@ -2525,23 +2563,20 @@ export default tseslint.config(
       // would not survive review, and no rule in this file is the right place to
       // catch it. Everything short of it - a mock, a fixture, a harness
       // component - is scaffolding these two bans were never written about.
-      "no-restricted-syntax": syntaxRestrictions({
-        exempt: [
-          "nativeTitleTooltip",
-          "forwardRef",
-          "selectById",
-          "selectionAuthority",
-          "tileOpen",
-          "linkEgressBridge",
-          "linkEgressHook",
-        ],
-        nestedFocus: null,
-        tabNavigation: [
-          "useEpicCanvasStore.setActiveTab",
-          "useLandingDraftStore.setActiveDraft",
-        ],
-      }),
+      "no-restricted-syntax": testSyntaxRestrictions,
     },
+  },
+  {
+    // Below the `__tests__` block, whose value this one extends.
+    files: ["src/__tests__/browser/**/*.{ts,tsx}"],
+    rules: {
+      "no-restricted-syntax": [...testSyntaxRestrictions, pageQueryClientBan],
+    },
+  },
+  {
+    // The helper the ban names.
+    files: ["src/__tests__/browser/page-query-client.ts"],
+    rules: { "no-restricted-syntax": testSyntaxRestrictions },
   },
   {
     // The cloud-bearer fence's one gui-app allowance. `auth-service.test.ts`
@@ -3106,6 +3141,8 @@ export default tseslint.config(
     //     card's literals and the `--background` / `--primary` / … it sets
     //     inline are the thing being previewed; a token there would preview
     //     the current theme instead of the one under the cursor.
+    //     `ThemeScope` does the same for a whole subtree: it writes a theme's
+    //     registered tokens as custom properties and nothing else.
     //   - the onboarding diorama is artwork on `StandaloneShell`'s fixed dark
     //     backdrop (see the full-bleed note in AGENTS.md), with its own node
     //     palette that is deliberately not the app's tokens.
@@ -3119,6 +3156,7 @@ export default tseslint.config(
     files: [
       "src/components/settings/themes/theme-editor-panel.tsx",
       "src/components/settings/themes/theme-inspector.tsx",
+      "src/components/settings/themes/theme-scope.tsx",
       "src/components/onboarding/onboarding-diorama.tsx",
       "src/components/epic-canvas/renderers/managed-command-output-tile.tsx",
       "src/components/settings/panels/link-phone-qr-tile.tsx",
@@ -3149,11 +3187,16 @@ export default tseslint.config(
     // Inlining these helpers at 34 call sites to satisfy it would be a worse
     // codebase, so the rule is off where the helper is used and stays on
     // everywhere else in those files' directories.
+    // `browser-touch-selection.tsx` and `browser-touch-menu.tsx` place the
+    // touch UI in `containBox`'s painted frame, at percentages of the host's
+    // frame coordinates (`browser-touch-placement.ts`).
     // `simulator-surface.tsx` reads `deviceMediaStyle(frame, rotation)` and
     // `deviceFrameStyle(frame)` (`lib/simulator-view/simulator-input-encoding`),
     // a measured box plus the rotation that turns a sideways device's
     // portrait framebuffer - width, height, left, top and transform only.
     files: [
+      "src/components/browser-tile/browser-touch-menu.tsx",
+      "src/components/browser-tile/browser-touch-selection.tsx",
       "src/components/browser-tile/browser-viewport-frame.tsx",
       "src/components/chat/chat-progress-icon.tsx",
       "src/components/chat/context-usage-chip.tsx",
@@ -3179,9 +3222,8 @@ export default tseslint.config(
       "src/components/notifications/notification-indicator-icon.tsx",
       "src/components/notifications/notifications-popover.tsx",
       "src/components/resources/resource-monitor-popover.tsx",
-      "src/components/settings/panels/appearance-settings-panel.tsx",
+      "src/components/settings/appearance/tools-sections.tsx",
       "src/components/simulator-tile/simulator-surface.tsx",
-      "src/components/task-bots/bot-tab-state-mark.tsx",
       "src/components/ui/hover-card.tsx",
       "src/components/ui/shimmer.tsx",
       "src/components/ui/start-truncated-text.tsx",
@@ -3267,6 +3309,30 @@ export default tseslint.config(
     // Stops overlapped and a tap could stop the next worker; a browser test
     // checks the reach between adjacent rows.
     files: ["src/components/courier/courier-working-line.tsx"],
+    rules: {
+      "shadcn/no-arbitrary-values": [
+        "error",
+        { allow: [...sanctionedArbitraryValues, "min-h-[44px]"] },
+      ],
+    },
+  },
+  {
+    // The phone's History is all touch targets, and each is a REAL 44px at
+    // every root font size: at the default 15px, `min-h-11` measures 41.25px.
+    files: ["src/components/epics/mobile/*.tsx"],
+    rules: {
+      "shadcn/no-arbitrary-values": [
+        "error",
+        { allow: [...sanctionedArbitraryValues, "*-[44px]", "*-[44px]!"] },
+      ],
+    },
+  },
+  {
+    // History's whole-list rows are 44px under a finger at every root font
+    // size, and the list's height is counted in the same 44px: with
+    // `min-h-11` (41.25px at the default 15px root) the two would differ and
+    // a list that fits would still scroll.
+    files: ["src/components/epics/history-browse-list.tsx"],
     rules: {
       "shadcn/no-arbitrary-values": [
         "error",

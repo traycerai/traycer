@@ -3,6 +3,11 @@
 // nothing here throws, logs or answers with any part of the server's body.
 import { z } from "zod";
 import {
+  CONNECTOR_USAGE_APPEARANCE_CAPABILITY,
+  connectorUsageResponseSchema,
+  type ConnectorUsageResponse,
+} from "@traycer/protocol/environment/connector-bindings";
+import {
   connectorBotAudienceQuerySchema,
   connectorBotAudienceResponseReaderSchema,
   connectorBotAudienceWriteSchema,
@@ -17,15 +22,20 @@ import {
   botChannelWriteSchema,
   botChannelsResponseReaderSchema,
   botTelegramClaimAnswerReaderSchema,
-  connectorBindingAnswerReaderSchema,
-  connectorBindingListResponseReaderSchema,
+  connectorBindingDetailsAnswerReaderSchema,
+  connectorBindingDetailsListResponseReaderSchema,
+  connectorBindingListQuerySchema,
+  connectorBindingAllowRequestSchema,
+  connectorBindingAllowResponseReaderSchema,
+  type ConnectorProposalDecision,
   connectorBindingOptionsQuerySchema,
   connectorBindingOptionsResponseReaderSchema,
   connectorBindingRemoveQuerySchema,
+  connectorBindingStateWriteSchema,
   connectorBindingWriteSchema,
   connectorBotKeySchema,
   type ConnectorBindingOptionsResponse,
-  type ConnectorBindingRead,
+  type ConnectorBindingDetails,
   type ConnectorBotKey,
   type BotChannel,
   type ConnectedBotChannel,
@@ -40,13 +50,37 @@ import {
   type ConnectorBotPictureResponse,
 } from "@traycer/protocol/environment/connector-bot-picture";
 import {
+  slackAppDisconnectSchema,
+  slackAppResponseReaderSchema,
+  type SlackAppState,
+} from "@traycer/protocol/environment/connector-slack-app";
+import {
   connectorTriggerDescriptorsResponseReaderSchema,
   type ConnectorTriggerDescriptors,
 } from "@traycer/protocol/environment/connector-trigger-descriptors";
+import {
+  CONNECTOR_MENTION_CONFLICT,
+  CONNECTOR_MENTION_STALE,
+  connectorChatMentionSchema,
+  connectorMentionChoiceSchema,
+  connectorMentionNameCheckResponseSchema,
+  connectorMentionNameQuerySchema,
+  connectorMentionNameResponseSchema,
+  connectorMentionNameUpdateSchema,
+  connectorMentionsResponseSchema,
+  connectorMentionUpdateSchema,
+  type ConnectorChatMention,
+  type ConnectorGitlabConnected,
+  type ConnectorMentionChoice,
+  type ConnectorMentionProject,
+  type ConnectorMentionNameResponse,
+  type ConnectorMentionUpdate,
+} from "@traycer/protocol/environment/connector-mentions";
 import { composeRequestAbort, untilAborted } from "../auth/request-abort";
-import type {
-  EnvironmentHttpMethod,
-  EnvironmentTransport,
+import {
+  CAPABILITIES_HEADER,
+  type EnvironmentHttpMethod,
+  type EnvironmentTransport,
 } from "../environment/environment-cloud";
 
 /** The routes run on the server's `standard` forward tier (60 s); the margin lets its own answer arrive first. */
@@ -69,6 +103,25 @@ export type BotWebhook = z.infer<typeof botWebhookReaderSchema>;
 /** A webhook as created, with the key its sender presents; never read again. */
 export type IssuedBotWebhook = z.infer<typeof issuedBotWebhookReaderSchema>;
 
+// IPC and HTTP both validate the call. The normalized target carries null,
+// while the server's GET omits the scope outside GitLab.
+const mentionNameTarget = z.preprocess((value) => {
+  if (
+    value &&
+    typeof value === "object" &&
+    "scopeKey" in value &&
+    value.scopeKey === null
+  ) {
+    const { scopeKey: _, ...target } = value;
+    return target;
+  }
+  return value;
+}, connectorMentionNameQuerySchema);
+
+const mentionAnswer = z.object({
+  mention: z.union([connectorMentionChoiceSchema, connectorChatMentionSchema]),
+});
+
 /** One call to a bot's settings routes. Every bot is named by its full key. */
 export const botConnectorSettingsRequestSchema = z.discriminatedUnion("op", [
   z.strictObject({
@@ -77,7 +130,11 @@ export const botConnectorSettingsRequestSchema = z.discriminatedUnion("op", [
   }),
   z.strictObject({
     op: z.literal("bindings.list"),
-    bot: connectorBotKeySchema,
+    bot: connectorBindingListQuerySchema,
+  }),
+  z.strictObject({
+    op: z.literal("bindings.allow"),
+    write: connectorBindingAllowRequestSchema,
   }),
   z.strictObject({
     op: z.literal("bindings.create"),
@@ -86,6 +143,10 @@ export const botConnectorSettingsRequestSchema = z.discriminatedUnion("op", [
   z.strictObject({
     op: z.literal("bindings.update"),
     binding: connectorBindingWriteSchema,
+  }),
+  z.strictObject({
+    op: z.literal("bindings.state"),
+    write: connectorBindingStateWriteSchema,
   }),
   z.strictObject({
     op: z.literal("bindings.remove"),
@@ -102,6 +163,38 @@ export const botConnectorSettingsRequestSchema = z.discriminatedUnion("op", [
   z.strictObject({
     op: z.literal("channels.claim"),
     bot: connectorBotKeySchema,
+  }),
+  z.strictObject({
+    op: z.literal("slack-app.get"),
+    bot: connectorBotKeySchema,
+  }),
+  z.strictObject({
+    op: z.literal("slack-app.connect"),
+    bot: connectorBotKeySchema,
+  }),
+  z.strictObject({
+    op: z.literal("slack-app.disconnect"),
+    write: slackAppDisconnectSchema,
+  }),
+  z.strictObject({
+    op: z.literal("mentions.list"),
+    bot: connectorBotKeySchema,
+  }),
+  z.strictObject({
+    op: z.literal("mentions.update"),
+    write: connectorMentionUpdateSchema,
+  }),
+  z.strictObject({
+    op: z.literal("mention-name.get"),
+    query: mentionNameTarget,
+  }),
+  z.strictObject({
+    op: z.literal("mention-name.check"),
+    write: connectorMentionNameUpdateSchema,
+  }),
+  z.strictObject({
+    op: z.literal("mention-name.update"),
+    write: connectorMentionNameUpdateSchema,
   }),
   z.strictObject({
     op: z.literal("audience.get"),
@@ -122,6 +215,10 @@ export const botConnectorSettingsRequestSchema = z.discriminatedUnion("op", [
   z.strictObject({
     op: z.literal("picture.update"),
     write: connectorBotPictureWriteSchema,
+  }),
+  z.strictObject({
+    op: z.literal("usage.list"),
+    environmentId: z.string().min(1),
   }),
   z.strictObject({
     op: z.literal("descriptors.list"),
@@ -152,16 +249,24 @@ export type BotConnectorSettingsAnswer =
     }
   | {
       readonly op: "bindings.list";
-      readonly bindings: ReadonlyArray<ConnectorBindingRead>;
+      readonly bindings: ReadonlyArray<ConnectorBindingDetails>;
+      readonly supportsPause: boolean;
+      readonly proposalDecision?: ConnectorProposalDecision;
+    }
+  | {
+      readonly op: "bindings.allow";
+      readonly binding: ConnectorBindingDetails;
+      readonly alreadyAdded: boolean;
     }
   | {
       readonly op: "bindings.create";
-      readonly binding: ConnectorBindingRead;
+      readonly binding: ConnectorBindingDetails;
     }
   | {
       readonly op: "bindings.update";
-      readonly binding: ConnectorBindingRead;
+      readonly binding: ConnectorBindingDetails;
     }
+  | { readonly op: "bindings.state"; readonly binding: ConnectorBindingDetails }
   | { readonly op: "bindings.remove" }
   | {
       readonly op: "channels.list";
@@ -174,6 +279,41 @@ export type BotConnectorSettingsAnswer =
   | {
       readonly op: "channels.claim";
       readonly url: string;
+    }
+  | {
+      readonly op: "slack-app.get";
+      readonly slackApp: SlackAppState;
+    }
+  | {
+      readonly op: "slack-app.connect";
+      readonly slackApp: SlackAppState;
+    }
+  | {
+      readonly op: "slack-app.disconnect";
+      readonly slackApp: SlackAppState;
+    }
+  | {
+      readonly op: "mentions.list";
+      readonly mentions: readonly ConnectorMentionChoice[];
+      /** Null when this server cannot connect a project from here. */
+      readonly gitlabProjects: readonly ConnectorMentionProject[] | null;
+      /** Null when this server's bots do not answer by name in chat. */
+      readonly chatMentions: readonly ConnectorChatMention[] | null;
+      /** Null when this server does not list the connected projects. */
+      readonly gitlabConnected: readonly ConnectorGitlabConnected[] | null;
+    }
+  | {
+      readonly op: "mentions.update";
+      readonly mention: ConnectorMentionChoice | ConnectorChatMention;
+    }
+  | {
+      readonly op: "mention-name.get";
+      readonly name: ConnectorMentionNameResponse;
+    }
+  | { readonly op: "mention-name.check"; readonly available: true }
+  | {
+      readonly op: "mention-name.update";
+      readonly name: ConnectorMentionNameResponse;
     }
   | {
       readonly op: "audience.get";
@@ -194,6 +334,10 @@ export type BotConnectorSettingsAnswer =
   | {
       readonly op: "picture.update";
       readonly picture: ConnectorBotPictureResponse;
+    }
+  | {
+      readonly op: "usage.list";
+      readonly usage: ConnectorUsageResponse;
     }
   | {
       readonly op: "descriptors.list";
@@ -224,6 +368,7 @@ export type BotConnectorSettingsFailure =
   | { readonly kind: "forbidden" }
   | { readonly kind: "not_found" }
   | { readonly kind: "stale" }
+  | { readonly kind: "mention_taken" }
   | { readonly kind: "channel_refused"; readonly code: SlackChannelRefusal }
   | { readonly kind: "not_connected" }
   | { readonly kind: "invalid" }
@@ -273,8 +418,22 @@ function routeOf(request: BotConnectorSettingsRequest): RouteCall {
         root: "connector-bindings",
         method: "GET",
         path: "",
-        query: botQuery(request.bot),
+        query:
+          request.bot.proposalRef === undefined
+            ? botQuery(request.bot)
+            : {
+                ...botQuery(request.bot),
+                proposalRef: request.bot.proposalRef,
+              },
         body: null,
+      };
+    case "bindings.allow":
+      return {
+        root: "connector-bindings",
+        method: "POST",
+        path: "from-proposal",
+        query: null,
+        body: request.write,
       };
     case "bindings.create":
       return {
@@ -291,6 +450,14 @@ function routeOf(request: BotConnectorSettingsRequest): RouteCall {
         path: "",
         query: null,
         body: request.binding,
+      };
+    case "bindings.state":
+      return {
+        root: "connector-bindings",
+        method: "PUT",
+        path: "state",
+        query: null,
+        body: request.write,
       };
     case "bindings.remove":
       return {
@@ -326,6 +493,65 @@ function routeOf(request: BotConnectorSettingsRequest): RouteCall {
         path: "channels/telegram/claim",
         query: null,
         body: request.bot,
+      };
+    case "slack-app.get":
+      return {
+        root: "connector-bindings",
+        method: "GET",
+        path: "channels/slack-app",
+        query: botQuery(request.bot),
+        body: null,
+      };
+    case "slack-app.connect":
+      return {
+        root: "connector-bindings",
+        method: "POST",
+        path: "channels/slack-app/connect",
+        query: null,
+        body: request.bot,
+      };
+    case "slack-app.disconnect":
+      return {
+        root: "connector-bindings",
+        method: "POST",
+        path: "channels/slack-app/disconnect",
+        query: null,
+        body: request.write,
+      };
+    case "mentions.list":
+      return {
+        root: "connector-bindings",
+        method: "GET",
+        path: "mentions",
+        query: botQuery(request.bot),
+        body: null,
+      };
+    case "mention-name.get": {
+      const { scopeKey, ...query } = request.query;
+      return {
+        root: "connector-bindings",
+        method: "GET",
+        path: "mention-name",
+        query: scopeKey === null ? query : { ...query, scopeKey },
+        body: null,
+      };
+    }
+    case "mentions.update":
+    case "mention-name.update":
+      return {
+        root: "connector-bindings",
+        method: "PUT",
+        path: request.op === "mentions.update" ? "mentions" : "mention-name",
+        query: null,
+        body: request.write,
+      };
+    case "mention-name.check":
+      return {
+        root: "connector-bindings",
+        method: "POST",
+        path: "mention-name/check",
+        query: null,
+        body: request.write,
       };
     case "audience.get":
       return {
@@ -367,6 +593,14 @@ function routeOf(request: BotConnectorSettingsRequest): RouteCall {
         query: null,
         body: request.write,
       };
+    case "usage.list":
+      return {
+        root: "connector-bindings",
+        method: "GET",
+        path: "usage",
+        query: { environmentId: request.environmentId },
+        body: null,
+      };
     case "descriptors.list":
       return {
         root: "connector-bindings",
@@ -402,6 +636,35 @@ function routeOf(request: BotConnectorSettingsRequest): RouteCall {
   }
 }
 
+function savedMention(
+  write: ConnectorMentionUpdate,
+  choice: ConnectorMentionChoice | ConnectorChatMention,
+): boolean {
+  if (choice.provider !== write.provider) return false;
+  if (!("scopes" in choice))
+    return (
+      choice.installKey === write.installKey &&
+      choice.state === (write.scopeKeys.length ? "everywhere" : "removed")
+    );
+  if (!write.scopeKeys.length || write.scopeKeys.includes("all"))
+    return (
+      choice.state === (write.scopeKeys.length ? "everywhere" : "removed") &&
+      choice.scopes.length === 0
+    );
+  const desired = new Set(
+    [write, ...(write.otherInstalls ?? [])].flatMap((group) =>
+      group.scopeKeys.map((key) => JSON.stringify([group.installKey, key])),
+    ),
+  );
+  return (
+    choice.state === "narrowed" &&
+    choice.scopes.length === desired.size &&
+    choice.scopes.every((scope) =>
+      desired.delete(JSON.stringify([scope.installKey, scope.scopeKey])),
+    )
+  );
+}
+
 function answerOf(
   request: BotConnectorSettingsRequest,
   body: unknown,
@@ -413,23 +676,41 @@ function answerOf(
       return parsed.success ? { op: request.op, page: parsed.data } : null;
     }
     case "bindings.list": {
-      const parsed = connectorBindingListResponseReaderSchema.safeParse(body);
+      const parsed =
+        connectorBindingDetailsListResponseReaderSchema.safeParse(body);
       if (!parsed.success) return null;
       return parsed.data.bindings.every((binding) =>
         sameBot(binding, request.bot),
       )
-        ? { op: request.op, bindings: parsed.data.bindings }
+        ? { op: request.op, ...parsed.data }
+        : null;
+    }
+    case "bindings.allow": {
+      const parsed = connectorBindingAllowResponseReaderSchema.safeParse(body);
+      return parsed.success &&
+        sameBot(parsed.data.binding, request.write) &&
+        parsed.data.binding.installKey === request.write.installKey
+        ? { op: request.op, ...parsed.data }
         : null;
     }
     case "bindings.create":
     case "bindings.update": {
-      const parsed = connectorBindingAnswerReaderSchema.safeParse(body);
+      const parsed = connectorBindingDetailsAnswerReaderSchema.safeParse(body);
       return parsed.success &&
         parsed.data.binding.id === request.binding.id &&
         sameBot(parsed.data.binding, request.binding)
         ? request.op === "bindings.create"
           ? { op: "bindings.create", binding: parsed.data.binding }
           : { op: "bindings.update", binding: parsed.data.binding }
+        : null;
+    }
+    case "bindings.state": {
+      const parsed = connectorBindingDetailsAnswerReaderSchema.safeParse(body);
+      return parsed.success &&
+        parsed.data.binding.id === request.write.bindingId &&
+        parsed.data.binding.paused === request.write.paused &&
+        sameBot(parsed.data.binding, request.write)
+        ? { op: request.op, binding: parsed.data.binding }
         : null;
     }
     case "bindings.remove":
@@ -453,6 +734,51 @@ function answerOf(
       const parsed = botTelegramClaimAnswerReaderSchema.safeParse(body);
       return parsed.success ? { op: request.op, url: parsed.data.url } : null;
     }
+    case "slack-app.get":
+    case "slack-app.connect":
+    case "slack-app.disconnect": {
+      const parsed = slackAppResponseReaderSchema.safeParse(body);
+      return parsed.success
+        ? { op: request.op, slackApp: parsed.data.slackApp }
+        : null;
+    }
+    case "mentions.list": {
+      const parsed = connectorMentionsResponseSchema.safeParse(body);
+      if (!parsed.success) return null;
+      const { mentions, gitlabProjects, chatMentions, gitlabConnected } =
+        parsed.data;
+      return new Set(mentions.map((choice) => choice.provider)).size ===
+        mentions.length
+        ? {
+            op: request.op,
+            mentions,
+            gitlabProjects: gitlabProjects ?? null,
+            chatMentions: chatMentions ?? null,
+            gitlabConnected: gitlabConnected ?? null,
+          }
+        : null;
+    }
+    case "mentions.update": {
+      const parsed = mentionAnswer.safeParse(body);
+      return parsed.success && savedMention(request.write, parsed.data.mention)
+        ? { op: request.op, mention: parsed.data.mention }
+        : null;
+    }
+    case "mention-name.get":
+    case "mention-name.update": {
+      const parsed = connectorMentionNameResponseSchema.safeParse(body);
+      if (!parsed.success) return null;
+      if (request.op === "mention-name.get")
+        return { op: request.op, name: parsed.data };
+      return parsed.data.mentionName === request.write.mentionName &&
+        !parsed.data.followsDisplayName
+        ? { op: request.op, name: parsed.data }
+        : null;
+    }
+    case "mention-name.check":
+      return connectorMentionNameCheckResponseSchema.safeParse(body).success
+        ? { op: request.op, available: true }
+        : null;
     case "audience.get":
     case "audience.update": {
       const parsed = connectorBotAudienceResponseReaderSchema.safeParse(body);
@@ -477,6 +803,13 @@ function answerOf(
       const parsed = connectorBotPictureResponseReaderSchema.safeParse(body);
       return parsed.success && parsed.data.pictureId === request.write.pictureId
         ? { op: request.op, picture: parsed.data }
+        : null;
+    }
+    case "usage.list": {
+      const parsed = connectorUsageResponseSchema.safeParse(body);
+      return parsed.success &&
+        parsed.data.environmentId === request.environmentId
+        ? { op: request.op, usage: parsed.data }
         : null;
     }
     case "descriptors.list": {
@@ -504,7 +837,10 @@ function answerOf(
 }
 
 function sameBot(
-  binding: Pick<ConnectorBindingRead, "taskId" | "botOwnerKey" | "botChatId">,
+  binding: Pick<
+    ConnectorBindingDetails,
+    "taskId" | "botOwnerKey" | "botChatId"
+  >,
   bot: ConnectorBotKey,
 ): boolean {
   return (
@@ -527,6 +863,21 @@ function conflictOf(
   request: BotConnectorSettingsRequest,
   body: unknown,
 ): BotConnectorSettingsFailure {
+  if (
+    request.op === "mention-name.update" ||
+    request.op === "mention-name.check"
+  ) {
+    if (
+      z.object({ code: z.literal(CONNECTOR_MENTION_CONFLICT) }).safeParse(body)
+        .success
+    )
+      return { kind: "mention_taken" };
+    if (
+      z.object({ code: z.literal(CONNECTOR_MENTION_STALE) }).safeParse(body)
+        .success
+    )
+      return { kind: "stale" };
+  }
   if (staleBodySchema.safeParse(body).success) return { kind: "stale" };
   if (notConnectedBodySchema.safeParse(body).success) {
     return { kind: "not_connected" };
@@ -600,10 +951,11 @@ export async function botConnectorSettingsViaHttp(
   transport: EnvironmentTransport,
   request: BotConnectorSettingsRequest,
 ): Promise<BotConnectorSettingsResult> {
-  if (!botConnectorSettingsRequestSchema.safeParse(request).success) {
+  const checked = botConnectorSettingsRequestSchema.safeParse(request);
+  if (!checked.success) {
     return { kind: "unavailable" };
   }
-  const call = routeOf(request);
+  const call = routeOf(checked.data);
   const headers: Record<string, string> =
     proxyToken === null
       ? {}
@@ -611,6 +963,8 @@ export async function botConnectorSettingsViaHttp(
   headers.Authorization = `Bearer ${bearerToken}`;
   headers.Accept = "application/json";
   if (call.body !== null) headers["Content-Type"] = "application/json";
+  if (checked.data.op === "usage.list")
+    headers[CAPABILITIES_HEADER] = CONNECTOR_USAGE_APPEARANCE_CAPABILITY;
   const abort = composeRequestAbort(null, BOT_CONNECTOR_SETTINGS_TIMEOUT_MS);
   let answer: { readonly status: number; readonly text: string | null };
   try {
@@ -630,10 +984,16 @@ export async function botConnectorSettingsViaHttp(
     abort.clear();
   }
   const body = parsedText(answer.text);
+  if (checked.data.op === "slack-app.get" && answer.status === 404) {
+    return {
+      kind: "ok",
+      answer: { op: "slack-app.get", slackApp: { state: "unavailable" } },
+    };
+  }
   if (answer.status < 200 || answer.status >= 300) {
     return failureOf(request, answer.status, body);
   }
-  const parsed = answerOf(request, body);
+  const parsed = answerOf(checked.data, body);
   return parsed === null
     ? { kind: "unavailable" }
     : { kind: "ok", answer: parsed };

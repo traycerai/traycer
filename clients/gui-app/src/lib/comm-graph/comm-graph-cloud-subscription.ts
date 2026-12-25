@@ -74,6 +74,7 @@ export class CommGraphCloudSubscriptionManager {
   private unsupportedRelayHostIds = new Set<string>();
   private relayHostId: string | null = null;
   private relayStatus: CommGraphHostStatus = "connecting";
+  private publishedRelayStatus: CommGraphHostStatus = "connecting";
   private cursor: HostCommunicationGraphCloudFeedCursor | null = null;
   private historyBoundary: number | null = null;
   private historyBoundaryInitialized = false;
@@ -294,6 +295,15 @@ export class CommGraphCloudSubscriptionManager {
 
   isInitialHistoryCaughtUp(): boolean {
     return this.historyCaughtUp;
+  }
+
+  /**
+   * The feed's delivery status as last published, whether or not any origin
+   * host carries it in the snapshot: a task with no known origin hosts still
+   * learns that its last relay was refused.
+   */
+  getPublishedRelayStatus(): CommGraphHostStatus {
+    return this.publishedRelayStatus;
   }
 
   subscribe(listener: () => void): () => void {
@@ -646,11 +656,12 @@ export class CommGraphCloudSubscriptionManager {
     return this.originHostIds;
   }
 
-  /** Whether the published snapshot already reports `status` on these hosts. */
+  /** Whether `status` is already published, for the feed and on these hosts. */
   private publishedStatusIs(status: CommGraphHostStatus): boolean {
     const expected = this.statusHostIds();
     const published = this.snapshot.hosts;
     return (
+      this.publishedRelayStatus === status &&
       published.length === expected.length &&
       published.every(
         (host, index) =>
@@ -716,6 +727,7 @@ export class CommGraphCloudSubscriptionManager {
     if (this.disposed) return;
     this.clearDataCommitTimer();
     this.lastCommitAt = Date.now();
+    this.publishedRelayStatus = this.relayStatus;
     this.snapshot = {
       events: this.events,
       hosts: this.statusHostIds().map((hostId) => ({

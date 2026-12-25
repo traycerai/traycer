@@ -5,6 +5,7 @@ import {
 } from "@traycer/protocol/persistence/chat-transcript/row-projection";
 import { messageIdForBlock } from "@/components/epic-canvas/renderers/chat-tile-jump-logic";
 import { chatTimelineRowKeyForBlock } from "@/components/chat/chat-messages-scroll-helpers";
+import { segmentContainsBlockId } from "@/stores/chats/segment-block-ids";
 import {
   matchingReaderAnchorNodes,
   readerAnchorNodeMatches,
@@ -375,4 +376,175 @@ export function savedReaderAnchorFields(input: {
     ...(readerAnchorFallbacks.length > 0 ? { readerAnchorFallbacks } : {}),
     ...(readerAnchorReading === null ? {} : { readerAnchorReading }),
   };
+}
+
+/** What `others` has of the nearest at or above `items[at]`, else below it. */
+function nearestIn<Item extends { readonly id: string }>(
+  others: ReadonlyArray<Item>,
+  items: ReadonlyArray<Item>,
+  at: number,
+): Item | undefined {
+  const isShared = ({ id }: Item) => others.some((other) => other.id === id);
+  const nearest =
+    items.findLast((item, index) => index <= at && isShared(item)) ??
+    items.find(isShared);
+  return others.find(({ id }) => id === nearest?.id);
+}
+
+/**
+ * A place in the view that draws `shown`, for the view that draws `others`: at
+ * the block being read or the nearest there. `null` if it names no place.
+ */
+export function placeInOtherView(
+  place: SavedChatTabScrollState,
+  shown: ReadonlyArray<ChatMessageModel>,
+  others: ReadonlyArray<ChatMessageModel>,
+): SavedChatTabScrollState | null {
+  const { anchorMessageId, readerAnchorReading: reading } = place;
+  if (anchorMessageId === null)
+    return place.mode === "following-end" ? place : null;
+  const owner = place.anchorRowKey ?? anchorMessageId;
+  const at = shown.findIndex(({ id }) => id === owner);
+  const message = nearestIn(others, shown, at);
+  // A message that is not loaded has one name in both views.
+  if (at === -1 || message === undefined) return place;
+  const isBelow = shown.slice(at + 1).some(({ id }) => id === message.id);
+  // The key of a turn's later part ends in the block it starts with.
+  const read = reading?.blockId ?? anchorMessageId.slice(owner.length + 1);
+  const readAt = shown[at].segments.findIndex((segment) =>
+    segmentContainsBlockId(segment, read),
+  );
+  const block =
+    nearestIn(message.segments, shown[at].segments, readAt) ??
+    message.segments.at(isBelow ? 0 : -1);
+  const key = remapReadingRow(others, message.id, block?.id ?? null, true);
+  const offset = Math.max(place.offset, 0);
+  const above = shown.slice(Math.max(at - 50, 0), at).reverse();
+  return {
+    ...place,
+    anchorMessageId: key,
+    anchorRowKey: message.id,
+    offset,
+    // Focused can still join this row into one above it.
+    readerAnchorFallbacks: above.map(({ id }) => ({ key: id, offset: 0 })),
+    // No row is 0 wide, so the paragraph is looked for at any width.
+    readerAnchorReading: reading && {
+      ...reading,
+      key,
+      offsetInRow: reading.offsetInRow + place.offset - offset,
+      rowWidth: 0,
+    },
+  };
+}
+
+/** Pre-collapse inset from a Courier row's outer top to its message body,
+ *  paired with the visible outer offset captured at the same instant. */
+export interface SavedCourierAnchorBodyInset {
+  readonly key: string;
+  readonly outerOffset: number;
+  readonly insetPx: number;
+}
+
+const COURIER_DIRECT_LINE_SELECTOR =
+  "[data-courier-exchange-line], [data-courier-documents-line], [data-courier-skill-line]";
+
+function resolveCourierLinesOnlyAnchor(
+  rowRoot: Element | null,
+): Element | null {
+  if (rowRoot === null) return null;
+  let firstLine: Element | null = null;
+  for (
+    let child = rowRoot.firstElementChild;
+    child !== null;
+    child = child.nextElementSibling
+  ) {
+    if (child.matches(COURIER_DIRECT_LINE_SELECTOR)) {
+      firstLine ??= child;
+      continue;
+    }
+    if (
+      child.tagName === "SPAN" ||
+      child.hasAttribute("data-legend-list-anchor-skip") ||
+      child.hasAttribute("data-unread-divider")
+    ) {
+      continue;
+    }
+    return null;
+  }
+  return firstLine;
+}
+
+function resolveCourierRowBodyAnchor(row: Element): Element | null {
+  const courierRow = row.matches("[data-courier-row-box]")
+    ? row
+    : row.querySelector("[data-courier-row-box]");
+  if (courierRow === null) return null;
+  return (
+    courierRow.querySelector("[data-courier-bubble-box]") ??
+    courierRow.querySelector("[data-courier-bubble-group]") ??
+    resolveCourierLinesOnlyAnchor(courierRow.querySelector("[data-row-key]"))
+  );
+}
+
+function measureCourierRowBodyInset(
+  list: RenderedRows | null,
+  key: string,
+): number | null {
+  const row = renderedRow(list, key);
+  if (row === null) return null;
+  const body = resolveCourierRowBodyAnchor(row);
+  if (body === null) return null;
+  const rowBox = row.getBoundingClientRect();
+  const bodyBox = body.getBoundingClientRect();
+  if (rowBox.height <= 0 || bodyBox.height <= 0) return null;
+  return bodyBox.top - rowBox.top;
+}
+
+export function captureCourierAnchorBodyInset(input: {
+  readonly courierSkin: boolean;
+  readonly list: RenderedRows | null;
+  readonly mode: ChatTabScrollMode;
+  readonly key: string | null;
+  readonly outerOffset: number;
+}): SavedCourierAnchorBodyInset | null {
+  const { courierSkin, list, mode, key, outerOffset } = input;
+  if (
+    !courierSkin ||
+    mode !== "free-scrolling" ||
+    key === null ||
+    !Number.isFinite(outerOffset)
+  ) {
+    return null;
+  }
+  const insetPx = measureCourierRowBodyInset(list, key);
+  return insetPx === null ? null : { key, outerOffset, insetPx };
+}
+
+export function savedCourierBodyInsetFor(
+  saved: SavedCourierAnchorBodyInset | null,
+  key: string | null,
+  outerOffset: number,
+  wasCollapsedHide: boolean,
+): number | null {
+  return wasCollapsedHide &&
+    saved !== null &&
+    key !== null &&
+    saved.key === key &&
+    saved.outerOffset === outerOffset
+    ? saved.insetPx
+    : null;
+}
+
+export function courierReplayViewOffset(
+  list: RenderedRows | null,
+  key: string,
+  viewOffset: number,
+  savedBodyInset: number | null | undefined,
+): number {
+  if (savedBodyInset === null || savedBodyInset === undefined) {
+    return viewOffset;
+  }
+  const currentBodyInset = measureCourierRowBodyInset(list, key);
+  if (currentBodyInset === null) return viewOffset;
+  return viewOffset + (savedBodyInset - currentBodyInset);
 }

@@ -43,7 +43,9 @@ export function AntigravityAccountScopeBar(props: {
   const { state } = context;
   const pick = useEnvironmentPick();
   const personalHostName = usePersonalHostName();
-  const hostName = pick.kind === "local" ? pick.hostName : personalHostName;
+  const hostName =
+    context.computerName ??
+    (pick.kind === "local" ? pick.hostName : personalHostName);
   const providersList = useProvidersList({
     enabled: true,
     subscribed: true,
@@ -88,6 +90,7 @@ export function AntigravityAccountScopeBar(props: {
           eligibilityControls={
             context.profileEnablementAvailable
               ? {
+                  offered: () => true,
                   pending: context.profileEnablementPending,
                   disabledReason: (profile) =>
                     profileEligibilityToggleDisabledReason(

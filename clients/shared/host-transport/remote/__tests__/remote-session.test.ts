@@ -21,6 +21,7 @@ import { cursorStreamRegistry } from "./cursor-stream-registry";
 import { staticKeyHex } from "../../../test-fixtures/pq-public-keys";
 import { deflateSync } from "fflate";
 import {
+  checkCompatibility,
   defineFallbackMethodDegrade,
   defineFloorAwareVersionedRpcRegistry,
   defineRpcContract,
@@ -56,6 +57,7 @@ import {
   SESSION_CLOSED_FATAL_CODE,
   SESSION_NOT_READY_FATAL_CODE,
   STREAM_CAPABILITY_HOST_CREDENTIAL_PROVISION,
+  STREAM_CAPABILITY_READS_AGAIN_AFTER_SLEEP,
   STREAM_CAPABILITY_CREDENTIAL_UPDATE,
   STREAM_CAPABILITY_MUX_V1,
 } from "@traycer/protocol/framework/stream-ws-protocol";
@@ -81,6 +83,10 @@ import {
   type MuxFrameTypeValue,
   type QosClassValue,
 } from "@traycer/protocol/host-transport/mux";
+import {
+  STATUS_ONLY_FLOOR_MANIFEST,
+  STATUS_ONLY_METHOD,
+} from "@traycer/protocol/host/status-only-floor";
 import { loopbackTunnelOpenForSessionV10 } from "@traycer/protocol/host/loopback-tunnel";
 import {
   isTargetAnswer,
@@ -171,6 +177,7 @@ import {
   RECONNECT_MAX_BACKOFF_MS,
   RECONNECT_STABLE_RESET_MS,
   RESTORE_STALL_LOG_AFTER_MS,
+  RELAY_WAKE_PROBE_TIMEOUT_MS,
   REASSEMBLY_PROGRESS_TIMEOUT_MS,
   SESSION_LIVENESS_PROBE_TIMEOUT_MS,
   SESSION_SILENCE_TIMEOUT_MS,
@@ -926,9 +933,9 @@ describe("RemoteSession client identity", () => {
       };
       const target = { ...mockRemoteHostEntry, hostId: "host-1" };
       const current = accountWideManifestFixtures().current;
-      if (current.size !== 19) {
+      if (current.size !== 18) {
         throw new Error(
-          "the current account-wide host manifest must have 19 methods",
+          "the current account-wide host manifest must have 18 methods",
         );
       }
       if (hostLine.minimumEpoch === 3) {
@@ -1587,6 +1594,46 @@ describe("RemoteSession terminal close notification", () => {
         expect(closedEvents).toBe(1);
         expect(revalidate).not.toHaveBeenCalled();
         expect(relay.errors).toEqual([]);
+      } finally {
+        session.close();
+      }
+    },
+    TEST_BUDGET_MS,
+  );
+
+  it(
+    "reads a 1.5.4 host's refusal as that computer needing the update",
+    async () => {
+      // A 1.5.4 host's own check: its floor against what this client requires.
+      const refusal = checkCompatibility(
+        hostRpcRegistry,
+        STATUS_ONLY_FLOOR_MANIFEST,
+        {
+          [STATUS_ONLY_METHOD]: STATUS_ONLY_FLOOR_MANIFEST[STATUS_ONLY_METHOD],
+        },
+        "host",
+      );
+      if (refusal.ok) throw new Error("expected a 1.5.4 host to refuse");
+      expect(refusal.details.reason).toContain("epic.createTuiAgent");
+      const relay = new FakeRelayHost();
+      relay.decideOpen = () => ({ kind: "fatal", details: refusal.details });
+      const session = buildSession(
+        relay,
+        new MutableBearerLease("valid-token", "user-1"),
+        null,
+      );
+      try {
+        session.start();
+        await vi.waitFor(() => expect(session.isClosed()).toBe(true), WAIT);
+        expect(session.terminalFatal()).toEqual({
+          ...refusal.details,
+          reason:
+            "That computer runs an older Traycer. Update Traycer there to use it from here.",
+          upgradeGuidance: {
+            clientShouldUpgrade: false,
+            hostShouldUpgrade: true,
+          },
+        });
       } finally {
         session.close();
       }
@@ -2920,7 +2967,7 @@ describe("RemoteSession pending unary dispatch provenance", () => {
     async () => {
       const relay = new FakeRelayHost();
       relay.optionalRpcManifest = {
-        "epic.listTasks": { major: 1, minor: 5 },
+        "epic.create": { major: 1, minor: 0 },
       };
       const session = await readySession(relay, null, null);
       try {
@@ -2933,7 +2980,7 @@ describe("RemoteSession pending unary dispatch provenance", () => {
             null,
             undefined,
             false,
-            { method: "epic.listTasks", version: { major: 1, minor: 6 } },
+            { method: "epic.create", version: { major: 1, minor: 1 } },
           )
           .then(
             () => null,
@@ -4412,7 +4459,7 @@ describe("RemoteSession negotiated-manifest publication", () => {
     async () => {
       const relay = new FakeRelayHost();
       relay.optionalRpcManifest = {
-        "epic.listTasks": { major: 1, minor: 5 },
+        "epic.create": { major: 1, minor: 0 },
       };
       const lease = new MutableBearerLease("token", "user-1");
       const session = buildSession(relay, lease, null);
@@ -4422,8 +4469,8 @@ describe("RemoteSession negotiated-manifest publication", () => {
 
         const error: unknown = await session
           .sendUnary("host.status", {}, null, null, null, undefined, false, {
-            method: "epic.listTasks",
-            version: { major: 1, minor: 6 },
+            method: "epic.create",
+            version: { major: 1, minor: 1 },
           })
           .then(
             () => null,
@@ -4449,7 +4496,7 @@ describe("RemoteSession negotiated-manifest publication", () => {
       // what stopped it.
       const relay = new FakeRelayHost();
       relay.optionalRpcManifest = {
-        "epic.listTasks": { major: 1, minor: 6 },
+        "epic.create": { major: 1, minor: 1 },
       };
       const lease = new MutableBearerLease("token", "user-1");
       const session = buildSession(relay, lease, null);
@@ -4459,8 +4506,8 @@ describe("RemoteSession negotiated-manifest publication", () => {
 
         const error: unknown = await session
           .sendUnary("host.status", {}, null, null, null, undefined, false, {
-            method: "epic.listTasks",
-            version: { major: 1, minor: 6 },
+            method: "epic.create",
+            version: { major: 1, minor: 1 },
           })
           .then(
             () => null,
@@ -7360,6 +7407,9 @@ describe("local multiplexed RemoteSession transport", () => {
     let appliedCursor: { authorityEpoch: string; position: number } | null =
       null;
     let subscribeCount = 0;
+    const hostManifest = buildStreamManifest(hostStreamRpcRegistry, {
+      "epic.state.subscribe": [1],
+    });
 
     const session = createProtocolLocalSession({
       ...buildSessionOptions(relay, lease, null),
@@ -7410,13 +7460,12 @@ describe("local multiplexed RemoteSession transport", () => {
           const created = new FakeSocket(
             (data) => {
               if (typeof data === "string") {
-                const open = JSON.parse(data) as { readonly manifest: unknown };
                 queueMicrotask(() =>
                   created.onmessage?.({
                     type: "text",
                     data: JSON.stringify({
                       kind: "openAck",
-                      manifest: open.manifest,
+                      manifest: hostManifest,
                       capabilities: [STREAM_CAPABILITY_MUX_V1],
                       hostCredentialState: null,
                     }),
@@ -7438,6 +7487,7 @@ describe("local multiplexed RemoteSession transport", () => {
               if (message.type !== MuxFrameType.SUBSCRIBE) return;
               const parsed = z
                 .object({
+                  schemaVersion: z.object({ major: z.literal(1) }),
                   params: z.object({
                     resume: z
                       .object({
@@ -8040,6 +8090,281 @@ describe("local multiplexed RemoteSession transport", () => {
       }
     }
   });
+
+  type SleepSeenFirstBy = "the keepalive" | "the wake signal";
+
+  /** Two streams on one local connection, and two minutes of sleep. */
+  async function sleepThrough(
+    seenFirstBy: SleepSeenFirstBy,
+    capabilities: readonly string[],
+  ) {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    const carriers: number[] = [];
+    const subscriptions: number[] = [];
+    const subscribed = Promise.withResolvers<void>();
+    const session = createAdmissionSession(
+      createAdmissionFixture(),
+      new FakeRelayHost(),
+      new MutableBearerLease("token", "user-1"),
+      createAdmissionSocketFactory(
+        (socket, open, carrier) => {
+          carriers.push(carrier);
+          queueMicrotask(() =>
+            socket.onmessage?.({
+              type: "text",
+              data: JSON.stringify({
+                kind: "openAck",
+                manifest: open.manifest,
+                capabilities,
+                hostCredentialState: null,
+              }),
+            }),
+          );
+        },
+        (_socket, message) => {
+          if (message.type === MuxFrameType.SUBSCRIBE) {
+            subscriptions.push(message.streamId);
+            if (subscriptions.length === 2) subscribed.resolve();
+          }
+        },
+        () => undefined,
+      ),
+      async (manifest, identity) => ({
+        frame: {
+          kind: "open",
+          token: "local-host-token",
+          manifest,
+          clientIdentity: identity,
+        },
+        mayWrite: () => true,
+        mayContinue: () => true,
+        mayWriteCredential: () => true,
+        onWritten: () => undefined,
+        onAcknowledged: () => undefined,
+        onEnded: () => undefined,
+        recoverFatal: () => "none",
+      }),
+    );
+    const consumer = new RemoteStreamClient(session);
+    const statuses: string[] = [];
+    const recoveries: string[] = [];
+    const streams = [1, 2].map((cursor) => {
+      const stream = consumer.subscribe("cursor.subscribe", { cursor });
+      stream.onStatusChange((status) => statuses.push(status));
+      return stream;
+    });
+    onTestFinished(() => {
+      for (const stream of streams) stream.close();
+      session.close();
+    });
+
+    session.start();
+    await subscribed.promise;
+    consumer.subscribeAvailabilityRecovered((kind) => recoveries.push(kind));
+    // The wall clock moves on by two minutes and no timer fires.
+    vi.setSystemTime(Date.now() + 120_000);
+    if (seenFirstBy === "the wake signal") session.wake("resume", null);
+    // Past the keepalive's next turn and past the wake probe's deadline.
+    await vi.advanceTimersByTimeAsync(RELAY_WAKE_PROBE_TIMEOUT_MS + 1_000);
+    expect(session.isReady()).toBe(true);
+    return { carriers, subscriptions, statuses, recoveries };
+  }
+
+  it.each<SleepSeenFirstBy>(["the keepalive", "the wake signal"])(
+    "keeps the one connection and its subscriptions through a sleep of the computer, seen first by %s, and has the app read again once",
+    async (seenFirstBy) => {
+      const slept = await sleepThrough(seenFirstBy, [
+        STREAM_CAPABILITY_MUX_V1,
+        STREAM_CAPABILITY_READS_AGAIN_AFTER_SLEEP,
+      ]);
+
+      expect(slept.carriers).toEqual([0]);
+      expect(slept.subscriptions).toHaveLength(2);
+      expect(slept.statuses).not.toContain("reconnecting");
+      expect(slept.statuses).not.toContain("closed");
+      expect(slept.recoveries).toEqual(["reconnect"]);
+    },
+  );
+
+  it.each<SleepSeenFirstBy>(["the keepalive", "the wake signal"])(
+    "connects again through a sleep of the computer, seen first by %s, to a host that reads nothing again by itself",
+    async (seenFirstBy) => {
+      const slept = await sleepThrough(seenFirstBy, [STREAM_CAPABILITY_MUX_V1]);
+
+      expect(slept.carriers).toEqual([0, 1]);
+      expect(slept.subscriptions).toHaveLength(4);
+      expect(slept.recoveries).toEqual(["reconnect"]);
+    },
+  );
+
+  /** An open stream on a local connection whose socket can refuse a message. */
+  async function openLocalStream() {
+    const order: string[] = [];
+    const connection = {
+      mayContinue: true,
+      refusesMessages: false,
+      refusesQuestions: false,
+    };
+    const message = Promise.withResolvers<void>();
+    const factory = createAdmissionSocketFactory(
+      (socket, open) =>
+        queueMicrotask(() =>
+          socket.onmessage?.({
+            type: "text",
+            data: JSON.stringify({
+              kind: "openAck",
+              manifest: open.manifest,
+              capabilities: [STREAM_CAPABILITY_MUX_V1],
+              hostCredentialState: null,
+            }),
+          }),
+        ),
+      (socket, received) => {
+        if (received.type === MuxFrameType.SUBSCRIBE) {
+          if (connection.refusesQuestions) throw new Error("socket is closing");
+          order.push(`question ${JSON.stringify(received.json)}`);
+          const snapshot = encodeMuxFrame({
+            type: MuxFrameType.STREAM_FRAME,
+            streamId: received.streamId,
+            seq: 0,
+            qos: QosClass.INTERACTIVE,
+            chunked: false,
+            chunkFirst: false,
+            chunkLast: false,
+            compressed: false,
+            json: null,
+            binary: encodeMuxMessageBody(
+              { kind: "snapshot", hasBinaryPayload: false },
+              null,
+            ),
+          });
+          queueMicrotask(() =>
+            socket.onmessage?.({ type: "binary", data: snapshot }),
+          );
+        }
+        if (received.type === MuxFrameType.STREAM_FRAME) {
+          if (connection.refusesMessages) throw new Error("socket is closing");
+          order.push("message");
+          message.resolve();
+        }
+      },
+      () => undefined,
+    );
+    const session = createAdmissionSession(
+      createAdmissionFixture(),
+      new FakeRelayHost(),
+      new MutableBearerLease("token", "user-1"),
+      factory,
+      async (manifest, identity) => ({
+        frame: {
+          kind: "open",
+          token: "local-host-token",
+          manifest,
+          clientIdentity: identity,
+        },
+        mayWrite: () => true,
+        mayContinue: () => connection.mayContinue,
+        mayWriteCredential: () => true,
+        onWritten: () => undefined,
+        onAcknowledged: () => undefined,
+        onEnded: () => undefined,
+        recoverFatal: () => "none",
+      }),
+    );
+    const client = new RemoteStreamClient(session);
+    const stream = client.subscribe("cursor.subscribe", { cursor: null });
+    const opened = Promise.withResolvers<void>();
+    const lost = Promise.withResolvers<void>();
+    stream.onServerFrame(() => undefined);
+    stream.onStatusChange((status) => {
+      if (status === "open") opened.resolve();
+      if (status !== "reconnecting") return;
+      order.push("connection lost");
+      lost.resolve();
+    });
+    onTestFinished(() => {
+      stream.close();
+      session.close();
+    });
+    session.start();
+    await opened.promise;
+    order.length = 0;
+    return {
+      order,
+      connection,
+      ask: (cursor: number) => client.subscribe("cursor.subscribe", { cursor }),
+      send: () =>
+        stream.sendClientFrame({ kind: "noop", hasBinaryPayload: false }, null),
+      message: message.promise,
+      lost: lost.promise,
+    };
+  }
+
+  it("writes a stream's message before work its sender had already queued", async () => {
+    const local = await openLocalStream();
+
+    queueMicrotask(() => local.order.push("queued work"));
+    local.send();
+    local.order.push("sender returned");
+    await local.message;
+    await Promise.resolve();
+
+    expect(local.order).toEqual(["message", "sender returned", "queued work"]);
+  });
+
+  it("asks all that one call asks before work it had already queued, in that order", async () => {
+    const local = await openLocalStream();
+
+    queueMicrotask(() => local.order.push("queued work"));
+    local.ask(1);
+    local.send();
+    local.ask(2);
+    local.order.push("sender returned");
+    await Promise.resolve();
+
+    expect(local.order).toEqual([
+      expect.stringContaining('"cursor":1'),
+      "message",
+      expect.stringContaining('"cursor":2'),
+      "sender returned",
+      "queued work",
+    ]);
+  });
+
+  it.each([
+    {
+      name: "the socket refuses the message",
+      stop: { mayContinue: true, refusesMessages: true },
+      send: "message",
+    },
+    {
+      name: "the socket refuses the question that opens another stream",
+      stop: { mayContinue: true, refusesQuestions: true },
+      send: "question",
+    },
+    {
+      name: "the connection may no longer write",
+      stop: { mayContinue: false, refusesMessages: false },
+      send: "message",
+    },
+  ])(
+    "loses the connection once, and only after the sender returned, when $name",
+    async ({ stop, send }) => {
+      const local = await openLocalStream();
+
+      Object.assign(local.connection, stop);
+      if (send === "message") local.send();
+      else local.ask(1);
+      local.order.push("sender returned");
+      await local.lost;
+      await Promise.resolve();
+
+      expect(local.order).toEqual(["sender returned", "connection lost"]);
+    },
+  );
 });
 
 describe("RemoteSession unary idempotency negotiation", () => {

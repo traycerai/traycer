@@ -24,7 +24,7 @@ import {
   usePermissionAllowsQuery,
 } from "@/hooks/auto-mode/use-permission-allows";
 import { useRefetchOnWindowFocus } from "@/hooks/use-refetch-on-window-focus";
-import { useChatSearchTaskTitles } from "@/hooks/chats/use-chat-search-task-titles";
+import { useChatSearchTasks } from "@/hooks/chats/use-chat-search-tasks";
 import { useEffectiveHostId } from "@/hooks/host/use-effective-host-id";
 import { useHostSupportsMethod } from "@/hooks/host/use-host-supports-method";
 import { useRequesterHostId } from "@/hooks/host/use-requester-host-id";
@@ -33,6 +33,7 @@ import { openChatSearchResult } from "@/lib/chat-search/open-chat-search-result"
 import { basenameOfPath } from "@/lib/path";
 import { useRelativeTimestamp } from "@/lib/relative-time";
 import { cn } from "@/lib/utils";
+import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { useSystemTabModalActions } from "@/stores/tabs/use-system-tab-modal";
 
 const REMOVED_NOTE = "Removed. The agent may ask you next time.";
@@ -96,7 +97,7 @@ function AllowedList(props: { readonly hostId: string | null }): ReactNode {
   useEffect(() => {
     if (note !== null) noteRef.current?.focus();
   }, [note]);
-  const taskTitles = useChatSearchTaskTitles();
+  const tasks = useChatSearchTasks();
   const hostId = useRequesterHostId(useHostClient());
   const effectiveHostId = useEffectiveHostId();
   const navigate = useNavigate();
@@ -205,7 +206,7 @@ function AllowedList(props: { readonly hostId: string | null }): ReactNode {
               <ChatAllowRow
                 key={`chat:${allow.requestId}`}
                 allow={allow}
-                taskTitle={taskTitles.get(allow.taskId) ?? null}
+                taskTitle={tasks.get(allow.taskId)?.title ?? null}
                 onOpen={openChat}
                 onNote={setNote}
                 canRemove={canRemove}
@@ -464,6 +465,8 @@ function RuleAllowRow(props: {
   const { allow, onNote } = props;
   const remove = usePermissionAllowRemoveRuleMutation();
   const place = placeLine(allow.place, "Anywhere in this repo");
+  // A synced rule's repo is `<host>/<owner>/<name>`, shown whole; an older host sends no
+  // `synced` and gets no scope note, since it cannot say.
   return (
     <AllowedRowShell
       subject={allow.subject}
@@ -471,9 +474,24 @@ function RuleAllowRow(props: {
       notes={place === null ? [] : [place]}
       allowedAt={allow.allowedAt}
       conversation={
-        <span className="truncate text-ui-sm text-foreground">
-          Every conversation in {basenameOfPath(allow.repo)}
-        </span>
+        <>
+          <TooltipWrapper
+            label={allow.synced === true ? allow.repo : null}
+            side="top"
+            sideOffset={4}
+            align="start"
+          >
+            <span className="truncate text-ui-sm text-foreground">
+              Every conversation in{" "}
+              {allow.synced === true ? allow.repo : basenameOfPath(allow.repo)}
+            </span>
+          </TooltipWrapper>
+          {allow.synced === undefined ? null : (
+            <div className="truncate text-ui-xs text-muted-foreground">
+              {allow.synced ? "On all your computers" : "This computer only"}
+            </div>
+          )}
+        </>
       }
       remove={
         props.canRemove ? (

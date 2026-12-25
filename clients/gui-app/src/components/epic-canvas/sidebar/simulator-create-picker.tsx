@@ -1,4 +1,5 @@
 import { useTaskAwaitingFirstSession } from "@/stores/epics/use-new-task-handoff";
+import { HostPickerRefreshControl } from "@/components/settings/host-scope/host-refresh-buttons";
 import {
   useCallback,
   useEffect,
@@ -35,6 +36,7 @@ import type { HostScopeOption } from "@/components/settings/host-scope/host-scop
 import { isHostSwitcherListInteraction } from "@/components/settings/host-scope/host-switcher-portal";
 import { useHostOptions } from "@/components/settings/host-scope/use-host-options";
 import { useServingLocalHostId } from "@/hooks/browser/use-browser-open-host";
+import { useTaskPanelDrawerClose } from "@/components/task-bots/task-panel/task-panel-drawer-context";
 import { useEpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
 import { useHostNegotiatedMethodVersion } from "@/hooks/host/use-host-negotiated-method-version";
@@ -258,11 +260,15 @@ export function SimulatorCreatePickerBody(props: {
   const instances = useSimulatorInstancesQuery(client, hostId, true);
   const { open } = useSimulatorInstanceOpen(epicId);
   const { openTile } = useEpicTileNavigation();
+  const closeDrawer = useTaskPanelDrawerClose();
   const place = useCallback(
     (ref: SimulatorTileRef) => {
       openTile(tileIntent(ref, { tabId }, "explicit", "direct_ui"), "user");
+      // The phone's drawer gets out of the way even of the simulator already in
+      // front, whose tile does not change.
+      closeDrawer?.();
     },
-    [openTile, tabId],
+    [closeDrawer, openTile, tabId],
   );
   const pick = useCallback(
     (target: SimulatorOpenTarget, instance: PickInstance) => {
@@ -415,6 +421,7 @@ function PickerTopRow(props: {
               recordAccepted(next);
               setOpen(false);
             }}
+            refreshControl={<HostPickerRefreshControl />}
             onDismiss={() => setOpen(false)}
             renderRow={null}
             footer={null}

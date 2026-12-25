@@ -51,7 +51,6 @@ function idleIndicatorState(): NotificationIndicatorState {
     unreadFailure: false,
     unreadNonTerminalFailure: false,
     unreadTerminalFailure: false,
-    pendingFork: false,
     pendingApproval: false,
     pendingInterview: false,
     unreadDone: false,
@@ -62,6 +61,7 @@ function ghostWith(overrides: Partial<HeaderTabDragGhost>): HeaderTabDragGhost {
   return {
     appearance: null,
     indicatorState: idleIndicatorState(),
+    tileCounts: null,
     ...overrides,
   };
 }

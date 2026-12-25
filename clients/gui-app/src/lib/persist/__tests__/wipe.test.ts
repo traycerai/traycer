@@ -1,4 +1,5 @@
 /// <reference types="node" />
+import { installFakeWebLocks } from "../test-support/fake-web-locks";
 import { putAndEnd } from "@/lib/composer/__tests__/ended-image-writes";
 import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -92,7 +93,7 @@ vi.mock("@/lib/appearance/appearance-cache", () => ({
 }));
 
 import { clearAllPersistedStores } from "@/lib/persist/wipe";
-import { persistKey } from "@/lib/persist/keys";
+import { persistKey, recordMapStorageKey } from "@/lib/persist/keys";
 import { CURRENT_PERSIST_VERSION } from "@/lib/persist/persist-options";
 import { DEVICE_PREFERENCE_KEYS } from "@/lib/persist/routed-preference-keys";
 import type {
@@ -241,6 +242,8 @@ let sessionStorageMock: Storage;
 let reloadSpy: Mock<() => void>;
 
 beforeEach(() => {
+  const webLocks = installFakeWebLocks();
+  onTestFinished(webLocks.restore);
   drainActiveDesktopPerWindowProjection.mockClear();
   drainDesktopTabsPersistence.mockClear();
   resetTabRecoveryHistory.mockReset();
@@ -279,11 +282,203 @@ afterEach(() => {
 });
 
 describe("clearAllPersistedStores — blanket-prefix sweep", () => {
+  it("clears the durable draft and reloads when the browser has no Web Locks API", async () => {
+    const locks = installFakeWebLocks();
+    onTestFinished(locks.restore);
+    const { phoneDraftLifetimeKey, availablePhoneDraftLifetime } =
+      await import("../phone-draft-journal");
+    const key = recordMapStorageKey(
+      persistKey("composer-drafts-by-task"),
+      "owner",
+    );
+    localStorageMock.setItem(key, "unsent");
+    locks.remove();
+    await clearAllPersistedStores({ hostClear: null });
+    expect(localStorageMock.getItem(key)).toBeNull();
+    expect(localStorageMock.getItem(phoneDraftLifetimeKey)).toEqual(
+      expect.any(String),
+    );
+    expect(availablePhoneDraftLifetime()).toBe(
+      localStorageMock.getItem(phoneDraftLifetimeKey),
+    );
+    expect(reloadSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps a save arriving during Clear behind its sweep without Web Locks", async () => {
+    const locks = installFakeWebLocks();
+    onTestFinished(locks.restore);
+    locks.remove();
+    const { withAccountStorageLock } = await import("../account-storage-lock");
+    const { phoneDraftLifetimeKey } = await import("../phone-draft-journal");
+    const key = persistKey("composer-drafts-by-task");
+    localStorageMock.setItem(key, "before");
+    const active = Promise.withResolvers<void>();
+    const gate = Promise.withResolvers<void>();
+    retireCanvasBrowserStorage.mockImplementationOnce(() => {
+      active.resolve();
+      return gate.promise;
+    });
+    const clearing = clearAllPersistedStores({ hostClear: null });
+    await Promise.race([active.promise, clearing]);
+    const save = withAccountStorageLock(() => {
+      const lifetime = localStorageMock.getItem(phoneDraftLifetimeKey);
+      localStorageMock.setItem(key, "after");
+      return lifetime;
+    });
+    const held = localStorageMock.getItem(key);
+    gate.resolve();
+    await clearing;
+    expect(held).toBe("before");
+    expect(await save).toEqual(expect.any(String));
+    expect(localStorageMock.getItem(key)).toBe("after");
+  });
+
+  it.each(["denied", "quota"])(
+    "leaves the durable draft intact when Clear admission is %s",
+    async (failure) => {
+      const locks = installFakeWebLocks();
+      onTestFinished(locks.restore);
+      const key = recordMapStorageKey(
+        persistKey("composer-drafts-by-task"),
+        "owner",
+      );
+      localStorageMock.setItem(key, "unsent");
+      if (failure === "denied") locks.refuseRequests();
+      if (failure === "quota") {
+        const write = localStorageMock.setItem.bind(localStorageMock);
+        vi.spyOn(localStorageMock, "setItem").mockImplementation(
+          (name, value) => {
+            if (name === persistKey("phone-draft-lifetime"))
+              throw new DOMException("quota", "QuotaExceededError");
+            write(name, value);
+          },
+        );
+      }
+      await expect(
+        clearAllPersistedStores({ hostClear: null }),
+      ).rejects.toThrow();
+      expect(localStorageMock.getItem(key)).toBe("unsent");
+      expect(reloadSpy).not.toHaveBeenCalled();
+    },
+  );
+
+  it("keeps draft storage closed when Clear cannot publish its final token and recovers on the next Clear", async () => {
+    const { phoneDraftLifetimeKey, availablePhoneDraftLifetime } =
+      await import("../phone-draft-journal");
+    const row = recordMapStorageKey(
+      persistKey("composer-drafts-by-task"),
+      "owner",
+    );
+    localStorageMock.setItem(row, "draft before sweep");
+    const write = localStorageMock.setItem.bind(localStorageMock);
+    let refusedFinalToken = false;
+    const refuse = vi
+      .spyOn(localStorageMock, "setItem")
+      .mockImplementation((key, value) => {
+        if (key === phoneDraftLifetimeKey && !value.startsWith("clearing:")) {
+          refusedFinalToken = true;
+          throw new DOMException("quota", "QuotaExceededError");
+        }
+        write(key, value);
+      });
+    await expect(
+      clearAllPersistedStores({ hostClear: null }),
+    ).rejects.toThrow();
+    expect(refusedFinalToken).toBe(true);
+    expect(reloadSpy).not.toHaveBeenCalled();
+    expect(localStorageMock.getItem(row)).toBeNull();
+    expect(localStorageMock.getItem(phoneDraftLifetimeKey)).toMatch(
+      /^clearing:/,
+    );
+    expect(availablePhoneDraftLifetime()).toBeNull();
+    refuse.mockRestore();
+    await clearAllPersistedStores({ hostClear: null });
+    expect(reloadSpy).toHaveBeenCalledTimes(1);
+    expect(availablePhoneDraftLifetime()).toEqual(expect.any(String));
+    expect(localStorageMock.getItem(row)).toBeNull();
+  });
+
+  it("keeps the pre-Clear writer out even when its pending lock request resumes after the sweep", async () => {
+    const locks = installFakeWebLocks();
+    onTestFinished(locks.restore);
+    const { PhoneDraftJournal, phoneDraftChange, phoneDraftRowKey } =
+      await import("../phone-draft-journal");
+    const name = persistKey("composer-drafts-by-task");
+    const owner = "owner";
+    const key = "@owner/epic:chat";
+    const address = phoneDraftRowKey(name, owner, "drafts", key);
+    const journal = new PhoneDraftJournal({
+      local: localStorageMock,
+      name,
+      owner,
+      fields: ["drafts"],
+      refresh: () => undefined,
+      admitted: () => true,
+    });
+    const row = JSON.stringify({
+      state: { drafts: { [key]: { draftId: "prior", content: "old bytes" } } },
+    });
+    const change = phoneDraftChange({ field: "drafts", key }, row, null, null);
+    journal.stage([change]);
+    await clearAllPersistedStores({ hostClear: null });
+    journal.flush();
+    await navigator.locks.request(
+      "traycer-account-retirement",
+      () => undefined,
+    );
+    expect(() => journal.stage([change])).toThrow();
+    expect(localStorageMock.getItem(address)).toBeNull();
+    expect(
+      snapshotKeys(localStorageMock).some((k) =>
+        localStorageMock.getItem(k)?.includes("old bytes"),
+      ),
+    ).toBe(false);
+    const fresh = new PhoneDraftJournal({
+      local: localStorageMock,
+      name,
+      owner,
+      fields: ["drafts"],
+      refresh: () => undefined,
+      admitted: () => true,
+    });
+    const next = JSON.stringify({
+      state: {
+        drafts: { [key]: { draftId: "current", content: "new bytes" } },
+      },
+    });
+    fresh.stage([phoneDraftChange({ field: "drafts", key }, next, null, null)]);
+    fresh.flush();
+    await navigator.locks.request(
+      "traycer-account-retirement",
+      () => undefined,
+    );
+    expect(localStorageMock.getItem(address)).toBe(next);
+  });
+
   it("removes only `traycer-gui-app:`-boundary keys from BOTH storages; auth + unrelated + `traycer-gui-appX` survive", async () => {
+    for (const owner of ["a", "b"]) {
+      for (const record of [
+        "composer-drafts-by-task",
+        "new-conversation-drafts",
+      ]) {
+        localStorageMock.setItem(
+          recordMapStorageKey(
+            recordMapStorageKey(persistKey(record), owner),
+            JSON.stringify(["drafts", "row"]),
+          ),
+          "{}",
+        );
+      }
+    }
     await clearAllPersistedStores({ hostClear: null });
 
     expect(snapshotKeys(localStorageMock)).toEqual(
-      ["traycer.token", "some-unrelated-key", "traycer-gui-appX:foo"].sort(),
+      [
+        "traycer.token",
+        "some-unrelated-key",
+        "traycer-gui-appX:foo",
+        persistKey("phone-draft-lifetime"),
+      ].sort(),
     );
     expect(localStorageMock.getItem(SKELETON_RESUME_PRESENT_KEY)).toBeNull();
     expect(snapshotKeys(sessionStorageMock)).toEqual(

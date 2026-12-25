@@ -150,7 +150,8 @@ export interface HostRequestDispatchOptions {
   readonly signal: AbortSignal | undefined;
   /** Cancels dispatch and transport retries, including work queued in FIFO. */
   readonly dispatchSignal?: AbortSignal;
-  /** Local queue isolation for a manual retry of a stalled chat copy. */
+  /** Local queue isolation for a stalled copy retry or one clone's settings
+   * reads. Applies only to allowlisted `latest` reads and stays off the wire. */
   readonly copyReadRetryId?: string | undefined;
 }
 
@@ -656,9 +657,8 @@ export class HostClient<
    * expressible at all now.
    *
    * Delivery is coalesced per host both in the current microtask and across a
-   * short time window. Independent consumer wirings have independent recovery
-   * cooldowns, so their reports can otherwise arrive as a staggered burst.
-   * Coalesced reports sweep as the widest kind among them: a reconnect wins.
+   * short time window. Streams can reconnect at different times after the
+   * same outage. A reconnect takes precedence over a stall in the batch.
    */
   notifyHostAvailabilityRecovered(
     hostId: string,

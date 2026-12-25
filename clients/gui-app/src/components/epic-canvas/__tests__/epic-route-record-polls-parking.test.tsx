@@ -59,7 +59,6 @@ import {
   __setAgentActivityPlaneAnsweringForTests,
 } from "@/stores/agent-activity-store";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
-import { INERT_ROOT_STATE_PORT } from "@/stores/epics/open-epic/test-support/root-state-port-fixture";
 import {
   answeringWorkspaceContext,
   createLaneSessionDriver,
@@ -126,13 +125,6 @@ const RECORD_POLL_INTERVAL_MS = 20_000;
 const BODY_PROPS: EpicRouteSessionBodyProps = {
   epicId: EPIC_ID,
   tabId: TAB_ID,
-  active: false,
-  focusedAt: 123,
-  focusArtifactId: undefined,
-  focusAgentPublicId: undefined,
-  focusThreadId: undefined,
-  focusPaneId: undefined,
-  focusTileInstanceId: undefined,
 };
 
 interface RecordChannelFixture {
@@ -215,12 +207,6 @@ function buildParkableSession(): ParkableSession {
   return {
     handle: {
       ...base,
-      get doc() {
-        return base.doc;
-      },
-      get awareness() {
-        return base.awareness;
-      },
       get store() {
         return base.store;
       },
@@ -229,7 +215,6 @@ function buildParkableSession(): ParkableSession {
         realDispose();
       },
       hotArtifactRoomIdsForTests: () => [],
-      ...INERT_ROOT_STATE_PORT,
     },
     get disposed() {
       return disposed;

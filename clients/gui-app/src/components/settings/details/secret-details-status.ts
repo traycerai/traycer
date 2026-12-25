@@ -1,17 +1,20 @@
-import type { ResponseOfMethod } from "@traycer-clients/shared/host-transport/host-messenger";
-import type { EnvironmentHostListResponseV12 } from "@traycer/protocol/host/environment/contracts";
+import { CancelledError } from "@tanstack/react-query";
+import type {
+  ListedSecretRemoval,
+  SecretsList,
+} from "@traycer-clients/shared/environment/configuration-secrets";
+import type { EnvironmentHostSummaries } from "@traycer-clients/shared/environment/configuration-hosts";
 import { environmentCloudQuery } from "@/hooks/environment/use-environment-cloud";
 import { removalLabel } from "@/components/settings/details/details-copy";
 import { hostListEnvironmentId } from "@/hooks/environment/environment-host-list-key";
-import type { HostRpcRegistry } from "@/lib/host";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import type {
-  EnvironmentSecretRemoval,
-  EnvironmentSecretRemovalV12,
-} from "@traycer/protocol/host/environment-schemas";
+import type { EnvironmentSecretRemoval } from "@traycer/protocol/host/environment-schemas";
 import {
   failedHostsText,
+  namedWaitingHosts,
+  removalHostCounts,
   removalWithFailures,
+  type RemovalTarget,
 } from "@/components/settings/secrets/secret-removal-lines";
 import type {
   DetailsHostStatus,
@@ -21,10 +24,7 @@ import type {
   DetailsSubject,
 } from "@/lib/settings-details-entry";
 
-type SecretsList = ResponseOfMethod<
-  HostRpcRegistry,
-  "environment.secrets.list"
->;
+const UNNAMED_HOST = "a host";
 
 const FAILED_STATES = new Set(["failed", "not_applied"]);
 
@@ -53,37 +53,30 @@ export function secretsHostSummary(
  * A removal still under way: its outcome, then a host that couldn't delete
  * its copy ("Cleanup requested · dev-box couldn't delete its copy"), else
  * which hosts still hold one ("Cleanup requested · waiting for dev-box"). A
- * host the removal names by id only takes its name from the page's host rows.
+ * host the removal names by id only takes its name from the page's host rows,
+ * and one it doesn't name is "a host".
  */
 export function pendingRemovalSummary(
-  removal: EnvironmentSecretRemovalV12,
+  removal: ListedSecretRemoval,
   hosts: readonly DetailsHostStatus[],
 ): string {
-  const nameOf = (target: EnvironmentSecretRemovalV12["targets"][number]) =>
+  const nameOf = (target: RemovalTarget) =>
     target.hostName ??
     hosts.find((host) => host.hostId === target.hostId)?.name ??
-    "a host";
+    UNNAMED_HOST;
   const label = removalLabel(removal.outcome);
   const failed = failedHostsText(removal, nameOf);
   if (failed !== null) return `${label} · ${failed}`;
-  const waiting = removal.targets.filter(
-    (target) => target.target === "host" && target.state === "requested",
-  );
-  if (waiting.length > 1)
-    return `${label} · waiting for ${waiting.length} hosts`;
-  if (waiting.length === 0) return label;
-  return `${label} · waiting for ${nameOf(waiting[0])}`;
+  const { waiting } = removalHostCounts(removal);
+  if (waiting > 1) return `${label} · waiting for ${waiting} hosts`;
+  if (waiting === 0) return label;
+  const host = namedWaitingHosts(removal).at(0);
+  return `${label} · waiting for ${host === undefined ? UNNAMED_HOST : nameOf(host)}`;
 }
 
-/**
- * How far a removal has got, counted in hosts: the broker's own slots are
- * copies of the secret the person never sees, and counting them made a
- * removal look further behind than it was.
- */
-function hostsRemovedLine(removal: EnvironmentSecretRemovalV12): string {
-  const removed = removal.targets.filter(
-    (target) => target.target === "host" && target.state === "confirmed",
-  ).length;
+/** How far a removal has got, counted in hosts. */
+function hostsRemovedLine(removal: ListedSecretRemoval): string {
+  const { removed } = removalHostCounts(removal);
   return removed === 1
     ? "Removed from 1 host"
     : `Removed from ${removed} hosts`;
@@ -146,15 +139,15 @@ function secretInventory(
  */
 function newestRemoval(
   read: EnvironmentSecretRemoval | null,
-  listed: EnvironmentSecretRemovalV12 | null,
-): EnvironmentSecretRemovalV12 | null {
+  listed: ListedSecretRemoval | null,
+): ListedSecretRemoval | null {
   const newest = read ?? listed;
   return newest === null ? null : removalWithFailures(newest, listed);
 }
 
 /** One secret's "Now": Set, or how far its removal reached. */
 function singleSecretSummary(
-  removal: EnvironmentSecretRemovalV12 | null,
+  removal: ListedSecretRemoval | null,
   hosts: readonly DetailsHostStatus[],
 ): string {
   if (removal === null) return "Set";
@@ -213,26 +206,38 @@ async function singleSecretDetails(
  * `staleTime: 0` keeps the read itself. Every open asks authn again, as
  * the direct call did, so the answer is as fresh and as authorized as before;
  * the cache holds the result, never a licence to skip the request.
+ *
+ * It shares a read the page already has out. A refresh that replaces that read
+ * cancels it here, and the replacement is joined instead: let through, the
+ * cancel would leave Details loading, since TanStack takes it for its own.
  */
 async function readSecretsList(
   environmentId: string,
   context: DetailsProviderContext,
 ): Promise<SecretsList> {
   const viewerId = useAuthStore.getState().contextMetadata?.userId ?? "";
-  // `environmentCloud` is the sign-in of the viewer the key already names.
-  // eslint-disable-next-line @tanstack/query/exhaustive-deps
-  return context.queryClient.fetchQuery({
-    ...environmentCloudQuery(
-      "environment.secrets.list",
-      { environmentId },
-      viewerId,
-      [],
-    ),
-    queryFn: () =>
-      context.environmentCloud("environment.secrets.list", { environmentId }),
-    staleTime: 0,
-    retry: false,
-  });
+  for (;;) {
+    try {
+      // `environmentCloud` is the sign-in of the viewer the key already names.
+      // eslint-disable-next-line @tanstack/query/exhaustive-deps
+      return await context.queryClient.fetchQuery({
+        ...environmentCloudQuery(
+          "environment.secrets.list",
+          { environmentId },
+          viewerId,
+          [],
+        ),
+        queryFn: () =>
+          context.environmentCloud("environment.secrets.list", {
+            environmentId,
+          }),
+        staleTime: 0,
+        retry: false,
+      });
+    } catch (error) {
+      if (!(error instanceof CancelledError)) throw error;
+    }
+  }
 }
 
 /**
@@ -245,7 +250,7 @@ function cachedSandboxIds(
 ): ReadonlySet<string> | null {
   const viewerId = useAuthStore.getState().contextMetadata?.userId ?? "";
   const list = context.queryClient
-    .getQueriesData<EnvironmentHostListResponseV12>({
+    .getQueriesData<EnvironmentHostSummaries>({
       predicate: (query) =>
         hostListEnvironmentId(query.queryKey) === environmentId &&
         query.queryKey.at(-1) === viewerId,

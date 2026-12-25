@@ -128,6 +128,7 @@ function Row(props: { readonly item?: HostListItem }) {
       item={props.item ?? hostItem("auto", "sandbox")}
       mutation={mutation}
       writable={writable}
+      facts={null}
       className=""
     />
   );
@@ -328,7 +329,7 @@ describe("HostAutoUpdateRow sandbox routing", () => {
     expect(sandboxWrite).not.toHaveBeenCalled();
   });
 
-  it("invalidates both the captured host list and sandbox list after a policy write", async () => {
+  it("invalidates the captured host list, the sandbox list and the environment host lists after a policy write", async () => {
     const sandboxWrite = vi.fn<IRunnerHost["updateSandboxVersionPolicy"]>(() =>
       Promise.resolve({
         kind: "ok",
@@ -356,7 +357,12 @@ describe("HostAutoUpdateRow sandbox routing", () => {
     fireEvent.click(screen.getByRole("switch"));
 
     await vi.waitFor(() => expect(sandboxWrite).toHaveBeenCalledTimes(1));
-    await vi.waitFor(() => expect(invalidateQueries).toHaveBeenCalledTimes(2));
+    await vi.waitFor(() => expect(invalidateQueries).toHaveBeenCalledTimes(3));
+    // The environment host lists the Hosts page reads its version line from.
+    const hostListRefresh = invalidateQueries.mock.calls.find(
+      ([filters]) => typeof filters?.predicate === "function",
+    );
+    expect(hostListRefresh?.[1]).toEqual({ cancelRefetch: true });
     expect(invalidateQueries).toHaveBeenCalledWith({
       queryKey: authQueryKeys.registeredHosts(capturedAuth, "user-1"),
     });
@@ -474,6 +480,7 @@ describe("HostAutoUpdateRow sandbox routing", () => {
             item={query.data}
             mutation={mutation}
             writable={writable}
+            facts={null}
             className=""
           />
         </>

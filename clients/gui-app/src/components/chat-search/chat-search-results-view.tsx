@@ -1,5 +1,5 @@
 /**
- * The result list of the global chat search dialog:
+ * The result list of an agent search, in the global dialog and in History:
  * title matches under "Agents", a divider labelled "matches
  * in messages", then message matches grouped by chat.
  *
@@ -29,11 +29,13 @@ import { Button } from "@/components/ui/button";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import {
   chatSearchGroupKey,
+  chatSearchLineageLabel,
   chatSearchRoleLabels,
   chatSearchSnippetWindow,
   formatMatchCount,
   highlightSegments,
   type ChatSearchMergedResults,
+  type ChatSearchTask,
 } from "@/lib/chat-search/chat-search-results";
 import type {
   ChatSearchLoadMoreError,
@@ -43,7 +45,12 @@ import { useRegisteredEpicTitle } from "@/lib/epic-selectors";
 import { useRelativeTimestamp } from "@/lib/relative-time";
 import { cn } from "@/lib/utils";
 import { useChatSearchNavProps } from "@/components/chat-search/chat-search-keyboard-nav";
-import { OpenTaskChatMark } from "@/components/task-bots/task-chat-mark-icon";
+import { ChatSearchWaitNote } from "@/components/chat-search/chat-search-wait-note";
+import { ChatSearchLineageMark } from "@/components/chat-search/chat-search-lineage-mark";
+import { taskBadgeColor } from "@/components/layout/tabs/side-strip/task-list-grouping";
+import { TRACY_ENTRY_LABEL } from "@/components/layout/tabs/use-tracy-entry";
+import { useIsAssistantTask } from "@/hooks/epic/use-is-assistant-task";
+import { FactoryBadge } from "@/components/task-bots/factory-badge";
 import { chatTitleKindForTask } from "@/lib/bots-in-tasks/chat-title-kind-for-task";
 import { displayTitle } from "@/lib/display-title";
 
@@ -72,6 +79,8 @@ export interface ChatSearchResultsViewProps {
    * the failure with a retry in place of the continuation it could not load.
    */
   readonly loadMoreError: ChatSearchLoadMoreError | null;
+  /** Nothing was found, and the host is still reading messages in. */
+  readonly indexing: boolean;
   /**
    * The query is long enough for the host to search message text. Below that
    * only titles are searched, and an empty message section says nothing.
@@ -82,15 +91,16 @@ export interface ChatSearchResultsViewProps {
   readonly onShowMoreMessages: (cursor: string) => void;
   readonly renderExpansion: (target: ChatSearchExpansionTarget) => ReactNode;
   /**
-   * Task names by epic id from a source that covers tasks this window has not
+   * Tasks by epic id from a source that covers tasks this window has not
    * opened (the account's task list). A task open in this window uses its live
    * registered title instead.
    */
-  readonly taskTitles: ReadonlyMap<string, string>;
+  readonly tasks: ReadonlyMap<string, ChatSearchTask>;
 }
 
 export function ChatSearchResultsView(props: ChatSearchResultsViewProps) {
   const {
+    indexing,
     loadMoreError,
     loadingMore,
     messagesSearched,
@@ -99,7 +109,7 @@ export function ChatSearchResultsView(props: ChatSearchResultsViewProps) {
     onShowMoreMessages,
     renderExpansion,
     results,
-    taskTitles,
+    tasks,
   } = props;
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(
     () => new Set(),
@@ -134,7 +144,9 @@ export function ChatSearchResultsView(props: ChatSearchResultsViewProps) {
     <div className="flex flex-col pb-2">
       {exhausted ? (
         <p className="px-3 py-6 text-center text-ui-sm text-muted-foreground">
-          No agents match.
+          {indexing
+            ? "No agents match yet. Some messages are still being added to search."
+            : "No agents match."}
         </p>
       ) : null}
 
@@ -154,7 +166,7 @@ export function ChatSearchResultsView(props: ChatSearchResultsViewProps) {
                   onOpen={onOpen}
                   onToggleExpanded={() => toggleExpanded(key)}
                   renderExpansion={renderExpansion}
-                  taskTitle={taskTitles.get(match.epicId) ?? null}
+                  task={tasks.get(match.epicId) ?? null}
                 />
               );
             })}
@@ -189,7 +201,7 @@ export function ChatSearchResultsView(props: ChatSearchResultsViewProps) {
                   onOpen={onOpen}
                   onToggleExpanded={() => toggleExpanded(key)}
                   renderExpansion={renderExpansion}
-                  taskTitle={taskTitles.get(match.epicId) ?? null}
+                  task={tasks.get(match.epicId) ?? null}
                   variant="full"
                 />
               );
@@ -211,13 +223,14 @@ export function ChatSearchResultsView(props: ChatSearchResultsViewProps) {
         </p>
       ) : null}
       {loadingMore ? (
-        <div className="flex justify-center py-2">
+        <div className="flex items-center justify-center gap-2 py-2">
           <AgentSpinningDots
             className={undefined}
             tone="muted"
             testId={undefined}
             variant={undefined}
           />
+          <ChatSearchWaitNote failing={false} brief={null} />
         </div>
       ) : null}
     </div>
@@ -230,20 +243,14 @@ interface RowProps<Match> {
   readonly onOpen: (target: ChatSearchOpenTarget) => void;
   readonly onToggleExpanded: () => void;
   readonly renderExpansion: (target: ChatSearchExpansionTarget) => ReactNode;
-  /** The task list's name for this result's task, when it has one. */
-  readonly taskTitle: string | null;
+  /** The task list's row for this result's task, when it has one. */
+  readonly task: ChatSearchTask | null;
 }
 
 function ChatMatchRow(props: RowProps<ChatSearchChatMatch>) {
   const navProps = useChatSearchNavProps();
-  const {
-    expanded,
-    match,
-    onOpen,
-    onToggleExpanded,
-    renderExpansion,
-    taskTitle,
-  } = props;
+  const { expanded, match, onOpen, onToggleExpanded, renderExpansion, task } =
+    props;
   const title = displayChatTitle(match.title, match.epicId, match.chatId);
   const expansionId = useId();
   const onKeyDown = useDisclosureKeys(
@@ -268,18 +275,7 @@ function ChatMatchRow(props: RowProps<ChatSearchChatMatch>) {
           }
         >
           <span className="flex max-w-full min-w-0 items-center gap-1.5 text-foreground">
-            <OpenTaskChatMark
-              epicId={match.epicId}
-              chat={{
-                chatId: match.chatId,
-                ownerUserId:
-                  match.ownerUserId.length > 0 ? match.ownerUserId : null,
-                hostId: null,
-              }}
-              className="size-3.5"
-              mascotSize={14}
-              fallback={null}
-            />
+            <ChatSearchLineageMark match={match} />
             <span className="min-w-0 truncate font-medium">
               <ChatSearchHighlightedText
                 text={title}
@@ -288,7 +284,7 @@ function ChatMatchRow(props: RowProps<ChatSearchChatMatch>) {
             </span>
           </span>
           <RowMeta>
-            <TaskLabel epicId={match.epicId} listedTitle={taskTitle} />
+            <TaskLabel epicId={match.epicId} listed={task} />
             <ChatSearchResultTime at={match.updatedAt} />
             {match.lifecycleState === "archived" ? <span>archived</span> : null}
           </RowMeta>
@@ -337,8 +333,8 @@ export interface ChatSearchMessageMatchRowProps {
   readonly onOpen: (target: ChatSearchOpenTarget) => void;
   readonly onToggleExpanded: () => void;
   readonly renderExpansion: (target: ChatSearchExpansionTarget) => ReactNode;
-  /** The task list's name for this result's task, when it has one. */
-  readonly taskTitle: string | null;
+  /** The task list's row for this result's task, when it has one. */
+  readonly task: ChatSearchTask | null;
   readonly variant: ChatSearchRowVariant;
 }
 
@@ -350,7 +346,7 @@ export function MessageMatchRow(props: ChatSearchMessageMatchRowProps) {
     onOpen,
     onToggleExpanded,
     renderExpansion,
-    taskTitle,
+    task,
     variant,
   } = props;
   const expansionId = useId();
@@ -359,6 +355,8 @@ export function MessageMatchRow(props: ChatSearchMessageMatchRowProps) {
     onToggleExpanded,
     match.matchCount > 1,
   );
+  const opens = `Open agent ${displayChatTitle(match.title, match.epicId, match.chatId)} at its best match`;
+  const lineage = chatSearchLineageLabel(match.mark);
   return (
     <li
       className={cn(
@@ -374,7 +372,7 @@ export function MessageMatchRow(props: ChatSearchMessageMatchRowProps) {
           {...navProps}
           onKeyDown={onKeyDown}
           className={ROW_BUTTON_CLASS}
-          aria-label={`Open agent ${displayChatTitle(match.title, match.epicId, match.chatId)} at its best match`}
+          aria-label={lineage === null ? opens : `${opens}. ${lineage}`}
           onClick={() =>
             onOpen({
               epicId: match.epicId,
@@ -384,18 +382,7 @@ export function MessageMatchRow(props: ChatSearchMessageMatchRowProps) {
           }
         >
           <span className="flex max-w-full min-w-0 items-center gap-1.5 text-foreground">
-            <OpenTaskChatMark
-              epicId={match.epicId}
-              chat={{
-                chatId: match.chatId,
-                ownerUserId:
-                  match.ownerUserId.length > 0 ? match.ownerUserId : null,
-                hostId: null,
-              }}
-              className="size-3.5"
-              mascotSize={14}
-              fallback={null}
-            />
+            <ChatSearchLineageMark match={match} />
             <span
               className={cn(
                 "min-w-0 truncate",
@@ -407,7 +394,7 @@ export function MessageMatchRow(props: ChatSearchMessageMatchRowProps) {
           </span>
           {variant === "full" ? (
             <RowMeta>
-              <TaskLabel epicId={match.epicId} listedTitle={taskTitle} />
+              <TaskLabel epicId={match.epicId} listed={task} />
             </RowMeta>
           ) : null}
         </button>
@@ -642,26 +629,24 @@ function ExpandToggle(props: {
 }
 
 /**
- * A page that ranked matches but showed none of them: every one belonged to a
- * task this requester cannot read. The section's continuation control sits
- * right below, because the next page may well have one they can.
+ * A section that has found nothing over many pages and is not finished
+ * (`chatSearchUnfinishedCursor`). Its continuation control sits right below.
  */
 function EmptyPageNote() {
   return (
     <p className="px-3 py-1 text-ui-xs text-muted-foreground">
-      No matches on this page.
+      Nothing found so far.
     </p>
   );
 }
 
 /**
  * Which sections are drawn. A section is drawn whenever it has rows OR a
- * cursor OR a failed page. Since access is resolved after ranking and paging,
- * a page whose every match was in a task the requester cannot read comes back
- * EMPTY with a cursor still set, and the accessible match sits on the next
- * page - so a section gated on rows alone buries a reachable result
- * permanently. `exhausted` is the terminal answer, and only then: nothing on
- * screen and nowhere left to page to.
+ * cursor OR a failed page. A page the host ran out of time on comes back EMPTY
+ * with a cursor still set, and a match may sit on the next one - so a section
+ * gated on rows alone buries a reachable result permanently. `exhausted` is
+ * the terminal answer, and only then: nothing on screen and nowhere left to
+ * page to.
  */
 function sectionsOf(
   results: ChatSearchMergedResults,
@@ -761,16 +746,31 @@ export function ChatSearchResultTime(props: { readonly at: number }) {
 
 /**
  * A result's task name: the live registered title while the task is open in
- * this window, else the account task list's title, else nothing.
+ * this window, else the account task list's title, else nothing. A factory
+ * wears its tile before it.
  */
 function TaskLabel(props: {
   readonly epicId: string;
-  readonly listedTitle: string | null;
+  readonly listed: ChatSearchTask | null;
 }) {
+  const { listed } = props;
   const registered = useRegisteredEpicTitle(props.epicId);
-  const title = registered ?? props.listedTitle;
+  // The task list leaves Tracy's task out, so its name comes from its id.
+  const tracy = useIsAssistantTask(props.epicId) ? TRACY_ENTRY_LABEL : null;
+  const title = tracy ?? registered ?? listed?.title ?? null;
   if (title === null || title.length === 0) return null;
-  return <span className="max-w-full truncate">{title}</span>;
+  if (listed?.kind !== "factory") {
+    return <span className="max-w-full truncate">{title}</span>;
+  }
+  return (
+    <span className="inline-flex max-w-full min-w-0 items-center gap-1">
+      <FactoryBadge
+        color={taskBadgeColor(listed.appearance)}
+        className="size-3.5"
+      />
+      <span className="min-w-0 truncate">{title}</span>
+    </span>
+  );
 }
 
 export function ChatSearchHighlightedText(props: {

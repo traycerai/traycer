@@ -176,7 +176,7 @@ function TileLabelBody(props: {
   );
   // A thread is named as the desktop's tab names it: "New thread" until a
   // message names it.
-  const threadTitle = useThreadTabTitle(epicId, tile);
+  const threadTitle = useThreadTabTitle(tile);
   const titleGenerationPending = useEpicLiveArtifactTitleGenerating(
     tile.type === "chat" ? tile.id : null,
     epicId,
@@ -248,9 +248,10 @@ function MobileTileIcon(props: {
     <TaskChatTabIcon
       epicId={props.epicId}
       tab={chat}
+      tile={props.tile}
+      thread={null}
       worker={props.worker}
       fallback={props.icon}
-      botStateTile={null}
     />
   );
 }

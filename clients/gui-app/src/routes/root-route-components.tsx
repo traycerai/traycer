@@ -7,7 +7,7 @@ import { HostUnresponsivePrompt } from "@/components/layout/bridges/host-unrespo
 import { HostLifecycleAnalyticsBridge } from "@/components/layout/bridges/host-lifecycle-analytics-bridge";
 import { HostQuitDecisionBridge } from "@/components/layout/bridges/host-quit-decision-bridge";
 import { DesktopDialogHost } from "@/components/layout/dialogs/desktop-dialog-host";
-import { SandboxDetailsDrawerHost } from "@/components/hosts/sandbox-details-drawer";
+import { SandboxPageRequestHost } from "@/components/hosts/sandbox-page-request-host";
 import { HostReadyGate } from "@/components/layout/host-ready-gate";
 import { GATE_BYPASS_PATH_PREFIX } from "@/lib/host/gate-bypass-path";
 import { HostScopeReady } from "@/components/layout/host-readiness-controller";
@@ -46,6 +46,7 @@ import { ClaimedComputerNotifier } from "@/providers/claimed-computer-notifier";
 import { OnboardingPage } from "@/components/onboarding/onboarding-page";
 import { FirstTaskImportBridge } from "@/components/onboarding/first-task-guide";
 import { EnvironmentSheetsHost } from "@/components/settings/move/environment-sheets-host";
+import { TaskMoveDialogHost } from "@/components/task-move/task-move-dialog";
 import { TabDetachOwner } from "@/components/layout/tabs/tab-detach-owner";
 import { AuthLandingPage } from "@/components/auth/auth-landing-page";
 import {
@@ -53,15 +54,13 @@ import {
   type ShellAdmissionRefusal,
 } from "@/hooks/auth/use-shell-local-plane-admission";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import { useOnboardingStore } from "@/stores/onboarding/onboarding-store";
+import { useOnboardingDue } from "@/stores/onboarding/onboarding-store";
 import { VisibleScreenPublisher } from "@/components/layout/bridges/visible-screen-publisher";
 import { standaloneScreenOf } from "@/lib/visible-screen";
 
 export function RootComponent() {
   const authStatus = useAuthStore((state) => state.status);
-  const onboardingCompletedAt = useOnboardingStore(
-    (state) => state.completedAt,
-  );
+  const onboardingDue = useOnboardingDue();
   const isOnboardingRoute = useRouterState({
     select: (state) => state.location.pathname === "/onboarding",
   });
@@ -79,8 +78,7 @@ export function RootComponent() {
   // account-backed setup, so an unverified session has no business starting it
   // (and a user with no stored credentials at all is `signed-out`, never
   // `unverified`, so nobody loses their first-run tour to this).
-  const showOnboarding =
-    authStatus === "signed-in" && onboardingCompletedAt === null;
+  const showOnboarding = authStatus === "signed-in" && onboardingDue;
   // Sign-in and the tour render bare, without the app shell. This is the
   // structural half of renderer admission - `RootLandingPage` decides what the
   // route BODY renders, this decides whether the shell exists around it at all
@@ -119,7 +117,7 @@ export function RootComponent() {
           keeps closed. */}
       <HostUnresponsivePrompt />
       <DesktopDialogHost />
-      <SandboxDetailsDrawerHost />
+      <SandboxPageRequestHost />
       {/* The host quit modal: on every route, signed in or not, so a quit is
           always answered in-window rather than by main's native prompt. */}
       <HostQuitDecisionBridge />
@@ -144,8 +142,8 @@ export function RootComponent() {
 
           It does NOT exist during the first boot surface (`HostRuntimeProvider`
           renders its fallback above `RouterProvider`), so it cannot observe a
-          navigation made there - the boot card's `Open settings` escape hatch
-          is exactly that. That navigation survives anyway because it DECLARES
+          navigation made there - the desktop's "Settings…" command is exactly
+          that. That navigation survives anyway because it DECLARES
           itself in history state and this bridge reads the marker off the
           CURRENT location at hydration; see `startup-navigation-intent.ts`.
           Mounting this earlier is not the fix and was measured to cost more
@@ -214,6 +212,7 @@ export function RootComponent() {
                     the first launch after the update, whatever the window
                     shows. */}
                 <EnvironmentSheetsHost />
+                <TaskMoveDialogHost />
                 {/* Mobile-only full-screen notifications surface (renders null on
                   desktop, where the header bell + popover are used instead). */}
                 <NotificationsMobileSheet />
@@ -262,13 +261,10 @@ export function RootSurface(props: {
   readonly admissionRefusal: ShellAdmissionRefusal | null;
 }) {
   // One quit bridge for every shell, mounted above the split: sign-in and the
-  // tour render without `AppShell`, and a window that never answers the quit's
-  // fresh read leaves Quit asking for the system box. Answering from the live
-  // registry (it holds nothing for a signed-out window, and reports whatever a
-  // mixed window still holds) means the bridge must not be remounted when the
-  // window moves between the shells: a fence it holds across a sign-in or a
-  // sign-out is the same fence. Inside `HostReadyGate`, so a window whose host
-  // is not ready still answers nothing and gets the one box.
+  // tour render without `AppShell`, and keeping a single bridge mounted across
+  // shell transitions preserves its lifecycle readiness and snapshot state
+  // while answering from the live registry (empty when signed out, and
+  // reporting whatever a mixed window still holds). Inside `HostReadyGate`.
   return (
     <>
       <QuitInterceptBridge />

@@ -57,6 +57,7 @@ const POPOVER_CONTENT_LAYOUTS = {
   panel: "gap-0 overflow-hidden rounded-xl p-0",
   strip:
     "w-fit max-w-(--radix-popover-content-available-width) flex-row gap-0.5 rounded-2xl p-1",
+  pill: "w-fit max-w-(--radix-popover-content-available-width) flex-row items-center gap-0.5 rounded-full px-1 py-0.5 shadow-lg pointer-coarse:touch-chrome",
 } as const;
 
 type PopoverContentProps = React.ComponentProps<
@@ -66,8 +67,12 @@ type PopoverContentProps = React.ComponentProps<
     typeof PopoverPrimitive.Portal
   >["container"];
   readonly layout?: keyof typeof POPOVER_CONTENT_LAYOUTS;
-  /** Same theme tokens as label tooltips, for click-open path disclosures. */
-  readonly appearance?: "popover" | "tooltip";
+  /**
+   * `tooltip`: the label tooltips' theme tokens, for click-open path
+   * disclosures. `callout`: iOS's floating selection capsule, frosted over the
+   * page in the active light or dark theme.
+   */
+  readonly appearance?: "popover" | "tooltip" | "callout";
 };
 
 function PopoverContent({
@@ -80,6 +85,7 @@ function PopoverContent({
   layout = "padded",
   appearance = "popover",
   onCloseAutoFocus,
+  onFocusOutside,
   children,
   ...props
 }: PopoverContentProps) {
@@ -132,10 +138,20 @@ function PopoverContent({
           POPOVER_CONTENT_LAYOUTS[layout],
           appearance === "tooltip" &&
             "rounded-md bg-foreground text-background shadow-sm ring-0",
+          appearance === "callout" &&
+            "pointer-coarse:touch-chrome rounded-full bg-popover/95 text-popover-foreground shadow-lg ring-1 ring-foreground/10 supports-backdrop-filter:backdrop-blur-md dark:ring-foreground/15",
           className,
         )}
         onOpenAutoFocus={declineListSearchAutoFocus}
         onCloseAutoFocus={handleCloseAutoFocus}
+        onFocusOutside={(event) => {
+          onFocusOutside?.(event);
+          // A control that turns itself off while focused drops the focus to
+          // the body, and the modal dialog this popover sits in then takes it
+          // onto its own node. The person has not left: Tab cannot land on
+          // that node, and a press on it dismisses as a press outside.
+          if (event.target === portalContainer) event.preventDefault();
+        }}
         {...props}
       >
         <DialogOverlayBoundaryContext.Provider

@@ -13,7 +13,10 @@ const FIXED: SecretAccessFields = {
 describe("secretKeyRowModel", () => {
   it("gives an environment key every action, its audience and limit, and the date it changed", () => {
     const model = secretKeyRowModel({
-      secret: secretRowFixture({ name: "API_KEY", updatedAt: 7 }),
+      secret: {
+        ...secretRowFixture({ name: "API_KEY", updatedAt: 7 }),
+        currentVersionCreatedAt: SAVED_AT,
+      },
       access: {
         accessMode: "environment",
         destinationPatterns: ["api.stripe.com"],
@@ -21,7 +24,6 @@ describe("secretKeyRowModel", () => {
       },
       configurationName: "Personal",
       servers: ["Linear"],
-      currentValueSavedAt: SAVED_AT,
     });
 
     expect(model).toEqual({
@@ -33,14 +35,16 @@ describe("secretKeyRowModel", () => {
 
   it("gives a fixed key Replace and Remove, where it is sent and what uses it, and the date its value was saved", () => {
     const model = secretKeyRowModel({
-      secret: secretRowFixture({
-        destinations: ["router.huggingface.co", "api.stripe.com"],
-        updatedAt: 7,
-      }),
+      secret: {
+        ...secretRowFixture({
+          destinations: ["router.huggingface.co", "api.stripe.com"],
+          updatedAt: 7,
+        }),
+        currentVersionCreatedAt: SAVED_AT,
+      },
       access: FIXED,
       configurationName: "Personal",
       servers: ["A", "B", "C", "D"],
-      currentValueSavedAt: SAVED_AT,
     });
 
     expect(model).toEqual({
@@ -72,14 +76,13 @@ describe("secretKeyRowModel", () => {
         access: FIXED,
         configurationName: "Personal",
         servers,
-        currentValueSavedAt: SAVED_AT,
       });
 
       expect(model.openedLine).toBe(line);
     },
   );
 
-  it("falls back to when the key changed until the current value's date is known, and has nothing to open or replace", () => {
+  it("falls back to when the key changed on a server that doesn't date values, and has nothing to open or replace", () => {
     const model = secretKeyRowModel({
       secret: secretRowFixture({
         destinations: [],
@@ -89,7 +92,6 @@ describe("secretKeyRowModel", () => {
       access: FIXED,
       configurationName: "Personal",
       servers: [],
-      currentValueSavedAt: null,
     });
 
     expect(model).toEqual({
@@ -98,4 +100,31 @@ describe("secretKeyRowModel", () => {
       actions: ["remove"],
     });
   });
+  it.each([
+    {
+      mode: "environment",
+      access: {
+        accessMode: "environment",
+        destinationPatterns: ["api.github.com"],
+        accessRevision: 1,
+      },
+    },
+    { mode: "fixed", access: FIXED },
+  ] as const)(
+    "offers no action on a managed GitHub key in $mode mode",
+    ({ access }) => {
+      const model = secretKeyRowModel({
+        secret: secretRowFixture({
+          name: "GH_TOKEN",
+          kind: "github",
+          currentVersionId: "ver-1",
+        }),
+        access,
+        configurationName: "Personal",
+        servers: [],
+      });
+
+      expect(model.actions).toEqual([]);
+    },
+  );
 });

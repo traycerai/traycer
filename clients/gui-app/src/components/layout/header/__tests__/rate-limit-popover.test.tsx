@@ -1,6 +1,8 @@
 import type { ProviderRateLimits as ProviderRateLimitSnapshot } from "@traycer/protocol/host";
 import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope-store";
 import { useTabsStore } from "@/stores/tabs/store";
+import { setSystemTabModalApi } from "@/stores/tabs/system-tab-modal-bridge";
+import type { OpenSettingsModalOpts } from "@/stores/tabs/system-overlay-types";
 import { PERSONAL_PICK } from "@/lib/settings-environment-pages";
 import {
   afterEach,
@@ -84,7 +86,8 @@ type QueryResult = {
 };
 
 type MockAuthUser = {
-  data: AuthenticatedUser | null;
+  data: AuthenticatedUser | null | undefined;
+  isEnabled?: boolean;
   isPending: boolean;
   isError: boolean;
   isFetching: boolean;
@@ -103,7 +106,12 @@ type MockState = {
     localSignIn?: { readonly needsSignIn: boolean };
   }>;
   results: Record<string, QueryResult>;
-  providersList: { data: { providers: ProviderCliState[] } | undefined };
+  providersList: {
+    data: { providers: ProviderCliState[] } | undefined;
+    isError?: boolean;
+    isFetching?: boolean;
+    refetch?: () => Promise<void>;
+  };
   selectedProviders: { data: { providers: ProviderCliState[] } | undefined };
   traycerUsageFetching: boolean;
   traycerUsageUpdatedAt: Readonly<Record<string, number>>;
@@ -124,7 +132,7 @@ type MockState = {
     ) => void
   >;
   authUser: MockAuthUser;
-  // Last `options` object `RateLimitRefreshAllButton` passed to
+  // Last `options` object `useRateLimitRefreshAll` passed to
   // `useHostQueries`, so a test can assert it reused the real lane options
   // (e.g. `retry: false`) instead of dropping them.
   lastUseHostQueriesOptions: { retry: boolean | undefined } | null;
@@ -241,7 +249,7 @@ vi.mock("@/hooks/host/use-host-provider-rate-limits-query", () => ({
     return mocks.results[resultKey(providerId, profileId)] ?? readyResult(null);
   },
 }));
-// `RateLimitRefreshAllButton` reads each configured httpFetch provider's
+// `useRateLimitRefreshAll` reads each configured httpFetch provider's
 // query state directly (to fold its `isFetching` into the button's own
 // spinner) via the same fixture map every other mocked query hook here uses.
 // Production calls `useHostQueriesWithResponseMap` (not the plain
@@ -384,7 +392,7 @@ vi.mock(
 vi.mock("@/hooks/auth/use-auth-user-query", () => ({
   useAuthUser: () => mocks.authUser,
 }));
-// `useTraycerSubscription` also gates the Traycer tab on this provider row's
+// The popover also gates the Traycer tab on this provider row's
 // `enabled` flag (independent of the host-RPC providers mocked above via
 // `useConfiguredRateLimitProviders`), so it gets its own fixture seam.
 vi.mock("@/hooks/providers/use-providers-list-query", () => ({
@@ -628,7 +636,7 @@ function unauthenticatedAmbientProfile(): ProviderProfile {
 }
 
 /**
- * The `providers.list` row `useTraycerSubscription` reads to gate the
+ * The `providers.list` row the popover reads to gate the
  * synthetic Traycer rail entry: a disabled row drops the tab regardless of
  * subscription eligibility.
  */
@@ -860,7 +868,7 @@ function renderPopover() {
  */
 function renderPopoverWithScope(scope: HostScope, hasExplicitPick: boolean) {
   const client = new QueryClient();
-  const tree = () => (
+  const tree = (currentScope: HostScope) => (
     <QueryClientProvider client={client}>
       <TooltipProvider>
         <Popover open>
@@ -870,20 +878,21 @@ function renderPopoverWithScope(scope: HostScope, hasExplicitPick: boolean) {
             align="end"
             onClose={onClose}
             profileSelection={mocks.profileSelection}
-            scope={scope}
+            scope={currentScope}
             hasExplicitPick={hasExplicitPick}
           />
         </Popover>
       </TooltipProvider>
     </QueryClientProvider>
   );
-  const rendered = render(tree());
+  const rendered = render(tree(scope));
   // The mocked queries are read at render: a test that changes them
   // re-renders to show what the cache would push.
   return {
     ...rendered,
     client,
-    rerenderPopover: () => rendered.rerender(tree()),
+    rerenderPopover: () => rendered.rerender(tree(scope)),
+    switchHost: (next: HostScope) => rendered.rerender(tree(next)),
   };
 }
 
@@ -1162,10 +1171,10 @@ beforeEach(() => {
   useProvidersFocusStore.getState().clearFocusHarnessId();
   useProvidersFocusStore.getState().clearFocusTab();
   // Both are written by the popover's Settings jumps - the reveal request the
-  // rail gear arms for Layout's Status bar group, and the viewed host the
+  // rail gear arms for Customization's Usage and resources group, and the viewed host the
   // per-provider links carry across. Neither is reset by the render, so a
   // leftover from the previous case would let an assertion pass on it.
-  useSettingsSearchStore.getState().clearReveal();
+  useSettingsSearchStore.setState({ pendingReveal: null });
   useSettingsHostScopeStore.getState().reset();
   mocks.settingsHost = null;
   mocks.settingsOverlayActive = false;
@@ -1224,6 +1233,69 @@ describe("<RateLimitPopover /> Traycer cloud with no computer", () => {
 });
 
 describe("<RateLimitPopover /> zero-provider state", () => {
+  it("keeps the picker and retries a failed read on the newly selected computer", () => {
+    const first = twoHostScope({ status: "ready" });
+    const next = twoHostScope({
+      host: first.hosts[1],
+      status: "ready",
+      isViewingActive: false,
+    });
+    mocks.authUser = readyAuthUser(
+      authUserFixture({ status: "PRO_V3", withTeam: false }),
+    );
+    const { switchHost } = renderPopoverWithScope(first, true);
+    expect(screen.getByRole("tab", { name: "Traycer Inference" })).toBeTruthy();
+
+    mocks.providersList = { data: undefined, isFetching: true };
+    switchHost(next);
+    expect(screen.getByTestId("settings-host-switcher").textContent).toContain(
+      "Bravo",
+    );
+    expect(screen.queryByRole("tablist")).toBeNull();
+    expect(screen.getByText("Fetching usage limits")).toBeTruthy();
+    expect(
+      screen.queryByRole("button", { name: "Open provider settings" }),
+    ).toBeNull();
+
+    const refetch = vi.fn(() => Promise.resolve());
+    mocks.providersList = { data: undefined, isError: true, refetch };
+    switchHost(next);
+    expect(screen.getByRole("alert").textContent).toBe(
+      "Couldn’t load usage for Bravo.",
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(refetch).toHaveBeenCalledTimes(1);
+
+    mocks.providersList = {
+      data: { providers: [traycerProviderFixture(true)] },
+      isFetching: true,
+    };
+    switchHost(next);
+    expect(
+      screen.getByRole("tab", { name: "Traycer Inference", busy: false }),
+    ).toBeTruthy();
+    expect(screen.queryByText("Fetching usage limits")).toBeNull();
+  });
+
+  it("waits for account eligibility only when Traycer could be the sole tab", () => {
+    mocks.authUser = {
+      ...coldAuthUser(),
+      data: undefined,
+      isEnabled: true,
+      isPending: true,
+      isFetching: true,
+    };
+    const { rerenderPopover } = renderPopover();
+    expect(screen.getByText("Fetching usage limits")).toBeTruthy();
+    mocks.providersList = {
+      data: { providers: [traycerProviderFixture(false)] },
+    };
+    rerenderPopover();
+    expect(
+      screen.getByRole("button", { name: "Open provider settings" }),
+    ).toBeTruthy();
+  });
+
   it("shows a single CTA with no rail when nothing is configured", () => {
     mocks.configured = [];
     renderPopover();
@@ -3046,6 +3118,33 @@ describe("<RateLimitPopover /> Overview progressive reveal", () => {
     );
   }
 
+  it("shows a pending provider in the rail even before it can fetch usage", () => {
+    mocks.configured = [
+      {
+        providerId: "codex",
+        lane: "ephemeralProcess",
+        profiles: undefined,
+        fetchEligibility: { ambient: false, managedProfiles: false },
+      },
+    ];
+    const codex: ProviderCliState = {
+      ...traycerProviderFixture(true),
+      providerId: "codex",
+    };
+    mocks.providersList = {
+      data: { providers: [{ ...codex, availabilityPending: true }] },
+    };
+    const { rerenderPopover } = renderPopover();
+    const tab = screen.getByRole("tab", { name: "Codex", busy: true });
+    expect(tab.querySelector(".tabular-nums")).not.toBeNull();
+    fireEvent.click(tab);
+    mocks.providersList = { data: { providers: [codex] } };
+    rerenderPopover();
+    expect(
+      screen.getByRole("tab", { name: "Codex", busy: false, selected: true }),
+    ).toBeTruthy();
+  });
+
   it("shows all reporting inventory rows while usage is not yet reported", () => {
     mocks.configured = [
       { providerId: "codex", lane: "ephemeralProcess", profiles: undefined },
@@ -3126,6 +3225,12 @@ describe("<RateLimitPopover /> Overview progressive reveal", () => {
     };
     rerender(popoverElement());
 
+    expect(
+      screen.getByRole("tab", { name: "Codex", busy: false }),
+    ).toBeTruthy();
+    expect(
+      screen.getByRole("tab", { name: "Claude Code", busy: true }),
+    ).toBeTruthy();
     // The combined loader is gone now that one provider has data...
     expect(screen.queryByText("Fetching usage limits")).toBeNull();
     // ...Codex's own section is visible...
@@ -3146,6 +3251,7 @@ describe("<RateLimitPopover /> Overview progressive reveal", () => {
       "claude-code": readyResult(claudeReady()),
     };
     rerender(popoverElement());
+    expect(screen.queryByRole("tab", { busy: true })).toBeNull();
     expect(
       screen.getByText("Claude Code").closest('[class*="gap-4"]')?.className,
     ).not.toContain("hidden");
@@ -3702,6 +3808,9 @@ describe("<RateLimitPopover /> Refresh all", () => {
       },
     };
     renderPopover();
+    expect(
+      screen.getByRole("tab", { name: "Kilo Code", busy: true }),
+    ).toBeTruthy();
     const refreshAll = screen.getByRole("button", { name: "Refresh all" });
     expect((refreshAll as HTMLButtonElement).disabled).toBe(true);
   });
@@ -4001,6 +4110,9 @@ describe("<RateLimitPopover /> Refresh all", () => {
 
     renderPopover();
 
+    expect(
+      screen.getByRole("tab", { name: "Traycer Inference", busy: true }),
+    ).toBeTruthy();
     expect(screen.getByText("Refreshing")).toBeTruthy();
     expect(
       screen
@@ -4036,32 +4148,57 @@ describe("<RateLimitPopover /> Refresh all", () => {
 });
 
 describe("<RateLimitPopover /> rail settings", () => {
-  it("opens Layout on the status-bar group and closes the popover from the rail gear", () => {
+  function publishOpener(openSettings: (opts: OpenSettingsModalOpts) => void) {
+    setSystemTabModalApi({
+      active: null,
+      openSettings,
+      openHistory: () => undefined,
+      close: () => undefined,
+      setSection: () => undefined,
+      isOverlayActive: () => false,
+    });
+  }
+
+  function pressGear(): void {
     mocks.configured = [
       { providerId: "codex", lane: "ephemeralProcess", profiles: undefined },
     ];
     mocks.results = { codex: readyResult(codexReady()) };
     renderPopover();
-
     fireEvent.click(
       screen.getByRole("button", { name: "Status bar settings" }),
     );
+  }
 
-    expect(mocks.openSettings).toHaveBeenCalledWith({
-      section: "layout",
-      resetToGeneral: false,
-      tab: null,
-      draft: null,
-      hostId: null,
-    });
+  afterEach(() => {
+    setSystemTabModalApi(null);
+  });
+
+  it("opens Customization on Usage and resources and closes the popover from the rail gear", () => {
+    const openSettings = vi.fn<(opts: OpenSettingsModalOpts) => void>();
+    publishOpener(openSettings);
+
+    pressGear();
+
+    expect(openSettings).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ section: "appearance" }),
+    );
     // The anchor cannot ride on `openSettings`, which carries a section and
-    // nothing finer - it travels in the reveal store the Layout panel's
-    // watcher polls, exactly as a settings search result's does.
+    // nothing finer - it travels in the reveal store the Settings
+    // surface's watcher polls, exactly as a settings search result's does.
     expect(useSettingsSearchStore.getState().pendingReveal).toMatchObject({
-      section: "layout",
+      section: "appearance",
       anchor: "layout-surface-status-bar",
     });
     expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("asks for no landing once opening Settings from the rail gear is refused", () => {
+    publishOpener((opts) => opts.onRejected?.());
+
+    pressGear();
+
+    expect(useSettingsSearchStore.getState().pendingReveal).toBeNull();
   });
 
   it("leaves the Providers deep-link intent untouched from the rail gear", () => {
@@ -4333,6 +4470,7 @@ describe("<RateLimitPopover /> per-provider refresh", () => {
         .getByRole("button", { name: "Refresh Codex" })
         .getAttribute("disabled"),
     ).not.toBeNull();
+    expect(screen.getByRole("tab", { name: "Codex", busy: true })).toBeTruthy();
     // Exactly one card reports Refreshing - the ambient one, whose own query
     // is fetching. The idle managed sibling must not borrow that state.
     expect(screen.getAllByText("Refreshing")).toHaveLength(1);

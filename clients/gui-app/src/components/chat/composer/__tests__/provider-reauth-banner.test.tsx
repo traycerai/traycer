@@ -222,6 +222,7 @@ const mocks = vi.hoisted(() => ({
   touchLoginMutate: vi.fn(),
   touchLoginReset: vi.fn(),
   setEnvOverrideMutate: vi.fn(),
+  setEnvOverrideUntilComputerHasIt: vi.fn(),
   setEnvOverrideVariables:
     vi.fn<(variables: SetEnvOverrideVariables) => void>(),
   setApiKeyMutate: vi.fn(),
@@ -275,6 +276,9 @@ const environmentSaveFixture = vi.hoisted(() => ({
     | "unmatched",
   retry: vi.fn(),
   failPut: false,
+  itemsError: false,
+  refetch: vi.fn(),
+  rows: [] as { key: string; revision: number }[],
 }));
 
 vi.mock(
@@ -329,15 +333,17 @@ vi.mock("@/hooks/environment/use-environment-cloud", async (importOriginal) => {
       return environmentSaveFixture.enabled
         ? {
             ...result,
-            data: [
-              {
-                kind: "env_override",
-                key: "claude-code:ANTHROPIC_API_KEY",
-                os: null,
-                revision: 7,
-              },
-            ],
+            data: environmentSaveFixture.itemsError
+              ? undefined
+              : environmentSaveFixture.rows.map((row) => ({
+                  kind: "env_override",
+                  key: row.key,
+                  os: null,
+                  revision: row.revision,
+                })),
+            isError: environmentSaveFixture.itemsError,
             isLoading: false,
+            refetch: environmentSaveFixture.refetch,
           }
         : result;
     },
@@ -351,6 +357,11 @@ beforeEach(() => {
   environmentSaveFixture.retry.mockReset();
   environmentSaveFixture.placement = "environment";
   environmentSaveFixture.failPut = false;
+  environmentSaveFixture.itemsError = false;
+  environmentSaveFixture.refetch.mockReset();
+  environmentSaveFixture.rows = [
+    { key: "claude-code:ANTHROPIC_API_KEY", revision: 7 },
+  ];
   activeSignInFetch = installSignInRequestFetchHarness();
   authServiceForTest = signInRequestAuthService(activeSignInFetch.client);
   authServiceForTest.environmentCloud = () => ({
@@ -514,8 +525,10 @@ vi.mock("@/hooks/providers/use-providers-set-env-override-mutation", () => ({
   useProvidersSetEnvOverride: (
     readValue: () => string | null,
     clearValueInput: () => void,
+    untilComputerHasIt: boolean,
   ) => ({
     mutate: (variables: SetEnvOverrideVariables) => {
+      mocks.setEnvOverrideUntilComputerHasIt(untilComputerHasIt);
       mocks.setEnvOverrideVariables(variables);
       mocks.setEnvOverrideMutate({ ...variables, value: readValue() });
       clearValueInput();
@@ -963,6 +976,33 @@ function droidState(): ProviderCliState {
     advisory: null,
     profiles: [],
   };
+}
+
+async function saveClaudeToken(): Promise<void> {
+  environmentSaveFixture.enabled = true;
+  useAuthStore.setState({ status: "signed-in" });
+  render(
+    <ProviderReauthBanner
+      epicId={null}
+      viewTabId={null}
+      providerId="claude-code"
+      state={claudeState(CLAUDE_CAP)}
+      reason="provider_unauthenticated"
+      profileId={null}
+      profileLabel={null}
+      onContinueOnAmbient={null}
+    />,
+  );
+  fireEvent.change(
+    screen.getByPlaceholderText("Paste your ANTHROPIC_API_KEY"),
+    {
+      target: { value: "  example-token  " },
+    },
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  await waitFor(() =>
+    expect(environmentSaveFixture.put).toHaveBeenCalledTimes(1),
+  );
 }
 
 describe("<ProviderReauthBanner />", () => {
@@ -2785,6 +2825,49 @@ describe("<ProviderReauthBanner />", () => {
     );
   });
 
+  it("creates the canonical claude: key with no revision when the environment has no row for the variable", async () => {
+    environmentSaveFixture.rows = [];
+    await saveClaudeToken();
+    expect(environmentSaveFixture.put).toHaveBeenCalledExactlyOnceWith({
+      key: "claude:ANTHROPIC_API_KEY",
+      os: null,
+      value: { value: "example-token" },
+      revision: null,
+      upload: null,
+    });
+  });
+
+  it.each([
+    [
+      "the higher revision",
+      [
+        { key: "claude:ANTHROPIC_API_KEY", revision: 3 },
+        { key: "claude-code:ANTHROPIC_API_KEY", revision: 7 },
+      ],
+      { key: "claude-code:ANTHROPIC_API_KEY", revision: 7 },
+    ],
+    [
+      "the canonical key on a tie",
+      [
+        { key: "claude-code:ANTHROPIC_API_KEY", revision: 4 },
+        { key: "claude:ANTHROPIC_API_KEY", revision: 4 },
+      ],
+      { key: "claude:ANTHROPIC_API_KEY", revision: 4 },
+    ],
+  ])(
+    "updates the winning row when both key forms exist: %s",
+    async (_title, rows, winner) => {
+      environmentSaveFixture.rows = rows;
+      await saveClaudeToken();
+      expect(environmentSaveFixture.put).toHaveBeenCalledExactlyOnceWith({
+        ...winner,
+        os: null,
+        value: { value: "example-token" },
+        upload: null,
+      });
+    },
+  );
+
   it("keeps the draft and shows feedback when the environment write conflicts", async () => {
     environmentSaveFixture.enabled = true;
     useAuthStore.setState({ status: "signed-in" });
@@ -2893,6 +2976,35 @@ describe("<ProviderReauthBanner />", () => {
       await screen.findByText("Couldn't save these settings."),
     ).toBeDefined();
     expect(environmentSaveFixture.retry).toHaveBeenCalledTimes(1);
+    expect(mocks.setEnvOverrideMutate).not.toHaveBeenCalled();
+    expect(environmentSaveFixture.put).not.toHaveBeenCalled();
+  });
+
+  it("refuses and refetches when the environment items read failed", async () => {
+    environmentSaveFixture.enabled = true;
+    environmentSaveFixture.itemsError = true;
+    mocks.setEnvOverrideMutate.mockClear();
+    render(
+      <ProviderReauthBanner
+        epicId={null}
+        viewTabId={null}
+        providerId="claude-code"
+        state={claudeState(CLAUDE_CAP)}
+        reason="provider_unauthenticated"
+        profileId={null}
+        profileLabel={null}
+        onContinueOnAmbient={null}
+      />,
+    );
+    fireEvent.change(
+      screen.getByPlaceholderText("Paste your ANTHROPIC_API_KEY"),
+      { target: { value: "example-token" } },
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    expect(
+      await screen.findByText("Couldn't save these settings."),
+    ).toBeDefined();
+    expect(environmentSaveFixture.refetch).toHaveBeenCalledTimes(1);
     expect(mocks.setEnvOverrideMutate).not.toHaveBeenCalled();
     expect(environmentSaveFixture.put).not.toHaveBeenCalled();
   });
@@ -3052,6 +3164,10 @@ describe("<ProviderReauthBanner />", () => {
         "sk-ant-123",
       ),
     ).toBe(true);
+    // The token is tested on the computer, so the save waits for it.
+    expect(mocks.setEnvOverrideUntilComputerHasIt).toHaveBeenLastCalledWith(
+      true,
+    );
     expect(mocks.setEnvOverrideVariables).toHaveBeenCalledWith({
       providerId: "claude-code",
       key: "ANTHROPIC_API_KEY",

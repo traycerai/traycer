@@ -19,7 +19,7 @@ import {
 
 /** Personal's host list has not answered, and the account has no other hosts. */
 const PERSONAL_LIST_UNANSWERED = {
-  running: { state: "loading", hosts: [] },
+  running: { state: "loading", hosts: [], unreadListedHostId: null },
   accountHosts: [],
   leases: [],
 } as const;
@@ -259,7 +259,7 @@ describe("environmentPickerModel", () => {
       ]),
       // Personal's list has answered, and an away computer is listed too: the
       // window's own host still decides.
-      running: { state: "ready" as const, hosts: [] },
+      running: { state: "ready" as const, hosts: [], unreadListedHostId: null },
       accountHosts: [awayComputer("away", "Away")],
       leases: [],
     };
@@ -291,6 +291,7 @@ describe("environmentPickerModel", () => {
     const listed = (hostIds: readonly string[]) => ({
       state: "ready" as const,
       hosts: hostIds.map((hostId) => ({ hostId, kind: "personal" as const })),
+      unreadListedHostId: null,
     });
     const input = {
       hosts: [],
@@ -328,6 +329,7 @@ describe("environmentPickerModel", () => {
       const onSandbox = {
         state: "ready" as const,
         hosts: [{ hostId: "sbx", kind: "sandbox" as const }],
+        unreadListedHostId: null,
       };
       expect(
         environmentPickerModel({ ...input, running: onSandbox }).defaultPick,
@@ -337,7 +339,7 @@ describe("environmentPickerModel", () => {
     it("waits while Personal's list has not answered", () => {
       const model = environmentPickerModel({
         ...input,
-        running: { state: "loading", hosts: [] },
+        running: { state: "loading", hosts: [], unreadListedHostId: null },
       });
 
       expect(model.localRows).toEqual([]);
@@ -393,7 +395,7 @@ describe("environmentPickerModel", () => {
     it("waits while Personal's list cannot be read, listing no computer", () => {
       const model = environmentPickerModel({
         ...input,
-        running: { state: "failed", hosts: [] },
+        running: { state: "failed", hosts: [], unreadListedHostId: null },
       });
 
       expect(model.localRows).toEqual([]);
@@ -486,9 +488,52 @@ describe("a listed-offline account computer's away row", () => {
     statuses: statusMap([]),
     versions: new Map<string, NegotiatedMethodVersion>(),
     windowHostId: null,
-    running: { state: "ready" as const, hosts: [] },
+    running: { state: "ready" as const, hosts: [], unreadListedHostId: null },
     accountHosts: [{ ...awayComputer("m", "M"), connectable: true }],
   };
+
+  it("keeps a failed online computer visible without picking it or duplicating a Personal member", () => {
+    const host = hostScopeOptionFixture({
+      hostId: "m",
+      name: "Linux",
+      isLocalMachine: false,
+      connectable: true,
+    });
+    const pending = { ...input, accountHosts: [host], leases: [] };
+    expect(environmentPickerModel(pending).localRows).toEqual([]);
+    const failed = { ...pending, failedHostIds: new Set(["m"]) };
+    const model = environmentPickerModel(failed);
+    expect(model.localRows).toMatchObject([
+      {
+        hostId: "m",
+        subtitle: "Can't reach Linux from here",
+        statusUnavailable: true,
+        verb: null,
+      },
+    ]);
+    expect(model.defaultPick).toEqual(PERSONAL_PICK);
+    expect(
+      environmentPickerModel({
+        ...failed,
+        running: {
+          state: "ready",
+          hosts: [{ hostId: "m" }],
+          unreadListedHostId: null,
+        },
+      }).localRows,
+    ).toEqual([]);
+  });
+
+  it("gets no away row while Personal's list names it and its status read failed", () => {
+    const model = environmentPickerModel({
+      ...input,
+      running: { ...input.running, unreadListedHostId: "m" },
+      failedHostIds: new Set(["m"]),
+      leases: [],
+    });
+
+    expect(model.localRows).toEqual([]);
+  });
 
   it("gets no away row while a ready lease shows it serving", () => {
     const model = environmentPickerModel({

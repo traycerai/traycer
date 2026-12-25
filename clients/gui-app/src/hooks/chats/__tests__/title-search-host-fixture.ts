@@ -5,9 +5,9 @@
  */
 import { QueryClient } from "@tanstack/react-query";
 import type {
-  ChatRecordSummaryV112,
-  ListChatRecordsRequestV113,
-  ListChatRecordsResponseV113,
+  ChatRecordSummaryV116,
+  ListChatRecordsRequestV117,
+  ListChatRecordsResponseV117,
   TaskChatRole,
 } from "@traycer/protocol/host/epic/chat-records";
 import type { RpcErrorCode } from "@traycer/protocol/framework";
@@ -27,15 +27,15 @@ export const TITLE_SEARCH_VIEWER_ID = "viewer-1";
 export const TITLE_SEARCH_HOST_ID = mockLocalHostEntry.hostId;
 
 export type SearchSelect = Extract<
-  NonNullable<ListChatRecordsRequestV113["select"]>,
+  NonNullable<ListChatRecordsRequestV117["select"]>,
   { kind: "search" }
 >;
 
-export type PageReply = Extract<ListChatRecordsResponseV113, { kind: "page" }>;
+export type PageReply = Extract<ListChatRecordsResponseV117, { kind: "page" }>;
 
 export function chatRow(
-  overrides: Partial<ChatRecordSummaryV112>,
-): ChatRecordSummaryV112 {
+  overrides: Partial<ChatRecordSummaryV116>,
+): ChatRecordSummaryV116 {
   return {
     chatId: "chat-1",
     ownerUserId: TITLE_SEARCH_VIEWER_ID,
@@ -49,6 +49,8 @@ export function chatRow(
     archivedAt: null,
     runSettingsSummary: "claude",
     revision: 1,
+    ownerEpoch: 0,
+    parentKind: (overrides.parentChatId ?? null) === null ? "none" : "chat",
     visibility: "private",
     origin: "own",
     docResident: false,
@@ -59,7 +61,7 @@ export function chatRow(
   };
 }
 
-function roleOf(row: ChatRecordSummaryV112): TaskChatRole {
+function roleOf(row: ChatRecordSummaryV116): TaskChatRole {
   if (row.chatKind === "bot") return "bot";
   if (row.chatKind === "thread") return "thread";
   if (row.chatKind === "agent") return "agent";
@@ -115,7 +117,7 @@ export interface TitleSearchHost {
   readonly queryClient: QueryClient;
   readonly messenger: MockHostMessenger<HostRpcRegistry>;
   /** Every row the task holds, in the order a search answers them. */
-  rows: ChatRecordSummaryV112[];
+  rows: ChatRecordSummaryV116[];
   /** Most rows one page carries, whatever `limit` asks. */
   pageSize: number;
   /**
@@ -126,7 +128,7 @@ export interface TitleSearchHost {
 }
 
 export function pageOf(
-  chats: ReadonlyArray<ChatRecordSummaryV112>,
+  chats: ReadonlyArray<ChatRecordSummaryV116>,
   next: string | null,
 ): PageReply {
   return { kind: "page", chats: [...chats], next };
@@ -140,7 +142,7 @@ export function negotiateListChatRecords(minor: number): void {
 }
 
 interface HostState {
-  rows: ChatRecordSummaryV112[];
+  rows: ChatRecordSummaryV116[];
   pageSize: number;
   script: ((select: SearchSelect) => ScriptedAnswer | null) | null;
 }

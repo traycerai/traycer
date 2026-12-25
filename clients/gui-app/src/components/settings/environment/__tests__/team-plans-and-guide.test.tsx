@@ -116,6 +116,7 @@ describe("TeamGuide", () => {
   // A build with no pool: the window's host serves the guide and advertises its writes.
   beforeEach(() => {
     negotiateMethods({
+      "environment.configuration.guide.get": { major: 1, minor: 1 },
       "environment.configuration.guide.set": { major: 1, minor: 0 },
       "environment.configuration.guide.reset": { major: 1, minor: 0 },
     });
@@ -138,7 +139,7 @@ describe("TeamGuide", () => {
     });
   }
 
-  it("says the guide needs a host, exactly, when a build with no pool's host does not serve the team's room", async () => {
+  it("says the guide needs a host, exactly, when the computer does not serve the chosen environment", async () => {
     const harness = mountTeamPage(poolSource("editor"), {
       "environment.host.list": () => ({ hosts: [host] }),
       "environment.list": () => environmentList,
@@ -156,6 +157,27 @@ describe("TeamGuide", () => {
     expect(harness.paramsOf("environment.configuration.guide.get")).toEqual([
       { environmentId: "env-a" },
     ]);
+  });
+
+  it("offers Pick one beside the guide's host line when another host can be viewed, and it opens the host choice", async () => {
+    const harness = mountTeamPage(poolSource("editor"), {
+      "environment.host.list": () => ({
+        hosts: [host, { ...host, hostId: "studio", hostLabel: "Studio" }],
+      }),
+      "environment.list": () => environmentList,
+      "environment.configuration.guide.get": () => ({ outcome: "not_served" }),
+    });
+    render(<TeamGuide />, { wrapper: harness.Wrapper });
+
+    const pickOne = await screen.findByRole("button", { name: "Pick one." });
+    const choice = screen.getByRole("combobox", { name: "Use another host" });
+    expect(choice.getAttribute("aria-expanded")).toBe("false");
+    await userEvent.click(pickOne);
+
+    expect(choice.getAttribute("aria-expanded")).toBe("true");
+    expect(
+      await screen.findByRole("dialog", { name: "Use another host" }),
+    ).toBeTruthy();
   });
 
   it.each([
@@ -211,17 +233,23 @@ describe("TeamGuide", () => {
     ).toBeNull();
   });
 
-  it("quotes the opaque revision on set, and a conflict rereads the current text beside the conflict line", async () => {
+  it("restores a peer conflict against the displayed revision", async () => {
     let state = { text: "Prefer sonnet", revision: "rev-opaque-1" };
+    let saves = 0;
     const harness = mountTeamPage(poolSource("editor"), {
       ...guideHandlers(state, {}),
       "environment.configuration.guide.get": () => ({
         outcome: "ok" as const,
         ...state,
       }),
-      "environment.configuration.guide.set": () => {
-        state = { text: "Prefer opus", revision: "rev-opaque-2" };
-        return { outcome: "conflict" };
+      "environment.configuration.guide.set": (params) => {
+        saves += 1;
+        if (saves === 1) {
+          state = { text: "Prefer opus", revision: "rev-opaque-2" };
+          return { outcome: "conflict" };
+        }
+        state = { text: params.text, revision: "rev-opaque-3" };
+        return { outcome: "set" };
       },
     });
     render(<TeamGuide />, { wrapper: harness.Wrapper });
@@ -237,12 +265,28 @@ describe("TeamGuide", () => {
     expect(harness.paramsOf("environment.configuration.guide.set")).toEqual([
       { environmentId: "env-a", text: "Mine", revision: "rev-opaque-1" },
     ]);
-    expect(
-      await screen.findByText("Changed by another member a moment ago"),
-    ).toBeTruthy();
+    await screen.findByText("The guide changed since you started editing");
+    expect(screen.getByText("Showing the current guide")).toBeTruthy();
     await waitFor(() => {
       const view = EditorView.findFromDOM(editorOf());
       expect(view?.state.doc.toString()).toBe("Prefer opus");
+    });
+    await userEvent.click(
+      screen.getByRole("button", { name: "Restore my draft" }),
+    );
+    expect(EditorView.findFromDOM(editorOf())?.state.doc.toString()).toBe(
+      "Mine",
+    );
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() =>
+      expect(harness.paramsOf("environment.configuration.guide.set")).toEqual([
+        { environmentId: "env-a", text: "Mine", revision: "rev-opaque-1" },
+        { environmentId: "env-a", text: "Mine", revision: "rev-opaque-2" },
+      ]),
+    );
+    await waitFor(() => {
+      const view = EditorView.findFromDOM(editorOf());
+      expect(view?.state.doc.toString()).toBe("Mine");
     });
   });
 

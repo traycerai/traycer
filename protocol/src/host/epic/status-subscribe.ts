@@ -65,6 +65,7 @@
  * | `migrationFailed`     | `migration.state === "failed"` |
  * | `migrationNotAllowed` | `migration.state === "notAllowed"` |
  * | `chatMigrationResult` | restated: one `chatMigrationResult` right after every `snapshot`, matched by `chatMigrationGeneration` |
+ * | `artifactPairSelected` | `artifactPair` (`@1.4`) |
  * | `pong`                | none - transport heartbeat, carries no session state |
  *
  * `pong` is the only exempt kind, and it is exempt because it is not a fact
@@ -235,7 +236,15 @@ import {
   epicMigrationPhaseSchema,
   epicPromotionStateSchema,
 } from "@traycer/protocol/host/epic/subscribe";
+import {
+  REFUSED_CHANGES_MAX,
+  refusedChangeSchema,
+} from "@traycer/protocol/host/epic/refused-changes";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
+import {
+  epicArtifactPairSchema,
+  type EpicArtifactPair,
+} from "@traycer/protocol/host/epic/artifact-pair";
 
 const permissionRoleSchema = getRecordSchema(
   commonRecordRegistry,
@@ -782,7 +791,7 @@ export type EpicStatusSubscribeServerFrameV12 = z.infer<
  * The floor the host must clear before sending either.
  *
  * 1.3 is unreleased: no release tag speaks it, so its frame still grows in
- * place (an exempt entry's `kind`, unchecked reasons, `progress`). If `main` reaches its own 1.3 first, this
+ * place (`chatCreateReadiness`, unchecked reasons, `progress`). If `main` reaches its own 1.3 first, this
  * line is renumbered above main's at the merge, and this floor moves with
  * it. Once a released host speaks 1.3, a new field needs a new minor, a strip
  * below it and a `COMPATIBILITY.md` entry.
@@ -812,19 +821,10 @@ export type EpicChatMigrationUncheckedChat = z.infer<
   typeof epicChatMigrationUncheckedChatSchema
 >;
 
-/**
- * An exempt chat, with the kind it was made as: a held file stores no kind,
- * so the frame states it. `agent` is answered as an agent's chat is. Absent
- * or `null` means not stated, as a host before this field sends it.
- */
-export const epicChatMigrationExemptChatSchema = lazySchema(() =>
-  epicChatMigrationChatSchema.extend({
-    kind: z.enum(["bot", "agent"]).nullable().optional(),
-  }),
+const chatCreateReadinessSchema = lazySchema(() =>
+  z.enum(["unknown", "file-converting", "ready"]),
 );
-export type EpicChatMigrationExemptChat = z.infer<
-  typeof epicChatMigrationExemptChatSchema
->;
+export type ChatCreateReadiness = z.infer<typeof chatCreateReadinessSchema>;
 
 /**
  * Where the task's chats stand:
@@ -871,7 +871,7 @@ const epicChatMigrationCountSchema = lazySchema(() =>
  * - once when a run with labelling work starts (`outcome: "updating"`);
  * - when a run ends, or, for a run that sent `updating` and ended with no
  *   result, the state as it stands after it;
- * - when a new chat is exempted on a task whose file is held in its old format;
+ * - when a held chat file steps and `chatCreateReadiness` changes;
  * - restated right after every `snapshot`, from the current state. With no
  *   state at all it is the empty payload: `runId: 0`, `quiet: false`,
  *   `outcome: "done"`, `reason: null`, `kindlessAreUpdating: false`, empty
@@ -893,10 +893,9 @@ const epicChatMigrationCountSchema = lazySchema(() =>
  * serves, whose origin host is this lane's host. `counts` are task aggregates.
  *
  * - `kindlessAreUpdating`: every chat of this host with no kind is being
- *   updated, except `exemptChatIds`. True while the file is held in its old
- *   format, or while a run is labelling;
- * - `exemptChatIds`: chats created while the file is held, which work at once,
- *   each with the kind it was made as where the host states it;
+ *   updated while the file is held or a run is labelling;
+ * - `chatCreateReadiness`: only a verified store format allows a blocked
+ *   create to be sent again. Independent of the labelling outcome;
  * - `uncheckedChatIds`: chats without a verified label and why;
  * - `setAsideChatIds`: chats whose stored data could not be converted.
  *
@@ -918,7 +917,7 @@ const epicStatusSubscribeChatMigrationResultFrameSchemaV13 = lazySchema(() =>
     /** Set only on `could-not-finish`. */
     reason: epicChatMigrationReasonSchema.nullable(),
     kindlessAreUpdating: z.boolean(),
-    exemptChatIds: z.array(epicChatMigrationExemptChatSchema),
+    chatCreateReadiness: chatCreateReadinessSchema,
     uncheckedChatIds: z.array(epicChatMigrationUncheckedChatSchema),
     setAsideChatIds: z.array(epicChatMigrationChatSchema),
     counts: z.object({
@@ -954,18 +953,47 @@ const epicStatusSubscribeChatMigrationResultFrameSchemaV13 = lazySchema(() =>
  * ABSENT MEANS NO MIGRATION STATE: a host that keeps none for this lane sends
  * no `chatMigrationResult`, and a client accepts none under this snapshot.
  */
+/**
+ * `@1.3` optional sync-status fields carried on `snapshot` and
+ * `cloudSyncStatus` for room-free tasks whose outbound sync and inbound live
+ * invalidation run on separate planes. Omitted means `false`, or none, so
+ * legacy room-backed tasks and older hosts stay unchanged.
+ */
+const epicStatusNativeSyncFields = {
+  /** True when the host's live-invalidation subscription for this task is not delivering. */
+  liveUpdatesDelayed: lazySchema(() => z.boolean().optional()),
+  /** True when the task's outbound sync batch is blocked by a refusal (e.g. forbidden). */
+  outboundSyncBlocked: lazySchema(() => z.boolean().optional()),
+  /**
+   * This person's offline changes the server refused later, at most
+   * {@link REFUSED_CHANGES_MAX}. Every frame carries the whole list; absent
+   * means there are none or the host does not say.
+   */
+  refusedChanges: lazySchema(() =>
+    z.array(refusedChangeSchema).max(REFUSED_CHANGES_MAX).optional(),
+  ),
+};
+
 const epicStatusSubscribeSnapshotFrameSchemaV13 = lazySchema(() =>
   epicStatusSubscribeSnapshotFrameSchemaV12.extend({
     chatMigrationGeneration: z.string().min(1).optional(),
+    ...epicStatusNativeSyncFields,
   }),
 );
 
-/** `@1.3` server frames: `@1.2` with the `@1.3` snapshot and `chatMigrationResult`. */
+const epicStatusSubscribeCloudSyncStatusFrameSchemaV13 = lazySchema(() =>
+  epicStatusSubscribeCloudSyncStatusFrameSchemaV12.extend(
+    epicStatusNativeSyncFields,
+  ),
+);
+
+/** `@1.3` server frames: `@1.2` with the `@1.3` snapshot/status fields and `chatMigrationResult`. */
 export const epicStatusSubscribeServerFrameSchemaV13 = lazySchema(() => {
-  const [, ...epicStatusSubscribeSharedFrameSchemasV12] =
+  const [, , ...epicStatusSubscribeSharedFrameSchemasV12] =
     epicStatusSubscribeServerFrameSchemaV12.options;
   return z.discriminatedUnion("kind", [
     epicStatusSubscribeSnapshotFrameSchemaV13,
+    epicStatusSubscribeCloudSyncStatusFrameSchemaV13,
     ...epicStatusSubscribeSharedFrameSchemasV12,
     epicStatusSubscribeChatMigrationResultFrameSchemaV13,
   ]);
@@ -975,31 +1003,180 @@ export type EpicStatusSubscribeServerFrameV13 = z.infer<
 >;
 
 /**
- * The downgrade bridge for a peer below {@link EPIC_STATUS_CHAT_MIGRATION_MINOR},
+ * The minor from which the `snapshot` carries `artifactPair` and the
+ * `artifactPairSelected` frame exists.
+ */
+export const EPIC_STATUS_ARTIFACT_PAIR_MINOR = 4;
+
+/**
+ * `@1.4` snapshot: `@1.3`'s plus `artifactPair` (`artifact-pair.ts`), the pair
+ * that serves this task's artifacts under the snapshot's `authorityEpoch`.
+ *
+ * - **A pair** once the server has decided the selection for this epoch,
+ *   whether or not the epic is open yet.
+ * - **`null`** only while the selection is still undecided: not established,
+ *   as `dirty` is not on a pre-open snapshot. A snapshot sent then, such as
+ *   one carrying a running or failed migration, says `null` rather than being
+ *   held back, and may precede authorization. `null` selects nothing, exactly
+ *   as a refused open selects nothing. The first `artifactPairSelected` after
+ *   it establishes the pair.
+ * - **`none`** exactly when `deletion` is `deleted`. A deleted task's snapshot
+ *   selects nothing, and only a deleted task's snapshot names `none`. The
+ *   pool's report of a deleted task, which it sends without reading the task,
+ *   is one, and it carries `permissionRole: null`. A client that applies
+ *   `epicDeleted` holds `none` too.
+ *
+ * `null` is not a one-way latch: a snapshot re-issued after an
+ * `authorityEpoch` change may return to it, as `dirty` may.
+ *
+ * Which server sends `null`, and when:
+ * - **A computer**, only on a pre-open snapshot whose selection is still
+ *   undecided: for example during a major migration, before authorization.
+ * - **The pool never does on a live task.** It decides the selection after
+ *   the grant, before the live snapshot and before any root work, so every
+ *   live snapshot it sends names the pair. Its deleted-task report names
+ *   `none`.
+ *
+ * The schema admits `null` from any server, so a client handles it the same
+ * from every server, and never treats it as an error.
+ */
+const epicStatusSubscribeSnapshotFrameSchemaV14 = lazySchema(() =>
+  epicStatusSubscribeSnapshotFrameSchemaV13
+    .extend({
+      artifactPair: z
+        .union([epicArtifactPairSchema, z.literal("none")])
+        .nullable(),
+    })
+    .superRefine(refineNoPairExactlyWhenDeleted),
+);
+
+/**
+ * The selection for this `authorityEpoch`, established after a snapshot whose
+ * `artifactPair` is `null`. Its current-state projection is the snapshot's
+ * `artifactPair`.
+ *
+ * The selection is one per session, task and epoch; its delivery is per
+ * status subscription. Each subscription whose latest snapshot in this epoch
+ * said `null` gets this frame once, when the selection is decided, so two
+ * subscriptions waiting in the same pre-open epoch each get it, naming the
+ * same pair. If the epoch moves before the selection, the new epoch's
+ * snapshot, or this frame after it, carries the answer.
+ *
+ * Never sent before the open is authorized: the selection is made only after
+ * authorization. Only a computer sends it, after a pre-open snapshot; the pool
+ * names the pair on its live snapshot and never needs it. It never changes a
+ * selection: a server that would select differently ends the epoch, and the
+ * fresh snapshot carries the new answer (`artifact-pair.ts`).
+ */
+const epicStatusSubscribeArtifactPairSelectedFrameSchemaV14 = lazySchema(() =>
+  z.object({
+    kind: z.literal("artifactPairSelected"),
+    ...epicLaneEpochFrameFields,
+    artifactPair: epicArtifactPairSchema,
+    ...epicLaneTextFrameFields,
+  }),
+);
+
+function refineNoPairExactlyWhenDeleted(
+  frame: {
+    readonly artifactPair: EpicArtifactPair | "none" | null;
+    readonly deletion: EpicDeletionStatus;
+  },
+  ctx: z.RefinementCtx,
+): void {
+  if ((frame.artifactPair === "none") === (frame.deletion.state === "deleted"))
+    return;
+  ctx.addIssue({
+    code: "custom",
+    path: ["artifactPair"],
+    message: "A snapshot names no pair exactly when its task is deleted.",
+  });
+}
+
+/**
+ * `@1.4` server frames: `@1.3` with the `@1.4` snapshot, plus
+ * `artifactPairSelected`.
+ */
+export const epicStatusSubscribeServerFrameSchemaV14 = lazySchema(() => {
+  const [, ...epicStatusSubscribeSharedFrameSchemasV13] =
+    epicStatusSubscribeServerFrameSchemaV13.options;
+  return z.discriminatedUnion("kind", [
+    epicStatusSubscribeSnapshotFrameSchemaV14,
+    ...epicStatusSubscribeSharedFrameSchemasV13,
+    epicStatusSubscribeArtifactPairSelectedFrameSchemaV14,
+  ]);
+});
+export type EpicStatusSubscribeServerFrameV14 = z.infer<
+  typeof epicStatusSubscribeServerFrameSchemaV14
+>;
+
+/**
+ * The downgrade bridge for a peer below {@link EPIC_STATUS_ARTIFACT_PAIR_MINOR},
+ * {@link EPIC_STATUS_CHAT_MIGRATION_MINOR},
  * {@link EPIC_STATUS_ARTIFACT_SYNC_MINOR} or
  * {@link EPIC_STATUS_DURABILITY_LEGS_MINOR}: the frame as that peer's minor
  * carries it, or `null` when that minor has no such frame and nothing is sent.
  *
- * The host composes `@1.3` frames unconditionally and projects here, per
+ * The host composes `@1.4` frames unconditionally and projects here, per
  * SUBSCRIBER, on the way out. Per subscriber rather than per frame because the
  * `cloudSyncStatus` frame is a BROADCAST: one session fans a single frame out
  * to subscribers that negotiated different minors, so a decision taken where
  * the frame is built would have to be right for all of them at once, and
  * cannot be.
  *
- * A peer below `@1.3` gets no `chatMigrationResult` and no
- * `chatMigrationGeneration`: it keeps today's chat behaviour, and the host's
- * own refusals still apply to it.
+ * A peer below `@1.4` gets no `artifactPair` and no `artifactPairSelected`: it
+ * reads the connection's negotiated `epic.state.subscribe` major, as before. A
+ * peer below `@1.3` gets
+ * no `chatMigrationResult` and no `chatMigrationGeneration`: it keeps today's
+ * chat behaviour, and the host's own refusals still apply to it.
  */
 export function epicStatusFrameForNegotiatedMinor(
+  frame: EpicStatusSubscribeServerFrameV14,
+  negotiatedMinor: number,
+):
+  | EpicStatusSubscribeServerFrameV14
+  | EpicStatusSubscribeServerFrameV13
+  | null {
+  if (negotiatedMinor >= EPIC_STATUS_ARTIFACT_PAIR_MINOR) return frame;
+  if (frame.kind === "artifactPairSelected") return null;
+  if (frame.kind === "snapshot") {
+    const { artifactPair: _artifactPair, ...belowArtifactPair } = frame;
+    return epicStatusFrameBelowArtifactPair(belowArtifactPair, negotiatedMinor);
+  }
+  return epicStatusFrameBelowArtifactPair(frame, negotiatedMinor);
+}
+
+/**
+ * The projection for a server whose status line stops below
+ * {@link EPIC_STATUS_ARTIFACT_PAIR_MINOR}. Such a server composes `@1.3`
+ * frames, which carry no `artifactPair` and no `artifactPairSelected`, and
+ * projects each one here per subscriber, for a negotiated minor from 0 to 3.
+ * At 3 the frame passes unchanged. Below 3 it is the frame as that minor
+ * carries it, or `null` when that minor has no such frame and nothing is sent.
+ */
+export function epicStatusFrameBelowArtifactPair(
   frame: EpicStatusSubscribeServerFrameV13,
   negotiatedMinor: number,
 ): EpicStatusSubscribeServerFrameV13 | null {
   if (negotiatedMinor >= EPIC_STATUS_CHAT_MIGRATION_MINOR) return frame;
   if (frame.kind === "chatMigrationResult") return null;
   if (frame.kind === "snapshot") {
-    const { chatMigrationGeneration: _chatMigrationGeneration, ...projected } =
-      frame;
+    const {
+      chatMigrationGeneration: _chatMigrationGeneration,
+      liveUpdatesDelayed: _liveUpdatesDelayed,
+      outboundSyncBlocked: _outboundSyncBlocked,
+      refusedChanges: _refusedChanges,
+      ...projected
+    } = frame;
+    return epicStatusFrameBelowChatMigration(projected, negotiatedMinor);
+  }
+  if (frame.kind === "cloudSyncStatus") {
+    const {
+      liveUpdatesDelayed: _liveUpdatesDelayed,
+      outboundSyncBlocked: _outboundSyncBlocked,
+      refusedChanges: _refusedChanges,
+      ...projected
+    } = frame;
     return epicStatusFrameBelowChatMigration(projected, negotiatedMinor);
   }
   return epicStatusFrameBelowChatMigration(frame, negotiatedMinor);
@@ -1097,5 +1274,15 @@ export const epicStatusSubscribeV13 = defineStreamRpcContract({
   schemaVersion: { major: 1, minor: 3 } as const,
   openRequestSchema: epicStatusSubscribeOpenRequestSchemaV10,
   serverFrameSchema: epicStatusSubscribeServerFrameSchemaV13,
+  clientFrameSchema: epicStatusSubscribeClientFrameSchemaV10,
+});
+
+/** Additive minor: the snapshot's `artifactPair`, and the
+ * `artifactPairSelected` frame that establishes it. */
+export const epicStatusSubscribeV14 = defineStreamRpcContract({
+  method: "epic.status.subscribe",
+  schemaVersion: { major: 1, minor: 4 } as const,
+  openRequestSchema: epicStatusSubscribeOpenRequestSchemaV10,
+  serverFrameSchema: epicStatusSubscribeServerFrameSchemaV14,
   clientFrameSchema: epicStatusSubscribeClientFrameSchemaV10,
 });

@@ -19,6 +19,7 @@ import {
 } from "vitest";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import type {
+  FileSaveRequest,
   IFileSaveHost,
   IRunnerHost,
   SavedFileLocation,
@@ -29,7 +30,11 @@ import type {
   SandboxArtifactReply,
   SandboxArtifactRequest,
 } from "@traycer-clients/shared/platform/sandbox-artifacts";
-import type { EpicReadArtifactObjectResponse } from "@traycer/protocol/host/epic/artifact-objects";
+import {
+  epicReadArtifactObjectRequestSchema,
+  type EpicReadArtifactObjectResponse,
+} from "@traycer/protocol/host/epic/artifact-objects";
+import type { EpicIndexLocalObjectRef } from "@traycer/protocol/host/epic/index-subscribe";
 import type { ArtifactObjectRef } from "@traycer/protocol/persistence/epic/artifacts";
 import {
   ArtifactServer,
@@ -37,6 +42,16 @@ import {
   type ArtifactReadSpanResult,
 } from "@/lib/sandbox/artifact-serving/artifact-server";
 import { MAX_ASSET_BYTES } from "@traycer/protocol/host/asset-stream-schemas";
+import { ARTIFACT_OBJECT_SPAN_BYTES } from "@traycer-clients/shared/platform/sandbox-artifacts";
+import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import type { HostRpcRegistry } from "@traycer/protocol/host/registry";
+import type { SaveAdmission } from "@/lib/files/save-blob-to-disk";
+import { createJoiningReadArtifactObject } from "@/lib/host/test-support/joining-read-artifact-object";
+import { HostRequestAbortedError } from "@traycer-clients/shared/host-transport/host-messenger";
+import { hostDispatchIsCurrent } from "@traycer/protocol/host-transport/dispatch-lifetime";
+import { resetHostConnectionRegistryForTest } from "@traycer-clients/shared/host-client/host-connection-registry";
+import { createFakeEpicIndexQuestions } from "@/lib/host/test-support/fake-epic-index-questions";
+import type { ArtifactObjectGuard } from "@/lib/sandbox/artifact-serving/artifact-object-guard";
 import { FileArtifactViewer } from "@/components/epic-canvas/renderers/file-artifact-viewer";
 import {
   documentAssetKindOf,
@@ -51,9 +66,13 @@ const PPTX_MEDIA_TYPE =
   "application/vnd.openxmlformats-officedocument.presentationml.presentation";
 
 const mocks = vi.hoisted(() => ({
-  downloadBlobToDevice: vi.fn<(blob: Blob, name: string) => Promise<void>>(),
+  downloadBlobToDevice:
+    vi.fn<(blob: Blob, name: string, host: unknown) => Promise<void>>(),
   saveBlobToDisk:
     vi.fn<(blob: Blob, name: string, host: unknown) => Promise<null>>(),
+  // The save helpers the viewer calls run for real, rather than as the spies
+  // above, for a test about what happens between the press and the shell.
+  realSave: false,
   fileSave: null as IFileSaveHost | null,
   runnerHost: null as IRunnerHost | null,
   // The viewer renders for "host-1"; a native shell serves its own host's
@@ -71,6 +90,8 @@ const mocks = vi.hoisted(() => ({
     reason: "missing",
   } as EpicReadArtifactObjectResponse,
   urlRequests: [] as unknown[],
+  // Every address request made on a client, sent or not.
+  mintCalls: [] as unknown[],
   // The client each URL request was sent on, beside `urlRequests`.
   urlClients: [] as unknown[],
   // Replaces `urlResponse` for a URL request that fails.
@@ -91,6 +112,62 @@ const mocks = vi.hoisted(() => ({
   createdUrls: [] as string[],
   revokedUrls: [] as string[],
 }));
+
+function dispatchSignalOf(options: unknown): object | null {
+  return typeof options === "object" &&
+    options !== null &&
+    "dispatchSignal" in options &&
+    typeof options.dispatchSignal === "object"
+    ? options.dispatchSignal
+    : null;
+}
+
+/**
+ * What a host client does once an address request is dispatched: it is refused
+ * when the request's own dispatch guard says so, as the real client does, and
+ * otherwise recorded and answered from `urlAnswer` or `urlResponse`.
+ */
+function sendAddressRequest(
+  client: unknown,
+  params: unknown,
+  options: unknown,
+): Promise<EpicReadArtifactObjectResponse> {
+  if (!hostDispatchIsCurrent(dispatchSignalOf(options)))
+    return Promise.reject(
+      new HostRequestAbortedError({
+        message: "withdrawn before dispatch",
+        requestId: "queued",
+        method: "epic.readArtifactObject",
+        mayHaveDispatched: false,
+      }),
+    );
+  mocks.urlRequests.push(params);
+  mocks.urlClients.push(client);
+  return mocks.urlAnswer === null
+    ? Promise.resolve(mocks.urlResponse)
+    : mocks.urlAnswer();
+}
+
+/** An address request made on a client that sends each one by itself. */
+function callAddressRequest(
+  client: unknown,
+  params: unknown,
+  options: unknown,
+): Promise<EpicReadArtifactObjectResponse> {
+  mocks.mintCalls.push(params);
+  return sendAddressRequest(client, params, options);
+}
+
+/** The host-id client, which can only be asked for an address. */
+function urlClientStandIn(hostId: string): object {
+  const client = { hostId };
+  Object.defineProperty(client, "requestWithOptions", {
+    enumerable: false,
+    value: (_method: string, params: unknown, options: unknown) =>
+      callAddressRequest(client, params, options),
+  });
+  return client;
+}
 
 // The previews have their own tests; what the viewer owns is which one
 // it mounts and what blob URL it hands them.
@@ -127,34 +204,55 @@ vi.mock("@/hooks/host/use-reactive-local-host-id", () => ({
 }));
 // A stand-in client per host, so a test can tell which host a read went to.
 vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
-  useHostClientForHostId: (hostId: string) => ({ hostId }),
+  useHostClientForHostId: (hostId: string) => urlClientStandIn(hostId),
 }));
 // Backed by a real query, so `options.enabled` and the cache behave as in the
 // app; the host's answer is `urlResponse`, and each request is recorded.
 vi.mock("@/hooks/host/use-host-query", async () => {
-  const { useQuery } = await import("@tanstack/react-query");
-  return {
-    useHostQuery: (input: {
-      readonly client: unknown;
-      readonly params: { readonly want: { readonly kind: string } };
-      readonly cacheKeyIdentity: ReadonlyArray<unknown> | undefined;
-      readonly options: {
-        readonly enabled: boolean | undefined;
-        readonly staleTime: number | undefined;
-      };
-    }) => {
-      // The one-byte probe and the URL read are both this method; the
-      // fixed `hostQuery` stands in for the URL read only.
-      const isProbe = input.params.want.kind === "range";
-      if (!isProbe) mocks.hostQueryParams.push(input.params);
-      const real = useQuery({
-        // Keyed as the real hook keys it, identity included.
-        queryKey: [
-          isProbe ? "media-probe" : "media-url",
-          input.params,
-          ...(input.cacheKeyIdentity ?? []),
-        ],
-        queryFn: () => {
+  const { useQuery, useQueryClient } = await import("@tanstack/react-query");
+  const useStandIn = (input: {
+    readonly client: unknown;
+    readonly params: { readonly want: { readonly kind: string } };
+    readonly cacheKeyIdentity: ReadonlyArray<unknown> | undefined;
+    readonly preflight?: () => void;
+    readonly dispatchIsCurrent?: (dispatchSignal: AbortSignal) => boolean;
+    readonly mapResponse?: (args: {
+      readonly response: EpicReadArtifactObjectResponse;
+    }) => EpicReadArtifactObjectResponse;
+    readonly options: {
+      readonly enabled: boolean | undefined;
+      readonly staleTime: number | undefined;
+    };
+  }) => {
+    // The one-byte probe and the URL read are both this method; the
+    // fixed `hostQuery` stands in for the URL read only.
+    const queryClient = useQueryClient();
+    const isProbe = input.params.want.kind === "range";
+    if (!isProbe) mocks.hostQueryParams.push(input.params);
+    const real = useQuery({
+      // Keyed as the real hook keys it, identity included.
+      queryKey: [
+        isProbe ? "media-probe" : "media-url",
+        input.params,
+        ...(input.cacheKeyIdentity ?? []),
+      ],
+      queryFn: ({ queryKey, signal }) => {
+        // The real hook withdraws a refused dispatch quietly: the query
+        // reverts to what it held, and nothing is sent or reported.
+        const withdraw = (): never => {
+          void queryClient.cancelQueries(
+            { queryKey, exact: true },
+            { revert: true, silent: true },
+          );
+          throw new Error("request-superseded");
+        };
+        try {
+          input.preflight?.();
+        } catch {
+          withdraw();
+        }
+        if (input.dispatchIsCurrent?.(signal) === false) withdraw();
+        const answered = (): Promise<EpicReadArtifactObjectResponse> => {
           if (isProbe) {
             mocks.probeRequests.push(input.params);
             return mocks.probeAnswer === null
@@ -166,15 +264,25 @@ vi.mock("@/hooks/host/use-host-query", async () => {
           return mocks.urlAnswer === null
             ? Promise.resolve(mocks.urlResponse)
             : mocks.urlAnswer();
-        },
-        retry: false,
-        enabled:
-          (isProbe || mocks.hostQuery === null) &&
-          input.options.enabled !== false,
-        staleTime: input.options.staleTime,
-      });
-      return isProbe ? real : (mocks.hostQuery ?? real);
-    },
+        };
+        // A reply is cached only as the guard's mapping lets it.
+        return answered().then((response) =>
+          input.mapResponse === undefined
+            ? response
+            : input.mapResponse({ response }),
+        );
+      },
+      retry: false,
+      enabled:
+        (isProbe || mocks.hostQuery === null) &&
+        input.options.enabled !== false,
+      staleTime: input.options.staleTime,
+    });
+    return isProbe ? real : (mocks.hostQuery ?? real);
+  };
+  return {
+    useHostQuery: useStandIn,
+    useHostQueryWithResponseMap: useStandIn,
   };
 });
 vi.mock("@/hooks/files/use-file-save-host", () => ({
@@ -182,11 +290,49 @@ vi.mock("@/hooks/files/use-file-save-host", () => ({
 }));
 // The capability predicates stay real: which buttons a shell gets is decided
 // by them, and the viewer only has to honour that.
-vi.mock("@/lib/files/save-blob-to-disk", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@/lib/files/save-blob-to-disk")>()),
-  downloadBlobToDevice: mocks.downloadBlobToDevice,
-  saveBlobToDisk: mocks.saveBlobToDisk,
-}));
+vi.mock("@/lib/files/save-blob-to-disk", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("@/lib/files/save-blob-to-disk")>();
+  return {
+    ...actual,
+    downloadBlobToDevice: mocks.downloadBlobToDevice,
+    saveBlobToDisk: mocks.saveBlobToDisk,
+    // Off the real helpers, the admission is still checked before the spy is
+    // called, as the real helpers' first check does before the native save.
+    downloadBlobToDeviceWithAdmission: (
+      blob: Blob,
+      name: string,
+      fileSave: IFileSaveHost | null,
+      admission: SaveAdmission | null,
+    ) => {
+      if (mocks.realSave)
+        return actual.downloadBlobToDeviceWithAdmission(
+          blob,
+          name,
+          fileSave,
+          admission,
+        );
+      admission?.check();
+      return mocks.downloadBlobToDevice(blob, name, fileSave);
+    },
+    saveBlobToDiskWithAdmission: (
+      blob: Blob,
+      name: string,
+      fileSave: IFileSaveHost | null,
+      admission: SaveAdmission | null,
+    ) => {
+      if (mocks.realSave)
+        return actual.saveBlobToDiskWithAdmission(
+          blob,
+          name,
+          fileSave,
+          admission,
+        );
+      admission?.check();
+      return mocks.saveBlobToDisk(blob, name, fileSave);
+    },
+  };
+});
 
 beforeEach(() => {
   mocks.downloadBlobToDevice.mockResolvedValue(undefined);
@@ -214,12 +360,14 @@ afterEach(() => {
   useAuthStore.getState().setSignedOut();
   mocks.downloadBlobToDevice.mockReset();
   mocks.saveBlobToDisk.mockReset();
+  mocks.realSave = false;
   mocks.fileSave = null;
   mocks.runnerHost = null;
   mocks.localHostId = "host-1";
   mocks.hostQuery = null;
   mocks.urlResponse = { kind: "unavailable", reason: "missing" };
   mocks.urlRequests.length = 0;
+  mocks.mintCalls.length = 0;
   mocks.urlAnswer = null;
   mocks.urlClients.length = 0;
   mocks.hostQueryParams.length = 0;
@@ -285,6 +433,7 @@ function viewer(
       name={name}
       object={object}
       readSpan={readSpan}
+      guard={null}
       toolbarControls={null}
     />
   );
@@ -443,6 +592,29 @@ describe("<FileArtifactViewer />", () => {
     expect(name).toBe("big.txt");
     expect(blob.size).toBe(150_000);
   });
+
+  it.each(["data.bin", "report.pdf", "clip.mp4"])(
+    "says %s could not be loaded while its contents have not arrived",
+    async (name) => {
+      const { readSpan } = servingSpan(textBytes(""));
+
+      renderViewer(
+        name,
+        {
+          sha256:
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          byteLength: 0,
+          mediaType: "application/octet-stream",
+          status: "queued",
+        },
+        readSpan,
+      );
+
+      expect(await screen.findByText("Couldn't load this file.")).toBeTruthy();
+      expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
+      expect(screen.queryByTestId("pdf-preview")).toBeNull();
+    },
+  );
 
   it("shows a text file's content", async () => {
     const bytes = textBytes("hello from the file");
@@ -1670,5 +1842,1662 @@ describe("<FileArtifactViewer /> media in a browser", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+/**
+ * A guarded requester: the fake client with every address request routed as
+ * `route` says. `client` is the requester itself, so a request records which
+ * one it was made on.
+ */
+function addressClientOver(
+  route: (
+    client: HostClient<HostRpcRegistry>,
+    params: unknown,
+    options: unknown,
+  ) => Promise<EpicReadArtifactObjectResponse>,
+): HostClient<HostRpcRegistry> {
+  const { hostClient } = createFakeEpicIndexQuestions(new QueryClient());
+  const client = new Proxy(hostClient, {
+    get: (target, property, receiver) => {
+      const value: unknown = Reflect.get(target, property, receiver);
+      return property === "requestWithOptions"
+        ? (_method: string, params: unknown, options: unknown) =>
+            route(client, params, options)
+        : value;
+    },
+  });
+  return client;
+}
+
+/** A requester through a real request coordinator, which joins identical queued reads. */
+function joiningClient(): HostClient<HostRpcRegistry> {
+  const joining = createJoiningReadArtifactObject();
+  return addressClientOver((client, params, options) => {
+    mocks.mintCalls.push(params);
+    return joining(
+      epicReadArtifactObjectRequestSchema.parse(params),
+      undefined,
+      () => sendAddressRequest(client, params, options),
+    );
+  });
+}
+
+/** An address request for the test object, active first so identical ones queue behind it. */
+function activeAddressRequest(client: HostClient<HostRpcRegistry>) {
+  return client.requestWithOptions(
+    "epic.readArtifactObject",
+    {
+      epicId: "epic-1",
+      sha256: "a".repeat(64),
+      want: { kind: "url" },
+    },
+    {
+      signal: undefined,
+      dispatchSignal: new AbortController().signal,
+      responseTimeoutMs: null,
+      requiredHostMethodVersion: null,
+      idempotencyKey: null,
+    },
+  );
+}
+
+function guardOver(
+  client: HostClient<HostRpcRegistry>,
+  initial: { maySend: boolean; waits: boolean; holds: boolean },
+) {
+  const state = { ...initial };
+  // While set, `awaitAnswer` waits for it, as a request does for an answer
+  // still to come.
+  let answer: Promise<void> | null = null;
+  // Settles once `awaitAnswer` is entered while an answer is pending: a press
+  // is parked on it.
+  let parked = Promise.withResolvers<void>();
+  // Ends the wait a press is parked on with no answer, as a closed index does.
+  let endWait: () => void = () => undefined;
+  const guard: ArtifactObjectGuard = {
+    scope: "guard-scope",
+    client,
+    maySend: () => state.maySend,
+    waits: () => state.waits,
+    awaitAnswer: (_sha256, signal) =>
+      new Promise<boolean>((resolve) => {
+        if (answer === null) {
+          resolve(true);
+          return;
+        }
+        parked.resolve();
+        void answer.then(() => resolve(true));
+        endWait = () => resolve(false);
+        signal.addEventListener("abort", () => resolve(false), { once: true });
+      }),
+    holds: () => state.holds,
+  };
+  /** Makes the answer wait until the returned `settle` is called. */
+  const awaitAnswerLater = (): (() => void) => {
+    const pending = Promise.withResolvers<void>();
+    answer = pending.promise;
+    parked = Promise.withResolvers<void>();
+    return () => {
+      answer = null;
+      pending.resolve();
+    };
+  };
+  return {
+    guard,
+    state,
+    awaitAnswerLater,
+    /** Settles once a press waits on the answer `awaitAnswerLater` set. */
+    whenParked: () => parked.promise,
+    /** Ends the wait the press is parked on with no answer. */
+    endWaitWithoutAnswer: () => {
+      endWait();
+    },
+  };
+}
+
+function switchableGuard(initial: {
+  maySend: boolean;
+  waits: boolean;
+  holds: boolean;
+}) {
+  // The requester a guarded request goes through, which is none of the
+  // host-id clients the viewer would otherwise ask.
+  return guardOver(addressClientOver(callAddressRequest), initial);
+}
+
+function renderGuarded(
+  name: string,
+  object: EpicIndexLocalObjectRef,
+  readSpan: ArtifactReadSpan,
+  guard: ArtifactObjectGuard | null,
+) {
+  const queryClient = new QueryClient();
+  // A new element each time: React skips rendering an element it already has.
+  const tree = () => (
+    <QueryClientProvider client={queryClient}>
+      <FileArtifactViewer
+        epicId="epic-1"
+        hostId="host-1"
+        name={name}
+        object={object}
+        readSpan={readSpan}
+        guard={guard}
+        toolbarControls={null}
+      />
+    </QueryClientProvider>
+  );
+  const view = render(tree());
+  return { ...view, queryClient, refresh: (): void => view.rerender(tree()) };
+}
+
+function nativeDownloadShell() {
+  mocks.localHostId = "host-2";
+  const downloadUrl =
+    vi.fn<(request: UrlDownloadRequest) => Promise<SavedFileLocation | null>>();
+  mocks.fileSave = {
+    saveFile: () => Promise.resolve(null),
+    openSavedFile: null,
+    downloadFile: null,
+    saveRoute: "download",
+    downloadUrl,
+  };
+  return downloadUrl;
+}
+
+describe("<FileArtifactViewer /> under an object guard", () => {
+  const SIGNED = "https://cdn.example.test/guarded.mp4?sig=abc";
+  const SAVE_ERROR = "Couldn't save this file. Please retry.";
+  const DOWNLOAD_BYTES = Uint8Array.from([6, 7, 8]);
+
+  afterEach(() => {
+    resetHostConnectionRegistryForTest();
+  });
+
+  describe("a Download pressed while the guard's answer is still to come", () => {
+    function pressed() {
+      const downloadUrl = nativeDownloadShell();
+      mocks.urlAnswer = () =>
+        Promise.resolve({
+          kind: "url",
+          url: SIGNED,
+          expiresAt: Date.now() + 60_000,
+        });
+      const guarded = switchableGuard({
+        maySend: false,
+        waits: true,
+        holds: true,
+      });
+      const settle = guarded.awaitAnswerLater();
+      const { readSpan } = servingSpan(DOWNLOAD_BYTES);
+      const view = renderGuarded(
+        "data.bin",
+        objectOf(DOWNLOAD_BYTES, "a".repeat(64), "application/octet-stream"),
+        readSpan,
+        guarded.guard,
+      );
+      fireEvent.click(screen.getByRole("button", { name: "Download" }));
+      return { downloadUrl, guarded, settle, view };
+    }
+
+    it("asks for the address once the answer names the object and downloads it natively, reading no bytes", async () => {
+      const { downloadUrl, guarded, settle } = pressed();
+      expect(mocks.urlRequests).toEqual([]);
+      expect(mocks.downloadBlobToDevice).not.toHaveBeenCalled();
+
+      guarded.state.maySend = true;
+      guarded.state.waits = false;
+      settle();
+
+      await waitFor(() => expect(downloadUrl).toHaveBeenCalledTimes(1));
+      expect(downloadUrl.mock.calls[0][0].url).toBe(SIGNED);
+      expect(mocks.urlRequests).toHaveLength(1);
+      expect(mocks.downloadBlobToDevice).not.toHaveBeenCalled();
+      expect(mocks.saveBlobToDisk).not.toHaveBeenCalled();
+    });
+
+    it("asks for no address and says it could not save when the answer refuses the object", async () => {
+      const { downloadUrl, guarded, settle } = pressed();
+
+      guarded.state.waits = false;
+      guarded.state.holds = false;
+      settle();
+
+      expect(await screen.findByText(SAVE_ERROR)).toBeTruthy();
+      expect(mocks.urlRequests).toEqual([]);
+      expect(downloadUrl).not.toHaveBeenCalled();
+      expect(mocks.downloadBlobToDevice).not.toHaveBeenCalled();
+    });
+
+    it("asks for nothing and downloads nothing when the viewer closes while waiting", async () => {
+      const { downloadUrl, guarded, settle, view } = pressed();
+
+      view.unmount();
+      guarded.state.maySend = true;
+      guarded.state.waits = false;
+      await act(() => {
+        settle();
+        return Promise.resolve();
+      });
+
+      expect(mocks.urlRequests).toEqual([]);
+      expect(downloadUrl).not.toHaveBeenCalled();
+      expect(mocks.downloadBlobToDevice).not.toHaveBeenCalled();
+    });
+  });
+
+  it("sends no address request for a Download while the guard refuses new requests, and saves the bytes instead", async () => {
+    const downloadUrl = nativeDownloadShell();
+    const { guard } = switchableGuard({
+      maySend: false,
+      waits: false,
+      holds: true,
+    });
+    const { readSpan } = servingSpan(DOWNLOAD_BYTES);
+
+    renderGuarded(
+      "data.bin",
+      objectOf(DOWNLOAD_BYTES, "a".repeat(64), "application/octet-stream"),
+      readSpan,
+      guard,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Download" }));
+
+    await waitFor(() =>
+      expect(mocks.downloadBlobToDevice).toHaveBeenCalledTimes(1),
+    );
+    expect(mocks.mintCalls).toEqual([]);
+    expect(downloadUrl).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [
+      "a file with no preview",
+      "data.bin",
+      "application/octet-stream",
+      DOWNLOAD_BYTES,
+    ],
+    [
+      "a warm text preview",
+      "notes.txt",
+      "text/plain",
+      textBytes("warm preview"),
+    ],
+  ])(
+    "saves nothing of %s once the guard stops holding while the address was being minted, and says so",
+    async (_label, name, mediaType, bytes) => {
+      const downloadUrl = nativeDownloadShell();
+      const guarded = switchableGuard({
+        maySend: true,
+        waits: false,
+        holds: true,
+      });
+      const minting = Promise.withResolvers<EpicReadArtifactObjectResponse>();
+      mocks.urlAnswer = () => minting.promise;
+      const { readSpan } = servingSpan(bytes);
+      renderGuarded(
+        name,
+        objectOf(bytes, "a".repeat(64), mediaType),
+        readSpan,
+        guarded.guard,
+      );
+      if (mediaType === "text/plain") await screen.findByText(/warm preview/);
+      fireEvent.click(screen.getByRole("button", { name: "Download" }));
+      await waitFor(() => expect(mocks.urlRequests).toHaveLength(1));
+
+      guarded.state.holds = false;
+      guarded.state.maySend = false;
+      minting.resolve({
+        kind: "url",
+        url: SIGNED,
+        expiresAt: Date.now() + 60_000,
+      });
+
+      expect(await screen.findByText(SAVE_ERROR)).toBeTruthy();
+      expect(downloadUrl).not.toHaveBeenCalled();
+      expect(mocks.downloadBlobToDevice).not.toHaveBeenCalled();
+      expect(mocks.saveBlobToDisk).not.toHaveBeenCalled();
+    },
+  );
+
+  it("asks for no stream address in a browser while the guard refuses new requests, and asks once it allows", async () => {
+    mocks.urlResponse = {
+      kind: "url",
+      url: SIGNED,
+      expiresAt: Date.now() + 60_000,
+    };
+    const guarded = switchableGuard({
+      maySend: false,
+      waits: true,
+      holds: true,
+    });
+    const { readSpan } = recordedMediaSpans();
+    const view = renderGuarded(
+      "clip.mp4",
+      mediaObject("published", "video/mp4"),
+      readSpan,
+      guarded.guard,
+    );
+    expect(await screen.findByText("Loading media…")).toBeTruthy();
+    expect(mocks.urlRequests).toEqual([]);
+    expect(view.container.querySelector("video")).toBeNull();
+
+    guarded.state.maySend = true;
+    view.refresh();
+
+    await waitFor(() =>
+      expect(view.container.querySelector("video")?.getAttribute("src")).toBe(
+        SIGNED,
+      ),
+    );
+    expect(mocks.urlRequests).toHaveLength(1);
+  });
+
+  it("plays the stream address in a browser and renews none once the guard refuses new requests", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    try {
+      mocks.urlResponse = {
+        kind: "url",
+        url: SIGNED,
+        expiresAt: Date.now() + 10_000,
+      };
+      const guarded = switchableGuard({
+        maySend: true,
+        waits: false,
+        holds: true,
+      });
+      const { readSpan } = recordedMediaSpans();
+      const { container } = renderGuarded(
+        "clip.mp4",
+        mediaObject("published", "video/mp4"),
+        readSpan,
+        guarded.guard,
+      );
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(container.querySelector("video")?.getAttribute("src")).toBe(
+        SIGNED,
+      );
+      expect(mocks.urlRequests).toHaveLength(1);
+
+      guarded.state.maySend = false;
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(8_500);
+      });
+
+      expect(mocks.urlRequests).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("caches no stream address that arrives after the guard stopped holding", async () => {
+    const guarded = switchableGuard({
+      maySend: true,
+      waits: false,
+      holds: true,
+    });
+    const minting = Promise.withResolvers<EpicReadArtifactObjectResponse>();
+    mocks.urlAnswer = () => minting.promise;
+    const { readSpan } = recordedMediaSpans();
+    const view = renderGuarded(
+      "clip.mp4",
+      mediaObject("published", "video/mp4"),
+      readSpan,
+      guarded.guard,
+    );
+    await waitFor(() => expect(mocks.urlRequests).toHaveLength(1));
+
+    // An answer that stopped holding the object no longer names it.
+    guarded.state.holds = false;
+    guarded.state.maySend = false;
+    minting.resolve({
+      kind: "url",
+      url: SIGNED,
+      expiresAt: Date.now() + 60_000,
+    });
+    expect(
+      await screen.findByText("This file isn't available right now."),
+    ).toBeTruthy();
+    await waitFor(() => expect(view.queryClient.isFetching()).toBe(0));
+
+    expect(view.container.querySelector("video")).toBeNull();
+    expect(mocks.urlRequests).toHaveLength(1);
+  });
+
+  it("stops playing a stream address once the guard stops holding, and asks only through the guard's requester", async () => {
+    mocks.urlResponse = {
+      kind: "url",
+      url: SIGNED,
+      expiresAt: Date.now() + 60_000,
+    };
+    const guarded = switchableGuard({
+      maySend: true,
+      waits: false,
+      holds: true,
+    });
+    const { readSpan } = recordedMediaSpans();
+    const view = renderGuarded(
+      "clip.mp4",
+      mediaObject("published", "video/mp4"),
+      readSpan,
+      guarded.guard,
+    );
+    await waitFor(() =>
+      expect(view.container.querySelector("video")?.getAttribute("src")).toBe(
+        SIGNED,
+      ),
+    );
+    expect(mocks.urlClients).toEqual([guarded.guard.client]);
+
+    guarded.state.holds = false;
+    view.refresh();
+
+    expect(view.container.querySelector("video")).toBeNull();
+    expect(
+      screen.getByText("This file can't be played here. Save it to open it."),
+    ).toBeTruthy();
+  });
+
+  it("neither probes nor falls back to the cloud while the guard refuses new requests, then probes and plays from the host once it allows", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    try {
+      const bridge = mediaBridge(false);
+      mocks.runnerHost = nativeHostWith(bridge);
+      const guarded = switchableGuard({
+        maySend: false,
+        waits: true,
+        holds: true,
+      });
+      const { readSpan } = recordedMediaSpans();
+      const view = renderGuarded(
+        "clip.mp4",
+        mediaObject("published", "video/mp4"),
+        readSpan,
+        guarded.guard,
+      );
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1_500);
+      });
+      expect(screen.getByText("Loading media…")).toBeTruthy();
+      expect(mocks.probeRequests).toEqual([]);
+      expect(mocks.urlRequests).toEqual([]);
+
+      guarded.state.maySend = true;
+      view.refresh();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(50);
+      });
+
+      expect(mocks.probeRequests).toHaveLength(1);
+      expect(mocks.urlClients).toEqual([]);
+      expect(view.container.querySelector("video")?.getAttribute("src")).toBe(
+        `traycer-sandbox://artifact-media-${MEDIA_SHA}/m/${bridge.registered[0]}/media`,
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("hands on only an address minted for the press: a second press the guard refuses saves the bytes, not the earlier address", async () => {
+    const downloadUrl = nativeDownloadShell();
+    const guarded = switchableGuard({
+      maySend: true,
+      waits: false,
+      holds: true,
+    });
+    mocks.urlResponse = {
+      kind: "url",
+      url: SIGNED,
+      expiresAt: Date.now() + 60_000,
+    };
+    const { readSpan } = servingSpan(DOWNLOAD_BYTES);
+    renderGuarded(
+      "data.bin",
+      objectOf(DOWNLOAD_BYTES, "a".repeat(64), "application/octet-stream"),
+      readSpan,
+      guarded.guard,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Download" }));
+    await waitFor(() => expect(downloadUrl).toHaveBeenCalledTimes(1));
+
+    guarded.state.maySend = false;
+    fireEvent.click(screen.getByRole("button", { name: "Download" }));
+
+    await waitFor(() =>
+      expect(mocks.downloadBlobToDevice).toHaveBeenCalledTimes(1),
+    );
+    expect(downloadUrl).toHaveBeenCalledTimes(1);
+    expect(mocks.urlRequests).toHaveLength(1);
+  });
+
+  it("hands on no address another viewer minted for the same file when its own press is refused", async () => {
+    const downloadUrl = nativeDownloadShell();
+    const guarded = switchableGuard({
+      maySend: true,
+      waits: false,
+      holds: true,
+    });
+    mocks.urlResponse = {
+      kind: "url",
+      url: SIGNED,
+      expiresAt: Date.now() + 60_000,
+    };
+    const { readSpan } = servingSpan(DOWNLOAD_BYTES);
+    const object = objectOf(
+      DOWNLOAD_BYTES,
+      "a".repeat(64),
+      "application/octet-stream",
+    );
+    const queryClient = new QueryClient();
+    const viewer = () => (
+      <FileArtifactViewer
+        epicId="epic-1"
+        hostId="host-1"
+        name="data.bin"
+        object={object}
+        readSpan={readSpan}
+        guard={guarded.guard}
+        toolbarControls={null}
+      />
+    );
+    render(
+      <QueryClientProvider client={queryClient}>
+        {viewer()}
+        {viewer()}
+      </QueryClientProvider>,
+    );
+    const buttons = screen.getAllByRole("button", { name: "Download" });
+    expect(buttons).toHaveLength(2);
+    const [first, second] = buttons;
+
+    fireEvent.click(second);
+    await waitFor(() => expect(downloadUrl).toHaveBeenCalledTimes(1));
+    guarded.state.maySend = false;
+    fireEvent.click(first);
+
+    await waitFor(() =>
+      expect(mocks.downloadBlobToDevice).toHaveBeenCalledTimes(1),
+    );
+    expect(downloadUrl).toHaveBeenCalledTimes(1);
+    expect(mocks.urlRequests).toHaveLength(1);
+  });
+
+  it.each([
+    ["under a guard", true],
+    ["with no guard", false],
+  ])(
+    "hands on an address minted for the press, not the player's still-pending one, %s",
+    async (_label, guarded) => {
+      const downloadUrl = nativeDownloadShell();
+      const { guard } = switchableGuard({
+        maySend: true,
+        waits: false,
+        holds: true,
+      });
+      const playerRead =
+        Promise.withResolvers<EpicReadArtifactObjectResponse>();
+      mocks.urlAnswer = () =>
+        mocks.urlRequests.length === 1
+          ? playerRead.promise
+          : Promise.resolve({
+              kind: "url",
+              url: SIGNED,
+              expiresAt: Date.now() + 60_000,
+            });
+      const { readSpan, spans } = recordedMediaSpans();
+      renderGuarded(
+        "clip.mp4",
+        mediaObject("published", "video/mp4"),
+        readSpan,
+        guarded ? guard : null,
+      );
+      await waitFor(() => expect(mocks.urlRequests).toHaveLength(1));
+
+      fireEvent.click(screen.getByRole("button", { name: "Download" }));
+
+      await waitFor(() => expect(downloadUrl).toHaveBeenCalledTimes(1));
+      expect(downloadUrl.mock.calls[0][0].url).toBe(SIGNED);
+      expect(mocks.urlRequests).toHaveLength(2);
+      expect(spans).toEqual([]);
+    },
+  );
+
+  it.each([
+    ["under a guard", true],
+    ["with no guard", false],
+  ])(
+    "hands each of two viewers' presses its own address when one reply answers both, %s",
+    async (_label, guarded) => {
+      const downloadUrl = nativeDownloadShell();
+      const { guard } = switchableGuard({
+        maySend: true,
+        waits: false,
+        holds: true,
+      });
+      const reply = Promise.withResolvers<EpicReadArtifactObjectResponse>();
+      mocks.urlAnswer = () => reply.promise;
+      const { readSpan, requests } = servingSpan(DOWNLOAD_BYTES);
+      const object = objectOf(
+        DOWNLOAD_BYTES,
+        "a".repeat(64),
+        "application/octet-stream",
+      );
+      const queryClient = new QueryClient();
+      const viewer = () => (
+        <FileArtifactViewer
+          epicId="epic-1"
+          hostId="host-1"
+          name="data.bin"
+          object={object}
+          readSpan={readSpan}
+          guard={guarded ? guard : null}
+          toolbarControls={null}
+        />
+      );
+      render(
+        <QueryClientProvider client={queryClient}>
+          {viewer()}
+          {viewer()}
+        </QueryClientProvider>,
+      );
+      const buttons = screen.getAllByRole("button", { name: "Download" });
+      expect(buttons).toHaveLength(2);
+      const [first, second] = buttons;
+
+      fireEvent.click(first);
+      fireEvent.click(second);
+      await waitFor(() => expect(mocks.urlRequests).toHaveLength(2));
+      reply.resolve({
+        kind: "url",
+        url: SIGNED,
+        expiresAt: Date.now() + 60_000,
+      });
+
+      await waitFor(() => expect(downloadUrl).toHaveBeenCalledTimes(2));
+      expect(requests).toEqual([]);
+    },
+  );
+
+  it("saves the bytes, not an address, when the guard stops allowing requests while the address was being minted but still holds the object", async () => {
+    const downloadUrl = nativeDownloadShell();
+    const guarded = switchableGuard({
+      maySend: true,
+      waits: false,
+      holds: true,
+    });
+    const minting = Promise.withResolvers<EpicReadArtifactObjectResponse>();
+    mocks.urlAnswer = () => minting.promise;
+    const { readSpan } = servingSpan(DOWNLOAD_BYTES);
+    renderGuarded(
+      "data.bin",
+      objectOf(DOWNLOAD_BYTES, "a".repeat(64), "application/octet-stream"),
+      readSpan,
+      guarded.guard,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Download" }));
+    await waitFor(() => expect(mocks.urlRequests).toHaveLength(1));
+
+    guarded.state.maySend = false;
+    minting.resolve({
+      kind: "url",
+      url: SIGNED,
+      expiresAt: Date.now() + 60_000,
+    });
+
+    await waitFor(() =>
+      expect(mocks.downloadBlobToDevice).toHaveBeenCalledTimes(1),
+    );
+    expect(downloadUrl).not.toHaveBeenCalled();
+  });
+
+  it("plays no stream address answered while the guard's answer does not name the object, and asks again once it does", async () => {
+    const guarded = switchableGuard({
+      maySend: true,
+      waits: false,
+      holds: true,
+    });
+    const answer: EpicReadArtifactObjectResponse = {
+      kind: "url",
+      url: SIGNED,
+      expiresAt: Date.now() + 60_000,
+    };
+    const held = Promise.withResolvers<EpicReadArtifactObjectResponse>();
+    mocks.urlAnswer = () =>
+      mocks.urlRequests.length === 1 ? held.promise : Promise.resolve(answer);
+    const { readSpan } = recordedMediaSpans();
+    const view = renderGuarded(
+      "clip.mp4",
+      mediaObject("published", "video/mp4"),
+      readSpan,
+      guarded.guard,
+    );
+    await waitFor(() => expect(mocks.urlRequests).toHaveLength(1));
+
+    guarded.state.maySend = false;
+    view.refresh();
+    expect(
+      await screen.findByText("This file isn't available right now."),
+    ).toBeTruthy();
+    held.resolve(answer);
+    await waitFor(() => expect(view.queryClient.isFetching()).toBe(0));
+    expect(view.container.querySelector("video")).toBeNull();
+
+    guarded.state.maySend = true;
+    view.refresh();
+
+    await waitFor(() =>
+      expect(view.container.querySelector("video")?.getAttribute("src")).toBe(
+        SIGNED,
+      ),
+    );
+    expect(mocks.urlRequests).toHaveLength(2);
+  });
+
+  describe("two viewers whose address requests the host joins", () => {
+    /** Two published remote files' viewers, each under a guard of its own, on one coordinated requester. */
+    function mountPair() {
+      const downloadUrl = nativeDownloadShell();
+      const client = joiningClient();
+      const a = guardOver(client, { maySend: true, waits: false, holds: true });
+      const b = guardOver(client, { maySend: true, waits: false, holds: true });
+      const blocker = Promise.withResolvers<EpicReadArtifactObjectResponse>();
+      mocks.urlAnswer = () =>
+        mocks.urlRequests.length === 1
+          ? blocker.promise
+          : Promise.resolve({
+              kind: "url",
+              url: SIGNED,
+              expiresAt: Date.now() + 60_000,
+            });
+      const spansA = servingSpan(DOWNLOAD_BYTES);
+      const spansB = servingSpan(DOWNLOAD_BYTES);
+      const object = objectOf(
+        DOWNLOAD_BYTES,
+        "a".repeat(64),
+        "application/octet-stream",
+      );
+      const viewerWith = (
+        guard: ArtifactObjectGuard,
+        readSpan: ArtifactReadSpan,
+      ) => (
+        <FileArtifactViewer
+          epicId="epic-1"
+          hostId="host-1"
+          name="data.bin"
+          object={object}
+          readSpan={readSpan}
+          guard={guard}
+          toolbarControls={null}
+        />
+      );
+      render(
+        <QueryClientProvider client={new QueryClient()}>
+          {viewerWith(a.guard, spansA.readSpan)}
+          {viewerWith(b.guard, spansB.readSpan)}
+        </QueryClientProvider>,
+      );
+      const presses = screen.getAllByRole("button", { name: "Download" });
+      expect(presses).toHaveLength(2);
+      const [pressA, pressB] = presses;
+      // An identical address request is active, so the presses queue behind
+      // it as one job of their own.
+      const active = activeAddressRequest(client);
+      return {
+        a,
+        b,
+        pressA,
+        pressB,
+        downloadUrl,
+        spansA,
+        spansB,
+        release: () =>
+          blocker.resolve({
+            kind: "bytes",
+            bytesBase64: "",
+            offset: 0,
+            totalBytes: 0,
+            mediaType: "application/octet-stream",
+          }),
+        active,
+      };
+    }
+
+    it("asks again for the press whose own answer still allows it when the joined one's refuses", async () => {
+      const pair = mountPair();
+      await waitFor(() => expect(mocks.urlRequests).toHaveLength(1));
+      fireEvent.click(pair.pressA);
+      await waitFor(() => expect(mocks.mintCalls).toHaveLength(2));
+      fireEvent.click(pair.pressB);
+      await waitFor(() => expect(mocks.mintCalls).toHaveLength(3));
+
+      pair.a.state.maySend = false;
+      pair.release();
+      await pair.active;
+
+      await waitFor(() => expect(pair.downloadUrl).toHaveBeenCalledTimes(1));
+      expect(pair.downloadUrl.mock.calls[0][0].url).toBe(SIGNED);
+      // B was asked for twice: once joined to A's job, which A's answer
+      // withdrew, and once of its own.
+      expect(mocks.mintCalls).toHaveLength(4);
+      await waitFor(() =>
+        expect(mocks.downloadBlobToDevice).toHaveBeenCalledTimes(1),
+      );
+      expect(pair.spansB.requests).toEqual([]);
+      expect(mocks.urlRequests).toHaveLength(2);
+    });
+
+    it("asks nothing more for a press whose own answer refuses too", async () => {
+      const pair = mountPair();
+      await waitFor(() => expect(mocks.urlRequests).toHaveLength(1));
+      fireEvent.click(pair.pressA);
+      await waitFor(() => expect(mocks.mintCalls).toHaveLength(2));
+      fireEvent.click(pair.pressB);
+      await waitFor(() => expect(mocks.mintCalls).toHaveLength(3));
+
+      pair.a.state.maySend = false;
+      pair.b.state.maySend = false;
+      pair.release();
+      await pair.active;
+
+      await waitFor(() =>
+        expect(mocks.downloadBlobToDevice).toHaveBeenCalledTimes(2),
+      );
+      expect(pair.downloadUrl).not.toHaveBeenCalled();
+      expect(mocks.urlRequests).toHaveLength(1);
+      expect(mocks.mintCalls).toHaveLength(3);
+    });
+  });
+
+  describe("a Download press whose answer moves into a wait, or whose viewer closes", () => {
+    const APP_BINARY = "application/octet-stream";
+    const urlReply = (url: string): EpicReadArtifactObjectResponse => ({
+      kind: "url",
+      url,
+      expiresAt: Date.now() + 60_000,
+    });
+
+    interface SwitchedGuard {
+      readonly state: { maySend: boolean; waits: boolean; holds: boolean };
+      readonly awaitAnswerLater: () => () => void;
+      readonly whenParked: () => Promise<void>;
+    }
+    /** A guard whose answer moves from naming the object to one still to come. */
+    function intoWait(guarded: SwitchedGuard) {
+      guarded.state.maySend = false;
+      guarded.state.waits = true;
+      return guarded.awaitAnswerLater();
+    }
+    function answered(guarded: SwitchedGuard) {
+      guarded.state.maySend = true;
+      guarded.state.waits = false;
+    }
+
+    it("downloads the fresh address, reading no bytes, when the queued request is withdrawn at dispatch into a wait and the answer then names the object", async () => {
+      const downloadUrl = nativeDownloadShell();
+      const client = joiningClient();
+      const guarded = guardOver(client, {
+        maySend: true,
+        waits: false,
+        holds: true,
+      });
+      const blocker = Promise.withResolvers<EpicReadArtifactObjectResponse>();
+      mocks.urlAnswer = () =>
+        mocks.urlRequests.length === 1
+          ? blocker.promise
+          : Promise.resolve(urlReply(SIGNED));
+      const spans = servingSpan(DOWNLOAD_BYTES);
+      renderGuarded(
+        "data.bin",
+        objectOf(DOWNLOAD_BYTES, "a".repeat(64), APP_BINARY),
+        spans.readSpan,
+        guarded.guard,
+      );
+      const active = activeAddressRequest(client);
+      await waitFor(() => expect(mocks.urlRequests).toHaveLength(1));
+      fireEvent.click(screen.getByRole("button", { name: "Download" }));
+      await waitFor(() => expect(mocks.mintCalls).toHaveLength(2));
+
+      const settle = intoWait(guarded);
+      blocker.resolve({
+        kind: "bytes",
+        bytesBase64: "",
+        offset: 0,
+        totalBytes: 0,
+        mediaType: APP_BINARY,
+      });
+      await active;
+      await guarded.whenParked();
+
+      expect(mocks.downloadBlobToDevice).not.toHaveBeenCalled();
+      expect(mocks.saveBlobToDisk).not.toHaveBeenCalled();
+      expect(spans.requests).toEqual([]);
+      expect(downloadUrl).not.toHaveBeenCalled();
+
+      answered(guarded);
+      settle();
+
+      await waitFor(() => expect(downloadUrl).toHaveBeenCalledTimes(1));
+      expect(downloadUrl.mock.calls[0][0].url).toBe(SIGNED);
+      expect(spans.requests).toEqual([]);
+      expect(mocks.downloadBlobToDevice).not.toHaveBeenCalled();
+    });
+
+    it("hands on no address answered across the gap, and asks afresh once the answer names the object", async () => {
+      const downloadUrl = nativeDownloadShell();
+      const guarded = switchableGuard({
+        maySend: true,
+        waits: false,
+        holds: true,
+      });
+      const minting = Promise.withResolvers<EpicReadArtifactObjectResponse>();
+      mocks.urlAnswer = () =>
+        mocks.urlRequests.length === 1
+          ? minting.promise
+          : Promise.resolve(urlReply(SIGNED));
+      const spans = servingSpan(DOWNLOAD_BYTES);
+      renderGuarded(
+        "data.bin",
+        objectOf(DOWNLOAD_BYTES, "a".repeat(64), APP_BINARY),
+        spans.readSpan,
+        guarded.guard,
+      );
+      fireEvent.click(screen.getByRole("button", { name: "Download" }));
+      await waitFor(() => expect(mocks.urlRequests).toHaveLength(1));
+
+      const settle = intoWait(guarded);
+      minting.resolve(urlReply("https://cdn.example.test/old.bin?sig=old"));
+      await guarded.whenParked();
+
+      expect(downloadUrl).not.toHaveBeenCalled();
+      expect(mocks.downloadBlobToDevice).not.toHaveBeenCalled();
+      expect(spans.requests).toEqual([]);
+
+      answered(guarded);
+      settle();
+
+      await waitFor(() => expect(downloadUrl).toHaveBeenCalledTimes(1));
+      expect(downloadUrl.mock.calls[0][0].url).toBe(SIGNED);
+      expect(mocks.urlRequests).toHaveLength(2);
+      expect(spans.requests).toEqual([]);
+      expect(mocks.downloadBlobToDevice).not.toHaveBeenCalled();
+    });
+
+    it("saves nothing when the viewer closes while its press waits for the answer, though its whole preview is cached", async () => {
+      const downloadUrl = nativeDownloadShell();
+      const guarded = switchableGuard({
+        maySend: true,
+        waits: false,
+        holds: true,
+      });
+      const text = textBytes("cached whole preview");
+      const { readSpan } = servingSpan(text);
+      const view = renderGuarded(
+        "notes.txt",
+        objectOf(text, "a".repeat(64), "text/plain"),
+        readSpan,
+        guarded.guard,
+      );
+      await screen.findByText(/cached whole preview/);
+      const settle = intoWait(guarded);
+      fireEvent.click(screen.getByRole("button", { name: "Download" }));
+
+      view.unmount();
+      answered(guarded);
+      await act(() => {
+        settle();
+        return Promise.resolve();
+      });
+
+      expect(mocks.downloadBlobToDevice).not.toHaveBeenCalled();
+      expect(mocks.saveBlobToDisk).not.toHaveBeenCalled();
+      expect(downloadUrl).not.toHaveBeenCalled();
+      expect(mocks.urlRequests).toEqual([]);
+    });
+
+    it("hands nothing on when the viewer closes while the address is being minted", async () => {
+      const downloadUrl = nativeDownloadShell();
+      const guarded = switchableGuard({
+        maySend: true,
+        waits: false,
+        holds: true,
+      });
+      const minting = Promise.withResolvers<EpicReadArtifactObjectResponse>();
+      mocks.urlAnswer = () => minting.promise;
+      const { readSpan } = servingSpan(DOWNLOAD_BYTES);
+      const view = renderGuarded(
+        "data.bin",
+        objectOf(DOWNLOAD_BYTES, "a".repeat(64), APP_BINARY),
+        readSpan,
+        guarded.guard,
+      );
+      fireEvent.click(screen.getByRole("button", { name: "Download" }));
+      await waitFor(() => expect(mocks.urlRequests).toHaveLength(1));
+
+      view.unmount();
+      // Nothing signals that a press has ended: this flush is the one that
+      // reaches `downloadUrl` in the unguarded case below.
+      await act(() => {
+        minting.resolve(urlReply(SIGNED));
+        return Promise.resolve();
+      });
+
+      expect(downloadUrl).not.toHaveBeenCalled();
+      expect(mocks.downloadBlobToDevice).not.toHaveBeenCalled();
+    });
+
+    it("saves no cached bytes when the viewer closes at its press's last check of the answer", async () => {
+      nativeDownloadShell();
+      const guarded = switchableGuard({
+        maySend: true,
+        waits: false,
+        holds: true,
+      });
+      const text = textBytes("cached whole preview");
+      const { readSpan } = servingSpan(text);
+      // The viewer closes at the press's own look at whether it may ask, the
+      // first one after its wait for the answer ends.
+      let closeAtNextCheck = false;
+      let view: { readonly unmount: () => void } | null = null;
+      const closing: ArtifactObjectGuard = {
+        ...guarded.guard,
+        awaitAnswer: async (sha256, signal) => {
+          const answered = await guarded.guard.awaitAnswer(sha256, signal);
+          closeAtNextCheck = true;
+          return answered;
+        },
+        maySend: (sha256) => {
+          if (closeAtNextCheck) {
+            closeAtNextCheck = false;
+            view?.unmount();
+            return false;
+          }
+          return guarded.guard.maySend(sha256);
+        },
+      };
+      view = renderGuarded(
+        "notes.txt",
+        objectOf(text, "a".repeat(64), "text/plain"),
+        readSpan,
+        closing,
+      );
+      await screen.findByText(/cached whole preview/);
+
+      fireEvent.click(screen.getByRole("button", { name: "Download" }));
+      await act(() => Promise.resolve());
+
+      expect(closeAtNextCheck).toBe(false);
+      expect(mocks.downloadBlobToDevice).not.toHaveBeenCalled();
+      expect(mocks.saveBlobToDisk).not.toHaveBeenCalled();
+    });
+
+    it("still hands on the address of an unguarded press whose viewer closes while it is minted", async () => {
+      const downloadUrl = nativeDownloadShell();
+      const minting = Promise.withResolvers<EpicReadArtifactObjectResponse>();
+      mocks.urlAnswer = () => minting.promise;
+      const { readSpan } = servingSpan(DOWNLOAD_BYTES);
+      const view = renderGuarded(
+        "data.bin",
+        objectOf(DOWNLOAD_BYTES, "a".repeat(64), APP_BINARY),
+        readSpan,
+        null,
+      );
+      fireEvent.click(screen.getByRole("button", { name: "Download" }));
+      await waitFor(() => expect(mocks.urlRequests).toHaveLength(1));
+
+      view.unmount();
+      await act(() => {
+        minting.resolve(urlReply(SIGNED));
+        return Promise.resolve();
+      });
+
+      expect(downloadUrl).toHaveBeenCalledTimes(1);
+      expect(downloadUrl.mock.calls[0][0].url).toBe(SIGNED);
+    });
+  });
+
+  describe("a press whose wait ends, or whose answer moves into another wait", () => {
+    const APP_BINARY = "application/octet-stream";
+    const urlReply = (url: string): EpicReadArtifactObjectResponse => ({
+      kind: "url",
+      url,
+      expiresAt: Date.now() + 60_000,
+    });
+
+    it("waits again when another wait opens before the press resumes on the answer that ended the first, and downloads on the next answer", async () => {
+      const downloadUrl = nativeDownloadShell();
+      mocks.urlAnswer = () => Promise.resolve(urlReply(SIGNED));
+      const guarded = switchableGuard({
+        maySend: false,
+        waits: true,
+        holds: true,
+      });
+      const settleFirst = guarded.awaitAnswerLater();
+      const spans = servingSpan(DOWNLOAD_BYTES);
+      renderGuarded(
+        "data.bin",
+        objectOf(DOWNLOAD_BYTES, "a".repeat(64), APP_BINARY),
+        spans.readSpan,
+        guarded.guard,
+      );
+      fireEvent.click(screen.getByRole("button", { name: "Download" }));
+      await guarded.whenParked();
+
+      // One synchronous step: the first answer comes and the next wait opens
+      // before the press resumes.
+      guarded.state.maySend = true;
+      guarded.state.waits = false;
+      settleFirst();
+      guarded.state.maySend = false;
+      guarded.state.waits = true;
+      const settleSecond = guarded.awaitAnswerLater();
+      await guarded.whenParked();
+
+      expect(mocks.urlRequests).toEqual([]);
+      expect(spans.requests).toEqual([]);
+      expect(mocks.downloadBlobToDevice).not.toHaveBeenCalled();
+      expect(downloadUrl).not.toHaveBeenCalled();
+
+      guarded.state.maySend = true;
+      guarded.state.waits = false;
+      settleSecond();
+
+      await waitFor(() => expect(downloadUrl).toHaveBeenCalledTimes(1));
+      expect(mocks.urlRequests).toHaveLength(1);
+      expect(spans.requests).toEqual([]);
+      expect(mocks.downloadBlobToDevice).not.toHaveBeenCalled();
+    });
+
+    it("ends the press on the bytes route, asking for no address, when its wait ends without an answer", async () => {
+      nativeDownloadShell();
+      const guarded = switchableGuard({
+        maySend: false,
+        waits: true,
+        holds: true,
+      });
+      guarded.awaitAnswerLater();
+      const spans = servingSpan(DOWNLOAD_BYTES);
+      renderGuarded(
+        "data.bin",
+        objectOf(DOWNLOAD_BYTES, "a".repeat(64), APP_BINARY),
+        spans.readSpan,
+        guarded.guard,
+      );
+      fireEvent.click(screen.getByRole("button", { name: "Download" }));
+      await guarded.whenParked();
+
+      guarded.endWaitWithoutAnswer();
+
+      await waitFor(() =>
+        expect(mocks.downloadBlobToDevice).toHaveBeenCalledTimes(1),
+      );
+      expect(mocks.urlRequests).toEqual([]);
+    });
+  });
+
+  describe("a closed viewer starts no native save while its blob is being prepared", () => {
+    const TEXT = textBytes("cached whole preview");
+
+    /**
+     * A guarded viewer of a cached whole text preview on a shell with a
+     * direct download and a chooser but no native URL download, so a press
+     * takes the bytes route; the helpers it saves through run for real, and
+     * the blob's `arrayBuffer` waits for `release`.
+     */
+    async function viewerPreparingItsBlob() {
+      mocks.realSave = true;
+      const downloadFile =
+        vi.fn<(request: FileSaveRequest) => Promise<SavedFileLocation>>();
+      downloadFile.mockResolvedValue({ name: "notes.txt", path: null });
+      const saveFile =
+        vi.fn<
+          (request: FileSaveRequest) => Promise<SavedFileLocation | null>
+        >();
+      saveFile.mockResolvedValue(null);
+      mocks.fileSave = {
+        saveFile,
+        openSavedFile: null,
+        downloadFile,
+        saveRoute: "share",
+        downloadUrl: null,
+      };
+      const guarded = switchableGuard({
+        maySend: true,
+        waits: false,
+        holds: true,
+      });
+      const { readSpan } = servingSpan(TEXT);
+      const view = renderGuarded(
+        "notes.txt",
+        objectOf(TEXT, "a".repeat(64), "text/plain"),
+        readSpan,
+        guarded.guard,
+      );
+      await screen.findByText(/cached whole preview/);
+      const conversion = Promise.withResolvers<ArrayBuffer>();
+      const started = Promise.withResolvers<void>();
+      const arrayBuffer = vi
+        .spyOn(Blob.prototype, "arrayBuffer")
+        .mockImplementation(() => {
+          started.resolve();
+          return conversion.promise;
+        });
+      return {
+        view,
+        guarded,
+        downloadFile,
+        saveFile,
+        started: started.promise,
+        release: () => conversion.resolve(new ArrayBuffer(3)),
+        restore: () => arrayBuffer.mockRestore(),
+      };
+    }
+
+    it("hands the shell's download nothing when the viewer closes while the blob is converted, and does when it stays open", async () => {
+      const held = await viewerPreparingItsBlob();
+      try {
+        fireEvent.click(screen.getByRole("button", { name: "Download" }));
+        await held.started;
+
+        held.view.unmount();
+        await act(() => {
+          held.release();
+          return Promise.resolve();
+        });
+
+        expect(held.downloadFile).not.toHaveBeenCalled();
+      } finally {
+        held.restore();
+      }
+    });
+
+    it("hands the shell's download the file when the viewer stays open (the control)", async () => {
+      const held = await viewerPreparingItsBlob();
+      try {
+        fireEvent.click(screen.getByRole("button", { name: "Download" }));
+        await held.started;
+
+        held.release();
+
+        await waitFor(() => expect(held.downloadFile).toHaveBeenCalledTimes(1));
+      } finally {
+        held.restore();
+      }
+    });
+
+    it("hands the shell's chooser nothing when the viewer closes while a Share's blob is converted", async () => {
+      const held = await viewerPreparingItsBlob();
+      try {
+        fireEvent.click(screen.getByRole("button", { name: "Share" }));
+        await held.started;
+
+        held.view.unmount();
+        await act(() => {
+          held.release();
+          return Promise.resolve();
+        });
+
+        expect(held.saveFile).not.toHaveBeenCalled();
+      } finally {
+        held.restore();
+      }
+    });
+
+    it("hands the shell nothing and says it could not save when the answer stops holding the object while the blob is converted", async () => {
+      const held = await viewerPreparingItsBlob();
+      try {
+        fireEvent.click(screen.getByRole("button", { name: "Download" }));
+        await held.started;
+
+        held.guarded.state.holds = false;
+        held.release();
+
+        expect(
+          await screen.findByText("Couldn't save this file. Please retry."),
+        ).toBeTruthy();
+        expect(held.downloadFile).not.toHaveBeenCalled();
+      } finally {
+        held.restore();
+      }
+    });
+  });
+
+  describe("a wait turn leaves the one joined retry available", () => {
+    it("asks once more for a press withdrawn again, under a current answer, after it waited", async () => {
+      const downloadUrl = nativeDownloadShell();
+      const client = joiningClient();
+      const a = guardOver(client, { maySend: true, waits: false, holds: true });
+      const b = guardOver(client, { maySend: true, waits: false, holds: true });
+      const blockerX = Promise.withResolvers<EpicReadArtifactObjectResponse>();
+      const blockerY = Promise.withResolvers<EpicReadArtifactObjectResponse>();
+      const nothing: EpicReadArtifactObjectResponse = {
+        kind: "bytes",
+        bytesBase64: "",
+        offset: 0,
+        totalBytes: 0,
+        mediaType: "application/octet-stream",
+      };
+      mocks.urlAnswer = () => {
+        if (mocks.urlRequests.length === 1) return blockerX.promise;
+        if (mocks.urlRequests.length === 2) return blockerY.promise;
+        return Promise.resolve({
+          kind: "url",
+          url: SIGNED,
+          expiresAt: Date.now() + 60_000,
+        });
+      };
+      const object = objectOf(
+        DOWNLOAD_BYTES,
+        "a".repeat(64),
+        "application/octet-stream",
+      );
+      const spansA = servingSpan(DOWNLOAD_BYTES);
+      const spansB = servingSpan(DOWNLOAD_BYTES);
+      renderGuarded("data.bin", object, spansA.readSpan, a.guard);
+      renderGuarded("data.bin", object, spansB.readSpan, b.guard);
+      const [pressA, pressB] = screen.getAllByRole("button", {
+        name: "Download",
+      });
+
+      // Phase 1: B's press queues behind X, waits, and is withdrawn into the wait.
+      const activeX = activeAddressRequest(client);
+      await waitFor(() => expect(mocks.urlRequests).toHaveLength(1));
+      fireEvent.click(pressB);
+      await waitFor(() => expect(mocks.mintCalls).toHaveLength(2));
+      b.state.maySend = false;
+      b.state.waits = true;
+      const settleB = b.awaitAnswerLater();
+      blockerX.resolve(nothing);
+      await activeX;
+      await b.whenParked();
+
+      // Phase 2: A's press queues behind Y; B's answer then comes and its
+      // fresh request joins A's job, which A's own answer withdraws.
+      const activeY = activeAddressRequest(client);
+      await waitFor(() => expect(mocks.urlRequests).toHaveLength(2));
+      fireEvent.click(pressA);
+      await waitFor(() => expect(mocks.mintCalls).toHaveLength(4));
+      b.state.maySend = true;
+      b.state.waits = false;
+      settleB();
+      await waitFor(() => expect(mocks.mintCalls).toHaveLength(5));
+      a.state.maySend = false;
+      blockerY.resolve(nothing);
+      await activeY;
+
+      await waitFor(() => expect(downloadUrl).toHaveBeenCalledTimes(1));
+      expect(downloadUrl.mock.calls[0][0].url).toBe(SIGNED);
+      await waitFor(() =>
+        expect(mocks.downloadBlobToDevice).toHaveBeenCalledTimes(1),
+      );
+      expect(spansB.requests).toEqual([]);
+      expect(mocks.mintCalls).toHaveLength(6);
+    });
+  });
+
+  it("shows loading, not a failure, for a stream reply discarded while the answer is awaited, then plays once it names the object", async () => {
+    const guarded = switchableGuard({
+      maySend: true,
+      waits: false,
+      holds: true,
+    });
+    const answer: EpicReadArtifactObjectResponse = {
+      kind: "url",
+      url: SIGNED,
+      expiresAt: Date.now() + 60_000,
+    };
+    const held = Promise.withResolvers<EpicReadArtifactObjectResponse>();
+    mocks.urlAnswer = () =>
+      mocks.urlRequests.length === 1 ? held.promise : Promise.resolve(answer);
+    const { readSpan } = recordedMediaSpans();
+    const view = renderGuarded(
+      "clip.mp4",
+      mediaObject("published", "video/mp4"),
+      readSpan,
+      guarded.guard,
+    );
+    await waitFor(() => expect(mocks.urlRequests).toHaveLength(1));
+
+    guarded.state.maySend = false;
+    guarded.state.waits = true;
+    view.refresh();
+    held.resolve(answer);
+    await waitFor(() => expect(view.queryClient.isFetching()).toBe(0));
+
+    expect(await screen.findByText("Loading media…")).toBeTruthy();
+    expect(
+      screen.queryByText("This file can't be played here. Save it to open it."),
+    ).toBeNull();
+    expect(view.container.querySelector("video")).toBeNull();
+    guarded.state.maySend = true;
+    guarded.state.waits = false;
+    view.refresh();
+    await waitFor(() =>
+      expect(view.container.querySelector("video")?.getAttribute("src")).toBe(
+        SIGNED,
+      ),
+    );
+    expect(mocks.urlRequests).toHaveLength(2);
+  });
+
+  it("lets go of a saved whole file a minute after its viewer closes", async () => {
+    vi.useFakeTimers();
+    try {
+      const guarded = switchableGuard({
+        maySend: true,
+        waits: false,
+        holds: true,
+      });
+      const BIG = new Uint8Array(150_000).fill(65);
+      const { readSpan } = servingSpan(BIG);
+      const view = renderGuarded(
+        "big.txt",
+        objectOf(BIG, "a".repeat(64), "text/plain"),
+        readSpan,
+        guarded.guard,
+      );
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(50);
+      });
+      fireEvent.click(screen.getByRole("button", { name: "Download" }));
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(50);
+      });
+      expect(mocks.downloadBlobToDevice).toHaveBeenCalledTimes(1);
+      const keepsWholeFile = (): boolean =>
+        view.queryClient
+          .getQueryCache()
+          .getAll()
+          .some(
+            (query) =>
+              query.state.data instanceof Blob &&
+              query.state.data.size === BIG.length,
+          );
+      expect(keepsWholeFile()).toBe(true);
+
+      view.unmount();
+      await vi.advanceTimersByTimeAsync(60_001);
+
+      expect(keepsWholeFile()).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  describe("a preview read in more than one span", () => {
+    const TOTAL = 2 * ARTIFACT_OBJECT_SPAN_BYTES + 10;
+    const IMAGE_SHA = "e".repeat(64);
+
+    /** Holds every span after the first until `open()`, and answers the way a refused reader does. */
+    function spansHeldAfterTheFirst(maySend: () => boolean) {
+      const gate = Promise.withResolvers<void>();
+      const requested = Promise.withResolvers<void>();
+      const offsets: number[] = [];
+      const readSpan: ArtifactReadSpan = async (_sha, offset, length) => {
+        offsets.push(offset);
+        if (offset > 0) {
+          requested.resolve();
+          await gate.promise;
+          if (!maySend()) return { unavailable: "failed" };
+        }
+        return {
+          bytes: new Uint8Array(length),
+          totalBytes: TOTAL,
+          mediaType: "image/png",
+        };
+      };
+      return {
+        readSpan,
+        offsets,
+        requested: requested.promise,
+        open: gate.resolve,
+      };
+    }
+
+    it("shows a span the guard refused as failed with no Retry offered once it may be read, and reads it again then", async () => {
+      const guarded = switchableGuard({
+        maySend: true,
+        waits: false,
+        holds: true,
+      });
+      const spans = spansHeldAfterTheFirst(() => guarded.state.maySend);
+      const view = renderGuarded(
+        "photo.png",
+        objectOf(new Uint8Array(TOTAL), IMAGE_SHA, "image/png"),
+        spans.readSpan,
+        guarded.guard,
+      );
+      await spans.requested;
+
+      guarded.state.maySend = false;
+      spans.open();
+      expect(await screen.findByText("Couldn't load this file.")).toBeTruthy();
+      guarded.state.maySend = true;
+      view.refresh();
+
+      expect(await screen.findByTestId("image-preview")).toBeTruthy();
+      expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+    });
+  });
+
+  it("says a file the guard refuses before any read can't be loaded, reads nothing, and loads it once it may be read", async () => {
+    const guarded = switchableGuard({
+      maySend: false,
+      waits: false,
+      holds: true,
+    });
+    const bytes = textBytes("hello preview");
+    const { readSpan, requests } = servingSpan(bytes);
+    const view = renderGuarded(
+      "notes.txt",
+      objectOf(bytes, "a".repeat(64), "text/plain"),
+      readSpan,
+      guarded.guard,
+    );
+
+    expect(await screen.findByText("Couldn't load this file.")).toBeTruthy();
+    expect(requests).toEqual([]);
+
+    guarded.state.maySend = true;
+    view.refresh();
+
+    expect(await screen.findByText(/hello preview/)).toBeTruthy();
+  });
+
+  it("says media isn't available while a local player's guard refuses, never probes or falls to the cloud, then plays from the host once it allows", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    try {
+      const bridge = mediaBridge(false);
+      mocks.runnerHost = nativeHostWith(bridge);
+      const guarded = switchableGuard({
+        maySend: false,
+        waits: false,
+        holds: true,
+      });
+      const { readSpan } = recordedMediaSpans();
+      const view = renderGuarded(
+        "clip.mp4",
+        mediaObject("published", "video/mp4"),
+        readSpan,
+        guarded.guard,
+      );
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1_500);
+      });
+      expect(
+        screen.getByText("This file isn't available right now."),
+      ).toBeTruthy();
+      expect(mocks.probeRequests).toEqual([]);
+      expect(mocks.urlRequests).toEqual([]);
+
+      guarded.state.maySend = true;
+      view.refresh();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(50);
+      });
+
+      expect(mocks.probeRequests).toHaveLength(1);
+      expect(view.container.querySelector("video")?.getAttribute("src")).toBe(
+        `traycer-sandbox://artifact-media-${MEDIA_SHA}/m/${bridge.registered[0]}/media`,
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("says media isn't available in a browser while the guard refuses, asks for no address, and plays once it allows", async () => {
+    mocks.urlResponse = {
+      kind: "url",
+      url: SIGNED,
+      expiresAt: Date.now() + 60_000,
+    };
+    const guarded = switchableGuard({
+      maySend: false,
+      waits: false,
+      holds: true,
+    });
+    const { readSpan } = recordedMediaSpans();
+    const view = renderGuarded(
+      "clip.mp4",
+      mediaObject("published", "video/mp4"),
+      readSpan,
+      guarded.guard,
+    );
+
+    expect(
+      await screen.findByText("This file isn't available right now."),
+    ).toBeTruthy();
+    expect(mocks.urlRequests).toEqual([]);
+
+    guarded.state.maySend = true;
+    view.refresh();
+
+    await waitFor(() =>
+      expect(view.container.querySelector("video")?.getAttribute("src")).toBe(
+        SIGNED,
+      ),
+    );
+    expect(mocks.urlRequests).toHaveLength(1);
+  });
+
+  it("says a media object whose upload state is unknown can't be played in a browser, rather than loading for ever", async () => {
+    const { readSpan } = recordedMediaSpans();
+
+    renderGuarded(
+      "clip.mp4",
+      { ...mediaObject("published", "video/mp4"), status: "unknown" },
+      readSpan,
+      null,
+    );
+
+    expect(
+      await screen.findByText(
+        "This file can't be played here. Save it to open it.",
+      ),
+    ).toBeTruthy();
+    expect(mocks.urlRequests).toEqual([]);
   });
 });

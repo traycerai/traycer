@@ -94,7 +94,7 @@ describe("fetchSandboxGrantsViaHttp", () => {
 
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(fetchMock).toHaveBeenCalledWith(
-      `${BASE}/api/v3/environments/${ENV_ID}/secrets/hosts/${HOST_ID}/grants`,
+      `${BASE}/api/v3/environments/${ENV_ID}/secrets/hosts/${HOST_ID}/grants?policyTarget=1`,
       expect.objectContaining({
         method: "GET",
         headers: {
@@ -113,7 +113,7 @@ describe("fetchSandboxGrantsViaHttp", () => {
     await fetchSandboxGrantsViaHttp(`${BASE}/`, BEARER, ENV_ID, HOST_ID);
 
     expect(fetchMock).toHaveBeenCalledWith(
-      `${BASE}/api/v3/environments/${ENV_ID}/secrets/hosts/${HOST_ID}/grants`,
+      `${BASE}/api/v3/environments/${ENV_ID}/secrets/hosts/${HOST_ID}/grants?policyTarget=1`,
       expect.objectContaining({ method: "GET" }),
     );
   });
@@ -124,7 +124,7 @@ describe("fetchSandboxGrantsViaHttp", () => {
     await fetchSandboxGrantsViaHttp(`${BASE}/gateway`, BEARER, ENV_ID, HOST_ID);
 
     expect(fetchMock).toHaveBeenCalledWith(
-      `${BASE}/gateway/api/v3/environments/${ENV_ID}/secrets/hosts/${HOST_ID}/grants`,
+      `${BASE}/gateway/api/v3/environments/${ENV_ID}/secrets/hosts/${HOST_ID}/grants?policyTarget=1`,
       expect.objectContaining({ method: "GET" }),
     );
   });
@@ -343,7 +343,7 @@ describe("an environment id of null (Personal)", () => {
     );
     expect(fetchMock).toHaveBeenNthCalledWith(
       2,
-      `${BASE}/api/v3/environments/${PERSONAL_ENV_ID}/secrets/hosts/${HOST_ID}/grants`,
+      `${BASE}/api/v3/environments/${PERSONAL_ENV_ID}/secrets/hosts/${HOST_ID}/grants?policyTarget=1`,
       expect.objectContaining({ method: "GET" }),
     );
   });
@@ -590,8 +590,9 @@ describe("fetchTeamEnvironmentViaHttp", () => {
 });
 
 const PROVIDERS_ENV_ID = "env_acme";
-const SECRETS_URL = `${BASE}/api/v3/environments/${PROVIDERS_ENV_ID}/secrets`;
-const CONNECTIONS_URL = `${SECRETS_URL}/harness-connections`;
+const SECRETS_ROUTE = `${BASE}/api/v3/environments/${PROVIDERS_ENV_ID}/secrets`;
+const SECRETS_URL = `${SECRETS_ROUTE}?omit=holders,removed`;
+const CONNECTIONS_URL = `${SECRETS_ROUTE}/harness-connections`;
 
 /** Stubs `fetch` with a responder per URL, so the two reads can differ. */
 function stubFetchByUrl(
@@ -616,7 +617,7 @@ function providersResponder(
 }
 
 describe("fetchEnvironmentProvidersViaHttp", () => {
-  it("GETs the secrets list without a trailing slash and the harness connections, each with the user bearer and no body", async () => {
+  it("GETs the secrets list without its holders or removed keys, and the harness connections, each with the user bearer and no body", async () => {
     const fetchMock = stubFetchByUrl(
       providersResponder({ secrets: [] }, { connections: [] }),
     );

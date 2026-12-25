@@ -1,16 +1,21 @@
+import { foldUnicodeCi } from "@traycer/protocol/common/mysql-unicode-ci";
 import type {
   ChatKind,
-  ChatRecordSummaryV112,
+  ChatRecordSummaryV116,
 } from "@traycer/protocol/host/epic/chat-records";
 
-import type {
-  ClassifiableTaskChat,
-  TaskChatCensus,
+import {
+  censusOf,
+  isSettledBot,
+  type ClassifiableTaskChat,
+  type TaskChatCensus,
 } from "./classify-task-chat";
 import { taskChatCensus, type TaskChatCensusState } from "./task-chat-census";
 
 /** The chat lists a title search's row belongs to: Bots, Threads or Workers. */
 export type ChatSearchSlice = "bots" | "threads" | "workers";
+
+const NO_CHATS = censusOf({ chatIds: [], uncheckedChatIds: [] });
 
 /**
  * The list a search row belongs on by the wire's role rules its own facts
@@ -24,22 +29,38 @@ export function chatSearchSlice(chat: ClassifiableTaskChat): ChatSearchSlice {
 }
 
 /**
+ * Whether only the task's own census reads `chat` as a bot: a team's or an
+ * unchecked chat under a parent the viewer is not shown. The wire's role
+ * rules give it no role, so a title search asked for bots never names it, and
+ * a surface that lists it as a bot matches its title itself.
+ */
+export function isBotByCensusAlone(
+  chat: ClassifiableTaskChat,
+  census: TaskChatCensus,
+): boolean {
+  return chatSearchSlice(chat) === "workers" && isSettledBot(chat, census);
+}
+
+/** Whether `title` matches a search for `text` as a host's title search matches: it contains it. */
+export function titleContains(title: string, text: string): boolean {
+  return foldUnicodeCi(title, "preserve").includes(
+    foldUnicodeCi(text.trim(), "preserve"),
+  );
+}
+
+/**
  * The held census with the search's own rows added as chats the viewer is
  * shown, so a match under another match reads as its child. A parent that is
  * neither leaves the row unsettled, as it leaves a held one.
  */
 export function chatSearchCensus(
   state: TaskChatCensusState | null,
-  rows: ReadonlyArray<ChatRecordSummaryV112>,
+  rows: ReadonlyArray<ChatRecordSummaryV116>,
 ): TaskChatCensus {
-  const heldCensus = state === null ? null : taskChatCensus(state);
+  const held = state === null ? NO_CHATS : taskChatCensus(state);
   return {
-    chatIds: new Set([
-      ...(heldCensus?.chatIds ?? []),
-      ...rows.map((row) => row.chatId),
-    ]),
-    artifactIds: heldCensus === null ? null : heldCensus.artifactIds,
-    uncheckedChatIds: heldCensus?.uncheckedChatIds ?? new Set<string>(),
+    ...held,
+    chatIds: new Set([...held.chatIds, ...rows.map((row) => row.chatId)]),
   };
 }
 
@@ -50,7 +71,7 @@ export function chatSearchCensus(
  */
 export function heldChatIsRow(
   held: { readonly ownerUserId: string | null; readonly hostId: string | null },
-  row: ChatRecordSummaryV112,
+  row: ChatRecordSummaryV116,
 ): boolean {
   return (
     (held.ownerUserId === null || held.ownerUserId === row.ownerUserId) &&

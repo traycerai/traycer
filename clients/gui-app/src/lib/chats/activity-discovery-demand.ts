@@ -2,9 +2,10 @@ import { useEffect, useMemo } from "react";
 import { create } from "zustand";
 
 /**
- * What a rendered strip that lists live agents asks each task's hosts about,
- * registered while that strip form is mounted. A task's archived agent can
- * show there only when one of these hosts lights it.
+ * The tasks a rendered strip lists the live agents of, registered while that
+ * strip form is mounted. It asks their tabs' hosts, and each chat's own host,
+ * what each chat shows, so a task's archived agent can show there only when
+ * one of those hosts lights it.
  */
 export interface ActivityDiscoveryDemand {
   /**
@@ -12,18 +13,12 @@ export interface ActivityDiscoveryDemand {
    * each of them about every chat of the task.
    */
   readonly tabHostsByTask: ReadonlyMap<string, ReadonlySet<string>>;
-  /**
-   * Whether the strip also asks each chat's own host, as the desktop task
-   * list does. A task's archived agents are then lit by hosts no tab is on.
-   */
-  readonly ownOrigins: boolean;
 }
 
 /** What the mounted strips ask about one task's chats. */
 export interface TaskDiscoveryDemand {
   /** The hosts the task's tabs are on, sorted. */
   readonly tabHostIds: ReadonlyArray<string>;
-  readonly ownOrigins: boolean;
 }
 
 const useDemandStore = create<{
@@ -101,17 +96,15 @@ function demandSignature(
   taskId: string,
 ): string | null {
   let listed = false;
-  let ownOrigins = false;
   const tabHostIds = new Set<string>();
   for (const demand of demands) {
     const hostIds = demand.tabHostsByTask.get(taskId);
     if (hostIds === undefined) continue;
     listed = true;
-    ownOrigins ||= demand.ownOrigins;
     for (const hostId of hostIds) tabHostIds.add(hostId);
   }
   // JSON, so an id holding any character decodes back to that one id.
-  return listed ? JSON.stringify([ownOrigins, [...tabHostIds].sort()]) : null;
+  return listed ? JSON.stringify([...tabHostIds].sort()) : null;
 }
 
 function parseDemandSignature(
@@ -119,13 +112,8 @@ function parseDemandSignature(
 ): TaskDiscoveryDemand | null {
   if (signature === null) return null;
   const decoded: unknown = JSON.parse(signature);
-  const parts: readonly unknown[] = Array.isArray(decoded) ? decoded : [];
-  const encodedHostIds: unknown = parts[1];
-  const hostIds: readonly unknown[] = Array.isArray(encodedHostIds)
-    ? encodedHostIds
-    : [];
+  const hostIds: readonly unknown[] = Array.isArray(decoded) ? decoded : [];
   return {
-    ownOrigins: parts[0] === true,
     tabHostIds: hostIds.filter(
       (hostId): hostId is string => typeof hostId === "string",
     ),

@@ -62,7 +62,6 @@ function swapPoolSession(
       {
         hostStamp: null,
         ownerIdentityKey: null,
-        editsTransferredToReplacement: false,
         poolRecovery: true,
       },
     ),
@@ -184,12 +183,12 @@ it.each(structuralPairs)(
         source.handle.store.getState().poolReplacementWriteEvidence;
       expect(evidence).toMatchObject([
         {
-          commandId: predecessorId,
+          command: { commandId: predecessorId },
           dispatch: "not-sent",
           baseline: { kind: predecessor.kind },
         },
         {
-          commandId: dependentId,
+          command: { commandId: dependentId },
           dispatch: "not-sent",
           baseline: {
             kind: "dependent",
@@ -277,7 +276,9 @@ it("checks dependent prefix membership and ordering through the worker bridge", 
     const writes = source.handle.store.getState().writeCommands;
     const candidate = (commandId: string) => {
       const command = writes.find((entry) => entry.commandId === commandId);
-      const proof = evidence?.find((entry) => entry.commandId === commandId);
+      const proof = evidence?.find(
+        (entry) => entry.command.commandId === commandId,
+      );
       if (
         command === undefined ||
         proof === undefined ||
@@ -294,6 +295,7 @@ it("checks dependent prefix membership and ordering through the worker bridge", 
           expectedEntityVersion: command.expectedEntityVersion,
         },
         baseline: proof.baseline,
+        laneAuthority: null,
       };
     };
     const first = candidate(firstId);
@@ -391,10 +393,10 @@ it("does not name an earlier structural write whose effect the witness does not 
       source.handle.store
         .getState()
         .poolReplacementWriteEvidence?.find(
-          ({ commandId }) => commandId === dependentId,
+          ({ command }) => command.commandId === dependentId,
         ),
     ).toMatchObject({
-      commandId: dependentId,
+      command: { commandId: dependentId },
       baseline: {
         kind: "dependent",
         witness: { kind: "delete-artifact" },
@@ -485,21 +487,21 @@ it("uses an unnamed earlier committed overlay only to veto a delete witness", as
     const evidence =
       middle.handle.store.getState().poolReplacementWriteEvidence;
     expect(
-      evidence?.find(({ commandId }) => commandId === unnamedMoveId),
+      evidence?.find(({ command }) => command.commandId === unnamedMoveId),
     ).toMatchObject({
-      commandId: unnamedMoveId,
+      command: { commandId: unnamedMoveId },
       dispatch: "not-sent",
     });
     expect(
-      evidence?.find(({ commandId }) => commandId === namedMoveId),
+      evidence?.find(({ command }) => command.commandId === namedMoveId),
     ).toMatchObject({
-      commandId: namedMoveId,
+      command: { commandId: namedMoveId },
       dispatch: "not-sent",
     });
     expect(
-      evidence?.find(({ commandId }) => commandId === deleteId),
+      evidence?.find(({ command }) => command.commandId === deleteId),
     ).toMatchObject({
-      commandId: deleteId,
+      command: { commandId: deleteId },
       baseline: {
         kind: "dependent",
         witness: { kind: "delete-artifact", descendants: [] },
@@ -1223,9 +1225,16 @@ it("keeps the delete witness confirmed before the worker sees a newer subtree", 
       .getState()
       .waitForWriteCommand(deleteId);
     source.fence();
-    expect(source.handle.store.getState().poolReplacementWriteEvidence).toEqual(
-      [{ commandId: deleteId, dispatch: "not-sent", baseline: null }],
-    );
+    expect(
+      source.handle.store.getState().poolReplacementWriteEvidence,
+    ).toMatchObject([
+      {
+        command: { commandId: deleteId },
+        dispatch: "not-sent",
+        baseline: null,
+        ended: null,
+      },
+    ]);
     swapPoolSession(source.handle, successor.handle);
     const settled = await outcome.then(
       (value) => ({ status: "fulfilled" as const, value }),
@@ -1290,13 +1299,14 @@ it("fails closed when a standalone optimistic move changes the delete display", 
       source.handle.store.getState().poolReplacementWriteEvidence;
     expect(evidence).toHaveLength(2);
     expect(evidence?.[0]).toMatchObject({
-      commandId: queuedMoveId,
+      command: { commandId: queuedMoveId },
       baseline: { kind: "reparent-artifact" },
     });
-    expect(evidence?.[1]).toEqual({
-      commandId: deleteId,
+    expect(evidence?.[1]).toMatchObject({
+      command: { commandId: deleteId },
       dispatch: "not-sent",
       baseline: null,
+      ended: null,
     });
     swapPoolSession(source.handle, successor.handle);
     const [moveOutcome, deleteOutcome] = await outcomes;

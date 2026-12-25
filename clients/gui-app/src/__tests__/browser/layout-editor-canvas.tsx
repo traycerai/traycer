@@ -2,6 +2,7 @@ import {
   useEffect,
   useLayoutEffect,
   useMemo,
+  useRef,
   useState,
   useSyncExternalStore,
   type ReactNode,
@@ -10,7 +11,7 @@ import { Dialog as DialogPrimitive } from "radix-ui";
 import { LAYOUT_REGIONS } from "@/components/layout-editor/regions/layout-regions";
 import { createRoot } from "react-dom/client";
 import { Info } from "lucide-react";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import {
   createMemoryHistory,
   createRootRoute,
@@ -102,7 +103,6 @@ import {
   unstackRail,
   type BarHost,
   type EdgeSide,
-  type SideStripView,
   type TabStripPlacement,
 } from "@/lib/layout/layout-arrangement";
 import {
@@ -127,7 +127,6 @@ import type { RailPanelId } from "@/lib/left-panel-ids";
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useMigrationRunStore } from "@/stores/migration/migration-run-store";
-import type { EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import type { ChatProjection, TreeNode } from "@/stores/epics/open-epic/types";
 import {
@@ -151,10 +150,11 @@ import { tabAppearance } from "@/stores/tabs/types";
 import { FixtureOrganizationContext } from "./organization-fixture-context";
 import { seedSideStripTabs } from "./side-tab-strip-seed";
 import { AgentsSettingsPanel } from "@/components/settings/panels/agents-settings-panel";
-import { LayoutSettingsPanel } from "@/components/settings/panels/layout-settings-panel";
+import { AppearanceSettingsPanel } from "@/components/settings/panels/appearance-settings-panel";
 import { ProvidersSettingsPanel } from "@/components/settings/panels/providers-settings-panel";
 import { useSettingsAnchorReveal } from "@/components/settings/use-settings-anchor-reveal";
 import { navigateToLayoutRegion } from "@/lib/settings-navigation";
+import { useAppearancePageStore } from "@/stores/settings/appearance-page-store";
 import { useSettingsSearchStore } from "@/stores/settings/settings-search-store";
 import { setSystemTabModalApi } from "@/stores/tabs/system-tab-modal-bridge";
 import type { SystemTabModalApi } from "@/stores/tabs/use-system-tab-modal";
@@ -162,9 +162,11 @@ import { SettingsDensityContext } from "@/providers/settings-density-context";
 import { AppStatusBar } from "@/components/layout/status-bar/app-status-bar";
 import { NavigatorResourceHotspotChip } from "@/components/resources/resource-usage-chip";
 import { useNavigatorResourceMetrics } from "@/hooks/resources/use-navigator-resource-metrics";
+import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import "@/lib/theme-applier";
 import "@/index.css";
 import "@/components/layout-editor/layout-editor.css";
+import { createPageQueryClient } from "./page-query-client";
 
 /**
  * THE CANVAS INTERACTION REGRESSION (L-115 .. L-135), in real Chrome with real
@@ -213,8 +215,8 @@ import "@/components/layout-editor/layout-editor.css";
  * `env(titlebar-area-*)` fallbacks (82px leading inset, 40px band) stand in for
  * the real values. `&surface=sample|epic` picks what the surface frame holds
  * (the sample workspace's route sheet, or a task's panel and content sheets
- * with the real width handle between them), `&sidebar=left|right` and
- * `&view=layered|activity` seed the arrangement, `&account=1` signs a
+ * with the real width handle between them), `&sidebar=left|right` seeds
+ * the arrangement, `&account=1` signs a
  * fixture user in, so the foot draws the account row, `&header=app` puts
  * the REAL `AppHeader` in the top placement's header slot, and
  * `&header=loading` the one the host-loading gate draws at the window's top.
@@ -277,13 +279,15 @@ function SessionTabSpecimen(): ReactNode {
 /**
  * Why a region has no node on this canvas, one line each.
  *
- * All three are shell chrome the app column draws OUTSIDE the sample tab, and
- * each resolves a runtime this fixture has no host for. The driver prints them
+ * All but the rail's are shell chrome the app column draws OUTSIDE the sample
+ * tab, and each resolves a runtime this fixture has no host for. The driver prints them
  * rather than counting them as covered.
  */
 const NO_CANVAS_NODE: Readonly<Partial<Record<RegionId, string>>> = {
   homeTab:
     "at the top placement this fixture's header is a specimen with no tab strip; the real Home is measured in the side-strip variants, where the real SideTabStrip draws it",
+  tracyTab:
+    "Tracy's row needs a signed-in person, whom only the account variants have",
   usageLimits:
     "the status bar's usage cluster resolves the watched host's rate-limit subscription, which needs a live host",
   resourceMonitor:
@@ -309,7 +313,6 @@ interface CanvasVariant {
   readonly dock: LayoutDockMode;
   readonly surface: FixtureSurface;
   readonly sidebar: EdgeSide;
-  readonly view: SideStripView;
   /** Signed in, so the foot draws the account row and the strip the Notifications. */
   readonly account: boolean;
   /** This computer and two remotes, one offline. */
@@ -334,7 +337,7 @@ interface CanvasVariant {
    */
   readonly header: "specimen" | "app" | "loading";
   /**
-   * `1` mounts the REAL Settings ▸ Layout panel where the editor would be
+   * `1` mounts the REAL Customization page, on its Layout tab, where the editor would be
    * beside the live app column with its status bar, so a driver can
    * operate every setting there and read its effect on the product.
    */
@@ -365,7 +368,7 @@ interface LayoutCanvasProbe {
   readonly unfoldDockPills: () => void;
   readonly setMicShown: (shown: boolean) => void;
   readonly setVoiceInputEnabled: (enabled: boolean) => void;
-  /** A Settings search result for `anchor` on the Layout page (H2). */
+  /** A Settings search result for `anchor` on Customization (H2). */
   readonly revealSetting: (anchor: string) => void;
   /** The editor door's deep link to a region's row, as the width gate sends it (H2). */
   readonly landOnRegion: (regionId: RegionId) => void;
@@ -459,7 +462,6 @@ interface LayoutCanvasProbe {
     coverage: "fleet" | "partial" | "none",
   ) => void;
   readonly setCollapsed: (collapsed: boolean) => void;
-  readonly setStripView: (view: SideStripView) => void;
   /** The panel's side, through the writer the dock rows and the placement bar use. */
   readonly setSidebarSide: (side: EdgeSide) => void;
   /** The tab strip's edge, through the writer the placement bar and the dock row use. */
@@ -471,7 +473,7 @@ interface LayoutCanvasProbe {
    * so one load can serve every check that shares its load-time
    * configuration (`wco`, `surface`, `account`, `hosts`, `header`,
    * `readings`, which are read once at mount): the layout snapshot (with the
-   * URL's placement, sidebar side and strip view), the strip's width and
+   * URL's placement and sidebar side), the strip's width and
    * collapse, the inspector's dock, the theme, the panel's collapse, the
    * indicators and activity a check fed in, a slowed panel-motion token, any
    * open session, and the seeded tabs (`restoreTabs`).
@@ -533,7 +535,6 @@ function readVariant(): CanvasVariant {
     dock: dock === "left" || dock === "float" ? dock : "right",
     surface: params.get("surface") === "epic" ? "epic" : "sample",
     sidebar: params.get("sidebar") === "right" ? "right" : "left",
-    view: params.get("view") === "activity" ? "activity" : "layered",
     account: params.get("account") === "1",
     hosts: params.get("hosts") === "1",
     solo: params.get("solo") === "1",
@@ -601,7 +602,6 @@ const VARIANT_SNAPSHOT: LayoutSnapshot = {
     ...DEFAULT_LAYOUT_SNAPSHOT.arrangement,
     tabStripPlacement: VARIANT.tabs,
     sidebarSide: VARIANT.sidebar,
-    sideStripView: VARIANT.view,
     usageHost:
       VARIANT.readings === "usage" || VARIANT.readings === "both"
         ? "header"
@@ -634,9 +634,7 @@ function resetLayout(): void {
   }
 }
 
-const queryClient = new QueryClient({
-  defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
-});
+const queryClient = createPageQueryClient();
 
 /**
  * The indicator answer `setIndicators` last gave, kept on EVERY
@@ -737,6 +735,7 @@ function ProbeBackdrops(): ReactNode {
           contentClassName="h-1/4 w-1/4"
           dataAttributes={{}}
           headerActions={null}
+          promote={null}
           closeTestId="probe-backdrop-close"
           onClose={() => {
             setOpenBackdrop(null);
@@ -801,7 +800,11 @@ const FIXTURE_PROVIDERS = providersListResponseSchema.parse({
     candidates: [],
     authPending: false,
     checkedAt: null,
-    apiKey: { supported: false, configured: false, source: null },
+    apiKey: {
+      supported: providerId === "claude-code",
+      configured: false,
+      source: null,
+    },
     auth: {
       status: "authenticated",
       badgeText: null,
@@ -913,7 +916,11 @@ if (VARIANT.readings !== "none") {
             restricted: null,
           });
         });
-        return { close: () => undefined, setDemand: () => undefined };
+        return {
+          close: () => undefined,
+          setDemand: () => undefined,
+          refreshNames: () => undefined,
+        };
       },
     }),
   );
@@ -1038,7 +1045,7 @@ function buildProbe(): LayoutCanvasProbe {
       useSettingsStore.getState().setVoiceInputEnabled(enabled);
     },
     revealSetting: (anchor) => {
-      useSettingsSearchStore.getState().requestReveal("layout", anchor);
+      useSettingsSearchStore.getState().requestReveal("appearance", anchor);
     },
     landOnRegion: (regionId) => {
       // The settings pane is already open here, which is what the modal's API
@@ -1140,12 +1147,6 @@ function buildProbe(): LayoutCanvasProbe {
     },
     setCollapsed: (collapsed) => {
       useSideTabStripStore.getState().setCollapsed(collapsed);
-    },
-    setStripView: (view) => {
-      const { arrangement } = useLayoutStore.getState();
-      useLayoutStore
-        .getState()
-        .setArrangement({ ...arrangement, sideStripView: view });
     },
     setSidebarSide: (side) => {
       writeArrangementField("sidebarSide", side);
@@ -1316,15 +1317,6 @@ function chatNode(
   };
 }
 
-const noopStreamClientFactory: EpicStreamClientFactory = () => ({
-  applyUpdate: () => undefined,
-  awareness: () => undefined,
-  applyArtifactRoomUpdate: () => undefined,
-  artifactRoomAwareness: () => undefined,
-  retryMigration: () => undefined,
-  close: () => undefined,
-});
-
 /**
  * Epsilon's session: a real open-epic store with its agents in the tree, which
  * the `warm` variant also registers, so the strip's task group reads a session
@@ -1335,10 +1327,7 @@ function openEpicSurfaceSession() {
   const handle = openStoreForTest({
     epicId: EPIC_SURFACE_ID,
     userId: null,
-    factories: {
-      streamClientFactory: noopStreamClientFactory,
-      laneSelection: null,
-    },
+    factories: silentLaneFactories(),
     writeCommand: null,
   });
   const nodeById: Record<string, TreeNode> = {};
@@ -1380,6 +1369,9 @@ function openEpicSurfaceSession() {
 
 const EPIC_SURFACE_SESSION =
   VARIANT.surface === "epic" ? openEpicSurfaceSession() : null;
+
+if (VARIANT.panel === "layout")
+  useAppearancePageStore.getState().setSection("presets");
 
 /** The agent Epsilon's resource stream tracks: "Plan the migration". */
 const FIXTURE_TRACKED_AGENT_ID = "fixture-agent-plan";
@@ -1428,7 +1420,11 @@ if (VARIANT.settings && VARIANT.surface === "epic") {
             restricted: null,
           });
         });
-        return { close: () => undefined, setDemand: () => undefined };
+        return {
+          close: () => undefined,
+          setDemand: () => undefined,
+          refreshNames: () => undefined,
+        };
       },
     }),
   );
@@ -1676,22 +1672,27 @@ function CanvasWindow(props: {
 const SETTINGS_FIXTURE_PANELS: Readonly<
   Record<SettingsFixturePanel, ReactNode>
 > = {
-  layout: <LayoutSettingsPanel />,
+  layout: <AppearanceSettingsPanel />,
   providers: <ProvidersSettingsPanel />,
   agents: <AgentsSettingsPanel />,
 };
 
 /**
- * Settings ▸ Layout as the modal draws it: compact density, inside the
+ * The page as the modal draws it: compact density, inside the
  * pane the reveal watcher scrolls, with that watcher mounted so a search
  * result's landing is the shipped one. A fixed width because it stands in for
  * the modal's pane, a SIMULATED surface, as the preset miniature is.
  */
 function SettingsFixturePane(): ReactNode {
-  useSettingsAnchorReveal(VARIANT.panel);
+  const paneRef = useRef<HTMLDivElement | null>(null);
+  useSettingsAnchorReveal(
+    VARIANT.panel === "layout" ? "appearance" : VARIANT.panel,
+    paneRef,
+  );
   return (
     <SettingsDensityContext.Provider value="compact">
       <div
+        ref={paneRef}
         data-settings-panel-pane
         data-fixture-settings-pane
         className={cn(

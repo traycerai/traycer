@@ -43,7 +43,7 @@ export interface ScopedRig {
 export function openScopedRig(epicId: string): ScopedRig {
   signInLookupViewer(LOOKUP_VIEWER);
   const session = openLookupSessionFor(epicId);
-  const host = createLookupHost(13, LOOKUP_VIEWER);
+  const host = createLookupHost(17, LOOKUP_VIEWER);
   const detach = attachChatLookupTransport(session.store, host.transport);
   return {
     session,
@@ -135,6 +135,6 @@ export function applyStreamFrame(
   store: StoreApi<OpenEpicState>,
   delta: ChatRecordDelta,
 ): void {
-  store.getState().applyChatRecordDelta(delta);
-  store.getState().applyChatRecordRefDelta(delta, LOOKUP_VIEWER);
+  store.getState().applyChatRecordDeltas([delta]);
+  store.getState().applyChatRecordRefDeltas([delta], LOOKUP_VIEWER);
 }

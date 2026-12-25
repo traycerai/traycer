@@ -1,6 +1,7 @@
 import {
   act,
   cleanup,
+  fireEvent,
   render,
   screen,
   waitFor,
@@ -18,16 +19,26 @@ import {
   type ReactNode,
   type RefObject,
 } from "react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import type { LegendListRef } from "@legendapp/list/react";
 import type {
   ChatMessageActions,
   ChatMessageUserActions,
 } from "@/components/chat/chat-message";
-import { ChatTimeline } from "@/components/chat/chat-timeline";
+import {
+  ChatTimeline,
+  SeededChatTimeline,
+} from "@/components/chat/chat-timeline";
 import { ChatTimelineHeaderContext } from "@/components/chat/chat-timeline-header-context";
 import { CHAT_NAVIGATION_HIGHLIGHT_CLASSNAME } from "@/components/chat/chat-navigation-highlight";
-import { PANEL_RESIZE_VISIBLE_ROW_ATTRIBUTE } from "@/components/chat/chat-timeline-panel-resize-snapshot";
 import type { NextStepActionHandler } from "@/components/chat/segments/next-steps-action-group";
 import { beginPanelResizeInteraction } from "@/lib/layout/panel-resizing-class";
 import {
@@ -48,7 +59,6 @@ import {
   type SandboxSetupTranscript,
 } from "@/components/sandbox-setup/sandbox-setup-transcript-context";
 import type { SetupCardViewModel } from "@/components/chat/segments/setup-card-segment";
-import { sandboxSetupToolSwitch } from "@traycer/protocol/host/__tests__/__fixtures__/sandbox-setup";
 import {
   advanceLegendListFrames,
   installLegendListTestClock,
@@ -457,7 +467,7 @@ describe("ChatTimeline", () => {
     expect(mountedMessageRows(container).length).toBe(0);
   });
 
-  it("sets data-message-id and role-specific contain-intrinsic-size classes on row wrappers", async () => {
+  it("sets data-message-id and layout containment on row wrappers", async () => {
     const messages: ReadonlyArray<ChatMessageModel> = [
       makeMessage(0, "user"),
       makeMessage(1, "assistant"),
@@ -486,10 +496,6 @@ describe("ChatTimeline", () => {
 
     expect(userClass).toContain("[contain:layout_paint_style]");
     expect(assistantClass).toContain("[contain:layout_paint_style]");
-    expect(userClass).toContain("[contain-intrinsic-size:auto_8rem]");
-    expect(assistantClass).toContain("[contain-intrinsic-size:auto_14rem]");
-    expect(userClass).not.toContain("[contain-intrinsic-size:auto_14rem]");
-    expect(assistantClass).not.toContain("[contain-intrinsic-size:auto_8rem]");
   });
 
   it("forwards getMessageActions, backgroundToolBlockIds, and nextStepActions into ChatMessage", async () => {
@@ -1176,29 +1182,22 @@ describe("ChatTimeline", () => {
   describe("panel-resize freeze (ticket 23 D20 port)", () => {
     const PANEL_RESIZING_CLASS = "traycer-panel-resizing";
 
+    beforeEach(() => {
+      // The width every row computes to on its own.
+      const sheet = document.createElement("style");
+      sheet.setAttribute("data-list-width", "");
+      sheet.textContent = "[data-row-key] { width: 640px; }";
+      document.head.append(sheet);
+    });
+
     afterEach(() => {
       // Defensive: a test that throws before its own stop() must not leak
-      // the class/markers into a later test.
+      // the class into a later test.
       document.documentElement.classList.remove(PANEL_RESIZING_CLASS);
+      document.head.querySelector("[data-list-width]")?.remove();
     });
 
-    it("every row carries the marker-scoped freeze selector targeting only unmarked rows", async () => {
-      const messages = [makeMessage(0, "user")];
-      const { container } = renderTimeline({ messages });
-      await settleLegendList();
-      await waitFor(() => {
-        expect(mountedMessageRows(container).length).toBe(1);
-      });
-
-      const row = container.querySelector<HTMLElement>(
-        '[data-message-id="message-0"]',
-      );
-      expect(row?.className).toContain(
-        "[.traycer-panel-resizing_&:not([data-panel-resize-visible])]:[content-visibility:hidden]",
-      );
-    });
-
-    it("marks exactly the geometrically visible rows at drag start and clears every marker at drag end", async () => {
+    it("holds exactly the rows out of view at their width from drag start to drag end", async () => {
       const messages = [
         makeMessage(0, "user"),
         makeMessage(1, "assistant"),
@@ -1234,25 +1233,21 @@ describe("ChatTimeline", () => {
       expect(
         document.documentElement.classList.contains(PANEL_RESIZING_CLASS),
       ).toBe(true);
-      expect(row0.getAttribute(PANEL_RESIZE_VISIBLE_ROW_ATTRIBUTE)).toBe(
-        "true",
-      );
-      expect(row1.getAttribute(PANEL_RESIZE_VISIBLE_ROW_ATTRIBUTE)).toBe(
-        "true",
-      );
-      expect(row2.hasAttribute(PANEL_RESIZE_VISIBLE_ROW_ATTRIBUTE)).toBe(false);
+      expect(row0.style.width).toBe("");
+      expect(row1.style.width).toBe("");
+      expect(row2.style.width).toBe("640px");
 
       stop();
 
       expect(
         document.documentElement.classList.contains(PANEL_RESIZING_CLASS),
       ).toBe(false);
-      expect(row0.hasAttribute(PANEL_RESIZE_VISIBLE_ROW_ATTRIBUTE)).toBe(false);
-      expect(row1.hasAttribute(PANEL_RESIZE_VISIBLE_ROW_ATTRIBUTE)).toBe(false);
-      expect(row2.hasAttribute(PANEL_RESIZE_VISIBLE_ROW_ATTRIBUTE)).toBe(false);
+      expect(row0.style.width).toBe("");
+      expect(row1.style.width).toBe("");
+      expect(row2.style.width).toBe("");
     });
 
-    it("clears this timeline's own markers on unmount, even mid-drag", async () => {
+    it("releases this timeline's own rows on unmount, even mid-drag", async () => {
       const messages = [makeMessage(0, "user"), makeMessage(1, "assistant")];
       const { container, listRef, unmount } = renderTimeline({ messages });
       await settleLegendList();
@@ -1267,16 +1262,16 @@ describe("ChatTimeline", () => {
         '[data-message-id="message-0"]',
       );
       if (!row) throw new Error("row not found");
-      row.getBoundingClientRect = () => rectOf(0, 100);
+      row.getBoundingClientRect = () => rectOf(1000, 100);
 
       const stop = beginPanelResizeInteraction(1, () => undefined);
-      expect(row.getAttribute(PANEL_RESIZE_VISIBLE_ROW_ATTRIBUTE)).toBe("true");
+      expect(row.style.width).toBe("640px");
 
       expect(() => {
         unmount();
       }).not.toThrow();
 
-      expect(row.hasAttribute(PANEL_RESIZE_VISIBLE_ROW_ATTRIBUTE)).toBe(false);
+      expect(row.style.width).toBe("");
 
       // The now-unregistered participant must not be invoked (and must not
       // throw) when the drag ends afterward.
@@ -1307,13 +1302,13 @@ describe("ChatTimeline", () => {
         '[data-message-id="message-0"]',
       );
       if (!row) throw new Error("row not found");
-      row.getBoundingClientRect = () => rectOf(0, 100);
+      row.getBoundingClientRect = () => rectOf(1000, 100);
 
       const stop = beginPanelResizeInteraction(1, () => undefined);
       // Only ONE capture ran for the currently-mounted timeline - the first
       // (unmounted) instance's participant was unregistered, not left
-      // dangling to double-mark or throw against detached DOM.
-      expect(row.getAttribute(PANEL_RESIZE_VISIBLE_ROW_ATTRIBUTE)).toBe("true");
+      // dangling to throw against detached DOM.
+      expect(row.style.width).toBe("640px");
       stop();
     });
   });
@@ -1522,7 +1517,9 @@ describe("ChatTimeline row shares", () => {
     await flushFrame();
     expect(renderedSince(messages, before)).toEqual([]);
 
-    lastRowProps.get("message-1")?.nextStepActions?.onSend(NEXT_STEP_OPTION);
+    void lastRowProps
+      .get("message-1")
+      ?.nextStepActions?.onSend(NEXT_STEP_OPTION);
     expect(nextSend).toHaveBeenCalledWith(NEXT_STEP_OPTION);
     expect(firstSend).not.toHaveBeenCalled();
   });
@@ -1740,6 +1737,94 @@ describe("ChatTimeline LegendList strict-edge policy config", () => {
   });
 });
 
+describe("SeededChatTimeline", () => {
+  /** A scroller jsdom gives no layout: its sizes are set, its position clamped. */
+  function mountScroller() {
+    const resizes: Array<() => void> = [];
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        constructor(callback: ResizeObserverCallback) {
+          resizes.push(() => callback([], this));
+        }
+        observe(): void {}
+        unobserve(): void {}
+        disconnect(): void {}
+      },
+    );
+    onTestFinished(() => {
+      vi.unstubAllGlobals();
+    });
+    const view = render(
+      <SeededChatTimeline rows={[]} contentInsetEndAdjustment={0} />,
+    );
+    const scroller = view.container.firstElementChild;
+    if (scroller === null) throw new Error("expected the scroller");
+    let height = 1000;
+    let top = 0;
+    Object.defineProperties(scroller, {
+      clientHeight: { get: () => 400 },
+      scrollHeight: { get: () => height },
+      scrollTop: {
+        get: () => top,
+        set: (next: number) => {
+          top = Math.min(next, height - 400);
+        },
+      },
+    });
+    const resize = (next: number): void => {
+      height = next;
+      resizes.at(-1)?.();
+    };
+    resize(1000);
+    return {
+      resize,
+      inset: (next: number, grownTo: number): void => {
+        height = grownTo;
+        view.rerender(
+          <SeededChatTimeline rows={[]} contentInsetEndAdjustment={next} />,
+        );
+        resizes.at(-1)?.();
+      },
+      scrollTo: (next: number): void => {
+        top = next;
+        fireEvent.scroll(scroller);
+      },
+      top: (): number => top,
+    };
+  }
+
+  it("leaves the position alone once the person scrolled up", () => {
+    const list = mountScroller();
+    list.scrollTo(100);
+
+    list.resize(1200);
+    expect(list.top()).toBe(100);
+    list.inset(80, 1300);
+    expect(list.top()).toBe(100);
+  });
+
+  it("follows the end while the person is at it", () => {
+    const list = mountScroller();
+    expect(list.top()).toBe(600);
+
+    list.resize(1200);
+    expect(list.top()).toBe(800);
+    list.inset(80, 1300);
+    expect(list.top()).toBe(900);
+  });
+
+  it("follows the end again once the person is back at it", () => {
+    const list = mountScroller();
+    list.scrollTo(100);
+    list.scrollTo(600);
+
+    list.resize(1200);
+
+    expect(list.top()).toBe(800);
+  });
+});
+
 describe("ChatTimeline setup transcript rows", () => {
   const SETUP_CARDS_TEST_ID = "setup-cards";
   const setupCard: SetupCardViewModel = {
@@ -1815,7 +1900,6 @@ describe("ChatTimeline setup transcript rows", () => {
   const transcript: SandboxSetupTranscript = {
     cards: () => <div data-testid={SETUP_CARDS_TEST_ID} />,
     binding: null,
-    toolSwitches: [{ ...sandboxSetupToolSwitch, createdAt: 15 }],
   };
   const listRef = createRef<LegendListRef | null>();
   const timeline = (
@@ -1845,8 +1929,6 @@ describe("ChatTimeline setup transcript rows", () => {
     if (row === null) throw new Error(`no row ${messageId}`);
     return row;
   };
-  const precedes = (a: HTMLElement, b: HTMLElement): boolean =>
-    (a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
 
   beforeEach(() => {
     installLegendListViewportMetrics();
@@ -1857,35 +1939,6 @@ describe("ChatTimeline setup transcript rows", () => {
     cleanup();
     restoreLegendListTestClock();
     vi.restoreAllMocks();
-  });
-
-  it("paints the tools-updated row before a hydrated row", async () => {
-    render(
-      timeline(
-        [hydrated(worktreeMessage, 0), hydrated(laterMessage, 1)],
-        transcript,
-      ),
-    );
-    await settleLegendList();
-
-    const switches = screen.getAllByText("Tools updated");
-    expect(switches).toHaveLength(1);
-    const message = screen.getByText("User message 2");
-    // In the later row's own list item, ahead of its message: not the footer.
-    expect(virtualItem(switches[0])).toBe(virtualItem(message));
-    expect(precedes(switches[0], message)).toBe(true);
-  });
-
-  it("paints no tools-updated row on a placeholder", async () => {
-    render(
-      timeline(
-        [hydrated(worktreeMessage, 0), placeholder(laterMessage, 1)],
-        transcript,
-      ),
-    );
-    await settleLegendList();
-
-    expect(screen.queryByText("Tools updated")).toBeNull();
   });
 
   it("keeps mounted rows mounted while setup rows appear and go", async () => {
@@ -1901,7 +1954,6 @@ describe("ChatTimeline setup transcript rows", () => {
       rerender(timeline(rows, transcript));
     });
     await settleLegendList();
-    expect(screen.getAllByText("Tools updated")).toHaveLength(1);
     expect(screen.getAllByTestId(SETUP_CARDS_TEST_ID)).toHaveLength(1);
     expect(rowOf("message-1")).toBe(worktreeRow);
     expect(rowOf("message-2")).toBe(laterRow);
@@ -1910,7 +1962,7 @@ describe("ChatTimeline setup transcript rows", () => {
       rerender(timeline(rows, null));
     });
     await settleLegendList();
-    expect(screen.queryByText("Tools updated")).toBeNull();
+    expect(screen.queryByTestId(SETUP_CARDS_TEST_ID)).toBeNull();
     expect(rowOf("message-1")).toBe(worktreeRow);
     expect(rowOf("message-2")).toBe(laterRow);
   });
@@ -2001,57 +2053,48 @@ describe("ChatTimeline setup transcript rows", () => {
     expect(virtualItem(cards[0])).toBe(virtualItem(rowOf("message-1")));
   });
 
-  it.each<[string, SandboxSetupTranscript | null]>([
-    ["only tools-updated rows remain", { ...transcript, cards: null }],
-    ["no setup rows remain", null],
-  ])(
-    "keeps the setup cards with a newer worktree row's placeholder after a commit where %s",
-    async (_, withoutCards) => {
-      const older = hydrated(worktreeMessage, 0);
-      const later = hydrated(laterMessage, 1);
-      const newer = hydrated(newerWorktreeMessage, 2);
-      const { rerender } = render(timeline([older, later, newer], transcript));
-      await settleLegendList();
-      expect(virtualItem(screen.getByTestId(SETUP_CARDS_TEST_ID))).toBe(
-        virtualItem(rowOf("message-3")),
+  it("keeps the setup cards with a newer worktree row's placeholder after a commit where no setup rows remain", async () => {
+    const older = hydrated(worktreeMessage, 0);
+    const later = hydrated(laterMessage, 1);
+    const newer = hydrated(newerWorktreeMessage, 2);
+    const { rerender } = render(timeline([older, later, newer], transcript));
+    await settleLegendList();
+    expect(virtualItem(screen.getByTestId(SETUP_CARDS_TEST_ID))).toBe(
+      virtualItem(rowOf("message-3")),
+    );
+
+    act(() => {
+      rerender(timeline([older, later, newer], null));
+    });
+    await settleLegendList();
+    act(() => {
+      rerender(
+        timeline([older, later, placeholder(newerWorktreeMessage, 2)], null),
       );
+    });
+    await settleLegendList();
 
-      act(() => {
-        rerender(timeline([older, later, newer], withoutCards));
-      });
-      await settleLegendList();
-      act(() => {
-        rerender(
-          timeline(
-            [older, later, placeholder(newerWorktreeMessage, 2)],
-            withoutCards,
-          ),
-        );
-      });
-      await settleLegendList();
+    // The cards return while the newer row is still a placeholder: they stay
+    // with it, unpainted, rather than showing under the older row.
+    act(() => {
+      rerender(
+        timeline(
+          [older, later, placeholder(newerWorktreeMessage, 2)],
+          transcript,
+        ),
+      );
+    });
+    await settleLegendList();
+    expect(screen.queryByTestId(SETUP_CARDS_TEST_ID)).toBeNull();
 
-      // The cards return while the newer row is still a placeholder: they stay
-      // with it, unpainted, rather than showing under the older row.
-      act(() => {
-        rerender(
-          timeline(
-            [older, later, placeholder(newerWorktreeMessage, 2)],
-            transcript,
-          ),
-        );
-      });
-      await settleLegendList();
-      expect(screen.queryByTestId(SETUP_CARDS_TEST_ID)).toBeNull();
-
-      act(() => {
-        rerender(timeline([older, later, newer], transcript));
-      });
-      await settleLegendList();
-      const cards = screen.getAllByTestId(SETUP_CARDS_TEST_ID);
-      expect(cards).toHaveLength(1);
-      expect(virtualItem(cards[0])).toBe(virtualItem(rowOf("message-3")));
-    },
-  );
+    act(() => {
+      rerender(timeline([older, later, newer], transcript));
+    });
+    await settleLegendList();
+    const cards = screen.getAllByTestId(SETUP_CARDS_TEST_ID);
+    expect(cards).toHaveLength(1);
+    expect(virtualItem(cards[0])).toBe(virtualItem(rowOf("message-3")));
+  });
 
   it("paints setup cards that arrive after their worktree row has painted, and repaints them when they change", async () => {
     // The same row objects on every commit, as an unchanged transcript hands

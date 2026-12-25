@@ -2,6 +2,10 @@ import {
   CONNECTOR_SERVICE_ONLY_CATALOGUE,
   connectorCatalogueName as catalogueName,
 } from "@traycer/protocol/environment/connector-catalogue";
+import {
+  connectorServiceConnection,
+  type EnvironmentConnectorSummary,
+} from "@traycer/protocol/environment/connector-installs";
 
 /**
  * The chat an injected answer is about. `ownerUserId` stays null: this card
@@ -27,25 +31,14 @@ export type ProposalEnvironmentRead =
   | { readonly kind: "pending" }
   | ProposalEnvironmentAnswer;
 
-/** One offered part of a connector. Anything other than `connected` is not connected. */
-export interface ProposalConnectorPart {
-  readonly status: string;
-}
-
-/** A row from the viewer's connector-services list. An omitted id is not a row. */
-export interface ProposalListedConnector {
-  readonly catalogueId: string;
-  readonly tools: ProposalConnectorPart | null;
-  readonly events: ProposalConnectorPart | null;
-}
-
 export type ProposalServicesRead =
   | { readonly kind: "idle" }
   | { readonly kind: "pending" }
   | { readonly kind: "closed" }
   | {
       readonly kind: "success";
-      readonly connectors: readonly ProposalListedConnector[];
+      /** The viewer's connector-services list. An omitted id is not a row. */
+      readonly connectors: readonly EnvironmentConnectorSummary[];
     };
 
 export type ProposalCardView =
@@ -55,6 +48,8 @@ export type ProposalCardView =
       readonly kind: "connect";
       readonly name: string;
       readonly connectEnabled: boolean;
+      /** A part of the service is connected already. */
+      readonly reconnect: boolean;
     }
   | { readonly kind: "dismiss-only"; readonly name: string };
 
@@ -64,15 +59,6 @@ export function connectorCatalogueName(catalogueId: string): string | null {
     (entry) => entry.id === catalogueId,
   );
   return service?.connectScope === "bot" ? null : catalogueName(catalogueId);
-}
-
-function offeredConnectorConnected(entry: ProposalListedConnector): boolean {
-  if (entry.tools === null && entry.events === null) return false;
-  const toolsConnected =
-    entry.tools === null || entry.tools.status === "connected";
-  const eventsConnected =
-    entry.events === null || entry.events.status === "connected";
-  return toolsConnected && eventsConnected;
 }
 
 /**
@@ -102,10 +88,16 @@ export function proposalCardView(input: {
   if (entry === undefined || (entry.tools === null && entry.events === null)) {
     return { kind: "hidden" };
   }
-  if (offeredConnectorConnected(entry)) return { kind: "connected", name };
+  if (entry.catalogueId === "github" && !("github" in entry)) {
+    return { kind: "dismiss-only", name };
+  }
+  const connection = connectorServiceConnection(entry);
+  if (connection === "connected") return { kind: "connected", name };
   return {
     kind: "connect",
     name,
     connectEnabled: input.connectReady,
+    // A GitHub request that waits is not an account that was connected.
+    reconnect: !("github" in entry) && connection === "partly_connected",
   };
 }

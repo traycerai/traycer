@@ -153,16 +153,6 @@ vi.mock("@/hooks/epic/use-epic-record-viewed-mutation", () => ({
   useEpicRecordViewed: () => ({ mutate: recordViewed }),
 }));
 
-vi.mock("@/hooks/migration/use-phase-migrate-to-epic-mutation", () => ({
-  usePhaseMigrateToEpic: () => ({
-    data: undefined,
-    error: null,
-    isError: false,
-    isPending: true,
-    mutate: () => undefined,
-  }),
-}));
-
 vi.mock("@/components/onboarding/onboarding-page", () => ({
   OnboardingPage: () => <div data-testid="onboarding-page-stub" />,
 }));
@@ -469,7 +459,7 @@ describe("/epics/$epicId/$tabId loader prefetch admission", () => {
   it("prefetches the History first page for an unverified session with a matching request-context user", () => {
     const hostId = "host-epic-tab-unverified";
     recordNegotiatedHostManifest(hostId, {
-      "epic.listTasks": { major: 1, minor: 6 },
+      "epic.listTasks": { major: 1, minor: 11 },
     });
     const result = invokeEpicTabLoader({
       authStatus: "unverified",
@@ -479,36 +469,6 @@ describe("/epics/$epicId/$tabId loader prefetch admission", () => {
     });
     expect(result.prefetchCalls).toBe(1);
     expect(getCloudEpicTasksClient(hostId)).not.toBeNull();
-  });
-
-  it("does not prefetch for an unverified session on a host below epic.listTasks@1.6", () => {
-    // Same gate as `/epics`: a pre-1.6 host would run the cloud-backed list
-    // on the retained credential.
-    const hostId = "host-epic-tab-unverified-legacy";
-    recordNegotiatedHostManifest(hostId, {
-      "epic.listTasks": { major: 1, minor: 5 },
-    });
-    const result = invokeEpicTabLoader({
-      authStatus: "unverified",
-      contextMetadataUserId: "user-1",
-      hostId,
-      requestContextUserId: "user-1",
-    });
-    expect(result.prefetchCalls).toBe(0);
-  });
-
-  it("still prefetches for a signed-in session on a host below epic.listTasks@1.6", () => {
-    const hostId = "host-epic-tab-signed-in-legacy";
-    recordNegotiatedHostManifest(hostId, {
-      "epic.listTasks": { major: 1, minor: 5 },
-    });
-    const result = invokeEpicTabLoader({
-      authStatus: "signed-in",
-      contextMetadataUserId: "user-1",
-      hostId,
-      requestContextUserId: "user-1",
-    });
-    expect(result.prefetchCalls).toBe(1);
   });
 
   it("does not prefetch for a signed-out session", () => {

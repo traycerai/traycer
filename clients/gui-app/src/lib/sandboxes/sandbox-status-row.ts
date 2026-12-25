@@ -11,15 +11,20 @@ import type {
 } from "@traycer/protocol/host/sandbox-control";
 import { formatMemory } from "@/lib/sandboxes/sandbox-pricing";
 import {
+  awakePrimaryAction,
   facingMemberName,
+  sandboxIdleKind,
   sandboxRowActions,
   type SandboxRowAction,
+  type SandboxRowActions,
 } from "@/lib/sandboxes/sandbox-row-lines";
 import {
+  SETUP_BUILD_REMOVAL_LINE,
   WAITING_FOR_CAPACITY,
   burstIdleShortLine,
   idleLine,
   sandboxOsLabel,
+  sentenceCase,
 } from "@/lib/sandboxes/sandbox-strings";
 import { taskSandboxEndCause } from "@/lib/sandboxes/task-sandbox-end";
 
@@ -77,7 +82,7 @@ const STATE_LOOK: Record<
 };
 
 /** The pill of a destroyed sandbox. */
-const SANDBOX_DESTROYED_PILL: SandboxStatusPill = {
+export const SANDBOX_DESTROYED_PILL: SandboxStatusPill = {
   word: sandboxRowStateWord({ state: "destroyed", updating: false }),
   ...STATE_LOOK.destroyed,
 };
@@ -142,6 +147,13 @@ export function sandboxStatePill(
     : { word: sandboxRowStateWord(summary), ...STATE_LOOK[summary.state] };
 }
 
+/** The pill beside the state of a sandbox that is out of credits. */
+export const SANDBOX_FROZEN_PILL: SandboxStatusPill = {
+  word: HOST_FROZEN_WORD,
+  tone: "warning",
+  dot: "solid",
+};
+
 /**
  * The state's pill, and `Out of credits` beside it on a frozen sandbox:
  * frozen is a condition shown next to the state, never a state of its own.
@@ -153,9 +165,7 @@ export function sandboxStatusPills(
   >,
 ): readonly SandboxStatusPill[] {
   const state = sandboxStatePill(summary);
-  return summary.frozen
-    ? [state, { word: HOST_FROZEN_WORD, tone: "warning", dot: "solid" }]
-    : [state];
+  return summary.frozen ? [state, SANDBOX_FROZEN_PILL] : [state];
 }
 
 /**
@@ -213,29 +223,26 @@ export function sandboxIdleClockRuns(
 }
 
 /**
- * What the sandbox does when idle, as a tag, while its idle clock runs: an
- * agent's own sandbox destroys itself where a kept one suspends.
+ * What the sandbox does when idle, as a tag, while its idle clock runs: it
+ * suspends, a failed agent's sandbox destroys itself, and a setup build's is
+ * removed when its build ends.
  * `idleMinutes` is the period in effect, the row's own or else its
- * configuration's default; `null` (neither is known) says nothing, since a
- * period the app made up could be wrong.
+ * configuration's default. A build's lifetime needs no period and survives
+ * a failed start even when the sandbox is kept.
  */
 export function sandboxIdleTag(
-  summary: Pick<SandboxSummary, "burst" | "kind" | "state">,
+  summary: Pick<SandboxSummary, "burst" | "kind" | "state" | "setupBuild">,
   idleMinutes: number | null,
 ): string | null {
-  if (
-    summary.kind === "automation" ||
-    idleMinutes === null ||
-    !sandboxIdleClockRuns(summary)
-  )
-    return null;
-  return summary.burst
+  if (summary.kind === "automation") return null;
+  const kind = sandboxIdleKind(summary);
+  const runs = sandboxIdleClockRuns(summary);
+  if (kind === "setup-build")
+    return runs || summary.state === "failed" ? SETUP_BUILD_REMOVAL_LINE : null;
+  if (!runs || idleMinutes === null) return null;
+  return kind === "destroys"
     ? sentenceCase(burstIdleShortLine(idleMinutes))
     : idleLine(idleMinutes);
-}
-
-function sentenceCase(line: string): string {
-  return line.charAt(0).toUpperCase() + line.slice(1);
 }
 
 /** A destroyed or failed sandbox reads quieter. */
@@ -255,9 +262,26 @@ export interface SandboxCardOffer {
 }
 
 /**
+ * Settings gave this awake sandbox no rest of its own (a setup build's, which
+ * gets no Keep): the card keeps the Suspend it offers for Keep.
+ */
+function keepWithheld(
+  summary: SandboxSummary,
+  actions: SandboxRowActions,
+): boolean {
+  return (
+    actions.primary === null &&
+    summary.state === "awake" &&
+    !summary.frozen &&
+    awakePrimaryAction(summary) === null
+  );
+}
+
+/**
  * Open for every listed sandbox; Suspend, Stop, Resume, Start and Destroy
  * where the Settings row offers them. Where Settings offers Keep and Stop (an agent's
- * own awake sandbox) the card offers Suspend instead: a suspended one keeps
+ * own awake sandbox), or withholds Keep from a setup build's awake sandbox,
+ * the card offers Suspend instead: a suspended one keeps
  * all a stopped one keeps and wakes on use the same way, so Stop is left to
  * a sandbox Settings offers Stop alone. The card reads no reachability or
  * settings status, so an awake sandbox whose host is offline or whose
@@ -279,7 +303,8 @@ export function sandboxCardOffer(
   const offered = (action: SandboxRowAction): boolean =>
     actions.primary === action || actions.menu.includes(action);
   let rest: SandboxCardOffer["rest"] = null;
-  if (offered("suspend") || offered("keep")) rest = "suspend";
+  if (offered("suspend") || offered("keep") || keepWithheld(summary, actions))
+    rest = "suspend";
   else if (offered("stop")) rest = "stop";
   let wake: SandboxCardOffer["wake"] = null;
   if (offered("resume")) wake = "resume";

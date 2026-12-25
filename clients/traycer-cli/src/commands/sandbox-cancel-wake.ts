@@ -1,6 +1,7 @@
 import {
   SANDBOX_REFUSAL_CODE_TRANSITION_CONFLICT,
   sandboxCancelWakeRequestSchema,
+  type SandboxSummary,
 } from "@traycer/protocol/host/sandbox-control";
 import {
   SANDBOX_ID_PATTERN,
@@ -46,6 +47,20 @@ async function sandboxCloud() {
   return readTaskCloud(auth);
 }
 
+function conflictDetail(
+  current: SandboxSummary | undefined,
+  operationId: string,
+): string {
+  if (current === undefined)
+    return "Check `traycer sandbox waits` or repeat the same cancel command.";
+  if (
+    current.wakeOperationId !== operationId &&
+    sandboxCapacityWait(current) !== null
+  )
+    return "A different start or resume is waiting for room.";
+  return "Check `traycer sandbox waits`.";
+}
+
 export const listSandboxWaitsCommand: CommandFn = async () => {
   const rows = await readTaskSandboxes(await sandboxCloud(), null);
   if (rows === undefined)
@@ -69,11 +84,11 @@ export const listSandboxWaitsCommand: CommandFn = async () => {
     data: { waits },
     human:
       waits.length === 0
-        ? "No sandbox is waiting for capacity."
+        ? "No sandbox is waiting for room."
         : waits
             .map(
               ({ sandboxId, operationId }) =>
-                `${sandboxId} · Waiting for capacity\n  ${cancelWakeInstruction(sandboxId, operationId)}`,
+                `${sandboxId} · Waiting for room\n  ${cancelWakeInstruction(sandboxId, operationId)}`,
             )
             .join("\n"),
     exitCode: 0,
@@ -113,14 +128,16 @@ export function cancelSandboxWakeCommand(
       isUnauthorized: isUnauthorized401,
     });
     if (result.kind === "unauthorized") throw signInChanged();
-    await checkedTaskBearer(cloud);
+    // The server confirmed the cancel for the ids the person gave; a sign-in
+    // lost after that answer does not undo it. The check still guards the reread.
     if (result.kind === "ok") {
       return {
         data: { sandboxId, operationId, outcome: "cancelled" },
-        human: `Cancelled the capacity wait for ${sandboxId}.`,
+        human: `Cancelled the requested wait for ${sandboxId}.`,
         exitCode: 0,
       };
     }
+    await checkedTaskBearer(cloud);
     if (result.kind === "refused") {
       if (result.status === 404)
         throw failure(
@@ -132,17 +149,24 @@ export function cancelSandboxWakeCommand(
         result.code === SANDBOX_REFUSAL_CODE_TRANSITION_CONFLICT
       ) {
         const rows = await readTaskSandboxes(cloud, null);
-        const current = rows?.find((row) => row.id === sandboxId);
-        const detail =
-          current === undefined
-            ? "Check `traycer sandbox waits`."
-            : current.wakeOperationId !== operationId &&
-                sandboxCapacityWait(current) !== null
-              ? "A different wake is waiting for capacity."
-              : `The sandbox is ${current.state}.`;
+        if (rows === undefined)
+          throw failure(
+            CLI_ERROR_CODES.HOST_BUSY,
+            "Couldn't check whether that wake is still waiting. Repeat the same cancel command.",
+          );
+        const current = rows.find((row) => row.id === sandboxId);
+        // The server can refuse a cancel while the same wait is still queued.
+        if (
+          current !== undefined &&
+          sandboxCapacityWait(current)?.operationId === operationId
+        )
+          throw failure(
+            CLI_ERROR_CODES.HOST_BUSY,
+            "That wake is still waiting. Repeat the same cancel command.",
+          );
         throw failure(
           CLI_ERROR_CODES.HOST_BUSY,
-          `That wake is no longer waiting. ${detail}`,
+          `That wake is no longer waiting. ${conflictDetail(current, operationId)}`,
         );
       }
     }

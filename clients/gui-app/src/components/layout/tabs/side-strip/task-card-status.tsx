@@ -1,9 +1,4 @@
-import {
-  useCallback,
-  useEffect,
-  useSyncExternalStore,
-  type ReactNode,
-} from "react";
+import { useEffect, type ReactNode } from "react";
 import {
   EpicConnectionStatusDot,
   EpicConnectionStatusReader,
@@ -17,17 +12,17 @@ import {
 } from "@/components/epic-canvas/panels/epic-sweep-action";
 import {
   EpicUsageLabelledButton,
+  TaskDashboardAction,
+  TaskDashboardMenuDialog,
   EpicUsageMenuDialog,
 } from "@/components/epic-canvas/panels/epic-usage-entry-point";
 import { EpicWriteCommandsDialog } from "@/components/epic-canvas/panels/epic-write-commands-dialog";
 import { EpicWriteCommandsLabelledButton } from "@/components/epic-canvas/panels/epic-write-commands-entry-point";
 import { StatusRowChromeBoundary } from "@/components/epic-canvas/panels/status-row-chrome-boundary";
-import { useEpicSnapshotLoaded } from "@/lib/epic-selectors";
+import { useEpicShown, useEpicSnapshotLoaded } from "@/lib/epic-selectors";
 import { cn } from "@/lib/utils";
-import {
-  getEpicSessionController,
-  type EpicSessionTabSnapshot,
-} from "@/lib/registries/epic-session-controller";
+import type { EpicSessionTabSnapshot } from "@/lib/registries/epic-session-controller";
+import { useTabSessionSnapshot } from "@/hooks/epic/use-tab-session-snapshot";
 import {
   EpicSessionContext,
   EpicSessionHostClientContext,
@@ -36,6 +31,7 @@ import {
   useTaskCardDialogStore,
   type TaskCardDialogTarget,
 } from "@/stores/tabs/task-card-dialog-store";
+import { ArtifactIndexSessionContext } from "@/stores/epics/artifact-index/artifact-index-session-context";
 
 /**
  * A task's sync status and the actions its status row offered, as the foot of
@@ -43,6 +39,14 @@ import {
  * session in this window shows none of them.
  */
 export function TaskCardStatus(props: {
+  readonly epicId: string;
+  readonly tabId: string | null;
+}): ReactNode {
+  if (props.tabId === null) return null;
+  return <OpenTabCardStatus epicId={props.epicId} tabId={props.tabId} />;
+}
+
+function OpenTabCardStatus(props: {
   readonly epicId: string;
   readonly tabId: string;
 }): ReactNode {
@@ -60,6 +64,7 @@ function TaskCardStatusRows(props: {
 }): ReactNode {
   const { epicId, tabId } = props;
   const snapshotLoaded = useEpicSnapshotLoaded();
+  const shown = useEpicShown();
   const durability = useEpicDurabilityPlane();
   const openDialog = useTaskCardDialogStore((state) => state.open);
   return (
@@ -83,10 +88,17 @@ function TaskCardStatusRows(props: {
             openDialog({ epicId, tabId, dialog: "pending-changes" });
           }}
         />
-        {snapshotLoaded ? (
+        {shown ? (
           <>
             <EpicDurabilityRemedies />
+            <TaskDashboardAction
+              surface="card"
+              onSelect={() =>
+                openDialog({ epicId, tabId, dialog: "dashboard" })
+              }
+            />
             <EpicUsageLabelledButton
+              epicId={epicId}
               onSelect={() => {
                 openDialog({ epicId, tabId, dialog: "usage" });
               }}
@@ -170,9 +182,18 @@ function TaskCardDialogs(props: {
   };
   return (
     <TabSessionScope snapshot={snapshot}>
+      {target.dialog === "dashboard" ? (
+        <TaskDashboardMenuDialog
+          viewTabId={target.tabId}
+          epicId={target.epicId}
+          open
+          onOpenChange={onOpenChange}
+        />
+      ) : null}
       {target.dialog === "usage" ? (
         <EpicUsageMenuDialog
           epicId={target.epicId}
+          viewTabId={target.tabId}
           open
           onOpenChange={onOpenChange}
         />
@@ -192,23 +213,6 @@ function TaskCardDialogs(props: {
   );
 }
 
-/** One open tab's session as this window holds it, read without showing the tab. */
-function useTabSessionSnapshot(
-  epicId: string,
-  tabId: string,
-): EpicSessionTabSnapshot {
-  const controller = getEpicSessionController();
-  const subscribe = useCallback(
-    (listener: () => void) => controller.subscribe(listener),
-    [controller],
-  );
-  const read = useCallback(
-    () => controller.readTabSnapshot(epicId, tabId),
-    [controller, epicId, tabId],
-  );
-  return useSyncExternalStore(subscribe, read);
-}
-
 /**
  * The session contexts a task's status items read, for a surface outside the
  * task's own pane; nothing while the tab has no session.
@@ -222,9 +226,13 @@ function TabSessionScope(props: {
   return (
     <EpicSessionContext.Provider value={snapshot.handle}>
       <EpicSessionHostClientContext.Provider value={snapshot.sessionHostClient}>
-        <StatusRowChromeBoundary label="task card status">
-          {props.children}
-        </StatusRowChromeBoundary>
+        <ArtifactIndexSessionContext.Provider
+          value={snapshot.artifactIndexSession}
+        >
+          <StatusRowChromeBoundary label="task card status">
+            {props.children}
+          </StatusRowChromeBoundary>
+        </ArtifactIndexSessionContext.Provider>
       </EpicSessionHostClientContext.Provider>
     </EpicSessionContext.Provider>
   );

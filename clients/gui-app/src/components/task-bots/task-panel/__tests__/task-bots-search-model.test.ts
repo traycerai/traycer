@@ -1,4 +1,6 @@
+import { censusOf } from "@/lib/bots-in-tasks/classify-task-chat";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { ChatParentKind } from "@traycer/protocol/host/epic/chat-records";
 import type { ChatSearchMessageMatch } from "@traycer/protocol/host/chat-search/schemas";
 import type { CloudChatSummaryV13 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import { EMPTY_EPIC_AGENT_ACTIVITY } from "@/lib/agent-activity";
@@ -15,9 +17,11 @@ import {
   taskSearchResults,
 } from "../task-bots-search-model";
 import type { ConfirmedChatDeletion } from "@/stores/epics/open-epic/store";
-import type { ChatRecordSummaryV112 } from "@traycer/protocol/host/epic/chat-records";
+import type { ChatRetractions } from "@/stores/epics/open-epic/types";
+import type { ChatRecordSummaryV116 } from "@traycer/protocol/host/epic/chat-records";
 import { chatRow } from "@/hooks/chats/__tests__/title-search-host-fixture";
 import type { TeammateTaskBot } from "../teammate-task-chats";
+import type { ThreadsOfOwnBots } from "../use-teammate-task-bots";
 
 // Passthrough over the real classifier that counts the chats it reads.
 const classified = vi.hoisted(() => ({ count: 0 }));
@@ -41,10 +45,15 @@ const EPIC_ID = "task-search";
 const HOST = "host-a";
 
 function chat(id: string, overrides: Partial<TaskChatRow>): TaskChatRow {
+  const parentKind: ChatParentKind =
+    overrides.parentId === undefined || overrides.parentId === null
+      ? "none"
+      : "chat";
   return {
     id,
     title: id,
     parentId: null,
+    parentKind,
     threadOf: null,
     chatKind: null,
     appearance: undefined,
@@ -77,6 +86,7 @@ function cloudChat(input: {
   readonly title: string | null;
   readonly kind: CloudChatSummaryV13["chatKind"];
   readonly threadOf?: string;
+  readonly ownedByViewer?: boolean;
 }): CloudChatSummaryV13 {
   return {
     identity: {
@@ -96,7 +106,7 @@ function cloudChat(input: {
     headSha256: null,
     publishedAt: null,
     throughRecordSeq: null,
-    isOwnedByViewer: false,
+    isOwnedByViewer: input.ownedByViewer ?? false,
     ...(input.kind === undefined ? {} : { chatKind: input.kind }),
     ...(input.threadOf === undefined ? {} : { threadOf: input.threadOf }),
   };
@@ -155,6 +165,7 @@ function messagesOfTier(
     title: `Host title ${chatId}`,
     lifecycleState: "active",
     updatedAt: index,
+    mark: null,
     matchCount: 1,
     best: {
       messageId: `${chatId}-message`,
@@ -173,22 +184,22 @@ function typed(text: string): string[] {
   return Array.from({ length: text.length }, (_, i) => text.slice(0, i + 1));
 }
 
-const NO_TITLES: ReadonlyMap<string, string> = new Map();
-
-/** The options of a search that has no message answers and no named threads. */
+/** The options of a search that has no message answers. */
 function titlesOnly(showArchived: boolean) {
-  return { showArchived, ownWords: [], threadTitles: NO_TITLES };
+  return { showArchived, ownWords: [] };
 }
 
 function setup(
   chats: TaskChatRow[],
-  artifactIds: string[] | null,
   teammates: TeammateTaskBot[],
+  threadsOfOwnBots: ThreadsOfOwnBots | null,
 ) {
   const bots: ReadonlyArray<TaskBotSummary> = summarizeTaskBots({
     chats,
-    artifactIds,
-    uncheckedChatIds: [],
+    census: censusOf({
+      chatIds: chats.map((chat) => chat.id),
+      uncheckedChatIds: [],
+    }),
     activity: EMPTY_EPIC_AGENT_ACTIVITY,
     needsYou: new Map(),
     failures: new Map(),
@@ -198,35 +209,33 @@ function setup(
     options: {
       showArchived: boolean;
       ownWords: ChatSearchMessageMatch[];
-      threadTitles: ReadonlyMap<string, string>;
     },
   ) =>
     taskSearchResults(
       taskSearchIndex({
         chats,
-        artifactIds,
         uncheckedChatIds: [],
         bots,
         teammates,
+        threadsOfOwnBots: threadsOfOwnBots ?? new Map(),
         showArchived: options.showArchived,
       }),
       {
         query,
-        threadTitles: options.threadTitles,
         ownWords: options.ownWords,
       },
     );
 }
 
 describe("taskSearchResults", () => {
-  it("matches bot and written thread titles by the panel's displayed title, and no worker's", () => {
+  it("matches bot and thread titles by the panel's displayed title, and no worker's", () => {
     const chats = [
       bot("bot", { title: "Build helper" }),
       thread("thread", "bot", { title: "Code review" }),
       chat("agent", { parentId: "thread", title: "Test runner" }),
-      thread("unwritten", "bot", { title: "" }),
+      thread("fresh", "bot", { title: "" }),
     ];
-    const search = setup(chats, [], []);
+    const search = setup(chats, [], null);
 
     const botSubject = search("build", titlesOnly(false)).inBots[0].subject;
     expect(botSubject.kind).toBe("bot");
@@ -244,7 +253,9 @@ describe("taskSearchResults", () => {
       inBots: [],
       other: [],
     });
-    expect(search("unwritten", titlesOnly(false)).inBots).toEqual([]);
+    expect(
+      search("new thread", titlesOnly(false)).inBots.map(({ key }) => key),
+    ).toEqual(["fresh"]);
   });
 
   it("keeps title rank when a row also has a message hit, then follows with message-only rows in host order", () => {
@@ -254,7 +265,7 @@ describe("taskSearchResults", () => {
         bot("bot-b", { title: "Other" }),
       ],
       [],
-      [],
+      null,
     );
     const result = search("alpha", {
       ...titlesOnly(false),
@@ -273,11 +284,12 @@ describe("taskSearchResults", () => {
       chat("artifact-chat", {
         title: "Artifact notes",
         parentId: "artifact-1",
+        parentKind: "artifact",
       }),
       bot("archived-bot", { title: "Old helper", archivedAt: 10 }),
       thread("archived-thread", "bot", { title: "Old review", archivedAt: 5 }),
     ];
-    const search = setup(chats, ["artifact-1"], []);
+    const search = setup(chats, [], null);
     const result = search("unmatched-title", {
       ...titlesOnly(false),
       ownWords: messages("user", "archived-bot", "archived-thread"),
@@ -295,7 +307,80 @@ describe("taskSearchResults", () => {
     ]);
   });
 
-  it("includes archived titles only when requested and omits an empty thread title", () => {
+  it("places an archived chat whose parent's kind is unconfirmed under other chats as a plain chat, which the bot filter does not admit", () => {
+    const chats = [
+      bot("bot", { title: "Xyz" }),
+      chat("settled", { title: "Old root", archivedAt: 10 }),
+      chat("pending", {
+        title: "Old unsettled",
+        parentId: "bot",
+        parentKind: "unconfirmed",
+        archivedAt: 11,
+      }),
+    ];
+    const bots = summarizeTaskBots({
+      chats,
+      census: censusOf({
+        chatIds: chats.map((row) => row.id),
+        uncheckedChatIds: [],
+      }),
+      activity: EMPTY_EPIC_AGENT_ACTIVITY,
+      needsYou: new Map(),
+      failures: new Map(),
+    });
+    const index = taskSearchIndex({
+      chats,
+      uncheckedChatIds: [],
+      bots,
+      teammates: [],
+      threadsOfOwnBots: new Map(),
+      showArchived: true,
+    });
+
+    expect(index.subjects.get("pending")).toEqual({
+      kind: "other",
+      chatId: "pending",
+      hostId: "host-a",
+      ownerUserId: "user-1",
+      title: "Old unsettled",
+      titleKind: "chat",
+    });
+    const result = taskSearchResults(index, { query: "Old", ownWords: [] });
+    expect(result.other.map(({ key }) => key)).toEqual(["settled"]);
+    expect(result.inBots).toEqual([]);
+  });
+
+  it("matches no thread nobody has written in, but a written one, one whose host states nothing, one started from a message, and a never-written bot", () => {
+    const search = setup(
+      [
+        bot("quiet-bot", { title: "Quiet helper", firstMessageAt: null }),
+        thread("never", "quiet-bot", {
+          title: "Quiet never review",
+          firstMessageAt: null,
+        }),
+        thread("written", "quiet-bot", {
+          title: "Quiet written review",
+          firstMessageAt: 5,
+        }),
+        thread("older-host", "quiet-bot", { title: "Quiet older review" }),
+        thread("anchored", "quiet-bot", {
+          title: "Quiet anchored review",
+          firstMessageAt: null,
+          anchorMessageId: "message-1",
+        }),
+      ],
+      [],
+      null,
+    );
+
+    expect(
+      search("quiet", titlesOnly(false))
+        .inBots.map(({ key }) => key)
+        .sort(),
+    ).toEqual(["anchored", "older-host", "quiet-bot", "written"]);
+  });
+
+  it("includes archived titles only when requested and matches an empty thread title as New thread", () => {
     const search = setup(
       [
         bot("bot", { title: "Builder" }),
@@ -303,7 +388,7 @@ describe("taskSearchResults", () => {
         thread("empty", "bot", { title: "" }),
       ],
       [],
-      [],
+      null,
     );
 
     const emptyThreadMessage = search("archived", {
@@ -321,14 +406,17 @@ describe("taskSearchResults", () => {
     expect(
       search("archived", titlesOnly(true)).other.map(({ key }) => key),
     ).toEqual(["written"]);
+    expect(
+      search("new thread", titlesOnly(false)).inBots.map(({ key }) => key),
+    ).toEqual(["empty"]);
   });
 
   it("matches teammate bot and thread titles without manufacturing message hits", () => {
     const ownWords = messages("user", "own-bot");
     const result = setup(
       [bot("own-bot", { title: "Teammate phrase" })],
-      [],
       [teammateBot()],
+      null,
     )("teammate", {
       ...titlesOnly(false),
       ownWords,
@@ -359,24 +447,81 @@ describe("taskSearchResults", () => {
     expect(
       setup(
         [],
-        [],
         [teammateBot()],
+        null,
       )("review", titlesOnly(false)).inBots.map(({ subject }) => subject.kind),
     ).toEqual(["teammate-thread"]);
+  });
+
+  it("finds a colleague's thread of the person's own bot, and the person's own thread of a colleague's bot, once each", () => {
+    const colleagues = teammateBot();
+    const [theirs] = colleagues.threads;
+    const search = setup(
+      [
+        bot("my-bot", { title: "Builder" }),
+        thread("mine-on-theirs", "teammate-bot", { title: "My review" }),
+      ],
+      [
+        {
+          ...colleagues,
+          threads: [
+            {
+              ...theirs,
+              identity: { ...theirs.identity, chatId: "mine-on-theirs" },
+              title: "My review",
+              isOwnedByViewer: true,
+            },
+          ],
+        },
+      ],
+      new Map([["my-bot", [{ ...theirs, threadOf: "my-bot" }]]]),
+    );
+
+    const found = search("review", titlesOnly(false));
+
+    expect(
+      [...found.inBots, ...found.other]
+        .map(({ subject }) => subject)
+        .map((subject) => [
+          subject.kind,
+          subject.kind === "teammate-thread"
+            ? subject.chat.identity.chatId
+            : null,
+        ]),
+    ).toContainEqual(["teammate-thread", "teammate-thread"]);
+    expect(
+      [...found.inBots, ...found.other].map(({ key }) => key),
+    ).toHaveLength(2);
+  });
+
+  it("matches a teammate's empty-title thread as New thread", () => {
+    const bot = teammateBot();
+    const [thread] = bot.threads;
+    const result = setup(
+      [],
+      [{ ...bot, threads: [{ ...thread, title: "" }] }],
+      null,
+    )("new thread", titlesOnly(false));
+
+    expect(
+      result.inBots.map(({ key, subject }) => [key, subject.kind]),
+    ).toEqual([
+      ["task-search:teammate:teammate-bot:teammate-thread", "teammate-thread"],
+    ]);
   });
 
   it("matches an unlabelled teammate bot by its title, as a teammate's bot", () => {
     const result = setup(
       [],
-      [],
       [unlabelledTeammateBot()],
+      null,
     )("planner", titlesOnly(false));
 
     expect(
       result.inBots.map(({ key, subject }) => [key, subject.kind]),
     ).toEqual([["task-search:teammate:unlabelled-bot", "teammate-bot"]]);
     expect(
-      setup([], [], [unlabelledTeammateBot()])("absent", titlesOnly(false))
+      setup([], [unlabelledTeammateBot()], null)("absent", titlesOnly(false))
         .inBots,
     ).toEqual([]);
   });
@@ -386,13 +531,17 @@ describe("taskSearchResults", () => {
       [
         bot("bot", { title: "Builder" }),
         chat("agent", { parentId: "bot", title: "Runner" }),
-        chat("artifact-chat", { parentId: "artifact-1", title: "Notes" }),
+        chat("artifact-chat", {
+          parentId: "artifact-1",
+          parentKind: "artifact",
+          title: "Notes",
+        }),
         bot("old-bot", { title: "Old helper", archivedAt: 10 }),
         thread("old-thread", "old-bot", { title: "Old review", archivedAt: 5 }),
         chat("old-agent", { parentId: "old-thread", title: "Old runner" }),
       ],
-      ["artifact-1"],
       [],
+      null,
     );
     const everyChat = ["agent", "artifact-chat", "old-agent", "unknown"];
 
@@ -419,7 +568,7 @@ describe("taskSearchResults", () => {
         chat("agent", { parentId: "thread", title: "Runner worker" }),
       ],
       [],
-      [],
+      null,
     );
 
     const result = search("runner", {
@@ -440,22 +589,33 @@ describe("taskSearchResults", () => {
     expect(result.other).toEqual([]);
   });
 
-  it("matches an untitled thread by the name given in threadTitles", () => {
-    const result = setup(
-      [
-        bot("bot", { title: "Builder" }),
-        thread("anchored", "bot", { title: "" }),
+  it("finds the person's own thread under a teammate's bot once, before and after its record arrives", () => {
+    const theirs: TeammateTaskBot = {
+      ...teammateBot(),
+      threads: [
+        cloudChat({
+          chatId: "own-thread",
+          title: "Release notes",
+          kind: "thread",
+          threadOf: "teammate-bot",
+          ownedByViewer: true,
+        }),
       ],
-      [],
-      [],
-    )("quoted", {
-      ...titlesOnly(false),
-      threadTitles: new Map([["anchored", "Quoted passage"]]),
-    });
+    };
+    const found = (chats: TaskChatRow[]) => {
+      const result = setup(chats, [theirs], null)("release", titlesOnly(false));
+      return [...result.inBots, ...result.other].map(({ key, subject }) => [
+        key,
+        subject.kind,
+      ]);
+    };
 
+    expect(found([])).toEqual([
+      ["task-search:teammate:teammate-bot:own-thread", "teammate-thread"],
+    ]);
     expect(
-      result.inBots.map(({ key, subject }) => [key, subject.kind]),
-    ).toEqual([["anchored", "thread"]]);
+      found([thread("own-thread", "teammate-bot", { title: "Release notes" })]),
+    ).toEqual([["own-thread", "other"]]);
   });
 
   it("classifies each chat once when the index is built, not per search", () => {
@@ -467,8 +627,10 @@ describe("taskSearchResults", () => {
     ];
     const bots = summarizeTaskBots({
       chats,
-      artifactIds: [],
-      uncheckedChatIds: [],
+      census: censusOf({
+        chatIds: chats.map((chat) => chat.id),
+        uncheckedChatIds: [],
+      }),
       activity: EMPTY_EPIC_AGENT_ACTIVITY,
       needsYou: new Map(),
       failures: new Map(),
@@ -476,10 +638,10 @@ describe("taskSearchResults", () => {
     classified.count = 0;
     const index = taskSearchIndex({
       chats,
-      artifactIds: [],
       uncheckedChatIds: [],
       bots,
       teammates: [],
+      threadsOfOwnBots: new Map(),
       showArchived: false,
     });
     const built = classified.count;
@@ -488,51 +650,17 @@ describe("taskSearchResults", () => {
     for (const query of [...typed("review 1"), "review 12", "builder"]) {
       taskSearchResults(index, {
         query,
-        threadTitles: NO_TITLES,
         ownWords: [],
       });
     }
     expect(classified.count).toBe(built);
   });
 
-  it("finds an untitled thread by its new name on the same index once threadTitles changes", () => {
-    const chats = [
-      bot("bot", { title: "Builder" }),
-      thread("anchored", "bot", { title: "" }),
-    ];
-    const index = taskSearchIndex({
-      chats,
-      artifactIds: [],
-      uncheckedChatIds: [],
-      bots: summarizeTaskBots({
-        chats,
-        artifactIds: [],
-        uncheckedChatIds: [],
-        activity: EMPTY_EPIC_AGENT_ACTIVITY,
-        needsYou: new Map(),
-        failures: new Map(),
-      }),
-      teammates: [],
-      showArchived: false,
-    });
-    const keysFor = (query: string, name: string) =>
-      taskSearchResults(index, {
-        query,
-        threadTitles: new Map([["anchored", name]]),
-        ownWords: [],
-      }).inBots.map(({ key }) => key);
-
-    expect(keysFor("quoted", "Quoted passage")).toEqual(["anchored"]);
-    expect(keysFor("quoted", "Another excerpt")).toEqual([]);
-    expect(keysFor("another", "Another excerpt")).toEqual(["anchored"]);
-    expect(keysFor("quoted", "Quoted passage")).toEqual(["anchored"]);
-  });
-
   it("returns no results for a blank query", () => {
     const result = setup(
       [bot("bot", { title: "Builder" })],
-      [],
       [teammateBot()],
+      null,
     )("  ", titlesOnly(false));
 
     expect(result).toEqual({ inBots: [], other: [] });
@@ -556,7 +684,7 @@ describe("servedTitleMatches and servedTaskSearchResults", () => {
   interface Reading {
     readonly readsUnheld: boolean;
     readonly showArchived: boolean;
-    readonly retracted: Readonly<Record<string, unknown>>;
+    readonly retracted: ChatRetractions;
     readonly deleted: ReadonlyArray<ConfirmedChatDeletion>;
     readonly provisional: Readonly<Record<string, unknown>>;
   }
@@ -575,7 +703,7 @@ describe("servedTitleMatches and servedTaskSearchResults", () => {
   }
 
   function served(
-    rows: ChatRecordSummaryV112[],
+    rows: ChatRecordSummaryV116[],
     chats: TaskChatRow[],
     teammates: TeammateTaskBot[],
   ) {
@@ -583,25 +711,27 @@ describe("servedTitleMatches and servedTaskSearchResults", () => {
   }
 
   function servedReading(
-    rows: ChatRecordSummaryV112[],
+    rows: ChatRecordSummaryV116[],
     chats: TaskChatRow[],
     teammates: TeammateTaskBot[],
     reading: Reading,
   ) {
     const bots = summarizeTaskBots({
       chats,
-      artifactIds: [],
-      uncheckedChatIds: [],
+      census: censusOf({
+        chatIds: chats.map((held) => held.id),
+        uncheckedChatIds: [],
+      }),
       activity: EMPTY_EPIC_AGENT_ACTIVITY,
       needsYou: new Map(),
       failures: new Map(),
     });
     const index = taskSearchIndex({
       chats,
-      artifactIds: [],
       uncheckedChatIds: [],
       bots,
       teammates,
+      threadsOfOwnBots: new Map(),
       showArchived: reading.showArchived,
     });
     const {
@@ -609,10 +739,16 @@ describe("servedTitleMatches and servedTaskSearchResults", () => {
       awaitsTeammates,
       awaitedOwn,
     } = servedTitleMatches({
+      query: "",
+      census: censusOf({
+        chatIds: chats.map((chat) => chat.id),
+        uncheckedChatIds: [],
+      }),
       rows,
       subjects: index.subjects,
       chats,
       teammates,
+      threadsOfOwnBots: new Map(),
       viewerUserId: VIEWER,
       sessionHostId: HOST,
       ...reading,
@@ -980,7 +1116,10 @@ describe("servedTitleMatches and servedTaskSearchResults", () => {
 
     const { titles, awaitedOwn } = servedReading(rows, chats, [], {
       ...WHOLE,
-      retracted: { "gone-held": "deleted", "gone-far": "deleted" },
+      retracted: {
+        "gone-held": { [HOST]: { [VIEWER]: "deleted" } },
+        "gone-far": { [HOST]: { [VIEWER]: "deleted" } },
+      },
     });
 
     expect(titles.map((match) => match.key)).toEqual([
@@ -990,17 +1129,15 @@ describe("servedTitleMatches and servedTaskSearchResults", () => {
     expect(awaitedOwn).toEqual([]);
   });
 
-  it("still lists a teammate's published chat whose bare id was retracted, and awaits an unmatched one as it does any", () => {
+  it("still lists a teammate's published chat that shares its id with a retracted own copy, and awaits an unmatched one as it does any", () => {
     const mate = teammateBot();
     const here = {
       ownerUserId: mate.chat.identity.ownerUserId,
       originHostId: mate.chat.ownerHostId,
       origin: "foreign" as const,
     };
-    const retracted = {
-      "teammate-bot": "deleted",
-      "unmatched-mate": "deleted",
-    };
+    const ownCopy = { [HOST]: { [VIEWER]: "deleted" } } as const;
+    const retracted = { "teammate-bot": ownCopy, "unmatched-mate": ownCopy };
 
     const { titles, awaitsTeammates } = servedReading(
       [

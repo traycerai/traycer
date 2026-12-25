@@ -2,6 +2,7 @@ import {
   mockLocalHostEntry,
   mockRemoteHostEntry,
 } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
+import type { HostNotificationsIndicatorStateResponse } from "@traycer/protocol/host/notifications/contracts";
 
 /**
  * The state the indicator-scope suites' module mocks read. It imports no app
@@ -23,6 +24,12 @@ export const indicatorReadBehavior: {
   mode: "normal" | "pending" | "failed";
 } = { hostId: null, mode: "normal" };
 export const servingHost: { value: string | null } = { value: null };
+/** The next indicator read of `hostId` answers with `answer`, whenever the
+ * test settles it. */
+export const heldIndicatorRead: {
+  hostId: string | null;
+  answer: Promise<HostNotificationsIndicatorStateResponse> | null;
+} = { hostId: null, answer: null };
 
 /** Hosts the directory lists as not dialable, though a requester exists for them. */
 export const notDialableHosts: Set<string> = new Set();
@@ -70,6 +77,7 @@ export function fixtureHostBinding() {
       createRequesterForHostId: (hostId: string) =>
         clientsByHostId.value.get(hostId) ?? null,
     },
+    directory: null,
   };
 }
 

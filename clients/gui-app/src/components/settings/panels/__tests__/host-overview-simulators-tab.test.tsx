@@ -29,6 +29,11 @@ import type {
   SimulatorStatusResponse,
 } from "@traycer/protocol/host/simulator/schemas";
 import { HostOverviewSimulatorsTab } from "@/components/settings/panels/host-overview-simulators-tab";
+import {
+  ConfigurationSourceContext,
+  type ConfigurationRole,
+} from "@/components/settings/environment/configuration-source";
+import { teamConfigSource } from "@/components/settings/panels/__tests__/team-config-source-fixture";
 import { HostOverviewSimulatorsCount } from "@/components/settings/panels/host-overview-simulator-instances";
 import type { HostRpcRegistry } from "@/lib/host";
 import { hostQueryKeys } from "@/lib/query-keys/host-query-keys";
@@ -360,6 +365,38 @@ describe("HostOverviewSimulatorsTab", () => {
     fireEvent.click(screen.getByTestId("confirm-action"));
     expect(fakes.remove).toHaveBeenCalledTimes(1);
     expect(fakes.remove).toHaveBeenCalledWith({});
+  });
+
+  it("closes an open Remove tools prompt on editor demotion and stays closed when edit access returns", () => {
+    fakes.config = { enabled: false };
+    fakes.status = withPack(OFF, null);
+    const queryClient = new QueryClient();
+    queryClient.setQueryData(statusKey(), fakes.status);
+    const tree = (role: ConfigurationRole) => (
+      <QueryClientProvider client={queryClient}>
+        <ConfigurationSourceContext.Provider value={teamConfigSource(role)}>
+          <HostOverviewSimulatorsTab
+            usable
+            client={null}
+            hostId={HOST}
+            hostName="Studio Mac"
+          />
+        </ConfigurationSourceContext.Provider>
+      </QueryClientProvider>
+    );
+    const view = render(tree("editor"));
+
+    fireEvent.click(screen.getByTestId("settings-simulators-remove-tools"));
+    expect(screen.getByTestId("confirm-destructive-dialog")).toBeTruthy();
+    view.rerender(tree("viewer"));
+    expect(screen.queryByTestId("confirm-destructive-dialog")).toBeNull();
+    expect(fakes.remove).not.toHaveBeenCalled();
+
+    view.rerender(tree("editor"));
+    expect(screen.queryByTestId("confirm-destructive-dialog")).toBeNull();
+    fireEvent.click(screen.getByTestId("settings-simulators-remove-tools"));
+    expect(screen.getByTestId("confirm-destructive-dialog")).toBeTruthy();
+    expect(fakes.remove).not.toHaveBeenCalled();
   });
 
   it("off with downloaded tools: holds the switch while the tools are being removed", () => {

@@ -3,17 +3,17 @@ import { useNewTaskHandoff } from "@/stores/epics/use-new-task-handoff";
 import type { ReactNode } from "react";
 import { BotMascot } from "@/components/task-bots/bot-mascot";
 import type { BotMascotSize } from "@/components/task-bots/bot-mascot-frame";
-import { BotTabMascot } from "@/components/task-bots/bot-tab-state-mark";
 import type { TaskChatTabIdentity } from "@/components/task-bots/task-chat-mark";
 import { ThreadMark } from "@/components/task-bots/thread-mark";
 import {
   useOpenTaskSessionHandle,
   useResolvedTaskChatMark,
+  useTabChatMark,
   type ResolvedTaskChatMark,
 } from "@/components/task-bots/use-task-chat-mark";
 import { WorkerMark } from "@/components/task-bots/worker-mark";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
-import type { EpicArtifactRef } from "@/stores/epics/canvas/types";
+import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
 
 /**
  * Pure mark renderer for surfaces that already resolved the mark from a shared
@@ -45,13 +45,18 @@ export function ResolvedTaskChatMarkIcon(props: {
 
 /**
  * A chat tab's icon in every tab surface: the canvas tab strip and the
- * phone's front tab, tile bar and open-tabs menu. `worker` is the surface's
- * own status icon with the worker mark at rest, for an agent; `fallback` is
- * the surface's ordinary icon, for a tab no mark decides.
+ * phone's front tab, tile bar and open-tabs menu. `thread` is the surface's
+ * live status icon with the thread mark at rest (`null` for the plain thread
+ * mark); `worker` is the surface's own status icon with the worker mark at
+ * rest, for an agent; `fallback` is the surface's ordinary icon, for a tab no
+ * mark decides. `tile` is the saved tab it is drawn for, which remembers its
+ * mark until the task has answered; the communication graph draws no tab.
  */
 export function TaskChatTabIcon(props: {
   readonly epicId?: string;
   readonly tab: TaskChatTabIdentity;
+  readonly tile?: EpicCanvasTileRef;
+  readonly thread: ReactNode | null;
   readonly worker: ReactNode;
   readonly fallback: ReactNode;
   /**
@@ -59,29 +64,19 @@ export function TaskChatTabIcon(props: {
    * tab-icon surface has a smaller existing icon slot.
    */
   readonly mascotSize?: BotMascotSize;
-  /**
-   * The live chat tile whose bot or thread wears its state on the corner of
-   * its mascot or glyph ({@link BotTabMascot}), in the desktop canvas strip
-   * only; `null` for none.
-   */
-  readonly botStateTile: EpicArtifactRef | null;
 }): ReactNode {
   const handle = useMaybeOpenEpicHandle();
-  const mark = useResolvedTaskChatMark(handle, props.tab);
+  const mark = useTabChatMark(handle, props.tab, props.tile);
   const first = useNewTaskHandoff(props.epicId ?? null);
   const unlisted = useUnlistedTaskBot(props.tab.hostId, props.epicId ?? "");
+  const mascotSize = props.mascotSize ?? "xs";
   if (mark === null) {
-    const opening =
-      first?.chatId === props.tab.chatId && first.hostId === props.tab.hostId;
-    if (
-      props.tab.ownerUserId === null &&
-      (opening || unlisted?.chatId === props.tab.chatId)
-    ) {
+    if (isOpeningTaskBot(props.tab, first, unlisted?.chatId ?? null)) {
       return (
         <BotMascot
           chatId={props.tab.chatId}
           appearance={null}
-          size={props.mascotSize ?? "xs"}
+          size={mascotSize}
         />
       );
     }
@@ -89,24 +84,33 @@ export function TaskChatTabIcon(props: {
   }
   switch (mark.kind) {
     case "thread":
-      return (
-        <BotTabMascot tile={props.botStateTile} box="thread">
-          <ThreadMark className="size-3.5" />
-        </BotTabMascot>
-      );
+      return props.thread ?? <ThreadMark className="size-3.5" />;
     case "bot":
       return (
-        <BotTabMascot tile={props.botStateTile} box="mascot">
-          <BotMascot
-            chatId={mark.chatId}
-            appearance={mark.appearance}
-            size={props.mascotSize ?? "xs"}
-          />
-        </BotTabMascot>
+        <BotMascot
+          chatId={mark.chatId}
+          appearance={mark.appearance}
+          size={mascotSize}
+        />
       );
     case "agent":
       return props.worker;
   }
+}
+
+function isOpeningTaskBot(
+  tab: TaskChatTabIdentity,
+  first: {
+    readonly chatId: string | null;
+    readonly hostId: string | null;
+  } | null,
+  unlistedChatId: string | null,
+): boolean {
+  if (tab.ownerUserId !== null) return false;
+  return (
+    (first?.chatId === tab.chatId && first.hostId === tab.hostId) ||
+    unlistedChatId === tab.chatId
+  );
 }
 
 /**
@@ -115,9 +119,12 @@ export function TaskChatTabIcon(props: {
  * mascot, a thread's mark, an agent's worker mark, the marks its tab wears
  * without the tab's live status. `fallback` is the
  * surface's own icon, for a chat the task does not place or with no task open.
+ * `tile` is the saved tab, where the surface names one, as in
+ * {@link TaskChatTabIcon}.
  */
 export function TaskChatMark(props: {
   readonly chat: TaskChatTabIdentity;
+  readonly tile?: EpicCanvasTileRef;
   readonly className: string;
   readonly fallback: ReactNode;
   /**
@@ -127,7 +134,7 @@ export function TaskChatMark(props: {
   readonly mascotSize?: BotMascotSize;
 }): ReactNode {
   const handle = useMaybeOpenEpicHandle();
-  const mark = useResolvedTaskChatMark(handle, props.chat);
+  const mark = useTabChatMark(handle, props.chat, props.tile);
   return (
     <ResolvedTaskChatMarkIcon
       mark={mark}

@@ -22,11 +22,13 @@ export const settingsDetailsMutationKeys = {
   secretValueCreate: () => ["environment.secrets.values.create"] as const,
   secretAccessSave: () => ["environment.secrets.access.put"] as const,
   secretDestroy: () => ["environment.secrets.destroy"] as const,
+  secretsRemove: () => ["environment.secrets.remove"] as const,
   // Details' Retry of a removal: the versions read, then Remove again.
   secretRemovalRetry: () =>
     ["environment.secrets.destroy", "removal-retry"] as const,
   secretReplaceValue: () => ["environment.secrets.replaceValue"] as const,
   secretUndo: () => ["environment.secrets.undo"] as const,
+  secretVersionsRead: () => ["environment.secrets.versions"] as const,
   secretVerify: () => ["environment.secrets.verify"] as const,
   // The Add dialog's Verify, of a value typed but not saved.
   secretVerifyCandidate: () =>

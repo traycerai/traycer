@@ -1,3 +1,8 @@
+import {
+  refuseGuestTransport,
+  CONNECTOR_GUEST_REFUSAL,
+  guestVisibleUrl,
+} from "@traycer/protocol/host/browser/connector-guest-policy";
 import type { StreamContinuity } from "@traycer-clients/shared/host-transport/i-stream-session";
 import type {
   BrowserViewportIntent,
@@ -100,16 +105,8 @@ export interface BrowserSessionsState {
     viewerId: string,
   ) => Promise<void>;
   readonly supportsNativeBrowserShape?: boolean;
-  readonly takeOverTab?: (
-    sessionId: string,
-    tabId: string,
-    viewerId: string,
-  ) => void;
-  readonly releaseTab?: (
-    sessionId: string,
-    tabId: string,
-    viewerId: string,
-  ) => void;
+  /** The host admits every viewer's input while an agent acts on a tab. */
+  readonly supportsSharedAgentInput?: boolean;
   readonly viewports: Readonly<Partial<Record<string, BrowserViewportState>>>;
   readonly setViewport: (
     sessionId: string,
@@ -242,6 +239,7 @@ export interface BrowserSessionsOwner {
 }
 
 export interface BrowserSessionsCoordinatorRuntime {
+  readonly deployment?: { readonly authnBaseUrl: string } | null;
   readonly browserView: BrowserViewBridge | null;
   /**
    * The signed-in user this stream is opened for. Not sent to main, which
@@ -406,13 +404,11 @@ function allocateConnectionGeneration(): number {
 }
 
 /** One outstanding request/response pair, keyed by its `requestId`. */
-type PendingRequests<T> = Map<
-  string,
-  {
-    readonly resolve: (result: T) => void;
-    readonly reject: (error: Error) => void;
-  }
->;
+type PendingRequest<T> = {
+  readonly resolve: (result: T) => void;
+  readonly reject: (error: Error) => void;
+};
+type PendingRequests<T> = Map<string, PendingRequest<T>>;
 
 interface BrowserSessionsCoordinator {
   readonly owner: BrowserSessionsOwner;
@@ -805,7 +801,12 @@ function createBrowserSessionsCoordinator(args: {
 }): BrowserSessionsCoordinator {
   const pendingCloses: PendingRequests<void> = new Map();
   const pendingAttaches: PendingRequests<void> = new Map();
-  const pendingCrashRetries: PendingRequests<void> = new Map();
+  const pendingCrashRetries = new Map<
+    string,
+    PendingRequest<void> & {
+      retry?: { readonly key: string; readonly promise: Promise<void> };
+    }
+  >();
   const pendingMoves: PendingRequests<void> = new Map();
   const pendingViewports: PendingRequests<void> = new Map();
   const pendingOpens: PendingRequests<BrowserOpenedTab> = new Map();
@@ -842,6 +843,7 @@ function createBrowserSessionsCoordinator(args: {
         | "remoteDesktopAcceptance"
         | "remoteDesktopPlacementPending"
         | "supportsNativeBrowserShape"
+        | "supportsSharedAgentInput"
         | "reopenTabHere"
         | "connectionGeneration"
         | "errorMessage"
@@ -909,7 +911,14 @@ function createBrowserSessionsCoordinator(args: {
         },
       });
       try {
-        live.send(frame(requestId));
+        const request = frame(requestId);
+        if (
+          (request.kind === "openTab" || request.kind === "openTabOnWindow") &&
+          refuseGuestTransport(request.url, runtime.deployment ?? null)
+        ) {
+          throw new Error(CONNECTOR_GUEST_REFUSAL);
+        }
+        live.send(request);
       } catch (error) {
         settle();
         reject(error instanceof Error ? error : new Error(String(error)));
@@ -933,7 +942,7 @@ function createBrowserSessionsCoordinator(args: {
       requestId: crypto.randomUUID(),
       hostId: args.owner.hostId,
       scope: args.scope,
-      requestedUrl: url,
+      requestedUrl: guestVisibleUrl(url, runtime.deployment ?? null),
       clickedAt: performance.now(),
     };
     let dismissed = false;
@@ -1051,15 +1060,31 @@ function createBrowserSessionsCoordinator(args: {
     sessionId: string,
     tabId: string,
     viewerId: string,
-  ): Promise<void> =>
-    sendRequest(pendingCrashRetries, ATTACH_TAB_TIMEOUT_MS, (requestId) => ({
-      kind: "retryCrashedTab",
-      hasBinaryPayload: false,
+  ): Promise<void> => {
+    // Opening the tile and tapping Retry can refer to the same outstanding
+    // request. Its ack, timeout or disconnect removes the entry.
+    const key = JSON.stringify([sessionId, tabId, viewerId]);
+    for (const { retry } of pendingCrashRetries.values()) {
+      if (retry?.key === key) return retry.promise;
+    }
+    const requestId = crypto.randomUUID();
+    const promise = sendRequestWithId<void>(
       requestId,
-      sessionId,
-      tabId,
-      viewerId,
-    }));
+      pendingCrashRetries,
+      ATTACH_TAB_TIMEOUT_MS,
+      () => ({
+        kind: "retryCrashedTab",
+        hasBinaryPayload: false,
+        requestId,
+        sessionId,
+        tabId,
+        viewerId,
+      }),
+    );
+    const pending = pendingCrashRetries.get(requestId);
+    if (pending !== undefined) pending.retry = { key, promise };
+    return promise;
+  };
 
   const moveTab = (tabId: string): Promise<void> =>
     sendRequest(pendingMoves, ATTACH_TAB_TIMEOUT_MS, (requestId) => ({
@@ -1093,45 +1118,19 @@ function createBrowserSessionsCoordinator(args: {
       ...geometry,
       touch: geometry.touch ?? false,
     });
-  };
-
-  const takeOverTab = (
-    sessionId: string,
-    tabId: string,
-    viewerId: string,
-  ): void => {
-    if (
-      session === null ||
-      lifecycle !== "live" ||
-      coordinator.state.supportsNativeBrowserShape !== true
-    )
-      return;
-    session.send({
-      kind: "takeOverTab",
-      hasBinaryPayload: false,
-      sessionId,
-      tabId,
-      viewerId,
-    });
-  };
-  const releaseTab = (
-    sessionId: string,
-    tabId: string,
-    viewerId: string,
-  ): void => {
-    if (
-      session === null ||
-      lifecycle !== "live" ||
-      coordinator.state.supportsNativeBrowserShape !== true
-    )
-      return;
-    session.send({
-      kind: "releaseTab",
-      hasBinaryPayload: false,
-      sessionId,
-      tabId,
-      viewerId,
-    });
+    if (!input.claim || !coordinator.state.inventoryReady) return;
+    // A deliberate open can restore a lost page. A passive measurement or
+    // a reconnect must leave it parked until the person asks.
+    const tab = coordinator.state.items
+      .find((item) => item.sessionId === input.sessionId)
+      ?.tabs.find((item) => item.tabId === input.tabId);
+    if (tab?.status === "crashed") {
+      void retryCrashedTab(input.sessionId, input.tabId, input.viewerId).catch(
+        () => {
+          // The crashed inventory keeps Retry available.
+        },
+      );
+    }
   };
 
   const openTab = (
@@ -1210,6 +1209,7 @@ function createBrowserSessionsCoordinator(args: {
       remoteDesktopPlacementPending,
       supportsReopenTabHere,
       supportsNativeBrowserShape,
+      supportsSharedAgentInput,
     } = status;
     const wasLive = lifecycle === "live" || heldLiveCycle;
     heldLiveCycle = false;
@@ -1251,6 +1251,7 @@ function createBrowserSessionsCoordinator(args: {
       remoteDesktopAcceptance: nextAcceptance,
       remoteDesktopPlacementPending: nextPlacementPending,
       supportsNativeBrowserShape: supportsNativeBrowserShape === true,
+      supportsSharedAgentInput: supportsSharedAgentInput === true,
       reopenTabHere:
         next === "live" && supportsReopenTabHere ? reopenTabHere : null,
       canMaterializeElectron: canMaterializeElectronTab(
@@ -1369,6 +1370,7 @@ function createBrowserSessionsCoordinator(args: {
       lifecycle: "connecting",
       inventoryReady: false,
       supportsNativeBrowserShape: false,
+      supportsSharedAgentInput: false,
       remoteDesktopAcceptance: null,
       remoteDesktopPlacementPending: false,
       reopenTabHere: null,
@@ -1427,6 +1429,7 @@ function createBrowserSessionsCoordinator(args: {
       lifecycle: "connecting",
       inventoryReady: false,
       supportsNativeBrowserShape: false,
+      supportsSharedAgentInput: false,
       remoteDesktopAcceptance: null,
       remoteDesktopPlacementPending: false,
       reopenTabHere: null,
@@ -1442,8 +1445,6 @@ function createBrowserSessionsCoordinator(args: {
       viewports: {},
       setViewport,
       reportViewport,
-      takeOverTab,
-      releaseTab,
       errorMessage: null,
       retry: restart,
       openTab,
@@ -1504,6 +1505,9 @@ function runtimeChanged(
   );
 }
 
+/** Only a refusal from the host carries an explanation intended for the person. */
+export class BrowserActionRefusal extends Error {}
+
 /**
  * `actionAck` answers every void-result request on this stream, so it routes by
  * REQUEST ID across each pending map rather than assuming a close. Request ids
@@ -1519,7 +1523,9 @@ function handleActionAck(
     const pending = pendingRequests.get(frame.requestId);
     if (pending === undefined) continue;
     if (frame.ok) pending.resolve();
-    else pending.reject(new Error(frame.reason ?? "Browser action failed."));
+    else if (frame.reason !== null)
+      pending.reject(new BrowserActionRefusal(frame.reason));
+    else pending.reject(new Error("Browser action failed."));
     return;
   }
 }

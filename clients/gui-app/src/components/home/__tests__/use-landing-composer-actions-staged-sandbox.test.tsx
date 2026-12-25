@@ -8,7 +8,7 @@
  * seam are the real ones; `epic.create` is the host's.
  */
 import {
-  setNewBotsDetailedView,
+  setDefaultDetailedView,
   useCourierDetailedView,
 } from "@/stores/courier/courier-detailed-view-store";
 import { handLandingSandboxSend } from "@/components/home/hooks/landing-sandbox-send-handoff";
@@ -18,6 +18,7 @@ import {
 } from "@/components/home/hooks/use-landing-composer-actions";
 import type { LandingPlacementTarget } from "@/lib/composer/landing-placement";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
+import { STAGED_ATTACH_FAILED_COPY } from "@/hooks/epic/use-epic-attach-environment-mutation";
 import { TEAM_PLAN_REQUIRED_MESSAGE } from "@traycer-clients/shared/host-client/task-environment-attachment";
 import {
   HostMethodVersionUnsatisfiedError,
@@ -78,9 +79,9 @@ import { useInitialChatHandoffStore } from "@/stores/epics/initial-chat-handoff-
 import { useHostLocalTasksStore } from "@/stores/layout/host-local-tasks-store";
 import {
   emptyLandingDraftWorkspaceSnapshot,
-  LANDING_DRAFT_PERSIST_KEY,
   useLandingDraftStore,
 } from "@/stores/home/landing-draft-store";
+import { browserLandingDraftKey } from "@/stores/home/__tests__/browser-draft-storage.fixture";
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 import { useRecordSandboxSetupTask } from "@/hooks/sandbox-setup/use-record-sandbox-setup-task";
 import { draftRuntimeRegistry } from "@/stores/home/draft-runtime-registry";
@@ -122,7 +123,20 @@ import type { ReactNode } from "react";
 import { useLandingReturnedSandbox } from "@/hooks/sandboxes/use-returned-sandbox-stage";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { __resetTabNavigationControllerForTesting } from "@/lib/tab-navigation";
+import {
+  __resetTabNavigationControllerForTesting,
+  __resetTabNavigationHydrationForTesting,
+} from "@/lib/tab-navigation";
+import { tabCommandCoordinator } from "@/stores/tabs/tab-command-coordinator";
+import { collectPanes } from "@/stores/epics/canvas/tile-tree";
+import {
+  clearOpeningSends,
+  holdOpeningText,
+  readOpeningSend,
+  useOpeningSendStore,
+} from "@/stores/sandboxes/opening-send-store";
+import { followOpeningSends } from "@/lib/sandboxes/opening-send-delivery";
+import { composerDoc } from "@/lib/persist/__tests__/mirrored-draft-delivery-test-support";
 import { resetDraftBlobTransportForTests } from "@/lib/drafts/draft-blob-transport";
 import { resetCloudDraftImageRecoveryForTests } from "@/lib/drafts/cloud-draft-image-recovery";
 
@@ -555,7 +569,7 @@ const BACK_IN_COMPOSER_LINE =
   "Couldn't send your message. It's back in the composer.";
 const NOT_SENT_LINE = "Couldn't send your message.";
 const SAVED_IN_DRAFTS_LINE =
-  "Your message wasn't sent; it's saved in your drafts.";
+  "Your message wasn't sent. It's saved in your drafts.";
 const STORAGE_FULL_LINE =
   "The host computer is out of disk space. Free some space on it, then try again.";
 
@@ -610,6 +624,7 @@ describe("useLandingComposerActions.startTaskOnStagedSandbox", () => {
     });
     landingMocks.binding.auth = attachmentFixture.auth;
     usePendingSandboxSendStore.setState({ sends: {} });
+    clearOpeningSends();
     useStagedSandboxStore.setState({ bySurface: {} });
     __resetTabNavigationControllerForTesting();
     draftRuntimeRegistry.resetForTesting();
@@ -791,10 +806,10 @@ describe("useLandingComposerActions.startTaskOnStagedSandbox", () => {
 
   /** A reload: the composer's stage is gone with the window, drafts are read back. */
   async function reloadWindow(): Promise<void> {
-    const saved = localStorage.getItem(LANDING_DRAFT_PERSIST_KEY);
+    const saved = localStorage.getItem(browserLandingDraftKey());
     useStagedSandboxStore.getState().clear(SURFACE);
     useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
-    if (saved !== null) localStorage.setItem(LANDING_DRAFT_PERSIST_KEY, saved);
+    if (saved !== null) localStorage.setItem(browserLandingDraftKey(), saved);
     await useLandingDraftStore.persist.rehydrate();
   }
 
@@ -872,8 +887,149 @@ describe("useLandingComposerActions.startTaskOnStagedSandbox", () => {
     },
   );
 
-  it("gives the first agent the view shown at the press, under the id the sandbox create will use, whatever the default becomes after", async () => {
-    setNewBotsDetailedView(true);
+  /** The tab Send opened for the held send's task, with every tile its panes hold. */
+  function taskCanvas(epicId: string) {
+    const state = useEpicCanvasStore.getState();
+    const tabId = Object.keys(state.tabsById).find(
+      (id) => state.tabsById[id]?.epicId === epicId,
+    );
+    if (tabId === undefined) return null;
+    const canvas = state.canvasByTabId[tabId];
+    if (canvas === undefined) return null;
+    return {
+      panes: collectPanes(canvas.root),
+      tiles: Object.values(canvas.tilesByInstanceId),
+    };
+  }
+
+  /** Presses Send on the staged sandbox; `epic.create` waits for `created`. */
+  async function sendWhileCreating() {
+    useStagedSandboxStore.getState().stage(SURFACE, NEW_TARGET);
+    const created = deferred<unknown>();
+    landingMocks.request.mockImplementation((method: string) =>
+      method === "epic.create" ? created.promise : Promise.resolve({}),
+    );
+    const queryClient = newQueryClient();
+    const { result } = renderHook(
+      () => useLandingComposerActions(useTestPlacementTarget()),
+      { wrapper: queryClientWrapper(queryClient) },
+    );
+    act(() => {
+      void result.current.startTaskOnStagedSandbox({
+        draftId: null,
+        owner: null,
+        sandboxTeamId: null,
+        text: SUBMITTED_PROMPT,
+        hand,
+      });
+    });
+    await waitFor(() => {
+      expect(hasEpicCreateRequest()).toBe(true);
+    });
+    return { created, queryClient };
+  }
+
+  it("fills the new task's tab with its first message's chat before its create answers", async () => {
+    const { created, queryClient } = await sendWhileCreating();
+    const send = onlyPendingSend();
+    const chatId = pendingSandboxSendChatId(send.id);
+
+    const canvas = taskCanvas(send.epicId);
+    if (canvas === null) throw new Error("expected the task's tab to open");
+    expect(canvas.tiles).toEqual([
+      expect.objectContaining({
+        type: "chat-opening",
+        id: chatId,
+        name: "New bot",
+      }),
+    ]);
+    expect(canvas.panes.map(({ role }) => role)).toEqual(["bots"]);
+    const [tile] = canvas.tiles;
+    expect(canvas.panes.map(({ tabInstanceIds }) => tabInstanceIds)).toEqual([
+      [tile?.instanceId],
+    ]);
+    expect(readOpeningSend(chatId)).toMatchObject({
+      sendId: send.id,
+      epicId: send.epicId,
+      instanceId: tile?.instanceId,
+      content: send.content,
+    });
+    created.resolve({ roomInfo: null });
+    queryClient.clear();
+  });
+
+  it.each([
+    [
+      "its tabs are not hydrated yet and the activation waits",
+      () => {
+        __resetTabNavigationHydrationForTesting();
+        return () => undefined;
+      },
+    ],
+    [
+      "the activation is refused",
+      () => {
+        const refused = vi
+          .spyOn(tabCommandCoordinator, "activateTab")
+          .mockReturnValue(null);
+        return () => refused.mockRestore();
+      },
+    ],
+  ] as const)(
+    "records no chat and draws no tile where the task's tab does not open: %s",
+    async (_label, prevent) => {
+      const restore = prevent();
+      try {
+        const { created, queryClient } = await sendWhileCreating();
+        const send = onlyPendingSend();
+
+        expect(taskCanvas(send.epicId)).toBeNull();
+        expect(useOpeningSendStore.getState().byChatId).toEqual({});
+        expect(usePendingSandboxSendStore.getState().sends[send.id]).toBe(send);
+        created.resolve({ roomInfo: null });
+        queryClient.clear();
+      } finally {
+        restore();
+      }
+    },
+  );
+
+  it("takes the chat's tile and record away when the create is refused, and keeps text typed meanwhile below the message", async () => {
+    const stopFollowing = followOpeningSends();
+    try {
+      const { created, queryClient } = await sendWhileCreating();
+      const send = onlyPendingSend();
+      const chatId = pendingSandboxSendChatId(send.id);
+      const typed = composerDoc("and then the tests");
+      holdOpeningText(chatId, typed);
+      expect(taskCanvas(send.epicId)?.tiles).toHaveLength(1);
+
+      await act(async () => {
+        created.reject(new Error("epic.create failed"));
+        await created.promise.catch(() => undefined);
+      });
+      await waitFor(() => {
+        expect(usePendingSandboxSendStore.getState().sends).toEqual({});
+      });
+
+      await waitFor(() => {
+        expect(readOpeningSend(chatId)).toBeNull();
+      });
+      expect(taskCanvas(send.epicId)?.tiles ?? []).toEqual([]);
+      const drafts = useLandingDraftStore.getState().drafts;
+      expect(drafts).toHaveLength(1);
+      expect(drafts.at(0)?.content).toEqual({
+        type: "doc",
+        content: [...(MESSAGE_CONTENT.content ?? []), ...typed.content],
+      });
+      queryClient.clear();
+    } finally {
+      stopFollowing();
+    }
+  });
+
+  it("follows the default changed after the staged sandbox send", async () => {
+    setDefaultDetailedView(true);
     useStagedSandboxStore.getState().stage(SURFACE, NEW_TARGET);
     const queryClient = newQueryClient();
     const { result } = renderHook(
@@ -893,12 +1049,12 @@ describe("useLandingComposerActions.startTaskOnStagedSandbox", () => {
     await waitFor(() => {
       expect(hasEpicCreateRequest()).toBe(true);
     });
-    setNewBotsDetailedView(false);
+    setDefaultDetailedView(false);
 
     const chatId = pendingSandboxSendChatId(onlyPendingSend().id);
     expect(
       renderHook(() => useCourierDetailedView(chatId)).result.current,
-    ).toBe(true);
+    ).toBe(false);
     queryClient.clear();
   });
 
@@ -1194,7 +1350,7 @@ describe("useLandingComposerActions.startTaskOnStagedSandbox", () => {
     queryClient.clear();
   });
 
-  it("continues when the placement host does not support team attachment", async () => {
+  it("gives the message back when the placement host does not support team attachment", async () => {
     useStagedSandboxStore.getState().stage(SURFACE, TEAM_TARGET);
     landingMocks.request.mockImplementation((method: string) => {
       if (method === "epic.attachEnvironment") {
@@ -1227,7 +1383,10 @@ describe("useLandingComposerActions.startTaskOnStagedSandbox", () => {
     });
 
     await waitFor(() => {
-      expect(onlyPendingSend().epicConfirmed).toBe(true);
+      expect(usePendingSandboxSendStore.getState().sends).toEqual({});
+    });
+    expect(useLandingDraftStore.getState().drafts[0]).toMatchObject({
+      content: MESSAGE_CONTENT,
     });
     expect(landingMocks.request.mock.calls.map(([method]) => method)).toEqual([
       "epic.create",
@@ -2116,18 +2275,13 @@ describe("useLandingComposerActions.startTaskOnStagedSandbox", () => {
   it("returns the team plan refusal with the message in the composer", async () => {
     expect(
       await toastsFromRefusal("composer", teamPlanRequiredRefusal()),
-    ).toEqual([
-      errorToast("This team needs the Sync plan before it can share tasks."),
-    ]);
+    ).toEqual([errorToast(STAGED_ATTACH_FAILED_COPY)]);
   });
 
   it("shows the team plan refusal and saves the message when the composer holds a newer message", async () => {
     expect(
       await toastsFromRefusal("drafts", teamPlanRequiredRefusal()),
-    ).toEqual([
-      DRAFTS_TOAST,
-      errorToast("This team needs the Sync plan before it can share tasks."),
-    ]);
+    ).toEqual([DRAFTS_TOAST, errorToast(STAGED_ATTACH_FAILED_COPY)]);
     expect(useLandingDraftStore.getState().drafts).toHaveLength(1);
     expect(useLandingDraftStore.getState().drafts[0]).toMatchObject({
       content: MESSAGE_CONTENT,
@@ -2314,6 +2468,7 @@ describe("useLandingComposerActions.startTaskOnStagedSandbox", () => {
   it.each([
     ["a task still being set up", attachBusy()],
     ["a plain failure", attachRefusal("RPC_ERROR")],
+    ["the team's plan", teamPlanRequiredRefusal()],
   ] as const)(
     "says only that the message was not sent when nothing was returned (%s)",
     async (_label, error) => {

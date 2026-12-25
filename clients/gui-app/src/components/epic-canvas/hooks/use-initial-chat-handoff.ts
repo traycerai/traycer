@@ -12,6 +12,7 @@ import type {
 import {
   useEpicChatRecords,
   useEpicConnectionStatus,
+  useEpicHostTransportStatus,
   useEpicPermissionRole,
   useEpicSnapshotLoaded,
 } from "@/lib/epic-selectors";
@@ -27,7 +28,10 @@ import {
   findPaneById,
   seededOpenerPaneId,
 } from "@/stores/epics/canvas/tile-tree";
-import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
+import {
+  isChatOpeningTileRef,
+  type EpicCanvasTileRef,
+} from "@/stores/epics/canvas/types";
 import {
   selectInitialChatHandoff,
   selectNewTaskHandoff,
@@ -106,6 +110,7 @@ export function useInitialChatHandoff(epicId: string, tabId: string): void {
   const handoffTileHostId = handoffTileHost(handoff, canvasHostId);
   const snapshotLoaded = useEpicSnapshotLoaded();
   const connectionStatus = useEpicConnectionStatus();
+  const hostTransportStatus = useEpicHostTransportStatus();
   const permissionRole = useEpicPermissionRole();
   // The authoritative "does this chat really exist yet" source - the projected
   // epic chats. The chat tab is eager-opened (canvas state) + marked
@@ -211,7 +216,7 @@ export function useInitialChatHandoff(epicId: string, tabId: string): void {
         if (
           current === null ||
           current.chatId !== handoffChatId ||
-          current.updatedAt !== dispatchedAt ||
+          projectionStart(current) !== dispatchedAt ||
           current.status !== "pending"
         ) {
           return;
@@ -246,6 +251,7 @@ export function useInitialChatHandoff(epicId: string, tabId: string): void {
       connectionStatus,
       handoffChatId,
       handoffStatus,
+      hostTransportStatus,
       permissionRole,
       projectedChatId,
       scope,
@@ -256,6 +262,7 @@ export function useInitialChatHandoff(epicId: string, tabId: string): void {
     connectionStatus,
     handoffChatId,
     handoffStatus,
+    hostTransportStatus,
     permissionRole,
     projectedChatId,
     scope,
@@ -314,7 +321,12 @@ export function useInitialChatHandoff(epicId: string, tabId: string): void {
 // A pending handoff's last registration is at dispatch. Its creation time
 // remains the press, even when uploading the attachments took a minute.
 function projectionStart(handoff: InitialChatHandoff | null): number | null {
-  if (handoff === null || handoff.unsent === true) return null;
+  if (
+    handoff === null ||
+    handoff.unsent !== undefined ||
+    handoff.opening !== undefined
+  )
+    return null;
   return handoff.updatedAt;
 }
 
@@ -323,6 +335,7 @@ interface ChatProjectionTransitionInput {
   readonly connectionStatus: StreamConnectionStatus;
   readonly handoffChatId: string | null;
   readonly handoffStatus: InitialChatHandoff["status"] | null;
+  readonly hostTransportStatus: StreamConnectionStatus;
   readonly permissionRole: PermissionRole | null;
   readonly projectedChatId: string | null;
   readonly scope: InitialChatHandoffScope;
@@ -334,21 +347,18 @@ function runChatProjectionTransition(
 ): void {
   if (input.handoffChatId === null) return;
   if (input.handoffStatus !== "pending") return;
-  if (
-    !epicReady(
-      input.snapshotLoaded,
-      input.connectionStatus,
-      input.permissionRole,
-    )
-  ) {
-    return;
-  }
-  if (input.projectedChatId !== null) {
+  if (!input.snapshotLoaded || input.permissionRole === null) return;
+  // Once the host has already projected the exact handoff chat over an open
+  // transport, advance without waiting on the blended cloudSyncStatus leg
+  // (e.g. room-free Records tasks or an offline cloud link). Keep the blended
+  // check for legacy adoptableChatId recovery when the chat has not projected.
+  if (input.projectedChatId !== null && input.hostTransportStatus === "open") {
     useInitialChatHandoffStore
       .getState()
       .markChatCreated(input.scope, input.projectedChatId);
     return;
   }
+  if (input.connectionStatus !== "open") return;
   if (input.adoptableChatId === null) return;
   useInitialChatHandoffStore
     .getState()
@@ -529,12 +539,17 @@ function tabContainsPane(tabId: string, paneId: string): boolean {
   return findPaneById(canvas.root, paneId) !== null;
 }
 
-/** Whether `tabId`'s canvas already holds a tile for content `contentId`. */
+/**
+ * Whether `tabId`'s canvas already holds a tile for content `contentId`. The
+ * tile of a chat that is still opening has the chat's id and is not the chat.
+ */
 function tabContainsTile(tabId: string, contentId: string): boolean {
   const canvas = useEpicCanvasStore.getState().canvasByTabId[tabId];
   if (canvas === undefined) return false;
   return collectPanes(canvas.root).some((pane) =>
-    paneTabRefs(canvas, pane).some((ref) => ref.id === contentId),
+    paneTabRefs(canvas, pane).some(
+      (ref) => ref.id === contentId && !isChatOpeningTileRef(ref),
+    ),
   );
 }
 

@@ -64,13 +64,16 @@ const bodyMocks = vi.hoisted(() => ({
     readonly createProfileHostId: string | null;
     readonly runTargetHostId: string | null;
   }[],
+  toolbarLocks: [] as boolean[],
 }));
 
 vi.mock("@/components/home/toolbar/composer-toolbar", () => ({
   ComposerToolbar: (props: {
     readonly createProfileHostId: string | null;
     readonly runTargetHostId: string | null;
+    readonly settingsLocked: boolean;
   }) => {
+    bodyMocks.toolbarLocks.push(props.settingsLocked);
     bodyMocks.toolbarHostIds.push({
       createProfileHostId: props.createProfileHostId,
       runTargetHostId: props.runTargetHostId,
@@ -86,6 +89,7 @@ vi.mock("@/components/home/mobile/composer-mobile-toolbar", () => ({
 afterEach(() => {
   cleanup();
   bodyMocks.toolbarHostIds.length = 0;
+  bodyMocks.toolbarLocks.length = 0;
 });
 
 function makePaste(): UseComposerPasteResult {
@@ -97,6 +101,7 @@ function makePaste(): UseComposerPasteResult {
     onDragLeave: vi.fn(),
     attachImageFiles: vi.fn(),
     attachFiles: vi.fn(),
+    resumeFileUpload: null,
     runPendingImageJob: vi.fn(),
     isDraggingFiles: true,
     dragOverlayVariant: "paths",
@@ -114,10 +119,13 @@ interface RenderComposerBodyOptions {
   /** Omitted means the desktop toolbar, which is what most cases exercise. */
   readonly toolbarLayout?: "full" | "collapsed";
   readonly hostId: string | null;
+  readonly turnStarting: boolean;
+  readonly settingsLocked: boolean;
 }
 
 function renderComposerBody(options: RenderComposerBodyOptions) {
   const { paste, header, topBanner, draftsControl, hostId } = options;
+  const { turnStarting, settingsLocked } = options;
   const toolbarLayout = options.toolbarLayout ?? "full";
   const toolbarStore = createComposerToolbarStore({
     purpose: "run",
@@ -151,6 +159,8 @@ function renderComposerBody(options: RenderComposerBodyOptions) {
       initialSelection={null}
       canSubmit
       isSubmitting={false}
+      turnStarting={turnStarting}
+      settingsLocked={settingsLocked}
       editorReadOnly={false}
       attachmentPending={false}
       workspaceDisabledHint={null}
@@ -178,7 +188,12 @@ function renderComposerBody(options: RenderComposerBodyOptions) {
 describe("ComposerBody file-transfer routing", () => {
   it("keeps file-transfer handling active in chat mode", () => {
     const paste = makePaste();
-    renderComposerBody({ paste, hostId: null });
+    renderComposerBody({
+      paste,
+      hostId: null,
+      turnStarting: false,
+      settingsLocked: false,
+    });
 
     const shell = screen.getByRole("region", { name: "Composer shell" });
     fireEvent.dragEnter(shell);
@@ -201,6 +216,8 @@ describe("ComposerBody image-attachment caret stabilization", () => {
     renderComposerBody({
       paste: makePaste(),
       hostId: null,
+      turnStarting: false,
+      settingsLocked: false,
     });
 
     const editor = screen.getByRole("textbox", { name: "Prompt editor" });
@@ -214,6 +231,8 @@ describe("ComposerBody topBanner placement", () => {
       paste: makePaste(),
       header: <div data-testid="mode-switch-header">header</div>,
       hostId: null,
+      turnStarting: false,
+      settingsLocked: false,
     });
 
     expect(screen.queryByTestId("rate-limit-banner")).toBeNull();
@@ -227,6 +246,8 @@ describe("ComposerBody topBanner placement", () => {
       header: <div data-testid="mode-switch-header">header</div>,
       topBanner: <div data-testid="rate-limit-banner">banner</div>,
       hostId: null,
+      turnStarting: false,
+      settingsLocked: false,
     });
     const header = screen.getByTestId("mode-switch-header");
     const banner = screen.getByTestId("rate-limit-banner");
@@ -260,6 +281,8 @@ describe("ComposerBody toolbar layout", () => {
       topBanner: null,
       toolbarLayout: "full",
       hostId: null,
+      turnStarting: false,
+      settingsLocked: false,
     });
 
     expect(screen.getByTestId("desktop-toolbar")).toBeTruthy();
@@ -273,6 +296,8 @@ describe("ComposerBody toolbar layout", () => {
       topBanner: null,
       toolbarLayout: "collapsed",
       hostId: null,
+      turnStarting: false,
+      settingsLocked: false,
     });
 
     expect(screen.getByTestId("mobile-toolbar")).toBeTruthy();
@@ -292,6 +317,8 @@ describe("ComposerBody overlay utility visibility", () => {
       paste: makePaste(),
       draftsControl,
       hostId: null,
+      turnStarting: false,
+      settingsLocked: false,
     });
     const drafts = screen.getByRole("status", { name: "Drafts" });
     expect(
@@ -308,6 +335,8 @@ describe("ComposerBody host scoping", () => {
     renderComposerBody({
       paste: makePaste(),
       hostId: "host-b",
+      turnStarting: false,
+      settingsLocked: false,
     });
 
     expect(bodyMocks.toolbarHostIds).toEqual([
@@ -319,10 +348,28 @@ describe("ComposerBody host scoping", () => {
     renderComposerBody({
       paste: makePaste(),
       hostId: null,
+      turnStarting: false,
+      settingsLocked: false,
     });
 
     expect(bodyMocks.toolbarHostIds).toEqual([
       { createProfileHostId: null, runTargetHostId: null },
     ]);
+  });
+});
+
+describe("ComposerBody settings lock", () => {
+  it.each([
+    ["locks the toolbar's settings when asked to", true, false],
+    ["leaves the settings open while only a turn is starting", false, true],
+  ])("%s", (_name, settingsLocked, turnStarting) => {
+    renderComposerBody({
+      paste: makePaste(),
+      hostId: null,
+      turnStarting,
+      settingsLocked,
+    });
+
+    expect(bodyMocks.toolbarLocks).toEqual([settingsLocked]);
   });
 });

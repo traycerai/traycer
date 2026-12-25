@@ -4,6 +4,8 @@
  * items and policy, members, and the retrospective sheet's record.
  */
 export const environmentMutationKeys = {
+  connectorReturn: () => ["environment.connectorReturn"] as const,
+  githubPersonUnlink: () => ["environment.githubPerson.unlink"] as const,
   setupRetry: () => ["environment.setup.retry"] as const,
   moveDiagnosticsExport: () => ["environment.move.diagnosticsExport"] as const,
   undo: () => ["environment.undo"] as const,
@@ -14,6 +16,8 @@ export const environmentMutationKeys = {
     ["environment.configuration.items.delete"] as const,
   configurationMcpServersPut: () =>
     ["environment.configuration.mcpServers.put"] as const,
+  configurationMcpServersCheck: () =>
+    ["environment.configuration.mcpServers.check"] as const,
   configurationMcpServersDelete: () =>
     ["environment.configuration.mcpServers.delete"] as const,
   configurationMcpServersSetEnabled: () =>

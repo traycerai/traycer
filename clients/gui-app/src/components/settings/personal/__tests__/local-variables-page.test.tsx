@@ -5,12 +5,24 @@
 const scopeOverrides = vi.hoisted((): { current: Record<string, unknown> } => ({
   current: {},
 }));
-vi.mock("@/components/settings/host-scope/use-host-scope", async () => {
-  const { hostScopeFixture } =
-    await import("@/components/settings/host-scope/host-scope-fixture");
-  const useHostScope = () => hostScopeFixture(scopeOverrides.current);
-  return { useHostScope, usePersonalHostScope: useHostScope };
-});
+vi.mock(
+  "@/components/settings/host-scope/use-host-scope",
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import("@/components/settings/host-scope/use-host-scope")
+      >();
+    const { hostScopeFixture } =
+      await import("@/components/settings/host-scope/host-scope-fixture");
+    const useHostScope = () => hostScopeFixture(scopeOverrides.current);
+    return {
+      ...actual,
+      useHostScope,
+      usePersonalHostScope: useHostScope,
+      useHostScopeFor: useHostScope,
+    };
+  },
+);
 const windowHost = vi.hoisted(
   (): { client: HostClient<HostRpcRegistry> | null } => ({ client: null }),
 );
@@ -35,6 +47,9 @@ vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
   useHostClientForHostId: () => windowHost.client,
 }));
 
+// `use-host-scope` and `use-hosts-running-configuration` import each other.
+// Loaded first, the latter binds the mocked `useHostScopeFor` above.
+import "@/components/settings/environment/use-hosts-running-configuration";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
@@ -52,7 +67,7 @@ import {
   recordNegotiatedHostManifest,
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
-import type { EnvironmentStatusResponseV13 } from "@traycer/protocol/host/environment-schemas";
+import type { EnvironmentStatusResponseV14 } from "@traycer/protocol/host/environment-schemas";
 import { hostScopeOptionFixture } from "@/components/settings/host-scope/host-scope-fixture";
 import {
   CONFIG_SHELL_METHODS,
@@ -92,7 +107,7 @@ interface LocalPage {
 
 function mountLocalVariablesPage(options: {
   readonly variables: { readonly key: string; readonly value: string }[];
-  readonly status: () => EnvironmentStatusResponseV13;
+  readonly status: () => EnvironmentStatusResponseV14;
   readonly stop: () => void;
   readonly children: (fixture: ConfigHostFixture) => ReactNode;
 }): LocalPage {

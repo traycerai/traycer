@@ -51,6 +51,7 @@ import { worktreeIntentStagingKey } from "@/lib/persist/keys";
 import { bindAccountPreferences } from "@/lib/persist/preference-storage";
 import { releaseRetiredAccountLocally } from "@/providers/account-preference-edge";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { readLastLiveChat } from "@/stores/chats/last-live-chat";
 import { useWorktreeIntentMemoryStore } from "@/stores/worktree/worktree-intent-memory-store";
 import { QUEUE_EDIT_FOLDERS_FIXED_NOTE } from "@/components/home/host-workspace-selector/workspace-run-item";
 import { useStagedSandboxStore } from "@/stores/composer/staged-sandbox-store";
@@ -407,6 +408,7 @@ vi.mock("@/components/ui/dropdown-menu", () => {
   };
 });
 
+import { requestAddFolder } from "@/stores/task-bots/add-folder-request-store";
 import { HostWorkspaceSelector } from "../host-workspace-selector";
 
 function bindingEntry(input: {
@@ -439,6 +441,8 @@ const BINDING: WorktreeBinding = {
 let hasActiveTurn = false;
 let inFlightWorktreeIntent: WorktreeIntent | null = null;
 let failedWorktreePaths: readonly string[] = [];
+let readOnly = false;
+let folderless = false;
 let queueEdit: {
   readonly queueItemId: string;
   readonly editSessionId: string;
@@ -473,6 +477,8 @@ function BoundSurfaceTree(props: {
           bindingResolved: props.bindingResolved,
           onBindingCommitted: props.onBindingCommitted,
           onMoveToHost: null,
+          readOnly,
+          folderless,
         }}
       />
     </TooltipProvider>
@@ -523,6 +529,8 @@ beforeEach(() => {
   inFlightWorktreeIntent = null;
   failedWorktreePaths = [];
   queueEdit = null;
+  readOnly = false;
+  folderless = false;
   recentMocks.prepareRecent.mockResolvedValue({ folders: [RECENT_FOLDER] });
   recentMocks.recordRecentAsync.mockResolvedValue({});
   mutationMocks.createWorktree.mockResolvedValue({ perEntry: [] });
@@ -571,6 +579,15 @@ it("keeps a dispatched new-worktree branch visible while the binding is unchange
   expect(
     within(alphaRow).getByTestId("folder-branch-trigger").textContent,
   ).toContain("feat-replacement");
+});
+
+it("draws the computer control and no folders for a chat whose task has none", () => {
+  folderless = true;
+
+  renderBoundSurface("chat", true, null, BINDING);
+
+  expect(screen.getByTestId("settings-host-switcher")).toBeDefined();
+  expect(screen.queryByRole("button", { name: /^beta/ })).toBeNull();
 });
 
 async function findAlphaRowOpen(): Promise<HTMLElement> {
@@ -1022,6 +1039,41 @@ describe("an idle chat while a queued message is edited", () => {
   });
 });
 
+it("shows a chat that takes no message its folders without a way to change them", async () => {
+  seedResolvedBindingMetadata();
+  readOnly = true;
+  renderBoundSurface("chat", true, null, BINDING);
+
+  fireEvent.click(screen.getByRole("button", { name: /^beta/ }));
+
+  const triggers = await screen.findAllByTestId("folder-location-trigger");
+  expect(triggers).toHaveLength(BINDING.entries.length);
+  for (const trigger of triggers) {
+    expect(trigger.getAttribute("aria-disabled")).toBe("true");
+  }
+  expect(screen.queryByTestId("workspace-readonly-note")).toBeNull();
+});
+
+it.each([
+  { chat: "that takes no message", closed: true, picks: 0 },
+  { chat: "that takes messages", closed: false, picks: 1 },
+])(
+  "answers the panel's Add folder for a chat $chat with $picks folder picks",
+  ({ closed, picks }) => {
+    seedResolvedBindingMetadata();
+    readOnly = closed;
+    renderBoundSurface("chat", true, null, BINDING);
+
+    act(() => {
+      requestAddFolder("owner-1", Date.now());
+    });
+
+    expect(folderActionsMocks.pickAndPrepareFolders).toHaveBeenCalledTimes(
+      picks,
+    );
+  },
+);
+
 it("merges a one-folder re-pick over a multi-folder dispatched intent", async () => {
   seedResolvedBindingMetadata();
   inFlightWorktreeIntent = {
@@ -1126,6 +1178,40 @@ it("shows Recent folders in a live chat picker", async () => {
   expect(
     await screen.findByRole("button", { name: "Recent folders, 1" }),
   ).toBeTruthy();
+});
+
+it("keeps a live chat's folders with the branches its host answered, once its binding is resolved", () => {
+  const previous = useAuthStore.getState();
+  onTestFinished(() => {
+    useAuthStore.setState(previous, true);
+  });
+  useAuthStore.setState({
+    status: "signed-in",
+    profile: {
+      userId: "user-test",
+      userName: "User",
+      email: "user@example.com",
+    },
+    contextMetadata: { userId: "user-test", username: "User" },
+  });
+  const chat = { epicId: "epic-1", chatId: "owner-1", hostId: "host-test" };
+  listByPathsMocks.workspaces = [
+    resolvedSummary("/repo/alpha"),
+    { ...resolvedSummary("/repo/beta"), worktrees: [], mainBranch: "trunk" },
+  ];
+
+  renderBoundSurface("chat", false, null, BINDING);
+  expect(readLastLiveChat("user-test", chat)).toBeNull();
+  cleanup();
+
+  renderBoundSurface("chat", true, null, BINDING);
+  expect(readLastLiveChat("user-test", chat)?.folders).toEqual(
+    BINDING.entries.map((entry, index) => ({
+      entry,
+      summary: listByPathsMocks.workspaces[index],
+      missing: false,
+    })),
+  );
 });
 
 it("keeps Recent unavailable until a chat binding snapshot resolves", () => {
@@ -1670,6 +1756,7 @@ describe("the chat chip is the composer's picker", () => {
       kind: "sandbox",
       sandbox: {
         state: "awake",
+        registryState: "awake",
         frozen: false,
         ownerKind: "user",
         teamOwned: false,
@@ -1763,6 +1850,8 @@ describe("the chat chip is the composer's picker", () => {
               missingWorktreePaths: [],
               bindingResolved: true,
               onBindingCommitted: null,
+              readOnly: false,
+              folderless: false,
               onMoveToHost,
             }}
           />
@@ -1852,7 +1941,7 @@ describe("the chat chip is the composer's picker", () => {
     ).toBe("Manage sandboxes in Settings");
   });
 
-  it("lists the task's agent sandbox with who created it, when it goes, and whose it is", () => {
+  it("lists the task's agent sandbox with who created it, what idling does, and whose it is", () => {
     openChip();
 
     const row = screen.getByTestId("settings-host-switcher-option-box-agent");
@@ -1864,7 +1953,7 @@ describe("the chat chip is the composer's picker", () => {
       "Personal · Agent sandbox · Awake",
     );
     expect(row.textContent).toContain(
-      "created by Planner · destroys itself after 2 idle min",
+      "created by Planner · suspends after 2 idle min",
     );
     expect(
       screen.queryByTestId("settings-host-switcher-option-box-automations"),
@@ -1907,7 +1996,7 @@ describe("the chat chip is the composer's picker", () => {
       "Personal · Agent sandbox · Awake",
     );
     expect(row.textContent).toContain(
-      "created by Planner · destroys itself after 2 idle min",
+      "created by Planner · suspends after 2 idle min",
     );
   });
 

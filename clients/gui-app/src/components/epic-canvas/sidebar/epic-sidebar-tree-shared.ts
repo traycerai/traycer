@@ -175,8 +175,9 @@ export function useNodeIconDisplay(artifactType: EpicNodeKind): {
  * Right padding a row reserves for its hover-revealed controls.
  *
  * `revealed` is for a surface whose controls never wait for hover (touch has no
- * hover to wait for): the row must then hold the wider pad at rest, because the
- * controls are already sitting in it. A `pointer-coarse:` variant would say the
+ * hover to wait for): the row must then hold the pad at rest, because the add
+ * control is already sitting in it. The "…" takes none there: it is not drawn,
+ * and a long press on the row opens its menu. A `pointer-coarse:` variant would say the
  * same thing less reliably - it would have to out-order the `group-hover`
  * rules rather than replace them - so the branch is taken here, in the one
  * place the string is built.
@@ -188,28 +189,32 @@ export function nodePadRightClass(
 ): string {
   if (!canEdit) return "pr-2";
   if (showAdd) {
-    if (revealed) return "pr-18";
+    if (revealed) return "pr-9";
     return "pr-2 group-hover/tree-item:pr-14 group-focus-within/tree-item:pr-14 group-has-[[data-state=open]]/tree-item:pr-14";
   }
-  if (revealed) return "pr-9";
+  if (revealed) return "pr-2";
   return "pr-2 group-hover/tree-item:pr-8 group-focus-within/tree-item:pr-8 group-has-[[data-state=open]]/tree-item:pr-8";
 }
 
 /**
  * A row control's size: 24px on both, with a hit area as tall as the row and
  * 36px wide where the row reveals its controls (touch), whose hit areas
- * then must not meet. `nodePadRightClass` reserves the room for either.
+ * must not meet where a row draws two.
  */
 export function rowControlSize(revealed: boolean): "icon-xs-row" | "icon-xs" {
   return revealed ? "icon-xs-row" : "icon-xs";
 }
 
 /**
- * Where a row's second control (add child, archive) sits: left of the "…",
- * clear of its 36px hit area on touch.
+ * Where a row's second control (add child) sits: left of the "…", or at the
+ * row's end on touch, where the "…" is not drawn. There it fills the room the
+ * row's padding leaves it, 1px short of the row's edges: rows sit at fractional
+ * positions at some font sizes, and it must not reach into the next one.
  */
 export function rowSecondControlClass(revealed: boolean): string {
-  return revealed ? "right-10" : "right-7";
+  return revealed
+    ? "inset-y-px right-0 h-auto w-9"
+    : "top-1/2 right-7 -translate-y-1/2";
 }
 
 /**
@@ -261,14 +266,16 @@ export function chatRowClassName(state: {
  * sample workspace's sidebar so the two draw one row.
  */
 export function artifactRowClassName(state: {
+  readonly heightClass: string;
   readonly isDragging: boolean;
   readonly padRightClass: string;
   readonly selectionMode: boolean;
   readonly isActive: boolean;
 }): string {
   return cn(
-    "flex h-7 min-w-0 flex-1 items-center gap-1.5 rounded-md text-left text-ui-sm font-normal transition-colors",
+    "flex min-w-0 flex-1 items-center gap-1.5 rounded-md text-left text-ui-sm font-normal transition-colors",
     "focus-visible:ring-ring focus-visible:outline-none focus-visible:ring-2",
+    state.heightClass,
     state.isDragging && "cursor-grabbing opacity-60",
     state.padRightClass,
     state.selectionMode && "cursor-pointer",

@@ -38,11 +38,20 @@ const BACKGROUND_TIMER_THROTTLES = [
 ] as const;
 
 /**
+ * With this feature on, Chromium keeps a finger's move until the next scroll
+ * step and sends the two together. A tiny last move of two fingers can make a
+ * zoom step and no scroll step, and a page at its end none at all, so the lift
+ * overtakes the move. The page then gets it with the next gesture's first
+ * scroll step and lists a finger that has lifted.
+ */
+const HELD_TOUCH_MOVES = "SendEmptyGestureScrollUpdate";
+
+/**
  * Chromium features switched off before start: the ones the app never uses
- * (less RSS and CPU for subsystems that would otherwise sit idle) and
- * {@link BACKGROUND_TIMER_THROTTLES}. One switch, because a second
- * `disable-features` would replace the first. Must be called before
- * `app.whenReady()` - command-line switches are read at Chromium init.
+ * (less RSS and CPU for subsystems that would otherwise sit idle),
+ * {@link BACKGROUND_TIMER_THROTTLES} and {@link HELD_TOUCH_MOVES}. One switch,
+ * because a second `disable-features` would replace the first. Must be called
+ * before `app.whenReady()` - command-line switches are read at Chromium init.
  */
 export function trimUnusedChromiumFeatures(): void {
   app.commandLine.appendSwitch(
@@ -55,6 +64,7 @@ export function trimUnusedChromiumFeatures(): void {
       "InterestFeedContentSuggestions",
       "AutofillServerCommunication",
       ...BACKGROUND_TIMER_THROTTLES,
+      HELD_TOUCH_MOVES,
     ].join(","),
   );
   // Cap Chromium's HTTP/code disk cache. Without a cap it grows to a
@@ -64,14 +74,30 @@ export function trimUnusedChromiumFeatures(): void {
 }
 
 /**
- * Raises V8's old-space ceiling for the renderer + main heap. Traycer's
- * renderer holds long-lived agent transcripts, document snapshots, and
- * cached host state - the default ~2GB cap is close enough for some
- * users to hit OOM on large epics. 4GB is conservative; bump if telemetry
- * shows actual usage approaching this. Must run pre-ready.
+ * Sets V8's heap flags for every renderer. The main process's V8 has already
+ * started when app code runs, so it does not get them. Must run pre-ready.
+ *
+ * - `--max-old-space-size=4096`: Traycer's renderer holds long-lived agent
+ *   transcripts, document snapshots, and cached host state, and a lower
+ *   ceiling can run out of memory on large epics.
+ * - `--no-memory-pool`, macOS only: V8 cannot give back a page the system
+ *   compressed while it waited in the pool of freed pages.
+ * - `--heap-growing-percent=50`: starts a full collection at about 1.5 times
+ *   what the last one kept, where V8 may otherwise wait for 4 times. macOS
+ *   also keeps charging the app for a page it compressed before V8 freed it,
+ *   until V8 reuses that address, so there the app is charged for the heap's
+ *   highest point. The value replaces V8's own factor in every mode, hidden
+ *   windows included.
+ *
+ * Check the last two on each Electron upgrade: `--trace-gc-verbose` prints the
+ * growing factor in use. V8 stops reading this string at the first flag it
+ * does not know, so the heap ceiling stays first.
  */
 export function configureV8HeapSize(): void {
-  app.commandLine.appendSwitch("js-flags", "--max-old-space-size=4096");
+  const flags = ["--max-old-space-size=4096"];
+  if (process.platform === "darwin") flags.push("--no-memory-pool");
+  flags.push("--heap-growing-percent=50");
+  app.commandLine.appendSwitch("js-flags", flags.join(" "));
 }
 
 /**

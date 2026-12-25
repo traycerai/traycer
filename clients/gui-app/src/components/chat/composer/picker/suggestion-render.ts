@@ -31,10 +31,9 @@ export interface ComposerSuggestionRenderArgs {
    * fires `onUpdate` on this same renderer - whose store session is already
    * dead - so the new menu can never open. Dispatching the plugin's
    * `{ exit: true }` meta records the dismissed range instead, and a fresh
-   * `@` elsewhere starts a fresh `onStart`. Null for the slash pickers,
-   * which have no query-content dismissal rules.
+   * `@` elsewhere starts a fresh `onStart`.
    */
-  readonly suggestionPluginKey: PluginKey | null;
+  readonly suggestionPluginKey: PluginKey;
 }
 
 let nextSessionId = 0;
@@ -177,8 +176,6 @@ export function createComposerSuggestionRender<
     // Deferred: dismissals fire inside the plugin's own update cycle, and
     // dispatching a transaction synchronously would re-enter it.
     const exitPluginSession = (editor: Editor): void => {
-      const pluginKey = args.suggestionPluginKey;
-      if (pluginKey === null) return;
       exitEpoch += 1;
       const epoch = exitEpoch;
       queueMicrotask(() => {
@@ -188,7 +185,9 @@ export function createComposerSuggestionRender<
         // state this exit was never aimed at.
         if (epoch !== exitEpoch) return;
         const { view } = editor;
-        view.dispatch(view.state.tr.setMeta(pluginKey, { exit: true }));
+        view.dispatch(
+          view.state.tr.setMeta(args.suggestionPluginKey, { exit: true }),
+        );
       });
     };
 
@@ -260,10 +259,10 @@ export function createComposerSuggestionRender<
           if (latestProps === null) return;
           latestProps.command(item as TItem);
         },
-        // Dismissal handle for pickers with post-open close rules (the
-        // mention hook's zero-match rule): closes the store now and the
-        // plugin session with it, so the dismissal cannot leak into the
-        // next `@` occurrence.
+        // Dismissal handle for closes that do not come through the editor
+        // (the mention hook's zero-match rule, a phone's Back): closes the
+        // store now and the plugin session with it, so the dismissal cannot
+        // leak into the next occurrence.
         dismiss: () => {
           if (latestProps === null) return;
           dismissOccurrence(latestProps.editor);

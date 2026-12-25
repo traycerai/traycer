@@ -1,38 +1,50 @@
 import { useEnvironmentStatusQuery } from "@/hooks/environment/use-environment-status-lifecycle";
 import { readServingTierHostId } from "@/lib/host/app-serving-decision";
 import { useEffect, useRef } from "react";
-import { type Query, useQueryClient } from "@tanstack/react-query";
+import { useQueryClient } from "@tanstack/react-query";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type {
   EnvironmentNoticesResponse,
   EnvironmentReviewResponse,
   EnvironmentReviewResponseV11,
   EnvironmentStatusResponseV12,
-  EnvironmentStatusResponseV13,
+  EnvironmentStatusResponseV14,
 } from "@traycer/protocol/host/environment-schemas";
 import { readNotices } from "@traycer-clients/shared/environment/environment-review";
 import { useEnvironmentCloudOwnRead } from "@/hooks/environment/use-environment-cloud";
 import {
-  CONFIGURATION_READS,
-  REVISION_MOVED_READS,
-  configurationReadMatches,
+  environmentIdOfRead,
+  ownConfigurationReadMatches,
 } from "@/hooks/environment/environment-host-list-key";
+import { askAgain } from "@/hooks/environment/revision-rereads";
+import { useConfigurationRevisionCheck } from "@/hooks/environment/use-configuration-revision";
 import { usePersonalEnvironment } from "@/hooks/environment/use-addressed-environment";
 import { useHostMethodSupport } from "@/hooks/host/use-host-supports-method";
 import { useHostQuery } from "@/hooks/host/use-host-query";
 import type { HostRpcRegistry } from "@/lib/host";
-import { ignoreError } from "@/lib/browser-view/ignore-error";
 import {
   DELTA_FED_READS,
   SECRET_READS,
   STOP_CLEANUP_READS,
 } from "@/lib/environment/delta-fed-reads";
+import { beginStatusMove } from "@/lib/environment/revision-reads";
 import { hostQueryKeys } from "@/lib/query-keys";
 
-const PERSONAL_REVISION_READS = [
-  ...REVISION_MOVED_READS,
-  ...CONFIGURATION_READS,
-];
+/**
+ * An environment's lists that show what its computers report. The connectors
+ * are among them because the service answers part of that list from a copy
+ * that can miss a change made just before the read.
+ */
+const COMPUTER_REPORTED_READS = [
+  "environment.configuration.mcpServers.list",
+  "environment.configuration.guide.get",
+] as const;
+
+/** A rotation re-reads itself while computers still have to report. */
+const COMPUTER_REPORTED_SECRET_READS = [
+  "environment.secrets.list",
+  "environment.secrets.versions",
+] as const;
 
 /*
  * A host's own environment reads, through the client the caller names: the
@@ -58,7 +70,7 @@ export function useEnvironmentStatusRead(
   client: HostClient<HostRpcRegistry> | null,
   hostId: string | null,
   enabled: boolean,
-): EnvironmentRead<EnvironmentStatusResponseV13> {
+): EnvironmentRead<EnvironmentStatusResponseV14> {
   const supported = useHostMethodSupport(hostId, "environment.status");
   const query = useEnvironmentStatusQuery(hostId, {
     client,
@@ -118,14 +130,27 @@ function useRereadOnStopCleanup(
 }
 
 /**
- * Re-reads the host's {@link DELTA_FED_READS} when its polled status reports
- * a new revision of the person's settings: a change made in the dashboard
- * reaches the host as a revision, and those reads are not re-read otherwise.
- * On a host that runs Personal, Personal's configuration reads move with it,
- * on every host that read them (`personalEnvironmentId`, `null` elsewhere).
- * The secrets reads ({@link SECRET_READS}) move with it too, though they name
- * the environment rather than the host. The first status a reader sees for a
- * host only records the revision.
+ * Re-reads what a computer's polled status can have moved, when it reports a
+ * new revision of its settings: a change made in the dashboard reaches the host
+ * as a revision, and these reads are not re-read otherwise.
+ *
+ * - The host's own {@link DELTA_FED_READS}, and the environment lists that show
+ *   what computers report ({@link COMPUTER_REPORTED_READS}), on every host that
+ *   read them (`personalEnvironmentId`, `null` on a host that runs no Personal).
+ *   They move as the computer applies a revision, which no revision tells.
+ * - The secrets list and the versions of every environment, though they name
+ *   the environment rather than the host.
+ * - Everything else follows the environment's own revision. The status names no
+ *   environment, so its number proves nothing: the service is asked at once for
+ *   the environments on screen, and its answer re-reads what moved or what
+ *   failed to be read since. A page without a revision poll has no other way to
+ *   learn either.
+ *
+ * Of a computer's mounted readers one acts for all, and a disabled one counts:
+ * it sees the status another query brings in, and can be the only reader of
+ * this hook on a page. It knows no Personal, so what names Personal is left to
+ * the others. The first status a reader sees for a host only records the
+ * revision.
  */
 function useRereadOnRevision(
   hostId: string | null,
@@ -133,6 +158,7 @@ function useRereadOnRevision(
   personalEnvironmentId: string | null,
 ): void {
   const queryClient = useQueryClient();
+  const checkRevision = useConfigurationRevisionCheck();
   const seen = useRef<{
     readonly hostId: string | null;
     readonly revision: string;
@@ -142,38 +168,70 @@ function useRereadOnRevision(
       ? null
       : `${status.receivedRevision ?? "none"}:${status.appliedRevision ?? "none"}`;
   useEffect(() => {
-    if (revision === null) return;
+    if (revision === null || hostId === null) return;
     const previous = seen.current;
     seen.current = { hostId, revision };
     if (previous === null || previous.hostId !== hostId) return;
     if (previous.revision === revision) return;
+    // Every reader sees the same answer. A later one that names an earlier
+    // move's revision again is a move of its own.
+    const answeredAt = queryClient.getQueryState(
+      hostQueryKeys.method<HostRpcRegistry, "environment.status">(
+        hostId,
+        "environment.status",
+        {},
+      ),
+    )?.dataUpdatedAt;
+    const begins = (...work: readonly string[]): boolean =>
+      beginStatusMove(
+        queryClient,
+        JSON.stringify(work),
+        JSON.stringify([revision, answeredAt]),
+      );
     const scopes = DELTA_FED_READS.map((method) =>
       hostQueryKeys.methodScope(
         readServingTierHostId(method, hostId, null, null),
         method,
       ),
     );
-    const filters = {
-      predicate: (query: Query) =>
-        scopes.some((scope) =>
-          scope.every((part, index) => query.queryKey[index] === part),
-        ) ||
-        (personalEnvironmentId !== null &&
-          configurationReadMatches(
-            query.queryKey,
-            personalEnvironmentId,
-            PERSONAL_REVISION_READS,
-          )) ||
-        SECRET_READS.some((method) =>
-          hostQueryKeys.matchesMethodOnAnyHost(query.queryKey, method),
-        ),
-    };
-    // Retire an initial GET before refreshing; overlapping read sets must refresh once.
-    void queryClient
-      .cancelQueries(filters)
-      .then(() => queryClient.invalidateQueries(filters))
-      .catch(ignoreError);
-  }, [hostId, revision, personalEnvironmentId, queryClient]);
+    const readsComputer = begins("computer", hostId);
+    const personalId =
+      personalEnvironmentId !== null &&
+      begins("personal", hostId, personalEnvironmentId)
+        ? personalEnvironmentId
+        : null;
+    askAgain(queryClient, (query) => {
+      const { queryKey } = query;
+      const matches = (method: keyof HostRpcRegistry & string): boolean =>
+        hostQueryKeys.matchesMethodOnAnyHost(queryKey, method);
+      return (
+        (readsComputer &&
+          (scopes.some((scope) =>
+            scope.every((part, index) => queryKey[index] === part),
+          ) ||
+            COMPUTER_REPORTED_SECRET_READS.some(matches) ||
+            // The check below asks for none that is off screen.
+            (!query.isActive() && matches("environment.secrets.rotation")))) ||
+        (personalId !== null &&
+          ownConfigurationReadMatches(
+            queryKey,
+            personalId,
+            COMPUTER_REPORTED_READS,
+          ))
+      );
+    });
+    const environments = new Set(
+      queryClient
+        .getQueryCache()
+        .getAll()
+        .filter((query) => query.isActive())
+        .map(({ queryKey }) => environmentIdOfRead(queryKey, SECRET_READS)),
+    ).add(personalEnvironmentId);
+    for (const environmentId of environments) {
+      if (environmentId !== null && begins("check", hostId, environmentId))
+        checkRevision(environmentId);
+    }
+  }, [hostId, revision, personalEnvironmentId, queryClient, checkRevision]);
 }
 
 export function useEnvironmentNoticesRead(

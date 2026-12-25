@@ -1,12 +1,21 @@
 import { describe, expect, it } from "vitest";
-import type { ChatRecordSummaryV17 } from "@traycer/protocol/host/epic/chat-records";
+import type {
+  ChatRecordWatermark,
+  CompatibleChatRecordSummary,
+} from "@traycer/protocol/host/epic/chat-records";
 import { createChatRecordTable } from "../runtime/chat-record-table";
 
 const VIEWER = "user-a";
 
+/** What a stream row always states and a list row may leave out. */
+type StatedOnStream = {
+  readonly ownerEpoch: ChatRecordWatermark;
+  readonly publicId: null;
+};
+
 function record(
-  overrides: Partial<ChatRecordSummaryV17>,
-): ChatRecordSummaryV17 {
+  overrides: Partial<CompatibleChatRecordSummary & StatedOnStream>,
+): CompatibleChatRecordSummary & StatedOnStream {
   return {
     chatId: "chat-1",
     ownerUserId: VIEWER,
@@ -20,6 +29,8 @@ function record(
     archivedAt: null,
     runSettingsSummary: "claude",
     revision: 1,
+    ownerEpoch: 0,
+    publicId: null,
     visibility: "private",
     origin: "own",
     docResident: false,
@@ -130,6 +141,9 @@ describe("a table applying the rows a read by id answered", () => {
       kind: "remove",
       epicId: "epic-1",
       chatId: "chat-1",
+      ownerUserId: VIEWER,
+      originHostId: "host-1",
+      ownerEpoch: 0,
       reason: "deleted",
     });
 

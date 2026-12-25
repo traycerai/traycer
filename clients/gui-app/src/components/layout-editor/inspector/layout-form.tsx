@@ -4,7 +4,6 @@ import {
   type KeyboardEvent,
   type PointerEvent,
   type ReactNode,
-  type SyntheticEvent,
 } from "react";
 import { ChevronRight, LayoutTemplate } from "lucide-react";
 import { InspectorBackRow } from "@/components/layout-editor/inspector/inspector-back-row";
@@ -30,20 +29,17 @@ import {
 } from "@/components/layout-editor/inspector/layout-areas";
 import { LAYOUT_REGION_LIST } from "@/components/layout-editor/regions/region-facts";
 import type { SurfaceGroupId } from "@/components/layout-editor/regions/region-grammar";
+import { APPEARANCE } from "@/components/settings/panels/appearance-settings.definitions";
 import { listNavigationKey } from "@/lib/keybindings/list-navigation-key";
 import type { LayoutSnapshot } from "@/lib/layout/layout-snapshot";
 import type { RegionId } from "@/lib/layout/region-id";
-import {
-  useLayoutEditorStore,
-  type LayoutSettingId,
-} from "@/stores/layout/layout-editor-store";
-import { LAYOUT } from "@/components/settings/panels/layout-settings.definitions";
+import { useLayoutEditorStore } from "@/stores/layout/layout-editor-store";
 import { useLayoutSnapshot } from "@/stores/layout/layout-store";
 
 /**
  * The layout form's two levels (L-06/08/09, partly overturned): All settings -
  * the Presets block and the areas - and one area's form, whose rows disclose
- * their details in place. Settings > Layout and the editor inspector draw the
+ * their details in place. Settings' Layout tab and the editor inspector draw the
  * same areas with the same `SurfaceSection`; only the navigation around it is
  * each host's (a master-detail rail on the page, a back row in the dock).
  */
@@ -108,7 +104,7 @@ export function LayoutAllSettings(): ReactNode {
   return (
     <div ref={rootRef} className="flex flex-col">
       <h3 className="px-3.5 pt-3 text-ui-xs font-medium text-muted-foreground">
-        Presets
+        {APPEARANCE.definitions.presets.label}
       </h3>
       <PresetsBlock reveal={showAllSettings} />
       <div className="border-t border-border/40">
@@ -310,10 +306,7 @@ export function LayoutAreaLevel(props: {
       onPointerOver={hoverRowUnder}
       onPointerLeave={() => {
         useLayoutEditorStore.getState().setHovered(null);
-        useLayoutEditorStore.getState().setHoveredSetting(null);
       }}
-      onPointerDownCapture={selectSettingRowUnder}
-      onFocusCapture={selectSettingRowUnder}
     >
       <InspectorBackRow label="All settings" onBack={showAllSettings} />
       <div className="px-3.5 pt-3 pb-2">
@@ -349,29 +342,7 @@ function hoverRowUnder(event: PointerEvent<HTMLDivElement>): void {
     owner?.getAttribute("data-sortable-id") ??
     owner?.getAttribute("data-region-section");
   const region = LAYOUT_REGION_LIST.find((entry) => entry.id === id);
-  const store = useLayoutEditorStore.getState();
-  store.setHovered(region?.id ?? null);
-  store.setHoveredSetting(settingRowOf(event.target));
-}
-
-/**
- * A press or a focus inside a setting's row selects it, which rings its part
- * on the canvas - the row has no disclosure to open as a region's row does.
- */
-function selectSettingRowUnder(event: SyntheticEvent<HTMLDivElement>): void {
-  if (!(event.target instanceof Element)) return;
-  const setting = settingRowOf(event.target);
-  if (setting !== null) useLayoutEditorStore.getState().selectSetting(setting);
-}
-
-/** The setting whose row holds `target`, by the row's Settings-search anchor. */
-function settingRowOf(target: Element): LayoutSettingId | null {
-  const anchor = target
-    .closest("[data-settings-anchor]")
-    ?.getAttribute("data-settings-anchor");
-  return anchor === LAYOUT.definitions.sideStripView.anchor
-    ? "sideStripView"
-    : null;
+  useLayoutEditorStore.getState().setHovered(region?.id ?? null);
 }
 
 function showAllSettings(): void {

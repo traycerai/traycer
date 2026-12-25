@@ -40,10 +40,7 @@ const NODES: Readonly<Record<string, TreeNode>> = {
   "kid-mid": node("kid-mid", "parent", 2),
   "kid-new": node("kid-new", "parent", 3),
   member: node("member", null, 5),
-  // A spec the File filter excludes, with two tickets under it.
   hidden: node("hidden", null, 6),
-  "ticket-old": node("ticket-old", "hidden", 1),
-  "ticket-new": node("ticket-new", "hidden", 2),
 };
 const CHILDREN: Readonly<Record<string, readonly string[]>> = {
   parent: ["kid-new", "kid-mid", "kid-old"],
@@ -54,14 +51,8 @@ function written(changes: Readonly<Record<string, TreeNode>>) {
   return { ...NODES, ...changes };
 }
 
-/** The ids the filter shows: everything but the hidden spec and its tickets. */
-function shownIds(): ReadonlySet<string> {
-  return new Set(["parent", "member", "kid-old", "kid-mid", "kid-new"]);
-}
-
 function mountRows(
   sortField: typeof SORT_FIELD.Updated | typeof SORT_FIELD.Name,
-  visibleIds: ReadonlySet<string> | null,
 ) {
   // Every walk asks the filter about each open row's children.
   const treeFilter = vi.fn((): boolean => true);
@@ -88,7 +79,6 @@ function mountRows(
     nodeById,
     childrenByParent,
     expandedIds,
-    visibleIds,
     comparator,
     sortField,
     folderDirection: SORT_DIRECTION.Asc,
@@ -121,7 +111,7 @@ function mountRows(
 
 describe("the artifact tree's rows through a write to a node", () => {
   it("are not walked again for a stamp that leaves the order as it was", () => {
-    const tree = mountRows(SORT_FIELD.Updated, null);
+    const tree = mountRows(SORT_FIELD.Updated);
     const before = tree.rows();
     expect(before.map((row) => row.key)).toEqual([
       "artifact-folder:docs",
@@ -140,7 +130,7 @@ describe("the artifact tree's rows through a write to a node", () => {
   });
 
   it("are walked again when a stamp moves a node in the order", () => {
-    const tree = mountRows(SORT_FIELD.Updated, null);
+    const tree = mountRows(SORT_FIELD.Updated);
 
     const walks = tree.write(
       { "kid-old": node("kid-old", "parent", 100) },
@@ -159,7 +149,7 @@ describe("the artifact tree's rows through a write to a node", () => {
   });
 
   it("are not walked again for a stamp under a name sort, the projector's reordered child list included", () => {
-    const tree = mountRows(SORT_FIELD.Name, null);
+    const tree = mountRows(SORT_FIELD.Name);
     const before = tree.rows();
 
     // The oldest child becomes the newest, so the projector hands the open
@@ -175,7 +165,7 @@ describe("the artifact tree's rows through a write to a node", () => {
   });
 
   it("are not walked again for a stamp on a file inside a folder, which never moves it", () => {
-    const tree = mountRows(SORT_FIELD.Updated, null);
+    const tree = mountRows(SORT_FIELD.Updated);
     const before = tree.rows();
 
     const walks = tree.write({ member: node("member", null, 200) }, null);
@@ -185,7 +175,7 @@ describe("the artifact tree's rows through a write to a node", () => {
   });
 
   it("are walked again when a rename moves a node under a name sort", () => {
-    const tree = mountRows(SORT_FIELD.Name, null);
+    const tree = mountRows(SORT_FIELD.Name);
 
     const walks = tree.write(
       {
@@ -205,23 +195,8 @@ describe("the artifact tree's rows through a write to a node", () => {
     ]);
   });
 
-  it("are not walked again when a branch the filter hides reorders", () => {
-    const tree = mountRows(SORT_FIELD.Updated, shownIds());
-    const before = tree.rows();
-
-    // The older ticket becomes the newer sibling: the projector hands the
-    // hidden spec's list back reordered, in a new table.
-    const walks = tree.write(
-      { "ticket-old": node("ticket-old", "hidden", 50) },
-      { ...CHILDREN, hidden: ["ticket-old", "ticket-new"] },
-    );
-
-    expect(walks).toBe(0);
-    expect(tree.rows()).toBe(before);
-  });
-
   it("do not check the sorted levels again for a write after a stamp that moved nothing", () => {
-    const tree = mountRows(SORT_FIELD.Updated, null);
+    const tree = mountRows(SORT_FIELD.Updated);
 
     tree.write({ "kid-new": node("kid-new", "parent", 4) }, null);
     const checked = tree.comparator.mock.calls.length;
@@ -277,7 +252,6 @@ describe("the artifact tree's rows through a reorder of the roots in a folder", 
             nodeById: nodes,
             childrenByParent: children,
             expandedIds,
-            visibleIds: null,
             comparator,
             sortField: SORT_FIELD.Updated,
             folderDirection: SORT_DIRECTION.Asc,

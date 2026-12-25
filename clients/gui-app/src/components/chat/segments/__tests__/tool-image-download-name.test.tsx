@@ -143,7 +143,6 @@ function renderTool(
         artifact={null}
         mcpApp={null}
         feedbackDraft={null}
-        sandbox={null}
         skillChange={null}
         error={null}
         agentMessageSend={null}

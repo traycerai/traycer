@@ -1,3 +1,4 @@
+import { personReactionOf } from "@traycer/protocol/persistence/chat-transcript/person-message";
 import { announceChatTimelineReveal } from "@/components/chat/chat-timeline-follow-latch";
 import { AutonomousResumeSegment } from "./autonomous-resume-segment";
 import { Box, Check, ChevronRight, X, type LucideIcon } from "lucide-react";
@@ -14,10 +15,7 @@ import {
   CollapsibleTrigger,
 } from "@/components/ui/collapsible";
 import { deriveActivityGroupCollapsibleKey } from "@/components/chat/chat-collapsible-key";
-import {
-  chatFindActivityGroupChildHeaderUnitId,
-  chatFindActivityGroupSummaryUnitId,
-} from "@/components/chat/chat-find";
+import { chatFindActivityGroupChildHeaderUnitId } from "@/components/chat/chat-find";
 import {
   activityChildLabel,
   hidesSoleReasoningHeader,
@@ -85,7 +83,6 @@ export function ActivityGroupSegment(props: ActivityGroupSegmentProps) {
     instanceId: group.id,
   });
   const userOpen = useActivityGroupOpen(group.id, defaultOpen);
-  const summaryFindUnitId = chatFindActivityGroupSummaryUnitId(group.id);
   const findForcedOpen = useChatFindForcedOpen(collapsibleKey);
   const open = userOpen || findForcedOpen;
   const setOpen = useSetActivityGroupOpen();
@@ -117,11 +114,9 @@ export function ActivityGroupSegment(props: ActivityGroupSegmentProps) {
   const liveWindowShown = group.isActive && !open;
   // One reasoning block means the group header's thinking clause already IS
   // that block's label, so the block drops its own header rather than repeat
-  // it a line lower. Shared with the find projection, which is why it stays a
-  // pure function of the current shape: the projection is rebuilt from the
-  // model and can see nothing else, so ANCHORS follow this and only this.
+  // it a line lower.
   const shapeHeaderless = hidesSoleReasoningHeader(group.segments);
-  // ...but the visible header follows what this group has actually SHOWN,
+  // ...but the header follows what this group has actually SHOWN,
   // because the shape flips both ways. A run loses a member when a command
   // backgrounds mid-turn, when a question tool's interview lands, and - before
   // the timeline builder even runs - when `buildAssistantSegments` suppresses a
@@ -219,12 +214,6 @@ export function ActivityGroupSegment(props: ActivityGroupSegmentProps) {
         segment={segment}
         bodyBoundedByParent={bodyBoundedByParent}
         headerlessReasoning={soleReasoningHeaderless}
-        // The ANCHOR follows the shape, the HEADER follows the latch. They
-        // differ only in the latched state, and only one way round: a header
-        // that renders without being a find target. The words are still indexed
-        // once - on the group summary, which by definition says the same thing.
-        // The dangerous direction, a unit with no anchor to paint, cannot occur.
-        reasoningHeaderIndexed={!shapeHeaderless}
         // Only rows in the bounded window promote; inside the expanded body a
         // row has the height to open where it stands.
         promote={bodyBoundedByParent ? promoteChild : null}
@@ -241,8 +230,6 @@ export function ActivityGroupSegment(props: ActivityGroupSegmentProps) {
     >
       <CollapsibleTrigger
         ref={regionRef}
-        data-find-include="true"
-        data-chat-find-unit={summaryFindUnitId}
         aria-label={group.label}
         className={cn(
           "group/activity flex max-w-full items-center overflow-hidden text-left",
@@ -275,9 +262,7 @@ export function ActivityGroupSegment(props: ActivityGroupSegmentProps) {
         )}
         {showsThinkingTokens ? <ThinkingTokensEstimate /> : null}
         {group.isActive && group.activeStartedAt !== null ? (
-          <span data-find-skip className="contents">
-            <LiveElapsed startedAt={group.activeStartedAt} />
-          </span>
+          <LiveElapsed startedAt={group.activeStartedAt} />
         ) : null}
         {/* Trailing, and revealed only on hover/focus/open. A leading caret
           beside the Box icon gave every collapsed run two glyphs before its
@@ -353,8 +338,6 @@ interface ActivityChildSegmentProps {
   readonly bodyBoundedByParent: boolean;
   /** The group holds exactly one reasoning block, which then renders unheaded. */
   readonly headerlessReasoning: boolean;
-  /** The find projection emitted a unit for the reasoning child's header. */
-  readonly reasoningHeaderIndexed: boolean;
   /**
    * Non-null inside the live window: opens the group and asks for this child
    * to be revealed, instead of expanding into four line-heights.
@@ -366,7 +349,7 @@ interface ActivityChildSegmentProps {
 
 function ActivityChildSegment(props: ActivityChildSegmentProps) {
   const { groupId, segment, bodyBoundedByParent, revealed } = props;
-  const { headerlessReasoning, promote, reasoningHeaderIndexed } = props;
+  const { headerlessReasoning, promote } = props;
   const promoteSelf = useCallback((): void => {
     if (promote === null) return;
     promote(segment.id);
@@ -404,7 +387,6 @@ function ActivityChildSegment(props: ActivityChildSegmentProps) {
       segment={segment}
       bodyBoundedByParent={bodyBoundedByParent}
       headerlessReasoning={headerlessReasoning}
-      reasoningHeaderIndexed={reasoningHeaderIndexed}
       revealed={revealed}
     />
   );
@@ -440,13 +422,12 @@ interface ActivityChildRowProps {
   readonly segment: ActivityGroupDetailSegment;
   readonly bodyBoundedByParent: boolean;
   readonly headerlessReasoning: boolean;
-  readonly reasoningHeaderIndexed: boolean;
   readonly revealed: boolean;
 }
 
 function ActivityChildRow(props: ActivityChildRowProps) {
   const { groupId, segment, bodyBoundedByParent, revealed } = props;
-  const { headerlessReasoning, reasoningHeaderIndexed } = props;
+  const { headerlessReasoning } = props;
   const headerFindUnitId = chatFindActivityGroupChildHeaderUnitId(
     groupId,
     segment.id,
@@ -463,13 +444,14 @@ function ActivityChildRow(props: ActivityChildRowProps) {
           folded={[]}
         />
       );
-    case "tool":
+    case "tool": {
       // The bot's reaction to the person's message: a plain line, never a row.
-      if (segment.personReaction !== undefined)
+      const reaction = personReactionOf(segment);
+      if (reaction !== null)
         return (
           <CourierBotReactionCallLine
-            messageId={segment.personReaction.messageId}
-            emoji={segment.personReaction.emoji}
+            messageId={reaction.messageId}
+            emoji={reaction.emoji}
           />
         );
       return (
@@ -484,6 +466,7 @@ function ActivityChildRow(props: ActivityChildRowProps) {
           managedCommand={segment.managedCommand}
           agentMessageReceipt={segment.agentMessageReceipt}
           agentMessageDelivery={segment.agentMessageDelivery}
+          status={segment.status}
           isStreaming={segment.isStreaming}
           endState={segment.endState}
           stopped={segment.stopped}
@@ -497,7 +480,8 @@ function ActivityChildRow(props: ActivityChildRowProps) {
           mcpApp={segment.mcpApp}
           feedbackDraft={segment.feedbackDraft}
           connectorProposal={segment.connectorProposal}
-          sandbox={segment.sandbox ?? null}
+          triggerProposal={segment.triggerProposal}
+          deferredTriggerProposal={segment.deferredTriggerProposal}
           skillChange={segment.skillChange ?? null}
           variant="row"
           headerFindUnitId={
@@ -505,6 +489,7 @@ function ActivityChildRow(props: ActivityChildRowProps) {
           }
         />
       );
+    }
     case "command":
       return (
         <CommandSegment
@@ -559,7 +544,6 @@ function ActivityChildRow(props: ActivityChildRowProps) {
     case "reasoning":
       return (
         <ReasoningSegment
-          findUnitId={reasoningHeaderIndexed ? headerFindUnitId : null}
           markdown={segment.markdown}
           isStreaming={segment.isStreaming}
           durationMs={segment.durationMs}

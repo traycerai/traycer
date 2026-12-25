@@ -25,9 +25,11 @@ import {
   grantedToMe,
   inTeam,
   mine,
+  mineFactory,
   openMenu,
   openTabs,
   resetWorld,
+  rowsOf,
   sectionKeys,
   sharedWithMe,
   world,
@@ -42,6 +44,26 @@ vi.mock("@/hooks/epics/use-cloud-epic-tasks-query", () => ({
     hostId: null,
   }),
 }));
+vi.mock("@/hooks/epic/use-epic-list-pinned-query", () => ({
+  useEpicListPinned: () => ({ data: undefined }),
+  useEpicListPinnedPeerId: () => null,
+}));
+vi.mock("@/hooks/epic/use-epic-reorder-pinned-mutation", () => ({
+  useEpicReorderPinned: () => ({ mutate: vi.fn(), isPending: false }),
+}));
+vi.mock(
+  "@/hooks/epic/use-epic-set-pinned-mutation",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@/hooks/epic/use-epic-set-pinned-mutation")
+    >()),
+    useEpicSetPinned: () => ({ mutate: vi.fn() }),
+  }),
+);
+vi.mock("@/lib/host", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/host")>()),
+  useHostClient: () => ({ getActiveHostId: () => null }),
+}));
 vi.mock("@/stores/tabs/use-header-tabs", async (importOriginal) => {
   const actual =
     await importOriginal<typeof import("@/stores/tabs/use-header-tabs")>();
@@ -49,6 +71,10 @@ vi.mock("@/stores/tabs/use-header-tabs", async (importOriginal) => {
 });
 vi.mock("../use-task-list-environments", () => ({
   useTaskListEnvironments: () => world.environments,
+  useTaskListEnvironmentsRead: () => ({
+    environments: world.environments,
+    answered: true,
+  }),
 }));
 vi.mock("../host-local-tasks-probe", () => ({
   HostLocalTasksProbes: () => null,
@@ -70,6 +96,13 @@ vi.mock("@/hooks/host/use-host-lease", async (importOriginal) => ({
   ...(await importOriginal<object>()),
   useHostLease: () => null,
 }));
+// The list asks which computer a new task starts on; the real hook needs the
+// runner host and readiness providers.
+vi.mock("@/hooks/host/use-new-bot-host", async () =>
+  (
+    await import("@/hooks/host/__tests__/new-task-host-seams")
+  ).newBotHostModule(),
+);
 // The new-draft navigation: the test makes the draft it would have made.
 vi.mock("@/lib/tab-navigation", async (importOriginal) => ({
   ...(await importOriginal<object>()),
@@ -137,8 +170,8 @@ afterEach(() => {
   useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
 });
 
-describe("the Tasks line", () => {
-  it("says Tasks and counts the tasks open, not the draft", async () => {
+describe("the Tabs line", () => {
+  it("says Tabs and counts the tasks open, not the draft", async () => {
     openTabs(
       [epicTab("a"), draftTab("d"), epicTab("b")],
       [mine("a"), mine("b")],
@@ -147,7 +180,7 @@ describe("the Tasks line", () => {
     await renderList();
 
     const header = screen.getByTestId("task-list-header");
-    expect(within(header).getByText("Tasks")).toBeTruthy();
+    expect(within(header).getByText("Tabs")).toBeTruthy();
     expect(screen.getByTestId("task-list-count").textContent).toBe("2");
   });
 
@@ -166,7 +199,8 @@ describe("the Tasks line", () => {
 describe("the view options", () => {
   const OWN_IN_ONE_ENVIRONMENT = [mine("a"), mine("b")];
 
-  it("are drawn with all three choices and no Reset item over one environment of the person's own tasks", async () => {
+  it("are drawn with None and the three groupings over one environment of the person's own tasks", async () => {
+    useSideTabStripStore.setState({ groupBy: "none" });
     openTabs([epicTab("a"), epicTab("b")], OWN_IN_ONE_ENVIRONMENT, "a");
     await renderList();
 
@@ -176,29 +210,26 @@ describe("the view options", () => {
 
     expect(
       screen.getAllByRole("menuitemradio").map((item) => item.textContent),
-    ).toEqual(["None", "Environment", "Ownership"]);
+    ).toEqual(["None", "Task / Factory", "Ownership", "Environment"]);
     expect(screen.queryAllByRole("menuitem")).toEqual([]);
   });
 
   it("draw one Personal heading when Environment is chosen over those tasks", async () => {
     openTabs([epicTab("a"), epicTab("b")], OWN_IN_ONE_ENVIRONMENT, "a");
     await renderList();
-    expect(sectionKeys()).toEqual(["all"]);
+    expect(sectionKeys()).toEqual(["tasks"]);
 
     chooseGrouping("Environment");
 
     expect(sectionKeys()).toEqual(["personal"]);
-    expect(
-      screen.getByRole("button", { name: "Personal, 2 open" }),
-    ).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Personal, 2" })).toBeTruthy();
     expect(viewOptions().hasAttribute("data-grouped")).toBe(true);
   });
 
   it("draw the picked grouping's headings and mark the icon while the list is grouped", async () => {
     openTabs([epicTab("a"), epicTab("s")], [mine("a"), sharedWithMe("s")], "a");
     await renderList();
-    expect(sectionKeys()).toEqual(["all"]);
-    expect(viewOptions().hasAttribute("data-grouped")).toBe(false);
+    expect(sectionKeys()).toEqual(["tasks"]);
 
     chooseGrouping("Ownership");
 
@@ -213,15 +244,26 @@ describe("the view options", () => {
     ).toBe("true");
   });
 
-  it("go back to the flat list with None", async () => {
+  it("returns to one flat list, factories and tasks in the strip's order, with None", async () => {
     useSideTabStripStore.setState({ groupBy: "environment" });
-    openTabs([epicTab("a"), epicTab("s")], [mine("a"), sharedWithMe("s")], "a");
+    openTabs(
+      [epicTab("a"), epicTab("f"), epicTab("s")],
+      [mine("a"), mineFactory("f"), sharedWithMe("s")],
+      "a",
+    );
     await renderList();
     expect(sectionKeys()).toEqual(["personal", "shared"]);
 
     chooseGrouping("None");
 
     expect(sectionKeys()).toEqual(["all"]);
+    expect(document.querySelector("[data-section-fold]")).toBeNull();
+    expect(rowsOf("all")).toEqual([
+      ["all", "tab-epic-a"],
+      ["all", "tab-epic-f"],
+      ["all", "tab-epic-s"],
+    ]);
+    expect(screen.getByTestId("task-list-header").textContent).toBe("Tabs3");
     expect(viewOptions().hasAttribute("data-grouped")).toBe(false);
     expect(useSideTabStripStore.getState().groupBy).toBe("none");
   });
@@ -232,13 +274,15 @@ describe("the view options", () => {
     const redraw = await renderList();
 
     expect(sectionKeys()).toEqual(["mine"]);
-    expect(screen.getByRole("button", { name: "Mine, 1 open" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Mine, 1" })).toBeTruthy();
     expect(viewOptions().hasAttribute("data-grouped")).toBe(true);
 
     openTabs([epicTab("a"), epicTab("s")], [mine("a"), sharedWithMe("s")], "a");
     redraw();
 
     expect(sectionKeys()).toEqual(["mine", "others"]);
+    expect(screen.getByRole("button", { name: "Mine, 1" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "By others, 1" })).toBeTruthy();
     expect(useSideTabStripStore.getState().groupBy).toBe("ownership");
   });
 });
@@ -257,7 +301,7 @@ describe("the people icon", () => {
   }
 
   it.each([
-    { grouping: "none", marked: ["t1", "s"] },
+    { grouping: "kind", marked: ["t1", "s"] },
     { grouping: "ownership", marked: ["t1", "s"] },
     { grouping: "environment", marked: [] },
   ] as const)(
@@ -272,7 +316,7 @@ describe("the people icon", () => {
   );
 
   it.each([
-    { grouping: "none", marked: ["g"], keys: ["all"] },
+    { grouping: "kind", marked: ["g"], keys: ["tasks"] },
     { grouping: "ownership", marked: ["g"], keys: ["mine", "others"] },
     { grouping: "environment", marked: [], keys: ["personal", "shared"] },
   ] as const)(
@@ -313,7 +357,7 @@ describe("while no viewer is known", () => {
     await renderList();
 
     expect(sectionKeys()).toEqual(["mine"]);
-    expect(screen.getByRole("button", { name: "Mine, 3 open" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Mine, 3" })).toBeTruthy();
     expect(screen.queryByTestId("task-list-row-people")).toBeNull();
   });
 });
@@ -323,7 +367,7 @@ describe("a change of grouping", () => {
     useSideTabStripStore.setState({ groupBy: "environment" });
     openTabs([epicTab("a"), epicTab("s")], [mine("a"), sharedWithMe("s")], "a");
     await renderList();
-    const heading = screen.getByRole("button", { name: "Shared, 1 open" });
+    const heading = screen.getByRole("button", { name: "Shared, 1" });
     act(() => {
       heading.focus();
     });
@@ -331,7 +375,7 @@ describe("a change of grouping", () => {
 
     // The list moves focus in a microtask once the change has committed.
     await act(() => {
-      useSideTabStripStore.getState().setGroupBy("none");
+      useSideTabStripStore.getState().setGroupBy("kind");
       return Promise.resolve();
     });
 

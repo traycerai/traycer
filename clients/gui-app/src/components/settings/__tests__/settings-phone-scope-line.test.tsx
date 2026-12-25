@@ -42,7 +42,7 @@ vi.mock("@/components/settings/personal/personal-page-frame", async () => {
 // Every section mounts the pick's upkeep, which reads the window's host scope
 // and the account's queries; it has its own cases (`local-move-page.test.tsx`)
 // and this file holds the pick fixed.
-vi.mock("@/components/settings/environment-picker", () => ({
+vi.mock("@/components/settings/environment/environment-pick-upkeep", () => ({
   EnvironmentPickUpkeep: () => null,
 }));
 
@@ -130,14 +130,14 @@ vi.mock("@/components/settings/panels/appearance-settings-panel", async () => {
   };
 });
 
-vi.mock("@/components/settings/panels/host-settings-panel", async () => {
+vi.mock("@/components/settings/hosts/hosts-page", async () => {
   const React = await import("react");
   const { SettingsPanelShell } =
     await import("@/components/settings/settings-panel-shell");
   return {
-    HostSettingsPanel: () =>
+    HostsPage: () =>
       React.createElement(SettingsPanelShell, {
-        title: "Overview",
+        title: "Hosts",
         children: null,
       }),
   };
@@ -167,10 +167,13 @@ vi.mock("@/components/settings/panels/providers-settings-panel", async () => {
     });
   return {
     ProvidersSettingsPanel: Panel,
-    McpServersSettingsPanel: Panel,
     SkillsSettingsPanel: Panel,
   };
 });
+
+vi.mock("@/components/settings/environment/environment-mcp-servers", () => ({
+  McpServersSettingsPanel: (): null => null,
+}));
 
 import { SettingsPanelForSection } from "@/components/settings/settings-modal-content";
 
@@ -247,10 +250,10 @@ afterEach(() => {
 });
 
 describe("SettingsPanelForSection phone scope line", () => {
-  it("shows the host scope beneath the section title in phone layout at tablet width", () => {
+  it("shows the host scope beneath the Hosts title when a remembered Diagnostics page opens it, in phone layout at tablet width", () => {
     renderSection("diagnostics");
 
-    const title = screen.getByRole("heading", { name: "Diagnostics" });
+    const title = screen.getByRole("heading", { name: "Hosts" });
     const line = scopeLine();
     expect(line.textContent).toBe("Personal › tgill-mbp · Computer");
     expect(
@@ -286,7 +289,7 @@ describe("SettingsPanelForSection phone scope line", () => {
     expect(environmentList()?.getObserversCount()).toBe(1);
   });
 
-  it("shows the environment and host on Overview and Worktrees in phone layout", () => {
+  it("shows the environment and host on Hosts and Worktrees in phone layout", () => {
     const localPick: EnvironmentPick = {
       kind: "local",
       hostId: "host-local",
@@ -310,7 +313,7 @@ describe("SettingsPanelForSection phone scope line", () => {
         value: width,
       });
       renderSection("host");
-      expect(screen.getByRole("heading", { name: "Overview" })).not.toBeNull();
+      expect(screen.getByRole("heading", { name: "Hosts" })).not.toBeNull();
       expect(scopeLine().textContent).toBe(expected);
     }
 
@@ -369,7 +372,7 @@ describe("SettingsPanelForSection phone scope line", () => {
 
     cleanup();
     renderSection("host");
-    expect(screen.getByRole("heading", { name: "Overview" })).not.toBeNull();
+    expect(screen.getByRole("heading", { name: "Hosts" })).not.toBeNull();
     expect(screen.queryByTestId("settings-phone-scope-line")).toBeNull();
   });
 });

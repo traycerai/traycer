@@ -49,6 +49,12 @@ import {
   stubRouter,
   type OpenTileArgs,
 } from "./pane-opener-test-fixture";
+import {
+  TEAM_ORPHAN,
+  TEAM_PARENT,
+  TEAM_RECORD_OWNER,
+  teamOrphanTaskState,
+} from "@/components/task-bots/task-panel/__tests__/team-orphan-fixture";
 
 type ProjectionFixture = EpicProjectedSlices &
   Pick<OpenEpicState, "chatMigration"> &
@@ -344,7 +350,7 @@ function selectedText(): string {
 
 beforeEach(() => {
   vi.useFakeTimers();
-  negotiateListChatRecords(13);
+  negotiateListChatRecords(17);
   host = createTitleSearchHost();
   held.client = host.client;
   held.cloudChats = [];
@@ -909,7 +915,7 @@ describe("root search", () => {
 
 describe("a host below the title search", () => {
   it("sends no search and keeps the held rows on the page", async () => {
-    negotiateListChatRecords(12);
+    negotiateListChatRecords(16);
     holdChats([heldChat("b-held", { title: "Bot held" })]);
     await openPage("Bots");
 
@@ -1985,5 +1991,143 @@ describe("search rows and the keyboard and pointer", () => {
           properties.command === "open_chat",
       ),
     ).toEqual([]);
+  });
+});
+
+describe("a Team bot the host's search gives no role", () => {
+  function holdOrphan(settled: boolean): void {
+    holdChats([]);
+    const projection = held.projection;
+    if (projection === null) throw new Error("no task is held");
+    held.projection = {
+      ...projection,
+      ...teamOrphanTaskState({
+        chats: [heldChat("b-held", { title: "Alpha held" })],
+        hostId: TITLE_SEARCH_HOST_ID,
+        title: "Alpha team",
+        settled,
+      }),
+    };
+    host.rows = [
+      chatRow({ chatId: "b-held", title: "Alpha held" }),
+      chatRow({
+        chatId: TEAM_ORPHAN,
+        title: "Alpha team",
+        ownerUserId: TEAM_RECORD_OWNER,
+        parentChatId: TEAM_PARENT,
+        parentKind: "none",
+      }),
+    ];
+  }
+
+  function listed(title: string): number {
+    return optionTexts().filter((text) => text.includes(title)).length;
+  }
+
+  it("is matched by its title on the Bots page, once", async () => {
+    holdOrphan(true);
+    await openPage("Bots");
+
+    await typeInto("alpha");
+
+    expect(listed("Alpha held")).toBe(1);
+    expect(listed("Alpha team")).toBe(1);
+  });
+
+  it("is left off the Bots page for text its title does not contain", async () => {
+    holdOrphan(true);
+    await openPage("Bots");
+
+    await typeInto("held");
+
+    expect(listed("Alpha held")).toBe(1);
+    expect(listed("Alpha team")).toBe(0);
+  });
+
+  it("stands under Bots in the root search, which the host answers with it", async () => {
+    holdOrphan(true);
+    mountOpener();
+
+    await typeInto("alpha");
+
+    expect(listed("Alpha team")).toBe(1);
+    expect(optionWith("Alpha team")?.textContent).toContain("Bots");
+    expect(optionWith("Alpha team")?.textContent).not.toContain("Workers");
+  });
+
+  it("is not added to the Bots page before the task's census settles", async () => {
+    holdOrphan(false);
+    await openPage("Bots");
+
+    await typeInto("alpha");
+
+    expect(listed("Alpha held")).toBe(1);
+    expect(listed("Alpha team")).toBe(0);
+  });
+
+  /** The host's row for the orphan now states that it is a bot. */
+  function nameOrphanBot(archived: boolean): void {
+    host.rows = host.rows.map((row) =>
+      row.chatId === TEAM_ORPHAN
+        ? {
+            ...row,
+            chatKind: "bot",
+            archived,
+            archivedAt: archived ? 3 : null,
+          }
+        : row,
+    );
+  }
+
+  it("is listed once on the Bots page when the host's answer now names it a bot", async () => {
+    holdOrphan(true);
+    nameOrphanBot(false);
+    await openPage("Bots");
+
+    await typeInto("alpha");
+
+    expect(listed("Alpha team")).toBe(1);
+  });
+
+  it("is listed once among the archived bots with no text typed, when the host names it one", async () => {
+    holdOrphan(true);
+    // The census lists an archived chat under an unshown parent only while the
+    // labelling run has left it unchecked.
+    const projection = held.projection;
+    const result = projection?.chatMigration.result ?? null;
+    if (projection === null || result === null) {
+      throw new Error("no settled task is held");
+    }
+    held.projection = {
+      ...projection,
+      chats: {
+        ...projection.chats,
+        byId: {
+          ...projection.chats.byId,
+          [TEAM_ORPHAN]: {
+            ...projection.chats.byId[TEAM_ORPHAN],
+            archivedAt: 3,
+          },
+        },
+      },
+      chatMigration: {
+        ...projection.chatMigration,
+        result: {
+          ...result,
+          uncheckedChatIds: [
+            {
+              ownerUserId: TEAM_RECORD_OWNER,
+              chatId: TEAM_ORPHAN,
+              reason: "team",
+            },
+          ],
+        },
+      },
+    };
+    nameOrphanBot(true);
+
+    await openPage("Bots");
+
+    expect(listed("Alpha team")).toBe(1);
   });
 });

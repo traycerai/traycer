@@ -566,6 +566,23 @@ interface HostEvidence {
   /** Authority-local deadline of the current tombstone episode, if any. */
   restartEpisodeEndsAt: number | null;
   finalStop: boolean;
+  /**
+   * Blocks unauthenticated raw sockets (`hostInstanceId === undefined`, such as
+   * `ws-rpc-client`'s `LocalHostLiveness`) from counting as live sessions after
+   * `final-stop` until an authenticated replacement `OPEN_ACK` arrives. Kept
+   * separate from `finalStop` so a local `ensure` returning `ok` (including
+   * during the old host's shutdown drain before `/rpc` closes) moves the lease
+   * to `connecting` without letting a lingering raw `/rpc` socket promote it
+   * to `ready`.
+   */
+  awaitingAuthenticatedSession: boolean;
+  /**
+   * Authority-local deadline after `final-stop` during which an un-scoped
+   * `ensureReady()` `ok` could still come from the stopping process before its
+   * HTTP listener and `pid.json` close, and therefore schedules one recheck
+   * after the normal hold instead of clearing `finalStop`.
+   */
+  finalStopEnsureHoldUntil: number | null;
   /** Retain terminal IDs through recovery so delayed proof cannot revive them. */
   readonly stoppedHostInstanceIds: Set<string>;
   /**
@@ -595,6 +612,8 @@ interface HostEvidence {
   effectiveSessionLostAt: number | null;
   /** This outage's silence deadline actually declared the effective host dead. */
   silenceDead: boolean;
+  /** The host's last answer was that nobody is signed in on it. */
+  nobodySignedIn: boolean;
 }
 
 function emptyHostEvidence(): HostEvidence {
@@ -603,10 +622,13 @@ function emptyHostEvidence(): HostEvidence {
     compat: null,
     restartEpisodeEndsAt: null,
     finalStop: false,
+    awaitingAuthenticatedSession: false,
+    finalStopEnsureHoldUntil: null,
     stoppedHostInstanceIds: new Set(),
     provedAliveAtLeastOnce: false,
     effectiveSessionLostAt: null,
     silenceDead: false,
+    nobodySignedIn: false,
   };
 }
 
@@ -1193,6 +1215,9 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
       case "host-absence-ended":
         this.endAbsence(attachment, report.hostId, report.parkId);
         break;
+      case "nobody-signed-in":
+        this.ingestNobodySignedIn(report.hostId);
+        break;
     }
     this.commit("failover");
   }
@@ -1437,7 +1462,7 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
   private hasLiveSession(hostId: string): boolean {
     return this.hasMatchingLiveSession(
       hostId,
-      this.evidence.get(hostId)?.finalStop === true,
+      this.evidence.get(hostId)?.awaitingAuthenticatedSession === true,
     );
   }
 
@@ -1567,6 +1592,8 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     // listeners. Only an authenticated replacement session clears the stop.
     if (sessionEstablished && hostInstanceId !== undefined) {
       evidence.finalStop = false;
+      evidence.awaitingAuthenticatedSession = false;
+      evidence.finalStopEnsureHoldUntil = null;
     }
     // The latch, set at the one funnel every proof kind already passes
     // through, so no producer has to remember it separately.
@@ -1587,6 +1614,7 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     // and a successful ensure.
     evidence.effectiveSessionLostAt = null;
     evidence.silenceDead = false;
+    evidence.nobodySignedIn = false;
     if (hostId !== this.fleet.localHostId) return true;
     // Bumped BEFORE the clear so an ensure still in flight can tell that its
     // own failure - whenever it lands - post-dates this moment.
@@ -1907,7 +1935,22 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     // The order in which earlier dials and tear-down reports arrived is inert.
     if (!this.hasMatchingLiveSession(hostId, true)) {
       evidence.finalStop = true;
+      evidence.awaitingAuthenticatedSession = true;
+      evidence.finalStopEnsureHoldUntil =
+        this.options.clock.now() + LOCAL_ENSURE_RETRY_COOLDOWN_MS;
     }
+  }
+
+  private ingestNobodySignedIn(hostId: string): void {
+    // This machine's own host answers its sign-in here, and is never a fallback.
+    if (
+      hostId === POOL_HOST_ID ||
+      hostId === this.fleet.localHostId ||
+      this.dropsAsOutsideFleet(hostId, "nobody-signed-in")
+    ) {
+      return;
+    }
+    this.hostEvidence(hostId).nobodySignedIn = true;
   }
 
   private ingestRestartIntent(
@@ -2346,6 +2389,7 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
       incumbent?.kind === "computer" &&
       incumbent.hostId !== this.selection.effectiveHostId &&
       this.allowsAutomaticFallback(incumbent.hostId) &&
+      !this.nobodySignedInOn(incumbent.hostId) &&
       ((incumbentLease?.status === "restarting-expected" &&
         !restartingHere(incumbentLease)) ||
         (incumbentLease?.status === "connecting" &&
@@ -2662,6 +2706,7 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
    *  - An incumbent held usable ONLY by the engine's own in-flight ensure: NO
    *    window either. If the local identity changes mid-boot, only a live
    *    session on the old host justifies waiting for the new target.
+   *  - An incumbent nobody is signed in on: NO window. It serves nobody.
    */
   private applyDamping(
     desired: string | null,
@@ -2682,7 +2727,8 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
       !this.isUsable(effectiveHostId, leases) ||
       (desired !== targetHostId &&
         !this.hasProvedAliveAtLeastOnce(effectiveHostId)) ||
-      this.isHeldOnlyByOwnEnsure(effectiveHostId)
+      this.isHeldOnlyByOwnEnsure(effectiveHostId) ||
+      this.nobodySignedInOn(effectiveHostId)
     ) {
       this.pendingDampingDeadline = null;
       return desired;
@@ -2714,6 +2760,14 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
    */
   private hasProvedAliveAtLeastOnce(hostId: string): boolean {
     return this.evidence.get(hostId)?.provedAliveAtLeastOnce === true;
+  }
+
+  /** Whether the host said nobody is signed in on it, and no session stands. */
+  private nobodySignedInOn(hostId: string): boolean {
+    return (
+      this.evidence.get(hostId)?.nobodySignedIn === true &&
+      !this.hasLiveSession(hostId)
+    );
   }
 
   /**
@@ -2869,14 +2923,48 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     // ineligible and ∅ universal. Unknown stays selectable - it just stops
     // outranking evidence. When nothing is proved, every host is equally
     // unknown and the second pass reproduces the previous order exactly.
-    const proved = this.firstUsableRemote(
+    const pick = this.firstProvedOrUsableRemote(
       localHostId,
       leases,
       remoteOrder,
-      (hostId) => this.hasProvedCompatible(hostId),
+      () => true,
     );
-    if (proved !== null) return proved;
-    return this.firstUsableRemote(localHostId, leases, remoteOrder, () => true);
+    if (pick === null || !this.nobodySignedInOn(pick)) return pick;
+    // An app without a host of its own (a phone, a browser) leaves this
+    // computer only for one the relay has not reported off, and otherwise keeps
+    // naming it, so its window can say that nobody is signed in there. A
+    // machine with its own host waits for that one instead.
+    const other = this.firstProvedOrUsableRemote(
+      localHostId,
+      leases,
+      remoteOrder,
+      (hostId) =>
+        !this.nobodySignedInOn(hostId) &&
+        (localHostId !== null || !this.isRelayRefused(hostId)),
+    );
+    return other ?? (localHostId === null ? pick : null);
+  }
+
+  private firstProvedOrUsableRemote(
+    localHostId: string | null,
+    leases: readonly HostLeaseSnapshot[],
+    remoteOrder: readonly string[],
+    admits: (hostId: string) => boolean,
+  ): string | null {
+    return (
+      this.firstUsableRemote(
+        localHostId,
+        leases,
+        remoteOrder,
+        (hostId) => admits(hostId) && this.hasProvedCompatible(hostId),
+      ) ?? this.firstUsableRemote(localHostId, leases, remoteOrder, admits)
+    );
+  }
+
+  private isRelayRefused(hostId: string): boolean {
+    return this.fleet.hosts.some(
+      (entry) => entry.hostId === hostId && entry.route === "relay-refused",
+    );
   }
 
   /**
@@ -2965,8 +3053,10 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
    * one), and a session nobody holds closes after its linger, so a computer
    * left out here is dialled again only when something else names it.
    *
-   * Never this machine's own host, which has its own transport, and never an
-   * incompatible one, which no connection makes serveable.
+   * Never this machine's own host: on a shell with a local host, the app-wide
+   * notifications feed holds a stream to it whenever its directory entry
+   * exists, and that session is what proves it back. Never an incompatible
+   * one, which no connection makes serveable.
    */
   private returnWatchHostIds(
     serving: ServingPeer | null,
@@ -3240,23 +3330,47 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     this.localEnsureToken = null;
     this.localEnsureExpiresAt = null;
     if (ok) {
-      // FIRSTHAND proof of life, and legitimately so under invariant 5: this
-      // is not a cloud DTO but the desktop's own provisioning controller
-      // reporting that it converged the host to ready, in-process. Without it
-      // the stale refusal streak would keep the lease `dead` until something
-      // happened to dial the host - and while a remote is serving, nothing
-      // would.
-      this.onHostProvedAlive(token.hostId, undefined, false);
-      // F5: STABILITY STARTS AT PROOF OF LIFE, not at the request.
-      // `trackUsability` refreshes the mark on every transaction while the
-      // ensure is in flight, so the last refresh sits at whichever transaction
-      // happened to run last - typically the one that STARTED the request. Left
-      // alone, a 10s provisioning run would have already banked 10s of the
-      // 20s return window against a host that had not yet proved anything,
-      // which is precisely the credit the in-flight refresh exists to deny.
-      // Dropping the mark makes the next `trackUsability` re-stamp it at
-      // completion time.
-      this.usableSince.delete(token.hostId);
+      const now = this.options.clock.now();
+      const evidence = this.hostEvidence(token.hostId);
+      if (
+        evidence.finalStop &&
+        evidence.finalStopEnsureHoldUntil !== null &&
+        now < evidence.finalStopEnsureHoldUntil
+      ) {
+        // `ensureReady()` carries no `hostInstanceId` and can answer `ok` while
+        // the stopping host still serves `pid.json` and `/health` during its
+        // shutdown drain. Keep `finalStop` armed and schedule one retry after
+        // the normal hold so a drain-window `ok` neither loops nor strands the
+        // stopped computer.
+        this.localEnsureRetryHoldUntil = now + LOCAL_ENSURE_RETRY_COOLDOWN_MS;
+        this.options.log.debug(
+          "[selection-authority] local ensure ok inside final-stop hold; scheduling recheck",
+          { hostId: token.hostId },
+        );
+      } else {
+        // FIRSTHAND proof of life, and legitimately so under invariant 5: this
+        // is not a cloud DTO but the desktop's own provisioning controller
+        // reporting that it converged the host to ready, in-process. Without it
+        // the stale refusal streak would keep the lease `dead` until something
+        // happened to dial the host - and while a remote is serving, nothing
+        // would. It also retires `finalStop` for a local computer coming back
+        // after every lingering session closed; `awaitingAuthenticatedSession`
+        // and `stoppedHostInstanceIds` stay armed until an authenticated
+        // replacement `OPEN_ACK` arrives.
+        evidence.finalStop = false;
+        evidence.finalStopEnsureHoldUntil = null;
+        this.onHostProvedAlive(token.hostId, undefined, false);
+        // F5: STABILITY STARTS AT PROOF OF LIFE, not at the request.
+        // `trackUsability` refreshes the mark on every transaction while the
+        // ensure is in flight, so the last refresh sits at whichever transaction
+        // happened to run last - typically the one that STARTED the request. Left
+        // alone, a 10s provisioning run would have already banked 10s of the
+        // 20s return window against a host that had not yet proved anything,
+        // which is precisely the credit the in-flight refresh exists to deny.
+        // Dropping the mark makes the next `trackUsability` re-stamp it at
+        // completion time.
+        this.usableSince.delete(token.hostId);
+      }
     } else if (this.localProofGeneration !== token.proofGeneration) {
       // The host proved alive WHILE this request was running (a dial answered
       // at t+3s, this failure landing at t+5s). Arming the cooldown here would

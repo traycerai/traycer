@@ -44,7 +44,7 @@ const graph = vi.hoisted(() => ({
   messages: [] as Array<ReadonlyArray<ChatMessage>>,
   instanceIds: [] as Array<string>,
   visible: [] as Array<boolean>,
-  historyComplete: true,
+  history: "complete" as "loading" | "complete" | "unavailable",
   closeCalls: [] as Array<string>,
 }));
 
@@ -54,8 +54,11 @@ vi.mock("@/components/epic-canvas/comm-graph/use-comm-graph-agents", () => ({
 vi.mock("@/components/epic-canvas/comm-graph/use-comm-graph-snapshot", () => ({
   useCommGraphComposition: () => ({
     snapshot: { events: graph.events },
-    historyComplete: graph.historyComplete,
+    history: graph.history,
   }),
+  // These cases cover whole-feed landing behavior; leave no relay so the tile
+  // selects that path without needing a host client fixture.
+  useCommGraphRelayHostIds: () => ({ relayHostIds: [], directory: [] }),
 }));
 vi.mock(
   "@/components/epic-canvas/renderers/use-close-canvas-tile-with-nested-focus",
@@ -259,7 +262,7 @@ afterEach(() => {
   graph.messages = [];
   graph.instanceIds = [];
   graph.visible = [];
-  graph.historyComplete = true;
+  graph.history = "complete";
   graph.closeCalls = [];
   useAgentConversationFocus.setState({ targets: {} });
 });
@@ -372,7 +375,7 @@ describe("agent conversation landing and tile context", () => {
     expect(graph.visible.at(-1)).toBe(true);
   });
 
-  it("excludes unlisted and ambiguous threads from the bot pair", () => {
+  it("includes a bot's thread on another computer, and excludes unlisted and ambiguous ones", () => {
     const chats = [
       chatProjection("launch", {
         title: "Launch",
@@ -393,8 +396,8 @@ describe("agent conversation landing and tile context", () => {
         hostId: "host-a",
         userId: "owner-a",
       }),
-      chatProjection("wrong-host-thread", {
-        title: "Wrong host",
+      chatProjection("moved-thread", {
+        title: "Moved thread",
         chatKind: "thread",
         threadOf: "changelog",
         hostId: "host-b",
@@ -428,9 +431,12 @@ describe("agent conversation landing and tile context", () => {
           chatId: "shared-bot",
           ownerUserId: "owner-a",
           hostId: "host-a",
+          ownerEpoch: 0,
           title: "Shared bot",
           publicId: null,
           pendingMove: false,
+          listedHarnessId: null,
+          runSettingsSummary: null,
           deltaSeq: null,
           readById: null,
         },
@@ -438,9 +444,12 @@ describe("agent conversation landing and tile context", () => {
           chatId: "ambiguous-thread",
           ownerUserId: "owner-b",
           hostId: "host-b",
+          ownerEpoch: 0,
           title: "Other owner copy",
           publicId: null,
           pendingMove: false,
+          listedHarnessId: null,
+          runSettingsSummary: null,
           deltaSeq: null,
           readById: null,
         },
@@ -448,9 +457,12 @@ describe("agent conversation landing and tile context", () => {
           chatId: "shared-bot",
           ownerUserId: "owner-b",
           hostId: "host-b",
+          ownerEpoch: 0,
           title: "Foreign bot",
           publicId: null,
           pendingMove: false,
+          listedHarnessId: null,
+          runSettingsSummary: null,
           deltaSeq: null,
           readById: null,
         },
@@ -458,7 +470,7 @@ describe("agent conversation landing and tile context", () => {
     };
     graph.events = [
       conversationEvent(1, "launch", "listed-thread"),
-      conversationEvent(2, "launch", "wrong-host-thread"),
+      conversationEvent(2, "launch", "moved-thread"),
       conversationEvent(3, "wrong-owner-thread", "launch"),
       conversationEvent(5, "launch", "changelog"),
       conversationEvent(6, "launch", "shared-bot"),
@@ -479,6 +491,7 @@ describe("agent conversation landing and tile context", () => {
     );
     expect(messageText).toEqual([
       "launch to listed-thread 1",
+      "launch to moved-thread 2",
       "launch to changelog 5",
     ]);
 
@@ -517,7 +530,11 @@ describe("agent conversation landing and tile context", () => {
     });
     const listBefore = screen.getByTestId("conversation-list");
     act(() => {
-      handle.store.setState({ chatRetractions: { changelog: "deleted" } });
+      handle.store.setState({
+        chatRetractions: {
+          changelog: { "host-other": { "user-1": "deleted" } },
+        },
+      });
     });
     expect(
       screen.getByText(
@@ -608,10 +625,14 @@ describe("agent conversation landing and tile context", () => {
       expect(graph.messages.at(-1)).toHaveLength(1);
     });
 
-    it("shows no line for a bare retraction of an id another host's chat may share", () => {
+    it("shows no line for a retraction of another computer's copy of the id", () => {
       const { handle } = mountUnarchived(OWNED_CHATS);
 
-      removeChangelog(handle, { chatRetractions: { changelog: "deleted" } });
+      removeChangelog(handle, {
+        chatRetractions: {
+          changelog: { "host-other": { "user-a": "deleted" } },
+        },
+      });
 
       expect(screen.queryByText(GONE_LINE)).toBeNull();
     });
@@ -652,13 +673,13 @@ describe("agent conversation landing and tile context", () => {
   });
 
   it("keeps a missing side in loading state until the snapshot is loaded", () => {
-    graph.historyComplete = false;
+    graph.history = "loading";
     mount({
       ...baseOptions(TILE),
       chats: [BASE_CHATS[0]],
       snapshotLoaded: false,
     });
-    expect(screen.getByText("Loading earlier messages…")).toBeTruthy();
+    expect(screen.getByText("Loading this task's messages…")).toBeTruthy();
     expect(
       screen.queryByText(
         "A bot or thread in this conversation is no longer in the task.",

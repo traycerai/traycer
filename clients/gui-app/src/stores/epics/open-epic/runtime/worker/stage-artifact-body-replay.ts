@@ -1,18 +1,26 @@
 import {
-  bodyBlockKeys,
   bodyChildIdentity,
   placeAuthoredBodyChanges,
   type ReplayBody,
 } from "@/lib/editor/place-uncovered-body-changes";
 import {
+  authoredUpdate,
   BodyCarryStaging,
   completeUpdatesEqual,
   PassOutput,
   type BodyReplayBlocks,
-  type HeldPlacement,
   type OwedBodyWork,
+  type RefusedEdit,
 } from "./owed-body-work";
-import { HeldBodyStates, type ReadBlockKeys } from "./held-body-states";
+import { intersectRanges, readBodyBatchProof } from "../body-update-coverage";
+import {
+  ArrivedEdits,
+  NO_SESSION_RECORDS,
+  type SessionRecords,
+  type UnansweredDeletes,
+} from "../session-records";
+import { ServedBody } from "./served-body";
+import { statePlacing } from "./own-body-edits";
 import { BodyCarrySourceReader } from "./body-carry-source-reader";
 import {
   AcknowledgedBodyCutReader,
@@ -33,19 +41,9 @@ import {
   type Schema,
 } from "@tiptap/pm/model";
 import { artifactBodyFragmentName } from "@traycer/protocol/persistence/epic/artifacts";
-import {
-  applyCanvasJson,
-  canvasLayoutBoardsKey,
-  canvasLayoutNotesKey,
-  canvasLayoutPagesKey,
-  canvasLayoutRootKey,
-  type CanvasJsonV1,
-  openCanvasLayout,
-  projectCanvasJson,
-  readCanvasLayout,
-} from "@traycer/protocol/persistence/epic/canvas-layout";
 import * as Y from "yjs";
 import type {
+  ArtifactBodyReplaySource,
   BodyTarget,
   CutId,
   OwedSource,
@@ -55,19 +53,40 @@ import type {
   OwedRendererEdit,
   StagedBodySettlement,
 } from "./named-body-obligations";
-import type { ArtifactBodyReplaySource } from "../artifact-room-tier";
 
 type ArtifactBodyReplayPlacement =
   | { readonly kind: "placed"; readonly update: Uint8Array | null }
   | { readonly kind: "unplaced" };
 
-function canvasReplayRoots(artifactId: string): string[] {
-  return [
-    canvasLayoutRootKey(artifactId),
-    canvasLayoutPagesKey(artifactId),
-    canvasLayoutBoardsKey(artifactId),
-    canvasLayoutNotesKey(artifactId),
-  ];
+/** Reads `update` into `doc`, without what the writer typed and took back. */
+function readWithout(
+  doc: Y.Doc,
+  update: Uint8Array,
+  unanswered: UnansweredDeletes | undefined,
+): void {
+  const takenBack = unanswered?.takenBack;
+  if (!takenBack?.clients.size) {
+    Y.applyUpdate(doc, update);
+    return;
+  }
+  const whole = new Y.Doc({ gc: false });
+  try {
+    Y.applyUpdate(whole, update);
+    const { sv, ds } = Y.snapshot(whole);
+    const gone = Y.createDeleteSet();
+    for (const [client, ranges] of takenBack.clients) {
+      const there = [{ clock: 0, len: sv.get(client) ?? 0 }];
+      const deleted = intersectRanges(ranges, there);
+      if (deleted.length > 0) gone.clients.set(client, deleted);
+    }
+    Y.createDocFromSnapshot(
+      whole,
+      Y.createSnapshot(Y.mergeDeleteSets([ds, gone]), sv),
+      doc,
+    );
+  } finally {
+    whole.destroy();
+  }
 }
 
 /** Stage a new-lineage edit without rebroadcasting old-lineage update bytes. */
@@ -77,12 +96,13 @@ export function stageArtifactBodyReplay(
   source: ArtifactBodyReplaySource,
   replay: readonly Uint8Array[] | BodyReplayBlocks,
 ): ArtifactBodyReplayPlacement {
+  const unanswered = "translated" in replay ? replay.unanswered : undefined;
   const base = new Y.Doc();
   const local = new Y.Doc();
   try {
     try {
-      Y.applyUpdate(base, source.baseUpdate);
-      Y.applyUpdate(local, source.localUpdate);
+      readWithout(base, source.baseUpdate, unanswered);
+      readWithout(local, source.localUpdate, unanswered);
       if (!("translated" in replay))
         for (const update of replay) Y.applyUpdate(local, update);
     } catch {
@@ -90,12 +110,10 @@ export function stageArtifactBodyReplay(
     }
     if (![base, local, fresh].every(hasCompleteHistory))
       return { kind: "unplaced" };
-    const layoutRoots = canvasReplayRoots(artifactId);
     const bodyName = artifactBodyFragmentName(artifactId);
-    const knownRoots = new Set([bodyName, ...layoutRoots]);
     if (
       [...base.share.keys(), ...local.share.keys()].some(
-        (key) => !knownRoots.has(key),
+        (key) => key !== bodyName,
       )
     ) {
       return { kind: "unplaced" };
@@ -125,25 +143,6 @@ export function stageArtifactBodyReplay(
     fresh.on("update", record);
     try {
       applyMarkdown?.();
-      if (
-        layoutRoots.some((key) => base.share.has(key) || local.share.has(key))
-      ) {
-        const previous = projectCanvasJson(
-          readCanvasLayout(openCanvasLayout(base, artifactId)),
-        );
-        const edited = projectCanvasJson(
-          readCanvasLayout(openCanvasLayout(local, artifactId)),
-        );
-        const destination = openCanvasLayout(fresh, artifactId);
-        const seed = projectCanvasJson(readCanvasLayout(destination));
-        const merged = mergeCanvasReplayOrder(previous, edited, seed);
-        fresh.transact(() => {
-          applyCanvasJson(destination, merged, {
-            baseline: previous,
-            protectedBoardPaths: [],
-          });
-        });
-      }
     } finally {
       fresh.off("update", record);
     }
@@ -253,7 +252,8 @@ function stageSingleCut(
   owner: {
     raw: Uint8Array | undefined;
     binding: string | undefined;
-    held: HeldPlacement;
+    served: ServedBody;
+    unanswered: UnansweredDeletes | undefined;
   },
 ) {
   if (input.work === null) {
@@ -278,13 +278,76 @@ function stageSingleCut(
   return placed;
 }
 
+interface BodyObligation extends BodyPlacementInput {
+  readonly authority?: Y.Snapshot | null;
+  readonly records?: SessionRecords | undefined;
+  /** The server refused what was last placed on this document. */
+  readonly refused?: boolean | undefined;
+  /** The position the server named for the copy `fresh` was read from. */
+  readonly publishedSeq?: number | undefined;
+  readonly sources: readonly OwedSource[];
+  readonly edits: readonly OwedRendererEdit[];
+}
+
+/** What the records and the document itself say of the edits owed to it. */
+function readArrivedEdits(
+  { records, target, sources, edits, work }: BodyObligation,
+  refused: readonly RefusedEdit[],
+  head: Y.Snapshot,
+  updateOf: (source: OwedSource) => Uint8Array,
+): ArrivedEdits {
+  const arrived = new ArrivedEdits(records ?? NO_SESSION_RECORDS, {
+    docGuid: target.docGuid,
+    holds: head,
+  });
+  for (const source of sources)
+    arrived.hold(source, () => readBodyBatchProof(updateOf(source)));
+  for (const { source, raw } of refused)
+    arrived.hold(source, () => readBodyBatchProof(authoredUpdate(source, raw)));
+  for (const { source, sequence, update, cut } of edits)
+    arrived.hold(
+      {
+        sourceDocGuid: source.docGuid,
+        restored: cut?.readHeld?.()?.basis.restored,
+        includedLocalSequence: sequence,
+        get localUpdate() {
+          return cut?.capture()?.localUpdate;
+        },
+      },
+      () => readBodyBatchProof(update),
+    );
+  work?.holdPlaced(arrived);
+  return arrived;
+}
+
+/** The edits of a refused placing that `head` does not hold. */
+function takeRefusedEdits(
+  { refused, work, target }: BodyObligation,
+  head: Y.Snapshot,
+): readonly RefusedEdit[] {
+  if (refused !== true || work === null) return [];
+  work.refusePlaced(target.docGuid, head);
+  return work.refusedEdits(target.docGuid);
+}
+
+/** What goes with `update` about the edits it places, once they are in `fresh`. */
+function statementOf(
+  { work, fresh, target, publishedSeq, records }: BodyObligation,
+  update: Uint8Array,
+): Pick<ReplayCompletion, "placed"> {
+  if (update.byteLength === 0 || work === null) return {};
+  const placed = statePlacing(publishedSeq, () =>
+    work.readPlaced(fresh, target.docGuid, {
+      records: records ?? NO_SESSION_RECORDS,
+      attempt: undefined,
+    }),
+  );
+  return placed === undefined ? {} : { placed };
+}
+
 /** Place the immutable lineage cuts in authorship order in one detached seed. */
 export function stageBodyObligation(
-  input: BodyPlacementInput & {
-    readonly authority?: Y.Snapshot | null;
-    readonly sources: readonly OwedSource[];
-    readonly edits: readonly OwedRendererEdit[];
-  },
+  input: BodyObligation,
 ): StagedBodySettlement | null {
   const { fresh, target, sources, edits, previous } = input;
   assertCompleteReplayHistory(fresh);
@@ -327,26 +390,25 @@ export function stageBodyObligation(
     };
   };
   const head = Y.snapshot(fresh);
-  const states = new HeldBodyStates(readHeldBlockKeys(input.key), {
-    authority: head,
-    start: head,
-  });
-  states.extend(
-    ordered.map((item) =>
-      "source" in item
-        ? () => replaySource(item.source).replay
-        : () =>
-            item.edit.cut === undefined ? null : cuts.captureCut(item.edit.cut),
-    ),
+  const served = new ServedBody({ authority: head, start: head });
+  const refused = takeRefusedEdits(input, head);
+  const arrived = readArrivedEdits(input, refused, head, (source) =>
+    authoredUpdate(replaySource(source).replay, undefined),
   );
-  function placeSource(source: OwedSource, index: number): boolean {
+  function placeSource(source: OwedSource): boolean {
     const { tail, prior, frames, replay } = replaySource(source);
-    const staged = stageSingleCut(input, replay, sourcePass, {
-      raw:
-        frames.length === 0 && prior === null ? source.workerUpdate : undefined,
-      binding: input.binding,
-      held: { states, index },
-    });
+    const raw =
+      frames.length === 0 && prior === null ? source.workerUpdate : undefined;
+    const hasArrived =
+      input.work?.hasArrived(input.binding, replay, raw, arrived) === true;
+    const wrote =
+      !hasArrived &&
+      stageSingleCut(input, replay, sourcePass, {
+        raw,
+        binding: input.binding,
+        served,
+        unanswered: arrived.unansweredDeletes(source.sourceDocGuid),
+      }).wrote;
     for (const [index, edit] of tail.entries()) {
       rendererUpdates.push({
         cutId: source.cutId,
@@ -355,9 +417,23 @@ export function stageBodyObligation(
         ...(index === 0 && prior !== null ? { basisUpdate: prior } : {}),
       });
     }
-    return staged.wrote;
+    return wrote;
   }
-  function placeEdit(edit: OwedRendererEdit, index: number): void {
+  /** What was typed since a refused placing was typed on the edits in it. */
+  function placeRefused(): void {
+    for (const { binding, source, raw } of refused) {
+      if (input.work?.hasArrived(binding, source, raw, arrived) === true)
+        continue;
+      const staged = stageSingleCut(input, source, editPass, {
+        raw,
+        binding,
+        served,
+        unanswered: arrived.unansweredDeletes(source.sourceDocGuid),
+      });
+      editsPlaced.wrote ||= staged.wrote;
+    }
+  }
+  function placeEdit(edit: OwedRendererEdit): void {
     if (edit.cut === undefined) {
       staging.discardCandidate();
       Y.applyUpdate(fresh, edit.update);
@@ -367,19 +443,24 @@ export function stageBodyObligation(
     const capture = cuts.captureCut(edit.cut);
     if (capture === null || input.work === null)
       throw new Error("The renderer's body edit is no longer owed");
+    const { binding } = edit.cut;
+    input.work.noteTyped(binding, capture, edit.update);
+    if (input.work.hasArrived(binding, capture, edit.update, arrived)) return;
     if (capture instanceof SequentialRendererCut) read.inspect([capture]);
     const staged = stageSingleCut(input, capture, editPass, {
       raw: edit.update,
-      binding: edit.cut.binding,
-      held: { states, index },
+      binding,
+      served,
+      unanswered: arrived.unansweredDeletes(edit.source.docGuid),
     });
     editsPlaced.wrote ||= staged.wrote;
   }
   try {
-    for (const [index, item] of ordered.entries()) {
+    placeRefused();
+    for (const item of ordered) {
       if ("source" in item)
-        wroteSource = placeSource(item.source, index) || wroteSource;
-      else placeEdit(item.edit, index);
+        wroteSource = placeSource(item.source) || wroteSource;
+      else placeEdit(item.edit);
     }
   } finally {
     staging.discardCandidate();
@@ -402,6 +483,7 @@ export function stageBodyObligation(
   const completion: ReplayCompletion = {
     id: crypto.randomUUID(),
     target,
+    ...statementOf(input, update),
     sources: sources.map((source) => ({
       cutId: source.cutId,
       throughLocalSequence: source.includedLocalSequence,
@@ -423,133 +505,6 @@ export function stageBodyObligation(
           },
   };
   return { update, completion };
-}
-
-function mergeCanvasReplayOrder(
-  base: CanvasJsonV1,
-  local: CanvasJsonV1,
-  seed: CanvasJsonV1,
-): CanvasJsonV1 {
-  const pageOrder = replayOrder(pageIds(base), pageIds(local), pageIds(seed));
-  const boardOrder = replayOrder(
-    base.order ?? [],
-    local.order ?? [],
-    seed.order ?? [],
-  );
-  if (pageOrder === undefined && boardOrder === undefined) return local;
-
-  const pagesById = new Map(
-    [...(seed.pages ?? []), ...(local.pages ?? [])].map((page) => [
-      page.id,
-      page,
-    ]),
-  );
-  return {
-    ...local,
-    pages:
-      pageOrder === undefined
-        ? local.pages
-        : pageOrder.flatMap((id) => {
-            const page = pagesById.get(id);
-            return page === undefined ? [] : [page];
-          }),
-    order: boardOrder ?? local.order,
-  };
-}
-
-function pageIds(canvas: CanvasJsonV1): string[] {
-  return (canvas.pages ?? []).flatMap(({ id }) =>
-    id === undefined ? [] : [id],
-  );
-}
-
-function replayOrder(
-  base: readonly string[],
-  local: readonly string[],
-  seed: readonly string[],
-): string[] | undefined {
-  if (
-    local.length === base.length &&
-    local.every((id, index) => id === base[index])
-  ) {
-    return undefined;
-  }
-
-  const baseIds = new Set(base);
-  const localIds = new Set(local);
-  const current = seed.filter((id) => !baseIds.has(id) || localIds.has(id));
-  const seeded = new Set(current);
-  const shared = base.filter((id) => localIds.has(id) && seeded.has(id));
-  const ranks = new Map(shared.map((id, index) => [id, index]));
-  const order = sharedSeedOrder(
-    shared,
-    local.filter((id) => ranks.has(id)),
-    current.filter((id) => ranks.has(id)),
-    ranks,
-  );
-  let next = 0;
-  const placed = current.map((id) => (ranks.has(id) ? order[next++] : id));
-  return insertAlongsideLocalAnchors(local, placed, seeded);
-}
-
-function insertAlongsideLocalAnchors(
-  local: readonly string[],
-  placed: readonly string[],
-  seeded: ReadonlySet<string>,
-): string[] {
-  const after = new Map<string, string[]>();
-  const leading: string[] = [];
-  let additions = leading;
-  for (const id of local) {
-    if (seeded.has(id)) {
-      additions = [];
-      after.set(id, additions);
-    } else {
-      // Include seed-deleted IDs as candidates. Field reconciliation decides
-      // whether a locally changed record earns restoration.
-      additions.push(id);
-    }
-  }
-
-  const firstAnchor = local.find((id) => seeded.has(id));
-  const order = firstAnchor === undefined ? [...leading] : [];
-  for (const id of placed) {
-    if (id === firstAnchor) {
-      for (const addition of leading) order.push(addition);
-    }
-    order.push(id);
-    for (const addition of after.get(id) ?? []) order.push(addition);
-  }
-  return order;
-}
-
-function sharedSeedOrder(
-  base: readonly string[],
-  local: readonly string[],
-  seed: readonly string[],
-  ranks: ReadonlyMap<string, number>,
-): string[] {
-  const order: string[] = [];
-  let start = 0;
-  let localEnd = -1;
-  let seedEnd = -1;
-  let localChanged = false;
-
-  // A common boundary closes a span once both orders have emitted all IDs
-  // through that base position. Overlapping reorder spans therefore close
-  // together and take the later local order. Seed-only spans keep seed order.
-  for (let index = 0; index < base.length; index++) {
-    localEnd = Math.max(localEnd, ranks.get(local[index]) ?? index);
-    seedEnd = Math.max(seedEnd, ranks.get(seed[index]) ?? index);
-    localChanged ||= local[index] !== base[index];
-    if (localEnd !== index || seedEnd !== index) continue;
-    const chosen = localChanged ? local : seed;
-    for (let offset = start; offset <= index; offset++)
-      order.push(chosen[offset]);
-    start = index + 1;
-    localChanged = false;
-  }
-  return order;
 }
 
 function hasCompleteHistory(doc: Y.Doc): boolean {
@@ -651,18 +606,8 @@ function readReplayBody(
   }
 }
 
-/** The writer's body blocks as placement compares them, for a staging pass. */
-export function readHeldBlockKeys(artifactId: string): ReadBlockKeys {
-  const bodyName = artifactBodyFragmentName(artifactId);
-  return (doc) => {
-    if (!hasCompleteHistory(doc) || !doc.share.has(bodyName)) return null;
-    const body = readReplayBody(doc, bodyName, artifactReplaySchema);
-    return body === null ? null : bodyBlockKeys(body);
-  };
-}
-
-// This proof is deliberately limited to pure Markdown. Any canvas or other
-// root may carry work outside the body fragment and uses ordinary staging.
+// This proof is deliberately limited to pure Markdown. Any other root may
+// carry work outside the body fragment and uses ordinary staging.
 // A proof's body is read with `artifactProofSchema`: it holds what the host
 // keeps of the body, and only that is compared.
 export interface MarkdownBodyProof {
@@ -686,7 +631,6 @@ export function readMarkdownBodyProof(
 
 export interface ArtifactBodyReplayProof {
   readonly body: ProseMirrorNode | null;
-  readonly canvas: CanvasJsonV1 | null;
   readonly snapshot: Y.Snapshot;
 }
 
@@ -694,23 +638,11 @@ export function readArtifactBodyReplayProof(
   doc: Y.Doc,
   artifactId: string,
 ): ArtifactBodyReplayProof | null {
+  // Without its beginning a history may name no root either.
   if (!hasCompleteHistory(doc)) return null;
-  const bodyName = artifactBodyFragmentName(artifactId);
-  if (doc.share.size === 1 && doc.share.has(bodyName)) {
-    const markdown = readMarkdownBodyProof(doc, bodyName);
-    return markdown === null ? null : { ...markdown, canvas: null };
-  }
-  const layoutRoots = canvasReplayRoots(artifactId);
-  const knownRoots = new Set([bodyName, ...layoutRoots]);
-  if ([...doc.share.keys()].some((key) => !knownRoots.has(key))) return null;
-  const body = doc.share.has(bodyName)
-    ? readReplayBody(doc, bodyName, artifactProofSchema)
-    : undefined;
-  if (body === null) return null;
-  const canvas = layoutRoots.some((key) => doc.share.has(key))
-    ? projectCanvasJson(readCanvasLayout(openCanvasLayout(doc, artifactId)))
-    : null;
-  return { body: body?.doc ?? null, canvas, snapshot: Y.snapshot(doc) };
+  // A body nothing has written to yet has no root at all.
+  if (doc.share.size === 0) return { body: null, snapshot: Y.snapshot(doc) };
+  return readMarkdownBodyProof(doc, artifactBodyFragmentName(artifactId));
 }
 
 // An empty source fragment has no child ID. Reuse the binding's existing
@@ -764,8 +696,8 @@ function prepareMarkdownPlacement({
     if (seed === null) return null;
     const placement = placeAuthoredBodyChanges(original, edited, seed, {
       previous: blocks?.previous,
-      later: blocks?.later,
       served: blocks?.served,
+      unanswered: blocks?.unanswered,
     });
     shadow.transact(() => {
       writeBodyChildren(

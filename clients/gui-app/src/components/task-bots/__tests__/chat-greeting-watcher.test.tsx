@@ -1,6 +1,9 @@
 import { act, cleanup, render } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { ChatRecordSummaryV17 } from "@traycer/protocol/host/epic/chat-records";
+import type {
+  ChatRecordWatermark,
+  CompatibleChatRecordSummary,
+} from "@traycer/protocol/host/epic/chat-records";
 import { ChatGreetingWatcher } from "@/components/task-bots/chat-greeting-watcher";
 import { SnapshotLoadingContext } from "@/components/epic-canvas/snapshots/snapshot-loading-context-value";
 import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
@@ -10,6 +13,7 @@ import {
   recordChatGreeting,
 } from "@/stores/task-bots/chat-greeting-store";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
+import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import {
   openStoreForTest,
   type OpenedStoreForTest,
@@ -18,7 +22,13 @@ import {
 const TASK_ID = "task-greeting";
 const GRACE_MS = 10 * 60_000;
 
-function record(chatId: string): ChatRecordSummaryV17 {
+/** What a stream row always states and a list row may leave out. */
+type StatedOnStream = {
+  readonly ownerEpoch: ChatRecordWatermark;
+  readonly publicId: null;
+};
+
+function record(chatId: string): CompatibleChatRecordSummary & StatedOnStream {
   return {
     chatId,
     ownerUserId: "user-a",
@@ -32,6 +42,8 @@ function record(chatId: string): ChatRecordSummaryV17 {
     archivedAt: null,
     runSettingsSummary: "claude",
     revision: 1,
+    ownerEpoch: 0,
+    publicId: null,
     visibility: "private",
     origin: "own",
     docResident: false,
@@ -51,7 +63,6 @@ function greet(chatId: string): void {
     script: "bot",
     mode: "fixed",
     at: Date.now(),
-    opensInTabId: null,
   });
 }
 
@@ -61,7 +72,7 @@ function mountWatcher(): void {
       <SnapshotLoadingContext.Provider
         value={{ snapshotLoaded: true, snapshotFetchError: null }}
       >
-        <ChatGreetingWatcher epicId={TASK_ID} tabId="tab-1" />
+        <ChatGreetingWatcher epicId={TASK_ID} />
       </SnapshotLoadingContext.Provider>
     </EpicSessionContext.Provider>,
   );
@@ -78,17 +89,7 @@ beforeEach(() => {
   session = openStoreForTest({
     epicId: TASK_ID,
     userId: null,
-    factories: {
-      streamClientFactory: () => ({
-        applyUpdate: () => undefined,
-        awareness: () => undefined,
-        applyArtifactRoomUpdate: () => undefined,
-        artifactRoomAwareness: () => undefined,
-        retryMigration: () => undefined,
-        close: () => undefined,
-      }),
-      laneSelection: null,
-    },
+    factories: silentLaneFactories(),
     writeCommand: null,
   });
   for (const chatId of CHAT_IDS) {
@@ -141,11 +142,13 @@ describe("ChatGreetingWatcher forgetting the greeting of a removed chat", () => 
       expect(readChatGreeting("late-chat")).not.toBeNull();
 
       act(() => {
-        session.store.getState().applyChatRecordDelta({
-          kind: "upsert",
-          epicId: TASK_ID,
-          record: { ...record("held-chat"), title: "Renamed", revision: 2 },
-        });
+        session.store.getState().applyChatRecordDeltas([
+          {
+            kind: "upsert",
+            epicId: TASK_ID,
+            record: { ...record("held-chat"), title: "Renamed", revision: 2 },
+          },
+        ]);
       });
       expect(session.store.getState().chats.byId["held-chat"].title).toBe(
         "Renamed",
@@ -175,7 +178,11 @@ describe("ChatGreetingWatcher forgetting the greeting of a removed chat", () => 
       greet("late-chat");
       vi.setSystemTime(now);
 
-      holdFacts({ chatRetractions: { "never-held": "deleted" } });
+      holdFacts({
+        chatRetractions: {
+          "never-held": { "host-1": { "user-a": "deleted" } },
+        },
+      });
 
       expect(readChatGreeting("late-chat")).not.toBeNull();
     });
@@ -207,7 +214,9 @@ describe("ChatGreetingWatcher forgetting the greeting of a removed chat", () => 
       greet("late-chat");
       vi.setSystemTime(now);
 
-      holdFacts({ chatRetractions: { "late-chat": "deleted" } });
+      holdFacts({
+        chatRetractions: { "late-chat": { "host-1": { "user-a": "deleted" } } },
+      });
       expect(readChatGreeting("late-chat")).not.toBeNull();
 
       holdFacts({ absentIds: new Set(["late-chat"]) });
@@ -226,7 +235,11 @@ describe("ChatGreetingWatcher forgetting the greeting of a removed chat", () => 
       expect(readChatGreeting("late-chat")).not.toBeNull();
       vi.setSystemTime(Date.now() + GRACE_MS + 1);
 
-      holdFacts({ chatRetractions: { "unrelated-chat": "deleted" } });
+      holdFacts({
+        chatRetractions: {
+          "unrelated-chat": { "host-1": { "user-a": "deleted" } },
+        },
+      });
       expect(readChatGreeting("late-chat")).not.toBeNull();
 
       holdFacts({ absentIds: new Set(["late-chat", "another-chat"]) });

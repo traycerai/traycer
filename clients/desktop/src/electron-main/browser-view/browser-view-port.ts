@@ -1,4 +1,10 @@
-import type { BrowserWindowConstructorOptions, WebContents } from "electron";
+import type {
+  BrowserWindowConstructorOptions,
+  KeyboardInputEvent,
+  MouseInputEvent,
+  WebContents,
+  WebFrameMain,
+} from "electron";
 import type {
   BrowserCdpCommand,
   BrowserCdpTarget,
@@ -132,6 +138,8 @@ export interface BrowserViewOrphanTabRelease extends BrowserViewNativeTabKey {
 export interface BrowserViewElectronTabCdpDispatch extends BrowserViewNativeTabCapability {
   readonly target: BrowserCdpTarget;
   readonly command: BrowserCdpCommand;
+  /** Whether its host sends two fingers that move together in one step. */
+  readonly sendsFingerPairs: boolean;
   /**
    * For an input command: why it may no longer be sent, or `null`. Read in
    * the same step that sends it, after every wait before that.
@@ -309,17 +317,29 @@ export interface BrowserViewFocusedFrame extends BrowserViewFrame {
   isDestroyed(): boolean;
 }
 
+export interface BrowserViewZoomLockTarget {
+  setVisualZoomLevelLimits(
+    minimumLevel: number,
+    maximumLevel: number,
+  ): Promise<void>;
+}
+
 export interface BrowserViewWebContents {
   readonly id: number;
   readonly session: BrowserStorageSession;
   readonly debugger: BrowserViewDebugger;
   /** Set only while this guest holds its window's keyboard focus. */
   readonly focusedFrame: BrowserViewFocusedFrame | null;
+  readonly mainFrame?: WebFrameMain | null;
+  /** The page of the window that shows this guest. */
+  readonly hostWebContents?: object | null;
   readonly navigationHistory: BrowserViewNavigationHistory | undefined;
   /** Whether a key the page leaves runs the window's menu items: Electron's. */
   setIgnoreMenuShortcuts(ignore: boolean): void;
   loadURL(url: string): Promise<unknown>;
   executeJavaScript(script: string, userGesture: boolean): Promise<unknown>;
+  /** Sends an event to the page itself, never to a page embedded in it. */
+  sendInputEvent(input: MouseInputEvent | KeyboardInputEvent): void;
   /** Runs in a world of its own: page scripts cannot see or replace its globals. */
   executeJavaScriptInIsolatedWorld(
     worldId: number,
@@ -343,6 +363,11 @@ export interface BrowserViewWebContents {
   stopFindInPage(action: "clearSelection"): void;
   getZoomFactor(): number;
   setZoomFactor(factor: number): void;
+  setVisualZoomLevelLimits(
+    minimumLevel: number,
+    maximumLevel: number,
+  ): Promise<void>;
+  invalidate(): void;
   setBackgroundThrottling(allowed: boolean): void;
   setDevToolsWebContents(webContents: BrowserViewDevToolsWebContents): void;
   openDevTools(options: BrowserViewOpenDevToolsOptions): void;

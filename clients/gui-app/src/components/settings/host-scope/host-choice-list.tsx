@@ -1,5 +1,4 @@
 import {
-  useEffect,
   useId,
   useLayoutEffect,
   useMemo,
@@ -23,6 +22,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Command, CommandInput } from "@/components/ui/command";
 import { isCoarsePointer } from "@/hooks/ui/use-coarse-pointer";
+import { useOwnEscapeKey } from "@/hooks/ui/use-own-escape-key";
 import { listNavigationKey } from "@/lib/keybindings/list-navigation-key";
 import { cn } from "@/lib/utils";
 import { HostChoiceFilters } from "./host-choice-filters";
@@ -53,6 +53,11 @@ interface HostChoiceListProps {
   readonly renderAction?: (choice: HostChoice) => ReactNode;
   readonly getRowDetails?: (choice: HostChoice) => string | null;
   readonly footer: ReactNode;
+  /**
+   * The picker's refresh button, which re-reads what this list shows; `null`
+   * when it has none to offer.
+   */
+  readonly refreshControl: ReactNode;
 }
 
 function DefaultHostContent({
@@ -207,12 +212,15 @@ function HostChoiceHeading(props: {
   readonly expanded: boolean;
   readonly countLabel: string;
   readonly onBack: () => void;
+  /** Close and refresh sit at the header's end: it keeps clear of them. */
+  readonly hasRefresh: boolean;
 }): ReactNode {
   if (!props.heading && !props.expanded) return null;
   return (
     <div
       className={cn(
-        "flex shrink-0 items-center gap-1 py-1.5 pe-9",
+        props.heading && props.hasRefresh ? "pe-16" : "pe-9",
+        "flex shrink-0 items-center gap-1 py-1.5",
         // The title, or the back arrow's glyph, starts on the rows' icon column.
         props.expanded ? "ps-1.75" : "ps-3",
       )}
@@ -241,6 +249,50 @@ function HostChoiceHeading(props: {
           {props.countLabel}
         </span>
       ) : null}
+    </div>
+  );
+}
+
+/**
+ * The refresh button and Close, last in the document so the popover opens on
+ * the search field. With a header they sit at its end; without one the button
+ * has a row of its own above the list, never over the search or a row.
+ */
+function HostChoiceEndControls(props: {
+  readonly heading: string;
+  readonly expanded: boolean;
+  readonly refreshControl: ReactNode;
+  readonly onDismiss: () => void;
+}): ReactNode {
+  const close = props.heading ? (
+    <Button
+      type="button"
+      aria-label="Close picker"
+      variant="ghost"
+      size="icon-xs"
+      onClick={props.onDismiss}
+    >
+      <X aria-hidden />
+    </Button>
+  ) : null;
+  if (props.refreshControl === null && close === null) return null;
+  if (props.heading || props.expanded) {
+    return (
+      <div
+        data-slot="host-choice-end-controls"
+        className="absolute end-1 top-1 flex items-center gap-1"
+      >
+        {props.refreshControl}
+        {close}
+      </div>
+    );
+  }
+  return (
+    <div
+      data-slot="host-choice-refresh"
+      className="order-first flex shrink-0 justify-end px-1 pt-1"
+    >
+      {props.refreshControl}
     </div>
   );
 }
@@ -388,25 +440,7 @@ export function HostChoiceList(props: HostChoiceListProps): ReactNode {
     }
   });
 
-  useEffect(() => {
-    // Radix dismisses on document capture, before the list's React key handler.
-    // An overlay portalled out of this list keeps its own Escape.
-    const node = root.current;
-    const view = node?.ownerDocument.defaultView;
-    if (!node || !view) return;
-    const protectEscape = (event: globalThis.KeyboardEvent): void => {
-      if (
-        event.key !== "Escape" ||
-        !(event.target instanceof Node) ||
-        !node.contains(event.target)
-      )
-        return;
-      if (event.isComposing) event.stopPropagation();
-      else event.preventDefault();
-    };
-    view.addEventListener("keydown", protectEscape, true);
-    return () => view.removeEventListener("keydown", protectEscape, true);
-  }, []);
+  useOwnEscapeKey(root);
 
   function changeSearch(value: string): void {
     info.dismiss();
@@ -530,6 +564,7 @@ export function HostChoiceList(props: HostChoiceListProps): ReactNode {
           expanded={expanded}
           countLabel={countLabel}
           onBack={() => resetFilters(false)}
+          hasRefresh={props.refreshControl !== null}
         />
         {showSearch ? (
           <CommandInput
@@ -684,18 +719,12 @@ export function HostChoiceList(props: HostChoiceListProps): ReactNode {
             </HostChoiceFooterCardContext>
           </div>
         )}
-        {props.heading ? (
-          <Button
-            type="button"
-            aria-label="Close picker"
-            variant="ghost"
-            size="icon-xs"
-            className="absolute end-1 top-1"
-            onClick={props.onDismiss}
-          >
-            <X aria-hidden />
-          </Button>
-        ) : null}
+        <HostChoiceEndControls
+          heading={props.heading}
+          expanded={expanded}
+          refreshControl={props.refreshControl}
+          onDismiss={props.onDismiss}
+        />
       </div>
     </Command>
   );

@@ -322,14 +322,18 @@ export function listedRefRow(row: {
   readonly ownerUserId: string;
   readonly publicId: string | null;
   readonly title: string;
+  /** The harness the row lists; none when the row names no harness. */
+  readonly runSettingsSummary?: string | null | undefined;
 }): ChatRecordRefRow {
   return {
     chatId: row.chatId,
     ownerUserId: row.ownerUserId,
     originHostId: HOST_ID,
+    ownerEpoch: 0,
     title: row.title,
     publicId: row.publicId,
     pendingMove: false,
+    runSettingsSummary: row.runSettingsSummary ?? null,
   };
 }
 
@@ -370,5 +374,7 @@ export function streamedChatRecord(
     visibility: "private",
     origin: "own",
     pendingMove: false,
+    publicId: null,
+    ownerEpoch: 0,
   };
 }

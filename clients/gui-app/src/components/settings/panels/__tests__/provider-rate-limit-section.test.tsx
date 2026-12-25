@@ -1,4 +1,5 @@
 import type { ProviderRateLimits as ProviderRateLimitSnapshot } from "@traycer/protocol/host";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
   cleanup,
@@ -196,21 +197,34 @@ describe("ProviderRateLimitForProvider", () => {
     useLayoutStore.setState(useLayoutStore.getInitialState(), true);
   });
 
-  it("renders the embedded variant as an integrated section without a nested card border", () => {
+  it("renders the embedded variant as an integrated section with its Refresh usage limits control", () => {
     const { container } = render(
       <EmbeddedProviderRateLimitForProvider
+        manualRefresh
         providerId="codex"
         profileId="work-profile"
         usageUpdatedAt={123}
+        canResetCredit
         fetchEligible
       />,
     );
 
     expect(container.firstElementChild?.className).toContain("border-t");
     expect(container.firstElementChild?.className).not.toContain("rounded-lg");
-    expect(
-      screen.queryByRole("button", { name: "Refresh usage limits" }),
-    ).toBeNull();
+    const refreshButton = screen.getByRole("button", {
+      name: "Refresh usage limits",
+    });
+    expect(refreshButton).toBeTruthy();
+    fireEvent.click(refreshButton);
+    expect(mocks.fetchProviderRateLimits).toHaveBeenCalledWith(
+      mocks.fetchScope,
+      {
+        providerId: "codex",
+        accountContext: DEFAULT_ACCOUNT_CONTEXT,
+        profileId: "work-profile",
+      },
+      { force: true },
+    );
     expect(mocks.refreshOnMount).toHaveBeenCalledWith({
       providerId: "codex",
       profileId: "work-profile",
@@ -227,6 +241,7 @@ describe("ProviderRateLimitForProvider", () => {
         providerId="traycer"
         profileId={null}
         usageUpdatedAt={null}
+        canResetCredit
         fetchEligible
       />,
     );
@@ -241,6 +256,7 @@ describe("ProviderRateLimitForProvider", () => {
         providerId="claude-code"
         profileId={null}
         usageUpdatedAt={null}
+        canResetCredit
         fetchEligible
       />,
     );
@@ -266,13 +282,14 @@ describe("ProviderRateLimitForProvider", () => {
           providerId="claude-code"
           profileId={null}
           usageUpdatedAt={null}
+          canResetCredit
           fetchEligible
         />
       </PersonalPageContext.Provider>,
     );
 
     expect(screen.getByText("Rate limits")).toBeTruthy();
-    expect(screen.getByText(/as reported by Studio/)).toBeTruthy();
+    expect(screen.queryByText(/as reported by/)).toBeNull();
     expect(screen.queryByText(/Use another host/)).toBeNull();
     expect(screen.queryByText("Usage limits")).toBeNull();
   });
@@ -284,6 +301,7 @@ describe("ProviderRateLimitForProvider", () => {
         providerId="claude-code"
         profileId="work-profile"
         usageUpdatedAt={Date.now() - 150_000}
+        canResetCredit
         fetchEligible
       />,
     );
@@ -303,6 +321,7 @@ describe("ProviderRateLimitForProvider", () => {
         providerId="claude-code"
         profileId="work-profile"
         usageUpdatedAt={Date.now() - 150_000}
+        canResetCredit
         fetchEligible
       />,
     );
@@ -318,6 +337,7 @@ describe("ProviderRateLimitForProvider", () => {
         providerId="claude-code"
         profileId="work-profile"
         usageUpdatedAt={updatedAt}
+        canResetCredit
         fetchEligible
       />,
     );
@@ -329,9 +349,11 @@ describe("ProviderRateLimitForProvider", () => {
   it("omits a host clause when the page carries no host name", () => {
     render(
       <EmbeddedProviderRateLimitForProvider
+        manualRefresh={false}
         providerId="codex"
         profileId={null}
         usageUpdatedAt={null}
+        canResetCredit
         fetchEligible
       />,
     );
@@ -340,12 +362,30 @@ describe("ProviderRateLimitForProvider", () => {
     expect(screen.queryByText(/as reported by/)).toBeNull();
   });
 
+  it("carries no Refresh of its own on a computer's own page", () => {
+    render(
+      <EmbeddedProviderRateLimitForProvider
+        manualRefresh={false}
+        providerId="codex"
+        profileId="work-profile"
+        usageUpdatedAt={123}
+        canResetCredit
+        fetchEligible
+      />,
+    );
+
+    expect(
+      screen.queryByRole("button", { name: "Refresh usage limits" }),
+    ).toBeNull();
+  });
+
   it("routes turn-completion refreshes through the current profile id", () => {
     render(
       <ProviderRateLimitForProvider
         providerId="codex"
         profileId="work-profile"
         usageUpdatedAt={null}
+        canResetCredit
         fetchEligible
       />,
     );
@@ -367,6 +407,7 @@ describe("ProviderRateLimitForProvider", () => {
         providerId="claude-code"
         profileId={null}
         usageUpdatedAt={null}
+        canResetCredit
         fetchEligible
       />,
     );
@@ -381,6 +422,7 @@ describe("ProviderRateLimitForProvider", () => {
         providerId="claude-code"
         profileId={null}
         usageUpdatedAt={null}
+        canResetCredit
         fetchEligible
       />,
     );
@@ -404,6 +446,7 @@ describe("ProviderRateLimitForProvider", () => {
         providerId="claude-code"
         profileId={null}
         usageUpdatedAt={null}
+        canResetCredit
         fetchEligible
       />,
     );
@@ -421,6 +464,7 @@ describe("ProviderRateLimitForProvider", () => {
         providerId="claude-code"
         profileId={null}
         usageUpdatedAt={null}
+        canResetCredit
         fetchEligible
       />,
     );
@@ -434,6 +478,7 @@ describe("ProviderRateLimitForProvider", () => {
         providerId="claude-code"
         profileId={null}
         usageUpdatedAt={null}
+        canResetCredit
         fetchEligible
       />,
     );
@@ -470,6 +515,7 @@ describe("ProviderRateLimitForProvider", () => {
         providerId="claude-code"
         profileId={null}
         usageUpdatedAt={null}
+        canResetCredit
         fetchEligible
       />,
     );
@@ -488,6 +534,7 @@ describe("ProviderRateLimitForProvider", () => {
         providerId="claude-code"
         profileId={null}
         usageUpdatedAt={null}
+        canResetCredit
         fetchEligible
       />,
     );
@@ -504,6 +551,7 @@ describe("ProviderRateLimitForProvider", () => {
         providerId="codex"
         profileId={null}
         usageUpdatedAt={null}
+        canResetCredit
         fetchEligible
       />,
     );
@@ -522,6 +570,7 @@ describe("ProviderRateLimitForProvider", () => {
         providerId="codex"
         profileId={null}
         usageUpdatedAt={null}
+        canResetCredit
         fetchEligible
       />,
     );
@@ -553,6 +602,7 @@ describe("ProviderRateLimitForProvider", () => {
         providerId="codex"
         profileId={null}
         usageUpdatedAt={null}
+        canResetCredit
         fetchEligible
       />,
     );
@@ -573,6 +623,7 @@ describe("ProviderRateLimitForProvider", () => {
         providerId="codex"
         profileId={null}
         usageUpdatedAt={null}
+        canResetCredit
         fetchEligible
       />,
     );
@@ -593,6 +644,7 @@ describe("ProviderRateLimitForProvider", () => {
         providerId="codex"
         profileId={null}
         usageUpdatedAt={null}
+        canResetCredit
         fetchEligible
       />,
     );
@@ -615,6 +667,7 @@ describe("ProviderRateLimitForProvider", () => {
         providerId="claude-code"
         profileId={null}
         usageUpdatedAt={null}
+        canResetCredit
         fetchEligible
       />,
     );
@@ -631,6 +684,7 @@ describe("ProviderRateLimitForProvider", () => {
         providerId="codex"
         profileId={null}
         usageUpdatedAt={null}
+        canResetCredit
         fetchEligible
       />,
     );
@@ -645,6 +699,7 @@ describe("ProviderRateLimitForProvider", () => {
         providerId="codex"
         profileId={null}
         usageUpdatedAt={null}
+        canResetCredit
         fetchEligible
       />,
     );
@@ -659,6 +714,7 @@ describe("ProviderRateLimitForProvider", () => {
         providerId="codex"
         profileId={null}
         usageUpdatedAt={null}
+        canResetCredit
         fetchEligible
       />,
     );
@@ -674,6 +730,7 @@ describe("ProviderRateLimitForProvider", () => {
         providerId="codex"
         profileId={null}
         usageUpdatedAt={null}
+        canResetCredit
         fetchEligible
       />,
     );
@@ -706,6 +763,7 @@ describe("ProviderRateLimitForProvider", () => {
         providerId="codex"
         profileId={null}
         usageUpdatedAt={null}
+        canResetCredit
         fetchEligible
       />,
     );
@@ -738,6 +796,7 @@ describe("ProviderRateLimitForProvider", () => {
         providerId="codex"
         profileId={null}
         usageUpdatedAt={null}
+        canResetCredit
         fetchEligible
       />,
     );
@@ -755,6 +814,7 @@ describe("ProviderRateLimitForProvider", () => {
         providerId="codex"
         profileId={null}
         usageUpdatedAt={null}
+        canResetCredit
         fetchEligible
       />,
     );
@@ -762,5 +822,83 @@ describe("ProviderRateLimitForProvider", () => {
     expect(
       screen.getByRole("button", { name: "Refresh usage limits" }),
     ).toHaveProperty("disabled", false);
+  });
+
+  it("withholds Codex reset-credit actions when canResetCredit is false on both wrappers", () => {
+    mocks.data = envelope({
+      ...CODEX_RATE_LIMITS,
+      resetCredits: { availableCount: 2, credits: null },
+    });
+    const queryClient = new QueryClient();
+    const view = render(
+      <QueryClientProvider client={queryClient}>
+        <EmbeddedProviderRateLimitForProvider
+          manualRefresh={false}
+          providerId="codex"
+          profileId="work-profile"
+          usageUpdatedAt={null}
+          canResetCredit={false}
+          fetchEligible
+        />
+      </QueryClientProvider>,
+    );
+    expect(screen.queryByRole("button", { name: "Use reset" })).toBeNull();
+
+    view.rerender(
+      <QueryClientProvider client={queryClient}>
+        <ProviderRateLimitForProvider
+          providerId="codex"
+          profileId="work-profile"
+          usageUpdatedAt={null}
+          canResetCredit={false}
+          fetchEligible
+        />
+      </QueryClientProvider>,
+    );
+    expect(screen.queryByRole("button", { name: "Use reset" })).toBeNull();
+
+    view.rerender(
+      <QueryClientProvider client={queryClient}>
+        <EmbeddedProviderRateLimitForProvider
+          manualRefresh={false}
+          providerId="codex"
+          profileId="work-profile"
+          usageUpdatedAt={null}
+          canResetCredit
+          fetchEligible
+        />
+      </QueryClientProvider>,
+    );
+    expect(screen.getByRole("button", { name: "Use reset" })).toBeTruthy();
+  });
+
+  it("renders the embedded card without PersonalPageContext hostName or reporting-host suffix", () => {
+    mocks.data = envelope(CODEX_RATE_LIMITS);
+    render(
+      <PersonalPageContext.Provider
+        value={{
+          section: "providers",
+          pick: PERSONAL_PICK,
+          state: { kind: "unknown" },
+          hostName: "Window Mac",
+          hostId: "host-window",
+          client: null,
+          notices: NO_NOTICES,
+        }}
+      >
+        <EmbeddedProviderRateLimitForProvider
+          manualRefresh
+          providerId="codex"
+          profileId="work-profile"
+          usageUpdatedAt={null}
+          canResetCredit
+          fetchEligible
+        />
+      </PersonalPageContext.Provider>,
+    );
+
+    expect(screen.getByText("Rate limits")).toBeTruthy();
+    expect(screen.queryByText(/as reported by/)).toBeNull();
+    expect(screen.queryByText(/Window Mac/)).toBeNull();
   });
 });

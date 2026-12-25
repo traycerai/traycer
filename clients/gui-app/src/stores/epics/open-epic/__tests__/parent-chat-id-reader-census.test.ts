@@ -1,0 +1,138 @@
+import { readFileSync, readdirSync } from "node:fs";
+import path from "node:path";
+import { describe, expect, it } from "vitest";
+
+/**
+ * This census protects the projection as the one place that splits a thread's
+ * raw stored parent (its origin) from its operational parent (its bot), and
+ * the session record's parent being read only where a thread is routed to its
+ * bot. It checks files and literal TS/TSX spellings: aliasing `state.chat`,
+ * non-TS/TSX files, other packages, and extra reads inside already-allowed
+ * files are outside the scan. The raw-field search also counts comments,
+ * declarations, and writes.
+ */
+const guiAppSrc = path.resolve(import.meta.dirname, "../../../..");
+
+type ParentReaderClass =
+  | "projection"
+  | "sync"
+  | "merge"
+  | "pending"
+  | "teammate"
+  | "exists-only"
+  | "privacy-ancestry"
+  | "task-move-plan"
+  | "worker-only"
+  | "lookup-ancestry"
+  | "routed";
+
+const classMeaning: Record<ParentReaderClass, string> = {
+  projection: "splits the raw origin from the operational parent",
+  sync: "copies the raw row into the cloud summary unchanged",
+  merge: "compares raw rows and keeps the stored parent",
+  pending: "carries the parent submitted by an in-flight creation",
+  teammate:
+    "reads a cloud row using its own facts: its classification, or its stored parent as its display origin",
+  "exists-only":
+    "checks parent existence; its raw-parent forest has no production caller and would group a thread under its origin, so normalize before reuse",
+  "privacy-ancestry":
+    "walks the cloud privacy hierarchy using parent only for non-thread descendants",
+  "task-move-plan":
+    "mirrors the server task-move plan's stored-parent tree selection",
+  "worker-only": "reads the parent only to place workers",
+  "lookup-ancestry":
+    "asks by id for a thread's bot and its stored parent alike, and places neither",
+  routed: "routes a thread fork under its bot; other chats use session parent",
+};
+const classGuide = Object.entries(classMeaning)
+  .map(([readerClass, meaning]) => `${readerClass}: ${meaning}`)
+  .join("; ");
+
+const expectedReaders: Record<string, ParentReaderClass> = {
+  "components/epic-canvas/renderers/chat-draft-tile.tsx": "pending",
+  "components/layout/tabs/side-strip/task-hover-card.tsx": "worker-only",
+  "components/task-bots/task-panel/cloud-chat-roles.ts": "teammate",
+  "components/task-bots/task-panel/teammate-task-chats.ts": "teammate",
+  "components/task-bots/use-task-chat-mark.ts": "exists-only",
+  "hooks/chats/use-epic-chat-records.ts": "sync",
+  "hooks/epic/use-epic-chat-mutations.ts": "pending",
+  "hooks/task-move/use-task-move-reads.ts": "task-move-plan",
+  "lib/chats/chat-privacy-hierarchy.ts": "privacy-ancestry",
+  "lib/chats/ensure-chats-held.ts": "lookup-ancestry",
+  "lib/chats/unified-chat-list.ts": "exists-only",
+  "lib/task-move/task-move-overview.ts": "task-move-plan",
+  "stores/epics/open-epic/pending-chat-creations.ts": "pending",
+  "stores/epics/open-epic/projection-helpers.ts": "projection",
+  "stores/epics/open-epic/runtime/chat-record-table.ts": "merge",
+  "stores/epics/open-epic/runtime/worker/epic-runtime-core-ports.ts": "pending",
+};
+
+const productionFiles = readdirSync(guiAppSrc, {
+  recursive: true,
+  encoding: "utf8",
+})
+  .filter((entry) => /\.tsx?$/.test(entry))
+  .filter((entry) => !entry.split(path.sep).includes("__tests__"))
+  .filter((entry) => !entry.split(path.sep).includes("test-support"))
+  .filter((entry) => !/\.test\.[^.]+$/.test(entry));
+
+const actualReaders = productionFiles
+  .filter((entry) =>
+    readFileSync(path.join(guiAppSrc, entry), "utf8").includes("parentChatId"),
+  )
+  .map((entry) => entry.split(path.sep).join("/"))
+  .sort();
+
+const expectedSessionParentReaders: Record<string, ParentReaderClass> = {
+  "components/epic-canvas/renderers/chat-tile.tsx": "routed",
+};
+
+const sessionParentPatterns = [
+  /\.chat\s*(?:\?\s*\.|!\s*\.|\.)\s*parentId\b/,
+  /\.chat\s*(?:\?\s*\.\s*|!?\s*)\[\s*["']parentId["']\s*\]/,
+  /\bconst\s*\{\s*parentId\s*\}\s*=\s*[\w$]+\.chat\b/,
+];
+const actualSessionParentReaders = productionFiles
+  .filter((entry) =>
+    sessionParentPatterns.some((pattern) =>
+      pattern.test(readFileSync(path.join(guiAppSrc, entry), "utf8")),
+    ),
+  )
+  .map((entry) => entry.split(path.sep).join("/"))
+  .sort();
+
+describe("raw parentChatId readers", () => {
+  it("keeps every reader explicitly classified", () => {
+    expect(
+      actualReaders,
+      `Classify the new parentChatId reader in expectedReaders. Classes: ${classGuide}.`,
+    ).toEqual(Object.keys(expectedReaders).sort());
+  });
+
+  it("keeps every direct subscribed-record parent read classified", () => {
+    expect(
+      actualSessionParentReaders,
+      `Classify the new subscribed-record parent read in expectedSessionParentReaders. Classes: ${classGuide}.`,
+    ).toEqual(Object.keys(expectedSessionParentReaders).sort());
+  });
+
+  it("matches the literal subscribed-record parent spellings in scope", () => {
+    const examples = [
+      "state.chat?.parentId",
+      "state.chat.parentId",
+      'state.chat?.["parentId"]',
+      'state.chat["parentId"]',
+      'state.chat!["parentId"]',
+      "state.chat!.parentId",
+      "const { parentId } = state.chat",
+      "state.chat \n ?. parentId",
+      "state.chat \n . parentId",
+    ];
+
+    expect(
+      examples.map((example) =>
+        sessionParentPatterns.some((pattern) => pattern.test(example)),
+      ),
+    ).toEqual(examples.map(() => true));
+  });
+});

@@ -78,6 +78,8 @@ import {
   type BoundIdleTarget,
   type IdleHandoffOutcome,
 } from "./pending-activation-idle-monitor";
+import { OlderHostUpdateRetry } from "./older-host-update-retry";
+import { currentBootId } from "@traycer/protocol/config/boot-id";
 import type { HostUpdateAttemptPhase } from "@traycer/protocol/config/host-update-attempt";
 import { hostUpdateFailureMessage } from "@traycer-clients/shared/host-update/store-format-refusal-copy";
 import { HOST_UPDATE_SERVICE_UNSTARTABLE_EXIT_CODE } from "@traycer/protocol/host/lifecycle-constants";
@@ -1478,6 +1480,19 @@ export class HostController {
   private eligibleStage: EligibleStage | null = null;
 
   private latestVersionCache: string | null = null;
+  // Whether the last look at the release list got no usable answer.
+  private updateCheckFailed = false;
+
+  private readonly olderHostUpdate = new OlderHostUpdateRetry({
+    apply: (trigger) => this.runApplyStaged(trigger, false),
+    runsOlderHost: () => this.hasPublishedBelowFloorHost(),
+    probeHostBusy: () => probeHostBusyVerdict(this.layout),
+    updateCheckFailed: (installedVersion) =>
+      this.updateCheckFailed ||
+      (this.latestVersionCache !== null &&
+        isStrictlyNewerHostVersion(this.latestVersionCache, installedVersion)),
+    onChange: () => this.notifyStatusInputsChanged(),
+  });
 
   // The last ensure that ended `failed` (or `installed-not-converged`), for
   // `HostControllerStatus.lastEnsureFailure`: set by `convergeReady`, cleared
@@ -1672,6 +1687,7 @@ export class HostController {
       holder,
       nowMs,
       stalenessMs: RECOMMENDED_ATTEMPT_STALENESS_MS,
+      bootId: await currentBootId(),
     });
     // `live` is minted from the PROBE, never from the derivation's `active`
     // arm. That arm is also reached for a recent — or future-dated — record
@@ -1829,6 +1845,7 @@ export class HostController {
       checkedAt: new Date().toISOString(),
       lastEnsureFailure: this.lastEnsureFailure,
       updateDeferral: updateDeferral.value,
+      olderHostUpdate: this.olderHostUpdate.current,
     };
     const retryStatusFilesOnChangeCheck =
       installIndeterminate ||
@@ -4106,12 +4123,16 @@ export class HostController {
         // on the shared registration lock (a concurrent respawn/activation
         // cycle can be mid-cycle right now) - re-check right before the
         // bootout actually runs, so a host that picked up real work while
-        // queued isn't killed anyway.
+        // queued isn't killed anyway. Only up to the bootout: after it there
+        // is no host to be idle, and asking again would leave the service
+        // stopped and unregistered.
         const status = await registerHostLoginItemWithAttempt(
           capability,
           this.layout.rootDir,
-          async () => (await probeHostBusyVerdict(this.layout)) === "idle",
-          async () => !(await this.hasPublishedBelowFloorHost()),
+          async () => true,
+          async () =>
+            (await probeHostBusyVerdict(this.layout)) === "idle" &&
+            !(await this.hasPublishedBelowFloorHost()),
         );
         return {
           status,
@@ -5255,6 +5276,7 @@ export class HostController {
   private async reconcileEligibleStage(): Promise<void> {
     if (await isHostRemovedByUser()) return;
     this.eligibleStage = null;
+    this.updateCheckFailed = true;
     let staged = await readDesktopHostStagedRecord(this.layout, null);
     let snapshot: AvailableSnapshotShape;
     // THE INSTALL RECORD IS READ BEFORE THE REGISTRY REQUEST, because it is an
@@ -5330,6 +5352,7 @@ export class HostController {
       }
       return;
     }
+    this.updateCheckFailed = false;
     // Resolve-then-pin: `--automatic` follows the manifest's stable `latest`
     // pointer, so it can reach neither a later RC on the installed line nor a
     // matching stable published while `latest` still lags. When this mode picks
@@ -5664,6 +5687,19 @@ export class HostController {
     trigger: ApplyStagedTrigger,
     force: boolean,
   ): Promise<ApplyStagedOutcome> {
+    const applying = this.runApplyStaged(trigger, force);
+    if (trigger === "manual") void this.olderHostUpdate.follow(applying);
+    return applying;
+  }
+
+  followLaunchUpdate(outcome: GuardedMutationOutcome<unknown>): void {
+    void this.olderHostUpdate.followLaunch(outcome);
+  }
+
+  private runApplyStaged(
+    trigger: ApplyStagedTrigger,
+    force: boolean,
+  ): Promise<ApplyStagedOutcome> {
     // An apply restarts the host onto the staged bytes, whichever trigger
     // asked. Refused here as well as by `enqueueHostStart`, so a suspended
     // apply does not first wait on the preflight's download lane.
@@ -5711,6 +5747,14 @@ export class HostController {
                 carriedVersion,
               ))
           ) {
+            // `host ensure` asks this too, but only once it has unpacked the
+            // whole carried archive.
+            if (
+              !force &&
+              (await probeHostBusyVerdict(this.layout)) === "busy"
+            ) {
+              return this.hostBusyOutcome("retry-with-force");
+            }
             return this.enqueueHostStart<MutationOutcome<ApplyStagedOk>>(
               "apply",
               `apply-carried:${carriedVersion}:${force}`,
@@ -5735,8 +5779,6 @@ export class HostController {
           if (eligibleStage === null) {
             if (staged === null) {
               if (
-                trigger === "manual" &&
-                !force &&
                 installed !== null &&
                 !isHostVersionBelow(installed.version, MINIMUM_HOST_VERSION) &&
                 (await this.isPackagedMacOwned()) &&
@@ -5744,7 +5786,7 @@ export class HostController {
               ) {
                 // A previous apply placed the bytes and deferred the stop.
                 // Retry activation even though there is no stage to apply now.
-                const activation = await this.activateInstalled(false, false);
+                const activation = await this.activateInstalled(force, false);
                 if (activation.kind !== "ok") return activation;
                 if (
                   !activation.value.activated &&

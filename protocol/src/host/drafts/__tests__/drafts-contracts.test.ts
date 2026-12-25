@@ -6,6 +6,8 @@ import {
 import { SERVES_EVERY_INSTALLED_MAJOR } from "@traycer/protocol/framework/capability-manifest";
 import {
   downgradeRequestAcrossMajors,
+  downgradeResponseAcrossMajors,
+  upgradeResponseToVersion,
   splitConnectionManifest,
   upgradeRequestToVersion,
 } from "@traycer/protocol/framework/index";
@@ -17,15 +19,21 @@ import {
 import { RELEASED_FLOOR_METHOD_NAMES } from "@traycer/protocol/host/released-floor";
 import {
   DRAFTS_LIST_NAMED_IDS_MAX,
+  POOL_FILE_MAX_BYTES,
   draftDialectKindOf,
   draftDocumentSchema,
+  draftsDeleteCheckedV10,
+  draftsDeleteForHostV10,
   draftsDeleteV10,
+  draftsListForHostRequestSchema,
+  draftsListForHostV10,
   draftsListRequestSchema,
   draftsListRequestSchemaV21,
   draftsListResponseSchema,
   draftsListV10,
   draftsListV20,
   draftsListV21,
+  draftsListV22,
   draftsPutBlobRequestSchema,
   draftsPutBlobResponseSchema,
   draftsPutBlobV10,
@@ -35,6 +43,8 @@ import {
   draftsRetractRequestSchema,
   draftsRetractResponseSchema,
   draftsRetractV10,
+  draftsSaveForHostV10,
+  draftsSubscribeChangesV10,
   draftsSubscribeClientFrameSchemaV10,
   draftsSubscribeOpenRequestSchemaV10,
   draftsSubscribeServerFrameSchemaV10,
@@ -50,10 +60,16 @@ import {
 const UNARY_METHODS = [
   "drafts.upsert",
   "drafts.delete",
+  "drafts.deleteChecked",
   "drafts.list",
   "drafts.retract",
   "drafts.putBlob",
   "drafts.readBlob",
+  "drafts.findFiles",
+  "drafts.readFile",
+  "drafts.listForHost",
+  "drafts.saveForHost",
+  "drafts.deleteForHost",
 ] as const;
 
 const STREAM_METHOD = "drafts.subscribe";
@@ -192,11 +208,147 @@ describe("drafts unary contracts", () => {
     expect(hostRpcRegistry["drafts.readBlob"][1].versions[0].contract).toBe(
       draftsReadBlobV10,
     );
+    expect(draftsListForHostV10.method).toBe("drafts.listForHost");
+    expect(draftsSaveForHostV10.method).toBe("drafts.saveForHost");
+    expect(draftsDeleteForHostV10.method).toBe("drafts.deleteForHost");
+    expect(hostRpcRegistry["drafts.listForHost"][1].versions[0].contract).toBe(
+      draftsListForHostV10,
+    );
+    expect(hostRpcRegistry["drafts.saveForHost"][1].versions[0].contract).toBe(
+      draftsSaveForHostV10,
+    );
+    expect(
+      hostRpcRegistry["drafts.deleteForHost"][1].versions[0].contract,
+    ).toBe(draftsDeleteForHostV10);
     for (const method of UNARY_METHODS) {
       expect(
         hostRpcRegistry[method][1].versions[0].contract.schemaVersion,
       ).toEqual({ major: 1, minor: 0 });
     }
+  });
+
+  it("accepts only a scoped checked delete and its operation result", () => {
+    const line = hostRpcRegistry["drafts.deleteChecked"][1];
+    expect(line.versions[0].contract).toBe(draftsDeleteCheckedV10);
+    expect(line.downgradePathsFromLatest).toEqual({});
+    const { requestSchema, responseSchema } = line.versions[0].contract;
+    const operationId = "00000000-0000-4000-8000-000000000002";
+    const request = {
+      storeId: "00000000-0000-4000-8000-000000000001",
+      hostId: "host",
+      draftId: "draft-1",
+      expectedRevision: Number.MAX_SAFE_INTEGER,
+      operationId,
+    };
+    expect(requestSchema.parse(request)).toEqual(request);
+    for (const change of [
+      { storeId: "invalid" },
+      { hostId: "" },
+      { draftId: "" },
+      { draftId: " draft-1" },
+      { draftId: "draft-1 " },
+      { expectedRevision: 0 },
+      { expectedRevision: 1.5 },
+      { expectedRevision: Number.MAX_SAFE_INTEGER + 1 },
+      { operationId: "invalid" },
+      { kind: "chat-composer" },
+    ]) {
+      expect(requestSchema.safeParse({ ...request, ...change }).success).toBe(
+        false,
+      );
+    }
+    for (const status of ["deleted", "conflict", "unavailable"]) {
+      const result = { operationId, status };
+      expect(responseSchema.parse(result)).toEqual(result);
+    }
+    for (const result of [
+      { status: "deleted" },
+      { operationId: "invalid", status: "deleted" },
+      { operationId, status: "saved" },
+      { operationId, status: "deleted", saved: true },
+    ]) {
+      expect(responseSchema.safeParse(result).success).toBe(false);
+    }
+  });
+
+  it("asks about 1 to 20 named files, with or without a task and chat", () => {
+    const { requestSchema } =
+      hostRpcRegistry["drafts.findFiles"][1].versions[0].contract;
+    const file = { sha256: "ab".repeat(32), fileName: "notes.csv" };
+    for (const request of [
+      { epicId: null, chatId: null, files: [file] },
+      { epicId: "epic-1", chatId: "chat-1", files: Array(20).fill(file) },
+    ]) {
+      expect(requestSchema.parse(request)).toEqual(request);
+    }
+    for (const files of [
+      [],
+      Array(21).fill(file),
+      [{ ...file, sha256: "AB".repeat(32) }],
+      [{ ...file, sha256: "ab".repeat(31) }],
+      [{ ...file, fileName: "" }],
+    ]) {
+      expect(
+        requestSchema.safeParse({ epicId: null, chatId: null, files }).success,
+      ).toBe(false);
+    }
+  });
+
+  it("answers about no more files than can be asked about", () => {
+    const { responseSchema } =
+      hostRpcRegistry["drafts.findFiles"][1].versions[0].contract;
+    const digests = (count: number) => Array(count).fill("ab".repeat(32));
+    const full = { missing: digests(20), unread: digests(20) };
+
+    expect(responseSchema.parse(full)).toEqual(full);
+    for (const answer of [
+      { ...full, missing: digests(21) },
+      { ...full, unread: digests(21) },
+    ]) {
+      expect(responseSchema.safeParse(answer).success).toBe(false);
+    }
+  });
+
+  it("reads a file of up to 16 MiB, or answers that it is missing", () => {
+    const { requestSchema, responseSchema } =
+      hostRpcRegistry["drafts.readFile"][1].versions[0].contract;
+    const largest = Buffer.alloc(POOL_FILE_MAX_BYTES).toString("base64");
+
+    expect(requestSchema.safeParse({ sha256: "ab".repeat(32) }).success).toBe(
+      true,
+    );
+    expect(requestSchema.safeParse({ sha256: "AB".repeat(32) }).success).toBe(
+      false,
+    );
+    for (const answer of [
+      { ok: true, bytesBase64: "" },
+      { ok: true, bytesBase64: largest },
+      { ok: false, reason: "missing" },
+    ]) {
+      expect(responseSchema.safeParse(answer).success).toBe(true);
+    }
+    for (const answer of [
+      { ok: true, bytesBase64: `${largest}AAAA` },
+      { ok: true },
+      { ok: false, reason: "unread" },
+    ]) {
+      expect(responseSchema.safeParse(answer).success).toBe(false);
+    }
+  });
+
+  it("refuses more held drafts for a computer than a list may name", () => {
+    const held = Array.from(
+      { length: DRAFTS_LIST_NAMED_IDS_MAX + 1 },
+      (_, index) => ({ draftId: `draft-${index}`, revision: 1 }),
+    );
+    const parse = (count: number) =>
+      draftsListForHostRequestSchema.safeParse({
+        hostId: "host-1",
+        held: held.slice(0, count),
+      }).success;
+
+    expect(parse(DRAFTS_LIST_NAMED_IDS_MAX)).toBe(true);
+    expect(parse(DRAFTS_LIST_NAMED_IDS_MAX + 1)).toBe(false);
   });
 
   it("keeps every additive method optional and unsupported on older hosts", () => {
@@ -219,10 +371,16 @@ describe("drafts unary contracts", () => {
     > = {
       "drafts.upsert": { major: 2, minor: 0 },
       "drafts.delete": { major: 1, minor: 0 },
-      "drafts.list": { major: 2, minor: 1 },
+      "drafts.deleteChecked": { major: 1, minor: 0 },
+      "drafts.list": { major: 2, minor: 2 },
       "drafts.retract": { major: 1, minor: 0 },
       "drafts.putBlob": { major: 1, minor: 2 },
       "drafts.readBlob": { major: 1, minor: 1 },
+      "drafts.findFiles": { major: 1, minor: 0 },
+      "drafts.readFile": { major: 1, minor: 0 },
+      "drafts.listForHost": { major: 1, minor: 0 },
+      "drafts.saveForHost": { major: 1, minor: 0 },
+      "drafts.deleteForHost": { major: 1, minor: 0 },
     };
     for (const method of UNARY_METHODS) {
       expect(hostRpcRegistry[method].degrade).toEqual({ kind: "unsupported" });
@@ -278,9 +436,54 @@ describe("drafts wire documents", () => {
     ).toBe(false);
   });
 
+  it("binds the store only on list 2.2 and keeps the named 2.1 request", () => {
+    const registry = hostRpcRegistry["drafts.list"];
+    expect(registry[2].versions[2].contract).toBe(draftsListV22);
+    const v21 = draftsListV21.schemaVersion;
+    const v22 = draftsListV22.schemaVersion;
+    const request = { draftIds: ["draft-1"] };
+    for (const [client, host] of [
+      [v21, v22],
+      [v22, v21],
+    ] as const) {
+      expect(
+        prepareRequestPayload(
+          registry,
+          client,
+          host,
+          request,
+          "req",
+          "drafts.list",
+        ),
+      ).toEqual({
+        onWireVersion: v21,
+        onWirePayload: request,
+      });
+    }
+    const snapshot = { drafts: [], tombstones: [], snapshotSeq: 7 };
+    const bound = {
+      ...snapshot,
+      storeId: "00000000-0000-4000-8000-000000000001",
+    };
+    expect(draftsListV22.responseSchema.parse(bound)).toEqual(bound);
+    expect(draftsListV22.responseSchema.parse(snapshot)).toEqual(snapshot);
+    expect(
+      draftsListV22.responseSchema.safeParse({ ...snapshot, storeId: null })
+        .success,
+    ).toBe(false);
+    expect(draftsListV21.responseSchema.parse(bound)).toEqual(snapshot);
+    expect(upgradeResponseToVersion(registry, v21, v22, snapshot)).toEqual(
+      snapshot,
+    );
+    expect(downgradeResponseAcrossMajors(registry, 2, 1, bound)).toEqual({
+      ok: true,
+      value: snapshot,
+    });
+  });
+
   it("handles drafts.list@2.1 optional draftIds, cap, upgrades, and downgrades", () => {
     const registry = hostRpcRegistry["drafts.list"];
-    expect(registry[2].latestMinor).toBe(1);
+    expect(registry[2].latestMinor).toBe(2);
     expect(registry[2].versions[0].contract).toBe(draftsListV20);
     expect(registry[2].versions[1].contract).toBe(draftsListV21);
 
@@ -510,6 +713,39 @@ describe("drafts.subscribe@1.0 contract", () => {
       STREAM_METHOD,
     );
     expect(result.ok).toBe(true);
+  });
+});
+
+describe("drafts.subscribeChanges@1.0 contract", () => {
+  const CHANGES_METHOD = "drafts.subscribeChanges";
+  const manifest = buildStreamManifest(
+    hostStreamRpcRegistry,
+    SERVES_EVERY_INSTALLED_MAJOR,
+  );
+
+  it("registers one stream at 1.0, off the released floor", () => {
+    expect(draftsSubscribeChangesV10.method).toBe(CHANGES_METHOD);
+    expect(manifest[CHANGES_METHOD]).toEqual({ major: 1, minor: 0 });
+    expect(hostStreamRpcRegistry[CHANGES_METHOD][1].versions[0].contract).toBe(
+      draftsSubscribeChangesV10,
+    );
+    expect(RELEASED_FLOOR_METHOD_NAMES).not.toContain(CHANGES_METHOD);
+  });
+
+  it("is refused alone by a peer that lacks it, whose other draft stream still works", () => {
+    const { [CHANGES_METHOD]: _absent, ...older } = manifest;
+    const compatible = (peer: typeof older, method: string): boolean =>
+      checkStreamMethodCompatibility(
+        hostStreamRpcRegistry,
+        manifest,
+        peer,
+        "host",
+        method,
+      ).ok;
+
+    expect(compatible(manifest, CHANGES_METHOD)).toBe(true);
+    expect(compatible(older, CHANGES_METHOD)).toBe(false);
+    expect(compatible(older, STREAM_METHOD)).toBe(true);
   });
 });
 

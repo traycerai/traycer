@@ -11,9 +11,13 @@ export function isHostNotYet(error: unknown): boolean {
   return refusal?.retryable === true && !isRpcRequestTimeout(refusal);
 }
 
-/** Schedule another probe only while the host answers that it is not ready. */
+/**
+ * Schedule another probe only while the host answers that it is not ready,
+ * as `notYet` reads its failure.
+ */
 export async function retryWhileHostNotYet<Result>(
   call: () => Promise<Result>,
+  notYet: (error: unknown) => boolean,
 ): Promise<Result> {
   const deadline = Date.now() + HOST_NOT_YET_BOUND_MS;
   for (;;) {
@@ -21,7 +25,7 @@ export async function retryWhileHostNotYet<Result>(
       return await call();
     } catch (error) {
       const delay = HOST_NOT_YET_RETRY_WAIT_MS;
-      if (!isHostNotYet(error) || Date.now() + delay >= deadline) throw error;
+      if (!notYet(error) || Date.now() + delay >= deadline) throw error;
       await new Promise<void>((resolve) => {
         setTimeout(resolve, delay);
       });

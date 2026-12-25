@@ -1,5 +1,5 @@
 import "fake-indexeddb/auto";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { ListTasksResponse } from "@traycer/protocol/host/epic/unary-schemas";
 import { createIndexedDbViewReplicaBackend } from "@traycer-clients/shared/view-replica/indexeddb-backend";
 import { organizationRowScope } from "@traycer-clients/shared/view-replica/row-scope";
@@ -18,11 +18,20 @@ import {
   historyReplicaService,
 } from "@/lib/view-replica/history-replica";
 import {
+  notificationFeedReplicaAddress,
+  notificationFeedReplicaService,
+} from "@/lib/view-replica/notification-feed-replica";
+import {
+  pinnedReplicaAddress,
+  pinnedReplicaService,
+} from "@/lib/view-replica/pinned-replica";
+import {
   ACCOUNT,
   HOST,
   OTHER_ACCOUNT,
   TEAM,
   createReplicaRig,
+  feedRow,
   type ReplicaRig,
   historyPage,
   taskIds,
@@ -66,6 +75,7 @@ function historyServiceAtVersion(
     canonicalVersion,
     split: (page) => historyReplicaService.split(page),
     join: (shell, rows) => historyReplicaService.join(shell, rows),
+    asJoined: (page) => page,
     asCached: (page, withdrawn) =>
       historyReplicaService.asCached(page, withdrawn),
   });
@@ -97,11 +107,41 @@ describe("ViewReplicaStore: warm and first paint", () => {
     expect(page?.completeness?.cloudPage).toBe("unavailable");
     expect(page?.nextCursor).toBeUndefined();
   });
+
+  it("reuses the cached History page across writes to another sort and reads its replacement", async () => {
+    const rig = await warmedWithPage(ACCOUNT);
+    const held = readPage(rig.store, ACCOUNT);
+    expect(held).not.toBeNull();
+
+    const otherSort = historyReplicaAddress(ACCOUNT, HOST, {
+      ...LIST_CLOUD_TASKS_REQUEST,
+      sort: "title-asc",
+    });
+    if (otherSort === null) throw new Error("Expected a History address");
+
+    rig.store.write(historyReplicaService, otherSort, mixedPage(), stamp(200));
+    expect(readPage(rig.store, ACCOUNT)).toBe(held);
+
+    rig.store.write(
+      historyReplicaService,
+      addressFor(ACCOUNT),
+      historyPage([taskLight("replacement", null)]),
+      stamp(300),
+    );
+    await rig.store.drain();
+
+    const replacement = readPage(rig.store, ACCOUNT);
+    expect(replacement === null ? null : taskIds(replacement)).toEqual([
+      "replacement",
+    ]);
+  });
 });
 
 describe("ViewReplicaStore: scope withdrawal", () => {
   it("removes a team's rows from the cached page, keeps the page, and survives a reload", async () => {
     const rig = await warmedWithPage(ACCOUNT);
+    const before = readPage(rig.store, ACCOUNT);
+    expect(before === null ? null : taskIds(before)).toEqual(["mine", "teams"]);
 
     await rig.store.evict({
       kind: "scope-withdrawn",
@@ -573,5 +613,97 @@ describe("ViewReplicaStore: two windows over one database", () => {
     const windowC = rig.reopen();
     await windowC.warm(ACCOUNT);
     expect(readPage(windowC, ACCOUNT)).toBeNull();
+  });
+});
+
+describe("ViewReplicaStore: a window reads back its own write", () => {
+  /**
+   * What the writing window reads for `page`, checked against what a second
+   * store loading the same database reads.
+   */
+  async function writtenAndReloaded<Page>(
+    service: ViewReplicaService<Page>,
+    address: ViewReplicaAddress,
+    page: Page,
+  ): Promise<Page> {
+    const rig = createReplicaRig();
+    await rig.store.warm(ACCOUNT);
+    rig.store.write(service, address, page, stamp(100));
+    const written = rig.store.read(service, address)?.page;
+    await rig.store.drain();
+    const reloaded = rig.reopen();
+    await reloaded.warm(ACCOUNT);
+
+    expect(written).toEqual(reloaded.read(service, address)?.page);
+    if (written === undefined) throw new Error("the write did not read back");
+    return written;
+  }
+
+  it("History, as it paints from the replica", async () => {
+    const page = await writtenAndReloaded(
+      historyReplicaService,
+      addressFor(ACCOUNT),
+      mixedPage(),
+    );
+
+    expect(taskIds(page)).toEqual(["mine", "teams"]);
+    expect(page.completeness?.cloudPage).toBe("unavailable");
+    expect(page.nextCursor).toBeUndefined();
+  });
+
+  it("the notification feed, with the counts of its rows over stale totals", async () => {
+    const address = notificationFeedReplicaAddress(ACCOUNT, HOST);
+    if (address === null) throw new Error("Expected a feed address");
+
+    const page = await writtenAndReloaded(
+      notificationFeedReplicaService,
+      address,
+      {
+        rows: [feedRow("entry-1")],
+        summary: { totalCount: 40, unreadCount: 30, attentionCount: 20 },
+        cloudFeedVersion: { major: 1, minor: 2 },
+      },
+    );
+
+    expect(page.summary.totalCount).toBe(1);
+    expect(page.summary.unreadCount).toBe(1);
+  });
+
+  it("the pinned list", async () => {
+    const page = await writtenAndReloaded(
+      pinnedReplicaService,
+      pinnedReplicaAddress(ACCOUNT, HOST),
+      { version: "7", tasks: [taskLight("pinned", null)] },
+    );
+
+    expect(page.version).toBe("7");
+  });
+
+  it("without validating a second copy of the page", async () => {
+    const join = vi.fn((shell: unknown, rows: readonly unknown[]) =>
+      historyReplicaService.join(shell, rows),
+    );
+    const service = new ViewReplicaService<ListTasksResponse>({
+      service: historyReplicaService.service,
+      canonicalVersion: historyReplicaService.canonicalVersion,
+      split: (page) => historyReplicaService.split(page),
+      join,
+      asJoined: (page) => page,
+      asCached: (page, withdrawn) =>
+        historyReplicaService.asCached(page, withdrawn),
+    });
+    const rig = createReplicaRig();
+    await rig.store.warm(ACCOUNT);
+
+    rig.store.write(service, addressFor(ACCOUNT), mixedPage(), stamp(100));
+    expect(rig.store.read(service, addressFor(ACCOUNT))).not.toBeNull();
+    expect(join).not.toHaveBeenCalled();
+
+    // A page this window did not write is still validated.
+    await rig.store.drain();
+    const reloaded = rig.reopen();
+    await reloaded.warm(ACCOUNT);
+    expect(reloaded.read(service, addressFor(ACCOUNT))).not.toBeNull();
+    expect(join).toHaveBeenCalledTimes(1);
   });
 });

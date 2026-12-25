@@ -41,12 +41,6 @@ import {
   draftsUpsertResponseSchemaV10,
 } from "@traycer/protocol/host/drafts/schemas";
 import {
-  getChatRunSettingsBatchResponseSchemaV21,
-  getChatRunSettingsBatchResponseSchemaV10,
-  getChatRunSettingsResponseSchemaV41,
-  getChatRunSettingsResponseSchemaV30,
-} from "@traycer/protocol/host/epic/chat-records";
-import {
   createDefaultFallbackPolicy,
   fallbackPolicySchema,
   fallbackPolicySchemaV10,
@@ -265,8 +259,6 @@ describe("every new head is the registry's canonical line", () => {
     ["agent.getProviderProfileRateLimits", 8],
     ["agent.configure", 7],
     ["providers.refreshProfileStatus", 4],
-    ["epic.getChatRunSettings", 4],
-    ["epic.getChatRunSettingsBatch", 2],
     ["chat.fallback.listTargets", 2],
     ["drafts.list", 2],
     ["drafts.upsert", 2],
@@ -299,7 +291,7 @@ describe("every new head is the registry's canonical line", () => {
 
   it("stream heads are the new minors, with the released minors still installed", () => {
     const chat = hostStreamRpcRegistry["chat.subscribe"][1];
-    expect(chat.latestMinor).toBe(61);
+    expect(chat.latestMinor).toBe(70);
     expect(chat.versions[22].contract).toBe(chatSubscribeV122);
     expect(chat.versions[23].contract).toBe(chatSubscribeV123);
     expect(chat.versions[21].contract).toBe(chatSubscribeV121);
@@ -549,44 +541,6 @@ describe("row-dropping bridges that keep non-row fields", () => {
     );
     expect(ok.ok).toBe(true);
   });
-
-  it("epic.getChatRunSettingsBatch omits unrepresentable entries, keeps the others, and never refuses", () => {
-    const response = getChatRunSettingsBatchResponseSchemaV21.parse({
-      entries: [
-        { chatId: "c1", settings: chatRunSettings("claude") },
-        { chatId: "c2", settings: chatRunSettings(NEW_ID) },
-        { chatId: "c3", settings: null },
-      ],
-    });
-    const result = downgradeResponseAcrossMajors(
-      hostRpcRegistry["epic.getChatRunSettingsBatch"],
-      2,
-      1,
-      response,
-    );
-    expect(result.ok).toBe(true);
-    if (!result.ok) return;
-    expect(result.value.entries.map((entry) => entry.chatId)).toEqual([
-      "c1",
-      "c3",
-    ]);
-    expect(
-      getChatRunSettingsBatchResponseSchemaV10.safeParse(result.value).success,
-    ).toBe(true);
-
-    // Every entry unrepresentable: still an answer (an empty one), not a refusal.
-    const allDropped = downgradeResponseAcrossMajors(
-      hostRpcRegistry["epic.getChatRunSettingsBatch"],
-      2,
-      1,
-      getChatRunSettingsBatchResponseSchemaV21.parse({
-        entries: [{ chatId: "c2", settings: chatRunSettings(NEW_ID) }],
-      }),
-    );
-    expect(allDropped.ok).toBe(true);
-    if (!allDropped.ok) return;
-    expect(allDropped.value.entries).toEqual([]);
-  });
 });
 
 describe("parse-or-refuse bridges", () => {
@@ -667,20 +621,6 @@ describe("parse-or-refuse bridges", () => {
             providerRateLimits: unavailableRateLimits(
               representable ? "codex" : NEW_ID,
             ),
-          }),
-        ),
-    },
-    {
-      label: "epic.getChatRunSettings 4 -> 3",
-      message:
-        "Reading this agent's run settings requires a newer Traycer client.",
-      run: (representable) =>
-        downgradeResponseAcrossMajors(
-          hostRpcRegistry["epic.getChatRunSettings"],
-          4,
-          3,
-          getChatRunSettingsResponseSchemaV41.parse({
-            settings: chatRunSettings(representable ? "claude" : NEW_ID),
           }),
         ),
     },
@@ -910,22 +850,6 @@ describe("every new frozen response schema rejects commandcode while its live co
       frozen: providersRefreshProfileStatusResponseSchemaV20,
       live: providersRefreshProfileStatusResponseSchema,
       withId: (id) => ({ providerRateLimits: unavailableRateLimits(id) }),
-    },
-    {
-      label: "epic.getChatRunSettings 3.0",
-      oldId: "claude",
-      frozen: getChatRunSettingsResponseSchemaV30,
-      live: getChatRunSettingsResponseSchemaV41,
-      withId: (id) => ({ settings: chatRunSettings(id) }),
-    },
-    {
-      label: "epic.getChatRunSettingsBatch 1.0",
-      oldId: "claude",
-      frozen: getChatRunSettingsBatchResponseSchemaV10,
-      live: getChatRunSettingsBatchResponseSchemaV21,
-      withId: (id) => ({
-        entries: [{ chatId: "c1", settings: chatRunSettings(id) }],
-      }),
     },
     {
       label: "chat.fallback.listTargets 1.0",

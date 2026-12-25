@@ -1,3 +1,4 @@
+import { memo } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, render, screen } from "@testing-library/react";
 import {
@@ -6,6 +7,7 @@ import {
   EpicConnectionStatusReader,
   type EpicConnectionStatus,
 } from "@/components/epic-canvas/panels/epic-connection-pill";
+import { CLOUD_LINK_GRACE_MS } from "@/components/epic-canvas/panels/use-cloud-link-grace";
 import type {
   ArtifactSyncReading,
   EpicSyncPillState,
@@ -15,6 +17,7 @@ import type { EpicChatBackupStatus } from "@/components/epic-canvas/panels/epic-
 import type { EpicDurabilityPlane } from "@/components/epic-canvas/panels/epic-durability-plane";
 import type { AgentActivityPresenceDegradedReason } from "@/hooks/agent/use-agent-activity-presence-degraded";
 import type { CommGraphFeedHealth } from "@/components/epic-canvas/comm-graph/use-comm-graph-feed-health";
+import type { RefusedChange } from "@traycer/protocol/host/epic/refused-changes";
 import type { StreamConnectionStatus } from "@traycer-clients/shared/host-transport/i-stream-session";
 
 const mocks = vi.hoisted(() => ({
@@ -37,6 +40,9 @@ const mocks = vi.hoisted(() => ({
   },
   commGraphFeedHealth: null as CommGraphFeedHealth | null,
   writeCommandAlert: null as EpicWriteCommandAlert | null,
+  refusedChanges: [] as RefusedChange[],
+  outboundSyncBlocked: false,
+  liveUpdatesDelayed: false,
   artifactSyncReading: null as ArtifactSyncReading | null,
   durability: null as EpicDurabilityPlane | null,
 }));
@@ -62,6 +68,9 @@ vi.mock("@/lib/epic-selectors", () => ({
     );
   },
   useEpicWriteCommandAlert: () => mocks.writeCommandAlert,
+  useEpicRefusedChanges: () => mocks.refusedChanges,
+  useEpicOutboundSyncBlocked: () => mocks.outboundSyncBlocked,
+  useEpicLiveUpdatesDelayed: () => mocks.liveUpdatesDelayed,
   useEpicHostTransportStatus: () => mocks.hostTransportStatus,
   useEpicArtifactSyncReading: () => mocks.artifactSyncReading,
 }));
@@ -149,6 +158,9 @@ describe("<EpicConnectionStatusReader />", () => {
     };
     mocks.commGraphFeedHealth = null;
     mocks.writeCommandAlert = null;
+    mocks.refusedChanges = [];
+    mocks.outboundSyncBlocked = false;
+    mocks.liveUpdatesDelayed = false;
     mocks.artifactSyncReading = null;
   });
 
@@ -188,6 +200,34 @@ describe("<EpicConnectionStatusReader />", () => {
     expect(screen.getByText("Connecting…")).not.toBeNull();
     expect(screen.getByText("Connecting to server")).not.toBeNull();
     expect(screen.queryByText("Reconnecting…")).toBeNull();
+  });
+
+  it("redraws a consumer of the status only when what it says changes", () => {
+    const drawn = vi.fn<(text: string) => void>();
+    const Consumer = memo(function Consumer(props: {
+      readonly status: EpicConnectionStatus;
+    }) {
+      drawn(props.status.text);
+      return null;
+    });
+    const tree = () => (
+      <EpicConnectionStatusReader epicId="epic-a" durability={null}>
+        {(status) => <Consumer status={status} />}
+      </EpicConnectionStatusReader>
+    );
+    mocks.hostTransportStatus = "connecting";
+    mocks.useEpicSyncPillState.mockReturnValue("connecting");
+    const view = render(tree());
+    expect(drawn.mock.calls).toEqual([["Connecting…"]]);
+
+    view.rerender(tree());
+    expect(drawn.mock.calls).toEqual([["Connecting…"]]);
+
+    mocks.hostTransportStatus = "reconnecting";
+    mocks.useEpicSyncPillState.mockReturnValue("reconnecting");
+    view.rerender(tree());
+
+    expect(drawn.mock.calls).toEqual([["Connecting…"], ["Reconnecting…"]]);
   });
 
   it("renders reconnecting as a warning immediately on a host-link drop", () => {
@@ -317,6 +357,20 @@ describe("<EpicConnectionStatusReader />", () => {
     );
   });
 
+  it("says the task is loading again, quietly and with no claim about saving", () => {
+    renderStatus("reloading");
+
+    const status = readStatus();
+    expect(status.text).toBe("Loading the task again");
+    expect(status.severity).toBe("activity");
+    expect(status.sentences).toEqual(["Loading the task again"]);
+    expect(status.announcement).toBeNull();
+    expect(screen.queryByText("Saving changes")).toBeNull();
+    expect(screen.getByTestId("status-dot").className).toContain(
+      "bg-muted-foreground",
+    );
+  });
+
   it("keeps steady green severity for a task stored only on this host", () => {
     renderStatus("storedLocally");
 
@@ -337,12 +391,16 @@ describe("<EpicConnectionStatusReader />", () => {
   });
 
   it("reports active chat backup when the artifact leg is synced", () => {
+    vi.useFakeTimers();
     mocks.chatBackupStatus = {
       severity: "activity",
       tooltip: "Backing up agents",
       ariaLabel: "Backing up agents",
     };
     renderStatus("synced");
+    act(() => {
+      vi.advanceTimersByTime(750);
+    });
 
     const status = readStatus();
     expect(status.sentences).toEqual(["Backing up agents"]);
@@ -610,6 +668,113 @@ describe("<EpicConnectionStatusReader />", () => {
     expect(status.announcement).toBeNull();
   });
 
+  it("reports a blocked outbound sync as danger beside a connected pill", () => {
+    mocks.outboundSyncBlocked = true;
+    renderStatus("connected");
+
+    const status = readStatus();
+    expect(status.severity).toBe("danger");
+    expect(status.text).toBe("Changes couldn't be saved");
+    expect(screen.getByTestId("status-dot").className).toContain(
+      "bg-destructive",
+    );
+  });
+
+  describe("changes refused after they had been accepted", () => {
+    function refused(id: string, name: string | null): RefusedChange {
+      return { id, name, commentText: null };
+    }
+
+    it("says Change not saved with the name of the change, and announces it", () => {
+      mocks.refusedChanges = [refused("c1", "Auth Spec")];
+      renderStatus("connected");
+
+      const sentence =
+        "Your change to “Auth Spec” was refused and has not been saved.";
+      const status = readStatus();
+      expect(status.severity).toBe("danger");
+      expect(status.text).toBe("Change not saved");
+      expect(status.sentences).toEqual([sentence]);
+      expect(status.announcement).toBe(sentence);
+    });
+
+    it("counts several, names each thing once and at most three", () => {
+      mocks.refusedChanges = [
+        refused("c1", "A"),
+        refused("c2", "A"),
+        refused("c3", null),
+        refused("c4", "B"),
+      ];
+      const { rerender } = renderStatus("connected");
+      expect(readStatus().sentences).toEqual([
+        "4 of your changes to “A”, “B” were refused and have not been saved.",
+      ]);
+
+      mocks.refusedChanges = ["A", "B", "C", "D"].map((name) =>
+        refused(name, name),
+      );
+      rerender(<StatusHarness />);
+      expect(readStatus().sentences).toEqual([
+        "4 of your changes to “A”, “B”, “C”, and more were refused and have not been saved.",
+      ]);
+    });
+
+    it("says it without a name when the host has none", () => {
+      mocks.refusedChanges = [refused("c1", null)];
+      renderStatus("connected");
+      expect(readStatus().sentences).toEqual([
+        "Your change was refused and has not been saved.",
+      ]);
+    });
+
+    it("stays beside a write that was refused at once", () => {
+      mocks.writeCommandAlert = "rejected";
+      mocks.refusedChanges = [refused("c1", "Auth Spec")];
+      renderStatus("connected");
+      expect(readStatus().text).toBe("Change not saved");
+      expect(readStatus().sentences).toHaveLength(2);
+    });
+  });
+
+  describe("delayed live updates", () => {
+    const DELAYED = "Live updates delayed — checking periodically.";
+
+    it("stays quiet until the cloud-link grace passes, then shows a dot-only warning", () => {
+      vi.useFakeTimers();
+      mocks.liveUpdatesDelayed = true;
+      renderStatus("synced");
+      act(() => {
+        vi.advanceTimersByTime(750);
+      });
+      expect(readStatus().severity).toBe("steady");
+      expect(readStatus().sentences).not.toContain(DELAYED);
+
+      act(() => {
+        vi.advanceTimersByTime(CLOUD_LINK_GRACE_MS);
+      });
+      const status = readStatus();
+      expect(status.severity).toBe("warning");
+      expect(status.text).toBe(DELAYED);
+      expect(status.sentences).toEqual([DELAYED]);
+      expect(screen.getByTestId("status-dot").className).toContain(
+        "bg-warning",
+      );
+    });
+
+    it.each(["offlineChangesSavedLocally", "reconnecting"] as const)(
+      "stays silent while the pill already names a down link (%s)",
+      (state) => {
+        vi.useFakeTimers();
+        mocks.liveUpdatesDelayed = true;
+        renderStatus(state);
+        act(() => {
+          vi.advanceTimersByTime(CLOUD_LINK_GRACE_MS * 2);
+        });
+        expect(readStatus().sentences).not.toContain(DELAYED);
+      },
+    );
+  });
+
   it("holds offlineChangesSavedLocally for the 15s cloud grace before warning", () => {
     vi.useFakeTimers();
     renderStatus("offlineChangesSavedLocally");
@@ -635,13 +800,13 @@ describe("<EpicConnectionStatusReader />", () => {
   });
 
   describe("settle behavior (750ms hold before claiming synced)", () => {
-    it("settles the displayed severity and text while exposing the raw synced sentence", () => {
+    it("says one thing while the synced claim is held, then says it is synced", () => {
       vi.useFakeTimers();
       renderStatus("synced");
 
       expect(readStatus().text).toBe("Saving changes");
       expect(readStatus().severity).toBe("activity");
-      expect(readStatus().sentences).toEqual(["All changes synced"]);
+      expect(readStatus().sentences).toEqual(["Saving changes"]);
 
       act(() => {
         vi.advanceTimersByTime(750);
@@ -661,7 +826,7 @@ describe("<EpicConnectionStatusReader />", () => {
 
       expect(readStatus().text).toBe("Saving changes");
       expect(readStatus().severity).toBe("activity");
-      expect(readStatus().sentences).toEqual(["All changes synced"]);
+      expect(readStatus().sentences).toEqual(["Saving changes"]);
 
       act(() => {
         vi.advanceTimersByTime(750);
@@ -857,8 +1022,12 @@ describe("<EpicConnectionStatusReader />", () => {
     });
 
     it("a null alert changes nothing for synced and offline states", () => {
+      vi.useFakeTimers();
       mocks.writeCommandAlert = null;
       const { rerender } = renderStatus("synced");
+      act(() => {
+        vi.advanceTimersByTime(750);
+      });
       expect(readStatus().sentences).toEqual(["All changes synced"]);
 
       mocks.useEpicSyncPillState.mockReturnValue("offline");

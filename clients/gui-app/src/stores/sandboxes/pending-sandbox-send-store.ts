@@ -25,14 +25,17 @@ import type { PendingLandingSourceRef } from "@/lib/sandboxes/pending-landing-so
 import type { SandboxSetupFixFile } from "@/lib/sandboxes/sandbox-setup-fix-file";
 import type { SandboxSetupDraftStage } from "@/lib/sandboxes/sandbox-setup-draft-stage";
 import type { SandboxSetupDraftOrigin } from "@/stores/home/landing-draft-store";
-import { registerExtraImageRootSource } from "@/lib/composer/landing-image-budget";
-import { blobHashesFromContent } from "@/lib/drafts/draft-write-codec";
+import {
+  registerContentRootSource,
+  registerExtraImageRootSource,
+} from "@/lib/composer/landing-image-budget";
 import {
   basePersistOptions,
   installCrossWindowRehydrate,
   persistKey,
   STORE_KEYS,
 } from "@/lib/persist";
+import type { SendableMessage } from "@/lib/composer/message-files";
 import { stripBase64ImageNodes } from "@/lib/composer/strip-base64-image-nodes";
 import {
   PENDING_SEND_SURFACE_PREFIX,
@@ -116,7 +119,10 @@ export interface PendingSandboxSendDelivery {
 
 /** The exact request remains replayable even after the account's stage is cleared. */
 export interface PendingSandboxSendDispatch {
-  readonly input: CreateChatRequestV15 & { readonly settings: ChatRunSettings };
+  readonly input: CreateChatRequestV15 & {
+    readonly settings: ChatRunSettings;
+    readonly initialMessage?: SendableMessage | null | undefined;
+  };
   readonly delivery: PendingSandboxSendDelivery;
   /** A transport failure cannot say whether the host accepted the request. */
   readonly status: "sending" | "uncertain";
@@ -126,6 +132,14 @@ export interface PendingSandboxSendDispatch {
    * blocker; it ends with that blocker.
    */
   readonly wakeFailureCode?: string;
+  /** The start whose settings this claim confirmed; absent on older claims. */
+  readonly confirmedStart?: ConfirmedSandboxStart;
+}
+
+export interface ConfirmedSandboxStart {
+  readonly lastTransitionAt: number;
+  readonly stamp: number;
+  readonly page: number;
 }
 
 /**
@@ -146,6 +160,11 @@ export interface PendingSandboxSend {
   readonly epicId: string;
   readonly request: PendingSandboxSendRequest;
   readonly content: JsonContent;
+  /**
+   * An annotated task composer's document before command conversion and
+   * crop insertion. Its editable cards supply the crops again on resubmit.
+   */
+  readonly restoreContent?: JsonContent;
   /** The original desktop landing source; it is not permission to issue or remove. */
   readonly landingSource?: PendingLandingSourceRef;
   /**
@@ -173,6 +192,12 @@ export interface PendingSandboxSend {
   /** The message as plain text, for the pending bubble and the fallback name. */
   readonly text: string;
   readonly settings: ChatRunSettings;
+  /**
+   * The person chose no account: `settings` has the one the box showed by
+   * itself. Delivery applies the box's default-account rule to the sandbox's
+   * own list, and a return keeps the draft following that rule.
+   */
+  readonly accountFollowsDefault?: true;
   readonly createdAt: number;
   /**
    * The task exists: the create or wake may start. `false` from a landing
@@ -438,6 +463,9 @@ export function pendingSandboxSendStorageRecord(send: PendingSandboxSend) {
     ...send,
     createdSandbox: sandboxPresenceForWrite(send),
     content: stripBase64ImageNodes(send.content),
+    ...(send.restoreContent === undefined
+      ? {}
+      : { restoreContent: stripBase64ImageNodes(send.restoreContent) }),
   };
 }
 
@@ -458,6 +486,37 @@ export function rehydratePendingSandboxSend(id: string): void {
       return;
   }
   void usePendingSandboxSendStore.persist.rehydrate();
+}
+
+interface PendingSendChat {
+  readonly userId: string | null;
+  readonly epicId: string;
+  readonly chatId: string;
+}
+
+/** The message for this chat that waits for its sandbox, or `null`. */
+export function heldMessageForChat(
+  sends: Readonly<Record<string, PendingSandboxSend>>,
+  chat: PendingSendChat,
+): PendingSandboxSend | null {
+  return (
+    Object.values(sends).find(
+      (send) =>
+        send.epicId === chat.epicId &&
+        send.userId === chat.userId &&
+        send.request.kind === "message" &&
+        send.request.chatId === chat.chatId &&
+        send.delivery === null,
+    ) ?? null
+  );
+}
+
+/** Whether a message for this chat waits for its sandbox. */
+export function holdsMessageForChat(
+  sends: Readonly<Record<string, PendingSandboxSend>>,
+  chat: PendingSendChat,
+): boolean {
+  return heldMessageForChat(sends, chat) !== null;
 }
 
 /** This window's copy of a pending send, or `null` when it holds none. */
@@ -702,18 +761,46 @@ export function pendingSandboxDispatchCurrent(
   id: string,
   dispatch: PendingSandboxSendDispatch,
 ): boolean {
-  const stored = storedSend(id);
+  return matchingStoredDispatch(storedSend(id), dispatch) !== null;
+}
+
+function matchingStoredDispatch(
+  stored: Record<string, unknown> | null,
+  dispatch: PendingSandboxSendDispatch,
+): Record<string, unknown> | null {
   if (
     stored === null ||
     Object.hasOwn(stored, "landingSource") ||
     stored.delivery !== null ||
     stored.returnRequested !== undefined ||
-    !isRecord(stored.dispatch)
-  ) {
+    !isRecord(stored.dispatch) ||
+    JSON.stringify(stored.dispatch.input) !== JSON.stringify(dispatch.input)
+  )
+    return null;
+  return stored.dispatch;
+}
+
+// Late receipts follow the original input across retries. A frame can leave
+// only for the sending attempt that still owns the durable boundary.
+export function pendingSandboxIssueCurrent(
+  send: PendingSandboxSend,
+  dispatch: PendingSandboxSendDispatch,
+  boundary: number | undefined,
+): boolean {
+  const stored = storedSend(send.id);
+  if (
+    stored === null ||
+    stored.id !== send.id ||
+    stored.userId !== send.userId ||
+    stored.ended === true ||
+    stored.stopRequested === true ||
+    stored.observationRequestedAt !== boundary
+  )
     return false;
-  }
+  const claim = matchingStoredDispatch(stored, dispatch);
   return (
-    JSON.stringify(stored.dispatch.input) === JSON.stringify(dispatch.input)
+    claim?.status === "sending" &&
+    JSON.stringify(claim.delivery) === JSON.stringify(dispatch.delivery)
   );
 }
 
@@ -1181,6 +1268,7 @@ export const usePendingSandboxSendStore =
                 [id]: {
                   ...send,
                   request: receiptRequest,
+                  restoreContent: undefined,
                   dispatch: null,
                   delivery,
                 },
@@ -1352,25 +1440,29 @@ installCrossWindowRehydrate(
 // A send's message is the only copy of it once its draft is gone: its images
 // stay rooted against the landing GC until it is delivered, when its agent's
 // first-turn handoff roots them, or ends.
+function undeliveredSends() {
+  // Unknown until this window has read the sends from main.
+  requireUndeliveredSendsLoaded(persistKey(STORE_KEYS.pendingSandboxSend));
+  return Object.values(usePendingSandboxSendStore.getState().sends).filter(
+    (send) => send.delivery === null,
+  );
+}
+
+registerContentRootSource({
+  contents: () =>
+    undeliveredSends().flatMap((send) => [
+      send.content,
+      ...(send.restoreContent === undefined ? [] : [send.restoreContent]),
+    ]),
+});
+
 registerExtraImageRootSource({
-  hashes: () => {
-    // Unknown until this window has read the sends from main.
-    requireUndeliveredSendsLoaded(persistKey(STORE_KEYS.pendingSandboxSend));
-    return Object.values(usePendingSandboxSendStore.getState().sends).flatMap(
-      (send) =>
-        send.delivery === null
-          ? [
-              ...blobHashesFromContent(send.content),
-              ...(send.request.kind === "message" ||
-              send.request.kind === "chat"
-                ? collectAnnotationImageHashes(
-                    send.request.browserAnnotations ?? [],
-                  )
-                : []),
-            ]
-          : [],
-    );
-  },
+  hashes: () =>
+    undeliveredSends().flatMap(({ request }) =>
+      request.kind === "message" || request.kind === "chat"
+        ? collectAnnotationImageHashes(request.browserAnnotations ?? [])
+        : [],
+    ),
 });
 
 /** The stage key a pending send's create runs under. */

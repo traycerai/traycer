@@ -15,6 +15,17 @@ export default defineConfig({
         replacement: path.resolve(__dirname, "../gui-app/src/$1"),
       },
       {
+        find: /^@traycer\/html-source$/,
+        replacement: path.resolve(
+          __dirname,
+          "../../packages/html-source/src/index.ts",
+        ),
+      },
+      {
+        find: "@traycer-clients/gui-app",
+        replacement: path.resolve(__dirname, "../gui-app"),
+      },
+      {
         find: "@traycer-clients/shared",
         replacement: path.resolve(__dirname, "../shared"),
       },

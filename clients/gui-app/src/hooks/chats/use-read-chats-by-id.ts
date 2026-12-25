@@ -29,9 +29,13 @@ export function useReadChatsById(
     };
     ask();
     const unsubscribeStore = store.subscribe(ask);
+    const unsubscribeAnswers = store
+      .getState()
+      .chatRecordListAnswerSequence.subscribe(ask);
     const unsubscribeViewer = subscribeViewerGeneration(ask);
     return () => {
       unsubscribeStore();
+      unsubscribeAnswers();
       unsubscribeViewer();
     };
   }, [store, chatIds]);

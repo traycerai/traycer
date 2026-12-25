@@ -1,6 +1,7 @@
 import { useCallback, useMemo, useState } from "react";
 import { MessageSquarePlus, MessageSquareWarning } from "lucide-react";
 import { type CommentArtifactKind } from "@/lib/comments/artifact-comment-kind";
+import { HIDDEN_WHILE_TYPING_CLASS } from "@/components/epic-canvas/mobile/hidden-while-typing";
 import { cn } from "@/lib/utils";
 import { shortcutHintsVisible } from "@/lib/keybindings/shortcut-hints";
 import { formatChordForDisplay } from "@/lib/keybindings/chord";
@@ -13,9 +14,11 @@ import type { HostRpcRegistry } from "@/lib/host";
 import { useEpicCommentThreadsForClient } from "@/hooks/comments/use-epic-comment-threads";
 import type { EpicCommentRoomAvailability } from "@/lib/epic-selectors";
 import { resolveArtifactCommentThreads } from "@/hooks/comments/use-lane-comment-threads";
+import { useThreadsWithPending } from "@/hooks/comments/use-threads-with-pending";
 import {
   useActiveThreadId,
   useCommentThreadsStore,
+  useFlashThread,
 } from "@/stores/comments/comment-threads-store";
 import {
   filterThreadsByStatus,
@@ -27,8 +30,13 @@ import {
 import { Checkbox } from "@/components/ui/checkbox";
 import { useEpicViewTabId } from "@/components/epic-canvas/view-tab-context";
 import { threadQuotedText } from "@/lib/comments/thread-quoted-text";
+import {
+  usePendingCommentStatuses,
+  type PendingCommentStatus,
+} from "@/stores/comments/pending-comment-store";
 import { CommentThreadSendToChat } from "./comment-thread-send-to-chat";
 import { CommentThreadCard } from "./comment-thread-card";
+import { orderFrameThreads } from "./use-ordered-frame-threads";
 
 export interface CommentSidebarProps {
   readonly epicId: string;
@@ -96,6 +104,9 @@ export function CommentSidebar(props: CommentSidebarProps) {
   } = props;
 
   const [filter, setFilter] = useState<CommentThreadStatusFilter>("open");
+  // Every way of opening a comment, a pin or a toast say, files a new flash.
+  const opened = useFlashThread(epicId);
+  const [seenOpened, setSeenOpened] = useState(opened);
   const activeThreadId = useActiveThreadId(epicId);
   const setActiveThread = useCommentThreadsStore((s) => s.setActiveThread);
   const setDraft = useCommentThreadsStore((s) => s.setDraft);
@@ -122,17 +133,45 @@ export function CommentSidebar(props: CommentSidebarProps) {
         laneDroppedAt,
         pollThreads: query.data === undefined ? null : query.data.threads,
         pollRequestedAt: query.data?.requestedAt ?? null,
-      }),
+      }).threads,
     [laneDroppedAt, laneThreads, query.data],
   );
+  const threads = useThreadsWithPending(epicId, artifactId, resolved);
+
+  // An unresolved comment that is opened behind the Resolved filter gets its
+  // card on screen, once: a filter picked after that stays.
+  if (opened !== seenOpened) {
+    const thread = threads?.find(
+      ({ threadId }) => threadId === opened?.threadId,
+    );
+    if (opened === null || thread !== undefined) {
+      setSeenOpened(opened);
+      if (filter === "resolved" && thread?.resolved === false)
+        setFilter("open");
+    }
+  }
+
+  const pinNumbers = useMemo((): ReadonlyMap<string, number> | null => {
+    if (
+      (artifactType !== "canvas" && artifactType !== "html") ||
+      threads === null
+    )
+      return null;
+    return new Map(
+      orderFrameThreads(threads).map(({ thread, number }) => [
+        thread.threadId,
+        number,
+      ]),
+    );
+  }, [artifactType, threads]);
 
   const sorted = useMemo(() => {
-    if (resolved.threads === null) return [];
-    const filtered = filterThreadsByStatus(resolved.threads, filter);
+    if (threads === null) return [];
+    const filtered = filterThreadsByStatus(threads, filter);
     return sortThreadsByDocumentOrder(filtered, anchorPositions);
-  }, [resolved.threads, filter, anchorPositions]);
+  }, [threads, filter, anchorPositions]);
 
-  // `resolved.threads === null` - not `sorted.length === 0` - separates "we do
+  // `resolved === null` - not `sorted.length === 0` - separates "we do
   // not know" from "there are none", and it now takes BOTH sources to reach
   // unknown. An artifact the lane has said nothing about is not an artifact
   // with no threads (on a legacy connection the lane says nothing about any of
@@ -146,14 +185,15 @@ export function CommentSidebar(props: CommentSidebarProps) {
   // which `epic.listCommentThreads` answers with an error for the whole
   // duration of every reconnect. A cold query that is disabled because no host
   // client is ready is unknown for the same reason: it has never produced a
-  // snapshot.
+  // snapshot. A pending comment says nothing about the others, so it does not
+  // make the list known.
   const isUnavailable =
     commentsUnavailable ||
-    (resolved.threads === null && query.fetchStatus !== "fetching");
+    (resolved === null && query.fetchStatus !== "fetching");
 
   // Gated on having nothing to show: a lane-served list must not be replaced
   // by a spinner while the poll runs its first load beside it.
-  const isLoading = resolved.threads === null && query.isLoading;
+  const isLoading = resolved === null && query.isLoading;
 
   const handleExpandedChange = useCallback(
     (threadId: string, next: boolean) => {
@@ -177,8 +217,11 @@ export function CommentSidebar(props: CommentSidebarProps) {
     >
       <Tabs
         value={filter}
-        onValueChange={(v) => setFilter(v as CommentThreadStatusFilter)}
-        className="px-3 pt-2"
+        onValueChange={(v) => {
+          setSeenOpened(opened);
+          setFilter(v as CommentThreadStatusFilter);
+        }}
+        className={cn("px-3 pt-2", HIDDEN_WHILE_TYPING_CLASS)}
       >
         <TabsList className="w-full">
           <TabsTrigger value="open">Open</TabsTrigger>
@@ -197,6 +240,7 @@ export function CommentSidebar(props: CommentSidebarProps) {
           commentsUnavailable={commentsUnavailable}
           commentRoomAvailability={commentRoomAvailability}
           sorted={sorted}
+          pinNumbers={pinNumbers}
           filter={filter}
           epicId={epicId}
           hostClient={hostClient}
@@ -223,6 +267,7 @@ interface SidebarBodyProps {
   readonly commentsUnavailable: boolean;
   readonly commentRoomAvailability: EpicCommentRoomAvailability;
   readonly sorted: ReadonlyArray<SortedThread>;
+  readonly pinNumbers: ReadonlyMap<string, number> | null;
   readonly filter: CommentThreadStatusFilter;
   readonly epicId: string;
   readonly hostClient: HostClient<HostRpcRegistry> | null;
@@ -274,44 +319,66 @@ function groupThreadsByLocation(
 }
 
 function SidebarBody(props: SidebarBodyProps) {
+  const pendingStatuses = usePendingCommentStatuses(
+    props.epicId,
+    props.artifactId,
+  );
+  // The list is not known in either state, but this app's own comments are.
+  const isUnknown = props.isLoading || props.isUnavailable;
+  const sorted = isUnknown
+    ? props.sorted.filter(({ thread }) => pendingStatuses.has(thread.threadId))
+    : props.sorted;
+  const list =
+    sorted.length === 0 ? null : (
+      <ThreadList
+        key={JSON.stringify([props.epicId, props.artifactId])}
+        {...props}
+        sorted={sorted}
+        pendingStatuses={pendingStatuses}
+      />
+    );
   if (props.isLoading) {
     return (
-      <div
-        data-slot="comment-sidebar-loading"
-        className="flex items-center justify-center py-8"
-      >
-        <AgentSpinningDots
-          className={undefined}
-          testId={undefined}
-          variant={undefined}
-        />
-      </div>
+      <>
+        <div
+          data-slot="comment-sidebar-loading"
+          className="flex items-center justify-center py-8"
+        >
+          <AgentSpinningDots
+            className={undefined}
+            testId={undefined}
+            variant={undefined}
+          />
+        </div>
+        {list}
+      </>
     );
   }
   // Ordered ahead of the empty state on purpose: both render zero threads, and
   // only one of them knows that to be true.
   if (props.isUnavailable) {
     return (
-      <UnavailableState
-        commentsUnavailable={props.commentsUnavailable}
-        commentRoomAvailability={props.commentRoomAvailability}
-      />
-    );
-  }
-  if (props.sorted.length === 0) {
-    return (
-      <EmptyState filter={props.filter} onPromptDraft={props.onPromptDraft} />
+      <div className="flex flex-col gap-3">
+        <UnavailableState
+          commentsUnavailable={props.commentsUnavailable}
+          commentRoomAvailability={props.commentRoomAvailability}
+        />
+        {list}
+      </div>
     );
   }
   return (
-    <ThreadList
-      key={JSON.stringify([props.epicId, props.artifactId])}
-      {...props}
-    />
+    list ?? (
+      <EmptyState filter={props.filter} onPromptDraft={props.onPromptDraft} />
+    )
   );
 }
 
-function ThreadList(props: SidebarBodyProps) {
+function ThreadList(
+  props: SidebarBodyProps & {
+    readonly pendingStatuses: ReadonlyMap<string, PendingCommentStatus>;
+  },
+) {
   const viewTabId = useEpicViewTabId();
   const [selection, setSelection] = useState<ReadonlySet<string>>(new Set());
   const [filter, setFilter] = useState(props.filter);
@@ -320,8 +387,11 @@ function ThreadList(props: SidebarBodyProps) {
     setSelection(new Set());
   }
   const groups = groupThreadsByLocation(props.sorted, props.artifactType);
+  // A pending comment has no file for a chat to read yet.
+  const isSelectable = (thread: CommentThreadWire): boolean =>
+    thread.comments.length > 0 && !props.pendingStatuses.has(thread.threadId);
   const available = groups.flatMap((group) =>
-    group.threads.filter(({ thread }) => thread.comments.length > 0),
+    group.threads.filter(({ thread }) => isSelectable(thread)),
   );
   const multiple = viewTabId !== null && available.length > 1;
   const selected = multiple
@@ -333,7 +403,12 @@ function ThreadList(props: SidebarBodyProps) {
   return (
     <div className="flex flex-col gap-3">
       {multiple ? (
-        <div className="sticky top-0 z-10 flex flex-wrap items-center justify-between gap-1 bg-background py-1">
+        <div
+          className={cn(
+            "sticky top-0 z-10 flex flex-wrap items-center justify-between gap-1 bg-background py-1",
+            HIDDEN_WHILE_TYPING_CLASS,
+          )}
+        >
           <Button
             type="button"
             variant="ghost"
@@ -369,7 +444,7 @@ function ThreadList(props: SidebarBodyProps) {
           <ul className="flex flex-col gap-2">
             {group.threads.map(({ thread, anchorPosition }) => (
               <li key={thread.threadId} className="flex items-start gap-2">
-                {multiple && thread.comments.length > 0 ? (
+                {multiple && isSelectable(thread) ? (
                   <Checkbox
                     className="mt-3"
                     aria-label={`Select thread: ${threadQuotedText(props.artifactType, thread) || thread.threadId}`}
@@ -391,11 +466,20 @@ function ThreadList(props: SidebarBodyProps) {
                     artifactType={props.artifactType}
                     artifactId={props.artifactId}
                     thread={thread}
+                    pinNumber={
+                      thread.data.anchorKind === undefined ||
+                      thread.data.anchorKind === "artifact"
+                        ? null
+                        : (props.pinNumbers?.get(thread.threadId) ?? null)
+                    }
                     currentUserId={props.currentUserId}
                     canModerate={props.canModerate}
                     selecting={selected.length > 0}
                     isExpanded={props.activeThreadId === thread.threadId}
-                    hasAnchor={anchorPosition !== null}
+                    hasAnchor={
+                      anchorPosition !== null ||
+                      props.pendingStatuses.has(thread.threadId)
+                    }
                     onExpandedChange={(next) =>
                       props.onExpandedChange(thread.threadId, next)
                     }

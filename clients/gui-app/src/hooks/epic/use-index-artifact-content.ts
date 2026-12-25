@@ -1,0 +1,646 @@
+/**
+ * A pinned artifact's content, for a viewer on a task read through the index
+ * lane: the row and the references of one content pin answer, and a byte
+ * reader bound to the requester and authority they were answered under.
+ *
+ * - An answer with references (`confirmed` or `local`, drawn alike) is shown
+ *   with its own row, which says where the content sits.
+ * - An answer without them keeps the pair shown last, its row with it, while
+ *   the pin still retains exactly that content: a later answer is never
+ *   paired with earlier references. A viewer that showed nothing says the
+ *   content is unavailable.
+ * - `deleted` and `unknownId` close it; a pin not answered yet waits.
+ *
+ * A read is sent only while the requester, the session and its authority
+ * epoch are the ones the reader was made for, and the pin's own answer names
+ * the object. While the pin waits, or answers without references while it
+ * retains the object, the read waits for an answer that says. A reply
+ * is dropped, whatever bytes it carries, once any of them moves or the pin
+ * names the object no longer. The reader is fenced
+ * (`fenceArtifactReadSpan`), so a server keeping its bytes serves them under
+ * the same check up to the hand-off. A new requester or authority makes a
+ * new reader, under a new `scope`, so nothing read under the old one is
+ * reused.
+ */
+import {
+  useLayoutEffect,
+  useMemo,
+  useState,
+  useSyncExternalStore,
+} from "react";
+import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import { HostRequestAbortedError } from "@traycer-clients/shared/host-transport/host-messenger";
+import { guardHostDispatch } from "@traycer/protocol/host-transport/dispatch-lifetime";
+import type {
+  EpicReadArtifactObjectRequest,
+  EpicReadArtifactObjectResponse,
+} from "@traycer/protocol/host/epic/artifact-objects";
+import type {
+  EpicIndexContent,
+  EpicIndexPinnedRow,
+} from "@traycer/protocol/host/epic/index-subscribe";
+import type { HostRpcRegistry } from "@traycer/protocol/host/registry";
+import { useIndexArtifactPathSource } from "@/hooks/epic/use-index-artifact-path-source";
+import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
+import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
+import type { IndexArtifactPathSource } from "@/lib/host/resolve-index-artifact-path";
+import { TASK_STATE_SELECTION_SUPPORTED } from "@traycer-clients/shared/host-transport/task-state-selection";
+import {
+  useArtifactIndexDisplaySession,
+  useArtifactIndexSession,
+} from "@/stores/epics/artifact-index/artifact-index-session-context";
+import { indexArtifactSourcePaths } from "@/lib/artifacts/index-artifact-paths";
+import {
+  readHostReadiness,
+  useReactiveHostReadiness,
+} from "@/hooks/host/use-reactive-host-readiness";
+import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
+import type { ArtifactObjectGuard } from "@/lib/sandbox/artifact-serving/artifact-object-guard";
+import {
+  fenceArtifactReadSpan,
+  type ArtifactReadSpan,
+} from "@/lib/sandbox/artifact-serving/artifact-server";
+import { createHostObjectReader } from "@/lib/sandbox/artifact-serving/host-object-reader";
+import type { ArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session";
+import type { IndexPinContentWithRefs } from "@/stores/epics/artifact-index/artifact-index-store";
+import {
+  readArtifactPin,
+  useArtifactPinOn,
+  type ArtifactPinView,
+} from "@/stores/epics/artifact-index/use-artifact-pin";
+
+/**
+ * Reads a pinned artifact's objects from the serving computer. As a guard,
+ * it holds a viewer's own requests for them to the same checks its reads
+ * have.
+ */
+export interface IndexContentReader extends ArtifactObjectGuard {
+  /** The serving computer the reads go to. */
+  readonly hostId: string;
+  readonly readSpan: ArtifactReadSpan;
+}
+
+/** References with the row they were answered with, and how to read them. */
+export interface IndexShownContent {
+  /** Where the content sits: the row of the answer that carried it. */
+  readonly row: EpicIndexPinnedRow;
+  readonly content: IndexPinContentWithRefs;
+  /**
+   * Whether `content` is the pin's live answer, rather than its last answer
+   * drawn while it waits or content kept through an answer without
+   * references: only an answered one stands for what the artifact serves
+   * now.
+   */
+  readonly answered: boolean;
+  /** Whether `content` is the last answer of a pin now waiting for its next. */
+  readonly awaiting: boolean;
+  readonly reader: IndexContentReader;
+}
+
+export type IndexArtifactContent =
+  | { readonly state: "waiting" }
+  /** Answered `deleted`, or `unknownId` (gone with no deletion marker). */
+  | { readonly state: "closed"; readonly deleted: boolean }
+  /** The current row, for naming what cannot be shown. */
+  | { readonly state: "unavailable"; readonly row: EpicIndexPinnedRow }
+  | {
+      readonly state: "shown";
+      /** The current row, for naming; `shown.row` places the content. */
+      readonly row: EpicIndexPinnedRow;
+      readonly shown: IndexShownContent;
+    };
+
+interface ShownPair {
+  readonly row: EpicIndexPinnedRow;
+  readonly content: IndexPinContentWithRefs;
+}
+
+const SUPERSEDED: EpicReadArtifactObjectResponse = {
+  kind: "unavailable",
+  reason: "failed",
+};
+const NO_SUBSCRIPTION = (): (() => void) => () => undefined;
+const tokens = new WeakMap<object, number>();
+let lastToken = 0;
+/**
+ * Readers of one scope handed out together. They read for the same requester,
+ * authority and artifact, and their viewers share what is read (a query keyed
+ * by the scope runs one viewer's read for all of them), so each reads while
+ * any of its cohort is handed out: closing one viewer withdraws no read
+ * another still waits on.
+ */
+interface ReaderCohort {
+  readonly readers: Set<object>;
+}
+/**
+ * The cohort of each scope with a reader handed out. A cohort ends when its
+ * last reader is released, and a reader handed out after that starts a new
+ * one, so a viewer opened later never revives an ended cohort's reads.
+ */
+const liveCohorts = new Map<string, ReaderCohort>();
+
+/** A number naming `value` for as long as it lives. */
+function tokenOf(value: object): number {
+  const known = tokens.get(value);
+  if (known !== undefined) return known;
+  lastToken += 1;
+  tokens.set(value, lastToken);
+  return lastToken;
+}
+
+/** The answer `view` draws from: its own, or the last while it waits. */
+function answerOf(view: ArtifactPinView): {
+  readonly row: EpicIndexPinnedRow;
+  readonly content: EpicIndexContent | null;
+} | null {
+  if (view.state === "live") return view;
+  if (view.state === "pending" && view.previous?.state === "live")
+    return view.previous;
+  return null;
+}
+
+function contentNames(
+  content: EpicIndexContent | null,
+  sha256: string,
+): boolean {
+  if (content === null || content.coverage === "unavailable") return false;
+  const { refs } = content;
+  if (refs.refs === "object") return refs.object.sha256 === sha256;
+  if (refs.refs === "head")
+    return Object.values(refs.head.files).some(
+      (file) => file.sha256 === sha256,
+    );
+  return false;
+}
+
+/** Whether the pin still names `sha256`, in its answer or what it retains. */
+function pinNames(
+  session: ArtifactIndexSession,
+  artifactId: string,
+  sha256: string,
+): boolean {
+  const view = readArtifactPin(session, artifactId, "content");
+  if (view.state === "deleted" || view.state === "unknownId") return false;
+  return (
+    contentNames(answerOf(view)?.content ?? null, sha256) ||
+    contentNames(view.retained, sha256)
+  );
+}
+
+/**
+ * Whether `view` has yet to say whether it names `sha256`: the pin is
+ * pending, or its answer carries no references while it retains content
+ * naming the object. Such an answer says nothing of whether the content is
+ * still the artifact's.
+ */
+function awaitsAnswer(view: ArtifactPinView, sha256: string): boolean {
+  if (view.state === "pending") return true;
+  return (
+    view.state === "live" &&
+    (view.content === null || view.content.coverage === "unavailable") &&
+    contentNames(view.retained, sha256)
+  );
+}
+
+/** Settles `true` on the session store's next change, `false` once `signal` aborts. */
+function nextStoreChange(
+  session: ArtifactIndexSession,
+  signal: AbortSignal,
+): Promise<boolean> {
+  if (signal.aborted) return Promise.resolve(false);
+  return new Promise<boolean>((resolve) => {
+    let unsubscribe: () => void = () => undefined;
+    const settle = (changed: boolean): void => {
+      unsubscribe();
+      signal.removeEventListener("abort", aborted);
+      resolve(changed);
+    };
+    const aborted = (): void => {
+      settle(false);
+    };
+    unsubscribe = session.store.subscribe(() => {
+      settle(true);
+    });
+    signal.addEventListener("abort", aborted, { once: true });
+  });
+}
+
+function pinReadyToRead(
+  session: ArtifactIndexSession,
+  artifactId: string,
+): boolean {
+  return (
+    !TASK_STATE_SELECTION_SUPPORTED || session.pinAnswerConfirmed(artifactId)
+  );
+}
+
+/**
+ * The pin's view once it no longer awaits an answer for `sha256`, waiting
+ * while the pin is pending or answers without references while retaining the
+ * object. `null` when the wait ends without one: `signal` aborted or the
+ * session closed.
+ */
+async function answerFor(
+  session: ArtifactIndexSession,
+  artifactId: string,
+  sha256: string,
+  signal: AbortSignal,
+): Promise<ArtifactPinView | null> {
+  for (;;) {
+    const view = readArtifactPin(session, artifactId, "content");
+    if (view.state === "pending" || !pinReadyToRead(session, artifactId)) {
+      const answer = await session.awaitPinAnswer(
+        artifactId,
+        "content",
+        signal,
+      );
+      if (answer.state === "cancelled") return null;
+    } else if (!awaitsAnswer(view, sha256)) {
+      return view;
+    } else if (!(await nextStoreChange(session, signal))) {
+      return null;
+    }
+  }
+}
+
+/**
+ * Whether the pin's own answer names `sha256`, waiting for that answer: what
+ * a previous answer or retained content names keeps bytes already read
+ * servable, but starts no read.
+ */
+async function liveAnswerNames(
+  session: ArtifactIndexSession,
+  artifactId: string,
+  sha256: string,
+  signal: AbortSignal,
+): Promise<boolean> {
+  const view = await answerFor(session, artifactId, sha256, signal);
+  return view?.state === "live" && contentNames(view.content, sha256);
+}
+
+/**
+ * The pair to show for `view`: its answer's row and references, else `last`
+ * while the pin retains exactly the content shown with it.
+ */
+function pairToShow(
+  view: ArtifactPinView,
+  last: ShownPair | null,
+  confirmed: boolean,
+): ShownPair | null {
+  if (view.state === "deleted" || view.state === "unknownId")
+    return confirmed ? null : last;
+  const answer = answerOf(view);
+  const content = answer?.content ?? null;
+  if (
+    answer !== null &&
+    content !== null &&
+    content.coverage !== "unavailable"
+  ) {
+    return last?.row === answer.row && last.content === content
+      ? last
+      : { row: answer.row, content };
+  }
+  return last !== null && view.retained === last.content ? last : null;
+}
+
+function createIndexContentReader(input: {
+  readonly session: ArtifactIndexSession;
+  readonly client: HostClient<HostRpcRegistry>;
+  readonly binding: {
+    readonly hostId: string;
+    readonly userId: string | null;
+    readonly epoch: string | null;
+  };
+  readonly artifactId: string;
+}): {
+  readonly reader: IndexContentReader;
+  /**
+   * Whether this reader is handed out: it reads only while it, or another
+   * reader of its cohort, is.
+   */
+  readonly setHandedOut: (handedOut: boolean) => void;
+} {
+  const { session, client, binding, artifactId } = input;
+  const scope = JSON.stringify([
+    tokenOf(session),
+    tokenOf(client),
+    binding.hostId,
+    binding.userId,
+    binding.epoch,
+    artifactId,
+  ]);
+  const self = {};
+  let handedOut = true;
+  // The cohort this reader was last handed out in.
+  let cohort: ReaderCohort | null = null;
+  // What bytes already read are served under: they stay servable through a
+  // reconnect and while the pin waits or retains them.
+  const activeSession = (): boolean =>
+    getEpicSessionController().readArtifactIndexSession(session.epicId) ===
+    session;
+  const authorityHolds = (sha256: string): boolean => {
+    const ready = readHostReadiness(client);
+    return (
+      (handedOut || (cohort !== null && liveCohorts.get(scope) === cohort)) &&
+      ready.hostId === binding.hostId &&
+      ready.requestContextUserId === binding.userId &&
+      (activeSession() ||
+        (TASK_STATE_SELECTION_SUPPORTED &&
+          getEpicSessionController().readArtifactIndexDisplaySession(
+            session.epicId,
+          ) === session)) &&
+      session.store.getState().authorityEpoch === binding.epoch &&
+      pinNames(session, artifactId, sha256)
+    );
+  };
+  // A new request is sent only on the pin's own answer naming the object.
+  const maySend = (sha256: string): boolean => {
+    const view = readArtifactPin(session, artifactId, "content");
+    return (
+      activeSession() &&
+      pinReadyToRead(session, artifactId) &&
+      authorityHolds(sha256) &&
+      view.state === "live" &&
+      contentNames(view.content, sha256)
+    );
+  };
+  const waits = (sha256: string): boolean =>
+    activeSession() &&
+    authorityHolds(sha256) &&
+    (!pinReadyToRead(session, artifactId) ||
+      awaitsAnswer(readArtifactPin(session, artifactId, "content"), sha256));
+  /**
+   * A span read, sent only on the pin's own answer naming the object.
+   * `rejoins` is how many more times it is asked again after the host
+   * withdrew it, unsent, before its own answer was consulted: the host may
+   * hold it together with an identical read of another artifact with the
+   * same bytes, sent only if that artifact's answer allows it.
+   */
+  const readOnce = async (
+    method: "epic.readArtifactObject",
+    params: EpicReadArtifactObjectRequest,
+    signal: AbortSignal,
+    rejoins: number,
+  ): Promise<EpicReadArtifactObjectResponse> => {
+    const { sha256 } = params;
+    const holds = (): boolean => authorityHolds(sha256);
+    if (
+      !activeSession() ||
+      !holds() ||
+      !(await liveAnswerNames(session, artifactId, sha256, signal))
+    )
+      return SUPERSEDED;
+    const dispatch = { asked: false, withdrawn: false };
+    try {
+      const response = await client.requestWithOptions(method, params, {
+        signal,
+        dispatchSignal: guardHostDispatch(AbortSignal.any([signal]), () => {
+          dispatch.asked = true;
+          dispatch.withdrawn = !maySend(sha256);
+          return !dispatch.withdrawn && readHostReadiness(client).canExecute;
+        }),
+        responseTimeoutMs: null,
+        requiredHostMethodVersion: null,
+        idempotencyKey: null,
+      });
+      return activeSession() && holds() ? response : SUPERSEDED;
+    } catch (error) {
+      if (!holds()) return SUPERSEDED;
+      if (
+        !(error instanceof HostRequestAbortedError) ||
+        error.mayHaveDispatched ||
+        signal.aborted
+      )
+        throw error;
+      // Withdrawn by the pin's answer before it was sent, while the pin
+      // still names the object: it waits for the pin's next answer again.
+      if (dispatch.withdrawn) return readOnce(method, params, signal, rejoins);
+      if (!dispatch.asked && rejoins > 0)
+        return readOnce(method, params, signal, rejoins - 1);
+      throw error;
+    }
+  };
+  const readSpan = createHostObjectReader({
+    epicId: session.epicId,
+    // Asked again at most once after another reader's answer withdrew it, so
+    // a host that keeps withdrawing it unasked fails the read.
+    request: (method, params, signal) => readOnce(method, params, signal, 1),
+  });
+  return {
+    reader: {
+      scope,
+      hostId: binding.hostId,
+      client,
+      readSpan: fenceArtifactReadSpan(readSpan, authorityHolds),
+      maySend,
+      waits,
+      awaitAnswer: async (sha256, signal) =>
+        !waits(sha256) ||
+        (await answerFor(session, artifactId, sha256, signal)) !== null,
+      holds: authorityHolds,
+    },
+    setHandedOut: (next) => {
+      handedOut = next;
+      if (next) {
+        const joined = liveCohorts.get(scope) ?? { readers: new Set<object>() };
+        joined.readers.add(self);
+        liveCohorts.set(scope, joined);
+        cohort = joined;
+        return;
+      }
+      cohort?.readers.delete(self);
+      if (cohort?.readers.size === 0 && liveCohorts.get(scope) === cohort)
+        liveCohorts.delete(scope);
+    },
+  };
+}
+
+/** The reader for `artifactId`'s objects under the task session's requester. */
+function useIndexContentReader(
+  artifactId: string,
+  source: IndexArtifactPathSource | null,
+): IndexContentReader | null {
+  const session = source?.session ?? null;
+  const client = source?.client ?? null;
+  const hostId = source?.hostId ?? null;
+  const userId = useReactiveHostReadiness(client).requestContextUserId;
+  const epoch = useSyncExternalStore(
+    session === null ? NO_SUBSCRIPTION : session.store.subscribe,
+    () => session?.store.getState().authorityEpoch ?? null,
+  );
+  const made = useMemo(
+    () =>
+      session === null || client === null || hostId === null
+        ? null
+        : createIndexContentReader({
+            session,
+            client,
+            binding: { hostId, userId, epoch },
+            artifactId,
+          }),
+    [session, client, hostId, userId, epoch, artifactId],
+  );
+  // A replaced or unmounted reader reads only for another viewer still
+  // holding a reader of its cohort.
+  useLayoutEffect(() => {
+    if (made === null) return undefined;
+    made.setHandedOut(true);
+    return () => made.setHandedOut(false);
+  }, [made]);
+  return made?.reader ?? null;
+}
+
+/**
+ * `artifactId`'s content, pinned at the `content` grade while mounted;
+ * `null` where the task is not read through the index lane.
+ */
+export function useIndexArtifactContent(
+  artifactId: string,
+): IndexArtifactContent | null {
+  return useIndexArtifactContentFrom(
+    artifactId,
+    useIndexArtifactPathSource(),
+    true,
+  );
+}
+
+export function useDisplayedIndexArtifactContent(
+  artifactId: string,
+): IndexArtifactContent | null {
+  const session = useArtifactIndexDisplaySession();
+  const active = useArtifactIndexSession();
+  const client = useEpicSessionHostClient();
+  const hostId = useEpicSessionHostId();
+  return useIndexArtifactContentFrom(
+    artifactId,
+    session === null ? null : { session, client, hostId },
+    active === session,
+  );
+}
+
+function useIndexArtifactContentFrom(
+  artifactId: string,
+  source: IndexArtifactPathSource | null,
+  active: boolean,
+): IndexArtifactContent | null {
+  const view = useArtifactPinOn(source?.session ?? null, artifactId, "content");
+  const reader = useIndexContentReader(artifactId, source);
+  const scope = reader?.scope ?? null;
+  const [last, setLast] = useState<{
+    readonly pair: ShownPair;
+    readonly scope: string | null;
+  } | null>(null);
+  const kept = last !== null && last.scope === scope ? last.pair : null;
+  const confirmed =
+    active &&
+    (!TASK_STATE_SELECTION_SUPPORTED ||
+      source?.session.pinAnswerConfirmed(artifactId) === true);
+  const pair = view === null ? null : pairToShow(view, kept, confirmed);
+  if (
+    last === null ? pair !== null : last.pair !== pair || last.scope !== scope
+  )
+    setLast(pair === null ? null : { pair, scope });
+  return useMemo(
+    () => contentFromPin(view, pair, reader, confirmed),
+    [view, pair, reader, confirmed],
+  );
+}
+
+function contentFromPin(
+  view: ArtifactPinView | null,
+  pair: ShownPair | null,
+  reader: IndexContentReader | null,
+  confirmed: boolean,
+): IndexArtifactContent | null {
+  if (view === null) return null;
+  if (confirmed && (view.state === "deleted" || view.state === "unknownId"))
+    return { state: "closed", deleted: view.state === "deleted" };
+  const answer = answerOf(view);
+  if (pair === null || reader === null) {
+    return answer === null || view.state === "pending"
+      ? { state: "waiting" }
+      : { state: "unavailable", row: answer.row };
+  }
+  return {
+    state: "shown",
+    row: answer?.row ?? pair.row,
+    shown: {
+      row: pair.row,
+      content: pair.content,
+      answered:
+        confirmed && view.state === "live" && view.content === pair.content,
+      awaiting:
+        !confirmed ||
+        (view.state === "pending" && answer?.content === pair.content),
+      reader,
+    },
+  };
+}
+
+/**
+ * A page held to where its artifact is placed: only while the artifact's pin
+ * answers with the folder the page is mounted in does the page resolve its
+ * relative links against where the artifact is.
+ */
+export interface PagePlacement {
+  /** Whether the page is where its artifact is placed now. */
+  readonly holds: () => boolean;
+  /**
+   * `signal`, also aborted the first time the page stops being where its
+   * artifact is placed: a demand made under it ends then, and is not taken
+   * up again if the artifact moves back.
+   */
+  readonly retireOnLoss: (signal: AbortSignal) => AbortSignal;
+}
+
+/**
+ * The placement of a page mounted where its artifact is not, such as a
+ * saved page whose folders no longer meet the artifact's: it never holds, so
+ * its relative links open nothing, while its rooted links need no placement.
+ */
+const UNPLACED_PAGE: PagePlacement = {
+  holds: () => false,
+  retireOnLoss: () => AbortSignal.abort(),
+};
+
+/**
+ * The placement of `artifactId`'s page mounted at `page`'s folder, or of a
+ * page mounted where its artifact is not (`treePath` `null`), which never
+ * holds. `null` where the task is not read through the index lane, or there
+ * is no page.
+ */
+export function useIndexPagePlacement(
+  artifactId: string,
+  page: { readonly treePath: string | null } | null,
+): PagePlacement | null {
+  const session = useIndexArtifactPathSource()?.session ?? null;
+  const shown = page !== null;
+  const treePath = page?.treePath ?? null;
+  return useMemo(() => {
+    if (session === null || !shown) return null;
+    if (treePath === null) return UNPLACED_PAGE;
+    const holds = (): boolean => {
+      const view = readArtifactPin(session, artifactId, "content");
+      return (
+        view.state === "live" &&
+        indexArtifactSourcePaths(view.row)?.treePath === treePath
+      );
+    };
+    return {
+      holds,
+      retireOnLoss: (signal) => {
+        const lost = new AbortController();
+        const demand = AbortSignal.any([signal, lost.signal]);
+        if (!holds()) {
+          lost.abort();
+          return demand;
+        }
+        const stop = session.store.subscribe(() => {
+          if (!holds()) lost.abort();
+        });
+        demand.addEventListener("abort", stop, { once: true });
+        return demand;
+      },
+    };
+  }, [session, artifactId, shown, treePath]);
+}

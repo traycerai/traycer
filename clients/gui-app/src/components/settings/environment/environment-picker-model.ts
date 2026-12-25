@@ -41,6 +41,7 @@ export interface LocalPickerRow {
   /** A host too old to show its settings here: greyed, not pickable. */
   readonly needsUpdate: boolean;
   readonly defaultsToLocal: boolean;
+  readonly statusUnavailable?: boolean;
 }
 
 export interface EnvironmentPickerHost {
@@ -222,6 +223,11 @@ export function personalSubtitle(names: readonly string[]): string {
 interface PersonalRunning {
   readonly state: HostsRunningConfiguration["state"];
   readonly hosts: readonly Pick<RunningHost, "hostId">[];
+  /**
+   * The computer Personal's list names while its own status is still to come
+   * (`unreadListedHostId`): it is left out of `hosts`, and it is not Local.
+   */
+  readonly unreadListedHostId: string | null;
 }
 
 export function environmentPickerModel(input: {
@@ -236,6 +242,7 @@ export function environmentPickerModel(input: {
   readonly accountHosts: readonly HostScopeOption[];
   /** The selection authority's leases, which say a listed-offline host is not away. */
   readonly leases: readonly HostLeaseSnapshot[];
+  readonly failedHostIds?: ReadonlySet<string>;
 }): EnvironmentPickerModel {
   const statusRows: LocalPickerRow[] = [];
   for (const host of input.hosts) {
@@ -255,6 +262,7 @@ export function environmentPickerModel(input: {
       statusRows,
       running: input.running,
       leases: input.leases,
+      failedHostIds: input.failedHostIds,
     }),
   ];
   if (input.windowHostId === null) {
@@ -308,7 +316,8 @@ function noWindowHostDefault(
  * computer cannot be reached, offers no move, and its pages show it away.
  * Only while Personal's host list has answered without it (its settings have
  * not moved, so as far as is known nothing has, and it can be the default),
- * and never for a team's computer.
+ * and never for a team's computer. A computer the list names keeps Personal
+ * while its own status cannot be read: a failed read moves nothing.
  */
 function awayPickerRows(input: {
   readonly hosts: readonly HostScopeOption[];
@@ -316,6 +325,7 @@ function awayPickerRows(input: {
   readonly statusRows: readonly LocalPickerRow[];
   readonly running: PersonalRunning;
   readonly leases: readonly HostLeaseSnapshot[];
+  readonly failedHostIds?: ReadonlySet<string>;
 }): readonly LocalPickerRow[] {
   if (input.running.state !== "ready") return [];
   const runningIds = new Set(input.running.hosts.map((host) => host.hostId));
@@ -325,12 +335,14 @@ function awayPickerRows(input: {
         isEnvironmentComputer(host) &&
         !teamOwnsHost(host) &&
         (!host.connectable ||
+          input.failedHostIds?.has(host.hostId) === true ||
           hostReadsAway(
             host,
             input.leases.find((lease) => lease.hostId === host.hostId) ?? null,
           )) &&
         (input.statuses.get(host.hostId) ?? null) === null &&
         !runningIds.has(host.hostId) &&
+        host.hostId !== input.running.unreadListedHostId &&
         !input.statusRows.some((row) => row.hostId === host.hostId),
     )
     .map((host) => ({
@@ -340,7 +352,9 @@ function awayPickerRows(input: {
       subtitle: unreachableNoticeTitle(host),
       verb: null,
       needsUpdate: false,
-      defaultsToLocal: true,
+      // A failed status read alone does not establish where settings live.
+      defaultsToLocal: !input.failedHostIds?.has(host.hostId),
+      statusUnavailable: input.failedHostIds?.has(host.hostId) === true,
     }));
 }
 

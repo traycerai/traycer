@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import { useEffect } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
@@ -18,6 +19,7 @@ import {
   hostRpcRegistry,
   useHostBinding,
 } from "@/lib/host";
+import { PoolSessionMount } from "@/providers/pool-session-mount";
 import type { HostRuntimeBinding } from "@/providers/host-runtime-provider";
 import { HostCompatibilityProvider } from "@/lib/host/compatibility-provider";
 import { HostReadinessControllerProvider } from "@/components/layout/host-readiness-controller";
@@ -84,7 +86,7 @@ afterEach(() => {
 });
 
 describe("desktop pool build through the real host runtime provider", () => {
-  it("opens the app when the attached authority reports that the pool serves it", async () => {
+  it("opens the app once the authority attaches, and keeps it mounted when the pool serves it", async () => {
     const runnerHost = new DesktopPoolRunnerHost();
     await runnerHost.tokenStore.signIn(
       { token: "pool-test-token", refreshToken: "pool-test-refresh" },
@@ -160,8 +162,8 @@ describe("desktop pool build through the real host runtime provider", () => {
       expect(binding.directory.findById(POOL_HOST_ID)?.websocketUrl).toBe(
         runnerHost.poolBaseUrl,
       );
-      expect(screen.queryByTestId("desktop-pool-ready")).toBeNull();
-      expect(screen.getByTestId("host-ready-gate")).toBeTruthy();
+      const app = await screen.findByTestId("desktop-pool-ready");
+      expect(useSelectionAuthorityStore.getState().servingPeer).toBeNull();
 
       act(() => {
         authority.fleet.publish(
@@ -179,8 +181,8 @@ describe("desktop pool build through the real host runtime provider", () => {
         expect(useSelectionAuthorityStore.getState().servingPeer).toEqual({
           kind: "pool",
         });
-        expect(screen.getByTestId("desktop-pool-ready")).toBeTruthy();
       });
+      expect(screen.getByTestId("desktop-pool-ready")).toBe(app);
 
       view.unmount();
       act(() => poolSessionPresence.sessionLost(POOL_HOST_ID, sessionId));
@@ -191,6 +193,73 @@ describe("desktop pool build through the real host runtime provider", () => {
       restoreValidation();
       authorityClient.dispose();
       authority.dispose();
+    }
+  });
+
+  it("dials the pool immediately on runtime start without waiting for <PoolSessionMount /> and does not double-dial when it mounts", async () => {
+    const runnerHost = new DesktopPoolRunnerHost();
+    await runnerHost.tokenStore.signIn(
+      { token: "pool-test-token", refreshToken: "pool-test-refresh" },
+      { id: "user-1", email: "test@example.com", name: "Test User" },
+    );
+    const restoreValidation = installAuthValidationFetch();
+    const queryClient = new QueryClient({
+      defaultOptions: {
+        queries: { retry: false, queryKeyHashFn: hashAppQueryKey },
+        mutations: { retry: false },
+      },
+    });
+    let poolStatusRequests = 0;
+    const remoteFetcher = () =>
+      Promise.resolve({ kind: "hosts" as const, entries: [] });
+    const messengerFactory = () =>
+      new MockHostMessenger<HostRpcRegistry>({
+        registry: hostRpcRegistry,
+        requestId: () => "req-pool-startup",
+        handlers: {
+          "host.status": () => {
+            poolStatusRequests += 1;
+            return Promise.reject(new Error("pool test rejection"));
+          },
+        },
+      });
+
+    try {
+      const renderTree = (mountPoolSession: boolean) => (
+        <RunnerHostContext.Provider value={runnerHost}>
+          <QueryClientProvider client={queryClient}>
+            <HostRuntimeProvider
+              registry={hostRpcRegistry}
+              fallback={<div data-testid="provider-fallback" />}
+              messengerFactory={messengerFactory}
+              invalidator={null}
+              requestId={null}
+              remoteFetcher={remoteFetcher}
+            >
+              <RuntimeBindingProbe />
+              {mountPoolSession ? <PoolSessionMount /> : null}
+            </HostRuntimeProvider>
+          </QueryClientProvider>
+        </RunnerHostContext.Provider>
+      );
+
+      const view = render(renderTree(false));
+      await waitFor(() => {
+        expect(screen.getByTestId("runtime-published")).toBeTruthy();
+      });
+      expect(poolStatusRequests).toBe(1);
+
+      // Mounting <PoolSessionMount /> afterwards for the same context reuses
+      // the open instead of sending a second host.status.
+      view.rerender(renderTree(true));
+      await act(() => Promise.resolve());
+      expect(poolStatusRequests).toBe(1);
+
+      view.unmount();
+      queryClient.clear();
+    } finally {
+      queryClient.clear();
+      restoreValidation();
     }
   });
 });

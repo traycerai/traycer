@@ -178,7 +178,7 @@ import {
   type EpicHarnessSeed,
 } from "@/components/epic-canvas/__tests__/test-epic-session-harness";
 import { listedChatRecord } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
-import { chatRecordSummaryStreamV111Schema } from "@traycer/protocol/host/epic/chat-records";
+import { chatRecordSummaryStreamV112Schema } from "@traycer/protocol/host/epic/chat-records";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
 import { openLoadedEpicSessionAtHost } from "@/lib/registries/test-support/epic-session-swap-test-support";
 import { TileFindContext } from "@/components/epic-canvas/tile-find/tile-find-adapter-context";
@@ -612,10 +612,9 @@ async function renderOfficeTile(): Promise<void> {
 }
 
 /**
- * Hands the mounted session chats the way a computer-to-pool swap does: the
- * predecessor showed them with a host, and the successor carries them
- * re-listed with `hostId: null`. They stand in only until the successor's
- * first list answer, so a caller holds the record list.
+ * Hands the mounted session legacy hostless chats (`hostId: null`) carried
+ * provisionally across a session swap. They stand in only until the
+ * successor's first list answer, so a caller holds the record list.
  */
 async function carryHostlessChats(
   chats: readonly { readonly chatId: string; readonly title: string }[],
@@ -642,10 +641,19 @@ async function carryHostlessChats(
     const successor = __getOpenEpicRegistryForTests().peek(EPIC_ID);
     if (successor === null) throw new Error("the session did not open");
     const shown = predecessor.store.getState();
+    const hostlessChats = {
+      ...shown.chats,
+      byId: Object.fromEntries(
+        shown.chats.allIds.map((id) => [
+          id,
+          { ...shown.chats.byId[id], hostId: null },
+        ]),
+      ),
+    };
     await act(async () => {
       successor.store
         .getState()
-        .carryProvisionalRecords(shown.chats, shown.recordStandIns);
+        .carryProvisionalRecords(hostlessChats, shown.recordStandIns);
       await Promise.resolve();
     });
   } finally {
@@ -680,14 +688,14 @@ async function pushResolvedChat(
   });
   // The session is served by HOST_A: a chat of another computer reaches it
   // through that inbox as a foreign row.
-  const record = chatRecordSummaryStreamV111Schema.parse({
+  const record = chatRecordSummaryStreamV112Schema.parse({
     ...streamFields,
     origin: hostId === HOST_A ? "own" : "foreign",
   });
   await act(async () => {
     handle.store
       .getState()
-      .applyChatRecordDelta({ kind: "upsert", epicId: EPIC_ID, record });
+      .applyChatRecordDeltas([{ kind: "upsert", epicId: EPIC_ID, record }]);
     await Promise.resolve();
   });
 }
@@ -981,7 +989,7 @@ function lastFrameAndBounds(
  * what the original probe does to rule that out.
  */
 function LoadedTileGate(props: { readonly show: boolean }) {
-  const { nodes } = useCommGraphAgents();
+  const { nodes } = useCommGraphAgents(false);
   return (
     <>
       <div data-testid="loaded-agent-count">{nodes.length}</div>

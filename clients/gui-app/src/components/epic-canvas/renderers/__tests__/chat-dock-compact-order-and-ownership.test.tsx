@@ -214,6 +214,8 @@ function surfacesProps(patch: {
       canAct: true,
       readOnlyNotice: null,
       messageInput: true,
+      accessPending: false,
+      onRetryAccess: undefined,
     },
     turn: {
       activeTurnStatus: null,
@@ -269,6 +271,7 @@ function surfacesProps(patch: {
     },
     composer: {
       sessionSettingsSeed: null,
+      supplyFiles: () => null,
       fallbackSettingsSeed: null,
       nodeId: CHAT_ID,
       isActive: true,
@@ -287,6 +290,7 @@ function surfacesProps(patch: {
       onContinueOnTeamHosts: () => undefined,
     },
     todo: null,
+    codexGoal: null,
     restoreContext: {
       ...EMPTY_RESTORE,
       accumulatedFileChanges: patch.accumulatedFileChanges,

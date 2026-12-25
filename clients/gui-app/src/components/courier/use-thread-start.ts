@@ -6,23 +6,35 @@ import type {
   ReadThreadStartsRequest,
   ReadThreadStartsResponse,
   ThreadStart,
+  ThreadStartMessage,
+  ThreadStartsReadResult,
 } from "@traycer/protocol/host/epic/thread-starts";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import {
   ThreadStartAnswerContext,
+  type ThreadStartAnswer,
   type ThreadStartTile,
 } from "@/components/courier/thread-start-tile-context";
-import { useThreadAnchorSeen } from "@/components/courier/use-thread-anchor-text";
+import { useThreadAnchorSighting } from "@/components/courier/use-thread-anchor-text";
 import { useEpicChatRecordHead } from "@/hooks/chats/use-epic-chat-record-head";
 import { useReactiveHostReadiness } from "@/hooks/host/use-reactive-host-readiness";
 import { useHostQuery } from "@/hooks/host/use-host-query";
 import { useRefetchOnWindowFocus } from "@/hooks/use-refetch-on-window-focus";
 import { useWindowAttended } from "@/hooks/ui/use-window-attended";
 import { useEpicStore } from "@/hooks/use-epic-store";
-import { useChatOwnerPoolState } from "@/lib/chats/chat-owner-pool-state";
+import {
+  isStartedHostEntry,
+  useChatOwnerPoolState,
+} from "@/lib/chats/chat-owner-pool-state";
+import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
 import { useChatHasOpenTile } from "@/lib/registries/chat-session-registry";
 import { useHostBinding } from "@/lib/host";
 import { resolveNamedHostClient } from "@/lib/host/binding-host-client";
+import {
+  forgetThreadStartMessage,
+  keepThreadStartMessage,
+  useKeptThreadStartMessage,
+} from "@/stores/courier/thread-start-message-store";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 
@@ -54,6 +66,14 @@ export function useThreadStart(chatId: string): ThreadStart {
   return shared !== null && shared.chatId === chatId ? shared.start : "unknown";
 }
 
+/** The message the thread started from, by the same one read; `null` when not known. */
+export function useThreadStartMessage(
+  chatId: string,
+): ThreadStartMessage | null {
+  const shared = use(ThreadStartAnswerContext);
+  return shared !== null && shared.chatId === chatId ? shared.message : null;
+}
+
 /**
  * Whether the thread's start message is still in its bot's chat, read once
  * for the tile it is drawn in: `present`, `removed`, or `unknown` whenever
@@ -71,6 +91,12 @@ export function useThreadStart(chatId: string): ThreadStart {
  * entry must be read again before its answer shows. While the viewer may use
  * the task, a tile of the bot's chat open in this window that holds the
  * message shows it present.
+ *
+ * With it, the message itself: as the bot's chat held in this window has it,
+ * else as the computer answered, else as this window last knew it
+ * (`thread-start-message-store.ts`), so a read that cannot answer for a while
+ * does not take it off the screen. None once it is removed, access is lost or
+ * the computer refuses the viewer.
  */
 export function useThreadStartRead(input: {
   readonly taskId: string;
@@ -78,26 +104,26 @@ export function useThreadStartRead(input: {
   readonly tile: ThreadStartTile;
   /** Whether the tile can be seen: a hidden one asks only on a real change. */
   readonly visible: boolean;
-}): ThreadStart {
+}): Omit<ThreadStartAnswer, "chatId"> {
   const { taskId, chatId, tile } = input;
   const thread = useEpicStore(
     useShallow((s) => threadStartInputs(s, chatId, tile)),
   );
   const accessLost = useEpicStore((s) => s.accessLost);
   const botTileOpen = useChatHasOpenTile(taskId, thread.botChatId);
-  const sighted = useThreadAnchorSeen({
+  const sighting = useThreadAnchorSighting({
     taskId,
     botChatId: thread.botChatId,
     botHostId: thread.botHostId ?? thread.hostId,
     anchorMessageId: thread.anchorMessageId,
   });
-  const seen = sighted && botTileOpen && !accessLost;
+  const seen = sighting.seen && botTileOpen && !accessLost;
   const client = useThreadHostClient(thread.hostId);
   const host = useThreadHostAskable(
     client,
     thread.asked ? thread.hostId : null,
   );
-  const reply = useThreadStartReply({
+  const { reply, forbidden } = useThreadStartReply({
     taskId,
     chatId,
     thread,
@@ -106,10 +132,41 @@ export function useThreadStartRead(input: {
     reading: thread.asked && host.askable && !seen,
     visible: input.visible,
   });
-  if (seen) return "present";
-  return reply === null
-    ? "unknown"
-    : threadStartFromReply(reply, chatId, thread.ownerUserId);
+  const answer =
+    reply === null
+      ? null
+      : threadResultInReply(reply, chatId, thread.ownerUserId);
+  const start = seen ? "present" : (answer?.start ?? "unknown");
+  const message = useStandingStartMessage({
+    taskId,
+    chatId,
+    known: sighting.message ?? answer?.message ?? null,
+    gone: start === "removed" || forbidden,
+    readable: thread.asked && !accessLost,
+  });
+  return { start, message };
+}
+
+/**
+ * The message to show: the one known now, else the one this window last knew,
+ * which is kept for the next time nothing can say and forgotten once gone.
+ */
+function useStandingStartMessage(input: {
+  readonly taskId: string;
+  readonly chatId: string;
+  readonly known: ThreadStartMessage | null;
+  /** The message was removed, or the viewer is refused it. */
+  readonly gone: boolean;
+  readonly readable: boolean;
+}): ThreadStartMessage | null {
+  const { taskId, chatId, gone } = input;
+  const kept = useKeptThreadStartMessage(taskId, chatId);
+  const message = input.readable && !gone ? (input.known ?? kept) : null;
+  useEffect(() => {
+    if (gone) forgetThreadStartMessage(taskId, chatId);
+    else if (message !== null) keepThreadStartMessage(taskId, chatId, message);
+  }, [chatId, message, gone, taskId]);
+  return message;
 }
 
 /** The requester for the host that holds the thread. */
@@ -125,9 +182,9 @@ function useThreadHostClient(
 
 /**
  * Whether the host that holds the thread can be asked now: it has an endpoint
- * and the viewer's sign-in, its lease is ready (or it has none), and the task
- * has not lost the viewer's access. `hostId` is `null` when there is nothing
- * to ask, which subscribes to nothing.
+ * and the viewer's sign-in, its lease is ready (or it has none, or is awake by
+ * the server's word), and the task has not lost the viewer's access. `hostId`
+ * is `null` when there is nothing to ask, which subscribes to nothing.
  */
 function useThreadHostAskable(
   client: HostClient<HostRpcRegistry> | null,
@@ -135,13 +192,16 @@ function useThreadHostAskable(
 ): { readonly askable: boolean; readonly viewerUserId: string | null } {
   const readiness = useReactiveHostReadiness(client);
   const ownerPool = useChatOwnerPoolState(hostId);
+  const entry = useHostDirectoryEntry(hostId);
   const accessLost = useEpicStore((s) => s.accessLost);
   return {
     askable:
       hostId !== null &&
       !accessLost &&
       readiness.canExecute &&
-      (ownerPool === "legacy" || ownerPool === "ready"),
+      (ownerPool === "legacy" ||
+        ownerPool === "ready" ||
+        (ownerPool !== "offline" && isStartedHostEntry(entry))),
     viewerUserId: readiness.requestContextUserId,
   };
 }
@@ -160,11 +220,15 @@ function useThreadStartReply(input: {
   readonly viewerUserId: string | null;
   readonly reading: boolean;
   readonly visible: boolean;
-}): ReadThreadStartsResponse | null {
+}): {
+  readonly reply: ReadThreadStartsResponse | null;
+  readonly forbidden: boolean;
+} {
   const { taskId, chatId, thread, client, reading } = input;
   const botHead = useEpicChatRecordHead(
     taskId,
     thread.botUserId,
+    thread.botHostId ?? thread.hostId,
     thread.botChatId,
   );
   const params: ReadThreadStartsRequest = {
@@ -208,7 +272,10 @@ function useThreadStartReply(input: {
       ? query.refetch({ cancelRefetch: false })
       : Promise.resolve();
   });
-  return answerOfQuery(query, reading);
+  return {
+    reply: answerOfQuery(query, reading),
+    forbidden: reading && isForbidden(query.error),
+  };
 }
 
 /**
@@ -261,9 +328,13 @@ function useThreadStartReasks(input: {
 /** A refusal asking again cannot change: no access, or a computer without the read. */
 function isLastingRefusal(error: unknown): boolean {
   return (
-    error instanceof HostRpcError &&
-    (error.code === "FORBIDDEN" || error.code === "E_HOST_UNSUPPORTED")
+    isForbidden(error) ||
+    (error instanceof HostRpcError && error.code === "E_HOST_UNSUPPORTED")
   );
+}
+
+function isForbidden(error: unknown): boolean {
+  return error instanceof HostRpcError && error.code === "FORBIDDEN";
 }
 
 /**
@@ -378,15 +449,15 @@ function tilesAnchoredThread(
 
 /**
  * The one answer a reply holds for the thread, found by its owner and chat
- * id, never by its place in the list; none, or more than one, is `unknown`.
+ * id, never by its place in the list; `null` for none, or more than one.
  */
-function threadStartFromReply(
+function threadResultInReply(
   reply: ReadThreadStartsResponse,
   chatId: string,
   ownerUserId: string,
-): ThreadStart {
+): ThreadStartsReadResult | null {
   const matches = reply.threads.filter(
     (thread) => thread.chatId === chatId && thread.ownerUserId === ownerUserId,
   );
-  return matches.length === 1 ? matches[0].start : "unknown";
+  return matches.length === 1 ? matches[0] : null;
 }

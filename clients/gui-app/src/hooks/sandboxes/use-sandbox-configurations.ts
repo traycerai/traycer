@@ -100,8 +100,9 @@ export function sandboxConfigurationOf(
 
 /** The wake string of the sandbox's shape class, from the catalogue. */
 export function useSandboxWakeString(summary: SandboxSummary): string | null {
+  const catalogue = useSandboxCatalogue(true).data ?? null;
   const provider =
-    useSandboxCatalogue(true).data?.providers.find(
+    catalogue?.providers.find(
       (p) => p.provider === summary.provider && p.os.includes(summary.os),
     ) ?? null;
   return provider === null ? null : wakeString(provider.suspendFidelity);

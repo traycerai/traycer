@@ -205,17 +205,22 @@ vi.mock("@/stores/resources/resources-registry", async (importOriginal) => {
     >();
   return {
     ...actual,
-    useGlobalResourceProjection: () =>
-      resourceProjection.value ?? actual.EMPTY_GLOBAL_RESOURCE_PROJECTION,
+    resourcesRegistry: {
+      subscribeGlobal: () => () => {},
+      getGlobalScopeSupport: () => "supported",
+      getResourceHeader: () =>
+        resourceProjection.value ?? actual.EMPTY_GLOBAL_RESOURCE_PROJECTION,
+    },
   };
 });
 
 vi.mock("@/hooks/resources/use-desktop-app-resource-usage", () => ({
-  useDesktopAppResourceUsage: () => null,
+  subscribeDesktopAppResourceUsage: () => () => {},
+  getDesktopAppResourceSnapshot: () => null,
 }));
 
 vi.mock("@/hooks/resources/use-global-resources-unsupported", () => ({
-  useGlobalResourcesUnsupported: () => false,
+  useGlobalResourcesPreCheckUnsupported: () => false,
 }));
 
 import { AppStatusBar } from "@/components/layout/status-bar/app-status-bar";

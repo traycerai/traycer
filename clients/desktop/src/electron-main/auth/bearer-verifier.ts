@@ -67,6 +67,12 @@ export interface DesktopBearerVerifier {
     token: string,
     expectedUserId: string,
   ): Promise<DesktopAuthSessionRefusalReason | null>;
+  /**
+   * Speculatively fetches the signing keys into the cache so the first
+   * `verify` does not pay a cold JWKS round trip. A failed pre-warm does not
+   * arm the refetch cooldown.
+   */
+  warm(): Promise<void>;
 }
 
 const jwkSchema = z.object({
@@ -190,7 +196,7 @@ export function createDesktopBearerVerifier(
       return;
     }
     lastAttemptAtMs = nowMs;
-    inFlight = attemptFetch(nowMs);
+    inFlight = attemptFetch(nowMs, false);
     try {
       await inFlight;
     } finally {
@@ -198,11 +204,17 @@ export function createDesktopBearerVerifier(
     }
   }
 
-  async function attemptFetch(nowMs: number): Promise<void> {
+  async function attemptFetch(
+    nowMs: number,
+    stampAttemptOnSuccess: boolean,
+  ): Promise<void> {
     try {
       keys = await fetchBearerKeys();
       fetchedAtMs = nowMs;
       lastAttemptFailed = false;
+      if (stampAttemptOnSuccess) {
+        lastAttemptAtMs = nowMs;
+      }
     } catch (error) {
       // Keep serving the stale set: it is public key material, and a network
       // blip must not turn every token into a forgery.
@@ -219,6 +231,23 @@ export function createDesktopBearerVerifier(
             },
       );
     }
+  }
+
+  function warm(): Promise<void> {
+    const nowMs = config.now();
+    if (keys !== null || nowMs - lastAttemptAtMs < JWKS_REFETCH_COOLDOWN_MS) {
+      return Promise.resolve();
+    }
+    if (inFlight !== null) {
+      return inFlight;
+    }
+    const pending = attemptFetch(nowMs, true);
+    inFlight = pending;
+    return pending.finally(() => {
+      if (inFlight === pending) {
+        inFlight = null;
+      }
+    });
   }
 
   async function resolveKey(
@@ -286,6 +315,7 @@ export function createDesktopBearerVerifier(
       }
       return null;
     },
+    warm,
   };
 }
 

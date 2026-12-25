@@ -1,6 +1,6 @@
 import { useState, type ReactElement } from "react";
 import { createRoot } from "react-dom/client";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import {
   createMemoryHistory,
   createRootRoute,
@@ -23,6 +23,7 @@ import type {
   ChatRunSettings,
 } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { ChatStreamCallbacks } from "@traycer-clients/shared/host-transport/chat-stream-client";
+import { NO_WORKER_SKILL_CHANGES } from "@/components/chat/worker-skill-changes";
 import {
   ChatComposer,
   type ChatComposerSubmitInput,
@@ -39,7 +40,6 @@ import {
   getOpenEpicRegistry,
 } from "@/lib/registries/epic-session-registry";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
-import type { EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import { ChatDockCompactStripProvider } from "@/components/chat/chat-dock-compact-strip";
 import { ChatDiffTargetContext } from "@/components/chat/chat-diff-target";
@@ -75,8 +75,11 @@ import { IMMEDIATE_STREAM_FLUSH_COORDINATOR } from "@/stores/chats/stream-flush-
 import { CHAT_STORE_TEST_ENVIRONMENT } from "@/stores/chats/test-support/chat-store-test-environment";
 import { queueWithDrainingPrompts } from "@/stores/chats/chat-send-state";
 import { useRenderedMessages } from "@/stores/chats/rendered-messages";
+import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import "@/lib/theme-applier";
 import "@/index.css";
+import { createPageQueryClient } from "./page-query-client";
+import { sendable } from "@/lib/composer/__tests__/supply-files-fixtures";
 
 /**
  * A SEND INTO A CHAT, end to end: the real chat session store, fed scripted
@@ -263,6 +266,9 @@ function open(kind: ScenarioKind): void {
     snapshot: {
       chat: chatRecord(busy),
       access: { role: "owner", ownerUserId: OWNER_ID, canAct: true },
+      chatRole: { kind: "bot" },
+      accessVerdict: { kind: "allowed" },
+      publication: { kind: "published" },
       queue: { status: "idle", items: [] },
       runStatus: kind === "idle" ? "idle" : "running",
       turnInProgress: busy,
@@ -357,7 +363,7 @@ const driver: SendDriver = {
   open,
   send: (text, options) => {
     const sent = handle.store.getState().sendMessage({
-      content: promptContent(text, options.image),
+      content: sendable(promptContent(text, options.image)),
       sender: { type: "user", userId: OWNER_ID },
       settings: SETTINGS,
       attachments: [],
@@ -440,9 +446,7 @@ const driver: SendDriver = {
 };
 probeWindow.__send = driver;
 
-const queryClient = new QueryClient({
-  defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
-});
+const queryClient = createPageQueryClient();
 
 /**
  * What the tile's `dispatchUserSend` does once the composer has built its
@@ -450,7 +454,7 @@ const queryClient = new QueryClient({
  */
 function submitFromComposer(input: ChatComposerSubmitInput): boolean {
   const sent = handle.store.getState().sendMessage({
-    content: input.content,
+    content: sendable(input.content),
     sender: { type: "user", userId: OWNER_ID },
     settings: input.settings,
     attachments: input.attachments,
@@ -480,23 +484,11 @@ const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
     handlers: {},
   });
 
-const noopEpicStreamClientFactory: EpicStreamClientFactory = () => ({
-  applyUpdate: () => undefined,
-  awareness: () => undefined,
-  applyArtifactRoomUpdate: () => undefined,
-  artifactRoomAwareness: () => undefined,
-  retryMigration: () => undefined,
-  close: () => undefined,
-});
-
 /** The epic the composer reads its title and attachments from. */
 const EPIC_SESSION = openStoreForTest({
   epicId: EPIC_ID,
   userId: null,
-  factories: {
-    streamClientFactory: noopEpicStreamClientFactory,
-    laneSelection: null,
-  },
+  factories: silentLaneFactories(),
   writeCommand: null,
 });
 getOpenEpicRegistry().acquire(EPIC_ID, () => EPIC_SESSION);
@@ -583,6 +575,7 @@ export function Fixture(): ReactElement {
     sandboxes: [],
     queue,
     todo: null,
+    codexGoal: null,
   });
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col bg-canvas text-foreground">
@@ -592,6 +585,7 @@ export function Fixture(): ReactElement {
       <div className="flex min-h-0 flex-1 flex-col">
         <ChatSessionMessagesSurface
           oldHistory={null}
+          workerSkillChanges={NO_WORKER_SKILL_CHANGES}
           snapshotLoaded={state.snapshotLoaded}
           messageInput
           layoutHandleRef={null}
@@ -645,6 +639,7 @@ export function Fixture(): ReactElement {
               selfAgent={null}
               activeAgents={[]}
               todo={null}
+              codexGoal={null}
               restore={RESTORE}
               queue={queue}
               folded={chrome.folded}
@@ -681,6 +676,7 @@ export function Fixture(): ReactElement {
               isActive
               sendDisabled={false}
               sendDisabledHint={null}
+              sendDisabledNotice="toast"
               mentionRoots={[]}
               runWorkingDirectory={null}
               fallbackToGlobalMentionRoots={false}
@@ -697,6 +693,7 @@ export function Fixture(): ReactElement {
               steerProtocolSupported={false}
               autoPermissionModeProtocolSupported={null}
               ultracodeProtocolSupported={false}
+              supplyFiles={() => null}
               getDraftBlobBridgeSupported={() => false}
               getActiveTurnForSteer={() => null}
               editingQueueItemId={null}

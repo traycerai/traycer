@@ -93,8 +93,8 @@ vi.mock("@/components/epic-canvas/renderers/browser-catalog-context", () => ({
     refetch: vi.fn(),
   }),
 }));
-vi.mock("@/components/epic-canvas/renderers/browser-sessions-context", () => ({
-  useBrowserSessionsContext: () => ({ hostId: state.localHostId }),
+vi.mock("@/components/epic-canvas/hooks/use-canvas-host-id", () => ({
+  useCanvasHostId: () => state.localHostId,
 }));
 vi.mock("@/hooks/browser/use-browser-catalog-actions", () => ({
   useBrowserCatalogActions: () => ({
@@ -235,6 +235,19 @@ describe("BrowserCreatePicker", () => {
       "offline",
     );
     expect(screen.getByText("New browser on")).toBeTruthy();
+  });
+
+  it("offers a refresh button beside the list heading", async () => {
+    const signIn = await createRealSignInBinding();
+    try {
+      bound.binding = signIn.binding;
+      await openPicker();
+      expect(
+        screen.getByRole("button", { name: "Refresh hosts" }),
+      ).toBeTruthy();
+    } finally {
+      signIn.dispose();
+    }
   });
 
   it("suggests this machine's host over the task's", async () => {

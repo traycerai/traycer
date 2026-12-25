@@ -45,7 +45,6 @@ function swapPoolSession(
       {
         hostStamp: null,
         ownerIdentityKey: null,
-        editsTransferredToReplacement: false,
         poolRecovery: true,
       },
     ),
@@ -144,12 +143,12 @@ it("refuses a carried delete whose cascade changed in an earlier write awaiting 
       middle.handle.store.getState().poolReplacementWriteEvidence,
     ).toMatchObject([
       {
-        commandId: moveId,
+        command: { commandId: moveId },
         dispatch: "not-sent",
         baseline: { kind: "reparent-artifact" },
       },
       {
-        commandId: removeId,
+        command: { commandId: removeId },
         dispatch: "not-sent",
         baseline: { kind: "delete-artifact", descendants: [] },
       },

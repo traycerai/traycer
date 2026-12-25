@@ -1,6 +1,5 @@
 import { keylessDirectoryPq } from "@traycer-clients/shared/test-fixtures/remote-host-identity";
 import { use, useEffect } from "react";
-import * as Y from "yjs";
 import {
   QueryClient,
   QueryClientProvider,
@@ -302,7 +301,6 @@ import {
   type WorkerToMainEvent,
 } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import type { BridgeMessageEventLike } from "@traycer-clients/shared/replica-runtime/worker/bridge-transports";
-import type { EpicStreamClientFactory } from "@/stores/epics/open-epic/runtime/legacy-epic-stream-adapter";
 import {
   createEpicSessionFixture,
   type EpicSessionFixture,
@@ -334,7 +332,6 @@ import {
   type ArtifactAttachmentScopeValue,
 } from "@/lib/attachments/artifact-attachment-scope-context";
 import { useEpicImageFetcher } from "@/lib/attachments/use-attachment-blob-src";
-import { readHeldEpicAttachmentBytes } from "@/lib/epic-replica-reads";
 import type { ScopedImageBytesFetcher } from "@/lib/attachments/image-blob-cache";
 
 /**
@@ -512,30 +509,6 @@ function installWorkerWithTogglableConstruction(
   };
 }
 
-/**
- * Install this test's stream factory, one seam over.
- *
- * Every call site below used to read `installStreamFactory(fn)`
- * and passed the SAME `fn` unchanged; only the seam moved, because a factory
- * built on MAIN cannot cross `postMessage` to a runtime living in the worker.
- * Keeping one helper rather than inlining the composition twenty-two times is
- * what makes that a rename at each site instead of twenty-two chances to differ.
- *
- * A FRESH worker per spawn: one helper instance owns one bridge pair and one
- * composition, so a shared instance would hand two sessions the same runtime -
- * and this file re-points sessions across hosts, which acquires a second one.
- * The deleted stream override was called once per session too, so this matches
- * what these tests have always exercised.
- */
-function installStreamFactory(factory: EpicStreamClientFactory): void {
-  __setEpicRuntimeWorkerFactoryForTests(() =>
-    createInProcessEpicRuntimeWorker({
-      streamClientFactory: factory,
-      laneSelection: null,
-    }).createWorker(),
-  );
-}
-
 /** A worker over lanes that never answer: the session opens and stays unserved. */
 function installSilentLaneWorker(): void {
   __setEpicRuntimeWorkerFactoryForTests(() =>
@@ -553,7 +526,7 @@ const laneFixtures: EpicSessionFixture[] = [];
 
 /** A session over lanes whose opens and closes the test can read back. */
 function openLaneFixture(): EpicSessionFixture {
-  const fixture = createEpicSessionFixture("lanes");
+  const fixture = createEpicSessionFixture();
   laneFixtures.push(fixture);
   installManifestDerivedWorker();
   return fixture;
@@ -585,45 +558,19 @@ import {
   hostQueryKeys,
   taskListReadKey,
 } from "@/lib/query-keys/host-query-keys";
-import { cloudQueryKeys } from "@/lib/query-keys";
-import { reconcileAuthoritativeEpicTitleInCloudTaskCaches } from "@/lib/cloud-epic-tasks-query/cache";
 import type {
   DesktopOwnershipClaimResult,
   DesktopPerWindowStatePatch,
 } from "@/lib/windows/types";
-import type { EpicStreamCallbacks } from "@traycer-clients/shared/host-transport/epic-stream-client";
-import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
 
-interface ControlledStream {
-  closeCount: number;
-}
-
-interface ControlledEpicStream extends ControlledStream {
-  readonly callbacks: EpicStreamCallbacks;
-}
-
-function snapshotMeta(roomId: string): SnapshotMetaEpic {
-  return {
-    schemaVersion: "2.0.0",
-    roomId,
-    epicLight: null,
-    permissionRole: "editor",
-    repos: [],
-    workspaces: [],
-    repoMapping: [],
-    workspaceFolders: [],
-    unresolvedRepos: [],
-    hostStateVectorBase64: "AA==",
-  };
-}
-
-function deliverSnapshot(stream: ControlledEpicStream, roomId: string): void {
-  // Open first, as a real stream does. A session is an authority for its
-  // write-throughs only while LIVE (snapshot loaded, host transport open), so
-  // a fixture that stops at the snapshot describes a session that writes
-  // nothing.
-  stream.callbacks.onConnectionStatus("open", null, false, null);
-  stream.callbacks.onSnapshot(snapshotMeta(roomId), new Uint8Array([0, 0]));
+function deliverProviderSnapshot(
+  lanes: EpicSessionFixture,
+  index: number,
+  title: string,
+): void {
+  lanes.sourceRoot.getMap("epic").set("title", title);
+  lanes.openLaneStreams(index);
+  lanes.deliverLaneSnapshots(index);
 }
 
 function resetAuth(
@@ -861,40 +808,6 @@ function installOwnerIdentityRowSource(): () => void {
   };
 }
 
-/**
- * Seed a LOCAL root edit without reaching for a `Y.Doc`.
- *
- * The handle a provider hands back no longer exposes one, and that is the
- * relocation rather than an omission: the replica lives on the worker thread
- * and a `Y.Doc` cannot cross a structured clone. `applyRootUpdate(update,
- * true)` is the production member that puts local bytes into the root
- * replica - the same one a session-to-session transfer uses - so these tests
- * now seed through the surface production actually has.
- */
-async function seedLocalRootEdit(
-  handle: { applyRootUpdate: (u: Uint8Array, l: boolean) => Promise<boolean> },
-  key: string,
-  value: string,
-): Promise<void> {
-  const donor = new Y.Doc();
-  donor.getMap("epic").set(key, value);
-  await handle.applyRootUpdate(Y.encodeStateAsUpdate(donor), true);
-  donor.destroy();
-}
-
-/** Read one root-map key back through `encodeRootState`, the read twin. */
-async function readRootEdit(
-  handle: { encodeRootState: () => Promise<Uint8Array> } | undefined,
-  key: string,
-): Promise<unknown> {
-  if (handle === undefined) return undefined;
-  const scratch = new Y.Doc();
-  Y.applyUpdate(scratch, await handle.encodeRootState());
-  const value: unknown = scratch.getMap("epic").get(key);
-  scratch.destroy();
-  return value;
-}
-
 describe("<TestEpicSessionTab />", () => {
   beforeEach(() => {
     // Capture unconditionally: even a test that installs no worker factory is
@@ -940,35 +853,6 @@ describe("<TestEpicSessionTab />", () => {
     clearSessionCreatedEpics();
   });
 
-  it("builds method support for both the legacy and lane fixture arms", () => {
-    const legacy = createEpicSessionFixture("legacy");
-    const lanes = createEpicSessionFixture("lanes");
-    try {
-      // Fixture-construction guard only: no production edit is expected to
-      // redden this assertion. Production manifest -> selection coverage lives
-      // in the public-open pin below, whose worker derives its own factories.
-      expect(legacy.arm).toBe("legacy");
-      expect(lanes.arm).toBe("lanes");
-      expect(
-        legacy.manifest.find((entry) => entry.method === "epic.subscribe")
-          ?.support,
-      ).toBe("supported");
-      for (const method of EPIC_LANE_METHODS) {
-        expect(legacy.support(method)).toBe("unsupported");
-      }
-
-      for (const method of EPIC_LANE_METHODS) {
-        expect(lanes.support(method)).toBe("supported");
-      }
-      expect(
-        lanes.manifest.filter((entry) => entry.support === "supported"),
-      ).toHaveLength(EPIC_LANE_METHODS.length + 1);
-    } finally {
-      lanes.dispose();
-      legacy.dispose();
-    }
-  });
-
   it("preserves the setup worker after a fixture-only test installs nothing", () => {
     // This deliberately follows the fixture-construction guard above. That
     // test never installs a worker factory, but its `afterEach` still runs. The
@@ -979,7 +863,7 @@ describe("<TestEpicSessionTab />", () => {
   });
 
   it("opens a genuinely lane-backed session through the public provider", async () => {
-    const fixture = createEpicSessionFixture("lanes");
+    const fixture = createEpicSessionFixture();
     try {
       installManifestDerivedWorker();
       const seenHandles: OpenEpicStoreHandle[] = [];
@@ -1388,19 +1272,11 @@ describe("<TestEpicSessionTab />", () => {
     }
   });
 
-  it("reads lane attachments from the host unless bytes were pasted locally", async () => {
-    const fixture = createEpicSessionFixture("lanes");
+  it("reads lane attachments from the artifact host", async () => {
+    const fixture = createEpicSessionFixture();
     const sourceHash = "c".repeat(64);
     const sourceTitle = "A2 source root";
-    const sourceBytes = Uint8Array.from([1, 2, 3]);
-    const pastedBytes = Uint8Array.from([9, 8, 7, 6]);
     fixture.sourceRoot.getMap("epic").set("title", sourceTitle);
-    fixture.sourceRoot
-      .getMap<Uint8Array>("attachments")
-      .set(sourceHash, sourceBytes);
-    expect(
-      fixture.sourceRoot.getMap<Uint8Array>("attachments").get(sourceHash),
-    ).toEqual(sourceBytes);
     const requests: Array<{
       readonly method: "epic.fetchArtifactAttachment";
       readonly params: {
@@ -1452,44 +1328,13 @@ describe("<TestEpicSessionTab />", () => {
           expect(seenHandles.at(-1)?.store.getState().snapshotLoaded).toBe(
             true,
           );
-          // Positive boundary control: the projected title came from this
-          // fixture's source root, so the attachment absence below is not a
-          // fresh, unrelated replica that never consumed that source.
           expect(seenHandles.at(-1)?.store.getState().epic.title).toBe(
             sourceTitle,
           );
           expect(seenFetchers.length).toBeGreaterThan(0);
         });
-        const handle = seenHandles.at(-1);
         const fetcher = seenFetchers.at(-1);
-        if (handle === undefined || fetcher === undefined) {
-          throw new Error("expected a loaded lane handle and image fetcher");
-        }
-        // The SOURCE root has the bytes, but lane state does not seed that
-        // root map into the worker's local replica.
-        await expect(
-          readHeldEpicAttachmentBytes(handle, sourceHash),
-        ).resolves.toBe(null);
-
-        const donor = new Y.Doc();
-        try {
-          donor.getMap<Uint8Array>("attachments").set(sourceHash, pastedBytes);
-          await handle.applyRootUpdate(Y.encodeStateAsUpdate(donor), true);
-        } finally {
-          donor.destroy();
-        }
-        const heldPastedBytes = await readHeldEpicAttachmentBytes(
-          handle,
-          sourceHash,
-        );
-        if (heldPastedBytes === null) {
-          throw new Error("expected locally pasted attachment bytes");
-        }
-        // Bridge/Yjs reads can return an equivalent Uint8Array with a distinct
-        // realm/prototype; numeric arrays pin the bytes without brittle realm
-        // identity in Vitest's deep-equality matcher.
-        expect(Array.from(heldPastedBytes)).toEqual(Array.from(pastedBytes));
-
+        if (fetcher === undefined) throw new Error("expected an image fetcher");
         const resolved = await fetcher.fetch(
           sourceHash,
           new AbortController().signal,
@@ -1770,100 +1615,11 @@ describe("<TestEpicSessionTab />", () => {
     expect(handle.store.getState().lastFocusedArtifactId).toBe("own-art");
   });
 
-  it("keeps the old handle mounted, then CRDT-merges it after an equal-room re-point", async () => {
-    const streams: ControlledEpicStream[] = [];
-    const seenHandles: OpenEpicStoreHandle[] = [];
-    installStreamFactory((_epicId, callbacks) => {
-      const stream: ControlledEpicStream = { closeCount: 0, callbacks };
-      streams.push(stream);
-      return {
-        applyUpdate: () => undefined,
-        awareness: () => undefined,
-        applyArtifactRoomUpdate: () => undefined,
-        artifactRoomAwareness: () => undefined,
-        retryMigration: () => undefined,
-        close: () => {
-          stream.closeCount += 1;
-        },
-      };
-    });
-
-    const view = render(
-      <TestEpicSessionTab epicId="epic-session-test" tabId="epic-session-test">
-        <HandleProbe
-          onHandle={(handle) => {
-            seenHandles.push(handle);
-          }}
-        />
-      </TestEpicSessionTab>,
-    );
-
-    await waitFor(() => {
-      expect(seenHandles).toHaveLength(1);
-    });
-
-    const firstHandle = seenHandles.at(-1);
-    if (firstHandle === undefined) {
-      throw new Error("expected initial handle");
-    }
-    await act(async () => {
-      deliverSnapshot(streams[0], "room-a");
-      await seedLocalRootEdit(firstHandle, "local-repoint-edit", "pending");
-    });
-
-    act(() => {
-      hostState.id = "host-b";
-      view.rerender(
-        <TestEpicSessionTab
-          epicId="epic-session-test"
-          tabId="epic-session-test"
-        >
-          <HandleProbe
-            onHandle={(handle) => {
-              seenHandles.push(handle);
-            }}
-          />
-        </TestEpicSessionTab>,
-      );
-    });
-
-    await waitFor(() => {
-      expect(streams).toHaveLength(2);
-    });
-    expect(seenHandles.at(-1)).toBe(firstHandle);
-    expect(streams[0].closeCount).toBe(0);
-
-    act(() => {
-      deliverSnapshot(streams[1], "room-a");
-    });
-    await waitFor(() => {
-      expect(seenHandles.at(-1)).not.toBe(firstHandle);
-    });
-
-    expect(streams).toHaveLength(2);
-    expect(streams[0].closeCount).toBe(1);
-    expect(__getOpenEpicRegistryForTests().size()).toBe(1);
-    expect(await readRootEdit(seenHandles.at(-1), "local-repoint-edit")).toBe(
-      "pending",
-    );
-  });
-
   it("starts the session that replaces a re-pointed one with no absent chat ids", async () => {
-    const streams: ControlledEpicStream[] = [];
+    const fixture = openLaneFixture();
     const seenHandles: OpenEpicStoreHandle[] = [];
-    installStreamFactory((_epicId, callbacks) => {
-      streams.push({ closeCount: 0, callbacks });
-      return {
-        applyUpdate: () => undefined,
-        awareness: () => undefined,
-        applyArtifactRoomUpdate: () => undefined,
-        artifactRoomAwareness: () => undefined,
-        retryMigration: () => undefined,
-        close: () => undefined,
-      };
-    });
     const tab = () => (
-      <TestEpicSessionTab epicId="epic-session-test" tabId="epic-session-test">
+      <TestEpicSessionTab epicId="fixture-epic" tabId="fixture-epic">
         <HandleProbe
           onHandle={(handle) => {
             seenHandles.push(handle);
@@ -1872,16 +1628,16 @@ describe("<TestEpicSessionTab />", () => {
       </TestEpicSessionTab>
     );
     const view = render(tab());
+    await waitFor(() => expect(fixture.opens.state).toBe(1));
+    fixture.openLaneStreams(0);
+    fixture.deliverLaneSnapshots(0);
     await waitFor(() => {
-      expect(seenHandles).toHaveLength(1);
+      expect(seenHandles.at(-1)?.store.getState().snapshotLoaded).toBe(true);
     });
     const firstHandle = seenHandles.at(-1);
     if (firstHandle === undefined) {
       throw new Error("expected initial handle");
     }
-    act(() => {
-      deliverSnapshot(streams[0], "room-a");
-    });
     act(() => {
       firstHandle.store.setState({
         chatListCoverage: "unarchived",
@@ -1893,15 +1649,12 @@ describe("<TestEpicSessionTab />", () => {
       hostState.id = "host-b";
       view.rerender(tab());
     });
-    await waitFor(() => {
-      expect(streams).toHaveLength(2);
-    });
+    await waitFor(() => expect(fixture.opens.state).toBe(2));
     expect([...firstHandle.store.getState().absentIds]).toEqual([
       "absent-chat",
     ]);
-    act(() => {
-      deliverSnapshot(streams[1], "room-a");
-    });
+    fixture.openLaneStreams(1);
+    fixture.deliverLaneSnapshots(1);
     await waitFor(() => {
       expect(seenHandles.at(-1)).not.toBe(firstHandle);
     });
@@ -1910,7 +1663,7 @@ describe("<TestEpicSessionTab />", () => {
   });
 
   it("addresses a re-point candidate's lane unary to the host it was CONSTRUCTED against, not the still-mounted session's host", async () => {
-    const fixture = createEpicSessionFixture("lanes");
+    const fixture = createEpicSessionFixture();
     try {
       installManifestDerivedWorker();
       const seenHandles: OpenEpicStoreHandle[] = [];
@@ -2019,65 +1772,6 @@ describe("<TestEpicSessionTab />", () => {
     } finally {
       fixture.dispose();
     }
-  });
-
-  it("uses a plain swap when the replacement reports a different room", async () => {
-    const streams: ControlledEpicStream[] = [];
-    const seenHandles: OpenEpicStoreHandle[] = [];
-    installStreamFactory((_epicId, callbacks) => {
-      const stream: ControlledEpicStream = { closeCount: 0, callbacks };
-      streams.push(stream);
-      return {
-        applyUpdate: () => undefined,
-        awareness: () => undefined,
-        applyArtifactRoomUpdate: () => undefined,
-        artifactRoomAwareness: () => undefined,
-        retryMigration: () => undefined,
-        close: () => {
-          stream.closeCount += 1;
-        },
-      };
-    });
-    const view = render(
-      <TestEpicSessionTab epicId="epic-session-test" tabId="epic-session-test">
-        <HandleProbe onHandle={(handle) => seenHandles.push(handle)} />
-      </TestEpicSessionTab>,
-    );
-
-    await waitFor(() => expect(seenHandles).toHaveLength(1));
-    const firstHandle = seenHandles[0];
-    await act(async () => {
-      deliverSnapshot(streams[0], "room-a");
-      await seedLocalRootEdit(firstHandle, "local-repoint-edit", "pending");
-      hostState.id = "host-b";
-      view.rerender(
-        <TestEpicSessionTab
-          epicId="epic-session-test"
-          tabId="epic-session-test"
-        >
-          <HandleProbe onHandle={(handle) => seenHandles.push(handle)} />
-        </TestEpicSessionTab>,
-      );
-    });
-
-    await waitFor(() => expect(streams).toHaveLength(2));
-    act(() => {
-      deliverSnapshot(streams[1], "room-b");
-    });
-    await waitFor(() => expect(seenHandles.at(-1)).not.toBe(firstHandle));
-    // The flag's VALUE, observed through the retention it decides. A
-    // different room means no transfer, so the outgoing dirty handle is the
-    // only copy of its edits and MUST be retained; a flag stuck at `true`
-    // would report those edits as already in the replacement and retire the
-    // only thing holding them.
-    //
-    // This assertion exists because ablating the flag to a hard-coded `true`
-    // left all 374 provider tests green: the transfer itself was covered four
-    // times over, its DERIVATION not once.
-    expect(__getOpenEpicRegistryForTests().getUnsyncedEdits()).toHaveLength(1);
-    expect(
-      await readRootEdit(seenHandles.at(-1), "local-repoint-edit"),
-    ).toBeUndefined();
   });
 
   it("two mounted tabs of ONE epic re-point once: exactly one candidate is built, and both tabs land on the same replacement handle without either parking in establishing", async () => {
@@ -2713,7 +2407,7 @@ describe("<TestEpicSessionTab />", () => {
       // A round trip over the worker's bridge answers after any close the removal sent.
       const mounted = handle();
       if (mounted === undefined) throw new Error("expected a mounted session");
-      await mounted.encodeRootState();
+      await mounted.store.getState().readPendingChatCreations();
       expect(lanes.stateStreams[0]?.closeCount()).toBe(0);
     });
   });
@@ -3384,98 +3078,6 @@ describe("<TestEpicSessionTab />", () => {
     });
   });
 
-  it("does not restart a Current tasks pin tail for a task-context update that changes no title", async () => {
-    const queryClient = new QueryClient();
-    const cloudTasksUserId = "cloud-user-1";
-    useAuthStore.setState({
-      contextMetadata: { userId: cloudTasksUserId, username: "alice" },
-    });
-    const tailKey = cloudQueryKeys.currentTasksPinTail(
-      "host-a",
-      cloudTasksUserId,
-      "cursor-1",
-    );
-    const tailPage: ListTasksResponse = {
-      tasks: [makeHistoryTask("another-pinned", "Pinned", cloudTasksUserId)],
-      hasMore: false,
-    };
-    queryClient.setQueryData<ListTasksResponse>(tailKey, tailPage);
-    const seenHandles: OpenEpicStoreHandle[] = [];
-    const lanes = openLaneFixture();
-
-    render(
-      <QueryClientProvider client={queryClient}>
-        <TestEpicSessionTab
-          epicId="epic-session-test"
-          tabId="epic-session-test"
-        >
-          <HandleProbe
-            onHandle={(handle) => {
-              seenHandles.push(handle);
-            }}
-          />
-        </TestEpicSessionTab>
-      </QueryClientProvider>,
-    );
-    await waitFor(() => {
-      expect(seenHandles).toHaveLength(1);
-    });
-    act(() => {
-      lanes.openLaneStreams(0);
-      lanes.deliverLaneSnapshots(0);
-    });
-    // The subscriber now holds a non-empty title to write through on every
-    // matching query update.
-    await act(async () => {
-      await seenHandles[0].store
-        .getState()
-        .beginEpicTitleMutation("Generated history title");
-    });
-    const flush = async (): Promise<void> => {
-      await act(async () => {
-        for (let turn = 0; turn < 10; turn += 1) await Promise.resolve();
-      });
-    };
-    await flush();
-
-    // Baseline: whatever the title write itself did to the tail is behind us.
-    act(() => {
-      queryClient.setQueryData<ListTasksResponse>(tailKey, {
-        ...tailPage,
-      });
-    });
-    expect(queryClient.getQueryState(tailKey)?.isInvalidated).toBe(false);
-
-    // Another task's context settles: an ordinary query notification that
-    // reaches the subscriber and changes no title.
-    act(() => {
-      queryClient.setQueryData(
-        hostQueryKeys.epicTaskContexts("host-a", cloudTasksUserId, [
-          "another-epic",
-        ]),
-        { tasks: {} },
-      );
-    });
-    await flush();
-
-    expect(queryClient.getQueryState(tailKey)?.isInvalidated).toBe(false);
-    expect(queryClient.getQueryData<ListTasksResponse>(tailKey)).toEqual(
-      tailPage,
-    );
-
-    // Control: the same probe does see an authoritative rename's restart.
-    act(() => {
-      reconcileAuthoritativeEpicTitleInCloudTaskCaches(
-        queryClient,
-        { hostId: null, userId: cloudTasksUserId },
-        "another-pinned",
-        "Renamed elsewhere",
-      );
-    });
-    await flush();
-    expect(queryClient.getQueryState(tailKey)?.isInvalidated).toBe(true);
-  });
-
   it("claims desktop epic ownership before acquiring a renderer session", async () => {
     const calls = {
       claims: [] as string[],
@@ -3640,24 +3242,7 @@ describe("<TestEpicSessionTab />", () => {
     expect(navigateMock).toHaveBeenCalledWith({ to: "/epics", replace: true });
   });
 
-  describe("a completed re-point keeps the document it merged (B5)", () => {
-    function installControlledFactory(streams: ControlledEpicStream[]): void {
-      installStreamFactory((_epicId, callbacks) => {
-        const stream: ControlledEpicStream = { closeCount: 0, callbacks };
-        streams.push(stream);
-        return {
-          applyUpdate: () => undefined,
-          awareness: () => undefined,
-          applyArtifactRoomUpdate: () => undefined,
-          artifactRoomAwareness: () => undefined,
-          retryMigration: () => undefined,
-          close: () => {
-            stream.closeCount += 1;
-          },
-        };
-      });
-    }
-
+  describe("completed re-point owner identity", () => {
     function providerBody(
       onHandle: (handle: OpenEpicStoreHandle) => void,
     ): React.JSX.Element {
@@ -3682,9 +3267,8 @@ describe("<TestEpicSessionTab />", () => {
      * lets a key recorded for host-a be compared against one read from
      * host-b.
      */
-    it("does not rebuild after the merge commits, with rows published for both hosts", async () => {
-      const streams: ControlledEpicStream[] = [];
-      installControlledFactory(streams);
+    it("does not rebuild after the replacement commits, with rows published for both hosts", async () => {
+      const lanes = openLaneFixture();
       const rotateRow = installOwnerIdentityRows();
       rotateRow("host-a", "pubkey-a0");
       rotateRow("host-b", "pubkey-b0");
@@ -3693,33 +3277,24 @@ describe("<TestEpicSessionTab />", () => {
       const view = render(providerBody((handle) => seenHandles.push(handle)));
       await waitFor(() => expect(seenHandles).toHaveLength(1));
       const firstHandle = seenHandles[0];
-      await act(async () => {
-        deliverSnapshot(streams[0], "room-a");
-        await seedLocalRootEdit(firstHandle, "local-repoint-edit", "pending");
-      });
+      act(() => deliverProviderSnapshot(lanes, 0, "First task"));
 
       act(() => {
         hostState.id = "host-b";
         view.rerender(providerBody((handle) => seenHandles.push(handle)));
       });
-      await waitFor(() => expect(streams).toHaveLength(2));
+      await waitFor(() => expect(lanes.stateStreams).toHaveLength(2));
 
-      // Same room on both sides, so the merge arm runs and the unacknowledged
-      // edit is carried into the replacement.
       act(() => {
-        deliverSnapshot(streams[1], "room-a");
+        deliverProviderSnapshot(lanes, 1, "Second task");
       });
       await waitFor(() => expect(seenHandles.at(-1)).not.toBe(firstHandle));
       await act(() => Promise.resolve());
 
-      // The merged edit must SURVIVE the commit. Today the tuple written at
-      // commit pairs host-b's handle with host-a's key, the next render reads
-      // host-b's key, and the mismatch takes the hard-rebuild arm - disposing
-      // the handle that is holding the merge.
-      expect(await readRootEdit(seenHandles.at(-1), "local-repoint-edit")).toBe(
-        "pending",
+      expect(seenHandles.at(-1)?.store.getState().epic.title).toBe(
+        "Second task",
       );
-      expect(streams).toHaveLength(2);
+      expect(lanes.stateStreams).toHaveLength(2);
       expect(__getOpenEpicRegistryForTests().size()).toBe(1);
     });
 
@@ -3730,8 +3305,7 @@ describe("<TestEpicSessionTab />", () => {
      * or the registry emit, not the identity discriminator.
      */
     it("survives a re-point when no owner identity is readable at all", async () => {
-      const streams: ControlledEpicStream[] = [];
-      installControlledFactory(streams);
+      const lanes = openLaneFixture();
       const rotateRow = installOwnerIdentityRows();
       rotateRow("host-a", "pubkey-a0");
       rotateRow("host-b", "pubkey-b0");
@@ -3741,33 +3315,29 @@ describe("<TestEpicSessionTab />", () => {
       const view = render(providerBody((handle) => seenHandles.push(handle)));
       await waitFor(() => expect(seenHandles).toHaveLength(1));
       const firstHandle = seenHandles[0];
-      await act(async () => {
-        deliverSnapshot(streams[0], "room-a");
-        await seedLocalRootEdit(firstHandle, "local-repoint-edit", "pending");
-      });
+      act(() => deliverProviderSnapshot(lanes, 0, "First task"));
 
       act(() => {
         hostState.id = "host-b";
         view.rerender(providerBody((handle) => seenHandles.push(handle)));
       });
-      await waitFor(() => expect(streams).toHaveLength(2));
+      await waitFor(() => expect(lanes.stateStreams).toHaveLength(2));
       act(() => {
-        deliverSnapshot(streams[1], "room-a");
+        deliverProviderSnapshot(lanes, 1, "Second task");
       });
       await waitFor(() => expect(seenHandles.at(-1)).not.toBe(firstHandle));
       await act(() => Promise.resolve());
 
-      expect(await readRootEdit(seenHandles.at(-1), "local-repoint-edit")).toBe(
-        "pending",
+      expect(seenHandles.at(-1)?.store.getState().epic.title).toBe(
+        "Second task",
       );
-      expect(streams).toHaveLength(2);
+      expect(lanes.stateStreams).toHaveLength(2);
       expect(__getOpenEpicRegistryForTests().size()).toBe(1);
     });
 
     // The failed computer cannot acknowledge the pending edits.
-    it("keeps the merged document across an A -> null -> B transit", async () => {
-      const streams: ControlledEpicStream[] = [];
-      installControlledFactory(streams);
+    it("mounts the second computer after an A -> null -> B transit", async () => {
+      const lanes = openLaneFixture();
       const rotateRow = installOwnerIdentityRows();
       rotateRow("host-a", "pubkey-a0");
       rotateRow("host-b", "pubkey-b0");
@@ -3776,10 +3346,7 @@ describe("<TestEpicSessionTab />", () => {
       const view = render(providerBody((handle) => seenHandles.push(handle)));
       await waitFor(() => expect(seenHandles).toHaveLength(1));
       const firstHandle = seenHandles[0];
-      await act(async () => {
-        deliverSnapshot(streams[0], "room-a");
-        await seedLocalRootEdit(firstHandle, "local-repoint-edit", "pending");
-      });
+      act(() => deliverProviderSnapshot(lanes, 0, "First task"));
 
       act(() => {
         hostState.id = null;
@@ -3790,17 +3357,17 @@ describe("<TestEpicSessionTab />", () => {
         hostState.id = "host-b";
         view.rerender(providerBody((handle) => seenHandles.push(handle)));
       });
-      await waitFor(() => expect(streams).toHaveLength(2));
+      await waitFor(() => expect(lanes.stateStreams).toHaveLength(2));
       act(() => {
-        deliverSnapshot(streams[1], "room-a");
+        deliverProviderSnapshot(lanes, 1, "Second task");
       });
       await waitFor(() => expect(seenHandles.at(-1)).not.toBe(firstHandle));
       await act(() => Promise.resolve());
 
-      expect(await readRootEdit(seenHandles.at(-1), "local-repoint-edit")).toBe(
-        "pending",
+      expect(seenHandles.at(-1)?.store.getState().epic.title).toBe(
+        "Second task",
       );
-      expect(streams).toHaveLength(2);
+      expect(lanes.stateStreams).toHaveLength(2);
     });
 
     /**
@@ -3813,8 +3380,7 @@ describe("<TestEpicSessionTab />", () => {
      * Without this fixture the null-tolerance half ships unproven.
      */
     it("does not rebuild when the new host's row lands after the commit", async () => {
-      const streams: ControlledEpicStream[] = [];
-      installControlledFactory(streams);
+      const lanes = openLaneFixture();
       const rotateRow = installOwnerIdentityRows();
       rotateRow("host-a", "pubkey-a0");
       // host-b's row is deliberately ABSENT at commit, so its key reads null.
@@ -3823,21 +3389,18 @@ describe("<TestEpicSessionTab />", () => {
       const view = render(providerBody((handle) => seenHandles.push(handle)));
       await waitFor(() => expect(seenHandles).toHaveLength(1));
       const firstHandle = seenHandles[0];
-      await act(async () => {
-        deliverSnapshot(streams[0], "room-a");
-        await seedLocalRootEdit(firstHandle, "local-repoint-edit", "pending");
-      });
+      act(() => deliverProviderSnapshot(lanes, 0, "First task"));
 
       act(() => {
         hostState.id = "host-b";
         view.rerender(providerBody((handle) => seenHandles.push(handle)));
       });
-      await waitFor(() => expect(streams).toHaveLength(2));
+      await waitFor(() => expect(lanes.stateStreams).toHaveLength(2));
       act(() => {
-        deliverSnapshot(streams[1], "room-a");
+        deliverProviderSnapshot(lanes, 1, "Second task");
       });
       await waitFor(() => expect(seenHandles.at(-1)).not.toBe(firstHandle));
-      const mergedHandle = seenHandles.at(-1);
+      const replacementHandle = seenHandles.at(-1);
 
       // The row lands late. An absent reading is not a rotation, so this must
       // complete the tuple in place rather than tear the session down.
@@ -3846,11 +3409,11 @@ describe("<TestEpicSessionTab />", () => {
       });
       await act(() => Promise.resolve());
 
-      expect(seenHandles.at(-1)).toBe(mergedHandle);
-      expect(await readRootEdit(seenHandles.at(-1), "local-repoint-edit")).toBe(
-        "pending",
+      expect(seenHandles.at(-1)).toBe(replacementHandle);
+      expect(seenHandles.at(-1)?.store.getState().epic.title).toBe(
+        "Second task",
       );
-      expect(streams).toHaveLength(2);
+      expect(lanes.stateStreams).toHaveLength(2);
       expect(__getOpenEpicRegistryForTests().size()).toBe(1);
 
       // The survival above pins the null TOLERANCE, and tolerance alone is
@@ -3863,9 +3426,9 @@ describe("<TestEpicSessionTab />", () => {
         rotateRow("host-b", "pubkey-b1");
       });
       await waitFor(() => {
-        expect(seenHandles.at(-1)).not.toBe(mergedHandle);
+        expect(seenHandles.at(-1)).not.toBe(replacementHandle);
       });
-      expect(streams).toHaveLength(3);
+      expect(lanes.stateStreams).toHaveLength(3);
     });
 
     /**
@@ -3880,8 +3443,7 @@ describe("<TestEpicSessionTab />", () => {
      * nothing that happened to look the same.
      */
     it("completes the replacement's owner identity with no extra notification, so the next rotation is enforced", async () => {
-      const streams: ControlledEpicStream[] = [];
-      installControlledFactory(streams);
+      const lanes = openLaneFixture();
       const rotateRow = installOwnerIdentityRows();
       rotateRow("host-a", "pubkey-a0");
       rotateRow("host-b", "pubkey-b0");
@@ -3890,21 +3452,18 @@ describe("<TestEpicSessionTab />", () => {
       const view = render(providerBody((handle) => seenHandles.push(handle)));
       await waitFor(() => expect(seenHandles).toHaveLength(1));
       const firstHandle = seenHandles[0];
-      await act(async () => {
-        deliverSnapshot(streams[0], "room-a");
-        await seedLocalRootEdit(firstHandle, "local-repoint-edit", "pending");
-      });
+      act(() => deliverProviderSnapshot(lanes, 0, "First task"));
 
       act(() => {
         hostState.id = "host-b";
         view.rerender(providerBody((handle) => seenHandles.push(handle)));
       });
-      await waitFor(() => expect(streams).toHaveLength(2));
+      await waitFor(() => expect(lanes.stateStreams).toHaveLength(2));
       act(() => {
-        deliverSnapshot(streams[1], "room-a");
+        deliverProviderSnapshot(lanes, 1, "Second task");
       });
       await waitFor(() => expect(seenHandles.at(-1)).not.toBe(firstHandle));
-      const mergedHandle = seenHandles.at(-1);
+      const replacementHandle = seenHandles.at(-1);
       await act(() => Promise.resolve());
 
       // No further `rotateRow` call for host-b: the tuple must already have
@@ -3914,9 +3473,9 @@ describe("<TestEpicSessionTab />", () => {
         rotateRow("host-b", "pubkey-b1");
       });
       await waitFor(() => {
-        expect(seenHandles.at(-1)).not.toBe(mergedHandle);
+        expect(seenHandles.at(-1)).not.toBe(replacementHandle);
       });
-      expect(streams).toHaveLength(3);
+      expect(lanes.stateStreams).toHaveLength(3);
       expect(__getOpenEpicRegistryForTests().size()).toBe(1);
     });
 
@@ -4116,23 +3675,6 @@ describe("<TestEpicSessionTab />", () => {
   });
 
   describe("warm-handle adoption after a provider remount (F1)", () => {
-    function installControlledFactory(streams: ControlledEpicStream[]): void {
-      installStreamFactory((_epicId, callbacks) => {
-        const stream: ControlledEpicStream = { closeCount: 0, callbacks };
-        streams.push(stream);
-        return {
-          applyUpdate: () => undefined,
-          awareness: () => undefined,
-          applyArtifactRoomUpdate: () => undefined,
-          artifactRoomAwareness: () => undefined,
-          retryMigration: () => undefined,
-          close: () => {
-            stream.closeCount += 1;
-          },
-        };
-      });
-    }
-
     function providerBody(
       onHandle: (handle: OpenEpicStoreHandle) => void,
     ): React.JSX.Element {
@@ -4147,8 +3689,7 @@ describe("<TestEpicSessionTab />", () => {
     }
 
     it("records the warm handle's true binding and re-points instead of relabelling it", async () => {
-      const streams: ControlledEpicStream[] = [];
-      installControlledFactory(streams);
+      const lanes = openLaneFixture();
       const rotateRow = installOwnerIdentityRows();
       rotateRow("host-a", "pubkey-a0");
       rotateRow("host-b", "pubkey-b0");
@@ -4159,17 +3700,14 @@ describe("<TestEpicSessionTab />", () => {
       );
       await waitFor(() => expect(firstMountHandles).toHaveLength(1));
       const warmHandle = firstMountHandles[0];
-      await act(async () => {
-        deliverSnapshot(streams[0], "room-a");
-        await seedLocalRootEdit(warmHandle, "local-repoint-edit", "pending");
-      });
+      act(() => deliverProviderSnapshot(lanes, 0, "First task"));
 
       // Tab closes; the MRU registry keeps the session warm (mounted refs
       // drop to 0, the entry survives below the cap) - the stream keeps
       // running against host-a the whole time.
       view.unmount();
       expect(__getOpenEpicRegistryForTests().size()).toBe(1);
-      expect(streams[0].closeCount).toBe(0);
+      expect(lanes.stateStreams[0]?.closeCount()).toBe(0);
 
       // The effective host moves while nothing is mounted.
       hostState.id = "host-b";
@@ -4191,12 +3729,9 @@ describe("<TestEpicSessionTab />", () => {
       // stream client is constructed while the warm handle stays mounted and
       // its stream stays open. (Relabelling the warm handle instead leaves
       // one stream and a stamp that lies "host-b".)
-      await waitFor(() => expect(streams).toHaveLength(2));
-      expect(streams[0].closeCount).toBe(0);
+      await waitFor(() => expect(lanes.stateStreams).toHaveLength(2));
+      expect(lanes.stateStreams[0]?.closeCount()).toBe(0);
       expect(getEpicSessionHandleHostId(warmHandle)).toBe("host-a");
-      // End-to-end merge survival across the replacement commit is step 2's
-      // (B5) fixture, deliberately not asserted here - see the remediation
-      // tracker's partition note.
     });
 
     it("adopts a warm handle bound to the target as a no-op (control arm)", async () => {
@@ -4756,81 +4291,6 @@ describe("<TestEpicSessionTab />", () => {
     expect(secondSurface).toHaveLength(1);
     expect(secondSurface[0]).not.toBe(dead);
     expect(__getOpenEpicRegistryForTests().peek(EPIC_ID)).not.toBe(dead);
-  });
-
-  it("disposes the replacement candidate when the provider unmounts mid-transfer", async () => {
-    // `commitReplacement` sets `settled = true` before dispatching the
-    // transfer, which permanently disarms `disposePending` and the deadline -
-    // so from that assignment the transfer tail OWNS the candidate on every
-    // exit. Its cancellation exit returned bare, leaving a fully built
-    // session - worker, stream transport, socket, accounting registrations -
-    // alive with nothing holding a reference that could ever end it.
-    const EPIC_ID = "epic-cancelled-transfer";
-    const streams: ControlledEpicStream[] = [];
-    const seenHandles: OpenEpicStoreHandle[] = [];
-    installStreamFactory((_epicId, callbacks) => {
-      const stream: ControlledEpicStream = { closeCount: 0, callbacks };
-      streams.push(stream);
-      return {
-        applyUpdate: () => undefined,
-        awareness: () => undefined,
-        applyArtifactRoomUpdate: () => undefined,
-        artifactRoomAwareness: () => undefined,
-        retryMigration: () => undefined,
-        close: () => {
-          stream.closeCount += 1;
-        },
-      };
-    });
-
-    const view = render(
-      <TestEpicSessionTab epicId={EPIC_ID} tabId={EPIC_ID}>
-        <HandleProbe onHandle={(handle) => seenHandles.push(handle)} />
-      </TestEpicSessionTab>,
-    );
-    await waitFor(() => {
-      expect(seenHandles).toHaveLength(1);
-    });
-    const firstHandle = seenHandles.at(-1);
-    if (firstHandle === undefined) throw new Error("expected initial handle");
-    await act(async () => {
-      deliverSnapshot(streams[0], "room-a");
-      // A local edit and an EQUAL room, so the swap takes the MERGE path -
-      // the only one with an awaited `encodeRootState` / `applyRootUpdate` for
-      // an unmount to land inside.
-      await seedLocalRootEdit(
-        firstHandle,
-        "cancelled-transfer-edit",
-        "pending",
-      );
-    });
-
-    act(() => {
-      hostState.id = "host-b";
-      view.rerender(
-        <TestEpicSessionTab epicId={EPIC_ID} tabId={EPIC_ID}>
-          <HandleProbe onHandle={(handle) => seenHandles.push(handle)} />
-        </TestEpicSessionTab>,
-      );
-    });
-    await waitFor(() => {
-      expect(streams).toHaveLength(2);
-    });
-    expect(streams[1].closeCount).toBe(0);
-
-    // The snapshot commits the replacement (settled) and dispatches the
-    // transfer; the unmount lands while that transfer is still awaiting, in
-    // the SAME act so nothing drains in between.
-    await act(async () => {
-      deliverSnapshot(streams[1], "room-a");
-      view.unmount();
-      await Promise.resolve();
-    });
-    await act(() => Promise.resolve());
-
-    // The candidate's own transport. Under the unfixed tree this stays 0 for
-    // the life of the tab.
-    expect(streams[1].closeCount).toBe(1);
   });
 
   // ── Renderer parking ─────────────────────────────

@@ -15,7 +15,8 @@ import { AUTHENTICATED_USER_FIXTURE_ID } from "@traycer-clients/shared/test-fixt
 import { hostStreamRpcRegistry } from "@traycer/protocol/host/registry";
 import type {
   ChatRecordHeadStamp,
-  ChatRecordSummaryStreamV16,
+  ChatRecordSummaryStreamV112,
+  ChatRecordSummaryStreamV115,
 } from "@traycer/protocol/host/epic/chat-records";
 import type { RecordListRevision } from "@traycer/protocol/host/epic/record-list-revision";
 import type { SchemaVersion } from "@traycer/protocol/framework/versioned-stream-rpc";
@@ -40,7 +41,10 @@ class StubSession implements IStreamSession {
   private serverFrameHandler: ServerFrameHandler = () => undefined;
   private statusChangeHandler: StatusChangeHandler = () => undefined;
   private invalidServerFrameHandler: () => void = () => undefined;
-  negotiatedSchemaVersion: SchemaVersion | null = null;
+  negotiatedSchemaVersion: SchemaVersion | null = {
+    major: 1,
+    minor: CHAT_RECORDS_STREAM_PARSED_MINOR_CEILING,
+  };
 
   readonly close = vi.fn();
 
@@ -117,8 +121,8 @@ function makeWsStreamClient(
 }
 
 function row(
-  overrides: Partial<ChatRecordSummaryStreamV16>,
-): ChatRecordSummaryStreamV16 {
+  overrides: Partial<ChatRecordSummaryStreamV115>,
+): ChatRecordSummaryStreamV115 {
   return {
     chatId: "chat-1",
     ownerUserId: "user-a",
@@ -135,6 +139,9 @@ function row(
     visibility: "private",
     origin: "own",
     pendingMove: false,
+    publicId: null,
+    ownerEpoch: 0,
+    parentKind: "none",
     ...overrides,
   };
 }
@@ -240,8 +247,11 @@ describe("ChatRecordsStreamClient", () => {
       hasBinaryPayload: false,
       epicId: "epic-2",
       chatId: "chat-b",
+      ownerUserId: "user-a",
+      originHostId: "host-1",
+      ownerEpoch: 4,
       listRevision: removeStamp,
-      reason: "revoked",
+      reason: "moved",
     });
 
     expect(h.deltas).toEqual([
@@ -250,7 +260,10 @@ describe("ChatRecordsStreamClient", () => {
         kind: "remove",
         epicId: "epic-2",
         chatId: "chat-b",
-        reason: "revoked",
+        ownerUserId: "user-a",
+        originHostId: "host-1",
+        ownerEpoch: 4,
+        reason: "moved",
       },
     ]);
     expect(h.listRevisions).toEqual([upsertStamp, removeStamp]);
@@ -325,6 +338,9 @@ describe("ChatRecordsStreamClient", () => {
       hasBinaryPayload: false,
       epicId: "epic-1",
       chatId: "chat-a",
+      ownerUserId: "user-a",
+      originHostId: "host-1",
+      ownerEpoch: 0,
       listRevision: listRevision({ revision: 5 }),
       reason: "quarantined",
     });
@@ -362,7 +378,7 @@ describe("ChatRecordsStreamClient", () => {
 
   describe("the row's `pendingMove` - a terminal agent the host is still converting", () => {
     function upsertWith(
-      record: Partial<ChatRecordSummaryStreamV16>,
+      record: Partial<ChatRecordSummaryStreamV112>,
     ): Parameters<ServerFrameHandler>[0] {
       const row16 = row({ chatId: "chat-a", revision: 7, ...record });
       return {
@@ -378,7 +394,6 @@ describe("ChatRecordsStreamClient", () => {
 
     it("delivers `pendingMove: true` on an upsert", () => {
       const h = harness();
-      h.session.negotiatedSchemaVersion = { major: 1, minor: 6 };
       h.session.emitFrame(upsertWith({ pendingMove: true }));
 
       expect(h.deltas).toHaveLength(1);
@@ -390,7 +405,6 @@ describe("ChatRecordsStreamClient", () => {
 
     it("drops an upsert whose row omits `pendingMove`, instead of reading it as settled", () => {
       const h = harness();
-      h.session.negotiatedSchemaVersion = { major: 1, minor: 6 };
       const frame = upsertWith({});
       if (frame.kind !== "upsert") throw new Error("expected upsert");
       const { pendingMove: _omitted, ...withoutPendingMove } = row({
@@ -407,7 +421,6 @@ describe("ChatRecordsStreamClient", () => {
   describe("the chat `head`", () => {
     it("delivers the row's `head` verbatim", () => {
       const h = harness();
-      h.session.negotiatedSchemaVersion = { major: 1, minor: 6 };
       const head = headStamp({ publishedAt: 42 });
       const record = row({ chatId: "chat-a", revision: 7, head });
       h.session.emitFrame({
@@ -429,7 +442,6 @@ describe("ChatRecordsStreamClient", () => {
 
     it("passes `head: null` through - the host's positive 'no publication' statement", () => {
       const h = harness();
-      h.session.negotiatedSchemaVersion = { major: 1, minor: 6 };
       const record = row({ chatId: "chat-a", revision: 7, head: null });
       h.session.emitFrame({
         kind: "upsert",
@@ -450,7 +462,6 @@ describe("ChatRecordsStreamClient", () => {
 
     it("drops a frame whose `head` is malformed, instead of guessing at it", () => {
       const h = harness();
-      h.session.negotiatedSchemaVersion = { major: 1, minor: 6 };
       const record = row({
         chatId: "chat-a",
         revision: 7,
@@ -476,7 +487,6 @@ describe("ChatRecordsStreamClient", () => {
   describe("the stamped frames - one arm for the installed minor, nothing absorbed", () => {
     it("delivers no delta at all for a `pong` - a liveness frame, not a record change", () => {
       const h = harness();
-      h.session.negotiatedSchemaVersion = { major: 1, minor: 6 };
       h.session.emitFrame({ kind: "pong", hasBinaryPayload: false });
       expect(h.deltas).toEqual([]);
       expect(h.listRevisions).toEqual([]);
@@ -486,7 +496,6 @@ describe("ChatRecordsStreamClient", () => {
 
     it("validates listRevision rather than discarding it - a malformed one drops the frame", () => {
       const h = harness();
-      h.session.negotiatedSchemaVersion = { major: 1, minor: 6 };
       h.session.emitFrame({
         kind: "upsert",
         hasBinaryPayload: false,
@@ -543,7 +552,6 @@ describe("ChatRecordsStreamClient", () => {
   describe("the chat row - who started the chat", () => {
     it("delivers `starterUserId` on a chat upsert", () => {
       const h = harness();
-      h.session.negotiatedSchemaVersion = { major: 1, minor: 6 };
       h.session.emitFrame({
         kind: "upsert",
         hasBinaryPayload: false,
@@ -565,9 +573,123 @@ describe("ChatRecordsStreamClient", () => {
     });
   });
 
-  describe("the @1.7 chat row - the public id", () => {
-    function upsertWithPublicId(
-      publicId: string | null,
+  describe("chat record upserts and removals", () => {
+    const external = {
+      provider: "slack",
+      conversationId: "conversation-1",
+      title: "Release discussion",
+      url: "https://app.slack.com/archives/C123/p456",
+    } as const;
+
+    it.each([12, 13])(
+      "applies a negotiated @1.%s upsert with all its row fields",
+      (minor) => {
+        const h = harness();
+        h.session.negotiatedSchemaVersion = { major: 1, minor };
+        const { parentKind: _parentKind, ...base } = row({
+          chatId: "chat-a",
+          revision: 7,
+        });
+        const record = {
+          ...base,
+          publicId: "agt-public-1",
+          threadOf: "chat-bot",
+          chatKind: "thread",
+          description: "Triages new issues",
+          external,
+          ownerEpoch: "unstated",
+          ...(minor === 13 ? { firstMessageAt: 42 } : {}),
+        } as const;
+        h.session.emitFrame({
+          kind: "upsert",
+          hasBinaryPayload: false,
+          epicId: "epic-1",
+          chatId: record.chatId,
+          revision: record.revision,
+          listRevision: listRevision({ revision: 12 }),
+          record,
+        });
+
+        expect(h.deltas).toEqual([
+          { kind: "upsert", epicId: "epic-1", record },
+        ]);
+        h.client.close();
+      },
+    );
+
+    it("drops a row that states no watermark, instead of reading it as the first copy", () => {
+      const h = harness();
+      const { ownerEpoch: _omitted, ...withoutWatermark } = row({
+        chatId: "chat-a",
+        revision: 7,
+      });
+      h.session.emitFrame({
+        kind: "upsert",
+        hasBinaryPayload: false,
+        epicId: "epic-1",
+        chatId: "chat-a",
+        revision: 7,
+        listRevision: listRevision({ revision: 12 }),
+        record: withoutWatermark,
+      });
+
+      expect(h.deltas).toEqual([]);
+      h.client.close();
+    });
+
+    it("drops a removal that names no origin host", () => {
+      const h = harness();
+      h.session.emitFrame({
+        kind: "remove",
+        hasBinaryPayload: false,
+        epicId: "epic-1",
+        chatId: "chat-a",
+        ownerUserId: "user-a",
+        ownerEpoch: 1,
+        listRevision: listRevision({ revision: 5 }),
+        reason: "deleted",
+      });
+
+      expect(h.deltas).toEqual([]);
+      h.client.close();
+    });
+  });
+
+  describe("a minor this build cannot apply", () => {
+    it.each([
+      ["@1.6", { major: 1, minor: 6 }],
+      ["@1.11", { major: 1, minor: 11 }],
+      ["an unsettled handshake", null],
+    ])(
+      "drops an upsert at %s, and the poll carries the table",
+      (_name, version) => {
+        const h = harness();
+        h.session.negotiatedSchemaVersion = version;
+        h.session.emitFrame({
+          kind: "upsert",
+          hasBinaryPayload: false,
+          epicId: "epic-1",
+          chatId: "chat-a",
+          revision: 7,
+          listRevision: listRevision({ revision: 12 }),
+          record: row({ chatId: "chat-a", revision: 7 }),
+        });
+
+        expect(h.deltas).toEqual([]);
+        h.client.close();
+      },
+    );
+  });
+
+  describe("the @1.15 chat row - what the parent is", () => {
+    const { parentKind: _parentKind, ...parentRow } = row({
+      chatId: "chat-a",
+      revision: 7,
+      parentChatId: "artifact-1",
+    });
+
+    function upsertOf(
+      record: Extract<ChatRecordDelta, { kind: "upsert" }>["record"],
     ): Parameters<ServerFrameHandler>[0] {
       return {
         kind: "upsert",
@@ -576,133 +698,44 @@ describe("ChatRecordsStreamClient", () => {
         chatId: "chat-a",
         revision: 7,
         listRevision: listRevision({ revision: 12 }),
-        record: {
-          ...row({ chatId: "chat-a", revision: 7 }),
-          publicId,
-        },
+        record,
       };
     }
 
-    it.each(["agt-public-1", null])(
-      "delivers `publicId` %j on a chat upsert at @1.7",
-      (publicId) => {
-        const h = harness();
-        h.session.negotiatedSchemaVersion = { major: 1, minor: 7 };
-        h.session.emitFrame(upsertWithPublicId(publicId));
-
-        expect(h.deltas).toHaveLength(1);
-        const delta = h.deltas[0];
-        if (delta.kind !== "upsert") throw new Error("expected upsert");
-        // The key's presence is what says the frame stated it, a null included.
-        expect(delta.record).toHaveProperty("publicId", publicId);
-        h.client.close();
-      },
-    );
-
-    it("strips `publicId` at @1.6 - the older schema has no field for it", () => {
+    it("delivers `parentKind` on a chat upsert at @1.15", () => {
       const h = harness();
-      h.session.negotiatedSchemaVersion = { major: 1, minor: 6 };
-      h.session.emitFrame(upsertWithPublicId("agt-public-1"));
+      h.session.negotiatedSchemaVersion = { major: 1, minor: 15 };
+      h.session.emitFrame(
+        upsertOf({ ...parentRow, parentKind: "deleted-artifact" }),
+      );
 
       expect(h.deltas).toHaveLength(1);
       const delta = h.deltas[0];
       if (delta.kind !== "upsert") throw new Error("expected upsert");
-      expect(delta.record).not.toHaveProperty("publicId");
-      h.client.close();
-    });
-  });
-
-  describe("the @1.10 chat row - the description", () => {
-    function upsertWithDescription(): Parameters<ServerFrameHandler>[0] {
-      return {
-        kind: "upsert",
-        hasBinaryPayload: false,
-        epicId: "epic-1",
-        chatId: "chat-a",
-        revision: 7,
-        listRevision: listRevision({ revision: 12 }),
-        record: {
-          ...row({ chatId: "chat-a", revision: 7 }),
-          publicId: null,
-          description: "Triages new issues",
-        },
-      };
-    }
-
-    it("delivers `description` on a chat upsert at @1.10", () => {
-      const h = harness();
-      h.session.negotiatedSchemaVersion = { major: 1, minor: 10 };
-      h.session.emitFrame(upsertWithDescription());
-
-      expect(h.deltas).toHaveLength(1);
-      const delta = h.deltas[0];
-      if (delta.kind !== "upsert") throw new Error("expected upsert");
-      expect(delta.record.description).toBe("Triages new issues");
+      expect(delta.record.parentKind).toBe("deleted-artifact");
       h.client.close();
     });
 
-    it("strips `description` at @1.9 - the older schema has no field for it", () => {
+    it("parses at @1.14 with the field absent", () => {
       const h = harness();
-      h.session.negotiatedSchemaVersion = { major: 1, minor: 9 };
-      h.session.emitFrame(upsertWithDescription());
+      h.session.negotiatedSchemaVersion = { major: 1, minor: 14 };
+      h.session.emitFrame(
+        upsertOf({ ...parentRow, parentKind: "deleted-artifact" }),
+      );
 
       expect(h.deltas).toHaveLength(1);
       const delta = h.deltas[0];
       if (delta.kind !== "upsert") throw new Error("expected upsert");
-      expect(delta.record).not.toHaveProperty("description");
-      h.client.close();
-    });
-  });
-
-  describe("the @1.11 chat row - the external conversation", () => {
-    const external = {
-      provider: "slack",
-      conversationId: "conversation-1",
-      title: "Release discussion",
-      url: "https://app.slack.com/archives/C123/p456",
-    } as const;
-    function upsertWithExternal(): Parameters<ServerFrameHandler>[0] {
-      return {
-        kind: "upsert",
-        hasBinaryPayload: false,
-        epicId: "epic-1",
-        chatId: "chat-a",
-        revision: 7,
-        listRevision: listRevision({ revision: 12 }),
-        record: {
-          ...row({ chatId: "chat-a", revision: 7 }),
-          publicId: null,
-          threadOf: "chat-bot",
-          chatKind: "thread",
-          description: "Triages new issues",
-          external,
-        },
-      };
-    }
-
-    it("delivers `external` with the description on a chat upsert at @1.11", () => {
-      const h = harness();
-      h.session.negotiatedSchemaVersion = { major: 1, minor: 11 };
-      h.session.emitFrame(upsertWithExternal());
-
-      expect(h.deltas).toHaveLength(1);
-      const delta = h.deltas[0];
-      if (delta.kind !== "upsert") throw new Error("expected upsert");
-      expect(delta.record.external).toEqual(external);
-      expect(delta.record.description).toBe("Triages new issues");
+      expect(delta.record).not.toHaveProperty("parentKind");
       h.client.close();
     });
 
-    it("strips `external` at @1.10 and keeps the description", () => {
+    it("drops a @1.15 frame that omits the required `parentKind`", () => {
       const h = harness();
-      h.session.negotiatedSchemaVersion = { major: 1, minor: 10 };
-      h.session.emitFrame(upsertWithExternal());
+      h.session.negotiatedSchemaVersion = { major: 1, minor: 15 };
+      h.session.emitFrame(upsertOf(parentRow));
 
-      expect(h.deltas).toHaveLength(1);
-      const delta = h.deltas[0];
-      if (delta.kind !== "upsert") throw new Error("expected upsert");
-      expect(delta.record).not.toHaveProperty("external");
-      expect(delta.record.description).toBe("Triages new issues");
+      expect(h.deltas).toEqual([]);
       h.client.close();
     });
   });
@@ -724,5 +757,54 @@ describe("ChatRecordsStreamClient", () => {
     h.client.close();
     h.client.close();
     expect(h.session.close).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("first-message-without-time stream parsing", () => {
+  /** A row as a host on a minor below the parent kind's sends it. */
+  function rowBelowParentKind(): ChatRecordSummaryStreamV112 {
+    const { parentKind: _parentKind, ...rest } = row({});
+    return rest;
+  }
+
+  function emitEvidence(h: Harness, minor: number, fact: object): void {
+    h.session.negotiatedSchemaVersion = { major: 1, minor };
+    const record = { ...rowBelowParentKind(), ...fact };
+    h.session.emitFrame({
+      kind: "upsert",
+      hasBinaryPayload: false,
+      epicId: "epic-1",
+      chatId: record.chatId,
+      revision: record.revision,
+      listRevision: listRevision({ revision: 12 }),
+      record,
+    });
+  }
+
+  it("delivers new 1.14 evidence and exact zero through the typed callback while 1.13 omits it", () => {
+    const h = harness();
+    emitEvidence(h, 13, { firstMessageWithoutTime: true });
+    emitEvidence(h, 14, { firstMessageWithoutTime: true });
+    emitEvidence(h, 14, { firstMessageAt: 0 });
+
+    expect(h.deltas).toEqual([
+      { kind: "upsert", epicId: "epic-1", record: rowBelowParentKind() },
+      {
+        kind: "upsert",
+        epicId: "epic-1",
+        record: { ...rowBelowParentKind(), firstMessageWithoutTime: true },
+      },
+      {
+        kind: "upsert",
+        epicId: "epic-1",
+        record: { ...rowBelowParentKind(), firstMessageAt: 0 },
+      },
+    ]);
+    expect(h.listRevisions).toEqual([
+      listRevision({ revision: 12 }),
+      listRevision({ revision: 12 }),
+      listRevision({ revision: 12 }),
+    ]);
+    h.client.close();
   });
 });

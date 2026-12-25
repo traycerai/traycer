@@ -1,4 +1,9 @@
-import { useCallback } from "react";
+import { use, useCallback } from "react";
+import {
+  CONNECTOR_GUEST_REFUSAL,
+  refuseGuestTransport,
+} from "@traycer/protocol/host/browser/connector-guest-policy";
+import { RunnerHostContext } from "@/providers/runner-host-context";
 import { toast } from "sonner";
 import type {
   BrowserOpenedTab,
@@ -13,11 +18,15 @@ import {
   type BrowserSessionsState,
 } from "@/components/epic-canvas/renderers/browser-sessions-context";
 import { useEpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
+import { isMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { electronTabBinding } from "@/lib/browser-view/sessions/electron-tab-directory";
 import { ignoreError } from "@/lib/browser-view/ignore-error";
 import { parseHttpUrl } from "@/lib/browser-view/browser-tab-display";
 import { loopbackAddressOf } from "@/lib/browser-view/open-on-phone/loopback-page";
-import { openBrowserTabFromSessions } from "@/lib/browser-view/tiles/pending-browser-tab";
+import {
+  openBrowserTabFromSessions,
+  preparePendingBrowserTile,
+} from "@/lib/browser-view/tiles/pending-browser-tab";
 import { readLocalHostIdSnapshot } from "@/lib/host/local-host-id-snapshot";
 import { useOpenExternalLink } from "@/lib/links/open-external-link";
 import {
@@ -32,6 +41,15 @@ import type {
 } from "@/lib/canvas/tile-open/intent";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { makeBrowserSessionTileRef } from "@/stores/epics/canvas/tile-schema/browser-tile";
+import { collectPanes } from "@/stores/epics/canvas/tile-tree";
+import type {
+  BrowserSessionTileRef,
+  PendingBrowserSessionTileRef,
+} from "@/stores/epics/canvas/types";
+import {
+  tilePlacementForCategory,
+  useSettingsStore,
+} from "@/stores/settings/settings-store";
 
 export interface OpenBrowserUrlInput {
   readonly url: string;
@@ -55,7 +73,7 @@ interface MatchedTab {
  * A loopback URL ({@link isLoopbackUrl}) skips that choice and opens on the
  * host of the tile the link is in - the computer the chat, terminal or
  * artifact runs on - because `localhost` there names that computer and no
- * other. It opens the way "New browser on" that computer does
+ * other. Either way the tab opens the way "New browser" on that host does
  * ({@link openBrowserTabFromSessions}): a real tab when that host draws its
  * tabs on this desktop, streamed otherwise.
  *
@@ -76,6 +94,7 @@ export function useOpenBrowserUrl(): (input: OpenBrowserUrlInput) => void {
   // Read at CLICK time, not subscribed: this hook is mounted by every link
   // surface in the app and the sessions context is a fresh object per stream
   // frame.
+  const runner = use(RunnerHostContext);
   const openSnapshot = useMaybeBrowserOpenSessionsSnapshot();
   const snapshot = useMaybeBrowserSessionsSnapshot();
   const { openTile } = useEpicTileNavigation();
@@ -84,6 +103,12 @@ export function useOpenBrowserUrl(): (input: OpenBrowserUrlInput) => void {
 
   return useCallback(
     (input: OpenBrowserUrlInput): void => {
+      // Same-page reuse bypasses openTab, and a normal failure offers
+      // to hand the URL to the OS. Neither may see a private return.
+      if (refuseGuestTransport(input.url, runner)) {
+        toast(CONNECTOR_GUEST_REFUSAL);
+        return;
+      }
       const loopback = isLoopbackUrl(input.url);
       const sessions = loopback
         ? sessionsOf(snapshot)
@@ -146,18 +171,110 @@ export function useOpenBrowserUrl(): (input: OpenBrowserUrlInput) => void {
         return;
       }
 
-      openTabOnce(sessions, hostId, input, loopback)
-        .then(open)
-        .catch((cause: unknown) => {
-          failed(
-            cause instanceof Error
-              ? cause.message
-              : "Couldn't open a browser tab.",
-          );
-        });
+      openFreshBrowserTab({
+        sessions,
+        hostId,
+        input,
+        openTile,
+        open,
+        failed,
+      });
     },
-    [isRemoteLoopback, openExternal, openTile, openSnapshot, snapshot],
+    [isRemoteLoopback, openExternal, openTile, openSnapshot, runner, snapshot],
   );
+}
+
+function openFreshBrowserTab(args: {
+  readonly sessions: BrowserSessionsState;
+  readonly hostId: string;
+  readonly input: OpenBrowserUrlInput;
+  readonly openTile: (intent: TileOpenIntent, provenance: "user") => unknown;
+  readonly open: (tab: { sessionId: string; tabId: string }) => void;
+  readonly failed: (reason: string) => void;
+}): void {
+  const { sessions, hostId, input, openTile, open, failed } = args;
+  const reportFailure = (cause: unknown): void => {
+    failed(
+      cause instanceof Error ? cause.message : "Couldn't open a browser tab.",
+    );
+  };
+  const initialTarget = currentTarget(input);
+  if (!canPlacePendingTile(initialTarget, input.modifiers)) {
+    openTabOnce(sessions, hostId, input)
+      .then((opened) => {
+        if (opened !== null) open(opened);
+      })
+      .catch(reportFailure);
+    return;
+  }
+
+  const pageKey = samePageKey(input.url);
+  const key =
+    input.modifiers.middle || pageKey === null
+      ? null
+      : `${hostId}\u0000${pageKey}`;
+  const joined = key === null ? undefined : openTabsInFlight.get(key);
+  if (joined !== undefined) {
+    joinInFlightBrowserOpen({ joined, input, openTile, open });
+    return;
+  }
+
+  const pending = preparePendingBrowserTile(sessions, input.url);
+  openTile(
+    browserNodeTileIntent({
+      node: pending.node,
+      target: currentTarget(input),
+      modifiers: input.modifiers,
+    }),
+    "user",
+  );
+  if (!pending.observe()) return;
+
+  const request = pending.request.send();
+  if (key !== null) {
+    registerInFlightOpen(key, {
+      pendingNode: pending.node,
+      promise: request,
+    });
+  }
+  void request.catch(reportFailure);
+}
+
+function joinInFlightBrowserOpen(args: {
+  readonly joined: InFlightBrowserOpen;
+  readonly input: OpenBrowserUrlInput;
+  readonly openTile: (intent: TileOpenIntent, provenance: "user") => unknown;
+  readonly open: (tab: { sessionId: string; tabId: string }) => void;
+}): void {
+  const { joined, input, openTile, open } = args;
+  const target = currentTarget(input);
+  if (
+    joined.pendingNode !== null &&
+    hasTileInTarget(joined.pendingNode.id, target)
+  ) {
+    openTile(
+      browserNodeTileIntent({
+        node: joined.pendingNode,
+        target,
+        modifiers: input.modifiers,
+      }),
+      "user",
+    );
+    return;
+  }
+  void joined.promise
+    .then((opened) => {
+      if (opened !== null) open(opened);
+    })
+    .catch(ignoreError);
+}
+
+interface InFlightBrowserOpen {
+  readonly pendingNode: PendingBrowserSessionTileRef | null;
+  readonly promise: Promise<{
+    readonly sessionId: string;
+    readonly tabId: string;
+  } | null>;
 }
 
 /**
@@ -169,21 +286,25 @@ export function useOpenBrowserUrl(): (input: OpenBrowserUrlInput) => void {
  * dedupe as well. Joining the outstanding request makes the second click
  * focus what the first one opened.
  */
-const openTabsInFlight = new Map<
-  string,
-  Promise<{ readonly sessionId: string; readonly tabId: string }>
->();
+const openTabsInFlight = new Map<string, InFlightBrowserOpen>();
+
+function registerInFlightOpen(key: string, entry: InFlightBrowserOpen): void {
+  openTabsInFlight.set(key, entry);
+  const forget = (): void => {
+    if (openTabsInFlight.get(key) === entry) openTabsInFlight.delete(key);
+  };
+  // `then(forget, forget)`, not `finally`: this arm HANDLES the rejection, so
+  // the cleanup does not float a second unhandled copy of the caller's error.
+  void entry.promise.then(forget, forget);
+}
 
 function openTabOnce(
   sessions: BrowserSessionsState,
   hostId: string,
   input: OpenBrowserUrlInput,
-  loopback: boolean,
-): Promise<{ readonly sessionId: string; readonly tabId: string }> {
+): Promise<{ readonly sessionId: string; readonly tabId: string } | null> {
   const send = (): Promise<BrowserOpenedTab> =>
-    loopback
-      ? openBrowserTabFromSessions(sessions, null, input.url)
-      : sessions.openTab(null, input.url);
+    openBrowserTabFromSessions(sessions, null, input.url);
   const pageKey = samePageKey(input.url);
   // Middle-click means "another one" (B4), so it never joins and never
   // registers - the next plain click must not be answered with its tab.
@@ -192,16 +313,46 @@ function openTabOnce(
   }
   const key = `${hostId}\u0000${pageKey}`;
   const joined = openTabsInFlight.get(key);
-  if (joined !== undefined) return joined;
-  const request = send();
-  openTabsInFlight.set(key, request);
-  const forget = (): void => {
-    if (openTabsInFlight.get(key) === request) openTabsInFlight.delete(key);
-  };
-  // `then(forget, forget)`, not `finally`: this arm HANDLES the rejection, so
-  // the cleanup does not float a second unhandled copy of the caller's error.
-  void request.then(forget, forget);
-  return request;
+  if (joined !== undefined) return joined.promise;
+  const promise = send();
+  registerInFlightOpen(key, { pendingNode: null, promise });
+  return promise;
+}
+
+function canPlacePendingTile(
+  target: TileOpenTarget,
+  modifiers: TileOpenModifiers,
+): boolean {
+  if (opensAsPip(modifiers)) return false;
+  if (modifiers.middle) {
+    if (!("tabId" in target)) return false;
+    const canvas = useEpicCanvasStore.getState().canvasByTabId[target.tabId];
+    return canvas !== undefined && canvas.root !== null;
+  }
+  return true;
+}
+
+function opensAsPip(modifiers: TileOpenModifiers): boolean {
+  if (modifiers.middle || modifiers.shift || isMobileViewport()) {
+    return false;
+  }
+  return (
+    tilePlacementForCategory(
+      useSettingsStore.getState().tilePlacement,
+      "browser",
+    ) === "pip"
+  );
+}
+
+function hasTileInTarget(tileId: string, target: TileOpenTarget): boolean {
+  if (!("tabId" in target)) return false;
+  const canvas = useEpicCanvasStore.getState().canvasByTabId[target.tabId];
+  if (canvas === undefined) return false;
+  return collectPanes(canvas.root).some((pane) =>
+    pane.tabInstanceIds.some(
+      (instanceId) => canvas.tilesByInstanceId[instanceId]?.id === tileId,
+    ),
+  );
 }
 
 /**
@@ -281,12 +432,24 @@ function browserTileIntent(args: {
   readonly target: TileOpenTarget;
   readonly modifiers: TileOpenModifiers;
 }): TileOpenIntent {
-  return {
+  return browserNodeTileIntent({
     node: makeBrowserSessionTileRef({
       hostId: args.hostId,
       sessionId: args.sessionId,
       tabId: args.tabId,
     }),
+    target: args.target,
+    modifiers: args.modifiers,
+  });
+}
+
+function browserNodeTileIntent(args: {
+  readonly node: BrowserSessionTileRef;
+  readonly target: TileOpenTarget;
+  readonly modifiers: TileOpenModifiers;
+}): TileOpenIntent {
+  return {
+    node: args.node,
     target: args.target,
     // A link click is one click, so it previews like every other single click;
     // `middle` in the modifiers is what turns it into a background

@@ -1,18 +1,19 @@
 import { useState, type ReactNode } from "react";
+import { isAllOs } from "@traycer-clients/shared/environment/configuration-item-os";
 import type { EnvironmentOs } from "@traycer/protocol/host/environment-schemas";
 import { useEnvironmentCloud } from "@/hooks/environment/use-environment-cloud";
-import { configurationTextValueSchema } from "@/hooks/environment/team/configuration-item-values";
+import { configurationVariableValueSchema } from "@/hooks/environment/team/configuration-item-values";
 import type { ConfigurationItem } from "@/hooks/environment/team/use-configuration-items-query";
 import {
   EnvOverrideEditor,
   type EnvOverrideValue,
 } from "@/components/settings/panels/env-override-editor";
 import { useCanEditConfiguration } from "./configuration-source";
+import { useConfigurationName } from "./team-pick-label";
 import {
   configurationItemDraft,
   failureInScope,
   pendingWriteInScope,
-  renamedRow,
   sameConfigurationItemAddress,
   textWriteScope,
   type ConfigurationItemWrite,
@@ -46,11 +47,7 @@ function pendingForRow(
   pending: PendingItemWrite | null,
   item: ConfigurationItem,
 ): PendingItemWrite | null {
-  return pending !== null &&
-    sameConfigurationItemAddress(
-      renamedRow(pending.write) ?? pending.write,
-      item,
-    )
+  return pending !== null && sameConfigurationItemAddress(pending.write, item)
     ? pending
     : null;
 }
@@ -59,11 +56,7 @@ function failureForRow(
   failure: ConfigurationItemWriteFailure | null,
   item: ConfigurationItem,
 ): ConfigurationItemWriteFailure | null {
-  return failure !== null &&
-    sameConfigurationItemAddress(
-      renamedRow(failure.write) ?? failure.write,
-      item,
-    )
+  return failure !== null && sameConfigurationItemAddress(failure.write, item)
     ? failure
     : null;
 }
@@ -83,7 +76,7 @@ function acceptedNewRow(
     return null;
   return {
     key: visibleName(pending.write.key, providerId),
-    value: configurationTextValueSchema.parse(pending.write.value).value,
+    value: configurationVariableValueSchema.parse(pending.write.value).value,
     identity: identity(pending.write),
     readOnly: true,
   };
@@ -132,6 +125,7 @@ export function ConfigurationVariableEditor(
   props: VariableEditorProps,
 ): ReactNode {
   const canEdit = useCanEditConfiguration();
+  const environmentName = useConfigurationName();
   const cloud = useEnvironmentCloud();
   const scope = textWriteScope(props.kind, props.os, props.providerId);
   const pending = pendingWriteInScope(props.writes, scope);
@@ -166,7 +160,7 @@ export function ConfigurationVariableEditor(
   const makeWrite = (
     entry: EnvOverrideValue | null,
     key: string,
-    value: string,
+    value: string | null,
     action: "put" | "remove",
   ): ConfigurationItemWrite => {
     const original = findItem(entry);
@@ -195,6 +189,8 @@ export function ConfigurationVariableEditor(
       staleRefusal={null}
       service={{
         canEdit,
+        saveLabel: `Save for ${environmentName}`,
+        allowUnset: props.kind === "variable",
         scopeKey: JSON.stringify([
           props.kind,
           props.os,
@@ -206,7 +202,7 @@ export function ConfigurationVariableEditor(
           return item === null ? null : props.renderDetails(item);
         },
         onCommit: (original, key, value) => {
-          const write = makeWrite(original, key, value ?? "", "put");
+          const write = makeWrite(original, key, value, "put");
           const item = findItem(original);
           if (item === null) selectNewDraft(write);
           const draft =
@@ -219,7 +215,7 @@ export function ConfigurationVariableEditor(
         },
         onDelete: (original) => {
           void props.writes.write(
-            makeWrite(original, original.key, original.value ?? "", "remove"),
+            makeWrite(original, original.key, original.value, "remove"),
           );
         },
         newDraft:
@@ -227,8 +223,9 @@ export function ConfigurationVariableEditor(
             ? null
             : {
                 key: visibleName(visibleNewDraft.key, props.providerId),
-                value: configurationTextValueSchema.parse(visibleNewDraft.value)
-                  .value,
+                value: configurationVariableValueSchema.parse(
+                  visibleNewDraft.value,
+                ).value,
               },
         status: (
           <ConfigurationItemWriteStatus writes={props.writes} scope={scope} />
@@ -305,7 +302,7 @@ function serviceRow(
     draft === null ? name : visibleName(draft.key, props.providerId);
   return {
     key: name,
-    value: configurationTextValueSchema.parse(shown.value).value,
+    value: configurationVariableValueSchema.parse(shown.value).value,
     identity: identity(item),
     sourceItem: item,
     removable: props.items.some((current) =>
@@ -317,16 +314,13 @@ function serviceRow(
       rowPending !== null && rowPending.accepted !== null,
       draft !== null,
     ]),
-    osLabel:
-      props.os === "any" && item.os !== null && item.os !== "any"
-        ? OS_LABELS[item.os]
-        : null,
+    osLabel: isAllOs(props.os) && !isAllOs(item.os) ? OS_LABELS[item.os] : null,
     draft:
       draft === null
         ? null
         : {
             key: draftName,
-            value: configurationTextValueSchema.parse(draft.value).value,
+            value: configurationVariableValueSchema.parse(draft.value).value,
           },
     status: (
       <>

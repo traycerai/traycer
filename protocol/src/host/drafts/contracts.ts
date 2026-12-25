@@ -20,12 +20,20 @@ import {
   draftsUpsertResponseSchemaV30,
 } from "./cloud-schemas";
 import {
+  draftsDeleteCheckedRequestSchema,
+  draftsDeleteCheckedResponseSchema,
   draftsDeleteRequestSchema,
   draftsDeleteResponseSchema,
+  draftsFindFilesRequestSchema,
+  draftsFindFilesResponseSchema,
+  draftsReadFileRequestSchema,
+  draftsReadFileResponseSchema,
   draftsListRequestSchema,
   draftsListRequestSchemaV21,
+  draftsListRequestSchemaV22,
   draftsListResponseSchema,
   draftsListResponseSchemaV10,
+  draftsListResponseSchemaV22,
   draftDocumentSchemaV10,
   draftsPutBlobRequestSchema,
   draftsPutBlobRequestSchemaV11,
@@ -151,6 +159,13 @@ export const draftsUpsertDowngradeV20ToV10 = defineDowngradePath<
   },
 });
 
+export const draftsDeleteCheckedV10 = defineRpcContract({
+  method: "drafts.deleteChecked",
+  schemaVersion: { major: 1, minor: 0 } as const,
+  requestSchema: draftsDeleteCheckedRequestSchema,
+  responseSchema: draftsDeleteCheckedResponseSchema,
+});
+
 export const draftsDeleteV10 = defineRpcContract({
   method: "drafts.delete",
   schemaVersion: { major: 1, minor: 0 } as const,
@@ -219,6 +234,23 @@ export const draftsListUpgradeV20ToV21 = defineUpgradePath<
   upgradeResponse: (response) => response,
 });
 
+export const draftsListV22 = defineRpcContract({
+  method: "drafts.list",
+  schemaVersion: { major: 2, minor: 2 } as const,
+  requestSchema: draftsListRequestSchemaV22,
+  responseSchema: draftsListResponseSchemaV22,
+});
+
+export const draftsListUpgradeV21ToV22 = defineUpgradePath<
+  typeof draftsListV21,
+  typeof draftsListV22
+>({
+  from: draftsListV21.schemaVersion,
+  to: draftsListV22.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
+});
+
 /**
  * Omits each live row the 1.0 document cannot represent; everything else is
  * untouched, `tombstones` and `snapshotSeq` included. The request drops
@@ -253,6 +285,17 @@ export const draftsListDowngradeV21ToV10 = defineDowngradePath<
       }),
     },
   }),
+});
+
+export const draftsListDowngradeV22ToV10 = defineDowngradePath<
+  typeof draftsListV22,
+  typeof draftsListV10
+>({
+  from: draftsListV22.schemaVersion,
+  to: draftsListV10.schemaVersion,
+  downgradeRequest: draftsListDowngradeV21ToV10.downgradeRequest,
+  downgradeResponse: ({ storeId: _storeId, ...snapshot }) =>
+    draftsListDowngradeV21ToV10.downgradeResponse(snapshot),
 });
 
 /**
@@ -383,6 +426,25 @@ export const draftsReadBlobUpgradeV10ToV11 = defineUpgradePath<
   to: draftsReadBlobV11.schemaVersion,
   upgradeRequest: (request) => request,
   upgradeResponse: (response) => response,
+});
+
+/**
+ * Which attached files of a message this host lacks. A host that predates it
+ * cannot be asked: its client uploads every file it holds and sends.
+ */
+export const draftsFindFilesV10 = defineRpcContract({
+  method: "drafts.findFiles",
+  schemaVersion: { major: 1, minor: 0 } as const,
+  requestSchema: draftsFindFilesRequestSchema,
+  responseSchema: draftsFindFilesResponseSchema,
+});
+
+/** An attached file from the caller's own cloud drafts. No computer serves it. */
+export const draftsReadFileV10 = defineRpcContract({
+  method: "drafts.readFile",
+  schemaVersion: { major: 1, minor: 0 } as const,
+  requestSchema: draftsReadFileRequestSchema,
+  responseSchema: draftsReadFileResponseSchema,
 });
 
 /**

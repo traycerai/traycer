@@ -21,7 +21,7 @@ import {
   workLabelDisplay,
   type FactoryWorkWidget,
 } from "@/lib/factory-dashboard/factory-dashboard-model";
-import { okResult, workWidget } from "./factory-work-fixtures";
+import { dividedBy, okResult, workWidget } from "./factory-work-fixtures";
 
 function originMessages(
   widgetId: string,
@@ -101,7 +101,7 @@ describe("planFactoryMetrics", () => {
       [
         hidden,
         usage,
-        workMetric("shown", "work.firstDeliveries", "stat", null),
+        workMetric("shown", "work.firstDeliveries", "bars", null),
       ],
       [],
     );
@@ -112,7 +112,7 @@ describe("planFactoryMetrics", () => {
   it("asks origin-grouped messages for all traffic and keeps the rest of the query", () => {
     const plan = planFactoryMetrics(
       [originMessages("inputs", "external", "stat")],
-      [labelOf("area", "web")],
+      [],
     );
     const [query] = plan.batches.flat();
     expect(query).toMatchObject({
@@ -140,7 +140,7 @@ describe("planFactoryMetrics", () => {
     expect(plan.batches.flat()[0]?.filters.traffic).toBe("internal");
   });
 
-  it("adds a companion total query only for a stat of iterations or defect rate", () => {
+  it("asks a stat what the line under it needs", () => {
     const plan = planFactoryMetrics(
       [
         workMetric("iterStat", "work.iterations", "stat", null),
@@ -155,6 +155,7 @@ describe("planFactoryMetrics", () => {
     expect([...plan.companionQueryIds.keys()]).toEqual([
       "iterStat",
       "rateStat",
+      "deliveries",
     ]);
     expect(
       byId.get(plan.companionQueryIds.get("iterStat") ?? ""),
@@ -170,7 +171,14 @@ describe("planFactoryMetrics", () => {
       bucket: "total",
       groupBy: null,
     });
-    expect(queries).toHaveLength(6);
+    expect(
+      byId.get(plan.companionQueryIds.get("deliveries") ?? ""),
+    ).toMatchObject({
+      metric: "work.firstDeliveries",
+      bucket: "total",
+      groupBy: "kind",
+    });
+    expect(queries).toHaveLength(7);
   });
 
   it("merges the label filter into work widgets once, ignoring case", () => {
@@ -227,6 +235,107 @@ describe("planFactoryMetrics", () => {
     const ids = plan.batches.flat().map((query) => query.queryId);
     expect(new Set(ids).size).toBe(widgets.length);
     expect(new Set(plan.primaryQueryIds.values())).toEqual(new Set(ids));
+  });
+});
+
+describe("planFactoryMetrics for usage and ratios", () => {
+  const WIDGETS = [
+    workMetric("cost", "usage.cost", "stat", null),
+    dividedBy(
+      workMetric("costEach", "usage.cost", "stat", null),
+      "work.firstDeliveries",
+    ),
+    workMetric("deliveries", "work.firstDeliveries", "bars", null),
+    dividedBy(
+      workMetric("inputsEach", "messages.received", "stat", null),
+      "work.firstDeliveries",
+    ),
+  ];
+
+  it("sends only work under a label filter, and no pair with another side", () => {
+    const plan = planFactoryMetrics(WIDGETS, [labelOf("area", "web")]);
+
+    expect([...plan.hiddenByLabels]).toEqual([
+      "cost",
+      "costEach",
+      "inputsEach",
+    ]);
+    expect(
+      plan.batches
+        .flat()
+        .map((query) => [query.metric, query.per, query.filters.labels]),
+    ).toEqual([["work.firstDeliveries", null, [labelOf("area", "web")]]]);
+    expect([...plan.primaryQueryIds.keys()]).toEqual(["deliveries"]);
+  });
+
+  it("sends every usage figure without a label filter", () => {
+    const plan = planFactoryMetrics(WIDGETS, []);
+
+    expect(plan.hiddenByLabels.size).toBe(0);
+    expect([...plan.primaryQueryIds.keys()]).toEqual(
+      WIDGETS.map((widget) => widget.widgetId),
+    );
+  });
+});
+
+describe("factoryStatFigure for usage and ratios", () => {
+  const costEach = dividedBy(
+    workMetric("costEach", "usage.cost", "stat", null),
+    "work.firstDeliveries",
+  );
+
+  function figureOf(
+    widget: FactoryWorkWidget,
+    count: number,
+    denominator: number | null,
+  ) {
+    return factoryStatFigure({
+      widget,
+      result: okResult({ rows: [], total: { count, denominator } }),
+      companion: null,
+      traffic: "all",
+    });
+  }
+
+  it("marks cost per delivery as an estimate, over every kind unless one was chosen", () => {
+    expect(figureOf(costEach, 328_760_000, 11)).toEqual({
+      value: "$29.89*",
+      details: ["* if billed at full API rate", "average across all kinds"],
+    });
+    const { query } = costEach;
+    const reviewsOnly: FactoryWorkWidget = {
+      ...costEach,
+      query: { ...query, filters: { ...query.filters, kinds: ["review"] } },
+    };
+    expect(figureOf(reviewsOnly, 328_760_000, 11).details).toEqual([
+      "* if billed at full API rate",
+    ]);
+  });
+
+  it("states what any other ratio divides", () => {
+    const inputsEach = dividedBy(
+      workMetric("inputsEach", "messages.received", "stat", null),
+      "work.firstDeliveries",
+    );
+    const detailOf = (deliveries: number) =>
+      figureOf(inputsEach, 12, deliveries).details;
+    expect(detailOf(4)).toEqual(["12 messages ÷ 4 deliveries"]);
+    expect(detailOf(1)).toEqual(["12 messages ÷ 1 delivery"]);
+  });
+
+  it("shows a dash and says why with nothing to divide by", () => {
+    expect(figureOf(costEach, 328_760_000, 0)).toEqual({
+      value: "—",
+      details: ["No deliveries in this period"],
+    });
+  });
+
+  it("states a usage figure in its own unit", () => {
+    const cost = workMetric("cost", "usage.cost", "stat", null);
+    expect(figureOf(cost, 2_500_000, null)).toEqual({
+      value: "$2.50*",
+      details: ["* if billed at full API rate"],
+    });
   });
 });
 
@@ -313,7 +422,7 @@ describe("factoryStatFigure", () => {
         companion: null,
         traffic: "all",
       }),
-    ).toEqual({ value: "—", detail: "No deliveries in this period" });
+    ).toEqual({ value: "—", details: ["No deliveries in this period"] });
   });
 
   it("shows the defect rate with its deliveries and open defects", () => {
@@ -329,7 +438,7 @@ describe("factoryStatFigure", () => {
       factoryStatFigure({ widget: rate, result, companion, traffic: "all" }),
     ).toEqual({
       value: "25%",
-      detail: "1 of 4 items delivered in period · 2 open",
+      details: ["1 of 4 items delivered in period · 2 open"],
     });
   });
 
@@ -344,8 +453,8 @@ describe("factoryStatFigure", () => {
         result,
         companion: null,
         traffic: "all",
-      }).detail,
-    ).toBe("1 of 4 items delivered in period");
+      }).details,
+    ).toEqual(["1 of 4 items delivered in period"]);
   });
 
   it("states how many work items the iterations span", () => {
@@ -364,8 +473,11 @@ describe("factoryStatFigure", () => {
         }),
         traffic: "all",
       });
-    expect(figure(3)).toEqual({ value: "9", detail: "Across 3 work items" });
-    expect(figure(1).detail).toBe("Across 1 work item");
+    expect(figure(3)).toEqual({
+      value: "9",
+      details: ["Across 3 work items"],
+    });
+    expect(figure(1).details).toEqual(["Across 1 work item"]);
   });
 
   it("filters an origin stat's headline by traffic and names its largest origins", () => {
@@ -379,8 +491,38 @@ describe("factoryStatFigure", () => {
       }),
     ).toEqual({
       value: "8",
-      detail: "3 Human · 1 Monitor · 4 Other tasks",
+      details: ["3 Human · 1 Monitor · 4 Other tasks"],
     });
+  });
+
+  it("names the largest kind that is not Other and adds up the rest", () => {
+    const total = { count: 14, denominator: null };
+    const detailsOf = (counts: Partial<Record<FactoryWorkItemKind, number>>) =>
+      factoryStatFigure({
+        widget: workMetric("d", "work.firstDeliveries", "stat", null),
+        result: okResult({ rows: [], total }),
+        companion: okResult({
+          rows: Object.entries(counts).map(([group, count]) => ({
+            group,
+            count,
+            denominator: null,
+          })),
+          total,
+        }),
+        traffic: "all",
+      }).details;
+    expect(
+      detailsOf({ pull_request: 7, review: 4, artifact: 2, answer: 1 }),
+    ).toEqual(["7 pull requests, 7 other"]);
+    expect(detailsOf({ pull_request: 1, review: 2 })).toEqual([
+      "2 reviews, 1 pull request",
+    ]);
+    expect(detailsOf({ other: 7, review: 4, answer: 3 })).toEqual([
+      "4 reviews, 10 other",
+    ]);
+    expect(detailsOf({ other: 7, review: 2 })).toEqual(["2 reviews, 7 other"]);
+    expect(detailsOf({ other: 14 })).toEqual(["14 other"]);
+    expect(detailsOf({ review: 14 })).toEqual(["14 reviews"]);
   });
 });
 
@@ -422,15 +564,14 @@ describe("factoryFreshness", () => {
 });
 
 describe("parseWorkLabel", () => {
-  it("reads key=value, trimming each side and keeping later equals signs", () => {
-    expect(parseWorkLabel(" area = web ")).toEqual({
-      key: "area",
-      value: "web",
-    });
+  it("reads a label as a row shows it or as an agent writes it, split at the first mark", () => {
+    const web = labelOf("area", "web");
+    expect(parseWorkLabel(" area = web ")).toEqual(web);
+    expect(parseWorkLabel("area: web")).toEqual(web);
     expect(parseWorkLabel("a=b=c")).toEqual({ key: "a", value: "b=c" });
   });
 
-  it("rejects text with an empty side or no equals sign", () => {
+  it("rejects text with an empty side or no mark", () => {
     expect(parseWorkLabel("area")).toBeNull();
     expect(parseWorkLabel("=web")).toBeNull();
     expect(parseWorkLabel("area=")).toBeNull();
@@ -452,11 +593,31 @@ describe("workLabelDisplay", () => {
     expect(workLabelDisplay(labelOf("traycer.work_item", "abc"))).toBe(
       "Linked item",
     );
-    expect(workLabelDisplay(labelOf("team/squad", "core"))).toBe("squad=core");
+    expect(workLabelDisplay(labelOf("team/squad", "core"))).toBe("squad: core");
   });
 });
 
 describe("factoryWidgetTitle", () => {
+  it("names usage figures and pairs", () => {
+    const titleOf = (widget: FactoryWorkWidget) =>
+      factoryWidgetTitle(widget, "all");
+    expect(titleOf(workMetric("c", "usage.cost", "stat", null))).toBe(
+      "Model cost",
+    );
+    expect(titleOf(workMetric("t", "usage.tokens", "stat", null))).toBe(
+      "Tokens",
+    );
+    expect(titleOf(workMetric("n", "usage.turns", "stat", null))).toBe("Turns");
+    expect(
+      titleOf(
+        dividedBy(
+          workMetric("e", "usage.tokens", "stat", null),
+          "work.firstDeliveries",
+        ),
+      ),
+    ).toBe("Tokens per delivery");
+  });
+
   it("names the cohort of the defect figures", () => {
     const titleOf = (
       metric: FactoryMetric,

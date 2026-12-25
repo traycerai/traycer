@@ -1,6 +1,9 @@
 import type { ReactNode } from "react";
 import { cn } from "@/lib/utils";
-import { ChatProgressIcon } from "@/components/chat/chat-progress-icon";
+import {
+  ChatProgressIcon,
+  type ChatProgressRollup,
+} from "@/components/chat/chat-progress-icon";
 import { NotificationIndicatorIcon } from "@/components/notifications/notification-indicator-icon";
 import { useSurfaceNotificationIndicatorState } from "@/components/notifications/notification-indicator-context";
 import {
@@ -20,6 +23,9 @@ import {
 } from "@/stores/epics/canvas/types";
 import { WorkspaceFileIcon } from "@/components/epic-canvas/workspace-file/workspace-file-icons";
 import { useEpicNodeIconTone } from "@/components/epic-canvas/use-epic-node-icon-tone";
+import { useRegisteredArtifactIndexSession } from "@/hooks/epic/use-registered-artifact-index-session";
+import { useHeldIndexPin } from "@/stores/epics/artifact-index/use-artifact-pin";
+import { pinnedFileViewer } from "@/stores/epics/artifact-index/pinned-artifact";
 
 /**
  * Single source of truth for rendering the icon of a tab/node anywhere in
@@ -42,6 +48,10 @@ export function EpicNodeTabIcon(props: {
    * Ignored for non-chat / static paths. Semantic chat status still wins.
    */
   readonly defaultIcon: ReactNode | undefined;
+  /** Optional rolled-up status from child workers of a live chat tab. */
+  readonly chatRollup?: ChatProgressRollup | null;
+  /** When `false`, suppresses live running/notification status on chat tabs. */
+  readonly chatLiveStatusAllowed?: boolean;
 }) {
   if (props.variant === "live" && props.node.type === "chat") {
     return <ArchiveAwareEpicNodeTabIcon {...props} />;
@@ -60,6 +70,8 @@ function ArchiveAwareEpicNodeTabIcon(props: {
   readonly variant: "live" | "static";
   readonly className: string;
   readonly defaultIcon: ReactNode | undefined;
+  readonly chatRollup?: ChatProgressRollup | null;
+  readonly chatLiveStatusAllowed?: boolean;
 }) {
   const isArchived = useRegisteredEpicNodeArchived(props.epicId, props.node.id);
   const icon = <EpicNodeTabIconContent {...props} />;
@@ -80,6 +92,8 @@ function EpicNodeTabIconContent(props: {
   readonly variant: "live" | "static";
   readonly className: string;
   readonly defaultIcon: ReactNode | undefined;
+  readonly chatRollup?: ChatProgressRollup | null;
+  readonly chatLiveStatusAllowed?: boolean;
 }) {
   if (props.node.type === "chat" && props.variant === "live") {
     return (
@@ -93,6 +107,9 @@ function EpicNodeTabIconContent(props: {
         mutedClassName="text-muted-foreground"
         testId="chat-tab-spinner"
         defaultIcon={props.defaultIcon}
+        rollup={props.chatRollup ?? null}
+        liveStatusAllowed={props.chatLiveStatusAllowed ?? true}
+        presentation="glyph"
       />
     );
   }
@@ -131,18 +148,23 @@ function EpicNodeTabIconContent(props: {
 }
 
 /**
- * A file's viewer glyph read through the session registry, so a tab, a drag
- * preview or a mention of a file shows the glyph its sidebar row shows.
+ * A file's viewer glyph read by epic, so a tab, a drag preview or a mention of
+ * a file shows the glyph its sidebar row shows: from the file's pin where the
+ * task is read through the index lane, else from the session's projection.
  */
 function RegisteredFileArtifactIcon(props: {
   readonly epicId: string;
   readonly artifactId: string | null;
   readonly className: string;
 }) {
-  const viewer = useRegisteredEpicFileArtifactViewer(
+  const indexSession = useRegisteredArtifactIndexSession(props.epicId);
+  const pin = useHeldIndexPin(indexSession, props.artifactId, "row");
+  const projectedViewer = useRegisteredEpicFileArtifactViewer(
     props.epicId,
-    props.artifactId,
+    indexSession === null ? props.artifactId : null,
   );
+  const viewer =
+    indexSession === null ? projectedViewer : pinnedFileViewer(pin);
   return <FileArtifactIcon viewer={viewer} className={props.className} />;
 }
 
@@ -173,6 +195,7 @@ function TerminalNodeTabIcon(props: {
       runningTitle=""
       defaultIcon={props.defaultIcon}
       agentSurface="tui"
+      presentation="glyph"
     />
   );
 }

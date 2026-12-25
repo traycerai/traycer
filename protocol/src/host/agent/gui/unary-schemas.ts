@@ -184,6 +184,15 @@ export const guiHarnessOptionSchema = lazySchema(() =>
       .catch(null),
     // Legacy host detail for the `unsupported` mode.
     sandboxCredentialNote: z.string().nullable().optional(),
+    // `false`: this host never runs its Auto judge on this harness, so the
+    // judge's picker leaves the row out. It says nothing about chats, which run
+    // on the harness as before. Absent reads as `true`: an older host names no
+    // such harness.
+    //
+    // A new KEY on `agent.gui.listHarnesses@10.2`, stripped for a 10.1 peer by
+    // the within-major re-parse, and `.optional()` for the reason
+    // `judgeDefaultModel` is.
+    canJudge: z.boolean().optional(),
   }),
 );
 export type GuiHarnessOption = z.infer<typeof guiHarnessOptionSchema>;
@@ -620,7 +629,7 @@ export type ListGuiHarnessesResponseV80 = z.infer<
 // major 10 carries the ids added since.
 //
 // Do NOT add fields, modes or ids here; add them to `guiHarnessOptionSchema`
-// above, which only the head line (10.1 today) binds.
+// above, which only the head line (10.2 today) binds.
 export const guiHarnessOptionSchemaV90 = lazySchema(() =>
   z.object({
     id: guiHarnessIdSchemaV90,
@@ -652,7 +661,7 @@ export type ListGuiHarnessesResponseV90 = z.infer<
 // pinned to `guiHarnessIdSchemaV90` since `1.5.0` shipped major 9.
 //
 // Do NOT add fields or ids here; add them to `guiHarnessOptionSchema` above,
-// which only the head line (10.1 today) binds.
+// which only the head line (10.2 today) binds.
 export const guiHarnessOptionSchemaV91 = lazySchema(() =>
   z.object({
     id: guiHarnessIdSchemaV90,
@@ -695,7 +704,7 @@ export type ListGuiHarnessesResponseV91 = z.infer<
 // no minor of a major may grow a response enum over its predecessor.
 //
 // Do NOT add fields or ids here; add them to `guiHarnessOptionSchema` above,
-// which only 10.1 (the head line) binds.
+// which only 10.2 (the head line) binds.
 export const guiHarnessOptionSchemaV92 = lazySchema(() =>
   z.object({
     id: guiHarnessIdSchemaV90,
@@ -741,7 +750,7 @@ export type ListGuiHarnessesResponseV92 = z.infer<
 // as `guiHarnessIdSchemaV90` was frozen for major 9.
 //
 // Do NOT add fields here; add them to `guiHarnessOptionSchema` above, which
-// only 10.1 (the head line) binds.
+// only 10.2 (the head line) binds.
 export const guiHarnessOptionSchemaV100 = lazySchema(() =>
   z.object({
     id: guiHarnessIdSchema,
@@ -772,6 +781,49 @@ export const listGuiHarnessesResponseSchemaV100 = lazySchema(() =>
 );
 export type ListGuiHarnessesResponseV100 = z.infer<
   typeof listGuiHarnessesResponseSchemaV100
+>;
+
+// ── Frozen protocol-v10.1 catalog row + response (pre-`canJudge`) ──
+// 10.1 is released, so it stops binding the live row here and 10.2 opens above
+// it for `canJudge`. A field-for-field hand copy, as 10.0's is.
+//
+// Do NOT add fields here; add them to `guiHarnessOptionSchema` above, which
+// only 10.2 (the head line) binds.
+export const guiHarnessOptionSchemaV101 = lazySchema(() =>
+  z.object({
+    id: guiHarnessIdSchema,
+    label: z.string(),
+    enabled: z.boolean().default(true),
+    available: z.boolean(),
+    error: z.string().nullable(),
+    unavailableReason: guiHarnessUnavailableReasonSchema
+      .nullable()
+      .optional()
+      .catch("other"),
+    modes: z.array(harnessSurfaceSchema),
+    requiresApiKey: z.boolean(),
+    supportedPermissionModes: z
+      .array(permissionModeSchema)
+      .default([...ALL_PERMISSION_MODES]),
+    nativeAutoJudge: z.boolean().default(false),
+    judgeDefaultModel: z.string().nullable().optional(),
+    availabilityPending: z.boolean().catch(false),
+    authStatus: PROVIDER_AUTH_STATUS_SCHEMA.optional().catch(undefined),
+    sandboxCredentialMode: guiHarnessSandboxCredentialModeSchema
+      .nullable()
+      .optional()
+      .catch(null),
+    sandboxCredentialNote: z.string().nullable().optional(),
+  }),
+);
+export type GuiHarnessOptionV101 = z.infer<typeof guiHarnessOptionSchemaV101>;
+export const listGuiHarnessesResponseSchemaV101 = lazySchema(() =>
+  z.object({
+    harnesses: z.array(guiHarnessOptionSchemaV101),
+  }),
+);
+export type ListGuiHarnessesResponseV101 = z.infer<
+  typeof listGuiHarnessesResponseSchemaV101
 >;
 
 export type ListGuiHarnessesResponse = z.infer<
@@ -823,6 +875,40 @@ export const listGuiAgentModelsResponseSchema = lazySchema(() =>
 );
 export type ListGuiAgentModelsResponse = z.infer<
   typeof listGuiAgentModelsResponseSchema
+>;
+
+/**
+ * One provider's models across every account of it on this computer.
+ * `refresh` asks the accounts again; without it only an account the computer
+ * has no current list for is asked.
+ */
+export const listProviderModelsRequestSchema = lazySchema(() =>
+  z.object({
+    harnessId: guiHarnessIdSchema,
+    refresh: z.boolean(),
+  }),
+);
+export type ListProviderModelsRequest = z.infer<
+  typeof listProviderModelsRequestSchema
+>;
+
+/**
+ * Answered at once from the lists the computer remembers, never after waiting
+ * for a provider. Each model is listed once, in the order routing tries them.
+ * `accountsPending` counts the accounts still to be asked, so a caller asks
+ * again while it is above zero. `error` is set only when no account has
+ * answered yet and none is pending.
+ */
+export const listProviderModelsResponseSchema = lazySchema(() =>
+  z.object({
+    harnessId: guiHarnessIdSchema,
+    models: z.array(guiAgentModelOptionSchema),
+    accountsPending: z.number().int().nonnegative(),
+    error: z.string().nullable(),
+  }),
+);
+export type ListProviderModelsResponse = z.infer<
+  typeof listProviderModelsResponseSchema
 >;
 
 export const listGuiAgentCommandsRequestSchema = lazySchema(() =>

@@ -31,10 +31,13 @@ import {
 import { installFreshIndexedDb } from "@/lib/composer/__tests__/fake-idb";
 import { pngBytesOfSize } from "@/lib/composer/__tests__/image-fixtures";
 import {
-  LANDING_DRAFT_PERSIST_KEY,
   useLandingDraftStore,
   type LandingDraftTab,
 } from "@/stores/home/landing-draft-store";
+import {
+  browserLandingDraftKey,
+  installBrowserDraftOwner,
+} from "@/stores/home/__tests__/browser-draft-storage.fixture";
 import { stripBase64ImageNodes } from "@/lib/composer/strip-base64-image-nodes";
 import { PICKED_SETTINGS } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
 import type { ReturnedSandbox } from "@/lib/sandboxes/returned-sandbox";
@@ -448,6 +451,7 @@ describe("unrecorded prompt handoff - landing install round trip (R5F1)", () => 
     const recovery = {
       draftId: "recovered-draft-1",
       settings: PICKED_SETTINGS,
+      workspace: null,
     };
     const text = "the message that was never sent";
 
@@ -477,6 +481,7 @@ describe("unrecorded prompt handoff - landing install round trip (R5F1)", () => 
     const recovery = {
       draftId: "recovered-draft-2",
       settings: PICKED_SETTINGS,
+      workspace: null,
     };
     const run = (): Promise<{ draftId: string | null }> =>
       buildUnrecordedPromptHandoff({
@@ -516,13 +521,20 @@ describe("unrecorded prompt handoff - a returned sandbox rides in the install", 
     },
     clientRequestId: null,
   };
-  const RECOVERY = { draftId: "returned-draft", settings: PICKED_SETTINGS };
+  const RECOVERY = {
+    draftId: "returned-draft",
+    settings: PICKED_SETTINGS,
+    workspace: null,
+  };
   const signedIn = useAuthStore.getState();
 
   beforeEach(() => {
     useAuthStore.setState({
       contextMetadata: { userId: "user-1", username: "U" },
     });
+    // Binding reloads user-1's saved drafts, including the previous case's
+    // row under the same recovery id.
+    useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
   });
 
   afterEach(() => {
@@ -615,15 +627,21 @@ describe("unrecorded prompt handoff - a returned sandbox rides in the install", 
  * leaves no row behind for a later attempt to mistake for a saved one.
  */
 describe("unrecorded prompt handoff - a refused draft write", () => {
-  const RECOVERY = { draftId: "refused-draft", settings: PICKED_SETTINGS };
+  const RECOVERY = {
+    draftId: "refused-draft",
+    settings: PICKED_SETTINGS,
+    workspace: null,
+  };
   let restoreWrites: () => void = () => undefined;
 
   beforeEach(() => {
+    installBrowserDraftOwner(crypto.randomUUID());
     const write = localStorage.setItem.bind(localStorage);
+    const draftStorageKey = browserLandingDraftKey();
     const refuse = vi
       .spyOn(Storage.prototype, "setItem")
       .mockImplementation((name, value) => {
-        if (name === LANDING_DRAFT_PERSIST_KEY)
+        if (name === draftStorageKey)
           throw new DOMException("No room", "QuotaExceededError");
         write(name, value);
       });

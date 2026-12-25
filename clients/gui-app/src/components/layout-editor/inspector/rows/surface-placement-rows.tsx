@@ -1,7 +1,7 @@
 import { useState, type ReactNode } from "react";
 import {
   Cpu,
-  Layers,
+  Ellipsis,
   MoveHorizontal,
   Paintbrush,
   PanelLeft,
@@ -19,9 +19,10 @@ import { Button } from "@/components/ui/button";
 import { navigateToLayoutRegion } from "@/lib/settings-navigation";
 import { useLayoutEditorStore } from "@/stores/layout/layout-editor-store";
 import { SegmentedControl } from "@/components/layout-editor/inspector/segmented-control";
-import { PicturedOptions } from "@/components/layout-editor/inspector/pictured-options";
-import { AppFrameStripTaskRows } from "@/components/layout-editor/inspector/app-frame-chrome";
-import { writeArrangementField } from "@/lib/layout/arrangement-gestures";
+import {
+  setTaskTitleAction,
+  writeArrangementField,
+} from "@/lib/layout/arrangement-gestures";
 import {
   AREA_ROWS,
   type AreaRowId,
@@ -30,7 +31,6 @@ import { TOOLBAR_STYLE_EXAMPLES } from "@/components/layout-editor/regions/compo
 import {
   EDGE_SIDE_OPTIONS,
   READING_WIDTH_OPTIONS,
-  SIDE_STRIP_VIEW_OPTIONS,
   TAB_OVERFLOW_OPTIONS,
   TAB_STRIP_PLACEMENT_OPTIONS,
   type SurfaceGroupId,
@@ -40,22 +40,24 @@ import {
   type LayoutFormContext,
   type ShownRowAvailability,
 } from "@/components/layout-editor/regions/row-availability";
-import { LAYOUT } from "@/components/settings/panels/layout-settings.definitions";
+import { APPEARANCE } from "@/components/settings/panels/appearance-settings.definitions";
 import {
   DEFAULT_ARRANGEMENT,
+  TASK_TITLE_ACTION_IDS,
   WIDE_READING_WIDTH_MAX_PX,
   WIDE_READING_WIDTH_MIN_PX,
   WIDE_READING_WIDTH_STEP_PX,
 } from "@/lib/layout/layout-arrangement";
-import { SIDE_STRIP_DEFAULT_WIDTH_PX } from "@/components/layout/tabs/side-strip/side-strip-tokens";
 import {
   mobileFooterChanged,
   sidebarSideChanged,
-  sideStripViewChanged,
   tabStripPlacementChanged,
+  taskTitleActionsChanged,
 } from "@/lib/layout/layout-diff";
+import { TASK_TITLE_ACTIONS } from "@/lib/layout/task-title-actions";
 import type { SettingsRowDefinition } from "@/lib/settings-search/settings-definitions";
 import { useLayoutStore } from "@/stores/layout/layout-store";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Switch } from "@/components/ui/switch";
 import {
   Slider,
@@ -71,10 +73,11 @@ import {
 
 /**
  * The rows that belong to an AREA rather than to a region: where the task tabs
- * sit, how they overflow and what their side strip shows; which side of the
+ * sit and how they overflow; which side of the
  * task canvas the sidebar takes, whether a new task tab opens with it
- * collapsed and whether agent rows carry resource readings; the reading
- * width; the composer toolbar's style; and the small-screen status bar.
+ * collapsed, which buttons show by the task title and whether agent rows carry
+ * resource readings; the reading width; the composer toolbar's style; and the
+ * small-screen status bar.
  *
  * Neither the tab strip nor the sidebar column is a region, so these rows sit
  * in their area's form in both hosts, drawn as a `LayoutFormRow`. Each reads
@@ -85,15 +88,16 @@ import {
  * under what and with what reason is `regions/area-rows.ts`'s (P1).
  */
 
-const TAB_STRIP_PLACEMENT_ROW = LAYOUT.definitions.tabStripPlacement;
-const SIDE_STRIP_VIEW_ROW = LAYOUT.definitions.sideStripView;
-const TAB_OVERFLOW_ROW = LAYOUT.definitions.taskTabLayout;
-const SIDEBAR_SIDE_ROW = LAYOUT.definitions.sidebarSide;
-const SIDEBAR_START_COLLAPSED_ROW = LAYOUT.definitions.sidebarStartCollapsed;
-const READING_WIDTH_ROW = LAYOUT.definitions.readingWidth;
-const RESOURCE_READINGS_ROW = LAYOUT.definitions.resourceReadings;
-const TOOLBAR_STYLE_ROW = LAYOUT.definitions.toolbarStyle;
-const MOBILE_FOOTER_ROW = LAYOUT.definitions.mobileFooter;
+const TAB_STRIP_PLACEMENT_ROW = APPEARANCE.definitions.tabStripPlacement;
+const TAB_OVERFLOW_ROW = APPEARANCE.definitions.taskTabLayout;
+const SIDEBAR_SIDE_ROW = APPEARANCE.definitions.sidebarSide;
+const SIDEBAR_START_COLLAPSED_ROW =
+  APPEARANCE.definitions.sidebarStartCollapsed;
+const TASK_TITLE_ACTIONS_ROW = APPEARANCE.definitions.taskTitleActions;
+const READING_WIDTH_ROW = APPEARANCE.definitions.readingWidth;
+const RESOURCE_READINGS_ROW = APPEARANCE.definitions.resourceReadings;
+const TOOLBAR_STYLE_ROW = APPEARANCE.definitions.toolbarStyle;
+const MOBILE_FOOTER_ROW = APPEARANCE.definitions.mobileFooter;
 
 /** What every area row takes from where the registry places it. */
 interface AreaRowPlacement {
@@ -138,12 +142,12 @@ function AreaRowView(
       return <TabStripPositionRow {...placement} />;
     case "taskTabLayout":
       return <TabOverflowRow {...placement} />;
-    case "sideStripView":
-      return <SideStripViewRow {...placement} />;
     case "sidebarSide":
       return <SidebarSideRow {...placement} />;
     case "sidebarStartCollapsed":
       return <SidebarStartCollapsedRow {...placement} />;
+    case "taskTitleActions":
+      return <TaskTitleActionsRow {...placement} />;
     case "resourceReadings":
       return <ResourceReadingsRow {...placement} context={context} />;
     case "readingWidth":
@@ -169,7 +173,6 @@ function PlacementRow(
     readonly description: ReactNode;
     /** A control that is a list of its own, under the label. */
     readonly stacked: boolean;
-    readonly selected: boolean;
   },
 ): ReactNode {
   const { row, icon, control, onRevert, revertLabel } = props;
@@ -183,7 +186,6 @@ function PlacementRow(
       onRevert={onRevert}
       revertLabel={revertLabel}
       stacked={props.stacked}
-      selected={props.selected}
       availability={props.availability}
       depth={props.depth}
     />
@@ -211,7 +213,6 @@ export function TabStripPositionRow(props: AreaRowPlacement): ReactNode {
       revertLabel="Reset tab placement to default: Left"
       description={TAB_STRIP_PLACEMENT_ROW.description}
       stacked={false}
-      selected={false}
       control={
         <SegmentedControl
           ariaLabel="Tab placement"
@@ -224,78 +225,6 @@ export function TabStripPositionRow(props: AreaRowPlacement): ReactNode {
             if (option === undefined) return;
             writeArrangementField("tabStripPlacement", option.value);
           }}
-        />
-      }
-    />
-  );
-}
-
-/**
- * What the vertical strip shows, each value drawn as the strip itself: the
- * sample task's row and the one below it, with its live agents between them in
- * Tabs and agents. It only means something while the tabs are at an edge, so
- * at the top the pictures are disabled and the row says why; the stored value
- * is kept for the way back.
- *
- * Its part on the editor's canvas is the list under the active tab, so it is
- * the one area row that selects: pressing or focusing it rings that list, and
- * a press on the list selects it (`LayoutSettingId`).
- */
-export function SideStripViewRow(props: AreaRowPlacement): ReactNode {
-  const arrangement = useLayoutStore((state) => state.arrangement);
-  const selected = useLayoutEditorStore(
-    (state) => state.selectedSetting === "sideStripView",
-  );
-  return (
-    <PlacementRow
-      {...props}
-      row={SIDE_STRIP_VIEW_ROW}
-      icon={Layers}
-      onRevert={
-        sideStripViewChanged(arrangement, DEFAULT_ARRANGEMENT)
-          ? () => {
-              writeArrangementField(
-                "sideStripView",
-                DEFAULT_ARRANGEMENT.sideStripView,
-              );
-            }
-          : null
-      }
-      revertLabel="Reset side tab view to default: Tabs and agents"
-      description={SIDE_STRIP_VIEW_ROW.description}
-      stacked
-      selected={selected}
-      control={
-        <PicturedOptions
-          label="Side tab view"
-          value={arrangement.sideStripView}
-          // The row's fieldset turns the radios off; the pictures dim with
-          // them by the same `disabled` state.
-          disabled={props.availability.kind === "disabled"}
-          labelPlacement="above"
-          onChange={(next) => {
-            const option = SIDE_STRIP_VIEW_OPTIONS.find(
-              (candidate) => candidate.value === next,
-            );
-            if (option === undefined) return;
-            writeArrangementField("sideStripView", option.value);
-          }}
-          options={SIDE_STRIP_VIEW_OPTIONS.map((option) => ({
-            id: option.value,
-            label: option.label,
-            picture: (
-              <div
-                className="flex w-full flex-col gap-0.5"
-                style={{ maxWidth: SIDE_STRIP_DEFAULT_WIDTH_PX }}
-              >
-                <AppFrameStripTaskRows
-                  liveAgents={option.value === "activity"}
-                  joined={null}
-                  startAtActive
-                />
-              </div>
-            ),
-          }))}
         />
       }
     />
@@ -323,7 +252,6 @@ export function SidebarSideRow(props: AreaRowPlacement): ReactNode {
       revertLabel="Reset sidebar side to default"
       description={SIDEBAR_SIDE_ROW.description}
       stacked={false}
-      selected={false}
       control={
         <SegmentedControl
           ariaLabel="Sidebar side"
@@ -368,7 +296,6 @@ export function SidebarStartCollapsedRow(props: AreaRowPlacement): ReactNode {
       revertLabel="Reset sidebar collapsed in new tasks to default: Off"
       description={SIDEBAR_START_COLLAPSED_ROW.description}
       stacked={false}
-      selected={false}
       control={
         <Switch
           aria-label={SIDEBAR_START_COLLAPSED_ROW.label}
@@ -377,6 +304,50 @@ export function SidebarStartCollapsedRow(props: AreaRowPlacement): ReactNode {
             writeArrangementField("sidebarStartCollapsed", next);
           }}
         />
+      }
+    />
+  );
+}
+
+/** Which of the task menu's actions also show as buttons beside the task's title. */
+function TaskTitleActionsRow(props: AreaRowPlacement): ReactNode {
+  const arrangement = useLayoutStore((state) => state.arrangement);
+  return (
+    <PlacementRow
+      {...props}
+      row={TASK_TITLE_ACTIONS_ROW}
+      icon={Ellipsis}
+      onRevert={
+        taskTitleActionsChanged(arrangement, DEFAULT_ARRANGEMENT)
+          ? () => {
+              writeArrangementField(
+                "taskTitleActions",
+                DEFAULT_ARRANGEMENT.taskTitleActions,
+              );
+            }
+          : null
+      }
+      revertLabel="Reset buttons by the task title to default: None"
+      description={TASK_TITLE_ACTIONS_ROW.description}
+      stacked
+      control={
+        <div className="flex flex-col gap-1.5">
+          {TASK_TITLE_ACTION_IDS.map((id) => {
+            const { label, icon: Icon } = TASK_TITLE_ACTIONS[id];
+            return (
+              <label key={id} className="flex items-center gap-2 text-ui-sm">
+                <Checkbox
+                  checked={arrangement.taskTitleActions.includes(id)}
+                  onCheckedChange={(next) => {
+                    setTaskTitleAction(id, next === true);
+                  }}
+                />
+                <Icon aria-hidden className="size-3.5 text-muted-foreground" />
+                {label}
+              </label>
+            );
+          })}
+        </div>
       }
     />
   );
@@ -405,7 +376,6 @@ export function ReadingWidthRow(props: AreaRowPlacement): ReactNode {
       revertLabel="Reset reading width to default: Comfortable"
       description={READING_WIDTH_ROW.description}
       stacked={false}
-      selected={false}
       control={
         <SegmentedControl
           ariaLabel="Reading width"
@@ -461,12 +431,12 @@ export function WideReadingWidthRow(props: AreaRowPlacement): ReactNode {
       }
       revertLabel={`Reset wide column width to default: ${DEFAULT_ARRANGEMENT.wideReadingWidthPx}px`}
       stacked
-      selected={false}
       availability={props.availability}
       depth={props.depth}
       control={
         <Slider
-          className="min-w-0 flex-1"
+          // As tall as its thumb, which hangs out of the track on both sides.
+          className="h-4 min-w-0 flex-1"
           value={[px]}
           min={WIDE_READING_WIDTH_MIN_PX}
           max={WIDE_READING_WIDTH_MAX_PX}
@@ -525,7 +495,6 @@ export function TabOverflowRow(props: AreaRowPlacement): ReactNode {
       revertLabel="Reset tab overflow to default: Scroll"
       description={TAB_OVERFLOW_ROW.description}
       stacked={false}
-      selected={false}
       control={
         <SegmentedControl
           ariaLabel="Tab overflow"
@@ -578,7 +547,6 @@ export function ResourceReadingsRow(
       }
       revertLabel="Reset readings on agent rows"
       stacked={false}
-      selected={false}
       description={
         <>
           {RESOURCE_READINGS_ROW.description}{" "}
@@ -658,7 +626,6 @@ function MobileFooterRow(props: AreaRowPlacement): ReactNode {
       revertLabel="Reset the small-screen status bar"
       description={MOBILE_FOOTER_ROW.description}
       stacked={false}
-      selected={false}
       control={
         <Switch
           checked={arrangement.mobileFooter}

@@ -1,31 +1,3 @@
-/**
- * The control plane: connection legs, permission, migration, host durability,
- * and the policy that decides what a fatal close MEANS.
- *
- * This is the half of the redesign that had no home at all. In the closure,
- * `onConnectionStatus` mutated three transport `let`s, derived a blended status,
- * reset this cycle's durability proof, wrote five store fields, and then chose
- * between a migration-error modal, a snapshot error and an auth-recovery
- * cascade - in one callback, interleaved with the replica writes of every other
- * frame kind. Splitting the decoding out (the adapter) left this: a state
- * machine over facts, with one writer.
- *
- * It also owns {@link EpicSessionFacts}, which is the honest name for what the
- * other planes were already reading out of those `let`s. Their coupling to
- * transport, role and snapshot-freshness is real and survives relocation; what
- * changes is that exactly one component writes those facts and everyone else
- * has a read-only view.
- *
- * ## Cross-plane follow-ups are callbacks, not return values
- *
- * A permission loss clears the root unsynced queue, the room queues AND host
- * coverage; a reconnect drains both write paths and re-emits root awareness.
- * None of that is control-plane state. `apply` stays synchronous and total by
- * naming those follow-ups as injected callbacks the runtime supplies - the
- * runtime is what sequences planes against each other, which is exactly the
- * split the shared contract asks for.
- */
-import { grantedRole } from "@traycer/protocol/common/permission-role";
 import type { EpicArtifactSync } from "@traycer/protocol/host/epic/status-subscribe";
 import type { PermissionRole } from "@traycer/protocol/host/epic/unary-schemas";
 import type {
@@ -36,7 +8,8 @@ import type {
   EpicLocalProtection,
   EpicPromotionState,
 } from "@traycer/protocol/host/epic/subscribe";
-import type { EpicCloudSyncDurability } from "@traycer-clients/shared/host-transport/epic-stream-client";
+import type { EpicCloudSyncDurability } from "@traycer-clients/shared/epic/epic-status";
+import { remoteCodeForLog } from "@traycer/protocol/framework/remote-code-for-log";
 import type { FatalErrorDetails } from "@traycer/protocol/framework/ws-protocol";
 import type {
   StreamCloseReason,
@@ -65,6 +38,7 @@ import {
   ERROR_MIGRATION_SLICE,
   IDLE_MIGRATION_SLICE,
   INITIAL_CONTROL_PROJECTION,
+  NO_REFUSED_CHANGES,
   NOT_ALLOWED_MIGRATION_SLICE,
 } from "./epic-runtime-projection";
 import type { EpicSessionFacts } from "./session-facts";
@@ -78,6 +52,13 @@ import {
   EMPTY_CHAT_MIGRATION_SLICE,
 } from "./chat-migration-slice";
 
+const PREPARING_MIGRATION = {
+  status: "running",
+  phase: "prepare",
+  chunksDone: 0,
+  chunksTotal: 1,
+} as const;
+
 export const EPIC_CONTROL_PLANE_ID = "epic-control";
 
 type FatalStreamCloseReason = Extract<
@@ -90,18 +71,6 @@ function isFatalClose(
   reason: StreamCloseReason | null,
 ): reason is FatalStreamCloseReason {
   return status === "closed" && reason !== null && reason.kind === "fatalError";
-}
-
-function isFatalMigrationClose(
-  status: StreamConnectionStatus,
-  reason: StreamCloseReason | null,
-  migrationStatus: EpicMigrationStatus,
-): boolean {
-  return (
-    isFatalClose(status, reason) &&
-    reason.details.code !== "UNAUTHORIZED" &&
-    migrationStatus === "running"
-  );
 }
 
 function isUnavailableFatal(details: FatalErrorDetails): boolean {
@@ -148,15 +117,12 @@ export interface EpicControlEffects {
    * anything for it, so the coverage doc that would otherwise seed the next
    * reattach offer goes with it.
    */
-  clearLocalWritePathsAndCoverage(): void;
+  clearLocalWritePaths(): void;
   /**
-   * A cloud-status frame landed: drain both write paths and re-emit root
-   * awareness, but only once the transport is open AND this cycle has its root
-   * snapshot.
+   * A cloud-status frame landed: drain writes after the transport opens
+   * and the current cycle has its snapshot.
    */
   drainWritePathsAfterReconnect(): void;
-  /** The blended status reached `open`: re-emit this client's awareness state. */
-  emitRootAwareness(): void;
 }
 
 export interface EpicControlReplicaSources {
@@ -201,24 +167,34 @@ export interface EpicControlReplica extends Replica<
    */
   noteSnapshotLanded(role: PermissionRole | null): void;
   /**
+   * Lower the role a reconnect keeps in force to one the computer stated
+   * before both lanes joined: `null` when it refused this task's lane
+   * outright (access is not marked lost: only an explicit loss does that),
+   * or a demotion from owner. A grant still waits for the join.
+   */
+  lowerConfirmedRole(role: PermissionRole | null): void;
+  /**
    * Move to a fresh subscription cycle: transport back to `connecting`, cloud
    * back to its optimistic default, the connected-once latch cleared, this
-   * cycle's durability proof and snapshot freshness reset, migration back to
-   * idle and any fetch error dropped.
+   * cycle's durability proof and snapshot freshness reset, and migration back
+   * to idle.
    *
    * Only for a cycle that REDIALS (`requestFreshSnapshot`): the legs go back
    * to `connecting` on the promise that the reopened sessions report `open`
    * again. A reset that keeps its sockets must use
    * {@link beginAuthorityReplacementCycle} instead.
+   *
+   * Retaining admission keeps local edits and the refusal visible while status
+   * and records rejoin. Both proofs are required to clear the refusal and send.
    */
-  beginFreshCycle(): void;
+  beginFreshCycle(retainAdmittedRole: boolean): void;
   /**
    * Move to a fresh cycle over sockets that STAY OPEN: an authority-side
    * replacement (`authority-epoch-changed`, `security-epoch-changed`,
    * `migration-completed`) reached through `resetAllPlanes`.
    *
    * Resets the same per-cycle state as {@link beginFreshCycle} - durability
-   * proof, snapshot freshness, migration back to idle, fetch error dropped -
+   * proof, snapshot freshness and migration back to idle -
    * but keeps both transport legs, the aggregate, the cloud status and the
    * connected-once latch exactly as the sessions last reported them. A
    * `StreamSession` never reports `connecting` and an already-open one never
@@ -323,6 +299,9 @@ export function createEpicControlReplica(
   let localProtection: EpicLocalProtection | null = null;
   let cloudFreshness: EpicCloudFreshness | null = null;
   let artifactSync: EpicArtifactSync | null = null;
+  let liveUpdatesDelayed = false;
+  let outboundSyncBlocked = false;
+  let refusedChanges = NO_REFUSED_CHANGES;
   let durabilityLegsNegotiated = false;
   let durabilityStatusNegotiated = false;
   /**
@@ -403,13 +382,12 @@ export function createEpicControlReplica(
   let hasFreshRootSnapshotForOpenCycle = false;
   let observedAtMs: number | null = null;
 
-  function syncCurrentConnectionStatus(): StreamConnectionStatus {
+  function syncCurrentConnectionStatus(): void {
     currentStatus = deriveConnectionStatus(
       transportStatus,
       cloudSyncStatus,
       hasConnectedOnce,
     );
-    return currentStatus;
   }
 
   /**
@@ -432,6 +410,9 @@ export function createEpicControlReplica(
     | "localProtection"
     | "cloudFreshness"
     | "artifactSync"
+    | "liveUpdatesDelayed"
+    | "outboundSyncBlocked"
+    | "refusedChanges"
     | "durabilityLegsNegotiated"
     | "durabilityStatusNegotiated"
     | "retainedDurabilityStatus"
@@ -451,6 +432,9 @@ export function createEpicControlReplica(
       localProtection,
       cloudFreshness,
       artifactSync,
+      liveUpdatesDelayed,
+      outboundSyncBlocked,
+      refusedChanges,
       durabilityLegsNegotiated,
       durabilityStatusNegotiated,
       retainedDurabilityStatus,
@@ -502,7 +486,9 @@ export function createEpicControlReplica(
     transportStatus: () => transportStatus,
     permissionRole: () => currentRole,
     writeGateRole: () =>
-      laneRolePending ? null : (currentRole ?? sink.read().permissionRole),
+      laneRolePending
+        ? sink.read().confirmedPermissionRole
+        : (currentRole ?? sink.read().permissionRole),
     isWritableRole: () =>
       !laneRolePending && isWritablePermissionRole(currentRole),
     hasFreshRootSnapshotForOpenCycle: () => hasFreshRootSnapshotForOpenCycle,
@@ -586,6 +572,10 @@ export function createEpicControlReplica(
     // reconciliation.
     cloudFreshness = null;
     artifactSync = null;
+    liveUpdatesDelayed = false;
+    outboundSyncBlocked = false;
+    // `refusedChanges` stays: a refused change is still refused while the line
+    // is down, and the next status frame restates the whole list.
     // A re-subscribe can renegotiate onto a different host incarnation, so
     // the previous cycle's answer is not evidence about this one's peer.
     durabilityLegsNegotiated = false;
@@ -626,7 +616,7 @@ export function createEpicControlReplica(
       event,
       previousTransportStatus,
     );
-    const nextStatus = syncCurrentConnectionStatus();
+    syncCurrentConnectionStatus();
     if (ownsControlCycle && continuity === null) {
       hasFreshRootSnapshotForOpenCycle = false;
     }
@@ -635,25 +625,23 @@ export function createEpicControlReplica(
       ...connectionStateSlice(),
       ...(ownsControlCycle ? chatMigrationAcrossSocketStatus(event) : null),
     });
-    // Convert a fatal close into the modal's error state, but only when a
-    // migration had actually started - a fatal close before any
-    // `migrationStarted` is a normal connection error owned by
-    // `snapshotFetchError`, not the migration modal. UNAUTHORIZED also bypasses
-    // the modal so the auth/unavailable handlers below can still recover the
-    // session; leaving the user pinned on a migration-error modal after a token
-    // expiry would block re-auth entirely.
-    if (isFatalMigrationClose(status, reason, sink.read().migration.status)) {
-      // Convert the fatal close into the modal's error state and return -
-      // letting control fall through would ALSO populate `snapshotFetchError`
-      // from the same fatalError, surfacing two redundant failure UIs
-      // (migration modal AND the snapshot empty-state) for one underlying
-      // cause. The migration modal's Retry/Close already covers recovery;
-      // Close routes the user away cleanly.
-      publish({ migration: ERROR_MIGRATION_SLICE });
-      return;
-    }
     if (isFatalClose(status, reason)) {
       const { details } = reason;
+      // Let auth expiry reach the revalidation path even during migration.
+      if (
+        details.code !== "UNAUTHORIZED" &&
+        sink.read().migration.status === "running"
+      ) {
+        // The controller still needs the terminal lane verdict when the modal
+        // owns its presentation.
+        publish({
+          migration: ERROR_MIGRATION_SLICE,
+          ...(details.code === "INCOMPATIBLE"
+            ? { snapshotFetchError: snapshotFetchErrorFrom(details) }
+            : null),
+        });
+        return;
+      }
       if (isUnavailableFatal(details)) {
         publish({ snapshotFetchError: snapshotFetchErrorFrom(details) });
         return;
@@ -678,8 +666,6 @@ export function createEpicControlReplica(
     if (status === "open" && continuity === "continued") {
       effects.drainWritePathsAfterReconnect();
     }
-    if (nextStatus !== "open" || continuity === "continued") return;
-    effects.emitRootAwareness();
   }
 
   function applyCloudSyncStatus(
@@ -730,6 +716,9 @@ export function createEpicControlReplica(
     localProtection = durable.localProtection ?? null;
     cloudFreshness = durable.freshness ?? null;
     artifactSync = durable.artifactSync ?? null;
+    liveUpdatesDelayed = durable.liveUpdatesDelayed === true;
+    outboundSyncBlocked = durable.outboundSyncBlocked === true;
+    refusedChanges = durable.refusedChanges ?? NO_REFUSED_CHANGES;
     // Recorded from the SAME frame the legs came on, so the reading "this
     // peer omitted a leg it speaks" is made against the peer that actually
     // omitted it rather than against whatever the handshake looks like by the
@@ -777,66 +766,24 @@ export function createEpicControlReplica(
     // exactly as the closure ordered them. A queue cleared afterwards is a
     // queue that was briefly drainable under a role that had already changed.
     if (role === null) {
-      effects.clearLocalWritePathsAndCoverage();
+      effects.clearLocalWritePaths();
       currentRole = null;
       laneRolePending = false;
-      publish({ permissionRole: null, accessLost: true });
+      publish({
+        permissionRole: null,
+        confirmedPermissionRole: null,
+        accessLost: true,
+      });
       return;
     }
     // Every role that remains may write, so a role MOVE (owner to editor)
     // keeps every local write path valid. Losing the role entirely is the only
     // downgrade left, and it returned above.
     currentRole = role;
-    publish({ permissionRole: role, accessLost: false });
-  }
-
-  /**
-   * The three DIRTINESS arms, lifted out of `apply` as one subject.
-   *
-   * Split by what the events are ABOUT rather than by an arbitrary halving,
-   * for the reason `readWriteCommandIntent` states about its own split: the
-   * `complexity` rule counts every `case` and every guard inside one, and
-   * these three carry three of each without any single decision being hard.
-   * Lifting them keeps the switch above readable as a routing table and gives
-   * a fourth dirtiness event an obvious home.
-   *
-   * The rule they share is the one worth keeping in one place: only the ATOMIC
-   * snapshot may ESTABLISH dirtiness (a delta cannot prove this subscription
-   * has seen every room), and each delta is change-gated so a restatement
-   * costs no publish.
-   */
-  function applyDirtiness(
-    event: Extract<
-      EpicControlEvent,
-      { kind: "dirty-snapshot" | "root-dirty" | "room-dirty" }
-    >,
-  ): void {
-    if (event.kind === "dirty-snapshot") {
-      const artifactRoomDirtyByArtifactRoomId: Record<string, boolean> = {};
-      for (const room of event.rooms) {
-        artifactRoomDirtyByArtifactRoomId[room.artifactRoomId] = room.dirty;
-      }
-      publish({
-        rootDirty: event.rootDirty,
-        hasDirtySnapshotForOpenCycle: true,
-        artifactRoomDirtyByArtifactRoomId,
-      });
-      return;
-    }
-    if (event.kind === "root-dirty") {
-      if (sink.read().rootDirty === event.dirty) return;
-      publish({ rootDirty: event.dirty });
-      return;
-    }
-    const held =
-      sink.read().artifactRoomDirtyByArtifactRoomId[event.artifactRoomId] ??
-      false;
-    if (held === event.dirty) return;
     publish({
-      artifactRoomDirtyByArtifactRoomId: {
-        ...sink.read().artifactRoomDirtyByArtifactRoomId,
-        [event.artifactRoomId]: event.dirty,
-      },
+      permissionRole: role,
+      confirmedPermissionRole: role,
+      accessLost: false,
     });
   }
 
@@ -852,52 +799,38 @@ export function createEpicControlReplica(
       if (isDisposed()) return { kind: "ignored", reason: "disposed" };
       observedAtMs = environment.clock.now();
       switch (event.kind) {
-        case "early-meta": {
-          // Legacy @1 metadata-only frame; lanes never apply this event.
-          // The caller populates snapshot metadata on the records plane.
-          // Here it moves only the DISPLAY role and mirrors the
-          // snapshot's accessLost-clear semantics, so a role-restored reconnect
-          // doesn't leave the renderer in a self-contradicting state (sidebar
-          // shows editor while the session is still flagged access-lost for the
-          // access coordinator).
-          //
-          // `currentRole` is deliberately NOT touched: it gates local writes,
-          // and the early role is the host's projection of cloud
-          // `epic.permission.role`, which can disagree with the
-          // snapshot-derived role (which factors in team memberships via
-          // `derivePermissionRole`). Allowing early-meta to flip the gate would
-          // fail closed for a team-derived owner (writes silently dropped for
-          // ~8s) or fail open for a stale-cached editor. Snapshot is
-          // authoritative.
-          const role = grantedRole(event.meta.permissionRole);
-          publish({
-            permissionRole: role,
-            accessLost: role === null ? sink.read().accessLost : false,
-          });
-          break;
-        }
         case "permission-changed":
           applyPermissionChanged(event.role);
           break;
         case "control-snapshot":
           // A missing half of the lane pair suspends actions without
           // revoking access or discarding edits. Only permission-changed
-          // with an explicit loss may do that.
+          // with an explicit loss may do that. `confirmedPermissionRole`
+          // keeps the last confirmed role for the person's own actions.
           if (event.role === null) {
             laneRolePending = true;
             publish({ permissionRole: null });
           } else {
             adoptSnapshotRole(event.role);
-            publish({ permissionRole: event.role, accessLost: false });
+            const { snapshotFetchError } = sink.read();
+            publish({
+              permissionRole: event.role,
+              confirmedPermissionRole: event.role,
+              accessLost: false,
+              ...(snapshotFetchError?.code === "INCOMPATIBLE"
+                ? { snapshotFetchError: null }
+                : null),
+            });
           }
           break;
         case "cloud-sync-status":
           applyCloudSyncStatus(event.status, event.durability);
           break;
         case "dirty-snapshot":
-        case "root-dirty":
-        case "room-dirty":
-          applyDirtiness(event);
+          publish({
+            rootDirty: event.rootDirty,
+            hasDirtySnapshotForOpenCycle: true,
+          });
           break;
         case "epic-deleted":
           // Record the remote-delete signal + attribution. The app-level access
@@ -966,6 +899,9 @@ export function createEpicControlReplica(
       localProtection = null;
       cloudFreshness = null;
       artifactSync = null;
+      liveUpdatesDelayed = false;
+      outboundSyncBlocked = false;
+      refusedChanges = NO_REFUSED_CHANGES;
       durabilityLegsNegotiated = false;
       durabilityStatusNegotiated = false;
       retainedDurabilityStatus = null;
@@ -1001,6 +937,7 @@ export function createEpicControlReplica(
       const state = sink.read();
       publish({
         permissionRole: role,
+        confirmedPermissionRole: role ?? state.confirmedPermissionRole,
         accessLost: role === null ? state.accessLost : false,
         snapshotFetchError: null,
         // The snapshot landing is the unambiguous "migration succeeded" signal
@@ -1012,9 +949,17 @@ export function createEpicControlReplica(
       });
     },
 
-    beginFreshCycle(): void {
-      if (laneRolePending) currentRole = null;
-      laneRolePending = false;
+    lowerConfirmedRole(role: PermissionRole | null): void {
+      const confirmed = sink.read().confirmedPermissionRole;
+      if (role === null || (confirmed === "owner" && role !== "owner"))
+        publish({ confirmedPermissionRole: role });
+    },
+
+    beginFreshCycle(retainAdmittedRole): void {
+      if (!retainAdmittedRole && laneRolePending) currentRole = null;
+      // Incompatible transport suspends proof. The old role only authorizes
+      // retention until status and records agree again.
+      laneRolePending = retainAdmittedRole;
       transportStatus = "connecting";
       // Both legs, for the reason `reset` gives.
       controlTransportStatus = "connecting";
@@ -1026,6 +971,9 @@ export function createEpicControlReplica(
       localProtection = null;
       cloudFreshness = null;
       artifactSync = null;
+      liveUpdatesDelayed = false;
+      outboundSyncBlocked = false;
+      refusedChanges = NO_REFUSED_CHANGES;
       durabilityLegsNegotiated = false;
       durabilityStatusNegotiated = false;
       // Cleared HERE and not on an ordinary cycle reset: a re-subscribe is
@@ -1045,9 +993,13 @@ export function createEpicControlReplica(
         hasConnectedOnce,
       );
       hasFreshRootSnapshotForOpenCycle = false;
+      const { snapshotFetchError } = sink.read();
       publish({
         ...connectionStateSlice(),
-        snapshotFetchError: null,
+        snapshotFetchError:
+          retainAdmittedRole && snapshotFetchError?.code === "INCOMPATIBLE"
+            ? snapshotFetchError
+            : null,
         // Reset eagerly for an explicit rebuild. Automatic reconnects repeat
         // this reset at their next `open` transition.
         ...cycleDurabilityState,
@@ -1065,12 +1017,16 @@ export function createEpicControlReplica(
       // / `cloudSyncStatus`: the sessions behind them are still open and will
       // not report again, so whatever they last reported stays the truth.
       const cycleDurabilityState = resetDurabilityProofForOpenCycle();
+      const { snapshotFetchError } = sink.read();
       hasFreshRootSnapshotForOpenCycle = false;
       publish({
         // The slice re-publishes the untouched legs alongside the cleared
         // durability proof, so the projection stays one consistent cycle.
         ...connectionStateSlice(),
-        snapshotFetchError: null,
+        snapshotFetchError:
+          snapshotFetchError?.code === "INCOMPATIBLE"
+            ? snapshotFetchError
+            : null,
         ...cycleDurabilityState,
         // The replacement snapshot the host sends next restarts the migration
         // story exactly as a re-subscribe would.
@@ -1084,14 +1040,7 @@ export function createEpicControlReplica(
     },
 
     markMigrationRetrying(): number {
-      publish({
-        migration: {
-          status: "running",
-          phase: "prepare",
-          chunksDone: 0,
-          chunksTotal: 1,
-        },
-      });
+      publish({ migration: PREPARING_MIGRATION });
       // AFTER the publish, which advanced the counter itself. The token means
       // "nothing has touched the migration slice since this flip", so it has
       // to include the flip.
@@ -1156,14 +1105,7 @@ export function createEpicControlReplica(
         // placeholder counts so the modal can render the Prepare row
         // immediately - the host will follow up with a
         // `migrationProgress(prepare, 0, 1)` frame right away.
-        publish({
-          migration: {
-            status: "running",
-            phase: "prepare",
-            chunksDone: 0,
-            chunksTotal: 1,
-          },
-        });
+        publish({ migration: PREPARING_MIGRATION });
         return;
       case "progress":
         publish({
@@ -1176,16 +1118,29 @@ export function createEpicControlReplica(
         });
         return;
       case "failed":
+        // Only the eraser can release this hold. The status lane stays live.
+        if (migration.reason === "ERASURE") {
+          publish({ migration: PREPARING_MIGRATION });
+          return;
+        }
         // Host kept the WS alive so the modal's Retry button can fire
-        // `retryMigration` in-stream. Log the reason so support can diagnose
-        // failed migrations from a renderer console dump even when the host log
-        // is unavailable; the modal copy itself is fixed and never displays
-        // this string.
+        // `retryMigration` in-stream. The reason is a failure code or, on
+        // the older subscribe, an exception's text, so the line carries it only
+        // as a code. The modal copy never displays it.
         environment.logger.warn(
           "[epic-migration] host reported migrationFailed",
-          { epicId, reason: migration.reason },
+          {
+            epicId,
+            code: remoteCodeForLog(migration.reason),
+            reasonChars: migration.reason.length,
+          },
         );
-        publish({ migration: ERROR_MIGRATION_SLICE });
+        publish({
+          migration: {
+            ...ERROR_MIGRATION_SLICE,
+            failureCode: migration.reason,
+          },
+        });
         return;
       case "not-allowed":
         // The epic needs a major migration this caller may not perform (a

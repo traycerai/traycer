@@ -1,3 +1,4 @@
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import {
   accountWriteLifetimeCurrent,
   captureAccountWriteLifetime,
@@ -35,6 +36,7 @@ import {
 import {
   connectingHostOption,
   findHostOption,
+  noComputerOption,
   unavailableHostOption,
   type HostScopeOption,
 } from "@/components/settings/host-scope/host-scope-model";
@@ -128,6 +130,7 @@ import {
 } from "@/lib/worktree/default-branch-name";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import { bindingEntryToFolderIntent } from "@/lib/worktree/binding-to-intent";
+import { useRememberLiveFolders } from "@/stores/chats/last-live-chat";
 import {
   WorktreeScriptsDialog,
   type WorktreeScriptsContext,
@@ -151,6 +154,7 @@ import {
   QUEUE_EDIT_FOLDERS_FIXED_NOTE,
   QUEUE_EDIT_FOLDERS_READ_ONLY_NOTE,
   locationSelectionChanges,
+  branchForSummary,
   workspaceRunBranchLabel,
 } from "./workspace-run-item";
 import { reportableErrorToast } from "@/lib/reportable-error-toast";
@@ -181,7 +185,7 @@ import {
   type SandboxStagingSurface,
 } from "@/components/composer/use-sandbox-staging";
 import type { HostSwitcherComposerMode } from "@/components/settings/host-scope/host-switcher";
-import { useHostReadinessController } from "@/components/layout/host-readiness-controller-context";
+import { useAwaitsHostOnStartPage } from "@/components/layout/host-readiness-controller-context";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { HOST_PROGRESS_IDLE_HEADING } from "@/lib/host/host-progress-copy";
 /**
@@ -238,6 +242,10 @@ type BoundOwnerSurface = {
     | ((changedWorkspacePaths: ReadonlyArray<string>) => void)
     | null;
   readonly onMoveToHost: ((targetHostId: string) => void) | null;
+  /** The chat takes no person's message, so its folders are shown, not changed. */
+  readonly readOnly: boolean;
+  /** The task has no folders, so only the computer is shown. */
+  readonly folderless: boolean;
 };
 
 /** The bound surface is always a chat's. */
@@ -386,7 +394,7 @@ function HomeSurface(props: HomeSurfaceProps) {
   // Must be the SAME host `ActiveHostWorkspaceControls` resolves for the
   // scope below - the staged slot and the folder rows it stages into have to
   // agree on which machine they describe. That resolution is the composer
-  // surface pin (pin ?? effective), so read the same primitive; a draft opened
+  // surface pin (its pick ?? `newBotHost`), so read the same hook; a draft opened
   // for one machine is fixed to it instead, as its composer's placement is.
   const namedHostId = useLandingDraftNamedHostId(props.draftId);
   const namedHostClient = useHostClientForHostId(namedHostId);
@@ -419,6 +427,7 @@ function HomeSurface(props: HomeSurfaceProps) {
       workspaceSeed={null}
       seedIntent={null}
       seedIntentOverride={null}
+      folderless={false}
       hostScope={
         namedHostId === null
           ? { kind: "active" }
@@ -441,12 +450,15 @@ function HomeSurface(props: HomeSurfaceProps) {
  * Two host scopes, and the name is now historical: `fixed` addresses a
  * caller-supplied host with an inert picker, and what used to be the "active"
  * scope is the composer's window-keyed SURFACE PIN, which
- * resolves to `pin ?? effective` and follows the effective host only until the
- * user names one. Neither scope writes the app-wide selection any more.
+ * resolves to `pin ?? newBotHost` and follows that rule only until the user
+ * names one. Neither scope writes the app-wide selection any more.
  */
 type ActiveHostWorkspaceControlsProps = {
   readonly stagingKey: WorktreeStagingKey;
   readonly workspaceSeed: LandingDraftWorkspaceSnapshot | null;
+  readonly onSeededWorkspaceEdit?:
+    | ((snapshot: LandingDraftWorkspaceSnapshot) => void)
+    | null;
   /**
    * The source conversation's intent for seeding the folder rows (top
    * precedence in the picker's seeding). `null` on the landing composer, and on
@@ -475,9 +487,38 @@ type ActiveHostWorkspaceControlsProps = {
    * host (the fork dialog).
    */
   readonly sandboxStaging: SandboxStagingSurface | null;
+  /** The chat starts with no folders, so only the computer is offered. */
+  readonly folderless: boolean;
 };
 
 type HostWorkspaceControlsLayout = "inline" | "stacked";
+
+/** The host a scope's rows describe, and the client that reads it. */
+function useScopedHost(
+  hostScope: ActiveHostWorkspaceControlsProps["hostScope"],
+) {
+  // Fixed and dialog-local choices take precedence over the composer's pin.
+  const composerPin = useComposerSurfaceHostPin();
+  const active = hostScope.kind === "active";
+  const activeHostId = active
+    ? composerPin.resolvedHostId
+    : hostWorkspaceControlsScopeHostId(hostScope);
+  const poolUnavailable = usePoolComputerUnavailable(activeHostId);
+  // Only the serving computer is read through the client that follows it.
+  const following = composerPin.resolvedFrom === "effective";
+  const composerHostClient = useHostClientForHostId(
+    active && !following ? activeHostId : null,
+  );
+  const scopedClient = active ? composerHostClient : hostScope.hostClient;
+  return {
+    composerPin,
+    activeHostId,
+    activeHostClient:
+      poolUnavailable || activeHostId === null ? null : scopedClient,
+    /** Nothing picked: the chip can stand for this machine while it starts. */
+    unpicked: active && composerPin.honoredSelection === null,
+  };
+}
 
 export function ActiveHostWorkspaceControls(
   props: ActiveHostWorkspaceControlsProps,
@@ -486,34 +527,17 @@ export function ActiveHostWorkspaceControls(
     props.disabled,
     props.stagingKey.surface,
   );
-  // Fixed and dialog-local choices take precedence over the composer's pin.
-  const composerPin = useComposerSurfaceHostPin();
-  const activeHostId =
-    props.hostScope.kind === "active"
-      ? composerPin.resolvedHostId
-      : hostWorkspaceControlsScopeHostId(props.hostScope);
-  // A pin whose host went offline follows the serving peer. Only an
-  // honored pin can read its own machine's folders.
-  const poolUnavailable = usePoolComputerUnavailable(activeHostId);
-  const pinResolvedHostClient = useHostClientForHostId(
-    props.hostScope.kind === "active" ? composerPin.honoredSelection : null,
-  );
-  const scopedClient =
-    props.hostScope.kind === "active"
-      ? pinResolvedHostClient
-      : props.hostScope.hostClient;
-  const activeHostClient = poolUnavailable ? null : scopedClient;
+  const { composerPin, activeHostId, activeHostClient, unpicked } =
+    useScopedHost(props.hostScope);
   // The merged list supplies both the picker row and the workspace label.
   // A fixed scope keeps its own row even when the list cannot name its host.
   const hostOptions = useHostOptions();
   const listedHostOption = findHostOption(hostOptions.hosts, activeHostId);
-  const following =
-    props.hostScope.kind === "active" && composerPin.honoredSelection === null;
   const hostLabel =
-    listedHostOption?.name ?? (following ? "Local" : "Unavailable");
+    listedHostOption?.name ?? (unpicked ? "Local" : "Unavailable");
   const activeRows = useActiveHostRows({
     activeHostId,
-    following,
+    following: unpicked,
     hostLabel,
     hosts: hostOptions.hosts,
     localHost: hostOptions.localHost,
@@ -524,7 +548,9 @@ export function ActiveHostWorkspaceControls(
     memoryHostId: activeHostId,
     hosts: hostOptions.hosts,
   });
-  const sandboxStaged = sandboxIsStaged(staging);
+  const foldersHidden = [props.folderless, sandboxIsStaged(staging)].some(
+    Boolean,
+  );
   const visibleHostOptions = hostPickerOptionsForScope(
     props.hostScope,
     activeRows.selected,
@@ -535,6 +561,7 @@ export function ActiveHostWorkspaceControls(
     props.stagingKey,
     props.workspaceSeed,
     activeHostId,
+    props.onSeededWorkspaceEdit,
   );
   const workspaceSource = useMemo<HomeWorkspaceSource>(
     () => inertWorkspaceSourceWhenDisabled(disabled, homeWorkspaceSource),
@@ -643,7 +670,7 @@ export function ActiveHostWorkspaceControls(
           intent="pin"
         />
         <SandboxStagingExtras staging={staging} disabled={disabled} />
-        {sandboxStaged ? null : (
+        {foldersHidden ? null : (
           <section
             aria-label="Folders"
             data-testid="host-workspace-selector-folders-section"
@@ -661,7 +688,7 @@ export function ActiveHostWorkspaceControls(
               seedIntentOverride={props.seedIntentOverride}
               restingMode="rows"
               hostSlot={null}
-              sandboxStaged={false}
+              foldersHidden={false}
               disabled={disabled}
               disabledReason={disabledReason}
             />
@@ -709,7 +736,7 @@ export function ActiveHostWorkspaceControls(
         seedIntentOverride={props.seedIntentOverride}
         restingMode="summary"
         hostSlot={deviceSelect}
-        sandboxStaged={sandboxStaged}
+        foldersHidden={foldersHidden}
         disabled={disabled}
         disabledReason={disabledReason}
       />
@@ -725,8 +752,7 @@ function useWorkspaceControlsDisablement(
   readonly disabled: boolean;
   readonly disabledReason: string | null;
 } {
-  const { startPageAwaitingHost } = useHostReadinessController();
-  const hostStarting = startPageAwaitingHost && surface === "landing";
+  const hostStarting = useAwaitsHostOnStartPage(surface === "landing");
   return {
     disabled: propDisabled || hostStarting,
     disabledReason: hostStarting ? HOST_PROGRESS_IDLE_HEADING : null,
@@ -742,7 +768,7 @@ function useActiveHostRows(args: {
   readonly localHost: LocalHostReading;
   readonly surface: WorktreeStagingKey["surface"];
 }): ActiveHostRows {
-  const { startPageAwaitingHost } = useHostReadinessController();
+  const hostStarting = useAwaitsHostOnStartPage(args.surface === "landing");
   // The directory's retained id: known before this machine's row is listed,
   // and kept while its host is down.
   const localHostId = useReactiveLocalHostId();
@@ -750,8 +776,7 @@ function useActiveHostRows(args: {
   // the composer gets its host as soon as the authority dials it.
   const awaitedLocalHostId =
     args.following &&
-    startPageAwaitingHost &&
-    args.surface === "landing" &&
+    hostStarting &&
     (!args.localHost.running || args.localHost.settingUp)
       ? localHostId
       : null;
@@ -843,6 +868,13 @@ function activeHostRows(args: {
     }
     return { shownHostId: null, selected: null, listed: null, hosts };
   }
+  if (activeHostId === POOL_HOST_ID)
+    return {
+      shownHostId: activeHostId,
+      selected: noComputerOption(),
+      listed: null,
+      hosts,
+    };
   const selected =
     activeListed ??
     (args.following
@@ -984,8 +1016,8 @@ function HomeWorkspaceRows(props: {
   readonly seedIntentOverride: SeedIntentOverride | null;
   readonly restingMode: "rows" | "summary";
   readonly hostSlot: ReactNode;
-  /** A sandbox is staged, so the summary shows no folder control. */
-  readonly sandboxStaged: boolean;
+  /** A sandbox is staged or the chat takes no folders: the summary shows no folder control. */
+  readonly foldersHidden: boolean;
   readonly disabled: boolean;
   readonly disabledReason: string | null;
 }) {
@@ -1541,7 +1573,7 @@ function HomeWorkspaceRows(props: {
         <HomeWorkspaceSummaryControl
           items={items}
           hostSlot={props.hostSlot}
-          sandboxStaged={props.sandboxStaged}
+          foldersHidden={props.foldersHidden}
           addFolderPending={addFolderPending}
           onAddFolder={addFolders}
           onEditEnvironment={handleEditEnvironment}
@@ -1588,7 +1620,7 @@ function HomeWorkspaceRows(props: {
 function HomeWorkspaceSummaryControl(props: {
   readonly items: ReadonlyArray<WorkspaceRunItem>;
   readonly hostSlot: ReactNode;
-  readonly sandboxStaged: boolean;
+  readonly foldersHidden: boolean;
   readonly addFolderPending: boolean;
   readonly onAddFolder: AddFolderHandler;
   readonly onEditEnvironment: (workspacePath: string) => void;
@@ -1622,7 +1654,7 @@ function HomeWorkspaceSummaryControl(props: {
           {props.hostSlot}
         </div>
       )}
-      {props.sandboxStaged ? null : (
+      {props.foldersHidden ? null : (
         <div className="min-w-0 flex-[1_1_auto] max-w-[min(100%,34rem)] overflow-hidden">
           <WorkspaceFolderSummaryControl
             onFirstTaskSetupComplete={
@@ -2099,14 +2131,6 @@ function repoIdentifierForResolvedFolder(
   return entry.kind === "local-only" ? null : entry.repoIdentifier;
 }
 
-function branchForSummary(
-  summary: WorktreeWorkspaceSummaryV15 | null,
-): string | null {
-  if (summary === null) return null;
-  const mainEntry = summary.worktrees.find((w) => w.isMain) ?? null;
-  return mainEntry?.branch ?? summary.mainBranch ?? null;
-}
-
 interface InEpicSurfaceProps {
   readonly surface: BoundOwnerSurface;
   readonly hostLabel: string;
@@ -2258,6 +2282,31 @@ function InEpicSurface(props: InEpicSurfaceProps) {
         ),
       ),
     [bindingEntries, rememberedByPath, summariesByPath],
+  );
+  useRememberLiveFolders(
+    {
+      epicId: surface.epicId,
+      chatId: surface.ownerId,
+      hostId: surface.hostId,
+    },
+    useMemo(
+      () =>
+        surface.bindingResolved
+          ? bindingEntries.map((entry, index) => ({
+              entry,
+              summary: workspaces[index],
+              missing: surface.missingWorktreePaths.includes(
+                entry.workspacePath,
+              ),
+            }))
+          : null,
+      [
+        surface.bindingResolved,
+        surface.missingWorktreePaths,
+        bindingEntries,
+        workspaces,
+      ],
+    ),
   );
 
   // In-epic surfaces address their bound owner host (`props.activeHostId` is
@@ -2635,8 +2684,9 @@ function InEpicSurface(props: InEpicSurfaceProps) {
   // While a queued message is edited the picker changes only where, and on
   // which branch, the folders already there run. Adding, removing or locating
   // a folder writes the chat's binding at once, before Save, and Cancel could
-  // not take that back.
+  // not take that back. A read-only chat's folders take no change at all.
   const bindingLocked =
+    surface.readOnly ||
     (surface.isOwnerActive && !surface.hasActiveTurn) ||
     queueEditItemId !== null;
   const bindingLockNotice =
@@ -3220,11 +3270,12 @@ function InEpicSurface(props: InEpicSurfaceProps) {
     ],
   );
 
-  // Only a queued message's edit is read-only until its line is known to take
+  // Of a chat that takes messages, only a queued message's edit is read-only until its line is known to take
   // its folders, and says to update the host only once that line is known older.
   const readOnly =
-    surface.queueEdit !== null &&
-    surface.queueEdit.carriesWorktreeIntent !== true;
+    surface.readOnly ||
+    (surface.queueEdit !== null &&
+      surface.queueEdit.carriesWorktreeIntent !== true);
   const readOnlyNote =
     surface.queueEdit?.carriesWorktreeIntent === false
       ? QUEUE_EDIT_FOLDERS_READ_ONLY_NOTE
@@ -3246,7 +3297,13 @@ function InEpicSurface(props: InEpicSurfaceProps) {
       surface="inline"
     />
   );
-  const hostSwitcherSlot = (
+  const hostSwitcherSlot = surface.readOnly ? (
+    // Plain text, at the tone of the folder beside it: a disabled picker is
+    // the faintest thing in the row and offers a choice there is none of.
+    <span className="block min-w-0 truncate px-1.5 py-1 text-ui-sm text-muted-foreground">
+      {props.hostLabel}
+    </span>
+  ) : (
     <span className="flex w-full min-w-0">
       {hostSwitcher}
       {chatStaging === null ? null : chatStaging.sheet}
@@ -3269,35 +3326,39 @@ function InEpicSurface(props: InEpicSurfaceProps) {
         >
           {hostSwitcherSlot}
         </div>
-        <div className="min-w-0 flex-[1_1_auto] max-w-[min(100%,34rem)] overflow-hidden">
-          <WorkspaceFolderSummaryControl
-            items={recentAwareWorkspaceRunItems}
-            readOnly={readOnly}
-            readOnlyNote={readOnlyNote}
-            bindingResolved={surface.bindingResolved}
-            addFolderPending={
-              folderActions.isPreparing || addFolderMutation.isPending
-            }
-            addFolderDisabled={bindingLocked}
-            addFolderDisabledReason={bindingLocked ? bindingLockNotice : null}
-            onAddFolder={addFoldersToOwnerBinding}
-            draftPending={hasStagedFolderChanges || pendingRemovedPath !== null}
-            onDiscardStaged={discardStagedFolders}
-            discardDisabled={commitRunPending || teardownCommitPending}
-            onEditEnvironment={handleEditEnvironment}
-            // Repository settings write the chat's checkout at once, which a
-            // cancelled edit could not take back.
-            environmentDisabledReason={
-              queueEditItemId === null ? null : QUEUE_EDIT_FOLDERS_FIXED_NOTE
-            }
-            refresh={summariesRefresh}
-            popoverTestId="workspace-rows-popover"
-            recentWorkspaces={recentWorkspacesSection}
-            recentWorkspaceCount={recentWorkspaces.entries.length}
-            moveToRecent={recentWorkspacesSupported}
-            popoverSide="top"
-          />
-        </div>
+        {surface.folderless ? null : (
+          <div className="min-w-0 flex-[1_1_auto] max-w-[min(100%,34rem)] overflow-hidden">
+            <WorkspaceFolderSummaryControl
+              items={recentAwareWorkspaceRunItems}
+              readOnly={readOnly}
+              readOnlyNote={readOnlyNote}
+              bindingResolved={surface.bindingResolved}
+              addFolderPending={
+                folderActions.isPreparing || addFolderMutation.isPending
+              }
+              addFolderDisabled={bindingLocked}
+              addFolderDisabledReason={bindingLocked ? bindingLockNotice : null}
+              onAddFolder={addFoldersToOwnerBinding}
+              draftPending={
+                hasStagedFolderChanges || pendingRemovedPath !== null
+              }
+              onDiscardStaged={discardStagedFolders}
+              discardDisabled={commitRunPending || teardownCommitPending}
+              onEditEnvironment={handleEditEnvironment}
+              // Repository settings write the chat's checkout at once, which a
+              // cancelled edit could not take back.
+              environmentDisabledReason={
+                queueEditItemId === null ? null : QUEUE_EDIT_FOLDERS_FIXED_NOTE
+              }
+              refresh={summariesRefresh}
+              popoverTestId="workspace-rows-popover"
+              recentWorkspaces={recentWorkspacesSection}
+              recentWorkspaceCount={recentWorkspaces.entries.length}
+              moveToRecent={recentWorkspacesSupported}
+              popoverSide="top"
+            />
+          </div>
+        )}
       </div>
       <WorktreeScriptsDialog
         open={scriptsTarget !== null}

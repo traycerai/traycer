@@ -29,6 +29,7 @@ function numberAttribute(element: Element, name: string): number {
 function drawLine(note: CanvasNote): DrawnLine {
   render(
     <CanvasNoteContent
+      inkGrabWidth={null}
       note={note}
       imageSource={null}
       onCommit={() => undefined}
@@ -159,7 +160,7 @@ describe("CanvasNoteContent text editing", () => {
   });
 
   interface EditorHarness {
-    readonly onCommit: Mock<(text: string) => void>;
+    readonly onCommit: Mock<(text: string | null) => void>;
     readonly onGrow: Mock<(height: number) => void>;
     readonly onRootKeyDown: Mock<(code: string) => void>;
     readonly root: HTMLElement;
@@ -169,7 +170,7 @@ describe("CanvasNoteContent text editing", () => {
   // The wrapper stands in for the canvas surface, whose keyboard handler
   // deletes, nudges and switches tools: typing a note must never reach it.
   function editNote(note: CanvasNote): EditorHarness {
-    const onCommit = vi.fn<(text: string) => void>();
+    const onCommit = vi.fn<(text: string | null) => void>();
     const onGrow = vi.fn<(height: number) => void>();
     const onRootKeyDown = vi.fn<(code: string) => void>();
     render(
@@ -179,6 +180,7 @@ describe("CanvasNoteContent text editing", () => {
         onKeyDown={(event) => onRootKeyDown(event.code)}
       >
         <CanvasNoteContent
+          inkGrabWidth={null}
           note={note}
           imageSource={null}
           editing
@@ -354,6 +356,7 @@ describe("CanvasNoteContent text editing", () => {
       const spy = vi.fn<(height: number) => void>();
       const view = (onGrow: (height: number) => void) => (
         <CanvasNoteContent
+          inkGrabWidth={null}
           note={note}
           imageSource={null}
           editing
@@ -384,6 +387,7 @@ describe("CanvasNoteContent text display", () => {
     const onEdit = vi.fn<() => void>();
     render(
       <CanvasNoteContent
+        inkGrabWidth={null}
         note={note}
         imageSource={null}
         viewOnly={props.viewOnly}

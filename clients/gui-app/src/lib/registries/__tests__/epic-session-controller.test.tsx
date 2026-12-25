@@ -73,11 +73,10 @@ import type {
   ListTasksResponse,
   TaskLight,
 } from "@traycer/protocol/host/epic/unary-schemas";
-import { tabRequiresCloseConfirm } from "@/stores/tabs/registry";
-import type { HeaderTab } from "@/stores/tabs/types";
 import { beginPendingChatCreation } from "@/lib/chats/pending-chat-creations";
 import { hostRpcRegistry } from "@traycer/protocol/host/registry";
 import {
+  type BodyTarget,
   CALL_RESPONSE_PARSERS,
   RUNTIME_BRIDGE_PROTOCOL_VERSION,
   isMainToWorkerFrame,
@@ -112,9 +111,21 @@ import {
   getEpicRuntimeWorkerFactoryOverride,
 } from "@/lib/registries/epic-runtime-worker-factory-slot";
 import type { RuntimeWorkerLike } from "@/stores/epics/open-epic/runtime/worker/spawn-epic-runtime-worker";
-import type { EpicStreamClientFactory } from "@/stores/epics/open-epic/runtime/legacy-epic-stream-adapter";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
+import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
+import type { WsStreamClient } from "@traycer-clients/shared/host-transport/ws-stream-client";
+import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
+import {
+  completeHandshake,
+  makeStubSocketFactory,
+  makeStubSocketStreamClientAtEndpoint,
+  subscribeFrame,
+  type StubStreamWebSocket,
+} from "@traycer-clients/shared/host-transport/__testing__/stub-stream-socket";
+import { resetStreamMethodSupportMemo } from "@traycer-clients/shared/host-transport/stream-method-support-registry";
+import * as hostStreamBuilder from "@/hooks/host/use-host-stream-client-for";
+import { openDurableStreamTransport } from "@/lib/host/durable-stream-transport";
 import type { MockHandlerMap } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import {
   mockLocalHostEntry,
@@ -127,7 +138,10 @@ import {
 } from "@traycer-clients/shared/host-client/host-connection-registry";
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
-import { createInProcessEpicRuntimeWorker } from "@/stores/epics/open-epic/test-support/in-process-epic-runtime-worker";
+import {
+  createInProcessEpicRuntimeWorker,
+  createProxiedInProcessEpicRuntimeWorker,
+} from "@/stores/epics/open-epic/test-support/in-process-epic-runtime-worker";
 import { absentLaneUnaries } from "@/stores/epics/open-epic/test-support/absent-lane-unaries";
 import type {
   BodyEditorBinding,
@@ -178,6 +192,7 @@ import {
   setTestEffectiveHost,
   installTestLaneEpicSessions,
   serveTestLaneEpicTask,
+  type TestEpicSessionEnvironment,
 } from "@/lib/registries/test-support/epic-session-controller-test-support";
 import {
   laneTask,
@@ -238,6 +253,7 @@ import {
   __resetEpicParkingForTests,
   isEpicParked,
 } from "@/lib/epics/epic-parking";
+import { __setBrowserDocumentHiddenForTests } from "@/lib/dom/document-visibility";
 import { setEpicSurfaceVisibility } from "@/lib/browser-view/tiles/surface-host-opened-tab";
 import { PARK_HIDDEN_EPIC_AFTER_MS } from "@/stores/replica-memory/retention-profile";
 import { TITLE_GENERATION_PENDING_TIMEOUT_MS } from "@/stores/epics/canvas/canvas-title-timers";
@@ -259,15 +275,25 @@ import {
   artifactSubscribeServerFrameSchemaV12,
   artifactSubscribeServerFrameSchemaV13,
   artifactSubscribeServerFrameSchemaV14,
+  artifactSubscribeClientFrameSchemaV17,
   artifactSubscribeServerFrameSchemaV15,
+  artifactSubscribeServerFrameSchemaV17,
   type ArtifactSeedCoverage,
 } from "@traycer/protocol/host/epic/artifact-subscribe";
 import { artifactBodyFragmentName } from "@traycer/protocol/persistence/epic/artifacts";
 import { encodeDocStateVectorBase64 } from "@/stores/epics/open-epic/runtime/dirty-watermark";
-import { setDesktopEpicOwnershipBridge } from "@/lib/windows/desktop-epic-ownership";
+import {
+  setDesktopEpicOwnershipBridge,
+  setOwnershipAdmission,
+} from "@/lib/windows/desktop-epic-ownership";
+import {
+  clearDesktopTabsPersistence,
+  observeDesktopLandingRoute,
+} from "@/stores/tabs/desktop-tabs-persistence";
 import type {
   DesktopOwnershipClaimResult,
   DesktopOwnershipEntry,
+  DesktopOwnershipReleaseResult,
   DesktopPerWindowStatePatch,
   DesktopWindowsBridge,
 } from "@/lib/windows/types";
@@ -1883,8 +1909,7 @@ async function openCleanMountedComputerBodyRig(
   setTestEffectiveHost("host-a", true);
   openTestEpicTab(tabId, epicId, "Body carry race successor");
   controller.attachSurface(epicId, tabId);
-  await waitFor(() => expect(spy.sessions).toHaveLength(1));
-  const sourceSession = spy.sessions.at(0);
+  const sourceSession = await spy.waitForSession(0);
   assertPoolTaskLanes(sourceSession, "expected source task lanes");
   act(() => {
     sourceSession.status.onConnectionStatus("open", null, null, null);
@@ -1900,21 +1925,22 @@ async function openCleanMountedComputerBodyRig(
       }),
     );
   });
-  await waitFor(() => expect(registry.peek(epicId)).not.toBeNull());
+  await waitForRegistryState(registry, () => registry.peek(epicId) !== null);
   const sourceHandle = registry.peek(epicId);
   assertTestFixture(sourceHandle, "expected the source handle");
   const releaseSourceBody = sourceHandle.store
     .getState()
     .acquireArtifactBodyLease(artifactId);
-  const unmountSourceBody = sourceHandle.observeMountedBody?.(artifactId);
+  const unmountSourceBody = sourceHandle.observeMountedBody?.(
+    artifactId,
+    "spec",
+  );
   assertTestFixture(unmountSourceBody, "expected the mounted source body");
   onTestFinished(() => {
     unmountSourceBody();
     releaseSourceBody();
   });
-  await waitFor(() => expect(sourceSession.bodyLanes).toHaveLength(1));
-  const sourceLane = sourceSession.bodyLanes.at(0);
-  assertTestFixture(sourceLane, "expected the source body lane");
+  const sourceLane = await spy.waitForBodyLane(0, artifactId, undefined);
   const sourceSeed = paragraphBodyDoc(
     artifactId,
     "published words",
@@ -1928,14 +1954,18 @@ async function openCleanMountedComputerBodyRig(
   });
   const sourceWorker = spy.workers.at(0);
   assertTestFixture(sourceWorker, "expected the source worker");
-  await act(async () => {
-    deliverArtifactDoc(sourceLane, sourceEpoch, sourceGuid, sourceSeed);
-    await sourceWorker.flush();
-  });
-  await waitFor(() =>
-    expect(
-      sourceHandle.store.getState().getArtifactBodyAvailability(artifactId),
-    ).toBe("ready"),
+  act(() =>
+    deliverArtifactDoc(sourceLane, sourceEpoch, sourceGuid, sourceSeed),
+  );
+  await waitForWorkerOutcome(
+    waitForStoreState(
+      sourceHandle,
+      () =>
+        sourceHandle.store
+          .getState()
+          .getArtifactBodyAvailability(artifactId) === "ready",
+    ),
+    sourceWorker,
   );
   expect(
     sourceHandle.store.getState().artifactRooms.docGuidByArtifactId?.[
@@ -2033,7 +2063,7 @@ function observeDirtyComputerSourceBody(
   const unmountBody =
     options.mountedSourceHold === false
       ? undefined
-      : sourceHandle.observeMountedBody?.(artifactId);
+      : sourceHandle.observeMountedBody?.(artifactId, "spec");
   if (
     options.mountedSourceHold !== false &&
     options.recordMountedSourceEditor !== false
@@ -2646,6 +2676,17 @@ async function checkConcurrentPoolReplacement(
   ).toBe(generation);
 }
 
+/** The pool says what a seed of `shape` has of the computer's document. */
+function recordSeededEdits(
+  rig: DirtyComputerBodyRig,
+  shape: string,
+  sourceGuid: string,
+  saved: { readonly prefix: Y.Doc; readonly terminal: Y.Doc },
+): void {
+  if (shape === "prefix" || shape === "terminal")
+    rig.spy.sessionRecords.set(sourceGuid, Y.snapshot(saved[shape]));
+}
+
 function seedAcknowledgedCarrySuccessor({
   rig,
   successor,
@@ -3125,6 +3166,42 @@ async function holdFencedPoolCandidate(
     writeRequestEvidence,
     originalOutcome,
   };
+}
+
+/** A closed tab's unanswered write stays, once, on its original session. */
+function expectClosedTabToKeepWrite(input: {
+  readonly registry: OpenEpicSessionRegistry;
+  readonly epicId: string;
+  readonly originalHandle: OpenEpicStoreHandle;
+  readonly commandId: string;
+}): void {
+  expect(input.registry.peek(input.epicId)).toBe(input.originalHandle);
+  expect(input.originalHandle.store.getState().writeCommands).toEqual([
+    expect.objectContaining({ commandId: input.commandId, state: "pending" }),
+  ]);
+}
+
+async function cancelPendingCandidate(
+  fixture: FencedPoolCandidateFixture,
+  cancellation: "close" | "viewer-change",
+): Promise<void> {
+  if (cancellation === "close") closeTestEpicTab(fixture.tabId);
+  else resetAuth("signed-in", "different-synthetic-viewer");
+
+  await waitFor(() => {
+    expect(fixture.candidate.statusClosed).toBe(true);
+    expect(fixture.candidate.stateClosed).toBe(true);
+  });
+  if (cancellation === "close") {
+    expectClosedTabToKeepWrite(fixture);
+    // The auth bridge ends the original writer on account change.
+    disposeAllOpenEpicSessions();
+  }
+  const outcome = await fixture.originalOutcome;
+  expect(outcome.kind).toBe("rejected");
+  if (outcome.kind === "rejected") {
+    expect(outcome.cause).toBeInstanceOf(EpicSessionEndedError);
+  }
 }
 
 interface RealStackPoolWrite {
@@ -4130,39 +4207,10 @@ function renameOnLane(lanes: LaneSessionDriver, title: string): void {
   });
 }
 
-/**
- * Seed a LOCAL root edit without reaching for a `Y.Doc` directly on the
- * handle - it lives on the worker thread, so `applyRootUpdate` is the surface
- * production itself writes through. Mirrors
- * `epic-session-provider.test.tsx`'s helper of the same name.
- */
-async function seedLocalRootEdit(
-  handle: OpenEpicStoreHandle,
-  key: string,
-  value: string,
-): Promise<void> {
-  const donor = new Y.Doc();
-  donor.getMap("epic").set(key, value);
-  await handle.applyRootUpdate(Y.encodeStateAsUpdate(donor), true);
-  donor.destroy();
-}
-
 function installPoolStatusLaneFactory(
   onStatusCallbacks: (callbacks: EpicStatusStreamCallbacks) => void,
   onStateCallbacks: (callbacks: EpicStateStreamCallbacks) => void,
-  legacyOpenEpicIds: string[],
 ): void {
-  const streamClientFactory: EpicStreamClientFactory = (epicId) => {
-    legacyOpenEpicIds.push(epicId);
-    return {
-      applyUpdate: () => undefined,
-      awareness: () => undefined,
-      applyArtifactRoomUpdate: () => undefined,
-      artifactRoomAwareness: () => undefined,
-      retryMigration: () => undefined,
-      close: () => undefined,
-    };
-  };
   const stateStreamClientFactory: EpicStateStreamClientFactory = (
     _epicId,
     callbacks,
@@ -4191,7 +4239,6 @@ function installPoolStatusLaneFactory(
     unaries: absentLaneUnaries(),
   };
   const factories: EpicRuntimeStreamFactories = {
-    streamClientFactory,
     laneSelection,
   };
   __setEpicRuntimeWorkerFactoryForTests(() =>
@@ -4211,6 +4258,27 @@ function taskSubscription(
     throw new Error(`expected the ${method} wire subscription`);
   }
   return subscription;
+}
+
+function refuseComputerTaskLane(status: EpicStatusStreamCallbacks): void {
+  status.onConnectionStatus(
+    "closed",
+    {
+      kind: "fatalError",
+      details: {
+        code: "INCOMPATIBLE",
+        reason: "The computer cannot serve the task status lane",
+        incompatibleMethods: null,
+        upgradeGuidance: {
+          clientShouldUpgrade: false,
+          hostShouldUpgrade: true,
+        },
+      },
+      signInVerdict: null,
+    },
+    null,
+    null,
+  );
 }
 
 function refusePoolTaskOpen(
@@ -4449,6 +4517,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     const EPIC_ID = "epic-swap-no-activate";
     const controller = getEpicSessionController();
 
+    useEpicCanvasStore.getState().markEpicTitlePending(EPIC_ID, "");
     useEpicCanvasStore.getState().openEpicTabInBackground(EPIC_ID, "");
     __syncEpicParkingOpenTabsForTests();
 
@@ -4505,14 +4574,12 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     const statusCapture: { callbacks: EpicStatusStreamCallbacks | null } = {
       callbacks: null,
     };
-    const legacyOpenEpicIds: string[] = [];
     const revalidateAuth = vi.fn();
     installPoolStatusLaneFactory(
       (callbacks) => {
         statusCapture.callbacks = callbacks;
       },
       () => undefined,
-      legacyOpenEpicIds,
     );
     installTestEpicSessionEnvironment({
       ...defaultTestEpicSessionEnvironment(),
@@ -4534,13 +4601,100 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     });
 
     expect(revalidateAuth).toHaveBeenCalledTimes(1);
-    expect(legacyOpenEpicIds).toEqual([]);
   });
+
+  it("keeps the displayed task when a replacement computer refuses the required task lane", async () => {
+    const epicId = "epic-computer-lane-refused";
+    const tabId = "tab-computer-lane-refused";
+    const controller = getEpicSessionController();
+    const registry = __getOpenEpicRegistryForTests();
+    const streams: LaneSessionDriver[] = [];
+    installTestLaneEpicSessions(streams);
+    openTestEpicTab(tabId, epicId, "");
+    controller.attachSurface(epicId, tabId);
+    await waitFor(() => expect(streams).toHaveLength(1));
+    act(() => serveTestLaneEpicTask(streams[0]));
+    const displayed = registry.peek(epicId);
+    assertTestFixture(displayed, "expected the displayed computer task");
+
+    setTestEffectiveHost("host-b", true);
+    await waitFor(() => expect(streams).toHaveLength(2));
+    act(() => {
+      const records = streams[1].stateCallbacks();
+      records.onConnectionStatus("open", null, null, null);
+      records.onSnapshot(stateLaneSnapshot("computer-b", "Task B"));
+    });
+    expect(registry.peek(epicId)).toBe(displayed);
+
+    act(() => refuseComputerTaskLane(streams[1].statusCallbacks()));
+
+    await waitFor(() =>
+      expect(
+        controller.readTabSnapshot(epicId, tabId).presentation,
+      ).toMatchObject({
+        kind: "failed",
+        targetHostId: "host-b",
+      }),
+    );
+    expect(registry.peek(epicId)).toBe(displayed);
+    expect(controller.readTabSnapshot(epicId, tabId).handle).toBe(displayed);
+  });
+
+  it.each(["records first", "status first"] as const)(
+    "keeps the displayed computer task until the next host's lanes agree (%s)",
+    async (order) => {
+      const epicId = "epic-computer-lane-join";
+      const tabId = "tab-computer-lane-join";
+      const controller = getEpicSessionController();
+      const registry = __getOpenEpicRegistryForTests();
+      const streams: LaneSessionDriver[] = [];
+      installTestLaneEpicSessions(streams);
+      openTestEpicTab(tabId, epicId, "");
+      controller.attachSurface(epicId, tabId);
+      await waitFor(() => expect(streams).toHaveLength(1));
+      act(() => serveTestLaneEpicTask(streams[0]));
+      const displayed = registry.peek(epicId);
+      assertTestFixture(displayed, "expected the displayed computer task");
+
+      setTestEffectiveHost("host-b", true);
+      await waitFor(() => expect(streams).toHaveLength(2));
+      const records = streams[1].stateCallbacks();
+      const status = streams[1].statusCallbacks();
+      act(() => {
+        records.onConnectionStatus("open", null, null, null);
+        status.onConnectionStatus("open", null, null, null);
+      });
+      const serveRecords = (epoch: string) =>
+        records.onSnapshot(stateLaneSnapshot(epoch, "Task B"));
+      const serveStatus = () =>
+        status.onSnapshot(statusLaneSnapshot("computer-b"), true);
+      if (order === "records first") {
+        act(() => serveRecords("older-epoch"));
+        expect(registry.peek(epicId)).toBe(displayed);
+        act(serveStatus);
+      } else {
+        act(serveStatus);
+        expect(registry.peek(epicId)).toBe(displayed);
+        act(() => serveRecords("older-epoch"));
+      }
+      expect(registry.peek(epicId)).toBe(displayed);
+
+      act(() => serveRecords("computer-b"));
+      await waitFor(() =>
+        expect(controller.readTabSnapshot(epicId, tabId)).toMatchObject({
+          sessionHostId: "host-b",
+          presentation: { kind: "ready" },
+        }),
+      );
+      const replacement = registry.peek(epicId);
+      expect(replacement).not.toBe(displayed);
+      expect(replacement?.store.getState().permissionRole).toBe("owner");
+    },
+  );
 
   it("keeps the computer task published until a complete pool status and task snapshot, then follows a returning computer", async () => {
     const controller = getEpicSessionController();
     const registry = __getOpenEpicRegistryForTests();
-    const legacyOpenEpicIds: string[] = [];
     const computerStreams: LaneSessionDriver[] = [];
     installTestLaneEpicSessions(computerStreams);
     openTestEpicTab("tab-pool-repoint", "epic-pool-repoint", "");
@@ -4565,7 +4719,6 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       (callbacks) => {
         poolCallbacks.state = callbacks;
       },
-      legacyOpenEpicIds,
     );
     setTestEffectiveHost(POOL_HOST_ID, true);
     await waitFor(() => {
@@ -4603,7 +4756,6 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       controller.readTabSnapshot("epic-pool-repoint", "tab-pool-repoint")
         .handle,
     ).toBe(poolHandle);
-    expect(legacyOpenEpicIds).toEqual([]);
 
     const returningComputerLanes: LaneSessionDriver[] = [];
     installTestLaneEpicSessions(returningComputerLanes);
@@ -4620,7 +4772,6 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       controller.readTabSnapshot("epic-pool-repoint", "tab-pool-repoint")
         .sessionHostId,
     ).toBe("host-b");
-    expect(legacyOpenEpicIds).toEqual([]);
   });
 
   it.each([
@@ -5354,7 +5505,6 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       ),
     );
     expect(publications).toEqual([registry.peek(epicId)]);
-    expect(spy.legacyOpenEpicIds).toEqual([]);
     expect(registry.retainedCountForTests(epicId)).toBe(1);
     expect(registry.hasUnsyncedEdits(epicId)).toBe(true);
     expect(fragment.toJSON()).toBe("computer body with unsynced edit");
@@ -5754,7 +5904,6 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
         ).toBe("ready");
         expect(registry.retainedCountForTests(EPIC_ID)).toBe(0);
       }
-      expect(spy.legacyOpenEpicIds).toEqual([]);
     },
   );
 
@@ -5835,7 +5984,6 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
         controller.readTabSnapshot(EPIC_ID, TAB_ID).presentation.kind,
       ).toBe("ready");
       expect(spy.sessions).toHaveLength(1);
-      expect(spy.legacyOpenEpicIds).toEqual([]);
     },
   );
 
@@ -5935,9 +6083,31 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
           if (json.method === "artifact.subscribe")
             serveBody(socket, streamId, nextEpoch, nextDoc);
         },
-        onClientStreamFrame: (_socket, _streamId, json, binary) => {
+        onClientStreamFrame: (socket, streamId, json, binary) => {
           if (json.kind === "applyUpdate" && binary !== null)
             Y.applyUpdate(nextDoc, binary);
+          if (json.kind === "needSessionRecords") {
+            const question = artifactSubscribeClientFrameSchemaV17.parse(json);
+            if (question.kind !== "needSessionRecords")
+              throw new Error("expected a question for session records");
+            const { docGuid, requestId, sessions } = question;
+            socket.sendStreamFrame(
+              streamId,
+              artifactSubscribeServerFrameSchemaV17.parse({
+                kind: "sessionRecords",
+                hasBinaryPayload: false,
+                authorityEpoch: nextEpoch,
+                artifactId,
+                docGuid,
+                requestId,
+                records: sessions.map((session) => ({
+                  result: "none",
+                  docGuid: session,
+                })),
+              }),
+              null,
+            );
+          }
         },
       };
 
@@ -5958,6 +6128,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       );
       const outgoingEditor = observeArtifactBodyEditorMount(
         artifactId,
+        "spec",
         outgoing,
         undefined,
       );
@@ -6027,6 +6198,8 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
           onDocAck: () => undefined,
           onAwareness: () => undefined,
           onUnavailable: () => undefined,
+          onSessionRecords: () => {},
+          onPlacedRefused: () => {},
           onBodySync: () => undefined,
           onConnectionStatus: () => undefined,
         },
@@ -6072,6 +6245,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       const held = registry.heldArtifactBody(epicId, artifactId);
       const mountedEditor = observeArtifactBodyEditorMount(
         artifactId,
+        "spec",
         current,
         held?.source,
       );
@@ -6399,7 +6573,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     expect(endpoint.sockets).toHaveLength(2);
   });
 
-  it("fails a pool task when a required lane is refused without opening the legacy stream", async () => {
+  it("fails a pool task when a required lane is refused", async () => {
     const EPIC_ID = "epic-pool-required-lane-refused";
     const TAB_ID = "tab-pool-required-lane-refused";
     const endpoint = new FakePoolEndpoint(
@@ -6557,7 +6731,6 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
           (session) => !session.statusClosed && !session.stateClosed,
         ),
       ).toEqual([candidate]);
-      expect(spy.legacyOpenEpicIds).toEqual([]);
     },
   );
 
@@ -6827,10 +7000,10 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       const replacementEvidence =
         originalHandle.store.getState().poolReplacementWriteEvidence;
       const writeEvidence = replacementEvidence?.find(
-        (entry) => entry.commandId === commandId,
+        (entry) => entry.command.commandId === commandId,
       );
       expect(writeEvidence).toMatchObject({
-        commandId,
+        command: { commandId },
         dispatch: expectedDispatch,
       });
       if (expectedDispatch === "not-sent") {
@@ -7006,10 +7179,10 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     const firstSuccessorEvidence =
       firstSuccessor.store.getState().poolReplacementWriteEvidence;
     const firstSuccessorWriteEvidence = firstSuccessorEvidence?.find(
-      (entry) => entry.commandId === fixture.commandId,
+      (entry) => entry.command.commandId === fixture.commandId,
     );
     expect(firstSuccessorWriteEvidence).toMatchObject({
-      commandId: fixture.commandId,
+      command: { commandId: fixture.commandId },
       dispatch: "not-sent",
       baseline: {
         kind: "update-epic-title",
@@ -7570,21 +7743,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
         beforeFence: null,
       });
 
-      if (cancellation === "close") {
-        closeTestEpicTab(fixture.tabId);
-      } else {
-        resetAuth("signed-in", "different-synthetic-viewer");
-      }
-
-      const outcome = await fixture.originalOutcome;
-      expect(outcome.kind).toBe("rejected");
-      if (outcome.kind === "rejected") {
-        expect(outcome.cause).toBeInstanceOf(EpicSessionEndedError);
-      }
-      await waitFor(() => {
-        expect(fixture.candidate.statusClosed).toBe(true);
-        expect(fixture.candidate.stateClosed).toBe(true);
-      });
+      await cancelPendingCandidate(fixture, cancellation);
       expect(dispositionCalls).toBe(0);
       expect(fixture.unaryCalls).toEqual([]);
     },
@@ -7637,21 +7796,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
         },
       });
 
-      if (cancellation === "close") {
-        closeTestEpicTab(fixture.tabId);
-      } else {
-        resetAuth("signed-in", "different-synthetic-viewer");
-      }
-
-      const outcome = await fixture.originalOutcome;
-      expect(outcome.kind).toBe("rejected");
-      if (outcome.kind === "rejected") {
-        expect(outcome.cause).toBeInstanceOf(EpicSessionEndedError);
-      }
-      await waitFor(() => {
-        expect(fixture.candidate.statusClosed).toBe(true);
-        expect(fixture.candidate.stateClosed).toBe(true);
-      });
+      await cancelPendingCandidate(fixture, cancellation);
       expect(dispositionCalls).toBe(0);
       expect(fixture.unaryCalls).toEqual(["epic.updateTitle"]);
       expectOriginalCommandRequest(
@@ -8009,6 +8154,14 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
 
       if (teardown === "close") {
         closeTestEpicTab(TAB_ID);
+        expectClosedTabToKeepWrite({
+          registry,
+          epicId: EPIC_ID,
+          originalHandle,
+          commandId,
+        });
+        // What the auth bridge does when the viewer changes.
+        disposeAllOpenEpicSessions();
       } else {
         resetAuth("signed-in", "different-synthetic-viewer");
       }
@@ -8075,6 +8228,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       newParentId: "synthetic-parent",
       panelId: "artifacts",
       viewTabId: TAB_ID,
+      binding: { kind: "projection" },
     });
     await waitFor(() =>
       expect(originalHandle.store.getState().writeCommands).toHaveLength(1),
@@ -8383,7 +8537,6 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     expect(controller.readTabSnapshot(EPIC_ID, TAB_ID).handle).toBe(handle);
     expect(registry.retainedCountForTests(EPIC_ID)).toBe(0);
     expect(spy.sessions).toHaveLength(1);
-    expect(spy.legacyOpenEpicIds).toEqual([]);
   });
 
   it("keeps a loaded original-host task ready when its computer lease dies and the app serves elsewhere", async () => {
@@ -8635,7 +8788,6 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
         expect(handle.store.getState().accessLost).toBe(true),
       );
       expect(handle.store.getState().permissionRole).toBeNull();
-      expect(spy.legacyOpenEpicIds).toEqual([]);
     },
   );
 
@@ -9158,6 +9310,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       sourceEditedParagraphs: ["left myword1 center right"],
       successorSeedParagraphs: ["left center right otherword1"],
       expectedFinalParagraphs: [
+        // The server does not say whether the word arrived.
         "left center right otherword1",
         "left myword1 center right",
       ],
@@ -9316,6 +9469,8 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
             sourceSeedStateVector,
           );
           sourceAfterEdit.destroy();
+          // The servers say that the deletion never arrived.
+          spy.sessionRecords.set(sourceDocGuid, Y.snapshot(sourceSeedDoc));
         }
       }
       await publishSourceEdit();
@@ -9767,18 +9922,6 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     const controller = getEpicSessionController();
     const registry = __getOpenEpicRegistryForTests();
     const spy = installPoolTaskTransportSpy(COMPLETE_TEST_LANE_MANIFEST);
-    const closeTab: HeaderTab = {
-      kind: "epic",
-      id: TAB_ID,
-      epicId: EPIC_ID,
-      hostId: "host-a",
-      route: `/epics/${EPIC_ID}/${TAB_ID}`,
-      name: "Mounted body task",
-      icon: null,
-      canClose: true,
-      canDuplicate: true,
-      canOpenInNewWindow: true,
-    };
     setTestEffectiveHost("host-a", true);
     openTestEpicTab(TAB_ID, EPIC_ID, "Mounted body task");
     controller.attachSurface(EPIC_ID, TAB_ID);
@@ -9805,7 +9948,10 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     const releaseBody = outgoingHandle.store
       .getState()
       .acquireArtifactBodyLease(ARTIFACT_ID);
-    const unmountBody = outgoingHandle.observeMountedBody?.(ARTIFACT_ID);
+    const unmountBody = outgoingHandle.observeMountedBody?.(
+      ARTIFACT_ID,
+      "spec",
+    );
     assertTestFixture(unmountBody, "expected the mounted editor body");
     onTestFinished(() => {
       releaseBody();
@@ -9864,7 +10010,6 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       ),
     ).toEqual(["published words", "confirmed peer revision", "outage word"]);
     expect(registry.hasUnsyncedEdits(EPIC_ID)).toBe(true);
-    expect(tabRequiresCloseConfirm(closeTab)).toBe(true);
 
     setTestEffectiveHost(POOL_HOST_ID, true);
     await waitFor(() => expect(spy.sessions).toHaveLength(2));
@@ -9922,7 +10067,6 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     );
     expect(outgoingFragment.toJSON()).toContain("outage word");
     expect(registry.hasUnsyncedEdits(EPIC_ID)).toBe(true);
-    expect(tabRequiresCloseConfirm(closeTab)).toBe(true);
 
     reportBodyMoved(staleLane, DESTINATION_EPOCH);
     await waitFor(() => expect(destinationSession.bodyLanes).toHaveLength(2));
@@ -9943,7 +10087,6 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     expect(registry.heldArtifactBody(EPIC_ID, ARTIFACT_ID)).toBeNull();
     expect(outgoingFragment.toJSON()).toContain("outage word");
     expect(registry.hasUnsyncedEdits(EPIC_ID)).toBe(true);
-    expect(tabRequiresCloseConfirm(closeTab)).toBe(true);
 
     setTestEffectiveHost("host-b", true);
     await waitFor(() => expect(spy.sessions.length).toBeGreaterThan(2));
@@ -10003,7 +10146,6 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     );
     expect(destinationFragment.toJSON().match(/outage word/g)).toHaveLength(1);
     expect(registry.hasUnsyncedEdits(EPIC_ID)).toBe(false);
-    expect(tabRequiresCloseConfirm(closeTab)).toBe(false);
     sourceSeed.destroy();
     coveredSource.destroy();
     coveredSeed.destroy();
@@ -10029,18 +10171,6 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       sourceClientId: 811,
       threadId: `${name}-thread`,
     });
-    const closeTab: HeaderTab = {
-      kind: "epic",
-      id: tabId,
-      epicId,
-      hostId: "host-a",
-      route: `/epics/${epicId}/${tabId}`,
-      name: "Body carry race successor",
-      icon: null,
-      canClose: true,
-      canDuplicate: true,
-      canOpenInNewWindow: true,
-    };
     const sourceWorker = rig.spy.workers.at(0);
     assertTestFixture(sourceWorker, "expected the source worker");
     const sourceDoc = rig.sourceFragment.doc;
@@ -10070,8 +10200,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       expect(rig.sourceFragment.toJSON()).toContain("host revision"),
     );
     expect(rig.registry.hasUnsyncedEdits(epicId)).toBe(false);
-    expect(tabRequiresCloseConfirm(closeTab)).toBe(false);
-    return { rig, closeTab, staleReceipt, staleCopy };
+    return { rig, staleReceipt, staleCopy };
   }
 
   it.each([
@@ -10082,7 +10211,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     async ({ caseName, withReceipt }) => {
       const name = `mounted-clean-stale-seed-${caseName.replaceAll(" ", "-")}`;
       const epoch = `${name}-destination-epoch`;
-      const { rig, closeTab, staleReceipt, staleCopy } =
+      const { rig, staleReceipt, staleCopy } =
         await openStaleSeedTakeover(name);
       const successor = await openPoolCarrySuccessor(rig, epoch);
       expectHeldThroughSwap(rig);
@@ -10133,7 +10262,6 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       expect(syncPill.current).toBe("synced");
       expect(rig.registry.hasUnsyncedEdits(rig.epicId)).toBe(false);
       expect(rig.registry.retainedCountForTests(rig.epicId)).toBe(0);
-      expect(tabRequiresCloseConfirm(closeTab)).toBe(false);
       expect(successor.firstLane.updates).toHaveLength(0);
       expect(rig.sourceLane.updates).toHaveLength(0);
     },
@@ -10158,18 +10286,6 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       const controller = getEpicSessionController();
       const registry = __getOpenEpicRegistryForTests();
       const spy = installPoolTaskTransportSpy(COMPLETE_TEST_LANE_MANIFEST);
-      const closeTab: HeaderTab = {
-        kind: "epic",
-        id: TAB_ID,
-        epicId: EPIC_ID,
-        hostId: "host-a",
-        route: `/epics/${EPIC_ID}/${TAB_ID}`,
-        name: "Mounted clean body task",
-        icon: null,
-        canClose: true,
-        canDuplicate: true,
-        canOpenInNewWindow: true,
-      };
       const docs: Y.Doc[] = [];
       onTestFinished(() => {
         for (const doc of docs) doc.destroy();
@@ -10203,7 +10319,10 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       const releaseBody = outgoingHandle.store
         .getState()
         .acquireArtifactBodyLease(ARTIFACT_ID);
-      const unmountBody = outgoingHandle.observeMountedBody?.(ARTIFACT_ID);
+      const unmountBody = outgoingHandle.observeMountedBody?.(
+        ARTIFACT_ID,
+        "spec",
+      );
       assertTestFixture(unmountBody, "expected the mounted clean editor body");
       onTestFinished(() => {
         releaseBody();
@@ -10255,7 +10374,6 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       expect(outgoingHandle.store.getState().isDirty).toBe(false);
       expect(sourceLane.updates).toHaveLength(0);
       expect(registry.hasUnsyncedEdits(EPIC_ID)).toBe(false);
-      expect(tabRequiresCloseConfirm(closeTab)).toBe(false);
       const freshReceipt = snapshotCoverage(SOURCE_GUID, sourceSeed);
       const coveredSource = new Y.Doc();
       docs.push(coveredSource);
@@ -10317,7 +10435,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       expect(outgoingHandle.store.getState().isDirty).toBe(false);
       expect(sourceLane.updates).toHaveLength(0);
       expect(outgoingFragment.toJSON()).toContain("host revision");
-      expect(tabRequiresCloseConfirm(closeTab)).toBe(true);
+      expect(registry.hasUnsyncedEdits(EPIC_ID)).toBe(true);
 
       appendArtifactParagraph(outgoingFragment, "post-hold edit");
       await act(async () => {
@@ -10328,7 +10446,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       );
       expect(outgoingHandle.store.getState().isDirty).toBe(true);
       expect(registry.heldArtifactBody(EPIC_ID, ARTIFACT_ID)).not.toBeNull();
-      expect(tabRequiresCloseConfirm(closeTab)).toBe(true);
+      expect(registry.hasUnsyncedEdits(EPIC_ID)).toBe(true);
 
       const staleSeed = paragraphBodyDoc(ARTIFACT_ID, "published words", 812);
       docs.push(staleSeed);
@@ -10341,7 +10459,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       expect(registry.heldArtifactBody(EPIC_ID, ARTIFACT_ID)).toBeNull();
 
       await waitFor(() => expect(staleLane.updates).toHaveLength(1));
-      expect(tabRequiresCloseConfirm(closeTab)).toBe(true);
+      expect(registry.hasUnsyncedEdits(EPIC_ID)).toBe(true);
       reportBodyMoved(staleLane, DESTINATION_EPOCH);
       await waitFor(() => expect(destinationSession.bodyLanes).toHaveLength(2));
       const reloadedStaleLane = destinationSession.bodyLanes.at(1);
@@ -10363,7 +10481,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       await destinationWorker.flush();
       expect(registry.heldArtifactBody(EPIC_ID, ARTIFACT_ID)).toBeNull();
 
-      expect(tabRequiresCloseConfirm(closeTab)).toBe(true);
+      expect(registry.hasUnsyncedEdits(EPIC_ID)).toBe(true);
 
       setTestEffectiveHost("host-b", true);
       await waitFor(() => expect(spy.sessions.length).toBeGreaterThan(2));
@@ -10428,7 +10546,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       expect(
         registry.getUnsyncedEdits().filter((row) => row.epicId === EPIC_ID),
       ).toHaveLength(1);
-      expect(tabRequiresCloseConfirm(closeTab)).toBe(true);
+      expect(registry.hasUnsyncedEdits(EPIC_ID)).toBe(true);
       let activeViewHandle = reloadedHandle;
       const { result: bodyView, rerender: rerenderBodyView } = renderHook(
         () => {
@@ -10482,7 +10600,6 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       ).toHaveLength(1);
       expect(registry.hasUnsyncedEdits(EPIC_ID)).toBe(true);
       expect(syncPill.current).toBe("syncing");
-      expect(tabRequiresCloseConfirm(closeTab)).toBe(true);
 
       Y.applyUpdate(coveredSeed, carriedUpdate.update);
       const carriedBody = coveredSeed.getXmlFragment(
@@ -10549,7 +10666,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
           registry.getUnsyncedEdits().filter((row) => row.epicId === EPIC_ID),
         ).toHaveLength(1);
         expect(syncPill.current).toBe("syncing");
-        expect(tabRequiresCloseConfirm(closeTab)).toBe(true);
+        expect(registry.hasUnsyncedEdits(EPIC_ID)).toBe(true);
         await waitFor(() =>
           expect(bodyView.current.fragment).toBe(
             finalHandle.store.getState().getArtifactFragment(ARTIFACT_ID),
@@ -10589,7 +10706,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
           expect(registry.retainedCountForTests(EPIC_ID)).toBe(0);
         });
         expect(syncPill.current).toBe("synced");
-        expect(tabRequiresCloseConfirm(closeTab)).toBe(false);
+        expect(registry.hasUnsyncedEdits(EPIC_ID)).toBe(false);
       } else {
         const firstCoverageStateVector =
           encodeDocStateVectorBase64(coveredSeed);
@@ -10640,7 +10757,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
           expect(registry.retainedCountForTests(EPIC_ID)).toBe(0);
         });
         expect(syncPill.current).toBe("synced");
-        expect(tabRequiresCloseConfirm(closeTab)).toBe(false);
+        expect(registry.hasUnsyncedEdits(EPIC_ID)).toBe(false);
       }
       const installedHandle = registry.peek(EPIC_ID);
       assertTestFixture(
@@ -10672,18 +10789,6 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       const SUCCESSOR_EPOCH = "held-terminal-successor-epoch";
       const SOURCE_GUID = "held-terminal-source-guid";
       const SUCCESSOR_GUID = "held-terminal-successor-guid";
-      const closeTab: HeaderTab = {
-        kind: "epic",
-        id: TAB_ID,
-        epicId: EPIC_ID,
-        hostId: "host-a",
-        route: `/epics/${EPIC_ID}/${TAB_ID}`,
-        name: "Held terminal body task",
-        icon: null,
-        canClose: true,
-        canDuplicate: true,
-        canOpenInNewWindow: true,
-      };
       const docs: Y.Doc[] = [];
       let observerStop: (() => void) | undefined;
       onTestFinished(() => {
@@ -10736,6 +10841,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       );
       observerStop = observeArtifactBodyEditorMount(
         ARTIFACT_ID,
+        "spec",
         sourceHandle,
         undefined,
       );
@@ -10807,7 +10913,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       // No seed has arrived: the clean display is held from the swap.
       expect(registry.heldArtifactBody(EPIC_ID, ARTIFACT_ID)).not.toBeNull();
       expect(outgoingFragment.toJSON()).toContain("host revision");
-      expect(tabRequiresCloseConfirm(closeTab)).toBe(true);
+      expect(registry.hasUnsyncedEdits(EPIC_ID)).toBe(true);
       expect(sourceLane.closed).toBe(true);
       if (typeWord) appendArtifactParagraph(outgoingFragment, "post-hold edit");
       await act(async () => {
@@ -10828,6 +10934,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       sourceStop();
       observerStop = observeArtifactBodyEditorMount(
         ARTIFACT_ID,
+        "spec",
         successorHandle,
         sourceHandle,
       );
@@ -10862,7 +10969,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       expect(outgoingFragment.toJSON().includes("post-hold edit")).toBe(
         typeWord,
       );
-      expect(tabRequiresCloseConfirm(closeTab)).toBe(true);
+      expect(registry.hasUnsyncedEdits(EPIC_ID)).toBe(true);
       expect(successorSession.bodyLanes).toHaveLength(2);
       expect(observerStop).toBeDefined();
       const firstMountedStop = observerStop;
@@ -10879,6 +10986,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
 
       observerStop = observeArtifactBodyEditorMount(
         ARTIFACT_ID,
+        "spec",
         successorHandle,
         sourceHandle,
       );
@@ -10947,7 +11055,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
         expect(registry.heldArtifactBody(EPIC_ID, ARTIFACT_ID)).toBeNull();
         expect(registry.hasUnsyncedEdits(EPIC_ID)).toBe(false);
       });
-      expect(tabRequiresCloseConfirm(closeTab)).toBe(false);
+      expect(registry.hasUnsyncedEdits(EPIC_ID)).toBe(false);
     },
   );
 
@@ -11171,7 +11279,10 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     const releasePoolTile = pool.handle.store
       .getState()
       .acquireArtifactBodyLease(rig.artifactId);
-    const unmountPoolTile = pool.handle.observeMountedBody?.(rig.artifactId);
+    const unmountPoolTile = pool.handle.observeMountedBody?.(
+      rig.artifactId,
+      "spec",
+    );
     assertTestFixture(unmountPoolTile, "expected the tile on the pool's body");
     onTestFinished(() => {
       unmountPoolTile();
@@ -11428,7 +11539,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       const releaseLease = handle.store
         .getState()
         .acquireArtifactBodyLease(rig.artifactId);
-      const unmount = handle.observeMountedBody?.(rig.artifactId);
+      const unmount = handle.observeMountedBody?.(rig.artifactId, "spec");
       assertTestFixture(unmount, "expected the tile on the next host");
       let mounted = true;
       releaseTile = () => {
@@ -11555,7 +11666,6 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       | "same-head"
       | "second-pool-fold"
       | "first-pool-unpublished",
-    rootEditAtRestart: boolean,
     atRestart: {
       readonly finishedWrite: boolean;
       readonly typed: string | null;
@@ -11618,7 +11728,10 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     const releaseFirstTile = first.handle.store
       .getState()
       .acquireArtifactBodyLease(rig.artifactId);
-    const unmountFirstTile = first.handle.observeMountedBody?.(rig.artifactId);
+    const unmountFirstTile = first.handle.observeMountedBody?.(
+      rig.artifactId,
+      "spec",
+    );
     assertTestFixture(unmountFirstTile, "expected the tile on the first pool");
     let firstTileMounted = true;
     const moveFirstTile = () => {
@@ -11680,20 +11793,6 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       expect(rig.registry.hasUnsyncedEdits(rig.epicId)).toBe(true);
     }
 
-    // The guard's shape: the first pool's store holds a local root edit it
-    // has not covered when it is replaced.
-    if (rootEditAtRestart) {
-      act(() => {
-        firstSession.status.onConnectionStatus("connecting", null, null, null);
-        firstSession.state.onConnectionStatus("connecting", null, null, null);
-      });
-      await seedLocalRootEdit(first.handle, `${name}-key`, "local");
-      await act(async () => {
-        await first.worker.flush();
-      });
-      expect(first.handle.store.getState().isDirty).toBe(true);
-    }
-
     // Both pools are replaced: the first announces a new authority, and the
     // second pool's process serves the task.
     const secondEpoch = `${name}-pool-2-epoch`;
@@ -11730,7 +11829,10 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     const releaseSecondTile = secondHandle.store
       .getState()
       .acquireArtifactBodyLease(rig.artifactId);
-    const unmountSecondTile = secondHandle.observeMountedBody?.(rig.artifactId);
+    const unmountSecondTile = secondHandle.observeMountedBody?.(
+      rig.artifactId,
+      "spec",
+    );
     assertTestFixture(unmountSecondTile, "expected the tile on the new pool");
     onTestFinished(() => {
       unmountSecondTile();
@@ -11818,7 +11920,6 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
         await showDocumentThroughPoolRestart(
           `show-only-pool-restart-${head}`,
           head,
-          false,
           { finishedWrite: false, typed: null },
         );
       await waitFor(() => {
@@ -11865,7 +11966,6 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       } = await showDocumentThroughPoolRestart(
         `pool-restart-typed-${finishedWrite ? "finished" : "control"}`,
         "same-head",
-        false,
         { finishedWrite, typed: "tw01" },
       );
       expect(rig.registry.bodyCarrySources(rig.epicId)).toContain(first.handle);
@@ -11906,31 +12006,6 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     },
   );
 
-  // A local root edit the first pool never covered is real unsynced work, so
-  // its handle stays kept while the window shows every word.
-  it("keeps the first pool's handle when both pools are replaced over an uncovered root edit", async () => {
-    const { rig, first, secondHandle, shownWords } =
-      await showDocumentThroughPoolRestart(
-        "show-only-pool-restart-root-edit",
-        "same-head",
-        true,
-        { finishedWrite: false, typed: null },
-      );
-    const shownOnSecond = () =>
-      secondHandle.store.getState().getArtifactFragment(rig.artifactId);
-    await waitFor(() => {
-      const shown = shownOnSecond();
-      assertTestFixture(shown, "expected the replacement pool's body");
-      expect(artifactParagraphTexts(shown)).toEqual([
-        ...shownWords,
-        "tq01",
-        "tq02",
-      ]);
-    });
-    expect(rig.registry.bodyCarrySources(rig.epicId)).toEqual([first.handle]);
-    expect(rig.registry.hasUnsyncedEdits(rig.epicId)).toBe(true);
-  });
-
   // The first pool showed this window the other window's word and never
   // published it, and both pools are replaced. The new pool serves a head
   // without the word. This window owes nothing, so it shows the document the
@@ -11941,7 +12016,6 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       await showDocumentThroughPoolRestart(
         "show-only-pool-restart-unpublished",
         "first-pool-unpublished",
-        false,
         { finishedWrite: false, typed: null },
       );
     await waitFor(() => {
@@ -12215,6 +12289,10 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       ["published words", "tk1"],
       987,
     );
+    rig.spy.sessionRecords.set(
+      `${name}-computer-guid`,
+      Y.snapshot(computerBody),
+    );
     onTestFinished(() => returned.destroy());
     await act(async () => {
       deliverArtifactDoc(computerLane, returnEpoch, returnGuid, returned);
@@ -12364,6 +12442,10 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       rig.artifactId,
       ["published words", "tk1"],
       983,
+    );
+    rig.spy.sessionRecords.set(
+      `${name}-computer-guid`,
+      Y.snapshot(computerBody),
     );
     onTestFinished(() => returned.destroy());
     await act(async () => {
@@ -12838,6 +12920,10 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     expectCurrentTakeoverOwner(rig);
     expect(rig.sourceHandle.getBodyWriteBinding?.()).toBe(sourceBinding);
 
+    recordSeededEdits(rig, shape, SOURCE_GUID, {
+      prefix: sourceAuthority,
+      terminal: acknowledged,
+    });
     const writesBeforeSeed = successor.firstLane.updates.length;
     const poolBase = seedAcknowledgedCarrySuccessor({
       rig,
@@ -13093,13 +13179,40 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     };
   }
 
+  async function expectMovedBodyInstalled(moved: {
+    readonly rig: DirtyComputerBodyRig;
+    readonly artifactId: string;
+    readonly sourceTarget: BodyTarget;
+    readonly renewed: CapturedPoolBodyLane;
+  }): Promise<void> {
+    await waitFor(() => {
+      expect(
+        moved.rig.registry.bodyProgressForTests(
+          moved.rig.epicId,
+          moved.artifactId,
+        ),
+      ).toBeNull();
+      expect(moved.rig.registry.hasUnsyncedEdits(moved.rig.epicId)).toBe(false);
+      expect(moved.rig.registry.unsyncableWork()).toEqual([]);
+      const resumed = moved.rig.sourceHandle.getBodyTarget?.(moved.artifactId);
+      assertTestFixture(resumed, "expected a usable moved body");
+      expect(resumed.attachment).not.toBe(moved.sourceTarget.attachment);
+    });
+    expect(moved.renewed.updates).toHaveLength(0);
+    const shown = moved.rig.sourceHandle.store
+      .getState()
+      .getArtifactFragment(moved.artifactId);
+    assertTestFixture(shown, "expected the installed moved body");
+    expect(shown.toJSON()).toContain(" W1");
+    expect(shown.toJSON()).not.toContain("widget");
+  }
+
   // The before-chain row with a node no contract declares in the body from
   // the start. After the computer acknowledges W1, the body moves on the same
   // computer and the moved body's seed still holds the node, so its install
-  // is refused and this window has no write target for the body. The
-  // acknowledged archive the seed was to prove stays here, and was cut from a
-  // body holding the node, so a later seed cannot make it readable.
-  it("holds a same-host move's acknowledged archive as unreadable when the moved seed holds content no contract declares", async () => {
+  // is refused. The acknowledged edit was made in this very document and is in
+  // it, so nothing has to be read from the archive once the node is gone.
+  it("installs a same-host move's body once the computer removed the content no contract declares", async () => {
     const moved = await moveAcknowledgedBodyOnSameComputer({
       name: "same-host-move-unreadable",
       sourceClientId: 921,
@@ -13107,22 +13220,13 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       addToMoved: () => undefined,
     });
 
-    // The computer removes the node. The room reads the body again and finds
-    // the node in the archive it was to replay.
     await moved.changeMoved((body) => {
       const paragraph = body.get(0);
       if (!(paragraph instanceof Y.XmlElement))
         throw new Error("expected the paragraph holding the node");
       paragraph.delete(1, 1);
     });
-    await expectUnreadableHold(
-      moved.rig,
-      moved.artifactId,
-      { firstLane: moved.renewed, worker: moved.sourceWorker },
-      0,
-    );
-    expect(moved.archivedCuts()).toEqual(moved.archived);
-    expect(moved.rig.sourceHandle.getBodyTarget?.(moved.artifactId)).toBeNull();
+    await expectMovedBodyInstalled(moved);
   });
 
   it("reads a same-host move's refused body again when a later seed no longer holds the undeclared content, and installs it", async () => {
@@ -13144,20 +13248,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     await moved.changeMoved((body) => {
       body.delete(body.length - 1, 1);
     });
-    await waitFor(() => {
-      expect(
-        moved.rig.registry.bodyProgressForTests(
-          moved.rig.epicId,
-          moved.artifactId,
-        ),
-      ).toBeNull();
-      expect(moved.rig.registry.hasUnsyncedEdits(moved.rig.epicId)).toBe(false);
-      expect(moved.rig.registry.unsyncableWork()).toEqual([]);
-      const resumed = moved.rig.sourceHandle.getBodyTarget?.(moved.artifactId);
-      assertTestFixture(resumed, "expected a usable moved body");
-      expect(resumed.attachment).not.toBe(moved.sourceTarget.attachment);
-    });
-    expect(moved.renewed.updates).toHaveLength(0);
+    await expectMovedBodyInstalled(moved);
   });
 
   it("publishes a held prepare only on the replacement body lane", async () => {
@@ -13732,7 +13823,10 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     assertHeldBodyAtTakeover(rig);
     const lifecycleGate = await lifecycleGatePromise;
 
-    const unmountRestoredTicket = handle.observeMountedBody?.(restoredTicketId);
+    const unmountRestoredTicket = handle.observeMountedBody?.(
+      restoredTicketId,
+      "ticket",
+    );
     assertTestFixture(
       unmountRestoredTicket,
       "expected the restored R2 view mount",
@@ -14758,6 +14852,68 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     expect(rig.sourceLane.updates).toHaveLength(0);
   });
 
+  it("holds a mounted unacknowledged edit when a new records authority serves a kept task read only", async () => {
+    const rig = await openDirtyComputerBodyRig({
+      epicId: "epic-kept-body",
+      tabId: "tab-kept-body",
+      artifactId: "spec-kept-body",
+      sourceEpoch: "live-epoch",
+      sourceGuid: "live-guid",
+      sourceClientId: 947,
+    });
+    const heldFragment = rig.sourceHandle.store
+      .getState()
+      .getArtifactFragment(rig.artifactId);
+    assertTestFixture(heldFragment, "expected the mounted outgoing body");
+    const source = rig.spy.sessions.at(0);
+    assertPoolTaskLanes(source, "expected the live computer's lanes");
+    const keptEpoch = "kept-epoch";
+
+    act(() =>
+      source.state.onSnapshot({
+        ...poolStateSnapshotWithArtifact({
+          authorityEpoch: keptEpoch,
+          title: "Kept task",
+          artifactId: rig.artifactId,
+          artifactKind: undefined,
+          includeParent: undefined,
+        }),
+        basis: "authorityEpochChanged",
+      }),
+    );
+    const successor = await openFreshCarrySuccessorTask(rig, {
+      outgoingHandle: rig.sourceHandle,
+      previousSessionCount: 1,
+      authorityEpoch: keptEpoch,
+      title: "Kept task",
+    });
+    const kept = paragraphBodyDoc(rig.artifactId, "published words", 948);
+    onTestFinished(() => kept.destroy());
+    deliverReadOnlyArtifactDoc(
+      successor.firstLane,
+      keptEpoch,
+      "kept-guid",
+      kept,
+    );
+    await successor.worker.flush();
+    await waitFor(() =>
+      expect(
+        successor.handle.store.getState().artifactRooms.readOnlyByArtifactId?.[
+          rig.artifactId
+        ],
+      ).toBe(true),
+    );
+
+    expect(rig.sourceLane.closed).toBe(true);
+    assertHeldBodyAtTakeover(rig);
+    expect(artifactParagraphTexts(heldFragment)).toEqual([
+      "published words",
+      "outage word",
+    ]);
+    expect(rig.registry.hasUnsyncedEdits(rig.epicId)).toBe(true);
+    expect(successor.firstLane.updates).toEqual([]);
+  });
+
   it("revokes a parked carry commit on a same-GUID read-only seed", async () => {
     const rig = await openDirtyComputerBodyRig({
       epicId: "epic-carry-read-only-revokes-commit",
@@ -15118,7 +15274,10 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     const releaseSourceBody = sourceHandle.store
       .getState()
       .acquireArtifactBodyLease(ARTIFACT_ID);
-    const unmountSourceBody = sourceHandle.observeMountedBody?.(ARTIFACT_ID);
+    const unmountSourceBody = sourceHandle.observeMountedBody?.(
+      ARTIFACT_ID,
+      "spec",
+    );
     assertTestFixture(unmountSourceBody, "expected the mounted pool source");
     onTestFinished(() => {
       unmountSourceBody();
@@ -17672,6 +17831,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
 
     const stopMountedBody = observeArtifactBodyEditorMount(
       ARTIFACT_ID,
+      "spec",
       handle,
       undefined,
     );
@@ -17738,26 +17898,55 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     expect(__getOpenEpicRegistryForTests().size()).toBe(0);
   });
 
-  it("placeholder-named tabs count as unnamed and each acquires", () => {
+  it.each(["", "Untitled task", "Untitled", "   "])(
+    "a hidden tab named %j of an existing task waits for a pane",
+    (name) => {
+      const EPIC_ID = "epic-existing-unnamed";
+      const TAB_ID = "tab-existing-unnamed";
+      const controller = getEpicSessionController();
+      useEpicCanvasStore.setState((state) => ({
+        tabsById: {
+          ...state.tabsById,
+          [TAB_ID]: { tabId: TAB_ID, epicId: EPIC_ID, name },
+        },
+        openTabOrder: [...state.openTabOrder, TAB_ID],
+      }));
+      __syncEpicParkingOpenTabsForTests();
+
+      expect(fakeDurableStreamTransports().records).toHaveLength(0);
+      expect(controller.readEntryStatusForTests(EPIC_ID)?.suspended).toBe(true);
+
+      const detach = controller.attachSurface(EPIC_ID, TAB_ID);
+      expect(controller.readEntryStatusForTests(EPIC_ID)?.hasSession).toBe(
+        true,
+      );
+      detach();
+    },
+  );
+
+  it("the front task of a window that starts hidden opens when the window is shown", () => {
+    const EPIC_ID = "epic-front-of-hidden-window";
+    const TAB_ID = "tab-front-of-hidden-window";
     const controller = getEpicSessionController();
-    const placeholders: ReadonlyArray<readonly [string, string]> = [
-      ["epic-placeholder-untitled-task", "Untitled task"],
-      ["epic-placeholder-host-untitled", "Untitled"],
-      ["epic-placeholder-whitespace", "   "],
-    ];
+    __setBrowserDocumentHiddenForTests(true);
+    try {
+      openTestEpicTab(TAB_ID, EPIC_ID, "Front task");
+      const detach = controller.attachSurface(EPIC_ID, TAB_ID);
+      // An input that moves meanwhile must not open the task either.
+      act(() => resetAuth("signed-in", "user-late"));
+      expect(fakeDurableStreamTransports().records).toHaveLength(0);
+      expect(controller.readEntryStatusForTests(EPIC_ID)?.hasSession).toBe(
+        false,
+      );
 
-    for (const [epicId, name] of placeholders) {
-      openTestEpicTab(`tab-${epicId}`, epicId, name);
-      const status = controller.readEntryStatusForTests(epicId);
-      expect(status).not.toBeNull();
-      expect(status?.hasSession).toBe(true);
-      expect(status?.demandHeld).toBe(true);
-      expect(status?.metadataHold).toBe(true);
+      act(() => __setBrowserDocumentHiddenForTests(false));
+      expect(controller.readEntryStatusForTests(EPIC_ID)?.hasSession).toBe(
+        true,
+      );
+      detach();
+    } finally {
+      __setBrowserDocumentHiddenForTests(false);
     }
-
-    expect(fakeDurableStreamTransports().records).toHaveLength(
-      placeholders.length,
-    );
   });
 
   it("the hold ends when a real title is observed, the session stays warm, and the tab record is renamed", async () => {
@@ -18119,6 +18308,422 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     }
   });
 
+  /** Main applies an admission to this window, as its landing snapshot does. */
+  function applyLandingAdmission(admission: number): void {
+    observeDesktopLandingRoute({
+      epicTabs: [],
+      activeTabId: null,
+      canvasByTabId: {},
+      landingDrafts: [],
+      activeLandingDraftId: null,
+      landingAdmissionId: admission,
+    });
+  }
+
+  it("keeps a tab whose claim main refused for want of an admission, and claims it again once one is applied", async () => {
+    const EPIC_ID = "epic-unadmitted-claim";
+    const TAB_ID = "tab-unadmitted-claim";
+    const controller = getEpicSessionController();
+    let admitted = false;
+    const calls: TestDesktopBridgeCalls = {
+      claims: [],
+      releases: [],
+      focusRequests: [],
+    };
+    setDesktopEpicOwnershipBridge(
+      createTestDesktopBridge(calls, () =>
+        Promise.resolve(
+          admitted ? { ok: true } : { ok: false, unadmitted: true },
+        ),
+      ),
+    );
+    openTestEpicTab(TAB_ID, EPIC_ID, "Named tab");
+    const denied: string[] = [];
+    const unsubscribeDenied = controller.subscribeOwnershipDenied(
+      (_epicId, tabId) => {
+        denied.push(tabId);
+      },
+    );
+    try {
+      controller.attachSurface(EPIC_ID, TAB_ID);
+      await waitFor(() => {
+        expect(calls.claims.length).toBeGreaterThan(0);
+      });
+
+      admitted = true;
+      applyLandingAdmission(1);
+      await waitFor(() => {
+        expect(
+          controller.readTabSnapshot(EPIC_ID, TAB_ID).handle,
+        ).not.toBeNull();
+      });
+      expect(calls.claims.length).toBeGreaterThan(1);
+      expect(denied).toEqual([]);
+      expect(calls.focusRequests).toEqual([]);
+      expect(useEpicCanvasStore.getState().tabsById[TAB_ID]).toBeDefined();
+    } finally {
+      unsubscribeDenied();
+      clearDesktopTabsPersistence();
+    }
+  });
+
+  it("claims again a tab whose unadmitted refusal lands after the admission was applied", async () => {
+    const EPIC_ID = "epic-late-unadmitted-claim";
+    const TAB_ID = "tab-late-unadmitted-claim";
+    const controller = getEpicSessionController();
+    let admitted = false;
+    const refusals: Array<(result: DesktopOwnershipClaimResult) => void> = [];
+    const calls: TestDesktopBridgeCalls = {
+      claims: [],
+      releases: [],
+      focusRequests: [],
+    };
+    setDesktopEpicOwnershipBridge(
+      createTestDesktopBridge(calls, () =>
+        admitted
+          ? Promise.resolve({ ok: true })
+          : new Promise<DesktopOwnershipClaimResult>((resolve) => {
+              refusals.push(resolve);
+            }),
+      ),
+    );
+    openTestEpicTab(TAB_ID, EPIC_ID, "Named tab");
+    try {
+      controller.attachSurface(EPIC_ID, TAB_ID);
+      await waitFor(() => {
+        expect(refusals).toHaveLength(1);
+      });
+
+      admitted = true;
+      applyLandingAdmission(1);
+      const refuse = refusals.at(0);
+      if (refuse === undefined) throw new Error("expected a pending claim");
+      refuse({ ok: false, unadmitted: true });
+
+      await waitFor(() => {
+        expect(
+          controller.readTabSnapshot(EPIC_ID, TAB_ID).handle,
+        ).not.toBeNull();
+      });
+      expect(calls.focusRequests).toEqual([]);
+    } finally {
+      clearDesktopTabsPersistence();
+    }
+  });
+
+  it("sends a release main refused for want of an admission again, under the admission applied next", async () => {
+    const EPIC_ID = "epic-refused-release";
+    const TAB_ID = "tab-refused-release";
+    const controller = getEpicSessionController();
+    let admitted = false;
+    const calls: TestDesktopBridgeCalls = {
+      claims: [],
+      releases: [],
+      focusRequests: [],
+    };
+    const bridge = createTestDesktopBridge(calls, () =>
+      Promise.resolve({ ok: true }),
+    );
+    const sentWith: Array<number | undefined> = [];
+    setDesktopEpicOwnershipBridge({
+      ...bridge,
+      ownership: {
+        ...bridge.ownership,
+        // As main: a release without the window's admission is refused.
+        release: (tabId, admission) => {
+          sentWith.push(admission);
+          return bridge.ownership
+            .release(tabId, admission)
+            .then(() => ({ released: admission !== undefined }));
+        },
+      },
+    });
+    setOwnershipAdmission(() => (admitted ? 7 : undefined));
+    resetAuth("signed-in", "refused-release@example.com");
+    setTestEffectiveHost(null, false);
+    openTestEpicTab(TAB_ID, EPIC_ID, "Named restored tab");
+    try {
+      controller.claimRestoredTab(EPIC_ID, TAB_ID);
+      await waitFor(() => {
+        expect(
+          controller.readTabSnapshot(EPIC_ID, TAB_ID).desktopOwnershipClaimed,
+        ).toBe(true);
+      });
+      closeTestEpicTab(TAB_ID);
+      await waitFor(() => {
+        expect(sentWith).toEqual([undefined]);
+      });
+
+      admitted = true;
+      applyLandingAdmission(7);
+      await waitFor(() => {
+        expect(sentWith).toEqual([undefined, 7]);
+      });
+      expect(calls.releases).toEqual([TAB_ID, TAB_ID]);
+    } finally {
+      clearDesktopTabsPersistence();
+    }
+  });
+
+  it("re-claims an unadmitted restored tab automatically once landing admission arrives", async () => {
+    const EPIC_ID = "epic-unadmitted-restored-claim";
+    const TAB_ID = "tab-unadmitted-restored-claim";
+    const controller = getEpicSessionController();
+    let admitted = false;
+    const calls: TestDesktopBridgeCalls = {
+      claims: [],
+      releases: [],
+      focusRequests: [],
+    };
+    setDesktopEpicOwnershipBridge(
+      createTestDesktopBridge(calls, () =>
+        Promise.resolve(
+          admitted ? { ok: true } : { ok: false, unadmitted: true },
+        ),
+      ),
+    );
+    resetAuth("signed-in", "unadmitted-restored@example.com");
+    setTestEffectiveHost(null, false);
+    openTestEpicTab(TAB_ID, EPIC_ID, "Named restored tab");
+    try {
+      controller.claimRestoredTab(EPIC_ID, TAB_ID);
+      await waitFor(() => {
+        expect(calls.claims).toHaveLength(1);
+      });
+      expect(
+        controller.readTabSnapshot(EPIC_ID, TAB_ID).desktopOwnershipClaimed,
+      ).toBe(false);
+
+      admitted = true;
+      applyLandingAdmission(1);
+
+      await waitFor(() => {
+        expect(
+          controller.readTabSnapshot(EPIC_ID, TAB_ID).desktopOwnershipClaimed,
+        ).toBe(true);
+      });
+      expect(calls.claims).toHaveLength(2);
+    } finally {
+      clearDesktopTabsPersistence();
+      __resetEpicSessionControllerForTests();
+    }
+  });
+
+  it("retries a refused release immediately when a newer admission is already applied, and removes the grant once accepted", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const EPIC_ID = "epic-stale-admission-release";
+    const TAB_ID = "tab-stale-admission-release";
+    const controller = getEpicSessionController();
+    let currentAdmission = 1;
+    let acceptReleases = false;
+    const calls: TestDesktopBridgeCalls = {
+      claims: [],
+      releases: [],
+      focusRequests: [],
+    };
+    const bridge = createTestDesktopBridge(calls, () =>
+      Promise.resolve({ ok: true }),
+    );
+    const sentWith: Array<number | undefined> = [];
+    setDesktopEpicOwnershipBridge({
+      ...bridge,
+      ownership: {
+        ...bridge.ownership,
+        release: (tabId, admission) => {
+          sentWith.push(admission);
+          if (!acceptReleases) return Promise.resolve({ released: false });
+          return bridge.ownership
+            .release(tabId, admission)
+            .then(() => ({ released: true }));
+        },
+      },
+    });
+    setOwnershipAdmission(() => currentAdmission);
+    applyLandingAdmission(1);
+    resetAuth("signed-in", "stale-admission@example.com");
+    setTestEffectiveHost(null, false);
+    openTestEpicTab(TAB_ID, EPIC_ID, "Named restored tab");
+    try {
+      controller.claimRestoredTab(EPIC_ID, TAB_ID);
+      await waitFor(() => {
+        expect(
+          controller.readTabSnapshot(EPIC_ID, TAB_ID).desktopOwnershipClaimed,
+        ).toBe(true);
+      });
+
+      currentAdmission = 2;
+      applyLandingAdmission(2);
+      closeTestEpicTab(TAB_ID);
+
+      await waitFor(() => {
+        expect(sentWith).toEqual([1, 2]);
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(sentWith).toEqual([1, 2]);
+      expect(calls.releases).toEqual([]);
+      expect(await bridge.ownership.snapshot(undefined)).toEqual([
+        { tabId: TAB_ID, epicId: EPIC_ID, windowId: "window-under-test" },
+      ]);
+
+      acceptReleases = true;
+      currentAdmission = 3;
+      applyLandingAdmission(3);
+
+      await waitFor(() => {
+        expect(sentWith).toEqual([1, 2, 3]);
+      });
+      expect(calls.releases).toEqual([TAB_ID]);
+      expect(await bridge.ownership.snapshot(undefined)).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+      clearDesktopTabsPersistence();
+      __resetEpicSessionControllerForTests();
+    }
+  });
+
+  it("removes the ownership grant immediately when the retried release under the newer admission is accepted", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const EPIC_ID = "epic-stale-admission-release-accepted";
+    const TAB_ID = "tab-stale-admission-release-accepted";
+    const controller = getEpicSessionController();
+    let currentAdmission = 1;
+    const calls: TestDesktopBridgeCalls = {
+      claims: [],
+      releases: [],
+      focusRequests: [],
+    };
+    const bridge = createTestDesktopBridge(calls, () =>
+      Promise.resolve({ ok: true }),
+    );
+    const sentWith: Array<number | undefined> = [];
+    setDesktopEpicOwnershipBridge({
+      ...bridge,
+      ownership: {
+        ...bridge.ownership,
+        release: (tabId, admission) => {
+          sentWith.push(admission);
+          if (admission !== 2) return Promise.resolve({ released: false });
+          return bridge.ownership
+            .release(tabId, admission)
+            .then(() => ({ released: true }));
+        },
+      },
+    });
+    setOwnershipAdmission(() => currentAdmission);
+    applyLandingAdmission(1);
+    resetAuth("signed-in", "stale-admission-accepted@example.com");
+    setTestEffectiveHost(null, false);
+    openTestEpicTab(TAB_ID, EPIC_ID, "Named restored tab");
+    try {
+      controller.claimRestoredTab(EPIC_ID, TAB_ID);
+      await waitFor(() => {
+        expect(
+          controller.readTabSnapshot(EPIC_ID, TAB_ID).desktopOwnershipClaimed,
+        ).toBe(true);
+      });
+
+      currentAdmission = 2;
+      applyLandingAdmission(2);
+      closeTestEpicTab(TAB_ID);
+
+      await waitFor(() => {
+        expect(sentWith).toEqual([1, 2]);
+      });
+      await waitFor(() => {
+        expect(calls.releases).toEqual([TAB_ID]);
+      });
+      expect(await bridge.ownership.snapshot(undefined)).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+      clearDesktopTabsPersistence();
+      __resetEpicSessionControllerForTests();
+    }
+  });
+
+  it("skips the immediate retry of a refused release when the tab was claimed again before refusal", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const EPIC_ID = "epic-held-again-release";
+    const TAB_ID = "tab-held-again-release";
+    const controller = getEpicSessionController();
+    let currentAdmission = 1;
+    const calls: TestDesktopBridgeCalls = {
+      claims: [],
+      releases: [],
+      focusRequests: [],
+    };
+    const bridge = createTestDesktopBridge(calls, () =>
+      Promise.resolve({ ok: true }),
+    );
+    const sentWith: Array<number | undefined> = [];
+    let resolveFirstRelease:
+      | ((result: DesktopOwnershipReleaseResult) => void)
+      | undefined;
+    setDesktopEpicOwnershipBridge({
+      ...bridge,
+      ownership: {
+        ...bridge.ownership,
+        release: (tabId, admission) => {
+          sentWith.push(admission);
+          if (sentWith.length === 1) {
+            return new Promise<DesktopOwnershipReleaseResult>((resolve) => {
+              resolveFirstRelease = resolve;
+            });
+          }
+          return bridge.ownership
+            .release(tabId, admission)
+            .then(() => ({ released: true }));
+        },
+      },
+    });
+    setOwnershipAdmission(() => currentAdmission);
+    applyLandingAdmission(1);
+    resetAuth("signed-in", "held-again@example.com");
+    setTestEffectiveHost(null, false);
+    openTestEpicTab(TAB_ID, EPIC_ID, "Named restored tab");
+    try {
+      controller.claimRestoredTab(EPIC_ID, TAB_ID);
+      await waitFor(() => {
+        expect(
+          controller.readTabSnapshot(EPIC_ID, TAB_ID).desktopOwnershipClaimed,
+        ).toBe(true);
+      });
+
+      currentAdmission = 2;
+      applyLandingAdmission(2);
+      closeTestEpicTab(TAB_ID);
+      await waitFor(() => {
+        expect(sentWith).toEqual([1]);
+      });
+      expect(calls.releases).toEqual([]);
+      expect(await bridge.ownership.snapshot(undefined)).toEqual([
+        { tabId: TAB_ID, epicId: EPIC_ID, windowId: "window-under-test" },
+      ]);
+
+      openTestEpicTab(TAB_ID, EPIC_ID, "Named restored tab");
+      controller.claimRestoredTab(EPIC_ID, TAB_ID);
+      await waitFor(() => {
+        expect(
+          controller.readTabSnapshot(EPIC_ID, TAB_ID).desktopOwnershipClaimed,
+        ).toBe(true);
+      });
+
+      if (resolveFirstRelease === undefined) {
+        throw new Error("expected first release to be pending");
+      }
+      resolveFirstRelease({ released: false });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(sentWith).toEqual([1]);
+      expect(calls.releases).toEqual([]);
+      expect(await bridge.ownership.snapshot(undefined)).toEqual([
+        { tabId: TAB_ID, epicId: EPIC_ID, windowId: "window-under-test" },
+      ]);
+    } finally {
+      vi.useRealTimers();
+      clearDesktopTabsPersistence();
+      __resetEpicSessionControllerForTests();
+    }
+  });
+
   it("park is not undone by the controller, and reacquires only on a fresh attach", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     const EPIC_ID = "epic-park-not-undone";
@@ -18238,6 +18843,124 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     expect(status?.constructionFailed).toBe(false);
     expect(status?.hasSession).toBe(true);
     expect(status?.presentation.targetHostId).toBe("host-a");
+  });
+
+  // As the app does, the transport refuses a host the directory does not list.
+  function installUnlistedHostEnvironment(): { listed: boolean } {
+    const directory = { listed: false };
+    const environment = defaultTestEpicSessionEnvironment();
+    installTestEpicSessionEnvironment({
+      ...environment,
+      hostListed: () => directory.listed,
+      openTransport: (hostId) => {
+        if (hostId !== POOL_HOST_ID && !directory.listed) {
+          throw new Error("The host directory does not list this host");
+        }
+        return environment.openTransport(hostId);
+      },
+    });
+    return directory;
+  }
+
+  function setHostLease(status: "connecting" | "ready"): void {
+    useSelectionAuthorityStore.setState({
+      leases: [{ hostId: "host-a", status, dead: null }],
+    });
+  }
+
+  it("stays loading while a connecting host is unlisted, then opens once it is listed and ready", () => {
+    const EPIC_ID = "epic-awaits-host-listing";
+    const controller = getEpicSessionController();
+    const directory = installUnlistedHostEnvironment();
+    setHostLease("connecting");
+
+    openTestEpicTab("tab-awaits-host-listing", EPIC_ID, "");
+
+    let status = controller.readEntryStatusForTests(EPIC_ID);
+    expect(status?.presentation).toMatchObject({
+      kind: "establishing",
+      targetHostId: "host-a",
+    });
+    expect(status?.hasSession).toBe(false);
+    expect(status?.constructionFailed).toBe(false);
+    expect(constructionCount).toBe(0);
+
+    directory.listed = true;
+    setHostLease("ready");
+
+    status = controller.readEntryStatusForTests(EPIC_ID);
+    expect(status?.hasSession).toBe(true);
+    expect(status?.presentation.targetHostId).toBe("host-a");
+    expect(constructionCount).toBe(1);
+  });
+
+  it("returns a failed open to loading when its unlisted host starts connecting again", () => {
+    const EPIC_ID = "epic-failed-then-connecting";
+    const controller = getEpicSessionController();
+    installUnlistedHostEnvironment();
+
+    openTestEpicTab("tab-failed-then-connecting", EPIC_ID, "");
+    expect(controller.readEntryStatusForTests(EPIC_ID)?.presentation.kind).toBe(
+      "failed",
+    );
+
+    setHostLease("connecting");
+
+    expect(
+      controller.readEntryStatusForTests(EPIC_ID)?.presentation,
+    ).toMatchObject({ kind: "establishing", targetHostId: "host-a" });
+  });
+
+  it("opens on the pool when the window moves there before the connecting host is listed", async () => {
+    const EPIC_ID = "epic-awaits-listing-then-pool";
+    const controller = getEpicSessionController();
+    const streams: LaneSessionDriver[] = [];
+    installTestLaneEpicSessions(streams);
+    installUnlistedHostEnvironment();
+    setHostLease("connecting");
+    openTestEpicTab("tab-awaits-listing-then-pool", EPIC_ID, "");
+    expect(controller.readEntryStatusForTests(EPIC_ID)?.presentation.kind).toBe(
+      "establishing",
+    );
+    expect(streams).toHaveLength(0);
+
+    setTestEffectiveHost(POOL_HOST_ID, true);
+    await waitFor(() => expect(streams).toHaveLength(1));
+    act(() => serveTestLaneEpicTask(streams[0]));
+
+    await waitFor(() =>
+      expect(
+        controller.readEntryStatusForTests(EPIC_ID)?.presentation,
+      ).toMatchObject({ kind: "ready", targetHostId: POOL_HOST_ID }),
+    );
+    expect(__getOpenEpicRegistryForTests().peek(EPIC_ID)).not.toBeNull();
+  });
+
+  it("opens at once on a listed host that is still connecting", () => {
+    const EPIC_ID = "epic-listed-connecting-host";
+    setHostLease("connecting");
+
+    openTestEpicTab("tab-listed-connecting-host", EPIC_ID, "");
+
+    expect(__getOpenEpicRegistryForTests().peek(EPIC_ID)).not.toBeNull();
+    expect(constructionCount).toBe(1);
+  });
+
+  it("presents a failure for an unlisted host whose lease is dead", () => {
+    const EPIC_ID = "epic-unlisted-dead-host";
+    const controller = getEpicSessionController();
+    installUnlistedHostEnvironment();
+    useSelectionAuthorityStore.setState({
+      leases: [
+        { hostId: "host-a", status: "dead", dead: { reason: "offline" } },
+      ],
+    });
+
+    openTestEpicTab("tab-unlisted-dead-host", EPIC_ID, "");
+
+    expect(
+      controller.readEntryStatusForTests(EPIC_ID)?.presentation,
+    ).toMatchObject({ kind: "failed", targetHostId: "host-a" });
   });
 
   it("a provider mounted later sees the failed presentation, and its retry rebuilds once the factory is fixed", async () => {
@@ -19613,7 +20336,10 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
               .getState()
               .getArtifactFragment(ARTIFACT_ID);
             assertTestFixture(installedFragment, "expected B's resident body");
-            const unmountB = successor.handle.observeMountedBody?.(ARTIFACT_ID);
+            const unmountB = successor.handle.observeMountedBody?.(
+              ARTIFACT_ID,
+              "spec",
+            );
             assertTestFixture(unmountB, "expected B's mounted editor");
             onTestFinished(unmountB);
             bInstalledFragment = installedFragment;
@@ -20230,45 +20956,25 @@ describe("session-owned write-throughs", () => {
       expect(readPinReadingTitle(session)).toBe("First Title");
     });
 
-    it.each([
-      [
-        "pin reading",
-        (session: LiveWriteThroughSession): readonly unknown[] =>
-          pinReadingKey(session),
-      ],
-      [
-        "Current tasks pin tail",
-        (session: LiveWriteThroughSession): readonly unknown[] =>
-          cloudQueryKeys.currentTasksPinTail(
-            WRITE_THROUGH_CACHE_HOST_ID,
-            session.userId,
-            "cursor-1",
-          ),
-      ],
-    ])(
-      "a stale %s delivered AFTER the live title is re-patched back to it",
-      async (_name, keyFor) => {
-        const session = acquireLiveTitledSession(
-          "epic-write-through-late-derived",
-          "tab-write-through-late-derived",
-          "alice@example.com",
-        );
-        const key = keyFor(session);
+    it("a stale pin reading delivered AFTER the live title is re-patched back to it", async () => {
+      const session = acquireLiveTitledSession(
+        "epic-write-through-late-derived",
+        "tab-write-through-late-derived",
+        "alice@example.com",
+      );
+      const key = pinReadingKey(session);
 
-        session.queryClient.setQueryData<ListTasksResponse>(key, {
-          tasks: [
-            makeWriteThroughHistoryTask(session.epicId, "", session.userId),
-          ],
-          hasMore: false,
-        });
+      session.queryClient.setQueryData<ListTasksResponse>(key, {
+        tasks: [
+          makeWriteThroughHistoryTask(session.epicId, "", session.userId),
+        ],
+        hasMore: false,
+      });
 
-        await waitFor(() => {
-          expect(readHistoryTitle(session.queryClient, key)).toBe(
-            "First Title",
-          );
-        });
-      },
-    );
+      await waitFor(() => {
+        expect(readHistoryTitle(session.queryClient, key)).toBe("First Title");
+      });
+    });
   });
 
   it("a warm, suspended session keeps writing after its metadata hold ends", () => {
@@ -20813,7 +21519,7 @@ describe("EpicSessionController: automatic return from the pool to a computer", 
         ownerUserId: "synthetic-user",
       });
     });
-    await waitFor(() =>
+    await vi.waitFor(() =>
       expect(original.store.getState().holdsPendingChatCreations).toBe(true),
     );
     const outgoingWorker = spy.workers.at(0);
@@ -20850,10 +21556,10 @@ describe("EpicSessionController: automatic return from the pool to a computer", 
         true,
       );
     });
-    await waitFor(() =>
+    await vi.waitFor(() =>
       expect(original.store.getState().poolTaskStatus).toBe("replace"),
     );
-    await waitFor(() => expect(spy.sessions).toHaveLength(2));
+    await vi.waitFor(() => expect(spy.sessions).toHaveLength(2));
     const candidate = spy.sessions.at(1);
     const candidateHandle = createdHandles.at(-1);
     assertTestFixture(candidateHandle, "expected the candidate store handle");
@@ -20863,7 +21569,7 @@ describe("EpicSessionController: automatic return from the pool to a computer", 
     });
     openLanes(candidate, "restart-next-epoch");
     deliverTaskSnapshot(candidate, "restart-next-epoch", "Restart task");
-    await waitFor(() => expect(readSent).toBe(true));
+    await vi.waitFor(() => expect(readSent).toBe(true));
     return {
       candidate,
       candidateHandle,
@@ -20926,19 +21632,702 @@ describe("EpicSessionController: automatic return from the pool to a computer", 
     return { controller, registry, spy, poolHandle, poolSession };
   }
 
-  function installLocalAutomaticReturnTarget(hostId: string): void {
+  function installLocalAutomaticReturnTarget(
+    hostId: string,
+    openTransport: TestEpicSessionEnvironment["openTransport"] | undefined,
+  ): void {
     const client = createTestHostClient({
       hostId,
       taskCalls: [],
       writeCalls: [],
       writeHandlers: successfulPoolWriteHandlers,
     });
+    const environment = defaultTestEpicSessionEnvironment();
     installTestEpicSessionEnvironment({
-      ...defaultTestEpicSessionEnvironment(),
+      ...environment,
+      openTransport: openTransport ?? environment.openTransport,
       resolveHostClient: (candidateHostId) =>
         candidateHostId === hostId ? client : null,
     });
   }
+
+  it.each(["idle", "running"] as const)(
+    "keeps the existing session and stops retries when the same-computer rebuild refuses during migration %s",
+    async (migration) => {
+      vi.useFakeTimers();
+      const epicId = "epic-restart-incompatible-lanes";
+      const tabId = "tab-restart-incompatible-lanes";
+      const controller = getEpicSessionController();
+      const rig = await openCleanMountedComputerBodyRig({
+        epicId,
+        tabId,
+        artifactId: "restart-incompatible-body",
+        sourceEpoch: "restart-source",
+        sourceGuid: "restart-source-body",
+        sourceClientId: 997,
+        threadId: "restart-source-thread",
+      });
+      const { spy, registry, sourceHandle } = rig;
+      const outgoing = spy.sessions.at(0);
+      assertPoolTaskLanes(outgoing, "expected the outgoing computer lanes");
+
+      act(() =>
+        appendArtifactParagraph(rig.sourceFragment, "unacknowledged edit"),
+      );
+      expect(registry.hasUnsyncedEdits(epicId)).toBe(true);
+
+      const candidateReady = spy.waitForSession(1);
+      act(() =>
+        outgoing.status.onSnapshot(statusLaneSnapshot("restart-new"), true),
+      );
+      const candidate = await candidateReady;
+      assertPoolTaskLanes(candidate, "expected the restart candidate");
+      if (migration === "running") {
+        act(() => {
+          candidate.status.onConnectionStatus("open", null, null, null);
+          candidate.status.onSnapshot(
+            {
+              ...statusLaneSnapshot("restart-new"),
+              migration: { state: "running", progress: null },
+            },
+            true,
+          );
+        });
+      }
+      act(() => refuseComputerTaskLane(candidate.status));
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(ESTABLISHING_DEADLINE_MS + 15_000);
+      });
+      expect(spy.sessions).toHaveLength(2);
+      expect(registry.peek(epicId)).toBe(sourceHandle);
+      expect(sourceHandle.mountedBodyIds?.()).toContain(rig.artifactId);
+      expect(registry.hasUnsyncedEdits(epicId)).toBe(true);
+      expect(
+        sourceHandle.store
+          .getState()
+          .getArtifactFragment(rig.artifactId)
+          ?.toJSON(),
+      ).toContain("unacknowledged edit");
+      expect(
+        controller.readTabSnapshot(epicId, tabId).presentation,
+      ).toMatchObject({
+        kind: "failed",
+        targetHostId: "host-a",
+      });
+    },
+  );
+
+  it.each(["writable", "read-only"] as const)(
+    "keeps the serving pool and stops automatic retries when its computer refuses with a %s body",
+    async (bodyMode) => {
+      vi.useFakeTimers();
+      const epicId = "epic-return-incompatible-lanes";
+      const tabId = "tab-return-incompatible-lanes";
+      const { controller, registry, spy, poolHandle, poolSession } =
+        await openPoolServedTask(epicId, tabId);
+      const artifactId = "return-refusal-pool-body";
+      const epoch = "return-pool-epoch";
+      const guid = "return-refusal-pool-guid";
+      assertPoolTaskLanes(poolSession, "expected the serving pool lanes");
+      act(() =>
+        poolSession.state.onSnapshot(
+          poolStateSnapshotWithArtifact({
+            authorityEpoch: epoch,
+            title: "Pool task",
+            artifactId,
+            artifactKind: undefined,
+            includeParent: undefined,
+          }),
+        ),
+      );
+      const poolBody = spy.waitForBodyLane(1, artifactId, undefined);
+      const release = poolHandle.store
+        .getState()
+        .acquireArtifactBodyLease(artifactId);
+      onTestFinished(release);
+      const lane = await poolBody;
+      const doc = paragraphBodyDoc(artifactId, "Pool draft", 999);
+      onTestFinished(() => doc.destroy());
+      act(() => deliverArtifactDoc(lane, epoch, guid, doc));
+      await vi.waitFor(() =>
+        expect(
+          poolHandle.store.getState().getArtifactBodyAvailability(artifactId),
+        ).toBe("ready"),
+      );
+      const stopMount = poolHandle.observeMountedBody?.(artifactId, "spec");
+      assertTestFixture(stopMount, "expected the mounted pool body");
+      onTestFinished(stopMount);
+
+      installLocalAutomaticReturnTarget("host-a", undefined);
+      const candidateReady = spy.waitForSession(2);
+      setTestEffectiveHost("host-a", true);
+      const candidate = await candidateReady;
+      assertPoolTaskLanes(candidate, "expected the returning computer");
+      expect(
+        controller.readEntryStatusForTests(epicId)?.hasPendingSuccessor,
+      ).toBe(true);
+      if (bodyMode === "read-only") {
+        act(() => deliverReadOnlyArtifactDoc(lane, epoch, guid, doc));
+        await vi.waitFor(() =>
+          expect(
+            poolHandle.store.getState().artifactRooms.readOnlyByArtifactId?.[
+              artifactId
+            ],
+          ).toBe(true),
+        );
+        expect(
+          poolHandle.store.getState().displayedWriterByArtifactId[artifactId],
+        ).toBe("writable");
+      }
+      act(() => refuseComputerTaskLane(candidate.status));
+
+      await vi.waitFor(() =>
+        expect(
+          controller.readEntryStatusForTests(epicId)?.hasPendingSuccessor,
+        ).toBe(false),
+      );
+      expect(
+        poolHandle.store.getState().displayedWriterByArtifactId[artifactId],
+      ).toBe(bodyMode === "read-only" ? "lost" : "writable");
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(ESTABLISHING_DEADLINE_MS + 15_000);
+      });
+      expect(spy.sessions).toHaveLength(3);
+      expect(registry.peek(epicId)).toBe(poolHandle);
+      expect(poolHandle.store.getState().permissionRole).toBe("owner");
+      expect(
+        controller.readTabSnapshot(epicId, tabId).presentation,
+      ).toMatchObject({
+        kind: "ready",
+        targetHostId: POOL_HOST_ID,
+      });
+      if (bodyMode === "read-only") return;
+      const fragment = poolHandle.store
+        .getState()
+        .getArtifactFragment(artifactId);
+      assertTestFixture(fragment, "expected the live pool editor");
+      const updateArrived = spy.waitForBodyUpdates(1, artifactId, 1);
+      act(() => appendArtifactParagraph(fragment, "typed after refusal"));
+      await updateArrived;
+      const update = lane.updates[0];
+      Y.applyUpdate(doc, update.update);
+      expect(
+        doc.getXmlFragment(artifactBodyFragmentName(artifactId)).toJSON(),
+      ).toContain("typed after refusal");
+    },
+  );
+
+  it.each(["transient endpoint", "typed version", "dead worker"] as const)(
+    "automatically returns from the pool after a refused direct computer recovers from %s",
+    async (scenario) => {
+      vi.useFakeTimers();
+      resetStreamMethodSupportMemo();
+      onTestFinished(resetStreamMethodSupportMemo);
+      const epicId = "epic-refused-direct-return";
+      const tabId = "tab-refused-direct-return";
+      const { controller, registry, poolHandle } = await openPoolServedTask(
+        epicId,
+        tabId,
+      );
+      const hostId = "host-a";
+      let endpoint = { ...mockLocalHostEntry, hostId, version: "2.0.0" };
+      const directoryListeners = new Set<() => void>();
+      const { factory, sockets } = makeStubSocketFactory();
+      const urls: string[] = [];
+      const clients: WsStreamClient<HostStreamRpcRegistry>[] = [];
+      const reconnects: Array<{
+        readonly url: string | null;
+        readonly kind: string;
+      }> = [];
+      const runnerHost = new MockRunnerHost({
+        signInUrl: "https://example.com",
+        authnBaseUrl: "https://example.com",
+        localHost: null,
+        hosts: [],
+        workspaceFolderPickerPaths: undefined,
+        hasLocalHost: undefined,
+        traycerCli: undefined,
+      });
+      const openTransport = vi.fn(() => {
+        const client = makeStubSocketStreamClientAtEndpoint(
+          {
+            create: (url, priority) => {
+              urls.push(url);
+              return factory.create(url, priority);
+            },
+          },
+          () => endpoint,
+        );
+        clients.push(client);
+        const reconnectAll = client.reconnectAll.bind(client);
+        vi.spyOn(client, "reconnectAll").mockImplementation(
+          (reason, options) => {
+            reconnects.push({ url: endpoint.websocketUrl, kind: reason });
+            reconnectAll(reason, options);
+          },
+        );
+        const noteRestart = client.noteHostMayHaveRestarted.bind(client);
+        vi.spyOn(client, "noteHostMayHaveRestarted").mockImplementation(
+          (reason) => {
+            reconnects.push({ url: endpoint.websocketUrl, kind: reason });
+            noteRestart(reason);
+          },
+        );
+        const builder = vi
+          .spyOn(hostStreamBuilder, "buildHostStreamClient")
+          .mockReturnValue(client);
+        try {
+          return openDurableStreamTransport({
+            target: endpoint,
+            userId: "owner",
+            endpoint: () => endpoint,
+            hostVersion: () => endpoint.version,
+            bearer: () => null,
+            auth: { revalidateForReconnect: () => Promise.resolve("rotated") },
+            runnerHost,
+            subscribeBearerRotation: () => () => {},
+            subscribeCloudVerdictChange: () => () => {},
+            subscribeEndpointChange: (listener) => {
+              directoryListeners.add(listener);
+              return () => {
+                directoryListeners.delete(listener);
+              };
+            },
+            notifyRecoveredForNamedHost: () => {},
+          });
+        } finally {
+          builder.mockRestore();
+        }
+      });
+      installLocalAutomaticReturnTarget(hostId, openTransport);
+      const faults: Array<() => void> = [];
+      const workerTargets: RuntimeWorkerLike[] = [];
+      __setEpicRuntimeWorkerFactoryForTests(() => {
+        const worker = createProxiedInProcessEpicRuntimeWorker().createWorker();
+        const target: RuntimeWorkerLike = {
+          ...worker,
+          onWorkerFault: (listener) => {
+            faults.push(() => listener("the refused computer worker died"));
+            worker.onWorkerFault(listener);
+          },
+        };
+        workerTargets.push(target);
+        return target;
+      });
+
+      const createHandle = epicSessionHandleFactory.createEpicSessionHandle;
+      const captured: OpenEpicStoreHandle[] = [];
+      const handleFactory = vi
+        .spyOn(epicSessionHandleFactory, "createEpicSessionHandle")
+        .mockImplementation((spec) => {
+          const handle = createHandle(spec);
+          captured.push(handle);
+          return handle;
+        });
+      onTestFinished(() => handleFactory.mockRestore());
+      onTestFinished(() => {
+        for (const client of clients) client.close("test finished");
+      });
+      act(() => setTestEffectiveHost(hostId, true));
+      const advance = (ms: number) =>
+        act(async () => vi.advanceTimersByTimeAsync(ms));
+      const atSocketCount = async (count: number): Promise<void> => {
+        await advance(1);
+        expect(sockets).toHaveLength(count);
+      };
+      const notifyDirectory = (): void => {
+        for (const listener of directoryListeners) listener();
+      };
+      const expectServingPool = (): void => {
+        expect(registry.peek(epicId)).toBe(poolHandle);
+        expect(poolHandle.store.getState().permissionRole).toBe("owner");
+        expect(
+          controller.readTabSnapshot(epicId, tabId).presentation,
+        ).toMatchObject({
+          kind: "ready",
+          targetHostId: POOL_HOST_ID,
+        });
+      };
+      const refuse = async (
+        socket: StubStreamWebSocket,
+        typed: boolean,
+      ): Promise<void> => {
+        const close = vi.spyOn(socket, "close");
+        act(() => {
+          if (typed) {
+            completeHandshake(socket);
+            return;
+          }
+          socket.fireOpen();
+          socket.fireText({
+            kind: "openAck",
+            manifest: {
+              "epic.status.subscribe": { major: 1, minor: 3 },
+              "epic.state.subscribe": { major: 1, minor: 1 },
+            },
+          });
+        });
+        if (typed) {
+          await advance(0);
+          act(() =>
+            socket.fireText({
+              kind: "fatalError",
+              details: {
+                code: "INCOMPATIBLE",
+                reason: "This peer refused the task status subscription",
+                incompatibleMethods: null,
+                upgradeGuidance: null,
+              },
+            }),
+          );
+        }
+        await vi.waitFor(() => expect(close).toHaveBeenCalledOnce());
+      };
+      await atSocketCount(1);
+      const typed = scenario === "typed version";
+      const initial = captured[0];
+      assertTestFixture(initial, "expected the returning computer");
+      const receiveInitial = sockets[0].onmessage;
+      await refuse(sockets[0], typed);
+      expect(sockets).toHaveLength(typed ? 2 : 1);
+      expect(initial.store.getState().snapshotFetchError?.code).toBe(
+        "INCOMPATIBLE",
+      );
+      if (typed) {
+        expect(clients[0].getMethodSupport("epic.status.subscribe")).toBe(
+          "supported",
+        );
+        expect(clients[0].getMethodSupport("epic.state.subscribe")).toBe(
+          "supported",
+        );
+        expect(clients[0].getMethodSupport("artifact.subscribe")).toBe(
+          "supported",
+        );
+      }
+      expectServingPool();
+
+      let candidate = initial;
+      const beforeDeath = sockets.length;
+      if (scenario === "dead worker") {
+        const fail = faults[0];
+        assertTestFixture(
+          fail,
+          "expected a fault listener for the refused worker",
+        );
+        act(fail);
+        await atSocketCount(beforeDeath + 1);
+        candidate = captured[1];
+        assertTestFixture(candidate, "expected a live replacement");
+        await refuse(sockets[beforeDeath], false);
+        expect(clients[0].isClosed()).toBe(true);
+        act(() =>
+          receiveInitial?.({
+            type: "text",
+            data: JSON.stringify(statusLaneSnapshot("retired-worker-epoch")),
+          }),
+        );
+        expectServingPool();
+      }
+      const refusal = candidate.store.getState().snapshotFetchError;
+      expect(refusal?.code).toBe("INCOMPATIBLE");
+      const transportCount = scenario === "dead worker" ? 2 : 1;
+      let socketCount = sockets.length;
+      act(notifyDirectory);
+      await advance(ESTABLISHING_DEADLINE_MS + 15_000);
+      expect(sockets).toHaveLength(socketCount);
+      expect(openTransport).toHaveBeenCalledTimes(transportCount);
+      expect(reconnects).toEqual([]);
+
+      const changeEndpoint = async (
+        value: typeof endpoint,
+      ): Promise<StubStreamWebSocket> => {
+        endpoint = value;
+        act(notifyDirectory);
+        socketCount += 1;
+        await atSocketCount(socketCount);
+        return sockets[socketCount - 1];
+      };
+      let probe = await changeEndpoint(
+        scenario === "transient endpoint"
+          ? { ...endpoint, websocketUrl: "ws://127.0.0.1:4321/rpc" }
+          : { ...endpoint, version: "2.0.1" },
+      );
+      expect(reconnects).toEqual([
+        {
+          kind:
+            scenario === "transient endpoint"
+              ? "host-endpoint-change"
+              : "host-version-change",
+          url: endpoint.websocketUrl,
+        },
+      ]);
+      expect(candidate.store.getState().snapshotFetchError).toBe(refusal);
+      expectServingPool();
+
+      if (scenario === "transient endpoint") {
+        act(() => probe.fireClose(1006, "dropped before handshake"));
+        await advance(9);
+        expect(sockets).toHaveLength(socketCount);
+        await advance(1);
+        socketCount += 1;
+        await atSocketCount(socketCount);
+        probe = sockets[socketCount - 1];
+        expect(urls.at(-1)).toBe("ws://127.0.0.1:4321/stream");
+        expect(reconnects).toHaveLength(1);
+        expectServingPool();
+      } else if (typed) {
+        await refuse(probe, true);
+        act(notifyDirectory);
+        await advance(ESTABLISHING_DEADLINE_MS + 15_000);
+        expect(sockets).toHaveLength(socketCount);
+        expect(candidate.store.getState().snapshotFetchError).toBe(refusal);
+
+        const worker = workerTargets[0];
+        assertTestFixture(worker, "expected the returning task worker");
+        const proxyEvents: WorkerToMainEvent[] = [];
+        const observeProxy = (message: BridgeMessageEventLike): void => {
+          const frame = message.data;
+          if (isWorkerToMainFrame(frame) && frame.frame === "event")
+            proxyEvents.push(frame.event);
+        };
+        worker.addEventListener("message", observeProxy);
+        onTestFinished(() =>
+          worker.removeEventListener("message", observeProxy),
+        );
+
+        const superseded = await changeEndpoint({
+          ...endpoint,
+          version: "2.0.2",
+        });
+        act(() => completeHandshake(superseded));
+        await advance(1);
+        expect(subscribeFrame(superseded).method).toBe("epic.status.subscribe");
+        const [opened] = proxyEvents.filter(
+          (event) => event.kind === "stream/open",
+        );
+        assertTestFixture(opened, "expected the probe's worker subscription");
+        expect(opened.open.method).toBe("epic.status.subscribe");
+        const { streamId } = opened.open;
+
+        const retiredLead = {
+          ...statusLaneSnapshot("retired-probe-epoch"),
+          artifactPair: "state1",
+        };
+        const deliverToWorker = worker.postMessage.bind(worker);
+        const heldLeads: Array<() => void> = [];
+        const workerPost = vi
+          .spyOn(worker, "postMessage")
+          .mockImplementation((message, transfer) => {
+            if (
+              isMainToWorkerFrame(message) &&
+              message.frame === "event" &&
+              message.event.kind === "stream/frame" &&
+              message.event.frame.envelope.authorityEpoch ===
+                retiredLead.authorityEpoch
+            ) {
+              expect(message.event.frame).toMatchObject({
+                streamId,
+                envelope: retiredLead,
+                binaryPayload: null,
+              });
+              heldLeads.push(() => deliverToWorker(message, transfer));
+              return;
+            }
+            deliverToWorker(message, transfer);
+          });
+        onTestFinished(() => workerPost.mockRestore());
+        act(() => superseded.fireText(retiredLead));
+        expect(heldLeads).toHaveLength(1);
+        const [releaseLead] = heldLeads;
+        assertTestFixture(
+          releaseLead,
+          "expected a lead at the worker boundary",
+        );
+        expect(sockets).toHaveLength(socketCount);
+        expectServingPool();
+
+        const receiveRetired = superseded.onmessage;
+        assertTestFixture(
+          receiveRetired,
+          "expected the negotiated probe callback",
+        );
+        const retiredClose = vi.spyOn(superseded, "close");
+        probe = await changeEndpoint({ ...endpoint, version: "2.0.3" });
+        expect(retiredClose).toHaveBeenCalledOnce();
+        expect(proxyEvents).toContainEqual({
+          kind: "stream/close",
+          stream: { streamId },
+        });
+        act(releaseLead);
+        await advance(1);
+        expect(sockets).toHaveLength(socketCount);
+        expect(
+          proxyEvents.filter((event) => event.kind === "stream/open"),
+        ).toHaveLength(2);
+        expect(candidate.store.getState().snapshotFetchError).toBe(refusal);
+        expectServingPool();
+
+        act(() => {
+          receiveRetired({
+            type: "text",
+            data: JSON.stringify({
+              kind: "fatalError",
+              details: {
+                code: "FORBIDDEN",
+                reason: "Retired probe cannot serve this task",
+                incompatibleMethods: null,
+                upgradeGuidance: null,
+              },
+            }),
+          });
+        });
+        await advance(0);
+        expect(sockets).toHaveLength(socketCount);
+        expect(candidate.store.getState().snapshotFetchError).toBe(refusal);
+      }
+
+      const epoch = "return-after-local-upgrade";
+      const lead = { ...statusLaneSnapshot(epoch), artifactPair: "state1" };
+      act(() => completeHandshake(probe));
+      await advance(0);
+      expect(sockets).toHaveLength(socketCount);
+      expect(candidate.store.getState().snapshotFetchError).toBe(refusal);
+      expectServingPool();
+
+      act(() => probe.fireText(lead));
+      await atSocketCount(socketCount + 2);
+      const freshSockets = sockets.slice(socketCount);
+      act(() => {
+        for (const socket of freshSockets) completeHandshake(socket);
+      });
+      const status = freshSockets.find(
+        (socket) => subscribeFrame(socket).method === "epic.status.subscribe",
+      );
+      const records = freshSockets.find(
+        (socket) => subscribeFrame(socket).method === "epic.state.subscribe",
+      );
+      assertTestFixture(status, "expected the fresh status lane");
+      assertTestFixture(records, "expected the fresh records lane");
+      act(() => status.fireText(lead));
+      await vi.waitFor(() =>
+        expect(candidate.store.getState().hostTransportStatus).toBe("open"),
+      );
+      act(() => candidate.requestFreshSnapshot());
+      await advance(0);
+      expect(sockets).toHaveLength(socketCount + 2);
+      expect(candidate.store.getState()).toMatchObject({
+        permissionRole: null,
+        snapshotFetchError: refusal,
+      });
+      expectServingPool();
+
+      act(() =>
+        records.fireText(
+          poolStateSnapshotWithArtifact({
+            authorityEpoch: epoch,
+            title: "Upgraded task",
+            artifactId: "upgraded-task-artifact",
+            artifactKind: undefined,
+            includeParent: undefined,
+          }),
+        ),
+      );
+      await vi.waitFor(() => expect(registry.peek(epicId)).toBe(candidate));
+      expect(candidate.store.getState()).toMatchObject({
+        snapshotFetchError: null,
+        permissionRole: "owner",
+        epic: { title: "Upgraded task" },
+      });
+      expect(
+        controller.readTabSnapshot(epicId, tabId).presentation,
+      ).toMatchObject({
+        kind: "ready",
+        targetHostId: hostId,
+      });
+      expect(openTransport).toHaveBeenCalledTimes(transportCount);
+    },
+  );
+
+  it("waits for fresh joined leads and the current pending-chat read after a restart refusal", async () => {
+    vi.useFakeTimers();
+    const held = await prepareRestartWithHeldChatRead(
+      "epic-restart-refusal-during-pending-chat-read",
+      0,
+    );
+    const { candidate, candidateHandle, epicId, original, registry, spy } =
+      held;
+    const oldStatus = candidate.status;
+    const oldRecords = candidate.state;
+    const read = original.store.getState().readPendingChatCreations;
+    const currentRead = Promise.withResolvers<void>();
+    const releaseCurrentRead = Promise.withResolvers<void>();
+    let readCount = 0;
+    original.store.setState({
+      readPendingChatCreations: async () => {
+        readCount += 1;
+        currentRead.resolve();
+        const result = await read();
+        await releaseCurrentRead.promise;
+        return result;
+      },
+    });
+    onTestFinished(() => releaseCurrentRead.resolve());
+
+    act(() => refuseComputerTaskLane(oldStatus));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(ESTABLISHING_DEADLINE_MS);
+    });
+    const candidateWorker = spy.workers.at(1);
+    assertTestFixture(candidateWorker, "expected the candidate worker");
+    act(() => candidateHandle.requestFreshSnapshot());
+    await waitForWorkerOutcome(Promise.resolve(), candidateWorker);
+    expect(candidate.status).not.toBe(oldStatus);
+    expect(candidate.state).not.toBe(oldRecords);
+    act(() => {
+      candidate.status.onConnectionStatus("open", null, null, null);
+      candidate.state.onConnectionStatus("open", null, null, null);
+    });
+    expect(candidateHandle.store.getState()).toMatchObject({
+      hostTransportStatus: "open",
+      snapshotLoaded: true,
+      permissionRole: null,
+    });
+    expect(readCount).toBe(0);
+    expect(registry.peek(epicId)).toBe(original);
+
+    act(() =>
+      candidate.status.onSnapshot(
+        statusLaneSnapshot("restart-next-epoch"),
+        true,
+      ),
+    );
+    expect(readCount).toBe(0);
+    deliverTaskSnapshot(candidate, "restart-next-epoch", "Restart task");
+    await currentRead.promise;
+    expect(readCount).toBe(1);
+
+    act(held.releaseRead);
+    await waitForWorkerOutcome(Promise.resolve(), held.outgoingWorker);
+    expect(registry.peek(epicId)).toBe(original);
+
+    const installed = waitForRegistryState(
+      registry,
+      () => registry.peek(epicId) === candidateHandle,
+    );
+    await act(async () => {
+      releaseCurrentRead.resolve();
+      await installed;
+    });
+    expect(registry.peek(epicId)).toBe(candidateHandle);
+    const adopted = await waitForWorkerOutcome(
+      candidateHandle.store.getState().readPendingChatCreations(),
+      candidateWorker,
+    );
+    expect(adopted).toMatchObject({
+      creations: [{ pending: { chatId: `${epicId}-chat`, hostId: "host-a" } }],
+    });
+  });
 
   it("does not strand a same-computer restart when its ready candidate reconnects during the pending-chat read", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
@@ -21193,6 +22582,14 @@ describe("EpicSessionController: automatic return from the pool to a computer", 
       candidate.status.onConnectionStatus("open", null, null, null);
     });
     expect(candidateHandle.store.getState().hostTransportStatus).toBe("open");
+    expect(candidateHandle.store.getState().permissionRole).toBeNull();
+    expect(registry.peek(epicId)).toBe(original);
+    act(() =>
+      candidate.status.onSnapshot(
+        statusLaneSnapshot("restart-next-epoch"),
+        true,
+      ),
+    );
     await act(async () => {
       releaseRead();
       await held.outgoingWorker.flush();
@@ -21482,6 +22879,103 @@ describe("EpicSessionController: automatic return from the pool to a computer", 
     });
   });
 
+  it("leaves the pool in place while a handoff loses its computer proof during the pending-chat read", async () => {
+    const epicId = "epic-return-lost-proof-during-pending-chat-read";
+    const { registry, spy, poolHandle } = await openPoolServedTask(
+      epicId,
+      `tab-${epicId}`,
+    );
+    const addPendingChat = (chatId: string) =>
+      beginPendingChatCreation(epicId, {
+        chatId,
+        hostId: POOL_HOST_ID,
+        parentChatId: null,
+        title: "",
+        ownerUserId: "synthetic-user",
+      });
+    const firstChatId = "chat-before-proof-loss";
+    const secondChatId = "chat-after-proof-loss";
+    act(() => addPendingChat(firstChatId));
+    await waitFor(() =>
+      expect(poolHandle.store.getState().holdsPendingChatCreations).toBe(true),
+    );
+    const readPending = poolHandle.store.getState().readPendingChatCreations;
+    const outgoingWorker = spy.workers.at(1);
+    assertTestFixture(outgoingWorker, "expected the outgoing pool worker");
+    const first = Promise.withResolvers<void>();
+    const second = Promise.withResolvers<void>();
+    const seenFirst = Promise.withResolvers<void>();
+    const seenSecond = Promise.withResolvers<void>();
+    const read = vi.fn(readPending);
+    read.mockImplementationOnce(async () => {
+      const result = await readPending();
+      seenFirst.resolve();
+      await first.promise;
+      return result;
+    });
+    read.mockImplementationOnce(async () => {
+      const result = await readPending();
+      seenSecond.resolve();
+      await second.promise;
+      return result;
+    });
+    poolHandle.store.setState({ readPendingChatCreations: read });
+    onTestFinished(() => {
+      first.resolve();
+      second.resolve();
+    });
+
+    setTestEffectiveHost("host-a", true);
+    await waitFor(() => expect(spy.sessions).toHaveLength(3));
+    const candidate = spy.sessions.at(2);
+    assertPoolTaskLanes(candidate, "expected the returning computer lanes");
+    const epoch = "return-pending-read-epoch";
+    openLanes(candidate, epoch);
+    deliverTaskSnapshot(candidate, epoch, "Return task");
+    await seenFirst.promise;
+    expect(registry.peek(epicId)).toBe(poolHandle);
+    const candidateWorker = spy.workers.at(2);
+    assertTestFixture(candidateWorker, "expected the candidate worker");
+
+    act(() => {
+      candidate.status.onConnectionStatus("reconnecting", null, null, null);
+      candidate.state.onConnectionStatus("reconnecting", null, null, null);
+      poolHandle.store.getState().clearPendingChatCreation(firstChatId);
+      addPendingChat(secondChatId);
+      candidate.status.onConnectionStatus("open", null, null, null);
+      candidate.state.onConnectionStatus("open", null, null, null);
+      candidate.status.onSnapshot(statusLaneSnapshot(epoch), true);
+    });
+    expect(read).toHaveBeenCalledOnce();
+    expect(registry.peek(epicId)).toBe(poolHandle);
+    deliverTaskSnapshot(candidate, epoch, "Return task");
+    await seenSecond.promise;
+    await act(async () => {
+      first.resolve();
+      await outgoingWorker.flush();
+    });
+    expect(registry.peek(epicId)).toBe(poolHandle);
+
+    const installed = waitForRegistryState(
+      registry,
+      () => registry.peek(epicId) !== poolHandle,
+    );
+    await act(async () => {
+      second.resolve();
+      await installed;
+    });
+    const successor = registry.peek(epicId);
+    assertTestFixture(successor, "expected the installed computer");
+    expect(successor.hostId).toBe("host-a");
+    const adopted = await waitForWorkerOutcome(
+      successor.store.getState().readPendingChatCreations(),
+      candidateWorker,
+    );
+    expect(adopted?.creations).toMatchObject([
+      { pending: { chatId: secondChatId, hostId: POOL_HOST_ID } },
+    ]);
+  });
+
   it("presents failed for the pool when the pool task fails after the deadline held the return", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     const EPIC_ID = "epic-return-pool-failed-after";
@@ -21578,7 +23072,7 @@ describe("EpicSessionController: automatic return from the pool to a computer", 
     vi.useFakeTimers();
     const EPIC_ID = "epic-return-never-inert";
     const TAB_ID = "tab-return-never-inert";
-    installLocalAutomaticReturnTarget("host-a");
+    installLocalAutomaticReturnTarget("host-a", undefined);
     const { controller, registry, spy, poolHandle } = await openPoolServedTask(
       EPIC_ID,
       TAB_ID,
@@ -21715,7 +23209,7 @@ describe("EpicSessionController: automatic return from the pool to a computer", 
     // A tile editor mounts its body through `observeMountedBody`; the stop
     // function is kept until the move has settled.
     const stopPoolMount = mounted
-      ? pool.handle.observeMountedBody?.(rig.artifactId)
+      ? pool.handle.observeMountedBody?.(rig.artifactId, "spec")
       : undefined;
     if (mounted) {
       assertTestFixture(stopPoolMount, "expected the mounted pool body");
@@ -21839,6 +23333,7 @@ describe("EpicSessionController: automatic return from the pool to a computer", 
       if (mounted) {
         const stopComputerMount = computerHandle.observeMountedBody?.(
           rig.artifactId,
+          "spec",
         );
         assertTestFixture(stopComputerMount, "expected the computer mount");
         onTestFinished(stopComputerMount);
@@ -22057,7 +23552,7 @@ describe("EpicSessionController: automatic return from the pool to a computer", 
 
   it("carries a word typed in the pool-served window after the deadline into the computer body exactly once", async () => {
     vi.useFakeTimers();
-    installLocalAutomaticReturnTarget("host-b");
+    installLocalAutomaticReturnTarget("host-b", undefined);
     const rig = await openDirtyComputerBodyRigSignalDriven({
       epicId: "epic-return-typed-word",
       tabId: "tab-return-typed-word",
@@ -22732,7 +24227,10 @@ describe("EpicSessionController: a clean display held through the swap is releas
         .getState()
         .getArtifactFragment(rig.artifactId);
       assertTestFixture(poolFragment, "expected the pool body");
-      const stopPoolMount = pool.handle.observeMountedBody?.(rig.artifactId);
+      const stopPoolMount = pool.handle.observeMountedBody?.(
+        rig.artifactId,
+        "spec",
+      );
       assertTestFixture(stopPoolMount, "expected the mounted pool body");
       onTestFinished(stopPoolMount);
       return { rig, pool, poolFragment, stopPoolMount };
@@ -23043,6 +24541,7 @@ describe("EpicSessionController: a clean display held through the swap is releas
       await expectReleasedAtFirstSeed(rig);
       const stopComputerMount = returned.computerHandle.observeMountedBody?.(
         rig.artifactId,
+        "spec",
       );
       assertTestFixture(stopComputerMount, "expected the computer mount");
       onTestFinished(stopComputerMount);
@@ -23106,7 +24605,7 @@ describe("EpicSessionController: an acknowledged word settled by its chain posit
       readonly word: string | null;
       readonly publishedSeq: number | undefined;
     }[],
-  ): Promise<void> {
+  ): Promise<Y.Doc> {
     const sourceWorker = rig.spy.workers.at(0);
     assertTestFixture(sourceWorker, "expected the computer's worker");
     const fragment = rig.sourceHandle.store
@@ -23142,6 +24641,7 @@ describe("EpicSessionController: an acknowledged word settled by its chain posit
         0,
       ),
     );
+    return copy;
   }
 
   /**
@@ -23664,12 +25164,16 @@ describe("EpicSessionController: an acknowledged word settled by its chain posit
       ).toHaveLength(1);
     });
 
-    it("coalesces equal content on an independent writable seed without positions", async () => {
+    it("writes nothing on an independent writable seed without positions that records the word", async () => {
       const name = "positioned-none";
       const rig = await openRig(name, 1161);
-      await acknowledgeWords(rig, name, 1161, [
+      const confirmed = await acknowledgeWords(rig, name, 1161, [
         { word: null, publishedSeq: undefined },
       ]);
+      rig.spy.sessionRecords.set(
+        `${name}-computer-guid`,
+        Y.snapshot(confirmed),
+      );
       expect(archivedPositions(rig)).toEqual([null]);
       const {
         pool,
@@ -23689,8 +25193,6 @@ describe("EpicSessionController: an acknowledged word settled by its chain posit
         ),
       ).toEqual([PUBLISHED, "tk1", "other window"]);
       expectSuccessorBody(rig, pool, [PUBLISHED, "tk1", "other window"]);
-      // This seed was constructed independently by the host fixture; equal
-      // content is proof even though neither side supplied a sequence.
       await expectCarrySettled(rig);
     });
 
@@ -23722,12 +25224,16 @@ describe("EpicSessionController: an acknowledged word settled by its chain posit
       ).toHaveLength(1);
     });
 
-    it("coalesces equal content for an unpositioned acknowledgement on a positioned seed", async () => {
+    it("writes nothing for an unpositioned acknowledgement on a positioned seed that records the word", async () => {
       const name = "positioned-seed-only";
       const rig = await openRig(name, 1171);
-      await acknowledgeWords(rig, name, 1171, [
+      const confirmed = await acknowledgeWords(rig, name, 1171, [
         { word: null, publishedSeq: undefined },
       ]);
+      rig.spy.sessionRecords.set(
+        `${name}-computer-guid`,
+        Y.snapshot(confirmed),
+      );
       expect(archivedPositions(rig)).toEqual([null]);
       const {
         pool,
@@ -23738,8 +25244,6 @@ describe("EpicSessionController: an acknowledged word settled by its chain posit
         words: ["tk1", "other window"],
         publishedSeq: 99,
       });
-      // Independent but text-equal seed is an equality control, not receipt of
-      // the source's Yjs update; it requires no host write.
       expect(
         pool.firstLane.updates.filter((write) => write.docGuid === guid),
       ).toHaveLength(0);

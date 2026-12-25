@@ -13,11 +13,11 @@ import { TaskChatIndicatorScope } from "@/components/task-bots/task-panel/task-c
 import { ChatIndicatorFreshHostsContext } from "@/components/notifications/chat-indicator-fresh-hosts-context";
 import { ChatIndicatorHostScopes } from "@/components/notifications/chat-indicator-host-scopes";
 import { chatIndicatorHostScopes } from "@/lib/notifications/chat-indicator-scopes";
-import { useEpicStore } from "@/hooks/use-epic-store";
+import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import {
   useOpenTaskBots,
   useOpenTaskChatRows,
-  useOpenTaskFailed,
+  useOpenTaskFailedCount,
 } from "@/components/task-bots/task-panel/use-task-bots";
 import { useCompactRelativeTime, useSampledNow } from "@/lib/relative-time";
 import {
@@ -30,6 +30,7 @@ import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import type { HeaderTab } from "@/stores/tabs/types";
 import { useThreadReadStore } from "@/stores/task-bots/thread-read-store";
 import { TASK_ROW_STATE_WORD_CLASS } from "./side-strip-tokens";
+import { FLAGGED_FAILURE, type TaskFailures } from "./task-failures";
 import { FailedIcon } from "./task-list-row";
 import { useStripDiscoveryDemand } from "./use-strip-discovery-demand";
 
@@ -106,15 +107,15 @@ function BotLine(props: {
  * from (`TaskFailedRead`). It adds to the strip's own scope, which asks the
  * tabs' hosts: where a chat's host is its tab's, the two ask the same
  * question once. No row asks for itself. While the rows list live agents, it
- * registers both kinds of host for each of `tabs`' tasks, so a task's
- * archived agents are looked for on every host that could light them.
+ * registers each of `tabs`' tasks, so a task's archived agents are looked for
+ * on every host that could light them.
  */
 export function TaskListChatIndicatorScope(props: {
   readonly epicIds: ReadonlyArray<string>;
   readonly tabs: ReadonlyArray<HeaderTab>;
   readonly children: ReactNode;
 }): ReactNode {
-  useStripDiscoveryDemand(props.tabs, true);
+  useStripDiscoveryDemand(props.tabs);
   const chatEpicIds = useLiveChatEpicIdsForEpics(props.epicIds);
   const chatHostIds = useLiveChatHostIdsForEpics(props.epicIds);
   const scopes = useMemo(
@@ -141,22 +142,30 @@ export function TaskListChatIndicatorScope(props: {
 /**
  * Whether anything in a task shows an unread failure, for `children` to
  * draw. A task open in this window reads each of its chats as its Bots panel
- * does (`useOpenTaskFailed`), from the list's indicators
+ * does (`useOpenTaskFailedCount`), from the list's indicators
  * (`TaskListChatIndicatorScope`), which ask each chat's own host. Until that answer is known (its chat list
  * still arriving, or a host of its chats not yet answered) a `fallback` that
  * says Failed still shows, so an unread failure does not drop out while the
- * task opens. A task with no session gets `fallback`.
+ * task opens. A task with no session gets `fallback`. An open task counts its
+ * failed bots once its reading is settled; until then any failure, its own
+ * or the `fallback`, is a flag: one, saying "Failed", so the digit and its
+ * words always agree.
  */
 export function TaskFailedRead(props: {
   readonly taskId: string;
   readonly fallback: boolean;
-  readonly children: (failed: boolean) => ReactNode;
+  readonly children: (failed: TaskFailures | null) => ReactNode;
 }): ReactNode {
   const handle = useOpenTaskHandle(props.taskId);
-  if (handle === null) return props.children(props.fallback);
+  // The same two elements whether or not a session is open, so what
+  // `children` draws keeps its place, and its focus, when one arrives.
   return (
     <EpicSessionContext.Provider value={handle}>
-      <FailedRead taskId={props.taskId} fallback={props.fallback}>
+      <FailedRead
+        taskId={props.taskId}
+        open={handle !== null}
+        fallback={props.fallback}
+      >
         {props.children}
       </FailedRead>
     </EpicSessionContext.Provider>
@@ -165,12 +174,21 @@ export function TaskFailedRead(props: {
 
 function FailedRead(props: {
   readonly taskId: string;
+  /** A session is open for the task, which the hooks below read. */
+  readonly open: boolean;
   readonly fallback: boolean;
-  readonly children: (failed: boolean) => ReactNode;
+  readonly children: (failed: TaskFailures | null) => ReactNode;
 }): ReactNode {
-  const failed = useOpenTaskFailed(props.taskId);
+  const count = useOpenTaskFailedCount(props.taskId);
   const known = useOpenTaskFailureKnown();
-  return props.children(known ? failed : failed || props.fallback);
+  if (!props.open) {
+    return props.children(props.fallback ? FLAGGED_FAILURE : null);
+  }
+  // Unsettled, the count may still grow: it says only that something failed.
+  if (!known) {
+    return props.children(count > 0 || props.fallback ? FLAGGED_FAILURE : null);
+  }
+  return props.children(count > 0 ? { count, counted: true } : null);
 }
 
 /**
@@ -178,7 +196,10 @@ function FailedRead(props: {
  * is complete and every host its chats are served from has answered.
  */
 function useOpenTaskFailureKnown(): boolean {
-  const listed = useEpicStore((state) => state.chatRecordListAuthoritative);
+  const listed = useMaybeEpicStore(
+    (state) => state.chatRecordListAuthoritative,
+    false,
+  );
   const rows = useOpenTaskChatRows();
   const freshHosts = useContext(ChatIndicatorFreshHostsContext);
   if (!listed) return false;

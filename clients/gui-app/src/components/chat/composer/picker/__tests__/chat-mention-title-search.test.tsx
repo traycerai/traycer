@@ -49,6 +49,12 @@ import {
   type ComposerPickerStore,
 } from "../composer-picker-store";
 import { useMentionItems } from "../use-mention-items";
+import {
+  TEAM_ORPHAN,
+  TEAM_PARENT,
+  TEAM_RECORD_OWNER,
+  teamOrphanTaskState,
+} from "@/components/task-bots/task-panel/__tests__/team-orphan-fixture";
 
 const EPIC_ID = "epic-1";
 
@@ -284,7 +290,7 @@ function asked() {
 
 beforeEach(() => {
   vi.useFakeTimers();
-  negotiateListChatRecords(13);
+  negotiateListChatRecords(17);
   host = createTitleSearchHost();
   held.directoryPending = false;
   held.workspaceFetching = false;
@@ -391,7 +397,7 @@ describe("when the picker asks the host", () => {
     expect(pickerStore.getState().open).toBe(true);
   });
 
-  it.each([{ minor: 12 }, { minor: null }])(
+  it.each([{ minor: 16 }, { minor: null }])(
     "keeps the held rows and asks nothing of a host at minor $minor",
     async ({ minor }) => {
       if (minor === null) resetNegotiatedManifests();
@@ -629,7 +635,7 @@ describe("whose chat a match is", () => {
     expect(labels()).toEqual(["Alpha own"]);
   });
 
-  it("never offers the chat the box writes to, nor its own bot", async () => {
+  it("never offers the chat the box writes to, but offers its own bot", async () => {
     holdChats([
       heldChat("b-self", { title: "Alpha self bot" }),
       heldChat("t-self", {
@@ -655,7 +661,7 @@ describe("whose chat a match is", () => {
 
     await typeMention("alpha");
 
-    expect(labels()).toEqual(["Alpha other bot"]);
+    expect(labels()).toEqual(["Alpha self bot", "Alpha other bot"]);
   });
 });
 
@@ -1375,7 +1381,7 @@ describe("which chats a match is read against", () => {
     expect(labels()).toEqual(["Alpha new"]);
   });
 
-  it("leaves out the box's own bot when the held chats lack the box's chat and the answer shows both", async () => {
+  it("leaves out the box's chat when only the answer shows it", async () => {
     holdChats([heldChat("b-other", { title: "Alpha other bot" })]);
     host.rows = [
       chatRow({ chatId: "b-self", title: "Alpha self" }),
@@ -1392,27 +1398,7 @@ describe("which chats a match is read against", () => {
 
     await typeMention("alpha");
 
-    expect(labels()).toEqual(["Alpha other bot"]);
-  });
-
-  it("leaves out the bot the box's chat descends from when that chat is no thread", async () => {
-    holdChats([
-      heldChat("w-self", {
-        title: "Alpha self worker",
-        chatKind: "agent",
-        parentId: "b-top",
-      }),
-      heldChat("b-other", { title: "Alpha other bot", chatKind: "bot" }),
-    ]);
-    host.rows = [
-      chatRow({ chatId: "b-top", title: "Alpha top bot", chatKind: "bot" }),
-      chatRow({ chatId: "b-other", title: "Alpha other bot", chatKind: "bot" }),
-    ];
-    mountPicker("w-self");
-
-    await typeMention("alpha");
-
-    expect(labels()).toEqual(["Alpha other bot"]);
+    expect(labels()).toEqual(["Alpha self", "Alpha other bot"]);
   });
 
   it.each([
@@ -1602,28 +1588,6 @@ describe("what else reads the search", () => {
     expect(labels()).toEqual(["BackMentions", "Alpha threadAlpha bot"]);
   });
 
-  it("leaves out the box's bot that the held chats link to the box's chat, though the answer lacks that chat", async () => {
-    holdChats([
-      heldChat("b-self", { title: "Alpha self bot" }),
-      heldChat("t-self", {
-        title: "Beta self thread",
-        chatKind: "thread",
-        threadOf: "b-self",
-        parentId: "b-self",
-      }),
-      heldChat("b-other", { title: "Alpha other bot" }),
-    ]);
-    host.rows = [
-      chatRow({ chatId: "b-self", title: "Alpha self bot" }),
-      chatRow({ chatId: "b-other", title: "Alpha other bot" }),
-    ];
-    mountPicker("t-self");
-
-    await typeMention("alpha");
-
-    expect(labels()).toEqual(["Alpha other bot"]);
-  });
-
   it("shows the menu loading while the first answer is out, and the next page fetching while it is", async () => {
     const gate = Promise.withResolvers<PageReply>();
     host.script = () => ({ kind: "hold", promise: gate.promise });
@@ -1685,26 +1649,6 @@ describe("what else reads the search", () => {
     expect(redials.hostIds).toHaveLength(1);
   });
 
-  it("leaves out the box's bot that the answer shows and only the held chats link to the box's chat", async () => {
-    holdChats([
-      heldChat("t-self", {
-        title: "Beta self thread",
-        chatKind: "thread",
-        threadOf: "b-self",
-        parentId: "b-self",
-      }),
-    ]);
-    host.rows = [
-      chatRow({ chatId: "b-self", title: "Alpha self bot" }),
-      chatRow({ chatId: "b-other", title: "Alpha other bot" }),
-    ];
-    mountPicker("t-self");
-
-    await typeMention("alpha");
-
-    expect(labels()).toEqual(["Alpha other bot"]);
-  });
-
   it("ends an earlier hold with a fresh press, and a press that inserts starts none", async () => {
     host.pageSize = 1;
     host.rows = [
@@ -1748,7 +1692,7 @@ function retype(text: string): void {
 }
 
 describe("an id the box and the answer read differently", () => {
-  it("leaves out the bot of each reading of the box's chat", async () => {
+  it("leaves out the box's chat, which the answer places on another computer", async () => {
     holdChats([
       heldChat("bot-a", { title: "Alpha bot a" }),
       heldChat("shared", {
@@ -1776,7 +1720,7 @@ describe("an id the box and the answer read differently", () => {
 
     await typeMention("alpha");
 
-    expect(labels()).toEqual(["Alpha other"]);
+    expect(labels()).toEqual(["Alpha bot a", "Alpha bot b", "Alpha other"]);
   });
 });
 
@@ -1956,7 +1900,7 @@ describe("the workspace rows while the workspace read refetches", () => {
   };
 
   it("on a host that answers no title search, holds the earlier list inert until the new text's workspace answers", async () => {
-    negotiateListChatRecords(12);
+    negotiateListChatRecords(16);
     holdChats([heldChat("a-1", { title: "Alpha held" })]);
     await publishAlpha();
     expect(labels()).toEqual(["alpha.ts", "Alpha held"]);
@@ -2025,47 +1969,6 @@ describe("the workspace rows while the workspace read refetches", () => {
   });
 });
 
-describe("the box's bot where the held chats and the answer read ids differently", () => {
-  it("leaves out every bot the box's chat can belong to, and the chat itself", async () => {
-    holdChats([
-      heldChat("bot-a", { title: "Alpha bot a" }),
-      heldChat("t", {
-        title: "Alpha t",
-        hostId: TITLE_SEARCH_HOST_ID,
-        chatKind: "thread",
-        threadOf: "bot-a",
-        parentId: "bot-a",
-      }),
-      heldChat("w", {
-        title: "Alpha w",
-        hostId: "host-b",
-        chatKind: "agent",
-        parentId: "t",
-      }),
-      heldChat("b-other", { title: "Alpha other" }),
-    ]);
-    host.rows = [
-      chatRow({ chatId: "w", title: "Alpha w", chatKind: "bot" }),
-      chatRow({
-        chatId: "t",
-        title: "Alpha t",
-        originHostId: "host-b",
-        chatKind: "thread",
-        threadOf: "bot-b",
-        parentChatId: "bot-b",
-      }),
-      chatRow({ chatId: "bot-b", title: "Alpha bot b" }),
-      chatRow({ chatId: "bot-a", title: "Alpha bot a" }),
-      chatRow({ chatId: "b-other", title: "Alpha other" }),
-    ];
-    mountPicker("w");
-
-    await typeMention("alpha");
-
-    expect(labels()).toEqual(["Alpha other"]);
-  });
-});
-
 describe("a hold belongs to the key that ran the action", () => {
   it("still consumes the held Enter after a fresh Tab chose a match and closed the picker", async () => {
     host.rows = [chatRow({ chatId: "a-1", title: "Alpha one" })];
@@ -2110,7 +2013,7 @@ describe("a host that stops answering title searches mid-menu", () => {
 
     held.workspaceFetching = true;
     act(() => {
-      negotiateListChatRecords(12);
+      negotiateListChatRecords(16);
     });
     await settle();
 
@@ -2192,7 +2095,7 @@ describe("a menu opened again in the same editor", () => {
     });
     expect(pickerStore.getState().open).toBe(false);
     act(() => {
-      negotiateListChatRecords(12);
+      negotiateListChatRecords(16);
       editor.commands.clearContent();
     });
     await typeMention("alpha");
@@ -2215,7 +2118,7 @@ describe("a menu opened again in the same editor", () => {
   });
 
   it("offers a bot the task gained between two openings made in one step, on a host that answers no title search", async () => {
-    negotiateListChatRecords(12);
+    negotiateListChatRecords(16);
     roots = ["/repo"];
     held.workspaceLoading = true;
     mountPicker(null);
@@ -2365,7 +2268,7 @@ describe("two keys that each ran Show more matches", () => {
 
 describe("a recovery that refreshes the workspace on a host with no title search", () => {
   it("keeps the published list while one request is still refetching, then lists the new rows", async () => {
-    negotiateListChatRecords(12);
+    negotiateListChatRecords(16);
     roots = ["/repo"];
     held.workspaceRows = [fileRow("beta-old.ts")];
     mountPicker(null);
@@ -2394,5 +2297,66 @@ describe("a recovery that refreshes the workspace on a host with no title search
     });
 
     expect(insertedMentionPaths()).toEqual(["beta-new.ts"]);
+  });
+});
+
+describe("a Team bot the host's search gives no role, on the Bots step", () => {
+  const BACK = "BackMentions";
+
+  async function inBotsStep(
+    text: string,
+    settled: boolean,
+    namedKind: "bot" | undefined,
+  ): Promise<void> {
+    holdChats([]);
+    held.handle?.store.setState(
+      teamOrphanTaskState({
+        chats: [heldChat("b-held", { title: "Alpha bot held" })],
+        hostId: TITLE_SEARCH_HOST_ID,
+        title: "Alpha team",
+        settled,
+      }),
+    );
+    host.rows = [
+      chatRow({ chatId: "b-held", title: "Alpha bot held" }),
+      chatRow({
+        chatId: TEAM_ORPHAN,
+        title: "Alpha team",
+        ownerUserId: TEAM_RECORD_OWNER,
+        parentChatId: TEAM_PARENT,
+        parentKind: "none",
+        chatKind: namedKind,
+      }),
+    ];
+    mountPicker(null);
+    editor.commands.insertContent("@");
+    await advance(100);
+    await enterStep("bots");
+    editor.commands.insertContent(text);
+    await settle();
+  }
+
+  it("is matched by its title beside the host's matches, once", async () => {
+    await inBotsStep("alpha", true, undefined);
+
+    expect(labels()).toEqual([BACK, "Alpha bot held", "Alpha team"]);
+  });
+
+  it("is left out of a search its title does not contain", async () => {
+    await inBotsStep("held", true, undefined);
+
+    expect(labels()).toEqual([BACK, "Alpha bot held"]);
+  });
+
+  it("is not added before the task's census settles", async () => {
+    await inBotsStep("alpha", false, undefined);
+
+    expect(labels()).toEqual([BACK, "Alpha bot held"]);
+  });
+
+  it("is listed once when the host's answer now names it a bot", async () => {
+    await inBotsStep("alpha", true, "bot");
+
+    expect(labels()).toEqual([BACK, "Alpha bot held", "Alpha team"]);
   });
 });

@@ -10,6 +10,7 @@ import type {
   SandboxCancelWakeFetchResult,
   SandboxControlFailure,
   SandboxCreateFetchResult,
+  SandboxDestroyGuard,
   SandboxFetchResult,
   SandboxListFetchResult,
   SandboxVerbFetchResult,
@@ -34,7 +35,8 @@ type OpenSandboxAutomation = (
 ) => Promise<SandboxAutomationOpenFetchResult>;
 type DestroySandbox = (
   sandboxId: string,
-  onlyIfIdle: boolean,
+  onlyIfIdle: SandboxDestroyGuard,
+  answerOnceRecorded: boolean | void,
 ) => Promise<SandboxVerbFetchResult>;
 type PatchSandbox = (
   sandboxId: string,
@@ -85,6 +87,8 @@ export interface FakeSandboxBinding {
     /** No computer of this machine's own: whether one is unavailable reads it. */
     readonly getLocalHostId: () => string | null;
     readonly onChange: () => { readonly dispose: () => void };
+    readonly isRefreshing: () => boolean;
+    readonly onRefreshStateChange: () => { readonly dispose: () => void };
   };
 }
 
@@ -163,6 +167,8 @@ export function createFakeSandboxBinding(): FakeSandboxBinding {
       ),
       getLocalHostId: () => null,
       onChange: () => ({ dispose: () => undefined }),
+      isRefreshing: () => false,
+      onRefreshStateChange: () => ({ dispose: () => undefined }),
     },
   };
 }

@@ -9,7 +9,6 @@ import {
   type MobileStripForm,
 } from "@/components/layout/tabs/mobile-strip-form-context";
 import { TaskListChatIndicatorScope } from "@/components/layout/tabs/side-strip/task-summary-bots";
-import { useStripDiscoveryDemand } from "@/components/layout/tabs/side-strip/use-strip-discovery-demand";
 import {
   HOST_A,
   HOST_B,
@@ -116,23 +115,13 @@ function Reads(): ReactNode {
   return null;
 }
 
-/** The phone strip's rows register the tabs' hosts only. */
-function PhoneRows(): ReactNode {
-  useStripDiscoveryDemand(TABS, false);
-  return <Reads />;
-}
-
-function Strip(props: { readonly form: Form }): ReactNode {
+function Strip(): ReactNode {
   const indicators = useHeaderTabIndicators(TABS);
   return (
     <TabStripIndicatorScope indicators={indicators}>
-      {props.form === "phone" ? (
-        <PhoneRows />
-      ) : (
-        <TaskListChatIndicatorScope epicIds={[DISCOVERY_EPIC]} tabs={TABS}>
-          <Reads />
-        </TaskListChatIndicatorScope>
-      )}
+      <TaskListChatIndicatorScope epicIds={[DISCOVERY_EPIC]} tabs={TABS}>
+        <Reads />
+      </TaskListChatIndicatorScope>
     </TabStripIndicatorScope>
   );
 }
@@ -179,7 +168,7 @@ function mountStrip(
       >
         <EpicSessionContext.Provider value={ready.session}>
           <MobileStripFormContext.Provider value={MOBILE_FORM[form]}>
-            <Strip form={form} />
+            <Strip />
           </MobileStripFormContext.Provider>
         </EpicSessionContext.Provider>
       </EpicSessionHostClientContext.Provider>
@@ -206,20 +195,9 @@ afterEach(() => {
 });
 
 describe("an archived worker's unread failure in the Activity strip under unarchived coverage", () => {
-  it.each<{
-    readonly form: Form;
-    readonly asked: readonly string[];
-    readonly taskHostsReads: readonly string[];
-  }>([
-    { form: "phone", asked: [HOST_A], taskHostsReads: [] },
-    {
-      form: "desktop",
-      asked: [HOST_C, HOST_A, HOST_B],
-      taskHostsReads: [DISCOVERY_EPIC],
-    },
-  ])(
-    "$form strip: the host names the archived worker, it is read once, and the strip lists it as failed",
-    async ({ form, asked, taskHostsReads }) => {
+  it.each<Form>(["phone", "desktop"])(
+    "%s strip: every computer the task is on is asked, the one that holds the archived worker names it, it is read once, and the strip lists it as failed",
+    async (form) => {
       taskIndicatorChatsHosts.answers.set(HOST_A, () => ({
         kind: "chats",
         chatIds: [ARCHIVED],
@@ -238,8 +216,8 @@ describe("an archived worker's unread failure in the Activity strip under unarch
         [
           ...new Set(taskIndicatorChatsHosts.requests.map((r) => r.hostId)),
         ].sort(),
-      ).toEqual([...asked].sort());
-      expect(ready.lookup.taskHostsRequests).toEqual(taskHostsReads);
+      ).toEqual([HOST_A, HOST_B, HOST_C].sort());
+      expect(ready.lookup.taskHostsRequests).toEqual([DISCOVERY_EPIC]);
       expect(current().group?.disclosure).not.toBeNull();
     },
   );
@@ -299,7 +277,7 @@ describe("an archived worker's unread failure in the Activity strip under unarch
         >
           <EpicSessionContext.Provider value={ready.session}>
             <MobileStripFormContext.Provider value="expanded">
-              <Strip form="phone" />
+              <Strip />
             </MobileStripFormContext.Provider>
           </EpicSessionContext.Provider>
         </EpicSessionHostClientContext.Provider>

@@ -16,6 +16,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   act,
   cleanup,
+  createEvent,
   fireEvent,
   render,
   screen,
@@ -43,11 +44,15 @@ import {
 import {
   SIDEBAR_NODE_DND_TYPE,
   readComposerAttachmentDropTargetData,
+  type ChatNameJump,
   type ComposerAttachmentDropTargetData,
   type EpicCanvasDragSourceData,
   type EpicCanvasSidebarNodeDragData,
 } from "@/components/epic-canvas/dnd/dnd";
+import { dragWithMouse } from "@/components/epic-canvas/dnd/__tests__/drag-gesture-test-support";
+import { DragSurface } from "@/components/epic-canvas/dnd/__tests__/drag-surface-test-support";
 import { useEpicDndStore } from "@/components/epic-canvas/dnd/dnd-store";
+import { LONG_PRESS_MS } from "@/components/epic-canvas/sidebar/use-row-menu-press";
 import { readActiveDragSource } from "@/components/epic-canvas/dnd/root-dnd-collision";
 import { RootDndProvider } from "@/components/epic-canvas/dnd/root-dnd-provider";
 import {
@@ -55,14 +60,25 @@ import {
   coolAllEpics,
   warmEpic,
 } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
+import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
 import {
   __getOpenEpicRegistryForTests,
   EpicSessionContext,
   handleHostIds,
 } from "@/lib/registries/epic-session-registry";
 import type { ChatMigrationResult } from "@/stores/epics/open-epic/runtime/chat-migration-slice";
+import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 import type { TaskChatRow } from "../task-bots-model";
-import { useTaskPanelChatDrag } from "../use-task-panel-chat-drag";
+import {
+  useTaskChatNameDrag,
+  useTaskPanelChatDrag,
+} from "../use-task-panel-chat-drag";
+
+const touch = vi.hoisted(() => ({ pointer: false }));
+
+vi.mock("@/hooks/ui/use-coarse-pointer", () => ({
+  useCoarsePointer: () => touch.pointer,
+}));
 
 const EPIC_ID = "epic-panel-drag";
 const VIEW_TAB_ID = "view-1";
@@ -80,6 +96,7 @@ function taskChatRow(
     id,
     title,
     parentId: null,
+    parentKind: "none",
     threadOf,
     chatKind: threadOf === null ? "bot" : "thread",
     appearance: undefined,
@@ -101,6 +118,7 @@ afterEach(() => {
   cleanup();
   coolAllEpics();
   messageBoxHostId = HOST_ID;
+  touch.pointer = false;
   useEpicDndStore.getState().dragEnded();
 });
 
@@ -242,7 +260,11 @@ function Row(props: {
     props.rowKind === "bot"
       ? powers !== "set-aside" && !props.chat.pendingMove
       : powers !== "set-aside";
-  const { setNodeRef: dragRef, onPointerDown } = useTaskPanelChatDrag({
+  const {
+    setNodeRef: dragRef,
+    onPointerDown,
+    onTouchStart,
+  } = useTaskPanelChatDrag({
     epicId: EPIC_ID,
     viewTabId: VIEW_TAB_ID,
     sessionHostId: HOST_ID,
@@ -254,6 +276,7 @@ function Row(props: {
     <button
       ref={dragRef}
       onPointerDown={onPointerDown}
+      onTouchStart={onTouchStart}
       type="button"
       data-testid={`row-${props.chat.id}`}
     >
@@ -289,6 +312,7 @@ function MessageBox(): ReactNode {
       viewTabId={VIEW_TAB_ID}
       hostId={messageBoxHostId}
       chatId={null}
+      mentionRoots={[]}
       editorRef={editorRef}
     >
       <div data-testid="message-box">
@@ -334,7 +358,7 @@ function messageBoxElement(): HTMLElement {
 }
 
 /** Presses a row and moves past the activation distance. */
-function startDrag(chatId: string): void {
+function startDrag(chatId: string, pointerType: "mouse" | "pen"): void {
   messageBoxElement();
   const row = screen.getByTestId(`row-${chatId}`);
   act(() => {
@@ -342,6 +366,7 @@ function startDrag(chatId: string): void {
       pointerId: 1,
       isPrimary: true,
       button: 0,
+      pointerType,
       clientX: 10,
       clientY: 10,
     });
@@ -384,7 +409,7 @@ describe("a task panel row dragged to a message box", () => {
     outcome: "done",
     reason: null,
     kindlessAreUpdating: false,
-    exemptChatIds: [],
+    chatCreateReadiness: "ready",
     uncheckedChatIds: [],
     setAsideChatIds: [],
     counts: { labelled: 0, unchecked: 0, setAside: 0, waiting: 0 },
@@ -427,7 +452,7 @@ describe("a task panel row dragged to a message box", () => {
         }));
       });
 
-      startDrag(BOT_ID);
+      startDrag(BOT_ID, "mouse");
       await moveOverMessageBox();
 
       expect(screen.getByTestId("drag-overlay-marker").textContent).toContain(
@@ -437,6 +462,8 @@ describe("a task panel row dragged to a message box", () => {
         kind: SIDEBAR_NODE_DND_TYPE,
         nodeId: BOT_ID,
         chatRow: true,
+        rowKind: "bot",
+        title: null,
         mentionOnly,
       });
       release();
@@ -448,7 +475,7 @@ describe("a task panel row dragged to a message box", () => {
 
   it("mentions the row's chat, with the drag overlay up while it moves", async () => {
     const { editor } = await renderHarness();
-    startDrag(BOT_ID);
+    startDrag(BOT_ID, "mouse");
     await moveOverMessageBox();
     expect(screen.getByTestId("drag-overlay-marker").textContent).toContain(
       "Builder",
@@ -462,11 +489,13 @@ describe("a task panel row dragged to a message box", () => {
 
   it("uses the payload kept from drag start once the row unmounts mid-drag (archived)", async () => {
     const { editor, controls } = await renderHarness();
-    startDrag(THREAD_ID);
+    startDrag(THREAD_ID, "mouse");
     expect(keptSourceForLastActive()).toMatchObject({
       kind: SIDEBAR_NODE_DND_TYPE,
       nodeId: THREAD_ID,
       chatRow: true,
+      rowKind: "thread",
+      title: null,
       mentionOnly: false,
     });
     act(() => {
@@ -485,12 +514,14 @@ describe("a task panel row dragged to a message box", () => {
   it("mentions a bot dropped on a message box on another host", async () => {
     messageBoxHostId = "host-2";
     const { editor } = await renderHarness();
-    startDrag(BOT_ID);
+    startDrag(BOT_ID, "mouse");
     expect(keptSourceForLastActive()).toMatchObject({
       kind: SIDEBAR_NODE_DND_TYPE,
       hostId: HOST_ID,
       nodeId: BOT_ID,
       chatRow: true,
+      rowKind: "bot",
+      title: null,
       mentionOnly: false,
     });
 
@@ -504,11 +535,13 @@ describe("a task panel row dragged to a message box", () => {
 
   it("clears the kept payload on cancel, and a second drag carries its own", async () => {
     const { editor, controls } = await renderHarness();
-    startDrag(BOT_ID);
+    startDrag(BOT_ID, "mouse");
     expect(keptSourceForLastActive()).toMatchObject({
       kind: SIDEBAR_NODE_DND_TYPE,
       nodeId: BOT_ID,
       chatRow: true,
+      rowKind: "bot",
+      title: null,
       mentionOnly: false,
     });
     act(() => {
@@ -519,11 +552,13 @@ describe("a task panel row dragged to a message box", () => {
       fireEvent.pointerUp(document, { pointerId: 1, clientX: 30, clientY: 10 });
     });
 
-    startDrag(THREAD_ID);
+    startDrag(THREAD_ID, "mouse");
     expect(keptSourceForLastActive()).toMatchObject({
       kind: SIDEBAR_NODE_DND_TYPE,
       nodeId: THREAD_ID,
       chatRow: true,
+      rowKind: "thread",
+      title: null,
       mentionOnly: false,
     });
     act(() => {
@@ -538,15 +573,66 @@ describe("a task panel row dragged to a message box", () => {
 
   it("clears the kept payload when the provider unmounts mid-drag", async () => {
     await renderHarness();
-    startDrag(BOT_ID);
+    startDrag(BOT_ID, "mouse");
     expect(keptSourceForLastActive()).toMatchObject({
       kind: SIDEBAR_NODE_DND_TYPE,
       nodeId: BOT_ID,
       chatRow: true,
+      rowKind: "bot",
+      title: null,
       mentionOnly: false,
     });
     cleanup();
     expect(keptSourceForLastActive()).toBeNull();
+  });
+});
+
+describe("a task panel row on a touch-primary device", () => {
+  afterEach(() => vi.useRealTimers());
+
+  it("starts no drag for a pen's press and move, which is the list's scroll", async () => {
+    touch.pointer = true;
+    await renderHarness();
+
+    startDrag(BOT_ID, "pen");
+
+    expect(screen.queryByTestId("drag-overlay-marker")).toBeNull();
+  });
+
+  it("drags on a mouse's press", async () => {
+    touch.pointer = true;
+    await renderHarness();
+
+    startDrag(BOT_ID, "mouse");
+
+    expect(screen.getByTestId("drag-overlay-marker").textContent).toContain(
+      "Builder",
+    );
+    release();
+  });
+
+  it("drags once a finger has held it", async () => {
+    touch.pointer = true;
+    await renderHarness();
+    const row = screen.getByTestId(`row-${BOT_ID}`);
+    const finger = { identifier: 1, target: row, clientX: 10, clientY: 10 };
+    const press = createEvent.touchStart(row);
+    // jsdom builds a plain array from the init's touches, without `TouchList.item`.
+    Object.defineProperty(press, "touches", {
+      value: Object.assign([finger], { item: () => finger }),
+    });
+    vi.useFakeTimers();
+
+    fireEvent(row, press);
+    act(() => {
+      vi.advanceTimersByTime(LONG_PRESS_MS);
+    });
+
+    expect(screen.getByTestId("drag-overlay-marker").textContent).toContain(
+      "Builder",
+    );
+    fireEvent.touchEnd(row, { touches: [], changedTouches: [finger] });
+    vi.runOnlyPendingTimers();
   });
 });
 
@@ -563,6 +649,8 @@ describe("the message box's drop zone", () => {
       nodeId: BOT_ID,
       ownerUserId: OWNER_ID,
       chatRow: true,
+      rowKind: "bot",
+      title: null,
       mentionOnly: true,
     };
     const fromAnotherTab = { ...fromHere, viewTabId: "view-2" };
@@ -598,3 +686,199 @@ function rect(left: number, top: number, right: number, bottom: number) {
 function emptyContent(): JsonContent {
   return { type: "doc", content: [{ type: "paragraph" }] };
 }
+
+const SESSION_HOST_ID = "session-host";
+const UNHOSTED_ID = "unhosted-1";
+const MOVING_ID = "moving-1";
+const CHILD_ID = "child-1";
+const PARENT_ID = "parent-1";
+
+type NameDrag = Parameters<typeof useTaskChatNameDrag>[0];
+
+const NAMED_BOT: NameDrag = { chatId: BOT_ID, hostId: HOST_ID, jump: null };
+
+function DraggableName(props: NameDrag): ReactNode {
+  const { setNodeRef, onPointerDown, cursorClass } = useTaskChatNameDrag(props);
+  return (
+    <button
+      type="button"
+      ref={setNodeRef}
+      onPointerDown={onPointerDown}
+      className={cursorClass ?? undefined}
+    >
+      name
+    </button>
+  );
+}
+
+/**
+ * A name in a view tab of an open task, which holds a bot, a chat no computer
+ * is recorded for, one still being moved and one whose parent is not here.
+ */
+function renderName(drag: NameDrag, viewTabId: string | null) {
+  const chat = (id: string, overrides: Parameters<typeof chatProjection>[1]) =>
+    chatProjection(id, { hostId: HOST_ID, userId: OWNER_ID, ...overrides });
+  warmEpic(EPIC_ID, [
+    chat(BOT_ID, {}),
+    chat(UNHOSTED_ID, { hostId: null }),
+    chat(MOVING_ID, { pendingMove: true }),
+    chat(CHILD_ID, { parentId: PARENT_ID }),
+  ]);
+  const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+  if (handle === null) throw new Error(`${EPIC_ID} is not warm`);
+  handleHostIds.set(handle, SESSION_HOST_ID);
+  const onDrag = vi.fn<(source: EpicCanvasDragSourceData | null) => void>();
+  render(
+    <DragSurface onDrag={onDrag}>
+      <EpicSessionContext value={handle}>
+        <EpicViewTabContext value={viewTabId}>
+          <DraggableName {...drag} />
+        </EpicViewTabContext>
+      </EpicSessionContext>
+    </DragSurface>,
+  );
+  return {
+    handle,
+    onDrag,
+    name: screen.getByRole("button", { name: "name" }),
+  };
+}
+
+function carried(
+  nodeId: string,
+  hostId: string,
+  jump: ChatNameJump | null,
+): EpicCanvasSidebarNodeDragData {
+  return {
+    kind: SIDEBAR_NODE_DND_TYPE,
+    epicId: EPIC_ID,
+    viewTabId: VIEW_TAB_ID,
+    hostId,
+    nodeId,
+    ownerUserId: OWNER_ID,
+    chatRow: true,
+    mentionOnly: false,
+    rowKind: null,
+    title: null,
+    jump: jump ?? undefined,
+  };
+}
+
+describe("a chat's name as a drag source", () => {
+  const AT_A_MESSAGE: ChatNameJump = { kind: "message", messageId: "m-1" };
+  const AT_A_RECEIPT: ChatNameJump = { kind: "receipt", messageId: "m-2" };
+
+  it.each([
+    { click: "that only opens it", hostId: HOST_ID, jump: null },
+    { click: "from a name that says no computer", hostId: null, jump: null },
+    { click: "that goes to a message", hostId: HOST_ID, jump: AT_A_MESSAGE },
+    { click: "that goes to a receipt", hostId: HOST_ID, jump: AT_A_RECEIPT },
+  ])("carries the chat of a click $click", ({ hostId, jump }) => {
+    const { onDrag, name } = renderName(
+      { ...NAMED_BOT, hostId, jump },
+      VIEW_TAB_ID,
+    );
+    expect(name.classList).toContain("cursor-grab");
+
+    dragWithMouse(name, document.body);
+
+    expect(onDrag.mock.calls).toEqual([[carried(BOT_ID, HOST_ID, jump)]]);
+  });
+
+  it("takes the task's computer for a chat with none recorded", () => {
+    const { onDrag, name } = renderName(
+      { ...NAMED_BOT, chatId: UNHOSTED_ID, hostId: null },
+      VIEW_TAB_ID,
+    );
+
+    dragWithMouse(name, document.body);
+
+    expect(onDrag.mock.calls).toEqual([
+      [carried(UNHOSTED_ID, SESSION_HOST_ID, null)],
+    ]);
+  });
+
+  it.each([
+    {
+      when: "the name stands for no chat",
+      drag: { ...NAMED_BOT, chatId: null },
+      viewTabId: VIEW_TAB_ID,
+      coarse: false,
+    },
+    {
+      when: "the task holds no such chat",
+      drag: { ...NAMED_BOT, chatId: "someone-elses" },
+      viewTabId: VIEW_TAB_ID,
+      coarse: false,
+    },
+    {
+      when: "the chat is on another computer than the name says",
+      drag: { ...NAMED_BOT, hostId: "another-host" },
+      viewTabId: VIEW_TAB_ID,
+      coarse: false,
+    },
+    {
+      when: "there is no view tab",
+      drag: NAMED_BOT,
+      viewTabId: null,
+      coarse: false,
+    },
+    {
+      when: "the pointer is touch",
+      drag: NAMED_BOT,
+      viewTabId: VIEW_TAB_ID,
+      coarse: true,
+    },
+  ])(
+    "offers no drag and no grab cursor when $when",
+    ({ drag, viewTabId, coarse }) => {
+      touch.pointer = coarse;
+      const { onDrag, name } = renderName(drag, viewTabId);
+
+      dragWithMouse(name, document.body);
+
+      expect(onDrag).not.toHaveBeenCalled();
+      expect(name.classList).not.toContain("cursor-grab");
+    },
+  );
+
+  it.each([
+    {
+      chat: "a chat still being moved",
+      chatId: MOVING_ID,
+      settle: (state: OpenEpicState) => ({
+        ...state.chats,
+        byId: {
+          ...state.chats.byId,
+          [MOVING_ID]: { ...state.chats.byId[MOVING_ID], pendingMove: false },
+        },
+      }),
+    },
+    {
+      chat: "a chat whose parent has not arrived",
+      chatId: CHILD_ID,
+      settle: (state: OpenEpicState) => ({
+        allIds: [...state.chats.allIds, PARENT_ID],
+        byId: {
+          ...state.chats.byId,
+          [PARENT_ID]: chatProjection(PARENT_ID, { userId: OWNER_ID }),
+        },
+      }),
+    },
+  ])("drags $chat only once it would open", ({ chatId, settle }) => {
+    const { handle, onDrag, name } = renderName(
+      { ...NAMED_BOT, chatId },
+      VIEW_TAB_ID,
+    );
+    dragWithMouse(name, document.body);
+    expect(onDrag).not.toHaveBeenCalled();
+    expect(name.classList).not.toContain("cursor-grab");
+
+    act(() => {
+      handle.store.setState((state) => ({ chats: settle(state) }));
+    });
+    dragWithMouse(name, document.body);
+
+    expect(onDrag.mock.calls).toEqual([[carried(chatId, HOST_ID, null)]]);
+  });
+});

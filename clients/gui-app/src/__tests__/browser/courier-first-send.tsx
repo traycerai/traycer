@@ -1,6 +1,6 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import {
   createMemoryHistory,
   createRootRoute,
@@ -53,15 +53,16 @@ import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { ThemeProvider } from "@/providers/theme-provider";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
-import type { EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import {
   registerInitialChatHandoff,
   useInitialChatHandoffStore,
 } from "@/stores/epics/initial-chat-handoff-store";
-import { startNewBotInView } from "@/stores/courier/courier-detailed-view-store";
+import { setDefaultDetailedView } from "@/stores/courier/courier-detailed-view-store";
+import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import "@/lib/theme-applier";
 import "@/index.css";
+import { createPageQueryClient } from "./page-query-client";
 
 /**
  * A BOT CHAT'S FIRST SEND, in real Chrome.
@@ -79,7 +80,7 @@ import "@/index.css";
  * - `?start=full`: snapshot sent immediately with overflowing exchanges;
  *   `appendExchange()` adds another exchange.
  * - `?handoff=1`: the first message is the one Send saved.
- * - `?view=detailed`: Send started the chat in Detailed view.
+ * - `?view=detailed`: this device's default view is Detailed.
  * - `?surface=1` (with `handoff=1`, `order=chat-first`): the chat is drawn by
  *   the stable surface host from the press, as the create is sent;
  *   `acknowledgeCreate()` does what the create's acknowledgement does, and
@@ -270,6 +271,9 @@ function sendSnapshot(callbacks: ChatStreamCallbacks, running: boolean): void {
         pinnedUserProviderHandle: null,
       },
       access: { role: "owner", ownerUserId: OWNER_ID, canAct: true },
+      chatRole: { kind: "bot" },
+      accessVerdict: { kind: "allowed" },
+      publication: { kind: "published" },
       queue: { status: "idle", items: [] },
       runStatus: running ? "running" : "idle",
       turnInProgress: running,
@@ -325,6 +329,7 @@ __setChatStreamClientFactoryForTests((_epicId, _chatId, callbacks) => {
     sendAction: () => undefined,
     sameTurnSteeringProtocolSupported: () => true,
     queuedWorktreeIntentProtocolSupported: () => true,
+    accessPublicationProtocolSupported: () => true,
     draftBlobBridgeSupported: () => false,
     requestTranscriptRange: () => undefined,
     requestResnapshot: () => undefined,
@@ -333,28 +338,19 @@ __setChatStreamClientFactoryForTests((_epicId, _chatId, callbacks) => {
   };
 });
 
-const noopEpicStreamClientFactory: EpicStreamClientFactory = () => ({
-  applyUpdate: () => undefined,
-  awareness: () => undefined,
-  applyArtifactRoomUpdate: () => undefined,
-  artifactRoomAwareness: () => undefined,
-  retryMigration: () => undefined,
-  close: () => undefined,
-});
-
 const SESSION = openStoreForTest({
   epicId: EPIC_ID,
   userId: OWNER_ID,
-  factories: {
-    streamClientFactory: noopEpicStreamClientFactory,
-    laneSelection: null,
-  },
+  factories: silentLaneFactories(),
   writeCommand: null,
 });
 handleHostIds.set(SESSION, HOST_ID);
 getOpenEpicRegistry().acquire(EPIC_ID, () => SESSION);
 
-const BOT_KIND = { chatKind: "bot" } as const;
+const BOT_KIND = {
+  chatKind: "bot",
+  oldHistory: { version: 1, state: "new" },
+} as const;
 
 function applyBotRecord(): void {
   const record = {
@@ -376,6 +372,7 @@ function applyBotRecord(): void {
     head: null,
     evicted: false,
     pendingMove: false,
+    ownerEpoch: 0,
   };
   SESSION.store.getState().applyChatRecords([{ ...record, ...BOT_KIND }], null);
 }
@@ -393,10 +390,9 @@ function acknowledgeCreate(): void {
   }
 }
 
-// `?handoff=1`: the first message is the one Send saved at the press, with
-// the view Send started the chat in.
+// `?handoff=1`: the first message is the one Send saved at the press.
 if (HANDOFF) {
-  startNewBotInView(CHAT_ID, PARAMS.get("view") === "detailed");
+  setDefaultDetailedView(PARAMS.get("view") === "detailed");
   registerInitialChatHandoff({
     ...HANDOFF_SCOPE,
     chatId: CHAT_ID,
@@ -445,9 +441,7 @@ const MODEL = guiAgentModelOptionSchema.parse({
   metadata: {},
 });
 
-const queryClient = new QueryClient({
-  defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
-});
+const queryClient = createPageQueryClient();
 
 // The folders Send seeds into the task's binding listing at dispatch.
 if (HANDOFF) {

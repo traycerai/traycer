@@ -9,6 +9,7 @@ import type { HostBusyBreakdown } from "@traycer/protocol/host/status/index";
 import { busyWorkPhrase } from "@/components/host/host-restart-copy";
 import { deriveUpdateAffordance } from "@/components/settings/panels/my-hosts-model";
 import { HOST_UPDATE_PENDING_LABEL } from "@/lib/host/version-skew-copy";
+import type { HostRowVersionFacts } from "@/components/settings/hosts/hosts-page-model";
 
 /**
  * The auto-update policy switch.
@@ -43,12 +44,43 @@ export function HostAutoUpdateRow(props: {
    * change it.
    */
   readonly writable: boolean;
+  /**
+   * The Hosts page's update facts for this host, from its environment host
+   * list record, which every update answer writes in its own turn: the
+   * switch, the version line and the pending tag all read them. `null` reads
+   * the registry item instead.
+   */
+  readonly facts: HostRowVersionFacts | null;
   /** Row chrome is the caller's, since the two rows now sit in different boxes. */
   readonly className: string;
 }): ReactNode {
-  const { item, mutation } = props;
-  const isAuto = item.updatePolicy === "auto";
-  const updatePending = item.status.updateState === "pending";
+  const { item, mutation, facts } = props;
+  const isAuto =
+    facts === null ? item.updatePolicy === "auto" : facts.autoUpdate;
+  const updateAsked =
+    facts === null ? item.status.updateState === "pending" : facts.updateAsked;
+  const line = facts === null ? null : facts.line;
+  const installed = facts?.currentVersion ?? item.status.appVersion;
+  let status: ReactNode = null;
+  if (line !== null) {
+    status = (
+      <span
+        className="text-ui-xs text-muted-foreground"
+        data-testid={`host-update-line-${item.hostId}`}
+      >
+        {line}
+      </span>
+    );
+  } else if (updateAsked) {
+    status = (
+      <span
+        className="shrink-0 rounded-sm border border-warning/30 bg-warning/10 px-1.5 py-px text-ui-xs text-warning-foreground"
+        data-testid={`host-update-pill-${item.hostId}`}
+      >
+        {HOST_UPDATE_PENDING_LABEL}
+      </span>
+    );
+  }
 
   return (
     <div
@@ -70,8 +102,14 @@ export function HostAutoUpdateRow(props: {
         aria-label={isAuto ? "Turn off auto-update" : "Turn on auto-update"}
         data-testid={`host-auto-update-${item.hostId}`}
       />
-      <div className="min-w-0 flex-1">
-        <p className="text-ui-sm font-medium text-foreground">Auto-update</p>
+      {/* The basis is the least room the text takes beside the badge: with
+          less, the badge wraps under it. It is 12rem, or whatever is left
+          beside the switch and the gap (2.75rem) when that is less, so the
+          text never pushes the switch off its line. */}
+      <div className="min-w-0 grow basis-[min(12rem,100%_-_2.75rem)]">
+        <p className="text-ui-sm font-medium text-foreground">
+          {facts === null ? "Auto-update" : "Update automatically"}
+        </p>
         {/* ONE sentence, both vantages. This used to fork on `isLocalHost`,
               saying "Installs new versions when no sessions are running."
               locally — which was fiction. The pin is applied by the HOST's own
@@ -94,14 +132,17 @@ export function HostAutoUpdateRow(props: {
               surprise. */}
         <HostUpdateCheckInLine />
       </div>
-      {updatePending ? (
-        <span
-          className="shrink-0 rounded-sm border border-warning/30 bg-warning/10 px-1.5 py-px text-ui-xs text-warning-foreground"
-          data-testid={`host-update-pill-${item.hostId}`}
+      {facts !== null && installed !== null ? (
+        <div
+          className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 rounded-full border border-border/60 bg-foreground/5 px-2.5 py-1 text-ui-xs"
+          data-testid={`host-version-pill-${item.hostId}`}
         >
-          {HOST_UPDATE_PENDING_LABEL}
-        </span>
-      ) : null}
+          <span className="font-medium text-foreground tabular-nums">{`Traycer ${installed}`}</span>
+          {status}
+        </div>
+      ) : (
+        status
+      )}
     </div>
   );
 }

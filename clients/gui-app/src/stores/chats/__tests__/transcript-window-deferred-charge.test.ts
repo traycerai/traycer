@@ -12,8 +12,12 @@ import {
   emptyTranscriptWindow,
   settleWindowBytes,
   streamWindowMessage,
+  transcriptWindowChargedBytes,
+  transcriptWindowProtectedEstimatedBytes,
   updateWindowMessage,
 } from "@/stores/chats/transcript-window";
+
+import { turnEvent } from "./range-record-fixtures";
 
 import type {
   OpenChatEvent,
@@ -149,5 +153,33 @@ describe("the live term of hydratedBytes", () => {
     // affordable only because a streaming row cannot move it. Charging the
     // live term here would put `settleWindowBytes` back on the per-token path.
     expect(next.hydratedBytes).toBe(before);
+  });
+
+  it("reuses live record sizes until a rewrite replaces the message", () => {
+    const original = userMessage("live", 1);
+    const liveEvent = turnEvent("live-event", "turn-1");
+    const window = appendLiveRecords(emptyTranscriptWindow(), {
+      messages: [original],
+      events: [liveEvent],
+    });
+    const rewritten = messageWithText(original, "héllo 🙂 日本語");
+    const expected = recordByteLength(rewritten) + recordByteLength(liveEvent);
+    vi.mocked(recordByteLength).mockClear();
+
+    expect(transcriptWindowChargedBytes(window)).toBe(window.hydratedBytes);
+    expect(
+      transcriptWindowProtectedEstimatedBytes(window, null, [], 64),
+    ).toEqual([{ kind: "tail", bytes: window.hydratedBytes + 2 * 64 }]);
+    expect(recordByteLength).not.toHaveBeenCalled();
+
+    const next = updateWindowMessage(
+      window,
+      "live",
+      () => rewritten,
+      null,
+    ).window;
+    expect(next.hydratedBytes).toBe(expected);
+    expect(transcriptWindowChargedBytes(next)).toBe(expected);
+    expect(vi.mocked(recordByteLength).mock.calls).toEqual([[rewritten]]);
   });
 });

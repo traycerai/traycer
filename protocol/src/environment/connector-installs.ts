@@ -1,6 +1,14 @@
 import { z } from "zod";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 
+export const GITHUB_CONNECT_CAPABILITY = "github-connect";
+/** This app opens a Microsoft sign-in that asks for the organization. */
+export const TEAMS_SIGN_IN_FIRST_CAPABILITY = "teams-sign-in-first";
+/** The app uses connector returns. The dashboard can still offer its token form. */
+export const CONNECTOR_RETURN_CAPABILITY = "connector-return";
+/** The app starts a Connect again from `<scheme>://connector/retry#<attempt id>`. */
+export const CONNECTOR_RETRY_LINK_CAPABILITY = "connector-retry-link";
+
 const connectorActionToolsSchema = lazySchema(() =>
   z.strictObject({
     serverId: z.string().uuid(),
@@ -21,7 +29,7 @@ export const connectorServiceActionSnapshotSchema = lazySchema(() =>
     install: connectorActionInstallSchema.nullable(),
   }),
 );
-const connectorServiceActionSnapshotReaderSchema = lazySchema(() =>
+export const connectorServiceActionSnapshotReaderSchema = lazySchema(() =>
   connectorServiceActionSnapshotSchema.strip().extend({
     tools: connectorActionToolsSchema.strip().nullable(),
     install: connectorActionInstallSchema.strip().nullable(),
@@ -78,6 +86,74 @@ function hasOrigin(value: string, origin: string): boolean {
     return false;
   }
 }
+
+const githubUrl = lazySchema(() =>
+  authorizationUrl.refine((value) => hasOrigin(value, "https://github.com")),
+);
+const githubSelectionVersion = lazySchema(() =>
+  z.string().regex(/^[a-f0-9]{64}$/),
+);
+const githubInstallKey = lazySchema(() =>
+  z.string().regex(/^github:[a-f0-9]{64}$/),
+);
+const githubSnapshotSchema = lazySchema(() =>
+  z.strictObject({ tools: z.null(), install: z.null() }),
+);
+const githubDashboardStart = lazySchema(() =>
+  z.strictObject({
+    origin: z.literal("dashboard"),
+    selectionVersion: githubSelectionVersion,
+  }),
+);
+export const githubConnectorInstallStartBodySchema = lazySchema(() =>
+  githubDashboardStart.extend({
+    actionSnapshot: githubSnapshotSchema,
+    /** Connects this link's account or refuses. Without it, any account. */
+    linkId: z.string().uuid().optional(),
+  }),
+);
+export const githubPersonLinkStartBodySchema = githubDashboardStart;
+export const githubConnectorInstallStartResponseSchema = lazySchema(() =>
+  z.strictObject({ url: githubUrl }),
+);
+export const githubPersonUnlinkBodySchema = lazySchema(() =>
+  z.strictObject({ selectionVersion: githubSelectionVersion }),
+);
+export const githubPersonUnlinkResponseSchema = lazySchema(() =>
+  z.strictObject({ status: z.literal("unlinked") }),
+);
+export const githubPersonUnlinkResponseReaderSchema = lazySchema(() =>
+  githubPersonUnlinkResponseSchema.strip(),
+);
+const githubUnlinkEnvironmentsReaderSchema = lazySchema(() =>
+  z.object({
+    names: z.array(z.string().min(1)),
+    count: z.number().int().nonnegative(),
+  }),
+);
+/** `GET /api/v3/user/github/link`: null while the person has no usable link. */
+export const githubPersonLinkResponseReaderSchema = lazySchema(() =>
+  z.object({
+    link: z
+      .object({
+        login: z.string().min(1).nullable(),
+        version: githubSelectionVersion,
+        /** Where bots and sandboxes lose GitHub with it. Older servers don't
+         * send it. */
+        environments: githubUnlinkEnvironmentsReaderSchema
+          .optional()
+          .catch(undefined),
+      })
+      .nullable(),
+  }),
+);
+export type GithubPersonLink = NonNullable<
+  z.infer<typeof githubPersonLinkResponseReaderSchema>["link"]
+>;
+/** `DELETE /api/v3/user/github/link`: false when there was no link to end. */
+export const githubPersonLinkDeleteResponseReaderSchema = lazySchema(() =>
+  z.object({ unlinked: z.boolean() }),
+);
 
 export const slackConnectorInstallStartResponseSchema = lazySchema(() =>
   z.strictObject({
@@ -242,6 +318,19 @@ export type ConnectorServiceDisconnectResponse = z.infer<
   typeof connectorServiceDisconnectResponseSchema
 >;
 
+export const githubConnectorDisconnectBodySchema = lazySchema(() =>
+  z.strictObject({
+    ownershipGeneration: z.string().uuid(),
+    revision: z.number().int().positive(),
+  }),
+);
+export const githubConnectorDisconnectResponseSchema = lazySchema(() =>
+  z.strictObject({ status: z.literal("disconnected") }),
+);
+export const githubConnectorDisconnectResponseReaderSchema = lazySchema(() =>
+  githubConnectorDisconnectResponseSchema.strip(),
+);
+
 export const connectorInstallStatusSchema = lazySchema(() =>
   z.enum(["connected", "awaiting_approval", "disconnected"]),
 );
@@ -371,12 +460,19 @@ const eventsReaderSchema = lazySchema(() =>
     regularEventsReaderSchema,
   ]),
 );
+const teamsAddUrl = lazySchema(() =>
+  authorizationUrl.refine((value) =>
+    hasOrigin(value, "https://teams.microsoft.com"),
+  ),
+);
 const connectorBaseSchema = lazySchema(() =>
   z.strictObject({
     catalogueId: z.string().min(1),
     tools: toolsSchema.nullable(),
     events: eventsSchema.nullable(),
     actionSnapshot: connectorServiceActionSnapshotSchema,
+    /** Opens Microsoft Teams on adding the app to a team. Teams row only. */
+    teamsAddUrl: teamsAddUrl.optional(),
   }),
 );
 function hasConsistentConnector(connector: {
@@ -408,23 +504,376 @@ function hasConsistentConnector(connector: {
   );
 }
 
+/** Known to account action menus. Keep the wire open to newer reasons. */
+export const GITHUB_ACCOUNT_STATUS_REASONS = [
+  "github_install_requested",
+  "github_install_approved",
+  "github_installation_suspended",
+  "github_unavailable",
+  "github_reproving",
+] as const;
+export type GithubAccountStatusReason =
+  (typeof GITHUB_ACCOUNT_STATUS_REASONS)[number];
+
+export const githubConnectorAccountSchema = lazySchema(() =>
+  githubConnectorDisconnectBodySchema.extend({
+    linkId: z.string().uuid(),
+    installKey: githubInstallKey.nullable(),
+    accountLogin: z.string().min(1).nullable(),
+    accountType: z.string().min(1).nullable(),
+    viewerCanFinish: z.boolean().optional(),
+    status: connectorInstallStatusSchema,
+    statusReason: z.string().nullable(),
+    repositorySelection: z.enum(["all", "selected"]).nullable(),
+    repositoryCount: z.number().int().nonnegative().nullable(),
+    manageUrl: githubUrl.nullable(),
+    toolsServerId: z.string().uuid().nullable(),
+  }),
+);
+export type GithubConnectorAccount = z.infer<
+  typeof githubConnectorAccountSchema
+>;
+
+const THIS_ACCOUNT = "this account";
+
+export const GITHUB_ACCOUNT_COPY = {
+  connect: "Connect",
+  reconnect: "Reconnect",
+  disconnect: "Disconnect",
+  connected: "Connected",
+  account: "GitHub account",
+  add: "Connect another account",
+  all: "All repositories",
+  count: (n: number) => (n === 1 ? "1 repository" : `${n} repositories`),
+  unknown: null,
+  manage: "Manage repositories",
+  waiting: "Waiting for GitHub",
+  requested: "Waiting for a GitHub owner",
+  approved: "Approved on GitHub. Connect to finish.",
+  approvedByOwner: (account: string | null) =>
+    `Approved on GitHub. An owner of ${account ?? THIS_ACCOUNT} can finish connecting.`,
+  disconnected: "Not connected",
+  link: "Link my account",
+  unavailable: "Couldn't load GitHub accounts. Try again.",
+  toolsSwitch: (login: string, label: string) =>
+    `GitHub tools for ${login} in ${label}`,
+  choose: "Choose a GitHub account",
+  another: "Another account",
+  unlinkTitle: "Unlink GitHub?",
+  unlinkTitleFor: (login: string) => `Unlink @${login}?`,
+  confirmUnlink: "Unlink",
+  tools: (login: string) => `Tools for ${login}`,
+  toolName: (login: string) => `GitHub · ${login}`,
+  reserved: "Connect GitHub in Connectors.",
+  cancelRequest: "Cancel request",
+  cancel: (login: string) => `Cancel request for ${login}`,
+} as const;
+
+export const GITHUB_UNLINK_COST =
+  "Unlinks it in every environment. Bots and sandboxes lose access through it.";
+
+/**
+ * What the Unlink question says it ends: the environments the server names, and
+ * how many more there are. Without any it stays general.
+ */
+export function githubUnlinkCost(
+  environments:
+    | { readonly names: readonly string[]; readonly count: number }
+    | undefined,
+): string {
+  if (!environments?.count) return GITHUB_UNLINK_COST;
+  const { names, count } = environments;
+  const places = [...names];
+  const unnamed = count - names.length;
+  if (unnamed > 0)
+    places.push(
+      `${unnamed}${names.length ? " more" : ""} environment${unnamed === 1 ? "" : "s"}`,
+    );
+  const last = places.pop();
+  const list = places.length ? `${places.join(", ")} and ${last}` : last;
+  return `Bots and sandboxes in ${list} lose access through it.`;
+}
+
+export const GITHUB_CONNECT_COPY = {
+  failed: "Couldn't connect",
+  browserFailed: "Couldn't open your browser. Try again.",
+  changed: "The GitHub connection changed. Try again.",
+  update: "Update Traycer to connect GitHub.",
+  denied: "GitHub denied access.",
+  cancelled: "Cancelled on GitHub. Nothing changed.",
+  expired: "This request expired. Connect again.",
+  awaiting_approval: GITHUB_ACCOUNT_COPY.requested,
+  mismatch: (login: string) =>
+    `You're signed in to GitHub as a different user. Sign in as ${login} and press Connect again.`,
+  ownerRequired: (account: string | undefined) =>
+    `Only an owner of ${account ?? THIS_ACCOUNT} on GitHub can connect it here.`,
+  disconnectFailed: "Couldn't disconnect. Try again.",
+  unlinkFailed: "Couldn't unlink. Try again.",
+} as const;
+
+export const GITHUB_SANDBOX_COPY = {
+  repositories: (login: string, repos: readonly string[]) =>
+    `GitHub: ${login}: ${repos.join(", ")}`,
+  unknown: "Couldn't check GitHub access.",
+  no_grant: "No GitHub grant on this sandbox",
+  empty: "No GitHub repositories are available.",
+  partial: (account: string) => `${account} · Repository list unavailable`,
+  none: (account: string) => `${account} · No repositories`,
+} as const;
+
+// Suspended and unavailable links are still removable. Each client also
+// checks edit permission before offering any of these actions.
+export function githubAccountActions(
+  status: GithubConnectorAccount["status"],
+  statusReason: GithubConnectorAccount["statusReason"],
+): { connect: boolean; cancel: boolean; disconnect: boolean } {
+  const none = { connect: false, cancel: false, disconnect: false };
+  if (statusReason === null)
+    return { ...none, disconnect: status === "connected" };
+  const reason: GithubAccountStatusReason | undefined =
+    GITHUB_ACCOUNT_STATUS_REASONS.find((value) => value === statusReason);
+  switch (reason) {
+    case undefined:
+      return none;
+    case "github_install_requested":
+    case "github_install_approved":
+      return status === "awaiting_approval"
+        ? {
+            connect: reason === "github_install_approved",
+            cancel: true,
+            disconnect: false,
+          }
+        : none;
+    case "github_installation_suspended":
+    case "github_unavailable":
+    case "github_reproving":
+      return status === "disconnected"
+        ? {
+            connect: reason === "github_reproving",
+            cancel: false,
+            disconnect: true,
+          }
+        : none;
+  }
+}
+
+/**
+ * Whether GitHub stands with the connected services: by an account that is
+ * connected or off. A request alone doesn't hold it.
+ */
+export function githubStandsConnected(
+  accounts: readonly Pick<GithubConnectorAccount, "status" | "statusReason">[],
+): boolean {
+  return accounts.some(
+    (account) =>
+      account.status === "connected" ||
+      githubAccountActions(account.status, account.statusReason).disconnect,
+  );
+}
+
+/**
+ * What the button on an account's own line does: start with that account, or
+ * open its page on GitHub, where an owner can lift a suspension. Null: no
+ * button.
+ */
+export function githubAccountStart(
+  account: Pick<
+    GithubConnectorAccount,
+    "linkId" | "status" | "statusReason" | "viewerCanFinish" | "manageUrl"
+  >,
+): { kind: "start"; linkId: string } | { kind: "open"; url: string } | null {
+  const { linkId, status, statusReason, viewerCanFinish, manageUrl } = account;
+  if (
+    status === "disconnected" &&
+    statusReason === "github_installation_suspended"
+  )
+    return manageUrl === null ? null : { kind: "open", url: manageUrl };
+  return githubAccountActions(status, statusReason).connect &&
+    viewerCanFinish !== false
+    ? { kind: "start", linkId }
+    : null;
+}
+
+/** Why a press on an account's own line connected nothing. */
+export type GithubAccountRefusalCode =
+  | "github_linked_not_owner"
+  | "github_linked_other_account"
+  | "github_linked_no_access"
+  | "github_no_access";
+
+/**
+ * `linkedLogin` is the person's linked GitHub account, `signedInLogin` the one
+ * their browser used, and `accountLogin` the one they wanted to connect.
+ */
+export type GithubRefusalLogin =
+  | "linkedLogin"
+  | "signedInLogin"
+  | "accountLogin";
+export type GithubRefusalLogins = {
+  readonly [name in GithubRefusalLogin]?: string | undefined;
+};
+
+/** The names a refusal may carry. Its code alone is always valid. */
+export function githubRefusalNames(
+  code: string,
+): readonly GithubRefusalLogin[] {
+  switch (code) {
+    case "github_identity_mismatch":
+      return ["linkedLogin"];
+    case "github_owner_required":
+      return ["accountLogin"];
+    case "github_linked_not_owner":
+    case "github_linked_other_account":
+    case "github_linked_no_access":
+      return ["linkedLogin", "accountLogin"];
+    case "github_no_access":
+      return ["signedInLogin", "accountLogin"];
+    default:
+      return [];
+  }
+}
+
+/** Whether every login the refusal carries is one its code may name. */
+export function validGithubRefusal(
+  code: string,
+  { linkedLogin, signedInLogin, accountLogin }: GithubRefusalLogins,
+): boolean {
+  const names = githubRefusalNames(code);
+  return (
+    (linkedLogin === undefined || names.includes("linkedLogin")) &&
+    (signedInLogin === undefined || names.includes("signedInLogin")) &&
+    (accountLogin === undefined || names.includes("accountLogin"))
+  );
+}
+
+/**
+ * The line for a refused press on an account's own line, null for another
+ * refusal and without the account's name. Only the first answer names the
+ * accounts, so a caller fills `accountLogin` in from the pressed line.
+ */
+export function githubAccountRefusalLine(
+  code: string,
+  { linkedLogin, signedInLogin, accountLogin }: GithubRefusalLogins,
+): string | null {
+  if (!accountLogin) return null;
+  const linked = linkedLogin
+    ? `Your linked GitHub account, @${linkedLogin},`
+    : "Your linked GitHub account";
+  const change = "change your linked account in Account settings.";
+  switch (code) {
+    case "github_linked_not_owner":
+      return `${linked} doesn't own ${accountLogin}. An owner can reconnect it, or you can ${change}`;
+    case "github_linked_other_account":
+      return `${linked} isn't @${accountLogin}. @${accountLogin} can reconnect it, or you can ${change}`;
+    case "github_linked_no_access":
+      return `${linked} has no access to ${accountLogin}. Get access on GitHub, or ${change}`;
+    case "github_no_access":
+      return `${signedInLogin ? `@${signedInLogin}` : "This GitHub account"} has no access to ${accountLogin}. Get access on GitHub, then press Reconnect again.`;
+    default:
+      return null;
+  }
+}
+
+export const githubCommittedLinkSchema = lazySchema(() =>
+  githubConnectorDisconnectBodySchema.extend({
+    linkId: z.string().uuid(),
+    installKey: githubInstallKey,
+  }),
+);
+
+const githubAccountsSchema = lazySchema(() =>
+  z.strictObject({
+    selectionVersion: githubSelectionVersion,
+    personLinked: z.boolean(),
+    viewerLogin: z.string().min(1).optional(),
+    /** A start may name the account to connect. Older servers refuse one. */
+    connectsAccount: z.literal(true).optional(),
+    accounts: z.array(githubConnectorAccountSchema),
+  }),
+);
+const githubEventsSchema = lazySchema(() =>
+  z.strictObject({
+    kind: z.literal("github_accounts"),
+    status: connectorInstallStatusSchema,
+    installs: z.array(environmentInstallSchema).length(0),
+  }),
+);
+const githubSummarySchema = lazySchema(() =>
+  z.strictObject({
+    catalogueId: z.literal("github"),
+    tools: z.null(),
+    events: githubEventsSchema,
+    actionSnapshot: githubSnapshotSchema,
+    github: githubAccountsSchema,
+  }),
+);
+export type GithubConnectorSummary = z.infer<typeof githubSummarySchema>;
+function hasConsistentGithubStatus(row: GithubConnectorSummary): boolean {
+  const accounts = row.github.accounts;
+  const status = accounts.some((account) => account.status === "connected")
+    ? "connected"
+    : accounts.some((account) => account.status === "awaiting_approval")
+      ? "awaiting_approval"
+      : "disconnected";
+  return row.events.status === status;
+}
+
 /** Credential-free combined status; existing MCP server reads remain unchanged. */
 export const environmentConnectorSummarySchema = lazySchema(() =>
-  connectorBaseSchema.refine(hasConsistentConnector),
+  z.union([
+    connectorBaseSchema.refine(hasConsistentConnector),
+    githubSummarySchema.refine(hasConsistentGithubStatus),
+  ]),
 );
 const environmentConnectorSummaryReaderSchema = lazySchema(() =>
-  connectorBaseSchema
-    .strip()
-    .extend({
-      tools: toolsReaderSchema.nullable(),
-      events: eventsReaderSchema.nullable(),
-      actionSnapshot: connectorServiceActionSnapshotReaderSchema,
-    })
-    .refine(hasConsistentConnector),
+  z.union([
+    connectorBaseSchema
+      .strip()
+      .extend({
+        tools: toolsReaderSchema.nullable(),
+        events: eventsReaderSchema.nullable(),
+        actionSnapshot: connectorServiceActionSnapshotReaderSchema,
+        teamsAddUrl: teamsAddUrl.optional().catch(undefined),
+      })
+      .refine(hasConsistentConnector),
+    githubSummarySchema
+      .strip()
+      .extend({
+        events: githubEventsSchema.strip(),
+        actionSnapshot: githubSnapshotSchema.strip(),
+        github: githubAccountsSchema.strip().extend({
+          connectsAccount: z.literal(true).optional().catch(undefined),
+          accounts: z.array(githubConnectorAccountSchema.strip()),
+        }),
+      })
+      .refine(hasConsistentGithubStatus),
+  ]),
 );
 export type EnvironmentConnectorSummary = z.infer<
   typeof environmentConnectorSummarySchema
 >;
+
+export type ConnectorServiceConnection =
+  | "connected"
+  | "partly_connected"
+  | "not_connected";
+
+/**
+ * How much of a service is connected. A null part is not offered. A part that
+ * waits for approval is held without being connected, so a service with one
+ * is partly connected.
+ */
+export function connectorServiceConnection(
+  connector: EnvironmentConnectorSummary,
+): ConnectorServiceConnection {
+  const parts = [connector.tools, connector.events].flatMap((part) =>
+    part === null ? [] : [part.status],
+  );
+  if (parts.every((status) => status === "connected")) return "connected";
+  return parts.some((status) => status !== "disconnected")
+    ? "partly_connected"
+    : "not_connected";
+}
 
 export const environmentConnectorsResponseSchema = lazySchema(() =>
   z.strictObject({

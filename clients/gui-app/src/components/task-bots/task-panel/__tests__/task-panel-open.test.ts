@@ -64,6 +64,7 @@ function botRow(id: string): TaskChatRow {
     id,
     title: "",
     parentId: null,
+    parentKind: "none",
     threadOf: null,
     chatKind: null,
     appearance: undefined,
@@ -109,7 +110,7 @@ describe("openBotTab", () => {
       { role: "threads", tabs: [THREAD.id] },
     ]);
 
-    openBotTab(TASK_ID, botRow("chat-bot-b"), TEST_HOST_ID);
+    openBotTab(TASK_ID, botRow("chat-bot-b"), TEST_HOST_ID, null);
 
     expect(paneLayout(canvasOf(tabId))).toEqual([
       { role: "bots", tabs: ["chat-bot-b"] },
@@ -132,7 +133,7 @@ describe("openBotTab", () => {
       { role: "threads", tabs: [THREAD.id] },
     ]);
 
-    openBotTab(TASK_ID, botRow("chat-bot-b"), TEST_HOST_ID);
+    openBotTab(TASK_ID, botRow("chat-bot-b"), TEST_HOST_ID, null);
 
     expect(paneLayout(canvasOf(tabId))).toEqual([
       { role: "bots", tabs: ["chat-bot-b"] },
@@ -148,6 +149,7 @@ describe("openBotTab", () => {
       TASK_ID,
       { ...botRow("chat-moving"), pendingMove: true },
       TEST_HOST_ID,
+      null,
     );
 
     expect(paneLayout(canvasOf(tabId))).toEqual([
@@ -252,11 +254,11 @@ describe("openTaskChat", () => {
             id: "chat-of-artifact",
             title: "",
             parentId: "artifact-1",
+            parentKind: "artifact",
             chatKind: undefined,
           },
         },
       },
-      artifacts: { ...held.artifacts, allIds: ["artifact-1"] },
     });
 
     openTaskChat(TASK_ID, "chat-of-artifact", null);

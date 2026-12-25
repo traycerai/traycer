@@ -149,11 +149,13 @@ export function resolveResourceMonitorHostReading(input: {
  * is all the rule consults, and a caller that holds only the id should not have
  * to invent a scope to ask.
  */
-export function attributedProjection(input: {
+export function attributedProjection<
+  T extends { readonly hostId: string | null },
+>(input: {
   readonly scopeHostId: string | null;
   readonly hasExplicitPick: boolean;
-  readonly streamed: GlobalResourceProjection;
-}): GlobalResourceProjection {
+  readonly streamed: T;
+}): T | GlobalResourceProjection {
   const { scopeHostId, streamed } = input;
   if (input.hasExplicitPick) {
     return streamed.hostId !== null && streamed.hostId === scopeHostId

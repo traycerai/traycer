@@ -85,7 +85,6 @@ describe("useHeaderTabForRef: live session-host subscription", () => {
       getOpenEpicRegistry().replaceMounted(epicId, handleA, handleB, {
         hostStamp: "host-a",
         ownerIdentityKey: null,
-        editsTransferredToReplacement: false,
       });
     });
     expect(readEpicHost(result.current)).toBe("host-b");
@@ -179,8 +178,7 @@ describe("useHeaderTabForRef: live session-host subscription", () => {
       ...freshLandingMirrorState(),
       adoption: { state: "adopted" as const, hostId: "host-a" },
       origin: "own" as const,
-      // One open draft: the store flags every other open draft closed on
-      // this device. The oldest is the one that stays in the strip.
+      // Only the oldest is open, so it is the one draft in the strip.
       closed: index > 0,
     }));
     useLandingDraftStore.setState({

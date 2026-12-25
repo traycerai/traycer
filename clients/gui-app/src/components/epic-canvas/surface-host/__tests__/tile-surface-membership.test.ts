@@ -64,6 +64,7 @@ import {
   resetChatRemoteDeletionRegistryForTesting,
   subscribeChatRemoteDeletion,
 } from "@/components/epic-canvas/surface-host/remote-deleted-chat-registry";
+import { advancePastEvictionFrameAndTask } from "@/components/epic-canvas/surface-host/__tests__/evicted-surface-hold-fixture";
 import { buildSyntheticTileSurfaceEnvironment } from "@/components/epic-canvas/surface-host/__tests__/synthetic-tile-surface-fixture";
 
 function chatRef(instanceId: string): EpicNodeRef {
@@ -542,6 +543,10 @@ describe("tile surface membership - live store integration", () => {
   });
 
   it("evicts the least-recently-active top-level tab's chat once the retained cap is exceeded", () => {
+    vi.useFakeTimers();
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
     const ref0: TabRef = { kind: "epic", id: "epic-0" };
     const ref1: TabRef = { kind: "epic", id: "epic-1" };
     const ref2: TabRef = { kind: "epic", id: "epic-2" };
@@ -566,6 +571,11 @@ describe("tile surface membership - live store integration", () => {
     for (const ref of [ref1, ref2, ref3, ref4, ref5]) {
       seedSingleTabStrip(refs, ref);
     }
+
+    // The eviction is decided by the press; the unmount follows the first
+    // frame after it is committed.
+    expect(getTileSurfaceMembership().has("chat-epic-0")).toBe(true);
+    advancePastEvictionFrameAndTask();
 
     const membership = getTileSurfaceMembership();
     expect(membership.has("chat-epic-0")).toBe(false);
@@ -991,6 +1001,10 @@ describe("design-review F1: global MRU cap spans every top-level kind, not just 
   afterEach(() => resetAll());
 
   it("evicts an epic chat once the global cap-5 is exceeded by mixed-kind activations (epic-old -> draft, history, settings, epic-mid -> epic-new)", () => {
+    vi.useFakeTimers();
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
     useEpicCanvasStore.setState({
       tabsById: {
         "epic-old": { tabId: "epic-old", epicId: "epic-old", name: "Epic Old" },
@@ -1005,8 +1019,8 @@ describe("design-review F1: global MRU cap spans every top-level kind, not just 
       openTabOrder: ["epic-old", "epic-mid", "epic-new"],
       activeTabId: "epic-old",
     });
-    // The device keeps one open draft, so the other recency slots are the
-    // other top-level kinds.
+    // This case opens one draft, so the other recency slots are the other
+    // top-level kinds.
     useTabsStore.setState({
       systemTabs: {
         history: {
@@ -1049,6 +1063,8 @@ describe("design-review F1: global MRU cap spans every top-level kind, not just 
     // Real global cap-5 recency: epic-old, draft, history, settings, epic-mid,
     // epic-new is 6 distinct activations - epic-old (least recently active)
     // must be evicted, and its chat must leave membership with it.
+    expect(getTileSurfaceMembership().has("chat-old")).toBe(true);
+    advancePastEvictionFrameAndTask();
     expect(getTileSurfaceMembership().has("chat-old")).toBe(false);
     expect(getTileSurfaceMembership().has("chat-new")).toBe(true);
   });

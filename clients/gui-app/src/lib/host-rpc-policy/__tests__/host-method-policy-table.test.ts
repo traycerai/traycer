@@ -60,6 +60,8 @@ import type {
 import { UPDATE_CHECK_CLI_RECOVERY_POLL_LANE } from "@/lib/host-rpc-policy/host-method-policy-table";
 import { USAGE_SUMMARY_RESPONSE_TIMEOUT_MS } from "@/lib/usage-analytics/usage-summary-timing";
 import { SIMULATOR_OPEN_RESPONSE_TIMEOUT_MS } from "@/lib/host-rpc-policy/simulator-open-response-timeout";
+import { HOST_SERVICE_REGISTER_RESPONSE_TIMEOUT_MS } from "@/lib/host-rpc-policy/host-service-register-response-timeout";
+import { HOST_START_ADOPTION_ACK_WAIT_MS } from "@traycer-clients/shared/host-start-adoption/spawn-edge-bounds";
 import { environmentStatusFixture } from "@/lib/environment/__tests__/environment-test-support";
 
 const typedProvidersClassifier = (
@@ -172,6 +174,7 @@ describe("host method poll policy table", () => {
         entry.mode === "latest" ||
           entry.mode === "fifo" ||
           entry.mode === "join" ||
+          entry.mode === "newest" ||
           typeof entry.mode === "function",
       ).toBe(true);
       expect(
@@ -379,6 +382,16 @@ describe("host method poll policy table", () => {
     }
   });
 
+  it("asks for selection export eligibility on the addressed peer without polling", () => {
+    const method = "epic.index.canExportSelection";
+    expect(HOST_UNARY_RPC_ROUTES[method]).toBe("addressed-peer");
+    expect(HOST_METHOD_POLL_TABLE[method]).toEqual({
+      mode: "latest",
+      joinResponseTimeoutMs: null,
+      poll: null,
+    });
+  });
+
   it("narrows null and fixed policies", () => {
     const neverPolled: null = HOST_METHOD_POLL_TABLE["host.identity.get"].poll;
     expect(neverPolled).toBeNull();
@@ -456,7 +469,7 @@ describe("host method poll policy table", () => {
     expect(intervalMs).toBeLessThan(30_000);
   });
 
-  it("polls a running move through environment.status and never polls move.outcome", () => {
+  it("polls a running move through environment.status", () => {
     const statusPolicy = HOST_METHOD_POLL_TABLE["environment.status"].poll;
     expect(
       statusPolicy.classify(
@@ -474,7 +487,6 @@ describe("host method poll policy table", () => {
       initialDelayMs: 500,
       maxDelayMs: 2_000,
     });
-    expect(HOST_METHOD_POLL_TABLE["environment.move.outcome"].poll).toBeNull();
   });
 
   // `host.getInstallationInfo` used to have no cadence at all. It is now
@@ -1191,5 +1203,25 @@ describe("simulator.open declared budget", () => {
     expect(
       hostRpcSchedulingPolicy.joinResponseTimeoutMs("simulator.open"),
     ).toBe(SIMULATOR_OPEN_RESPONSE_TIMEOUT_MS);
+  });
+});
+
+describe("host.service.register declared budget", () => {
+  it("outlasts the CLI's adoption wait and the host's runtime bound while leaving deregister on the transport default", () => {
+    expect(HOST_SERVICE_REGISTER_RESPONSE_TIMEOUT_MS).toBe(
+      HOST_START_ADOPTION_ACK_WAIT_MS + 20_000 + 30_000,
+    );
+    expect(HOST_SERVICE_REGISTER_RESPONSE_TIMEOUT_MS).toBe(126_000);
+    expect(HOST_METHOD_POLL_TABLE["host.service.register"]).toEqual({
+      mode: "fifo",
+      joinResponseTimeoutMs: HOST_SERVICE_REGISTER_RESPONSE_TIMEOUT_MS,
+      poll: null,
+    });
+    expect(
+      hostRpcSchedulingPolicy.joinResponseTimeoutMs("host.service.register"),
+    ).toBe(HOST_SERVICE_REGISTER_RESPONSE_TIMEOUT_MS);
+    expect(
+      HOST_METHOD_POLL_TABLE["host.service.deregister"].joinResponseTimeoutMs,
+    ).toBeNull();
   });
 });

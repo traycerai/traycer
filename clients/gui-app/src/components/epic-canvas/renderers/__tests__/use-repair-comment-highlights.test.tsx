@@ -20,6 +20,8 @@ import type { CommentThreadWire } from "@traycer/protocol/host/epic/unary-schema
 import { artifactBodyFragmentName } from "@traycer/protocol/persistence/epic/artifacts";
 import { CommentThreadCard } from "@/components/comments/comment-thread-card";
 import type { EpicNodeRef } from "@/stores/epics/canvas/types";
+import { NO_INDEX_WRITES } from "@/stores/epics/artifact-index/index-write-overlay";
+import { EMPTY_TREE_SLICE } from "@/stores/epics/open-epic/types";
 import { buildArtifactExtensions, deriveCollabUser } from "@/editor-core";
 import { AUTOMATIC_BODY_EDIT_META } from "@/editor-core/automatic-body-edit";
 import { scanThreadAnchorsFromDoc } from "@/lib/comments/comment-filter-utils";
@@ -27,6 +29,8 @@ import {
   useAnchorPositionsStore,
   useArtifactAnchorPositions,
 } from "@/stores/comments/anchor-positions-store";
+import { usePendingCommentStore } from "@/stores/comments/pending-comment-store";
+import { pendingDraft } from "@/lib/comments/__tests__/pending-comment-test-support";
 import { useCollabTileEditor } from "../use-collab-tile-editor";
 import {
   useRepairCommentHighlights,
@@ -52,6 +56,8 @@ type BodyStoreState = Pick<
   | "deletedArtifacts"
   | "artifactRooms"
   | "isArtifactBodyReconnecting"
+  | "tree"
+  | "indexWrites"
 >;
 
 function createBodyStore() {
@@ -62,6 +68,8 @@ function createBodyStore() {
     deletedArtifacts: { byId: {}, allIds: [] },
     artifactRooms: { stateByArtifactId: {}, bodySyncingByArtifactId: {} },
     isArtifactBodyReconnecting: () => false,
+    tree: EMPTY_TREE_SLICE,
+    indexWrites: NO_INDEX_WRITES,
   }));
 }
 
@@ -116,6 +124,8 @@ const bodyFixture = vi.hoisted(() => ({
   editor: null as import("@tiptap/core").Editor | null,
   residentStore: null as OpenEpicStoreHandle | null,
   laneDroppedAt: null as number | null,
+  /** Draws the comment highlights, which the repair cases leave out. */
+  decorated: false,
   queryHash: "comment-query-default",
   query: {
     data: undefined as BodyThreadQueryState["data"],
@@ -155,7 +165,7 @@ vi.mock("@/lib/epic-selectors", async (importOriginal) => {
     useEpicArtifactFragment: () => bodyFixture.fragment,
     useEpicCommentsHaveNoUsableRoom: () => false,
     useEpicPermissionRole: () => "owner",
-    useEpicSnapshotLoaded: () => true,
+    useEpicShown: () => true,
     useOpenEpicId: () => EPIC_ID,
   };
 });
@@ -199,7 +209,11 @@ vi.mock("@/editor-core", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/editor-core")>();
   return {
     ...actual,
-    applyCommentDecorationSnapshot: () => undefined,
+    applyCommentDecorationSnapshot: (
+      ...args: Parameters<typeof actual.applyCommentDecorationSnapshot>
+    ) => {
+      if (bodyFixture.decorated) actual.applyCommentDecorationSnapshot(...args);
+    },
     ArtifactLinkPopover: () => null,
     ArtifactToolbar: () => null,
     updateArtifactToolbarPosition: () => undefined,
@@ -637,6 +651,7 @@ function StoredThreadCard({ item }: { readonly item: CommentThreadWire }) {
       artifactType="spec"
       artifactId={ARTIFACT_ID}
       thread={item}
+      pinNumber={null}
       currentUserId={null}
       canModerate={false}
       isExpanded={false}
@@ -695,6 +710,8 @@ afterEach(() => {
   cleanup();
   bodyFixture.syncing = false;
   bodyFixture.laneDroppedAt = null;
+  bodyFixture.decorated = false;
+  usePendingCommentStore.getState().clear();
   bodyFixture.query = {
     data: undefined,
     dataUpdatedAt: 0,
@@ -1931,6 +1948,81 @@ describe("repairing saved comment highlights", () => {
       mounted.unmount();
       collaboration.awareness.destroy();
       collaboration.doc.destroy();
+    }
+  });
+});
+
+describe("saved comment highlights while the thread list loads", () => {
+  it("stay beside a pending comment, until the loaded list lacks their thread", () => {
+    const collaboration = makeDocument(["listed", "unlisted", "pending"]);
+    bodyFixture.fragment = collaboration.doc.getXmlFragment("default");
+    bodyFixture.awareness = collaboration.awareness;
+    bodyFixture.threads = null;
+    bodyFixture.decorated = true;
+    bodyFixture.store = createBodyStore();
+    const pending = thread("pending", false, "thread-pending");
+    usePendingCommentStore.getState().add({
+      request: {
+        epicId: EPIC_ID,
+        artifactType: "spec",
+        artifactId: ARTIFACT_ID,
+        content: { type: "doc" },
+        quotedText: "pending",
+        anchor: { kind: "artifact" },
+        ids: { threadId: pending.threadId, commentId: "comment-pending" },
+      },
+      thread: pending,
+      draft: pendingDraft({}),
+      status: { state: "saving" },
+    });
+    const tile = (active: boolean) => (
+      <CollabTileBody
+        node={NODE}
+        viewTabId="view-loading"
+        tileId="tile-loading"
+        isActive={active}
+        testId="loading"
+      />
+    );
+    const body = render(tile(true));
+    try {
+      const editor = bodyFixture.editor;
+      if (editor === null)
+        throw new Error("collaboration editor did not mount");
+      const highlighted = () =>
+        Array.from(
+          editor.view.dom.querySelectorAll("[data-comment-anchor]"),
+          (anchor) => anchor.textContent,
+        );
+      act(() => {
+        const { tr, schema } = editor.state;
+        editor.state.doc.descendants((node, pos) => {
+          if (!node.isText) return;
+          tr.addMark(
+            pos,
+            pos + node.nodeSize,
+            schema.marks.threadAnchor.create({
+              threadId: `thread-${node.text}`,
+            }),
+          );
+        });
+        editor.view.dispatch(tr);
+      });
+      expect(highlighted()).toEqual(["listed", "unlisted", "pending"]);
+
+      bodyFixture.threads = [thread("listed", false, "thread-listed")];
+      body.rerender(tile(false));
+
+      expect(highlighted()).toEqual(["listed", "pending"]);
+    } finally {
+      body.unmount();
+      collaboration.awareness.destroy();
+      collaboration.doc.destroy();
+      bodyFixture.fragment = null;
+      bodyFixture.awareness = null;
+      bodyFixture.threads = null;
+      bodyFixture.store = null;
+      bodyFixture.editor = null;
     }
   });
 });

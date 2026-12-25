@@ -3,7 +3,7 @@ import { createElement, type ReactNode } from "react";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { resetNegotiatedManifests } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
-import type { ChatRecordSummaryV112 } from "@traycer/protocol/host/epic/chat-records";
+import type { ChatRecordSummaryV116 } from "@traycer/protocol/host/epic/chat-records";
 import {
   useChatTitleSearch,
   type ChatTitleSearch,
@@ -103,7 +103,7 @@ function bots(
   count: number,
   prefix: string,
   archived: boolean,
-): ChatRecordSummaryV112[] {
+): ChatRecordSummaryV116[] {
   return Array.from({ length: count }, (_, index) =>
     chatRow({
       chatId: `${prefix}-${String(index)}`,
@@ -115,7 +115,7 @@ function bots(
 
 beforeEach(() => {
   vi.useFakeTimers();
-  negotiateListChatRecords(13);
+  negotiateListChatRecords(17);
   host = createTitleSearchHost();
 });
 
@@ -126,8 +126,8 @@ afterEach(() => {
 });
 
 describe("useChatTitleSearch gating", () => {
-  it("serves nothing and sends nothing to a peer below 1.13", async () => {
-    negotiateListChatRecords(12);
+  it("serves nothing and sends nothing to a peer below 1.17", async () => {
+    negotiateListChatRecords(16);
 
     const { result } = mount(requestFor({}));
     await settle();
@@ -136,7 +136,7 @@ describe("useChatTitleSearch gating", () => {
     expect(recordedSearches(host)).toEqual([]);
   });
 
-  it("sends the select with the 1.13 floor at dispatch to a peer at 1.13", async () => {
+  it("sends the select with the 1.17 floor at dispatch to a peer at 1.17", async () => {
     host.rows = bots(1, "live", false);
 
     const { result } = mount(requestFor({}));
@@ -154,7 +154,7 @@ describe("useChatTitleSearch gating", () => {
     });
     expect(first.requiredHostMethodVersion).toEqual({
       method: "epic.listChatRecords",
-      version: { major: 1, minor: 13 },
+      version: { major: 1, minor: 17 },
     });
   });
 

@@ -372,6 +372,7 @@ function mountOwnershipConsumers(
 
 async function expectOwnershipConsumers(options: {
   readonly personalEditable: boolean;
+  readonly saysReadOnly: boolean;
 }): Promise<void> {
   const personal = await screen.findByTestId("personal-ownership-probe");
   const teamPage = await screen.findByTestId("team-ownership-probe");
@@ -383,11 +384,7 @@ async function expectOwnershipConsumers(options: {
   const readOnlyLine = screen.queryByText(
     "You can see Personal's settings but not change them.",
   );
-  if (options.personalEditable) {
-    expect(readOnlyLine).toBeNull();
-  } else {
-    expect(readOnlyLine).toBeTruthy();
-  }
+  expect(readOnlyLine !== null).toBe(options.saysReadOnly);
 }
 
 function mountConfigurationPermissionBoundary(options: {
@@ -397,6 +394,7 @@ function mountConfigurationPermissionBoundary(options: {
   readonly failEnvironmentList?: { current: boolean };
   readonly children?: ReactNode;
   readonly handlers?: MockHandlerMap<HostRpcRegistry>;
+  readonly registeredHosts?: () => Promise<HostListResponse | null>;
 }): TeamPageHarness["queryClient"] {
   const handlers: MockHandlerMap<HostRpcRegistry> = {
     "environment.list": () => {
@@ -407,6 +405,8 @@ function mountConfigurationPermissionBoundary(options: {
     ...options.handlers,
   };
   const harness = mountTeamPage(poolSource("admin"), handlers);
+  if (options.registeredHosts !== undefined)
+    harness.auth.fetchRegisteredHosts = options.registeredHosts;
   const client = new HostClient<HostRpcRegistry>({
     registry: hostRpcRegistry,
     invalidator: createHostQueryInvalidator(harness.queryClient),
@@ -571,7 +571,7 @@ describe("a team the environment list no longer carries", () => {
     const { rerenderList } = mountFrame({
       environments: () => [PERSONAL],
       invitations: [],
-      section: "host",
+      section: "appearance",
     });
     await rerenderList();
 
@@ -586,7 +586,7 @@ describe("a team the environment list no longer carries", () => {
     const { rerenderList } = mountFrame({
       environments: () => [PERSONAL],
       invitations: [INVITATION],
-      section: "host",
+      section: "appearance",
     });
     await rerenderList();
     await screen.findByTestId("probe");
@@ -1413,24 +1413,14 @@ describe("configuration access after the team-computer lift", () => {
     const probe = await screen.findByTestId("configuration-permission-probe");
     expect(probe.getAttribute("data-effective-role")).toBe("admin");
     expect(probe.getAttribute("data-can-edit")).toBe("true");
-    const listQuery = queryClient
-      .getQueryCache()
-      .getAll()
-      .find((query) => query.queryKey.includes("environment.list"));
-    if (listQuery === undefined)
-      throw new Error("environment list was not read");
-
     failEnvironmentList.current = true;
     await act(async () => {
-      await queryClient.invalidateQueries({ queryKey: listQuery.queryKey });
+      await queryClient.invalidateQueries({
+        predicate: (query) => query.queryKey.includes("environment.list"),
+      });
     });
-
-    await waitFor(() => expect(listQuery.state.status).toBe("error"));
+    await screen.findByText("Couldn't read these settings.");
     expect(probe.getAttribute("data-can-edit")).toBe("false");
-    // The role is unknown, not lost: the page says the read failed.
-    expect(
-      await screen.findByText("Couldn't read these settings."),
-    ).toBeTruthy();
     expect(
       screen.queryByText("You can see Acme's settings but not change them."),
     ).toBeNull();
@@ -1466,19 +1456,13 @@ describe("configuration access after the team-computer lift", () => {
       expect(editor.hasAttribute("aria-readonly")).toBe(false);
     });
     expect(screen.getByRole("button", { name: "Save" })).toBeTruthy();
-    const listQuery = queryClient
-      .getQueryCache()
-      .getAll()
-      .find((query) => query.queryKey.includes("environment.list"));
-    if (listQuery === undefined)
-      throw new Error("environment list was not read");
-
     failEnvironmentList.current = true;
     await act(async () => {
-      await queryClient.invalidateQueries({ queryKey: listQuery.queryKey });
+      await queryClient.invalidateQueries({
+        predicate: (query) => query.queryKey.includes("environment.list"),
+      });
     });
-
-    await waitFor(() => expect(listQuery.state.status).toBe("error"));
+    await screen.findByText("Couldn't read these settings.");
     await waitFor(() =>
       expect(
         screen
@@ -1524,7 +1508,7 @@ describe("configuration access after the team-computer lift", () => {
 });
 
 describe("configuration access while this computer's owner is being read", () => {
-  it("keeps Personal read-only while the registry is pending", async () => {
+  it("keeps Personal read-only while the registry is pending, without saying so", async () => {
     mountOwnershipConsumers(
       () => new Promise<HostListResponse | null>(() => undefined),
       null,
@@ -1532,7 +1516,23 @@ describe("configuration access while this computer's owner is being read", () =>
 
     await expectOwnershipConsumers({
       personalEditable: false,
+      saysReadOnly: false,
     });
+  });
+
+  it("says Personal is read-only on a team's remote computer before the registry answers", async () => {
+    mountConfigurationPermissionBoundary({
+      target: { kind: "personal" },
+      environments: [PERSONAL],
+      activeHost: TEAM_OWNED_PHYSICAL_HOST,
+      registeredHosts: () => new Promise(() => undefined),
+    });
+
+    const probe = await screen.findByTestId("configuration-permission-probe");
+    expect(probe.getAttribute("data-can-edit")).toBe("false");
+    expect(
+      screen.getByText("You can see Personal's settings but not change them."),
+    ).toBeTruthy();
   });
 
   it("keeps Personal read-only after a cold registry failure", async () => {
@@ -1543,6 +1543,7 @@ describe("configuration access while this computer's owner is being read", () =>
 
     await expectOwnershipConsumers({
       personalEditable: false,
+      saysReadOnly: true,
     });
   });
 
@@ -1551,6 +1552,7 @@ describe("configuration access while this computer's owner is being read", () =>
 
     await expectOwnershipConsumers({
       personalEditable: true,
+      saysReadOnly: false,
     });
   });
 
@@ -1562,6 +1564,7 @@ describe("configuration access while this computer's owner is being read", () =>
 
     await expectOwnershipConsumers({
       personalEditable: false,
+      saysReadOnly: true,
     });
   });
 
@@ -1572,7 +1575,10 @@ describe("configuration access while this computer's owner is being read", () =>
       "permissions",
     );
 
-    await expectOwnershipConsumers({ personalEditable: false });
+    await expectOwnershipConsumers({
+      personalEditable: false,
+      saysReadOnly: true,
+    });
     registered.current = [];
     await act(async () => {
       await queryClient.invalidateQueries({
@@ -1588,6 +1594,9 @@ describe("configuration access while this computer's owner is being read", () =>
           .map((query) => query.state.data),
       ).toContainEqual({ hosts: [] }),
     );
-    await expectOwnershipConsumers({ personalEditable: false });
+    await expectOwnershipConsumers({
+      personalEditable: false,
+      saysReadOnly: true,
+    });
   });
 });

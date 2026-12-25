@@ -110,6 +110,7 @@
   "catalog": {
     "@codemirror/lang-markdown": "^6.5.3",
     "@codemirror/language": "^6.13.1",
+    "@codemirror/legacy-modes": "^6.5.5",
     "@codemirror/state": "^6.7.6",
     "@dagrejs/dagre": "^1.1.5",
     "@dnd-kit/core": "^6.3.1",
@@ -194,7 +195,7 @@
     "docx-preview": "^0.4.1",
     "dompurify": "^3.5.1",
     "echarts": "^6.1.0",
-    "electron": "^42.11.18",
+    "electron": "^45.8.2",
     "electron-builder": "^26.15.3",
     "electron-log": "^5.4.4",
     "encrypt-storage": "2.14.7",
@@ -216,7 +217,7 @@
     "lucide-react": "^1.92.0",
     "marked": "^17.0.6",
     "material-file-icons": "^2.4.0",
-    "mermaid": "^11.17.2",
+    "mermaid": "11.17.2",
     "motion": "^12.43.0",
     "node-stream-zip": "^1.17.0",
     "pathe": "^2.0.3",
@@ -278,7 +279,10 @@
     "@tanstack/react-router@1.170.18": "patches/@tanstack%2Freact-router@1.170.18.patch",
     "@xyflow/react@12.12.0": "patches/@xyflow%2Freact@12.12.0.patch",
     "@xyflow/system@0.0.83": "patches/@xyflow%2Fsystem@0.0.83.patch",
-    "@radix-ui/react-tooltip@1.2.15": "patches/@radix-ui%2Freact-tooltip@1.2.15.patch"
+    "@radix-ui/react-tooltip@1.2.15": "patches/@radix-ui%2Freact-tooltip@1.2.15.patch",
+    "motion-dom@12.43.0": "patches/motion-dom@12.43.0.patch",
+    "@dnd-kit/core@6.3.1": "patches/@dnd-kit%2Fcore@6.3.1.patch",
+    "mermaid@11.17.2": "patches/mermaid@11.17.2.patch"
   },
   "trustedDependencies": [
     "electron"

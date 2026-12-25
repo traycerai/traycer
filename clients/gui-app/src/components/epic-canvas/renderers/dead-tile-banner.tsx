@@ -491,23 +491,21 @@ export function ChatCatchingUpBanner(
  *   entitlement that changed. It is also the only one with nothing to offer:
  *   moving or copying needs read access
  *   to a transcript this viewer no longer has.
- * - `sandbox-removed` - the agent's team sandbox is gone and the person's own
- *   host is a sandbox of a team: the action continues the SAME agent there
- *   (`chat.continueHere`) instead of cloning it. Every admitted member of the
- *   environment may continue its agents, so the sentence is the same whoever
- *   created the agent.
+ * - `host-gone` - the bound host will not come back, and the viewer may move
+ *   the chat: its owner, or any admitted member for a team's chat, so the
+ *   sentence is the same for both.
  */
 export type ChatDeadTileBannerReason =
   | "host-offline"
   | "chat-not-visible"
   | "chat-not-on-this-host"
   | "chat-no-longer-shared"
-  | "sandbox-removed";
+  | "host-gone";
 
 export interface ChatDeadTileBannerProps {
   /**
    * The bound host's label, or `null` when nothing names it - the copy then
-   * says "the host" (a removed sandbox, "This agent's sandbox").
+   * says "the host" (a host that is gone, "This agent's computer").
    */
   readonly hostLabel: string | null;
   readonly reason: ChatDeadTileBannerReason;
@@ -552,17 +550,17 @@ export interface ChatDeadTileBannerProps {
    * the reason copy and do not read this.
    */
   readonly showsPublishedCopy: boolean;
-  /**
-   * The sandbox a removed sandbox's agent continues on (`sandbox-removed`),
-   * by name, or `null` when there is none. Only the `sandbox-removed` copy
-   * reads it.
-   */
-  readonly continueTargetLabel: string | null;
   /** The chat's kind, which the sentence names it by ("this bot"). */
   readonly chatKind: ChatTitleKind;
-  readonly onAction: () => void;
+  /**
+   * The reason's action, or `null` where it isn't offered: a clone in the
+   * assistant task, which holds one bot. The own-chat copy then says nothing
+   * of cloning.
+   */
+  readonly onAction: (() => void) | null;
   readonly actionPending: boolean;
   readonly actionUnavailable?: boolean;
+  readonly extraActions?: ReactNode;
   readonly className: string | undefined;
   readonly testId: string;
 }
@@ -571,15 +569,15 @@ export interface ChatDeadTileBannerProps {
  * A reason's copy, keyed on whether it ends in an action the reader can take.
  *
  * Each sentence takes the host as `bannerHostName` names it: quoted, or "the
- * host" while no label has resolved; and the sandbox a removed sandbox's agent
- * continues on, which only that reason names.
+ * host" while no label has resolved; and whether a clone is offered, which the
+ * sentence then says the result of.
  */
 type ChatDeadTileBannerCopy =
   | {
       readonly message: (
         host: string,
-        target: string,
         noun: string,
+        clones: boolean,
       ) => ReactNode;
       readonly reportTitle: string;
       readonly reportMessage: string;
@@ -588,13 +586,13 @@ type ChatDeadTileBannerCopy =
   | {
       readonly message: (
         host: string,
-        target: string,
         noun: string,
+        clones: boolean,
       ) => ReactNode;
       readonly reportTitle: string;
       readonly reportMessage: string;
       readonly offersAction: true;
-      readonly actionLabel: (target: string) => string;
+      readonly actionLabel: string;
     };
 
 const CHAT_DEAD_TILE_BANNER_COPY: Record<
@@ -605,7 +603,7 @@ const CHAT_DEAD_TILE_BANNER_COPY: Record<
   // keeps the cause: over a loaded transcript there is no body below to say
   // the host is offline, so this sentence is the only one that does.
   "host-offline": {
-    message: (host, _target, noun) => (
+    message: (host, noun) => (
       <>
         Continue this {noun} on another computer while {host} is offline.
       </>
@@ -613,37 +611,42 @@ const CHAT_DEAD_TILE_BANNER_COPY: Record<
     reportTitle: "Agent host is offline",
     reportMessage: "The agent's bound host is offline.",
     offersAction: true,
-    actionLabel: () => "Change host",
+    actionLabel: "Change host",
   },
   "chat-not-visible": {
-    message: (host, _target, noun) => (
+    message: (host, noun, clones) => (
       <>
-        This {noun}&apos;s history isn&apos;t available on {host}. Continuing
-        here creates a new bot on the connected computer. This one stays on{" "}
-        {host}.
+        This {noun}&apos;s history isn&apos;t available on {host}.
+        {clones ? (
+          <>
+            {" "}
+            Continuing here creates a new bot on the connected computer. This
+            one stays on {host}.
+          </>
+        ) : null}
       </>
     ),
     reportTitle: "Agent history unavailable",
     reportMessage: "The agent's history could not be found on its bound host.",
     offersAction: true,
-    actionLabel: () => "Clone",
+    actionLabel: "Clone",
   },
   // Deliberately names no host: the one it would name is the machine the
   // reader is looking at, and every label this device could print for it
   // ("mac-mini", the raw id) reads as somewhere else. Nor does it offer to
   // wait - the host already answered, so there is nothing to come back.
   "chat-not-on-this-host": {
-    message: (_host, _target, noun) => (
+    message: (_host, noun, clones) => (
       <>
         This {noun}&apos;s history is no longer on this host. Showing the last
-        published copy; cloning creates a new bot from it.
+        published copy{clones ? "; cloning creates a new bot from it" : null}.
       </>
     ),
     reportTitle: "Agent history missing on this host",
     reportMessage:
       "The connected host answered that it no longer has this agent's history.",
     offersAction: true,
-    actionLabel: () => "Clone",
+    actionLabel: "Clone",
   },
   // Names no host on purpose, like the arm above it, but for the opposite
   // reason: there is nothing wrong with any host here. Saying "on <label>"
@@ -652,7 +655,7 @@ const CHAT_DEAD_TILE_BANNER_COPY: Record<
   // shared->private vs removed from the epic) - the feed does not tell this
   // client, and guessing would be worse than the fact itself.
   "chat-no-longer-shared": {
-    message: (_host, _target, noun) => (
+    message: (_host, noun) => (
       <>
         This {noun} is no longer shared with you. Its transcript is no longer
         available here.
@@ -662,16 +665,16 @@ const CHAT_DEAD_TILE_BANNER_COPY: Record<
     reportMessage: "Access to this agent was revoked while its tab was open.",
     offersAction: false,
   },
-  "sandbox-removed": {
-    message: (host, target, noun) => (
+  "host-gone": {
+    message: (host, noun) => (
       <>
-        {host} was removed. Continue this {noun} on {target}, with its history.
+        {host} is no longer available. Continue this {noun} on another computer.
       </>
     ),
-    reportTitle: "Agent sandbox was removed",
-    reportMessage: "The agent's sandbox was removed.",
+    reportTitle: "Agent host is no longer available",
+    reportMessage: "The agent's bound host is no longer available.",
     offersAction: true,
-    actionLabel: (target) => `Continue on ${target}`,
+    actionLabel: "Change host",
   },
 };
 
@@ -786,37 +789,28 @@ function foreignOwnerReport(reason: ChatDeadTileBannerReason): {
 }
 
 /**
- * The host as the own-chat sentence names it. A removed sandbox opens its
- * sentence, and "the host was removed" names no machine a person can find,
- * so an unresolved label reads as the agent's sandbox there.
+ * The host as the own-chat sentence names it. A host that is gone opens its
+ * sentence, and "the host" names no machine a person can find, so an
+ * unresolved label reads as the agent's computer there.
  */
 function bannerHostName(
   reason: ChatDeadTileBannerReason,
   hostLabel: string | null,
   chatKind: ChatTitleKind,
 ): string {
-  if (reason === "sandbox-removed" && hostLabel === null) {
-    return `This ${chatNoun(chatKind)}'s sandbox`;
+  if (reason === "host-gone" && hostLabel === null) {
+    return `This ${chatNoun(chatKind)}'s computer`;
   }
   return tileHostName(hostLabel);
-}
-
-/**
- * Where a removed sandbox's agent continues, by name. The tile offers the
- * continue only once it has a target, so the fallback is never shown in
- * practice; it keeps the sentence true if the name has not resolved.
- */
-function continueTargetName(label: string | null): string {
-  return label ?? "another sandbox of the team";
 }
 
 /**
  * The sentence and report for a chat that is not the viewer's own - a team
  * environment's, then a collaborator's - or `null` for the own-chat copy.
  *
- * The revoked and removed-sandbox reasons keep their own copy for either
- * owner: the first is already about this viewer's entitlement, not about any
- * host, and the second is the same sentence whoever created the agent.
+ * The revoked and gone-host reasons keep their own copy for either owner: the
+ * first is already about this viewer's entitlement, not about any host, and
+ * the second is the same sentence whoever created the agent.
  */
 function ownerSwappedCopy(props: ChatDeadTileBannerProps): {
   readonly message: string;
@@ -827,7 +821,7 @@ function ownerSwappedCopy(props: ChatDeadTileBannerProps): {
 } | null {
   if (
     props.reason === "chat-no-longer-shared" ||
-    props.reason === "sandbox-removed"
+    props.reason === "host-gone"
   ) {
     return null;
   }
@@ -852,7 +846,7 @@ export function ChatDeadTileBanner(props: ChatDeadTileBannerProps): ReactNode {
   const copy = CHAT_DEAD_TILE_BANNER_COPY[props.reason];
   const swapped = ownerSwappedCopy(props);
   const report = swapped === null ? copy : swapped.report;
-  const target = continueTargetName(props.continueTargetLabel);
+  const onAction = copy.offersAction ? props.onAction : null;
   return (
     // A live region, like the other two chat banners: which of the three
     // truths above is on screen is carried ONLY by this sentence, and the
@@ -873,24 +867,30 @@ export function ChatDeadTileBanner(props: ChatDeadTileBannerProps): ReactNode {
         {swapped === null
           ? copy.message(
               bannerHostName(props.reason, props.hostLabel, props.chatKind),
-              target,
               chatNoun(props.chatKind),
+              onAction !== null,
             )
           : swapped.message}
       </span>
-      {copy.offersAction ? (
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          disabled={props.actionPending || props.actionUnavailable}
-          onClick={props.onAction}
-        >
-          {props.reason === "host-offline" &&
-          !canChangeOfflineHost(props.reason, props)
-            ? "Clone"
-            : copy.actionLabel(target)}
-        </Button>
+      {(props.extraActions !== undefined && props.extraActions !== null) ||
+      onAction !== null ? (
+        <div className="flex shrink-0 items-center gap-2">
+          {props.extraActions}
+          {copy.offersAction && onAction !== null ? (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={props.actionPending || props.actionUnavailable}
+              onClick={onAction}
+            >
+              {props.reason === "host-offline" &&
+              !canChangeOfflineHost(props.reason, props)
+                ? "Clone"
+                : copy.actionLabel}
+            </Button>
+          ) : null}
+        </div>
       ) : null}
       <ReportIssueAction
         context={createReportIssueContext({

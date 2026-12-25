@@ -1,4 +1,5 @@
 import type { TaskPinDispatch } from "@/components/layout/tabs/tab-strip-controller";
+import { useTaskMoveFreeze } from "@/hooks/task-move/use-task-move-progress";
 import {
   useCallback,
   useEffect,
@@ -34,6 +35,7 @@ import {
 } from "@/stores/auth/auth-store";
 import type { TaskPinnedState } from "@/hooks/epic/use-epic-task-pinned-states-query";
 import { useEpicWaitingReason } from "@/hooks/epic/use-epic-activity-status";
+import { useIsAssistantTask } from "@/hooks/epic/use-is-assistant-task";
 import { isEditableRole } from "@/lib/epic-permissions";
 import {
   getEpicSessionHandleHostClient,
@@ -70,7 +72,8 @@ import {
   leaderDigitFor,
   leaderHint,
 } from "@/components/ui/leader-digit-shortcuts";
-import type { HeaderTabDragGhost } from "@/components/epic-canvas/dnd/dnd-store";
+import type { HeaderTabDragGhostSource } from "@/components/epic-canvas/dnd/dnd-store";
+import type { TaskCounts } from "@/components/layout/tabs/side-strip/count-ping";
 import { useSurfaceNotificationIndicatorState } from "@/components/notifications/notification-indicator-context";
 import { useHeaderTabTitle } from "./header-tab-presentation";
 import { withWaitingIndicator } from "./tab-waiting";
@@ -86,6 +89,7 @@ import {
 } from "@/stores/tabs/types";
 import { navigateToTabIntent } from "@/lib/tab-navigation";
 import { tabRefKey } from "@/stores/tabs/layout";
+import { useTaskMoveDialogStore } from "@/stores/task-move/task-move-dialog-store";
 import { reportableErrorToast } from "@/lib/reportable-error-toast";
 import type { NotificationIndicatorState } from "@/stores/notifications/notification-indicator-state";
 
@@ -147,6 +151,11 @@ export interface StripTabItem {
   readonly rootProps: StripTabRootProps;
   readonly dragListeners: DraggableSyntheticListeners;
   readonly isDragging: boolean;
+  /**
+   * Called by a rail tile with the counts it draws, so a drag that starts
+   * carries them.
+   */
+  readonly publishTileCounts: (counts: TaskCounts) => void;
   readonly appearance: HeaderTabAppearance | null;
   /** The notification indicator with the waiting reason merged in. */
   readonly indicatorState: NotificationIndicatorState;
@@ -173,12 +182,18 @@ export interface StripTabItem {
  */
 function canEditEpicTabTitle(input: {
   readonly isEpicTab: boolean;
+  /** The assistant task keeps the name it was created with. */
+  readonly isAssistantTask: boolean;
   readonly permissionRole: PermissionRole | null;
   readonly localHome: boolean;
   readonly cloudAuthorized: boolean;
+  /** A moving task's title waits for the move to end. */
+  readonly moving: boolean;
 }): boolean {
   return (
     input.isEpicTab &&
+    !input.isAssistantTask &&
+    !input.moving &&
     isEditableRole(input.permissionRole) &&
     (input.localHome || input.cloudAuthorized)
   );
@@ -216,30 +231,35 @@ export function useStripTabItem(input: StripTabItemInput): StripTabItem {
     unreadFailure,
     unreadNonTerminalFailure,
     unreadTerminalFailure,
-    pendingFork,
     pendingApproval,
     pendingInterview,
     unreadDone,
   } = indicatorState;
-  const dragGhost = useMemo<HeaderTabDragGhost>(
+  // The counts a rail tile draws are read below this hook, under the strip's
+  // per-chat scopes; the tile keeps this box current, and a drag reads it as
+  // it starts.
+  const tileCounts = useRef<TaskCounts | null>(null);
+  const publishTileCounts = useCallback((counts: TaskCounts) => {
+    tileCounts.current = counts;
+  }, []);
+  const dragGhost = useMemo<HeaderTabDragGhostSource>(
     () => ({
       appearance,
       indicatorState: {
         unreadFailure,
         unreadNonTerminalFailure,
         unreadTerminalFailure,
-        pendingFork,
         pendingApproval,
         pendingInterview,
         unreadDone,
       },
+      tileCounts,
     }),
     [
       appearance,
       unreadFailure,
       unreadNonTerminalFailure,
       unreadTerminalFailure,
-      pendingFork,
       pendingApproval,
       pendingInterview,
       unreadDone,
@@ -272,11 +292,15 @@ export function useStripTabItem(input: StripTabItemInput): StripTabItem {
     authorizesCloudCapability(state.status),
   );
   const titleBusy = useRegisteredTaskTitleBusy(tabEpicId);
+  const moving = useTaskMoveFreeze(tabEpicId ?? "") !== null;
+  const isAssistantTask = useIsAssistantTask(tabEpicId);
   const canEditTitle = canEditEpicTabTitle({
     isEpicTab: tab.kind === "epic",
+    isAssistantTask,
     permissionRole,
     localHome,
     cloudAuthorized,
+    moving,
   });
   const canClose = tab.kind !== "epic" || tab.canClose;
   const displayTab = useMemo(
@@ -293,6 +317,8 @@ export function useStripTabItem(input: StripTabItemInput): StripTabItem {
   const commitEpicTitle = useCallback(
     async (next: string, write: WritePress) => {
       if (tab.kind !== "epic") return;
+      // An edit opened before a move started still commits on blur or Enter.
+      if (useTaskMoveDialogStore.getState().frozenTasks.has(tab.epicId)) return;
       // Re-checked at COMMIT: an edit opened before a demotion must not land
       // on the retained credential afterwards.
       if (
@@ -515,6 +541,7 @@ export function useStripTabItem(input: StripTabItemInput): StripTabItem {
     },
     dragListeners: listeners,
     isDragging,
+    publishTileCounts,
     appearance,
     indicatorState,
     displayName,
@@ -539,10 +566,10 @@ function useHeaderTabDnd(
   tabKind: HeaderTabKind,
   tabId: string,
   config: HeaderTabDndConfig | null,
-  ghost: HeaderTabDragGhost,
+  ghost: HeaderTabDragGhostSource,
 ): UseHeaderTabDndReturn {
   const dragData = useMemo<
-    HeaderTabDragData & { readonly ghost: HeaderTabDragGhost }
+    HeaderTabDragData & { readonly ghost: HeaderTabDragGhostSource }
   >(
     () => ({
       kind: HEADER_TAB_DND_TYPE,

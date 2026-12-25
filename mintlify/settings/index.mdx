@@ -1,6 +1,6 @@
 ---
 title: "Settings overview"
-description: "Open Settings, search it, and find every section in the Guide, Application, Account and Host groups, including how the host picker scopes the Host group."
+description: "Open Settings as a dialog or a tab, search it, and find every section in the Guide, Application, Account and Host groups, including how the host picker scopes the Host group."
 ---
 
 Settings is where you change how Traycer behaves: for this app, for your account, and for each machine that runs a host. This page explains how Settings is organized and links to a page for every section.
@@ -10,6 +10,7 @@ Settings is where you change how Traycer behaves: for this app, for your account
 Press <kbd>Cmd</kbd> + <kbd>,</kbd> / <kbd>Ctrl</kbd> + <kbd>,</kbd>, choose **Settings...** from the app menu, or run **Open settings** from the command palette.
 
 - **As a dialog.** Settings opens over the app. Press <kbd>Esc</kbd> or click the close button to return to your work.
+- **As a tab.** Click the arrow button in the dialog's title bar (**Open Settings as a tab**) to move Settings into a tab. A **Settings** row appears at the top of the task list while the tab is open; close it like any other tab.
 - **In a narrow window.** When the window is narrower than 768 px, Settings opens as a full page instead: a list of sections first, then the section you tap, with a back button to return to the list.
 
 ## Search Settings
@@ -38,12 +39,11 @@ Every section, in sidebar order:
 | --- | --- | --- |
 | Guide | [Getting started](/settings/getting-started) | The initial tour and the setup guides. |
 | Application | [General](/settings/general) | Composer behavior, sleep while agents run, the branch prefix, experimental features, and resetting local app state. |
-| Application | [Appearance](/settings/appearance) | Themes, the start page, zoom, fonts, motion, the terminal, and icon colors. |
+| Application | [Customization](/settings/appearance) | Themes, fonts, layout, the start page, terminal, and other display choices. |
 | Application | [Browser](/settings/browser) | The in-app browser: search engine, saved website sessions, and where browser tabs open. |
 | Application | [Opening behavior](/settings/opening-behavior) | Where links and new tiles open. |
 | Application | [Alerts](/settings/alerts) | Which kinds of notification interrupt you, the chime for each, OS notifications, and push notifications on your phone. |
 | Application | [Keybindings](/settings/keybindings) | Every keyboard shortcut, and how to rebind it. |
-| Application | [Layout](/settings/layout) | Presets, the status bar, tabs, the composer, agent view, and sidebar. |
 | Application | [Diagnostics](/settings/diagnostics) | The app's own log level, memory capture, and recent logs. |
 | Account | [Sessions](/settings/account#sessions) | Where your account is signed in. |
 | Account | [Link mobile app](/settings/account#link-mobile-app) | Signing the mobile app in to your account. |
@@ -78,16 +78,16 @@ Only the first ten sidebar entries have a number:
 | --- | --- |
 | 1 | Getting started |
 | 2 | General |
-| 3 | Appearance |
+| 3 | Customization |
 | 4 | Browser |
 | 5 | Opening behavior |
 | 6 | Alerts |
 | 7 | Keybindings |
-| 8 | Layout |
-| 9 | Diagnostics (Application) |
-| 0 | Sessions |
+| 8 | Diagnostics (Application) |
+| 9 | Sessions |
+| 0 | Link mobile app |
 
-No other Account section, and no Host section, has a number. [Keybindings](/settings/keybindings) lists this shortcut as **Switch settings section by number**.
+The remaining Account sections and the Host sections have no number. In builds that offer Sounds, it comes before Alerts and shifts the following digits by one. [Keybindings](/settings/keybindings) lists this shortcut as **Switch settings section by number**.
 
 ## In The Mobile App
 
@@ -95,5 +95,5 @@ Settings in the [mobile app](/account/mobile-app) has the same groups, with a fe
 
 - There is no **Keybindings** or **Link mobile app** section.
 - **Account** adds **Delete account**, which permanently deletes your Traycer account and its data.
-- Rows that need the desktop app are hidden, such as **Prevent sleep while running** in General and **Zoom** in Appearance.
+- Rows that need the desktop app are hidden, such as **Prevent sleep while running** in General and **Zoom** in Customization.
 - Settings opens as a full page: a list of sections, then the section you tap.

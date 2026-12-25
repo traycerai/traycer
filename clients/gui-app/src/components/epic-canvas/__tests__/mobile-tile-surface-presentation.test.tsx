@@ -75,6 +75,7 @@ vi.mock("@/lib/epic-selectors", () => ({
   useEpicLiveArtifactTitleGenerating: () => false,
   useEpicPermissionRole: () => "owner",
   useEpicSnapshotLoaded: () => true,
+  useEpicShown: () => true,
   useEpicHostTransportStatus: () => "open",
 }));
 
@@ -147,10 +148,6 @@ vi.mock("@/components/epic-canvas/canvas/pane-opener", () => ({
 
 vi.mock("@/components/epic-canvas/mobile/mobile-current-tile-bar", () => ({
   MobileCurrentTileBar: () => null,
-}));
-
-vi.mock("@/components/epic-canvas/mobile/tab-switcher-sheet", () => ({
-  TabSwitcherSheet: () => null,
 }));
 
 // A real, empty task store: the chat body reads its chat's kind from it, which

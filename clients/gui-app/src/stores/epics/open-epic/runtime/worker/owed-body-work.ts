@@ -4,17 +4,31 @@ import type {
   BodyCarryIntervals,
 } from "./body-carry-source-reader";
 import * as Y from "yjs";
-import { SequentialRendererCut } from "./renderer-body-cut";
+import {
+  SequentialRendererCut,
+  type RendererBodyCutRef,
+} from "./renderer-body-cut";
 import type {
   BodyBlockTarget,
   BodyBlockTargets,
-  HeldLaterState,
   ServedBlock,
 } from "@/lib/editor/place-uncovered-body-changes";
-import type { HeldBodyStates } from "./held-body-states";
-import type { ArtifactBodyReplaySource } from "../artifact-room-tier";
+import type { ServedBody } from "./served-body";
+import type {
+  ArrivedEdits,
+  SessionRecords,
+  UnansweredDeletes,
+} from "../session-records";
+import {
+  OwnBodyEdits,
+  type OwnEditId,
+  type OwnEditPlacement,
+  type PlacedSessions,
+} from "./own-body-edits";
+import type { ArtifactBodyReplaySource } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import {
   bodyBatchContainsProof,
+  intersectRanges,
   readBodyBatchProof,
   snapshotContainsBodyProof,
   snapshotContainsSnapshot,
@@ -174,11 +188,47 @@ export class PassOutput {
   }
 }
 
+/** One document an edit was placed in. */
+export interface EditPlacement {
+  readonly docGuid: string;
+  /**
+   * The bytes it was placed as, or that it went there as it was typed.
+   * `announced`: it was about to go there, and nothing says whether it did.
+   */
+  readonly as: "announced" | "typed" | Uint8Array;
+}
+
+/**
+ * Where one held edit was placed, as the device keeps it across a restart. A
+ * place says nothing by itself: only the server's record of it shows that the
+ * edit arrived.
+ */
+export interface PlacedEditNotes {
+  /** The places an earlier run of the app noted. */
+  readonly earlier: readonly EditPlacement[];
+  /** Starts to note a place. Nothing waits for it. */
+  readonly add: (placement: EditPlacement) => void;
+  /**
+   * The device does not have the newest note yet: after a restart the edit
+   * would seem never to have been placed there.
+   */
+  readonly areLost: () => boolean;
+}
+
+interface FollowedEdit {
+  readonly cut: RendererBodyCutRef;
+  readonly notes: PlacedEditNotes;
+}
+
 interface BodyWrite {
   readonly native: boolean;
   readonly kind: "write";
   readonly sequence: number;
   readonly sourceGuid: string;
+  /** The document this write was made in. */
+  readonly placedIn: string;
+  /** It holds all of one edit, not a part of it. */
+  readonly whole: boolean;
   readonly before: Y.Snapshot;
   readonly after: Y.Snapshot;
   readonly start: Uint8Array;
@@ -216,6 +266,7 @@ interface BodyPeerMatch {
   readonly sequence: number;
   readonly kind: "peer-match";
   readonly sourceGuid: string;
+  readonly placedIn: string;
   readonly after: Y.Snapshot;
   readonly seed: Y.Snapshot;
 }
@@ -301,32 +352,6 @@ function cutWithinInterval(
   return Y.createSnapshot(Y.mergeDeleteSets([start.ds, sharedDeletes]), clocks);
 }
 
-interface ClockRange {
-  readonly clock: number;
-  readonly len: number;
-}
-
-function intersectRanges(
-  left: readonly ClockRange[],
-  right: readonly ClockRange[],
-): ClockRange[] {
-  const result: ClockRange[] = [];
-  let i = 0;
-  let j = 0;
-  while (i < left.length && j < right.length) {
-    const a = left[i];
-    const b = right[j];
-    const start = Math.max(a.clock, b.clock);
-    const aEnd = a.clock + a.len;
-    const bEnd = b.clock + b.len;
-    const end = Math.min(aEnd, bEnd);
-    if (end > start) result.push({ clock: start, len: end - start });
-    if (aEnd <= bEnd) i++;
-    if (bEnd <= aEnd) j++;
-  }
-  return result;
-}
-
 function sourceAtCut(
   cut: Y.Snapshot,
   write: BodyWrite,
@@ -402,8 +427,12 @@ function placedBlocks(input: {
       (proof.kind === "write" && context.includes(proof))) &&
     containsPlacement(seed, proof);
   const remember = (source: string, target: BodyBlockTarget) => {
-    if (target.kind === "write" || blocks.get(source)?.kind !== "write")
-      blocks.set(source, target);
+    const known = blocks.get(source);
+    if (known?.kind === "write" && target.kind !== "write") return;
+    blocks.set(
+      source,
+      known?.id === target.id ? { ...known, ...target } : target,
+    );
   };
   for (const [source, entries] of owner?.correspondence ?? [])
     for (const { target, proof } of entries)
@@ -414,47 +443,13 @@ function placedBlocks(input: {
   return blocks;
 }
 
-/** An edit's position in its staging pass's held sequence. */
-export interface HeldPlacement {
-  readonly states: HeldBodyStates;
-  readonly index: number;
-}
-
-/**
- * A block and every block a recorded placement carried it into. When a
- * translated install rebuilt the writer's display, the writer's later edits
- * name the rebuilt block, and only this link ties them to the earlier ones.
- */
-function linkedBlocks(
-  block: string,
-  owner: BindingWork | undefined,
-  pending: readonly PlannedPlacement[],
-): Set<string> {
-  const linked = new Set([block]);
-  for (const source of linked) {
-    for (const { target } of owner?.correspondence.get(source) ?? [])
-      linked.add(target.id);
-    for (const { blocks } of pending) {
-      const target = blocks?.get(source);
-      if (target !== undefined) linked.add(target.id);
-    }
-  }
-  return linked;
-}
-
-/** What a translation reads from its staging pass. */
-function heldReplay(
-  held: HeldPlacement | undefined,
-  owner: BindingWork | undefined,
-  pending: readonly PlannedPlacement[],
-): Pick<BodyReplayBlocks, "later" | "served" | "client"> {
-  if (held === undefined)
-    return { later: undefined, served: undefined, client: undefined };
+/** What a translation reads of the body its staging pass places onto. */
+function servedBlocks(
+  body: ServedBody | undefined,
+): Pick<BodyReplayBlocks, "served" | "client"> {
   return {
-    later: (block, seed) =>
-      held.states.holds(held.index, linkedBlocks(block, owner, pending), seed),
-    served: (seed) => held.states.served(seed),
-    client: held.states.client,
+    served: body && ((seed) => body.serves(seed)),
+    client: body?.client,
   };
 }
 
@@ -462,7 +457,9 @@ interface PlacementTarget {
   readonly staging: BodyCarryStaging;
   readonly output: PassOutput;
   readonly attempt?: BodyCarryAttempt | undefined;
-  readonly held?: HeldPlacement | undefined;
+  readonly served?: ServedBody | undefined;
+  /** Undefined where the server said which edits of the source arrived. */
+  readonly unanswered?: UnansweredDeletes | undefined;
   readonly readSource: ReadSnapshot;
   readonly raw: Uint8Array | undefined;
   readonly authority: Y.Snapshot | null;
@@ -472,9 +469,10 @@ interface PlacementTarget {
 export interface BodyReplayBlocks {
   readonly previous: BodyBlockTargets;
   readonly translated: Map<string, BodyBlockTarget>;
-  readonly later: HeldLaterState | undefined;
   readonly served: ServedBlock | undefined;
   readonly client: number | undefined;
+  /** Undefined where the server said which of the writer's edits arrived. */
+  readonly unanswered: UnansweredDeletes | undefined;
 }
 
 type Translate = (
@@ -484,16 +482,46 @@ type Translate = (
 ) => Translation;
 
 interface BindingWork {
+  readonly binding: string | undefined;
+  readonly own: OwnBodyEdits;
+  /** The kept edits, by their sequence. */
+  readonly followed: Map<number, FollowedEdit>;
   readonly writes: BodyWrite[];
   readonly correspondence: Map<string, BlockCorrespondence[]>;
   readonly covered: Map<string, number>;
+}
+
+function ownPlacement(
+  { binding }: BindingWork,
+  proof: PlacementProof,
+): readonly [OwnEditId, OwnEditPlacement] {
+  const { placedIn, sequence, sourceGuid } = proof;
+  const id = { binding, docGuid: sourceGuid, sequence };
+  if (proof.kind === "peer-match")
+    return [id, { kind: "recognised", placedIn }];
+  return proof.native
+    ? [id, { kind: "native", placedIn }]
+    : [id, { kind: "translated", placedIn, update: proof.bytes }];
+}
+
+/** Notes where a whole edit went, unless that is where it was typed. */
+function notePlacement({ followed }: BindingWork, write: BodyWrite): void {
+  const { sequence, sourceGuid, placedIn, native, whole } = write;
+  if (!whole || placedIn === sourceGuid || !namesContent(write.proof)) return;
+  const edit = followed.get(sequence);
+  if (edit?.cut.readHeld?.()?.docGuid !== sourceGuid) return;
+  edit.notes.add({ docGuid: placedIn, as: native ? "typed" : write.bytes });
 }
 
 function retainPlacement(
   binding: BindingWork,
   { proof, blocks }: PlannedPlacement,
 ): void {
-  if (proof.kind === "write") binding.writes.push(proof);
+  if (proof.kind === "write") {
+    binding.writes.push(proof);
+    notePlacement(binding, proof);
+  }
+  binding.own.place(...ownPlacement(binding, proof));
   for (const [source, target] of blocks ?? []) {
     const previous = binding.correspondence.get(source);
     const entry = { target, proof };
@@ -517,6 +545,13 @@ export class BodyCarryAttempt {
     const earlier = this.pending.get(binding);
     if (earlier === undefined) this.pending.set(binding, [placement]);
     else earlier.push(placement);
+  }
+
+  /** What this attempt placed and has not offered. */
+  reserved(): (readonly [OwnEditId, OwnEditPlacement])[] {
+    return [...this.pending].flatMap(([binding, placements]) =>
+      placements.map(({ proof }) => ownPlacement(binding, proof)),
+    );
   }
 
   offered(): void {
@@ -895,15 +930,150 @@ export class BodyCarryStaging {
   }
 }
 
+/** The bytes of one edit: as it was captured, or what `source` adds. */
+export function authoredUpdate(
+  { baseUpdate, localUpdate }: ArtifactBodyReplaySource,
+  raw: Uint8Array | undefined,
+): Uint8Array {
+  return (
+    raw ?? Y.diffUpdate(localUpdate, Y.encodeStateVectorFromUpdate(baseUpdate))
+  );
+}
+
+/** A write that added nothing is in every record, whatever that one holds. */
+function namesContent({ structs, deletes }: BodyBatchProof): boolean {
+  return structs.size > 0 || deletes.clients.size > 0;
+}
+
+/** An edit to place once more, from before its refused placing. */
+export interface RefusedEdit {
+  readonly binding: string | undefined;
+  readonly source: ArtifactBodyReplaySource;
+  readonly raw: Uint8Array | undefined;
+}
+
+/** Whether an edit is shown to have arrived at one of `places`. */
+function arrivedAt(
+  places: readonly EditPlacement[],
+  typed: Uint8Array,
+  arrived: ArrivedEdits,
+): boolean {
+  return places.some((place) => {
+    if (!arrived.knows(place.docGuid)) return false;
+    const update = placedBytes(place, typed);
+    const proof = readBodyBatchProof(update);
+    return (
+      namesContent(proof) && arrived.has(place.docGuid, proof, () => update)
+    );
+  });
+}
+
+function placedBytes({ as }: EditPlacement, typed: Uint8Array): Uint8Array {
+  return as instanceof Uint8Array ? as : typed;
+}
+
+/** Whether the server would show it if an edit had arrived at `places`. */
+function showsArrivals(
+  places: readonly EditPlacement[],
+  arrived: ArrivedEdits,
+): boolean {
+  return places.every(
+    ({ docGuid, as }) => as !== "announced" && arrived.showsAll(docGuid),
+  );
+}
+
 /** Owned by the body's registry custody record while its sources can be reoffered. */
 export class OwedBodyWork {
   pendingApplication: Promise<void> | null = null;
   private readonly bindings = new Map<string | undefined, BindingWork>();
+  /** Writes the server refused. Only a document that holds one can reuse it. */
+  private readonly refused = new WeakSet<BodyWrite>();
+  private own = new OwnBodyEdits();
+
+  /** Work on this window's edits of an artifact, which outlive the work. */
+  static on(own: OwnBodyEdits): OwedBodyWork {
+    const work = new OwedBodyWork();
+    work.own = own;
+    return work;
+  }
+
+  /** Records an edit as the writer typed it, for {@link readPlaced}. */
+  noteTyped(
+    binding: string | undefined,
+    source: ArtifactBodyReplaySource,
+    update: Uint8Array,
+  ): void {
+    const { sourceDocGuid, includedLocalSequence, restored } = source;
+    this.own.typed(
+      { binding, docGuid: sourceDocGuid, sequence: includedLocalSequence },
+      update,
+      restored,
+    );
+  }
+
+  /**
+   * The edits whose placing in `docGuid` the server refused and that were not
+   * placed there again, in the order they were placed.
+   */
+  refusedEdits(docGuid: string): RefusedEdit[] {
+    return [...this.bindings].flatMap(([binding, { writes }]) => {
+      const placed = new Map<string, BodyWrite[]>();
+      for (const write of writes) {
+        if (write.placedIn !== docGuid) continue;
+        const key = JSON.stringify([write.sourceGuid, write.sequence]);
+        placed.set(key, [...(placed.get(key) ?? []), write]);
+      }
+      return [...placed.values()].flatMap((edit) => {
+        if (!edit.every((write) => this.refused.has(write))) return [];
+        const { sourceGuid, sequence, start } = edit[0];
+        const { endpoint } = edit[edit.length - 1];
+        const own = this.own.read({ binding, docGuid: sourceGuid, sequence });
+        const source: ArtifactBodyReplaySource = {
+          sourceDocGuid: sourceGuid,
+          includedLocalSequence: sequence,
+          baseUpdate: start,
+          localUpdate: endpoint,
+          restored: own?.restored,
+        };
+        return [{ binding, source, raw: own?.typed ?? undefined }];
+      });
+    });
+  }
+
+  /** What this window can state of its earlier documents, placed on `doc`. */
+  readPlaced(
+    doc: Y.Doc,
+    docGuid: string,
+    {
+      records,
+      attempt,
+    }: { records: SessionRecords; attempt: BodyCarryAttempt | undefined },
+  ): PlacedSessions {
+    return this.own.readPlaced(
+      { docGuid, holds: Y.snapshot(doc), records },
+      attempt?.reserved() ?? [],
+    );
+  }
+
+  /** The server refused a placing in `docGuid`, whose copy now is `holds`. */
+  refusePlaced(docGuid: string, holds: Y.Snapshot | null): void {
+    this.own.refuse(docGuid);
+    for (const { writes } of this.bindings.values())
+      for (const write of writes)
+        if (
+          write.placedIn === docGuid &&
+          (holds === null || !snapshotContainsBodyProof(holds, write.proof))
+        )
+          this.refused.add(write);
+  }
 
   private retainBinding(binding: string | undefined) {
     const retained = this.bindings.get(binding);
     if (retained !== undefined) return retained;
     const created: BindingWork = {
+      binding,
+      own: this.own,
+      followed: new Map(),
       writes: [],
       correspondence: new Map(),
       covered: new Map(),
@@ -927,6 +1097,116 @@ export class OwedBodyWork {
   settle(binding: string, key: string, sequence: number): void {
     if (this.isOutstanding(binding, key, sequence))
       this.retainBinding(binding).covered.set(key, sequence);
+  }
+
+  /** From now on the device keeps where `cut` is placed. */
+  follow(cut: RendererBodyCutRef, notes: PlacedEditNotes): void {
+    this.retainBinding(cut.binding).followed.set(cut.sequence, { cut, notes });
+  }
+
+  /** What an earlier run of the app noted of the edits still owed. */
+  private *notedEarlier() {
+    for (const { followed } of this.bindings.values())
+      for (const { cut, notes } of followed.values()) {
+        if (notes.earlier.length === 0) continue;
+        const held = cut.readHeld?.();
+        if (held) yield { held, places: notes.earlier };
+      }
+  }
+
+  /**
+   * The documents this window's edits were typed or placed in, the oldest
+   * first.
+   */
+  placedDocuments(): Set<string> {
+    const documents = new Set<string>();
+    for (const { places } of this.notedEarlier())
+      for (const { docGuid } of places) documents.add(docGuid);
+    for (const docGuid of this.own.documents()) documents.add(docGuid);
+    for (const { writes } of this.bindings.values())
+      for (const { placedIn } of writes) documents.add(placedIn);
+    return documents;
+  }
+
+  /**
+   * Tells `arrived` what this work deleted where it was placed before, and
+   * then which edits of an earlier run arrived there, or may have. An edit
+   * the next run could place once more is placed without its deletions.
+   */
+  holdPlaced(arrived: ArrivedEdits): void {
+    for (const { writes } of this.bindings.values())
+      for (const { placedIn, proof } of writes)
+        arrived.hold({ sourceDocGuid: placedIn }, () => proof);
+    const noted = [...this.notedEarlier()];
+    for (const { held, places } of noted)
+      for (const place of places)
+        arrived.hold({ sourceDocGuid: place.docGuid }, () =>
+          readBodyBatchProof(placedBytes(place, held.update)),
+        );
+    for (const { held, places } of noted)
+      if (
+        arrivedAt(
+          [{ docGuid: held.docGuid, as: "typed" }, ...places],
+          held.update,
+          arrived,
+        )
+      )
+        arrived.settle(held.docGuid, readBodyBatchProof(held.update));
+      else if (!showsArrivals(places, arrived)) arrived.doubt(held.docGuid);
+    for (const { followed } of this.bindings.values())
+      for (const { cut, notes } of followed.values()) {
+        const held = notes.areLost() ? cut.readHeld?.() : null;
+        if (held) arrived.doubt(held.docGuid);
+      }
+  }
+
+  /**
+   * Whether an edit has arrived: as it was typed, or all of it as it was
+   * placed in a later document.
+   */
+  hasArrived(
+    binding: string | undefined,
+    source: ArtifactBodyReplaySource,
+    raw: Uint8Array | undefined,
+    arrived: ArrivedEdits,
+  ): boolean {
+    const { baseUpdate, localUpdate, sourceDocGuid } = source;
+    if (arrived.knows(sourceDocGuid)) {
+      const authored = authoredUpdate(source, raw);
+      if (
+        arrived.has(sourceDocGuid, readBodyBatchProof(authored), () => authored)
+      )
+        return true;
+    }
+    const work = this.bindings.get(binding);
+    const followed = work?.followed.get(source.includedLocalSequence);
+    const held = followed?.cut.readHeld?.();
+    if (
+      followed !== undefined &&
+      held?.docGuid === sourceDocGuid &&
+      held.update === raw &&
+      arrivedAt(followed.notes.earlier, held.update, arrived)
+    )
+      return true;
+    const placed = (work?.writes ?? []).filter(
+      (write) =>
+        write.sequence === source.includedLocalSequence &&
+        write.sourceGuid === sourceDocGuid &&
+        namesContent(write.proof) &&
+        arrived.has(write.placedIn, write.proof, () => write.bytes),
+    );
+    if (placed.length === 0) return false;
+    const before = completeSnapshot(baseUpdate);
+    const after = completeSnapshot(localUpdate);
+    return (
+      before !== null &&
+      after !== null &&
+      placed.some(
+        (write) =>
+          Y.equalSnapshots(write.before, before) &&
+          Y.equalSnapshots(write.after, after),
+      )
+    );
   }
 
   /**
@@ -964,6 +1244,8 @@ export class OwedBodyWork {
             kind: "write",
             sequence: source.includedLocalSequence,
             sourceGuid: source.sourceDocGuid,
+            placedIn: staging.candidateGuid,
+            whole: true,
             before,
             after,
             start: source.baseUpdate,
@@ -1047,6 +1329,8 @@ export class OwedBodyWork {
             },
             sequence: source.includedLocalSequence,
             sourceGuid: source.sourceDocGuid,
+            placedIn: staging.candidateGuid,
+            whole: true,
             start: source.baseUpdate,
             endpoint: source.localUpdate,
             destination: authority,
@@ -1243,10 +1527,8 @@ export class OwedBodyWork {
               context,
             }),
             translated,
-            ...heldReplay(plan.target.held, owner, [
-              ...pending,
-              ...plan.reserved,
-            ]),
+            ...servedBlocks(plan.target.served),
+            unanswered: plan.target.unanswered,
           },
         );
         if (result.kind === "unplaced") return false;
@@ -1265,6 +1547,7 @@ export class OwedBodyWork {
               kind: "peer-match",
               sequence: source.includedLocalSequence,
               sourceGuid: source.sourceDocGuid,
+              placedIn: staging.candidateGuid,
               after: to,
               seed: candidate,
             },
@@ -1278,6 +1561,8 @@ export class OwedBodyWork {
             kind: "write",
             sequence: source.includedLocalSequence,
             sourceGuid: source.sourceDocGuid,
+            placedIn: staging.candidateGuid,
+            whole: from === before && to === after,
             before: from,
             after: to,
             start,
@@ -1326,7 +1611,14 @@ export class OwedBodyWork {
       if (write.sourceGuid !== source.sourceDocGuid) return false;
       const saved = write.native ? nativeBasis : authority;
       const available = pendingWrites.has(write) ? seed : saved;
-      if (available === null) return false;
+      // Without the server's copy only this candidate can show the write.
+      if (available === null)
+        return !write.native && snapshotContainsBodyProof(seed, write.proof);
+      if (
+        this.refused.has(write) &&
+        !snapshotContainsBodyProof(available, write.proof)
+      )
+        return false;
       if (write.native)
         return snapshotExtendsNatively(available, write.before, write.after);
       return (

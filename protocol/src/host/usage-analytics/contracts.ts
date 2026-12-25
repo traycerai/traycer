@@ -8,13 +8,18 @@ import {
   hostSandboxResourcesRequestSchema,
   hostSandboxResourcesResponseSchema,
   hostSandboxUsageSummaryRequestSchema,
+  hostSandboxUsageSummaryRequestSchemaV20,
   hostSandboxUsageSummaryResponseSchema,
+  hostSandboxUsageSummaryResponseSchemaV20,
   hostUsageSummaryRequestSchema,
   hostUsageSummaryRequestSchemaV10,
   hostUsageSummaryRequestSchemaV30,
   hostUsageSummaryRequestSchemaV40,
   hostUsageSummaryResponseSchemaV10,
+  hostUsageSummaryResponseSchemaV41,
   type HostUsageSummaryRequestV30,
+  type HostUsageSummaryResponse,
+  type HostUsageSummaryResponseV10,
 } from "@traycer/protocol/host/usage-analytics/schemas";
 
 /**
@@ -229,11 +234,50 @@ export const hostUsageSummaryUpgradeV30ToV40 = defineUpgradePath<
   upgradeResponse: (response) => response,
 });
 
-export const hostUsageSummaryDowngradeV40ToV30 = defineDowngradePath<
+/**
+ * `host.usage.summary@4.1` - a task-scoped summary's `chatBuckets` say what
+ * each chat is, with a worker's usage counted into its bot or thread. The
+ * request is unchanged.
+ */
+export const hostUsageSummaryV41 = defineRpcContract({
+  method: "host.usage.summary",
+  schemaVersion: { major: 4, minor: 1 } as const,
+  requestSchema: hostUsageSummaryRequestSchemaV40,
+  responseSchema: hostUsageSummaryResponseSchemaV41,
+});
+
+export const hostUsageSummaryUpgradeV40ToV41 = defineUpgradePath<
   typeof hostUsageSummaryV40,
-  typeof hostUsageSummaryV30
+  typeof hostUsageSummaryV41
 >({
   from: hostUsageSummaryV40.schemaVersion,
+  to: hostUsageSummaryV41.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
+});
+
+function dropChatLineage(
+  response: HostUsageSummaryResponse,
+): DowngradeResult<HostUsageSummaryResponseV10> {
+  return {
+    ok: true,
+    value: {
+      ...response,
+      summary: {
+        ...response.summary,
+        chatBuckets: response.summary.chatBuckets.map(
+          ({ lineage: _lineage, ...bucket }) => bucket,
+        ),
+      },
+    },
+  };
+}
+
+export const hostUsageSummaryDowngradeV41ToV30 = defineDowngradePath<
+  typeof hostUsageSummaryV41,
+  typeof hostUsageSummaryV30
+>({
+  from: hostUsageSummaryV41.schemaVersion,
   to: hostUsageSummaryV30.schemaVersion,
   downgradeRequest: (request) => {
     const owner = request.owner;
@@ -248,37 +292,37 @@ export const hostUsageSummaryDowngradeV40ToV30 = defineDowngradePath<
     }
     return { ok: true, value: { ...request, owner } };
   },
-  downgradeResponse: (response) => ({ ok: true, value: response }),
+  downgradeResponse: dropChatLineage,
 });
 
-export const hostUsageSummaryDowngradeV40ToV20 = defineDowngradePath<
-  typeof hostUsageSummaryV40,
+export const hostUsageSummaryDowngradeV41ToV20 = defineDowngradePath<
+  typeof hostUsageSummaryV41,
   typeof hostUsageSummaryV20
 >({
-  from: hostUsageSummaryV40.schemaVersion,
+  from: hostUsageSummaryV41.schemaVersion,
   to: hostUsageSummaryV20.schemaVersion,
   downgradeRequest: (request) => {
-    const older = hostUsageSummaryDowngradeV40ToV30.downgradeRequest(request);
+    const older = hostUsageSummaryDowngradeV41ToV30.downgradeRequest(request);
     return older.ok
       ? hostUsageSummaryDowngradeV30ToV20.downgradeRequest(older.value)
       : older;
   },
-  downgradeResponse: (response) => ({ ok: true, value: response }),
+  downgradeResponse: dropChatLineage,
 });
 
-export const hostUsageSummaryDowngradeV40ToV10 = defineDowngradePath<
-  typeof hostUsageSummaryV40,
+export const hostUsageSummaryDowngradeV41ToV10 = defineDowngradePath<
+  typeof hostUsageSummaryV41,
   typeof hostUsageSummaryV10
 >({
-  from: hostUsageSummaryV40.schemaVersion,
+  from: hostUsageSummaryV41.schemaVersion,
   to: hostUsageSummaryV10.schemaVersion,
   downgradeRequest: (request) => {
-    const older = hostUsageSummaryDowngradeV40ToV20.downgradeRequest(request);
+    const older = hostUsageSummaryDowngradeV41ToV20.downgradeRequest(request);
     return older.ok
       ? hostUsageSummaryDowngradeV20ToV10.downgradeRequest(older.value)
       : older;
   },
-  downgradeResponse: (response) => ({ ok: true, value: response }),
+  downgradeResponse: dropChatLineage,
 });
 
 export const hostSandboxUsageSummaryV10 = defineRpcContract({
@@ -286,6 +330,66 @@ export const hostSandboxUsageSummaryV10 = defineRpcContract({
   schemaVersion: { major: 1, minor: 0 } as const,
   requestSchema: hostSandboxUsageSummaryRequestSchema,
   responseSchema: hostSandboxUsageSummaryResponseSchema,
+});
+
+/**
+ * `host.usage.sandboxSummary@2.0`: a page sorted by charge or by time awake.
+ * A MAJOR because the request is `.strict()`.
+ */
+export const hostSandboxUsageSummaryV20 = defineRpcContract({
+  method: "host.usage.sandboxSummary",
+  schemaVersion: { major: 2, minor: 0 } as const,
+  requestSchema: hostSandboxUsageSummaryRequestSchemaV20,
+  responseSchema: hostSandboxUsageSummaryResponseSchemaV20,
+});
+
+/** A `@1.0` page is by charge, and so is every page a `@1.0` host answers. */
+export const hostSandboxUsageSummaryUpgradeV10ToV20 = defineUpgradePath<
+  typeof hostSandboxUsageSummaryV10,
+  typeof hostSandboxUsageSummaryV20
+>({
+  from: hostSandboxUsageSummaryV10.schemaVersion,
+  to: hostSandboxUsageSummaryV20.schemaVersion,
+  upgradeRequest: (request) => ({
+    ...request,
+    page: request.page === null ? null : { ...request.page, sortBy: "charge" },
+  }),
+  upgradeResponse: (response) => ({
+    ...response,
+    sortedBy: response.totals === null ? null : "charge",
+  }),
+});
+
+/**
+ * `@2.0` -> `@1.0`. REFUSES a page by time awake: a `@1.0` host would answer
+ * by charge under the other order's name.
+ */
+export const hostSandboxUsageSummaryDowngradeV20ToV10 = defineDowngradePath<
+  typeof hostSandboxUsageSummaryV20,
+  typeof hostSandboxUsageSummaryV10
+>({
+  from: hostSandboxUsageSummaryV20.schemaVersion,
+  to: hostSandboxUsageSummaryV10.schemaVersion,
+  downgradeRequest: (request) => {
+    if (request.page === null)
+      return { ok: true, value: { ...request, page: null } };
+    const { sortBy, ...page } = request.page;
+    if (sortBy !== "charge") {
+      return {
+        ok: false,
+        error: {
+          code: "DOWNGRADE_UNSUPPORTED",
+          message:
+            "host.usage.sandboxSummary@1.0 pages sandboxes by charge only",
+        },
+      };
+    }
+    return { ok: true, value: { ...request, page } };
+  },
+  downgradeResponse: (response) => {
+    const { sortedBy: _sortedBy, ...rest } = response;
+    return { ok: true, value: rest };
+  },
 });
 
 export const hostSandboxResourcesV10 = defineRpcContract({

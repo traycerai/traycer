@@ -1,3 +1,4 @@
+import { providerIdOfHarness } from "@traycer/protocol/host/environment/item-identity";
 import type { EnvironmentStatusResponse } from "@traycer/protocol/host/environment-schemas";
 import { PROVIDER_DISPLAY_NAMES } from "@traycer/protocol/host/provider-schemas";
 import type { SettingsSectionId } from "@/lib/settings-sections";
@@ -7,11 +8,15 @@ import { ownValue } from "@/lib/own-value";
 const PAGE_ITEM_KINDS: Readonly<
   Partial<Record<SettingsSectionId, ReadonlySet<string>>>
 > = {
-  providers: new Set(["managed_profile", "env_override", "pack_policy"]),
+  providers: new Set([
+    "managed_profile",
+    "env_override",
+    "pack_policy",
+    "mcp_server",
+  ]),
   fallback: new Set(["fallback_policy"]),
   shell: new Set(["variable", "shell"]),
   agents: new Set(["agent_selection_guide"]),
-  "mcp-servers": new Set(["mcp_server"]),
   "machine-setup": new Set(["setup_script"]),
 };
 
@@ -107,12 +112,8 @@ export function itemPageName(kind: string): string | null {
 export function envOverrideProviderName(key: string): string | null {
   const separator = key.indexOf(":");
   if (separator === -1) return null;
-  const providerId = key.slice(0, separator);
-  return (
-    Object.entries(PROVIDER_DISPLAY_NAMES).find(
-      ([id]) => id === providerId,
-    )?.[1] ?? null
-  );
+  const providerId = providerIdOfHarness(key.slice(0, separator));
+  return providerId === null ? null : PROVIDER_DISPLAY_NAMES[providerId];
 }
 
 /**
@@ -144,7 +145,8 @@ export function itemLabel(item: {
     return separator === -1 ? item.key : item.key.slice(separator + 1);
   }
   if (item.kind === "pack_policy") return item.key;
-  // An MCP server's item is keyed by the server's name.
+  // An MCP server's item is keyed by the server's connectorKey: its name,
+  // unless the name has characters harnesses refuse.
   if (item.kind === "mcp_server") return item.key;
   if (item.kind === "managed_profile") return "A profile";
   return itemPageName(item.kind) ?? "A setting";

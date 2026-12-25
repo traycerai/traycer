@@ -1,4 +1,5 @@
 import { useId, type ReactNode } from "react";
+import { RevertButton } from "@/components/ui/revert-button";
 import { SETTINGS_ROW_STACK } from "@/components/settings/settings-row-layout";
 import { SettingsRowDescriptionContext } from "@/components/settings/settings-row-description";
 import type { SettingsRowDefinition } from "@/lib/settings-search/settings-definitions";
@@ -21,14 +22,6 @@ interface SettingsRowProps {
    * suppression.
    */
   readonly status?: ReactNode;
-  /**
-   * A live badge beside the definition's static label — the label-line twin of
-   * `status`. The row renders it after `row.label`, in the same label element,
-   * behind its own " · " separator ("Light theme · Active"). Selected by
-   * `!== undefined` like `status`; `null`, `false` or `""` render the bare
-   * label. The definition's `label` stays the searchable copy.
-   */
-  readonly labelStatus?: ReactNode;
   hint?: ReactNode;
   readonly control: ReactNode;
   /**
@@ -50,23 +43,33 @@ interface SettingsRowProps {
    * how a row hides its options while its switch is off.
    */
   readonly details?: ReactNode;
+  /**
+   * Puts the setting back to what the app ships, by an arrow right after the
+   * name. Passed only while it differs: `undefined` draws no arrow.
+   */
+  readonly onRevert?: (() => void) | undefined;
+  /**
+   * A lower floor under the label, for two controls that share the row's one
+   * line. Below `md` every row has the same floor (`SETTINGS_ROW_STACK`).
+   */
+  readonly wideControl?: boolean | undefined;
 }
 
 export function SettingsRow(props: SettingsRowProps) {
-  const { row, status, labelStatus, hint, control, controlSpansLine, details } =
-    props;
+  const { row, status, hint, control, controlSpansLine } = props;
+  const { details, onRevert, wideControl } = props;
   const compact = useSettingsDensity() === "compact";
   const descriptionId = useId();
   const showsStatus = status !== undefined;
   const described = showsStatus
     ? rendersContent(status)
     : rendersContent(row.description);
-  const badged = labelStatus !== undefined && rendersContent(labelStatus);
   const descriptionClassName =
     "max-w-[72ch] break-words text-pretty text-ui-sm text-muted-foreground";
   return (
     <div
       data-settings-anchor={row.anchor ?? undefined}
+      data-settings-row
       className={cn(
         "flex flex-wrap items-start justify-between gap-x-6 gap-y-2 border-b border-border/40 last:border-b-0",
         SETTINGS_ROW_STACK.container,
@@ -74,17 +77,13 @@ export function SettingsRow(props: SettingsRowProps) {
       )}
     >
       <div
-        className={cn("min-w-[50%] flex-1 space-y-1", SETTINGS_ROW_STACK.label)}
+        className={cn(
+          "flex-1 space-y-1",
+          wideControl === true ? "min-w-[40%]" : "min-w-[50%]",
+          SETTINGS_ROW_STACK.label,
+        )}
       >
-        <div className="font-medium text-foreground">
-          {row.label}
-          {badged ? (
-            <>
-              {" · "}
-              {labelStatus}
-            </>
-          ) : null}
-        </div>
+        <SettingsRowName label={row.label} onRevert={onRevert} />
         {described && showsStatus ? (
           // A `div`, not a `p`: a status is arbitrary content.
           <div id={descriptionId} className={descriptionClassName}>
@@ -104,7 +103,9 @@ export function SettingsRow(props: SettingsRowProps) {
       </div>
       <div
         className={cn(
-          "ml-auto flex max-w-full shrink-0 justify-end [&>*]:max-w-full",
+          // No control is wider than the row. `:where` gives the rule no weight
+          // of its own, so a control that sets a smaller limit keeps it.
+          "ml-auto flex max-w-full shrink-0 justify-end [:where(&>*)]:max-w-full",
           SETTINGS_ROW_STACK.control,
           controlSpansLine === true && SETTINGS_ROW_STACK.controlLine,
         )}
@@ -118,6 +119,31 @@ export function SettingsRow(props: SettingsRowProps) {
       {details !== undefined && rendersContent(details) ? (
         <div className="basis-full">{details}</div>
       ) : null}
+    </div>
+  );
+}
+
+/** The label line: the name, then the arrow, if any. */
+function SettingsRowName(props: {
+  readonly label: string;
+  readonly onRevert: (() => void) | undefined;
+}): ReactNode {
+  const { label, onRevert } = props;
+  return (
+    <div className="font-medium break-words text-foreground">
+      {onRevert === undefined ? (
+        label
+      ) : (
+        <>
+          {/* The name keeps the arrow's room on its last line, and the arrow
+            takes no width of its own: so it follows the last word, and no line
+            starts with it. As tall as a line, so it makes none taller. */}
+          <span className="pr-7">{label}</span>
+          <span className="-ml-6 inline-flex h-lh items-center align-top">
+            <RevertButton onRevert={onRevert} label={`Revert ${label}`} />
+          </span>
+        </>
+      )}
     </div>
   );
 }

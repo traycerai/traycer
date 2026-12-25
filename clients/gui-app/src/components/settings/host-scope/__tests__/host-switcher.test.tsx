@@ -244,6 +244,10 @@ function offlineComputer(
   });
 }
 
+vi.mock("@/hooks/host/use-refresh-host-directory-on-open", () => ({
+  useRefreshHostDirectoryOnOpen: () => undefined,
+}));
+
 describe("<HostSwitcher /> Browse filters", () => {
   it("keeps offline computers in a flat list and filters them without reopening groups", () => {
     const selectedOffline = offlineComputer(
@@ -902,6 +906,7 @@ describe("<HostSwitcher /> trigger status", () => {
       kind: "sandbox",
       sandbox: {
         state: "awake",
+        registryState: "awake",
         frozen: false,
         summary: sandboxSummaryFixture({
           id: "sbx-sandbox-a",
@@ -942,6 +947,7 @@ describe("<HostSwitcher /> trigger status", () => {
       },
       sandbox: {
         state: "awake",
+        registryState: "awake",
         frozen: false,
         summary: null,
         ownerKind: "unknown",
@@ -964,6 +970,7 @@ describe("<HostSwitcher /> trigger status", () => {
         kind: "sandbox",
         sandbox: {
           state: "awake",
+          registryState: "awake",
           frozen: false,
           summary: null,
           ownerKind: "unknown",
@@ -991,6 +998,7 @@ describe("<HostSwitcher /> trigger status", () => {
         kind: "sandbox",
         sandbox: {
           ...sandboxState,
+          registryState: sandboxState.state,
           summary: null,
           ownerKind: "unknown",
           teamOwned: false,
@@ -1046,6 +1054,7 @@ describe("<HostSwitcher /> a host nobody named", () => {
       localHostSettingUp: false,
       localHostTerminalRunNote: null,
       sandboxes: null,
+      sandboxListFailed: false,
       nowMs: 0,
     });
     const view = render(

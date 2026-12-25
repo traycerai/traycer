@@ -1,43 +1,64 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type {
   SandboxCost,
   SandboxOperation,
+  SandboxPod,
   SandboxSummary,
 } from "@traycer/protocol/host/sandbox-control";
+import { HOST_SANDBOX_STATES } from "@traycer/protocol/host/host-status";
 import {
   agentSessionFixture,
   liveSessionReport,
+  sandboxCostFixture,
+  sandboxOperationFixture,
   sandboxSummaryFixture,
   terminalSessionFixture,
 } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
 import {
   formatSandboxDate,
+  formatSandboxTime,
   SANDBOX_DEFAULT_IDLE_MINUTES,
   SANDBOX_ROW_FILTER_NONE,
-  sandboxClockLine,
-  sandboxDestroyAllIdleOffered,
+  sandboxFailedChatLine,
   sandboxIdlePolicyLine,
+  sandboxRestingPolicyLine,
   sandboxReleasedChatLine,
   sandboxFilterCount,
   sandboxFrozenClock,
-  sandboxIdleRefusal,
-  sandboxListHeader,
+  sandboxPeriodRefusal,
+  sandboxRowSelectable,
+  sandboxesAwakePrice,
+  sortSandboxRows,
+  unstartedAutomationsMatches,
+  type SandboxRowFilter,
   sandboxAgentSessionName,
   sandboxRegionLabel,
   sandboxSessionPills,
   sandboxDestroyedLine,
-  sandboxKeptByLabel,
   sandboxShapeAndCostLine,
-  sandboxStartedByLabel,
   sandboxRowActions,
-  sandboxRowShapeAndCostLine,
+  sandboxRowCost,
+  sandboxRowMenu,
+  sandboxRowPurpose,
+  sandboxRowStatus,
+  sandboxGiveAnotherLabel,
+  formatSandboxUtcDay,
   sandboxRowMatches,
+  sandboxPodLabels,
+  sandboxVisibleName,
   sandboxSessionsLine,
   sandboxSupportReferenceLine,
   type SandboxRowAction,
+  type SandboxRowCost,
+  type SandboxRowMenuRuns,
+  type SandboxRowPurpose,
+  type SandboxRowOutcome,
+  type SandboxRowStatus,
+  type SandboxRowStatusInput,
   type SandboxPageConfiguration,
   sandboxTodayCost,
 } from "@/lib/sandboxes/sandbox-row-lines";
+import { sandboxIdleTag } from "@/lib/sandboxes/sandbox-status-row";
 
 const NOW = 1_791_100_000_000;
 
@@ -235,6 +256,44 @@ describe("sandboxRowActions (Flow 6 matrix)", () => {
   });
 });
 
+describe("sandboxRowSelectable", () => {
+  it.each([
+    { name: "awake", summary: { state: "awake" } },
+    { name: "creating", summary: { state: "creating" } },
+    { name: "suspending", summary: { state: "suspending" } },
+    { name: "stopping", summary: { state: "stopping" } },
+    { name: "suspended", summary: { state: "suspended" } },
+    { name: "stopped", summary: { state: "stopped" } },
+    { name: "failed", summary: { state: "failed" } },
+    { name: "out of credits", summary: { state: "suspended", frozen: true } },
+  ] as const)("can tick a row that is $name", ({ summary }) => {
+    expect(sandboxRowSelectable(sandboxSummaryFixture(summary))).toBe(true);
+  });
+
+  it.each([
+    { name: "resuming", summary: { state: "resuming" } },
+    { name: "starting", summary: { state: "starting" } },
+    {
+      name: "waiting for a machine",
+      summary: {
+        state: "starting",
+        // Out of credits offers Destroy whatever the state: only the wait holds it.
+        frozen: true,
+        wakeOperationId: "operation-1",
+        capacityWait: { operationId: "operation-1", since: 1_791_000_020_000 },
+      },
+    },
+    { name: "destroying", summary: { state: "destroying" } },
+    { name: "an Automations host", summary: { kind: "automation" } },
+    {
+      name: "a team pod",
+      summary: { kind: "automation", environmentId: "env-team" },
+    },
+  ] as const)("cannot tick a row that is $name", ({ summary }) => {
+    expect(sandboxRowSelectable(sandboxSummaryFixture(summary))).toBe(false);
+  });
+});
+
 describe("sandboxRowActions, the Automations row", () => {
   const actionsOf = (summary: Partial<SandboxSummary>) =>
     sandboxRowActions({
@@ -278,8 +337,10 @@ describe("sandbox row filters", () => {
     expect(
       sandboxFilterCount({
         ...SANDBOX_ROW_FILTER_NONE,
+        segment: "asleep",
+        nothingRunning: true,
         kind: "agent",
-        state: "suspended",
+        startedBy: "agent",
         search: "x",
       }),
     ).toBe(2);
@@ -291,6 +352,7 @@ describe("sandbox row filters", () => {
         .filter((row) =>
           sandboxRowMatches(
             row,
+            false,
             { ...SANDBOX_ROW_FILTER_NONE, ...patch },
             null,
           ),
@@ -298,7 +360,7 @@ describe("sandbox row filters", () => {
         .map((row) => row.id);
     expect(only({})).toEqual(["a", "m"]);
     expect(only({ kind: "agent" })).toEqual(["a"]);
-    expect(only({ state: "awake" })).toEqual(["m"]);
+    expect(only({ segment: "awake" })).toEqual(["m"]);
     expect(only({ startedBy: "agent" })).toEqual(["a"]);
     expect(only({ search: " agent box " })).toEqual(["a"]);
     expect(only({ search: "TASK-77" })).toEqual(["a"]);
@@ -306,26 +368,124 @@ describe("sandbox row filters", () => {
     expect(only({ search: "no-such-match" })).toEqual([]);
   });
 
-  it("offers Destroy all idle for both idle states regardless of Kind", () => {
-    const filter = { ...SANDBOX_ROW_FILTER_NONE };
-    expect(sandboxDestroyAllIdleOffered(filter)).toBe(false);
-    expect(sandboxDestroyAllIdleOffered({ ...filter, kind: "agent" })).toBe(
-      false,
-    );
-    expect(
-      sandboxDestroyAllIdleOffered({ ...filter, state: "suspended" }),
-    ).toBe(true);
-    expect(
-      sandboxDestroyAllIdleOffered({
-        ...filter,
-        kind: "sandbox",
-        state: "stopped",
-      }),
-    ).toBe(true);
+  it("keeps only rows with nothing running once asked to", () => {
+    const summary = sandboxSummaryFixture({ state: "awake" });
+    const filter = { ...SANDBOX_ROW_FILTER_NONE, nothingRunning: true };
+    expect(sandboxRowMatches(summary, true, filter, null)).toBe(true);
+    expect(sandboxRowMatches(summary, false, filter, null)).toBe(false);
+  });
+
+  it("keeps the unstarted Automations host among the asleep, never as awake or idle with nothing running", () => {
+    const matches = (patch: Partial<SandboxRowFilter>) =>
+      unstartedAutomationsMatches({ ...SANDBOX_ROW_FILTER_NONE, ...patch });
+    expect(matches({ segment: "asleep" })).toBe(true);
+    expect(matches({ segment: "awake" })).toBe(false);
+    expect(matches({ nothingRunning: true })).toBe(false);
   });
 });
 
-describe("sandboxSessionsLine and sandboxIdleRefusal", () => {
+describe("what the Sandboxes page means by awake", () => {
+  const waiting = sandboxSummaryFixture({
+    id: "waiting-for-machine",
+    state: "resuming",
+    wakeOperationId: "operation-1",
+    capacityWait: { operationId: "operation-1", since: 1_791_000_020_000 },
+    lastActivityAt: 100,
+  });
+
+  it("splits every row into exactly one of Awake and Asleep", () => {
+    const rows = [
+      ...HOST_SANDBOX_STATES.map((state) =>
+        sandboxSummaryFixture({ id: state, state }),
+      ),
+      sandboxSummaryFixture({ id: "frozen", state: "awake", frozen: true }),
+      waiting,
+    ];
+    const inSegment = (segment: SandboxRowFilter["segment"]) =>
+      rows
+        .filter((row) =>
+          sandboxRowMatches(
+            row,
+            false,
+            { ...SANDBOX_ROW_FILTER_NONE, segment },
+            null,
+          ),
+        )
+        .map((row) => row.id);
+    expect(inSegment("awake")).toEqual(["awake", "resuming", "starting"]);
+    expect(inSegment("asleep")).toEqual([
+      "creating",
+      "suspending",
+      "suspended",
+      "stopping",
+      "stopped",
+      "destroying",
+      "destroyed",
+      "failed",
+      "released",
+      "frozen",
+      "waiting-for-machine",
+    ]);
+  });
+
+  it("sorts resuming and starting rows with the awake, and a row waiting for a machine with the asleep", () => {
+    const row = (state: SandboxSummary["state"], lastActivityAt: number) =>
+      sandboxSummaryFixture({ id: state, state, lastActivityAt });
+    const sorted = sortSandboxRows([
+      row("suspended", 90),
+      row("awake", 1),
+      waiting,
+      row("starting", 3),
+      row("resuming", 2),
+    ]);
+    expect(sorted.map((item) => item.id)).toEqual([
+      "starting",
+      "resuming",
+      "awake",
+      "waiting-for-machine",
+      "suspended",
+    ]);
+  });
+
+  it("adds up what the awake rows cost an hour, from starting sizes to the most they grow to", () => {
+    const fixed = sandboxSummaryFixture({ id: "fixed" });
+    const growing = sandboxSummaryFixture({
+      id: "growing",
+      priceMcPerHour: {
+        awakeMc: 500,
+        suspendedMc: 4,
+        stoppedMc: 2,
+        offer: { startAwakeMc: 140, ceilingAwakeMc: 1440 },
+      },
+    });
+    const unpriced = sandboxSummaryFixture({
+      id: "unpriced",
+      priceMcPerHour: null,
+    });
+    const asleep = sandboxSummaryFixture({ id: "asleep", state: "suspended" });
+    expect(sandboxesAwakePrice([fixed, growing, asleep])).toBe("$0.26–$1.56");
+    expect(sandboxesAwakePrice([fixed, growing, unpriced, asleep])).toBe(
+      "from $0.26–$1.56",
+    );
+    expect(sandboxesAwakePrice([fixed, unpriced, asleep])).toBe("from $0.12");
+  });
+
+  it("has no hourly sum where nothing awake is priced, and $0.00 where nothing is awake", () => {
+    const unpriced = sandboxSummaryFixture({
+      id: "unpriced",
+      priceMcPerHour: null,
+    });
+    const asleep = sandboxSummaryFixture({
+      id: "asleep",
+      state: "suspended",
+      priceMcPerHour: null,
+    });
+    expect(sandboxesAwakePrice([unpriced, asleep])).toBeNull();
+    expect(sandboxesAwakePrice([asleep])).toBe("$0.00");
+  });
+});
+
+describe("sandboxSessionsLine and sandboxPeriodRefusal", () => {
   it("never reads a zero without a report", () => {
     expect(sandboxSessionsLine({ kind: "unknown" }, NOW)).toBe(
       "Sessions unknown · no report yet",
@@ -358,185 +518,647 @@ describe("sandboxSessionsLine and sandboxIdleRefusal", () => {
   });
 
   it("refuses an idle period under 2 minutes instead of clamping it", () => {
-    expect(sandboxIdleRefusal(1)).toBe("At least 2 minutes.");
-    expect(sandboxIdleRefusal(2)).toBeNull();
-    expect(sandboxIdleRefusal(Number.NaN)).toBe("Enter a whole number.");
+    expect(sandboxPeriodRefusal("idle", { value: "1", unit: "minutes" })).toBe(
+      "At least 2 minutes.",
+    );
+    expect(
+      sandboxPeriodRefusal("idle", { value: "2", unit: "minutes" }),
+    ).toBeNull();
+    expect(sandboxPeriodRefusal("idle", { value: "", unit: "days" })).toBe(
+      "Enter a whole number.",
+    );
+  });
+
+  it("refuses a number too large to save", () => {
+    expect(
+      sandboxPeriodRefusal("resting", {
+        value: "9".repeat(309),
+        unit: "days",
+      }),
+    ).toBe("Enter a whole number.");
+    expect(
+      sandboxPeriodRefusal("resting", {
+        value: String(Number.MAX_SAFE_INTEGER),
+        unit: "days",
+      }),
+    ).toBe("Enter a whole number.");
   });
 });
 
-describe("sandboxClockLine", () => {
-  const teamConfiguration: SandboxPageConfiguration = {
-    kind: "team",
-    teamId: "team-1",
-    teamName: "Acme",
-    environmentId: "env-acme",
+// Local times, so dates and midnights read the same in any zone.
+const LATE_EVENING = new Date(2026, 9, 25, 23, 30).getTime();
+const AFTER_MIDNIGHT = new Date(2026, 9, 26, 0, 15).getTime();
+const DESTROY_AT = new Date(2026, 10, 1, 9, 49).getTime();
+const FROZEN_AT = new Date(2026, 9, 9, 12, 0).getTime();
+const FROZEN_REMOVAL = new Date(2026, 10, 8, 12, 0).getTime();
+
+const PLATFORM: SandboxPageConfiguration = {
+  kind: "team",
+  teamId: "team-platform",
+  teamName: "Platform",
+  environmentId: "env-platform",
+};
+
+function statusOf(
+  summary: Partial<SandboxSummary>,
+  input: Partial<Omit<SandboxRowStatusInput, "summary">>,
+): SandboxRowStatus {
+  return sandboxRowStatus({
+    summary: sandboxSummaryFixture({ idleMinutes: 10, ...summary }),
+    outcome: null,
+    sessions: { kind: "unknown" },
+    unreachable: false,
+    resumePending: false,
+    setupFailed: null,
+    credits: { kind: "personal" },
+    viewerUserId: "u-me",
+    now: LATE_EVENING,
+    ...input,
+  });
+}
+
+const plain = (text: string) => ({ text, tone: "plain" }) as const;
+const warning = (text: string) => ({ text, tone: "warning" }) as const;
+const destructive = (text: string) => ({ text, tone: "destructive" }) as const;
+
+const SUSPENDS = plain("Suspends after 10 min idle");
+
+function reading(
+  dot: SandboxRowStatus["dot"],
+  state: SandboxRowStatus["state"],
+  next: SandboxRowStatus["next"],
+): SandboxRowStatus {
+  return { dot, state, next, role: null };
+}
+
+function sessionsOf(agents: number): SandboxRowStatusInput["sessions"] {
+  return liveSessionReport(
+    {
+      agents: Array.from({ length: agents }, (_, index) =>
+        agentSessionFixture({ sessionId: `chat-${index}` }),
+      ),
+      terminals: [],
+    },
+    agents > 0,
+  );
+}
+
+function stoppedBy(overrides: Partial<SandboxOperation>): SandboxOperation {
+  return sandboxOperationFixture({
+    fromState: "awake",
+    state: "stopped",
+    ...overrides,
+  });
+}
+
+function waitingIn(state: "resuming" | "starting"): Partial<SandboxSummary> {
+  return {
+    state,
+    wakeOperationId: "operation-1",
+    capacityWait: { operationId: "operation-1", since: 1_791_000_020_000 },
   };
+}
+
+describe("sandboxRowStatus", () => {
+  it.each([
+    {
+      name: "awake with one session",
+      summary: {},
+      input: { sessions: sessionsOf(1) },
+      expected: reading("awake", plain("1 session running"), SUSPENDS),
+    },
+    {
+      name: "awake with several sessions",
+      summary: {},
+      input: { sessions: sessionsOf(3) },
+      expected: reading("awake", plain("3 sessions running"), SUSPENDS),
+    },
+    {
+      name: "awake with nothing running",
+      summary: {},
+      input: { sessions: sessionsOf(0) },
+      expected: reading("awake", plain("Nothing running"), SUSPENDS),
+    },
+    {
+      name: "awake with no report",
+      summary: {},
+      input: {},
+      expected: reading("awake", plain("Awake"), SUSPENDS),
+    },
+    {
+      name: "an agent's awake sandbox",
+      summary: { burst: true },
+      input: {},
+      expected: reading("awake", plain("Awake"), SUSPENDS),
+    },
+    {
+      name: "a setup build's awake sandbox",
+      summary: { burst: true, setupBuild: true },
+      input: {},
+      expected: reading(
+        "awake",
+        plain("Awake"),
+        plain("Removed when the setup build ends"),
+      ),
+    },
+    {
+      name: "awake and not reachable",
+      summary: { lastActivityAt: LATE_EVENING - 360_000 },
+      input: { unreachable: true },
+      expected: reading(
+        "warning",
+        warning("Can't connect"),
+        plain("Last contact 6 min ago"),
+      ),
+    },
+    {
+      name: "awake and not reachable with no contact on record",
+      summary: { lastActivityAt: 0 },
+      input: { unreachable: true },
+      expected: reading("warning", warning("Can't connect"), null),
+    },
+    {
+      name: "awake with setup failed, counted",
+      summary: { failureCode: "envelope-delivery:x" },
+      input: { setupFailed: { applied: 2, total: 5 } },
+      expected: reading(
+        "failed",
+        destructive("Setup failed"),
+        plain("2 of 5 settings applied · SBX-0520"),
+      ),
+    },
+    {
+      name: "awake with setup failed and no count",
+      summary: {},
+      input: { setupFailed: { applied: 0, total: 0 } },
+      expected: reading(
+        "failed",
+        destructive("Setup failed"),
+        plain("SBX-0520"),
+      ),
+    },
+    {
+      name: "an Automations host with setup failed",
+      summary: { kind: "automation" },
+      input: { setupFailed: { applied: 1, total: 2 } },
+      expected: reading(
+        "failed",
+        destructive("Setup failed"),
+        plain("1 of 2 settings applied · SBX-0520"),
+      ),
+    },
+    {
+      name: "a Resume whose host has not answered",
+      summary: {},
+      input: { resumePending: true, sessions: sessionsOf(1) },
+      expected: reading("moving", plain("Resuming…"), SUSPENDS),
+    },
+    {
+      name: "creating",
+      summary: { state: "creating" },
+      input: {},
+      expected: reading("moving", plain("Creating…"), SUSPENDS),
+    },
+    {
+      name: "suspending",
+      summary: { state: "suspending" },
+      input: {},
+      expected: reading("moving", plain("Suspending…"), SUSPENDS),
+    },
+    {
+      name: "resuming",
+      summary: { state: "resuming" },
+      input: {},
+      expected: reading("moving", plain("Resuming…"), SUSPENDS),
+    },
+    {
+      name: "starting",
+      summary: { state: "starting" },
+      input: {},
+      expected: reading("moving", plain("Starting…"), SUSPENDS),
+    },
+    {
+      name: "stopping",
+      summary: { state: "stopping" },
+      input: {},
+      expected: reading("moving", plain("Stopping…"), SUSPENDS),
+    },
+    {
+      name: "being destroyed",
+      summary: { state: "destroying" },
+      input: {},
+      expected: reading("moving", plain("Destroying…"), null),
+    },
+    {
+      name: "a frozen sandbox being destroyed on an unreachable host",
+      summary: { state: "destroying", frozen: true },
+      input: { unreachable: true },
+      expected: reading("moving", plain("Destroying…"), null),
+    },
+    {
+      name: "updating",
+      summary: {
+        state: "stopping",
+        kind: "automation",
+        updating: true,
+        idleMinutes: 45,
+      },
+      input: {},
+      expected: reading(
+        "moving",
+        plain("Updating…"),
+        plain("Stops after 45 min idle"),
+      ),
+    },
+    {
+      name: "suspended with a removal date",
+      summary: {
+        state: "suspended",
+        destroyAt: DESTROY_AT,
+        destroyAfterRestingMinutes: 10_080,
+      },
+      input: {},
+      expected: reading(
+        "resting",
+        plain("Suspended"),
+        plain(`Removed on ${formatSandboxDate(DESTROY_AT, false)}`),
+      ),
+    },
+    {
+      name: "suspended and removed after the next local midnight",
+      summary: {
+        state: "suspended",
+        destroyAt: new Date(2026, 9, 26, 23, 45).getTime(),
+        destroyAfterRestingMinutes: 10_080,
+      },
+      input: {},
+      expected: reading(
+        "resting",
+        plain("Suspended"),
+        plain("Removed tomorrow"),
+      ),
+    },
+    {
+      name: "suspended and removed two midnights on, under 48 hours away",
+      summary: {
+        state: "suspended",
+        destroyAt: new Date(2026, 9, 27, 0, 15).getTime(),
+      },
+      input: {},
+      expected: reading(
+        "resting",
+        plain("Suspended"),
+        plain(
+          `Removed on ${formatSandboxDate(new Date(2026, 9, 27, 0, 15).getTime(), false)}`,
+        ),
+      ),
+    },
+    {
+      name: "suspended inside its warning lead",
+      summary: {
+        state: "suspended",
+        destroyAt: AFTER_MIDNIGHT,
+        destroyAfterRestingMinutes: 10_080,
+      },
+      input: {},
+      expected: reading(
+        "resting",
+        plain("Suspended"),
+        warning("Removed tomorrow"),
+      ),
+    },
+    {
+      name: "suspended and kept until destroyed",
+      summary: { state: "suspended", destroyAfterRestingMinutes: null },
+      input: {},
+      expected: reading(
+        "resting",
+        plain("Suspended"),
+        plain("Kept until you destroy it"),
+      ),
+    },
+    {
+      name: "stopped by the viewer",
+      summary: { state: "stopped", operation: stoppedBy({}) },
+      input: {},
+      expected: reading(
+        "resting",
+        plain("Stopped by you"),
+        plain("Kept until you destroy it"),
+      ),
+    },
+    {
+      name: "stopped by a named member",
+      summary: {
+        state: "stopped",
+        operation: stoppedBy({
+          actor: { userId: "u-priya", displayName: "Priya" },
+        }),
+      },
+      input: {},
+      expected: reading(
+        "resting",
+        plain("Stopped by Priya"),
+        plain("Kept until you destroy it"),
+      ),
+    },
+    {
+      name: "stopped unexpectedly",
+      summary: {
+        state: "stopped",
+        operation: stoppedBy({
+          cause: "failure",
+          outcomeCause: "failure",
+          outcomeDetail: "node-deleted",
+          actor: null,
+        }),
+      },
+      input: {},
+      expected: reading(
+        "resting",
+        plain("Stopped unexpectedly"),
+        plain("Kept until you destroy it"),
+      ),
+    },
+    {
+      name: "stopped after a failed wake",
+      summary: {
+        state: "stopped",
+        operation: stoppedBy({
+          fromState: "suspended",
+          cause: "wake",
+          outcomeCause: "failure",
+          actor: null,
+        }),
+      },
+      input: {},
+      expected: reading(
+        "resting",
+        plain("Stopped after a failed wake"),
+        plain("Kept until you destroy it"),
+      ),
+    },
+    {
+      name: "out of credits on Personal",
+      summary: { state: "suspended", frozen: true, frozenAt: FROZEN_AT },
+      input: {},
+      expected: reading(
+        "warning",
+        warning("Out of credits"),
+        plain(`Removed on ${formatSandboxDate(FROZEN_REMOVAL, false)}`),
+      ),
+    },
+    {
+      name: "out of credits on a team",
+      summary: { state: "suspended", frozen: true, frozenAt: FROZEN_AT },
+      input: { credits: PLATFORM },
+      expected: reading(
+        "warning",
+        warning("Out of credits"),
+        plain("Platform's credits ran out"),
+      ),
+    },
+    {
+      name: "failed to start with a known reference",
+      summary: {
+        state: "failed",
+        failureCode: "create:kube-create-service-account",
+      },
+      input: {},
+      expected: reading(
+        "failed",
+        destructive("Failed to start"),
+        plain("SBX-0412"),
+      ),
+    },
+    {
+      name: "failed to start with no known reference",
+      summary: { state: "failed", failureCode: "zzz" },
+      input: {},
+      expected: reading("failed", destructive("Failed to start"), null),
+    },
+    {
+      name: "waiting for a machine to resume",
+      summary: waitingIn("resuming"),
+      input: {},
+      expected: {
+        dot: "moving",
+        state: plain("Waiting for a machine"),
+        next: plain("Resumes when one is free"),
+        role: "status",
+      },
+    },
+    {
+      name: "waiting for a machine to start",
+      summary: waitingIn("starting"),
+      input: {},
+      expected: {
+        dot: "moving",
+        state: plain("Waiting for a machine"),
+        next: plain("Starts when one is free"),
+        role: "status",
+      },
+    },
+    {
+      name: "awake Automations",
+      summary: { kind: "automation", idleMinutes: 45 },
+      input: { sessions: sessionsOf(2) },
+      expected: reading(
+        "awake",
+        plain("Awake"),
+        plain("Stops after 45 min idle"),
+      ),
+    },
+    {
+      name: "released Automations",
+      summary: { kind: "automation", state: "released" },
+      input: {},
+      expected: reading(
+        "resting",
+        plain("Not running"),
+        plain("The next shell starts it"),
+      ),
+    },
+    {
+      name: "stopped Automations",
+      summary: { kind: "automation", state: "stopped" },
+      input: {},
+      expected: reading(
+        "resting",
+        plain("Stopped"),
+        plain("The next shell starts it"),
+      ),
+    },
+    {
+      name: "failed Automations",
+      summary: { kind: "automation", state: "failed" },
+      input: {},
+      expected: reading("failed", destructive("Failed to start"), null),
+    },
+    {
+      name: "a withdrawn sandbox",
+      summary: {
+        state: "suspended",
+        withdrawalEndsAt: Date.UTC(2026, 11, 1),
+      },
+      input: {},
+      expected: reading(
+        "resting",
+        plain("Suspended"),
+        plain(`Removed on ${formatSandboxUtcDay(Date.UTC(2026, 11, 1))}`),
+      ),
+    },
+  ] satisfies readonly {
+    readonly name: string;
+    readonly summary: Partial<SandboxSummary>;
+    readonly input: Partial<Omit<SandboxRowStatusInput, "summary">>;
+    readonly expected: SandboxRowStatus;
+  }[])("reads $name", ({ summary, input, expected }) => {
+    expect(statusOf(summary, input)).toEqual(expected);
+  });
+
+  it.each([
+    { action: "suspend", word: "Suspending…" },
+    { action: "resume", word: "Resuming…" },
+    { action: "start", word: "Starting…" },
+    { action: "stop", word: "Stopping…" },
+    { action: "destroy", word: "Destroying…" },
+    { action: "retry", word: "Retrying…" },
+    { action: "retry-applying", word: "Applying…" },
+    { action: "repair-setup", word: "Repairing…" },
+    { action: "cancel-wait", word: "Cancelling…" },
+  ] as const)("announces a pending $action", ({ action, word }) => {
+    expect(statusOf({}, { outcome: { kind: "pending", action } })).toEqual({
+      dot: "moving",
+      state: plain(word),
+      next: SUSPENDS,
+      role: "status",
+    });
+  });
 
   it.each([
     {
-      name: "Personal",
-      configuration: { kind: "personal" },
-      wakePayer: null,
-      expected: "Your credits ran out.",
+      name: "a failed verb",
+      summary: {},
+      input: {
+        outcome: {
+          kind: "failed",
+          verb: "suspend",
+          reference: "SBX-0601",
+          reason: null,
+        },
+      },
+      expected: {
+        dot: "awake",
+        state: destructive("Couldn't suspend"),
+        next: plain("SBX-0601"),
+        role: "alert",
+      },
     },
     {
-      name: "a team with an unknown payer",
-      configuration: teamConfiguration,
-      wakePayer: null,
-      expected: "Acme's credits ran out.",
+      name: "a failed cancel of the wait",
+      summary: waitingIn("resuming"),
+      input: { outcome: { kind: "cancel-failed" } },
+      expected: {
+        dot: "moving",
+        state: destructive("Couldn't cancel the wait"),
+        next: plain("Resumes when one is free"),
+        role: "alert",
+      },
     },
     {
-      name: "a team whose payer is the viewer",
-      configuration: teamConfiguration,
-      wakePayer: { userId: "viewer", displayName: "Me" },
-      expected: "Acme's credits ran out.",
+      name: "settings that failed to apply again",
+      summary: {},
+      input: {
+        outcome: { kind: "applying-failed" },
+        setupFailed: { applied: 2, total: 5 },
+      },
+      expected: {
+        dot: "failed",
+        state: destructive("Setup failed"),
+        next: plain("2 of 5 settings applied · SBX-0520"),
+        role: "alert",
+      },
     },
     {
-      name: "a team whose payer is another member",
-      configuration: teamConfiguration,
-      wakePayer: { userId: "payer", displayName: "Priya" },
-      expected: "Acme's credits ran out.",
+      name: "an Automations host that did not start again",
+      summary: { kind: "automation", state: "failed" },
+      input: {
+        outcome: { kind: "retry-failed", reason: "No machine took it." },
+      },
+      expected: {
+        dot: "failed",
+        state: destructive("Failed to start"),
+        next: plain("No machine took it."),
+        role: "alert",
+      },
     },
     {
-      name: "a team whose other payer has no name",
-      configuration: teamConfiguration,
-      wakePayer: { userId: "payer", displayName: null },
-      expected: "Acme's credits ran out.",
+      name: "a skipped Destroy",
+      summary: {},
+      input: {
+        outcome: { kind: "destroy-skipped", reason: "It is busy." },
+      },
+      expected: {
+        dot: "awake",
+        state: plain("Awake"),
+        next: plain("Skipped · It is busy."),
+        role: "status",
+      },
     },
-  ] as const)(
-    "names whose credits ran out for $name",
-    ({ configuration, wakePayer, expected }) => {
-      expect(
-        sandboxClockLine({
-          summary: sandboxSummaryFixture({
-            state: "suspended",
-            frozen: true,
-            frozenAt: null,
-            wakePayer,
-          }),
-          configuration,
-          credits: configuration,
-          cost: null,
-          wakeString: null,
-          viewerUserId: "viewer",
-          reachability: { unreachable: false, lastContactAt: null },
-          now: NOW,
-        }),
-      ).toBe(expected);
-    },
-  );
-
-  it("states the idle stop for an awake Automations row on its own period", () => {
-    expect(
-      sandboxClockLine({
-        summary: sandboxSummaryFixture({
-          state: "awake",
-          kind: "automation",
-          idleMinutes: 45,
-        }),
-        configuration: { kind: "personal" },
-        credits: { kind: "personal" },
-        cost: null,
-        wakeString: null,
-        viewerUserId: null,
-        reachability: { unreachable: false, lastContactAt: null },
-        now: NOW,
-      }),
-    ).toBe("stops after 45 idle min · files kept · the next shell starts it");
-  });
-
-  it.each(["released", "suspended", "stopped"] as const)(
-    "reads a %s Automations row with its state word and kept files",
-    (state) => {
-      expect(
-        sandboxClockLine({
-          summary: sandboxSummaryFixture({ state, kind: "automation" }),
-          configuration: { kind: "personal" },
-          credits: { kind: "personal" },
-          cost: null,
-          wakeString: null,
-          viewerUserId: null,
-          reachability: { unreachable: false, lastContactAt: null },
-          now: NOW,
-        }),
-      ).toBe(
-        `${{ released: "Not running", suspended: "Suspended", stopped: "Stopped" }[state]} · files kept · the next shell starts it`,
-      );
-    },
-  );
-
-  it("keeps the ordinary stopping line for Automations while updating", () => {
-    const common = {
-      configuration: { kind: "personal" } as const,
-      credits: { kind: "personal" } as const,
-      cost: null,
-      wakeString: null,
-      viewerUserId: null,
-      reachability: { unreachable: false, lastContactAt: null },
-      now: NOW,
+  ] satisfies readonly {
+    readonly name: string;
+    readonly summary: Partial<SandboxSummary>;
+    readonly input: {
+      readonly outcome: SandboxRowOutcome;
+      readonly setupFailed?: SandboxRowStatusInput["setupFailed"];
     };
-    const stoppingLine = sandboxClockLine({
-      ...common,
-      summary: sandboxSummaryFixture({
-        state: "stopping",
-        kind: "automation",
-        updating: false,
-      }),
-    });
-
-    expect(stoppingLine).toBe(
-      "Stopping · files kept · the next shell starts it",
-    );
-    expect(
-      sandboxClockLine({
-        ...common,
-        summary: sandboxSummaryFixture({
-          state: "stopping",
-          kind: "automation",
-          updating: true,
-        }),
-      }),
-    ).toBe(stoppingLine);
+    readonly expected: SandboxRowStatus;
+  }[])("puts $name over the row's state", ({ summary, input, expected }) => {
+    expect(statusOf(summary, input)).toEqual(expected);
   });
 
-  it("names whose settings did not apply and the support reference on an awake row", () => {
+  it.each([
+    { name: "the viewer", wakePayer: { userId: "u-me", displayName: "Me" } },
+    {
+      name: "another member",
+      wakePayer: { userId: "payer", displayName: "Priya" },
+    },
+    {
+      name: "a payer with no name",
+      wakePayer: { userId: "payer", displayName: null },
+    },
+  ])(
+    "names the team whose credits ran out with $name as the wake payer",
+    ({ wakePayer }) => {
+      expect(
+        statusOf(
+          { state: "suspended", frozen: true, wakePayer },
+          { credits: PLATFORM },
+        ).next,
+      ).toEqual(plain("Platform's credits ran out"));
+    },
+  );
+
+  it("dates a frozen row's removal, with no cause, while whose credits it uses is unknown", () => {
     expect(
-      sandboxClockLine({
-        summary: sandboxSummaryFixture({
-          state: "awake",
-          displayName: "Build box",
-          guestConfigured: false,
-          failureCode: "envelope-delivery:x",
-        }),
-        configuration: { kind: "personal" },
-        credits: { kind: "personal" },
-        cost: null,
-        wakeString: null,
-        viewerUserId: null,
-        reachability: { unreachable: false, lastContactAt: null },
-        now: NOW,
-      }),
-    ).toBe("Personal's settings didn't apply · SBX-0520");
+      statusOf(
+        { state: "suspended", frozen: true, frozenAt: FROZEN_AT },
+        { credits: null },
+      ).next,
+    ).toEqual(plain(`Removed on ${formatSandboxDate(FROZEN_REMOVAL, false)}`));
   });
 
-  it("reads a failed row by its time and mapped support reference", () => {
-    expect(
-      sandboxClockLine({
-        summary: sandboxSummaryFixture({
-          state: "failed",
-          failureCode: "create:kube-create-service-account",
-          lastTransitionAt: new Date(2026, 9, 25, 11, 1).getTime(),
-        }),
-        configuration: { kind: "personal" },
-        credits: { kind: "personal" },
-        cost: null,
-        wakeString: null,
-        viewerUserId: null,
-        reachability: { unreachable: false, lastContactAt: null },
-        now: NOW,
-      }),
-    ).toBe(
-      "Couldn't start at 11:01 · The sandbox service couldn't start it. · SBX-0412",
+  it("reads a create whose image failed verification by its reference on the row and that sentence in its chat", () => {
+    const summary = {
+      state: "failed",
+      failureCode: "firecracker-node-template-mismatch",
+      lastTransitionAt: new Date(2026, 9, 25, 11, 1).getTime(),
+    } as const;
+
+    expect(statusOf(summary, {}).next).toEqual(plain("SBX-0512"));
+    expect(sandboxFailedChatLine(sandboxSummaryFixture(summary))).toBe(
+      "Couldn't start build-box at 11:01. The sandbox image failed verification. · SBX-0512",
     );
   });
 
@@ -546,197 +1168,602 @@ describe("sandboxClockLine", () => {
     );
     expect(sandboxSupportReferenceLine("zzz", "sbx_1")).toBe("sbx_1");
   });
+});
 
-  it.each([false, true])(
-    "reads the server's destroy before reachability or frozen=%s",
-    (frozen) => {
-      expect(
-        sandboxClockLine({
-          summary: sandboxSummaryFixture({ state: "destroying", frozen }),
-          configuration: { kind: "personal" },
-          credits: { kind: "personal" },
-          cost: null,
-          wakeString: null,
-          viewerUserId: null,
-          reachability: { unreachable: true, lastContactAt: NOW - 60_000 },
-          now: NOW,
-        }),
-      ).toBe("Pending.");
+interface MenuCase {
+  readonly name: string;
+  readonly summary: Partial<SandboxSummary>;
+  readonly unreachable: boolean;
+  readonly frozenOffersAddCredits: boolean;
+  /** The settings repair the host knows, on a row whose setup failed. */
+  readonly settings: "retry-applying" | "repair-setup" | null;
+  readonly setupFailed: boolean;
+  readonly failedVerb: "suspend" | "resume" | "destroy" | null;
+  readonly suspendAnyway: boolean;
+  readonly addCredits: "before-retry" | "after-retry" | null;
+  readonly menu: readonly (readonly string[])[];
+}
+
+const MENU_CASE = {
+  unreachable: false,
+  frozenOffersAddCredits: false,
+  settings: null,
+  setupFailed: false,
+  failedVerb: null,
+  suspendAnyway: false,
+  addCredits: null,
+} as const;
+
+const AWAKE_GROUPS = [
+  ["Rename", "Idle settings…", "Stop"],
+  ["Destroy"],
+] as const;
+const RESTING_GROUP = ["Rename", "Idle settings…"] as const;
+const MOVING_MENU = [["Destroy"]] as const;
+
+const MENUS: readonly MenuCase[] = [
+  {
+    ...MENU_CASE,
+    name: "awake",
+    summary: {},
+    menu: [["Suspend", "Open terminal", "New task here"], ...AWAKE_GROUPS],
+  },
+  {
+    ...MENU_CASE,
+    name: "an agent's awake sandbox",
+    summary: { burst: true },
+    menu: [
+      ["Keep this sandbox", "Open terminal", "New task here"],
+      ...AWAKE_GROUPS,
+    ],
+  },
+  {
+    ...MENU_CASE,
+    name: "a setup build's sandbox",
+    summary: { burst: true, setupBuild: true },
+    menu: [["Open terminal", "New task here"], ...AWAKE_GROUPS],
+  },
+  {
+    ...MENU_CASE,
+    name: "setup failed, with Retry applying",
+    summary: {},
+    setupFailed: true,
+    settings: "retry-applying",
+    menu: [
+      ["Retry applying"],
+      ["Open terminal", "Stop", "Choose another host"],
+      ["Rename"],
+      ["Destroy"],
+    ],
+  },
+  {
+    ...MENU_CASE,
+    name: "setup failed, with Repair setup",
+    summary: { guestConfigured: false },
+    setupFailed: true,
+    settings: "repair-setup",
+    menu: [
+      ["Repair setup"],
+      ["Open terminal", "Stop", "Choose another host"],
+      ["Rename"],
+      ["Destroy"],
+    ],
+  },
+  {
+    ...MENU_CASE,
+    name: "setup failed, with no repair",
+    summary: { guestConfigured: false },
+    setupFailed: true,
+    menu: [
+      ["Open terminal", "Stop", "Choose another host"],
+      ["Rename"],
+      ["Destroy"],
+    ],
+  },
+  {
+    ...MENU_CASE,
+    name: "not reachable",
+    summary: {},
+    unreachable: true,
+    menu: [["Stop"], ["Rename"], ["Destroy"]],
+  },
+  {
+    ...MENU_CASE,
+    name: "suspended",
+    summary: { state: "suspended" },
+    menu: [
+      ["Resume", "Open terminal", "New task here"],
+      RESTING_GROUP,
+      ["Destroy"],
+    ],
+  },
+  {
+    ...MENU_CASE,
+    name: "stopped",
+    summary: { state: "stopped" },
+    menu: [["Start"], RESTING_GROUP, ["Destroy"]],
+  },
+  {
+    ...MENU_CASE,
+    name: "suspended inside its warning lead",
+    summary: {
+      state: "suspended",
+      destroyAt: AFTER_MIDNIGHT,
+      destroyAfterRestingMinutes: 10_080,
     },
-  );
+    menu: [
+      ["Give it another 7 days"],
+      ["Resume", "Open terminal", "New task here"],
+      RESTING_GROUP,
+      ["Destroy"],
+    ],
+  },
+  {
+    ...MENU_CASE,
+    name: "stopped inside its warning lead",
+    summary: {
+      state: "stopped",
+      destroyAt: AFTER_MIDNIGHT,
+      destroyAfterRestingMinutes: 10_080,
+    },
+    menu: [["Give it another 7 days"], ["Start"], RESTING_GROUP, ["Destroy"]],
+  },
+  {
+    ...MENU_CASE,
+    name: "out of credits with Add credits",
+    summary: { state: "suspended", frozen: true },
+    frozenOffersAddCredits: true,
+    menu: [["Add credits ↗"], ["Rename"], ["Destroy"]],
+  },
+  {
+    ...MENU_CASE,
+    name: "out of credits without Add credits",
+    summary: { state: "suspended", frozen: true },
+    menu: [["Resume"], ["Rename"], ["Destroy"]],
+  },
+  {
+    ...MENU_CASE,
+    name: "failed",
+    summary: { state: "failed" },
+    menu: [["Retry"], ["Destroy"]],
+  },
+  {
+    ...MENU_CASE,
+    name: "an agent's failed sandbox",
+    summary: { state: "failed", burst: true },
+    menu: [["Destroy"]],
+  },
+  {
+    ...MENU_CASE,
+    name: "creating",
+    summary: { state: "creating" },
+    menu: MOVING_MENU,
+  },
+  {
+    ...MENU_CASE,
+    name: "suspending",
+    summary: { state: "suspending" },
+    menu: MOVING_MENU,
+  },
+  {
+    ...MENU_CASE,
+    name: "stopping",
+    summary: { state: "stopping" },
+    menu: MOVING_MENU,
+  },
+  {
+    ...MENU_CASE,
+    name: "resuming",
+    summary: { state: "resuming" },
+    menu: [],
+  },
+  {
+    ...MENU_CASE,
+    name: "starting",
+    summary: { state: "starting" },
+    menu: [],
+  },
+  {
+    ...MENU_CASE,
+    name: "being destroyed",
+    summary: { state: "destroying" },
+    menu: [],
+  },
+  {
+    ...MENU_CASE,
+    name: "awake Automations",
+    summary: { kind: "automation" },
+    menu: [["Open terminal"], ["Rename"]],
+  },
+  {
+    ...MENU_CASE,
+    name: "Automations after a failed start",
+    summary: { kind: "automation", state: "failed" },
+    menu: [["Retry"], ["Rename"]],
+  },
+  {
+    ...MENU_CASE,
+    name: "after a failed Suspend",
+    summary: {},
+    failedVerb: "suspend",
+    menu: [
+      ["Retry suspend"],
+      ["Open terminal", "New task here"],
+      ...AWAKE_GROUPS,
+    ],
+  },
+  {
+    ...MENU_CASE,
+    name: "after a Suspend refused as busy",
+    summary: {},
+    failedVerb: "suspend",
+    suspendAnyway: true,
+    menu: [
+      ["Retry suspend", "Suspend anyway"],
+      ["Open terminal", "New task here"],
+      ...AWAKE_GROUPS,
+    ],
+  },
+  {
+    ...MENU_CASE,
+    name: "after a Resume refused for credits",
+    summary: { state: "suspended" },
+    failedVerb: "resume",
+    addCredits: "before-retry",
+    menu: [
+      ["Add credits ↗", "Retry resume"],
+      ["Open terminal", "New task here"],
+      RESTING_GROUP,
+      ["Destroy"],
+    ],
+  },
+  {
+    ...MENU_CASE,
+    name: "after a Resume refused for credits, once Retry leads",
+    summary: { state: "suspended" },
+    failedVerb: "resume",
+    addCredits: "after-retry",
+    menu: [
+      ["Retry resume", "Add credits ↗"],
+      ["Open terminal", "New task here"],
+      RESTING_GROUP,
+      ["Destroy"],
+    ],
+  },
+  {
+    ...MENU_CASE,
+    name: "after a failed Destroy",
+    summary: { state: "suspended" },
+    failedVerb: "destroy",
+    menu: [
+      ["Retry destroy"],
+      ["Resume", "Open terminal", "New task here"],
+      RESTING_GROUP,
+    ],
+  },
+];
 
-  it("names no last contact when the host has none on record (0)", () => {
-    const line = (lastContactAt: number) =>
-      sandboxClockLine({
-        summary: sandboxSummaryFixture({ state: "awake" }),
-        configuration: { kind: "personal" },
-        credits: { kind: "personal" },
-        cost: null,
-        wakeString: null,
-        viewerUserId: null,
-        reachability: { unreachable: true, lastContactAt },
-        now: NOW,
-      });
-    expect(line(0)).toBe("Running, but Traycer can't connect");
-    expect(line(NOW - 360_000)).toMatch(/last contact 6 min ago$/);
+function menuRun(): void {}
+
+/** A row that can run everything a menu can list. */
+const EVERY_RUN: Required<SandboxRowMenuRuns> = {
+  suspend: menuRun,
+  "suspend-anyway": menuRun,
+  resume: menuRun,
+  start: menuRun,
+  stop: menuRun,
+  keep: menuRun,
+  retry: menuRun,
+  "retry-failed": menuRun,
+  "retry-applying": menuRun,
+  "repair-setup": menuRun,
+  "add-credits": menuRun,
+  "open-tab": menuRun,
+  "open-terminal": menuRun,
+  "choose-another-host": menuRun,
+  rename: menuRun,
+  "idle-settings": menuRun,
+  "give-another": menuRun,
+  "cancel-wait": menuRun,
+  destroy: menuRun,
+};
+
+describe("sandboxRowMenu", () => {
+  it("leaves out an action the row has nothing to run for", () => {
+    const actions = sandboxRowActions({
+      summary: sandboxSummaryFixture({}),
+      unreachable: false,
+      frozenOffersAddCredits: false,
+      settingsFailed: false,
+    });
+    const offered = (runs: SandboxRowMenuRuns) =>
+      sandboxRowMenu({
+        actions,
+        failedVerb: null,
+        addCredits: null,
+        giveAnother: null,
+        setupFailed: false,
+        runs,
+      }).map((group) => group.map((entry) => entry.label));
+    // What a row with nothing failed can run.
+    const healthy = {
+      ...EVERY_RUN,
+      "suspend-anyway": null,
+      "choose-another-host": null,
+    };
+
+    expect(offered(healthy)[0]).toEqual([
+      "Suspend",
+      "Open terminal",
+      "New task here",
+    ]);
+    expect(offered({ ...healthy, "open-terminal": null })[0]).toEqual([
+      "Suspend",
+      "New task here",
+    ]);
+  });
+
+  it.each(MENUS)("offers, group by group: $name", (row) => {
+    const summary = sandboxSummaryFixture(row.summary);
+    const actions = sandboxRowActions({
+      summary,
+      unreachable: row.unreachable,
+      frozenOffersAddCredits: row.frozenOffersAddCredits,
+      settingsFailed: row.setupFailed,
+    });
+
+    expect(
+      sandboxRowMenu({
+        // The row offers whichever repair its host knows.
+        actions:
+          actions.primary === "retry-applying"
+            ? { primary: row.settings, menu: actions.menu }
+            : actions,
+        failedVerb: row.failedVerb,
+        addCredits: row.addCredits,
+        giveAnother: sandboxGiveAnotherLabel(summary, LATE_EVENING),
+        setupFailed: row.setupFailed,
+        runs: {
+          ...EVERY_RUN,
+          "suspend-anyway": row.suspendAnyway ? menuRun : null,
+          "choose-another-host": row.setupFailed ? menuRun : null,
+        },
+      }).map((group) => group.map((entry) => entry.label)),
+    ).toEqual(row.menu);
+  });
+});
+
+describe("sandboxRowPurpose", () => {
+  const personal: SandboxPageConfiguration = { kind: "personal" };
+
+  it.each([
+    {
+      name: "Personal with a task",
+      configuration: personal,
+      summary: {
+        createdByTaskTitle: "Release Notes",
+        createdByAgentName: "Planner",
+      },
+      expected: { starter: null, purpose: "Release Notes" },
+    },
+    {
+      name: "Personal with only an agent",
+      configuration: personal,
+      summary: { createdByAgentName: "Planner" },
+      expected: { starter: null, purpose: "Created by Planner" },
+    },
+    {
+      name: "Personal with neither",
+      configuration: personal,
+      summary: {},
+      expected: { starter: null, purpose: null },
+    },
+    {
+      name: "a team row the viewer started",
+      configuration: PLATFORM,
+      summary: {
+        createdBy: { userId: "u-me", displayName: null },
+        createdByTaskTitle: "Release Notes",
+      },
+      expected: { starter: "You", purpose: "Release Notes" },
+    },
+    {
+      name: "a team row another member started",
+      configuration: PLATFORM,
+      summary: { createdBy: { userId: "u-priya", displayName: "Priya" } },
+      expected: { starter: "Priya", purpose: null },
+    },
+    {
+      name: "a team row a member with no name started",
+      configuration: PLATFORM,
+      summary: { createdBy: { userId: "u-hidden", displayName: null } },
+      expected: { starter: null, purpose: null },
+    },
+    {
+      name: "a team row an agent started",
+      configuration: PLATFORM,
+      summary: { burst: true, createdByAgentName: "Planner" },
+      expected: { starter: "Planner", purpose: null },
+    },
+    {
+      name: "a team row an agent with no name started",
+      configuration: PLATFORM,
+      summary: { burst: true },
+      expected: { starter: "An agent", purpose: null },
+    },
+    {
+      name: "Automations on Personal",
+      configuration: personal,
+      summary: { kind: "automation" },
+      expected: {
+        starter: null,
+        purpose: "Built in, for your long-running shells",
+      },
+    },
+    {
+      name: "Automations on a team",
+      configuration: PLATFORM,
+      summary: { kind: "automation" },
+      expected: {
+        starter: null,
+        purpose: "Built in, for the team's long-running shells",
+      },
+    },
+  ] satisfies readonly {
+    readonly name: string;
+    readonly configuration: SandboxPageConfiguration;
+    readonly summary: Partial<SandboxSummary>;
+    readonly expected: SandboxRowPurpose;
+  }[])("says whose and what for on $name", (row) => {
+    expect(
+      sandboxRowPurpose(
+        sandboxSummaryFixture(row.summary),
+        row.configuration,
+        "u-me",
+      ),
+    ).toEqual(row.expected);
+  });
+});
+
+describe("sandboxRowCost", () => {
+  const rate = (figure: string) => ({ figure, hourly: true });
+  const amount = (figure: string) => ({ figure, hourly: false });
+
+  it.each([
+    {
+      name: "an awake rate",
+      summary: {},
+      credits: { kind: "personal" },
+      today: 50,
+      expected: rate("$0.12"),
+    },
+    {
+      name: "a growing size's range",
+      summary: {
+        priceMcPerHour: {
+          awakeMc: 263,
+          suspendedMc: 7,
+          stoppedMc: 7,
+          offer: { startAwakeMc: 135, ceilingAwakeMc: 1_444 },
+        },
+      },
+      credits: { kind: "personal" },
+      today: 0,
+      expected: rate("$0.14–$1.44"),
+    },
+    {
+      name: "an awake row with no price",
+      summary: { priceMcPerHour: null },
+      credits: { kind: "personal" },
+      today: 50,
+      expected: amount("—"),
+    },
+    {
+      name: "unmetered personal Automations",
+      summary: { kind: "automation", priceMcPerHour: null },
+      credits: { kind: "personal" },
+      today: 0,
+      expected: amount("Free"),
+    },
+    {
+      name: "a team's unpriced Automations",
+      summary: { kind: "automation", priceMcPerHour: null },
+      credits: PLATFORM,
+      today: 0,
+      expected: amount("—"),
+    },
+    {
+      name: "a resting row's day",
+      summary: { state: "suspended" },
+      credits: { kind: "personal" },
+      today: 50,
+      expected: amount("$0.05 today"),
+    },
+    {
+      name: "a resting row's day below a cent",
+      summary: { state: "suspended" },
+      credits: { kind: "personal" },
+      today: 3,
+      expected: amount("under $0.01 today"),
+    },
+    {
+      name: "a resting row with nothing today",
+      summary: { state: "stopped" },
+      credits: { kind: "personal" },
+      today: 0,
+      expected: amount("—"),
+    },
+    {
+      name: "a row waiting for a machine",
+      summary: waitingIn("resuming"),
+      credits: { kind: "personal" },
+      today: 50,
+      expected: amount("$0.05 today"),
+    },
+  ] satisfies readonly {
+    readonly name: string;
+    readonly summary: Partial<SandboxSummary>;
+    readonly credits: SandboxPageConfiguration;
+    readonly today: number;
+    readonly expected: SandboxRowCost;
+  }[])("figures $name", ({ summary, credits, today, expected }) => {
+    expect(
+      sandboxRowCost(
+        sandboxSummaryFixture(summary),
+        credits,
+        sandboxCostFixture({ todayMillicredits: today }),
+      ),
+    ).toEqual(expected);
   });
 });
 
 describe("a released sandbox's line in its chat", () => {
-  it("says the released Automations row's own line with the sandbox as its subject", () => {
-    const row = sandboxClockLine({
-      summary: sandboxSummaryFixture({
-        kind: "automation",
-        displayName: "e2e-auto",
-        state: "released",
-      }),
-      configuration: { kind: "personal" },
-      credits: { kind: "personal" },
-      cost: null,
-      wakeString: null,
-      viewerUserId: null,
-      reachability: { unreachable: false, lastContactAt: null },
-      now: NOW,
-    });
-
+  it("names the sandbox, its kept files and what starts it", () => {
     expect(sandboxReleasedChatLine("e2e-auto")).toBe(
       "e2e-auto is not running · files kept · the next shell starts it",
     );
-    expect(row).toBe("Not running · files kept · the next shell starts it");
   });
 });
 
-describe("sandboxClockLine, a resting row", () => {
-  // Local times, so the clock reads the same in any zone.
-  const SINCE = new Date(2026, 9, 25, 9, 49).getTime();
-  const DESTROY_AT = new Date(2026, 10, 1, 9, 49).getTime();
-  const CLOCK_NOW = new Date(2026, 9, 25, 14, 0).getTime();
-  const cost = (todayMillicredits: number): SandboxCost => ({
-    sandboxId: "sbx-1",
-    currentRateMillicreditsPerHour: 4,
-    state: "suspended",
-    frozen: false,
-    charged: {
-      computeMillicredits: 0,
-      storageMillicredits: 0,
-      sinceCreatedAt: SINCE,
+describe("sandboxIdleTag", () => {
+  const cases = [
+    {
+      label: "failed nonburst setup build",
+      summary: { state: "failed", setupBuild: true },
+      expected: "Removed when the setup build ends",
     },
-    pendingMillicredits: 0,
-    segments: [],
-    todayMillicredits,
-    todayAwakeMs: null,
-    history: [],
-    keptFilesMillicredits: null,
-  });
-  const line = (
-    summary: Partial<SandboxSummary>,
-    todayMillicredits: number,
-  ): string =>
-    sandboxClockLine({
-      summary: sandboxSummaryFixture({
-        state: "suspended",
-        restingSince: SINCE,
+    {
+      label: "awake setup build",
+      summary: { state: "awake", setupBuild: true },
+      expected: "Removed when the setup build ends",
+    },
+    {
+      label: "suspended setup build",
+      summary: { state: "suspended", setupBuild: true },
+      expected: null,
+    },
+    {
+      label: "ordinary awake sandbox",
+      summary: { state: "awake", setupBuild: false },
+      expected: null,
+    },
+  ] satisfies readonly {
+    readonly label: string;
+    readonly summary: Pick<SandboxSummary, "state" | "setupBuild">;
+    readonly expected: string | null;
+  }[];
+
+  it.each(cases)(
+    "chooses the status tag with a null idle period for $label",
+    ({ summary, expected }) => {
+      const row = sandboxSummaryFixture({
         ...summary,
-      }),
-      configuration: { kind: "personal" },
-      credits: { kind: "personal" },
-      cost: cost(todayMillicredits),
-      wakeString: "Suspend keeps memory",
-      viewerUserId: null,
-      reachability: { unreachable: false, lastContactAt: null },
-      now: CLOCK_NOW,
-    });
-
-  it("promises the next wake and dates the removal in the reader's locale", () => {
-    expect(line({ destroyAt: DESTROY_AT }, 50)).toBe(
-      `Suspended since 09:49 · Suspend keeps memory · resumes on your next action · Will be removed on ${formatSandboxDate(DESTROY_AT, false)} · storage uses your credits · $0.05 today`,
-    );
-  });
-
-  it("leaves the destroy clause out until its date is known", () => {
-    const waiting = line(
-      { destroyAt: null, destroyAfterRestingMinutes: 10_080 },
-      50,
-    );
-    expect(waiting).toBe(
-      "Suspended since 09:49 · Suspend keeps memory · resumes on your next action · storage uses your credits · $0.05 today",
-    );
-    expect(waiting).not.toContain("kept until you destroy it");
-  });
-
-  it("says kept until you destroy it only for a row that rests forever", () => {
-    expect(
-      line({ destroyAt: null, destroyAfterRestingMinutes: null }, 50),
-    ).toBe(
-      "Suspended since 09:49 · Suspend keeps memory · resumes on your next action · kept until you destroy it · storage uses your credits · $0.05 today",
-    );
-  });
-
-  it("drops the destroy clause for a withdrawn row, which would otherwise read as resting forever", () => {
-    expect(
-      line(
-        {
-          destroyAt: null,
-          destroyAfterRestingMinutes: null,
-          withdrawalEndsAt: Date.UTC(2026, 11, 1),
-        },
-        50,
-      ),
-    ).toBe(
-      "Suspended since 09:49 · Suspend keeps memory · resumes on your next action · storage uses your credits · $0.05 today",
-    );
-  });
-
-  it("dates a stopped row's destroy unless it is started", () => {
-    expect(line({ state: "stopped", destroyAt: DESTROY_AT }, 0)).toBe(
-      `Stopped since 09:49 · Will be removed on ${formatSandboxDate(DESTROY_AT, false)} · storage uses your credits`,
-    );
-  });
-
-  it("reads a day's cost below a cent as under $0.01", () => {
-    expect(line({ destroyAt: DESTROY_AT }, 3)).toMatch(
-      / · under \$0\.01 today$/,
-    );
-  });
-
-  describe("across midnight", () => {
-    // Tuesday 23:53, local.
-    const TUESDAY_NIGHT = new Date(2026, 9, 27, 23, 53).getTime();
-    const sinceAt = (now: number): string =>
-      sandboxClockLine({
-        summary: sandboxSummaryFixture({
-          state: "suspended",
-          restingSince: TUESDAY_NIGHT,
-          destroyAt: null,
-          destroyAfterRestingMinutes: null,
-        }),
-        configuration: { kind: "personal" },
-        credits: { kind: "personal" },
-        cost: cost(0),
-        wakeString: "Suspend keeps memory",
-        viewerUserId: null,
-        reachability: { unreachable: false, lastContactAt: null },
-        now,
-      }).split(" · ")[0];
-
-    it("keeps the clock time within the last 24 hours, past midnight", () => {
-      expect(sinceAt(new Date(2026, 9, 28, 0, 0, 22).getTime())).toBe(
-        "Suspended since 23:53",
-      );
-    });
-
-    it("names the day with the time beyond 24 hours", () => {
-      expect(sinceAt(new Date(2026, 9, 29, 0, 10).getTime())).toBe(
-        "Suspended since Tue 23:53",
-      );
-    });
-
-    it("dates it with the time from six days on", () => {
-      expect(sinceAt(new Date(2026, 10, 3, 0, 10).getTime())).toBe(
-        "Suspended since Oct 27 23:53",
-      );
-    });
-  });
+        burst: false,
+        idleMinutes: null,
+      });
+      expect(sandboxIdleTag(row, row.idleMinutes)).toBe(expected);
+    },
+  );
 });
 
 describe("sandboxIdlePolicyLine", () => {
@@ -753,14 +1780,18 @@ describe("sandboxIdlePolicyLine", () => {
     ).toBe(`Suspends after ${SANDBOX_DEFAULT_IDLE_MINUTES} idle min`);
   });
 
-  it("keeps the burst sentence for a burst row even once withdrawn: the guard does not swallow it", () => {
+  it("gives a withdrawn agent's row the idle clause alone, and keeps a failed one's own sentence: the guard does not swallow it", () => {
+    const withdrawn = {
+      idleMinutes: null,
+      burst: true,
+      withdrawalEndsAt: Date.UTC(2026, 11, 1),
+    };
+    expect(sandboxIdlePolicyLine(sandboxSummaryFixture(withdrawn))).toBe(
+      `Suspends after ${SANDBOX_DEFAULT_IDLE_MINUTES} idle min`,
+    );
     expect(
       sandboxIdlePolicyLine(
-        sandboxSummaryFixture({
-          idleMinutes: null,
-          burst: true,
-          withdrawalEndsAt: Date.UTC(2026, 11, 1),
-        }),
+        sandboxSummaryFixture({ ...withdrawn, state: "failed" }),
       ),
     ).toBe(
       `destroys itself after ${SANDBOX_DEFAULT_IDLE_MINUTES} idle minutes · files on it are lost then`,
@@ -783,6 +1814,69 @@ describe("sandboxIdlePolicyLine", () => {
   });
 });
 
+describe("a failed agent's sandbox's resting line", () => {
+  const DESTROY_AT = Date.UTC(2027, 0, 15, 12);
+
+  describe.each([
+    { name: "setup build's", setupBuild: true },
+    { name: "ordinary", setupBuild: false },
+  ] as const)("a failed agent's $name row", ({ setupBuild }) => {
+    it.each([
+      { period: "a 7-day period", row: { destroyAfterRestingMinutes: 10_080 } },
+      { period: "no period", row: { destroyAfterRestingMinutes: null } },
+      {
+        period: "a removal date",
+        row: { destroyAfterRestingMinutes: 10_080, destroyAt: DESTROY_AT },
+      },
+    ] as const)("makes no resting promise with $period", ({ row }) => {
+      expect(
+        sandboxRestingPolicyLine(
+          sandboxSummaryFixture({
+            burst: true,
+            setupBuild,
+            state: "failed",
+            ...row,
+          }),
+        ),
+      ).toBeNull();
+    });
+  });
+
+  it.each([null, "boot-timeout", "stop:provider-error"])(
+    "gives a failed setup build's sandbox its build lifetime (%s)",
+    (failureCode) => {
+      const build = sandboxSummaryFixture({
+        state: "failed",
+        burst: true,
+        setupBuild: true,
+        failureCode,
+      });
+      expect(sandboxIdlePolicyLine(build)).toBe(
+        "Removed when the setup build ends",
+      );
+      expect(sandboxIdlePolicyLine({ ...build, setupBuild: false })).toContain(
+        "destroys itself after",
+      );
+    },
+  );
+
+  it("still reads its own idle sentence", () => {
+    expect(
+      sandboxIdlePolicyLine(
+        sandboxSummaryFixture({
+          idleMinutes: null,
+          burst: true,
+          setupBuild: false,
+          state: "failed",
+          destroyAfterRestingMinutes: 10_080,
+        }),
+      ),
+    ).toBe(
+      `destroys itself after ${SANDBOX_DEFAULT_IDLE_MINUTES} idle minutes · files on it are lost then`,
+    );
+  });
+});
+
 describe("sandboxFrozenClock", () => {
   it("dates the removal thirty days after the freeze", () => {
     const frozenAt = new Date(2026, 9, 9, 12, 0).getTime();
@@ -792,43 +1886,6 @@ describe("sandboxFrozenClock", () => {
     expect(clock).toBe(
       `Will be removed on ${formatSandboxDate(destroyAt, false)}`,
     );
-  });
-});
-
-describe("sandboxListHeader", () => {
-  const rows = [sandboxSummaryFixture({ id: "sbx-1" })];
-
-  it("reads a day's cost below a cent as under $0.01, never $0.00", () => {
-    expect(
-      sandboxListHeader({
-        rows,
-        unstartedAutomations: false,
-        todayMc: 3,
-        todayYoursMc: null,
-      }),
-    ).toBe("1 sandbox · under $0.01 today (UTC day)");
-  });
-
-  it("reads a cent or more in dollars", () => {
-    expect(
-      sandboxListHeader({
-        rows,
-        unstartedAutomations: false,
-        todayMc: 20,
-        todayYoursMc: null,
-      }),
-    ).toBe("1 sandbox · $0.02 today (UTC day)");
-  });
-
-  it("keeps the sandbox count beside Automations when there is one", () => {
-    expect(
-      sandboxListHeader({
-        rows,
-        unstartedAutomations: true,
-        todayMc: null,
-        todayYoursMc: null,
-      }),
-    ).toBe("1 sandbox and Automations");
   });
 });
 
@@ -953,8 +2010,8 @@ describe("sandboxShapeAndCostLine", () => {
       },
     });
 
-    expect(sandboxRowShapeAndCostLine(summary, null)).toBe(
-      "Linux · 2 vCPU · 4 GB, grows to 16 vCPU · 64 GB · $0.14–$1.44 an hour while awake",
+    expect(sandboxShapeAndCostLine(summary, { kind: "personal" })).toBe(
+      "Linux · 2 vCPU · 4 GB, grows to 16 vCPU · 64 GB · $0.14–$1.44 an hour while awake · uses your credits",
     );
   });
 
@@ -1011,36 +2068,8 @@ describe("sandboxShapeAndCostLine", () => {
   });
 });
 
-describe("who a row names", () => {
+describe("who a destroyed sandbox's line names", () => {
   const hidden = { userId: "other", displayName: null };
-
-  it("omits a starter or keeper the server does not name", () => {
-    expect(
-      sandboxStartedByLabel(
-        sandboxSummaryFixture({ createdBy: hidden }),
-        "viewer",
-      ),
-    ).toBeNull();
-    expect(
-      sandboxStartedByLabel(
-        sandboxSummaryFixture({
-          createdBy: { userId: "viewer", displayName: null },
-        }),
-        "viewer",
-      ),
-    ).toBe("Started by you");
-    expect(
-      sandboxKeptByLabel(sandboxSummaryFixture({ keptBy: hidden }), "viewer"),
-    ).toBeNull();
-    expect(
-      sandboxKeptByLabel(
-        sandboxSummaryFixture({
-          keptBy: { userId: "viewer", displayName: null },
-        }),
-        "viewer",
-      ),
-    ).toBe("Kept by you");
-  });
 
   it("omits an unnamed destroyer", () => {
     const at = new Date(2026, 9, 25, 11, 1).getTime();
@@ -1063,48 +2092,99 @@ describe("who a row names", () => {
   });
 });
 
-describe("a stopped row's clock, by who stopped it", () => {
-  const SINCE = new Date(2026, 9, 25, 9, 49).getTime();
-  const operation = (
-    overrides: Partial<SandboxOperation>,
-  ): SandboxOperation => ({
-    at: SINCE,
-    fromState: "awake",
-    state: "stopped",
-    cause: "verb",
-    outcomeCause: "verb",
-    outcomeDetail: null,
-    actor: { userId: "u-me", displayName: "Me" },
-    gesture: null,
-    ...overrides,
-  });
+describe("a stopped row's state line, by who stopped it", () => {
+  const operation = (overrides: Partial<SandboxOperation>): SandboxOperation =>
+    stoppedBy({ at: new Date(2026, 9, 25, 9, 49).getTime(), ...overrides });
+  const leadOf = (overrides: Partial<SandboxSummary>): string =>
+    statusOf({ state: "stopped", ...overrides }, {}).state.text;
   const lead = (stopped: SandboxOperation | null): string =>
-    sandboxClockLine({
-      summary: sandboxSummaryFixture({
-        state: "stopped",
-        restingSince: SINCE,
-        operation: stopped,
-      }),
-      configuration: { kind: "personal" },
-      credits: { kind: "personal" },
-      cost: null,
-      wakeString: null,
-      viewerUserId: "u-me",
-      reachability: { unreachable: false, lastContactAt: null },
-      now: new Date(2026, 9, 25, 14, 0).getTime(),
-    }).split(" since ")[0];
+    leadOf({ operation: stopped });
 
-  it("says Stopped by you for the viewer's own stop, and by the member's name for another's", () => {
-    expect(lead(operation({}))).toBe("Stopped by you");
-    expect(
-      lead(operation({ actor: { userId: "u-priya", displayName: "Priya" } })),
-    ).toBe("Stopped by Priya");
+  it.each([
+    {
+      name: "the viewer suspended",
+      cause: "verb",
+      actor: { userId: "u-me", displayName: "Me" },
+    },
+    { name: "the idle rule suspended", cause: "idle", actor: null },
+  ])(
+    "says only Stopped for an awake sandbox $name that landed stopped by a failure",
+    ({ cause, actor }) => {
+      expect(lead(operation({ cause, outcomeCause: "failure", actor }))).toBe(
+        "Stopped",
+      );
+    },
+  );
+
+  it("says Stopped unexpectedly for a node-loss failure code with no operation on the row", () => {
+    expect(leadOf({ operation: null, failureCode: "node-deleted" })).toBe(
+      "Stopped unexpectedly",
+    );
   });
 
-  it("says Stopped after a failed wake for a wake rolled back to stopped", () => {
+  it.each([
+    {
+      name: "the provider lost it",
+      summary: {
+        operation: operation({
+          fromState: "suspended",
+          cause: "failure",
+          outcomeCause: "failure",
+          outcomeDetail: "provider-lost",
+          actor: null,
+        }),
+      },
+    },
+    {
+      name: "the reconciler found the provider had lost it",
+      summary: {
+        operation: operation({
+          fromState: "suspended",
+          cause: "reconcile",
+          outcomeCause: "reconcile",
+          outcomeDetail: "provider-lost",
+          actor: null,
+        }),
+      },
+    },
+    {
+      name: "a provider-loss failure code with no operation on the row",
+      summary: { operation: null, failureCode: "provider-lost" },
+    },
+  ])("says Stopped unexpectedly when $name", ({ summary }) => {
+    expect(leadOf(summary)).toBe("Stopped unexpectedly");
+  });
+
+  it.each([
+    { name: "the operation's detail", failureCode: null },
+    { name: "the row's failure code too", failureCode: "node-deleted" },
+  ])(
+    "says Stopped after a failed wake for a Start that failed back to stopped whose node was deleted ($name), as History does",
+    ({ failureCode }) => {
+      expect(
+        leadOf({
+          failureCode,
+          operation: operation({
+            fromState: "stopped",
+            outcomeCause: "failure",
+            outcomeDetail: "node-deleted",
+          }),
+        }),
+      ).toBe("Stopped after a failed wake");
+    },
+  );
+
+  it("guard: says Stopped for a Start cancelled while it waited", () => {
     expect(
-      lead(operation({ cause: "wake", outcomeCause: "failure", actor: null })),
-    ).toBe("Stopped after a failed wake");
+      leadOf({
+        failureCode: "capacity-wait-cancelled",
+        operation: operation({
+          fromState: "stopped",
+          outcomeCause: "failure",
+          outcomeDetail: "capacity-wait-cancelled",
+        }),
+      }),
+    ).toBe("Stopped");
   });
 
   it("says Stopped for the system's own stop or a row no operation has moved", () => {
@@ -1177,111 +2257,7 @@ describe("the sessions list as pills", () => {
   });
 });
 
-describe("sandboxClockLine, an awake row's day from the ledger", () => {
-  const cost = (
-    todayMillicredits: number,
-    todayAwakeMs: number | null,
-  ): SandboxCost => ({
-    sandboxId: "sbx-1",
-    currentRateMillicreditsPerHour: 120,
-    state: "awake",
-    frozen: false,
-    charged: {
-      computeMillicredits: 0,
-      storageMillicredits: 0,
-      sinceCreatedAt: NOW,
-    },
-    pendingMillicredits: 0,
-    segments: [],
-    todayMillicredits,
-    todayAwakeMs,
-    history: [],
-    keptFilesMillicredits: null,
-  });
-  const line = (ledger: SandboxCost): string =>
-    sandboxClockLine({
-      summary: sandboxSummaryFixture({
-        state: "awake",
-        burst: false,
-        lastTransitionAt: NOW - 60_000,
-      }),
-      configuration: { kind: "personal" },
-      credits: { kind: "personal" },
-      cost: ledger,
-      wakeString: null,
-      viewerUserId: null,
-      reachability: { unreachable: false, lastContactAt: null },
-      now: NOW,
-    });
-
-  const movingLine = (
-    state: "resuming" | "starting",
-    todayAwakeMs: number | null,
-    resumePending: boolean,
-  ): string =>
-    sandboxClockLine({
-      summary: sandboxSummaryFixture({ state, burst: false }),
-      configuration: { kind: "personal" },
-      credits: { kind: "personal" },
-      cost: cost(300, todayAwakeMs),
-      wakeString: null,
-      viewerUserId: null,
-      reachability: { unreachable: false, lastContactAt: null },
-      now: NOW,
-      resumePending,
-    });
-
-  it("reads the ledger's awake time, not the time since the last wake, beside the day's cost", () => {
-    const text = line(cost(300, 3_600_000));
-
-    expect(text).toContain("Awake 1 h today");
-    expect(text).toContain("$0.30 today");
-  });
-
-  it("an older server's null duration hides it without repeating the state pill", () => {
-    expect(line(cost(300, null))).toBe(
-      `$0.30 today · suspends after ${SANDBOX_DEFAULT_IDLE_MINUTES} idle min`,
-    );
-  });
-
-  it.each([
-    [
-      "resuming",
-      `Awake 12 min today · $0.30 today · suspends after ${SANDBOX_DEFAULT_IDLE_MINUTES} idle min`,
-    ],
-    [
-      "starting",
-      `Awake 12 min today · $0.30 today · suspends after ${SANDBOX_DEFAULT_IDLE_MINUTES} idle min`,
-    ],
-  ] as const)(
-    "reads the ledger's awake time while %s without a pending action",
-    (state, expected) => {
-      expect(movingLine(state, 12 * 60_000, false)).toBe(expected);
-    },
-  );
-
-  it.each([
-    [
-      "resuming",
-      `$0.30 today · suspends after ${SANDBOX_DEFAULT_IDLE_MINUTES} idle min`,
-    ],
-    [
-      "starting",
-      `$0.30 today · suspends after ${SANDBOX_DEFAULT_IDLE_MINUTES} idle min`,
-    ],
-  ] as const)(
-    "omits the already-visible state word while %s when the ledger has no duration",
-    (state, expected) => {
-      expect(movingLine(state, null, false)).toBe(expected);
-    },
-  );
-
-  it("keeps the pending resume fence ahead of the ledger duration", () => {
-    expect(movingLine("resuming", 12 * 60_000, true)).toBe("Pending.");
-  });
-});
-
-describe("team credits in the resource line", () => {
+describe("team credits in the shape and cost line", () => {
   const team: SandboxPageConfiguration = {
     kind: "team",
     teamId: "team-a",
@@ -1309,7 +2285,7 @@ describe("team credits in the resource line", () => {
       },
     });
 
-    expect(sandboxRowShapeAndCostLine(growing, team)).toBe(
+    expect(sandboxShapeAndCostLine(growing, team)).toBe(
       "Linux · 2 vCPU · 4 GB, grows to 16 vCPU · 64 GB · $0.14–$1.44 an hour while awake · uses Acme's credits",
     );
   });
@@ -1345,36 +2321,6 @@ describe("team credits in the resource line", () => {
     expect(sandboxShapeAndCostLine({ ...unnamed, state: "awake" }, team)).toBe(
       CREDITS,
     );
-    const restingClock = sandboxClockLine({
-      summary: sandboxSummaryFixture({
-        state: "suspended",
-        wakePayer: { userId: "payer", displayName: null },
-      }),
-      configuration: team,
-      credits: team,
-      cost: null,
-      wakeString: null,
-      viewerUserId: "other",
-      reachability: { unreachable: false, lastContactAt: null },
-      now: 1_791_100_000_000,
-    });
-    expect(restingClock).toContain("storage uses Acme's credits");
-    expect(restingClock).not.toContain("a member");
-    expect(
-      sandboxClockLine({
-        summary: sandboxSummaryFixture({
-          state: "suspended",
-          wakePayer: { userId: "payer", displayName: null },
-        }),
-        configuration: team,
-        credits: team,
-        cost: null,
-        wakeString: null,
-        viewerUserId: "payer",
-        reachability: { unreachable: false, lastContactAt: null },
-        now: 1_791_100_000_000,
-      }),
-    ).toContain("storage uses Acme's credits");
   });
   it("keeps team credits on frozen rows and preserves personal credits", () => {
     expect(
@@ -1462,7 +2408,7 @@ describe("team credits in the resource line", () => {
   });
 });
 
-describe("a row's credits are not the page's", () => {
+describe("the Automations shape and cost line", () => {
   const ACME: SandboxPageConfiguration = {
     kind: "team",
     teamId: "team-acme",
@@ -1471,63 +2417,146 @@ describe("a row's credits are not the page's", () => {
   };
   const PERSONAL: SandboxPageConfiguration = { kind: "personal" };
 
-  function clock(
-    summary: Partial<SandboxSummary>,
-    credits: SandboxPageConfiguration | null,
-  ): string {
-    return sandboxClockLine({
-      summary: sandboxSummaryFixture(summary),
-      configuration: PERSONAL,
-      credits,
-      cost: null,
-      wakeString: null,
-      viewerUserId: "viewer",
-      reachability: { unreachable: false, lastContactAt: null },
-      now: NOW,
-    });
-  }
-
-  it("names no cause for a frozen row whose owner is not known", () => {
-    const frozen = {
-      state: "suspended",
-      frozen: true,
-      frozenAt: null,
-    } as const;
-
-    expect(clock(frozen, PERSONAL)).toBe("Your credits ran out.");
-    expect(clock(frozen, null)).toBe("");
-  });
-
-  it("names the storage credits of the row's owner, not the page's, and none while it is not known", () => {
-    const stopped = { state: "stopped" } as const;
-
-    expect(clock(stopped, ACME)).toContain("storage uses Acme's credits");
-    expect(clock(stopped, PERSONAL)).toContain("storage uses your credits");
-    expect(clock(stopped, null)).not.toContain("storage uses");
-  });
-
-  it("states what an Automations host is for and costs by its owner, and only what it cannot run while that is not known", () => {
+  it("states what an Automations host is for and costs by its owner", () => {
     const automations = sandboxSummaryFixture({ kind: "automation" });
+    const unpriced = sandboxSummaryFixture({
+      kind: "automation",
+      priceMcPerHour: null,
+    });
 
-    expect(sandboxRowShapeAndCostLine(automations, PERSONAL)).toBe(
+    expect(sandboxShapeAndCostLine(automations, PERSONAL)).toBe(
+      "Runs your long-running shells · agents can't run here · $0.12 an hour while awake · uses your credits",
+    );
+    expect(sandboxShapeAndCostLine(unpriced, PERSONAL)).toBe(
       "Runs your long-running shells · agents can't run here · no charge",
     );
-    expect(sandboxRowShapeAndCostLine(automations, ACME)).toBe(
+    expect(sandboxShapeAndCostLine(automations, ACME)).toBe(
       "Runs Acme's long-running shells · agents can't run here · uses Acme's shared credits, not a member's allowance",
     );
-    expect(sandboxRowShapeAndCostLine(automations, null)).toBe(
-      "agents can't run here",
-    );
+  });
+});
+
+describe("team pod names", () => {
+  const ENV = "env_team";
+  function pod(id: string, displayName: string): SandboxSummary {
+    return sandboxSummaryFixture({
+      id,
+      displayName,
+      kind: "automation",
+      environmentId: ENV,
+    });
+  }
+  function slot(sandbox: SandboxSummary, ordinal: number): SandboxPod {
+    return { sandbox, ordinal, liveShells: 0, headroom: 4 };
+  }
+
+  it("collapses whitespace the way a label renders", () => {
+    expect(sandboxVisibleName("  Night \t  shift  ")).toBe("Night shift");
   });
 
-  it("leaves the funding clause off a priced row whose owner is not known", () => {
-    const priced = sandboxSummaryFixture({ burst: false });
+  it("numbers pods by their slot in the environment's list, keeping gaps", () => {
+    const first = pod("pod-a-aaaaaa", "Automations");
+    const third = pod("pod-b-bbbbbb", "Automations");
+    const labels = sandboxPodLabels(
+      [first, third],
+      [slot(first, 0), slot(third, 2)],
+    );
+    expect(labels.get(first.id)).toBe("Automations (Pod 1)");
+    expect(labels.get(third.id)).toBe("Automations (Pod 3)");
+  });
 
-    expect(sandboxRowShapeAndCostLine(priced, PERSONAL)).toBe(
-      "Linux · 2 vCPU · 4 GB · $0.12 an hour while awake · uses your credits",
+  it("gives a pod its name alone while the pod list does not name it, and no ordinary row a label", () => {
+    const only = pod("pod-a-aaaaaa", "Automations");
+    const ordinary = sandboxSummaryFixture({ id: "sbx_o", displayName: "box" });
+    const labels = sandboxPodLabels([only, ordinary], null);
+    expect(labels.get(only.id)).toBe("Automations");
+    expect(labels.has(ordinary.id)).toBe(false);
+  });
+
+  it("ends a pod's label by its id when an ordinary row already reads as it", () => {
+    const only = pod("pod-a-111111", "Auto");
+    const ordinary = sandboxSummaryFixture({
+      id: "sbx_o",
+      displayName: "Auto (Pod 1)",
+    });
+    const labels = sandboxPodLabels([only, ordinary], [slot(only, 0)]);
+    expect(labels.get(only.id)).toBe("Auto (Pod ending in 111111)");
+    expect(labels.has(ordinary.id)).toBe(false);
+  });
+
+  it("lengthens the id endings of two unnumbered pods of one name until they differ", () => {
+    const one = pod("pod_1_zzzzzz", "Auto");
+    const two = pod("pod_2_zzzzzz", "Auto");
+    const labels = sandboxPodLabels([one, two], null);
+    expect(labels.get(one.id)).toBe("Auto (Pod ending in 1_zzzzzz)");
+    expect(labels.get(two.id)).toBe("Auto (Pod ending in 2_zzzzzz)");
+  });
+
+  it("copies a pod's ending label with (2) when another row already reads as it", () => {
+    const only = pod("pod-a-111111", "Auto");
+    const sameName = sandboxSummaryFixture({
+      id: "sbx_o1",
+      displayName: "Auto",
+    });
+    const reserved = sandboxSummaryFixture({
+      id: "sbx_o2",
+      displayName: "Auto (Pod ending in 111111)",
+    });
+    const labels = sandboxPodLabels([only, sameName, reserved], null);
+    expect(labels.get(only.id)).toBe("Auto (Pod ending in 111111) (2)");
+  });
+
+  it("keeps a numbered label against an unnumbered pod named the same", () => {
+    const numbered = pod("pod-a-aaaaaa", "Auto");
+    const plain = pod("pod-b-bbbbbb", "Auto (Pod 2)");
+    const labels = sandboxPodLabels([numbered, plain], [slot(numbered, 1)]);
+    expect(labels.get(numbered.id)).toBe("Auto (Pod 2)");
+    expect(labels.get(plain.id)).toBe("Auto (Pod 2) (Pod ending in bbbbbb)");
+  });
+
+  it("searches a pod by its name as it renders, and an ordinary row by what was typed", () => {
+    const search = { ...SANDBOX_ROW_FILTER_NONE, search: " night   shift " };
+    expect(
+      sandboxRowMatches(pod("pod-a", "Night shift"), false, search, null),
+    ).toBe(true);
+    expect(
+      sandboxRowMatches(
+        sandboxSummaryFixture({ displayName: "Night shift" }),
+        false,
+        search,
+        null,
+      ),
+    ).toBe(false);
+  });
+});
+
+describe("sandbox times across a time-zone change", () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.restoreAllMocks();
+  });
+
+  it("shows a time in the zone the computer is in now, not the one it was in at the first format", () => {
+    const at = Date.UTC(2026, 5, 15, 12, 0);
+    vi.stubEnv("TZ", "Asia/Kolkata");
+    expect(formatSandboxTime(at)).toBe("17:30");
+    expect(formatSandboxDate(at, true)).toBe("Jun 15 at 17:30");
+
+    vi.stubEnv("TZ", "America/Los_Angeles");
+    expect(formatSandboxTime(at)).toBe("05:00");
+    expect(formatSandboxDate(at, true)).toBe("Jun 15 at 05:00");
+  });
+
+  it("reads a time in the offset its own day has, when 1 January and 1 July share another", () => {
+    const at = Date.UTC(2026, 5, 15, 12, 0);
+    vi.stubEnv("TZ", "UTC");
+    const shown = new Date(at).getTime();
+    vi.spyOn(Date.prototype, "getTimezoneOffset").mockImplementation(
+      function offset(this: Date): number {
+        return this.getTime() === shown ? -330 : 0;
+      },
     );
-    expect(sandboxRowShapeAndCostLine(priced, null)).toBe(
-      "Linux · 2 vCPU · 4 GB · $0.12 an hour while awake",
-    );
+    expect(formatSandboxTime(at)).toBe("17:30");
+    expect(formatSandboxDate(at, true)).toBe("Jun 15 at 17:30");
   });
 });

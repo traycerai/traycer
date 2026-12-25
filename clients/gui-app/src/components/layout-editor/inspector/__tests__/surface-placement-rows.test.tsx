@@ -1,5 +1,4 @@
 import {
-  act,
   cleanup,
   fireEvent,
   render,
@@ -8,14 +7,13 @@ import {
 } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { RevertButton } from "@/components/layout-editor/inspector/inspector-row";
+import { RevertButton } from "@/components/ui/revert-button";
 import { LayoutFormHostContext } from "@/components/layout-editor/inspector/layout-form-host";
 import {
   ReadingWidthRow,
   ResourceReadingsRow,
   SidebarSideRow,
   SidebarStartCollapsedRow,
-  SideStripViewRow,
   SurfaceAreaRows,
   TabOverflowRow,
   TabStripPositionRow,
@@ -26,9 +24,10 @@ import {
   LIVE,
   type ShownRowAvailability,
 } from "@/components/layout-editor/regions/row-availability";
+import { publishSettingsSurface } from "@/components/settings/__tests__/settings-surface-fixture";
 import { setMobileApp } from "@/lib/mobile-app";
-import { readPendingLayoutLanding } from "@/lib/settings-navigation";
 import { setSystemTabModalApi } from "@/stores/tabs/system-tab-modal-bridge";
+import { useSettingsSearchStore } from "@/stores/settings/settings-search-store";
 import { useLayoutEditorStore } from "@/stores/layout/layout-editor-store";
 import {
   DEFAULT_LAYOUT_SNAPSHOT,
@@ -36,7 +35,7 @@ import {
 } from "@/stores/layout/layout-store";
 
 /**
- * The Task tabs surface's Placement, Side tab view and Tab overflow rows, and
+ * The Task tabs surface's Placement and Tab overflow rows, and
  * the Sidebar surface's Side and Resource readings rows. Each
  * arrangement-backed row writes the stored arrangement, a write inside a
  * session is one undo step that Discard puts back, and the revert shows only
@@ -101,21 +100,6 @@ function pick(group: string, label: string): void {
   fireEvent.click(option);
 }
 
-/**
- * `SideStripViewRow`'s options are `PicturedOptions`: each radio's picture
- * draws real sample content (the strip's own task rows), so its `textContent`
- * is not the option's label the way a `SegmentedControl` option's is. The
- * label lives on `aria-label` instead (the picture is `inert`, out of the
- * accessible-name computation), which is what `pick` above cannot match.
- */
-function pickPictured(group: string, label: string): void {
-  fireEvent.click(
-    within(screen.getByRole("radiogroup", { name: group })).getByRole("radio", {
-      name: label,
-    }),
-  );
-}
-
 function beginSession(): void {
   useLayoutEditorStore.getState().beginSession({
     entry: "keyboard",
@@ -137,6 +121,10 @@ afterEach(() => {
   cleanup();
   setMobileApp(false);
   setSystemTabModalApi(null);
+  useSettingsSearchStore.setState({
+    pendingReveal: null,
+    handoffPending: false,
+  });
   useLayoutEditorStore.getState().setFilter("");
   useLayoutEditorStore.getState().endSession();
 });
@@ -222,122 +210,17 @@ describe("<TabStripPositionRow />", () => {
       }),
     ).toBeNull();
   });
-});
 
-describe("<SideStripViewRow /> (D8)", () => {
-  /** The shipped strip is vertical; this is the other placement. */
-  function withTopTabs(): void {
-    useLayoutStore.setState({
-      ...DEFAULT_LAYOUT_SNAPSHOT,
-      arrangement: {
-        ...DEFAULT_LAYOUT_SNAPSHOT.arrangement,
-        tabStripPlacement: "top",
-      },
-    });
-  }
-
-  it("draws Tabs only / Tabs and agents over the stored view", () => {
-    render(<SideStripViewRow {...LIVE_ROW} />);
-
-    const options = Array.from(
-      screen
-        .getByRole("radiogroup", { name: "Side tab view" })
-        .querySelectorAll("[role='radio']"),
-    );
-    // Each option's picture draws real sample content, so its accessible
-    // name - not its full textContent - is the option's own label.
-    expect(options.map((node) => node.getAttribute("aria-label"))).toEqual([
-      "Tabs only",
-      "Tabs and agents",
-    ]);
-    expect(options.map((node) => node.getAttribute("aria-checked"))).toEqual([
-      "false",
-      "true",
-    ]);
-    expect(screen.getByText("Side tab view")).toBeTruthy();
-  });
-
-  it("draws the sample agent rows in the Tabs and agents picture, and none in Tabs only", () => {
-    render(<SideStripViewRow {...LIVE_ROW} />);
-
-    const tabsOnly = screen.getByRole("radio", { name: "Tabs only" });
-    const tabsAndAgents = screen.getByRole("radio", {
-      name: "Tabs and agents",
-    });
-    // The radio sits over its card's picture, as a sibling of it.
-    const tabsOnlyCard = tabsOnly.parentElement;
-    const tabsAndAgentsCard = tabsAndAgents.parentElement;
-    if (tabsOnlyCard === null || tabsAndAgentsCard === null) {
-      throw new Error("a radio has no card");
-    }
-    expect(
-      within(tabsOnlyCard).queryByTestId("app-frame-live-agents"),
-    ).toBeNull();
-    expect(
-      within(tabsAndAgentsCard).getByTestId("app-frame-live-agents"),
-    ).toBeTruthy();
-  });
-
-  it("is not selected-highlighted at rest, and highlighted once its setting is selected", () => {
-    render(<SideStripViewRow {...LIVE_ROW} />);
-    const rowElement = (): HTMLElement => {
-      const node = screen
-        .getByText("Side tab view")
-        .closest("[data-layout-form-row]");
-      if (node === null) throw new Error("expected a data-layout-form-row");
-      return node as HTMLElement;
-    };
-    expect(rowElement().className).not.toContain("bg-foreground/6");
-
-    act(() => {
-      useLayoutEditorStore.setState({ selectedSetting: "sideStripView" });
-    });
-    expect(rowElement().className).toContain("bg-foreground/6");
-  });
-
-  it("is disabled with a reason while the tabs are at the top", () => {
-    withTopTabs();
+  it("draws Placement, then Tab overflow one level under it, and nothing else", () => {
     render(<AreaRows surface="topBar" place="leading" />);
 
-    const options = screen
-      .getByRole("radiogroup", { name: "Side tab view" })
-      .querySelectorAll<HTMLButtonElement>("[role='radio']");
-    expect([...options].every((option) => option.disabled)).toBe(true);
-    const reason = screen.getByText(
-      "Set Placement to Left or Right to use this.",
-    );
-    expect(reason.getAttribute("data-row-availability")).toBe("disabled");
-    // The group is disabled and described by the reason, so it is heard on
-    // the control it explains.
-    const group = controlGroupOf("Side tab view");
-    expect(group.disabled).toBe(true);
-    expect(group.getAttribute("aria-describedby")).toBe(reason.id);
-  });
-
-  it("is enabled with no status while the tabs are on a vertical strip, the shipped default", () => {
-    render(<AreaRows surface="topBar" place="leading" />);
-
-    const options = screen
-      .getByRole("radiogroup", { name: "Side tab view" })
-      .querySelectorAll<HTMLButtonElement>("[role='radio']");
-    expect([...options].every((option) => option.disabled)).toBe(false);
-    expect(
-      screen.queryByText("Set Placement to Left or Right to use this."),
-    ).toBeNull();
-    expect(controlGroupOf("Side tab view").disabled).toBe(false);
-  });
-
-  it("draws Placement, then Tab overflow, then Side tab view, the last two one level under Placement", () => {
-    render(<AreaRows surface="topBar" place="leading" />);
-
-    const rows = ["Placement", "Tab overflow", "Side tab view"].map((label) => {
+    const rows = ["Placement", "Tab overflow"].map((label) => {
       const row = screen.getByText(label).closest("[data-layout-form-row]");
       if (row === null) throw new Error(`${label} is not a form row`);
       return row;
     });
     expect(rows.map((row) => row.getAttribute("data-row-depth"))).toEqual([
       "0",
-      "1",
       "1",
     ]);
     // Nothing else is drawn, and in this order.
@@ -346,62 +229,6 @@ describe("<SideStripViewRow /> (D8)", () => {
     rows.forEach((row, index) => {
       expect(drawn[index]).toBe(row);
     });
-  });
-
-  it("writes the store at rest, with no history", () => {
-    render(<SideStripViewRow {...LIVE_ROW} />);
-
-    pickPictured("Side tab view", "Tabs only");
-
-    expect(useLayoutStore.getState().arrangement.sideStripView).toBe("layered");
-    expect(historyDepth()).toBe(0);
-  });
-
-  it("is one undo step in a session, and Discard puts it back", () => {
-    beginSession();
-    render(<SideStripViewRow {...LIVE_ROW} />);
-
-    pickPictured("Side tab view", "Tabs only");
-    expect(useLayoutStore.getState().arrangement.sideStripView).toBe("layered");
-    expect(historyDepth()).toBe(1);
-
-    useLayoutEditorStore.getState().undo();
-    expect(useLayoutStore.getState().arrangement.sideStripView).toBe(
-      "activity",
-    );
-
-    useLayoutEditorStore.getState().redo();
-    expect(useLayoutStore.getState().arrangement.sideStripView).toBe("layered");
-
-    useLayoutEditorStore.getState().discard();
-    expect(useLayoutStore.getState().arrangement.sideStripView).toBe(
-      "activity",
-    );
-  });
-
-  it("offers a revert only while the view differs from the shipped one", () => {
-    render(<SideStripViewRow {...LIVE_ROW} />);
-    expect(
-      screen.queryByRole("button", {
-        name: "Reset side tab view to default: Tabs and agents",
-      }),
-    ).toBeNull();
-
-    pickPictured("Side tab view", "Tabs only");
-    fireEvent.click(
-      screen.getByRole("button", {
-        name: "Reset side tab view to default: Tabs and agents",
-      }),
-    );
-
-    expect(useLayoutStore.getState().arrangement.sideStripView).toBe(
-      "activity",
-    );
-    expect(
-      screen.queryByRole("button", {
-        name: "Reset side tab view to default: Tabs and agents",
-      }),
-    ).toBeNull();
   });
 });
 
@@ -456,6 +283,46 @@ describe("<SidebarStartCollapsedRow />", () => {
   });
 });
 
+describe("the Buttons by the task title row", () => {
+  const REVERT = { name: "Reset buttons by the task title to default: None" };
+  const stored = () => useLayoutStore.getState().arrangement.taskTitleActions;
+
+  it("ticks an action into the stored list in the menu's order, and puts the list back empty", () => {
+    render(<AreaRows surface="sidebar" place="leading" />);
+    const boxes = screen.getAllByRole("checkbox");
+    expect(boxes.map((box) => box.closest("label")?.textContent)).toEqual([
+      "Dashboard",
+      "Worker office",
+      "Clean up worktrees",
+    ]);
+    expect(screen.queryByRole("button", REVERT)).toBeNull();
+
+    fireEvent.click(
+      screen.getByRole("checkbox", { name: "Clean up worktrees" }),
+    );
+    fireEvent.click(screen.getByRole("checkbox", { name: "Dashboard" }));
+    expect(stored()).toEqual(["dashboard", "cleanUpWorktrees"]);
+
+    fireEvent.click(screen.getByRole("checkbox", { name: "Dashboard" }));
+    expect(stored()).toEqual(["cleanUpWorktrees"]);
+
+    fireEvent.click(screen.getByRole("button", REVERT));
+    expect(stored()).toEqual([]);
+    expect(screen.queryByRole("button", REVERT)).toBeNull();
+  });
+
+  it("is one undo step in a session", () => {
+    beginSession();
+    render(<AreaRows surface="sidebar" place="leading" />);
+
+    fireEvent.click(screen.getByRole("checkbox", { name: "Worker office" }));
+    expect(historyDepth()).toBe(1);
+
+    useLayoutEditorStore.getState().undo();
+    expect(stored()).toEqual([]);
+  });
+});
+
 describe("<SidebarSideRow />", () => {
   it("draws Left / Right over the stored side", () => {
     render(<SidebarSideRow {...LIVE_ROW} />);
@@ -467,8 +334,8 @@ describe("<SidebarSideRow />", () => {
     );
     expect(options.map((node) => node.textContent)).toEqual(["Left", "Right"]);
     expect(options.map((node) => node.getAttribute("aria-checked"))).toEqual([
-      "true",
       "false",
+      "true",
     ]);
     expect(screen.getByText("Side")).toBeTruthy();
   });
@@ -476,9 +343,9 @@ describe("<SidebarSideRow />", () => {
   it("writes the store at rest", () => {
     render(<SidebarSideRow {...LIVE_ROW} />);
 
-    pick("Sidebar side", "Right");
+    pick("Sidebar side", "Left");
 
-    expect(useLayoutStore.getState().arrangement.sidebarSide).toBe("right");
+    expect(useLayoutStore.getState().arrangement.sidebarSide).toBe("left");
     expect(historyDepth()).toBe(0);
   });
 
@@ -486,17 +353,17 @@ describe("<SidebarSideRow />", () => {
     beginSession();
     render(<SidebarSideRow {...LIVE_ROW} />);
 
-    pick("Sidebar side", "Right");
+    pick("Sidebar side", "Left");
     expect(historyDepth()).toBe(1);
 
     useLayoutEditorStore.getState().undo();
-    expect(useLayoutStore.getState().arrangement.sidebarSide).toBe("left");
-
-    useLayoutEditorStore.getState().redo();
     expect(useLayoutStore.getState().arrangement.sidebarSide).toBe("right");
 
-    useLayoutEditorStore.getState().discard();
+    useLayoutEditorStore.getState().redo();
     expect(useLayoutStore.getState().arrangement.sidebarSide).toBe("left");
+
+    useLayoutEditorStore.getState().discard();
+    expect(useLayoutStore.getState().arrangement.sidebarSide).toBe("right");
   });
 
   it("offers a revert only while the side differs from the shipped one", () => {
@@ -507,12 +374,12 @@ describe("<SidebarSideRow />", () => {
       }),
     ).toBeNull();
 
-    pick("Sidebar side", "Right");
+    pick("Sidebar side", "Left");
     fireEvent.click(
       screen.getByRole("button", { name: "Reset sidebar side to default" }),
     );
 
-    expect(useLayoutStore.getState().arrangement.sidebarSide).toBe("left");
+    expect(useLayoutStore.getState().arrangement.sidebarSide).toBe("right");
     expect(
       screen.queryByRole("button", {
         name: "Reset sidebar side to default",
@@ -522,7 +389,7 @@ describe("<SidebarSideRow />", () => {
 
   it("keeps focus in the row when its ↺ unmounts, moving it to a sibling control", () => {
     render(<SidebarSideRow {...LIVE_ROW} />);
-    pick("Sidebar side", "Right");
+    pick("Sidebar side", "Left");
 
     const revertButton = screen.getByRole("button", {
       name: "Reset sidebar side to default",
@@ -533,7 +400,7 @@ describe("<SidebarSideRow />", () => {
     revertButton.focus();
     fireEvent.click(revertButton);
 
-    expect(useLayoutStore.getState().arrangement.sidebarSide).toBe("left");
+    expect(useLayoutStore.getState().arrangement.sidebarSide).toBe("right");
     expect(
       screen.queryByRole("button", {
         name: "Reset sidebar side to default",
@@ -884,14 +751,8 @@ describe("<ResourceReadingsRow /> Choose metrics link (L-174)", () => {
   });
 
   it("in the page host, navigates Settings to the Resource monitor's row instead", () => {
-    setSystemTabModalApi({
-      active: null,
-      openSettings: vi.fn(),
-      openHistory: vi.fn(),
-      close: vi.fn(),
-      setSection: vi.fn(),
-      isOverlayActive: () => true,
-    });
+    const setSection = vi.fn();
+    publishSettingsSurface(setSection);
     render(
       <LayoutFormHostContext value="page">
         <ResourceReadings />
@@ -900,7 +761,8 @@ describe("<ResourceReadingsRow /> Choose metrics link (L-174)", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Choose metrics" }));
 
-    expect(readPendingLayoutLanding()?.target).toEqual({
+    expect(setSection).toHaveBeenCalledExactlyOnceWith("appearance");
+    expect(useSettingsSearchStore.getState().pendingReveal?.place).toEqual({
       kind: "region",
       regionId: "resourceMonitor",
     });
@@ -982,7 +844,11 @@ describe("the Composer area's Toolbar style row", () => {
       screen.queryByRole("button", { name: "Revert Toolbar style" }),
     ).toBeNull();
 
-    pickPictured("Toolbar style", "Bordered");
+    fireEvent.click(
+      within(
+        screen.getByRole("radiogroup", { name: "Toolbar style" }),
+      ).getByRole("radio", { name: "Bordered" }),
+    );
 
     expect(toolbarStyle()).toBe("bordered");
     fireEvent.click(
@@ -1004,7 +870,7 @@ describe("the Composer area's Toolbar style row", () => {
   });
 });
 
-describe("<RevertButton /> (inspector-row.tsx)", () => {
+describe("<RevertButton />", () => {
   it("still calls onRevert with no [data-sortable-id]/[data-layout-form-row] row ancestor", () => {
     const onRevert = vi.fn();
     render(<RevertButton onRevert={onRevert} label="Revert something" />);

@@ -7,17 +7,28 @@ import {
   screen,
   within,
 } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
+import { UNKNOWN_HOST_PLACEHOLDER } from "@/lib/host/constants";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import {
   EMPTY_CHAT_MIGRATION_SLICE,
   type ChatMigrationSlice,
 } from "@/stores/epics/open-epic/runtime/chat-migration-slice";
 import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
+import { tileSavedWithMark } from "@/components/task-bots/__tests__/chat-mark-fixture";
 import {
   __resetAgentActivityStoreForTests,
   __setAgentActivityStateForTests,
 } from "@/stores/agent-activity-store";
+import { EpicSessionPresentationContext } from "@/lib/registries/epic-session-registry";
 import { MobileEpicTileView } from "@/components/epic-canvas/mobile/mobile-epic-tile-view";
 import {
   SURFACE_SYNC_RANK,
@@ -29,7 +40,7 @@ import { useEngagedMobileTileStore } from "@/stores/engaged-mobile-tile-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { collectPanes } from "@/stores/epics/canvas/tile-tree";
 import { tileIntent, type TileOpenIntent } from "@/lib/canvas/tile-open/intent";
-import { setPhoneLayoutOnly } from "@/lib/mobile-app";
+import { setMobileApp, setPhoneLayoutOnly } from "@/lib/mobile-app";
 import { useKeyboardFocusOwner } from "@/hooks/ui/use-keyboard-focus-layout";
 import {
   commitWithoutNavigation,
@@ -54,6 +65,7 @@ import {
   lowerNativeKeyboard,
   raiseNativeKeyboard,
   restoreKeyboardEnvironment,
+  setLayoutViewportHeight,
 } from "../../../../__tests__/short-keyboard-viewport-harness";
 import type { ReactNode } from "react";
 import type { StreamConnectionStatus } from "@traycer-clients/shared/host-transport/i-stream-session";
@@ -102,6 +114,7 @@ vi.mock("@/lib/epic-selectors", async (importOriginal) => ({
   useEpicLiveArtifactTitleGenerating: () => false,
   useEpicPermissionRole: () => "owner",
   useEpicSnapshotLoaded: () => epicSession.value.snapshotLoaded,
+  useEpicShown: () => epicSession.value.snapshotLoaded,
   useEpicHostTransportStatus: () => epicSession.value.transportStatus,
 }));
 
@@ -175,7 +188,7 @@ vi.mock("@/components/epic-canvas/canvas/pane-opener", () => ({
 // carrying the tile it was handed, so the view test can assert WHICH tile the
 // bar reflects without pulling the bar's host/title hooks.
 // It also draws the header's trailing controls and, in the pane form, the
-// control that opens the tile's sheet.
+// control that opens the task drawer.
 vi.mock("@/components/epic-canvas/mobile/mobile-current-tile-bar", () => ({
   MobileCurrentTileBar: (props: {
     readonly tile: EpicCanvasTileRef;
@@ -195,40 +208,51 @@ vi.mock("@/components/epic-canvas/mobile/mobile-current-tile-bar", () => ({
   ),
 }));
 
-// The bottom sheet pulls the resolved-theme context (and much more); what
-// matters here is the list it mounts, in the slot it names, while open.
-vi.mock("@/components/epic-canvas/mobile/tab-switcher-sheet", async () => {
-  const { TileSwitcherList } =
-    await import("@/components/epic-canvas/mobile/tile-switcher-list");
-  const { MobileTileOpenTargetContext } =
-    await import("@/lib/canvas/tile-open/mobile-tile-open-target-context");
-  return {
-    TabSwitcherSheet: (props: {
-      readonly epicId: string;
-      readonly tabId: string;
-      readonly open: boolean;
-      readonly onOpenChange: (open: boolean) => void;
-      readonly target: { readonly slot: string } | null;
-    }) =>
-      props.open ? (
-        <div data-testid={`sheet-${props.target?.slot ?? "bar"}`}>
-          <MobileTileOpenTargetContext
-            value={
-              props.target === null
-                ? null
-                : { tabId: props.tabId, slot: props.target.slot as never }
-            }
-          >
-            <TileSwitcherList
-              epicId={props.epicId}
-              tabId={props.tabId}
-              onClose={() => props.onOpenChange(false)}
-            />
-          </MobileTileOpenTargetContext>
-        </div>
-      ) : null,
-  };
-});
+// The real drawer pulls task, theme, and query providers. Keep its real store
+// contract and target context while rendering the tile list it owns.
+vi.mock(
+  "@/components/epic-canvas/mobile/mobile-task-panel-drawer",
+  async () => {
+    const { TileSwitcherList } =
+      await import("@/components/epic-canvas/mobile/tile-switcher-list");
+    const { MobileTileOpenTargetContext } =
+      await import("@/lib/canvas/tile-open/mobile-tile-open-target-context");
+    const { useMobileTaskPanelStore } =
+      await import("@/stores/layout/mobile-task-panel-store");
+    return {
+      MobileTaskPanelDrawer: (props: {
+        readonly epicId: string;
+        readonly tabId: string;
+        readonly slot: "primary" | "secondary";
+      }) => {
+        const open = useMobileTaskPanelStore(
+          (state) =>
+            state.openTabId === props.tabId &&
+            (state.openedFrom ?? "primary") === props.slot,
+        );
+        return open ? (
+          <div data-testid={`drawer-${props.slot}`}>
+            <MobileTileOpenTargetContext
+              value={
+                props.slot === "secondary"
+                  ? { tabId: props.tabId, slot: props.slot }
+                  : null
+              }
+            >
+              <TileSwitcherList
+                epicId={props.epicId}
+                tabId={props.tabId}
+                onClose={() =>
+                  useMobileTaskPanelStore.getState().setOpen(props.tabId, false)
+                }
+              />
+            </MobileTileOpenTargetContext>
+          </div>
+        ) : null;
+      },
+    };
+  },
+);
 
 // ActiveTabBody's published-copy fallback (`usePublishedChatFallbackRef`)
 // reads reachability, the canvas host, the host client, cloud chats, and the
@@ -331,10 +355,12 @@ const epicHandleMock = vi.hoisted(() => {
     artifacts: { allIds: never[]; byId: Record<string, never> };
     deletedArtifacts: { allIds: never[]; byId: Record<string, never> };
     readonly chatMigration: ChatMigrationSlice;
+    readonly chatRetractions: Record<string, never>;
   } = {
     chats: { allIds: [], byId: {} },
     artifacts: { allIds: [], byId: {} },
     deletedArtifacts: { allIds: [], byId: {} },
+    chatRetractions: {},
     get chatMigration() {
       return EMPTY_CHAT_MIGRATION_SLICE;
     },
@@ -636,6 +662,40 @@ describe("<MobileEpicTileView />", () => {
       // Epic's own, so it is still true here.
       expect(published()?.spell.syncing).toBe(true);
     });
+  });
+
+  it("leaves an opening chat's body in reach while the task's session is establishing", () => {
+    const opening: EpicCanvasTileRef = {
+      type: "chat-opening",
+      id: "opening-1",
+      instanceId: "inst-opening-1",
+      name: "New chat",
+      hostId: UNKNOWN_HOST_PLACEHOLDER,
+    };
+    seed({
+      root: makePane("pane-A", [opening], opening.instanceId),
+      activePaneId: "pane-A",
+      tilesByInstanceId: { [opening.instanceId]: opening },
+      sizesByGroupId: {},
+    });
+
+    render(
+      <EpicSessionPresentationContext
+        value={{
+          kind: "establishing",
+          targetHostId: null,
+          originalHostId: null,
+          retry: () => undefined,
+          openOnOriginalHost: () => undefined,
+        }}
+      >
+        <MobileEpicTileView epicId="epic-1" tabId={VIEW_TAB_ID} />
+      </EpicSessionPresentationContext>,
+    );
+
+    expect(
+      screen.getByTestId(`tile-${opening.id}`).closest("[inert]"),
+    ).toBeNull();
   });
 
   it("renders exactly one tile - the active pane's active tile", () => {
@@ -948,6 +1008,23 @@ describe("<MobileEpicTileView />", () => {
     ];
 
     function showLastOpenChat(chatId: string, working: boolean): HTMLElement {
+      return showLastOpenTile(
+        {
+          id: chatId,
+          instanceId: `${chatId}-inst`,
+          type: "chat",
+          name: chatId,
+          hostId: "host-A",
+        },
+        working,
+      );
+    }
+
+    function showLastOpenTile(
+      lastChat: EpicCanvasTileRef,
+      working: boolean,
+    ): HTMLElement {
+      const chatId = lastChat.id;
       const chats = [
         chatProjection("bot-1", { chatKind: "bot", hostId: "host-A" }),
         chatProjection("thread-1", {
@@ -972,13 +1049,6 @@ describe("<MobileEpicTileView />", () => {
           "connected",
         );
       }
-      const lastChat: EpicCanvasTileRef = {
-        id: chatId,
-        instanceId: `${chatId}-inst`,
-        type: "chat",
-        name: chatId,
-        hostId: "host-A",
-      };
       seed({
         root: {
           kind: "group",
@@ -1012,6 +1082,24 @@ describe("<MobileEpicTileView />", () => {
       },
     );
 
+    it("marks the last open row with the remembered mark of a chat the task has not listed", () => {
+      const tile = tileSavedWithMark(
+        {
+          id: "unlisted-1",
+          instanceId: "unlisted-1-inst",
+          type: "chat",
+          name: "unlisted-1",
+          hostId: "host-A",
+        },
+        { kind: "thread" },
+      );
+      expect(
+        showLastOpenTile(tile, false).querySelector(
+          '[data-testid="thread-mark"]',
+        ),
+      ).not.toBeNull();
+    });
+
     it.each(LAST_OPEN_KINDS)(
       "shows the status spinner, not the mark, on the working last open row of %s",
       (chatId, selector) => {
@@ -1037,22 +1125,22 @@ describe("<MobileEpicTileView />", () => {
       fireEvent.click(within(from).getByTestId("list-pick"));
     }
 
-    it("lands a pick made in the second tile's sheet in the second tile", () => {
+    it("lands a pick made in the second tile's drawer in the second tile", () => {
       seed(twoPaneCanvas("pane-A"));
       showSecond("inst-3", false);
       renderView();
       fireEvent.click(screen.getByTestId("switch-spec-3"));
-      pick(spec(4), screen.getByTestId("sheet-secondary"));
+      pick(spec(4), screen.getByTestId("drawer-secondary"));
       expect(within(secondPane()).queryByTestId("tile-spec-4")).not.toBeNull();
       expect(within(primaryPane()).queryByTestId("tile-spec-1")).not.toBeNull();
     });
 
-    it("replaces the first tile with a pick from its own sheet, leaving the second", () => {
+    it("replaces the first tile with a pick from its own drawer, leaving the second", () => {
       seed(twoPaneCanvas("pane-A"));
       showSecond("inst-3", false);
       renderView();
       fireEvent.click(screen.getByTestId("switch-spec-1"));
-      pick(spec(4), screen.getByTestId("sheet-primary"));
+      pick(spec(4), screen.getByTestId("drawer-primary"));
       expect(within(primaryPane()).queryByTestId("tile-spec-4")).not.toBeNull();
       expect(within(secondPane()).queryByTestId("tile-spec-3")).not.toBeNull();
     });
@@ -1160,6 +1248,38 @@ describe("<MobileEpicTileView />", () => {
       expect(screen.queryByTestId("tile-spec-4")).not.toBeNull();
       expect(screen.queryByTestId("tile-spec-1")).toBeNull();
       expect(renderedTileCount()).toBe(1);
+    });
+
+    it("lifts what a tile's dock holds over a browser's keyboard, and pads nothing while the dock is empty", async () => {
+      // A keyboard over the lower 300px of the page.
+      setLayoutViewportHeight(800);
+      Object.defineProperty(window, "visualViewport", {
+        configurable: true,
+        value: Object.assign(new EventTarget(), {
+          height: 500,
+          offsetTop: 0,
+          scale: 1,
+        }),
+      });
+      onTestFinished(() => {
+        Reflect.deleteProperty(window, "visualViewport");
+        restoreKeyboardEnvironment();
+      });
+      seed(twoPaneCanvas("pane-A"));
+      renderView();
+      const tile = screen.getByTestId("mobile-epic-tile-view");
+      expect(tile.style.paddingBottom).toBe("");
+
+      // A tile's body fills the dock through a portal, so as a child of it.
+      const dock = tile.querySelector(
+        ":scope > [data-mobile-shell-touch-scope]",
+      );
+      await act(async () => {
+        dock?.append(document.createElement("div"));
+        await Promise.resolve();
+      });
+
+      expect(tile.style.paddingBottom).toBe("300px");
     });
   });
 });
@@ -1401,6 +1521,10 @@ describe("<MobileEpicTileView /> with two tiles and chats painted by the stable 
     });
 
     it("engages the second chat when two tiles return with focus held in its retained input", () => {
+      // The installed app, which alone shows two chats beside each other. A hidden
+      // chat elsewhere hands the focus back.
+      setMobileApp(true);
+      onTestFinished(() => setMobileApp(false));
       mountTwoChats();
       shell.set({ width: SHELL_WIDTH_COLUMN_256, portrait: false });
       act(() => screen.getByTestId("input-chat-2").focus());

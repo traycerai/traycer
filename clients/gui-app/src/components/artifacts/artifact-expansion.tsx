@@ -11,6 +11,7 @@ import { XIcon } from "lucide-react";
 
 import { FrameCommentPortalContext } from "@/components/comments/frame-comment-surface-context";
 import { useTabBodySelected } from "@/components/epic-canvas/canvas/tab-body-selected-context";
+import { isFindBox } from "@/components/epic-canvas/tile-find/is-find-box";
 import {
   usePaneFocused,
   usePanePortalHostPresentation,
@@ -60,6 +61,11 @@ const NESTED_ESCAPE_OWNER = [
   .concat("dialog[open]")
   .join(", ");
 
+/** A search open in the surface takes the focus of a raise and of a return. */
+function openFindBox(surface: HTMLElement | null): HTMLElement | null {
+  return surface?.querySelector<HTMLElement>("search input") ?? null;
+}
+
 /**
  * Raises an artifact surface over the task IN PLACE: the instance that renders
  * inline is the one that expands, so every control the surface was given keeps
@@ -85,11 +91,9 @@ const NESTED_ESCAPE_OWNER = [
  * exists to keep. `showModal()` also promotes WITHOUT moving the element,
  * which matters because moving an artifact's iframe reloads its document.
  *
- * Inertness is why anything that needs the reader must END the expansion
- * rather than open over it: a confirm raised behind a modal would be
- * unreachable. `overlay-owner.ts` already guarantees that - it holds the
- * window's one top-layer claim, refuses a claim while something needs the
- * reader, and yields this one the moment a dialog appears outside it.
+ * A confirmation behind a modal would be unreachable. `overlay-owner.ts`
+ * ends expansion for approvals and outside dialogs. An interview can wait
+ * until the reader closes the artifact and returns to the question.
  */
 export function ArtifactExpansion(props: {
   readonly title: string;
@@ -153,13 +157,15 @@ export function ArtifactExpansion(props: {
    * the collapse.
    */
   const focusToggle = useEffectEvent(() => {
-    surface
-      ?.querySelector<HTMLElement>(`[${EXPAND_TOGGLE_ATTRIBUTE}]`)
-      ?.focus({ preventScroll: true });
+    const toggle = surface?.querySelector<HTMLElement>(
+      `[${EXPAND_TOGGLE_ATTRIBUTE}]`,
+    );
+    (openFindBox(surface) ?? toggle)?.focus({ preventScroll: true });
   });
   const take = (): boolean => {
     if (claimRef.current !== null) return true;
     const claim: FullscreenClaim = {
+      kind: "artifact",
       // A yield has already released the claim, so this only lowers the
       // surface - and it must not move focus, which belongs to whatever
       // needed the reader.
@@ -235,7 +241,9 @@ export function ArtifactExpansion(props: {
         surface.showModal();
       }
       if (!surface.open) surface.setAttribute("open", "");
-      closeRef.current?.focus({ preventScroll: true });
+      (openFindBox(surface) ?? closeRef.current)?.focus({
+        preventScroll: true,
+      });
       return;
     }
     if (canModal && surface.open) surface.close();
@@ -266,6 +274,7 @@ export function ArtifactExpansion(props: {
     // layer counts too. `querySelector` searches descendants only, so the
     // surface's own `dialog[open]` is not a match for itself.
     if (surface.querySelector(NESTED_ESCAPE_OWNER) !== null) return;
+    if (isFindBox(event.target)) return;
     // Then a local mode: a canvas tool disarms, a selection clears, a sticky
     // note commits its text. It reads the real event - the target it came
     // from, and whether to consume it - which is why Escape is taken here and

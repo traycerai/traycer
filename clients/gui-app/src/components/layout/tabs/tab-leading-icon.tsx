@@ -46,6 +46,7 @@ export function TabLeadingIcon(props: {
         runningTitle="Task activity in progress"
         defaultIcon={defaultIcon}
         agentSurface="gui"
+        presentation="glyph"
       />
     </span>
   );

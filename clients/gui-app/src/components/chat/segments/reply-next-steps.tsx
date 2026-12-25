@@ -1,4 +1,5 @@
 import { use, useCallback, useMemo, useState } from "react";
+import { chatFindNextStepsUnitId } from "@/components/chat/chat-find";
 import { withMemberAdded } from "@/lib/immutable-set";
 import type { TraycerNextStepOption } from "@/markdown/traycer-next-steps";
 import {
@@ -19,6 +20,8 @@ export function ReplyNextSteps(props: {
   readonly blockId: string;
   readonly steps: readonly string[];
   readonly actionHandler: NextStepActionHandler | null;
+  /** The rows' corner, as `NextStepsActionGroup` takes it. */
+  readonly rowCorner: string | null;
 }) {
   const options = useMemo<readonly TraycerNextStepOption[]>(
     () => props.steps.map((prompt, index) => ({ id: String(index), prompt })),
@@ -54,6 +57,8 @@ export function ReplyNextSteps(props: {
       lockedOptionIds={usedOptionIds}
       actionHandler={props.actionHandler}
       onLockOption={markUsed}
+      rowCorner={props.rowCorner}
+      findUnitId={chatFindNextStepsUnitId(props.blockId)}
     />
   );
 }

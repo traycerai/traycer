@@ -156,17 +156,22 @@ export const CHAT_STATE_FIELD_ACCOUNTING = {
   autoPermissionModeProtocolSupported:
     "small scalar included in the fixed store charge",
   ultracodeProtocolSupported: "boolean included in the fixed store charge",
+  deferredTriggerProtocolSupported:
+    "boolean included in the fixed store charge",
   requestsProtocolSupported: "boolean included in the fixed store charge",
   queuedWorktreeIntentProtocolSupported:
     "small scalar included in the fixed store charge",
   queuePauseReasonProtocolSupported:
     "small scalar included in the fixed store charge",
   managedCommandsOpenOnly: "small scalar included in the fixed store charge",
+  historyFactProtocolSupported:
+    "small scalar included in the fixed store charge",
   turnInProgress: "boolean included in the fixed store charge",
   pendingApprovals: "charged by chatWholeSetSliceBytes",
   pendingFileEditApprovals: "charged by chatWholeSetSliceBytes",
   pendingInterviews: "charged by chatWholeSetSliceBytes",
   pendingRequests: "charged by chatWholeSetSliceBytes",
+  settledRequests: true,
   accumulatedFileChanges: true,
   transcriptWindow: "charged by the transcript window budget",
   transcriptDerived: true,
@@ -176,6 +181,8 @@ export const CHAT_STATE_FIELD_ACCOUNTING = {
   findReadOrdinal: "ordinal included in the fixed store charge",
   heldReadOrdinals:
     "one ordinal per surface showing a held row, included in the fixed store charge",
+  readerHeldOrdinals:
+    "active reader anchor ordinals, included in the fixed store charge",
   accumulatedFileChangeSummaries: true,
   accumulatedSummaryGenerationSeated:
     "boolean included in the fixed store charge",
@@ -190,6 +197,16 @@ export const CHAT_STATE_FIELD_ACCOUNTING = {
   heldUpdates: true,
   portForwards: true,
   personWrite: true,
+  chatRole: true,
+  accessVerdict: true,
+  publication: true,
+  accessVerdictEpoch:
+    "epoch number or null, included in the fixed store charge",
+  subscriberMayAct: "boolean or null included in the fixed store charge",
+  history: true,
+  retryingHistoryFromRevision:
+    "small scalar included in the fixed store charge",
+  codexGoal: true,
   pendingBackgroundStops: true,
   pendingBackgroundStopAll: true,
   pendingBackgroundSessionStop: true,
@@ -244,6 +261,8 @@ export interface ChatOwnedStateAccount {
   updateImageWitnessSize(size: RetainedValueSize): boolean;
   /** Range records kept for later asks that the window does not hold. */
   updateRangeRecordCacheSize(size: RetainedValueSize): boolean;
+  /** Unconfirmed cold-write repair maps kept until settlement, pruning or cap exhaustion. */
+  updateUnconfirmedColdWriteSize(size: RetainedValueSize): boolean;
   size(): RetainedValueSize;
 }
 
@@ -277,6 +296,10 @@ export function createChatOwnedStateAccount(): ChatOwnedStateAccount {
     estimatedHeapBytes: 0,
   };
   let rangeRecordCacheSize: RetainedValueSize = {
+    rawBytes: 0,
+    estimatedHeapBytes: 0,
+  };
+  let unconfirmedColdWriteSize: RetainedValueSize = {
     rawBytes: 0,
     estimatedHeapBytes: 0,
   };
@@ -395,6 +418,16 @@ export function createChatOwnedStateAccount(): ChatOwnedStateAccount {
       rangeRecordCacheSize = size;
       return true;
     },
+    updateUnconfirmedColdWriteSize(size): boolean {
+      if (
+        unconfirmedColdWriteSize.rawBytes === size.rawBytes &&
+        unconfirmedColdWriteSize.estimatedHeapBytes === size.estimatedHeapBytes
+      ) {
+        return false;
+      }
+      unconfirmedColdWriteSize = size;
+      return true;
+    },
     createPrivateStringSet(name, onChange): Set<string> {
       if (privateSetCounts.has(name)) {
         throw new Error(`private string set already registered: ${name}`);
@@ -492,13 +525,15 @@ export function createChatOwnedStateAccount(): ChatOwnedStateAccount {
         summaryAssemblySize.rawBytes +
         privateSetRawBytes +
         imageWitnessSize.rawBytes +
-        rangeRecordCacheSize.rawBytes,
+        rangeRecordCacheSize.rawBytes +
+        unconfirmedColdWriteSize.rawBytes,
       estimatedHeapBytes:
         estimatedHeapBytes +
         summaryAssemblySize.estimatedHeapBytes +
         privateSetEstimatedHeapBytes +
         imageWitnessSize.estimatedHeapBytes +
-        rangeRecordCacheSize.estimatedHeapBytes,
+        rangeRecordCacheSize.estimatedHeapBytes +
+        unconfirmedColdWriteSize.estimatedHeapBytes,
     }),
   };
 }

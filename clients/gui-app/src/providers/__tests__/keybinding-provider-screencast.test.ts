@@ -1,10 +1,9 @@
 import { createElement } from "react";
 import { act, cleanup, render } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createMemoryHistory } from "@tanstack/react-router";
+import { buildProviderRouterSource } from "@/providers/__tests__/keybinding-router-source";
 import { FakeBrowserViewBridge } from "@/lib/browser-view/__tests__/fake-browser-view-bridge";
 import { registerReservedBrowserChords } from "@/lib/browser-view/reserved-chords-registration";
-import type { KeybindingRouterSource } from "@/lib/keybindings/router-adapter";
 import { getDefaultBindings } from "@/lib/keybindings/actions";
 import { isMac } from "@/lib/keybindings/platform";
 import { registerDynamicActionHandler } from "@/lib/keybindings/dispatch";
@@ -21,20 +20,6 @@ import { setSystemTabModalApi } from "@/stores/tabs/system-tab-modal-bridge";
 import type { OpenSettingsModalOpts } from "@/stores/tabs/system-overlay-types";
 import type { SettingsSectionId } from "@/lib/settings-sections";
 import { createFakeRunnerHost } from "../../../__tests__/create-fake-runner-host";
-
-function buildProviderRouterSource(
-  initialPathname: string,
-): KeybindingRouterSource {
-  const history = createMemoryHistory({ initialEntries: [initialPathname] });
-  const navigate: KeybindingRouterSource["navigate"] = () => Promise.resolve();
-  return {
-    get state() {
-      return { location: { pathname: history.location.pathname } };
-    },
-    history,
-    navigate,
-  };
-}
 
 function platformModKeys(): {
   readonly metaKey: boolean;

@@ -8,7 +8,15 @@
  * mocked at their boundaries, as `team-sandbox-harness-rail.test.tsx` does,
  * and opens it the way the refusal does.
  */
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import {
   act,
   cleanup,
@@ -21,7 +29,18 @@ import type {
   HarnessOption,
   ModelOption,
 } from "@/components/home/data/landing-options";
+import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import { ALL_PERMISSION_MODES } from "@traycer/protocol/persistence/epic/foundation";
+import {
+  installHostConnectionRegistrySource,
+  resetHostConnectionRegistryForTest,
+} from "@traycer-clients/shared/host-client/host-connection-registry";
+import { mockRemoteHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
+import {
+  recordNegotiatedHostMethods,
+  resetNegotiatedManifests,
+} from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import { BASE_COMPUTER_METHODS } from "@/lib/bots-in-tasks/test-support/negotiated-methods";
 import { resetPaneActivationFocusIntentsForTests } from "@/components/epic-canvas/pane-activation";
 
 interface CatalogHarness extends HarnessOption {
@@ -44,6 +63,8 @@ interface MockHostClient {
 const mocks = vi.hoisted(() => ({
   harnesses: [] as HarnessOption[],
   catalogHarnesses: [] as CatalogHarness[],
+  /** The harness list's own failure, as a computer that sleeps leaves it. */
+  catalogHarnessesError: null as Error | null,
   modelsByHarness: new Map<string, ReadonlyArray<ModelOption>>(),
   /** Every harness whose models the picker asked its HOST for. */
   hostModelReads: new Set<string>(),
@@ -61,7 +82,6 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock("@/hooks/sandboxes/use-on-team-sandbox", () => ({
   useHostOwnerTeamId: (): string | null => null,
-  useSandboxHostConfiguration: (): null => null,
 }));
 
 vi.mock("@/hooks/command-palette/use-register-composer-controls", () => ({
@@ -295,7 +315,7 @@ vi.mock("@/hooks/harnesses/use-gui-harness-catalog", () => ({
     return {
       harnesses: activity.enabled ? mocks.catalogHarnesses : [],
       harnessesLoading: false,
-      harnessesError: null,
+      harnessesError: mocks.catalogHarnessesError,
       modelsLoading: false,
     };
   },
@@ -316,6 +336,7 @@ import {
   resetActiveModelPickerForTests,
 } from "@/lib/commands/active-model-picker-registry";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { AsleepSandboxContext } from "@/lib/host/asleep-sandbox-context";
 
 const HOST_ID = "host-a";
 
@@ -409,7 +430,7 @@ const STAGED_TARGET: StagedSandboxTarget = {
 };
 
 /** The person's Traycer pick, as the composer is seeded with it. */
-const TRAYCER_PICK = {
+const TRAYCER_PICK: ChatRunSettings = {
   ultracode: false,
   harnessId: "traycer",
   model: "traycer:claude-sonnet-5-5",
@@ -418,20 +439,54 @@ const TRAYCER_PICK = {
   serviceTier: null,
   agentMode: "regular",
   profileId: null,
-} as const;
+};
+
+/** A pick on a provider only the sandbox itself lists models for. */
+const CLAUDE_PICK: ChatRunSettings = {
+  ...TRAYCER_PICK,
+  harnessId: "claude",
+  model: "claude-opus",
+};
+
+const CODEX_PICK: ChatRunSettings = {
+  ...TRAYCER_PICK,
+  harnessId: "codex",
+  model: "codex-main",
+};
+
+const OLD_MAC_NOTICE =
+  "Old Mac runs an older Traycer. Update Traycer there to use it from here.";
+
+/** The computers list, naming every computer as one below the minimum version. */
+function listOldMac(): void {
+  onTestFinished(resetHostConnectionRegistryForTest);
+  installHostConnectionRegistrySource({
+    directory: {
+      findById: (hostId) => ({
+        ...mockRemoteHostEntry,
+        hostId,
+        label: "Old Mac",
+        version: "1.5.4",
+      }),
+      onDirectoryChanged: () => ({ dispose: () => undefined }),
+    },
+    leases: null,
+  });
+}
 
 /**
  * A composer's own toolbar store, fed by the real hook, under the real picker:
  * the send runs on a sandbox that either is staged on this surface or rests
- * under this chat.
+ * under this chat, or on the computer itself.
  */
 function SandboxComposerPicker(props: {
   readonly hostId: string;
-  readonly target: "staged" | "resting";
+  readonly target: "staged" | "resting" | "computer";
+  readonly pick: ChatRunSettings;
 }): ReactNode {
   const store = useComposerToolbarStore(
     null,
-    fallbackSeedSource(TRAYCER_PICK, null),
+    fallbackSeedSource(props.pick, null),
     null,
     {
       hostClient: null,
@@ -463,12 +518,13 @@ function SandboxComposerPicker(props: {
 
 function renderSandboxComposerPicker(
   hostId: string,
-  target: "staged" | "resting",
+  target: "staged" | "resting" | "computer",
+  pick: ChatRunSettings,
 ): void {
   render(
     <SurfaceActivityProvider active>
       <TooltipProvider delayDuration={0}>
-        <SandboxComposerPicker hostId={hostId} target={target} />
+        <SandboxComposerPicker hostId={hostId} target={target} pick={pick} />
       </TooltipProvider>
     </SurfaceActivityProvider>,
   );
@@ -477,6 +533,7 @@ function renderSandboxComposerPicker(
 describe("a Traycer pick sent to a sandbox, labelled and listed from the cloud catalog", () => {
   beforeEach(() => {
     installHostWithTraycerOff();
+    mocks.catalogHarnessesError = null;
     mocks.hostModelReads.clear();
     mocks.hostModelsRefused = new Set(["traycer"]);
     mocks.unreachableHosts = new Set();
@@ -501,7 +558,7 @@ describe("a Traycer pick sent to a sandbox, labelled and listed from the cloud c
   it("names a staged sandbox's Traycer model on the chip while the picker host refuses Traycer", async () => {
     useStagedSandboxStore.getState().stage(STAGED_SURFACE, STAGED_TARGET);
 
-    renderSandboxComposerPicker(HOST_ID, "staged");
+    renderSandboxComposerPicker(HOST_ID, "staged", TRAYCER_PICK);
 
     expect(
       await screen.findByRole("button", { name: /^Claude Sonnet 5\.5/ }),
@@ -513,7 +570,7 @@ describe("a Traycer pick sent to a sandbox, labelled and listed from the cloud c
   it("names a resting chat's Traycer model, and lists the cloud's rows rather than calling the sandbox offline", async () => {
     mocks.unreachableHosts = new Set([SANDBOX_HOST_ID]);
 
-    renderSandboxComposerPicker(SANDBOX_HOST_ID, "resting");
+    renderSandboxComposerPicker(SANDBOX_HOST_ID, "resting", TRAYCER_PICK);
 
     fireEvent.click(
       await screen.findByRole("button", { name: /^Claude Sonnet 5\.5/ }),
@@ -534,7 +591,7 @@ describe("a Traycer pick sent to a sandbox, labelled and listed from the cloud c
     mocks.cloud.data = undefined;
     mocks.cloud.isPending = true;
 
-    renderSandboxComposerPicker(SANDBOX_HOST_ID, "resting");
+    renderSandboxComposerPicker(SANDBOX_HOST_ID, "resting", TRAYCER_PICK);
     act(() => {
       expect(openActiveModelPickerForHarness("traycer", null)).toBe(true);
     });
@@ -542,5 +599,182 @@ describe("a Traycer pick sent to a sandbox, labelled and listed from the cloud c
 
     expect(screen.getByText("Loading models")).toBeTruthy();
     expect(screen.queryByText(`${SANDBOX_HOST_ID} is offline`)).toBeNull();
+  });
+
+  it("names a resting chat's own model with no list to read, and says when models are listed", async () => {
+    mocks.unreachableHosts = new Set([SANDBOX_HOST_ID]);
+    mocks.harnesses = [];
+    mocks.catalogHarnesses = [];
+    mocks.catalogHarnessesError = new Error("HOST_UNAVAILABLE");
+
+    renderSandboxComposerPicker(SANDBOX_HOST_ID, "resting", CLAUDE_PICK);
+
+    fireEvent.click(
+      await screen.findByRole("button", { name: /^claude-opus/ }),
+    );
+    await screen.findByRole("textbox", { name: /^Search/ });
+
+    expect(screen.queryByText("Select model")).toBeNull();
+    expect(screen.queryByText("Couldn't load providers")).toBeNull();
+    expect(
+      screen.getByText("Models are listed once this sandbox is running."),
+    ).toBeTruthy();
+  });
+
+  it("says when a sandbox on its way lists its models, and why refresh is off", async () => {
+    const sentence = "Models are listed once this sandbox is running.";
+    // Seen a moment ago, so still dialable.
+    mocks.harnesses = [];
+    mocks.catalogHarnesses = [];
+
+    render(
+      <AsleepSandboxContext
+        value={{
+          hostId: SANDBOX_HOST_ID,
+          name: "test-box",
+          listsFromIt: true,
+          start: null,
+        }}
+      >
+        <SurfaceActivityProvider active>
+          <TooltipProvider delayDuration={0}>
+            <SandboxComposerPicker
+              hostId={SANDBOX_HOST_ID}
+              target="resting"
+              pick={CLAUDE_PICK}
+            />
+          </TooltipProvider>
+        </SurfaceActivityProvider>
+      </AsleepSandboxContext>,
+    );
+    fireEvent.click(
+      await screen.findByRole("button", { name: /^claude-opus/ }),
+    );
+    await screen.findByRole("textbox", { name: /^Search/ });
+
+    expect(screen.getByText(sentence)).toBeTruthy();
+    const refresh = screen.getByRole("button", { name: /refresh/i });
+    expect(refresh.getAttribute("aria-label")).toContain(sentence);
+    expect(refresh.hasAttribute("disabled")).toBe(true);
+  });
+
+  it.each([
+    {
+      list: "only the sandbox has",
+      pick: CLAUDE_PICK,
+      listed: false,
+      starts: 1,
+    },
+    { list: "Traycer cloud has", pick: TRAYCER_PICK, listed: true, starts: 0 },
+  ])(
+    "starts the sleeping sandbox only for a list $list, and only once opened",
+    async ({ pick, listed, starts }) => {
+      if (!listed) {
+        mocks.harnesses = [];
+        mocks.catalogHarnesses = [];
+      }
+      const start = vi.fn<() => void>();
+
+      render(
+        <AsleepSandboxContext
+          value={{
+            hostId: SANDBOX_HOST_ID,
+            name: "test-box",
+            listsFromIt: true,
+            start,
+          }}
+        >
+          <SurfaceActivityProvider active>
+            <TooltipProvider delayDuration={0}>
+              <SandboxComposerPicker
+                hostId={SANDBOX_HOST_ID}
+                target="resting"
+                pick={pick}
+              />
+            </TooltipProvider>
+          </SurfaceActivityProvider>
+        </AsleepSandboxContext>,
+      );
+      const chip = await screen.findByRole("button", {
+        name: listed ? /^Claude Sonnet 5\.5/ : /^claude-opus/,
+      });
+      expect(start).not.toHaveBeenCalled();
+
+      fireEvent.click(chip);
+      await screen.findByRole("textbox", { name: /^Search/ });
+
+      expect(start).toHaveBeenCalledTimes(starts);
+    },
+  );
+
+  it.each([
+    { list: "fails", data: undefined, error: new Error("cloud list failed") },
+    { list: "is empty", data: [], error: null },
+  ])(
+    "starts no sleeping sandbox for a Traycer picker when the cloud's list $list",
+    async ({ data, error }) => {
+      mocks.cloud.data = data;
+      mocks.cloud.error = error;
+      const start = vi.fn<() => void>();
+
+      render(
+        <AsleepSandboxContext
+          value={{
+            hostId: SANDBOX_HOST_ID,
+            name: "test-box",
+            listsFromIt: true,
+            start,
+          }}
+        >
+          <SurfaceActivityProvider active>
+            <TooltipProvider delayDuration={0}>
+              <SandboxComposerPicker
+                hostId={SANDBOX_HOST_ID}
+                target="resting"
+                pick={TRAYCER_PICK}
+              />
+            </TooltipProvider>
+          </SurfaceActivityProvider>
+        </AsleepSandboxContext>,
+      );
+      act(() => {
+        expect(openActiveModelPickerForHarness("traycer", null)).toBe(true);
+      });
+      await screen.findByRole("textbox", { name: /^Search/ });
+
+      expect(start).not.toHaveBeenCalled();
+    },
+  );
+
+  it("keeps the models and their refresh on a connected computer that runs an older Traycer", async () => {
+    listOldMac();
+    onTestFinished(resetNegotiatedManifests);
+    recordNegotiatedHostMethods(HOST_ID, BASE_COMPUTER_METHODS);
+
+    renderSandboxComposerPicker(HOST_ID, "computer", CODEX_PICK);
+    fireEvent.click(await screen.findByRole("button", { name: /^codex-main/ }));
+    await screen.findByRole("textbox", { name: /^Search/ });
+
+    expect(screen.queryByText(OLD_MAC_NOTICE)).toBeNull();
+    expect(
+      screen.getByRole("button", { name: /refresh/i }).hasAttribute("disabled"),
+    ).toBe(false);
+    expect(
+      screen.getAllByRole("option").map((option) => option.textContent),
+    ).toEqual([expect.stringContaining("codex-main")]);
+  });
+
+  it("says that a computer needs an update instead of failing to load its providers", async () => {
+    listOldMac();
+    mocks.harnesses = [];
+    mocks.catalogHarnesses = [];
+    mocks.catalogHarnessesError = new Error("Host update needed");
+
+    renderSandboxComposerPicker(HOST_ID, "computer", CLAUDE_PICK);
+    fireEvent.click(await screen.findByRole("button", { name: /model/i }));
+    await screen.findByRole("textbox", { name: /^Search/ });
+
+    expect(screen.queryByText("Couldn't load providers")).toBeNull();
+    expect(screen.getByText(OLD_MAC_NOTICE)).toBeTruthy();
   });
 });

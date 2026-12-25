@@ -23,11 +23,18 @@ export function canStartHostDraft(
   return !isSurfacePinDeposed(hostId, { authorityAttached: attached, leases });
 }
 
+export interface StartHostLandingDraftOptions {
+  /** Whether to restore the host's last workspace folder into the new draft. Defaults to `true`. */
+  readonly restoreWorkspace: boolean;
+}
+
 /** Create a fresh unsent draft pinned to a host, checking its lease again at the gesture. */
 export function useStartHostLandingDraft(
   hostId: string | null,
   requirePublishedLease: boolean,
+  options: StartHostLandingDraftOptions | undefined,
 ): (content: JsonContent) => boolean {
+  const restoreWorkspace = options?.restoreWorkspace ?? true;
   const navigate = useNavigate();
   const start = useCallback(
     (content: JsonContent): boolean => {
@@ -62,11 +69,13 @@ export function useStartHostLandingDraft(
       } catch {
         // Storage refused the row; it stays readable until the window closes.
       }
-      drafts.restoreDraftWorkspaceForHost(draftId, hostId);
+      if (restoreWorkspace) {
+        drafts.restoreDraftWorkspaceForHost(draftId, hostId);
+      }
       drafts.openDraft(draftId);
       return activateTabIntent(navigate, draftTabIntent(draftId), undefined);
     },
-    [hostId, navigate, requirePublishedLease],
+    [hostId, navigate, requirePublishedLease, restoreWorkspace],
   );
   return start;
 }

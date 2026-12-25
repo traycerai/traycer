@@ -1,3 +1,4 @@
+import { EpicSurfaceActiveContext } from "@/components/epic-tabs/epic-surface-route-context";
 import type { ModelOption } from "@/components/home/data/landing-options";
 import { useRef, useState } from "react";
 import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -301,6 +302,9 @@ vi.mock("@/hooks/host/use-composer-placement", () => ({
     submitTarget: PLACEMENT_TARGET,
     hostLabelFor: () => PLACEMENT_TARGET.hostLabel,
     followsEffective: true,
+    nothingCanTake: false,
+    ownerPending: false,
+    thisComputerAllowed: true,
   }),
 }));
 
@@ -318,11 +322,6 @@ vi.mock("@/hooks/epic/use-epic-session-host-id", () => ({
   useEpicSessionHostId: () => HOST_ID,
 }));
 
-// The agent gates read the placement host's own lists; nothing here stages a
-// sandbox or sits on one, so none of them holds or refuses a send.
-vi.mock("@/hooks/sandboxes/use-sandbox-agent-gate", () => ({
-  useSandboxAgentGate: () => ({ blocked: false, hint: null, notice: null }),
-}));
 vi.mock("@/hooks/sandboxes/use-staged-send-sign-in-check", () => ({
   useStagedSendSignInCheck: () => ({
     check: () => null,
@@ -502,6 +501,7 @@ vi.mock("@/hooks/use-epic-store", () => ({
   useEpicStore: () => ({
     chats: { byId: {}, allIds: [] },
   }),
+  useMaybeEpicStore: (_selector: unknown, fallback: unknown) => fallback,
 }));
 vi.mock("@/providers/use-runner-host", () => ({
   useRunnerHost: () => ({
@@ -572,16 +572,20 @@ vi.mock(
 );
 vi.mock("@/lib/attachments/use-attachment-blob-src", () => ({
   useEpicImageFetcher: () => vi.fn(),
-  useEpicAttachmentBytesPresence: () => null,
 }));
-vi.mock("@/stores/epics/canvas/store", () => ({
-  useEpicCanvasStore: {
-    getState: () => ({
-      markChatTitlePending: vi.fn(),
-      clearChatTitlePending: vi.fn(),
-    }),
-  },
-}));
+vi.mock("@/stores/epics/canvas/store", () => {
+  const canvas = {
+    canvasByTabId: {},
+    markChatTitlePending: vi.fn(),
+    clearChatTitlePending: vi.fn(),
+  };
+  return {
+    useEpicCanvasStore: Object.assign(
+      (selector: (state: typeof canvas) => unknown) => selector(canvas),
+      { getState: () => canvas },
+    ),
+  };
+});
 
 // Local crop bytes are read through the `landing-image-store` the composers use.
 const imageStoreMocks = vi.hoisted(() => ({
@@ -704,6 +708,7 @@ function Harness() {
                 parentId={null}
                 hostId={null}
                 dismissPickerRef={dismissPickerRef}
+                inTile={false}
                 onSubmitted={testState.onSubmitted}
               />
             </NewConversationTransientContext.Provider>
@@ -752,7 +757,9 @@ function renderOpenedModalWithBinding(
     <HostRuntimeContext.Provider value={binding}>
       <QueryClientProvider client={QUERY_CLIENT}>
         <SurfacePresentationBoundary visible focused>
-          <NewConversationModalHost epicId={EPIC_ID} tabId="tab-1" active />
+          <EpicSurfaceActiveContext value>
+            <NewConversationModalHost epicId={EPIC_ID} tabId="tab-1" />
+          </EpicSurfaceActiveContext>
           <Toaster />
         </SurfacePresentationBoundary>
       </QueryClientProvider>
@@ -836,6 +843,7 @@ describe("new-conversation modal: browser-annotation sidecar", () => {
       "epic.createChat": { major: 1, minor: 5 },
     });
     realSignIn = await createRealSignInBinding();
+    useNewConversationModalStore.getState().setContent(EPIC_ID, DIRTY_CONTENT);
     const hash = await sha256Hex(CROP_BYTES);
     const imageContent: JsonContent = {
       type: "doc",
@@ -1123,11 +1131,68 @@ describe("new-conversation modal: browser-annotation sidecar", () => {
     },
   );
 
+  describe("an ordinary draft with no capture", () => {
+    async function submitAndRemount() {
+      recordNegotiatedHostManifest(HOST_ID, {
+        "epic.createChat": { major: 1, minor: 5 },
+      });
+      const answer = Promise.withResolvers<unknown>();
+      testState.createChat.mockReturnValueOnce(answer.promise);
+      const first = renderModal(TEXT);
+      submit();
+      await waitFor(() => expect(testState.createRequests).toHaveLength(1));
+      first.unmount();
+      renderModal(TEXT);
+      return { answer, send: screen.getByRole("button", { name: "Send" }) };
+    }
+
+    it("holds a reopened modal's Send, by button and by Enter, until the create in flight answers", async () => {
+      const { answer, send } = await submitAndRemount();
+
+      expect(send).toHaveProperty("disabled", true);
+      act(() => {
+        send.click();
+      });
+      submit();
+      expect(testState.createRequests).toHaveLength(1);
+
+      act(() => {
+        answer.reject(new Error("the host did not create it"));
+      });
+      await waitFor(() => expect(send).toHaveProperty("disabled", false));
+      expect(testState.createRequests).toHaveLength(1);
+    });
+
+    it("does not hold another signed-in person's Send", async () => {
+      const { send, answer } = await submitAndRemount();
+      expect(send).toHaveProperty("disabled", true);
+
+      act(() => {
+        useAuthStore.setState({
+          profile: {
+            userId: "someone-else",
+            userName: "Other",
+            email: "o@example.com",
+          },
+          contextMetadata: { userId: "someone-else", username: "someone-else" },
+        });
+        useNewConversationModalStore.getState().setContent(EPIC_ID, TEXT);
+      });
+
+      await waitFor(() => expect(send).toHaveProperty("disabled", false));
+      await act(async () => {
+        answer.resolve({ initialTurnStarted: false });
+        await answer.promise;
+      });
+    });
+  });
+
   it("does not create or clear A's capture when sign-in changes after preparation", async () => {
     recordNegotiatedHostManifest(HOST_ID, {
       "epic.createChat": { major: 1, minor: 5 },
     });
     realSignIn = await createRealSignInBinding();
+    useNewConversationModalStore.getState().setContent(EPIC_ID, DIRTY_CONTENT);
     const record = annotationRecord();
     setNewConversationAnnotations(EPIC_ID, "user-a", [record]);
     imageStoreMocks.sessionImageBytes.mockReturnValue(null);
@@ -1186,6 +1251,13 @@ describe("new-conversation modal: browser-annotation sidecar", () => {
 
     expect(testState.createRequests).toEqual([]);
     expect(testState.onSubmitted).not.toHaveBeenCalled();
+    expect(
+      useNewConversationModalStore.getState().draftPatchesByEpicId[EPIC_ID],
+    ).toBeUndefined();
+    await act(async () => {
+      if (realSignIn === null) throw new Error("real sign-in is missing");
+      await realSignIn.switchTo("user-a");
+    });
     const draftAfter =
       useNewConversationModalStore.getState().draftPatchesByEpicId[EPIC_ID];
     if (draftAfter === undefined)
@@ -1200,6 +1272,7 @@ describe("new-conversation modal: browser-annotation sidecar", () => {
       "epic.createChat": { major: 1, minor: 5 },
     });
     realSignIn = await createRealSignInBinding();
+    useNewConversationModalStore.getState().setContent(EPIC_ID, DIRTY_CONTENT);
     const record = annotationRecord();
     setNewConversationAnnotations(EPIC_ID, "user-a", [record]);
     imageStoreMocks.sessionImageBytes.mockReturnValue(null);

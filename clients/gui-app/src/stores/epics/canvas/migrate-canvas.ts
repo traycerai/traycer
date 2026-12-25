@@ -13,9 +13,14 @@
  * Per-tab drop rules: an unparsable tab is dropped without evicting its
  * siblings; a pane whose every tab failed is collapsed into its sibling.
  */
+import { cloudChatIdOf } from "@traycer/protocol/persistence/chat-sync/cloud-chat-id";
 import { v4 as uuidv4 } from "uuid";
 import type { DesktopJsonValue } from "@/lib/windows/types";
-import type { EpicCanvasState, EpicCanvasTileRef } from "./types";
+import {
+  isChatOpeningTileRef,
+  type EpicCanvasState,
+  type EpicCanvasTileRef,
+} from "./types";
 import type {
   SizesByGroupId,
   SplitDirection,
@@ -198,17 +203,36 @@ function parsePersistedTiles(
   if (!isRecord(value)) return out;
   for (const [instanceId, raw] of Object.entries(value)) {
     const local = current?.tilesByInstanceId[instanceId];
-    // A null pending slot may echo after the local tile has already rebound.
-    if (raw === null && local?.type === "browser-session") {
+    // A null slot is a tile that is never saved: a pending browser tab, which
+    // may echo after the local tile has already rebound, a text diff or a chat
+    // that is still opening.
+    if (raw === null && local !== undefined && mayHaveNullSlot(local)) {
       out[instanceId] = local;
       continue;
     }
     const ref = parseTileRef(raw);
     if (ref === null) continue;
     if (ref.instanceId !== instanceId) continue;
-    out[instanceId] = ref;
+    out[instanceId] =
+      ref.type === "chat" ? { ...ref, id: cloudChatIdOf(ref.id) } : ref;
   }
   return out;
+}
+
+function mayHaveNullSlot(ref: EpicCanvasTileRef): boolean {
+  return ref.type === "browser-session" || isWindowOnlyTile(ref);
+}
+
+/**
+ * A tab whose content only this window holds, so nothing may write it to disk
+ * or reopen it later: a text diff, which carries its content, or a chat that
+ * is still opening.
+ */
+export function isWindowOnlyTile(ref: EpicCanvasTileRef): boolean {
+  return (
+    isChatOpeningTileRef(ref) ||
+    (ref.type === "snapshot-diff" && ref.diff.kind === "snapshot-text")
+  );
 }
 
 function parsePersistedSizes(
@@ -241,7 +265,7 @@ export function parseEpicCanvasState(value: unknown): EpicCanvasState | null {
   return parseCanvasState(value, undefined);
 }
 
-/** Fill pending slots from live refs, including completed rebinds, never disk. */
+/** Fill null slots from live refs, including completed rebinds, never disk. */
 export function parseDesktopEpicCanvasState(
   value: unknown,
   current: EpicCanvasState | undefined,

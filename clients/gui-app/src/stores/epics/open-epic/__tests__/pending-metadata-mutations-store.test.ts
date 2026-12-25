@@ -21,7 +21,10 @@ import {
   type LanePermissionRole,
   type LaneSessionDriver,
 } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
-import type { ChatRecordSummaryV17 } from "@traycer/protocol/host/epic/chat-records";
+import type {
+  ChatRecordSummaryStreamV112,
+  ChatRecordSummaryV17,
+} from "@traycer/protocol/host/epic/chat-records";
 import {
   createMetadataOverlayStore,
   type MetadataOverlaySources,
@@ -66,9 +69,10 @@ function metadataOverlayFixture() {
   return { store: createMetadataOverlayStore(sources), reconciled, scheduled };
 }
 
-function chatRecord(
-  overrides: Partial<ChatRecordSummaryV17>,
-): ChatRecordSummaryV17 {
+type ListedRow = ChatRecordSummaryV17 &
+  Pick<ChatRecordSummaryStreamV112, "publicId" | "ownerEpoch">;
+
+function chatRecord(overrides: Partial<ListedRow>): ListedRow {
   return {
     chatId: "c",
     ownerUserId: "user-a",
@@ -88,6 +92,8 @@ function chatRecord(
     docResident: false,
     evicted: false,
     pendingMove: false,
+    publicId: null,
+    ownerEpoch: 0,
     ...overrides,
   };
 }
@@ -961,11 +967,13 @@ describe("chat-record revision guard protects a pending overlay chain from a del
     const fenceBeforePush = store.getState().peekChatIngestSeq();
     expect(store.getState().chats.byId.c.title).toBe("A");
 
-    store.getState().applyChatRecordDelta({
-      kind: "upsert",
-      epicId: "epic-test",
-      record: chatRecord({ title: "C", revision: 2 }),
-    });
+    store.getState().applyChatRecordDeltas([
+      {
+        kind: "upsert",
+        epicId: "epic-test",
+        record: chatRecord({ title: "C", revision: 2 }),
+      },
+    ]);
     expect(store.getState().chats.byId.c.title).toBe("C");
 
     const requestId = await store.getState().beginRenameMutation("c", "B");

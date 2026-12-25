@@ -2,11 +2,12 @@ import type { ReactElement } from "react";
 import { renderHook, cleanup } from "@testing-library/react";
 import { useHostMentionEntries } from "@/hooks/composer/use-host-mention-entries";
 import {
+  type ComposerMentionProviderContext,
   EMPTY_GITHUB_SECTION_CONTEXT,
   mentionProviderRegistry,
   ROOT_MENTION_STEP,
 } from "@/lib/composer/mentions/providers";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Editor } from "@tiptap/core";
 
 import type { FileMentionAttachment } from "@/lib/composer/types";
@@ -52,8 +53,13 @@ function makeFixture(): {
   return { editor, pickerStore, submitCalls };
 }
 
+beforeEach(() => {
+  vi.useFakeTimers();
+});
+
 afterEach(() => {
   editors.splice(0).forEach((editor) => editor.destroy());
+  vi.useRealTimers();
 });
 
 function fileMention(path: string): FileMentionAttachment {
@@ -71,8 +77,7 @@ function fileMention(path: string): FileMentionAttachment {
 }
 
 async function flush(): Promise<void> {
-  await Promise.resolve();
-  await new Promise((resolve) => setTimeout(resolve, 0));
+  await vi.advanceTimersByTimeAsync(0);
 }
 
 function pressKey(editor: Editor, key: string): void {
@@ -128,7 +133,74 @@ function mentionNodeCount(editor: Editor): number {
   return count;
 }
 
+function pickerContext(hostCount: number): ComposerMentionProviderContext {
+  return {
+    roots: [],
+    query: "",
+    limit: 25,
+    workspaceEntries: [],
+    epicEntries: [],
+    currentEpicId: null,
+    teamMembers: [],
+    botEntries: [],
+    botPageEntries: null,
+    threadEntries: [],
+    unlistedChatEntries: [],
+    workerEntries: [],
+    terminalEntries: [],
+    browserTabEntries: [],
+    epicAttachedRoots: new Set(),
+    github: {
+      pullRequests: EMPTY_GITHUB_SECTION_CONTEXT,
+      issues: EMPTY_GITHUB_SECTION_CONTEXT,
+      supported: false,
+      now: 0,
+    },
+    recentPicks: new Map(),
+    titleSearchRanks: new Map(),
+    hostCount,
+  };
+}
+
 describe("mention menu dismissal", () => {
+  it("commits a teammate found by handle as a readable user mention with their stable ID", async () => {
+    const { editor, pickerStore } = makeFixture();
+    editor.commands.insertContent("@analyst");
+    await flush();
+    const { sessionId, query, step } = pickerStore.getState();
+    if (sessionId === null) throw new Error("expected an open picker session");
+    const entries = mentionProviderRegistry.entries(step, {
+      ...pickerContext(0),
+      currentEpicId: "task",
+      query,
+      teamMembers: [
+        {
+          userId: "u1",
+          displayName: "Ada Lee",
+          handle: "analyst",
+          email: "ada@example.org",
+        },
+      ],
+    });
+    pickerStore.getState().setItems({
+      sessionId,
+      kind: "mention",
+      query,
+      slashScope: null,
+      step,
+      items: entries.map((entry) => ({ id: entry.id, kind: "mention", entry })),
+      loading: false,
+      loadFailed: false,
+      retryLoad: null,
+    });
+    pressKey(editor, "Enter");
+    expect(editor.getJSON().content[0].content?.[0]).toMatchObject({
+      type: "mention",
+      attrs: { contextType: "user", id: "u1", label: "Ada Lee" },
+    });
+    expect(editor.getText()).toBe("@Ada Lee ");
+  });
+
   it("never opens for a mid-word @ (emails)", async () => {
     const { editor, pickerStore } = makeFixture();
     editor.commands.insertContent("mail user@host");
@@ -361,32 +433,10 @@ describe("mention selection", () => {
     };
     const empty = { entries: [], matchedCount: 0, candidates: [] };
     // The unsearched root list comes from the registry, which places Hosts
-    // after Artifacts: [Artifacts, Hosts, Task] with no folders or task open.
+    // after Task: [Artifacts, Task, Hosts] with no folders or task open.
     const rootCategories = mentionProviderRegistry.entriesWithMatches(
       ROOT_MENTION_STEP,
-      {
-        roots: [],
-        query: "",
-        limit: 25,
-        workspaceEntries: [],
-        epicEntries: [],
-        currentEpicId: null,
-        botEntries: [],
-        threadEntries: [],
-        unlistedChatEntries: [],
-        workerEntries: [],
-        terminalEntries: [],
-        browserTabEntries: [],
-        epicAttachedRoots: new Set(),
-        github: {
-          pullRequests: EMPTY_GITHUB_SECTION_CONTEXT,
-          issues: EMPTY_GITHUB_SECTION_CONTEXT,
-          supported: false,
-          now: 0,
-        },
-        recentPicks: new Map(),
-        hostCount: source.hosts.length,
-      },
+      pickerContext(source.hosts.length),
     );
     const { result, rerender, unmount } = renderHook(
       ({ step }) =>
@@ -421,6 +471,7 @@ describe("mention selection", () => {
     await flush();
     publish();
     pressKey(editor, "ArrowDown");
+    pressKey(editor, "ArrowDown");
     pressKey(editor, "Enter");
     expect(pickerStore.getState().step).toMatchObject({
       kind: "provider",
@@ -432,6 +483,7 @@ describe("mention selection", () => {
     expect(pickerStore.getState().step).toEqual({ kind: "root" });
     rerender({ step: pickerStore.getState().step });
     publish();
+    pressKey(editor, "ArrowDown");
     pressKey(editor, "ArrowDown");
     pressKey(editor, "Enter");
     expect(pickerStore.getState().step).toMatchObject({

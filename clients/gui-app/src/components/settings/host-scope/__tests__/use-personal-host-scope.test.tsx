@@ -22,8 +22,13 @@ vi.mock(
 vi.mock("@tanstack/react-router", () => ({
   useRouter: () => ({ navigate: vi.fn() }),
   useNavigate: () => vi.fn(),
-  Link: ({ children }: { readonly children: ReactNode }) => (
-    <a href="/settings/host">{children}</a>
+  Link: (props: {
+    readonly children: ReactNode;
+    readonly "data-testid"?: string;
+  }) => (
+    <a href="/settings/host" data-testid={props["data-testid"]}>
+      {props.children}
+    </a>
   ),
   useRouterState: () => "/settings/host",
 }));
@@ -80,7 +85,13 @@ vi.mock(
       ["host-b", status],
       ["host-c", status],
     ]);
-    return { ...actual, useRegisteredHostEnvironmentStatuses: () => statuses };
+    return {
+      ...actual,
+      useRegisteredHostEnvironmentStatuses: () => ({
+        statuses: statuses,
+        failedHostIds: new Set(),
+      }),
+    };
   },
 );
 vi.mock("@/hooks/environment/use-reread-host-reads-on-focus", () => ({

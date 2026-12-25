@@ -1,6 +1,6 @@
 /**
- * The phone's Settings page on a window that is not a phone's, once the app is
- * up: `useSystemPageBecomesModal` turns it into the modal over the page it
+ * A phone's Settings or History page on a window that is not a phone's, once
+ * the app is up: `useSystemPageBecomesModal` turns it into a modal over the page it
  * hides, and never opens one for a page the person has already left. Driven
  * through the real router, tab navigation controller and route bridge, with
  * the same hydration signal the desktop bridge gives the app.
@@ -30,6 +30,7 @@ import {
   publishModalApi,
 } from "@/lib/tab-navigation/__tests__/wide-app-window";
 import { epicPathname } from "@/lib/routes";
+import { navigateToSettingsAnchor } from "@/lib/settings-navigation";
 import {
   createPersistentMemoryHistory,
   getHistoryController,
@@ -38,18 +39,16 @@ import {
   DEFAULT_HISTORY_SEARCH,
   historySearchParamsSchema,
 } from "@/lib/history-search";
-import {
-  armHistoryModalScope,
-  useHistoryModalScopeStore,
-} from "@/lib/history-scope-handoff";
 import { useHistorySearchStore } from "@/stores/home/history-search-store";
 import { systemTabOverlaySearchSchema } from "@/lib/system-tab-overlay-search";
 import { WindowsBridgeContext } from "@/providers/windows-bridge-context";
 import * as DesktopTabsPersistence from "@/stores/tabs/desktop-tabs-persistence";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { tabItemId } from "@/stores/tabs/layout";
+import { useAppearancePageStore } from "@/stores/settings/appearance-page-store";
 import { useSettingsSectionStore } from "@/stores/tabs/settings-section-store";
 import { useTabsStore } from "@/stores/tabs/store";
+import { setSystemTabModalApi } from "@/stores/tabs/system-tab-modal-bridge";
 import {
   readRulesEditForTests,
   resetRulesEditForTests,
@@ -155,6 +154,29 @@ function buildRouter(
   });
 }
 
+function seedHeldHistoryTab(): void {
+  const activeItemId = useTabsStore.getState().activeItemId;
+  useTabsStore.getState().openSystemTab({
+    kind: "history",
+    name: "History",
+    lastPath: "/epics",
+  });
+  useTabsStore.setState((state) => ({
+    ...state,
+    activeItemId,
+    systemTabs: {
+      ...state.systemTabs,
+      history: {
+        id: "history",
+        kind: "history",
+        name: "History",
+        lastPath: "/epics",
+        openedAsTab: true,
+      },
+    },
+  }));
+}
+
 /** An epic tab in the strip, and the route that shows it. */
 function seedEpicTab(): string {
   const tabId = useEpicCanvasStore.getState().openEpicTab("epic-a", "A");
@@ -195,7 +217,6 @@ beforeEach(() => {
     handoffPending: false,
   });
   useHistorySearchStore.setState({ search: DEFAULT_HISTORY_SEARCH });
-  armHistoryModalScope("all");
 });
 
 afterEach(() => {
@@ -237,6 +258,8 @@ describe("useSystemPageBecomesModal", () => {
     });
     expect(useSettingsSectionStore.getState().section).toBe("host");
     expect(useTabsStore.getState().systemTabs.settings).toBeNull();
+    // Nothing of Appearance was on the page, so nothing of it is on its way.
+    expect(useAppearancePageStore.getState().handoffPending).toBe(false);
   });
 
   it("turns the phone's History page into the History modal once the window is widened, keeping the link's search", async () => {
@@ -244,7 +267,7 @@ describe("useSystemPageBecomesModal", () => {
     setWindowWidth(PHONE_WIDTH);
     const epicPath = seedEpicTab();
     const router = buildRouter(
-      memoryHistory([epicPath, "/epics?historyQuery=foo&historyScope=tasks"]),
+      memoryHistory([epicPath, "/epics?historyQuery=foo"]),
       { hookMounted: true, hydrated: true },
     );
     render(<RouterProvider router={router} />);
@@ -265,8 +288,93 @@ describe("useSystemPageBecomesModal", () => {
       });
     });
     expect(useHistorySearchStore.getState().search.query).toBe("foo");
-    expect(useHistoryModalScopeStore.getState().scope).toBe("tasks");
     expect(useTabsStore.getState().systemTabs.history).toBeNull();
+  });
+
+  it("keeps a held History tab on a wide startup", async () => {
+    publishModalApi();
+    seedEpicTab();
+    seedHeldHistoryTab();
+    const router = buildRouter(memoryHistory(["/epics"]), {
+      hookMounted: true,
+      hydrated: true,
+    });
+    render(<RouterProvider router={router} />);
+
+    await waitFor(() => expect(hostControl.modal).not.toBeNull());
+    await waitFor(() => {
+      expect(router.state.location.pathname).toBe("/epics");
+      expect(useTabsStore.getState().systemTabs.history).toMatchObject({
+        openedAsTab: true,
+        lastPath: "/epics",
+      });
+    });
+    expect(router.state.location.search).not.toHaveProperty("historyOverlay");
+  });
+
+  it("drops a flag-less History page on a wide startup", async () => {
+    publishModalApi();
+    const epicPath = seedEpicTab();
+    useTabsStore.getState().openSystemTab({
+      kind: "history",
+      name: "History",
+      lastPath: "/epics",
+    });
+    const router = buildRouter(memoryHistory([epicPath, "/epics"]), {
+      hookMounted: true,
+      hydrated: true,
+    });
+    render(<RouterProvider router={router} />);
+
+    await waitFor(() => {
+      expect(router.state.location.pathname).toBe(epicPath);
+      expect(router.state.location.search).toMatchObject({
+        historyOverlay: true,
+      });
+      expect(useTabsStore.getState().systemTabs.history).toBeNull();
+    });
+  });
+
+  it("keeps a held Settings tab in the background on a wide startup", async () => {
+    publishModalApi();
+    const epicPath = seedEpicTab();
+    const epicItemId = useTabsStore.getState().activeItemId;
+    useTabsStore.getState().openSystemTab({
+      kind: "settings",
+      name: "Settings",
+      lastPath: "/settings/host",
+    });
+    useTabsStore.setState((state) => ({
+      ...state,
+      activeItemId: epicItemId,
+      systemTabs: {
+        ...state.systemTabs,
+        settings: {
+          id: "settings",
+          kind: "settings",
+          name: "Settings",
+          lastPath: "/settings/host",
+          openedAsTab: true,
+        },
+      },
+    }));
+    const router = buildRouter(memoryHistory([epicPath]), {
+      hookMounted: true,
+      hydrated: true,
+    });
+    const activeItemId = useTabsStore.getState().activeItemId;
+    render(<RouterProvider router={router} />);
+
+    await waitFor(() => expect(hostControl.modal).not.toBeNull());
+    await waitFor(() => {
+      expect(router.state.location.pathname).toBe(epicPath);
+      expect(useTabsStore.getState().systemTabs.settings).toMatchObject({
+        openedAsTab: true,
+        lastPath: "/settings/host",
+      });
+      expect(useTabsStore.getState().activeItemId).toBe(activeItemId);
+    });
+    expect(router.state.location.search).not.toHaveProperty("settingsOverlay");
   });
 
   it("keeps the routed Settings page on a wide window until the modal's host is up, then converts it", async () => {
@@ -473,6 +581,26 @@ describe("useSystemPageBecomesModal", () => {
         expectHandOverEnded();
       },
     );
+
+    it("keeps a landing the person asked for before the step lands", async () => {
+      const { router, epicPath } = await widenFromPhoneDetail("");
+
+      act(() => {
+        setSystemTabModalApi(hostControl.modal);
+        navigateToSettingsAnchor("appearance", "newer-row");
+      });
+      await waitFor(() => {
+        expect(router.state.location.pathname).toBe(epicPath);
+      });
+      await act(async () => {
+        await router.latestLoadPromise;
+      });
+
+      expect(useSettingsSearchStore.getState().pendingReveal).toMatchObject({
+        section: "appearance",
+        anchor: "newer-row",
+      });
+    });
 
     it("opens Settings over an older History flag the step lands on, and keeps the Rules edit", async () => {
       const { router, epicPath } = await widenFromPhoneDetail(

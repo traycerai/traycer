@@ -1,17 +1,22 @@
 import { QUEUE_PAUSED_AFTER_ERROR_CODE } from "@traycer/protocol/host/agent/gui/agent-runtime";
 import { codexRetryVisibility } from "@traycer/protocol/host/agent/gui/retry-feedback";
 import { PERMISSION_WAITING_REASON_OPENING } from "@traycer/protocol/host/agent/gui/subscribe";
-import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
 import {
+  focusedSandboxCard,
   isUncheckedCommandNoticeId,
   sliceBlockIndicesHomedToCards,
   type FocusedRowClass,
 } from "@traycer/protocol/persistence/chat-transcript/bots-view";
+import { dashboardPreviewCall } from "@traycer/protocol/persistence/chat-transcript/dashboard-preview-call";
 import {
   sliceSegmentsOf,
   type FocusedSegment,
 } from "@traycer/protocol/persistence/chat-transcript/focused-segments";
 import { placeArtifactCards } from "@traycer/protocol/persistence/chat-transcript/focused-placement";
+import {
+  personMessageOf,
+  personReactionOf,
+} from "@traycer/protocol/persistence/chat-transcript/person-message";
 import type {
   OpenChatEvent,
   OpenContentBlock,
@@ -273,9 +278,7 @@ function sliceModelOf(
         case "tool":
           if (block.type !== "tool_call") break;
           if (toolDraws(block)) drawnIds.push(segment.id);
-          if ((block.personReaction ?? null) !== null) {
-            decorationIds.push(segment.id);
-          }
+          if (personReactionOf(block) !== null) decorationIds.push(segment.id);
           break;
         case "card":
           drawnIds.push(...liftedIds(segment.children));
@@ -356,7 +359,7 @@ function sliceModelOf(
 function botReactionIds(segment: FocusedSegment): string[] {
   const { block } = segment;
   return [
-    ...(block.type === "tool_call" && (block.personReaction ?? null) !== null
+    ...(block.type === "tool_call" && personReactionOf(block) !== null
       ? [segment.id]
       : []),
     ...segment.children.flatMap(botReactionIds),
@@ -385,30 +388,42 @@ function toolDraws(block: ToolCallBlock): boolean {
   if (request !== null && (request.input !== null || request.secret !== null)) {
     return true;
   }
-  const send = block.agentMessageSend ?? null;
-  if (send !== null && send.receiverAgentId === COURIER_PERSON_RECIPIENT) {
-    return block.status === "completed" && block.error === null;
-  }
-  return (block.artifact ?? null) !== null || block.skillChange !== undefined;
+  const message = personMessageOf(block);
+  if (message !== null) return message.reached;
+  return liftedToolCard(block);
+}
+
+/** A host card that survives the removal of a subagent's private work. */
+function liftedToolCard(block: ToolCallBlock): boolean {
+  if ((block.artifact ?? null) !== null || block.skillChange !== undefined)
+    return true;
+  const request = block.request ?? null;
+  if (request !== null && (request.input !== null || request.secret !== null))
+    return false;
+  return (
+    (block.agentMessageSend ?? null) === null &&
+    (block.triggerProposal !== undefined ||
+      block.deferredTriggerProposal !== undefined ||
+      block.connectorProposal !== undefined ||
+      focusedSandboxCard(block) !== null ||
+      dashboardPreviewCall(block) !== null)
+  );
 }
 
 /**
  * `nestedKeptCalls`: what a card shows the person of its children, at any
  * depth: a call to the person (as `projectToolSegment` decides it) and a
- * call stamped with an artifact or a skill change.
+ * call stamped with an artifact, a skill change, a proposal or a created
+ * sandbox, or one that made a dashboard preview.
  */
 function liftedIds(children: readonly FocusedSegment[]): readonly string[] {
   return children.flatMap((child) => {
     if (child.kind === "card") return liftedIds(child.children);
     if (child.kind !== "tool" || child.block.type !== "tool_call") return [];
-    const send = child.block.agentMessageSend ?? null;
-    if (send !== null && send.receiverAgentId === COURIER_PERSON_RECIPIENT) {
+    if (personMessageOf(child.block) !== null) {
       return toolDraws(child.block) ? [child.id] : [];
     }
-    return (child.block.artifact ?? null) === null &&
-      child.block.skillChange === undefined
-      ? []
-      : [child.id];
+    return liftedToolCard(child.block) ? [child.id] : [];
   });
 }
 

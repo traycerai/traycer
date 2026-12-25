@@ -4,8 +4,9 @@ import {
   taskPanelBotsAndThreads,
   taskPanelChatList,
   threadParentId,
-  threadWritten,
 } from "@/components/task-bots/chat-rows";
+import { threadWritten } from "@/components/task-bots/chat-authority";
+import { ownBotsInOrder } from "@/lib/bots-in-tasks/bot-order";
 import { taskChatOpensPublishedCopy } from "@/lib/bots-in-tasks/open-task-pane";
 import {
   chatPowersIn,
@@ -37,7 +38,7 @@ export interface Recipient {
 /** The open task's state its recipients are read from. */
 export type RecipientsState = Pick<
   OpenEpicState,
-  "epicId" | "chats" | "artifacts" | "deletedArtifacts" | "chatMigration"
+  "epicId" | "chats" | "chatMigration"
 >;
 
 /**
@@ -122,10 +123,7 @@ export function personCanWriteIn(
  * thread's bot. `null` when there is none.
  */
 export function botBehindChat(
-  state: Pick<
-    OpenEpicState,
-    "chats" | "artifacts" | "deletedArtifacts" | "chatMigration"
-  >,
+  state: Pick<OpenEpicState, "chats" | "chatMigration">,
   chatId: string,
 ): string | null {
   const seen = new Set<string>([chatId]);
@@ -142,6 +140,27 @@ export function botBehindChat(
     }
   }
   return null;
+}
+
+/**
+ * `recipients` (in {@link taskRecipients}' order) as a Send to list draws
+ * them: each bot with its threads, the bots in the person's Bots order
+ * (`ownBotsInOrder`). Whom the button names is read from `recipients` as they
+ * came, never from this.
+ */
+export function recipientsInBotOrder(
+  recipients: ReadonlyArray<Recipient>,
+  order: ReadonlyArray<string> | null,
+): ReadonlyArray<Recipient> {
+  if (order === null) return recipients;
+  const blocks: Recipient[][] = [];
+  for (const recipient of recipients) {
+    const block = blocks.at(-1);
+    if (recipient.kind === "bot" || block === undefined)
+      blocks.push([recipient]);
+    else block.push(recipient);
+  }
+  return ownBotsInOrder(blocks, (block) => block[0].chatId, order).flat();
 }
 
 /**

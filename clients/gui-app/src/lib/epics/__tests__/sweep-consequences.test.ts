@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
+  captureReviewSnapshot,
+  consentCoversRow,
   distinctExternalEpicIds,
   finalSweepButtonLabel,
   isBulkScopeRow,
@@ -165,5 +167,123 @@ describe("sweep consequence copy", () => {
     ]);
     expect(reconciled.has("/wt/maybe")).toBe(false);
     expect(reconciled.get("/wt/fail")?.kind).toBe("failed");
+  });
+});
+
+describe("consentCoversRow", () => {
+  const selected = new Set(["epic-1"]);
+  const unlanded = (uncommittedCount: number): EpicSweepWorktreeRow =>
+    row({
+      note: "not-landed",
+      entry: { ...row({ note: null }).entry, uncommittedCount },
+    });
+  const sharedWith = (...epicIds: readonly string[]): EpicSweepWorktreeRow =>
+    row({
+      note: "shared",
+      entry: {
+        ...row({ note: null }).entry,
+        owners: epicIds.map((epicId) => ({
+          epicId,
+          ownerKind: "chat" as const,
+          ownerId: `chat-${epicId}`,
+          updatedAt: 1,
+        })),
+      },
+    });
+
+  const openPr = (ahead: number | null): EpicSweepWorktreeRow =>
+    row({
+      note: "not-landed",
+      entry: {
+        ...row({ note: null }).entry,
+        prState: "open",
+        branchStatus: { ahead, behind: 0, mergedIntoDefault: false },
+      },
+    });
+  const onBranch = (
+    over: EpicSweepWorktreeRow,
+    branch: string,
+  ): EpicSweepWorktreeRow => ({ ...over, entry: { ...over.entry, branch } });
+  const inUse = (fresh: EpicSweepWorktreeRow): EpicSweepWorktreeRow =>
+    row({ note: "in-use", entry: { ...fresh.entry, inUse: true } });
+
+  it("shows the loss and the other Tasks behind an in-use worktree", () => {
+    const lossy = inUse(unlanded(1));
+    const shared = inUse(sharedWith("epic-1", "epic-2"));
+
+    const snapshot = captureReviewSnapshot(
+      [lossy, shared],
+      selected,
+      undefined,
+    );
+
+    expect(snapshot.unproven).toEqual([lossy]);
+    expect(snapshot.shared).toEqual([shared]);
+    expect(snapshot.inUse).toEqual([lossy, shared]);
+  });
+
+  it.each([
+    ["in use, now safe", row({ note: "in-use" }), row({ note: null }), true],
+    ["still in use", row({ note: "in-use" }), row({ note: "in-use" }), true],
+    ["safe, now in use", row({ note: null }), row({ note: "in-use" }), false],
+    ["in use, now unlanded", row({ note: "in-use" }), unlanded(1), false],
+    [
+      "in use, gained unlanded work",
+      inUse(row({ note: null })),
+      inUse(unlanded(1)),
+      false,
+    ],
+    [
+      "in use, more unlanded work",
+      inUse(unlanded(1)),
+      inUse(unlanded(2)),
+      true,
+    ],
+    [
+      "in use, gained a Task",
+      inUse(sharedWith("epic-1")),
+      inUse(sharedWith("epic-1", "epic-2")),
+      false,
+    ],
+    [
+      "shared, gained unlanded work",
+      sharedWith("epic-1", "epic-2"),
+      row({
+        note: "shared",
+        entry: { ...sharedWith("epic-1", "epic-2").entry, uncommittedCount: 1 },
+      }),
+      false,
+    ],
+    ["more commits on an open PR", openPr(1), openPr(3), false],
+    ["fewer commits on an open PR", openPr(3), openPr(1), true],
+    ["an open PR's commits no longer known", openPr(3), openPr(null), false],
+    [
+      "unlanded work on another branch",
+      unlanded(1),
+      onBranch(unlanded(1), "other"),
+      false,
+    ],
+    [
+      "in use, unlanded work on another branch",
+      inUse(unlanded(1)),
+      inUse(onBranch(unlanded(1), "other")),
+      false,
+    ],
+    ["the same unlanded work", unlanded(1), unlanded(1), true],
+    ["more unlanded work", unlanded(1), unlanded(2), false],
+    [
+      "one of the shown Tasks",
+      sharedWith("epic-1", "epic-2", "epic-3"),
+      sharedWith("epic-1", "epic-2"),
+      true,
+    ],
+    [
+      "a Task that was not shown",
+      sharedWith("epic-1", "epic-2"),
+      sharedWith("epic-1", "epic-3"),
+      false,
+    ],
+  ])("%s", (_name, consented, fresh, covered) => {
+    expect(consentCoversRow(consented, fresh, selected)).toBe(covered);
   });
 });

@@ -14,6 +14,13 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import { setWorkerListOpen } from "@/stores/task-bots/working-agents-open-store";
 import { courierWorkerLists } from "./courier-workers-fixture";
 
+vi.mock("@/components/courier/worker-models", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/components/courier/worker-models")
+  >()),
+  WorkerModelsReader: () => null,
+}));
+
 // Stopping a worker is the host's call; this file is about the line.
 vi.mock("@/components/chat/agent-stop-button", () => ({
   AgentStopButton: () => null,

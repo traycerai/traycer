@@ -1,7 +1,8 @@
 import { activityToolKind } from "@traycer/protocol/host/agent/gui/activity-step-label";
-import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
+import { isSendToPerson } from "@traycer/protocol/persistence/chat-transcript/person-message";
 import { assistantRowTurnKey } from "@traycer/protocol/persistence/chat-transcript/row-projection";
 import type { ChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
+import { isPersonReplyToolName } from "@/lib/chat/traycer-tool-name";
 import type {
   ChatMessage,
   MessageSegment,
@@ -10,10 +11,13 @@ import type {
 
 /**
  * What a bot is doing in its running turn, as its working line names it: the
- * step its turn is in, or `working` when no step is in flight (between steps,
- * before the first token, a queued message starting).
+ * step its turn is in, or, when no step is in flight (between steps, before
+ * the first token, a queued message starting), the worktree step a send is
+ * held behind, else `working`.
  */
 export type CourierBotDoing =
+  | "creatingWorktree"
+  | "settingUpWorktree"
   | "thinking"
   | "writingToYou"
   | "messagingWorker"
@@ -30,6 +34,7 @@ export type CourierBotDoing =
   | "compacting"
   | "retrying"
   | "stopping"
+  | "waiting"
   | "working";
 
 /**
@@ -61,8 +66,33 @@ export function courierBotDoing(
       return running.runState === "stopping" ? "stopping" : doing;
     }
   }
-  if (running === null) return "working";
-  return running.runState === "stopping" ? "stopping" : "working";
+  if (running?.runState === "stopping") return "stopping";
+  return worktreeDoing(messages) ?? "working";
+}
+
+/**
+ * The step of the live worktree setup, or `null` when none is in flight. The
+ * bots view draws the setup line only from a failure until it settles, so the
+ * working line names the step. Read per workspace of the live window, as the pre-turn
+ * row's gate reads it (`useRenderedMessages`): a window closed mid-setup
+ * keeps its last state, and the rolled-up state ranks a failed repository
+ * above one still running.
+ */
+function worktreeDoing(
+  messages: ReadonlyArray<ChatMessage>,
+): CourierBotDoing | null {
+  let doing: CourierBotDoing | null = null;
+  for (const row of messages) {
+    if (row.role !== "system") continue;
+    for (const segment of row.segments) {
+      if (segment.kind !== "setup-card" || !segment.model.isActive) continue;
+      for (const workspace of segment.model.workspaces) {
+        if (workspace.state === "creating") return "creatingWorktree";
+        if (workspace.state === "setting-up") doing = "settingUpWorktree";
+      }
+    }
+  }
+  return doing;
 }
 
 function inRunningTurn(row: ChatMessage, activeTurnId: string | null): boolean {
@@ -148,8 +178,11 @@ function toolCallDoing(
   receiverKind: (chatId: string) => ChatTitleKind,
 ): CourierBotDoing {
   const send = segment.agentMessageSend;
+  // The host may write the message as a block of its own once it accepts the
+  // call, so an open call is known by its name. Older hosts stamp the call.
+  if (isPersonReplyToolName(segment.toolName)) return "writingToYou";
   if (send === null) return toolDoing(segment.toolName);
-  if (send.receiverAgentId === COURIER_PERSON_RECIPIENT) return "writingToYou";
+  if (isSendToPerson(send)) return "writingToYou";
   switch (receiverKind(send.receiverAgentId)) {
     case "agent":
       return "messagingWorker";
@@ -183,6 +216,8 @@ function toolDoing(toolName: string): CourierBotDoing {
 }
 
 const DOING_TEXT: Readonly<Record<CourierBotDoing, string>> = {
+  creatingWorktree: "Creating worktree",
+  settingUpWorktree: "Setting up worktree",
   thinking: "Thinking",
   writingToYou: "Writing to you",
   messagingWorker: "Messaging a worker",
@@ -199,6 +234,7 @@ const DOING_TEXT: Readonly<Record<CourierBotDoing, string>> = {
   compacting: "Compacting",
   retrying: "Retrying",
   stopping: "Stopping",
+  waiting: "Waiting",
   working: "Working",
 };
 

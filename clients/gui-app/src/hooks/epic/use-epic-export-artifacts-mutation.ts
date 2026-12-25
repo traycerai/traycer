@@ -1,11 +1,14 @@
+import { projectionHasArtifactRecords } from "@/lib/registries/artifact-index-seam";
 import { isMarkdownArtifactKind } from "@/lib/artifacts/node-display";
 import { useMutation } from "@tanstack/react-query";
+import { toast } from "sonner";
 import {
   createArtifactExport,
   serializeArtifactMarkdown,
   type ArtifactExportFormat,
 } from "@/lib/artifacts/artifact-export";
 import { arrangeArtifactExport } from "@/lib/artifacts/artifact-export-selection";
+import { exportIsTheRemedy } from "@/lib/epic-export-remedy";
 import {
   ArtifactBodyUnavailableError,
   holdArtifactBody,
@@ -47,6 +50,19 @@ interface EpicExportArtifactsOutcome {
   readonly saved: SavedFile | null;
   /** Artifacts written, nested ones included. */
   readonly artifactCount: number;
+  /** Titles of the documents a paused task never received, so not written. */
+  readonly leftOut: readonly string[];
+}
+
+const documentTitles = new Intl.ListFormat("en", { type: "conjunction" });
+
+function leftOutSentence(titles: readonly string[]): string {
+  const names = titles.slice(0, 3).map((title) => `“${title}”`);
+  if (titles.length > 3) names.push(`${titles.length - 3} more`);
+  const listed = documentTitles.format(names);
+  return titles.length === 1
+    ? `${listed} is not in the export because it was never downloaded to this computer.`
+    : `${listed} are not in the export because they were never downloaded to this computer.`;
 }
 
 export function useEpicExportArtifacts() {
@@ -61,6 +77,17 @@ export function useEpicExportArtifacts() {
   >({
     mutationKey: epicMutationKeys.exportArtifacts(),
     mutationFn: async (input) => {
+      const initial = epicHandle.store.getState();
+      const checkAuthority = (): void => {
+        const current = epicHandle.store.getState();
+        if (
+          !projectionHasArtifactRecords(current) ||
+          (!projectionHasArtifactRecords(null) &&
+            current.artifactRecordMode !== initial.artifactRecordMode)
+        )
+          throw new Error("The export was interrupted.");
+      };
+      checkAuthority();
       const firstArtifact = input.artifacts.at(0);
       if (firstArtifact === undefined) {
         throw new Error("Select at least one artifact to export.");
@@ -91,7 +118,23 @@ export function useEpicExportArtifacts() {
         readonly parentId: string | null;
         readonly markdown: string;
       }> = [];
+      const leftOut: typeof picked = [];
+      const stillLoading = (artifact: (typeof picked)[number]): Error => {
+        // The seam names the artifact by id; the user knows it by title. An
+        // artifact the export added by nesting was never picked, so its
+        // title alone would not say where it is.
+        const nestedUnder =
+          pickedIds.has(artifact.id) || artifact.parentId === null
+            ? undefined
+            : titleById.get(artifact.parentId);
+        return new Error(
+          nestedUnder === undefined
+            ? `“${artifact.title}” is still loading.`
+            : `“${artifact.title}”, nested under “${nestedUnder}”, is still loading.`,
+        );
+      };
       for (const artifact of picked) {
+        checkAuthority();
         // A stale menu must not try to lease an object artifact as a Markdown body.
         const records = epicHandle.store.getState().artifacts.byId;
         if (
@@ -112,24 +155,23 @@ export function useEpicExportArtifacts() {
           // known wrong here, and taking it left every already-serialized body
           // hot behind the one this loop thought was the only resident.
           "immediate",
+          null,
         ).catch((cause: unknown) => {
-          // The seam names the artifact by id; the user knows it by title. An
-          // artifact the export added by nesting was never picked, so its
-          // title alone would not say where it is.
           if (cause instanceof ArtifactBodyUnavailableError) {
-            const nestedUnder =
-              pickedIds.has(artifact.id) || artifact.parentId === null
-                ? undefined
-                : titleById.get(artifact.parentId);
-            throw new Error(
-              nestedUnder === undefined
-                ? `“${artifact.title}” is still loading.`
-                : `“${artifact.title}”, nested under “${nestedUnder}”, is still loading.`,
-            );
+            // Nothing more arrives for a task paused this way, so a document
+            // it never received must not hold back the ones that are here.
+            const { durabilityPauseReason } = epicHandle.store.getState();
+            if (exportIsTheRemedy(durabilityPauseReason ?? null)) return null;
+            throw stillLoading(artifact);
           }
           throw cause;
         });
+        if (hold === null) {
+          leftOut.push(artifact);
+          continue;
+        }
         try {
+          checkAuthority();
           serialized.push({
             ...artifact,
             markdown: serializeArtifactMarkdown(hold.fragment),
@@ -143,12 +185,17 @@ export function useEpicExportArtifacts() {
           hold.release();
         }
       }
+      const firstLeftOut = leftOut.at(0);
+      if (serialized.length === 0 && firstLeftOut !== undefined) {
+        throw stillLoading(firstLeftOut);
+      }
       const output = await createArtifactExport({
         artifacts: serialized,
         format: input.format,
         archive: input.archive,
         archiveTitle: input.archiveTitle ?? firstArtifact.title,
       });
+      checkAuthority();
       // No leases are held here any more - each was released as its body was
       // serialized - so `saveBlobToDisk` can block on native OS UI (a save
       // dialog, a share sheet) the user leaves open for minutes without
@@ -161,9 +208,10 @@ export function useEpicExportArtifacts() {
           fileSave,
         ),
         artifactCount: serialized.length,
+        leftOut: leftOut.map((artifact) => artifact.title),
       };
     },
-    onSuccess: ({ saved, artifactCount }, input) => {
+    onSuccess: ({ saved, artifactCount, leftOut }, input) => {
       if (saved !== null) {
         Analytics.getInstance().track(AnalyticsEvent.ArtifactExported, {
           format: input.format,
@@ -180,6 +228,12 @@ export function useEpicExportArtifacts() {
           fileSave,
           hasSeparateDownloadRoute(fileSave) ? "share" : "save",
         );
+        if (leftOut.length > 0) {
+          toast.warning(leftOutSentence(leftOut), {
+            duration: Infinity,
+            closeButton: true,
+          });
+        }
       }
     },
     onError: (error, input) => {

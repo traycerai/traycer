@@ -11,6 +11,12 @@ import {
   readComposerDraftSnapshot,
   useComposerDraftStore,
 } from "@/stores/composer/composer-draft-store";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import {
+  installComposerWebLocks,
+  removeComposerWebLocks,
+  type ComposerWebLocks,
+} from "./composer-web-locks-fixture";
 
 const HOST_ID = "host-1";
 const CHAT_X = "chat-x";
@@ -60,7 +66,8 @@ interface MirroredDraft {
 }
 
 /** What the mirror would send the host now, ordered by task. */
-function mirroredDrafts(): ReadonlyArray<MirroredDraft> {
+async function mirroredDrafts(): Promise<ReadonlyArray<MirroredDraft>> {
+  await locks.idle();
   return collectDraftMirrorDirtyWrites(HOST_ID)
     .flatMap(({ write }) =>
       write.kind === "chat-composer"
@@ -89,7 +96,17 @@ function type(editor: ComposerPromptEditorHandle, text: string): void {
   });
 }
 
-beforeEach(() => {
+let locks: ComposerWebLocks;
+
+beforeEach(async () => {
+  locks = installComposerWebLocks();
+  window.localStorage.clear();
+  // Task drafts are kept per account: the person typing is signed in.
+  useAuthStore.setState({
+    status: "signed-in",
+    contextMetadata: { userId: "user-1", username: "user-1" },
+  });
+  await useComposerDraftStore.persist.rehydrate();
   useComposerDraftStore.setState({
     drafts: {},
     pendingSubmittedDraftDeletes: {},
@@ -104,6 +121,9 @@ afterEach(() => {
     pendingSubmittedDraftDeletes: {},
   });
   resetDraftMirrorCoordinatorForTests();
+  useAuthStore.getState().setSignedOut();
+  removeComposerWebLocks();
+  window.localStorage.clear();
 });
 
 describe("a draft saved for chat X in task A, and the composer of chat X in task B", () => {
@@ -119,13 +139,13 @@ describe("a draft saved for chat X in task A, and the composer of chat X in task
 
   it("mirrors task B's edit under task B only, and leaves task A's draft under task A with its own draft id", async () => {
     type(await mountComposer(TASK_A, CHAT_X), TEXT_IN_A);
-    const [inA] = mirroredDrafts();
+    const [inA] = await mirroredDrafts();
     cleanup();
     const b = await mountComposer(TASK_B, CHAT_X);
 
     type(b, TEXT_IN_B);
 
-    const [inB, ...rest] = mirroredDrafts();
+    const [inB, ...rest] = await mirroredDrafts();
     expect(rest).toEqual([]);
     expect(inA).toMatchObject({
       epicId: TASK_A,

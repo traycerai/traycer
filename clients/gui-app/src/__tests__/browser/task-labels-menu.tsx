@@ -4,7 +4,7 @@
 import "@/lib/persist/preference-storage";
 import { useEffect, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { LazyMotion, domAnimation } from "motion/react";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
@@ -28,6 +28,7 @@ import { fixtureOrganizationCommands } from "./organization-fixture-commands";
 import { FixtureOrganizationContext } from "./organization-fixture-context";
 import "@/lib/theme-applier";
 import "@/index.css";
+import { createPageQueryClient } from "./page-query-client";
 
 /**
  * A TASK ROW'S RIGHT-CLICK MENU, in real Chrome with a real mouse, for the
@@ -39,7 +40,7 @@ import "@/index.css";
  * Those two are recorded, not performed: what a press on one of them would
  * have done is `ranCommands()`, and the organization commands the panel sent
  * are `organizationCommands()`. Only the host messenger is faked, and no
- * computer connects, so the Factory row is drawn disabled.
+ * computer connects, so the Type choices are drawn disabled.
  *
  * `window.__taskLabelsMenuProbe.ready` gates all of it.
  */
@@ -70,9 +71,7 @@ const runnerHost = new MockRunnerHost({
   traycerCli: undefined,
 });
 
-const queryClient = new QueryClient({
-  defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
-});
+const queryClient = createPageQueryClient();
 
 let requestCounter = 0;
 
@@ -136,6 +135,7 @@ export function Page(): ReactNode {
               canEdit
               title="Fix login"
               poolLabelFallback={false}
+              includeType={false}
               rightsUnknown={false}
             />
             {["Duplicate Tab", "Close Tab"].map((name) => (

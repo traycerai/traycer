@@ -42,6 +42,8 @@ import type {
 import { useComposerRunSettingsStore } from "@/stores/composer/composer-run-settings-store";
 import { buildChatRunSettings } from "@/lib/composer/chat-run-settings";
 import { useSettingsStore } from "@/stores/settings/settings-store";
+import { WaitingTriggers } from "./waiting-triggers";
+import { SavedSecrets } from "./saved-secrets";
 import { guardHostDispatch } from "@traycer/protocol/host-transport/dispatch-lifetime";
 import {
   chatRecoveryDraftId,
@@ -65,7 +67,16 @@ import {
   queueWithDrainingPrompts,
   type PendingTurn,
 } from "@/stores/chats/chat-send-state";
-import type { ChatMessageDeliveryV142 } from "@traycer/protocol/host/agent/gui/message-delivery";
+import type { ChatMessageDeliveryV169 } from "@traycer/protocol/host/agent/gui/message-delivery";
+import type {
+  ChatAccessVerdict,
+  ChatPublicationFact,
+  ChatRoleFact,
+} from "@traycer/protocol/host/agent/gui/chat-subscribe-access-publication";
+import {
+  ownerControlAnswer,
+  subscriberMayActAfterSnapshot,
+} from "@/stores/chats/subscriber-may-act";
 import {
   addAcceptedAction,
   confirmAcceptedSendByMessageId,
@@ -97,6 +108,7 @@ import {
   reconcileSnapshotChange,
   reconcileTurnSettled,
   PERSON_REACTION_NOT_SENT_MESSAGE,
+  type LostSends,
   type ReturnedDraftSend,
   sweepStalePendingActions,
   SEND_RESTORED_NOTICE_CODE,
@@ -128,10 +140,12 @@ import {
 import { NO_TRANSCRIPT_BASELINE } from "@/stores/chats/chat-announcements";
 import { TRANSCRIPT_RANGE_MAX_BYTES } from "@traycer/protocol/persistence/chat-transcript/read-range";
 import type { TranscriptRowContext } from "@traycer/protocol/persistence/chat-transcript/row-context";
-import { assistantRowTurnKey } from "@traycer/protocol/persistence/chat-transcript/row-projection";
+import {
+  assistantRowTurnKey,
+  queueSteerRowId,
+} from "@traycer/protocol/persistence/chat-transcript/row-projection";
 import type {
   ChatAccumulatedFileChangeSummary,
-  ChatIndexChange,
   OpenChatRangeResponse,
   ChatTranscriptDerived,
   InterviewAnswerability,
@@ -187,12 +201,16 @@ import {
   applyWindowedSnapshot,
   appendLiveRecords,
   bodyInvalidatingOrdinals,
+  classifyRewrittenRows,
+  currentRangePart,
+  EAGER_TAIL_ROW_COUNT,
   emptyTranscriptWindow,
   evictTranscriptWindowToBudget,
+  heldMessageCopy,
   hydratedRecords,
   holdsActiveTurnAssistantMessage,
   hydratedRowContext,
-  isActiveTurnStreamingEcho,
+  isOrdinalSeated,
   isStaleSnapshotEpoch,
   isTailHydrated,
   mapWindowMessages,
@@ -201,6 +219,7 @@ import {
   indexedInterviewRows,
   planPassiveFollowBodyRefresh,
   planTranscriptHydration,
+  provenRangePart,
   activeTurnOrdinalsOf,
   rangeRecordScopes,
   rangeRecordsInstalled,
@@ -209,10 +228,12 @@ import {
   partialRewriteMatcher,
   refreshSeatedRows,
   restreamBodyObservations,
+  retireRows,
   refreshDeferredTurn,
   skeletonOrdinalByRowId,
   streamWindowMessage,
   touchTranscriptRange,
+  transcriptHydrationGaps,
   turnsReachedBy,
   updateWindowMessage,
   withholdOvertakenUnavailableProof,
@@ -224,6 +245,7 @@ import {
   type OrdinalRange,
   type RangeBodyAuthority,
   type RecordLedger,
+  type RewrittenRows,
   type TranscriptWindow,
 } from "@/stores/chats/transcript-window";
 import {
@@ -232,6 +254,11 @@ import {
   type RangeDeclaration,
 } from "@/stores/chats/range-record-cache";
 import { validateRangeAnswer } from "@/stores/chats/range-answer-validation";
+import {
+  createRetiredRangeReads,
+  type HeldRangeAnswer,
+  type RetiredRangeRead,
+} from "@/stores/chats/retired-range-reads";
 import { createSkeletonResumeOfferHolder } from "@/stores/chats/skeleton-resume-offer";
 import {
   forgetAllSkeletonsForResume,
@@ -244,7 +271,10 @@ import {
   createChatOwnedStateAccount,
   noteLiveTextAppend,
 } from "@/stores/replica-memory/chat-owned-state-account";
-import type { RetainedValueSize } from "@/stores/replica-memory/retained-value-size";
+import {
+  retainedValueSize,
+  type RetainedValueSize,
+} from "@/stores/replica-memory/retained-value-size";
 import {
   CHAT_STORE_FIXED_HEAP_ESTIMATE_BYTES,
   CHAT_TRANSCRIPT_RECORD_HEAP_OVERHEAD_BYTES,
@@ -276,6 +306,9 @@ import {
   useAppLocalNotificationsStore,
 } from "@/stores/notifications/app-local-notifications-store";
 import { endedSandboxHost } from "@/stores/sandboxes/ended-sandbox-hosts-store";
+import { isChatMovingOrMovedAwayFromHost } from "@/lib/chats/chat-live-move-state";
+import { resolveCurrentChatOwnerHostId } from "@/lib/chats/chat-tab-ownership";
+import { queryClient } from "@/lib/query-client";
 import {
   liveChatCompletionAcknowledgementMatches,
   liveChatCompletionAcknowledgements,
@@ -348,13 +381,24 @@ import {
   type JsonContent,
 } from "@traycer/protocol/common/registry";
 import { buildAttachmentsFromJSONContent } from "@/lib/composer/tiptap-json-content";
+import {
+  dropUnsentMessages,
+  keepUnsentMessage,
+  readUnsentMessage,
+  unsentFolders,
+  type UnsentMessage,
+} from "@/stores/chats/unsent-message-store";
 import type { Attachment } from "@/lib/composer/types";
+import type { SendableContent } from "@/lib/composer/message-files";
 import type { BrowserAnnotationRecord } from "@/lib/browser-view/annotation/browser-annotation-record";
 import {
   collectAnnotationImageHashes,
   parseBrowserAnnotationRecords,
 } from "@/lib/browser-view/annotation/browser-annotation-record";
-import { registerExtraImageRootSource } from "@/lib/composer/landing-image-budget";
+import {
+  registerContentRootSource,
+  registerExtraImageRootSource,
+} from "@/lib/composer/landing-image-budget";
 import { blobHashesFromContent } from "@/lib/drafts/draft-write-codec";
 import { addWithFifoEviction } from "@/lib/bounded-set";
 import type { RuntimeApprovalDecision } from "@traycer/protocol/host/agent/gui/agent-runtime";
@@ -403,9 +447,16 @@ import {
   CHAT_EXPECTATION_UNCONFIRMED_CODE,
   CHAT_SET_ASIDE_CODE,
   QUEUE_STEER_RESTART_UNCONFIRMED_CODE,
+  CHAT_KIND_CONFLICT_CODE,
+  CHAT_NOT_CHECKED_CODE,
   type ChatPersonWriteRefusal,
 } from "@traycer/protocol/host/agent/gui/subscribe";
-import type { ChatKind } from "@traycer/protocol/host/epic/chat-records";
+import { hostRunsOlderTraycer } from "@/lib/host/older-host";
+import type {
+  ChatKind,
+  ChatRevisionedHistoryFact,
+} from "@traycer/protocol/host/epic/chat-records";
+import type { CodexGoal } from "@traycer/protocol/host/agent/gui/codex-goal";
 import type {
   WorktreeBinding,
   WorktreeIntent,
@@ -523,6 +574,7 @@ export type ChatStreamClientHandle = Pick<
     Pick<
       ChatStreamClient,
       | "queuedSteerRestartConfirmationSupported"
+      | "steerWithOtherSettingsEndsTurn"
       | "interviewSettlementActionsProtocolSupported"
       // Optional for the same reason as its neighbour, and its ABSENCE is
       // read as `null` ("this handle cannot say") rather than `false`. A
@@ -531,11 +583,15 @@ export type ChatStreamClientHandle = Pick<
       // fixture that predates it.
       | "autoPermissionModeProtocolSupported"
       | "ultracodeProtocolSupported"
+      | "deferredTriggerProtocolSupported"
       | "requestsProtocolSupported"
+      | "secretSavedProtocolSupported"
       // Optional, and absent reads as `null`, for the same reason.
       | "queuePauseReasonProtocolSupported"
       | "managedCommandsOpenOnlyProtocolSupported"
+      | "historyFactProtocolSupported"
       | "queuedWorktreeIntentProtocolSupported"
+      | "accessPublicationProtocolSupported"
     >
   >;
 
@@ -719,6 +775,192 @@ export interface ChatPersonWriteAnswer {
   readonly refusal: ChatPersonWriteRefusal | null;
 }
 
+export const PENDING_CHAT_ACCESS_VERDICT: ChatAccessVerdict = {
+  kind: "pending",
+};
+
+export const PENDING_CHAT_ROLE_FACT: ChatRoleFact = {
+  kind: "pending",
+};
+
+/**
+ * The access verdict in force: the last one a connection's snapshot or frame
+ * stated for this chat, kept across a reconnect until the new connection's
+ * answer replaces it; `pending` only before any connection has answered.
+ */
+export function effectiveChatAccessVerdict(
+  state: Pick<ChatSessionState, "accessVerdict" | "accessVerdictEpoch">,
+): ChatAccessVerdict {
+  return state.accessVerdictEpoch === null
+    ? PENDING_CHAT_ACCESS_VERDICT
+    : state.accessVerdict;
+}
+
+/**
+ * The access verdict the open connection itself stated: its snapshot's, or a
+ * frame's after that snapshot; `pending` until then. A send held for anything
+ * else dispatches only on this, never on a verdict kept from an earlier
+ * connection, so a send made before access was removed is never sent rather
+ * than refused.
+ */
+export function connectionChatAccessVerdict(
+  state: Pick<
+    ChatSessionState,
+    "accessVerdict" | "accessVerdictEpoch" | "connectionEpoch"
+  >,
+): ChatAccessVerdict {
+  return state.accessVerdictEpoch === state.connectionEpoch
+    ? state.accessVerdict
+    : PENDING_CHAT_ACCESS_VERDICT;
+}
+
+/** Whether a verdict ends a send, instead of leaving it to wait. */
+export function accessRefusesSend(verdict: ChatAccessVerdict): boolean {
+  return (
+    verdict.kind === "refused" &&
+    verdict.code !== "read-only-pool" &&
+    verdict.code !== "updating"
+  );
+}
+
+/**
+ * The chat role fact in force, kept across a reconnect as
+ * {@link effectiveChatAccessVerdict} is; `pending` only before any answer.
+ */
+export function effectiveChatRole(
+  state: Pick<ChatSessionState, "chatRole" | "accessVerdictEpoch">,
+): ChatRoleFact {
+  return state.accessVerdictEpoch === null
+    ? PENDING_CHAT_ROLE_FACT
+    : state.chatRole;
+}
+
+/**
+ * Derives `{ chatRole, accessVerdict, publication }` on a `< 1.63` stream from
+ * the snapshot's own `access` and `personWrite` (`1.52–1.62`) facts plus the
+ * complete-handshake check (`hostRunsOlderTraycer`, lacking
+ * `epic.retryChatMigration`). Viewers and read-only pool streams keep their
+ * viewer/pool verdicts; `1.52–1.62` hosts keep their person-write answers; and
+ * `older-host` appears only for an acting owner on a host whose complete
+ * handshake lacks `epic.retryChatMigration`.
+ */
+function derivePreV163AccessPublication(input: {
+  readonly servingHostId: string;
+  readonly access: ChatAccess;
+  readonly personWrite: ChatPersonWriteAnswer | null;
+}): Pick<ChatSessionState, "chatRole" | "accessVerdict" | "publication"> {
+  const { servingHostId, access, personWrite } = input;
+  const knownRole: ChatRoleFact =
+    personWrite !== null && personWrite.chatKind !== null
+      ? { kind: personWrite.chatKind }
+      : { kind: "unavailable", reason: "missing-chat-facts" };
+  if (servingHostId === POOL_HOST_ID) {
+    return {
+      chatRole: knownRole,
+      accessVerdict: { kind: "refused", code: "read-only-pool" },
+      publication: null,
+    };
+  }
+  if (access.role !== "owner" || !access.canAct) {
+    return {
+      chatRole: knownRole,
+      accessVerdict: { kind: "refused", code: "not-owner" },
+      publication: null,
+    };
+  }
+  if (hostRunsOlderTraycer(servingHostId)) {
+    return {
+      chatRole: { kind: "unavailable", reason: "missing-chat-facts" },
+      accessVerdict: { kind: "unavailable", reason: "older-host" },
+      publication: null,
+    };
+  }
+  if (personWrite === null) {
+    return {
+      chatRole: { kind: "unavailable", reason: "missing-chat-facts" },
+      accessVerdict: { kind: "unavailable", reason: "missing-chat-facts" },
+      publication: null,
+    };
+  }
+  if (
+    personWrite.chatKind === "agent" ||
+    personWrite.refusal?.code === "AGENT_CHAT_READ_ONLY"
+  ) {
+    return {
+      chatRole: { kind: "agent" },
+      accessVerdict: { kind: "refused", code: "agent" },
+      publication: null,
+    };
+  }
+  if (personWrite.refusal !== null) {
+    switch (personWrite.refusal.code) {
+      case "CHAT_BEING_UPDATED":
+        return {
+          chatRole: { kind: "historical", historical: { state: "updating" } },
+          accessVerdict: { kind: "refused", code: "updating" },
+          publication: null,
+        };
+      case CHAT_NOT_CHECKED_CODE:
+        return {
+          chatRole: {
+            kind: "historical",
+            historical: { state: "unchecked", reason: "unreachable" },
+          },
+          accessVerdict: { kind: "refused", code: "unchecked-unreachable" },
+          publication: null,
+        };
+      case CHAT_KIND_CONFLICT_CODE:
+        return {
+          chatRole: knownRole,
+          accessVerdict: { kind: "refused", code: "conflict" },
+          publication: null,
+        };
+      default:
+        return {
+          chatRole: knownRole,
+          accessVerdict: { kind: "unavailable", reason: "missing-chat-facts" },
+          publication: null,
+        };
+    }
+  }
+  return {
+    chatRole:
+      personWrite.chatKind !== null
+        ? { kind: personWrite.chatKind }
+        : { kind: "pending" },
+    accessVerdict: { kind: "allowed" },
+    publication: null,
+  };
+}
+
+function openConnectionProtocolFlags(
+  status: StreamConnectionStatus,
+  client: ChatStreamClientHandle | null,
+): Pick<
+  ChatSessionState,
+  | "draftBlobBridgeSupported"
+  | "ultracodeProtocolSupported"
+  | "deferredTriggerProtocolSupported"
+  | "queuedWorktreeIntentProtocolSupported"
+> {
+  if (status !== "open") {
+    return {
+      draftBlobBridgeSupported: false,
+      ultracodeProtocolSupported: false,
+      deferredTriggerProtocolSupported: false,
+      queuedWorktreeIntentProtocolSupported: null,
+    };
+  }
+  return {
+    draftBlobBridgeSupported: client?.draftBlobBridgeSupported() ?? false,
+    ultracodeProtocolSupported: client?.ultracodeProtocolSupported?.() === true,
+    deferredTriggerProtocolSupported:
+      client?.deferredTriggerProtocolSupported?.() === true,
+    queuedWorktreeIntentProtocolSupported:
+      client?.queuedWorktreeIntentProtocolSupported?.() ?? null,
+  };
+}
+
 /** The answer a snapshot states, `null` when it states none. */
 function personWriteOf(snapshot: {
   readonly chatKind?: ChatKind | null;
@@ -817,7 +1059,10 @@ type SendActionInput = {
   readonly pending: PendingChatActionSeed;
   readonly pendingUserMessage: PendingUserMessage | null;
   readonly retriesActionId?: string;
-  readonly dispatchIsCurrent?: () => boolean;
+  /** Requires a grant on the submitting connection before a fresh action is queued. */
+  readonly requiresConnectionGrant?: true;
+  /** Keeps queued transport work within the account and clear lifetime. */
+  readonly transportIsCurrent?: () => boolean;
   /** Settles a request whose responders the host checks; see `sendAction`. */
   readonly responderAction?: true;
 };
@@ -949,7 +1194,7 @@ export interface SubmitQueueEditInput {
   /** The editing session whose picked folders the edit carries. */
   readonly editSessionId: string;
   /** The document that goes on the wire in the `queueEdit` frame. */
-  readonly content: JsonContent;
+  readonly content: SendableContent;
   /** The composer's own document and annotation cards - what a hand-back returns. */
   readonly restore: ChatSendRestore;
   readonly settings: ChatRunSettings;
@@ -1066,6 +1311,12 @@ export interface PendingChatAction {
   readonly clientActionId: string;
   readonly action: ChatOwnerActionFrame["kind"];
   readonly resumedDraftTake?: true;
+  /**
+   * A send that has gone out before, by the reconnect's one resend or the
+   * person's Retry. Losing it, or a refusal, leaves the message in the chat
+   * as "Not sent" (`unsent-message-store`).
+   */
+  readonly resent?: true;
   /**
    * Queue row targeted by a queue mutation - edit, cancel, reorder, steer,
    * abort-steer, settings update - and `null` for every other action. The
@@ -1313,7 +1564,7 @@ export interface UnacknowledgedDeliveryRestore {
 
 export interface EditUserMessageInput {
   readonly targetMessageId: string;
-  readonly content: JsonContent;
+  readonly content: SendableContent;
   readonly sender: UserMessageSender;
   readonly settings: ChatRunSettings;
   readonly revertFileChanges: boolean;
@@ -1529,7 +1780,7 @@ export interface PreSnapshotRetryEvidence {
   /**
    * The host's own code and reason from the most recent attempt that carried
    * them - an attempt that carries none leaves the last pair standing rather
-   * than erasing it.
+   * than erasing it. A close for good erases it.
    *
    * Both transports publish a retryable close's details as the `retryCause`
    * of the `reconnecting` transition it causes - a host's `CHAT_OPEN_FAILED`,
@@ -1737,7 +1988,7 @@ export interface ChatSessionState {
    * composer is the view's own `restore`, through
    * `peekMessageDeliveryRestoration`.
    */
-  readonly messageDelivery: ChatMessageDeliveryV142 | null;
+  readonly messageDelivery: ChatMessageDeliveryV169 | null;
   /**
    * A withdrawn opening this client put back in its composer and has not yet
    * told the host about (`messageDeliveryRestored`). Kept until that action is
@@ -1780,6 +2031,11 @@ export interface ChatSessionState {
   readonly draftBlobBridgeSupported: boolean;
   /** Read the live session before deferring queued-steer consent to the host. */
   readonly queuedSteerRestartConfirmationSupported: () => boolean;
+  /**
+   * Read the live session: a person's steer with other settings ends the
+   * running turn (`true`) or runs after it.
+   */
+  readonly steerWithOtherSettingsEndsTurn: () => boolean;
   /** `chat.subscribe@1.7` support for detached interview delivery retries. */
   readonly interviewDeliveryRetryProtocolSupported: boolean;
   /**
@@ -1796,6 +2052,7 @@ export interface ChatSessionState {
    */
   readonly autoPermissionModeProtocolSupported: boolean | null;
   readonly ultracodeProtocolSupported: boolean;
+  readonly deferredTriggerProtocolSupported: boolean;
   /**
    * Whether THIS tab's line carries requests an agent raised
    * (`chat.subscribe@1.54`). `false` until `open` and on any other status: it
@@ -1831,6 +2088,12 @@ export interface ChatSessionState {
    */
   readonly managedCommandsOpenOnly: boolean | null;
   /**
+   * Whether THIS tab's negotiated `chat.subscribe` line carries revisioned
+   * history facts (`@1.64`), or `null` while the session cannot say. Kept
+   * across reconnects like {@link queuePauseReasonProtocolSupported}.
+   */
+  readonly historyFactProtocolSupported: boolean | null;
+  /**
    * The host's own `isTurnInProgress()`: is a turn genuinely active or
    * activating right now? Narrower than `runStatus !== "idle"`, which also
    * reads "running" for a pending queued item or visible background work
@@ -1849,6 +2112,12 @@ export interface ChatSessionState {
    * reached the agent yet (`chat.subscribe@1.54`). Empty on an older line.
    */
   readonly pendingRequests: ReadonlyArray<ChatRequest>;
+  /**
+   * The settlements the stream has told this client, by request id. A closed
+   * request leaves {@link pendingRequests} before its settled row is read, and
+   * a settlement is final, so a card reads it here until the row says so.
+   */
+  readonly settledRequests: ReadonlyMap<string, ChatRequestSettlement>;
   /**
    * Requests whose "Interrupt now" the host refused: there was no turn left to
    * end. Only a refusal drops the button, so a reconnect that lost the
@@ -1920,6 +2189,14 @@ export interface ChatSessionState {
    * from each other. See {@link requiredHydrationOrdinalsOf}.
    */
   readonly heldReadOrdinals: ReadonlyArray<number>;
+  /**
+   * The active reader anchor row(s) held by the scrolling timeline, one entry
+   * per hold. Protects seated anchor spans from eviction like
+   * {@link heldReadOrdinals}, while deferring cold anchor fetches behind
+   * settled viewport hydration so moving reader anchors do not send per-step
+   * singletons during scroll bursts.
+   */
+  readonly readerHeldOrdinals: ReadonlyArray<number>;
   /**
    * The accumulated-change SUMMARIES, assembled from the chunk frames.
    *
@@ -2123,6 +2400,45 @@ export interface ChatSessionState {
    * read. A reader takes `null` as unknown, never as open.
    */
   readonly personWrite: ChatPersonWriteAnswer | null;
+  /**
+   * The serving host's independent role fact and per-subscriber write verdict
+   * (`chat.subscribe@1.63`). {@link accessVerdictEpoch} is the connection
+   * whose snapshot last stated them, `null` before any did. A reconnect keeps
+   * them in force until the new connection's snapshot replaces them, and a
+   * refusal the new connection states applies at once. Use
+   * {@link effectiveChatRole} and {@link effectiveChatAccessVerdict}, which
+   * read `{ kind: "pending" }` only before the first answer.
+   */
+  readonly chatRole: ChatRoleFact;
+  readonly accessVerdict: ChatAccessVerdict;
+  readonly publication: ChatPublicationFact | null;
+  readonly accessVerdictEpoch: number | null;
+  /**
+   * The last answer the host gave about whether this subscriber may act.
+   * `null` until one has arrived for this account, task and chat. A reconnect
+   * leaves it: `pending` and `unavailable` do not decide, and owner controls
+   * keep this answer until a deciding verdict, or a snapshot's own
+   * `access.canAct` beside an `unavailable` verdict, replaces it.
+   */
+  readonly subscriberMayAct: boolean | null;
+  /**
+   * The chat's revisioned history fact (`chat.subscribe@1.64`), from its
+   * snapshot and each `chatHistoryChanged`. `null` while the host has not said
+   * (before the first snapshot, on a host below `1.64`, or on a published copy).
+   */
+  readonly history: ChatRevisionedHistoryFact | null;
+  /**
+   * The `history.revision` a person's `retryHistoryBackfill` press was sent
+   * from, until an advanced revision arrives or the connection drops; `null`
+   * when no retry is in flight.
+   */
+  readonly retryingHistoryFromRevision: number | null;
+  /**
+   * A Codex chat's latest goal (`chat.subscribe@1.67`), from its snapshot and
+   * each `codexGoalChanged`; `null` when the thread holds none, on any other
+   * chat, or on a host below `1.67`.
+   */
+  readonly codexGoal: CodexGoal | null;
   /**
    * In-flight per-item background stops, keyed by `taskId` → the
    * `clientActionId` of the stop frame that was sent. An entry exists from the
@@ -2456,6 +2772,8 @@ export interface ChatSessionState {
   completePassiveFollowBodyProof: (readerId: string) => void;
   /** See the implementation - holds a row hydrated for a surface that shows it. */
   holdTranscriptOrdinal: (ordinal: number) => () => void;
+  /** See the implementation - holds the scrolling reader's anchor row hydrated. */
+  holdReaderTranscriptOrdinal: (ordinal: number) => () => void;
   /**
    * Re-subscribe after a fatal close. Tears down the existing stream and opens
    * a fresh `chat.subscribe`, clearing `fatalClose` and `snapshotLoaded`. Drives
@@ -2483,6 +2801,7 @@ export interface ChatSessionState {
   retryFromUser: () => void;
   /** Keep the cached transcript readable and report whether a live read started. */
   retryKeepingTranscript: () => boolean | void;
+  retryHistoryBackfill: () => void;
   /**
    * Stops this session's transport waiting out its backoff and re-dials now.
    *
@@ -2506,6 +2825,27 @@ export interface ChatSessionState {
     input: SendChatSessionMessageInput,
   ) => SentChatMessageAction | null;
   /**
+   * Sends a "Not sent" message again as it first went out, with `content` its
+   * document and image bytes. It stays saved until the host has it. Answers
+   * whether it went out.
+   */
+  retryUnsentMessage: (messageId: string, content: SendableContent) => boolean;
+  /**
+   * Gives a seeded message that is not to be sent back to the composer, the way
+   * a refused send comes back.
+   */
+  returnSeededUserMessage: (input: {
+    readonly browserAnnotations: ReadonlyArray<BrowserAnnotationRecord>;
+    readonly draftDeliveries: readonly DesktopDraftDelivery[] | undefined;
+    readonly accountContext: AccountContext | undefined;
+    readonly messageId: string;
+    readonly clientActionId: string;
+    readonly content: JsonContent;
+    readonly sender: UserMessageSender;
+    readonly settings: ChatRunSettings;
+    readonly reason: string;
+  }) => void;
+  /**
    * Sends the initial handoff message reusing its pre-minted ids (shared with
    * the host turn-overlap idempotency gate). The driver's fallback `send`
    * path uses this when the host did not already start the turn from
@@ -2518,7 +2858,7 @@ export interface ChatSessionState {
     readonly accountContext?: AccountContext | undefined;
     readonly messageId: string;
     readonly clientActionId: string;
-    readonly content: JsonContent;
+    readonly content: SendableContent;
     readonly sender: UserMessageSender;
     readonly settings: ChatRunSettings;
     /**
@@ -2936,6 +3276,14 @@ export interface ChatSessionStoreOptions {
    * build these options by hand already have.
    */
   readonly fatalCloseNotification?: "raise" | "silent";
+  /**
+   * Whether the chat's own task refuses this person too. While it does not, a
+   * chat refused before it ever loaded is still opening (a new task's computer
+   * can refuse it before the cloud has the task), so its close raises no
+   * notification. OPTIONAL for the reason {@link transportSilentFor} is:
+   * absent, every refusal is final.
+   */
+  readonly taskRefusesAccess?: () => boolean;
   /** An address-open refusal is handled by the tile that filed the expectation. */
   readonly openedByAddress?: boolean;
   /** This attempt starts as a probe until a live view takes over its open stream. */
@@ -2989,12 +3337,13 @@ interface StreamNotificationAttempt {
 }
 
 export interface ChatSessionStoreHandle {
+  readonly waitingTriggers?: WaitingTriggers;
+  readonly savedSecrets?: SavedSecrets;
   readonly epicId: string;
   readonly chatId: string;
   readonly servingHostId?: string;
   readonly readServingHostVersion?: () => string | null;
   readonly userId: string | null;
-  readonly readOnlyPool?: true;
   readonly poolOwnerUserId?: string | null;
   /** Hold live demand so a recovery stream can return to ordinary notifications. */
   readonly retainLiveView?: () => () => void;
@@ -3056,6 +3405,19 @@ export function isChatRunInProgress(runStatus: ChatRunStatus): boolean {
  * out-order its declaration.
  */
 export const HYDRATION_REQUEST_TIMEOUT_MS = 30_000;
+
+// Leave room in the recovery ledger for jumps, questions and the live tail.
+// A lost reply must not hold a settled viewport until the request timeout.
+const VIEWPORT_READ_CONCURRENCY = 2;
+const VIEWPORT_SETTLE_MS = 100;
+const VIEWPORT_PRESSURE_SETTLE_MS = 750;
+
+// Leave several scroll steps for the next range to arrive. The host also
+// bounds each response by bytes, independently of the number of rows.
+const MIN_MOVING_HISTORY_READ_ROWS = 50;
+const MAX_HISTORY_READ_ROWS = 80;
+const HISTORY_READ_STEPS = 5;
+const UPCOMING_READ_SUPPRESS_MS = 750;
 
 // A passive read gets one replacement if it is lost or a live write overtakes it.
 const MAX_PASSIVE_READ_ATTEMPTS = 2;
@@ -3549,18 +3911,24 @@ function rejectionRestoration(input: {
 }
 
 /**
- * A snapshot's delivery view. A host older than the view sends none, which is
- * the same answer as a view with nothing to say.
+ * A delayed frame cannot withdraw an opening already known to have started.
+ * Revisions are comparable only for the same message.
  */
-function snapshotMessageDelivery(
-  snapshot: ChatSnapshotFrame["snapshot"],
-): ChatMessageDeliveryV142 | null {
-  return snapshot.messageDelivery ?? null;
+function latestMessageDelivery(
+  current: ChatMessageDeliveryV169 | null,
+  next: ChatMessageDeliveryV169 | null | undefined,
+): ChatMessageDeliveryV169 | null {
+  return current &&
+    next &&
+    current.messageId === next.messageId &&
+    current.revision > next.revision
+    ? current
+    : (next ?? null);
 }
 
 /** The message a delivery view names, or `null` without one. */
 function deliveryMessageIdOf(
-  delivery: ChatMessageDeliveryV142 | null,
+  delivery: ChatMessageDeliveryV169 | null,
 ): string | null {
   return delivery === null ? null : delivery.messageId;
 }
@@ -3580,10 +3948,17 @@ function rejectionSurfaces(input: {
     readonly clientActionId: string;
   };
   readonly account: DeadSendAccount | null;
+  /** The message stays in the chat, and its row says why. */
+  readonly keptUnsent: boolean;
 }): Pick<
   ChatSessionState,
   "failedSendRestoration" | "errorNotices" | "lastCopyPrompts"
 > {
+  if (input.keptUnsent) {
+    const { failedSendRestoration, errorNotices, lastCopyPrompts } =
+      input.state;
+    return { failedSendRestoration, errorNotices, lastCopyPrompts };
+  }
   return refusedReactionSurfaces(input) ?? actionRejectionSurfaces(input);
 }
 
@@ -3752,12 +4127,91 @@ function lostRequestRace(
 }
 
 /**
+ * Whether `userId` sent the opening `state.messageDelivery` describes, so its
+ * withdrawn prompt goes back to that person's composer. A chat on a Team
+ * computer belongs to the computer, so the host names the sender. A host below
+ * `chat.subscribe@1.69` does not, and the chat's owner is the sender there.
+ */
+export function messageDeliveryIsFrom(
+  state: Pick<ChatSessionState, "access" | "messageDelivery">,
+  userId: string | null,
+): boolean {
+  const senderUserId = state.messageDelivery?.senderUserId;
+  if (senderUserId !== undefined) return senderUserId === userId;
+  return state.access?.role === "owner" && state.access.ownerUserId === userId;
+}
+
+/**
+ * Whether a refusal or loss leaves this send in the chat as "Not sent". Not
+ * one the host's delivery view names: that view hands its message back.
+ */
+function staysUnsent(
+  pending: PendingChatAction,
+  delivery: ChatMessageDeliveryV169 | null,
+): boolean {
+  return (
+    pending.resent === true &&
+    !messageDeliveryNames(delivery, pending.messageId)
+  );
+}
+
+/**
+ * Whether a refused send that owns the composer's folder slot puts its pick
+ * back there. An unsent message keeps its pick, but one refused for missing
+ * image bytes goes out again with them, which needs the pick back in the slot.
+ */
+function rejectionReturnsPick(
+  frame: ChatActionAckFrame,
+  pending: PendingChatAction,
+  state: Pick<ChatSessionState, "failedSendRestoration" | "messageDelivery">,
+): boolean {
+  return (
+    (frame.code === MISSING_ATTACHMENT_BYTES_CODE ||
+      !staysUnsent(pending, state.messageDelivery)) &&
+    !restorationSlotHeldByOther(
+      state.failedSendRestoration,
+      pending.clientActionId,
+    )
+  );
+}
+
+/**
+ * What a send needs to go out again as it first did, or `null` for one that
+ * has no composer copy or whose sign-in has ended.
+ */
+function resendableContent(send: PendingChatAction) {
+  const { messageId, restore, wireContent, sender, settings, accountContext } =
+    send;
+  if (
+    messageId === null ||
+    restore === null ||
+    wireContent === null ||
+    sender === null ||
+    settings === null ||
+    accountContext === null ||
+    send.worktreeWriteLifetime === undefined ||
+    !draftWriteStillCurrent(send.worktreeWriteLifetime)
+  )
+    return null;
+  return {
+    messageId,
+    restore,
+    wireContent,
+    sender,
+    settings,
+    accountContext,
+    sentFromHostId: send.sentFromHostId,
+    deliveryPolicy: send.deliveryPolicy ?? "auto",
+  };
+}
+
+/**
  * Whether the host's delivery view names this message, in any phase - which
  * makes the view its one restorer and every local copy of it silent. See
  * {@link ChatSessionState.messageDelivery}.
  */
 function messageDeliveryNames(
-  delivery: ChatMessageDeliveryV142 | null,
+  delivery: ChatMessageDeliveryV169 | null,
   messageId: string | null,
 ): boolean {
   return delivery !== null && delivery.messageId === messageId;
@@ -3770,9 +4224,20 @@ function messageDeliveryNames(
  * and a resnapshot later.
  */
 export function withdrawnMessageDeliveryId(
-  delivery: ChatMessageDeliveryV142 | null,
+  delivery: ChatMessageDeliveryV169 | null,
 ): string | null {
   return delivery?.state.phase === "withdrawn" ? delivery.messageId : null;
+}
+
+/**
+ * The opening message whose delivery has reached `"started"`, or `null`.
+ * Once started, the host owns the row's lifecycle (including removal on edit),
+ * so an unconsumed handoff must not resurrect it from the client's opening copy.
+ */
+export function startedMessageDeliveryId(
+  delivery: ChatMessageDeliveryV169 | null,
+): string | null {
+  return delivery?.state.phase === "started" ? delivery.messageId : null;
 }
 
 /**
@@ -3782,7 +4247,7 @@ export function withdrawnMessageDeliveryId(
  * a composer has claimed it, an acknowledgement changes nothing.
  */
 function deliveryAwaitsRestoreAck(
-  delivery: ChatMessageDeliveryV142,
+  delivery: ChatMessageDeliveryV169,
   messageId: string,
 ): boolean {
   if (delivery.messageId !== messageId) return false;
@@ -3820,7 +4285,7 @@ type OpeningCopySlices = Pick<
  */
 function withoutWithdrawnOpeningCopies(
   slices: OpeningCopySlices,
-  delivery: ChatMessageDeliveryV142 | null,
+  delivery: ChatMessageDeliveryV169 | null,
 ): Partial<OpeningCopySlices> {
   const messageId = withdrawnMessageDeliveryId(delivery);
   if (messageId === null) return {};
@@ -4138,13 +4603,13 @@ registerExtraImageRootSource({
  * two answer different questions about the same records, and a reader of
  * either should not have to untangle which half it is looking at.
  */
-function collectPendingRestoreContentImageHashes(): ReadonlyArray<string> {
-  const hashes: string[] = [];
+function pendingRestoreContents(): ReadonlyArray<JsonContent> {
+  const contents: JsonContent[] = [];
   for (const sessionStore of liveChatSessionStores) {
     const state = sessionStore.getState();
     for (const pending of Object.values(state.pendingActions)) {
       if (pending.restore !== null) {
-        hashes.push(...blobHashesFromContent(pending.restore.content));
+        contents.push(pending.restore.content);
       }
     }
     for (const message of state.pendingUserMessages) {
@@ -4154,21 +4619,19 @@ function collectPendingRestoreContentImageHashes(): ReadonlyArray<string> {
       // Rooting a hash twice costs nothing; rooting one of them not at all
       // deletes bytes the other is still showing.
       if (message.restore !== null) {
-        hashes.push(...blobHashesFromContent(message.restore.content));
+        contents.push(message.restore.content);
       }
-      hashes.push(...blobHashesFromContent(message.content));
+      contents.push(message.content);
     }
     if (state.failedSendRestoration !== null) {
-      hashes.push(
-        ...blobHashesFromContent(state.failedSendRestoration.content),
-      );
+      contents.push(state.failedSendRestoration.content);
     }
     // Held across a cancel the host may still refuse, so the document has the
     // same custody gap as `failedSendRestoration`: the composer cleared on
     // dispatch and nothing else names these hashes until the ack lands.
     for (const entry of Object.values(state.pendingCancelRestorations)) {
       if (entry === undefined) continue;
-      hashes.push(...blobHashesFromContent(entry.restore.content));
+      contents.push(entry.restore.content);
     }
     // The same gap for an edited queued prompt: the composer cleared on
     // dispatch, and if the host refuses the edit this document is what comes
@@ -4176,8 +4639,8 @@ function collectPendingRestoreContentImageHashes(): ReadonlyArray<string> {
     // returns and the one that went out.
     for (const entry of Object.values(state.queueEditRecords)) {
       if (entry === undefined) continue;
-      hashes.push(...blobHashesFromContent(entry.restore.content));
-      hashes.push(...blobHashesFromContent(entry.wireContent));
+      contents.push(entry.restore.content);
+      contents.push(entry.wireContent);
     }
     // A queued prompt is re-derived from THIS payload at drain time, so its
     // bytes have to outlive every slot above - and no other root names them,
@@ -4190,7 +4653,7 @@ function collectPendingRestoreContentImageHashes(): ReadonlyArray<string> {
     // A drain releases host queue membership before it releases local bytes.
     for (const item of queueWithDrainingPrompts(state).items) {
       if (item.kind !== "prompt") continue;
-      hashes.push(...blobHashesFromContent(item.message.content));
+      contents.push(item.message.content);
     }
     // A recovery in flight owns bytes nothing else names: its action is
     // settled and gone from `pendingActions`, and a QUEUED send has no
@@ -4199,8 +4662,8 @@ function collectPendingRestoreContentImageHashes(): ReadonlyArray<string> {
     // a document whose hashes resolve nowhere. BOTH documents: the wire one is
     // what the retry re-inlines, the restore one is what a hand-back returns.
     for (const recovery of Object.values(state.hashOnlyRecoveries)) {
-      hashes.push(...blobHashesFromContent(recovery.wireContent));
-      hashes.push(...blobHashesFromContent(recovery.restore.content));
+      contents.push(recovery.wireContent);
+      contents.push(recovery.restore.content);
     }
     // A LAST-COPY prompt is rooted by nothing else, for the same reason it
     // needed its own collector: the action is settled and gone, the echo is
@@ -4209,16 +4672,16 @@ function collectPendingRestoreContentImageHashes(): ReadonlyArray<string> {
     // hashes resolve nowhere - which reads to the user as the image being
     // dropped, not as the send having failed.
     for (const prompt of Object.values(state.lastCopyPrompts)) {
-      hashes.push(...blobHashesFromContent(prompt.content));
+      contents.push(prompt.content);
     }
   }
   // Anything a disposal is still CAPTURING. The session's own roots go with it
   // synchronously, but the handoff reads images asynchronously afterwards, so
   // for that window these hashes are named by nothing at all.
   for (const capture of handoffCaptureRoots.values()) {
-    hashes.push(...blobHashesFromContent(capture.content));
+    contents.push(capture.content);
   }
-  return hashes;
+  return contents;
 }
 
 /**
@@ -4239,9 +4702,7 @@ interface HandoffCaptureRoot {
 
 const handoffCaptureRoots = new Map<string, HandoffCaptureRoot>();
 
-registerExtraImageRootSource({
-  hashes: collectPendingRestoreContentImageHashes,
-});
+registerContentRootSource({ contents: pendingRestoreContents });
 
 /** Live sessions this window has built; see `sessionGeneration`. */
 let chatSessionsBuilt = 0;
@@ -4378,6 +4839,7 @@ export function createChatSessionStoreWithNotificationDependencies(
     if (action?.action !== "send") return;
     const messageId = action.messageId;
     if (messageId === null) return;
+    if (status === "accepted") dropUnsentMessages([messageId]);
     sendTimings.mark(
       messageId,
       status === "accepted" ? "ack_accepted" : "ack_rejected",
@@ -4387,12 +4849,14 @@ export function createChatSessionStoreWithNotificationDependencies(
     messages: readonly { readonly messageId: string }[],
     queue: OpenChatQueueState,
   ): void => {
-    observeDesktopChatDraftSends(chatDraftScope, [
+    const shown = [
       ...messages.map(({ messageId }) => messageId),
       ...queue.items.flatMap((item) =>
         item.kind === "prompt" ? [item.messageId] : [],
       ),
-    ]);
+    ];
+    observeDesktopChatDraftSends(chatDraftScope, shown);
+    dropUnsentMessages(shown);
     if (!sendTimings.enabled) return;
     for (const message of messages)
       sendTimings.mark(message.messageId, "transcript_received");
@@ -4432,6 +4896,7 @@ export function createChatSessionStoreWithNotificationDependencies(
   const ownedStateAccount = createChatOwnedStateAccount();
   const lineBreakNotices = new WeakSet<ChatErrorNotice>();
   let settleOwnedStateBudget = (): void => undefined;
+  let retireSweptEvidence: (clientActionId: string) => void = () => undefined;
   let unsubscribeOwnedState = (): void => undefined;
   let recencyStamp = 0;
   let disposed = false;
@@ -4444,6 +4909,53 @@ export function createChatSessionStoreWithNotificationDependencies(
   // connection last sent: `null` until it sends one, so each connection is told.
   const attendingSurfaces = new Set<string>();
   let attendingSent: boolean | null = null;
+  // Owner controls retain some past answers. Trigger reads require a grant
+  // on this subscription, from its snapshot or a later access publication.
+  const triggerGrant = (state: ChatSessionState): boolean =>
+    state.chatRole.kind === "bot" &&
+    connectionChatAccessVerdict(state).kind === "allowed";
+  let triggerMayAct = false;
+  const waitingTriggers = new WaitingTriggers(
+    { hostId: options.hostId, epicId: options.epicId, chatId: options.chatId },
+    attendingSurfaces,
+    () =>
+      !disposed &&
+      namedOwner &&
+      attendingSent !== null &&
+      store.getState().deferredTriggerProtocolSupported &&
+      triggerMayAct
+        ? streamClient
+        : null,
+  );
+  const savedSecrets = new SavedSecrets({
+    epicId: options.epicId,
+    chatId: options.chatId,
+    client: () =>
+      !disposed &&
+      store.getState().connectionStatus === "open" &&
+      streamClient?.secretSavedProtocolSupported?.() === true
+        ? streamClient
+        : null,
+    requestOpen: (requestId) =>
+      store
+        .getState()
+        .pendingRequests.some(
+          (request) => request.id === requestId && request.settlement === null,
+        ),
+    answeredByOther: (name) =>
+      store.setState((state) => ({
+        errorNotices: appendErrorNotice(
+          state.errorNotices,
+          {
+            code: "REQUEST_ALREADY_ANSWERED",
+            message: `${name} is saved. This request was already answered.`,
+            severity: "info",
+            clientActionId: null,
+          },
+          state.deliveredNoticeActionIds,
+        ),
+      })),
+  });
   // Assigned synchronously inside the `create()` initializer below, where the
   // delta buffer lives; read by the handle's surface-visibility rollup.
   let flushLease: StreamFlushLease | null = null;
@@ -4602,6 +5114,7 @@ export function createChatSessionStoreWithNotificationDependencies(
         rangeRecordCache.settle(store.getState().transcriptWindow.records),
       );
   });
+  const retiredReads = createRetiredRangeReads(RANGE_RECORD_CACHE_MAX_BYTES);
   /**
    * Records `chat.subscribe@1.60` answers served whole, so a later ask can
    * declare them and the host can leave their bodies out. Nothing in it is
@@ -4609,7 +5122,7 @@ export function createChatSessionStoreWithNotificationDependencies(
    */
   const rangeRecordCache = createRangeRecordCache(
     RANGE_RECORD_CACHE_MAX_BYTES,
-    recovery.declarations,
+    () => [...recovery.declarations(), ...retiredReads.pins()],
   );
   /** Charge the cache at `size`; whether the charge moved. */
   const chargeRangeRecordCache = (size: RetainedValueSize): boolean =>
@@ -4649,10 +5162,20 @@ export function createChatSessionStoreWithNotificationDependencies(
    * `store` instead of simply counting.
    */
   const bumpConnectionEpoch = (): void => {
+    triggerMayAct = false;
+    waitingTriggers.reset();
+    savedSecrets.paused(false);
     connectionEpoch += 1;
+    // No answer crosses a connection.
+    retiredReads.clear();
     captureOwnerRefusalAtRead();
     if (!storeReady) return;
-    store.setState({ connectionEpoch, poolSnapshotSubscriptionId: null });
+    // The last confirmed role and verdict stay in force: a reconnect waits
+    // for nothing it already knows, and the new snapshot replaces them.
+    store.setState({
+      connectionEpoch,
+      poolSnapshotSubscriptionId: null,
+    });
   };
   const surfaceVisibility = new Map<string, boolean>();
 
@@ -4817,11 +5340,19 @@ export function createChatSessionStoreWithNotificationDependencies(
 
   // A new connection is told the current attention once it opens.
   const noteAttentionConnection = (
-    status: StreamConnectionStatus,
+    { status, continuity }: ChatStreamStatus,
     get: () => ChatSessionState,
   ): void => {
-    if (status === "open") flushAttention(get);
-    else attendingSent = null;
+    if (status === "open") {
+      flushAttention(get);
+      waitingTriggers.open(continuity === "continued");
+      if (continuity === "continued") savedSecrets.resumed();
+    } else {
+      attendingSent = null;
+      savedSecrets.paused(continuity === "held");
+      if (continuity === "held") waitingTriggers.hold();
+      else waitingTriggers.reset();
+    }
   };
 
   const canSendAction = (get: () => ChatSessionState): boolean => {
@@ -4841,13 +5372,56 @@ export function createChatSessionStoreWithNotificationDependencies(
       ? canSendResponderAction(input.get)
       : canSendAction(input.get);
 
+  /**
+   * A dispatched action a transport dropped unsent because its write lifetime
+   * ended: nothing reached the host, so it settles as the check before
+   * dispatch settles it, handing nothing back.
+   */
+  const settleWithdrawnAction = (
+    input: SendActionInput,
+    clientActionId: string,
+  ): void => {
+    if (pendingActionForId(input.get().pendingActions, clientActionId) === null)
+      return;
+    if (
+      input.frame.kind === "send" &&
+      input.pending.restore?.draftDeliveries !== undefined
+    )
+      settleDesktopChatDraftSend(chatDraftScope, input.frame.messageId, false);
+    retireSweptEvidence(clientActionId);
+    input.set((state) => ({
+      pendingActions: withoutPendingAction(
+        state.pendingActions,
+        clientActionId,
+      ),
+      pendingUserMessages: state.pendingUserMessages.filter(
+        (message) => message.clientActionId !== clientActionId,
+      ),
+      queue: removeOptimisticQueuedItemByClientActionId(
+        state.queue,
+        clientActionId,
+      ),
+    }));
+    settleOwnedStateBudget();
+  };
+
   const sendAction = (input: SendActionInput): string | null => {
-    if (!canSendInput(input) || input.dispatchIsCurrent?.() === false)
-      return null;
+    if (!canSendInput(input)) return null;
     const client = streamClient;
     if (client === null) return null;
+    const submissionEpoch = connectionEpoch;
+    const submissionIsCurrent = (): boolean =>
+      input.transportIsCurrent?.() !== false &&
+      (input.requiresConnectionGrant !== true ||
+        (streamClient === client &&
+          connectionEpoch === submissionEpoch &&
+          canSendInput(input) &&
+          connectionChatAccessVerdict(input.get()).kind === "allowed"));
+    if (!submissionIsCurrent()) return null;
     if (input.frame.kind === "send") {
       if (
+        // A message sent again from its saved copy has no draft to hold.
+        input.pending.resent !== true &&
         !trackDesktopChatDraftSend(
           chatDraftScope,
           input.frame.messageId,
@@ -4903,7 +5477,7 @@ export function createChatSessionStoreWithNotificationDependencies(
     if (input.frame.kind === "send" && nextPendingUser !== null) {
       sendTimings.mark(input.frame.messageId, "optimistic_pending_published");
     }
-    if (input.dispatchIsCurrent?.() === false) {
+    if (!submissionIsCurrent()) {
       input.set((state) => ({
         pendingActions: withoutPendingAction(
           state.pendingActions,
@@ -4915,10 +5489,23 @@ export function createChatSessionStoreWithNotificationDependencies(
       }));
       return null;
     }
+    // The stream owns the action after submission. A later access update
+    // cannot silently cancel its queued frame before the host settles it.
+    const transportIsCurrent = input.transportIsCurrent;
     const frame =
-      input.dispatchIsCurrent === undefined
+      transportIsCurrent === undefined
         ? input.frame
-        : guardHostDispatch({ ...input.frame }, input.dispatchIsCurrent);
+        : guardHostDispatch({ ...input.frame }, () => {
+            if (transportIsCurrent()) return true;
+            // A transport asks just before the frame's first byte and drops
+            // it unsent on `false`; an ended write lifetime never comes back.
+            // It asks from inside its queue scan, where a throw would end
+            // the connection, so the settle runs once the scan is over.
+            queueMicrotask(() => {
+              settleWithdrawnAction(input, pending.clientActionId);
+            });
+            return false;
+          });
     client.sendAction(frame);
     if (input.frame.kind === "send") {
       sendTimings.mark(input.frame.messageId, "dispatched");
@@ -5366,17 +5953,11 @@ export function createChatSessionStoreWithNotificationDependencies(
     "handledMessageDeliveryIds",
     settlePrivateStringSetCharge,
   );
-  /**
-   * The acknowledgement an earlier store for this chat on this device still
-   * owed when it went away - a reload between the restore and the host's
-   * answer. The composer draft it restored into is persisted, so the prompt is
-   * already there: this store answers that message by resending the
-   * acknowledgement, never by taking the prompt again.
-   */
-  const inheritedDeliveryRestoreAck = readPersistedDeliveryRestoreAck({
-    epicId: options.epicId,
-    chatId: options.chatId,
-  });
+  // Replay only a receipt for this account, host, task and chat. Older
+  // task/chat markers named neither owner nor host and could precede a
+  // failed draft write. Trusting one could discard the only restore copy.
+  const inheritedDeliveryRestoreAck =
+    readPersistedDeliveryRestoreAck(chatDraftScope);
   if (inheritedDeliveryRestoreAck !== null) {
     handledMessageDeliveryIds.add(inheritedDeliveryRestoreAck.messageId);
   }
@@ -5411,13 +5992,14 @@ export function createChatSessionStoreWithNotificationDependencies(
     ) {
       return null;
     }
-    if (state.messageDelivery === null) return null;
+    if (
+      state.messageDelivery === null ||
+      !messageDeliveryIsFrom(state, options.userId)
+    )
+      return null;
     if (!deliveryAwaitsRestoreAck(state.messageDelivery, marker.messageId)) {
       set(() => ({ unacknowledgedDeliveryRestore: null }));
-      writePersistedDeliveryRestoreAck(
-        { epicId: options.epicId, chatId: options.chatId },
-        null,
-      );
+      writePersistedDeliveryRestoreAck(chatDraftScope, null);
       acknowledgeDeliveryRestoreClaim(marker.messageId);
       return null;
     }
@@ -5457,10 +6039,7 @@ export function createChatSessionStoreWithNotificationDependencies(
     const marker = get().unacknowledgedDeliveryRestore;
     if (marker === null || marker.clientActionId !== clientActionId) return;
     set(() => ({ unacknowledgedDeliveryRestore: null }));
-    writePersistedDeliveryRestoreAck(
-      { epicId: options.epicId, chatId: options.chatId },
-      null,
-    );
+    writePersistedDeliveryRestoreAck(chatDraftScope, null);
     acknowledgeDeliveryRestoreClaim(marker.messageId);
   };
 
@@ -5563,13 +6142,231 @@ export function createChatSessionStoreWithNotificationDependencies(
           rawSet({ heldStop: held });
       }
     }
+    interface BufferedBlockDelta {
+      readonly event: OpenRuntimeEvent;
+      readonly turnId: string | null;
+      readonly writeMark: number;
+    }
+
+    interface UnconfirmedColdWrite {
+      readonly writeMark: number;
+      readonly rounds: number;
+      /** Exact row ordinals retired for this target, or `null` when unknown. */
+      readonly pendingOrdinals: readonly number[] | null;
+      /**
+       * When a demoted span's row positions were unknown (unnamed mixed span
+       * or invalidated across a coordinate-space boundary), charging is
+       * deferred until a range minted after this sequence number actually
+       * serves this target, so unrelated single-row reads never spend its
+       * rounds while real repairs remain bounded by the cap.
+       */
+      readonly deferredChargeAfterSeq: number | null;
+      /**
+       * The most recently charged range request for this target, if minted at
+       * send time. Retained while still in flight so an intervening auxiliary
+       * snapshot cannot delete eligibility for the final round before its
+       * answer lands.
+       */
+      readonly lastChargedRequestId: string | null;
+    }
+
+    // Cold writes dropped before seating a replacement body (deferred cold-turn
+    // deltas or cold image-resolution updates). Retained across rebased and
+    // back-to-back null-revision snapshots until a post-write range proves the
+    // body current, the turn/message genuinely disappears, or the bounded
+    // repair cap is reached. Rounds are charged ONLY when an actual covering
+    // range request is minted (or, for unnamed mixed spans, when a post-demotion
+    // response proves ownership), never on deduplicated span demotions. Every
+    // retained key, metadata object and `pendingOrdinals` array is charged
+    // incrementally to `ownedStateAccount` so unconfirmed writes are never
+    // silently dropped to bound memory.
+    const unconfirmedColdTurns = new Map<string, UnconfirmedColdWrite>();
+    const unconfirmedColdMessages = new Map<string, UnconfirmedColdWrite>();
+    let unconfirmedColdWriteBytes = { rawBytes: 0, estimatedHeapBytes: 0 };
+
+    // Matches `retainedValueSize(map)` for a Map of `[id, entry]` pairs:
+    // JSON `[[k,v],...]` uses 4 delimiter bytes per entry plus 1 for the outer
+    // brackets (`4n + 1`); heap uses 32 per Map slot plus 48 per non-empty Map.
+    const measureUnconfirmedColdEntry = (
+      id: string,
+      entry: UnconfirmedColdWrite,
+    ): RetainedValueSize => {
+      const keySize = retainedValueSize(id);
+      const valueSize = retainedValueSize(entry);
+      return {
+        rawBytes: keySize.rawBytes + valueSize.rawBytes + 4,
+        estimatedHeapBytes:
+          keySize.estimatedHeapBytes + valueSize.estimatedHeapBytes + 32,
+      };
+    };
+
+    const settleUnconfirmedColdWriteSize = (): void => {
+      const nonEmptyMaps =
+        (unconfirmedColdTurns.size > 0 ? 1 : 0) +
+        (unconfirmedColdMessages.size > 0 ? 1 : 0);
+      const next: RetainedValueSize = {
+        rawBytes: unconfirmedColdWriteBytes.rawBytes + nonEmptyMaps,
+        estimatedHeapBytes:
+          unconfirmedColdWriteBytes.estimatedHeapBytes + nonEmptyMaps * 48,
+      };
+      if (
+        !ownedStateAccount.updateUnconfirmedColdWriteSize(next) ||
+        disposed ||
+        !storeReady
+      ) {
+        return;
+      }
+      const total = ownedStateAccount.size();
+      memory.chatWindows.recordOwnedStateSize(
+        holderId,
+        total.rawBytes,
+        total.estimatedHeapBytes,
+      );
+      settleOwnedStateBudget();
+    };
+
+    const writeUnconfirmedColdEntry = (
+      target: Map<string, UnconfirmedColdWrite>,
+      id: string,
+      entry: UnconfirmedColdWrite,
+    ): void => {
+      const previous = target.get(id);
+      if (previous !== undefined) {
+        const previousSize = measureUnconfirmedColdEntry(id, previous);
+        unconfirmedColdWriteBytes = {
+          rawBytes: unconfirmedColdWriteBytes.rawBytes - previousSize.rawBytes,
+          estimatedHeapBytes:
+            unconfirmedColdWriteBytes.estimatedHeapBytes -
+            previousSize.estimatedHeapBytes,
+        };
+      }
+      const nextSize = measureUnconfirmedColdEntry(id, entry);
+      target.set(id, entry);
+      unconfirmedColdWriteBytes = {
+        rawBytes: unconfirmedColdWriteBytes.rawBytes + nextSize.rawBytes,
+        estimatedHeapBytes:
+          unconfirmedColdWriteBytes.estimatedHeapBytes +
+          nextSize.estimatedHeapBytes,
+      };
+    };
+
+    const removeUnconfirmedColdEntry = (
+      target: Map<string, UnconfirmedColdWrite>,
+      id: string,
+    ): boolean => {
+      const previous = target.get(id);
+      if (previous === undefined) return false;
+      target.delete(id);
+      const previousSize = measureUnconfirmedColdEntry(id, previous);
+      unconfirmedColdWriteBytes = {
+        rawBytes: unconfirmedColdWriteBytes.rawBytes - previousSize.rawBytes,
+        estimatedHeapBytes:
+          unconfirmedColdWriteBytes.estimatedHeapBytes -
+          previousSize.estimatedHeapBytes,
+      };
+      return true;
+    };
+
+    const setUnconfirmedColdWrite = (
+      target: Map<string, UnconfirmedColdWrite>,
+      id: string,
+      entry: UnconfirmedColdWrite,
+    ): void => {
+      writeUnconfirmedColdEntry(target, id, entry);
+      settleUnconfirmedColdWriteSize();
+    };
+
+    const deleteUnconfirmedColdWrite = (
+      target: Map<string, UnconfirmedColdWrite>,
+      id: string,
+    ): void => {
+      if (removeUnconfirmedColdEntry(target, id)) {
+        settleUnconfirmedColdWriteSize();
+      }
+    };
+
+    const hasInFlightColdRepair = (entry: UnconfirmedColdWrite): boolean =>
+      entry.lastChargedRequestId !== null &&
+      hydrationRequestMarks.has(entry.lastChargedRequestId);
+
+    const recordUnconfirmedColdWrite = (
+      target: Map<string, UnconfirmedColdWrite>,
+      id: string,
+      writeMark: number,
+    ): void => {
+      const existing = target.get(id);
+      if (
+        existing === undefined ||
+        (writeMark > existing.writeMark &&
+          existing.rounds >= MAX_PROVISIONAL_CATCH_UP_ROUNDS)
+      ) {
+        setUnconfirmedColdWrite(target, id, {
+          writeMark,
+          rounds: 0,
+          pendingOrdinals: null,
+          deferredChargeAfterSeq: null,
+          lastChargedRequestId: null,
+        });
+      } else if (writeMark > existing.writeMark) {
+        setUnconfirmedColdWrite(target, id, {
+          writeMark,
+          rounds: existing.rounds,
+          pendingOrdinals: existing.pendingOrdinals,
+          deferredChargeAfterSeq: existing.deferredChargeAfterSeq,
+          lastChargedRequestId: existing.lastChargedRequestId,
+        });
+      }
+    };
+
+    const clearUnconfirmedColdWrites = (): void => {
+      if (
+        unconfirmedColdTurns.size === 0 &&
+        unconfirmedColdMessages.size === 0
+      ) {
+        return;
+      }
+      unconfirmedColdTurns.clear();
+      unconfirmedColdMessages.clear();
+      unconfirmedColdWriteBytes = { rawBytes: 0, estimatedHeapBytes: 0 };
+      settleUnconfirmedColdWriteSize();
+    };
+
+    const invalidateUnconfirmedColdOrdinals = (): void => {
+      if (
+        unconfirmedColdTurns.size === 0 &&
+        unconfirmedColdMessages.size === 0
+      ) {
+        return;
+      }
+      for (const [turnId, entry] of [...unconfirmedColdTurns]) {
+        writeUnconfirmedColdEntry(unconfirmedColdTurns, turnId, {
+          writeMark: entry.writeMark,
+          rounds: entry.rounds,
+          pendingOrdinals: null,
+          deferredChargeAfterSeq:
+            entry.deferredChargeAfterSeq ?? mintedRangeSeq,
+          lastChargedRequestId: null,
+        });
+      }
+      for (const [messageId, entry] of [...unconfirmedColdMessages]) {
+        writeUnconfirmedColdEntry(unconfirmedColdMessages, messageId, {
+          writeMark: entry.writeMark,
+          rounds: entry.rounds,
+          pendingOrdinals: null,
+          deferredChargeAfterSeq:
+            entry.deferredChargeAfterSeq ?? mintedRangeSeq,
+          lastChargedRequestId: null,
+        });
+      }
+      settleUnconfirmedColdWriteSize();
+    };
+
     // `blockDelta` coalescing. Deltas accumulate here and are folded into a
     // single `set()` per coordinator tick (one animation frame in production)
-    // instead of one `set()` per token. Every non-delta frame that consumes
-    // message/turn state (`onSnapshot`, `onTurnStateChanged`, `onMessageAccepted`,
-    // `onInterviewRequested`) flushes the buffer first, so observable ordering
-    // matches arrival order.
-    let bufferedDeltas: OpenRuntimeEvent[] = [];
+    // instead of one `set()` per token. Each entry records the writing turn
+    // active on arrival so a deferred snapshot's pending turn can never fold
+    // into an older published turn.
+    let bufferedDeltas: BufferedBlockDelta[] = [];
 
     // `providers.list` nudge driven by the DURABLE auth-failure signal: an
     // error block tagged `code: "auth"` persisted on the latest assistant row
@@ -5611,31 +6408,10 @@ export function createChatSessionStoreWithNotificationDependencies(
       options.onProviderAuthError();
     };
 
-    const applyBufferedDeltas = (): void => {
-      if (bufferedDeltas.length === 0) return;
-      // HELD, not dropped, while a windowed snapshot waits for its tail.
-      //
-      // The deferral publishes the snapshot's `aux` but deliberately not its
-      // `activeTurn`, and no assistant row is seated yet - so a delta folded
-      // now has nothing to attach to and `applyBlockDelta` discards it. That
-      // is a permanent loss for the one delta that cannot be recovered from
-      // anywhere else: the oversized tail travels on the BULK lane, so a delta
-      // can overtake a range response that was sliced BEFORE the delta
-      // existed, leaving it absent from the live stream and from the
-      // hydration. The reader then sees a live turn missing a span of its own
-      // output until the next turn boundary rewrites the row.
-      //
-      // Nothing here bounds the buffer, and that is the existing contract: it
-      // is drained by the flush coordinator's tick on every non-deferred beat,
-      // and a deferral resolves on the next range response that hydrates the
-      // tail. On a live chat the streaming row IS the tail, so a catch-up
-      // demotion of that row can re-open the deferral for one more answer;
-      // that is bounded by `MAX_PROVISIONAL_CATCH_UP_ROUNDS`, and the range
-      // seat drains this buffer itself before it looks at the served body.
-      if (deferredWindowedSnapshot !== null) return;
-      const batch = bufferedDeltas;
-      bufferedDeltas = [];
-      if (disposed) return;
+    const applyBufferedDeltaBatch = (
+      batch: ReadonlyArray<BufferedBlockDelta>,
+    ): void => {
+      if (batch.length === 0 || disposed) return;
       set((state) => {
         // Fold the batch through the same reducer used for a single delta,
         // threading the accumulated state so later deltas see earlier ones.
@@ -5643,8 +6419,13 @@ export function createChatSessionStoreWithNotificationDependencies(
         // object on a no-op; skip both to keep the result reference stable
         // when nothing changed (zustand then fires no listeners).
         let merged: ChatSessionState = state;
-        for (const event of batch) {
-          const partial = applyBlockDelta(merged, event, imageWitnesses);
+        for (const entry of batch) {
+          const partial = applyBlockDelta(
+            merged,
+            entry.event,
+            imageWitnesses,
+            entry.turnId,
+          );
           if (partial === merged || Object.keys(partial).length === 0) {
             continue;
           }
@@ -5683,6 +6464,669 @@ export function createChatSessionStoreWithNotificationDependencies(
       recencyStamp = memory.stampChatRecency();
     };
 
+    const drainBufferedDeltas = (): void => {
+      if (bufferedDeltas.length === 0) return;
+      const batch = bufferedDeltas;
+      bufferedDeltas = [];
+      applyBufferedDeltaBatch(batch);
+    };
+
+    const noteDroppedColdDelta = (
+      entry: BufferedBlockDelta,
+      incomingMessages: ReadonlyArray<OpenMessage>,
+    ): void => {
+      if (entry.event.type === "image_resolution.updated") {
+        imageWitnesses.record(entry.event.messageId, entry.event.entry);
+        recordUnconfirmedColdWrite(
+          unconfirmedColdMessages,
+          entry.event.messageId,
+          entry.writeMark,
+        );
+        return;
+      }
+      const detachedTarget = detachedSubagentOwnerTarget(entry.event);
+      if (detachedTarget !== null) {
+        const owner = incomingMessages.find((message) =>
+          assistantMessageOwnsBlock(message, detachedTarget.ownerBlockId),
+        );
+        if (owner !== undefined && owner.role === "assistant") {
+          if (owner.turnId !== null) {
+            recordUnconfirmedColdWrite(
+              unconfirmedColdTurns,
+              owner.turnId,
+              entry.writeMark,
+            );
+          } else {
+            recordUnconfirmedColdWrite(
+              unconfirmedColdMessages,
+              owner.messageId,
+              entry.writeMark,
+            );
+          }
+          return;
+        }
+      }
+      const droppedTurnId = eventTurnIdOf(entry.event) ?? entry.turnId;
+      if (droppedTurnId !== null) {
+        recordUnconfirmedColdWrite(
+          unconfirmedColdTurns,
+          droppedTurnId,
+          entry.writeMark,
+        );
+      }
+    };
+
+    // Reconcile buffered deltas against an incoming range or snapshot body
+    // BEFORE seating it. Outside deferral, every buffered delta drains as
+    // before. While a snapshot is deferred, only deltas targeting a row that
+    // is BOTH held in `before` and present in `incomingMessages` apply into
+    // `before` (by their stamped `turnId`, never against a mismatched published
+    // `activeTurn`); deltas for a cold row that `incomingMessages` is about
+    // to seat are dropped and recorded as unconfirmed cold writes so they can
+    // neither mutate an unrelated turn nor replay onto a current body while
+    // surviving across snapshot seats until proven current; unmatched deltas
+    // stay buffered until their turn is served or deferral finishes.
+    const drainBufferedDeltasBeforeSeat = (
+      incomingMessages: ReadonlyArray<OpenMessage>,
+    ): void => {
+      if (bufferedDeltas.length === 0) return;
+      if (deferredWindowedSnapshot === null) {
+        drainBufferedDeltas();
+        return;
+      }
+      const state = get();
+      const incomingAssistantTurnIds = new Set<string>();
+      const incomingMessageIds = new Set<string>();
+      for (const message of incomingMessages) {
+        if (message.role !== "assistant") continue;
+        incomingMessageIds.add(message.messageId);
+        if (message.turnId !== null) {
+          incomingAssistantTurnIds.add(message.turnId);
+        }
+      }
+      const toApply: BufferedBlockDelta[] = [];
+      const retained: BufferedBlockDelta[] = [];
+      const incoming = {
+        messages: incomingMessages,
+        assistantTurnIds: incomingAssistantTurnIds,
+        messageIds: incomingMessageIds,
+      };
+      for (const entry of bufferedDeltas) {
+        const disposition = deferredSeatDeltaDisposition(
+          state,
+          entry,
+          incoming,
+        );
+        if (disposition === "apply") {
+          toApply.push(entry);
+        } else if (disposition === "retain") {
+          retained.push(entry);
+        } else {
+          noteDroppedColdDelta(entry, incomingMessages);
+        }
+      }
+      bufferedDeltas = retained;
+      applyBufferedDeltaBatch(toApply);
+    };
+
+    const drainBufferedDeltasBeforeWindowedSnapshot = (
+      snapshot: ChatWindowedSnapshotFrame["snapshot"],
+    ): void => {
+      const currentWindow = get().transcriptWindow;
+      if (
+        snapshot.transcriptEpoch === currentWindow.epoch &&
+        snapshot.indexRevision !== null &&
+        !currentWindow.indexRevisionRebuilding &&
+        snapshot.indexRevision < currentWindow.indexRevision
+      ) {
+        return;
+      }
+      drainBufferedDeltasBeforeSeat(snapshot.tail.messages);
+    };
+
+    const clearBufferedDeltasForSnapshotBoundary = (
+      rebased: boolean,
+      window: TranscriptWindow,
+    ): void => {
+      if (!rebased && isTailHydrated(window)) return;
+      for (const entry of bufferedDeltas) {
+        noteDroppedColdDelta(entry, []);
+      }
+      clearBufferedDeltas();
+    };
+
+    const pruneRemovedUnconfirmedColdWrites = (
+      window: TranscriptWindow,
+      activeTurnId: string | null,
+      rebased: boolean,
+    ): void => {
+      if (!isTailHydrated(window)) return;
+      let removed = false;
+      for (const turnId of [...unconfirmedColdTurns.keys()]) {
+        if (
+          turnId !== activeTurnId &&
+          !hasAssistantMessageForTurn(window, turnId)
+        ) {
+          if (removeUnconfirmedColdEntry(unconfirmedColdTurns, turnId)) {
+            removed = true;
+          }
+        }
+      }
+      if (rebased) {
+        for (const messageId of [...unconfirmedColdMessages.keys()]) {
+          if (!window.records.messages.has(messageId)) {
+            if (
+              removeUnconfirmedColdEntry(unconfirmedColdMessages, messageId)
+            ) {
+              removed = true;
+            }
+          }
+        }
+      }
+      if (removed) settleUnconfirmedColdWriteSize();
+    };
+
+    const retireUnconfirmedColdTurnSpan = (
+      window: TranscriptWindow,
+      turnId: string,
+      entry: UnconfirmedColdWrite,
+      activeTurnId: string | null,
+    ): TranscriptWindow => {
+      const rounds = Math.max(entry.rounds, budgetForTurn(turnId).rounds);
+      if (rounds >= MAX_PROVISIONAL_CATCH_UP_ROUNDS) {
+        if (!hasInFlightColdRepair(entry)) {
+          deleteUnconfirmedColdWrite(unconfirmedColdTurns, turnId);
+        }
+        return window;
+      }
+      if (!hasFreshSpanForTurn(window, turnId)) return window;
+      const knownOrdinals = knownFreshRowOrdinalsForTurn(window, turnId);
+      const next = refreshDeferredTurn(window, turnId);
+      if (next === window) return window;
+      // Do NOT charge a round here: repeated deduplicated snapshots retire
+      // without minting a request. Known ordinals charge at the mint; unknown
+      // positions defer charging until a post-demotion answer proves ownership.
+      const pendingOrdinals = knownOrdinals.length > 0 ? knownOrdinals : null;
+      const deferredChargeAfterSeq =
+        pendingOrdinals === null
+          ? (entry.deferredChargeAfterSeq ?? mintedRangeSeq)
+          : null;
+      setUnconfirmedColdWrite(unconfirmedColdTurns, turnId, {
+        writeMark: entry.writeMark,
+        rounds,
+        pendingOrdinals,
+        deferredChargeAfterSeq,
+        lastChargedRequestId: entry.lastChargedRequestId,
+      });
+      if (turnId === activeTurnId) {
+        catchUpBudget = { turnId, unsound: true, rounds };
+        pendingCatchUp =
+          pendingOrdinals === null
+            ? null
+            : { turnId, ordinals: pendingOrdinals };
+      }
+      return next;
+    };
+
+    const retireUnconfirmedColdMessageSpan = (
+      window: TranscriptWindow,
+      messageId: string,
+      entry: UnconfirmedColdWrite,
+      activeTurnId: string | null,
+    ): TranscriptWindow => {
+      const record = window.records.messages.get(messageId)?.record;
+      const turnId = record?.role === "assistant" ? record.turnId : null;
+      const rounds =
+        turnId !== null
+          ? Math.max(entry.rounds, budgetForTurn(turnId).rounds)
+          : entry.rounds;
+      if (rounds >= MAX_PROVISIONAL_CATCH_UP_ROUNDS) {
+        if (!hasInFlightColdRepair(entry)) {
+          deleteUnconfirmedColdWrite(unconfirmedColdMessages, messageId);
+        }
+        return window;
+      }
+      const spanStarts = freshSpanStartOrdinalsForMessage(window, messageId);
+      if (spanStarts.length === 0) return window;
+      const knownOrdinals = knownFreshRowOrdinalsForMessage(
+        window,
+        messageId,
+        turnId,
+      );
+      const next = refreshSeatedRows(window, spanStarts);
+      if (next === window) return window;
+      const pendingOrdinals = knownOrdinals.length > 0 ? knownOrdinals : null;
+      const deferredChargeAfterSeq =
+        pendingOrdinals === null
+          ? (entry.deferredChargeAfterSeq ?? mintedRangeSeq)
+          : null;
+      setUnconfirmedColdWrite(unconfirmedColdMessages, messageId, {
+        writeMark: entry.writeMark,
+        rounds,
+        pendingOrdinals,
+        deferredChargeAfterSeq,
+        lastChargedRequestId: entry.lastChargedRequestId,
+      });
+      if (turnId !== null && turnId === activeTurnId) {
+        catchUpBudget = { turnId, unsound: true, rounds };
+        pendingCatchUp =
+          pendingOrdinals === null
+            ? null
+            : { turnId, ordinals: pendingOrdinals };
+      }
+      return next;
+    };
+
+    const rangeOverlapsOrdinals = (
+      range: OrdinalRange,
+      ordinals: readonly number[] | null,
+    ): boolean =>
+      ordinals !== null &&
+      ordinals.some(
+        (ordinal) => ordinal >= range.fromOrdinal && ordinal < range.toOrdinal,
+      );
+
+    const chargedColdWriteEntry = (input: {
+      readonly requestId: string;
+      readonly entry: UnconfirmedColdWrite;
+      readonly range: OrdinalRange;
+      readonly turnId: string | null;
+      readonly chargedCatchUpTurnId: string | null;
+      readonly chargedCatchUpRounds: number | null;
+    }): UnconfirmedColdWrite | null => {
+      const overlapped = rangeOverlapsOrdinals(
+        input.range,
+        input.entry.pendingOrdinals,
+      );
+      const syncedWithActive =
+        input.turnId !== null &&
+        input.turnId === input.chargedCatchUpTurnId &&
+        input.chargedCatchUpRounds !== null;
+      if (!overlapped && !syncedWithActive) return null;
+      const nextRounds = syncedWithActive
+        ? Math.max(
+            input.entry.rounds + (overlapped ? 1 : 0),
+            input.chargedCatchUpRounds,
+          )
+        : input.entry.rounds + 1;
+      return {
+        writeMark: input.entry.writeMark,
+        rounds: nextRounds,
+        pendingOrdinals: null,
+        deferredChargeAfterSeq: null,
+        lastChargedRequestId: input.requestId,
+      };
+    };
+
+    const chargeUnconfirmedColdWritesForRange = (input: {
+      readonly requestId: string;
+      readonly range: OrdinalRange;
+      readonly chargedCatchUpTurnId: string | null;
+      readonly chargedCatchUpRounds: number | null;
+      readonly chargedRoundsByTurn: Map<string, number>;
+    }): void => {
+      const {
+        requestId,
+        range,
+        chargedCatchUpTurnId,
+        chargedCatchUpRounds,
+        chargedRoundsByTurn,
+      } = input;
+      let mutated = false;
+      for (const [turnId, entry] of [...unconfirmedColdTurns]) {
+        const updated = chargedColdWriteEntry({
+          requestId,
+          entry,
+          range,
+          turnId,
+          chargedCatchUpTurnId,
+          chargedCatchUpRounds,
+        });
+        if (updated !== null) {
+          writeUnconfirmedColdEntry(unconfirmedColdTurns, turnId, updated);
+          mutated = true;
+          chargedRoundsByTurn.set(
+            turnId,
+            Math.max(chargedRoundsByTurn.get(turnId) ?? 0, updated.rounds),
+          );
+        }
+      }
+      const records = get().transcriptWindow.records.messages;
+      for (const [messageId, entry] of [...unconfirmedColdMessages]) {
+        const record = records.get(messageId)?.record;
+        const turnId = record?.role === "assistant" ? record.turnId : null;
+        const updated = chargedColdWriteEntry({
+          requestId,
+          entry,
+          range,
+          turnId,
+          chargedCatchUpTurnId,
+          chargedCatchUpRounds,
+        });
+        if (updated !== null) {
+          writeUnconfirmedColdEntry(
+            unconfirmedColdMessages,
+            messageId,
+            updated,
+          );
+          mutated = true;
+          if (turnId !== null) {
+            chargedRoundsByTurn.set(
+              turnId,
+              Math.max(chargedRoundsByTurn.get(turnId) ?? 0, updated.rounds),
+            );
+          }
+        }
+      }
+      if (mutated) settleUnconfirmedColdWriteSize();
+    };
+
+    const syncDeferredChargeBudget = (
+      turnId: string,
+      rounds: number,
+      activeTurnId: string | null,
+    ): void => {
+      if (turnId !== activeTurnId && catchUpBudget?.turnId !== turnId) return;
+      const unsound =
+        catchUpBudget?.turnId === turnId ? catchUpBudget.unsound : true;
+      catchUpBudget = { turnId, unsound, rounds };
+    };
+
+    const chargeDeferredColdTurnWrite = (input: {
+      readonly turnId: string;
+      readonly requestSeq: number;
+      readonly activeTurnId: string | null;
+      readonly chargedRoundsByTurn: Map<string, number>;
+    }): boolean => {
+      const entry = unconfirmedColdTurns.get(input.turnId);
+      if (
+        entry === undefined ||
+        entry.deferredChargeAfterSeq === null ||
+        input.requestSeq <= entry.deferredChargeAfterSeq
+      ) {
+        return false;
+      }
+      const alreadyCharged = input.chargedRoundsByTurn.get(input.turnId);
+      const nextRounds =
+        alreadyCharged !== undefined
+          ? Math.max(entry.rounds + 1, alreadyCharged)
+          : Math.max(entry.rounds, budgetForTurn(input.turnId).rounds) + 1;
+      writeUnconfirmedColdEntry(unconfirmedColdTurns, input.turnId, {
+        writeMark: entry.writeMark,
+        rounds: nextRounds,
+        pendingOrdinals: null,
+        deferredChargeAfterSeq: null,
+        lastChargedRequestId: null,
+      });
+      if (alreadyCharged === undefined) {
+        input.chargedRoundsByTurn.set(input.turnId, nextRounds);
+        syncDeferredChargeBudget(input.turnId, nextRounds, input.activeTurnId);
+      }
+      return true;
+    };
+
+    const chargeDeferredColdMessageWrite = (input: {
+      readonly messageId: string;
+      readonly turnId: string | null;
+      readonly requestSeq: number;
+      readonly activeTurnId: string | null;
+      readonly chargedRoundsByTurn: Map<string, number>;
+    }): boolean => {
+      const entry = unconfirmedColdMessages.get(input.messageId);
+      if (
+        entry === undefined ||
+        entry.deferredChargeAfterSeq === null ||
+        input.requestSeq <= entry.deferredChargeAfterSeq
+      ) {
+        return false;
+      }
+      const alreadyChargedTurnRounds =
+        input.turnId === null
+          ? undefined
+          : input.chargedRoundsByTurn.get(input.turnId);
+      const nextRounds =
+        alreadyChargedTurnRounds !== undefined
+          ? Math.max(entry.rounds + 1, alreadyChargedTurnRounds)
+          : (input.turnId !== null
+              ? Math.max(entry.rounds, budgetForTurn(input.turnId).rounds)
+              : entry.rounds) + 1;
+      writeUnconfirmedColdEntry(unconfirmedColdMessages, input.messageId, {
+        writeMark: entry.writeMark,
+        rounds: nextRounds,
+        pendingOrdinals: null,
+        deferredChargeAfterSeq: null,
+        lastChargedRequestId: null,
+      });
+      if (alreadyChargedTurnRounds === undefined && input.turnId !== null) {
+        input.chargedRoundsByTurn.set(input.turnId, nextRounds);
+        syncDeferredChargeBudget(input.turnId, nextRounds, input.activeTurnId);
+      }
+      return true;
+    };
+
+    const chargeDeferredUnconfirmedColdWrites = (
+      response: OpenChatRangeResponse,
+      sentUnderMark: HydrationRequestMark | undefined,
+    ): void => {
+      if (
+        sentUnderMark === undefined ||
+        (unconfirmedColdTurns.size === 0 && unconfirmedColdMessages.size === 0)
+      ) {
+        return;
+      }
+      const activeTurnId = writingTurnId();
+      const chargedRoundsByTurn = new Map<string, number>(
+        sentUnderMark.chargedTurnRounds ?? undefined,
+      );
+      let mutated = false;
+      for (const message of response.messages) {
+        if (message.role !== "assistant") continue;
+        if (
+          message.turnId !== null &&
+          chargeDeferredColdTurnWrite({
+            turnId: message.turnId,
+            requestSeq: sentUnderMark.seq,
+            activeTurnId,
+            chargedRoundsByTurn,
+          })
+        ) {
+          mutated = true;
+        }
+        if (
+          chargeDeferredColdMessageWrite({
+            messageId: message.messageId,
+            turnId: message.turnId,
+            requestSeq: sentUnderMark.seq,
+            activeTurnId,
+            chargedRoundsByTurn,
+          })
+        ) {
+          mutated = true;
+        }
+      }
+      if (mutated) settleUnconfirmedColdWriteSize();
+    };
+
+    // A bulk replacement snapshot (same-epoch or rebased) can arrive sliced
+    // BEFORE a buffered cold write, and a second null-revision snapshot can
+    // cancel the first repair before it returns. Prune genuinely removed
+    // targets, then retire unproven fresh spans for every surviving cold write
+    // into the stale tier so `requestPlannedHydration` immediately fetches an
+    // authoritative post-write range.
+    const reconcileUnconfirmedColdSnapshotWrites = (input: {
+      readonly window: TranscriptWindow;
+      readonly snapshot: ChatWindowedSnapshotFrame["snapshot"];
+      readonly snapshotAccepted: boolean;
+      readonly rebased: boolean;
+    }): TranscriptWindow => {
+      if (
+        !input.snapshotAccepted ||
+        (unconfirmedColdTurns.size === 0 && unconfirmedColdMessages.size === 0)
+      ) {
+        return input.window;
+      }
+      const activeTurnId = input.snapshot.activeTurn?.turnId ?? null;
+      pruneRemovedUnconfirmedColdWrites(
+        input.window,
+        activeTurnId,
+        input.rebased,
+      );
+      let repaired = input.window;
+      for (const [turnId, entry] of [...unconfirmedColdTurns]) {
+        repaired = retireUnconfirmedColdTurnSpan(
+          repaired,
+          turnId,
+          entry,
+          activeTurnId,
+        );
+      }
+      for (const [messageId, entry] of [...unconfirmedColdMessages]) {
+        repaired = retireUnconfirmedColdMessageSpan(
+          repaired,
+          messageId,
+          entry,
+          activeTurnId,
+        );
+      }
+      return repaired;
+    };
+
+    const chargeCatchUpRepairForRange = (
+      requestId: string,
+      range: OrdinalRange,
+      repairs: boolean,
+    ): ReadonlyMap<string, number> | null => {
+      let chargedTurnId: string | null = null;
+      let chargedRounds: number | null = null;
+      const chargedRoundsByTurn = new Map<string, number>();
+      if (repairs) {
+        pendingCatchUp = null;
+        if (catchUpBudget !== null) {
+          catchUpBudget = {
+            ...catchUpBudget,
+            rounds: catchUpBudget.rounds + 1,
+          };
+          chargedTurnId = catchUpBudget.turnId;
+          chargedRounds = catchUpBudget.rounds;
+          chargedRoundsByTurn.set(chargedTurnId, chargedRounds);
+        }
+      }
+      chargeUnconfirmedColdWritesForRange({
+        requestId,
+        range,
+        chargedCatchUpTurnId: chargedTurnId,
+        chargedCatchUpRounds: chargedRounds,
+        chargedRoundsByTurn,
+      });
+      return chargedRoundsByTurn.size === 0 ? null : chargedRoundsByTurn;
+    };
+
+    const settleUnconfirmedColdMessageWrite = (input: {
+      readonly next: TranscriptWindow;
+      readonly before: TranscriptWindow;
+      readonly seated: TranscriptWindow;
+      readonly message: Extract<OpenMessage, { role: "assistant" }>;
+      readonly sentUnderMark: HydrationRequestMark | undefined;
+      readonly activeTurnId: string | null;
+    }): TranscriptWindow => {
+      const msgEntry = unconfirmedColdMessages.get(input.message.messageId);
+      if (msgEntry === undefined) return input.next;
+      const seatedEntry = input.seated.records.messages.get(
+        input.message.messageId,
+      );
+      const installed =
+        seatedEntry !== undefined &&
+        seatedEntry.servedAt > input.before.clock &&
+        seatedEntry.record.role === "assistant" &&
+        jsonValuesEqual(
+          seatedEntry.record.imageResolutions,
+          input.message.imageResolutions,
+        ) &&
+        jsonValuesEqual(seatedEntry.record.blocks, input.message.blocks);
+      if (
+        input.sentUnderMark !== undefined &&
+        input.sentUnderMark.body >= msgEntry.writeMark &&
+        installed
+      ) {
+        deleteUnconfirmedColdWrite(
+          unconfirmedColdMessages,
+          input.message.messageId,
+        );
+        return input.next;
+      }
+      return retireUnconfirmedColdMessageSpan(
+        input.next,
+        input.message.messageId,
+        msgEntry,
+        input.activeTurnId,
+      );
+    };
+
+    const settleUnconfirmedColdRangeWrites = (input: {
+      readonly response: OpenChatRangeResponse;
+      readonly before: TranscriptWindow;
+      readonly seated: TranscriptWindow;
+      readonly sentUnderMark: HydrationRequestMark | undefined;
+      readonly markIsCurrent: boolean;
+    }): TranscriptWindow => {
+      if (
+        unconfirmedColdTurns.size === 0 &&
+        unconfirmedColdMessages.size === 0
+      ) {
+        return input.seated;
+      }
+      const { response, before, seated, sentUnderMark, markIsCurrent } = input;
+      const activeTurnId = writingTurnId();
+      let next = seated;
+      for (const message of response.messages) {
+        if (message.role !== "assistant") continue;
+        if (message.turnId !== null) {
+          const turnEntry = unconfirmedColdTurns.get(message.turnId);
+          if (turnEntry !== undefined) {
+            const installed = rangeRecordsInstalled(
+              before,
+              seated,
+              response.messages,
+              message.turnId,
+            );
+            const turnMarkCurrent =
+              sentUnderMark !== undefined &&
+              sentUnderMark.body >= turnEntry.writeMark &&
+              (message.turnId !== activeTurnId || markIsCurrent);
+            if (turnMarkCurrent && installed) {
+              deleteUnconfirmedColdWrite(unconfirmedColdTurns, message.turnId);
+            } else {
+              next = retireUnconfirmedColdTurnSpan(
+                next,
+                message.turnId,
+                turnEntry,
+                activeTurnId,
+              );
+            }
+          }
+        }
+        next = settleUnconfirmedColdMessageWrite({
+          next,
+          before,
+          seated,
+          message,
+          sentUnderMark,
+          activeTurnId,
+        });
+      }
+      return next;
+    };
+
+    // Coordinator ticks and non-seating consuming frames hold deltas while a
+    // windowed snapshot waits for its tail; seating paths (`seatRangeAnswer`,
+    // `onWindowedSnapshot`) reconcile via `drainBufferedDeltasBeforeSeat`.
+    const applyBufferedDeltas = (): void => {
+      if (bufferedDeltas.length === 0 || deferredWindowedSnapshot !== null) {
+        return;
+      }
+      drainBufferedDeltas();
+    };
+
     /**
      * Run the fresh tier's eviction after an in-place rewrite grew it.
      *
@@ -5719,7 +7163,7 @@ export function createChatSessionStoreWithNotificationDependencies(
         state.transcriptWindow,
         TRANSCRIPT_WINDOW_MAX_BYTES,
         visibleTranscriptRange,
-        requiredHydrationOrdinalsOf(state).all,
+        requiredHydrationOrdinalsOf(state).protectedOrdinals,
       );
       if (evicted === state.transcriptWindow) return;
       publishWindowedTranscript(evicted, null);
@@ -5765,6 +7209,274 @@ export function createChatSessionStoreWithNotificationDependencies(
           ]),
         });
       return true;
+    };
+
+    interface MessageDispatch extends SendChatSessionMessageInput {
+      readonly clientActionId: string;
+      readonly messageId: string;
+      readonly accountContext: AccountContext;
+      readonly sentFromHostId: string | null;
+      readonly worktreeIntent: WorktreeIntent | null;
+      /** Sent again from its "Not sent" copy. */
+      readonly resent: boolean;
+    }
+
+    /** Puts a person's message on the wire and draws it where it will land. */
+    const dispatchMessage = (
+      input: MessageDispatch,
+    ): SentChatMessageAction | null => {
+      const { clientActionId, messageId, worktreeIntent } = input;
+      const browserAnnotations = input.attachments.filter(
+        (attachment): attachment is BrowserAnnotationRecord =>
+          attachment.kind === "browser-annotation",
+      );
+      const frame: ChatOwnerActionFrame = {
+        kind: "send",
+        hasBinaryPayload: false,
+        epicId: options.epicId,
+        chatId: options.chatId,
+        clientActionId,
+        messageId,
+        content: input.content,
+        sender: input.sender,
+        settings: input.settings,
+        accountContext: input.accountContext,
+        sentFromHostId: input.sentFromHostId,
+        deliveryPolicy: input.deliveryPolicy,
+        worktreeIntent,
+        browserAnnotations,
+      };
+      const placementState = get();
+      const snapshotCurrent =
+        placementState.transcriptBaselineEpoch ===
+        placementState.connectionEpoch;
+      const placement = snapshotCurrent
+        ? sendPlacement(placementState)
+        : "transcript";
+      const sentAt = Date.now();
+      const rendersAsPendingUserMessage = placement === "transcript";
+      if (!snapshotCurrent) {
+        set({
+          unplacedSendIds: new Set([
+            ...(placementState.unplacedSendIds ?? []),
+            messageId,
+          ]),
+        });
+      }
+      const sentClientActionId = sendAction({
+        set,
+        get,
+        frame,
+        pending: {
+          clientActionId,
+          action: "send",
+          queueItemId: null,
+          checkpointId: null,
+          revertArtifacts: null,
+          interviewBlockId: null,
+          interviewDeliveryRetry: null,
+          messageId,
+          restore: input.restore,
+          sender: input.sender,
+          settings: input.settings,
+          accountContext: frame.accountContext,
+          sentFromHostId: frame.sentFromHostId,
+          sentContentHashes: null,
+          restoreWorktreeIntent: worktreeIntent,
+          displayWorktreeIntent: worktreeIntent,
+          messageConfirmedByHost: false,
+          deliveryPolicy: frame.deliveryPolicy,
+          // A message sent again goes out with its image bytes.
+          hashOnlyRetry: input.resent,
+          ...(input.resent ? { resent: true } : {}),
+          // The document that actually went on the wire, which is NOT
+          // `restore.content`: the composer appends annotation crop atoms
+          // and converts slash commands AFTER capturing the restore
+          // document. A retry rebuilt from the restore document delivered
+          // the prompt with the annotation screenshot silently missing.
+          wireContent: frame.content,
+          createdAt: sentAt,
+        },
+        // Echo the user message optimistically so it paints INSTANTLY on send -
+        // including a worktree-creating send. The host announces the setup
+        // card before the slow `git worktree add` and persists the message only
+        // AFTER it, so without an echo the message would visibly lag the card by
+        // the worktree-add latency. The earlier jump (card flipping from below
+        // to above the message) is gone because the setup card now anchors to
+        // this message by id (`triggeringMessageId`), not by timestamp - see
+        // rendered-messages.ts. The persisted message later replaces this echo
+        // by shared `messageId` (the `dedupedPending` guard), and the card stays
+        // pinned immediately above it throughout.
+        pendingUserMessage: rendersAsPendingUserMessage
+          ? {
+              clientActionId,
+              messageId,
+              content: input.content,
+              attachments: input.attachments,
+              sender: input.sender,
+              settings: input.settings,
+              timestamp: sentAt,
+              restore: input.restore,
+              accountContext: frame.accountContext,
+              deliveryPolicy: frame.deliveryPolicy,
+              restoreWorktreeIntent: worktreeIntent,
+              hostAcknowledged: false,
+            }
+          : null,
+      });
+      if (sentClientActionId === null) return null;
+      const optimisticQueuedItem = optimisticQueuedItemForSend({
+        placement,
+        clientActionId,
+        messageId,
+        content: input.content,
+        sender: input.sender,
+        settings: input.settings,
+        browserAnnotations,
+        deliveryPolicy: frame.deliveryPolicy,
+        accountContext: frame.accountContext,
+        sentFromHostId: frame.sentFromHostId,
+        sentAt,
+      });
+      if (optimisticQueuedItem !== null) {
+        set((state) => ({
+          queue: appendOptimisticQueuedItem(state.queue, optimisticQueuedItem),
+        }));
+        commitWholeSetSliceBudget();
+        sendTimings.mark(messageId, "optimistic_queue_published");
+      } else if (!rendersAsPendingUserMessage) {
+        sendTimings.mark(messageId, "optimistic_not_published");
+      }
+      return { clientActionId: sentClientActionId, messageId };
+    };
+
+    const retryUnsent = (
+      messageId: string,
+      content: SendableContent,
+    ): boolean => {
+      const message = readUnsentMessage(messageId);
+      if (
+        message === null ||
+        !canSendAction(get) ||
+        Object.values(get().pendingActions).some(
+          (action) => action.messageId === messageId,
+        )
+      )
+        return false;
+      const sent = dispatchMessage({
+        clientActionId: uuidv4(),
+        messageId,
+        content,
+        attachments: [
+          ...buildAttachmentsFromJSONContent(content),
+          ...message.browserAnnotations,
+        ],
+        sender: message.sender,
+        settings: message.settings,
+        deliveryPolicy: message.deliveryPolicy,
+        restore: {
+          content: message.restoreContent,
+          browserAnnotations: message.browserAnnotations,
+        },
+        accountContext: message.accountContext,
+        sentFromHostId: message.sentFromHostId,
+        worktreeIntent: unsentFolders(message, options.hostId),
+        resent: true,
+      });
+      return sent !== null;
+    };
+
+    /**
+     * Leaves a message in the chat as "Not sent". Main lets go of the draft it
+     * holds for the send only once this copy is saved.
+     */
+    const keepUnsent = (
+      send: Omit<UnsentMessage, "userId" | "hostId" | "epicId" | "chatId">,
+    ): void => {
+      const saved = keepUnsentMessage({
+        ...send,
+        userId: options.userId,
+        hostId: options.hostId,
+        epicId: options.epicId,
+        chatId: options.chatId,
+      });
+      if (saved) observeDesktopChatDraftSends(chatDraftScope, [send.messageId]);
+    };
+
+    const keepUnsentSend = (
+      send: PendingChatAction,
+      reason: string | null,
+    ): void => {
+      const content = resendableContent(send);
+      if (content === null) return;
+      const { restore, wireContent, ...sentWith } = content;
+      keepUnsent({
+        ...sentWith,
+        content: wireContent,
+        restoreContent: restore.content,
+        browserAnnotations: restore.browserAnnotations,
+        worktreeIntent: send.restoreWorktreeIntent,
+        sentAt: send.createdAt,
+        reason,
+      });
+    };
+
+    /** The same for a resent message whose image recovery was given up. */
+    const keepUnsentRecovery = (
+      recovery: HashOnlyRecoveryState,
+      reason: string,
+    ): boolean => {
+      if (
+        recovery.resent !== true ||
+        !draftWriteStillCurrent(recovery.lifetime)
+      )
+        return false;
+      keepUnsent({
+        messageId: recovery.messageId,
+        content: recovery.wireContent,
+        restoreContent: recovery.restore.content,
+        browserAnnotations: recovery.restore.browserAnnotations,
+        sender: recovery.sender,
+        settings: recovery.settings,
+        accountContext: recovery.accountContext,
+        sentFromHostId: recovery.sentFromHostId,
+        deliveryPolicy: recovery.deliveryPolicy,
+        worktreeIntent: recovery.worktreeIntent,
+        sentAt: recovery.sentAt,
+        reason,
+      });
+      return true;
+    };
+
+    /**
+     * Keeps what was lost twice, and sends the rest again, under the same action and
+     * message ids: the host answers one it already settled from its record and
+     * runs one it never saw. The action is already pending on this connection,
+     * so this goes through the client's raw send.
+     */
+    const settleLostSends = (lost: LostSends | undefined): void => {
+      if (lost === undefined) return;
+      for (const send of lost.unsent) {
+        retireSweptEvidence(send.clientActionId);
+        keepUnsentSend(send, null);
+      }
+      for (const send of lost.resent) {
+        const content = resendableContent(send);
+        if (streamClient === null || content === null) continue;
+        const { restore, wireContent, ...sentWith } = content;
+        streamClient.sendAction({
+          ...sentWith,
+          kind: "send",
+          hasBinaryPayload: false,
+          epicId: options.epicId,
+          chatId: options.chatId,
+          clientActionId: send.clientActionId,
+          content: wireContent,
+          worktreeIntent: send.restoreWorktreeIntent,
+          browserAnnotations: [...restore.browserAnnotations],
+        });
+        armUnconfirmedSendDeadline({ set, get }, send.clientActionId);
+      }
     };
 
     const returnReconciledDraftSends = (
@@ -6109,16 +7821,19 @@ export function createChatSessionStoreWithNotificationDependencies(
         readonly proof: SnapshotProof | null;
         /** See `ReconcileSnapshotInput.tailMessageIds`. */
         readonly tailMessageIds: ReadonlySet<string> | null;
+        readonly flushPendingDeltas: "before" | "after";
       },
     ): void => {
-      const { proof, tailMessageIds } = evidence;
+      const { proof, tailMessageIds, flushPendingDeltas } = evidence;
       if (disposed || !matchesChat(options, frame.epicId, frame.chatId)) {
         return;
       }
       const opening = !get().snapshotLoaded;
       if (opening) restoreDisplacedChatDrafts();
       nudgeProviderAuthFailure(authFailureTurnKey);
-      flushBlockDeltas();
+      if (flushPendingDeltas === "before") {
+        flushBlockDeltas();
+      }
       // Pendings dispatched on an earlier connection never see their ack, so
       // the snapshot drops them (below). Computed here, before the set, so a
       // swept `editUserMessage` gets its staged worktree intent restored the
@@ -6145,6 +7860,7 @@ export function createChatSessionStoreWithNotificationDependencies(
       let restoredWorktreeIntentForSnapshot: StagedWorktreeIntentSource | null =
         null;
       let returnedDraftSends: readonly ReturnedDraftSend[] = [];
+      let lostSends: LostSends | undefined;
       // A cancel whose ack died with the old connection: the sweep above has
       // just declared it unanswerable, so this snapshot's queue decides it
       // instead. Computed (and its memo retracted) here rather than in the
@@ -6185,7 +7901,10 @@ export function createChatSessionStoreWithNotificationDependencies(
       // The delivery view this snapshot seats. Both reconcile passes read the
       // message it names - that message is the view's to restore - and a
       // withdrawal drops every local copy in the same update.
-      const snapshotDelivery = snapshotMessageDelivery(frame.snapshot);
+      const snapshotDelivery = latestMessageDelivery(
+        get().messageDelivery,
+        frame.snapshot.messageDelivery,
+      );
       const deliveryViewMessageId = deliveryMessageIdOf(snapshotDelivery);
       noteMessageDelivery(snapshotDelivery);
       // An auxiliary update may have overtaken the accepted transcript
@@ -6277,6 +7996,7 @@ export function createChatSessionStoreWithNotificationDependencies(
         );
         restoredWorktreeIntentForSnapshot =
           settled.restoredWorktreeIntent ?? pending.restoredWorktreeIntent;
+        lostSends = pending.lostSends;
         returnedDraftSends = [
           ...(pending.returnedDraftSends ?? []),
           ...(settled.returnedDraftSends ?? []),
@@ -6634,6 +8354,7 @@ export function createChatSessionStoreWithNotificationDependencies(
       if (opening) restorePendingDraftTakes();
       reviewResumedDraftTakes();
       returnReconciledDraftSends(returnedDraftSends);
+      settleLostSends(lostSends);
       returnReconciledQueueEdits(queueEditSettlement.settlements);
       // The retransmit itself, after the records are re-stamped. The same
       // frame the action first went out as - same client action id, so the
@@ -6819,6 +8540,38 @@ export function createChatSessionStoreWithNotificationDependencies(
       deferredWindowedSnapshotAux = null;
     };
 
+    let historyConnectionEpoch = -1;
+
+    const nextSnapshotHistory = (snapshot: {
+      readonly history?: ChatRevisionedHistoryFact;
+    }): {
+      readonly history: ChatRevisionedHistoryFact | null;
+      readonly retryingHistoryFromRevision: number | null;
+    } => {
+      const incoming = snapshot.history ?? null;
+      if (historyConnectionEpoch !== connectionEpoch) {
+        historyConnectionEpoch = connectionEpoch;
+        return { history: incoming, retryingHistoryFromRevision: null };
+      }
+      const current = get().history;
+      const retrying = get().retryingHistoryFromRevision;
+      if (
+        current !== null &&
+        incoming !== null &&
+        incoming.revision < current.revision
+      ) {
+        return { history: current, retryingHistoryFromRevision: retrying };
+      }
+      return {
+        history: incoming,
+        retryingHistoryFromRevision:
+          incoming === null ||
+          (retrying !== null && incoming.revision > retrying)
+            ? null
+            : retrying,
+      };
+    };
+
     /**
      * Whether this session negotiated the windowed line.
      *
@@ -6856,6 +8609,8 @@ export function createChatSessionStoreWithNotificationDependencies(
      * viewability pass anyway.
      */
     let visibleTranscriptRange: OrdinalRange | null = null;
+    let suppressViewportReadAhead = false;
+    let olderReadRows = 0;
 
     /**
      * The summary re-stream this client is currently assembling.
@@ -6951,6 +8706,7 @@ export function createChatSessionStoreWithNotificationDependencies(
       readonly epoch: number;
       readonly range: OrdinalRange;
       readonly deadline: number;
+      readonly speculative: boolean;
     }
     let inFlightHydrationRequest: HydrationRequest | null = null;
     // A required row can temporarily take over the wait for the final row.
@@ -7035,6 +8791,7 @@ export function createChatSessionStoreWithNotificationDependencies(
      */
     let bodyWriteMark = 0;
     let activeTurnWriteMark = 0;
+    let mintedRangeSeq = 0;
 
     /**
      * The write mark and original wait for each outstanding range request.
@@ -7047,30 +8804,36 @@ export function createChatSessionStoreWithNotificationDependencies(
      * request those abandon is one no answer will ever retire.
      */
     interface HydrationRequestMark {
+      readonly seq: number;
       readonly sentAt: number;
+      readonly connectionEpoch: number;
+      readonly viewportRead: boolean;
       readonly write: number;
       readonly body: number;
       readonly completeIndex: boolean;
+      readonly chargedTurnRounds: ReadonlyMap<string, number> | null;
       writtenTurns: Set<string> | null;
       partialRewrites: Set<number> | null;
+      /** Rows rewritten since that joined the running turn. */
+      joinedRewrites: Set<number> | null;
       wait: HydrationRequest | null;
     }
     const hydrationRequestMarks = new Map<string, HydrationRequestMark>();
 
-    // Keep timing for one more ledger's worth of late replies, never the
-    // authority to seat them or the records the request was tracking.
-    const retiredRangeTimes = new Map<
-      string,
-      { readonly sentAt: number; readonly reason: "evicted" | "reset" }
-    >();
-    const retireRangeTime = (id: string, reason: "evicted" | "reset"): void => {
-      const mark = hydrationRequestMarks.get(id);
-      if (mark === undefined) return;
-      if (retiredRangeTimes.size >= MAX_OUTSTANDING_HYDRATION_REQUESTS) {
-        const oldest = retiredRangeTimes.keys().next();
-        if (!oldest.done) retiredRangeTimes.delete(oldest.value);
-      }
-      retiredRangeTimes.set(id, { sentAt: mark.sentAt, reason });
+    // The answer can still come, and the index can judge it. What tracked its
+    // rows is gone.
+    const retireRangeRead = (
+      requestId: string,
+      reason: RetiredRangeRead["reason"],
+      declaration: RangeDeclaration | null,
+    ): void => {
+      const mark = hydrationRequestMarks.get(requestId);
+      if (mark?.connectionEpoch !== connectionEpoch) return;
+      retiredReads.retire(requestId, {
+        sentAt: mark.sentAt,
+        reason,
+        declaration,
+      });
     };
 
     // Writes belong to the snapshot being assembled. Its active turn can
@@ -7148,6 +8911,22 @@ export function createChatSessionStoreWithNotificationDependencies(
         mark > (observedTurnWriteMarks.get(nextTurnId) ?? 0)
       )
         observedTurnWriteMarks.set(nextTurnId, mark);
+      if (bufferedDeltas.length > 0) {
+        bufferedDeltas = bufferedDeltas.map((entry) =>
+          entry.turnId === previousTurnId
+            ? { ...entry, turnId: nextTurnId }
+            : entry,
+        );
+      }
+      const previousCold = unconfirmedColdTurns.get(previousTurnId);
+      if (previousCold !== undefined) {
+        deleteUnconfirmedColdWrite(unconfirmedColdTurns, previousTurnId);
+        recordUnconfirmedColdWrite(
+          unconfirmedColdTurns,
+          nextTurnId,
+          previousCold.writeMark,
+        );
+      }
     };
 
     /** The mark a request was sent under, retired from the map. */
@@ -7234,9 +9013,14 @@ export function createChatSessionStoreWithNotificationDependencies(
       // A deferred snapshot buffers deltas until its tail arrives. Even a
       // held sibling cannot absorb this write yet. Use the same bounded
       // catch-up as an index echo that arrived with no local copy.
+      const alreadyUnsound =
+        catchUpBudget?.turnId === turnId && catchUpBudget.unsound;
       if (
         echoWhileUnheld ||
-        (deferredWindowedSnapshot !== null && turnId !== markedWriter)
+        (deferredWindowedSnapshot !== null &&
+          (turnId !== markedWriter ||
+            (!alreadyUnsound &&
+              !holdsActiveTurnAssistantMessage(window, turnId))))
       ) {
         catchUpBudget = {
           turnId,
@@ -7574,6 +9358,102 @@ export function createChatSessionStoreWithNotificationDependencies(
     };
 
     let hydrationRequestTimer: number | null = null;
+    let viewportSettleTimer: number | null = null;
+    let viewportSettleFireAt = 0;
+    let viewportDemandAt = 0;
+    let upcomingReadTimer: number | null = null;
+
+    const clearViewportSettle = (): void => {
+      if (viewportSettleTimer === null) return;
+      window.clearTimeout(viewportSettleTimer);
+      viewportSettleTimer = null;
+      viewportSettleFireAt = 0;
+    };
+
+    const clearUpcomingRead = (): void => {
+      if (upcomingReadTimer === null) return;
+      window.clearTimeout(upcomingReadTimer);
+      upcomingReadTimer = null;
+    };
+
+    const liveHydrationEntry = (
+      id: string,
+      mark: HydrationRequestMark,
+      now: number,
+    ): RecoveryRangeEntry | undefined =>
+      now - mark.sentAt < HYDRATION_REQUEST_TIMEOUT_MS
+        ? recovery.range(id)
+        : undefined;
+
+    const hasLiveHydrationRequests = (now: number): boolean => {
+      for (const [id, mark] of hydrationRequestMarks) {
+        if (liveHydrationEntry(id, mark, now) !== undefined) return true;
+      }
+      return false;
+    };
+
+    const viewportSettleDueAt = (now: number): number => {
+      if (hydrationRequestMarks.size < VIEWPORT_READ_CONCURRENCY) return 0;
+      let pending = 0;
+      let current = 0;
+      let viewportCurrent = 0;
+      let latestViewportSentAt: number | null = null;
+      for (const [id, mark] of hydrationRequestMarks) {
+        const entry = liveHydrationEntry(id, mark, now);
+        if (entry === undefined) continue;
+        // Even an overtaken read occupies its slot until its reply arrives.
+        // Reserve space for a jump and a tail read during a burst of writes.
+        pending += 1;
+        if (mark.viewportRead) {
+          latestViewportSentAt =
+            latestViewportSentAt === null
+              ? mark.sentAt
+              : Math.max(latestViewportSentAt, mark.sentAt);
+        }
+        if (entry.superseded === "all" || entry.superseded.size !== 0) continue;
+        current += 1;
+        if (mark.viewportRead) viewportCurrent += 1;
+      }
+      const pendingFull = pending >= MAX_OUTSTANDING_HYDRATION_REQUESTS - 2;
+      if (!pendingFull && current < VIEWPORT_READ_CONCURRENCY) return 0;
+      const settleAt = viewportDemandAt + VIEWPORT_SETTLE_MS;
+      return latestViewportSentAt !== null &&
+        (pendingFull || viewportCurrent > VIEWPORT_READ_CONCURRENCY)
+        ? Math.max(settleAt, latestViewportSentAt + VIEWPORT_PRESSURE_SETTLE_MS)
+        : settleAt;
+    };
+
+    const armViewportSettleAt = (now: number, dueAt: number): void => {
+      clearViewportSettle();
+      viewportSettleFireAt = dueAt;
+      viewportSettleTimer = window.setTimeout(
+        () => {
+          viewportSettleTimer = null;
+          viewportSettleFireAt = 0;
+          requestPlannedHydration();
+        },
+        Math.max(0, dueAt - now),
+      );
+    };
+
+    const armViewportSettle = (now: number): boolean => {
+      viewportDemandAt = now;
+      const dueAt = viewportSettleDueAt(now);
+      if (dueAt <= now) return false;
+      armViewportSettleAt(now, dueAt);
+      return true;
+    };
+
+    const syncViewportSettle = (): void => {
+      if (viewportSettleTimer === null) return;
+      const now = performance.now();
+      const dueAt = viewportSettleDueAt(now);
+      if (dueAt <= now) {
+        clearViewportSettle();
+        return;
+      }
+      if (dueAt < viewportSettleFireAt) armViewportSettleAt(now, dueAt);
+    };
 
     /**
      * Release the slot an unanswered range request is holding.
@@ -7621,20 +9501,126 @@ export function createChatSessionStoreWithNotificationDependencies(
       readonly toOrdinal: number;
     } | null = null;
 
-    const nextHydrationRange = (
+    // A bot row can disappear when its body arrives. Fill a short run
+    // starting at the visible gap so each newly exposed row doesn't need
+    // another round trip. Leave the live tail alone.
+    const botRunBelow = (
+      transcript: TranscriptWindow,
+      gap: OrdinalRange,
+      visible: OrdinalRange,
+    ): OrdinalRange | null => {
+      const tailStart = transcript.rowCount - EAGER_TAIL_ROW_COUNT;
+      if (gap.toOrdinal !== visible.toOrdinal || gap.toOrdinal >= tailStart)
+        return null;
+      const run = transcriptHydrationGaps(transcript, {
+        fromOrdinal: gap.fromOrdinal,
+        toOrdinal: Math.min(gap.fromOrdinal + EAGER_TAIL_ROW_COUNT, tailStart),
+      }).at(0);
+      return run?.fromOrdinal === gap.fromOrdinal &&
+        run.toOrdinal > gap.toOrdinal
+        ? run
+        : null;
+    };
+
+    // A bot chat's end can hold few rows it draws, so the rows above them
+    // fill the view, and most of those draw nothing once loaded. Until the
+    // index is complete no older-history read runs ahead of the view, so
+    // read a run upwards here, or each few rows cost their own round trip.
+    const botRunAbove = (
+      transcript: TranscriptWindow,
+      gap: OrdinalRange,
+      visible: OrdinalRange,
+    ): OrdinalRange | null => {
+      if (
+        transcript.skeletonComplete ||
+        gap.fromOrdinal !== visible.fromOrdinal ||
+        gap.toOrdinal >= visible.toOrdinal
+      )
+        return null;
+      const run = transcriptHydrationGaps(transcript, {
+        fromOrdinal: Math.max(0, gap.toOrdinal - EAGER_TAIL_ROW_COUNT),
+        toOrdinal: gap.toOrdinal,
+      }).at(-1);
+      return run !== undefined && run.fromOrdinal < gap.fromOrdinal
+        ? run
+        : null;
+    };
+
+    const planViewportRead = (
       state: ChatSessionState,
+      required: readonly number[],
     ): OrdinalRange | null => {
       const transcript = state.transcriptWindow;
-      const { blocking, all } = requiredHydrationOrdinalsOf(state);
+      // Only the moving viewport waits behind active pressure, never a
+      // required row or the live tail.
+      const visible =
+        viewportSettleTimer === null ? visibleTranscriptRange : null;
+      const planned = planTranscriptHydration(transcript, visible, required);
+      if (
+        suppressViewportReadAhead ||
+        visible === null ||
+        planned === null ||
+        required.includes(planned.fromOrdinal) ||
+        effectiveChatRole(state).kind !== "bot"
+      )
+        return planned;
+      return (
+        botRunBelow(transcript, planned, visible) ??
+        botRunAbove(transcript, planned, visible) ??
+        planned
+      );
+    };
+
+    const noteStaleRange = (range: OpenChatRangeResponse): void => {
+      // A write beyond the viewport can stale the whole reply. Retry
+      // just the visible gap so edits outside it can't starve it.
+      const visible = visibleTranscriptRange;
+      if (visible === null) return;
+      const servedEnd = range.fromOrdinal + range.rowIds.length;
+      if (
+        (range.fromOrdinal < visible.toOrdinal &&
+          servedEnd > visible.toOrdinal) ||
+        (range.fromOrdinal < visible.fromOrdinal &&
+          servedEnd > visible.fromOrdinal)
+      )
+        suppressViewportReadAhead = true;
+    };
+
+    const planOrdinaryHydration = (
+      state: ChatSessionState,
+      required: {
+        readonly blocking: readonly number[];
+        readonly all: readonly number[];
+      },
+    ): OrdinalRange | null => {
+      const transcript = state.transcriptWindow;
+      const { blocking, all } = required;
       // A hold must not change the usual transcript order among questions,
-      // jumps and Find results. Plan those together ahead of passive holds.
+      // jumps and Find results. Plan those ahead of surface/restore holds, and
+      // defer moving reader-anchor holds until the settled viewport is warm.
       const priority =
         blocking.length > 0 && all.length > blocking.length
           ? planTranscriptHydration(transcript, null, blocking)
           : null;
-      const planned =
+      return (
         priority ??
-        planTranscriptHydration(transcript, visibleTranscriptRange, all);
+        planViewportRead(state, all) ??
+        (viewportSettleTimer === null && state.readerHeldOrdinals.length > 0
+          ? planTranscriptHydration(transcript, null, state.readerHeldOrdinals)
+          : null)
+      );
+    };
+
+    const nextHydrationRange = (
+      state: ChatSessionState,
+      required: {
+        readonly blocking: readonly number[];
+        readonly all: readonly number[];
+      },
+    ): OrdinalRange | null => {
+      const transcript = state.transcriptWindow;
+      const { all } = required;
+      const planned = planOrdinaryHydration(state, required);
       if (servedPrefix === null) return planned;
       if (
         servedPrefix.epoch !== transcript.epoch ||
@@ -7663,6 +9649,11 @@ export function createChatSessionStoreWithNotificationDependencies(
     };
 
     const resetHydration = (interviewEpoch: number | null): void => {
+      clearViewportSettle();
+      viewportDemandAt = 0;
+      clearUpcomingRead();
+      olderReadRows = 0;
+      suppressViewportReadAhead = false;
       clearInFlightHydration();
       pendingTail = null;
       passiveFollowDemands.clear();
@@ -7670,10 +9661,10 @@ export function createChatSessionStoreWithNotificationDependencies(
         window.clearTimeout(timer);
       passiveRetryTimers.clear();
       servedPrefix = null;
-      if (interviewEpoch === null) retiredRangeTimes.clear();
+      if (interviewEpoch === null) retiredReads.clear();
       else
         for (const id of hydrationRequestMarks.keys())
-          retireRangeTime(id, "reset");
+          retireRangeRead(id, "reset", recovery.range(id)?.declaration ?? null);
       hydrationRequestMarks.clear();
       observedTurnWriteMarks.clear();
       // The old requests lose authority at a restream. An unconfirmed
@@ -7788,6 +9779,7 @@ export function createChatSessionStoreWithNotificationDependencies(
       for (const { write, wait } of hydrationRequestMarks.values()) {
         if (
           wait !== null &&
+          !wait.speculative &&
           wait.epoch === epoch &&
           wait.range.fromOrdinal === range.fromOrdinal &&
           wait.range.toOrdinal === range.toOrdinal &&
@@ -7806,36 +9798,135 @@ export function createChatSessionStoreWithNotificationDependencies(
       return false;
     };
 
-    const keepHydrationWait = (
+    const fitsSingleRangeHint = (
+      transcript: TranscriptWindow,
+      fromOrdinal: number,
+      toOrdinal: number,
+    ): boolean => {
+      let bytes = 0;
+      for (let ordinal = fromOrdinal; ordinal < toOrdinal; ordinal += 1) {
+        bytes += transcript.skeleton[ordinal]?.byteLength ?? 0;
+        if (bytes >= TRANSCRIPT_RANGE_MAX_BYTES) return false;
+      }
+      return true;
+    };
+
+    const upcomingReadCanCover = (
+      id: string,
+      mark: HydrationRequestMark,
+      target: {
+        readonly range: OrdinalRange;
+        readonly transcript: TranscriptWindow;
+        readonly now: number;
+      },
+    ): number => {
+      const { range, transcript, now } = target;
+      const { sentAt, write, partialRewrites, wait } = mark;
+      const expiresAt = sentAt + UPCOMING_READ_SUPPRESS_MS;
+      if (
+        wait === null ||
+        partialRewrites !== null ||
+        expiresAt <= now ||
+        wait.deadline <= now ||
+        wait.epoch !== transcript.epoch ||
+        write !== activeTurnWriteMark ||
+        wait.range.fromOrdinal > range.fromOrdinal ||
+        wait.range.toOrdinal < range.toOrdinal
+      )
+        return 0;
+      const entry = liveHydrationEntry(id, mark, now);
+      if (
+        entry === undefined ||
+        entry.superseded === "all" ||
+        entry.superseded.size !== 0 ||
+        !fitsSingleRangeHint(
+          transcript,
+          wait.range.fromOrdinal,
+          range.toOrdinal,
+        )
+      )
+        return 0;
+      return expiresAt;
+    };
+
+    // Suppress a duplicate visible ask only briefly while a recent covering
+    // read is in flight, so truncation or a dropped reply cannot block visible
+    // rows until the full request timeout.
+    const holdForUpcomingRead = (
       range: OrdinalRange,
       transcript: TranscriptWindow,
-      passive: boolean,
+      now: number,
     ): boolean => {
-      const active = inFlightHydrationRequest;
       if (
-        active !== null &&
-        active.epoch === transcript.epoch &&
-        active.range.fromOrdinal === range.fromOrdinal &&
-        active.range.toOrdinal === range.toOrdinal
+        !transcript.skeletonComplete ||
+        range.toOrdinal >= transcript.rowCount ||
+        writingTurnId() !== null
       )
-        return true;
-      const now = performance.now();
-      if (!passive && resumeMatchingRead(range, transcript.epoch, now))
-        return true;
+        return false;
+      let suppressUntil = 0;
+      for (const [id, mark] of hydrationRequestMarks) {
+        suppressUntil = Math.max(
+          suppressUntil,
+          upcomingReadCanCover(id, mark, { range, transcript, now }),
+        );
+      }
+      if (suppressUntil <= now) return false;
+      clearUpcomingRead();
+      upcomingReadTimer = window.setTimeout(
+        () => {
+          upcomingReadTimer = null;
+          if (!disposed && windowedLine) requestPlannedHydration();
+        },
+        Math.max(0, suppressUntil - now),
+      );
+      return true;
+    };
+
+    const keepPendingTailWait = (
+      range: OrdinalRange,
+      transcript: TranscriptWindow,
+      now: number,
+    ): boolean => {
       const tail = pendingTail;
       if (
         tail === null ||
         tail.epoch !== transcript.epoch ||
         range.toOrdinal !== transcript.rowCount ||
         tail.range.toOrdinal !== range.toOrdinal ||
-        tail.deadline <= performance.now() ||
+        tail.deadline <= now ||
         hydrationWaitWasSuperseded(tail)
       )
         return false;
       // The start may have moved as spans were seated or evicted. A live
       // request through the same end still owns that tail until it answers.
-      if (tail !== active) awaitHydration(tail);
+      if (tail !== inFlightHydrationRequest) awaitHydration(tail);
       return true;
+    };
+
+    const keepHydrationWait = (
+      range: OrdinalRange,
+      transcript: TranscriptWindow,
+      options: { readonly passive: boolean; readonly required: boolean },
+    ): boolean => {
+      const active = inFlightHydrationRequest;
+      if (
+        active !== null &&
+        !active.speculative &&
+        active.epoch === transcript.epoch &&
+        active.range.fromOrdinal === range.fromOrdinal &&
+        active.range.toOrdinal === range.toOrdinal
+      )
+        return true;
+      const now = performance.now();
+      if (!options.passive && resumeMatchingRead(range, transcript.epoch, now))
+        return true;
+      if (
+        !options.passive &&
+        !options.required &&
+        holdForUpcomingRead(range, transcript, now)
+      )
+        return true;
+      return keepPendingTailWait(range, transcript, now);
     };
 
     const passiveReadMatches = (
@@ -8312,6 +10403,7 @@ export function createChatSessionStoreWithNotificationDependencies(
       client: ChatStreamClientHandle,
       request: HydrationRequest,
       passive: PlannedPassiveRead | null,
+      viewportRead: boolean,
     ): void => {
       const passiveRead = passive?.read;
       const { requestId, epoch, range: next } = request;
@@ -8346,27 +10438,28 @@ export function createChatSessionStoreWithNotificationDependencies(
       // happens to hold when it lands.
       markedWriter = null;
       const requestMark = {
+        seq: ++mintedRangeSeq,
         sentAt: performance.now(),
+        connectionEpoch,
+        viewportRead,
         write: activeTurnWriteMark,
         body: bodyWriteMark,
         completeIndex: get().transcriptWindow.skeletonComplete,
         writtenTurns: null,
         partialRewrites: null,
+        joinedRewrites: null,
       };
+      const chargedTurnRounds = chargeCatchUpRepairForRange(
+        requestId,
+        next,
+        repairs,
+      );
       const mark: HydrationRequestMark = {
         ...requestMark,
+        chargedTurnRounds,
         wait: writingTurnId() === null ? request : null,
       };
       hydrationRequestMarks.set(requestId, mark);
-      if (repairs) {
-        pendingCatchUp = null;
-        if (catchUpBudget !== null) {
-          catchUpBudget = {
-            ...catchUpBudget,
-            rounds: catchUpBudget.rounds + 1,
-          };
-        }
-      }
       sendLoadRange(client, request, declaration);
       // The cap binding is a SUPERSEDE-AND-REPLAN, never silent trust: the
       // evicted oldest entries are replaced by one NEW wider request covering
@@ -8384,13 +10477,19 @@ export function createChatSessionStoreWithNotificationDependencies(
         // requests or answers: the 30-second timeout re-asks, each re-ask can
         // evict at the cap, and none of it is visible to the ledger's own byte
         // accounting because these entries sit outside it.
+        let evictedViewportRead = false;
         for (const entry of capEvicted) {
-          retireRangeTime(entry.requestId, "evicted");
+          if (hydrationRequestMarks.get(entry.requestId)?.viewportRead === true)
+            evictedViewportRead = true;
+          retireRangeRead(entry.requestId, "evicted", entry.declaration);
           hydrationRequestMarks.delete(entry.requestId);
           clearPassiveRetry(entry.requestId);
           reconsiderPassiveRead(entry);
         }
         retireObservedTurnWrites();
+        settleRangeRecordCache(
+          rangeRecordCache.settle(get().transcriptWindow.records),
+        );
         const evictedFrom = Math.min(
           ...capEvicted.map((entry) => entry.range.fromOrdinal),
         );
@@ -8411,7 +10510,10 @@ export function createChatSessionStoreWithNotificationDependencies(
         // what it can contain is what the current mark says.
         hydrationRequestMarks.set(widerRequestId, {
           ...requestMark,
+          seq: ++mintedRangeSeq,
+          viewportRead: evictedViewportRead,
           sentAt: performance.now(),
+          chargedTurnRounds: null,
           wait: null,
         });
         sendLoadRange(
@@ -8421,6 +10523,7 @@ export function createChatSessionStoreWithNotificationDependencies(
             epoch,
             range: widerRange,
             deadline: performance.now() + HYDRATION_REQUEST_TIMEOUT_MS,
+            speculative: false,
           },
           widerDeclaration,
         );
@@ -8466,9 +10569,66 @@ export function createChatSessionStoreWithNotificationDependencies(
       }
     };
 
+    const olderHistoryBounds = (
+      transcript: TranscriptWindow,
+      toOrdinal: number,
+      rows: number,
+    ): OrdinalRange => {
+      const floor = Math.max(0, toOrdinal - rows);
+      let fromOrdinal = toOrdinal;
+      let bytes = 0;
+      while (fromOrdinal > floor) {
+        const nextBytes =
+          bytes + (transcript.skeleton[fromOrdinal - 1]?.byteLength ?? 0);
+        if (fromOrdinal < toOrdinal && nextBytes >= TRANSCRIPT_RANGE_MAX_BYTES)
+          break;
+        fromOrdinal -= 1;
+        bytes = nextBytes;
+        if (bytes >= TRANSCRIPT_RANGE_MAX_BYTES) break;
+      }
+      return { fromOrdinal, toOrdinal };
+    };
+
+    // The host can truncate at a byte boundary. Keep a speculative page
+    // separate so that a long earlier row cannot delay a visible one.
+    const planOlderHistory = (
+      transcript: TranscriptWindow,
+    ): OrdinalRange | null => {
+      if (
+        olderReadRows === 0 ||
+        visibleTranscriptRange === null ||
+        viewportSettleTimer !== null ||
+        !transcript.skeletonComplete ||
+        hasLiveHydrationRequests(performance.now())
+      )
+        return null;
+      const rows = olderReadRows;
+      olderReadRows = 0;
+      const start = visibleTranscriptRange.fromOrdinal;
+      if (start <= 0 || start >= transcript.rowCount) return null;
+      const watermark =
+        rows === EAGER_TAIL_ROW_COUNT ? EAGER_TAIL_ROW_COUNT / 2 : rows;
+      const trigger = transcriptHydrationGaps(transcript, {
+        fromOrdinal: Math.max(0, start - watermark - 1),
+        toOrdinal: start,
+      }).at(-1);
+      if (trigger === undefined || start - trigger.toOrdinal > watermark)
+        return null;
+      return (
+        transcriptHydrationGaps(
+          transcript,
+          olderHistoryBounds(transcript, trigger.toOrdinal, rows),
+        ).at(-1) ?? null
+      );
+    };
+
     const requestPlannedHydration = (): void => {
       const client = streamClient;
       if (client === null) return;
+      // A reply or an elapsed pressure window can release the latest demand.
+      syncViewportSettle();
+      if (viewportSettleTimer === null || writingTurnId() !== null)
+        clearUpcomingRead();
       const state = get();
       const transcriptWindow = state.transcriptWindow;
       if (transcriptWindow.invalidated) {
@@ -8477,30 +10637,46 @@ export function createChatSessionStoreWithNotificationDependencies(
         requestResnapshotOnceForEpoch(transcriptWindow.epoch);
         return;
       }
-      const ordinary = nextHydrationRange(state);
+      const required = requiredHydrationOrdinalsOf(state);
+      const ordinary = nextHydrationRange(state, required);
       const passive =
         ordinary === null ? nextPassiveFollowRange(transcriptWindow) : null;
-      const next = ordinary ?? passive?.range ?? null;
+      const next =
+        ordinary ?? passive?.range ?? planOlderHistory(transcriptWindow);
+      if (next === null) return;
+      const requiredRead = required.all.some(
+        (ordinal) => ordinal >= next.fromOrdinal && ordinal < next.toOrdinal,
+      );
       if (
-        next === null ||
-        keepHydrationWait(next, transcriptWindow, passive !== null)
+        keepHydrationWait(next, transcriptWindow, {
+          passive: passive !== null,
+          required: requiredRead,
+        })
       )
         return;
+      clearUpcomingRead();
       const requestId = uuidv4();
       const now = performance.now();
-      const request = {
+      const isTail = next.toOrdinal === transcriptWindow.rowCount;
+      const request: HydrationRequest = {
         requestId,
         epoch: transcriptWindow.epoch,
         range: next,
         deadline: now + HYDRATION_REQUEST_TIMEOUT_MS,
+        speculative: ordinary === null && passive === null,
       };
       if (passive !== null)
         registerPassiveRead(passive, request, transcriptWindow);
-      if (next.toOrdinal === transcriptWindow.rowCount) {
+      if (isTail) {
         pendingTail = request;
       }
       awaitHydration(request);
-      sendHydrationRequest(client, request, passive);
+      sendHydrationRequest(
+        client,
+        request,
+        passive,
+        passive === null && !requiredRead && !isTail,
+      );
     };
 
     /**
@@ -8532,13 +10708,14 @@ export function createChatSessionStoreWithNotificationDependencies(
     const supersedeInFlightHydration = (
       input: {
         readonly epoch: number;
-        readonly changes: readonly ChatIndexChange[];
+        /** The rewritten rows the delta stream does not mirror. */
+        readonly bodyInvalidated: readonly number[] | "all";
       },
       accepted: TranscriptWindow,
     ): void => {
       if (!recovery.hasOpenRanges()) return;
       const before = get().transcriptWindow;
-      const bodyInvalidated = bodyInvalidatingOrdinals(input.changes);
+      const { bodyInvalidated } = input;
       if (bodyInvalidated !== "all" && !accepted.invalidated) {
         const positional = new Set(
           updatedPositionalBodyOrdinals(before, accepted, bodyInvalidated),
@@ -8581,6 +10758,67 @@ export function createChatSessionStoreWithNotificationDependencies(
           ? "all"
           : recordSharingOrdinals(before, bodyInvalidated);
       markHydrationRangesSuperseded({ epoch: input.epoch, invalidated });
+    };
+
+    /** Tell the open requests what one accepted index frame rewrote. */
+    const supersedeRewrittenRows = (
+      epoch: number,
+      /** `null` for a reindex, which leaves no answer standing. */
+      rewritten: RewrittenRows | null,
+      accepted: TranscriptWindow,
+    ): void => {
+      if (rewritten === null) {
+        supersedeInFlightHydration({ epoch, bodyInvalidated: "all" }, accepted);
+        return;
+      }
+      const { echoed, joined, other } = rewritten;
+      if (echoed.length === 0 || other.length > 0)
+        supersedeInFlightHydration({ epoch, bodyInvalidated: other }, accepted);
+      if (joined.length === 0) return;
+      for (const mark of hydrationRequestMarks.values()) {
+        mark.joinedRewrites ??= new Set();
+        for (const ordinal of joined) mark.joinedRewrites.add(ordinal);
+      }
+    };
+
+    /**
+     * Seat an answer that may predate the rewrite of a message that joined the
+     * running turn.
+     *
+     * Any row of the turn is served with every message that joined it, so an
+     * answer for other rows can carry the older copy too. A copy already held
+     * stays, since the answer may be the older of the two. The rewritten row,
+     * when the answer covers it, is then asked for again unless a later serve
+     * has already seated it.
+     */
+    const seatAroundJoinedRewrites = (
+      response: OpenChatRangeResponse,
+      sentUnderMark: HydrationRequestMark | undefined,
+      seat: (response: OpenChatRangeResponse) => TranscriptWindow,
+    ): TranscriptWindow => {
+      const rewritten = [...(sentUnderMark?.joinedRewrites ?? [])];
+      if (rewritten.length === 0) return seat(response);
+      const before = get().transcriptWindow;
+      const joinedIds = new Set(
+        rewritten.map((ordinal) => before.skeleton[ordinal]?.rowId),
+      );
+      const seated = seat({
+        ...response,
+        messages: response.messages.map((message) =>
+          joinedIds.has(message.messageId)
+            ? (heldMessageCopy(before, message.messageId) ?? message)
+            : message,
+        ),
+      });
+      return retireRows(
+        seated,
+        rewritten.filter(
+          (ordinal) =>
+            ordinal >= response.fromOrdinal &&
+            ordinal < response.fromOrdinal + response.rowIds.length &&
+            !isOrdinalSeated(before, ordinal),
+        ),
+      );
     };
 
     // A fact can repair an interview block. A durable record still needs a
@@ -8641,7 +10879,7 @@ export function createChatSessionStoreWithNotificationDependencies(
     const supersededReason = (requestId: string) => {
       const request = recovery.range(requestId);
       if (request === undefined)
-        return retiredRangeTimes.get(requestId)?.reason ?? "untracked";
+        return retiredReads.get(requestId)?.reason ?? "untracked";
       if (request.epoch !== get().transcriptWindow.epoch)
         return "epoch-changed";
       if (request.superseded === "all") return "reindexed";
@@ -8655,13 +10893,12 @@ export function createChatSessionStoreWithNotificationDependencies(
      * that stopped before the invalidated ordinal is still current, and
      * discarding it would cost a round trip for nothing.
      *
-     * An untracked response is discarded rather than trusted. A record is
-     * absent only because a snapshot or a downgrade dropped it (see
-     * the ledger's `authorityBoundary`/`dropAll`) or the cap evicted it, and that is
-     * precisely the state in which nothing recorded what happened to these
-     * ordinals while the answer was in the air. Costing a re-request there is
-     * the cheap side of the trade; the expensive side is a body that renders
-     * as current forever.
+     * An untracked response is never trusted on its request's word. A record
+     * is absent only because a snapshot or a downgrade dropped it (see the
+     * ledger's `authorityBoundary`/`dropAll`) or the cap evicted it, and that
+     * is precisely the state in which nothing recorded what happened to these
+     * ordinals while the answer was in the air. Only the index can say which
+     * of its rows are current (`provenRangePart`).
      *
      * Matched against the response's OWN request rather than whichever one
      * currently holds the dedup slot. A slow answer is late, not wrong: the
@@ -8677,6 +10914,7 @@ export function createChatSessionStoreWithNotificationDependencies(
         })
       )
         return supersededReason(response.requestId);
+      if (response.epoch < get().transcriptWindow.epoch) return "older-index";
       if (
         recovery.rangeRecordBodiesAreStale(
           response.requestId,
@@ -8706,17 +10944,58 @@ export function createChatSessionStoreWithNotificationDependencies(
         : null;
     };
 
+    /** Did the request's own evidence rule on the answer's rows one by one? */
+    const isRowVerdict = (reason: string | null): boolean =>
+      reason === "updated" ||
+      reason === "indexed-record" ||
+      reason === "finished-turn";
+
+    /**
+     * The rows of a rejected answer that nothing rules out, or `null`.
+     *
+     * Read while the request is still tracked. A reindex, a lost request and a
+     * partial index leave no row to judge by, so those keep the whole verdict.
+     */
+    const currentPartOfRejected = (
+      response: OpenChatRangeResponse,
+      reason: string,
+    ): OpenChatRangeResponse | null => {
+      if (!isRowVerdict(reason)) return null;
+      const { requestId } = response;
+      const rewritten = recovery.range(requestId)?.superseded;
+      const mark = hydrationRequestMarks.get(requestId);
+      if (
+        rewritten === undefined ||
+        rewritten === "all" ||
+        mark === undefined ||
+        mark.partialRewrites !== null
+      )
+        return null;
+      const writing = writingTurnId();
+      return currentRangePart(get().transcriptWindow, response, {
+        rewritten,
+        mayPredateWrite: (message) =>
+          recovery.rangeRecordBodiesAreStale(requestId, [message]) ||
+          (message.role === "assistant" &&
+            assistantTurnKey(message) !== writing &&
+            mark.writtenTurns?.has(assistantTurnKey(message)) === true),
+        writingTurnId: writing,
+        servedRowsOnly: mustLimitCoverage(mark),
+      });
+    };
+
     const retireRangeAnswerMark = (response: OpenChatRangeResponse) => {
       const receivedAt = performance.now();
       const reason = rangeRejection(response);
+      const current =
+        reason === null ? response : currentPartOfRejected(response, reason);
       const sentUnderMark = takeHydrationRequestMark(response.requestId);
       const sentAt =
-        sentUnderMark?.sentAt ??
-        retiredRangeTimes.get(response.requestId)?.sentAt;
-      retiredRangeTimes.delete(response.requestId);
+        sentUnderMark?.sentAt ?? retiredReads.get(response.requestId)?.sentAt;
+      retiredReads.answered(response.requestId);
       const sendToAnswerMs =
         sentAt === undefined ? null : Math.round(receivedAt - sentAt);
-      return { reason, sentUnderMark, sendToAnswerMs };
+      return { reason, current, sentUnderMark, sendToAnswerMs };
     };
 
     const rememberRangePrefix = (
@@ -8724,6 +11003,13 @@ export function createChatSessionStoreWithNotificationDependencies(
       window: TranscriptWindow,
     ): void => {
       if (response.truncatedAtOrdinal === undefined) return;
+      // Rows above the visible gap used up the answer. Ask for the gap alone.
+      if (
+        visibleTranscriptRange !== null &&
+        response.fromOrdinal < visibleTranscriptRange.fromOrdinal &&
+        response.truncatedAtOrdinal < visibleTranscriptRange.toOrdinal
+      )
+        suppressViewportReadAhead = true;
       servedPrefix = {
         epoch: window.epoch,
         rowCount: window.rowCount,
@@ -8769,16 +11055,19 @@ export function createChatSessionStoreWithNotificationDependencies(
     const admitRangeAnswer = (
       range: OpenChatRangeResponse,
     ): OpenChatRangeResponse | null => {
-      const entry = recovery.range(range.requestId);
+      const read =
+        recovery.range(range.requestId) ?? retiredReads.get(range.requestId);
       const complete = validateRangeAnswer(
         range,
-        entry?.declaration ?? null,
+        read?.declaration ?? null,
         streamClient?.heldRecordsLine() ?? null,
       );
       if (complete !== null) return complete;
-      if (entry !== undefined) heldRecordsStoppedAt = connectionEpoch;
+      if (read !== undefined) heldRecordsStoppedAt = connectionEpoch;
       appLogger.warn(
-        "[transcript] dropped a range answer no conforming host sends",
+        read === undefined
+          ? "[transcript] dropped a range answer whose read is forgotten"
+          : "[transcript] dropped a range answer no conforming host sends",
         rangeAnswerLogFields(range),
       );
       return null;
@@ -8820,6 +11109,39 @@ export function createChatSessionStoreWithNotificationDependencies(
       );
     };
 
+    const repairsUnconfirmedColdActiveTurn = (input: {
+      readonly response: OpenChatRangeResponse;
+      readonly activeTurnId: string | null;
+      readonly sentUnderMark: HydrationRequestMark | undefined;
+      readonly markIsCurrent: boolean;
+    }): boolean => {
+      const { response, activeTurnId, sentUnderMark, markIsCurrent } = input;
+      if (
+        activeTurnId === null ||
+        !markIsCurrent ||
+        sentUnderMark === undefined ||
+        !rangeSeatsActiveTurn(response, activeTurnId)
+      ) {
+        return false;
+      }
+      const turnEntry = unconfirmedColdTurns.get(activeTurnId);
+      if (
+        turnEntry !== undefined &&
+        sentUnderMark.body >= turnEntry.writeMark
+      ) {
+        return true;
+      }
+      return response.messages.some((message) => {
+        if (message.role !== "assistant" || message.turnId !== activeTurnId) {
+          return false;
+        }
+        const msgEntry = unconfirmedColdMessages.get(message.messageId);
+        return (
+          msgEntry !== undefined && sentUnderMark.body >= msgEntry.writeMark
+        );
+      });
+    };
+
     /** An indexed repair may replace a live copy under its own current write mark. */
     const rangeHeldCopyTurn = (input: {
       readonly window: TranscriptWindow;
@@ -8827,6 +11149,7 @@ export function createChatSessionStoreWithNotificationDependencies(
       readonly activeTurnId: string | null;
       readonly markIsCurrent: boolean;
       readonly repairsUnsoundBody: boolean;
+      readonly repairsUnconfirmedCold: boolean;
     }): string | null => {
       const {
         window,
@@ -8834,8 +11157,15 @@ export function createChatSessionStoreWithNotificationDependencies(
         activeTurnId,
         markIsCurrent,
         repairsUnsoundBody,
+        repairsUnconfirmedCold,
       } = input;
-      if (repairsUnsoundBody || activeTurnId === null) return null;
+      if (
+        repairsUnsoundBody ||
+        repairsUnconfirmedCold ||
+        activeTurnId === null
+      ) {
+        return null;
+      }
       return markIsCurrent &&
         deferredWindowedSnapshot === null &&
         hasIndexedTurnBodyFence(window, activeTurnId) &&
@@ -9180,10 +11510,11 @@ export function createChatSessionStoreWithNotificationDependencies(
       // one is behind it and kept out by the held-copy rules. The mark cannot
       // see the gap either, since it counts a write when the frame arrives.
       //
-      // A deferred snapshot drains the buffer against the previous state
-      // before publishing its own records. Only a current repair may replace
-      // the held copy while the buffer is still waiting.
-      applyBufferedDeltas();
+      // Reconcile buffered deltas against `response.messages` BEFORE seating so
+      // matching held rows absorb their writes prior to comparison, cold rows
+      // seated here cannot replay covered writes, and unrelated deferred writes
+      // never spill into another published turn.
+      drainBufferedDeltasBeforeSeat(response.messages);
       const before = get().transcriptWindow;
       const activeTurnId = get().activeTurn?.turnId ?? null;
       const servedInterviewProgress = interviewProgressForServe(
@@ -9192,6 +11523,12 @@ export function createChatSessionStoreWithNotificationDependencies(
         request?.interviewProgress,
       );
       const interviewFenceRows = new Set<number>();
+      const repairsUnconfirmedCold = repairsUnconfirmedColdActiveTurn({
+        response,
+        activeTurnId,
+        sentUnderMark,
+        markIsCurrent,
+      });
       const authority = observedRangeBodyAuthority(
         activeTurnId,
         rangeHeldCopyTurn({
@@ -9200,6 +11537,7 @@ export function createChatSessionStoreWithNotificationDependencies(
           activeTurnId,
           markIsCurrent,
           repairsUnsoundBody,
+          repairsUnconfirmedCold,
         }),
         {
           sentUnderMark: sentUnderMark?.body,
@@ -9231,8 +11569,8 @@ export function createChatSessionStoreWithNotificationDependencies(
                 (writesBeforeSeat.get(turnId) ?? 0) > sentUnderMark.body,
             );
       if (seated === before) {
-        // The fold returns its input by identity on a straggler from a
-        // superseded epoch or an empty answer - neither seats a row.
+        // The fold returns its input by identity on an empty answer, which
+        // seats no row.
         appLogger.warn("[transcript] discarded a range answer unseated", {
           ...rangeAnswerLogFields(response),
           windowEpoch: before.epoch,
@@ -9261,13 +11599,21 @@ export function createChatSessionStoreWithNotificationDependencies(
         request,
         retryRows: unconfirmedInterviewRows,
       });
-      return settleActiveTurnCatchUp({
+      chargeDeferredUnconfirmedColdWrites(response, sentUnderMark);
+      const caughtUp = settleActiveTurnCatchUp({
         response,
         before,
         seated,
         activeTurnId: writingTurnId(),
         markIsCurrent,
         turnOrdinals,
+      });
+      return settleUnconfirmedColdRangeWrites({
+        response,
+        before,
+        seated: caughtUp,
+        sentUnderMark,
+        markIsCurrent,
       });
     };
 
@@ -9392,6 +11738,48 @@ export function createChatSessionStoreWithNotificationDependencies(
       return refreshed;
     };
 
+    const olderHistoryReadRows = (
+      previous: OrdinalRange | null,
+      next: OrdinalRange | null,
+      rowCount: number,
+    ): number => {
+      if (
+        next === null ||
+        previous === null ||
+        next.fromOrdinal >= previous.fromOrdinal ||
+        next.toOrdinal <= previous.fromOrdinal ||
+        next.toOrdinal > previous.toOrdinal
+      )
+        return 0;
+      // Collapsing bot rows can expose more history at a stationary
+      // lower edge. Keep that first buffer small until both edges move,
+      // and skip it while a turn is writing at the live tail.
+      if (next.toOrdinal === previous.toOrdinal) {
+        return writingTurnId() !== null && next.toOrdinal >= rowCount
+          ? 0
+          : EAGER_TAIL_ROW_COUNT;
+      }
+      return Math.min(
+        MAX_HISTORY_READ_ROWS,
+        Math.max(
+          MIN_MOVING_HISTORY_READ_ROWS,
+          (previous.fromOrdinal - next.fromOrdinal) * HISTORY_READ_STEPS,
+        ),
+      );
+    };
+
+    const replanStandingHolds = (): void => {
+      const state = get();
+      const readerSettling =
+        state.readerHeldOrdinals.length > 0 &&
+        armViewportSettle(performance.now());
+      if (
+        state.heldReadOrdinals.length > 0 ||
+        (state.readerHeldOrdinals.length > 0 && !readerSettling)
+      )
+        requestPlannedHydration();
+    };
+
     /** {@link ChatSessionState.reportVisibleTranscriptRange}'s implementation;
      *  hoisted beside the planner it drives rather than defined inline in the
      *  state object two thousand lines below. */
@@ -9402,11 +11790,19 @@ export function createChatSessionStoreWithNotificationDependencies(
           visibleTranscriptRange !== null &&
           range.fromOrdinal === visibleTranscriptRange.fromOrdinal &&
           range.toOrdinal === visibleTranscriptRange.toOrdinal);
+      if (unchanged) return;
+      const transcript = get().transcriptWindow;
+      olderReadRows = olderHistoryReadRows(
+        visibleTranscriptRange,
+        range,
+        transcript.rowCount,
+      );
       visibleTranscriptRange = range;
       // Off the windowed line the value is recorded (the line can be
       // negotiated by a later reconnect) but nothing here could mean anything
       // yet.
-      if (unchanged || !windowedLine || disposed) return;
+      if (!windowedLine || disposed) return;
+      suppressViewportReadAhead = false;
       // Warm the LRU for what the reader is looking at BEFORE planning. An
       // already-hydrated visible span plans no fetch, so this report is the
       // only event that ever re-touches it - without it, returning to old
@@ -9416,12 +11812,19 @@ export function createChatSessionStoreWithNotificationDependencies(
       // A `null` report reaches this too, and must: it warms nothing, but the
       // window RETAINS the range to protect the carry the reader is on, and a
       // retained one would go on exempting spans they have scrolled away from.
-      const window = get().transcriptWindow;
-      const touched = touchTranscriptRange(window, range);
-      if (touched !== window) set({ transcriptWindow: touched });
+      const touched = touchTranscriptRange(transcript, range);
+      if (touched !== transcript) set({ transcriptWindow: touched });
+      clearViewportSettle();
       // What `null` does only CLEAR is the standing obligation - there is
       // nothing to fetch for "no placed row visible".
-      if (range === null) return;
+      if (range === null) {
+        clearUpcomingRead();
+        replanStandingHolds();
+        return;
+      }
+      // Sending each intermediate span can evict the declarations needed
+      // to use replies already on the wire. Replan from the latest report.
+      armViewportSettle(performance.now());
       requestPlannedHydration();
     };
 
@@ -9626,7 +12029,7 @@ export function createChatSessionStoreWithNotificationDependencies(
           state.transcriptWindow,
           Math.max(0, current - overBytes),
           visibleTranscriptRange,
-          requiredHydrationOrdinalsOf(state).all,
+          requiredHydrationOrdinalsOf(state).protectedOrdinals,
         );
         if (window !== state.transcriptWindow) {
           publishWindowedTranscript(window, null);
@@ -10235,6 +12638,72 @@ export function createChatSessionStoreWithNotificationDependencies(
       return window;
     };
 
+    const accessPublicationFromSnapshot = (snapshot: {
+      readonly access: ChatAccess;
+      readonly chatKind?: ChatKind | null;
+      readonly personWriteRefusal?: ChatPersonWriteRefusal | null;
+      readonly chatRole?: ChatRoleFact;
+      readonly accessVerdict?: ChatAccessVerdict;
+      readonly publication?: ChatPublicationFact;
+    }): Pick<
+      ChatSessionState,
+      | "chatRole"
+      | "accessVerdict"
+      | "publication"
+      | "accessVerdictEpoch"
+      | "subscriberMayAct"
+    > => {
+      const stated = statedAccessPublication(snapshot);
+      return {
+        ...stated,
+        subscriberMayAct: subscriberMayActAfterSnapshot(
+          stated.accessVerdict,
+          snapshot.access.canAct,
+          get().subscriberMayAct,
+        ),
+      };
+    };
+    const statedAccessPublication = (snapshot: {
+      readonly access: ChatAccess;
+      readonly chatKind?: ChatKind | null;
+      readonly personWriteRefusal?: ChatPersonWriteRefusal | null;
+      readonly chatRole?: ChatRoleFact;
+      readonly accessVerdict?: ChatAccessVerdict;
+      readonly publication?: ChatPublicationFact;
+    }): Pick<
+      ChatSessionState,
+      "chatRole" | "accessVerdict" | "publication" | "accessVerdictEpoch"
+    > => {
+      if (
+        snapshot.chatRole !== undefined &&
+        snapshot.accessVerdict !== undefined &&
+        snapshot.publication !== undefined
+      ) {
+        return {
+          chatRole: snapshot.chatRole,
+          accessVerdict: snapshot.accessVerdict,
+          publication: snapshot.publication,
+          accessVerdictEpoch: connectionEpoch,
+        };
+      }
+      if (streamClient?.accessPublicationProtocolSupported?.() === false) {
+        return {
+          ...derivePreV163AccessPublication({
+            servingHostId,
+            access: snapshot.access,
+            personWrite: personWriteOf(snapshot),
+          }),
+          accessVerdictEpoch: connectionEpoch,
+        };
+      }
+      return {
+        chatRole: { kind: "unavailable", reason: "missing-chat-facts" },
+        accessVerdict: { kind: "unavailable", reason: "missing-chat-facts" },
+        publication: { kind: "unavailable", reason: "missing-chat-facts" },
+        accessVerdictEpoch: connectionEpoch,
+      };
+    };
+
     /**
      * Runs the shared fold if the tail is in, or holds the frame until it is.
      * The one place the wait-for-tail rule is enforced.
@@ -10293,7 +12762,10 @@ export function createChatSessionStoreWithNotificationDependencies(
         // it is a fact about one message rather than about the transcript
         // the tail gates, and a withdrawal it carries must take its row off
         // screen now rather than when the tail arrives.
-        const heldDelivery = seatedAux.messageDelivery ?? null;
+        const heldDelivery = latestMessageDelivery(
+          get().messageDelivery,
+          seatedAux.messageDelivery,
+        );
         noteMessageDelivery(heldDelivery);
         set((state) => ({
           ...aux,
@@ -10347,9 +12819,217 @@ export function createChatSessionStoreWithNotificationDependencies(
           tailMessageIds: new Set(
             frame.snapshot.tail.messages.map((message) => message.messageId),
           ),
+          flushPendingDeltas: "after",
         },
       );
+      // Any deltas retained across deferral for rows not covered by the seat
+      // (or for a live unmaterialized turn whose `activeTurn` just published)
+      // now fold against the published window and active turn.
+      flushBlockDeltas();
     };
+
+    const evictAroundReader = (seated: TranscriptWindow): TranscriptWindow =>
+      evictTranscriptWindowToBudget(
+        seated,
+        TRANSCRIPT_WINDOW_MAX_BYTES,
+        // What the reader is looking at is never evicted - see the
+        // function's own doc for the oversized-row re-fetch loop this
+        // forecloses.
+        visibleTranscriptRange,
+        // And the row a pending question lives on, which is re-planned with
+        // no viewport to scroll away from and would loop hardest of all.
+        requiredHydrationOrdinalsOf(get()).protectedOrdinals,
+      );
+
+    const publishSeatedRange = (window: TranscriptWindow): void => {
+      // Rides the same `set` as the rows it describes, so no consumer can
+      // observe the rows without the fact that a range delivered them.
+      const hydrated = {
+        transcriptHydrationSequence: get().transcriptHydrationSequence + 1,
+      };
+      const deferred = deferredWindowedSnapshot;
+      if (deferred === null) {
+        publishWindowedTranscript(window, hydrated);
+        return;
+      }
+      // The tail this response was asked for may have arrived. The fold
+      // publishes `messages`/`events` itself - with the window riding the
+      // same `set` - so it replaces the steady-state publish above.
+      applyOrDeferWindowedSnapshot(
+        deferred,
+        window,
+        deferredWindowedSnapshotProof,
+        { transcriptWindow: window, ...hydrated },
+      );
+      commitChatWindowBudget(window);
+    };
+
+    const heldAnswerLogFields = (answer: HeldRangeAnswer) => ({
+      ...rangeAnswerLogFields(answer.range),
+      awaited: answer.awaited,
+      reason: answer.reason,
+      sendToAnswerMs: answer.sendToAnswerMs,
+    });
+
+    const holdRangeAnswer = (answer: HeldRangeAnswer): void => {
+      appLogger.info(
+        "[transcript] held a range answer until the index is complete",
+        heldAnswerLogFields(answer),
+      );
+      retiredReads.hold(answer);
+    };
+
+    const indexIsComplete = (): boolean => {
+      const { skeletonComplete, invalidated } = get().transcriptWindow;
+      return skeletonComplete && !invalidated;
+    };
+
+    /**
+     * Seat the rows of an answer that the complete index proves current.
+     *
+     * Nothing the request recorded is used: its ordinals and its age belong to
+     * an index that was replaced.
+     */
+    const seatProvenRows = (answer: HeldRangeAnswer): void => {
+      const { part, seated, writing } = provenRangePart(
+        get().transcriptWindow,
+        answer.range,
+        writingTurnId(),
+      );
+      if (part === null) {
+        appLogger.warn("[transcript] discarded a range answer as stale", {
+          ...heldAnswerLogFields(answer),
+          seated,
+          writing,
+        });
+        return;
+      }
+      appLogger.info("[transcript] kept the current part of a range answer", {
+        ...rangeAnswerLogFields(part),
+        served: answer.range.rowIds.length,
+        reason: answer.reason,
+        sendToAnswerMs: answer.sendToAnswerMs,
+        seated,
+        writing,
+      });
+      const window = evictAroundReader(
+        seatRangeAnswer(part, undefined, undefined, new Set()),
+      );
+      waitingTriggers.observe(part.messages, false);
+      publishSeatedRange(window);
+    };
+
+    /**
+     * What becomes of an answer its request cannot vouch for. The rows that are
+     * not seated stay unhydrated, so the caller's re-plan asks for them again:
+     * a discarded row costs a round trip, a seated stale one never corrects
+     * itself.
+     */
+    const settleUnseatedAnswer = (answer: HeldRangeAnswer): void => {
+      if (isRowVerdict(answer.reason)) {
+        appLogger.warn(
+          "[transcript] discarded a range answer as stale",
+          heldAnswerLogFields(answer),
+        );
+        keepServedRecords(answer.range);
+      } else if (indexIsComplete()) {
+        keepServedRecords(answer.range);
+        seatProvenRows(answer);
+      } else {
+        holdRangeAnswer(answer);
+        keepServedRecords(answer.range);
+      }
+    };
+
+    /**
+     * Runs wherever the index can become complete, so an answer seats the same
+     * rows whether it lands before, during or after a rebuild.
+     */
+    const seatHeldAnswers = (): void => {
+      if (!indexIsComplete()) return;
+      const answers = retiredReads.takeHeld();
+      if (answers.length === 0) return;
+      for (const answer of answers) seatProvenRows(answer);
+      settleRangeRecordCache(
+        rangeRecordCache.settle(get().transcriptWindow.records),
+      );
+    };
+
+    function setTriggerAccess(allowed: boolean): void {
+      triggerMayAct = allowed;
+      if (!allowed) waitingTriggers.clear();
+    }
+
+    function noteTriggerSnapshot(
+      snapshot: ChatWindowedSnapshotFrame["snapshot"],
+      epoch: number,
+      accepted: boolean,
+    ): void {
+      if (epoch !== connectionEpoch) return;
+      const { chat, access } = snapshot;
+      const owner =
+        chat.id === options.chatId &&
+        chat.hostId === servingHostId &&
+        chat.userId === access.ownerUserId
+          ? access.ownerUserId
+          : null;
+      const allowed = access.canAct && triggerGrant(get());
+      if (accepted) {
+        setTriggerAccess(allowed);
+        // A previously observed proposal can settle while its editor is away.
+        const trackRows =
+          snapshot.chatRole?.kind === "bot" ||
+          waitingTriggers.hasObservedProposals;
+        waitingTriggers.accept(owner, trackRows ? snapshot.tail.messages : []);
+      } else if (
+        !allowed &&
+        owner !== null &&
+        owner === waitingTriggers.ownerUserId
+      ) {
+        // Index revisions order the transcript only. The host can publish
+        // a denial here without sending another access change.
+        setTriggerAccess(false);
+      }
+    }
+
+    /** What the cards' controllers take from a snapshot the store holds. */
+    function noteCardSnapshot(
+      snapshot: ChatWindowedSnapshotFrame["snapshot"],
+      epoch: number,
+      accepted: boolean,
+    ): void {
+      noteTriggerSnapshot(snapshot, epoch, accepted);
+      if (accepted) {
+        savedSecrets.snapshot(snapshot.environmentSecretsUsable ?? null);
+      }
+    }
+
+    /** Whether the ack was a card controller's, which reports it itself. */
+    function acknowledgedByCard(frame: ChatActionAckFrame): boolean {
+      if (frame.action === "dismissWaitingTrigger") {
+        waitingTriggers.acknowledge(
+          frame.clientActionId,
+          frame.status === "accepted",
+          frame.code,
+        );
+        return true;
+      }
+      if (!savedSecrets.acknowledge(frame)) return false;
+      // The host sends a refusal's words again, as a notice of its own.
+      if (frame.status === "rejected") {
+        suppressNoticeAfterDispatch(frame.clientActionId);
+      }
+      return true;
+    }
+
+    function noteTriggerCompletion(event: OpenRuntimeEvent): void {
+      if (
+        event.type === "tool_call.completed" &&
+        event.deferredTriggerProposal?.state === "waiting"
+      ) {
+        waitingTriggers.completed(event.blockId);
+      }
+    }
 
     function noteAcceptedWindowedSnapshot(
       snapshot: ChatWindowedSnapshotFrame["snapshot"],
@@ -10387,9 +13067,14 @@ export function createChatSessionStoreWithNotificationDependencies(
         applyAuthoritativeSnapshot(
           frame,
           // The host's answer to a person's write lands with the transcript.
-          { personWrite: personWriteOf(frame.snapshot) },
+          {
+            personWrite: personWriteOf(frame.snapshot),
+            ...accessPublicationFromSnapshot(frame.snapshot),
+            ...nextSnapshotHistory(frame.snapshot),
+            codexGoal: frame.snapshot.codexGoal ?? null,
+          },
           latestAssistantAuthFailureTurnKey(frame.snapshot.chat.messages),
-          { proof, tailMessageIds: null },
+          { proof, tailMessageIds: null, flushPendingDeltas: "before" },
         );
         commitLegacyTranscriptBudget();
         return;
@@ -10419,6 +13104,7 @@ export function createChatSessionStoreWithNotificationDependencies(
       // The window itself is going: whatever body was seated in it is not
       // there to repair any more.
       forgetCatchUpBudget();
+      clearUnconfirmedColdWrites();
       clearResnapshotRequestTimer();
       forgetDeferredWindowedSnapshot();
       // The buffer belongs to the windowed line too. Left behind, the flag
@@ -10437,6 +13123,9 @@ export function createChatSessionStoreWithNotificationDependencies(
         frame,
         {
           personWrite: personWriteOf(frame.snapshot),
+          ...accessPublicationFromSnapshot(frame.snapshot),
+          ...nextSnapshotHistory(frame.snapshot),
+          codexGoal: frame.snapshot.codexGoal ?? null,
           transcriptWindow: emptyTranscriptWindow(),
           transcriptDerived: null,
           // The rest of the windowed line's aux state, back to its initial
@@ -10449,10 +13138,10 @@ export function createChatSessionStoreWithNotificationDependencies(
           coldRewrittenMessageIds: EMPTY_COLD_REWRITTEN_IDS,
           jumpTargetOrdinal: null,
           findReadOrdinal: null,
-          // `heldReadOrdinals` stays: each hold belongs to the surface still
-          // showing its row and ends only by that surface's release, so a
-          // re-upgrade keeps the row held and no earlier release can take
-          // a later hold of the same ordinal.
+          // `heldReadOrdinals` and `readerHeldOrdinals` stay: each hold belongs
+          // to the surface still showing its row and ends only by that
+          // surface's release, so a re-upgrade keeps the row held and no
+          // earlier release can take a later hold of the same ordinal.
           accumulatedFileChangeSummaries: [],
           accumulatedSummaryGenerationSeated: false,
           accumulatedSummaryAssemblyStarted: false,
@@ -10460,7 +13149,7 @@ export function createChatSessionStoreWithNotificationDependencies(
         // A downgrade frame is a LEGACY snapshot - full records - so the
         // scan is again the whole-transcript answer.
         latestAssistantAuthFailureTurnKey(frame.snapshot.chat.messages),
-        { proof, tailMessageIds: null },
+        { proof, tailMessageIds: null, flushPendingDeltas: "before" },
       );
       commitLegacyTranscriptBudget();
     };
@@ -10619,7 +13308,7 @@ export function createChatSessionStoreWithNotificationDependencies(
      * and the view restores the prompt without it.
      */
     const noteMessageDelivery = (
-      delivery: ChatMessageDeliveryV142 | null,
+      delivery: ChatMessageDeliveryV169 | null,
     ): void => {
       if (delivery === null) return;
       const phase = delivery.state.phase;
@@ -10675,7 +13364,11 @@ export function createChatSessionStoreWithNotificationDependencies(
             !(
               desktopLandingSends() &&
               action.restore?.draftDeliveries !== undefined
-            ) && !messageDeliveryNames(delivery, action.messageId),
+            ) &&
+            !messageDeliveryNames(delivery, action.messageId) &&
+            // A pressed Retry: the chat still holds its "Not sent" copy.
+            (action.messageId === null ||
+              readUnsentMessage(action.messageId) === null),
         ),
         // No `deliveredLastCopyActionIds` filter here, and it would now be
         // actively wrong. Delivery deletes the entry for a TEXT-ONLY prompt,
@@ -10735,6 +13428,7 @@ export function createChatSessionStoreWithNotificationDependencies(
         const recovery = {
           draftId: chatRecoveryDraftId(source.clientActionId),
           settings: null,
+          workspace: null,
           ...(source.mainDisplaced !== true || chatDraftScope === null
             ? {}
             : {
@@ -10887,6 +13581,9 @@ export function createChatSessionStoreWithNotificationDependencies(
      * action settles.
      */
     const stickySweptByAction = new Map<string, RemovedWorktreeRefs>();
+    retireSweptEvidence = (clientActionId) => {
+      stickySweptByAction.delete(clientActionId);
+    };
 
     /** Fold whatever the host ledger currently says about `intent` into the record. */
     const observeSweptForAction = (
@@ -11074,10 +13771,9 @@ export function createChatSessionStoreWithNotificationDependencies(
       const state = get();
       if (!Object.hasOwn(state.hashOnlyRecoveries, recovery.clientActionId))
         return;
-      const alreadyRecorded = messageDeliveryNames(
-        state.messageDelivery,
-        recovery.messageId,
-      );
+      const alreadyRecorded =
+        messageDeliveryNames(state.messageDelivery, recovery.messageId) ||
+        keepUnsentRecovery(recovery, reason);
       const mainDisplaced =
         !alreadyRecorded &&
         recovery.restore.draftDeliveries !== undefined &&
@@ -11136,7 +13832,7 @@ export function createChatSessionStoreWithNotificationDependencies(
           ),
         };
         // The host's delivery view names this message, so the host has it and
-        // the view is its one restorer: handing it back here or stating it
+        // the view is its one restorer, or the chat keeps it as "Not sent": handing it back here or stating it
         // would be a second copy. Only the recovery's own presentation goes.
         if (
           alreadyRecorded ||
@@ -11315,7 +14011,10 @@ export function createChatSessionStoreWithNotificationDependencies(
         get,
         frame,
         retriesActionId: recovery.clientActionId,
-        dispatchIsCurrent: () => draftWriteStillCurrent(recovery.lifetime),
+        // The rejection settled the original action. The retry needs a grant
+        // from the connection that would send it.
+        requiresConnectionGrant: true,
+        transportIsCurrent: () => draftWriteStillCurrent(recovery.lifetime),
         pending: {
           clientActionId,
           action: "send",
@@ -11352,6 +14051,7 @@ export function createChatSessionStoreWithNotificationDependencies(
           // The marker that makes this the LAST attempt: a second refusal of
           // this record surfaces instead of retrying again.
           hashOnlyRetry: true,
+          ...(recovery.resent === true ? { resent: true } : {}),
           wireContent: content,
           createdAt: recovery.sentAt,
         },
@@ -11577,6 +14277,7 @@ export function createChatSessionStoreWithNotificationDependencies(
         ) ?? null;
       const recovery: HashOnlyRecoveryState = {
         ...retry,
+        ...(rejectedPending.resent === true ? { resent: true } : {}),
         pendingUserMessage: echo,
         hadOptimisticQueueRow: get().queue.items.some(
           (item) =>
@@ -11616,9 +14317,32 @@ export function createChatSessionStoreWithNotificationDependencies(
     const recoverOrRefuseTakenSend = (
       frame: ChatActionAckFrame,
       pending: PendingChatAction | null,
-    ): "retrying" | "displaced" | "ordinary" => {
+    ): "retrying" | "displaced" | "unsent" | "ordinary" => {
       if (pending === null) return "ordinary";
       if (beginHashOnlyRecovery(frame, pending)) return "retrying";
+      if (
+        pending.messageId !== null &&
+        messageDeliveryNames(get().messageDelivery, pending.messageId)
+      )
+        dropUnsentMessages([pending.messageId]);
+      if (staysUnsent(pending, get().messageDelivery)) {
+        keepUnsentSend(
+          pending,
+          rejectionReasonText(
+            frame.code,
+            isEvictedChatRefusal(frame.code)
+              ? EVICTED_SEND_FAILED_MESSAGE
+              : (frame.reason ?? null),
+            "The message was not accepted.",
+          ),
+        );
+        // The message keeps its folders; the composer's next one must not run
+        // in them.
+        releaseStagingRevisionFor(frame.clientActionId);
+        // The row says it; the host's own notice for it would say it again.
+        suppressNoticeAfterDispatch(frame.clientActionId);
+        return "unsent";
+      }
       if (
         pending.action === "send" &&
         pending.messageId !== null &&
@@ -11773,10 +14497,19 @@ export function createChatSessionStoreWithNotificationDependencies(
       return false;
     }
 
-    function poolSnapshotProof(accepted: boolean): Partial<ChatSessionState> {
-      return accepted && poolSessionId !== null
-        ? { poolSnapshotSubscriptionId: `${poolSessionId}:${connectionEpoch}` }
-        : {};
+    function acceptedWindowedSnapshotState(
+      snapshot: ChatWindowedSnapshotFrame["snapshot"],
+      accepted: boolean,
+    ): Partial<ChatSessionState> {
+      if (!accepted) return {};
+      return {
+        codexGoal: snapshot.codexGoal ?? null,
+        ...(poolSessionId !== null
+          ? {
+              poolSnapshotSubscriptionId: `${poolSessionId}:${connectionEpoch}`,
+            }
+          : {}),
+      };
     }
 
     /**
@@ -11854,12 +14587,89 @@ export function createChatSessionStoreWithNotificationDependencies(
         if (disposed || !matchesChat(options, frame.epicId, frame.chatId)) {
           return;
         }
-        set({
-          personWrite: {
-            chatKind: frame.chatKind,
-            refusal: frame.personWriteRefusal,
-          },
-        });
+        const nextPersonWrite: ChatPersonWriteAnswer = {
+          chatKind: frame.chatKind,
+          refusal: frame.personWriteRefusal,
+        };
+        const current = get();
+        if (
+          streamClient?.accessPublicationProtocolSupported?.() === false &&
+          current.accessVerdictEpoch === connectionEpoch &&
+          current.access !== null
+        ) {
+          const derived = derivePreV163AccessPublication({
+            servingHostId,
+            access: current.access,
+            personWrite: nextPersonWrite,
+          });
+          set({
+            personWrite: nextPersonWrite,
+            ...derived,
+            subscriberMayAct: subscriberMayActAfterSnapshot(
+              derived.accessVerdict,
+              current.access.canAct,
+              current.subscriberMayAct,
+            ),
+          });
+          return;
+        }
+        set({ personWrite: nextPersonWrite });
+      },
+      onAccessPublicationChanged: (frame) => {
+        if (disposed || !matchesChat(options, frame.epicId, frame.chatId)) {
+          return;
+        }
+        // Before the new connection's snapshot, only a refusal applies: a
+        // removed access wins at once, and a grant waits for the snapshot.
+        const current = get();
+        if (
+          current.accessVerdictEpoch !== connectionEpoch &&
+          (current.accessVerdictEpoch === null ||
+            frame.accessVerdict.kind !== "refused")
+        ) {
+          return;
+        }
+        set((state) => ({
+          chatRole: frame.chatRole,
+          accessVerdict: frame.accessVerdict,
+          publication: frame.publication,
+          // The frame carries no `access`: an `unavailable` verdict here
+          // leaves the last answer as it was.
+          subscriberMayAct: ownerControlAnswer(
+            frame.accessVerdict,
+            state.subscriberMayAct,
+          ),
+        }));
+        setTriggerAccess(triggerGrant(get()));
+        waitingTriggers.refresh();
+      },
+      onChatHistoryChanged: (frame) => {
+        if (disposed || !matchesChat(options, frame.epicId, frame.chatId)) {
+          return;
+        }
+        const current = get().history;
+        if (
+          historyConnectionEpoch === connectionEpoch &&
+          current !== null &&
+          frame.history.revision < current.revision
+        ) {
+          return;
+        }
+        historyConnectionEpoch = connectionEpoch;
+        set((state) => ({
+          history: frame.history,
+          retryingHistoryFromRevision:
+            state.retryingHistoryFromRevision !== null &&
+            frame.history.revision > state.retryingHistoryFromRevision
+              ? null
+              : state.retryingHistoryFromRevision,
+        }));
+      },
+      onCodexGoalChanged: (frame) => {
+        if (disposed || !matchesChat(options, frame.epicId, frame.chatId)) {
+          return;
+        }
+        set({ codexGoal: frame.codexGoal });
       },
       onPortForwardsChanged: (frame) => {
         if (disposed || !matchesChat(options, frame.epicId, frame.chatId)) {
@@ -11906,6 +14716,7 @@ export function createChatSessionStoreWithNotificationDependencies(
       // settles on that peer's minor and the legacy handlers above serve the
       // session instead.
       onWindowedSnapshot: (frame) => {
+        const snapshotConnectionEpoch = connectionEpoch;
         if (disposed || !matchesChat(options, frame.epicId, frame.chatId)) {
           return;
         }
@@ -11940,10 +14751,12 @@ export function createChatSessionStoreWithNotificationDependencies(
         // one resnapshot per approval or queue change while the real answer
         // is still streaming.
         //
-        // Before the fold, exactly as the legacy path flushes: a queued delta
-        // applied after an authoritative snapshot would re-add a block the
-        // snapshot already carries.
-        flushBlockDeltas();
+        // Before the fold: reconcile buffered deltas against the incoming tail
+        // so matching held rows fold first, cold rows seated by this tail do
+        // not replay covered deltas, and deferred writes for another turn never
+        // mutate an older published turn. Skip a same-epoch straggler whose
+        // transcript tail `seatWindowedSnapshot` will refuse.
+        drainBufferedDeltasBeforeWindowedSnapshot(frame.snapshot);
         // Budgeted here as well as in `onRange`, because seating a tail is the
         // OTHER way this window grows: `insertSpan` has exactly two callers
         // (`applyWindowedSnapshot` and `applyRangeResponse`) and leaving one
@@ -11970,7 +14783,7 @@ export function createChatSessionStoreWithNotificationDependencies(
           frame.snapshot,
           snapshotAccepted,
         );
-        const window = evictTranscriptWindowToBudget(
+        let window = evictTranscriptWindowToBudget(
           seated,
           TRANSCRIPT_WINDOW_MAX_BYTES,
           visibleTranscriptRange,
@@ -11985,6 +14798,7 @@ export function createChatSessionStoreWithNotificationDependencies(
               frame.snapshot.pendingInterviews,
             ),
             ...get().heldReadOrdinals,
+            ...get().readerHeldOrdinals,
           ],
         );
         // NOW the boundary decision, with the applied window in hand - the
@@ -12004,16 +14818,16 @@ export function createChatSessionStoreWithNotificationDependencies(
         // turn - the starvation the old same-epoch protection existed for.
         //
         // At a boundary the ledger SUBSUMES rather than merely clears. Every
-        // open range entry is replaced at once - a pre-boundary-framed answer
-        // must never seat, because the host slices at answer time and a
-        // pre-boundary answer is indistinguishable from a post-boundary slice
-        // of current state - and a rebuild announcement opens the
-        // skeleton-completion entry that carries the subsumed obligations to
-        // a guaranteed-within-budget close, after which the planner (which is
+        // open range entry is replaced at once - its ordinals and its age say
+        // nothing in the rebuilt index, so its answer seats only the rows
+        // whose bodies that index describes (`provenRangePart`) - and a
+        // rebuild announcement opens the skeleton-completion entry that
+        // carries the subsumed obligations to a
+        // guaranteed-within-budget close, after which the planner (which is
         // never gated on the open entry) re-derives every remaining gap from
         // the fresh skeleton. The lineage evidence the image tiebreak reads
-        // is invalidated on the same edge and is safe for the same reason:
-        // nothing framed before the boundary can seat after it.
+        // is invalidated on the same edge. A row seated from an answer framed
+        // before the boundary needs none: its digest covers its images.
         const rebased = window.epoch !== epochBeforeSnapshot;
         // Gated on the fold ACCEPTING the frame, not only on what the frame
         // claims: a refused straggler leaves the window unchanged, and if
@@ -12040,8 +14854,16 @@ export function createChatSessionStoreWithNotificationDependencies(
           // current, and carrying an exhausted budget across would deny the
           // next episode the rounds it is entitled to.
           forgetCatchUpBudget();
+          invalidateUnconfirmedColdOrdinals();
           imageWitnesses.invalidateAll();
+          clearBufferedDeltasForSnapshotBoundary(rebased, window);
         }
+        window = reconcileUnconfirmedColdSnapshotWrites({
+          window,
+          snapshot: frame.snapshot,
+          snapshotAccepted,
+          rebased,
+        });
         if (window.skeletonComplete) {
           recovery.skeletonCompleted(window.epoch);
         }
@@ -12078,11 +14900,17 @@ export function createChatSessionStoreWithNotificationDependencies(
           // The chat's own host's answer to a person's write lands with the
           // transcript it was stated beside, in the same notification.
           personWrite: personWriteOf(frame.snapshot),
-          ...poolSnapshotProof(snapshotAccepted),
+          ...accessPublicationFromSnapshot(frame.snapshot),
+          ...nextSnapshotHistory(frame.snapshot),
+          ...acceptedWindowedSnapshotState(frame.snapshot, snapshotAccepted),
           transcriptDerived: frame.snapshot.derived,
           // Seated at arrival on both paths: a card reads its block from the
           // transcript, so an entry ahead of its row draws nothing.
           pendingRequests: frame.snapshot.pendingRequests,
+          settledRequests: withSettledRequests(
+            get().settledRequests,
+            frame.snapshot.pendingRequests,
+          ),
           accumulatedFileChangeCount: frame.snapshot.accumulatedFileChangeCount,
           // A rebase replaces the coordinate space, so a pending "this row was
           // rewritten while cold" note is about rows that no longer exist under
@@ -12108,6 +14936,11 @@ export function createChatSessionStoreWithNotificationDependencies(
           // would empty the panel on the next approval and leave it empty, with
           // the header still counting the files it can no longer list.
         });
+        noteCardSnapshot(
+          frame.snapshot,
+          snapshotConnectionEpoch,
+          snapshotAccepted,
+        );
         commitChatWindowBudget(window);
         // An aux-only re-broadcast - a queue change, an approval - clears the
         // resnapshot latch and `invalidated` while sending no chunks at all
@@ -12130,6 +14963,7 @@ export function createChatSessionStoreWithNotificationDependencies(
           // the new coordinate space with no watchdog at all.
           restartDeadline: frame.snapshot.indexRevision === null || rebased,
         });
+        seatHeldAnswers();
         requestPlannedHydration();
       },
       onSkeletonChunk: (frame) => {
@@ -12187,6 +15021,7 @@ export function createChatSessionStoreWithNotificationDependencies(
           readCompleteness: true,
           restartDeadline: true,
         });
+        seatHeldAnswers();
         requestPlannedHydration();
       },
       onIndexChanged: (frame) => {
@@ -12229,19 +15064,6 @@ export function createChatSessionStoreWithNotificationDependencies(
         // the gap. That puts a trailing body on screen for a round trip rather
         // than no body for the whole turn.
         //
-        // The holds scan is gated on there being an outstanding request at
-        // all, so it never runs on the bare per-token path.
-        const streamingEcho = isActiveTurnStreamingEcho(
-          frame.changes,
-          activeTurnId,
-        );
-        const echoWhileUnheld =
-          streamingEcho &&
-          recovery.hasOpenRanges() &&
-          !holdsActiveTurnAssistantMessage(
-            get().transcriptWindow,
-            activeTurnId,
-          );
         // Folded FIRST, but not published yet - the two orderings this has to
         // satisfy pull in opposite directions and this is what satisfies both.
         //
@@ -12268,9 +15090,23 @@ export function createChatSessionStoreWithNotificationDependencies(
           changes: frame.changes,
           activeTurnId,
         });
-        if (window !== beforeFold && !streamingEcho)
-          supersedeInFlightHydration(frame, window);
-        if (streamingEcho && window !== beforeFold && activeTurnId !== null) {
+        const rewritten =
+          bodyInvalidatingOrdinals(frame.changes) === "all"
+            ? null
+            : classifyRewrittenRows(window, frame.changes, activeTurnId);
+        if (window !== beforeFold)
+          supersedeRewrittenRows(frame.epoch, rewritten, window);
+        if (
+          window !== beforeFold &&
+          activeTurnId !== null &&
+          rewritten !== null &&
+          rewritten.echoed.length > 0
+        ) {
+          // The holds scan is gated on there being an outstanding request at
+          // all, so it never runs on the bare per-token path.
+          const echoWhileUnheld =
+            recovery.hasOpenRanges() &&
+            !holdsActiveTurnAssistantMessage(beforeFold, activeTurnId);
           // Same acceptance gate as the supersede: a frame the window rejected
           // reports no write. An accepted one reports a write the host made,
           // and every write moves the mark whether or not this client had a
@@ -12281,7 +15117,7 @@ export function createChatSessionStoreWithNotificationDependencies(
             const revised = updatedPositionalBodyOrdinals(
               beforeFold,
               window,
-              bodyInvalidatingOrdinals(frame.changes),
+              rewritten.echoed,
             );
             if (revised.length > 0) {
               recovery.observeIndexedBodies(window.skeleton, revised);
@@ -12294,6 +15130,7 @@ export function createChatSessionStoreWithNotificationDependencies(
         }
         setObservedInterviewEpoch(window.epoch);
         publishWindowedTranscript(window, null);
+        seatHeldAnswers();
         // Covers the `reindexed` case too: `requestPlannedHydration` sends a
         // `resnapshot` rather than a range when the window is invalidated.
         requestPlannedHydration();
@@ -12317,7 +15154,7 @@ export function createChatSessionStoreWithNotificationDependencies(
               ? inFlightHydrationRequest
               : null;
           // Retire the mark even when the answer is stale or refused by the fold.
-          const { reason, sentUnderMark, sendToAnswerMs } =
+          const { reason, current, sentUnderMark, sendToAnswerMs } =
             retireRangeAnswerMark(frame.range);
           // This request is answered: it can neither be superseded nor seat
           // anything again, whichever way the staleness check just went.
@@ -12337,16 +15174,19 @@ export function createChatSessionStoreWithNotificationDependencies(
           // outstanding replaces the slot, so the first answer back is already
           // one this store has moved on from.
           if (tracked !== null) clearInFlightHydration();
-          if (reason !== null) {
+          if (current !== frame.range) {
+            noteStaleRange(frame.range);
             retainDiscardedInterviewProgress(
               frame.range,
               answered,
               sentUnderMark,
             );
+          }
+          if (current === null) {
             reconsiderPassiveRead(answered);
             retireObservedTurnWrites();
-            appLogger.warn("[transcript] discarded a range answer as stale", {
-              ...rangeAnswerLogFields(frame.range),
+            settleUnseatedAnswer({
+              range: frame.range,
               // Whether the dedup slot still named this request. `false` is the
               // late-answer shape (the timeout re-asked, or a re-plan replaced
               // it); `true` is an answer superseded by an index change while it
@@ -12355,75 +15195,66 @@ export function createChatSessionStoreWithNotificationDependencies(
               reason,
               sendToAnswerMs,
             });
-            keepServedRecords(frame.range);
-            // Seat nothing. The ordinals stay unhydrated, so the re-plan below
-            // asks for them again - which is the whole point: a discarded
-            // response costs a round trip, a seated stale one costs a row that
-            // never corrects itself.
             requestPlannedHydration();
             return;
           }
           const beforeClock = get().transcriptWindow.clock;
           const unconfirmedInterviewRows = new Set<number>();
-          const seated = seatRangeAnswer(
-            frame.range,
-            answered,
+          if (current !== frame.range) {
+            appLogger.info(
+              "[transcript] kept the current part of a range answer",
+              {
+                ...rangeAnswerLogFields(current),
+                served: frame.range.rowIds.length,
+                reason,
+                sendToAnswerMs,
+              },
+            );
+          }
+          const seated = seatAroundJoinedRewrites(
+            current,
             sentUnderMark,
-            unconfirmedInterviewRows,
+            (range) =>
+              seatRangeAnswer(
+                range,
+                answered,
+                sentUnderMark,
+                unconfirmedInterviewRows,
+              ),
           );
+          // The missed reindex this answer betrays is asked for by the void it
+          // caused. The index that comes back can still prove its rows.
+          if (frame.range.epoch > seated.epoch)
+            holdRangeAnswer({
+              range: frame.range,
+              awaited: tracked !== null,
+              reason: "newer-index",
+              sendToAnswerMs,
+            });
           setObservedInterviewEpoch(seated.epoch);
-          settlePassiveFollowReply({
-            request: answered,
-            response: frame.range,
-            window: seated,
-            sentUnderMark: sentUnderMark?.body,
-            unconfirmedInterviewRows,
-          });
+          // A passive read vouches for the row it started from.
+          if (current.fromOrdinal === frame.range.fromOrdinal) {
+            settlePassiveFollowReply({
+              request: answered,
+              response: current,
+              window: seated,
+              sentUnderMark: sentUnderMark?.body,
+              unconfirmedInterviewRows,
+            });
+          } else {
+            reconsiderPassiveRead(answered);
+          }
           rememberSeatedInterviewProgress(
-            frame.range,
+            current,
             seated,
             beforeClock,
             undefined,
           );
           retireObservedTurnWrites();
-          const window = evictTranscriptWindowToBudget(
-            seated,
-            TRANSCRIPT_WINDOW_MAX_BYTES,
-            // What the reader is looking at is never evicted - see the
-            // function's own doc for the oversized-row re-fetch loop this
-            // forecloses.
-            visibleTranscriptRange,
-            // And the row a pending question lives on, which is re-planned with
-            // no viewport to scroll away from and would loop hardest of all.
-            requiredHydrationOrdinalsOf(get()).all,
-          );
+          const window = evictAroundReader(seated);
+          waitingTriggers.observe(current.messages, false);
           rememberRangePrefix(frame.range, window);
-          // Rides the same `set` as the rows it describes, so no consumer can
-          // observe the rows without the fact that a range delivered them.
-          const hydrated = {
-            transcriptHydrationSequence: get().transcriptHydrationSequence + 1,
-          };
-          const deferred = deferredWindowedSnapshot;
-          if (deferred === null) {
-            publishWindowedTranscript(window, hydrated);
-          } else {
-            // The tail this response was asked for may have arrived. The fold
-            // publishes `messages`/`events` itself - with the window riding the
-            // same `set` - so it replaces the steady-state publish above.
-            applyOrDeferWindowedSnapshot(
-              deferred,
-              window,
-              deferredWindowedSnapshotProof,
-              { transcriptWindow: window, ...hydrated },
-            );
-            // Whatever arrived while the snapshot was held. Only once it is
-            // actually seated - `applyOrDeferWindowedSnapshot` can defer AGAIN if
-            // this response was not the tail it was waiting for, and flushing
-            // then would fold the deltas into the same empty state the hold
-            // exists to keep them out of.
-            if (deferredWindowedSnapshot === null) flushBlockDeltas();
-            commitChatWindowBudget(window);
-          }
+          publishSeatedRange(window);
           keepServedRecords(frame.range);
           requestPlannedHydration();
         } finally {
@@ -12641,6 +15472,7 @@ export function createChatSessionStoreWithNotificationDependencies(
         if (disposed || !matchesChat(options, frame.epicId, frame.chatId)) {
           return;
         }
+        if (acknowledgedByCard(frame)) return;
         noteSendAck(
           pendingActionForId(get().pendingActions, frame.clientActionId),
           frame.status,
@@ -12701,10 +15533,7 @@ export function createChatSessionStoreWithNotificationDependencies(
         if (
           rejectedPending !== null &&
           rejectionOwnsSlot &&
-          !restorationSlotHeldByOther(
-            get().failedSendRestoration,
-            rejectedPending.clientActionId,
-          )
+          rejectionReturnsPick(frame, rejectedPending, get())
         ) {
           // Third re-stage site. Same rule as the two reconcile paths: capture
           // only what the hand-back actually left, so a later displacement can
@@ -12951,6 +15780,7 @@ export function createChatSessionStoreWithNotificationDependencies(
                 ),
                 frame,
                 account: rejectionAccountForFrame,
+                keptUnsent: refusal === "unsent",
               }),
               lineBreakNotices,
             ),
@@ -12984,6 +15814,7 @@ export function createChatSessionStoreWithNotificationDependencies(
           frame.message.messageId,
           true,
         );
+        dropUnsentMessages([frame.message.messageId]);
         flushBlockDeltas();
         set((state) => {
           const pendingUserMessages = state.pendingUserMessages.filter(
@@ -13053,6 +15884,11 @@ export function createChatSessionStoreWithNotificationDependencies(
       },
       onMessageDeliveryChanged: (frame) => {
         if (disposed || !matchesChat(options, frame.epicId, frame.chatId))
+          return;
+        if (
+          latestMessageDelivery(get().messageDelivery, frame.delivery) !==
+          frame.delivery
+        )
           return;
         noteMessageDelivery(frame.delivery);
         set((state) => ({
@@ -13393,11 +16229,16 @@ export function createChatSessionStoreWithNotificationDependencies(
             frame.activeTurn,
           )?.estimate,
         }));
+        if (upcomingReadTimer !== null && writingTurnId() !== null) {
+          clearUpcomingRead();
+          if (windowedLine) requestPlannedHydration();
+        }
       },
       onBlockDelta: (frame) => {
         if (disposed || !matchesChat(options, frame.epicId, frame.chatId)) {
           return;
         }
+        noteTriggerCompletion(frame.event);
         // The chat stream is the only source that can prove a success happened
         // after a renderer-local transport failure. Notification-feed rows
         // arrive on an independent replicated stream, so their arrival order
@@ -13459,8 +16300,18 @@ export function createChatSessionStoreWithNotificationDependencies(
           const window = recordTurnWrite(writingTurn, false, before);
           if (window !== before) publishWindowedTranscript(window, null);
           withholdWrittenTurnUnavailableProof(writingTurn);
+        } else if (frame.event.type !== "usage.updated") {
+          // Advance only `bodyWriteMark` (never `activeTurnWriteMark`) so
+          // non-active content writes (detached subagent terminals, image
+          // resolutions, late turn terminals) cannot be mistaken as predating
+          // an already in-flight range without disturbing an unrelated turn.
+          bodyWriteMark += 1;
         }
-        bufferedDeltas.push(frame.event);
+        bufferedDeltas.push({
+          event: frame.event,
+          turnId: writingTurn,
+          writeMark: bodyWriteMark,
+        });
         lease.requestFlush();
         // The `code: "auth"` error frame is the one live push that flips the
         // re-auth banner on mid-session. The failed turn's error block also
@@ -13530,6 +16381,7 @@ export function createChatSessionStoreWithNotificationDependencies(
           }
           const next = frame.request;
           return {
+            settledRequests: withSettledRequests(state.settledRequests, [next]),
             pendingRequests: state.pendingRequests.some(
               (request) => request.id === next.id,
             )
@@ -13949,6 +16801,8 @@ export function createChatSessionStoreWithNotificationDependencies(
           // until an authoritative post-reconnect snapshot arrives.
           bumpConnectionEpoch();
         }
+        const resetHistoryRetry =
+          status === "open" ? null : { retryingHistoryFromRevision: null };
         set((state) => {
           const turn =
             status === "closed"
@@ -14013,6 +16867,12 @@ export function createChatSessionStoreWithNotificationDependencies(
               streamClient?.managedCommandsOpenOnlyProtocolSupported?.() ?? null
             );
           };
+          const resolveHistoryFactProtocolSupported = () => {
+            if (status !== "open") {
+              return state.historyFactProtocolSupported;
+            }
+            return streamClient?.historyFactProtocolSupported?.() ?? null;
+          };
           // One attempt that failed before delivering a snapshot, counted for
           // the tile's bounded loading gate (see `PreSnapshotRetryEvidence`).
           //
@@ -14025,14 +16885,13 @@ export function createChatSessionStoreWithNotificationDependencies(
           // `fatalClose`, and `open`/`connecting` are attempts still in
           // flight.
           //
-          // Only before the first snapshot: after one has landed the tile is
-          // rendering the transcript and an ordinary reconnect is not a
-          // stalled load. `retry()` clears `snapshotLoaded`, so a session the
-          // user re-dials is counted again - and it deliberately does NOT
-          // clear the streak, because the failures are evidence about the host
-          // and dropping them on a click would put the reader back on the
-          // spinner they just escaped.
+          // A close for good is the host's newer answer: what it said on the
+          // refusals before it no longer holds, their count does.
+          const fatalClose = resolveFatalClose();
           const resolvePreSnapshotRetries = () => {
+            if (fatalClose !== null && state.preSnapshotRetries !== null) {
+              return { ...state.preSnapshotRetries, code: null, reason: null };
+            }
             if (
               state.snapshotLoaded ||
               status !== "reconnecting" ||
@@ -14049,6 +16908,7 @@ export function createChatSessionStoreWithNotificationDependencies(
           };
           return {
             connectionStatus: status,
+            ...resetHistoryRetry,
             snapshotLoaded: poolBuildFailed ? false : state.snapshotLoaded,
             ...turn,
             retirementHold: status === "closed" ? null : state.retirementHold,
@@ -14057,26 +16917,17 @@ export function createChatSessionStoreWithNotificationDependencies(
               turnInProgress: state.turnInProgress,
             }),
             steerProtocolSupported: resolveSteerProtocolSupported(),
-            draftBlobBridgeSupported:
-              status === "open" &&
-              (streamClient?.draftBlobBridgeSupported() ?? false),
+            ...openConnectionProtocolFlags(status, streamClient),
             interviewDeliveryRetryProtocolSupported:
               resolveInterviewDeliveryRetryProtocolSupported(),
             autoPermissionModeProtocolSupported:
               resolveAutoPermissionModeProtocolSupported(),
-            ultracodeProtocolSupported:
-              status === "open" &&
-              streamClient?.ultracodeProtocolSupported?.() === true,
             requestsProtocolSupported: requestsSupportedOn(status),
-            queuedWorktreeIntentProtocolSupported:
-              status === "open"
-                ? (streamClient?.queuedWorktreeIntentProtocolSupported?.() ??
-                  null)
-                : null,
             queuePauseReasonProtocolSupported:
               resolveQueuePauseReasonProtocolSupported(),
             managedCommandsOpenOnly: resolveManagedCommandsOpenOnly(),
-            fatalClose: resolveFatalClose(),
+            historyFactProtocolSupported: resolveHistoryFactProtocolSupported(),
+            fatalClose,
             poolStreamHandshake: poolHandshake ?? state.poolStreamHandshake,
             poolCopyRefusal: keepsPoolCopyRefusal
               ? state.poolCopyRefusal
@@ -14087,7 +16938,7 @@ export function createChatSessionStoreWithNotificationDependencies(
         if (status === "closed") {
           advanceDeferredSnapshotAux(() => ({ retirementHold: null }));
         }
-        noteAttentionConnection(status, get);
+        noteAttentionConnection(event, get);
         if (
           isUnauthorizedClose(status, reason) &&
           options.onAuthError !== null
@@ -14144,6 +16995,24 @@ export function createChatSessionStoreWithNotificationDependencies(
         poolSessionId !== null &&
         reason?.kind === "fatalError" &&
         ADDRESS_OPEN_REFUSAL_CODES.has(reason.details.code);
+      // A fenced old host closing a migrating or already-moved tab with
+      // `CHAT_NOT_VISIBLE` is an expected handoff: the tab follows the bot to
+      // its new host silently without raising a stream-failure toast or badge.
+      const movedAwayNotVisibleClose = (reason: StreamCloseReason): boolean =>
+        reason.kind === "fatalError" &&
+        reason.details.code === "CHAT_NOT_VISIBLE" &&
+        (isChatMovingOrMovedAwayFromHost(
+          options.epicId,
+          options.chatId,
+          options.hostId,
+        ) ||
+          resolveCurrentChatOwnerHostId({
+            queryClient,
+            epicId: options.epicId,
+            chatId: options.chatId,
+            staleHostId: options.hostId,
+            ownerUserId: undefined,
+          }) !== null);
       // A sandbox a member destroyed ends its session as a revocation; the
       // chat says who destroyed it, and nothing needs attention. A refused
       // open by address closes its own tile with its own notice.
@@ -14151,12 +17020,21 @@ export function createChatSessionStoreWithNotificationDependencies(
         poolIndexCloseCode(reason) !== null ||
         endedSandboxHost(options.hostId) !== null ||
         poolExpectationClose(reason) ||
+        movedAwayNotVisibleClose(reason) ||
         (options.openedByAddress === true &&
           reason.kind === "fatalError" &&
           ADDRESS_OPEN_REFUSAL_CODES.has(reason.details.code));
-      // The set-aside card says why too (`closeExplainsItself`).
+      const refusalUnsettled = (reason: StreamCloseReason): boolean =>
+        reason.kind === "fatalError" &&
+        reason.details.code === "EPIC_ACCESS_DENIED" &&
+        !get().snapshotLoaded &&
+        options.taskRefusesAccess?.() === false;
+      // The set-aside card says why too (`closeExplainsItself`), and a chat
+      // whose refusal isn't settled still shows that it is opening.
       const closeHasOwnSurface = (reason: StreamCloseReason): boolean =>
-        fatalCloseHasOwnSurface(reason) || closeExplainsItself(reason);
+        refusalUnsettled(reason) ||
+        fatalCloseHasOwnSurface(reason) ||
+        closeExplainsItself(reason);
       const recordPoolExpectationClose = (event: ChatStreamStatus): void => {
         if (
           storeReady &&
@@ -14243,6 +17121,11 @@ export function createChatSessionStoreWithNotificationDependencies(
         onManagedCommandsChanged: guarded(callbacks.onManagedCommandsChanged),
         onHeldUpdatesChanged: guarded(callbacks.onHeldUpdatesChanged),
         onPersonWriteChanged: guarded(callbacks.onPersonWriteChanged),
+        onAccessPublicationChanged: guarded(
+          callbacks.onAccessPublicationChanged,
+        ),
+        onChatHistoryChanged: guarded(callbacks.onChatHistoryChanged),
+        onCodexGoalChanged: guarded(callbacks.onCodexGoalChanged),
         onPortForwardsChanged: guarded(callbacks.onPortForwardsChanged),
         onThinkingTokens: guarded(callbacks.onThinkingTokens),
         onRequestFrame: guarded(callbacks.onRequestFrame),
@@ -14272,6 +17155,9 @@ export function createChatSessionStoreWithNotificationDependencies(
             fatalCloseTurnId = null;
           }
         },
+        onWaitingTriggerStatus: guarded((frame) =>
+          waitingTriggers.status(frame),
+        ),
         onBlockDelta: guarded(callbacks.onBlockDelta),
         onApprovalRequested: guarded(callbacks.onApprovalRequested),
         onApprovalResolved: guarded(callbacks.onApprovalResolved),
@@ -14383,6 +17269,7 @@ export function createChatSessionStoreWithNotificationDependencies(
         interviewDeliveryRetryProtocolSupported: false,
         autoPermissionModeProtocolSupported: null,
         ultracodeProtocolSupported: false,
+        deferredTriggerProtocolSupported: false,
         requestsProtocolSupported: false,
         queuedWorktreeIntentProtocolSupported: null,
         queuePauseReasonProtocolSupported: keepTranscript
@@ -14390,6 +17277,9 @@ export function createChatSessionStoreWithNotificationDependencies(
           : null,
         managedCommandsOpenOnly: keepTranscript
           ? prior.managedCommandsOpenOnly
+          : null,
+        historyFactProtocolSupported: keepTranscript
+          ? prior.historyFactProtocolSupported
           : null,
         fatalClose: null,
         poolCopyRefusal: null,
@@ -14430,6 +17320,7 @@ export function createChatSessionStoreWithNotificationDependencies(
           queuePauseReasonProtocolSupported:
             prior.queuePauseReasonProtocolSupported,
           managedCommandsOpenOnly: prior.managedCommandsOpenOnly,
+          historyFactProtocolSupported: prior.historyFactProtocolSupported,
           poolChatIdentityMismatch: prior.poolChatIdentityMismatch,
           // No attempt began, so no later wait did either.
           preSnapshotReloadStartedAt: prior.preSnapshotReloadStartedAt,
@@ -14540,15 +17431,21 @@ export function createChatSessionStoreWithNotificationDependencies(
         !disposed &&
         get().connectionStatus === "open" &&
         streamClient?.queuedSteerRestartConfirmationSupported?.() === true,
+      steerWithOtherSettingsEndsTurn: () =>
+        !disposed &&
+        get().connectionStatus === "open" &&
+        streamClient?.steerWithOtherSettingsEndsTurn?.() === true,
       interviewDeliveryRetryProtocolSupported: false,
       // `null`, not `false` - no session has answered yet, so the catalog line
       // decides alone rather than the mode being vetoed before a handshake.
       autoPermissionModeProtocolSupported: null,
       ultracodeProtocolSupported: false,
+      deferredTriggerProtocolSupported: false,
       requestsProtocolSupported: false,
       queuedWorktreeIntentProtocolSupported: null,
       queuePauseReasonProtocolSupported: null,
       managedCommandsOpenOnly: null,
+      historyFactProtocolSupported: null,
       turnInProgress: undefined,
       sendWouldQueue: undefined,
       sendHostFrameRevision: 0,
@@ -14564,6 +17461,7 @@ export function createChatSessionStoreWithNotificationDependencies(
       pendingFileEditApprovals: [],
       pendingInterviews: [],
       pendingRequests: [],
+      settledRequests: new Map(),
       refusedInterruptRequestIds: [],
       accumulatedFileChanges: [],
       transcriptWindow: emptyTranscriptWindow(),
@@ -14573,6 +17471,7 @@ export function createChatSessionStoreWithNotificationDependencies(
       jumpTargetOrdinal: null,
       findReadOrdinal: null,
       heldReadOrdinals: [],
+      readerHeldOrdinals: [],
       accumulatedFileChangeSummaries: [],
       accumulatedSummaryGenerationSeated: false,
       accumulatedSummaryAssemblyStarted: false,
@@ -14588,6 +17487,14 @@ export function createChatSessionStoreWithNotificationDependencies(
       heldUpdates: [],
       portForwards: [],
       personWrite: null,
+      chatRole: PENDING_CHAT_ROLE_FACT,
+      accessVerdict: PENDING_CHAT_ACCESS_VERDICT,
+      publication: null,
+      accessVerdictEpoch: null,
+      subscriberMayAct: null,
+      history: null,
+      retryingHistoryFromRevision: null,
+      codexGoal: null,
       fallbackChoiceLease: null,
       confirmedManualFallbackAction: null,
       unattendedFallbackOutcome: null,
@@ -14622,6 +17529,25 @@ export function createChatSessionStoreWithNotificationDependencies(
         applyVisibleTranscriptRange(range);
       },
 
+      retryHistoryBackfill: () => {
+        if (
+          disposed ||
+          streamClient === null ||
+          get().connectionStatus !== "open"
+        ) {
+          return;
+        }
+        const current = get().history;
+        if (current === null || current.value.state !== "pending") return;
+        set({ retryingHistoryFromRevision: current.revision });
+        streamClient.sendAction({
+          kind: "retryHistoryBackfill",
+          hasBinaryPayload: false,
+          epicId: options.epicId,
+          chatId: options.chatId,
+        });
+      },
+
       /**
        * Name (or clear) the ordinal a pending transcript jump is waiting on.
        *
@@ -14636,6 +17562,7 @@ export function createChatSessionStoreWithNotificationDependencies(
         if (
           ordinal !== null ||
           get().heldReadOrdinals.length > 0 ||
+          get().readerHeldOrdinals.length > 0 ||
           hasPendingPassiveFollowDemand()
         )
           requestPlannedHydration();
@@ -14655,6 +17582,7 @@ export function createChatSessionStoreWithNotificationDependencies(
         if (
           ordinal !== null ||
           get().heldReadOrdinals.length > 0 ||
+          get().readerHeldOrdinals.length > 0 ||
           hasPendingPassiveFollowDemand()
         )
           requestPlannedHydration();
@@ -14702,7 +17630,44 @@ export function createChatSessionStoreWithNotificationDependencies(
           set({
             heldReadOrdinals: [...held.slice(0, at), ...held.slice(at + 1)],
           });
-          if (hasPendingPassiveFollowDemand()) requestPlannedHydration();
+          if (
+            get().heldReadOrdinals.length > 0 ||
+            get().readerHeldOrdinals.length > 0 ||
+            hasPendingPassiveFollowDemand()
+          )
+            requestPlannedHydration();
+        };
+      },
+      /**
+       * Holds the scrolling reader's anchor row at `ordinal` against eviction
+       * while coalescing moving reader demand behind settled viewport reads.
+       */
+      holdReaderTranscriptOrdinal: (ordinal: number) => {
+        set({ readerHeldOrdinals: [...get().readerHeldOrdinals, ordinal] });
+        if (windowedLine && !disposed) {
+          syncViewportSettle();
+          if (
+            viewportSettleTimer === null &&
+            !armViewportSettle(performance.now())
+          )
+            requestPlannedHydration();
+        }
+        let released = false;
+        return () => {
+          if (released || disposed) return;
+          released = true;
+          const held = get().readerHeldOrdinals;
+          const at = held.indexOf(ordinal);
+          if (at === -1) return;
+          set({
+            readerHeldOrdinals: [...held.slice(0, at), ...held.slice(at + 1)],
+          });
+          if (
+            get().heldReadOrdinals.length > 0 ||
+            get().readerHeldOrdinals.length > 0 ||
+            hasPendingPassiveFollowDemand()
+          )
+            requestPlannedHydration();
         };
       },
       wake: () => {
@@ -14774,135 +17739,23 @@ export function createChatSessionStoreWithNotificationDependencies(
         });
         if (staging.suspended) return null;
         const worktreeIntent = staging.intent;
-        const browserAnnotations = input.attachments.filter(
-          (attachment): attachment is BrowserAnnotationRecord =>
-            attachment.kind === "browser-annotation",
-        );
-        const frame: ChatOwnerActionFrame = {
-          kind: "send",
-          hasBinaryPayload: false,
-          epicId: options.epicId,
-          chatId: options.chatId,
-          clientActionId,
-          messageId,
-          content: input.content,
-          sender: input.sender,
-          settings: input.settings,
-          accountContext: useAccountContextStore.getState().accountContext,
-          sentFromHostId: sentFromHostIdSnapshot(),
-          deliveryPolicy: input.deliveryPolicy,
-          worktreeIntent,
-          browserAnnotations,
-        };
         // Consume before dispatch so the pending action captures precisely the
         // revision it may later restore. A synchronous action rejection cannot
         // race ahead of this transition.
         const putBackStaging = staging.consume(clientActionId);
-        const placementState = get();
-        const snapshotCurrent =
-          placementState.transcriptBaselineEpoch ===
-          placementState.connectionEpoch;
-        const placement = snapshotCurrent
-          ? sendPlacement(placementState)
-          : "transcript";
-        const sentAt = Date.now();
-        const rendersAsPendingUserMessage = placement === "transcript";
-        if (!snapshotCurrent) {
-          set({
-            unplacedSendIds: new Set([
-              ...(placementState.unplacedSendIds ?? []),
-              messageId,
-            ]),
-          });
-        }
-        const sentClientActionId = sendAction({
-          set,
-          get,
-          frame,
-          pending: {
-            clientActionId,
-            action: "send",
-            queueItemId: null,
-            checkpointId: null,
-            revertArtifacts: null,
-            interviewBlockId: null,
-            interviewDeliveryRetry: null,
-            messageId,
-            restore: input.restore,
-            sender: input.sender,
-            settings: input.settings,
-            accountContext: frame.accountContext,
-            sentFromHostId: frame.sentFromHostId,
-            sentContentHashes: null,
-            restoreWorktreeIntent: worktreeIntent,
-            displayWorktreeIntent: worktreeIntent,
-            messageConfirmedByHost: false,
-            deliveryPolicy: frame.deliveryPolicy,
-            hashOnlyRetry: false,
-            // The document that actually went on the wire, which is NOT
-            // `restore.content`: the composer appends annotation crop atoms
-            // and converts slash commands AFTER capturing the restore
-            // document. A retry rebuilt from the restore document delivered
-            // the prompt with the annotation screenshot silently missing.
-            wireContent: frame.content,
-            createdAt: sentAt,
-          },
-          // Echo the user message optimistically so it paints INSTANTLY on send -
-          // including a worktree-creating send. The host announces the setup
-          // card before the slow `git worktree add` and persists the message only
-          // AFTER it, so without an echo the message would visibly lag the card by
-          // the worktree-add latency. The earlier jump (card flipping from below
-          // to above the message) is gone because the setup card now anchors to
-          // this message by id (`triggeringMessageId`), not by timestamp - see
-          // rendered-messages.ts. The persisted message later replaces this echo
-          // by shared `messageId` (the `dedupedPending` guard), and the card stays
-          // pinned immediately above it throughout.
-          pendingUserMessage: rendersAsPendingUserMessage
-            ? {
-                clientActionId,
-                messageId,
-                content: input.content,
-                attachments: input.attachments,
-                sender: input.sender,
-                settings: input.settings,
-                timestamp: sentAt,
-                restore: input.restore,
-                accountContext: frame.accountContext,
-                deliveryPolicy: frame.deliveryPolicy,
-                restoreWorktreeIntent: worktreeIntent,
-                hostAcknowledged: false,
-              }
-            : null,
+        const sent = dispatchMessage({
+          ...input,
+          clientActionId,
+          messageId,
+          accountContext: useAccountContextStore.getState().accountContext,
+          sentFromHostId: sentFromHostIdSnapshot(),
+          worktreeIntent,
+          resent: false,
         });
-        if (sentClientActionId === null) {
+        if (sent === null) {
           // This send never reached the wire, so the slot goes back.
           putBackStaging();
           return null;
-        }
-        const optimisticQueuedItem = optimisticQueuedItemForSend({
-          placement,
-          clientActionId,
-          messageId,
-          content: input.content,
-          sender: input.sender,
-          settings: input.settings,
-          browserAnnotations,
-          deliveryPolicy: frame.deliveryPolicy,
-          accountContext: frame.accountContext,
-          sentFromHostId: frame.sentFromHostId,
-          sentAt,
-        });
-        if (optimisticQueuedItem !== null) {
-          set((state) => ({
-            queue: appendOptimisticQueuedItem(
-              state.queue,
-              optimisticQueuedItem,
-            ),
-          }));
-          commitWholeSetSliceBudget();
-          sendTimings.mark(messageId, "optimistic_queue_published");
-        } else if (!rendersAsPendingUserMessage) {
-          sendTimings.mark(messageId, "optimistic_not_published");
         }
         // Consume the staged worktree once it's on the wire so a later send
         // doesn't re-create it (the frame carries it across transport retries).
@@ -14918,9 +17771,10 @@ export function createChatSessionStoreWithNotificationDependencies(
             );
           get().refreshMissingWorktreePaths([]);
         }
-        return { clientActionId: sentClientActionId, messageId };
+        return sent;
       },
 
+      retryUnsentMessage: retryUnsent,
       setCurrentComposerSettings: (settings) => {
         set((state) => {
           if (
@@ -14931,6 +17785,41 @@ export function createChatSessionStoreWithNotificationDependencies(
           }
           return { currentComposerSettings: settings };
         });
+      },
+      returnSeededUserMessage: (input) => {
+        const recovery: HashOnlyRecoveryState = {
+          sentAt: Date.now(),
+          lifetime: captureAccountWriteLifetime(),
+          clientActionId: input.clientActionId,
+          messageId: input.messageId,
+          wireContent: input.content,
+          restore: {
+            content: input.content,
+            browserAnnotations: input.browserAnnotations,
+            ...(input.draftDeliveries === undefined
+              ? {}
+              : { draftDeliveries: input.draftDeliveries }),
+          },
+          sender: input.sender,
+          settings: input.settings,
+          deliveryPolicy: "auto",
+          // The chat already runs in the folders it was created with.
+          worktreeIntent: null,
+          accountContext:
+            input.accountContext ??
+            useAccountContextStore.getState().accountContext,
+          sentFromHostId: sentFromHostIdSnapshot(),
+          pendingUserMessage: null,
+          hadOptimisticQueueRow: false,
+          reason: input.reason,
+        };
+        set((state) => ({
+          hashOnlyRecoveries: {
+            ...state.hashOnlyRecoveries,
+            [input.clientActionId]: recovery,
+          },
+        }));
+        abandonHashOnlyRecovery(recovery, input.reason, false);
       },
       sendSeededUserMessage: (input) => {
         // Sends the first message using the handoff's PRE-MINTED ids (shared
@@ -15587,13 +18476,10 @@ export function createChatSessionStoreWithNotificationDependencies(
           // Kept beside the persisted draft the prompt just went into, so a
           // reload before the host answers resends this rather than restoring
           // the prompt a second time.
-          writePersistedDeliveryRestoreAck(
-            { epicId: options.epicId, chatId: options.chatId },
-            {
-              messageId: input.messageId,
-              expectedRevision: input.expectedRevision,
-            },
-          );
+          writePersistedDeliveryRestoreAck(chatDraftScope, {
+            messageId: input.messageId,
+            expectedRevision: input.expectedRevision,
+          });
         }
         return flushUnacknowledgedDeliveryRestore(set, get);
       },
@@ -16530,22 +19416,18 @@ export function createChatSessionStoreWithNotificationDependencies(
         if (withdrawn.phase !== "withdrawn") return null;
         const messageId = delivery.messageId;
         if (handledMessageDeliveryIds.has(messageId)) return null;
+        if (!messageDeliveryIsFrom(state, options.userId)) return null;
         // Another store on this device already put this prompt back in this
         // chat's composer - a window that also watched it, or this window
         // before a reload - and the host has not answered yet. Taking it again
         // would merge it into that composer a second time.
         if (
-          readPersistedDeliveryRestoreAck({
-            epicId: options.epicId,
-            chatId: options.chatId,
-          })?.messageId === messageId
+          readPersistedDeliveryRestoreAck(chatDraftScope)?.messageId ===
+          messageId
         ) {
           handledMessageDeliveryIds.add(messageId);
           return null;
         }
-        // The owner's prompt, for the owner's composer. A viewer is shown the
-        // same view and must never pick it up - nor answer it for the owner.
-        if (state.access?.role !== "owner") return null;
         if (withdrawn.restore === null) {
           handledMessageDeliveryIds.add(messageId);
           return null;
@@ -16648,6 +19530,7 @@ export function createChatSessionStoreWithNotificationDependencies(
         unsubscribeSweptObserver();
         stickySweptByAction.clear();
         steersAwaitingAck.clear();
+        savedSecrets.dispose();
         disposed = true;
         liveChatSessionStores.delete(store);
         unsubscribeLiveCompletionAcknowledgements();
@@ -16657,6 +19540,7 @@ export function createChatSessionStoreWithNotificationDependencies(
         rangeRecordCache.clear();
         recovery.dropAll();
         forgetCatchUpBudget();
+        clearUnconfirmedColdWrites();
         clearResnapshotRequestTimer();
         clearUnconfirmedSendTimers();
         clearStreamCompletionWatchdog();
@@ -16687,10 +19571,12 @@ export function createChatSessionStoreWithNotificationDependencies(
           interviewDeliveryRetryProtocolSupported: false,
           autoPermissionModeProtocolSupported: null,
           ultracodeProtocolSupported: false,
+          deferredTriggerProtocolSupported: false,
           requestsProtocolSupported: false,
           queuedWorktreeIntentProtocolSupported: null,
           queuePauseReasonProtocolSupported: null,
           managedCommandsOpenOnly: null,
+          historyFactProtocolSupported: null,
         });
       },
     };
@@ -16838,9 +19724,10 @@ export function createChatSessionStoreWithNotificationDependencies(
       ? {}
       : { servingHostId: options.servingHostId }),
     readServingHostVersion,
-    ...(expectedPoolOwner === null ? {} : { readOnlyPool: true }),
     userId: options.userId,
     sessionGeneration: chatSessionsBuilt,
+    waitingTriggers,
+    savedSecrets,
     ...(poolSessionId === null ? {} : { poolOwnerUserId: expectedPoolOwner }),
     retainLiveView,
     store,
@@ -16869,6 +19756,7 @@ export function createChatSessionStoreWithNotificationDependencies(
       if (attending) attendingSurfaces.add(surfaceId);
       else attendingSurfaces.delete(surfaceId);
       flushAttention(store.getState);
+      waitingTriggers.refresh();
     },
     clearSurfaceVisibility: (surfaceId) => {
       if (!surfaceVisibility.delete(surfaceId)) return;
@@ -18058,7 +20946,7 @@ export interface SeededWorktreeIntentDisplay {
  * skipped, because the placeholder binding already shows a local folder.
  */
 export function seededWorktreeIntentForDisplay(
-  delivery: ChatMessageDeliveryV142 | null,
+  delivery: ChatMessageDeliveryV169 | null,
   binding: WorktreeBinding | null,
 ): SeededWorktreeIntentDisplay | null {
   if (delivery === null || delivery.worktreeIntent === null) return null;
@@ -18493,7 +21381,7 @@ export function disposingForIdentityTeardown(run: () => void): void {
  * went red only when someone ran the file.
  */
 export interface SendChatSessionMessageInput {
-  readonly content: JsonContent;
+  readonly content: SendableContent;
   readonly sender: UserMessageSender;
   readonly settings: ChatRunSettings;
   readonly attachments: ReadonlyArray<Attachment>;
@@ -18534,6 +21422,8 @@ function draftWriteStillCurrent(lifetime: AccountWriteLifetime): boolean {
 }
 
 interface HashOnlyRecoveryState {
+  /** `PendingChatAction.resent` of the refused send, kept by its retry. */
+  readonly resent?: true;
   readonly sentAt: number;
   readonly lifetime: AccountWriteLifetime;
   /** The settled action this replaces, still owning its queue row until dispatch. */
@@ -19335,14 +22225,205 @@ function withoutPendingInterview(
   return interviews.filter((interview) => interview.blockId !== blockId);
 }
 
+function eventTurnIdOf(event: OpenRuntimeEvent): string | null {
+  return "turnId" in event && typeof event.turnId === "string"
+    ? event.turnId
+    : null;
+}
+
+function hasAssistantMessageForTurn(
+  window: TranscriptWindow,
+  turnId: string,
+): boolean {
+  if (
+    window.liveMessages.some(
+      (message) => message.role === "assistant" && message.turnId === turnId,
+    )
+  ) {
+    return true;
+  }
+  for (const entry of window.records.messages.values()) {
+    if (entry.record.role === "assistant" && entry.record.turnId === turnId) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function hasFreshSpanForTurn(
+  window: TranscriptWindow,
+  turnId: string,
+): boolean {
+  return window.spans.some((span) =>
+    span.messageIds.some((id) => {
+      const entry = window.records.messages.get(id);
+      return (
+        entry !== undefined &&
+        entry.record.role === "assistant" &&
+        entry.record.turnId === turnId
+      );
+    }),
+  );
+}
+
+function steerRowIdsForTurnInSpan(
+  window: TranscriptWindow,
+  span: TranscriptWindow["spans"][number],
+  turnId: string,
+): ReadonlySet<string> {
+  const steers = new Set<string>();
+  for (const id of span.messageIds) {
+    const entry = window.records.messages.get(id);
+    if (
+      entry === undefined ||
+      entry.record.role !== "assistant" ||
+      entry.record.turnId !== turnId
+    ) {
+      continue;
+    }
+    for (const block of entry.record.blocks) {
+      if (block.type !== "steer") continue;
+      steers.add(queueSteerRowId(block.queueItemId));
+      steers.add(block.messageId);
+    }
+  }
+  return steers;
+}
+
+// Returns only the ordinals provably owned by `turnId` in fresh spans: named
+// assistant rows first, then steer rows carrying that turn's blocks (matching
+// `activeTurnOrdinalsOf`). Unknown positions in a mixed/unnamed span are NOT
+// attributed to `turnId` so single-row reads for unrelated rows never spend
+// `turnId`'s repair budget.
+function knownFreshRowOrdinalsForTurn(
+  window: TranscriptWindow,
+  turnId: string,
+): number[] {
+  const ordinals: number[] = [];
+  for (const span of window.spans) {
+    const holdsTurnRecord = span.messageIds.some((id) => {
+      const entry = window.records.messages.get(id);
+      return (
+        entry !== undefined &&
+        entry.record.role === "assistant" &&
+        entry.record.turnId === turnId
+      );
+    });
+    if (!holdsTurnRecord) continue;
+    let matchedInSpan = false;
+    for (let offset = 0; offset < span.rowIds.length; offset += 1) {
+      if (assistantRowTurnKey(span.rowIds[offset]) === turnId) {
+        ordinals.push(span.fromOrdinal + offset);
+        matchedInSpan = true;
+      }
+    }
+    if (matchedInSpan) continue;
+    const steers = steerRowIdsForTurnInSpan(window, span, turnId);
+    if (steers.size === 0) continue;
+    for (let offset = 0; offset < span.rowIds.length; offset += 1) {
+      if (steers.has(span.rowIds[offset])) {
+        ordinals.push(span.fromOrdinal + offset);
+      }
+    }
+  }
+  return ordinals;
+}
+
+function knownFreshRowOrdinalsForMessage(
+  window: TranscriptWindow,
+  messageId: string,
+  turnId: string | null,
+): number[] {
+  if (turnId !== null) {
+    return knownFreshRowOrdinalsForTurn(window, turnId);
+  }
+  const ordinals: number[] = [];
+  for (const span of window.spans) {
+    if (
+      span.rowIds.length === 1 &&
+      span.messageIds.length === 1 &&
+      span.messageIds[0] === messageId
+    ) {
+      ordinals.push(span.fromOrdinal);
+    }
+  }
+  return ordinals;
+}
+
+function freshSpanStartOrdinalsForMessage(
+  window: TranscriptWindow,
+  messageId: string,
+): number[] {
+  const ordinals: number[] = [];
+  for (const span of window.spans) {
+    if (span.messageIds.includes(messageId)) {
+      ordinals.push(span.fromOrdinal);
+    }
+  }
+  return ordinals;
+}
+
+function deferredSeatDeltaDisposition(
+  state: ChatSessionState,
+  entry: { readonly event: OpenRuntimeEvent; readonly turnId: string | null },
+  incoming: {
+    readonly messages: ReadonlyArray<OpenMessage>;
+    readonly assistantTurnIds: ReadonlySet<string>;
+    readonly messageIds: ReadonlySet<string>;
+  },
+): "apply" | "drop" | "retain" {
+  const { event, turnId } = entry;
+  if (event.type === "usage.updated") return "retain";
+  if (event.type === "image_resolution.updated") {
+    const heldInBefore = state.messages.some(
+      (message) =>
+        message.role === "assistant" && message.messageId === event.messageId,
+    );
+    if (heldInBefore) return "apply";
+    return incoming.messageIds.has(event.messageId) ? "drop" : "retain";
+  }
+  const detachedTarget = detachedSubagentOwnerTarget(event);
+  if (detachedTarget !== null) {
+    if (
+      state.messages.some((message) =>
+        assistantMessageOwnsBlock(message, detachedTarget.ownerBlockId),
+      )
+    ) {
+      return "apply";
+    }
+    if (
+      incoming.messages.some((message) =>
+        assistantMessageOwnsBlock(message, detachedTarget.ownerBlockId),
+      )
+    ) {
+      return "drop";
+    }
+    if (
+      detachedTarget.ownerMustExist ||
+      state.openedSubagentCardBlockIds.has(detachedTarget.ownerBlockId)
+    ) {
+      return "retain";
+    }
+  }
+  const effectiveTurnId = eventTurnIdOf(event) ?? turnId;
+  if (effectiveTurnId === null) return "retain";
+  const heldInBefore =
+    findAssistantMessageIndex(state.messages, effectiveTurnId) >= 0;
+  const servedInIncoming = incoming.assistantTurnIds.has(effectiveTurnId);
+  if (heldInBefore && servedInIncoming) return "apply";
+  if (!heldInBefore && servedInIncoming) return "drop";
+  return "retain";
+}
+
 function applyBlockDelta(
   state: ChatSessionState,
   event: OpenRuntimeEvent,
   witnesses: ImageWitnessStore | null,
+  targetTurnId: string | null | undefined,
 ): Partial<ChatSessionState> {
   return event.type === "image_resolution.updated"
     ? applyImageResolutionDelta(state, event, witnesses)
-    : applyContentDelta(state, event, witnesses);
+    : applyContentDelta(state, event, witnesses, targetTurnId);
 }
 
 function applyImageResolutionDelta(
@@ -19442,10 +22523,29 @@ function applyImageResolutionDelta(
   return patch;
 }
 
+function usageUpdateMatchesTurn(
+  state: ChatSessionState,
+  eventTurnId: string,
+  targetTurnId: string | null | undefined,
+): boolean {
+  const liveTurnId =
+    state.activeTurn?.turnId ?? state.liveAssistantMessage?.turnId ?? null;
+  if (liveTurnId !== null && eventTurnId !== liveTurnId) return false;
+  if (
+    targetTurnId !== undefined &&
+    targetTurnId !== null &&
+    eventTurnId !== targetTurnId
+  ) {
+    return false;
+  }
+  return true;
+}
+
 function applyContentDelta(
   state: ChatSessionState,
   event: Exclude<OpenRuntimeEvent, { type: "image_resolution.updated" }>,
   witnesses: ImageWitnessStore | null,
+  targetTurnId: string | null | undefined,
 ): Partial<ChatSessionState> {
   // `usage.updated` carries the live in-flight context usage so the
   // "% context left" composer chip can update during the turn. It must
@@ -19455,20 +22555,27 @@ function applyContentDelta(
   // previous turn (possible on OpenCode's SSE event ordering) can't
   // pollute the new turn's chip.
   if (event.type === "usage.updated") {
-    const activeTurnId = state.activeTurn?.turnId ?? null;
-    if (activeTurnId !== null && event.turnId !== activeTurnId) {
-      return {};
-    }
-    return { liveTurnUsage: event.usage };
+    return usageUpdateMatchesTurn(state, event.turnId, targetTurnId)
+      ? { liveTurnUsage: event.usage }
+      : {};
   }
   // `turn.started` opens a new turn - drop the previous turn's live
   // value (it would briefly attribute the prior turn's number to the
-  // new turn until its first usage.updated arrives). Always full reset.
+  // new turn until its first usage.updated arrives), unless a late event
+  // belongs to a different turn than the currently active one.
   if (event.type === "turn.started") {
-    if (state.liveTurnUsage === null) {
-      return applyContentBlockDelta(state, event, witnesses);
+    const partial = applyContentBlockDelta(
+      state,
+      event,
+      witnesses,
+      targetTurnId,
+    );
+    if (
+      state.liveTurnUsage === null ||
+      !usageUpdateMatchesTurn(state, event.turnId, targetTurnId)
+    ) {
+      return partial;
     }
-    const partial = applyContentBlockDelta(state, event, witnesses);
     return { ...partial, liveTurnUsage: null };
   }
   // `turn.completed` / `turn.stopped` / `turn.interrupted` / `error`:
@@ -19480,23 +22587,30 @@ function applyContentDelta(
   // Keeping liveTurnUsage populated bridges the gap; it's cleared on
   // the next turn.started or snapshot (already wired above). For
   // turn.completed.usage carrying the final number, prefer it over the
-  // previously cached liveTurnUsage to capture the authoritative value.
+  // previously cached liveTurnUsage only when it belongs to the live turn.
   if (
     event.type === "turn.completed" ||
     event.type === "turn.stopped" ||
     event.type === "turn.interrupted" ||
     event.type === "error"
   ) {
-    const partial = applyContentBlockDelta(state, event, witnesses);
+    const partial = applyContentBlockDelta(
+      state,
+      event,
+      witnesses,
+      targetTurnId,
+    );
     const finalUsage =
-      event.type === "turn.completed" && event.usage !== undefined
+      event.type === "turn.completed" &&
+      event.usage !== undefined &&
+      usageUpdateMatchesTurn(state, event.turnId, targetTurnId)
         ? event.usage
         : state.liveTurnUsage;
     return finalUsage === state.liveTurnUsage
       ? partial
       : { ...partial, liveTurnUsage: finalUsage };
   }
-  return applyContentBlockDelta(state, event, witnesses);
+  return applyContentBlockDelta(state, event, witnesses, targetTurnId);
 }
 
 // The block id whose OWNING message a detached backgrounded-subagent event
@@ -19628,6 +22742,7 @@ function activeTurnOwnsBlock(
   state: ChatSessionState,
   assistantIndex: number,
   blockId: string,
+  effectiveTurnId: string | null,
 ): boolean {
   if (
     assistantIndex >= 0 &&
@@ -19640,6 +22755,7 @@ function activeTurnOwnsBlock(
   return (
     live !== null &&
     activeTurnId !== null &&
+    effectiveTurnId === activeTurnId &&
     live.turnId === activeTurnId &&
     live.blocks.some((block) => block.blockId === blockId)
   );
@@ -19711,6 +22827,21 @@ function pendingInterviewOrdinals(
   return ordinals;
 }
 
+function appendDistinctOrdinals(
+  base: readonly number[],
+  extra: readonly number[],
+): readonly number[] {
+  if (extra.length === 0) return base;
+  const seen = new Set(base);
+  const out = [...base];
+  for (const ordinal of extra) {
+    if (seen.has(ordinal)) continue;
+    seen.add(ordinal);
+    out.push(ordinal);
+  }
+  return out.length === base.length ? base : out;
+}
+
 /**
  * The ordinals hydration must reach beyond the viewport, as the STORE currently
  * holds them.
@@ -19731,6 +22862,7 @@ function pendingInterviewOrdinals(
 function requiredHydrationOrdinalsOf(state: ChatSessionState): {
   readonly blocking: readonly number[];
   readonly all: readonly number[];
+  readonly protectedOrdinals: readonly number[];
 } {
   let blocking = pendingInterviewOrdinals(
     state.transcriptDerived?.interviewAnswerability ?? null,
@@ -19741,11 +22873,12 @@ function requiredHydrationOrdinalsOf(state: ChatSessionState): {
       blocking = [...blocking, ordinal];
     }
   }
-  let all = blocking;
-  for (const ordinal of state.heldReadOrdinals) {
-    if (!all.includes(ordinal)) all = [...all, ordinal];
-  }
-  return { blocking, all };
+  const all = appendDistinctOrdinals(blocking, state.heldReadOrdinals);
+  const protectedOrdinals = appendDistinctOrdinals(
+    all,
+    state.readerHeldOrdinals,
+  );
+  return { blocking, all, protectedOrdinals };
 }
 
 /**
@@ -20327,8 +23460,14 @@ function applyContentBlockDelta(
   state: ChatSessionState,
   event: OpenRuntimeEvent,
   witnesses: ImageWitnessStore | null,
+  targetTurnId: string | null | undefined,
 ): Partial<ChatSessionState> {
-  const applied = reduceContentBlockDelta(state, event, witnesses);
+  const applied = reduceContentBlockDelta(
+    state,
+    event,
+    witnesses,
+    targetTurnId,
+  );
   if (applied === state) return applied;
   if (
     event.type === "text.delta" &&
@@ -20362,10 +23501,18 @@ function reduceContentBlockDelta(
   state: ChatSessionState,
   event: OpenRuntimeEvent,
   witnesses: ImageWitnessStore | null,
+  targetTurnId: string | null | undefined,
 ): Partial<ChatSessionState> {
+  const effectiveTurnId =
+    eventTurnIdOf(event) ??
+    (targetTurnId !== undefined
+      ? targetTurnId
+      : (state.activeTurn?.turnId ??
+        state.liveAssistantMessage?.turnId ??
+        null));
   const assistantIndex = findAssistantMessageIndex(
     state.messages,
-    state.activeTurn?.turnId ?? state.liveAssistantMessage?.turnId ?? null,
+    effectiveTurnId,
   );
   // Detached backgrounded-subagent activity: its card lives in an earlier,
   // already-settled message. Route the event to that message when the active
@@ -20374,7 +23521,12 @@ function reduceContentBlockDelta(
   const detachedTarget = detachedSubagentOwnerTarget(event);
   if (
     detachedTarget !== null &&
-    !activeTurnOwnsBlock(state, assistantIndex, detachedTarget.ownerBlockId)
+    !activeTurnOwnsBlock(
+      state,
+      assistantIndex,
+      detachedTarget.ownerBlockId,
+      effectiveTurnId,
+    )
   ) {
     const routed = applyEventToOwningMessage(
       state,
@@ -20436,10 +23588,28 @@ function reduceContentBlockDelta(
     witnesses,
   );
   if (carryoverRouted !== null) return carryoverRouted;
+  // A background workflow can start its next agent after its own turn, when no
+  // turn runs or while an unrelated one does. That card belongs in the settled
+  // message that holds the workflow.
+  const detachedParentBlockId = detachedParentOfNewCard(
+    state,
+    assistantIndex,
+    effectiveTurnId,
+    event,
+  );
+  if (detachedParentBlockId !== null) {
+    const routed = applyEventToOwningMessage(
+      state,
+      event,
+      detachedParentBlockId,
+      witnesses,
+    );
+    if (routed !== null) return routed;
+  }
   if (assistantIndex >= 0) {
     const target = state.messages[assistantIndex];
     if (target.role !== "assistant") {
-      return { liveAssistantMessage: null };
+      return state;
     }
     // The ACTIVE TURN's row - the highest-frequency writer in the store, and
     // the one the consumer sweep missed. It goes through the same window
@@ -20476,9 +23646,12 @@ function reduceContentBlockDelta(
             },
       { charge: "deferred", witnesses },
     );
+    const clearLive =
+      state.liveAssistantMessage !== null &&
+      state.liveAssistantMessage.turnId === effectiveTurnId;
     return {
       ...(streamed ?? {}),
-      liveAssistantMessage: null,
+      ...(clearLive ? { liveAssistantMessage: null } : {}),
     };
   }
 
@@ -20516,6 +23689,9 @@ function reduceContentBlockDelta(
       },
     };
   }
+  if (effectiveTurnId !== activeTurn.turnId) {
+    return state;
+  }
   const liveAssistant = liveAssistantForActiveTurn(
     state.liveAssistantMessage,
     activeTurn,
@@ -20537,6 +23713,26 @@ function reduceContentBlockDelta(
       timestamp: event.timestamp,
     },
   };
+}
+
+/**
+ * The parent block a new subagent or workflow card names, when the active turn
+ * holds neither the card nor that parent. Null for every other event.
+ */
+function detachedParentOfNewCard(
+  state: ChatSessionState,
+  assistantIndex: number,
+  effectiveTurnId: string | null,
+  event: OpenRuntimeEvent,
+): string | null {
+  if (!isSubagentCardOpeningEvent(event)) return null;
+  const parentBlockId = event.parentBlockId ?? null;
+  if (parentBlockId === null) return null;
+  const activeTurnOwnsCardOrParent = [event.blockId, parentBlockId].some(
+    (blockId) =>
+      activeTurnOwnsBlock(state, assistantIndex, blockId, effectiveTurnId),
+  );
+  return activeTurnOwnsCardOrParent ? null : parentBlockId;
 }
 
 function findAssistantMessageIndex(
@@ -20864,4 +24060,18 @@ function withHostAcknowledged(
   );
   if (index === -1 || messages[index].hostAcknowledged) return messages;
   return messages.with(index, { ...messages[index], hostAcknowledged: true });
+}
+
+/** `held` with each settlement `requests` carries; `held` itself when none is new. */
+function withSettledRequests(
+  held: ReadonlyMap<string, ChatRequestSettlement>,
+  requests: ReadonlyArray<ChatRequest>,
+): ReadonlyMap<string, ChatRequestSettlement> {
+  let next: Map<string, ChatRequestSettlement> | null = null;
+  for (const { id, settlement } of requests) {
+    if (settlement === null || held.has(id)) continue;
+    next ??= new Map(held);
+    next.set(id, settlement);
+  }
+  return next ?? held;
 }

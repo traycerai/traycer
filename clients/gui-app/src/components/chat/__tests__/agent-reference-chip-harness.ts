@@ -3,7 +3,7 @@
  * per-test lifecycle hooks, and fixtures shared across sibling test files.
  */
 import { mountLiveSurface } from "@/lib/chats/__tests__/mounted-surface-fixtures";
-import { StrictMode, createElement, useEffect, type ReactNode } from "react";
+import { StrictMode, createElement, type ReactNode } from "react";
 import {
   act,
   cleanup,
@@ -15,7 +15,7 @@ import {
 } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { afterEach, beforeEach, expect, onTestFinished, vi } from "vitest";
+import { afterEach, beforeEach, expect, vi } from "vitest";
 import { CHAT_SUBSCRIBE_OPEN_EXPECTATION_MINOR } from "@traycer/protocol/host/agent/gui/subscribe";
 import {
   recordNegotiatedHostMethods,
@@ -43,7 +43,6 @@ import {
   chatProjection,
   createReferenceHost,
   disposeOpenEpicListings,
-  latestOpenEpicListing,
   listedRefRow,
   openEpicListing,
   referencedAgent,
@@ -51,18 +50,10 @@ import {
 } from "@/components/chat/__tests__/agent-reference-chip-support";
 import { TextSegment } from "@/components/chat/segments/text-segment";
 import { TooltipProvider } from "@/components/ui/tooltip";
-import {
-  __resetChatOpenExpectationsForTests,
-  readChatOpenExpectation,
-} from "@/lib/chats/chat-open-expectations";
-import {
-  ChatServingWitnessContext,
-  useChatServingHostId,
-  useTakeServingHandoff,
-} from "@/lib/chats/chat-serving-witness";
+import { __resetChatOpenExpectationsForTests } from "@/lib/chats/chat-open-expectations";
+import { ChatServingWitnessContext } from "@/lib/chats/chat-serving-witness";
 import { PoolChatServingWitness } from "@/lib/chats/pool-chat-serving-witness";
 import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
-import { handleHostIds } from "@/lib/registries/epic-session-registry";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import type { EpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
@@ -151,12 +142,15 @@ const hoistedServing = vi.hoisted(
     openRefHostId: string | null;
     pool: boolean;
     witness: PoolChatServingWitness | null;
+    /** Whether the directory has concluded discovery: until then no host reads as away. */
+    discovered: boolean;
     readonly directoryListeners: Set<() => void>;
   } => ({
     entry: null,
     openRefHostId: null,
     pool: false,
     witness: null,
+    discovered: false,
     directoryListeners: new Set(),
   }),
 );
@@ -196,7 +190,7 @@ vi.mock("@/lib/host", async (importOriginal) => ({
       ? null
       : {
           directory: {
-            hasConcludedDiscovery: () => false,
+            hasConcludedDiscovery: () => hoistedServing.discovered,
             hasFailedDiscovery: () => false,
             findById: (hostId: string) =>
               hostId === "host-test" ? hoistedServing.entry : null,
@@ -410,12 +404,6 @@ export async function chipOfChatA(): Promise<HTMLElement> {
   return screen.findByRole("button", { name: "Fix the build" });
 }
 
-const SERVED_CHAT = {
-  hostId: HOST_ID,
-  epicId: OPEN_TASK_ID,
-  chatId: CHAT_A_ID,
-} as const;
-
 /** The tile instance the `call`th open placed on the canvas. */
 export function placedInstanceOf(call: number): string {
   const intent = mocks.openTile.mock.calls[call]?.[0];
@@ -491,35 +479,6 @@ export function placeOpenedTile(
     }),
   );
   return { kind: "created", instanceId };
-}
-
-/**
- * The first reads a tile instance of the opened chat makes of its serving
- * state, as the chat tile makes them: the hosts it would dial, in order, then
- * the take of the state a click parked for that instance.
- */
-export function mountServingReader(instanceId: string): {
-  readonly hosts: ReadonlyArray<string>;
-  readonly unmount: () => void;
-} {
-  const hosts: string[] = [];
-  function Reader(): ReactNode {
-    const hostId = useChatServingHostId(SERVED_CHAT);
-    useTakeServingHandoff(instanceId);
-    useEffect(() => {
-      hosts.push(hostId);
-    });
-    return null;
-  }
-  const view = render(
-    createElement(
-      EpicSessionContext,
-      { value: latestOpenEpicListing() },
-      createElement(Reader, null),
-    ),
-    { wrapper: Providers },
-  );
-  return { hosts, unmount: view.unmount };
 }
 
 /** The tile `instanceId`'s body is mounted live, showing `shownOwnerUserId`. */
@@ -668,10 +627,10 @@ export function reCheckSignal(): AbortSignal {
 
 export const AT_THE_LINE = CHAT_SUBSCRIBE_OPEN_EXPECTATION_MINOR;
 
-/** A team sandbox's chat, the pool at `poolMinor`, and the server's state not yet heard. */
+/** A team sandbox's chat on a running host, the pool at `poolMinor`. */
 export function serveChat(poolMinor: number): FakeStreamClient {
-  serving.entry = remoteEntry(HOST_ID, sandboxFacts("team-1"));
   serving.pool = true;
+  hostIs("running");
   const client = new FakeStreamClient(true);
   serving.witness = new PoolChatServingWitness();
   serving.witness.setStreamClient(client, null);
@@ -679,28 +638,13 @@ export function serveChat(poolMinor: number): FakeStreamClient {
   return client;
 }
 
-export function state(client: FakeStreamClient, at: "live" | "at-rest"): void {
-  act(() => {
-    client.sessions[0]?.emit(
-      {
-        kind: "serving",
-        hasBinaryPayload: false,
-        serving: { ownerHostId: HOST_ID, state: at, catchingUp: null },
-      },
-      null,
-    );
+/** The chat's sandbox runs, or sleeps and Traycer cloud serves its chats. */
+export function hostIs(at: "running" | "away"): void {
+  serving.entry = remoteEntry(HOST_ID, {
+    ...sandboxFacts("team-1"),
+    state: at === "running" ? "awake" : "suspended",
   });
-}
-
-/** The click's re-check answered, and the click now waiting on the witness. */
-export async function answered(
-  client: FakeStreamClient,
-  held: { readonly releaseAndSettle: () => Promise<void> },
-): Promise<void> {
-  await held.releaseAndSettle();
-  await waitFor(() => {
-    expect(client.sessions).toHaveLength(1);
-  });
+  for (const listener of [...serving.directoryListeners]) listener();
 }
 
 export function listedReady(): OpenEpicStoreHandle {
@@ -717,122 +661,6 @@ export function listedReady(): OpenEpicStoreHandle {
     },
   ]);
   return handle;
-}
-
-export function trackWitnessReleases(): number[] {
-  const witness = serving.witness;
-  if (witness === null) throw new Error("no witness is served");
-  const releases: number[] = [];
-  const retain = witness.retain.bind(witness);
-  const spy = vi.spyOn(witness, "retain").mockImplementation((chat) => {
-    const index = releases.push(0) - 1;
-    const release = retain(chat);
-    return () => {
-      releases[index] = (releases[index] ?? 0) + 1;
-      release();
-    };
-  });
-  onTestFinished(() => {
-    spy.mockRestore();
-  });
-  return releases;
-}
-
-/** How many canvas subscriptions the click took, and how many it dropped. */
-interface CanvasSubscriptions {
-  readonly subscribed: () => number;
-  readonly unsubscribed: () => number;
-}
-
-function trackCanvasSubscriptions(): CanvasSubscriptions {
-  const subscribe = useEpicCanvasStore.subscribe;
-  let subscribed = 0;
-  let unsubscribed = 0;
-  const spy = vi
-    .spyOn(useEpicCanvasStore, "subscribe")
-    .mockImplementation((listener) => {
-      subscribed += 1;
-      const off = subscribe(listener);
-      return () => {
-        unsubscribed += 1;
-        off();
-      };
-    });
-  onTestFinished(() => {
-    spy.mockRestore();
-  });
-  return {
-    subscribed: () => subscribed,
-    unsubscribed: () => unsubscribed,
-  };
-}
-
-export function expectEachRetainReleasedOnce(
-  releases: ReadonlyArray<number>,
-): void {
-  expect(releases.length).toBeGreaterThan(0);
-  expect(releases).toEqual(releases.map(() => 1));
-}
-
-export function everySessionClosed(client: FakeStreamClient): boolean {
-  return client.sessions.every((session) => session.closed);
-}
-
-export function everySessionOpen(client: FakeStreamClient): boolean {
-  return client.sessions.every((session) => !session.closed);
-}
-
-/**
- * A chat of another machine than the task's list, whose serving state
- * another surface already reads and the server has said is at rest. That
- * surface lets go of the chat through `releaseOther`.
- */
-export async function crossHostChatAtRest(): Promise<{
-  readonly client: FakeStreamClient;
-  readonly handle: OpenEpicStoreHandle;
-  readonly releaseOther: () => void;
-  readonly releases: ReadonlyArray<number>;
-  readonly canvas: CanvasSubscriptions;
-}> {
-  const client = serveChat(AT_THE_LINE - 1);
-  serving.entry = remoteEntry(HOST_ID, null);
-  const handle = listedReady();
-  handleHostIds.set(handle, "host-list");
-  const witness = serving.witness;
-  if (witness === null) throw new Error("no witness is served");
-  const releases = trackWitnessReleases();
-  const canvas = trackCanvasSubscriptions();
-  const releaseOther = witness.retain(SERVED_CHAT);
-  await waitFor(() => {
-    expect(client.sessions).toHaveLength(1);
-  });
-  state(client, "at-rest");
-  return { client, handle, releaseOther, releases, canvas };
-}
-
-/** A click on that chat: it decides on the pool, below the line. */
-
-export async function clickedOnThePool() {
-  const chat = await crossHostChatAtRest();
-  const held = await clickAndHold(chat.handle, CHAT_A_ID, AT_THE_LINE);
-  await answered(chat.client, held);
-  await waitFor(() => {
-    expect(mocks.openTile).toHaveBeenCalledTimes(1);
-  });
-  return chat;
-}
-
-/**
- * The same click after the other surface lets go. The parked state keeps
- * the chat's serving decision until the new tile reads it.
- */
-export async function openedByReferenceOnThePool() {
-  const clicked = await clickedOnThePool();
-  expect(
-    readChatOpenExpectation(addressOf(CHAT_A_ID))?.expected.ownerUserId,
-  ).toBe(OWNER_KEY);
-  clicked.releaseOther();
-  return clicked;
 }
 
 beforeEach(() => {
@@ -875,6 +703,7 @@ afterEach(() => {
   serving.entry = null;
   serving.openRefHostId = null;
   serving.pool = false;
+  serving.discovered = false;
   disposeOpenEpicListings();
   vi.clearAllMocks();
   mocks.request.mockReset();

@@ -19,6 +19,7 @@ import type {
 import {
   EMPTY_AGENT_ACTIVITY_BY_EPIC,
   EMPTY_EPIC_AGENT_ACTIVITY,
+  epicAgentRuns,
   mergeEpicAgentActivity,
   reconcileAgentActivityByEpic,
   type AgentActivityCoverage,
@@ -206,15 +207,15 @@ function agentsNotInFrame(
   const left = new Map<string, EpicAgentActivity>();
   for (const [epicId, bucket] of from) {
     const named = frame.get(epicId)?.working;
-    const working = new Set(
+    const remaining = new Set(
       [...bucket.working].filter((id) => named?.has(id) !== true),
     );
-    if (working.size === 0) continue;
+    if (remaining.size === 0) continue;
+    const turns = new Set([...bucket.turn].filter((id) => remaining.has(id)));
     left.set(epicId, {
-      working,
-      turn: new Set([...bucket.turn].filter((id) => working.has(id))),
-      // A doing line is a working agent's, so it goes with the agent.
-      doing: new Map([...bucket.doing].filter(([id]) => working.has(id))),
+      working:
+        remaining.size === bucket.working.size ? bucket.working : remaining,
+      turn: turns.size === bucket.turn.size ? bucket.turn : turns,
     });
   }
   return left.size === 0 ? null : left;
@@ -260,6 +261,17 @@ function applyHostStateFrame(
   const state = useAgentActivityStore.getState();
   const current = state.byHost.get(hostId) ?? EMPTY_HOST_ACTIVITY;
   const nextByEpic = reconcileAgentActivityByEpic(byEpic, current.byEpic);
+  // An identical first frame still attests a new epoch. A repeat leaves the
+  // existing carry and its original expiry untouched.
+  if (
+    current.byEpic === nextByEpic &&
+    current.stateFrameSeenThisEpoch &&
+    current.settled &&
+    current.servedBy === servedBy &&
+    current.cloudSyncStatus === cloudSyncStatus
+  ) {
+    return;
+  }
   const spansFleet = servedBy === "cloud" && cloudSyncStatus === "connected";
   const heldCarry = state.fleetCarryByHost.get(hostId);
   // The frame on record spanned the fleet and this one does not: what it
@@ -291,9 +303,17 @@ function applyHostStateFrame(
   });
   useAgentActivityStore.setState({ byHost, fleetCarryByHost });
 
-  if (carried === null) {
+  updateFleetCarryExpiry(hostId, carried !== null, heldCarry !== undefined);
+}
+
+function updateFleetCarryExpiry(
+  hostId: string,
+  hasCarry: boolean,
+  hadCarry: boolean,
+): void {
+  if (!hasCarry) {
     clearFleetCarryExpiry(hostId);
-  } else if (heldCarry === undefined) {
+  } else if (!hadCarry) {
     clearFleetCarryExpiry(hostId);
     fleetCarryExpiries.set(
       hostId,
@@ -549,24 +569,35 @@ function isUnauthorized(reason: StreamCloseReason | null): boolean {
   );
 }
 
-/**
- * This epic's activity, UNIONED across every host reporting it.
- *
- * An epic is cloud-homed and can be worked from more than one machine, so the
- * question "is anything running on this epic" is not any single host's to
- * answer. The union is also what keeps the read side's signature unchanged
- * for the dozen consumers that never needed to know a host was involved.
- */
-export function useEpicAgentActivity(epicId: string | null): EpicAgentActivity {
+/** Working and in-turn agents across every host reporting this epic. */
+export function useEpicAgentActivity(
+  epicId: string | null,
+): Pick<EpicAgentActivity, "working" | "turn"> {
   const selector = useMemo(() => makeSelectEpicAgentActivity(epicId), [epicId]);
   return useAgentActivityStore(selector);
+}
+
+const NO_RUN_STARTS: ReadonlyMap<string, number> = new Map();
+
+/**
+ * When each working agent's run started, epoch ms, by agent id. An agent is
+ * missing while its host has not said, and a host before that field never
+ * does.
+ */
+export function useEpicAgentRunStarts(
+  epicId: string,
+): ReadonlyMap<string, number> {
+  return useAgentActivityStore(
+    (state) =>
+      selectEpicAgentActivity(state.byHost, epicId).since ?? NO_RUN_STARTS,
+  );
 }
 
 function makeSelectEpicAgentActivity(
   epicId: string | null,
 ): (state: AgentActivityState) => EpicAgentActivity {
   return (state: AgentActivityState): EpicAgentActivity =>
-    selectEpicAgentActivity(state.byHost, epicId);
+    epicAgentRuns(selectEpicAgentActivity(state.byHost, epicId));
 }
 
 /**
@@ -596,61 +627,17 @@ export function getEpicAgentActivityWithFleetCarry(
   );
 }
 
-/**
- * Merged results per (`byHost`, carry) pair, so a selector returns one object
- * for one state: both maps are replaced on every write to them.
- */
-const carriedActivityCache = new WeakMap<
-  ReadonlyMap<string, HostAgentActivity>,
-  WeakMap<FleetCarryByHost, Map<string, EpicAgentActivity>>
->();
-
 function selectEpicAgentActivityWithFleetCarry(
   state: Pick<AgentActivityState, "byHost" | "fleetCarryByHost">,
   epicId: string,
 ): EpicAgentActivity {
-  const attested = selectEpicAgentActivity(state.byHost, epicId);
-  const carry = state.fleetCarryByHost;
-  if (carry.size === 0) return attested;
-  let perCarry = carriedActivityCache.get(state.byHost);
-  if (perCarry === undefined) {
-    perCarry = new WeakMap();
-    carriedActivityCache.set(state.byHost, perCarry);
-  }
-  let perEpic = perCarry.get(carry);
-  if (perEpic === undefined) {
-    perEpic = new Map<string, EpicAgentActivity>();
-    perCarry.set(carry, perEpic);
-  }
-  const cached = perEpic.get(epicId);
-  if (cached !== undefined) return cached;
-  let merged = attested;
-  for (const carried of carry.values()) {
+  let merged = selectEpicAgentActivity(state.byHost, epicId);
+  for (const carried of state.fleetCarryByHost.values()) {
     const bucket = carried.get(epicId);
     if (bucket !== undefined) merged = mergeEpicAgentActivity(merged, bucket);
   }
-  perEpic.set(epicId, merged);
   return merged;
 }
-
-/**
- * Merged multi-host results, keyed by the `byHost` map that produced them.
- *
- * `selectEpicAgentActivity` runs as a Zustand selector and Zustand compares
- * selector output with `Object.is`. The single-host path returns the bucket
- * itself, so it is already identity-stable; the union path allocates. Without
- * this cache EVERY unrelated write to `byHost` - a `connectionStatus` change
- * on any host, a frame from any other host - produced a fresh merged object
- * for every two-host epic, re-rendering every consumer and rebuilding
- * `agentActivityTiers` (which keys its cache by activity identity).
- *
- * `byHost` is replaced on every write, so keying on it is exactly the right
- * invalidation, and a WeakMap lets superseded maps and their merges go away.
- */
-const mergedActivityByHostMap = new WeakMap<
-  ReadonlyMap<string, HostAgentActivity>,
-  Map<string, EpicAgentActivity>
->();
 
 const attestedActivityByHostMap = new WeakMap<
   ReadonlyMap<string, HostAgentActivity>,
@@ -692,25 +679,21 @@ export function useAttestedEpicsWorkingCounts(
 }
 
 /**
- * Working-agent counts for many epics, unioned across hosts the way a single
- * epic's `useEpicAgentActivity` is, of the agents `counts` admits. One
- * subscription, so a list of every task does not mount a hook per row.
+ * Whether an agent `counts` admits is working in any of `epicIds`, unioned
+ * across hosts the way a single epic's `useEpicAgentActivity` is.
  */
-export function useEpicsWorkingCounts(
+export function useAnyEpicWorking(
   epicIds: ReadonlyArray<string>,
   counts: (epicId: string, agentId: string) => boolean,
-): ReadonlyArray<number> {
-  return useAgentActivityStore(
-    useShallow((state) =>
-      epicIds.map((epicId) => {
-        let count = 0;
-        const { working } = selectEpicAgentActivity(state.byHost, epicId);
-        for (const agentId of working) {
-          if (counts(epicId, agentId)) count += 1;
-        }
-        return count;
-      }),
-    ),
+): boolean {
+  return useAgentActivityStore((state) =>
+    epicIds.some((epicId) => {
+      const { working } = selectEpicAgentActivity(state.byHost, epicId);
+      for (const agentId of working) {
+        if (counts(epicId, agentId)) return true;
+      }
+      return false;
+    }),
   );
 }
 
@@ -720,33 +703,12 @@ function selectEpicAgentActivity(
 ): EpicAgentActivity {
   if (epicId === null) return EMPTY_EPIC_AGENT_ACTIVITY;
   let merged: EpicAgentActivity | null = null;
-  let contributors = 0;
   for (const host of byHost.values()) {
     const bucket = host.byEpic.get(epicId);
     if (bucket === undefined) continue;
-    contributors += 1;
-    // Identity is preserved for the single-host case, which is still the
-    // overwhelmingly common one - a fresh object every read would re-render
-    // every activity consumer on every unrelated store write.
-    if (merged === null) {
-      merged = bucket;
-      continue;
-    }
-    if (contributors === 2) {
-      const cached = mergedActivityByHostMap.get(byHost)?.get(epicId);
-      if (cached !== undefined) return cached;
-    }
-    merged = mergeEpicAgentActivity(merged, bucket);
+    merged = merged === null ? bucket : mergeEpicAgentActivity(merged, bucket);
   }
-  if (merged === null) return EMPTY_EPIC_AGENT_ACTIVITY;
-  if (contributors < 2) return merged;
-  let perEpic = mergedActivityByHostMap.get(byHost);
-  if (perEpic === undefined) {
-    perEpic = new Map<string, EpicAgentActivity>();
-    mergedActivityByHostMap.set(byHost, perEpic);
-  }
-  perEpic.set(epicId, merged);
-  return merged;
+  return merged ?? EMPTY_EPIC_AGENT_ACTIVITY;
 }
 
 export function getEpicAgentActivity(epicId: string): EpicAgentActivity {

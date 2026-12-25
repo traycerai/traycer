@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useMemo,
   useRef,
   useState,
   type ReactNode,
@@ -17,17 +18,27 @@ import {
 } from "@/components/ui/hover-card";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { isFramelessDesktop } from "@/components/layout/header/title-bar-drag";
+import { useMobileDrawerTaskPainted } from "@/components/layout/shell/mobile-drawer-history-state";
+import { SidebarTaskHistory } from "@/components/layout/shell/sidebar-task-history";
 import { useMotionEnabled } from "@/lib/animation/use-motion-enabled";
 import { registerDynamicActionHandler } from "@/lib/keybindings/dispatch";
 import type { EdgeSide } from "@/lib/layout/layout-arrangement";
 import { useStatusBarVisible } from "@/lib/layout-overrides";
 import { cn } from "@/lib/utils";
 import { useWindowsBridgeHydrated } from "@/providers/windows-bridge-context";
+import { useMobileNavStore } from "@/stores/layout/mobile-nav-store";
 import { useSideTabStripStore } from "@/stores/layout/side-tab-strip-store";
 import { useTitleBarDraggingSuppressed } from "@/stores/layout/title-bar-drag-store";
 import { useTabsStore } from "@/stores/tabs/store";
+import { fixedSystemTabItemId } from "@/stores/tabs/fixed-system-tabs";
+import {
+  FixedSystemItemsContext,
+  NO_FIXED_SYSTEM_ITEMS,
+} from "./fixed-system-items";
 import {
   useMobileStripForm,
+  type MobileStripForm,
+  useSetMobileSidebarDocked,
   useSideStripCollapseOffered,
   useSideStripDrawnCollapsed,
 } from "../mobile-strip-form-context";
@@ -39,7 +50,10 @@ import { TabStripIndicatorScope } from "../tab-strip-indicator-scope";
 import { SideStripFoot } from "./side-strip-foot";
 import { SideStripResizeHandle } from "./side-strip-resize-handle";
 import { SideStripRowList } from "./side-strip-row-list";
+import type { HeaderTab } from "@/stores/tabs/types";
 import { TaskList } from "./task-list";
+import { TaskListChatIndicatorScope } from "./task-summary-bots";
+import { TaskNeedsYouCountsScope } from "./task-needs-you-counts-scope";
 import { SideStripSkeleton } from "./side-strip-skeleton";
 import { SideStripTopBlock } from "./side-strip-top-block";
 import { StripNeedsYouScope } from "./strip-needs-you-scope";
@@ -69,10 +83,9 @@ const NO_DRAG_REGION_CLASS = "[-webkit-app-region:no-drag]";
  * `ownsTitleBar` is true only on macOS with the strip at the left, where the
  * top block's first row is the window's title bar.
  *
- * In the phone shell the form decides what draws. The expanded strip is always
+ * In the phone shell the strip is open or hidden, never a rail. It is always
  * its default width and has no handle, because the width rule budgets exactly
- * that. Below the width the expanded strip needs there is no collapse toggle or
- * chord, so a stored choice that cannot draw is never flipped.
+ * that, and its toggle puts it away.
  * The foot clears the home indicator when no status bar sits under the strip.
  */
 export function SideTabStrip(props: {
@@ -84,12 +97,18 @@ export function SideTabStrip(props: {
   const hydrated = useWindowsBridgeHydrated();
   const persistedStripCount = useTabsStore((state) => state.stripOrder.length);
   const mobileForm = useMobileStripForm();
+  // The desktop list's rail and sections leave out the items drawn as fixed
+  // rows; the phone shell draws no such rows.
+  const fixedSystemItems = useFixedSystemItemIds(
+    mobileForm === null,
+    controller.tracyItemIds,
+  );
   const collapsed = useSideStripDrawnCollapsed();
   const storedWidthPx = useSideTabStripStore((state) => state.widthPx);
   const widthPx =
     mobileForm === null ? storedWidthPx : SIDE_STRIP_DEFAULT_WIDTH_PX;
   const collapseOffered = useSideStripCollapseOffered();
-  const statusBarShown = useStatusBarVisible();
+  const clearsHomeIndicator = useStripClearsHomeIndicator();
   const variant: SideTabRowVariant = collapsed ? "collapsed" : "expanded";
   const stripRef = useRef<HTMLElement | null>(null);
   const widthEasing = useCollapseWidthEasing(stripRef);
@@ -105,6 +124,8 @@ export function SideTabStrip(props: {
     });
   }, [collapseOffered, stopWidthEasing]);
   const dragClass = useStripDragClass();
+  const hideSidebar = useHideMobileSidebar();
+  const onToggleCollapsed = collapseOffered ? widthEasing.toggle : null;
   const surfaceRef = useLayoutSurface("topBar");
   const bindStrip = useCallback(
     (node: HTMLElement | null) => {
@@ -121,14 +142,14 @@ export function SideTabStrip(props: {
       <HoverCardGroup openDelayMs={HOVER_CARD_OPEN_DELAY_MS}>
         <nav
           ref={bindStrip}
-          aria-label={mobileForm === null ? "Tasks" : "Tabs"}
+          aria-label="Tasks"
           data-testid="side-tab-strip"
           data-edge={edge}
           data-collapsed={collapsed}
           onTransitionEnd={widthEasing.settle}
           onTransitionCancel={widthEasing.settle}
           className={cn(
-            "relative flex h-full min-h-0 shrink-0 flex-col bg-canvas text-canvas-foreground md:bg-transparent",
+            "group/strip relative flex h-full min-h-0 shrink-0 flex-col bg-canvas text-canvas-foreground md:bg-transparent",
             collapsed ? undefined : SIDE_STRIP_MAX_WIDTH_CLASS,
             // The rail never gets narrower than the traffic lights need,
             // and the expanded strip never narrower than the lights plus the title
@@ -142,7 +163,7 @@ export function SideTabStrip(props: {
             widthEasing.easing &&
               "transition-[width] duration-(--panel-motion-duration) ease-spring",
             dragClass,
-            mobileForm !== null && !statusBarShown && "pb-safe-bottom",
+            clearsHomeIndicator && "pb-safe-bottom",
           )}
           style={{ width: collapsed ? SIDE_STRIP_RAIL_WIDTH_PX : widthPx }}
         >
@@ -162,32 +183,30 @@ export function SideTabStrip(props: {
                 homeTabDrawn={controller.homeTabDrawn}
                 homeIsActive={controller.homeIsActive}
                 onHomeTab={controller.onHomeTab}
+                tracy={controller.tracy}
                 onNewTab={controller.onNewTab}
-                onToggleCollapsed={collapseOffered ? widthEasing.toggle : null}
-                taskCount={controller.tabs.length}
-                openTabRows={mobileForm !== null}
+                tabs={controller.tabs}
+                onCloseTab={controller.onClose}
+                onToggleCollapsed={hideSidebar ?? onToggleCollapsed}
+                taskHistory={mobileForm !== null}
               />
             </TooltipProvider>
             <TabStripIndicatorScope indicators={controller.indicators}>
-              <StripSectionsScope controller={controller}>
-                {mobileForm !== null && hydrated ? (
-                  // The phone shell switches and starts tasks from its rows,
-                  // so it keeps the open tabs, collapsed or not.
-                  <SideStripRowList
-                    controller={controller}
-                    edge={edge}
-                    variant={variant}
-                  />
-                ) : (
-                  <TaskListBody
-                    controller={controller}
-                    edge={edge}
-                    hydrated={hydrated}
-                    skeletonCount={persistedStripCount}
-                    variant={variant}
-                  />
-                )}
-              </StripSectionsScope>
+              <FixedSystemItemsContext value={fixedSystemItems}>
+                <StripSectionsScope controller={controller}>
+                  {mobileForm !== null && hydrated ? (
+                    <StripTaskHistory form={mobileForm} />
+                  ) : (
+                    <TaskListBody
+                      controller={controller}
+                      edge={edge}
+                      hydrated={hydrated}
+                      skeletonCount={persistedStripCount}
+                      variant={variant}
+                    />
+                  )}
+                </StripSectionsScope>
+              </FixedSystemItemsContext>
             </TabStripIndicatorScope>
           </StripNeedsYouScope>
           {/* A direct child of the nav: Electron honours a drag region reliably
@@ -195,7 +214,10 @@ export function SideTabStrip(props: {
           <div
             aria-hidden
             data-testid="side-strip-drag-spacer"
-            className={cn("min-h-0 flex-1", dragClass)}
+            className={cn(
+              "min-h-0 flex-1 group-has-[[data-task-list-stacked]]/strip:flex-none",
+              dragClass,
+            )}
           />
           <SideStripFoot variant={variant} />
           {/* The joined tab's run onto its task's sheet, anchored to the joined
@@ -217,6 +239,51 @@ export function SideTabStrip(props: {
   );
 }
 
+/** The phone shell's strip over nothing; hidden, the drawer that holds it clears it. */
+function useStripClearsHomeIndicator(): boolean {
+  const mobileForm = useMobileStripForm();
+  const statusBarShown = useStatusBarVisible();
+  return mobileForm !== null && mobileForm !== "hidden" && !statusBarShown;
+}
+
+/**
+ * Puts the phone shell's sidebar away: from beside the content, or, slid over
+ * it, off screen. `null` outside the phone shell.
+ */
+function useHideMobileSidebar(): (() => void) | null {
+  const form = useMobileStripForm();
+  const setDocked = useSetMobileSidebarDocked();
+  const setOver = useMobileNavStore((state) => state.setOpen);
+  if (form === null) return null;
+  return form === "expanded" ? () => setDocked(false) : () => setOver(false);
+}
+
+/**
+ * The phone shell's rows: the task history in place of the open tabs. Its
+ * query waits for the first task to paint, unless the sidebar is on screen
+ * before that, and once mounted the list stays.
+ */
+function StripTaskHistory(props: {
+  readonly form: MobileStripForm;
+}): ReactNode {
+  const over = useMobileNavStore((state) => state.open);
+  const setOver = useMobileNavStore((state) => state.setOpen);
+  const painted = useMobileDrawerTaskPainted();
+  const shown = props.form === "expanded" || over;
+  const [mounted, setMounted] = useState(shown || painted);
+  if ((shown || painted) && !mounted) setMounted(true);
+  if (!mounted) return null;
+  return (
+    <SidebarTaskHistory
+      onNavigate={() => {
+        setOver(false);
+      }}
+      shown={shown}
+      surface="strip"
+    />
+  );
+}
+
 /**
  * The open tabs, once the windows bridge has hydrated: the task list, or on
  * the rail, which has no room for its titles, the tabs' tiles.
@@ -235,14 +302,41 @@ function TaskListBody(props: {
   }
   if (props.variant === "collapsed") {
     return (
-      <SideStripRowList
-        controller={props.controller}
-        edge={props.edge}
-        variant="collapsed"
-      />
+      <StripChatIndicatorScope tabs={props.controller.tabs}>
+        <SideStripRowList
+          controller={props.controller}
+          edge={props.edge}
+          variant="collapsed"
+        />
+      </StripChatIndicatorScope>
     );
   }
   return <TaskList controller={props.controller} edge={props.edge} />;
+}
+
+/**
+ * The ids of the strip items the desktop list draws as fixed rows
+ * (`FixedSystemItemsContext`), Tracy's among them; none when `desktop` is
+ * false.
+ */
+function useFixedSystemItemIds(
+  desktop: boolean,
+  tracyItemIds: ReadonlySet<string>,
+): ReadonlySet<string> {
+  const fixedSettings = useTabsStore((state) =>
+    fixedSystemTabItemId(state, "settings"),
+  );
+  const fixedHistory = useTabsStore((state) =>
+    fixedSystemTabItemId(state, "history"),
+  );
+  return useMemo(() => {
+    if (!desktop) return NO_FIXED_SYSTEM_ITEMS;
+    if (fixedSettings === null && fixedHistory === null) return tracyItemIds;
+    return new Set([
+      ...tracyItemIds,
+      ...[fixedSettings, fixedHistory].filter((id) => id !== null),
+    ]);
+  }, [desktop, fixedHistory, fixedSettings, tracyItemIds]);
 }
 
 /**
@@ -307,4 +401,27 @@ function useCollapseWidthEasing(stripRef: RefObject<HTMLElement | null>): {
     setEasing(false);
   };
   return { easing, toggle, ease, stop, settle };
+}
+
+/**
+ * The strip's tasks' chat indicators, asked of each chat's own host, and
+ * their needs-you counts, counted once for the whole list: the phone's rows
+ * and the desktop rail's tiles read them as the desktop list's rows do.
+ */
+function StripChatIndicatorScope(props: {
+  readonly tabs: ReadonlyArray<HeaderTab>;
+  readonly children: ReactNode;
+}): ReactNode {
+  const epicIds = useMemo(
+    () =>
+      props.tabs.flatMap((tab) => (tab.kind === "epic" ? [tab.epicId] : [])),
+    [props.tabs],
+  );
+  return (
+    <TaskListChatIndicatorScope epicIds={epicIds} tabs={props.tabs}>
+      <TaskNeedsYouCountsScope epicIds={epicIds}>
+        {props.children}
+      </TaskNeedsYouCountsScope>
+    </TaskListChatIndicatorScope>
+  );
 }

@@ -71,6 +71,7 @@ function resolveOverrides(
   const stored: Record<string, unknown> = isRecord(value) ? value : {};
   const resolved: MutableLayoutOverrides = {
     homeTab: shownPatch(stored.homeTab),
+    tracyTab: shownPatch(stored.tracyTab),
     usageLimits: usageLimitsPatch(stored.usageLimits, legacyBasePreset),
     resourceMonitor: resourceMonitorPatch(stored.resourceMonitor),
     minimap: shownPatch(stored.minimap),
@@ -84,6 +85,7 @@ function resolveOverrides(
     background: sizedPatch(stored.background),
     sandboxes: sizedPatch(stored.sandboxes),
     todo: sizedPatch(stored.todo),
+    goal: sizedPatch(stored.goal),
     attachImage: shownPatch(stored.attachImage),
     access: accessPatch(stored.access),
     model: modelPatch(stored.model),

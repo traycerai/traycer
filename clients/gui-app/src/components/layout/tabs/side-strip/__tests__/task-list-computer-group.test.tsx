@@ -44,7 +44,7 @@ import {
   type TaskListModel,
 } from "../task-list-grouping";
 import { useTaskListRows } from "../task-list-tab-rows";
-import { useTaskListEnvironments } from "../use-task-list-environments";
+import { useTaskListEnvironmentsRead } from "../use-task-list-environments";
 import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 
 /**
@@ -168,7 +168,13 @@ function listTaskLight(id: string, home: ListTaskLight["home"]): ListTaskLight {
         createdBy: world.userId,
         version: "1.0.0",
       },
-      permission: null,
+      permission: {
+        role: "owner",
+        accessType: "direct",
+        userId: world.userId,
+        grantedBy: world.userId,
+        grantedAt: 0,
+      },
       repos: [],
       workspaces: [],
       roomInfo: null,
@@ -213,12 +219,7 @@ function fakeHost(hostId: string): FakeHost {
         const task = listTaskLight(id, undefined);
         tasks[id] = denies.has(id)
           ? { status: "unknown", reason: "denied" }
-          : {
-              status: "found",
-              task: teams.has(id)
-                ? { ...task, ownerEnvironmentId: TEAM.environmentId }
-                : task,
-            };
+          : { status: "found", task };
       }
       const taskKindByTaskId = Object.fromEntries(
         ids.map((id) => [
@@ -226,12 +227,20 @@ function fakeHost(hostId: string): FakeHost {
           factories.has(id) ? FACTORY_KIND : { kind: "task" as const },
         ]),
       );
+      const ownerEnvironmentIdByTaskId = Object.fromEntries(
+        ids.flatMap((id) =>
+          !undecided.has(id) && !denies.has(id) && teams.has(id)
+            ? [[id, TEAM.environmentId]]
+            : [],
+        ),
+      );
       return Promise.resolve(
         mode.older
           ? { tasks, taskKindByTaskId }
           : {
               tasks,
               taskKindByTaskId,
+              ownerEnvironmentIdByTaskId,
               localHomedTaskIds: ids.filter((id) => keeps.has(id)),
             },
       );
@@ -379,7 +388,8 @@ function stripOf(open: readonly OpenTab[]) {
 function TaskListGroups(props: {
   readonly open: readonly OpenTab[];
 }): ReactNode {
-  const environments = useTaskListEnvironments();
+  const { environments, answered: directoryLoaded } =
+    useTaskListEnvironmentsRead();
   const strip = useMemo(() => stripOf(props.open), [props.open]);
   const { rows, facts } = useTaskListRows({
     ...strip,
@@ -392,7 +402,8 @@ function TaskListGroups(props: {
     rows,
     environments,
     viewerId: facts.viewerId,
-    groupBy: "none",
+    groupBy: "kind",
+    directoryLoaded,
   });
   useLayoutEffect(() => {
     commits.push({
@@ -510,7 +521,7 @@ function filedLanes<Row extends TaskListGroupInput>(
 ): ReadonlyArray<{
   readonly key: string;
   readonly heading: string | undefined;
-  readonly rows: readonly Row[];
+  readonly rows: readonly TaskListGroupInput[];
 }> {
   const lane = (
     kind: "factory" | "task",
@@ -518,7 +529,9 @@ function filedLanes<Row extends TaskListGroupInput>(
   ) => ({
     key: `${kind}:${section.key}`,
     heading: section.heading?.title,
-    rows: kind === "factory" ? section.factories : section.tasks,
+    rows: section.rows.filter((row) =>
+      kind === "factory" ? row.kind === "factory" : row.kind !== "factory",
+    ),
   });
   return [
     ...model.environmentSections.map((section) => lane("factory", section)),
@@ -1127,7 +1140,7 @@ describe("a task kept only on one computer, seen from the app on another", () =>
     });
   });
 
-  it("is classified only by the host serving it: the app host's factory of the same id never moves it under Factories", async () => {
+  it("is classified only by the host serving it: the app host's factory of the same id never marks it as a factory", async () => {
     connect(HOST_A, "Ada's Mac").keeps.add("epic-x");
     hosts.get(HOST_B)?.factories.add("epic-x");
     // The app host's own listing has its own factory of that id, kept on it.
@@ -1210,6 +1223,7 @@ describe("a task kept only on one computer, seen from the app on another", () =>
           },
         },
         taskKindByTaskId: { "epic-a1": { kind: "task" } },
+        ownerEnvironmentIdByTaskId: {},
         localHomedTaskIds: [],
       },
       { updatedAt: query.state.dataUpdatedAt },
@@ -1324,6 +1338,7 @@ describe("a computer's group, as the list lays it out", () => {
       kind: "task",
       badgeColor: null,
       ownerEnvironmentId: undefined,
+      permissionRole: "owner",
       organizationId: undefined,
       draft: false,
       ...fields,
@@ -1367,12 +1382,12 @@ describe("a computer's group, as the list lays it out", () => {
       ],
       environments,
       viewerId: USER_1,
-      groupBy: "none",
+      groupBy: "kind",
     });
     expect(
       model.environmentSections.map((section) => [
         section.heading?.title,
-        section.tasks.map((listed) => listed.id),
+        section.rows.map((listed) => listed.id),
       ]),
     ).toEqual([
       ["Personal", ["mine"]],

@@ -1,56 +1,16 @@
-import type { ArtifactSeedCoverage } from "@traycer/protocol/host/epic/artifact-subscribe";
-/**
- * The vocabulary the epic adapters decode INTO and the epic replicas apply.
- *
- * This is the seam the `openStreamClient` callback block used to have none of.
- * Each of its thirty-odd callbacks applied bytes, sent a wire response, mutated
- * closure transport flags AND wrote UI state - including modal and
- * editor-rebind signals - in one function body. Untangling that into
- * decode-then-emit is what makes a captured frame log replayable through the
- * real replicas with no host attached, and it is what lets the `@1` legacy arm
- * and the decomposed lane adapters be indistinguishable to the projection layer
- * on identical epic content.
- *
- * ## Why these are not `replica-events.ts`'s envelopes verbatim
- *
- * They mirror the shapes of the shared envelopes without instantiating
- * them. Four members of the `@1` contract do not fit and are modelled here
- * rather than forced:
- *
- *  - **No doc guid.** `DocSnapshotEvent` requires `docGuid`, the authority's
- *    identity for a doc instance, so a deleted-and-recreated artifact reseeds
- *    instead of splicing two histories. `epic.subscribe@1` carries no such id
- *    on either the root or an artifact-room frame. Fabricating one would make a
- *    guard that cannot fire look like a guard that passed.
- *  - **Room state vectors are required, not nullable.** Every `@1` room frame
- *    carries `hostArtifactRoomStateVectorBase64`, and the whole per-room dirty
- *    watermark rests on it. Widening it to `string | null` here would push a
- *    null check into arithmetic that has never had to make one.
- *  - **The root frame carries `SnapshotMetaEpic`.** Permission role, room id
- *    and `seededFromOffer` ride the snapshot on this line; they are not a
- *    record row and not a cursor.
- *  - **No authority epoch on anything.** The shared doc events address every
- *    frame by `authorityEpoch`, which is replica identity. `@1` has no epoch,
- *    so there is nothing truthful to address with.
- *
- * When `epic.state.subscribe` lands, its adapter decodes into
- * `RecordSnapshotEvent` / `RecordTransactionEvent` proper and this union gains
- * nothing - the replicas are what stay.
- */
+import type {
+  ArtifactPlacing,
+  ArtifactSeedCoverage,
+} from "@traycer/protocol/host/epic/artifact-subscribe";
 import type { PermissionRole } from "@traycer/protocol/host/epic/unary-schemas";
 import type {
   EpicCloudSyncStatus,
   EpicMigrationPhase,
 } from "@traycer/protocol/host/epic/subscribe";
 import type {
-  EarlyMetaEpic,
-  SnapshotMetaEpic,
-} from "@traycer/protocol/host/epic/snapshot-meta";
-import type {
-  EpicArtifactRoomDirtySnapshot,
   EpicCloudSyncDurability,
   EpicDeletedAttribution,
-} from "@traycer-clients/shared/host-transport/epic-stream-client";
+} from "@traycer-clients/shared/epic/epic-status";
 import type {
   StreamCloseReason,
   StreamConnectionStatus,
@@ -59,39 +19,6 @@ import type {
 import type { DocSeedMode } from "@traycer-clients/shared/replica-runtime";
 import type { ChatMigrationChange } from "./chat-migration-slice";
 import type { EpicArtifactRoomAvailability } from "../types";
-
-// ─── Root plane ───────────────────────────────────────────────────────────
-
-/**
- * The root epic replica's inbound events.
- *
- * Class `"records"` in the taxonomy even though the `@1` arm delivers them as
- * CRDT bytes: what the projector builds out of this doc is the artifact index,
- * the chat and terminal rows and the epic header - server
- * arbitrated rows, every one. The doc is the transport for them on this line,
- * not the application state model, which is exactly why it can become an
- * adapter-internal detail later without the projection layer noticing.
- */
-export type EpicRootEvent =
-  | {
-      readonly kind: "root-snapshot";
-      /**
-       * `meta.seededFromOffer === true` means {@link update} is a DELTA against
-       * the state vector this client offered, not a self-sufficient snapshot.
-       * Both apply with the same `Y.applyUpdate`, so the distinction constrains
-       * WHICH DOC, never how - see the replica's host-coverage handling.
-       */
-      readonly meta: SnapshotMetaEpic;
-      readonly update: Uint8Array;
-    }
-  | { readonly kind: "root-update"; readonly update: Uint8Array }
-  /**
-   * Root presence. Ephemeral by class: never cursored, never replayed. The
-   * root `Awareness` never leaves the store today and collaboration carets bind
-   * the artifact-room awareness instead, so this arm exists to keep the
-   * existing channel intact, not because anything renders from it.
-   */
-  | { readonly kind: "root-awareness"; readonly frame: Uint8Array };
 
 // ─── Artifact-body doc plane ──────────────────────────────────────────────
 
@@ -209,6 +136,13 @@ export type EpicRoomEvent =
       readonly artifactRoomId: string;
       readonly frame: Uint8Array;
     }
+  /** The host refused a placing: this room starts over on a fresh copy. */
+  | {
+      readonly kind: "room-placed-refused";
+      readonly artifactRoomId: string;
+      readonly docGuid: string;
+      readonly placedId: string;
+    }
   /**
    * A room's availability transition, as ONE tri-state value.
    *
@@ -283,28 +217,11 @@ export type EpicMigrationEvent =
  * indicator, the mutation gate - are not the consumers of the record planes.
  */
 export type EpicControlEvent =
-  /**
-   * The metadata-only frame that lands before the snapshot. Populates
-   * workspace-derived UI at ~200 ms. Deliberately does NOT establish the
-   * write-gating role: the early `permissionRole` is the host's projection of
-   * cloud `epic.permission.role` and can disagree with the snapshot-derived one
-   * (which factors in team memberships), so letting it flip the gate would fail
-   * closed for a team-derived owner and fail open for a stale-cached editor.
-   */
-  | { readonly kind: "early-meta"; readonly meta: EarlyMetaEpic }
   | {
       readonly kind: "permission-changed";
       readonly role: PermissionRole | null;
     }
-  /**
-   * The lane arm's counterpart of `applyRootSnapshot`'s role adoption: this
-   * subscription cycle now holds a complete, authoritative control answer.
-   *
-   * `@1` needs no such event because its root snapshot IS a frame the runtime
-   * routes, so one function adopts the role and lands the snapshot together.
-   * The lanes flatten their snapshot into ordinary facts, so the boundary has
-   * to travel as its own event or the freshness latch never closes.
-   */
+  /** The current task lanes jointly establish an authoritative role. */
   | {
       readonly kind: "control-snapshot";
       readonly role: PermissionRole | null;
@@ -312,30 +229,10 @@ export type EpicControlEvent =
   | {
       readonly kind: "cloud-sync-status";
       readonly status: EpicCloudSyncStatus;
-      /**
-       * The `@1.4`-`@1.6` durability legs delivered ON the same frame as the
-       * status, so the reading "this peer omitted a leg it speaks" is made
-       * against the peer that actually omitted it. The lane arm cannot carry
-       * these yet and sends {@link NO_CLOUD_SYNC_DURABILITY}.
-       */
       readonly durability: EpicCloudSyncDurability;
     }
-  /**
-   * The atomic `@1.1` baseline for this subscription cycle. Its ARRIVAL, not
-   * the order of individual deltas, is what makes host dirtiness known:
-   * pre-snapshot silence means unknown, never clean.
-   */
-  | {
-      readonly kind: "dirty-snapshot";
-      readonly rootDirty: boolean;
-      readonly rooms: readonly EpicArtifactRoomDirtySnapshot[];
-    }
-  | { readonly kind: "root-dirty"; readonly dirty: boolean }
-  | {
-      readonly kind: "room-dirty";
-      readonly artifactRoomId: string;
-      readonly dirty: boolean;
-    }
+  /** The host's complete dirty verdict for the current status cycle. */
+  | { readonly kind: "dirty-snapshot"; readonly rootDirty: boolean }
   | {
       readonly kind: "epic-deleted";
       readonly attribution: EpicDeletedAttribution;
@@ -405,49 +302,17 @@ export type EpicControlEvent =
       readonly carriesRecords: boolean;
     };
 
-// ─── The adapter's emit type ──────────────────────────────────────────────
-
-/**
- * One decoded frame, tagged with the plane that owns it.
- *
- * An adapter emits into a single-typed `emit`, and the epic's `@1` line feeds
- * three planes from one socket, so the plane tag IS the routing decision - made
- * once by the component that knows the wire, rather than re-derived by every
- * consumer from the event's shape. When the lanes decompose, each lane adapter
- * emits one arm of this and the tag becomes redundant rather than wrong.
- */
-export type EpicRuntimeEvent =
-  | { readonly plane: "root"; readonly event: EpicRootEvent }
-  | { readonly plane: "rooms"; readonly event: EpicRoomEvent }
-  | { readonly plane: "control"; readonly event: EpicControlEvent };
-
-// ─── Outbound ─────────────────────────────────────────────────────────────
-
-/**
- * The outbound half of the `@1` lane.
- *
- * Split from the adapter's inbound decode for the reason the shared
- * `LaneRequester` is split from `LaneAdapter`: read-only lanes are the
- * majority, and a `send` they must stub is a method someone will eventually
- * call.
- *
- * The QUEUEING decision is deliberately not here. A plane knows whether its own
- * unsent bytes must be retained (root updates and room body edits) or may be
- * dropped (awareness, which is fire-and-forget and whose loss CRDT convergence
- * absorbs), and it decides before it calls `send`. The outcome reports what the
- * transport did with a frame the plane already decided to hand over.
- */
+/** Writes and ephemeral presence sent on a subscribed artifact body. */
 export type EpicOutboundRequest =
-  | { readonly kind: "root-update"; readonly update: Uint8Array }
-  | { readonly kind: "root-awareness"; readonly frame: Uint8Array }
   | {
       readonly kind: "room-update";
       readonly artifactRoomId: string;
       readonly update: Uint8Array;
+      /** What `update` places again of earlier documents, or null. */
+      readonly placed: ArtifactPlacing | null;
     }
   | {
       readonly kind: "room-awareness";
       readonly artifactRoomId: string;
       readonly frame: Uint8Array;
-    }
-  | { readonly kind: "retry-migration" };
+    };

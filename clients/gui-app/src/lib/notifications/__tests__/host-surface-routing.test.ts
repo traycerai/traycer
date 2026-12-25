@@ -44,6 +44,16 @@ import {
   setSettingsHostSelection,
   settingsHostSelection,
 } from "@/stores/settings/__tests__/settings-host-scope-test-support";
+import {
+  buildNotificationActivationEnvelope,
+  parseNotificationActivationPayload,
+} from "@/lib/notifications/notification-activation-envelope";
+import {
+  setupImageFailedRow,
+  setupProposalSentRow,
+} from "@/lib/notifications/__tests__/setup-notification-rows";
+import { classifyNotificationLifecycle } from "@/lib/notifications/notification-lifecycle";
+import { useSandboxesPageStore } from "@/stores/sandboxes/sandboxes-page-store";
 
 /** A wide window opens the Settings modal on `section` over the current page. */
 function expectSettingsModal(navigate: Mock, section: string): void {
@@ -77,6 +87,7 @@ describe("host surface notification routing", () => {
       focusedRunId: null,
     });
     useSettingsHostScopeStore.getState().reset();
+    useSandboxesPageStore.setState({ requestedConfiguration: null });
     standControllerOnAPage();
     publishModalApi();
   });
@@ -84,6 +95,92 @@ describe("host surface notification routing", () => {
   afterEach(() => {
     clearModalApi();
   });
+
+  it("opens Settings → Sandboxes on the environment of a failed setup image with no chat", () => {
+    const row = setupImageFailedRow(null, null);
+    expect(row).toMatchObject({
+      title: "Sandbox setup",
+      body: "Setup v4 is saved, but its image did not build. Nothing has changed on any sandbox.",
+    });
+    if (row.payload === null) throw new Error("expected a routable payload");
+    const navigate = vi.fn();
+
+    const routed = routeNotificationForHost(navigate, row.payload, 1_000, {
+      originHostId: row.originHostId,
+      effectiveHostId: "host-this-window",
+    });
+
+    expect(routed).toBe(true);
+    expectSettingsModal(navigate, "sandboxes");
+    expect(useSandboxesPageStore.getState().requestedConfiguration).toEqual({
+      kind: "setup",
+      environmentId: "env-1",
+      anchor: "sandbox-setup-build-windows",
+    });
+  });
+
+  it("opens Settings → Sandboxes on the review of a setup sent to be saved", () => {
+    const row = setupProposalSentRow(null);
+    expect(row).toMatchObject({
+      title: "Ada sent you a setup to save",
+      body: "For web",
+      category: "collaboration",
+    });
+    expect(classifyNotificationLifecycle(row)).toEqual({
+      section: "attention",
+      tier: "invitation",
+    });
+    expect(classifyNotificationLifecycle(setupProposalSentRow(2))).toEqual({
+      section: "recent",
+    });
+    if (row.payload === null) throw new Error("expected a routable payload");
+    const navigate = vi.fn();
+
+    const routed = routeNotificationForHost(navigate, row.payload, 1_000, {
+      originHostId: row.originHostId,
+      effectiveHostId: "host-this-window",
+    });
+
+    expect(routed).toBe(true);
+    expectSettingsModal(navigate, "sandboxes");
+    expect(useSandboxesPageStore.getState().requestedConfiguration).toEqual({
+      kind: "setup",
+      environmentId: "env-1",
+      anchor: "sandbox-setup-review-version-1",
+    });
+  });
+
+  it.each([
+    ["without a chat", null],
+    [
+      "with a chat",
+      {
+        epicId: "epic-1",
+        chatId: "chat-1",
+        hostId: "host-B",
+        surface: "chat" as const,
+      },
+    ],
+  ])(
+    "keeps the route of a setup notice %s through a desktop notification click",
+    (_label, origin) => {
+      const route = setupImageFailedRow(origin, null).payload;
+      if (route === null) throw new Error("expected a routable payload");
+      const envelope = buildNotificationActivationEnvelope({
+        route,
+        feed: { source: "cloud", id: "setup-failed-1" },
+        chimeEventType: "failure",
+        originHostId: null,
+        sender: null,
+      });
+
+      expect(
+        parseNotificationActivationPayload(
+          JSON.parse(JSON.stringify(envelope)),
+        ),
+      ).toMatchObject({ kind: "v1", envelope: { route } });
+    },
+  );
 
   it("opens Settings → Worktrees and remembers the section on the tab", () => {
     const navigate = vi.fn();

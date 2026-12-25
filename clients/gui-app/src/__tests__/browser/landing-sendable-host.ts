@@ -1,5 +1,5 @@
 import type { GuiAgentModelOption } from "@traycer/protocol/host/agent/gui/unary-schemas";
-import { environmentStatusResponseSchemaV13 } from "@traycer/protocol/host/environment-schemas";
+import { environmentStatusResponseSchemaV14 } from "@traycer/protocol/host/environment-schemas";
 import type { MockHandlerMap } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import type { HostRpcRegistry } from "@/lib/host";
 import {
@@ -30,7 +30,7 @@ export const sendableCodexModel: GuiAgentModelOption = {
   metadata: {},
 };
 
-export const readyEnvironmentStatus = environmentStatusResponseSchemaV13.parse({
+export const readyEnvironmentStatus = environmentStatusResponseSchemaV14.parse({
   principal: { kind: "personal" },
   reachability: "connected",
   bindingGeneration: 1,
@@ -49,6 +49,8 @@ export const readyEnvironmentStatus = environmentStatusResponseSchemaV13.parse({
   stoppedAt: null,
 });
 
+const storedBlobs = new Set<string>();
+
 export const sendableCodexHandlers: MockHandlerMap<HostRpcRegistry> = {
   "agent.gui.listHarnesses": () => ({ harnesses: [harnessRow("codex", {})] }),
   "agent.gui.listModels": ({ harnessId }) => ({
@@ -61,5 +63,14 @@ export const sendableCodexHandlers: MockHandlerMap<HostRpcRegistry> = {
     native: null,
   }),
   "environment.status": () => readyEnvironmentStatus,
-  "drafts.putBlob": () => ({ ok: true }),
+  "drafts.putBlob": ({ sha256 }) => {
+    storedBlobs.add(sha256);
+    return { ok: true };
+  },
+  "drafts.findFiles": ({ files }) => ({
+    missing: files
+      .map(({ sha256 }) => sha256)
+      .filter((sha256) => !storedBlobs.has(sha256)),
+    unread: [],
+  }),
 };

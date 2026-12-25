@@ -7,18 +7,14 @@ import {
   surfaceColumnEdge,
   type PlacementEdge,
 } from "@/components/layout-editor/canvas/surface-placement";
-import { SegmentedControl } from "@/components/layout-editor/inspector/segmented-control";
-import { SIDE_STRIP_VIEW_OPTIONS } from "@/components/layout-editor/regions/region-grammar";
 import {
   ColumnEdgeContext,
   useColumnOverlayPlacement,
 } from "@/components/layout/column-edge-context";
-import { LAYOUT } from "@/components/settings/panels/layout-settings.definitions";
 import { Button } from "@/components/ui/button";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { useSettingsAvailabilityContext } from "@/hooks/settings/use-settings-availability-context";
-import { writeArrangementField } from "@/lib/layout/arrangement-gestures";
-import type { EdgeSide, SideStripView } from "@/lib/layout/layout-arrangement";
+import type { EdgeSide } from "@/lib/layout/layout-arrangement";
 import {
   useLayoutEditorStore,
   type PlacementSurfaceId,
@@ -31,11 +27,10 @@ const BAR_GAP = 8;
 
 /**
  * The placement bar: a small floating bar on the selected tab strip or
- * sidebar, with a pictogram per edge the surface can take - and, while the
- * strip is vertical, the View pair.
+ * sidebar, with a pictogram per edge the surface can take.
  *
  * Every button writes through the same writer as the dock's rows
- * (`writeArrangementField`), so each press is one recorded gesture, and it
+ * (`SURFACE_PLACEMENT`'s `write`), so each press is one recorded gesture, and it
  * honours the same availability. It is portalled to `<body>` because the
  * app column is behind the edit firewall, and it sits toward the content, the
  * side the overlay hook names for the surface's edge.
@@ -59,17 +54,12 @@ export function SurfacePlacementBar(): ReactNode {
   if (surface === null) return null;
   const facts = SURFACE_PLACEMENT[surface];
   if (!facts.row.availableWhen(availability)) return null;
-  const vertical =
-    surface === "topBar" && arrangement.tabStripPlacement !== "top";
-  const showView =
-    vertical && LAYOUT.definitions.sideStripView.availableWhen(availability);
   return createPortal(
     <ColumnEdgeContext value={surfaceColumnEdge(surface, arrangement)}>
       <PlacementBarBody
         surface={surface}
         node={node}
         current={facts.current(arrangement)}
-        view={showView ? arrangement.sideStripView : null}
       />
     </ColumnEdgeContext>,
     document.body,
@@ -81,10 +71,8 @@ function PlacementBarBody(props: {
   /** `null` between two elements of a swapped surface: the bar holds still. */
   readonly node: HTMLElement | null;
   readonly current: PlacementEdge;
-  /** The strip's View, or `null` where the pair is not drawn. */
-  readonly view: SideStripView | null;
 }): ReactNode {
-  const { surface, node, current, view } = props;
+  const { surface, node, current } = props;
   const facts = SURFACE_PLACEMENT[surface];
   const placement = useColumnOverlayPlacement("top");
   const side = placement?.side ?? null;
@@ -140,32 +128,6 @@ function PlacementBarBody(props: {
           );
         })}
       </RadioGroupPrimitive.Root>
-      {view === null ? null : (
-        // Pointing at the view previews what it changes, as its row does.
-        <span
-          className="contents"
-          onPointerEnter={() => {
-            useLayoutEditorStore.getState().setHoveredSetting("sideStripView");
-          }}
-          onPointerLeave={() => {
-            useLayoutEditorStore.getState().setHoveredSetting(null);
-          }}
-        >
-          <SegmentedControl
-            ariaLabel="Tabs view"
-            options={SIDE_STRIP_VIEW_OPTIONS}
-            value={view}
-            disabled={false}
-            onChange={(next) => {
-              const option = SIDE_STRIP_VIEW_OPTIONS.find(
-                (candidate) => candidate.value === next,
-              );
-              if (option !== undefined)
-                writeArrangementField("sideStripView", option.value);
-            }}
-          />
-        </span>
-      )}
     </div>
   );
 }

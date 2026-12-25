@@ -1,4 +1,11 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+} from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AccumulatedChangeRow } from "@/lib/chat/accumulated-change-rows";
 import { ChatAccumulatedChangesPanel } from "@/components/chat/chat-accumulated-changes-panel";
@@ -10,6 +17,21 @@ import {
 } from "@/components/chat/chat-diff-target";
 import type { ChatRestoreContextValue } from "@/components/chat/chat-restore-context-core";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import {
+  disposeArtifactEpicSessions,
+  PAGE_PROJECTION,
+  withArtifactEpicSession,
+} from "@/components/chat/segments/__tests__/artifact-epic-session";
+import {
+  CHAT_ARTIFACT_DND_TYPE,
+  DIFF_TILE_DND_TYPE,
+  type EpicCanvasDiffTileDragData,
+  type EpicCanvasDragSourceData,
+} from "@/components/epic-canvas/dnd/dnd";
+import { makeSnapshotCumulativeBundleDiffTile } from "@/lib/chat/snapshot-diff-tile";
+import { dragWithMouse } from "@/components/epic-canvas/dnd/__tests__/drag-gesture-test-support";
+import { DragSurface } from "@/components/epic-canvas/dnd/__tests__/drag-surface-test-support";
+import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
 import {
   expectFocusRingInset,
   expectScrollableDialogLayout,
@@ -47,7 +69,10 @@ describe("<ChatAccumulatedChangesPanel />", () => {
 
   it("opens a cumulative bundle tile from Review all", () => {
     const reviewAll = vi.fn();
-    const cumulativeBundle = vi.fn(() => reviewAll);
+    const cumulativeBundle = vi.fn(() => ({
+      onClick: reviewAll,
+      dragData: null,
+    }));
 
     renderPanel({
       changes: [
@@ -56,9 +81,26 @@ describe("<ChatAccumulatedChangesPanel />", () => {
       ],
       activeTurnStatus: null,
       opener: {
-        segment: () => ({ onClick: vi.fn(), onDoubleClick: vi.fn() }),
-        cumulative: () => ({ onClick: vi.fn(), onDoubleClick: vi.fn() }),
-        hash: () => ({ onClick: vi.fn(), onDoubleClick: vi.fn() }),
+        segment: () => ({
+          onClick: vi.fn(),
+          onDoubleClick: vi.fn(),
+          dragData: null,
+        }),
+        cumulative: () => ({
+          onClick: vi.fn(),
+          onDoubleClick: vi.fn(),
+          dragData: null,
+        }),
+        text: () => ({
+          onClick: vi.fn(),
+          onDoubleClick: vi.fn(),
+          dragData: null,
+        }),
+        hash: () => ({
+          onClick: vi.fn(),
+          onDoubleClick: vi.fn(),
+          dragData: null,
+        }),
         cumulativeBundle,
       },
     });
@@ -79,10 +121,15 @@ describe("<ChatAccumulatedChangesPanel />", () => {
     // it can resolve neither - the tile it opened could only ever say
     // source-unavailable. The edit's `file_change` blocks ARE hydrated (the row
     // is on screen because they are), so it opens on those instead.
-    const segment = vi.fn(() => ({ onClick: vi.fn(), onDoubleClick: vi.fn() }));
+    const segment = vi.fn(() => ({
+      onClick: vi.fn(),
+      onDoubleClick: vi.fn(),
+      dragData: null,
+    }));
     const cumulative = vi.fn(() => ({
       onClick: vi.fn(),
       onDoubleClick: vi.fn(),
+      dragData: null,
     }));
 
     renderPanel({
@@ -91,8 +138,17 @@ describe("<ChatAccumulatedChangesPanel />", () => {
       opener: {
         segment,
         cumulative,
-        hash: () => ({ onClick: vi.fn(), onDoubleClick: vi.fn() }),
-        cumulativeBundle: vi.fn(() => vi.fn()),
+        text: () => ({
+          onClick: vi.fn(),
+          onDoubleClick: vi.fn(),
+          dragData: null,
+        }),
+        hash: () => ({
+          onClick: vi.fn(),
+          onDoubleClick: vi.fn(),
+          dragData: null,
+        }),
+        cumulativeBundle: () => ({ onClick: vi.fn(), dragData: null }),
       },
     });
     fireEvent.click(summary());
@@ -110,10 +166,15 @@ describe("<ChatAccumulatedChangesPanel />", () => {
     // The other side of the same branch: a row a host version names resolves
     // through the cumulative surface, which is the only one that can show the
     // whole-chat before→after the panel is about.
-    const segment = vi.fn(() => ({ onClick: vi.fn(), onDoubleClick: vi.fn() }));
+    const segment = vi.fn(() => ({
+      onClick: vi.fn(),
+      onDoubleClick: vi.fn(),
+      dragData: null,
+    }));
     const cumulative = vi.fn(() => ({
       onClick: vi.fn(),
       onDoubleClick: vi.fn(),
+      dragData: null,
     }));
 
     renderPanel({
@@ -122,8 +183,17 @@ describe("<ChatAccumulatedChangesPanel />", () => {
       opener: {
         segment,
         cumulative,
-        hash: () => ({ onClick: vi.fn(), onDoubleClick: vi.fn() }),
-        cumulativeBundle: vi.fn(() => vi.fn()),
+        text: () => ({
+          onClick: vi.fn(),
+          onDoubleClick: vi.fn(),
+          dragData: null,
+        }),
+        hash: () => ({
+          onClick: vi.fn(),
+          onDoubleClick: vi.fn(),
+          dragData: null,
+        }),
+        cumulativeBundle: () => ({ onClick: vi.fn(), dragData: null }),
       },
     });
     fireEvent.click(summary());
@@ -145,15 +215,35 @@ describe("<ChatAccumulatedChangesPanel />", () => {
   });
 
   it("hides Review all while a turn is in progress", () => {
-    const cumulativeBundle = vi.fn(() => vi.fn());
+    const cumulativeBundle = vi.fn(() => ({
+      onClick: vi.fn(),
+      dragData: null,
+    }));
 
     renderPanel({
       changes: [fileChange("/repo/src/app.ts")],
       activeTurnStatus: "running",
       opener: {
-        segment: () => ({ onClick: vi.fn(), onDoubleClick: vi.fn() }),
-        cumulative: () => ({ onClick: vi.fn(), onDoubleClick: vi.fn() }),
-        hash: () => ({ onClick: vi.fn(), onDoubleClick: vi.fn() }),
+        segment: () => ({
+          onClick: vi.fn(),
+          onDoubleClick: vi.fn(),
+          dragData: null,
+        }),
+        cumulative: () => ({
+          onClick: vi.fn(),
+          onDoubleClick: vi.fn(),
+          dragData: null,
+        }),
+        text: () => ({
+          onClick: vi.fn(),
+          onDoubleClick: vi.fn(),
+          dragData: null,
+        }),
+        hash: () => ({
+          onClick: vi.fn(),
+          onDoubleClick: vi.fn(),
+          dragData: null,
+        }),
         cumulativeBundle,
       },
     });
@@ -280,10 +370,27 @@ describe("<ChatAccumulatedChangesPanel /> partial summary set", () => {
       changes: [fileChange("/repo/src/app.ts")],
       activeTurnStatus: null,
       opener: {
-        segment: () => ({ onClick: vi.fn(), onDoubleClick: vi.fn() }),
-        cumulative: () => ({ onClick: vi.fn(), onDoubleClick: vi.fn() }),
-        hash: () => ({ onClick: vi.fn(), onDoubleClick: vi.fn() }),
-        cumulativeBundle: vi.fn(() => vi.fn()),
+        segment: () => ({
+          onClick: vi.fn(),
+          onDoubleClick: vi.fn(),
+          dragData: null,
+        }),
+        cumulative: () => ({
+          onClick: vi.fn(),
+          onDoubleClick: vi.fn(),
+          dragData: null,
+        }),
+        text: () => ({
+          onClick: vi.fn(),
+          onDoubleClick: vi.fn(),
+          dragData: null,
+        }),
+        hash: () => ({
+          onClick: vi.fn(),
+          onDoubleClick: vi.fn(),
+          dragData: null,
+        }),
+        cumulativeBundle: () => ({ onClick: vi.fn(), dragData: null }),
       },
       undeliveredChangeCount: 0,
       accumulatedSetComplete: false,
@@ -298,10 +405,27 @@ describe("<ChatAccumulatedChangesPanel /> partial summary set", () => {
       changes: [fileChange("/repo/src/app.ts")],
       activeTurnStatus: null,
       opener: {
-        segment: () => ({ onClick: vi.fn(), onDoubleClick: vi.fn() }),
-        cumulative: () => ({ onClick: vi.fn(), onDoubleClick: vi.fn() }),
-        hash: () => ({ onClick: vi.fn(), onDoubleClick: vi.fn() }),
-        cumulativeBundle: vi.fn(() => vi.fn()),
+        segment: () => ({
+          onClick: vi.fn(),
+          onDoubleClick: vi.fn(),
+          dragData: null,
+        }),
+        cumulative: () => ({
+          onClick: vi.fn(),
+          onDoubleClick: vi.fn(),
+          dragData: null,
+        }),
+        text: () => ({
+          onClick: vi.fn(),
+          onDoubleClick: vi.fn(),
+          dragData: null,
+        }),
+        hash: () => ({
+          onClick: vi.fn(),
+          onDoubleClick: vi.fn(),
+          dragData: null,
+        }),
+        cumulativeBundle: () => ({ onClick: vi.fn(), dragData: null }),
       },
       undeliveredChangeCount: 0,
       accumulatedSetComplete: true,
@@ -550,6 +674,146 @@ describe("<ChatAccumulatedChangesPanel /> attached to the open pill", () => {
   });
 });
 
+describe("<ChatAccumulatedChangesPanel /> dragging an artifact's title", () => {
+  afterEach(() => {
+    cleanup();
+    disposeArtifactEpicSessions();
+  });
+
+  it.each([
+    {
+      outcome: "drags the artifact from a task's view tab",
+      viewTabId: "view-1",
+      carried: [
+        [
+          {
+            kind: CHAT_ARTIFACT_DND_TYPE,
+            epicId: "epic-1",
+            viewTabId: "view-1",
+            artifact: {
+              id: "page-1",
+              type: "html",
+              name: "Checkout",
+              hostId: "host-1",
+            },
+          },
+        ],
+      ],
+      cursor: "cursor-grab",
+    },
+    {
+      outcome: "does not drag with no owning view tab",
+      viewTabId: null,
+      carried: [],
+      cursor: "cursor-pointer",
+    },
+  ])("$outcome", ({ viewTabId, carried, cursor }) => {
+    const onDrag = vi.fn<(source: EpicCanvasDragSourceData | null) => void>();
+    const page: AccumulatedChangeRow = {
+      ...fileChange("/repo/artifacts/checkout.html"),
+      artifact: { artifactId: "page-1", kind: "html", title: "Checkout" },
+    };
+    render(
+      <DragSurface onDrag={onDrag}>
+        <EpicViewTabContext value={viewTabId}>
+          {withArtifactEpicSession(
+            [{ ...PAGE_PROJECTION, layout: "file" }],
+            <TooltipProvider delayDuration={0}>
+              <ChatDiffTargetContext.Provider value={null}>
+                <ChatAccumulatedChangesPanel
+                  restore={baseRestore([page], null)}
+                  separated={false}
+                  scrollRegionMaxHeightClass="max-h-96"
+                />
+              </ChatDiffTargetContext.Provider>
+            </TooltipProvider>,
+          )}
+        </EpicViewTabContext>
+      </DragSurface>,
+    );
+    fireEvent.click(summary());
+    const title = screen.getByRole("button", { name: "Checkout" });
+    expect(title.classList).toContain(cursor);
+
+    dragWithMouse(title, document.body);
+
+    expect(onDrag.mock.calls).toEqual(carried);
+  });
+});
+
+describe("<ChatAccumulatedChangesPanel /> dragging Review all", () => {
+  afterEach(cleanup);
+
+  const REVIEW_ALL_DRAG: EpicCanvasDiffTileDragData = {
+    kind: DIFF_TILE_DND_TYPE,
+    epicId: "epic-1",
+    viewTabId: "view-1",
+    tile: makeSnapshotCumulativeBundleDiffTile({
+      hostId: "host-1",
+      chatId: "chat-1",
+      filePaths: ["/repo/src/app.ts"],
+    }),
+  };
+
+  function renderReviewAll(dragData: EpicCanvasDiffTileDragData | null) {
+    const onClick = vi.fn();
+    const onDrag = vi.fn<(source: EpicCanvasDragSourceData | null) => void>();
+    const row = () => ({
+      onClick: vi.fn(),
+      onDoubleClick: vi.fn(),
+      dragData: null,
+    });
+    render(
+      <DragSurface onDrag={onDrag}>
+        {panelTree({
+          changes: [fileChange("/repo/src/app.ts")],
+          activeTurnStatus: null,
+          opener: {
+            segment: row,
+            cumulative: row,
+            hash: row,
+            text: row,
+            cumulativeBundle: () => ({ onClick, dragData }),
+          },
+        })}
+      </DragSurface>,
+    );
+    const button = screen.getByRole("button", { name: "Review all changes" });
+    return { onClick, onDrag, button };
+  }
+
+  it("drags the tile its click opens, without opening it", () => {
+    const { onClick, onDrag, button } = renderReviewAll(REVIEW_ALL_DRAG);
+    expect(button.classList).toContain("cursor-grab");
+
+    dragWithMouse(button, button);
+
+    expect(onDrag.mock.calls).toEqual([[REVIEW_ALL_DRAG]]);
+    expect(onClick).not.toHaveBeenCalled();
+  });
+
+  it("opens on Enter and Space instead of starting a drag", async () => {
+    const user = userEvent.setup();
+    const { onClick, onDrag, button } = renderReviewAll(REVIEW_ALL_DRAG);
+    act(() => button.focus());
+
+    await user.keyboard("[Enter]");
+    await user.keyboard("[Space]");
+
+    expect(onClick).toHaveBeenCalledTimes(2);
+    expect(onDrag).not.toHaveBeenCalled();
+  });
+
+  it("neither drags nor shows a grab cursor with no drag payload", () => {
+    const { onDrag, button } = renderReviewAll(null);
+
+    dragWithMouse(button, document.body);
+
+    expect(onDrag).not.toHaveBeenCalled();
+    expect(button.classList).not.toContain("cursor-grab");
+  });
+});
+
 /**
  * The Undo-all tooltip's text.
  *
@@ -563,14 +827,20 @@ async function undoAllTooltipText(): Promise<string> {
   return tip.textContent;
 }
 
-function renderPanel(input: {
+interface PanelInput {
   readonly changes: ReadonlyArray<AccumulatedChangeRow>;
   readonly activeTurnStatus: ChatRestoreContextValue["activeTurnStatus"];
   readonly opener: ChatSnapshotDiffOpener | null;
   readonly undeliveredChangeCount?: number;
   readonly accumulatedSetComplete?: boolean;
-}) {
-  return render(
+}
+
+function renderPanel(input: PanelInput) {
+  return render(panelTree(input));
+}
+
+function panelTree(input: PanelInput) {
+  return (
     <TooltipProvider delayDuration={0}>
       <ChatDiffTargetContext.Provider value={input.opener}>
         <ChatAccumulatedChangesPanel
@@ -588,7 +858,7 @@ function renderPanel(input: {
           scrollRegionMaxHeightClass="max-h-96"
         />
       </ChatDiffTargetContext.Provider>
-    </TooltipProvider>,
+    </TooltipProvider>
   );
 }
 

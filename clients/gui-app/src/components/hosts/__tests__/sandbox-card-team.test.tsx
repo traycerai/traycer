@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { ReactNode } from "react";
 import {
   cleanup,
   fireEvent,
@@ -19,6 +20,7 @@ import {
 import type { SandboxGrantsSummary } from "@traycer/protocol/host/sandbox-secrets";
 import {
   createFakeSandboxBinding,
+  refusal,
   type FakeSandboxBinding,
 } from "@/hooks/sandboxes/__tests__/sandbox-binding-fixture";
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
@@ -29,6 +31,7 @@ import {
 import { formatSandboxDate } from "@/lib/sandboxes/sandbox-row-lines";
 import { frozenDestroyAt } from "@/lib/sandboxes/sandbox-balance";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { StopElsewhere } from "@/hooks/sandboxes/__tests__/stop-elsewhere";
 import { SANDBOX_VERB_FETCH_TIMEOUT_MS } from "@traycer-clients/shared/host-client/sandbox-control";
 
 const mocks = vi.hoisted(() => ({
@@ -72,7 +75,7 @@ vi.mock("@/hooks/sandboxes/use-sandbox-session-report", () => ({
 // The secrets section's live parts talk to the sandbox host itself; the card's
 // own suite has no host runtime, and they have their own tests.
 vi.mock("@/hooks/sandboxes/use-sandbox-egress-events", () => ({
-  useSandboxEgressEvents: () => [],
+  useSandboxEgressEvents: () => ({ events: [], applied: null }),
 }));
 vi.mock("@/hooks/sandboxes/use-sandbox-grants-query", () => ({
   useSandboxGrants: () => ({
@@ -135,6 +138,13 @@ vi.mock("@/hooks/home-focus/use-focus-model", async () => {
     await import("@/lib/home-focus/build-focus-model");
   return { useFocusModel: () => EMPTY_FOCUS_MODEL };
 });
+// The sandbox's own host answers this one; `useSandboxSettingsStatus` has its own tests.
+vi.mock("@/hooks/sandboxes/use-sandbox-settings-status", () => ({
+  useSandboxSettingsStatus: () => ({ data: undefined }),
+}));
+vi.mock("@/hooks/sandboxes/use-sandbox-cost-query", () => ({
+  useSandboxCost: () => ({ data: undefined, isLoading: false }),
+}));
 vi.mock("@/hooks/sandboxes/use-sandbox-runway-warning", () => ({
   useSandboxRunwayWarning: () => ({ kind: "none" }),
 }));
@@ -157,9 +167,10 @@ import {
 } from "@/components/hosts/sandbox-card";
 import { HostOverviewSecretsTab } from "@/components/settings/panels/host-overview-secrets-tab";
 import type { HostScopeSandbox } from "@/components/settings/host-scope/host-scope-model";
+import { buildAutomationHostScopeOptionFixture } from "@/components/settings/host-scope/host-scope-fixture";
 
 /**
- * A TEAM sandbox's card names who created it and
+ * A TEAM sandbox's card names who started it and
  * whose bundle the running wake is on, has no personal cost view, says its
  * pod's room for shells, always asks for its name before a destroy, and asks
  * before a Resume or Start bills the person pressing it.
@@ -212,6 +223,7 @@ function sandboxOf(
 ): HostScopeSandbox {
   return {
     state,
+    registryState: state,
     frozen,
     summary: sandboxSummaryFixture({
       displayName: NAME,
@@ -255,57 +267,45 @@ afterEach(() => {
 });
 
 describe("team creator and billing identity", () => {
-  it("names the creator on a team card without a wake payer row", () => {
-    renderCard(
-      sandboxOf("awake", false, {
-        createdBy: { userId: VIEWER, displayName: "Vera Viewer" },
-        wakePayer: { userId: VIEWER, displayName: "Vera Viewer" },
-      }),
-      true,
-    );
-    expect(text("sandbox-card-creator")).toBe("you");
-    expect(screen.queryByTestId("sandbox-card-wake-payer")).toBeNull();
-  });
+  it.each([
+    ["awake", { userId: VIEWER, displayName: "Vera Viewer" }, "You"],
+    [
+      "awake",
+      { userId: "user-ada", displayName: "Ada Lovelace" },
+      "Ada Lovelace",
+    ],
+    ["suspended", { userId: "user-ada", displayName: null }, "A member"],
+  ] as const)(
+    "names who started a %s team sandbox, with no wake payer row (%o)",
+    (state, createdBy, name) => {
+      renderCard(
+        sandboxOf(state, false, { createdBy, wakePayer: createdBy }),
+        true,
+      );
+      expect(text("sandbox-card-started-by")).toBe(name);
+      expect(screen.queryByTestId("sandbox-card-wake-payer")).toBeNull();
+    },
+  );
 
-  it("names another creator by their display name without a wake payer row", () => {
+  it("says You started a personal sandbox, and shows no wake payer row", () => {
     renderCard(
-      sandboxOf("awake", false, {
-        createdBy: { userId: "user-ada", displayName: "Ada Lovelace" },
-        wakePayer: { userId: "user-grace", displayName: "Grace Hopper" },
-      }),
-      true,
-    );
-    expect(text("sandbox-card-creator")).toBe("Ada Lovelace");
-    expect(screen.queryByTestId("sandbox-card-wake-payer")).toBeNull();
-  });
-
-  it("shows the creator but no payer line while the team sandbox is asleep", () => {
-    renderCard(
-      sandboxOf("suspended", false, {
-        createdBy: { userId: "user-ada", displayName: "Ada Lovelace" },
-        wakePayer: { userId: "user-ada", displayName: "Ada Lovelace" },
-      }),
-      true,
-    );
-    expect(text("sandbox-card-creator")).toBe("Ada Lovelace");
-    expect(screen.queryByTestId("sandbox-card-wake-payer")).toBeNull();
-  });
-
-  it("shows neither line on a personal card, whatever the summary says", () => {
-    renderCard(
-      sandboxOf("awake", false, {
-        createdBy: { userId: VIEWER, displayName: "Vera Viewer" },
-        wakePayer: { userId: VIEWER, displayName: "Vera Viewer" },
-      }),
+      {
+        ...sandboxOf("awake", false, {
+          createdBy: null,
+          environmentId: "env_personal",
+          wakePayer: { userId: VIEWER, displayName: "Vera Viewer" },
+        }),
+        ownerKind: "user",
+      },
       false,
     );
-    expect(screen.queryByTestId("sandbox-card-creator")).toBeNull();
+    expect(text("sandbox-card-started-by")).toBe("You");
     expect(screen.queryByTestId("sandbox-card-wake-payer")).toBeNull();
   });
 
-  it("shows no creator line on a team card whose summary names none", () => {
+  it("names nobody on a team card whose summary names none", () => {
     renderCard(sandboxOf("awake", false, { createdBy: null }), true);
-    expect(screen.queryByTestId("sandbox-card-creator")).toBeNull();
+    expect(screen.queryByTestId("sandbox-card-started-by")).toBeNull();
   });
 
   it("names the team's credits and removal date in the header notice", () => {
@@ -326,6 +326,7 @@ describe("team creator and billing identity", () => {
     renderCardWithTeamName(
       {
         state: "suspended",
+        registryState: "suspended",
         frozen: true,
         summary: null,
         ownerKind: "team",
@@ -653,6 +654,7 @@ describe("team destroy", () => {
         expect(mocks.binding?.auth.destroySandbox).toHaveBeenCalledWith(
           "sbx_1",
           false,
+          true,
         );
       });
     },
@@ -690,7 +692,7 @@ describe("waking a team sandbox", () => {
     expect(mocks.binding?.auth.runSandboxVerb).toHaveBeenCalledWith(
       "sbx_1",
       "resume",
-      null,
+      { gesture: null, answerOnceRecorded: true },
       SANDBOX_VERB_FETCH_TIMEOUT_MS,
     );
     await waitFor(() => {
@@ -707,7 +709,7 @@ describe("waking a team sandbox", () => {
       expect(mocks.binding?.auth.runSandboxVerb).toHaveBeenCalledWith(
         "sbx_1",
         "start",
-        null,
+        { gesture: null, answerOnceRecorded: true },
         SANDBOX_VERB_FETCH_TIMEOUT_MS,
       );
     });
@@ -722,9 +724,218 @@ describe("waking a team sandbox", () => {
       expect(mocks.binding?.auth.runSandboxVerb).toHaveBeenCalledWith(
         "sbx_1",
         "suspend",
-        null,
+        { gesture: null, answerOnceRecorded: true },
         SANDBOX_VERB_FETCH_TIMEOUT_MS,
       );
     });
   });
+});
+
+describe("a team pod's stale Retry and confirmations in the Overview header", () => {
+  const POD = {
+    id: "sbx-pod",
+    kind: "automation",
+    environmentId: ENV,
+  } as const;
+
+  function renderHeader(
+    sandbox: HostScopeSandbox,
+    beside: ReactNode,
+  ): {
+    readonly show: (next: HostScopeSandbox) => void;
+  } {
+    const queryClient = new QueryClient({
+      defaultOptions: {
+        mutations: { retry: false },
+        queries: { retry: false },
+      },
+    });
+    const element = (current: HostScopeSandbox) => (
+      <QueryClientProvider client={queryClient}>
+        <SandboxHeaderActions
+          hostName="Host name"
+          sandbox={{ ...current, teamOwned: true }}
+          onDestroyed={null}
+          renderActions={null}
+        />
+        {beside}
+      </QueryClientProvider>
+    );
+    const view = render(element(sandbox));
+    return { show: (next) => view.rerender(element(next)) };
+  }
+
+  function typeName(name: string): void {
+    fireEvent.change(screen.getByTestId("sandbox-confirm-destroy-typed"), {
+      target: { value: name },
+    });
+  }
+
+  it("reopens the Destroy dialog on Retry of a failed pod Destroy, and sends nothing until the name is typed", async () => {
+    mocks.binding?.auth.destroySandbox.mockResolvedValue(
+      refusal(409, "sandbox_transition_conflict"),
+    );
+    renderHeader(sandboxOf("awake", false, POD), null);
+    fireEvent.keyDown(
+      screen.getByRole("button", { name: "More actions for Host name" }),
+      { key: "ArrowDown" },
+    );
+    fireEvent.click(screen.getByRole("menuitem", { name: "Destroy" }));
+    await screen.findByTestId("confirm-destructive-dialog");
+    typeName(NAME);
+    fireEvent.click(screen.getByTestId("confirm-action"));
+    await waitFor(() => {
+      expect(mocks.binding?.auth.destroySandbox).toHaveBeenCalledTimes(1);
+    });
+
+    fireEvent.click(await screen.findByRole("button", { name: "Retry" }));
+    await screen.findByTestId("confirm-destructive-dialog");
+    expect(screen.getByTestId("confirm-action").hasAttribute("disabled")).toBe(
+      true,
+    );
+    expect(mocks.binding?.auth.destroySandbox).toHaveBeenCalledTimes(1);
+
+    typeName(NAME);
+    fireEvent.click(screen.getByTestId("confirm-action"));
+    await waitFor(() => {
+      expect(mocks.binding?.auth.destroySandbox).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  it("shows no failed Destroy and no Retry while the sandbox is resuming, where Destroy is not offered", async () => {
+    mocks.binding?.auth.destroySandbox.mockResolvedValue(
+      refusal(502, "provider_failed"),
+    );
+    const ordinary = { environmentId: ENV };
+    const header = renderHeader(sandboxOf("awake", false, ordinary), null);
+    fireEvent.keyDown(
+      screen.getByRole("button", { name: "More actions for Host name" }),
+      { key: "ArrowDown" },
+    );
+    fireEvent.click(screen.getByRole("menuitem", { name: "Destroy" }));
+    await screen.findByTestId("confirm-destructive-dialog");
+    typeName(NAME);
+    fireEvent.click(screen.getByTestId("confirm-action"));
+    await screen.findByRole("button", { name: "Retry" });
+
+    header.show(sandboxOf("resuming", false, ordinary));
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+  });
+
+  it("asks a pod's first Stop press in the Stop dialog", async () => {
+    renderHeader(sandboxOf("awake", false, POD), null);
+    fireEvent.click(screen.getByTestId("sandbox-card-stop"));
+    const dialog = await screen.findByTestId("sandbox-confirm-stop");
+    expect(dialog.textContent).toContain(`Stop ${NAME}?`);
+    expect(dialog.textContent).toContain(
+      "Running shells stop. Files are kept. The next shell starts it again.",
+    );
+    expect(mocks.binding?.auth.runSandboxVerb).not.toHaveBeenCalled();
+  });
+
+  it("asks again in the Stop dialog on Retry of a pod's Stop that failed elsewhere, and sends no second Stop", async () => {
+    mocks.binding?.auth.runSandboxVerb.mockResolvedValue(
+      refusal(409, "sandbox_transition_conflict"),
+    );
+    renderHeader(
+      sandboxOf("awake", false, POD),
+      <StopElsewhere sandboxId={POD.id} />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Stop elsewhere" }));
+    await waitFor(() => {
+      expect(mocks.binding?.auth.runSandboxVerb).toHaveBeenCalledTimes(1);
+    });
+
+    fireEvent.click(await screen.findByRole("button", { name: "Retry" }));
+    await screen.findByTestId("sandbox-confirm-stop");
+    expect(mocks.binding?.auth.runSandboxVerb).toHaveBeenCalledTimes(1);
+  });
+
+  it("still sends an ordinary sandbox's Stop at once", async () => {
+    renderHeader(sandboxOf("awake", false, { environmentId: ENV }), null);
+    fireEvent.keyDown(
+      screen.getByRole("button", { name: "More actions for Host name" }),
+      { key: "ArrowDown" },
+    );
+    fireEvent.click(screen.getByRole("menuitem", { name: "Stop" }));
+    await waitFor(() => {
+      expect(mocks.binding?.auth.runSandboxVerb).toHaveBeenCalledTimes(1);
+    });
+    expect(screen.queryByTestId("sandbox-confirm-stop")).toBeNull();
+  });
+
+  /** The real builder's host row for a released pod, the list read standing. */
+  function releasedPodRow(
+    registryState: HostSandboxState | null,
+  ): HostScopeSandbox {
+    const built = buildAutomationHostScopeOptionFixture({
+      state: "released",
+      registryState,
+      updating: false,
+      connectivity: "connectable",
+    });
+    if (built.sandbox === null) throw new Error("expected a sandbox row");
+    return built.sandbox;
+  }
+
+  async function openHeaderDestroy(
+    sandbox: HostScopeSandbox,
+  ): Promise<HTMLElement> {
+    renderHeader(sandbox, null);
+    fireEvent.keyDown(
+      screen.getByRole("button", { name: "More actions for Host name" }),
+      { key: "ArrowDown" },
+    );
+    fireEvent.click(screen.getByRole("menuitem", { name: "Destroy" }));
+    return screen.findByTestId("confirm-destructive-dialog");
+  }
+
+  it.each(["starting", "awake", null] as const)(
+    "warns of running shells in a released pod's Destroy while the registry has it %s",
+    async (registryState) => {
+      const dialog = await openHeaderDestroy(releasedPodRow(registryState));
+      expect(dialog.textContent).toContain(
+        "Destroying this pod ends any running shells.",
+      );
+      expect(dialog.textContent).not.toContain("Nothing is running on it.");
+      expect(screen.getByTestId("sandbox-confirm-sessions")).toBeDefined();
+    },
+  );
+
+  it("says nothing runs in a released pod's Destroy when the registry also has it released (V8)", async () => {
+    const dialog = await openHeaderDestroy(releasedPodRow("released"));
+    expect(dialog.textContent).toContain(
+      "Nothing is running on it. The disk is not recoverable; files on it were never synced anywhere. Published conversations stay readable.",
+    );
+    expect(screen.queryByTestId("sandbox-confirm-sessions")).toBeNull();
+  });
+
+  it.each([
+    ["an ordinary sandbox", { environmentId: ENV }],
+    ["a pod", POD],
+  ] as const)(
+    "closes %s's Destroy dialog when Destroy is withdrawn, and does not reopen it when Destroy returns",
+    async (_name, overrides) => {
+      const header = renderHeader(sandboxOf("awake", false, overrides), null);
+      fireEvent.keyDown(
+        screen.getByRole("button", { name: "More actions for Host name" }),
+        { key: "ArrowDown" },
+      );
+      fireEvent.click(screen.getByRole("menuitem", { name: "Destroy" }));
+      await screen.findByTestId("confirm-destructive-dialog");
+
+      header.show(sandboxOf("resuming", false, overrides));
+      await waitFor(() => {
+        expect(screen.queryByTestId("confirm-destructive-dialog")).toBeNull();
+      });
+
+      header.show(sandboxOf("awake", false, overrides));
+      expect(screen.queryByTestId("confirm-destructive-dialog")).toBeNull();
+      expect(
+        screen.getByRole("button", { name: "More actions for Host name" }),
+      ).toBeTruthy();
+      expect(mocks.binding?.auth.destroySandbox).not.toHaveBeenCalled();
+    },
+  );
 });

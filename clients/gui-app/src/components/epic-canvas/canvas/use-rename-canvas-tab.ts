@@ -6,9 +6,13 @@ import { useEpicRenameChat } from "@/hooks/epic/use-epic-chat-mutations";
 import { useEpicRenameArtifact } from "@/hooks/epic/use-epic-node-mutations";
 import { resolveChatWriteRoute } from "@/hooks/epic/use-chat-write-route";
 import { readHostCannotTakeWrite } from "@/hooks/host/use-host-cannot-take-write";
-import { getEpicSessionHandleHostId } from "@/lib/registries/epic-session-registry";
+import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
-import type { OpenEpicState } from "@/stores/epics/open-epic/store";
+import type {
+  OpenEpicState,
+  OpenEpicStoreHandle,
+} from "@/stores/epics/open-epic/store";
+import { readArtifactPin } from "@/stores/epics/artifact-index/use-artifact-pin";
 import { settleDetachedEpicMutation } from "@/lib/artifacts/detached-epic-mutation";
 import { isProvisionalRecordRow } from "@/stores/epics/open-epic/record-stand-ins";
 
@@ -21,6 +25,54 @@ function matchesProjectedChatHost(
 ): boolean {
   const projectedHostId = state.chats.byId[tab.id]?.hostId ?? tab.hostId;
   return projectedHostId === tab.hostId;
+}
+
+/**
+ * Whether the artifact's authoritative row carries `title` now, for a rename
+ * that settled without committing.
+ *
+ * Where the tab's task is read through the index lane, that row is the
+ * artifact's row pin in the tab's session, which never carries this device's
+ * writes in flight. A pin that does not answer live cannot tell, and reads as
+ * not landed.
+ *
+ * Otherwise it is the PROJECTED slice, which carries the optimistic overlay
+ * (`projection-helpers.ts` lands it on the union outputs components read). It
+ * is authoritative here only because the overlay entry is already retired by
+ * the time this microtask runs - by the dead sweep on `superseded`, by the
+ * rollback on `rejected`. If either retirement were ever deferred past
+ * settlement, a REJECTED rename would read back its own optimistic title and
+ * persist a title the host refused into the durable tab snapshot. That
+ * ordering is pinned by test.
+ */
+function artifactTitleLanded(
+  handle: OpenEpicStoreHandle,
+  rename: {
+    readonly epicId: string;
+    readonly viewTabId: string;
+    readonly artifactId: string;
+    readonly title: string;
+  },
+): boolean {
+  const { artifactIndexSession } = getEpicSessionController().readTabSnapshot(
+    rename.epicId,
+    rename.viewTabId,
+  );
+  if (artifactIndexSession !== null) {
+    const view = readArtifactPin(
+      artifactIndexSession,
+      rename.artifactId,
+      "row",
+    );
+    return view.state === "live" && view.row.artifact.title === rename.title;
+  }
+  // `noUncheckedIndexedAccess` is off, so the own-key check is what
+  // distinguishes a missing row from a present one.
+  const artifacts = handle.store.getState().artifacts.byId;
+  return (
+    Object.hasOwn(artifacts, rename.artifactId) &&
+    artifacts[rename.artifactId].title === rename.title
+  );
 }
 
 /**
@@ -54,16 +106,8 @@ export function useRenameCanvasTab(
   viewTabId: string,
 ): (tab: EpicCanvasTileRef, title: string) => void {
   const commit = useRenameCanvasTabCommit(epicId, viewTabId);
-  // The returned callback stays VOID-returning, which is what every caller
-  // declares and what a DOM handler needs - so the fire-and-forget has to be
-  // made explicit here rather than left as a promise assignable-to-void by
-  // accident.
-  //
-  // Explicit is not the same as SAFE, which is what `settleDetachedEpicMutation`
-  // adds: `commit` rejects for a worker handler fault or a malformed bridge
-  // response on the `beginRenameMutation` arm, and
-  // `TabGroupView` calls this callback synchronously, so that rejection has
-  // nowhere to go but the unhandled channel unless something terminates it.
+  // The inline editor commits synchronously. A failed rename stamp can
+  // reject before the host request, so the detached promise needs a handler.
   return useCallback(
     (tab: EpicCanvasTileRef, rawTitle: string): void => {
       settleDetachedEpicMutation(
@@ -88,10 +132,10 @@ export function useRenameCanvasTabCommit(
 ): (tab: EpicCanvasTileRef, title: string) => Promise<boolean> {
   const epicHandle = useMaybeOpenEpicHandle();
   const renameArtifactInTab = useEpicCanvasStore((s) => s.renameArtifactInTab);
-  const renameChat = useEpicRenameChat();
+  const { mutateAsync: renameChat } = useEpicRenameChat();
   // `null`, same reason as the mobile twin: the tab this commits for is an
   // argument to the returned callback, and no caller reads `isPending`.
-  const renameArtifact = useEpicRenameArtifact(null, true);
+  const { mutateAsync: renameArtifact } = useEpicRenameArtifact(null, true);
 
   // ASYNC because the replica moved: the doc write's verdict and the
   // rename-stamp check are both round trips now.
@@ -110,46 +154,22 @@ export function useRenameCanvasTabCommit(
       }
       const id = tab.id;
       if (tab.type !== "chat") {
-        const written = renameArtifact
-          .mutateAsync({ epicId, artifactId: id, title: trimmed })
-          .then(
-            (result) => result.updated,
-            () => {
-              // SUPERSEDED IS NOT LOST. `enqueueAndWait` throws for every
-              // non-committed terminal state, so a rename whose own
-              // authoritative echo beat its RPC ack arrives here having
-              // actually succeeded - and a bare swallow left the persisted tab
-              // snapshot holding the stale title, which a cold render then
-              // showed.
-              //
-              // The resolution cannot tell us which happened: the dead sweep
-              // fires both when this rename's echo landed and when a peer
-              // overwrote the row, and `metadata-overlay-store.ts` says so in
-              // as many words - "chain membership cannot [tell them apart],
-              // because the chain is gone in both". The authoritative ROW can.
-              // If it carries the title we sent, the write landed and the
-              // snapshot must follow it; if a peer won with a different title,
-              // theirs stands and ours must not be persisted over it; if a
-              // peer won with the same title, writing is a no-op.
-              //
-              // This reads the PROJECTED slice, which carries the optimistic
-              // overlay (`projection-helpers.ts` lands it on the union outputs
-              // components read). It is authoritative here only because the
-              // overlay entry is already retired by the time this microtask
-              // runs - by the dead sweep on `superseded`, by the rollback on
-              // `rejected`. If either retirement were ever deferred past
-              // settlement, a REJECTED rename would read back its own
-              // optimistic title and persist a title the host refused into the
-              // durable tab snapshot. That ordering is pinned by test.
-              //
-              // `noUncheckedIndexedAccess` is off, so the own-key check is
-              // what distinguishes a missing row from a present one.
-              const artifacts = epicHandle.store.getState().artifacts.byId;
-              return (
-                Object.hasOwn(artifacts, id) && artifacts[id].title === trimmed
-              );
-            },
-          );
+        const written = renameArtifact({
+          epicId,
+          artifactId: id,
+          title: trimmed,
+        }).then(
+          (result) => result.updated,
+          // A host echo can supersede the mutation before its RPC returns.
+          // Only persist the title if the row agrees.
+          () =>
+            artifactTitleLanded(epicHandle, {
+              epicId,
+              viewTabId,
+              artifactId: id,
+              title: trimmed,
+            }),
+        );
         settleDetachedEpicMutation(
           written.then((landed) => {
             if (landed) renameArtifactInTab(viewTabId, id, trimmed, null);
@@ -180,7 +200,6 @@ export function useRenameCanvasTabCommit(
             chatsById: epicHandle.store.getState().chats.byId,
             isChatRow: true,
             nodeId: id,
-            sessionHostId: getEpicSessionHandleHostId(epicHandle),
           }) === "unavailable") ||
         readHostCannotTakeWrite(tab.hostId, readLocalHostIdSnapshot)
       ) {
@@ -264,17 +283,15 @@ export function useRenameCanvasTabCommit(
       };
       // The host's verdict is the RPC's alone; a later fault settling the
       // overlay or the snapshot does not unsay it.
-      const written: Promise<boolean> = renameChat
-        .mutateAsync({
-          epicId,
-          chatId: id,
-          title: trimmed,
-          hostId: tab.hostId,
-        })
-        .then(
-          () => true,
-          () => false,
-        );
+      const written: Promise<boolean> = renameChat({
+        epicId,
+        chatId: id,
+        title: trimmed,
+        hostId: tab.hostId,
+      }).then(
+        () => true,
+        () => false,
+      );
       // The settlement is detached and needs its own terminal: a throw from
       // `landed` or `failed` - `retirePendingMutation` or `isLatestRenameStamp`
       // rejecting after the RPC already answered - rejects the promise `.then`

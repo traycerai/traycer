@@ -1,3 +1,4 @@
+import type { SetupCardViewModel } from "@/components/chat/segments/setup-card-segment";
 import type {
   ChatMessage as ChatMessageModel,
   MessageSegment,
@@ -86,3 +87,28 @@ export function makeAssistantMessage(
     steerBadge: null,
   };
 }
+
+export const SETUP_MODEL: SetupCardViewModel = {
+  aggregate: {
+    epicId: "epic-1",
+    ownerId: "owner-1",
+    ownerKind: "chat",
+    state: "setting-up",
+  },
+  workspaces: [
+    {
+      workspacePath: "/repo",
+      label: "repo",
+      state: "setting-up",
+      failureUnsettled: false,
+      setupExitCode: null,
+      terminalSessionId: "term-1",
+      worktreePath: "/worktrees/repo/feature",
+      branch: "feature",
+      errorMessage: null,
+      retryFolderIntent: null,
+    },
+  ],
+  createdAt: 1500,
+  isActive: true,
+};

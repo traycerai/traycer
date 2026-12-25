@@ -9,6 +9,7 @@ import { createPortal } from "react-dom";
 import {
   canvasPageAvailable,
   handOnWheel,
+  KEEPS_CANVAS_TOUCHES_ATTRIBUTE,
   leaseCanvasPage,
   standInForCanvasPageBox,
   type CanvasOnScreen,
@@ -16,6 +17,7 @@ import {
   type ScreenArea,
 } from "@/lib/canvas-page";
 import { useTileBodyVisible } from "@/components/epic-canvas/hooks/use-tile-body-visible";
+import { inHiddenChatRecord } from "@/components/epic-canvas/surface-host/hosted-tile-dom";
 import { cn } from "@/lib/utils";
 import "./canvas-moving-layer.css";
 
@@ -510,9 +512,13 @@ function appTouchAreas(hole: HTMLElement, box: DOMRect): ScreenArea[] {
     const style = window.getComputedStyle(element);
     const holdsCanvas = element.contains(hole);
     // Nothing in a box that is not drawn is on screen: a tab kept alive
-    // behind the one in front is hidden one way or the other, and not walked.
+    // behind the one in front is hidden one way or another, and not walked.
     if (style.display === "none") return;
-    if (!holdsCanvas && style.visibility === "hidden") return;
+    if (
+      !holdsCanvas &&
+      (style.visibility === "hidden" || inHiddenChatRecord(element))
+    )
+      return;
     const lifted = inTopLayer(element);
     const clip = lifted ? WHOLE_SCREEN : clipFor(style.position, clips);
     const rect = element.getBoundingClientRect();
@@ -597,11 +603,17 @@ function cutByOverflow(
  * navigation drawer) makes the rest of the page inert, and a raised dialog
  * (an expanded artifact) says it is modal. A raised dialog is known by what
  * it says of itself rather than by `:modal`, which older Safari lacks.
+ *
+ * A non-modal layer that closes on any outside touch (the notification
+ * center) lets touches through, but asks for the same with
+ * `KEEPS_CANVAS_TOUCHES_ATTRIBUTE`: a touch the canvas page took would never
+ * reach its outside-press handling, and it would stay open over the canvas.
  */
 function unreachable(hole: HTMLElement): boolean {
   return (
     window.getComputedStyle(hole).pointerEvents === "none" ||
     hole.closest("[inert]") !== null ||
+    document.querySelector(`[${KEEPS_CANVAS_TOUCHES_ATTRIBUTE}]`) !== null ||
     [...document.querySelectorAll('dialog[open][aria-modal="true"]')].some(
       (dialog) => !dialog.contains(hole),
     )

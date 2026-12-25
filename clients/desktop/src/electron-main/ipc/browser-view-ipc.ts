@@ -1,3 +1,4 @@
+import { showOpenDialog } from "../app/open-dialog";
 import { BrowserDesktopControl } from "../browser-sessions/browser-desktop-control";
 import { createNativeCaptureDrawSignal } from "../browser-view/capture/native-capture-draw-signal";
 import {
@@ -158,9 +159,11 @@ import {
   type RemoteNetworkAnswer,
 } from "../browser-view/remote-network/remote-networks";
 import { followRemoteAccount } from "../browser-view/remote-network/remote-account-departure";
+import { fetchHostTrustAnchor } from "../browser-view/remote-network/remote-trust-anchor";
 import {
   acknowledgeRemotePartitionForget,
   flushPendingRemotePartitionWriteBack,
+  followListedMachines,
   isPersistedRemotePartition,
   isRemoteIsolatedPartition,
   isRemotePartition,
@@ -670,13 +673,7 @@ export function registerBrowserViewIpc(
       if (!isElectronBrowserWindow(window) || window.isDestroyed()) {
         return { release: () => undefined };
       }
-      const held = holdBackgroundRendering(window.webContents);
-      return {
-        // A closed window's WebContents throws on any call.
-        release: () => {
-          if (!window.isDestroyed()) held.release();
-        },
-      };
+      return holdBackgroundRendering(window.webContents);
     },
     nativeCaptureDrawSignal,
     // Electron's own box for a page dialog, with its buttons, so a relayed
@@ -699,6 +696,26 @@ export function registerBrowserViewIpc(
       const window = bridge.windowRegistry.getRecordById(windowId)?.window;
       if (!isElectronBrowserWindow(window) || window.isDestroyed()) return 1;
       return screen.getDisplayMatching(window.getBounds()).scaleFactor;
+    },
+    windowZoom: (windowId) => {
+      const window = bridge.windowRegistry.getRecordById(windowId)?.window;
+      if (!isElectronBrowserWindow(window) || window.isDestroyed()) return 1;
+      return window.webContents.getZoomFactor();
+    },
+    isWindowFocused: (windowId) => {
+      const window = bridge.windowRegistry.getRecordById(windowId)?.window;
+      return window?.isDestroyed() === false && window.isFocused();
+    },
+    pointerScreenPoint: () => screen.getCursorScreenPoint(),
+    windowScreenPoint: (windowId, point) => {
+      const window = bridge.windowRegistry.getRecordById(windowId)?.window;
+      if (!isElectronBrowserWindow(window) || window.isDestroyed()) return null;
+      const content = window.getContentBounds();
+      const zoom = window.webContents.getZoomFactor();
+      return {
+        x: content.x + point.x * zoom,
+        y: content.y + point.y * zoom,
+      };
     },
     notifyHostWindowRendererReset: (windowId) => {
       bridge.markRendererUnavailable(windowId);
@@ -1452,6 +1469,16 @@ export function registerBrowserViewIpc(
       if (stillWanted) guestsClosedForWipe.push(...closed);
     },
     lookup: (host) => lookupHost(host, { all: true, verbatim: true }),
+    fetchTrustAnchor: (hostId) => {
+      const principal = jarPlanePrincipal();
+      return principal === null
+        ? Promise.resolve(null)
+        : fetchHostTrustAnchor(
+            bridge.options.authnBaseUrl,
+            principal.token,
+            hostId,
+          );
+    },
     onPartitionDelta: ({ userId, hostId, delta }) =>
       sessions.sendRemotePartitionCookiesDelta(userId, hostId, delta),
   });
@@ -1561,9 +1588,26 @@ export function registerBrowserViewIpc(
     });
   };
   bridge.authSession.on("change", followAccountForRemoteTabs);
+  let followedListing: ReadonlySet<string> | null = null;
+  const removeProfilesOfGoneMachines = (): void => {
+    const userId = jarPlanePrincipal()?.userId ?? null;
+    const listed = browserSessionsDirectory.listedHostIds();
+    if (userId === null || listed === null || listed === followedListing) {
+      return;
+    }
+    followedListing = listed;
+    void followListedMachines(userId, listed, Date.now()).catch(
+      (error: unknown) => {
+        log.warn("[remote-network] following the listed machines failed", {
+          error: describeLogError(error),
+        });
+      },
+    );
+  };
   const stopFollowingDirectoryForRemoteTabs =
     browserSessionsDirectory.subscribe(() => {
       createdRemoteNetworks.followDirectory();
+      removeProfilesOfGoneMachines();
     });
 
   bridge.handleInvoke(
@@ -1700,6 +1744,16 @@ export function registerBrowserViewIpc(
       manager.reportHeldGuestInput(
         readSenderWindowId(bridge, event),
         browserViewIpcPayload.guestHeldInputReport.parse(payload),
+      );
+    },
+  );
+
+  bridge.handleInvoke(
+    RunnerHostInvoke.browserViewGuestPressReport,
+    (event, payload) => {
+      manager.viewport.answerWindowPress(
+        readSenderWindowId(bridge, event),
+        browserViewIpcPayload.guestPressReport.parse(payload),
       );
     },
   );
@@ -2193,9 +2247,11 @@ export function registerBrowserViewIpc(
             { name: "All files", extensions: ["*"] },
           ],
         };
-        const result = isElectronBrowserWindow(parentWindow)
-          ? await dialog.showOpenDialog(parentWindow, options)
-          : await dialog.showOpenDialog(options);
+        const result = await showOpenDialog(
+          "login",
+          isElectronBrowserWindow(parentWindow) ? parentWindow : undefined,
+          options,
+        );
         const picked = result.canceled ? undefined : result.filePaths[0];
         if (picked === undefined) return null;
         const path = normalizePickedFilePath(picked);

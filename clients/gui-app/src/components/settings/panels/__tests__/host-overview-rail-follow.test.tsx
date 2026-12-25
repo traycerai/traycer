@@ -2,12 +2,12 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { RefObject } from "react";
 import { act, cleanup, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { EnvironmentStatusResponseV13 } from "@traycer/protocol/host/environment-schemas";
+import type { EnvironmentStatusResponseV14 } from "@traycer/protocol/host/environment-schemas";
 import {
   recordNegotiatedHostManifest,
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
-import { EnvironmentPicker } from "@/components/settings/environment-picker";
+import { EnvironmentSidebarGroupTop } from "@/components/settings/environment/environment-sidebar-switcher";
 import {
   hostScopeFixture,
   hostScopeOptionFixture,
@@ -27,7 +27,7 @@ import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-envi
 import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope-store";
 
 const reads = vi.hoisted(() => ({
-  statuses: new Map<string, EnvironmentStatusResponseV13 | null>(),
+  statuses: new Map<string, EnvironmentStatusResponseV14 | null>(),
   runningHostIds: [] as string[],
 }));
 
@@ -45,13 +45,33 @@ vi.mock(
       state: "ready" as const,
       thisComputerUnread: false,
       readFailed: false,
-      collisions: [],
       retry: () => undefined,
     }),
   }),
 );
+// The Overview's upgrade card counts the window's hosts through the scope; the
+// real one needs a runner host this suite does not mount.
+vi.mock(
+  "@/components/settings/host-scope/use-host-scope",
+  async (importOriginal) => {
+    const { hostScopeFixture: fixture, hostScopeOptionFixture: option } =
+      await import("@/components/settings/host-scope/host-scope-fixture");
+    const scope = fixture({
+      hosts: [option({ hostId: "old", name: "Old laptop" })],
+    });
+    return {
+      ...(await importOriginal<
+        typeof import("@/components/settings/host-scope/use-host-scope")
+      >()),
+      useHostScopeFor: () => scope,
+    };
+  },
+);
 vi.mock("@/hooks/environment/use-registered-host-environment-statuses", () => ({
-  useRegisteredHostEnvironmentStatuses: () => reads.statuses,
+  useRegisteredHostEnvironmentStatuses: () => ({
+    statuses: reads.statuses,
+    failedHostIds: new Set(),
+  }),
 }));
 vi.mock("@/hooks/environment/use-environment-invitations", () => ({
   useEnvironmentInvitationsQuery: () => ({
@@ -103,14 +123,14 @@ const BINDING: EnvironmentHostBinding = {
   canUnbind: false,
 };
 
-function mount(status: EnvironmentStatusResponseV13): void {
+function mount(status: EnvironmentStatusResponseV14): void {
   mountRail(status, "picker-first");
 }
 
 // The Overview's follow and the dropdown's carry both run in the effects of
 // one commit, so which is mounted first decides which runs first.
 function mountRail(
-  status: EnvironmentStatusResponseV13,
+  status: EnvironmentStatusResponseV14,
   order: "picker-first" | "overview-first",
 ): void {
   reads.statuses.set("old", status);
@@ -124,12 +144,19 @@ function mountRail(
   });
   const railFollowRef: RefObject<RailFollowOwner | null> = { current: null };
   const picker = (
-    <EnvironmentPicker
-      scope={hostScopeFixture({
+    <EnvironmentSidebarGroupTop
+      label="Environment"
+      globalScope={hostScopeFixture({
         hosts: [host],
         host,
         activeHostId: "old",
       })}
+      mode={{
+        kind: "modal",
+        activeSection: "host",
+        onSelect: () => undefined,
+      }}
+      variant="rail"
     />
   );
   const overview = (

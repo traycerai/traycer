@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
   groupTaskList,
+  mergeVisibleSectionOrder,
+  orderSections,
+  reorderGlobalCloudPinsForSection,
   type TaskListGroupBy,
   type TaskListGroupInput,
   type TaskListSection,
@@ -30,6 +33,7 @@ function row(
     badgeColor: null,
     ownerEnvironmentId: undefined,
     accessType: "direct",
+    permissionRole: "owner",
     permissionUserId: VIEWER,
     organizationId: undefined,
     creatorId: VIEWER,
@@ -52,7 +56,7 @@ const shared = (id: string): TaskListGroupInput =>
   row(id, { permissionUserId: OTHER, creatorId: OTHER });
 /** A task someone else created and invited the viewer to: a direct grant for the viewer. */
 const invited = (id: string): TaskListGroupInput =>
-  row(id, { creatorId: OTHER });
+  row(id, { creatorId: OTHER, permissionRole: "editor" });
 const onComputer = (id: string): TaskListGroupInput =>
   row(id, {
     accessType: undefined,
@@ -79,27 +83,53 @@ function group(rows: readonly TaskListGroupInput[], groupBy: TaskListGroupBy) {
   });
 }
 
-/** Each section as its key, its heading's title and its rows' ids, factories first. */
+function groupWhileDirectoryLoads(
+  rows: readonly TaskListGroupInput[],
+  groupBy: TaskListGroupBy,
+) {
+  return groupTaskList({
+    rows,
+    environments: ALL,
+    viewerId: VIEWER,
+    groupBy,
+    directoryLoaded: false,
+  });
+}
+
+/** Each section as its key, its heading's title and its rows' ids. */
 function layout(
   sections: readonly TaskListSection[],
 ): ReadonlyArray<readonly [string, string | null, readonly string[]]> {
   return sections.map((section) => [
     section.key,
     section.heading?.title ?? null,
-    [...section.factories, ...section.tasks].map((listed) => listed.id),
+    section.rows.map((listed) => listed.id),
   ]);
 }
 
-describe("none", () => {
-  it("draws every row in one run under no heading, factories first and each kind in the order it came", () => {
+describe("kind", () => {
+  it("draws factories before tasks", () => {
     const model = group(
       [own("t1"), ownFactory("f1"), inTeam("t2", VIEWER), ownFactory("f2")],
-      "none",
+      "kind",
     );
 
     expect(layout(model.sections)).toEqual([
-      ["all", null, ["f1", "f2", "t1", "t2"]],
+      ["factories", "Factories", ["f1", "f2"]],
+      ["tasks", "Tasks", ["t1", "t2"]],
     ]);
+  });
+
+  it("returns no sections when every row is omitted", () => {
+    const model = groupTaskList({
+      rows: [{ ...own("t1"), itemId: "item-t1" }],
+      environments: ALL,
+      viewerId: VIEWER,
+      groupBy: "kind",
+      pinnedOpenItemIds: new Set(["item-t1"]),
+    });
+
+    expect(model.sections).toEqual([]);
   });
 });
 
@@ -116,7 +146,7 @@ describe("environment", () => {
     const model = group(rows, "environment");
 
     expect(layout(model.sections)).toEqual([
-      ["personal", "Personal", ["pf", "p1"]],
+      ["personal", "Personal", ["p1", "pf"]],
       [TEAM.environmentId, "acme", ["t1"]],
       [`local:${HOST_A}`, "Ada's Mac", ["c1"]],
       ["shared", "Shared", ["s1"]],
@@ -193,7 +223,7 @@ describe("a direct grant for the viewer", () => {
       task: row("a", { creatorId: null }),
     },
   ])("keeps a task $name in Personal", ({ task }) => {
-    const model = group([task], "none");
+    const model = group([task], "kind");
 
     expect(layout(model.environmentSections)).toEqual([
       ["personal", "Personal", ["a"]],
@@ -323,8 +353,8 @@ describe("the draft", () => {
   const rows = [own("t1"), draft("d1"), inTeam("t2", VIEWER)];
 
   it("keeps its place in the strip's order in the flat list", () => {
-    expect(layout(group(rows, "none").sections)).toEqual([
-      ["all", null, ["t1", "d1", "t2"]],
+    expect(layout(group(rows, "kind").sections)).toEqual([
+      ["tasks", "Tasks", ["t1", "d1", "t2"]],
     ]);
   });
 
@@ -373,5 +403,205 @@ describe("environmentSections", () => {
       [TEAM.environmentId, "acme", ["t2"]],
       ["shared", "Shared", ["s1"]],
     ]);
+  });
+
+  it("omits pinned lone rows by itemId while keeping split pairs and duplicate open tabs below", () => {
+    const openPinned = { ...inTeam("p-open", VIEWER), itemId: "item-p-open-1" };
+    const duplicateOpenPinned = {
+      ...inTeam("p-open", VIEWER),
+      itemId: "item-p-open-2",
+    };
+    const splitPinned = row("p-split", { split: true, itemId: "item-p-split" });
+    const unpinned = { ...own("u1"), itemId: "item-u1" };
+
+    const model = groupTaskList({
+      rows: [openPinned, duplicateOpenPinned, splitPinned, unpinned],
+      environments: ALL,
+      viewerId: VIEWER,
+      groupBy: "environment",
+      pinnedOpenItemIds: new Set(["item-p-open-1", "item-p-split"]),
+      pinnedEntries: [{ row: openPinned }],
+    });
+
+    expect(layout(model.sections)).toEqual([
+      ["personal", "Personal", ["p-split", "u1"]],
+      [TEAM.environmentId, "acme", ["p-open"]],
+    ]);
+    expect(
+      model.sections
+        .find((section) => section.key === TEAM.environmentId)
+        ?.pinnedEntries.map((entry) => entry.row.id),
+    ).toEqual(["p-open"]);
+    expect(
+      model.sections
+        .find((section) => section.key === TEAM.environmentId)
+        ?.rows.map((entry) => entry.itemId),
+    ).toEqual(["item-p-open-2"]);
+    expect(layout(model.environmentSections)).toEqual([
+      ["personal", "Personal", ["p-split", "u1"]],
+      [TEAM.environmentId, "acme", ["p-open", "p-open"]],
+    ]);
+  });
+
+  it("omits empty sections in every Group By mode and places Factories before Tasks by default", () => {
+    const taskOnly = [own("t1")];
+    expect(group(taskOnly, "kind").sections.map((s) => s.key)).toEqual([
+      "tasks",
+    ]);
+    expect(group(taskOnly, "ownership").sections.map((s) => s.key)).toEqual([
+      "mine",
+    ]);
+    expect(group(taskOnly, "environment").sections.map((s) => s.key)).toEqual([
+      "personal",
+    ]);
+
+    const factoryOnly = [row("f1", { kind: "factory" })];
+    expect(group(factoryOnly, "kind").sections.map((s) => s.key)).toEqual([
+      "factories",
+    ]);
+
+    const both = [own("t1"), row("f1", { kind: "factory" })];
+    expect(group(both, "kind").sections.map((s) => s.key)).toEqual([
+      "factories",
+      "tasks",
+    ]);
+  });
+});
+
+describe("canonical environment placement", () => {
+  it("keeps a foreign owner Shared after directory load, even with a team share", () => {
+    const foreign = row("foreign", {
+      ownerEnvironmentId: "foreign-env",
+      accessType: "organization",
+      permissionRole: "editor",
+      permissionUserId: OTHER,
+      organizationId: TEAM.ownerId,
+    });
+    expect(layout(group([foreign], "environment").sections)).toEqual([
+      ["shared", "Shared", ["foreign"]],
+    ]);
+    expect(
+      layout(groupWhileDirectoryLoads([foreign], "environment").sections),
+    ).toEqual([[TEAM.environmentId, "acme", ["foreign"]]]);
+  });
+
+  it("keeps legacy direct owners Personal, and direct editors Shared even when created by the viewer", () => {
+    const legacyOwner = row("owner", {
+      accessType: "direct",
+      permissionRole: "owner",
+      permissionUserId: VIEWER,
+      organizationId: TEAM.ownerId,
+    });
+    const creatorNowEditor = row("editor", {
+      accessType: "direct",
+      permissionRole: "editor",
+      permissionUserId: VIEWER,
+      creatorId: VIEWER,
+    });
+    expect(
+      layout(group([legacyOwner, creatorNowEditor], "environment").sections),
+    ).toEqual([
+      ["personal", "Personal", ["owner"]],
+      ["shared", "Shared", ["editor"]],
+    ]);
+  });
+
+  it("places a team share and phase by its winning organization grant", () => {
+    const share = row("team-share", {
+      ownerEnvironmentId: undefined,
+      accessType: "organization",
+      permissionRole: "editor",
+      permissionUserId: OTHER,
+      organizationId: TEAM.ownerId,
+    });
+    const phase = row("phase", {
+      taskType: "phase",
+      ownerEnvironmentId: undefined,
+      accessType: "organization",
+      permissionRole: "owner",
+      permissionUserId: VIEWER,
+      organizationId: TEAM.ownerId,
+    });
+    expect(layout(group([share, phase], "environment").sections)).toEqual([
+      [TEAM.environmentId, "acme", ["team-share", "phase"]],
+    ]);
+  });
+
+  it("keeps synthetic Personal rows there without adding a direct owner grant", () => {
+    const synthetic = row("system", {
+      accessType: undefined,
+      permissionRole: undefined,
+      permissionUserId: undefined,
+      syntheticPersonal: true,
+      creatorId: null,
+    });
+    expect(layout(group([synthetic], "environment").sections)).toEqual([
+      ["personal", "Personal", ["system"]],
+    ]);
+  });
+
+  it("creates the local computer fallback when its environment is not listed", () => {
+    const model = group([onComputer("local")], "environment");
+    expect(layout(model.sections)).toEqual([
+      [`local:${HOST_A}`, "Ada's Mac", ["local"]],
+    ]);
+  });
+
+  it("files a row whose host named no owner by its permission", () => {
+    const unverified = { ownerEnvironmentId: undefined, ownerUnverified: true };
+    const model = group(
+      [
+        row("own", unverified),
+        row("team", {
+          ...unverified,
+          accessType: "organization",
+          permissionRole: "editor",
+          permissionUserId: OTHER,
+          organizationId: TEAM.ownerId,
+        }),
+        row("invited", { ...unverified, permissionRole: "editor" }),
+        { ...onComputer("local-old"), ownerUnverified: true },
+      ],
+      "environment",
+    );
+    expect(layout(model.sections)).toEqual([
+      ["personal", "Personal", ["own"]],
+      [TEAM.environmentId, "acme", ["team"]],
+      [`local:${HOST_A}`, "Ada's Mac", ["local-old"]],
+      ["shared", "Shared", ["invited"]],
+    ]);
+  });
+});
+
+describe("section order helpers", () => {
+  it("keeps a newly visible section ahead of saved visible slots while retaining hidden keys", () => {
+    expect(
+      mergeVisibleSectionOrder(["a", "hidden", "b"], ["c", "a", "b"]),
+    ).toEqual(["c", "hidden", "a", "b"]);
+    const sections = group([own("a"), ownFactory("c")], "kind").sections;
+    expect(
+      orderSections(sections, ["tasks", "factories"]).map(
+        (section) => section.key,
+      ),
+    ).toEqual(["tasks", "factories"]);
+  });
+
+  it("reorders a section's pins inside their global cloud slots", () => {
+    expect(
+      reorderGlobalCloudPinsForSection(
+        ["team-1", "shared-1", "team-2", "local-1", "shared-2"],
+        ["team-1", "team-2"],
+        "team-2",
+        "team-1",
+      ),
+    ).toEqual(["team-2", "shared-1", "team-1", "local-1", "shared-2"]);
+    expect(
+      reorderGlobalCloudPinsForSection(
+        ["team-1"],
+        ["team-1"],
+        "team-1",
+        "elsewhere",
+      ),
+    ).toBeNull();
   });
 });

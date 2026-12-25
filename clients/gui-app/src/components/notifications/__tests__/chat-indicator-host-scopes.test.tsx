@@ -20,6 +20,7 @@ import type { SchemaVersion } from "@traycer/protocol/framework/versioned-stream
 import type {
   HostNotificationsCloudFeedRow,
   HostNotificationsIndicatorState,
+  HostNotificationsIndicatorStateResponse,
   HostNotificationsCopyDeltaFrameV19,
 } from "@traycer/protocol/host/notifications/contracts";
 import { HOST_NOTIFICATIONS_INDICATOR_BATCH_CAP } from "@traycer/protocol/host/notifications/contracts";
@@ -58,6 +59,7 @@ import { indicatorRequests } from "@/hooks/notifications/use-host-notification-i
 import {
   clientsByHostId,
   feedMode,
+  heldIndicatorRead,
   HOST_A,
   HOST_B,
   indicatorReadBehavior,
@@ -318,7 +320,7 @@ function SingleHostQueryProbe(props: {
   const displayed = result.data;
   return (
     <span data-testid="single-query">
-      {displayed.chats[props.chatId]?.pendingFork ? "fork" : "none"}
+      {displayed.chats[props.chatId]?.pendingApproval ? "approval" : "none"}
     </span>
   );
 }
@@ -555,6 +557,8 @@ afterEach(() => {
   __resetHostNotificationsStoreForTests();
   indicatorReadBehavior.hostId = null;
   indicatorReadBehavior.mode = "normal";
+  heldIndicatorRead.hostId = null;
+  heldIndicatorRead.answer = null;
   useSelectionAuthorityStore.setState({ leases: [] });
   resetNegotiatedManifests();
 });
@@ -641,10 +645,10 @@ describe("ChatIndicatorHostScopes", () => {
     act(() => {
       harness.queryClient.setQueryData(
         keys[0],
-        answer(tabs[0].chatId, { pendingFork: true }),
+        answer(tabs[0].chatId, { unreadFailure: true }),
       );
     });
-    await waitFor(() => expect(probeText(0)).toBe("fork"));
+    await waitFor(() => expect(probeText(0)).toBe("failure"));
     const singleUpdateCommits = commits.length - beforeSingle;
 
     const beforeBurst = commits.length;
@@ -1143,7 +1147,7 @@ describe("ChatIndicatorHostScopes", () => {
       { hostId: HOST_B, chatId: "answer-chat-b" },
     ];
     const harness = createHarness([
-      [HOST_A, { "answer-chat-a": lit({ pendingFork: true }) }],
+      [HOST_A, { "answer-chat-a": lit({ pendingApproval: true }) }],
       [HOST_B, { "answer-chat-b": lit({ unreadFailure: true }) }],
     ]);
     const answerKey = (hostId: string, chatIds: ReadonlyArray<string>) => {
@@ -1227,7 +1231,7 @@ describe("ChatIndicatorHostScopes", () => {
       expect(harness.hosts.get(HOST_B)?.asked).toEqual([["answer-chat-b"]]);
       expect(
         screen.getByTestId(`probe-${HOST_A}-answer-chat-a`).textContent,
-      ).toBe("fork");
+      ).toBe("approval");
       expect(
         screen.getByTestId(`probe-${HOST_B}-answer-chat-b`).textContent,
       ).toBe("failure");
@@ -1248,7 +1252,7 @@ describe("ChatIndicatorHostScopes", () => {
       harness.queryClient.setQueryData(hostAKey, {
         epics: {},
         chats: {
-          "answer-chat-a": lit({ pendingFork: true }),
+          "answer-chat-a": lit({ pendingApproval: true }),
           [arrivalChatId]: lit({ pendingApproval: true }),
         },
         complete: true,
@@ -1267,7 +1271,7 @@ describe("ChatIndicatorHostScopes", () => {
       harness.queryClient.setQueryData(hostAKey, {
         epics: {},
         chats: {
-          "answer-chat-a": lit({ pendingFork: true }),
+          "answer-chat-a": lit({ pendingApproval: true }),
           [replacementChatId]: lit({ pendingApproval: true }),
         },
         complete: true,
@@ -1276,7 +1280,7 @@ describe("ChatIndicatorHostScopes", () => {
     await waitFor(() => {
       expect(
         screen.getByTestId(`probe-${HOST_A}-answer-chat-a`).textContent,
-      ).toBe("fork");
+      ).toBe("approval");
       expect(screen.getByTestId(arrivalKey).textContent).toBe("");
       expect(screen.getByTestId(replacementKey).textContent).toBe("approval");
     });
@@ -1297,7 +1301,7 @@ describe("ChatIndicatorHostScopes", () => {
       harness.queryClient.setQueryData(hostAKey, {
         epics: {},
         chats: {
-          "answer-chat-a": lit({ pendingFork: true }),
+          "answer-chat-a": lit({ pendingApproval: true }),
           [replacementChatId]: lit({ unreadFailure: true }),
         },
         complete: true,
@@ -1312,7 +1316,7 @@ describe("ChatIndicatorHostScopes", () => {
     act(() => {
       harness.queryClient.setQueryData(hostAKey, {
         epics: {},
-        chats: { "answer-chat-a": lit({ pendingFork: true }) },
+        chats: { "answer-chat-a": lit({ pendingApproval: true }) },
         complete: true,
       });
     });
@@ -1329,7 +1333,7 @@ describe("ChatIndicatorHostScopes", () => {
 
   it("has no active indicator query for zero scopes and releases the host observer again", async () => {
     const harness = createHarness([
-      [HOST_A, { "zero-scope-chat": lit({ pendingFork: true }) }],
+      [HOST_A, { "zero-scope-chat": lit({ pendingApproval: true }) }],
     ]);
     const mounts: number[] = [];
     const empty: Array<{ hostId: string; chatId: string }> = [];
@@ -1408,7 +1412,7 @@ describe("ChatIndicatorHostScopes", () => {
 
   it("reveals a retained pane from an exact-key cached response after rekey", async () => {
     const harness = createHarness([
-      [HOST_A, { "before-rekey": lit({ pendingFork: true }) }],
+      [HOST_A, { "before-rekey": lit({ pendingApproval: true }) }],
     ]);
     const before = [{ hostId: HOST_A, chatId: "before-rekey" }];
     const after = [{ hostId: HOST_A, chatId: "after-rekey" }];
@@ -1429,7 +1433,7 @@ describe("ChatIndicatorHostScopes", () => {
       expect(harness.hosts.get(HOST_A)?.asked).toEqual([["before-rekey"]]);
       expect(
         screen.getByTestId(`probe-${HOST_A}-before-rekey`).textContent,
-      ).toBe("fork");
+      ).toBe("approval");
     });
 
     act(() => {
@@ -1444,24 +1448,24 @@ describe("ChatIndicatorHostScopes", () => {
         ],
         {
           epics: {},
-          chats: { "after-rekey": lit({ pendingFork: true }) },
+          chats: { "after-rekey": lit({ pendingApproval: true }) },
           complete: true,
         },
       );
     });
     expect(screen.getByTestId(`probe-${HOST_A}-after-rekey`).textContent).toBe(
-      "fork",
+      "approval",
     );
     flushSync(() => view.rerender(tree(true, after)));
 
     expect(screen.getByTestId(`probe-${HOST_A}-after-rekey`).textContent).toBe(
-      "fork",
+      "approval",
     );
   });
 
   it("reuses one cache entry when a single-host observer and fleet batch ask the same request", async () => {
     const harness = createHarness([
-      [HOST_A, { "shared-chat": lit({ pendingFork: true }) }],
+      [HOST_A, { "shared-chat": lit({ pendingApproval: true }) }],
     ]);
     render(
       <QueryClientProvider client={harness.queryClient}>
@@ -1481,8 +1485,8 @@ describe("ChatIndicatorHostScopes", () => {
       expect(harness.hosts.get(HOST_A)?.asked).toEqual([["shared-chat"]]);
       expect(
         screen.getByTestId(`probe-${HOST_A}-shared-chat`).textContent,
-      ).toBe("fork");
-      expect(screen.getByTestId("single-query").textContent).toBe("fork");
+      ).toBe("approval");
+      expect(screen.getByTestId("single-query").textContent).toBe("approval");
     });
   });
 
@@ -1542,7 +1546,7 @@ describe("ChatIndicatorHostScopes", () => {
       act(() => {
         harness.queryClient.setQueryData(cacheKey, {
           epics: {},
-          chats: { [first.chatId]: lit({ pendingFork: true }) },
+          chats: { [first.chatId]: lit({ pendingApproval: true }) },
           complete: true,
         });
       });
@@ -1550,7 +1554,7 @@ describe("ChatIndicatorHostScopes", () => {
         expect(
           screen.getByTestId(`probe-${first.hostId}-${first.chatId}`)
             .textContent,
-        ).toBe("fork");
+        ).toBe("approval");
       });
       commitsBySize.push(commits.length - beforeHiddenUpdate);
       view.rerender(tree(true, commits));
@@ -1611,7 +1615,7 @@ describe("ChatIndicatorHostScopes", () => {
             ...Object.fromEntries(
               params.chatIds.map((chatId) => [chatId, lit({})]),
             ),
-            [visibleTabs[0].chatId]: lit({ pendingFork: true }),
+            [visibleTabs[0].chatId]: lit({ pendingApproval: true }),
           },
           complete: true,
         },
@@ -1621,7 +1625,7 @@ describe("ChatIndicatorHostScopes", () => {
           screen.getByTestId(
             `probe-${visibleTabs[0].hostId}-${visibleTabs[0].chatId}`,
           ).textContent,
-        ).toBe("fork");
+        ).toBe("approval");
       });
       commitsBySize.push(commits.length - before);
       cleanup();
@@ -1633,11 +1637,12 @@ describe("ChatIndicatorHostScopes", () => {
     ]);
   });
 
-  it("lights a cross-host tab's pendingFork from the host that actually owns it", async () => {
+  it("asks only the serving host while the cloud feed is not live, and leaves another host's tab to the cloud rows", async () => {
     feedMode.value = "cloud";
+    servingHost.value = HOST_A;
     const harness = createHarness([
-      [HOST_A, { "chat-a": lit({ pendingFork: true }) }],
-      [HOST_B, { "chat-b": lit({ pendingFork: true }) }],
+      [HOST_A, { "chat-a": lit({ pendingApproval: true }) }],
+      [HOST_B, { "chat-b": lit({ pendingApproval: true }) }],
     ]);
 
     renderDefaultStrip(harness, [
@@ -1645,15 +1650,192 @@ describe("ChatIndicatorHostScopes", () => {
       { hostId: HOST_B, chatId: "chat-b" },
     ]);
 
-    // Host B owns chat-b and needs a separate query even when host A serves the app.
     await waitFor(() => {
+      expect(harness.hosts.get(HOST_A)?.asked).toEqual([["chat-a"]]);
+      expect(harness.hosts.get(HOST_B)?.asked).toEqual([]);
       expect(screen.getByTestId(`probe-${HOST_A}-chat-a`).textContent).toBe(
-        "fork",
-      );
-      expect(screen.getByTestId(`probe-${HOST_B}-chat-b`).textContent).toBe(
-        "fork",
+        "approval",
       );
     });
+    // Host B's answer would light chat-b, and nothing asks it. With no cloud
+    // row for chat-b, that tab stays dark.
+    expect(screen.getByTestId(`probe-${HOST_B}-chat-b`).textContent).toBe("");
+  });
+
+  it("asks no host while the cloud feed is live, and lights each tab from the cloud rows", async () => {
+    feedMode.value = "cloud";
+    servingHost.value = HOST_A;
+    const harness = createHarness([
+      [HOST_A, { "chat-a": lit({ pendingApproval: true }) }],
+      [HOST_B, { "chat-b": lit({ unreadFailure: true }) }],
+    ]);
+    useCloudNotificationsStore.getState().applySnapshot({
+      rows: [
+        cloudApprovalRow({
+          entryId: "entry-b",
+          originHostId: HOST_B,
+          chatId: "chat-b",
+        }),
+      ],
+      summary: { totalCount: 1, unreadCount: 1, attentionCount: 1 },
+      version: 1,
+    });
+
+    renderDefaultStrip(harness, [
+      { hostId: HOST_A, chatId: "chat-a" },
+      { hostId: HOST_B, chatId: "chat-b" },
+    ]);
+
+    await waitFor(() => {
+      expect(screen.getByTestId(`probe-${HOST_B}-chat-b`).textContent).toBe(
+        "approval",
+      );
+    });
+    await act(() => fetchesSettled(harness.queryClient));
+    expect(harness.hosts.get(HOST_A)?.asked).toEqual([]);
+    expect(harness.hosts.get(HOST_B)?.asked).toEqual([]);
+    expect(screen.getByTestId(`probe-${HOST_A}-chat-a`).textContent).toBe("");
+  });
+
+  it("drops a computer's cached answer when it stops being asked, and not again while the same ones stay unasked", async () => {
+    feedMode.value = "cloud";
+    servingHost.value = HOST_A;
+    const harness = createHarness([]);
+    const cachedAnswers = (hostId: string) =>
+      harness.queryClient.getQueryCache().findAll({
+        queryKey: notificationsQueryKeys.indicatorScope(hostId),
+      }).length;
+    // A new scopes array on every call, naming the same chats.
+    const tree = () => (
+      <HostScopeSurface
+        client={harness.queryClient}
+        visible
+        freshnessMode="base"
+        tabs={[
+          { hostId: HOST_A, chatId: "chat-a" },
+          { hostId: HOST_B, chatId: "chat-b" },
+        ]}
+      >
+        {null}
+      </HostScopeSurface>
+    );
+
+    primeChatQueries(harness.queryClient, HOST_B, ["chat-b"]);
+    const view = render(tree());
+    expect(cachedAnswers(HOST_B)).toBe(0);
+    await act(() => fetchesSettled(harness.queryClient));
+    expect(cachedAnswers(HOST_A)).toBe(1);
+
+    primeChatQueries(harness.queryClient, HOST_B, ["chat-b"]);
+    view.rerender(tree());
+    expect(cachedAnswers(HOST_B)).toBe(1);
+
+    act(() => {
+      useCloudNotificationsStore.getState().applySnapshot({
+        rows: [],
+        summary: { totalCount: 0, unreadCount: 0, attentionCount: 0 },
+        version: 1,
+      });
+    });
+    expect(cachedAnswers(HOST_A)).toBe(0);
+  });
+
+  it.each([
+    { name: "no approval", lit: false, shows: "failure" },
+    { name: "the approval lit", lit: true, shows: "approval,failure" },
+  ])(
+    "shows none of the serving host's old answer when the cloud feed stops being live, until its new answer, with $name, lands",
+    async ({ lit: approvalLit, shows }) => {
+      feedMode.value = "cloud";
+      servingHost.value = HOST_A;
+      const harness = createHarness([
+        [HOST_A, { "chat-a": lit({ pendingApproval: true }) }],
+      ]);
+      const probeText = () =>
+        screen.getByTestId(`probe-${HOST_A}-chat-a`).textContent;
+
+      renderDefaultStrip(harness, [{ hostId: HOST_A, chatId: "chat-a" }]);
+      await waitFor(() => {
+        expect(probeText()).toBe("approval");
+      });
+
+      act(() => {
+        useCloudNotificationsStore.getState().applySnapshot({
+          rows: [],
+          summary: { totalCount: 0, unreadCount: 0, attentionCount: 0 },
+          version: 1,
+        });
+      });
+      expect(probeText()).toBe("");
+
+      let settle: (
+        response: HostNotificationsIndicatorStateResponse,
+      ) => void = () => undefined;
+      const next = new Promise<HostNotificationsIndicatorStateResponse>(
+        (resolve) => {
+          settle = resolve;
+        },
+      );
+      heldIndicatorRead.hostId = HOST_A;
+      heldIndicatorRead.answer = next;
+      act(() => {
+        useCloudNotificationsStore
+          .getState()
+          .setConnectionState("reconnecting");
+      });
+      await waitFor(() => {
+        expect(harness.hosts.get(HOST_A)?.asked).toHaveLength(2);
+      });
+      expect(probeText()).toBe("");
+
+      // The new answer carries a failure, so the tab shows when it has landed.
+      await act(async () => {
+        settle({
+          epics: {},
+          chats: {
+            "chat-a": lit({
+              pendingApproval: approvalLit,
+              unreadFailure: true,
+            }),
+          },
+          complete: true,
+        });
+        await next;
+      });
+      await waitFor(() => {
+        expect(probeText()).toContain("failure");
+      });
+      expect(probeText()).toBe(shows);
+      expect(harness.hosts.get(HOST_A)?.asked).toHaveLength(2);
+    },
+  );
+
+  it("does not ask the serving host while it serves a copy delta, and lights its tab from the delta rows", async () => {
+    feedMode.value = "cloud";
+    servingHost.value = HOST_A;
+    const harness = createHarness([
+      [HOST_A, { "chat-a": lit({ pendingApproval: true }) }],
+    ]);
+    useCloudNotificationsStore.getState().applySnapshot({
+      rows: [],
+      summary: { totalCount: 0, unreadCount: 0, attentionCount: 0 },
+      version: 7,
+    });
+    useCloudNotificationsStore.getState().setConnectionState("reconnecting");
+    const close = openCopyDeltaStream("notificationHost", HOST_A, [
+      deltaFailure("failure-a", "chat-a"),
+    ]);
+
+    renderDefaultStrip(harness, [{ hostId: HOST_A, chatId: "chat-a" }]);
+
+    await waitFor(() => {
+      expect(screen.getByTestId(`probe-${HOST_A}-chat-a`).textContent).toBe(
+        "failure",
+      );
+    });
+    await act(() => fetchesSettled(harness.queryClient));
+    expect(harness.hosts.get(HOST_A)?.asked).toEqual([]);
+    close();
   });
 
   it("asks each host only about the chats bound to it", async () => {
@@ -1671,6 +1853,53 @@ describe("ChatIndicatorHostScopes", () => {
       expect(harness.hosts.get(HOST_A)?.asked).toEqual([["chat-a"]]);
       expect(harness.hosts.get(HOST_B)?.asked).toEqual([["chat-b"]]);
     });
+  });
+
+  it("builds the same indicator request for every fleet over the same chats and owners", async () => {
+    const harness = createHarness([
+      [HOST_A, { "chat-a": lit({ pendingApproval: true }) }],
+    ]);
+    const owners = { "chat-a": "epic-a" };
+    const scopes = chatIndicatorHostScopes([
+      { hostId: HOST_A, chatId: "chat-a" },
+    ]);
+    const optionsSpy = vi.spyOn(hostQueries, "hostQueryOptions");
+
+    render(
+      <QueryClientProvider client={harness.queryClient}>
+        <ChatIndicatorHostScopes
+          freshnessMode="base"
+          scopes={scopes}
+          chatEpicIds={owners}
+        >
+          <Probe hostId={HOST_A} chatId="chat-a" />
+        </ChatIndicatorHostScopes>
+        <ChatIndicatorHostScopes
+          freshnessMode="base"
+          scopes={scopes}
+          chatEpicIds={owners}
+        >
+          {null}
+        </ChatIndicatorHostScopes>
+      </QueryClientProvider>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId(`probe-${HOST_A}-chat-a`).textContent).toBe(
+        "approval",
+      );
+    });
+    const requests = optionsSpy.mock.calls
+      .filter((call) => call[2].readiness.hostId === HOST_A)
+      .map((call) => call[1]);
+    expect(requests.length).toBeGreaterThan(1);
+    expect(requests[0].params).toEqual(
+      indicatorRequests([], ["chat-a"], owners, undefined)[0],
+    );
+    for (const request of requests) {
+      expect(request).toBe(requests[0]);
+    }
+    expect(harness.hosts.get(HOST_A)?.asked).toEqual([["chat-a"]]);
   });
 
   it("does not let one host light a tab bound to another that shares its host-minted id", async () => {
@@ -1705,8 +1934,9 @@ describe("ChatIndicatorHostScopes", () => {
 
   it("preserves inherited epic indicators while adding scoped chat indicators", async () => {
     feedMode.value = "cloud";
+    servingHost.value = HOST_A;
     const harness = createHarness([
-      [HOST_A, { "chat-a": lit({ pendingFork: true }) }],
+      [HOST_A, { "chat-a": lit({ pendingApproval: true }) }],
     ]);
     const inheritedEpic = lit({ unreadDone: true, unreadCount: 2 });
     const inherited: SurfaceNotificationIndicators = {
@@ -1737,7 +1967,7 @@ describe("ChatIndicatorHostScopes", () => {
     await waitFor(() => {
       expect(screen.getByTestId("probe-epic-1").textContent).toBe("done");
       expect(screen.getByTestId(`probe-${HOST_A}-chat-a`).textContent).toBe(
-        "fork",
+        "approval",
       );
     });
     // The host answered its whole origin, but only about the chat: the epic it
@@ -1794,7 +2024,7 @@ describe("ChatIndicatorHostScopes", () => {
     renderDefaultStrip(harness, [{ hostId: HOST_B, chatId: "chat-b" }]);
 
     await waitFor(() => {
-      expect(harness.hosts.get(HOST_B)?.asked).toEqual([["chat-b"]]);
+      expect(harness.hosts.get(HOST_B)?.asked).toEqual([]);
       expect(screen.getByTestId(`probe-${HOST_B}-chat-b`).textContent).toBe("");
     });
 
@@ -1808,10 +2038,11 @@ describe("ChatIndicatorHostScopes", () => {
     act(() => {
       useHostNotificationsStore.getState().forgetDeltaOrigins();
     });
+    // The resolved copy stays dark. Host B's own pending approval is not
+    // fetched: this window runs on host A.
     await waitFor(() => {
-      expect(screen.getByTestId(`probe-${HOST_B}-chat-b`).textContent).toBe(
-        "approval",
-      );
+      expect(harness.hosts.get(HOST_B)?.asked).toEqual([]);
+      expect(screen.getByTestId(`probe-${HOST_B}-chat-b`).textContent).toBe("");
     });
     close();
   });
@@ -1838,70 +2069,60 @@ describe("ChatIndicatorHostScopes", () => {
     renderDefaultStrip(harness, [{ hostId: HOST_B, chatId: "chat-b" }]);
 
     await waitFor(() => {
-      expect(harness.hosts.get(HOST_B)?.asked).toEqual([["chat-b"]]);
-      expect(screen.getByTestId(`probe-${HOST_B}-chat-b`).textContent).toBe(
-        "approval",
-      );
+      expect(harness.hosts.get(HOST_B)?.asked).toEqual([]);
+      // The copy already resolved this row. Host B is not asked to light it
+      // again, and no delta stream is opened for a host that never reported.
+      expect(screen.getByTestId(`probe-${HOST_B}-chat-b`).textContent).toBe("");
     });
     expect(
       useHostNotificationsStore.getState().deltaOriginIds,
     ).not.toHaveProperty(HOST_B);
   });
 
-  it.each(["pending", "failed"] as const)(
-    "attests host B's delta failure to Bot Activity while its indicator read is %s",
-    async (mode) => {
-      feedMode.value = "cloud";
-      servingHost.value = HOST_A;
-      indicatorReadBehavior.hostId = HOST_B;
-      indicatorReadBehavior.mode = mode;
-      const harness = createHarness([]);
-      useCloudNotificationsStore.getState().applySnapshot({
-        rows: [],
-        summary: { totalCount: 0, unreadCount: 0, attentionCount: 0 },
-        version: 7,
-      });
-      useCloudNotificationsStore.getState().setConnectionState("reconnecting");
-      const close = openCopyDeltaStream("otherOrigin", HOST_B, [
-        deltaFailure("failure-b", "chat-b"),
-      ]);
+  it("attests host B's delta failure to Bot Activity without asking host B", async () => {
+    feedMode.value = "cloud";
+    servingHost.value = HOST_A;
+    const harness = createHarness([]);
+    useCloudNotificationsStore.getState().applySnapshot({
+      rows: [],
+      summary: { totalCount: 0, unreadCount: 0, attentionCount: 0 },
+      version: 7,
+    });
+    useCloudNotificationsStore.getState().setConnectionState("reconnecting");
+    const close = openCopyDeltaStream("otherOrigin", HOST_B, [
+      deltaFailure("failure-b", "chat-b"),
+    ]);
 
-      render(
-        <QueryClientProvider client={harness.queryClient}>
-          <ChatIndicatorHostScopes
-            freshnessMode="activity"
-            scopes={chatIndicatorHostScopes([
-              { hostId: HOST_B, chatId: "chat-b" },
-            ])}
-          >
-            <Probe hostId={HOST_B} chatId="chat-b" />
-            <AttestedProbe
-              testId="attested-b"
-              hostId={HOST_B}
-              chatId="chat-b"
-            />
-            <HostPositiveProbe
-              testId="host-positive-b"
-              hostId={HOST_B}
-              chatId="chat-b"
-            />
-          </ChatIndicatorHostScopes>
-        </QueryClientProvider>,
+    render(
+      <QueryClientProvider client={harness.queryClient}>
+        <ChatIndicatorHostScopes
+          freshnessMode="activity"
+          scopes={chatIndicatorHostScopes([
+            { hostId: HOST_B, chatId: "chat-b" },
+          ])}
+        >
+          <Probe hostId={HOST_B} chatId="chat-b" />
+          <AttestedProbe testId="attested-b" hostId={HOST_B} chatId="chat-b" />
+          <HostPositiveProbe
+            testId="host-positive-b"
+            hostId={HOST_B}
+            chatId="chat-b"
+          />
+        </ChatIndicatorHostScopes>
+      </QueryClientProvider>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId(`probe-${HOST_B}-chat-b`).textContent).toBe(
+        "failure",
       );
-
-      await waitFor(() => {
-        expect(harness.hosts.get(HOST_B)?.asked.length).toBeGreaterThan(0);
-        expect(screen.getByTestId(`probe-${HOST_B}-chat-b`).textContent).toBe(
-          "failure",
-        );
-        expect(screen.getByTestId("attested-b").textContent).toBe("failure");
-        expect(screen.getByTestId("host-positive-b").textContent).toBe(
-          "failure",
-        );
-      });
-      close();
-    },
-  );
+      expect(screen.getByTestId("attested-b").textContent).toBe("failure");
+      expect(screen.getByTestId("host-positive-b").textContent).toBe("failure");
+    });
+    await act(() => fetchesSettled(harness.queryClient));
+    expect(harness.hosts.get(HOST_B)?.asked).toEqual([]);
+    close();
+  });
 
   it("keeps the notification host's dot on the resolved copy after its binding disappears", async () => {
     feedMode.value = "cloud";
@@ -1935,16 +2156,15 @@ describe("ChatIndicatorHostScopes", () => {
     );
     const view = render(tree());
 
-    await waitFor(() => {
-      expect(harness.hosts.get(HOST_A)?.asked).toEqual([["chat-a"]]);
-      expect(screen.getByTestId(`probe-${HOST_A}-chat-a`).textContent).toBe("");
-    });
+    await act(() => fetchesSettled(harness.queryClient));
+    expect(harness.hosts.get(HOST_A)?.asked).toEqual([]);
+    expect(screen.getByTestId(`probe-${HOST_A}-chat-a`).textContent).toBe("");
     servingHost.value = null;
     view.rerender(tree());
 
-    await waitFor(() => {
-      expect(screen.getByTestId(`probe-${HOST_A}-chat-a`).textContent).toBe("");
-    });
+    await act(() => fetchesSettled(harness.queryClient));
+    expect(harness.hosts.get(HOST_A)?.asked).toEqual([]);
+    expect(screen.getByTestId(`probe-${HOST_A}-chat-a`).textContent).toBe("");
     close();
   });
 

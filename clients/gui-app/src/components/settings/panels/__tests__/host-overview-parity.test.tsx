@@ -18,12 +18,25 @@ vi.mock("@/components/settings/host-scope/use-host-scope", async () => {
   const { hostScopeFixture } =
     await import("@/components/settings/host-scope/host-scope-fixture");
   return {
+    WINDOW_HOST_SELECTION: {
+      scopedHostId: null,
+      setScopedHostId: () => undefined,
+      defaultsToFirstHost: false,
+    },
     useHostScope: () => hostScopeFixture(scopeOverrides.current),
+    // The Overview's upgrade card counts the window's computers through the
+    // scope for the window's own selection.
+    useHostScopeFor: () => hostScopeFixture(scopeOverrides.current),
   };
 });
 
 const hostBindingMock = vi.hoisted(
-  (): { current: { readonly hostClient: unknown } | null } => ({
+  (): {
+    current: {
+      readonly hostClient: unknown;
+      readonly directory: OverviewHostDirectory;
+    } | null;
+  } => ({
     current: null,
   }),
 );
@@ -42,6 +55,7 @@ import {
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
+import { MINIMUM_HOST_VERSION } from "@traycer-clients/shared/host-client/minimum-host-version";
 import { resetNegotiatedManifests } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import type { IRunnerHost } from "@traycer-clients/shared/platform/runner-host";
 import type { HostListItem } from "@traycer/protocol/host/host-status";
@@ -51,7 +65,9 @@ import { HostSettingsPanel } from "@/components/settings/panels/host-settings-pa
 import { HOST_OVERVIEW_TABS } from "@/components/settings/panels/host-overview.definitions";
 import {
   buildOverviewHostFixture,
+  overviewHostDirectoryFixture,
   selectHostOverviewTab,
+  type OverviewHostDirectory,
 } from "@/components/settings/panels/__tests__/host-overview-test-support";
 
 afterEach(() => {
@@ -296,7 +312,10 @@ async function renderOverviewSnapshot(options: {
             label: options.hostId,
             kind: "remote",
             websocketUrl: "wss://relay.traycer.ai/rpc/abc123",
-            version: "1.5.0",
+            // The scope row's own version: at or above what this app reads,
+            // or the Diagnostics tab draws the update notice
+            // for it, which the local computer's row never gets.
+            version: MINIMUM_HOST_VERSION,
             transportDialability: "dialable",
           },
     }),
@@ -304,7 +323,10 @@ async function renderOverviewSnapshot(options: {
     status: "ready",
     client: fixture.client,
   };
-  hostBindingMock.current = { hostClient: fixture.client };
+  hostBindingMock.current = {
+    hostClient: fixture.client,
+    directory: overviewHostDirectoryFixture(),
+  };
 
   const runnerHost: IRunnerHost = new MockRunnerHost({
     signInUrl: "https://example.invalid/signin",

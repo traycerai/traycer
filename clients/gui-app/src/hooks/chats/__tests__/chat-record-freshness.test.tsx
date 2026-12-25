@@ -31,7 +31,7 @@ import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 // makes the next field added to this response fail HERE, at compile time, instead
 // of silently leaving the mock a shape no host can produce - which is exactly how
 // `docResident` slipped past this file.
-import type { ChatRecordSummaryV18 } from "@traycer/protocol/host/epic/chat-records";
+import type { ChatRecordSummaryV116 } from "@traycer/protocol/host/epic/chat-records";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
@@ -108,20 +108,22 @@ interface Fixture {
   readonly listFailureCode: {
     value: "E_HOST_UNSUPPORTED" | "RPC_ERROR" | null;
   };
-  readonly records: ChatRecordSummaryV18[];
+  readonly records: ChatRecordSummaryV116[];
   readonly Wrapper: (props: { readonly children: ReactNode }) => ReactNode;
 }
 
 function record(
-  overrides: Partial<ChatRecordSummaryV18>,
-): ChatRecordSummaryV18 {
+  overrides: Partial<ChatRecordSummaryV116>,
+): ChatRecordSummaryV116 {
+  const parentChatId = overrides.parentChatId ?? null;
   return {
     chatId: "chat-1",
     ownerUserId: VIEWER_ID,
     originHostId: HOST_ID,
     title: "",
     isTitleEditedByUser: false,
-    parentChatId: null,
+    parentChatId,
+    parentKind: parentChatId === null ? "none" : "chat",
     createdAt: 1,
     updatedAt: 2,
     archived: false,
@@ -138,6 +140,7 @@ function record(
     evicted: false,
     publicId: null,
     pendingMove: false,
+    ownerEpoch: 0,
     ...overrides,
   };
 }
@@ -169,7 +172,7 @@ function newSession(): OpenedStoreForTest {
 function createFixture(
   initialListFailureCode: "E_HOST_UNSUPPORTED" | "RPC_ERROR" | null,
 ): Fixture {
-  const records: ChatRecordSummaryV18[] = [];
+  const records: ChatRecordSummaryV116[] = [];
   const listCalls = { value: 0 };
   const listFailureCode = { value: initialListFailureCode };
   const requestSeq = { value: 0 };
@@ -372,7 +375,7 @@ describe("opening a chat without a local record", () => {
 });
 
 describe("record-list deletion authority", () => {
-  it("treats an unsupported initial list as authoritative doc-only data without retrying", async () => {
+  it("marks an unsupported initial list failed without granting deletion authority or retrying", async () => {
     fixture.handle.store.getState().dispose();
     fixture = createFixture("E_HOST_UNSUPPORTED");
 
@@ -382,11 +385,11 @@ describe("record-list deletion authority", () => {
 
     await waitFor(() => {
       expect(fixture.listCalls.value).toBe(1);
-      expect(fixture.handle.store.getState().chatRecordListAuthoritative).toBe(
-        true,
-      );
+      expect(fixture.handle.store.getState().chatRecordListFailed).toBe(true);
     });
-    expect(fixture.handle.store.getState().chatRecordListFailed).toBe(false);
+    expect(fixture.handle.store.getState().chatRecordListAuthoritative).toBe(
+      false,
+    );
     expect(
       fixture.handle.store.getState().chatPublicationRedirectRevisionSupported,
     ).toBe(false);
@@ -398,7 +401,7 @@ describe("record-list deletion authority", () => {
     vi.useRealTimers();
   });
 
-  it("clears the failure latch when an unsupported response becomes authoritative", async () => {
+  it("keeps deletion authority withheld when a failed list becomes unsupported", async () => {
     vi.useFakeTimers();
     fixture.handle.store.getState().dispose();
     fixture = createFixture("RPC_ERROR");
@@ -427,9 +430,9 @@ describe("record-list deletion authority", () => {
     });
     expect(fixture.listCalls.value).toBe(4);
     expect(fixture.handle.store.getState().chatRecordListAuthoritative).toBe(
-      true,
+      false,
     );
-    expect(fixture.handle.store.getState().chatRecordListFailed).toBe(false);
+    expect(fixture.handle.store.getState().chatRecordListFailed).toBe(true);
     expect(
       fixture.handle.store.getState().chatPublicationRedirectRevisionSupported,
     ).toBe(false);

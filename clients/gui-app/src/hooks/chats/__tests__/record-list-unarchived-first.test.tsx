@@ -30,8 +30,8 @@ import type {
   RecordListRecencyPatch,
 } from "@traycer/protocol/host/epic/record-list-revision";
 import {
-  chatRecordSummaryStreamV111Schema,
-  type ChatRecordSummaryV18,
+  chatRecordSummaryStreamV115Schema,
+  type ChatRecordSummaryV116,
   type UnarchivedRecordListStamp,
 } from "@traycer/protocol/host/epic/chat-records";
 import type { ReferencedAgent } from "@traycer/protocol/host/agent/reference";
@@ -123,8 +123,8 @@ vi.mock("@/lib/host", async (importOriginal) => ({
 }));
 
 function chatRow(
-  overrides: Partial<ChatRecordSummaryV18>,
-): ChatRecordSummaryV18 {
+  overrides: Partial<ChatRecordSummaryV116>,
+): ChatRecordSummaryV116 {
   return {
     chatId: "chat-1",
     ownerUserId: VIEWER_ID,
@@ -138,6 +138,8 @@ function chatRow(
     archivedAt: null,
     runSettingsSummary: "claude",
     revision: 1,
+    ownerEpoch: 0,
+    parentKind: "none",
     visibility: "private",
     origin: "own",
     docResident: false,
@@ -159,7 +161,7 @@ function unarchivedStamp(revision: number): UnarchivedRecordListStamp {
 /** An unarchived snapshot cut in `epoch`: another epoch than the one applied replaces the held list. */
 function unarchivedSnapshotIn(
   epoch: string,
-  rows: readonly ChatRecordSummaryV18[],
+  rows: readonly ChatRecordSummaryV116[],
   revision: number,
 ): ChatListResponse {
   return {
@@ -174,7 +176,7 @@ function unarchivedSnapshotIn(
 }
 
 function unarchivedSnapshot(
-  rows: readonly ChatRecordSummaryV18[],
+  rows: readonly ChatRecordSummaryV116[],
   revision: number,
 ): ChatListResponse {
   return unarchivedSnapshotIn("E", rows, revision);
@@ -193,7 +195,7 @@ function unarchivedUnchanged(
 }
 
 function wholeSnapshot(
-  rows: readonly ChatRecordSummaryV18[],
+  rows: readonly ChatRecordSummaryV116[],
   revision: number,
 ): ChatListResponse {
   return {
@@ -295,8 +297,8 @@ function createFixture(): Fixture {
   runtime.client = clients.local;
   const handle = newSession();
   const session = { client: clients.local };
-  negotiate(HOST_ID, 1, 13);
-  negotiate(OTHER_HOST_ID, 1, 13);
+  negotiate(HOST_ID, 1, 17);
+  negotiate(OTHER_HOST_ID, 1, 17);
   return {
     queryClient,
     handle,
@@ -429,7 +431,7 @@ async function settled(): Promise<void> {
 
 /** `tabs` tabs of the task mounted, the first answer applied, its stamp held and its facts settled. */
 async function mountedTabsWithFirstAnswer(
-  rows: readonly ChatRecordSummaryV18[],
+  rows: readonly ChatRecordSummaryV116[],
   tabs: number,
 ): Promise<MountedView> {
   fixture.impl.current = () => unarchivedSnapshot(rows, 1);
@@ -444,7 +446,7 @@ async function mountedTabsWithFirstAnswer(
 
 /** The first answer applied, its stamp held and its facts settled. */
 function mountedWithFirstAnswer(
-  rows: readonly ChatRecordSummaryV18[],
+  rows: readonly ChatRecordSummaryV116[],
 ): Promise<MountedView> {
   return mountedTabsWithFirstAnswer(rows, 1);
 }
@@ -485,15 +487,14 @@ function watchAppliedRows(): {
   const scoped: string[][] = [];
   const whole: string[][] = [];
   const state = store().getState();
-  const applyWhole = state.applyChatRecords;
   store().setState({
     applyScopedChatListSnapshot: (answer) => {
       scoped.push(answer.records.map((row) => row.chatId));
       return state.applyScopedChatListSnapshot(answer);
     },
-    applyChatRecords: (rows, issuedAtSeq) => {
-      whole.push(rows.map((row) => row.chatId));
-      applyWhole(rows, issuedAtSeq);
+    applyChatRecordSnapshot: (snapshot) => {
+      whole.push(snapshot.rows.map((row) => row.chatId));
+      state.applyChatRecordSnapshot(snapshot);
     },
   });
   return { scoped, whole };
@@ -577,7 +578,7 @@ function archivedStreamRecord(chatId: string) {
     archived: true,
     archivedAt: 3,
   });
-  return chatRecordSummaryStreamV111Schema.parse(record);
+  return chatRecordSummaryStreamV115Schema.parse(record);
 }
 
 /** A later revision of a row the task holds: a complete frame, which introduces nothing unstated. */
@@ -591,7 +592,7 @@ function revisedStreamRecord(chatId: string, revision: number) {
     revision,
     updatedAt: revision + 3,
   });
-  return chatRecordSummaryStreamV111Schema.parse(record);
+  return chatRecordSummaryStreamV115Schema.parse(record);
 }
 
 /** A complete stream frame for a held row, taken by the record table and the chat references both. */
@@ -605,8 +606,8 @@ function applyCompleteFrame(
     epicId: EPIC_ID,
     record: revisedStreamRecord(chatId, revision),
   } as const;
-  store().getState().applyChatRecordDelta(frame);
-  store().getState().applyChatRecordRefDelta(frame, viewerId);
+  store().getState().applyChatRecordDeltas([frame]);
+  store().getState().applyChatRecordRefDeltas([frame], viewerId);
 }
 
 beforeEach(() => {
@@ -634,7 +635,7 @@ afterEach(() => {
   useAuthStore.setState(useAuthStore.getInitialState(), true);
 });
 
-describe("a host that negotiated @1.13, with the switch on", () => {
+describe("a host that negotiated @1.17, with the switch on", () => {
   it("asks for the unarchived rows first, and applies the snapshot through the scoped path", async () => {
     const view = await mountedWithFirstAnswer([chatRow({ chatId: "chat-a" })]);
 
@@ -694,11 +695,13 @@ describe("a host that negotiated @1.13, with the switch on", () => {
     act(() => {
       store()
         .getState()
-        .applyChatRecordDelta({
-          kind: "upsert",
-          epicId: EPIC_ID,
-          record: archivedStreamRecord("chat-z"),
-        });
+        .applyChatRecordDeltas([
+          {
+            kind: "upsert",
+            epicId: EPIC_ID,
+            record: archivedStreamRecord("chat-z"),
+          },
+        ]);
     });
     fixture.impl.current = () =>
       unarchivedSnapshot([chatRow({ chatId: "chat-a" })], 2);
@@ -885,12 +888,12 @@ describe("a host that negotiated @1.13, with the switch on", () => {
     view.unmount();
   });
 
-  it("asks for the unarchived rows only of a connection that negotiated @1.13, and the whole list of any", async () => {
+  it("asks for the unarchived rows only of a connection that negotiated @1.17, and the whole list of any", async () => {
     const view = await mountedWithFirstAnswer([chatRow({ chatId: "chat-a" })]);
     fixture.impl.current = () =>
       wholeSnapshot([chatRow({ chatId: "chat-a" })], 1);
     act(() => {
-      negotiate(HOST_ID, 1, 12);
+      negotiate(HOST_ID, 1, 16);
     });
     await waitFor(() => {
       expect(fixture.messenger.calls).toHaveLength(2);
@@ -900,7 +903,7 @@ describe("a host that negotiated @1.13, with the switch on", () => {
       (call) => call.requiredHostMethodVersion,
     );
     expect(floors).toEqual([
-      { method: "epic.listChatRecords", version: { major: 1, minor: 13 } },
+      { method: "epic.listChatRecords", version: { major: 1, minor: 17 } },
       null,
     ]);
 
@@ -1028,7 +1031,7 @@ describe("a whole answer read before an apply that held a row back", () => {
     const counterBefore = store().getState().chatSnapshotIncompleteSeq;
 
     act(() => {
-      negotiate(HOST_ID, 1, 12);
+      negotiate(HOST_ID, 1, 16);
     });
     await repairHeld.promise;
 
@@ -1062,7 +1065,7 @@ describe("a whole answer read before an apply that held a row back", () => {
     const confirmations = watchConfirmations();
     const workerReads = holdWorkerReads();
     act(() => {
-      negotiate(HOST_ID, 1, 12);
+      negotiate(HOST_ID, 1, 16);
     });
     await workerReads.whenHeld;
     expect(confirmations.invoked()).toBe(1);
@@ -1113,7 +1116,7 @@ describe("a whole answer read before an apply that held a row back", () => {
     const confirmations = watchConfirmations();
 
     act(() => {
-      negotiate(HOST_ID, 1, 12);
+      negotiate(HOST_ID, 1, 16);
     });
     await confirmations.whenSettled(2);
 
@@ -1135,7 +1138,7 @@ describe("a whole answer read before an apply that held a row back", () => {
     const confirmations = watchConfirmations();
     const workerReads = holdWorkerReads();
     act(() => {
-      negotiate(HOST_ID, 1, 12);
+      negotiate(HOST_ID, 1, 16);
     });
     await workerReads.whenHeld;
 
@@ -1171,13 +1174,13 @@ describe("a host asked for the whole list although the switch is on", () => {
   }
 
   it("at @1.12, below the select read", async () => {
-    negotiate(HOST_ID, 1, 12);
+    negotiate(HOST_ID, 1, 16);
 
     await mountAndExpectWhole();
   });
 
   it("at major 2, whatever its minor", async () => {
-    negotiate(HOST_ID, 2, 13);
+    negotiate(HOST_ID, 2, 17);
 
     await mountAndExpectWhole();
   });
@@ -1188,10 +1191,10 @@ describe("a host asked for the whole list although the switch is on", () => {
     await mountAndExpectWhole();
   });
 
-  it("for the pool, though it negotiated @1.13", async () => {
+  it("for the pool, though it negotiated @1.17", async () => {
     const pool = fixture.clients.pool;
     if (pool === null || POOL === null) throw new Error("no pool entry");
-    negotiate(POOL.hostId, 1, 13);
+    negotiate(POOL.hostId, 1, 17);
     fixture.session.client = pool;
 
     await mountAndExpectWhole();
@@ -1210,6 +1213,10 @@ describe("a whole refresh while the list proven is the unarchived rows", () => {
     title: "An archived agent",
   };
 
+  const WITHDRAWN_X = {
+    "withdrawn-x": { [HOST_ID]: { [VIEWER_ID]: "deleted" } },
+  } as const;
+
   /** The first answer applied, some negative evidence recorded, and the list widened with its whole read held. */
   async function widenedWithWholeReadHeld(answer: ChatListResponse): Promise<{
     readonly view: MountedView;
@@ -1218,13 +1225,13 @@ describe("a whole refresh while the list proven is the unarchived rows", () => {
     const view = await mountedWithFirstAnswer([chatRow({ chatId: "chat-a" })]);
     const state = store().getState();
     state.recordAbsentChatIds(["gone-x"], state.absentIdsGeneration);
-    store().setState({ chatRetractions: { "withdrawn-x": "deleted" } });
+    store().setState({ chatRetractions: WITHDRAWN_X });
     const gate = holdReadsWhere(
       (params) => params.select === undefined,
       answer,
     );
     act(() => {
-      negotiate(HOST_ID, 1, 12);
+      negotiate(HOST_ID, 1, 16);
     });
     await gate.whenHeld;
     return { view, gate };
@@ -1235,10 +1242,12 @@ describe("a whole refresh while the list proven is the unarchived rows", () => {
     expect(state.requestedChatListCoverage).toBe("whole");
     expect(state.chatListCoverage).toBe("unarchived");
     expect(state.absentIds.has("gone-x")).toBe(true);
-    expect(state.chatRetractions["withdrawn-x"]).toBe("deleted");
+    expect(state.chatRetractions).toEqual(WITHDRAWN_X);
     expect(selectNestedAgentsKnown(state)).toBe(false);
     expect(botDeletePlan(state, "chat-a").blocked).toBe("It is still loading.");
-    expect(listedAgentMatch(state, unheldArchived, HOST_ID)).toBe("pending");
+    expect(listedAgentMatch(state, unheldArchived, HOST_ID, null)).toBe(
+      "pending",
+    );
   }
 
   it("keeps the whole-only gates closed and the negative evidence until the whole list answers, then proves it whole only after the worker read", async () => {
@@ -1256,9 +1265,9 @@ describe("a whole refresh while the list proven is the unarchived rows", () => {
     await waitFor(() => {
       expect(store().getState().chatListCoverage).toBe("whole");
     });
-    expect(listedAgentMatch(store().getState(), unheldArchived, HOST_ID)).toBe(
-      "absent",
-    );
+    expect(
+      listedAgentMatch(store().getState(), unheldArchived, HOST_ID, null),
+    ).toBe("absent");
 
     view.unmount();
   });
@@ -1274,7 +1283,7 @@ describe("a whole refresh while the list proven is the unarchived rows", () => {
     const applied = watchAppliedRows();
 
     act(() => {
-      negotiate(HOST_ID, 1, 12);
+      negotiate(HOST_ID, 1, 16);
     });
     gate.release();
     await waitFor(() => {
@@ -1293,7 +1302,7 @@ describe("a whole refresh while the list proven is the unarchived rows", () => {
     const view = await mountedWithFirstAnswer([chatRow({ chatId: "chat-a" })]);
     const state = store().getState();
     state.recordAbsentChatIds(["gone-x"], state.absentIdsGeneration);
-    store().setState({ chatRetractions: { "withdrawn-x": "deleted" } });
+    store().setState({ chatRetractions: WITHDRAWN_X });
     const base = fixture.impl.current;
     fixture.impl.current = (params) => {
       if (params.select !== undefined) return base(params);
@@ -1307,7 +1316,7 @@ describe("a whole refresh while the list proven is the unarchived rows", () => {
     };
 
     act(() => {
-      negotiate(HOST_ID, 1, 12);
+      negotiate(HOST_ID, 1, 16);
     });
 
     await waitFor(() => {
@@ -1329,7 +1338,7 @@ describe("an answer held across a change of coverage and back", () => {
         ? wholeSnapshot([chatRow({ chatId: "chat-whole" })], 1)
         : unarchivedSnapshot([chatRow({ chatId: "chat-fresh" })], 5);
     act(() => {
-      negotiate(HOST_ID, 1, 12);
+      negotiate(HOST_ID, 1, 16);
     });
     await waitFor(() => {
       expect(store().getState().chats.byId["chat-whole"]).toBeDefined();
@@ -1338,7 +1347,7 @@ describe("an answer held across a change of coverage and back", () => {
     const applied = watchAppliedRows();
 
     act(() => {
-      negotiate(HOST_ID, 1, 13);
+      negotiate(HOST_ID, 1, 17);
     });
 
     await waitFor(() => {
@@ -1354,7 +1363,7 @@ describe("an answer held across a change of coverage and back", () => {
   });
 
   it("whole to unarchived to whole: the whole answer cached for the first epoch is refused, asked for again and with no stamp", async () => {
-    negotiate(HOST_ID, 1, 12);
+    negotiate(HOST_ID, 1, 16);
     fixture.impl.current = () =>
       wholeSnapshot([chatRow({ chatId: "chat-stale" })], 7);
     const view = mount();
@@ -1365,7 +1374,7 @@ describe("an answer held across a change of coverage and back", () => {
     fixture.impl.current = () =>
       unarchivedSnapshot([chatRow({ chatId: "chat-scoped" })], 1);
     act(() => {
-      negotiate(HOST_ID, 1, 13);
+      negotiate(HOST_ID, 1, 17);
     });
     await waitFor(() => {
       expect(store().getState().scopedChatListStamp).toEqual(
@@ -1378,7 +1387,7 @@ describe("an answer held across a change of coverage and back", () => {
     const applied = watchAppliedRows();
 
     act(() => {
-      negotiate(HOST_ID, 1, 12);
+      negotiate(HOST_ID, 1, 16);
     });
 
     await waitFor(() => {
@@ -1467,8 +1476,8 @@ describe("the session's host changing under a mounted list", () => {
     view.unmount();
   });
   it("on a 1.12 host asked for the whole list, refuses the answer cached for the old host when the list returns to it, and asks again with no stamp", async () => {
-    negotiate(HOST_ID, 1, 12);
-    negotiate(OTHER_HOST_ID, 1, 12);
+    negotiate(HOST_ID, 1, 16);
+    negotiate(OTHER_HOST_ID, 1, 16);
     fixture.impl.current = () =>
       wholeSnapshot([chatRow({ chatId: "chat-a" })], 7);
     const view = mount();
@@ -1538,7 +1547,7 @@ describe("an answer a read of this coverage cannot receive", () => {
   });
 
   it("fails a whole read answered with an unarchived snapshot", async () => {
-    negotiate(HOST_ID, 1, 12);
+    negotiate(HOST_ID, 1, 16);
     fixture.impl.current = () =>
       unarchivedSnapshot([chatRow({ chatId: "chat-a" })], 1);
 

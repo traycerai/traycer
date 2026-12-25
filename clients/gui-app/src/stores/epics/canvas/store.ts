@@ -25,6 +25,14 @@ import {
 // - `canvas-title-timers.ts`  title-pending timers + visibility predicates
 // - `canvas-selectors.ts`  the selector/hook layer (re-exported below)
 import { create } from "zustand";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import { finishClosedDraft } from "@/lib/bots-in-tasks/finish-closed-draft";
+import {
+  closeChatDraft,
+  keepClosedDraft,
+  sweepClosedChatDrafts,
+  useChatDrafts,
+} from "@/stores/task-bots/chat-draft-store";
 import {
   createJSONStorage,
   persist,
@@ -36,6 +44,7 @@ import type { PlainTerminalProjection } from "@traycer/protocol/host/terminal/pl
 import type { BrowserViewViewportPresetId } from "@traycer-clients/shared/platform/browser-view";
 import { basePersistOptions, epicCanvasKey } from "@/lib/persist";
 import { appLogger } from "@/lib/logger";
+import { whenIdle } from "@/lib/when-idle";
 import {
   DEFAULT_EPIC_NODE_NAMES,
   type EpicNodeKind,
@@ -78,7 +87,7 @@ import {
 } from "@/stores/chats/subagent-open-store";
 import { useAnchoredDraftStore } from "@/stores/comments/anchored-draft-store";
 import { useCommentThreadsStore } from "@/stores/comments/comment-threads-store";
-import { evictTileFindUi } from "@/stores/tile-find/tile-find-store";
+import { evictTileFindUi, resetFind } from "@/stores/tile-find/tile-find-store";
 import { promoteChatTabPersistenceToDurable } from "@/stores/chats/chat-tab-persistence-eviction";
 import type { ChatTabPersistenceIdentity } from "@/stores/chats/chat-tab-persistence-key";
 import { selectMobileTile } from "@/components/epic-canvas/mobile/mobile-tile-selection";
@@ -127,6 +136,7 @@ import {
   toggleGitDiffBundleFileCollapsed,
   toggleSnapshotDiffBundleFileCollapsed,
   rebindPendingBrowserTile,
+  showDashboardTileTab,
   updateBrowserTileViewportPreset,
   updateHtmlArtifactVersion,
   updateFileArtifactVersion,
@@ -152,9 +162,11 @@ import {
   type TilePaneRole,
 } from "@/stores/epics/canvas/tile-tree";
 import {
+  isChatOpeningTileRef,
   isUnsupportedEpicTerminalRef,
   isOpenableEpicNodeKind,
   makeOpenableNodeRef,
+  type ChatTabTileRef,
   type EdgeDropPosition,
   type EpicCanvasTileRef,
   type MobileSecondaryTile,
@@ -179,6 +191,7 @@ import {
   projectTabsForDesktop,
 } from "@/stores/epics/canvas/canvas-desktop-projection";
 import { serializeEpicCanvasState } from "@/stores/epics/canvas/migrate-canvas";
+import type { ChatTileMark } from "@/stores/epics/canvas/tile-schema/chat-tile-mark";
 import {
   isTabCloseLocked,
   isTabStructurallyLocked,
@@ -270,6 +283,29 @@ function trackClosedCanvasTiles(
   Object.entries(before.tilesByInstanceId).forEach(([instanceId, tile]) => {
     if (tile === undefined) return;
     if (after !== undefined && instanceId in after.tilesByInstanceId) return;
+    if (tile.type === "chat-draft") {
+      const userId = useAuthStore.getState().profile?.userId;
+      const open = Object.values(
+        useEpicCanvasStore.getState().canvasByTabId,
+      ).some(
+        (canvas) =>
+          canvas &&
+          Object.values(canvas.tilesByInstanceId).some(
+            (other) => other?.id === tile.id,
+          ),
+      );
+      if (userId && !open)
+        void closeChatDraft(userId, tile.id)
+          .then((kept) =>
+            kept === undefined ? undefined : finishClosedDraft(kept),
+          )
+          .catch(() =>
+            appLogger.warn("[chat-draft] local cleanup failed", {
+              operation: "close",
+            }),
+          );
+      return;
+    }
     const target = analyticsTargetForCanvasTileType(tile.type);
     if (target === null) return;
     Analytics.getInstance().track(AnalyticsEvent.TabClosed, { target });
@@ -748,6 +784,12 @@ export interface EpicCanvasStore {
     tileInstanceId: string,
     viewportPreset: BrowserViewViewportPresetId,
   ) => void;
+  /** Turns the open dashboard tile, if there is one, to a tab or the first. */
+  showDashboardTileTabInTab: (
+    tabId: string,
+    tileId: string,
+    dashboardTabId: string | null,
+  ) => void;
   updateCommGraphTileViewInTab: (
     tabId: string,
     tileId: string,
@@ -925,6 +967,12 @@ export interface EpicCanvasStore {
     publishedInstanceId: string,
     liveRef: EpicCanvasTileRef,
   ) => void;
+  /** Retarget an open top-level chat-draft tile's host in place without remounting. */
+  updateChatDraftTileHost: (
+    epicId: string,
+    draftId: string,
+    hostId: string,
+  ) => void;
   prepareCloseCanvasTabFocusTarget: (
     tabId: string,
     paneId: string,
@@ -1053,6 +1101,8 @@ const retiredChatTileInstances = new Set<string>();
 const ownDeleteRetiredChatTileInstances = new Set<string>();
 /** The ruling a hydration merged in, run once the hydration is published. */
 let hydrationRulingOwed: (() => void) | null = null;
+/** The last load of the saved layout was taken, not refused. */
+let savedLayoutShown = false;
 /** Told of every chat tile a by-reference placement created under its token. */
 let createdChatPlacementListener:
   | ((receipt: Omit<ChatPlacementReceipt, "filing" | "isCurrent">) => void)
@@ -1393,6 +1443,8 @@ function captureClosedTilePayloads(
 ): EpicCanvasStore["closedTilePayloadsByTabId"] {
   const removed = Object.entries(before).flatMap(([instanceId, ref]) =>
     ref !== undefined &&
+    (ref.type !== "chat-draft" || keepClosedDraftTile(ref.id)) &&
+    !isChatOpeningTileRef(ref) &&
     after[instanceId] === undefined &&
     !(ref.type === "browser-session" && ref.pending !== undefined)
       ? [ref]
@@ -3199,6 +3251,14 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
           );
         },
 
+        showDashboardTileTabInTab: (tabId, tileId, dashboardTabId) => {
+          set((state) =>
+            updateTabCanvas(state, tabId, (canvas) =>
+              showDashboardTileTab(canvas, tileId, dashboardTabId),
+            ),
+          );
+        },
+
         updateCommGraphTileViewInTab: (tabId, tileId, view) => {
           set((state) =>
             updateTabCanvas(state, tabId, (canvas) =>
@@ -3724,6 +3784,49 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
               ...updated,
               closedTilePayloadsByTabId: state.closedTilePayloadsByTabId,
             };
+          });
+        },
+
+        updateChatDraftTileHost: (epicId, draftId, hostId) => {
+          set((state) => {
+            let nextCanvasByTabId: Record<
+              string,
+              EpicCanvasState | undefined
+            > | null = null;
+            for (const [tabId, canvas] of Object.entries(state.canvasByTabId)) {
+              if (
+                canvas === undefined ||
+                state.tabsById[tabId]?.epicId !== epicId
+              ) {
+                continue;
+              }
+              let changed = false;
+              const nextTiles: Record<string, EpicCanvasTileRef> = {};
+              for (const [instanceId, tile] of Object.entries(
+                canvas.tilesByInstanceId,
+              )) {
+                if (tile === undefined) continue;
+                if (
+                  tile.type === "chat-draft" &&
+                  tile.id === draftId &&
+                  tile.hostId !== hostId
+                ) {
+                  nextTiles[instanceId] = { ...tile, hostId };
+                  changed = true;
+                } else {
+                  nextTiles[instanceId] = tile;
+                }
+              }
+              if (!changed) continue;
+              nextCanvasByTabId ??= { ...state.canvasByTabId };
+              nextCanvasByTabId[tabId] = {
+                ...canvas,
+                tilesByInstanceId: nextTiles,
+              };
+            }
+            return nextCanvasByTabId === null
+              ? state
+              : { canvasByTabId: nextCanvasByTabId };
           });
         },
 
@@ -4331,6 +4434,7 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
         pipGeometryByEpicId: state.pipGeometryByEpicId,
       }),
       merge: (persistedState, currentState) => {
+        savedLayoutShown = false;
         const sanitized = sanitizePersistedCanvasState(persistedState);
         // Never throw here, even in dev/test: zustand's `hydrate()` swallows
         // a `merge()` throw internally and never rethrows, which also skips
@@ -4346,6 +4450,7 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
         if (!accepted) return currentState;
         const ruled = ruledCanvasWrite(currentState, sanitized, undefined);
         if (ruled === "refused") return currentState;
+        savedLayoutShown = true;
         if (ruled === null) {
           return {
             ...currentState,
@@ -4425,6 +4530,55 @@ export function persistChatTileTitle(
   );
 }
 
+/** Marks learnt since the last save, by the tile instance that wears them. */
+const learntChatMarks = new Map<
+  string,
+  { readonly tile: ChatTabTileRef; readonly mark: ChatTileMark | null }
+>();
+
+/**
+ * Saves the mark `tile`'s tab wears, or forgets it (`null`). Marks learnt
+ * together go out as one write once the app is idle, so opening a chat waits
+ * for none.
+ */
+export function saveChatTileMark(
+  tile: ChatTabTileRef,
+  mark: ChatTileMark | null,
+): void {
+  if (learntChatMarks.size === 0) whenIdle(saveLearntChatMarks);
+  learntChatMarks.set(tile.instanceId, { tile, mark });
+}
+
+function saveLearntChatMarks(): void {
+  const learnt = [...learntChatMarks.values()];
+  learntChatMarks.clear();
+  setGuardedCanvasState(
+    (state) => {
+      const saved: Record<string, EpicCanvasState> = {};
+      for (const [tabId, canvas] of Object.entries(state.canvasByTabId)) {
+        if (canvas === undefined) continue;
+        const worn: Record<string, EpicCanvasTileRef> = {};
+        for (const { tile, mark } of learnt) {
+          // A tile replaced since its mark was learnt is skipped: its tab
+          // learns the mark again for the tile it now has.
+          if (canvas.tilesByInstanceId[tile.instanceId] !== tile) continue;
+          worn[tile.instanceId] = { ...tile, chatMark: mark ?? undefined };
+        }
+        if (Object.keys(worn).length === 0) continue;
+        saved[tabId] = {
+          ...canvas,
+          tilesByInstanceId: { ...canvas.tilesByInstanceId, ...worn },
+        };
+      }
+      return Object.keys(saved).length === 0
+        ? state
+        : { canvasByTabId: { ...state.canvasByTabId, ...saved } };
+    },
+    undefined,
+    undefined,
+  );
+}
+
 /**
  * Tags the untagged chat tile `instanceId`, created under the expectation
  * `token`, with the owner its own pool read matched, in one guarded write the
@@ -4439,6 +4593,32 @@ export function tagMatchedChatTile(input: {
   readonly isCurrent: () => boolean;
 }): boolean {
   const { address, token, instanceId, ownerUserId, isCurrent } = input;
+  return tagChatTile({ address, instanceId, ownerUserId }, () =>
+    isCurrent() ? { address, token, instanceId, isCurrent } : null,
+  );
+}
+
+/**
+ * Tags the untagged chat tile `instanceId` with the owner its chat's own record
+ * names, while no open by address expects anything of that chat.
+ */
+export function tagRecordedChatTile(input: {
+  readonly address: ChatPlacementReceipt["address"];
+  readonly instanceId: string;
+  readonly ownerUserId: string;
+}): boolean {
+  return tagChatTile(input, undefined);
+}
+
+function tagChatTile(
+  input: {
+    readonly address: ChatPlacementReceipt["address"];
+    readonly instanceId: string;
+    readonly ownerUserId: string;
+  },
+  authorize: AuthorizeChatPlacement | undefined,
+): boolean {
+  const { address, instanceId, ownerUserId } = input;
   const state = useEpicCanvasStore.getState();
   const tabId = Object.keys(state.canvasByTabId).find(
     (id) =>
@@ -4466,12 +4646,13 @@ export function tagMatchedChatTile(input: {
           ...canvas,
           tilesByInstanceId: {
             ...canvas.tilesByInstanceId,
-            [instanceId]: { ...held, ownerUserId },
+            // Learnt before the owner was known, so perhaps another's chat.
+            [instanceId]: { ...held, ownerUserId, chatMark: undefined },
           },
         };
       }),
     undefined,
-    () => (isCurrent() ? { address, token, instanceId, isCurrent } : null),
+    authorize,
   );
 }
 
@@ -4655,10 +4836,71 @@ function ruledCanvasWrite(
   };
 }
 
+function keepClosedDraftTile(id: string): boolean {
+  const draft = useChatDrafts.getState().get(id);
+  return draft !== undefined && keepClosedDraft(draft);
+}
+
+function openChatDraftTileIds(): Set<string> {
+  const ids = new Set<string>();
+  for (const canvas of Object.values(
+    useEpicCanvasStore.getState().canvasByTabId,
+  )) {
+    if (!canvas) continue;
+    for (const tile of Object.values(canvas.tilesByInstanceId)) {
+      if (tile?.type === "chat-draft") ids.add(tile.id);
+    }
+  }
+  return ids;
+}
+
+/**
+ * Removes `userId`'s drafts whose tab this window has closed.
+ * `showsSavedTabs` says whether the canvas still holds `userId`'s saved tabs.
+ * It is asked as each draft is judged, so once the account changes or its tabs
+ * leave the canvas every draft not judged yet is kept. Returns false when
+ * nothing was started.
+ */
+export function reconcileLocalChatDrafts(
+  userId: string,
+  showsSavedTabs: () => boolean,
+): boolean {
+  if (
+    useAuthStore.getState().profile?.userId !== userId ||
+    !showsSavedTabs() ||
+    typeof indexedDB === "undefined"
+  )
+    return false;
+  void sweepClosedChatDrafts(userId, () =>
+    useAuthStore.getState().profile?.userId === userId && showsSavedTabs()
+      ? openChatDraftTileIds()
+      : null,
+  )
+    .then((owed) => Promise.all(owed.map(finishClosedDraft)))
+    .catch(() =>
+      appLogger.warn("[chat-draft] local cleanup failed", {
+        operation: "hydrate",
+      }),
+    );
+  return true;
+}
+
 useEpicCanvasStore.persist.onFinishHydration(() => {
   const owed = hydrationRulingOwed;
   hydrationRulingOwed = null;
   owed?.();
+  const userId = useAuthStore.getState().profile?.userId;
+  if (userId === undefined) return;
+  // Where the desktop's per-window snapshot holds the saved tabs, a finished
+  // read of this store's own storage has not loaded them. On the web, the
+  // layout loaded can also be refused, or be that of the account signed out of.
+  reconcileLocalChatDrafts(
+    userId,
+    () =>
+      desktopProjectionBridge === null &&
+      savedLayoutShown &&
+      useEpicCanvasStore.persist.getOptions().name === epicCanvasKey(userId),
+  );
 });
 function placementReceipt(
   state: CanvasTiles,
@@ -4885,15 +5127,24 @@ export function resolveTabEpicIdentity(
 
 export function applyEpicCanvasDesktopProjection(
   snapshot: DesktopPerWindowSnapshot,
-): void {
+): boolean {
   const wasApplyingDesktopProjection = applyingDesktopProjection;
   applyingDesktopProjection = true;
   try {
-    // The guarded public `setState` wrapper validates this patch itself -
-    // no separate guard call needed here, it would just re-check the
-    // identical patch a second time.
-    useEpicCanvasStore.setState((state) =>
-      buildDesktopProjectionPatch(state, snapshot),
+    if (snapshot.landingAccountChanged === true) resetFind();
+    return setGuardedCanvasState(
+      (state) => {
+        // Hidden tabs, pending titles and closed tile payloads are personal too.
+        if (snapshot.landingAccountChanged !== true)
+          return buildDesktopProjectionPatch(state, snapshot);
+        const initial = useEpicCanvasStore.getInitialState();
+        return {
+          ...initial,
+          ...buildDesktopProjectionPatch(initial, snapshot),
+        };
+      },
+      undefined,
+      undefined,
     );
   } finally {
     // Always release the suppression flag, even when the dev/test guard

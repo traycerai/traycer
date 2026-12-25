@@ -124,7 +124,7 @@ function renderBadge(input: {
     },
     models: [],
     selectedModel: null,
-    stagedModelName: "Desk model",
+    heldModelName: "Desk model",
     reasoningFooter: null,
     serviceTierFooter: null,
     harnessesPending: false,
@@ -166,6 +166,15 @@ describe("profile pin on the rail and the composer badge", () => {
       profiles: [side, work],
       removed: [],
       activeProfileId: "alias-work",
+    });
+    expect(dotInitial(tab)).toBe("W");
+  });
+
+  it("uses the matching local sign-in when there is no separate Terminal row", () => {
+    const tab = renderRail({
+      profiles: [side, { ...work, terminalOnThisComputer: true }],
+      removed: [],
+      activeProfileId: null,
     });
     expect(dotInitial(tab)).toBe("W");
   });

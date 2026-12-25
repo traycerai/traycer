@@ -42,12 +42,6 @@ function createPorts(): EpicRuntimeCorePorts & {
   return {
     closed,
     settles,
-    attachments: {
-      read: () => Promise.resolve(Uint8Array.from([1])),
-      await: () => Promise.resolve(null),
-      cancel: () => false,
-      cancelAll: () => {},
-    },
     releaseAllBodyHolds: () => {},
     // The shared fail-closed answer, so this fixture does not become a fifth
     // hand-written switch over the mutation union.
@@ -59,10 +53,6 @@ function createPorts(): EpicRuntimeCorePorts & {
     },
     chatCreations: { read: () => [] },
     scopedChats: { applySnapshot: () => null, settleRefresh: () => [] },
-    root: {
-      encode: () => Promise.resolve(new Uint8Array()),
-      apply: () => Promise.resolve(false),
-    },
     bodies: {
       materialize: ({ artifactId }) =>
         Promise.resolve({
@@ -114,12 +104,11 @@ describe("shutdown order", () => {
 });
 
 describe("after dispose", () => {
-  it("answers reads and materializations as unavailable instead of touching the replica", async () => {
+  it("answers materializations as unavailable instead of touching the replica", async () => {
     const ports = createPorts();
     const core = createEpicRuntimeWorkerCore(ports);
     core.dispose();
 
-    await expect(core.readAttachmentBytes("hash")).resolves.toBeNull();
     await expect(
       core.materializeBody({ artifactId: "artifact-1", sourceDocGuid: null }),
     ).resolves.toBeNull();
@@ -143,9 +132,6 @@ describe("after dispose", () => {
     const ports = createPorts();
     const core = createEpicRuntimeWorkerCore(ports);
 
-    await expect(core.readAttachmentBytes("hash")).resolves.toEqual(
-      Uint8Array.from([1]),
-    );
     await expect(core.demoteBody(demote("artifact-1", 1))).resolves.toEqual({
       accepted: true,
       settledBytes: 7,

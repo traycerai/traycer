@@ -569,6 +569,7 @@ export class BrowserSessionsRegistry {
           remoteDesktopPlacementPending: false,
           supportsReopenTabHere: false,
           supportsNativeBrowserShape: false,
+          supportsSharedAgentInput: false,
         },
       });
       return null;
@@ -1427,6 +1428,7 @@ class BrowserSessionsStream {
           this.remoteDesktopAcceptance.accepted),
       tabs: this.deps.tabs,
       connectionId: () => this.connectionId,
+      sendsFingerPairs: () => this.client?.sendsFingerPairs() ?? false,
       forgetLedgerAcked: () =>
         this.connectionId === null
           ? 0
@@ -2240,6 +2242,8 @@ class BrowserSessionsStream {
       supportsReopenTabHere: this.client?.supportsReopenTabHere() ?? false,
       supportsNativeBrowserShape:
         this.client?.supportsNativeBrowserShape() ?? false,
+      supportsSharedAgentInput:
+        this.client?.supportsSharedAgentInput() ?? false,
     });
   }
 

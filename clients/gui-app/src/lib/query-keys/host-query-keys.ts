@@ -7,6 +7,7 @@ import type { VersionedRpcRegistry } from "@traycer/protocol/framework";
 import type { PlainTerminalScope } from "@traycer/protocol/host/terminal/plain-schemas";
 
 const EPIC_TASK_CONTEXTS_METHOD = "epic.getTaskContexts" as const;
+const EPIC_LIST_PINNED_METHOD = "epic.listPinned" as const;
 
 export const hostQueryKeys = {
   base: () => ["host"] as const,
@@ -25,6 +26,24 @@ export const hostQueryKeys = {
   matchesMethodOnAnyHost: (queryKey: readonly unknown[], method: string) =>
     queryKey[0] === "host" &&
     (queryKey[1] === method || queryKey[2] === method),
+  /**
+   * Whether `queryKey` reads `method` for the task `epicId`, on any host:
+   * the params after the method name the task.
+   */
+  matchesTaskMethodOnAnyHost: (
+    queryKey: readonly unknown[],
+    method: string,
+    epicId: string,
+  ): boolean => {
+    if (!hostQueryKeys.matchesMethodOnAnyHost(queryKey, method)) return false;
+    const params = queryKey[queryKey.indexOf(method) + 1];
+    return (
+      typeof params === "object" &&
+      params !== null &&
+      "epicId" in params &&
+      params.epicId === epicId
+    );
+  },
   method: <
     Registry extends VersionedRpcRegistry,
     Method extends keyof Registry & string,
@@ -357,6 +376,16 @@ export function isEpicTaskContextsQueryKey(
   queryKey: readonly unknown[],
 ): boolean {
   return queryKey[0] === "host" && queryKey[2] === EPIC_TASK_CONTEXTS_METHOD;
+}
+
+/**
+ * True for any host-bound `epic.listPinned` query key:
+ * `["host", servingHostId, "epic.listPinned", params, userId]`.
+ */
+export function isEpicListPinnedQueryKey(
+  queryKey: readonly unknown[],
+): boolean {
+  return queryKey[0] === "host" && queryKey[2] === EPIC_LIST_PINNED_METHOD;
 }
 
 /** The same viewer/task inventory may have been read through several hosts. */

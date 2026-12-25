@@ -94,7 +94,6 @@ export const DESKTOP_STATE_ROUTES: readonly DesktopStateRoute[] = [
     null,
   ),
   device("traycer-gui-app:command-palette", "command-palette", null),
-  device("traycer-gui-app:history-search", "history-search", null),
   device("traycer-gui-app:rate-limit-popover", "rate-limit-popover", null),
   device("traycer-gui-app:notifications-filter", "notifications-filter", null),
   device(
@@ -117,13 +116,13 @@ export const DESKTOP_STATE_ROUTES: readonly DesktopStateRoute[] = [
   device("traycer-gui-app:sandbox-shape-memory", "sandbox-shape-memory", null),
   device("traycer-gui-app:account-context:v1", "account-context-v1", null),
   device("traycer-gui-app:onboarding", "onboarding", null),
+  device("traycer-gui-app:one-plan-kept-local", "one-plan-kept-local", null),
   device(
     "traycer-gui-app:feature-announcements",
     "feature-announcements",
     null,
   ),
   device("traycer-gui-app:share-on-x-nudge", "share-on-x-nudge", null),
-  device("traycer-gui-app:artifact-read-state", "artifact-read-state", null),
   device(
     "traycer-gui-app:team-host-disclosure-seen",
     "team-host-disclosure-seen",
@@ -158,6 +157,7 @@ export const DESKTOP_STATE_ROUTES: readonly DesktopStateRoute[] = [
     kind: "local-snapshot-clears",
   }),
   ...DRAFT_ROUTES,
+  account("traycer-gui-app:history-search", "history-search", null),
   account(
     "traycer-gui-app:composer-run-settings",
     "composer-run-settings",
@@ -181,7 +181,6 @@ export const DESKTOP_STATE_ROUTES: readonly DesktopStateRoute[] = [
     "github-mention-filters",
     null,
   ),
-  account("traycer-gui-app:settings-skills-pick", "settings-skills-pick", null),
   // Pending worktree picks. Written only by staging operations.
   account(
     "traycer-gui-app:worktree-intent-staging",

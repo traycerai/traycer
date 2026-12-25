@@ -59,7 +59,6 @@ export const sandboxQueryKeys = {
     userId,
     sandboxId,
   ],
-  endMissing: (): readonly unknown[] => ["auth", "sandbox", "end", "missing"],
   detail: (
     authService: object | null,
     userId: string | null,
@@ -180,6 +179,8 @@ const sandboxDestroyMutationPrefix = ["auth", "sandbox", "destroy"] as const;
 const sandboxVerbMutationPrefix = ["auth", "sandbox", "verb"] as const;
 
 export const sandboxMutationKeys = {
+  history: (userId: string, sandboxId: string) =>
+    ["auth", "sandbox", "history", userId, sandboxId] as const,
   // Per account: a create can run for minutes, and one started by another
   // account (before a sign-out) must not hold this account's create form.
   create: (userId: string | null) =>
@@ -192,6 +193,9 @@ export const sandboxMutationKeys = {
   verbs: () => sandboxVerbMutationPrefix,
   verb: (sandboxId: string) =>
     [...sandboxVerbMutationPrefix, sandboxId] as const,
+  /** Every cancel of a wait this account sent for the sandbox. */
+  cancelWakes: (userId: string | null, sandboxId: string) =>
+    ["auth", "sandbox", "cancel-wake", userId, sandboxId] as const,
   cancelWake: (userId: string | null, sandboxId: string, operationId: string) =>
     ["auth", "sandbox", "cancel-wake", userId, sandboxId, operationId] as const,
   // Per sandbox: a setup draft's release stopping the sandbox it made. Not
@@ -206,6 +210,9 @@ export const sandboxMutationKeys = {
   keep: (sandboxId: string) => ["auth", "sandbox", "keep", sandboxId] as const,
   // Per HOST: the tab open that wakes it knows the host, not the sandbox id.
   wake: (hostId: string) => ["auth", "sandbox", "wake", hostId] as const,
+  // Per HOST, like wake: the host lists catching up with a wake that landed.
+  wakeCatchUp: (hostId: string) =>
+    ["auth", "sandbox", "wake-catch-up", hostId] as const,
   // Per account, like create: the first open creates the row and can take
   // minutes.
   automationOpen: (userId: string | null) =>
@@ -233,7 +240,7 @@ export const sandboxMutationKeys = {
   // Per host: Settings' `Retry applying` on one listed sandbox.
   repairGuestConfigurationOn: (hostId: string) =>
     ["host.sandbox.repairGuestConfiguration", hostId] as const,
-  // Per account: Settings' `Destroy all idle` over the filtered rows.
+  // Per account: Settings' batch Destroy over the ticked rows.
   destroyBatch: (userId: string | null) =>
     ["auth", "sandbox", "destroy-batch", userId] as const,
 };

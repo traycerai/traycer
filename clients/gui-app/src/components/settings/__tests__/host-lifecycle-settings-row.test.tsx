@@ -217,7 +217,7 @@ async function waitForReady(): Promise<void> {
   });
 }
 
-/** Radix's select: open with the keyboard, as fallback-tier-group-card does. */
+/** Radix's select: open with the keyboard. */
 function openSelect(trigger: HTMLElement): void {
   trigger.focus();
   fireEvent.keyDown(trigger, { key: "ArrowDown" });

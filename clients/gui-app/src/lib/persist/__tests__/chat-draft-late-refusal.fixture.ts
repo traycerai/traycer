@@ -50,6 +50,8 @@ import {
   payDisplacedInSibling,
   restartImageLedger,
 } from "./chat-draft-send-recovery.fixture";
+import { sendable } from "@/lib/composer/__tests__/supply-files-fixtures";
+import { savedLandingSends } from "../../../../../desktop/src/electron-main/desktop-state/__tests__/saved-landing-sends";
 
 const harness = createMirroredDraftDeliveryHarness();
 const { openRenderer } = harness;
@@ -280,19 +282,8 @@ async function checkRecoveryRestart({
   if (saved === undefined) throw new Error("expected the saved recovery");
   expect(JSON.stringify(saved.content)).toContain("fix the login bug");
   expect(ledger.view().deliveries).toEqual([]);
-  const originalFile = join(main.directory, "landing-sends.json");
-  expect(await readFile(originalFile, "utf8")).toContain('"recoveryWrite"');
-  const write = ledger.fs.writeFile.bind(ledger.fs);
-  const refuseSettlement = vi
-    .spyOn(ledger.fs, "writeFile")
-    .mockImplementation((path, data) => {
-      if (data.includes('"returned":"saved"'))
-        throw Object.assign(new Error("cannot persist recovery settlement"), {
-          code: "EACCES",
-        });
-      write(path, data);
-    });
-  harness.cleanup.push(() => refuseSettlement.mockRestore());
+  expect(savedLandingSends(main.directory)).toContain('"recoveryWrite"');
+  ledger.fs.refusesSave = (data) => data.includes('"returned":"saved"');
 
   const landing = await import("@/stores/home/landing-draft-store");
   landing.applyLandingDraftDesktopProjection(firstSnapshot());
@@ -312,7 +303,7 @@ async function checkRecoveryRestart({
   if (scenario === "restart after recovery delete")
     landing.useLandingDraftStore.getState().deleteDraft(saved.id);
   await bridge.flush();
-  expect(await readFile(originalFile, "utf8")).toContain('"recoveryWrite"');
+  expect(savedLandingSends(main.directory)).toContain('"recoveryWrite"');
 
   const { restarted, reopened } = await restartImageLedger(
     harness,
@@ -662,10 +653,7 @@ async function checkRecoveryProofAcrossAccountSwitch({
   const durableOffer = await readAccountOwnedRecovery(main, draftId);
   expect(durableOffer.content).toEqual(full.content);
   expect(durableOffer.receipts).not.toContain(offer.token);
-  const sendLedger = await readFile(
-    join(main.directory, "landing-sends.json"),
-    "utf8",
-  );
+  const sendLedger = savedLandingSends(main.directory);
   expect(sendLedger).toContain('"recoveryWrite"');
   expect(sendLedger).toContain(offer.token);
 
@@ -690,12 +678,7 @@ async function checkRecoveryProofAcrossAccountSwitch({
   );
   expect(unboundRecovery.content).toEqual(full.content);
   expect(unboundRecovery.receipts).not.toContain(offer.token);
-  expect(
-    await readFile(
-      join(unbound.restarted.directory, "landing-sends.json"),
-      "utf8",
-    ),
-  ).toContain(offer.token);
+  expect(savedLandingSends(unbound.restarted.directory)).toContain(offer.token);
 
   // The restarted main owns a fresh session; bind it to B before reading its
   // account projection. The source renderer remains unmounted during this leg.
@@ -731,10 +714,7 @@ async function checkRecoveryProofAcrossAccountSwitch({
   );
   await unbound.reopened.disk.flush();
   await unbound.reopened.service.flush();
-  const bSendLedger = await readFile(
-    join(unbound.restarted.directory, "landing-sends.json"),
-    "utf8",
-  );
+  const bSendLedger = savedLandingSends(unbound.restarted.directory);
   expect(bSendLedger).toContain('"recoveryWrite"');
   expect(bSendLedger).toContain(offer.token);
   expect(
@@ -846,12 +826,9 @@ async function checkRecoveryProofAcrossAccountSwitch({
   expect(
     (await readAccountOwnedRecovery(unbound.restarted, draftId)).receipts,
   ).toContain(offer.token);
-  expect(
-    await readFile(
-      join(unbound.restarted.directory, "landing-sends.json"),
-      "utf8",
-    ),
-  ).not.toContain(offer.token);
+  expect(savedLandingSends(unbound.restarted.directory)).not.toContain(
+    offer.token,
+  );
   expect(
     (await readAccountOwnedRecovery(unbound.restarted, draftId)).content,
   ).toEqual(full.content);
@@ -1327,10 +1304,7 @@ async function checkRecoveryHostReplacement({
     expect(ledger.store.activeLandingRecoveryClaims()).not.toContain(
       issuedBefore.token,
     );
-    const settledLedger = await readFile(
-      join(main.directory, "landing-sends.json"),
-      "utf8",
-    );
+    const settledLedger = savedLandingSends(main.directory);
     expect(settledLedger).not.toContain('"recoveryWrite"');
     expect(settledLedger).not.toContain('"returned":"saved"');
 
@@ -1949,7 +1923,7 @@ async function dispatchDraftForLateRefusal({
   await main.flush();
   const messageId = isImage
     ? renderer.session.handle.store.getState().sendMessage({
-        content,
+        content: sendable(content),
         sender: { type: "user", userId: "account-a" },
         settings: PICKED_SETTINGS,
         attachments: [],
@@ -2053,7 +2027,9 @@ export function testLateRefusals(
           email: "b@example.test",
         },
       });
-      const expectedDuringSwitch = newer ?? {
+      // Task drafts are scoped per account: account-a's `newer` draft must not
+      // appear while account-b is signed in, either before or after the refusal.
+      const expectedDuringSwitch = {
         type: "doc",
         content: [{ type: "paragraph" }],
       };

@@ -26,6 +26,16 @@ import {
 } from "./use-landing-composer-actions.fixture";
 
 import {
+  deviceFile,
+  docOfDeviceFiles,
+  type DeviceFile,
+} from "@/lib/composer/__tests__/file-computer-fixtures";
+import {
+  installHostDirectoryRows,
+  sandboxHostEntry,
+} from "@/lib/sandboxes/__tests__/sandbox-host-directory-fixture";
+import { resetHostConnectionRegistryForTest } from "@traycer-clients/shared/host-client/host-connection-registry";
+import {
   clearLandedInitialChats,
   useInitialChatLanded,
 } from "@/lib/epics/landed-initial-chats";
@@ -48,14 +58,16 @@ import { epicDisplayTitle } from "@/lib/display-title";
 import { createEpicName } from "@/lib/epic-name";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { refuseViewStorage } from "@/stores/courier/__tests__/refuse-view-storage";
+import { persistKey, STORE_KEYS } from "@/lib/persist";
 import {
-  setNewBotsDetailedView,
+  setDefaultDetailedView,
   useCourierDetailedView,
 } from "@/stores/courier/courier-detailed-view-store";
 import {
   LANDING_IMAGE_BUDGET_BYTES,
   tryReserveLandingImageBudget,
 } from "@/lib/composer/landing-image-budget";
+import { buildChatRunSettings } from "@/lib/composer/chat-run-settings";
 import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { useComposerRunSettingsStore } from "@/stores/composer/composer-run-settings-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
@@ -63,10 +75,8 @@ import {
   selectHasActiveInitialChatHandoffForEpic,
   useInitialChatHandoffStore,
 } from "@/stores/epics/initial-chat-handoff-store";
-import {
-  LANDING_DRAFT_PERSIST_KEY,
-  useLandingDraftStore,
-} from "@/stores/home/landing-draft-store";
+import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
+import { browserLandingDraftKey } from "@/stores/home/__tests__/browser-draft-storage.fixture";
 import type { LandingDraftIntro } from "@/stores/home/landing-draft-intro";
 import { readChatGreeting } from "@/stores/task-bots/chat-greeting-store";
 import { draftRuntimeRegistry } from "@/stores/home/draft-runtime-registry";
@@ -182,6 +192,314 @@ function foldedChatMarkedLanded(): boolean {
   return renderHook(() => useInitialChatLanded(TEST_HOST_ID, epicId, chatId))
     .result.current;
 }
+
+// First in the file: a desktop case below leaves its bridge installed.
+describe("useLandingComposerActions: the first message's files", () => {
+  setupLandingComposerActions();
+
+  afterEach(() => {
+    resetHostConnectionRegistryForTest();
+    imageStoreMocks.hasLandingImageBytes.mockReset();
+    imageStoreMocks.hasLandingImageBytes.mockReturnValue(false);
+  });
+
+  function editorWithFile(file: DeviceFile): ComposerPromptEditorHandle {
+    const content: JsonContent = {
+      type: "doc",
+      content: [
+        ...(jsonContentForPrompt(SUBMITTED_PROMPT).content ?? []),
+        ...(docOfDeviceFiles([file]).content ?? []),
+      ],
+    };
+    return {
+      ...editorHandleForPrompt(SUBMITTED_PROMPT),
+      getJSON: () => content,
+    };
+  }
+
+  function holdOnDevice(file: DeviceFile): void {
+    imageStoreMocks.hasLandingImageBytes.mockImplementation(
+      (hash) => hash === file.hash,
+    );
+    imageStoreMocks.getImageBytes.mockResolvedValue(file.bytes);
+  }
+
+  function methodsSent(): string[] {
+    return landingMocks.request.mock.calls.map(([method]) => method);
+  }
+
+  function submitDraftWithFile(file: DeviceFile, draftId: string) {
+    useLandingDraftStore.getState().createDraftWithId(draftId, null);
+    const queryClient = newLandingQueryClient();
+    const { result } = renderHook(
+      () => useLandingComposerActions(useTestPlacementTarget()),
+      { wrapper: queryClientWrapper(queryClient) },
+    );
+    // The press that opens the task, then its Send.
+    const submit = (): void => {
+      const runtime = draftRuntimeRegistry.getOrHydrate(draftId);
+      if (runtime === null) throw new Error("expected draft runtime");
+      const editor = editorWithFile(file);
+      act(() => {
+        result.current.beginTask({
+          runtime,
+          content: editor.getJSON(),
+          hostId: TEST_HOST_ID,
+          toolbar: defaultToolbar(),
+          slashCatalog: null,
+        });
+      });
+      act(() => {
+        result.current.submit({
+          draftId,
+          editor,
+          slashCatalog: null,
+          owner: null,
+          settled: null,
+          toolbar: defaultToolbar(),
+        });
+      });
+    };
+    submit();
+    return { submit, queryClient };
+  }
+
+  it("creates only once the computer has the file it lacked", async () => {
+    const file = await deviceFile("a.csv");
+    holdOnDevice(file);
+    const answer = deferred<{ missing: string[]; unread: string[] }>();
+    let stored = false;
+    landingMocks.request.mockImplementation((method) => {
+      if (method === "drafts.findFiles") {
+        return stored
+          ? Promise.resolve({ missing: [], unread: [] })
+          : answer.promise;
+      }
+      if (method === "drafts.putBlob") {
+        stored = true;
+        return Promise.resolve({ ok: true });
+      }
+      return Promise.resolve({ roomInfo: null });
+    });
+
+    const { queryClient } = submitDraftWithFile(file, "draft-files");
+    await waitFor(() => expect(methodsSent()).toContain("drafts.findFiles"));
+    expect(methodsSent()).not.toContain("epic.create");
+
+    answer.resolve({ missing: [file.hash], unread: [] });
+    await waitFor(() => expect(methodsSent()).toContain("epic.create"));
+
+    expect(
+      methodsSent().filter(
+        (method) => method === "drafts.putBlob" || method === "epic.create",
+      ),
+    ).toEqual(["drafts.putBlob", "epic.create"]);
+    const create = landingMocks.request.mock.calls.find(
+      ([method]) => method === "epic.create",
+    );
+    expect(JSON.stringify(create?.[1])).toContain(file.hash);
+    queryClient.clear();
+  });
+
+  it("says on the draft why nothing was created, and asks again on the next Send", async () => {
+    installHostDirectoryRows([
+      sandboxHostEntry(TEST_HOST_ID, { id: "team-1", name: "Team" }),
+    ]);
+    const file = await deviceFile("a.csv");
+    landingMocks.request.mockImplementation((method) =>
+      Promise.resolve(
+        method === "drafts.findFiles"
+          ? { missing: [file.hash], unread: [] }
+          : { roomInfo: null },
+      ),
+    );
+
+    const { submit, queryClient } = submitDraftWithFile(
+      file,
+      "draft-files-stopped",
+    );
+    const runtime = draftRuntimeRegistry.getOrHydrate("draft-files-stopped");
+    if (runtime === null) throw new Error("expected draft runtime");
+    await waitFor(() =>
+      expect(runtime.store.getState().isSubmitting).toBe(false),
+    );
+
+    // `failed` is what puts Retry beside the reason.
+    expect(runtime.pendingTask.view.getState()).toMatchObject({
+      failed: true,
+      deliveryError: "a.csv isn't available.",
+    });
+    const asked = ["drafts.findFiles", "drafts.readFile"];
+    expect(methodsSent()).toEqual(asked);
+
+    submit();
+    await waitFor(() => expect(methodsSent()).toEqual([...asked, ...asked]));
+    queryClient.clear();
+  });
+
+  it("uploads a setup's log before it asks about the files", async () => {
+    const file = await deviceFile("setup.log");
+    landingMocks.request.mockImplementation((method) =>
+      Promise.resolve(
+        method === "drafts.findFiles"
+          ? { missing: [], unread: [] }
+          : { roomInfo: null },
+      ),
+    );
+    const preparation = deferred<void>();
+    fixFileMocks.prepare.mockReturnValue(preparation.promise);
+    useLandingDraftStore
+      .getState()
+      .createDraftWithId("draft-fix-file-asked", null);
+    useLandingDraftStore.setState((state) => ({
+      drafts: state.drafts.map((draft) => ({
+        ...draft,
+        sandboxSetupFixFile: {
+          environmentId: "env-1",
+          versionId: "version-1",
+          buildId: "build-1",
+          nodeId: "node-1",
+        },
+      })),
+    }));
+    const queryClient = newLandingQueryClient();
+    const { result } = renderHook(
+      () => useLandingComposerActions(useTestPlacementTarget()),
+      { wrapper: queryClientWrapper(queryClient) },
+    );
+
+    act(() => {
+      result.current.submit({
+        draftId: "draft-fix-file-asked",
+        editor: editorWithFile(file),
+        slashCatalog: null,
+        owner: null,
+        settled: null,
+        toolbar: defaultToolbar(),
+      });
+    });
+    await waitFor(() => expect(fixFileMocks.prepare).toHaveBeenCalledTimes(1));
+    expect(methodsSent()).not.toContain("drafts.findFiles");
+
+    preparation.resolve();
+    await waitFor(() => expect(methodsSent()).toContain("epic.create"));
+
+    expect(
+      methodsSent().filter(
+        (method) => method === "drafts.findFiles" || method === "epic.create",
+      ),
+    ).toEqual(["drafts.findFiles", "epic.create"]);
+    queryClient.clear();
+  });
+
+  function createHook() {
+    const queryClient = newLandingQueryClient();
+    const { result } = renderHook(
+      () => useLandingComposerActions(useTestPlacementTarget()),
+      { wrapper: queryClientWrapper(queryClient) },
+    );
+    const submitFileDraft = (draftId: string, file: DeviceFile): void => {
+      useLandingDraftStore.getState().createDraftWithId(draftId, null);
+      const runtime = draftRuntimeRegistry.getOrHydrate(draftId);
+      if (runtime === null) throw new Error("expected draft runtime");
+      const editor = editorWithFile(file);
+      act(() => {
+        result.current.beginTask({
+          runtime,
+          content: editor.getJSON(),
+          hostId: TEST_HOST_ID,
+          toolbar: defaultToolbar(),
+          slashCatalog: null,
+        });
+      });
+      act(() => {
+        result.current.submit({
+          draftId,
+          editor,
+          slashCatalog: null,
+          owner: null,
+          settled: null,
+          toolbar: defaultToolbar(),
+        });
+      });
+    };
+    return { result, submitFileDraft, queryClient };
+  }
+
+  it.each(["accepted", "refused"] as const)(
+    "reports isPending while supplying files and clears it once the %s attempt settles",
+    async (outcome) => {
+      if (outcome === "refused") {
+        installHostDirectoryRows([
+          sandboxHostEntry(TEST_HOST_ID, { id: "team-1", name: "Team" }),
+        ]);
+      }
+      const file = await deviceFile(`pending-${outcome}.csv`);
+      const answer = deferred<{ missing: string[]; unread: string[] }>();
+      landingMocks.request.mockImplementation((method) =>
+        method === "drafts.findFiles"
+          ? answer.promise
+          : Promise.resolve({ roomInfo: null }),
+      );
+      const { result, submitFileDraft, queryClient } = createHook();
+
+      submitFileDraft(`draft-pending-${outcome}`, file);
+      await waitFor(() => expect(methodsSent()).toEqual(["drafts.findFiles"]));
+      expect(result.current.isPending).toBe(true);
+
+      answer.resolve({
+        missing: outcome === "refused" ? [file.hash] : [],
+        unread: [],
+      });
+      await waitFor(() => expect(result.current.isPending).toBe(false));
+      if (outcome === "refused") {
+        expect(methodsSent()).toEqual(["drafts.findFiles", "drafts.readFile"]);
+      } else {
+        expect(methodsSent()).toContain("epic.create");
+      }
+      queryClient.clear();
+    },
+  );
+
+  it("keeps isPending true when an older attempt settles after a newer one started", async () => {
+    installHostDirectoryRows([
+      sandboxHostEntry(TEST_HOST_ID, { id: "team-1", name: "Team" }),
+    ]);
+    const firstFile = await deviceFile("first.csv");
+    const secondFile = await deviceFile("second.csv");
+    const firstAnswer = deferred<{ missing: string[]; unread: string[] }>();
+    const secondAnswer = deferred<{ missing: string[]; unread: string[] }>();
+    let findCalls = 0;
+    landingMocks.request.mockImplementation((method) => {
+      if (method === "drafts.findFiles") {
+        findCalls += 1;
+        return findCalls === 1 ? firstAnswer.promise : secondAnswer.promise;
+      }
+      return Promise.resolve({ roomInfo: null });
+    });
+    const { result, submitFileDraft, queryClient } = createHook();
+
+    submitFileDraft("draft-older", firstFile);
+    await waitFor(() => expect(findCalls).toBe(1));
+    expect(result.current.isPending).toBe(true);
+
+    submitFileDraft("draft-newer", secondFile);
+    await waitFor(() => expect(findCalls).toBe(2));
+    expect(result.current.isPending).toBe(true);
+
+    firstAnswer.resolve({ missing: [firstFile.hash], unread: [] });
+    const olderRuntime = draftRuntimeRegistry.getOrHydrate("draft-older");
+    if (olderRuntime === null) throw new Error("expected older draft runtime");
+    await waitFor(() =>
+      expect(olderRuntime.store.getState().isSubmitting).toBe(false),
+    );
+    expect(result.current.isPending).toBe(true);
+
+    secondAnswer.resolve({ missing: [secondFile.hash], unread: [] });
+    await waitFor(() => expect(result.current.isPending).toBe(false));
+    queryClient.clear();
+  });
+});
 
 describe("useLandingComposerActions", () => {
   setupLandingComposerActions();
@@ -631,7 +949,7 @@ describe("useLandingComposerActions", () => {
   }
 
   it("puts the new task's first chat in Detailed view when new bots default to it", async () => {
-    setNewBotsDetailedView(true);
+    setDefaultDetailedView(true);
     const queryClient = newLandingQueryClient();
     const { result } = mountLanding(queryClient);
 
@@ -641,23 +959,26 @@ describe("useLandingComposerActions", () => {
     });
 
     expect(viewOfFoldedChat()).toBe(true);
+    expect(
+      localStorage.getItem(persistKey(STORE_KEYS.courierDetailedView)),
+    ).toBeNull();
 
-    setNewBotsDetailedView(false);
+    setDefaultDetailedView(false);
     queryClient.clear();
   });
 
-  it("gives the first chat the view shown when Send was pressed, though the default changes while the restored image's bytes are read", async () => {
+  it("follows the default changed while the restored image's bytes are read", async () => {
     setSingleWorkspace();
     imageStoreMocks.sessionImageBytes.mockReturnValue(null);
     const imageGate = deferred<Uint8Array | undefined>();
     imageStoreMocks.getImageBytes.mockReturnValue(imageGate.promise);
-    setNewBotsDetailedView(true);
+    setDefaultDetailedView(true);
     const queryClient = newLandingQueryClient();
     const { result } = mountLanding(queryClient);
 
     pressSend(result, editorHandleForHashImage("hash-restored", "restored"));
     expect(epicCreateSent()).toBe(false);
-    setNewBotsDetailedView(false);
+    setDefaultDetailedView(false);
     await act(async () => {
       imageGate.resolve(HELLO_BYTES);
       await imageGate.promise;
@@ -666,12 +987,15 @@ describe("useLandingComposerActions", () => {
       expect(epicCreateSent()).toBe(true);
     });
 
-    expect(viewOfFoldedChat()).toBe(true);
+    expect(viewOfFoldedChat()).toBe(false);
+    expect(
+      localStorage.getItem(persistKey(STORE_KEYS.courierDetailedView)),
+    ).toBeNull();
     queryClient.clear();
   });
 
   it("still sends the task when this device's storage refuses the view's records", async () => {
-    setNewBotsDetailedView(true);
+    setDefaultDetailedView(true);
     const allowWrites = refuseViewStorage();
     const queryClient = newLandingQueryClient();
     try {
@@ -688,7 +1012,7 @@ describe("useLandingComposerActions", () => {
     } finally {
       allowWrites();
     }
-    setNewBotsDetailedView(false);
+    setDefaultDetailedView(false);
     queryClient.clear();
   });
 
@@ -2746,6 +3070,64 @@ describe("useLandingComposerActions", () => {
     queryClient.clear();
   });
 
+  it("opens the created task when the draft's model changes between Send and the create's answer", async () => {
+    const initialSettings = buildChatRunSettings(defaultToolbar());
+    const draftId = useLandingDraftStore
+      .getState()
+      .createDraftWithId("draft-model-changed", initialSettings);
+    const draftRef = { kind: "draft" as const, id: draftId };
+    useTabsStore.setState({
+      items: [{ kind: "tab", id: tabItemId(draftRef), ref: draftRef }],
+      activeItemId: tabItemId(draftRef),
+      systemTabs: { history: null, settings: null },
+      stripOrder: [draftRef],
+    });
+    const createGate = deferred<unknown>();
+    landingMocks.request.mockImplementation((method) =>
+      method === "epic.create" ? createGate.promise : Promise.resolve({}),
+    );
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: 0 } },
+    });
+    const { result } = renderHook(
+      () => useLandingComposerActions(useTestPlacementTarget()),
+      { wrapper: queryClientWrapper(queryClient) },
+    );
+
+    act(() => {
+      result.current.submit({
+        draftId,
+        editor: editorHandleForPrompt(SUBMITTED_PROMPT),
+        slashCatalog: null,
+        owner: null,
+        settled: null,
+        toolbar: defaultToolbar(),
+      });
+    });
+    await waitFor(() => {
+      expect(
+        landingMocks.request.mock.calls.some(
+          (call) => call[0] === "epic.create",
+        ),
+      ).toBe(true);
+    });
+    act(() => {
+      useLandingDraftStore.getState().setDraftSettings(draftId, {
+        ...initialSettings,
+        model: "gpt-5",
+      });
+    });
+    createGate.resolve({ roomInfo: null });
+
+    await waitFor(() => {
+      expect(landingMocks.navigate).toHaveBeenCalledTimes(1);
+    });
+    expect(toast.info).not.toHaveBeenCalledWith(
+      "Task created in the background.",
+    );
+    queryClient.clear();
+  });
+
   it.each([{ outcome: "resolves" }, { outcome: "rejects" }])(
     "frees a setup-fix draft edited while its file is prepared once the preparation $outcome, and sends no create",
     async ({ outcome }) => {
@@ -3463,8 +3845,8 @@ describe("useLandingComposerActions", () => {
     /** A new window reads the drafts this one stored, under both their keys. */
     async function reloadDrafts(): Promise<void> {
       const keys = [
-        LANDING_DRAFT_PERSIST_KEY,
-        `${LANDING_DRAFT_PERSIST_KEY}:device-only`,
+        browserLandingDraftKey(),
+        `${browserLandingDraftKey()}:device-only`,
       ];
       const stored = keys.flatMap((key) => {
         const value = window.localStorage.getItem(key);
@@ -3479,7 +3861,7 @@ describe("useLandingComposerActions", () => {
 
     /** What a build that still started factories stored: the marker's kind and colour. */
     function saveIntroAsFactory(): void {
-      const key = `${LANDING_DRAFT_PERSIST_KEY}:device-only`;
+      const key = `${browserLandingDraftKey()}:device-only`;
       const stored: unknown = JSON.parse(
         window.localStorage.getItem(key) ?? "null",
       );
@@ -3670,10 +4052,11 @@ describe("useLandingComposerActions", () => {
       const draftId = markedDraft("draft-private-landing", TASK_INTRO, prompt);
       const sharedWrites: string[] = [];
       const setItem = Storage.prototype.setItem.bind(window.localStorage);
+      const draftStorageKey = browserLandingDraftKey();
       const spy = vi
         .spyOn(Storage.prototype, "setItem")
         .mockImplementation((key, value) => {
-          if (key === LANDING_DRAFT_PERSIST_KEY) sharedWrites.push(value);
+          if (key === draftStorageKey) sharedWrites.push(value);
           setItem(key, value);
         });
       const queryClient = new QueryClient({

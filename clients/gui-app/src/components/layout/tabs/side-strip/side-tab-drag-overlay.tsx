@@ -1,4 +1,4 @@
-import { use, type ReactNode } from "react";
+import { use, useState, type ReactNode } from "react";
 import * as m from "motion/react-m";
 import { useHeaderTabOverlayFadeTransition } from "../tab-chrome-tokens";
 import { ColumnEdgeContext } from "@/components/layout/column-edge-context";
@@ -32,13 +32,19 @@ import { railBadgeOf } from "./rail-badge-kind";
 import { sideTabTileOf, sideTabTitleIconOf } from "../tab-identity";
 import { cn } from "@/lib/utils";
 import { SideSplitIcon, SideSplitRow } from "./side-split-row";
-import { SIDE_SPLIT_HALF_EMPTY_CLASS } from "./side-strip-tokens";
+import {
+  NO_TILE_COUNTS,
+  SIDE_SPLIT_HALF_EMPTY_CLASS,
+} from "./side-strip-tokens";
 import {
   SideTabRow,
   type SideTabRowShape,
   type SideTabRowVariant,
 } from "./side-tab-row";
-import { useLiveAgentsInStrip } from "./strip-agents-mode";
+import { useSectionedStrip } from "./strip-agents-mode";
+import { useTaskNeedsYouReading } from "./task-needs-you-reading";
+import { FLAGGED_FAILURE } from "./task-failures";
+import { hasUnreadNonTerminalFailure } from "@/components/notifications/notification-indicator-tones";
 import { sectionStyleOf, taskStatusOf } from "./strip-section-row";
 import { stripTaskRowOf, type StripTaskRow } from "./strip-sections";
 
@@ -84,6 +90,8 @@ export function SideTabDragOverlay(props: {
   return (
     <m.div
       data-testid="header-tab-drag-overlay"
+      // The dragged copy's name is at full strength (`sideTabNameToneClass`).
+      data-side-tab-drag-overlay
       data-merge-targeted={mergeTargeted}
       initial={false}
       animate={{ opacity: mergeTargeted ? 0 : 1 }}
@@ -211,9 +219,11 @@ function OverlayMember(props: {
       titleIcon={unavailable ? null : <Plus className="size-3.5 me-1" />}
       tile={{ kind: "icon", icon }}
       badge={null}
+      counts={NO_TILE_COUNTS}
       agents={NO_LIVE_AGENTS}
       status={null}
       section={null}
+      unread={null}
       disclosure={null}
       title={label}
       hoverCardBody={label}
@@ -230,7 +240,7 @@ function OverlayMember(props: {
 /**
  * What the dragged row draws in the Activity view, from the drag's captured
  * indicator and the live prompts and agents, so the thing under the pointer is
- * the section row that was picked up; `null` in the Layered view and the rail. The time a
+ * the section row that was picked up; `null` in a list with no sections and in the rail. The time a
  * To review row shows is not carried, only the section's own data is.
  */
 function useOverlayStripRow(
@@ -239,7 +249,7 @@ function useOverlayStripRow(
   agents: SideTabLiveAgents,
   variant: SideTabRowVariant,
 ): StripTaskRow | null {
-  const sectioned = useLiveAgentsInStrip() && variant === "expanded";
+  const sectioned = useSectionedStrip() && variant === "expanded";
   const items = useNeedsYouItems(
     sectioned && epicId !== null ? { epicId } : null,
   );
@@ -275,7 +285,15 @@ function OverlayTabRow(props: {
   const titleGenerating = useRegisteredEpicTitleGenerating(epicId);
   const appearance = ghost === null ? tabAppearance(tab) : ghost.appearance;
   const indicatorState = ghost?.indicatorState ?? liveIndicator;
+  // Read once, as the drag begins, so the amber pill cannot change or go
+  // while the row is carried.
+  const liveNeedsYou = useTaskNeedsYouReading(epicId, indicatorState);
+  const [needsYou] = useState(liveNeedsYou);
   const row = useOverlayStripRow(epicId, indicatorState, agents, props.variant);
+  // The dragged copy draws the drag's captured flag, not a second read.
+  const failed = hasUnreadNonTerminalFailure(indicatorState)
+    ? FLAGGED_FAILURE
+    : null;
   const leading = (
     <TabLeadingIcon
       icon={tab.icon}
@@ -300,12 +318,16 @@ function OverlayTabRow(props: {
         fallback: leading,
       })}
       badge={railBadgeOf(indicatorState)}
+      // The tile's own counts as the drag began, else this copy's reads.
+      counts={ghost?.tileCounts ?? { needsYou, failed }}
       agents={agents}
       status={taskStatusOf({
         row,
         tabId: tab.id,
         indicator: indicatorState,
         agents,
+        needsYou,
+        failed,
         activityStatus,
         titleGenerating,
         group: null,
@@ -313,6 +335,7 @@ function OverlayTabRow(props: {
       })}
       // The dragged row travels without its agents, so it names their requests.
       section={row === null ? null : sectionStyleOf(row, half, null)}
+      unread={tab.kind === "epic" ? indicatorState.unreadDone : null}
       disclosure={null}
       title={displayName}
       hoverCardBody={displayName}

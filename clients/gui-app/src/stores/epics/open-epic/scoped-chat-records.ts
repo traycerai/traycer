@@ -11,9 +11,7 @@ import type {
   ScopedChatSnapshotRequest,
 } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import type { StoreApi } from "zustand";
-import { applyChatRecordHeadRows, chatRecordKey } from "./chat-record-head";
-import { applyChatRecordStarterRows } from "./chat-record-starters";
-import { applyChatRecordInitialPermissionModeRows } from "./chat-record-initial-permission-modes";
+import { chatRecordKey, chatRecordWatermarkRank } from "./chat-record-head";
 import {
   applyChatRecordRefPointReads,
   chatRecordRefsFromScopedSnapshot,
@@ -43,21 +41,51 @@ export interface ScopedChatListSnapshot {
   readonly coverageEpoch: number;
 }
 
-type ScopedChatPlanes = Pick<
-  OpenEpicState,
-  | "chatRecordRefs"
-  | "chatRecordHeads"
-  | "chatRecordStarters"
-  | "chatRecordInitialPermissionModes"
-  | "evictedChatIds"
-  | "absentIds"
->;
-
 interface ScopedChatWorker {
   applySnapshot(
     request: ScopedChatSnapshotRequest,
   ): Promise<ScopedChatSnapshotReceipt | null>;
   settleRefresh(request: ScopedChatRefreshRequest): Promise<readonly string[]>;
+}
+
+/**
+ * How the main-thread planes take in a partial list's rows: under the transfer
+ * watermarks the whole list and the stream fold theirs under.
+ */
+export interface ScopedChatRecordFolds {
+  /** The head, starter and permission mode planes with `rows` folded in. */
+  readonly rowsPatch: (
+    current: OpenEpicState,
+    rows: readonly CompatibleChatRecordSummary[],
+  ) => Partial<OpenEpicState>;
+  /**
+   * The evictions once `rows`, already folded by `rowsPatch`, have restated
+   * theirs. A row they leave out keeps its own where `keeps` its key.
+   */
+  readonly evictionsPatch: (
+    rows: readonly CompatibleChatRecordSummary[],
+    keeps: (key: string) => boolean,
+  ) => Partial<Pick<OpenEpicState, "evictedChatIds">>;
+  /**
+   * Forgets each copy's transfer watermark but those named here, so the rows
+   * of a list that replaces the authority are not judged by what the previous
+   * one stated.
+   */
+  readonly retainWatermarks: (
+    keepsRow: (key: string) => boolean,
+    keepsRemoval: (key: string) => boolean,
+  ) => void;
+}
+
+/** What the application reads from, and asks of, the session it writes for. */
+interface ScopedChatRecordSession {
+  readonly readViewer: () => string;
+  readonly refreshOmitted: (
+    targets: readonly ScopedChatRefreshTarget[],
+    absentIdsGeneration: number,
+  ) => void;
+  /** Folds the stream deltas held while a list replaced the authority. */
+  readonly replayStreamFolds: () => void;
 }
 
 export interface ScopedChatRecordApplication {
@@ -92,13 +120,13 @@ export function subscribeScopedChatChanges(
 type ScopedStore = Pick<StoreApi<OpenEpicState>, "getState" | "setState">;
 
 export function invalidateScopedChatListStamp(store: ScopedStore): void {
-  invalidateScopedChatListForChange(store, null);
+  invalidateScopedChatListForChanges(store, [null]);
 }
 
 /** Fence snapshots already dispatched as well as the reusable stamp. */
-export function invalidateScopedChatListForChange(
+export function invalidateScopedChatListForChanges(
   store: ScopedStore,
-  delta: ChatRecordDelta | null,
+  deltas: ReadonlyArray<ChatRecordDelta | null>,
 ): void {
   const state = store.getState();
   if (state.writeSessionEnded || state.chatListCoverage !== "unarchived")
@@ -108,7 +136,9 @@ export function invalidateScopedChatListForChange(
     chatRecordsStreamInvalidationSeq:
       state.chatRecordsStreamInvalidationSeq + 1,
   });
-  for (const listener of changes.get(store.getState) ?? []) listener(delta);
+  for (const listener of changes.get(store.getState) ?? []) {
+    for (const delta of deltas) listener(delta);
+  }
 }
 
 /**
@@ -119,11 +149,8 @@ export function invalidateScopedChatListForChange(
 export function createScopedChatRecordApplication(
   store: Pick<StoreApi<OpenEpicState>, "getState" | "setState" | "subscribe">,
   worker: ScopedChatWorker,
-  readViewer: () => string,
-  refreshOmitted: (
-    targets: readonly ScopedChatRefreshTarget[],
-    absentIdsGeneration: number,
-  ) => void,
+  folds: ScopedChatRecordFolds,
+  session: ScopedChatRecordSession,
 ): ScopedChatRecordApplication {
   let epoch: string | null = null;
   let appliedViewer: number | null = null;
@@ -149,7 +176,7 @@ export function createScopedChatRecordApplication(
       !state.writeSessionEnded &&
       state.chatListCoverage === "unarchived" &&
       answeredForViewer.length > 0 &&
-      answeredForViewer === readViewer()
+      answeredForViewer === session.readViewer()
     );
   };
 
@@ -177,7 +204,10 @@ export function createScopedChatRecordApplication(
     try {
       return await publishSnapshot(answer, replacing);
     } finally {
-      if (replacing) store.setState({ scopedChatSnapshotReplacing: false });
+      if (replacing) {
+        session.replayStreamFolds();
+        store.setState({ scopedChatSnapshotReplacing: false });
+      }
     }
   }
 
@@ -231,7 +261,7 @@ export function createScopedChatRecordApplication(
       ...scopedChatSnapshotPlanes(
         current,
         { ...answer, records },
-        refsFence,
+        folds,
         replacing,
       ),
       scopedChatListStamp: scopedStampAfterApply(current, answer, refsFence),
@@ -260,7 +290,7 @@ export function createScopedChatRecordApplication(
       store.getState().chatRecordRefs,
       refsFence,
     );
-    refreshOmitted(omitted, replacing ? generation + 1 : generation);
+    session.refreshOmitted(omitted, replacing ? generation + 1 : generation);
     return true;
   }
 
@@ -326,23 +356,17 @@ export function createScopedChatRecordApplication(
     ) {
       return;
     }
-    const currentRefs = exactScopedRefreshRefs(
-      current.chatRecordRefs,
-      outcomes.map(({ target }) => target),
-    );
-    const settled = outcomes.filter(
-      ({ target }) =>
-        accepted.has(target.chatId) &&
-        currentRefs.get(target.chatId) === refs.get(target.chatId) &&
-        sameScopedRefWithdrawal(
-          start.chatRecordRefs,
-          current.chatRecordRefs,
-          target,
-        ),
+    const settled = outcomes.filter(({ target }) =>
+      accepted.has(target.chatId),
     );
     if (settled.length === 0) return;
     store.setState(
-      scopedChatRefreshPlanes(current, settled, request.answeredForViewer),
+      scopedChatRefreshPlanes(
+        current,
+        { outcomes: settled, before: start.chatRecordRefs },
+        folds,
+        request.answeredForViewer,
+      ),
     );
     onSettled(settled);
   }
@@ -365,19 +389,35 @@ function currentScopedOmissions(
       ref !== undefined &&
       (ref?.deltaSeq ?? 0) <= refsFence &&
       afterRefs.get(target.chatId) === ref &&
-      sameScopedRefWithdrawal(before, after, target)
+      sameRefWithdrawal(before, after, targetKeyOf(target))
     );
   });
 }
 
-function sameScopedRefWithdrawal(
+function targetKeyOf(target: ScopedChatRefreshTarget): string {
+  return chatRecordKey(target.ownerUserId, target.originHostId, target.chatId);
+}
+
+function rowKeyOf(row: CompatibleChatRecordSummary): string {
+  return chatRecordKey(row.ownerUserId, row.originHostId, row.chatId);
+}
+
+/** The copies of chats the person deleted here, by key. */
+export function deletedChatKeys(state: OpenEpicState): ReadonlySet<string> {
+  return new Set(
+    state.confirmedChatDeletions.map(({ ownerUserId, originHostId, chatId }) =>
+      chatRecordKey(ownerUserId, originHostId, chatId),
+    ),
+  );
+}
+
+function sameRefWithdrawal(
   before: ChatRecordRefs,
   after: ChatRecordRefs,
-  target: ScopedChatRefreshTarget,
+  key: string,
 ): boolean {
-  const key = chatRecordKey(target.ownerUserId, target.chatId);
   return (
-    before.removedAt[target.chatId] === after.removedAt[target.chatId] &&
+    before.removedAt[key] === after.removedAt[key] &&
     before.withdrawnAt[key] === after.withdrawnAt[key]
   );
 }
@@ -412,97 +452,117 @@ function scopedStampAfterApply(
 
 function keepKeys<T>(
   held: Readonly<Record<string, T>>,
-  keep: ReadonlySet<string>,
+  keeps: (key: string) => boolean,
 ): Readonly<Record<string, T>> {
-  const entries = Object.entries(held).filter(([key]) => keep.has(key));
+  const entries = Object.entries(held).filter(([key]) => keeps(key));
   return entries.length === Object.keys(held).length
     ? held
     : Object.fromEntries(entries);
 }
 
-function dropKeys<T>(
-  held: Readonly<Record<string, T>>,
-  drop: ReadonlySet<string>,
-): Readonly<Record<string, T>> {
-  if (drop.size === 0) return held;
-  const entries = Object.entries(held).filter(([key]) => !drop.has(key));
-  return entries.length === Object.keys(held).length
-    ? held
-    : Object.fromEntries(entries);
+/** A row's metadata and eviction go with its entry: all are kept but those `after` dropped. */
+export function keepsWithEntry(
+  before: ChatRecordRefs,
+  after: ChatRecordRefs,
+): (key: string) => boolean {
+  return (key) =>
+    !Object.hasOwn(before.byKey, key) || Object.hasOwn(after.byKey, key);
 }
 
-function applyEvictionRows(
-  held: ReadonlySet<string>,
+/** The metadata planes that lose a key `keeps` does not name. */
+function narrowedPlanes(
+  state: OpenEpicState,
+  keeps: (key: string) => boolean,
+): Partial<OpenEpicState> {
+  const chatRecordHeads = keepKeys(state.chatRecordHeads, keeps);
+  const chatRecordStarters = keepKeys(state.chatRecordStarters, keeps);
+  const chatRecordInitialPermissionModes = keepKeys(
+    state.chatRecordInitialPermissionModes,
+    keeps,
+  );
+  return {
+    ...(chatRecordHeads === state.chatRecordHeads ? {} : { chatRecordHeads }),
+    ...(chatRecordStarters === state.chatRecordStarters
+      ? {}
+      : { chatRecordStarters }),
+    ...(chatRecordInitialPermissionModes ===
+    state.chatRecordInitialPermissionModes
+      ? {}
+      : { chatRecordInitialPermissionModes }),
+  };
+}
+
+/**
+ * The metadata planes and evictions `keeps` names, with `rows` folded in. A
+ * row that states a watermark and has no entry in `refs` was refused there,
+ * and is folded nowhere.
+ */
+export function foldedRowPlanes(
+  state: OpenEpicState,
   rows: readonly CompatibleChatRecordSummary[],
-): ReadonlySet<string> {
-  let next: Set<string> | null = null;
-  for (const row of rows) {
-    if (row.origin !== "own") continue;
-    if (row.evicted === (next ?? held).has(row.chatId)) continue;
-    next ??= new Set(held);
-    if (row.evicted) next.add(row.chatId);
-    else next.delete(row.chatId);
-  }
-  return next ?? held;
+  folds: ScopedChatRecordFolds,
+  after: {
+    readonly refs: ChatRecordRefs;
+    readonly keeps: (key: string) => boolean;
+  },
+): Partial<OpenEpicState> {
+  const { refs, keeps } = after;
+  const kept = narrowedPlanes(state, keeps);
+  const admitted = rows.filter(
+    (row) =>
+      row.ownerEpoch === null || Object.hasOwn(refs.byKey, rowKeyOf(row)),
+  );
+  return {
+    ...kept,
+    ...folds.rowsPatch({ ...state, ...kept }, admitted),
+    ...folds.evictionsPatch(admitted, keeps),
+  };
 }
 
-/** Applies the metadata and refs for the rows the scoped snapshot can still observe. */
-export function scopedChatSnapshotPlanes(
+/**
+ * Applies the metadata and refs for the rows the scoped snapshot can still
+ * observe. A copy the person deleted since the worker took it is not among
+ * them, but the worker let the chat's older copies go for it, so it still
+ * says that they go.
+ */
+function scopedChatSnapshotPlanes(
   state: OpenEpicState,
   answer: ScopedChatListSnapshot,
-  refsFence: number,
+  folds: ScopedChatRecordFolds,
   replacing: boolean,
-): ScopedChatPlanes {
+): Partial<OpenEpicState> {
   const held = state.chatRecordRefs;
+  const refsFence = answer.refsIssuedAtSeq;
+  const deleted = deletedChatKeys(state);
   const rows = answer.records.filter(
     (row) =>
-      !Object.hasOwn(state.chatRetractions, row.chatId) &&
-      scopedSnapshotMayObserveRef(held, row, refsFence) &&
-      !state.confirmedChatDeletions.some(
-        (deleted) =>
-          deleted.chatId === row.chatId &&
-          deleted.ownerUserId === row.ownerUserId &&
-          deleted.originHostId === row.originHostId,
-      ),
+      !deleted.has(rowKeyOf(row)) &&
+      scopedSnapshotMayObserveRef(held, row, refsFence, replacing),
   );
-  const newer = replacing
-    ? Object.entries(held.byKey).filter(
-        ([, ref]) => (ref.deltaSeq ?? 0) > refsFence,
-      )
-    : null;
-  const keptKeys = newer === null ? null : new Set(newer.map(([key]) => key));
-  const keptEvictions =
-    newer === null
-      ? state.evictedChatIds
-      : new Set(
-          newer
-            .map(([, ref]) => ref.chatId)
-            .filter((id) => state.evictedChatIds.has(id)),
-        );
-  return {
-    chatRecordRefs: chatRecordRefsFromScopedSnapshot(held, rows, refsFence, {
+  const chatRecordRefs = chatRecordRefsFromScopedSnapshot(
+    held,
+    answer.records,
+    refsFence,
+    {
       publicIdStated: answer.publicIdStated,
       replaceAuthority: replacing,
-    }),
-    chatRecordHeads: applyChatRecordHeadRows(
-      keptKeys === null
-        ? state.chatRecordHeads
-        : keepKeys(state.chatRecordHeads, keptKeys),
-      rows,
-    ),
-    chatRecordStarters: applyChatRecordStarterRows(
-      keptKeys === null
-        ? state.chatRecordStarters
-        : keepKeys(state.chatRecordStarters, keptKeys),
-      rows,
-    ),
-    chatRecordInitialPermissionModes: applyChatRecordInitialPermissionModeRows(
-      keptKeys === null
-        ? state.chatRecordInitialPermissionModes
-        : keepKeys(state.chatRecordInitialPermissionModes, keptKeys),
-      rows,
-    ),
-    evictedChatIds: applyEvictionRows(keptEvictions, rows),
+      deleted,
+    },
+  );
+  const keeps = replacing
+    ? (key: string): boolean =>
+        Object.hasOwn(held.byKey, key) &&
+        (held.byKey[key].deltaSeq ?? 0) > refsFence
+    : keepsWithEntry(held, chatRecordRefs);
+  if (replacing) {
+    folds.retainWatermarks(
+      keeps,
+      (key) => deleted.has(key) || Object.hasOwn(chatRecordRefs.removedAt, key),
+    );
+  }
+  return {
+    ...foldedRowPlanes(state, rows, folds, { refs: chatRecordRefs, keeps }),
+    chatRecordRefs,
     absentIds: replacing
       ? new Set<string>()
       : absentIdsAfterRows(state.absentIds, rows),
@@ -536,77 +596,133 @@ function exactScopedRefreshRefs(
   return exact;
 }
 
-/** Reconciles exact worker-accepted outcomes without creating retractions. */
-export function scopedChatRefreshPlanes(
+/**
+ * Which rows a refresh answered may still be written, by what changed since it
+ * was sent to the worker (`before`). The person's own delete and an exact
+ * withdrawal refuse a row. A removal or an entry the stream has written
+ * refuses it unless the row states a later transfer watermark, as the worker,
+ * which already holds the row, judges them.
+ */
+function answeredRowGate(
+  before: ChatRecordRefs,
   state: OpenEpicState,
-  outcomes: readonly ScopedChatRefreshOutcome[],
+): (row: CompatibleChatRecordSummary) => boolean {
+  const { chatRecordRefs: after } = state;
+  const deleted = deletedChatKeys(state);
+  return (row) => {
+    const key = rowKeyOf(row);
+    if (
+      row.ownerEpoch === null ||
+      deleted.has(key) ||
+      before.withdrawnAt[key] !== after.withdrawnAt[key]
+    ) {
+      return false;
+    }
+    const rank = chatRecordWatermarkRank(row.ownerEpoch);
+    const removed =
+      Object.hasOwn(after.removedAt, key) &&
+      after.removedAt[key] !== before.removedAt[key] &&
+      after.removedAt[key].watermark >= rank;
+    const restated =
+      Object.hasOwn(after.byKey, key) &&
+      after.byKey[key] !== before.byKey[key] &&
+      chatRecordWatermarkRank(after.byKey[key].ownerEpoch) >= rank;
+    return !removed && !restated;
+  };
+}
+
+/**
+ * Follows the outcomes the worker accepted, without creating retractions. A
+ * row answered from another host is a later copy of a chat that moved there,
+ * so the copy it was asked for goes with it.
+ *
+ * The worker applied them before anything that arrived here since they were
+ * sent (`before` is what was held then), so they are applied to what was held
+ * then, and each newer entry stands beside the result as it does there. The
+ * copy that was asked for goes unless its own entry moved, and the answered
+ * row is written where {@link answeredRowGate} admits it.
+ */
+function scopedChatRefreshPlanes(
+  state: OpenEpicState,
+  refresh: {
+    readonly outcomes: readonly ScopedChatRefreshOutcome[];
+    readonly before: ChatRecordRefs;
+  },
+  folds: ScopedChatRecordFolds,
   viewer: string,
-): ScopedChatPlanes & Pick<OpenEpicState, "chatPublicationTargetCoverage"> {
+): Partial<OpenEpicState> {
+  const { before } = refresh;
+  const held = state.chatRecordRefs;
+  const takes = answeredRowGate(before, state);
   const dropped = new Set<string>();
-  const droppedIds = new Set<string>();
+  const goneIds = new Set<string>();
   const rows: CompatibleChatRecordSummary[] = [];
-  for (const outcome of outcomes) {
+  for (const outcome of refresh.outcomes) {
+    const { target } = outcome;
     if (outcome.kind === "row") {
-      rows.push(outcome.row);
+      if (takes(outcome.row)) rows.push(outcome.row);
+      if (outcome.row.originHostId === target.originHostId) continue;
     } else {
-      const { target } = outcome;
-      dropped.add(chatRecordKey(target.ownerUserId, target.chatId));
-      droppedIds.add(target.chatId);
+      goneIds.add(target.chatId);
+    }
+    const key = targetKeyOf(target);
+    if (
+      before.byKey[key] === held.byKey[key] &&
+      sameRefWithdrawal(before, held, key)
+    ) {
+      dropped.add(key);
     }
   }
-  const held = state.chatRecordRefs;
-  const byKey = dropKeys(held.byKey, dropped);
+  const seq = held.seq + 1;
+  const keeps = (key: string): boolean => !dropped.has(key);
   const refs =
     dropped.size === 0
       ? held
       : {
           ...held,
-          byKey,
-          seq: held.seq + 1,
+          byKey: keepKeys(held.byKey, keeps),
+          seq,
           withdrawnAt: {
             ...held.withdrawnAt,
-            ...Object.fromEntries(
-              [...dropped].map((key) => [key, held.seq + 1]),
-            ),
+            ...Object.fromEntries([...dropped].map((key) => [key, seq])),
           },
         };
-  const evicted = [...droppedIds].some((id) => state.evictedChatIds.has(id))
-    ? new Set([...state.evictedChatIds].filter((id) => !droppedIds.has(id)))
-    : state.evictedChatIds;
+  const answered = applyChatRecordRefPointReads(
+    {
+      ...refs,
+      byKey: keepKeys(
+        refs.byKey,
+        (key) => refs.byKey[key] === before.byKey[key],
+      ),
+    },
+    rows.map((row) => ({
+      row,
+      readById: isChatVisibleToUser(row.origin, row.ownerUserId, viewer, viewer)
+        ? "projected"
+        : "unprojected",
+    })),
+  );
+  const newer = keepKeys(
+    refs.byKey,
+    (key) =>
+      refs.byKey[key] !== before.byKey[key] &&
+      !Object.hasOwn(answered.byKey, key),
+  );
+  const chatRecordRefs = {
+    ...answered,
+    byKey: { ...answered.byKey, ...newer },
+  };
+  const keepsEntry = keepsWithEntry(refs, chatRecordRefs);
   return {
-    chatRecordRefs: applyChatRecordRefPointReads(
-      refs,
-      rows.map((row) => ({
-        row,
-        readById: isChatVisibleToUser(
-          row.origin,
-          row.ownerUserId,
-          viewer,
-          viewer,
-        )
-          ? "projected"
-          : "unprojected",
-      })),
-    ),
-    chatRecordHeads: applyChatRecordHeadRows(
-      dropKeys(state.chatRecordHeads, dropped),
-      rows,
-    ),
-    chatRecordStarters: applyChatRecordStarterRows(
-      dropKeys(state.chatRecordStarters, dropped),
-      rows,
-    ),
-    chatRecordInitialPermissionModes: applyChatRecordInitialPermissionModeRows(
-      dropKeys(state.chatRecordInitialPermissionModes, dropped),
-      rows,
-    ),
-    evictedChatIds: applyEvictionRows(evicted, rows),
+    ...foldedRowPlanes(state, rows, folds, {
+      refs: chatRecordRefs,
+      keeps: (key) => keeps(key) && keepsEntry(key),
+    }),
+    chatRecordRefs,
     absentIds: absentIdsAfterRows(state.absentIds, rows),
     chatPublicationTargetCoverage:
-      droppedIds.size === 0
+      goneIds.size === 0
         ? state.chatPublicationTargetCoverage
-        : state.chatPublicationTargetCoverage.filter(
-            (id) => !droppedIds.has(id),
-          ),
+        : state.chatPublicationTargetCoverage.filter((id) => !goneIds.has(id)),
   };
 }

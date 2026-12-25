@@ -27,6 +27,53 @@ async function box(target: Locator) {
   return found;
 }
 
+async function readPathLayout(nav: Locator) {
+  return nav.evaluate((node) => {
+    const navRect = node.getBoundingClientRect();
+    const crumbs = Array.from(
+      node.querySelectorAll<HTMLElement>('button, [aria-current="page"]'),
+    ).filter((crumb) => crumb.getClientRects().length > 0);
+    const boxes = crumbs.map((crumb) => {
+      const rect = crumb.getBoundingClientRect();
+      return {
+        left: rect.left,
+        right: rect.right,
+        top: rect.top,
+        bottom: rect.bottom,
+        width: rect.width,
+      };
+    });
+    const bot = boxes[0];
+    const source = boxes[boxes.length - 2];
+    const verticalCenters = boxes.map((rect) => (rect.top + rect.bottom) / 2);
+    return {
+      ready: boxes.length >= 3 && boxes.every((rect) => rect.right > rect.left),
+      contained: boxes.every(
+        (rect) =>
+          rect.left >= navRect.left &&
+          rect.right <= navRect.right &&
+          rect.top >= navRect.top &&
+          rect.bottom <= navRect.bottom,
+      ),
+      verticalCentersWithinOnePixel:
+        Math.max(...verticalCenters) - Math.min(...verticalCenters) <= 1,
+      botWidth: bot.width,
+      sourceWidth: source.width,
+      navWidth: navRect.width,
+      noOverlap: boxes.every((left, index) =>
+        boxes.slice(index + 1).every((right) => {
+          return (
+            left.right <= right.left ||
+            right.right <= left.left ||
+            left.bottom <= right.top ||
+            right.bottom <= left.top
+          );
+        }),
+      ),
+    };
+  });
+}
+
 function botButton(page: Page): Locator {
   return page.locator(HEADER).getByRole("button", { name: /^Open / });
 }
@@ -91,6 +138,42 @@ for (const theme of ["light", "dark"] as const) {
         });
       });
     }
+  });
+}
+
+for (const { from, side } of [
+  { from: "bot", side: "left" },
+  { from: "person", side: "right" },
+] as const) {
+  test(`the ${from}'s message a thread started from stands under its opening line`, async ({
+    page,
+  }, testInfo) => {
+    await page.setViewportSize({ width: 620, height: 640 });
+    await page.goto(
+      `${fixture("courier-thread-header")}?name=short&start=present&theme=dark&message=${from}`,
+    );
+    const region = page.getByRole("region", {
+      name: "Message this thread starts from",
+    });
+    await expect(region).toBeVisible();
+    await nextFrames(page, 3);
+    const line = await box(
+      page.getByTestId("thread-opening").getByText(/^Started /),
+    );
+    const column = await box(region);
+    const bubble = await box(region.locator("> div"));
+
+    expect(bubble.y).toBeGreaterThan(line.y + line.height);
+    expect(bubble.width).toBeLessThan(column.width);
+    expect(
+      side === "left"
+        ? bubble.x - column.x
+        : column.x + column.width - (bubble.x + bubble.width),
+    ).toBeCloseTo(0, 0);
+    await testInfo.attach(`start-message-${from}`, {
+      body: await page.screenshot(),
+      contentType: "image/png",
+    });
   });
 }
 
@@ -184,5 +267,113 @@ test.describe("desktop", () => {
     const detailed = (await box(page.locator(HEADER))).height;
 
     expect(Math.abs(normal - detailed)).toBeLessThanOrEqual(1);
+  });
+
+  for (const width of [400, 640, 960] as const) {
+    for (const path of [2, 3, 4, 6] as const) {
+      test(`path level ${path} stays on one line at ${width}px`, async ({
+        page,
+      }) => {
+        await page.setViewportSize({ width, height: 800 });
+        await page.goto(
+          `${fixture("courier-thread-header")}?name=short&path=${path}&width=${width}`,
+        );
+        const nav = page.getByRole("navigation", { name: "Thread path" });
+        await expect(nav).toBeVisible();
+        await expect
+          .poll(() => readPathLayout(nav))
+          .toMatchObject({
+            ready: true,
+          });
+        const layout = await readPathLayout(nav);
+        expect(layout.contained).toBe(true);
+        expect(layout.noOverlap).toBe(true);
+        expect(layout.verticalCentersWithinOnePixel).toBe(true);
+        expect(layout.botWidth).toBeLessThanOrEqual(
+          (layout.navWidth * 2) / 5 + 1,
+        );
+        expect(layout.sourceWidth).toBeLessThanOrEqual(
+          (layout.navWidth * 2) / 5 + 1,
+        );
+      });
+    }
+  }
+
+  test("the path tab order and folded menu work by keyboard", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 640, height: 800 });
+    await page.goto(`${fixture("courier-thread-header")}?path=4`);
+    const nav = page.getByRole("navigation", { name: "Thread path" });
+    const bot = nav.getByRole("button", { name: /^Open / }).first();
+    const trigger = nav.getByRole("button", { name: "Show 2 more threads" });
+    const source = nav.getByRole("button", {
+      name: "Open Who signs off the rollback before Tuesday's release window?",
+    });
+    await bot.focus();
+    await page.keyboard.press("Tab");
+    await expect(trigger).toBeFocused();
+    await page.keyboard.press("ArrowDown");
+    await expect(page.getByRole("menuitem").first()).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(trigger).toBeFocused();
+    await page.keyboard.press("Tab");
+    await expect(source).toBeFocused();
+  });
+
+  test("RTL path links run from the bot at the right to the current thread", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 640, height: 800 });
+    await page.goto(`${fixture("courier-thread-header")}?path=4&dir=rtl`);
+    const nav = page.getByRole("navigation", { name: "Thread path" });
+    await expect(nav).toBeVisible();
+    const bot = await box(nav.getByRole("button", { name: /^Open / }).first());
+    const current = await box(nav.locator('[aria-current="page"]'));
+    expect(bot.x).toBeGreaterThan(current.x);
+    const trigger = nav.getByRole("button", { name: "Show 2 more threads" });
+    await trigger.click();
+    const menu = page.getByRole("menu");
+    await expect(menu).toBeVisible();
+    await expect
+      .poll(() => menu.evaluate((node) => getComputedStyle(node).direction))
+      .toBe("rtl");
+  });
+
+  test("a long unbroken source label truncates inside the path row", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 400, height: 800 });
+    await page.goto(`${fixture("courier-thread-header")}?path=4&long=1`);
+    const nav = page.getByRole("navigation", { name: "Thread path" });
+    const source = nav.getByRole("button", { name: /^Open / }).last();
+    await expect(source).toBeVisible();
+    const clipped = await source
+      .locator("span")
+      .first()
+      .evaluate((node) => {
+        return node.scrollWidth > node.clientWidth;
+      });
+    expect(clipped).toBe(true);
+  });
+
+  test("forced-colours focus keeps a visible outline on a path button", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 640, height: 800 });
+    await page.goto(`${fixture("courier-thread-header")}?name=short&path=4`);
+    const nav = page.getByRole("navigation", { name: "Thread path" });
+    const bot = nav.getByRole("button", { name: /^Open / }).first();
+    await page.emulateMedia({ forcedColors: "active" });
+    await bot.focus();
+    const outline = await bot.evaluate((node) => {
+      const style = getComputedStyle(node);
+      return {
+        style: style.outlineStyle,
+        width: parseFloat(style.outlineWidth),
+      };
+    });
+    expect(outline.style).not.toBe("none");
+    expect(outline.width).toBeGreaterThan(0);
   });
 });

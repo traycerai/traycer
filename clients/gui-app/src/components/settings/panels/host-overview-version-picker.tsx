@@ -9,6 +9,7 @@ import {
   type HostVersionRow,
 } from "@/components/settings/panels/host-version-rows";
 import { cn } from "@/lib/utils";
+import { useSettingsDensity } from "@/providers/settings-density-context";
 
 export interface VersionPickerProps {
   readonly rows: readonly HostVersionRow[];
@@ -95,13 +96,17 @@ export function VersionPicker(
   ) {
     setConfirmingVersion(null);
   }
+  const compact = useSettingsDensity() === "compact";
+  const padX = compact ? "px-4" : "px-5";
   return (
-    <div
-      className="flex flex-col gap-2"
-      data-testid="host-overview-version-picker"
-    >
-      <div className="flex min-h-7 flex-wrap items-center justify-between gap-2">
-        <div className="font-medium text-foreground">
+    <div className="flex flex-col" data-testid="host-overview-version-picker">
+      <div
+        className={cn(
+          "flex min-h-7 flex-wrap items-center justify-between gap-2 px-1",
+          compact ? "mb-1" : "mb-1.5",
+        )}
+      >
+        <div className="font-semibold text-ui-xs text-muted-foreground">
           Install a different version
         </div>
         {props.checkNowShown ? (
@@ -112,57 +117,18 @@ export function VersionPicker(
           />
         ) : null}
       </div>
-      <div className="overflow-hidden rounded-md border border-border/40">
-        <div className="flex flex-col gap-3 px-4 py-3">
-          <p className="wrap-anywhere text-ui-sm text-muted-foreground">
-            Install a specific host version — upgrade to a release candidate or
-            hotfix, or downgrade to an earlier release.
-          </p>
-          <div className="flex items-start gap-2 text-ui-sm text-muted-foreground">
-            <Checkbox
-              id="host-overview-include-pre-releases"
-              aria-label="Include release candidates"
-              checked={props.includePreReleases}
-              // The page-wide gate too, not only the in-flight check: toggling
-              // changes the query key and immediately spawns another
-              // `host.update.check` CLI process - against a host that may be
-              // restarting, shutting down, or mid-swap while the gate is up.
-              disabled={props.checking || props.disabled}
-              onCheckedChange={(value) =>
-                props.onIncludePreReleasesChange(value === true)
-              }
-            />
-            <label
-              htmlFor="host-overview-include-pre-releases"
-              className="flex min-w-0 cursor-pointer flex-col gap-0.5 select-none"
-            >
-              <span className="text-foreground">
-                Include release candidates
-              </span>
-              <span>Show RC host versions when choosing a version.</span>
-              {/* Provenance, and worded as a fact about the host rather than a
-                  setting: there is no stored preference behind this state, so copy
-                  implying one would point at a switch that does not exist. */}
-              {props.includePreReleasesExplanation !== null ? (
-                <span data-testid="host-overview-include-pre-releases-reason">
-                  {props.includePreReleasesExplanation}
-                </span>
-              ) : null}
-            </label>
-          </div>
-        </div>
-        {props.storeFloorNotice ? (
-          <p
-            role="status"
-            className="border-t border-border/40 px-4 py-3 text-ui-sm text-muted-foreground"
-          >
-            Older versions that can't open this device's agents or local tasks
-            can still be installed with Install anyway, at the cost of access to
-            them until the host is updated again.
-          </p>
-        ) : null}
+      <div className="overflow-clip rounded-lg border border-border/60 bg-card/40">
+        <VersionPickerIntro
+          includePreReleases={props.includePreReleases}
+          includePreReleasesExplanation={props.includePreReleasesExplanation}
+          disabled={props.checking || props.disabled}
+          storeFloorNotice={props.storeFloorNotice}
+          padX={padX}
+          onIncludePreReleasesChange={props.onIncludePreReleasesChange}
+        />
         <VersionPickerList
           picker={props}
+          padX={padX}
           onInstallAnyway={setConfirmingVersion}
         />
       </div>
@@ -179,12 +145,7 @@ export function VersionPicker(
         cascadeSummary={null}
         actionLabel="Install anyway"
         isPending={props.installingVersion !== null}
-        blockedReason={
-          props.foregroundUpdateLine ??
-          (props.disabled || props.checking
-            ? "Wait for this device's current operation to finish."
-            : null)
-        }
+        blockedReason={versionPickerBlockedReason(props)}
         onConfirm={() => {
           if (confirmingVersion === null || confirmationBody === null) return;
           props.onInstall(confirmingVersion, true);
@@ -192,6 +153,82 @@ export function VersionPicker(
         }}
       />
     </div>
+  );
+}
+
+function versionPickerBlockedReason(
+  props: Pick<
+    VersionPickerProps,
+    "foregroundUpdateLine" | "disabled" | "checking"
+  >,
+): string | null {
+  if (props.foregroundUpdateLine !== null) return props.foregroundUpdateLine;
+  if (props.disabled || props.checking) {
+    return "Wait for this device's current operation to finish.";
+  }
+  return null;
+}
+
+function VersionPickerIntro(props: {
+  readonly includePreReleases: boolean;
+  readonly includePreReleasesExplanation: string | null;
+  readonly disabled: boolean;
+  readonly storeFloorNotice: boolean;
+  readonly padX: string;
+  readonly onIncludePreReleasesChange: (include: boolean) => void;
+}): ReactNode {
+  return (
+    <>
+      <div className={cn("flex flex-col gap-3 py-3.5", props.padX)}>
+        <p className="wrap-anywhere text-ui-sm text-muted-foreground">
+          Install a specific host version — upgrade to a release candidate or
+          hotfix, or downgrade to an earlier release.
+        </p>
+        <div className="flex items-start gap-2 text-ui-sm text-muted-foreground">
+          <Checkbox
+            id="host-overview-include-pre-releases"
+            aria-label="Include release candidates"
+            checked={props.includePreReleases}
+            // The page-wide gate too, not only the in-flight check: toggling
+            // changes the query key and immediately spawns another
+            // `host.update.check` CLI process - against a host that may be
+            // restarting, shutting down, or mid-swap while the gate is up.
+            disabled={props.disabled}
+            onCheckedChange={(value) =>
+              props.onIncludePreReleasesChange(value === true)
+            }
+          />
+          <label
+            htmlFor="host-overview-include-pre-releases"
+            className="flex min-w-0 cursor-pointer flex-col gap-0.5 select-none"
+          >
+            <span className="text-foreground">Include release candidates</span>
+            <span>Show RC host versions when choosing a version.</span>
+            {/* Provenance, and worded as a fact about the host rather than a
+                setting: there is no stored preference behind this state, so copy
+                implying one would point at a switch that does not exist. */}
+            {props.includePreReleasesExplanation !== null ? (
+              <span data-testid="host-overview-include-pre-releases-reason">
+                {props.includePreReleasesExplanation}
+              </span>
+            ) : null}
+          </label>
+        </div>
+      </div>
+      {props.storeFloorNotice ? (
+        <p
+          role="status"
+          className={cn(
+            "border-t border-border/40 py-3 text-ui-sm text-muted-foreground",
+            props.padX,
+          )}
+        >
+          Older versions that can&apos;t open this device&apos;s agents or local
+          tasks can still be installed with Install anyway, at the cost of
+          access to them until the host is updated again.
+        </p>
+      ) : null}
+    </>
   );
 }
 
@@ -229,13 +266,19 @@ function CheckNowButton(props: {
 
 function VersionPickerList(input: {
   readonly picker: VersionPickerProps;
+  readonly padX: string;
   readonly onInstallAnyway: (version: string) => void;
 }): ReactNode {
-  const { picker } = input;
+  const { picker, padX } = input;
   const foregroundLineId = useId();
   const listShown = !picker.awaitingFirstCheck && picker.rows.length > 0;
   const noListState = picker.checking ? (
-    <div className="flex items-center gap-2 text-ui-sm text-muted-foreground">
+    <div
+      className={cn(
+        "flex items-center gap-2 py-3 text-ui-sm text-muted-foreground",
+        padX,
+      )}
+    >
       <AgentSpinningDots
         className="size-3"
         testId={undefined}
@@ -245,23 +288,26 @@ function VersionPickerList(input: {
     </div>
   ) : (
     // Check now is on the heading directly above; no second copy here.
-    <p className="text-ui-sm text-muted-foreground">
+    <p className={cn("py-3 text-ui-sm text-muted-foreground", padX)}>
       This host didn't return a list of installable versions.
     </p>
   );
   return (
     <div
       className={cn(
-        "flex flex-col gap-3 border-t border-border/40 px-4 py-3",
+        "flex flex-col border-t border-border/40",
         // HostVersionRows includes Show all after its list. Keep the
         // refusal against the rows, before that secondary list control.
-        listShown && "[&>div]:order-2",
+        listShown && "[&>[data-version-rows-toggle-band]]:order-2",
       )}
     >
       {listShown && picker.foregroundUpdateLine !== null ? (
         <p
           id={foregroundLineId}
-          className="text-ui-sm text-muted-foreground"
+          className={cn(
+            "border-b border-border/40 py-2.5 text-ui-sm text-muted-foreground",
+            padX,
+          )}
           data-testid="host-overview-version-foreground"
         >
           {picker.foregroundUpdateLine}
@@ -289,6 +335,7 @@ function VersionPickerList(input: {
           describedBy={
             picker.foregroundUpdateLine === null ? null : foregroundLineId
           }
+          embedded
           onInstall={(version) => picker.onInstall(version, false)}
           onInstallAnyway={input.onInstallAnyway}
         />
@@ -296,13 +343,15 @@ function VersionPickerList(input: {
       {picker.awaitingFirstCheck ||
       picker.rows.length === 0 ||
       picker.failureDescription === null ? null : (
-        <p
-          role="alert"
-          className="order-1 rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-ui-sm text-destructive-foreground"
-          data-testid="host-overview-version-install-refused"
-        >
-          {picker.failureDescription}
-        </p>
+        <div className={cn("order-1 border-t border-border/40 py-3", padX)}>
+          <p
+            role="alert"
+            className="rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-ui-sm text-destructive"
+            data-testid="host-overview-version-install-refused"
+          >
+            {picker.failureDescription}
+          </p>
+        </div>
       )}
     </div>
   );

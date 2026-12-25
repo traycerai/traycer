@@ -3,7 +3,6 @@ import { renderHook } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import type { Message } from "@traycer/protocol/persistence/epic/schemas";
 import { buildChatActivityTimeline } from "@/components/chat/chat-activity-groups";
-import { buildChatFindRows } from "@/components/chat/chat-find";
 import { makeMessage } from "@/components/chat/__tests__/chat-message-fixtures";
 import { projectCourierTranscript } from "@/components/courier/courier-transcript-projection";
 import { stampOf } from "@/stores/chats/__tests__/request-test-support";
@@ -12,7 +11,7 @@ import {
   type RenderedMessagesDisplayContext,
   type RenderedMessagesInput,
 } from "@/stores/chats/rendered-messages";
-import type { ChatMessage, MessageSegment } from "@/stores/composer/chat-store";
+import type { MessageSegment } from "@/stores/composer/chat-store";
 
 const DISPLAY_CONTEXT: RenderedMessagesDisplayContext = {
   resolveUserSenderLabel: () => "You",
@@ -226,26 +225,6 @@ describe("a file edit that became a permission request", () => {
       "segment:appr:file-change:0",
       "activity_group",
     ]);
-  });
-
-  it("adds no search text, which the card's find-skip covers", () => {
-    const rows = (segments: ReadonlyArray<MessageSegment>) => {
-      const message: ChatMessage = {
-        ...makeMessage(1, "assistant"),
-        segments: [...segments],
-      };
-      return buildChatFindRows([message], "tile", new Set(), {
-        hideReasoning: false,
-        queuePauseReasonProtocolSupported: null,
-        splitLongTurns: true,
-      })
-        .flatMap((row) => row.units.map((unit) => unit.text))
-        .join("\n");
-    };
-    const [stamped, , plain] = renderedSegments(APPROVAL_BLOCKS, null);
-
-    expect(rows([plain])).toContain("plain.ts");
-    expect(rows([stamped])).not.toContain("a.ts");
   });
 
   it("is kept in a bot's transcript, and an unstamped edit is dropped", () => {

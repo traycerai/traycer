@@ -1,3 +1,4 @@
+import { AttentionDot } from "@/components/task-bots/task-panel/attention-dot";
 import { isMarkdownArtifactKind } from "@/lib/artifacts/node-display";
 import { railContentWidthPx } from "@/lib/layout/rail-content-width";
 import {
@@ -71,7 +72,7 @@ import {
   useMainPanelCollapsed,
 } from "@/stores/epics/left-panel-store";
 import { type RailPanelId } from "@/lib/left-panel-ids";
-import { useActiveEpicArtifactId } from "@/stores/epics/canvas/store";
+import { useActiveEpicArtifactRef } from "@/stores/epics/canvas/store";
 import {
   getLeftPanelDefinition,
   isLeftPanelVisible,
@@ -87,11 +88,12 @@ import {
   LEFT_PANEL_RAIL_TILE_CLASS,
   railGroupLabel,
 } from "@/components/epic-canvas/sidebar/left-panel-rail-tile";
-import { useEpicArtifact } from "@/lib/epic-selectors";
+import { useArtifactCommentTarget } from "@/hooks/epic/use-artifact-comment-target";
 import {
   ColumnEdgeContext,
   useColumnOverlayPlacement,
 } from "@/components/layout/column-edge-context";
+import { useIsAssistantTask } from "@/hooks/epic/use-is-assistant-task";
 import { useCanvasHostId } from "@/components/epic-canvas/hooks/use-canvas-host-id";
 import {
   selectPrScopeHasItems,
@@ -191,12 +193,13 @@ function railItemPanels(
  */
 export function EpicLeftPanelRail(props: EpicLeftPanelRailProps) {
   const { epicId, tabId, orientation } = props;
-  const activeArtifactId = useActiveEpicArtifactId(tabId);
-  const activeArtifact = useEpicArtifact(activeArtifactId);
-  const hasActiveCommentableArtifact =
-    activeArtifact !== null &&
-    "kind" in activeArtifact &&
-    isMarkdownArtifactKind(activeArtifact.kind);
+  const activeArtifactRef = useActiveEpicArtifactRef(tabId);
+  const hasActiveCommentableArtifact = isMarkdownArtifactKind(
+    useArtifactCommentTarget(
+      activeArtifactRef?.id ?? null,
+      activeArtifactRef?.type ?? null,
+    )?.kind,
+  );
 
   return (
     <EpicLeftPanelRailContent
@@ -234,6 +237,7 @@ function EpicLeftPanelRailContent(props: EpicLeftPanelRailContentProps) {
     selectPrScopeHasItems(canvasHostId, epicId),
   );
   const visibilityOverrideById = usePanelVisibilityOverrides();
+  const assistantTask = useIsAssistantTask(epicId);
   const setActivePanelIdAndExpand = useEpicLeftPanelStore(
     (s) => s.setActivePanelIdAndExpand,
   );
@@ -248,6 +252,7 @@ function EpicLeftPanelRailContent(props: EpicLeftPanelRailContentProps) {
   const availabilityContext = useMemo<LeftPanelAvailabilityContext>(
     () =>
       retainDisplayedPrPanel(rail, activePanelId, {
+        assistantTask,
         commentsPanelRevealed,
         hasActiveCommentableArtifact,
         hasPullRequests,
@@ -258,6 +263,7 @@ function EpicLeftPanelRailContent(props: EpicLeftPanelRailContentProps) {
     [
       rail,
       activePanelId,
+      assistantTask,
       commentsPanelRevealed,
       hasActiveCommentableArtifact,
       hasPullRequests,
@@ -475,9 +481,9 @@ function EpicLeftPanelRailContent(props: EpicLeftPanelRailContentProps) {
               }
               if (item.kind === "stack") {
                 // One icon for the stack (G3, L-181): the top panel's, named
-                // for every member, and the whole stack moves when it is
-                // dragged. Previews and the join cue read off the top, which
-                // is the drop target.
+                // and dotted for every member, and the whole stack moves when
+                // it is dragged. Previews and the join cue read off the top,
+                // which is the drop target.
                 const members = item.members.map((member) => member.id);
                 const top = item.members[0];
                 const previewPosition = previewPositionFor(top.id);
@@ -497,6 +503,7 @@ function EpicLeftPanelRailContent(props: EpicLeftPanelRailContentProps) {
                       <RailPanelButton
                         tabId={tabId}
                         panel={top}
+                        attentionPanelIds={members}
                         label={railGroupLabel(
                           item.members.map((member) => member.title),
                         )}
@@ -532,6 +539,7 @@ function EpicLeftPanelRailContent(props: EpicLeftPanelRailContentProps) {
                   <RailPanelButton
                     tabId={tabId}
                     panel={item.panel}
+                    attentionPanelIds={[panelId]}
                     label={item.panel.title}
                     orientation={orientation}
                     active={panelId === displayedPanelId && !collapsed}
@@ -637,6 +645,7 @@ function revealActiveRailButton(rail: HTMLElement): void {
 interface RailPanelButtonProps {
   readonly tabId: string;
   readonly panel: LeftPanelMetadataDefinition;
+  readonly attentionPanelIds: readonly RailPanelId[];
   /** The tooltip and accessible name: the panel's title, or a group's (G3). */
   readonly label: string;
   readonly orientation: RailOrientation;
@@ -655,6 +664,7 @@ function RailPanelButton(props: RailPanelButtonProps) {
   const {
     tabId,
     panel,
+    attentionPanelIds,
     label,
     orientation,
     active,
@@ -711,6 +721,7 @@ function RailPanelButton(props: RailPanelButtonProps) {
       buttonRef={setButtonRef}
       handleListeners={listeners}
       panelId={panel.id}
+      attentionPanelIds={attentionPanelIds}
       label={label}
       orientation={orientation}
       active={active}
@@ -727,6 +738,8 @@ export interface RailButtonProps {
   readonly buttonRef: (element: HTMLElement | null) => void;
   readonly handleListeners: DraggableSyntheticListeners;
   readonly panelId: RailPanelId;
+  /** The panels the icon's dot speaks for: every member of a stack. */
+  readonly attentionPanelIds: readonly RailPanelId[];
   readonly label: string;
   readonly orientation: RailOrientation;
   readonly active: boolean;
@@ -752,6 +765,7 @@ export function RailButton(props: RailButtonProps) {
     buttonRef,
     handleListeners,
     panelId,
+    attentionPanelIds,
     label,
     orientation,
     active,
@@ -814,7 +828,10 @@ export function RailButton(props: RailButtonProps) {
             {...handleListeners}
             className="flex size-full items-center justify-center"
           >
-            <LeftPanelRailIcon panelId={panelId} hidden={false} />
+            <span className="relative">
+              <LeftPanelRailIcon panelId={panelId} hidden={false} />
+              <AttentionDot panelIds={attentionPanelIds} />
+            </span>
             {active ? (
               <DropLine
                 orientation={orientation}

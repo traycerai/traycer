@@ -28,6 +28,7 @@ import {
 import {
   STREAM_CAPABILITY_MUX_V1,
   STREAM_CAPABILITY_HOST_CREDENTIAL_PROVISION,
+  STREAM_CAPABILITY_READS_AGAIN_AFTER_SLEEP,
   hostStreamFatalErrorFrameSchema,
   hostStreamOpenAckFrameSchema,
   type ClientStreamOpenFrame,
@@ -39,10 +40,12 @@ import {
   splitConnectionManifest,
   SERVES_EVERY_INSTALLED_MAJOR,
 } from "@traycer/protocol/framework/capability-manifest";
+import { readHostRefusal } from "@traycer/protocol/host/older-host-refusal";
 import { RELEASED_FLOOR_METHOD_NAMES } from "@traycer/protocol/host/released-floor";
 import {
   HOST_TUNNEL_OPEN_METHOD,
   LOOPBACK_SESSION_TUNNEL_OPEN_METHOD,
+  PAGE_EGRESS_OPEN_METHOD,
   streamMethodForbidsChunking,
   streamMethodIsTunnel,
 } from "@traycer/protocol/host/tunnel-stream";
@@ -51,6 +54,7 @@ import {
   checkStreamMethodCompatibility,
 } from "@traycer/protocol/framework/stream-compat";
 import { isOlderVersion } from "@traycer/protocol/framework/compat-helpers";
+import { remoteCodeForLog } from "@traycer/protocol/framework/remote-code-for-log";
 import type { VersionedStreamRpcRegistry } from "@traycer/protocol/framework/versioned-stream-rpc";
 import {
   clockSkewStreamReason,
@@ -70,6 +74,7 @@ import type { IStreamWebSocketFactory } from "../stream-websocket";
 import type {
   IStreamSession,
   StreamCloseReason,
+  StreamSignInVerdict,
   StreamConnectionStatus,
   StreamFrameEnvelope,
 } from "../stream-session";
@@ -105,7 +110,10 @@ import {
 } from "./rpc-codec";
 import {
   prepareStreamSubscribeRequest,
+  selectStateSubscribeLine,
   selectStreamSubscribeVersion,
+  STATE_STREAM_VERSION_UNAVAILABLE,
+  stateStreamNeedsSelection,
   type ParamsOf,
   type StreamParamsProvider,
 } from "./stream-codec";
@@ -200,6 +208,7 @@ import { PLAIN_MUX_CHANNEL, type MuxChannel } from "./mux-channel";
 import {
   RelaySocket,
   type RelayKillReason,
+  RELAY_CLIENT_CLOSE_REASONS,
   RELAY_RELINK_CLOSE_CODE,
   RELAY_RELINK_CLOSE_REASON,
   type RelayLegEnd,
@@ -239,6 +248,15 @@ const BULK_QOS_STREAM_METHODS: ReadonlySet<string> = new Set([
   // does; its own per-stream window (`tunnel-stream.ts`) sits above this.
   HOST_TUNNEL_OPEN_METHOD,
   LOOPBACK_SESSION_TUNNEL_OPEN_METHOD,
+  PAGE_EGRESS_OPEN_METHOD,
+]);
+
+/** The frames of a stream or a request, beside those of the session itself. */
+const SENDERS_STEP_FRAMES: ReadonlySet<number> = new Set([
+  MuxFrameType.REQUEST,
+  MuxFrameType.SUBSCRIBE,
+  MuxFrameType.STREAM_FRAME,
+  MuxFrameType.CLOSE,
 ]);
 
 function qosForStreamMethod(method: string): QosClassValue {
@@ -1081,9 +1099,8 @@ export interface IRemoteSession<
    * doubling backoff happened to re-fire) when the session had been ready
    * since second two. For a local transport "first open" happens once per
    * app run before anything could have errored, so never-on-first-open costs
-   * nothing there; for the remote session it is precisely the gap. Consumers
-   * already cooldown-coalesce (`wireAvailabilityRecovery`), so the extra
-   * emission is at most one host-scope invalidation per session build.
+   * nothing there. For the remote session it is precisely the gap. HostClient
+   * combines recovery reports from streams on the same host.
    */
   subscribeAvailabilityRecovered(listener: () => void): () => void;
   /**
@@ -1231,6 +1248,11 @@ interface ImmediateRedial {
   spent: boolean;
 }
 
+interface GuardedStateDeclaration {
+  readonly streamId: number;
+  readonly stream: LogicalStream;
+}
+
 interface ActiveConnection {
   readonly generation: number;
   /** The grant this relay attach presented; `null` on a direct pool leg. */
@@ -1299,6 +1321,8 @@ interface ActiveConnection {
    * negotiated.
    */
   readonly ledger: ResumeLedger;
+  /** Per-frame authorization guards for retained state SUBSCRIBE writes. */
+  readonly stateDeclarationWrites: Map<number, GuardedStateDeclaration>;
   /** Both peers advertised `SESSION_CAPABILITY_RESUME`; set at `openAck`. */
   resumeNegotiated: boolean;
   /**
@@ -2939,6 +2963,8 @@ export class RemoteSession<
       streamId,
       method,
       paramsProvider,
+      claimDeclaration: paramsProvider.claimDeclaration,
+      declarationStillAuthorized: paramsProvider.declarationStillAuthorized,
       // Recomputed against the host manifest at (re)subscribe; a provisional
       // client-canonical version is fine until then.
       schemaVersion: this.clientStreamCanonical(method),
@@ -3546,7 +3572,7 @@ export class RemoteSession<
         this.dialAttemptId(generation),
         "indeterminate",
       );
-      this.goTerminalFatal(provision.fatal);
+      this.goTerminalFatal(provision.fatal, null);
       return;
     }
     // No grant (signed out / revoked / transient CS failure): stay in backoff.
@@ -3934,6 +3960,15 @@ export class RemoteSession<
     this.localHostProvisionSupported = ack.data.capabilities.includes(
       STREAM_CAPABILITY_HOST_CREDENTIAL_PROVISION,
     );
+    if (
+      ack.data.capabilities.includes(STREAM_CAPABILITY_READS_AGAIN_AFTER_SLEEP)
+    ) {
+      socket.surviveSleeps(() => {
+        // What is on screen may be from before the sleep, and a read that
+        // failed around it waits for this signal.
+        if (this.isReady()) this.emitAvailabilityRecovered();
+      });
+    }
     this.armPhaseTimer(
       generation,
       LOCAL_STREAM_OPEN_ACK_TIMEOUT_MS,
@@ -4053,8 +4088,8 @@ export class RemoteSession<
   ): ActiveConnection {
     const scheduler = new PriorityScheduler({
       ...(this.dial.kind === "local" ? { localCarrier: true } : {}),
-      write: (frame, reportSent) =>
-        this.writeFrame(generation, frame, reportSent),
+      write: (frame, reportSent, reportWritten) =>
+        this.writeFrame(generation, frame, reportSent, reportWritten),
       onWriteError: () =>
         this.handleConnectionLost(
           generation,
@@ -4087,6 +4122,7 @@ export class RemoteSession<
       credentialUpdateSupported: false,
       unsentBearers: new Map(),
       writtenChunkBearers: new Map(),
+      stateDeclarationWrites: new Map(),
       cloudVerdictUpdateSupported: false,
       idempotencyKeySupported: false,
       bodyCompressionSupported: false,
@@ -5176,7 +5212,7 @@ export class RemoteSession<
       "client",
     );
     if (!compat.ok) {
-      this.goTerminalFatal(compat.details);
+      this.goTerminalFatal(compat.details, null);
       return;
     }
     // Set with the manifest, before either capability publish below: a tunnel
@@ -5879,29 +5915,45 @@ export class RemoteSession<
       hostManifest.stream,
     );
     const requiredVersion = stream.requiredSchemaVersion;
-    const clientCanonical = selectedClientManifest[stream.method];
-    const hostCanonical = hostManifest.stream[stream.method];
-    const pinnedVersionSupported =
-      requiredVersion === null ||
-      (hostCanonical !== undefined &&
-        hostCanonical.major === requiredVersion.major &&
-        hostCanonical.minor >= requiredVersion.minor);
-    const compat = pinnedVersionSupported
-      ? checkStreamMethodCompatibility(
+    const explicitState =
+      stream.method === "epic.state.subscribe" && requiredVersion !== null;
+    const hostOffer = hostManifest.stream[stream.method];
+    const stateLine = explicitState
+      ? selectStateSubscribeLine(
           this.options.streamRegistry,
-          selectedClientManifest,
-          hostManifest.stream,
-          "client",
-          stream.method,
+          this.clientManifests.stream[stream.method],
+          hostOffer,
+          requiredVersion,
         )
-      : {
-          ok: false as const,
-          details: incompatibleStreamDetails(
-            stream.method,
-            clientCanonical,
-            hostCanonical,
-          ),
-        };
+      : null;
+    const clientCanonical =
+      stateLine?.client ?? selectedClientManifest[stream.method];
+    const hostCanonical = stateLine?.host ?? hostOffer;
+    const pinnedVersionSupported = explicitState
+      ? stateLine !== null
+      : requiredVersion === null ||
+        (hostCanonical !== undefined &&
+          hostCanonical.major === requiredVersion.major &&
+          hostCanonical.minor >= requiredVersion.minor);
+    const compat =
+      stateLine !== null
+        ? { ok: true as const }
+        : pinnedVersionSupported
+          ? checkStreamMethodCompatibility(
+              this.options.streamRegistry,
+              selectedClientManifest,
+              hostManifest.stream,
+              "client",
+              stream.method,
+            )
+          : {
+              ok: false as const,
+              details: incompatibleStreamDetails(
+                stream.method,
+                clientCanonical,
+                hostCanonical,
+              ),
+            };
     if (
       !compat.ok ||
       clientCanonical === undefined ||
@@ -5919,7 +5971,23 @@ export class RemoteSession<
             hostCanonical,
           )
         : compat.details;
-      stream.goFatal(details);
+      stream.goFatal(
+        explicitState
+          ? {
+              ...details,
+              code: STATE_STREAM_VERSION_UNAVAILABLE,
+              reason: `Stream method '${stream.method}' cannot declare requested schema @${requiredVersion.major}.${requiredVersion.minor}`,
+            }
+          : details,
+      );
+      this.traffic?.end(stream.streamId, true);
+      this.subscriptions.delete(stream.streamId);
+      this.clearStreamReopen(stream.streamId);
+      this.stallReopenedStreamIds.delete(stream.streamId);
+      return;
+    }
+    if (!stream.mayDeclare()) {
+      stream.goFatal(stateStreamNeedsSelection());
       this.traffic?.end(stream.streamId, true);
       this.subscriptions.delete(stream.streamId);
       this.clearStreamReopen(stream.streamId);
@@ -5958,6 +6026,16 @@ export class RemoteSession<
         ? prepared.onWireVersion
         : schemaVersionSchema.parse(prepared.onWireVersion);
     stream.updateSchemaVersion(onWireVersion);
+    stream.recordHandshakeMethodSupport(
+      (method) =>
+        checkStreamMethodCompatibility(
+          this.options.streamRegistry,
+          selectedClientManifest,
+          hostManifest.stream,
+          "client",
+          method,
+        ).ok,
+    );
     if (this.stallReopenedStreamIds.has(stream.streamId)) {
       this.inboundTransfers.noteSubscribeQueued(
         stream.streamId,
@@ -6683,6 +6761,7 @@ export class RemoteSession<
       return;
     }
     connection.ledger.trimReceived(received);
+    this.pruneStateDeclarationWrites(connection);
     this.clearResumeAckTimer();
     exchange.answered = true;
     connection.admittedExchanges = exchange.id;
@@ -6918,12 +6997,15 @@ export class RemoteSession<
       return;
     }
     if (reason === "revoked") {
-      this.goTerminalFatal({
-        code: "UNAUTHORIZED",
-        reason: "Host access was revoked",
-        incompatibleMethods: null,
-        upgradeGuidance: null,
-      });
+      this.goTerminalFatal(
+        {
+          code: "UNAUTHORIZED",
+          reason: "Host access was revoked",
+          incompatibleMethods: null,
+          upgradeGuidance: null,
+        },
+        null,
+      );
       return;
     }
     if (reason === "suspended") {
@@ -6948,7 +7030,13 @@ export class RemoteSession<
       // still `not-host-evidence`, still `indeterminate`.
       this.raiseReconnectBackoffToMax();
     }
-    this.handleConnectionLost(generation, `peer-gone:${reason}`, provenance);
+    // The cause is logged, closes the leg and becomes the next dial's `prev`,
+    // so it names the reason only from the known set.
+    this.handleConnectionLost(
+      generation,
+      `peer-gone:${relayKillReasonForCause(reason)}`,
+      provenance,
+    );
   }
 
   /**
@@ -7527,7 +7615,7 @@ export class RemoteSession<
       this.handleUnauthorizedSessionFatal(generation, details, auth);
       return;
     }
-    this.goTerminalFatal(details);
+    this.goTerminalFatal(readHostRefusal(details), null);
   }
 
   /**
@@ -7618,11 +7706,15 @@ export class RemoteSession<
       // revalidation was in flight.
       return;
     }
+    if (typeof outcome === "object") {
+      this.goTerminalFatal(details, { signIn: outcome.signIn });
+      return;
+    }
     if (
       outcome === "rejected" ||
       (outcome === "local-plane-retained" && this.dial.kind !== "local")
     ) {
-      this.goTerminalFatal(details);
+      this.goTerminalFatal(details, null);
       return;
     }
     if (outcome === "local-plane-retained") {
@@ -7634,7 +7726,7 @@ export class RemoteSession<
         this.noProgressUnauthorizedReconnects >=
         MAX_NO_PROGRESS_UNAUTHORIZED_RECONNECTS
       ) {
-        this.goTerminalFatal(details);
+        this.goTerminalFatal(details, null);
         return;
       }
       const retryInMs = this.scheduleReconnectForFailedGeneration(
@@ -7702,7 +7794,7 @@ export class RemoteSession<
         this.noProgressUnauthorizedReconnects >=
         MAX_NO_PROGRESS_UNAUTHORIZED_RECONNECTS
       ) {
-        this.goTerminalFatal(details);
+        this.goTerminalFatal(details, null);
         return;
       }
     } else {
@@ -7894,14 +7986,19 @@ export class RemoteSession<
     }
   }
 
-  private goTerminalFatal(details: FatalErrorDetails): void {
+  private goTerminalFatal(
+    details: FatalErrorDetails,
+    signInVerdict: StreamSignInVerdict | null,
+  ): void {
     if (this.phase === "closed") {
       return;
     }
     // One-shot, not throttled: terminal means the loop is OVER, so the
-    // absence of further retry lines must not read as recovery.
+    // absence of further retry lines must not read as recovery. The reason
+    // is the other end's text: it reaches the person through the errors
+    // below, and this line gives only its length.
     console.warn(
-      `[remote-session] remote session (host ${this.options.hostId}) closed terminally: ${details.code}: ${details.reason}`,
+      `[remote-session] remote session (host ${this.options.hostId}) closed terminally: code=${remoteCodeForLog(details.code)} reasonChars=${details.reason.length}`,
     );
     this.terminalFatalDetails = details;
     this.phase = "closed";
@@ -7916,7 +8013,13 @@ export class RemoteSession<
     this.teardownConnection("session-fatal", false);
     for (const stream of this.subscriptions.values()) {
       this.traffic?.end(stream.streamId, true);
-      stream.goFatal(details);
+      if (signInVerdict === null) stream.goFatal(details);
+      else
+        stream.notifyStatus(
+          "closed",
+          { kind: "fatalError", details, signInVerdict },
+          null,
+        );
     }
     this.subscriptions.clear();
     this.rejectAllPendingUnary(
@@ -8548,17 +8651,42 @@ export class RemoteSession<
     return () => counter.next++;
   }
 
-  /** Writes `frame`, reporting the bytes it hands the socket. */
+  /**
+   * Writes `frame`, reporting the bytes it hands the socket, and that the
+   * socket took them. A frame that ends a stream or the connection instead
+   * tells nobody inside the call that sent it.
+   */
   private async writeFrame(
     generation: number,
     frame: EncodeMuxFrameInput,
     reportSent: (bytes: number) => void,
+    reportWritten: () => void,
   ): Promise<void> {
     if (!this.isCurrent(generation)) {
       return;
     }
     const connection = this.connection;
     if (connection === null) {
+      return;
+    }
+    const stream =
+      frame.type === MuxFrameType.SUBSCRIBE
+        ? this.subscriptions.get(frame.streamId)
+        : undefined;
+    const declaration =
+      stream?.declarationStillAuthorized === undefined
+        ? null
+        : { streamId: frame.streamId, stream };
+    if (
+      declaration !== null &&
+      !this.stateDeclarationIsAuthorized(declaration)
+    ) {
+      await Promise.resolve();
+      this.refuseUnwritableStateDeclaration(
+        generation,
+        declaration,
+        frame.seq !== 0,
+      );
       return;
     }
     // Taken here: once written, a frame is resent only from the ledger, whose
@@ -8581,6 +8709,7 @@ export class RemoteSession<
           this.discardLocalControl(connection, frame);
           return;
         }
+        await Promise.resolve();
         this.dropUnwritableCredential(generation);
         return;
       }
@@ -8605,7 +8734,11 @@ export class RemoteSession<
     // The bytes about to be sealed are appended before the seal, in pull order:
     // the scheduler runs one write at a time, so ring order is wire order, and
     // a write that fails below leaves the frame in the gap rather than nowhere.
-    connection.ledger.append(plaintext);
+    const index = connection.ledger.append(plaintext);
+    if (index !== null && declaration !== null)
+      connection.stateDeclarationWrites.set(index, declaration);
+    if (connection.stateDeclarationWrites.size > 0)
+      this.pruneStateDeclarationWrites(connection);
     if (pending !== undefined && !pending.sealed) {
       pending.detachAbort();
       pending.sealed = true;
@@ -8620,6 +8753,8 @@ export class RemoteSession<
         ? this.outboundSeq.get(frame.streamId)
         : undefined,
       null,
+      declaration,
+      reportWritten,
     );
   }
 
@@ -8651,6 +8786,8 @@ export class RemoteSession<
         reportSent,
         undefined,
         { exchange, replacesIndex: null },
+        connection.stateDeclarationWrites.get(index) ?? null,
+        null,
       );
       return;
     }
@@ -8675,6 +8812,8 @@ export class RemoteSession<
       reportSent,
       undefined,
       { exchange, replacesIndex: rewritten ? index : null },
+      null,
+      null,
     );
   }
 
@@ -8746,6 +8885,49 @@ export class RemoteSession<
       "the session's credential can no longer be written",
       "not-host-evidence",
     );
+  }
+
+  private pruneStateDeclarationWrites(connection: ActiveConnection): void {
+    for (const index of connection.stateDeclarationWrites.keys()) {
+      if (connection.ledger.retains(index)) break;
+      connection.stateDeclarationWrites.delete(index);
+    }
+  }
+
+  private stateDeclarationIsAuthorized(
+    declaration: GuardedStateDeclaration,
+  ): boolean {
+    return (
+      this.subscriptions.get(declaration.streamId) === declaration.stream &&
+      declaration.stream.declarationStillAuthorized?.() === true
+    );
+  }
+
+  private refuseUnwritableStateDeclaration(
+    generation: number,
+    declaration: GuardedStateDeclaration,
+    retireCarrier: boolean,
+  ): void {
+    const current =
+      this.subscriptions.get(declaration.streamId) === declaration.stream;
+    if (current) this.detachStream(declaration.streamId);
+    // An unconfirmed declaration in the resume gap needs a fresh status
+    // proof. The gap must drain before status can continue, so abandon the
+    // carrier rather than replay the declaration using a held proof.
+    if (retireCarrier) {
+      this.handleConnectionLost(
+        generation,
+        "state selection changed before its subscription was written",
+        "not-host-evidence",
+      );
+    }
+    if (current) {
+      try {
+        declaration.stream.goFatal(stateStreamNeedsSelection());
+      } catch (error) {
+        console.error("[remote-session] stream close listener threw", error);
+      }
+    }
   }
 
   private discardLocalControl(
@@ -8838,6 +9020,8 @@ export class RemoteSession<
     reportSent: (bytes: number) => void,
     localSequence: { next: number } | undefined,
     resume: { exchange: ResumeExchange; replacesIndex: number | null } | null,
+    declaration: GuardedStateDeclaration | null,
+    reportWritten: (() => void) | null,
   ): Promise<void> {
     const exchange = resume?.exchange ?? null;
     const replacesIndex = resume?.replacesIndex ?? null;
@@ -8851,14 +9035,17 @@ export class RemoteSession<
       this.isLegCurrent(connection, leg) &&
       !connection.channelRetired &&
       (exchange === null || connection.resumeExchange === exchange);
-    let sealed: Uint8Array;
-    try {
-      sealed = await connection.channel.encrypt(muxFrame);
-    } catch (cause) {
-      if (!current()) {
-        return;
+    const inSendersStep = this.writesInSendersStep(connection, muxFrame);
+    let sealed = muxFrame;
+    if (!inSendersStep) {
+      try {
+        sealed = await connection.channel.encrypt(muxFrame);
+      } catch (cause) {
+        if (!current()) {
+          return;
+        }
+        throw cause;
       }
-      throw cause;
     }
     if (!current()) {
       return;
@@ -8923,6 +9110,13 @@ export class RemoteSession<
       return;
     }
     if (!current()) return;
+    if (
+      declaration !== null &&
+      !this.stateDeclarationIsAuthorized(declaration)
+    ) {
+      this.refuseUnwritableStateDeclaration(generation, declaration, true);
+      return;
+    }
     // A rewrite reaches the ledger only as it is sent; one that would evict a
     // retained frame to fit is not sent, and its entry stands.
     if (
@@ -8959,10 +9153,37 @@ export class RemoteSession<
       this.noteInboundCreditSent();
     }
     if (!connection.socket.sendData(sealed)) {
+      if (inSendersStep) {
+        // Losing the leg ends streams, and their listeners may not run inside
+        // the call that is still sending on one of them.
+        await Promise.resolve();
+        if (!current()) return;
+      }
       this.handleLegLost(generation, "write-failed", "host-transport-plane");
       return;
     }
     provision?.done(true);
+    reportWritten?.();
+  }
+
+  /**
+   * Whether `muxFrame` reaches the socket before its sender's call returns.
+   * Nothing is sealed on the way to this computer, and awaiting a seal that
+   * does nothing would put a person's message, or the question a chat opens
+   * with, behind every drawing the same key press has queued. Only for a frame
+   * of a stream or a request, on a connection that may still write: any other
+   * outcome ends or drains the connection, which must not happen inside the
+   * sender's call.
+   */
+  private writesInSendersStep(
+    connection: ActiveConnection,
+    muxFrame: Uint8Array,
+  ): boolean {
+    return (
+      this.dial.kind === "local" &&
+      SENDERS_STEP_FRAMES.has(muxFrame[1]) &&
+      this.localWriteGuards.get(connection)?.mayContinue() === true
+    );
   }
 
   private nextSeq(streamId: number): number {
@@ -9945,6 +10166,30 @@ function attachGrantExpiresAt(grant: AttachGrant, requestedAt: number): number {
 }
 
 /**
+ * A close reason as the log carries it: named when this client wrote it. One
+ * the other end sent can be any text, so it reads `other` with its length.
+ */
+function closeReasonForLog(reason: string): string {
+  if (reason === "") return "";
+  return RELAY_CLIENT_CLOSE_REASONS.has(reason)
+    ? ` reason=${reason}`
+    : ` reason=other reasonChars=${reason.length}`;
+}
+
+/** A relay kill reason that costs the connection, or `other` for one this build does not know. */
+function relayKillReasonForCause(reason: RelayKillReason): string {
+  switch (reason) {
+    case "reauth_timeout":
+    case "host_gone":
+    case "policy_violation":
+    case "session_reset":
+      return reason;
+    default:
+      return "other";
+  }
+}
+
+/**
  * A `DialFailureLog` cause for a relay-socket close. The browser WebSocket
  * strips the discriminating fault: a DNS failure (the outage this logging was
  * written for was a relay hostname with NO DNS record), a refused/blocked
@@ -9958,8 +10203,7 @@ function describeSocketClose(
   phase: SessionPhase,
   info: { readonly code: number; readonly reason: string },
 ): string {
-  const reason = info.reason === "" ? "" : ` reason=${info.reason}`;
-  const base = `the relay socket closed (code=${info.code}${reason})`;
+  const base = `the relay socket closed (code=${info.code}${closeReasonForLog(info.reason)})`;
   if (phase === "connecting") {
     return `${base} before attach_ack - a DNS failure, a refused/blocked connection, and a relay-rejected upgrade (bad or wrong-environment grant) all look exactly like this`;
   }

@@ -100,6 +100,8 @@ import {
   toolCallCompletedEventSchemaPreConnectorProposal,
   toolCallCompletedEventSchemaPreNextSteps,
   toolCallCompletedEventSchemaPreSkillChange,
+  toolCallCompletedEventSchemaPreTriggerProposal,
+  toolCallCompletedEventSchemaPreDeferredTriggerProposal,
   toolCallCompletedEventSchemaPreRemoteShell,
   toolCallCompletedEventSchemaPreQuotedPerson,
   toolCallCompletedEventSchemaPrePersonReaction,
@@ -152,6 +154,9 @@ export {
   openMessageSchemaPreConnectorProposal,
   openMessageSchemaPreNextSteps,
   openMessageSchemaPreSkillChange,
+  openMessageSchemaPreTriggerProposal,
+  openMessageSchemaPreDeferredTriggerProposal,
+  openMessageSchemaPreCodexGoal,
   openMessageSchemaPreRemoteShell,
   openMessageSchemaPreQuotedPerson,
   openMessageSchemaPreRequest,
@@ -415,7 +420,9 @@ function openRuntimeEvents<
     | typeof toolCallCompletedEventSchemaPreExternalReply
     | typeof toolCallCompletedEventSchemaPreConnectorProposal
     | typeof toolCallCompletedEventSchemaPreNextSteps
-    | typeof toolCallCompletedEventSchemaPreSkillChange,
+    | typeof toolCallCompletedEventSchemaPreSkillChange
+    | typeof toolCallCompletedEventSchemaPreTriggerProposal
+    | typeof toolCallCompletedEventSchemaPreDeferredTriggerProposal,
 >(toolCallCompleted: T) {
   return [
     textDeltaEventSchema,
@@ -529,6 +536,21 @@ export const openRuntimeEventSchemaPreNextSteps = lazySchema(() =>
 export const openRuntimeEventSchemaPreSkillChange = lazySchema(() =>
   z.discriminatedUnion("type", [
     ...openRuntimeEvents(toolCallCompletedEventSchemaPreSkillChange),
+    requestStampedEventSchema,
+  ]),
+);
+/** Frozen for chat.subscribe 1.61. */
+export const openRuntimeEventSchemaPreTriggerProposal = lazySchema(() =>
+  z.discriminatedUnion("type", [
+    ...openRuntimeEvents(toolCallCompletedEventSchemaPreTriggerProposal),
+    requestStampedEventSchema,
+  ]),
+);
+export const openRuntimeEventSchemaPreDeferredTriggerProposal = lazySchema(() =>
+  z.discriminatedUnion("type", [
+    ...openRuntimeEvents(
+      toolCallCompletedEventSchemaPreDeferredTriggerProposal,
+    ),
     requestStampedEventSchema,
   ]),
 );

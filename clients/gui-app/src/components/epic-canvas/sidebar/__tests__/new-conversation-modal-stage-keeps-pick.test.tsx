@@ -23,6 +23,7 @@ import type { ComposerPromptEditorHandle } from "@/components/chat/composer/comp
 import type { SandboxStagingSurface } from "@/components/composer/use-sandbox-staging";
 import { createComposerEditorIncarnation } from "@/lib/composer/composer-editor-incarnation";
 import type { ComposerToolbarStore } from "@/stores/composer/composer-toolbar-store";
+import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 
 // What the host can run: the person's Codex pick is not among it, so Claude
 // is shown.
@@ -43,6 +44,13 @@ const host = vi.hoisted(() => ({
   traycerHostModels: [{ slug: "traycer-default", label: "traycer-default" }],
   accountSpecificModels: false,
   workModelsLimited: false,
+  /** The computer the dialog is on. */
+  placementHostId: "host-a",
+  /** The task's bots. */
+  chats: {
+    byId: {},
+    allIds: [] as string[],
+  },
   createChat: vi.fn((_input: unknown): Promise<unknown> => Promise.resolve({})),
   providers: undefined as
     | ReadonlyArray<{
@@ -257,14 +265,14 @@ vi.mock("@/components/home/composer/composer-body", () => ({
 }));
 
 const stubHostClient = {
-  getActiveHostId: () => "host-a",
+  getActiveHostId: () => host.placementHostId,
   getRequestContext: () => null,
   getRequestContextUserId: () => null,
 };
 vi.mock("@/hooks/host/use-composer-placement", () => ({
   useEpicConversationPlacement: () => {
     const target = {
-      resolvedHostId: "host-a",
+      resolvedHostId: host.placementHostId,
       client: stubHostClient,
       hostLabel: "Studio Mac",
       isPinned: false,
@@ -275,7 +283,7 @@ vi.mock("@/hooks/host/use-composer-placement", () => ({
         selection: null,
         honoredSelection: null,
         setSelection: () => undefined,
-        resolvedHostId: "host-a",
+        resolvedHostId: host.placementHostId,
         isPinned: false,
         latchOnFirstUse: () => undefined,
       },
@@ -283,11 +291,11 @@ vi.mock("@/hooks/host/use-composer-placement", () => ({
       submitTarget: target,
       hostLabelFor: () => "Studio Mac",
       followsEffective: true,
+      nothingCanTake: false,
+      ownerPending: false,
+      thisComputerAllowed: true,
     };
   },
-}));
-vi.mock("@/hooks/sandboxes/use-sandbox-agent-gate", () => ({
-  useSandboxAgentGate: () => ({ blocked: false, hint: null, notice: null }),
 }));
 vi.mock("@/components/composer/use-staged-sandbox-send", () => ({
   useStagedSandboxSend: () => ({ intercept: () => false, line: null }),
@@ -339,17 +347,23 @@ vi.mock("@/components/settings/host-scope/use-host-options", async () => {
   });
   return { useHostOptions: () => options };
 });
-vi.mock("@/hooks/worktree/use-latest-conversation-workspace-seed", () => ({
-  useLatestConversationWorkspaceSeed: () => ({ seed: null, pending: false }),
-  latestCreatedConversationOwner: () => null,
-}));
+vi.mock(
+  "@/hooks/worktree/use-latest-conversation-workspace-seed",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@/hooks/worktree/use-latest-conversation-workspace-seed")
+    >()),
+    useLatestConversationWorkspaceSeed: () => ({ seed: null, pending: false }),
+  }),
+);
 vi.mock("@/hooks/worktree/use-owner-workspace-inheritance-seed", () => ({
   useOwnerWorkspaceInheritanceSeed: () => ({ seed: null }),
 }));
 vi.mock("@/hooks/use-epic-store", () => ({
-  useEpicStore: () => ({
-    chats: { byId: {}, allIds: [] },
-  }),
+  useEpicStore: (
+    select: (state: { readonly chats: typeof host.chats }) => unknown,
+  ) => select({ chats: host.chats }),
+  useMaybeEpicStore: (_selector: unknown, fallback: unknown) => fallback,
 }));
 vi.mock("@/providers/use-runner-host", () => ({
   useRunnerHost: () => ({
@@ -422,7 +436,6 @@ vi.mock(
 );
 vi.mock("@/lib/attachments/use-attachment-blob-src", () => ({
   useEpicImageFetcher: () => vi.fn(),
-  useEpicAttachmentBytesPresence: () => null,
 }));
 vi.mock("@/stores/epics/canvas/store", () => ({
   useEpicCanvasStore: {
@@ -524,6 +537,7 @@ function Harness() {
               parentId={null}
               hostId={null}
               dismissPickerRef={dismissPickerRef}
+              inTile={false}
               onSubmitted={vi.fn()}
             />
           </NewConversationTransientContext.Provider>
@@ -599,11 +613,22 @@ beforeEach(() => {
   ];
   host.accountSpecificModels = false;
   host.workModelsLimited = false;
+  host.placementHostId = "host-a";
+  host.chats = { byId: {}, allIds: [] };
   host.createChat.mockReset();
   host.providers = [];
   host.providersFetchStatus = "idle";
   useStagedSandboxStore.setState({ bySurface: {} });
   usePendingSandboxSendStore.setState({ sends: {} });
+  useAuthStore.setState({
+    status: "signed-in",
+    contextMetadata: { userId: "user-a", username: "user-a" },
+    profile: {
+      userId: "user-a",
+      userName: "user-a",
+      email: "user-a@example.com",
+    },
+  });
   useComposerHarnessMemoryStore.getState().resetForTests();
   useNewConversationModalStore.getState().resetForTests();
   useNewConversationModalStore.getState().setContent(EPIC_ID, DIRTY_CONTENT);
@@ -1418,3 +1443,95 @@ function terminalEcho(draftId: string, revision: number): DraftDocument {
     },
   };
 }
+
+describe("a new-conversation modal on a computer with no last used agent", () => {
+  const CLAUDE_RUN: ChatRunSettings = {
+    ...PICK,
+    harnessId: "claude",
+    model: "sonnet-5.5",
+  };
+
+  beforeEach(() => {
+    host.harnesses = {
+      harnesses: [
+        { id: "claude", available: true },
+        { id: "codex", available: true },
+      ],
+    };
+    useComposerRunSettingsStore.getState().resetForTests();
+    // Nothing picked in the dialog: it shows what it is seeded with.
+    useNewConversationModalStore.getState().resetForTests();
+  });
+
+  function latestBotUsed(settings: ChatRunSettings): void {
+    host.chats = {
+      byId: { "bot-latest": chatProjection("bot-latest", { settings }) },
+      allIds: ["bot-latest"],
+    };
+  }
+
+  function shownAgent() {
+    const { harnessId, modelSlug } = toolbar().getState().selection;
+    return { harnessId, modelSlug };
+  }
+
+  it.each([{ oldRecord: false }, { oldRecord: true }])(
+    "keeps the agent it showed when it moves there, not the latest bot's (old record: $oldRecord)",
+    ({ oldRecord }) => {
+      useComposerRunSettingsStore
+        .getState()
+        .setEpicRunSettings(EPIC_ID, "host-a", CLAUDE_RUN, 1);
+      if (oldRecord) {
+        useComposerRunSettingsStore.setState({
+          legacyEpicRunSettingsByEpicId: {
+            [EPIC_ID]: { settings: PICK, updatedAt: 1 },
+          },
+        });
+      }
+      latestBotUsed(PICK);
+      const view = renderModal();
+      expect(shownAgent()).toEqual({
+        harnessId: "claude",
+        modelSlug: "sonnet-5.5",
+      });
+
+      host.placementHostId = "host-b";
+      view.rerender(<Harness />);
+
+      expect(toolbar().getState().catalog.hostId).toBe("host-b");
+      expect(shownAgent()).toEqual({
+        harnessId: "claude",
+        modelSlug: "sonnet-5.5",
+      });
+    },
+  );
+
+  it("shows the latest bot's agent when it opens there, and keeps it when a newer bot is added", () => {
+    latestBotUsed(CLAUDE_RUN);
+    host.placementHostId = "host-b";
+
+    const view = renderModal();
+
+    expect(shownAgent()).toEqual({
+      harnessId: "claude",
+      modelSlug: "sonnet-5.5",
+    });
+
+    host.chats = {
+      byId: {
+        ...host.chats.byId,
+        "bot-newer": chatProjection("bot-newer", {
+          createdAt: 1,
+          settings: PICK,
+        }),
+      },
+      allIds: ["bot-latest", "bot-newer"],
+    };
+    view.rerender(<Harness />);
+
+    expect(shownAgent()).toEqual({
+      harnessId: "claude",
+      modelSlug: "sonnet-5.5",
+    });
+  });
+});

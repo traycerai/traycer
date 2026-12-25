@@ -8,6 +8,7 @@ import { SoundtrackPlaybackControls } from "@/components/soundtrack/soundtrack-p
 import { PromotableModalFrame } from "@/components/layout/dialogs/promotable-modal-frame";
 import "@/components/home/home-touch-targets.css";
 import {
+  useSystemModalPromotion,
   useSystemTabModalController,
   useSystemTabModalRefreshGuard,
   useSystemPageBecomesModal,
@@ -25,10 +26,15 @@ import { isHistoryPath } from "@/lib/history-search";
 import {
   overlayConsumesEscape,
   overlayMeta,
+  overlayPromotion,
   renderOverlayBody,
 } from "@/stores/tabs/system-overlay-registry";
 import { LEADER_SCOPE_SETTINGS } from "@/lib/keybindings/leader-scope";
 import { useThemeLibraryStore } from "@/stores/settings/theme-library-store";
+import {
+  historyRightActionsKey,
+  useMobileHeaderStore,
+} from "@/stores/layout/mobile-header-store";
 import { useTabsStore } from "@/stores/tabs/store";
 import { useRulesEditLifetime } from "@/components/settings/panels/permissions/rules-edit-store";
 
@@ -38,12 +44,14 @@ import { useRulesEditLifetime } from "@/components/settings/panels/permissions/r
  * hook, drives a single `<Dialog>`, and renders the kind-specific
  * content. Mounted in `__root.tsx` next to `<DesktopDialogHost />`.
  *
- * The modal adds a thin title bar with Close and the centered floating
- * frame around the kind's body. On a wide window Settings and History are
- * only ever this modal.
+ * The modal adds a thin title bar (Close, and "Open as tab") and
+ * the centered floating frame around the kind's body. On a wide window
+ * Settings and History open as this modal unless the person moved one into
+ * a tab, which then stands in for it (`systemTabHeldAsTab`).
  */
 export function SystemTabModalHost(): ReactNode {
   const modal = useSystemTabModalController();
+  const promoteToTab = useSystemModalPromotion(modal.active);
   useSystemTabModalRefreshGuard();
   // Mounted on Settings' routed page too, which the readiness gate lets
   // through while it holds the rest of the app: Settings and History become
@@ -61,12 +69,19 @@ export function SystemTabModalHost(): ReactNode {
   // running app, and History needs a host the gate is still waiting for. It
   // shows once the gate opens. Nor is one drawn over a Settings or History
   // page on a wide window: that page is about to become its own modal
-  // (`useSystemPageBecomesModal`), which replaces the flag.
+  // (`useSystemPageBecomesModal`), which replaces the flag. A tab the person
+  // opened from the modal is no such page.
   const isMobile = useIsMobileViewport();
+  const settingsHeldAsTab = useTabsStore(
+    (state) => state.systemTabs.settings?.openedAsTab === true,
+  );
+  const historyHeldAsTab = useTabsStore(
+    (state) => state.systemTabs.history?.openedAsTab === true,
+  );
   const onSystemPage = useRouterState({
     select: (state) =>
-      isSettingsPath(state.location.pathname) ||
-      isHistoryPath(state.location.pathname),
+      (isSettingsPath(state.location.pathname) && !settingsHeldAsTab) ||
+      (isHistoryPath(state.location.pathname) && !historyHeldAsTab),
   });
   const shown = gateOpen && (isMobile || !onSystemPage) ? modal.active : null;
   const open = shown !== null;
@@ -107,6 +122,7 @@ export function SystemTabModalHost(): ReactNode {
           active={shown}
           editingTheme={editingTheme}
           onClose={modal.close}
+          onPromote={promoteToTab}
         />
       )}
     </DialogPrimitive.Root>
@@ -134,14 +150,20 @@ export interface SystemTabModalSurfaceProps {
   readonly active: SystemModalActive;
   readonly editingTheme: boolean;
   readonly onClose: () => void;
+  /**
+   * Moves the open modal into its tab; `onRejected` runs when the tab
+   * navigation refuses it. `null` draws no "Open as tab".
+   */
+  readonly onPromote: ((onRejected: () => void) => void) | null;
 }
 
 export function SystemTabModalSurface(
   props: SystemTabModalSurfaceProps,
 ): ReactNode {
-  const { active, editingTheme, onClose } = props;
+  const { active, editingTheme, onClose, onPromote } = props;
   const meta = useMemo(() => overlayMeta(active), [active]);
   const Icon = meta.Icon;
+  const promotion = overlayPromotion(active);
   return (
     <PromotableModalFrame
       icon={<Icon className="size-4 text-muted-foreground" />}
@@ -162,7 +184,25 @@ export function SystemTabModalSurface(
       headerActions={
         active.kind === "settings" ? (
           <SoundtrackPlaybackControls placement="settings-modal" />
-        ) : null
+        ) : (
+          <HistoryModalHeaderActions />
+        )
+      }
+      promote={
+        promotion === null || onPromote === null
+          ? null
+          : {
+              ariaLabel: `Open ${meta.label} as a tab`,
+              testId: `system-tab-modal-promote-${active.kind}`,
+              // The body gets its say while it is still mounted: promotion
+              // unmounts it, and the tab's body mounts only afterwards. A
+              // refused promotion leaves the modal open with no tab to take
+              // what was handed over, so the body takes it back.
+              onPromote: () => {
+                promotion.prepare();
+                onPromote(promotion.abandon);
+              },
+            }
       }
       closeTestId={`system-tab-modal-close-${active.kind}`}
       onClose={onClose}
@@ -175,6 +215,13 @@ export function SystemTabModalSurface(
     >
       <SystemTabModalBody active={active} onClose={onClose} />
     </PromotableModalFrame>
+  );
+}
+
+/** What History puts in this header in a window as narrow as a phone. */
+function HistoryModalHeaderActions(): ReactNode {
+  return useMobileHeaderStore((state) =>
+    state.rightActionEntries.get(historyRightActionsKey("modal")),
   );
 }
 

@@ -1,4 +1,4 @@
-import type { ChatRecordSummaryV112 } from "@traycer/protocol/host/epic/chat-records";
+import type { ChatRecordSummaryV116 } from "@traycer/protocol/host/epic/chat-records";
 import { hostQueryKeys } from "@/lib/query-keys";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { invalidateScopedChatListStamp } from "@/stores/epics/open-epic/scoped-chat-records";
@@ -163,7 +163,7 @@ function mountSeeded(ids: readonly string[], held: Membership): PreviewHost {
 }
 
 /** The task's session holds `row`, as a read by ID or a record stream delivers it. */
-async function holdRecord(row: ChatRecordSummaryV112): Promise<void> {
+async function holdRecord(row: ChatRecordSummaryV116): Promise<void> {
   const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
   if (handle === null) throw new Error(`${EPIC_ID} is not warm`);
   act(() => {
@@ -458,18 +458,20 @@ describe("the viewer, the record stream and the viewport", () => {
     });
 
     act(() => {
-      handle.store.getState().applyChatRecordDelta({
-        kind: "upsert",
-        epicId: EPIC_ID,
-        record: {
-          ...row,
-          head: {
-            headSha256: "a".repeat(64),
-            throughRecordSeq: 7,
-            publishedAt: 9_000,
+      handle.store.getState().applyChatRecordDeltas([
+        {
+          kind: "upsert",
+          epicId: EPIC_ID,
+          record: {
+            ...row,
+            head: {
+              headSha256: "a".repeat(64),
+              throughRecordSeq: 7,
+              publishedAt: 9_000,
+            },
           },
         },
-      });
+      ]);
     });
     await screen.findByText("Other live bot");
     await drawnAndIdle(host);
@@ -638,11 +640,13 @@ describe("a gap in the record stream and a thread that moves", () => {
     });
 
     act(() => {
-      handle.store.getState().applyChatRecordDelta({
-        kind: "upsert",
-        epicId: EPIC_ID,
-        record: { ...row, head: null },
-      });
+      handle.store.getState().applyChatRecordDeltas([
+        {
+          kind: "upsert",
+          epicId: EPIC_ID,
+          record: { ...row, head: null },
+        },
+      ]);
     });
     await waitFor(() => {
       const later = host.requests.slice(asked);
@@ -696,11 +700,13 @@ describe("a reply that was outrun, and a Retry pressed from the keyboard", () =>
     held.b00 = held.b00.filter((thread) => thread.chatId !== "b00-t0");
 
     act(() => {
-      handle.store.getState().applyChatRecordDelta({
-        kind: "upsert",
-        epicId: EPIC_ID,
-        record: { ...row, head: null },
-      });
+      handle.store.getState().applyChatRecordDeltas([
+        {
+          kind: "upsert",
+          epicId: EPIC_ID,
+          record: { ...row, head: null },
+        },
+      ]);
     });
     // The replacement must start while the stale first reply is still held.
     await waitFor(() => {

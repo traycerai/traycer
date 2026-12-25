@@ -1,4 +1,5 @@
-import { app } from "electron";
+import { app, dialog } from "electron";
+import type { HostListItem } from "@traycer/protocol/host/host-status";
 import { join } from "node:path";
 import { z } from "zod";
 import { describeLogError, log } from "../app/logger";
@@ -6,6 +7,8 @@ import { createJsonFileStore } from "../app/json-file-store";
 import {
   installHostKeyPinStore,
   canonicalHostStaticKey,
+  heldHostPqKey,
+  hostVerificationCode,
   sameHostStaticKey,
   type HostKeyPinMismatchError,
   type HostKeyPinStore,
@@ -62,6 +65,21 @@ function parsePayload(value: unknown): Payload {
   return payloadSchema.parse(value);
 }
 
+type Review = {
+  readonly hostId: string;
+  readonly code: string;
+  readonly isCurrent: () => boolean;
+  readonly readHost: () => Promise<HostListItem | null>;
+};
+
+let review: ((request: Review) => Promise<boolean>) | null = null;
+
+export async function verifyDesktopHostKey(request: Review): Promise<boolean> {
+  if (review === null || !/^[A-F0-9]{8}(-[A-F0-9]{8}){7}$/.test(request.code))
+    return false;
+  return review(request);
+}
+
 export function installDesktopHostKeyPins(): void {
   const filePath = join(app.getPath("userData"), STORE_FILE_NAME);
   const file = createJsonFileStore<Payload>(filePath, FALLBACK, parsePayload);
@@ -71,6 +89,9 @@ export function installDesktopHostKeyPins(): void {
   // an empty map, and the second's write clobber the first's first-sight pin.
   let pins: Promise<Payload> | null = null;
   const pendingStaticPins = new Map<string, Promise<string>>();
+  // A failed strict save may have renamed an approved replacement. Only that
+  // exact pair can complete without another confirmation, after directory sync.
+  const pendingReplacements = new Map<string, string>();
   let writes: Promise<void> = Promise.resolve();
   let pendingWrites = 0;
   let writeEpoch = 0;
@@ -136,6 +157,24 @@ export function installDesktopHostKeyPins(): void {
         sameHostStaticKey(hostId, durable.publicKey, publicKey)
         ? durable.pqPublicKey
         : null;
+    },
+    async readAllPq() {
+      const readEpoch = writeEpoch;
+      if (pendingWrites > 0) throw new Error("host key persistence pending");
+      // As in `readPq`, a renamed file counts once its directory is synced.
+      await file.syncPendingStrict();
+      const { pqPins } = await file.loadStrict();
+      if (pqPins === null) throw new Error("remembered host keys are invalid");
+      return {
+        isCurrent: () => pendingWrites === 0 && writeEpoch === readEpoch,
+        pqKeyFor: (hostId, publicKey) => {
+          const entry = pqPins[hostId];
+          return entry !== undefined &&
+            sameHostStaticKey(hostId, entry.publicKey, publicKey)
+            ? entry.pqPublicKey
+            : null;
+        },
+      };
     },
     async pin(hostId, publicKey) {
       const current = await loaded();
@@ -216,6 +255,108 @@ export function installDesktopHostKeyPins(): void {
     },
   };
 
+  // The renderer cannot select a key to install. Require independent comparison
+  // in a native prompt, then re-check both the directory and the incumbent.
+  review = async ({ hostId, code, isCurrent, readHost }) => {
+    const current = await loaded();
+    const incumbent = current.pins[hostId];
+    if (typeof incumbent !== "string" || !isCurrent()) return false;
+    const matchingHost = async (): Promise<HostListItem | null> => {
+      const host = await readHost();
+      if (
+        !isCurrent() ||
+        host === null ||
+        host.hostId !== hostId ||
+        hostVerificationCode(
+          hostId,
+          host.publicKey,
+          host.pqPublicKey ?? null,
+        ) !== code
+      )
+        return null;
+      return host;
+    };
+    const offered = await matchingHost();
+    if (offered === null) return false;
+    if (pendingReplacements.has(hostId)) {
+      const recovered = await serialize(async () => {
+        await file.syncPendingStrict();
+        const disk = await file.loadStrict();
+        const key = disk.pins[hostId];
+        const pq = disk.pqPins?.[hostId];
+        if (!isCurrent() || current.pins[hostId] !== incumbent) return false;
+        if (
+          key === undefined ||
+          disk.pqPins === null ||
+          (pq !== undefined && pq.publicKey !== key)
+        )
+          return false;
+        const savedCode = hostVerificationCode(
+          hostId,
+          key,
+          pq?.pqPublicKey ?? null,
+        );
+        // A later first-sight pin can already have published the approved
+        // pair in memory. Check the pair before testing for an unchanged key.
+        if (savedCode !== pendingReplacements.get(hostId)) {
+          if (key !== incumbent) return false;
+          pendingReplacements.delete(hostId);
+          return null;
+        }
+        current.pins[hostId] = key;
+        current.pqPins = disk.pqPins;
+        pendingReplacements.delete(hostId);
+        return savedCode === code;
+      });
+      if (recovered !== null) return recovered;
+    }
+    if (sameHostStaticKey(hostId, incumbent, offered.publicKey)) return false;
+    const answer = await dialog.showMessageBox({
+      type: "warning",
+      buttons: ["Cancel", "Trust verified key"],
+      defaultId: 0,
+      cancelId: 0,
+      message: "Trust this computer’s new key?",
+      detail: `Compare this code with the one shown by traycer host status on the other computer. Only continue if every group matches and you expected the key to change.\n\n${code}`,
+    });
+    if (answer.response !== 1 || !isCurrent()) return false;
+    const host = await matchingHost();
+    if (host === null) return false;
+    return serialize(async () => {
+      const disk = await file.loadStrict();
+      const oldPq = disk.pqPins?.[hostId];
+      if (
+        !isCurrent() ||
+        disk.pqPins === null ||
+        current.pins[hostId] !== incumbent ||
+        disk.pins[hostId] !== incumbent ||
+        (oldPq !== undefined &&
+          !sameHostStaticKey(hostId, oldPq.publicKey, incumbent)) ||
+        (host.pqPublicKey == null &&
+          (oldPq !== undefined || heldHostPqKey(hostId, incumbent) !== null))
+      )
+        return false;
+      const publicKey = canonicalHostStaticKey(host.publicKey);
+      const next: Payload = {
+        pins: { ...disk.pins, [hostId]: publicKey },
+        pqPins: {
+          ...disk.pqPins,
+          ...(host.pqPublicKey == null
+            ? {}
+            : {
+                [hostId]: { publicKey, pqPublicKey: host.pqPublicKey },
+              }),
+        },
+      };
+      pendingReplacements.set(hostId, code);
+      await file.saveStrict(next);
+      pendingReplacements.delete(hostId);
+      current.pins[hostId] = publicKey;
+      current.pqPins = next.pqPins;
+      return true;
+    });
+  };
+
   installHostKeyPinStore({
     store,
     onPinWriteFailed: (hostId: string, cause: unknown) => {
@@ -225,9 +366,6 @@ export function installDesktopHostKeyPins(): void {
       });
     },
     onMismatch: (error: HostKeyPinMismatchError) => {
-      // The log is the record; the fan-out is the surfacing. There is no
-      // un-pin affordance to point at, so both carry the file path and the two
-      // keys - see `HostKeyPinMismatchError`.
       log.error("[host-key-pin] refusing a host whose key changed", {
         hostId: error.hostId,
         pinnedKey: error.pinnedKey,

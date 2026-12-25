@@ -27,6 +27,7 @@ import type { HostRuntimeBinding } from "@/providers/host-runtime-provider";
 import { RunnerHostContext } from "@/providers/runner-host-context";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import { hashAppQueryKey } from "@/lib/query/query-key-hash";
+import { WATCH_POOL_BASE_URL } from "./relay-factory-harness";
 
 export const USER_ID = "user-1";
 
@@ -39,7 +40,7 @@ export const FAKE_TIMERS = [
 ] as const;
 
 export class WatchRunnerHost extends MockRunnerHost {
-  override readonly poolBaseUrl = "wss://pool.test/v1/session";
+  override readonly poolBaseUrl = WATCH_POOL_BASE_URL;
 
   constructor() {
     super({
@@ -171,7 +172,11 @@ export async function mountRuntimeWindow(args: {
   );
   await vi.waitFor(() => {
     expect(useSelectionAuthorityStore.getState().attached).toBe(true);
-    expect(current?.directory.findById(args.awaitedHostId)).not.toBeNull();
+    // Matches the row rather than checking for null: until the binding's
+    // effects have run, `current` is null and this reads `undefined`.
+    expect(current?.directory.findById(args.awaitedHostId)).toMatchObject({
+      hostId: args.awaitedHostId,
+    });
   });
   return {
     unmount: () => {

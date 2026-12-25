@@ -4,6 +4,7 @@ import {
   type ReadingPlacement,
 } from "@/lib/layout/reading-density";
 import { cn } from "@/lib/utils";
+import type { TaskCounts } from "./count-ping";
 import type { SideTabRowVariant } from "./side-tab-row";
 
 /**
@@ -124,14 +125,59 @@ export const SIDE_STRIP_SLIDE_MS = 200;
 export const SIDE_STRIP_SLIDE_EASING = "cubic-bezier(0.23, 1, 0.32, 1)";
 export const SIDE_STRIP_ARRIVAL_GLOW_MS = 600;
 /**
- * The 16px icon box and its 8px gap that a nav row (Notifications, All tasks,
- * Home, New Task) keeps. A task row has no leading slot: its title starts on
+ * The 16px icon box and its 8px gap that a nav row (Home, New Task) keeps. A task row has no leading slot: its title starts on
  * the row's own padding.
  */
 export const SIDE_TAB_LEADING_CLASS = "size-4 me-2";
+/**
+ * A fixed row over the task list (Home, a Settings tab): its icon on the row's
+ * padding, where a task title starts, and its title after an 8px gap, in a
+ * task row's title tone, so the rows read as the list's own.
+ */
+export const SIDE_FIXED_ROW_ICON_CLASS = "size-4 me-2";
+export const SIDE_FIXED_ROW_TONE = { title: "normal", detail: null } as const;
 export const SIDE_TAB_TITLE_CLASS = "text-[0.8125rem] leading-4";
+/**
+ * The weight of a name a bot has sent the person an unread message under:
+ * a task's, a nested bot's or thread's in the strip, a bot's in the Bots panel.
+ */
+export const UNREAD_NAME_CLASS = "font-bold";
+/**
+ * The tone a read task name rests in, so the unread names stand out: halfway
+ * from the muted tone to the foreground, which keeps a read name at 4.5:1 or
+ * more on the list's ground wherever the foreground itself is.
+ * `side-strip-read-name-contrast.test.ts` holds its measured contrast in every
+ * preset.
+ */
+export const READ_NAME_TONE_CLASS =
+  "text-[color-mix(in_oklab,var(--muted-foreground)_50%,var(--foreground))]";
+/**
+ * A read task name at rest, which is at full strength while its row is under
+ * the pointer, held by a finger (`useTouchPress`), holds keyboard focus, or is
+ * the dragged copy.
+ */
+const READ_NAME_AT_REST_CLASS = cn(
+  READ_NAME_TONE_CLASS,
+  "group-hover/side-tab:text-foreground group-data-touch-pressed/side-tab:text-foreground group-focus-visible/side-tab:text-foreground group-has-[:focus-visible]/side-tab:text-foreground in-data-side-tab-drag-overlay:text-foreground",
+);
+
+/**
+ * A task row's name: bold while unread, in the row's own colour; read, at full
+ * strength on the selected row and muted at rest on every other.
+ */
+export function sideTabNameToneClass(
+  unread: boolean,
+  selected: boolean,
+): string | null {
+  if (unread) return UNREAD_NAME_CLASS;
+  return selected ? null : READ_NAME_AT_REST_CLASS;
+}
 export const SIDE_TAB_TRAILING_CLASS = "min-w-5 h-5";
-export const SIDE_TAB_ACTIVE_CLASS = "bg-foreground/8";
+/**
+ * The selected row. Twice the letter chip's own `bg-foreground/8`, so it reads
+ * where no sheet join fills it, which is always the case in the phone app.
+ */
+export const SIDE_TAB_ACTIVE_CLASS = "bg-foreground/16";
 export const SIDE_TAB_HOVER_CLASS = "hover:bg-foreground/5";
 /** A row whose hover card is open keeps its hover fill while the pointer is on the card. */
 export const SIDE_TAB_CARD_OPEN_CLASS = "bg-foreground/5";
@@ -192,10 +238,10 @@ export const SIDE_TAB_DROP_LINE_SEAT_CLASS: Readonly<
  */
 export const SIDE_TAB_TILE_CLASS = "h-11 w-10 rounded-xl flex-col gap-1";
 /** The collapsed tile's active and hover fills: the expanded row's own. */
-export const SIDE_TAB_TILE_ACTIVE_CLASS = "bg-foreground/8 text-foreground";
+export const SIDE_TAB_TILE_ACTIVE_CLASS = "bg-foreground/16 text-foreground";
 export const SIDE_TAB_TILE_HOVER_CLASS = "hover:bg-foreground/5";
 /** A state a meter pip, and a nested agent row's dot, can draw. */
-export type MeterPip = "turn" | "background" | "waiting" | "failed" | "unread";
+export type MeterPip = "turn" | "background" | "waiting" | "failed";
 /**
  * What each pip kind fills with. The strip's nested agent rows draw their dot
  * from it too, so a task's meter and its rows never say one state two ways.
@@ -205,8 +251,6 @@ export const PIP_FILL: Readonly<Record<MeterPip, string>> = {
   background: "ring-1 ring-inset ring-muted-foreground",
   waiting: "bg-warning",
   failed: "bg-destructive",
-  // The completed tone's green, verified >=3:1 on the strip's grounds.
-  unread: "bg-success-foreground",
 };
 /**
  * A task's nested agents in the Activity view (D9): a column under the task's
@@ -219,9 +263,8 @@ export const PIP_FILL: Readonly<Record<MeterPip, string>> = {
 export const STRIP_AGENT_GROUP_CLASS =
   "flex flex-col ms-2 border-s border-foreground/15 dark:border-border/70";
 /**
- * A task list section's factories, or its tasks: flush with the list's own
- * rows under the section's header, a step apart as the list spaces its
- * children.
+ * A task list section's rows: flush with the list's own rows under the
+ * section's header, a step apart as the list spaces its children.
  */
 export const TASK_LIST_SECTION_ROWS_CLASS = "flex flex-col gap-0.5";
 /**
@@ -256,16 +299,22 @@ export const STRIP_AGENT_TRAILING_CLASS = "shrink-0 tabular-nums";
 /** Nested rows fade in over 120ms with no height slide; reduced motion drops it. */
 export const STRIP_AGENT_FADE_IN_CLASS =
   "animate-in fade-in-0 duration-120 ease-out motion-reduce:animate-none";
+/** The counts of a row that is not a task's: none. */
+export const NO_TILE_COUNTS: TaskCounts = {
+  needsYou: null,
+  failed: null,
+};
 /**
- * The rail tile's badge: a 14px disc of the strip's ground holding a 12px
- * status glyph, at the tile's top-right, 1px above and 1px in.
+ * The rail tile's count pings: a column at its top-right, 4px above it and
+ * reaching 8px past its right edge, so a second ping sits beside the
+ * monogram rather than over it. `z-23`, above both the active tile's
+ * sheet-join bridge (`z-index: 21` in `index.css`), which they reach into
+ * past the tile's edge, and the tab colour's ring (`z-22`,
+ * {@link SIDE_TAB_TILE_ACCENT_RING_CLASS}), either of which would otherwise
+ * paint over them.
  */
-export const SIDE_TAB_RAIL_BADGE_CLASS = cn(
-  "size-3.5",
-  SIDE_STRIP_GROUND_FILL_CLASS,
-);
-export const SIDE_TAB_RAIL_BADGE_GLYPH_CLASS = "size-3";
-export const SIDE_TAB_RAIL_BADGE_POSITION_CLASS = "absolute -top-px right-px";
+export const SIDE_TAB_TILE_PINGS_POSITION_CLASS =
+  "absolute -top-1 -right-2 z-23 flex flex-col items-end gap-0.5";
 /**
  * The meter: a tile's 3px pips under the monogram, a row's 6px dots 3px
  * apart. A row's pips are round: two tall ones read as a pause icon.
@@ -350,9 +399,8 @@ export const SIDE_STRIP_TOP_LABEL_DELAY_MS = 700;
 /** The foot: 8px around and between its controls. */
 export const SIDE_STRIP_FOOT_CLASS = "gap-2 p-2";
 /**
- * A nav control's collapsed form - the expand toggle, Notifications, All tasks, New
- * Task and the avatar: a 32px icon tile, on the rail's axis. The rail's
- * nav tiles stand 4px apart.
+ * A control's collapsed form - the expand toggle, Sign in and the avatar: a
+ * 32px icon tile, on the rail's axis. The rail's nav tiles stand 4px apart.
  */
 export const SIDE_STRIP_NAV_TILE_CLASS = "size-8 rounded-lg";
 /** The rail's nav tiles as a column: centred, 4px apart. */
@@ -363,7 +411,7 @@ export const SIDE_STRIP_RAIL_NAV_CLASS = "flex flex-col items-center gap-1";
  */
 const SIDE_STRIP_RAIL_HAIRLINE_CLASS = "h-px w-6 bg-foreground/15";
 /**
- * The rail's divider between New Task and Home: the hairline, 8px from
+ * The rail's divider between its controls and Home: the hairline, 8px from
  * each, so the rail keeps its 8px rhythm from there down.
  */
 export const SIDE_STRIP_RAIL_DIVIDER_CLASS = cn(
@@ -381,18 +429,6 @@ export const SIDE_STRIP_RAIL_SECTION_SEPARATOR_CLASS = cn(
 );
 export const SIDE_STRIP_RAIL_NEEDS_YOU_DOT_CLASS =
   "absolute top-1/2 left-1/2 size-1 -translate-1/2 rounded-full bg-warning";
-/**
- * The collapsed Notifications tile's marks, both cut out of the strip's ground and
- * seated on the 16px glyph's top-right corner as a task tile's badge sits on
- * its chip's: centred 1px out from that corner, at (25, 7) in the 32px tile.
- * The needs-you count is a 16px pill, the status-unavailable dot 8px.
- */
-export const SIDE_STRIP_NAV_TILE_COUNT_CLASS =
-  "absolute -top-px -right-px h-4 min-w-4 rounded-md px-1 text-overline leading-4 ring-2 ring-canvas md:ring-shell-ground";
-export const SIDE_STRIP_NAV_TILE_QUIET_DOT_CLASS =
-  "absolute top-0.75 right-0.75 ring-2 ring-canvas md:ring-shell-ground";
-export const SIDE_STRIP_NAV_TILE_UNKNOWN_DOT_CLASS =
-  "absolute top-0.75 right-0.75 bg-canvas md:bg-shell-ground ring-2 ring-canvas md:ring-shell-ground";
 /** The "Tasks · N" label above the rows. */
 export const SIDE_STRIP_SECTION_LABEL_CLASS =
   "px-2 pt-2 text-overline font-medium uppercase tracking-wide";

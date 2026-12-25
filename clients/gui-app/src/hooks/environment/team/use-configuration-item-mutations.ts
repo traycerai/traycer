@@ -1,21 +1,50 @@
 import { useRef } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import type { EnvironmentCloud } from "@traycer-clients/shared/environment/environment-cloud";
-import { invalidateConfigurationReads } from "@/hooks/environment/environment-host-list-key";
+import type { EnvironmentConfigurationItemWriteResponse } from "@traycer/protocol/host/environment/configuration-contracts";
+import {
+  ITEM_READS,
+  refreshReadsAfterItemWrite,
+} from "@/hooks/environment/revision-rereads";
 import { useEnvironmentCloudMutation } from "@/hooks/environment/use-environment-cloud";
+import {
+  knownRevision,
+  noteItemDeleted,
+  noteItemSaved,
+} from "@/lib/environment/revision-reads";
 import { environmentMutationKeys } from "@/lib/query-keys";
+import { hostOverrideQueryKeys } from "@/lib/query-keys/host-override-keys";
 
 /** Every save addresses the row revision the editor read, including creates. */
 export function useConfigurationItemMutations() {
+  return useItemMutations("Couldn't save these settings.");
+}
+
+/** The same writes, for a page that says itself how a save went: no toast. */
+export function useConfigurationItemWrites() {
+  return useItemMutations(null);
+}
+
+function useItemMutations(putErrorMessage: string | null) {
   const queries = useQueryClient();
   // Every page projection of this configuration, on every scope that read it,
   // and no other configuration. A conflict rereads the current value just as a
-  // successful save does; a `forbidden` answer rereads the reader's role,
-  // which `environment.list` carries and this invalidation includes.
-  const reread = (environmentId: string): void => {
-    invalidateConfigurationReads(queries, environmentId, [
-      "environment.configuration.items",
-    ]);
+  // successful save does; a `forbidden` answer rereads the reader's role.
+  // The override summary names the environment row each override sits over
+  // (`effectiveEnvOs`), so a per-OS row added or removed rereads it too.
+  const reread = (
+    environmentId: string,
+    answer: EnvironmentConfigurationItemWriteResponse,
+  ): void => {
+    void refreshReadsAfterItemWrite(
+      queries,
+      environmentId,
+      answer.outcome === "saved",
+      ITEM_READS,
+    );
+    void queries.invalidateQueries({
+      queryKey: hostOverrideQueryKeys.summaries(environmentId),
+    });
   };
   // An unmount's write is armed with the sign-in its text was typed on; the next put or delete takes it.
   const origin = useRef<EnvironmentCloud | null>(null);
@@ -27,9 +56,12 @@ export function useConfigurationItemMutations() {
   const put = useEnvironmentCloudMutation({
     method: "environment.configuration.items.put",
     mutationKey: environmentMutationKeys.configurationItemsPut(),
-    errorMessage: "Couldn't save these settings.",
+    errorMessage: putErrorMessage,
     invalidateMethods: [],
-    onSuccess: (_result, request) => reread(request.environmentId),
+    onSuccess: (result, request) => {
+      noteItemSaved(queries, request, result.movedTo);
+      reread(request.environmentId, result);
+    },
     takeOrigin,
   });
   const remove = useEnvironmentCloudMutation({
@@ -37,7 +69,12 @@ export function useConfigurationItemMutations() {
     mutationKey: environmentMutationKeys.configurationItemsDelete(),
     errorMessage: "Couldn't remove these settings.",
     invalidateMethods: [],
-    onSuccess: (_result, request) => reread(request.environmentId),
+    captureContext: (request) => knownRevision(queries, request.environmentId),
+    onSuccess: (result, request, _hostId, knownWhenSent) => {
+      if (result.outcome === "saved")
+        noteItemDeleted(queries, request, knownWhenSent);
+      reread(request.environmentId, result);
+    },
     takeOrigin,
   });
   const armOrigin = (cloud: EnvironmentCloud | null): void => {

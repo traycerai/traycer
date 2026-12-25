@@ -21,7 +21,10 @@
  * header explains the `getCurrentUserId: () => null` convention.
  */
 import { describe, expect, it } from "vitest";
-import type { ChatRecordSummaryV110 } from "@traycer/protocol/host/epic/chat-records";
+import type {
+  ChatRecordSummaryStreamV112,
+  ChatRecordSummaryV110,
+} from "@traycer/protocol/host/epic/chat-records";
 import type { ChatRecordDelta } from "@traycer-clients/shared/host-transport/chat-records-stream-client";
 import {
   createChatRecordTable,
@@ -30,9 +33,10 @@ import {
 
 const CHAT_ID = "chat-doc-1";
 
-function record(
-  overrides: Partial<ChatRecordSummaryV110>,
-): ChatRecordSummaryV110 {
+type ListedRow = ChatRecordSummaryV110 &
+  Pick<ChatRecordSummaryStreamV112, "ownerEpoch">;
+
+function record(overrides: Partial<ListedRow>): ListedRow {
   return {
     chatId: CHAT_ID,
     ownerUserId: "user-a",
@@ -52,6 +56,7 @@ function record(
     evicted: false,
     pendingMove: false,
     publicId: null,
+    ownerEpoch: 0,
     ...overrides,
   };
 }
@@ -271,7 +276,7 @@ describe("createChatRecordTable - confirmed mutation caller revision guard", () 
 });
 
 /** How a row reaches the table, by each path one arrives by. */
-type Ingest = (table: ChatRecordTable, row: ChatRecordSummaryV110) => void;
+type Ingest = (table: ChatRecordTable, row: ListedRow) => void;
 
 const INGEST_PATHS: readonly {
   readonly path: string;

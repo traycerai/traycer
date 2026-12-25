@@ -1,7 +1,10 @@
 /** The chat tile mounted on one queued message, for the `chat-tile-queue-edit-*` suites. */
+import { ChangeHostDialogMount } from "@/components/epic-canvas/renderers/change-host-dialog-mount";
+import { closeChangeHost } from "@/stores/chats/change-host-dialog-store";
 import { TestRouterProvider } from "@/__tests__/with-test-router";
 import { noteChatCreatedHere } from "@/lib/bots-in-tasks/created-here";
-import { expect, vi } from "vitest";
+import { expect, onTestFinished, vi } from "vitest";
+import { setCourierDetailedView } from "@/stores/courier/courier-detailed-view-store";
 import {
   act,
   cleanup,
@@ -10,6 +13,10 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
+import {
+  OpeningBotContext,
+  type OpeningBot,
+} from "@/components/courier/chat-history-fact";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -22,6 +29,7 @@ import type {
   ChatRunSettings,
   ChatSubscribeClientFrame,
 } from "@traycer/protocol/host/agent/gui/subscribe";
+import type { ChatLoadRangeRequest } from "@traycer/protocol/host/agent/gui/subscribe-windowed";
 import type { ChatStreamCallbacks } from "@traycer-clients/shared/host-transport/chat-stream-client";
 import type { ChatStreamClientHandle } from "@/stores/chats/chat-session-store";
 import { ChatTile } from "@/components/epic-canvas/renderers/chat-tile";
@@ -35,8 +43,12 @@ import {
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
 import { useComposerRunSettingsStore } from "@/stores/composer/composer-run-settings-store";
 import { useComposerHarnessMemoryStore } from "@/stores/composer/composer-harness-memory-store";
+import { useInitialChatHandoffStore } from "@/stores/epics/initial-chat-handoff-store";
 import { useSettingsStore } from "@/stores/settings/settings-store";
-import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
+import {
+  __getOpenEpicRegistryForTests,
+  EpicSessionContext,
+} from "@/lib/registries/epic-session-registry";
 import {
   __getChatSessionRegistryForTests,
   __setChatStreamClientFactoryForTests,
@@ -53,6 +65,8 @@ import {
 } from "./test-epic-session-harness";
 import { listedChatRecord } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import { resetFocusedComposerControlsForTests } from "@/lib/commands/composer-controls-registry";
+import { PaneVisibleHost } from "./chat-tile-evicted-send-pane-visibility";
+import { resetEvictedTilePaneVisible } from "./chat-tile-evicted-send-pane-visibility-state";
 import {
   selectorCapture,
   submitCapture,
@@ -60,17 +74,9 @@ import {
   createChatMutationTestState,
   tileSlashLookups,
 } from "./chat-tile-queue-edit-captures";
+import { NO_FILES } from "@/lib/composer/message-files";
 
-/**
- * Whether the tile answers that its chat is not a bot's or a thread's: only
- * there does a person's waiting message stay a row of the queue panel, with
- * Edit and Steer. A bot's or a thread's chat draws it as a sent message in
- * the transcript; the one row of its queue a person can edit is a parked one.
- * A person rarely writes in a chat that is neither, so the cases run there
- * mostly guard the paths both kinds share (the chat actions, their write
- * refusal, a queued message's save); the cases in a bot's chat pin what a
- * person can reach there.
- */
+/** Classic chats always expose the queue. Bot chats expose it in Detailed view. */
 const classicChat = vi.hoisted(() => ({ forced: false }));
 
 vi.mock("@/components/courier/use-courier-chat", async (importOriginal) => {
@@ -153,8 +159,7 @@ export function queuedPromptItem(
 }
 
 // `@testing-library/jest-dom` (`toHaveAttribute`) is not wired into this
-// repo's vitest setup (see `fallback-behavior-group.test.tsx`'s AX8 note) -
-// read the attribute by hand instead.
+// repo's vitest setup - read the attribute by hand instead.
 export function editingPillQueueItemId(): string | null {
   return screen
     .getByTestId("queue-edit-draft-pill")
@@ -167,6 +172,13 @@ const epicHarness = createEpicSessionTestHarness(EPIC_ID);
 export function holdChatRecordList(): () => void {
   return epicHarness.holdRecordList();
 }
+
+/** Serves the task without a record of the chat, as for another person's or a team's. Call it before the tile is drawn. */
+export function listNoChatRecord(): void {
+  epicHarness.teardown();
+  epicHarness.install({ ...SEED, chats: [] }, "editor");
+}
+
 export const chatHarness = createChatHarness();
 
 const SEED: EpicHarnessSeed = {
@@ -186,6 +198,8 @@ const SEED: EpicHarnessSeed = {
 
 function createChatHarness(): {
   readonly sent: ChatSubscribeClientFrame[];
+  /** The rows the chat asked its host for, which answers none by itself. */
+  readonly rangeRequests: ChatLoadRangeRequest[];
   install(
     access: "owner" | "viewer",
     queueItems: ReadonlyArray<ChatQueuedItem>,
@@ -194,9 +208,11 @@ function createChatHarness(): {
   teardown(): void;
 } {
   const sent: ChatSubscribeClientFrame[] = [];
+  const rangeRequests: ChatLoadRangeRequest[] = [];
   let callbacks: ChatStreamCallbacks | null = null;
   return {
     sent,
+    rangeRequests,
     install: (access, queueItems) => {
       __setChatStreamClientFactoryForTests(
         (_epicId, _chatId, nextCallbacks) => {
@@ -204,15 +220,19 @@ function createChatHarness(): {
           setTimeout(() => {
             nextCallbacks.onConnectionStatus("open", null, null, null);
             emitChatSnapshot(nextCallbacks, access, queueItems);
-          }, 0);
+          }, hostState.firstSnapshotAfterMs);
           const client: ChatStreamClientHandle = {
             sendAction: (frame) => {
               sent.push(frame);
             },
             sameTurnSteeringProtocolSupported: () => true,
             queuedWorktreeIntentProtocolSupported: () => true,
+            accessPublicationProtocolSupported: () =>
+              hostState.accessPublicationSupported,
             draftBlobBridgeSupported: () => true,
-            requestTranscriptRange: () => undefined,
+            requestTranscriptRange: (request) => {
+              rangeRequests.push(request);
+            },
             requestResnapshot: () => undefined,
             heldRecordsLine: () => null,
             close: () => undefined,
@@ -229,6 +249,7 @@ function createChatHarness(): {
       __setChatStreamClientFactoryForTests(null);
       __getChatSessionRegistryForTests().disposeAll();
       sent.length = 0;
+      rangeRequests.length = 0;
       callbacks = null;
       submitCapture.onSubmitMessage = null;
       submitCapture.onSideChat = null;
@@ -256,6 +277,10 @@ export const hostState: {
   /** The chat's shells. */
   shells: ReadonlyArray<ManagedCommand>;
   boundFolder: BoundFolder;
+  sessionSettings: ChatRunSettings | null;
+  sessionOwnerUserId: string;
+  /** Whether the chat runs with no folder by choice: its binding has no entries. */
+  folderless: boolean;
   /**
    * Message ids of queued prompts the host has begun: the snapshot's
    * transcript holds each, while its queue can still list the row.
@@ -263,12 +288,21 @@ export const hostState: {
   begunQueuedMessageIds: ReadonlyArray<string>;
   /** Whether the host has parked the queue, as Stop, a sign-out or a restart leaves it. */
   queuePaused: boolean;
+  /** Whether the connected host negotiates `chat.subscribe@1.63` access verdicts. */
+  accessPublicationSupported: boolean;
+  /** How long the chat's host takes to send its first snapshot. */
+  firstSnapshotAfterMs: number;
 } = {
   turnRunning: true,
   shells: [],
   boundFolder: LOCAL_FOLDER,
+  sessionSettings: QUEUED_SETTINGS,
+  sessionOwnerUserId: "owner-1",
+  folderless: false,
   begunQueuedMessageIds: [],
   queuePaused: false,
+  accessPublicationSupported: true,
+  firstSnapshotAfterMs: 0,
 };
 
 export function emitChatSnapshot(
@@ -293,7 +327,7 @@ export function emitChatSnapshot(
         archivedAt: null,
         pinnedUserProviderHandle: null,
         isTitleEditedByUser: false,
-        settings: QUEUED_SETTINGS,
+        settings: hostState.sessionSettings,
         activeSessionChain: null,
         claudePendingWakes: [],
         messages: [
@@ -334,9 +368,19 @@ export function emitChatSnapshot(
       },
       access: {
         role: access,
-        ownerUserId: "owner-1",
+        ownerUserId: hostState.sessionOwnerUserId,
         canAct: access === "owner",
       },
+      ...(hostState.accessPublicationSupported
+        ? {
+            chatRole: { kind: "bot" as const },
+            accessVerdict:
+              access === "owner"
+                ? ({ kind: "allowed" } as const)
+                : ({ kind: "refused", code: "not-owner" } as const),
+            publication: { kind: "published" as const },
+          }
+        : {}),
       queue: {
         status: hostState.queuePaused ? "paused" : "idle",
         items: [...queueItems],
@@ -362,22 +406,27 @@ export function emitChatSnapshot(
       pendingInterviews: [],
       pendingRequests: [],
       worktreeBinding: {
-        entries: [
-          {
-            workspacePath: PROJECT_PATH,
-            ...hostState.boundFolder,
-            repoIdentifier: null,
-            branch: "main",
-            isPrimary: true,
-            isImported: false,
-            setupState: "not_required",
-            setupTerminalSessionId: null,
-            setupExitCode: null,
-            setupFailedAt: null,
-            createdAt: 1,
-            ownedSubmodules: [],
-          },
-        ],
+        ...(hostState.folderless
+          ? { workspaceMode: "folderless" as const }
+          : {}),
+        entries: hostState.folderless
+          ? []
+          : [
+              {
+                workspacePath: PROJECT_PATH,
+                ...hostState.boundFolder,
+                repoIdentifier: null,
+                branch: "main",
+                isPrimary: true,
+                isImported: false,
+                setupState: "not_required",
+                setupTerminalSessionId: null,
+                setupExitCode: null,
+                setupFailedAt: null,
+                createdAt: 1,
+                ownedSubmodules: [],
+              },
+            ],
       },
       missingWorktreePaths: [],
       pendingFileEditApprovals: [],
@@ -484,6 +533,7 @@ export function emitPendingQuestion(question: string): void {
 }
 
 export function resetQueueEditTileTest(): void {
+  resetEvictedTilePaneVisible();
   // The person made the fixture chat in this window, so it is open before its
   // host states a kind; a suite about a chat's reasons forgets that.
   noteChatCreatedHere(CHAT_ARTIFACT.id);
@@ -502,6 +552,7 @@ export function resetQueueEditTileTest(): void {
   useComposerDraftStore.setState({ drafts: {} });
   useComposerRunSettingsStore.getState().resetForTests();
   useComposerHarnessMemoryStore.getState().resetForTests();
+  useInitialChatHandoffStore.getState().resetForTests();
   useSettingsStore.setState({
     steerOnModEnterEnabled: true,
     defaultSelection: {
@@ -516,9 +567,14 @@ export function resetQueueEditTileTest(): void {
   createChatCapture.calls.length = 0;
   createChatMutationTestState.mutateAsync = null;
   hostState.boundFolder = LOCAL_FOLDER;
+  hostState.sessionSettings = QUEUED_SETTINGS;
+  hostState.sessionOwnerUserId = "owner-1";
+  hostState.folderless = false;
   hostState.shells = [];
   hostState.begunQueuedMessageIds = [];
   hostState.queuePaused = false;
+  hostState.accessPublicationSupported = true;
+  hostState.firstSnapshotAfterMs = 0;
   classicChat.forced = false;
   useWorktreeIntentStagingStore.getState().resetForTests();
   hostState.turnRunning = true;
@@ -534,9 +590,41 @@ export function cleanUpQueueEditTileTest(): void {
   epicHarness.teardown();
   __getOpenEpicRegistryForTests().disposeAll();
   resetFocusedComposerControlsForTests();
+  closeChangeHost("tab-queue-edit-steer");
 }
 
 export function renderChatTile(): { rerender: () => void } {
+  return renderChatTileForOwner(undefined);
+}
+
+export function renderChatTileForOwner(ownerUserId: string | undefined): {
+  rerender: () => void;
+} {
+  return renderChatTileWithSession(ownerUserId, null);
+}
+
+export function renderChatTileWithSession(
+  ownerUserId: string | undefined,
+  session: import("@/stores/epics/open-epic/store").OpenEpicStoreHandle | null,
+): { rerender: () => void } {
+  return renderChatTileIn(ownerUserId, session, null);
+}
+
+/** The tile drawn as a new task's opening chat. */
+export function renderChatTileOpening(
+  opening: OpeningBot,
+  session: import("@/stores/epics/open-epic/store").OpenEpicStoreHandle | null,
+): {
+  rerender: () => void;
+} {
+  return renderChatTileIn(undefined, session, opening);
+}
+
+function renderChatTileIn(
+  ownerUserId: string | undefined,
+  session: import("@/stores/epics/open-epic/store").OpenEpicStoreHandle | null,
+  opening: OpeningBot | null,
+): { rerender: () => void } {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, gcTime: 0 } },
   });
@@ -549,21 +637,40 @@ export function renderChatTile(): { rerender: () => void } {
     hasLocalHost: undefined,
     traycerCli: undefined,
   });
+  const tile = () => (
+    <TabHostProvider hostId={CHAT_ARTIFACT.hostId}>
+      <OpeningBotContext value={opening}>
+        <PaneVisibleHost>
+          <ChatTile
+            node={
+              ownerUserId === undefined
+                ? CHAT_ARTIFACT
+                : { ...CHAT_ARTIFACT, ownerUserId }
+            }
+            viewTabId="tab-queue-edit-steer"
+            tileId="pane-queue-edit-steer"
+            isActive
+          />
+        </PaneVisibleHost>
+      </OpeningBotContext>
+    </TabHostProvider>
+  );
   const tree = () => (
     <TestRouterProvider>
       <QueryClientProvider client={queryClient}>
         <RunnerHostProvider runnerHost={runnerHost}>
           <TooltipProvider>
-            <TestEpicSessionWrapper epicId={EPIC_ID}>
-              <TabHostProvider hostId={CHAT_ARTIFACT.hostId}>
-                <ChatTile
-                  node={CHAT_ARTIFACT}
-                  viewTabId="tab-queue-edit-steer"
-                  tileId="pane-queue-edit-steer"
-                  isActive
-                />
-              </TabHostProvider>
-            </TestEpicSessionWrapper>
+            {session === null ? (
+              <TestEpicSessionWrapper epicId={EPIC_ID}>
+                {tile()}
+                <ChangeHostDialogMount tabId="tab-queue-edit-steer" />
+              </TestEpicSessionWrapper>
+            ) : (
+              <EpicSessionContext value={session}>
+                {tile()}
+                <ChangeHostDialogMount tabId="tab-queue-edit-steer" />
+              </EpicSessionContext>
+            )}
           </TooltipProvider>
         </RunnerHostProvider>
       </QueryClientProvider>
@@ -678,17 +785,15 @@ export async function renderRow(
   await waitForChatTileLoaded();
 }
 
-/**
- * The tile loaded on a bot's chat, whose one queued message is her own,
- * parked by the host (Stop, a sign-out or a restart): the one row of a bot's
- * chat a person can still edit. Its Steer is off.
- */
+/** A held message can be edited from the queue in Detailed view. */
 export async function renderPausedRowInBotChat(
   bound: BoundFolder,
   rowChoice: WorktreeIntent | null,
   shells: ReadonlyArray<ManagedCommand>,
 ): Promise<void> {
   chatIsClassic(false);
+  setCourierDetailedView(CHAT_ARTIFACT.id, true);
+  onTestFinished(() => setCourierDetailedView(CHAT_ARTIFACT.id, false));
   noteChatCreatedHere(CHAT_ARTIFACT.id);
   hostState.boundFolder = bound;
   hostState.shells = shells;
@@ -790,6 +895,7 @@ export function saveEdit(
   act(() => {
     outcome = onSubmitMessage({
       content: SAVED_CONTENT,
+      files: NO_FILES,
       contentText: "saved queue item",
       attachments: [],
       settings: QUEUED_SETTINGS,

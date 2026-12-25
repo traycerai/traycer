@@ -31,7 +31,7 @@ import {
   prepareGuardedEpicTab,
   type GuardedEpicTabClaim,
 } from "@/stores/epics/canvas/store";
-import type { EpicViewTab } from "@/stores/epics/canvas/types";
+import type { EpicCanvasState, EpicViewTab } from "@/stores/epics/canvas/types";
 import {
   isOpenLandingDraft,
   landingDraftLeftToMirror,
@@ -225,6 +225,8 @@ export type CoordinatedTabActivationTarget =
       readonly systemKind: "history" | "settings";
       readonly name: string;
       readonly lastPath: string;
+      /** The person moved the modal into this tab ("Open as a tab"). */
+      readonly openedAsTab?: true;
     }
   /**
    * The fixed Home tab. It owns no strip item, so activating it is purely a
@@ -494,6 +496,30 @@ function focusedRef(layout: PersistedTabStripLayout): TabRef | null {
   if (active.kind === "tab") return active.ref;
   const side = active.focusedSide === "left" ? active.left : active.right;
   return side.kind === "tab" ? side.ref : null;
+}
+
+/**
+ * Whether `ref` is one tab of its own, in no split, and each item that was in
+ * the strip when it was put at `index` is still on the same side of it. Every
+ * transaction makes the strip's items anew, so none is known by its object.
+ */
+function tabLeftInPlace(
+  ref: TabRef,
+  placedAmong: ReadonlyArray<StripItem>,
+  index: number,
+): boolean {
+  const { items } = currentLayout();
+  const own = items.filter((item) =>
+    flattenStripItemRefs(item).some(
+      (held) => tabRefKey(held) === tabRefKey(ref),
+    ),
+  );
+  if (own.length !== 1 || own[0].kind !== "tab") return false;
+  const at = items.indexOf(own[0]);
+  return placedAmong.every(({ id }, before) => {
+    const now = items.findIndex((item) => item.id === id);
+    return before === index || now === -1 || now < at === before < index;
+  });
 }
 
 function coordinatedSelection(
@@ -1182,6 +1208,11 @@ export class TabCommandCoordinator {
       kind: target.systemKind,
       id: target.systemKind,
     };
+    // A tab the person opened from its modal stays one: activating it again
+    // must not turn it back into the phone's page.
+    const openedAsTab =
+      target.openedAsTab === true ||
+      layout.systemTabs[target.systemKind]?.openedAsTab === true;
     const withSystem = {
       ...layout,
       systemTabs: {
@@ -1191,6 +1222,7 @@ export class TabCommandCoordinator {
           kind: target.systemKind,
           name: target.name,
           lastPath: target.lastPath,
+          ...(openedAsTab ? { openedAsTab: true as const } : {}),
         },
       },
     };
@@ -1526,15 +1558,18 @@ export class TabCommandCoordinator {
       selectedItemId: null,
       selectedSide: null,
     };
-    const exactSource = (): boolean => {
+    const sourceOpen = (): boolean => {
       const canvas = useEpicCanvasStore.getState();
       return (
         canvas.tabsById[command.epicTabId] === sourceTab &&
-        (prepared === null ||
-          canvas.canvasByTabId[command.epicTabId] === prepared.canvas) &&
         canvas.openTabOrder.includes(command.epicTabId)
       );
     };
+    const exactSource = (): boolean =>
+      sourceOpen() &&
+      (prepared === null ||
+        useEpicCanvasStore.getState().canvasByTabId[command.epicTabId] ===
+          prepared.canvas);
     const noReplacementRow = (): boolean =>
       !useLandingDraftStore
         .getState()
@@ -1702,15 +1737,27 @@ export class TabCommandCoordinator {
     return {
       kind: "replaced",
       ref: nextRef,
-      // Never replay an old layout. Remove only the untouched, empty source,
-      // then let the current strip reconcile around any intervening edits.
+      // Never replay an old layout. Remove only an unmoved source with no
+      // tile in it, then let the current strip reconcile around any
+      // intervening edits. A tile that came and went leaves another canvas
+      // object, so the canvas is judged by what it holds.
       discardUnissued: (authorized) => {
-        const unchanged = (): boolean =>
-          result.normalized !== null &&
-          findStripItemForRef(currentLayout(), nextRef) === result.normalized &&
-          exactSource() &&
-          authorized();
-        if (!this.ready || this.ledger.suppressionDepth !== 0 || !unchanged())
+        const unusedCanvas = (): EpicCanvasState | null => {
+          const canvas =
+            useEpicCanvasStore.getState().canvasByTabId[command.epicTabId];
+          return canvas !== undefined &&
+            Object.keys(canvas.tilesByInstanceId).length === 0 &&
+            tabLeftInPlace(nextRef, original.items, originalIndex) &&
+            sourceOpen() &&
+            authorized()
+            ? canvas
+            : null;
+        };
+        if (
+          !this.ready ||
+          this.ledger.suppressionDepth !== 0 ||
+          unusedCanvas() === null
+        )
           return false;
         const removed = { exact: false };
         this.execute({
@@ -1721,8 +1768,11 @@ export class TabCommandCoordinator {
           projectSourceCompatibility: true,
           applySources: () => undefined,
           applyRemovals: () => {
-            if (isTabCloseLocked(nextRef) || !unchanged()) return;
-            removed.exact = discardSource();
+            const canvas = isTabCloseLocked(nextRef) ? null : unusedCanvas();
+            if (canvas === null) return;
+            removed.exact = useEpicCanvasStore
+              .getState()
+              .discardGuardedEpicTab({ tab: sourceTab, canvas });
             if (removed.exact)
               this.ledger = { ...this.ledger, reconciliationDirty: true };
           },
@@ -2456,10 +2506,12 @@ export class TabCommandCoordinator {
       this.applyExpectedSourceMutation(() => {
         useEpicCanvasStore.getState().closeTab(ref.id);
       });
-      const tab = useEpicCanvasStore.getState().tabsById[ref.id];
-      // `"discard"` preserves this path's existing behaviour.
-      if (tab !== undefined)
-        releaseOpenEpicSessionIfUnused(tab.epicId, "discard", null);
+      // The session controller drains pending edits when the last tab leaves.
+      if (reason === "detach") {
+        const tab = useEpicCanvasStore.getState().tabsById[ref.id];
+        if (tab !== undefined)
+          releaseOpenEpicSessionIfUnused(tab.epicId, "discard", null);
+      }
       return;
     }
     if (ref.kind === "draft") {
@@ -2764,9 +2816,8 @@ export function subscribeToTabCommandLedger(
  * The installed mobile app's own draft (`resumableLandingDraftId`) that an
  * id-less create lands on, `null` to mint. A draft about to carry a marker
  * (`forMarker`) is minted rather than written over a draft the mirror holds
- * with nothing of the person's in it (`landingDraftLeftToMirror`): the host's
- * next copy of that row would replace it, marker and all. A draft with text
- * or work on its way is still resumed: nothing marks it.
+ * with nothing of the person's in it (`landingDraftLeftToMirror`). A draft with
+ * text or work on its way is still resumed: nothing marks it.
  */
 function reusableMobileDraftId(forMarker: boolean): string | null {
   const id = resumableLandingDraftId();

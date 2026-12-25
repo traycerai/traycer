@@ -33,6 +33,12 @@ import type {
 import { useMaybeBrowserSessionsContext } from "@/components/epic-canvas/renderers/browser-sessions-context";
 import { makeBrowserSessionTileRef } from "@/stores/epics/canvas/tile-schema/browser-tile";
 import type { NestedFocusProvenance } from "@/lib/epic-nested-focus-navigation";
+import type { TileOpenIntent } from "@/lib/canvas/tile-open/intent";
+import {
+  commitWithoutNavigation,
+  MANUAL_TILE_OPEN,
+  openTileWithNavigation,
+} from "@/lib/canvas/tile-open/open-tile";
 
 /**
  * Every link surface below reaches the external-link bridge mutation, which
@@ -199,12 +205,6 @@ vi.mock("@/components/settings/host-scope/host-option-row", () => ({
 vi.mock("@/components/epic-canvas/sidebar/browser-create-picker", () => ({
   BrowserCreatePicker: () => null,
 }));
-// The Browsers header shows search only when the task has browsers, which it
-// reads from the sessions provider the picker case does not mount. Only the
-// filter's host choice is under test here.
-vi.mock("@/components/epic-canvas/sidebar/use-browser-list-model", () => ({
-  useBrowserListModel: () => ({ rows: [] }),
-}));
 // Both exports, because a `vi.mock` factory REPLACES the module: the browser
 // tile body reads `useRunnerHostOrNull` for this renderer's desktop window id,
 // and a factory naming only `useRunnerHost` fails that import at module init
@@ -243,10 +243,12 @@ vi.mock(
 );
 vi.mock("@/hooks/epic/use-epic-tile-navigation", () => ({
   useEpicTileNavigation: () => ({
-    openTile: (
-      _intent: Record<string, unknown>,
-      _provenance: NestedFocusProvenance,
-    ) => undefined,
+    // A link click sends `openTab` only once its pending tile is on the canvas.
+    openTile: (intent: TileOpenIntent, provenance: NestedFocusProvenance) =>
+      openTileWithNavigation(intent, commitWithoutNavigation, {
+        ...MANUAL_TILE_OPEN,
+        provenance,
+      }),
   }),
 }));
 vi.mock("@/components/browser-tile/browser-tab-tile", () => ({

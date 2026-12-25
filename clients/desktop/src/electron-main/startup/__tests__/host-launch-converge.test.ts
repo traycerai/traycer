@@ -712,6 +712,33 @@ describe("runLaunchHostConvergeReconcile (fixup B1 + B2)", () => {
     expect(controller.convergeReadyCalls).toEqual([]);
   });
 
+  it.each([
+    ["update", true, "activated"],
+    ["restart onto an installed update", false, "pendingActivation"],
+  ] as const)(
+    "hands a busy host's %s on to be tried again",
+    async (_step, updateReady, activation) => {
+      const busy = {
+        kind: "busy",
+        continuation: "retry-with-force",
+        message: "busy",
+      } as const;
+      const followLaunchUpdate = vi.fn();
+      const controller = Object.assign(
+        fakeHostController(
+          fakeStatus(updateReady, activation, false),
+          busy,
+          busy,
+        ),
+        { followLaunchUpdate },
+      );
+
+      await runLaunchHostConvergeReconcile(controller, fakeMenu());
+
+      expect(followLaunchUpdate).toHaveBeenCalledExactlyOnceWith(busy);
+    },
+  );
+
   it("P1: does not resurrect a host removed by the user", async () => {
     const controller = fakeHostController(
       fakeStatus(false, "pendingActivation", true),
@@ -763,6 +790,7 @@ describe("runLaunchHostConvergeReconcile (fixup B1 + B2)", () => {
       isDev: false,
       preloadPath: "/tmp/preload.js",
       iconPath: "/tmp/icon.png",
+      dockIconPath: "/tmp/icon.png",
       authnBaseUrl: "https://auth.example.test",
     };
     const hooks = (

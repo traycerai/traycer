@@ -34,6 +34,7 @@ function screenKindOfTab(focused: TabRef | null): TopLevelScreenKind | "task" {
 /** The screen a task's tile shows; `blank` is a task with no tile open. */
 const SCREEN_KIND_OF_TILE: Readonly<Record<TileKindId, VisibleScreenKind>> = {
   chat: "chat",
+  "chat-opening": "chat",
   "published-chat": "chat",
   canvas: "canvas",
   html: "page",
@@ -53,8 +54,10 @@ const SCREEN_KIND_OF_TILE: Readonly<Record<TileKindId, VisibleScreenKind>> = {
   simulator: "simulator",
   "comm-graph": "graph",
   blank: "task",
+  dashboard: "other",
   "deleted-artifacts": "other",
   "agent-conversation": "other",
+  "chat-draft": "other",
 };
 
 /** The screens drawn without the app shell: sign-in and the tour. */

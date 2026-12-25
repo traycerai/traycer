@@ -6,11 +6,12 @@ import {
   GitBranch,
   X,
 } from "lucide-react";
-import { useContext, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import type {
   WorktreeBindingOwnerKind,
   WorktreeFolderIntent,
 } from "@traycer/protocol/host/worktree-schemas";
+import type { SetupWorkspaceState } from "@traycer/protocol/persistence/chat-transcript/setup-card-windows";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import {
@@ -38,25 +39,7 @@ import { DEFAULT_EPIC_NODE_NAMES } from "@/lib/artifacts/node-display";
 import { isVisibleRawTerminalSession } from "@/lib/terminals/terminal-session-filters";
 import { cn } from "@/lib/utils";
 import { useReadingWidthStyle } from "@/lib/layout-overrides";
-import { ChatStatusReadOnlyContext } from "@/components/chat/chat-status-capabilities";
 import { LiveElapsed } from "./segment-elapsed";
-
-/**
- * Lifecycle state of a single workspace's worktree setup, projected from the
- * persisted `setup.*` chat events (this component only
- * renders).
- *
- * Two in-flight states: `creating` (the host's `git worktree add` is running
- * - the "Creating worktree" step spins, "Setting up" is pending) then
- * `setting-up` (the setup script runs - "Creating worktree" done, "Setting up"
- * spins).
- */
-export type SetupWorkspaceState =
-  | "creating"
-  | "setting-up"
-  | "ready"
-  | "failed"
-  | "cancelled";
 
 /** Per-workspace entry within one setup lifecycle. */
 export interface SetupCardWorkspace {
@@ -65,6 +48,12 @@ export interface SetupCardWorkspace {
   /** Human-facing label (folder / branch name) precomputed by the deriver. */
   readonly label: string;
   readonly state: SetupWorkspaceState;
+  /**
+   * The setup's latest outcome in this lifecycle is a failure: still
+   * `failed`, or a retry of it is in flight. The bots view draws the card
+   * while a workspace says so.
+   */
+  readonly failureUnsettled: boolean;
   /** Exit code for a `failed` workspace; `null` otherwise / when unknown. */
   readonly setupExitCode: number | null;
   /**
@@ -352,7 +341,6 @@ export function SetupCardSegment(props: {
         <span aria-hidden className="h-px flex-1 bg-border/60" />
         <button
           type="button"
-          data-find-include="true"
           onClick={() => setManualExpanded(!expanded)}
           aria-expanded={expanded}
           aria-label={toggleAccessibleLabel}
@@ -408,7 +396,6 @@ interface SharedHandlers {
 function WorkspaceSetupDetail(
   props: SharedHandlers & { readonly entry: SetupCardWorkspace },
 ) {
-  const readOnly = useContext(ChatStatusReadOnlyContext);
   const {
     entry,
     focusTerminal,
@@ -425,9 +412,7 @@ function WorkspaceSetupDetail(
   const setupActive = !provisionFailed && entry.state !== "creating" && active;
   const liveness = livenessFor(entry.terminalSessionId);
   const retry =
-    !readOnly &&
-    (entry.state === "failed" || entry.state === "cancelled") &&
-    tabReady ? (
+    (entry.state === "failed" || entry.state === "cancelled") && tabReady ? (
       <RetryButton
         pending={retryPending}
         blocked={retryBlocked}
@@ -436,7 +421,7 @@ function WorkspaceSetupDetail(
       />
     ) : null;
   const reportIssue =
-    !readOnly && entry.state === "failed" ? (
+    entry.state === "failed" ? (
       <ReportIssueAction
         context={createReportIssueContext({
           title: provisionFailed

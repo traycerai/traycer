@@ -31,7 +31,10 @@
  */
 import type { IRunnerHost } from "@traycer-clients/shared/platform/runner-host";
 import type { FeatureSettingsBridge } from "@/lib/desktop-feature-settings";
-import { resolveDesktopZoomBridge } from "@/lib/windows/desktop-capabilities";
+import {
+  resolveDesktopAppUpdatesBridge,
+  resolveDesktopZoomBridge,
+} from "@/lib/windows/desktop-capabilities";
 
 export interface SettingsAvailabilityContext {
   /** `null` in host-less shells, where every bridge-gated row is absent. */
@@ -187,6 +190,16 @@ export function isDesktopLayoutRowAvailable(
 }
 
 /**
+ * Layout › Composer ▸ Access: the phone layout's composer draws Access one
+ * way, so there the row would have nothing to choose.
+ */
+export function isAccessRowAvailable(
+  context: SettingsAvailabilityContext,
+): boolean {
+  return !context.phoneLayout;
+}
+
+/**
  * Layout › Customize layout - the canvas editor, and every door that offers it
  * by name. It needs a window wider than the phone layout ever draws
  * (`LAYOUT_EDITOR_MIN_WIDTH`), and the installed app is a phone-layout product
@@ -197,6 +210,16 @@ export function isLayoutEditorAvailable(
   context: SettingsAvailabilityContext,
 ): boolean {
   return !context.mobileApp;
+}
+
+/**
+ * Start page & tools › Diff viewer ▸ Diff layout: the phone layout draws every
+ * diff in one column whatever is chosen, so there the row would decide nothing.
+ */
+export function isDiffLayoutRowAvailable(
+  context: SettingsAvailabilityContext,
+): boolean {
+  return !context.phoneLayout;
 }
 
 /** General › Agent feedback — the desktop feature-settings bridge. */
@@ -221,7 +244,7 @@ export function isHostLifecycleRowAvailable(
   );
 }
 
-/** Appearance › Zoom — the desktop zoom bridge. */
+/** Customization › Zoom — the desktop zoom bridge. */
 export function isZoomRowAvailable(
   context: SettingsAvailabilityContext,
 ): boolean {
@@ -273,4 +296,19 @@ export function isMobileSwipeRowAvailable(
   context: SettingsAvailabilityContext,
 ): boolean {
   return context.mobileApp;
+}
+
+/**
+ * General › Traycer Desktop — the desktop app's own version and update check /
+ * download / restart controls (`DesktopAppUpdatesBridge`). Absent on mobile and
+ * web shells; `traycer-host` versions remain on Host Overview.
+ */
+export function isDesktopAppUpdatesRowAvailable(
+  context: SettingsAvailabilityContext,
+): boolean {
+  return (
+    !context.mobileApp &&
+    context.runnerHost !== null &&
+    resolveDesktopAppUpdatesBridge(context.runnerHost) !== null
+  );
 }

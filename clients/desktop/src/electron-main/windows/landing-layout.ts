@@ -52,6 +52,51 @@ export function clearClosedLandingSelection(
     : { ...snapshot, activeLandingDraftId, activeRoute };
 }
 
+/** `landing` with the open draft its route names selected, if none is. */
+export function selectRoutedLandingDraft<
+  Landing extends Pick<
+    PerWindowSnapshot,
+    "landingDrafts" | "activeLandingDraftId" | "activeRoute"
+  >,
+>(landing: Landing): Landing {
+  if (landing.activeLandingDraftId !== null) return landing;
+  const routed = landing.landingDrafts.find(
+    (draft) =>
+      isLandingDraftOpenHere(draft) &&
+      isLandingDraftRoute(landing.activeRoute, draft.id),
+  );
+  return routed === undefined
+    ? landing
+    : { ...landing, activeLandingDraftId: routed.id };
+}
+
+/**
+ * `landing` with one open draft left open: the one in front, else the newest.
+ * The rest keep their text in the Drafts control.
+ */
+export function keepFrontLandingDraftOpen<
+  Landing extends Pick<
+    PerWindowSnapshot,
+    "landingDrafts" | "activeLandingDraftId"
+  >,
+>(landing: Landing): Landing {
+  const open = landing.landingDrafts.filter(isLandingDraftOpenHere);
+  if (open.length < 2) return landing;
+  const front =
+    open.find((draft) => draft.id === landing.activeLandingDraftId) ??
+    open.reduce((newest, draft) =>
+      draft.lastTouchedAt >= newest.lastTouchedAt ? draft : newest,
+    );
+  return {
+    ...landing,
+    landingDrafts: landing.landingDrafts.map((draft) =>
+      draft === front || !isLandingDraftOpenHere(draft)
+        ? draft
+        : { ...draft, closedOnThisDevice: true },
+    ),
+  };
+}
+
 type JsonObject = { readonly [key: string]: JsonValue };
 
 function object(value: JsonValue | undefined): JsonObject | null {
@@ -63,6 +108,19 @@ function object(value: JsonValue | undefined): JsonObject | null {
 function draft(value: JsonValue | undefined): JsonObject | null {
   const ref = object(value);
   return ref?.kind === "draft" && typeof ref.id === "string" ? ref : null;
+}
+
+/** A saved strip shows a tab: any strip item, or History or Settings open. */
+export function stripShowsTabs(value: JsonValue | null | undefined): boolean {
+  const layout = object(value ?? null);
+  const system = object(layout?.systemTabs);
+  return (
+    [layout?.items, layout?.stripOrder].some(
+      (list) => Array.isArray(list) && list.length > 0,
+    ) ||
+    system?.history != null ||
+    system?.settings != null
+  );
 }
 
 /** Drop split geometry if its other draft was removed by Clear. */

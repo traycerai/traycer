@@ -33,11 +33,15 @@ import {
 } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type {
+  MockHandlerMap,
+  MockHostMessenger,
+} from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
+import type {
   ProfileRecordColorClient,
   ProfileRecordEnablementResult,
 } from "@traycer-clients/shared/host-client/provider-profile-enablement";
 import type { EnvironmentHostReadResponseV11 } from "@traycer/protocol/host/environment/contracts";
-import type { EnvironmentStatusResponseV13 } from "@traycer/protocol/host/environment-schemas";
+import type { EnvironmentStatusResponseV14 } from "@traycer/protocol/host/environment-schemas";
 import {
   buildEnvironmentClient,
   environmentStatusFixture,
@@ -382,6 +386,7 @@ const providerMocks = vi.hoisted(() => {
       auth: {
         setProfileRecordEnabled: SetProfileRecordEnabled;
         chosenSignIn: () => ChosenSignIn;
+        getIdentityGeneration: () => number;
         signInCurrent: (chosen: ChosenSignIn) => boolean;
         isIdentityCurrent: (generation: number) => boolean;
         environmentCloud: () => Pick<EnvironmentCloud, "onOriginSignIn">;
@@ -669,6 +674,7 @@ vi.mock(
             };
       },
       useProviderProfileEnablementPending: () => () => false,
+      useProviderProfileSwitchHeld: () => () => false,
     };
   },
 );
@@ -1265,7 +1271,7 @@ vi.mock("@/components/ui/dropdown-menu", async () => ({
 
 // These broad panel cases cover provider settings, not the separate Details
 // drawer. Its subject gate is exercised with a real team environment in the
-// TeamProviders suite; keep this host-scoped harness from issuing an unrelated
+// EnvironmentProviderSource suite; keep this host-scoped harness from issuing an unrelated
 // environment lookup for every selected profile.
 vi.mock(
   "@/components/settings/details/use-provider-row-details-subject",
@@ -1489,6 +1495,7 @@ vi.mock(
     >()),
     useHostEnvironmentBindings: () => ({
       byHostId: new Map(),
+      accountByHostId: new Map(),
       ownSettingsHostIds: [],
       failedHostIds: [],
       retryFailed: () => undefined,
@@ -1520,27 +1527,25 @@ vi.mock(
     }),
   }),
 );
-// The team page has its own suite (`team-providers.test.tsx`); here it only
-// shows where a Providers link landed, and whether it was ever drawn: drawn,
-// it would take the link.
-const teamPage = vi.hoisted(() => ({ drawn: false }));
+// The environment page has its own suites (`team-providers.test.tsx` and
+// beside it); here it only shows where a Providers link landed, and whether it
+// was ever drawn: drawn, it would take the link.
+const environmentPage = vi.hoisted(() => ({ drawn: false }));
 vi.mock(
-  "@/components/settings/environment/team-providers",
+  "@/components/settings/environment/environment-provider-source",
   async (importOriginal) => ({
     ...(await importOriginal<
-      typeof import("@/components/settings/environment/team-providers")
+      typeof import("@/components/settings/environment/environment-provider-source")
     >()),
-    TeamProviders: () => {
-      teamPage.drawn = true;
-      return <div data-testid="team-providers-page" />;
+    EnvironmentProviderSource: () => {
+      environmentPage.drawn = true;
+      return <div data-testid="environment-providers-page" />;
     },
   }),
 );
 
-import {
-  McpServersSettingsPanel,
-  ProvidersSettingsPanel,
-} from "@/components/settings/panels/providers-settings-panel";
+import { ProvidersSettingsPanel } from "@/components/settings/panels/providers-settings-panel";
+import { ProvidersLayout } from "@/components/settings/panels/providers-layout";
 import {
   PROVIDER_SETTINGS_RESET_CONSENT,
   PROVIDER_SETTINGS_RESET_LABEL,
@@ -1560,6 +1565,15 @@ import {
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import { RunnerHostContext } from "@/providers/runner-host-context";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import {
+  Outlet,
+  RouterProvider,
+  createMemoryHistory,
+  createRootRoute,
+  createRoute,
+  createRouter,
+} from "@tanstack/react-router";
+import { useSystemTabModalActions } from "@/stores/tabs/use-system-tab-modal";
 import { tooltipTextNear } from "@/components/ui/__tests__/tooltip-probe";
 import { toast } from "sonner";
 import { redactEmail } from "@traycer/protocol/utils/text/redact-email";
@@ -1806,7 +1820,7 @@ interface AccountEnablementPageOptions {
     readonly major: number;
     readonly minor: number;
   } | null;
-  readonly status: () => Promise<EnvironmentStatusResponseV13>;
+  readonly status: () => Promise<EnvironmentStatusResponseV14>;
   readonly binding: () => Promise<EnvironmentHostReadResponseV11>;
 }
 
@@ -1900,6 +1914,7 @@ function renderAccountEnablementPage(options: AccountEnablementPageOptions) {
     hostClient: client,
     auth: {
       setProfileRecordEnabled: providerMocks.setProfileRecordEnabled,
+      getIdentityGeneration: () => 1,
       chosenSignIn: () => ({
         identityGeneration: 1,
         accountGeneration: 0,
@@ -2303,19 +2318,39 @@ function desktopProviderNav(hidden: boolean): HTMLElement {
   return desktop;
 }
 
-function providerSelectRoot(): HTMLElement {
-  const trigger = screen.getByRole("combobox", { name: "Provider" });
-  const root = trigger.parentElement;
-  if (root === null) {
-    throw new Error("Provider select trigger has no parent");
+/**
+ * The phone's provider list, read after narrowing the window to a phone: the
+ * list is built only at a phone width. Narrowing keeps the open provider's
+ * detail in view, so Back opens the list.
+ */
+function phoneProviderLabelsAfterNarrowing(): readonly string[] {
+  const previousWidth = window.innerWidth;
+  Object.defineProperty(window, "innerWidth", {
+    configurable: true,
+    value: 390,
+  });
+  try {
+    act(() => {
+      window.dispatchEvent(new Event("resize"));
+    });
+    fireEvent.click(screen.getByTestId("providers-phone-back"));
+    return Array.from(
+      document.querySelectorAll<HTMLButtonElement>(
+        "[data-settings-provider-id]",
+      ),
+    )
+      .filter((button) => button.closest('[class*="md:hidden"]') !== null)
+      .map((button) => {
+        const title = button.querySelector(":scope > span > span");
+        return title instanceof HTMLElement ? visibleButtonText(title) : "";
+      })
+      .filter((label) => label.length > 0);
+  } finally {
+    Object.defineProperty(window, "innerWidth", {
+      configurable: true,
+      value: previousWidth,
+    });
   }
-  return root;
-}
-
-function providerSelectLabels(): readonly string[] {
-  return within(providerSelectRoot())
-    .getAllByRole("button")
-    .map((button) => visibleButtonText(button));
 }
 
 function isRailChrome(button: HTMLElement): boolean {
@@ -2377,14 +2412,6 @@ function railProviderRow(name: string | RegExp, hidden: boolean): HTMLElement {
 }
 
 vi.mock(
-  "@/components/settings/environment/environment-provider-mcp-tab",
-  () => ({
-    EnvironmentProviderMcpTab: (props: { readonly providerId: string }) => (
-      <div data-testid="environment-mcp-tab">{props.providerId}</div>
-    ),
-  }),
-);
-vi.mock(
   "@/components/settings/environment/configuration-source-boundary",
   () => ({
     ConfigurationSourceBoundary: (props: {
@@ -2419,7 +2446,7 @@ beforeEach(() => {
 afterEach(() => {
   useSettingsEnvironmentPickStore.setState({ pick: null });
   useSettingsHostScopeStore.getState().reset();
-  teamPage.drawn = false;
+  environmentPage.drawn = false;
 });
 
 describe("<ProvidersSettingsPanel />", () => {
@@ -3630,7 +3657,7 @@ describe("<ProvidersSettingsPanel />", () => {
         </TooltipProvider>
       </QueryClientProvider>,
     );
-    await screen.findByRole("dialog", { name: "Sign in again" });
+    await screen.findByRole("dialog", { name: /^Sign in to / });
     await waitFor(() => {
       expect(providerMocks.startLoginMutate).toHaveBeenCalledTimes(1);
       expect(awaitCalls).toBe(1);
@@ -3645,7 +3672,7 @@ describe("<ProvidersSettingsPanel />", () => {
       expect(listCalls).toBe(3);
     });
     const editor = await screen.findByRole("dialog", {
-      name: "Sign in again",
+      name: /^Sign in to /,
     });
     const retry = await within(editor).findByRole("button", { name: "Retry" });
     expect(
@@ -4040,7 +4067,7 @@ describe("<ProvidersSettingsPanel />", () => {
       hostId: "host-a",
       hostName: "host-a",
     });
-    expect(screen.queryByTestId("team-providers-page")).toBeNull();
+    expect(screen.queryByTestId("environment-providers-page")).toBeNull();
     await waitFor(() => {
       expect(providerMocks.startLoginMutate).toHaveBeenCalledWith(
         {
@@ -4124,7 +4151,7 @@ describe("<ProvidersSettingsPanel />", () => {
     expect(railProviderRow(/^Cursor/, false).getAttribute("aria-current")).toBe(
       "true",
     );
-    expect(teamPage.drawn).toBe(false);
+    expect(environmentPage.drawn).toBe(false);
   });
 
   /** host-a's status read: the read before the link fails, then `later`. */
@@ -4215,7 +4242,7 @@ describe("<ProvidersSettingsPanel />", () => {
       </QueryClientProvider>,
     );
 
-    await screen.findByTestId("team-providers-page");
+    await screen.findByTestId("environment-providers-page");
     expect(status.reads()).toBe(2);
     expect(useSettingsHostScopeStore.getState().pendingHostId).toBeNull();
     expect(useSettingsEnvironmentPickStore.getState().pick).toEqual({
@@ -5135,6 +5162,58 @@ describe("<ProvidersSettingsPanel />", () => {
     ).toBeDefined();
   });
 
+  it("offers the pack's version menu on the computer's own CLI & Args", () => {
+    providerMocks.listResult.data = {
+      providers: [
+        {
+          ...providerState({
+            providerId: "claude-code",
+            selected: { kind: "bundled" },
+            candidates: [
+              {
+                kind: "bundled",
+                path: "/opt/traycer/bin/claude",
+                version: "1.0.0",
+                available: true,
+                versionPending: false,
+              },
+            ],
+            envOverrides: [],
+            nativeCapabilities: {
+              supportedTabs: ["general", "env"],
+              mcp: null,
+              plugins: null,
+              skills: null,
+              modelProviders: null,
+            },
+          }),
+          packId: "claude-pack",
+          managedVersions: {
+            autoDownload: true,
+            pinnedVersion: null,
+            updateAvailable: null,
+            sharedWithProviders: [],
+            totalSizeBytes: null,
+            available: [],
+          },
+        },
+      ],
+    };
+
+    render(
+      <RunnerHostContext.Provider value={createRunnerHost()}>
+        <TooltipProvider>
+          <ProvidersSettingsPanel />
+        </TooltipProvider>
+      </RunnerHostContext.Provider>,
+    );
+    selectTab("CLI & Args");
+
+    expect(
+      screen.getByRole("button", { name: "claude-pack CLI version" }),
+    ).toBeDefined();
+  });
+
   it("shows the CLI & Args tab and candidates table for cursor when a path is available", () => {
     providerMocks.listResult.data = {
       providers: [
@@ -5357,7 +5436,7 @@ describe("<ProvidersSettingsPanel />", () => {
       "Kilo Code local sign-in",
       "Qwen Code local sign-in",
     ]);
-    expect(providerSelectLabels()).toEqual([
+    expect(phoneProviderLabelsAfterNarrowing()).toEqual([
       "Codex",
       "Claude Code",
       "OpenRouter",
@@ -5369,7 +5448,7 @@ describe("<ProvidersSettingsPanel />", () => {
     ]);
   });
 
-  it("narrows the rail to providers matching the search, keeping rail order", () => {
+  it("narrows only the desktop rail to providers matching the search", () => {
     render(
       <TooltipProvider>
         <ProvidersSettingsPanel />
@@ -5384,11 +5463,6 @@ describe("<ProvidersSettingsPanel />", () => {
     expect(railProviderNames()).toEqual([
       "OpenCode local sign-in",
       "OpenRouter local sign-in",
-    ]);
-    expect(providerSelectLabels()).toEqual([
-      "OpenCode",
-      "Traycer",
-      "OpenRouter",
     ]);
     expect(
       within(desktopProviderNav(false)).queryByRole("button", {
@@ -5663,14 +5737,13 @@ describe("<ProvidersSettingsPanel />", () => {
     expect(
       screen.queryByRole("button", { name: "Refresh all providers" }),
     ).toBeNull();
-    expect(screen.getByRole("button", { name: "Open Secrets" })).toBeDefined();
   });
 
   it.each([
     { providerId: "kiro", label: "Kiro" },
     { providerId: "cursor", label: "Cursor" },
   ] as const)(
-    "labels the Secrets link for $label's provider key",
+    "keeps $label's provider key on Account, with no Secrets link on a Local row",
     ({ providerId, label }) => {
       providerMocks.listResult.data = {
         providers: [
@@ -5701,8 +5774,7 @@ describe("<ProvidersSettingsPanel />", () => {
         within(screen.getByRole("tabpanel")).queryByLabelText("API key"),
       ).toBeNull();
       expect(screen.getAllByText(label).length).toBeGreaterThan(0);
-      fireEvent.click(screen.getByRole("button", { name: "Open Secrets" }));
-      expect(navigateToSettingsSectionMock).toHaveBeenCalledWith("secrets");
+      expect(screen.queryByRole("button", { name: "Open Secrets" })).toBeNull();
     },
   );
 
@@ -5877,6 +5949,19 @@ describe("<ProvidersSettingsPanel />", () => {
         </TooltipProvider>,
       );
       expect(container2.querySelector("[inert]")).toBeNull();
+    });
+
+    it("still offers the MCP tab while the provider is off", () => {
+      singleProvider({ enabled: false });
+      render(
+        <TooltipProvider>
+          <ProvidersSettingsPanel />
+        </TooltipProvider>,
+      );
+
+      selectTab("MCP");
+
+      expect(screen.getByTestId("provider-mcp-tab")).toBeDefined();
     });
 
     it("names the reason at the top of the greyed tabs", () => {
@@ -6385,16 +6470,6 @@ describe("<ProvidersSettingsPanel />", () => {
     expect(
       within(railProviderRow(/^Claude Code/, false)).getByText("local sign-in"),
     ).toBeDefined();
-    expect(providerSelectLabels()).toEqual([
-      "Codex",
-      "Claude Code",
-      "Traycer",
-      "OpenRouter",
-      "Cursor",
-      "Kimi",
-      "Qwen Code",
-    ]);
-
     expect(visibleButtonText(railProviderRow(/^Qwen Code/, false))).toBe(
       "Qwen Code not checked",
     );
@@ -6408,9 +6483,17 @@ describe("<ProvidersSettingsPanel />", () => {
       },
     );
     expect(railProviderNames()).toEqual(["Qwen Code not checked"]);
-    expect(providerSelectLabels()).toContain("Codex");
-    expect(providerSelectLabels()).toContain("Qwen Code");
     expect(screen.getByText("OpenAI's Codex CLI.")).toBeDefined();
+    // Search narrows only the desktop rail: a phone still lists every provider.
+    expect(phoneProviderLabelsAfterNarrowing()).toEqual([
+      "Codex",
+      "Claude Code",
+      "Traycer",
+      "OpenRouter",
+      "Cursor",
+      "Kimi",
+      "Qwen Code",
+    ]);
   });
 
   it("reads Profiles & Limits on every provider's usage tab, including one with no managed profiles", () => {
@@ -7292,6 +7375,472 @@ describe("<ProvidersSettingsPanel />", () => {
         }),
       ).toBeNull();
     });
+
+    function disabledAmbientProfile(): ProviderProfile {
+      return {
+        ...profile({
+          profileId: "ambient",
+          kind: "ambient",
+          label: "Terminal account",
+          email: "ambient@example.test",
+          tier: null,
+          authStatus: "authenticated",
+          duplicateOfProfileId: null,
+          ambientDriftNotice: null,
+        }),
+        enabled: false,
+      };
+    }
+
+    async function renderLocalSignInHostPage(input: {
+      readonly hostId: string;
+      readonly getProvider: () => ProvidersListEnvelope["providers"][number];
+      readonly handlers: MockHandlerMap<HostRpcRegistry>;
+      readonly run: (ctx: {
+        readonly messenger: MockHostMessenger<HostRpcRegistry>;
+        readonly refetchList: () => Promise<void>;
+      }) => Promise<void> | void;
+    }): Promise<void> {
+      const previousScope = {
+        status: hostScopeMocks.status,
+        client: hostScopeMocks.client,
+        hostId: hostScopeMocks.hostId,
+        host: hostScopeMocks.host,
+        hosts: hostScopeMocks.hosts,
+      };
+      const scopeHost = hostScopeOptionFixture({
+        hostId: input.hostId,
+        name: "dev-box",
+      });
+      const { client, messenger } = buildEnvironmentClient({
+        hostId: input.hostId,
+        handlers: {
+          "providers.list": () => ({
+            providers: [input.getProvider()],
+            native: null,
+            offersSignIns: true,
+          }),
+          ...input.handlers,
+        },
+      });
+      providerMocks.liveList = true;
+      providerMocks.liveClient = client;
+      hostScopeMocks.hostId = input.hostId;
+      hostScopeMocks.host = scopeHost;
+      hostScopeMocks.hosts = [scopeHost];
+      hostScopeMocks.status = "ready";
+      hostScopeMocks.client = { getActiveHostId: () => input.hostId };
+      useSettingsEnvironmentPickStore.setState({
+        pick: { kind: "local", hostId: input.hostId, hostName: "dev-box" },
+      });
+      recordNegotiatedHostManifest(input.hostId, {
+        "providers.list": { major: 10, minor: 20 },
+        "providers.startLogin": { major: 1, minor: 5 },
+        "providers.awaitLogin": { major: 2, minor: 4 },
+        "providers.setProfileEnabled": { major: 1, minor: 0 },
+      });
+
+      const pageQueryClient = new QueryClient({
+        defaultOptions: {
+          queries: { retry: false },
+          mutations: { retry: false },
+        },
+      });
+      const listKey = providersListQueryKey(input.hostId);
+      const view = rtlRender(
+        <QueryClientProvider client={pageQueryClient}>
+          <TooltipProvider>
+            <PersonalPageContext.Provider
+              value={{
+                section: "providers",
+                pick: {
+                  kind: "local",
+                  hostId: input.hostId,
+                  hostName: "dev-box",
+                },
+                state: { kind: "unknown" },
+                hostName: "dev-box",
+                hostId: null,
+                client: null,
+                notices: [],
+              }}
+            >
+              <ProvidersSettingsPanel />
+            </PersonalPageContext.Provider>
+          </TooltipProvider>
+        </QueryClientProvider>,
+      );
+      try {
+        await screen.findByRole("tab", { name: "Profiles & Limits" });
+        fireEvent.click(railProviderRow(/^Codex/, false));
+        openProfilesTab();
+        await input.run({
+          messenger,
+          refetchList: () =>
+            pageQueryClient.refetchQueries({ queryKey: listKey, exact: true }),
+        });
+      } finally {
+        view.unmount();
+        hostScopeMocks.status = previousScope.status;
+        hostScopeMocks.client = previousScope.client;
+        hostScopeMocks.hostId = previousScope.hostId;
+        hostScopeMocks.host = previousScope.host;
+        hostScopeMocks.hosts = previousScope.hosts;
+      }
+    }
+
+    it("lists a signed-out localSignIn first on Profiles & Limits only, omits its switch, opens the sign-in dialog, and hides Manage profile", async () => {
+      providerMocks.realStartLogin = true;
+      await renderLocalSignInHostPage({
+        hostId: "local-signed-out-host",
+        getProvider: uncoveredLocalSignInProviderState,
+        handlers: {
+          "providers.startLogin": () => ({
+            url: null,
+            started: false,
+            profileId: null,
+            userCode: null,
+            failure: null,
+            pending: null,
+            pack: null,
+            targetRefusal: "not-available-yet",
+            acceptsCode: null,
+          }),
+        },
+        run: async () => {
+          const menuItems = screen.getAllByRole("menuitem");
+          expect(menuItems[0]?.textContent).toContain(
+            "Local sign-in on dev-box",
+          );
+          expect(
+            screen.getByRole("button", {
+              name: "Codex profile: Local sign-in on dev-box",
+            }),
+          ).toBeDefined();
+          expect(
+            screen.queryByRole("switch", {
+              name: /^Allow agents to use Local sign-in/,
+            }),
+          ).toBeNull();
+          expect(
+            screen.getByRole("switch", { name: "Allow agents to use Work" }),
+          ).toBeDefined();
+          const row = document.querySelector(
+            '[data-slot="profile-summary-actions"]',
+          );
+          if (!(row instanceof HTMLElement)) {
+            throw new Error("Expected selected profile summary row");
+          }
+          expect(
+            within(row).getByRole("button", { name: "Sign in" }),
+          ).toBeDefined();
+          expect(
+            within(row).queryByRole("button", { name: "Manage profile" }),
+          ).toBeNull();
+
+          for (const tabName of ["CLI & Args", "Env"]) {
+            selectTab(tabName);
+            expect(screen.queryByText("Local sign-ins")).toBeNull();
+            expect(screen.queryByText("Not signed in")).toBeNull();
+            expect(
+              screen.queryByRole("button", { name: /^Sign in/ }),
+            ).toBeNull();
+          }
+
+          openProfilesTab();
+          fireEvent.click(
+            await screen.findByRole("button", { name: "Sign in" }),
+          );
+          expect(
+            await screen.findByRole("dialog", { name: "Sign in on dev-box" }),
+          ).toBeDefined();
+        },
+      });
+    });
+
+    it("lets Work turn on when the provider is off with signed-out localSignIn, and holds Work when on as the only enabled profile", async () => {
+      providerMocks.useRealProfileEnablementMutation = true;
+      const base = uncoveredLocalSignInProviderState();
+      const disabledWorkProvider = {
+        ...base,
+        enabled: false,
+        profiles: base.profiles.map((entry) => ({ ...entry, enabled: false })),
+      };
+      await renderLocalSignInHostPage({
+        hostId: "local-signed-out-off-provider",
+        getProvider: () => disabledWorkProvider,
+        handlers: {
+          "providers.setProfileEnabled": (request) => ({
+            profileId: request.profileId,
+            enabled: request.enabled,
+          }),
+        },
+        run: async ({ messenger }) => {
+          const workSwitch = within(
+            screen.getByRole("group", { name: "Work profile controls" }),
+          ).getByRole("switch", { name: "Allow agents to use Work" });
+          expect(workSwitch.getAttribute("aria-checked")).toBe("false");
+          expect(workSwitch.getAttribute("aria-disabled")).toBeNull();
+          expect(tooltipTextNear(workSwitch)).not.toContain(
+            "is turned off. Turn it on to change its profiles.",
+          );
+          fireEvent.click(workSwitch);
+
+          await waitFor(() =>
+            expect(
+              messenger.calls.filter(
+                (call) => call.method === "providers.setProfileEnabled",
+              ),
+            ).toHaveLength(1),
+          );
+          expect(
+            messenger.calls.find(
+              (call) => call.method === "providers.setProfileEnabled",
+            )?.params,
+          ).toEqual({
+            providerId: "codex",
+            profileId: "managed-1",
+            enabled: true,
+          });
+        },
+      });
+
+      await renderLocalSignInHostPage({
+        hostId: "local-signed-out-only-work-enabled",
+        getProvider: () => base,
+        handlers: {
+          "providers.setProfileEnabled": (request) => ({
+            profileId: request.profileId,
+            enabled: request.enabled,
+          }),
+        },
+        run: ({ messenger }) => {
+          const workSwitch = within(
+            screen.getByRole("group", { name: "Work profile controls" }),
+          ).getByRole("switch", { name: "Allow agents to use Work" });
+          expect(workSwitch.getAttribute("aria-checked")).toBe("true");
+          expect(workSwitch.getAttribute("aria-disabled")).toBe("true");
+          expect(tooltipTextNear(workSwitch)).toBe(
+            "Enable another profile before disabling this one.",
+          );
+          fireEvent.click(workSwitch);
+          expect(
+            messenger.calls.filter(
+              (call) => call.method === "providers.setProfileEnabled",
+            ),
+          ).toHaveLength(0);
+        },
+      });
+    });
+
+    it.each(["authenticated", "unauthenticated"] as const)(
+      "lists a disabled localSignIn found %s first with its dropdown switch and sends profileId ambient when switched on",
+      async (authStatus) => {
+        providerMocks.useRealProfileEnablementMutation = true;
+        const base = codePasteReauthProviderState();
+        await renderLocalSignInHostPage({
+          hostId: "local-disabled-host",
+          getProvider: () => ({
+            ...base,
+            profiles: base.profiles.filter(
+              (entry) => entry.profileId !== "ambient",
+            ),
+            localSignIn: {
+              status: "disabled",
+              needsSignIn: false,
+              disabledProfile: {
+                ...disabledAmbientProfile(),
+                auth: {
+                  status: authStatus,
+                  badgeText: null,
+                  label: null,
+                  detail: null,
+                },
+              },
+            },
+          }),
+          handlers: {
+            "providers.setProfileEnabled": (request) => ({
+              profileId: request.profileId,
+              enabled: request.enabled,
+            }),
+          },
+          run: async ({ messenger }) => {
+            const menuItems = screen.getAllByRole("menuitem");
+            expect(menuItems[0]?.textContent).toContain(
+              "Local sign-in on dev-box",
+            );
+            expect(
+              screen.queryByRole("button", { name: /^Sign in/ }),
+            ).toBeNull();
+
+            const dropdownSwitch = within(
+              screen.getByRole("group", {
+                name: "Local sign-in on dev-box profile controls",
+              }),
+            ).getByRole("switch", {
+              name: "Allow agents to use Local sign-in on dev-box",
+            });
+            expect(dropdownSwitch.getAttribute("aria-checked")).toBe("false");
+            fireEvent.click(dropdownSwitch);
+
+            await waitFor(() =>
+              expect(
+                messenger.calls.filter(
+                  (call) => call.method === "providers.setProfileEnabled",
+                ),
+              ).toHaveLength(1),
+            );
+            expect(
+              messenger.calls.find(
+                (call) => call.method === "providers.setProfileEnabled",
+              )?.params,
+            ).toEqual({
+              providerId: "codex",
+              profileId: "ambient",
+              enabled: true,
+            });
+          },
+        });
+      },
+    );
+
+    it("opens with Work selected when localSignIn has disabledProfile and Work is usable, while keeping localSignIn first in the list", async () => {
+      const base = codePasteReauthProviderState();
+      await renderLocalSignInHostPage({
+        hostId: "local-disabled-selects-work",
+        getProvider: () => ({
+          ...base,
+          profiles: base.profiles.filter(
+            (entry) => entry.profileId !== "ambient",
+          ),
+          localSignIn: {
+            status: "disabled",
+            needsSignIn: false,
+            disabledProfile: disabledAmbientProfile(),
+          },
+        }),
+        handlers: {},
+        run: () => {
+          expect(
+            screen.getByRole("button", { name: "Codex profile: Work" }),
+          ).toBeDefined();
+          const row = document.querySelector(
+            '[data-slot="profile-summary-actions"]',
+          );
+          if (!(row instanceof HTMLElement)) {
+            throw new Error("Expected selected Work summary row");
+          }
+          expect(within(row).getByText("w•••@e…")).toBeDefined();
+
+          const menuItems = screen.getAllByRole("menuitem");
+          expect(menuItems[0]?.textContent).toContain(
+            "Local sign-in on dev-box",
+          );
+          expect(menuItems[1]?.textContent).toContain("Work");
+        },
+      });
+    });
+
+    it("shows Manage profile and omits Sign in to use everywhere when localSignIn is signed in with offersSignIns true", async () => {
+      await renderLocalSignInHostPage({
+        hostId: "local-signed-in-host",
+        getProvider: signedInLocalSignInProviderState,
+        handlers: {},
+        run: () => {
+          const menuItems = screen.getAllByRole("menuitem");
+          expect(menuItems[0]?.textContent).toContain(
+            "Local sign-in on dev-box",
+          );
+          const row = document.querySelector(
+            '[data-slot="profile-summary-actions"]',
+          );
+          if (!(row instanceof HTMLElement)) {
+            throw new Error("Expected signed-in local row");
+          }
+          expect(
+            within(row).getByRole("button", { name: "Manage profile" }),
+          ).toBeDefined();
+          expect(
+            screen.queryByRole("button", {
+              name: "Sign in to use everywhere",
+            }),
+          ).toBeNull();
+          expect(
+            within(row).queryByRole("button", { name: "Sign in" }),
+          ).toBeNull();
+        },
+      });
+    });
+
+    it("switches an open Manage profile dialog on a signed-in localSignIn to Unavailable when providers.list turns signed out", async () => {
+      const signedIn = signedInLocalSignInProviderState();
+      let currentProvider: ProvidersListEnvelope["providers"][number] = {
+        ...signedIn,
+        profiles: signedIn.profiles.filter((entry) => entry.kind === "ambient"),
+      };
+      await renderLocalSignInHostPage({
+        hostId: "local-manage-turns-signed-out",
+        getProvider: () => currentProvider,
+        handlers: {},
+        run: async ({ refetchList }) => {
+          const row = document.querySelector(
+            '[data-slot="profile-summary-actions"]',
+          );
+          if (!(row instanceof HTMLElement)) {
+            throw new Error("Expected signed-in local row");
+          }
+          fireEvent.click(
+            within(row).getByRole("button", { name: "Manage profile" }),
+          );
+
+          const dialog = await screen.findByRole("dialog", {
+            name: "Edit profile",
+          });
+          expect(within(dialog).getByLabelText("Profile name")).toBeDefined();
+          expect(
+            within(dialog).getByRole("button", { name: "Save changes" }),
+          ).toBeDefined();
+          expect(
+            within(dialog).getAllByRole("button", { name: /^Use color / })
+              .length,
+          ).toBeGreaterThan(0);
+
+          currentProvider = {
+            ...signedIn,
+            auth: {
+              status: "unauthenticated",
+              badgeText: null,
+              label: null,
+              detail: null,
+            },
+            profiles: [],
+            localSignIn: { status: "signed-out", needsSignIn: true },
+          };
+          await refetchList();
+
+          const unavailableDialog = await screen.findByRole("dialog", {
+            name: "Local sign-in",
+          });
+          expect(
+            within(unavailableDialog).getByText("Unavailable"),
+          ).toBeDefined();
+          expect(
+            within(unavailableDialog).queryByLabelText("Profile name"),
+          ).toBeNull();
+          expect(
+            within(unavailableDialog).queryByRole("button", {
+              name: "Save changes",
+            }),
+          ).toBeNull();
+          expect(
+            within(unavailableDialog).queryByRole("button", {
+              name: /^Use color /,
+            }),
+          ).toBeNull();
+        },
+      });
+    });
   });
 
   it.each([
@@ -7411,9 +7960,7 @@ describe("<ProvidersSettingsPanel />", () => {
       await screen.findByRole("tab", { name: "Profiles & Limits" });
       fireEvent.click(railProviderRow(/^Codex/, false));
       openProfilesTab();
-      fireEvent.click(
-        await screen.findByRole("button", { name: "Sign in on dev-box" }),
-      );
+      fireEvent.click(await screen.findByRole("button", { name: "Sign in" }));
 
       const dialog = await screen.findByRole("dialog", {
         name: "Sign in on dev-box",
@@ -7522,7 +8069,7 @@ describe("<ProvidersSettingsPanel />", () => {
             });
             if (failureMode === "provider focus changed before commit") {
               expect(useProvidersFocusStore.getState().focusHarnessId).toBe(
-                "claude",
+                null,
               );
             } else {
               expect(scopeHosts).toEqual([]);
@@ -7734,9 +8281,7 @@ describe("<ProvidersSettingsPanel />", () => {
       await screen.findByRole("tab", { name: "Profiles & Limits" });
       fireEvent.click(railProviderRow(/^Codex/, false));
       openProfilesTab();
-      fireEvent.click(
-        await screen.findByRole("button", { name: "Sign in on dev-box" }),
-      );
+      fireEvent.click(await screen.findByRole("button", { name: "Sign in" }));
 
       await screen.findByRole("dialog", { name: "Sign in on dev-box" });
       await waitFor(() => {
@@ -8668,6 +9213,7 @@ describe("<ProvidersSettingsPanel />", () => {
       kind: "sandbox",
       sandbox: {
         state: "awake",
+        registryState: "awake",
         frozen: false,
         summary: null,
         ownerKind: "user",
@@ -12224,123 +12770,6 @@ describe("<ProvidersSettingsPanel />", () => {
 
     expect(screen.queryByRole("tab", { name: "Permissions" })).toBeNull();
   });
-
-  describe("MCP servers page (the Providers rail, narrowed to one tab)", () => {
-    beforeEach(() => {
-      // Opencode and Cursor advertise MCP and Skills; Amp advertises Env only.
-      providerMocks.listResult.data = {
-        providers: [
-          providerState({
-            providerId: "opencode",
-            selected: { kind: "bundled" },
-            candidates: OPENCODE_CANDIDATES,
-            envOverrides: [],
-            nativeCapabilities: FULL_TABS,
-          }),
-          providerState({
-            providerId: "cursor",
-            selected: { kind: "bundled" },
-            candidates: [],
-            envOverrides: [],
-            nativeCapabilities: CURSOR_TABS,
-          }),
-          providerState({
-            providerId: "amp",
-            selected: { kind: "bundled" },
-            candidates: [],
-            envOverrides: [],
-            nativeCapabilities: ENV_ONLY_TABS,
-          }),
-        ],
-      };
-    });
-
-    it("draws the MCP servers page with only the providers that have MCP, on the MCP tab alone", () => {
-      render(
-        <TooltipProvider>
-          <McpServersSettingsPanel />
-        </TooltipProvider>,
-      );
-
-      expect(
-        screen.getByRole("heading", { name: "MCP servers" }),
-      ).toBeDefined();
-      expect(
-        screen.getByText(
-          "The MCP servers each coding agent can use. Yours follow you to every host; one added on this computer stays here until you add it to Personal.",
-        ),
-      ).toBeDefined();
-      const names = railProviderNames();
-      expect(names.some((name) => /OpenCode/.test(name))).toBe(true);
-      expect(names.some((name) => /Cursor/.test(name))).toBe(true);
-      // Amp has no MCP tab, so it has nothing on this page.
-      expect(names.some((name) => /Amp/.test(name))).toBe(false);
-      // Only the MCP tab: its body, and none of the Providers tabs.
-      expect(screen.getByTestId("provider-mcp-tab")).toBeDefined();
-      expect(
-        screen.getByRole("tab", { name: "MCP" }).getAttribute("data-state"),
-      ).toBe("active");
-      expect(screen.getAllByRole("tab")).toHaveLength(1);
-      expect(screen.queryByRole("tab", { name: "Env" })).toBeNull();
-      expect(screen.queryByRole("tab", { name: "Plugins" })).toBeNull();
-      expect(screen.queryByRole("tab", { name: "Skills" })).toBeNull();
-    });
-
-    it("opens the MCP tab for a deep link to one provider's MCP tab", () => {
-      useProvidersFocusStore.getState().setFocusHarnessId("cursor");
-      useProvidersFocusStore.getState().setFocusTab("mcp");
-
-      render(
-        <TooltipProvider>
-          <McpServersSettingsPanel />
-        </TooltipProvider>,
-      );
-
-      expect(screen.getByTestId("provider-mcp-tab")).toBeDefined();
-      expect(
-        screen.getByRole("tab", { name: "MCP" }).getAttribute("data-state"),
-      ).toBe("active");
-      expect(useProvidersFocusStore.getState().focusHarnessId).toBeNull();
-      expect(useProvidersFocusStore.getState().focusTab).toBeNull();
-    });
-
-    it("says no provider supports MCP servers when none of them has the tab", () => {
-      providerMocks.listResult.data = {
-        providers: [
-          providerState({
-            providerId: "amp",
-            selected: { kind: "bundled" },
-            candidates: [],
-            envOverrides: [],
-            nativeCapabilities: ENV_ONLY_TABS,
-          }),
-        ],
-      };
-
-      render(
-        <TooltipProvider>
-          <McpServersSettingsPanel />
-        </TooltipProvider>,
-      );
-      expect(
-        screen.getByText("No provider on this host supports MCP servers."),
-      ).toBeDefined();
-      expect(screen.queryAllByRole("tab")).toEqual([]);
-    });
-
-    it("keeps the Providers page's own copy and rail on every provider", () => {
-      render(
-        <TooltipProvider>
-          <ProvidersSettingsPanel />
-        </TooltipProvider>,
-      );
-
-      expect(screen.getByRole("heading", { name: "Providers" })).toBeDefined();
-      // Amp is on the Providers rail (it has Env), though it is not on the MCP
-      // or Skills pages.
-      expect(railProviderNames().some((name) => /Amp/.test(name))).toBe(true);
-    });
-  });
 });
 
 // -----------------------------------------------------------------------------
@@ -12360,6 +12789,18 @@ describe("<ProvidersSettingsPanel />", () => {
 // rather than load-bearing, and is kept for that reason.)
 function openSectionPicker(): void {
   fireEvent.click(screen.getByRole("combobox", { name: "Section" }));
+}
+
+function phoneProviderButton(providerId: string): HTMLButtonElement {
+  const button = Array.from(
+    document.querySelectorAll<HTMLButtonElement>(
+      `[data-settings-provider-id="${providerId}"]`,
+    ),
+  ).find((candidate) => candidate.closest('[class*="md:hidden"]') !== null);
+  if (button === undefined) {
+    throw new Error(`Provider ${providerId} is missing from the phone list`);
+  }
+  return button;
 }
 
 /**
@@ -12480,17 +12921,198 @@ describe("<ProvidersSettingsPanel /> mobile section picker", () => {
     });
   });
 
-  it("offers every supported section as a dropdown row, in the desktop order", () => {
+  it("reveals the already selected provider without invoking selection again", () => {
+    const onSelect = vi.fn();
+    const onReopen = vi.fn();
+    const view = render(
+      <ProvidersLayout
+        statusFilter
+        rows={[
+          { providerId: "claude-code", enabled: true, subtitle: null },
+          { providerId: "codex", enabled: true, subtitle: null },
+        ]}
+        providerId="claude-code"
+        onSelect={onSelect}
+        phone={{ revealKey: null, onReopen }}
+      >
+        <input aria-label="Provider detail draft" defaultValue="before" />
+      </ProvidersLayout>,
+    );
+
+    expect(screen.queryByTestId("providers-phone-back")).toBeNull();
+    fireEvent.click(phoneProviderButton("claude-code"));
+    expect(onSelect).not.toHaveBeenCalled();
+    expect(onReopen).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId("providers-phone-back")).toBeTruthy();
+    expect(screen.getByLabelText("Provider detail draft")).toHaveProperty(
+      "value",
+      "before",
+    );
+    fireEvent.click(screen.getByTestId("providers-phone-back"));
+    view.rerender(
+      <ProvidersLayout
+        statusFilter
+        rows={[
+          { providerId: "claude-code", enabled: true, subtitle: null },
+          { providerId: "codex", enabled: true, subtitle: null },
+        ]}
+        providerId="codex"
+        onSelect={onSelect}
+        phone={{ revealKey: 1, onReopen }}
+      >
+        <input aria-label="Provider detail draft" defaultValue="before" />
+      </ProvidersLayout>,
+    );
+    expect(screen.getByTestId("providers-phone-back")).toBeTruthy();
+  });
+
+  it("reopens the selected provider on desktop without changing its tab or draft", () => {
+    const onSelect = vi.fn();
+    const onReopen = vi.fn();
+    render(
+      <ProvidersLayout
+        statusFilter
+        rows={[
+          { providerId: "claude-code", enabled: true, subtitle: null },
+          { providerId: "codex", enabled: true, subtitle: null },
+        ]}
+        providerId="claude-code"
+        onSelect={onSelect}
+        phone={{ revealKey: 0, onReopen }}
+      >
+        <input aria-label="Provider detail draft" defaultValue="unsaved" />
+      </ProvidersLayout>,
+    );
+
+    fireEvent.click(railProviderRow(/^Claude Code/, false));
+    expect(onSelect).not.toHaveBeenCalled();
+    expect(onReopen).toHaveBeenCalledTimes(1);
+    expect(screen.getByLabelText("Provider detail draft")).toHaveProperty(
+      "value",
+      "unsaved",
+    );
+  });
+
+  it("reopens Local provider detail for a focus link after Back", async () => {
+    providerMocks.listResult.data = {
+      providers: [
+        pickerProviderState({
+          providerId: "claude-code",
+          nativeCapabilities: PICKER_EIGHT_TABS,
+        }),
+        pickerProviderState({
+          providerId: "codex",
+          nativeCapabilities: PICKER_EIGHT_TABS,
+        }),
+      ],
+    };
     render(
       <TooltipProvider>
         <ProvidersSettingsPanel />
       </TooltipProvider>,
     );
 
-    // The card grid this replaced was a `TabsPrimitive.List` of tab triggers,
-    // and it was the whole of the phone rail. Nothing renders one now.
-    expect(screen.queryByRole("tablist")).toBeNull();
-    expect(screen.queryAllByRole("tab")).toHaveLength(0);
+    fireEvent.click(phoneProviderButton("claude-code"));
+    fireEvent.click(screen.getByTestId("providers-phone-back"));
+    act(() => {
+      useProvidersFocusStore.setState({
+        focusHarnessId: "codex",
+        focusHostId: null,
+        focusTargetHostId: null,
+        focusProfileId: null,
+        startSignIn: false,
+        focusTab: "env",
+      });
+    });
+
+    expect(await screen.findByTestId("providers-phone-back")).toBeTruthy();
+    openSectionPicker();
+    expect(
+      sectionPicker()
+        .getByRole("button", { name: "Env" })
+        .getAttribute("data-state"),
+    ).toBe("checked");
+    expect(
+      within(screen.getByRole("navigation", { name: "Providers" }))
+        .getByRole("button", { name: /Codex/ })
+        .getAttribute("aria-current"),
+    ).toBe("true");
+  });
+
+  it("returns the Local phone page to its provider list on a plain Providers open", async () => {
+    providerMocks.listResult.data = {
+      providers: [
+        pickerProviderState({
+          providerId: "claude-code",
+          nativeCapabilities: PICKER_EIGHT_TABS,
+        }),
+        pickerProviderState({
+          providerId: "codex",
+          nativeCapabilities: PICKER_EIGHT_TABS,
+        }),
+      ],
+    };
+    function OpenProvidersButton() {
+      const { openSettings } = useSystemTabModalActions();
+      return (
+        <button
+          onClick={() =>
+            openSettings({
+              section: "providers",
+              resetToGeneral: false,
+              tab: null,
+              draft: null,
+              hostId: null,
+            })
+          }
+        >
+          Open Providers
+        </button>
+      );
+    }
+    const rootRoute = createRootRoute({ component: () => <Outlet /> });
+    const providersRoute = createRoute({
+      getParentRoute: () => rootRoute,
+      path: "/settings/providers",
+      component: () => (
+        <TooltipProvider>
+          <OpenProvidersButton />
+          <ProvidersSettingsPanel />
+        </TooltipProvider>
+      ),
+    });
+    const router = createRouter({
+      routeTree: rootRoute.addChildren([providersRoute]),
+      history: createMemoryHistory({ initialEntries: ["/settings/providers"] }),
+    });
+    render(<RouterProvider router={router} />);
+    await screen.findByRole("button", { name: "Open Providers" });
+    await waitFor(() => expect(phoneProviderButton("codex")).toBeTruthy());
+
+    fireEvent.click(phoneProviderButton("codex"));
+    expect(screen.getByTestId("providers-phone-back")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Open Providers" }));
+
+    await waitFor(() =>
+      expect(screen.queryByTestId("providers-phone-back")).toBeNull(),
+    );
+    expect(phoneProviderButton("codex")).toBeTruthy();
+  });
+
+  it("keeps the Section picker hidden until a phone provider is chosen", () => {
+    render(
+      <TooltipProvider>
+        <ProvidersSettingsPanel />
+      </TooltipProvider>,
+    );
+
+    expect(phoneProviderButton("claude-code")).toBeDefined();
+    const hiddenSection = screen.getByRole("combobox", { name: "Section" });
+    expect(hiddenSection.closest('[class*="max-md:hidden"]')).not.toBeNull();
+
+    fireEvent.click(phoneProviderButton("claude-code"));
+    const section = screen.getByRole("combobox", { name: "Section" });
+    expect(section.closest('[class*="max-md:hidden"]')).toBeNull();
 
     openSectionPicker();
 
@@ -12522,6 +13144,7 @@ describe("<ProvidersSettingsPanel /> mobile section picker", () => {
       </TooltipProvider>,
     );
 
+    fireEvent.click(phoneProviderButton("claude-code"));
     // Radix points a pane's `aria-labelledby` at the trigger that selects it.
     // The dropdown replaces the whole `TabsList`, so that id names an element
     // that is not rendered - the phone arm labels the pane by its section
@@ -12647,7 +13270,7 @@ describe("<ProvidersSettingsPanel /> MCP and Skills tabs by pick", () => {
     expect(screen.queryByTestId("environment-mcp-tab")).toBeNull();
   });
 
-  it("draws Personal's servers for the provider inside Personal's boundary, and the computer's own Skills tab, on the Personal pick", () => {
+  it("draws the host's own MCP and Skills tabs rather than retired Personal environment MCP UI", () => {
     useSettingsEnvironmentPickStore.setState({ pick: { kind: "personal" } });
     render(
       <TooltipProvider>
@@ -12656,12 +13279,11 @@ describe("<ProvidersSettingsPanel /> MCP and Skills tabs by pick", () => {
     );
 
     selectTab("MCP");
-    expect(
-      within(screen.getByTestId("boundary-personal")).getByTestId(
-        "environment-mcp-tab",
-      ).textContent,
-    ).toBe("opencode");
-    expect(screen.queryByTestId("provider-mcp-tab")).toBeNull();
+    const hostMcpTab = screen.getByTestId("provider-mcp-tab");
+    expect(within(hostMcpTab).getByText("Add MCP server")).toBeTruthy();
+    expect(within(hostMcpTab).getByText("No MCP servers")).toBeTruthy();
+    expect(screen.queryByTestId("boundary-personal")).toBeNull();
+    expect(screen.queryByTestId("environment-mcp-tab")).toBeNull();
     selectTab("Skills");
     expect(
       screen.getByRole("textbox", { name: "Search skills" }),

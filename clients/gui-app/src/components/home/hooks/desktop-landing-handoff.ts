@@ -27,6 +27,7 @@ import {
   waitPendingSandboxSendReservation,
 } from "@/lib/sandboxes/pending-sandbox-send-ownership";
 import {
+  pendingSandboxRecoveryDraftId,
   returnUnissuedLandingSandboxSend,
   type PendingSandboxSendInput,
 } from "@/lib/sandboxes/pending-sandbox-send";
@@ -78,7 +79,8 @@ export interface DesktopLandingHandoff {
   readonly removeSource: () => Promise<boolean>;
   readonly issueCurrent: () => boolean;
   readonly unwindBeforeConsume: () => boolean;
-  readonly recoverUnissued: () => Promise<boolean>;
+  /** Gives the message back; the draft that holds it, or `null` when it is held. */
+  readonly recoverUnissued: () => Promise<string | null>;
   /** Records that the create is about to go out. */
   readonly markCreateIssued: () => void;
   readonly confirmAccepted: () => Promise<boolean>;
@@ -645,9 +647,9 @@ export function createDesktopLandingHandoff(
           state,
           stable: stable(),
         });
-        return Promise.resolve(false);
+        return Promise.resolve(null);
       }
-      // Proven never sent: held or not, this send goes back without a lookup.
+      // Never to be sent: held or not, this send goes back without a lookup.
       recordPendingSandboxLandingIssue(id, "never");
       return returnUnissuedLandingSandboxSend({
         id,
@@ -656,7 +658,9 @@ export function createDesktopLandingHandoff(
         originalText: input.raw,
         originalRevision: revision,
         current: () => stable() && reservationCurrent(),
-      });
+      }).then((returned) =>
+        returned ? pendingSandboxRecoveryDraftId(id) : null,
+      );
     },
     confirmAccepted,
     finishConfirmation: () => {

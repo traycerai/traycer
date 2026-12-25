@@ -99,12 +99,16 @@ import {
   PopoverContent,
   PopoverTrigger,
 } from "@/components/ui/popover";
-import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
+import {
+  TooltipWrapper,
+  TooltipsSuppressedContext,
+} from "@/components/ui/tooltip-wrapper";
 import { registerDynamicActionHandler } from "@/lib/keybindings/dispatch";
 import { formatChordForDisplay } from "@/lib/keybindings/chord";
 import { listNavigationKey } from "@/lib/keybindings/list-navigation-key";
 import { useShownChord } from "@/stores/settings/keybinding-store";
 import {
+  resourcesRegistry,
   useGlobalResourceProjection,
   type GlobalResourceEpicEntry,
   type GlobalResourceProjection,
@@ -171,10 +175,12 @@ import { cn } from "@/lib/utils";
 import { RUNNING_LOW_TEXT_CLASS_NAME } from "@/lib/rate-limits/window-severity";
 import {
   CpuReading,
-  StatusBarMetric,
+  LiveStatusBarMetric,
+  ResourceButton,
 } from "@/components/layout/status-bar/status-bar-resource-segment";
 import {
-  isCpuWarning,
+  useResourceOutput,
+  type ResourceReadings,
   useStatusBarResourceMetrics,
 } from "@/components/layout/status-bar/use-status-bar-resource-views";
 import type { BarReadingForm } from "@/components/layout/tabs/side-strip/side-strip-tokens";
@@ -182,7 +188,7 @@ import { useRegionValues } from "@/lib/layout-overrides";
 import { shownResourceMetrics } from "@/lib/layout/layout-values";
 import { ReadingsLine } from "@/components/layout/readings-line";
 import {
-  statusBarResourceSegmentLabel,
+  metricTooltipLabel,
   type StatusBarResourceMetricView,
 } from "@/lib/resources/status-bar-resource-reading";
 import { useCloudEpicTasksQuery } from "@/hooks/epics/use-cloud-epic-tasks-query";
@@ -500,6 +506,16 @@ function armResourceRowAction(
 }
 
 /**
+ * The panel opens on the rows the closed trigger's stream already holds, so
+ * their names are brought up to date while the pointer or the keyboard is on
+ * its way to the press.
+ */
+const REFRESH_NAMES_ON_APPROACH = {
+  onPointerEnter: () => resourcesRegistry.refreshGlobalNames(),
+  onFocus: () => resourcesRegistry.refreshGlobalNames(),
+};
+
+/**
  * Header trigger for the resource monitor, scoped to the host its own picker
  * selected.
  *
@@ -614,7 +630,9 @@ function ScopedResourceMonitorPopover(props: {
           // it already says what the icon button needed a hover to say - and
           // the status bar's segment carries per-metric tooltips of its own
           // that a wrapper here would compete with.
-          <PopoverTrigger asChild>{props.trigger.triggerNode}</PopoverTrigger>
+          <PopoverTrigger asChild {...REFRESH_NAMES_ON_APPROACH}>
+            {props.trigger.triggerNode}
+          </PopoverTrigger>
         )}
 
         {open ? (
@@ -652,9 +670,8 @@ function ResourceMonitorHeaderButton(props: {
   const placement = useColumnOverlayPlacement("foot");
   const chord = useShownChord("app.resources.open");
   const { scope, trigger } = props;
-  // Every source under it is a store or context read, so the icon button pays
-  // nothing for asking.
-  const { views, cpuPercent } = useStatusBarResourceMetrics({
+  const readings = useStatusBarResourceMetrics({
+    active: printsReadings(trigger.form),
     hostId: scope.hostId,
     hostLabel: scope.hostLabel,
     hasExplicitPick: props.hasExplicitPick,
@@ -668,16 +685,18 @@ function ResourceMonitorHeaderButton(props: {
       readingShowsLocalDesktop(scope) && printsReadings(trigger.form),
     compact: isCompactForm(trigger.form),
   });
-  const tooltipLabel = resourceTooltipLabel(
-    scope,
-    props.hasExplicitPick,
-    trigger,
-    views.find((view) => view.metric === "cpu") ?? null,
+  // The same DOM button holds keyboard focus and both Radix anchors
+  // when the layout switches between icon and text forms.
+  const { children, ...look } = readingButtonLook(trigger.form, readings);
+  const tooltip = (
+    <ResourceHeaderTooltip
+      readings={readings}
+      scope={scope}
+      hasExplicitPick={props.hasExplicitPick}
+      trigger={trigger}
+      chord={chord === null ? null : formatChordForDisplay(chord)}
+    />
   );
-  const tooltip =
-    chord === null
-      ? tooltipLabel
-      : `${tooltipLabel} (${formatChordForDisplay(chord)})`;
   return (
     <TooltipWrapper
       // The host belongs in the label only when it is NOT the obvious one.
@@ -688,12 +707,15 @@ function ResourceMonitorHeaderButton(props: {
       sideOffset={6}
       align={placement?.align}
     >
-      <PopoverTrigger asChild>
+      <PopoverTrigger asChild {...REFRESH_NAMES_ON_APPROACH}>
         <Button
           type="button"
           data-testid="resource-monitor-header-button"
-          {...readingButtonLook(trigger.form, views, cpuPercent)}
-        />
+          asChild
+          {...look}
+        >
+          <ResourceButton readings={readings}>{children}</ResourceButton>
+        </Button>
       </PopoverTrigger>
     </TooltipWrapper>
   );
@@ -5283,6 +5305,36 @@ function countLabel(count: number, singular: string, plural: string): string {
  * The strip's icon draws no number, so its hover carries the CPU reading - or
  * why there is none, which the bare icon would otherwise hide.
  */
+function ResourceHeaderTooltip(props: {
+  readonly readings: ResourceReadings;
+  readonly scope: HostScope;
+  readonly hasExplicitPick: boolean;
+  readonly trigger: ResourceMonitorPopoverTrigger;
+  readonly chord: string | null;
+}) {
+  const { scope, hasExplicitPick, trigger, chord } = props;
+  const label = useResourceOutput(props.readings, ({ views }) =>
+    resourceTooltipLabel(scope, hasExplicitPick, trigger, views[0] ?? null),
+  );
+  return chord === null ? label : `${label} (${chord})`;
+}
+
+function StripCpuIcon({
+  readings,
+  showWarning,
+}: {
+  readonly readings: ResourceReadings;
+  readonly showWarning: boolean;
+}) {
+  const warning = useResourceOutput(
+    readings,
+    (display) => showWarning && display.warning,
+  );
+  return (
+    <Cpu className={cn("size-3.5", warning && RUNNING_LOW_TEXT_CLASS_NAME)} />
+  );
+}
+
 function resourceTooltipLabel(
   scope: HostScope,
   hasExplicitPick: boolean,
@@ -5333,67 +5385,38 @@ function triggerPrintsReadings(
  */
 function readingButtonLook(
   form: BarReadingForm,
-  views: ReadonlyArray<StatusBarResourceMetricView>,
-  cpuPercent: number | null,
+  readings: ResourceReadings,
 ): Pick<
   ComponentProps<typeof Button>,
   "variant" | "size" | "aria-label" | "className" | "children"
 > {
   switch (form) {
     case "glyph":
-      return {
-        variant: "muted",
-        size: "icon-sm",
-        "aria-label": "Resources",
-        className: undefined,
-        children: <Cpu className="size-3.5" />,
-      };
     case "tile":
-      return {
-        variant: "outline",
-        size: "sm",
-        "aria-label": "Resources",
-        className: "w-full shadow-xs",
-        children: <Cpu className="size-3.5" />,
-      };
     case "strip":
       return {
-        variant: "muted",
-        size: "icon-sm",
+        variant: form === "tile" ? "outline" : "muted",
+        size: form === "tile" ? "sm" : "icon-sm",
         "aria-label": "Resources",
-        className: undefined,
+        className: form === "tile" ? "w-full shadow-xs" : undefined,
         children: (
-          <Cpu
-            className={cn(
-              "size-3.5",
-              isCpuWarning(cpuPercent) && RUNNING_LOW_TEXT_CLASS_NAME,
-            )}
-          />
+          <StripCpuIcon readings={readings} showWarning={form === "strip"} />
         ),
       };
     case "readout":
       return {
         variant: "outline",
         size: "sm",
-        "aria-label": statusBarResourceSegmentLabel(views),
         className: "w-full shadow-xs",
-        children: <CpuReading view={views[0]} cpuPercent={cpuPercent} />,
+        children: <CpuReading readings={readings} />,
       };
     case "inline":
-      return {
-        variant: "ghost",
-        size: "sm",
-        "aria-label": statusBarResourceSegmentLabel(views),
-        className: "min-w-0 shrink",
-        children: <ResourceReadout views={views} cpuPercent={cpuPercent} />,
-      };
     case "rows":
       return {
         variant: "ghost",
-        size: "inline",
-        "aria-label": statusBarResourceSegmentLabel(views),
-        className: "w-full",
-        children: <ResourceReadout views={views} cpuPercent={cpuPercent} />,
+        size: form === "inline" ? "sm" : "inline",
+        className: form === "inline" ? "min-w-0 shrink" : "w-full",
+        children: <ResourceReadout readings={readings} />,
       };
   }
 }
@@ -5407,29 +5430,46 @@ function readingButtonLook(
  * and with not even that fitting it draws the chip alone - never a cut
  * label; the button's accessible name and tooltip still say "Resources".
  */
-function ResourceReadout(props: {
-  readonly views: ReadonlyArray<StatusBarResourceMetricView>;
-  readonly cpuPercent: number | null;
+function ResourceReadout({
+  readings,
+}: {
+  readonly readings: ResourceReadings;
 }): ReactNode {
-  const cpuWarning = isCpuWarning(props.cpuPercent);
+  // Only printed fields affect fit. Cores and unavailable reasons can
+  // change independently. A Slot transition also changes the resize target.
+  const suppressed = use(TooltipsSuppressedContext);
+  const text = useResourceOutput(readings, ({ views }) =>
+    views.map((view) => view.value).join("|"),
+  );
+  const wrappers = useResourceOutput(readings, ({ views }) =>
+    suppressed
+      ? ""
+      : views
+          .map((view) =>
+            metricTooltipLabel(view) === null ? "slot" : "tooltip",
+          )
+          .join(""),
+  );
+  const children = useMemo(
+    () =>
+      readings.metrics.length === 0 ? (
+        <span>Resources</span>
+      ) : (
+        readings.metrics.map((metric, index) => (
+          <LiveStatusBarMetric key={metric} readings={readings} index={index} />
+        ))
+      ),
+    [readings],
+  );
   return (
     <ReadingsLine
       align="start"
       tone="muted"
       lead={<Cpu className="size-3.5" />}
       fallback={<Cpu className="size-3.5 shrink-0" />}
+      layout={{ text, wrappers }}
     >
-      {props.views.length === 0 ? (
-        <span>Resources</span>
-      ) : (
-        props.views.map((view) => (
-          <StatusBarMetric
-            key={view.metric}
-            view={view}
-            warning={view.metric === "cpu" && cpuWarning}
-          />
-        ))
-      )}
+      {children}
     </ReadingsLine>
   );
 }

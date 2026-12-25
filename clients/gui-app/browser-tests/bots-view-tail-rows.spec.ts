@@ -114,6 +114,7 @@ declare global {
   interface Window {
     __tailFrames?: { frames: Frame[]; stop: () => void };
     __burstProbe: {
+      setView: (view: "bots" | "detailed") => void;
       runBurst: (steps: readonly BurstStep[]) => Promise<void>;
       hiddenRows: () => {
         readonly agent: readonly string[];
@@ -702,6 +703,188 @@ test("following a loaded bot chat, an index-only tool turn keeps the visible tai
   await expectSuffixDrawn(page, ["A real bot reply"]);
 });
 
+interface MeasuredCourierRow {
+  readonly messageId: string;
+  readonly outerTop: number;
+  readonly bodyTop: number;
+  readonly textRangeTop: number;
+  readonly heading: string | null;
+  readonly bodyText: string;
+}
+
+async function requireCourierRowGeometry(
+  page: Page,
+  messageId: string,
+): Promise<MeasuredCourierRow> {
+  const measured = await page.evaluate((id) => {
+    const scroll = document.querySelector<HTMLElement>(
+      '[data-testid="chat-messages-scroll"]',
+    );
+    const row = document.querySelector<HTMLElement>(
+      `[data-row-key][data-message-id="${CSS.escape(id)}"]`,
+    );
+    if (scroll === null || row === null) return null;
+    const scrollRect = scroll.getBoundingClientRect();
+    const rowRect = row.getBoundingClientRect();
+    const body =
+      row.querySelector<HTMLElement>("[data-courier-bubble-box]") ??
+      row.querySelector<HTMLElement>("[data-courier-bubble-group]");
+    const headingEl =
+      row.firstElementChild instanceof HTMLSpanElement
+        ? row.firstElementChild
+        : null;
+    let textRangeTop: number | null = null;
+    if (body !== null) {
+      const walker = document.createTreeWalker(body, NodeFilter.SHOW_TEXT);
+      let textNode = walker.nextNode();
+      while (textNode !== null && !(textNode.textContent ?? "").trim()) {
+        textNode = walker.nextNode();
+      }
+      if (textNode !== null) {
+        const range = document.createRange();
+        range.selectNodeContents(textNode);
+        textRangeTop = range.getBoundingClientRect().top - scrollRect.top;
+      }
+    }
+    return {
+      messageId: id,
+      outerTop: rowRect.top - scrollRect.top,
+      bodyTop:
+        body === null
+          ? null
+          : body.getBoundingClientRect().top - scrollRect.top,
+      textRangeTop,
+      heading: headingEl?.textContent ?? null,
+      bodyText: body?.textContent ?? null,
+    };
+  }, messageId);
+  if (
+    measured === null ||
+    measured.bodyTop === null ||
+    measured.textRangeTop === null ||
+    measured.bodyText === null ||
+    measured.bodyText.trim().length === 0
+  ) {
+    throw new Error(
+      `missing measured Courier body/text geometry for ${messageId}: ${JSON.stringify(measured)}`,
+    );
+  }
+  return {
+    messageId: measured.messageId,
+    outerTop: measured.outerTop,
+    bodyTop: measured.bodyTop,
+    textRangeTop: measured.textRangeTop,
+    heading: measured.heading,
+    bodyText: measured.bodyText,
+  };
+}
+
+async function scrollToHeldEdgeHeadingRow(page: Page): Promise<string> {
+  const edgeMessageId = await page.evaluate(() => {
+    const spans = window.__chatScrollProbe.hydratedRange()?.spans ?? [];
+    if (spans.length === 0) return null;
+    const fromOrdinal = Math.min(...spans.map((s) => s.fromOrdinal));
+    const userOrdinal = fromOrdinal + (fromOrdinal % 2);
+    return `message-${String(userOrdinal)}`;
+  });
+  if (edgeMessageId === null) {
+    throw new Error("no initial hydrated span");
+  }
+  await page.evaluate(() => window.__chatScrollProbe.holdRanges());
+  await pointAtTranscript(page);
+  for (let step = 0; step < 30; step += 1) {
+    const top = await page.evaluate(
+      (id) => window.__chatScrollProbe.rowTop(id),
+      edgeMessageId,
+    );
+    if (top !== null) {
+      if (Math.abs(top + 44) > 4) {
+        await wheel(page, [top + 44], 2);
+        await nextFrames(page, 2);
+      }
+      const reading = await page.evaluate(() =>
+        window.__chatScrollProbe.readingRow(),
+      );
+      if (
+        reading !== null &&
+        !reading.placeholder &&
+        reading.messageId === edgeMessageId
+      ) {
+        return edgeMessageId;
+      }
+    }
+    const placeholder = await page.evaluate(
+      () => window.__chatScrollProbe.readingRow()?.placeholder ?? false,
+    );
+    await wheel(page, [placeholder ? 250 : -500], 2);
+    await nextFrames(page, 2);
+  }
+  throw new Error(`could not park on ${edgeMessageId}`);
+}
+
+async function scrollUpAndExpectSingleDayHeading(
+  page: Page,
+  expectedHeading: string,
+): Promise<string> {
+  await page.evaluate(() => window.__chatScrollProbe.holdRanges());
+  await pointAtTranscript(page);
+  for (let step = 0; step < 25; step += 1) {
+    const found = await page.evaluate((targetHeading) => {
+      const headings = Array.from(
+        document.querySelectorAll<HTMLElement>(
+          "[data-row-key][data-message-id]",
+        ),
+      )
+        .filter((el) => el.firstElementChild instanceof HTMLSpanElement)
+        .map((el) => ({
+          messageId: el.dataset.messageId ?? null,
+          heading: el.firstElementChild?.textContent ?? null,
+        }));
+      const matching = headings.filter((h) => h.heading === targetHeading);
+      const scroll = document.querySelector<HTMLElement>(
+        '[data-testid="chat-messages-scroll"]',
+      );
+      return {
+        matching,
+        atTop: scroll === null || scroll.scrollTop <= 1,
+      };
+    }, expectedHeading);
+    if (found.matching.length > 0) {
+      expect(
+        found.matching,
+        `expected exactly one ${expectedHeading} date divider on hydrated boundary`,
+      ).toHaveLength(1);
+      const only = found.matching[0];
+      if (only.messageId === null) {
+        throw new Error(`missing messageId for heading ${expectedHeading}`);
+      }
+      return only.messageId;
+    }
+    if (found.atTop) break;
+    await wheel(page, [-500], 2);
+    await nextFrames(page, 2);
+  }
+  throw new Error(
+    `did not find ${expectedHeading} date divider when scrolling up`,
+  );
+}
+
+async function waitForHeldRangeBelow(
+  page: Page,
+  limitOrdinal: number,
+): Promise<void> {
+  await expect
+    .poll(() =>
+      page.evaluate((limit) => {
+        return window.__chatScrollProbe.frameLog().some((line) => {
+          const match = / loadRange [^ ]+ \[(\d+),(\d+)\]/.exec(line);
+          return match !== null && Number(match[1]) < limit;
+        });
+      }, limitOrdinal),
+    )
+    .toBe(true);
+}
+
 test("a reader returning to a hidden bot chat stays on the same text after rows append", async ({
   page,
 }) => {
@@ -713,12 +896,11 @@ test("a reader returning to a hidden bot chat stays on the same text after rows 
   if (reading === null || reading.messageId === null || reading.placeholder) {
     throw new Error("no hydrated reading row");
   }
+  const before = await requireCourierRowGeometry(page, reading.messageId);
   const row = page.locator(
     `[data-row-key][data-message-id="${reading.messageId}"]`,
   );
-  const text = await row.textContent();
-  expect(text?.trim().length).toBeGreaterThan(0);
-  await page.evaluate(() => window.__chatScrollProbe.hide("collapse"));
+  await page.evaluate(() => window.__chatScrollProbe.hide("intact"));
   await expect(page.getByTestId("chat-messages-scroll")).toBeHidden();
   await runBurst(page, [
     { atMs: 100, op: "tool", text: "" },
@@ -741,20 +923,315 @@ test("a reader returning to a hidden bot chat stays on the same text after rows 
     .toBe(true);
   await expect(row).toBeVisible();
   await restHydrated(page);
-  expect(await row.textContent()).toBe(text);
-  const after = await page.evaluate(
-    (id) => window.__chatScrollProbe.rowTop(id),
-    reading.messageId,
+  const after = await requireCourierRowGeometry(page, reading.messageId);
+  const afterReading = await page.evaluate(() =>
+    window.__chatScrollProbe.readingRow(),
   );
-  if (after === null) throw new Error("reading row lost on return");
+  expect(after.bodyText).toBe(before.bodyText);
+  expect(afterReading?.messageId).toBe(reading.messageId);
   expect(
-    Math.abs(after - reading.offset),
-    "the reading row keeps its viewport offset",
+    Math.abs(after.bodyTop - before.bodyTop),
+    "the reading message body keeps its viewport offset",
   ).toBeLessThanOrEqual(1);
+  expect(
+    Math.abs(after.textRangeTop - before.textRangeTop),
+    "the reading text range keeps its viewport offset",
+  ).toBeLessThanOrEqual(1);
+  if (before.heading !== null && after.heading === null) {
+    expect(
+      after.outerTop - before.outerTop,
+      "the outer row shifts only by the moved date divider",
+    ).toBeGreaterThan(0);
+  } else {
+    expect(after.heading).toBe(before.heading);
+    expect(
+      Math.abs(after.outerTop - before.outerTop),
+      "the reading row keeps its viewport offset",
+    ).toBeLessThanOrEqual(1);
+  }
   expect(await page.evaluate(() => window.__chatScrollProbe.mode())).toBe(
     "free-scrolling",
   );
   expect(pageErrors).toEqual([]);
+});
+
+interface HiddenReturnCourierCase {
+  readonly messageId: string;
+  readonly beforeHeading: string;
+  readonly expectHeadingPreserved: boolean;
+}
+
+async function expectHiddenReturnKeepsReadingTextAndDayHeading(
+  page: Page,
+  options: HiddenReturnCourierCase,
+): Promise<void> {
+  const { messageId, beforeHeading, expectHeadingPreserved } = options;
+  const before = await requireCourierRowGeometry(page, messageId);
+  expect(before.heading).toBe(beforeHeading);
+  await page.evaluate(() => window.__chatScrollProbe.hide("intact"));
+  await expect(page.getByTestId("chat-messages-scroll")).toBeHidden();
+  const previousOrdinal = await page.evaluate(() => {
+    const spans = window.__chatScrollProbe.windowState()?.spans ?? [];
+    return spans.length > 0
+      ? Math.min(...spans.map((s) => s.fromOrdinal)) - 1
+      : -1;
+  });
+  expect(previousOrdinal).toBeGreaterThanOrEqual(0);
+  const preReleaseCovered = await page.evaluate((earlierOrd) => {
+    const state = window.__chatScrollProbe.windowState();
+    return (
+      state !== null &&
+      [...state.spans, ...state.staleSpans].some(
+        (s) => s.fromOrdinal <= earlierOrd && s.toOrdinal > earlierOrd,
+      )
+    );
+  }, previousOrdinal);
+  expect(preReleaseCovered).toBe(false);
+  // Verify earlier rows arrive in fresh spans before `runBurst`, whose append
+  // updates the tail ordinal and demotes the merged span into `staleSpans`.
+  await page.evaluate(() => window.__chatScrollProbe.releaseRanges());
+  await expect
+    .poll(() =>
+      page.evaluate((earlierOrd) => {
+        const state = window.__chatScrollProbe.windowState();
+        return (
+          state !== null &&
+          state.spans.some(
+            (s) => s.fromOrdinal <= earlierOrd && s.toOrdinal > earlierOrd,
+          ) &&
+          !state.staleSpans.some(
+            (s) => s.fromOrdinal <= earlierOrd && s.toOrdinal > earlierOrd,
+          )
+        );
+      }, previousOrdinal),
+    )
+    .toBe(true);
+  await runBurst(page, [
+    { atMs: 100, op: "tool", text: "" },
+    { atMs: 200, op: "bot-send", text: "Reply while hidden" },
+  ]);
+  await expect
+    .poll(() =>
+      page.evaluate((earlierOrd) => {
+        const probe = window.__chatScrollProbe;
+        const state = probe.windowState();
+        return (
+          probe.ordinalOf("assistant:turn-burst-2") !== null &&
+          state !== null &&
+          [...state.spans, ...state.staleSpans].some(
+            (s) => s.fromOrdinal <= earlierOrd && s.toOrdinal > earlierOrd,
+          )
+        );
+      }, previousOrdinal),
+    )
+    .toBe(true);
+  await expect(page.getByTestId("chat-messages-scroll")).toBeHidden();
+  await page.evaluate(() => window.__chatScrollProbe.show());
+  await expect(page.getByTestId("chat-messages-scroll")).toBeVisible();
+  await expect
+    .poll(() =>
+      page.evaluate(() => {
+        const probe = window.__chatScrollProbe;
+        const burstOrd = probe.ordinalOf("assistant:turn-burst-2");
+        const spans = probe.hydratedRange()?.spans ?? [];
+        return (
+          burstOrd !== null &&
+          spans.some((s) => burstOrd >= s.fromOrdinal && burstOrd < s.toOrdinal)
+        );
+      }),
+    )
+    .toBe(true);
+  await restHydrated(page);
+  const after = await requireCourierRowGeometry(page, messageId);
+  const afterReading = await page.evaluate(() =>
+    window.__chatScrollProbe.readingRow(),
+  );
+  expect(after.bodyText).toBe(before.bodyText);
+  expect(afterReading?.messageId).toBe(messageId);
+  if (expectHeadingPreserved) {
+    expect(after.heading).toBe(beforeHeading);
+    expect(
+      Math.abs(after.outerTop - before.outerTop),
+      "cross-day boundary outer row holds its Y offset",
+    ).toBeLessThanOrEqual(1);
+  } else {
+    expect(after.heading).toBeNull();
+    expect(after.outerTop - before.outerTop).toBeGreaterThan(30);
+  }
+  expect(
+    Math.abs(after.bodyTop - before.bodyTop),
+    "the reading message body holds its Y coordinate across hidden return",
+  ).toBeLessThanOrEqual(1);
+  expect(
+    Math.abs(after.textRangeTop - before.textRangeTop),
+    "the reading text range holds its Y coordinate across hidden return",
+  ).toBeLessThanOrEqual(1);
+  expect(await page.evaluate(() => window.__chatScrollProbe.mode())).toBe(
+    "free-scrolling",
+  );
+  const movedHeadingRow = await scrollUpAndExpectSingleDayHeading(
+    page,
+    "Jan 1, 1970",
+  );
+  expect(movedHeadingRow).not.toBe(messageId);
+  expect(pageErrors).toEqual([]);
+}
+
+async function expectEarlierRowsLoaded(
+  page: Page,
+  messageId: string,
+): Promise<void> {
+  await expect
+    .poll(() =>
+      page.evaluate((id) => {
+        const probe = window.__chatScrollProbe;
+        const ord = probe.ordinalOf(id);
+        const spans = probe.hydratedRange()?.spans ?? [];
+        return (
+          ord !== null &&
+          spans.some((s) => s.fromOrdinal < ord && s.toOrdinal > ord)
+        );
+      }, messageId),
+    )
+    .toBe(true);
+}
+
+test.describe("Courier date headers across unloaded history", () => {
+  test.use({ timezoneId: "UTC" });
+
+  test("a reader returning to a hidden bot chat keeps the reading text still when held earlier same-day history hydrates", async ({
+    page,
+  }) => {
+    await openBots(page, "bots", QUERY);
+    const messageId = await scrollToHeldEdgeHeadingRow(page);
+    const edge = await requireCourierRowGeometry(page, messageId);
+    if (Math.abs(edge.outerTop + 44) > 4) {
+      await pointAtTranscript(page);
+      await wheel(page, [edge.outerTop + 44], 2);
+      await nextFrames(page, 2);
+    }
+    const parked = await restHydrated(page);
+    expect(parked.mode).toBe("free-scrolling");
+    const edgeOrdinal = await page.evaluate(
+      (id) => window.__chatScrollProbe.ordinalOf(id),
+      messageId,
+    );
+    if (edgeOrdinal === null)
+      throw new Error(`missing ordinal for ${messageId}`);
+    await waitForHeldRangeBelow(page, edgeOrdinal);
+    await expectHiddenReturnKeepsReadingTextAndDayHeading(page, {
+      messageId,
+      beforeHeading: "Jan 1, 1970",
+      expectHeadingPreserved: false,
+    });
+  });
+
+  test("a real cross-day boundary keeps its date divider and text position across hidden return and earlier history", async ({
+    page,
+  }) => {
+    const boundaryMessageId = "message-190";
+    await openBots(page, "bots", `${QUERY}&dayBoundaryTurn=95`);
+    const initialFromOrdinal = await page.evaluate(() => {
+      const spans = window.__chatScrollProbe.hydratedRange()?.spans ?? [];
+      return spans.length > 0
+        ? Math.min(...spans.map((s) => s.fromOrdinal))
+        : -1;
+    });
+    expect(initialFromOrdinal).toBeGreaterThanOrEqual(0);
+    expect(initialFromOrdinal).toBeLessThan(190);
+    await page.evaluate(() => window.__chatScrollProbe.holdRanges());
+    await pointAtTranscript(page);
+    for (let step = 0; step < 25; step += 1) {
+      const top = await page.evaluate(
+        (id) => window.__chatScrollProbe.rowTop(id),
+        boundaryMessageId,
+      );
+      if (top !== null) {
+        if (Math.abs(top + 20) > 4) {
+          await wheel(page, [top + 20], 2);
+          await nextFrames(page, 2);
+        }
+        break;
+      }
+      await wheel(page, [-500], 2);
+      await nextFrames(page, 2);
+    }
+    await waitForHeldRangeBelow(page, initialFromOrdinal);
+    const parked = await restHydrated(page);
+    expect(parked.mode).toBe("free-scrolling");
+    await expectHiddenReturnKeepsReadingTextAndDayHeading(page, {
+      messageId: boundaryMessageId,
+      beforeHeading: "Jan 2, 1970",
+      expectHeadingPreserved: true,
+    });
+  });
+
+  test("earlier same-day history hydrating while scrolled into a transient date heading keeps the reading text still", async ({
+    page,
+  }) => {
+    await openBots(page, "bots", QUERY);
+    const messageId = await scrollToHeldEdgeHeadingRow(page);
+    const edge = await requireCourierRowGeometry(page, messageId);
+    if (edge.outerTop <= -30 || edge.outerTop > -4) {
+      await pointAtTranscript(page);
+      await wheel(page, [edge.outerTop + 20], 2);
+      await nextFrames(page, 2);
+    }
+    const parked = await restHydrated(page);
+    expect(parked.mode).toBe("free-scrolling");
+    const before = await requireCourierRowGeometry(page, messageId);
+    expect(before.heading).toBe("Jan 1, 1970");
+    expect(before.outerTop).toBeGreaterThan(-42);
+    expect(before.outerTop).toBeLessThanOrEqual(0);
+    expect(before.bodyTop).toBeGreaterThan(0);
+    await page.evaluate(() => window.__chatScrollProbe.releaseRanges());
+    await expectEarlierRowsLoaded(page, messageId);
+    await restHydrated(page);
+    const after = await requireCourierRowGeometry(page, messageId);
+    expect(after.heading).toBeNull();
+    expect(after.bodyText).toBe(before.bodyText);
+    expect(after.outerTop - before.outerTop).toBeGreaterThan(30);
+    expect(
+      Math.abs(after.bodyTop - before.bodyTop),
+      "live arrival inside transient heading keeps body Y steady",
+    ).toBeLessThanOrEqual(1);
+    expect(
+      Math.abs(after.textRangeTop - before.textRangeTop),
+      "live arrival inside transient heading keeps text range Y steady",
+    ).toBeLessThanOrEqual(1);
+    expect(await page.evaluate(() => window.__chatScrollProbe.mode())).toBe(
+      "free-scrolling",
+    );
+    expect(pageErrors).toEqual([]);
+  });
+
+  test("earlier same-day history loading after a reader returned to a hidden bot chat keeps the reading text still", async ({
+    page,
+  }) => {
+    await openBots(page, "bots", QUERY);
+    const messageId = await scrollToHeldEdgeHeadingRow(page);
+    await restHydrated(page);
+    const before = await requireCourierRowGeometry(page, messageId);
+    expect(before.heading).toBe("Jan 1, 1970");
+    await page.evaluate(() => window.__chatScrollProbe.hide("intact"));
+    await expect(page.getByTestId("chat-messages-scroll")).toBeHidden();
+    await page.evaluate(() => window.__chatScrollProbe.show());
+    await expect(page.getByTestId("chat-messages-scroll")).toBeVisible();
+    await restHydrated(page);
+
+    await page.evaluate(() => window.__chatScrollProbe.releaseRanges());
+    await expectEarlierRowsLoaded(page, messageId);
+    await restHydrated(page);
+
+    const after = await requireCourierRowGeometry(page, messageId);
+    expect(after.heading).toBeNull();
+    expect(after.bodyText).toBe(before.bodyText);
+    expect(
+      Math.abs(after.bodyTop - before.bodyTop),
+      "the reading message body keeps its viewport offset",
+    ).toBeLessThanOrEqual(1);
+    expect(pageErrors).toEqual([]);
+  });
 });
 
 for (const shrink of [false, true]) {

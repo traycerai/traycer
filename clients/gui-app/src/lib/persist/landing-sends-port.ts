@@ -23,6 +23,10 @@ import type {
   QueueEditDraftEvidence,
   QueueEditDraftProof,
 } from "@traycer-clients/shared/landing-send-operations";
+import {
+  isStampedDraftKey,
+  stampDraftKey,
+} from "@traycer-clients/shared/draft-entry-operations";
 import type {
   AuthoredDraftEdit,
   DraftTakeAddress,
@@ -309,20 +313,6 @@ export function acknowledgeDesktopDraftRestore(
     callLandingRetirement({ kind: "acknowledge-draft-restore", claim });
 }
 
-export function occupyDesktopDraftSlot(
-  address: DraftTakeAddress,
-  clearRevision: number,
-  accountId: string,
-): void {
-  if (bridge !== null)
-    callLandingRetirement({
-      kind: "occupy-draft-slot",
-      address,
-      clearRevision,
-      accountId,
-    });
-}
-
 /** A host delete took `draftId` off the address's row. */
 export function releaseDesktopDraftSlot(
   address: DraftTakeAddress,
@@ -494,26 +484,38 @@ export function trackDesktopChatDraftSend(
     readonly settings: unknown;
     readonly worktreeIntent: unknown;
     readonly deliveryPolicy?: string | undefined;
+    readonly fallbackDeliveryPolicy?: string | undefined;
     readonly accountContext?: unknown;
     readonly retriesActionId?: string | undefined;
   },
 ): boolean {
   if (bridge === null) return true;
+  const fingerprintInput = {
+    content: submission.content,
+    browserAnnotations: submission.browserAnnotations ?? [],
+    settings: submission.settings,
+    worktreeIntent: submission.worktreeIntent ?? null,
+    accountContext:
+      submission.accountContext ??
+      useAccountContextStore.getState().accountContext,
+  };
   return trackChatDraft(scope, messageId, drafts, {
     clientActionId: submission.clientActionId,
     ...(submission.retriesActionId === undefined
       ? {}
       : { retriesActionId: submission.retriesActionId }),
     submissionFingerprint: chatDraftSubmissionFingerprint({
-      content: submission.content,
-      browserAnnotations: submission.browserAnnotations ?? [],
-      settings: submission.settings,
-      worktreeIntent: submission.worktreeIntent ?? null,
+      ...fingerprintInput,
       deliveryPolicy: submission.deliveryPolicy ?? "auto",
-      accountContext:
-        submission.accountContext ??
-        useAccountContextStore.getState().accountContext,
     }),
+    ...(submission.fallbackDeliveryPolicy === undefined
+      ? {}
+      : {
+          fallbackSubmissionFingerprint: chatDraftSubmissionFingerprint({
+            ...fingerprintInput,
+            deliveryPolicy: submission.fallbackDeliveryPolicy,
+          }),
+        }),
   });
 }
 
@@ -542,23 +544,44 @@ export function reserveDesktopSandboxDraft(
   return answer.kind === "chat-draft-send-tracked";
 }
 
+export interface PreparedSandboxDraftReturn {
+  readonly outcome: "ordinary" | "slot" | "displaced" | "held" | "cleared";
+  /** The draft main put the message in; this window's copy can come later. */
+  readonly draftId: string | undefined;
+}
+
 export function prepareDesktopSandboxDraftReturn(
   sandboxSendId: string,
   accountId: string | null,
   address: DraftTakeAddress | null,
-): "ordinary" | "slot" | "displaced" | "held" | "cleared" {
-  if (bridge === null || accountId === null) return "ordinary";
+): PreparedSandboxDraftReturn {
+  if (bridge === null || accountId === null)
+    return { outcome: "ordinary", draftId: undefined };
+  const stampedAddress =
+    address === null
+      ? null
+      : {
+          kind: address.kind,
+          key: isStampedDraftKey(address.key)
+            ? address.key
+            : stampDraftKey(accountId, address.key),
+        };
   const answer = callLandingRetirement({
     kind: "prepare-sandbox-draft-return",
     sandboxSendId,
     accountId,
-    address,
+    address: stampedAddress,
   });
   heard(answer);
-  if (answer.kind !== "chat-draft-send-settled") return "held";
-  return answer.returned === undefined || answer.returned === "saved"
-    ? "ordinary"
-    : answer.returned;
+  if (answer.kind !== "chat-draft-send-settled")
+    return { outcome: "held", draftId: undefined };
+  return {
+    outcome:
+      answer.returned === undefined || answer.returned === "saved"
+        ? "ordinary"
+        : answer.returned,
+    draftId: answer.returnedTo?.draftId,
+  };
 }
 
 export function finishDesktopSandboxDraftReturn(
@@ -598,6 +621,7 @@ function trackChatDraft(
     readonly clientActionId?: string;
     readonly retriesActionId?: string;
     readonly submissionFingerprint?: string;
+    readonly fallbackSubmissionFingerprint?: string;
     readonly queueEditProof?: QueueEditDraftEvidence | undefined;
   },
 ): boolean {

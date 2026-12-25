@@ -235,6 +235,8 @@ describe("inline edit Save across an account change", () => {
           dispatchUi,
           activeInlineEdit: edit,
           canModifyMessages: true,
+          sendWaits: false,
+          sendWaitsRefusal: () => null,
           canAct: true,
           messageDelivery: null,
           setupCardShown: false,
@@ -249,7 +251,7 @@ describe("inline edit Save across an account change", () => {
           currentEpicId: "epic-1",
           node: { id: "chat-1", instanceId: "instance-1", name: "Chat" },
           chatTitle: null,
-          chatParentId: null,
+          forkParent: { kind: "known", parentId: null },
           messages: [],
           events: [],
           transcriptWindow: null,
@@ -264,6 +266,7 @@ describe("inline edit Save across an account change", () => {
           revertOnEditRevertArtifacts: true,
           messageInput: true,
           queuedCount: 0,
+          supplyFiles: supplyWithNoComputer,
           getDraftBlobBridgeSupported: () => true,
         }),
       {
@@ -311,3 +314,4 @@ describe("inline edit Save across an account change", () => {
   });
 });
 import type { ReactNode } from "react";
+import { supplyWithNoComputer } from "@/lib/composer/__tests__/supply-files-fixtures";

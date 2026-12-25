@@ -1,5 +1,4 @@
 import { useEffect, type ReactNode } from "react";
-import { QueryClient } from "@tanstack/react-query";
 import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import {
   closeBotSettings,
@@ -22,6 +21,23 @@ import type {
   BotConnectorSettingsRequest,
   BotConnectorSettingsResult,
 } from "@traycer-clients/shared/host-client/bot-connector-settings";
+import {
+  slackAppRefusalSchema,
+  type SlackAppState,
+} from "@traycer/protocol/environment/connector-slack-app";
+import type {
+  BotChannel,
+  ConnectedBotChannel,
+  ConnectorBindingDetails,
+  SlackConnectedChannel,
+} from "@traycer/protocol/environment/connector-bot-settings";
+import type {
+  ConnectorChatMention,
+  ConnectorGitlabConnected,
+  ConnectorMentionChoice,
+  ConnectorMentionNameResponse,
+} from "@traycer/protocol/environment/connector-mentions";
+import type { ConnectorTriggerDescriptor } from "@traycer/protocol/environment/connector-trigger-descriptors";
 import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
 import { TaskPanelBotsTab } from "@/components/task-bots/task-panel/task-panel-bots-tab";
 import {
@@ -47,11 +63,17 @@ import { MobileOpenTabsMenu } from "@/components/epic-canvas/mobile/mobile-open-
 import { TaskHoverCard } from "@/components/layout/tabs/side-strip/task-hover-card";
 import { TaskListInDrawerContext } from "@/components/layout/tabs/side-strip/task-list-in-drawer";
 import { useAgentActivityStore } from "@/stores/agent-activity-store";
+import { NotificationIndicatorsProvider } from "@/components/notifications/notification-indicators-provider";
 import { useAppLocalNotificationsStore } from "@/stores/notifications/app-local-notifications-store";
 import { useHostNotificationsStore } from "@/stores/notifications/host-notifications-store";
 import { useThreadReadStore } from "@/stores/task-bots/thread-read-store";
+import { useTaskPanelStore } from "@/stores/task-bots/task-panel-store";
+import type { CloudChatSummaryV13 } from "@traycer/protocol/host/epic/cloud-chat-kind";
+import { teammateTaskBots } from "@/components/task-bots/task-panel/teammate-task-chats";
+import { TeammateTaskBotsContext } from "@/components/task-bots/task-panel/use-teammate-task-bots";
 import "@/lib/theme-applier";
 import "@/index.css";
+import { createPageQueryClient } from "./page-query-client";
 
 /**
  * THE TASK PANEL'S BOT ROW, in real Chrome with real mouse and keyboard input.
@@ -73,7 +95,7 @@ import "@/index.css";
  * on, so a negative claim can wait for the click to have been delivered.
  */
 
-interface BotRowProbe {
+export interface BotRowProbe {
   readonly ready: true;
   /** The chat ids of the bots open as tiles in the task's canvas. */
   readonly openedBotIds: () => ReadonlyArray<string>;
@@ -83,6 +105,8 @@ interface BotRowProbe {
   readonly settingsOpenFor: () => string | null;
   /** The accessible name of the button each click landed on, oldest first. */
   readonly clickedControls: () => ReadonlyArray<string>;
+  /** Bot connector operations sent through the fixture client. */
+  readonly connectorOperations: () => ReadonlyArray<string>;
   /** Retitles the surface's bot (`?surface`) in the open task's store, while it is drawn. */
   readonly renameSurfaceBot: (title: string) => void;
   readonly reset: () => void;
@@ -106,6 +130,8 @@ const UNCHECKED_BOT_ID = "bot-row-unchecked";
 const SET_ASIDE_BOT_ID = "bot-row-set-aside";
 const UNCHECKED_THREAD_ID = "bot-row-thread-unchecked";
 const SET_ASIDE_THREAD_ID = "bot-row-thread-set-aside";
+const PARAMS = new URLSearchParams(window.location.search);
+const SETTINGS_MENTIONS = PARAMS.get("settings-mentions");
 const OWNER_ID = "bot-row-owner";
 const NOW = Date.now();
 /** The signed-in person: a thread row is under Mine only for the person who started it. */
@@ -132,9 +158,11 @@ function threadRow(
     id,
     title,
     parentId: threadOf,
+    parentKind: threadOf === null ? "none" : "chat",
     threadOf,
     chatKind: null,
-    appearance: undefined,
+    appearance:
+      SETTINGS_MENTIONS === null ? undefined : { mark: null, color: null },
     createdAt: NOW - 60_000,
     updatedAt: NOW - 60_000,
     archivedAt: null,
@@ -143,6 +171,7 @@ function threadRow(
     userId: null,
     starterUserId: threadOf === null ? null : VIEWER_ID,
     pendingMove: false,
+    originThreadId: null,
   };
 }
 
@@ -158,8 +187,6 @@ const DEFAULT_BOTS: ReadonlyArray<TaskBotSummary> = [
   {
     chat: botRow(IDLE_BOT_ID, "Release helper"),
     state: REST,
-    groupActivity: "idle",
-    groupFailed: false,
     threads: [],
     archivedThreadIds: [],
     failedHostIds: [],
@@ -168,8 +195,6 @@ const DEFAULT_BOTS: ReadonlyArray<TaskBotSummary> = [
   {
     chat: botRow(WORKING_BOT_ID, "Build runner"),
     state: { ...REST, activity: "working", activeWorkers: 3 },
-    groupActivity: "working",
-    groupFailed: false,
     threads: [],
     archivedThreadIds: [],
     failedHostIds: [],
@@ -178,8 +203,6 @@ const DEFAULT_BOTS: ReadonlyArray<TaskBotSummary> = [
   {
     chat: botRow(FAILED_BOT_ID, "Deploy checker"),
     state: { ...REST, failed: true, ownFailed: true },
-    groupActivity: "idle",
-    groupFailed: true,
     threads: [],
     archivedThreadIds: [],
     failedHostIds: [],
@@ -188,13 +211,15 @@ const DEFAULT_BOTS: ReadonlyArray<TaskBotSummary> = [
   {
     chat: botRow(UNCHECKED_BOT_ID, "Report writer"),
     state: { ...REST, activity: "working", activeWorkers: 1 },
-    groupActivity: "working",
-    groupFailed: false,
     threads: [
       {
         chat: threadRow(UNCHECKED_THREAD_ID, "Old question", UNCHECKED_BOT_ID),
         botId: UNCHECKED_BOT_ID,
-        state: REST,
+        activity: "idle",
+        workerActivity: "idle",
+        needsYou: null,
+        failed: false,
+        workerFailedHostIds: [],
         failedHostIds: [],
       },
     ],
@@ -205,8 +230,6 @@ const DEFAULT_BOTS: ReadonlyArray<TaskBotSummary> = [
   {
     chat: botRow(SET_ASIDE_BOT_ID, "Old helper"),
     state: REST,
-    groupActivity: "idle",
-    groupFailed: false,
     threads: [
       {
         chat: threadRow(
@@ -215,7 +238,11 @@ const DEFAULT_BOTS: ReadonlyArray<TaskBotSummary> = [
           SET_ASIDE_BOT_ID,
         ),
         botId: SET_ASIDE_BOT_ID,
-        state: REST,
+        activity: "idle",
+        workerActivity: "idle",
+        needsYou: null,
+        failed: false,
+        workerFailedHostIds: [],
         failedHostIds: [],
       },
     ],
@@ -224,8 +251,6 @@ const DEFAULT_BOTS: ReadonlyArray<TaskBotSummary> = [
     archivedThreads: [],
   },
 ];
-
-const PARAMS = new URLSearchParams(window.location.search);
 
 /**
  * `?states` swaps the five bots for eight that read, in order: Working,
@@ -267,8 +292,6 @@ function stateBot(
   return {
     chat: botRow(id, title),
     state,
-    groupActivity: state.activity,
-    groupFailed: state.failed,
     threads: [],
     archivedThreadIds: [],
     failedHostIds: [],
@@ -317,7 +340,208 @@ const STATE_BOTS: ReadonlyArray<TaskBotSummary> = [
   }),
 ];
 
-const BOTS: ReadonlyArray<TaskBotSummary> = STATES ? STATE_BOTS : DEFAULT_BOTS;
+/**
+ * `?nested=<case>` swaps the bots for one "Release helper" with five threads,
+ * started ten minutes apart, newest first: "Who signs off the rollback?",
+ * "Feature flag order for the rollout", "Invoice email wording", "Rollback
+ * steps for the payment worker" and "When can the billing rollout start?".
+ * Each row carries the thread it was started from:
+ *
+ * - `tree`: the rollback steps and the feature flags from the billing
+ *   question, and who signs off from the rollback steps;
+ * - `flat`: none;
+ * - `archived`: as `tree`, with the billing question archived;
+ * - `mine`: as `tree`, with the rollback steps started by a teammate, so My
+ *   threads hides it;
+ * - `deep`: as `tree`, with a chain of older threads started one from the
+ *   next under who signs off, "Sign-off follow-up at depth 4" down to
+ *   `&depth=<n>` (10 when absent).
+ */
+const NESTED = PARAMS.get("nested");
+const NESTED_BOT_ID = "bot-nested";
+const DEEPEST = Number(PARAMS.get("depth") ?? "10");
+
+interface NestedThread {
+  readonly id: string;
+  readonly title: string;
+  /** The thread it was started from. */
+  readonly from: string | null;
+}
+
+const DEEP_THREADS: ReadonlyArray<NestedThread> =
+  NESTED === "deep"
+    ? Array.from({ length: Math.max(0, DEEPEST - 3) }, (_, index) => ({
+        id: `thread-depth-${String(index + 4)}`,
+        title: `Sign-off follow-up at depth ${String(index + 4)}`,
+        from:
+          index === 0 ? "thread-signoff" : `thread-depth-${String(index + 3)}`,
+      }))
+    : [];
+
+const NESTED_THREADS: ReadonlyArray<NestedThread> = [
+  {
+    id: "thread-signoff",
+    title: "Who signs off the rollback?",
+    from: "thread-rollback",
+  },
+  {
+    id: "thread-flags",
+    title: "Feature flag order for the rollout",
+    from: "thread-billing",
+  },
+  { id: "thread-invoice", title: "Invoice email wording", from: null },
+  {
+    id: "thread-rollback",
+    title: "Rollback steps for the payment worker",
+    from: "thread-billing",
+  },
+  {
+    id: "thread-billing",
+    title: "When can the billing rollout start?",
+    from: null,
+  },
+  ...DEEP_THREADS,
+];
+
+function nestedThreadRow(thread: NestedThread, position: number): TaskChatRow {
+  const startedAt = NOW - (position + 1) * 600_000;
+  return {
+    ...threadRow(thread.id, thread.title, NESTED_BOT_ID),
+    createdAt: startedAt,
+    updatedAt: startedAt,
+    originThreadId: NESTED === "flat" ? null : thread.from,
+    starterUserId: nestedStarter(thread.id),
+  };
+}
+
+/**
+ * Who started each thread: the person, except the invoice thread, whose record
+ * names no starter (theirs by ownership), and under `mine` the rollback steps,
+ * which a teammate started.
+ */
+function nestedStarter(id: string): string | null {
+  if (id === "thread-invoice") return null;
+  if (NESTED === "mine" && id === "thread-rollback") return "bot-row-teammate";
+  return VIEWER_ID;
+}
+
+const NESTED_ROWS = NESTED_THREADS.map((thread, position) =>
+  nestedThreadRow(thread, position),
+);
+const NESTED_ARCHIVED = NESTED === "archived" ? ["thread-billing"] : [];
+
+const NESTED_BOTS: ReadonlyArray<TaskBotSummary> = [
+  {
+    chat: botRow(NESTED_BOT_ID, "Release helper"),
+    state: REST,
+    threads: NESTED_ROWS.filter(
+      (chat) => !NESTED_ARCHIVED.includes(chat.id),
+    ).map((chat) => ({
+      chat,
+      botId: NESTED_BOT_ID,
+      activity: "idle",
+      workerActivity: "idle",
+      needsYou: null,
+      failed: false,
+      workerFailedHostIds: [],
+      failedHostIds: [],
+    })),
+    archivedThreadIds: NESTED_ARCHIVED,
+    failedHostIds: [],
+    archivedThreads: NESTED_ROWS.filter((chat) =>
+      NESTED_ARCHIVED.includes(chat.id),
+    ).map((chat) => ({ ...chat, archivedAt: NOW })),
+  },
+];
+
+function fixtureBots(): ReadonlyArray<TaskBotSummary> {
+  if (NESTED !== null) return NESTED_BOTS;
+  return STATES ? STATE_BOTS : DEFAULT_BOTS;
+}
+
+const BOTS = fixtureBots();
+
+/**
+ * `&teammates=tree` adds a teammate's bot, "Roadmap helper", from the task's
+ * cloud rows, and shows All threads, where a teammate's threads are listed.
+ * Its threads nest four levels deep: "Which quarter first?", then "Q3 scope",
+ * "Q3 staffing" and "Hiring plan", each started from the one before; and
+ * "Launch notes" is started from the bot.
+ */
+const TEAMMATES = PARAMS.get("teammates");
+const TEAMMATE_BOT_ID = "teammate-roadmap-bot";
+
+function teammateCloudRow(
+  chatId: string,
+  title: string,
+  parentChatId: string | null,
+  minutesAgo: number,
+): CloudChatSummaryV13 {
+  const kind: Pick<CloudChatSummaryV13, "chatKind" | "threadOf"> =
+    parentChatId === null
+      ? { chatKind: "bot" }
+      : { chatKind: "thread", threadOf: TEAMMATE_BOT_ID };
+  return {
+    identity: { taskId: EPIC_ID, chatId, ownerUserId: "bot-row-teammate" },
+    ownerHostId: "bot-row-teammate-host",
+    createdAt: NOW - minutesAgo * 60_000,
+    visibility: "task",
+    title,
+    isTitleEditedByUser: false,
+    parentChatId,
+    isArchived: false,
+    runSettingsSummary: null,
+    metadataUpdatedAt: NOW - minutesAgo * 60_000,
+    headSha256: null,
+    publishedAt: null,
+    throughRecordSeq: null,
+    isOwnedByViewer: false,
+    ...kind,
+  };
+}
+
+const TEAMMATE_BOTS =
+  TEAMMATES === "tree"
+    ? teammateTaskBots(
+        [
+          teammateCloudRow(TEAMMATE_BOT_ID, "Roadmap helper", null, 90),
+          teammateCloudRow(
+            "teammate-quarter",
+            "Which quarter first?",
+            TEAMMATE_BOT_ID,
+            80,
+          ),
+          teammateCloudRow(
+            "teammate-scope",
+            "Q3 scope",
+            "teammate-quarter",
+            50,
+          ),
+          teammateCloudRow(
+            "teammate-staffing",
+            "Q3 staffing",
+            "teammate-scope",
+            40,
+          ),
+          teammateCloudRow(
+            "teammate-hiring",
+            "Hiring plan",
+            "teammate-staffing",
+            30,
+          ),
+          teammateCloudRow(
+            "teammate-launch",
+            "Launch notes",
+            TEAMMATE_BOT_ID,
+            60,
+          ),
+        ],
+        new Set(),
+      )
+    : [];
+if (TEAMMATES !== null) {
+  useTaskPanelStore.getState().setThreadFilter(VIEW_TAB_ID, "all");
+}
 
 const clickedControls: string[] = [];
 document.addEventListener(
@@ -333,13 +557,41 @@ document.addEventListener(
   { capture: true },
 );
 
-const queryClient = new QueryClient({
-  defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
-});
+/**
+ * A reply the person has not read, as the bot's host reports it: what a row in
+ * the Bots list and on the phone's open-tabs menu says Replied for.
+ */
+const UNREAD_REPLY = {
+  pendingFork: false,
+  pendingApproval: false,
+  pendingInterview: false,
+  unreadFailure: false,
+  unreadDone: true,
+  unreadCount: 1,
+};
+const INDICATOR_ANSWER = {
+  epics: {},
+  chats: {
+    [STATE_REPLIED_ID]: UNREAD_REPLY,
+    [SURFACE_BOT_ID]: UNREAD_REPLY,
+  },
+};
+/** The answer as the surfaces read it: for any host, and under the bots' own. */
+const INDICATORS = {
+  ...INDICATOR_ANSWER,
+  byOriginHostId: { [HOST_ID]: INDICATOR_ANSWER },
+};
+
+const queryClient = createPageQueryClient();
 const runnerHost = createFixtureRunnerHost();
 const messengerFactory = createFixtureMessengerFactory({
   requestIdPrefix: "task-panel-bot-row",
   extra: {
+    "host.notifications.indicatorState": () => ({
+      ...INDICATOR_ANSWER,
+      complete: true,
+      copyDelta: null,
+    }),
     "host.status": () => ({
       ready: true,
       hostVersion: "2.0.0",
@@ -399,6 +651,8 @@ function labelledBot(id: string): ChatProjection {
     hostId: HOST_ID,
     userId: OWNER_ID,
     chatKind: "bot",
+    appearance:
+      SETTINGS_MENTIONS === null ? undefined : { mark: null, color: null },
   });
 }
 
@@ -497,6 +751,25 @@ function seedSurfaceBot(): void {
 
 if (SURFACE !== null) {
   seedSurfaceBot();
+} else if (NESTED !== null) {
+  SESSION.store.setState({
+    chats: {
+      allIds: [NESTED_BOT_ID, ...NESTED_ROWS.map((chat) => chat.id)],
+      byId: Object.fromEntries(
+        NESTED_ROWS.map((chat): [string, ChatProjection] => [
+          chat.id,
+          chatProjection(chat.id, {
+            title: chat.title,
+            hostId: HOST_ID,
+            userId: OWNER_ID,
+            parentId: NESTED_BOT_ID,
+            threadOf: NESTED_BOT_ID,
+            chatKind: "thread",
+          }),
+        ]).concat([[NESTED_BOT_ID, labelledBot(NESTED_BOT_ID)]]),
+      ),
+    },
+  });
 } else if (STATES) {
   SESSION.store.setState({
     chats: {
@@ -505,10 +778,6 @@ if (SURFACE !== null) {
         STATE_BOTS.map((bot) => [bot.chat.id, labelledBot(bot.chat.id)]),
       ),
     },
-  });
-  // The person last saw this bot before it replied.
-  useThreadReadStore.setState({
-    byChatId: { [STATE_REPLIED_ID]: { lastSeenAt: 1 } },
   });
 } else {
   SESSION.store.setState({
@@ -557,7 +826,7 @@ if (SURFACE !== null) {
         outcome: "done",
         reason: null,
         kindlessAreUpdating: false,
-        exemptChatIds: [],
+        chatCreateReadiness: "ready",
         uncheckedChatIds: [
           {
             ownerUserId: OWNER_ID,
@@ -584,8 +853,358 @@ useDesktopDialogStore.setState({ reportIssueAvailable: true });
 const WITH_SETTINGS_DIALOG = new URLSearchParams(window.location.search).has(
   "settings-dialog",
 );
-
+const SETTINGS_CHANNELS = PARAMS.get("settings-channels");
+/**
+ * `&settings-slack-app=<state>` gives the bot its own Slack app in that state;
+ * a refusal's name gives a bot without one, refused for that reason.
+ * `&settings-slack-app-name=<name>` is what a connected app is called.
+ */
+const SETTINGS_SLACK_APP = PARAMS.get("settings-slack-app");
+const SETTINGS_NAME_TAKEN = PARAMS.has("settings-name-taken");
+const SETTINGS_NAME_UPDATE_TAKEN = PARAMS.has("settings-name-update-taken");
+const SLACK_INSTALL_KEY = "11111111-1111-4111-8111-111111111111";
+const LINEAR_INSTALL_KEY = "22222222-2222-4222-8222-222222222222";
+const GITLAB_INSTALL_KEY = "33333333-3333-4333-8333-333333333333";
 const CONNECTOR_STAMP = "2026-12-12T08:30:00.000Z";
+const MENTION_NAME: ConnectorMentionNameResponse = {
+  mentionName: "Release helper 2",
+  version: "00000000-0000-4000-8000-000000000001",
+  workspaceLabel: "Traycer",
+  workspaceKey: "a".repeat(64),
+  followsDisplayName: false,
+};
+const LINEAR_DESCRIPTOR: ConnectorTriggerDescriptor = {
+  provider: "linear",
+  bindingSchema: {
+    triggers: [
+      {
+        kind: "mention",
+        label: "Mentioned",
+        sender: "human",
+        requiresExistingConversation: false,
+        addressesBot: true,
+        parameters: [],
+      },
+    ],
+    scopeKinds: ["team"],
+    mentionScope: { key: "all", label: "All teams", narrowKind: "team" },
+  },
+  installs: [{ installKey: LINEAR_INSTALL_KEY, accountDisplayName: "Traycer" }],
+};
+const LINEAR_MENTION: ConnectorMentionChoice = {
+  provider: "linear",
+  state: "everywhere",
+  scopes: [],
+  names: [
+    {
+      installKey: LINEAR_INSTALL_KEY,
+      scopeKey: null,
+      mentionName: MENTION_NAME.mentionName,
+      workspaceKey: MENTION_NAME.workspaceKey,
+      workspaceLabel: MENTION_NAME.workspaceLabel,
+      followsDisplayName: MENTION_NAME.followsDisplayName,
+    },
+  ],
+};
+const GITLAB_DESCRIPTOR: ConnectorTriggerDescriptor = {
+  provider: "gitlab",
+  bindingSchema: {
+    triggers: [],
+    scopeKinds: ["project"],
+    mentionScope: {
+      key: "all",
+      label: "All connected projects",
+      narrowKind: "project",
+    },
+  },
+  installs: [{ installKey: GITLAB_INSTALL_KEY, accountDisplayName: "Acme" }],
+};
+const GITLAB_MENTION: ConnectorMentionChoice = {
+  provider: "gitlab",
+  state: "everywhere",
+  scopes: [],
+  names: [
+    {
+      installKey: GITLAB_INSTALL_KEY,
+      scopeKey: "project:1",
+      mentionName: "Release helper 2",
+      workspaceKey: "b".repeat(64),
+      workspaceLabel: "Workspace One",
+      followsDisplayName: false,
+    },
+    {
+      installKey: GITLAB_INSTALL_KEY,
+      scopeKey: "project:2",
+      mentionName: "Release helper 2",
+      workspaceKey: "c".repeat(64),
+      workspaceLabel: "Workspace Two",
+      followsDisplayName: false,
+    },
+  ],
+};
+const SLACK_BINDING_COUNT = SETTINGS_CHANNELS === "eight" ? 8 : 1;
+const SLACK_OPTION_COUNT = SETTINGS_CHANNELS === "eight" ? 8 : 4;
+function slackChannelLabel(index: number): string {
+  if (index === 0) return "general";
+  if (index === 1) return "incidents";
+  if (index === 2) return "release";
+  return `channel-${String(index + 1)}`;
+}
+const SLACK_CHANNEL_OPTIONS = Array.from(
+  { length: SLACK_OPTION_COUNT },
+  (_, index) => ({
+    key: `channel:C${String(index + 1)}`,
+    label: slackChannelLabel(index),
+  }),
+);
+const SLACK_APP_KEY = "44444444-4444-4444-8444-444444444444";
+const SLACK_APP_STATES: readonly SlackAppState[] = [
+  { state: "unavailable" },
+  { state: "sign_in" },
+  { state: "none", refusal: null },
+  { state: "creating", installKey: SLACK_APP_KEY },
+  { state: "waiting", installKey: SLACK_APP_KEY },
+  {
+    state: "install",
+    installKey: SLACK_APP_KEY,
+    url: "https://slack.com/oauth/v2/authorize",
+  },
+  {
+    state: "connected",
+    installKey: SLACK_APP_KEY,
+    name: PARAMS.get("settings-slack-app-name") ?? "Relay Check",
+    openUrl: "https://slack.com/app_redirect?app=A1&team=T1",
+  },
+];
+function slackAppOf(name: string | null): SlackAppState {
+  const refusal = slackAppRefusalSchema.safeParse(name);
+  if (refusal.success) return { state: "none", refusal: refusal.data };
+  return (
+    SLACK_APP_STATES.find(({ state }) => state === name) ?? {
+      state: "unavailable",
+    }
+  );
+}
+const SLACK_CONNECTED: SlackConnectedChannel = {
+  provider: "slack",
+  state: "connected",
+  installKey: SLACK_INSTALL_KEY,
+  enabled: true,
+  handle: "release-helper",
+  groupId: "slack-team-1",
+  refusal: null,
+};
+/** `settings-channels=every`: each kind of row the Channels list draws. */
+const EVERY_SERVICE = SETTINGS_CHANNELS === "every";
+const EVERY_CHANNEL: BotChannel[] = [
+  SLACK_CONNECTED,
+  {
+    provider: "discord",
+    state: "connected",
+    installKey: "discord-1",
+    enabled: false,
+  },
+  { provider: "telegram", state: "not_connected" },
+  {
+    provider: "teams",
+    state: "connected",
+    installKey: "teams-1",
+    enabled: false,
+  },
+];
+const EVERY_CHAT_MENTION: ConnectorChatMention[] = (
+  ["discord", "teams"] as const
+).map((provider) => ({
+  provider,
+  installKey: `${provider}-1`,
+  state: "everywhere",
+  names: [
+    {
+      installKey: `${provider}-1`,
+      scopeKey: null,
+      mentionName: "Release helper",
+      workspaceKey: (provider === "discord" ? "d" : "e").repeat(64),
+      workspaceLabel: "Traycer",
+      followsDisplayName: true,
+    },
+  ],
+}));
+const EVERY_GITLAB_PROJECT: ConnectorGitlabConnected[] = [
+  {
+    installKey: GITLAB_INSTALL_KEY,
+    scopeKey: "project:2",
+    label: "acme/website",
+    state: "setting-up",
+  },
+  {
+    installKey: GITLAB_INSTALL_KEY,
+    scopeKey: "project:3",
+    label: "acme/legacy",
+    state: "plan",
+  },
+];
+const EVERY_DESCRIPTOR: ConnectorTriggerDescriptor[] = [
+  {
+    ...LINEAR_DESCRIPTOR,
+    provider: "github",
+    bindingSchema: {
+      ...LINEAR_DESCRIPTOR.bindingSchema,
+      mentionScope: {
+        key: "all",
+        label: "All repositories",
+        narrowKind: "repo",
+      },
+    },
+  },
+  { ...LINEAR_DESCRIPTOR, installs: [] },
+  GITLAB_DESCRIPTOR,
+  { ...LINEAR_DESCRIPTOR, provider: "jira" },
+];
+const EVERY_MENTION: ConnectorMentionChoice[] = [
+  {
+    ...LINEAR_MENTION,
+    provider: "github",
+    state: "narrowed",
+    scopes: [
+      { installKey: LINEAR_INSTALL_KEY, scopeKey: "channel:C1" },
+      { installKey: LINEAR_INSTALL_KEY, scopeKey: "channel:C2" },
+    ],
+  },
+  GITLAB_MENTION,
+  { ...LINEAR_MENTION, provider: "jira", state: "removed", names: [] },
+];
+const TEAMS_DISABLED: ConnectedBotChannel = {
+  provider: "teams",
+  state: "connected",
+  installKey: "22222222-2222-4222-8222-222222222222",
+  enabled: false,
+};
+const SLACK_BINDINGS: ConnectorBindingDetails[] = SLACK_CHANNEL_OPTIONS.map(
+  (option, index): ConnectorBindingDetails => ({
+    id: `11111111-1111-4111-8111-${String(index + 1).padStart(12, "0")}`,
+    provider: "slack",
+    installKey: SLACK_INSTALL_KEY,
+    taskId: "bot-row-epic",
+    botOwnerKey: "bot-row-owner",
+    botChatId: IDLE_BOT_ID,
+    scopeKey: option.key,
+    triggers: [{ kind: "mention", parameters: {} }],
+    createdByUserId: VIEWER_ID,
+    createdAt: CONNECTOR_STAMP,
+    updatedAt: CONNECTOR_STAMP,
+    paused: false,
+    origin: "manual",
+  }),
+).slice(0, SLACK_BINDING_COUNT);
+const connectorOperations: string[] = [];
+
+type MentionFixtureRequest = Extract<
+  BotConnectorSettingsRequest,
+  {
+    op:
+      | "mentions.list"
+      | "mentions.update"
+      | "mention-name.get"
+      | "mention-name.check"
+      | "mention-name.update";
+  }
+>;
+
+function connectorMentionAnswer(
+  request: MentionFixtureRequest,
+): BotConnectorSettingsResult {
+  switch (request.op) {
+    case "mentions.list": {
+      let mentions: ConnectorMentionChoice[] = [];
+      if (SETTINGS_MENTIONS === "gitlab") mentions = [GITLAB_MENTION];
+      else if (SETTINGS_MENTIONS === "linear") mentions = [LINEAR_MENTION];
+      if (EVERY_SERVICE) mentions = EVERY_MENTION;
+      return {
+        kind: "ok",
+        answer: {
+          op: request.op,
+          mentions,
+          gitlabProjects: null,
+          chatMentions: EVERY_SERVICE ? EVERY_CHAT_MENTION : null,
+          gitlabConnected: EVERY_SERVICE ? EVERY_GITLAB_PROJECT : null,
+        },
+      };
+    }
+    case "mentions.update":
+      return {
+        kind: "ok",
+        answer: { op: request.op, mention: LINEAR_MENTION },
+      };
+    case "mention-name.get": {
+      let name = MENTION_NAME;
+      if (request.query.provider === "gitlab") {
+        name = {
+          ...MENTION_NAME,
+          workspaceLabel: "Workspace One",
+          workspaceKey: "b".repeat(64),
+          mentionName: "Release helper 2",
+          followsDisplayName: false,
+        };
+        if (request.query.scopeKey === "project:2") {
+          name = {
+            ...MENTION_NAME,
+            workspaceLabel: "Workspace Two",
+            workspaceKey: "c".repeat(64),
+            mentionName: "Release helper 2",
+            followsDisplayName: false,
+          };
+        }
+      }
+      return { kind: "ok", answer: { op: request.op, name } };
+    }
+    case "mention-name.check":
+      if (SETTINGS_NAME_TAKEN) return { kind: "mention_taken" };
+      return { kind: "ok", answer: { op: request.op, available: true } };
+    case "mention-name.update":
+      if (SETTINGS_NAME_UPDATE_TAKEN) return { kind: "mention_taken" };
+      return {
+        kind: "ok",
+        answer: {
+          op: request.op,
+          name: { ...MENTION_NAME, mentionName: request.write.mentionName },
+        },
+      };
+  }
+}
+
+function connectorDescriptorAnswer(
+  request: Extract<BotConnectorSettingsRequest, { op: "descriptors.list" }>,
+): BotConnectorSettingsResult {
+  if (EVERY_SERVICE)
+    return {
+      kind: "ok",
+      answer: {
+        op: request.op,
+        descriptors: { providers: EVERY_DESCRIPTOR },
+      },
+    };
+  if (SETTINGS_MENTIONS === null) return { kind: "not_found" };
+  if (SETTINGS_MENTIONS === "gitlab") {
+    return {
+      kind: "ok",
+      answer: {
+        op: request.op,
+        descriptors: { providers: [GITLAB_DESCRIPTOR] },
+      },
+    };
+  }
+  return {
+    kind: "ok",
+    answer: { op: request.op, descriptors: { providers: [LINEAR_DESCRIPTOR] } },
+  };
+}
+
+function connectorChannels(): BotChannel[] {
+  if (EVERY_SERVICE) return EVERY_CHANNEL;
+  return SETTINGS_CHANNELS === null
+    ? [{ provider: "slack", state: "not_connected" }]
+    : [SLACK_CONNECTED, TEAMS_DISABLED];
+}
 
 /**
  * The bot's connector settings as the server answers them for a bot whose
@@ -601,11 +1220,26 @@ function connectorAnswer(
         kind: "ok",
         answer: {
           op: request.op,
-          channels: [{ provider: "slack", state: "not_connected" }],
+          channels: connectorChannels(),
         },
       };
     case "bindings.list":
-      return { kind: "ok", answer: { op: request.op, bindings: [] } };
+      return {
+        kind: "ok",
+        answer: {
+          op: request.op,
+          bindings: SETTINGS_CHANNELS === null ? [] : SLACK_BINDINGS,
+          supportsPause: true,
+        },
+      };
+    case "options.list":
+      return {
+        kind: "ok",
+        answer: {
+          op: request.op,
+          page: { options: SLACK_CHANNEL_OPTIONS, nextCursor: null },
+        },
+      };
     case "audience.get":
       return {
         kind: "ok",
@@ -614,23 +1248,24 @@ function connectorAnswer(
           audience: { audience: "bot_access", updatedAt: CONNECTOR_STAMP },
         },
       };
+    // A server without the picture routes.
     case "picture.get":
-      return {
-        kind: "ok",
-        answer: {
-          op: request.op,
-          picture: {
-            pictureId: null,
-            pictureUrl: null,
-            source: null,
-            updatedAt: CONNECTOR_STAMP,
-          },
-        },
-      };
+      return { kind: "not_found" };
     case "webhook.get":
       return { kind: "ok", answer: { op: request.op, webhook: null } };
+    case "slack-app.get":
+      return {
+        kind: "ok",
+        answer: { op: request.op, slackApp: slackAppOf(SETTINGS_SLACK_APP) },
+      };
     case "descriptors.list":
-      return { kind: "not_found" };
+      return connectorDescriptorAnswer(request);
+    case "mentions.list":
+    case "mentions.update":
+    case "mention-name.get":
+    case "mention-name.check":
+    case "mention-name.update":
+      return connectorMentionAnswer(request);
     default:
       return { kind: "unavailable" };
   }
@@ -653,7 +1288,14 @@ class FixtureConnectorClient implements BotConnectorSettingsClient {
   send(
     request: BotConnectorSettingsRequest,
   ): Promise<BotConnectorSettingsResult> {
-    return Promise.resolve(connectorAnswer(request));
+    connectorOperations.push(request.op);
+    const answer = connectorAnswer(request);
+    if (request.op !== "mention-name.check") return Promise.resolve(answer);
+    // A real check takes longer than a frame, and a frame is when Chrome
+    // drops the focus of the input that turned off for it.
+    return new Promise((resolve) => {
+      requestAnimationFrame(() => requestAnimationFrame(() => resolve(answer)));
+    });
   }
 }
 
@@ -777,6 +1419,7 @@ function buildProbe(): BotRowProbe {
     settingsOpenFor: () =>
       useBotSettingsDialogStore.getState().target?.botChatId ?? null,
     clickedControls: () => [...clickedControls],
+    connectorOperations: () => [...connectorOperations],
     renameSurfaceBot: (title) => {
       SESSION.store.setState((state) => {
         if (!Object.hasOwn(state.chats.byId, SURFACE_BOT_ID)) return state;
@@ -827,6 +1470,7 @@ function SurfaceBody(): ReactNode {
               tabId: TASK_TAB_ID,
               factoryBadge: null,
               environmentName: null,
+              counts: null,
               close: {
                 label: "Close",
                 testId: "surface-close",
@@ -884,7 +1528,15 @@ export function BotRowFixture(): ReactNode {
               className="h-dvh bg-canvas p-4 text-canvas-foreground"
               data-mobile-shell-touch-scope={DRAWER ? "" : undefined}
             >
-              <SurfaceBody />
+              <NotificationIndicatorsProvider indicators={INDICATORS}>
+                {TEAMMATES === null ? (
+                  <SurfaceBody />
+                ) : (
+                  <TeammateTaskBotsContext value={TEAMMATE_BOTS}>
+                    <SurfaceBody />
+                  </TeammateTaskBotsContext>
+                )}
+              </NotificationIndicatorsProvider>
             </div>
           </TaskPanelDrawerContext>
           {WITH_SETTINGS_DIALOG ? (

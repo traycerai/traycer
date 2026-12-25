@@ -15,14 +15,18 @@ vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
 }));
 vi.mock(
   "@/components/settings/environment/use-hosts-running-configuration",
-  () => ({
-    useHostsRunningPersonal: () => ({
+  () => {
+    const emptyHostsState = () => ({
       hosts: [],
-      state: "ready",
+      state: "ready" as const,
       collisions: [],
       retry: () => undefined,
-    }),
-  }),
+    });
+    return {
+      useHostsRunningPersonal: emptyHostsState,
+      useHostsRunningConfiguration: emptyHostsState,
+    };
+  },
 );
 
 import {
@@ -864,8 +868,9 @@ describe("a Variables page while its own write is in flight", () => {
     ).toHaveProperty("disabled", true);
     expect(screen.queryByText("No variables.")).toBeNull();
 
+    // The removal's own read already covers revision 11.
     world.items = [];
-    world.revision = "11";
+    world.revision = "12";
     await pollOnce();
     await vi.waitFor(() => {
       expect(

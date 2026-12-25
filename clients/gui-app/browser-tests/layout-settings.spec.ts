@@ -13,15 +13,15 @@ import { fixture, nextFrames } from "./support/fixtures.ts";
 // `fullyParallel`).
 test.describe.configure({ mode: "default" });
 
-// SETTINGS > LAYOUT, IN REAL CHROME (H2).
+// SETTINGS' LAYOUT TAB, IN REAL CHROME (H2).
 //
-// `layout-editor-canvas.html?settings=1` mounts the REAL Settings > Layout
-// panel, either alone in the window (`settingsPage`: a width is the panel's
-// own) or beside the live app column with its readings and status bar
-// (`settingsApp`). What is checked here is what jsdom cannot decide: where
+// `layout-editor-canvas.html?settings=1` mounts the REAL Customization
+// page on its Layout tab, either alone in the window (`settingsPage`: a width
+// is the panel's own) or beside the live app column with its readings and
+// status bar (`settingsApp`). What is checked here is what jsdom cannot decide: where
 // things land, what fits in what, which control a width draws, and real
 // pointer, wheel and focus input. One test loads the REAL Settings > Providers
-// panel instead (`panel=providers`), to select a provider from its phone rail.
+// panel instead (`panel=providers`), to follow a provider selection from phone to desktop.
 //
 // WHAT IS NOT CHECKED HERE, AND WHERE IT LIVES INSTEAD (all jsdom):
 //  - every setting does something ("every setting changes the app column"):
@@ -40,17 +40,19 @@ test.describe.configure({ mode: "default" });
 // test needs are set live (`setWindow`, the area's tab, `probe.reset()`), so a
 // test never inherits what the last one left. Any uncaught error or unhandled
 // rejection raised during a test fails it (the fixture enforces that).
-// Below md the Providers page's rail is a Provider select of every provider.
+// Below md the Providers page starts with a provider list, then shows the
+// selected provider's detail with a Back control.
 
 const PANE = "[data-fixture-settings-pane]";
-const ACTIVE_PANEL = `${PANE} [role="tabpanel"]:not([hidden])`;
-const RAIL = `${PANE} [role="tablist"][aria-label="Layout areas"]`;
+// A visited tab stays mounted, hidden, with its own open section inside it.
+const ACTIVE_PANEL = `${PANE} [role="tabpanel"][aria-label]:not([hidden], [hidden] *)`;
+const RAIL = `${PANE} [role="tablist"][aria-label="Layout sections"]`;
 
 const AREAS = [
-  "Presets",
+  "Layout presets",
   "Task tabs",
   "Sidebar",
-  "Agent",
+  "Conversation",
   "Composer",
   "Usage and resources",
 ] as const;
@@ -68,7 +70,7 @@ function areaTab(page: Page, label: AreaLabel): Locator {
 }
 
 function areaSelect(page: Page): Locator {
-  return page.locator(PANE).getByRole("combobox", { name: "Layout area" });
+  return page.locator(PANE).getByRole("combobox", { name: "Layout section" });
 }
 
 function activePanel(page: Page): Locator {
@@ -77,8 +79,9 @@ function activePanel(page: Page): Locator {
 
 /**
  * Back to the fixture's own layout, the pane at its own height, nothing
- * focused and no list open, with `label` picked in the rail. It takes the
- * desktop window first: a phone width draws no rail to pick from.
+ * focused and no list open, with `label` picked in the rail, or in the select a
+ * pane too narrow for the rail draws in its place. It takes the desktop window
+ * first: a phone width draws no rail to pick from.
  */
 async function prepareSettings(
   canvas: {
@@ -109,8 +112,18 @@ async function prepareSettings(
       grab.click();
     }
   }, PANE);
-  await areaTab(page, label).click();
-  await expect(areaTab(page, label)).toHaveAttribute("aria-selected", "true");
+  // The page is one worker's, and a test may leave it on another top tab.
+  await page
+    .locator(PANE)
+    .getByRole("tab", { name: "Layout", exact: true })
+    .click();
+  if (await areaTab(page, label).isVisible()) {
+    await areaTab(page, label).click();
+  } else {
+    await areaSelect(page).click();
+    await page.getByRole("option", { name: label }).click();
+  }
+  await expect(activePanel(page)).toHaveAttribute("aria-label", label);
   await nextFrames(page, 2);
 }
 
@@ -147,7 +160,7 @@ async function readPanelFit(page: Page): Promise<FitReport> {
     const shell = document.querySelector("[data-settings-panel-shell]");
     const header = shell?.querySelector("header");
     const card = shell?.querySelector("[data-settings-panel-body]");
-    const railNav = shell?.querySelector('nav[aria-label="Layout areas"]');
+    const railNav = shell?.querySelector('nav[aria-label="Layout sections"]');
     if (!shell || !header || !card || !railNav) {
       throw new Error(
         "the settings panel's shell, header, card or rail is missing",
@@ -183,7 +196,7 @@ async function readPanelFit(page: Page): Promise<FitReport> {
       card: wide(card, card.getBoundingClientRect()),
       ellipsized,
       rail: visible(railNav),
-      select: [...shell.querySelectorAll('[aria-label="Layout area"]')].some(
+      select: [...shell.querySelectorAll('[aria-label="Layout section"]')].some(
         visible,
       ),
     };
@@ -195,9 +208,9 @@ const FIT_CASES: ReadonlyArray<{
   readonly what: string;
   readonly area: AreaLabel;
 }> = [
-  { size: DESKTOP, what: "900px", area: "Presets" },
+  { size: DESKTOP, what: "900px", area: "Layout presets" },
   { size: DESKTOP, what: "900px", area: "Usage and resources" },
-  { size: PHONE, what: "600px", area: "Presets" },
+  { size: PHONE, what: "600px", area: "Layout presets" },
 ];
 
 test.describe("the page alone at a desktop width and a phone width", () => {
@@ -236,7 +249,7 @@ const SHORT_WINDOW = { width: 1440, height: 450 } as const;
 async function prepareShortPane(
   canvas: Parameters<typeof prepareSettings>[0],
 ): Promise<void> {
-  await prepareSettings(canvas, "Presets");
+  await prepareSettings(canvas, "Layout presets");
   await canvas.setWindow(SHORT_WINDOW.width, SHORT_WINDOW.height, 1);
   // The modal's pane is 80vh less the frame's title bar (about 45px); the
   // fixture's pane fills the window, so it is cut to that.
@@ -354,24 +367,27 @@ test.describe("below md, the area select", () => {
     settingsPage,
   }) => {
     const { page, setWindow } = settingsPage;
-    await prepareSettings(settingsPage, "Presets");
+    await prepareSettings(settingsPage, "Layout presets");
     await setWindow(PHONE.width, PHONE.height, 1);
     const select = areaSelect(page);
 
     await select.click();
     await expect(page.getByRole("listbox")).toBeVisible();
-    await page.getByRole("option", { name: /^Agent/ }).click();
+    await page.getByRole("option", { name: /^Conversation/ }).click();
 
     await expect(page.getByRole("listbox")).toHaveCount(0);
-    await expect(select).toContainText("Agent");
-    await expect(activePanel(page)).toHaveAttribute("aria-label", "Agent");
+    await expect(select).toContainText("Conversation");
+    await expect(activePanel(page)).toHaveAttribute(
+      "aria-label",
+      "Conversation",
+    );
   });
 
   test("closes its open list on Escape, and holds nothing on the page afterwards", async ({
     settingsPage,
   }) => {
     const { page, setWindow } = settingsPage;
-    await prepareSettings(settingsPage, "Presets");
+    await prepareSettings(settingsPage, "Layout presets");
     await setWindow(PHONE.width, PHONE.height, 1);
 
     await areaSelect(page).click();
@@ -384,7 +400,10 @@ test.describe("below md, the area select", () => {
     await expect(
       page.locator("[data-radix-popper-content-wrapper]"),
     ).toHaveCount(0);
-    await expect(activePanel(page)).toHaveAttribute("aria-label", "Presets");
+    await expect(activePanel(page)).toHaveAttribute(
+      "aria-label",
+      "Layout presets",
+    );
   });
 });
 
@@ -395,13 +414,8 @@ test.describe("below md, the area select", () => {
 const PROVIDERS_PAGE_QUERY =
   "settings=1&pane=full&panel=providers&account=1&hosts=1&readings=both";
 
-/** The Providers page's phone select. The desktop rail stays mounted, hidden. */
-function providerSelect(page: Page): Locator {
-  return page.locator(PANE).getByRole("combobox", { name: "Provider" });
-}
-
-test.describe("below md, the Providers page's rail", () => {
-  test("selects a provider and shows its pane", async ({
+test.describe("the Providers page's rail", () => {
+  test("shows the provider list, then its detail, across phone and desktop widths", async ({
     browser,
     baseURL,
   }) => {
@@ -423,22 +437,40 @@ test.describe("below md, the Providers page's rail", () => {
       const rail = page.locator(`${PANE} nav[aria-label="Providers"]`);
       await expect(rail).toHaveCount(1);
       await expect(rail).toBeHidden();
-      const select = providerSelect(page);
-      await expect(select, "the Provider select is not drawn").toBeVisible();
-      await expect(select).toContainText("Codex");
-      await select.click();
-      await expect(page.getByRole("listbox")).toBeVisible();
-      await page
-        .getByRole("option", { name: "Claude Code", exact: true })
-        .click();
-      await expect(page.getByRole("listbox")).toHaveCount(0);
-      await expect(select).toContainText("Claude Code");
+      await expect(
+        page.getByRole("combobox", { name: "Provider" }),
+      ).toHaveCount(0);
+      const phoneList = page.locator(`${PANE} [data-settings-provider-id]`);
+      const claude = phoneList.filter({
+        has: page.getByText("Claude Code", { exact: true }),
+      });
+      await expect(claude.first()).toBeVisible();
+      await claude.first().click();
+      await expect(page.getByTestId("providers-phone-back")).toBeVisible();
+      await page.getByRole("combobox", { name: "Section" }).click();
+      await page.getByRole("option", { name: "Account" }).click();
+      const apiKey = page
+        .locator(PANE)
+        .getByRole("textbox", { name: "API key" });
+      await expect(apiKey).toBeVisible();
+      await apiKey.fill("unsaved phone edit");
       await expect(
         page.locator(PANE).getByText("Anthropic's Claude Code CLI.", {
           exact: true,
         }),
-        "selecting Claude Code does not show its detail pane",
+        "choosing Claude Code shows its detail pane",
       ).toBeVisible();
+      await page.setViewportSize(DESKTOP);
+      await expect(page.getByTestId("providers-phone-back")).toBeHidden();
+      await expect(apiKey).toHaveValue("unsaved phone edit");
+      await expect(
+        rail.getByRole("textbox", { name: "Search providers" }),
+      ).toBeVisible();
+      const selected = rail.getByRole("button", { name: /^Claude Code/ });
+      await expect(selected).toHaveAttribute("aria-current", "true");
+      await page.setViewportSize(PHONE);
+      await expect(page.getByTestId("providers-phone-back")).toBeVisible();
+      await expect(apiKey).toHaveValue("unsaved phone edit");
       expect(
         errors,
         "the Providers page raised an uncaught error or an unhandled rejection during the test",
@@ -463,9 +495,11 @@ interface AreaGeometry {
 async function readAreaGeometry(page: Page): Promise<AreaGeometry> {
   return page.evaluate(() => {
     const pane = document.querySelector("[data-fixture-settings-pane]");
-    const panel = pane?.querySelector('[role="tabpanel"]:not([hidden])');
-    const body = panel?.querySelector("[data-layout-area-body]");
-    const rail = pane?.querySelector('[aria-label="Layout areas"]');
+    const panel = pane?.querySelector(
+      '[role="tabpanel"][aria-label]:not([hidden], [hidden] *)',
+    );
+    const body = panel?.querySelector("[data-settings-area-body]");
+    const rail = pane?.querySelector('[aria-label="Layout sections"]');
     if (!pane || !panel || !body || !rail) {
       throw new Error("the settings pane, its area or its rail is missing");
     }
@@ -492,7 +526,7 @@ test("the longest area scrolled to its end moves its body and nothing else", asy
   ).toBe(true);
 
   await activePanel(page)
-    .locator("[data-layout-area-body]")
+    .locator("[data-settings-area-body]")
     .evaluate((body) => {
       body.scrollTop = body.scrollHeight;
     });
@@ -510,6 +544,59 @@ test("the longest area scrolled to its end moves its body and nothing else", asy
     "the area's header moved with the body",
   ).toBeLessThanOrEqual(1);
 });
+
+const PHONE_PICKS = [
+  { tab: "Look", from: "Text and size", to: "Theme" },
+  { tab: "Layout", from: "Usage and resources", to: "Composer" },
+  { tab: "Start page & tools", from: "Terminal", to: "Start page" },
+] as const;
+
+for (const { tab, from, to } of PHONE_PICKS) {
+  test(`below md, ${to} picked from the ${tab} select starts at its top though the pane was scrolled down`, async ({
+    settingsPage,
+  }) => {
+    const { page, setWindow } = settingsPage;
+    // The page is one worker's: an earlier test's picks and rows go first.
+    await prepareSettings(settingsPage, "Layout presets");
+    await setWindow(PHONE.width, LANDING_WINDOW.height, 1);
+    await page
+      .locator(PANE)
+      .getByRole("tab", { name: tab, exact: true })
+      .click();
+    const select = page
+      .locator(PANE)
+      .getByRole("combobox", { name: `${tab} section` });
+    const pick = async (name: string): Promise<void> => {
+      // The select has to be on screen to be pressed, and focus would scroll it
+      // there, so it is opened from the keyboard without scrolling the pane.
+      await select.evaluate((node) => node.focus({ preventScroll: true }));
+      await page.keyboard.press("Enter");
+      // Focus moves in steps the keys do not wait for: to the picked option
+      // once the list is placed, and to a typed one on a timer of its own.
+      // Enter picks whichever has it.
+      const highlighted = page.locator('[role="option"][data-highlighted]');
+      await expect(highlighted).toBeVisible();
+      await page.keyboard.type(name);
+      await expect(highlighted.getByText(name, { exact: true })).toBeVisible();
+      await page.keyboard.press("Enter");
+      await expect(activePanel(page)).toHaveAttribute("aria-label", name);
+    };
+    await pick(from);
+    const paneTop = (): Promise<number> =>
+      page.locator(PANE).evaluate((pane) => pane.scrollTop);
+    await page.locator(PANE).evaluate((pane) => {
+      pane.scrollTop = pane.scrollHeight;
+    });
+    expect(
+      await paneTop(),
+      "the pane does not scroll, so this proves nothing",
+    ).toBeGreaterThan(0);
+
+    await pick(to);
+
+    await expect.poll(paneTop).toBe(0);
+  });
+}
 
 // ── Landing ─────────────────────────────────────────────────────────────────
 
@@ -541,7 +628,7 @@ const LANDINGS: ReadonlyArray<{
     kind: "deep link",
     method: "landOnRegion",
     target: "contextUsage",
-    area: "Agent",
+    area: "Conversation",
     row: '[data-sortable-id="contextUsage"]',
   },
   {
@@ -563,10 +650,10 @@ interface Landing {
 async function readLanding(page: Page, rowSelector: string): Promise<Landing> {
   return page.evaluate((selector) => {
     const panel = document.querySelector(
-      '[data-fixture-settings-pane] [role="tabpanel"]:not([hidden])',
+      '[data-fixture-settings-pane] [role="tabpanel"][aria-label]:not([hidden], [hidden] *)',
     );
     const row = panel?.querySelector(selector);
-    const body = panel?.querySelector("[data-layout-area-body]");
+    const body = panel?.querySelector("[data-settings-area-body]");
     const area = panel?.getAttribute("aria-label") ?? null;
     if (!row || !body) {
       return { area, found: false, inView: false, scrollTop: 0 };
@@ -590,7 +677,7 @@ test.describe("a landing puts its row in view in the area it picked", () => {
       await setWindow(LANDING_WINDOW.width, LANDING_WINDOW.height, 1);
       await openAllDisclosures(page);
       await activePanel(page)
-        .locator("[data-layout-area-body]")
+        .locator("[data-settings-area-body]")
         .evaluate((body) => {
           body.scrollTop = 0;
         });
@@ -600,8 +687,11 @@ test.describe("a landing puts its row in view in the area it picked", () => {
         resting.inView,
         `${target} is already in view at rest, so a landing proves nothing`,
       ).toBe(false);
-      await areaTab(page, "Presets").click();
-      await expect(activePanel(page)).toHaveAttribute("aria-label", "Presets");
+      await areaTab(page, "Layout presets").click();
+      await expect(activePanel(page)).toHaveAttribute(
+        "aria-label",
+        "Layout presets",
+      );
 
       await probe(page, `${method}(${JSON.stringify(target)})`);
 
@@ -847,11 +937,11 @@ test.describe("the header readings in a 900px app column", () => {
 // fixture's `settingsPage` and `settingsApp` enforce it). What they cannot see
 // is the boot, which runs before the first test: these read what it raised.
 test.describe("booting the fixture raises no page error", () => {
-  test("Settings > Layout alone in the window", ({ settingsPage }) => {
+  test("Settings' Layout tab alone in the window", ({ settingsPage }) => {
     expect(settingsPage.bootErrors).toEqual([]);
   });
 
-  test("Settings > Layout beside the app column", ({ settingsApp }) => {
+  test("Settings' Layout tab beside the app column", ({ settingsApp }) => {
     expect(settingsApp.bootErrors).toEqual([]);
   });
 });

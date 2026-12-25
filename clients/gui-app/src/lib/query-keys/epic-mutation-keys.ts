@@ -1,9 +1,12 @@
 export const epicMutationKeys = {
   create: () => ["epic.create"] as const,
+  openAssistant: () => ["epic.openAssistant"] as const,
+  findTask: () => ["epic.getTaskContexts"] as const,
   batchDelete: () => ["epic.batchDelete"] as const,
   discardCreated: () => ["epic.discardCreated"] as const,
   sweepWorktrees: () => ["epic.sweepWorktrees"] as const,
   setPinned: () => ["epic.setPinned"] as const,
+  reorderPinned: () => ["epic.reorderPinned"] as const,
   recordViewed: () => ["epic.recordViewed"] as const,
   sendQueuedInvites: () => ["epic.sendQueuedInvites"] as const,
   createChat: () => ["epic.createChat"] as const,
@@ -18,6 +21,7 @@ export const epicMutationKeys = {
   updateChatProfile: () => ["epic.updateChatProfile"] as const,
   setChatArchived: () => ["epic.setChatArchived"] as const,
   setChatAppearance: () => ["epic.setChatAppearance"] as const,
+  dismissRefusedChanges: () => ["epic.refusedChanges.dismiss"] as const,
   setChatDescription: () => ["epic.setChatDescription"] as const,
   setCloudChatVisibility: () => ["epic.setCloudChatVisibility"] as const,
   setChatSharingDefault: () => ["epic.setChatSharingDefault"] as const,
@@ -30,7 +34,6 @@ export const epicMutationKeys = {
     ["epic.chatSharing", viewerUserId] as const,
   prepareArtifactImage: () => ["epic.prepareArtifactImage"] as const,
   finishArtifactImage: () => ["epic.finishArtifactImage"] as const,
-  addImageToArtifact: () => ["epic.addImageToArtifact"] as const,
   archiveChats: () => ["epic.archiveChats"] as const,
   saveBotSettings: () => ["epic.saveBotSettings"] as const,
   removeBot: () => ["epic.removeBot"] as const,
@@ -44,12 +47,6 @@ export const epicMutationKeys = {
     ["epic.reviveDeletedObjectArtifact", hostId, epicId] as const,
   restoreKeptFile: () => ["epic.restoreKeptFile"] as const,
   removeKeptFile: () => ["epic.removeKeptFile"] as const,
-  setArtifactVersionCaptureEnabled: () =>
-    ["epic.setArtifactVersionCaptureEnabled"] as const,
-  setArtifactVersionRetentionPolicy: () =>
-    ["epic.setArtifactVersionRetentionPolicy"] as const,
-  clearArtifactVersionHistory: () =>
-    ["epic.clearArtifactVersionHistory"] as const,
   deleteArtifact: () => ["epic.deleteArtifact"] as const,
   deleteAgentSubtree: () => ["epic.deleteAgentSubtree"] as const,
 };

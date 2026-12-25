@@ -9,13 +9,18 @@ import {
 
 // The Activity view's collapsed rail in real Chrome: the claims only real
 // layout, paint and input answer. Which tile is in which run, and what the
-// cards say, is in `side-tab-strip.test.tsx`; the expanded list's own moves are
-// in `side-strip-section-motion.spec.ts`.
+// cards say, is in `side-tab-strip.test.tsx`.
 
 test.use({ viewport: { width: 900, height: 900 } });
 
 const RAIL = `${fixture("side-tab-strip")}?edge=left&scene=sections&rail=1`;
 const RAIL_OF_TWENTY = `${RAIL}&tasks=20`;
+const marksRail = (edge: "left" | "right", theme: "light" | "dark"): string =>
+  `${fixture("side-tab-strip")}?edge=${edge}&tasks=marks&rail=1&theme=${theme}`;
+
+interface SideTabStripProbe {
+  readonly setCompletionUnread: (epicId: string, unread: boolean) => void;
+}
 
 async function openRail(page: Page, url: string): Promise<void> {
   await page.goto(url);
@@ -32,6 +37,119 @@ async function boxOf(locator: Locator) {
 const tile = (page: Page, id: string): Locator =>
   page.getByTestId(`tab-epic-fixture-${id}`);
 
+async function expectPaintedTilePing(
+  page: Page,
+  task: Locator,
+  kind: "needs-you" | "failed",
+): Promise<void> {
+  const ping = task.getByTestId(`side-tab-tile-${kind}-ping`);
+  await expect(ping).toBeVisible();
+  const pill = ping.locator("[aria-hidden]");
+  await expect(pill).toBeVisible();
+  const painted = await pill.evaluate((element) => {
+    const rect = element.getBoundingClientRect();
+    const pingLayer = element.closest<HTMLElement>(
+      '[class~="absolute"][class~="-top-1"][class~="-right-2"]',
+    );
+    return {
+      width: rect.width,
+      height: rect.height,
+      backgroundColor: getComputedStyle(element).backgroundColor,
+      pingZIndex:
+        pingLayer === null
+          ? Number.NaN
+          : Number(getComputedStyle(pingLayer).zIndex),
+    };
+  });
+  expect(painted.width).toBeGreaterThanOrEqual(16);
+  expect(painted.height).toBeGreaterThanOrEqual(16);
+  const tokenClass = kind === "needs-you" ? "bg-warning" : "bg-destructive";
+  const tokenColor = await page.evaluate((className) => {
+    const sample = document.createElement("span");
+    sample.className = className;
+    document.body.append(sample);
+    const color = getComputedStyle(sample).backgroundColor;
+    sample.remove();
+    return color;
+  }, tokenClass);
+  expect(painted.backgroundColor).toBe(tokenColor);
+  const bridgeZIndex = await page
+    .locator("[data-sheet-join-bridge][data-join-active]")
+    .evaluate((bridge) => Number(getComputedStyle(bridge).zIndex));
+  expect(painted.pingZIndex).toBeGreaterThan(bridgeZIndex);
+  if ((await task.getAttribute("data-active")) === "true") {
+    const accentRingZIndex = await task
+      .getByTestId("side-tab-accent")
+      .evaluate((accent) => Number(getComputedStyle(accent).zIndex));
+    expect(painted.pingZIndex).toBeGreaterThan(accentRingZIndex);
+  }
+
+  const hitChecks = await pill.evaluate((element) => {
+    const rect = element.getBoundingClientRect();
+    const diagonal = 6 / Math.sqrt(2);
+    const previousPointerEvents = element.style.pointerEvents;
+    const bridge = document.querySelector<HTMLElement>(
+      "[data-sheet-join-bridge][data-join-active]",
+    );
+    const previousBridgePointerEvents = bridge?.style.pointerEvents ?? "";
+    element.style.pointerEvents = "auto";
+    if (bridge !== null) bridge.style.pointerEvents = "auto";
+    const points = [
+      [0, 0],
+      [-diagonal, -diagonal],
+      [diagonal, -diagonal],
+      [-diagonal, diagonal],
+      [diagonal, diagonal],
+    ];
+    const edgeDiagonal = 7 / Math.sqrt(2);
+    points.push(
+      [0, -7],
+      [edgeDiagonal, -edgeDiagonal],
+      [7, 0],
+      [edgeDiagonal, edgeDiagonal],
+      [0, 7],
+      [-edgeDiagonal, edgeDiagonal],
+      [-7, 0],
+      [-edgeDiagonal, -edgeDiagonal],
+    );
+    try {
+      return points.map(([offsetX, offsetY]) => {
+        const hit = document.elementFromPoint(
+          rect.left + rect.width / 2 + offsetX,
+          rect.top + rect.height / 2 + offsetY,
+        );
+        return hit === element || (hit !== null && element.contains(hit));
+      });
+    } finally {
+      element.style.pointerEvents = previousPointerEvents;
+      if (bridge !== null) {
+        bridge.style.pointerEvents = previousBridgePointerEvents;
+      }
+    }
+  });
+  expect(
+    hitChecks,
+    `${kind} ping receives hits at sampled points inside its circle`,
+  ).toEqual(Array.from({ length: hitChecks.length }, () => true));
+
+  const monogramText = task
+    .getByTestId("side-tab-monogram-chip")
+    .locator("span");
+  const [pillBox, monogramBox] = await Promise.all([
+    pill.boundingBox(),
+    monogramText.boundingBox(),
+  ]);
+  if (pillBox === null || monogramBox === null) {
+    throw new Error("the tile ping or monogram text has no layout box");
+  }
+  const overlapsMonogram =
+    pillBox.x < monogramBox.x + monogramBox.width &&
+    pillBox.x + pillBox.width > monogramBox.x &&
+    pillBox.y < monogramBox.y + monogramBox.height &&
+    pillBox.y + pillBox.height > monogramBox.y;
+  expect(overlapsMonogram).toBe(false);
+}
+
 /** The Activity-view section a tile is drawn in. */
 const laneOf = (locator: Locator): Promise<string | null> =>
   locator
@@ -42,6 +160,82 @@ const moveTask = (page: Page, id: string, section: string): Promise<void> =>
   page.evaluate(
     `window.__sideTabStripProbe.moveTask(${JSON.stringify(`fixture-${id}`)}, ${JSON.stringify(section)})`,
   );
+
+async function seedSessionAndFailure(page: Page): Promise<void> {
+  const sessionOpen = await page.evaluate(`(async () => {
+    const { seedSideStripWaitingAgents } =
+      await import("/src/__tests__/browser/side-tab-strip-seed.ts");
+    seedSideStripWaitingAgents(false);
+    const { getOpenEpicRegistry } =
+      await import("/src/lib/registries/epic-session-registry.ts");
+    const session = getOpenEpicRegistry().peek("fixture-staging");
+    const { useCloudNotificationsStore } =
+      await import("/src/stores/notifications/cloud-notifications-store.ts");
+    const { feedRowInChat } =
+      await import("/src/__tests__/browser/side-tab-strip-seed.ts");
+    const store = useCloudNotificationsStore.getState();
+    const rows = Object.values(store.rows);
+    const approval = feedRowInChat(
+      {
+        epicId: "fixture-staging",
+        minutesAgo: 0,
+        kind: { prompt: "approval", agentTitle: "Late request" },
+      },
+      "focus-request",
+    );
+    const failed = feedRowInChat(
+      {
+        epicId: "fixture-staging",
+        minutesAgo: 0,
+        kind: { stopped: "failed" },
+      },
+      "focus-failure",
+    );
+    store.applySnapshot({
+      rows: [...rows, approval, failed],
+      summary: {
+        ...store.summary,
+        totalCount: store.summary.totalCount + 2,
+        unreadCount: store.summary.unreadCount + 2,
+        attentionCount: store.summary.attentionCount + 1,
+      },
+      version: (store.version ?? 0) + 1,
+    });
+    return session !== null;
+  })()`);
+  expect(sessionOpen).toBe(true);
+}
+
+async function keepsFocusedRowAfterSessionArrives(
+  page: Page,
+  url: string,
+): Promise<void> {
+  await page.setViewportSize({ width: 1100, height: 900 });
+  await page.goto(url);
+  await page.waitForFunction("window.__sideTabStripProbe?.ready === true");
+  await nextFrames(page, 4);
+
+  const staging = tile(page, "staging");
+  const originalNode = await staging.elementHandle();
+  await staging.focus();
+  await expect(staging).toBeFocused();
+
+  await seedSessionAndFailure(page);
+  const focusState = await page.evaluate(
+    (node) => ({
+      sameNode: document.activeElement === node,
+      connected: node.isConnected,
+    }),
+    originalNode,
+  );
+  expect(focusState).toEqual({ sameNode: true, connected: true });
+}
+
+test("keeps the focused task node on the collapsed desktop rail as its session and statuses arrive", async ({
+  page,
+}) => {
+  await keepsFocusedRowAfterSessionArrives(page, RAIL);
+});
 
 test("opens each run of tiles with a 24px hairline in the rail's 8px rhythm, and beads Needs you's with a 4px amber dot", async ({
   page,
@@ -185,13 +379,81 @@ test("keeps the tile under the pointer in its section until the pointer leaves",
 
   await moveTask(page, "watcher", "to-review");
 
-  // It has not moved, and its section still counts it.
-  await expect(watcher.getByTestId("side-tab-rail-badge")).toBeVisible();
+  // It has not moved, and the completed unread task stays bold while held.
+  await expect(
+    watcher.getByTestId("side-tab-monogram-chip").locator("span"),
+  ).toHaveCSS("font-weight", "700");
   expect(await laneOf(watcher)).toBe("working");
 
   await page.mouse.move(700, 450);
 
   await expect.poll(() => laneOf(watcher)).toBe("to-review");
+});
+
+for (const edge of ["left", "right"] as const) {
+  for (const theme of ["light", "dark"] as const) {
+    test(`stacks both painted count pings above the monogram on the ${edge} rail in ${theme} theme`, async ({
+      page,
+    }) => {
+      await openRail(page, marksRail(edge, theme));
+      const everything = tile(page, "everything");
+      const needsYou = everything.getByTestId("side-tab-tile-needs-you-ping");
+      const failed = everything.getByTestId("side-tab-tile-failed-ping");
+      await expect(everything).toHaveAttribute("data-active", "true");
+      await expect(everything).toHaveAttribute("data-sheet-joined", edge);
+      await everything
+        .getByTestId("side-tab-accent")
+        .evaluate((accent) =>
+          accent.style.setProperty("--side-tab-accent", "#2468d8"),
+        );
+
+      await expectPaintedTilePing(page, everything, "needs-you");
+      await expectPaintedTilePing(page, everything, "failed");
+      const [needsYouBox, failedBox] = await Promise.all([
+        needsYou.boundingBox(),
+        failed.boundingBox(),
+      ]);
+      if (needsYouBox === null || failedBox === null) {
+        throw new Error("the tile's count pings have no layout boxes");
+      }
+      expect(failedBox.y).toBeGreaterThanOrEqual(
+        needsYouBox.y + needsYouBox.height,
+      );
+
+      const needsTask = tile(page, "needs");
+      await expect(needsTask).not.toHaveAttribute("data-active", "true");
+      await expectPaintedTilePing(page, needsTask, "needs-you");
+    });
+  }
+}
+
+test("names a collapsed tile with its task, unread state and ping words", async ({
+  page,
+}) => {
+  await openRail(
+    page,
+    `${fixture("side-tab-strip")}?edge=left&tasks=marks&names=1&unread=1&rail=1`,
+  );
+  const renamed = tile(page, "renamed");
+  await expect(renamed).toHaveAccessibleName(
+    /Renamed long task name here\s*,?\s*unread.*1 needs you/,
+  );
+
+  await page.evaluate(() => {
+    const probe = (
+      window as Window & { __sideTabStripProbe?: SideTabStripProbe }
+    ).__sideTabStripProbe;
+    if (probe === undefined) throw new Error("the strip probe is missing");
+    probe.setCompletionUnread("fixture-renamed", false);
+  });
+  await expect(renamed).toHaveAccessibleName(
+    /Renamed long task name here.*1 needs you/,
+  );
+  await expect(renamed).not.toHaveAccessibleName(/unread/);
+
+  await expect(tile(page, "everything")).toHaveAccessibleName(
+    /Everything at once.*1 needs you.*Failed/,
+  );
 });
 
 test("reorders a dragged tile among its own section's tiles and lands it at that section's end when dropped far below", async ({

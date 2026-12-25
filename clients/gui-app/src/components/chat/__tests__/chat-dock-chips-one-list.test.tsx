@@ -89,6 +89,13 @@ import {
   useWorkerListOpen,
 } from "@/stores/task-bots/working-agents-open-store";
 
+vi.mock("@/components/courier/worker-models", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/components/courier/worker-models")
+  >()),
+  WorkerModelsReader: () => null,
+}));
+
 vi.mock("@/components/chat/agent-stop-button", () => ({
   AgentStopButton: (props: { readonly label: string }) => (
     <button type="button">{props.label}</button>
@@ -206,6 +213,7 @@ function UnifiedChipDockHarness(props: {
           epicId={props.epicId}
           chatId={props.chatId}
           self={SAMPLE_SELF_AGENT}
+          surface="dock"
           list={shownWorkerList}
           listId={workerListId}
           workers={WORKERS[shownWorkerList]}
@@ -238,6 +246,7 @@ function UnifiedChipDockHarness(props: {
                     selfAgent={SAMPLE_SELF_AGENT}
                     activeAgents={SAMPLE_AGENT_DESCENDANTS}
                     todo={SAMPLE_TODO}
+                    codexGoal={null}
                     restore={SAMPLE_RESTORE}
                     queue={EMPTY_QUEUE}
                     folded={new Set<ChatDockSection>(DOCK_PILL_SECTIONS)}
@@ -248,6 +257,7 @@ function UnifiedChipDockHarness(props: {
                       background: hotspot(true),
                       sandboxes: hotspot(true),
                       todo: hotspot(true),
+                      goal: hotspot(false),
                     }}
                     backgroundItems={SAMPLE_BACKGROUND_ITEMS}
                     sandboxes={SAMPLE_SANDBOXES}
@@ -321,6 +331,7 @@ function DetailedActiveAgentsDock(props: {
                   selfAgent={SAMPLE_SELF_AGENT}
                   activeAgents={SAMPLE_AGENT_DESCENDANTS}
                   todo={null}
+                  codexGoal={null}
                   restore={SAMPLE_RESTORE}
                   queue={EMPTY_QUEUE}
                   folded={new Set<ChatDockSection>(DETAILED_DRAG_SECTIONS)}
@@ -331,6 +342,7 @@ function DetailedActiveAgentsDock(props: {
                     background: hotspot(false),
                     sandboxes: hotspot(false),
                     todo: hotspot(false),
+                    goal: hotspot(false),
                   }}
                   backgroundItems={[]}
                   sandboxes={[]}
@@ -1026,6 +1038,7 @@ describe("skin switch clears hidden lists from the store", () => {
         sandboxes: [],
         queue: EMPTY_QUEUE,
         todo: null,
+        codexGoal: null,
       });
       return (
         <div>

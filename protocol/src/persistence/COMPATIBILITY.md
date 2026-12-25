@@ -120,6 +120,25 @@ change (#6233) and its removal here. No release carried it: host-v1.5.1 cut
 epic 3.0 before that change, and epic 4.0 is uncut. The generated fixture removes
 only that property and its required-key entry; no released record changes.
 
+### Logged removal: a ticket's and a story's assignee
+
+The assignee is leaving the contracts no release carries: epic 5.0, the scalars
+of a markdown revision and of the head that names it, and
+`epic.state.subscribe` 1.7. Each now accepts a ticket or a story without one,
+and keeps one that is there.
+
+- **Order.** A reader built before this refuses a record without the field, so
+  no writer leaves it out until every reader accepts that.
+- **The revision format stays 1.** A revision's id is the hash of its bytes, so
+  a stored one keeps the field for good. It decodes with the field and without
+  it, and the canonical check runs on the bytes as they are.
+- **Older rows are unchanged.** A ticket and a story of epic 2.0, 3.0 and 4.0
+  and of stream minors through 1.6 require the field in the row. Epic 4.0 and
+  stream 1.6 also require it in the scalars of a ticket's or a story's markdown
+  head; the older ones carry no markdown head. The arms down from 5.0 give a row
+  without one an empty assignee, and the arm to 4.0 a head without one too. The
+  revision that the head names keeps its bytes and its id.
+
 ### Logged change: the delivery stamp's offline hint
 
 `tool_call.agentMessageDelivery` gained `targetHostOffline` (traycer#2421), a
@@ -193,15 +212,72 @@ interpreted event lacks the key, so publication preserves the provenance. Both
 head and shard move together; no reader floor changes. Older stream subscribers
 receive the frozen event without the key through the negotiated-minor projection.
 
-### Logged change: the cloud chat list states each chat's kind
+### Logged change: a Codex goal on a resume trigger
 
-`epic.listCloudChats` 1.3 adds optional `chatKind` and `threadOf` to a listed
-row, copied from the cloud row the owning host wrote them to. No record changes:
-the host reads both from the server's row and stores nothing. A host below 1.3
-sends neither key, and a caller reads their absence as "not stated", never as a
-kind. The 1.2 row is unchanged. 1.3 is unreleased; if `main` reaches its own
-1.3 first, this line is renumbered above main's at the merge
-(`LIST_CLOUD_CHATS_KIND_MINOR`).
+`chat.subscribe` 1.67 adds optional `codexGoal: { objective }` to an
+`autonomous_resume` block's trigger, naming the Codex goal whose continuation
+the turn is. It is optional, not defaulted, so every stored record decodes as
+before: no row digest moves and the fold-state stamp stays. The chat-sync shard
+surface carries the key; an older reader strips it on parse. Lines 1.44 through
+1.66 bind `autonomousResumeBlockSchemaPreCodexGoal` and never see it. The epic
+record is unchanged.
+
+### Logged change: cloud chat metadata states kind and history
+
+`epic.listCloudChats` 1.3 and `epic.resolveCloudChatHead` 1.3 add optional
+`chatKind`, `threadOf` and `oldHistory` to a cloud chat summary, copied from the
+cloud row the owning host wrote them to. No record changes: the host reads them
+from the server's row and stores nothing. A caller reads their absence as "not
+stated", never as a kind or history value. `epic.listCloudChats` starts at 1.3:
+every peer that passes the compatibility epoch speaks it. On
+`epic.resolveCloudChatHead`, a 1.2 peer sends none of these keys and the 1.2
+summary is unchanged.
+
+`epic.listCloudChats` 1.4 adds optional `firstMessageAt` and
+`anchorMessageId` to a cloud chat summary, copied from the cloud row as the
+owning host stated them on the chat's record row (`epic.listChatRecords` 1.14,
+`host.chatRecords.subscribe` 1.13). `firstMessageAt` is `null` when nothing was
+ever sent in the chat; `anchorMessageId` is `null` when the chat was not started
+from a message. A 1.3 peer's rows upgrade with both keys absent, which a caller
+reads as not known: written, and possibly anchored.
+
+### Logged change: a chat's own sharing choice beside its effective one
+
+On a personal task, a private bot makes its threads and workers private, and a
+private thread its workers. The cloud row keeps each chat's own choice
+(`ownVisibility`) apart from the effective `visibility` every reader enforces.
+No record changes: the host passes the server's values through and stores
+nothing.
+
+`epic.listCloudChats` 1.6 adds optional `ownVisibility` to a cloud chat summary
+and optional `sharingDefault` (the viewer's own default for the task) beside
+the rows, each present only from a server that cascades privacy on the task,
+so their presence is the sign that it does. A 1.5 peer's answer upgrades with
+both absent, which a caller never reads as a choice. `epic.setCloudChatVisibility`
+1.2 answers the flipped chat in the 1.6 list row's shape and adds optional
+`changedChats`, every chat whose effective visibility the flip moved, the
+target included when it moved. A 1.1 peer's schema strips both; a 1.1 host's
+answer upgrades with `changedChats` absent. A share refused because the chat's
+bot or thread is private answers the new `CHAT_PARENT_PRIVATE` error code
+(409), which an older peer narrows to `RPC_ERROR` with the status kept. Both
+methods stay optional capabilities that degrade `unsupported`.
+
+### Logged change: a steer with other settings ends the turn
+
+`chat.subscribe` 1.65 is 1.64's schema plus one optional key on the active
+turn (snapshot and `turnStateChanged`): `midTurnSettings`
+(`{ model, reasoningEffort }`), the settings the turn's harness switches to
+inside a running turn. The host strips it for every line below 1.65. From
+1.65, an `after_safe_point` send whose settings (model, reasoning effort,
+service tier, profile or harness) differ from the running turn's ends that turn
+at its next step gap instead of running next, and runs as the follow-up under
+its own settings; a send that differs only in settings `midTurnSettings` names
+instead folds into the running turn and switches it (if the provider refuses
+the switch, the turn ends at its next step gap as above). A send that switches
+folders still runs next. The host decides from the sending subscriber's line
+(`CHAT_SUBSCRIBE_STEER_SETTINGS_RESTART_MINOR`): a client below 1.65 may have
+told the person the message runs after the current turn, so for it such a send
+still runs next.
 
 ## Frozen epic-schema guard
 
@@ -916,3 +992,39 @@ since without its stamp it would draw as a second row of the agent's own call.
 No reader floor: an older chat-sync reader keeps the raw block,
 which its preserved variant re-emits verbatim. The legacy epic record is
 unchanged and never carries the key.
+
+### Trigger proposal (chat-sync 1.26)
+
+An optional `triggerProposal` on the host's own tool block describes one
+rule, its dismissal state and the set of installation keys the host observed
+or an explicit disconnected state. A reopened card must compare these keys
+with current offers before allowing a selection. A disconnected card first
+needs a connection decision. The block ID identifies the proposal. Older
+chat-sync readers preserve the raw block, so there is no reader floor. The
+legacy epic record is unchanged. Registered `chat.subscribe` lines keep
+their frozen leaves. Below 1.62, the host omits the
+completion and the row projection omits that block.
+
+### Deferred trigger proposal (chat-sync 1.27)
+
+A completed tool block can carry a standalone `deferredTriggerProposal`
+with the requested rule, reason and state. It carries no verified label,
+installation or actor. Only a verified replacement on the same block ID
+can carry `triggerProposal`. The legacy epic contract is unchanged.
+
+The raw chat-sync variant preserves the sibling across 1.26 readers without
+a higher reader floor. Rebuilding a block from the 1.26 typed view loses
+the sibling. A host must preserve the raw block or repair a pending card
+from the matching original chat, message and block in host-private data.
+A terminal card has no pending entry to repair it.
+
+Below `chat.subscribe@1.68` a new host omits the entire deferred block and
+completion. Only an eligible foreground subscriber can request resolution
+or dismiss the deferred card. Lookup status is private to that subscriber.
+The shared replacement arrives in refreshed rows.
+
+A copied stamp alone never authorizes resolution. The stamp has a closed
+set of fields and states. Extending it needs a new minor, frozen stream
+leaves and a reader floor on affected publications, because a 1.27 reader
+rejects unknown fields or states in this known block. Preserve the
+standalone-card refinement when extending a live leaf with `.safeExtend()`.

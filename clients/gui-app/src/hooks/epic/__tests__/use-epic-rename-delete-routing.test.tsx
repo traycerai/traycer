@@ -27,7 +27,7 @@ import {
   hostRpcRegistry,
   type HostRpcRegistry,
 } from "@traycer/protocol/host/index";
-import type { ChatRecordSummaryV18 } from "@traycer/protocol/host/epic/chat-records";
+import type { ChatRecordSummaryV116 } from "@traycer/protocol/host/epic/chat-records";
 import type {
   DeleteChatRequest,
   RenameChatRequest,
@@ -40,6 +40,7 @@ import { useCloudChatDeletions } from "@/lib/chats/cloud-chat-deletions";
 import { useEpicDeleteAgentSubtree } from "@/hooks/epic/use-epic-delete-agent-subtree";
 import { useEpicSyncChatRecords } from "@/hooks/chats/use-epic-chat-records";
 import { resolveChatWriteRoute } from "@/hooks/epic/use-chat-write-route";
+import { useRecentBotRename } from "@/stores/task-bots/bot-rename-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { collectPanes } from "@/stores/epics/canvas/tile-tree";
 import {
@@ -125,11 +126,11 @@ interface MutationCall {
 interface RoutingFixture {
   readonly queryClient: QueryClient;
   readonly handle: OpenedStoreForTest;
-  readonly localRecords: ChatRecordSummaryV18[];
-  readonly remoteRecords: ChatRecordSummaryV18[];
-  readonly viewerForeign: ChatRecordSummaryV18[];
+  readonly localRecords: ChatRecordSummaryV116[];
+  readonly remoteRecords: ChatRecordSummaryV116[];
+  readonly viewerForeign: ChatRecordSummaryV116[];
   /** A bot the deletes never touch, so the task keeps one; kept out of `localRecords`. */
-  readonly survivors: ChatRecordSummaryV18[];
+  readonly survivors: ChatRecordSummaryV116[];
   readonly renameChatCalls: MutationCall[];
   readonly deleteChatCalls: MutationCall[];
   readonly selfDeletedAtChatDelete: Record<string, boolean>;
@@ -148,15 +149,17 @@ interface RoutingFixture {
 }
 
 function record(
-  overrides: Partial<ChatRecordSummaryV18>,
-): ChatRecordSummaryV18 {
+  overrides: Partial<ChatRecordSummaryV116>,
+): ChatRecordSummaryV116 {
+  const parentChatId = overrides.parentChatId ?? null;
   return {
     chatId: "chat-1",
     ownerUserId: VIEWER_ID,
     originHostId: LOCAL.hostId,
     title: "",
     isTitleEditedByUser: false,
-    parentChatId: null,
+    parentChatId,
+    parentKind: parentChatId === null ? "none" : "chat",
     createdAt: 1,
     updatedAt: 2,
     archived: false,
@@ -169,6 +172,7 @@ function record(
     evicted: false,
     publicId: null,
     pendingMove: false,
+    ownerEpoch: 0,
     ...overrides,
   };
 }
@@ -210,10 +214,10 @@ function createRoutingFixture(): RoutingFixture {
       mutations: { retry: false },
     },
   });
-  const localRecords: ChatRecordSummaryV18[] = [];
-  const remoteRecords: ChatRecordSummaryV18[] = [];
-  const viewerForeign: ChatRecordSummaryV18[] = [];
-  const survivors: ChatRecordSummaryV18[] = [];
+  const localRecords: ChatRecordSummaryV116[] = [];
+  const remoteRecords: ChatRecordSummaryV116[] = [];
+  const viewerForeign: ChatRecordSummaryV116[] = [];
+  const survivors: ChatRecordSummaryV116[] = [];
   const renameChatCalls: MutationCall[] = [];
   const deleteChatCalls: MutationCall[] = [];
   const selfDeletedAtChatDelete: Record<string, boolean> = {};
@@ -583,7 +587,6 @@ describe("useEpicRenameChat routing", () => {
         chatsById,
         isChatRow: true,
         nodeId: REMOTE_CHAT_ID,
-        sessionHostId: LOCAL.hostId,
       }),
     ).toBe("registry-rpc");
 
@@ -607,6 +610,9 @@ describe("useEpicRenameChat routing", () => {
       },
     ]);
     expect(fixture.remoteRecords[0]?.title).toBe("Renamed remotely");
+    // The bot's mention names are read again until they follow this title.
+    const noted = renderHook(() => useRecentBotRename(EPIC_ID, REMOTE_CHAT_ID));
+    expect(noted.result.current?.title).toBe("Renamed remotely");
     // The viewing host's own replica was never written to.
     expect(fixture.localRecords).toEqual([]);
     expect(invalidateQueries).toHaveBeenCalledWith(
@@ -950,7 +956,6 @@ describe("useEpicDeleteAgentSubtree preflight and progress", () => {
         chatsById: fixture.handle.store.getState().chats.byId,
         isChatRow: true,
         nodeId: SUBTREE_PARENT_ID,
-        sessionHostId: LOCAL.hostId,
       }),
     ).toBe("unavailable");
 

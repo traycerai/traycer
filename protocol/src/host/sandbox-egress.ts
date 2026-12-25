@@ -27,12 +27,16 @@ import {
 import { defineStreamRpcContract } from "@traycer/protocol/framework/versioned-stream-rpc";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 
+import { sandboxPolicyTargetSchema } from "./sandbox-secrets";
+export type { SandboxPolicyTarget } from "./sandbox-secrets";
+
 const textFrameFields = {
   hasBinaryPayload: lazySchema(() => z.literal(false)),
 } as const;
 
 /**
- * The refusal codes the secrets track's clients have copy for. `code` on the
+ * The refusal codes with a sentence of their own. The sandbox card words the
+ * rest by kind (`sandbox-egress-event-copy.ts`). `code` on the
  * wire is an open string - a worker class may raise one of its own
  * (`ssh_flow_unknown`, `mail_delivery_ambiguous`) and a newer host may raise
  * one this build has never heard of - so this list is for looking copy up,
@@ -53,6 +57,8 @@ export const SANDBOX_EGRESS_REFUSAL_CODES = [
   "endpoint_unavailable",
   "h3_only_destination",
   "placeholder_in_query",
+  "placeholder_not_replaced",
+  "placeholder_not_replaced_in_header",
   "SANDBOX_GUEST_NOT_CONFIGURED",
 ] as const;
 
@@ -232,6 +238,53 @@ export const sandboxEgressSubscribeV10 = defineStreamRpcContract({
   openRequestSchema: sandboxEgressSubscribeOpenRequestSchemaV10,
   serverFrameSchema: sandboxEgressSubscribeServerFrameSchemaV10,
   clientFrameSchema: sandboxEgressSubscribeClientFrameSchemaV10,
+});
+
+export const SANDBOX_POLICY_OBSERVATION_MS = 90_000;
+
+// Scoped to one stream. A reply can only confirm a request sent on this
+// subscription, so a buffered notification cannot start a new lifetime.
+const policyCheckSchema = lazySchema(() =>
+  z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
+);
+export const sandboxEgressSubscribeClientFrameSchemaV11 = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    ...sandboxEgressSubscribeClientFrameSchemaV10.options,
+    z.strictObject({
+      kind: z.literal("policyCheck"),
+      ...textFrameFields,
+      check: policyCheckSchema,
+    }),
+  ]),
+);
+
+export const sandboxEgressSubscribeServerFrameSchemaV11 = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    ...sandboxEgressSubscribeServerFrameSchemaV10.options,
+    z.strictObject({
+      kind: z.literal("policy"),
+      ...textFrameFields,
+      applied: sandboxPolicyTargetSchema.nullable(),
+      check: policyCheckSchema.optional(),
+      remainingMs: z
+        .number()
+        .int()
+        .min(0)
+        .max(SANDBOX_POLICY_OBSERVATION_MS)
+        .optional(),
+    }),
+  ]),
+);
+export type SandboxEgressSubscribeServerFrameV11 = z.infer<
+  typeof sandboxEgressSubscribeServerFrameSchemaV11
+>;
+
+export const sandboxEgressSubscribeV11 = defineStreamRpcContract({
+  method: "host.sandbox.egress.subscribe",
+  schemaVersion: { major: 1, minor: 1 } as const,
+  openRequestSchema: sandboxEgressSubscribeOpenRequestSchemaV10,
+  serverFrameSchema: sandboxEgressSubscribeServerFrameSchemaV11,
+  clientFrameSchema: sandboxEgressSubscribeClientFrameSchemaV11,
 });
 
 // ─── `host.sandbox.repairGuestConfiguration` ────────────────────────────────

@@ -240,7 +240,7 @@ describe("new methods are off every released floor", () => {
     expect(shapes).toEqual(
       ENVIRONMENT_METHOD_NAMES.map((name) =>
         name === "environment.status"
-          ? `${name}: degrade=unsupported majors=1 latestMinor=3 minors=0,1,2,3`
+          ? `${name}: degrade=unsupported majors=1 latestMinor=4 minors=0,1,2,3,4`
           : ENVIRONMENT_METHODS_WITH_MINOR_1_2.has(name)
             ? `${name}: degrade=unsupported majors=1 latestMinor=2 minors=0,1,2`
             : ENVIRONMENT_METHODS_WITH_MINOR_1_1.has(name)

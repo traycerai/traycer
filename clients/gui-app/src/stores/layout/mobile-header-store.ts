@@ -44,6 +44,15 @@ interface MobileHeaderState {
    * renders them from inside its own task, so they read that task's state; the
    * header only places them.
    */
+  readonly notificationSlot: HTMLElement | null;
+  readonly setNotificationSlot: (node: HTMLElement | null) => void;
+  /** First on the open Duo's rail, where the sidebar's bell is drawn. */
+  readonly railNotificationSlot: HTMLElement | null;
+  readonly setRailNotificationSlot: (node: HTMLElement | null) => void;
+  readonly newTaskSlot: HTMLElement | null;
+  readonly setNewTaskSlot: (node: HTMLElement | null) => void;
+  readonly railSlot: HTMLElement | null;
+  readonly setRailSlot: (node: HTMLElement | null) => void;
   readonly frontTabSlot: HTMLElement | null;
   readonly taskActionsSlot: HTMLElement | null;
   readonly setFrontTabSlot: (node: HTMLElement | null) => void;
@@ -65,6 +74,17 @@ export function landingTerminalRightActionsKey(landingPageId: string): string {
 /** Key for an epic tab's header actions (the tab switcher trigger). */
 export function epicTabRightActionsKey(tabId: string): string {
   return `epic-tab:${tabId}`;
+}
+
+/** The page's header on a phone, or the modal's in a narrowed window. */
+export type HistoryHeaderPlace = "page" | "modal";
+
+/**
+ * Key for History's header actions. The page can stay mounted under the
+ * modal, so each registers for its own header.
+ */
+export function historyRightActionsKey(place: HistoryHeaderPlace): string {
+  return `history:${place}`;
 }
 
 export const useMobileHeaderStore = create<MobileHeaderState>((set) => ({
@@ -99,6 +119,15 @@ export const useMobileHeaderStore = create<MobileHeaderState>((set) => ({
       return { frontTabTabIds: next };
     });
   },
+  notificationSlot: null,
+  setNotificationSlot: (notificationSlot) => set({ notificationSlot }),
+  railNotificationSlot: null,
+  setRailNotificationSlot: (railNotificationSlot) =>
+    set({ railNotificationSlot }),
+  newTaskSlot: null,
+  setNewTaskSlot: (newTaskSlot) => set({ newTaskSlot }),
+  railSlot: null,
+  setRailSlot: (railSlot) => set({ railSlot }),
   frontTabSlot: null,
   taskActionsSlot: null,
   setFrontTabSlot: (node) => {

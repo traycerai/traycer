@@ -103,22 +103,17 @@ describe("rebasing the entry snapshot on an external write", () => {
     {
       name: "tab strip placement while taking the other writer's sidebar side",
       own: { tabStripPlacement: "left" },
-      theirs: { sidebarSide: "right" },
+      theirs: { sidebarSide: "left" },
     },
     {
       name: "sidebar side while taking the other writer's tab strip placement",
-      own: { sidebarSide: "right" },
+      own: { sidebarSide: "left" },
       theirs: { tabStripPlacement: "left" },
-    },
-    {
-      name: "strip view while taking the other writer's sidebar side (D8)",
-      own: { sideStripView: "activity" },
-      theirs: { sidebarSide: "right" },
     },
     {
       name: "wide column width while taking the other writer's sidebar side",
       own: { wideReadingWidthPx: 1600 },
-      theirs: { sidebarSide: "right" },
+      theirs: { sidebarSide: "left" },
     },
   ];
 

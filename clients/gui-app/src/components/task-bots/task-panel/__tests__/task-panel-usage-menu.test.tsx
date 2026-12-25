@@ -1,3 +1,10 @@
+import { EpicSurfaceActiveContext } from "@/components/epic-tabs/epic-surface-route-context";
+import {
+  parseTileRef,
+  serializeTileRef,
+} from "@/stores/epics/canvas/tile-schema";
+import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
+import { TaskDashboardTile } from "@/components/factory-dashboard/task-dashboard-dialog";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -5,12 +12,15 @@ import {
   cleanup,
   fireEvent,
   render,
+  renderHook,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { taskPanelLayout } from "@/components/task-bots/task-panel/__tests__/task-panel-virtual-layout";
+import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { recordNegotiatedHostMethods } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { EpicShell } from "@/components/epic-canvas/epic-shell";
 import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
@@ -33,6 +43,7 @@ import {
   type LaneSessionDriver,
 } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import type { RuntimeWorkerLike } from "@/stores/epics/open-epic/runtime/worker/spawn-epic-runtime-worker";
+import { useTaskUsageNavigation } from "@/hooks/usage-analytics/use-task-usage-navigation";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
@@ -40,9 +51,12 @@ import {
   DEFAULT_LAYOUT_SNAPSHOT,
   useLayoutStore,
 } from "@/stores/layout/layout-store";
+import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
+import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
 import {
   clearSandboxUsage,
   openSandboxUsage,
+  openSandboxUsageFromCard,
   useSandboxUsageNavigation,
 } from "@/stores/sandboxes/sandbox-usage-navigation";
 
@@ -64,30 +78,103 @@ vi.mock("@/components/epic-canvas/chat-stream-prewarm", () => ({
   ChatStreamPrewarm: () => null,
 }));
 
+const taskSandboxFixture: {
+  hosts: Array<{
+    readonly hostId: string;
+    readonly label: string;
+    readonly principal: { readonly kind: "user"; readonly id: string };
+    readonly reach: "same_principal";
+    readonly sandboxEnd: null;
+  }>;
+  sandboxes: SandboxSummary[];
+} = {
+  hosts: [],
+  sandboxes: [],
+};
+
 const hostClient = {
   createRequesterForHostId: (hostId: string) => ({
     ...hostClient,
     getActiveHostId: () => hostId,
   }),
   getActiveHostId: () => "host-test",
-  getActiveHost: () => null,
-  getRequestContextUserId: () => null,
+  getActiveHost: () =>
+    taskSandboxFixture.hosts.length > 0
+      ? { hostId: "host-test", websocketUrl: "ws://localhost:0" }
+      : null,
+  getRequestContextUserId: () =>
+    taskSandboxFixture.hosts.length > 0 ? VIEWER : null,
   onChange: () => () => undefined,
-  request: vi.fn(() => Promise.resolve({ tasks: [], hasMore: false })),
+  request: vi.fn((method: string) => {
+    if (method === "epic.listTaskHosts")
+      return Promise.resolve({ hosts: taskSandboxFixture.hosts });
+    // Every listed sandbox was charged in the period.
+    if (
+      method === "host.usage.sandboxSummary" &&
+      taskSandboxFixture.sandboxes.length > 0
+    )
+      return Promise.resolve({
+        window: { fromAtMs: 0, toAtMs: 1 },
+        coverage: "complete",
+        sandboxes: taskSandboxFixture.sandboxes.map((sandbox) => ({
+          sandboxId: sandbox.id,
+          settledAmountMc: 1250,
+          awakeMinutes: 1,
+          suspendedMinutes: 0,
+          lifetimeAwakeMinutes: 1,
+          days: [],
+        })),
+      });
+    if (method === "epic.listTasks")
+      return Promise.resolve({ tasks: [], hasMore: false });
+    return Promise.reject(
+      new HostRpcError({
+        code: "E_HOST_UNSUPPORTED",
+        message: "Unmocked test method",
+        requestId: "test-req",
+        method,
+        fatalDetails: null,
+      }),
+    );
+  }),
+  requestWithSignal: (method: string) => hostClient.request(method),
+  requestWithOptions: (method: string) => hostClient.request(method),
+};
+
+const hostBinding = {
+  hostClient,
+  directory: null,
+  auth: {
+    listSandboxes: () =>
+      Promise.resolve({
+        kind: "ok" as const,
+        response: { sandboxes: taskSandboxFixture.sandboxes },
+      }),
+    getSandbox: (id: string) => {
+      const found = taskSandboxFixture.sandboxes.find((row) => row.id === id);
+      return Promise.resolve(
+        found === undefined
+          ? { kind: "not-found" as const }
+          : { kind: "ok" as const, sandbox: found },
+      );
+    },
+  },
 };
 
 vi.mock("@/lib/host", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/host")>()),
   useHostClient: () => hostClient,
   useHostRuntimeClient: () => hostClient,
-  useHostBinding: () => ({ hostClient, directory: null }),
+  useHostBinding: () => hostBinding,
   useAuthService: () => ({
     revalidateCurrentContext: vi.fn(() => Promise.resolve({ kind: "valid" })),
   }),
 }));
 
+// A host answers the dialog only where a case lists sandboxes to report on.
 vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
-  useHostClientForHostId: () => null,
+  useHostClientForHostId: () =>
+    taskSandboxFixture.sandboxes.length > 0 ? hostClient : null,
 }));
 
 vi.mock("@/hooks/host/use-effective-host-id", () => ({
@@ -141,8 +228,20 @@ vi.mock(
           canvas === undefined || canvas.root === null
             ? []
             : collectPanes(canvas.root);
+        const dashboard = Object.values(canvas?.tilesByInstanceId ?? {}).find(
+          (tile) => tile?.type === "dashboard",
+        );
         return (
           <div data-testid="tile-canvas-stub">
+            {dashboard?.type === "dashboard" ? (
+              <TabHostContext value={dashboard.hostId}>
+                <TaskDashboardTile
+                  node={dashboard}
+                  epicId={dashboard.epicId}
+                  viewTabId={props.tabId}
+                />
+              </TabHostContext>
+            ) : null}
             {panes.map((pane) => (
               <div key={pane.id} data-testid="pane-stub" />
             ))}
@@ -310,6 +409,8 @@ async function liveSession(controlled: ControlledSession): Promise<void> {
 const SNAPSHOT_LOADED = { snapshotLoaded: true, snapshotFetchError: null };
 
 beforeEach(() => {
+  taskSandboxFixture.hosts = [];
+  taskSandboxFixture.sandboxes = [];
   taskPanelLayout.reset();
   window.localStorage.clear();
   __getOpenEpicRegistryForTests().disposeAll();
@@ -340,7 +441,9 @@ describe("the task panel's More menu, Usage", () => {
     const controlled = installControlledFactory();
     renderTask(
       <>
-        <EpicShell epicId={EPIC_ID} tabId={TAB_ID} active />
+        <EpicSurfaceActiveContext value>
+          <EpicShell epicId={EPIC_ID} tabId={TAB_ID} />
+        </EpicSurfaceActiveContext>
         <EpicSessionGate fallback={null}>
           <EpicViewTabContext.Provider value={TAB_ID}>
             <SnapshotLoadingProvider value={SNAPSHOT_LOADED}>
@@ -359,16 +462,55 @@ describe("the task panel's More menu, Usage", () => {
     });
   }
 
-  it("opens the task's Usage overview", async () => {
+  it("opens the task's Usage overview with task sandbox navigation", async () => {
+    taskSandboxFixture.hosts = [
+      {
+        hostId: "host-sandbox-2",
+        label: "Second box",
+        principal: { kind: "user", id: VIEWER },
+        reach: "same_principal",
+        sandboxEnd: null,
+      },
+    ];
+    taskSandboxFixture.sandboxes = [
+      sandboxSummaryFixture({
+        id: "sandbox-2",
+        hostId: "host-sandbox-2",
+        displayName: "Second box",
+        state: "suspended",
+      }),
+    ];
     await openUsageFromMenu();
 
-    // The overview the menu opens has no way back to itself to offer.
-    expect(screen.queryByRole("button", { name: /^Overview$/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: "All usage" })).toBeNull();
     expect(usageDialogs()).toHaveLength(1);
+    expect(useSandboxUsageNavigation.getState().request).toBeNull();
+
+    await userEvent
+      .setup()
+      .click(await screen.findByRole("button", { name: "Second box" }));
+    expect(
+      await screen.findByRole("heading", { name: "Second box" }),
+    ).not.toBeNull();
+    await waitFor(() => {
+      expect(usageDialogs()).toHaveLength(1);
+    });
+  });
+
+  it("keeps a sandbox open until the last Usage surface leaves the task", () => {
+    const tile = renderHook(() => useTaskUsageNavigation(EPIC_ID, true));
+    act(() => openSandboxUsage(EPIC_ID, "sandbox-2", "Second box"));
+    const dialog = renderHook(
+      (active: boolean) => useTaskUsageNavigation(EPIC_ID, active),
+      { initialProps: true },
+    );
+    dialog.rerender(false);
+    expect(tile.result.current.selectedSandboxId).toBe("sandbox-2");
+    tile.unmount();
     expect(useSandboxUsageNavigation.getState().request).toBeNull();
   });
 
-  it("gives way to the request dialog when a sandbox is picked in it: that sandbox shown, one dialog, and Overview returns to the overview", async () => {
+  it("shows a picked sandbox in the menu's Usage dialog: one dialog, and All usage returns to the overview", async () => {
     await openUsageFromMenu();
 
     act(() => {
@@ -383,7 +525,7 @@ describe("the task panel's More menu, Usage", () => {
     });
     await userEvent
       .setup()
-      .click(screen.getByRole("button", { name: /^Overview$/ }));
+      .click(screen.getByRole("button", { name: "All usage" }));
     await waitFor(() => {
       expect(useSandboxUsageNavigation.getState().request).toBeNull();
     });
@@ -401,7 +543,9 @@ describe("the task panel's More menu, its groups", () => {
     const controlled = installControlledFactory();
     renderTask(
       <>
-        <EpicShell epicId={EPIC_ID} tabId={TAB_ID} active />
+        <EpicSurfaceActiveContext value>
+          <EpicShell epicId={EPIC_ID} tabId={TAB_ID} />
+        </EpicSurfaceActiveContext>
         <EpicSessionGate fallback={null}>
           <EpicViewTabContext.Provider value={TAB_ID}>
             <SnapshotLoadingProvider value={SNAPSHOT_LOADED}>
@@ -452,8 +596,123 @@ describe("the task panel's More menu, its groups", () => {
     expect(screen.queryByTestId("epic-usage-menu-item")).toBeNull();
   });
 
+  /** Opens the task's dashboard from one of its menu's two entries. */
+  async function openDashboard(entry: "Dashboard" | "Usage"): Promise<void> {
+    recordNegotiatedHostMethods("host-test", [
+      "host.usage.summary",
+      "host.factory.metrics",
+      "host.factory.dashboard.request",
+    ]);
+    await openMenu(true);
+    await userEvent
+      .setup()
+      .click(screen.getByRole("menuitem", { name: entry }));
+    expect(await screen.findByRole("dialog", { name: "Task" })).toBeDefined();
+    expect(usageDialogs()).toHaveLength(0);
+  }
+
+  function openTab(scope: HTMLElement): string | null {
+    return within(scope).getByRole("tab", { selected: true }).textContent;
+  }
+
+  it("keeps one period across the dialog's tabs and the work filter on its own tab", async () => {
+    await openDashboard("Dashboard");
+    const user = userEvent.setup();
+    expect(openTab(document.body)).toContain("Overview");
+    await user.click(screen.getByRole("tab", { name: "Work" }));
+    await user.click(screen.getByTestId("dashboard-period"));
+    await user.click(
+      screen.getByRole("menuitemradio", { name: "Last 30 days" }),
+    );
+    await user.click(screen.getByTestId("dashboard-menu"));
+    await user.click(screen.getByRole("menuitem", { name: "Filter by label" }));
+    await user.type(
+      screen.getByRole("textbox", { name: "Filter work by label" }),
+      "area=alerts{Enter}",
+    );
+
+    await user.click(screen.getByRole("tab", { name: "Usage" }));
+
+    expect(
+      screen.getByRole("button", { name: "Period: Last 30 days" }),
+    ).toBeDefined();
+    expect(screen.queryByText("area: alerts")).toBeNull();
+    await user.click(screen.getByRole("tab", { name: "Work" }));
+    expect(screen.getByText("area: alerts")).toBeDefined();
+  });
+
+  it("opens on Usage each time, wherever the last visit ended", async () => {
+    await openDashboard("Usage");
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("tab", { name: "Work" }));
+    await user.click(screen.getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+    await user.click(screen.getByTestId("task-panel-more"));
+    await user.click(await screen.findByRole("menuitem", { name: "Usage" }));
+
+    await screen.findByRole("dialog", { name: "Task" });
+    expect(openTab(document.body)).toContain("Usage");
+  });
+
+  it("shows a card's sandbox over the open tab, until another tab is chosen", async () => {
+    await openDashboard("Usage");
+    expect(openTab(document.body)).toContain("Usage");
+    act(() => openSandboxUsage(EPIC_ID, "sandbox-2", "Second box"));
+    await screen.findByRole("heading", { name: "Second box" });
+    await userEvent.setup().click(screen.getByRole("tab", { name: "Work" }));
+    expect(screen.queryByRole("heading", { name: "Second box" })).toBeNull();
+
+    act(() => openSandboxUsageFromCard(EPIC_ID, "sandbox-3", "Third box"));
+
+    expect(
+      await screen.findByRole("heading", { name: "Third box" }),
+    ).toBeDefined();
+    expect(screen.getAllByRole("dialog")).toHaveLength(1);
+  });
+
+  it("places the dashboard in the current task tab, on the tab being read", async () => {
+    await openDashboard("Dashboard");
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("tab", { name: "Work" }));
+    await user.click(screen.getByTestId("dashboard-menu"));
+    await user.click(screen.getByRole("menuitem", { name: "Open as tile" }));
+
+    const canvas = useEpicCanvasStore.getState().canvasByTabId[TAB_ID];
+    if (!canvas) throw new Error("Missing canvas");
+    const dashboard = Object.values(canvas.tilesByInstanceId).find(
+      (tile) => tile?.type === "dashboard",
+    );
+    if (!dashboard) throw new Error("Missing dashboard tile");
+    expect(parseTileRef(serializeTileRef(dashboard))).toEqual(dashboard);
+    const tile = await screen.findByTestId("task-dashboard-tile");
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(openTab(tile)).toContain("Work");
+
+    // Escape closes the form from anywhere in the tile.
+    const tool = within(tile).getByRole("button", { name: "Change dashboard" });
+    const field = { name: "What should change" };
+    await user.click(tool);
+    expect(within(tile).getByRole("textbox", field)).toBeDefined();
+    await user.click(
+      within(tile).getByRole("tablist", { name: "Dashboard tabs" }),
+    );
+    await user.keyboard("{Escape}");
+    expect(within(tile).queryByRole("textbox", field)).toBeNull();
+    expect(document.activeElement).toBe(tool);
+
+    // So does the button that opened it.
+    await user.click(tool);
+    await user.click(tool);
+    expect(within(tile).queryByRole("textbox", field)).toBeNull();
+
+    await user.click(within(tile).getByTestId("dashboard-menu"));
+    expect(screen.queryByRole("menuitem", { name: "Open as tile" })).toBeNull();
+  });
+
   it("draws the Usage group's separator, once, before Usage when the snapshot is loaded", async () => {
     const menu = await openMenu(true);
+    expect(screen.queryByTestId("task-dashboard-menu-item")).toBeNull();
 
     expect(separators(menu)).toHaveLength(1);
     expect(separators(menu)[0].nextElementSibling).toBe(

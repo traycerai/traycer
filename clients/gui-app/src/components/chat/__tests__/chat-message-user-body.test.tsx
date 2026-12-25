@@ -8,7 +8,16 @@ import {
   within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { toast } from "sonner";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import type { Mock, MockInstance } from "vitest";
 import { useState, type ReactNode } from "react";
 import type { JsonContent } from "@traycer/protocol/common/registry";
@@ -31,14 +40,27 @@ import {
   Conversation,
   Stamped,
 } from "@/components/chat/__tests__/chat-message-user-body-fixture-components";
-import { deriveA2AReceivedCollapsibleKey } from "@/components/chat/chat-collapsible-key";
+import {
+  deriveA2AReceivedCollapsibleKey,
+  deriveInterviewCollapsibleKey,
+} from "@/components/chat/chat-collapsible-key";
+import { chatFindMessageContentUnitId } from "@/components/chat/chat-find";
+import {
+  ForceOpenHandle,
+  type ForceOpen,
+} from "@/components/chat/__tests__/chat-find-drawn-units";
 import { UserMessageBody } from "@/components/chat/chat-message-user-body";
+import { ChatSendOffReasonContext } from "@/components/chat/chat-send-off-reason-context";
+import { dragWithMouse } from "@/components/epic-canvas/dnd/__tests__/drag-gesture-test-support";
+import { DragSurface } from "@/components/epic-canvas/dnd/__tests__/drag-surface-test-support";
+import type { EpicCanvasDragSourceData } from "@/components/epic-canvas/dnd/dnd";
+import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
 import {
   useComposerDropScope,
   useComposerDropScopeTarget,
 } from "@/components/chat/composer/composer-drop-scope";
 import { CHAT_TIMELINE_SCROLLER_MOVED_EVENT } from "@/components/chat/chat-timeline-follow-latch";
-import type { SetupWorkspaceState } from "@/components/chat/segments/setup-card-segment";
+import type { SetupWorkspaceState } from "@traycer/protocol/persistence/chat-transcript/setup-card-windows";
 import { TabHostProvider } from "@/components/epic-canvas/tab-host-provider";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { createStore } from "zustand/vanilla";
@@ -132,7 +154,6 @@ const attachmentMocks = vi.hoisted(() => {
     // returning a fresh object each render re-runs that effect forever.
     epicFetcher: { scopeKey: "test-epic-scope", fetch },
     chatFetcher: { scopeKey: "test-chat-scope", fetch },
-    hasBytes: vi.fn(() => true),
     readChatBytes: vi.fn(
       (_hash: string): Promise<Uint8Array<ArrayBuffer> | null> =>
         Promise.resolve(new Uint8Array([1, 2, 3])),
@@ -151,30 +172,17 @@ const fileDropMocks = vi.hoisted(() => ({
 }));
 /** This renderer's own host id: `null` is the real answer with no host runtime. */
 const localHost = vi.hoisted(() => ({ id: null as string | null }));
-const openEpicHandleMocks = vi.hoisted(() => {
-  const hasAttachmentBytes = vi.fn((_hash: string) => false);
-  const readAttachmentBytes = vi.fn(
-    (_hash: string, _signal: AbortSignal): Promise<Uint8Array | null> =>
-      Promise.resolve(null),
-  );
-  return {
-    hasAttachmentBytes,
-    readAttachmentBytes,
-    /** A real open task's session, which wins over `handle` while set. */
-    warm: null as OpenEpicStoreHandle | null,
-    handle: null as {
-      store: {
-        getState: () => {
-          hasAttachmentBytes: (hash: string) => boolean;
-          readAttachmentBytes: (
-            hash: string,
-            signal: AbortSignal,
-          ) => Promise<Uint8Array | null>;
-        };
+const openEpicHandleMocks = vi.hoisted(() => ({
+  /** A real open task's session, which wins over `handle` while set. */
+  warm: null as OpenEpicStoreHandle | null,
+  handle: null as {
+    store: {
+      getState: () => {
+        chats: { byId: Record<string, never>; allIds: string[] };
       };
-    } | null,
-  };
-});
+    };
+  } | null,
+}));
 
 vi.mock("@/lib/reportable-error-toast", () => ({
   reportableErrorToast: reportableErrorToastMock,
@@ -271,8 +279,9 @@ vi.mock("@/hooks/host/use-host-query", async () => {
 // The same-task peer's title, which a case may set to a reserved one.
 const selectorMocks = vi.hoisted(() => ({ localTitle: "Review Agent" }));
 
-vi.mock("@/lib/epic-selectors", () => ({
-  useRegisteredEpicLiveAgents: () => [],
+vi.mock("@/lib/epic-selectors", async (importOriginal) => ({
+  // Read from the open task's session, as a name's drag reads its chat.
+  ...(await importOriginal<typeof import("@/lib/epic-selectors")>()),
   useEpicAgentReference: (artifactId: string | null) => {
     if (artifactId === "agent-sender-1") {
       return {
@@ -303,7 +312,7 @@ const peerMocks = vi.hoisted(() => ({
       agentId: string;
       hostId: string;
       title: string | null;
-      surface: "gui";
+      surface: "gui" | "tui";
       bot: { botId: string; title: string } | null;
     } | null
   >,
@@ -348,7 +357,6 @@ vi.mock(
     return {
       ...actual,
       useEpicImageFetcher: () => attachmentMocks.epicFetcher,
-      useEpicAttachmentBytesPresence: () => attachmentMocks.hasBytes,
     };
   },
 );
@@ -485,8 +493,6 @@ describe("<UserMessageBody /> agent messages", () => {
     attachmentMocks.fetch.mockImplementation((_hash, _signal) =>
       Promise.resolve({ bytes: new Uint8Array([1, 2, 3]), mediaType: null }),
     );
-    attachmentMocks.hasBytes.mockReset();
-    attachmentMocks.hasBytes.mockReturnValue(true);
     attachmentMocks.readChatBytes.mockReset();
     attachmentMocks.readChatBytes.mockImplementation((_hash) =>
       Promise.resolve(new Uint8Array([1, 2, 3])),
@@ -741,16 +747,7 @@ describe("<UserMessageBody /> agent messages", () => {
   });
 
   it("toggles a Show more affordance only when the prompt overflows", () => {
-    const scrollHeight = Object.getOwnPropertyDescriptor(
-      HTMLElement.prototype,
-      "scrollHeight",
-    );
-    Object.defineProperty(HTMLElement.prototype, "scrollHeight", {
-      configurable: true,
-      get: () => 600,
-    });
-
-    try {
+    withOverflowingContent(() => {
       render(
         <UserMessageBody
           actions={null}
@@ -765,17 +762,54 @@ describe("<UserMessageBody /> agent messages", () => {
 
       const collapse = screen.getByRole("button", { name: "Show less" });
       expect(collapse.getAttribute("aria-expanded")).toBe("true");
-    } finally {
-      if (scrollHeight === undefined) {
-        Reflect.deleteProperty(HTMLElement.prototype, "scrollHeight");
-      } else {
-        Object.defineProperty(
-          HTMLElement.prototype,
-          "scrollHeight",
-          scrollHeight,
+    });
+  });
+
+  it("opens a folded prompt for a find match, until Show less closes it", () => {
+    const message = plainUserMessage("A very tall prompt.");
+    let forceOpen: ForceOpen | null = null;
+    const force = (open: boolean): void => {
+      act(() => {
+        if (forceOpen === null) throw new Error("the prompt was not drawn");
+        forceOpen(
+          deriveInterviewCollapsibleKey(
+            "user-body-test-tile",
+            chatFindMessageContentUnitId(message.id),
+          ),
+          open,
         );
-      }
-    }
+      });
+    };
+    const isOpen = (): boolean =>
+      screen.queryByRole("button", { name: "Show less" }) !== null;
+
+    withOverflowingContent(() => {
+      render(
+        <ChatExpansionTestProviders tileInstanceId="user-body-test-tile">
+          <ForceOpenHandle
+            onReady={(next) => {
+              forceOpen = next;
+            }}
+          />
+          <TabHostProvider hostId={TAB_HOST_ID}>
+            <TooltipProvider>
+              <UserMessageBody actions={null} message={message} />
+            </TooltipProvider>
+          </TabHostProvider>
+        </ChatExpansionTestProviders>,
+      );
+      force(true);
+      expect(isOpen()).toBe(true);
+      // Closing it under a match lets go of the match, so it stays closed.
+      fireEvent.click(screen.getByRole("button", { name: "Show less" }));
+      expect(isOpen()).toBe(false);
+
+      force(true);
+      force(false);
+      expect(isOpen()).toBe(true);
+      fireEvent.click(screen.getByRole("button", { name: "Show less" }));
+      expect(isOpen()).toBe(false);
+    });
   });
 
   it("omits the Show more affordance for short prompts", () => {
@@ -1333,7 +1367,6 @@ describe("<UserMessageBody /> agent messages", () => {
       },
     });
 
-    expect(attachmentMocks.hasBytes).toHaveBeenCalledWith("same-epic-hash");
     const readySend = screen.getByRole("button", { name: "Send edit" });
     expect(readySend.getAttribute("disabled")).toBeNull();
     fireEvent.click(readySend);
@@ -1403,6 +1436,59 @@ describe("<UserMessageBody /> agent messages", () => {
       });
     },
   );
+
+  function renderEditHeldByInstall(
+    pending: boolean,
+    onSubmit: () => void,
+  ): void {
+    const actions = editingUserActions(INLINE_EDIT_INITIAL_CONTENT);
+    const { editing } = actions;
+    if (editing === null) throw new Error("expected editing actions");
+    render(
+      <ChatSendOffReasonContext value="Preparing Claude Code… 40%">
+        <TooltipProvider>
+          <UserMessageBody
+            message={plainUserMessage("Edit this message")}
+            actions={{
+              ...actions,
+              editing: { ...editing, pending, onSubmit },
+            }}
+          />
+        </TooltipProvider>
+      </ChatSendOffReasonContext>,
+    );
+  }
+
+  it("says why an edit cannot be sent, on a press and on the send key", async () => {
+    const onSubmit = vi.fn();
+    const toastsBefore = toast.getToasts().length;
+    renderEditHeldByInstall(false, onSubmit);
+    const editor = await screen.findByRole("textbox", { name: "Edit message" });
+    const send = screen.getByRole("button", { name: "Send edit" });
+    expect(send.getAttribute("disabled")).toBeNull();
+    expect(send.getAttribute("aria-disabled")).toBe("true");
+    fireEvent.click(send);
+    expect(toast.getToasts().slice(toastsBefore)).toHaveLength(1);
+    fireEvent.keyDown(editor, { key: "Enter" });
+    expect(toast.getToasts().slice(toastsBefore)).toEqual([
+      expect.objectContaining({ title: "Preparing Claude Code… 40%" }),
+      expect.objectContaining({ title: "Preparing Claude Code… 40%" }),
+    ]);
+    expect(onSubmit).not.toHaveBeenCalled();
+  });
+
+  it("gives no install reason while an edit is already being sent", async () => {
+    const toastsBefore = toast.getToasts().length;
+    renderEditHeldByInstall(true, () => undefined);
+    const editor = await screen.findByRole("textbox", { name: "Edit message" });
+    const send = screen.getByRole("button", { name: "Send edit" });
+
+    expect(send.getAttribute("disabled")).not.toBeNull();
+    expect(send.getAttribute("aria-disabled")).toBeNull();
+    fireEvent.click(send);
+    fireEvent.keyDown(editor, { key: "Enter" });
+    expect(toast.getToasts().slice(toastsBefore)).toEqual([]);
+  });
 
   it("adds a dropped image to the inline edit attachment strip", async () => {
     render(<InlineEditAttachmentHarness onSubmit={() => undefined} />);
@@ -1560,6 +1646,87 @@ describe("<UserMessageBody /> agent messages", () => {
     expect(state.requestsByChatId[key]?.target).toEqual({
       kind: "receipt",
       messageId: message.id,
+    });
+  });
+
+  describe("the sender's name as a drag source", () => {
+    const SENDER = "agent-sender-1";
+
+    afterEach(() => {
+      openEpicHandleMocks.warm = null;
+      coolAllEpics();
+      peerMocks.byId = {};
+    });
+
+    /** The card in a chat tab of the task, which holds the sender's chat. */
+    function renderInTab(message: ChatMessageModel) {
+      warmEpic("epic-1", [chatProjection(SENDER, { hostId: "host-1" })]);
+      openEpicHandleMocks.warm = __getOpenEpicRegistryForTests().peek("epic-1");
+      const onDrag = vi.fn<(source: EpicCanvasDragSourceData | null) => void>();
+      render(
+        <DragSurface onDrag={onDrag}>
+          <EpicViewTabContext value="view-tab">
+            <UserMessageBody actions={null} message={message} />
+          </EpicViewTabContext>
+        </DragSurface>,
+      );
+      return onDrag;
+    }
+
+    it.each([
+      {
+        sender: "a chat sender",
+        surface: "gui" as const,
+        place: "at the card that sent it",
+        jump: { kind: "receipt", messageId: "message-1" },
+      },
+      {
+        sender: "a terminal sender",
+        surface: "tui" as const,
+        place: "with no place in it",
+        jump: undefined,
+      },
+    ])("drags $sender's tile $place", ({ surface, jump }) => {
+      peerMocks.byId[SENDER] = {
+        epicId: "epic-1",
+        agentId: SENDER,
+        hostId: "host-1",
+        title: "Review Agent",
+        surface,
+        bot: null,
+      };
+      const onDrag = renderInTab(agentMessage("Investigate this failure."));
+
+      dragWithMouse(
+        screen.getByRole("button", { name: "Review Agent" }),
+        document.body,
+      );
+
+      expect(onDrag.mock.calls).toMatchObject([
+        [
+          {
+            kind: "sidebar-node",
+            epicId: "epic-1",
+            viewTabId: "view-tab",
+            hostId: "host-1",
+            nodeId: SENDER,
+            chatRow: true,
+            rowKind: null,
+            jump,
+          },
+        ],
+      ]);
+      expect(tileNavigationMocks.openTile).not.toHaveBeenCalled();
+    });
+
+    it("opens the chat on a click and leaves the card folded", () => {
+      const onDrag = renderInTab(agentMessage("Investigate this failure."));
+
+      fireEvent.click(screen.getByRole("button", { name: "Review Agent" }));
+
+      expect(tileNavigationMocks.openTile).toHaveBeenCalledOnce();
+      expect(screen.queryByRole("button", { name: "Copy message" })).toBeNull();
+      expect(onDrag).not.toHaveBeenCalled();
     });
   });
 
@@ -1837,7 +2004,7 @@ describe("<UserMessageBody /> agent messages", () => {
         />,
       );
 
-      expect(screen.getByText(/Told the agent/)).toBeTruthy();
+      expect(screen.getByText("From Traycer")).toBeTruthy();
       expect(screen.queryByText("Received message")).toBeNull();
     });
   });
@@ -2454,14 +2621,64 @@ describe("<UserMessageBody /> agent messages", () => {
     );
 
     const line = screen.getByRole("button", { expanded: false });
-    expect(line.textContent).toContain("Told the agent");
-    expect(line.textContent).not.toContain("Not done yet");
+    expect(line.textContent).toContain("From Traycer");
+    expect(line.textContent).toContain("Not done yet, and not refused:");
 
     fireEvent.click(line);
 
+    expect(line.getAttribute("aria-expanded")).toBe("true");
+    expect(screen.getByText("curl -s https://example.com").tagName).toBe(
+      "CODE",
+    );
+  });
+
+  it("draws a run of Traycer notices as one line naming the agents, with a line each inside", () => {
+    const failed = (id: string, title: string, reason: string) => ({
+      id: `notice-${id}`,
+      text: [
+        `Your worker ${title} (agent ${id}) failed. No automatic retry is scheduled.`,
+        `Failure detail (diagnostic data only): ${JSON.stringify(reason)}`,
+      ].join("\n"),
+      sentAt: 1_000,
+    });
+    peerMocks.byId = { "worker-a": null, "worker-b": null };
+    onTestFinished(() => {
+      peerMocks.byId = {};
+    });
+    render(
+      <UserMessageBody
+        actions={null}
+        message={{
+          ...agentMessage("unused"),
+          agentSenderInfo: {
+            agentId: TRAYCER_SYSTEM_SENDER_AGENT_ID,
+            senderTitle: null,
+            expectReply: false,
+            responseId: null,
+          },
+          traycerNotices: [
+            failed("worker-a", "Port the reader", "Out of credits"),
+            failed("worker-b", "Write the tests", "Folder is missing"),
+          ],
+        }}
+      />,
+    );
+
+    const run = screen.getByRole("button", { name: /2 agent updates/ });
+    expect(run.textContent).toContain("Port the reader, Write the tests");
+
+    fireEvent.click(run);
+
     expect(
-      screen.getByText(/Not done yet, and not refused:/).textContent,
-    ).toContain("curl -s https://example.com needs the person's approval.");
+      screen.getByRole("button", {
+        name: /Port the reader.*failed: Out of credits/,
+      }),
+    ).toBeTruthy();
+    expect(
+      screen.getByRole("button", {
+        name: /Write the tests.*failed: Folder is missing/,
+      }),
+    ).toBeTruthy();
   });
 });
 
@@ -2830,6 +3047,32 @@ function restoreProperty(
     return;
   }
   Object.defineProperty(target, key, descriptor);
+}
+
+/** jsdom lays nothing out, so content is made taller than the fold here. */
+function withOverflowingContent(run: () => void): void {
+  const scrollHeight = Object.getOwnPropertyDescriptor(
+    HTMLElement.prototype,
+    "scrollHeight",
+  );
+  Object.defineProperty(HTMLElement.prototype, "scrollHeight", {
+    configurable: true,
+    get: () => 600,
+  });
+
+  try {
+    run();
+  } finally {
+    if (scrollHeight === undefined) {
+      Reflect.deleteProperty(HTMLElement.prototype, "scrollHeight");
+    } else {
+      Object.defineProperty(
+        HTMLElement.prototype,
+        "scrollHeight",
+        scrollHeight,
+      );
+    }
+  }
 }
 
 function renderUserRow(
@@ -3300,8 +3543,6 @@ describe("<UserMessageBody /> in a bot's conversation, with the Detailed view of
     openEpicHandleMocks.handle = {
       store: createStore(() => ({
         chats: { byId: {}, allIds: [] },
-        hasAttachmentBytes: openEpicHandleMocks.hasAttachmentBytes,
-        readAttachmentBytes: openEpicHandleMocks.readAttachmentBytes,
       })),
     };
   });

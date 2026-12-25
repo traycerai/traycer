@@ -1,6 +1,7 @@
 import { SoundtrackPlaybackControls } from "@/components/soundtrack/soundtrack-playback-controls";
 import {
   Suspense,
+  memo,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -40,6 +41,14 @@ import { startNewTask } from "@/components/task-bots/new-conversation-actions";
 import { draftTabIntent, navigateToTabIntent } from "@/lib/tab-navigation";
 import { resumableLandingDraftId } from "@/stores/home/landing-draft-store";
 import { tabCommandCoordinator } from "@/stores/tabs/tab-command-coordinator";
+import {
+  acknowledgeEvictedSurfacesLeft,
+  getEvictedSurfaceHold,
+  registerEvictedSurfaceRenderer,
+  releaseEvictedSurfaces,
+  subscribeEvictedSurfaceHold,
+  type EvictedSurfaceHold,
+} from "@/stores/tabs/evicted-surface-hold";
 import { subscribeTabStructuralLocks } from "@/stores/tabs/tab-structural-lock";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 // Side-effect import: installs renderer parking's open-tab mirror.
@@ -61,6 +70,7 @@ import {
 import { useEpicDndStore } from "@/components/epic-canvas/dnd/dnd-store";
 import { DelayedRoutePendingScreen } from "@/components/loading/route-pending-screen";
 import { PhaseMigrationControllerHost } from "@/components/epic-tabs/phase-migration-controller-host";
+import { TaskMoveControllerHost } from "@/components/task-move/task-move-moving";
 import { PhaseMigrationSurface } from "@/components/epic-tabs/phase-migration-surface";
 import {
   PaneActivationFocusIntentContext,
@@ -165,7 +175,29 @@ export function TopLevelTabHost() {
         .filter((key) => tabsByRefKey.has(key)),
     [renderedActiveItem, tabsByRefKey],
   );
-  const mountedRefKeys = useMountedSurfaceKeys(availableRefKeys, activeRefKeys);
+  const evictionHold = useSyncExternalStore(
+    subscribeEvictedSurfaceHold,
+    getEvictedSurfaceHold,
+    getEvictedSurfaceHold,
+  );
+  const mountedRefKeys = useMountedSurfaceKeys(
+    availableRefKeys,
+    activeRefKeys,
+    evictionHold,
+  );
+  useLayoutEffect(() => registerEvictedSurfaceRenderer(), []);
+  // A tab retained again while its unmount was held leaves in this commit and
+  // mounts fresh in the next one.
+  useLayoutEffect(() => {
+    const leftHeld = Array.from(evictionHold.held).filter(
+      (key) => availableRefKeys.includes(key) && !mountedRefKeys.includes(key),
+    );
+    if (leftHeld.length > 0) releaseEvictedSurfaces(leftHeld);
+    const left = Array.from(evictionHold.releasing).filter(
+      (key) => !mountedRefKeys.includes(key),
+    );
+    if (left.length > 0) acknowledgeEvictedSurfacesLeft(left);
+  }, [availableRefKeys, evictionHold, mountedRefKeys]);
   const homeMount = useMemo<MountedTopLevelSurface>(
     () => ({
       tab: homeHeaderTab(),
@@ -242,6 +274,7 @@ export function TopLevelTabHost() {
       data-testid="top-level-tab-host"
     >
       <PhaseMigrationControllerHost />
+      <TaskMoveControllerHost />
       <TaskLookupOwners openTabs={headerTabs} mountedTabs={mountedTabs} />
       {homeIsMounted ? (
         <TopLevelSurfaceMount
@@ -506,7 +539,7 @@ function TopLevelSurfaceMount(props: {
                   mount.activity.visible ? <DelayedRoutePendingScreen /> : null
                 }
               >
-                <TabSurface tab={mount.tab} />
+                <TabSurface tab={mount.tab} visible={mount.activity.visible} />
               </Suspense>
             </SurfacePresentationBoundary>
           </TabSurfaceActivityProvider>
@@ -582,6 +615,7 @@ function useSameTabs(tabs: ReadonlyArray<HeaderTab>): ReadonlyArray<HeaderTab> {
 function useMountedSurfaceKeys(
   availableRefKeys: ReadonlyArray<string>,
   activeRefKeys: ReadonlyArray<string>,
+  evictionHold: EvictedSurfaceHold,
 ): ReadonlyArray<string> {
   const activeSignature = activeRefKeys.join("\u001f");
   const [seenActiveSignature, setSeenActiveSignature] =
@@ -595,10 +629,39 @@ function useMountedSurfaceKeys(
     );
   }
 
-  return useMemo(
+  const retained = useMemo(
     () => retainedTopLevelSurfaceKeys(availableRefKeys, activeRefKeys, recency),
     [activeRefKeys, availableRefKeys, recency],
   );
+  // A tab the cap has just evicted stays mounted, hidden as it already was,
+  // while its unmount is held (`stores/tabs/evicted-surface-hold.ts`). Only a
+  // surface that is mounted now can be kept: a hold never mounts one. The
+  // previous answer is adjusted during render, as `recency` is above. A tab
+  // retained again while held - releasing, or still held where membership has
+  // not recomputed - is left out until a commit without it, so it then mounts
+  // fresh.
+  const [mountedBefore, setMountedBefore] =
+    useState<ReadonlyArray<string>>(retained);
+  const { held, releasing } = evictionHold;
+  const mounted = useMemo(() => {
+    const kept = availableRefKeys.filter(
+      (key) =>
+        held.has(key) && !retained.includes(key) && mountedBefore.includes(key),
+    );
+    const leaving = (key: string): boolean =>
+      releasing.has(key) || (held.has(key) && retained.includes(key));
+    if (kept.length === 0 && !retained.some(leaving)) return retained;
+    return availableRefKeys.filter(
+      (key) => (retained.includes(key) || kept.includes(key)) && !leaving(key),
+    );
+  }, [availableRefKeys, held, mountedBefore, releasing, retained]);
+  if (
+    mounted.length !== mountedBefore.length ||
+    mounted.some((key, index) => mountedBefore[index] !== key)
+  ) {
+    setMountedBefore(mounted);
+  }
+  return mounted;
 }
 
 function FillableSplitSlots(props: {
@@ -718,7 +781,23 @@ function useFillableSlotDropActive(
   );
 }
 
-function TabSurface(props: { readonly tab: HeaderTab }): ReactNode {
+interface TabSurfaceProps {
+  readonly tab: HeaderTab;
+  readonly visible: boolean;
+}
+
+/**
+ * The host draws on every switch, for every mounted tab. The page of a tab that
+ * was hidden and stays hidden is not drawn with it. One being shown is, so
+ * nothing it reads while drawing is older than its showing.
+ */
+const TabSurface = memo(
+  TabSurfaceBody,
+  (previous, next) =>
+    !previous.visible && !next.visible && previous.tab === next.tab,
+);
+
+function TabSurfaceBody(props: TabSurfaceProps): ReactNode {
   switch (props.tab.kind) {
     case "epic":
       return <EpicTabSurface tab={props.tab} />;

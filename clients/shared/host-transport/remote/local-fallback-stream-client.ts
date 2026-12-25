@@ -190,6 +190,10 @@ class FallbackStreamSession implements IStreamSession {
     return this.current?.getNegotiatedSchemaVersion() ?? null;
   }
 
+  getHandshakeMethodSupport(method: string): boolean | null {
+    return this.current?.getHandshakeMethodSupport?.(method) ?? null;
+  }
+
   getPoolStreamHandshake(): ReadonlyMap<string, SchemaVersion> | null {
     return this.current?.getPoolStreamHandshake?.() ?? null;
   }

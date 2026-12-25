@@ -351,7 +351,7 @@ function historyRenameMessenger(
 function stageHistoryRenameMethods(hostIds: ReadonlyArray<string>): void {
   for (const hostId of hostIds) {
     recordNegotiatedHostManifest(hostId, {
-      "epic.listTasks": { major: 1, minor: 6 },
+      "epic.listTasks": { major: 1, minor: 11 },
       "epic.localHistory.read": { major: 1, minor: 0 },
       "epic.updateTitle": { major: 1, minor: 0 },
     });
@@ -458,7 +458,10 @@ async function renamePhoneHistoryRow(title: string, nextTitle: string) {
   fireTouchPointer(card, "pointerDown", 300);
   fireTouchPointer(card, "pointerMove", 220);
   fireTouchPointer(card, "pointerUp", 220);
-  fireEvent.click(within(row).getByRole("button", { name: `Rename ${title}` }));
+  fireEvent.click(
+    within(row).getByRole("button", { name: `More actions for ${title}` }),
+  );
+  fireEvent.click(await screen.findByRole("menuitem", { name: "Rename" }));
   const input = await within(row).findByRole("textbox", {
     name: `Rename ${title}`,
   });
@@ -495,6 +498,16 @@ function settledPoolHistoryPage(
   return settledPoolPageAt16(tasks, position, USER_ID);
 }
 
+/** The outcome toast's options when tasks were left behind to try again. */
+function leftBehindToastOptions(description: string) {
+  const anyHandler: unknown = expect.any(Function);
+  return {
+    description,
+    duration: Infinity,
+    action: { label: "Try again", onClick: anyHandler },
+  };
+}
+
 function renderHistoryPanel(
   queryClient: QueryClient,
   binding: HostRuntimeBinding<typeof hostRpcRegistry>,
@@ -513,8 +526,6 @@ function renderHistoryPanelWithSearch(
     path: "/",
     component: () =>
       createElement(EpicsListPanel, {
-        scope: "all",
-        onScopeChange: () => {},
         variant: "page",
         className: undefined,
         onSelectEpic: null,
@@ -559,10 +570,10 @@ const mixedDeleteCases = [
   {
     name: "retains a successful computer delete beside the pool refusal",
     failingPeerIds: [],
-    summary: "Deleted 2 of 3; 1 failed.",
+    summary: "Deleted 2 of 3 tasks",
     unsupportedComputer: false,
     unknownCount: 0,
-    description: OWNER_DELETE_REFUSAL("team-shared-cloud-row"),
+    description: `team-shared-cloud-row is still here. ${OWNER_DELETE_REFUSAL("team-shared-cloud-row")}`,
     expectedResults: [
       { taskId: "personal-cloud-row", success: true, home: "cloud" },
       {
@@ -577,10 +588,10 @@ const mixedDeleteCases = [
   {
     name: "reports an unknown computer delete beside the pool refusal",
     failingPeerIds: [TEAM_HOST_ID],
-    summary: "Deleted 1 of 2; 1 failed.",
+    summary: "Deleted 1 of 2 tasks",
     unsupportedComputer: false,
     unknownCount: 1,
-    description: OWNER_DELETE_REFUSAL("team-shared-cloud-row"),
+    description: `team-shared-cloud-row is still here. ${OWNER_DELETE_REFUSAL("team-shared-cloud-row")}`,
     expectedResults: [
       { taskId: "personal-cloud-row", success: true, home: "cloud" },
       {
@@ -594,10 +605,10 @@ const mixedDeleteCases = [
   {
     name: "counts an unsupported computer delete as a definitive refusal",
     failingPeerIds: [TEAM_HOST_ID],
-    summary: "Deleted 1 of 3; 2 failed.",
+    summary: "Deleted 1 of 3 tasks",
     unsupportedComputer: true,
     unknownCount: 0,
-    description: `${OWNER_DELETE_REFUSAL("team-shared-cloud-row")} · ${HOST_UNSUPPORTED_MESSAGE}`,
+    description: `team-shared-cloud-row is still here. ${OWNER_DELETE_REFUSAL("team-shared-cloud-row")} · computer-local-row is still here. ${HOST_UNSUPPORTED_MESSAGE}`,
     expectedResults: [
       { taskId: "personal-cloud-row", success: true, home: "cloud" },
       {
@@ -1014,6 +1025,7 @@ export {
   receivedUnsupportedMethodError,
   mixedHistoryMessenger,
   findBatchDeleteMutation,
+  leftBehindToastOptions,
   runWorktreeCleanupMock,
   OWNER_DELETE_REFUSAL,
   teamEditorPermission,

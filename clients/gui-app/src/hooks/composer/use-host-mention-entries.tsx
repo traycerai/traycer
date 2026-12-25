@@ -111,6 +111,7 @@ export function useHostMentionEntries(
       providerId: "hosts",
       path: null,
       pickedAt: null,
+      serverRank: null,
     }));
     return rankRootSearchEntries(
       [...(existing.candidates ?? []), ...candidates],

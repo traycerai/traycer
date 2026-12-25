@@ -1,6 +1,7 @@
+import { signInComposerViewer } from "./composer-viewer";
 import { useEffect, useState, type ReactElement } from "react";
 import { createRoot } from "react-dom/client";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import {
   createMemoryHistory,
   createRootRoute,
@@ -16,6 +17,7 @@ import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { Chat } from "@traycer/protocol/persistence/epic/schemas";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { ChatStreamCallbacks } from "@traycer-clients/shared/host-transport/chat-stream-client";
+import { NO_WORKER_SKILL_CHANGES } from "@/components/chat/worker-skill-changes";
 import { ChatComposer } from "@/components/chat/composer/chat-composer";
 import { ComposerDropPane } from "@/components/chat/composer/composer-drop-pane";
 import { NO_PROVIDER_FALLBACK } from "@/components/chat/fallback/fallback-state";
@@ -31,7 +33,6 @@ import {
   handleHostIds,
 } from "@/lib/registries/epic-session-registry";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
-import type { EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import { useMeasuredElementHeight } from "@/hooks/ui/use-measured-element-height";
 import { useSubagentDrillIn } from "@/components/chat/segments/subagent-open-as-chat";
@@ -53,8 +54,10 @@ import { createChatSessionStore } from "@/stores/chats/chat-session-store";
 import { IMMEDIATE_STREAM_FLUSH_COORDINATOR } from "@/stores/chats/stream-flush-coordinator";
 import { CHAT_STORE_TEST_ENVIRONMENT } from "@/stores/chats/test-support/chat-store-test-environment";
 import { useRenderedMessages } from "@/stores/chats/rendered-messages";
+import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import "@/lib/theme-applier";
 import "@/index.css";
+import { createPageQueryClient } from "./page-query-client";
 
 /**
  * A CHAT PANE with a neighbour beside it. The pane is the production
@@ -71,6 +74,7 @@ import "@/index.css";
 const EPIC_ID = "epic-drop";
 const CHAT_ID = "chat-drop";
 const OWNER_ID = "owner-drop";
+signInComposerViewer(OWNER_ID);
 const HOST_ID = "host-drop";
 
 const SETTINGS: ChatRunSettings = {
@@ -193,6 +197,9 @@ function openSnapshot(): void {
     snapshot: {
       chat: chatRecord(),
       access: { role: "owner", ownerUserId: OWNER_ID, canAct: true },
+      chatRole: { kind: "bot" },
+      accessVerdict: { kind: "allowed" },
+      publication: { kind: "published" },
       queue: { status: "idle", items: [] },
       runStatus: "idle",
       turnInProgress: false,
@@ -212,9 +219,7 @@ function openSnapshot(): void {
   });
 }
 
-const queryClient = new QueryClient({
-  defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
-});
+const queryClient = createPageQueryClient();
 
 const runnerHost = new MockRunnerHost({
   signInUrl: "http://127.0.0.1:9/sign-in",
@@ -233,22 +238,10 @@ const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
     handlers: {},
   });
 
-const noopEpicStreamClientFactory: EpicStreamClientFactory = () => ({
-  applyUpdate: () => undefined,
-  awareness: () => undefined,
-  applyArtifactRoomUpdate: () => undefined,
-  artifactRoomAwareness: () => undefined,
-  retryMigration: () => undefined,
-  close: () => undefined,
-});
-
 const EPIC_SESSION = openStoreForTest({
   epicId: EPIC_ID,
-  userId: null,
-  factories: {
-    streamClientFactory: noopEpicStreamClientFactory,
-    laneSelection: null,
-  },
+  userId: OWNER_ID,
+  factories: silentLaneFactories(),
   writeCommand: null,
 });
 handleHostIds.set(EPIC_SESSION, HOST_ID);
@@ -343,6 +336,7 @@ export function Fixture(): ReactElement {
             <CourierSkinContext value={skin}>
               <ChatSessionMessagesSurface
                 oldHistory={null}
+                workerSkillChanges={NO_WORKER_SKILL_CHANGES}
                 snapshotLoaded={state.snapshotLoaded}
                 messageInput
                 layoutHandleRef={null}
@@ -401,6 +395,7 @@ export function Fixture(): ReactElement {
                     isActive
                     sendDisabled={false}
                     sendDisabledHint={null}
+                    sendDisabledNotice="toast"
                     mentionRoots={[]}
                     runWorkingDirectory={null}
                     fallbackToGlobalMentionRoots={false}
@@ -417,6 +412,7 @@ export function Fixture(): ReactElement {
                     steerProtocolSupported={false}
                     autoPermissionModeProtocolSupported={null}
                     ultracodeProtocolSupported={false}
+                    supplyFiles={() => null}
                     getDraftBlobBridgeSupported={() => false}
                     getActiveTurnForSteer={() => null}
                     editingQueueItemId={null}

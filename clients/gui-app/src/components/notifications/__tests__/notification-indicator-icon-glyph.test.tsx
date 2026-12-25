@@ -18,7 +18,6 @@ import type { NotificationIndicatorState } from "@/stores/notifications/notifica
 
 const CLEAN_STATE: NotificationIndicatorState = {
   unreadFailure: false,
-  pendingFork: false,
   pendingApproval: false,
   pendingInterview: false,
   unreadDone: false,
@@ -43,6 +42,7 @@ function renderIcon(input: {
       runningTitle="Task activity in progress"
       defaultIcon={<span data-testid="default-icon" />}
       agentSurface={input.agentSurface}
+      presentation="glyph"
     />,
   );
 }

@@ -74,6 +74,43 @@ function unsupportedMode(mode: string, reason: string): UnsupportedModeEvent {
 const LONG_TEXT = "x".repeat(300);
 
 describe("sandboxEgressEventLine: egress.refused", () => {
+  it("uses the header refusal copy for the exact typed code", () => {
+    const line = sandboxEgressEventLine(
+      refused("placeholder_not_replaced_in_header", "api.example.com", false),
+    );
+
+    expect(line.tone).toBe("refused");
+    expect(line.headline).toBe("Request not sent");
+    expect(line.description).toBe(
+      "This request had the placeholder for the secret PROD_DB in a request header, but encoded or added to another value, where it is never replaced, so it was not sent. Put the placeholder in the header as it is.",
+    );
+  });
+
+  it("uses the secret fallback when the event has no secret", () => {
+    const line = sandboxEgressEventLine({
+      ...refused("placeholder_not_replaced_in_header", null, false),
+      secret: null,
+      protocol: null,
+    });
+
+    expect(line.headline).toBe("Request not sent");
+    expect(line.description).toBe(
+      "This request had the placeholder for the secret in a request header, but encoded or added to another value, where it is never replaced, so it was not sent. Put the placeholder in the header as it is.",
+    );
+  });
+
+  it("falls back for a code that only starts with the header refusal code", () => {
+    const line = sandboxEgressEventLine(
+      refused("placeholder_not_replaced_in_header_extra", null, false),
+    );
+
+    expect(line.tone).toBe("notice");
+    expect(line.headline).toBe("Network event");
+    expect(line.description).toBe(
+      "Something happened with a connection to a destination.",
+    );
+  });
+
   it("names a known code with the copy table's headline and the subject in the description", () => {
     const line = sandboxEgressEventLine(
       refused("grant_missing", "db.internal", true),
@@ -98,22 +135,119 @@ describe("sandboxEgressEventLine: egress.refused", () => {
     expect(line.reportedBySandbox).toBe(false);
   });
 
-  it("shows an unknown code verbatim and names the host", () => {
+  it("shows a connection the policy allowed as a notice, not a refusal", () => {
     const line = sandboxEgressEventLine(
-      refused("ssh_flow_unknown", "git.internal", false),
+      refused("egress_unlisted", "example.com", false),
+    );
+
+    expect(line.tone).toBe("notice");
+    expect(line.headline).toBe("Not on your allowed list");
+    expect(line.description).toBe("A connection to example.com was allowed.");
+  });
+
+  it("shows a connection the policy blocked as a refusal", () => {
+    const line = sandboxEgressEventLine(
+      refused("egress_denied", "example.com", false),
     );
 
     expect(line.tone).toBe("refused");
-    expect(line.headline).toBe("Refused: ssh_flow_unknown");
-    expect(line.description).toContain("git.internal");
+    expect(line.headline).toBe("Blocked by your network policy");
+    expect(line.description).toBe("A connection to example.com was refused.");
   });
 
-  it("says a destination when an unknown-code refusal has no host", () => {
+  it("claims no refusal for a code it does not know", () => {
     const line = sandboxEgressEventLine(
-      refused("ssh_flow_unknown", null, false),
+      refused("from_a_newer_host", "git.internal", false),
     );
 
-    expect(line.description).toContain("a destination");
+    expect(line.tone).toBe("notice");
+    expect(line.headline).toBe("Network event");
+    expect(line.description).toBe(
+      "Something happened with a connection to git.internal.",
+    );
+  });
+
+  it("says a destination when an unknown code has no host", () => {
+    const line = sandboxEgressEventLine(
+      refused("from_a_newer_host", null, false),
+    );
+
+    expect(line.description).toBe(
+      "Something happened with a connection to a destination.",
+    );
+  });
+
+  it("uses the mapped sandbox_not_awake copy for an SSH destination without a host", () => {
+    const line = sandboxEgressEventLine({
+      ...refused("sandbox_not_awake", null, false),
+      route: null,
+      protocol: "ssh",
+      secret: null,
+      howToRequest: null,
+    });
+
+    expect(line.headline).toBe("Sandbox is not awake");
+    expect(line.description).toBe(
+      "Secrets are brokered only while the sandbox is awake, so the request to this ssh destination was refused. Nothing is lost: wake the sandbox and retry.",
+    );
+  });
+
+  it("uses the mapped connector_offline copy for a new SSH event with host:null", () => {
+    const line = sandboxEgressEventLine({
+      ...refused("connector_offline", null, false),
+      route: null,
+      protocol: "ssh",
+      secret: null,
+      howToRequest: null,
+    });
+
+    expect(line.headline).toBe("Connector is offline");
+    expect(line.description).toBe(
+      "The private connector for this connection is not connected. Start the connector in that network, then retry.",
+    );
+  });
+
+  it("treats the legacy ssh-agent signing socket as no destination", () => {
+    const line = sandboxEgressEventLine({
+      ...refused("connector_offline", "ssh-agent", false),
+      route: null,
+      protocol: "ssh",
+      secret: null,
+      howToRequest: null,
+    });
+
+    expect(line.route).toBeNull();
+    expect(line.headline).toBe("Connector is offline");
+    expect(line.description).toBe(
+      "The private connector for this connection is not connected. Start the connector in that network, then retry.",
+    );
+  });
+
+  it("preserves a routed destination whose host is named ssh-agent", () => {
+    const line = sandboxEgressEventLine({
+      ...refused("connector_offline", "ssh-agent", false),
+      route: "route-ssh-agent",
+      protocol: "ssh",
+      secret: null,
+      howToRequest: null,
+    });
+
+    expect(line.route).toBe("route-ssh-agent");
+    expect(line.description).toContain("ssh-agent (ssh)");
+  });
+
+  it("names no destination for a signing refusal worded by its kind", () => {
+    const line = sandboxEgressEventLine({
+      ...refused("ssh_bind_missing", "ssh-agent", false),
+      route: null,
+      protocol: "ssh",
+      secret: null,
+      howToRequest: null,
+    });
+
+    expect(line.description).toBe(
+      "A connection to a destination could not use its secret.",
+    );
   });
 });
 
@@ -214,9 +348,9 @@ describe("sandboxEgressEventLine: emitter-authored text is bounded", () => {
     expect(line.description).toContain("…");
   });
 
-  it("cuts a 300-character host on an unknown-code refusal", () => {
+  it("cuts a 300-character host beside an unknown code", () => {
     const line = sandboxEgressEventLine(
-      refused("ssh_flow_unknown", LONG_TEXT, false),
+      refused("from_a_newer_host", LONG_TEXT, false),
     );
 
     expect(line.description).not.toContain(LONG_TEXT);

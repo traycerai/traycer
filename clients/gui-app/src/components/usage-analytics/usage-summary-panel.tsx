@@ -335,6 +335,7 @@ export function UsageSummaryPanel(props: UsageSummaryPanelProps): ReactNode {
           USAGE_EXPORT_REGION_SELECTOR,
         ) ?? null,
       fileName: `traycer-usage-${String(windowDays)}d.png`,
+      subject: "usage",
       heading: "Usage",
       // The metric belongs in the subheading because its toggle sits OUTSIDE
       // the capture region: the chart and the activity calendar both obey it,
@@ -442,6 +443,7 @@ function useAccountSandboxReport(props: AccountSandboxUsageProps) {
   const query = useSandboxUsageSummary({
     client: props.client,
     epicId: null,
+    sandboxId: null,
     owner: props.owner,
     windowDays: props.windowDays,
     enabled: enabled && (!pool || support === true),

@@ -1,7 +1,9 @@
+import { TaskAttentionScope } from "../task-attention-scope";
 /* oxlint-disable react/only-export-components -- Test harness exports helpers alongside its JSX fixtures. */
 import {
   Suspense,
   use,
+  useMemo,
   useState,
   type ReactElement,
   type ReactNode,
@@ -16,6 +18,7 @@ import {
   type RenderResult,
 } from "@testing-library/react";
 import { vi } from "vitest";
+import type { CloudChatSummaryV13 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import {
   chatProjection,
@@ -43,6 +46,7 @@ import {
   useLeftPanelStore,
 } from "@/stores/epics/left-panel-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { openSentDraft } from "@/stores/epics/initial-chat-handoff-store";
 import { chatRecordKey } from "@/stores/epics/open-epic/chat-record-head";
 import { useThreadReadStore } from "@/stores/task-bots/thread-read-store";
 import { useTaskPanelStore } from "@/stores/task-bots/task-panel-store";
@@ -53,15 +57,39 @@ import { closeBotSettings } from "../../bot-settings-dialog-store";
 import { TaskPanelDrawerContext } from "../task-panel-drawer-context";
 import { TeammateTaskBotsContext } from "../use-teammate-task-bots";
 import type { TeammateTaskBot } from "../teammate-task-chats";
-import { useOpenTaskBots } from "../use-task-bots";
+import { useFrontBotChatId, useOpenTaskBots } from "../use-task-bots";
 import { useAgentActivityStore } from "@/stores/agent-activity-store";
 import { taskPanelLayout } from "@/components/task-bots/task-panel/__tests__/task-panel-virtual-layout";
 import { TaskPanelScrollerContext } from "../task-rail-context";
+import {
+  BotConnectorSettingsClientContext,
+  type BotConnectorSettingsClient,
+} from "@/hooks/bot-connectors/bot-connector-settings-client";
 
 export const EPIC_ID = "task-bots-list";
 export const HOST = mockLocalHostEntry.hostId;
 export const OWNER = "owner-user";
 export const PERSIST_KEY = "traycer-gui-app:left-panel";
+
+export const TEAM_ID = "team-bot";
+/** A teammate's bot as the cloud lists it. */
+export const TEAMMATE: CloudChatSummaryV13 = {
+  identity: { taskId: EPIC_ID, chatId: TEAM_ID, ownerUserId: "teammate" },
+  ownerHostId: "teammate-host",
+  createdAt: 2,
+  visibility: "task",
+  title: "Teammate bot",
+  isTitleEditedByUser: false,
+  parentChatId: null,
+  isArchived: false,
+  runSettingsSummary: null,
+  metadataUpdatedAt: 2,
+  headSha256: null,
+  publishedAt: null,
+  throughRecordSeq: null,
+  isOwnedByViewer: false,
+  chatKind: "bot",
+};
 
 export function bot(id: string, updatedAt: number): ChatProjection {
   return chatProjection(id, {
@@ -99,32 +127,47 @@ export interface BotsListState {
   tabId: string;
   inDrawer: boolean;
   unreadFailures: ReadonlySet<string>;
+  unreadReplies: ReadonlySet<string>;
   closeDrawer: () => void;
   teammates: ReadonlyArray<TeammateTaskBot>;
   /** What the task's records say about who started a chat, by chat id. */
   starters: Readonly<Record<string, string>>;
+  /** Origins supplied at the tab boundary, where the record has no field yet. */
+  origins: Readonly<Record<string, string>>;
+  /** What the rows reach the bots' connector settings through; null: nothing. */
+  connectors: BotConnectorSettingsClient | null;
+  permissionRole: "editor" | null;
 }
 
 export const botsListState: BotsListState = {
   tabId: "",
   inDrawer: false,
   unreadFailures: new Set(),
+  unreadReplies: new Set(),
   closeDrawer: vi.fn<() => void>(),
   teammates: [],
   starters: {},
+  origins: {},
+  connectors: null,
+  permissionRole: "editor",
 };
 
 function indicators() {
   const chats = Object.fromEntries(
-    [...botsListState.unreadFailures].map((id) => [
+    [
+      ...new Set([
+        ...botsListState.unreadFailures,
+        ...botsListState.unreadReplies,
+      ]),
+    ].map((id) => [
       id,
       {
         pendingApproval: false,
         pendingInterview: false,
         pendingFork: false,
-        unreadFailure: true,
-        unreadDone: false,
-        unreadCount: 1,
+        unreadFailure: botsListState.unreadFailures.has(id),
+        unreadDone: botsListState.unreadReplies.has(id),
+        unreadCount: botsListState.unreadFailures.has(id) ? 1 : 0,
       },
     ]),
   );
@@ -134,18 +177,37 @@ function indicators() {
 
 function Panel(): ReactNode {
   const bots = useOpenTaskBots(EPIC_ID);
+  const displayBots = useMemo(
+    () =>
+      Object.keys(botsListState.origins).length === 0
+        ? bots
+        : bots.map((bot) => ({
+            ...bot,
+            threads: bot.threads.map((thread) => ({
+              ...thread,
+              chat: {
+                ...thread.chat,
+                originThreadId: botsListState.origins[thread.chat.id] ?? null,
+              },
+            })),
+          })),
+    [bots],
+  );
+  const frontBotId = useFrontBotChatId(botsListState.tabId);
   return (
     <TeammateTaskBotsContext value={botsListState.teammates}>
       <TaskPanelDrawerContext
         value={botsListState.inDrawer ? botsListState.closeDrawer : null}
       >
-        <TaskPanelBotsTab
-          epicId={EPIC_ID}
-          tabId={botsListState.tabId}
-          sessionHostId={HOST}
-          bots={bots}
-          frontBotId={null}
-        />
+        <TaskAttentionScope epicId={EPIC_ID} tabId={botsListState.tabId}>
+          <TaskPanelBotsTab
+            epicId={EPIC_ID}
+            tabId={botsListState.tabId}
+            sessionHostId={HOST}
+            bots={displayBots}
+            frontBotId={frontBotId}
+          />
+        </TaskAttentionScope>
       </TaskPanelDrawerContext>
     </TeammateTaskBotsContext>
   );
@@ -187,10 +249,10 @@ export function mountBotsList(chats: ChatProjection[]): MountedPanel {
   handle.store.setState({
     snapshotLoaded: true,
     chatRecordListAuthoritative: true,
-    permissionRole: "editor",
+    permissionRole: botsListState.permissionRole,
     chatRecordStarters: Object.fromEntries(
       Object.entries(botsListState.starters).map(([chatId, starter]) => [
-        chatRecordKey(OWNER, chatId),
+        chatRecordKey(OWNER, HOST, chatId),
         starter,
       ]),
     ),
@@ -214,9 +276,13 @@ export function mountBotsList(chats: ChatProjection[]): MountedPanel {
                     fallback={<div data-testid="bots-suspense-fallback" />}
                   >
                     {state === "unmounted" ? null : (
-                      <Scroller>
-                        <Panel />
-                      </Scroller>
+                      <BotConnectorSettingsClientContext
+                        value={botsListState.connectors}
+                      >
+                        <Scroller>
+                          <Panel />
+                        </Scroller>
+                      </BotConnectorSettingsClientContext>
                     )}
                     <SuspendPanel active={state === "suspended"} />
                   </Suspense>
@@ -246,6 +312,38 @@ export function botRow(id: string): HTMLElement {
     .find((candidate) => candidate.getAttribute("data-chat-id") === id);
   if (row === undefined) throw new Error(`no row for ${id}`);
   return row;
+}
+
+/** A New bot or New thread tab's first message, shown as sent. */
+export function openSentFirstMessage(sent: {
+  readonly draftId: string;
+  readonly chatId: string;
+}): void {
+  act(() => {
+    openSentDraft({
+      draftId: sent.draftId,
+      chatId: sent.chatId,
+      userId: OWNER,
+      hostId: HOST,
+      epicId: EPIC_ID,
+      messageId: `message-${sent.draftId}`,
+      clientActionId: `action-${sent.draftId}`,
+      content: { type: "doc", content: [] },
+      browserAnnotations: [],
+      settings: {
+        harnessId: "claude",
+        model: "claude-sonnet",
+        permissionMode: "supervised",
+        reasoningEffort: null,
+        serviceTier: null,
+        agentMode: "regular",
+        profileId: null,
+        ultracode: false,
+      },
+      worktreeIntent: null,
+      createdAt: 1,
+    });
+  });
 }
 
 /** The host reports these chats as running a turn. */
@@ -297,6 +395,9 @@ export function resetBotsListBeforeEach(): void {
     profile: { userId: OWNER, userName: "Person", email: "person@example.com" },
   });
   botsListState.starters = { th1: OWNER };
+  botsListState.origins = {};
+  botsListState.connectors = null;
+  botsListState.permissionRole = "editor";
   Object.defineProperty(Element.prototype, "scrollIntoView", {
     value: vi.fn(),
     configurable: true,
@@ -305,6 +406,7 @@ export function resetBotsListBeforeEach(): void {
   setCloudChats([]);
   botsListState.inDrawer = false;
   botsListState.unreadFailures = new Set();
+  botsListState.unreadReplies = new Set();
   botsListState.closeDrawer = vi.fn<() => void>();
   botsListState.teammates = [];
 }

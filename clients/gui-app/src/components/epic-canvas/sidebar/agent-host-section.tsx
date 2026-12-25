@@ -16,6 +16,8 @@ import { mintNewEpicTerminalTile } from "@/components/epic-canvas/sidebar/new-te
 import { useEpicViewTabId } from "@/components/epic-canvas/view-tab-context";
 import type { AgentHostProjection } from "@/hooks/epic/use-agent-host-projection";
 import { useEpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
+import { useIsAssistantTask } from "@/hooks/epic/use-is-assistant-task";
+import { isLeftPanelAvailable } from "@/components/epic-canvas/sidebar/left-panel-registry";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
 import { useHostQuery } from "@/hooks/host/use-host-query";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
@@ -56,7 +58,10 @@ import {
 import {
   sandboxMemberName,
   sandboxHostActivityLine,
+  sandboxIdleKind,
   sandboxIdlePolicyLine,
+  sandboxKeepOffered,
+  sandboxRestingPolicyLine,
   sandboxSessionKinds,
   sandboxShapeLine,
 } from "@/lib/sandboxes/sandbox-row-lines";
@@ -64,7 +69,7 @@ import { sandboxIdleClockRuns } from "@/lib/sandboxes/sandbox-status-row";
 import { cn } from "@/lib/utils";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useEpicLeftPanelStore } from "@/stores/epics/left-panel-store";
-import { openSandboxDetails } from "@/stores/sandboxes/sandbox-details-store";
+import { requestSandboxPage } from "@/stores/sandboxes/sandbox-page-request-store";
 import {
   tabSurfaceKey,
   useSurfaceHostSelectionStore,
@@ -86,12 +91,17 @@ export function AgentHostSection(props: {
       onKeep={props.onKeep}
     />
   ) : (
-    <TaskHostSection host={props.projection.host} nodeId={props.nodeId} />
+    <TaskHostSection
+      host={props.projection.host}
+      epicId={props.epicId}
+      nodeId={props.nodeId}
+    />
   );
 }
 
 function TaskHostSection(props: {
   readonly host: TaskHostRow;
+  readonly epicId: string;
   readonly nodeId: string;
 }): ReactNode {
   const teams = useAuthStore((state) => state.shareableTeams);
@@ -141,7 +151,7 @@ function TaskHostSection(props: {
         </div>
       )}
       {props.host.sandboxEnd === null ? (
-        <HostFilesAction hostId={null} />
+        <HostFilesAction epicId={props.epicId} hostId={null} />
       ) : (
         <TaskSandboxEndDetails
           ended={{
@@ -357,6 +367,7 @@ function HostActions(props: {
         {OPEN_TERMINAL}
       </Button>
       <HostFilesAction
+        epicId={props.epicId}
         hostId={sandbox.hostId}
         disabled={!canOpen || props.ownerHostUnreachable}
       />
@@ -364,11 +375,11 @@ function HostActions(props: {
         type="button"
         size="xs"
         variant="ghost"
-        onClick={() => openSandboxDetails(sandbox.id)}
+        onClick={() => requestSandboxPage(sandbox.id, null)}
       >
         {DETAILS}
       </Button>
-      {sandbox.burst && canOpen ? (
+      {sandboxKeepOffered(sandbox) && canOpen ? (
         <Button
           type="button"
           size="xs"
@@ -413,22 +424,33 @@ function HostIdentity(props: {
 function HostIdlePolicy(props: {
   readonly sandbox: SandboxSummary;
 }): ReactNode {
-  const catalogue = useSandboxCatalogue(
-    !props.sandbox.burst && !props.sandbox.frozen,
-  );
+  const { sandbox } = props;
+  // What a suspend keeps, said of every sandbox that suspends when idle.
+  const suspends = sandboxIdleKind(sandbox) === "suspends";
+  const catalogue = useSandboxCatalogue(suspends && !sandbox.frozen);
   const fidelity = catalogue.data?.providers.find(
     (provider) =>
-      provider.provider === props.sandbox.provider &&
-      provider.os.includes(props.sandbox.os),
+      provider.provider === sandbox.provider &&
+      provider.os.includes(sandbox.os),
   )?.suspendFidelity;
   const wake = fidelity === undefined ? null : wakeString(fidelity);
-  if (props.sandbox.frozen || props.sandbox.state === "destroyed") return null;
-  // An agent's own sandbox is destroyed for idleness only while its clock runs.
-  if (props.sandbox.burst && !sandboxIdleClockRuns(props.sandbox)) return null;
+  if (sandbox.frozen || sandbox.state === "destroyed") return null;
+  // An agent's own sandbox states its idle rule while its idle clock runs and,
+  // at rest, how long it is kept; on its way to rest, nothing. A setup build's
+  // removal holds for the sandbox's whole life, so it shows in every state.
+  const idleRule =
+    !sandbox.burst ||
+    sandboxIdleClockRuns(sandbox) ||
+    sandboxIdleKind(sandbox) === "setup-build";
+  let line: string | null = null;
+  if (idleRule) line = sandboxIdlePolicyLine(sandbox);
+  else if (sandbox.state === "suspended" || sandbox.state === "stopped")
+    line = sandboxRestingPolicyLine(sandbox);
+  if (line === null) return null;
   return (
     <p className="text-muted-foreground">
-      {sandboxIdlePolicyLine(props.sandbox)}
-      {!props.sandbox.burst && wake !== null ? ` · ${wake}` : ""}
+      {line}
+      {suspends && idleRule && wake !== null ? ` · ${wake}` : ""}
     </p>
   );
 }
@@ -455,6 +477,7 @@ function isCurrentSessionSnapshot<T>(
 
 /** Published task files and a host's filesystem are separate destinations. */
 function HostFilesAction(props: {
+  readonly epicId: string;
   readonly hostId: string | null;
   readonly disabled?: boolean;
 }): ReactNode {
@@ -465,10 +488,14 @@ function HostFilesAction(props: {
   const setHost = useSurfaceHostSelectionStore((state) => state.setSelection);
   const fileTreeShown = useRegionValue("railFileTree", "shown") === "shown";
   const taskFilesReachable = useTaskPanelViewReachable("artifacts");
+  const hasFileTree = isLeftPanelAvailable(
+    "file-tree",
+    useIsAssistantTask(props.epicId),
+  );
   // A host's files open in File Tree and the task's in Artifacts, so with that
   // panel off the action would land on another panel and show none of them.
   // The phone's drawer offers Artifacts whatever the rail says.
-  if (props.hostId !== null && !fileTreeShown) return null;
+  if (props.hostId !== null && !(hasFileTree && fileTreeShown)) return null;
   if (props.hostId === null && !taskFilesReachable) return null;
   return (
     <Button

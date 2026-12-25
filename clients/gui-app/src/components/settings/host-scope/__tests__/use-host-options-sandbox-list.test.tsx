@@ -11,6 +11,8 @@ import { act, cleanup, renderHook } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import type { HostListItem } from "@traycer/protocol/host/host-status";
+import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
+import type { HostLeaseSnapshot } from "@traycer-clients/shared/host-selection/selection-authority-contract";
 import type { SandboxListResponse } from "@traycer/protocol/host/sandbox-control";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
@@ -69,12 +71,17 @@ const queries = vi.hoisted<{
   readonly sandboxRefetch: Mock;
   sandboxList: QueryStub<SandboxListResponse> | null;
   registryHosts: readonly HostListItem[];
+  held: {
+    readonly directory: readonly HostDirectoryEntry[];
+    readonly leases: readonly HostLeaseSnapshot[];
+  } | null;
 }>(() => ({
   directoryRefetch: vi.fn(),
   registryRefetch: vi.fn(),
   sandboxRefetch: vi.fn(),
   sandboxList: null,
   registryHosts: [],
+  held: null,
 }));
 
 vi.mock("@/lib/host", () => ({
@@ -85,7 +92,7 @@ vi.mock("@/hooks/host/use-effective-host-id", () => ({
 }));
 vi.mock("@/hooks/host/use-host-directory-list-query", () => ({
   useHostDirectoryList: () => ({
-    data: [mockLocalHostEntry],
+    data: queries.held?.directory ?? [mockLocalHostEntry],
     isError: false,
     isLoading: false,
     refetch: queries.directoryRefetch,
@@ -100,13 +107,16 @@ vi.mock("@/hooks/auth/use-registered-hosts-query", () => ({
   }),
 }));
 vi.mock("@/hooks/sandboxes/use-sandbox-list-query", () => ({
-  useSandboxList: () => queries.sandboxList,
+  useSandboxRows: () => ({
+    ...queries.sandboxList,
+    data: queries.sandboxList?.data?.sandboxes,
+  }),
 }));
 vi.mock("@/hooks/host/use-remote-sessions-poll-readiness", () => ({
   useRemoteSessionsPollReadiness: () => () => false,
 }));
 vi.mock("@/hooks/host/use-host-lease", () => ({
-  useHostLeases: () => [],
+  useHostLeases: () => queries.held?.leases ?? [],
 }));
 vi.mock("@/hooks/host/use-selection-authority-attached", () => ({
   useSelectionAuthorityAttached: () => true,
@@ -127,6 +137,10 @@ function sandboxList(
 }
 
 function renderOptions() {
+  return renderReading(() => useHostOptions());
+}
+
+function renderReading<Reading>(useReading: () => Reading) {
   runnerHost.current = new MockRunnerHost({
     signInUrl: "https://auth.traycer.invalid/sign-in",
     authnBaseUrl: "http://localhost:5005",
@@ -151,11 +165,12 @@ function renderOptions() {
       {props.children}
     </QueryClientProvider>
   );
-  return renderHook(() => useHostOptions(), { wrapper });
+  return renderHook(useReading, { wrapper });
 }
 
 beforeEach(() => {
   queries.registryHosts = [registryRow("sandbox")];
+  queries.held = null;
   queries.directoryRefetch.mockClear();
   queries.registryRefetch.mockClear();
   queries.sandboxRefetch.mockClear();
@@ -260,5 +275,20 @@ describe("useHostOptions while the sandbox list is on its first read", () => {
     expect(
       pickableHostOptions(result.current.hosts, null).map((h) => h.hostId),
     ).toContain(SANDBOX_HOST_ID);
+  });
+});
+
+describe("useHostOptions with more than one reader", () => {
+  it("hands two mounted readers the same hosts array", () => {
+    queries.sandboxList = sandboxList({ sandboxes: [] }, false, false);
+    // The real queries keep one array between answers; these stubs otherwise
+    // answer a new one on every call.
+    queries.held = { directory: [mockLocalHostEntry], leases: [] };
+    const { result } = renderReading(() => ({
+      first: useHostOptions(),
+      second: useHostOptions(),
+    }));
+
+    expect(result.current.second.hosts).toBe(result.current.first.hosts);
   });
 });

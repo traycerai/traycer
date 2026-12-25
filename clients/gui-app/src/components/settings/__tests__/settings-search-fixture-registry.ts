@@ -7,7 +7,11 @@ import { createFakeRunnerHost } from "../../../../__tests__/create-fake-runner-h
 import type { FeatureSettingsBridge } from "@/lib/desktop-feature-settings";
 import type { SettingsAvailabilityContext } from "@/lib/settings/settings-availability";
 import type { SettingsSectionId } from "@/lib/settings-sections";
-import type { DesktopZoomBridge } from "@/lib/windows/types";
+import type {
+  DesktopAppUpdateSnapshot,
+  DesktopAppUpdatesBridge,
+  DesktopZoomBridge,
+} from "@/lib/windows/types";
 
 /**
  * Every shell each anchored section's panel is mounted in by the fixture
@@ -54,6 +58,41 @@ const DESKTOP_ZOOM: DesktopZoomBridge = {
   stepIn: () => Promise.resolve(110),
   stepOut: () => Promise.resolve(90),
   reset: () => Promise.resolve(100),
+  onChange: () => ({ dispose: () => undefined }),
+};
+
+const IDLE_DESKTOP_APP_SNAPSHOT: DesktopAppUpdateSnapshot = {
+  sequence: 0,
+  status: "idle",
+  currentVersion: "",
+  allowPrerelease: false,
+  latestVersion: null,
+  latestCompatibilityEpoch: null,
+  downloadProgress: null,
+  installBlockedReason: null,
+  installGuidance: null,
+  installInFlight: false,
+  errorMessage: null,
+  lastCheckedAt: null,
+  lastCheckIntent: null,
+};
+
+const DESKTOP_APP_UPDATES: DesktopAppUpdatesBridge = {
+  getSnapshot: () => Promise.resolve(IDLE_DESKTOP_APP_SNAPSHOT),
+  checkForUpdates: () => Promise.resolve(IDLE_DESKTOP_APP_SNAPSHOT),
+  setAllowPrerelease: () =>
+    Promise.resolve({
+      outcome: "unchanged",
+      snapshot: IDLE_DESKTOP_APP_SNAPSHOT,
+    }),
+  downloadUpdate: () => Promise.resolve(IDLE_DESKTOP_APP_SNAPSHOT),
+  installUpdate: () => Promise.resolve(IDLE_DESKTOP_APP_SNAPSHOT),
+  resolveCompatRecovery: () =>
+    Promise.resolve({
+      route: "manual",
+      rcCandidateVersion: null,
+      stagedVersion: null,
+    }),
   onChange: () => ({ dispose: () => undefined }),
 };
 
@@ -158,6 +197,15 @@ export const SETTINGS_SEARCH_FIXTURES = [
           runnerHost: createFakeRunnerHost({ hostLifecycle: HOST_LIFECYCLE }),
         },
       },
+      {
+        name: "only the desktop app-updates bridge",
+        context: {
+          ...NO_BRIDGES,
+          runnerHost: Object.assign(createFakeRunnerHost({}), {
+            appUpdates: DESKTOP_APP_UPDATES,
+          }),
+        },
+      },
     ],
   },
   {
@@ -176,26 +224,9 @@ export const SETTINGS_SEARCH_FIXTURES = [
           runnerHost: createFakeRunnerHost({ zoom: DESKTOP_ZOOM }),
         },
       },
-    ],
-  },
-  // Layout's shell-level gates are two. The small-screen footer's switch
-  // (L-51) exists wherever the PHONE layout is drawn; and the rows only the
-  // desktop layout draws (the tab strip's rows, the sidebar's side, the
-  // reading width, a reading's Location, the minimap) are absent from the
-  // installed app, which draws the phone layout at every width, and kept in a
-  // browser tab that merely happens to be narrow. Every other region section
-  // renders in every shell, because a region the strip does not host is hosted
-  // by the header instead - so three shells are the whole question.
-  {
-    section: "layout",
-    hostScope: null,
-    // Every shell carries a runner host: the page's host-scoped provider list
-    // reads one to resolve the watched host, and no Layout gate turns on it.
-    shells: [
-      {
-        name: "a desktop build",
-        context: { ...NO_BRIDGES, runnerHost: createFakeRunnerHost({}) },
-      },
+      // The small-screen footer's switch exists wherever the phone layout is
+      // drawn. Desktop-only layout rows are absent there, including the
+      // installed app, which draws the phone layout at every width.
       {
         name: "a narrow browser tab",
         context: {
@@ -326,6 +357,20 @@ export const SETTINGS_SEARCH_FIXTURES = [
   // its local-only doctor repairs, hence the one it is mounted with.
   {
     section: "host",
+    hostScope: "connecting",
+    shells: [
+      {
+        name: "a host still connecting",
+        context: { ...NO_BRIDGES, runnerHost: createFakeRunnerHost({}) },
+      },
+    ],
+  },
+  // All three of Sandboxes' tab triggers render in every state of the page's
+  // reads, so one shell is enough, and they land with no usable host. The page
+  // reads the runner host for the team's usage link, hence the one it is
+  // mounted with.
+  {
+    section: "sandboxes",
     hostScope: "connecting",
     shells: [
       {

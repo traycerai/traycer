@@ -104,7 +104,7 @@ type ChatMessageComparableField = Exclude<keyof ChatMessage, "id">;
  * field here would make an actually-changed row look unchanged to LegendList
  * and freeze a row's rendered content mid-stream.
  */
-const CHAT_MESSAGE_FIELD_UNCHANGED: {
+export const CHAT_MESSAGE_FIELD_UNCHANGED: {
   readonly [K in ChatMessageComparableField]: (
     a: ChatMessage,
     b: ChatMessage,
@@ -132,6 +132,10 @@ const CHAT_MESSAGE_FIELD_UNCHANGED: {
       a.foldedBackgroundEvents,
       b.foldedBackgroundEvents,
     ),
+  // Rebuilt by every fold pass, so compared by content.
+  traycerNotices: (a, b) =>
+    sameTraycerNotices(a.traycerNotices, b.traycerNotices),
+  closeToNext: (a, b) => a.closeToNext === b.closeToNext,
   turnId: (a, b) => a.turnId === b.turnId,
   manualRungAnchorId: (a, b) => a.manualRungAnchorId === b.manualRungAnchorId,
   routingSettledNoticeId: (a, b) =>
@@ -149,6 +153,9 @@ const CHAT_MESSAGE_FIELD_UNCHANGED: {
   turnMessageIds: (a, b) => sameMessageIds(a.turnMessageIds, b.turnMessageIds),
   // Rebuilt by every fold pass, so compared by content.
   sendRecordIds: (a, b) => sameSendRecordIds(a.sendRecordIds, b.sendRecordIds),
+  // Rebuilt by every fold pass, so compared by content.
+  savedReactions: (a, b) =>
+    sameSavedReactions(a.savedReactions, b.savedReactions),
   senderLabel: (a, b) => a.senderLabel === b.senderLabel,
   // A member's picture can resolve after the row first painted.
   senderAvatarUrl: (a, b) => a.senderAvatarUrl === b.senderAvatarUrl,
@@ -193,6 +200,21 @@ function sameMessageIds(
   return a.every((id, index) => id === b[index]);
 }
 
+function sameSavedReactions(
+  a: ChatMessage["savedReactions"],
+  b: ChatMessage["savedReactions"],
+): boolean {
+  if (a === b) return true;
+  if (a === undefined || b === undefined || a.length !== b.length) {
+    return false;
+  }
+  return a.every(
+    (reaction, index) =>
+      reaction.messageId === b[index].messageId &&
+      reaction.emoji === b[index].emoji,
+  );
+}
+
 function sameFoldedBackgroundEvents(
   a: ChatMessage["foldedBackgroundEvents"],
   b: ChatMessage["foldedBackgroundEvents"],
@@ -209,6 +231,22 @@ function sameFoldedBackgroundEvents(
       sameBackgroundEventEnding(event.ending, other.ending)
     );
   });
+}
+
+function sameTraycerNotices(
+  a: ChatMessage["traycerNotices"],
+  b: ChatMessage["traycerNotices"],
+): boolean {
+  if (a === b) return true;
+  if (a === undefined || b === undefined || a.length !== b.length) {
+    return false;
+  }
+  return a.every(
+    (notice, index) =>
+      notice.id === b[index].id &&
+      notice.text === b[index].text &&
+      notice.sentAt === b[index].sentAt,
+  );
 }
 
 function sameBackgroundEventEnding(

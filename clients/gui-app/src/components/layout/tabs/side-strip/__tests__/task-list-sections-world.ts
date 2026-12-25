@@ -97,7 +97,7 @@ function taskLight(
         version: "1.0.0",
       },
       permission: {
-        role: "editor",
+        role: options.owner === options.grantedTo ? "owner" : "editor",
         accessType: "direct",
         userId: options.grantedTo,
         grantedBy: options.owner,
@@ -301,6 +301,8 @@ export function controller(): TabStripController {
     activeItemId: world.active,
     homeTabDrawn: false,
     homeIsActive: false,
+    tracy: null,
+    tracyItemIds: new Set(),
     isEmptyLanding: false,
     dropIndicatorIndex: null,
     dragSourceItemId: null,
@@ -348,7 +350,7 @@ export function rowsOf(
 
 export function toggleOf(heading: string): HTMLElement {
   return screen.getByRole("button", {
-    name: new RegExp(`^${heading}, \\d+ open$`),
+    name: new RegExp(`^${heading}, \\d+$`),
   });
 }
 
@@ -384,7 +386,7 @@ export function resetWorld(): void {
     [HOST_A, computerEntry({ kind: "user", id: VIEWER })],
   ]);
   world.ownership = new Map();
-  useSideTabStripStore.setState({ groupBy: "none", foldedSectionKeys: [] });
+  useSideTabStripStore.setState({ groupBy: "kind", foldedSectionKeys: [] });
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
   useTabsStore.setState(useTabsStore.getInitialState(), true);
   useLandingDraftStore.setState({ drafts: [], activeDraftId: null });

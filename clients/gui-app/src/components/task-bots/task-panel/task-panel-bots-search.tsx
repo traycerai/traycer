@@ -22,6 +22,7 @@ import { taskChatMarkKind } from "@/components/task-bots/task-chat-mark";
 import { TaskChatMark } from "@/components/task-bots/task-chat-mark-icon";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import { ChatSearchExpandedRows } from "@/components/chat-search/chat-search-expanded-rows";
+import { ChatSearchWaitNote } from "@/components/chat-search/chat-search-wait-note";
 import {
   ChatSearchCenteredSnippet,
   ChatSearchResultTime,
@@ -43,9 +44,11 @@ import { useOpenTaskChatSearchHit } from "@/hooks/chats/use-open-task-chat-searc
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { useVirtualKeyboardInsetWhen } from "@/hooks/ui/use-virtual-keyboard-inset";
 import { openThread } from "@/lib/bots-in-tasks";
+import { MobileTileOpenTargetContext } from "@/lib/canvas/tile-open/mobile-tile-open-target-context";
 import { taskChatTileRef } from "@/lib/bots-in-tasks/open-task-pane";
 import {
   CHAT_POWERS_ROW_LINE,
+  omitsTeamMigrationLine,
   type ChatPowers,
 } from "@/lib/bots-in-tasks/chat-powers";
 import { useChatRowPowers } from "@/lib/bots-in-tasks/use-chat-powers";
@@ -137,8 +140,8 @@ export function TaskBotsSearchField(props: {
     <div
       data-testid="task-panel-bots-search-bar"
       className={cn(
-        "sticky top-0 z-10 pt-1.5 pb-1",
-        headingless ? "mb-1" : "-mt-1.5",
+        "sticky top-0 z-10 mb-1 pt-1.5 pb-1",
+        !headingless && "-mt-1.5",
         inDrawer ? "bg-popover" : "bg-background",
       )}
     >
@@ -184,7 +187,8 @@ export function TaskBotsSearchList(props: {
   const { inBots, other } = search.results;
   const { messages, titles } = search;
   const openHit = useOpenTaskChatSearchHit(sessionHostId);
-  const openCloud = useOpenCloudTaskChat(epicId);
+  const mobileTarget = use(MobileTileOpenTargetContext);
+  const openCloud = useOpenCloudTaskChat(epicId, mobileTarget);
   const closeDrawer = useTaskPanelDrawerClose();
   const isSetAside = usePanelSetAside();
   const viewerUserId = useCloudChatViewerId();
@@ -212,13 +216,13 @@ export function TaskBotsSearchList(props: {
   ) => {
     switch (subject.kind) {
       case "bot":
-        openBotTab(epicId, subject.chat, sessionHostId);
+        openBotTab(epicId, subject.chat, sessionHostId, mobileTarget);
         break;
       case "thread":
-        openThread(epicId, subject.chat.id);
+        openThread(epicId, subject.chat.id, mobileTarget);
         break;
       case "agent":
-        openAgentChat(epicId, sessionHostId, subject.chat);
+        openAgentChat(epicId, sessionHostId, subject.chat, mobileTarget);
         break;
       case "teammate-bot":
         openCloud(subject.chat, titleOf(subject), "bots");
@@ -237,7 +241,7 @@ export function TaskBotsSearchList(props: {
               hostId: identity.hostId,
               userId: identity.ownerUserId,
             },
-            null,
+            mobileTarget,
           );
           return;
         }
@@ -282,8 +286,10 @@ export function TaskBotsSearchList(props: {
   ].filter((group) => group.results.length > 0);
   const waiting =
     messages.kind === "loading" ||
+    (messages.kind === "ready" && messages.loadingMore) ||
     titles.kind === "loading" ||
     search.titlesPending;
+  const failing = messages.kind === "loading" && messages.failing;
   const showsEmpty = emptyVerdictShows(total, waiting, search);
   const rows: PanelVirtualRow[] = [];
   const places = new Map<string, SearchRowPlace>();
@@ -390,7 +396,7 @@ export function TaskBotsSearchList(props: {
       estimate: 32,
       content: (
         <div
-          className="flex px-2 py-1.5"
+          className="flex items-center gap-2 px-2 py-1.5"
           data-testid="task-panel-bots-search-loading"
         >
           <AgentSpinningDots
@@ -399,6 +405,7 @@ export function TaskBotsSearchList(props: {
             testId={undefined}
             variant={undefined}
           />
+          <ChatSearchWaitNote key={query} failing={failing} brief={null} />
         </div>
       ),
     });
@@ -488,6 +495,7 @@ export function TaskBotsSearchList(props: {
         revealActive={false}
         canFocusRow={(key) => focusable.has(key)}
         arrange={(mounted) => inGroups(mounted, places)}
+        regionRef={null}
       />
       <KeyboardSpacer />
     </>
@@ -990,12 +998,7 @@ function ThreadResultRow(
     readonly subject: Extract<TaskSearchSubject, { readonly kind: "thread" }>;
   },
 ): ReactNode {
-  const title = useThreadDisplayTitle({
-    epicId: props.epicId,
-    thread: props.subject.chat,
-    bot: props.subject.bot,
-    sessionHostId: props.sessionHostId,
-  });
+  const title = useThreadDisplayTitle(props.subject.chat);
   return <OwnResultRow {...props} title={title} />;
 }
 
@@ -1015,13 +1018,21 @@ function OwnResultRow(
   const { subject } = props;
   const powers = useChatRowPowers(subject.chat.id, subject.chat.hostId);
   const kindLine = ownKindLine(subject);
+  const omitMigration = omitsTeamMigrationLine(
+    powers,
+    subject.kind === "bot" && subject.ordinaryTeamChat === true,
+  );
   return (
     <ResultRowView
       {...props}
       lead={ownLead(subject, powers)}
       title={props.title}
       kindLabel={ownKindLabel(subject)}
-      line={powers === "full" ? kindLine : CHAT_POWERS_ROW_LINE[powers]}
+      line={
+        powers === "full" || omitMigration
+          ? kindLine
+          : CHAT_POWERS_ROW_LINE[powers]
+      }
       lineNamesKind={powers === "full"}
       openable={powers !== "set-aside"}
       notice={null}
@@ -1110,7 +1121,12 @@ function TeammateResultRow(
   },
 ): ReactNode {
   const { subject } = props;
-  const line = useTeammateChatLine(props.epicId, subject.chat);
+  const teammate = useTeammateChatLine(props.epicId, subject.chat);
+  const threadLead = teammate.locked ? (
+    <Lock className="size-3.5" aria-hidden />
+  ) : (
+    <ThreadMark className="size-3.5" />
+  );
   const inDrawer = useTaskPanelDrawerClose() !== null;
   const words = useNotUpdatedWords(
     props.epicId,
@@ -1128,7 +1144,7 @@ function TeammateResultRow(
             size="sm"
           />
         ) : (
-          <Lock className="size-3.5" aria-hidden />
+          threadLead
         )
       }
       title={titleOf(subject)}
@@ -1137,7 +1153,7 @@ function TeammateResultRow(
       }
       line={
         words === null ? (
-          <TeammateLine line={line} />
+          <TeammateLine {...teammate} />
         ) : (
           <NotUpdatedLine words={words} inDrawer={inDrawer} />
         )

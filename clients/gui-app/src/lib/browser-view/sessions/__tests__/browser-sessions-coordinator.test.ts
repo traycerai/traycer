@@ -17,6 +17,7 @@ import { BROWSER_SESSIONS_WINDOW_CAP_MESSAGE } from "@traycer-clients/shared/pla
 import type { DurableStreamTransport } from "@/lib/host/durable-stream-transport";
 import {
   acquireBrowserSessionsCoordinator,
+  BrowserActionRefusal,
   browserSessionAcrossCoordinators,
   browserSessionsCoordinatorKey,
   browserSessionsCoordinatorEntries,
@@ -93,6 +94,7 @@ function createDownTransportHarness(): {
 
 function buildRuntime(
   openTransport: (hostId: string) => DurableStreamTransport,
+  deployment: { readonly authnBaseUrl: string } | null | undefined,
 ): {
   readonly browserView: null;
   readonly userId: string;
@@ -100,6 +102,7 @@ function buildRuntime(
   readonly presentation: null;
   readonly navigateNested: () => null;
   readonly openTransport: (hostId: string) => DurableStreamTransport;
+  readonly deployment?: { readonly authnBaseUrl: string } | null;
 } {
   return {
     browserView: null,
@@ -108,6 +111,7 @@ function buildRuntime(
     presentation: null,
     navigateNested: () => null,
     openTransport,
+    ...(deployment === undefined ? {} : { deployment }),
   };
 }
 
@@ -158,6 +162,7 @@ describe("browser sessions coordinator registry", () => {
   function acquire(args: {
     readonly scope: HostResourceScope;
     readonly openTransport: (hostId: string) => DurableStreamTransport;
+    readonly deployment?: { readonly authnBaseUrl: string };
   }): { readonly key: string; readonly release: () => void } {
     const key = coordinatorKey(args.scope, {});
     const release = acquireBrowserSessionsCoordinator({
@@ -165,7 +170,7 @@ describe("browser sessions coordinator registry", () => {
       consumerId: Symbol("consumer"),
       scope: args.scope,
       owner: owner({}),
-      runtime: buildRuntime(args.openTransport),
+      runtime: buildRuntime(args.openTransport, args.deployment ?? null),
       createIfMissing: true,
     });
     releasers.push(release);
@@ -192,6 +197,60 @@ describe("browser sessions coordinator registry", () => {
     second.release();
     expect(session.closed).toBe(true);
     expect(hasBrowserSessionsCoordinator(first.key)).toBe(false);
+  });
+
+  it("refuses private local Authn callbacks before sending openTab and preserves ordinary GitHub queries", async () => {
+    const harness = createTransportHarness();
+    const { key } = acquire({
+      scope: independentScope(),
+      openTransport: harness.openTransport,
+      deployment: { authnBaseUrl: "http://localhost:5010" },
+    });
+    const session = soleSession(soleClient(harness.clients));
+    const state = browserSessionsCoordinatorState(key);
+    if (state === null) throw new Error("expected coordinator state");
+
+    await expect(
+      state.openTab(
+        null,
+        "http://localhost:5010/api/connector-returns/callback/other?state=synthetic-value",
+      ),
+    ).rejects.toThrow("Return to the app and try again.");
+    expect(session.sentFrames.some((frame) => frame.kind === "openTab")).toBe(
+      false,
+    );
+
+    session.emit(
+      {
+        kind: "snapshot",
+        hasBinaryPayload: false,
+        sessions: [sessionInfo({ sessionId: "session-1" })],
+      },
+      null,
+    );
+    const ordinaryUrl = "http://localhost:5010/github?tab=home";
+    const ordinaryOpen = state.openTab(null, ordinaryUrl);
+    const ordinaryFrame = sentFrameOfKind(session, "openTab");
+    expect(ordinaryFrame.url).toBe(ordinaryUrl);
+    session.emit(
+      {
+        kind: "openTabResult",
+        hasBinaryPayload: false,
+        requestId: requestIdOf(ordinaryFrame),
+        result: {
+          ok: true,
+          sessionId: "session-1",
+          tabId: "tab-ordinary",
+          handoffToken: null,
+        },
+      },
+      null,
+    );
+    await expect(ordinaryOpen).resolves.toEqual({
+      sessionId: "session-1",
+      tabId: "tab-ordinary",
+      handoffToken: null,
+    });
   });
 
   // The Start Page panel's shape: its authority arm holds `{independent,
@@ -1053,6 +1112,85 @@ describe("browser sessions coordinator registry", () => {
     await expect(retryPromise).resolves.toBeUndefined();
   });
 
+  it("shares an open and a Retry only while the crash request is outstanding", async () => {
+    const harness = createTransportHarness();
+    const { key } = acquire({
+      scope: epicScope("epic-1"),
+      openTransport: harness.openTransport,
+    });
+    const session = soleSession(soleClient(harness.clients));
+    session.negotiatedSchemaVersion = { major: 2, minor: 9 };
+    session.emit(
+      {
+        kind: "snapshot",
+        hasBinaryPayload: false,
+        sessions: [
+          sessionInfo({
+            sessionId: "session-1",
+            tabs: [tabInfo({ tabId: "tab-1", status: "crashed" })],
+          }),
+        ],
+      },
+      null,
+    );
+    const state = browserSessionsCoordinatorState(key);
+    if (state?.retryCrashedTab === undefined)
+      throw new Error("expected crash retry action");
+    const pane = {
+      sessionId: "session-1",
+      tabId: "tab-1",
+      viewerId: "viewer-1",
+      geometry: { width: 800, height: 600, dpr: 1 },
+    };
+    const retries = () =>
+      session.sentFrames.filter((frame) => frame.kind === "retryCrashedTab");
+    state.reportViewport({ ...pane, claim: false });
+    expect(retries()).toEqual([]);
+    state.reportViewport({ ...pane, claim: true });
+    const requestId = requestIdOf(sentFrameOfKind(session, "retryCrashedTab"));
+    const joined = state.retryCrashedTab(
+      pane.sessionId,
+      pane.tabId,
+      pane.viewerId,
+    );
+    expect(retries()).toEqual([
+      expect.objectContaining({
+        sessionId: pane.sessionId,
+        tabId: pane.tabId,
+        viewerId: pane.viewerId,
+      }),
+    ]);
+    session.emit(
+      {
+        kind: "actionAck",
+        hasBinaryPayload: false,
+        requestId,
+        ok: false,
+        reason: "Window unavailable",
+      },
+      null,
+    );
+    await expect(joined).rejects.toThrow("Window unavailable");
+    const next = state.retryCrashedTab(
+      pane.sessionId,
+      pane.tabId,
+      pane.viewerId,
+    );
+    const nextId = requestIdOf(retries()[1]);
+    expect(nextId).not.toBe(requestId);
+    session.emit(
+      {
+        kind: "actionAck",
+        hasBinaryPayload: false,
+        requestId: nextId,
+        ok: true,
+        reason: null,
+      },
+      null,
+    );
+    await expect(next).resolves.toBeUndefined();
+  });
+
   it("rejects retryCrashedTab with the host's actionAck refusal", async () => {
     const harness = createTransportHarness();
     const { key } = acquire({
@@ -1082,7 +1220,38 @@ describe("browser sessions coordinator registry", () => {
       null,
     );
 
+    await expect(retryPromise).rejects.toBeInstanceOf(BrowserActionRefusal);
     await expect(retryPromise).rejects.toThrow("the tab is no longer crashed");
+  });
+
+  it("distinguishes Retry timeouts and closed streams from host refusals", async () => {
+    vi.useFakeTimers();
+    try {
+      const harness = createTransportHarness();
+      const { key } = acquire({
+        scope: epicScope("epic-1"),
+        openTransport: harness.openTransport,
+      });
+      const session = soleSession(soleClient(harness.clients));
+      session.negotiatedSchemaVersion = { major: 2, minor: 9 };
+      const state = browserSessionsCoordinatorState(key);
+      if (state?.retryCrashedTab === undefined)
+        throw new Error("expected crash retry action");
+
+      const slow = state.retryCrashedTab("session-1", "tab-1", "viewer-1");
+      const timedOut =
+        expect(slow).rejects.not.toBeInstanceOf(BrowserActionRefusal);
+      await vi.advanceTimersByTimeAsync(60_000);
+      await timedOut;
+      await expect(slow).rejects.toThrow("Browser sessions request timed out.");
+
+      const dropped = state.retryCrashedTab("session-1", "tab-1", "viewer-1");
+      session.emitStatus("closed");
+      await expect(dropped).rejects.toThrow("Browser sessions stream closed.");
+      await expect(dropped).rejects.not.toBeInstanceOf(BrowserActionRefusal);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("times out attachTab when no ack arrives, and leaves no pending entry behind", async () => {
@@ -2051,7 +2220,7 @@ describe("remote desktop acceptance and openTabOnWindow", () => {
       consumerId: Symbol("direct-consumer"),
       scope: directScope,
       owner: owner({ hostId: "remote-direct" }),
-      runtime: buildRuntime(harness.openTransport),
+      runtime: buildRuntime(harness.openTransport, undefined),
       createIfMissing: true,
     });
     onTestFinished(releaseDirect);

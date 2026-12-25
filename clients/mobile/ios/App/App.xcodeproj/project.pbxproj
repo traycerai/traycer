@@ -12,6 +12,7 @@
 		50379B232058CBB4000EE86E /* capacitor.config.json in Resources */ = {isa = PBXBuildFile; fileRef = 50379B222058CBB4000EE86E /* capacitor.config.json */; };
 		504EC3081FED79650016851F /* AppDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = 504EC3071FED79650016851F /* AppDelegate.swift */; };
 		50A5E7C02E7100010016851F /* AuthSessionPlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = 50A5E7BE2E7100010016851F /* AuthSessionPlugin.swift */; };
+		D73AA7FE310E000100ACC011 /* ConnectorReturnStoragePlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = D73AA7FE310E000100ACC010 /* ConnectorReturnStoragePlugin.swift */; };
 		50A5E7C12E7100010016851F /* BridgeViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 50A5E7BF2E7100010016851F /* BridgeViewController.swift */; };
 		50A5E7C32E7100010016851F /* SandboxBridgeGuard.swift in Sources */ = {isa = PBXBuildFile; fileRef = 50A5E7C22E7100010016851F /* SandboxBridgeGuard.swift */; };
 		50A5E7C52E7100010016851F /* ArtifactSchemeHandler.swift in Sources */ = {isa = PBXBuildFile; fileRef = 50A5E7C42E7100010016851F /* ArtifactSchemeHandler.swift */; };
@@ -20,6 +21,7 @@
 		50A5E7C92E7100010016851F /* VoiceAudioPlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = 50A5E7C82E7100010016851F /* VoiceAudioPlugin.swift */; };
 		50A5E7CB2E7100010016851F /* DeviceDictationPlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = 50A5E7CA2E7100010016851F /* DeviceDictationPlugin.swift */; };
 		50A5E7CD2E7100010016851F /* AppBadgePlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = 50A5E7CC2E7100010016851F /* AppBadgePlugin.swift */; };
+		7C0FFE012E7100010016851F /* TouchFeedbackPlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7C0FFE002E7100010016851F /* TouchFeedbackPlugin.swift */; };
 		7A3C11E02F0D000100C0FFEE /* TextCompositionPlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7A3C11E12F0D000100C0FFEE /* TextCompositionPlugin.swift */; };
 		50A5E7CF2E7100010016851F /* HostPageProxy.swift in Sources */ = {isa = PBXBuildFile; fileRef = 50A5E7CE2E7100010016851F /* HostPageProxy.swift */; };
 		50A5E7D12E7100010016851F /* HostPageViewPlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = 50A5E7D02E7100010016851F /* HostPageViewPlugin.swift */; };
@@ -33,6 +35,7 @@
 		5E7C0A062F80000100C0FFEE /* EmailMask.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5E7C0A072F80000100C0FFEE /* EmailMask.swift */; };
 		5E7C0A082F80000100C0FFEE /* CrashContextPlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5E7C0A092F80000100C0FFEE /* CrashContextPlugin.swift */; };
 		A6D39A6C1000000100000001 /* PushBindingStoreTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A6D39A6C1000000100000002 /* PushBindingStoreTests.swift */; };
+		A6D39A6C1000000100000010 /* ArtifactSchemeHandlerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A6D39A6C100000010000000F /* ArtifactSchemeHandlerTests.swift */; };
 		A6D39A6C1000000100000003 /* XCTest.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = A6D39A6C1000000100000004 /* XCTest.framework */; };
 /* End PBXBuildFile section */
 
@@ -42,6 +45,7 @@
 		504EC3041FED79650016851F /* App.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = App.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		504EC3071FED79650016851F /* AppDelegate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppDelegate.swift; sourceTree = "<group>"; };
 		50A5E7BE2E7100010016851F /* AuthSessionPlugin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AuthSessionPlugin.swift; sourceTree = "<group>"; };
+		D73AA7FE310E000100ACC010 /* ConnectorReturnStoragePlugin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConnectorReturnStoragePlugin.swift; sourceTree = "<group>"; };
 		50A5E7BF2E7100010016851F /* BridgeViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BridgeViewController.swift; sourceTree = "<group>"; };
 		50A5E7C22E7100010016851F /* SandboxBridgeGuard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SandboxBridgeGuard.swift; sourceTree = "<group>"; };
 		50A5E7C42E7100010016851F /* ArtifactSchemeHandler.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ArtifactSchemeHandler.swift; sourceTree = "<group>"; };
@@ -50,6 +54,7 @@
 		50A5E7C82E7100010016851F /* VoiceAudioPlugin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoiceAudioPlugin.swift; sourceTree = "<group>"; };
 		50A5E7CA2E7100010016851F /* DeviceDictationPlugin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeviceDictationPlugin.swift; sourceTree = "<group>"; };
 		50A5E7CC2E7100010016851F /* AppBadgePlugin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppBadgePlugin.swift; sourceTree = "<group>"; };
+		7C0FFE002E7100010016851F /* TouchFeedbackPlugin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TouchFeedbackPlugin.swift; sourceTree = "<group>"; };
 		7A3C11E12F0D000100C0FFEE /* TextCompositionPlugin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TextCompositionPlugin.swift; sourceTree = "<group>"; };
 		50A5E7CE2E7100010016851F /* HostPageProxy.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HostPageProxy.swift; sourceTree = "<group>"; };
 		50A5E7D02E7100010016851F /* HostPageViewPlugin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HostPageViewPlugin.swift; sourceTree = "<group>"; };
@@ -66,6 +71,7 @@
 		5E7C0A072F80000100C0FFEE /* EmailMask.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EmailMask.swift; sourceTree = "<group>"; };
 		5E7C0A092F80000100C0FFEE /* CrashContextPlugin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CrashContextPlugin.swift; sourceTree = "<group>"; };
 		A6D39A6C1000000100000002 /* PushBindingStoreTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PushBindingStoreTests.swift; sourceTree = "<group>"; };
+		A6D39A6C100000010000000F /* ArtifactSchemeHandlerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ArtifactSchemeHandlerTests.swift; sourceTree = "<group>"; };
 		A6D39A6C1000000100000005 /* AppTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = AppTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		A6D39A6C1000000100000004 /* XCTest.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = XCTest.framework; path = Developer/Library/Frameworks/XCTest.framework; sourceTree = SDKROOT; };
 /* End PBXFileReference section */
@@ -114,6 +120,7 @@
 			isa = PBXGroup;
 			children = (
 				A6D39A6C1000000100000002 /* PushBindingStoreTests.swift */,
+				A6D39A6C100000010000000F /* ArtifactSchemeHandlerTests.swift */,
 			);
 			path = AppTests;
 			sourceTree = "<group>";
@@ -128,6 +135,7 @@
 				5E7C0A092F80000100C0FFEE /* CrashContextPlugin.swift */,
 				5E7C0A072F80000100C0FFEE /* EmailMask.swift */,
 				50A5E7BE2E7100010016851F /* AuthSessionPlugin.swift */,
+				D73AA7FE310E000100ACC010 /* ConnectorReturnStoragePlugin.swift */,
 				50A5E7BF2E7100010016851F /* BridgeViewController.swift */,
 				50A5E7C22E7100010016851F /* SandboxBridgeGuard.swift */,
 				50A5E7C42E7100010016851F /* ArtifactSchemeHandler.swift */,
@@ -136,6 +144,7 @@
 				50A5E7C82E7100010016851F /* VoiceAudioPlugin.swift */,
 				50A5E7CA2E7100010016851F /* DeviceDictationPlugin.swift */,
 				50A5E7CC2E7100010016851F /* AppBadgePlugin.swift */,
+				7C0FFE002E7100010016851F /* TouchFeedbackPlugin.swift */,
 				7A3C11E12F0D000100C0FFEE /* TextCompositionPlugin.swift */,
 				50A5E7CE2E7100010016851F /* HostPageProxy.swift */,
 				50A5E7D02E7100010016851F /* HostPageViewPlugin.swift */,
@@ -280,6 +289,7 @@
 				5E7C0A082F80000100C0FFEE /* CrashContextPlugin.swift in Sources */,
 				5E7C0A062F80000100C0FFEE /* EmailMask.swift in Sources */,
 				50A5E7C02E7100010016851F /* AuthSessionPlugin.swift in Sources */,
+				D73AA7FE310E000100ACC011 /* ConnectorReturnStoragePlugin.swift in Sources */,
 				50A5E7C12E7100010016851F /* BridgeViewController.swift in Sources */,
 				50A5E7C32E7100010016851F /* SandboxBridgeGuard.swift in Sources */,
 				50A5E7C52E7100010016851F /* ArtifactSchemeHandler.swift in Sources */,
@@ -288,6 +298,7 @@
 				50A5E7C92E7100010016851F /* VoiceAudioPlugin.swift in Sources */,
 				50A5E7CB2E7100010016851F /* DeviceDictationPlugin.swift in Sources */,
 				50A5E7CD2E7100010016851F /* AppBadgePlugin.swift in Sources */,
+				7C0FFE012E7100010016851F /* TouchFeedbackPlugin.swift in Sources */,
 				7A3C11E02F0D000100C0FFEE /* TextCompositionPlugin.swift in Sources */,
 				50A5E7CF2E7100010016851F /* HostPageProxy.swift in Sources */,
 				50A5E7D12E7100010016851F /* HostPageViewPlugin.swift in Sources */,
@@ -300,6 +311,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				A6D39A6C1000000100000001 /* PushBindingStoreTests.swift in Sources */,
+				A6D39A6C1000000100000010 /* ArtifactSchemeHandlerTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

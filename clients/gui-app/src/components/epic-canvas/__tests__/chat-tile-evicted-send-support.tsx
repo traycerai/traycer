@@ -1,6 +1,8 @@
+import { RestoredChatComposerOwner } from "@/components/chat/composer/restored-chat-composer";
+import type { BoundRestoredChatDraft } from "@/lib/composer/restored-chat-draft";
 import { TestRouterProvider } from "@/__tests__/with-test-router";
 import { noteChatCreatedHere } from "@/lib/bots-in-tasks/created-here";
-import { expect } from "vitest";
+import { expect, onTestFinished } from "vitest";
 import {
   act,
   cleanup,
@@ -10,7 +12,7 @@ import {
   waitFor,
 } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { isValidElement } from "react";
+import { isValidElement, type ReactNode } from "react";
 import { toast } from "sonner";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { settleProcessHostRpcTierPlan } from "@traycer-clients/shared/host-client/host-rpc-routing";
@@ -20,6 +22,7 @@ import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import { FakeStreamClient } from "@traycer-clients/shared/host-transport/__testing__/fake-stream-client";
+import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { ChatStreamCallbacks } from "@traycer-clients/shared/host-transport/chat-stream-client";
 import type { ChatSubscribeServerFrame } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { JsonContent } from "@traycer/protocol/common/registry";
@@ -39,14 +42,17 @@ import {
 } from "@traycer/protocol/host/index";
 import { ChatTile } from "@/components/epic-canvas/renderers/chat-tile";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
+import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
 import { TabHostProvider } from "@/components/epic-canvas/tab-host-provider";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import {
   installLegendListTestClock,
   installLegendListViewportMetrics,
+  settleLegendList,
 } from "@/components/chat/__tests__/legend-list-test-environment";
 import { setHostHeldImageHashes } from "@/lib/composer/host-held-image-hashes";
-import { composerContentImageRootHashes } from "@/lib/composer/composer-content-image-roots";
+import { heldComposerContents } from "@/lib/composer/composer-content-image-roots";
+import { blobHashesFromContent } from "@/lib/drafts/draft-write-codec";
 import {
   subscribeSentChatMessages,
   type SentChatMessage,
@@ -59,17 +65,25 @@ import {
   __setChatStreamClientFactoryForTests,
 } from "@/lib/registries/chat-session-registry";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
+import { connectionChatAccessVerdict } from "@/stores/chats/chat-session-store";
 import { ChatServingWitnessContext } from "@/lib/chats/chat-serving-witness";
 import { PoolChatServingWitness } from "@/lib/chats/pool-chat-serving-witness";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
-import { ListedEvicted } from "./chat-tile-evicted-send-listed";
+import { ListedChat } from "./chat-tile-evicted-send-listed";
 import { PaneVisibleHost } from "./chat-tile-evicted-send-pane-visibility";
 import { resetEvictedTilePaneVisible } from "./chat-tile-evicted-send-pane-visibility-state";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import {
+  mountTestSelectionAuthority,
+  type SelectionAuthorityFixture,
+} from "@/lib/host/test-support/selection-authority-fixture";
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
 import { useComposerHarnessMemoryStore } from "@/stores/composer/composer-harness-memory-store";
 import { useComposerRunSettingsStore } from "@/stores/composer/composer-run-settings-store";
+import { useListedSandboxStatesStore } from "@/stores/sandboxes/listed-sandbox-states-store";
 import { useSettingsStore } from "@/stores/settings/settings-store";
+import { composerDraftIsEmpty } from "@/hooks/chats/use-initial-chat-handoff-driver";
+import { useWokenSandboxStore } from "@/stores/sandboxes/woken-sandbox-store";
 import { useWorktreeIntentStagingStore } from "@/stores/worktree/worktree-intent-staging-store";
 import { setCourierDetailedView } from "@/stores/courier/courier-detailed-view-store";
 import { TestEpicSessionWrapper } from "./test-epic-session";
@@ -88,6 +102,8 @@ import {
   originSignInTestState,
   hostDirectoryTestState,
   hydrateBoundary,
+  layoutPhaseProbe,
+  type RunningSandbox,
 } from "./chat-tile-evicted-send-mock-state";
 
 export const EPIC_ID = "epic-evicted-send";
@@ -97,6 +113,20 @@ export const CHAT_ARTIFACT = {
   type: "chat" as const,
   name: "Chat 1",
   hostId: HOST_ID,
+};
+const VIEW_TAB_ID = "tab-evicted-send";
+const RESTORED_DRAFT: BoundRestoredChatDraft = {
+  tile: {
+    epicId: EPIC_ID,
+    chatId: CHAT_ARTIFACT.id,
+    viewTabId: VIEW_TAB_ID,
+    tileInstanceId: CHAT_ARTIFACT.instanceId,
+  },
+  hostId: HOST_ID,
+  canRetain: () => true,
+  mayConfirm: () => true,
+  mayEdit: () => true,
+  mayKeep: () => true,
 };
 export const CHAT_ADDRESS = { epicId: EPIC_ID, chatId: CHAT_ARTIFACT.id };
 export interface ChatSourceFixture {
@@ -121,32 +151,6 @@ export const TEAM_ENVIRONMENT_LIST_RESPONSE = {
       kind: "team",
       hostCount: 1,
       providerHandle: "team",
-    },
-  ],
-} satisfies EnvironmentListResponseV11;
-
-const PERSONAL_ENVIRONMENT_LIST_RESPONSE = {
-  environments: [
-    {
-      environmentId: SAVED_CREATOR_USER_ID,
-      ownerKind: "user",
-      ownerId: SAVED_CREATOR_USER_ID,
-      roomId: "room-personal-1",
-      label: "Personal",
-      effectiveRole: "owner",
-      kind: "personal",
-      hostCount: 1,
-      providerHandle: null,
-    },
-  ],
-} satisfies EnvironmentListResponseV11;
-
-export const PERSONAL_AND_TEAM_VIEWER_ENVIRONMENT_LIST_RESPONSE = {
-  environments: [
-    ...PERSONAL_ENVIRONMENT_LIST_RESPONSE.environments,
-    {
-      ...TEAM_ENVIRONMENT_LIST_RESPONSE.environments[0],
-      effectiveRole: "viewer",
     },
   ],
 } satisfies EnvironmentListResponseV11;
@@ -190,6 +194,11 @@ const SETTINGS: ChatRunSettings = {
   serviceTier: null,
   agentMode: "regular",
   profileId: null,
+};
+
+/** The settings every opened stream's chat has. Reset for every test. */
+export const hostChatSettings: { current: ChatRunSettings } = {
+  current: SETTINGS,
 };
 
 export function draftOf(text: string): JsonContent {
@@ -288,6 +297,8 @@ function installChatStreams(): void {
         sent.push(frame);
       },
       sameTurnSteeringProtocolSupported: () => true,
+      accessPublicationProtocolSupported: () => true,
+      autoPermissionModeProtocolSupported: () => true,
       draftBlobBridgeSupported: () => true,
       requestTranscriptRange: () => undefined,
       requestResnapshot: () => undefined,
@@ -314,6 +325,35 @@ export function openStream(
     ownerUserId,
     turn: "settled",
   });
+}
+
+type SnapshotFrame = Parameters<ChatStreamCallbacks["onSnapshot"]>[0];
+
+/** `openStream` whose snapshot differs from the fixture's by `differs`. */
+export function openStreamWith(
+  stream: ChatStream,
+  differs: Partial<SnapshotFrame["snapshot"]>,
+  access: ChatAccessFixture,
+  ownerUserId: string,
+): void {
+  const { callbacks } = stream;
+  openStream(
+    {
+      ...stream,
+      callbacks: {
+        ...callbacks,
+        onSnapshot: (frame) => {
+          callbacks.onSnapshot({
+            ...frame,
+            snapshot: { ...frame.snapshot, ...differs },
+          });
+        },
+      },
+    },
+    access,
+    undefined,
+    ownerUserId,
+  );
 }
 
 /** `openStream` whose snapshot says a turn is streaming, or idle. */
@@ -357,7 +397,7 @@ export function openStreamInTurn(
           archivedAt: null,
           pinnedUserProviderHandle: null,
           isTitleEditedByUser: false,
-          settings: SETTINGS,
+          settings: hostChatSettings.current,
           activeSessionChain: null,
           claudePendingWakes: [],
           messages: [
@@ -390,6 +430,11 @@ export function openStreamInTurn(
           ownerUserId: access.ownerUserId,
           canAct: access.canAct,
         },
+        chatRole: { kind: "bot" },
+        accessVerdict: access.canAct
+          ? { kind: "allowed" }
+          : { kind: "refused", code: "not-owner" },
+        publication: { kind: "published" },
         queue: { status: "idle", items: [] },
         runStatus: turn === "streaming" ? "running" : "idle",
         activeTurn: null,
@@ -430,6 +475,37 @@ export function openStreamInTurn(
   });
 }
 
+/**
+ * Arms one reconnect of the host's session for the layout phase of the first
+ * commit that draws its snapshot as granting access: after that render and
+ * before its passive effects, where nothing else can run.
+ */
+export function armReconnectBetweenGrantingRenderAndEffects(): void {
+  layoutPhaseProbe.current = () => {
+    const stream = streams.at(1);
+    const handle = __getChatSessionRegistryForTests().peek(
+      EPIC_ID,
+      CHAT_ARTIFACT.id,
+      HOST_ID,
+    );
+    if (stream === undefined || handle === null) return;
+    const live = handle.store.getState();
+    if (
+      !live.snapshotLoaded ||
+      live.connectionStatus !== "open" ||
+      connectionChatAccessVerdict(live).kind !== "allowed"
+    )
+      return;
+    layoutPhaseProbe.current = null;
+    stream.callbacks.onConnectionStatus("reconnecting", null, null, null);
+    stream.callbacks.onConnectionStatus("open", null, null, null);
+  };
+}
+
+export function reconnectBetweenRenderAndEffectsHappened(): boolean {
+  return layoutPhaseProbe.current === null;
+}
+
 export function acceptMessage(stream: ChatStream, frame: SendFrame): void {
   act(() => {
     stream.callbacks.onMessageAccepted({
@@ -456,6 +532,7 @@ export function acceptMessage(stream: ChatStream, frame: SendFrame): void {
 interface Hydrate {
   readonly params: unknown;
   readonly resolve: (response: HydrateChatResponse) => void;
+  readonly reject: (error: HostRpcError) => void;
 }
 
 export const hydrates: Hydrate[] = [];
@@ -475,8 +552,8 @@ function buildHydrateClient(
     requestId: () => `req-hydrate-${String(hydrates.length + 1)}`,
     handlers: {
       "epic.hydrateChat": (params) =>
-        new Promise<HydrateChatResponse>((resolve) => {
-          hydrates.push({ params, resolve });
+        new Promise<HydrateChatResponse>((resolve, reject) => {
+          hydrates.push({ params, resolve, reject });
         }),
     },
   });
@@ -530,12 +607,38 @@ export interface Mounted {
   readonly witnessClient: FakeStreamClient;
   readonly witness: PoolChatServingWitness;
   readonly queryClient: QueryClient;
+  /** Where the chat's host connects and is lost; it starts connected. */
+  readonly authority: SelectionAuthorityFixture;
 }
 
-function mountEvictedTile(
-  source: ChatSourceFixture,
-  tabHostId: string,
-): Mounted {
+function mountListedTile(input: {
+  readonly source: ChatSourceFixture;
+  readonly tabHostId: string;
+  readonly evicted: boolean;
+  /** The tile's node already names the chat's owner. */
+  readonly tagged: boolean;
+  readonly frameTile: (tile: ReactNode) => ReactNode;
+  /** The app's own computer, which serves it; `null` leaves the chat's host to. */
+  readonly ownComputer: string | null;
+}): Mounted {
+  const { source, tabHostId, evicted, tagged, frameTile, ownComputer } = input;
+  const authority = mountTestSelectionAuthority({
+    hosts: [
+      { hostId: HOST_ID, kind: "remote", teamOwned: false, route: "relay" },
+      ...(ownComputer === null
+        ? []
+        : [
+            {
+              hostId: ownComputer,
+              kind: "local" as const,
+              teamOwned: false,
+              route: "direct" as const,
+            },
+          ]),
+    ],
+    localHostId: ownComputer,
+    readyComputers: ownComputer === null ? [HOST_ID] : [ownComputer, HOST_ID],
+  });
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, gcTime: 0 } },
   });
@@ -562,7 +665,8 @@ function mountEvictedTile(
           <TooltipProvider>
             <ChatServingWitnessContext.Provider value={witness}>
               <TestEpicSessionWrapper epicId={EPIC_ID}>
-                <ListedEvicted
+                <ListedChat
+                  evicted={evicted}
                   chatId={CHAT_ARTIFACT.id}
                   record={chatStarterRecord(
                     source.ownerUserId,
@@ -571,15 +675,23 @@ function mountEvictedTile(
                 >
                   <TabHostProvider hostId={tabHostId}>
                     <PaneVisibleHost>
-                      <ChatTile
-                        node={{ ...CHAT_ARTIFACT, hostId: tabHostId }}
-                        viewTabId="tab-evicted-send"
-                        tileId="pane-evicted-send"
-                        isActive
-                      />
+                      {frameTile(
+                        <ChatTile
+                          node={{
+                            ...CHAT_ARTIFACT,
+                            hostId: tabHostId,
+                            ...(tagged
+                              ? { ownerUserId: source.ownerUserId }
+                              : {}),
+                          }}
+                          viewTabId={VIEW_TAB_ID}
+                          tileId="pane-evicted-send"
+                          isActive
+                        />,
+                      )}
                     </PaneVisibleHost>
                   </TabHostProvider>
-                </ListedEvicted>
+                </ListedChat>
               </TestEpicSessionWrapper>
             </ChatServingWitnessContext.Provider>
           </TooltipProvider>
@@ -587,40 +699,158 @@ function mountEvictedTile(
       </QueryClientProvider>
     </TestRouterProvider>,
   );
-  return { witnessClient, witness, queryClient };
+  return { witnessClient, witness, queryClient, authority };
+}
+
+function unframed(tile: ReactNode): ReactNode {
+  return tile;
+}
+
+/**
+ * `mountTaggedOnThePool` in a window started again, whose message box holds
+ * the draft of this chat on this computer until the chat takes it. jsdom
+ * measures that window's dock as tall as the pane, so the transcript draws no
+ * rows. Answers the message box; the chat's copy has not come yet.
+ */
+export async function mountRestoredOnThePool(
+  source: ChatSourceFixture,
+): Promise<HTMLElement> {
+  mountListedTile({
+    source,
+    tabHostId: HOST_ID,
+    evicted: true,
+    tagged: true,
+    frameTile: (tile) => (
+      <RestoredChatComposerOwner
+        binding={RESTORED_DRAFT}
+        showPending
+        liveRouteMatches
+        livePresented
+        maySettle
+        liveReadOnly={false}
+        composing={false}
+      >
+        {tile}
+      </RestoredChatComposerOwner>
+    ),
+    ownComputer: null,
+  });
+  const box = await screen.findByTestId("composer-editor");
+  await waitFor(() => expect(streams).toHaveLength(1));
+  return box;
 }
 
 export function mountOnThePool(
   access: ChatAccessFixture,
   source: ChatSourceFixture,
 ): Promise<Mounted> {
-  return mountOnThePoolBoundTo(HOST_ID, AT_REST, access, source);
+  return mountOnThePoolBoundTo(HOST_ID, access, source);
 }
 
-/**
- * The tile's bound host is `tabHostId`: its node and its tab both carry it.
- * `serving` is what the serving witness first says of the chat.
- */
-export async function mountOnThePoolBoundTo(
-  tabHostId: string,
-  serving: ChatServing,
+/** `mountOnThePool` with a server that never says where the chat is served. */
+export async function mountOnThePoolUnanswered(
   access: ChatAccessFixture,
   source: ChatSourceFixture,
 ): Promise<Mounted> {
-  const mounted = mountEvictedTile(source, tabHostId);
-  // A tile bound to Traycer cloud has no computer to watch: it reads the chat
-  // from the cloud without the serving witness.
-  if (tabHostId !== POOL_HOST_ID) {
-    await waitFor(() => {
-      expect(mounted.witnessClient.sessions).toHaveLength(1);
-    });
-    act(() => {
-      mounted.witnessClient.sessions[0]?.emit(
-        { kind: "serving", hasBinaryPayload: false, serving },
-        null,
-      );
-    });
-  }
+  const mounted = mountListedTile({
+    source,
+    tabHostId: HOST_ID,
+    evicted: true,
+    tagged: false,
+    frameTile: unframed,
+    ownComputer: null,
+  });
+  await openFirstStream(access, source);
+  return mounted;
+}
+
+/** The chat open on its own host, whose list says that it has the records. */
+export async function mountOnItsHost(
+  access: ChatAccessFixture,
+  source: ChatSourceFixture,
+): Promise<Mounted> {
+  const mounted = mountListedTile({
+    source,
+    tabHostId: HOST_ID,
+    evicted: false,
+    tagged: false,
+    frameTile: unframed,
+    ownComputer: null,
+  });
+  await openFirstStream(access, source);
+  expect(sessionPeers()).toEqual([HOST_ID]);
+  return mounted;
+}
+
+/** The chat asked for on its own host, which has not answered yet. */
+export async function mountAskingItsHost(
+  source: ChatSourceFixture,
+  ownComputer: string | null,
+): Promise<Mounted> {
+  const mounted = mountListedTile({
+    source,
+    tabHostId: HOST_ID,
+    evicted: false,
+    tagged: true,
+    frameTile: unframed,
+    ownComputer,
+  });
+  await waitFor(() => {
+    expect(streams).toHaveLength(1);
+  });
+  expect(sessionPeers()).toEqual([HOST_ID]);
+  return mounted;
+}
+
+/** The host cannot open the chat now; the session goes on asking it. */
+export function refuseForNow(stream: ChatStream, code: string): void {
+  act(() => {
+    stream.callbacks.onConnectionStatus(
+      "reconnecting",
+      null,
+      {
+        code,
+        reason: `${code}: test host refusal`,
+        incompatibleMethods: null,
+        upgradeGuidance: null,
+        retryable: true,
+      },
+      null,
+    );
+  });
+}
+
+/** The task's list says that the chat's host has dropped it, or no longer. */
+export async function listSaysDropped(dropped: boolean): Promise<void> {
+  const task = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+  if (task === null) throw new Error("expected the open task");
+  act(() => {
+    task.store
+      .getState()
+      .applyChatRecordEvictions([
+        { chatId: CHAT_ARTIFACT.id, evicted: dropped },
+      ]);
+  });
+  await settleLegendList();
+  expect(task.store.getState().evictedChatIds.has(CHAT_ARTIFACT.id)).toBe(
+    dropped,
+  );
+}
+
+async function openFirstStream(
+  access: ChatAccessFixture,
+  source: ChatSourceFixture,
+): Promise<void> {
+  await answerFirstStream(access, source);
+  await waitFor(() => {
+    expect(screen.getByText("An earlier message")).not.toBeNull();
+  });
+}
+
+async function answerFirstStream(
+  access: ChatAccessFixture,
+  source: ChatSourceFixture,
+): Promise<void> {
   await waitFor(() => {
     expect(streams).toHaveLength(1);
   });
@@ -630,9 +860,84 @@ export async function mountOnThePoolBoundTo(
     undefined,
     source.ownerUserId,
   );
-  await waitFor(() => {
-    expect(screen.getByText("An earlier message")).not.toBeNull();
+}
+
+/** Who serves each chat session the app holds, in the order they were opened. */
+export function sessionPeers(): Array<string | undefined> {
+  return __getChatSessionRegistryForTests()
+    .listHandles()
+    .map((handle) => handle.servingHostId);
+}
+
+/** The server's word on where the chat is served. */
+export function serverSays(mounted: Mounted, serving: ChatServing): void {
+  act(() => {
+    mounted.witnessClient.sessions[0]?.emit(
+      { kind: "serving", hasBinaryPayload: false, serving },
+      null,
+    );
   });
+}
+
+/** The tile's bound host is `tabHostId`: its node and its tab both carry it. */
+export async function mountOnThePoolBoundTo(
+  tabHostId: string,
+  access: ChatAccessFixture,
+  source: ChatSourceFixture,
+): Promise<Mounted> {
+  return mountOnTheCopy(
+    mountListedTile({
+      source,
+      tabHostId,
+      evicted: true,
+      tagged: false,
+      frameTile: unframed,
+      ownComputer: null,
+    }),
+    { tabHostId, access, source },
+  );
+}
+
+/**
+ * `mountOnThePool` with the owner already on the tile's node, as the app keeps
+ * it once the tile has opened the copy. The task's list can then be replaced
+ * without the tile forgetting whose copy it reads.
+ */
+export function mountTaggedOnThePool(
+  access: ChatAccessFixture,
+  source: ChatSourceFixture,
+): Promise<Mounted> {
+  return mountOnTheCopy(
+    mountListedTile({
+      source,
+      tabHostId: HOST_ID,
+      evicted: true,
+      tagged: true,
+      frameTile: unframed,
+      ownComputer: null,
+    }),
+    { tabHostId: HOST_ID, access, source },
+  );
+}
+
+async function mountOnTheCopy(
+  mounted: Mounted,
+  input: {
+    readonly tabHostId: string;
+    readonly access: ChatAccessFixture;
+    readonly source: ChatSourceFixture;
+  },
+): Promise<Mounted> {
+  const { tabHostId, access, source } = input;
+  // A tile bound to Traycer cloud has no computer to watch: it reads the chat
+  // from the cloud without the serving witness.
+  if (tabHostId !== POOL_HOST_ID) {
+    await waitFor(() => {
+      expect(mounted.witnessClient.sessions).toHaveLength(1);
+    });
+    serverSays(mounted, AT_REST);
+  }
+  await openFirstStream(access, source);
   return mounted;
 }
 
@@ -689,6 +994,35 @@ export function clickSend(): void {
   fireEvent.click(button);
 }
 
+/** The chat's host closes the session it opened after the hydrate, for good. */
+export function closeForGood(code: "CHAT_OPEN_FAILED" | "FORBIDDEN"): void {
+  closeStreamForGood(streams[1], code);
+}
+
+export function closeStreamForGood(
+  stream: ChatStream,
+  code: "CHAT_OPEN_FAILED" | "FORBIDDEN",
+): void {
+  act(() => {
+    stream.callbacks.onConnectionStatus(
+      "closed",
+      {
+        kind: "fatalError",
+        details: {
+          code,
+          reason: "host refused to open this chat",
+          incompatibleMethods: null,
+          upgradeGuidance: null,
+          retryable: false,
+        },
+        signInVerdict: null,
+      },
+      null,
+      null,
+    );
+  });
+}
+
 export async function answerHydrate(index: number): Promise<void> {
   await waitFor(() => {
     expect(hydrates.length).toBeGreaterThan(index);
@@ -696,6 +1030,33 @@ export async function answerHydrate(index: number): Promise<void> {
   act(() => {
     hydrates[index]?.resolve({ outcome: "hydrated" });
   });
+}
+
+export async function failHydrate(index: number): Promise<void> {
+  await waitFor(() => {
+    expect(hydrates.length).toBeGreaterThan(index);
+  });
+  act(() => {
+    hydrates[index]?.reject(
+      new HostRpcError({
+        code: "CHAT_EVICTED_UNREACHABLE",
+        message: "The host could not reach the chat's cloud copy.",
+        requestId: `req-hydrate-${String(index + 1)}`,
+        method: "epic.hydrateChat",
+        fatalDetails: null,
+      }),
+    );
+  });
+}
+
+/** Retained-draft notices on screen: a message the composer could not take back. */
+export function retainedToasts() {
+  return toast
+    .getToasts()
+    .filter(
+      (entry) =>
+        "duration" in entry && entry.duration === Number.POSITIVE_INFINITY,
+    );
 }
 
 /**
@@ -723,7 +1084,7 @@ export function rowsWithText(text: string): HTMLElement[] {
 }
 
 export function imageRootHeld(): boolean {
-  return composerContentImageRootHashes().includes(HASH);
+  return heldComposerContents().flatMap(blobHashesFromContent).includes(HASH);
 }
 
 export function textInContent(content: JsonContent): string {
@@ -767,6 +1128,9 @@ export function resetEvictedSendFixture(): void {
   cloudChatListTestState.data = undefined;
   cloudChatListTestState.requestCount = 0;
   hostDirectoryTestState.teamSandboxForCurrentChat = false;
+  hostDirectoryTestState.runningSandbox = null;
+  hostDirectoryTestState.listAnswers = false;
+  useListedSandboxStatesStore.setState({ byHostId: null });
   useComposerDraftStore.setState({ drafts: {} });
   useComposerRunSettingsStore.getState().resetForTests();
   useComposerHarnessMemoryStore.getState().resetForTests();
@@ -781,8 +1145,10 @@ export function resetEvictedSendFixture(): void {
   // The image's bytes are already on the chat's host, so its hash goes bare.
   setHostHeldImageHashes(CHAT_ARTIFACT.id, null, [HASH]);
   resetEvictedTilePaneVisible();
+  layoutPhaseProbe.current = null;
   streams.length = 0;
   snapshotMessages.length = 0;
+  hostChatSettings.current = SETTINGS;
   hydrates.length = 0;
   installChatStreams();
   epicHarness.install(SEED, "editor");
@@ -800,4 +1166,176 @@ export function teardownEvictedSendFixture(): void {
   resetFocusedComposerControlsForTests();
   setHostHeldImageHashes(CHAT_ARTIFACT.id, null, []);
   hydrateBoundary.client = null;
+}
+
+export interface HostCase {
+  readonly host: string;
+  readonly sandbox: RunningSandbox | null;
+  readonly source: ChatSourceFixture;
+}
+
+export const COMPUTER: HostCase = {
+  host: "computer",
+  sandbox: null,
+  source: TEAM_CREATOR_CHAT_SOURCE,
+};
+export const PERSONAL_SANDBOX: HostCase = {
+  host: "personal sandbox",
+  sandbox: "personal",
+  source: {
+    ownerUserId: SAVED_CREATOR_USER_ID,
+    starterUserId: SAVED_CREATOR_USER_ID,
+  },
+};
+export const TEAM_SANDBOX: HostCase = {
+  host: "team's sandbox",
+  sandbox: "team",
+  source: TEAM_CREATOR_CHAT_SOURCE,
+};
+export const SANDBOXES: readonly HostCase[] = [PERSONAL_SANDBOX, TEAM_SANDBOX];
+export const HOSTS: readonly HostCase[] = [COMPUTER, ...SANDBOXES];
+
+export function runsOn({ sandbox }: HostCase): void {
+  hostDirectoryTestState.runningSandbox = sandbox;
+  hostDirectoryTestState.teamSandboxForCurrentChat = sandbox === "team";
+}
+
+/** The app's list of sandboxes has the one it saw waking. */
+export function justWoke(): void {
+  hostDirectoryTestState.teamSandboxForCurrentChat = true;
+  useWokenSandboxStore.setState({
+    byHostId: { [HOST_ID]: { awakeAt: Date.now(), reached: true } },
+  });
+  onTestFinished(() => {
+    useWokenSandboxStore.setState({ byHostId: {} });
+  });
+}
+
+export const HOST_ONLY_TEXT = "Only the host has this";
+/** A message in the host's copy of the chat and not in the cloud's. */
+export const HOST_ONLY_MESSAGE: SnapshotMessage = {
+  role: "user",
+  messageId: "message-host-only",
+  sender: { type: "user", userId: SAVED_CREATOR_USER_ID },
+  message: {
+    kind: "user",
+    content: textOnlyDraftOf(HOST_ONLY_TEXT),
+    browserAnnotations: [],
+  },
+  timestamp: 2,
+  sessionAnchor: null,
+};
+
+/**
+ * A message held over the copy, and the host's session for it just opened:
+ * the host has brought the chat's records back and has sent no snapshot.
+ */
+export async function holdUntilTheHostsSessionOpens(
+  hostCase: HostCase,
+  mount: typeof mountOnThePoolUnanswered,
+): Promise<Mounted> {
+  runsOn(hostCase);
+  const mounted = await mount(POOL_VIEWER_ACCESS, hostCase.source);
+  putInComposer(FIRST_TEXT);
+  clickSend();
+  await waitFor(() => {
+    expect(pendingRows()).toHaveLength(1);
+  });
+  await answerHydrate(0);
+  await waitFor(() => {
+    expect(streams).toHaveLength(2);
+  });
+  return mounted;
+}
+
+const SEND_FAILED = "Couldn't send this message.";
+
+/** The message is back in the draft, said once, and never went out. */
+export async function expectHandedBack(): Promise<void> {
+  await waitFor(() => {
+    expect(pendingRows()).toHaveLength(0);
+    expect(toast.getToasts().length).toBeGreaterThan(0);
+  });
+  await settleLegendList();
+  expect(
+    toast.getToasts().map((shown) => ("title" in shown ? shown.title : null)),
+  ).toEqual([SEND_FAILED]);
+  expect(
+    useComposerDraftStore.getState().drafts[chatDraftKey(CHAT_ADDRESS)]
+      ?.content,
+  ).toEqual(draftOf(FIRST_TEXT));
+  expect(streams.flatMap(sendFramesOf)).toEqual([]);
+}
+
+export function expectOpenBox(): void {
+  expect(screen.getAllByTestId("composer-editor")).toHaveLength(1);
+  expect(screen.getByRole("button", { name: "Send" })).not.toBeNull();
+}
+
+/** The host refuses the chat, and the cloud's copy of it is on screen. */
+export async function mountRefused(
+  source: ChatSourceFixture,
+  ownComputer: string | null,
+): Promise<void> {
+  await mountAskingItsHost(source, ownComputer);
+  refuseForNow(streams[0], "CHAT_OPEN_FAILED");
+  await waitFor(() => expect(streams).toHaveLength(2));
+  openStream(
+    streams[1],
+    { ...POOL_VIEWER_ACCESS, ownerUserId: source.ownerUserId },
+    undefined,
+    source.ownerUserId,
+  );
+  await settleLegendList();
+  expect(screen.getByText("An earlier message")).not.toBeNull();
+}
+
+/** The person writes FIRST_TEXT and presses Send. */
+export async function sendFirstText(): Promise<void> {
+  putInComposer(FIRST_TEXT);
+  await settleLegendList();
+  clickSend();
+}
+
+/** One message waits for the host: not sent, not given back. */
+export async function expectMessageHeld(): Promise<void> {
+  await settleLegendList();
+  expect(pendingRows()).toHaveLength(1);
+  expect(composerDraftIsEmpty(CHAT_ADDRESS)).toBe(true);
+  expect(toast.getToasts()).toHaveLength(0);
+  expect(streams.flatMap(sendFramesOf)).toEqual([]);
+}
+
+/** The host refuses the chat, and drops its records after. */
+async function refusedThenDropped(source: ChatSourceFixture): Promise<void> {
+  await mountRefused(source, null);
+  refuseForNow(streams[0], "CHAT_EVICTED_UNREACHABLE");
+  await listSaysDropped(true);
+  await sendFirstText();
+}
+
+/** The message waits for the host, which refuses the chat meanwhile. */
+async function refusedWhileAsked(source: ChatSourceFixture): Promise<void> {
+  await mountTaggedOnThePool(POOL_VIEWER_ACCESS, source);
+  await sendFirstText();
+  await listSaysDropped(false);
+  await waitFor(() => expect(streams).toHaveLength(2));
+  refuseForNow(streams[1], "CHAT_EVICTED_UNREACHABLE");
+}
+
+/** Every host, refusing the chat before the send and before the hydrate. */
+export const REFUSALS_BEFORE_A_NEW_ATTEMPT = HOSTS.flatMap((hostCase) => [
+  { ...hostCase, order: "before the send", refuse: refusedThenDropped },
+  { ...hostCase, order: "before the hydrate", refuse: refusedWhileAsked },
+]);
+
+/** The host has the chat again, and the message waits for the new attempt. */
+export async function holdForANewAttempt(
+  hostCase: (typeof REFUSALS_BEFORE_A_NEW_ATTEMPT)[number],
+): Promise<void> {
+  runsOn(hostCase);
+  await hostCase.refuse(hostCase.source);
+  await answerHydrate(0);
+  await waitFor(() => expect(streams).toHaveLength(3));
+  await expectMessageHeld();
 }

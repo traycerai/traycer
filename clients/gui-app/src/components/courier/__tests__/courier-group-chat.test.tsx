@@ -41,6 +41,7 @@ import {
   clearCourierReply,
 } from "@/stores/courier/courier-reply-store";
 import type { ChatMessage } from "@/stores/composer/chat-store";
+import { supplyWithNoComputer } from "@/lib/composer/__tests__/supply-files-fixtures";
 
 // The message actions' hook reads the tab's host client, which these chats do
 // not have.
@@ -246,6 +247,8 @@ function realMessageActions() {
     dispatchUi: () => undefined,
     activeInlineEdit: null,
     canModifyMessages: true,
+    sendWaits: false,
+    sendWaitsRefusal: () => null,
     canAct: true,
     messageDelivery: null,
     setupCardShown: false,
@@ -260,7 +263,7 @@ function realMessageActions() {
     currentEpicId: "epic-1",
     node: { id: BOT, instanceId: "tile-1", name: "Chat" },
     chatTitle: null,
-    chatParentId: null,
+    forkParent: { kind: "known", parentId: null },
     messages: TRANSCRIPT,
     events: [],
     transcriptWindow: null,
@@ -279,6 +282,7 @@ function realMessageActions() {
     revertOnEditRevertArtifacts: true,
     messageInput: true,
     queuedCount: 0,
+    supplyFiles: supplyWithNoComputer,
     getDraftBlobBridgeSupported: () => false,
   };
   return renderHook(() => useChatMessageActions(input), { wrapper }).result

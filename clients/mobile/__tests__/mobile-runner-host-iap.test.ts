@@ -202,10 +202,12 @@ function host(options: {
     linkCodeScanner: null,
     deviceDescriber: null,
     linkLoginDeepLinks: null,
+    connectorReturns: null,
     fileSave: null,
     canCopyImages: true,
     systemBack: null,
     statusBarTap: null,
+    haptics: null,
     deviceDictation: null,
     appBadge: null,
     hostPageView: null,
@@ -337,6 +339,15 @@ const SERVER_CALLS: ReadonlyArray<{
     name: "rebuildSandboxSetup",
     call: (h) =>
       h.rebuildSandboxSetup(BEARER, ID, {
+        os: "linux",
+        turnOnCount: 1,
+        approvalNumber: 1,
+      }),
+  },
+  {
+    name: "cancelSandboxSetupBuild",
+    call: (h) =>
+      h.cancelSandboxSetupBuild(BEARER, ID, {
         os: "linux",
         turnOnCount: 1,
         approvalNumber: 1,

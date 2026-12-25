@@ -1,3 +1,4 @@
+import { invalidateEnvironmentReads } from "@/hooks/environment/use-environment-cloud";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   act,
@@ -1084,6 +1085,7 @@ describe("<StoragePolicySection />", () => {
     expect(
       within(groupOf(SNAPSHOT_GROUP)).getByTestId("storage-policy-saving"),
     ).toBeTruthy();
+    expect(readCalls).toBe(1);
 
     await act(async () => {
       await vi.advanceTimersByTimeAsync(READ_BOUND_MS - 1);
@@ -1098,12 +1100,10 @@ describe("<StoragePolicySection />", () => {
     expect(snapshotsSelect().hasAttribute("disabled")).toBe(false);
     expect(screen.queryByTestId("storage-policy-saving")).toBeNull();
     expect(readCalls).toBe(2);
-    expect(invalidateReads).toHaveBeenCalledTimes(2);
-    const [saveInvalidation, expiryInvalidation] = invalidateReads.mock.calls;
-    expect(saveInvalidation[1]).toBe(PERSONAL_ENV);
-    expect(saveInvalidation[2]).toEqual(["environment.configuration.items"]);
-    expect(expiryInvalidation[1]).toBe(saveInvalidation[1]);
-    expect(expiryInvalidation[2]).toEqual(saveInvalidation[2]);
+    expect(invalidateReads).toHaveBeenCalledTimes(1);
+    const [[, expiredEnvironment, expiredReads]] = invalidateReads.mock.calls;
+    expect(expiredEnvironment).toBe(PERSONAL_ENV);
+    expect(expiredReads).toEqual(["environment.configuration.items"]);
   });
 
   it("keeps a newer hold on the other item when an older hold expires, and ends it at its own bound", async () => {
@@ -1502,22 +1502,13 @@ describe("<StoragePolicySection />", () => {
 
     await settled();
     const control = await chatsSwitch();
-    const listQuery = harness?.queryClient
-      .getQueryCache()
-      .getAll()
-      .find((query) => query.queryKey.includes("environment.list"));
-    if (harness === null || listQuery === undefined)
-      throw new Error("environment list was not read");
-
+    if (harness === null) throw new Error("Missing storage policy harness");
+    const { queryClient } = harness;
     host.environmentListFails = true;
     await act(async () => {
-      await harness?.queryClient.invalidateQueries({
-        queryKey: listQuery.queryKey,
-      });
+      await invalidateEnvironmentReads(queryClient, ["environment.list"]);
     });
-
-    await waitFor(() => expect(listQuery.state.status).toBe("error"));
-    expect(control.hasAttribute("disabled")).toBe(true);
+    await waitFor(() => expect(control.hasAttribute("disabled")).toBe(true));
     expect(idleTasksSelect().hasAttribute("disabled")).toBe(true);
     expect(archivedChatsSelect().hasAttribute("disabled")).toBe(true);
   });

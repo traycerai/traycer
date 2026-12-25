@@ -28,6 +28,11 @@ import {
   recordNegotiatedHostManifest,
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import {
+  HostRpcError,
+  type ResponseOfMethod,
+} from "@traycer-clients/shared/host-transport/host-messenger";
+import type { HostRpcRegistry } from "@/lib/host";
 import type { IRunnerHost } from "@traycer-clients/shared/platform/runner-host";
 import type { ConnectionManifest } from "@traycer/protocol/framework/index";
 import { hostRpcRegistry } from "@traycer/protocol/host/index";
@@ -65,7 +70,6 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope-store";
-import { useSkillsPickStore } from "@/stores/settings/skills-pick-store";
 
 /**
  * Invariant of the read report: a null- or pool-bound computer-only read
@@ -223,6 +227,24 @@ export function answerHostList(
   answer: () => Array<typeof STUDIO_HOST | typeof LAPTOP_HOST>,
 ): void {
   hostListAnswer = answer;
+}
+
+type UpdateInstallAnswer = ResponseOfMethod<
+  HostRpcRegistry,
+  "host.update.install"
+>;
+
+let updateInstallAnswer: (() => Promise<UpdateInstallAnswer>) | null = null;
+
+/**
+ * Answers `host.update.install` on every host for this case. Without it the
+ * method has no handler, as the mock answers any unregistered method. Reset
+ * with each case.
+ */
+export function answerUpdateInstall(
+  answer: () => Promise<UpdateInstallAnswer>,
+): void {
+  updateInstallAnswer = answer;
 }
 
 let personalEnvironmentListed = true;
@@ -563,9 +585,14 @@ export function sectionsForShell(
 
 /** Registers the cloud-served window and the two computers around each case. */
 export function registerSweepHarness(shell: WindowShell): void {
-  beforeAll(() => {
+  // Loading Settings' module graph is the slow part of the first render (seven
+  // seconds on a busy machine, against a test's twenty). It gets its own bound
+  // here so no case's time includes it: a case that timed out inside the load
+  // left its act open and every later render in the worker drew an empty body.
+  beforeAll(async () => {
     settleProcessHostRpcTierPlan(poolEntry);
-  });
+    await import("@/components/settings/settings-modal-content");
+  }, 120_000);
   beforeEach(() => {
     // A read's answer reaches its readers inside the act round that sees the read finish.
     notifyManager.setScheduler((notify) => notify());
@@ -574,6 +601,7 @@ export function registerSweepHarness(shell: WindowShell): void {
     expectedNullBoundReads = [];
     teamListed = false;
     hostListAnswer = null;
+    updateInstallAnswer = null;
     personalEnvironmentListed = true;
     harness = mountTeamPageOnPoolBuild(poolSource("owner"), {
       "environment.list": () => ({
@@ -701,6 +729,7 @@ export function registerSweepHarness(shell: WindowShell): void {
       "worktree.getAutoCleanupPolicy": () => ({
         enabled: true,
         inactivityDays: 14,
+        scope: "proven",
         revision: 1,
         updatedAt: null,
         updatedByUserId: null,
@@ -714,9 +743,27 @@ export function registerSweepHarness(shell: WindowShell): void {
         nextCursor: null,
       }),
       "environment.host.list": () => ({ hosts: listedHosts() }),
+      "host.update.install": () => {
+        if (updateInstallAnswer === null) {
+          throw new HostRpcError({
+            code: "RPC_ERROR",
+            message:
+              "No mock handler registered for method 'host.update.install'",
+            requestId: "sweep-update-install",
+            method: "host.update.install",
+            fatalDetails: null,
+          });
+        }
+        return updateInstallAnswer();
+      },
     });
     harness.auth.listSandboxes = () =>
       Promise.resolve({ kind: "ok", response: { sandboxes: [] } });
+    // Nobody invited the signed-in person: the Environments page reads
+    // invitations from authn, and an unserved read draws its teams-failed
+    // notice, which is not what these windows are about.
+    harness.auth.listEnvironmentInvitations = () =>
+      Promise.resolve({ invitations: [] });
     recordStudioManifest();
     serveFromCloud();
   });
@@ -731,7 +778,6 @@ export function registerSweepHarness(shell: WindowShell): void {
       pick: null,
       defaultPick: PERSONAL_PICK,
     });
-    useSkillsPickStore.setState({ pick: null });
     restorePhoneViewport();
     setMobileApp(false);
     setPhoneLayoutOnly(false);
@@ -755,7 +801,7 @@ export function describeSweep(
       (only === null || only.includes(section.id)),
   );
   const groupOf = new Map(SETTINGS_SECTIONS.map((s) => [s.id, s.group]));
-  const scoped = groups.includes("personal") || groups.includes("host");
+  const scoped = groups.includes("personal");
 
   registerSweepHarness(shell);
 
@@ -764,12 +810,7 @@ export function describeSweep(
       if (scenario.kind !== "window" && !scoped) continue;
       for (const section of sections) {
         const group = groupOf.get(section.id);
-        if (
-          scenario.kind !== "window" &&
-          group !== "personal" &&
-          group !== "host"
-        )
-          continue;
+        if (scenario.kind !== "window" && group !== "personal") continue;
         it(`${section.id} with ${scenario.name} sends no computer-only method to Traycer cloud`, async () => {
           applyScenario(scenario);
           expectNullBoundReads(section.id);
@@ -794,15 +835,18 @@ export function describeSweep(
           if (scenario.kind === "window") {
             expect(errorLines(text), readSummary().join("\n")).toEqual([]);
           }
-          // A computer's own section (the Host group) held on an unreachable
-          // computer keeps its place - the gate's notice, the page's own
-          // "can't reach" line or "Connect a computer" - and never draws an
-          // error line.
+          // A Host page on an unreachable computer keeps its place and never
+          // draws an error line. A Local pick keeps the gate notice, the
+          // page's own "can't reach" line, or "Connect a computer". A
+          // Personal pick with more than one computer keeps the Hosts list.
           if (scenario.kind !== "window" && !scenario.reachable) {
-            if (group === "host") {
+            if (section.id === "host") {
               expect(text).not.toMatch(ERROR_LINE);
               const inPlace =
                 view.container.querySelector(IN_PLACE_STATE) !== null ||
+                view.container.querySelector(
+                  '[data-testid="hosts-list-pane"]',
+                ) !== null ||
                 CANT_REACH.test(text) ||
                 screen.queryByRole("button", { name: "Connect a computer" }) !==
                   null;

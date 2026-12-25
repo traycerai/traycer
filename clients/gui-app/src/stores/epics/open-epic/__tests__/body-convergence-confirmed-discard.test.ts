@@ -241,7 +241,6 @@ describe("OpenEpicSessionRegistry body convergence discard", () => {
       registry.replaceMounted(EPIC_ID, outgoing.handle, live.handle, {
         hostStamp: "host-stamp",
         ownerIdentityKey: "owner-key",
-        editsTransferredToReplacement: false,
       }),
     ).toBe(true);
     expect(registry.retainedCountForTests(EPIC_ID)).toBeGreaterThan(0);

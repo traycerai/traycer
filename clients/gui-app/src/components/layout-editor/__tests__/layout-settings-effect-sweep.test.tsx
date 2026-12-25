@@ -30,7 +30,7 @@ import {
 import type { FineTuneRowFacts } from "@/components/layout-editor/inspector/rows/fine-tune-row";
 import { LAYOUT_REGIONS } from "@/components/layout-editor/regions/layout-regions";
 import type { AnyGrammarRow } from "@/components/layout-editor/regions/region-facts";
-import { LAYOUT } from "@/components/settings/panels/layout-settings.definitions";
+import { LAYOUT_MEMBERS } from "@/components/settings/panels/layout-settings.definitions";
 import {
   asBarRegionId,
   DEFAULT_ARRANGEMENT,
@@ -74,7 +74,7 @@ import { useSettingsStore } from "@/stores/settings/settings-store";
  *   setting the store refused cannot pass as "changed the app".
  * - The plan is built from the registries the page draws from and held to the
  *   real page: a census of the controls a person can operate on the mounted
- *   Settings > Layout panel must be exactly the controls the plan stands for.
+ *   Layout tab of Settings must be exactly the controls the plan stands for.
  * - Silence is allowed only as typed data with a reason, and checked both ways.
  */
 
@@ -161,11 +161,6 @@ const EXPECTED_SILENT: ReadonlyArray<SilentExemption> = [
         "rail-structure:unstack:railSimulators",
       ].includes(entry.id),
     why: "Mobile simulators draws where a machine can run one or the task holds one, and neither window has either, so the shipped Browsers stack already draws as Browsers alone; removing it or unstacking either member changes nothing on screen",
-  },
-  {
-    id: "side-tab-view-tabs-only",
-    matches: (entry) => entry.id === "surface-row:sideStripView:layered",
-    why: "the expanded task list draws neither view; only the collapsed rail and the phone layout's strip draw the Activity view's sections, and both windows here are the expanded list at a desktop width",
   },
 ];
 
@@ -498,10 +493,10 @@ function heading(why: string): Heading {
   return { kind: "heading", why };
 }
 
-type LayoutDefinitionKey = keyof typeof LAYOUT.definitions;
+type LayoutDefinitionKey = keyof typeof LAYOUT_MEMBERS;
 
 /**
- * Every row and card of the Layout page's own definitions: swept, a heading
+ * Every row and card of the Layout tab's own definitions: swept, a heading
  * (a card's name, whose rows are the settings and are swept as themselves), or
  * not swept with the reason. A `Record`, so a definition added to the page is a
  * compile error here until someone decides which of the three it is; the
@@ -518,11 +513,11 @@ const DEFINITION_SWEEP: Record<
   presets: SWEPT,
   topBar: heading("the Task tabs card; its rows are swept as themselves"),
   tabStripPlacement: SWEPT,
-  sideStripView: SWEPT,
   taskTabLayout: SWEPT,
   sidebar: heading("the Sidebar card; its rows are swept as themselves"),
   sidebarSide: SWEPT,
   sidebarStartCollapsed: SWEPT,
+  taskTitleActions: SWEPT,
   resourceReadings: SWEPT,
   chat: heading("the Chat card; its rows are swept as themselves"),
   readingWidth: SWEPT,
@@ -571,7 +566,7 @@ const ARRANGEMENT_SWEEP: Record<keyof LayoutArrangement, Sweep | NotSwept> = {
   tabStripPlacement: SWEPT,
   sidebarSide: SWEPT,
   sidebarStartCollapsed: SWEPT,
-  sideStripView: SWEPT,
+  taskTitleActions: SWEPT,
   taskTabLayout: SWEPT,
   readingWidth: SWEPT,
   wideReadingWidthPx: SWEPT,
@@ -623,12 +618,6 @@ const NOT_SWEPT_REGION_CONTROLS: ReadonlyArray<{
     why: "Bots always stays shown, so its Hidden is disabled and no write reaches it; its other options are what it already is",
   },
 ];
-
-/** Controls on the real page the plan has no entry for, each with the reason. */
-const NOT_SWEPT_PAGE_CONTROLS: ReadonlyArray<{
-  readonly matches: (key: string) => boolean;
-  readonly why: string;
-}> = [];
 
 function coveredIdentities(
   plan: ReadonlyArray<SweepEntry>,
@@ -686,8 +675,8 @@ function registryIdentities(): ReadonlyArray<string> {
 const NON_REGION_COVERS: ReadonlyArray<string> = ["rail:divider", "rail:stack"];
 
 function definitionKeys(): ReadonlyArray<LayoutDefinitionKey> {
-  return Object.keys(LAYOUT.definitions).filter(
-    (key): key is LayoutDefinitionKey => key in LAYOUT.definitions,
+  return Object.keys(LAYOUT_MEMBERS).filter(
+    (key): key is LayoutDefinitionKey => key in LAYOUT_MEMBERS,
   );
 }
 
@@ -742,7 +731,7 @@ const RAIL_VERBS =
 const EYE_VERBS = /^(Hide|Show) (?!all providers|other providers)/;
 
 /**
- * Every control a person can operate on the mounted Settings > Layout page,
+ * Every control a person can operate on the mounted Layout tab of Customization,
  * named as the plan names them: the driver's own inventory - each unchecked
  * option of each radio group, each switch, each checkbox, and the first movable
  * row of each ordered list moved down one and the second moved up one - plus
@@ -986,7 +975,7 @@ describe("the plan is held to the registries and to the real page", () => {
     for (const key of definitionKeys()) {
       const answer = DEFINITION_SWEEP[key];
       const isCovered = covered.has(`definition:${key}`);
-      const kind = LAYOUT.definitions[key].kind;
+      const kind = LAYOUT_MEMBERS[key].kind;
       if (answer.kind === "swept" && !isCovered)
         wrong.push(`${key}: swept, but no entry covers it`);
       if (answer.kind !== "swept" && isCovered)
@@ -1071,8 +1060,6 @@ describe("the plan is held to the registries and to the real page", () => {
       for (const [key, control] of page) {
         if (!control.live || stoodFor.has(key)) continue;
         if (state !== "" && startingValues.has(key)) continue;
-        if (NOT_SWEPT_PAGE_CONTROLS.some((entry) => entry.matches(key)))
-          continue;
         unswept.push(key);
       }
     }

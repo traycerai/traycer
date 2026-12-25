@@ -25,6 +25,13 @@ const DEVICE_METRICS = {
   deviceScaleFactor: 2,
   mobile: true,
 } as const;
+const PHONE_DENSITY = {
+  width: 390,
+  height: 844,
+  deviceScaleFactor: 2.5,
+  scale: 2.5,
+  boxScale: 2.5,
+} as const;
 
 async function recordRootFrame(
   harness: BrowserDebugSessionHarness,
@@ -32,7 +39,11 @@ async function recordRootFrame(
 ): Promise<void> {
   harness.webContents.debugger.responses.set("Page.getFrameTree", {
     frameTree: {
-      frame: { id: rootFrameId, url: "https://example.com" },
+      frame: {
+        id: rootFrameId,
+        url: "https://example.com",
+        loaderId: "loader-0",
+      },
       childFrames: [
         {
           frame: {
@@ -132,6 +143,79 @@ async function recordNestedOopifFrame(
   });
 }
 
+/** Document `document` of the root page, with its one frame. */
+function documentTree(document: number) {
+  return {
+    frameTree: {
+      frame: {
+        id: ROOT_FRAME_ID,
+        url: `https://example.com/${document}`,
+        loaderId: `loader-${document}`,
+      },
+      childFrames: [
+        {
+          frame: {
+            id: `frame-${document + 1}`,
+            parentId: ROOT_FRAME_ID,
+            url: `https://example.com/${document}/frame`,
+          },
+        },
+      ],
+    },
+  };
+}
+
+function documentFrames(document: number) {
+  return [
+    {
+      frameId: ROOT_FRAME_ID,
+      parentFrameId: null,
+      url: `https://example.com/${document}`,
+    },
+    {
+      frameId: `frame-${document + 1}`,
+      parentFrameId: ROOT_FRAME_ID,
+      url: `https://example.com/${document}/frame`,
+    },
+  ];
+}
+
+function navigateRoot(browserDebugger: FakeDebugger, document: number): void {
+  browserDebugger.emitMessage(
+    "Page.frameNavigated",
+    { frame: documentTree(document).frameTree.frame },
+    undefined,
+  );
+}
+
+/**
+ * The page navigates during each of its first `navigations` root tree reads,
+ * and the reply to such a read is `repliesBehind` documents old.
+ */
+function navigateDuringReads(
+  browserDebugger: FakeDebugger,
+  navigations: number,
+  repliesBehind: number,
+): void {
+  let reads = 0;
+  browserDebugger.onSendCommand = ({ method }) => {
+    if (method !== "Page.getFrameTree") return;
+    reads += 1;
+    const navigates = reads <= navigations;
+    if (navigates) navigateRoot(browserDebugger, reads);
+    browserDebugger.responses.set(
+      "Page.getFrameTree",
+      documentTree(navigates ? reads - repliesBehind : navigations),
+    );
+  };
+}
+
+function frameTreeReads(browserDebugger: FakeDebugger): number {
+  return browserDebugger.commands.filter(
+    ({ method }) => method === "Page.getFrameTree",
+  ).length;
+}
+
 /** Resolves once a device-metrics set reaches the debugger. */
 function metricsSetSent(browserDebugger: FakeDebugger): Promise<void> {
   return new Promise((resolve) => {
@@ -144,6 +228,25 @@ function metricsSetSent(browserDebugger: FakeDebugger): Promise<void> {
 }
 
 describe("BrowserDebugSession curated CDP dispatch", () => {
+  it("resolves a refused gesture command with a failure", async () => {
+    const harness = createHarness();
+    await harness.session.acquire().ready();
+
+    await expect(
+      harness.session.dispatchAround(
+        ROOT_TARGET,
+        { kind: "cdpDropTouchSelectionHandle" },
+        harness.session.inputResetCount(),
+        (send) => send(1),
+        () => "the page changed",
+      ),
+    ).resolves.toEqual({
+      kind: "cdpDropTouchSelectionHandle",
+      ok: false,
+      error: { kind: "cdp_error", message: "the page changed", code: null },
+    });
+  });
+
   it("dispatches curated touch input through the leased debugger session", async () => {
     const harness = createHarness();
     const lease = harness.session.acquire();
@@ -164,7 +267,7 @@ describe("BrowserDebugSession curated CDP dispatch", () => {
         method: "Input.dispatchTouchEvent",
         params: {
           type: "touchStart",
-          touchPoints: [{ x: 12, y: 24, id: 7 }],
+          touchPoints: [{ x: 12, y: 24, id: 0 }],
         },
       }),
     );
@@ -249,7 +352,7 @@ describe("BrowserDebugSession curated CDP dispatch", () => {
       async (send) => {
         entered();
         await gate;
-        return send();
+        return send(1);
       },
       () => null,
     );
@@ -309,7 +412,7 @@ describe("BrowserDebugSession curated CDP dispatch", () => {
       async (send) => {
         entered();
         await gate;
-        return send();
+        return send(1);
       },
       () => refusal,
     );
@@ -349,7 +452,7 @@ describe("BrowserDebugSession curated CDP dispatch", () => {
       async (send) => {
         entered();
         await gate;
-        return send();
+        return send(1);
       },
       () => null,
     );
@@ -749,6 +852,445 @@ describe("BrowserDebugSession curated CDP dispatch", () => {
         ),
     ).toBe(true);
     lease.release();
+  });
+
+  it("fails the enable when replaying the phone density is refused", async () => {
+    const harness = createHarness();
+    const browserDebugger = harness.webContents.debugger;
+    await harness.session.setViewportDensityOverride(PHONE_DENSITY);
+    browserDebugger.failures.set(
+      "Emulation.setDeviceMetricsOverride",
+      new Error("Density replay failed"),
+    );
+
+    const lease = harness.session.acquire();
+
+    await expect(lease.ready()).rejects.toThrow("Density replay failed");
+    expect(harness.session.isReady()).toBe(false);
+    lease.release();
+  });
+
+  interface FittedPage {
+    readonly contentWidth: number;
+    /** Its viewport tag's `content`, or null when it has no tag. */
+    readonly tag: string | null;
+    scale: number;
+  }
+
+  /**
+   * A tab held only by a bare lease, over a page that answers as Chromium was
+   * measured to: a size fits a page that isn't zoomed in to the view, setting
+   * the scale sets it, and resetting it changes nothing.
+   */
+  async function tabShowing(page: FittedPage) {
+    const harness = createHarness();
+    const browserDebugger = harness.webContents.debugger;
+    const lease = harness.session.acquireBare();
+    await lease.ready();
+    browserDebugger.onSendCommand = ({ method, params }) => {
+      if (browserDebugger.failures.has(method)) return;
+      if (method === "Emulation.setDeviceMetricsOverride" && page.scale <= 1)
+        page.scale = Math.min(
+          page.scale,
+          Number(params["width"]) / page.contentWidth,
+        );
+      if (method === "Emulation.setPageScaleFactor")
+        page.scale = Number(params["pageScaleFactor"]);
+      if (method === "Page.getLayoutMetrics")
+        browserDebugger.responses.set(method, {
+          cssVisualViewport: { scale: page.scale },
+        });
+      if (method === "Runtime.evaluate") {
+        // Runs what the app sends, so its pattern reads the tag.
+        const run = new Function("document", `return ${params["expression"]}`);
+        const tags = page.tag === null ? [] : [{ content: page.tag }];
+        browserDebugger.responses.set(method, {
+          result: { value: run({ querySelectorAll: () => tags }) },
+        });
+      }
+    };
+    const hold = (width: number, height: number): Promise<void> =>
+      harness.session.setViewportDensityOverride({
+        ...PHONE_DENSITY,
+        width,
+        height,
+      });
+    return { harness, browserDebugger, hold };
+  }
+
+  const PHONE_TAG = "width=device-width,initial-scale=1";
+
+  /** 440 px of content on a page made for phones. */
+  const widePage = (): FittedPage => ({
+    contentWidth: 440,
+    tag: PHONE_TAG,
+    scale: 1,
+  });
+
+  it.each([
+    { page: "440 px of content", content: 440, tag: PHONE_TAG, scale: 1 },
+    { page: "a 900 px table", content: 900, tag: PHONE_TAG, scale: 1 },
+    {
+      page: "no initial scale",
+      content: 440,
+      tag: "width=device-width",
+      scale: 402 / 440,
+    },
+    { page: "no phone tag", content: 980, tag: null, scale: 402 / 980 },
+    {
+      page: "its own scale of 0.8",
+      content: 600,
+      tag: "initial-scale = 0.8",
+      scale: 0.8,
+    },
+  ])(
+    "shows a page with $page at the scale it loads with on the phone",
+    async ({ content, tag, scale }) => {
+      const page = { contentWidth: content, tag, scale: 1 };
+      const tab = await tabShowing(page);
+
+      await tab.hold(402, 874);
+
+      expect(page.scale).toBeCloseTo(scale);
+    },
+  );
+
+  it("keeps the person's zoom when the phone turns or gets lower", async () => {
+    const page = widePage();
+    const tab = await tabShowing(page);
+    await tab.hold(402, 874);
+    page.scale = 2;
+
+    await tab.hold(874, 402);
+    await tab.hold(874, 300);
+
+    expect(page.scale).toBe(2);
+  });
+
+  it("keeps a page the person zoomed in before the takeover at its scale", async () => {
+    const page = { ...widePage(), scale: 2 };
+    const tab = await tabShowing(page);
+
+    await tab.hold(402, 874);
+
+    expect(page.scale).toBe(2);
+  });
+
+  it.each([
+    {
+      when: "the page's scale can't be read",
+      arrange: (browserDebugger: FakeDebugger) => {
+        browserDebugger.failures.set(
+          "Page.getLayoutMetrics",
+          new Error("No metrics"),
+        );
+      },
+      meanwhile: () => undefined,
+    },
+    {
+      when: "the tag can't be read",
+      arrange: (browserDebugger: FakeDebugger) => {
+        browserDebugger.failures.set("Runtime.evaluate", new Error("No tag"));
+      },
+      meanwhile: () => undefined,
+    },
+    {
+      when: "setting the scale is refused",
+      arrange: (browserDebugger: FakeDebugger) => {
+        browserDebugger.failures.set(
+          "Emulation.setPageScaleFactor",
+          new Error("Refused"),
+        );
+      },
+      meanwhile: () => undefined,
+    },
+    {
+      when: "the page changes while its scale is read",
+      arrange: (browserDebugger: FakeDebugger) => {
+        browserDebugger.deferResponse("Page.getLayoutMetrics", undefined);
+      },
+      meanwhile: (session: BrowserDebugSessionHarness["session"]) =>
+        session.notifyDocumentCommitted(),
+    },
+  ])(
+    "completes a phone's takeover when $when",
+    async ({ arrange, meanwhile }) => {
+      const page = widePage();
+      const tab = await tabShowing(page);
+      arrange(tab.browserDebugger);
+
+      const takeover = tab.hold(402, 874);
+      meanwhile(tab.harness.session);
+
+      await expect(takeover).resolves.toBeUndefined();
+      expect(page.scale).toBeCloseTo(402 / 440);
+    },
+  );
+
+  it("leaves the page's scale alone when the phone goes while it is read", async () => {
+    const tab = await tabShowing(widePage());
+    tab.browserDebugger.deferResponse("Page.getLayoutMetrics", undefined);
+    const takeover = tab.hold(402, 874);
+
+    await tab.harness.session.setViewportDensityOverride(null);
+    tab.browserDebugger.resolveResponse("Page.getLayoutMetrics", undefined, {
+      cssVisualViewport: { scale: 402 / 440 },
+    });
+    await takeover;
+
+    expect(
+      tab.browserDebugger.commands.map((command) => command.method),
+    ).not.toContain("Emulation.setPageScaleFactor");
+  });
+
+  it("still undoes the fit when the phone's size changes while its scale is read", async () => {
+    const tab = await tabShowing(widePage());
+    tab.browserDebugger.deferResponse("Page.getLayoutMetrics", undefined);
+    const takeover = tab.hold(402, 874);
+
+    await tab.hold(402, 700);
+    tab.browserDebugger.resolveResponse("Page.getLayoutMetrics", undefined, {
+      cssVisualViewport: { scale: 402 / 440 },
+    });
+    await takeover;
+
+    expect(
+      tab.browserDebugger.commands
+        .filter(({ method }) => method === "Emulation.setPageScaleFactor")
+        .map(({ params }) => params),
+    ).toEqual([{ pageScaleFactor: 1 }]);
+  });
+
+  it("clears a phone density set over another client's attachment", async () => {
+    const harness = createHarness();
+    const browserDebugger = harness.webContents.debugger;
+    browserDebugger.attached = true;
+    await harness.session.setViewportDensityOverride(PHONE_DENSITY);
+    const afterSet = browserDebugger.commands.length;
+
+    await harness.session.setViewportDensityOverride(null);
+
+    expect(browserDebugger.commands.slice(afterSet)).toEqual([
+      {
+        method: "Emulation.clearDeviceMetricsOverride",
+        params: {},
+        sessionId: undefined,
+      },
+    ]);
+  });
+
+  it("puts an agent's metrics back when a phone density clears over another client's attachment", async () => {
+    const harness = createHarness();
+    const browserDebugger = harness.webContents.debugger;
+    const lease = harness.session.acquire();
+    await lease.ready();
+    await harness.session.setViewportDensityOverride(PHONE_DENSITY);
+    await harness.session.dispatch(ROOT_TARGET, DEVICE_METRICS);
+    // Another client takes the debugger before this session enables again.
+    browserDebugger.emitDetach("target closed");
+    browserDebugger.attached = true;
+    const afterTakeover = browserDebugger.commands.length;
+
+    await harness.session.setViewportDensityOverride(null);
+
+    expect(browserDebugger.commands.slice(afterTakeover)).toEqual([
+      {
+        method: "Emulation.setDeviceMetricsOverride",
+        params: {
+          width: 390,
+          height: 844,
+          deviceScaleFactor: 2,
+          mobile: true,
+        },
+        sessionId: undefined,
+      },
+    ]);
+    lease.release();
+  });
+
+  /** A phone density whose clear was refused once, the debugger still attached. */
+  async function refusedDensityClear() {
+    const harness = createHarness();
+    const browserDebugger = harness.webContents.debugger;
+    // Another client's attachment, so no detach of ours takes the override.
+    browserDebugger.attached = true;
+    const lease = harness.session.acquire();
+    await lease.ready();
+    await harness.session.setViewportDensityOverride(PHONE_DENSITY);
+    browserDebugger.failures.set(
+      "Emulation.clearDeviceMetricsOverride",
+      new Error("Clear refused"),
+    );
+    await expect(
+      harness.session.setViewportDensityOverride(null),
+    ).rejects.toThrow("Clear refused");
+    browserDebugger.failures.delete("Emulation.clearDeviceMetricsOverride");
+    const refused = browserDebugger.commands.length;
+    return {
+      session: harness.session,
+      release: () => lease.release(),
+      dispose: () => harness.session.dispose(),
+      clearsSinceRefusal: () =>
+        browserDebugger.commands
+          .slice(refused)
+          .filter(
+            (command) =>
+              command.method === "Emulation.clearDeviceMetricsOverride",
+          ).length,
+    };
+  }
+
+  it.each(["release", "dispose"] as const)(
+    "sends a refused phone density clear again on %s",
+    async (end) => {
+      const refused = await refusedDensityClear();
+
+      refused[end]();
+
+      expect(refused.clearsSinceRefusal()).toBe(1);
+    },
+  );
+
+  it("sends a refused phone density clear again on the next clear, and then owes none", async () => {
+    const refused = await refusedDensityClear();
+
+    await refused.session.setViewportDensityOverride(null);
+    expect(refused.clearsSinceRefusal()).toBe(1);
+
+    refused.release();
+    expect(refused.clearsSinceRefusal()).toBe(1);
+  });
+
+  it("owes no phone density clear when the debugger detached under it", async () => {
+    const harness = createHarness();
+    const browserDebugger = harness.webContents.debugger;
+    browserDebugger.attached = true;
+    await harness.session.setViewportDensityOverride(PHONE_DENSITY);
+    browserDebugger.detachBeforeFailure = true;
+    browserDebugger.failures.set(
+      "Emulation.clearDeviceMetricsOverride",
+      new Error("Target closed"),
+    );
+    await expect(
+      harness.session.setViewportDensityOverride(null),
+    ).rejects.toThrow("Target closed");
+    browserDebugger.failures.delete("Emulation.clearDeviceMetricsOverride");
+
+    browserDebugger.attached = true;
+    const lease = harness.session.acquire();
+    await lease.ready();
+    const beforeRelease = browserDebugger.commands.length;
+    lease.release();
+
+    expect(
+      browserDebugger.commands
+        .slice(beforeRelease)
+        .map((command) => command.method),
+    ).not.toContain("Emulation.clearDeviceMetricsOverride");
+  });
+
+  /**
+   * The last lease goes while another client holds the debugger. Returns once
+   * the clear that release sent has been answered, or with it still pending.
+   */
+  async function densityReleasedOnAnotherClient(
+    answer: "refused" | "cleared" | "pending",
+  ) {
+    const harness = createHarness();
+    const browserDebugger = harness.webContents.debugger;
+    browserDebugger.attached = true;
+    const lease = harness.session.acquire();
+    await lease.ready();
+    await harness.session.setViewportDensityOverride(PHONE_DENSITY);
+    if (answer === "refused") {
+      browserDebugger.failures.set(
+        "Emulation.clearDeviceMetricsOverride",
+        new Error("Clear refused"),
+      );
+    }
+    if (answer === "pending") {
+      browserDebugger.deferResponse(
+        "Emulation.clearDeviceMetricsOverride",
+        undefined,
+      );
+    }
+    const sendCommand = browserDebugger.sendCommand.bind(browserDebugger);
+    let releaseClear: Promise<unknown> | null = null;
+    const spy = vi
+      .spyOn(browserDebugger, "sendCommand")
+      .mockImplementation((method, params, sessionId) => {
+        const sent = sendCommand(method, params, sessionId);
+        if (method === "Emulation.clearDeviceMetricsOverride") {
+          releaseClear = sent;
+        }
+        return sent;
+      });
+    lease.release();
+    spy.mockRestore();
+    browserDebugger.failures.delete("Emulation.clearDeviceMetricsOverride");
+    // Waited on after the session's own handler was attached to it.
+    const answered = () => Promise.allSettled([releaseClear]);
+    if (answer !== "pending") await answered();
+    const released = browserDebugger.commands.length;
+    return {
+      session: harness.session,
+      refusePendingClear: async () => {
+        browserDebugger.rejectResponse(
+          "Emulation.clearDeviceMetricsOverride",
+          undefined,
+          new Error("Clear refused"),
+        );
+        await answered();
+      },
+      clearsSinceRelease: () =>
+        browserDebugger.commands
+          .slice(released)
+          .filter(
+            (command) =>
+              command.method === "Emulation.clearDeviceMetricsOverride",
+          ).length,
+    };
+  }
+
+  it.each(["acquire", "acquireBare"] as const)(
+    "sends a density clear refused at the last release again when the next lease from %s is ready",
+    async (acquire) => {
+      const released = await densityReleasedOnAnotherClient("refused");
+
+      await released.session[acquire]().ready();
+
+      expect(released.clearsSinceRelease()).toBe(1);
+    },
+  );
+
+  it.each(["acquire", "acquireBare"] as const)(
+    "sends no further clear on the next lease from %s when the release cleared the density",
+    async (acquire) => {
+      const released = await densityReleasedOnAnotherClient("cleared");
+
+      await released.session[acquire]().ready();
+
+      expect(released.clearsSinceRelease()).toBe(0);
+    },
+  );
+
+  it("sends a density clear again when it is refused after the next lease is ready", async () => {
+    const released = await densityReleasedOnAnotherClient("pending");
+    await released.session.acquire().ready();
+
+    await released.refusePendingClear();
+
+    expect(released.clearsSinceRelease()).toBe(1);
+  });
+
+  it("sends no further clear when an old one is refused after the next lease set its own density", async () => {
+    const released = await densityReleasedOnAnotherClient("pending");
+    await released.session.acquire().ready();
+    await released.session.setViewportDensityOverride(PHONE_DENSITY);
+
+    await released.refusePendingClear();
+
+    expect(released.clearsSinceRelease()).toBe(0);
   });
 
   it("inherits a same-process frame route without attaching a child target", async () => {
@@ -1680,30 +2222,29 @@ describe("BrowserDebugSession curated CDP dispatch", () => {
     ).resolves.toEqual({ kind: "cdpInsertText", ok: true });
   });
 
-  it("does not commit a frame tree invalidated while Page.getFrameTree is in flight", async () => {
+  it("reads a frame tree again when its reply is of the document the page left during the read", async () => {
     const harness = createHarness();
     const browserDebugger = harness.webContents.debugger;
+    browserDebugger.responses.set("Target.getTargets", { targetInfos: [] });
     await harness.session.acquire().ready();
     await recordRootFrame(harness, ROOT_FRAME_ID);
-    browserDebugger.onSendCommand = ({ method }) => {
-      if (method !== "Page.getFrameTree") return;
-      browserDebugger.emitMessage(
-        "Page.frameNavigated",
-        { frame: { id: "next-root", url: "https://example.com/next" } },
-        undefined,
-      );
-    };
+    const readsBefore = frameTreeReads(browserDebugger);
+    navigateDuringReads(browserDebugger, 1, 1);
 
     await expect(
       harness.session.dispatch(ROOT_TARGET, { kind: "cdpGetFrameTree" }),
-    ).resolves.toMatchObject({
+    ).resolves.toEqual({
       kind: "cdpGetFrameTree",
-      ok: false,
-      error: {
-        kind: "cdp_error",
-        message: "Browser target route changed before command dispatch.",
-      },
+      ok: true,
+      frames: documentFrames(1),
     });
+    expect(frameTreeReads(browserDebugger) - readsBefore).toBe(2);
+    await expect(
+      harness.session.dispatch(frameTarget("frame-2", ROOT_FRAME_ID), {
+        kind: "cdpInsertText",
+        text: "fresh",
+      }),
+    ).resolves.toEqual({ kind: "cdpInsertText", ok: true });
     await expect(
       harness.session.dispatch(frameTarget("frame-1", ROOT_FRAME_ID), {
         kind: "cdpInsertText",
@@ -1718,6 +2259,334 @@ describe("BrowserDebugSession curated CDP dispatch", () => {
           "Cannot resolve frame frame-1: frame is not present in the recorded tree.",
       },
     });
+  });
+
+  it("uses at once a frame tree of the document the page reached during the read", async () => {
+    const harness = createHarness();
+    const browserDebugger = harness.webContents.debugger;
+    await harness.session.acquire().ready();
+    navigateDuringReads(browserDebugger, 1, 0);
+
+    await expect(
+      harness.session.dispatch(ROOT_TARGET, { kind: "cdpGetFrameTree" }),
+    ).resolves.toEqual({
+      kind: "cdpGetFrameTree",
+      ok: true,
+      frames: documentFrames(1),
+    });
+    expect(frameTreeReads(browserDebugger)).toBe(1);
+  });
+
+  it("keeps reading a page that navigates during every read until a reply is of its document", async () => {
+    const harness = createHarness();
+    const browserDebugger = harness.webContents.debugger;
+    await harness.session.acquire().ready();
+    navigateDuringReads(browserDebugger, 12, 1);
+
+    await expect(
+      harness.session.dispatch(ROOT_TARGET, { kind: "cdpGetFrameTree" }),
+    ).resolves.toEqual({
+      kind: "cdpGetFrameTree",
+      ok: true,
+      frames: documentFrames(12),
+    });
+    expect(frameTreeReads(browserDebugger)).toBe(13);
+  });
+
+  it("uses a frame tree during whose read an iframe attached to the same document", async () => {
+    const harness = createHarness();
+    const browserDebugger = harness.webContents.debugger;
+    browserDebugger.responses.set("Target.getTargets", { targetInfos: [] });
+    await harness.session.acquire().ready();
+    navigateRoot(browserDebugger, 1);
+    const tree = documentTree(1);
+    const withIframe = {
+      frameTree: {
+        ...tree.frameTree,
+        childFrames: [
+          ...tree.frameTree.childFrames,
+          {
+            frame: {
+              id: "late-frame",
+              parentId: ROOT_FRAME_ID,
+              url: "https://example.com/late",
+            },
+          },
+        ],
+      },
+    };
+    browserDebugger.onSendCommand = ({ method }) => {
+      if (method !== "Page.getFrameTree") return;
+      browserDebugger.emitMessage(
+        "Page.frameAttached",
+        { frameId: "late-frame", parentFrameId: ROOT_FRAME_ID },
+        undefined,
+      );
+      browserDebugger.responses.set("Page.getFrameTree", withIframe);
+    };
+
+    await expect(
+      harness.session.dispatch(ROOT_TARGET, { kind: "cdpGetFrameTree" }),
+    ).resolves.toMatchObject({ kind: "cdpGetFrameTree", ok: true });
+    expect(frameTreeReads(browserDebugger)).toBe(1);
+    await expect(
+      harness.session.dispatch(frameTarget("late-frame", ROOT_FRAME_ID), {
+        kind: "cdpInsertText",
+        text: "late",
+      }),
+    ).resolves.toEqual({ kind: "cdpInsertText", ok: true });
+  });
+
+  /** A root tree names the frames of its own process: never an embed. */
+  const TREE_WITHOUT_EMBED = {
+    frameTree: {
+      frame: {
+        id: ROOT_FRAME_ID,
+        url: "https://example.com",
+        loaderId: "loader-0",
+      },
+      childFrames: [
+        {
+          frame: {
+            id: "late-frame",
+            parentId: ROOT_FRAME_ID,
+            url: "https://example.com/late",
+          },
+        },
+      ],
+    },
+  };
+
+  /** Reads the root tree, with `duringRead` happening before the reply. */
+  async function readRootTreeWithoutEmbed(
+    harness: BrowserDebugSessionHarness,
+    duringRead: (browserDebugger: FakeDebugger) => void,
+  ): Promise<void> {
+    const browserDebugger = harness.webContents.debugger;
+    browserDebugger.responses.set("Page.getFrameTree", TREE_WITHOUT_EMBED);
+    browserDebugger.onSendCommand = ({ method }) => {
+      if (method !== "Page.getFrameTree") return;
+      duringRead(browserDebugger);
+    };
+    await expect(
+      harness.session.dispatch(ROOT_TARGET, { kind: "cdpGetFrameTree" }),
+    ).resolves.toMatchObject({ kind: "cdpGetFrameTree", ok: true });
+    browserDebugger.onSendCommand = null;
+  }
+
+  function sent(browserDebugger: FakeDebugger, method: string): number {
+    return browserDebugger.commands.filter(
+      (command) => command.method === method,
+    ).length;
+  }
+
+  it.each([
+    {
+      name: "an embedded page",
+      record: (_harness: BrowserDebugSessionHarness): Promise<void> =>
+        Promise.resolve(),
+      target: frameTarget("frame-1", ROOT_FRAME_ID),
+    },
+    {
+      name: "a frame inside an embedded page",
+      record: recordNestedOopifFrame,
+      target: frameTarget("frame-2", "frame-1"),
+    },
+  ])(
+    "keeps $name's own session when a frame attaches during a root frame-tree read",
+    async ({ record, target }) => {
+      const harness = createHarness();
+      const browserDebugger = harness.webContents.debugger;
+      await establishOopif(harness);
+      await record(harness);
+
+      await readRootTreeWithoutEmbed(harness, (during) =>
+        during.emitMessage(
+          "Page.frameAttached",
+          { frameId: "late-frame", parentFrameId: ROOT_FRAME_ID },
+          undefined,
+        ),
+      );
+
+      await expect(
+        harness.session.dispatch(target, {
+          kind: "cdpInsertText",
+          text: "after",
+        }),
+      ).resolves.toEqual({ kind: "cdpInsertText", ok: true });
+      expect(browserDebugger.commands).toContainEqual({
+        method: "Input.insertText",
+        params: { text: "after" },
+        sessionId: "child-1",
+      });
+      expect(sent(browserDebugger, "Target.attachToTarget")).toBe(1);
+      expect(sent(browserDebugger, "Target.detachFromTarget")).toBe(0);
+    },
+  );
+
+  it.each([
+    {
+      name: "that is removed during the read",
+      duringRead: (browserDebugger: FakeDebugger): void =>
+        browserDebugger.emitMessage(
+          "Page.frameDetached",
+          { frameId: "frame-1" },
+          undefined,
+        ),
+    },
+    {
+      name: "of a document replaced during the read",
+      duringRead: (browserDebugger: FakeDebugger): void => {
+        navigateRoot(browserDebugger, 1);
+        browserDebugger.responses.set("Page.getFrameTree", documentTree(1));
+      },
+    },
+    {
+      name: "that an undisturbed read does not name",
+      duringRead: (_browserDebugger: FakeDebugger): void => undefined,
+    },
+  ])("drops an embedded page $name", async ({ duringRead }) => {
+    const harness = createHarness();
+    const browserDebugger = harness.webContents.debugger;
+    await establishOopif(harness);
+
+    await readRootTreeWithoutEmbed(harness, duringRead);
+
+    await expect(
+      harness.session.dispatch(frameTarget("frame-1", ROOT_FRAME_ID), {
+        kind: "cdpInsertText",
+        text: "gone",
+      }),
+    ).resolves.toMatchObject({
+      kind: "cdpInsertText",
+      ok: false,
+      error: {
+        kind: "cdp_error",
+        message:
+          "Cannot resolve frame frame-1: frame is not present in the recorded tree.",
+      },
+    });
+    expect(sent(browserDebugger, "Target.detachFromTarget")).toBe(1);
+  });
+
+  it.each([
+    {
+      name: "the debugger detaching",
+      interrupt: (
+        harness: BrowserDebugSessionHarness,
+        _refuse: (reason: string) => void,
+      ) => harness.webContents.debugger.emitDetach("target closed"),
+      error: {
+        kind: "not_attached",
+        message: "Browser target route changed before command dispatch.",
+      },
+    },
+    {
+      name: "a refusal",
+      interrupt: (
+        _harness: BrowserDebugSessionHarness,
+        refuse: (reason: string) => void,
+      ) => refuse("the page changed"),
+      error: { kind: "cdp_error", message: "the page changed" },
+    },
+  ])(
+    "does not read a frame tree again after $name between two reads",
+    async ({ interrupt, error }) => {
+      const harness = createHarness();
+      const browserDebugger = harness.webContents.debugger;
+      await harness.session.acquire().ready();
+      navigateDuringReads(browserDebugger, 1, 1);
+      let attempts = 0;
+      let refusal: string | null = null;
+
+      await expect(
+        harness.session.dispatchAround(
+          ROOT_TARGET,
+          { kind: "cdpGetFrameTree" },
+          harness.session.inputResetCount(),
+          (send) => {
+            attempts += 1;
+            if (attempts === 2) {
+              interrupt(harness, (reason) => {
+                refusal = reason;
+              });
+            }
+            return send(1);
+          },
+          () => refusal,
+        ),
+      ).resolves.toMatchObject({ kind: "cdpGetFrameTree", ok: false, error });
+      expect(attempts).toBe(2);
+      expect(frameTreeReads(browserDebugger)).toBe(1);
+    },
+  );
+
+  it("does not read a frame tree again once the tab's input was reset", async () => {
+    const harness = createHarness();
+    const browserDebugger = harness.webContents.debugger;
+    // Someone else's attachment: a renewal resets input and leaves it in place.
+    browserDebugger.attach("1.3");
+    await harness.session.acquire().ready();
+    navigateDuringReads(browserDebugger, 1, 1);
+    const navigate = browserDebugger.onSendCommand;
+    browserDebugger.onSendCommand = (command) => {
+      navigate?.(command);
+      if (command.method === "Page.getFrameTree") {
+        harness.session.renewAttachment();
+      }
+    };
+
+    await expect(
+      harness.session.dispatchAround(
+        ROOT_TARGET,
+        { kind: "cdpGetFrameTree" },
+        harness.session.inputResetCount(),
+        (send) => send(1),
+        () => null,
+      ),
+    ).resolves.toMatchObject({
+      kind: "cdpGetFrameTree",
+      ok: false,
+      error: {
+        kind: "not_attached",
+        message: "The tab's input was reset before this was sent.",
+      },
+    });
+    expect(frameTreeReads(browserDebugger)).toBe(1);
+  });
+
+  it("fails a child session's frame-tree read whose frames change during it", async () => {
+    const harness = createHarness();
+    const browserDebugger = harness.webContents.debugger;
+    await establishOopif(harness);
+    await recordNestedOopifFrame(harness);
+    const commandsBefore = browserDebugger.commands.length;
+    browserDebugger.onSendCommand = ({ method }) => {
+      if (method !== "Page.getFrameTree") return;
+      browserDebugger.emitMessage(
+        "Page.frameAttached",
+        { frameId: "frame-3", parentFrameId: "frame-1" },
+        "child-1",
+      );
+    };
+
+    await expect(
+      harness.session.dispatch(frameTarget("frame-1", ROOT_FRAME_ID), {
+        kind: "cdpGetFrameTree",
+      }),
+    ).resolves.toMatchObject({
+      kind: "cdpGetFrameTree",
+      ok: false,
+      error: {
+        kind: "cdp_error",
+        message: "Browser target route changed before command dispatch.",
+      },
+    });
+    expect(
+      browserDebugger.commands
+        .slice(commandsBefore)
+        .filter(({ method }) => method === "Page.getFrameTree"),
+    ).toHaveLength(1);
   });
 
   it("rejects a cyclic frame parent graph at the Page.getFrameTree boundary", async () => {
@@ -2194,7 +3063,7 @@ describe("BrowserDebugSession curated CDP dispatch", () => {
         async (send) => {
           entered();
           await gate;
-          return send();
+          return send(1);
         },
         () => refusal,
       );
@@ -2229,7 +3098,7 @@ describe("BrowserDebugSession curated CDP dispatch", () => {
         async (send) => {
           entered();
           await gate;
-          return send();
+          return send(1);
         },
         () => null,
       );
@@ -2245,5 +3114,136 @@ describe("BrowserDebugSession curated CDP dispatch", () => {
       });
       expect(harness.webContents.reloads).toEqual([]);
     });
+  });
+});
+
+describe("BrowserDebugSession's phone density on one attachment", () => {
+  const SET = "Emulation.setDeviceMetricsOverride";
+  const WIDER = { ...PHONE_DENSITY, width: 400 };
+
+  interface PhoneTab {
+    readonly harness: BrowserDebugSessionHarness;
+    readonly browserDebugger: FakeDebugger;
+    readonly ready: () => Promise<void>;
+    /** The width of each phone density sent, in order. */
+    readonly widthsSent: () => unknown[];
+  }
+
+  async function phoneTab(): Promise<PhoneTab> {
+    const harness = createHarness();
+    const browserDebugger = harness.webContents.debugger;
+    const ready = (): Promise<void> => harness.session.acquire().ready();
+    const widthsSent = (): unknown[] =>
+      browserDebugger.commands
+        .filter(
+          (command) =>
+            command.method === SET && command.params["scale"] === 2.5,
+        )
+        .map((command) => command.params["width"]);
+    await ready();
+    return { harness, browserDebugger, ready, widthsSent };
+  }
+
+  it.each([
+    {
+      after: "a new attachment",
+      change: async (tab: PhoneTab): Promise<void> => {
+        tab.browserDebugger.emitDetach("external detach");
+      },
+      widths: [390, 390],
+    },
+    {
+      after: "a different value",
+      change: (tab: PhoneTab) =>
+        tab.harness.session.setViewportDensityOverride(WIDER),
+      widths: [390, 400],
+    },
+    {
+      after: "a set that failed",
+      change: async (tab: PhoneTab): Promise<void> => {
+        tab.browserDebugger.failures.set(SET, new Error("Refused"));
+        await expect(
+          tab.harness.session.setViewportDensityOverride(WIDER),
+        ).rejects.toThrow("Refused");
+        tab.browserDebugger.failures.delete(SET);
+      },
+      widths: [390, 400, 400],
+    },
+    {
+      after: "a clear and a new set",
+      change: async (tab: PhoneTab): Promise<void> => {
+        await tab.harness.session.setViewportDensityOverride(null);
+        await tab.harness.session.setViewportDensityOverride(PHONE_DENSITY);
+      },
+      widths: [390, 390],
+    },
+    {
+      after: "an agent's own metrics override",
+      change: async (tab: PhoneTab): Promise<void> => {
+        await tab.harness.session.dispatch(ROOT_TARGET, DEVICE_METRICS);
+      },
+      widths: [390, 390],
+    },
+  ])(
+    "sends it once, not again when readied, and again after $after",
+    async ({ change, widths }) => {
+      const tab = await phoneTab();
+      await tab.harness.session.setViewportDensityOverride(PHONE_DENSITY);
+      await tab.ready();
+      expect(tab.widthsSent()).toEqual([390]);
+
+      await change(tab);
+      await tab.ready();
+      await tab.ready();
+
+      expect(tab.widthsSent()).toEqual(widths);
+    },
+  );
+
+  it("sends a density chosen before the debugger was attached once, with the attachment", async () => {
+    const harness = createHarness();
+    await harness.session.setViewportDensityOverride(PHONE_DENSITY);
+
+    await harness.session.acquire().ready();
+    await harness.session.acquire().ready();
+
+    expect(
+      harness.webContents.debugger.commands.filter(
+        (command) => command.method === SET,
+      ),
+    ).toHaveLength(1);
+  });
+
+  it("sends none of its own for a ready during the enable that sends it", async () => {
+    const harness = createHarness();
+    const browserDebugger = harness.webContents.debugger;
+    await harness.session.setViewportDensityOverride(PHONE_DENSITY);
+    browserDebugger.deferResponse(SET, undefined);
+
+    const first = harness.session.acquire().ready();
+    const second = harness.session.acquire().ready();
+    browserDebugger.resolveResponse(SET, undefined, {});
+    await Promise.all([first, second]);
+
+    expect(
+      browserDebugger.commands.filter((command) => command.method === SET),
+    ).toHaveLength(1);
+  });
+
+  it("waits for a set that is in flight, and does not send it twice", async () => {
+    const tab = await phoneTab();
+    tab.browserDebugger.deferResponse(SET, undefined);
+    const set = tab.harness.session.setViewportDensityOverride(PHONE_DENSITY);
+    let isReady = false;
+    const ready = tab.ready().then(() => {
+      isReady = true;
+    });
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(isReady).toBe(false);
+
+    tab.browserDebugger.resolveResponse(SET, undefined, {});
+    await Promise.all([set, ready]);
+
+    expect(tab.widthsSent()).toEqual([390]);
   });
 });

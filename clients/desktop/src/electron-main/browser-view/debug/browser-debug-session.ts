@@ -1,10 +1,20 @@
+import { guestCdpResult } from "@traycer/protocol/host/browser/connector-guest-policy";
+import type { MouseInputEvent, Point, WebFrameMain } from "electron";
+import { config } from "../../../config";
+import type {
+  GuestEmbedAgain,
+  GuestEmbedAnswer,
+} from "../../../ipc-contracts/guest-embed-channel";
 import type {
   BrowserCdpCommand,
   BrowserCdpError,
   BrowserCdpResult,
   BrowserCdpTarget,
 } from "@traycer/protocol/host/browser/contracts";
-import type { BrowserCdpTextEditOperation } from "@traycer/protocol/host/browser/cdp-contracts";
+import {
+  NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE,
+  type BrowserCdpTextEditOperation,
+} from "@traycer/protocol/host/browser/cdp-contracts";
 import {
   browserFieldReaderSampleSchema,
   type BrowserFieldReaderSample,
@@ -17,16 +27,66 @@ import { describeLogError, log } from "../../app/logger";
 import { dispatchCuratedCdp } from "@traycer/protocol/host/browser/cdp-dispatch";
 import { untilAborted } from "@traycer-clients/shared/auth/request-abort";
 import { z } from "zod";
-import { BrowserFrameRoutes } from "./browser-frame-routes";
-import { FileChooserInterception } from "./file-chooser-interception";
-import { isRecord, recordValue } from "../guards";
 import {
+  BrowserFrameRoutes,
+  type ResolvedTargetRoute,
+} from "./browser-frame-routes";
+import {
+  BrowserPointerFrames,
+  sessionPoint,
+  type PointerFrameInput,
+  type PointerFramePlan,
+  type PointerFrameSend,
+  type PointerFrameSession,
+} from "./browser-pointer-frames";
+import {
+  DesktopTouchFrames,
+  mapTouchPointsForDispatch,
+  wheelScaleOf,
+  type DesktopTouchEmbed,
+  type DesktopTouchInput,
+  type DesktopTouchPlan,
+  type DesktopTouchPoint,
+} from "./desktop-touch-frames";
+import { UNUSED_TOUCH_ID } from "./touch-fingers";
+import {
+  DesktopTouchZoom,
+  type DesktopTouchDispatchOutcome,
+  type DesktopTouchZoomObserverSink,
+} from "./desktop-touch-zoom";
+import {
+  DesktopTouchGestures,
+  type DesktopTouchGesturesObserverSink,
+} from "./desktop-touch-gestures";
+import { DesktopZoomedDrag } from "./desktop-zoomed-drag";
+import { registerClosedFrames } from "./browser-closed-frames";
+import {
+  askGuestForEmbed,
+  embedTargetId,
+  embeddedFrameIds,
+  hasForeignFrame,
+} from "./guest-embed-question";
+import { isViewerWheel } from "./viewer-wheel";
+import { windowTouchOf } from "./window-touch";
+import { UnansweredInput } from "./unanswered-input";
+import { FileChooserInterception } from "./file-chooser-interception";
+import { isRecord, recordValue, stringValue } from "../guards";
+import { isNear } from "../manager/browser-view-mouse-aim";
+import {
+  type BrowserInputDispatch,
   inheritInputDeadline,
   remainingInputTime,
 } from "../manager/browser-input-turn";
 
 const INPUT_RESET_MESSAGE = "The tab's input was reset before this was sent.";
 const FRESH_VISIT_WORLD = "traycerFreshVisit";
+const BACKSPACE_KEY_CODE = 8;
+/** The scale a page's viewport tag asks for, or null when it names none. */
+const READ_INITIAL_SCALE = `(() => {
+  const tag = [...document.querySelectorAll('meta[name="viewport" i]')].at(-1);
+  const named = /initial-scale\\s*=\\s*([\\d.]+)/i.exec(tag?.content ?? "");
+  return named === null ? null : Number(named[1]);
+})()`;
 const SET_DEVICE_METRICS = "Emulation.setDeviceMetricsOverride";
 const CLEAR_DEVICE_METRICS = "Emulation.clearDeviceMetricsOverride";
 
@@ -41,6 +101,8 @@ interface BrowserDebugSessionOptions {
    * tab is on screen, where the person at the tile still gets the picker.
    */
   readonly interceptFileChooser: () => boolean;
+  /** Whether a navigation of the tab to another document has yet to end. */
+  readonly isPageChanging: () => boolean;
 }
 
 interface CdpEvent {
@@ -55,6 +117,21 @@ export interface BrowserFieldEditResult {
   readonly compositionNotSent?: true;
 }
 
+type BrowserFieldEditHandler = (
+  operation: BrowserCdpTextEditOperation,
+  ensureAllowed: () => void,
+  withFocus: BrowserInputDispatch,
+) => Promise<BrowserFieldEditResult>;
+
+export interface BrowserViewportDensityOverride {
+  readonly width: number;
+  readonly height: number;
+  readonly deviceScaleFactor: number;
+  readonly scale: number;
+  /** How much the window enlarges the page's box, its own zoom left out. */
+  readonly boxScale: number;
+}
+
 /** One consumer's claim on the guest's attached debugger. */
 export interface BrowserDebugLease {
   /** Attaches, and for a full lease enables the CDP domains; resolves once live. */
@@ -63,12 +140,66 @@ export interface BrowserDebugLease {
   release(): void;
 }
 
+/** `refusal` is read as the press is sent: a reason it gives drops the click. */
+type LongPressContextMenuDispatcher = (
+  clientX: number,
+  clientY: number,
+  issuedAt: number,
+  refusal: () => string | null,
+) => Promise<void>;
+
+/**
+ * How long a finger waits for one on another tab of its window: through an
+ * ordinary swipe there on a busy page, and no longer than a tap still makes
+ * sense. A page that hangs keeps the window's touch for as long as it does.
+ */
+const OTHER_TAB_WAIT_MS = 1_500;
+
+/**
+ * How long a page that answers may take to hear a touch end, the time to draw a
+ * tab that nobody sees included. After that the next one to want the window's
+ * touch asks again.
+ */
+const SETTLE_TOUCH_MS = 2_000;
+
+/**
+ * Chromium tells that a session has ended while it still takes it apart, and
+ * promises settle before that call returns. A command for the session, or a
+ * detach, crashes the app from there.
+ */
+const untilChromiumReturns = (): Promise<void> =>
+  new Promise((resolve) => {
+    setImmediate(resolve);
+  });
+
+type DispatchTouchCommand = Extract<
+  BrowserCdpCommand,
+  { readonly kind: "cdpDispatchTouchEvent" }
+>;
+
 export class BrowserDebugSession {
   private readonly webContents: BrowserDebugWebContents;
   private readonly onDetached: (reason: string) => void;
   private readonly interceptFileChooser: () => boolean;
+  /**
+   * While true Chromium holds back every command the tab's page answers, until
+   * its next document is there. Input is not held. Read it right before each
+   * question: one sent earlier still gets its answer.
+   */
+  readonly isPageChanging: () => boolean;
   private readonly fileChooser: FileChooserInterception;
   private readonly frameRoutes: BrowserFrameRoutes;
+  private readonly pointerFrames: BrowserPointerFrames;
+  /** Looks up a viewer's wheel turn: its questions end with their page. */
+  private readonly wheelFrames: BrowserPointerFrames;
+  /** The person's own, apart from the pages an agent presses in. */
+  private readonly personFrames: BrowserPointerFrames;
+  private readonly touchFrames: DesktopTouchFrames;
+  private readonly touchZoom: DesktopTouchZoom;
+  private readonly touchGestures: DesktopTouchGestures;
+  private readonly zoomedDrag: DesktopZoomedDrag;
+  private readonly unansweredInput: UnansweredInput;
+  private contextMenuDispatcher: LongPressContextMenuDispatcher | null = null;
   private readonly bindingCalledListeners = new Set<
     (params: Record<string, unknown>) => void
   >();
@@ -93,28 +224,54 @@ export class BrowserDebugSession {
   private disposed = false;
   private attachmentGeneration = 0;
   private attachmentEnd = new AbortController();
+  /** Aborted as the document a session shows goes; the tab's is undefined. */
+  private readonly documentEnds = new Map<
+    string | undefined,
+    AbortController
+  >();
   private readonly sessionEnd = new AbortController();
   /** True only inside a renewal's own detach. */
   private renewing = false;
   /** Renewals so far: an input issued before the latest one is never sent. */
   private inputResets = 0;
+  /** A renewal that waits for the page to let go of a finger. */
+  private renewalWait: Promise<void> | null = null;
   /**
    * The page's device-metrics override as a curated command last set it,
    * until it is cleared or the last lease goes. A detach takes the override
    * off the page; the next enable puts it back.
    */
   private deviceMetricsOverride: Record<string, unknown> | null = null;
+  private viewportDensityOverride: BrowserViewportDensityOverride | null = null;
+  /**
+   * The density this attachment is known to have, and the one on its way. A set
+   * is told by its object, so a new value is never taken for the confirmed one.
+   */
+  private viewportDensityApplied: BrowserViewportDensityOverride | null = null;
+  private viewportDensityPending: {
+    readonly override: BrowserViewportDensityOverride;
+    readonly promise: Promise<void>;
+  } | null = null;
+  private touchStartHold: Promise<void> | null = null;
+  /**
+   * The last key sent went down, and its letter may follow. If the page refused
+   * the key, Blink drops the next character that comes, whichever it is.
+   */
+  private isLetterDue = false;
+  /**
+   * A clear of the phone density failed on a live attachment, so the page may
+   * still carry it. The next clear, a disposal or the last lease's release
+   * sends it again.
+   */
+  private viewportDensityClearOwed = false;
   private touchEmulation = false;
   private touchRevision = 0;
   private touchApplied: boolean | null = null;
   private touchPending: { enabled: boolean; promise: Promise<void> } | null =
     null;
-  private fieldEditHandler:
-    | ((
-        operation: BrowserCdpTextEditOperation,
-        ensureAllowed: () => void,
-      ) => Promise<BrowserFieldEditResult>)
-    | null = null;
+  private fieldEditHandler: BrowserFieldEditHandler | null = null;
+  private holdDrawn: (() => { release(): void }) | null = null;
+  private isSettlingTouch = false;
   /** Sets of the override issued so far, numbered from 1 in issue order. */
   private deviceMetricsSetsIssued = 0;
   /**
@@ -130,6 +287,8 @@ export class BrowserDebugSession {
     this.webContents = options.webContents;
     this.onDetached = options.onDetached;
     this.interceptFileChooser = options.interceptFileChooser;
+    this.isPageChanging = options.isPageChanging;
+    this.unansweredInput = new UnansweredInput(options.webContents);
     this.fileChooser = new FileChooserInterception({
       live: () => this.isAttached(),
       desired: () => this.interceptsFileChooser(),
@@ -152,6 +311,423 @@ export class BrowserDebugSession {
       attachmentEnd: () => this.attachmentEnd.signal,
       interceptFileChooser: () => this.interceptsFileChooser(),
     });
+    const framePort = {
+      send: (
+        method: string,
+        params: Record<string, unknown>,
+        sessionId: string | undefined,
+      ) => this.sendToDocument(method, params, sessionId),
+      frameSession: (
+        frameId: string,
+        parentFrameId: string,
+        withinSessionId: string | undefined,
+      ) =>
+        this.outOfProcessFrameSession(frameId, parentFrameId, withinSessionId),
+      embedZoom: () => this.embedZoom(),
+    };
+    this.pointerFrames = new BrowserPointerFrames(framePort);
+    this.personFrames = new BrowserPointerFrames(framePort);
+    const documentPort: typeof framePort = {
+      ...framePort,
+      send: (method, params, sessionId) =>
+        this.askDocument(method, params, sessionId),
+    };
+    this.wheelFrames = new BrowserPointerFrames(documentPort);
+    this.touchFrames = new DesktopTouchFrames({
+      ...documentPort,
+      isPageChanging: this.isPageChanging,
+      embedAt: (point) => this.embedAt(point),
+      windowTouch: () => windowTouchOf(this.webContents),
+      settleTouch: () => {
+        void this.settleTouch();
+      },
+    });
+    this.touchZoom = new DesktopTouchZoom({
+      isReady: () => this.isReady(),
+      isTouchApplied: () => this.isTouchApplied(),
+      sendCommand: (method, params, sessionId) =>
+        this.askDocument(method, params, sessionId),
+      readViewportMetrics: () =>
+        this.touchFrames.readViewportMetrics(undefined),
+      onBindingCalled: (listener) => this.onBindingCalled(listener),
+      cancelTouch: (sessionId) => this.touchFrames.sendCancel(sessionId),
+      isEmbedPinchFree: () => this.touchFrames.isEmbedPinchFree(),
+      hasEmbedKept: () => this.touchFrames.hasEmbedKept(),
+      hasTabScrolled: () => this.touchFrames.hasTabScrolled(),
+      onRenewed: (listener) => this.onRenewed(listener),
+      now: () => Date.now(),
+    });
+    this.touchGestures = new DesktopTouchGestures({
+      isReady: () => this.isReady(),
+      isTouchApplied: () => this.isTouchApplied(),
+      sendCommand: (method, params, sessionId) =>
+        this.refusalWhileChanging(method, sessionId) ??
+        (method === "Input.dispatchTouchEvent"
+          ? this.touchFrames.sendTapStep(params, sessionId)
+          : this.sendCommand(method, params, sessionId)),
+      readPageScale: () => this.readPageScale(),
+      readDensityScale: () => this.currentViewportDensityScale(),
+      triggerContextMenuClick: async (clientX, clientY, issuedAt, refusal) => {
+        if (this.contextMenuDispatcher !== null) {
+          await this.contextMenuDispatcher(clientX, clientY, issuedAt, refusal);
+          return;
+        }
+        if (issuedAt !== this.inputResets || refusal() !== null) return;
+        await this.sendCommand(
+          "Input.dispatchMouseEvent",
+          {
+            type: "mousePressed",
+            x: clientX,
+            y: clientY,
+            button: "right",
+            buttons: 2,
+            clickCount: 1,
+          },
+          undefined,
+        );
+        await this.sendCommand(
+          "Input.dispatchMouseEvent",
+          {
+            type: "mouseReleased",
+            x: clientX,
+            y: clientY,
+            button: "right",
+            buttons: 0,
+            clickCount: 1,
+          },
+          undefined,
+        );
+      },
+      onBindingCalled: (listener) => this.onBindingCalled(listener),
+      onRenewed: (listener) => this.onRenewed(listener),
+      now: () => Date.now(),
+    });
+    this.zoomedDrag = new DesktopZoomedDrag({
+      isTouchApplied: () => this.isTouchApplied(),
+      sendCommand: (method, params, sessionId) =>
+        this.askDocument(method, params, sessionId),
+      readViewportMetrics: (sessionId) =>
+        this.touchFrames.readViewportMetrics(sessionId),
+      cancelTouch: (sessionId) => this.touchFrames.sendCancel(sessionId),
+      liftTouch: (sessionId, seconds) =>
+        this.touchFrames.sendLift(sessionId, seconds),
+      scrollsEmbed: () => this.touchFrames.scrollsEmbed(),
+      handToPinch: () => {
+        this.touchZoom.takeGesture();
+      },
+      reportGlide: (active) => {
+        this.touchGestures.setGliding(active);
+      },
+      onRenewed: (listener) => this.onRenewed(listener),
+      now: () => Date.now(),
+    });
+  }
+
+  setLongPressContextMenuDispatcher(
+    dispatcher: LongPressContextMenuDispatcher | null,
+  ): void {
+    this.contextMenuDispatcher = dispatcher;
+  }
+
+  subscribeTouchZoom(sink: DesktopTouchZoomObserverSink): () => void {
+    return this.touchZoom.subscribe(sink);
+  }
+
+  subscribeTouchGestures(sink: DesktopTouchGesturesObserverSink): () => void {
+    return this.touchGestures.subscribe(sink);
+  }
+
+  notifyTouchScrollStarted(): void {
+    this.touchFrames.noteScroll();
+  }
+
+  /** As `notifyTouchScrollStarted`, but only where no style refuses it. */
+  notifyTouchScrollStepped(): void {
+    this.touchFrames.noteScrollStep();
+  }
+
+  notifyTouchNavigationStarted(): void {
+    this.touchZoom.navigationStarted();
+    this.touchGestures.navigationStarted();
+    this.zoomedDrag.navigationStarted();
+    this.touchFrames.navigationStarted();
+  }
+
+  /** `hold` keeps the tab drawn, seen or not, until it is released. */
+  setDrawnHold(hold: () => { release(): void }): void {
+    this.holdDrawn = hold;
+  }
+
+  /** The tab shows another document, and none of its embedded pages is left. */
+  notifyDocumentCommitted(): void {
+    this.touchGestures.documentCommitted();
+    for (const sessionId of Array.from(this.documentEnds.keys()))
+      this.endDocument(sessionId);
+    void this.touchFrames.cancelActiveTouch();
+    this.touchFrames.forgetCount();
+  }
+
+  private endDocument(sessionId: string | undefined): void {
+    this.documentEnds.get(sessionId)?.abort();
+    this.documentEnds.delete(sessionId);
+  }
+
+  /**
+   * Waits for an answer until the document it is asked of is gone: Chromium
+   * then never answers a touch, nor a wheel turn.
+   */
+  private untilDocumentEnds<T>(
+    answer: Promise<T>,
+    sessionId: string | undefined,
+  ): Promise<T> {
+    const end = this.documentEnds.get(sessionId) ?? new AbortController();
+    this.documentEnds.set(sessionId, end);
+    return untilEnded(
+      answer,
+      end.signal,
+      NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE,
+    );
+  }
+
+  /**
+   * Gets the tab's fingers that are up counted off in Chromium where nothing
+   * else does: their debugger left before the page had answered, or nobody
+   * draws the tab, and Chromium keeps every touch step until it is drawn.
+   */
+  private async settleTouch(): Promise<void> {
+    if (this.isSettlingTouch || this.disposed || !this.touchFrames.owesTouch())
+      return;
+    this.isSettlingTouch = true;
+    const lease =
+      this.leases + this.bareLeases === 0 ? this.acquireBare() : null;
+    let attachment: number | null = null;
+    try {
+      await this.attachWhileLeased();
+      attachment = this.attachmentGeneration;
+      await this.settleTouchOnPage();
+    } catch (error) {
+      if (isDocumentChanged(error)) this.touchFrames.forgetCount();
+      else
+        log.debug("[browser-view] touch not settled", {
+          error: describeLogError(error),
+        });
+    }
+    await untilChromiumReturns();
+    const hasDebuggerLeft =
+      attachment !== null && attachment !== this.attachmentGeneration;
+    lease?.release();
+    this.isSettlingTouch = false;
+    if (hasDebuggerLeft) void this.settleTouch();
+  }
+
+  private async settleTouchOnPage(): Promise<void> {
+    const frameId = this.touchFrames.countedPage();
+    // Its own session: none of the tab's others has to be there.
+    const sessionId =
+      frameId === undefined ? undefined : await this.attachToFrame(frameId);
+    const ask = (
+      method: string,
+      params: Record<string, unknown>,
+    ): Promise<unknown> =>
+      this.raceWithDebugSessionEnd(
+        this.untilDocumentEnds(
+          this.webContents.debugger.sendCommand(method, params, sessionId),
+          sessionId,
+        ),
+        "Browser debugger detached during command",
+      );
+    let drawn: { release(): void } | null = null;
+    let isOver = false;
+    const over = Promise.withResolvers<void>();
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      // Chromium answers all touch in the window in its order. A step that a
+      // page keeps while it hangs would hold up every other tab's.
+      await ask("Page.getLayoutMetrics", {});
+      drawn = this.holdDrawn?.() ?? null;
+      timer = setTimeout(over.resolve, SETTLE_TOUCH_MS);
+      await Promise.race([
+        this.touchFrames.settle(async (step) => {
+          // The next attempt may be under way.
+          if (isOver) throw new Error("The touch is settled anew.");
+          await ask("Input.dispatchTouchEvent", { ...step });
+        }),
+        over.promise,
+      ]);
+    } finally {
+      isOver = true;
+      clearTimeout(timer);
+      await untilChromiumReturns();
+      drawn?.release();
+      if (
+        sessionId !== undefined &&
+        this.claimedSessionIds.has(sessionId) &&
+        this.isAttached()
+      )
+        void this.webContents.debugger
+          .sendCommand("Target.detachFromTarget", { sessionId }, undefined)
+          .catch(() => undefined);
+    }
+  }
+
+  /** Fails as a changed document does when the frame is gone. */
+  private async attachToFrame(frameId: string): Promise<string> {
+    const attachment = this.attachmentGeneration;
+    const reply = await this.raceWithDebugSessionEnd(
+      this.webContents.debugger.sendCommand(
+        "Target.attachToTarget",
+        { targetId: frameId, flatten: true },
+        undefined,
+      ),
+      "Browser debugger detached during command",
+    ).catch((error: unknown) => {
+      if (attachment !== this.attachmentGeneration) throw error;
+      return null;
+    });
+    const sessionId = stringValue(recordValue(reply)?.sessionId);
+    if (sessionId === null)
+      throw new Error(NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE);
+    this.claimSession(sessionId);
+    return sessionId;
+  }
+
+  /** Fails at once what the page could answer only when it is gone. */
+  private refusalWhileChanging(
+    method: string,
+    sessionId: string | undefined,
+  ): Promise<never> | null {
+    return sessionId === undefined &&
+      !method.startsWith("Input.") &&
+      this.isPageChanging()
+      ? Promise.reject(new Error("The page is changing."))
+      : null;
+  }
+
+  private askDocument(
+    method: string,
+    params: Record<string, unknown>,
+    sessionId: string | undefined,
+  ): Promise<unknown> {
+    return (
+      this.refusalWhileChanging(method, sessionId) ??
+      this.sendToDocument(method, params, sessionId)
+    );
+  }
+
+  /** An unanswered question ends with the page it is about, or the session. */
+  private askForEmbed(
+    page: WebFrameMain,
+    point: Point,
+    again: GuestEmbedAgain | null,
+  ): Promise<GuestEmbedAnswer> {
+    const { answer, stop } = askGuestForEmbed(
+      this.webContents,
+      page,
+      point,
+      again,
+    );
+    return this.raceWithDebugSessionEnd(
+      this.untilDocumentEnds(answer, undefined),
+      "Browser debugger detached during command",
+    ).finally(stop);
+  }
+
+  /** Whether a page of another process is at `point`, asked past the debugger. */
+  private async isEmbedAt(point: Point): Promise<boolean> {
+    const { mainFrame } = this.webContents;
+    if (mainFrame === undefined || mainFrame === null) return true;
+    if (!hasForeignFrame(mainFrame)) return false;
+    return (await this.askForEmbed(mainFrame, point, null)).isEmbed;
+  }
+
+  /**
+   * The page of another process at `point`, found while the tab's own page
+   * answers the debugger nothing: its preload and the browser itself still do.
+   */
+  private async embedAt(
+    point: Point,
+  ): Promise<DesktopTouchEmbed | "unknown" | null> {
+    const { mainFrame } = this.webContents;
+    if (mainFrame === undefined || mainFrame === null) return "unknown";
+    if (!hasForeignFrame(mainFrame)) return null;
+    const before = embeddedFrameIds(mainFrame);
+    const { id, isEmbed, place } = await this.askForEmbed(
+      mainFrame,
+      point,
+      null,
+    );
+    if (!isEmbed) return null;
+    if (place === null) return "unknown";
+    // Once the page is gone, its frames can't be read any more.
+    const [own, all] = await this.untilDocumentEnds(
+      Promise.all([
+        this.sendCommand("Target.getTargetInfo", {}, undefined),
+        this.sendCommand("Target.getTargets", {}, undefined),
+      ]),
+      undefined,
+    );
+    const pageId = stringValue(
+      recordValue(recordValue(own)?.targetInfo)?.targetId,
+    );
+    if (pageId === null || !this.frameRoutes.recordRootFrame(pageId))
+      return "unknown";
+    const frameId = embedTargetId(
+      mainFrame,
+      before,
+      place,
+      pageId,
+      recordValue(all)?.targetInfos,
+    );
+    if (frameId === null) return "unknown";
+    const session = await this.outOfProcessFrameSession(
+      frameId,
+      pageId,
+      undefined,
+    );
+    if (session === null) return "unknown";
+    return {
+      frameId,
+      session,
+      place,
+      placeNow: async (mayHaveScrolled) => {
+        const again = { id, mayHaveScrolled };
+        try {
+          return (await this.askForEmbed(mainFrame, point, again)).place;
+        } catch {
+          return null;
+        }
+      },
+    };
+  }
+
+  private sendToDocument(
+    method: string,
+    params: Record<string, unknown>,
+    sessionId: string | undefined,
+  ): Promise<unknown> {
+    const answer =
+      method === "Input.dispatchTouchEvent"
+        ? this.sendTouchStep(method, params, sessionId)
+        : this.sendCommand(method, params, sessionId);
+    // An embedded page can take its session with it, and every answer.
+    return sessionId !== undefined || method.startsWith("Input.")
+      ? this.untilDocumentEnds(answer, sessionId)
+      : answer;
+  }
+
+  /** A renewal waits for the page's answer, so it does not end one. */
+  private async sendTouchStep(
+    method: string,
+    params: Record<string, unknown>,
+    sessionId: string | undefined,
+  ): Promise<unknown> {
+    if (!this.isReady()) throw new Error("Browser debugger is not ready.");
+    return this.sendToTab(method, params, sessionId);
+  }
+
+  notifyTouchNavigationSettled(): void {
+    this.touchZoom.navigationSettled();
+    this.touchGestures.navigationSettled();
   }
 
   /**
@@ -170,7 +746,7 @@ export class BrowserDebugSession {
   }
 
   isReady(): boolean {
-    return this.enabled && this.isAttached();
+    return this.enabled && this.renewalWait === null && this.isAttached();
   }
 
   /** Which attachment this is; a re-attach starts a new one. */
@@ -216,6 +792,9 @@ export class BrowserDebugSession {
    * waits for the domains to come back, which is what orders later commands
    * after the renewal. What lives on the attachment and not on a lease goes
    * as a detach takes it: the session reports one.
+   *
+   * With a touch step the page has not answered, the fresh attachment waits
+   * for it, and every lease's `ready` with it. Nothing else in flight does.
    */
   renewAttachment(): void {
     if (this.disposed) return;
@@ -223,6 +802,32 @@ export class BrowserDebugSession {
     // issued before the fault, and must not be sent after it.
     this.inputResets += 1;
     if (!this.attachedBySession || !this.isAttached()) return;
+    if (this.renewalWait !== null) return;
+    // What the tab's touch and layout were last asked for is put back later.
+    this.touchRevision += 1;
+    this.failCommandsInFlight();
+    const letGo = this.touchFrames.letGo();
+    if (letGo === null) {
+      this.replaceAttachment();
+      return;
+    }
+    this.touchZoom.resetAttachment();
+    this.touchGestures.resetAttachment();
+    this.zoomedDrag.reset();
+    const renew = (): void => {
+      if (this.renewalWait !== wait) return;
+      this.renewalWait = null;
+      // Whatever else ended the attachment has done the renewal's work.
+      if (this.isAttached()) this.replaceAttachment();
+    };
+    const wait = this.raceWithAttachmentEnd(
+      letGo,
+      "Browser debugger detached before its renewal",
+    ).then(renew, renew);
+    this.renewalWait = wait;
+  }
+
+  private replaceAttachment(): void {
     const browserDebugger = this.webContents.debugger;
     this.stopListening();
     this.resetDetachedState();
@@ -351,6 +956,19 @@ export class BrowserDebugSession {
     this.notePhysicalAttachmentRetired();
   }
 
+  /** Chromium never answers some input whose document goes; this does. */
+  private sendToTab(
+    method: string,
+    params: Record<string, unknown>,
+    sessionId: string | undefined,
+  ): Promise<unknown> {
+    const send = (): Promise<unknown> =>
+      this.webContents.debugger.sendCommand(method, params, sessionId);
+    return method.startsWith("Input.")
+      ? this.unansweredInput.settled(send)
+      : send();
+  }
+
   /** Internal desktop consumers share this attachment owner. */
   async sendCommand(
     method: string,
@@ -362,7 +980,7 @@ export class BrowserDebugSession {
     }
     try {
       return await this.raceWithAttachmentEnd(
-        this.webContents.debugger.sendCommand(method, params, sessionId),
+        this.sendToTab(method, params, sessionId),
         "Browser debugger detached during command",
       );
     } finally {
@@ -406,7 +1024,7 @@ export class BrowserDebugSession {
         this.mutationRetireListeners.add(retired);
         try {
           browserDebugger.on("detach", onDetach);
-          void browserDebugger.sendCommand(method, params, sessionId).then(
+          void this.sendToTab(method, params, sessionId).then(
             (value) => finish(() => resolve(value)),
             (error: unknown) => finish(() => reject(error)),
           );
@@ -448,6 +1066,57 @@ export class BrowserDebugSession {
     };
   }
 
+  /** Whether a finger is on the page, or its tap may still be on the way. */
+  isTouchBusy(): boolean {
+    return this.touchFrames.isBusy();
+  }
+
+  /**
+   * Keeps a first finger off the page until `done`: while the page changes
+   * scale, a point meant for one scale would land at the other.
+   */
+  holdTouchStart(done: Promise<void>): void {
+    this.touchStartHold = done;
+  }
+
+  whenTouchSettled(): Promise<void> {
+    return this.touchFrames.whenReleased();
+  }
+
+  isPhoneLayoutHeld(): boolean {
+    return this.viewportDensityOverride !== null;
+  }
+
+  /**
+   * What a point of the page is multiplied by for the debugger, 1 without a
+   * density. The page takes no zoom while it has one, but Chromium still
+   * multiplies each point by the tab's zoom, the app window's included.
+   */
+  currentViewportDensityScale(): number {
+    if (this.viewportDensityOverride === null) return 1;
+    return (
+      this.viewportDensityOverride.scale / this.webContents.getZoomFactor()
+    );
+  }
+
+  /**
+   * The size of an embedded page's pixel in those of the tab's own page: the
+   * phone's layout leaves the tab's own page unzoomed, and no other.
+   */
+  private embedZoom(): number {
+    return this.viewportDensityOverride === null
+      ? 1
+      : this.webContents.getZoomFactor();
+  }
+
+  /**
+   * What scroll travel is multiplied by where the window reports no scale of
+   * its own: Chromium divides it by the box's.
+   */
+  currentGuestScale(): number {
+    return 1 / (this.viewportDensityOverride?.boxScale ?? 1);
+  }
+
   dispatch(
     target: BrowserCdpTarget,
     command: BrowserCdpCommand,
@@ -456,17 +1125,22 @@ export class BrowserDebugSession {
       target,
       command,
       this.inputResets,
-      (send) => send(),
+      (send) => send(this.currentGuestScale()),
       () => null,
     );
   }
 
-  setFieldEditHandler(
-    handler: (
-      operation: BrowserCdpTextEditOperation,
-      ensureAllowed: () => void,
-    ) => Promise<BrowserFieldEditResult>,
-  ): void {
+  /**
+   * A touch step for the main page has reached this computer. Called with the
+   * same `command` its dispatch gets, before anything waits on the page: a
+   * finger whose start was not noted here never becomes a long press.
+   */
+  touchArrived(command: DispatchTouchCommand, sendsFingerPairs: boolean): void {
+    this.touchFrames.noteHost(command, sendsFingerPairs);
+    this.touchGestures.touchArrived(command, command.timestamp);
+  }
+
+  setFieldEditHandler(handler: BrowserFieldEditHandler): void {
     this.fieldEditHandler = handler;
   }
 
@@ -482,12 +1156,13 @@ export class BrowserDebugSession {
     target: BrowserCdpTarget,
     command: BrowserCdpCommand,
     issuedAt: number,
-    around: (send: () => Promise<unknown>) => Promise<unknown>,
+    around: <T>(send: (guestScale: number) => Promise<T>) => Promise<T>,
     refusal: () => string | null,
   ): Promise<BrowserCdpResult> {
     if (issuedAt !== this.inputResets) {
       return cdpFailure(command, "not_attached", INPUT_RESET_MESSAGE, null);
     }
+    if (endsGlide(command)) this.zoomedDrag.endGlide();
     if (!this.isReady()) {
       return cdpFailure(
         command,
@@ -499,33 +1174,48 @@ export class BrowserDebugSession {
     try {
       const route = await this.frameRoutes.resolveTarget(target);
       this.frameRoutes.requireCurrentTargetRoute(route, false);
+      if (
+        command.kind === "cdpTouchSelectionHandle" ||
+        command.kind === "cdpDropTouchSelectionHandle" ||
+        command.kind === "cdpRefreshTouchSelection" ||
+        command.kind === "cdpTouchMenuAction"
+      ) {
+        return await this.dispatchTouchGestureCommand(
+          route,
+          command,
+          issuedAt,
+          around,
+          refusal,
+        );
+      }
       if (command.kind === "cdpApplyTextEdit") {
-        const outcome = await around(async () => {
+        const ensureAllowed = (): void => {
           this.frameRoutes.requireCurrentTargetRoute(route, false);
           if (issuedAt !== this.inputResets)
             throw new Error(INPUT_RESET_MESSAGE);
-          const refused = refusal();
-          if (refused !== null) throw new Error(refused);
-          if (route.sessionId !== null || this.fieldEditHandler === null)
-            return { outcome: "target-changed", sample: null };
-          const ensureAllowed = (): void => {
-            this.frameRoutes.requireCurrentTargetRoute(route, false);
-            if (issuedAt !== this.inputResets)
-              throw new Error(INPUT_RESET_MESSAGE);
-            if (remainingInputTime(ensureAllowed) <= 0)
-              throw new Error("The input expired before it was sent.");
-            const reason = refusal();
-            if (reason !== null) throw new Error(reason);
+          if (remainingInputTime(ensureAllowed) <= 0)
+            throw new Error("The input expired before it was sent.");
+          const reason = refusal();
+          if (reason !== null) throw new Error(reason);
+        };
+        inheritInputDeadline(refusal, ensureAllowed);
+        ensureAllowed();
+        if (route.sessionId !== null || this.fieldEditHandler === null)
+          return {
+            kind: command.kind,
+            ok: true,
+            outcome: "target-changed",
+            sample: null,
           };
-          inheritInputDeadline(refusal, ensureAllowed);
-          return this.fieldEditHandler(command.operation, ensureAllowed);
-        });
-        if (
-          !isRecord(outcome) ||
-          (outcome.outcome !== "applied" &&
-            outcome.outcome !== "target-changed")
-        )
-          throw new Error("The field edit returned an invalid result");
+        const outcome = await this.fieldEditHandler(
+          command.operation,
+          ensureAllowed,
+          (send) =>
+            around(() => {
+              ensureAllowed();
+              return send();
+            }),
+        );
         const sample =
           outcome.sample === null
             ? null
@@ -543,46 +1233,128 @@ export class BrowserDebugSession {
         };
         return result;
       }
-      const result = await dispatchCuratedCdp(
-        (method, params) =>
-          around(async () => {
-            // `around` may wait first, and the route can change meanwhile.
-            this.frameRoutes.requireCurrentTargetRoute(route, false);
-            if (issuedAt !== this.inputResets) {
-              throw new Error(INPUT_RESET_MESSAGE);
-            }
-            const refused = refusal();
-            if (refused !== null) throw new Error(refused);
-            // Never `Page.reload`: Chromium reloads the outermost page around
-            // the target, which for a `<webview>` guest is the app window. The
-            // guest's own contents reload it, from whichever frame route the
-            // command took.
-            if (command.kind === "cdpReload") {
-              await this.reloadGuest(command.ignoreCache);
-              return {};
-            }
-            const issued =
-              method === SET_DEVICE_METRICS && route.sessionId === null
-                ? (this.deviceMetricsSetsIssued += 1)
-                : null;
-            const sent = await this.webContents.debugger.sendCommand(
-              method,
-              params,
-              route.sessionId ?? undefined,
+      if (target.kind === "root" && command.kind === "cdpDispatchTouchEvent") {
+        let outcome: DesktopTouchDispatchOutcome = {};
+        await dispatchCuratedCdp(async (method, params) => {
+          const isStart = await this.awaitTouchStart(command);
+          try {
+            outcome = await this.touchFrames.inTurn(
+              command.type,
+              command.timestamp,
+              () =>
+                this.dispatchAimedTouch(
+                  route,
+                  command,
+                  method,
+                  params,
+                  issuedAt,
+                  around,
+                  refusal,
+                ),
+              {},
             );
-            if (issued !== null && issued > this.deviceMetricsRecordAfter) {
-              this.deviceMetricsOverride = params;
-              this.deviceMetricsRecordAfter = issued;
-            }
-            return sent;
-          }),
-        command,
-      );
+          } catch (error) {
+            this.touchGestures.touchFailed(command);
+            throw error;
+          } finally {
+            if (isStart) this.touchFrames.setStarting(false);
+          }
+          return {};
+        }, command);
+        return {
+          kind: "cdpDispatchTouchEvent",
+          ok: true,
+          ...(outcome.pageScaleFactor !== undefined
+            ? { pageScaleFactor: outcome.pageScaleFactor }
+            : {}),
+          ...(outcome.tapDelayed === true ? { tapDelayed: true } : {}),
+        };
+      }
+      let reply: unknown = null;
+      const result = await dispatchCuratedCdp((method, params) => {
+        const aimed =
+          target.kind === "root" ? aimedPointerInput(command) : null;
+        if (aimed !== null) {
+          return this.dispatchAimedPointer(
+            route,
+            command,
+            aimed,
+            method,
+            params,
+            issuedAt,
+            around,
+            refusal,
+          );
+        }
+        return around(async (guestScale) => {
+          // `around` may wait first, and the route can change meanwhile.
+          this.frameRoutes.requireCurrentTargetRoute(route, false);
+          if (issuedAt !== this.inputResets) {
+            throw new Error(INPUT_RESET_MESSAGE);
+          }
+          const refused = refusal();
+          if (refused !== null) throw new Error(refused);
+          // Never `Page.reload`: Chromium reloads the outermost page around
+          // the target, which for a `<webview>` guest is the app window. The
+          // guest's own contents reload it, from whichever frame route the
+          // command took.
+          if (command.kind === "cdpReload") {
+            await this.reloadGuest(command.ignoreCache);
+            return {};
+          }
+          const issued =
+            method === SET_DEVICE_METRICS && route.sessionId === null
+              ? (this.deviceMetricsSetsIssued += 1)
+              : null;
+          if (issued !== null) this.forgetViewportDensityApplied();
+          // Chromium divides scroll travel by the webview's display scale.
+          // Agent and remote wheels are already in the guest's coordinates.
+          const isWheel =
+            (command.kind === "cdpDispatchPointerEvent" ||
+              command.kind === "cdpDispatchMouseEvent") &&
+            command.type === "mouseWheel";
+          const wheelScaledParams = isWheel
+            ? scaleWheelParams(command, params, guestScale)
+            : params;
+          const dispatchParams =
+            route.sessionId === null && method === "Input.dispatchMouseEvent"
+              ? scaleRootMouseParams(
+                  wheelScaledParams,
+                  this.currentViewportDensityScale(),
+                )
+              : wheelScaledParams;
+          const sessionId = route.sessionId ?? undefined;
+          if (method === "Input.dispatchKeyEvent")
+            this.isLetterDue = dispatchParams["type"] === "rawKeyDown";
+          const answer = this.sendToTab(method, dispatchParams, sessionId);
+          const sent = await (isWheel
+            ? this.untilDocumentEnds(answer, sessionId)
+            : answer);
+          if (issued !== null && issued > this.deviceMetricsRecordAfter) {
+            this.deviceMetricsOverride = dispatchParams;
+            this.deviceMetricsRecordAfter = issued;
+          }
+          reply = sent;
+          return sent;
+        });
+      }, command);
       if (result.ok && result.kind === "cdpGetFrameTree") {
-        this.frameRoutes.requireCurrentTargetRoute(route, true);
+        const isRootTree = route.sessionId === null;
+        this.frameRoutes.requireCurrentTargetRoute(route, !isRootTree);
+        // Only promise steps lie between the reply and here, so no frame event
+        // can come after a reply and be lost when its tree is recorded.
+        if (isRootTree && this.frameRoutes.isReplacedDocument(route, reply)) {
+          return await this.dispatchAround(
+            target,
+            command,
+            issuedAt,
+            around,
+            refusal,
+          );
+        }
         this.frameRoutes.recordFrameTreeRoute(route, result.frames);
       }
-      return result;
+      return guestCdpResult(result, config);
     } catch (error) {
       if (command.kind === "cdpApplyTextEdit") {
         return cdpFailure(
@@ -594,6 +1366,647 @@ export class BrowserDebugSession {
       }
       return this.commandFailure(command, error);
     }
+  }
+
+  /**
+   * Waits until a first finger may go to the page. False for any other step.
+   * One that another tab keeps out for too long is refused as if its page had
+   * gone: the host then drops the whole press, and nothing else.
+   */
+  private async awaitTouchStart(
+    command: Pick<DesktopTouchInput, "type" | "touchPoints">,
+  ): Promise<boolean> {
+    if (command.type !== "touchStart" || this.touchFrames.hasFinger())
+      return false;
+    if (this.touchFrames.isRefusedAddition(command.touchPoints)) {
+      this.touchFrames.noteRefused(command.touchPoints);
+      throw new Error(NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE);
+    }
+    this.touchFrames.clearRefused();
+    await this.touchStartHeld();
+    const end = performance.now() + OTHER_TAB_WAIT_MS;
+    while (!this.touchFrames.takeWindow()) {
+      const remaining = end - performance.now();
+      if (remaining <= 0) {
+        this.touchFrames.noteRefused(command.touchPoints);
+        throw new Error(NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE);
+      }
+      const stop = AbortSignal.any([
+        this.attachmentEnd.signal,
+        this.sessionEnd.signal,
+      ]);
+      const hasLeft = await this.raceWithDebugSessionEnd(
+        windowTouchOf(this.webContents).whenLeft(remaining, stop),
+        "Browser debugger detached during command",
+      );
+      if (!hasLeft) {
+        this.touchFrames.noteRefused(command.touchPoints);
+        throw new Error(NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE);
+      }
+      await this.touchStartHeld();
+    }
+    if (this.touchFrames.hasLeft()) void this.settleTouch();
+    this.touchFrames.setStarting(true);
+    return true;
+  }
+
+  private async touchStartHeld(): Promise<void> {
+    let hold = this.touchStartHold;
+    while (hold !== null) {
+      await hold;
+      if (this.touchStartHold === hold) this.touchStartHold = null;
+      hold = this.touchStartHold;
+    }
+  }
+
+  /**
+   * Resolves a root-targeted pointer input's frame target and hover moves
+   * BEFORE entering `around`, then re-checks sendability and child session
+   * liveness synchronously inside `around` before issuing the CDP command.
+   *
+   * Keeping all awaited frame lookups and hover moves outside `around` ensures
+   * the focus guard's synchronous `marker -> send() -> hand-back` queue runs
+   * in one turn without hand-back overtaking an awaited press.
+   *
+   * If the resolved child session detaches while hover moves, `around`, or the
+   * CDP send are in flight, invalidates that session's cached pointer state and
+   * retries once.
+   */
+  private async dispatchAimedTouch(
+    route: ResolvedTargetRoute,
+    command: DispatchTouchCommand,
+    method: string,
+    params: Record<string, unknown>,
+    issuedAt: number,
+    around: <T>(send: (guestScale: number) => Promise<T>) => Promise<T>,
+    refusal: () => string | null,
+  ): Promise<DesktopTouchDispatchOutcome> {
+    const ensureSendable = (): void => {
+      this.frameRoutes.requireCurrentTargetRoute(route, false);
+      if (issuedAt !== this.inputResets) {
+        throw new Error(INPUT_RESET_MESSAGE);
+      }
+      const refused = refusal();
+      if (refused !== null) throw new Error(refused);
+    };
+    // The command itself: a long press knows its finger's start by it.
+    const rawTouchInput: DesktopTouchInput = command;
+    // Asked without a pause before the next step is held, so none gets past it.
+    let heldWent = this.touchFrames.whenHeldWent(rawTouchInput);
+    while (heldWent !== null) {
+      await heldWent;
+      heldWent = this.touchFrames.whenHeldWent(rawTouchInput);
+    }
+    const ahead = this.touchFrames.stepAhead(
+      rawTouchInput,
+      command.timestamp,
+      !this.zoomedDrag.hasFinger(),
+    );
+    if (ahead !== null) {
+      const aheadCommand = {
+        ...command,
+        touchPoints: [ahead.point],
+        timestamp: ahead.seconds,
+      };
+      // Not waited for: a busy page takes its time to answer the step itself.
+      void this.dispatchAimedTouch(
+        route,
+        aheadCommand,
+        method,
+        params,
+        issuedAt,
+        around,
+        refusal,
+      )
+        .catch(() => undefined)
+        .finally(() => this.touchFrames.noteWent(aheadCommand));
+      const goesOn = await this.touchFrames.whenEmbedAnswered();
+      try {
+        ensureSendable();
+        if (!goesOn) throw new Error(NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE);
+        return await this.dispatchAimedTouch(
+          route,
+          command,
+          method,
+          params,
+          issuedAt,
+          around,
+          refusal,
+        );
+      } finally {
+        this.touchFrames.noteWent(rawTouchInput);
+      }
+    }
+    // Not before `stepAhead`: it has to hear of this finger's lift too.
+    if (this.touchGestures.hasTakenFinger(command)) return {};
+    const caughtUp = await this.touchZoom.catchUpBefore(
+      rawTouchInput.type,
+      ensureSendable,
+    );
+    const owedPlace = await this.zoomedDrag.placeOwedBefore(rawTouchInput);
+    // Without it the step itself still goes: a lift left out keeps the finger.
+    if (owedPlace !== null && this.touchFrames.hasActiveContacts())
+      await this.dispatchAimedTouch(
+        route,
+        { ...command, type: "touchMove", touchPoints: [owedPlace] },
+        method,
+        params,
+        issuedAt,
+        around,
+        refusal,
+      ).catch(() => {
+        this.touchGestures.touchFailed(command);
+      });
+    const initialPlan = await this.touchFrames.plan(rawTouchInput);
+    const gesturePre = await this.touchGestures.beforeTouchDispatch(
+      rawTouchInput,
+      initialPlan,
+    );
+    const dragStep = await this.zoomedDrag.beforeTouchDispatch(
+      gesturePre.effectiveInput,
+      initialPlan,
+      command.timestamp,
+    );
+    const touchInput = dragStep.input;
+    const plan =
+      touchInput === rawTouchInput
+        ? initialPlan
+        : await this.touchFrames.plan(touchInput);
+    const zoomPre = await this.touchZoom.beforeTouchDispatch(touchInput, plan);
+    ensureSendable();
+    let appliedGuestScale = 1;
+    let appliedDensityScale = 1;
+    await around((guestScale) => {
+      try {
+        ensureSendable();
+        if (
+          plan.recipient.kind === "oopif" &&
+          !plan.recipient.session.isLive()
+        ) {
+          void this.touchFrames.cancelActiveTouch();
+          if (plan.nextContactCount === 0) return Promise.resolve({});
+          throw new Error(NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE);
+        }
+        appliedGuestScale = guestScale;
+        appliedDensityScale = this.currentViewportDensityScale();
+        if (
+          zoomPre.suppressRawTouch ||
+          dragStep.suppressRawTouch ||
+          // Chromium refuses a lift or a cancel with no finger down.
+          (plan.previousContactCount === 0 && plan.nextContactCount === 0)
+        ) {
+          plan.commit();
+          return Promise.resolve({});
+        }
+        const mappedPoints = mapTouchPointsForDispatch(
+          touchInput.touchPoints,
+          plan.localPoints,
+          plan.pageScale,
+          appliedDensityScale,
+        );
+        plan.commit();
+        if (plan.previousContactCount === 0)
+          this.touchFrames.noteShownScale(
+            // As for the zoomed drag, the density scale is divided by the zoom.
+            guestScale *
+              appliedDensityScale *
+              this.embedZoom() *
+              plan.pageScale,
+          );
+        return this.touchFrames
+          .whileUnanswered(plan.sessionId, () => {
+            const answers = this.touchFrames
+              .takeStep(
+                touchInput.type,
+                mappedPoints,
+                plan.numbers,
+                command.timestamp,
+                this.viewportDensityOverride?.scale ?? 1,
+                // Until the app takes their pinch, two fingers scroll an
+                // embedded page, and by their true places farther.
+                plan.sessionId === undefined ? guestScale : 1,
+                this.touchZoom.tabPinch(
+                  touchInput,
+                  plan,
+                  guestScale * appliedDensityScale,
+                ),
+                plan.isPaired,
+              )
+              .map((step) =>
+                this.sendToTab(method, { ...params, ...step }, plan.sessionId),
+              );
+            const sent = Promise.all(answers);
+            this.touchFrames.noteWent(rawTouchInput);
+            if (touchInput.type === "touchStart")
+              this.balanceFingerCount(plan, mappedPoints[0]);
+            return this.untilDocumentEnds(sent, plan.sessionId);
+          })
+          .then((answers) => {
+            if (plan.nextContactCount === 0)
+              this.endRefusedGlide(plan.sessionId);
+            return answers;
+          })
+          .catch((error: unknown) => {
+            const isChanged = isDocumentChanged(error);
+            // Chromium took the step: with no finger left it is done.
+            if (isChanged && plan.nextContactCount === 0) return {};
+            // Any finger Chromium may still count has to go.
+            if (isChanged || plan.previousContactCount === 0)
+              void this.touchFrames.cancelActiveTouch();
+            else plan.rollback();
+            throw error;
+          });
+      } catch (error) {
+        return Promise.reject(error);
+      }
+    });
+    this.touchGestures.afterTouchDispatched(touchInput, plan, issuedAt);
+    await this.zoomedDrag.afterTouchDispatched(
+      rawTouchInput,
+      plan,
+      command.timestamp,
+      appliedGuestScale,
+      appliedDensityScale,
+      this.embedZoom(),
+    );
+    if (gesturePre.consumedByLongPress || dragStep.stoppedGlide) {
+      return caughtUp;
+    }
+    const outcome = await this.touchZoom.afterTouchDispatched(
+      touchInput,
+      plan,
+      command.timestamp,
+      appliedGuestScale,
+      appliedDensityScale,
+      this.isPhoneLayoutHeld(),
+    );
+    return { ...caughtUp, ...outcome };
+  }
+
+  /**
+   * Chromium glides from the last lift also where the page's style refuses the
+   * scroll. Nothing shows it, but the next tap would only stop it. A key ends
+   * a glide too, and no page hears this one: Blink drops a Backspace that comes
+   * as a character.
+   */
+  private endRefusedGlide(sessionId: string | undefined): void {
+    if (!this.touchFrames.isScrollRefused() || this.isLetterDue) return;
+    if (sessionId !== undefined) {
+      void this.webContents.debugger
+        .sendCommand(
+          "Input.dispatchKeyEvent",
+          { type: "char", windowsVirtualKeyCode: BACKSPACE_KEY_CODE },
+          sessionId,
+        )
+        .catch(() => undefined);
+      return;
+    }
+    // From the debugger it would go to an embedded page that has the keyboard.
+    if (!this.webContents.isDestroyed())
+      this.webContents.sendInputEvent({ type: "char", keyCode: "Backspace" });
+  }
+
+  /**
+   * Chromium counts each finger after the first twice when the debugger sends
+   * it, and once when it lifts. It would take a finger to be down from then on
+   * and look up each gesture by its point in the window, which finds the app's
+   * page for a tab that is hidden or cut off there. The lift of a finger that
+   * never was down sets the count right, and no page hears of it.
+   */
+  private balanceFingerCount(
+    plan: DesktopTouchPlan,
+    at: DesktopTouchPoint | undefined,
+  ): void {
+    if (at === undefined) return;
+    const countedTwice =
+      plan.nextContactCount - Math.max(1, plan.previousContactCount);
+    for (let i = 0; i < countedTwice; i += 1) {
+      void this.webContents.debugger
+        .sendCommand(
+          "Input.dispatchTouchEvent",
+          { type: "touchEnd", touchPoints: [{ ...at, id: UNUSED_TOUCH_ID }] },
+          plan.sessionId,
+        )
+        .catch(() => undefined);
+    }
+  }
+
+  /**
+   * While the page changes, what is under the wheel cannot be looked up. A turn
+   * over an embedded page of another process is dropped then, as it would
+   * scroll the page around it; the next one elsewhere is sent.
+   */
+  private async planViewerWheel(
+    aimed: PointerFrameInput,
+  ): Promise<PointerFramePlan> {
+    const plan = await this.wheelFrames.plan(aimed);
+    // Read last: a change that began meanwhile left the look unfinished.
+    if (!this.isPageChanging()) return plan;
+    if (plan.inputSession !== null || (await this.isEmbedAt(aimed)))
+      throw new Error(NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE);
+    return plan;
+  }
+
+  private async dispatchAimedPointer(
+    route: ResolvedTargetRoute,
+    command: BrowserCdpCommand,
+    aimed: PointerFrameInput,
+    method: string,
+    params: Record<string, unknown>,
+    issuedAt: number,
+    around: <T>(send: (guestScale: number) => Promise<T>) => Promise<T>,
+    refusal: () => string | null,
+  ): Promise<unknown> {
+    const ensureSendable = (): void => {
+      this.frameRoutes.requireCurrentTargetRoute(route, false);
+      if (issuedAt !== this.inputResets) {
+        throw new Error(INPUT_RESET_MESSAGE);
+      }
+      const refused = refusal();
+      if (refused !== null) throw new Error(refused);
+    };
+
+    const isWheel = aimed.type === "mouseWheel";
+    for (let attempt = 0; ; attempt += 1) {
+      const plan = isViewerWheel(command)
+        ? await this.planViewerWheel(aimed)
+        : await this.pointerFrames.plan(aimed);
+      ensureSendable();
+      if (plan.inputSession !== null && !plan.inputSession.isLive()) {
+        if (attempt > 0) {
+          throw new Error("Target frame session detached before dispatch.");
+        }
+        this.pointerFrames.invalidateSession(plan.inputSession.sessionId);
+        continue;
+      }
+      if (plan.hoverMoves.length > 0) {
+        let staleDuringHover = false;
+        for (const move of plan.hoverMoves) {
+          ensureSendable();
+          if (plan.inputSession !== null && !plan.inputSession.isLive()) {
+            staleDuringHover = true;
+            break;
+          }
+          if (move.session !== null && !move.session.isLive()) {
+            continue;
+          }
+          const hoverPoint =
+            move.sessionId === undefined &&
+            method === "Input.dispatchMouseEvent"
+              ? scaleRootMouseCoords(
+                  move.x,
+                  move.y,
+                  this.currentViewportDensityScale(),
+                )
+              : sessionPoint(move);
+          // Hover only: a frame that went away in between has no hover to end.
+          await this.sendToTab(
+            method,
+            { ...params, x: hoverPoint.x, y: hoverPoint.y },
+            move.sessionId,
+          ).catch(() => undefined);
+        }
+        ensureSendable();
+        if (
+          staleDuringHover ||
+          (plan.inputSession !== null && !plan.inputSession.isLive())
+        ) {
+          if (attempt > 0) {
+            throw new Error("Target frame session detached before dispatch.");
+          }
+          if (plan.inputSession !== null) {
+            this.pointerFrames.invalidateSession(plan.inputSession.sessionId);
+          }
+          continue;
+        }
+      }
+      try {
+        return await around((guestScale) => {
+          try {
+            ensureSendable();
+            if (plan.inputSession !== null && !plan.inputSession.isLive()) {
+              throw new StalePointerSessionError();
+            }
+            const dispatchParams =
+              (command.kind === "cdpDispatchPointerEvent" ||
+                command.kind === "cdpDispatchMouseEvent") &&
+              command.type === "mouseWheel"
+                ? scaleWheelParams(command, params, guestScale)
+                : params;
+            const targetPoint = plan.input;
+            plan.commit();
+            const sent =
+              targetPoint.sessionId === undefined
+                ? this.sendToTab(
+                    method,
+                    method === "Input.dispatchMouseEvent"
+                      ? scaleRootMouseParams(
+                          dispatchParams,
+                          this.currentViewportDensityScale(),
+                        )
+                      : dispatchParams,
+                    undefined,
+                  )
+                : this.sendToTab(
+                    method,
+                    { ...dispatchParams, ...sessionPoint(targetPoint) },
+                    targetPoint.sessionId,
+                  );
+            const answered = isWheel
+              ? this.untilDocumentEnds(sent, targetPoint.sessionId)
+              : sent;
+            return answered.catch((error: unknown) => {
+              if (aimed.type === "mousePressed") {
+                this.pointerFrames.rollbackPress(aimed.button);
+              }
+              throw error;
+            });
+          } catch (error) {
+            return Promise.reject(error);
+          }
+        });
+      } catch (error) {
+        if (
+          attempt === 0 &&
+          // It went out and its page is gone: sent again, a wheel turn would
+          // scroll the page that came after.
+          !isDocumentChanged(error) &&
+          (error instanceof StalePointerSessionError ||
+            plan.inputSession?.isLive() === false)
+        ) {
+          if (plan.inputSession !== null) {
+            this.pointerFrames.invalidateSession(plan.inputSession.sessionId);
+          }
+          continue;
+        }
+        throw error;
+      }
+    }
+  }
+
+  private async readPageScale(): Promise<number> {
+    return (await this.touchFrames.readViewportMetrics(undefined))?.scale ?? 1;
+  }
+
+  isPersonPressing(): boolean {
+    return this.personFrames.isPressed();
+  }
+
+  /**
+   * Sends the person's press or release to the embedded page that has the
+   * press. `point` is in the page's own pixels, a pinch zoom still in them.
+   * "outer" when none in a process of its own has the press, and "late" when it
+   * is not due any more.
+   */
+  async sendPersonMouse(
+    mouse: MouseInputEvent,
+    point: Point,
+    pressed: { readonly point: Point; readonly isInFrame: boolean },
+    isDue: () => boolean,
+    onSend: () => void,
+  ): Promise<"sent" | "late" | "outer"> {
+    const button = mouse.button ?? "left";
+    const isRelease = mouse.type === "mouseUp";
+    const viewport = await this.touchFrames.readViewportMetrics(undefined);
+    if (viewport === null) throw new Error("Could not read the page's zoom.");
+    const inView = (at: Point): Point => ({
+      x: at.x / viewport.scale,
+      y: at.y / viewport.scale,
+    });
+    const pressedAt = inView(pressed.point);
+    if (isRelease && !this.personFrames.isPressed()) {
+      // The page got the press another way, or on an earlier attachment.
+      const press = await this.personFrames.plan({
+        type: "mousePressed",
+        ...pressedAt,
+        button,
+      });
+      // Not known to be in one, it can only be in one that starts where the tab
+      // does. Any other has moved to the point since.
+      const zoom = this.embedZoom();
+      const inTab = { x: press.input.x * zoom, y: press.input.y * zoom };
+      if (
+        press.inputSession === null ||
+        (!pressed.isInFrame && !isNear(inTab, pressedAt))
+      )
+        return "outer";
+      if (!isDue()) return "late";
+      press.commit();
+    }
+    const type = isRelease ? "mouseReleased" : "mousePressed";
+    const plan = await this.personFrames.plan({
+      type,
+      ...inView(point),
+      button,
+    });
+    if (!isDue()) return "late";
+    if (isRelease || plan.inputSession !== null) plan.commit();
+    if (plan.inputSession === null) return "outer";
+    onSend();
+    try {
+      await this.dispatchPersonMouse(mouse, plan.input);
+    } catch (error) {
+      if (!isRelease) this.personFrames.rollbackPress(button);
+      throw error;
+    }
+    return "sent";
+  }
+
+  /**
+   * Ends the person's press in the embedded page that has it, off that page and
+   * without asking any page for a point. False when none is known to have it.
+   */
+  async endPersonPress(
+    mouse: MouseInputEvent,
+    onSend: () => void,
+  ): Promise<boolean> {
+    if (!this.personFrames.isPressed()) return false;
+    const plan = await this.personFrames.plan({
+      type: "mouseReleased",
+      x: -1,
+      y: -1,
+      button: mouse.button ?? "left",
+    });
+    plan.commit();
+    if (plan.inputSession === null) return false;
+    onSend();
+    await this.dispatchPersonMouse(mouse, plan.input);
+    return true;
+  }
+
+  private async dispatchPersonMouse(
+    mouse: MouseInputEvent,
+    target: PointerFrameSend,
+  ): Promise<void> {
+    await this.sendCommand(
+      "Input.dispatchMouseEvent",
+      {
+        type: mouse.type === "mouseUp" ? "mouseReleased" : "mousePressed",
+        ...sessionPoint(target),
+        button: mouse.button ?? "left",
+        clickCount: mouse.clickCount ?? 1,
+        ...heldInput(mouse),
+      },
+      target.sessionId,
+    );
+  }
+
+  /**
+   * The session of an out-of-process frame a pointer input is aimed into, a
+   * child of `parentFrameId` that `withinSessionId`'s document holds. A frame
+   * attached before this attachment enabled the Page domain raised no event,
+   * and a root frame tree read leaves out frames in other processes, so a
+   * frame the routes do not hold yet is recorded from the element that owns
+   * it, the root's own tree read first when `parentFrameId` is not recorded.
+   */
+  private async outOfProcessFrameSession(
+    frameId: string,
+    parentFrameId: string,
+    withinSessionId: string | undefined,
+  ): Promise<PointerFrameSession | null> {
+    const target: BrowserCdpTarget = { kind: "frame", frameId, parentFrameId };
+    let route: ResolvedTargetRoute;
+    try {
+      route = await this.frameRoutes.resolveTarget(target);
+    } catch {
+      if (
+        withinSessionId === undefined &&
+        !this.frameRoutes.hasFrame(parentFrameId)
+      ) {
+        const tree = await this.dispatch(
+          { kind: "root" },
+          { kind: "cdpGetFrameTree" },
+        );
+        if (!tree.ok) return null;
+      }
+      if (
+        !this.frameRoutes.recordFrameOwner(
+          frameId,
+          parentFrameId,
+          withinSessionId,
+        )
+      ) {
+        return null;
+      }
+      try {
+        route = await this.frameRoutes.resolveTarget(target);
+      } catch {
+        return null;
+      }
+    }
+    const sessionId = route.sessionId;
+    if (sessionId === null || sessionId === withinSessionId) return null;
+    return {
+      sessionId,
+      isLive: () => {
+        try {
+          this.frameRoutes.requireCurrentTargetRoute(route, false);
+          return true;
+        } catch {
+          return false;
+        }
+      },
+    };
   }
 
   private commandFailure(
@@ -621,6 +2034,9 @@ export class BrowserDebugSession {
    */
   async clearDeviceMetricsOverride(): Promise<boolean> {
     this.forgetDeviceMetricsOverride();
+    if (this.viewportDensityOverride !== null) {
+      return false;
+    }
     if (!this.isAttached() || !(this.enabled || this.attachedBySession)) {
       return false;
     }
@@ -635,6 +2051,167 @@ export class BrowserDebugSession {
     return true;
   }
 
+  /**
+   * Applies or clears the guest-local phone density surface override
+   * (`Emulation.setDeviceMetricsOverride` with `mobile: true, scale: k`).
+   * Kept on this guest's debugger attachment only so sibling tabs sharing a
+   * partition and the person's saved site zoom never move.
+   */
+  async setViewportDensityOverride(
+    override: BrowserViewportDensityOverride | null,
+  ): Promise<void> {
+    this.zoomedDrag.endGlide();
+    if (override !== null) {
+      const isTakenOver = this.viewportDensityOverride === null;
+      this.viewportDensityOverride = override;
+      this.viewportDensityClearOwed = false;
+      this.forgetDeviceMetricsOverride();
+      if (!this.isAttached()) return;
+      await Promise.all([
+        this.sendViewportDensity(override),
+        isTakenOver ? this.undoFit() : null,
+      ]);
+      return;
+    }
+    const owed =
+      this.viewportDensityOverride !== null || this.viewportDensityClearOwed;
+    this.viewportDensityOverride = null;
+    this.viewportDensityClearOwed = false;
+    // Sent on any attachment, as the set was: one another client attached
+    // carries the override too. One that waits to be renewed takes it along.
+    if (!owed || this.renewalWait !== null || !this.isAttached()) return;
+    const restored = this.deviceMetricsOverride;
+    try {
+      await this.raceWithAttachmentEnd(
+        restored !== null
+          ? this.webContents.debugger.sendCommand(
+              SET_DEVICE_METRICS,
+              restored,
+              undefined,
+            )
+          : this.webContents.debugger.sendCommand(
+              CLEAR_DEVICE_METRICS,
+              {},
+              undefined,
+            ),
+        "Browser debugger detached during command",
+      );
+    } catch (error) {
+      // A detach takes the override with it; a set made meanwhile owns it.
+      this.viewportDensityClearOwed =
+        this.viewportDensityOverride === null && this.isAttached();
+      throw error;
+    }
+  }
+
+  private async dispatchTouchGestureCommand(
+    route: ResolvedTargetRoute,
+    command: Extract<
+      BrowserCdpCommand,
+      {
+        kind:
+          | "cdpTouchSelectionHandle"
+          | "cdpDropTouchSelectionHandle"
+          | "cdpRefreshTouchSelection"
+          | "cdpTouchMenuAction";
+      }
+    >,
+    issuedAt: number,
+    around: <T>(send: (guestScale: number) => Promise<T>) => Promise<T>,
+    refusal: () => string | null,
+  ): Promise<BrowserCdpResult> {
+    const canExecute = (): boolean => {
+      try {
+        this.frameRoutes.requireCurrentTargetRoute(route, false);
+        if (issuedAt !== this.inputResets) return false;
+        return refusal() === null;
+      } catch {
+        return false;
+      }
+    };
+    const ensureAllowed = (): void => {
+      this.frameRoutes.requireCurrentTargetRoute(route, false);
+      if (issuedAt !== this.inputResets) {
+        throw new Error(INPUT_RESET_MESSAGE);
+      }
+      const reason = refusal();
+      if (reason !== null) throw new Error(reason);
+    };
+    ensureAllowed();
+    if (route.sessionId !== null || !this.isTouchApplied()) {
+      return command.kind === "cdpTouchMenuAction"
+        ? { kind: command.kind, ok: true, outcome: null }
+        : { kind: command.kind, ok: true };
+    }
+    switch (command.kind) {
+      case "cdpTouchSelectionHandle":
+        await this.touchGestures.moveHandle(
+          command.which,
+          command.phase,
+          command.x,
+          command.y,
+          {
+            armEpoch: command.armEpoch,
+            viewportEpoch: command.viewportEpoch,
+          },
+        );
+        return { kind: command.kind, ok: true };
+      case "cdpDropTouchSelectionHandle":
+        this.touchGestures.dropHandleDrag();
+        return { kind: command.kind, ok: true };
+      case "cdpRefreshTouchSelection":
+        await this.touchGestures.refreshSelection();
+        return { kind: command.kind, ok: true };
+      case "cdpTouchMenuAction": {
+        const outcome = await around(() => {
+          ensureAllowed();
+          return this.touchGestures.menuAction(
+            command.action,
+            command.text,
+            canExecute,
+          );
+        });
+        return { kind: command.kind, ok: true, outcome };
+      }
+    }
+  }
+
+  isTouchApplied(): boolean {
+    return (
+      this.touchEmulation && this.touchApplied === true && this.isAttached()
+    );
+  }
+
+  /**
+   * Cancels any held touch contacts, restores visual page scale 1, and turns
+   * touch emulation off when handing a tab back from a remote touch viewer.
+   */
+  async resetTouchViewport(): Promise<void> {
+    if (this.renewalWait !== null) await this.renewalWait;
+    this.touchZoom.reset();
+    this.touchGestures.reset();
+    this.zoomedDrag.reset();
+    if (this.isReady()) {
+      await this.touchFrames.cancelActiveTouch();
+      // One that began meanwhile would take the page's scale below with it.
+      if (this.renewalWait !== null) await this.renewalWait;
+      this.touchFrames.disableFrameTouchEmulation();
+    } else {
+      this.touchFrames.reset();
+    }
+    if (this.isAttached()) {
+      await this.raceWithAttachmentEnd(
+        this.webContents.debugger.sendCommand(
+          "Emulation.setPageScaleFactor",
+          { pageScaleFactor: 1 },
+          undefined,
+        ),
+        "Browser debugger detached during command",
+      ).catch(() => undefined);
+    }
+    await this.setTouchEmulation(false);
+  }
+
   /** Touch belongs to an existing lease; it never attaches a debugger. */
   async setTouchEmulation(enabled: boolean): Promise<void> {
     if (this.leases === 0 && this.bareLeases === 0) return;
@@ -646,6 +2223,8 @@ export class BrowserDebugSession {
     this.touchEmulation = enabled;
     const revision = ++this.touchRevision;
     if (!this.isAttached()) return;
+    // An attachment that waits to be renewed takes touch along.
+    if (!enabled && this.renewalWait !== null) return;
     const generation = this.attachmentGeneration;
     try {
       await this.sendTouch(enabled);
@@ -704,6 +2283,21 @@ export class BrowserDebugSession {
     else this.webContents.reload();
   }
 
+  /** For a command that no domain gates, on the attachment as it is. */
+  private readonly sendBare = (
+    method: string,
+    params: Record<string, unknown>,
+  ): Promise<unknown> =>
+    this.raceWithAttachmentEnd(
+      this.webContents.debugger.sendCommand(method, params, undefined),
+      "Browser debugger detached during command",
+    );
+
+  /** Has the pages embedded in closed shadow roots answer `question`. */
+  registerClosedFrames(question: string): Promise<void> {
+    return registerClosedFrames(this.sendBare, question);
+  }
+
   /**
    * The fresh visit, under a bare lease, when a form reached the page:
    * `location.replace` from an isolated world of the main frame, over CDP,
@@ -716,11 +2310,7 @@ export class BrowserDebugSession {
     try {
       lease = this.acquireBare();
       await lease.ready();
-      const send = (method: string, params: Record<string, unknown>) =>
-        this.raceWithAttachmentEnd(
-          this.webContents.debugger.sendCommand(method, params, undefined),
-          "Browser debugger detached during command",
-        );
+      const send = this.sendBare;
       const url = formPageAddress(await send("Page.getNavigationHistory", {}));
       if (url === null) return false;
       const frameId = recordValue(
@@ -810,6 +2400,8 @@ export class BrowserDebugSession {
       return Promise.reject(new Error("Browser debug session is disposed"));
     }
     if (this.leases === 0 && this.bareLeases === 0) return Promise.resolve();
+    if (this.renewalWait !== null)
+      return this.renewalWait.then(() => this.attachWhileLeased());
     try {
       this.ensureAttached();
       // A detach nobody asked for is heard, as it is for a full lease.
@@ -820,7 +2412,113 @@ export class BrowserDebugSession {
       });
       return Promise.reject(err);
     }
-    return this.replayTouch();
+    return this.replayHeld();
+  }
+
+  /**
+   * Puts back what a lease holds on the attachment. With no phone density
+   * held this is the touch replay alone, and settles when it does: a reader
+   * waiting on `ready` is ordered against other readers by that turn.
+   */
+  private replayHeld(): Promise<void> {
+    if (this.viewportDensityOverride === null) {
+      this.sendOwedDensityClear();
+      return this.replayTouch();
+    }
+    return Promise.all([this.replayViewportDensity(), this.replayTouch()]).then(
+      () => undefined,
+    );
+  }
+
+  /** Not awaited: a lease's `ready` keeps its turn among other readers. */
+  private sendOwedDensityClear(): void {
+    if (this.viewportDensityOverride !== null || !this.viewportDensityClearOwed)
+      return;
+    void this.setViewportDensityOverride(null).catch(() => undefined);
+  }
+
+  private async replayDeviceMetrics(): Promise<void> {
+    if (this.deviceMetricsOverride === null) return;
+    await this.webContents.debugger.sendCommand(
+      SET_DEVICE_METRICS,
+      this.deviceMetricsOverride,
+      undefined,
+    );
+  }
+
+  private replayViewportDensity(): Promise<void> {
+    const override = this.viewportDensityOverride;
+    if (override === null || !this.isAttached()) return Promise.resolve();
+    if (this.viewportDensityPending?.override === override)
+      return this.viewportDensityPending.promise;
+    if (this.viewportDensityApplied === override) return Promise.resolve();
+    return this.sendViewportDensity(override);
+  }
+
+  private sendViewportDensity(
+    override: BrowserViewportDensityOverride,
+  ): Promise<void> {
+    this.viewportDensityApplied = null;
+    const settle = (applied: BrowserViewportDensityOverride | null): void => {
+      if (this.viewportDensityPending !== pending) return;
+      this.viewportDensityApplied = applied;
+      this.viewportDensityPending = null;
+    };
+    const pending = {
+      override,
+      promise: this.raceWithAttachmentEnd(
+        this.webContents.debugger.sendCommand(
+          SET_DEVICE_METRICS,
+          toViewportDensityMetrics(override),
+          undefined,
+        ),
+        "Browser debugger detached during command",
+      ).then(
+        () => settle(override),
+        (error: unknown) => {
+          settle(null);
+          throw error;
+        },
+      ),
+    };
+    this.viewportDensityPending = pending;
+    return pending.promise;
+  }
+
+  /**
+   * Chromium fits a page that was open at the desktop's size into the phone's,
+   * so one wider than the phone comes up zoomed out. This gives it the scale its
+   * viewport tag asks for, as when it loads on the phone. A page whose tag names
+   * none loads fitted, and one the person zoomed in is above it: both stay.
+   */
+  private async undoFit(): Promise<void> {
+    const ask = (
+      method: string,
+      params: Record<string, unknown>,
+    ): Promise<Record<string, unknown> | null> =>
+      this.untilDocumentEnds(this.sendBare(method, params), undefined).then(
+        recordValue,
+        () => null,
+      );
+    const [metrics, tag] = await Promise.all([
+      ask("Page.getLayoutMetrics", {}),
+      ask("Runtime.evaluate", {
+        expression: READ_INITIAL_SCALE,
+        returnByValue: true,
+      }),
+    ]);
+    const scale = recordValue(metrics?.["cssVisualViewport"])?.["scale"];
+    const ownScale = recordValue(tag?.["result"])?.["value"];
+    if (typeof scale !== "number" || typeof ownScale !== "number") return;
+    if (scale > ownScale - 0.01) return;
+    // The phone can have left while a busy page still owed its answers.
+    if (this.viewportDensityOverride === null) return;
+    await ask("Emulation.setPageScaleFactor", { pageScaleFactor: ownScale });
+  }
+
+  private forgetViewportDensityApplied(): void {
+    this.viewportDensityApplied = null;
+    this.viewportDensityPending = null;
   }
 
   private replayTouch(): Promise<void> {
@@ -837,7 +2535,7 @@ export class BrowserDebugSession {
     const promise = this.raceWithAttachmentEnd(
       this.webContents.debugger.sendCommand(
         "Emulation.setTouchEmulationEnabled",
-        { enabled },
+        enabled ? { enabled: true, maxTouchPoints: 5 } : { enabled: false },
         undefined,
       ),
       "Browser debugger detached during command",
@@ -877,10 +2575,12 @@ export class BrowserDebugSession {
       return Promise.reject(new Error("Browser debug session is disposed"));
     }
     if (this.leases === 0) return Promise.resolve();
+    if (this.renewalWait !== null)
+      return this.renewalWait.then(() => this.enableWhileLeased());
     if (this.isAttached()) {
-      if (this.enabled) return this.replayTouch();
+      if (this.enabled) return this.replayHeld();
       if (this.enablePromise !== null)
-        return this.enablePromise.then(() => this.replayTouch());
+        return this.enablePromise.then(() => this.replayHeld());
     }
     try {
       this.ensureAttached();
@@ -894,20 +2594,23 @@ export class BrowserDebugSession {
 
     let enablePromise!: Promise<void>;
     const browserDebugger = this.webContents.debugger;
-    const replayed = this.deviceMetricsOverride;
+    this.sendOwedDensityClear();
+    const metricsReplay =
+      this.viewportDensityOverride !== null
+        ? this.replayViewportDensity()
+        : this.replayDeviceMetrics();
     enablePromise = this.raceWithDebugSessionEnd(
       Promise.all([
         // First: a clear sent from here on is applied after it. A refused
-        // replay leaves the page at its own metrics, not the tab undriven.
-        replayed === null
-          ? Promise.resolve()
-          : browserDebugger
-              .sendCommand(SET_DEVICE_METRICS, replayed, undefined)
-              .catch((error: unknown) => {
-                log.warn("[browser-view] device metrics replay failed", {
-                  error: describeLogError(error),
-                });
-              }),
+        // replay of an agent's override leaves the page at its own metrics,
+        // not the tab undriven. A refused phone density fails the enable:
+        // input is scaled by that density, so it must be on the page.
+        metricsReplay.catch((error: unknown) => {
+          log.warn("[browser-view] device metrics replay failed", {
+            error: describeLogError(error),
+          });
+          if (this.viewportDensityOverride !== null) throw error;
+        }),
         this.replayTouch(),
         browserDebugger.sendCommand("Page.enable", {}, undefined),
         browserDebugger.sendCommand("Runtime.enable", {}, undefined),
@@ -969,7 +2672,12 @@ export class BrowserDebugSession {
 
   dispose(): void {
     if (this.disposed) return;
+    this.touchZoom.dispose();
+    this.touchGestures.dispose();
+    this.zoomedDrag.dispose();
+    this.contextMenuDispatcher = null;
     this.disposed = true;
+    this.unansweredInput.dispose();
     this.enablePromise = null;
     const browserDebugger = this.liveDebugger();
     if (browserDebugger === null || !browserDebugger.isAttached()) {
@@ -988,11 +2696,25 @@ export class BrowserDebugSession {
     ) {
       this.queueTouchDisable(browserDebugger);
     }
+    if (
+      (this.viewportDensityOverride !== null ||
+        this.viewportDensityClearOwed) &&
+      !this.attachedBySession &&
+      browserDebugger !== null &&
+      browserDebugger.isAttached()
+    ) {
+      void browserDebugger
+        .sendCommand(CLEAR_DEVICE_METRICS, {}, undefined)
+        .catch(() => undefined);
+    }
+    this.viewportDensityOverride = null;
+    this.viewportDensityClearOwed = false;
     this.touchEmulation = false;
     this.touchApplied = null;
     this.touchPending = null;
     this.stopListening();
     this.sessionEnd.abort();
+    this.touchFrames.dropWindow();
     this.frameRoutes.rejectPending("Browser debug session was disposed");
     this.frameRoutes.clear();
     if (
@@ -1028,7 +2750,12 @@ export class BrowserDebugSession {
         typeof detached === "string" &&
         this.claimedSessionIds.delete(detached)
       ) {
+        this.endDocument(detached);
         return;
+      }
+      if (typeof detached === "string") {
+        this.touchFrames.invalidateSession(detached);
+        this.endDocument(detached);
       }
       this.frameRoutes.handleTargetDetached(event.params);
       return;
@@ -1036,11 +2763,18 @@ export class BrowserDebugSession {
     if (event.method === "Page.frameAttached") {
       this.frameRoutes.handleFrameAttached(event.params, event.sessionId);
     } else if (event.method === "Page.frameNavigated") {
+      if (
+        event.sessionId !== undefined &&
+        this.frameRoutes.isSessionPage(event.params, event.sessionId)
+      )
+        this.endDocument(event.sessionId);
       this.frameRoutes.handleFrameNavigated(event.params, event.sessionId);
     } else if (event.method === "Page.frameDetached") {
       this.frameRoutes.handleFrameDetached(event.params, event.sessionId);
     }
     if (event.method === "Runtime.bindingCalled") {
+      if (event.sessionId !== undefined)
+        this.touchFrames.noteBindingCalled(event.sessionId, event.params);
       for (const listener of this.bindingCalledListeners) {
         listener(event.params);
       }
@@ -1094,6 +2828,27 @@ export class BrowserDebugSession {
     }
     // Nobody who set the override is left to want it back.
     this.forgetDeviceMetricsOverride();
+    if (this.bareLeases === 0) {
+      if (
+        (this.viewportDensityOverride !== null ||
+          this.viewportDensityClearOwed) &&
+        !this.attachedBySession &&
+        this.isAttached()
+      ) {
+        void this.webContents.debugger
+          .sendCommand(CLEAR_DEVICE_METRICS, {}, undefined)
+          .catch(() => {
+            // Another client's attachment outlives this release.
+            this.viewportDensityClearOwed =
+              this.viewportDensityOverride === null && this.isAttached();
+            // A lease taken meanwhile is already ready and sends none itself.
+            if (this.leases > 0 || this.bareLeases > 0)
+              this.sendOwedDensityClear();
+          });
+      }
+      this.viewportDensityOverride = null;
+      this.viewportDensityClearOwed = false;
+    }
     if (this.bareLeases > 0) {
       // A bare lease keeps the attachment. The interception the last full
       // lease put on it comes off now; its domains stay up until the detach.
@@ -1138,19 +2893,35 @@ export class BrowserDebugSession {
     this.deviceMetricsRecordAfter = this.deviceMetricsSetsIssued;
   }
 
-  private resetDetachedState(): void {
+  private failCommandsInFlight(): void {
     this.frameRoutes.rejectPending("Browser debugger detached while enabling");
     this.attachmentEnd.abort();
     this.attachmentEnd = new AbortController();
+  }
+
+  private resetDetachedState(): void {
+    this.failCommandsInFlight();
+    this.renewalWait = null;
     this.enabled = false;
     this.enablePromise = null;
     this.attachedBySession = false;
     this.attachmentGeneration += 1;
+    this.isLetterDue = false;
+    this.unansweredInput.reset();
+    this.forgetViewportDensityApplied();
     this.touchApplied = null;
     this.touchPending = null;
     this.frameRoutes.resetForNewAttachment();
+    this.pointerFrames.reset();
+    this.personFrames.reset();
+    this.touchFrames.reset();
+    this.touchZoom.resetAttachment();
+    this.touchGestures.resetAttachment();
     // The attachment took every child session with it.
     this.claimedSessionIds.clear();
+    // Only once the debugger has left, or is back.
+    if (this.touchFrames.hasLeft() && !this.isSettlingTouch)
+      void untilChromiumReturns().then(() => this.settleTouch());
   }
 
   private queueTouchDisable(browserDebugger: BrowserViewDebugger): void {
@@ -1236,7 +3007,17 @@ export class BrowserDebugSession {
 
 type BrowserDebugWebContents = Pick<
   BrowserViewWebContents,
-  "id" | "debugger" | "isDestroyed" | "reload" | "reloadIgnoringCache"
+  | "id"
+  | "hostWebContents"
+  | "debugger"
+  | "mainFrame"
+  | "on"
+  | "off"
+  | "isDestroyed"
+  | "reload"
+  | "reloadIgnoringCache"
+  | "getZoomFactor"
+  | "sendInputEvent"
 >;
 
 /** `Page.getNavigationHistory`, read for how its entries were made. */
@@ -1279,6 +3060,56 @@ function withoutFragment(url: string): string | null {
   return parsed.href;
 }
 
+/** Signals a child frame session died while `around` waited to dispatch. */
+class StalePointerSessionError extends Error {
+  constructor() {
+    super("Target frame session detached before dispatch.");
+  }
+}
+
+/** Scales wheel deltas for a page drawn at `guestScale` without mutating `params`. */
+function scaleWheelParams(
+  command: Extract<
+    BrowserCdpCommand,
+    { kind: "cdpDispatchPointerEvent" | "cdpDispatchMouseEvent" }
+  >,
+  params: Record<string, unknown>,
+  guestScale: number,
+): Record<string, unknown> {
+  const scale = wheelScaleOf(guestScale);
+  const scaled = { ...params };
+  if (command.deltaX !== null) scaled.deltaX = command.deltaX * scale;
+  if (command.deltaY !== null) scaled.deltaY = command.deltaY * scale;
+  return scaled;
+}
+
+/** Another click, wheel turn or page size: a glide under way is over. */
+function endsGlide(command: BrowserCdpCommand): boolean {
+  return (
+    command.kind === "cdpSetDeviceMetricsOverride" ||
+    ((command.kind === "cdpDispatchPointerEvent" ||
+      command.kind === "cdpDispatchMouseEvent") &&
+      command.type !== "mouseMoved")
+  );
+}
+
+/** A pointer input that names a point, as the frame lookup reads it. */
+function aimedPointerInput(
+  command: BrowserCdpCommand,
+): PointerFrameInput | null {
+  if (
+    command.kind !== "cdpDispatchPointerEvent" &&
+    command.kind !== "cdpDispatchMouseEvent"
+  )
+    return null;
+  return {
+    type: command.type,
+    x: command.x,
+    y: command.y,
+    button: command.button,
+  };
+}
+
 function cdpFailure(
   command: BrowserCdpCommand,
   kind: BrowserCdpError["kind"],
@@ -1298,6 +3129,13 @@ function readCdpEvent(args: readonly unknown[]): CdpEvent | null {
   return { method, params, sessionId };
 }
 
+function isDocumentChanged(error: unknown): boolean {
+  return (
+    error instanceof Error &&
+    error.message === NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE
+  );
+}
+
 /**
  * `work`, or an error saying `message` once `ended` aborts first. `ended`
  * outlives many commands, and keeps nothing for one once it settles.
@@ -1311,4 +3149,71 @@ function untilEnded<T>(
     if (ended.aborted && error === ended.reason) throw new Error(message);
     throw error;
   });
+}
+
+function toViewportDensityMetrics(
+  override: BrowserViewportDensityOverride,
+): Record<string, unknown> {
+  return {
+    width: override.width,
+    height: override.height,
+    deviceScaleFactor: override.deviceScaleFactor,
+    mobile: true,
+    scale: override.scale,
+  };
+}
+
+function scaleRootMouseCoords(
+  x: number,
+  y: number,
+  densityScale: number,
+): { readonly x: number; readonly y: number } {
+  if (densityScale === 1 || (x < 0 && y < 0)) return { x, y };
+  return { x: x * densityScale, y: y * densityScale };
+}
+
+const MOUSE_BUTTON_BITS = { left: 1, right: 2, middle: 4 } as const;
+
+/** The buttons down after `mouse` and the keys with it, as the debugger has them. */
+function heldInput(mouse: MouseInputEvent): {
+  readonly buttons: number;
+  readonly modifiers: number;
+} {
+  const held = new Set(mouse.modifiers);
+  const own = mouse.button ?? "left";
+  const bit = (isOn: boolean, value: number): number => (isOn ? value : 0);
+  const isDown = (button: keyof typeof MOUSE_BUTTON_BITS): boolean =>
+    button === own
+      ? mouse.type === "mouseDown"
+      : held.has(`${button}buttondown`);
+  return {
+    buttons:
+      bit(isDown("left"), MOUSE_BUTTON_BITS.left) |
+      bit(isDown("right"), MOUSE_BUTTON_BITS.right) |
+      bit(isDown("middle"), MOUSE_BUTTON_BITS.middle),
+    modifiers:
+      bit(held.has("alt"), 1) |
+      bit(held.has("control") || held.has("ctrl"), 2) |
+      bit(held.has("meta") || held.has("command") || held.has("cmd"), 4) |
+      bit(held.has("shift"), 8),
+  };
+}
+
+function scaleRootMouseParams(
+  params: Record<string, unknown>,
+  densityScale: number,
+): Record<string, unknown> {
+  if (
+    densityScale === 1 ||
+    typeof params["x"] !== "number" ||
+    typeof params["y"] !== "number" ||
+    (params["x"] < 0 && params["y"] < 0)
+  ) {
+    return params;
+  }
+  return {
+    ...params,
+    x: params["x"] * densityScale,
+    y: params["y"] * densityScale,
+  };
 }

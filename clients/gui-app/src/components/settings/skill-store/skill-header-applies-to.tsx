@@ -44,10 +44,12 @@ export function SkillHeaderAppliesTo(props: {
   readonly name: string;
   readonly environment: SkillsPickEnvironment;
   readonly places: SkillInUse["places"];
-  /** The version a change builds on now; null for a built-in with no copy yet. */
+  /** The version a change builds on now; null where the person has none to build on. */
   readonly base: string | null;
-  /** Drawn but off, as Remove is: while something the person can see waits, a write is on its way, or the list cannot be acted on. */
+  /** Drawn but off without a word: while a write is on its way, or the list cannot be acted on. */
   readonly disabled: boolean;
+  /** Why it is drawn off, which it then says; null while it is offered. */
+  readonly unavailable: string | null;
   readonly pending: boolean;
   readonly onApply: (appliesTo: AppliesTo, opened: Opened) => void;
 }): ReactNode {
@@ -56,7 +58,10 @@ export function SkillHeaderAppliesTo(props: {
   const [narrowing, setNarrowing] = useState<Narrowing | null>(null);
   // A change that cannot be made any more closes what the person was
   // answering for it.
-  if (props.disabled && (opened !== null || narrowing !== null)) {
+  if (
+    (props.disabled || props.unavailable !== null) &&
+    (opened !== null || narrowing !== null)
+  ) {
     setOpened(null);
     setNarrowing(null);
   }
@@ -82,6 +87,7 @@ export function SkillHeaderAppliesTo(props: {
           setOpened(open ? { base: props.base, places: props.places } : null)
         }
         disabled={props.disabled}
+        unavailable={props.unavailable}
         pending={props.pending}
         onApply={choose}
       />

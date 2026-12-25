@@ -58,17 +58,34 @@ describe("decideSteerSettings", () => {
       kind: "interrupt_restart",
       newSettings: { ...SETTINGS, model: "gpt-5" },
       changed: ["model"],
+      agentSwitch: null,
     });
   });
 
-  it("treats a harness swap as a model change", () => {
+  it("folds in an effort change the turn's harness switches to inside the turn, but still restarts on a model change it does not", () => {
+    const turn: ChatActiveTurn = {
+      ...TURN,
+      midTurnSettings: { model: false, reasoningEffort: true },
+    };
+
+    expect(
+      decideSteerSettings(turn, { ...SETTINGS, reasoningEffort: "high" }),
+    ).toEqual({ kind: "fold_in" });
+    expect(
+      decideSteerSettings(turn, { ...SETTINGS, model: "gpt-5" }),
+    ).toMatchObject({ kind: "interrupt_restart", changed: ["model"] });
+  });
+
+  it("reports a harness swap as an agent switch, not a model change", () => {
     const result = decideSteerSettings(TURN, {
       ...SETTINGS,
       harnessId: "claude",
     });
-    expect(result.kind).toBe("interrupt_restart");
-    if (result.kind !== "interrupt_restart") return;
-    expect(result.changed).toEqual(["model"]);
+    expect(result).toMatchObject({
+      kind: "interrupt_restart",
+      changed: ["agent"],
+      agentSwitch: { from: "codex", to: "claude" },
+    });
   });
 
   it("restarts on a reasoning or service-tier change", () => {
@@ -90,6 +107,7 @@ describe("decideSteerSettings", () => {
       kind: "interrupt_restart",
       newSettings: { ...SETTINGS, profileId: "profile-b" },
       changed: ["profile"],
+      agentSwitch: null,
     });
   });
 
@@ -117,6 +135,7 @@ describe("decideSteerSettings", () => {
       kind: "interrupt_restart",
       newSettings: { ...SETTINGS, profileId: "profile-a" },
       changed: ["profile"],
+      agentSwitch: null,
     });
   });
 });

@@ -14,8 +14,10 @@
 import {
   forgetChatCreatedHere,
   noteChatCreatedHere,
+  noteForkedChatCreatedHere,
 } from "@/lib/bots-in-tasks/created-here";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import type { PendingChatCreation } from "@/stores/epics/open-epic/pending-chat-creations";
 
 export type { PendingChatCreation };
@@ -31,17 +33,29 @@ export function beginPendingChatCreation(
   epicId: string,
   pending: PendingChatCreation,
 ): void {
-  noteChatCreatedHere(pending.chatId);
+  if (pending.fromFork === true) {
+    noteForkedChatCreatedHere(pending.chatId);
+  } else {
+    noteChatCreatedHere(pending.chatId);
+  }
   const handle = getOpenEpicRegistry().get(epicId);
   if (handle === null) return;
   const { chats } = handle.store.getState();
-  // A thread the create stated no settings for runs on its bot's, so its
-  // record states the bot's harness.
   const botChatId = pending.thread?.botChatId;
+  const bot =
+    botChatId !== undefined && Object.hasOwn(chats.byId, botChatId)
+      ? chats.byId[botChatId]
+      : undefined;
+  // A team host can list an environment's bot as owned by the viewer. That
+  // answer applies to the current viewer and the computer serving the bot.
+  const viewerUserId = useAuthStore.getState().contextMetadata?.userId ?? null;
   const harnessId =
     pending.harnessId ??
-    (botChatId !== undefined && Object.hasOwn(chats.byId, botChatId)
-      ? chats.byId[botChatId].runSettingsSummary
+    (viewerUserId !== null &&
+    viewerUserId === pending.ownerUserId &&
+    bot?.hostId === pending.hostId &&
+    bot.ownedByViewer
+      ? bot.runSettingsSummary
       : undefined);
   handle.store
     .getState()

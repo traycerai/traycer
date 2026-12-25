@@ -10,12 +10,18 @@ import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-trans
 import { createAuthenticatedUserFixture } from "@traycer-clients/shared/test-fixtures/authenticated-user";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import { hostRpcRegistry, type HostRpcRegistry } from "@traycer/protocol/host";
-import type { ChatRecordSummaryV112 } from "@traycer/protocol/host/epic/chat-records";
+import type {
+  ChatRecordSummaryV116,
+  ChatRecordWatermark,
+} from "@traycer/protocol/host/epic/chat-records";
 import type { ListTaskHostsResponse } from "@traycer/protocol/host/task-host-summary";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
+import type { StoreApi } from "zustand";
+import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 import type { RequestContext } from "@traycer/protocol/auth/request-context";
 import type { ChatLookupTransport } from "@/lib/chats/ensure-chats-held";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import {
   openStoreForTest,
   type OpenedStoreForTest,
@@ -27,6 +33,11 @@ export type LookupReply = ResponseOfMethod<
   HostRpcRegistry,
   "epic.listChatRecords"
 >;
+
+/** A list row that states its transfer watermark, so the stream can carry it too. */
+export type ChatLookupRow = ChatRecordSummaryV116 & {
+  readonly ownerEpoch: ChatRecordWatermark;
+};
 
 export interface LookupHost {
   readonly hostId: string;
@@ -44,11 +55,14 @@ export interface LookupHost {
   ) => ListTaskHostsResponse | Promise<ListTaskHostsResponse>;
 }
 
-/** A chat row for the viewer, as a host answers a read by id with it. */
+/**
+ * A chat row for the viewer, as a host answers a read by id with it. A parent
+ * it names is a chat of the task unless the case says otherwise.
+ */
 export function lookupRow(
   chatId: string,
-  overrides: Partial<ChatRecordSummaryV112>,
-): ChatRecordSummaryV112 {
+  overrides: Partial<ChatLookupRow>,
+): ChatLookupRow {
   return {
     chatId,
     publicId: `agt-${chatId}`,
@@ -63,6 +77,8 @@ export function lookupRow(
     archivedAt: null,
     runSettingsSummary: "claude",
     revision: 1,
+    ownerEpoch: 0,
+    parentKind: (overrides.parentChatId ?? null) === null ? "none" : "chat",
     visibility: "private",
     origin: "own",
     docResident: false,
@@ -172,22 +188,27 @@ export function openLookupSessionFor(epicId: string): OpenedStoreForTest {
   const session = openStoreForTest({
     epicId,
     userId: LOOKUP_VIEWER,
-    factories: {
-      streamClientFactory: () => ({
-        applyUpdate: () => undefined,
-        awareness: () => undefined,
-        applyArtifactRoomUpdate: () => undefined,
-        artifactRoomAwareness: () => undefined,
-        retryMigration: () => undefined,
-        close: () => undefined,
-      }),
-      laneSelection: null,
-    },
+    factories: silentLaneFactories(),
     writeCommand: null,
   });
   session.store.setState({
+    requestedChatListCoverage: "unarchived",
     chatListCoverage: "unarchived",
     snapshotLoaded: true,
   });
   return session;
+}
+
+/** The task's list answers again and states no row, as a poll that found nothing new does. */
+export function answerListUnchanged(store: StoreApi<OpenEpicState>): void {
+  const {
+    chatRecordListAnswerSequence,
+    recordChatPublicationRedirectRevision,
+  } = store.getState();
+  recordChatPublicationRedirectRevision(
+    null,
+    false,
+    chatRecordListAnswerSequence.getState() + 1,
+    null,
+  );
 }

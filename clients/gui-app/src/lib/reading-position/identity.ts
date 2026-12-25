@@ -61,14 +61,18 @@ function liveIdentity(
  * refuse one.
  */
 type NonDurableTileType =
+  | "chat-draft"
   | "browser-session"
   | "terminal"
   | "managed-command-output"
   | "blank"
   | "comm-graph"
+  | "dashboard"
   | "deleted-artifacts"
   // Opened at the message its line stands for, every time.
   | "agent-conversation"
+  // One message, replaced by the chat's own tile.
+  | "chat-opening"
   | "pr-detail"
   // A sandboxed document: its scroll lives inside the frame, out of reach.
   | "html"

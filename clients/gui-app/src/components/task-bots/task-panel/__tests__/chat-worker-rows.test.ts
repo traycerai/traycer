@@ -11,6 +11,7 @@ function chat(id: string, overrides: Partial<TaskChatRow>): TaskChatRow {
     id,
     title: id,
     parentId: null,
+    parentKind: "none",
     threadOf: null,
     chatKind: null,
     appearance: undefined,
@@ -53,7 +54,6 @@ function idsOf(
   return chatWorkerRows({
     chatId,
     chats,
-    artifactIds: [],
     uncheckedChatIds: [],
   })
     .map((row) => row.id)
@@ -169,7 +169,7 @@ describe("chatWorkerRows: a thread's chat", () => {
     expect(idsOf("th", chats)).toEqual(["w1", "w2"]);
   });
 
-  it("lists them before the thread has a title", () => {
+  it("lists them under a thread with an empty title", () => {
     const chats = [
       bot("bot", {}),
       thread("th", "bot", { title: "" }),

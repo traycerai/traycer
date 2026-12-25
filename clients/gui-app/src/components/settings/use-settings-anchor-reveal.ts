@@ -1,6 +1,10 @@
 import { cssEscape } from "@/lib/dom/css-escape";
-import { useCallback, useEffect, useRef } from "react";
-import { useSettingsSearchStore } from "@/stores/settings/settings-search-store";
+import { useEffect, useRef } from "react";
+import { isCoarsePointer } from "@/hooks/ui/use-coarse-pointer";
+import {
+  useSettingsSearchStore,
+  type SettingsRevealRequest,
+} from "@/stores/settings/settings-search-store";
 import type { SettingsSectionId } from "@/lib/settings-sections";
 
 /**
@@ -14,9 +18,14 @@ import type { SettingsSectionId } from "@/lib/settings-sections";
  *
  * Measured from `requestedAt`, never from when a watcher started looking: a
  * watcher that mounts later (the surface was closed and reopened) must not
- * grant an old request a fresh three seconds.
+ * grant an old request a fresh three seconds. Only the time a mounted surface
+ * could land nothing (`canLandIn`) is left out of it: nobody has had a chance
+ * to see the row yet.
  */
 const REVEAL_DEADLINE_MS = 3000;
+
+/** The time left out of a request's deadline, for a surface that takes it over. */
+const heldMsByRequest = new WeakMap<SettingsRevealRequest, number>();
 
 /**
  * How long the found element stays marked.
@@ -35,10 +44,8 @@ const FLASH_ATTRIBUTE = "data-settings-anchor-flash";
  * `null`-anchor request means. Owned by the surfaces, not by the panels, so
  * every section has one however bespoke its panel is.
  *
- * Exported because a panel may legitimately need to find its own scrollport -
- * `layout-settings-panel.tsx` roots its sticky filter's observer on it. One
- * name for the attribute means renaming it stays a rename, rather than leaving
- * a second copy that compiles and silently finds nothing.
+ * Exported because a page rewinds the same pane when it opens another of its
+ * areas (`useSettingsAreaStartsAtTop`).
  */
 export const PANEL_PANE_SELECTOR = "[data-settings-panel-pane]";
 
@@ -49,124 +56,174 @@ export const PANEL_PANE_SELECTOR = "[data-settings-panel-pane]";
 let mountedRevealWatchers = 0;
 
 /**
+ * The pane of the surface that took over the last hand-over, while it is
+ * mounted. The surface it took over from can still be mounted, and painted,
+ * beneath it.
+ */
+let takenOverPane: Element | null = null;
+
+/**
+ * Whether a landing can be spent in `pane`: on screen, and not in a surface on
+ * its way out, whose row the person is about to stop looking at.
+ */
+export function canLandIn(pane: Element): boolean {
+  if (useSettingsSearchStore.getState().handoffPending) return false;
+  if (takenOverPane !== null && takenOverPane !== pane) return false;
+  return isVisible(pane);
+}
+
+/** The one row lit in this window, and the timer that puts it out. */
+let lit: { readonly row: Element; readonly timer: number } | null = null;
+
+/**
+ * Lands on `row`: scrolls its pane to it and lights it, putting out the row
+ * the landing before this one lit.
+ *
+ * The mark outlives the request that caused it, so it is no effect's to own:
+ * finding the row ends the request, clearing the request re-runs the effect
+ * that found it, and a mark that effect owned would be stripped as it was set.
+ *
+ * ORDER IS LOAD-BEARING. The previous mark comes off first, the scroll reads
+ * layout second, and only then does the new mark go on. Removing and re-adding
+ * the attribute back to back would leave the browser no style recalc in
+ * between, and a CSS animation that is still running does not restart for a
+ * change it never observed — so asking for the same row again while it was lit
+ * showed nothing. The scroll's `getBoundingClientRect` reads are the recalc
+ * that separates the two.
+ */
+export function landOnSettingsRow(row: Element): void {
+  putOutLitRow();
+  scrollPaneToCenter(row);
+  row.setAttribute(FLASH_ATTRIBUTE, "true");
+  lit = { row, timer: window.setTimeout(putOutLitRow, FLASH_MS) };
+  takeLostFocus(row);
+}
+
+/**
+ * Focuses the row's first control when the landing left focus on nothing: a
+ * link on the page can open another section, which hides the link, and the
+ * browser then drops its focus to the document. Focus still on screen stays
+ * where it is, so a search result keeps the search box's.
+ *
+ * Not under a touch pointer, where focusing a field opens the keyboard over the
+ * row.
+ */
+function takeLostFocus(row: Element): void {
+  const { activeElement, body } = document;
+  const kept = activeElement !== null && activeElement !== body;
+  if ((kept && isVisible(activeElement)) || isCoarsePointer()) return;
+  const controls = row.querySelectorAll<HTMLElement>(
+    `:is(button, input, [tabindex]):not(:disabled, [tabindex="-1"])`,
+  );
+  // Not on one that puts the setting back: the next Enter would press it.
+  [...controls]
+    .find(
+      (control) =>
+        isVisible(control) &&
+        control.closest("[inert]") === null &&
+        control.querySelector(".lucide-rotate-ccw") === null,
+    )
+    ?.focus({ preventScroll: true });
+}
+
+function putOutLitRow(): void {
+  if (lit === null) return;
+  window.clearTimeout(lit.timer);
+  lit.row.removeAttribute(FLASH_ATTRIBUTE);
+  lit = null;
+}
+
+/**
  * Scrolls to, and briefly marks, the element a search result asked for.
  *
  * Mounted once beside the panel outlet rather than inside each panel: the
  * element belongs to whichever panel is on screen, no panel knows it is being
  * searched, and one watcher cannot race a second copy of itself.
  *
- * `activeSection` is what the surface is CURRENTLY showing. A request for
- * another section is not dropped — the click that made it also started a
- * navigation, and this hook may well run before that navigation commits — it
- * simply finds nothing until the right panel arrives, which the polling below
- * handles for free.
+ * `activeSection` is what the surface is CURRENTLY showing, in the pane
+ * `paneRef` holds. A request for another section is not dropped — the click
+ * that made it also started a navigation, and this hook may well run before
+ * that navigation commits — it simply waits until the right panel arrives,
+ * which the polling below handles for free.
  *
  * A request with a `null` anchor is a page result: once the requested section
  * is the one on screen, its pane scrolls back to the top and nothing is marked.
+ *
+ * A request for a `place` is the page's own to land and to spend
+ * (`useLayoutRegionLanding`). This only drops it: when the surface closes, as
+ * any request, or when the person leaves its page, since it has no deadline.
  */
 export function useSettingsAnchorReveal(
   activeSection: SettingsSectionId | null,
+  paneRef: { readonly current: HTMLElement | null },
 ): void {
   const pendingReveal = useSettingsSearchStore((state) => state.pendingReveal);
   const clearReveal = useSettingsSearchStore((state) => state.clearReveal);
-  // The flash outlives the request that caused it, so it cannot be owned by
-  // the effect below.
-  //
-  // Finding the element ends the REQUEST — the watcher clears it so a
-  // never-resolved one cannot fire later — but the mark has to stay lit for
-  // most of two seconds after that. Those two lifetimes used to share one
-  // effect, and because clearing the request mutates a value that effect
-  // depends on, React tore the effect down the instant it succeeded and the
-  // teardown stripped the attribute it had just set. The row scrolled into
-  // view and never lit up. Refs keep the mark out of that dependency.
-  const flashTimerRef = useRef<number | null>(null);
-  const flashedRef = useRef<Element | null>(null);
-
-  const clearFlash = useCallback((): void => {
-    if (flashTimerRef.current !== null) {
-      window.clearTimeout(flashTimerRef.current);
-      flashTimerRef.current = null;
-    }
-    flashedRef.current?.removeAttribute(FLASH_ATTRIBUTE);
-    flashedRef.current = null;
-  }, []);
 
   useEffect(() => {
-    if (pendingReveal === null) return;
-
+    if (pendingReveal === null || pendingReveal.place !== null) return;
+    // Its own count from here: a surface beside this one can be held longer.
+    let heldMs = heldMsByRequest.get(pendingReveal) ?? 0;
     let frame = 0;
+    let lookedAt = Date.now();
 
     const attempt = (): void => {
-      // Checked BEFORE looking, not only on a miss: a request that has
-      // outlived its deadline must not fire just because its element happens
-      // to be on screen when a watcher finally looks.
-      if (Date.now() - pendingReveal.requestedAt >= REVEAL_DEADLINE_MS) {
-        clearReveal();
-        return;
-      }
-      if (pendingReveal.anchor === null) {
-        // The section is the whole target, so it has to be the one on screen
-        // — the pane is the surface's, and it holds the previous section's
-        // panel until the navigation commits.
-        const pane =
-          activeSection === pendingReveal.section
-            ? document.querySelector(PANEL_PANE_SELECTOR)
-            : null;
-        if (pane === null) {
-          frame = requestAnimationFrame(attempt);
-          return;
-        }
-        clearFlash();
-        pane.scrollTo({
-          top: 0,
-          behavior: prefersReducedMotion() ? "auto" : "smooth",
-        });
-        clearReveal();
-        return;
-      }
-      const target = document.querySelector(
-        `[${ANCHOR_ATTRIBUTE}="${cssEscape(pendingReveal.anchor)}"]`,
-      );
-      // Present is not enough. A scope gate keeps its content MOUNTED but
-      // hidden while the host connects, so an element can exist, be found,
-      // and scroll nowhere visible — spending the request on nothing. Keep
-      // polling until it can actually be seen, or the deadline passes.
-      if (target === null || !isVisible(target)) {
+      const now = Date.now();
+      const pane = paneRef.current;
+      if (pane !== null && !canLandIn(pane)) {
+        heldMs += now - lookedAt;
+        heldMsByRequest.set(pendingReveal, heldMs);
+        lookedAt = now;
         frame = requestAnimationFrame(attempt);
         return;
       }
-      // ORDER IS LOAD-BEARING. The previous mark comes off first, the scroll
-      // reads layout second, and only then does the new mark go on. Removing
-      // and re-adding the attribute back to back would leave the browser no
-      // style recalc in between, and a CSS animation that is still running
-      // does not restart for a change it never observed — so clicking the
-      // same result again while it was lit showed nothing. The scroll's
-      // `getBoundingClientRect` reads are the recalc that separates the two.
-      clearFlash();
-      scrollPaneToCenter(target, null);
-      target.setAttribute(FLASH_ATTRIBUTE, "true");
-      flashedRef.current = target;
-      flashTimerRef.current = window.setTimeout(clearFlash, FLASH_MS);
-      clearReveal();
+      lookedAt = now;
+      // Checked BEFORE looking, not only on a miss: a request that has
+      // outlived its deadline must not fire just because its element happens
+      // to be on screen when a watcher finally looks.
+      const expired =
+        now - pendingReveal.requestedAt - heldMs >= REVEAL_DEADLINE_MS;
+      if (
+        expired ||
+        (pane !== null &&
+          activeSection === pendingReveal.section &&
+          revealIn(pane, pendingReveal.anchor))
+      ) {
+        clearReveal(pendingReveal);
+        return;
+      }
+      frame = requestAnimationFrame(attempt);
     };
 
     frame = requestAnimationFrame(attempt);
 
-    // Only the poll is this effect's to cancel. The mark is deliberately left
-    // alone here — see the refs above.
     return () => cancelAnimationFrame(frame);
-  }, [pendingReveal, activeSection, clearReveal, clearFlash]);
+  }, [pendingReveal, activeSection, paneRef, clearReveal]);
 
-  // The attribute lives on a DOM node React does not know this hook touched,
-  // so a real unmount mid-flash would leave it lit on a node React may reuse.
+  // Leaving the page is as final as picking another area on it: a place that
+  // kept waiting would scroll and take the focus on some later visit. Only the
+  // place that was waiting on the page as it was left, not one asked for since.
+  const shownRef = useRef({ section: activeSection, request: pendingReveal });
+  useEffect(() => {
+    const left = shownRef.current;
+    shownRef.current = { section: activeSection, request: pendingReveal };
+    if (left.section === activeSection || left.request === null) return;
+    if (left.request.place !== null && left.request.section === left.section) {
+      clearReveal(left.request);
+    }
+  }, [activeSection, pendingReveal, clearReveal]);
+
+  // The mark lives on a DOM node React does not know this hook touched, so a
+  // real unmount mid-flash would leave it lit on a node React may reuse. While
+  // another watcher is mounted the lit row may be that surface's.
   //
-  // The surface closing also abandons whatever request is pending — it must
-  // not fire when Settings is next opened. The clear is DEFERRED a tick and
-  // cancelled by the next mount of this same watcher: React's development
-  // double-mount unmounts and remounts synchronously, so its clear never
-  // runs, and a request armed just before the panel existed (the phone's
-  // section list navigating into it) survives; a real unmount has no remount
-  // to cancel it.
+  // The surface closing also abandons the request that was pending as it
+  // closed — it must not fire when Settings is next opened. The clear is
+  // DEFERRED a tick and cancelled by the next mount of this same watcher:
+  // React's development double-mount unmounts and remounts synchronously, so
+  // its clear never runs, and a request armed just before the panel existed
+  // (the phone's section list navigating into it) survives; a real unmount has
+  // no remount to cancel it.
   //
   // One close is not an abandonment: the phone's Settings page becoming the
   // modal on a widened window, where the two surfaces' watchers mount and
@@ -176,24 +233,66 @@ export function useSettingsAnchorReveal(
   // takes the request over.
   const deferredClearRef = useRef<number | null>(null);
   useEffect(() => {
+    const pane = paneRef.current;
     mountedRevealWatchers += 1;
     if (deferredClearRef.current !== null) {
       window.clearTimeout(deferredClearRef.current);
       deferredClearRef.current = null;
     }
     const store = useSettingsSearchStore.getState();
+    takenOverPane = store.handoffPending ? pane : null;
     if (store.handoffPending) store.endRevealHandoff();
     return () => {
       mountedRevealWatchers -= 1;
-      clearFlash();
-      if (useSettingsSearchStore.getState().handoffPending) return;
+      if (mountedRevealWatchers === 0) putOutLitRow();
+      if (takenOverPane === pane) takenOverPane = null;
+      const closing = useSettingsSearchStore.getState();
+      const abandoned = closing.pendingReveal;
+      if (closing.handoffPending || abandoned === null) return;
       deferredClearRef.current = window.setTimeout(() => {
         deferredClearRef.current = null;
         if (mountedRevealWatchers > 0) return;
-        clearReveal();
+        clearReveal(abandoned);
       }, 0);
     };
-  }, [clearFlash, clearReveal]);
+  }, [paneRef, clearReveal]);
+}
+
+/**
+ * Lands on the row carrying `anchor` in `pane`, or at its top for `null`.
+ * `false` while there is no such row to see.
+ */
+function revealIn(pane: HTMLElement, anchor: string | null): boolean {
+  if (anchor === null) {
+    putOutLitRow();
+    for (const box of [pane, shownAreaBody(pane)]) {
+      box?.scrollTo({
+        top: 0,
+        behavior: prefersReducedMotion() ? "auto" : "smooth",
+      });
+    }
+    return true;
+  }
+  const row = pane.querySelector(
+    `[${ANCHOR_ATTRIBUTE}="${cssEscape(anchor)}"]`,
+  );
+  // Present is not enough. A scope gate keeps its content MOUNTED but hidden
+  // while the host connects, so an element can exist, be found, and scroll
+  // nowhere visible — spending the request on nothing.
+  if (row === null || !isVisible(row)) return false;
+  landOnSettingsRow(row);
+  return true;
+}
+
+/**
+ * The body of the area on screen, on a page that shows one at a time
+ * (`SETTINGS_AREA_BODY_PROPS`). Beside the rail it scrolls, not the pane.
+ */
+export function shownAreaBody(root: Element): Element | null {
+  const bodies = root.querySelectorAll("[data-settings-area-body]");
+  // An area can sit inside a panel that is itself hidden, so its own panel
+  // being open does not make it the one on screen.
+  return [...bodies].find((body) => body.closest("[hidden]") === null) ?? null;
 }
 
 /** The attribute a panel puts on anything a search result can land on. */
@@ -211,22 +310,35 @@ export const ANCHOR_ATTRIBUTE = "data-settings-anchor";
  *
  * Centered, not flush to the top: a row scrolled to the top of the pane loses
  * the group heading above it, and the heading is half of what tells the user
- * they landed in the right place.
+ * they landed in the right place. A target taller than the pane has its own
+ * heading at its top, so that is what lands at the pane's.
  */
-export function scrollPaneToCenter(
-  target: Element,
-  behavior: ScrollBehavior | null,
-): void {
+function scrollPaneToCenter(target: Element): void {
   const pane = nearestScrollingAncestor(target);
   if (pane === null) return;
   const paneRect = pane.getBoundingClientRect();
   const targetRect = target.getBoundingClientRect();
   const targetTopInPane = targetRect.top - paneRect.top + pane.scrollTop;
-  const centered =
-    targetTopInPane - (pane.clientHeight - targetRect.height) / 2;
+  const above = Math.max(0, (pane.clientHeight - targetRect.height) / 2);
   pane.scrollTo({
-    top: Math.max(0, centered),
-    behavior: behavior ?? (prefersReducedMotion() ? "auto" : "smooth"),
+    top: Math.max(0, targetTopInPane - above),
+    behavior: prefersReducedMotion() ? "auto" : "smooth",
+  });
+}
+
+/**
+ * Scrolls that same pane back up to where `target` starts: a paged list whose
+ * pager, at its foot, was just pressed. One whose top is in view stays put.
+ */
+export function scrollPaneUpTo(target: Element | null): void {
+  const pane = target === null ? null : nearestScrollingAncestor(target);
+  if (target === null || pane === null) return;
+  const above =
+    pane.getBoundingClientRect().top - target.getBoundingClientRect().top;
+  if (above <= 0) return;
+  pane.scrollTo({
+    top: pane.scrollTop - above,
+    behavior: prefersReducedMotion() ? "auto" : "smooth",
   });
 }
 
@@ -237,7 +349,7 @@ export function scrollPaneToCenter(
  * `offsetParent`, which is `null` for exactly those subtrees (and for fixed
  * elements, which no settings row is).
  */
-function isVisible(element: Element): boolean {
+export function isVisible(element: Element): boolean {
   if (typeof element.checkVisibility === "function") {
     return element.checkVisibility();
   }
@@ -251,7 +363,7 @@ function isVisible(element: Element): boolean {
  * that merely permits scrolling but has nothing to scroll would swallow the
  * request and leave the real pane above it untouched.
  */
-function nearestScrollingAncestor(element: Element): HTMLElement | null {
+export function nearestScrollingAncestor(element: Element): HTMLElement | null {
   let current = element.parentElement;
   while (current !== null) {
     const { overflowY } = getComputedStyle(current);

@@ -69,6 +69,14 @@ function profileRateLimitFetchEligible(
   );
 }
 
+/** What this computer's own row offers, on a host that reports its sign-in. */
+export interface LocalSignInStart {
+  /** Signed out, with no other account to run on. */
+  readonly needed: boolean;
+  /** Null while the computer cannot start one. */
+  readonly start: (() => void) | null;
+}
+
 interface ProviderProfileScopedSectionProps {
   readonly state: ProviderCliState;
   readonly profileRecordsEnvironmentId?: string;
@@ -90,8 +98,8 @@ interface ProviderProfileScopedSectionProps {
   readonly selectedProfileId: string | null;
   readonly onSelectedProfileIdChange: (profileId: string | null) => void;
   readonly profileEnablementAvailable: boolean;
-  /** Includes profiles shown in Local sign-ins so focus can still resolve them. */
-  readonly profileInventory?: readonly ProviderProfile[];
+  /** Omitted for a host that reports its own sign-in only as a profile. */
+  readonly localSignIn?: LocalSignInStart;
   readonly profileEnablementPending: (profileId: string | null) => boolean;
   readonly onSetProfileEnabled: (
     profileId: string | null,
@@ -186,6 +194,35 @@ function labelledPin(
 ): ProfilePinResolution {
   if (pin.kind !== "row" || pin.profile.kind !== "ambient") return pin;
   return { kind: "row", profile: { ...pin.profile, label: localSignIn } };
+}
+
+function ownSignInStart(
+  profile: ProviderProfile,
+  localSignIn: LocalSignInStart | undefined,
+): LocalSignInStart | null {
+  return profile.kind === "ambient" ? (localSignIn ?? null) : null;
+}
+
+/** Without the row made here for a signed-out login: no switch or edit fits it. */
+function profilesTheHostLists(
+  profiles: readonly ProviderProfile[],
+  localSignIn: LocalSignInStart | undefined,
+): readonly ProviderProfile[] {
+  return localSignIn?.needed === true
+    ? profiles.filter((profile) => profile.kind !== "ambient")
+    : profiles;
+}
+
+/** What Sign in does for the selected profile, or null while nothing can. */
+function profileSignInStart(
+  profile: ProviderProfile,
+  ownSignIn: LocalSignInStart | null,
+  canAddProfile: boolean,
+  openSignIn: () => void,
+): (() => void) | null {
+  if (ownSignIn?.needed === true) return ownSignIn.start;
+  if (ownSignIn !== null && !profile.enabled) return null;
+  return canAddProfile ? openSignIn : null;
 }
 
 /** Display the first row for an unresolved Settings focus without selecting it. */
@@ -292,8 +329,8 @@ function ProfileScopedSectionMessages(props: {
  *
  * The card's one verb is `Add a profile`: Personal carries every profile it
  * holds to each computer running it. The page header's Refresh re-probes every
- * profile's sign-in, and usage re-reads on open and after each turn, so the
- * card carries no refresh of its own.
+ * profile's sign-in, and the embedded Rate limits section carries its own
+ * Refresh control for the selected profile's usage limits.
  */
 export function ProviderProfileScopedSection(
   props: ProviderProfileScopedSectionProps,
@@ -324,7 +361,6 @@ export function ProviderProfileScopedSection(
     subscribed: true,
   }).data;
   const profiles = state.profiles;
-  const profileInventory = props.profileInventory ?? profiles;
   const profileRecordsEnvironmentId = props.profileRecordsEnvironmentId;
   const removedProfiles = removedProfilesForProvider(
     providersList,
@@ -332,7 +368,7 @@ export function ProviderProfileScopedSection(
   );
   const { edit, setEdit } = useProfileEditSession({
     startInReauth,
-    profiles: profileInventory,
+    profiles,
     removedProfiles,
     selectedProfileId,
     onInitialSignInOpened,
@@ -360,11 +396,15 @@ export function ProviderProfileScopedSection(
     ? signInUnavailableHint
     : null;
   const duplicateLabel = duplicateProfileLabel(selectedProfile, profiles);
-  const localSignIn = localSignInOnComputer(hostName);
+  const localSignInName = localSignInOnComputer(hostName);
   // The dropdown names the terminal login the way its row does.
   const labelledProfiles = profiles.map((profile) =>
-    profile.kind === "ambient" ? { ...profile, label: localSignIn } : profile,
+    profile.kind === "ambient"
+      ? { ...profile, label: localSignInName }
+      : profile,
   );
+
+  const listedProfiles = profilesTheHostLists(profiles, props.localSignIn);
 
   const openEdit = (intent: ProfileEditSession["intent"]): void => {
     setEdit((current) => ({
@@ -374,6 +414,13 @@ export function ProviderProfileScopedSection(
       opened: selectedProfile,
     }));
   };
+  const ownSignIn = ownSignInStart(selectedProfile, props.localSignIn);
+  const startSignIn = profileSignInStart(
+    selectedProfile,
+    ownSignIn,
+    canAddProfile,
+    () => openEdit("sign-in"),
+  );
   const setEditOpen = (open: boolean): void => {
     setEdit((current) => (current === null ? null : { ...current, open }));
   };
@@ -382,11 +429,7 @@ export function ProviderProfileScopedSection(
       ? null
       : {
           session: edit,
-          profile: editedProfile(
-            profileInventory,
-            removedProfiles,
-            edit.opened,
-          ),
+          profile: editedProfile(listedProfiles, removedProfiles, edit.opened),
         };
 
   return (
@@ -433,7 +476,7 @@ export function ProviderProfileScopedSection(
             )}
             providerLabel={providerLabel}
             profiles={labelledProfiles}
-            pin={labelledPin(selection.pin, localSignIn)}
+            pin={labelledPin(selection.pin, localSignInName)}
             onSelectProfile={onSelectedProfileIdChange}
             onCreateProfile={onAddProfile}
             createProfileDisabled={addProfileDisabled}
@@ -447,13 +490,17 @@ export function ProviderProfileScopedSection(
             eligibilityControls={
               profileEnablementAvailable
                 ? {
+                    offered: (profile) =>
+                      listedProfiles.some(
+                        (listed) => listed.profileId === profile.profileId,
+                      ),
                     pending: profileEnablementPending,
                     disabledReason: (profile) =>
                       profileEligibilityToggleDisabledReason(
                         state.enabled,
                         providerLabel,
                         profile,
-                        profileInventory,
+                        listedProfiles,
                       ),
                     onSetEnabled: onSetProfileEnabled,
                   }
@@ -473,10 +520,11 @@ export function ProviderProfileScopedSection(
             profile={selectedProfile}
             computerName={hostName}
             offersSignIns={offersSignIns}
+            ownSignIn={ownSignIn}
             canAddProfile={canAddProfile}
             signInUnavailableHint={signInUnavailableHint}
             managementHeldReason={managementHeldReason}
-            onSignIn={() => openEdit("sign-in")}
+            onSignIn={startSignIn}
             onAddProfile={onAddProfile}
             onManage={() => openEdit("manage")}
           />
@@ -503,10 +551,7 @@ export function ProviderProfileScopedSection(
             state={state}
             profile={selectedProfile}
             held={managementHeldReason !== null}
-            canSignIn={
-              canAddProfile ? !profileSignInWithheld(selectedProfile) : false
-            }
-            onSignIn={() => openEdit("sign-in")}
+            onSignIn={startSignIn}
           />
         </div>
       )}
@@ -517,14 +562,14 @@ export function ProviderProfileScopedSection(
           state={state}
           profileRecordsEnvironmentId={profileRecordsEnvironmentId}
           profile={edited.profile}
-          profiles={profiles}
+          profiles={listedProfiles}
           canOauth={canAddProfile}
           oauthUnavailableHint={signInUnavailableHint}
           startInReauth={edited.session.intent === "sign-in"}
           isLocalHost={isSelectedHostLocal}
           open={edited.session.open}
           onOpenChange={setEditOpen}
-          remainingProfilesAfterRemoval={profiles.filter(
+          remainingProfilesAfterRemoval={listedProfiles.filter(
             (candidate) => candidate.profileId !== edited.profile.profileId,
           )}
           onSelectedProfileIdChange={onSelectedProfileIdChange}
@@ -542,8 +587,7 @@ function SelectedProfileUsage(props: {
   readonly state: ProviderCliState;
   readonly profile: ProviderProfile;
   readonly held: boolean;
-  readonly canSignIn: boolean;
-  readonly onSignIn: () => void;
+  readonly onSignIn: (() => void) | null;
 }): ReactNode {
   return (
     <div
@@ -555,9 +599,11 @@ function SelectedProfileUsage(props: {
     >
       <EmbeddedProviderRateLimitForProvider
         providerId={props.state.providerId}
-        onSignIn={props.canSignIn ? props.onSignIn : null}
+        onSignIn={profileSignInWithheld(props.profile) ? null : props.onSignIn}
         profileId={profileCommitId(props.profile)}
         usageUpdatedAt={props.profile.usageUpdatedAt}
+        canResetCredit
+        manualRefresh={false}
         fetchEligible={profileRateLimitFetchEligible(
           props.state,
           props.profile,
@@ -576,24 +622,32 @@ function SelectedProfileUsage(props: {
  * (one the environment does not have yet) carries `Sign in to use everywhere`
  * in place of Sign in: it opens the same sign-in Add a profile does, and the
  * tool's own login is never touched from here.
+ *
+ * On a computer that starts its own sign-in, that row carries Sign in while it
+ * is signed out, with nothing to manage until then.
  */
 function SelectedProfileRow(props: {
   readonly state: ProviderCliState;
   readonly profile: ProviderProfile;
   readonly computerName: string | null;
   readonly offersSignIns: boolean;
+  readonly ownSignIn: LocalSignInStart | null;
   readonly canAddProfile: boolean;
   readonly signInUnavailableHint: string | null;
   readonly managementHeldReason: string | null;
-  readonly onSignIn: () => void;
+  readonly onSignIn: (() => void) | null;
   readonly onAddProfile: () => void;
   readonly onManage: () => void;
 }): ReactNode {
-  const { profile, managementHeldReason } = props;
-  const signInEverywhere = props.offersSignIns && profile.kind === "ambient";
+  const { profile, managementHeldReason, ownSignIn } = props;
+  const signInEverywhere =
+    props.offersSignIns && profile.kind === "ambient" && ownSignIn === null;
+  const offersSignIn =
+    ownSignIn?.needed ??
+    (!signInEverywhere && profileOffersSignIn(props.state, profile));
   return (
     <ProfileSummaryActions
-      onManage={props.onManage}
+      onManage={ownSignIn?.needed === true ? null : props.onManage}
       managementHeldReason={managementHeldReason}
       manageHint="Change the profile name and accent color, sign in again, or remove this profile."
     >
@@ -626,9 +680,9 @@ function SelectedProfileRow(props: {
           </span>
         </TooltipWrapper>
       ) : null}
-      {!signInEverywhere && profileOffersSignIn(props.state, profile) ? (
+      {offersSignIn ? (
         <TooltipWrapper
-          label={props.canAddProfile ? null : props.signInUnavailableHint}
+          label={props.onSignIn === null ? props.signInUnavailableHint : null}
           side="top"
           sideOffset={6}
           align="start"
@@ -639,8 +693,8 @@ function SelectedProfileRow(props: {
               size="xs"
               variant="secondary"
               className="shrink-0"
-              disabled={!props.canAddProfile}
-              onClick={props.onSignIn}
+              disabled={props.onSignIn === null}
+              onClick={props.onSignIn ?? undefined}
             >
               <LogIn data-icon="inline-start" />
               Sign in
@@ -679,7 +733,7 @@ function profileReadsSignedOut(
 }
 
 /** Keeps the address redacted until this profile's reveal control is used. */
-function ProfileIdentity({
+export function ProfileIdentity({
   profile,
 }: {
   readonly profile: ProviderProfile;
@@ -761,22 +815,7 @@ function ProfileSummary({
         <Badge variant="outline" size="xs" wrap className="shrink-0">
           {inventory.badge}
         </Badge>
-        {planText !== null ? (
-          <TooltipWrapper
-            label={planText}
-            side="top"
-            sideOffset={undefined}
-            align="end"
-          >
-            <Badge
-              variant="outline"
-              size="xs"
-              className="max-w-[min(28vw,14rem)] shrink-0"
-            >
-              <span className="truncate">{planText}</span>
-            </Badge>
-          </TooltipWrapper>
-        ) : null}
+        <ProfilePlanBadge tier={planText} />
       </div>
       <div>
         {terminalLine === null ? null : (
@@ -796,6 +835,24 @@ function ProfileSummary({
         )}
       </div>
     </div>
+  );
+}
+
+export function ProfilePlanBadge(props: {
+  readonly tier: string | null;
+}): ReactNode {
+  const { tier } = props;
+  if (tier === null || tier.length === 0) return null;
+  return (
+    <TooltipWrapper label={tier} side="top" sideOffset={undefined} align="end">
+      <Badge
+        variant="outline"
+        size="xs"
+        className="max-w-[min(28vw,14rem)] shrink-0"
+      >
+        <span className="truncate">{tier}</span>
+      </Badge>
+    </TooltipWrapper>
   );
 }
 

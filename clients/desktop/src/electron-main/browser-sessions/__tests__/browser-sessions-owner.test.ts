@@ -31,6 +31,8 @@ import {
 } from "@traycer-clients/shared/host-client/remote-fetcher";
 import { log } from "../../app/logger";
 import { createBrowserSessionsHostDirectory } from "../browser-sessions-transport";
+// Loaded with this file: a directory answering with a remote row waits for it.
+import "../personal-remote-transport";
 import {
   BrowserSessionsRegistry,
   FINAL_PRIMARY_PROFILE_FLUSH_TIMEOUT_MS,
@@ -417,6 +419,35 @@ describe("the browser.sessions jar plane lives in main", () => {
     ]);
     expect(operations).toEqual(["resetNativeInput", "cdpRequest"]);
     registry.dispose();
+  });
+
+  it("forwards sendsFingerPairs from the stream client's negotiated version to CDP dispatch", async () => {
+    const session = await openLiveStream(harness, registry, "window-1");
+    session.emit(createTabFrame(), null);
+    await vi.waitFor(() => expect(harness.tabs.ensured).toHaveLength(1));
+
+    const request = (requestId: string): BrowserSessionsServerFrame => ({
+      kind: "cdpRequest",
+      hasBinaryPayload: false,
+      requestId,
+      tabId: "tab-1",
+      registrationId: "registration-1",
+      target: { kind: "root" },
+      command: { kind: "cdpGetFrameTree" },
+    });
+
+    session.emit(request("cdp-unnegotiated"), null);
+    session.negotiatedSchemaVersion = { major: 2, minor: 12 };
+    session.emit(request("cdp-212"), null);
+    session.negotiatedSchemaVersion = { major: 2, minor: 13 };
+    session.emit(request("cdp-213"), null);
+
+    await vi.waitFor(() => expect(harness.tabs.cdp).toHaveLength(3));
+    expect(harness.tabs.cdp).toEqual([
+      { tabId: "tab-1", sendsFingerPairs: false },
+      { tabId: "tab-1", sendsFingerPairs: false },
+      { tabId: "tab-1", sendsFingerPairs: true },
+    ]);
   });
 
   it("keeps a STANDING capture request instead of answering it", async () => {
@@ -4531,7 +4562,7 @@ describe("eager remoteDesktopLifecycleReady pre-warm and remoteDesktopPlacementP
   });
 });
 
-describe("status events carry the negotiated reopenTabHere capability", () => {
+describe("status events carry the negotiated reopenTabHere and shared-agent-input capabilities", () => {
   async function liveStatusAt(minor: number) {
     const harness = createRegistryHarness();
     const hostId = `remote-reopen-${minor}`;
@@ -4552,16 +4583,27 @@ describe("status events carry the negotiated reopenTabHere capability", () => {
       .filter((event) => event.kind === "status" && event.lifecycle === "live")
       .at(-1);
     registry.dispose();
-    return status?.kind === "status" ? status.supportsReopenTabHere : null;
+    if (status?.kind !== "status") throw new Error("expected a live status");
+    return status;
   }
 
   it("is true once the stream negotiated browser.sessions@2.5", async () => {
-    expect(await liveStatusAt(5)).toBe(true);
+    expect((await liveStatusAt(5)).supportsReopenTabHere).toBe(true);
   });
 
   it("is false on a stream that negotiated browser.sessions@2.4", async () => {
-    expect(await liveStatusAt(4)).toBe(false);
+    expect((await liveStatusAt(4)).supportsReopenTabHere).toBe(false);
   });
+
+  it.each([
+    { minor: 9, shared: false },
+    { minor: 10, shared: true },
+  ])(
+    "reports shared agent input only once browser.sessions@2.10 is negotiated (2.$minor)",
+    async ({ minor, shared }) => {
+      expect((await liveStatusAt(minor)).supportsSharedAgentInput).toBe(shared);
+    },
+  );
 });
 
 /**

@@ -1,17 +1,11 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { QueryClientProvider } from "@tanstack/react-query";
-import * as Y from "yjs";
 import { useStore } from "zustand";
-import { Awareness } from "y-protocols/awareness";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import { createRendererContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import type { ArtifactObjectRef } from "@traycer/protocol/persistence/epic/artifacts";
-import {
-  applyCanvasJson,
-  openCanvasLayout,
-} from "@traycer/protocol/persistence/epic/canvas-layout";
 import type { EpicReadArtifactObjectRequest } from "@traycer/protocol/host/epic/artifact-objects";
 import type { EpicEditArtboardRequest } from "@traycer/protocol/host/epic/artboard-edit";
 import type {
@@ -33,12 +27,17 @@ import type { Disposable } from "@traycer-clients/shared/platform/uri-callback";
 import { parseArtifactAddress } from "@/lib/sandbox/artifact-serving/artifact-address";
 import { CommentSidebarPanel } from "@/components/comments";
 import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
+import { useAnchoredDraftStore } from "@/stores/comments/anchored-draft-store";
+import { usePendingCommentStore } from "@/stores/comments/pending-comment-store";
 import { CanvasArtifactSurface } from "@/components/canvas-artifact/canvas-artifact-surface";
 import { CanvasSelectionProvider } from "@/components/canvas-artifact/canvas-selection-provider";
+import type { CanvasNote } from "@traycer/protocol/persistence/epic/canvas-layout";
+import { openProofCanvas } from "@/components/canvas-artifact/canvas-proof-fixture";
 import { CanvasArtifactFixtureProvider } from "@/components/canvas-artifact/canvas-surface-context";
 import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { answerTextEdit } from "@/components/canvas-artifact/__tests__/canvas-host-edit-test-support";
 import {
   HostRuntimeProvider,
   hostRpcRegistry,
@@ -54,9 +53,10 @@ import {
 } from "@/lib/registries/epic-session-registry";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { DEFAULT_UI_FONT_SIZE } from "@/stores/settings/settings-store";
 import type { ArtifactProjection } from "@/stores/epics/open-epic/types";
-import type { EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
+import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import "@/lib/theme-applier";
 import "@/index.css";
 
@@ -147,10 +147,26 @@ interface PlayProbe {
   readonly serve: (url: string) => Promise<ServedFile>;
   /** Adds the canvas-point thread (`THREAD_POINT`) to the epic's threads. */
   readonly addPointThread: () => void;
+  /**
+   * Adds a thread on a drawn item, saved at board A's top left corner, which
+   * is where its pin would be if it did not go by the item.
+   */
+  readonly addItemThread: (noteId: string, threadId: string) => void;
+  /** What the open new-comment box is anchored to, or null with none open. */
+  readonly draftAnchor: () => unknown;
+  /** Puts an item on the canvas, as an agent's write of one does. */
+  readonly addNote: (noteId: string, note: CanvasNote) => void;
+  /** A comment, on a drawn item or board A's element, with no answer yet. */
+  readonly addSavingComment: (
+    threadId: string,
+    on: { readonly noteId: string } | { readonly elementId: string },
+  ) => void;
   /** Adds a second thread on board A's `name` element, the one `THREAD_A` is on. */
   readonly addSecondThreadOnBoardA: () => void;
   /** Makes board B's thread older than board A's, against their page order. */
   readonly makeBoardBThreadOlder: () => void;
+  /** Seeds quoted, bare, whole-canvas, resolved, and double-digit threads. */
+  readonly seedSidebarPinLayout: () => void;
   /** Rewrites board A's file, as an agent's edit does: new bytes, new hash. */
   readonly rewriteBoardA: () => void;
   /** Holds reads of reloaded board bytes in `readSpan` until released. */
@@ -161,6 +177,11 @@ interface PlayProbe {
   readonly releaseBoardReloadRead: () => void;
   /** True once a reloaded board read has returned its bytes from `readSpan`. */
   readonly isBoardReloadReadComplete: () => boolean;
+  /**
+   * Reports a changed stylesheet the boards can read, with every board still at
+   * the version reported last, as an agent's write of one does.
+   */
+  readonly changeStylesheet: () => void;
   /** Publishes the stamped board A file into the artifact head, as the host does later. */
   readonly publishStampedBoardA: () => boolean;
 }
@@ -228,37 +249,43 @@ const artifact: ArtifactProjection = {
   head: { files, capturedAt: 0 },
 };
 
-const doc = new Y.Doc();
-const awareness = new Awareness(doc);
-applyCanvasJson(
-  openCanvasLayout(doc, ARTIFACT_ID),
-  {
-    v: 1,
-    title: "Play",
-    pages: [{ id: "page", name: "Page" }],
-    boards: {
-      [BOARD_A_PATH]: {
-        x: 0,
-        y: 0,
-        w: 640,
-        h: 420,
-        title: BOARD_A_TITLE,
-        page: "page",
-      },
-      [BOARD_B_PATH]: {
-        x: 900,
-        y: 0,
-        w: 640,
-        h: 420,
-        title: BOARD_B_TITLE,
-        page: "page",
-      },
+// `?rowTitle` puts a title over the row of boards where an agent puts one, 150
+// canvas pixels above them, and sizes text as the app does: the tools bar it
+// has to open clear of is sized in rem.
+const rowTitle = new URLSearchParams(window.location.search).has("rowTitle");
+if (rowTitle)
+  document.documentElement.style.fontSize = `${String(DEFAULT_UI_FONT_SIZE)}px`;
+
+const canvasStore = openProofCanvas(ARTIFACT_ID, {
+  v: 1,
+  title: "Play",
+  pages: [{ id: "page", name: "Page", pos: "0" }],
+  boards: {
+    [BOARD_A_PATH]: {
+      x: 0,
+      y: 0,
+      w: 640,
+      h: 420,
+      title: BOARD_A_TITLE,
+      page: "page",
+      pos: "0",
     },
-    notes: {},
-    order: [BOARD_A_PATH, BOARD_B_PATH],
+    [BOARD_B_PATH]: {
+      x: 900,
+      y: 0,
+      w: 640,
+      h: 420,
+      title: BOARD_B_TITLE,
+      page: "page",
+      pos: "1",
+    },
   },
-  { baseline: null, protectedBoardPaths: [] },
-);
+  notes: rowTitle
+    ? { "row-title": { type: "title", x: 0, y: -150, text: "Sign-up flow" } }
+    : {},
+  order: [BOARD_A_PATH, BOARD_B_PATH],
+  extra: {},
+});
 
 useAuthStore
   .getState()
@@ -267,21 +294,10 @@ useAuthStore
     { userId: "user-1", username: "U" },
     [],
   );
-const noopEpicStreamClientFactory: EpicStreamClientFactory = () => ({
-  applyUpdate: () => undefined,
-  awareness: () => undefined,
-  applyArtifactRoomUpdate: () => undefined,
-  artifactRoomAwareness: () => undefined,
-  retryMigration: () => undefined,
-  close: () => undefined,
-});
 const epicHandle = openStoreForTest({
   epicId: EPIC_ID,
   userId: "user-1",
-  factories: {
-    streamClientFactory: noopEpicStreamClientFactory,
-    laneSelection: null,
-  },
+  factories: silentLaneFactories(),
   writeCommand: null,
 });
 function elementThread(threadId: string, artboard: string): CommentThreadWire {
@@ -325,10 +341,10 @@ const THREAD_A_SECOND: CommentThreadWire = {
 // Pinned on empty canvas. It sits before the board threads in the page but is
 // created after them, so it is added by `addPointThread` only for the test
 // that needs it, not seeded. At the
-// initial viewport (60, 100, 0.6) its pin sits at the stage's right and bottom
+// initial viewport (60, 150, 0.6) its pin sits at the stage's right and bottom
 // edges, where a zoom-out would cut it off if its container clipped.
 const POINT_THREAD_X = 2200;
-const POINT_THREAD_Y = 1270;
+const POINT_THREAD_Y = 1187;
 const THREAD_POINT: CommentThreadWire = {
   threadId: "thread-point",
   resolved: false,
@@ -530,6 +546,26 @@ const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
             };
       },
       "epic.editArtboard": async (request: EpicEditArtboardRequest) => {
+        if (request.edit.kind === "set-text-node") {
+          const saved = bytesBySha.get(request.servedSha256);
+          const { board, response } = await answerTextEdit(
+            {
+              text: new TextDecoder().decode(saved),
+              sha256: request.servedSha256,
+            },
+            request,
+            "retyped-1",
+          );
+          const bytes = new TextEncoder().encode(board.text);
+          bytesBySha.set(board.sha256, bytes);
+          // Reported later, as an id written for a comment is.
+          pendingStamp = {
+            path: request.boardPath,
+            sha256: board.sha256,
+            bytes,
+          };
+          return response;
+        }
         if (request.edit.kind !== "insert-tid-only") {
           return {
             ok: true as const,
@@ -623,7 +659,7 @@ const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
             },
           });
         }
-        return { threadId };
+        return { threadId, commentId: `${threadId}-c1` };
       },
     },
   });
@@ -631,6 +667,74 @@ const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
 probeWindow.__playProbe = {
   ready: true,
   serve: (url) => artifactBridge.serve(url),
+  addItemThread: (noteId, threadId) =>
+    epicHandle.store.setState((state) => {
+      const threads = state.commentThreads.byArtifactId[ARTIFACT_ID] ?? [];
+      const thread: CommentThreadWire = {
+        ...THREAD_POINT,
+        threadId,
+        createdAt: 100 + threads.length,
+        data: { ...THREAD_POINT.data, x: 0, y: 0, noteId },
+      };
+      return {
+        commentThreads: {
+          byArtifactId: { [ARTIFACT_ID]: [...threads, thread] },
+        },
+      };
+    }),
+  draftAnchor: () =>
+    useAnchoredDraftStore.getState().byEpicId[EPIC_ID]?.anchor ?? null,
+  addNote: (noteId, note) => canvasStore.addNote(noteId, note),
+  addSavingComment: (threadId, on) => {
+    const anchor =
+      "noteId" in on
+        ? {
+            kind: "canvas-point" as const,
+            page: "page",
+            x: 0,
+            y: 0,
+            label: on.noteId,
+            noteId: on.noteId,
+          }
+        : {
+            kind: "element" as const,
+            artboard: BOARD_A_PATH,
+            elementId: on.elementId,
+            label: on.elementId,
+          };
+    const { kind, ...where } = anchor;
+    const content = { type: "doc", content: [] };
+    usePendingCommentStore.getState().add({
+      request: {
+        epicId: EPIC_ID,
+        artifactId: ARTIFACT_ID,
+        artifactType: "canvas",
+        content,
+        quotedText: "",
+        anchor,
+        ids: { threadId, commentId: `${threadId}-c1` },
+      },
+      thread: {
+        threadId,
+        resolved: false,
+        createdAt: 200,
+        comments: [],
+        data: { createdByUserId: "user-1", anchorKind: kind, ...where },
+      },
+      draft: {
+        tileId: "probe",
+        draftId: threadId,
+        artifactId: ARTIFACT_ID,
+        artifactType: "canvas",
+        anchor,
+        quotedText: "",
+        rect: { x: 0, y: 0, width: 0, height: 0 },
+        selection: null,
+        retargeted: false,
+      },
+      status: { state: "saving" },
+    });
+  },
   addPointThread: () =>
     epicHandle.store.setState((state) => ({
       commentThreads: {
@@ -650,6 +754,50 @@ probeWindow.__playProbe = {
         },
       },
     }),
+  seedSidebarPinLayout: () => {
+    const wholeThread: CommentThreadWire = {
+      threadId: "thread-whole",
+      resolved: false,
+      createdAt: 1,
+      comments: [],
+      data: { createdByUserId: "user-1", anchorKind: "artifact" },
+    };
+    const resolvedFillers: CommentThreadWire[] = Array.from(
+      { length: 8 },
+      (_unused, index) => ({
+        ...elementThread(`thread-resolved-${String(index + 1)}`, BOARD_A_PATH),
+        resolved: true,
+        createdAt: 3 + index,
+      }),
+    );
+    epicHandle.store.setState({
+      commentThreads: {
+        byArtifactId: {
+          [ARTIFACT_ID]: [
+            {
+              ...THREAD_B,
+              createdAt: 0,
+              data: {
+                ...THREAD_B.data,
+                quotedText: "Board B headline",
+              },
+            },
+            wholeThread,
+            { ...THREAD_A, createdAt: 2 },
+            ...resolvedFillers,
+            {
+              ...THREAD_POINT,
+              createdAt: 11,
+              data: {
+                ...THREAD_POINT.data,
+                label: "Canvas spacing",
+              },
+            },
+          ],
+        },
+      },
+    });
+  },
   addSecondThreadOnBoardA: () =>
     epicHandle.store.setState((state) => ({
       commentThreads: {
@@ -702,6 +850,32 @@ probeWindow.__playProbe = {
     releaseHeldRead?.();
   },
   isBoardReloadReadComplete: () => completedBoardReloadReads > 0,
+  changeStylesheet: () => {
+    const current =
+      epicHandle.store.getState().artifacts.byId[ARTIFACT_ID] ?? artifact;
+    epicHandle.store.setState({
+      artifacts: {
+        byId: {
+          [ARTIFACT_ID]: {
+            ...current,
+            head: {
+              files: {
+                ...(current.head?.files ?? files),
+                "style.css": {
+                  sha256: "e".repeat(64),
+                  byteLength: 1,
+                  mediaType: "text/css",
+                  status: "local-only",
+                },
+              },
+              capturedAt: (current.head?.capturedAt ?? 0) + 1,
+            },
+          },
+        },
+        allIds: [ARTIFACT_ID],
+      },
+    });
+  },
   publishStampedBoardA: () => {
     if (pendingStamp === null) return false;
     const stamped = pendingStamp;
@@ -773,7 +947,11 @@ function RailCommentsSidebar(): ReactNode {
       aria-label="Comments sidebar"
       style={{ width: "min(340px, 30vw)", flexShrink: 0, overflow: "auto" }}
     >
-      <CommentSidebarPanel epicId={EPIC_ID} activeArtifactId={ARTIFACT_ID} />
+      <CommentSidebarPanel
+        epicId={EPIC_ID}
+        activeArtifactId={ARTIFACT_ID}
+        activeArtifactType="canvas"
+      />
     </aside>
   );
 }
@@ -828,8 +1006,7 @@ createRoot(container).render(
                 <TooltipProvider>
                   <CanvasArtifactFixtureProvider
                     value={{
-                      doc,
-                      awareness,
+                      store: canvasStore,
                       treePath: "canvas-play",
                       user: { name: "You", color: "#14b8a6" },
                       resolveOutsideReference: () => null,

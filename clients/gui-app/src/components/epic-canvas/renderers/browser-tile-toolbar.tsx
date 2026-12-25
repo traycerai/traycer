@@ -1,4 +1,11 @@
-import { useState, type ReactNode } from "react";
+import {
+  useCallback,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+  type RefObject,
+} from "react";
 import {
   ArrowLeft,
   ArrowRight,
@@ -7,6 +14,7 @@ import {
   EllipsisVertical,
   ExternalLink,
   Minus,
+  Search,
   MonitorSmartphone,
   PictureInPicture2,
   Plus,
@@ -20,6 +28,7 @@ import type { TileController } from "@/components/epic-canvas/renderers/tile-con
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import type { BrowserAnnotationSessionController } from "@/hooks/browser/use-browser-annotation-session";
 import { Button } from "@/components/ui/button";
+import { FocusKeepingButton } from "@/components/browser-tile/focus-keeping-button";
 import {
   InputGroup,
   InputGroupAddon,
@@ -62,42 +71,72 @@ export interface BrowserPictureInPictureControl {
   readonly convert: () => void;
 }
 
-export function BrowserTileToolbar(props: {
+function hasBrowserMoreMenu({ capabilities }: TileController): boolean {
+  return capabilities.zoom || capabilities.devtools || capabilities.siteInfo;
+}
+
+export function BrowserTileToolbar({
+  controller,
+  pictureInPicture,
+  loading,
+  rowRef,
+  addressFolded,
+}: {
+  readonly addressFolded?: boolean;
+  readonly rowRef?: RefObject<HTMLDivElement | null>;
   readonly controller: TileController;
   readonly pictureInPicture: BrowserPictureInPictureControl | null;
   readonly loading: boolean;
 }) {
-  const controller = props.controller;
   const capabilities = controller.capabilities;
+  const moreTrigger = useRef<HTMLButtonElement>(null);
+  const navigation = useRef<HTMLDivElement>(null);
+  const external = useRef<HTMLDivElement>(null);
   const showNav =
     capabilities.back || capabilities.forward || capabilities.reload;
   const showAddress = capabilities.navigate;
-  const showAdvanced =
-    capabilities.zoom || capabilities.devtools || capabilities.siteInfo;
   const showTrailing =
     controller.viewport !== null ||
     capabilities.annotate ||
-    props.pictureInPicture !== null ||
+    pictureInPicture !== null ||
     controller.profile === "isolated" ||
-    showAdvanced;
+    hasBrowserMoreMenu(controller);
   if (!showNav && !showAddress && !showTrailing) return null;
 
   return (
-    <div className="flex min-h-0 min-w-0 items-center gap-2 border-b border-border px-2 py-1.5 text-ui-sm">
+    <div
+      ref={rowRef}
+      data-browser-toolbar-row
+      className="flex min-h-0 min-w-0 items-center gap-2 border-b border-border px-2 py-1.5 text-ui-sm pointer-coarse:touch-chrome @max-[12rem]/native-tools:gap-1 @max-[12rem]/native-tools:px-1"
+    >
       {showNav ? (
-        <BrowserTileToolbarNav
-          controller={controller}
-          loading={props.loading}
-        />
+        <div
+          ref={navigation}
+          className="contents @max-[16rem]/native-tools:hidden"
+        >
+          <BrowserTileToolbarNav controller={controller} loading={loading} />
+        </div>
       ) : null}
       {showAddress ? (
-        <BrowserTileToolbarAddress controller={controller} />
+        <BrowserTileToolbarAddress
+          foldedTrigger={addressFolded ? moreTrigger : null}
+          controller={controller}
+          external={external}
+        />
       ) : null}
-      <BrowserTileComputerName name={controller.computerName} />
+      <div className="contents @max-[29rem]/native-tools:hidden">
+        <BrowserTileComputerName name={controller.computerName} />
+      </div>
       {showTrailing ? (
         <BrowserTileToolbarTrailing
+          rowRef={rowRef}
+          addressFolded={addressFolded === true}
+          moreTrigger={moreTrigger}
           controller={controller}
-          pictureInPicture={props.pictureInPicture}
+          external={external}
+          navigation={navigation}
+          loading={loading}
+          pictureInPicture={pictureInPicture}
         />
       ) : null}
     </div>
@@ -118,7 +157,7 @@ export function BrowserTileToolbarCompact(props: {
   const url = props.controller.url;
   return (
     <div
-      className="flex min-h-11 w-full shrink-0 items-center gap-1 border-b border-border px-2"
+      className="flex min-h-11 w-full shrink-0 items-center gap-1 border-b border-border px-2 pointer-coarse:touch-chrome"
       data-testid="browser-tile-toolbar-compact"
     >
       <BrowserTileToolbarNav
@@ -126,9 +165,13 @@ export function BrowserTileToolbarCompact(props: {
         loading={props.loading}
       />
       {props.controller.capabilities.navigate ? (
-        <BrowserTileToolbarAddress controller={props.controller} />
+        <BrowserTileToolbarAddress
+          foldedTrigger={null}
+          controller={props.controller}
+          external={null}
+        />
       ) : (
-        <div className="min-w-0 flex-1 truncate px-1 text-ui-sm text-muted-foreground">
+        <div className="min-w-0 flex-1 truncate px-1 text-ui-sm text-muted-foreground select-text">
           {url === "" ? "New tab" : url}
         </div>
       )}
@@ -271,7 +314,13 @@ function BrowserTileReloadOrStop(props: {
   );
 }
 
-function BrowserTileToolbarAddress(props: {
+function BrowserTileToolbarAddress({
+  controller,
+  foldedTrigger,
+  external,
+}: {
+  readonly foldedTrigger: RefObject<HTMLButtonElement | null> | null;
+  readonly external: RefObject<HTMLDivElement | null> | null;
   readonly controller: TileController;
 }) {
   const {
@@ -283,11 +332,27 @@ function BrowserTileToolbarAddress(props: {
     onAddressChange,
     onAddressFocusChange,
     onAddressRevert,
-  } = props.controller;
-  const canOpenExternally =
-    useRunnerHostOrNull() !== null && isWebOriginUrl(url);
+  } = controller;
+  const canOpenExternally = useCanOpenExternally(url);
+  const folded = foldedTrigger !== null;
+  const form = useRef<HTMLFormElement>(null);
+  // Changing width must not remount the editor or move its caret.
+  useLayoutEffect(() => {
+    const node = form.current;
+    if (folded && node?.matches(":focus-within")) node.showPopover();
+  }, [folded]);
   return (
-    <form className="flex min-w-0 flex-1 items-center" onSubmit={onNavigate}>
+    <form
+      ref={form}
+      popover={folded ? "manual" : undefined}
+      onFocus={
+        folded ? (event) => event.currentTarget.showPopover() : undefined
+      }
+      onBlur={folded ? (event) => event.currentTarget.hidePopover() : undefined}
+      data-browser-address-form
+      className="flex min-w-0 flex-1 items-center @min-[29rem]/native-tools:basis-1/3"
+      onSubmit={onNavigate}
+    >
       <InputGroup className="group/address h-7 border-transparent bg-transparent shadow-none transition-[background-color,border-color,box-shadow] hover:border-input hover:bg-input/20 focus-within:bg-input/20 motion-reduce:transition-none dark:bg-transparent">
         <InputGroupInput
           ref={setAddressInput}
@@ -304,7 +369,7 @@ function BrowserTileToolbarAddress(props: {
           }}
           onMouseDown={(event) => {
             if (
-              props.controller.selectAddressOnFocus &&
+              controller.selectAddressOnFocus &&
               event.button === 0 &&
               event.currentTarget.ownerDocument.activeElement !==
                 event.currentTarget
@@ -314,13 +379,12 @@ function BrowserTileToolbarAddress(props: {
             }
           }}
           onKeyDown={(event) => {
-            // With no draft to discard, Escape is not the field's and is left
-            // to whatever else in the app listens for it.
-            if (event.key !== "Escape" || onAddressRevert === null) return;
-            if (event.nativeEvent.isComposing) return;
+            if (event.key !== "Escape" || event.nativeEvent.isComposing) return;
+            if (onAddressRevert === null && !folded) return;
             event.preventDefault();
             event.stopPropagation();
-            onAddressRevert();
+            if (onAddressRevert !== null) onAddressRevert();
+            else foldedTrigger?.current?.focus();
           }}
           onFocus={() => onAddressFocusChange(true)}
           onBlur={() => onAddressFocusChange(false)}
@@ -329,8 +393,12 @@ function BrowserTileToolbarAddress(props: {
           spellCheck={false}
         />
         {canOpenExternally ? (
-          <InputGroupAddon align="inline-end">
-            <BrowserOpenExternalButton url={url} />
+          <InputGroupAddon
+            ref={external}
+            align="inline-end"
+            className="@max-[12rem]/native-tools:hidden"
+          >
+            <BrowserOpenExternalButton url={url} inMenu={false} />
           </InputGroupAddon>
         ) : null}
       </InputGroup>
@@ -338,8 +406,25 @@ function BrowserTileToolbarAddress(props: {
   );
 }
 
-function BrowserOpenExternalButton(props: { readonly url: string }) {
+function useCanOpenExternally(url: string): boolean {
+  return useRunnerHostOrNull() !== null && isWebOriginUrl(url);
+}
+
+function BrowserOpenExternalButton(props: {
+  readonly url: string;
+  readonly inMenu: boolean;
+}) {
   const openLink = useOpenLink();
+  const open = (): void => {
+    void openLink(props.url, "app", null);
+  };
+  if (props.inMenu)
+    return (
+      <DropdownMenuItem onSelect={open}>
+        <ExternalLink aria-hidden />
+        Open in default browser
+      </DropdownMenuItem>
+    );
   return (
     <TooltipWrapper
       label="Open in default browser"
@@ -353,9 +438,7 @@ function BrowserOpenExternalButton(props: { readonly url: string }) {
         aria-label="Open in default browser"
         variant="muted"
         className="pointer-events-none opacity-0 transition-[color,opacity] duration-150 group-hover/address:pointer-events-auto group-hover/address:opacity-100 group-focus-within/address:pointer-events-auto group-focus-within/address:opacity-100 focus-visible:pointer-events-auto focus-visible:opacity-100 pointer-coarse:pointer-events-auto pointer-coarse:opacity-100 motion-reduce:transition-none"
-        onClick={() => {
-          void openLink(props.url, "app", null);
-        }}
+        onClick={open}
       >
         <ExternalLink aria-hidden />
       </InputGroupButton>
@@ -364,6 +447,12 @@ function BrowserOpenExternalButton(props: { readonly url: string }) {
 }
 
 function BrowserTileToolbarTrailing(props: {
+  readonly moreTrigger: RefObject<HTMLButtonElement | null>;
+  readonly addressFolded: boolean;
+  readonly rowRef: RefObject<HTMLDivElement | null> | undefined;
+  readonly navigation: RefObject<HTMLDivElement | null>;
+  readonly external: RefObject<HTMLDivElement | null>;
+  readonly loading: boolean;
   readonly controller: TileController;
   readonly pictureInPicture: BrowserPictureInPictureControl | null;
 }) {
@@ -374,20 +463,38 @@ function BrowserTileToolbarTrailing(props: {
   // it could ever open.
   const [clearSiteConfirmOpen, setClearSiteConfirmOpen] = useState(false);
   const clearSite = browserClearSiteAction(controller);
+  const responsive = useRef<HTMLDivElement>(null);
+  const tools = useRef<HTMLDivElement>(null);
   return (
-    <div className="flex shrink-0 items-center gap-1 border-l border-border pl-2">
-      <BrowserResponsiveToggle controller={controller} />
-      {controller.profile === "isolated" ? (
-        <BrowserPrivateSessionShield />
-      ) : null}
-      {capabilities.annotate && controller.annotation !== null ? (
-        <BrowserAnnotateToggle controller={controller.annotation} />
-      ) : null}
-      {props.pictureInPicture === null ? null : (
-        <BrowserPictureInPictureButton control={props.pictureInPicture} />
-      )}
-      {capabilities.zoom || capabilities.devtools || capabilities.siteInfo ? (
+    <div className="flex shrink-0 items-center gap-1 border-l border-border pl-2 @max-[12rem]/native-tools:border-l-0 @max-[12rem]/native-tools:pl-0">
+      <div
+        ref={responsive}
+        className="contents @max-[19rem]/native-tools:hidden"
+      >
+        <BrowserResponsiveToggle controller={controller} />
+      </div>
+      <div ref={tools} className="contents @max-[29rem]/native-tools:hidden">
+        {controller.profile === "isolated" ? (
+          <BrowserPrivateSessionShield />
+        ) : null}
+        {capabilities.annotate && controller.annotation !== null ? (
+          <BrowserAnnotateToggle controller={controller.annotation} />
+        ) : null}
+        {props.pictureInPicture === null ? null : (
+          <BrowserPictureInPictureButton control={props.pictureInPicture} />
+        )}
+      </div>
+      {hasBrowserMoreMenu(controller) ? (
         <BrowserMoreMenu
+          rowRef={props.rowRef}
+          addressFolded={props.addressFolded}
+          moreTrigger={props.moreTrigger}
+          external={props.external}
+          navigation={props.navigation}
+          responsive={responsive}
+          tools={tools}
+          loading={props.loading}
+          pictureInPicture={props.pictureInPicture}
           controller={controller}
           clearSite={clearSite}
           onRequestClearSite={() => setClearSiteConfirmOpen(true)}
@@ -474,7 +581,20 @@ function BrowserPrivateSessionShield() {
   );
 }
 
+function isFolded(group: HTMLDivElement | null): boolean {
+  return group !== null && getComputedStyle(group).display === "none";
+}
+
 function BrowserMoreMenu(props: {
+  readonly moreTrigger: RefObject<HTMLButtonElement | null>;
+  readonly addressFolded: boolean;
+  readonly rowRef: RefObject<HTMLDivElement | null> | undefined;
+  readonly navigation: RefObject<HTMLDivElement | null>;
+  readonly external: RefObject<HTMLDivElement | null>;
+  readonly responsive: RefObject<HTMLDivElement | null>;
+  readonly tools: RefObject<HTMLDivElement | null>;
+  readonly loading: boolean;
+  readonly pictureInPicture: BrowserPictureInPictureControl | null;
   readonly controller: TileController;
   readonly clearSite: { readonly site: string | null } | null;
   readonly onRequestClearSite: () => void;
@@ -482,8 +602,45 @@ function BrowserMoreMenu(props: {
   const controller = props.controller;
   const capabilities = controller.capabilities;
   const clearSite = props.clearSite;
+  const { moreTrigger, addressFolded } = props;
+  const choseAddress = useRef(false);
+  const canOpenExternally = useCanOpenExternally(controller.url);
+  // The menu portal is outside the tile's container queries. A navigation
+  // can mount the external action while the menu is already open.
+  const [folded, setFolded] = useState({
+    navigation: false,
+    external: false,
+    responsive: false,
+    tools: false,
+  });
+  const { navigation, external, responsive, tools } = props;
+  const row = props.rowRef;
+  const measureGroups = useCallback(
+    (menu: HTMLDivElement | null) => {
+      if (menu === null) return;
+      const measure = () => {
+        setFolded({
+          navigation: isFolded(navigation.current),
+          external: canOpenExternally && isFolded(external.current),
+          responsive: isFolded(responsive.current),
+          tools: isFolded(tools.current),
+        });
+      };
+      measure();
+      // The row can cross a breakpoint with More still open.
+      if (!row?.current) return;
+      const observer = new ResizeObserver(measure);
+      observer.observe(row.current);
+      return () => observer.disconnect();
+    },
+    [canOpenExternally, navigation, external, responsive, tools, row],
+  );
   return (
-    <DropdownMenu>
+    <DropdownMenu
+      onOpenChange={(open) => {
+        if (open) choseAddress.current = false;
+      }}
+    >
       <TooltipWrapper
         label="More browser controls"
         side="top"
@@ -495,17 +652,63 @@ function BrowserMoreMenu(props: {
             type="button"
             variant="muted"
             size="icon-sm"
+            data-viewport-action
+            ref={moreTrigger}
             aria-label="More browser controls"
-            className="shrink-0"
+            className="shrink-0 @max-[2rem]/native-tools:w-[min(24px,100cqi)] @max-[2rem]/native-tools:overflow-hidden"
           >
             <EllipsisVertical aria-hidden />
           </Button>
         </DropdownMenuTrigger>
       </TooltipWrapper>
       <DropdownMenuContent
+        ref={measureGroups}
+        // Wait for the menu to release its focus trap before selecting the address.
+        onCloseAutoFocus={(event) => {
+          if (!choseAddress.current) return;
+          choseAddress.current = false;
+          event.preventDefault();
+          controller.focusAddress();
+        }}
         align="end"
         className="w-[var(--radix-dropdown-menu-content-available-width)] min-w-0 max-w-64 overflow-y-auto"
       >
+        {addressFolded && capabilities.navigate ? (
+          <DropdownMenuItem
+            disabled={controller.disabled}
+            onSelect={() => {
+              choseAddress.current = true;
+            }}
+          >
+            <Search />
+            Browser address
+          </DropdownMenuItem>
+        ) : null}
+        {folded.navigation ? (
+          <BrowserNavigationItems
+            controller={controller}
+            loading={props.loading}
+          />
+        ) : null}
+        {folded.external && canOpenExternally ? (
+          <BrowserOpenExternalButton url={controller.url} inMenu />
+        ) : null}
+        {folded.responsive && controller.viewport !== null ? (
+          <DropdownMenuItem
+            data-viewport-action
+            disabled={controller.viewport.open === null}
+            onSelect={() => controller.viewport?.open?.(moreTrigger.current)}
+          >
+            <MonitorSmartphone />
+            Responsive viewport
+          </DropdownMenuItem>
+        ) : null}
+        {folded.tools ? (
+          <BrowserToolItems
+            controller={controller}
+            pictureInPicture={props.pictureInPicture}
+          />
+        ) : null}
         {capabilities.zoom ? (
           <BrowserZoomControls controller={controller} />
         ) : null}
@@ -537,6 +740,93 @@ function BrowserMoreMenu(props: {
         ) : null}
       </DropdownMenuContent>
     </DropdownMenu>
+  );
+}
+
+function BrowserNavigationItems({
+  controller,
+  loading,
+}: {
+  readonly controller: TileController;
+  readonly loading: boolean;
+}) {
+  const { capabilities, disabled } = controller;
+  const stop = loading && capabilities.stop;
+  return (
+    <>
+      {capabilities.back ? (
+        <DropdownMenuItem
+          disabled={disabled || !controller.canGoBack}
+          onSelect={controller.onBack}
+        >
+          <ArrowLeft />
+          Back
+        </DropdownMenuItem>
+      ) : null}
+      {capabilities.forward ? (
+        <DropdownMenuItem
+          disabled={disabled || !controller.canGoForward}
+          onSelect={controller.onForward}
+        >
+          <ArrowRight />
+          Forward
+        </DropdownMenuItem>
+      ) : null}
+      {capabilities.reload ? (
+        <DropdownMenuItem
+          disabled={disabled}
+          onSelect={stop ? controller.onStop : controller.onReload}
+        >
+          {stop ? <X /> : <RotateCw />}
+          {stop ? "Stop" : "Reload"}
+        </DropdownMenuItem>
+      ) : null}
+    </>
+  );
+}
+
+function BrowserToolItems({
+  controller,
+  pictureInPicture,
+}: {
+  readonly controller: TileController;
+  readonly pictureInPicture: BrowserPictureInPictureControl | null;
+}) {
+  const { annotation, computerName } = controller;
+  return (
+    <>
+      {computerName !== null ? (
+        <DropdownMenuLabel className="break-words">
+          {computerName}
+        </DropdownMenuLabel>
+      ) : null}
+      {controller.profile === "isolated" ? (
+        <DropdownMenuLabel>
+          {BROWSER_PRIVATE_SESSION_SHIELD_COPY.headline}
+          <p className="whitespace-normal text-muted-foreground">
+            {BROWSER_PRIVATE_SESSION_SHIELD_COPY.detail}
+          </p>
+        </DropdownMenuLabel>
+      ) : null}
+      {controller.capabilities.annotate && annotation !== null ? (
+        <DropdownMenuItem
+          disabled={!annotation.canStart && !annotation.isActive}
+          onSelect={annotation.toggle}
+        >
+          <SquareMousePointer />
+          {annotation.isActive ? "Stop annotating" : "Annotate page"}
+        </DropdownMenuItem>
+      ) : null}
+      {pictureInPicture !== null ? (
+        <DropdownMenuItem
+          disabled={pictureInPicture.disabled}
+          onSelect={pictureInPicture.convert}
+        >
+          <PictureInPicture2 />
+          Convert to picture-in-picture
+        </DropdownMenuItem>
+      ) : null}
+    </>
   );
 }
 
@@ -720,18 +1010,18 @@ function BrowserResponsiveToggle({
       sideOffset={undefined}
       align={undefined}
     >
-      <Button
+      <FocusKeepingButton
         ref={setTrigger}
-        type="button"
         variant="ghost"
         size="icon-sm"
+        data-viewport-action
         aria-label="Responsive viewport"
         aria-expanded={viewport.expanded}
-        disabled={viewport.disabled}
-        onClick={viewport.open}
+        disabled={viewport.open === null}
+        onClick={(event) => viewport.open?.(event.currentTarget)}
       >
         <MonitorSmartphone />
-      </Button>
+      </FocusKeepingButton>
     </TooltipWrapper>
   );
 }

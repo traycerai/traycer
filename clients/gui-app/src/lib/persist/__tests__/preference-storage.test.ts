@@ -23,7 +23,7 @@ function deviceKey(leaf: string): string {
 }
 
 const SETTINGS_KEY = deviceKey("settings");
-const HISTORY_KEY = deviceKey("history-search");
+const DEVICE_TEST_KEY = deviceKey("left-panel");
 const LAYOUT_KEY = deviceKey("layout");
 const SEEN_KEY = deviceKey("team-host-disclosure-seen");
 const PALETTE_KEY = deviceKey("command-palette");
@@ -288,7 +288,7 @@ describe("preference storage ordering", () => {
       snapshotFor(
         {
           [SETTINGS_KEY]: record(stateRecord("settings"), 5),
-          [HISTORY_KEY]: record(stateRecord("history"), 5),
+          [DEVICE_TEST_KEY]: record(stateRecord("panel"), 5),
         },
         5,
       ),
@@ -309,7 +309,7 @@ describe("preference storage ordering", () => {
     );
     unsubscribe();
     expect(preferenceStorage.getItem(SETTINGS_KEY)).toBeNull();
-    expect(preferenceStorage.getItem(HISTORY_KEY)).toBeNull();
+    expect(preferenceStorage.getItem(DEVICE_TEST_KEY)).toBeNull();
     expect(preferenceStorage.getItem(LAYOUT_KEY)).toBeNull();
     expect(heard).toBe(1);
   });
@@ -412,9 +412,9 @@ describe("preference storage ordering", () => {
     async (delivery) => {
       const scanned = JSON.stringify(stateRecord("scanned"));
       const changed = JSON.stringify(stateRecord("edited after scan"));
-      const retired = [SETTINGS_KEY, HISTORY_KEY];
+      const retired = [SETTINGS_KEY, DEVICE_TEST_KEY];
       window.localStorage.setItem(SETTINGS_KEY, scanned);
-      window.localStorage.setItem(HISTORY_KEY, scanned);
+      window.localStorage.setItem(DEVICE_TEST_KEY, scanned);
       const snapshot = snapshotFor({}, 1);
       const bridge = new ScriptedBridge(snapshot);
       const held = Promise.withResolvers<PreferenceSnapshot>();
@@ -429,7 +429,7 @@ describe("preference storage ordering", () => {
       });
       await opened;
       expect(window.localStorage.getItem(SETTINGS_KEY)).toBe(changed);
-      expect(window.localStorage.getItem(HISTORY_KEY)).toBeNull();
+      expect(window.localStorage.getItem(DEVICE_TEST_KEY)).toBeNull();
     },
   );
 
@@ -524,7 +524,11 @@ describe("preference storage ordering", () => {
         {
           [COMPOSER_DRAFTS_KEY]: record(
             {
-              state: { drafts: {}, pendingSubmittedDraftDeletes: {} },
+              state: {
+                ownerlessClaim: "account-a",
+                drafts: {},
+                pendingSubmittedDraftDeletes: {},
+              },
               version: 1,
             },
             4,
@@ -535,6 +539,13 @@ describe("preference storage ordering", () => {
     );
     bridge.delaySets = true;
     await openDesktopPreferences(bridge);
+    const { useAuthStore } = await import("@/stores/auth/auth-store");
+    useAuthStore.setState({
+      status: "signed-in",
+      contextMetadata: { userId: "account-a", username: "account-a" },
+    });
+    const { stampDraftKey } =
+      await import("@traycer-clients/shared/draft-entry-operations");
     const composer = await import("@/stores/composer/composer-draft-store");
     const { chatDraftKey } = await import("@/lib/drafts/chat-draft-address");
     await composer.useComposerDraftStore.persist.rehydrate();
@@ -562,8 +573,9 @@ describe("preference storage ordering", () => {
     const projectedId = "leased-hold-id";
     const projectedValue: PreferenceRecordValue = {
       state: {
+        ownerlessClaim: "account-a",
         drafts: {
-          [chatDraftKey(addr)]: JSON.stringify({
+          [stampDraftKey("account-a", chatDraftKey(addr))]: JSON.stringify({
             content: doc("second"),
             selection: null,
             draftId: projectedId,
@@ -592,7 +604,11 @@ describe("preference storage ordering", () => {
         {
           [COMPOSER_DRAFTS_KEY]: record(
             {
-              state: { drafts: {}, pendingSubmittedDraftDeletes: {} },
+              state: {
+                ownerlessClaim: "account-a",
+                drafts: {},
+                pendingSubmittedDraftDeletes: {},
+              },
               version: 1,
             },
             4,
@@ -603,6 +619,13 @@ describe("preference storage ordering", () => {
     );
     bridge.delaySets = true;
     await openDesktopPreferences(bridge);
+    const { useAuthStore } = await import("@/stores/auth/auth-store");
+    useAuthStore.setState({
+      status: "signed-in",
+      contextMetadata: { userId: "account-a", username: "account-a" },
+    });
+    const { stampDraftKey } =
+      await import("@traycer-clients/shared/draft-entry-operations");
     const composer = await import("@/stores/composer/composer-draft-store");
     const { chatDraftKey } = await import("@/lib/drafts/chat-draft-address");
     await composer.useComposerDraftStore.persist.rehydrate();
@@ -625,8 +648,9 @@ describe("preference storage ordering", () => {
     const projectedId = "leased-settled-id";
     const projectedValue: PreferenceRecordValue = {
       state: {
+        ownerlessClaim: "account-a",
         drafts: {
-          [chatDraftKey(addr)]: JSON.stringify({
+          [stampDraftKey("account-a", chatDraftKey(addr))]: JSON.stringify({
             content: doc,
             selection: null,
             draftId: projectedId,

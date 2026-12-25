@@ -454,7 +454,11 @@ function rowValue(
 }
 
 function itemHaystack(item: CommandItemShape): RankHaystack {
-  return { value: buildCmdkValue(item), keywords: item.keywords };
+  return {
+    value: buildCmdkValue(item),
+    keywords: item.keywords,
+    matchedFor: item.matchedFor ?? null,
+  };
 }
 
 /**
@@ -1010,7 +1014,11 @@ function AgentSubpageView(props: {
     const results = rankForOpener(
       openerRows,
       [...activeItems, ...archivedItems],
-      (item) => ({ value: buildCmdkValue(item), keywords: rowKeywords(item) }),
+      (item) => ({
+        value: buildCmdkValue(item),
+        keywords: rowKeywords(item),
+        matchedFor: item.matchedFor ?? null,
+      }),
     );
     return (
       <>
@@ -1563,6 +1571,7 @@ export function SubpageView(props: SubpageViewProps) {
         ...item.keywords,
         ...(descendantKeywords.get(item.artifactTreeRow?.nodeId ?? "") ?? []),
       ],
+      matchedFor: item.matchedFor ?? null,
     }));
     rows = <ArtifactSubpageRows items={shown} onSelect={onSelect} />;
   } else if (items.some((item) => item.pathTreeRow !== undefined)) {
@@ -1760,6 +1769,7 @@ function OpenerDeepItemList(
           buildCmdkValue(item),
         ].join(" "),
         keywords: [...item.keywords, ...pathSegments, ...legacyAliases],
+        matchedFor: item.matchedFor ?? null,
       },
     };
   });
@@ -2145,7 +2155,7 @@ function OpenerRootChatResults(props: {
             order: [],
             item: hit.item,
             path: [category.label],
-            haystack: { value: "", keywords: [] },
+            haystack: { value: "", keywords: [], matchedFor: null },
           },
         ];
   });

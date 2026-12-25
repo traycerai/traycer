@@ -2,7 +2,7 @@ import { act, cleanup, render, screen } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
-import { EnvironmentPicker } from "@/components/settings/environment-picker";
+import { EnvironmentSidebarGroupTop } from "@/components/settings/environment/environment-sidebar-switcher";
 import { usePersonalHostScope } from "@/components/settings/host-scope/use-host-scope";
 import { browserTabId } from "@/lib/browser-tab-identity";
 import { settingsEnvironmentPickKey } from "@/lib/persist";
@@ -32,7 +32,16 @@ function Window(): ReactNode {
     "div",
     null,
     createElement(SettingsEnvironmentPickPersistLifecycleBridge),
-    createElement(EnvironmentPicker, { scope: usePersonalHostScope() }),
+    createElement(EnvironmentSidebarGroupTop, {
+      label: "Environment",
+      globalScope: usePersonalHostScope(),
+      mode: {
+        kind: "modal",
+        activeSection: "providers",
+        onSelect: () => undefined,
+      },
+      variant: "rail",
+    }),
   );
 }
 

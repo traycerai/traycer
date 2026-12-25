@@ -44,6 +44,7 @@ import {
   subscribeViewerGeneration,
 } from "@/stores/auth/viewer-generation";
 import { chatRecordKey } from "@/stores/epics/open-epic/chat-record-head";
+import { chatRetractionReason } from "@/stores/epics/open-epic/chat-retraction";
 import { isProvisionalRecordRow } from "@/stores/epics/open-epic/record-stand-ins";
 import type {
   OpenEpicState,
@@ -137,7 +138,11 @@ function withdrawn(handle: OpenEpicStoreHandle, identity: Parent): boolean {
   const verdict = chatLookupVerdict(handle.store, chatId);
   return (
     state.absentIds.has(chatId) ||
-    Object.hasOwn(state.chatRetractions, chatId) ||
+    chatRetractionReason(state, {
+      chatId,
+      hostId: originHostId,
+      ownerUserId,
+    }) !== null ||
     verdict === "gone" ||
     verdict === "notChat" ||
     state.confirmedChatDeletions.some(
@@ -160,14 +165,12 @@ function eligible(
   if (withdrawn(handle, identity)) return false;
   const held = chatRow(state.chats.byId, chatId);
   if (held === null) {
-    const key = chatRecordKey(ownerUserId, chatId);
+    const key = chatRecordKey(ownerUserId, originHostId, chatId);
     const refs = state.chatRecordRefs;
     return (
       archived &&
-      !Object.hasOwn(refs.removedAt, chatId) &&
-      !Object.hasOwn(refs.withdrawnAt, key) &&
-      (!Object.hasOwn(refs.byKey, key) ||
-        refs.byKey[key].hostId === originHostId)
+      !Object.hasOwn(refs.removedAt, key) &&
+      !Object.hasOwn(refs.withdrawnAt, key)
     );
   }
   if (
@@ -325,8 +328,8 @@ function recordChanged(
   if (previous && previous.archivedAt !== null && previous.threadOf)
     affected.add(previous.threadOf);
   if (delta.kind === "remove") {
-    // A removal carries no owner or parent. It may name a child we never
-    // held (including one in an outstanding first page).
+    // A removal names no parent. It may name a child we never held
+    // (including one in an outstanding first page).
     if (!previous) {
       session.restart();
       return;

@@ -71,6 +71,7 @@ function build(input: {
     localHostSettingUp: false,
     localHostTerminalRunNote: null,
     sandboxes: input.sandboxes,
+    sandboxListFailed: false,
     nowMs: 0,
   });
 }
@@ -112,6 +113,7 @@ describe("buildHostScopeOptions a listed sandbox with no host row", () => {
     expect(row.isActive).toBe(false);
     expect(row.sandbox).toEqual({
       state: "failed",
+      registryState: null,
       frozen: false,
       summary,
       ownerKind: "unknown",
@@ -146,6 +148,7 @@ describe("buildHostScopeOptions a listed sandbox with no host row", () => {
     expect(row.connectable).toBe(false);
     expect(row.sandbox).toEqual({
       state: "creating",
+      registryState: null,
       frozen: false,
       summary,
       ownerKind: "unknown",

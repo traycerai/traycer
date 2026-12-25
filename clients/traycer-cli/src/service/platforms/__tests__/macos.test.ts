@@ -469,12 +469,60 @@ describe("macOS service lifecycle", () => {
   </array>`);
   });
 
-  it("starts both an N-1 CLI without --service-label and a current CLI with it, preserving leading invocation args", async () => {
+  async function writeOlderAdoptionCliStub(options: {
+    readonly path: string;
+    readonly argsFile: string;
+    readonly leadingArgs: readonly string[];
+    readonly nonce: string | null;
+  }): Promise<void> {
+    const leadingLines = options.leadingArgs
+      .map(
+        (arg) =>
+          `  if [ "$1" = ${JSON.stringify(arg)} ]; then shift; else return 0; fi`,
+      )
+      .join("\n");
+    const nonceLine =
+      options.nonce !== null
+        ? `printf '%s\\n' ${JSON.stringify(options.nonce)}; `
+        : "";
+    // Real older CLIs evaluate the LAST `--has` token and reject `host-start-finds-adoption`.
+    await writeFile(
+      options.path,
+      `#!/bin/sh
+match_capabilities() {
+  last=""
+  while [ "$#" -gt 0 ]; do
+    if [ "$1" = "--has" ] && [ "$#" -ge 2 ]; then
+      last="$2"
+      shift 2
+    else
+      shift
+    fi
+  done
+  [ "$last" = "service-label" ] || [ "$last" = "host-start-adoption-v2" ]
+}
+handle_call() {
+${leadingLines ? `${leadingLines}\n` : ""}  if [ "$1" = "host" ] && [ "$2" = "adoption-nonce" ]; then ${nonceLine}exit 0; fi
+  if [ "$1" = "host" ] && [ "$2" = "capabilities" ]; then
+    shift 2
+    match_capabilities "$@"
+    exit $?
+  fi
+}
+handle_call "$@"
+printf '%s\\n' "$@" > ${JSON.stringify(options.argsFile)}
+`,
+      "utf8",
+    );
+    await chmod(options.path, 0o700);
+  }
+
+  it("starts both an N-1 CLI without --service-label and an older adoption-v2 CLI with --adoption-nonce, preserving leading invocation args", async () => {
     const work = mkdtempSync(join(tmpdir(), "traycer-host-start-compat-"));
     const oldCli = join(work, "old-cli.sh");
-    const newCli = join(work, "new-cli.sh");
+    const olderCli = join(work, "older-cli.sh");
     const oldArgs = join(work, "old-args.txt");
-    const newArgs = join(work, "new-args.txt");
+    const olderArgs = join(work, "older-args.txt");
     const script = buildCompatibleHostStartScript("ai.traycer.host.compat");
     try {
       // An N-1 CLI has no `host capabilities` subcommand at all: commander
@@ -491,28 +539,24 @@ printf '%s\\n' "$@" > ${JSON.stringify(oldArgs)}
 `,
         "utf8",
       );
-      await writeFile(
-        newCli,
-        `#!/bin/sh
-if [ "$1" = "--entry=cli-entry.js" ] && [ "$2" = "host" ] && [ "$3" = "adoption-nonce" ]; then printf '%s\\n' '11111111-1111-4111-8111-111111111111'; exit 0; fi
-if [ "$1" = "--entry=cli-entry.js" ] && [ "$2" = "host" ] && [ "$3" = "capabilities" ] && [ "$4" = "--has" ] && { [ "$5" = "service-label" ] || [ "$5" = "host-start-adoption-v2" ]; }; then exit 0; fi
-printf '%s\\n' "$@" > ${JSON.stringify(newArgs)}
-`,
-        "utf8",
-      );
+      await writeOlderAdoptionCliStub({
+        path: olderCli,
+        argsFile: olderArgs,
+        leadingArgs: ["--entry=cli-entry.js"],
+        nonce: "11111111-1111-4111-8111-111111111111",
+      });
       await chmod(oldCli, 0o700);
-      await chmod(newCli, 0o700);
 
       await execFileAsync("/bin/sh", ["-c", script, oldCli]);
       await execFileAsync("/bin/sh", [
         "-c",
         script,
-        newCli,
+        olderCli,
         "--entry=cli-entry.js",
       ]);
 
       expect(await readFile(oldArgs, "utf8")).toBe("host\nstart\n");
-      expect(await readFile(newArgs, "utf8")).toBe(
+      expect(await readFile(olderArgs, "utf8")).toBe(
         "--entry=cli-entry.js\nhost\nstart\n--service-label\nai.traycer.host.compat\n--adoption-nonce\n11111111-1111-4111-8111-111111111111\n",
       );
     } finally {
@@ -520,22 +564,18 @@ printf '%s\\n' "$@" > ${JSON.stringify(newArgs)}
     }
   });
 
-  it("keeps the labelled compatibility arm when a current CLI has no adoption nonce", async () => {
+  it("keeps the labelled compatibility arm when an older adoption-v2 CLI has no adoption nonce", async () => {
     const work = mkdtempSync(join(tmpdir(), "traycer-host-start-no-nonce-"));
     const cli = join(work, "cli.sh");
     const args = join(work, "args.txt");
     const script = buildCompatibleHostStartScript("ai.traycer.host.compat");
     try {
-      await writeFile(
-        cli,
-        `#!/bin/sh
-if [ "$2" = "capabilities" ]; then exit 0; fi
-if [ "$2" = "adoption-nonce" ]; then exit 0; fi
-printf '%s\\n' "$@" > ${JSON.stringify(args)}
-`,
-        "utf8",
-      );
-      await chmod(cli, 0o700);
+      await writeOlderAdoptionCliStub({
+        path: cli,
+        argsFile: args,
+        leadingArgs: [],
+        nonce: null,
+      });
       await execFileAsync("/bin/sh", ["-c", script, cli]);
       await expect(readFile(args, "utf8")).resolves.toBe(
         "host\nstart\n--service-label\nai.traycer.host.compat\n",
@@ -548,14 +588,14 @@ printf '%s\\n' "$@" > ${JSON.stringify(args)}
   // Runs the emitted launcher through its own `#!/bin/sh` shebang rather than
   // naming an interpreter, which Windows does not honour.
   it.skipIf(process.platform === "win32")(
-    "launcher file: starts both an N-1 CLI without --service-label and a current CLI with it, preserving leading invocation args",
+    "launcher file: starts both an N-1 CLI without --service-label and an older adoption-v2 CLI with --adoption-nonce, preserving leading invocation args",
     async () => {
       const work = mkdtempSync(join(tmpdir(), "traycer-host-start-launcher-"));
       const launcher = join(work, "traycer-host-start");
       const oldCli = join(work, "old-cli.sh");
-      const newCli = join(work, "new-cli.sh");
+      const olderCli = join(work, "older-cli.sh");
       const oldArgs = join(work, "old-args.txt");
-      const newArgs = join(work, "new-args.txt");
+      const olderArgs = join(work, "older-args.txt");
       try {
         await writeFile(
           launcher,
@@ -574,23 +614,19 @@ printf '%s\\n' "$@" > ${JSON.stringify(oldArgs)}
 `,
           "utf8",
         );
-        await writeFile(
-          newCli,
-          `#!/bin/sh
-if [ "$1" = "--entry=cli-entry.js" ] && [ "$2" = "host" ] && [ "$3" = "adoption-nonce" ]; then printf '%s\\n' '11111111-1111-4111-8111-111111111111'; exit 0; fi
-if [ "$1" = "--entry=cli-entry.js" ] && [ "$2" = "host" ] && [ "$3" = "capabilities" ] && [ "$4" = "--has" ] && { [ "$5" = "service-label" ] || [ "$5" = "host-start-adoption-v2" ]; }; then exit 0; fi
-printf '%s\\n' "$@" > ${JSON.stringify(newArgs)}
-`,
-          "utf8",
-        );
+        await writeOlderAdoptionCliStub({
+          path: olderCli,
+          argsFile: olderArgs,
+          leadingArgs: ["--entry=cli-entry.js"],
+          nonce: "11111111-1111-4111-8111-111111111111",
+        });
         await chmod(oldCli, 0o700);
-        await chmod(newCli, 0o700);
 
         await execFileAsync(launcher, [oldCli]);
-        await execFileAsync(launcher, [newCli, "--entry=cli-entry.js"]);
+        await execFileAsync(launcher, [olderCli, "--entry=cli-entry.js"]);
 
         expect(await readFile(oldArgs, "utf8")).toBe("host\nstart\n");
-        expect(await readFile(newArgs, "utf8")).toBe(
+        expect(await readFile(olderArgs, "utf8")).toBe(
           "--entry=cli-entry.js\nhost\nstart\n--service-label\nai.traycer.host.compat\n--adoption-nonce\n11111111-1111-4111-8111-111111111111\n",
         );
       } finally {

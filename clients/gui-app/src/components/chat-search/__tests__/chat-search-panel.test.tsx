@@ -19,6 +19,7 @@ import { ChatSearchDialogHost } from "@/components/chat-search/chat-search-dialo
 import type {
   ChatSearchBaseRequest,
   ChatSearchExpansionStatus,
+  ChatSearchStatus,
   useChatSearchMessageRows,
   useChatSearchResults,
 } from "@/hooks/chats/use-chat-search-query";
@@ -80,8 +81,8 @@ vi.mock("@/hooks/chats/use-chat-search-query", () => ({
   useChatSearchMessageRows: useChatSearchMessageRowsMock,
 }));
 
-vi.mock("@/hooks/chats/use-chat-search-task-titles", () => ({
-  useChatSearchTaskTitles: () => new Map<string, string>(),
+vi.mock("@/hooks/chats/use-chat-search-tasks", () => ({
+  useChatSearchTasks: () => new Map(),
 }));
 
 vi.mock("@/hooks/ui/use-debounced-value", () => ({
@@ -106,8 +107,23 @@ type ReadyExpansion = Extract<
   { readonly kind: "ready" }
 >;
 
-function idleStatus() {
-  return { kind: "idle" as const };
+function serveStatus(status: ChatSearchStatus): void {
+  useChatSearchResultsMock.mockImplementation(({ base }) => ({
+    status,
+    requestKey: JSON.stringify(base),
+    showMoreChats: () => {},
+    showMoreMessages: () => {},
+  }));
+}
+
+function ready(input: Partial<ChatSearchMergedResults>): ChatSearchStatus {
+  return {
+    kind: "ready",
+    results: results(input),
+    loadingMore: false,
+    loadMoreError: null,
+    recheck: null,
+  };
 }
 
 function chatMatch(input: {
@@ -122,6 +138,7 @@ function chatMatch(input: {
     title: input.title ?? `title-${input.chatId}`,
     lifecycleState: "active",
     updatedAt: Date.now(),
+    mark: null,
     titleHighlights: [],
     messageMatchCount: input.messageMatchCount ?? 0,
   };
@@ -138,6 +155,7 @@ function messageMatch(input: {
     title: `title-${input.chatId}`,
     lifecycleState: "active",
     updatedAt: Date.now(),
+    mark: null,
     matchCount: input.matchCount,
     best: {
       messageId: `${input.chatId}-m1`,
@@ -185,6 +203,7 @@ function setReachable(reachable: boolean) {
 
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
   navigateMock.mockReset();
   useChatSearchResultsMock.mockReset();
   useChatSearchMessageRowsMock.mockReset();
@@ -198,7 +217,7 @@ pinShortDateLocale();
 
 describe("ChatSearchPanel: host reachability", () => {
   it("sends no request while the host is unreachable, then sends one once it connects", async () => {
-    useChatSearchResultsMock.mockReturnValue(idleStatus());
+    serveStatus({ kind: "idle" });
     setReachable(false);
 
     const user = userEvent.setup();
@@ -226,7 +245,7 @@ describe("ChatSearchPanel: host reachability", () => {
 
 describe("ChatSearchPanel: Traycer cloud with no computer serving", () => {
   it("draws one Connect a computer for a typed query, never the host wait", async () => {
-    useChatSearchResultsMock.mockReturnValue(idleStatus());
+    serveStatus({ kind: "idle" });
     mountTestSelectionAuthority({ hosts: [] });
     effectiveHostId.current = null;
     setReachable(false);
@@ -256,7 +275,7 @@ describe("ChatSearchPanel: Traycer cloud with no computer serving", () => {
 
 describe("ChatSearchDialogHost layout", () => {
   it("keeps the panel and results list inside the flex dialog scroll region", () => {
-    useChatSearchResultsMock.mockReturnValue(idleStatus());
+    serveStatus({ kind: "idle" });
     useChatSearchStore.getState().setOpen(true, Date.now());
     render(<ChatSearchDialogHost />);
 
@@ -278,7 +297,7 @@ describe("ChatSearchDialogHost layout", () => {
 
 describe("ChatSearchPanel: query cap", () => {
   it("caps the request query at CHAT_SEARCH_MAX_QUERY_CHARS", () => {
-    useChatSearchResultsMock.mockReturnValue(idleStatus());
+    serveStatus({ kind: "idle" });
 
     render(<ChatSearchPanel onClose={vi.fn()} />);
 
@@ -298,19 +317,17 @@ describe("ChatSearchPanel: query cap", () => {
 
 describe("ChatSearchPanel: results view keyed by request", () => {
   it("collapses a group's expansion again once the query changes", async () => {
-    useChatSearchResultsMock.mockReturnValue({
-      kind: "ready",
-      results: results({
+    serveStatus(
+      ready({
         chatMatches: [chatMatch({ chatId: "c1", messageMatchCount: 3 })],
       }),
-      loadingMore: false,
-      loadMoreError: null,
-    });
+    );
     useChatSearchMessageRowsMock.mockReturnValue({
       kind: "ready",
       messages: [],
       matchCount: null,
       nextCursor: null,
+      follow: null,
       loadingMore: false,
       loadMoreError: null,
     });
@@ -330,6 +347,58 @@ describe("ChatSearchPanel: results view keyed by request", () => {
   });
 });
 
+describe("ChatSearchPanel: a long wait", () => {
+  function typeQuery(value: string): void {
+    fireEvent.change(screen.getByRole("searchbox", { name: "Search agents" }), {
+      target: { value },
+    });
+  }
+
+  function advance(ms: number): void {
+    act(() => {
+      vi.advanceTimersByTime(ms);
+    });
+  }
+
+  const STILL = "Still searching…";
+  const HINT = "Still searching… Adding another word makes it faster.";
+
+  it("says nothing for 3 s, then that it is searching, then how to narrow it", () => {
+    serveStatus({ kind: "loading", failing: false });
+    vi.useFakeTimers();
+    render(<ChatSearchPanel onClose={vi.fn()} />);
+    typeQuery("needle");
+
+    advance(2_999);
+    expect(screen.queryByText(STILL)).toBeNull();
+    advance(1);
+    expect(screen.getByText(STILL)).toBeTruthy();
+    advance(6_999);
+    expect(screen.getByText(STILL)).toBeTruthy();
+    advance(1);
+    expect(screen.getByText(HINT)).toBeTruthy();
+
+    // Another request is another wait.
+    typeQuery("needle haystack");
+    expect(screen.queryByText(HINT)).toBeNull();
+    expect(screen.queryByText(STILL)).toBeNull();
+  });
+
+  it("says the search is not answering when the host keeps failing it", () => {
+    serveStatus({ kind: "loading", failing: true });
+    vi.useFakeTimers();
+    render(<ChatSearchPanel onClose={vi.fn()} />);
+    typeQuery("needle");
+
+    advance(10_000);
+
+    expect(
+      screen.getByText("Search isn't answering yet. Still trying…"),
+    ).toBeTruthy();
+    expect(screen.queryByText(HINT)).toBeNull();
+  });
+});
+
 describe("ChatSearchPanel: count line and filter vocabulary", () => {
   function countLine(): HTMLElement {
     // Always mounted, so it exists before there is anything to count.
@@ -341,7 +410,7 @@ describe("ChatSearchPanel: count line and filter vocabulary", () => {
   }
 
   it("is mounted and empty before a search has run", () => {
-    useChatSearchResultsMock.mockReturnValue(idleStatus());
+    serveStatus({ kind: "idle" });
 
     render(<ChatSearchPanel onClose={vi.fn()} />);
 
@@ -349,7 +418,7 @@ describe("ChatSearchPanel: count line and filter vocabulary", () => {
   });
 
   it("says the search is running while it loads", () => {
-    useChatSearchResultsMock.mockReturnValue({ kind: "loading" });
+    serveStatus({ kind: "loading", failing: false });
 
     render(<ChatSearchPanel onClose={vi.fn()} />);
 
@@ -357,17 +426,14 @@ describe("ChatSearchPanel: count line and filter vocabulary", () => {
   });
 
   it("counts both sections, with a plus on the one that has more pages", async () => {
-    useChatSearchResultsMock.mockReturnValue({
-      kind: "ready",
-      results: results({
+    serveStatus(
+      ready({
         chatMatches: [chatMatch({ chatId: "c1" }), chatMatch({ chatId: "c2" })],
         chatNextCursor: null,
         messageMatches: [messageMatch({ chatId: "c3", matchCount: 1 })],
         messageNextCursor: "next",
       }),
-      loadingMore: false,
-      loadMoreError: null,
-    });
+    );
 
     const user = userEvent.setup();
     render(<ChatSearchPanel onClose={vi.fn()} />);
@@ -383,12 +449,7 @@ describe("ChatSearchPanel: count line and filter vocabulary", () => {
   });
 
   it("counts only chats by title while the query is too short to search messages", async () => {
-    useChatSearchResultsMock.mockReturnValue({
-      kind: "ready",
-      results: results({ chatMatches: [chatMatch({ chatId: "c1" })] }),
-      loadingMore: false,
-      loadMoreError: null,
-    });
+    serveStatus(ready({ chatMatches: [chatMatch({ chatId: "c1" })] }));
 
     const user = userEvent.setup();
     render(<ChatSearchPanel onClose={vi.fn()} />);
@@ -411,7 +472,7 @@ describe("ChatSearchPanel: count line and filter vocabulary", () => {
   });
 
   it("labels the message filter with the same role words the rows use", () => {
-    useChatSearchResultsMock.mockReturnValue(idleStatus());
+    serveStatus({ kind: "idle" });
     useChatSearchStore.getState().setRoleFilter("human");
     const { unmount } = render(<ChatSearchPanel onClose={vi.fn()} />);
     expect(
@@ -456,6 +517,7 @@ describe("ChatSearchPanel: an expanded message hit", () => {
       title: `title-${chatId}`,
       lifecycleState: "active",
       updatedAt: SEP_8,
+      mark: null,
       matchCount,
       best,
       messages: [],
@@ -465,12 +527,7 @@ describe("ChatSearchPanel: an expanded message hit", () => {
   function showMessageMatches(
     matches: ReadonlyArray<ChatSearchMessageMatch>,
   ): void {
-    useChatSearchResultsMock.mockReturnValue({
-      kind: "ready",
-      results: results({ messageMatches: matches }),
-      loadingMore: false,
-      loadMoreError: null,
-    });
+    serveStatus(ready({ messageMatches: matches }));
   }
 
   /**
@@ -488,6 +545,7 @@ describe("ChatSearchPanel: an expanded message hit", () => {
         messages: pages.slice(0, loaded + 1).flat(),
         matchCount,
         nextCursor: loaded < pages.length - 1 ? `cursor-${loaded + 1}` : null,
+        follow: null,
         loadingMore: false,
         loadMoreError: null,
       };

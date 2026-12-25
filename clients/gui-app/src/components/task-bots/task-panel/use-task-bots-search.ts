@@ -7,7 +7,6 @@ import type {
   ChatSearchRoleFilter,
   ChatSearchTier,
 } from "@traycer/protocol/host/chat-search/schemas";
-import { anchorTextIn } from "@/components/courier/use-thread-anchor-text";
 import { useChatSearchServesPersonView } from "@/hooks/chats/use-chat-search-host";
 import {
   useChatTitleSearch,
@@ -29,7 +28,7 @@ import type {
 } from "@/hooks/chats/use-chat-search-query";
 import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
 import { useLoadDeadline } from "@/hooks/host/use-load-deadline";
-import { useEpicStore } from "@/hooks/use-epic-store";
+import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import { useReadChatsById } from "@/hooks/chats/use-read-chats-by-id";
 import {
   CHAT_READ_WAIT_MS,
@@ -37,13 +36,20 @@ import {
   subscribeChatLookupVerdicts,
 } from "@/lib/chats/ensure-chats-held";
 import { useStableValue } from "@/hooks/ui/use-stable-value";
-import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
-import { taskArtifactIds, type TaskChatRole } from "@/lib/bots-in-tasks";
-import { threadDisplayTitle } from "@/lib/bots-in-tasks/start-thread";
+import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
+import { censusOf, type TaskChatRole } from "@/lib/bots-in-tasks";
+import { taskChatCensus } from "@/lib/bots-in-tasks/task-chat-census";
 import type { HostRpcRegistry } from "@/lib/host";
-import { getChatSessionRegistry } from "@/lib/registries/chat-session-registry";
-import type { OpenEpicState } from "@/stores/epics/open-epic/store";
-import type { ChatsSlice } from "@/stores/epics/open-epic/types";
+import type {
+  ConfirmedChatDeletion,
+  OpenEpicState,
+} from "@/stores/epics/open-epic/store";
+import {
+  EMPTY_PROJECTED_SLICES,
+  EMPTY_RECORD_STAND_INS,
+  type ChatRetractions,
+  type ChatsSlice,
+} from "@/stores/epics/open-epic/types";
 import type { TaskBotSummary, TaskChatRow } from "./task-bots-model";
 import {
   servedTaskSearchResults,
@@ -55,15 +61,17 @@ import {
   type TaskSearchMessageSource,
   type TaskSearchResults,
 } from "./task-bots-search-model";
-import { useOpenTaskChatRows } from "./use-task-bots";
-import { TeammateTaskBotsContext } from "./use-teammate-task-bots";
-import { uncheckedTaskChatIds } from "@/lib/bots-in-tasks/task-chat-census";
+import { useOpenTaskChatRows, useOpenTaskHoldings } from "./use-task-bots";
+import {
+  TeammateTaskBotsContext,
+  TeammateThreadsOfOwnBotsContext,
+} from "./use-teammate-task-bots";
 
 /** The message half of the search: the one answer the panel asks for. */
 export type TaskBotsMessageSearch =
   | { readonly kind: "absent" }
   | { readonly kind: "computer-needed" }
-  | { readonly kind: "loading" }
+  | { readonly kind: "loading"; readonly failing: boolean }
   | { readonly kind: "error"; readonly message: string }
   | {
       readonly kind: "ready";
@@ -114,6 +122,10 @@ const NOTHING_PENDING: ServedTitlesPending = {
   awaitedOwn: [],
 };
 const NO_RESULTS: TaskSearchResults = { inBots: [], other: [] };
+/** What the search reads of a task whose session is not open yet: nothing. */
+const NO_CENSUS = censusOf({ chatIds: [], uncheckedChatIds: [] });
+const NO_RETRACTIONS: ChatRetractions = {};
+const NO_DELETIONS: ReadonlyArray<ConfirmedChatDeletion> = [];
 
 /** The panel lists bots and threads, so its titles are searched in those. */
 const TITLE_ROLES: ReadonlyArray<TaskChatRole> = ["bot", "thread"];
@@ -143,6 +155,15 @@ const PERSON_VIEW: ConversationSearch = {
  */
 const OWN_WORDS: ConversationSearch = { tiers: ["user"], roleFilter: "any" };
 
+/** The open task's store and its session, or neither while no session is open. */
+function useOpenTaskSession() {
+  const store = useMaybeOpenEpicHandle()?.store ?? null;
+  return {
+    store,
+    sessionFence: store?.getState().ingestFenceIdentity ?? null,
+  };
+}
+
 /**
  * The open task's chats matching `query`: titles from one character, and
  * message text on the task's own session host, from two. Messages are asked
@@ -167,22 +188,24 @@ export function useTaskBotsSearch(input: {
   const { epicId, sessionHostId, query, bots, showArchived } = input;
   const client = useEpicSessionHostClient();
   const viewerUserId = useCloudChatViewerId();
-  const { store } = useOpenEpicHandle();
-  const readsUnheld = useEpicStore(
+  const { store, sessionFence } = useOpenTaskSession();
+  const readsUnheld = useMaybeEpicStore(
     (state) => state.chatListCoverage !== "whole",
+    false,
   );
-  const widening = useEpicStore(
+  const widening = useMaybeEpicStore(
     (state) =>
       state.requestedChatListCoverage === "whole" &&
       state.chatListCoverage === "unarchived",
+    false,
   );
-  const epoch = useEpicStore((state) => state.chatListCoverageEpoch);
+  const epoch = useMaybeEpicStore((state) => state.chatListCoverageEpoch, 0);
   const titles = useChatTitleSearch({
     coverage: { epoch, pending: widening },
     client,
     epicId,
     viewerUserId,
-    sessionFence: store.getState().ingestFenceIdentity,
+    sessionFence,
     text: query,
     listsEmptyText: false,
     // The panel's search mounts with each search: one opening.
@@ -205,13 +228,14 @@ export function useTaskBotsSearch(input: {
     scope,
     tiers: conversation.tiers,
     roleFilter: conversation.roleFilter,
+    // Titles are matched above, or here over what the panel lists.
+    lists: "messages",
   });
   const chats = useOpenTaskChatRows();
-  const chatsSlice = useEpicStore((state) => state.chats);
-  const artifacts = useEpicStore((state) => state.artifacts);
-  const deletedArtifacts = useEpicStore((state) => state.deletedArtifacts);
-  const uncheckedChatIds = useEpicStore(uncheckedTaskChatIds);
+  const { uncheckedChatIds } = useOpenTaskHoldings();
+  const census = useMaybeEpicStore(taskChatCensus, NO_CENSUS);
   const teammates = use(TeammateTaskBotsContext);
+  const threadsOfOwnBots = use(TeammateThreadsOfOwnBotsContext);
   // Whether the list the teammates come from is being read, its first time or
   // again: watched in the cache its own reader fills, asking nothing itself.
   const cloudList = useCloudChatList({
@@ -220,10 +244,21 @@ export function useTaskBotsSearch(input: {
     enabled: false,
   });
   const teammatesLate = cloudList.fetchStatus !== "idle";
-  const retracted = useEpicStore((state) => state.chatRetractions);
-  const deleted = useEpicStore((state) => state.confirmedChatDeletions);
-  const provisional = useEpicStore(
+  const heldById = useMaybeEpicStore(
+    (state) => state.chats.byId,
+    EMPTY_PROJECTED_SLICES.chats.byId,
+  );
+  const retracted = useMaybeEpicStore(
+    (state) => state.chatRetractions,
+    NO_RETRACTIONS,
+  );
+  const deleted = useMaybeEpicStore(
+    (state) => state.confirmedChatDeletions,
+    NO_DELETIONS,
+  );
+  const provisional = useMaybeEpicStore(
     (state) => state.recordStandIns.provisionalChatSourceHosts,
+    EMPTY_RECORD_STAND_INS.provisionalChatSourceHosts,
   );
   // A lost offer can precede the whole-list request. Held titles alone
   // cannot prove a match or an empty result until that list arrives.
@@ -235,7 +270,7 @@ export function useTaskBotsSearch(input: {
   // A hit in a chat the task does not hold, such as one in an archived
   // thread, is read by id, and draws once held, as a held chat's hit does.
   const unheldHitIds = useStableValue(
-    unheldHitChatIds(ownMatches, chatsSlice.byId),
+    unheldHitChatIds(ownMatches, heldById),
     shallow,
   );
   useReadChatsById(store, unheldHitIds);
@@ -244,11 +279,15 @@ export function useTaskBotsSearch(input: {
   // anything matches.
   const hitReadsOut = useSyncExternalStore(
     useCallback(
-      (listener: () => void) => subscribeChatLookupVerdicts(store, listener),
+      (listener: () => void) =>
+        store === null
+          ? () => undefined
+          : subscribeChatLookupVerdicts(store, listener),
       [store],
     ),
     () =>
       served &&
+      store !== null &&
       ownMatches.some((match) =>
         hitAwaitsPlacement(store, match, viewerUserId),
       ),
@@ -260,29 +299,24 @@ export function useTaskBotsSearch(input: {
     () =>
       taskSearchIndex({
         chats: served ? answeredFor(chats, provisional) : chats,
-        artifactIds: taskArtifactIds({ artifacts, deletedArtifacts }),
         uncheckedChatIds,
         bots: served
           ? bots.filter((bot) => !Object.hasOwn(provisional, bot.chat.id))
           : bots,
         teammates,
+        threadsOfOwnBots,
         showArchived,
       }),
     [
-      artifacts,
       bots,
       chats,
-      deletedArtifacts,
       provisional,
       served,
       showArchived,
       teammates,
+      threadsOfOwnBots,
       uncheckedChatIds,
     ],
-  );
-  const anchored = useMemo(
-    () => anchoredThreads(chats, chatsSlice),
-    [chats, chatsSlice],
   );
   const { results, pending } = useMemo(() => {
     if (waitingForList) {
@@ -292,8 +326,6 @@ export function useTaskBotsSearch(input: {
       return {
         results: taskSearchResults(index, {
           query,
-          // Read as the query changes: the row itself keeps its name live.
-          threadTitles: anchoredThreadTitles(epicId, sessionHostId, anchored),
           ownWords: ownMatches,
         }),
         pending: NOTHING_PENDING,
@@ -302,10 +334,13 @@ export function useTaskBotsSearch(input: {
     const matched =
       titles.kind === "ready"
         ? servedTitleMatches({
+            query,
+            census,
             rows: titles.rows,
             subjects: index.subjects,
             chats,
             teammates,
+            threadsOfOwnBots,
             viewerUserId,
             sessionHostId,
             readsUnheld,
@@ -325,10 +360,9 @@ export function useTaskBotsSearch(input: {
       pending: matched,
     };
   }, [
-    anchored,
+    census,
     chats,
     deleted,
-    epicId,
     index,
     ownMatches,
     provisional,
@@ -338,6 +372,7 @@ export function useTaskBotsSearch(input: {
     sessionHostId,
     showArchived,
     teammates,
+    threadsOfOwnBots,
     titles,
     viewerUserId,
     waitingForList,
@@ -369,7 +404,7 @@ export function useTaskBotsSearch(input: {
       ownWaiting ||
       waitingForList,
     titlesUnshown: ownWaitOver,
-    messages: waitingForList ? { kind: "loading" } : messages,
+    messages: waitingForList ? { kind: "loading", failing: false } : messages,
     expansionBases: { "own-words": expansionBaseOf(ownWords.status) },
     messagesUnsupported: ownWords.unsupported,
     client,
@@ -411,7 +446,7 @@ function answeredFor(
 function readyMatches(
   status: ChatSearchMessageHitsStatus,
 ): ReadonlyArray<ChatSearchMessageMatch> {
-  return status.kind === "ready" ? status.messages : NO_MESSAGES;
+  return status.kind === "ready" ? status.results.messageMatches : NO_MESSAGES;
 }
 
 /** The chats of `matches` the task does not hold, each once, in hit order. */
@@ -442,69 +477,16 @@ function messageSearchOf(
     case "loading":
     case "absent":
       return status;
-    case "ready":
+    case "ready": {
+      const { loadMoreError, results, showMoreMessages } = status;
+      const cursor = results.messageNextCursor;
       return {
         kind: "ready",
-        showMore: status.showMore,
+        showMore: cursor === null ? null : () => showMoreMessages(cursor),
         loadingMore: status.loadingMore,
-        loadMoreError: status.loadMoreError,
+        loadMoreError:
+          loadMoreError?.section === "messages" ? loadMoreError : null,
       };
+    }
   }
-}
-
-interface AnchoredThread {
-  readonly threadId: string;
-  readonly bot: TaskChatRow | undefined;
-  readonly anchorMessageId: string;
-}
-
-/** The task's untitled threads that branched from a message, in task order. */
-function anchoredThreads(
-  chats: ReadonlyArray<TaskChatRow>,
-  slice: ChatsSlice,
-): ReadonlyArray<AnchoredThread> {
-  const threads: AnchoredThread[] = [];
-  const byId = new Map(chats.map((chat) => [chat.id, chat]));
-  for (const thread of chats) {
-    if (thread.title.length > 0 || thread.threadOf === null) continue;
-    const anchorMessageId = Object.hasOwn(slice.byId, thread.id)
-      ? (slice.byId[thread.id].anchorMessageId ?? "")
-      : "";
-    if (anchorMessageId.length === 0) continue;
-    threads.push({
-      threadId: thread.id,
-      bot: byId.get(thread.threadOf),
-      anchorMessageId,
-    });
-  }
-  return threads;
-}
-
-/**
- * The names of the task's untitled threads that branched from a message, as
- * their rows name them: from the message's text while its bot's chat is open
- * here, else the untitled thread's name.
- */
-function anchoredThreadTitles(
-  epicId: string,
-  sessionHostId: string,
-  threads: ReadonlyArray<AnchoredThread>,
-): ReadonlyMap<string, string> {
-  const titles = new Map<string, string>();
-  for (const { threadId, bot, anchorMessageId } of threads) {
-    const handle =
-      bot === undefined
-        ? null
-        : getChatSessionRegistry().peek(
-            epicId,
-            bot.id,
-            bot.hostId ?? sessionHostId,
-          );
-    const anchorText =
-      handle === null
-        ? null
-        : anchorTextIn(handle.store.getState().messages, anchorMessageId);
-    titles.set(threadId, threadDisplayTitle("", anchorText));
-  }
-  return titles;
 }

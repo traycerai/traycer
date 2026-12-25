@@ -63,7 +63,9 @@ export const M3_SURFACES: Readonly<Record<string, readonly string[]>> = {
   [`worktrees / ${LAPTOP_DROPDOWN}`]: UNREACHABLE_LAPTOP,
   [`diagnostics / ${LAPTOP_HOST_GROUP}`]: UNREACHABLE_LAPTOP,
   [`diagnostics / ${LAPTOP_DROPDOWN}`]: UNREACHABLE_LAPTOP,
-  [`host / ${LAPTOP_HOST_GROUP}`]: HOST_PAGE_OFFLINE,
+  // A Personal pick with more than one computer shows the Hosts list, not
+  // that computer's offline overview. The Local pick still opens the host.
+  [`host / ${LAPTOP_HOST_GROUP}`]: [],
   [`host / ${LAPTOP_DROPDOWN}`]: HOST_PAGE_OFFLINE,
   // A team whose configuration runs on no computer, or only on Laptop.
   "providers / the team with no computer": [
@@ -72,7 +74,7 @@ export const M3_SURFACES: Readonly<Record<string, readonly string[]>> = {
   "providers / the team on Laptop only": [
     "needs-host-line: No host running Acme can be reached. [Retry]",
   ],
-  // An account with no computer at all.
+  // With no rows, all three paths show the empty gate.
   [`host / ${NO_COMPUTER}`]: NO_HOSTS,
   [`worktrees / ${NO_COMPUTER}`]: NO_HOSTS,
   [`diagnostics / ${NO_COMPUTER}`]: NO_HOSTS,

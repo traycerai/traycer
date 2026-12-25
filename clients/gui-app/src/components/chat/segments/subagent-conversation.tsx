@@ -11,6 +11,7 @@ import type {
   SubagentSegment as SubagentSegmentModel,
 } from "@/stores/composer/chat-store";
 import { ActivityGroupSegment } from "./activity-group-segment";
+import { SandboxGroupSegment } from "./sandbox-group-segment";
 import { SubagentSegment } from "./subagent-segment";
 
 // A subagent's background work is traced by its own card, never promoted out
@@ -76,6 +77,11 @@ export function SubagentConversation(props: SubagentConversationProps) {
           if (item.kind === "activity_group") {
             return <ActivityGroupSegment key={key} group={item.group} />;
           }
+          if (item.kind === "sandbox_group") {
+            return <SandboxGroupSegment key={key} segments={item.segments} />;
+          }
+          // Workers' changes stand between a turn's own parts, never in here.
+          if (item.kind === "worker_skills") return null;
           if (item.kind === "promoted_subagent") {
             return (
               <ChatBlockNavigationAnchor key={key} blockId={item.segment.id}>

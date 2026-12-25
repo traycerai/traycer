@@ -46,8 +46,11 @@ import {
   withholdLandingImagePresence,
   writeHeldHashKeys,
 } from "@/lib/composer/landing-image-store";
-import { landingLiveImageRootHashes } from "@/lib/composer/landing-image-budget";
-import { addStoredImageHashes } from "@/lib/composer/stored-image-hashes";
+import { landingLiveRootHashes } from "@/lib/composer/landing-image-budget";
+import {
+  addStoredImageHashes,
+  registerPhoneTaskDraftImageRootSource,
+} from "@/lib/composer/stored-image-hashes";
 import { appLogger } from "@/lib/logger";
 
 const RECONCILE_DEBOUNCE_MS = 250;
@@ -178,7 +181,9 @@ export async function reconcile(): Promise<void> {
   const stored = await imageHashKeys();
   // Throws where a root source cannot be read, as the read after the reclaims
   // below does: nothing is deleted or released on a partial set.
-  const liveRoots = landingLiveImageRootHashes();
+  const liveRoots = landingLiveRootHashes();
+  // Other accounts and unclaimed browser drafts share this image partition.
+  if (stored.length > 0) addStoredImageHashes(liveRoots);
   const sessionKeys = sessionHashKeys();
   const protectedFromDelete = new Set([...sessionKeys, ...writeHeldHashKeys()]);
   const orphans = stored.filter(
@@ -207,9 +212,11 @@ export async function reconcile(): Promise<void> {
   let reclaimed = 0;
   let kept = 0;
   for (const hash of orphans) {
-    const outcome = await reclaimImageBytes(hash, () =>
-      landingLiveImageRootHashes().has(hash),
-    );
+    const outcome = await reclaimImageBytes(hash, () => {
+      const current = landingLiveRootHashes();
+      addStoredImageHashes(current);
+      return current.has(hash);
+    });
     if (outcome === "reclaimed") reclaimed += 1;
     if (outcome === "kept") kept += 1;
   }
@@ -226,7 +233,7 @@ export async function reconcile(): Promise<void> {
   // await, and releasing a session entry revokes an object-URL a live <img> may
   // be painting from. The release is synchronous from here on, so this read is
   // the current one when it is used.
-  const rootsAfterReclaim = landingLiveImageRootHashes();
+  const rootsAfterReclaim = landingLiveRootHashes();
   // A write still holding a hash keeps its session entry: its caller has not
   // inserted the image yet, and the next sweep would reclaim the bytes.
   for (const hash of writeHeldHashKeys()) rootsAfterReclaim.add(hash);
@@ -255,7 +262,7 @@ export async function reconcile(): Promise<void> {
 async function reconcileDesktop(desktop: DraftImagesBridge): Promise<void> {
   await ensureMeasuredImageSizes();
   // Throws where a root source cannot be read: nothing is released.
-  const liveRoots = landingLiveImageRootHashes();
+  const liveRoots = landingLiveRootHashes();
   for (const hash of writeHeldHashKeys()) liveRoots.add(hash);
   for (const hash of sessionHashKeys()) {
     if (!liveRoots.has(hash)) releaseSession(hash);
@@ -272,7 +279,7 @@ function rootedCandidates(
   candidates: ReadonlyArray<string>,
 ): ReadonlySet<string> | null {
   try {
-    const roots = landingLiveImageRootHashes();
+    const roots = landingLiveRootHashes();
     for (const hash of sessionHashKeys()) roots.add(hash);
     for (const hash of writeHeldHashKeys()) roots.add(hash);
     addStoredImageHashes(roots);
@@ -347,6 +354,8 @@ export function scheduleLandingImageReconcile(): void {
     if (draftsReady) reconcileInBackground();
   }, RECONCILE_DEBOUNCE_MS);
 }
+
+registerPhoneTaskDraftImageRootSource();
 
 // Browser becomes ready once the draft store has hydrated synchronously from
 // localStorage. That hydration has completed by the time this module finishes

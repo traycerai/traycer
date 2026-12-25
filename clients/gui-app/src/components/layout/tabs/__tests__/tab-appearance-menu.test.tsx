@@ -13,7 +13,7 @@ import {
   useQuery,
 } from "@tanstack/react-query";
 import { userEvent } from "@testing-library/user-event";
-import { useSyncExternalStore } from "react";
+import { useSyncExternalStore, type ReactNode } from "react";
 import {
   afterEach,
   beforeEach,
@@ -44,7 +44,10 @@ import {
 import { TabAppearanceMenu } from "../tab-appearance-menu";
 import { useTabsStore } from "@/stores/tabs/store";
 import type { HeaderTab } from "@/stores/tabs/types";
-import type { OrganizationContextValue } from "@/hooks/organization/organization-context";
+import {
+  OrganizationContext,
+  type OrganizationContextValue,
+} from "@/hooks/organization/organization-context";
 import { organizationViewSource } from "@/__tests__/organization-view-source";
 import type {
   EpicTaskContexts,
@@ -65,28 +68,10 @@ interface OrganizationFixtureState {
   loadTaskContext: Mock<() => Promise<GetTaskContextsResponse>>;
 }
 
-// The Factory row reads the task list and the host's methods, which this file
-// does not stand up; its own cases are in organization-revision2.test.tsx (the submenu) and
-// use-epic-get-task-contexts-query.test.tsx. Here it only marks where the tab
-// menu puts it.
-vi.mock("@/components/task-bots/factory-label", async () => {
-  const { ContextMenuCheckboxItem } =
-    await import("@/components/ui/context-menu");
-  return {
-    FactoryLabelItem: (props: {
-      readonly taskId: string;
-      readonly rightsUnknown: boolean;
-    }) => (
-      <ContextMenuCheckboxItem checked={false}>
-        Factory of {props.taskId}
-        {props.rightsUnknown ? " (rights unknown)" : ""}
-      </ContextMenuCheckboxItem>
-    ),
-    FactoryLabelSheetRow: (props: { readonly taskId: string }) => (
-      <button type="button">Factory of {props.taskId}</button>
-    ),
-  };
-});
+vi.mock("@/components/task-bots/task-type-menu", () => ({
+  TaskTypeMenu: () => <div data-testid="stub-task-type-menu" />,
+}));
+
 const navigation = vi.hoisted(() => ({ navigate: vi.fn(), open: vi.fn() }));
 vi.mock("@tanstack/react-router", () => ({
   useNavigate: () => navigation.navigate,
@@ -102,28 +87,6 @@ const organizationState = vi.hoisted((): OrganizationFixtureState => ({
   listeners: new Set(),
   loadTaskContext: vi.fn<() => Promise<GetTaskContextsResponse>>(),
 }));
-vi.mock("@/hooks/organization/organization-context", async (load) => {
-  const actual =
-    await load<typeof import("@/hooks/organization/organization-context")>();
-  const { organizationViewHookOverrides } =
-    await import("@/__tests__/organization-view-source");
-  return {
-    ...actual,
-    useOrganization: () =>
-      useSyncExternalStore(
-        (listener) => {
-          organizationState.listeners.add(listener);
-          return () => organizationState.listeners.delete(listener);
-        },
-        () => organizationState.organization,
-      ),
-    useOrganizationTasks: () => organizationState.organization,
-    ...organizationViewHookOverrides(
-      () => organizationState.organization?.readView(),
-      actual.taskOrganization,
-    ),
-  };
-});
 vi.mock("@/hooks/epic/use-epic-get-task-contexts-query", () => ({
   useEpicGetTaskContexts: (
     taskIds: readonly string[],
@@ -157,6 +120,7 @@ vi.mock("@/hooks/epic/use-epic-get-task-contexts-query", () => ({
       pendingTaskIds: new Set<string>(),
       localHomedTaskIds: new Set(query.data?.localHomedTaskIds ?? []),
       homeAnsweredTaskIds: new Set<string>(),
+      ownerEnvironmentAnsweredTaskIds: new Set<string>(),
       taskIdsWithHomeAnswer: new Set(
         Object.entries(query.data?.tasks ?? {}).flatMap(
           ([taskId, resolution]) =>
@@ -189,16 +153,34 @@ const TAB: HeaderTab = {
   canOpenInNewWindow: false,
 };
 
+/** The account's organization, as the provider publishes it to the menu. */
+function PublishedOrganization(props: { readonly children: ReactNode }) {
+  const organization = useSyncExternalStore(
+    (listener) => {
+      organizationState.listeners.add(listener);
+      return () => organizationState.listeners.delete(listener);
+    },
+    () => organizationState.organization,
+  );
+  return (
+    <OrganizationContext value={organization}>
+      {props.children}
+    </OrganizationContext>
+  );
+}
+
 /** The menu of the task tab, open. */
 function renderMenu(): void {
   render(
     <QueryClientProvider client={queryClient}>
-      <ContextMenu open>
-        <ContextMenuTrigger>Open</ContextMenuTrigger>
-        <ContextMenuContent>
-          <TabAppearanceMenu tab={TAB} />
-        </ContextMenuContent>
-      </ContextMenu>
+      <PublishedOrganization>
+        <ContextMenu open>
+          <ContextMenuTrigger>Open</ContextMenuTrigger>
+          <ContextMenuContent>
+            <TabAppearanceMenu tab={TAB} />
+          </ContextMenuContent>
+        </ContextMenu>
+      </PublishedOrganization>
     </QueryClientProvider>,
   );
 }
@@ -255,6 +237,7 @@ function organizationFixture(
     supported: true,
     hostSupport: true,
     userId: "user-1",
+    createsTeamLabels: true,
     ...organizationViewSource(view),
     register: () => () => undefined,
     command: () => Promise.resolve(undefined),
@@ -418,10 +401,8 @@ describe("tab appearance controls", () => {
     fireEvent.click(screen.getByRole("menuitem", { name: "Labels" }));
 
     expect(
-      screen.getByRole("menuitemcheckbox", {
-        name: "Factory of epic-a (rights unknown)",
-      }),
-    ).toBeTruthy();
+      screen.queryByRole("menuitemcheckbox", { name: /Factory/ }),
+    ).toBeNull();
     expect(
       screen
         .getByRole("menuitemcheckbox", { name: "Mine" })
@@ -745,18 +726,18 @@ describe("tab appearance controls", () => {
       color: "#112233",
       version: "0",
     } as const;
-    const THEIRS = {
+    const TEAMS = {
       ...MINE,
-      ownerId: "user-2",
-      labelId: "theirs",
-      name: "Theirs",
+      ownerId: "team-1",
+      labelId: "teams",
+      name: "Teams",
     };
 
     function labelsMenu(): OrganizationContextValue {
       const view = accountView();
       const organization = organizationFixture({
         ...view,
-        catalog: [MINE, THEIRS],
+        catalog: [MINE, TEAMS],
         taskLabels: {
           "epic-a": {
             labels: [],
@@ -771,7 +752,7 @@ describe("tab appearance controls", () => {
       return organization;
     }
 
-    it("lists only the person's own labels, then Factory", () => {
+    it("lists only the labels of the task's catalog", () => {
       labelsMenu();
       renderMenu();
 
@@ -781,11 +762,9 @@ describe("tab appearance controls", () => {
         document.querySelectorAll('[role^="menuitem"]'),
         (item) => item.textContent,
       );
-      expect(
-        names.filter((name) =>
-          ["Factory of epic-a", "Mine", "Theirs"].includes(name),
-        ),
-      ).toEqual(["Mine", "Factory of epic-a"]);
+      expect(names.filter((name) => ["Mine", "Teams"].includes(name))).toEqual([
+        "Mine",
+      ]);
     });
 
     it("gives a task of the account's own computer New label and the pencils before the host holds a label entry for it, and sends create, then attach", async () => {
@@ -887,5 +866,17 @@ describe("tab appearance controls", () => {
       expect(screen.queryByRole("menuitem", { name })).toBeNull();
     }
     expect(screen.queryByLabelText("Icon")).toBeNull();
+  });
+
+  it("omits Type from the task tab right-click menu while keeping Labels available", async () => {
+    organizationState.organization = organizationFixture(accountView());
+    organizationState.loadTaskContext.mockResolvedValue(
+      taskContextsResponse(personalTaskContextScenarios(["epic-a"])),
+    );
+    renderMenu();
+    expect(
+      await screen.findByRole("menuitem", { name: "Labels" }),
+    ).toBeTruthy();
+    expect(screen.queryByTestId("stub-task-type-menu")).toBeNull();
   });
 });

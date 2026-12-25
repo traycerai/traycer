@@ -7,6 +7,7 @@ import {
 import type { ChatDraftAddress } from "@/lib/drafts/chat-draft-address";
 import {
   createEmptyNewConversationContent,
+  recordNewChatAuthoredEdit,
   useNewConversationModalStore,
 } from "@/stores/epics/new-conversation-modal-store";
 
@@ -66,11 +67,15 @@ export function appendQuoteToDraft(
   address: ChatDraftAddress,
   blockquoteNode: JsonContent,
 ): void {
+  appendBlocksToChatDraft(address, [blockquoteNode, { type: "paragraph" }]);
+}
+
+export function appendBlocksToChatDraft(
+  address: ChatDraftAddress,
+  blocks: ReadonlyArray<JsonContent>,
+): void {
   const draft = readComposerDraftSnapshot(address);
-  const next = appendBlocks(draft.content, [
-    blockquoteNode,
-    { type: "paragraph" },
-  ]);
+  const next = appendBlocks(draft.content, blocks);
   useComposerDraftStore.getState().replaceDraft(address, next, null);
 }
 
@@ -95,6 +100,7 @@ export function appendBlocksToNewConversationDraft(
     createEmptyNewConversationContent();
   store.setContent(epicId, appendBlocks(current, blocks));
   store.clearSelection(epicId);
+  recordNewChatAuthoredEdit(epicId);
 }
 
 function quoteCodeBlockNode(text: string, language: string): JsonContent {
@@ -127,7 +133,7 @@ function withoutTrailingEmptyLines(lines: string[]): string[] {
   return lines.slice(0, end);
 }
 
-function quoteParagraphNode(line: string): JsonContent {
+export function quoteParagraphNode(line: string): JsonContent {
   return line.length === 0
     ? { type: "paragraph" }
     : { type: "paragraph", content: [{ type: "text", text: line }] };

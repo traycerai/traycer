@@ -55,6 +55,7 @@ import {
   historyRowPeerId,
 } from "@/lib/history-composition/history-row-peer";
 import { useHostClient } from "@/lib/host";
+import { readServingTierHostId } from "@/lib/host/app-serving-decision";
 import {
   servingPeerHostIdOf,
   useServingPeerHostId,
@@ -86,6 +87,7 @@ export function CurrentTasksSection(): ReactNode {
     activityCoverage,
     retryActivity,
     listPeerId,
+    pinnedPeerId,
     userId,
   } = useCurrentTasks();
   const { openHistory } = useSystemTabModalActions();
@@ -94,25 +96,44 @@ export function CurrentTasksSection(): ReactNode {
   const client = useHostClient();
   const peerId = useServingPeerHostId();
   const poolConfigured = readProcessHostRpcTierPlan().pool !== null;
+  const fromPinnedList = (item: HistoryItem): boolean =>
+    pinnedPeerId !== null &&
+    pinnedPeerId !== listPeerId &&
+    item.listedByPeerId === pinnedPeerId;
   const pinPeerFor = (item: HistoryItem): string | null =>
-    historyRowPeerId(listPeerId, peerId, historyRowEvidence(item), false);
+    historyRowPeerId(
+      fromPinnedList(item) ? pinnedPeerId : listPeerId,
+      peerId,
+      historyRowEvidence(item),
+      false,
+    );
   const onSetPinned = (item: HistoryItem, pinned: boolean): void => {
     const rowPeer = poolConfigured ? pinPeerFor(item) : (item.hostId ?? null);
+    const usesPinnedScope = fromPinnedList(item);
+    const capturedListPeerId = usesPinnedScope ? pinnedPeerId : listPeerId;
+    const currentListPeerId = usesPinnedScope
+      ? readServingTierHostId(
+          "epic.listPinned",
+          client.getActiveHostId(),
+          null,
+          null,
+        )
+      : readHistoryPagePeerId(
+          client,
+          client.getActiveHostId(),
+          LIST_CLOUD_TASKS_REQUEST,
+        );
     if (
       poolConfigured &&
       (rowPeer === null ||
         !historyActionScopeMatches(
-          { userId, peerId, listPeerId },
+          { userId, peerId, listPeerId: capturedListPeerId },
           {
             userId: client.getRequestContextUserId(),
             peerId: servingPeerHostIdOf(
               useSelectionAuthorityStore.getState().servingPeer,
             ),
-            listPeerId: readHistoryPagePeerId(
-              client,
-              client.getActiveHostId(),
-              LIST_CLOUD_TASKS_REQUEST,
-            ),
+            listPeerId: currentListPeerId,
           },
         ))
     )
@@ -358,9 +379,6 @@ function CurrentTaskRow(props: {
       organization={{ canEdit }}
       item={item}
       timeLabel={historyRowTimeLabel(item, "recent")}
-      selectionMode={false}
-      selectionDisabled={false}
-      selectedForDelete={false}
       selectionControl={null}
       renderInteractionTarget={(describedBy) => (
         <button
@@ -388,7 +406,6 @@ function CurrentTaskRow(props: {
       renameEditor={null}
       deleteControl={null}
       sweepControl={null}
-      sweepMenuItem={null}
       hasSweepControl={false}
       contextMenuItems={
         isPhase ? null : (

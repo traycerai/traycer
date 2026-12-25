@@ -32,7 +32,12 @@ export type ParentArtifactReference = z.infer<
 
 // ---- Token usage ----------------------------------------------------- //
 
-export const tokenUsageSchema = lazySchema(() =>
+/**
+ * Frozen copy of {@link tokenUsageSchema} as `chat.subscribe@1.0–1.52` shipped
+ * it, before `costEstimated`. Do NOT add new fields here - extend
+ * {@link tokenUsageSchema} below.
+ */
+export const tokenUsageSchemaPreCostEstimated = lazySchema(() =>
   z.object({
     inputTokens: z.number(),
     outputTokens: z.number(),
@@ -52,10 +57,21 @@ export const tokenUsageSchema = lazySchema(() =>
     // reported model capacity. Harnesses without a separate baseline omit it.
     // See `runtimeTokenUsageSchema`.
     contextBaselineTokens: z.number().optional(),
-    // Cumulative billed cost for the turn in USD, where the SDK reports it
-    // (Claude/OpenCode). Omitted by harnesses without a price; the cost row in
-    // the usage tooltip hides without it. See `runtimeTokenUsageSchema.costUsd`.
+    // Cumulative billed cost for the turn in USD, either reported directly by
+    // the SDK (Claude/OpenCode) or estimated from public catalog rates when
+    // the provider reports tokens without a price (marked by `costEstimated`).
+    // Omitted when unavailable; the cost row in the tooltip hides without it.
+    // See `runtimeTokenUsageSchema.costUsd`.
     costUsd: z.number().optional(),
+  }),
+);
+
+export const tokenUsageSchema = lazySchema(() =>
+  tokenUsageSchemaPreCostEstimated.extend({
+    // `true` when `costUsd` was estimated from public catalog rates rather
+    // than reported directly by the provider SDK. Omitted for exact/provider-
+    // reported costs and for records written before this field existed.
+    costEstimated: z.literal(true).optional(),
   }),
 );
 export type TokenUsage = z.infer<typeof tokenUsageSchema>;
@@ -529,11 +545,9 @@ export type ChatRunSettingsPreAuto = z.infer<
  * it: `harnessId` pinned to `guiHarnessIdSchemaPreCommandCode`, every other
  * field as it stood, the `.default(...)` backstops included.
  *
- * Bound by the released unary READS of a stored tuple:
- * `epic.getChatRunSettings@3.0`, `epic.getChatRunSettingsBatch@1.0` and
- * `chat.fallback.listTargets@1.0`. Each of them bound the live tuple until the
- * first harness id after 1.5.0, and each now has a newer major that carries
- * it.
+ * Bound by `chat.fallback.listTargets@1.0`, a released unary READ of a stored
+ * tuple. It bound the live tuple until the first harness id after 1.5.0, and
+ * now has a newer major that carries it.
  *
  * Hand-frozen field-for-field rather than `.extend()`ed: a later required
  * field on the live tuple must not leak onto a released line. The permission
@@ -595,20 +609,6 @@ export const chatRunSettingsStrictSchemaPreUltracode = lazySchema(() =>
 export type ChatRunSettingsStrictPreUltracode = z.infer<
   typeof chatRunSettingsStrictSchemaPreUltracode
 >;
-
-/** Released settings tuples before portable account provenance. */
-export const chatRunSettingsStrictSchemaPreProfileBinding = lazySchema(() =>
-  z.object({
-    harnessId: guiHarnessIdSchema,
-    model: z.string().min(1),
-    permissionMode: permissionModeSchema,
-    reasoningEffort: z.string().nullable(),
-    serviceTier: z.string().nullable(),
-    agentMode: agentModeSchema,
-    profileId: z.string().nullable(),
-    ultracode: z.boolean(),
-  }),
-);
 
 export const chatRunSettingsStrictSchema = lazySchema(() =>
   z.object({

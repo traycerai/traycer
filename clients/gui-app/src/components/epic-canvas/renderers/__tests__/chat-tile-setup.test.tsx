@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { act, cleanup, fireEvent, render } from "@testing-library/react";
 import { isValidElement, useMemo, type ReactNode } from "react";
 import type { ExternalToast } from "sonner";
@@ -90,6 +91,7 @@ import {
   type ChatTileHarness,
 } from "./chat-tile-test-support";
 import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
+import { sendable } from "@/lib/composer/__tests__/supply-files-fixtures";
 
 type Harness = ChatTileHarness;
 
@@ -114,7 +116,7 @@ function toastText(message: unknown): string {
  */
 function sendTestMessage(harness: Harness, content: JsonContent): void {
   harness.handle.store.getState().sendMessage({
-    content,
+    content: sendable(content),
     sender: { type: "user", userId: OWNER_ID },
     settings: {
       ultracode: false,
@@ -193,6 +195,9 @@ function emitWindowedSnapshot(
         pinnedUserProviderHandle: null,
       },
       access: { role: "owner", ownerUserId: OWNER_ID, canAct: true },
+      chatRole: { kind: "bot" },
+      accessVerdict: { kind: "allowed" },
+      publication: { kind: "published" },
       queue: { status: "idle", items: [] },
       runStatus: "idle",
       activeTurn: null,
@@ -235,6 +240,15 @@ function appendEvent(callbacks: ChatStreamCallbacks, event: ChatEvent): void {
 }
 
 beforeEach(() => {
+  useAuthStore.setState({
+    status: "signed-in",
+    contextMetadata: { userId: "user-test", username: "user-test" },
+    profile: {
+      userId: "user-test",
+      userName: "user-test",
+      email: "user-test@example.test",
+    },
+  });
   focusSession.mockReset();
   openTileInTab.mockReset();
   setActiveTileTab.mockReset();
@@ -257,6 +271,11 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  useAuthStore.setState({
+    status: "signed-out",
+    contextMetadata: null,
+    profile: null,
+  });
   useDesktopDialogStore.setState({
     activeDialog: null,
     reportIssueAvailable: false,
@@ -363,7 +382,7 @@ describe("useChatSetupFailureRestoreDriver", () => {
 
     act(() => {
       harness.handle.store.getState().sendMessage({
-        content: failedContent,
+        content: sendable(failedContent),
         sender: { type: "user", userId: OWNER_ID },
         settings: {
           ultracode: false,

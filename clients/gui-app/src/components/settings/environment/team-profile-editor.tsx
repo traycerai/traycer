@@ -10,8 +10,15 @@ import {
   profileOtherNames,
   type ProfilePinResolution,
 } from "@/components/providers/provider-profile-model";
-import { REMOVED_PROFILE_PIN_TEXT } from "@/components/providers/profile-sync-copy";
+import {
+  REMOVED_PROFILE_PIN_TEXT,
+  SWITCH_ACCOUNT_ADDS_PROFILE_TEXT,
+} from "@/components/providers/profile-sync-copy";
 import { ProfileEditDialogPresentation } from "@/components/settings/panels/profile-edit-dialog-presentation";
+import {
+  ProfileEligibilityEditor,
+  ProfileSwitchAccountButton,
+} from "@/components/settings/panels/profile-edit-dialog-sections";
 import { ProfileOtherNamesControl } from "@/components/settings/panels/provider-profile-other-names";
 import { Button } from "@/components/ui/button";
 import {
@@ -45,8 +52,10 @@ export function TeamProfileEditor(props: {
   readonly onOutcome: (
     result: EnvironmentConfigurationItemWriteResponse,
   ) => void;
-  readonly onSignIn: () => void;
-  readonly onSwitch: () => void;
+  readonly onSwitch: (profileId: string) => void;
+  readonly onSetEnabled: (profileId: string, enabled: boolean) => void;
+  readonly switchSaving: (profileId: string) => boolean;
+  readonly renderLaunchCommand: (profileId: string) => ReactNode;
 }): ReactNode {
   const source = useConfigurationSource();
   const records = useTeamProviderRecords();
@@ -80,6 +89,8 @@ export function TeamProfileEditor(props: {
     actions.remove.isPending ||
     actions.signOut.isPending ||
     colorWrite.pending;
+  // The switch and a color write the same item, so a save waits for the switch.
+  const saveHeld = invalid || props.switchSaving(profile.profileId);
   const request = {
     environmentId,
     providerId: props.providerId,
@@ -96,7 +107,7 @@ export function TeamProfileEditor(props: {
     return live.kind === "row" ? live.profile : null;
   };
   const save = async (): Promise<void> => {
-    if (busy || invalid || !changed) return;
+    if (busy || saveHeld || !changed) return;
     // One press: the rename and the recolour after it go on its sign-in.
     const pressed = actions.press();
     try {
@@ -147,7 +158,7 @@ export function TeamProfileEditor(props: {
         onSelectColor={setColor}
         savePending={busy}
         changed={changed}
-        invalid={invalid}
+        invalid={saveHeld}
         onSave={() => void save()}
         footerAction={
           <Button
@@ -206,32 +217,28 @@ export function TeamProfileEditor(props: {
             }
           />
         ) : null}
-        <Button
-          type="button"
-          size="sm"
-          variant="outline"
+        <ProfileEligibilityEditor
+          profile={profile}
+          available
+          pending={busy}
+          disabledReason={null}
+          onSetEnabled={(enabled) =>
+            props.onSetEnabled(profile.profileId, enabled)
+          }
+        />
+        {props.renderLaunchCommand(profile.profileId)}
+        <ProfileSwitchAccountButton
+          description={SWITCH_ACCOUNT_ADDS_PROFILE_TEXT}
           disabled={busy}
-          onClick={props.onSwitch}
-        >
-          Switch account
-        </Button>
+          disabledReason={null}
+          onSwitch={() => props.onSwitch(profile.profileId)}
+        />
         <TeamProfileApiKeyForm
           providerId={props.providerId}
           profile={profile}
           environmentId={environmentId}
           reread={records.reread}
         />
-        {profile.apiKey?.configured === true ? null : (
-          <Button
-            type="button"
-            size="sm"
-            variant="outline"
-            disabled={busy}
-            onClick={props.onSignIn}
-          >
-            Sign in again
-          </Button>
-        )}
       </ProfileEditDialogPresentation>
       <ProfilePersonActionConfirmation
         action="sign-out"

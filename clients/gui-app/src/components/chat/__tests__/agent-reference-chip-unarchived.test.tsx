@@ -88,6 +88,11 @@ function archivedRow(overrides: Parameters<typeof lookupRow>[1]) {
   });
 }
 
+/** A retraction of the copy of the chip's chat id that another computer served. */
+const ANOTHER_COPY_RETRACTED = {
+  [CHAT_A_ID]: { "another-host": { [LOOKUP_VIEWER]: "deleted" } },
+} as const;
+
 /** A read of the chat has written its row into the task's references, and the worker has not yet published the chat. */
 function seedPointReadAheadOfProjection(): void {
   const held = session.store.getState().chatRecordRefs;
@@ -96,13 +101,16 @@ function seedPointReadAheadOfProjection(): void {
       ...held,
       byKey: {
         ...held.byKey,
-        [chatRecordKey(LOOKUP_VIEWER, CHAT_A_ID)]: {
+        [chatRecordKey(LOOKUP_VIEWER, HOST_ID, CHAT_A_ID)]: {
           chatId: CHAT_A_ID,
           ownerUserId: LOOKUP_VIEWER,
           hostId: HOST_ID,
           title: "Fix the build",
           publicId: PUBLIC_A,
           pendingMove: false,
+          ownerEpoch: 0,
+          listedHarnessId: null,
+          runSettingsSummary: null,
           deltaSeq: held.seq + 1,
           readById: "projected",
         },
@@ -154,7 +162,7 @@ beforeEach(() => {
     chatRecordListAuthoritative: true,
   });
   handleHostIds.set(session, HOST_ID);
-  host = createLookupHost(13, LOOKUP_VIEWER);
+  host = createLookupHost(17, LOOKUP_VIEWER);
   detach = attachChatLookupTransport(session.store, host.transport);
   act(() => {
     __getOpenEpicRegistryForTests().acquire(OPEN_TASK_ID, () => session);
@@ -257,8 +265,8 @@ describe("a click on a chip of a chat the task does not hold, while it lists onl
     expect(chatInstancesOnCanvas(CHAT_A_ID)).toEqual([]);
   });
 
-  it("reads nothing and says the match is unavailable, never that the chat is not listed, when the stream has only retracted the bare id, which another owner or host can share", async () => {
-    session.store.setState({ chatRetractions: { [CHAT_A_ID]: "deleted" } });
+  it("reads nothing and says the match is unavailable, never that the chat is not listed, when the stream has only retracted another computer's copy of the id", async () => {
+    session.store.setState({ chatRetractions: ANOTHER_COPY_RETRACTED });
     serveRow({});
 
     await clickChip();
@@ -273,7 +281,7 @@ describe("a click on a chip of a chat the task does not hold, while it lists onl
     expect(mocks.openTile).not.toHaveBeenCalled();
   });
 
-  it("places nothing, and says the match is unavailable, when a bare retraction arrives while the read and the re-check are out, whatever the re-check and the read then answer", async () => {
+  it("places nothing, and says the match is unavailable, when a retraction of another copy arrives while the read and the re-check are out, whatever the re-check and the read then answer", async () => {
     const gate = Promise.withResolvers<LookupReply>();
     host.answer = () => gate.promise;
     answerReference(
@@ -297,7 +305,7 @@ describe("a click on a chip of a chat the task does not hold, while it lists onl
       expect(host.requests).toEqual([[CHAT_A_ID]]);
     });
 
-    session.store.setState({ chatRetractions: { [CHAT_A_ID]: "deleted" } });
+    session.store.setState({ chatRetractions: ANOTHER_COPY_RETRACTED });
     await held.releaseAndSettle();
     gate.resolve({
       kind: "rows",
@@ -315,7 +323,7 @@ describe("a click on a chip of a chat the task does not hold, while it lists onl
     expect(mocks.openTile).not.toHaveBeenCalled();
   });
 
-  it("ends the click at once with the unavailable notice when a bare retraction arrives while the read and the re-check are out, though the re-check is still held, and takes the next press", async () => {
+  it("ends the click at once with the unavailable notice when a retraction of another copy arrives while the read and the re-check are out, though the re-check is still held, and takes the next press", async () => {
     const gate = Promise.withResolvers<LookupReply>();
     host.answer = () => gate.promise;
     answerReference(
@@ -363,7 +371,7 @@ describe("a click on a chip of a chat the task does not hold, while it lists onl
       expect(host.requests).toEqual([[CHAT_A_ID]]);
     });
 
-    session.store.setState({ chatRetractions: { [CHAT_A_ID]: "deleted" } });
+    session.store.setState({ chatRetractions: ANOTHER_COPY_RETRACTED });
 
     await waitFor(() => {
       expect(toastError).toHaveBeenCalledExactlyOnceWith(
@@ -791,6 +799,8 @@ describe("a click on a chip of a chat the task does not hold, while it lists onl
           title: "Fix the build",
           publicId: PUBLIC_A,
           pendingMove: false,
+          ownerEpoch: 0,
+          runSettingsSummary: null,
         },
       ],
       null,

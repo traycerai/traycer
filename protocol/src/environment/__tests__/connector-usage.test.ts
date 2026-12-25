@@ -1,0 +1,252 @@
+import { describe, expect, it } from "vitest";
+import { connectorUsageResponseSchema } from "../connector-bindings";
+import type { EnvironmentConnectorSummary } from "../connector-installs";
+import { connectorUsageBots } from "../connector-usage";
+
+const ENVIRONMENT_ID = "env_01J0000000000000000000000A";
+const INSTALL_KEY = "slack-install";
+const OWNERSHIP_GENERATION = "00000000-0000-4000-8000-000000000001";
+const BOT = {
+  taskId: "task-a",
+  botOwnerKey: "owner-a",
+  botChatId: "chat-a",
+  title: "Build bot",
+};
+
+function service(
+  catalogueId: string,
+  status: "connected" | "disconnected",
+): EnvironmentConnectorSummary {
+  const install =
+    status === "connected"
+      ? {
+          id: INSTALL_KEY,
+          environmentId: ENVIRONMENT_ID,
+          provider: catalogueId,
+          vendorAccountId: null,
+          vendorAccountLabel: null,
+          botAddress: null,
+          status,
+          statusReason: null,
+        }
+      : null;
+  return {
+    catalogueId,
+    tools: null,
+    events:
+      catalogueId === "github"
+        ? { kind: "managed_elsewhere", status, installs: [] }
+        : {
+            status,
+            installs: install === null ? [] : [install],
+          },
+    actionSnapshot: {
+      tools: null,
+      install:
+        install === null || catalogueId === "github"
+          ? null
+          : {
+              installKey: INSTALL_KEY,
+              ownershipGeneration: OWNERSHIP_GENERATION,
+              credentialRevision: 1,
+            },
+    },
+  };
+}
+
+function usage(installs: unknown) {
+  return connectorUsageResponseSchema.parse({
+    environmentId: ENVIRONMENT_ID,
+    installs,
+  });
+}
+
+describe("connector usage projection", () => {
+  it("deduplicates full bot keys from the current direct install", () => {
+    const answer = usage([
+      {
+        provider: "slack",
+        installKey: INSTALL_KEY,
+        ownershipGeneration: OWNERSHIP_GENERATION,
+        complete: true,
+        total: 2,
+        bots: [BOT, BOT],
+      },
+      {
+        provider: "slack",
+        installKey: "old-install",
+        complete: true,
+        total: 0,
+        bots: [],
+      },
+    ]);
+
+    expect(connectorUsageBots(service("slack", "connected"), answer)).toEqual([
+      BOT,
+    ]);
+  });
+
+  it("keeps a bot's chosen picture, and lists a bot whose picture it cannot read without one", () => {
+    const chosen = {
+      ...BOT,
+      botChatId: "chat-b",
+      appearance: {
+        mark: { kind: "mascot", shape: "cat" },
+        color: "#e5484d",
+      },
+    };
+    const rows = (appearance: unknown) => [
+      {
+        provider: "slack",
+        installKey: INSTALL_KEY,
+        ownershipGeneration: OWNERSHIP_GENERATION,
+        complete: true,
+        total: 2,
+        bots: [{ ...chosen, appearance }, BOT],
+      },
+    ];
+
+    expect(
+      connectorUsageBots(
+        service("slack", "connected"),
+        usage(rows(chosen.appearance)),
+      ),
+    ).toEqual([chosen, BOT]);
+    const { appearance: _unread, ...unpictured } = chosen;
+    const unreadable = usage(
+      rows({ mark: { kind: "photo", shape: "cat" }, color: null }),
+    );
+    expect(unreadable.installs[0]?.total).toBe(2);
+    expect(
+      connectorUsageBots(service("slack", "connected"), unreadable),
+    ).toEqual([unpictured, BOT]);
+  });
+
+  it("keeps usage unknown for an incomplete current install", () => {
+    const answer = usage([
+      {
+        provider: "slack",
+        installKey: INSTALL_KEY,
+        complete: false,
+        ownershipGeneration: OWNERSHIP_GENERATION,
+        total: null,
+        bots: [],
+      },
+    ]);
+
+    expect(
+      connectorUsageBots(service("slack", "connected"), answer),
+    ).toBeNull();
+  });
+
+  it.each([
+    ["a missing generation", undefined],
+    ["a reused install id", "00000000-0000-4000-8000-000000000002"],
+  ])(
+    "keeps a direct install unknown with %s",
+    (_label, ownershipGeneration) => {
+      const answer = usage([
+        {
+          provider: "discord",
+          installKey: INSTALL_KEY,
+          ...(ownershipGeneration === undefined ? {} : { ownershipGeneration }),
+          complete: true,
+          total: 1,
+          bots: [BOT],
+        },
+      ]);
+
+      expect(
+        connectorUsageBots(service("discord", "connected"), answer),
+      ).toBeNull();
+    },
+  );
+
+  it("matches a direct Discord usage row to its install generation", () => {
+    const answer = usage([
+      {
+        provider: "discord",
+        installKey: INSTALL_KEY,
+        ownershipGeneration: OWNERSHIP_GENERATION,
+        complete: true,
+        total: 1,
+        bots: [BOT],
+      },
+    ]);
+
+    expect(connectorUsageBots(service("discord", "connected"), answer)).toEqual(
+      [BOT],
+    );
+  });
+
+  it("deduplicates GitHub bots across accounts and withholds any incomplete aggregate", () => {
+    const rows = [
+      {
+        provider: "github",
+        installKey: "gh-a",
+        complete: true,
+        total: 1,
+        bots: [BOT],
+      },
+      {
+        provider: "github",
+        installKey: "gh-b",
+        complete: true,
+        total: 1,
+        bots: [BOT],
+      },
+    ];
+    const complete = usage(rows);
+    const incomplete = usage([
+      rows[0],
+      {
+        provider: "github",
+        installKey: "gh-b",
+        complete: false,
+        total: null,
+        bots: [],
+      },
+    ]);
+
+    expect(
+      connectorUsageBots(service("github", "connected"), complete),
+    ).toEqual([BOT]);
+    expect(
+      connectorUsageBots(
+        service("github", "connected"),
+        usage([...rows].reverse()),
+      ),
+    ).toEqual([BOT]);
+    expect(
+      connectorUsageBots(service("github", "connected"), incomplete),
+    ).toBeNull();
+  });
+
+  it("keeps disconnected and unread usage unknown", () => {
+    const answer = usage([]);
+
+    expect(
+      connectorUsageBots(service("slack", "disconnected"), answer),
+    ).toBeNull();
+    expect(
+      connectorUsageBots(service("slack", "connected"), undefined),
+    ).toBeNull();
+  });
+
+  it("treats an empty complete current install as zero bots", () => {
+    const answer = usage([
+      {
+        provider: "slack",
+        installKey: INSTALL_KEY,
+        ownershipGeneration: OWNERSHIP_GENERATION,
+        complete: true,
+        total: 0,
+        bots: [],
+      },
+    ]);
+
+    expect(connectorUsageBots(service("slack", "connected"), answer)).toEqual(
+      [],
+    );
+  });
+});

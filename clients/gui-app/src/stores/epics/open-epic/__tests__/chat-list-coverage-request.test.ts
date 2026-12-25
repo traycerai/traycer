@@ -5,7 +5,7 @@
  * `record-list-unarchived-first.test.tsx`; here the store alone.
  */
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { chatRecordSummaryStreamV111Schema } from "@traycer/protocol/host/epic/chat-records";
+import { chatRecordSummaryStreamV115Schema } from "@traycer/protocol/host/epic/chat-records";
 import { isMainToWorkerFrame } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import {
   openScopedRig,
@@ -70,7 +70,10 @@ async function widenedFromUnarchived(): Promise<number> {
 
 describe("requesting a coverage", () => {
   beforeEach(() => {
-    rig.store.setState({ chatListCoverage: "whole" });
+    rig.store.setState({
+      requestedChatListCoverage: "whole",
+      chatListCoverage: "whole",
+    });
   });
 
   it("only records the first host it is asked for: nothing was asked before", () => {
@@ -239,11 +242,13 @@ describe("confirming the whole list", () => {
       evicted: _evicted,
       ...stated
     } = lookupRow("a", { revision: 9 });
-    state().applyChatRecordDelta({
-      kind: "upsert",
-      epicId: "epic-coverage-request",
-      record: chatRecordSummaryStreamV111Schema.parse(stated),
-    });
+    state().applyChatRecordDeltas([
+      {
+        kind: "upsert",
+        epicId: "epic-coverage-request",
+        record: chatRecordSummaryStreamV115Schema.parse(stated),
+      },
+    ]);
     state().applyChatRecords([lookupRow("a", { revision: 9 })], issuedAt);
     await rig.session.flush();
     expect(dispatchSeq()).toBeGreaterThan(dispatched);

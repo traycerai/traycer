@@ -21,6 +21,7 @@ import {
   DropdownMenuShortcut,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { formatChordForDisplay } from "@/lib/keybindings/chord";
 import type { CanvasTool } from "./canvas-model";
 import type { CanvasSeenViewport } from "./canvas-seen-viewport";
 
@@ -143,34 +144,46 @@ function ZoomMenu(props: {
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end">
-        <DropdownMenuItem disabled={!zoom.canZoomIn} onSelect={zoom.onZoomIn}>
-          Zoom in
-        </DropdownMenuItem>
-        <DropdownMenuItem disabled={!zoom.canZoomOut} onSelect={zoom.onZoomOut}>
-          Zoom out
-        </DropdownMenuItem>
-        <DropdownMenuItem onSelect={zoom.onFit}>Fit to screen</DropdownMenuItem>
-        <DropdownMenuSeparator />
-        {ZOOM_PRESETS.map((preset) => (
-          <DropdownMenuItem key={preset} onSelect={() => zoom.onZoom(preset)}>
-            {preset * 100}%
-          </DropdownMenuItem>
-        ))}
+        <CanvasZoomItems zoom={zoom} />
         {props.viewOnly ? null : (
           <>
             <DropdownMenuSeparator />
             <DropdownMenuItem disabled={!props.canUndo} onSelect={props.undo}>
               Undo
-              <DropdownMenuShortcut>Ctrl Z</DropdownMenuShortcut>
+              <DropdownMenuShortcut>
+                {formatChordForDisplay("mod+z")}
+              </DropdownMenuShortcut>
             </DropdownMenuItem>
             <DropdownMenuItem disabled={!props.canRedo} onSelect={props.redo}>
               Redo
-              <DropdownMenuShortcut>Ctrl ⇧ Z</DropdownMenuShortcut>
+              <DropdownMenuShortcut>
+                {formatChordForDisplay("mod+shift+z")}
+              </DropdownMenuShortcut>
             </DropdownMenuItem>
           </>
         )}
       </DropdownMenuContent>
     </DropdownMenu>
+  );
+}
+
+export function CanvasZoomItems({ zoom }: { readonly zoom: CanvasZoomModel }) {
+  return (
+    <>
+      <DropdownMenuItem disabled={!zoom.canZoomIn} onSelect={zoom.onZoomIn}>
+        Zoom in
+      </DropdownMenuItem>
+      <DropdownMenuItem disabled={!zoom.canZoomOut} onSelect={zoom.onZoomOut}>
+        Zoom out
+      </DropdownMenuItem>
+      <DropdownMenuItem onSelect={zoom.onFit}>Fit to screen</DropdownMenuItem>
+      <DropdownMenuSeparator />
+      {ZOOM_PRESETS.map((preset) => (
+        <DropdownMenuItem key={preset} onSelect={() => zoom.onZoom(preset)}>
+          {preset * 100}%
+        </DropdownMenuItem>
+      ))}
+    </>
   );
 }
 

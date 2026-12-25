@@ -33,12 +33,41 @@ function ControlledMarkdownEditPreview(props: ControlledHarnessProps) {
     <MarkdownEditPreview
       value={value}
       onChange={setValue}
+      language="markdown"
       readOnly={props.readOnly}
       placeholder={undefined}
       ariaLabel="Markdown source"
       testId={TEST_ID}
       showPreview
     />
+  );
+}
+
+function ScriptEditor(props: {
+  readonly language: "markdown" | "shell" | "powershell";
+  readonly value: string;
+  readonly readOnly: boolean;
+  readonly onChange: (value: string) => void;
+}) {
+  return (
+    <MarkdownEditPreview
+      value={props.value}
+      onChange={props.onChange}
+      language={props.language}
+      readOnly={props.readOnly}
+      placeholder={undefined}
+      ariaLabel="Script source"
+      testId={TEST_ID}
+      showPreview={false}
+    />
+  );
+}
+
+/** The text of each token CodeMirror drew apart from the plain text. */
+function highlightedTokens(element: HTMLElement): Array<string | null> {
+  return Array.from(
+    requireContent(element).querySelectorAll(".cm-line span"),
+    (span) => span.textContent,
   );
 }
 
@@ -122,6 +151,7 @@ describe("MarkdownEditPreview", () => {
           <MarkdownEditPreview
             value={PREVIEW_MARKDOWN}
             onChange={() => undefined}
+            language="markdown"
             readOnly={false}
             placeholder={undefined}
             ariaLabel="Markdown source"
@@ -141,12 +171,7 @@ describe("MarkdownEditPreview", () => {
     }
     expect(fence.getAttribute("data-language")).toBe("ts");
     expect(fence.textContent).toContain("const x = 1;");
-    const hasPlainFence =
-      preview.querySelector("pre") !== null &&
-      preview.querySelector("code") !== null;
-    const hasHighlightedFence =
-      preview.querySelector(".traycer-md-shiki") !== null;
-    expect(hasPlainFence || hasHighlightedFence).toBe(true);
+    expect(fence.querySelector("pre code")).not.toBeNull();
     expect(preview.querySelector(".tc-node-mermaid")).not.toBeNull();
   });
 
@@ -158,6 +183,7 @@ describe("MarkdownEditPreview", () => {
         <MarkdownEditPreview
           value="locked draft"
           onChange={onChange}
+          language="markdown"
           readOnly
           placeholder={undefined}
           ariaLabel="Markdown source"
@@ -198,6 +224,7 @@ describe("MarkdownEditPreview", () => {
         <MarkdownEditPreview
           value="theme probe"
           onChange={() => undefined}
+          language="markdown"
           readOnly={false}
           placeholder={undefined}
           ariaLabel="Markdown source"
@@ -227,5 +254,105 @@ describe("MarkdownEditPreview", () => {
         screen.getByTestId(TEST_ID).classList.contains("cm-theme-light"),
       ).toBe(true);
     });
+  });
+
+  it.each([
+    {
+      language: "shell",
+      other: "powershell",
+      script: "if true; then\n  exit 0\nfi",
+      keyword: "then",
+    },
+    {
+      language: "powershell",
+      other: "shell",
+      script: "foreach ($tool in $tools) {\n}",
+      keyword: "foreach",
+    },
+  ] as const)(
+    "colours the $keyword keyword of a $language script",
+    ({ language, other, script, keyword }) => {
+      const view = render(
+        <ScriptEditor
+          language={other}
+          value={script}
+          readOnly={false}
+          onChange={() => undefined}
+        />,
+      );
+      expect(highlightedTokens(screen.getByTestId(TEST_ID))).not.toContain(
+        keyword,
+      );
+      view.unmount();
+
+      render(
+        <ScriptEditor
+          language={language}
+          value={script}
+          readOnly={false}
+          onChange={() => undefined}
+        />,
+      );
+      expect(highlightedTokens(screen.getByTestId(TEST_ID))).toContain(keyword);
+    },
+  );
+
+  it.each([
+    { language: "markdown", wraps: true },
+    { language: "shell", wraps: false },
+    { language: "powershell", wraps: false },
+  ] as const)(
+    "wraps long lines only in markdown ($language: $wraps)",
+    ({ language, wraps }) => {
+      render(
+        <ScriptEditor
+          language={language}
+          value="a long line"
+          readOnly={false}
+          onChange={() => undefined}
+        />,
+      );
+
+      const content = requireContent(screen.getByTestId(TEST_ID));
+      expect(content.classList.contains("cm-lineWrapping")).toBe(wraps);
+    },
+  );
+
+  it("shows a read-only script with no active line and refuses edits", async () => {
+    const user = userEvent.setup();
+    const onChange = vi.fn();
+    const script = "echo one\necho two";
+    const view = render(
+      <ScriptEditor
+        language="shell"
+        value={script}
+        readOnly={false}
+        onChange={onChange}
+      />,
+    );
+    const activeLines = ".cm-activeLine, .cm-activeLineGutter";
+    expect(
+      screen.getByTestId(TEST_ID).querySelector(activeLines),
+    ).not.toBeNull();
+    view.unmount();
+
+    render(
+      <ScriptEditor
+        language="shell"
+        value={script}
+        readOnly
+        onChange={onChange}
+      />,
+    );
+    const editor = screen.getByTestId(TEST_ID);
+    const content = requireContent(editor);
+    expect(editor.querySelector(activeLines)).toBeNull();
+    expect(content.getAttribute("contenteditable")).toBe("false");
+    expect(content.getAttribute("aria-readonly")).toBe("true");
+
+    await user.click(content);
+    await user.keyboard("should not appear");
+    expect(onChange).not.toHaveBeenCalled();
+    expect(readMarkdown(editor)).toBe(script);
   });
 });

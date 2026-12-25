@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { EnvironmentHostRecordV12 } from "@traycer/protocol/host/environment/contracts";
 import {
-  collisionLine,
   hostsRunningConfiguration,
   type FirsthandHost,
 } from "@/components/settings/environment/hosts-running-configuration-model";
@@ -100,7 +99,11 @@ describe("hostsRunningConfiguration", () => {
   it("leaves out a computer that never reported, but not a sandbox that never did", () => {
     const { hosts } = hostsRunningConfiguration({
       rows: [
-        row("computer", { kind: "personal", lastReportedAt: null }),
+        row("computer", {
+          kind: "personal",
+          lastReportedAt: null,
+          hasLocalRow: null,
+        }),
         row("sandbox", { kind: "sandbox", lastReportedAt: null }),
       ],
       localHostIds: NO_LOCAL,
@@ -110,6 +113,28 @@ describe("hostsRunningConfiguration", () => {
       firsthand: [],
     });
     expect(hosts.map((host) => host.hostId)).toEqual(["sandbox"]);
+  });
+
+  it("trusts an explicit Local-row answer for a Personal computer that never reported", () => {
+    const listed = (hasLocalRow: boolean | null): string[] =>
+      hostsRunningConfiguration({
+        rows: [
+          row("moved", {
+            kind: "personal",
+            lastReportedAt: null,
+            hasLocalRow,
+          }),
+        ],
+        localHostIds: NO_LOCAL,
+        unreadHostIds: NO_LOCAL,
+        personal: true,
+        runningByStatus: [],
+        firsthand: [],
+      }).hosts.map((host) => host.hostId);
+
+    expect(listed(false)).toEqual(["moved"]);
+    expect(listed(null)).toEqual([]);
+    expect(listed(true)).toEqual([]);
   });
 
   it("counts a Local-row host and a computer that never reported when the configuration is not Personal", () => {
@@ -186,9 +211,6 @@ describe("hostsRunningConfiguration", () => {
       "windows-test-machine (this computer)",
       "windows-test-machine",
     ]);
-    expect(colliding.collisions).toEqual([
-      { hostName: "windows-test-machine", hostIds: ["own", "other"] },
-    ]);
     const unique = hostsRunningConfiguration({
       rows: [row("own", { hostLabel: "windows-test-machine" })],
       localHostIds: NO_LOCAL,
@@ -198,17 +220,5 @@ describe("hostsRunningConfiguration", () => {
       firsthand: [firsthand("own", { isLocalMachine: true })],
     });
     expect(unique.hosts[0]?.name).toBe("windows-test-machine");
-    expect(unique.collisions).toEqual([]);
-  });
-});
-
-describe("collisionLine", () => {
-  it("counts the computers that share a name", () => {
-    expect(collisionLine({ hostName: "m", hostIds: ["a", "b"] })).toBe(
-      "Two computers are named m",
-    );
-    expect(collisionLine({ hostName: "m", hostIds: ["a", "b", "c"] })).toBe(
-      "Three computers are named m",
-    );
   });
 });

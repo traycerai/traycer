@@ -39,6 +39,7 @@ import type {
 } from "@traycer/protocol/host/status/index";
 import type { ResponseOfMethod } from "@traycer-clients/shared/host-transport/host-messenger";
 import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
+import { hostRpcSchedulingPolicy } from "@/lib/host-rpc-policy/host-method-policy-table";
 
 /**
  * The Overview's whole RPC surface, over one in-memory `HostClient`.
@@ -62,6 +63,8 @@ export interface OverviewHostFixture {
   readonly restartTransitionIds: () => readonly string[];
   /** How many times `host.status` was answered — the released-floor method. */
   readonly hostStatusCalls: () => number;
+  /** Every method this fixture's host was asked, in call order. */
+  readonly requestedMethods: () => readonly string[];
 }
 
 export function hostUpdateAttempt(
@@ -233,15 +236,25 @@ export function ExternalHostRestartTrigger(props: {
  * happened, the same "looks settled, isn't" trap the `⋯` menu helper's own
  * comment warns about for a menu item.
  */
+export type SelectableHostOverviewTab =
+  | HostOverviewTab
+  | "installation"
+  | "secrets"
+  | "costs";
+
 export async function selectHostOverviewTab(
-  tab: HostOverviewTab,
+  tab: SelectableHostOverviewTab,
 ): Promise<void> {
-  const trigger = await screen.findByTestId(`host-overview-tab-${tab}`);
+  const resolvedTab: HostOverviewTab =
+    tab === "installation" || tab === "secrets" || tab === "costs"
+      ? "overview"
+      : tab;
+  const trigger = await screen.findByTestId(`host-overview-tab-${resolvedTab}`);
   fireEvent.mouseDown(trigger, { button: 0 });
   await waitFor(() => {
-    const pane = screen.getByTestId(`host-overview-tab-panel-${tab}`);
+    const pane = screen.getByTestId(`host-overview-tab-panel-${resolvedTab}`);
     if (pane.getAttribute("data-state") !== "active") {
-      throw new Error(`tab "${tab}" did not become active`);
+      throw new Error(`tab "${resolvedTab}" did not become active`);
     }
   });
 }
@@ -385,21 +398,23 @@ export function buildOverviewHostFixture(options: {
     version: options.hostVersion ?? "1.5.0",
     transportDialability: "dialable",
   };
+  const messenger = new MockHostMessenger<HostRpcRegistry>({
+    registry: hostRpcRegistry,
+    requestId: () => `req-${options.hostId}`,
+    handlers: { ...handlers, ...options.overrideHandlers },
+  });
   const client = new HostClient<HostRpcRegistry>({
     registry: hostRpcRegistry,
     invalidator: options.invalidator ?? {
       invalidateHostScope: () => undefined,
     },
+    schedulingPolicy: hostRpcSchedulingPolicy,
     // REQUIRED for the requester below: `captureAuthority` re-resolves a
     // requester's entry against the live directory and refuses one it cannot
     // find. `bind()` used to satisfy that lookup through the client's own
     // slot-reading fallback.
     findHostById: (hostId) => (hostId === entry.hostId ? entry : null),
-    messenger: new MockHostMessenger<HostRpcRegistry>({
-      registry: hostRpcRegistry,
-      requestId: () => `req-${options.hostId}`,
-      handlers: { ...handlers, ...options.overrideHandlers },
-    }),
+    messenger,
   });
 
   client.setRequestContext(
@@ -419,10 +434,11 @@ export function buildOverviewHostFixture(options: {
     restartCalls: () => restartCalls,
     restartTransitionIds: () => [...restartTransitionIds],
     hostStatusCalls: () => hostStatusCalls,
+    requestedMethods: () => messenger.calls.map((call) => call.method),
   };
 }
 
-const NOT_INSTALLED_CONTROLLER_STATUS: HostControllerStatus = {
+export const NOT_INSTALLED_CONTROLLER_STATUS: HostControllerStatus = {
   download: null,
   mutation: null,
   installedVersion: null,
@@ -590,10 +606,27 @@ export function updateCheckManifest(version: string): HostAvailableManifest {
   };
 }
 
-export function overviewHostDirectoryFixture() {
+/**
+ * The slice of a host binding's directory the Overview's hooks read. The
+ * entry reads answer nothing and the lists are empty: the shapes the suites'
+ * own binding mocks declare, so the fixture slots into each of them.
+ */
+export interface OverviewHostDirectory {
+  readonly findById: (hostId: string) => HostDirectoryEntry | null;
+  readonly getLocalEntry: () => null;
+  readonly getLocalHostId: () => string | null;
+  readonly list: () => Promise<readonly []>;
+  readonly onChange: (listener: () => void) => {
+    readonly dispose: () => void;
+  };
+  readonly refresh: () => Promise<readonly []>;
+}
+
+export function overviewHostDirectoryFixture(): OverviewHostDirectory {
   return {
     findById: (_hostId: string): HostDirectoryEntry | null => null,
     getLocalEntry: () => null,
+    getLocalHostId: (): string | null => null,
     list: () => Promise.resolve([] as const),
     onChange: () => ({ dispose: () => undefined }),
     refresh: () => Promise.resolve([] as const),

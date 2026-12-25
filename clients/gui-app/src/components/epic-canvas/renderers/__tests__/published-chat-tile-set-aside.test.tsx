@@ -30,7 +30,7 @@ import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import type { ChatMigrationResult } from "@/stores/epics/open-epic/runtime/chat-migration-slice";
 
-installPublishedChatTileHooks();
+installPublishedChatTileHooks(undefined);
 afterEach(coolAllEpics);
 
 // The task holds no row for the copy's chat here, so it is named as an agent.
@@ -53,7 +53,7 @@ const DONE: ChatMigrationResult = {
   outcome: "done",
   reason: null,
   kindlessAreUpdating: false,
-  exemptChatIds: [],
+  chatCreateReadiness: "ready",
   uncheckedChatIds: [],
   setAsideChatIds: [],
   counts: { labelled: 0, unchecked: 0, setAside: 0, waiting: 0 },

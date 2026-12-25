@@ -25,6 +25,7 @@ import type {
 } from "@/lib/windows/types";
 
 import { installFreshIndexedDb } from "@/lib/composer/__tests__/fake-idb";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { isEmptyLandingDraftContent } from "@/lib/composer/landing-draft-empty";
 import { sanitizeMarkdownHtml } from "@/lib/composer/markdown-paste";
 import { normalizeSliceSoftBreaks } from "@/lib/composer/normalize-soft-breaks";
@@ -418,6 +419,7 @@ function mirror(list: () => Promise<DraftDocument | DraftListTombstone>) {
   const session = acquireDraftMirrorSession({
     hostId: HOST_ID,
     client: withDraftTestRequestMethods({
+      getRequestContextUserId: () => "owner-user",
       request: async (method: string, params: unknown) => {
         if (method === "drafts.list") {
           const held = await list();
@@ -443,6 +445,10 @@ function mirror(list: () => Promise<DraftDocument | DraftListTombstone>) {
 }
 
 function resetStores(): void {
+  useAuthStore.setState({
+    status: "signed-in",
+    contextMetadata: { userId: "owner-user", username: "owner-user" },
+  });
   bindLandingAdoptionHost(null);
   setLandingDraftDesktopProjectionBridge(null);
   resetDraftMirrorCoordinatorForTests();

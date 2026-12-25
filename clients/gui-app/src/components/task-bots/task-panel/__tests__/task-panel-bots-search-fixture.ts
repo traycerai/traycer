@@ -109,6 +109,7 @@ export function messageMatch(
     title: chatId === STRAY_ID ? "Stray chat" : "Needle helper",
     lifecycleState: "active",
     updatedAt: 1,
+    mark: null,
     matchCount: 1,
     best: {
       messageId: `${chatId}-message`,

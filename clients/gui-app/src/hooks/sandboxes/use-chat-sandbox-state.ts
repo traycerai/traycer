@@ -7,12 +7,13 @@ import {
   type TaskSandboxHost,
 } from "@/hooks/epic/use-task-sandbox-end";
 import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
-import { useSandboxList } from "@/hooks/sandboxes/use-sandbox-list-query";
+import { useSandboxRow } from "@/hooks/sandboxes/use-sandbox-list-query";
 import {
   sandboxConfigurationOf,
   useSandboxConfigurations,
 } from "@/hooks/sandboxes/use-sandbox-configurations";
 import type { ChatSandboxState } from "@/lib/sandboxes/chat-sandbox-state";
+import type { StageConfiguration } from "@/lib/sandboxes/sandbox-stage-model";
 
 /**
  * Sandbox state precedes generic transport reachability on every chat copy:
@@ -26,20 +27,23 @@ export function useChatSandboxState(
   reachable: boolean,
 ): ChatSandboxState {
   const task = useTaskSandboxHost(epicId, hostId);
-  const list = useSandboxList();
+  const sandbox = useSandboxRow(
+    "hostId",
+    task.kind === "ended" ? null : hostId,
+    true,
+  );
   const configurations = useSandboxConfigurations();
   const entry = useHostDirectoryEntry(hostId);
   if (hostId === null) return { kind: "none" };
   if (task.kind === "ended") return { kind: "destroyed", ended: task.ended };
-  const sandbox = list.data?.sandboxes.find((row) => row.hostId === hostId);
   if (sandbox === undefined) return unlistedHostState(task, entry);
+  // The state is known without the configuration; only its bill waits.
+  const configuration = sandboxConfigurationOf(sandbox, configurations);
   if (
     sandbox.state === "suspended" ||
     sandbox.state === "stopped" ||
     sandbox.frozen
   ) {
-    // The state is known without the configuration; only its bill waits.
-    const configuration = sandboxConfigurationOf(sandbox, configurations);
     return {
       kind: "resting",
       sandbox,
@@ -55,13 +59,14 @@ export function useChatSandboxState(
           lastSeenAt: lastSeenAt(entry),
         };
   }
-  return unsettledSandboxState(sandbox, sandbox.state);
+  return unsettledSandboxState(sandbox, sandbox.state, configuration);
 }
 
 /** A listed sandbox neither resting nor awake. */
 function unsettledSandboxState(
   sandbox: SandboxSummary,
   state: Exclude<HostSandboxState, "awake" | "suspended" | "stopped">,
+  configuration: StageConfiguration | null,
 ): ChatSandboxState {
   switch (state) {
     case "failed":
@@ -75,7 +80,7 @@ function unsettledSandboxState(
     case "suspending":
     case "stopping":
     case "destroying":
-      return { kind: "moving", sandbox, state };
+      return { kind: "moving", sandbox, state, configuration };
   }
 }
 
@@ -96,7 +101,7 @@ export function unlistedHostState(
     : { kind: "none" };
 }
 
-function lastSeenAt(entry: HostDirectoryEntry | null): number | null {
+export function lastSeenAt(entry: HostDirectoryEntry | null): number | null {
   const seen =
     entry !== null && isRemoteHostDirectoryEntry(entry)
       ? entry.remoteStatus.lastSeenAt

@@ -1,3 +1,4 @@
+import { PLAIN_FIND_RENDERING } from "@/components/chat/__tests__/chat-find-rendering-fixture";
 import { describe, expect, it } from "vitest";
 import type { ToolCallSandboxCreated } from "@traycer/protocol/persistence/epic/content-blocks";
 import { buildChatActivityTimeline } from "@/components/chat/chat-activity-groups";
@@ -41,11 +42,12 @@ function projected(sandbox: ToolCallSandboxCreated | null) {
       promotedToolBlockIds: new Set(),
       hideReasoning: false,
     }).map((item) => item.kind),
-    findText: buildChatFindRows(messages, "sandbox-find-tile", new Set(), {
-      hideReasoning: false,
-      queuePauseReasonProtocolSupported: null,
-      splitLongTurns: true,
-    }).flatMap((row) => row.units.map((unit) => unit.text)),
+    findText: buildChatFindRows(
+      messages,
+      "sandbox-find-tile",
+      new Set(),
+      PLAIN_FIND_RENDERING,
+    ).flatMap((row) => row.units.map((unit) => unit.text)),
   };
 }
 
@@ -55,7 +57,7 @@ describe("a tool call that created a sandbox, projected from its block", () => {
     const unstamped = projected(null);
 
     expect(stamped.segment).toMatchObject({ kind: "tool", sandbox: STAMP });
-    expect(stamped.timelineKinds).toEqual(["segment"]);
+    expect(stamped.timelineKinds).toEqual(["sandbox_group"]);
     expect(stamped.findText).toEqual([]);
     expect(unstamped.segment).not.toHaveProperty("sandbox");
     expect(unstamped.timelineKinds).toEqual(["activity_group"]);

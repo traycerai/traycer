@@ -4,7 +4,6 @@ import {
   installPublishedChatTileHooks,
   mountPublishedChatCanvas,
   fixtureState,
-  LEGACY_TEAM_SANDBOX_HOST_ID,
   mockUseHostReachability,
   poolWindowSkeleton,
   poolWindowSnapshot,
@@ -49,7 +48,7 @@ import { __setAgentActivityPlaneAnsweringForTests } from "@/stores/agent-activit
 
 import { publishTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 
-installPublishedChatTileHooks();
+installPublishedChatTileHooks(undefined);
 
 /** A completed tool call on a published copy; `overrides` sets the stamp under test. */
 function publishedToolCall(blockId: string, overrides: JsonObject): JsonObject {
@@ -119,7 +118,6 @@ describe("TabGroupView with the live and published chat renderers", () => {
     mountPoolSession,
     openCanvasChat,
     OWNER_NODE,
-    poolAtRestWitness,
     publishedCanvasChat,
     renderCanvas,
     renderCanvasWithCloudChatRow,
@@ -282,7 +280,6 @@ describe("TabGroupView with the live and published chat renderers", () => {
     await renegotiateCurrentPoolSession(chatSubscribeV17.schemaVersion);
     installRealPoolTransportForFirstStream();
     createCanvasAuthority("dead");
-    canvas.canvasServingWitness = poolAtRestWitness;
     useAppLocalNotificationsStore.getState().activateIdentity("u-1");
     const notificationIdsBefore = [
       ...useAppLocalNotificationsStore.getState().orderedIds,
@@ -293,9 +290,12 @@ describe("TabGroupView with the live and published chat renderers", () => {
       instanceId: "restored-unscoped-live-pool-chat",
       type: "chat",
       name: OWNER_NODE.name,
-      hostId: LEGACY_TEAM_SANDBOX_HOST_ID,
+      hostId: OWNER_NODE.hostId,
     };
-    seedOwnerRecord("u-1", LEGACY_TEAM_SANDBOX_HOST_ID);
+    seedOwnerRecord("u-1", OWNER_NODE.hostId);
+    canvas.session.store.setState({
+      evictedChatIds: new Set([OWNER_NODE.id]),
+    });
     openCanvasChat(savedLegacyNode);
     renderCanvas();
 

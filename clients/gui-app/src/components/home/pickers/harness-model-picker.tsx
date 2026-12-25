@@ -45,8 +45,12 @@ import {
   commitProfileSelection,
   commitSelection,
 } from "@/stores/composer/commit-selection";
-import { useComposerHarnessMemoryStore } from "@/stores/composer/composer-harness-memory-store";
-import { useComposerDefaultProfileId } from "@/hooks/providers/use-signed-out-terminal-default-account";
+import { useShallow } from "zustand/react/shallow";
+import {
+  selectLastProfileByHarness,
+  useComposerHarnessMemoryStore,
+} from "@/stores/composer/composer-harness-memory-store";
+import { useOtherComposerProfiles } from "@/hooks/providers/use-signed-out-terminal-default-account";
 import {
   harnessCatalogEntryNeedsRefresh,
   useGuiHarnessCatalogForClient,
@@ -90,7 +94,6 @@ import { useHarnessModelPickerState } from "@/components/home/pickers/harness-mo
 import {
   EMPTY_PREPARING_BY_HARNESS_ID,
   EMPTY_REMOVED_PROFILES_BY_HARNESS_ID,
-  railEntryBrowseOnly,
   railEntryDegraded,
   railHarnessDegraded,
   removedProfilesForHarness,
@@ -136,7 +139,13 @@ import type { ModelStyle, UltracodeStyle } from "@/lib/layout/layout-values";
 import { useProvidersListForClient } from "@/hooks/providers/use-providers-list-query";
 import { useProviderProfileEnablementPending } from "@/hooks/providers/use-providers-set-profile-enabled-mutation";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
+import { useTooOldToConnectNotice } from "@/lib/bots-in-tasks/older-computer";
 import { computerNameFromLabel } from "@/lib/host/host-name";
+import {
+  AsleepSandboxContext,
+  useHostAsleep,
+  useUnlessAsleep,
+} from "@/lib/host/asleep-sandbox-context";
 import { useReactiveHostReadiness } from "@/hooks/host/use-reactive-host-readiness";
 import { providersListQueryKey } from "@/lib/query-keys/providers-query-keys";
 import {
@@ -180,7 +189,7 @@ import {
 import { useProvidersFocusStore } from "@/stores/settings/providers-focus-store";
 import { withoutHiddenModelProviderRows } from "@/lib/providers/provider-hidden-model-providers";
 import { isClaudeDefaultModel } from "@/lib/model-label";
-import { useHostReadinessController } from "@/components/layout/host-readiness-controller-context";
+import { useAwaitsHostOnStartPage } from "@/components/layout/host-readiness-controller-context";
 import { HOST_PROGRESS_IDLE_HEADING } from "@/lib/host/host-progress-copy";
 
 export type { ReasoningFooterConfig, ServiceTierFooterConfig };
@@ -221,6 +230,11 @@ export interface HarnessModelPickerEmbedding {
    * never lands on the model last used in a chat.
    */
   readonly providerSwitchModel: (harnessId: ProviderId) => string;
+  /**
+   * Whether the picker lists a provider at all: its rail entry, its models in
+   * a search, its ⌘-digit. `null` lists every provider the host has.
+   */
+  readonly listsHarness: ((harness: HarnessOption) => boolean) | null;
   /** Whether the list checks the store's selection as the chosen row. */
   readonly selectionMarked: boolean;
   /** The picker fills this with a function that opens it, the same path a
@@ -476,7 +490,10 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
     store,
     (s) => s.catalog.defaultsSignedOutAccount === true,
   );
-  const catalogHostId = useStore(store, (s) => s.catalog.hostId);
+  const profileHostId = useStore(
+    store,
+    (s) => s.catalog.hostId ?? runTargetHostId,
+  );
   const accountChosen = useStore(store, (s) => s.accountChosen);
   const explicitProfileByHarness = useComposerHarnessMemoryStore(
     (state) => state.lastExplicitProfileByHarness,
@@ -518,7 +535,7 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
   const {
     query,
     activeProviderId,
-    activeProfileId,
+    browsedProfiles,
     activeRowId,
     hoveredRowId,
     openVersion,
@@ -529,11 +546,7 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
     setActiveRowId,
     setHoveredRowId,
     closeOnly,
-  } = useHarnessModelPickerState(
-    selection.harnessId,
-    selection.profileId,
-    disabled,
-  );
+  } = useHarnessModelPickerState(selection.harnessId, profileHostId, disabled);
   const sandboxPick = useSandboxTraycerPick(store, selection.harnessId);
   const openForHarness = useOpenHarnessModels(
     props.openForHarnessRef,
@@ -693,10 +706,10 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
       harnessesQuery.data === undefined
         ? []
         : orderModelPickerHarnesses(
-            harnessesQuery.data.harnesses,
+            listedHarnesses(seams.listsHarness, harnessesQuery.data.harnesses),
             newerSignedInHarnessIds,
           ),
-    [harnessesQuery.data, newerSignedInHarnessIds],
+    [harnessesQuery.data, newerSignedInHarnessIds, seams.listsHarness],
   );
   const selectedHarness = harnesses.find(
     (harness) => harness.id === selection.harnessId,
@@ -709,8 +722,9 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
   // hit a disabled provider's `listModels`/`listCommands`) for a harness the
   // user disabled or that isn't available. `harness-runtime.ts`'s
   // `prewarmCatalog` re-checks provider enablement for the same reason.
+  const readsTarget = useUnlessAsleep(targetHostId, activityEnabled);
   const selectedHarnessRefetchGate =
-    activityEnabled &&
+    readsTarget &&
     hostAnswersSelectedHarness(selectedHarnessAvailable, sandboxPick);
   const selectedModelsQuery = useGuiHarnessModelsQueryForClient(
     runTargetClient,
@@ -858,10 +872,20 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
   const catalogHarnesses = useMemo(
     () =>
       orderModelPickerHarnesses(
-        withCloudTraycerModels(catalog.harnesses, harnesses, cloudTraycer),
+        withCloudTraycerModels(
+          listedHarnesses(seams.listsHarness, catalog.harnesses),
+          harnesses,
+          cloudTraycer,
+        ),
         newerSignedInHarnessIds,
       ),
-    [catalog.harnesses, cloudTraycer, harnesses, newerSignedInHarnessIds],
+    [
+      catalog.harnesses,
+      cloudTraycer,
+      harnesses,
+      newerSignedInHarnessIds,
+      seams.listsHarness,
+    ],
   );
   const degradedHarnessIds = useMemo(() => {
     const signedOut = degradedHarnessIdsFromProviderStates(
@@ -882,7 +906,9 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
     targetHostId,
   );
   const signedOutLocalLabel = `Local sign-in · signed out on ${computerName}`;
+  const tooOldNotice = useTooOldToConnectNotice(targetHostId);
   const hostUnavailableLabel = modelPickerHostUnavailableLabel({
+    tooOldNotice,
     hostId: runTargetHostId,
     hasRpcEndpoint: runTargetReadiness.hasRpcEndpoint,
     reachability: runTargetReachability,
@@ -902,11 +928,11 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
   });
   const selectedModels = selected.models;
   const modelsPending = selected.pending;
-  const stagedModelName = useStore(store, (s) =>
-    s.sandboxRunTarget === "staged" ? chipModelName(s) : "",
+  const heldModelName = useStore(store, (s) =>
+    s.sandboxRunTarget === null ? "" : chipModelName(s),
   );
   const harnessesPending = harnessesQueryPending(
-    activityEnabled,
+    readsTarget,
     runTargetClient,
     harnessesQuery.isPending,
   );
@@ -929,7 +955,7 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
         selection,
         models: selectedModels,
         selectedModel,
-        stagedModelName,
+        heldModelName,
         reasoningFooter,
         serviceTierFooter,
         maxModeContext,
@@ -955,7 +981,7 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
       selectedModel,
       selection,
       serviceTierFooter,
-      stagedModelName,
+      heldModelName,
       maxModeContext,
       selectedLocalPinLabel,
     ],
@@ -992,62 +1018,62 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
     createProfileHostIsLocal,
     createProfileStateByHarnessId.get(resolvedActiveProviderId),
   );
-  const previewProvider = useMemo(() => {
-    if (!defaultsAccount || selection.harnessId === resolvedActiveProviderId)
-      return undefined;
-    const providerId = guiHarnessIdToProviderId(resolvedActiveProviderId);
-    return providersQuery.data?.providers.find(
-      (row) => row.providerId === providerId,
-    );
-  }, [
-    defaultsAccount,
+  const defaultProfiles = useOtherComposerProfiles(
+    profileHostId,
     selection.harnessId,
-    resolvedActiveProviderId,
-    providersQuery.data,
-  ]);
-  const defaultProfileId = useComposerDefaultProfileId(
-    catalogHostId,
-    resolvedActiveProviderId,
     {
-      provider: previewProvider,
+      list: providersQuery.data,
       evidence: {
         harnesses: harnessesQuery.data?.harnesses,
         catalogUpdatedAt: harnessesQuery.dataUpdatedAt,
         providerUpdatedAt: providersQuery.dataUpdatedAt,
       },
     },
-    null,
-  );
-  const activePanelProfileId = useMemo(() => {
-    if (defaultsAccount) {
-      return selection.harnessId === resolvedActiveProviderId
-        ? selection.profileId
-        : defaultProfileId;
-    }
-    return resolveActiveProfileForHarness({
-      harnessId: resolvedActiveProviderId,
-      ambientSignedOut: degradedHarnessIds.has(resolvedActiveProviderId),
-      profiles: profilesByHarnessId.get(resolvedActiveProviderId) ?? [],
-      browsedProfileId:
-        activeProviderId === resolvedActiveProviderId
-          ? activeProfileId
-          : undefined,
-      selectedProfileId:
-        selection.harnessId === resolvedActiveProviderId
-          ? selection.profileId
-          : undefined,
-    });
-  }, [
-    activeProfileId,
-    activeProviderId,
     defaultsAccount,
-    degradedHarnessIds,
-    profilesByHarnessId,
-    defaultProfileId,
+  );
+  const rememberedProfiles = useComposerHarnessMemoryStore(
+    useShallow((state) => selectLastProfileByHarness(state, profileHostId)),
+  );
+  // The dot, provider switch and model list must agree on the target computer’s account.
+  // An explicit null is a Terminal pin, distinct from a provider not yet visited.
+  const { activeProfileIdByHarnessId, activePanelProfileId } = useMemo(() => {
+    const map = new Map<GuiHarnessId, string | null>();
+    for (const [harnessId, profiles] of profilesByHarnessId) {
+      map.set(
+        harnessId,
+        defaultsAccount && harnessId !== selection.harnessId
+          ? (defaultProfiles?.[harnessId] ?? null)
+          : resolveActiveProfileForHarness({
+              harnessId,
+              profiles,
+              rememberedProfileId: rememberedProfiles[harnessId] ?? null,
+              ambientSignedOut: degradedHarnessIds.has(harnessId),
+              browsedProfileId: browsedProfiles.get(harnessId),
+              selectedProfileId:
+                harnessId === selection.harnessId
+                  ? selection.profileId
+                  : undefined,
+            }),
+      );
+    }
+    if (!map.has(selection.harnessId))
+      map.set(selection.harnessId, selection.profileId);
+    return {
+      activeProfileIdByHarnessId: map,
+      activePanelProfileId: map.get(resolvedActiveProviderId) ?? null,
+    };
+  }, [
     resolvedActiveProviderId,
+    browsedProfiles,
+    defaultsAccount,
+    defaultProfiles,
+    rememberedProfiles,
+    profilesByHarnessId,
+    degradedHarnessIds,
     selection.harnessId,
     selection.profileId,
   ]);
+
   const {
     entry: activeProvider,
     retryModels,
@@ -1057,9 +1083,26 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
     browsedProviderId: resolvedActiveProviderId,
     browsedProfileId: activePanelProfileId,
     catalogHarnesses,
-    catalogActive,
+    catalogActive: useUnlessAsleep(targetHostId, catalogActive),
     cloudTraycer,
   });
+  const catalogHarnessesLoading = useUnlessAsleep(
+    targetHostId,
+    catalog.harnessesLoading,
+  );
+  const { listUnavailableLabel, refreshDisabledReason } = useModelListNotes({
+    open: visibleOpen,
+    hostUnavailableLabel,
+    target: sandboxPick.target,
+    targetHostId,
+    harnessesLoading: catalogHarnessesLoading,
+    entry: activeProvider,
+    cloudTraycer,
+  });
+  const harnessesFailed = harnessListFailed(
+    catalog.harnessesError !== null,
+    sandboxPick.target,
+  );
   useRefreshProviderListOnAmbientSignOut(
     runTargetReadiness.hostId,
     ambientSignOutAt,
@@ -1073,8 +1116,8 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
   function openProviderSettings(focusTab: string): void {
     focusProviderSettings(focusTab, false, activePanelProfileId);
   }
-  function signInBrowsedProfile(): void {
-    focusProviderSettings("usage", true, activePanelProfileId);
+  function signInProfile(profileId: string | null): void {
+    focusProviderSettings("usage", true, profileId);
   }
   function focusProviderSettings(
     focusTab: string,
@@ -1159,25 +1202,6 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
     onClosePicker: closeOnly,
     onSignInInSettings: () => focusProviderSettings("usage", true, null),
   });
-  // Which profile each harness's rail dot reflects: the active provider's
-  // browsed profile, plus the composer's already-committed selection's
-  // profile when browsing a DIFFERENT provider (so its dot doesn't silently
-  // reset to the ambient default while it's off screen). Every other harness
-  // falls back to its own first selectable profile inside `visibleRailEntries`.
-  const activeProfileIdByHarnessId = useMemo(() => {
-    const map = new Map<GuiHarnessId, string | null>([
-      [resolvedActiveProviderId, activePanelProfileId],
-    ]);
-    if (selection.harnessId !== resolvedActiveProviderId) {
-      map.set(selection.harnessId, selection.profileId);
-    }
-    return map;
-  }, [
-    activePanelProfileId,
-    resolvedActiveProviderId,
-    selection.harnessId,
-    selection.profileId,
-  ]);
   // Rail entries: one per visible provider (see `visibleRailEntries`); the
   // rail no longer splits by profile - that lives in the profile dropdown.
   const railEntries = useMemo(
@@ -1284,17 +1308,6 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
       // Selecting a model keeps the picker open; it only closes on an outside
       // click / escape (handled by Popover's onOpenChange -> closeOnly).
       const state = store.getState();
-      // An existing composer's model click would commit the browsed account.
-      // A new composer can still resolve its default after switching models.
-      if (
-        row.harnessId !== state.selection.harnessId &&
-        !state.catalog.defaultsSignedOutAccount &&
-        railEntryBrowseOnly({
-          profiles: profilesByHarnessId.get(row.harnessId) ?? [],
-          ambientSignedOut: degradedHarnessIds.has(row.harnessId),
-        })
-      )
-        return;
       const profileId = profileForModelCommit(
         state,
         row.harnessId,
@@ -1303,51 +1316,21 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
       if (profileId !== undefined && profileId !== activePanelProfileId) return;
       commitSelection(store, row.harnessId, row.value, profileId);
     },
-    [
-      activePanelProfileId,
-      closeOnly,
-      degradedHarnessIds,
-      disabled,
-      profilesByHarnessId,
-      store,
-    ],
+    [activePanelProfileId, closeOnly, disabled, store],
   );
   const handleRailEntryChange = useCallback(
     (providerId: ProviderId) => {
-      // The rail only ever targets a PROVIDER now (profile switching lives in
-      // the strip) - resolve which profile browsing this provider should
-      // land on: the committed selection's profile if this provider is
-      // already selected, else the reducer's already-browsed profile if it's
-      // still this provider's, else the provider's first selectable profile.
-      const browsedProfileId =
-        providerId === activeProviderId ? activeProfileId : undefined;
-      const profiles = profilesByHarnessId.get(providerId) ?? [];
-      const ambientSignedOut = degradedHarnessIds.has(providerId);
+      const browsedProfileId = browsedProfiles.get(providerId);
       // Only an AVAILABLE, non-degraded entry commits a switch (restoring its
       // remembered model/effort/tier, or landing on an embedding's own
       // model). A degraded / unavailable entry just browses the rail - the
-      // panel shows its reauth / setup CTA, no commit. Nor does a provider
-      // whose Terminal login is signed out beside two or more signed-in
-      // profiles (the person picks).
+      // panel shows its reauth / setup CTA, no commit.
       const entry = railEntries.find(
         (candidate) => candidate.harness.id === providerId,
       );
-      if (
-        entry !== undefined &&
-        entry.harness.available &&
-        !entry.degraded &&
-        !railEntryBrowseOnly({ profiles, ambientSignedOut })
-      ) {
-        const resolvedProfileId = resolveActiveProfileForHarness({
-          harnessId: providerId,
-          ambientSignedOut,
-          profiles,
-          browsedProfileId,
-          selectedProfileId:
-            providerId === selection.harnessId
-              ? selection.profileId
-              : undefined,
-        });
+      if (entry !== undefined && entry.harness.available && !entry.degraded) {
+        const resolvedProfileId =
+          activeProfileIdByHarnessId.get(providerId) ?? null;
         // A rail click in a new composer chooses a provider. Only a profile
         // row click chooses its account.
         const profileId = profileForModelCommit(
@@ -1374,15 +1357,12 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
       setActiveRailEntry(providerId, browsedProfileId);
     },
     [
-      activeProfileId,
-      degradedHarnessIds,
-      activeProviderId,
+      browsedProfiles,
+      activeProfileIdByHarnessId,
       embedding,
-      profilesByHarnessId,
       railEntries,
       selection.harnessId,
       selection.modelSlug,
-      selection.profileId,
       setActiveRailEntry,
       store,
     ],
@@ -1406,6 +1386,7 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
           providerSwitchSlug(embedding, providerId),
           profileId,
         );
+        store.getState().onExplicitPick?.({ profileId });
         store.getState().recordAccountPick();
         if (store.getState().catalog.hostId !== null) {
           useComposerHarnessMemoryStore
@@ -1582,6 +1563,7 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
         {pickerFace(embedding, composerFace)}
       </PickerPopoverTrigger>
       <HarnessModelPickerPanel
+        align="end"
         sandboxPicker={sandboxPicker}
         trimmedQuery={trimmedQuery}
         hasQuery={hasQuery}
@@ -1618,15 +1600,16 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
         degradedHarnessIds={degradedHarnessIds}
         preparingByHarnessId={preparingByHarnessId}
         onRetryPack={handleRetryPack}
-        catalogHarnessesLoading={catalog.harnessesLoading}
+        catalogHarnessesLoading={catalogHarnessesLoading}
         onEntryChange={handleRailEntryChange}
         onProfileChange={handleProfileChange}
         onRefreshCatalog={handleRefreshCatalog}
-        hostUnavailableLabel={hostUnavailableLabel}
+        hostUnavailableLabel={listUnavailableLabel}
+        refreshDisabledReason={refreshDisabledReason}
         onOpenProviderSettings={openProviderSettings}
         onOpenHostUpdates={openHostUpdates}
         onClosePicker={closeOnly}
-        onSignInProfile={signInBrowsedProfile}
+        onSignInProfile={signInProfile}
         localSignIn={localSignIn}
         onRetryModels={retryModelsWhenReady(hostStarting, retryModels)}
         listRef={listRef}
@@ -1637,7 +1620,7 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
         effectiveActiveRowId={effectiveActiveRowId}
         hoveredRowId={hoveredRowId}
         initialTopMostItemIndex={initialTopMostItemIndex}
-        catalogHarnessesError={catalog.harnessesError !== null}
+        catalogHarnessesError={harnessesFailed}
         activeProvider={activeProvider}
         onHoverRow={setHoveredRowId}
         onActiveRow={setActiveRowId}
@@ -1668,9 +1651,24 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
 function embeddingSeams(embedding: HarnessModelPickerEmbedding | null): {
   readonly onOpenChange: ((open: boolean) => void) | null;
   readonly footer: ReactNode | null;
+  readonly listsHarness: ((harness: HarnessOption) => boolean) | null;
 } {
-  if (embedding === null) return { onOpenChange: null, footer: null };
-  return { onOpenChange: embedding.onOpenChange, footer: embedding.footer };
+  if (embedding === null) {
+    return { onOpenChange: null, footer: null, listsHarness: null };
+  }
+  return {
+    onOpenChange: embedding.onOpenChange,
+    footer: embedding.footer,
+    listsHarness: embedding.listsHarness,
+  };
+}
+
+/** The rows `HarnessModelPickerEmbedding.listsHarness` keeps. */
+function listedHarnesses<T extends HarnessOption>(
+  listsHarness: ((harness: HarnessOption) => boolean) | null,
+  harnesses: ReadonlyArray<T>,
+): ReadonlyArray<T> {
+  return listsHarness === null ? harnesses : harnesses.filter(listsHarness);
 }
 
 /**
@@ -2605,8 +2603,7 @@ function useLandingModelPickerHostStarting(
   embedding: HarnessModelPickerEmbedding | null,
   tileId: string,
 ): boolean {
-  const { startPageAwaitingHost } = useHostReadinessController();
-  return startPageAwaitingHost && embedding === null && tileId === "landing";
+  return useAwaitsHostOnStartPage(embedding === null && tileId === "landing");
 }
 
 function resolvePickerCreateProfileGate(
@@ -2653,7 +2650,76 @@ function pickerLocalSignIn(input: {
   );
 }
 
+/**
+ * What the picker says where a list or its refresh is not to be had. Open on a
+ * list that only the box's sleeping sandbox has, it starts the sandbox.
+ */
+function useModelListNotes(input: {
+  readonly open: boolean;
+  readonly hostUnavailableLabel: string | null;
+  readonly target: SandboxRunTarget;
+  readonly targetHostId: string | null;
+  readonly harnessesLoading: boolean;
+  readonly entry: GuiHarnessCatalogEntry | null;
+  /** Traycer's cloud rows, which no sandbox is asked for. */
+  readonly cloudTraycer: CloudTraycerModels | null;
+}): {
+  readonly listUnavailableLabel: string | null;
+  readonly refreshDisabledReason: string | undefined;
+} {
+  const asleep = useHostAsleep(input.targetHostId);
+  const label = "Models are listed once this sandbox is running.";
+  const listUnavailableLabel = restingModelsLabel({
+    ...input,
+    fromCloud: input.cloudTraycer !== null && input.entry?.id === "traycer",
+    asleep,
+    label,
+  });
+  const start = use(AsleepSandboxContext)?.start ?? null;
+  const needsSandbox =
+    input.open &&
+    input.hostUnavailableLabel === null &&
+    listUnavailableLabel !== null;
+  useEffect(() => {
+    if (needsSandbox) start?.();
+  }, [needsSandbox, start]);
+  return {
+    listUnavailableLabel,
+    refreshDisabledReason: asleep ? label : (listUnavailableLabel ?? undefined),
+  };
+}
+
+/**
+ * A resting sandbox answers no list, and that is not a failure. What was last
+ * read of it is still shown; the sentence stands where nothing was.
+ */
+function restingModelsLabel(args: {
+  readonly hostUnavailableLabel: string | null;
+  readonly target: SandboxRunTarget;
+  readonly harnessesLoading: boolean;
+  readonly entry: GuiHarnessCatalogEntry | null;
+  readonly fromCloud: boolean;
+  /** Whether the lists are the sandbox's own, which is asked nothing now. */
+  readonly asleep: boolean;
+  readonly label: string;
+}): string | null {
+  const { entry, label } = args;
+  if (args.hostUnavailableLabel !== null) return args.hostUnavailableLabel;
+  if (args.target !== "resting" || args.fromCloud || args.harnessesLoading)
+    return null;
+  if (entry === null || entry.modelsError !== null) return label;
+  const unread =
+    entry.available && !entry.modelsLoading && entry.models.length === 0;
+  return args.asleep && unread ? label : null;
+}
+
+function harnessListFailed(failed: boolean, target: SandboxRunTarget): boolean {
+  return failed && target !== "resting";
+}
+
 function modelPickerHostUnavailableLabel(args: {
+  /** Says that the run target runs a Traycer this app can't connect to. */
+  readonly tooOldNotice: string | null;
   readonly hostId: string | null;
   readonly hasRpcEndpoint: boolean;
   readonly reachability: HostReachability;
@@ -2663,6 +2729,7 @@ function modelPickerHostUnavailableLabel(args: {
   if (args.hostStarting) return HOST_PROGRESS_IDLE_HEADING;
   // A resting sandbox is not an offline host: its next message wakes it.
   if (args.sandboxRunTarget === "resting") return null;
+  if (args.tooOldNotice !== null) return args.tooOldNotice;
   // The default requester can have an endpoint before its host is listed.
   // Only an explicit host binding uses the directory's offline verdict.
   if (args.hostId === null) {

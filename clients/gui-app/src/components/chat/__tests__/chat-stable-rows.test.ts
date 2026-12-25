@@ -180,6 +180,35 @@ describe("computeStableChatTimelineRows", () => {
     );
   });
 
+  it.each([
+    ["same reaction content", [{ messageId: "person-1", emoji: "👍" }], true],
+    [
+      "changed reaction content",
+      [{ messageId: "person-1", emoji: "✅" }],
+      false,
+    ],
+  ] as const)(
+    "keeps saved reactions stable for %s",
+    (_name, nextReactions, unchanged) => {
+      const original: ChatMessage = {
+        ...makeMessage(0, "assistant"),
+        savedReactions: [{ messageId: "person-1", emoji: "👍" }],
+      };
+      const state = computeStableChatTimelineRows(
+        [original],
+        EMPTY_STABLE_CHAT_TIMELINE_ROWS_STATE,
+      );
+      const rebuilt: ChatMessage = {
+        ...cloneMessage(original),
+        savedReactions: [...nextReactions],
+      };
+
+      const row = computeStableChatTimelineRows([rebuilt], state).result[0];
+      expect(row === original).toBe(unchanged);
+      if (!unchanged) expect(row).toBe(rebuilt);
+    },
+  );
+
   it("compares folded background events by content, since every fold pass rebuilds them", () => {
     const trigger: AutonomousResumeTrigger = {
       kind: "monitor",

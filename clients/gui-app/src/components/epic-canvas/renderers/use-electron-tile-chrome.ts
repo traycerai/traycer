@@ -1,5 +1,10 @@
+import {
+  refuseGuestTransport,
+  CONNECTOR_GUEST_REFUSAL,
+} from "@traycer/protocol/host/browser/connector-guest-policy";
+import { RunnerHostContext } from "@/providers/runner-host-context";
 import { useSettingsStore } from "@/stores/settings/settings-store";
-import { useEffect, useState, type SyntheticEvent } from "react";
+import { use, useEffect, useState, type SyntheticEvent } from "react";
 import { toast } from "sonner";
 import type {
   TileChromeCapabilities,
@@ -89,6 +94,7 @@ export function useElectronTabChrome(
 
   const liveUrl = statusUrl.length > 0 ? statusUrl : initialUrl;
   const draft = useAddressDraft(liveUrl, navigationsEnded);
+  const runner = use(RunnerHostContext);
   const addressValue = draft.addressValue;
 
   useEffect(() => {
@@ -180,6 +186,11 @@ export function useElectronTabChrome(
    * address that failed. Loading the shown address is still a fresh load.
    */
   const navigateToUrl = (nextUrl: string): Promise<boolean> => {
+    if (refuseGuestTransport(nextUrl, runner)) {
+      draft.onAddressRevert?.();
+      toast(CONNECTOR_GUEST_REFUSAL);
+      return Promise.resolve(false);
+    }
     draft.onAddressSubmitted(nextUrl);
     onAttemptedUrl(nextUrl);
     setCertificateError(null);

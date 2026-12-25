@@ -50,8 +50,15 @@ export interface AuthSessionPluginSlice {
   close(): Promise<void>;
 }
 
-export const AuthSession =
-  registerPlugin<AuthSessionPluginSlice>("AuthSession");
+export interface ReturnSchemeRegistration {
+  hasReturnScheme(options: {
+    readonly scheme: string;
+  }): Promise<{ readonly registered: boolean }>;
+}
+
+export const AuthSession = registerPlugin<
+  AuthSessionPluginSlice & ReturnSchemeRegistration
+>("AuthSession");
 
 /** The slice of `@capacitor/app` the return-link signal rides on. */
 export interface AppUrlOpenSlice {
@@ -135,9 +142,9 @@ export class MobileAuthSheet {
           this.emitReturn();
         }
       })
-      .catch((error: unknown) => {
+      .catch(() => {
         // The resume edge and the poll still complete the sign-in.
-        console.warn("[mobile] appUrlOpen listener failed", error);
+        console.warn("[mobile] appUrlOpen listener failed");
       });
   }
 

@@ -33,11 +33,17 @@ import {
   snapshotVideoFrameIntoPeekCache,
   useLastBrowserPeekFrame,
 } from "@/lib/browser-view/sessions/peek-frame-cache";
+import {
+  MARK_COVER_MS,
+  MARK_SILENCE_MS,
+} from "@/lib/browser-view/sessions/video-page-marks";
 import type {
   MediaDataChannel,
   MediaPeerHandlers,
 } from "@/lib/browser-view/tiles/webrtc-media-registry";
 import {
+  BROWSER_SCREENCAST_PINCH_SPAN_MINOR,
+  BROWSER_SCREENCAST_VIDEO_MARK_MINOR,
   browserScreencastV26,
   type BrowserScreencastServerFrame,
 } from "@traycer/protocol/host/browser/contracts";
@@ -137,6 +143,27 @@ function jpegFrame(sequence: number, bytes: readonly number[]): void {
  * the start, so nothing paints until a plane does.
  */
 function renderTile(): void {
+  renderUnopenedTile();
+  act(() => {
+    liveStream().emitStatus("open");
+  });
+}
+
+/**
+ * The relay link was down as the tile mounted: its subscribe is held before
+ * the first frame, and the resumed link ends that in a plain open.
+ */
+function renderTileOpenedWithLinkDown(): void {
+  renderUnopenedTile();
+  act(() => {
+    liveStream().emitContinuityStatus("reconnecting", "held");
+  });
+  act(() => {
+    liveStream().emitStatus("open");
+  });
+}
+
+function renderUnopenedTile(): void {
   renderPeekTile(
     <BrowserPeekTile
       scope={{ kind: "epic", epicId: "epic-1" }}
@@ -148,9 +175,6 @@ function renderTile(): void {
       completeMeans="ended"
     />,
   );
-  act(() => {
-    liveStream().emitStatus("open");
-  });
 }
 
 type QueuedVideoFrame = {
@@ -246,6 +270,25 @@ function emitStarted(): void {
   });
 }
 
+function emitLogicalViewport(
+  epoch: number,
+  width: number,
+  height: number,
+  dpr: number,
+): void {
+  act(() => {
+    liveStream().emit(
+      {
+        kind: "viewportEpoch",
+        hasBinaryPayload: false,
+        epoch,
+        logicalViewport: { width, height, dpr },
+      },
+      null,
+    );
+  });
+}
+
 /** The JPEG plane running: what a fallback (or a host with no video) looks like. */
 function paintJpeg(sequence: number, bytes: readonly number[]): void {
   emitStarted();
@@ -288,6 +331,10 @@ async function offer(
       null,
     );
   });
+  await sendOffer(negotiationId);
+}
+
+async function sendOffer(negotiationId: number): Promise<void> {
   await act(async () => {
     liveStream().emit(
       {
@@ -335,17 +382,49 @@ function swipeTile(button: HTMLElement): void {
   fireEvent.pointerUp(button, { ...finger, clientY: 200, buttons: 0 });
 }
 
-function openInputChannels(index: number): void {
+interface FakeChannel extends MediaDataChannel {
+  readonly sends: string[];
+  /** Opens or closes it and tells the registry, as a real channel does. */
+  readonly setOpen: (open: boolean) => void;
+}
+
+function fakeChannel(label: string): FakeChannel {
+  const sends: string[] = [];
+  let open = true;
+  const channel: FakeChannel = {
+    label,
+    sends,
+    isOpen: () => open,
+    send: (payload) => sends.push(payload),
+    close: () => {},
+    onStateChange: null,
+    setOpen: (next) => {
+      open = next;
+      act(() => {
+        channel.onStateChange?.();
+      });
+    },
+  };
+  return channel;
+}
+
+/** Opens both input channels; the reliable one records what rides it. */
+function openInputChannelPair(index: number): {
+  readonly reliable: FakeChannel;
+  readonly lossy: FakeChannel;
+} {
   const { handlers } = peers[index];
-  for (const label of ["input-reliable", "input-lossy"] as const) {
-    handlers.onDataChannel({
-      label,
-      isOpen: () => true,
-      send: () => {},
-      close: () => {},
-      onStateChange: null,
-    });
-  }
+  const reliable = fakeChannel("input-reliable");
+  const lossy = fakeChannel("input-lossy");
+  act(() => {
+    handlers.onDataChannel(lossy);
+    handlers.onDataChannel(reliable);
+  });
+  return { reliable, lossy };
+}
+
+function openInputChannels(index: number): FakeChannel {
+  return openInputChannelPair(index).reliable;
 }
 
 function pointerFrames(): Array<Record<string, unknown>> {
@@ -437,10 +516,21 @@ function attachTrack(index: number): HTMLVideoElement {
 function decodeFrame(video: HTMLVideoElement): void {
   // jsdom has no `requestVideoFrameCallback`, so the hook's media-progress
   // fallback is what carries liveness here.
+  Object.defineProperty(video, "currentTime", {
+    configurable: true,
+    value: video.currentTime + 1,
+  });
   act(() => {
     fireEvent.timeUpdate(video);
   });
   decodedVideoSources.set(video, video.srcObject);
+}
+
+function setVideoProgress(video: HTMLVideoElement, frames: number): void {
+  Object.defineProperty(video, "getVideoPlaybackQuality", {
+    configurable: true,
+    value: () => ({ totalVideoFrames: frames, droppedVideoFrames: 0 }),
+  });
 }
 
 function presentQueuedVideoFrame(
@@ -463,7 +553,11 @@ function presentQueuedVideoCallback(
   now: number,
 ): void {
   act(() => {
-    frame.callback(now, TEST_VIDEO_FRAME_METADATA);
+    frame.callback(now, {
+      ...TEST_VIDEO_FRAME_METADATA,
+      width: video.videoWidth || TEST_VIDEO_FRAME_METADATA.width,
+      height: video.videoHeight || TEST_VIDEO_FRAME_METADATA.height,
+    });
   });
   decodedVideoSources.set(video, frame.source);
 }
@@ -514,6 +608,17 @@ const originalToDataURL = Object.getOwnPropertyDescriptor(
   HTMLCanvasElement.prototype,
   "toDataURL",
 );
+
+/**
+ * For a row about the counters' rule: a host below 2.12 names no pictures, so
+ * that rule is all the tile has.
+ */
+function serveWithoutPageMarks(): void {
+  hookState.streamClient = new ScreencastLineStreamClient(true, {
+    major: 2,
+    minor: BROWSER_SCREENCAST_VIDEO_MARK_MINOR - 1,
+  });
+}
 
 function restoreCanvasPrototype(): void {
   if (originalGetContext !== undefined) {
@@ -605,6 +710,10 @@ describe("BrowserPeekTile video plane", () => {
     });
     await offer(1, "video");
     const video = attachTrack(0);
+    markDecodedSize(video, 1_280, 720);
+    act(() => {
+      fireEvent.loadedMetadata(video);
+    });
     decodeFrame(video);
 
     act(() => {
@@ -625,6 +734,800 @@ describe("BrowserPeekTile video plane", () => {
     expect(video.dataset.viewportWidth).toBe("1280");
     expect(video.dataset.viewportHeight).toBe("720");
     expect(video.style.width).toContain("177.77777777777777cqh");
+  });
+
+  it("requires a decode from the current viewport epoch before restoring video input", async () => {
+    renderTile();
+    await offer(1, "video");
+    emitLogicalViewport(9, 360, 640, 2);
+    const video = attachTrack(0);
+    markDecodedSize(video, 720, 1_280);
+    giveSurfaceABox(video);
+    decodeFrame(video);
+    expect(planeStates(liveStream()).at(-1)).toMatchObject({ state: "live" });
+
+    const button = armTile();
+    giveSurfaceABox(button);
+    clickTile(button);
+    const epochNineInputCount = pointerFrames().length;
+    expect(pointerFrames().slice(-2)).toMatchObject([
+      { type: "down", viewportEpoch: 9 },
+      { type: "up", viewportEpoch: 9 },
+    ]);
+
+    emitLogicalViewport(10, 640, 360, 2);
+    expect(video.className).toContain("opacity-0");
+    expect(loaderShown()).toBe(true);
+    clickTile(button);
+    expect(pointerFrames()).toHaveLength(epochNineInputCount);
+
+    emitLogicalViewport(11, 360, 640, 2);
+    expect(video.className).toContain("opacity-0");
+    expect(loaderShown()).toBe(true);
+    clickTile(button);
+    expect(pointerFrames()).toHaveLength(epochNineInputCount);
+
+    // No video event arrived for either rotation; this decode is the first
+    // evidence compatible with the currently announced epoch.
+    decodeFrame(video);
+    expect(video.className).not.toContain("opacity-0");
+    expect(loaderShown()).toBe(false);
+    clickTile(button);
+    expect(pointerFrames().slice(epochNineInputCount)).toMatchObject([
+      { type: "down", viewportEpoch: 11 },
+      { type: "up", viewportEpoch: 11 },
+    ]);
+  });
+
+  it("falls back on the original deadline when another document has the same viewport", async () => {
+    vi.useFakeTimers();
+    renderTile();
+    await offer(1, "video");
+    emitLogicalViewport(9, 360, 640, 2);
+    const video = attachTrack(0);
+    markDecodedSize(video, 720, 1280);
+    decodeFrame(video);
+    expect(video.className).not.toContain("opacity-0");
+    emitLogicalViewport(10, 360, 640, 2);
+    expect(video.className).toContain("opacity-0");
+    act(() => {
+      vi.advanceTimersByTime(10000);
+    });
+    emitLogicalViewport(11, 360, 640, 2);
+    act(() => {
+      vi.advanceTimersByTime(5000);
+    });
+    expect(planeStates(liveStream()).at(-1)).toMatchObject({
+      state: "failed",
+      reason: "frames-stopped",
+    });
+  });
+
+  function presentWith(
+    video: HTMLVideoElement,
+    callbacks: readonly QueuedVideoFrame[],
+    metadata: Pick<
+      VideoFrameCallbackMetadata,
+      "presentedFrames" | "presentationTime" | "receiveTime" | "rtpTimestamp"
+    >,
+  ): void {
+    const frame = callbacks.findLast(
+      (entry) => entry.source === video.srcObject,
+    );
+    if (frame === undefined) throw new Error("expected a frame callback");
+    act(() => {
+      frame.callback(performance.now(), {
+        ...TEST_VIDEO_FRAME_METADATA,
+        expectedDisplayTime: metadata.presentationTime + 16,
+        mediaTime: metadata.presentationTime / 1_000,
+        width: video.videoWidth,
+        height: video.videoHeight,
+        ...metadata,
+      });
+    });
+  }
+
+  function presentAt(
+    video: HTMLVideoElement,
+    callbacks: readonly QueuedVideoFrame[],
+    presentedFrames: number,
+    presentationTime: number,
+  ): void {
+    presentWith(video, callbacks, { presentedFrames, presentationTime });
+  }
+
+  it.each(["resize", "loadeddata", "callback"] as const)(
+    "requires frame progress across identical layouts after intrinsic startup (%s)",
+    async (delayed) => {
+      vi.useFakeTimers();
+      const callbacks = installQueuedVideoFrameCallbacks();
+      serveWithoutPageMarks();
+      renderTile();
+      await offer(1, "video");
+      emitLogicalViewport(9, 360, 640, 2);
+      const video = attachTrack(0);
+      markDecodedSize(video, 720, 1280);
+      setVideoProgress(video, 7);
+      Object.defineProperty(video, "readyState", {
+        configurable: true,
+        value: video.HAVE_CURRENT_DATA,
+      });
+      if (delayed === "resize") fireEvent.loadedData(video);
+      else fireEvent(video, new Event("resize"));
+      expect(planeStates(liveStream()).at(-1)).toMatchObject({ state: "live" });
+      const button = armTile();
+      giveSurfaceABox(button);
+      giveSurfaceABox(video);
+      clickTile(button);
+      expect(pointerFrames()).toHaveLength(2);
+
+      emitLogicalViewport(10, 360, 640, 2);
+      act(() => {
+        vi.advanceTimersByTime(16);
+      });
+      if (delayed === "resize") fireEvent(video, new Event("resize"));
+      else if (delayed === "loadeddata") fireEvent.loadedData(video);
+      else presentAt(video, callbacks, 7, performance.now());
+      clickTile(button);
+      expect(pointerFrames()).toHaveLength(2);
+      expect(video.className).toContain("opacity-0");
+      expect(loaderShown()).toBe(true);
+      setVideoProgress(video, 8);
+      presentAt(video, callbacks, 8, performance.now());
+      expect(loaderShown()).toBe(false);
+      clickTile(button);
+      expect(pointerFrames().slice(2)).toMatchObject([
+        { type: "down", viewportEpoch: 10 },
+        { type: "up", viewportEpoch: 10 },
+      ]);
+    },
+  );
+
+  it.each(["counter", "quality count ahead", "consecutive epochs"] as const)(
+    "rejects a delayed callback presented before the latest epoch (%s)",
+    async (scenario) => {
+      vi.useFakeTimers();
+      const callbacks = installQueuedVideoFrameCallbacks();
+      serveWithoutPageMarks();
+      renderTile();
+      await offer(1, "video");
+      emitLogicalViewport(9, 360, 640, 2);
+      const video = attachTrack(0);
+      markDecodedSize(video, 720, 1280);
+      if (scenario === "quality count ahead") setVideoProgress(video, 14);
+      if (scenario === "consecutive epochs") fireEvent.loadedData(video);
+      else presentAt(video, callbacks, 7, performance.now());
+      expect(planeStates(liveStream()).at(-1)).toMatchObject({ state: "live" });
+      const button = armTile();
+      giveSurfaceABox(button);
+      giveSurfaceABox(video);
+      if (scenario === "consecutive epochs")
+        emitLogicalViewport(10, 640, 360, 2);
+      act(() => {
+        vi.advanceTimersByTime(16);
+      });
+      const beforeBoundary = performance.now();
+      act(() => {
+        vi.advanceTimersByTime(16);
+      });
+      const epoch = scenario === "consecutive epochs" ? 11 : 10;
+      emitLogicalViewport(epoch, 360, 640, 2);
+      act(() => {
+        vi.advanceTimersByTime(16);
+      });
+      presentAt(video, callbacks, 8, beforeBoundary);
+      clickTile(button);
+      expect(pointerFrames()).toEqual([]);
+      expect(video.className).toContain("opacity-0");
+      presentAt(video, callbacks, 9, performance.now());
+      clickTile(button);
+      expect(pointerFrames()).toMatchObject([
+        { type: "down", viewportEpoch: epoch },
+        { type: "up", viewportEpoch: epoch },
+      ]);
+    },
+  );
+
+  it.each([
+    { size: "the same", width: 360, height: 640 },
+    { size: "another", width: 640, height: 360 },
+  ])(
+    "takes the next picture after an epoch of $size size though the quality count runs ahead",
+    async ({ width, height }) => {
+      vi.useFakeTimers();
+      const callbacks = installQueuedVideoFrameCallbacks();
+      renderTile();
+      await offer(1, "video");
+      emitLogicalViewport(9, 360, 640, 2);
+      const video = attachTrack(0);
+      markDecodedSize(video, 720, 1280);
+      // WebKit's playback quality counts past what its callbacks report.
+      setVideoProgress(video, 14);
+      presentAt(video, callbacks, 7, performance.now());
+      const button = armTile();
+      giveSurfaceABox(button);
+      giveSurfaceABox(video);
+
+      emitLogicalViewport(10, width, height, 2);
+      markDecodedSize(video, width * 2, height * 2);
+      act(() => {
+        vi.advanceTimersByTime(16);
+      });
+      presentAt(video, callbacks, 8, performance.now());
+
+      expect(loaderShown()).toBe(false);
+      clickTile(button);
+      expect(pointerFrames()).toMatchObject([
+        { type: "down", viewportEpoch: 10 },
+        { type: "up", viewportEpoch: 10 },
+      ]);
+    },
+  );
+
+  it("waits one picture, not the quality count, when no callback ran before the epoch", async () => {
+    vi.useFakeTimers();
+    const callbacks = installQueuedVideoFrameCallbacks();
+    serveWithoutPageMarks();
+    renderTile();
+    await offer(1, "video");
+    emitLogicalViewport(9, 360, 640, 2);
+    const video = attachTrack(0);
+    markDecodedSize(video, 720, 1280);
+    setVideoProgress(video, 14);
+    fireEvent.loadedData(video);
+    expect(planeStates(liveStream()).at(-1)).toMatchObject({ state: "live" });
+    const button = armTile();
+    giveSurfaceABox(button);
+    giveSurfaceABox(video);
+
+    emitLogicalViewport(10, 360, 640, 2);
+    act(() => {
+      vi.advanceTimersByTime(16);
+    });
+    presentAt(video, callbacks, 1, performance.now());
+    expect(loaderShown()).toBe(true);
+    clickTile(button);
+    expect(pointerFrames()).toEqual([]);
+
+    presentAt(video, callbacks, 2, performance.now());
+    expect(loaderShown()).toBe(false);
+    clickTile(button);
+    expect(pointerFrames()).toMatchObject([
+      { type: "down", viewportEpoch: 10 },
+      { type: "up", viewportEpoch: 10 },
+    ]);
+  });
+
+  const EPOCH_TEN_TAP = [
+    { type: "down", viewportEpoch: 10 },
+    { type: "up", viewportEpoch: 10 },
+  ];
+
+  it.each([
+    {
+      outcome: "stays covered",
+      qualityCount: 14,
+      reportsReceiveTime: true,
+      covered: true,
+      firstTap: [],
+    },
+    {
+      outcome: "opens",
+      qualityCount: 14,
+      reportsReceiveTime: false,
+      covered: false,
+      firstTap: EPOCH_TEN_TAP,
+    },
+    {
+      outcome: "opens",
+      qualityCount: 7,
+      reportsReceiveTime: true,
+      covered: false,
+      firstTap: EPOCH_TEN_TAP,
+    },
+  ])(
+    "$outcome on a picture received before the epoch message and shown after it (quality count $qualityCount at picture 7, receive time reported: $reportsReceiveTime)",
+    async ({ qualityCount, reportsReceiveTime, covered, firstTap }) => {
+      vi.useFakeTimers();
+      const callbacks = installQueuedVideoFrameCallbacks();
+      renderTile();
+      await offer(1, "video");
+      emitLogicalViewport(9, 360, 640, 2);
+      const video = attachTrack(0);
+      markDecodedSize(video, 720, 1280);
+      setVideoProgress(video, qualityCount);
+      presentAt(video, callbacks, 7, performance.now());
+      const button = armTile();
+      giveSurfaceABox(button);
+      giveSurfaceABox(video);
+      const present = (presentedFrames: number, receiveTime: number): void => {
+        presentWith(video, callbacks, {
+          presentedFrames,
+          presentationTime: performance.now(),
+          ...(reportsReceiveTime ? { receiveTime } : {}),
+        });
+      };
+      act(() => {
+        vi.advanceTimersByTime(16);
+      });
+      const beforeMessage = performance.now();
+      act(() => {
+        vi.advanceTimersByTime(16);
+      });
+      emitLogicalViewport(10, 360, 640, 2);
+      act(() => {
+        vi.advanceTimersByTime(16);
+      });
+
+      present(8, beforeMessage);
+      expect(loaderShown()).toBe(covered);
+      clickTile(button);
+      expect(pointerFrames()).toMatchObject(firstTap);
+
+      // One received after the message opens the tile in every case.
+      present(9, performance.now());
+      expect(loaderShown()).toBe(false);
+      clickTile(button);
+      expect(pointerFrames().slice(-2)).toMatchObject(EPOCH_TEN_TAP);
+    },
+  );
+
+  it.each(["counter", "clock"] as const)(
+    "samples the live %s at every epoch before accepting delayed media progress",
+    async (evidence) => {
+      renderTile();
+      await offer(1, "video");
+      emitLogicalViewport(9, 360, 640, 2);
+      const video = attachTrack(0);
+      markDecodedSize(video, 720, 1280);
+      const advance = (step: number): void => {
+        if (evidence === "counter") setVideoProgress(video, 6 + step);
+        else
+          Object.defineProperty(video, "currentTime", {
+            configurable: true,
+            value: step,
+          });
+      };
+      advance(1);
+      fireEvent.loadedData(video);
+      expect(video.className).not.toContain("opacity-0");
+      const button = armTile();
+      giveSurfaceABox(button);
+      giveSurfaceABox(video);
+      for (const step of [2, 3]) {
+        // The next presentation happened before the epoch, but its event did not.
+        advance(step);
+        emitLogicalViewport(8 + step, 360, 640, 2);
+        fireEvent.timeUpdate(video);
+        clickTile(button);
+        expect(pointerFrames()).toEqual([]);
+        expect(video.className).toContain("opacity-0");
+      }
+      advance(4);
+      fireEvent.timeUpdate(video);
+      clickTile(button);
+      expect(pointerFrames()).toMatchObject([
+        { type: "down", viewportEpoch: 11 },
+        { type: "up", viewportEpoch: 11 },
+      ]);
+    },
+  );
+
+  it("keeps the original fallback deadline and JPEG cache through duplicate timeupdates", async () => {
+    vi.useFakeTimers();
+    stubCanvasPrototype("data:image/jpeg;base64,RETIRED_VIDEO");
+    renderTile();
+    paintJpeg(1, [1, 2, 3]);
+    const jpeg = screencastImage();
+    if (jpeg === null) throw new Error("expected JPEG cover");
+    paintImage(jpeg);
+    const key = browserPeekFrameKey(peekNode);
+    const cached = getLastBrowserPeekFrame(key)?.src;
+    expect(cached).toBeDefined();
+    await offer(1, "video");
+    emitLogicalViewport(9, 360, 640, 2);
+    const video = attachTrack(0);
+    markDecodedSize(video, 720, 1280);
+    decodeFrame(video);
+    emitLogicalViewport(10, 360, 640, 2);
+    act(() => {
+      vi.advanceTimersByTime(10000);
+    });
+    fireEvent.timeUpdate(video);
+    expect(video.className).toContain("opacity-0");
+    act(() => {
+      vi.advanceTimersByTime(5000);
+    });
+    expect(planeStates(liveStream()).at(-1)).toMatchObject({
+      state: "failed",
+      reason: "frames-stopped",
+    });
+    expect(getLastBrowserPeekFrame(key)?.src).toBe(cached);
+  });
+
+  it("cannot report a retired intrinsic picture live when signaling continues", async () => {
+    renderTile();
+    const stream = liveStream();
+    await offer(1, "video");
+    emitLogicalViewport(9, 360, 640, 2);
+    const video = attachTrack(0);
+    markDecodedSize(video, 720, 1280);
+    act(() => stream.emitContinuityStatus("reconnecting", "held"));
+    fireEvent.loadedData(video);
+    expect(planeStates(stream)).toEqual([]);
+    emitLogicalViewport(10, 360, 640, 2);
+    fireEvent.timeUpdate(video);
+    act(() => stream.emitContinuityStatus("open", "continued"));
+    expect(planeStates(stream)).toEqual([]);
+    decodeFrame(video);
+    expect(planeStates(stream)).toMatchObject([{ state: "live" }]);
+  });
+
+  it.each(["unchanged", "rotated"] as const)(
+    "scopes a pending callback to its matching layout (%s)",
+    async (layout) => {
+      vi.useFakeTimers();
+      const callbacks = installQueuedVideoFrameCallbacks();
+      renderTile();
+      await offer(1, "video");
+      emitLogicalViewport(9, 360, 640, 2);
+      const video = attachTrack(0);
+      markDecodedSize(video, 720, 1280);
+      presentAt(video, callbacks, 7, performance.now());
+      act(() => {
+        vi.advanceTimersByTime(16);
+      });
+      // The callback and the element disagree until resize.
+      const next = callbacks.at(-1);
+      if (!next) throw new Error("expected another frame callback");
+      const rotated = layout === "rotated";
+      const width = rotated ? 1280 : 720;
+      const height = rotated ? 720 : 1280;
+      markDecodedSize(video, 428, 550);
+      act(() =>
+        next.callback(performance.now(), {
+          ...TEST_VIDEO_FRAME_METADATA,
+          width,
+          height,
+          presentedFrames: 8,
+          presentationTime: performance.now(),
+          expectedDisplayTime: performance.now() + 16,
+        }),
+      );
+      expect(video.className).toContain("opacity-0");
+      act(() => {
+        vi.advanceTimersByTime(16);
+      });
+      emitLogicalViewport(10, width / 2, height / 2, 2);
+      markDecodedSize(video, width, height);
+      fireEvent(video, new Event("resize"));
+      if (!rotated) {
+        expect(video.className).toContain("opacity-0");
+        act(() => {
+          vi.advanceTimersByTime(16);
+        });
+        presentAt(video, callbacks, 9, performance.now());
+      }
+      expect(video.className).not.toContain("opacity-0");
+    },
+  );
+
+  it("admits one new landscape decode which arrived before its viewport", async () => {
+    renderTile();
+    await offer(1, "video");
+    emitLogicalViewport(9, 360, 640, 2);
+    const video = attachTrack(0);
+    markDecodedSize(video, 720, 1280);
+    decodeFrame(video);
+    markDecodedSize(video, 1280, 720);
+    decodeFrame(video);
+    expect(video.className).toContain("opacity-0");
+    emitLogicalViewport(10, 640, 360, 2);
+    expect(video.className).not.toContain("opacity-0");
+    expect(video.dataset.viewportWidth).toBe("640");
+    expect(loaderShown()).toBe(false);
+  });
+
+  it("rejects bad presentation geometry despite loadeddata, resize and the idle bound", async () => {
+    vi.useFakeTimers();
+    const callbacks = installQueuedVideoFrameCallbacks();
+    stubCanvasPrototype("data:image/jpeg;base64,INVALID_VIDEO");
+    renderTile();
+    paintJpeg(1, [1, 2, 3]);
+    const jpeg = screencastImage();
+    if (jpeg === null) throw new Error("expected the JPEG fallback");
+    paintImage(jpeg);
+    const key = browserPeekFrameKey(peekNode);
+    const cachedJpeg = getLastBrowserPeekFrame(key)?.src;
+    if (cachedJpeg === undefined) throw new Error("expected the cached JPEG");
+
+    await offer(1, "video");
+    emitLogicalViewport(9, 800, 600, 1);
+    const video = attachTrack(0);
+    openInputChannels(0);
+    markDecodedSize(video, 800, 600);
+    const first = callbacks.find((frame) => frame.source === video.srcObject);
+    if (first === undefined)
+      throw new Error("expected the first video callback");
+    act(() => {
+      first.callback(40, {
+        ...TEST_VIDEO_FRAME_METADATA,
+        width: 428,
+        height: 550,
+      });
+    });
+
+    Object.defineProperty(video, "readyState", {
+      configurable: true,
+      value: video.HAVE_CURRENT_DATA,
+    });
+    act(() => {
+      fireEvent.loadedData(video);
+      fireEvent(video, new Event("resize"));
+      vi.advanceTimersByTime(60_000);
+    });
+
+    expect(
+      planeStates(liveStream()).some((frame) => frame.state === "live"),
+    ).toBe(false);
+    expect(planeStates(liveStream()).at(-1)).toMatchObject({
+      state: "failed",
+      reason: "no-first-frame",
+    });
+    expect(loaderShown()).toBe(true);
+    expect(jpeg.hidden).toBe(false);
+
+    expect(getLastBrowserPeekFrame(key)?.src).toBe(cachedJpeg);
+    expect(getLastBrowserPeekFrame(key)?.src).not.toBe(
+      "data:image/jpeg;base64,INVALID_VIDEO",
+    );
+  });
+
+  it("uses the latest compatible callback when intrinsic size catches up, then stays live while idle", async () => {
+    vi.useFakeTimers();
+    const callbacks = installQueuedVideoFrameCallbacks();
+    renderTile();
+    await offer(1, "video");
+    emitLogicalViewport(9, 800, 600, 1);
+    const video = attachTrack(0);
+    markDecodedSize(video, 428, 550);
+    act(() => {
+      fireEvent.loadedMetadata(video);
+    });
+    const first = callbacks.find((frame) => frame.source === video.srcObject);
+    if (first === undefined)
+      throw new Error("expected the first video callback");
+    act(() => {
+      first.callback(40, {
+        ...TEST_VIDEO_FRAME_METADATA,
+        width: 428,
+        height: 550,
+      });
+    });
+    expect(loaderShown()).toBe(true);
+
+    const newer = callbacks.findLast(
+      (frame) => frame.source === video.srcObject,
+    );
+    if (newer === undefined || newer === first) {
+      throw new Error("expected a callback newer than the rejected frame");
+    }
+    act(() => {
+      newer.callback(80, TEST_VIDEO_FRAME_METADATA);
+    });
+    expect(
+      planeStates(liveStream()).some((frame) => frame.state === "live"),
+    ).toBe(false);
+
+    markDecodedSize(video, 800, 600);
+    Object.defineProperty(video, "readyState", {
+      configurable: true,
+      value: video.HAVE_CURRENT_DATA,
+    });
+    act(() => {
+      fireEvent(video, new Event("resize"));
+    });
+
+    expect(planeStates(liveStream()).at(-1)).toMatchObject({ state: "live" });
+    expect(video.className).not.toContain("opacity-0");
+    expect(loaderShown()).toBe(false);
+    act(() => {
+      vi.advanceTimersByTime(60_000);
+    });
+    expect(video.className).not.toContain("opacity-0");
+    expect(screen.queryByText("Stale")).toBeNull();
+  });
+  it("waits for the first epoch, then accepts one idle padded decode without another frame", async () => {
+    renderTile();
+    emitCaptureMode("video");
+    await sendOffer(1);
+    const video = attachTrack(0);
+    markDecodedSize(video, 1920, 1088);
+    decodeFrame(video);
+    expect(planeStates(liveStream())).toEqual([]);
+    expect(loaderShown()).toBe(true);
+
+    emitLogicalViewport(1, 800, 450, 2.4);
+    expect(planeStates(liveStream()).map((frame) => frame.state)).toEqual([
+      "live",
+    ]);
+    expect(video.className).not.toContain("opacity-0");
+    expect(loaderShown()).toBe(false);
+  });
+
+  it("uses callback dimensions even while the element still reports the previous size", async () => {
+    const callbacks = installQueuedVideoFrameCallbacks();
+    renderTile();
+    await offer(1, "video");
+    emitLogicalViewport(10, 800, 600, 1);
+    const video = attachTrack(0);
+    markDecodedSize(video, 800, 600);
+    presentQueuedVideoFrame(callbacks, video, 40);
+    const next = callbacks.at(-1);
+    if (next === undefined) throw new Error("expected video callback");
+    act(() =>
+      next.callback(50, {
+        ...TEST_VIDEO_FRAME_METADATA,
+        width: 428,
+        height: 550,
+      }),
+    );
+    expect(video.className).toContain("opacity-0");
+    expect(loaderShown()).toBe(true);
+    Object.defineProperty(video, "readyState", {
+      configurable: true,
+      value: video.HAVE_CURRENT_DATA,
+    });
+    fireEvent.loadedData(video);
+    expect(video.className).toContain("opacity-0");
+    fireEvent(video, new Event("resize"));
+    expect(video.className).toContain("opacity-0");
+    presentQueuedVideoFrame(callbacks, video, 60);
+    expect(video.className).not.toContain("opacity-0");
+    expect(loaderShown()).toBe(false);
+  });
+  it.each([
+    { width: 812, height: 1_040 },
+    { width: 428, height: 550 },
+  ])(
+    "keeps the JPEG for $width×$height video at logical 360×640, then accepts the first uniformly rounded DPR frame",
+    async ({ width, height }) => {
+      renderTile();
+      const stream = liveStream();
+      paintJpeg(1, [1, 2, 3]);
+      const jpeg = screencastImage();
+      if (jpeg === null) throw new Error("expected the JPEG cover");
+      paintImage(jpeg);
+
+      await offer(1, "video");
+      emitLogicalViewport(10, 360, 640, 2.25);
+      const video = attachTrack(0);
+      markDecodedSize(video, width, height);
+      act(() => {
+        fireEvent.loadedMetadata(video);
+      });
+      decodeFrame(video);
+
+      expect(planeStates(stream).some((frame) => frame.state === "live")).toBe(
+        false,
+      );
+      expect(jpeg.hidden).toBe(false);
+      expect(loaderShown()).toBe(true);
+
+      // 360×640 at 2.25 DPR rounds to 810×1440; each axis differs by one.
+      markDecodedSize(video, 811, 1_441);
+      act(() => {
+        fireEvent(video, new Event("resize"));
+      });
+      decodeFrame(video);
+
+      expect(planeStates(stream).at(-1)).toMatchObject({ state: "live" });
+      expect(video.dataset.viewportWidth).toBe("360");
+      expect(video.dataset.viewportHeight).toBe("640");
+      expect(jpeg.hidden).toBe(true);
+      expect(paintedPictureVisible()).toBe(true);
+    },
+  );
+
+  it("rejects taps against resized and rotated video until one matching frame arrives", async () => {
+    vi.useFakeTimers();
+    renderTile();
+    paintJpeg(1, [1, 2, 3]);
+    const jpeg = screencastImage();
+    if (jpeg === null) throw new Error("expected the JPEG cover");
+    paintImage(jpeg);
+
+    await offer(1, "video");
+    emitLogicalViewport(9, 360, 640, 2);
+    const video = attachTrack(0);
+    markDecodedSize(video, 720, 1_280);
+    act(() => {
+      fireEvent.loadedMetadata(video);
+    });
+    decodeFrame(video);
+    expect(paintedPictureVisible()).toBe(true);
+
+    const button = armTile();
+    giveSurfaceABox(button);
+    giveSurfaceABox(video);
+    clickTile(button);
+    const priorInputCount = pointerFrames().length;
+    expect(priorInputCount).toBe(2);
+
+    // Intrinsic video geometry changes before a resize event can render.
+    markDecodedSize(video, 2_560, 1_265);
+    clickTile(button);
+    expect(pointerFrames()).toHaveLength(priorInputCount);
+
+    act(() => {
+      fireEvent(video, new Event("resize"));
+    });
+    decodeFrame(video);
+    expect(jpeg.hidden).toBe(false);
+    expect(loaderShown()).toBe(true);
+
+    emitLogicalViewport(10, 640, 360, 2);
+    const beforeRotationFrame = pointerFrames().length;
+    clickTile(button);
+    expect(pointerFrames()).toHaveLength(beforeRotationFrame);
+
+    markDecodedSize(video, 1_280, 720);
+    act(() => {
+      fireEvent(video, new Event("resize"));
+    });
+    decodeFrame(video);
+    expect(video.dataset.viewportWidth).toBe("640");
+    expect(video.dataset.viewportHeight).toBe("360");
+    expect(paintedPictureVisible()).toBe(true);
+
+    clickTile(button);
+    expect(pointerFrames().slice(beforeRotationFrame)).toMatchObject([
+      { type: "down", viewportEpoch: 10 },
+      { type: "up", viewportEpoch: 10 },
+    ]);
+
+    act(() => {
+      vi.advanceTimersByTime(60_000);
+    });
+    expect(paintedPictureVisible()).toBe(true);
+    expect(screen.queryByText("Stale")).toBeNull();
+  });
+
+  it("does not replace a usable JPEG snapshot with video from a mismatched decoded size", async () => {
+    stubCanvasPrototype("data:image/jpeg;base64,MISMATCHED_VIDEO");
+    renderTile();
+    const stream = liveStream();
+    paintJpeg(1, [1, 2, 3]);
+    const jpeg = screencastImage();
+    if (jpeg === null) throw new Error("expected the JPEG cover");
+    paintImage(jpeg);
+    const key = browserPeekFrameKey(peekNode);
+    const usableJpeg = getLastBrowserPeekFrame(key)?.src;
+    if (usableJpeg === undefined) throw new Error("expected the cached JPEG");
+
+    await offer(1, "video");
+    emitLogicalViewport(9, 360, 640, 2);
+    const video = attachTrack(0);
+    markDecodedSize(video, 720, 1_280);
+    act(() => {
+      fireEvent.loadedMetadata(video);
+    });
+    decodeFrame(video);
+    expect(planeStates(stream).at(-1)).toMatchObject({ state: "live" });
+
+    markDecodedSize(video, 2_560, 1_265);
+    act(() => {
+      fireEvent(video, new Event("resize"));
+      peers[0]?.handlers.onFailure("track-ended");
+    });
+
+    expect(screen.queryByTestId("browser-screencast-video")).toBeNull();
+    expect(getLastBrowserPeekFrame(key)?.src).toBe(usableJpeg);
+    expect(getLastBrowserPeekFrame(key)?.src).not.toBe(
+      "data:image/jpeg;base64,MISMATCHED_VIDEO",
+    );
+    expect(jpeg.hidden).toBe(false);
+    expect(loaderShown()).toBe(true);
   });
 
   it("uses loadeddata as first decoded-frame evidence when presentation callbacks are paused", async () => {
@@ -656,7 +1559,12 @@ describe("BrowserPeekTile video plane", () => {
     renderTile();
     const stream = liveStream();
     await offer(1, "video");
+    emitLogicalViewport(9, 360, 640, 2);
     const oldVideo = attachTrack(0);
+    markDecodedSize(oldVideo, 720, 1_280);
+    act(() => {
+      fireEvent.loadedMetadata(oldVideo);
+    });
     const oldSource = oldVideo.srcObject;
     const oldCallback = callbacks.find((queued) => queued.source === oldSource);
     if (oldCallback === undefined) {
@@ -671,7 +1579,12 @@ describe("BrowserPeekTile video plane", () => {
     });
 
     await offer(2, "video");
+    emitLogicalViewport(10, 360, 640, 2);
     const replacementVideo = attachTrack(1);
+    markDecodedSize(replacementVideo, 720, 1_280);
+    act(() => {
+      fireEvent.loadedMetadata(replacementVideo);
+    });
     expect(replacementVideo.srcObject).not.toBe(oldSource);
     expect(planeStates(stream)).toHaveLength(1);
     expect(paintedPictureVisible()).toBe(false);
@@ -682,7 +1595,8 @@ describe("BrowserPeekTile video plane", () => {
     expect(paintedPictureVisible()).toBe(false);
   });
 
-  it("keeps the painted JPEG visible and suppresses input before video paints", async () => {
+  it("aims a click and a wheel at the incoming video epoch using the visible JPEG's geometry during a plane switch", async () => {
+    vi.useFakeTimers();
     renderTile();
     paintJpeg(7, [1, 2, 3]);
     const initialImage = screencastImage();
@@ -694,16 +1608,104 @@ describe("BrowserPeekTile video plane", () => {
     if (image === null) throw new Error("expected the JPEG cover");
     expect(image.hidden).toBe(false);
     expect(loaderShown()).toBe(false);
-
-    emitCaptureMode("video");
     const button = armTile();
     giveSurfaceABox(button);
     giveSurfaceABox(image);
 
-    const frameCountAtHold = pointerFrames().length;
     clickTile(button);
-    expect(pointerFrames().slice(frameCountAtHold)).toEqual([]);
+    wheelTile(button);
+    act(() => {
+      vi.advanceTimersToNextFrame();
+    });
+
+    const centered = { castSequence: null, normalizedX: 0.5, normalizedY: 0.5 };
+    expect(pointerFrames()).toMatchObject([
+      { type: "down", viewportEpoch: 9, ...centered },
+      { type: "up", viewportEpoch: 9, ...centered },
+      { type: "wheel", viewportEpoch: 9, ...centered },
+    ]);
     expect(paintedPictureVisible()).toBe(true);
+    expect(screen.queryByText("Reconnecting")).toBeNull();
+  });
+
+  it("keeps page and toolbar actions ordered through a held mux with open input channels", async () => {
+    renderTile();
+    await offer(1, "video");
+    const video = attachTrack(0);
+    giveSurfaceABox(video);
+    markDecodedSize(video, 800, 600);
+    act(() => {
+      fireEvent.loadedMetadata(video);
+    });
+    decodeFrame(video);
+    const reliable = openInputChannels(0);
+    const stream = liveStream();
+    act(() => {
+      stream.emit(
+        {
+          kind: "navState",
+          hasBinaryPayload: false,
+          url: "http://localhost:3000/b",
+          canGoBack: true,
+          canGoForward: true,
+          loading: false,
+        },
+        null,
+      );
+    });
+    const button = armTile();
+    giveSurfaceABox(button);
+    const back = screen.getByRole("button", { name: "Back" });
+    const ime = screen.getByRole("textbox", { name: "Browser IME input" });
+
+    act(() => {
+      stream.emitContinuityStatus("reconnecting", "held");
+    });
+    expect(button.getAttribute("aria-disabled")).not.toBe("true");
+    expect(ime.getAttribute("aria-disabled")).not.toBe("true");
+    expect(back).toHaveProperty("disabled", false);
+
+    clickTile(button);
+    fireEvent.keyDown(ime, { key: "ArrowLeft", code: "ArrowLeft" });
+    fireEvent.keyUp(ime, { key: "ArrowLeft", code: "ArrowLeft" });
+    fireEvent.click(back);
+    expect(button.getAttribute("aria-disabled")).toBe("true");
+    expect(back).toHaveProperty("disabled", true);
+    act(() => {
+      stream.emitContinuityStatus("open", "continued");
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Forward" }));
+    fireEvent.click(screen.getByRole("button", { name: "Reload" }));
+    const address = screen.getByRole<HTMLInputElement>("textbox", {
+      name: "Browser address",
+    });
+    expect(address.disabled).toBe(false);
+    const url = "https://example.com/next";
+    fireEvent.focus(address);
+    fireEvent.change(address, { target: { value: url } });
+    if (address.form === null) throw new Error("expected the address form");
+    fireEvent.submit(address.form);
+
+    const ordered = (): Array<Record<string, unknown>> =>
+      stream.sentFrames.filter((frame) => typeof frame.seq === "number");
+    const expectedOrder = [
+      { kind: "pointer", type: "down", seq: 0 },
+      { kind: "pointer", type: "up", seq: 1 },
+      { kind: "keyboard", type: "rawKeyDown", code: "ArrowLeft", seq: 2 },
+      { kind: "keyboard", type: "keyUp", code: "ArrowLeft", seq: 3 },
+      { kind: "goBack", seq: 4 },
+      { kind: "goForward", seq: 5 },
+      { kind: "reload", seq: 6 },
+      { kind: "navigate", seq: 7, url },
+    ];
+    expect(ordered()).toMatchObject(expectedOrder);
+    // Both paths share the same sequence space. Reliable input is mirrored
+    // for acknowledgement and navigation stays on the ordered mux.
+    expect(reliable.sends).toEqual(
+      ordered()
+        .slice(0, 4)
+        .map((frame) => JSON.stringify(frame)),
+    );
     expect(screen.queryByText("Reconnecting")).toBeNull();
   });
 
@@ -756,6 +1758,8 @@ describe("BrowserPeekTile video plane", () => {
       );
     });
 
+    expect(pointerFrames()).toEqual([]);
+    decodeFrame(video);
     // Epoch 9 is superseded, so the host refuses it, and the tap still takes
     // control.
     expect(pointerFrames()).toMatchObject([
@@ -802,6 +1806,8 @@ describe("BrowserPeekTile video plane", () => {
       );
     });
     fireEvent.pointerUp(button, { ...touch, buttons: 0 });
+    expect(pointerFrames().slice(frameCount)).toEqual([]);
+    decodeFrame(video);
 
     expect(pointerFrames().slice(frameCount)).toMatchObject([
       { type: "down", viewportEpoch: 9 },
@@ -910,7 +1916,12 @@ describe("BrowserPeekTile video plane", () => {
     vi.useFakeTimers();
     renderTile();
     await offer(1, "video");
+    emitLogicalViewport(9, 360, 640, 2);
     const video = attachTrack(0);
+    markDecodedSize(video, 720, 1_280);
+    act(() => {
+      fireEvent.loadedMetadata(video);
+    });
     decodeFrame(video);
 
     // A healthy static page may not produce another frame callback after its
@@ -922,6 +1933,8 @@ describe("BrowserPeekTile video plane", () => {
     expect(paintedPictureVisible()).toBe(true);
     expect(screen.queryByText("Stale")).toBeNull();
     expect(planeStates(liveStream())).toHaveLength(1);
+    expect(video.dataset.viewportWidth).toBe("360");
+    expect(video.dataset.viewportHeight).toBe("640");
   });
 
   it("stays Live for a static video while host RTT probes continue", async () => {
@@ -1475,6 +2488,39 @@ describe("BrowserPeekTile video plane", () => {
     expect(paintedPictureVisible()).toBe(true);
   });
 
+  it("plays live video in a tab opened while the link was down", async () => {
+    renderTileOpenedWithLinkDown();
+    const stream = liveStream();
+
+    await offer(1, "video");
+    decodeFrame(attachTrack(0));
+
+    expect(
+      stream.sentFrames.filter((frame) => frame.kind === "sdpAnswer"),
+    ).toEqual([expect.objectContaining({ negotiationId: 1 })]);
+    expect(planeStates(stream)).toEqual([
+      expect.objectContaining({ negotiationId: 1, state: "live" }),
+    ]);
+  });
+
+  it("tells the host that video failed in a tab opened while the link was down", async () => {
+    renderTileOpenedWithLinkDown();
+    const stream = liveStream();
+    await offer(1, "video");
+
+    act(() => {
+      peers[0]?.handlers.onFailure("connection-failed");
+    });
+
+    expect(planeStates(stream)).toEqual([
+      expect.objectContaining({
+        negotiationId: 1,
+        state: "failed",
+        reason: "connection-failed",
+      }),
+    ]);
+  });
+
   it("preserves the active peer across held and continued status", async () => {
     renderTile();
     const stream = liveStream();
@@ -1669,7 +2715,8 @@ describe("BrowserPeekTile video plane", () => {
     ).toHaveLength(1);
   });
 
-  it("clears a held reconnect marker on a fresh video frame before continuation", async () => {
+  it("keeps a held reconnect marker through a fresh video frame until continuation", async () => {
+    vi.useFakeTimers();
     const callbacks = installQueuedVideoFrameCallbacks();
     renderTile();
     const stream = liveStream();
@@ -1682,6 +2729,12 @@ describe("BrowserPeekTile video plane", () => {
     presentQueuedVideoCallback(video, firstFrame, 50);
     expect(paintedPictureVisible()).toBe(true);
 
+    // The transport's own five-second mask passes silently before it reports
+    // a held connection, so the marker is due the moment it does.
+    act(() => {
+      vi.advanceTimersByTime(5_000);
+    });
+    expect(screen.queryByText("Reconnecting")).toBeNull();
     act(() => {
       stream.emitContinuityStatus("reconnecting", "held");
     });
@@ -1698,12 +2751,13 @@ describe("BrowserPeekTile video plane", () => {
       picture: paintedPictureVisible(),
       stale: screen.queryByText("Stale") !== null,
       reconnecting: screen.queryByText("Reconnecting") !== null,
-    }).toEqual({ picture: true, stale: false, reconnecting: false });
+    }).toEqual({ picture: true, stale: false, reconnecting: true });
 
     act(() => {
       stream.emitContinuityStatus("open", "continued");
     });
     expect(paintedPictureVisible()).toBe(true);
+    expect(screen.queryByText("Reconnecting")).toBeNull();
 
     act(() => {
       peers[0].handlers.onFailure("track-ended");
@@ -1711,7 +2765,8 @@ describe("BrowserPeekTile video plane", () => {
     expect(screen.queryByText("Reconnecting")).toBeNull();
   });
 
-  it("clears a held reconnect marker when a fresh JPEG finishes loading", () => {
+  it("keeps a held reconnect marker through a fresh JPEG until continuation", () => {
+    vi.useFakeTimers();
     renderTile();
     const stream = liveStream();
     paintJpeg(1, [1, 2, 3]);
@@ -1720,6 +2775,10 @@ describe("BrowserPeekTile video plane", () => {
     markImageComplete(initialImage);
     fireEvent.load(initialImage);
 
+    act(() => {
+      vi.advanceTimersByTime(5_000);
+    });
+    expect(screen.queryByText("Reconnecting")).toBeNull();
     act(() => {
       stream.emitContinuityStatus("reconnecting", "held");
     });
@@ -1736,7 +2795,12 @@ describe("BrowserPeekTile video plane", () => {
       picture: paintedPictureVisible(),
       stale: screen.queryByText("Stale") !== null,
       reconnecting: screen.queryByText("Reconnecting") !== null,
-    }).toEqual({ picture: true, stale: false, reconnecting: false });
+    }).toEqual({ picture: true, stale: false, reconnecting: true });
+
+    act(() => {
+      stream.emitContinuityStatus("open", "continued");
+    });
+    expect(screen.queryByText("Reconnecting")).toBeNull();
   });
 
   it.each(["failed", "complete"] as const)(
@@ -1797,41 +2861,16 @@ describe("BrowserPeekTile video plane", () => {
       jpegFrame(2, [1, 2, 3]);
       expect(image.hidden).toBe(true);
       clickTile(button);
-      expect(pointerFrames().map(pointerAim)).toEqual(UNAIMED_CLICK);
+      expect(pointerFrames()).toEqual([]);
       await Promise.resolve();
     });
 
     expect(image.hidden).toBe(false);
     clickTile(button);
     expect(pointerFrames().map(pointerAim)).toEqual([
-      ...UNAIMED_CLICK,
       ["down", 2, null],
       ["up", 2, null],
     ]);
-  });
-
-  it("clears a held reconnect marker when the next JPEG matches the decoded still", async () => {
-    renderTile();
-    const stream = liveStream();
-    paintJpeg(1, [1, 2, 3]);
-    const image = screencastImage();
-    if (image === null) throw new Error("expected the initial JPEG");
-    markImageComplete(image);
-    fireEvent.load(image);
-
-    act(() => {
-      stream.emitContinuityStatus("reconnecting", "held");
-    });
-    fireEvent.load(image);
-    expect(screen.queryByText("Stale")).toBeNull();
-    expect(screen.getByText("Reconnecting")).toBeTruthy();
-
-    await act(async () => {
-      jpegFrame(2, [1, 2, 3]);
-      await Promise.resolve();
-    });
-    expect(paintedPictureVisible()).toBe(true);
-    expect(screen.queryByText("Reconnecting")).toBeNull();
   });
 
   it("keeps the last JPEG visible without a loader during a live video fallback", async () => {
@@ -1896,7 +2935,7 @@ describe("BrowserPeekTile video plane", () => {
     });
     expect(screen.getByText("Reconnecting")).toBeTruthy();
     emitRttProbe(2);
-    expect(screen.getByText("Reconnecting")).toBeTruthy();
+    expect(screen.queryByText("Reconnecting")).toBeNull();
 
     const decoded = callbacks.findLast(
       (queued) => queued.source === video.srcObject,
@@ -1918,7 +2957,7 @@ describe("BrowserPeekTile video plane", () => {
       liveStream().emitContinuityStatus("open", "continued");
     });
 
-    expect(screen.getByText("Reconnecting")).toBeTruthy();
+    expect(screen.queryByText("Reconnecting")).toBeNull();
     expect(screen.queryByText("Live")).toBeNull();
     expect(screencastImage()?.hidden).toBe(false);
 
@@ -2076,6 +3115,968 @@ describe("BrowserPeekTile video plane", () => {
       ["up", 37, null],
     ]);
   });
+
+  describe("input routing", () => {
+    // What a person can do. "all": page input and the toolbar. "nav": the
+    // toolbar only, since navigation needs no picture coordinates. "none".
+    // Columns: open mux with both channels, open mux without them, held mux
+    // with both channels, held mux without them.
+    const TABLE = [
+      ["decoded video", "none", "all", "all", "none", "none"],
+      ["decoded video", "hover pre-arm", "all", "all", "all", "none"],
+      ["decoded video", "engaged", "all", "all", "all", "none"],
+      ["valid cover", "none", "all", "all", "none", "none"],
+      ["valid cover", "hover pre-arm", "all", "all", "all", "none"],
+      ["valid cover", "engaged", "all", "all", "all", "none"],
+      ["same-epoch pushState", "none", "all", "all", "none", "none"],
+      ["same-epoch pushState", "hover pre-arm", "all", "all", "all", "none"],
+      ["same-epoch pushState", "engaged", "all", "all", "all", "none"],
+      ["stale cover", "none", "nav", "nav", "none", "none"],
+      ["stale cover", "hover pre-arm", "nav", "nav", "nav", "none"],
+      ["stale cover", "engaged", "nav", "nav", "nav", "none"],
+      ["fallback before JPEG paint", "none", "nav", "nav", "none", "none"],
+      [
+        "fallback before JPEG paint",
+        "hover pre-arm",
+        "nav",
+        "nav",
+        "none",
+        "none",
+      ],
+      ["fallback before JPEG paint", "engaged", "nav", "nav", "none", "none"],
+    ] as const;
+    type Picture = (typeof TABLE)[number][0];
+    const ROWS = TABLE.flatMap(
+      ([picture, grant, openBoth, openMissing, heldBoth, heldMissing]) => [
+        { picture, grant, mux: "open", channels: "open", outcome: openBoth },
+        {
+          picture,
+          grant,
+          mux: "open",
+          channels: "missing",
+          outcome: openMissing,
+        },
+        { picture, grant, mux: "held", channels: "open", outcome: heldBoth },
+        {
+          picture,
+          grant,
+          mux: "held",
+          channels: "missing",
+          outcome: heldMissing,
+        },
+      ],
+    );
+
+    function emitNav(url: string, loading: boolean): void {
+      act(() => {
+        liveStream().emit(
+          {
+            kind: "navState",
+            hasBinaryPayload: false,
+            url,
+            canGoBack: true,
+            canGoForward: false,
+            loading,
+          },
+          null,
+        );
+      });
+    }
+
+    function decodeCurrentVideo(): void {
+      const video = attachTrack(0);
+      giveSurfaceABox(video);
+      markDecodedSize(video, 800, 600);
+      act(() => {
+        fireEvent.loadedMetadata(video);
+      });
+      decodeFrame(video);
+    }
+
+    /** A video-mode session showing `picture`, with the surface boxed to 800x600. */
+    async function mountSession(picture: Picture): Promise<HTMLElement> {
+      renderTile();
+      if (picture !== "valid cover" && picture !== "stale cover") {
+        await offer(1, "video");
+        decodeCurrentVideo();
+      } else {
+        paintJpeg(7, [1, 2, 3]);
+        const cover = screencastImage();
+        if (cover === null) throw new Error("expected the JPEG cover");
+        paintImage(cover);
+        await offer(1, "video");
+        giveSurfaceABox(cover);
+      }
+      emitNav("http://localhost:3000/a", false);
+      const button = screen.getByRole("button", {
+        name: "Browser screencast controls",
+      });
+      giveSurfaceABox(button);
+      return button;
+    }
+
+    /** The page navigates, and the host publishes the next document's epoch. */
+    function navigateToEpoch10(): void {
+      emitNav("http://localhost:3000/b", true);
+      emitNav("http://localhost:3000/b", false);
+      act(() => {
+        liveStream().emit(
+          { kind: "viewportEpoch", hasBinaryPayload: false, epoch: 10 },
+          null,
+        );
+      });
+    }
+
+    function grantClaim(kind: "preArm" | "arm"): void {
+      const armEpoch = liveStream().sentFrames.findLast(
+        (frame) => frame.kind === kind,
+      )?.armEpoch;
+      if (typeof armEpoch !== "number")
+        throw new Error("expected a control request");
+      act(() => {
+        liveStream().emit(
+          { kind: "armed", hasBinaryPayload: false, armEpoch },
+          null,
+        );
+      });
+    }
+
+    /** What happens to the picture after the grant and the hold. */
+    function disturb(picture: Picture): void {
+      if (picture === "stale cover") navigateToEpoch10();
+      else if (picture === "same-epoch pushState")
+        emitNav("http://localhost:3000/a#section", false);
+      else if (picture === "fallback before JPEG paint")
+        emitCaptureMode("jpeg");
+    }
+
+    /** The first picture that can be verified against the new target. */
+    function presentNewPicture(picture: Picture): {
+      readonly castSequence: number | null;
+      readonly viewportEpoch: number | null;
+    } {
+      if (picture === "stale cover") {
+        decodeCurrentVideo();
+        return { castSequence: null, viewportEpoch: 10 };
+      }
+      const image = screencastImage();
+      if (image === null) throw new Error("expected the fallback JPEG");
+      giveSurfaceABox(image);
+      paintImage(image);
+      return { castSequence: 8, viewportEpoch: null };
+    }
+
+    function holdMux(): void {
+      act(() => {
+        liveStream().emitContinuityStatus("reconnecting", "held");
+      });
+    }
+
+    function advance(ms: number): void {
+      act(() => {
+        vi.advanceTimersByTime(ms);
+      });
+    }
+
+    function goBackFrames(): Array<Record<string, unknown>> {
+      return liveStream().sentFrames.filter((frame) => frame.kind === "goBack");
+    }
+
+    function checkMarkerTiming({
+      mux,
+      picture,
+      outcome,
+    }: (typeof ROWS)[number]): void {
+      // Neither a fresh probe nor an acknowledged JPEG restores a click
+      // target until the replacement image is displayed.
+      const marker = (): HTMLElement | null =>
+        screen.queryByText("Reconnecting");
+      advance(2_000);
+      if (mux === "open") emitRttProbe(1);
+      if (picture === "fallback before JPEG paint") {
+        act(() => jpegFrame(8, [4, 5, 6]));
+        expect(liveStream().sentFrames).toContainEqual(
+          expect.objectContaining({ kind: "ack", sequence: 8 }),
+        );
+      }
+      advance(2_999);
+      if (outcome !== "none") expect(marker()).toBeNull();
+      advance(1);
+      expect(marker() !== null).toBe(outcome !== "all");
+      advance(5_000);
+      if (mux === "open") emitRttProbe(2);
+      expect(marker() !== null).toBe(outcome !== "all");
+    }
+
+    it.each(ROWS)(
+      "$picture, grant $grant, mux $mux, channels $channels: $outcome",
+      async (row) => {
+        const { picture, grant, mux, channels, outcome } = row;
+        vi.useFakeTimers();
+        const page = outcome === "all";
+        const nav = outcome !== "none";
+        const button = await mountSession(picture);
+        const peer = channels === "open" ? openInputChannelPair(0) : null;
+        let granted = grant !== "none";
+        if (grant === "hover pre-arm") {
+          fireEvent.pointerEnter(button);
+          grantClaim("preArm");
+        }
+        if (grant === "engaged") armTile();
+        if (mux === "held") {
+          holdMux();
+          // Time already spent on a held mux with a working peer is not loss
+          // of the page, so it never counts toward the marker.
+          advance(3_000);
+        }
+        disturb(picture);
+        const asksForGrant = (): boolean =>
+          liveStream().sentFrames.some((frame) => frame.kind === "arm");
+        // The grant arrives after the first action that asked for it.
+        const answerAsk = (): void => {
+          if (granted || !asksForGrant()) return;
+          grantClaim("arm");
+          granted = true;
+        };
+
+        const ime = screen.getByRole("textbox", { name: "Browser IME input" });
+        const back = screen.getByRole("button", { name: "Back" });
+        expect(button.getAttribute("aria-disabled") === "true").toBe(!page);
+        expect(ime.getAttribute("aria-disabled") === "true").toBe(!page);
+        expect(back).toHaveProperty("disabled", !nav);
+
+        clickTile(button);
+        if (!page) wheelTile(button);
+        if (!page && !granted) expect(asksForGrant()).toBe(false);
+        answerAsk();
+        if (peer !== null)
+          expect(peer.reliable.sends).toEqual(
+            pointerFrames().map((frame) => JSON.stringify(frame)),
+          );
+        const target = {
+          viewportEpoch: 9,
+          castSequence: null,
+          normalizedX: 0.5,
+          normalizedY: 0.5,
+        };
+        expect(pointerFrames()).toMatchObject(
+          page
+            ? [
+                { type: "down", ...target },
+                { type: "up", ...target },
+              ]
+            : [],
+        );
+
+        checkMarkerTiming(row);
+
+        // A mux-only action ends the channels' lead until the mux catches up,
+        // so on a held mux it comes last.
+        const pressBack = (): void => {
+          fireEvent.click(back);
+          answerAsk();
+          expect(goBackFrames()).toMatchObject(nav ? [{ kind: "goBack" }] : []);
+          if (!nav && !granted) expect(asksForGrant()).toBe(false);
+        };
+        if (mux === "open") pressBack();
+
+        if (!page && nav) {
+          const presented = presentNewPicture(picture);
+          expect(button.getAttribute("aria-disabled")).not.toBe("true");
+          expect(screen.queryByText("Reconnecting")).toBeNull();
+          clickTile(button);
+          answerAsk();
+          expect(pointerFrames()).toMatchObject([
+            {
+              type: "down",
+              ...presented,
+              normalizedX: 0.5,
+              normalizedY: 0.5,
+            },
+            { type: "up", ...presented },
+          ]);
+        }
+        if (mux === "held") pressBack();
+      },
+    );
+
+    it.each([
+      { order: "Back before the hold", recovery: "a covering ack" },
+      { order: "Back before the hold", recovery: "a live mux" },
+      { order: "Back during the hold", recovery: "a covering ack" },
+      { order: "Back during the hold", recovery: "a live mux" },
+    ])(
+      "$order stops page input behind it and times the marker from the demotion, then $recovery restores it",
+      async ({ order, recovery }) => {
+        vi.useFakeTimers();
+        const button = await mountSession("decoded video");
+        const { reliable } = openInputChannelPair(0);
+        armTile();
+        const back = screen.getByRole("button", { name: "Back" });
+        if (order === "Back before the hold") {
+          fireEvent.click(back);
+          holdMux();
+        } else {
+          holdMux();
+          advance(3_000);
+          fireEvent.click(back);
+        }
+        const sent = goBackFrames().at(0);
+        if (typeof sent?.seq !== "number" || typeof sent.armEpoch !== "number")
+          throw new Error("expected a sequenced Back");
+        const { armEpoch, seq } = sent;
+        expect(goBackFrames()).toHaveLength(1);
+
+        expect(button.getAttribute("aria-disabled")).toBe("true");
+        clickTile(button);
+        expect(pointerFrames()).toEqual([]);
+        advance(4_999);
+        expect(screen.queryByText("Reconnecting")).toBeNull();
+        advance(1);
+        expect(screen.getByText("Reconnecting")).toBeTruthy();
+
+        act(() => {
+          if (recovery === "a covering ack") {
+            liveStream().emit(
+              {
+                kind: "inputAck",
+                hasBinaryPayload: false,
+                armEpoch,
+                lastSeq: seq,
+              },
+              null,
+            );
+          } else {
+            liveStream().emitContinuityStatus("open", "continued");
+          }
+        });
+
+        expect(screen.queryByText("Reconnecting")).toBeNull();
+        expect(button.getAttribute("aria-disabled")).not.toBe("true");
+        const beforeClick = reliable.sends.length;
+        clickTile(button);
+        expect(pointerFrames()).toMatchObject([
+          { type: "down", viewportEpoch: 9, castSequence: null },
+          { type: "up", viewportEpoch: 9, castSequence: null },
+        ]);
+        // A continuation opens the mux but cannot lift its ordering barrier.
+        expect(reliable.sends.slice(beforeClick)).toEqual(
+          recovery === "a covering ack"
+            ? pointerFrames().map((frame) => JSON.stringify(frame))
+            : [],
+        );
+      },
+    );
+
+    it("counts only the part of a transport mask without working channels", async () => {
+      vi.useFakeTimers();
+      await mountSession("valid cover");
+      const { reliable } = openInputChannelPair(0);
+      armTile();
+      advance(3_000);
+      reliable.setOpen(false);
+      advance(2_000);
+      holdMux();
+      advance(2_999);
+      expect(screen.queryByText("Reconnecting")).toBeNull();
+      advance(1);
+      expect(screen.getByText("Reconnecting")).toBeTruthy();
+    });
+
+    it("counts five seconds from each loss of control while signalling is held, and starts again after the channels return", async () => {
+      vi.useFakeTimers();
+      await mountSession("decoded video");
+      const { lossy } = openInputChannelPair(0);
+      armTile();
+      holdMux();
+      const marker = (): HTMLElement | null =>
+        screen.queryByText("Reconnecting");
+
+      // Working channels are control: a held mux alone shows nothing.
+      advance(5_000);
+      expect(marker()).toBeNull();
+
+      lossy.setOpen(false);
+      expect(marker()).toBeNull();
+      advance(4_999);
+      expect(marker()).toBeNull();
+      advance(1);
+      expect(marker()).not.toBeNull();
+
+      lossy.setOpen(true);
+      expect(marker()).toBeNull();
+
+      // Two short losses in the same hold never add up to one.
+      lossy.setOpen(false);
+      advance(3_000);
+      lossy.setOpen(true);
+      lossy.setOpen(false);
+      advance(3_000);
+      expect(marker()).toBeNull();
+      advance(2_000);
+      expect(marker()).not.toBeNull();
+    });
+  });
+
+  describe("the host's mark of each page's first picture", () => {
+    function emitVideoMark(epoch: number, rtpTimestamp: number | null): void {
+      act(() => {
+        liveStream().emit(
+          {
+            kind: "videoMark",
+            hasBinaryPayload: false,
+            epoch,
+            negotiationId: 1,
+            rtpTimestamp,
+          },
+          null,
+        );
+      });
+    }
+
+    function marksAskedFor(): Array<Record<string, unknown>> {
+      return liveStream().sentFrames.filter(
+        (frame) => frame.kind === "videoMarkNeeded",
+      );
+    }
+
+    /** A picture the element draws now; `undefined` where it has no timestamp. */
+    function draw(
+      video: HTMLVideoElement,
+      callbacks: readonly QueuedVideoFrame[],
+      presentedFrames: number,
+      rtpTimestamp: number | undefined,
+    ): void {
+      act(() => {
+        vi.advanceTimersByTime(16);
+      });
+      presentWith(video, callbacks, {
+        presentedFrames,
+        presentationTime: performance.now(),
+        ...(rtpTimestamp === undefined ? {} : { rtpTimestamp }),
+      });
+    }
+
+    /** The video element at epoch 9, its stream attached and nothing decoded. */
+    async function attachedAtEpochNine(): Promise<{
+      readonly video: HTMLVideoElement;
+      readonly callbacks: readonly QueuedVideoFrame[];
+    }> {
+      vi.useFakeTimers();
+      const callbacks = installQueuedVideoFrameCallbacks();
+      renderTile();
+      await offer(1, "video");
+      emitLogicalViewport(9, 360, 640, 2);
+      const video = attachTrack(0);
+      markDecodedSize(video, 720, 1280);
+      return { video, callbacks };
+    }
+
+    /** Epoch 9's named picture, number 1, on screen and input armed. */
+    async function showingPage(): Promise<{
+      readonly video: HTMLVideoElement;
+      readonly callbacks: readonly QueuedVideoFrame[];
+      readonly button: HTMLElement;
+    }> {
+      const { video, callbacks } = await attachedAtEpochNine();
+      emitVideoMark(9, 1_000);
+      draw(video, callbacks, 1, 1_000);
+      expect(loaderShown()).toBe(false);
+      const button = armTile();
+      giveSurfaceABox(button);
+      giveSurfaceABox(video);
+      return { video, callbacks, button };
+    }
+
+    function expectTapAt(button: HTMLElement, viewportEpoch: number): void {
+      clickTile(button);
+      expect(pointerFrames()).toMatchObject([
+        { type: "down", viewportEpoch },
+        { type: "up", viewportEpoch },
+      ]);
+    }
+
+    it("keeps an old picture covered after the epoch, however high its counters, until the named one", async () => {
+      const { video, callbacks, button } = await showingPage();
+      emitLogicalViewport(10, 360, 640, 2);
+
+      draw(video, callbacks, 50, 1_500);
+      expect(loaderShown()).toBe(true);
+      emitVideoMark(10, 2_000);
+      draw(video, callbacks, 51, 1_999);
+      expect(loaderShown()).toBe(true);
+      clickTile(button);
+      expect(pointerFrames()).toEqual([]);
+
+      draw(video, callbacks, 52, 2_000);
+      expect(loaderShown()).toBe(false);
+      expectTapAt(button, 10);
+    });
+
+    it("takes the named picture already on screen when its mark arrives", async () => {
+      const { video, callbacks, button } = await showingPage();
+      emitLogicalViewport(10, 360, 640, 2);
+      draw(video, callbacks, 2, 2_000);
+      expect(loaderShown()).toBe(true);
+
+      emitVideoMark(10, 2_000);
+
+      expect(loaderShown()).toBe(false);
+      expectTapAt(button, 10);
+    });
+
+    it("takes the named picture drawn before its epoch, over the page it replaces", async () => {
+      const { video, callbacks, button } = await showingPage();
+      emitVideoMark(10, 2_000);
+      draw(video, callbacks, 2, 2_000);
+
+      emitLogicalViewport(10, 360, 640, 2);
+
+      expect(loaderShown()).toBe(false);
+      expectTapAt(button, 10);
+    });
+
+    it("takes the named picture drawn before its epoch, under a cover", async () => {
+      const { video, callbacks, button } = await showingPage();
+      emitLogicalViewport(10, 360, 640, 2);
+      emitVideoMark(11, 3_000);
+      draw(video, callbacks, 2, 3_000);
+      expect(loaderShown()).toBe(true);
+
+      emitLogicalViewport(11, 360, 640, 2);
+
+      expect(loaderShown()).toBe(false);
+      expectTapAt(button, 11);
+    });
+
+    it("stays open for later pictures of an epoch once the named one was shown", async () => {
+      const { video, callbacks, button } = await showingPage();
+      emitLogicalViewport(10, 360, 640, 2);
+      emitVideoMark(10, 2_000);
+      draw(video, callbacks, 2, 2_000);
+
+      // Answered again, naming a newer picture than the next one on screen.
+      emitVideoMark(10, 9_000);
+      draw(video, callbacks, 3, 2_500);
+
+      expect(loaderShown()).toBe(false);
+      expectTapAt(button, 10);
+    });
+
+    it.each(["before", "after"] as const)(
+      "goes by the counters on a mark without a timestamp that arrives %s the picture",
+      async (order) => {
+        const { video, callbacks, button } = await showingPage();
+        emitLogicalViewport(10, 360, 640, 2);
+
+        if (order === "before") emitVideoMark(10, null);
+        draw(video, callbacks, 2, 50);
+        if (order === "after") emitVideoMark(10, null);
+
+        expect(loaderShown()).toBe(false);
+        expectTapAt(button, 10);
+      },
+    );
+
+    it("goes by the counters on an engine that gives pictures no timestamp", async () => {
+      const { video, callbacks } = await attachedAtEpochNine();
+
+      draw(video, callbacks, 1, undefined);
+      expect(loaderShown()).toBe(false);
+      emitLogicalViewport(10, 360, 640, 2);
+      expect(loaderShown()).toBe(true);
+      draw(video, callbacks, 2, undefined);
+
+      expect(loaderShown()).toBe(false);
+    });
+
+    it("leaves an open page uncovered over one picture without a timestamp", async () => {
+      const { video, callbacks } = await showingPage();
+
+      draw(video, callbacks, 2, undefined);
+
+      expect(loaderShown()).toBe(false);
+      expect(video.className).not.toContain("opacity-0");
+    });
+
+    it("does not open a page on one picture without a timestamp", async () => {
+      const { video, callbacks, button } = await showingPage();
+      emitLogicalViewport(10, 360, 640, 2);
+      emitVideoMark(10, 2_000);
+
+      draw(video, callbacks, 9, undefined);
+      expect(loaderShown()).toBe(true);
+      clickTile(button);
+      expect(pointerFrames()).toEqual([]);
+
+      draw(video, callbacks, 10, 2_000);
+      expect(loaderShown()).toBe(false);
+    });
+
+    it("reports the first picture a hidden document decodes, and covers an old one once visible", async () => {
+      const { video, callbacks } = await attachedAtEpochNine();
+      emitVideoMark(9, 2_000);
+      setVisibility("hidden");
+
+      act(() => {
+        fireEvent.loadedData(video);
+      });
+      expect(planeStates(liveStream()).at(-1)).toMatchObject({ state: "live" });
+      expect(video.className).not.toContain("opacity-0");
+
+      setVisibility("visible");
+      draw(video, callbacks, 1, 1_000);
+      expect(loaderShown()).toBe(true);
+      draw(video, callbacks, 2, 2_000);
+      expect(loaderShown()).toBe(false);
+    });
+
+    it("asks for the mark on becoming visible, and only while covered", async () => {
+      const { video, callbacks } = await showingPage();
+      setVisibility("hidden");
+      setVisibility("visible");
+      expect(marksAskedFor()).toEqual([]);
+
+      emitLogicalViewport(10, 360, 640, 2);
+      setVisibility("hidden");
+      expect(marksAskedFor()).toEqual([]);
+      setVisibility("visible");
+
+      expect(marksAskedFor()).toEqual([
+        {
+          kind: "videoMarkNeeded",
+          hasBinaryPayload: false,
+          epoch: 10,
+          negotiationId: 1,
+        },
+      ]);
+      emitVideoMark(10, 2_000);
+      draw(video, callbacks, 2, 2_000);
+      setVisibility("visible");
+      expect(marksAskedFor()).toHaveLength(1);
+    });
+
+    it("asks for the mark when held signaling continues, and only while covered", async () => {
+      await showingPage();
+      const interrupt = (): void => {
+        act(() => {
+          liveStream().emitContinuityStatus("reconnecting", "held");
+          liveStream().emitContinuityStatus("open", "continued");
+        });
+      };
+      interrupt();
+      expect(marksAskedFor()).toEqual([]);
+      emitLogicalViewport(10, 360, 640, 2);
+
+      interrupt();
+
+      expect(marksAskedFor()).toMatchObject([{ epoch: 10, negotiationId: 1 }]);
+    });
+
+    it("counts on an engine without picture callbacks, and asks for no mark", async () => {
+      renderTile();
+      await offer(1, "video");
+      emitLogicalViewport(9, 360, 640, 2);
+      const video = attachTrack(0);
+      markDecodedSize(video, 720, 1280);
+      decodeFrame(video);
+      expect(loaderShown()).toBe(false);
+
+      emitLogicalViewport(10, 360, 640, 2);
+      expect(loaderShown()).toBe(true);
+      setVisibility("hidden");
+      setVisibility("visible");
+      act(() => {
+        liveStream().emitContinuityStatus("reconnecting", "held");
+        liveStream().emitContinuityStatus("open", "continued");
+      });
+      expect(marksAskedFor()).toEqual([]);
+      decodeFrame(video);
+
+      expect(loaderShown()).toBe(false);
+    });
+
+    it("forgets a mark with the transport, though the epoch and round numbers return", async () => {
+      const { callbacks } = await showingPage();
+      emitVideoMark(10, 2_000);
+      act(() => {
+        liveStream().emitStatus("reconnecting");
+      });
+      act(() => {
+        liveStream().emitStatus("open");
+      });
+      emitCaptureMode("video");
+      emitLogicalViewport(10, 360, 640, 2);
+      await sendOffer(1);
+      const video = attachTrack(1);
+      markDecodedSize(video, 720, 1280);
+
+      // Past the old transport's mark, which says nothing of this one's clock.
+      draw(video, callbacks, 1, 5_000);
+      expect(video.className).toContain("opacity-0");
+
+      emitVideoMark(10, 6_000);
+      draw(video, callbacks, 2, 6_000);
+      expect(video.className).not.toContain("opacity-0");
+    });
+
+    it("asks a host below 2.12 for no mark", async () => {
+      serveWithoutPageMarks();
+      const { video, callbacks } = await attachedAtEpochNine();
+      draw(video, callbacks, 1, 1_000);
+      emitLogicalViewport(10, 360, 640, 2);
+      expect(loaderShown()).toBe(true);
+
+      setVisibility("hidden");
+      setVisibility("visible");
+      act(() => {
+        liveStream().emitContinuityStatus("reconnecting", "held");
+        liveStream().emitContinuityStatus("open", "continued");
+      });
+
+      expect(marksAskedFor()).toEqual([]);
+    });
+
+    describe("when the mark does not help", () => {
+      /** Epoch 9's first picture on screen, on a host that sent no mark. */
+      async function showingUnnamedPicture(): Promise<{
+        readonly video: HTMLVideoElement;
+        readonly callbacks: readonly QueuedVideoFrame[];
+        readonly button: HTMLElement;
+      }> {
+        const { video, callbacks } = await attachedAtEpochNine();
+        draw(video, callbacks, 1, 1_000);
+        const button = armTile();
+        giveSurfaceABox(button);
+        giveSurfaceABox(video);
+        return { video, callbacks, button };
+      }
+
+      function pass(ms: number): void {
+        act(() => {
+          vi.advanceTimersByTime(ms);
+        });
+      }
+
+      /** Covered until `ms` from now, and open from then on. */
+      function expectOpensAfter(ms: number): void {
+        pass(ms - 1);
+        expect(loaderShown()).toBe(true);
+        pass(1);
+        expect(loaderShown()).toBe(false);
+      }
+
+      it("opens the first page of a host that sends no mark", async () => {
+        const { button } = await showingUnnamedPicture();
+
+        expectOpensAfter(MARK_SILENCE_MS);
+
+        expectTapAt(button, 9);
+      });
+
+      it("opens a still page on the one new picture it has", async () => {
+        const { video, callbacks, button } = await showingPage();
+        emitLogicalViewport(10, 360, 640, 2);
+        const announcedAt = performance.now();
+        draw(video, callbacks, 2, 2_000);
+
+        expectOpensAfter(MARK_SILENCE_MS - (performance.now() - announcedAt));
+
+        expectTapAt(button, 10);
+      });
+
+      it("keeps a picture from before the epoch covered, until the next one", async () => {
+        const { video, callbacks, button } = await showingPage();
+        emitLogicalViewport(10, 360, 640, 2);
+
+        pass(MARK_SILENCE_MS);
+        expect(loaderShown()).toBe(true);
+        clickTile(button);
+        expect(pointerFrames()).toEqual([]);
+
+        draw(video, callbacks, 2, 2_000);
+        expect(loaderShown()).toBe(false);
+        expectTapAt(button, 10);
+      });
+
+      it("gives a mark no picture reaches the longer limit", async () => {
+        const { video, callbacks, button } = await showingPage();
+        emitLogicalViewport(10, 360, 640, 2);
+        const announcedAt = performance.now();
+        emitVideoMark(10, 9_000);
+        draw(video, callbacks, 2, 2_000);
+
+        expectOpensAfter(MARK_COVER_MS - (performance.now() - announcedAt));
+
+        expectTapAt(button, 10);
+      });
+
+      it("waits past the shorter limit for the picture of a mark that came", async () => {
+        const { video, callbacks, button } = await showingPage();
+        emitLogicalViewport(10, 360, 640, 2);
+        draw(video, callbacks, 2, 1_500);
+        pass(MARK_SILENCE_MS / 2);
+        emitVideoMark(10, 2_000);
+
+        pass(MARK_SILENCE_MS / 2 + 400);
+        expect(loaderShown()).toBe(true);
+        clickTile(button);
+        expect(pointerFrames()).toEqual([]);
+
+        draw(video, callbacks, 3, 2_000);
+        expect(loaderShown()).toBe(false);
+        expectTapAt(button, 10);
+      });
+
+      it("runs one limit through a series of epochs", async () => {
+        const { video, callbacks, button } = await showingPage();
+        const announcedAt = performance.now();
+        for (const epoch of [10, 11, 12, 13]) {
+          emitLogicalViewport(epoch, 360, 640, 2);
+          if (epoch < 13) pass(MARK_SILENCE_MS / 4);
+        }
+        draw(video, callbacks, 2, 2_000);
+
+        expectOpensAfter(MARK_SILENCE_MS - (performance.now() - announcedAt));
+
+        expectTapAt(button, 13);
+      });
+
+      it("waits no second time in a round without any mark", async () => {
+        const { video, callbacks, button } = await showingUnnamedPicture();
+        pass(MARK_SILENCE_MS);
+        expect(loaderShown()).toBe(false);
+
+        emitLogicalViewport(10, 360, 640, 2);
+        expect(loaderShown()).toBe(true);
+        draw(video, callbacks, 2, 2_000);
+
+        expect(loaderShown()).toBe(false);
+        expectTapAt(button, 10);
+      });
+
+      it.each([
+        { answer: "a mark", rtpTimestamp: 1_000 },
+        { answer: "a mark without a timestamp", rtpTimestamp: null },
+      ])(
+        "waits for the next epoch's mark once the host sent $answer after all",
+        async ({ rtpTimestamp }) => {
+          const { video, callbacks } = await showingUnnamedPicture();
+          pass(MARK_SILENCE_MS);
+          emitVideoMark(9, rtpTimestamp);
+
+          emitLogicalViewport(10, 360, 640, 2);
+          draw(video, callbacks, 2, 1_500);
+          expect(loaderShown()).toBe(true);
+          emitVideoMark(10, 2_000);
+          expect(loaderShown()).toBe(true);
+          draw(video, callbacks, 3, 2_000);
+
+          expect(loaderShown()).toBe(false);
+        },
+      );
+
+      it("stays open when the mark it gave up on arrives", async () => {
+        const { video, callbacks, button } = await showingUnnamedPicture();
+        pass(MARK_SILENCE_MS);
+
+        emitVideoMark(9, 9_000);
+        expect(loaderShown()).toBe(false);
+        draw(video, callbacks, 2, 1_500);
+
+        expect(loaderShown()).toBe(false);
+        expectTapAt(button, 9);
+      });
+
+      it("keeps the next page's old picture covered after giving up on a slow one", async () => {
+        const { video, callbacks } = await showingPage();
+        emitLogicalViewport(10, 360, 640, 2);
+        pass(MARK_SILENCE_MS + 1_000);
+
+        emitLogicalViewport(11, 360, 640, 2);
+        draw(video, callbacks, 2, 1_500);
+        expect(loaderShown()).toBe(true);
+        emitVideoMark(11, 2_000);
+        expect(loaderShown()).toBe(true);
+
+        draw(video, callbacks, 3, 2_000);
+        expect(loaderShown()).toBe(false);
+      });
+
+      it("starts the limit afresh when a hidden document is visible again", async () => {
+        const { video, callbacks, button } = await showingPage();
+        emitLogicalViewport(10, 360, 640, 2);
+        draw(video, callbacks, 2, 2_000);
+        pass(MARK_SILENCE_MS / 2);
+
+        setVisibility("hidden");
+        pass(MARK_COVER_MS);
+        expect(loaderShown()).toBe(true);
+        setVisibility("visible");
+
+        expectOpensAfter(MARK_SILENCE_MS);
+        expectTapAt(button, 10);
+      });
+
+      it("opens on a first picture that no callback reported", async () => {
+        const { video } = await attachedAtEpochNine();
+        act(() => {
+          fireEvent.loadedData(video);
+        });
+
+        expectOpensAfter(MARK_SILENCE_MS);
+      });
+
+      it.each([
+        { engine: "with timestamps", rtpTimestamp: 1_000 },
+        { engine: "without timestamps", rtpTimestamp: undefined },
+      ])(
+        "opens on a first picture reported twice, on an engine $engine",
+        async ({ rtpTimestamp }) => {
+          const { video, callbacks } = await attachedAtEpochNine();
+          setVideoProgress(video, 1);
+          act(() => {
+            fireEvent.loadedData(video);
+          });
+          expect(loaderShown()).toBe(true);
+
+          draw(video, callbacks, 1, rtpTimestamp);
+          emitVideoMark(9, null);
+
+          expect(loaderShown()).toBe(false);
+        },
+      );
+
+      it.each([
+        { ending: "the tile is gone", end: cleanup },
+        {
+          ending: "the stream is lost",
+          end: () => {
+            act(() => {
+              liveStream().emitStatus("reconnecting");
+            });
+          },
+        },
+      ])("leaves no timer behind once $ending", async ({ end }) => {
+        await showingPage();
+        emitLogicalViewport(10, 360, 640, 2);
+        const setTimer = vi.spyOn(globalThis, "setTimeout");
+        const clearTimer = vi.spyOn(globalThis, "clearTimeout");
+        setVisibility("hidden");
+        setVisibility("visible");
+        const limits = setTimer.mock.calls.flatMap(([, ms], call) => {
+          const timer: unknown = setTimer.mock.results[call].value;
+          return ms === MARK_SILENCE_MS || ms === MARK_COVER_MS ? [timer] : [];
+        });
+        expect(limits).toHaveLength(2);
+
+        end();
+
+        const cleared = clearTimer.mock.calls.map(([timer]) => timer);
+        expect(cleared).toEqual(expect.arrayContaining(limits));
+      });
+    });
+  });
 });
 
 /**
@@ -2107,7 +4108,9 @@ describe("BrowserPeekTile input ack", () => {
       composingStart: null,
       composingEnd: null,
       rect: { x: 10, y: 20, width: 120, height: 32 },
+      caret: null,
       appliedSeq: 0,
+      refusedSeq: null,
       sampleSeq: 0,
       ...overrides,
     };
@@ -2234,22 +4237,6 @@ describe("BrowserPeekTile input ack", () => {
       }),
     );
     fireEvent.keyUp(ime, { key, code });
-  }
-
-  interface FakeChannel extends MediaDataChannel {
-    readonly sends: string[];
-  }
-
-  function fakeChannel(label: string): FakeChannel {
-    const sends: string[] = [];
-    return {
-      label,
-      sends,
-      isOpen: () => true,
-      send: (payload) => sends.push(payload),
-      close: () => {},
-      onStateChange: null,
-    };
   }
 
   beforeEach(() => {
@@ -2499,7 +4486,7 @@ describe("BrowserPeekTile input ack", () => {
     expect(input.value).toBe("ab");
   });
 
-  it("preserves a focused mirrored tail on a fresh open cycle before the first snapshot", () => {
+  it("does not resend a sent edit on a fresh open cycle, and tells the person", () => {
     const matchMedia = window.matchMedia.bind(window);
     vi.spyOn(window, "matchMedia").mockImplementation((query) => ({
       ...matchMedia(query),
@@ -2521,6 +4508,7 @@ describe("BrowserPeekTile input ack", () => {
     paintJpeg(1, [1, 2, 3]);
     const image = screencastImage();
     if (image === null) throw new Error("expected the initial picture");
+    giveSurfaceABox(image);
     markImageComplete(image);
     fireEvent.load(image);
     const controls = screen.getByRole("button", {
@@ -2575,7 +4563,7 @@ describe("BrowserPeekTile input ack", () => {
 
     act(() => stream.emitStatus("open"));
     expect(liveStream()).toBe(stream);
-    expect(stream.negotiatedSchemaVersion).toEqual({ major: 2, minor: 6 });
+    expect(stream.negotiatedSchemaVersion).toEqual(CURRENT_SCREENCAST_LINE);
     const resumeArm = stream.sentFrames.findLast(
       (frame) => frame.kind === "arm",
     );
@@ -2617,16 +4605,14 @@ describe("BrowserPeekTile input ack", () => {
       stream.sentFrames.filter(
         (frame) => frame.kind === "textEdit" && frame.armEpoch === 2,
       ),
-    ).toMatchObject([{ kind: "textEdit", editSeq: 1, text: "b" }]);
+    ).toEqual([]);
     expect(
-      stream.sentFrames.filter(
-        (frame) => frame.kind === "textEdit" && frame.armEpoch === 2,
-      ),
-    ).toHaveLength(1);
+      screen.getByText("The field changed. Some typing wasn’t sent."),
+    ).toBeTruthy();
     expect(document.activeElement).toBe(input);
   });
 
-  it("stamps physical input queued across a retired cast and releases nonprintable keys", () => {
+  it("stamps a nonprintable key queued across a retired cast, releases it, and sends a printable key typed during the drop as the field's draft", () => {
     const matchMedia = window.matchMedia.bind(window);
     vi.spyOn(window, "matchMedia").mockImplementation((query) => ({
       ...matchMedia(query),
@@ -2648,6 +4634,7 @@ describe("BrowserPeekTile input ack", () => {
     paintJpeg(1, [1, 2, 3]);
     const initialImage = screencastImage();
     if (initialImage === null) throw new Error("expected the initial picture");
+    giveSurfaceABox(initialImage);
     markImageComplete(initialImage);
     fireEvent.load(initialImage);
     const controls = screen.getByRole("button", {
@@ -2731,49 +4718,48 @@ describe("BrowserPeekTile input ack", () => {
     markImageComplete(resumedImage);
     fireEvent.load(resumedImage);
 
-    const inputFrames = stream.sentFrames.filter(
-      (frame) => frame.kind === "keyboard" || frame.kind === "textRead",
+    const sentTyping = stream.sentFrames.filter(
+      (frame) =>
+        frame.kind === "keyboard" ||
+        frame.kind === "textRead" ||
+        frame.kind === "textEdit",
     );
-    expect(
-      inputFrames.map((frame) =>
-        frame.kind === "keyboard"
-          ? `keyboard:${String(frame.type)}:${String(frame.key)}`
-          : "textRead",
-      ),
-    ).toEqual([
+    const labels: string[] = [];
+    for (const frame of sentTyping) {
+      if (frame.kind === "keyboard")
+        labels.push(`keyboard:${String(frame.type)}:${String(frame.key)}`);
+      else if (frame.kind === "textEdit")
+        labels.push(`textEdit:${String(frame.text)}`);
+      else labels.push("textRead");
+    }
+    expect(labels).toEqual([
       "keyboard:rawKeyDown:ArrowLeft",
       "keyboard:keyUp:ArrowLeft",
-      "keyboard:rawKeyDown:c",
-      "keyboard:char:c",
-      "textRead",
-      "keyboard:keyUp:c",
+      "textEdit:c",
     ]);
-    const printableKeys = inputFrames.filter(
-      (frame) =>
-        frame.kind === "keyboard" &&
-        (frame.type === "rawKeyDown" || frame.type === "char"),
-    );
-    expect(printableKeys.map((frame) => frame.castSequence)).toEqual([2, 2, 2]);
-    const resumedNonPrintableDown = inputFrames.find(
-      (frame) =>
-        frame.kind === "keyboard" &&
-        frame.type === "rawKeyDown" &&
-        frame.code === "ArrowLeft",
+    const resumedNonPrintableDown = sentTyping.find(
+      (frame) => frame.kind === "keyboard" && frame.type === "rawKeyDown",
     );
     expect(resumedNonPrintableDown).toMatchObject({
       kind: "keyboard",
       type: "rawKeyDown",
+      code: "ArrowLeft",
       castSequence: 2,
     });
     expect(
-      inputFrames.filter((frame) => frame.kind === "textRead"),
+      sentTyping.filter((frame) => frame.kind === "textEdit"),
     ).toMatchObject([
-      { editSeq: 1, documentToken: "document-1", targetToken: "field-1" },
+      {
+        text: "c",
+        documentToken: "document-1",
+        targetToken: "field-1",
+        editSeq: 1,
+      },
     ]);
-    const keyUps = inputFrames.filter(
+    const keyUps = sentTyping.filter(
       (frame) => frame.kind === "keyboard" && frame.type === "keyUp",
     );
-    expect(keyUps.map((frame) => frame.code)).toEqual(["ArrowLeft", "KeyC"]);
+    expect(keyUps.map((frame) => frame.code)).toEqual(["ArrowLeft"]);
     for (const keyUp of keyUps) {
       expect(keyUp).not.toHaveProperty("castSequence");
       expect(browserScreencastV26.clientFrameSchema.parse(keyUp)).toEqual(
@@ -2782,7 +4768,7 @@ describe("BrowserPeekTile input ack", () => {
     }
   });
 
-  it("waits to stamp a physical key entered after resume snapshot until fresh JPEG paint", () => {
+  it("sends a physical key typed after the resume snapshot as the field's draft edit once a fresh JPEG paints", () => {
     const matchMedia = window.matchMedia.bind(window);
     vi.spyOn(window, "matchMedia").mockImplementation((query) => ({
       ...matchMedia(query),
@@ -2804,6 +4790,7 @@ describe("BrowserPeekTile input ack", () => {
     paintJpeg(1, [1, 2, 3]);
     const initialImage = screencastImage();
     if (initialImage === null) throw new Error("expected the initial picture");
+    giveSurfaceABox(initialImage);
     markImageComplete(initialImage);
     fireEvent.load(initialImage);
     const controls = screen.getByRole("button", {
@@ -2868,11 +4855,15 @@ describe("BrowserPeekTile input ack", () => {
     });
 
     physicalPrintable(input, "b", "KeyB", "ab");
-    expect(
-      stream.sentFrames.filter(
-        (frame) => frame.kind === "keyboard" || frame.kind === "textRead",
-      ),
-    ).toEqual([]);
+    const typingSent = (): string[] =>
+      stream.sentFrames.flatMap((frame) =>
+        frame.kind === "keyboard" ||
+        frame.kind === "textRead" ||
+        frame.kind === "textEdit"
+          ? [frame.kind]
+          : [],
+      );
+    expect(typingSent()).toEqual([]);
 
     paintJpeg(2, [4, 5, 6]);
     const resumedImage = screencastImage();
@@ -2880,48 +4871,30 @@ describe("BrowserPeekTile input ack", () => {
     markImageComplete(resumedImage);
     fireEvent.load(resumedImage);
 
-    const inputFrames = stream.sentFrames.filter(
-      (frame) => frame.kind === "keyboard" || frame.kind === "textRead",
-    );
+    expect(typingSent()).toEqual(["textEdit"]);
     expect(
-      inputFrames.map((frame) =>
-        frame.kind === "keyboard"
-          ? `keyboard:${String(frame.type)}:${String(frame.key)}`
-          : "textRead",
-      ),
-    ).toEqual([
-      "keyboard:rawKeyDown:b",
-      "keyboard:char:b",
-      "textRead",
-      "keyboard:keyUp:b",
-    ]);
-    expect(
-      inputFrames
-        .filter(
-          (frame) =>
-            frame.kind === "keyboard" &&
-            (frame.type === "rawKeyDown" || frame.type === "char"),
-        )
-        .map((frame) => frame.castSequence),
-    ).toEqual([2, 2]);
-    expect(
-      inputFrames.filter((frame) => frame.kind === "textRead"),
+      stream.sentFrames.filter((frame) => frame.kind === "textEdit"),
     ).toMatchObject([
-      { editSeq: 1, documentToken: "document-1", targetToken: "field-1" },
+      {
+        text: "b",
+        documentToken: "document-1",
+        targetToken: "field-1",
+        editSeq: 1,
+      },
     ]);
-    expect(
-      inputFrames.filter(
-        (frame) => frame.kind === "keyboard" && frame.type === "keyUp",
-      ),
-    ).toHaveLength(1);
   });
 
-  it("replays a physical key buffered behind an earlier edit across resume", () => {
+  it("sends a physical key buffered behind an earlier edit as a draft edit on the resumed arm", () => {
     const matchMedia = window.matchMedia.bind(window);
     vi.spyOn(window, "matchMedia").mockImplementation((query) => ({
       ...matchMedia(query),
       matches: query === "(pointer: coarse)",
     }));
+    // A host that takes one letter per answer, so the key is held.
+    hookState.streamClient = new ScreencastLineStreamClient(true, {
+      major: 2,
+      minor: BROWSER_SCREENCAST_PINCH_SPAN_MINOR,
+    });
     renderPeekTile(
       <BrowserPeekTile
         scope={{ kind: "epic", epicId: "epic-1" }}
@@ -2938,6 +4911,7 @@ describe("BrowserPeekTile input ack", () => {
     paintJpeg(1, [1, 2, 3]);
     const initialImage = screencastImage();
     if (initialImage === null) throw new Error("expected the initial picture");
+    giveSurfaceABox(initialImage);
     markImageComplete(initialImage);
     fireEvent.load(initialImage);
     const controls = screen.getByRole("button", {
@@ -3033,47 +5007,25 @@ describe("BrowserPeekTile input ack", () => {
     markImageComplete(resumedImage);
     fireEvent.load(resumedImage);
 
-    const resumedInput = stream.sentFrames.filter(
-      (frame) =>
-        (frame.kind === "keyboard" || frame.kind === "textRead") &&
-        frame.armEpoch === 2,
-    );
     expect(
-      resumedInput.map((frame) =>
-        frame.kind === "keyboard"
-          ? `keyboard:${String(frame.type)}:${String(frame.key)}`
-          : "textRead",
+      stream.sentFrames.filter(
+        (frame) =>
+          (frame.kind === "keyboard" || frame.kind === "textRead") &&
+          frame.armEpoch === 2,
       ),
-    ).toEqual([
-      "keyboard:rawKeyDown:b",
-      "keyboard:char:b",
-      "textRead",
-      "keyboard:keyUp:b",
-    ]);
-    expect(
-      resumedInput
-        .filter(
-          (frame) =>
-            frame.kind === "keyboard" &&
-            (frame.type === "rawKeyDown" || frame.type === "char"),
-        )
-        .map((frame) => frame.castSequence),
-    ).toEqual([2, 2]);
-    expect(
-      resumedInput.filter((frame) => frame.kind === "textRead"),
-    ).toMatchObject([
-      { editSeq: 1, documentToken: "document-1", targetToken: "field-1" },
-    ]);
-    expect(
-      resumedInput.filter(
-        (frame) => frame.kind === "keyboard" && frame.type === "keyUp",
-      ),
-    ).toHaveLength(1);
+    ).toEqual([]);
     expect(
       stream.sentFrames.filter(
         (frame) => frame.kind === "textEdit" && frame.armEpoch === 2,
       ),
-    ).toEqual([]);
+    ).toMatchObject([
+      {
+        text: "b",
+        documentToken: "document-1",
+        targetToken: "field-1",
+        editSeq: 1,
+      },
+    ]);
   });
 
   it("does not resume a field tail after deliberate close and retry", () => {
@@ -3098,6 +5050,7 @@ describe("BrowserPeekTile input ack", () => {
     paintJpeg(1, [1, 2, 3]);
     const image = screencastImage();
     if (image === null) throw new Error("expected the initial picture");
+    giveSurfaceABox(image);
     markImageComplete(image);
     fireEvent.load(image);
     const controls = screen.getByRole("button", {
@@ -3475,11 +5428,7 @@ describe("BrowserPeekTile input ack", () => {
         null,
       );
     });
-    paintJpeg(1, [4, 5, 6]);
-    const image = screencastImage();
-    if (image === null) throw new Error("expected the recovered picture");
-    markImageComplete(image);
-    fireEvent.load(image);
+    expect(screen.queryByText("Reconnecting")).toBeNull();
     expect(mirroredEdits(stream)).toMatchObject([
       { kind: "textEdit", editSeq: 1, text: "a" },
       { kind: "textEdit", editSeq: 2, text: "b" },
@@ -3492,7 +5441,7 @@ describe("BrowserPeekTile input ack", () => {
     ["mark missing", false],
     ["original mark retained", true],
   ] as const)(
-    "reconciles a sent composition commit when reconnect reports %s",
+    "reconciles a sent composition commit when reconnect reports %s: a retained mark is told, never resent",
     (_case, markRetained) => {
       const matchMedia = window.matchMedia.bind(window);
       vi.spyOn(window, "matchMedia").mockImplementation((query) => ({
@@ -3551,6 +5500,7 @@ describe("BrowserPeekTile input ack", () => {
           text: "cat",
           composing: false,
           replaceComposing: true,
+          expectedSelection: null,
         },
       ]);
 
@@ -3593,33 +5543,166 @@ describe("BrowserPeekTile input ack", () => {
       markImageComplete(resumedImage);
       fireEvent.load(resumedImage);
 
-      if (markRetained) {
-        expect(mirroredEdits(stream)).toMatchObject([
-          { kind: "textEdit", armEpoch: 1, text: "cat", composing: false },
-          {
-            kind: "textEdit",
-            armEpoch: 2,
-            editSeq: 1,
-            text: "cat",
-            composing: false,
-            replaceComposing: true,
-          },
-        ]);
-        expect(mirroredEdits(stream)).toHaveLength(2);
-      } else {
-        expect(mirroredEdits(stream)).toMatchObject([
-          { kind: "textEdit", armEpoch: 1, text: "cat", composing: false },
-        ]);
-        expect(mirroredEdits(stream)).toHaveLength(1);
-      }
+      expect(mirroredEdits(stream)).toMatchObject([
+        { kind: "textEdit", armEpoch: 1, text: "cat", composing: false },
+      ]);
+      expect(mirroredEdits(stream)).toHaveLength(1);
       expect(input.value).toBe("cat");
-      expect(
-        screen.queryByText(
-          "The field changed. Some edits couldn’t be applied.",
-        ),
-      ).toBeNull();
+      const notice = screen.queryByText(
+        "The field changed. Some typing wasn’t sent.",
+      );
+      if (markRetained) expect(notice).not.toBeNull();
+      else expect(notice).toBeNull();
     },
   );
+
+  it("keeps a toolbar Paste as a draft while only navigation is allowed and sends it when input returns", async () => {
+    const matchMedia = window.matchMedia.bind(window);
+    vi.spyOn(window, "matchMedia").mockImplementation((query) => ({
+      ...matchMedia(query),
+      matches: query === "(pointer: coarse)",
+    }));
+    const readText = vi.fn(() => Promise.resolve("pasted"));
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { readText },
+    });
+    renderPeekTile(
+      <BrowserPeekTile
+        scope={{ kind: "epic", epicId: "epic-1" }}
+        visible={hookState.visible}
+        onConvertToPip={() => {}}
+        onRequestNewTab={null}
+        onRequestCloseTab={null}
+        node={peekNode}
+        completeMeans="ended"
+      />,
+    );
+    const stream = liveStream();
+    act(() => stream.emitStatus("open"));
+    paintJpeg(1, [1, 2, 3]);
+    const image = screencastImage();
+    if (image === null) throw new Error("expected the initial picture");
+    markImageComplete(image);
+    fireEvent.load(image);
+    fireEvent.focus(
+      screen.getByRole("button", { name: "Browser screencast controls" }),
+    );
+    act(() => {
+      stream.emit(
+        { kind: "viewportEpoch", hasBinaryPayload: false, epoch: 1 },
+        null,
+      );
+      stream.emit(
+        { kind: "armed", hasBinaryPayload: false, armEpoch: 1 },
+        null,
+      );
+      stream.emit(
+        { kind: "textFieldReady", hasBinaryPayload: false, supported: true },
+        null,
+      );
+      stream.emit(
+        textFieldFrame({
+          text: "a",
+          selectionStart: 1,
+          selectionEnd: 1,
+          sampleSeq: 1,
+        }),
+        null,
+      );
+    });
+    imeInput().focus();
+    act(() => {
+      stream.emit(
+        { kind: "viewportEpoch", hasBinaryPayload: false, epoch: 2 },
+        null,
+      );
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Paste" }));
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(readText).toHaveBeenCalledTimes(1);
+    expect(mirroredEdits(stream)).toEqual([]);
+    expect(screen.getByText("Not sent yet: “apasted”")).toBeTruthy();
+
+    paintJpeg(2, [4, 5, 6]);
+    const repainted = screencastImage();
+    if (repainted === null) throw new Error("expected the repainted picture");
+    markImageComplete(repainted);
+    fireEvent.load(repainted);
+
+    expect(mirroredEdits(stream)).toMatchObject([
+      { kind: "textEdit", text: "pasted" },
+    ]);
+  });
+
+  it("says typing is not sent yet for a deletion made while the stream is lost", () => {
+    const matchMedia = window.matchMedia.bind(window);
+    vi.spyOn(window, "matchMedia").mockImplementation((query) => ({
+      ...matchMedia(query),
+      matches: query === "(pointer: coarse)",
+    }));
+    renderPeekTile(
+      <BrowserPeekTile
+        scope={{ kind: "epic", epicId: "epic-1" }}
+        visible={hookState.visible}
+        onConvertToPip={() => {}}
+        onRequestNewTab={null}
+        onRequestCloseTab={null}
+        node={peekNode}
+        completeMeans="ended"
+      />,
+    );
+    const stream = liveStream();
+    act(() => stream.emitStatus("open"));
+    paintJpeg(1, [1, 2, 3]);
+    const image = screencastImage();
+    if (image === null) throw new Error("expected the initial picture");
+    markImageComplete(image);
+    fireEvent.load(image);
+    fireEvent.focus(
+      screen.getByRole("button", { name: "Browser screencast controls" }),
+    );
+    act(() => {
+      stream.emit(
+        { kind: "armed", hasBinaryPayload: false, armEpoch: 1 },
+        null,
+      );
+      stream.emit(
+        { kind: "textFieldReady", hasBinaryPayload: false, supported: true },
+        null,
+      );
+      stream.emit(
+        textFieldFrame({
+          text: "ab",
+          selectionStart: 2,
+          selectionEnd: 2,
+          sampleSeq: 1,
+        }),
+        null,
+      );
+    });
+    const input = imeInput();
+    input.focus();
+
+    act(() => stream.emitStatus("reconnecting"));
+    input.value = "";
+    input.setSelectionRange(0, 0);
+    fireEvent(
+      input,
+      new InputEvent("input", {
+        bubbles: true,
+        cancelable: true,
+        inputType: "deleteContentBackward",
+        data: null,
+      }),
+    );
+
+    expect(screen.getByText("Typing not sent yet.")).toBeTruthy();
+  });
 
   it.each(["accepted edit", "new target"] as const)(
     "reports an incompatible relative deletion and clears the notice on %s",
@@ -3721,7 +5804,7 @@ describe("BrowserPeekTile input ack", () => {
       fireEvent.load(resumedImage);
 
       expect(
-        screen.getByText("The field changed. Some edits couldn’t be applied."),
+        screen.getByText("The field changed. Some typing wasn’t sent."),
       ).toBeTruthy();
       expect(mirroredEdits(stream)).toEqual([]);
       expect(input.value).toBe("ab");
@@ -3756,14 +5839,12 @@ describe("BrowserPeekTile input ack", () => {
         });
       }
       expect(
-        screen.queryByText(
-          "The field changed. Some edits couldn’t be applied.",
-        ),
+        screen.queryByText("The field changed. Some typing wasn’t sent."),
       ).toBeNull();
     },
   );
 
-  it("clears the revoked epoch watchdog and ignores a stale revoke of the active epoch", () => {
+  it("keeps the active arm usable after a stale revoke and a slow edit acknowledgement", () => {
     vi.useFakeTimers();
     const matchMedia = window.matchMedia.bind(window);
     vi.spyOn(window, "matchMedia").mockImplementation((query) => ({
@@ -3880,23 +5961,12 @@ describe("BrowserPeekTile input ack", () => {
       );
       vi.advanceTimersByTime(3_000);
     });
-    const pointerCountWhileStalled = pointerFrames().length;
+    const beforeClick = pointerFrames().length;
     clickTile(controls);
-    expect(pointerFrames()).toHaveLength(pointerCountWhileStalled);
-
-    act(() => {
-      stream.emit(
-        {
-          kind: "inputAck",
-          hasBinaryPayload: false,
-          armEpoch: 2,
-          lastSeq: epochTwoEdit.seq,
-        },
-        null,
-      );
-    });
-    clickTile(controls);
-    expect(pointerFrames()).toHaveLength(pointerCountWhileStalled + 2);
+    expect(pointerFrames().slice(beforeClick)).toMatchObject([
+      { type: "down", armEpoch: 2 },
+      { type: "up", armEpoch: 2 },
+    ]);
   });
 });
 

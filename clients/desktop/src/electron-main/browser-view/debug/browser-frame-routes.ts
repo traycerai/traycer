@@ -39,7 +39,7 @@ interface ChildSession {
   retirement: Promise<boolean> | null;
 }
 
-interface ResolvedTargetRoute {
+export interface ResolvedTargetRoute {
   readonly attachmentGeneration: number;
   readonly topologyRevision: number;
   readonly frameId: string | null;
@@ -89,6 +89,8 @@ export class BrowserFrameRoutes {
   private readonly frameRouteById = new Map<string, FrameRoute>();
   private readonly detachedChildSessionIds = new Set<string>();
   private topologyRevision = 0;
+  /** The document of the root's last `Page.frameNavigated`. */
+  private rootLoaderId: string | null = null;
   private targetDiscovery: {
     readonly revision: number;
     readonly promise: Promise<ReadonlySet<string>>;
@@ -139,6 +141,21 @@ export class BrowserFrameRoutes {
     }
   }
 
+  /**
+   * Whether `reply`, the root's `Page.getFrameTree` read through `route`, is of
+   * a document the root has left since. A page that navigates during the read
+   * may be answered for by either document. Frames of this process that came
+   * or went are in the reply; one in another process is in no tree read.
+   */
+  isReplacedDocument(route: ResolvedTargetRoute, reply: unknown): boolean {
+    const tree = recordValue(recordValue(reply)?.frameTree);
+    return (
+      this.topologyRevision !== route.topologyRevision &&
+      this.rootLoaderId !== null &&
+      stringValue(recordValue(tree?.frame)?.loaderId) !== this.rootLoaderId
+    );
+  }
+
   recordFrameTreeRoute(
     resolvedRoute: ResolvedTargetRoute,
     frames: readonly BrowserCdpFrameInfo[],
@@ -173,12 +190,49 @@ export class BrowserFrameRoutes {
         "Malformed CDP response: Page.getFrameTree must contain one root frame.",
       );
     }
+    const routes = this.buildFrameRoutes(frames, rootFrame.frameId, {
+      kind: "root",
+      parentFrameId: null,
+    });
+    // Frames changed during the read. Their events have kept the recorded
+    // routes current, also those to other processes, which no tree read names.
+    const changed = this.topologyRevision !== resolvedRoute.topologyRevision;
     this.replaceFrameRoutes(
-      this.buildFrameRoutes(frames, rootFrame.frameId, {
-        kind: "root",
-        parentFrameId: null,
-      }),
+      changed ? new Map([...this.frameRouteById, ...routes]) : routes,
     );
+  }
+
+  /** Whether `frameId` is already present in the recorded frame tree. */
+  hasFrame(frameId: string): boolean {
+    return this.frameRouteById.has(frameId);
+  }
+
+  /**
+   * Records the tab's own frame, for a tab no navigation and no tree read has
+   * named it for. False when another one is recorded.
+   */
+  recordRootFrame(frameId: string): boolean {
+    if (this.frameRouteById.size === 0) {
+      this.frameRouteById.set(frameId, { kind: "root", parentFrameId: null });
+      this.topologyRevision += 1;
+    }
+    return this.frameRouteById.get(frameId)?.kind === "root";
+  }
+
+  /**
+   * Records `frameId` under `parentFrameId` as its `Page.frameAttached`
+   * would, for a frame an element's `DOM.describeNode` names in
+   * `sessionId`'s document: a frame attached before the Page domain was
+   * enabled raised no event, and a frame tree read leaves out frames in other
+   * processes. True once the frame is recorded.
+   */
+  recordFrameOwner(
+    frameId: string,
+    parentFrameId: string,
+    sessionId: string | undefined,
+  ): boolean {
+    this.handleFrameAttached({ frameId, parentFrameId }, sessionId);
+    return this.frameRouteById.has(frameId);
   }
 
   handleTargetDetached(params: Record<string, unknown>): void {
@@ -225,6 +279,7 @@ export class BrowserFrameRoutes {
     const parentFrameId = stringValue(frame?.parentId);
     if (sessionId === undefined && parentFrameId === null) {
       this.clear();
+      this.rootLoaderId = stringValue(frame?.loaderId);
       this.frameRouteById.set(frameId, {
         kind: "root",
         parentFrameId: null,
@@ -261,6 +316,15 @@ export class BrowserFrameRoutes {
       return;
     }
     this.refreshFrameBranch(frameId, recordedParentFrameId, sessionId);
+  }
+
+  /** Whether `params` name the page `sessionId` is for, not one inside it. */
+  isSessionPage(params: Record<string, unknown>, sessionId: string): boolean {
+    const frameId = stringValue(recordValue(params.frame)?.id);
+    return (
+      frameId !== null &&
+      this.childSessionByTargetId.get(frameId)?.sessionId === sessionId
+    );
   }
 
   handleFrameDetached(
@@ -311,6 +375,7 @@ export class BrowserFrameRoutes {
   /** Forgets everything the previous attachment recorded. */
   resetForNewAttachment(): void {
     this.topologyRevision += 1;
+    this.rootLoaderId = null;
     this.targetDiscovery = null;
     this.detachedChildSessionIds.clear();
     this.frameRouteById.clear();
@@ -797,6 +862,9 @@ export class BrowserFrameRoutes {
         continue;
       }
       this.childSessionByTargetId.delete(targetId);
+      childSession.rejectReadiness(
+        new Error("Child debugger session ended while enabling"),
+      );
       if (matchesKnownSession) {
         this.detachedChildSessionIds.delete(sessionId);
       }

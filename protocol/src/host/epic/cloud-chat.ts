@@ -138,7 +138,7 @@ export const cloudChatSummaryV10Schema = lazySchema(() =>
     isOwnedByViewer: z.boolean(),
   }),
 );
-/** A recorded creator comparison; absence is a peer without the carrier. */
+/** The chat's recorded creator; absent when the cloud row records none. */
 export const cloudChatSummarySchema = lazySchema(() =>
   cloudChatSummaryV10Schema.extend({
     creatorUserId: z.string().min(1).nullable().optional(),
@@ -157,50 +157,28 @@ export type ListCloudChatsRequest = z.infer<typeof listCloudChatsRequestSchema>;
  * The first `epic.listCloudChats` minor whose host honours `archived`. A floor
  * a caller compares the negotiated minor against, so it stays a literal.
  */
-export const LIST_CLOUD_CHATS_ARCHIVED_FILTER_MINOR = 4;
+export const LIST_CLOUD_CHATS_ARCHIVED_FILTER_MINOR = 7;
 
 /**
- * The `@1.4` request: the `@1.0` request plus the archive filter.
+ * The `@1.7` request: the `@1.0` request plus the archive filter.
  *
  * - Absent: every row the viewer may see, archived ones included, as below
- *   `@1.4`.
+ *   `@1.7`.
  * - `"exclude"`: no archived row. The filter applies after each chat id's
  *   visible winner is chosen, so an archived winner is left out, never
  *   replaced by another row with the same id.
  *
- * A host below `@1.4` never sees the key: the request is projected onto its
+ * A host below `@1.7` never sees the key: the request is projected onto its
  * minor, which strips it, and it answers every row. A caller that needs
  * archived rows out filters them itself there.
  */
-export const listCloudChatsRequestV14Schema = lazySchema(() =>
+export const listCloudChatsRequestV17Schema = lazySchema(() =>
   listCloudChatsRequestSchema.extend({
     archived: z.literal("exclude").optional(),
   }),
 );
-export type ListCloudChatsRequestV14 = z.infer<
-  typeof listCloudChatsRequestV14Schema
->;
-
-/**
- * Every `task`-visible chat in the task plus the viewer's OWN private rows.
- *
- * ACL-filtered per caller, so two viewers on one installation have different
- * correct answers and anything caching this must key on the viewer as well as
- * the task.
- */
-export const listCloudChatsResponseV10Schema = lazySchema(() =>
-  z.object({
-    chats: z.array(cloudChatSummaryV10Schema),
-  }),
-);
-
-export const listCloudChatsResponseSchema = lazySchema(() =>
-  z.object({
-    chats: z.array(cloudChatSummarySchema),
-  }),
-);
-export type ListCloudChatsResponse = z.infer<
-  typeof listCloudChatsResponseSchema
+export type ListCloudChatsRequestV17 = z.infer<
+  typeof listCloudChatsRequestV17Schema
 >;
 
 // ---- Resolve the head -------------------------------------------------- //
@@ -259,27 +237,6 @@ export type ResolveCloudChatHeadOutcome = z.infer<
   typeof resolveCloudChatHeadOutcomeSchema
 >;
 
-export const resolveCloudChatHeadResponseV10Schema = lazySchema(() =>
-  z
-    .object({
-      /** Null exactly when `outcome.status === "missing"` - no row, no summary. */
-      chat: cloudChatSummaryV10Schema.nullable(),
-      outcome: resolveCloudChatHeadOutcomeSchema,
-    })
-    // Enforced, not prose: every consumer branches on `outcome.status` while reading `chat`.
-    .superRefine((response, ctx) => {
-      const chatMustBeNull = response.outcome.status === "missing";
-      if ((response.chat === null) !== chatMustBeNull) {
-        ctx.addIssue({
-          code: z.ZodIssueCode.custom,
-          path: ["chat"],
-          message: chatMustBeNull
-            ? 'A "missing" outcome carries no summary - `chat` must be null.'
-            : "A resolved outcome must carry its summary - `chat` must not be null.",
-        });
-      }
-    }),
-);
 export const resolveCloudChatHeadResponseSchema = lazySchema(() =>
   z
     .object({
@@ -549,10 +506,10 @@ export type ReadCloudChatPayloadResponse = z.infer<
 
 // ---- Visibility mutations ---------------------------------------------- //
 //
-// Same optional-capability channel as the five reads above. New method names,
-// both `{major:1, minor:0}`, both `degrade: { kind: "unsupported" }`: a host
-// that predates them answers `E_HOST_UNSUPPORTED` and the client hides Share /
-// Mark-all-private rather than rendering a failure.
+// Same optional-capability channel as the five reads above, both registered
+// with `degrade: { kind: "unsupported" }`: a host that predates them answers
+// `E_HOST_UNSUPPORTED` and the client hides Share / Mark-all-private rather
+// than rendering a failure.
 //
 // Request keys follow the cloud-chat convention (`taskId`, not `epicId`). The
 // host is a bearer pass-through; the server owns owner-binding and ACL.

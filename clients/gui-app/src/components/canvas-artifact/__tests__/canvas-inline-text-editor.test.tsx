@@ -9,6 +9,8 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { parseHtmlSource } from "@traycer/html-source";
 import { CanvasInlineTextEditor } from "../canvas-inline-text-editor";
+import { CanvasFrameRegistry } from "../canvas-frame-registry";
+import { LiveBoardRevisions } from "../live-board-revisions";
 import {
   canvasRetypeTarget,
   type CanvasRetypeTarget,
@@ -17,6 +19,7 @@ import { canvasTextEditorStyle } from "../canvas-inline-text-geometry";
 import { useCanvasSelectionStore } from "../canvas-selection-store";
 import {
   failSave,
+  loseAnswer,
   pendingSaves,
   REFUSED,
   SAVED,
@@ -36,6 +39,8 @@ const SELECTION = textSelection(null, { tid: "t1" });
 
 interface Mounted {
   readonly onClose: () => void;
+  readonly onSaved: (sha256After: string) => void;
+  readonly onUnanswered: (text: string) => void;
   readonly outerKeyDown: () => void;
   readonly outerPointerDown: () => void;
 }
@@ -57,7 +62,18 @@ function mountReading(
 }
 
 function mountTarget(target: CanvasRetypeTarget, readText: ReadText): Mounted {
+  return mountField(target, readText, false);
+}
+
+/** `detached`: the field's selection or board is not there now. */
+function mountField(
+  target: CanvasRetypeTarget,
+  readText: ReadText,
+  detached: boolean,
+): Mounted {
   const onClose = vi.fn();
+  const onSaved = vi.fn();
+  const onUnanswered = vi.fn();
   const outerKeyDown = vi.fn();
   const outerPointerDown = vi.fn();
   render(
@@ -67,14 +83,20 @@ function mountTarget(target: CanvasRetypeTarget, readText: ReadText): Mounted {
       onPointerDown={outerPointerDown}
     >
       <CanvasInlineTextEditor
+        revisions={new LiveBoardRevisions(new CanvasFrameRegistry())}
         selection={SELECTION}
         target={target}
         readText={readText}
         onClose={onClose}
+        detached={detached}
+        onKeep={() => undefined}
+        onSend={() => undefined}
+        onSaved={onSaved}
+        onUnanswered={onUnanswered}
       />
     </div>,
   );
-  return { onClose, outerKeyDown, outerPointerDown };
+  return { onClose, onSaved, onUnanswered, outerKeyDown, outerPointerDown };
 }
 
 function textarea(): HTMLTextAreaElement {
@@ -124,6 +146,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  vi.restoreAllMocks();
   act(() => {
     useCanvasSelectionStore.getState().clear();
   });
@@ -150,8 +173,8 @@ describe("CanvasInlineTextEditor opening", () => {
 });
 
 describe("CanvasInlineTextEditor committing", () => {
-  it("saves the whole element text on Enter and closes once the host accepts", async () => {
-    const { onClose } = mount(null);
+  it("saves the whole element text on Enter and keeps showing it once the host accepts", async () => {
+    const { onClose, onSaved } = mount(null);
     type("Hello world");
     await enter();
     await startedSaves(1);
@@ -164,11 +187,26 @@ describe("CanvasInlineTextEditor committing", () => {
     expect(onClose).not.toHaveBeenCalled();
 
     await settleSave(0, SAVED);
-    expect(onClose).toHaveBeenCalledOnce();
+    expect(onSaved).toHaveBeenCalledExactlyOnceWith("a".repeat(64));
+    expect(onClose).not.toHaveBeenCalled();
+    expect(textarea().value).toBe("Hello world");
+    expect(textarea().readOnly).toBe(true);
+    expect(screen.getByTestId("saving-spinner")).toBeDefined();
+  });
+
+  it("sends nothing more while a saved text waits for the board", async () => {
+    mount(null);
+    type("Hello world");
+    await enter();
+    await startedSaves(1);
+    await settleSave(0, SAVED);
+    await enter();
+    await leave();
+    expect(pendingSaves).toHaveLength(1);
   });
 
   it("saves only the one text node when the element has other children", async () => {
-    const { onClose } = mount(2);
+    const { onClose, onSaved } = mount(2);
     type("Changed");
     await enter();
     await startedSaves(1);
@@ -180,18 +218,20 @@ describe("CanvasInlineTextEditor committing", () => {
       expectedText: "Hello",
     });
     await settleSave(0, SAVED);
-    expect(onClose).toHaveBeenCalledOnce();
+    expect(onSaved).toHaveBeenCalledOnce();
+    expect(onClose).not.toHaveBeenCalled();
   });
 
   it("saves when focus leaves the editor", async () => {
-    const { onClose } = mount(null);
+    const { onClose, onSaved } = mount(null);
     type("Elsewhere");
     await leave();
     await startedSaves(1);
 
     expect(pendingSaves[0].variables.edit).toMatchObject({ text: "Elsewhere" });
     await settleSave(0, SAVED);
-    expect(onClose).toHaveBeenCalledOnce();
+    expect(onSaved).toHaveBeenCalledOnce();
+    expect(onClose).not.toHaveBeenCalled();
   });
 
   it("closes without saving when nothing changed", async () => {
@@ -220,7 +260,7 @@ describe("CanvasInlineTextEditor committing", () => {
   });
 
   it("saves once however many times Enter and blur arrive while it is pending", async () => {
-    const { onClose } = mount(null);
+    const { onClose, onSaved } = mount(null);
     type("Once");
     await enter();
     await startedSaves(1);
@@ -228,11 +268,12 @@ describe("CanvasInlineTextEditor committing", () => {
     await leave();
 
     expect(pendingSaves).toHaveLength(1);
-    expect(textarea().disabled).toBe(true);
+    expect(textarea().readOnly).toBe(true);
     expect(screen.getByTestId("saving-spinner")).toBeDefined();
 
     await settleSave(0, SAVED);
-    expect(onClose).toHaveBeenCalledOnce();
+    expect(onSaved).toHaveBeenCalledOnce();
+    expect(onClose).not.toHaveBeenCalled();
   });
 });
 
@@ -274,8 +315,84 @@ describe("CanvasInlineTextEditor cancelling", () => {
   });
 });
 
+describe("CanvasInlineTextEditor dropping a text that could not be saved", () => {
+  const escape = (): boolean =>
+    fireEvent.keyDown(textarea(), { code: "Escape" });
+  const mountDetached = (): Mounted =>
+    mountField({ text: "Hello", textNodeIndex: null }, readsHello, true);
+
+  it("asks on Escape after a refusal, and closes only on yes", async () => {
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+    const { onClose } = mount(null);
+    type("Draft that was refused");
+    await enter();
+    await startedSaves(1);
+    await settleSave(0, REFUSED);
+
+    escape();
+    expect(confirm).toHaveBeenCalledExactlyOnceWith(
+      "Discard this text? Unsaved text will be lost.",
+    );
+    expect(onClose).not.toHaveBeenCalled();
+    expect(textarea().value).toBe("Draft that was refused");
+
+    confirm.mockReturnValue(true);
+    escape();
+    expect(onClose).toHaveBeenCalledOnce();
+  });
+
+  it("sends nothing for the blur the question causes, and saves once the person leaves", async () => {
+    const confirm = vi.spyOn(window, "confirm").mockImplementation(() => {
+      fireEvent.blur(textarea());
+      return false;
+    });
+    mountDetached();
+    type("Only here");
+
+    await settled(escape);
+    // The page can also lose the keyboard after the answer.
+    await leave();
+    expect(confirm).toHaveBeenCalledOnce();
+    expect(pendingSaves).toHaveLength(0);
+    expect(textarea().readOnly).toBe(false);
+
+    await settled(() => textarea().blur());
+    await startedSaves(1);
+  });
+
+  it("asks on Escape in a detached field with changed text", () => {
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+    const { onClose } = mountDetached();
+    type("Only here");
+
+    escape();
+    expect(confirm).toHaveBeenCalledOnce();
+    expect(onClose).not.toHaveBeenCalled();
+    expect(textarea().value).toBe("Only here");
+  });
+
+  it("closes a detached field without asking when its text is unchanged", () => {
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+    const { onClose } = mountDetached();
+
+    escape();
+    expect(confirm).not.toHaveBeenCalled();
+    expect(onClose).toHaveBeenCalledOnce();
+  });
+
+  it("closes an ordinary field with changed text without asking", () => {
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+    const { onClose } = mount(null);
+    type("Never sent");
+
+    escape();
+    expect(confirm).not.toHaveBeenCalled();
+    expect(onClose).toHaveBeenCalledOnce();
+  });
+});
+
 describe("CanvasInlineTextEditor when the host says no", () => {
-  it("stays open with the draft, shows the reason and focuses the field", async () => {
+  it("stays open with the draft and the keyboard, and shows the reason", async () => {
     const { onClose } = mount(null);
     type("Draft that was refused");
     await enter();
@@ -287,12 +404,12 @@ describe("CanvasInlineTextEditor when the host says no", () => {
       REFUSED.ok ? "" : REFUSED.detail,
     );
     expect(textarea().value).toBe("Draft that was refused");
-    expect(textarea().disabled).toBe(false);
+    expect(textarea().readOnly).toBe(false);
     expect(document.activeElement).toBe(textarea());
   });
 
   it("lets the same draft be tried again", async () => {
-    const { onClose } = mount(null);
+    const { onClose, onSaved } = mount(null);
     type("Try twice");
     await enter();
     await startedSaves(1);
@@ -303,7 +420,8 @@ describe("CanvasInlineTextEditor when the host says no", () => {
     expect(pendingSaves[1].variables.edit).toMatchObject({ text: "Try twice" });
 
     await settleSave(1, SAVED);
-    expect(onClose).toHaveBeenCalledOnce();
+    expect(onSaved).toHaveBeenCalledOnce();
+    expect(onClose).not.toHaveBeenCalled();
   });
 
   it("keeps newer typing made while the first try was pending", async () => {
@@ -316,8 +434,28 @@ describe("CanvasInlineTextEditor when the host says no", () => {
     expect(textarea().value).toBe("First, then more");
   });
 
+  it("says the text may be saved when no answer comes, and sends it again on Enter", async () => {
+    const { onClose, onSaved, onUnanswered } = mount(null);
+    type("Hello world");
+    await enter();
+    await startedSaves(1);
+    await loseAnswer(0);
+
+    expect(screen.getByRole("status").textContent).toBe(
+      "The change may have been saved. Check the page before making another edit.",
+    );
+    expect(onUnanswered).toHaveBeenCalledExactlyOnceWith("Hello world");
+    expect(onClose).not.toHaveBeenCalled();
+    expect(textarea().readOnly).toBe(false);
+
+    await enter();
+    await startedSaves(2);
+    await settleSave(1, SAVED);
+    expect(onSaved).toHaveBeenCalledOnce();
+  });
+
   it("shows a plain message when the save fails outright", async () => {
-    const { onClose } = mount(null);
+    const { onClose, onUnanswered } = mount(null);
     type("Unlucky");
     await enter();
     await startedSaves(1);
@@ -328,6 +466,7 @@ describe("CanvasInlineTextEditor when the host says no", () => {
       "The change could not be saved. Try again.",
     );
     expect(textarea().value).toBe("Unlucky");
+    expect(onUnanswered).not.toHaveBeenCalled();
   });
 
   it("clears the message when the next try starts", async () => {
@@ -418,11 +557,11 @@ describe("CanvasInlineTextEditor when the page's text may have changed", () => {
     mountReading(2, drifted);
     type("Mine, kept");
     await enter();
-    // The refusal keeps the draft and focuses the field, then shows its message.
+    // The refusal keeps the draft and the keyboard, then shows its message.
     await message();
 
     expect(textarea().value).toBe("Mine, kept");
-    expect(textarea().disabled).toBe(false);
+    expect(textarea().readOnly).toBe(false);
     expect(document.activeElement).toBe(textarea());
   });
 
@@ -503,7 +642,7 @@ describe("CanvasInlineTextEditor when the page's text may have changed", () => {
     expect(pendingSaves).toHaveLength(0);
     expect(onClose).not.toHaveBeenCalled();
     expect(textarea().value).toBe("Mine, and more");
-    expect(textarea().disabled).toBe(false);
+    expect(textarea().readOnly).toBe(false);
 
     // The same text can be sent again, and it is the newer text that goes.
     await enter();
@@ -579,7 +718,7 @@ describe("CanvasInlineTextEditor retyping a whole block", () => {
   });
 
   it("saves a change inside the block's own text as one text-node edit on the block", async () => {
-    const { onClose } = mountTarget(blockTarget(), readsBlock);
+    const { onClose, onSaved } = mountTarget(blockTarget(), readsBlock);
     type("Howdy big world");
     await enter();
     await startedSaves(1);
@@ -592,7 +731,8 @@ describe("CanvasInlineTextEditor retyping a whole block", () => {
     });
     expect(pendingSaves[0].variables.selection.element.tagName).toBe("p");
     await settleSave(0, SAVED);
-    expect(onClose).toHaveBeenCalledOnce();
+    expect(onSaved).toHaveBeenCalledOnce();
+    expect(onClose).not.toHaveBeenCalled();
   });
 
   it("saves a change inside formatted text against the inline element that owns it", async () => {
@@ -646,7 +786,7 @@ describe("CanvasInlineTextEditor retyping a whole block", () => {
       expect(pendingSaves).toHaveLength(0);
       expect(onClose).not.toHaveBeenCalled();
       expect(textarea().value).toBe(value);
-      expect(textarea().disabled).toBe(false);
+      expect(textarea().readOnly).toBe(false);
       expect(document.activeElement).toBe(textarea());
     },
   );

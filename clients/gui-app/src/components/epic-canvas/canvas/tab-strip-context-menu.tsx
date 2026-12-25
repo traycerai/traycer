@@ -17,17 +17,19 @@ import {
   Pencil,
 } from "lucide-react";
 
-import type { SplitDirection } from "@/stores/epics/canvas/types";
+import type {
+  EpicCanvasTileRef,
+  SplitDirection,
+} from "@/stores/epics/canvas/types";
 import {
   useTaskPanelHasRow,
   type PanelRowRef,
 } from "@/components/task-bots/chat-rows";
 import { ChatRoutingTabMenu } from "@/components/epic-canvas/canvas/chat-routing-menu";
-import { ContinueOnOpencodeTwoTabMenu } from "@/components/epic-canvas/canvas/continue-on-opencode-two-menu";
 
 export interface TabStripContextMenuProps {
   readonly groupId: string;
-  readonly tabId: string;
+  readonly tab: EpicCanvasTileRef;
   readonly canCloseRight: boolean;
   readonly onClose: (groupId: string, tabId: string) => void;
   readonly onCloseOthers: (groupId: string, tabId: string) => void;
@@ -39,7 +41,7 @@ export interface TabStripContextMenuProps {
     axis: SplitDirection,
     leading: boolean,
   ) => void;
-  readonly onRevealInSidebar: (tabId: string) => void;
+  readonly onRevealInSidebar: (tab: EpicCanvasTileRef) => void;
   /**
    * The task panel row a chat tab's reveal lands on; `null` for every other
    * tab. A tab offers the reveal only while the panel has a row for its chat:
@@ -53,7 +55,7 @@ export interface TabStripContextMenuProps {
    * the rename is committed (Enter / blur), not by the menu itself - the menu
    * only triggers `onEditTitle` to enter edit mode.
    */
-  readonly onRename: (groupId: string, tabId: string, title: string) => void;
+  readonly onRename: (tab: EpicCanvasTileRef, title: string) => void;
   /** Whether this tab kind can be renamed (chat / artifact / terminal). */
   readonly canRename: boolean;
   /** Switches the tab title into the inline editable input. */
@@ -67,7 +69,7 @@ export interface TabStripContextMenuProps {
   readonly onOpenUsage: (() => void) | null;
   /**
    * The chat this tab shows, for the per-agent "On a usage limit or error"
-   * setting and "Continue on OpenCode 2". `null` for every non-chat tab.
+   * setting. `null` for every non-chat tab.
    */
   readonly chatRouting: {
     readonly epicId: string;
@@ -110,7 +112,7 @@ export function TabStripContextMenu(props: TabStripContextMenuProps) {
     presentation?.kind === "establishing" || presentation?.kind === "failed";
   const {
     groupId,
-    tabId,
+    tab,
     canCloseRight,
     onClose,
     onCloseOthers,
@@ -125,6 +127,7 @@ export function TabStripContextMenu(props: TabStripContextMenuProps) {
     onOpenUsage,
     chatRouting,
   } = props;
+  const tabId = tab.instanceId;
 
   return (
     <ContextMenuContent
@@ -192,18 +195,17 @@ export function TabStripContextMenu(props: TabStripContextMenuProps) {
         </ContextMenuItem>
       )}
       {revealRow === null ? (
-        <RevealInSidebarItem onSelect={() => onRevealInSidebar(tabId)} />
+        <RevealInSidebarItem onSelect={() => onRevealInSidebar(tab)} />
       ) : (
         <RevealRowInSidebarItem
           row={revealRow}
-          onSelect={() => onRevealInSidebar(tabId)}
+          onSelect={() => onRevealInSidebar(tab)}
         />
       )}
       {chatRouting === null ? null : (
         <>
           <ContextMenuSeparator />
           <ChatRoutingTabMenu {...chatRouting} />
-          <ContinueOnOpencodeTwoTabMenu {...chatRouting} tabId={tabId} />
         </>
       )}
       {onOpenUsage === null ? null : (

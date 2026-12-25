@@ -44,6 +44,11 @@ import {
   renderChatTile,
   waitForChatTileLoaded,
 } from "./chat-tile-queue-edit-harness";
+import {
+  negotiateCreateChat,
+  projectTileChatAs,
+} from "./chat-tile-side-chat-support";
+import { NO_FILES } from "@/lib/composer/message-files";
 
 function unrelatedCreateChatError(): HostRpcError {
   return new HostRpcError({
@@ -116,6 +121,7 @@ describe("chat-tile queue edit save-and-steer routing (decision 14)", () => {
     act(() => {
       const accepted = onSubmitMessage({
         content: QUEUED_CONTENT,
+        files: NO_FILES,
         contentText: "edited queue item",
         attachments: [],
         settings: QUEUED_SETTINGS,
@@ -179,6 +185,7 @@ describe("chat-tile queue edit save-and-steer routing (decision 14)", () => {
     act(() => {
       const accepted = onSubmitMessage({
         content: QUEUED_CONTENT,
+        files: NO_FILES,
         contentText: "edited queue item",
         attachments: [],
         settings: { ...QUEUED_SETTINGS, model: "claude-opus" },
@@ -242,6 +249,7 @@ describe("chat-tile queue edit save-and-steer routing (decision 14)", () => {
     act(() => {
       const accepted = onSubmitMessage({
         content: QUEUED_CONTENT,
+        files: NO_FILES,
         contentText: "edited queue item",
         attachments: [],
         settings: QUEUED_SETTINGS,
@@ -262,14 +270,7 @@ describe("chat-tile queue edit save-and-steer routing (decision 14)", () => {
   });
 });
 
-/**
- * In a bot's or a thread's chat the one queue row a person can still edit is
- * her own parked one (Stop, a sign-out or a restart parks it), and saving it is
- * only a save: the composer hands the tile a plain "auto" send from Enter and
- * from Cmd/Ctrl+Enter alike (`use-chat-composer-submit`), never a steer and
- * never the restart question. This is the tile's half, with the real tile.
- */
-describe("chat-tile queue edit in a bot's chat", () => {
+describe("chat-tile queue edit in a bot's Detailed view", () => {
   it("saves a parked row's edit as a queueEdit alone, with no steer and no restart dialog", async () => {
     await renderPausedRowInBotChat(LOCAL_FOLDER, null, []);
     expect(
@@ -291,6 +292,7 @@ describe("chat-tile queue edit in a bot's chat", () => {
     act(() => {
       const accepted = onSubmitMessage({
         content: QUEUED_CONTENT,
+        files: NO_FILES,
         contentText: "edited queue item",
         attachments: [],
         settings: QUEUED_SETTINGS,
@@ -328,6 +330,8 @@ describe("chat-tile queue-edit /btw side chat cancellation (decision 14 refineme
 
     renderChatTile();
     await waitForChatTileLoaded();
+    negotiateCreateChat(6);
+    projectTileChatAs("bot");
 
     fireEvent.click(
       screen.getByRole("button", { name: "Edit queued message" }),
@@ -348,6 +352,7 @@ describe("chat-tile queue-edit /btw side chat cancellation (decision 14 refineme
       const accepted = onSideChat({
         command: "side",
         content: SIDE_CHAT_CONTENT,
+        files: NO_FILES,
         settings: QUEUED_SETTINGS,
       });
       // Accepted: a promise of the create, which the composer waits on.
@@ -386,6 +391,8 @@ describe("chat-tile queue-edit /btw side chat cancellation (decision 14 refineme
 
     renderChatTile();
     await waitForChatTileLoaded();
+    negotiateCreateChat(6);
+    projectTileChatAs("bot");
 
     await waitFor(() => {
       expect(submitCapture.onSideChat).not.toBeNull();
@@ -399,6 +406,7 @@ describe("chat-tile queue-edit /btw side chat cancellation (decision 14 refineme
       const accepted = onSideChat({
         command: "side",
         content: SIDE_CHAT_CONTENT,
+        files: NO_FILES,
         settings: QUEUED_SETTINGS,
       });
       // Accepted: a promise of the create, which the composer waits on.
@@ -429,6 +437,8 @@ describe("chat-tile queue-edit /btw side chat cancellation (decision 14 refineme
 
     renderChatTile();
     await waitForChatTileLoaded();
+    negotiateCreateChat(6);
+    projectTileChatAs("bot");
 
     fireEvent.click(
       screen.getByRole("button", { name: "Edit queued message" }),
@@ -449,6 +459,7 @@ describe("chat-tile queue-edit /btw side chat cancellation (decision 14 refineme
       const accepted = onSideChat({
         command: "side",
         content: SIDE_CHAT_CONTENT,
+        files: NO_FILES,
         settings: QUEUED_SETTINGS,
       });
       // Accepted: a promise of the create, which the composer waits on.
@@ -485,6 +496,8 @@ describe("chat-tile queue-edit /btw side chat cancellation (decision 14 refineme
 
     renderChatTile();
     await waitForChatTileLoaded();
+    negotiateCreateChat(6);
+    projectTileChatAs("bot");
 
     const editButtons = (): HTMLElement[] =>
       screen.getAllByRole("button", { name: "Edit queued message" });
@@ -506,6 +519,7 @@ describe("chat-tile queue-edit /btw side chat cancellation (decision 14 refineme
       const accepted = onSideChatForA({
         command: "side",
         content: SIDE_CHAT_CONTENT,
+        files: NO_FILES,
         settings: QUEUED_SETTINGS,
       });
       // Accepted: a promise of the create, which the composer waits on.
@@ -699,6 +713,8 @@ describe("chat-tile composer folders while a queued message is edited", () => {
 
   it("starts a /btw side chat from the edit in the edited message's folders", async () => {
     await renderEditingLocalMessage();
+    negotiateCreateChat(6);
+    projectTileChatAs("bot");
     const onSideChat = submitCapture.onSideChat;
     if (onSideChat === null) {
       throw new Error("expected ChatTile to wire onSideChat");
@@ -709,6 +725,7 @@ describe("chat-tile composer folders while a queued message is edited", () => {
       void onSideChat({
         command: "side",
         content: SIDE_CHAT_CONTENT,
+        files: NO_FILES,
         settings: QUEUED_SETTINGS,
       });
     });

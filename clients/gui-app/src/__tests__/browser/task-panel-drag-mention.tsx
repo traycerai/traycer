@@ -6,7 +6,6 @@ import {
   type ReactNode,
 } from "react";
 import { useDroppable } from "@dnd-kit/core";
-import { QueryClient } from "@tanstack/react-query";
 import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { EarlyMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
@@ -46,6 +45,7 @@ import {
 } from "./chat-tree-fixture-session";
 import "@/lib/theme-applier";
 import "@/index.css";
+import { createPageQueryClient } from "./page-query-client";
 
 /**
  * A TASK PANEL ROW DRAGGED TO A MESSAGE BOX, in real Chrome with real mouse
@@ -111,6 +111,7 @@ function taskChat(
     id,
     title,
     parentId: null,
+    parentKind: "none",
     threadOf,
     chatKind: threadOf === null ? "bot" : "thread",
     appearance: undefined,
@@ -142,15 +143,17 @@ function seededBots(threadArchived: boolean): ReadonlyArray<TaskBotSummary> {
     {
       chat: BOT,
       state: REST,
-      groupActivity: "idle",
-      groupFailed: false,
       threads: threadArchived
         ? []
         : [
             {
               chat: THREAD,
               botId: BOT_ID,
-              state: REST,
+              activity: "idle",
+              workerActivity: "idle",
+              needsYou: null,
+              failed: false,
+              workerFailedHostIds: [],
               failedHostIds: [],
             },
           ],
@@ -161,8 +164,6 @@ function seededBots(threadArchived: boolean): ReadonlyArray<TaskBotSummary> {
     {
       chat: WORKING_BOT,
       state: { ...REST, activity: "working", activeWorkers: 3 },
-      groupActivity: "working",
-      groupFailed: false,
       threads: [],
       archivedThreadIds: [],
       failedHostIds: [],
@@ -208,9 +209,7 @@ document.addEventListener(
   { capture: true },
 );
 
-const queryClient = new QueryClient({
-  defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
-});
+const queryClient = createPageQueryClient();
 const runnerHost = createFixtureRunnerHost();
 const messengerFactory = createFixtureMessengerFactory({
   requestIdPrefix: "task-panel-drag-mention",
@@ -370,6 +369,7 @@ function MessageBox(props: {
         viewTabId={props.viewTabId}
         hostId={HOST_ID}
         chatId={null}
+        mentionRoots={[]}
         editorRef={editorRef}
       >
         <div

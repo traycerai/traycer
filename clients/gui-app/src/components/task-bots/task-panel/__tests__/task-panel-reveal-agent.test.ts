@@ -80,7 +80,7 @@ function warm(): void {
       userId: ME,
       createdAt: 8,
     }),
-    // Threads lists no thread with neither a title nor an anchor message.
+    // Threads lists a thread with an empty title as New thread.
     chatProjection("thread-blank", {
       chatKind: "thread",
       threadOf: "bot-1",
@@ -95,6 +95,21 @@ function warm(): void {
       title: "",
       anchorMessageId: "message-1",
       createdAt: 11,
+    }),
+    // Bots lists a thread only once someone has written in it.
+    chatProjection("thread-never-written", {
+      chatKind: "thread",
+      threadOf: "bot-1",
+      userId: ME,
+      firstMessageAt: null,
+      createdAt: 17,
+    }),
+    chatProjection("thread-written", {
+      chatKind: "thread",
+      threadOf: "bot-1",
+      userId: ME,
+      firstMessageAt: 4,
+      createdAt: 18,
     }),
     // A bot the host is still moving lists nowhere, so its thread has no row.
     chatProjection("bot-moving", {
@@ -146,15 +161,17 @@ function warm(): void {
   ]);
   handleOf().store.setState({
     chatRecordStarters: {
-      [chatRecordKey(ME, "thread-1")]: ME,
-      [chatRecordKey(OTHER, "thread-not-started")]: OTHER,
-      [chatRecordKey(ME, "thread-started-by-other")]: OTHER,
-      [chatRecordKey(ME, "thread-blank")]: ME,
-      [chatRecordKey(ME, "thread-anchored")]: ME,
-      [chatRecordKey(ME, "thread-of-moving")]: ME,
-      [chatRecordKey(ME, "thread-self")]: ME,
-      [chatRecordKey(ME, "thread-loop-a")]: ME,
-      [chatRecordKey(ME, "thread-loop-b")]: ME,
+      [chatRecordKey(ME, "host-a", "thread-1")]: ME,
+      [chatRecordKey(OTHER, "host-a", "thread-not-started")]: OTHER,
+      [chatRecordKey(ME, "host-a", "thread-started-by-other")]: OTHER,
+      [chatRecordKey(ME, "host-a", "thread-blank")]: ME,
+      [chatRecordKey(ME, "host-a", "thread-anchored")]: ME,
+      [chatRecordKey(ME, "host-a", "thread-never-written")]: ME,
+      [chatRecordKey(ME, "host-a", "thread-written")]: ME,
+      [chatRecordKey(ME, "host-a", "thread-of-moving")]: ME,
+      [chatRecordKey(ME, "host-a", "thread-self")]: ME,
+      [chatRecordKey(ME, "host-a", "thread-loop-a")]: ME,
+      [chatRecordKey(ME, "host-a", "thread-loop-b")]: ME,
     },
   });
 }
@@ -173,7 +190,7 @@ function setAside(chatId: string): void {
         outcome: "done",
         reason: null,
         kindlessAreUpdating: false,
-        exemptChatIds: [],
+        chatCreateReadiness: "ready",
         uncheckedChatIds: [],
         setAsideChatIds: [{ ownerUserId: ME, chatId }],
         counts: { labelled: 0, unchecked: 0, setAside: 1, waiting: 0 },
@@ -273,7 +290,7 @@ describe("taskPanelChatList", () => {
 });
 
 describe("revealableTaskChat", () => {
-  it("accepts bots and titled or anchored threads without a threadsShown flag, rejecting workers, blank threads, and set-aside threads", () => {
+  it("accepts bots and threads, empty-titled ones too, without a threadsShown flag, rejecting workers and set-aside threads", () => {
     const handle = handleOf();
     const state = handle.store.getState();
 
@@ -301,7 +318,7 @@ describe("revealableTaskChat", () => {
         handle.hostId,
         () => false,
       ),
-    ).toBe(false);
+    ).toBe(true);
     expect(
       revealableTaskChat(state, rowOf("agent-1"), handle.hostId, () => false),
     ).toBe(false);
@@ -386,7 +403,7 @@ describe("revealChatInTaskPanel on the desktop column", () => {
     ).toBeUndefined();
   });
 
-  it("refuses reveal for a thread whose parent bot has a different known host or owner, while allowing a legacy null-authority thread", () => {
+  it("refuses reveal for a thread whose parent bot has a different known owner, while allowing one on another host and a legacy null-authority thread", () => {
     coolAllEpics();
     warmEpic(EPIC_ID, [
       chatProjection("bot-owned", {
@@ -395,7 +412,7 @@ describe("revealChatInTaskPanel on the desktop column", () => {
         userId: ME,
         createdAt: 1,
       }),
-      chatProjection("thread-wrong-host", {
+      chatProjection("thread-moved", {
         chatKind: "thread",
         threadOf: "bot-owned",
         hostId: "host-b",
@@ -419,47 +436,52 @@ describe("revealChatInTaskPanel on the desktop column", () => {
     ]);
     handleHostIds.set(handleOf(), "host-a");
 
-    for (const id of ["thread-wrong-host", "thread-wrong-owner"]) {
-      expect(
-        revealableTaskChat(
-          handleOf().store.getState(),
-          rowOf(id),
-          handleOf().hostId,
-          () => false,
-        ),
-      ).toBe(false);
-      revealChatInTaskPanel(handleOf(), TAB, rowOf(id));
-      expect(activePanel()).toBe("artifacts");
-      expect(
-        useSidebarNodeRevealStore.getState().requestsByViewTabId[TAB],
-      ).toBeUndefined();
-    }
-
-    expect(
+    const revealable = (id: string) =>
       revealableTaskChat(
         handleOf().store.getState(),
-        rowOf("thread-legacy"),
+        rowOf(id),
         handleOf().hostId,
         () => false,
-      ),
-    ).toBe(true);
-    revealChatInTaskPanel(handleOf(), TAB, rowOf("thread-legacy"));
-    expect(activePanel()).toBe("bots");
-    expect(
-      useSidebarNodeRevealStore.getState().requestsByViewTabId[TAB],
-    ).toMatchObject({
-      nodeId: "thread-legacy",
-      localChat: true,
-    });
+      );
+    const requested = () =>
+      useSidebarNodeRevealStore.getState().requestsByViewTabId[TAB];
+
+    expect(revealable("thread-wrong-owner")).toBe(false);
+    revealChatInTaskPanel(handleOf(), TAB, rowOf("thread-wrong-owner"));
+    expect(activePanel()).toBe("artifacts");
+    expect(requested()).toBeUndefined();
+
+    for (const id of ["thread-moved", "thread-legacy"]) {
+      expect(revealable(id)).toBe(true);
+      revealChatInTaskPanel(handleOf(), TAB, rowOf(id));
+      expect(activePanel()).toBe("bots");
+      expect(requested()).toMatchObject({ nodeId: id, localChat: true });
+    }
   });
 
-  it("makes no request for a thread nobody has written in or branched from a message", () => {
+  it("reveals a thread with an empty title and no anchor in Bots", () => {
     revealChatInTaskPanel(handleOf(), TAB, rowOf("thread-blank"));
+
+    expect(activePanel()).toBe("bots");
+    expect(
+      useSidebarNodeRevealStore.getState().requestsByViewTabId[TAB]?.nodeId,
+    ).toBe("thread-blank");
+  });
+
+  it("makes no request for a thread nobody has written in, and reveals one that has been written in", () => {
+    revealChatInTaskPanel(handleOf(), TAB, rowOf("thread-never-written"));
 
     expect(activePanel()).toBe("artifacts");
     expect(
       useSidebarNodeRevealStore.getState().requestsByViewTabId[TAB],
     ).toBeUndefined();
+
+    revealChatInTaskPanel(handleOf(), TAB, rowOf("thread-written"));
+
+    expect(activePanel()).toBe("bots");
+    expect(
+      useSidebarNodeRevealStore.getState().requestsByViewTabId[TAB]?.nodeId,
+    ).toBe("thread-written");
   });
 
   it("makes no request for a thread whose bot the host is still moving", () => {
@@ -614,15 +636,15 @@ describe("revealChatInTaskPanel on the phone's drawer", () => {
     ).toBe("thread-started-by-other");
   });
 
-  it("makes no request for a thread nobody has written in", () => {
+  it("reveals a thread with an empty title in Bots", () => {
     useLeftPanelStore.getState().setActivePanelId(TAB, "artifacts");
 
     revealChatInTaskPanel(handleOf(), TAB, rowOf("thread-blank"));
 
-    expect(activePanel()).toBe("artifacts");
+    expect(activePanel()).toBe("bots");
     expect(
-      useSidebarNodeRevealStore.getState().requestsByViewTabId[TAB],
-    ).toBeUndefined();
+      useSidebarNodeRevealStore.getState().requestsByViewTabId[TAB]?.nodeId,
+    ).toBe("thread-blank");
   });
 
   it("makes no request for a thread whose bot the host is still moving", () => {

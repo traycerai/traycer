@@ -55,6 +55,7 @@ function listed(
 ): HostScopeSandbox {
   return {
     state,
+    registryState: state,
     frozen,
     summary: sandboxSummaryFixture({
       id: `sbx-${hostId}`,
@@ -103,6 +104,7 @@ const UNKNOWN_BURST = sandboxOption({
   connectable: true,
   sandbox: {
     state: "awake",
+    registryState: "awake",
     frozen: false,
     summary: null,
     ownerKind: "unknown",
@@ -116,6 +118,7 @@ const POD_AWAKE = sandboxOption({
   connectable: true,
   sandbox: {
     state: "awake",
+    registryState: "awake",
     frozen: false,
     summary: sandboxSummaryFixture({
       id: "sbx-pod-awake",
@@ -132,6 +135,7 @@ const POD_RELEASED = sandboxOption({
   connectable: false,
   sandbox: {
     state: "released",
+    registryState: "released",
     frozen: false,
     summary: sandboxSummaryFixture({
       id: "sbx-pod-released",
@@ -190,25 +194,32 @@ function row(hostId: string): HTMLElement {
   return screen.getByTestId(`settings-host-switcher-option-${hostId}`);
 }
 
+vi.mock("@/hooks/host/use-refresh-host-directory-on-open", () => ({
+  useRefreshHostDirectoryOnOpen: () => undefined,
+}));
+
 describe("<HostSwitcher /> sandbox choices", () => {
-  it("shows permitted personal and sandbox rows in one flat list, and never an unconfirmed or burst sandbox", () => {
+  it("leaves a burst sandbox to browsing, and never shows an unconfirmed one", () => {
     renderSwitcher({
       hosts: [PERSONAL, AWAKE, BURST, UNKNOWN_BURST],
       selected: PERSONAL,
       action: PICKER_ACTION,
       intent: "bind",
+      browseAll: false,
     });
 
     expect(screen.getByTestId("settings-host-switcher-list")).toBeDefined();
-    expect(row("sbx-awake")).toBeDefined();
     expect(row("laptop")).toBeDefined();
-
-    // A burst sandbox is for one agent's task: never offered here. A sandbox
-    // whose control-plane row has not answered might be burst, so it fails
-    // closed too.
     expect(
       screen.queryByTestId("settings-host-switcher-option-sbx-burst"),
     ).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: /Browse all hosts/ }));
+
+    // A sandbox whose control-plane row has not answered might be the
+    // Automations host, so it fails closed.
+    expect(row("sbx-awake")).toBeDefined();
+    expect(row("sbx-burst")).toBeDefined();
     expect(
       screen.queryByTestId("settings-host-switcher-option-sbx-unknown"),
     ).toBeNull();
@@ -455,6 +466,7 @@ describe("<HostSwitcher /> a sandbox no host row stands for", () => {
           environmentId: "env_1",
         }),
       ],
+      sandboxListFailed: false,
       nowMs: 0,
     });
     return [PERSONAL, ...built];

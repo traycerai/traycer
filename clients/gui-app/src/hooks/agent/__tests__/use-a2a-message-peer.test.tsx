@@ -513,7 +513,7 @@ describe("useA2AMessagePeer in a task that lists only unarchived chats", () => {
   function renderInTask(peer: AgentMessagePeer) {
     mocks.primary = { peer };
     const session = openLookupSession();
-    const host = createLookupHost(13, LOOKUP_VIEWER);
+    const host = createLookupHost(17, LOOKUP_VIEWER);
     host.answer = allAbsent;
     const detach = attachChatLookupTransport(session.store, host.transport);
     const wrapper = ({ children }: { readonly children: ReactNode }) => (

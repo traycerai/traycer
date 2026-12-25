@@ -30,7 +30,10 @@ vi.mock("@/lib/host/fleet-refresh", () => ({
   requestFleetRefresh: vi.fn(),
 }));
 
-import { useSandboxDestroyBatch } from "@/hooks/sandboxes/use-sandbox-destroy-batch-mutation";
+import {
+  SANDBOX_DESTROY_BATCH_CONCURRENCY,
+  useSandboxDestroyBatch,
+} from "@/hooks/sandboxes/use-sandbox-destroy-batch-mutation";
 import { useSandboxKeep } from "@/hooks/sandboxes/use-sandbox-keep-mutation";
 import { useSandboxVerb } from "@/hooks/sandboxes/use-sandbox-verb-mutation";
 import { startSandboxWake } from "@/lib/sandboxes/sandbox-wake";
@@ -158,19 +161,25 @@ describe("a sandbox lifecycle verb whose press's sign-in ended while held", () =
   });
 });
 
-describe("a destroy-all-idle batch whose sign-in ends between two targets", () => {
+describe("a batch Destroy whose sign-in ends between two targets", () => {
   it("never sends the second target, and fails as that press", async () => {
-    const idle = (id: string) =>
-      sandboxSummaryFixture({ id, burst: true, state: "suspended" });
+    const count = SANDBOX_DESTROY_BATCH_CONCURRENCY + 1;
+    const sandboxes = Array.from({ length: count }, (_, index) =>
+      sandboxSummaryFixture({
+        id: `sbx_${index + 1}`,
+        burst: true,
+        state: "suspended",
+      }),
+    );
     vi.spyOn(held().auth, "listSandboxes").mockResolvedValue({
       kind: "ok",
-      response: { sandboxes: [idle("sbx_1"), idle("sbx_2")] },
+      response: { sandboxes },
     });
-    const firstDestroy: { release: () => void } = { release: () => undefined };
+    const inFlight: Array<() => void> = [];
     const destroy = vi.spyOn(held().auth, "destroySandbox").mockImplementation(
       () =>
         new Promise<SandboxVerbFetchResult>((resolve) => {
-          firstDestroy.release = () => resolve(OK);
+          inFlight.push(() => resolve(OK));
         }),
     );
     const queryClient = newQueryClient();
@@ -181,22 +190,31 @@ describe("a destroy-all-idle batch whose sign-in ends between two targets", () =
     let outcome: Promise<unknown> = Promise.resolve();
     act(() => {
       outcome = result.current.mutateAsync({
-        targets: [
-          { sandboxId: "sbx_1", hostId: "host-sbx_1", name: "one" },
-          { sandboxId: "sbx_2", hostId: "host-sbx_2", name: "two" },
-        ],
+        targets: sandboxes.map((row) => ({
+          sandboxId: row.id,
+          hostId: row.hostId,
+          name: row.displayName,
+          guard: "idle",
+        })),
         startedBy: "user-a",
       });
     });
-    await waitFor(() => expect(destroy).toHaveBeenCalledTimes(1));
+    await waitFor(() =>
+      expect(destroy).toHaveBeenCalledTimes(SANDBOX_DESTROY_BATCH_CONCURRENCY),
+    );
     await held().reenter();
-    firstDestroy.release();
+    for (const release of inFlight) {
+      release();
+    }
 
     await expect(outcome).rejects.toBeInstanceOf(SettingsSaveSignInEndedError);
-    expect(destroy).toHaveBeenCalledTimes(1);
-    expect(storedToastTitles()).toContain(
-      "Couldn't destroy the idle sandboxes.",
+    expect(destroy).toHaveBeenCalledTimes(SANDBOX_DESTROY_BATCH_CONCURRENCY);
+    expect(destroy).not.toHaveBeenCalledWith(
+      `sbx_${count}`,
+      expect.anything(),
+      expect.anything(),
     );
+    expect(storedToastTitles()).toContain("Couldn't destroy these sandboxes.");
   });
 });
 

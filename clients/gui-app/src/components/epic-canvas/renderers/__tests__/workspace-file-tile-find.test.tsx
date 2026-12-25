@@ -38,10 +38,14 @@ interface FindTestState {
 }
 
 class MockCssHighlight {
-  readonly ranges: readonly Range[];
+  readonly ranges: Range[];
 
   constructor(...ranges: Range[]) {
     this.ranges = ranges;
+  }
+
+  add(range: Range): void {
+    this.ranges.push(range);
   }
 }
 
@@ -82,11 +86,6 @@ vi.mock("@/hooks/host/use-host-supports-method", () => ({
 
 vi.mock("@/hooks/workspace/use-workspace-write-file-mutation", () => ({
   useWorkspaceWriteFile: () => ({ isPending: false, mutateAsync: vi.fn() }),
-}));
-
-vi.mock("@tanstack/react-query", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@tanstack/react-query")>()),
-  useQueryClient: () => ({ invalidateQueries: vi.fn() }),
 }));
 
 vi.mock("@/providers/use-resolved-theme", () => ({

@@ -9,6 +9,7 @@ export * from "./chat/feedback-draft";
 export * from "./chat/mcp-app";
 export * from "./chat-fork";
 export * from "./a2a-review";
+export * from "./chat-find";
 export * from "./chat-search";
 export * from "./comments";
 export * from "./config";
@@ -20,6 +21,7 @@ export * from "./fallback-policy";
 export * from "./git-asset-stream";
 export * from "./tunnel-stream";
 export * from "./loopback-tunnel";
+export * from "./page-egress";
 export * from "./port-forward";
 export * from "./host-agent-capabilities";
 export * from "./git-contracts";
@@ -81,9 +83,15 @@ export {
   worktreeListAllForHostV16,
   worktreeListAllForHostV17,
   worktreeGetAutoCleanupPolicyV10,
+  worktreeGetAutoCleanupPolicyV11,
+  worktreeGetAutoCleanupPolicyUpgradeV10ToV11,
   worktreeSetAutoCleanupPolicyV10,
+  worktreeSetAutoCleanupPolicyV11,
+  worktreeSetAutoCleanupPolicyUpgradeV10ToV11,
   worktreeListAutoCleanupRunsV10,
   worktreeGetAutoCleanupRunV10,
+  worktreeGetAutoCleanupRunV11,
+  worktreeGetAutoCleanupRunUpgradeV10ToV11,
   worktreeListAllForHostUpgradeV10ToV11,
   worktreeListAllForHostUpgradeV11ToV12,
   worktreeListAllForHostUpgradeV12ToV13,
@@ -123,6 +131,8 @@ export {
   PROMOTE_TO_PERSONAL_REQUIRED_HOST_VERSION,
   ANTIGRAVITY_NATIVE_LIST_REQUIRED_HOST_VERSION,
   ANTIGRAVITY_NATIVE_MUTATE_REQUIRED_HOST_VERSION,
+  SKILL_REMOVAL_LIST_REQUIRED_HOST_VERSION,
+  SKILL_REMOVAL_MUTATE_REQUIRED_HOST_VERSION,
   AGENT_GUI_LIST_MODELS_PROFILE_REQUIRED_HOST_VERSION,
   AGENT_LIST_HARNESS_MODELS_PROFILE_REQUIRED_HOST_VERSION,
   AGENT_LIST_HARNESS_MODELS_TARGET_REQUIRED_HOST_VERSION,

@@ -4,9 +4,13 @@ import {
   BROWSER_DOCUMENT_OBSERVER_SOURCE,
   BROWSER_DOCUMENT_SCOPE_BINDING,
   browserDocumentScopeSchema,
+  browserTapTextFocusSchema,
   READ_DOCUMENT_TEXT_FOCUS,
   READ_FOCUS_STEP,
+  READ_OPAQUE_FRAME_HINTS,
+  READ_TAP_TEXT_FOCUS,
   type BrowserDocumentTextFocus,
+  type BrowserTapTextFocus,
 } from "../document-observer";
 
 type PageWindow = JSDOM["window"];
@@ -20,6 +24,22 @@ function withoutEditableHosts(realm: {
 }): void {
   Object.defineProperty(realm.HTMLElement.prototype, "isContentEditable", {
     get: () => false,
+  });
+}
+
+// jsdom leaves `webkitTextSecurity` undefined, which reads as a masked field;
+// a page that masks nothing reports "none", as Chromium does.
+function withTextSecurityOff(realm: {
+  readonly getComputedStyle: Window["getComputedStyle"];
+}): void {
+  const computedStyle = realm.getComputedStyle.bind(realm);
+  Object.defineProperty(realm, "getComputedStyle", {
+    configurable: true,
+    value: (element: Element) => {
+      const style = computedStyle(element);
+      Object.defineProperty(style, "webkitTextSecurity", { value: "none" });
+      return style;
+    },
   });
 }
 
@@ -218,6 +238,7 @@ describe("one frame's step of a tap's read", () => {
       runScripts: "outside-only",
     });
     withoutEditableHosts(window);
+    withTextSecurityOff(window);
     return window;
   }
 
@@ -226,6 +247,10 @@ describe("one frame's step of a tap's read", () => {
     if (element === null) throw new Error(`no ${selector}`);
     element.focus();
     return element;
+  }
+
+  function stepOf(window: PageWindow): unknown {
+    return JSON.parse(String(window.eval(READ_FOCUS_STEP)));
   }
 
   it("names the frame element focus is in", () => {
@@ -248,21 +273,200 @@ describe("one frame's step of a tap's read", () => {
     expect(window.eval(READ_FOCUS_STEP)).toBe(frame);
   });
 
-  it.each([
-    { name: "a text input", markup: "<input>", selector: "input", takes: true },
-    {
-      name: "a button",
-      markup: "<button>Go</button>",
-      selector: "button",
-      takes: false,
-    },
-  ])(
-    "answers $takes for $name that has focus",
-    ({ markup, selector, takes }) => {
-      const window = pageWith(markup);
-      focused(window.document, selector);
+  it("answers false for a button that has focus", () => {
+    const window = pageWith("<button>Go</button>");
+    focused(window.document, "button");
 
-      expect(window.eval(READ_FOCUS_STEP)).toBe(takes);
-    },
-  );
+    expect(window.eval(READ_FOCUS_STEP)).toBe(false);
+  });
+
+  it("answers a plain text input's hints as JSON", () => {
+    const window = pageWith("<input>");
+    focused(window.document, "input");
+
+    expect(stepOf(window)).toEqual({
+      inputType: "text",
+      inputMode: null,
+      enterKeyHint: null,
+      autocapitalize: null,
+      autocorrect: null,
+      spellcheck: null,
+    });
+  });
+
+  it("answers the hints a field's own attributes ask for", () => {
+    const window = pageWith(
+      '<input autocapitalize="words" autocorrect="off" spellcheck="false" inputmode="email" enterkeyhint="go">',
+    );
+    focused(window.document, "input");
+
+    expect(stepOf(window)).toEqual({
+      inputType: "text",
+      inputMode: "email",
+      enterKeyHint: "go",
+      autocapitalize: "words",
+      autocorrect: false,
+      spellcheck: false,
+    });
+  });
+
+  it("answers no learning hints for a field that may hold a secret", () => {
+    const window = pageWith(
+      '<input autocomplete="current-password" autocapitalize="words" spellcheck="true">',
+    );
+    focused(window.document, "input");
+
+    expect(stepOf(window)).toMatchObject({
+      autocapitalize: "none",
+      autocorrect: false,
+      spellcheck: false,
+    });
+  });
+
+  it("answers the hints of a field in an open shadow root", () => {
+    const window = pageWith("<div></div>");
+    const shadow = window.document.querySelector("div")?.attachShadow({
+      mode: "open",
+    });
+    if (shadow === undefined) throw new Error("no shadow root");
+    const field = shadow.appendChild(window.document.createElement("input"));
+    field.setAttribute("inputmode", "numeric");
+    focused(shadow, "input");
+
+    expect(stepOf(window)).toMatchObject({
+      inputType: "text",
+      inputMode: "numeric",
+    });
+  });
+});
+
+describe("a tap's whole read in the top document", () => {
+  function pageWith(markup: string): PageWindow {
+    const { window } = new JSDOM(`<!doctype html><body>${markup}</body>`, {
+      runScripts: "outside-only",
+    });
+    withoutEditableHosts(window);
+    withTextSecurityOff(window);
+    observePage(window);
+    return window;
+  }
+
+  function tapRead(window: PageWindow): BrowserTapTextFocus {
+    return browserTapTextFocusSchema.parse(
+      JSON.parse(JSON.stringify(window.eval(READ_TAP_TEXT_FOCUS))),
+    );
+  }
+
+  function singleFrame(window: PageWindow): HTMLIFrameElement {
+    const frame = window.document.querySelector("iframe");
+    if (frame === null) throw new Error("no frame");
+    return frame;
+  }
+
+  const IFRAME_HINTS = {
+    inputType: "iframe",
+    inputMode: null,
+    enterKeyHint: null,
+    autocapitalize: "none",
+    autocorrect: false,
+    spellcheck: false,
+  } as const;
+
+  it("carries the hints of the text field that has focus beside its focus read", () => {
+    const window = pageWith('<input inputmode="email" autocapitalize="words">');
+    window.document.querySelector("input")?.focus();
+
+    expect(tapRead(window)).toMatchObject({
+      editable: true,
+      field: {
+        inputType: "text",
+        inputMode: "email",
+        enterKeyHint: null,
+        autocapitalize: "words",
+        autocorrect: null,
+        spellcheck: null,
+      },
+    });
+  });
+
+  it("carries no hints when the focused element takes no text", () => {
+    const window = pageWith("<button>Go</button>");
+    window.document.querySelector("button")?.focus();
+
+    expect(tapRead(window)).toMatchObject({ editable: false, field: null });
+  });
+
+  it("carries the frame's own private hints when this world cannot read the frame", () => {
+    const window = pageWith("<iframe></iframe>");
+    const frame = singleFrame(window);
+    Object.defineProperty(frame, "contentDocument", { get: () => null });
+    frame.focus();
+
+    expect(tapRead(window)).toMatchObject({
+      editable: true,
+      field: IFRAME_HINTS,
+    });
+  });
+
+  it("carries the hints of the field inside a frame this world can read", () => {
+    const window = pageWith("<iframe></iframe>");
+    const child = singleFrame(window).contentDocument;
+    if (child?.defaultView == null) throw new Error("the frame has no window");
+    withoutEditableHosts(child.defaultView);
+    withTextSecurityOff(child.defaultView);
+    const field = child.body.appendChild(child.createElement("input"));
+    field.setAttribute("inputmode", "search");
+    field.focus();
+
+    expect(tapRead(window)).toMatchObject({
+      editable: true,
+      field: { inputType: "text", inputMode: "search" },
+    });
+  });
+});
+
+describe("the opaque frame read, run on a frame element", () => {
+  function readOn(window: PageWindow, frame: HTMLIFrameElement): unknown {
+    const reader: unknown = window.eval(`(${READ_OPAQUE_FRAME_HINTS})`);
+    if (typeof reader !== "function")
+      throw new Error("the read is not a function");
+    return JSON.parse(JSON.stringify(Reflect.apply(reader, frame, [])));
+  }
+
+  function mountedFrame(): {
+    readonly window: PageWindow;
+    readonly frame: HTMLIFrameElement;
+  } {
+    const { window } = new JSDOM(
+      "<!doctype html><body><iframe></iframe></body>",
+      {
+        runScripts: "outside-only",
+      },
+    );
+    withoutEditableHosts(window);
+    withTextSecurityOff(window);
+    const frame = window.document.querySelector("iframe");
+    if (frame === null) throw new Error("no frame");
+    return { window, frame };
+  }
+
+  it("answers null for a frame whose document this world can read", () => {
+    const { window, frame } = mountedFrame();
+
+    expect(readOn(window, frame)).toBeNull();
+  });
+
+  it("answers the frame's own private hints when its document cannot be read", () => {
+    const { window, frame } = mountedFrame();
+    Object.defineProperty(frame, "contentDocument", { get: () => null });
+
+    expect(readOn(window, frame)).toEqual({
+      inputType: "iframe",
+      inputMode: null,
+      enterKeyHint: null,
+      autocapitalize: "none",
+      autocorrect: false,
+      spellcheck: false,
+    });
+  });
 });

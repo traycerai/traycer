@@ -86,6 +86,8 @@ vi.mock("@/lib/host", () => ({
       selectById: mocks.selectById,
       getLocalHostId: () => null,
       onChange: () => ({ dispose: () => undefined }),
+      isRefreshing: () => false,
+      onRefreshStateChange: () => ({ dispose: () => undefined }),
     },
   }),
   useHostClient: () => null,
@@ -199,6 +201,7 @@ function renderComposerPicker(
     <QueryClientProvider client={queryClient}>
       <TooltipProvider>
         <ActiveHostWorkspaceControls
+          folderless={false}
           sandboxStaging={null}
           disabled={false}
           stagingKey={{ surface: "landing", hostId: null, draftId }}

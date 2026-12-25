@@ -1,25 +1,21 @@
 import "../../../../../__tests__/test-browser-apis";
+import { invalidateEnvironmentReads } from "@/hooks/environment/use-environment-cloud";
 import { Toaster } from "sonner";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { teamEnvironments } from "@/components/settings/environment/__tests__/mcp-skills-test-support";
 import {
-  reachableHost,
-  teamEnvironments,
-} from "@/components/settings/environment/__tests__/mcp-skills-test-support";
-import {
-  requireViewingHostClient,
   mountTeamPage,
   poolSource,
 } from "@/components/settings/environment/__tests__/team-configuration-test-support";
 import { SkillsSettingsPage } from "@/components/settings/skill-store/skills-settings-page";
+import { skillStoreQueryKeys } from "@/lib/query-keys";
 import { skillListSchema } from "@/lib/skill-store/skill-store-answers";
-import { environmentPick } from "@/lib/skill-store/skills-pick";
-import { useSkillsPickStore } from "@/stores/settings/skills-pick-store";
+import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
-  ACME_PLACE,
   ENVIRONMENT_ID,
   SIGNED_IN_USER,
   SkillStoreShell,
@@ -32,10 +28,13 @@ import {
   listedSkill,
   minutesAgo,
   mountSkillsPage,
+  needsApprovalRowButton,
   noticeIsShown,
+  traycerSkill,
   unmountSkillsPage,
   waitingChange,
   type ListedSkill,
+  openNeedsApproval,
 } from "./skill-store-test-support";
 
 vi.mock("@/components/diff/diff-content-primitive", async () => {
@@ -46,14 +45,9 @@ vi.mock("@/components/diff/diff-content-primitive", async () => {
   };
 });
 
-vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
-  useHostClientForHostId: (hostId: string | null) =>
-    hostId === null ? null : requireViewingHostClient(),
-}));
-
 afterEach(unmountSkillsPage);
 
-const FROZEN_REMOVAL = "Sends the removal to an admin for approval.";
+const WAITING_REMOVAL = "Sends the removal to an admin for approval.";
 const STOPS_HERE = "Stops on these computers. An admin decides for the rest.";
 const ORDINARY_REMOVAL = "Agents stop using it. It stays under Deleted.";
 const SEE_LINE = "You can see Acme's settings but not change them.";
@@ -100,49 +94,21 @@ async function askToRemove(
   return screen.findByRole("dialog", { name: "Remove notes?" });
 }
 
-/** The Skills page opened on Acme, whose environment list names `role`. */
-function mountSkillsPageAs(
+/** The Skills page opened on Acme, whose environment list names the person a viewer. */
+function mountSkillsPageAsViewer(
   shell: SkillStoreShell,
-  role: "viewer" | "editor",
   failed: { current: boolean },
 ) {
-  const harness = mountTeamPage(poolSource(role), {
+  const harness = mountTeamPage(poolSource("viewer"), {
     "environment.list": () => {
       if (failed.current) throw new Error("down");
       return {
         environments: teamEnvironments.environments.map((environment) => ({
           ...environment,
-          effectiveRole: role,
+          effectiveRole: "viewer" as const,
         })),
       };
     },
-    "environment.host.list": () => ({
-      hosts: [{ ...reachableHost, hostId: "mock-remote" }],
-    }),
-    "environment.builtInSkills.list": () => ({
-      outcome: "listed",
-      release: "app-v1",
-      skills: [
-        {
-          id: "traycer-notes",
-          name: "traycer-notes",
-          description: "Shipped team instructions.",
-        },
-      ],
-    }),
-    "environment.builtInSkills.read": ({ name }) => ({
-      outcome: "read",
-      id: name,
-      release: "app-v1",
-      files: [
-        {
-          path: "SKILL.md",
-          content: btoa(
-            `---\nname: ${name}\ndescription: Shipped team instructions.\n---\nShipped instructions.\n`,
-          ),
-        },
-      ],
-    }),
   });
   vi.spyOn(harness.auth, "skillsRequest").mockImplementation(shell.request);
   useAuthStore.setState({
@@ -155,7 +121,9 @@ function mountSkillsPageAs(
     contextMetadata: { userId: SIGNED_IN_USER, username: "me" },
   });
   shell.environmentId = ENVIRONMENT_ID;
-  useSkillsPickStore.setState({ pick: environmentPick(ACME_PLACE) });
+  useSettingsEnvironmentPickStore.setState({
+    pick: { kind: "team", environmentId: ENVIRONMENT_ID },
+  });
   render(
     <harness.Wrapper>
       <RunnerHostProvider runnerHost={harness.runnerHost}>
@@ -167,96 +135,146 @@ function mountSkillsPageAs(
   return harness;
 }
 
-function shellWithChangedBuiltIn(): SkillStoreShell {
+function shellWithTraycersSkill(): SkillStoreShell {
   const shell = new SkillStoreShell();
   shell.reviewer = false;
-  shell.skills = [
-    listedSkill({
-      skillId: "copy-notes",
-      builtIn: { name: "traycer-notes", settled: "marker-v1" },
-      reviewer: false,
-      shared: "copy-v2",
-      frozen: false,
-      inUse: {
-        version: "copy-v2",
-        name: "traycer-notes",
-        description: "Changed team instructions.",
-        places: [{ kind: "environment" }],
-        changedAt: minutesAgo(10),
-      },
-      waiting: [],
-    }),
-  ];
+  shell.traycerSkills = [traycerSkill({ name: "traycer-notes" })];
   return shell;
 }
 
 describe("what Remove tells a member, and what the store's answer says afterwards", () => {
-  it("sends a frozen removal for approval, and the skill stays with View", async () => {
-    const shell = shellOf(everywhere({ frozen: true }));
-    shell.addVersion(
-      "w-gone",
-      { "SKILL.md": "old line\n" },
-      { name: "notes", gone: true },
-    );
-    shell.onWrite = () => {
-      shell.skills = [
-        everywhere({
-          frozen: true,
-          waiting: [
-            waitingChange({
-              version: "w-gone",
-              name: "notes",
-              gone: true,
-              reason: "Removed",
-              by: byPerson("Me"),
-            }),
-          ],
-        }),
-      ];
-      return answered({
-        outcome: "waiting",
-        skillId: "notes",
-        version: "w-gone",
+  it.each(["supervised", "frozen"] as const)(
+    "sends a member's removal of a %s skill for approval, and the skill stays with View",
+    async (mode) => {
+      const shell = shellOf(everywhere({ mode }));
+      shell.addVersion(
+        "w-gone",
+        { "SKILL.md": "old line\n" },
+        { name: "notes", gone: true },
+      );
+      shell.onWrite = () => {
+        shell.skills = [
+          everywhere({
+            mode,
+            waiting: [
+              waitingChange({
+                version: "w-gone",
+                name: "notes",
+                gone: true,
+                reason: "Removed",
+                by: byPerson("Me"),
+              }),
+            ],
+          }),
+        ];
+        return answered({
+          outcome: "waiting",
+          skillId: "notes",
+          version: "w-gone",
+        });
+      };
+      mountSkillsPage(shell, "team", "editor");
+      const user = userEvent.setup();
+      const dialog = await openNotes(user);
+      const question = await askToRemove(user, dialog);
+
+      expect(within(question).getByText(WAITING_REMOVAL)).toBeTruthy();
+      expect(within(question).queryByText(STOPS_HERE)).toBeNull();
+      expect(within(question).queryByText(ORDINARY_REMOVAL)).toBeNull();
+
+      await user.click(
+        within(question).getByRole("button", { name: "Remove" }),
+      );
+
+      await findNotice("Sent for approval");
+      expect(noticeIsShown("Removed")).toBe(false);
+      expect(noticeIsShown("Removed. Sent for approval.")).toBe(false);
+      expect(shell.writes()).toEqual([
+        {
+          kind: "delete",
+          skillId: "notes",
+          base: "v1",
+          reason: "Removed",
+        },
+      ]);
+      await waitFor(() => {
+        expect(screen.queryByRole("dialog", { name: "notes" })).toBeNull();
       });
-    };
-    mountSkillsPage(shell, "team", "editor");
+      expect(await findListRow("notes")).toBeTruthy();
+      const strip = await openNeedsApproval();
+      expect(within(strip).queryAllByRole("checkbox")).toEqual([]);
+      expect(
+        within(strip).queryByRole("button", { name: "Accept" }),
+      ).toBeNull();
+      expect(within(strip).getByText("An admin decides.")).toBeTruthy();
+
+      await user.click(needsApprovalRowButton(strip, "notes", false));
+      const review = await screen.findByRole("dialog");
+      expect(within(review).getByText("Waiting for an admin")).toBeTruthy();
+      expect(
+        await within(review).findByText("Removes this skill."),
+      ).toBeTruthy();
+    },
+  );
+
+  it.each([
+    {
+      who: "an admin that it goes from the whole team",
+      fields: { reviewer: true },
+      question: "Remove notes from Acme?",
+      line: "Agents stop using it for everyone in Acme. It stays under Deleted in Acme.",
+    },
+    {
+      who: "a member which team's admin decides for the rest",
+      fields: {},
+      question: "Remove notes?",
+      line: "Stops on these computers. An admin of Acme decides for the rest.",
+    },
+    {
+      who: "a member which team's admin it is sent to",
+      fields: { mode: "supervised" as const },
+      question: "Remove notes?",
+      line: "Sends the removal to an admin of Acme for approval.",
+    },
+  ])(
+    "tells $who, on a team's skill in Personal",
+    async ({ fields, question, line }) => {
+      mountSkillsPage(shellOf(everywhere(fields)), "personal", "admin");
+      const user = userEvent.setup();
+      const dialog = await openNotes(user);
+
+      await user.click(within(dialog).getByRole("button", { name: "More" }));
+      await user.click(await screen.findByRole("menuitem", { name: "Remove" }));
+
+      expect(
+        within(await screen.findByRole("dialog", { name: question })).getByText(
+          line,
+        ),
+      ).toBeTruthy();
+    },
+  );
+
+  it("re-words an open removal question when reviewer access is lost, and sends nothing", async () => {
+    const shell = shellOf(everywhere({ reviewer: true, mode: "supervised" }));
+    const { harness } = mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
-    const dialog = await openNotes(user);
-    const question = await askToRemove(user, dialog);
+    const question = await askToRemove(user, await openNotes(user));
+    expect(within(question).getByText(ORDINARY_REMOVAL)).toBeTruthy();
 
-    expect(within(question).getByText(FROZEN_REMOVAL)).toBeTruthy();
-    expect(within(question).queryByText(STOPS_HERE)).toBeNull();
-    expect(within(question).queryByText(ORDINARY_REMOVAL)).toBeNull();
-
-    await user.click(within(question).getByRole("button", { name: "Remove" }));
-
-    await findNotice("Sent for approval");
-    expect(noticeIsShown("Removed")).toBe(false);
-    expect(noticeIsShown("Removed. Sent for approval.")).toBe(false);
-    expect(shell.writes()).toEqual([
-      {
-        kind: "delete",
-        skillId: "notes",
-        base: "v1",
-        reason: "Removed",
-      },
-    ]);
-    await waitFor(() => {
-      expect(screen.queryByRole("dialog", { name: "notes" })).toBeNull();
+    shell.reviewer = false;
+    shell.skills = [everywhere({ mode: "supervised" })];
+    await act(async () => {
+      await harness.queryClient.invalidateQueries({
+        queryKey: skillStoreQueryKeys.list(SIGNED_IN_USER, ENVIRONMENT_ID),
+      });
     });
-    expect(await findListRow("notes")).toBeTruthy();
-    const strip = await screen.findByRole("region", { name: "Needs approval" });
-    expect(within(strip).getByRole("button", { name: "View" })).toBeTruthy();
-    expect(within(strip).queryByRole("button", { name: "Review" })).toBeNull();
-    expect(within(strip).getByText("Waiting for an admin")).toBeTruthy();
 
-    await user.click(within(strip).getByRole("button", { name: "View" }));
-    const review = await screen.findByRole("dialog");
-    expect(await within(review).findByText("Removes this skill.")).toBeTruthy();
+    expect(await within(question).findByText(WAITING_REMOVAL)).toBeTruthy();
+    expect(shell.writes()).toEqual([]);
   });
 
   it("stops an Everywhere skill here and says both, and Deleted does not list it", async () => {
-    const shell = shellOf(everywhere({ frozen: false }));
+    const shell = shellOf(everywhere({}));
     shell.onWrite = () => {
       shell.skills = [
         everywhere({
@@ -284,7 +302,7 @@ describe("what Remove tells a member, and what the store's answer says afterward
     const question = await askToRemove(user, dialog);
 
     expect(within(question).getByText(STOPS_HERE)).toBeTruthy();
-    expect(within(question).queryByText(FROZEN_REMOVAL)).toBeNull();
+    expect(within(question).queryByText(WAITING_REMOVAL)).toBeNull();
     expect(within(question).queryByText(ORDINARY_REMOVAL)).toBeNull();
 
     await user.click(within(question).getByRole("button", { name: "Remove" }));
@@ -293,32 +311,44 @@ describe("what Remove tells a member, and what the store's answer says afterward
     expect(noticeIsShown("Removed")).toBe(false);
     expect(noticeIsShown("Sent for approval")).toBe(false);
     expect(await screen.findByText("Nothing here yet.")).toBeTruthy();
-    const strip = await screen.findByRole("region", { name: "Needs approval" });
-    expect(within(strip).getByText("notes")).toBeTruthy();
-    expect(within(strip).getByRole("button", { name: "View" })).toBeTruthy();
+    const strip = await openNeedsApproval();
+    expect(needsApprovalRowButton(strip, "notes", false)).toBeTruthy();
+    expect(within(strip).getByText("An admin decides.")).toBeTruthy();
 
     await user.click(screen.getByRole("tab", { name: /^Deleted/ }));
 
     expect(await screen.findByText("Nothing removed.")).toBeTruthy();
   });
 
-  it("tells a reviewer the ordinary consequence on a frozen Everywhere skill, and Cancel writes nothing", async () => {
-    const shell = shellOf(everywhere({ reviewer: true, frozen: true }));
-    mountSkillsPage(shell, "team", "admin");
-    const user = userEvent.setup();
-    const dialog = await openNotes(user);
-    const question = await askToRemove(user, dialog);
+  it.each(["supervised", "frozen"] as const)(
+    "offers a reviewer Applies to and an ordinary removal on a %s Everywhere skill, and Cancel writes nothing",
+    async (mode) => {
+      const shell = shellOf(everywhere({ reviewer: true, mode }));
+      mountSkillsPage(shell, "team", "admin");
+      const user = userEvent.setup();
+      const dialog = await openNotes(user);
+      expect(
+        within(dialog)
+          .getByRole("button", { name: /^Applies to/ })
+          .hasAttribute("disabled"),
+      ).toBe(false);
+      const question = await askToRemove(user, dialog);
 
-    expect(within(question).getByText(ORDINARY_REMOVAL)).toBeTruthy();
-    expect(within(question).queryByText(FROZEN_REMOVAL)).toBeNull();
-    expect(within(question).queryByText(STOPS_HERE)).toBeNull();
+      expect(within(question).getByText(ORDINARY_REMOVAL)).toBeTruthy();
+      expect(within(question).queryByText(WAITING_REMOVAL)).toBeNull();
+      expect(within(question).queryByText(STOPS_HERE)).toBeNull();
 
-    await user.click(within(question).getByRole("button", { name: "Cancel" }));
+      await user.click(
+        within(question).getByRole("button", { name: "Cancel" }),
+      );
 
-    expect(screen.queryByRole("dialog", { name: "Remove notes?" })).toBeNull();
-    expect(screen.getByRole("dialog", { name: "notes" })).toBeTruthy();
-    expect(shell.writes()).toEqual([]);
-  });
+      expect(
+        screen.queryByRole("dialog", { name: "Remove notes?" }),
+      ).toBeNull();
+      expect(screen.getByRole("dialog", { name: "notes" })).toBeTruthy();
+      expect(shell.writes()).toEqual([]);
+    },
+  );
 });
 
 describe("a restore's notice follows the store, and a waiting one leaves no Restore", () => {
@@ -342,7 +372,7 @@ describe("a restore's notice follows the store, and a waiting one leaves no Rest
       shell.skills = [
         listedSkill({
           skillId: "notes",
-          frozen: true,
+          mode: "supervised",
           reviewer: false,
           shared: removed.version,
           inUse: null,
@@ -370,13 +400,13 @@ describe("a restore's notice follows the store, and a waiting one leaves no Rest
     await waitFor(() => {
       expect(screen.queryByRole("button", { name: "Restore" })).toBeNull();
     });
-    expect(await screen.findByText("A change is waiting.")).toBeTruthy();
+    expect(await screen.findByText("A restore is waiting.")).toBeTruthy();
     expect(screen.getByText("notes").parentElement?.textContent).toContain(
-      "A change is waiting.",
+      "A restore is waiting.",
     );
     expect(
       screen.getByText("unavailable").parentElement?.textContent,
-    ).not.toContain("A change is waiting.");
+    ).not.toContain("A restore is waiting.");
   });
 
   it("says a History restore took effect here and still waits, and the skill stays in use", async () => {
@@ -454,63 +484,23 @@ describe("a restore's notice follows the store, and a waiting one leaves no Rest
     ).toBeNull();
     await user.click(within(dialog).getByRole("button", { name: "Close" }));
     expect(await findListRow("notes")).toBeTruthy();
-    const strip = await screen.findByRole("region", { name: "Needs approval" });
-    expect(within(strip).getByRole("button", { name: "View" })).toBeTruthy();
+    const strip = await openNeedsApproval();
+    expect(needsApprovalRowButton(strip, "notes", false)).toBeTruthy();
   });
 });
 
-describe("Built-in controls follow the store on the Skills page", () => {
-  it("shows a configuration viewer the real Built-in row and its store-offered actions", async () => {
-    const shell = shellWithChangedBuiltIn();
-    mountSkillsPageAs(shell, "viewer", { current: false });
-    const user = userEvent.setup();
-
-    expect(
-      await screen.findByRole("button", { name: /^traycer-notes/ }),
-    ).toBeTruthy();
-    expect(screen.getByText("Changed team instructions.")).toBeTruthy();
-    expect(screen.queryByText(SEE_LINE)).toBeNull();
-
-    await user.click(screen.getByRole("button", { name: /^traycer-notes/ }));
-    const dialog = await screen.findByRole("dialog", { name: "traycer-notes" });
-    await user.click(within(dialog).getByRole("button", { name: "More" }));
-    expect(
-      await screen.findByRole("menuitem", { name: "Remove" }),
-    ).toBeTruthy();
-  });
-
-  it("says nothing to an editor, who can change Built-in", async () => {
-    const shell = shellWithChangedBuiltIn();
-    mountSkillsPageAs(shell, "editor", { current: false });
-
-    expect(
-      await screen.findByRole("button", { name: /^traycer-notes/ }),
-    ).toBeTruthy();
-    expect(screen.getByText("Changed team instructions.")).toBeTruthy();
-    expect(screen.queryByText(SEE_LINE)).toBeNull();
-  });
-
-  it("says the team could not be read again, above the page, and not that the viewer can only see", async () => {
+describe("a viewer whose team cannot be read again", () => {
+  it("is told so above the page, and not that they can only see", async () => {
     const failed = { current: false };
-    const shell = shellWithChangedBuiltIn();
-    const harness = mountSkillsPageAs(shell, "viewer", failed);
+    const shell = shellWithTraycersSkill();
+    const harness = mountSkillsPageAsViewer(shell, failed);
     const user = userEvent.setup();
-    expect(
-      await screen.findByRole("button", { name: /^traycer-notes/ }),
-    ).toBeTruthy();
+    expect(await findListRow("traycer-notes")).toBeTruthy();
     expect(screen.queryByText(SEE_LINE)).toBeNull();
-    const listQuery = harness.queryClient
-      .getQueryCache()
-      .getAll()
-      .find((query) => query.queryKey.includes("environment.list"));
-    if (listQuery === undefined)
-      throw new Error("environment list was not read");
-
+    const { queryClient } = harness;
     failed.current = true;
     await act(async () => {
-      await harness.queryClient.invalidateQueries({
-        queryKey: listQuery.queryKey,
-      });
+      await invalidateEnvironmentReads(queryClient, ["environment.list"]);
     });
 
     expect(
@@ -524,12 +514,11 @@ describe("Built-in controls follow the store on the Skills page", () => {
   });
 });
 
-/** An unfrozen skill whose held version is not the shared one. */
+/** A self-evolving skill whose held version is not the shared one. */
 function heldApart(reviewer: boolean): ListedSkill {
   return listedSkill({
     skillId: "notes",
     reviewer,
-    frozen: false,
     shared: "shared-v",
     waiting: [],
     inUse: {
@@ -635,7 +624,6 @@ function settled(version: string): ListedSkill {
   return listedSkill({
     skillId: "notes",
     reviewer: true,
-    frozen: false,
     shared: version,
     waiting: [],
     inUse: {
@@ -684,7 +672,10 @@ describe("an open Remove question keeps the base it was asked about", () => {
     act(() => {
       harness.queryClient.setQueryData(
         list[0].queryKey,
-        skillListSchema.parse({ skills: [later] }),
+        skillListSchema.parse({
+          newSkillsMode: "self_evolving",
+          skills: [later],
+        }),
       );
     });
     const question = await screen.findByRole("dialog", {

@@ -1,8 +1,3 @@
-import {
-  holdUnsyncedExitFence,
-  releaseUnsyncedExitFence,
-  settleAdmittedEpicWrites,
-} from "@/lib/windows/unsynced-exit-fence";
 import { flushTabRecoveryHistory } from "@/lib/tab-recovery/history";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -14,18 +9,25 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
+import { finishCanvasTyping } from "@/components/canvas-artifact/finish-canvas-typing";
 import { UnsyncedCloseDialog } from "@/components/layout/dialogs/unsynced-close-dialog";
-import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
 import {
-  useRegistryUnsyncedEdits,
-  type UnsyncedEditsEntry,
-} from "@/stores/epics/open-epic/session-registry";
+  boundedFlushHeldBodyJournal,
+  getOpenEpicRegistry,
+} from "@/lib/registries/epic-session-registry";
+import type { UnsyncedEditsEntry } from "@/stores/epics/open-epic/session-registry";
 import { flushActiveDesktopPerWindowProjection } from "@/lib/windows/per-window-projection-debounce";
+import {
+  readWindowUnsyncedEdits,
+  readWindowUnsyncedEditsAfterFlush,
+  subscribeToWindowUnsyncedEdits,
+  useWindowUnsyncedEdits,
+} from "@/lib/windows/window-unsynced-edits";
 import { drainDesktopTabsPersistence } from "@/stores/tabs/desktop-tabs-persistence";
 import { appLogger } from "@/lib/logger";
 import { flushLiveReadingPositions } from "@/lib/reading-position";
+import { saveBeforeQuit } from "@/lib/windows/window-going";
 import { fileEditRuntimeRegistry } from "@/lib/workspace/file-edit-runtime-registry";
-import { HELD_BODY_RESTORE_HOLD_MS } from "@/stores/epics/open-epic/held-body-restore-hold";
 
 /**
  * Terminal decision returned by the renderer to the Electron main process
@@ -56,8 +58,6 @@ interface AppLifecycleUnsyncedEditsEntry {
 
 interface FreshUnsyncedSnapshotResponse {
   readonly requestId: string;
-  readonly supportsExitFence?: boolean;
-  readonly heldFenceId?: string;
   readonly snapshot: ReadonlyArray<UnsyncedEditsEntry>;
 }
 
@@ -70,12 +70,19 @@ interface QuitRequest {
   readonly generation: number;
   readonly requestId: string | null;
   readonly kind: "quit" | "close-window" | null;
+  readonly aggregated: boolean;
+  readonly snapshotRevision: number;
   readonly snapshot: ReadonlyArray<AppLifecycleUnsyncedEditsEntry>;
+}
+
+interface ParsedQuitRequest extends Omit<QuitRequest, "generation"> {
+  readonly refresh: boolean;
 }
 
 interface QuitDecisionResponse {
   readonly requestId: string;
   readonly decision: QuitDecision;
+  readonly snapshotRevision?: number;
 }
 
 type QuitDecisionPayload = QuitDecision | QuitDecisionResponse;
@@ -99,14 +106,9 @@ interface AppLifecycleWindowBridge {
   onGetFreshUnsyncedSnapshot?: (
     handler: (request: {
       readonly requestId: string;
-      readonly fenceId?: string;
       readonly reviewOnly?: boolean;
-      readonly requireHostAck?: boolean;
     }) => void,
   ) => { dispose: () => void };
-  onReleaseUnsyncedExitFence?: (handler: (fenceId: string) => void) => {
-    dispose: () => void;
-  };
   respondFreshUnsyncedSnapshot?: (
     reply: FreshUnsyncedSnapshotResponse,
   ) => Promise<void>;
@@ -130,14 +132,16 @@ function readAppLifecycle(): AppLifecycleWindowBridge | null {
 }
 
 const SNAPSHOT_DEBOUNCE_MS = 100;
+const REVIEW_JOURNAL_FLUSH_TIMEOUT_MS = 150;
+const TEARDOWN_JOURNAL_FLUSH_TIMEOUT_MS = 250;
 
 /**
- * Bridges the renderer's live Open-Epic registry with the Electron main
- * process so Cmd+Q / "Quit Traycer" can block on unsynced Tiptap edits and
- * the user can opt to wait-for-sync or quit-and-discard. Mounts once per
- * window in `RootSurface`, above the split between `AppShell` and the
- * standalone shell (sign-in and the onboarding tour), so every window answers
- * Quit from its live registry and keeps its fence across a move between them.
+ * Bridges the edits only this window holds with the Electron main process so
+ * Cmd+Q / "Quit Traycer" can block on them and the user can opt to wait or to
+ * quit and discard. Mounts once per window in `RootSurface`, above the split
+ * between `AppShell` and the standalone shell (sign-in and the onboarding
+ * tour), so every window answers Quit from its live edits across sign-in and
+ * shell transitions.
  *
  * Outside Electron the component is a no-op: `window.runnerHost.appLifecycle`
  * is not installed by mobile or gui-app-dev shells, so the feature-detect
@@ -145,7 +149,7 @@ const SNAPSHOT_DEBOUNCE_MS = 100;
  */
 export function QuitInterceptBridge(): null | React.ReactElement {
   const registry = getOpenEpicRegistry();
-  const liveUnsynced = useRegistryUnsyncedEdits(registry);
+  const liveUnsynced = useWindowUnsyncedEdits();
   const appLifecycle = useMemo(() => readAppLifecycle(), []);
   const currentRequest = useRef<QuitRequest | null>(null);
   const cancelButtonRef = useRef<HTMLButtonElement | null>(null);
@@ -155,114 +159,67 @@ export function QuitInterceptBridge(): null | React.ReactElement {
   // not vanish mid-dialog if the underlying session disposes.
   const [quitRequest, setQuitRequest] = useState<QuitRequest | null>(null);
 
-  const cancelAmbientPushRef = useRef<() => void>(() => undefined);
-  // Finishing an image paste can leave only journaled edits to sync without
-  // another registry event. Recheck without restarting an unchanged timer.
-  const checkQuitWait = useRef<(() => void) | null>(null);
-  useEffect(() => {
-    checkQuitWait.current?.();
-  }, [liveUnsynced]);
+  const ambientPushRef = useRef<{
+    cancel: () => void;
+    noteSent: (snapshot: ReadonlyArray<UnsyncedEditsEntry>) => void;
+  }>({
+    cancel: () => undefined,
+    noteSent: () => undefined,
+  });
 
-  useDebouncedPushSnapshot(appLifecycle, liveUnsynced, cancelAmbientPushRef);
-  useEffect(() => {
-    if (appLifecycle?.onReleaseUnsyncedExitFence === undefined) return;
-    let timer: number | undefined;
-    const cancel = () => window.clearTimeout(timer);
-    cancelAmbientPushRef.current = cancel;
-    const stop = registry.subscribe(() => {
-      clearTimeout(timer);
-      timer = window.setTimeout(() => {
-        void appLifecycle.setUnsyncedEditsSnapshot(
-          registry.getUnsyncedExitSnapshot(),
-        );
-      }, SNAPSHOT_DEBOUNCE_MS);
-    });
-    return () => {
-      stop();
-      cancel();
-      cancelAmbientPushRef.current = () => undefined;
-    };
-  }, [appLifecycle, registry]);
+  useDebouncedPushSnapshot(appLifecycle, liveUnsynced, ambientPushRef);
 
-  // Respond to main's fresh-snapshot query from the live registry. This is the
-  // authoritative source of truth during `before-quit` - cancel any in-flight
-  // ambient debounce so main does not observe a stale push right after our fresh
-  // reply.
+  // Respond to main's fresh-snapshot query from the live registry. Cancel any
+  // in-flight ambient debounce so main does not observe a stale push right
+  // after our fresh reply.
   //
-  // Crucially, AWAIT both projection and file-recovery flushes before replying.
-  // The projection resolves only after its `perWindowState.update` IPC reaches
-  // main; the recovery flush resolves only after the latest editor draft is in
-  // IndexedDB. Reply even if either rejects so main does not wait out its fresh
-  // snapshot timeout and fall back to stale state.
-  //
-  // The registry is read INSIDE `reply`, after those flushes have settled,
-  // rather than when the request arrives. Reading it up front opened a window
-  // with the same shape as the ambient-cache staleness this whole round trip
-  // exists to close, only narrower: a re-point in this window that retains a
-  // buffer while the flushes are in flight would be absent from a reply main
-  // then treats as CURRENT - and the update door, which reads that reply to
-  // decide whether destroying work is authorized, would install over it. The
-  // captured-early value was never load-bearing; nothing between here and the
-  // reply depends on the two agreeing, so the later read is strictly more
-  // current and answers the question actually being asked.
+  // In review mode (`reviewOnly: true`), only the bounded held-body journal
+  // flush runs before reading the live registry so pre-check polls stay fast.
+  // On teardown (`reviewOnly !== true`), flush reading positions, words held
+  // for a chat that has not answered, held-body journal, per-window
+  // projection, tabs, tab recovery, and file recovery before replying.
   useEffect(() => {
     if (appLifecycle === null) return;
     const onGet = appLifecycle.onGetFreshUnsyncedSnapshot;
     const respond = appLifecycle.respondFreshUnsyncedSnapshot;
     if (onGet === undefined || respond === undefined) return;
-    const onRelease = appLifecycle.onReleaseUnsyncedExitFence;
     const subscription = onGet((request) => {
-      // Sign-in can replace this bridge while main is quitting. The seal and
-      // its release listener belong to the window until main releases them.
-      const fence =
-        request.fenceId !== undefined && onRelease !== undefined
-          ? holdUnsyncedExitFence(request.fenceId)
-          : null;
-      if (fence?.subscription === null && onRelease) {
-        fence.subscription = onRelease(releaseUnsyncedExitFence);
-      }
-      cancelAmbientPushRef.current();
+      // First: what follows reads the edits.
+      finishCanvasTyping(document);
+      ambientPushRef.current.cancel();
       const reply = (): Promise<void> => {
-        if (onRelease === undefined && request.requireHostAck !== true) {
-          return respond({
-            requestId: request.requestId,
-            snapshot: registry.getUnsyncedEdits(),
-          });
-        }
-        const held = fence?.subscription ? fence : null;
-        const rows =
-          held?.snapshot ??
-          (request.requireHostAck === true
-            ? registry.getUnsyncedQuitSnapshot()
-            : registry.getUnsyncedExitSnapshot());
-        if (held) held.snapshot = rows;
+        // Cancel any ambient debounce scheduled while the bounded flush was in
+        // flight so a stale pre-flush push cannot overwrite our fresh reply.
+        ambientPushRef.current.cancel();
+        const snapshot = readWindowUnsyncedEditsAfterFlush();
+        ambientPushRef.current.noteSent(snapshot);
         return respond({
           requestId: request.requestId,
-          ...(onRelease === undefined ? {} : { supportsExitFence: true }),
-          ...(held ? { heldFenceId: request.fenceId } : {}),
-          snapshot: rows,
+          snapshot,
         });
       };
       if (request.reviewOnly === true) {
-        const settled = Promise.all([
-          request.requireHostAck === true
-            ? registry.waitForHeldBodyReads()
-            : Promise.resolve(),
-          request.fenceId === undefined
-            ? Promise.resolve()
-            : settleAdmittedEpicWrites(),
-        ]);
-        void settled.then(reply).catch((error: unknown) => {
-          appLogger.error(
-            "[quit-intercept] exit review reply failed",
-            { requestId: request.requestId },
-            error,
-          );
-        });
+        void boundedFlushHeldBodyJournal(
+          registry,
+          REVIEW_JOURNAL_FLUSH_TIMEOUT_MS,
+        )
+          .then(reply)
+          .catch((error: unknown) => {
+            appLogger.error(
+              "[quit-intercept] exit review reply failed",
+              { requestId: request.requestId },
+              error,
+            );
+          });
         return;
       }
       flushLiveReadingPositions(null);
+      saveBeforeQuit();
       void Promise.allSettled([
+        boundedFlushHeldBodyJournal(
+          registry,
+          TEARDOWN_JOURNAL_FLUSH_TIMEOUT_MS,
+        ),
         flushActiveDesktopPerWindowProjection(),
         drainDesktopTabsPersistence(),
         flushTabRecoveryHistory(),
@@ -291,24 +248,41 @@ export function QuitInterceptBridge(): null | React.ReactElement {
   useEffect(() => {
     if (appLifecycle === null) return;
     const subscription = appLifecycle.onQuitRequested((incoming) => {
+      const parsed = parseQuitRequest(incoming);
+      const isRefresh =
+        parsed.requestId !== null &&
+        currentRequest.current?.requestId === parsed.requestId;
+      // Ignore a delayed refresh that arrives after Cancel, Discard, or
+      // sign-out already closed the prompt so it cannot reopen stale titles.
+      if (parsed.refresh && !isRefresh) {
+        return;
+      }
       const request: QuitRequest = {
-        ...parseQuitRequest(incoming),
-        generation: registry.getDisposalGeneration(),
+        requestId: parsed.requestId,
+        kind: parsed.kind,
+        aggregated: parsed.aggregated,
+        snapshotRevision: parsed.snapshotRevision,
+        snapshot: parsed.snapshot,
+        generation: isRefresh
+          ? (currentRequest.current?.generation ??
+            registry.getDisposalGeneration())
+          : registry.getDisposalGeneration(),
       };
-      if (request.requestId !== null) {
+      if (request.requestId !== null && !isRefresh) {
         void appLifecycle.acknowledgeQuitRequest?.(request.requestId);
       }
       if (
-        (request.kind !== "quit" || !registry.hasUnresolvedHeldBodyReads()) &&
-        (request.snapshot.length === 0 ||
-          (request.kind !== null &&
-            (request.kind === "quit"
-              ? registry.getUnsyncedQuitSnapshot()
-              : registry.getUnsyncedEdits()
-            ).length === 0))
+        request.snapshot.length === 0 ||
+        (request.kind !== null &&
+          !request.aggregated &&
+          readWindowUnsyncedEdits().length === 0)
       ) {
         void appLifecycle.respondToQuitRequest(
-          buildQuitDecisionPayload(request.requestId, "proceed"),
+          buildQuitDecisionPayload(
+            request.requestId,
+            "proceed",
+            request.snapshotRevision,
+          ),
         );
         return;
       }
@@ -321,12 +295,10 @@ export function QuitInterceptBridge(): null | React.ReactElement {
     if (withdrawn !== undefined) {
       // Advertising readiness after the first debounce leaves a newly
       // mounted bridge out of quit's fresh query.
-      cancelAmbientPushRef.current();
-      void appLifecycle.setUnsyncedEditsSnapshot(
-        appLifecycle.onReleaseUnsyncedExitFence === undefined
-          ? registry.getUnsyncedEdits()
-          : registry.getUnsyncedExitSnapshot(),
-      );
+      ambientPushRef.current.cancel();
+      const initial = readWindowUnsyncedEdits();
+      ambientPushRef.current.noteSent(initial);
+      void appLifecycle.setUnsyncedEditsSnapshot(initial);
     }
     return () => {
       subscription.dispose();
@@ -335,12 +307,12 @@ export function QuitInterceptBridge(): null | React.ReactElement {
   }, [appLifecycle, clearRequest, registry]);
 
   const respond = useCallback(
-    (decision: QuitDecision) => {
+    (decision: QuitDecision, snapshotRevision: number) => {
       const request = currentRequest.current;
       if (appLifecycle === null || request === null) return;
       clearRequest();
       // Legacy main processes expect the renderer to discard immediately.
-      // A scoped request is consent only: another window can still veto.
+      // A scoped request is consent only: Host Quit can still cancel.
       if (decision === "userConfirmedDiscard" && request.kind === null) {
         for (const entry of registry.getUnsyncedEdits()) {
           try {
@@ -351,7 +323,7 @@ export function QuitInterceptBridge(): null | React.ReactElement {
         }
       }
       void appLifecycle.respondToQuitRequest(
-        buildQuitDecisionPayload(request.requestId, decision),
+        buildQuitDecisionPayload(request.requestId, decision, snapshotRevision),
       );
     },
     [appLifecycle, clearRequest, registry],
@@ -359,13 +331,6 @@ export function QuitInterceptBridge(): null | React.ReactElement {
 
   useEffect(() => {
     if (quitRequest === null) return;
-    // Only journaled edits awaiting sync have a deadline. If sync stalls,
-    // cancel this Quit and keep both the editor and the device copy intact.
-    let stall: { readonly cuts: number; readonly timer: number } | null = null;
-    const clearStall = (): void => {
-      if (stall !== null) window.clearTimeout(stall.timer);
-      stall = null;
-    };
     const check = (): void => {
       if (currentRequest.current !== quitRequest) return;
       // The registry was emptied by a sign-out or an account switch, which is
@@ -376,66 +341,42 @@ export function QuitInterceptBridge(): null | React.ReactElement {
         quitRequest.kind === "quit" &&
         registry.getDisposalGeneration() !== quitRequest.generation
       ) {
-        clearStall();
-        respond("userCancelled");
+        respond("userCancelled", quitRequest.snapshotRevision);
         return;
       }
-      if (
-        quitRequest.kind === "quit" &&
-        registry.hasUnresolvedHeldBodyReads()
-      ) {
-        clearStall();
-        return;
+      if (!quitRequest.aggregated && readWindowUnsyncedEdits().length === 0) {
+        respond("proceed", quitRequest.snapshotRevision);
       }
-      const rows =
-        quitRequest.kind === "quit"
-          ? registry.getUnsyncedQuitSnapshot()
-          : registry.getUnsyncedEdits();
-      if (rows.length === 0) {
-        clearStall();
-        respond("proceed");
-        return;
-      }
-      // The registry counts both queued and sent edits. A partial save
-      // gives the remaining edits a full interval. Unrelated events do not.
-      const cuts =
-        quitRequest.kind === "quit" &&
-        registry.getUnsyncedExitSnapshot().length === 0
-          ? registry.countJournaledCutsAwaitingSync()
-          : 0;
-      if (cuts === 0) {
-        clearStall();
-        return;
-      }
-      if (stall?.cuts === cuts) return;
-      clearStall();
-      stall = {
-        cuts,
-        timer: window.setTimeout(() => {
-          stall = null;
-          if (currentRequest.current === quitRequest) respond("userCancelled");
-        }, HELD_BODY_RESTORE_HOLD_MS),
-      };
     };
-    const unsubscribe = registry.subscribe(check);
-    checkQuitWait.current = check;
+    const unsubscribe = subscribeToWindowUnsyncedEdits(check);
     check();
-    return () => {
-      unsubscribe();
-      checkQuitWait.current = null;
-      clearStall();
-    };
+    return unsubscribe;
   }, [quitRequest, registry, respond]);
 
-  const handleDiscard = (): void => respond("userConfirmedDiscard");
-  const handleCancel = (): void => respond("userCancelled");
+  const handleDiscard = (): void => {
+    if (
+      quitRequest === null ||
+      currentRequest.current?.requestId !== quitRequest.requestId
+    ) {
+      return;
+    }
+    respond("userConfirmedDiscard", quitRequest.snapshotRevision);
+  };
+  const handleCancel = (): void => {
+    if (
+      quitRequest === null ||
+      currentRequest.current?.requestId !== quitRequest.requestId
+    ) {
+      return;
+    }
+    respond("userCancelled", quitRequest.snapshotRevision);
+  };
 
   if (appLifecycle === null || quitRequest === null) return null;
   if (quitRequest.kind === "close-window") {
     return (
       <UnsyncedCloseDialog
         open
-        epicId={null}
         mode="close-window"
         onWait={handleCancel}
         onDiscard={handleDiscard}
@@ -575,23 +516,54 @@ function toRecord(value: unknown): Record<string, unknown> | null {
   return { ...value };
 }
 
-function parseQuitRequest(value: unknown): Omit<QuitRequest, "generation"> {
+function parseQuitRequest(value: unknown): ParsedQuitRequest {
   if (Array.isArray(value)) {
-    return { requestId: null, kind: null, snapshot: parseQuitSnapshot(value) };
+    return {
+      requestId: null,
+      kind: null,
+      aggregated: false,
+      refresh: false,
+      snapshotRevision: 0,
+      snapshot: parseQuitSnapshot(value),
+    };
   }
   const obj = toRecord(value);
   if (obj === null) {
-    return { requestId: null, kind: null, snapshot: [] };
+    return {
+      requestId: null,
+      kind: null,
+      aggregated: false,
+      refresh: false,
+      snapshotRevision: 0,
+      snapshot: [],
+    };
   }
   if (!Array.isArray(obj.snapshot)) {
-    return { requestId: null, kind: null, snapshot: [] };
+    return {
+      requestId: null,
+      kind: null,
+      aggregated: false,
+      refresh: false,
+      snapshotRevision: 0,
+      snapshot: [],
+    };
   }
+  const rawRevision = obj.snapshotRevision;
+  const snapshotRevision =
+    typeof rawRevision === "number" &&
+    Number.isInteger(rawRevision) &&
+    rawRevision >= 0
+      ? rawRevision
+      : 0;
   return {
     requestId:
       typeof obj.requestId === "string" && obj.requestId.length > 0
         ? obj.requestId
         : null,
     kind: obj.kind === "quit" || obj.kind === "close-window" ? obj.kind : null,
+    aggregated: obj.aggregated === true,
+    refresh: obj.refresh === true,
+    snapshotRevision,
     snapshot: parseQuitSnapshot(obj.snapshot),
   };
 }
@@ -648,8 +620,12 @@ export function __parseQuitSnapshotForTests(
 function buildQuitDecisionPayload(
   requestId: string | null,
   decision: QuitDecision,
+  snapshotRevision: number,
 ): QuitDecisionPayload {
-  return requestId === null ? decision : { requestId, decision };
+  if (requestId === null) return decision;
+  return snapshotRevision > 0
+    ? { requestId, decision, snapshotRevision }
+    : { requestId, decision };
 }
 
 function mergeEntries(
@@ -676,29 +652,58 @@ function mergeEntries(
 function useDebouncedPushSnapshot(
   appLifecycle: AppLifecycleWindowBridge | null,
   snapshot: ReadonlyArray<UnsyncedEditsEntry>,
-  cancelRef: React.RefObject<() => void>,
+  controlRef: React.RefObject<{
+    cancel: () => void;
+    noteSent: (snapshot: ReadonlyArray<UnsyncedEditsEntry>) => void;
+  }>,
 ): void {
-  const pendingRef = useRef<ReadonlyArray<UnsyncedEditsEntry>>(snapshot);
+  const hasMountedRef = useRef(false);
+  const lastSentDirtyIdsRef = useRef<ReadonlySet<string>>(new Set());
+  const lastSentUnsyncableIdsRef = useRef<ReadonlySet<string>>(new Set());
 
   useEffect(() => {
-    pendingRef.current = snapshot;
-  }, [snapshot]);
-
-  useEffect(() => {
-    if (appLifecycle?.onReleaseUnsyncedExitFence !== undefined) return;
+    const noteSent = (sent: ReadonlyArray<UnsyncedEditsEntry>): void => {
+      lastSentDirtyIdsRef.current = new Set(sent.map((entry) => entry.epicId));
+      lastSentUnsyncableIdsRef.current = new Set(
+        sent.filter((entry) => entry.unsyncable).map((entry) => entry.epicId),
+      );
+    };
     if (appLifecycle === null) {
-      cancelRef.current = () => undefined;
+      controlRef.current = { cancel: () => undefined, noteSent };
+      return;
+    }
+    const mounted = hasMountedRef.current;
+    hasMountedRef.current = true;
+    const risingDirty =
+      mounted &&
+      snapshot.some((entry) => !lastSentDirtyIdsRef.current.has(entry.epicId));
+    const risingUnsyncable =
+      mounted &&
+      snapshot.some(
+        (entry) =>
+          entry.unsyncable &&
+          !lastSentUnsyncableIdsRef.current.has(entry.epicId),
+      );
+    if (risingDirty || risingUnsyncable) {
+      noteSent(snapshot);
+      void appLifecycle.setUnsyncedEditsSnapshot(snapshot);
+      controlRef.current = { cancel: () => undefined, noteSent };
       return;
     }
     const timer = setTimeout(() => {
-      void appLifecycle.setUnsyncedEditsSnapshot(pendingRef.current);
+      const latest = readWindowUnsyncedEdits();
+      noteSent(latest);
+      void appLifecycle.setUnsyncedEditsSnapshot(latest);
     }, SNAPSHOT_DEBOUNCE_MS);
-    cancelRef.current = () => {
-      clearTimeout(timer);
+    controlRef.current = {
+      cancel: () => {
+        clearTimeout(timer);
+      },
+      noteSent,
     };
     return () => {
       clearTimeout(timer);
-      cancelRef.current = () => undefined;
+      controlRef.current = { cancel: () => undefined, noteSent };
     };
-  }, [appLifecycle, snapshot, cancelRef]);
+  }, [appLifecycle, snapshot, controlRef]);
 }

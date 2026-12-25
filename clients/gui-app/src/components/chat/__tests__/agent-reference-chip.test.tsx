@@ -53,8 +53,7 @@ import {
   type ChatOpenExpectationEntry,
 } from "@/lib/chats/chat-open-expectations";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
-import { newEmptyEpicSession } from "@/stores/epics/open-epic/test-support/empty-epic-session";
-import { type ChatRecordSummaryV17 } from "@traycer/protocol/host/epic/chat-records";
+import { type CompatibleChatRecordSummary } from "@traycer/protocol/host/epic/chat-records";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import {
   DEFAULT_TILE_PLACEMENT_SETTINGS,
@@ -148,7 +147,7 @@ describe("a listed chat named by its public id", () => {
 });
 
 /** The record of the chat the host is converting from a terminal agent. */
-function convertingRecord(): ChatRecordSummaryV17 {
+function convertingRecord(): CompatibleChatRecordSummary {
   return {
     chatId: CHAT_A_ID,
     ownerUserId: OWNER_KEY,
@@ -167,6 +166,7 @@ function convertingRecord(): ChatRecordSummaryV17 {
     docResident: false,
     evicted: false,
     pendingMove: true,
+    ownerEpoch: 0,
   };
 }
 
@@ -267,15 +267,16 @@ describe("a click with the open's tab holding a tile at the chip's address", () 
   it("stays silent for a chat the task's open session now lists converting: the navigation refuses it before the canvas", async () => {
     navigation.mode = "real";
     answerAsTheListedAgent();
-    renderMarkdown(listedByPublicId(), `Ask ${PUBLIC_A} now.`);
+    const handle = listedByPublicId();
+    const registry = __getOpenEpicRegistryForTests();
+    registry.acquireMounted(OPEN_TASK_ID, () => handle);
+    onTestFinished(() => registry.disposeAll());
+
+    renderMarkdown(handle, `Ask ${PUBLIC_A} now.`);
     const chip = await chipOfChatA();
-    // The registry's own open session of the task lists the chat converting.
-    newEmptyEpicSession(OPEN_TASK_ID, HOST_ID)
-      .handle.store.getState()
-      .applyChatRecords([convertingRecord()], null);
-    onTestFinished(() => {
-      __getOpenEpicRegistryForTests().disposeAll();
-    });
+    navigation.beforeOpen = () => {
+      handle.store.getState().applyChatRecords([convertingRecord()], null);
+    };
 
     fireEvent.click(chip);
 

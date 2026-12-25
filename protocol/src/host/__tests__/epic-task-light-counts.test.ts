@@ -1,8 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   epicCreateV12,
-  epicListTasksV17,
-  epicListTasksV18,
+  epicListTasksV111,
   epicUpdateTitleV10,
 } from "@traycer/protocol/host/epic/contracts";
 import {
@@ -13,11 +12,14 @@ import {
 import {
   organizationHistoryV10,
   organizationHistoryV11,
+  organizationHistoryV12,
+  organizationHistoryV13,
+  organizationHistoryV14,
 } from "@traycer/protocol/host/organization/contracts";
 
 /**
  * Only the task picker reads the html, canvas and file counts, through
- * `epic.listTasks@1.8`. Every other method that carries the epic light keeps
+ * `epic.listTasks@1.11`. Every other method that carries the epic light keeps
  * the pre-html shape, and a plain z.object strips the three keys it does not
  * name. The strip is the contract: a released peer never sees a key it did
  * not agree to, and a count written by a newer producer cannot leak onto a
@@ -79,37 +81,28 @@ function expectNoCountKeys(light: object | null | undefined): void {
 }
 
 describe("epic.listTasks task light counts", () => {
-  it("@1.8 keeps htmlCount, canvasCount and fileCount on the epic light", () => {
-    const parsed = epicListTasksV18.responseSchema.parse(
+  it("@1.11 keeps htmlCount, canvasCount and fileCount on the epic light", () => {
+    const parsed = epicListTasksV111.responseSchema.parse(
       pageOf(taskRowWithCounts()),
     );
     expect(parsed.tasks[0]?.epic?.light).toMatchObject(COUNTS);
   });
 
-  it("@1.8 accepts a row from a producer that sends no counts", () => {
-    const parsed = epicListTasksV18.responseSchema.parse(
+  it("@1.11 accepts a row from a producer that sends no counts", () => {
+    const parsed = epicListTasksV111.responseSchema.parse(
       pageOf(taskRowWithoutCounts()),
     );
     expectNoCountKeys(parsed.tasks[0]?.epic?.light);
   });
 
-  it("@1.8 refuses a count that is not a number", () => {
+  it("@1.11 refuses a count that is not a number", () => {
     const row = taskRowWithCounts();
     const malformed = {
       epic: { ...row.epic, light: { ...row.epic.light, htmlCount: "2" } },
     };
     expect(
-      epicListTasksV18.responseSchema.safeParse(pageOf(malformed)).success,
+      epicListTasksV111.responseSchema.safeParse(pageOf(malformed)).success,
     ).toBe(false);
-  });
-
-  it("@1.7 strips the counts and keeps every pre-html field", () => {
-    const parsed = epicListTasksV17.responseSchema.parse(
-      pageOf(taskRowWithCounts()),
-    );
-    const light = parsed.tasks[0]?.epic?.light;
-    expectNoCountKeys(light);
-    expect(light).toMatchObject(EPIC_LIGHT);
   });
 });
 
@@ -138,6 +131,9 @@ describe("organization.history task light", () => {
   it.each([
     ["@1.0", organizationHistoryV10.responseSchema],
     ["@1.1", organizationHistoryV11.responseSchema],
+    ["@1.2", organizationHistoryV12.responseSchema],
+    ["@1.3", organizationHistoryV13.responseSchema],
+    ["@1.4", organizationHistoryV14.responseSchema],
   ])("%s strips the counts from each history row", (_label, schema) => {
     const parsed = schema.parse(pageOf(taskRowWithCounts()));
     const light = parsed.tasks[0]?.epic?.light;

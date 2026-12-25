@@ -117,18 +117,17 @@ export function holdChats(
       }),
     ),
     LOOKUP_VIEWER,
-    state.chatIngestSeq,
+    state.peekChatIngestSeq(),
   );
 }
 
-/** The strip draws the Activity view, expanded on the left: it lists live agents. */
+/** The strip is drawn expanded on the left, where it lists live agents. */
 export function drawActivityView(): void {
   useLayoutStore.setState({
     ...DEFAULT_LAYOUT_SNAPSHOT,
     arrangement: {
       ...DEFAULT_ARRANGEMENT,
       tabStripPlacement: "left",
-      sideStripView: "activity",
     },
   });
 }
@@ -166,7 +165,7 @@ export function arrangeDiscovery(input: {
     .getState()
     .openEpicTabWithId(DISCOVERY_TAB_ID, DISCOVERY_EPIC, "Task");
   const harness = createHarnessForHosts(input.rows, input.hostIds);
-  const lookup = createLookupHost(13, LOOKUP_VIEWER);
+  const lookup = createLookupHost(17, LOOKUP_VIEWER);
   lookup.answer = (ids) => ({
     kind: "rows",
     chats: ids.map((id) =>

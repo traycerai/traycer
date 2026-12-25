@@ -1,4 +1,4 @@
-import { use, useContext, useId, useState, type ReactNode } from "react";
+import { use, useId, useState, type ReactNode } from "react";
 import { MessageSquareText } from "lucide-react";
 import { create, useStore } from "zustand";
 import type { ToolCallFeedbackDraftStamp } from "@traycer/protocol/persistence/epic/content-blocks";
@@ -12,7 +12,6 @@ import { PublishedFeedbackDraftContext } from "./published-feedback-draft-contex
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { useChatComputerOutOfReach } from "@/hooks/chats/use-chat-computer-out-of-reach";
 import type { ChatSessionAddress } from "@/stores/chats/session-registry";
-import { ChatStatusReadOnlyContext } from "@/components/chat/chat-status-capabilities";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -114,7 +113,6 @@ interface FeedbackDraftCardProps {
  */
 export function FeedbackDraftCard(props: FeedbackDraftCardProps): ReactNode {
   const session = useChatTileSession();
-  const readOnly = useContext(ChatStatusReadOnlyContext);
   const published = use(PublishedFeedbackDraftContext);
   const scope = useChatAttachmentScope();
   if ((published === "held" || published === "unavailable") && scope !== null) {
@@ -137,7 +135,7 @@ export function FeedbackDraftCard(props: FeedbackDraftCardProps): ReactNode {
       />
     );
   }
-  if (session === null || readOnly || published === "read-only") {
+  if (session === null || published === "read-only") {
     return <FeedbackDraftView {...props} live={null} />;
   }
   return (
@@ -395,9 +393,7 @@ function FeedbackDraftActions(props: {
     draft.suggestDiagnostics,
   );
   const checkboxId = useId();
-  const sessionReadOnly =
-    useContext(ChatStatusReadOnlyContext) ||
-    use(PublishedFeedbackDraftContext) === "read-only";
+  const sessionReadOnly = use(PublishedFeedbackDraftContext) === "read-only";
   const readOnly: FeedbackDraftReadOnlyReason | null =
     live === null ? "no-chat" : live.readOnly;
   if (live === null || readOnly !== null) {

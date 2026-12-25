@@ -1,5 +1,4 @@
 import { NewTaskActionHost } from "@/components/task-bots/new-conversation-actions-host";
-import { isMobileApp } from "@/lib/mobile-app";
 import { SoundtrackPageControlsScope } from "@/components/soundtrack/soundtrack-page-controls-scope";
 import { useState, type ReactNode } from "react";
 import { SignOutConfirmDialog } from "@/components/auth/sign-out-confirm-dialog";
@@ -13,21 +12,13 @@ import { MigrationBlockingModalHost } from "@/components/layout/dialogs/migratio
 import { AppColumnFrame } from "@/components/layout/app-column-frame";
 import { AppHeader } from "@/components/layout/header/app-header";
 import { useMobileHeaderActive } from "@/components/layout/header/use-mobile-header-active";
-import {
-  appColumnChrome,
-  PHONE_SHELL_STRIP_CHROME,
-  sideStripOwnsTitleBar,
-} from "@/components/layout/header/app-title-band-kind";
-import { useAppColumnChromeInput } from "@/components/layout/use-app-column-chrome-input";
+import { useShellStrip } from "@/components/layout/shell/use-shell-strip";
 import { useMobileStripForm } from "@/components/layout/tabs/mobile-strip-form-context";
-import { SideTabStrip } from "@/components/layout/tabs/side-strip/side-tab-strip";
 import { TabStripKeybindingBridge } from "@/components/layout/tabs/tab-strip-keybinding-bridge";
-import {
-  PhoneNavDrawer,
-  PhoneTabCommands,
-} from "@/components/layout/shell/phone-shell";
+import { PhoneTabCommands } from "@/components/layout/shell/phone-shell";
 import { MobileDrawerHistoryGateProvider } from "@/components/layout/shell/mobile-drawer-history-gate";
 import { DesktopHistorySwipes } from "@/components/layout/shell/desktop-history-swipes";
+import { useScreenFilledByTile } from "@/stores/layout/screen-filling-tile-store";
 import { useDragToDismissKeyboard } from "@/components/layout/shell/use-drag-to-dismiss-keyboard";
 import { SessionConnectivityStrip } from "@/components/layout/session-connectivity-strip";
 import { useHostSessionConnectivity } from "@/lib/host/session-connectivity";
@@ -49,7 +40,6 @@ import { useChatForkEventQuery } from "@/hooks/chats/use-chat-fork-queries";
 import { useAddressableHostId } from "@/hooks/host/use-addressable-host-id";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { PrimaryFocusCoordinatorProvider } from "@/lib/focus/primary-focus-coordinator-provider";
-import { sideTabStripEdge } from "@/lib/layout/layout-arrangement";
 import { useStatusBarVisible } from "@/lib/layout-overrides";
 
 interface AppShellProps {
@@ -88,10 +78,9 @@ function AppShellBody(props: AppShellProps) {
   const showStatusBar = useStatusBarVisible();
   // Observed, never rendered. A publication fork resolves itself now - the
   // banner and the dialog that used to read this query are gone - but the
-  // per-chat `pendingFork` indicator is derived from an open fork episode and
-  // its own query has no push channel for the moment one opens or closes. One
-  // app-wide mount supplies that edge, because an episode is a HOST fact and
-  // not a property of any open tab.
+  // caches a fork invalidates have no push channel for the moment an episode
+  // opens or closes. One app-wide mount supplies that edge, because an episode
+  // is a HOST fact and not a property of any open tab.
   useChatForkEventQuery();
   // App-wide rather than composer-local: every text entry in the app raises the
   // same keyboard, and the drag that dismisses it usually starts on the content
@@ -118,15 +107,11 @@ function AppShellBody(props: AppShellProps) {
   // the edit firewall on, and docks BESIDE (4.5). State rather than a ref
   // because the editor has to re-run its effects when the node arrives.
   const [appColumn, setAppColumn] = useState<HTMLDivElement | null>(null);
-  const chromeInput = useAppColumnChromeInput();
+  const shellStrip = useShellStrip();
   const mobileStripForm = useMobileStripForm();
   const mobileHeaderActive = useMobileHeaderActive();
   const phonePortrait = mobileHeaderActive && mobileStripForm === null;
-  const chrome =
-    mobileStripForm === null
-      ? appColumnChrome(chromeInput)
-      : PHONE_SHELL_STRIP_CHROME;
-  const stripEdge = sideTabStripEdge(chromeInput.placement);
+  const screenFilledByTile = useScreenFilledByTile();
 
   return (
     <PrimaryFocusCoordinatorProvider>
@@ -139,19 +124,9 @@ function AppShellBody(props: AppShellProps) {
         <RootDndProvider>
           <AppColumnFrame
             columnRef={setAppColumn}
-            {...chrome}
-            header={<AppHeader variant="app" />}
-            strip={
-              stripEdge === null ? null : (
-                <SideTabStrip
-                  edge={stripEdge}
-                  ownsTitleBar={
-                    mobileStripForm === null &&
-                    sideStripOwnsTitleBar(chromeInput)
-                  }
-                />
-              )
-            }
+            {...shellStrip.chrome}
+            header={screenFilledByTile ? null : <AppHeader variant="app" />}
+            strip={shellStrip.strip}
             banners={
               <>
                 {/* Above the session strip: a wrong clock is the CAUSE of
@@ -234,13 +209,7 @@ function AppShellBody(props: AppShellProps) {
                 {/* The phone held upright draws no tab strip, so the shell
                   holds the active tab's keybindings and their dialog. */}
                 {phonePortrait ? <PhoneTabCommands /> : null}
-                {/* The phone's drawer: where the header has the menu button
-                  that opens it, and in the app's strip forms for the edge
-                  swipe. */}
-                {phonePortrait ||
-                (isMobile && mobileStripForm !== null && isMobileApp()) ? (
-                  <PhoneNavDrawer />
-                ) : null}
+                {shellStrip.drawer}
                 {/* Test-only probe: binds the active hostId to a hidden DOM
                   attribute so the mobile-cardinality integration tests can
                   assert the runner-host auto-bind machinery without

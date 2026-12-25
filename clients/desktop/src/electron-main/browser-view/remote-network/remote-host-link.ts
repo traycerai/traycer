@@ -3,6 +3,7 @@ import {
   LOOPBACK_TARGET_REFUSED_CODE,
   type LoopbackAddress,
 } from "@traycer/protocol/host/loopback-tunnel";
+import { EGRESS_NOT_ADMITTED_CODE } from "@traycer/protocol/host/page-egress";
 import type {
   IStreamSession,
   StreamMethodSupport,
@@ -25,6 +26,22 @@ export interface LoopbackTarget {
   readonly address: LoopbackAddress;
 }
 
+/** A site the computer opens from where it is, looked up there by name. */
+export interface EgressTarget {
+  readonly host: string;
+  readonly port: number;
+}
+
+export type RemoteTunnelTarget =
+  | ({ readonly kind: "loopback" } & LoopbackTarget)
+  | ({ readonly kind: "egress" } & EgressTarget);
+
+/** Which of the two streams a computer's session carries. */
+export interface RemoteStreamSupport {
+  readonly loopback: boolean;
+  readonly egress: boolean;
+}
+
 /**
  * Main's relay session to one computer, as the link uses it. In production it
  * is a view onto the shared `(host, account)` session every main-process
@@ -39,9 +56,12 @@ export interface TunnelSessionPort {
    */
   isHostAttached(): boolean;
   isClosed(): boolean;
-  /** The tunnel method against this connection's manifest and capabilities. */
+  /** The loopback method against this connection's manifest and capabilities. */
   tunnelSupport(): StreamMethodSupport;
+  /** The page egress method, read the same way and on its own. */
+  egressSupport(): StreamMethodSupport;
   openTunnelStream(target: LoopbackTarget): IStreamSession;
+  openEgressStream(target: EgressTarget): IStreamSession;
   /**
    * Every edge where `isHostAttached()` turns true: a first open, a resume
    * (one inside the resume mask included), a replacement session.
@@ -56,7 +76,7 @@ export interface TunnelSessionPort {
 
 /** Why one connection failed. Only the proxy reads it, to answer the page. */
 export type RemoteTunnelFailure =
-  /** The host refused this target (`LOOPBACK_TARGET_REFUSED` or another verdict). */
+  /** The host refused this target, or could not reach it. */
   | "refused"
   /** The host does not carry this stream on this session. */
   | "unsupported"
@@ -109,7 +129,7 @@ type ConnectionState =
   | { readonly kind: "done" };
 
 interface Connection {
-  readonly target: LoopbackTarget;
+  readonly target: RemoteTunnelTarget;
   readonly handlers: RemoteTunnelHandlers;
   state: ConnectionState;
 }
@@ -141,7 +161,7 @@ export class RemoteHostLink {
   }
 
   connect(
-    target: LoopbackTarget,
+    target: RemoteTunnelTarget,
     handlers: RemoteTunnelHandlers,
   ): RemoteTunnel {
     const connection: Connection = {
@@ -155,13 +175,16 @@ export class RemoteHostLink {
       queueMicrotask(() => {
         handlers.onFailed("ended");
       });
-    } else if (session.isReady() && session.tunnelSupport() === "unsupported") {
+    } else if (
+      session.isReady() &&
+      supportFor(session, target) === "unsupported"
+    ) {
       queueMicrotask(() => {
         handlers.onFailed("unsupported");
       });
     } else {
       this.connections.add(connection);
-      if (isUsable(session)) this.start(connection, session);
+      if (isUsable(session, target)) this.start(connection, session);
       else this.hold(connection);
     }
     return {
@@ -184,19 +207,19 @@ export class RemoteHostLink {
   }
 
   /**
-   * What the computer's session says about the tunnel stream, once it knows:
-   * `supported` or `unsupported` after its first `openAck`; `no-session` when
-   * none could be opened; `null` when the session closed or `timeoutMs`
-   * passed first. Opens the session if needed.
+   * What the computer's session says about each of the two streams, once it
+   * knows, after its first `openAck`; `no-session` when none could be opened;
+   * `null` when the session closed or `timeoutMs` passed first. Opens the
+   * session if needed.
    */
   probeSupport(
     timeoutMs: number,
-  ): Promise<"supported" | "unsupported" | "no-session" | null> {
+  ): Promise<RemoteStreamSupport | "no-session" | null> {
     const session = this.ended ? null : this.ensureSession();
     if (session === null) return Promise.resolve("no-session");
     return new Promise((resolve) => {
       const stops: (() => void)[] = [];
-      const finish = (answer: "supported" | "unsupported" | null): void => {
+      const finish = (answer: RemoteStreamSupport | null): void => {
         clearTimeout(timer);
         for (const stop of stops) stop();
         resolve(answer);
@@ -206,8 +229,13 @@ export class RemoteHostLink {
           finish(null);
           return;
         }
-        const support = session.tunnelSupport();
-        if (support !== "unknown") finish(support);
+        const loopback = session.tunnelSupport();
+        const egress = session.egressSupport();
+        if (loopback === "unknown" || egress === "unknown") return;
+        finish({
+          loopback: loopback === "supported",
+          egress: egress === "supported",
+        });
       };
       const timer = setTimeout(() => {
         finish(null);
@@ -304,20 +332,23 @@ export class RemoteHostLink {
     const held = [...this.connections].filter(
       (connection) => connection.state.kind === "held",
     );
-    if (held.length === 0) return;
-    if (session.isReady() && session.tunnelSupport() === "unsupported") {
-      for (const connection of held) this.fail(connection, "unsupported");
-      return;
+    for (const connection of held) {
+      if (
+        session.isReady() &&
+        supportFor(session, connection.target) === "unsupported"
+      ) {
+        this.fail(connection, "unsupported");
+      } else if (isUsable(session, connection.target)) {
+        this.start(connection, session);
+      }
     }
-    if (!isUsable(session)) return;
-    for (const connection of held) this.start(connection, session);
   }
 
   private start(connection: Connection, session: TunnelSessionPort): void {
     if (connection.state.kind === "held") clearTimeout(connection.state.timer);
     let tunnel: HostTunnel;
     try {
-      tunnel = openHostTunnel(session.openTunnelStream(connection.target), {
+      tunnel = openHostTunnel(openStream(session, connection.target), {
         onOpen: () => {
           connection.handlers.onOpen();
         },
@@ -359,7 +390,10 @@ export class RemoteHostLink {
     connection.state = { kind: "done" };
     this.connections.delete(connection);
     const code = reason.kind === "fatal" ? reason.details.code : null;
-    if (code === LOOPBACK_NOT_ADMITTED_CODE) {
+    if (
+      code === LOOPBACK_NOT_ADMITTED_CODE ||
+      code === EGRESS_NOT_ADMITTED_CODE
+    ) {
       // Never retried: the host is closing this session at the same moment,
       // and the owner's teardown follows.
       connection.handlers.onFailed("refused");
@@ -404,6 +438,30 @@ export class RemoteHostLink {
  * true inside the resume mask, and a tunnel opened there is reset when the
  * mask ends before the host returns: held instead, it opens on the resume.
  */
-function isUsable(session: TunnelSessionPort): boolean {
-  return session.isHostAttached() && session.tunnelSupport() === "supported";
+function isUsable(
+  session: TunnelSessionPort,
+  target: RemoteTunnelTarget,
+): boolean {
+  return (
+    session.isHostAttached() && supportFor(session, target) === "supported"
+  );
+}
+
+function supportFor(
+  session: TunnelSessionPort,
+  target: RemoteTunnelTarget,
+): StreamMethodSupport {
+  return target.kind === "loopback"
+    ? session.tunnelSupport()
+    : session.egressSupport();
+}
+
+/** The request is strict on the wire: it carries the target's own fields only. */
+function openStream(
+  session: TunnelSessionPort,
+  target: RemoteTunnelTarget,
+): IStreamSession {
+  return target.kind === "loopback"
+    ? session.openTunnelStream({ port: target.port, address: target.address })
+    : session.openEgressStream({ host: target.host, port: target.port });
 }

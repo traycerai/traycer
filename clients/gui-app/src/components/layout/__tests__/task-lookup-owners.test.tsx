@@ -1065,7 +1065,7 @@ describe("a replaced session while a read of it is on its way", () => {
     tTab = tabOn(askedHost);
     taskIndicatorChatsHosts.answers.set(askedHost, () => reply([ARCHIVED]));
     // The successor's computer has a requester of its own.
-    const successorHost = createLookupHost(13, LOOKUP_VIEWER);
+    const successorHost = createLookupHost(17, LOOKUP_VIEWER);
     successorHost.answer = (ids) => rowsTitled("fresh-new", ids, LOOKUP_VIEWER);
     installTestEpicSessionEnvironment({
       ...defaultTestEpicSessionEnvironment(),
@@ -1201,7 +1201,7 @@ describe("the task's list authority while its surface is evicted", () => {
       expect(handle.store.getState().chatRecordListAuthoritative).toBe(false);
     });
     // The requester is the new viewer's from here on.
-    const viewerB = createLookupHost(13, "user-b");
+    const viewerB = createLookupHost(17, "user-b");
     viewerB.answer = (ids) => rowsTitled("viewer-b", ids, "user-b");
     installTestEpicSessionEnvironment({
       ...defaultTestEpicSessionEnvironment(),

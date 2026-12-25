@@ -1,12 +1,11 @@
-import type { ReactNode } from "react";
 import type { EpicActivityStatus } from "@/hooks/epic/use-epic-activity-status";
-import {
-  EMPTY_NOTIFICATION_INDICATOR_STATE,
-  type NotificationIndicatorState,
-} from "@/stores/notifications/notification-indicator-state";
+import type { NotificationIndicatorState } from "@/stores/notifications/notification-indicator-state";
 import type { SideTabLiveAgents } from "./agent-meter";
 import type { SideRowSection, SideTabRowStatus } from "./side-tab-row";
+import { withoutPillStates } from "./pill-owned-states";
 import { sideTabStatusOf } from "./side-tab-status";
+import type { TaskFailures } from "./task-failures";
+import type { NeedsYouReading } from "./task-needs-you-counts";
 import { SideTabStatusGlyph } from "./side-tab-status-glyph";
 import {
   NeedsYouDetail,
@@ -35,11 +34,12 @@ export function needsYouLineOf(
 }
 
 /**
- * How a section styles a row: a Needs you or To review row is a two-line row
- * with a bold title, a Working row one line of normal weight, an Idle row one
- * line of muted text. An expanded Needs you row whose agents below say every
- * request is one line too. A split pair's half keeps the weight and draws no
- * second line: its pair's row carries that.
+ * How a section styles a row: a Needs you or failed To review row is a
+ * two-line row, a Working row one line, an Idle row one line of muted text.
+ * An unread reply's To review row is one line: its bold title says it. An
+ * expanded Needs you row whose agents below say every request is one line
+ * too. A split pair's half draws no second line: its pair's row carries that.
+ * No section makes a title bold; only an unread reply does.
  */
 export function sectionStyleOf(
   row: StripTaskRow,
@@ -50,14 +50,15 @@ export function sectionStyleOf(
     case "needs-you": {
       const line = half ? null : needsYouLineOf(row, group);
       return {
-        title: "strong",
+        title: "normal",
         detail: line === null ? null : <NeedsYouDetail row={line} />,
       };
     }
     case "to-review":
       return {
-        title: "strong",
-        detail: half ? null : <ToReviewDetail row={row} />,
+        title: "normal",
+        detail:
+          half || row.outcome === "done" ? null : <ToReviewDetail row={row} />,
       };
     case "working":
       return { title: "normal", detail: null };
@@ -77,29 +78,23 @@ export function twoLineRowOf(
 
 /**
  * The trailing status of a two-line row: the time since the request or the
- * finish, after the pending fork's glyph when the task has one. It stays when
- * the row is hovered, and the close joins after it. `null` when there is
- * nothing to show (a Needs you row with no loaded prompt has no wait).
+ * finish. It stays when the row is hovered, and the close joins after it.
+ * `null` when there is nothing to show (a Needs you row with no loaded prompt
+ * has no wait).
  */
 export function twoLineStatusOf(
   row: NeedsYouRow | ToReviewRow,
-  forkGlyph: ReactNode | null,
 ): SideTabRowStatus | null {
   const since = row.section === "needs-you" ? row.createdAt : row.at;
-  if (since === null && forkGlyph === null) return null;
+  if (since === null) return null;
   return {
     yieldsToClose: false,
     node: (
-      <span className="flex items-center gap-1.5">
-        {forkGlyph}
-        {since === null ? null : (
-          <SectionTime
-            since={since}
-            needsYou={row.section === "needs-you"}
-            className={undefined}
-          />
-        )}
-      </span>
+      <SectionTime
+        since={since}
+        needsYou={row.section === "needs-you"}
+        className={undefined}
+      />
     ),
   };
 }
@@ -107,28 +102,39 @@ export function twoLineStatusOf(
 /**
  * A task row's one trailing status. In the Activity view (`row` set) a Needs
  * you or To review row says what a chip would on its second line, so its
- * trailing edge is the time, and a pending fork keeps its glyph; a Working or
- * Idle row draws the glyph or the meter, and the meter yields to the close
- * as a glyph does. While its agents are drawn under it, a Working or Idle row
- * draws neither: they show those states themselves, so it keeps only a pending
- * fork no drawn agent shows, and a title still generating. The Layered view
- * (`row` null) draws the chip, meter or glyph of the flush-title row. A split
+ * trailing edge is the time; a Working or Idle row draws the glyph or the
+ * meter, and the meter yields to the close as a glyph does. While its agents
+ * are drawn under it, a Working or Idle row draws neither: they show those
+ * states themselves, so it keeps only a title still generating. A list with no
+ * sections (`row` null) draws the chip, meter or glyph of the flush-title row. A split
  * pair's half has room for its compact glyph alone (the spinner, the needs-you
- * dot, the done check, the failed glyph); a chip's words are its card's and
- * its pair's second line's.
+ * dot, the failed glyph); a chip's words are its card's and its pair's second
+ * line's. No status draws the done mark: the row's bold title says an unread
+ * reply.
  */
 export function taskStatusOf(input: {
   readonly row: StripTaskRow | null;
   readonly tabId: string;
   readonly indicator: NotificationIndicatorState;
   readonly agents: SideTabLiveAgents;
+  /** The row's amber reading; `null` for none. */
+  readonly needsYou: NeedsYouReading | null;
+  /** The row's one failure reading; `null` for none. */
+  readonly failed: TaskFailures | null;
   readonly activityStatus: EpicActivityStatus;
   readonly titleGenerating: boolean;
   /** The agents drawn under the row, which say their own states and waits. */
   readonly group: StripTaskGroup | null;
   readonly half: boolean;
 }): SideTabRowStatus | null {
-  const { row, tabId, indicator } = input;
+  const { row, tabId } = input;
+  const seen = input.indicator.unreadDone
+    ? { ...input.indicator, unreadDone: false }
+    : input.indicator;
+  // A plain row's pills own its requests and its unread failure, so its
+  // glyph and meter leave them out, and a late bit cannot outlive the pill.
+  const indicator =
+    row === null && !input.half ? withoutPillStates(seen) : seen;
   const glyph = (
     <SideTabStatusGlyph
       tabId={tabId}
@@ -138,17 +144,6 @@ export function taskStatusOf(input: {
     />
   );
   if (input.half) return { yieldsToClose: true, node: glyph };
-  const forkGlyph = indicator.pendingFork ? (
-    <SideTabStatusGlyph
-      tabId={tabId}
-      indicatorState={{
-        ...EMPTY_NOTIFICATION_INDICATOR_STATE,
-        pendingFork: true,
-      }}
-      activityStatus="idle"
-      titleGenerating={false}
-    />
-  ) : null;
   const twoLine = twoLineRowOf(row);
   if (twoLine !== null) {
     return twoLineStatusOf(
@@ -159,19 +154,15 @@ export function taskStatusOf(input: {
             createdAt: null,
           })
         : twoLine,
-      forkGlyph,
     );
   }
   const drawn = input.group?.rows ?? [];
-  if (row !== null && drawn.length > 0 && !input.titleGenerating) {
-    const forkDrawn = drawn.some(({ agent }) => agent.kind === "fork");
-    return forkGlyph === null || forkDrawn
-      ? null
-      : { yieldsToClose: true, node: forkGlyph };
-  }
+  if (row !== null && drawn.length > 0 && !input.titleGenerating) return null;
   return sideTabStatusOf({
     indicator,
     agents: input.agents,
+    needsYou: input.needsYou,
+    failed: input.failed,
     meterYields: row !== null,
     glyph,
   });

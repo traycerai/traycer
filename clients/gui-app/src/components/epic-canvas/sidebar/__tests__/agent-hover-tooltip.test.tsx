@@ -43,6 +43,10 @@ import {
   shortPriceLabel,
   TASK_FILES,
 } from "@/lib/sandboxes/sandbox-strings";
+import {
+  clearSandboxPageRequest,
+  useSandboxPageRequestStore,
+} from "@/stores/sandboxes/sandbox-page-request-store";
 
 /**
  * Only the nondeterministic boundaries are replaced: the cloud reads, the host
@@ -63,7 +67,7 @@ const h = vi.hoisted(() => {
     personalEnvironmentId: null,
   };
   const state: {
-    sandboxes: object[];
+    sandboxes: SandboxSummary[];
     taskHosts: object;
     cost: object[];
     busySessionCount: number | null;
@@ -80,7 +84,6 @@ const h = vi.hoisted(() => {
     configurations: SandboxConfigurations;
     queriedMethods: string[];
     setPanel: Mock;
-    openDetails: Mock;
     openTile: Mock;
     chats: Record<string, HoverEpicChat>;
   } = {
@@ -101,7 +104,6 @@ const h = vi.hoisted(() => {
     configurations: NO_CONFIGURATIONS,
     queriedMethods: [],
     setPanel: vi.fn(),
-    openDetails: vi.fn(),
     openTile: vi.fn(),
     chats: {
       "agent-1": { id: "agent-1", hostId: "host-t", title: "Reviewer" },
@@ -112,6 +114,16 @@ const h = vi.hoisted(() => {
   return state;
 });
 
+const EPIC_ID = "epic-1";
+const assistant = vi.hoisted(() => ({ task: false }));
+vi.mock("@/hooks/epic/use-is-assistant-task", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/hooks/epic/use-is-assistant-task")
+  >()),
+  useIsAssistantTask: (epicId: string | null) =>
+    assistant.task && epicId === EPIC_ID,
+}));
+
 const viewport = vi.hoisted(() => ({ phone: false }));
 vi.mock("@/hooks/ui/use-mobile-viewport", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/hooks/ui/use-mobile-viewport")>()),
@@ -120,7 +132,8 @@ vi.mock("@/hooks/ui/use-mobile-viewport", async (importOriginal) => ({
 }));
 
 vi.mock("@/hooks/sandboxes/use-sandbox-list-query", () => ({
-  useSandboxList: () => ({ data: { sandboxes: h.sandboxes } }),
+  useSandboxRow: (field: "hostId" | "id", id: string | null) =>
+    h.sandboxes.find((row) => row[field] === id),
 }));
 vi.mock("@/hooks/epic/use-task-hosts-view", () => ({
   useTaskHostsView: () => h.taskHosts,
@@ -254,9 +267,6 @@ vi.mock("@/stores/epics/left-panel-store", () => ({
   useEpicLeftPanelStore: (selector: (state: unknown) => unknown) =>
     selector({ setActivePanelIdAndExpand: h.setPanel }),
 }));
-vi.mock("@/stores/sandboxes/sandbox-details-store", () => ({
-  openSandboxDetails: h.openDetails,
-}));
 vi.mock("@/components/hosts/sandbox-confirm-dialogs", () => ({
   SandboxKeepDialog: (props: { readonly sandbox: { readonly id: string } }) => (
     <div data-testid="keep-dialog">{props.sandbox.id}</div>
@@ -307,7 +317,7 @@ function hoverTree(overrides: HoverOverrides) {
     <TooltipProvider>
       <AgentHoverTooltip
         trigger={<button type="button">Reviewer</button>}
-        epicId="epic-1"
+        epicId={EPIC_ID}
         nodeId="agent-1"
         nodeName="Reviewer"
         hostId={overrides.hostId}
@@ -351,7 +361,7 @@ afterEach(() => {
     personalEnvironmentId: null,
   };
   h.setPanel.mockClear();
-  h.openDetails.mockClear();
+  clearSandboxPageRequest();
   h.openTile.mockClear();
   h.chats = {
     "agent-1": { id: "agent-1", hostId: "host-t", title: "Reviewer" },
@@ -360,6 +370,7 @@ afterEach(() => {
   };
   useLayoutStore.setState({ ...DEFAULT_LAYOUT_SNAPSHOT });
   viewport.phone = false;
+  assistant.task = false;
 });
 
 /**
@@ -442,7 +453,7 @@ describe("AgentHoverTooltip", () => {
               Reviewer
             </button>
           }
-          epicId="epic-1"
+          epicId={EPIC_ID}
           nodeId="agent-1"
           nodeName="Reviewer"
           hostId={null}
@@ -641,23 +652,37 @@ describe("AgentHoverTooltip host section", () => {
   });
 
   it.each([
-    { sandbox: "an awake agent's", burst: true, state: "awake", says: true },
-    { sandbox: "a failed agent's", burst: true, state: "failed", says: true },
+    {
+      sandbox: "an awake agent's",
+      burst: true,
+      state: "awake",
+      policy: /Suspends after 30 idle/,
+      says: true,
+    },
+    {
+      sandbox: "a failed agent's",
+      burst: true,
+      state: "failed",
+      policy: /destroys itself after 30 idle/i,
+      says: true,
+    },
     {
       sandbox: "a suspended agent's",
       burst: true,
       state: "suspended",
+      policy: /Suspends after 30 idle/,
       says: false,
     },
     {
       sandbox: "a suspended kept",
       burst: false,
       state: "suspended",
+      policy: /Suspends after 30 idle/,
       says: true,
     },
   ] as const)(
     "states $sandbox sandbox's idle policy only where it applies",
-    ({ burst, state, says }) => {
+    ({ burst, state, policy, says }) => {
       h.sandboxes = [sandboxRow({ burst, state })];
       renderAgent({
         hostId: "host-sbx",
@@ -667,13 +692,283 @@ describe("AgentHoverTooltip host section", () => {
 
       const section = screen.getByTestId("worktree-host-section");
       expect(section.textContent).toContain(hostSandboxStateWord(state));
-      expect(
-        within(section).queryByText(
-          burst ? /destroys itself after 30 idle/i : /Suspends after 30 idle/,
-        ) !== null,
-      ).toBe(says);
+      expect(within(section).queryByText(policy) !== null).toBe(says);
     },
   );
+
+  describe("an agent's sandbox's idle and resting line", () => {
+    const WEEK = 7 * 24 * 60;
+
+    function hostSection(): HTMLElement {
+      renderAgent({
+        hostId: "host-sbx",
+        ownerKind: "chat",
+        ownerHostUnreachable: false,
+      });
+      return screen.getByTestId("worktree-host-section");
+    }
+
+    it.each([
+      {
+        name: "a setup build's, awake",
+        row: { state: "awake", setupBuild: true },
+        says: ["Removed when the setup build ends"],
+        omits: ["Suspends after"],
+      },
+      {
+        name: "a kept setup build's, awake",
+        row: { state: "awake", burst: false, setupBuild: true },
+        says: ["Removed when the setup build ends"],
+        omits: ["Suspends after"],
+      },
+      {
+        name: "a setup build's, at rest",
+        row: { state: "suspended", setupBuild: true },
+        says: ["Removed when the setup build ends"],
+        omits: ["Suspends after"],
+      },
+      {
+        name: "an agent's with no resting period, awake",
+        row: {
+          state: "awake",
+          setupBuild: false,
+          destroyAfterRestingMinutes: null,
+        },
+        says: ["Suspends after 30 idle min · kept until you destroy it"],
+        omits: [],
+      },
+      {
+        name: "an agent's with no resting period, at rest",
+        row: {
+          state: "suspended",
+          setupBuild: false,
+          destroyAfterRestingMinutes: null,
+        },
+        says: ["kept until you destroy it"],
+        omits: ["Suspends after"],
+      },
+      {
+        name: "an unreported agent's, awake",
+        row: { state: "awake", destroyAfterRestingMinutes: null },
+        says: ["Suspends after 30 idle min"],
+        omits: ["kept until you destroy it", "destroyed after"],
+      },
+      {
+        name: "an unreported agent's, at rest",
+        row: { state: "suspended", destroyAfterRestingMinutes: null },
+        says: [],
+        omits: [
+          "kept until you destroy it",
+          "destroyed after",
+          "Suspends after",
+        ],
+      },
+      {
+        name: "an agent's with a resting period, awake",
+        row: {
+          state: "awake",
+          setupBuild: false,
+          destroyAfterRestingMinutes: WEEK,
+        },
+        says: [
+          "Suspends after 30 idle min · destroyed after 7 days suspended or stopped",
+        ],
+        omits: [],
+      },
+      {
+        name: "an agent's with a resting period, at rest",
+        row: {
+          state: "suspended",
+          setupBuild: false,
+          destroyAfterRestingMinutes: WEEK,
+        },
+        says: ["destroyed after 7 days suspended or stopped"],
+        omits: ["Will be removed on"],
+      },
+      {
+        name: "an agent's with a resting period and a date, at rest",
+        row: {
+          state: "suspended",
+          setupBuild: false,
+          destroyAfterRestingMinutes: WEEK,
+          destroyAt: Date.UTC(2027, 0, 15, 12),
+        },
+        says: ["Will be removed on"],
+        omits: ["destroyed after"],
+      },
+      {
+        name: "a withdrawn agent's, awake",
+        row: {
+          state: "awake",
+          setupBuild: false,
+          destroyAfterRestingMinutes: WEEK,
+          withdrawalEndsAt: Date.UTC(2027, 0, 15, 12),
+        },
+        says: ["Suspends after 30 idle min"],
+        omits: ["destroyed after", "kept until you destroy it"],
+      },
+    ] as const)("says $name policy", ({ row, says, omits }) => {
+      h.sandboxes = [sandboxRow({ burst: true, ...row })];
+      const text = hostSection().textContent;
+      for (const line of says) expect(text).toContain(line);
+      for (const line of omits) expect(text).not.toContain(line);
+    });
+
+    it.each([
+      {
+        name: "an awake agent's",
+        row: { burst: true, state: "awake", setupBuild: false },
+        keeps: true,
+      },
+      {
+        name: "an awake kept",
+        row: { burst: false, state: "awake" },
+        keeps: true,
+      },
+      {
+        name: "a failed agent's",
+        row: { burst: true, state: "failed", setupBuild: false },
+        keeps: false,
+      },
+      {
+        name: "an awake setup build's",
+        row: { burst: true, state: "awake", setupBuild: true },
+        keeps: false,
+      },
+    ] as const)(
+      "says what a suspend keeps on $name sandbox: $keeps",
+      ({ row, keeps }) => {
+        h.sandboxes = [
+          sandboxRow({ destroyAfterRestingMinutes: WEEK, ...row }),
+        ];
+        const text = hostSection().textContent;
+        expect(text.includes(" · Suspend keeps memory")).toBe(keeps);
+      },
+    );
+
+    it.each([null, "boot-timeout", "stop:provider-error"])(
+      "gives a failed setup build's sandbox its build lifetime (%s)",
+      (failureCode) => {
+        h.sandboxes = [
+          sandboxRow({
+            burst: true,
+            setupBuild: true,
+            state: "failed",
+            failureCode,
+          }),
+        ];
+        expect(hostSection().textContent).toContain(
+          "Removed when the setup build ends",
+        );
+        cleanup();
+        h.sandboxes = [
+          sandboxRow({
+            burst: true,
+            setupBuild: false,
+            state: "failed",
+            failureCode,
+          }),
+        ];
+        expect(hostSection().textContent).toContain("destroys itself after");
+      },
+    );
+
+    it("omits the idle and resting policy while an ordinary agent sandbox is being destroyed", () => {
+      h.sandboxes = [
+        sandboxRow({
+          burst: true,
+          setupBuild: false,
+          state: "destroying",
+          destroyAfterRestingMinutes: WEEK,
+        }),
+      ];
+      expect(hostSection().textContent).not.toMatch(
+        /idle min|kept until|Will be removed on|destroyed after/,
+      );
+    });
+
+    const MOVING_STATES = ["destroying", "suspending", "stopping"] as const;
+
+    it.each(MOVING_STATES)(
+      "says a setup build's removal on an agent's sandbox that is %s",
+      (state) => {
+        h.sandboxes = [sandboxRow({ burst: true, setupBuild: true, state })];
+        expect(hostSection().textContent).toContain(
+          "Removed when the setup build ends",
+        );
+      },
+    );
+
+    describe.each([
+      {
+        form: "a removal date",
+        row: {
+          destroyAfterRestingMinutes: WEEK,
+          destroyAt: Date.UTC(2027, 0, 15, 12),
+        },
+        line: "Will be removed on",
+      },
+      {
+        form: "a 7-day resting period",
+        row: { destroyAfterRestingMinutes: WEEK, destroyAt: null },
+        line: "destroyed after 7 days suspended or stopped",
+      },
+      {
+        form: "no resting period",
+        row: { destroyAfterRestingMinutes: null, destroyAt: null },
+        line: "kept until you destroy it",
+      },
+    ] as const)("an agent's sandbox with $form", ({ row, line }) => {
+      it("shows its resting line once suspended", () => {
+        h.sandboxes = [
+          sandboxRow({
+            burst: true,
+            setupBuild: false,
+            state: "suspended",
+            ...row,
+          }),
+        ];
+        expect(hostSection().textContent).toContain(line);
+      });
+
+      it.each(MOVING_STATES)("shows no resting line while %s", (state) => {
+        h.sandboxes = [
+          sandboxRow({ burst: true, setupBuild: false, state, ...row }),
+        ];
+        const text = hostSection().textContent;
+        for (const resting of [
+          "Will be removed on",
+          "destroyed after 7 days suspended or stopped",
+          "kept until you destroy it",
+        ]) {
+          expect(text).not.toContain(resting);
+        }
+      });
+    });
+
+    it.each([
+      { name: "a setup build's", row: { setupBuild: true }, offered: false },
+      {
+        name: "a kept setup build's",
+        row: { burst: false, setupBuild: true },
+        offered: false,
+      },
+      {
+        name: "an ordinary agent's",
+        row: { setupBuild: false },
+        offered: true,
+      },
+    ] as const)(
+      "offers Keep on $name awake sandbox: $offered",
+      ({ row, offered }) => {
+        h.sandboxes = [sandboxRow({ burst: true, state: "awake", ...row })];
+        hostSection();
+        expect(
+          screen.queryByRole("button", { name: KEEP_THIS_SANDBOX }) !== null,
+        ).toBe(offered);
+      },
+    );
+  });
 
   it("does not infer a payer while teams load and keeps the viewer as creator", () => {
     h.sandboxes = [sandboxRow({})];
@@ -718,7 +1013,7 @@ describe("AgentHoverTooltip host section", () => {
     expect(screen.queryByRole("button", { name: "Creator, build" })).toBeNull();
     expect(h.refetchAgents).toHaveBeenCalled();
     expect(h.refetchTerminals).toHaveBeenCalled();
-    expect(h.openDetails).not.toHaveBeenCalled();
+    expect(useSandboxPageRequestStore.getState().request).toBeNull();
     for (const name of ["Open terminal", "Files", "Details"]) {
       expect(screen.getByRole("button", { name })).toBeDefined();
     }
@@ -771,6 +1066,19 @@ describe("AgentHoverTooltip host section", () => {
     await userEvent.click(screen.getByRole("button", { name: "Files" }));
 
     expect(h.setPanel).toHaveBeenCalledWith("tab-1", "file-tree");
+  });
+
+  it("leaves a sandbox host's Files button out in the assistant task, which has no File Tree", () => {
+    assistant.task = true;
+    h.sandboxes = [sandboxRow({})];
+    renderAgent({
+      hostId: "host-sbx",
+      ownerKind: "chat",
+      ownerHostUnreachable: false,
+    });
+
+    expect(screen.queryByRole("button", { name: "Files" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Open terminal" })).toBeDefined();
   });
 
   describe("a task-only host's task files button, by the Artifacts panel", () => {
@@ -1196,7 +1504,11 @@ describe("AgentHoverTooltip host section", () => {
     });
 
     await userEvent.click(screen.getByRole("button", { name: "Details" }));
-    expect(h.openDetails).toHaveBeenCalledWith("sbx-1");
+    expect(useSandboxPageRequestStore.getState().request).toEqual({
+      sandboxId: "sbx-1",
+      created: null,
+      returnTo: null,
+    });
   });
 
   it("shows only the approved label, configuration, reach and task files for a task-only host", async () => {
@@ -1331,8 +1643,8 @@ describe("AgentHoverTooltip host section", () => {
       "team-box was destroyed on Oct 27 at 06:21 by Ada. Its files are gone; this conversation stays readable.",
     );
     // A destroyed host has no sandbox row to open: the viewer's sandbox
-    // details are never asked for.
-    expect(h.openDetails).not.toHaveBeenCalled();
+    // page is never asked for.
+    expect(useSandboxPageRequestStore.getState().request).toBeNull();
   });
 
   it("names the configuration generically when the viewer is not in the team, and omits the reach sentence for a reachable host", async () => {

@@ -605,7 +605,7 @@ describe("a task whose list coverage is being widened", () => {
     const threadReads = host.requests.length;
     act(() => {
       recordNegotiatedHostManifest(HOST, {
-        "epic.listChatRecords": { major: 1, minor: 13 },
+        "epic.listChatRecords": { major: 1, minor: 17 },
         "epic.previewArchivedBots": { major: 1, minor: 0 },
       });
     });

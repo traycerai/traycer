@@ -7,6 +7,7 @@ import {
   screen,
 } from "@testing-library/react";
 import { useId } from "react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { domAnimation, LazyMotion } from "motion/react";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
@@ -32,6 +33,7 @@ import {
   CourierSkinContext,
 } from "@/components/courier/courier-skin-context";
 import { courierWorkerLists } from "@/components/courier/__tests__/courier-workers-fixture";
+import { HOSTED_TILE_INSTANCE_ID_ATTRIBUTE } from "@/components/epic-canvas/surface-host/hosted-tile-dom";
 import { TabHostProvider } from "@/components/epic-canvas/tab-host-provider";
 import {
   SAMPLE_AGENT_DESCENDANTS,
@@ -42,6 +44,7 @@ import {
   SAMPLE_TODO,
 } from "@/components/sample-workspace/sample-workspace-scene";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { codexGoal } from "@/components/chat/__tests__/codex-goal-fixture";
 import type { ChatDockSection } from "@/lib/chat/chat-dock-sections";
 import {
   chatDockKey,
@@ -56,6 +59,13 @@ import {
 import { useWorkerListOpen } from "@/stores/task-bots/working-agents-open-store";
 
 const viewport = vi.hoisted(() => ({ mobile: true }));
+vi.mock("@/components/courier/worker-models", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/components/courier/worker-models")
+  >()),
+  WorkerModelsReader: () => null,
+}));
+
 vi.mock("@/hooks/ui/use-mobile-viewport", () => ({
   useIsMobileViewport: () => viewport.mobile,
 }));
@@ -85,6 +95,12 @@ vi.mock(
   }),
 );
 
+// The Goal panel's controls send through the tab's host; no case here
+// presses one.
+vi.mock("@/hooks/host/use-tab-host-client", () => ({
+  useTabHostClient: () => null,
+}));
+
 vi.mock("@/components/task-bots/task-panel/task-panel-open", () => ({
   openTaskChat: vi.fn(),
 }));
@@ -94,6 +110,8 @@ const CHAT_ID = "chat-phone-switcher";
 const HOST_ID = "host-phone-switcher";
 const PANEL_ID = "dock-panel-phone-switcher";
 const EMPTY_QUEUE: ChatSessionState["queue"] = { status: "idle", items: [] };
+const GOAL_CAPTION = "Ship the release notes";
+const queryClient = new QueryClient();
 
 function hotspot(hasContent: boolean): DockRowHotspot {
   return {
@@ -120,6 +138,8 @@ function dockChipModel(
     label: `${section} summary`,
     detail: `${section} detail`,
     pulseToken,
+    // The Goal pill alone carries a caption, its objective.
+    ...(section === "goal" ? { caption: GOAL_CAPTION } : {}),
   };
 }
 
@@ -173,6 +193,7 @@ function PhoneDockHarness(props: PhoneDockHarnessProps) {
                 epicId={EPIC_ID}
                 chatId={CHAT_ID}
                 self={SAMPLE_SELF_AGENT}
+                surface="dock"
                 list={shownWorkerList}
                 listId={workerListId}
                 workers={workers[shownWorkerList]}
@@ -186,83 +207,91 @@ function PhoneDockHarness(props: PhoneDockHarnessProps) {
 
   return (
     <LazyMotion features={domAnimation}>
-      <TabHostProvider hostId={HOST_ID}>
-        <TooltipProvider delayDuration={0}>
-          <CourierSkinContext value={props.view === "bots"}>
-            <CourierBotDoingContext value="thinking">
-              <ChatDockRowLeadContext value={lead}>
-                <ChatDockCompactStripProvider
-                  value={{
-                    chips: props.sections.map((section) =>
-                      dockChipModel(
-                        section,
-                        props.pulseTokens?.[section] ?? null,
+      <QueryClientProvider client={queryClient}>
+        <TabHostProvider hostId={HOST_ID}>
+          <TooltipProvider delayDuration={0}>
+            <CourierSkinContext value={props.view === "bots"}>
+              <CourierBotDoingContext value="thinking">
+                <ChatDockRowLeadContext value={lead}>
+                  <ChatDockCompactStripProvider
+                    value={{
+                      chips: props.sections.map((section) =>
+                        dockChipModel(
+                          section,
+                          props.pulseTokens?.[section] ?? null,
+                        ),
                       ),
-                    ),
-                    openSection,
-                    panelId: PANEL_ID,
-                    onToggle: (section) => {
-                      toggleSection(chatKey, section);
-                    },
-                  }}
-                >
-                  <ChatLowerDock
-                    snapshotLoaded
-                    epicId={EPIC_ID}
-                    chatId={CHAT_ID}
-                    viewTabId="tab-1"
-                    selfAgent={SAMPLE_SELF_AGENT}
-                    activeAgents={SAMPLE_AGENT_DESCENDANTS}
-                    todo={sectionSet.has("todo") ? SAMPLE_TODO : null}
-                    restore={SAMPLE_RESTORE}
-                    queue={EMPTY_QUEUE}
-                    folded={sectionSet}
-                    dockOrder={props.sections}
-                    hotspots={{
-                      filesChanged: hotspot(sectionSet.has("filesChanged")),
-                      activeAgents: hotspot(sectionSet.has("activeAgents")),
-                      background: hotspot(sectionSet.has("background")),
-                      sandboxes: hotspot(sectionSet.has("sandboxes")),
-                      todo: hotspot(sectionSet.has("todo")),
+                      openSection,
+                      panelId: PANEL_ID,
+                      onToggle: (section) => {
+                        toggleSection(chatKey, section);
+                      },
                     }}
-                    backgroundItems={
-                      sectionSet.has("background")
-                        ? SAMPLE_BACKGROUND_ITEMS
-                        : []
-                    }
-                    sandboxes={
-                      sectionSet.has("sandboxes") ? SAMPLE_SANDBOXES : []
-                    }
-                    sandboxRow={renderSandboxRow}
-                    runningManagedCommandCount={0}
-                    portForwardCount={0}
-                    heldManagedCommandCount={0}
-                    backgroundStopPendingTaskIds={new Set()}
-                    backgroundStopAllPending={false}
-                    backgroundSessionStopPending={false}
-                    activeTurnStatus={null}
-                    canAct
-                    readOnly={false}
-                    editingQueueItemId={null}
-                    topSpacing="normal"
-                    scrollRegionMaxHeightClass="max-h-96"
-                    onQueueEdit={() => undefined}
-                    onQueueCancel={() => undefined}
-                    onQueueAbortSteer={() => undefined}
-                    onQueueReorder={() => undefined}
-                    onQueueLegacyResume={null}
-                    onQueueSteerNow={() => undefined}
-                    onBackgroundItemClick={() => undefined}
-                    onBackgroundItemStop={() => null}
-                    onBackgroundItemsStopAll={() => null}
-                    onBackgroundSessionStop={() => null}
-                  />
-                </ChatDockCompactStripProvider>
-              </ChatDockRowLeadContext>
-            </CourierBotDoingContext>
-          </CourierSkinContext>
-        </TooltipProvider>
-      </TabHostProvider>
+                  >
+                    <ChatLowerDock
+                      snapshotLoaded
+                      epicId={EPIC_ID}
+                      chatId={CHAT_ID}
+                      viewTabId="tab-1"
+                      selfAgent={SAMPLE_SELF_AGENT}
+                      activeAgents={SAMPLE_AGENT_DESCENDANTS}
+                      todo={sectionSet.has("todo") ? SAMPLE_TODO : null}
+                      codexGoal={
+                        sectionSet.has("goal")
+                          ? codexGoal({ status: "active" })
+                          : null
+                      }
+                      restore={SAMPLE_RESTORE}
+                      queue={EMPTY_QUEUE}
+                      folded={sectionSet}
+                      dockOrder={props.sections}
+                      hotspots={{
+                        filesChanged: hotspot(sectionSet.has("filesChanged")),
+                        activeAgents: hotspot(sectionSet.has("activeAgents")),
+                        background: hotspot(sectionSet.has("background")),
+                        sandboxes: hotspot(sectionSet.has("sandboxes")),
+                        todo: hotspot(sectionSet.has("todo")),
+                        goal: hotspot(sectionSet.has("goal")),
+                      }}
+                      backgroundItems={
+                        sectionSet.has("background")
+                          ? SAMPLE_BACKGROUND_ITEMS
+                          : []
+                      }
+                      sandboxes={
+                        sectionSet.has("sandboxes") ? SAMPLE_SANDBOXES : []
+                      }
+                      sandboxRow={renderSandboxRow}
+                      runningManagedCommandCount={0}
+                      portForwardCount={0}
+                      heldManagedCommandCount={0}
+                      backgroundStopPendingTaskIds={new Set()}
+                      backgroundStopAllPending={false}
+                      backgroundSessionStopPending={false}
+                      activeTurnStatus={null}
+                      canAct
+                      readOnly={false}
+                      editingQueueItemId={null}
+                      topSpacing="normal"
+                      scrollRegionMaxHeightClass="max-h-96"
+                      onQueueEdit={() => undefined}
+                      onQueueCancel={() => undefined}
+                      onQueueAbortSteer={() => undefined}
+                      onQueueReorder={() => undefined}
+                      onQueueLegacyResume={null}
+                      onQueueSteerNow={() => undefined}
+                      onBackgroundItemClick={() => undefined}
+                      onBackgroundItemStop={() => null}
+                      onBackgroundItemsStopAll={() => null}
+                      onBackgroundSessionStop={() => null}
+                    />
+                  </ChatDockCompactStripProvider>
+                </ChatDockRowLeadContext>
+              </CourierBotDoingContext>
+            </CourierSkinContext>
+          </TooltipProvider>
+        </TabHostProvider>
+      </QueryClientProvider>
     </LazyMotion>
   );
 }
@@ -656,6 +685,119 @@ describe("phone single chip and switcher", () => {
         .getByTestId("chat-dock-switcher-background")
         .getAttribute("aria-selected"),
     ).toBe("true");
+  });
+
+  it("moves an emptied list nowhere while its chat is hidden", () => {
+    viewport.mobile = true;
+    const chat = (
+      hidden: boolean,
+      sections: PhoneDockHarnessProps["sections"],
+    ) => (
+      <div
+        {...{ [HOSTED_TILE_INSTANCE_ID_ATTRIBUTE]: CHAT_ID }}
+        aria-hidden={hidden}
+      >
+        <PhoneDockHarness
+          view="bots"
+          workingWorkers={2}
+          failedWorkers={0}
+          sections={sections}
+        />
+      </div>
+    );
+    const { rerender } = render(chat(false, ["filesChanged", "todo"]));
+    fireEvent.click(screen.getByTestId("courier-workers-chip"));
+    fireEvent.mouseDown(screen.getByTestId("chat-dock-switcher-filesChanged"), {
+      button: 0,
+    });
+
+    rerender(chat(true, ["todo"]));
+    act(() => {
+      useChatDockOpenStore
+        .getState()
+        .closeSection(chatDockKey(EPIC_ID, CHAT_ID));
+    });
+
+    expect(screen.queryByTestId("chat-dock-attached-panel")).toBeNull();
+    expect(screen.queryByTestId("chat-dock-switcher")).toBeNull();
+  });
+
+  it("takes the goal into the phone's one chip, after the todo, and opens its panel", () => {
+    viewport.mobile = true;
+    render(
+      <PhoneDockHarness
+        view="detailed"
+        workingWorkers={0}
+        failedWorkers={0}
+        sections={["goal", "todo"]}
+      />,
+    );
+
+    const chips = stripChipButtons();
+    expect(chips).toHaveLength(1);
+    expect(chips[0].getAttribute("data-testid")).toBe("chat-dock-chip-todo");
+    expect(chips[0].querySelector("[data-chip-more]")?.textContent).toBe("+1");
+    expect(chips[0].getAttribute("aria-label")).toBe("todo summary; also Goal");
+
+    fireEvent.click(chips[0]);
+    const switcher = screen.getByTestId("chat-dock-switcher");
+    expect(
+      [...switcher.querySelectorAll("button")].map((tab) =>
+        tab.getAttribute("data-testid"),
+      ),
+    ).toEqual(["chat-dock-switcher-todo", "chat-dock-switcher-goal"]);
+
+    fireEvent.mouseDown(screen.getByTestId("chat-dock-switcher-goal"), {
+      button: 0,
+    });
+    const attached = screen.getByTestId("chat-dock-attached-panel");
+    expect(attached.getAttribute("data-dock-section")).toBe("goal");
+    expect(
+      [...attached.querySelectorAll("button")].map(
+        (button) => button.textContent,
+      ),
+    ).toEqual(["Pause", "Edit", "Clear"]);
+  });
+
+  // jsdom cannot measure the line, so this pins what lets the phone chip give
+  // up width: the caption on it, and the shrinkable wrapper around it.
+  it("carries the Goal's caption onto the phone chip, which alone may shrink", () => {
+    viewport.mobile = true;
+    const wrapperClasses = (): ReadonlyArray<string> =>
+      document
+        .querySelector("[data-dock-phone-chip]")
+        ?.getAttribute("class")
+        ?.split(/\s+/) ?? [];
+    const { rerender } = render(
+      <PhoneDockHarness
+        view="detailed"
+        workingWorkers={0}
+        failedWorkers={0}
+        sections={["goal"]}
+      />,
+    );
+
+    const goal = screen.getByTestId("chat-dock-chip-goal");
+    expect(goal.querySelector("[data-chip-caption]")?.textContent).toBe(
+      GOAL_CAPTION,
+    );
+    expect(wrapperClasses()).toContain("shrink");
+    expect(wrapperClasses()).not.toContain("shrink-0");
+    expect(wrapperClasses()).not.toContain("min-w-0");
+
+    // With the todo on top, the phone chip is the todo's: no caption, and
+    // its width kept.
+    rerender(
+      <PhoneDockHarness
+        view="detailed"
+        workingWorkers={0}
+        failedWorkers={0}
+        sections={["goal", "todo"]}
+      />,
+    );
+    expect(document.querySelector("[data-chip-caption]")).toBeNull();
+    expect(wrapperClasses()).toContain("shrink-0");
+    expect(wrapperClasses()).not.toContain("shrink");
   });
 
   it("names the activeAgents phone switcher tab and attached panel Workers", () => {

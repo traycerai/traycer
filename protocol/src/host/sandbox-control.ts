@@ -226,7 +226,7 @@ export interface SandboxSummary {
   readonly rateLimit?: SandboxRateLimit;
   /** `null` = the default idle period (10 minutes). */
   readonly idleMinutes: number | null;
-  /** Created by an agent for one task; offered in no picker. */
+  /** Created by an agent for one task; a picker lists it after other hosts. */
   readonly burst: boolean;
   readonly createdByHostId: string | null;
   readonly createdByAgentId: string | null;
@@ -248,6 +248,12 @@ export interface SandboxSummary {
   readonly guestConfigured: boolean | null;
   /** Why it failed, as the guest reported it, when `guestConfigured` is false. */
   readonly guestConfigFailureReason: string | null;
+  /**
+   * The free disk space in MiB while under 10% of the disk is free, as its
+   * host last reported it; `null` while there is room, absent from a server
+   * before the field.
+   */
+  readonly lowDiskFreeMb?: number | null;
   /**
    * The wake phase its host last reported in the heartbeat (see
    * {@link SANDBOX_HEARTBEAT_PHASES}); `null` before any report and from a
@@ -368,6 +374,12 @@ export interface SandboxSummary {
    * offers neither.
    */
   readonly handoff?: SandboxHandoffOffer;
+  /**
+   * `true` when a setup build owns this sandbox and the server removes it when
+   * the build ends; `false` when the server reports it is not one; absent when
+   * the server or host is too old to say.
+   */
+  readonly setupBuild?: boolean;
 }
 
 /**
@@ -407,10 +419,29 @@ export const sandboxVerbGestureSchema = lazySchema(() =>
 );
 
 /**
+ * The failure code of a sandbox whose image failed verification. A refused
+ * Start or Resume records it behind its verb: `start:` or `resume:`.
+ */
+export const SANDBOX_IMAGE_VERIFICATION_FAILURE_CODE =
+  "firecracker-node-template-mismatch";
+
+/** Whether a failure code is {@link SANDBOX_IMAGE_VERIFICATION_FAILURE_CODE}, bare or behind a verb. */
+export function isSandboxImageVerificationFailure(
+  failureCode: string | null | undefined,
+): boolean {
+  return (
+    failureCode === SANDBOX_IMAGE_VERIFICATION_FAILURE_CODE ||
+    failureCode === `start:${SANDBOX_IMAGE_VERIFICATION_FAILURE_CODE}` ||
+    failureCode === `resume:${SANDBOX_IMAGE_VERIFICATION_FAILURE_CODE}`
+  );
+}
+
+/**
  * Support references by failure class: what a person reads and quotes for a
  * failure, in place of the provider's raw code.
  */
 const SANDBOX_SUPPORT_REFERENCES: ReadonlyMap<string, string> = new Map([
+  [SANDBOX_IMAGE_VERIFICATION_FAILURE_CODE, "SBX-0512"],
   ["credit-gate", "SBX-0402"],
   ["provider-unavailable", "SBX-0410"],
   ["provider-pending", "SBX-0411"],
@@ -443,6 +474,12 @@ export function sandboxSupportReference(
   failureCode: string | null,
 ): string | null {
   if (failureCode === null) return null;
+  if (isSandboxImageVerificationFailure(failureCode)) {
+    return (
+      SANDBOX_SUPPORT_REFERENCES.get(SANDBOX_IMAGE_VERIFICATION_FAILURE_CODE) ??
+      null
+    );
+  }
   const colon = failureCode.indexOf(":");
   const stage = colon === -1 ? null : failureCode.slice(0, colon);
   const failureClass =
@@ -564,6 +601,7 @@ export const sandboxSummarySchema: z.ZodType<SandboxSummary> = lazySchema(() =>
     frozenAt: z.number().nullable().default(null),
     guestConfigured: z.boolean().nullable().default(null),
     guestConfigFailureReason: z.string().nullable().default(null),
+    lowDiskFreeMb: z.number().nonnegative().nullable().optional(),
     // The same tolerance for the two secrets-broker fields. `routes` also
     // reads as `null` when it does not parse (a route state newer than this
     // build): one unreadable route must not fail the row, and with it the
@@ -601,6 +639,9 @@ export const sandboxSummarySchema: z.ZodType<SandboxSummary> = lazySchema(() =>
     // An unreadable offer (a verb newer than this build) must not fail the
     // row; the row then offers neither verb.
     handoff: sandboxHandoffOfferSchema.optional().catch(undefined),
+    // An unreadable value must not fail the row, and with it the whole
+    // sandbox list; the row then reads as one the server does not say.
+    setupBuild: z.boolean().optional().catch(undefined),
   }),
 );
 
@@ -687,8 +728,7 @@ export const sandboxAutomationOpenResponseSchema: z.ZodType<SandboxAutomationOpe
 /**
  * `POST /api/sandboxes/:id/{suspend,resume,stop,start}` (`200` at rest,
  * `202` still moving): the row where the operation left it, which need not be
- * the verb's own state (a suspend whose purge found the guest unreachable
- * lands `stopped`).
+ * the verb's own state (a suspend that joined a stop lands `stopped`).
  */
 export interface SandboxLifecycleVerbResponse {
   readonly sandbox: SandboxSummary;
@@ -1160,7 +1200,8 @@ export type SandboxCreditSource = "personal" | "team-allowance" | "team";
  *    now `failed`).
  *  - `sandbox_transition_conflict` (`409`): the row is mid-transition.
  *  - `sandbox_busy` (`409`): a suspend or stop found the guest in use (an
- *    agent turn, a live shell, an attached client); the row is `awake` again.
+ *    agent turn, a live shell, a browser tab on screen); the row is `awake`
+ *    again. An open chat, task or terminal alone is not use.
  *  - `sandbox_frozen` (`402`): a wake verb on a row frozen for lack of
  *    credits.
  *  - `sandbox_not_found` (`404`).
@@ -1169,6 +1210,8 @@ export type SandboxCreditSource = "personal" | "team-allowance" | "team";
  */
 export interface SandboxRefusalBody {
   readonly code: string;
+  /** A busy manual Suspend may be explicitly confirmed. The server rechecks safety. */
+  readonly forceSuspendSupported?: true;
   readonly reason?: string | null;
   /** The provider failure recorded on the sandbox after a failed operation. */
   readonly failureCode?: string | null;
@@ -1187,6 +1230,7 @@ export const sandboxRefusalBodySchema: z.ZodType<SandboxRefusalBody> =
   lazySchema(() =>
     z.object({
       code: z.string().min(1),
+      forceSuspendSupported: z.literal(true).optional(),
       reason: z.string().nullable().optional(),
       failureCode: z.string().nullable().optional(),
       shortfallMc: z.number().nullable().optional(),
@@ -1208,6 +1252,30 @@ export const SANDBOX_START_SLOT_UNAVAILABLE =
   "start:firecracker-node-slot-unavailable";
 export const SANDBOX_RESUME_SLOT_UNAVAILABLE =
   "resume:firecracker-node-slot-unavailable";
+
+/**
+ * The sentence for a wake refused for lack of room, or null for another
+ * failure. It names the files only: a refused Resume can have given up the
+ * memory.
+ */
+export function sandboxNoRoomMessage(
+  failureCode: string | null | undefined,
+): string | null {
+  return failureCode === SANDBOX_START_SLOT_UNAVAILABLE ||
+    failureCode === SANDBOX_RESUME_SLOT_UNAVAILABLE
+    ? "No room to start this sandbox right now. Its files are safe."
+    : null;
+}
+
+/** The sentence for a Suspend the sandbox never answered, or null for another failure. */
+export function sandboxSuspendUnansweredMessage(
+  failureCode: string | null | undefined,
+): string | null {
+  return failureCode === "suspend-unanswered"
+    ? "The sandbox didn't answer, so it stays awake. Try again, or stop it."
+    : null;
+}
+
 export const SANDBOX_REFUSAL_CODE_TRANSITION_CONFLICT =
   "sandbox_transition_conflict";
 export const SANDBOX_REFUSAL_CODE_BUSY = "sandbox_busy";
@@ -1250,6 +1318,9 @@ export const SANDBOX_REFUSAL_CODE_TEAM_HOST_EXISTS = "team_host_exists";
  */
 export type SandboxLifecycleVerb = "suspend" | "resume" | "stop" | "start";
 
+/** The body key that asks a lifecycle verb to answer once it is recorded. */
+export const SANDBOX_ANSWER_ONCE_RECORDED_KEY = "answerOnceRecorded";
+
 /**
  * The optional body of `POST /api/sandboxes/:id/<verb>`: the gesture the
  * verb came from, recorded on the operation it starts (History's "Resumed by
@@ -1258,8 +1329,19 @@ export type SandboxLifecycleVerb = "suspend" | "resume" | "stop" | "start";
  */
 export interface SandboxLifecycleVerbRequest {
   readonly gesture: SandboxVerbGesture | null;
+  /**
+   * Suspend: the person's explicit Suspend after a busy refusal. Stop: signing
+   * out everywhere, which ends running work. Older servers ignore it.
+   */
+  readonly force?: true;
   /** Start and Resume only, when both ends support observation and cancellation. */
   readonly waitForCapacity?: true;
+  /**
+   * Asks the server to answer once it has recorded the transition, with the
+   * row as it stands, instead of holding the request until the row is at
+   * rest. A server before the field ignores it and answers at rest.
+   */
+  readonly [SANDBOX_ANSWER_ONCE_RECORDED_KEY]?: true;
 }
 
 /** A cancelled wake carries this marker in both `failureCode` and the operation's

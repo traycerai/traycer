@@ -2,7 +2,6 @@ import { act, cleanup, render } from "@testing-library/react";
 import type { ReactElement } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PaneVisibilityContext } from "@/components/epic-tabs/pane-visibility-context";
-import { ChatStatusReadOnlyContext } from "@/components/chat/chat-status-capabilities";
 import { useLayoutRegion } from "@/components/layout-editor/use-layout-region";
 import type { RegionId } from "@/lib/layout/region-id";
 import {
@@ -14,11 +13,18 @@ import {
   useLayoutStore,
 } from "@/stores/layout/layout-store";
 
+/**
+ * Every draw of a `Region`. Counted inside it: a `Profiler` around it reports
+ * no draw that only a changed context caused.
+ */
+const regionDraws = vi.fn<(testId: string) => void>();
+
 function Region(props: {
   regionId: RegionId;
   instanceId: string | null;
   testId: string;
 }): ReactElement {
+  regionDraws(props.testId);
   const { ref } = useLayoutRegion({
     regionId: props.regionId,
     instanceId: props.instanceId,
@@ -122,22 +128,41 @@ describe("registration", () => {
     expect(node.getAttribute("data-layout-region")).toBe("minimap");
   });
 
-  it("leaves a hidden pane's copy out of the editor, and unnamed", () => {
+  it("leaves a hidden pane's copy out of the editor until its pane is shown", () => {
     openSession();
-    const view = render(
-      <PaneVisibilityContext value={false}>
+    const pane = (shown: boolean): ReactElement => (
+      <PaneVisibilityContext value={shown}>
         <Region regionId="mic" instanceId="tile-a" testId="mic" />
-      </PaneVisibilityContext>,
+      </PaneVisibilityContext>
     );
+    const view = render(pane(false));
+    const node = view.getByTestId("mic");
+    const registered = (): HTMLElement | undefined =>
+      preferredRegionInstance(useLayoutEditorStore.getState(), "mic")?.node;
 
-    // Unnamed as well as unregistered: a second element carrying the same
-    // region name is one `closest` could resolve a menu to.
-    expect(view.getByTestId("mic").hasAttribute("data-layout-region")).toBe(
-      false,
+    expect(registered()).toBeUndefined();
+    view.rerender(pane(true));
+    expect(registered()).toBe(node);
+    view.rerender(pane(false));
+    expect(registered()).toBeUndefined();
+  });
+
+  it("draws no region again when its pane is hidden or shown outside a session", () => {
+    // One element for every pane: a new one would draw the region itself.
+    const region = <Region regionId="mic" instanceId="tile-a" testId="mic" />;
+    const pane = (shown: boolean): ReactElement => (
+      <PaneVisibilityContext value={shown}>{region}</PaneVisibilityContext>
     );
-    expect(
-      preferredRegionInstance(useLayoutEditorStore.getState(), "mic"),
-    ).toBeNull();
+    const view = render(pane(true));
+    const node = view.getByTestId("mic");
+    regionDraws.mockClear();
+
+    view.rerender(pane(false));
+    expect(node.getAttribute("data-layout-region")).toBe("mic");
+    view.rerender(pane(true));
+    expect(node.getAttribute("data-layout-region")).toBe("mic");
+
+    expect(regionDraws).not.toHaveBeenCalled();
   });
 
   it("unregisters and leaves the app's element as it was found", () => {
@@ -498,34 +523,5 @@ describe("the ghost of a hidden region", () => {
       useLayoutEditorStore.getState().setHovered("mic");
     });
     expect(reported(node)).toBe("true");
-  });
-});
-
-/**
- * A read-only bot session (`ChatStatusReadOnlyContext`) must withhold naming
- * and registration from every region this hook backs - the shared boundary
- * every transcript region (timestamps, tool activity, thinking, the minimap)
- * and the context chip go through, rather than each caller gating itself.
- */
-describe("readOnly suppression (ChatStatusReadOnlyContext)", () => {
-  it("never names or registers the node while readOnly, even with a session live", () => {
-    const view = render(
-      <ChatStatusReadOnlyContext value>
-        <Region regionId="minimap" instanceId="tile-a" testId="minimap" />
-      </ChatStatusReadOnlyContext>,
-    );
-    const node = view.getByTestId("minimap");
-
-    openSession();
-    act(() => {
-      useLayoutEditorStore.getState().setHovered("minimap");
-    });
-
-    expect(node.hasAttribute("data-layout-region")).toBe(false);
-    expect(node.hasAttribute("data-layout-instance")).toBe(false);
-    expect(node.hasAttribute("data-hover")).toBe(false);
-    expect(
-      preferredRegionInstance(useLayoutEditorStore.getState(), "minimap"),
-    ).toBeNull();
   });
 });

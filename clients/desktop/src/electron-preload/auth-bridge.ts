@@ -21,6 +21,10 @@ import type {
   TaskEnvironmentAttachmentRequest,
   TaskEnvironmentAttachmentResult,
 } from "@traycer-clients/shared/host-client/task-environment-attachment";
+import type {
+  TaskMoveCall,
+  TaskMoveResult,
+} from "@traycer-clients/shared/host-client/task-move";
 import type { EnvironmentDirectoryResult } from "@traycer-clients/shared/host-client/environment-directory";
 import type { SandboxCatalogueReadinessRequest } from "@traycer/protocol/host/sandbox-control";
 import { ipcRenderer } from "electron";
@@ -32,7 +36,7 @@ import {
 import type { AuthIdentityValidationResult } from "@traycer-clients/shared/auth/auth-validation-types";
 import type {
   DeregisterHostFetchResult,
-  HostListFetchResult,
+  DesktopHostListFetchResult,
   ListUserSessionsFetchResult,
   MintHostCredentialFetchResult,
   MintHostCredentialRequest,
@@ -50,6 +54,7 @@ import type {
   TraycerModelsFetchResult,
   SandboxAutomationOpenTarget,
   SandboxCreateRequest,
+  SandboxDestroyGuard,
   SandboxPatchRequest,
   EnvironmentApiKeyReplaceRequest,
   EnvironmentApiKeyReplaceResult,
@@ -156,7 +161,7 @@ export interface AuthBridgeSurface {
   validateAuthTokenIdentity(
     token: string,
   ): Promise<AuthIdentityValidationResult>;
-  listRegisteredHosts(bearerToken: string): Promise<HostListFetchResult>;
+  listRegisteredHosts(bearerToken: string): Promise<DesktopHostListFetchResult>;
   listUserSessions(bearerToken: string): Promise<ListUserSessionsFetchResult>;
   revokeUserSession(
     bearerToken: string,
@@ -207,6 +212,7 @@ export interface AuthBridgeSurface {
   listSandboxSetupBuilds: SandboxSetupBuildCalls["listSandboxSetupBuilds"];
   readSandboxSetupBuildLog: SandboxSetupBuildCalls["readSandboxSetupBuildLog"];
   rebuildSandboxSetup: SandboxSetupBuildCalls["rebuildSandboxSetup"];
+  cancelSandboxSetupBuild: SandboxSetupBuildCalls["cancelSandboxSetupBuild"];
   useSandboxSetupBuild: SandboxSetupBuildCalls["useSandboxSetupBuild"];
   listSandboxes(bearerToken: string): Promise<SandboxListFetchResult>;
   listEnvironments(bearerToken: string): Promise<EnvironmentDirectoryResult>;
@@ -222,6 +228,7 @@ export interface AuthBridgeSurface {
     bearerToken: string,
     request: BotConnectorSettingsRequest,
   ): Promise<BotConnectorSettingsResult>;
+  taskMove(bearerToken: string, call: TaskMoveCall): Promise<TaskMoveResult>;
   skillsRequest(
     bearerToken: string,
     route: SkillsRoute,
@@ -261,7 +268,8 @@ export interface AuthBridgeSurface {
   destroySandbox(
     bearerToken: string,
     sandboxId: string,
-    onlyIfIdle: boolean,
+    onlyIfIdle: SandboxDestroyGuard,
+    answerOnceRecorded: boolean | void,
   ): Promise<SandboxVerbFetchResult>;
   patchSandbox(
     bearerToken: string,
@@ -284,6 +292,8 @@ export interface AuthBridgeSurface {
     gesture: SandboxVerbGesture | null,
     timeoutMs: number,
     waitForCapacity: boolean | void,
+    answerOnceRecorded: boolean | void,
+    force: boolean | void,
   ): Promise<SandboxLifecycleVerbFetchResult>;
   cancelSandboxWake(
     bearerToken: string,
@@ -346,7 +356,7 @@ export function buildAuthBridge(): AuthBridgeSurface {
       invokeRunnerHost(
         RunnerHostInvoke.listRegisteredHosts,
         bearerToken,
-      ) as Promise<HostListFetchResult>,
+      ) as Promise<DesktopHostListFetchResult>,
 
     listUserSessions: (bearerToken) =>
       invokeRunnerHost(
@@ -458,6 +468,14 @@ export function buildAuthBridge(): AuthBridgeSurface {
         approval,
       ) as SandboxSetupBuildReturn<"rebuildSandboxSetup">,
 
+    cancelSandboxSetupBuild: (bearer, environmentId, approval) =>
+      invokeRunnerHost(
+        RunnerHostInvoke.cancelSandboxSetupBuild,
+        bearer,
+        environmentId,
+        approval,
+      ) as SandboxSetupBuildReturn<"cancelSandboxSetupBuild">,
+
     useSandboxSetupBuild: (bearer, environmentId, buildId, turnOnCount) =>
       invokeRunnerHost(
         RunnerHostInvoke.useSandboxSetupBuild,
@@ -499,6 +517,12 @@ export function buildAuthBridge(): AuthBridgeSurface {
         bearerToken,
         request,
       ) as Promise<BotConnectorSettingsResult>,
+    taskMove: (bearerToken, call) =>
+      invokeRunnerHost(
+        RunnerHostInvoke.taskMove,
+        bearerToken,
+        call,
+      ) as Promise<TaskMoveResult>,
     skillsRequest: (bearerToken, route, body) =>
       invokeRunnerHost(
         RunnerHostInvoke.skillsRequest,
@@ -579,12 +603,13 @@ export function buildAuthBridge(): AuthBridgeSurface {
         request,
       ) as Promise<SandboxCreateFetchResult>,
 
-    destroySandbox: (bearerToken, sandboxId, onlyIfIdle) =>
+    destroySandbox: (bearerToken, sandboxId, onlyIfIdle, answerOnceRecorded) =>
       invokeRunnerHost(
         RunnerHostInvoke.destroySandbox,
         bearerToken,
         sandboxId,
         onlyIfIdle,
+        ...(answerOnceRecorded === true ? [true] : []),
       ) as Promise<SandboxVerbFetchResult>,
 
     patchSandbox: (bearerToken, sandboxId, request) =>
@@ -617,6 +642,8 @@ export function buildAuthBridge(): AuthBridgeSurface {
       gesture,
       timeoutMs,
       waitForCapacity,
+      answerOnceRecorded,
+      force,
     ) =>
       invokeRunnerHost(
         RunnerHostInvoke.runSandboxVerb,
@@ -625,7 +652,13 @@ export function buildAuthBridge(): AuthBridgeSurface {
         verb,
         gesture,
         timeoutMs,
-        ...(waitForCapacity === true ? [true] : []),
+        ...((verb === "suspend" || verb === "stop") && force === true
+          ? [false, answerOnceRecorded === true, true]
+          : answerOnceRecorded === true
+            ? [waitForCapacity === true, true]
+            : waitForCapacity === true
+              ? [true]
+              : []),
       ) as Promise<SandboxLifecycleVerbFetchResult>,
 
     cancelSandboxWake: (bearerToken, sandboxId, operationId) =>

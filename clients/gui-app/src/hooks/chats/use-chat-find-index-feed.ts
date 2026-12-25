@@ -1,4 +1,5 @@
 import { useLayoutEffect, useSyncExternalStore } from "react";
+import type { ChatFindCorpus } from "@traycer/protocol/host/chat-find/schemas";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type {
   ChatFindIndexAnswer,
@@ -12,6 +13,10 @@ export interface ChatFindIndexFeedArgs {
   readonly hostId: string | null;
   readonly epicId: string;
   readonly chatId: string;
+  /** Which of the chat's text the reader's view draws. */
+  readonly corpus: ChatFindCorpus;
+  /** Whether the view draws chats' names where the record has only an id. */
+  readonly drawsNames: boolean;
   /** What the adapter last asked; see {@link ChatFindIndexDemandSource}. */
   readonly demandSource: ChatFindIndexDemandSource;
   /**
@@ -38,6 +43,8 @@ export function useChatFindIndexFeed(args: ChatFindIndexFeedArgs): void {
     hostId: args.hostId,
     epicId: args.epicId,
     chatId: args.chatId,
+    corpus: args.corpus,
+    drawsNames: args.drawsNames,
     demand: args.hasUnhydratedRows ? demand : null,
   });
   // Layout, so an answer and the transcript it is read against land in the

@@ -1,0 +1,385 @@
+import { describe, expect, it } from "vitest";
+import {
+  buildMoveOverview,
+  INITIAL_MOVE_CHOICES,
+  type MoveInputs,
+} from "../task-move-overview";
+import { INPUTS, LAPTOP, MINI } from "./task-move-fixtures";
+
+describe("task move review model", () => {
+  it("shows names only in access loss copy", () => {
+    const inputs: MoveInputs = {
+      ...INPUTS,
+      names: new Map([["user-priya", "priya@contoso.com"]]),
+    };
+    const model = buildMoveOverview(inputs, INITIAL_MOVE_CHOICES);
+    expect(model.access.lossLine).not.toContain("priya@contoso.com");
+    expect(model.access.lossLine).toContain("Someone you invited loses access");
+  });
+
+  it.each([
+    [
+      "offline physical computer",
+      {
+        hostId: "mac",
+        label: "MacBook",
+        sandbox: false,
+        off: true,
+        sandboxState: null,
+      },
+    ],
+    [
+      "suspended sandbox",
+      {
+        hostId: "sandbox",
+        label: "Build sandbox",
+        sandbox: true,
+        off: false,
+        sandboxState: "suspended",
+      },
+    ],
+  ] as const)("keeps an %s selectable without waking it", (_label, target) => {
+    const model = buildMoveOverview(
+      { ...INPUTS, targets: [{ ...target, providerIds: null }] },
+      { ...INITIAL_MOVE_CHOICES, offline: { "c-pool": "sync" } },
+    );
+    expect(model.targetOptions[0]?.hostId).toBe(target.hostId);
+    expect(model.computerSub).toBe("Moving won’t wake it.");
+    expect(model.plan).not.toBeNull();
+  });
+
+  it("warns about local Git changes and hides the warning when the source is clean", () => {
+    expect(
+      buildMoveOverview(INPUTS, INITIAL_MOVE_CHOICES).localGit
+        ?.dirtyWorkspaces[0]?.detailLine,
+    ).toBe("4 uncommitted files, 3 unpushed commits");
+    const clean: MoveInputs = {
+      ...INPUTS,
+      sources: INPUTS.sources
+        .filter((source) => source.state === "ok")
+        .map((source) => ({
+          ...source,
+          facts: {
+            ...source.facts,
+            folders: source.facts.folders.map((folder) => ({
+              ...folder,
+              uncommittedFiles: 0,
+              unpushedCommits: 0,
+            })),
+          },
+        })),
+    };
+    expect(buildMoveOverview(clean, INITIAL_MOVE_CHOICES).localGit).toBeNull();
+  });
+
+  it("keeps the last-synced-copy choice disabled when the preview says there is no synced copy", () => {
+    const preview = INPUTS.preview;
+    if (preview === null) throw new Error("expected a preview");
+    const model = buildMoveOverview(
+      {
+        ...INPUTS,
+        preview: {
+          ...preview,
+          blockingChats: [{ chatId: "c-pool", reason: "no-synced-copy" }],
+        },
+      },
+      INITIAL_MOVE_CHOICES,
+    );
+    expect(model.bots.offlineChoices[0]?.chatId).toBe("c-pool");
+    expect(model.bots.offlineChoices[0]?.syncDisabledReason).toMatch(
+      /synced copy/i,
+    );
+    expect(model.draftPlan?.cloudCopyChatIds).toContain("c-pool");
+  });
+
+  it("discloses private children under shared bots and explains what a freeze stops", () => {
+    const inputs: MoveInputs = {
+      ...INPUTS,
+      chats: INPUTS.chats.map((chat) =>
+        chat.chatId === "c-scratch"
+          ? { ...chat, isPrivate: true, parentChatId: "c-api" }
+          : chat,
+      ),
+      activeTurnChatIds: new Set(["c-api"]),
+      runningShellChatIds: new Set(["c-notes"]),
+    };
+    const model = buildMoveOverview(inputs, INITIAL_MOVE_CHOICES);
+    expect(model.privateSection?.privateUnderSharedWarning).toContain(
+      "private sub-bot",
+    );
+    expect(model.bots.freezeStopNote).toBe(
+      "Running shells stop when the move starts. Active turns must finish or be stopped.",
+    );
+  });
+
+  it("only includes shared chats in the start plan", () => {
+    const inputs: MoveInputs = {
+      ...INPUTS,
+      chats: INPUTS.chats.map((chat) =>
+        chat.chatId === "c-scratch" ? { ...chat, hostId: MINI } : chat,
+      ),
+    };
+    const model = buildMoveOverview(inputs, {
+      ...INITIAL_MOVE_CHOICES,
+      offline: { "c-pool": "sync", "c-scratch": "sync" },
+    });
+    expect(model.plan?.cloudCopyChatIds).not.toContain("c-scratch");
+    expect(model.plan?.to).toEqual({ kind: "team", environmentId: "env-acme" });
+    expect(
+      model.setupSnapshot.movingBots.some((bot) => bot.chatId === "c-scratch"),
+    ).toBe(false);
+    expect(
+      model.setupSnapshot.movingBots.some((bot) => bot.chatId === "c-api"),
+    ).toBe(true);
+    expect(model.bots.countLine).toContain("bots");
+  });
+
+  it("shows source check failure as a Local Git warning", () => {
+    const inputs: MoveInputs = {
+      ...INPUTS,
+      sources: INPUTS.sources.map((source) =>
+        source.state === "ok"
+          ? {
+              ...source,
+              facts: {
+                ...source.facts,
+                folders: source.facts.folders.map((folder) => ({
+                  ...folder,
+                  uncommittedFiles: 0,
+                  unpushedCommits: 0,
+                  checkFailed: true,
+                })),
+              },
+            }
+          : source,
+      ),
+    };
+    expect(
+      buildMoveOverview(inputs, INITIAL_MOVE_CHOICES).localGit?.subLine,
+    ).toContain("Couldn’t check local Git on checkout-api");
+  });
+
+  it("capitalizes loss copy and reports plural access losses", () => {
+    const preview = INPUTS.preview;
+    if (preview === null) throw new Error("expected preview");
+    const model = buildMoveOverview(
+      {
+        ...INPUTS,
+        preview: {
+          ...preview,
+          losesAccess: [{ kind: "unknown" }, { kind: "link" }],
+        },
+      },
+      INITIAL_MOVE_CHOICES,
+    );
+    expect(model.access.lossLine).toBe(
+      "Others lose access; share link stops working.",
+    );
+    const invited = buildMoveOverview(
+      {
+        ...INPUTS,
+        preview: {
+          ...preview,
+          losesAccess: [
+            { kind: "person", userId: "one" },
+            { kind: "person", userId: "two" },
+          ],
+        },
+        names: new Map(),
+      },
+      INITIAL_MOVE_CHOICES,
+    );
+    expect(invited.access.lossLine).toBe("2 people you invited lose access.");
+  });
+
+  it("sorts awake and online target computers before suspended and offline targets", () => {
+    const model = buildMoveOverview(
+      {
+        ...INPUTS,
+        targets: [
+          {
+            hostId: "off",
+            label: "Offline",
+            sandbox: false,
+            providerIds: null,
+            off: true,
+            sandboxState: null,
+          },
+          {
+            hostId: "suspended",
+            label: "Suspended",
+            sandbox: true,
+            providerIds: null,
+            off: false,
+            sandboxState: "suspended",
+          },
+          {
+            hostId: "awake",
+            label: "Awake",
+            sandbox: true,
+            providerIds: null,
+            off: false,
+            sandboxState: "awake",
+          },
+          {
+            hostId: "online",
+            label: "Online",
+            sandbox: false,
+            providerIds: null,
+            off: false,
+            sandboxState: null,
+          },
+        ],
+      },
+      INITIAL_MOVE_CHOICES,
+    );
+    expect(model.targetOptions.map((target) => target.hostId)).toEqual([
+      "awake",
+      "online",
+      "off",
+      "suspended",
+    ]);
+  });
+
+  it("keeps partial Git facts and warns when source facts are truncated or errored", () => {
+    const source = INPUTS.sources[0];
+    if (source.state !== "ok") throw new Error("expected laptop source");
+    const model = buildMoveOverview(
+      {
+        ...INPUTS,
+        sources: [
+          { ...source, facts: { ...source.facts, truncated: true } },
+          { hostId: MINI, label: "Mac mini", state: "error" },
+        ],
+      },
+      INITIAL_MOVE_CHOICES,
+    );
+    expect(model.localGit?.dirtyWorkspaces[0]?.detailLine).toBe(
+      "4 uncommitted files, 3 unpushed commits",
+    );
+    expect(model.localGit?.subLine).toContain(
+      "Some local details on MacBook Pro couldn’t be checked.",
+    );
+    expect(model.localGit?.subLine).toContain("Couldn’t check Mac mini.");
+  });
+
+  it("keeps source facts keyed to the authoritative host/chat pair", () => {
+    const authoritative = INPUTS.sources[0];
+    if (authoritative.state !== "ok") throw new Error("expected laptop source");
+    const stale: MoveInputs["sources"][number] = {
+      hostId: "other-host",
+      label: "Other host",
+      state: "ok",
+      facts: {
+        truncated: false,
+        chats: [
+          {
+            chatId: "c-api",
+            folderPaths: ["/wrong"],
+            requestedSecrets: ["WRONG_KEY"],
+            mcpServers: [],
+          },
+        ],
+        folders: [
+          {
+            folderPath: "/wrong",
+            workspacePath: "/wrong",
+            unpushedCommits: 80,
+            uncommittedFiles: 5,
+            checkFailed: false,
+          },
+        ],
+      },
+    };
+    const model = buildMoveOverview(
+      { ...INPUTS, sources: [authoritative, stale] },
+      INITIAL_MOVE_CHOICES,
+    );
+    expect(model.localGit?.dirtyWorkspaces).toHaveLength(1);
+    expect(model.localGit?.dirtyWorkspaces[0]?.detailLine).toContain(
+      "4 uncommitted files",
+    );
+    expect(
+      model.setup.secrets.some((secret) => secret.key === "WRONG_KEY"),
+    ).toBe(false);
+  });
+
+  it.each([
+    { reach: false, status: "check-on-host" },
+    { reach: true, status: "missing" },
+  ])(
+    "checks a computer against the destination's secrets only once they reach it ($reach)",
+    ({ reach, status }) => {
+      const model = buildMoveOverview(
+        { ...INPUTS, secretsReachComputers: reach },
+        INITIAL_MOVE_CHOICES,
+      );
+      expect(model.setup.secrets.map((row) => [row.key, row.status])).toEqual([
+        ["STRIPE_KEY", status],
+      ]);
+    },
+  );
+
+  it("separates shell and turn stop copy and keeps failed checks with capped dirty counts", () => {
+    const source = INPUTS.sources[0];
+    if (source.state !== "ok") throw new Error("expected laptop source");
+    const model = buildMoveOverview(
+      {
+        ...INPUTS,
+        chats: [
+          ...INPUTS.chats,
+          {
+            chatId: "c-shell",
+            title: "Shell",
+            hostId: LAPTOP,
+            ownerUserId: "user-me",
+            isPrivate: false,
+            providerId: null,
+            parentChatId: null,
+            chatKind: "agent",
+            appearance: null,
+            publishedAt: null,
+          },
+        ],
+        sources: [
+          {
+            ...source,
+            facts: {
+              ...source.facts,
+              folders: source.facts.folders.map((folder) => ({
+                ...folder,
+                unpushedCommits: 125,
+                checkFailed: true,
+              })),
+            },
+          },
+        ],
+        activeTurnChatIds: new Set(["c-api"]),
+        runningShellChatIds: new Set(["c-shell"]),
+      },
+      INITIAL_MOVE_CHOICES,
+    );
+    expect(model.bots.freezeStopNote).toBe(
+      "Running shells stop when the move starts. Active turns must finish or be stopped.",
+    );
+    expect(model.localGit?.dirtyWorkspaces[0]?.detailLine).toContain(
+      "100+ unpushed commits",
+    );
+    expect(model.localGit?.subLine).toContain(
+      "Couldn’t check checkout-api and latency-notes.",
+    );
+  });
+
+  it("reports admin-only governance for a move to the team", () => {
+    const model = buildMoveOverview(
+      {
+        ...INPUTS,
+        teamName: "Acme Platform",
+      },
+      INITIAL_MOVE_CHOICES,
+    );
+    expect(model.access.governanceLine).toBe(
+      "Only an admin in Acme Platform can move it out.",
+    );
+  });
+});

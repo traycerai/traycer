@@ -1,4 +1,4 @@
-import { CornerUpLeft, File } from "lucide-react";
+import { CornerUpLeft, File, UserRound, UsersRound } from "lucide-react";
 import type { ReactElement } from "react";
 import { isSubsequence } from "@traycer/protocol/utils/text/fuzzy";
 import type {
@@ -81,6 +81,7 @@ export type MentionProviderId =
   | "pull-requests"
   | "issues"
   | "epic"
+  | "members"
   | "bots"
   | "threads"
   | "workers"
@@ -109,6 +110,11 @@ export type MentionMenuAction =
       readonly clearQuery?: boolean;
     }
   | { readonly kind: "back" }
+  | {
+      readonly kind: "mention-user";
+      readonly userId: string;
+      readonly label: string;
+    }
   | { readonly kind: "complete"; readonly mention: MentionAttachment }
   /**
    * A tab on another host: attach snapshot context (text line + screenshot)
@@ -282,11 +288,23 @@ export interface ComposerMentionProviderContext {
   readonly workspaceEntries: ReadonlyArray<WorkspaceEntry>;
   readonly epicEntries: ReadonlyArray<EpicMentionEntry>;
   readonly currentEpicId: string | null;
+  readonly teamMembers: ReadonlyArray<{
+    readonly userId: string | null;
+    readonly displayName: string;
+    readonly handle: string;
+    readonly email: string;
+  }>;
   /**
    * The open Task's bots as its Bots tab lists them, less the composer's own
    * bot.
    */
   readonly botEntries: ReadonlyArray<EpicChatMentionEntry>;
+  /**
+   * `botEntries` in the person's Bots order, for the Bots page while nothing
+   * is typed in it; `null` while no order is served, where the page lists
+   * `botEntries`. A search, here or from the root, ranks `botEntries`.
+   */
+  readonly botPageEntries: ReadonlyArray<EpicChatMentionEntry> | null;
   /**
    * The open Task's threads as its Bots tab lists them, less the composer's
    * own chat.
@@ -327,6 +345,13 @@ export interface ComposerMentionProviderContext {
    */
   readonly recentPicks: ReadonlyMap<string, number>;
   /**
+   * This task's artifact rows the serving computer's title search matched for
+   * `query`, by row id, at their place in its answer. The root search counts
+   * them as matched and keeps them in that order. Empty where the task reads
+   * its own artifacts, or while the answer is for an earlier query.
+   */
+  readonly titleSearchRanks: ReadonlyMap<string, number>;
+  /**
    * How many hosts the Hosts category would list. Their rows come from the
    * host directory and `useHostMentionEntries` builds them; the registry only
    * needs the count to offer the category in its place in the root list.
@@ -342,6 +367,8 @@ export interface ComposerMentionProviderContext {
 export interface RootSearchRow {
   readonly entry: MentionMenuEntry;
   readonly path: string | null;
+  /** See `RootSearchCandidate.serverRank`. */
+  readonly serverRank: number | null;
 }
 
 /**
@@ -411,9 +438,9 @@ export const ROOT_MENTION_STEP: MentionFlowStep = { kind: "root" };
 export abstract class ComposerMentionProvider {
   abstract readonly id: MentionProviderId;
   /**
-   * The category's place in the root list, lowest first. Bots and Artifacts
-   * lead: they are what a message in a task most often points at, and the
-   * last categories in the list sit below the menu's fold.
+   * The category's place in the root list, lowest first. Bots, team members,
+   * artifacts and tasks lead: they are what a message in a task most often
+   * points at, and the last categories in the list sit below the menu's fold.
    */
   abstract readonly rootOrder: number;
   protected abstract readonly label: string;
@@ -441,6 +468,7 @@ export abstract class ComposerMentionProvider {
     return this.rootSearchEntries(context).map((entry) => ({
       entry,
       path: null,
+      serverRank: null,
     }));
   }
 
@@ -814,7 +842,7 @@ class GitMentionProvider extends ComposerMentionProvider {
 
 class EpicMentionProvider extends ComposerMentionProvider {
   readonly id = "epic" as const;
-  readonly rootOrder = 40;
+  readonly rootOrder = 3;
   protected readonly label = "Task";
   protected readonly description = "Accessible tasks";
 
@@ -866,11 +894,79 @@ class EpicMentionProvider extends ComposerMentionProvider {
   }
 }
 
+class TeamMemberMentionProvider extends ComposerMentionProvider {
+  readonly id = "members" as const;
+  readonly rootOrder = 1;
+  protected readonly label = "Team members";
+  protected readonly description = "People on this team";
+
+  rootEntry(context: ComposerMentionProviderContext): MentionMenuEntry | null {
+    if (
+      context.currentEpicId === null ||
+      !context.teamMembers.some((member) => member.userId !== null)
+    )
+      return null;
+    return providerEntry({
+      id: "provider:members",
+      label: this.label,
+      description: this.description,
+      icon: <UsersRound className={MENU_ICON_CLASS} />,
+      step: this.providerStep("root", null),
+    });
+  }
+
+  rootSearchEntries(
+    context: ComposerMentionProviderContext,
+  ): ReadonlyArray<MentionMenuEntry> {
+    if (context.currentEpicId === null) return [];
+    const query = context.query.trim().toLowerCase();
+    const seen = new Set<string>();
+    return context.teamMembers
+      .flatMap<MentionMenuEntry>((member) => {
+        const { userId, displayName, handle, email } = member;
+        if (userId === null || seen.has(userId)) return [];
+        if (
+          ![displayName, handle, email].some((value) =>
+            value.toLowerCase().includes(query),
+          )
+        )
+          return [];
+        seen.add(userId);
+        return [
+          {
+            id: `user:${userId}`,
+            labelPrefix: null,
+            label: displayName,
+            detail: handle || email,
+            description: handle ? email : "",
+            searchText: null,
+            disabledReason: null,
+            icon: <UserRound className={MENU_ICON_CLASS} />,
+            action: { kind: "mention-user", userId, label: displayName },
+            updatedAt: null,
+            archived: false,
+            dormant: false,
+            preview: null,
+          },
+        ];
+      })
+      .slice(0, context.limit);
+  }
+
+  stepEntries(
+    _step: MentionFlowStep,
+    context: ComposerMentionProviderContext,
+  ): ReadonlyArray<MentionMenuEntry> {
+    return [backEntry("Mentions"), ...this.rootSearchEntries(context)];
+  }
+}
+
 /**
  * The **Bots** category: the open Task's bots, named and ordered as its Bots
- * tab lists them, the composer's own bot left out. A bot is a chat of the
- * Task, so a row inserts the same chat mention a Workers row does. No
- * category while there is no bot to offer.
+ * tab lists them, the composer's own chat left out; the page with nothing
+ * typed in it follows the person's Bots order. A bot is a chat of the Task,
+ * so a row inserts the same chat mention a Workers row does. No category
+ * while there is no bot to offer.
  */
 class TaskBotMentionProvider extends ComposerMentionProvider {
   readonly id = "bots" as const;
@@ -900,9 +996,15 @@ class TaskBotMentionProvider extends ComposerMentionProvider {
     _step: MentionFlowStep,
     context: ComposerMentionProviderContext,
   ): ReadonlyArray<MentionMenuEntry> {
+    const unfiltered = context.query.trim().length === 0;
     return [
       backEntry("Mentions"),
-      ...listedSuggestionEntries(context.botEntries, context),
+      ...listedSuggestionEntries(
+        unfiltered && context.botPageEntries !== null
+          ? context.botPageEntries
+          : context.botEntries,
+        context,
+      ),
     ];
   }
 
@@ -1133,6 +1235,16 @@ class ArtifactMentionProvider extends ComposerMentionProvider {
     );
   }
 
+  rootSearchRows(
+    context: ComposerMentionProviderContext,
+  ): ReadonlyArray<RootSearchRow> {
+    return this.rootSearchEntries(context).map((entry) => ({
+      entry,
+      path: null,
+      serverRank: context.titleSearchRanks.get(entry.id) ?? null,
+    }));
+  }
+
   rootEpicRequests(
     context: ComposerMentionProviderContext,
   ): ReadonlyArray<MentionEpicRequest> {
@@ -1212,8 +1324,7 @@ class GithubMentionProvider extends ComposerMentionProvider {
     this.section = section;
     const isPullRequests = section === "pull-requests";
     this.id = isPullRequests ? "pull-requests" : "issues";
-    // After Git's 30 (repo-flavoured context belongs beside it), before the
-    // Task category at 40.
+    // After Git's 30: repo-flavoured context belongs beside it.
     this.rootOrder = isPullRequests ? 32 : 34;
     this.label = isPullRequests ? "Pull requests" : "Issues";
     this.description = isPullRequests
@@ -1449,6 +1560,7 @@ class MentionProviderRegistry {
             providerId: provider.id,
             path: row.path,
             pickedAt: context.recentPicks.get(row.entry.id) ?? null,
+            serverRank: row.serverRank,
           })),
         ),
         // Sources match on the raw query - only the ranking string rewrites.
@@ -1546,6 +1658,7 @@ export const mentionProviderRegistry = new MentionProviderRegistry([
   new GithubMentionProvider("issues"),
   new EpicMentionProvider(),
   new TaskBotMentionProvider(),
+  new TeamMemberMentionProvider(),
   new TaskThreadMentionProvider(),
   new WorkerMentionProvider(),
   new BrowserTabMentionProvider(),
@@ -1618,6 +1731,7 @@ function pathSearchRows(
       ? suggestionEntry(entry).map((menuEntry) => ({
           entry: menuEntry,
           path: entry.relPath,
+          serverRank: null,
         }))
       : [],
   );

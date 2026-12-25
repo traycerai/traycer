@@ -11,8 +11,8 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { basename, dirname, join } from "node:path";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   BootstrapRecordError,
   STARTUP_GATE_EVIDENCE_FILE,
@@ -48,6 +48,32 @@ import {
   ensurePrivateBootstrapDir,
   type WindowsDataRootCommands,
 } from "../data-root-target";
+
+/** Every path the code under test passes to `node:fs` while recording. */
+const touched = vi.hoisted(() => {
+  // The shared worker may already have loaded the gate with the real
+  // `node:fs`, and nothing would be recorded.
+  vi.resetModules();
+  return { paths: null as Set<string> | null };
+});
+
+vi.mock("node:fs", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs")>();
+  const recorded = Object.fromEntries(
+    Object.entries(actual).map(([name, value]) => [
+      name,
+      typeof value === "function" && /^[a-z]/.test(name)
+        ? Object.assign((...args: unknown[]): unknown => {
+            // A descriptor's file was recorded when it was opened.
+            if (typeof args[0] !== "number")
+              touched.paths?.add(String(args[0]));
+            return Reflect.apply(value, actual, args);
+          }, value)
+        : value,
+    ]),
+  );
+  return { ...recorded, default: recorded };
+});
 
 class FakeHeld implements HeldBootstrapSerialization {
   held = true;
@@ -1054,20 +1080,9 @@ describe("location transitions", () => {
 });
 
 describe("evaluateStartupGate", () => {
-  function gate(
-    f: Fixture,
-    processResolution: DataRootResolution | null,
-  ): StartupGateDecision {
-    return evaluateStartupGate({
-      homeDir: f.homeDir,
-      platform: "posix",
-      processResolution,
-    });
-  }
-
   it("opens on a machine with no bootstrap folder and creates nothing", () => {
     const f = makeFixture();
-    expect(gate(f, null)).toEqual({ kind: "open", generation: null });
+    expect(gateOf(f, null)).toEqual({ kind: "open", generation: null });
     expect(existsSync(f.bootstrapDir)).toBe(false);
     expect(readdirSync(f.homeDir).sort()).toEqual(["data-a", "data-b"]);
   });
@@ -1087,7 +1102,7 @@ describe("evaluateStartupGate", () => {
       const held = new FakeHeld();
       const planned = await startMigration(f, held, null, 1);
       const journal = await driveTo(f, held, planned, phase);
-      expect(gate(f, null), phase).toMatchObject({
+      expect(gateOf(f, null), phase).toMatchObject({
         kind: "blocked",
         code: "migration-in-progress",
         migrationId: journal.id,
@@ -1098,7 +1113,7 @@ describe("evaluateStartupGate", () => {
     const planned = await startMigration(f, held, null, 1);
     const copying = await driveWithoutSwitch(f, held, planned, "copying");
     await advance(f, held, copying, "rollback-requested");
-    expect(gate(f, null)).toMatchObject({
+    expect(gateOf(f, null)).toMatchObject({
       kind: "blocked",
       code: "migration-in-progress",
     });
@@ -1107,7 +1122,7 @@ describe("evaluateStartupGate", () => {
   it("opens while the migration is only planned", async () => {
     const f = bootstrapFixture();
     await startMigration(f, new FakeHeld(), null, 1);
-    expect(gate(f, null)).toEqual({ kind: "open", generation: null });
+    expect(gateOf(f, null)).toEqual({ kind: "open", generation: null });
   });
 
   it("opens with the generation once activated, cleaning or complete", async () => {
@@ -1115,11 +1130,11 @@ describe("evaluateStartupGate", () => {
     const held = new FakeHeld();
     const planned = await startMigration(f, held, null, 1);
     let journal = await driveTo(f, held, planned, "activated");
-    expect(gate(f, null)).toEqual({ kind: "open", generation: 1 });
+    expect(gateOf(f, null)).toEqual({ kind: "open", generation: 1 });
     journal = await advance(f, held, journal, "cleaning");
-    expect(gate(f, null)).toEqual({ kind: "open", generation: 1 });
+    expect(gateOf(f, null)).toEqual({ kind: "open", generation: 1 });
     await advance(f, held, journal, "complete");
-    expect(gate(f, null)).toEqual({ kind: "open", generation: 1 });
+    expect(gateOf(f, null)).toEqual({ kind: "open", generation: 1 });
   });
 
   it("reports journal-mismatch when the location and an activated journal disagree", async () => {
@@ -1132,7 +1147,7 @@ describe("evaluateStartupGate", () => {
     const record = migrationLocationOf(read.record);
     // Wrong generation.
     writeLocationFile(f, { ...record, generation: 7 });
-    expect(gate(f, null)).toMatchObject({
+    expect(gateOf(f, null)).toMatchObject({
       kind: "blocked",
       code: "journal-mismatch",
     });
@@ -1140,25 +1155,25 @@ describe("evaluateStartupGate", () => {
     const other = join(f.homeDir, "data-c");
     mkdirSync(other);
     writeLocationFile(f, { ...record, root: other });
-    expect(gate(f, null)).toMatchObject({
+    expect(gateOf(f, null)).toMatchObject({
       kind: "blocked",
       code: "journal-mismatch",
     });
     // Location no longer names the migration.
     writeLocationFile(f, { ...record, migrationId: null });
-    expect(gate(f, null)).toMatchObject({
+    expect(gateOf(f, null)).toMatchObject({
       kind: "blocked",
       code: "journal-mismatch",
     });
     // Location removed altogether.
     rmSync(join(f.bootstrapDir, LOCATION_FILE));
-    expect(gate(f, null)).toMatchObject({
+    expect(gateOf(f, null)).toMatchObject({
       kind: "blocked",
       code: "journal-mismatch",
     });
     // Restored: open again.
     writeLocationFile(f, record);
-    expect(gate(f, null)).toEqual({ kind: "open", generation: 1 });
+    expect(gateOf(f, null)).toEqual({ kind: "open", generation: 1 });
   });
 
   it("opens a rolled-back journal only while the previous location is selected", async () => {
@@ -1174,14 +1189,14 @@ describe("evaluateStartupGate", () => {
       "rollback-requested",
     );
     await advance(defaults, held, requested, "rolled-back");
-    expect(gate(defaults, null)).toEqual({ kind: "open", generation: null });
+    expect(gateOf(defaults, null)).toEqual({ kind: "open", generation: null });
     writeLocationFile(defaults, {
       version: 1,
       generation: 1,
       root: defaults.rootA,
       migrationId: null,
     });
-    expect(gate(defaults, null)).toMatchObject({
+    expect(gateOf(defaults, null)).toMatchObject({
       kind: "blocked",
       code: "journal-mismatch",
     });
@@ -1218,10 +1233,10 @@ describe("evaluateStartupGate", () => {
       journal: requestedConfigured,
     });
     await advance(configured, held, requestedConfigured, "rolled-back");
-    expect(gate(configured, null)).toEqual({ kind: "open", generation: 1 });
+    expect(gateOf(configured, null)).toEqual({ kind: "open", generation: 1 });
     // The destination pointer left in place does not satisfy a rolled-back journal.
     writeLocationFile(configured, migrationLocationOf(requestedConfigured));
-    expect(gate(configured, null)).toMatchObject({
+    expect(gateOf(configured, null)).toMatchObject({
       kind: "blocked",
       code: "journal-mismatch",
     });
@@ -1232,7 +1247,7 @@ describe("evaluateStartupGate", () => {
     const held = new FakeHeld();
     const planned = await startMigration(f, held, null, 1);
     await advance(f, held, planned, "rolled-back");
-    expect(gate(f, null)).toEqual({ kind: "open", generation: null });
+    expect(gateOf(f, null)).toEqual({ kind: "open", generation: null });
   });
 
   it("blocks journal-missing when the location names a migration with no journal", () => {
@@ -1243,7 +1258,7 @@ describe("evaluateStartupGate", () => {
       root: f.rootB,
       migrationId: newMigrationId(),
     });
-    expect(gate(f, null)).toMatchObject({
+    expect(gateOf(f, null)).toMatchObject({
       kind: "blocked",
       code: "journal-missing",
     });
@@ -1257,7 +1272,7 @@ describe("evaluateStartupGate", () => {
       revision: 1,
       activeMigrationId: id,
     });
-    expect(gate(f, null)).toMatchObject({
+    expect(gateOf(f, null)).toMatchObject({
       kind: "blocked",
       code: "journal-missing",
       migrationId: id,
@@ -1270,7 +1285,7 @@ describe("evaluateStartupGate", () => {
     const planned = await startMigration(f, held, null, 1);
     await advance(f, held, planned, "quiescing");
     writeFileSync(journalPath(f, planned), "{");
-    expect(gate(f, null)).toMatchObject({
+    expect(gateOf(f, null)).toMatchObject({
       kind: "blocked",
       code: "journal-damaged",
       migrationId: planned.id,
@@ -1280,14 +1295,14 @@ describe("evaluateStartupGate", () => {
   it("blocks selector-damaged and location-unreadable", async () => {
     const selector = bootstrapFixture();
     writeFileSync(join(selector.bootstrapDir, "migration.json"), "{");
-    expect(gate(selector, null)).toMatchObject({
+    expect(gateOf(selector, null)).toMatchObject({
       kind: "blocked",
       code: "selector-damaged",
     });
 
     const location = bootstrapFixture();
     writeFileSync(join(location.bootstrapDir, LOCATION_FILE), "{");
-    expect(gate(location, null)).toMatchObject({
+    expect(gateOf(location, null)).toMatchObject({
       kind: "blocked",
       code: "location-unreadable",
     });
@@ -1297,19 +1312,19 @@ describe("evaluateStartupGate", () => {
     const f = bootstrapFixture();
     const held = new FakeHeld();
     const atStart = resolveDataRoot(f.homeDir, "posix");
-    expect(gate(f, atStart)).toEqual({ kind: "open", generation: null });
+    expect(gateOf(f, atStart)).toEqual({ kind: "open", generation: null });
     await initializeLocationRecord({
       bootstrapDir: f.bootstrapDir,
       held,
       platform: "posix",
       root: f.rootA,
     });
-    expect(gate(f, atStart)).toMatchObject({
+    expect(gateOf(f, atStart)).toMatchObject({
       kind: "blocked",
       code: "location-changed",
     });
     const now = resolveDataRoot(f.homeDir, "posix");
-    expect(gate(f, now)).toEqual({ kind: "open", generation: 1 });
+    expect(gateOf(f, now)).toEqual({ kind: "open", generation: 1 });
   });
 });
 
@@ -1400,7 +1415,7 @@ describe("fixup regressions", () => {
       ).toBe("transition-refused");
       // Refusal left the damaged bytes alone and the gate closed.
       expect(readFileSync(journalPath(f, planned), "utf8")).toBe("{");
-      expect(gateOf(f)).toMatchObject({
+      expect(gateOf(f, null)).toMatchObject({
         kind: "blocked",
         code: "journal-damaged",
         migrationId: planned.id,
@@ -1589,13 +1604,7 @@ describe("fixup regressions", () => {
         // Still valid once the journal is rolled back; the gate opens at the old generation.
         await advance(f, held, requested, "rolled-back");
         expect(readLocationRecordSync(f.bootstrapDir).kind).toBe("valid");
-        expect(
-          evaluateStartupGate({
-            homeDir: f.homeDir,
-            platform: "posix",
-            processResolution: null,
-          }),
-        ).toEqual({
+        expect(gateOf(f, null)).toEqual({
           kind: "open",
           generation: 1,
         });
@@ -1824,11 +1833,37 @@ describe("activation evidence beyond adjacency", () => {
       kind: "valid",
       record: { phase: "activated", activationRevision: activated.revision },
     });
-    expect(gateOf(f)).toEqual({ kind: "open", generation: 1 });
+    expect(gateOf(f, null)).toEqual({ kind: "open", generation: 1 });
   });
 });
 
 describe("captureStartupGateEvidence", () => {
+  it("covers everything the gate reads, on a configured folder with a finished migration", async () => {
+    const f = bootstrapFixture();
+    const held = new FakeHeld();
+    const previous = await initializeLocationRecord({
+      bootstrapDir: f.bootstrapDir,
+      held,
+      platform: "posix",
+      root: f.rootA,
+    });
+    const planned = await startMigration(f, held, previous, 2);
+    await driveTo(f, held, planned, "activated");
+    gateReads.clear();
+
+    expect(gateOf(f, null)).toMatchObject({ kind: "open" });
+
+    expect([...gateReads].sort()).toEqual([
+      "bootstrap folder",
+      "data folder",
+      "location.json",
+      "migration-<id>.json",
+      "migration-<id>.prev.json",
+      "migration.json",
+      "migration.prev.json",
+    ]);
+  });
+
   it("lists exactly the location and migration records' bytes when the gate is open", async () => {
     const f = bootstrapFixture();
     const held = new FakeHeld();
@@ -1842,6 +1877,17 @@ describe("captureStartupGateEvidence", () => {
     // A second revision leaves a migration-<id>.prev.json beside it; the
     // terminal phase keeps the gate open.
     await advance(f, held, planned, "rolled-back");
+    expect(existsSync(journalPrevPath(f, planned))).toBe(true);
+    // The gate reads a previous revision of the selector too, but not of the
+    // location.
+    writeFileSync(
+      join(f.bootstrapDir, "migration.prev.json"),
+      readFileSync(join(f.bootstrapDir, "migration.json")),
+    );
+    writeFileSync(
+      join(f.bootstrapDir, "location.prev.json"),
+      readFileSync(join(f.bootstrapDir, LOCATION_FILE)),
+    );
     // Entries the evidence must not carry.
     writeFileSync(join(f.bootstrapDir, `admission-${randomUUID()}.json`), "{}");
     writeFileSync(join(f.bootstrapDir, "admission.lock"), "{}");
@@ -1849,7 +1895,6 @@ describe("captureStartupGateEvidence", () => {
       join(f.bootstrapDir, `migration.json.${randomUUID()}.tmp`),
       "{",
     );
-    expect(existsSync(journalPrevPath(f, planned))).toBe(true);
 
     const evidence = captureStartupGateEvidence({
       homeDir: f.homeDir,
@@ -1860,21 +1905,19 @@ describe("captureStartupGateEvidence", () => {
       throw new Error("the gate is open, evidence expected");
     expect(evidence.bootstrapDir).toBe(f.bootstrapDir);
     expect(evidence.namePattern).toBe(STARTUP_GATE_EVIDENCE_FILE.source);
+    expect(evidence.dataRoot).toBe(f.rootA);
     const expectedNames = [
       LOCATION_FILE,
       `migration-${planned.id}.json`,
+      `migration-${planned.id}.prev.json`,
       "migration.json",
+      "migration.prev.json",
     ].sort();
     expect(evidence.files.map((file) => file.name)).toEqual(expectedNames);
     for (const file of evidence.files) {
       expect(file.content).toBe(
         readFileSync(join(f.bootstrapDir, file.name), "utf8"),
       );
-    }
-    for (const file of evidence.files) {
-      expect(file.name).not.toContain(".prev");
-      expect(file.name).not.toContain(".tmp");
-      expect(file.name.startsWith("admission")).toBe(false);
     }
   });
 
@@ -1888,6 +1931,7 @@ describe("captureStartupGateEvidence", () => {
     expect(evidence).toEqual({
       bootstrapDir: f.bootstrapDir,
       namePattern: STARTUP_GATE_EVIDENCE_FILE.source,
+      dataRoot: null,
       files: [],
     });
     expect(existsSync(f.bootstrapDir)).toBe(false);
@@ -1955,10 +1999,52 @@ describe("captureStartupGateEvidence", () => {
   });
 });
 
-function gateOf(fixture: Fixture): StartupGateDecision {
-  return evaluateStartupGate({
-    homeDir: fixture.homeDir,
-    platform: "posix",
-    processResolution: null,
-  });
+/** What kind of evidence covers a path, or null when none does. */
+function evidenceKindOf(fixture: Fixture, path: string): string | null {
+  if (path === fixture.bootstrapDir) return "bootstrap folder";
+  const dataFolders = ["data-a", "data-b", "data-c"].map((name) =>
+    join(fixture.homeDir, name),
+  );
+  if (dataFolders.includes(path)) return "data folder";
+  const name = basename(path);
+  if (
+    dirname(path) !== fixture.bootstrapDir ||
+    !STARTUP_GATE_EVIDENCE_FILE.test(name)
+  ) {
+    return null;
+  }
+  return name.replace(/-m-[a-z0-9-]+/u, "-<id>");
+}
+
+const gateReads = new Set<string>();
+
+/**
+ * The gate's decision. The host keeps one open gate's evidence for many
+ * launches, so in every state a test builds, the gate may read only what the
+ * evidence covers.
+ */
+function gateOf(
+  fixture: Fixture,
+  processResolution: DataRootResolution | null,
+): StartupGateDecision {
+  const paths = new Set<string>();
+  touched.paths = paths;
+  let decision: StartupGateDecision;
+  try {
+    decision = evaluateStartupGate({
+      homeDir: fixture.homeDir,
+      platform: "posix",
+      processResolution,
+    });
+  } finally {
+    touched.paths = null;
+  }
+  const uncovered: string[] = [];
+  for (const path of paths) {
+    const kind = evidenceKindOf(fixture, path);
+    if (kind === null) uncovered.push(path);
+    else gateReads.add(kind);
+  }
+  expect(uncovered).toEqual([]);
+  return decision;
 }

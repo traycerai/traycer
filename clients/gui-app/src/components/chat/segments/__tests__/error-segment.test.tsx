@@ -10,6 +10,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import { ChatTranscriptProvider } from "@/components/chat/chat-transcript-context";
+import { CourierSkinContext } from "@/components/courier/courier-skin-context";
 import {
   installHostDirectoryRows,
   plainHostEntry,
@@ -110,6 +111,38 @@ describe("<ErrorSegment />", () => {
     expect(screen.getByText("Error")).toBeDefined();
     expect(screen.getByText("Something failed")).toBeDefined();
   });
+
+  it.each([
+    { chat: "a plain chat", courierSkin: false },
+    { chat: "a bot's conversation", courierSkin: true },
+  ])(
+    "names a full disk in words, with no code, in $chat",
+    ({ courierSkin }) => {
+      render(
+        <CourierSkinContext value={courierSkin}>
+          <ErrorSegment
+            hostTimestamp={null}
+            reportTurnId={null}
+            turnId={null}
+            message="Traycer stopped this turn because this device is out of disk space. Free some space, then retry."
+            code="LOCAL_STORAGE_FULL"
+            recoverable={false}
+            findUnitId={null}
+            harnessId={null}
+            failure={null}
+            settledNotice={null}
+            settledNoticeFindUnitId={null}
+          />
+        </CourierSkinContext>,
+      );
+
+      expect(
+        screen.getByText("The computer is out of disk space"),
+      ).toBeDefined();
+      expect(screen.queryByText("LOCAL_STORAGE_FULL")).toBeNull();
+      expect(screen.queryByText("The bot couldn't reply.")).toBeNull();
+    },
+  );
 
   it("does not copy a hostile transcript code into public report context", () => {
     useDesktopDialogStore.setState({ reportIssueAvailable: true });
@@ -296,16 +329,16 @@ describe("<ErrorSegment />", () => {
     );
   });
 
-  // This row is durable transcript, so it mounts on chat-open - BEFORE
-  // `SupportContextRegistryBridge`'s effects publish the chat/harness it
-  // belongs to. Building the draft at render froze the previously-open chat
-  // into the private diagnostics, and (because the harness id is the
-  // fingerprint's `causalProvider`) clustered the report under the wrong
-  // provider too. The draft must be built from the click.
+  // The support registry describes the focused chat, and this row is durable
+  // transcript: in a split it can be drawn while the other pane has the focus.
+  // Building the draft at render would freeze that pane's chat into the
+  // private diagnostics, and (because the harness id is the fingerprint's
+  // `causalProvider`) cluster the report under the wrong provider too. The
+  // draft must be built from the click.
   it("captures support context at report time, not at row mount", () => {
     useDesktopDialogStore.setState({ reportIssueAvailable: true });
-    // What the bridge had published when the row mounted: the chat the user
-    // was looking at a moment ago.
+    // What the registry holds when the row mounts: the chat in the pane that
+    // has the focus.
     setSupportContextSnapshot({
       chatId: knownField("chat-previously-open"),
       harnessId: knownField("codex"),
@@ -329,7 +362,7 @@ describe("<ErrorSegment />", () => {
       </TooltipProvider>,
     );
 
-    // The bridge's effects land after that commit and name this row's chat.
+    // A press focuses this row's pane, and the registry names its chat.
     setSupportContextSnapshot({
       chatId: knownField("chat-this-row-belongs-to"),
       harnessId: knownField("claude"),

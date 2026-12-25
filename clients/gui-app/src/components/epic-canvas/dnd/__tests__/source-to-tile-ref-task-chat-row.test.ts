@@ -3,7 +3,10 @@ import {
   SIDEBAR_NODE_DND_TYPE,
   type EpicCanvasSidebarNodeDragData,
 } from "@/components/epic-canvas/dnd/dnd";
-import { sourceToTileRef } from "@/components/epic-canvas/dnd/root-dnd-commits";
+import {
+  resolveOverlayTileForSource,
+  sourceToTileRef,
+} from "@/components/epic-canvas/dnd/root-dnd-commits";
 import { displayTitle } from "@/lib/display-title";
 import {
   __getOpenEpicRegistryForTests,
@@ -63,6 +66,8 @@ function rowSource(): EpicCanvasSidebarNodeDragData {
     nodeId: CHAT_ID,
     ownerUserId: OWNER_ID,
     chatRow: true,
+    rowKind: "bot",
+    title: null,
     mentionOnly: false,
   };
 }
@@ -222,6 +227,8 @@ describe("sourceToTileRef for task chat rows", () => {
           nodeId: "artifact-1",
           ownerUserId: undefined,
           chatRow: false,
+          rowKind: null,
+          title: null,
         }),
       ),
     ).toMatchObject({
@@ -229,5 +236,17 @@ describe("sourceToTileRef for task chat rows", () => {
       type: "ticket",
       name: "Existing artifact",
     });
+  });
+
+  it("draws a teammate bot as its published chat chip but never opens it", () => {
+    const source = rowSourceWith({
+      rowKind: "teammate-bot",
+      title: "Shared builder",
+    });
+    const chip = resolveOverlayTileForSource(source);
+    expect(chip).not.toBeNull();
+    expect(chip === null ? null : isPublishedChatTileRef(chip)).toBe(true);
+    expect(chip).toMatchObject({ name: "Shared builder" });
+    expect(sourceToTileRef(source)).toBeNull();
   });
 });

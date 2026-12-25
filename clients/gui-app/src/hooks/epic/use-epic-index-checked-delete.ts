@@ -1,0 +1,356 @@
+import { useLayoutEffect, useRef, useSyncExternalStore } from "react";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
+import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import {
+  isTransientHostRpcFailure,
+  mayHaveReachedHost,
+  toHostRpcError,
+  type HostRpcError,
+} from "@traycer-clients/shared/host-transport/host-messenger";
+import {
+  getNegotiatedHostMethods,
+  subscribeNegotiatedManifests,
+} from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import { DEFAULT_TRANSPORT_RETRY_POLICY } from "@traycer-clients/shared/host-transport/retrying-messenger";
+import { guardHostDispatch } from "@traycer/protocol/host-transport/dispatch-lifetime";
+import { isTargetAnswer } from "@traycer/protocol/host-transport/remote/rpc-types";
+import {
+  EPIC_INDEX_DELETE_RECEIPT_RETENTION_MS,
+  type EpicIndexDeleteSubtreeRequest,
+  type EpicIndexDeleteSubtreeResponse,
+} from "@traycer/protocol/host/epic/index-delete";
+import {
+  dispatchHostMutation,
+  type UseHostMutationOptions,
+} from "@/hooks/host/use-host-query";
+import {
+  useWritePress,
+  writePressEnded,
+  writePressTold,
+  type WritePress,
+} from "@/hooks/use-write-press";
+import type { HostRpcRegistry } from "@/lib/host";
+import { hostWriteFailureOutcome } from "@/lib/host/host-write-outcome";
+import { hostQueryKeys } from "@/lib/query-keys";
+import { indexPinOf } from "@/stores/epics/artifact-index/artifact-index-store";
+import { mapWithConcurrency } from "@/lib/map-with-concurrency";
+import type { ArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session";
+import { epicIndexConfirmationOf } from "./use-epic-index-question";
+import type { EpicIndexSummaryAuthority } from "./use-epic-index-selection-summary";
+import { useEpicSessionHostClient } from "./use-epic-session-host-client";
+
+const DELETE_SUBTREE = "epic.index.deleteSubtree";
+const DELETE_ARTIFACT = "epic.deleteArtifact";
+
+type DeleteRoute = "checked" | "legacy";
+
+function deleteRoute(hostId: string): DeleteRoute | null {
+  const methods = getNegotiatedHostMethods(hostId);
+  if (methods === null) return null;
+  return methods.has(DELETE_SUBTREE) ? "checked" : "legacy";
+}
+const PENDING: EpicIndexDeleteSubtreeResponse = { outcome: "pending" };
+
+interface ReceiptStart {
+  readonly wall: number;
+  readonly monotonic: number;
+}
+
+interface CheckedDelete {
+  readonly request: EpicIndexDeleteSubtreeRequest;
+  readonly requester: HostClient<HostRpcRegistry>;
+  readonly isCurrent: () => boolean;
+  firstSend: ReceiptStart | null;
+}
+
+type CheckedTarget = Pick<
+  EpicIndexDeleteSubtreeRequest,
+  "artifactId" | "subtreeToken"
+>;
+
+interface DeleteBatch {
+  readonly route: DeleteRoute;
+  readonly epicId: string;
+  readonly hostId: string;
+  readonly requester: HostClient<HostRpcRegistry>;
+  readonly isCurrent: () => boolean;
+  readonly press: WritePress;
+  readonly targets: readonly {
+    readonly target: CheckedTarget;
+    readonly pinIsCurrent: () => boolean;
+  }[];
+}
+
+export type EpicIndexCheckedDeleteResult =
+  | EpicIndexDeleteSubtreeResponse
+  | { readonly outcome: "deleted" }
+  | { readonly outcome: "refused"; readonly error: HostRpcError };
+
+function canSend(attempt: CheckedDelete): boolean {
+  if (!attempt.isCurrent()) return false;
+  const start = attempt.firstSend;
+  return (
+    start === null ||
+    (Date.now() - start.wall < EPIC_INDEX_DELETE_RECEIPT_RETENTION_MS &&
+      performance.now() - start.monotonic <
+        EPIC_INDEX_DELETE_RECEIPT_RETENTION_MS)
+  );
+}
+
+function startReceiptWindow(attempt: CheckedDelete): void {
+  attempt.firstSend ??= { wall: Date.now(), monotonic: performance.now() };
+}
+
+const dispatchOptions: Omit<
+  UseHostMutationOptions<
+    HostRpcRegistry,
+    typeof DELETE_SUBTREE,
+    unknown,
+    CheckedDelete
+  >,
+  "options" | "followSettingsSave"
+> = {
+  client: (attempt) => attempt.requester,
+  method: DELETE_SUBTREE,
+  mapVariables: ({ request }) => request,
+  dispatchSignalFor: (attempt) =>
+    guardHostDispatch(AbortSignal.any([]), () => {
+      if (!canSend(attempt)) return false;
+      startReceiptWindow(attempt);
+      return true;
+    }),
+};
+
+async function sendCheckedDelete(
+  batch: DeleteBatch,
+  target: CheckedTarget,
+): Promise<EpicIndexCheckedDeleteResult> {
+  if (!batch.isCurrent()) return PENDING;
+  const attempt: CheckedDelete = {
+    request: {
+      epicId: batch.epicId,
+      artifactId: target.artifactId,
+      subtreeToken: target.subtreeToken,
+      actionId: crypto.randomUUID(),
+    },
+    requester: batch.requester,
+    isCurrent: batch.isCurrent,
+    firstSend: null,
+  };
+  let awaitingReceipt = false;
+  while (canSend(attempt)) {
+    try {
+      const response = await dispatchHostMutation(dispatchOptions, attempt, {
+        write: batch.press,
+        settings: null,
+      });
+      if (!attempt.isCurrent()) return PENDING;
+      if (response.outcome !== "pending") return response;
+    } catch (cause: unknown) {
+      if (!canSend(attempt)) return PENDING;
+      const error = toHostRpcError(cause, DELETE_SUBTREE);
+      const unknown =
+        hostWriteFailureOutcome(error, batch.hostId) === "unknown";
+      if (!awaitingReceipt && !unknown) return { outcome: "refused", error };
+      // A lost first reply and a transient failure while asking for a known
+      // receipt both leave the original action open.
+      if (
+        !isTransientHostRpcFailure(error) &&
+        !mayHaveReachedHost(error) &&
+        !(unknown && isTargetAnswer(error))
+      )
+        return PENDING;
+    }
+    awaitingReceipt = true;
+    startReceiptWindow(attempt);
+    await DEFAULT_TRANSPORT_RETRY_POLICY.sleep(
+      DEFAULT_TRANSPORT_RETRY_POLICY.maxDelayMs,
+    );
+  }
+  return PENDING;
+}
+
+interface LegacyDelete {
+  readonly batch: DeleteBatch;
+  readonly artifactId: string;
+  readonly idempotencyKey: string;
+  readonly pinIsCurrent: () => boolean;
+}
+
+const legacyDispatchOptions: Omit<
+  UseHostMutationOptions<
+    HostRpcRegistry,
+    typeof DELETE_ARTIFACT,
+    unknown,
+    LegacyDelete
+  >,
+  "options" | "followSettingsSave"
+> = {
+  client: (attempt) => attempt.batch.requester,
+  method: DELETE_ARTIFACT,
+  mapVariables: ({ batch, artifactId }) => ({
+    epicId: batch.epicId,
+    artifactId,
+  }),
+  idempotencyKey: (attempt) => attempt.idempotencyKey,
+  dispatchSignalFor: ({ batch, pinIsCurrent }) =>
+    guardHostDispatch(
+      AbortSignal.any([]),
+      () => batch.isCurrent() && pinIsCurrent(),
+    ),
+};
+
+async function sendLegacyDelete(
+  batch: DeleteBatch,
+  artifactId: string,
+  pinIsCurrent: () => boolean,
+): Promise<EpicIndexCheckedDeleteResult> {
+  if (!batch.isCurrent()) return PENDING;
+  if (!pinIsCurrent()) return { outcome: "changed" };
+  try {
+    const response = await dispatchHostMutation(
+      legacyDispatchOptions,
+      { batch, artifactId, pinIsCurrent, idempotencyKey: crypto.randomUUID() },
+      { write: batch.press, settings: null },
+    );
+    if (!batch.isCurrent()) return PENDING;
+    return response.deleted ? { outcome: "deleted" } : { outcome: "notLive" };
+  } catch (cause: unknown) {
+    if (!batch.isCurrent()) return PENDING;
+    const error = toHostRpcError(cause, DELETE_ARTIFACT);
+    const outcome = hostWriteFailureOutcome(error, batch.hostId);
+    if (outcome === "unknown") return PENDING;
+    if (!pinIsCurrent() && outcome === "not-sent")
+      return { outcome: "changed" };
+    return { outcome: "refused", error };
+  }
+}
+
+/** A summary supplies a root ID. A held pin can also withdraw that evidence. */
+function legacyPinGuard(
+  session: ArtifactIndexSession,
+  artifactId: string,
+): () => boolean {
+  const read = () => indexPinOf(session.store.getState(), artifactId);
+  const pin = read();
+  return () => {
+    const current = read();
+    if (current === null) return pin === null;
+    if (
+      !session.pinAnswerConfirmed(artifactId) ||
+      current.answer?.state !== "live"
+    )
+      return false;
+    if (pin === null) return true;
+    const original = pin.answer;
+    if (original?.state !== "live") return false;
+    const left = original.row.artifact;
+    const right = current.answer.row.artifact;
+    return (
+      left.createdAt === right.createdAt &&
+      left.kind === right.kind &&
+      left.parentId === right.parentId
+    );
+  };
+}
+
+/**
+ * One press supplies the account and backend for every root and every receipt
+ * ask, including roots that are still waiting for a dispatch slot.
+ */
+export function useEpicIndexCheckedDelete(session: ArtifactIndexSession) {
+  const client = useEpicSessionHostClient();
+  const takePress = useWritePress();
+  const negotiatedRoute = useSyncExternalStore(
+    subscribeNegotiatedManifests,
+    () => {
+      const hostId = client?.getActiveHostId() ?? null;
+      return hostId === null ? null : deleteRoute(hostId);
+    },
+  );
+  const queryClient = useQueryClient();
+  const binding = useRef<{
+    session: ArtifactIndexSession;
+    client: typeof client;
+  } | null>(null);
+  useLayoutEffect(() => {
+    binding.current = { session, client };
+    return () => {
+      binding.current = null;
+    };
+  }, [session, client]);
+  const isCurrent = (authority: EpicIndexSummaryAuthority): boolean =>
+    binding.current?.session === session &&
+    binding.current.client === client &&
+    client?.getActiveHostId() === authority.hostId &&
+    epicIndexConfirmationOf(session) === authority.confirmation;
+  const mutation = useMutation({
+    mutationFn: (batch: DeleteBatch) =>
+      mapWithConcurrency(batch.targets, 3, ({ target, pinIsCurrent }) =>
+        batch.route === "checked"
+          ? sendCheckedDelete(batch, target)
+          : sendLegacyDelete(batch, target.artifactId, pinIsCurrent),
+      ),
+    onSuccess: (results, batch) => {
+      if (
+        batch.route === "legacy" &&
+        results.some((result) => result.outcome === "deleted")
+      ) {
+        void queryClient.invalidateQueries({
+          queryKey: hostQueryKeys.methodScope(
+            batch.hostId,
+            "epic.deletedArtifacts.list",
+          ),
+        });
+      }
+    },
+    retry: false,
+  });
+  const deleteSubtrees = (
+    authority: EpicIndexSummaryAuthority,
+    targets: readonly CheckedTarget[],
+    legacySelectionIsCurrent: () => boolean,
+  ): {
+    readonly results: Promise<EpicIndexCheckedDeleteResult[]>;
+    readonly isCurrent: () => boolean;
+    readonly mayReport: () => boolean;
+  } | null => {
+    if (client === null || !isCurrent(authority)) return null;
+    const route = deleteRoute(authority.hostId);
+    if (route === null) return null;
+    // The checked write validates the confirmed snapshot's subtree tokens.
+    // The legacy write needs the original selection to remain current.
+    const selectionAllowsDispatch = () =>
+      route === "checked" || legacySelectionIsCurrent();
+    if (!selectionAllowsDispatch()) return null;
+    const press = takePress();
+    const current = () =>
+      !writePressEnded(press) &&
+      isCurrent(authority) &&
+      selectionAllowsDispatch() &&
+      deleteRoute(authority.hostId) === route;
+    return {
+      isCurrent: current,
+      mayReport: () => writePressTold(press),
+      results: mutation.mutateAsync({
+        route,
+        epicId: session.epicId,
+        hostId: authority.hostId,
+        requester: client.createRequesterForHostId(authority.hostId),
+        isCurrent: current,
+        press,
+        targets: targets.map((target) => ({
+          target,
+          pinIsCurrent: legacyPinGuard(session, target.artifactId),
+        })),
+      }),
+    };
+  };
+
+  return {
+    deleteSubtrees,
+    canDelete: negotiatedRoute !== null,
+    requiresCurrentSelection: negotiatedRoute === "legacy",
+    isPending: mutation.isPending,
+  };
+}

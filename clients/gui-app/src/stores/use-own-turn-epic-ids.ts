@@ -63,11 +63,11 @@ function ownedWarmTiers(
   userId: string,
   epicState: OpenEpicState | null,
   warm: readonly ChatSessionStoreHandle[],
-  liveIds: ReadonlySet<string> | null,
+  liveIds: readonly string[] | null,
 ): { turn: boolean; background: ReadonlySet<string> } {
   const background = new Set<string>();
   for (const handle of warm) {
-    if (liveIds !== null && !liveIds.has(handle.chatId)) continue;
+    if (liveIds !== null && !liveIds.includes(handle.chatId)) continue;
     const state = handle.store.getState();
     const activity = chatSessionActivity(state);
     // The shell tier can arrive before chat access hydrates. It still
@@ -87,11 +87,11 @@ function hasOwnedTurn(
   warm: readonly ChatSessionStoreHandle[],
 ): boolean {
   const epicState = EPIC_REGISTRY.peek(epicId)?.store.getState() ?? null;
-  const liveIds = epicState === null ? null : new Set(epicState.chats.allIds);
+  const liveIds = epicState?.chats.allIds ?? null;
   const warmTiers = ownedWarmTiers(userId, epicState, warm, liveIds);
   if (warmTiers.turn) return true;
   for (const agentId of getEpicAgentActivity(epicId).turn) {
-    if (liveIds !== null && !liveIds.has(agentId)) continue;
+    if (liveIds !== null && !liveIds.includes(agentId)) continue;
     if (warmTiers.background.has(agentId)) continue;
     if (knownOwnerOfAgent(agentId, userId, epicState, warm) === userId)
       return true;

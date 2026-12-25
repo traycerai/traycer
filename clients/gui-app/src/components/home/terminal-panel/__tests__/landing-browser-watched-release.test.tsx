@@ -134,7 +134,7 @@ function Harness(props: {
     onReady({
       fromChooser: () => chooserOpen({ placeholderInstanceId: null }),
       fromPage: () =>
-        linkOpen(RAISING_TAB, "https://example.com/next", "background"),
+        linkOpen(RAISING_TAB, "https://example.com/next", "background", null),
     });
   }, [chooserOpen, linkOpen, onReady]);
   useEffect(() => {
@@ -208,6 +208,7 @@ function RetargetHarness(props: {
           { ...RAISING_TAB, hostId, sessionId: `session-${hostId}` },
           "https://example.com/popup",
           "background",
+          null,
         );
       },
     });

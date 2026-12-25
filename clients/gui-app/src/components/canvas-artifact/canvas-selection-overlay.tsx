@@ -13,6 +13,7 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import { cn } from "@/lib/utils";
+import { canvasSourceAuthority } from "@/lib/query-keys/canvas-query-keys";
 import type { CanvasBox, CanvasElement } from "@/lib/sandbox/canvas-bridge";
 import {
   COMMENT_OPENER,
@@ -33,8 +34,12 @@ import {
   type CanvasAnnotationScope,
 } from "./canvas-annotation-action";
 import type { CanvasFrameRegistry } from "./canvas-frame-registry";
+import { HoverOutline, SelectionOutline } from "./canvas-outlines";
 
-function HoverOutline({
+/** How far a finger may wander between down and up and still pick. */
+const TAP_SLOP_PX = 10;
+
+function HoveredElementOutline({
   hovered,
   selected,
   dimensions,
@@ -48,32 +53,16 @@ function HoverOutline({
     (selected !== null && sameCanvasElement(selected, hovered))
   )
     return null;
-  const hoverBox = clipCanvasBox(hovered.box, { x: 0, y: 0, ...dimensions });
-  if (hoverBox === null) return null;
+  const box = clipCanvasBox(hovered.box, { x: 0, y: 0, ...dimensions });
+  if (box === null) return null;
   return (
-    <div
-      data-canvas-selection-outline=""
-      aria-hidden="true"
-      className="pointer-events-none absolute rounded-sm border-2 border-primary bg-primary/10 outline-2 outline-background motion-safe:transition-[left,top,width,height] motion-safe:duration-100 motion-safe:ease-out"
-      style={{
-        left: hoverBox.x,
-        top: hoverBox.y,
-        width: hoverBox.width,
-        height: hoverBox.height,
-      }}
-    >
-      <span
-        className={cn(
-          "absolute left-0 truncate rounded-sm border bg-popover px-1 font-mono text-ui-xs text-popover-foreground shadow-sm",
-          hoverBox.y >= 24 ? "bottom-full" : "top-0",
-        )}
-        style={{ maxWidth: dimensions.width - hoverBox.x }}
-      >
-        {hovered.tagName}
-        {hovered.elementId ? `#${hovered.elementId}` : ""} ·{" "}
-        {Math.round(hovered.box.width)}×{Math.round(hovered.box.height)}
-      </span>
-    </div>
+    <HoverOutline
+      box={box}
+      size={hovered.box}
+      name={`${hovered.tagName}${hovered.elementId ? `#${hovered.elementId}` : ""}`}
+      nameInside={box.y < 24}
+      nameMaxWidth={dimensions.width - box.x}
+    />
   );
 }
 
@@ -132,42 +121,6 @@ function SelectionActionBar(props: {
   );
 }
 
-function SelectionOutline(props: {
-  readonly box: CanvasBox;
-  readonly generated: boolean;
-  readonly hideHandles: boolean | undefined;
-}) {
-  return (
-    <div
-      data-canvas-selection-outline=""
-      className="absolute border border-primary ring-1 ring-primary bg-primary/5"
-      style={{
-        left: props.box.x,
-        top: props.box.y,
-        width: props.box.width,
-        height: props.box.height,
-      }}
-    >
-      {!props.generated && !props.hideHandles
-        ? [
-            "-left-1 -top-1",
-            "-right-1 -top-1",
-            "-left-1 -bottom-1",
-            "-right-1 -bottom-1",
-          ].map((position) => (
-            <span
-              key={position}
-              className={cn(
-                "absolute size-2 border border-primary bg-background",
-                position,
-              )}
-            />
-          ))
-        : null}
-    </div>
-  );
-}
-
 export function CanvasSelectionOverlay(props: {
   readonly controls?: ReactNode;
   readonly actionControls?: ReactNode;
@@ -179,7 +132,6 @@ export function CanvasSelectionOverlay(props: {
    */
   readonly concealAction?: boolean;
   readonly commenting?: boolean;
-  readonly hideHandles?: boolean;
   readonly scope: CanvasAnnotationScope;
   readonly boardPath: string;
   readonly registry: CanvasFrameRegistry;
@@ -190,17 +142,17 @@ export function CanvasSelectionOverlay(props: {
    * board has a canvas to pan around it, so a shield catches its presses.
    */
   readonly pointerInPage: boolean;
-  readonly onPick: (
-    path: string,
-    point: { x: number; y: number; additive?: boolean },
-  ) => void;
+  readonly onPick: (path: string, point: { x: number; y: number }) => void;
   readonly onRetire: (path: string) => void;
   readonly onEscape: () => void;
   /** Shift+Enter on the shield; `null` where the selection cannot widen. */
   readonly onSelectParent: (() => void) | null;
 }) {
-  useSyncExternalStore(props.registry.subscribe, props.registry.getSnapshot);
-  const entry = props.registry.get(props.boardPath);
+  // This board's entry alone: another board's page can come in without a draw
+  // here.
+  const entry = useSyncExternalStore(props.registry.subscribe, () =>
+    props.registry.get(props.boardPath),
+  );
   const selection = useCanvasSelectionStore((state) =>
     state.selection?.artifactId === props.scope.artifactId &&
     state.selection.boardPath === props.boardPath
@@ -208,15 +160,10 @@ export function CanvasSelectionOverlay(props: {
       : null,
   );
   const [dimensions, setDimensions] = useState({ width: 0, height: 0 });
-  const additional = useCanvasSelectionStore(
-    (state) => state.additionalElements,
-  );
   const capturing = useCanvasSelectionStore((state) => state.capturing);
-  const multiple = selection !== null && additional.length > 0;
   const gesture = useRef<{
     x: number;
     y: number;
-    additive: boolean;
     start: { x: number; y: number };
     textDrag: boolean;
   } | null>(null);
@@ -257,6 +204,18 @@ export function CanvasSelectionOverlay(props: {
     frame.setAttribute(COMMENT_OPENER_ATTRIBUTE, "");
     return () => frame.removeAttribute(COMMENT_OPENER_ATTRIBUTE);
   }, [pointerInPage, commenting, frame]);
+  const root = useRef<HTMLDivElement>(null);
+  // A second finger makes it a pinch, which picks nothing, wherever on the
+  // canvas it lands. Heard in the page the canvas is drawn in.
+  useEffect(() => {
+    const page = root.current?.ownerDocument;
+    if (page === undefined) return;
+    const cancelPick = (event: PointerEvent): void => {
+      if (!event.isPrimary) gesture.current = null;
+    };
+    page.addEventListener("pointerdown", cancelPick, true);
+    return () => page.removeEventListener("pointerdown", cancelPick, true);
+  }, []);
   const hasSelection = selection !== null;
   const marker = selection?.element.marker;
   const tid = selection?.element.tid;
@@ -425,10 +384,13 @@ export function CanvasSelectionOverlay(props: {
     frame === null || box === null
       ? null
       : canvasSelectionCaptureRect(frame, box);
+  const authority = (): number | null =>
+    canvasSourceAuthority(props.registry.get(props.boardPath).source);
   return (
     <div
       // XYFlow captures Shift-pointerdown before our shields can receive it.
       // Its nokey opt-out leaves element selection with this overlay.
+      ref={root}
       className="nokey pointer-events-none absolute inset-0 z-10"
       data-canvas-selection-overlay=""
     >
@@ -438,7 +400,8 @@ export function CanvasSelectionOverlay(props: {
           {...(commenting ? COMMENT_OPENER : {})}
           className={cn(
             "absolute inset-0 touch-auto [&]:pointer-events-auto",
-            props.commenting && "cursor-crosshair",
+            // Only the board's title drags it, so the node's grab cursor stays there.
+            props.commenting ? "cursor-crosshair" : "cursor-default",
           )}
           tabIndex={-1}
           onKeyDown={(event) => {
@@ -466,7 +429,7 @@ export function CanvasSelectionOverlay(props: {
             }
           }}
           onPointerDown={(event) => {
-            if (event.button !== 0) return;
+            if (event.button !== 0 || !event.isPrimary) return;
             const start = pointInFrame(event);
             if (start === null) return;
             event.preventDefault();
@@ -482,12 +445,9 @@ export function CanvasSelectionOverlay(props: {
             gesture.current = {
               x: event.clientX,
               y: event.clientY,
-              additive: !props.commenting && event.shiftKey,
               start,
               textDrag:
                 !props.commenting &&
-                !event.shiftKey &&
-                !multiple &&
                 box !== null &&
                 start.x >= box.x &&
                 start.x <= box.x + box.width &&
@@ -505,6 +465,12 @@ export function CanvasSelectionOverlay(props: {
               Math.hypot(event.clientX - start.x, event.clientY - start.y) > 4
             )
               void bridge?.selectTextRange({ start: start.start, end: point });
+            else if (
+              event.pointerType === "touch" &&
+              Math.hypot(event.clientX - start.x, event.clientY - start.y) >
+                TAP_SLOP_PX
+            )
+              gesture.current = null;
           }}
           onPointerLeave={() => {
             hoverRequest.current.generation++;
@@ -526,7 +492,8 @@ export function CanvasSelectionOverlay(props: {
             const point = pointInFrame(event);
             if (start === null || point === null) return;
             if (
-              Math.hypot(event.clientX - start.x, event.clientY - start.y) > 4
+              Math.hypot(event.clientX - start.x, event.clientY - start.y) >
+              (event.pointerType === "touch" ? TAP_SLOP_PX : 4)
             ) {
               if (start.textDrag)
                 void bridge?.selectTextRange({
@@ -535,10 +502,7 @@ export function CanvasSelectionOverlay(props: {
                 });
               return;
             }
-            props.onPick(props.boardPath, {
-              ...point,
-              ...(start.additive ? { additive: true } : {}),
-            });
+            props.onPick(props.boardPath, point);
           }}
           onDoubleClick={(event) => {
             event.preventDefault();
@@ -550,7 +514,7 @@ export function CanvasSelectionOverlay(props: {
         />
       )}
       {pointerDown || capturing ? null : (
-        <HoverOutline
+        <HoveredElementOutline
           hovered={hovered}
           selected={selection?.element ?? null}
           dimensions={dimensions}
@@ -568,11 +532,11 @@ export function CanvasSelectionOverlay(props: {
           Boolean(props.hideAction) || (pointerDown && !props.concealAction)
         }
         concealAction={Boolean(props.concealAction)}
-        hideHandles={props.hideHandles}
         capturing={capturing}
         scope={props.scope}
         actionControls={props.actionControls}
         captureRect={captureRect}
+        authority={authority}
       />
       {capturing ? null : props.controls}
     </div>
@@ -585,11 +549,11 @@ function CanvasSelectionPaint(props: {
   readonly frame: HTMLIFrameElement | null;
   readonly hideAction: boolean;
   readonly concealAction: boolean;
-  readonly hideHandles: boolean | undefined;
   readonly capturing: boolean;
   readonly scope: CanvasAnnotationScope;
   readonly actionControls: ReactNode;
   readonly captureRect: () => CanvasBox | null;
+  readonly authority: () => number | null;
 }) {
   return props.selection !== null && props.box !== null ? (
     <>
@@ -607,13 +571,7 @@ function CanvasSelectionPaint(props: {
               }}
             />
           ))}
-      {props.capturing ? null : (
-        <SelectionOutline
-          box={props.box}
-          generated={props.selection.element.generated}
-          hideHandles={props.hideHandles}
-        />
-      )}
+      {props.capturing ? null : <SelectionOutline box={props.box} />}
       {props.hideAction || props.frame === null ? null : (
         <SelectionActionBar
           frame={props.frame}
@@ -626,6 +584,7 @@ function CanvasSelectionPaint(props: {
             scope={props.scope}
             selection={props.selection}
             captureRect={props.captureRect}
+            authority={props.authority}
           />
         </SelectionActionBar>
       )}

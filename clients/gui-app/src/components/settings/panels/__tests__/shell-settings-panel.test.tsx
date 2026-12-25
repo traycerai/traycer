@@ -90,6 +90,8 @@ import type { MockHandlerMap } from "@traycer-clients/shared/host-client/mock/mo
 import type { HostRpcRegistry } from "@/lib/host";
 import type { ReactNode } from "react";
 import { useEnvironmentMoveStopMutation } from "@/hooks/environment/use-environment-move-stop-mutation";
+import { PERSONAL_PICK } from "@/lib/settings-environment-pages";
+import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 
 afterEach(() => {
   cleanup();
@@ -97,6 +99,7 @@ afterEach(() => {
   resetNegotiatedManifests();
   scopeOverrides.current = {};
   hostBindingMock.current = null;
+  useSettingsEnvironmentPickStore.setState({ pick: null });
 });
 
 // A non-login program: its family default is no flags, so switching to it must
@@ -174,6 +177,7 @@ function renderShellPanelOverRpc(options: {
         options.hostKind === "sandbox"
           ? {
               state: null,
+              registryState: null,
               frozen: false,
               summary: null,
               teamOwned: false,
@@ -2107,5 +2111,178 @@ describe("<ShellSettingsPanel /> a save refused as stale", () => {
     // room to reach the host before counting.
     await advanceLegendListTime(100);
     expect(setCalls).toBe(1);
+  });
+});
+
+describe("<ShellSettingsPanel /> E30 Local Variables & shells subtitle", () => {
+  it("renders 'on <resolved Local host>' across two Local picks on both normal and fallback shells without shared picker or differences", async () => {
+    useSettingsEnvironmentPickStore.setState({
+      pick: { kind: "local", hostId: "host-a", hostName: "stale-pick-label" },
+    });
+    const first = renderShellPanelOverRpc({
+      hostId: "host-a",
+      configure: (cli) => {
+        cli.shellConfig = {
+          path: "/bin/zsh",
+          args: ["-i", "-l"],
+          synthesised: true,
+        };
+      },
+    });
+    scopeOverrides.current = {
+      ...scopeOverrides.current,
+      host: hostScopeOptionFixture({
+        hostId: "host-a",
+        name: "Mac.dlink",
+        isLocalMachine: true,
+        connectable: true,
+      }),
+      hostLabel: "Mac.dlink",
+    };
+    first.rerenderPanel();
+
+    expect(await screen.findByText("on Mac.dlink")).toBeTruthy();
+    expect(await screen.findByText("Startup flags for zsh")).toBeTruthy();
+    expect(screen.queryByTestId("settings-scope-host")).toBeNull();
+    expect(screen.queryByTestId("differs-on-link")).toBeNull();
+
+    // Switch to a second Local computer over normal RPC.
+    first.unmountPanel();
+    cleanup();
+    useSettingsEnvironmentPickStore.setState({
+      pick: { kind: "local", hostId: "host-b", hostName: "Studio" },
+    });
+    const second = renderShellPanelOverRpc({
+      hostId: "host-b",
+      isLocalMachine: false,
+      configure: (cli) => {
+        cli.shellConfig = {
+          path: "/bin/bash",
+          args: ["-l"],
+          synthesised: false,
+        };
+      },
+    });
+    scopeOverrides.current = {
+      ...scopeOverrides.current,
+      host: hostScopeOptionFixture({
+        hostId: "host-b",
+        name: "Linux Studio",
+        isLocalMachine: false,
+        connectable: true,
+      }),
+      hostLabel: "Linux Studio",
+    };
+    second.rerenderPanel();
+
+    expect(await screen.findByText("on Linux Studio")).toBeTruthy();
+    expect(screen.queryByText("on Mac.dlink")).toBeNull();
+    expect(screen.queryByTestId("settings-scope-host")).toBeNull();
+    expect(screen.queryByTestId("differs-on-link")).toBeNull();
+
+    // Fallback shell (stopped local host over CLI bridge) also renders "on <resolved Local host>".
+    second.unmountPanel();
+    cleanup();
+    useSettingsEnvironmentPickStore.setState({
+      pick: { kind: "local", hostId: "host-a", hostName: "Fallback Mac" },
+    });
+    const cli = new MockTraycerCli();
+    cli.shellConfig = {
+      path: "/bin/zsh",
+      args: ["-i", "-l"],
+      synthesised: true,
+    };
+    scopeOverrides.current = {
+      host: hostScopeOptionFixture({
+        hostId: "host-a",
+        name: "MacBook Pro",
+        isLocalMachine: true,
+        connectable: false,
+      }),
+      hostId: "host-a",
+      hostLabel: "MacBook Pro",
+      status: "unreachable",
+    };
+    const runnerHost: IRunnerHost = new MockRunnerHost({
+      signInUrl: "https://example.invalid/signin",
+      authnBaseUrl: "https://example.invalid",
+      localHost: null,
+      hosts: [],
+      workspaceFolderPickerPaths: undefined,
+      hasLocalHost: undefined,
+      traycerCli: cli,
+    });
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: 0 } },
+    });
+    render(
+      <QueryClientProvider client={queryClient}>
+        <RunnerHostProvider runnerHost={runnerHost}>
+          <ShellSettingsPanel />
+        </RunnerHostProvider>
+      </QueryClientProvider>,
+    );
+    expect(await screen.findByText("on MacBook Pro")).toBeTruthy();
+    expect(await screen.findByText("Startup flags for zsh")).toBeTruthy();
+    expect(screen.queryByTestId("settings-scope-host")).toBeNull();
+    expect(screen.queryByTestId("differs-on-link")).toBeNull();
+  });
+
+  it("falls back cleanly when the Local host is unavailable and preserves the Personal control subtitle", () => {
+    useSettingsEnvironmentPickStore.setState({
+      pick: {
+        kind: "local",
+        hostId: "host-vanished",
+        hostName: "Vanished Mac",
+      },
+    });
+    scopeOverrides.current = {
+      host: null,
+      hostId: null,
+      hostLabel: "No host",
+      vanishedHostId: "host-vanished",
+      status: "vanished",
+    };
+    const runnerHost: IRunnerHost = new MockRunnerHost({
+      signInUrl: "https://example.invalid/signin",
+      authnBaseUrl: "https://example.invalid",
+      localHost: null,
+      hosts: [],
+      workspaceFolderPickerPaths: undefined,
+      hasLocalHost: undefined,
+      traycerCli: undefined,
+    });
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: 0 } },
+    });
+    const { unmount } = render(
+      <QueryClientProvider client={queryClient}>
+        <RunnerHostProvider runnerHost={runnerHost}>
+          <ShellSettingsPanel />
+        </RunnerHostProvider>
+      </QueryClientProvider>,
+    );
+    expect(
+      screen.getByText(/How Traycer launches terminals, the host/),
+    ).toBeTruthy();
+    expect(screen.queryByText("on No host")).toBeNull();
+    expect(screen.queryByText("on Vanished Mac")).toBeNull();
+
+    unmount();
+    cleanup();
+    useSettingsEnvironmentPickStore.setState({ pick: PERSONAL_PICK });
+    renderPanel((cli) => {
+      cli.shellConfig = {
+        path: "/bin/zsh",
+        args: ["-i", "-l"],
+        synthesised: true,
+      };
+    });
+    expect(
+      screen.getByText(
+        "Plain values every computer and sandbox running Personal gets, and the shell agents run in.",
+      ),
+    ).toBeTruthy();
+    expect(screen.queryByText(/^on /)).toBeNull();
   });
 });

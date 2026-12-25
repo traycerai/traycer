@@ -3,8 +3,12 @@
  * on a real store over the in-process runtime worker.
  */
 import { afterEach, describe, expect, it } from "vitest";
-import type { ChatRecordSummaryV17 } from "@traycer/protocol/host/epic/chat-records";
+import type {
+  ChatRecordWatermark,
+  CompatibleChatRecordSummary,
+} from "@traycer/protocol/host/epic/chat-records";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import {
   openStoreForTest,
   type OpenedStoreForTest,
@@ -12,7 +16,13 @@ import {
 
 const EPIC_ID = "epic-absent-ids";
 
-function record(chatId: string): ChatRecordSummaryV17 {
+/** What a stream row always states and a list row may leave out. */
+type StatedOnStream = {
+  readonly ownerEpoch: ChatRecordWatermark;
+  readonly publicId: null;
+};
+
+function record(chatId: string): CompatibleChatRecordSummary & StatedOnStream {
   return {
     chatId,
     ownerUserId: "user-a",
@@ -26,6 +36,8 @@ function record(chatId: string): ChatRecordSummaryV17 {
     archivedAt: null,
     runSettingsSummary: "claude",
     revision: 1,
+    ownerEpoch: 0,
+    publicId: null,
     visibility: "private",
     origin: "own",
     docResident: false,
@@ -40,17 +52,7 @@ function openSession(): OpenedStoreForTest {
   const options = {
     epicId: EPIC_ID,
     userId: null,
-    factories: {
-      streamClientFactory: () => ({
-        applyUpdate: () => undefined,
-        awareness: () => undefined,
-        applyArtifactRoomUpdate: () => undefined,
-        artifactRoomAwareness: () => undefined,
-        retryMigration: () => undefined,
-        close: () => undefined,
-      }),
-      laneSelection: null,
-    },
+    factories: silentLaneFactories(),
     writeCommand: null,
   };
   const handle = openStoreForTest(options);
@@ -95,11 +97,13 @@ describe("a chat id the session holds as absent", () => {
   it("is dropped by an upsert from the record stream", () => {
     const { store } = openAbsentSession(["a", "b"]);
 
-    store.getState().applyChatRecordDelta({
-      kind: "upsert",
-      epicId: EPIC_ID,
-      record: record("a"),
-    });
+    store.getState().applyChatRecordDeltas([
+      {
+        kind: "upsert",
+        epicId: EPIC_ID,
+        record: record("a"),
+      },
+    ]);
 
     expect(store.getState().chats.byId.a).toBeDefined();
     expect([...store.getState().absentIds]).toEqual(["b"]);
@@ -206,6 +210,7 @@ describe("the sequence of the last snapshot the chat list answered", () => {
   it("moves with a snapshot, not with an answer that restates nothing, and resets for a new viewer", () => {
     signIn("user-a");
     const { store } = openSession();
+    store.setState({ chatListCoverage: "unarchived" });
 
     store.getState().recordChatPublicationRedirectRevision(null, false, 3, []);
     expect(store.getState().chatRecordSnapshotSequence).toBe(3);
@@ -213,7 +218,7 @@ describe("the sequence of the last snapshot the chat list answered", () => {
     store
       .getState()
       .recordChatPublicationRedirectRevision(null, false, 4, null);
-    expect(store.getState().chatRecordListAnswerSequence).toBe(4);
+    expect(store.getState().chatRecordListAnswerSequence.getState()).toBe(4);
     expect(store.getState().chatRecordSnapshotSequence).toBe(3);
 
     signIn("user-b");

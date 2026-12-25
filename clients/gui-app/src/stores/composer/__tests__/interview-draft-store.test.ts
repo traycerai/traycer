@@ -1,5 +1,8 @@
+import { withAccountStorageLock } from "@/lib/persist/account-storage-lock";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { interviewDraftKey } from "@/lib/persist";
+import { stampDraftKey } from "@traycer-clients/shared/draft-entry-operations";
+import { interviewDraftKey, interviewDraftKeyPrefix } from "@/lib/persist";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   interviewDraftIsDirty,
   interviewDraftRememberSynced,
@@ -12,6 +15,19 @@ import { epic1Chat } from "@/lib/drafts/__tests__/epic-1-chat";
 import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
 
 const LEGACY_SINGLE_KEY = "traycer-gui-app:interview-drafts-by-task";
+const USER_ID = "user-interview-store";
+
+function stampedInterviewKey(
+  epicId: string,
+  chatId: string,
+  blockId: string,
+): string {
+  const prefix = interviewDraftKeyPrefix();
+  const suffix = interviewDraftKey(epicId, chatId, blockId).slice(
+    prefix.length,
+  );
+  return `${prefix}${stampDraftKey(USER_ID, suffix)}`;
+}
 
 const sampleDraft = {
   pageIndex: 1,
@@ -31,10 +47,15 @@ const sampleDraft = {
 
 beforeEach(() => {
   window.localStorage.clear();
+  useAuthStore.setState({
+    status: "signed-in",
+    contextMetadata: { userId: USER_ID, username: USER_ID },
+  });
   useInterviewDraftStore.setState({ draftsByAddress: {} });
 });
 
 afterEach(() => {
+  useAuthStore.getState().setSignedOut();
   useInterviewDraftStore.setState({ draftsByAddress: {} });
   window.localStorage.clear();
 });
@@ -45,7 +66,7 @@ describe("interview draft store", () => {
       .getState()
       .saveDraft(epic1Chat("chat-1"), "block-1", sampleDraft);
 
-    const perKey = interviewDraftKey("epic-1", "chat-1", "block-1");
+    const perKey = stampedInterviewKey("epic-1", "chat-1", "block-1");
     const persisted = window.localStorage.getItem(perKey);
     expect(persisted).not.toBeNull();
     expect(window.localStorage.getItem(LEGACY_SINGLE_KEY)).toBeNull();
@@ -69,7 +90,7 @@ describe("interview draft store", () => {
     });
     expect(
       window.localStorage.getItem(
-        interviewDraftKey("epic-1", "chat-1", "block-1"),
+        stampedInterviewKey("epic-1", "chat-1", "block-1"),
       ),
     ).not.toBeNull();
 
@@ -77,20 +98,30 @@ describe("interview draft store", () => {
 
     expect(
       window.localStorage.getItem(
-        interviewDraftKey("epic-1", "chat-1", "block-1"),
+        stampedInterviewKey("epic-1", "chat-1", "block-1"),
       ),
     ).toBeNull();
     expect(useInterviewDraftStore.getState().draftsByAddress).toEqual({});
   });
 
-  it("drops malformed persisted drafts during hydration", () => {
+  it("drops malformed persisted drafts during hydration", async () => {
+    window.localStorage.setItem(
+      stampedInterviewKey("epic-1", "chat-1", "broken-owned"),
+      JSON.stringify({ pageIndex: "first", answers: "not-an-array" }),
+    );
     window.localStorage.setItem(
       interviewDraftKey("epic-1", "chat-1", "broken"),
       JSON.stringify({ pageIndex: "first", answers: "not-an-array" }),
     );
 
     rehydrateInterviewDraftsFromStorage();
+    await withAccountStorageLock(() => undefined);
 
+    expect(
+      window.localStorage.getItem(
+        interviewDraftKey("epic-1", "chat-1", "broken"),
+      ),
+    ).toBeNull();
     expect(useInterviewDraftStore.getState().draftsByAddress).toEqual({});
   });
 
@@ -109,7 +140,7 @@ describe("interview draft store", () => {
       .saveDraft(epic1Chat("chatA"), "block", draftA);
     // Simulate a stale second writer that only knows about chatB.
     window.localStorage.setItem(
-      interviewDraftKey("epic-1", "chatB", "block"),
+      stampedInterviewKey("epic-1", "chatB", "block"),
       JSON.stringify(draftB),
     );
     useInterviewDraftStore
@@ -118,25 +149,25 @@ describe("interview draft store", () => {
 
     expect(
       window.localStorage.getItem(
-        interviewDraftKey("epic-1", "chatA", "block"),
+        stampedInterviewKey("epic-1", "chatA", "block"),
       ),
     ).not.toBeNull();
     expect(
       window.localStorage.getItem(
-        interviewDraftKey("epic-1", "chatB", "block"),
+        stampedInterviewKey("epic-1", "chatB", "block"),
       ),
     ).not.toBeNull();
     expect(
       JSON.parse(
         window.localStorage.getItem(
-          interviewDraftKey("epic-1", "chatA", "block"),
+          stampedInterviewKey("epic-1", "chatA", "block"),
         ) ?? "null",
       ),
     ).toMatchObject(draftA);
     expect(
       JSON.parse(
         window.localStorage.getItem(
-          interviewDraftKey("epic-1", "chatB", "block"),
+          stampedInterviewKey("epic-1", "chatB", "block"),
         ) ?? "null",
       ),
     ).toMatchObject(draftB);
@@ -147,7 +178,7 @@ describe("interview draft store", () => {
       pageIndex: 0,
       answers: [{ selected: ["X"], otherText: "", otherSelected: false }],
     };
-    const key = interviewDraftKey("epic-1", "chatX", "blockX");
+    const key = stampedInterviewKey("epic-1", "chatX", "blockX");
     window.localStorage.setItem(key, JSON.stringify(draft));
 
     window.dispatchEvent(new StorageEvent("storage", { key }));
@@ -213,12 +244,12 @@ describe("interview draft store", () => {
     ).toBeNull();
     expect(
       window.localStorage.getItem(
-        interviewDraftKey("epic-1", "chat-1", "blockA"),
+        stampedInterviewKey("epic-1", "chat-1", "blockA"),
       ),
     ).not.toBeNull();
     expect(
       window.localStorage.getItem(
-        interviewDraftKey("epic-1", "chat-1", "blockB"),
+        stampedInterviewKey("epic-1", "chat-1", "blockB"),
       ),
     ).toBeNull();
   });
@@ -239,12 +270,12 @@ describe("interview draft store", () => {
     expect(useInterviewDraftStore.getState().draftsByAddress).toEqual({});
     expect(
       window.localStorage.getItem(
-        interviewDraftKey("epic-1", "chat-1", "blockA"),
+        stampedInterviewKey("epic-1", "chat-1", "blockA"),
       ),
     ).toBeNull();
     expect(
       window.localStorage.getItem(
-        interviewDraftKey("epic-1", "chat-1", "blockB"),
+        stampedInterviewKey("epic-1", "chat-1", "blockB"),
       ),
     ).toBeNull();
   });
@@ -293,7 +324,7 @@ describe("interview draft store", () => {
     ).toBeNull();
     expect(
       window.localStorage.getItem(
-        interviewDraftKey("epic-1", "__proto__", "b"),
+        stampedInterviewKey("epic-1", "__proto__", "b"),
       ),
     ).not.toBeNull();
 
@@ -321,7 +352,7 @@ describe("interview draft store", () => {
     expect(readInterviewDraftSnapshot(epic1Chat("other"), "block")).toBeNull();
   });
 
-  it("hydrates special ids from per-key storage without prototype pollution", () => {
+  it("hydrates special ids from per-key storage without prototype pollution", async () => {
     const draft = {
       pageIndex: 2,
       answers: [
@@ -334,6 +365,7 @@ describe("interview draft store", () => {
     );
 
     rehydrateInterviewDraftsFromStorage();
+    await withAccountStorageLock(() => undefined);
 
     // Pollution would put a draft-shaped own property on every plain object.
     // `Object.prototype` always exposes `__proto__` as a language accessor, so
@@ -365,7 +397,7 @@ describe("interview draft store", () => {
 });
 
 describe("host-mirror bookkeeping", () => {
-  it("persists a minted id and keeps generation across rehydration", () => {
+  it("persists a minted id and keeps generation across rehydration", async () => {
     // A row written before drafts carried ids.
     window.localStorage.setItem(
       interviewDraftKey("epic-1", "chat-legacy", "block-legacy"),
@@ -376,6 +408,7 @@ describe("host-mirror bookkeeping", () => {
     );
 
     rehydrateInterviewDraftsFromStorage();
+    await withAccountStorageLock(() => undefined);
     const first = readInterviewDraftSnapshot(
       epic1Chat("chat-legacy"),
       "block-legacy",
@@ -389,7 +422,7 @@ describe("host-mirror bookkeeping", () => {
     // of minting a rival and publishing a duplicate host row.
     const persisted: unknown = JSON.parse(
       window.localStorage.getItem(
-        interviewDraftKey("epic-1", "chat-legacy", "block-legacy"),
+        stampedInterviewKey("epic-1", "chat-legacy", "block-legacy"),
       ) ?? "null",
     );
     expect(persisted).toMatchObject({ draftId: first?.draftId });

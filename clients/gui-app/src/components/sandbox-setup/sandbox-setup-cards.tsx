@@ -1,4 +1,3 @@
-import type { SandboxSetupToolSwitch } from "@traycer/protocol/host/sandbox-setup";
 import type { ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import {
@@ -8,12 +7,18 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
+import type { SandboxSetupRefusal } from "@/hooks/sandbox-setup/use-sandbox-setup-actions";
 import type { SandboxSetupRepository } from "./sandbox-setup-account";
-import { setupErrorText } from "./sandbox-setup-error-text";
+import {
+  setupErrorText,
+  setupNotDoneText,
+  setupRefusalReason,
+} from "./sandbox-setup-error-text";
 import {
   SandboxSetupVersionBadge,
   SandboxSetupWorking,
 } from "./sandbox-setup-version-card";
+import { useReadAgainPress } from "./use-read-again-press";
 
 export function SandboxSetupError(props: {
   readonly operation: keyof typeof setupErrorText;
@@ -22,6 +27,37 @@ export function SandboxSetupError(props: {
     <p role="alert" className="text-ui-sm text-destructive">
       {setupErrorText[props.operation]}
     </p>
+  );
+}
+
+export function SandboxSetupRefused(props: SandboxSetupRefusal) {
+  return (
+    <p role="alert" className="text-ui-xs">
+      <span className="text-destructive">{setupNotDoneText[props.action]}</span>{" "}
+      {setupRefusalReason(props.code)} Nothing changed.
+    </p>
+  );
+}
+
+/** A setup read that failed with nothing to show, with its Retry. */
+export function SandboxSetupReadFailed(props: {
+  readonly onRetry: () => Promise<unknown>;
+}) {
+  const { press, working } = useReadAgainPress(props.onRetry);
+  return (
+    <div className="flex flex-wrap items-center gap-2">
+      <SandboxSetupError operation="load" />
+      <Button
+        type="button"
+        variant="outline"
+        size="sm"
+        disabled={working}
+        onClick={press}
+      >
+        Retry
+        {working ? <SandboxSetupWorking /> : null}
+      </Button>
+    </div>
   );
 }
 
@@ -81,23 +117,6 @@ export function SandboxSetupOfferCard(props: {
         </div>
       </CardFooter>
     </Card>
-  );
-}
-
-export function SandboxSetupToolsUpdated(props: {
-  readonly update: SandboxSetupToolSwitch;
-}) {
-  return (
-    <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1 border-y py-2 text-ui-xs">
-      <span className="font-medium">Tools updated</span>
-      <ul className="flex flex-wrap gap-x-2 gap-y-1 text-muted-foreground">
-        {props.update.changes.map(({ tool, previous, current }) => (
-          <li key={tool}>
-            {tool} {previous} → {current}
-          </li>
-        ))}
-      </ul>
-    </div>
   );
 }
 

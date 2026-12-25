@@ -7,7 +7,6 @@ import {
   type EdgeSide,
   type LayoutArrangement,
   type OrderGroupId,
-  type SideStripView,
   type StatusBarProviderLimitSelection,
   type TabStripPlacement,
 } from "@/lib/layout/layout-arrangement";
@@ -180,12 +179,12 @@ export function sidebarSideChanged(
   return a.sidebarSide !== b.sidebarSide;
 }
 
-/** Whether the vertical strip's view differs between two arrangements. */
-export function sideStripViewChanged(
+/** Whether the buttons beside the task's title differ between two arrangements. */
+export function taskTitleActionsChanged(
   a: LayoutArrangement,
   b: LayoutArrangement,
 ): boolean {
-  return a.sideStripView !== b.sideStripView;
+  return !sameFieldList(a.taskTitleActions, b.taskTitleActions);
 }
 
 // ── The change list ─────────────────────────────────────────────────────────
@@ -206,15 +205,15 @@ export interface StyleChange {
   readonly baseline: LayoutValueLeaf;
 }
 
-/** The arrangement's single-valued fields a change line can name. */
+/** The arrangement's fields a change line can name, each set by one row. */
 export type ArrangementField =
   | "tabStripPlacement"
-  | "sideStripView"
   | "taskTabLayout"
   | "readingWidth"
   | "wideReadingWidthPx"
   | "sidebarSide"
   | "sidebarStartCollapsed"
+  | "taskTitleActions"
   | "minimapSide"
   | "usageHost"
   | "usageSide"
@@ -224,12 +223,12 @@ export type ArrangementField =
 
 const ARRANGEMENT_FIELDS: ReadonlyArray<ArrangementField> = [
   "tabStripPlacement",
-  "sideStripView",
   "taskTabLayout",
   "readingWidth",
   "wideReadingWidthPx",
   "sidebarSide",
   "sidebarStartCollapsed",
+  "taskTitleActions",
   "minimapSide",
   "usageHost",
   "usageSide",
@@ -237,6 +236,16 @@ const ARRANGEMENT_FIELDS: ReadonlyArray<ArrangementField> = [
   "resourceSide",
   "mobileFooter",
 ];
+
+function fieldChanged(
+  a: LayoutArrangement,
+  b: LayoutArrangement,
+  field: ArrangementField,
+): boolean {
+  return field === "taskTitleActions"
+    ? taskTitleActionsChanged(a, b)
+    : a[field] !== b[field];
+}
 
 /**
  * One piece of where things live that differs from the arrangement it is
@@ -295,8 +304,8 @@ export function layoutChanges(snapshot: LayoutSnapshot): LayoutChanges {
       .filter(isRailRegionId)
       .flatMap((region) => regionStyleChanges(snapshot, values, region)),
     arrangement: [
-      ...ARRANGEMENT_FIELDS.filter(
-        (field) => arrangement[field] !== DEFAULT_ARRANGEMENT[field],
+      ...ARRANGEMENT_FIELDS.filter((field) =>
+        fieldChanged(arrangement, DEFAULT_ARRANGEMENT, field),
       ).map((field): ArrangementChange => ({
         kind: "field",
         field,
@@ -334,7 +343,7 @@ export function pinnedFieldOrderChanged(
 
 /**
  * Whether the status reads `<Preset> · Modified` rather than the name alone,
- * which is also what the Presets area's dot draws.
+ * which is also what the Layout presets section's dot draws.
  *
  * Display VALUES only (T5): applying a preset never touches the arrangement or
  * the panels shown, so a change to either counted here would offer the applied
@@ -401,8 +410,8 @@ export function sessionLayoutChanges(
         }));
     }),
     arrangement: [
-      ...ARRANGEMENT_FIELDS.filter(
-        (field) => after[field] !== before[field],
+      ...ARRANGEMENT_FIELDS.filter((field) =>
+        fieldChanged(after, before, field),
       ).map((field): ArrangementChange => ({
         kind: "field",
         field,
@@ -880,7 +889,6 @@ export interface LayoutSnapshotProperties {
   readonly layout_resource_side: EdgeSide;
   readonly layout_tab_strip_placement: TabStripPlacement;
   readonly layout_sidebar_side: EdgeSide;
-  readonly layout_side_strip_view: SideStripView;
   readonly layout_dock_reordered: boolean;
   readonly layout_toolbar_left_reordered: boolean;
   readonly layout_toolbar_right_reordered: boolean;
@@ -919,7 +927,6 @@ export function layoutSnapshotProperties(
     layout_resource_side: snapshot.arrangement.resourceSide,
     layout_tab_strip_placement: snapshot.arrangement.tabStripPlacement,
     layout_sidebar_side: snapshot.arrangement.sidebarSide,
-    layout_side_strip_view: snapshot.arrangement.sideStripView,
     layout_dock_reordered: reordered.has("dock"),
     layout_toolbar_left_reordered: reordered.has("toolbarLeft"),
     layout_toolbar_right_reordered: reordered.has("toolbarRight"),

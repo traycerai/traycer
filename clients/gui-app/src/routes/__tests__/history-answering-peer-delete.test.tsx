@@ -26,6 +26,7 @@ import {
   waitForDeleteConfirmationReady,
   expectHistorySearchQuery,
   findBatchDeleteMutation,
+  leftBehindToastOptions,
 } from "@/lib/history-composition/test-support/history-answering-peer-integration";
 import { describe, expect, it, vi } from "vitest";
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
@@ -64,6 +65,7 @@ import {
   taskContextsAt14,
 } from "@/lib/history-composition/test-support/history-wire-fixtures";
 import { OWNER_HOST_UNREACHABLE_NOTICE } from "@/lib/owner-host-write-error-toast";
+import { startSelectingTasks } from "@/components/epics/__tests__/history-more-menu";
 
 describe("History routes its loader, hook, and retained pages through one answering peer", () => {
   it.each(mixedDeleteCases)(
@@ -96,13 +98,13 @@ describe("History routes its loader, hook, and retained pages through one answer
         undefined,
       );
       recordNegotiatedHostManifest(TEAM_HOST_ID, {
-        "epic.listTasks": { major: 1, minor: 6 },
+        "epic.listTasks": { major: 1, minor: 11 },
         "epic.localHistory.read": { major: 1, minor: 0 },
         "epic.batchDelete": { major: 1, minor: 1 },
         "worktree.listAllForHost": { major: 1, minor: 7 },
       });
       recordNegotiatedHostManifest(POOL_HOST_ID, {
-        "epic.listTasks": { major: 1, minor: 9 },
+        "epic.listTasks": { major: 1, minor: 11 },
         "epic.batchDelete": { major: 1, minor: 1 },
       });
       await mountServingPeer(
@@ -117,9 +119,7 @@ describe("History routes its loader, hook, and retained pages through one answer
       await waitFor(() =>
         expect(screen.getAllByTestId("epics-list-row-card")).toHaveLength(3),
       );
-      fireEvent.click(
-        screen.getByRole("button", { name: "Select history items" }),
-      );
+      await startSelectingTasks();
       for (const id of ids)
         fireEvent.click(screen.getByRole("checkbox", { name: `Select ${id}` }));
       fireEvent.click(screen.getByTestId("epics-list-delete-selected"));
@@ -136,7 +136,10 @@ describe("History routes its loader, hook, and retained pages through one answer
                 mutation.options.mutationKey?.[0] === "epic.batchDelete",
             )?.state.status,
         ).toBe("success");
-        expect(warning).toHaveBeenCalledWith(summary, { description });
+        expect(warning).toHaveBeenCalledWith(
+          summary,
+          leftBehindToastOptions(description),
+        );
         expect(
           toast
             .getToasts()
@@ -223,13 +226,13 @@ describe("History routes its loader, hook, and retained pages through one answer
         undefined,
       );
       recordNegotiatedHostManifest(TEAM_HOST_ID, {
-        "epic.listTasks": { major: 1, minor: 6 },
+        "epic.listTasks": { major: 1, minor: 11 },
         "epic.localHistory.read": { major: 1, minor: 0 },
         "epic.batchDelete": { major: 1, minor: 1 },
         "worktree.listAllForHost": { major: 1, minor: 7 },
       });
       recordNegotiatedHostManifest(POOL_HOST_ID, {
-        "epic.listTasks": { major: 1, minor: 9 },
+        "epic.listTasks": { major: 1, minor: 11 },
         "epic.batchDelete": { major: 1, minor: 1 },
       });
       await mountServingPeer(
@@ -244,9 +247,7 @@ describe("History routes its loader, hook, and retained pages through one answer
       await waitFor(() =>
         expect(screen.getAllByTestId("epics-list-row-card")).toHaveLength(3),
       );
-      fireEvent.click(
-        screen.getByRole("button", { name: "Select history items" }),
-      );
+      await startSelectingTasks();
       for (const id of MIXED_HISTORY_IDS)
         fireEvent.click(screen.getByRole("checkbox", { name: `Select ${id}` }));
       fireEvent.click(screen.getByTestId("epics-list-delete-selected"));
@@ -272,9 +273,12 @@ describe("History routes its loader, hook, and retained pages through one answer
           ),
       ).toHaveLength(code === "E_IDEMPOTENCY_OUTCOME_UNKNOWN" ? 1 : 0);
       if (code === "E_WRITE_NOT_STARTED")
-        expect(warning).toHaveBeenCalledWith("Deleted 1 of 3; 2 failed.", {
-          description: "Couldn't delete tasks.",
-        });
+        expect(warning).toHaveBeenCalledWith(
+          "Deleted 1 of 3 tasks",
+          leftBehindToastOptions(
+            "personal-cloud-row and team-shared-cloud-row are still here. Couldn't delete tasks.",
+          ),
+        );
       expect(warning).toHaveBeenCalledTimes(
         code === "E_WRITE_NOT_STARTED" ? 1 : 0,
       );
@@ -299,10 +303,10 @@ describe("History routes its loader, hook, and retained pages through one answer
         queryKey: hostQueryKeys.scope(TEAM_HOST_ID),
       });
       expect(
-        screen.getByRole("checkbox", { name: "Select personal-cloud-row" }),
+        screen.getByRole("link", { name: "Open task personal-cloud-row" }),
       ).toBeTruthy();
       expect(
-        screen.getByRole("checkbox", { name: "Select team-shared-cloud-row" }),
+        screen.getByRole("link", { name: "Open task team-shared-cloud-row" }),
       ).toBeTruthy();
     },
   );
@@ -359,7 +363,7 @@ describe("History routes its loader, hook, and retained pages through one answer
       "epic.batchDelete": { major: 1, minor: 1 },
     });
     recordNegotiatedHostManifest(POOL_HOST_ID, {
-      "epic.listTasks": { major: 1, minor: 6 },
+      "epic.listTasks": { major: 1, minor: 11 },
       "epic.batchDelete": { major: 1, minor: 1 },
     });
     await mountServingPeer(
@@ -372,9 +376,7 @@ describe("History routes its loader, hook, and retained pages through one answer
     await waitFor(() =>
       expect(screen.getAllByTestId("epics-list-row-card")).toHaveLength(2),
     );
-    fireEvent.click(
-      screen.getByRole("button", { name: "Select history items" }),
-    );
+    await startSelectingTasks();
     for (const id of [
       "pool-delete-after-computer-loss",
       "computer-delete-after-target-loss",
@@ -404,9 +406,12 @@ describe("History routes its loader, hook, and retained pages through one answer
       expect(findBatchDeleteMutation(queryClient)?.state.status).toBe(
         "success",
       );
-      expect(warning).toHaveBeenCalledWith("Deleted 1 of 2; 1 failed.", {
-        description: OWNER_HOST_UNREACHABLE_NOTICE,
-      });
+      expect(warning).toHaveBeenCalledWith(
+        "Deleted 1 of 2 tasks",
+        leftBehindToastOptions(
+          `computer-delete-after-target-loss is still here. ${OWNER_HOST_UNREACHABLE_NOTICE}`,
+        ),
+      );
     });
     expect(findBatchDeleteMutation(queryClient)?.state.data).toEqual({
       results: [
@@ -484,13 +489,13 @@ describe("History routes its loader, hook, and retained pages through one answer
       undefined,
     );
     recordNegotiatedHostManifest(TEAM_HOST_ID, {
-      "epic.listTasks": { major: 1, minor: 6 },
+      "epic.listTasks": { major: 1, minor: 11 },
       "epic.localHistory.read": { major: 1, minor: 0 },
       "epic.batchDelete": { major: 1, minor: 1 },
       "worktree.listAllForHost": { major: 1, minor: 7 },
     });
     recordNegotiatedHostManifest(POOL_HOST_ID, {
-      "epic.listTasks": { major: 1, minor: 6 },
+      "epic.listTasks": { major: 1, minor: 11 },
       // This released-floor method is advertised even when an older pool has
       // no resolver for it and answers the RPC with E_HOST_UNSUPPORTED.
       "epic.batchDelete": { major: 1, minor: 1 },
@@ -507,9 +512,7 @@ describe("History routes its loader, hook, and retained pages through one answer
     await waitFor(() =>
       expect(screen.getAllByTestId("epics-list-row-card")).toHaveLength(2),
     );
-    fireEvent.click(
-      screen.getByRole("button", { name: "Select history items" }),
-    );
+    await startSelectingTasks();
     for (const id of [poolTaskId, computerTaskId])
       fireEvent.click(screen.getByRole("checkbox", { name: `Select ${id}` }));
     fireEvent.click(screen.getByTestId("epics-list-delete-selected"));
@@ -521,9 +524,12 @@ describe("History routes its loader, hook, and retained pages through one answer
       expect(findBatchDeleteMutation(queryClient)?.state.status).toBe(
         "success",
       );
-      expect(warning).toHaveBeenCalledWith("Deleted 1 of 2; 1 failed.", {
-        description: HOST_UNSUPPORTED_MESSAGE,
-      });
+      expect(warning).toHaveBeenCalledWith(
+        "Deleted 1 of 2 tasks",
+        leftBehindToastOptions(
+          `${poolTaskId} is still here. ${HOST_UNSUPPORTED_MESSAGE}`,
+        ),
+      );
     });
     expect(warning).toHaveBeenCalledTimes(1);
     expect(error).not.toHaveBeenCalled();
@@ -554,12 +560,13 @@ describe("History routes its loader, hook, and retained pages through one answer
     );
     await waitFor(() => {
       expect(
-        screen.queryByRole("checkbox", { name: `Select ${computerTaskId}` }),
+        screen.queryByRole("link", { name: `Open task ${computerTaskId}` }),
       ).toBeNull();
       expect(
-        screen.getByRole("checkbox", { name: `Select ${poolTaskId}` }),
+        screen.getByRole("link", { name: `Open task ${poolTaskId}` }),
       ).toBeTruthy();
     });
+    await startSelectingTasks();
     const refusedCheckbox = screen.getByRole("checkbox", {
       name: `Select ${poolTaskId}`,
     });
@@ -588,13 +595,13 @@ describe("History routes its loader, hook, and retained pages through one answer
       undefined,
     );
     recordNegotiatedHostManifest(TEAM_HOST_ID, {
-      "epic.listTasks": { major: 1, minor: 6 },
+      "epic.listTasks": { major: 1, minor: 11 },
       "epic.localHistory.read": { major: 1, minor: 0 },
       "epic.batchDelete": { major: 1, minor: 1 },
       "worktree.listAllForHost": { major: 1, minor: 7 },
     });
     recordNegotiatedHostManifest(POOL_HOST_ID, {
-      "epic.listTasks": { major: 1, minor: 9 },
+      "epic.listTasks": { major: 1, minor: 11 },
       "epic.batchDelete": { major: 1, minor: 1 },
     });
     await mountServingPeer(
@@ -608,9 +615,7 @@ describe("History routes its loader, hook, and retained pages through one answer
     await waitFor(() =>
       expect(screen.getAllByTestId("epics-list-row-card")).toHaveLength(3),
     );
-    fireEvent.click(
-      screen.getByRole("button", { name: "Select history items" }),
-    );
+    await startSelectingTasks();
     for (const id of MIXED_HISTORY_IDS)
       fireEvent.click(screen.getByRole("checkbox", { name: `Select ${id}` }));
     fireEvent.click(screen.getByTestId("epics-list-delete-selected"));
@@ -723,15 +728,15 @@ describe("History routes its loader, hook, and retained pages through one answer
       undefined,
     );
     recordNegotiatedHostManifest(TEAM_HOST_ID, {
-      "epic.listTasks": { major: 1, minor: 6 },
+      "epic.listTasks": { major: 1, minor: 11 },
       "epic.localHistory.read": { major: 1, minor: 0 },
-      "epic.getTaskContexts": { major: 1, minor: 4 },
+      "epic.getTaskContexts": { major: 1, minor: 5 },
       "worktree.listAllForHost": { major: 1, minor: 7 },
       "epic.setPinned": { major: 1, minor: 1 },
       "epic.batchDelete": { major: 1, minor: 1 },
     });
     recordNegotiatedHostManifest(POOL_HOST_ID, {
-      "epic.listTasks": { major: 1, minor: 6 },
+      "epic.listTasks": { major: 1, minor: 11 },
       "epic.batchDelete": { major: 1, minor: 1 },
     });
     await mountServingPeer(
@@ -762,9 +767,7 @@ describe("History routes its loader, hook, and retained pages through one answer
         params: { epicId: "pool-listed-local-home", pinned: true },
       });
     });
-    fireEvent.click(
-      screen.getByRole("button", { name: "Select history items" }),
-    );
+    await startSelectingTasks();
     fireEvent.click(
       screen.getByRole("checkbox", { name: "Select pool-listed-local-home" }),
     );
@@ -834,14 +837,14 @@ describe("History routes its loader, hook, and retained pages through one answer
       undefined,
     );
     recordNegotiatedHostManifest(TEAM_HOST_ID, {
-      "epic.listTasks": { major: 1, minor: 6 },
+      "epic.listTasks": { major: 1, minor: 11 },
       "epic.localHistory.read": { major: 1, minor: 0 },
-      "epic.getTaskContexts": { major: 1, minor: 4 },
+      "epic.getTaskContexts": { major: 1, minor: 5 },
       "worktree.listAllForHost": { major: 1, minor: 7 },
       "epic.batchDelete": { major: 1, minor: 1 },
     });
     recordNegotiatedHostManifest(POOL_HOST_ID, {
-      "epic.listTasks": { major: 1, minor: 6 },
+      "epic.listTasks": { major: 1, minor: 11 },
       "epic.batchDelete": { major: 1, minor: 1 },
     });
     const authority = await mountServingPeer(
@@ -859,9 +862,7 @@ describe("History routes its loader, hook, and retained pages through one answer
     await waitFor(() =>
       expect(screen.getAllByTestId("epics-list-row-card")).toHaveLength(2),
     );
-    fireEvent.click(
-      screen.getByRole("button", { name: "Select history items" }),
-    );
+    await startSelectingTasks();
     for (const id of [CONTEXT_CLOUD_ROW_ID, CONTEXT_LOCAL_ROW_ID])
       fireEvent.click(screen.getByRole("checkbox", { name: `Select ${id}` }));
     fireEvent.click(screen.getByTestId("epics-list-delete-selected"));
@@ -940,14 +941,14 @@ describe("History routes its loader, hook, and retained pages through one answer
       undefined,
     );
     recordNegotiatedHostManifest(TEAM_HOST_ID, {
-      "epic.listTasks": { major: 1, minor: 6 },
+      "epic.listTasks": { major: 1, minor: 11 },
       "epic.localHistory.read": { major: 1, minor: 0 },
-      "epic.getTaskContexts": { major: 1, minor: 4 },
+      "epic.getTaskContexts": { major: 1, minor: 5 },
       "worktree.listAllForHost": { major: 1, minor: 7 },
       "epic.batchDelete": { major: 1, minor: 1 },
     });
     recordNegotiatedHostManifest(POOL_HOST_ID, {
-      "epic.listTasks": { major: 1, minor: 6 },
+      "epic.listTasks": { major: 1, minor: 11 },
       "epic.batchDelete": { major: 1, minor: 1 },
     });
     const authority = await mountServingPeer(
@@ -965,9 +966,7 @@ describe("History routes its loader, hook, and retained pages through one answer
     await waitFor(() =>
       expect(screen.getAllByTestId("epics-list-row-card")).toHaveLength(2),
     );
-    fireEvent.click(
-      screen.getByRole("button", { name: "Select history items" }),
-    );
+    await startSelectingTasks();
     fireEvent.click(
       screen.getByRole("checkbox", { name: `Select ${CONTEXT_CLOUD_ROW_ID}` }),
     );

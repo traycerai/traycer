@@ -9,10 +9,11 @@ import {
   within,
   type Queries,
   type RenderResult,
+  renderHook,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { manualRedirectFetch } from "../../../../../../mobile/src/manual-redirect-fetch";
 import type {
   NativeAnswer,
@@ -29,13 +30,18 @@ import {
   ConfigurationSourceContext,
   type ConfigurationSource,
 } from "@/components/settings/environment/configuration-source";
-import { TeamProviders } from "@/components/settings/environment/team-providers";
+import { EnvironmentProviderSource } from "@/components/settings/environment/environment-provider-source";
 import { cloudProviderKeyKeys } from "@/lib/query-keys/cloud-provider-key-keys";
+import { hashAppQueryKey } from "@/lib/query/query-key-hash";
 import {
   configurationItem,
   personalPoolSource,
   poolSource,
 } from "@/components/settings/environment/__tests__/team-configuration-test-support";
+import type { AuthnSecretRow } from "@traycer-clients/shared/environment/authn-environment-schemas";
+import { useConfigurationRevision } from "@/hooks/environment/use-configuration-revision";
+import { useHostProviderExistingAuth } from "@/components/settings/hosts/tabs/host-provider-standing";
+import { ORDERED_PROVIDERS } from "@/lib/provider-ordering";
 import {
   authnSecretRowFixture,
   AUTHN_BASE,
@@ -78,11 +84,15 @@ interface TransportFixtureState {
   readonly itemsByEnvironment: Map<string, readonly unknown[]>;
   readonly connectionsByEnvironment: Map<string, readonly unknown[]>;
   readonly disabledProfileRecords: Set<string>;
+  /** Environments whose key records are never answered. */
+  readonly heldProfileRecords: Set<string>;
   readonly failedProfileRecords: Set<string>;
   readonly profileReads: OwnEnvironmentTransportRequest[];
   readonly writes: OwnEnvironmentTransportRequest[];
   holdNextSet: boolean;
   releasePendingSet: (() => void) | null;
+  secretRows: readonly AuthnSecretRow[];
+  revision: number;
 }
 
 interface ProviderPageHarness {
@@ -188,6 +198,13 @@ function registeredHostsRequest(
   request: OwnEnvironmentTransportRequest,
 ): Response | undefined {
   if (
+    request.url.origin === "https://server.test.invalid" &&
+    request.url.pathname === "/api/sandboxes" &&
+    request.method === "GET"
+  ) {
+    return jsonResponse(200, { sandboxes: [] });
+  }
+  if (
     request.url.origin !== AUTHN_BASE ||
     request.url.pathname !== "/api/v3/hosts" ||
     request.url.search !== "?include=sandboxState%2Cowner%2CpqKey" ||
@@ -243,9 +260,12 @@ function profileRecordsRequest(
   environmentId: string,
   route: string,
   state: TransportFixtureState,
-): Response | undefined {
+): Response | Promise<Response> | undefined {
   if (route !== "profile-records" || request.method !== "GET") return undefined;
   state.profileReads.push(request);
+  if (state.heldProfileRecords.has(environmentId)) {
+    return new Promise<Response>(() => undefined);
+  }
   if (state.failedProfileRecords.has(environmentId)) {
     return jsonResponse(503, {});
   }
@@ -302,12 +322,17 @@ function environmentReadRequest(
 ): Response | undefined {
   if (request.method !== "GET") return undefined;
   if (route === "hosts") return jsonResponse(200, { hosts: [] });
+  if (route === "host-overrides/summary") {
+    return jsonResponse(200, { hosts: [] });
+  }
   if (route === "items") {
     return jsonResponse(200, {
       items: state.itemsByEnvironment.get(environmentId) ?? [],
     });
   }
-  if (route === "revision") return jsonResponse(200, { revision: 0 });
+  if (route === "revision") {
+    return jsonResponse(200, { revision: String(state.revision) });
+  }
   if (route === "secrets/harness-connections") {
     return jsonResponse(200, {
       connections: state.connectionsByEnvironment.get(environmentId) ?? [],
@@ -315,13 +340,7 @@ function environmentReadRequest(
   }
   if (route === "secrets") {
     return jsonResponse(200, {
-      secrets: [
-        authnSecretRowFixture({
-          id: "legacy-cursor-key",
-          name: "CURSOR_API_KEY",
-          kind: "provider",
-        }),
-      ],
+      secrets: state.secretRows,
       removed: [],
     });
   }
@@ -336,7 +355,9 @@ function createHarness(source: ConfigurationSource): ProviderPageHarness {
   const binding = { ...runtime.binding, hostId: null };
   const queryClient = new QueryClient({
     defaultOptions: {
-      queries: { retry: false, gcTime: 0 },
+      // As the app's own client: a service in a key counts as that instance,
+      // not as its fields, which change while it reads.
+      queries: { queryKeyHashFn: hashAppQueryKey, retry: false, gcTime: 0 },
       mutations: { retry: false, gcTime: Infinity },
     },
   });
@@ -345,11 +366,20 @@ function createHarness(source: ConfigurationSource): ProviderPageHarness {
     itemsByEnvironment: new Map(),
     connectionsByEnvironment: new Map(),
     disabledProfileRecords: new Set(),
+    heldProfileRecords: new Set(),
     failedProfileRecords: new Set(),
     profileReads: [],
     writes: [],
     holdNextSet: false,
     releasePendingSet: null,
+    secretRows: [
+      authnSecretRowFixture({
+        id: "legacy-cursor-key",
+        name: "CURSOR_API_KEY",
+        kind: "provider",
+      }),
+    ],
+    revision: 0,
   };
   const sourceState = { current: source };
   const transport = installOwnEnvironmentTransport(
@@ -391,7 +421,7 @@ async function renderPage(
   harness: ProviderPageHarness,
 ): Promise<RenderResult<Queries, HTMLElement, HTMLElement>> {
   await signInOwnEnvironment(harness.runtime);
-  return render(<TeamProviders />, { wrapper: harness.wrapper });
+  return render(<EnvironmentProviderSource />, { wrapper: harness.wrapper });
 }
 
 async function renderPageWithNativeRequester(
@@ -401,7 +431,7 @@ async function renderPageWithNativeRequester(
   await signInOwnEnvironment(harness.runtime);
   const nativeFetch = manualRedirectFetch(globalThis.fetch, requester);
   globalThis.fetch = (input, init) => nativeFetch(input, init);
-  return render(<TeamProviders />, { wrapper: harness.wrapper });
+  return render(<EnvironmentProviderSource />, { wrapper: harness.wrapper });
 }
 
 async function selectProvider(name: "Cursor" | "OpenRouter"): Promise<void> {
@@ -422,28 +452,163 @@ function profileReadsFor(
   );
 }
 
-function hasSuccessfulEnvironmentRead(
+/** The rail's button for `name`, and whether its provider is the one shown. */
+function railRow(name: "Cursor" | "Claude Code" | "Codex"): HTMLElement {
+  const rail = screen.getByRole("navigation", { name: "Providers" });
+  return within(rail).getByRole("button", { name: new RegExp(name) });
+}
+
+/** Reads poll only while the window has focus. */
+function focusWindow(): void {
+  vi.spyOn(document, "hasFocus").mockReturnValue(true);
+}
+
+async function advanceThirtySeconds(): Promise<void> {
+  await act(() => vi.advanceTimersByTimeAsync(30_000));
+}
+
+/** Requests for the environment's secrets list. */
+function secretReads(
   harness: ProviderPageHarness,
-  method: string,
-): boolean {
-  return harness.queryClient
-    .getQueryCache()
-    .getAll()
-    .some(
-      (query) =>
-        query.queryKey.includes(method) && query.state.status === "success",
-    );
+): readonly OwnEnvironmentTransportRequest[] {
+  return harness.transport.requests.filter((request) =>
+    request.url.pathname.endsWith("/secrets"),
+  );
 }
 
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
+  vi.restoreAllMocks();
   activeHarness?.dispose();
   activeHarness = null;
   useAuthStore.setState({ status: "signed-out", shareableTeams: [] });
   useSelectionAuthorityStore.getState().reset();
 });
 
-describe("TeamProviders cloud API keys", () => {
+describe("EnvironmentProviderSource cloud API keys", () => {
+  it("reads no secrets list for an environment with key records, and knows at once what has nothing set up", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    focusWindow();
+    const environmentId = "env-records-no-list";
+    const harness = createHarness(teamSource(environmentId, "editor"));
+    harness.state.keysByEnvironment.set(environmentId, [
+      keyWireRow(environmentId, "cursor", "live", 1),
+    ]);
+    await renderPage(harness);
+
+    // The page opens on Claude Code and leaves it once it reads as not set up.
+    await waitFor(() => {
+      expect(railRow("Cursor").getAttribute("aria-current")).toBe("true");
+    });
+    await advanceThirtySeconds();
+
+    expect(secretReads(harness)).toEqual([]);
+  });
+
+  it("reads the list once for an environment without key records, and again when its revision moves", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    focusWindow();
+    const environmentId = "env-without-records";
+    const harness = createHarness(teamSource(environmentId, "editor"));
+    harness.state.disabledProfileRecords.add(environmentId);
+    await signInOwnEnvironment(harness.runtime);
+    // The settings boundary around the page watches the revision. Its first
+    // answer comes before the list's, so it asks for nothing twice.
+    renderHook(() => useConfigurationRevision(environmentId, "team"), {
+      wrapper: harness.wrapper,
+    });
+    await waitFor(() => {
+      expect(harness.queryClient.isFetching()).toBe(0);
+    });
+    render(<EnvironmentProviderSource />, { wrapper: harness.wrapper });
+    await waitFor(() => {
+      expect(railRow("Cursor").textContent).toContain("key");
+    });
+    await advanceThirtySeconds();
+    expect(secretReads(harness)).toHaveLength(1);
+
+    harness.state.secretRows = [];
+    harness.state.revision = 1;
+    await advanceThirtySeconds();
+
+    await waitFor(() => {
+      expect(railRow("Cursor").textContent).not.toContain("key");
+    });
+    expect(secretReads(harness)).toHaveLength(2);
+  });
+
+  it.each(["not answered yet", "failed"] as const)(
+    "asks for no list while the key records are %s, and still answers for a provider that takes no key",
+    async (records) => {
+      const environmentId = "env-records-unknown";
+      const harness = createHarness(teamSource(environmentId, "editor"));
+      (records === "failed"
+        ? harness.state.failedProfileRecords
+        : harness.state.heldProfileRecords
+      ).add(environmentId);
+      harness.state.connectionsByEnvironment.set(environmentId, [
+        {
+          profileId: "plan-codex",
+          harnessId: "codex",
+          kind: "subscription",
+          status: "connected",
+          linkedBy: null,
+        },
+      ]);
+      await renderPage(harness);
+
+      // Claude Code reads as not set up, so the page moves to the linked plan.
+      await waitFor(() => {
+        expect(railRow("Codex").getAttribute("aria-current")).toBe("true");
+      });
+      expect(railRow("Cursor").textContent).not.toContain("key");
+      expect(secretReads(harness)).toEqual([]);
+    },
+  );
+
+  it.each([
+    { records: "has", listReads: 0 },
+    { records: "lacks", listReads: 1 },
+  ])(
+    "waits on no list for a computer's providers when the environment $records key records",
+    async ({ records, listReads }) => {
+      const environmentId = "env-host-providers";
+      const harness = createHarness(teamSource(environmentId, "editor"));
+      if (records === "lacks") {
+        harness.state.disabledProfileRecords.add(environmentId);
+      }
+      await signInOwnEnvironment(harness.runtime);
+      const view = renderHook(
+        () =>
+          useHostProviderExistingAuth({
+            environmentId,
+            items: [],
+            itemsReady: true,
+            liveReadable: false,
+            liveProviders: undefined,
+          }),
+        { wrapper: harness.wrapper },
+      );
+
+      await waitFor(() => {
+        expect(view.result.current.fetchingFor(null)).toBe(false);
+        expect(harness.queryClient.isFetching()).toBe(0);
+      });
+
+      expect(secretReads(harness)).toHaveLength(listReads);
+      expect(
+        ORDERED_PROVIDERS.filter(({ providerId }) =>
+          view.result.current.fetchingFor(providerId),
+        ),
+      ).toEqual([]);
+      // Only an environment without records takes its key from the list.
+      expect(view.result.current.hasExistingAuth("cursor")).toBe(
+        records === "lacks",
+      );
+    },
+  );
+
   it("saves, reads back, and clears a Personal provider key", async () => {
     const harness = createHarness(noHostSource(PERSONAL_ENVIRONMENT));
     const view = await renderPage(harness);
@@ -454,17 +619,17 @@ describe("TeamProviders cloud API keys", () => {
     const input = await screen.findByLabelText("API key");
     expect(input.getAttribute("type")).toBe("password");
     expect(screen.getByText("Not set")).toBeTruthy();
-    await waitFor(() => {
-      expect(
-        hasSuccessfulEnvironmentRead(harness, "environment.secrets.list"),
-      ).toBe(true);
-    });
     const rail = screen.getByRole("navigation", { name: "Providers" });
     expect(
       within(rail).getByRole("button", { name: /Cursor/ }).textContent,
     ).not.toContain("key");
     await userEvent.type(input, TEST_KEY);
-    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    const save = screen.getByRole("button", { name: "Save for Personal" });
+    expect(save.parentElement?.className).toContain("flex-wrap");
+    expect(save.parentElement?.className).toContain("min-w-0");
+    expect(save.className).toContain("shrink");
+    expect(save.querySelector("span")?.className).toContain("truncate");
+    await userEvent.click(save);
 
     expect(await screen.findByText("Key set")).toBeTruthy();
     await waitFor(() => {
@@ -533,6 +698,7 @@ describe("TeamProviders cloud API keys", () => {
       ),
     ).not.toContain(TEST_KEY);
     view.unmount();
+    expect(secretReads(harness)).toEqual([]);
   });
 
   it("keeps B's draft when A's save settles late", async () => {
@@ -544,7 +710,9 @@ describe("TeamProviders cloud API keys", () => {
 
     await selectProvider("Cursor");
     await userEvent.type(await screen.findByLabelText("API key"), TEST_KEY);
-    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    await userEvent.click(
+      screen.getByRole("button", { name: "Save for Personal" }),
+    );
     await waitFor(() => expect(harness.state.releasePendingSet).not.toBeNull());
 
     const variables = harness.queryClient
@@ -559,7 +727,9 @@ describe("TeamProviders cloud API keys", () => {
     expect(harness.state.writes[0]?.body).toBe(
       JSON.stringify({ key: TEST_KEY, onlyIfAbsent: false }),
     );
-    const saveWhilePending = screen.getByRole("button", { name: "Save" });
+    const saveWhilePending = screen.getByRole("button", {
+      name: "Save for Personal",
+    });
     expect(saveWhilePending.getAttribute("disabled")).not.toBeNull();
     await userEvent.click(saveWhilePending);
     expect(harness.state.writes).toHaveLength(1);
@@ -579,7 +749,7 @@ describe("TeamProviders cloud API keys", () => {
       useAuthStore.setState({ status: "signed-out" });
     });
     harness.source.current = noHostSource(SECOND_PERSONAL_ENVIRONMENT);
-    view.rerender(<TeamProviders />);
+    view.rerender(<EnvironmentProviderSource />);
     await signInOwnEnvironmentAs(harness.runtime, "user-2", "user-2-token");
     await waitFor(() => {
       expect(harness.runtime.auth.chosenSignIn().userId).toBe("user-2");
@@ -655,7 +825,9 @@ describe("TeamProviders cloud API keys", () => {
         },
       },
     );
-    const view = render(<TeamProviders />, { wrapper: harness.wrapper });
+    const view = render(<EnvironmentProviderSource />, {
+      wrapper: harness.wrapper,
+    });
 
     await selectProvider("Cursor");
     expect(await screen.findByText("Key set")).toBeTruthy();
@@ -685,7 +857,7 @@ describe("TeamProviders cloud API keys", () => {
       useAuthStore.setState({ status: "signed-out" });
     });
     harness.source.current = noHostSource(SECOND_PERSONAL_ENVIRONMENT);
-    view.rerender(<TeamProviders />);
+    view.rerender(<EnvironmentProviderSource />);
     await signInOwnEnvironmentAs(harness.runtime, "user-2", "user-2-token");
     await waitFor(() => {
       expect(harness.runtime.auth.chosenSignIn().userId).toBe("user-2");
@@ -734,7 +906,9 @@ describe("TeamProviders cloud API keys", () => {
     );
     expect(await screen.findByText("Not set")).toBeTruthy();
     expect(
-      screen.getByRole("button", { name: "Save" }).getAttribute("disabled"),
+      screen
+        .getByRole("button", { name: "Save for Personal" })
+        .getAttribute("disabled"),
     ).toBeNull();
     view.unmount();
   });
@@ -747,7 +921,9 @@ describe("TeamProviders cloud API keys", () => {
 
     await selectProvider("Cursor");
     await userEvent.type(await screen.findByLabelText("API key"), TEST_KEY);
-    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    await userEvent.click(
+      screen.getByRole("button", { name: "Save for this team" }),
+    );
 
     expect(await screen.findByText("Key set")).toBeTruthy();
     expect(harness.state.writes).toHaveLength(1);
@@ -784,16 +960,12 @@ describe("TeamProviders cloud API keys", () => {
 
     await selectProvider("Cursor");
     expect(await screen.findByText(/Couldn't read .* keys\./u)).toBeTruthy();
-    await waitFor(() => {
-      expect(
-        hasSuccessfulEnvironmentRead(harness, "environment.secrets.list"),
-      ).toBe(true);
-    });
     const rail = screen.getByRole("navigation", { name: "Providers" });
     expect(
       within(rail).getByRole("button", { name: /Cursor/ }).textContent,
     ).not.toContain("key");
     expect(harness.state.writes).toEqual([]);
+    expect(secretReads(harness)).toEqual([]);
   });
 
   it("keeps navigation live on read-only Personal settings", async () => {
@@ -809,7 +981,7 @@ describe("TeamProviders cloud API keys", () => {
 
     await selectProvider("Cursor");
     const input = await screen.findByLabelText("API key");
-    const save = screen.getByRole("button", { name: "Save" });
+    const save = screen.getByRole("button", { name: "Save for Personal" });
     const clear = screen.getByRole("button", { name: "Clear" });
     expect(await screen.findByText("Key set")).toBeTruthy();
     expect(input.getAttribute("disabled")).not.toBeNull();
@@ -843,7 +1015,15 @@ describe("TeamProviders cloud API keys", () => {
           within(rail).getByRole("button", { name: /Cursor/ }).textContent,
         ).toContain("key");
       });
-      expect(screen.queryByLabelText("API key")).toBeNull();
+      expect(
+        screen
+          .getByRole("tab", { name: "Account" })
+          .getAttribute("aria-selected"),
+      ).toBe("true");
+      expect(
+        within(screen.getByRole("tabpanel")).getByText("Key set"),
+      ).toBeTruthy();
+      expect(screen.getByLabelText("API key")).toHaveProperty("disabled", true);
       expect(harness.state.writes).toEqual([]);
     };
 
@@ -854,7 +1034,7 @@ describe("TeamProviders cloud API keys", () => {
     harness.state.keysByEnvironment.set("env-unknown-role", [
       keyWireRow("env-unknown-role", "cursor", "live", 2),
     ]);
-    view.rerender(<TeamProviders />);
+    view.rerender(<EnvironmentProviderSource />);
     await selectProvider("Cursor");
     await expectReadOnlySettlement("env-unknown-role");
     view.unmount();
@@ -986,7 +1166,9 @@ describe("TeamProviders cloud API keys", () => {
       const input = await screen.findByLabelText("API key");
       expect(await screen.findByText("Key set")).toBeTruthy();
       await userEvent.type(input, TEST_KEY);
-      await userEvent.click(screen.getByRole("button", { name: "Save" }));
+      await userEvent.click(
+        screen.getByRole("button", { name: "Save for Personal" }),
+      );
       await waitFor(() => {
         const mutations = harness.queryClient.getMutationCache().getAll();
         expect(mutations.map((mutation) => mutation.state.variables)).toEqual([

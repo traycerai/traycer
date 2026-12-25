@@ -16,7 +16,6 @@ import {
 
 const DEFAULT_STATE = {
   unreadFailure: false,
-  pendingFork: false,
   pendingApproval: false,
   pendingInterview: false,
   unreadDone: false,
@@ -40,11 +39,174 @@ function glyphKind(testId: string): string | null {
 }
 
 describe("<NotificationIndicatorIcon />", () => {
+  it("draws nothing for unserved activity in dot mode when no state is reported", () => {
+    render(
+      <NotificationIndicatorIcon
+        state={DEFAULT_STATE}
+        running={false}
+        activityCoverage="unserved"
+        subjectId="subject-1"
+        testIdPrefix="indicator"
+        className={undefined}
+        style={undefined}
+        runningTitle="Task activity in progress"
+        defaultIcon={null}
+        agentSurface="gui"
+        presentation="dot"
+      />,
+    );
+
+    expect(document.querySelector("[data-status-dot]")).toBeNull();
+    expect(
+      screen.queryByTestId("indicator-unknown-activity-subject-1"),
+    ).toBeNull();
+    expect(screen.queryByRole("status")).toBeNull();
+  });
+
+  it("keeps the unknown activity glyph for unserved activity in glyph mode", () => {
+    render(
+      <NotificationIndicatorIcon
+        state={DEFAULT_STATE}
+        running={false}
+        activityCoverage="unserved"
+        subjectId="subject-1"
+        testIdPrefix="indicator"
+        className={undefined}
+        style={undefined}
+        runningTitle="Task activity in progress"
+        defaultIcon={null}
+        agentSurface="gui"
+        presentation="glyph"
+      />,
+    );
+
+    expect(
+      screen.getByTestId("indicator-unknown-activity-subject-1"),
+    ).toBeDefined();
+  });
+
+  it("draws a failed dot with its accessible name", () => {
+    render(
+      <NotificationIndicatorIcon
+        state={{ ...DEFAULT_STATE, unreadFailure: true }}
+        running={false}
+        activityCoverage="indeterminate"
+        subjectId="subject-1"
+        testIdPrefix="indicator"
+        className={undefined}
+        style={undefined}
+        runningTitle="Task activity in progress"
+        defaultIcon={null}
+        agentSurface="gui"
+        presentation="dot"
+      />,
+    );
+
+    expect(
+      screen.getByRole("status", { name: "Failed" }).getAttribute("aria-label"),
+    ).toBe("Failed");
+    expect(
+      screen
+        .getByTestId("indicator-failure-subject-1")
+        .getAttribute("data-status-dot"),
+    ).toBe("failure");
+  });
+
+  it("says the same state in words as in a glyph", () => {
+    const states: ReadonlyArray<{
+      readonly state: Partial<NotificationIndicatorState>;
+      readonly running: IndicatorRunningKind;
+      readonly testId: string;
+      readonly name: string;
+      readonly wordsName: string;
+      /** What `words` prints; empty where it draws only a mark. */
+      readonly text: string;
+    }> = [
+      {
+        state: { unreadFailure: true },
+        running: false,
+        testId: "failure",
+        name: "Task needs attention",
+        wordsName: "Task needs attention",
+        text: "Failed",
+      },
+      {
+        state: { pendingApproval: true },
+        running: false,
+        testId: "approval",
+        name: "Task waiting for your approval",
+        wordsName: "Task waiting for your approval",
+        text: "Needs you",
+      },
+      {
+        state: { pendingInterview: true },
+        running: false,
+        testId: "interview",
+        name: "Task waiting for your interview response",
+        wordsName: "Task waiting for your interview response",
+        text: "Needs you",
+      },
+      {
+        state: { unreadDone: true },
+        running: false,
+        testId: "done",
+        name: "Task completed",
+        wordsName: "Unread",
+        text: "",
+      },
+      {
+        state: {},
+        running: "turn",
+        testId: "activity",
+        name: "Task activity in progress",
+        wordsName: "Task activity in progress",
+        text: "",
+      },
+      {
+        state: {},
+        running: "background",
+        testId: "background-activity",
+        name: "Background activity — agent idle",
+        wordsName: "Background activity — agent idle",
+        text: "",
+      },
+    ];
+
+    for (const row of states) {
+      for (const presentation of ["glyph", "words"] as const) {
+        render(
+          <NotificationIndicatorIcon
+            state={{ ...DEFAULT_STATE, ...row.state }}
+            running={row.running}
+            activityCoverage="indeterminate"
+            subjectId="subject-1"
+            testIdPrefix="indicator"
+            className={undefined}
+            style={undefined}
+            runningTitle="Task activity in progress"
+            defaultIcon={null}
+            agentSurface="gui"
+            presentation={presentation}
+          />,
+        );
+        const status = screen.getByRole("status");
+        const words = presentation === "words";
+        expect(status.getAttribute("aria-label")).toBe(
+          words ? row.wordsName : row.name,
+        );
+        expect(
+          screen.getByTestId(`indicator-${row.testId}-subject-1`),
+        ).toBeDefined();
+        if (words) expect(status.textContent).toBe(row.text);
+        cleanup();
+      }
+    }
+  });
+
   it("renders status icons ahead of running, then running ahead of completion", () => {
     const { rerender } = renderIcon(
       {
         unreadFailure: true,
-        pendingFork: true,
         pendingApproval: true,
         pendingInterview: true,
         unreadDone: false,
@@ -63,25 +225,6 @@ describe("<NotificationIndicatorIcon />", () => {
       renderIconContent(
         {
           unreadFailure: false,
-          pendingFork: true,
-          pendingApproval: true,
-          pendingInterview: true,
-          unreadDone: true,
-        },
-        "turn",
-      ),
-    );
-    expect(
-      screen.getByTestId("indicator-fork-subject-1").getAttribute("class"),
-    ).toContain("text-warning-foreground");
-    expect(
-      screen.getByTestId("indicator-fork-subject-1").getAttribute("class"),
-    ).toContain("lucide-git-fork");
-    rerender(
-      renderIconContent(
-        {
-          unreadFailure: false,
-          pendingFork: false,
           pendingApproval: true,
           pendingInterview: true,
           unreadDone: true,
@@ -95,7 +238,6 @@ describe("<NotificationIndicatorIcon />", () => {
       renderIconContent(
         {
           unreadFailure: false,
-          pendingFork: false,
           pendingApproval: true,
           pendingInterview: false,
           unreadDone: true,
@@ -112,7 +254,6 @@ describe("<NotificationIndicatorIcon />", () => {
       renderIconContent(
         {
           unreadFailure: false,
-          pendingFork: false,
           pendingApproval: false,
           pendingInterview: false,
           unreadDone: true,
@@ -127,7 +268,6 @@ describe("<NotificationIndicatorIcon />", () => {
       renderIconContent(
         {
           unreadFailure: false,
-          pendingFork: false,
           pendingApproval: false,
           pendingInterview: false,
           unreadDone: true,
@@ -155,6 +295,7 @@ describe("<NotificationIndicatorIcon />", () => {
         runningTitle="Task activity in progress"
         defaultIcon={<span data-testid="default-icon" />}
         agentSurface="gui"
+        presentation="glyph"
       />,
     );
     expect(screen.getByTestId("default-icon")).toBeDefined();
@@ -164,7 +305,6 @@ describe("<NotificationIndicatorIcon />", () => {
     renderIcon(
       {
         unreadFailure: true,
-        pendingFork: false,
         pendingApproval: false,
         pendingInterview: false,
         unreadDone: true,
@@ -181,7 +321,6 @@ describe("<NotificationIndicatorIcon />", () => {
       {
         unreadFailure: true,
         unreadTerminalFailure: true,
-        pendingFork: false,
         pendingApproval: false,
         pendingInterview: false,
         unreadDone: true,
@@ -198,7 +337,6 @@ describe("<NotificationIndicatorIcon />", () => {
       {
         unreadFailure: true,
         unreadTerminalFailure: true,
-        pendingFork: false,
         pendingApproval: false,
         pendingInterview: false,
         unreadDone: false,
@@ -216,7 +354,6 @@ describe("<NotificationIndicatorIcon />", () => {
         unreadFailure: true,
         unreadNonTerminalFailure: true,
         unreadTerminalFailure: true,
-        pendingFork: false,
         pendingApproval: false,
         pendingInterview: false,
         unreadDone: true,
@@ -321,6 +458,7 @@ function renderIconContent(
       runningTitle="Task activity in progress"
       defaultIcon={<span data-testid="default-icon" />}
       agentSurface="gui"
+      presentation="glyph"
     />
   );
 }

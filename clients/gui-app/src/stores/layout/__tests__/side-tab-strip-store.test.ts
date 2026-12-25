@@ -29,6 +29,7 @@ beforeEach(() => {
     collapsed: false,
     dragCollapsed: null,
     groupBy: "none",
+    sectionOrderByGroup: { none: [], kind: [], ownership: [], environment: [] },
     foldedSectionKeys: [],
   });
 });
@@ -40,6 +41,7 @@ afterEach(() => {
     collapsed: false,
     dragCollapsed: null,
     groupBy: "none",
+    sectionOrderByGroup: { none: [], kind: [], ownership: [], environment: [] },
     foldedSectionKeys: [],
   });
 });
@@ -109,6 +111,29 @@ describe("groupBy", () => {
     writeRecord({ widthPx: 280, collapsed: false, groupBy });
     await useSideTabStripStore.persist.rehydrate();
     expect(useSideTabStripStore.getState().groupBy).toBe("none");
+  });
+});
+
+describe("sectionOrderByGroup", () => {
+  it("persists section order independently for each grouping", () => {
+    useSideTabStripStore
+      .getState()
+      .setSectionOrder("kind", ["tasks", "factories"]);
+    useSideTabStripStore.getState().setSectionOrder("ownership", ["others"]);
+    expect(useSideTabStripStore.getState().sectionOrderByGroup).toEqual({
+      none: [],
+      kind: ["tasks", "factories"],
+      ownership: ["others"],
+      environment: [],
+    });
+    expect(JSON.parse(window.localStorage.getItem(KEY) ?? "{}")).toMatchObject({
+      state: {
+        sectionOrderByGroup: {
+          kind: ["tasks", "factories"],
+          ownership: ["others"],
+        },
+      },
+    });
   });
 });
 
@@ -208,6 +233,39 @@ describe("rehydrate", () => {
     expect(useSideTabStripStore.getState().foldedSectionKeys).toEqual([
       "env-acme",
     ]);
+  });
+
+  it("persists positive finite section weights and ignores invalid entries on rehydrate", async () => {
+    useSideTabStripStore.getState().setSectionWeights([
+      { key: "factories", weight: 35 },
+      { key: "tasks", weight: 65 },
+      { key: "bad-zero", weight: 0 },
+      { key: "bad-neg", weight: -10 },
+      { key: "", weight: 50 },
+    ]);
+    expect(useSideTabStripStore.getState().sectionWeightsByKey).toEqual({
+      factories: 35,
+      tasks: 65,
+    });
+    expect(JSON.parse(window.localStorage.getItem(KEY) ?? "{}")).toMatchObject({
+      state: { sectionWeightsByKey: { factories: 35, tasks: 65 } },
+    });
+
+    writeRecord({
+      widthPx: 280,
+      collapsed: false,
+      sectionWeightsByKey: {
+        factories: 40,
+        tasks: 60,
+        zero: 0,
+        junk: "wide",
+      },
+    });
+    await useSideTabStripStore.persist.rehydrate();
+    expect(useSideTabStripStore.getState().sectionWeightsByKey).toEqual({
+      factories: 40,
+      tasks: 60,
+    });
   });
 
   it("picks up another window's write from a storage event", async () => {

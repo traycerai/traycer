@@ -330,7 +330,7 @@ export function mountRootsPanel(
     throw new Error("the host client is not authenticated as the viewer");
   }
   recordNegotiatedHostManifest(HOST, {
-    "epic.listChatRecords": { major: 1, minor: 13 },
+    "epic.listChatRecords": { major: 1, minor: 17 },
     ...(options.supported ? { [PREVIEW_METHOD]: { major: 1, minor: 0 } } : {}),
     ...(rootWiring.rootsSupported
       ? { [ROOTS_METHOD]: { major: 1, minor: 0 } }

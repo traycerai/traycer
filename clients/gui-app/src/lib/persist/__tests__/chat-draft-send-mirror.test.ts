@@ -25,6 +25,8 @@ import {
   annotationRecord,
   confirmTaskMessage,
 } from "./chat-draft-send-recovery.fixture";
+import { sendable } from "@/lib/composer/__tests__/supply-files-fixtures";
+import { NO_FILES } from "@/lib/composer/message-files";
 
 const harness = createMirroredDraftDeliveryHarness();
 const { openRenderer } = harness;
@@ -278,7 +280,7 @@ it("rejects a changed payload reused with the already taken action", async () =>
   await main.flush();
   const original = {
     ...args,
-    content: MESSAGE_CONTENT,
+    content: sendable(MESSAGE_CONTENT),
     browserAnnotations: [annotationRecord("a".repeat(64))],
     ...renderer.mirror.captureComposerDraftDeliveries(address, "host-a"),
   };
@@ -311,7 +313,7 @@ it("rejects a changed payload reused with the already taken action", async () =>
     .getState()
     .sendSeededUserMessage({
       ...args,
-      content: later,
+      content: sendable(later),
       ...renderer.mirror.captureComposerDraftDeliveries(address, "host-a"),
     });
   const frames = renderer.session.sent.filter((frame) => frame.kind === "send");
@@ -333,7 +335,7 @@ it("rejects a changed payload reused with the already taken action", async () =>
       ...original,
       messageId: "new-message",
       clientActionId: "new-action",
-      content: MESSAGE_CONTENT,
+      content: sendable(MESSAGE_CONTENT),
       ...renderer.mirror.captureComposerDraftDeliveries(address, "host-a"),
     }),
   ).not.toBeNull();
@@ -589,4 +591,184 @@ it("keeps a non-authored draft editable and sendable on a previously sent chat a
       (frame) => frame.kind === "send" && frame.messageId === secondMessageId,
     ),
   ).toHaveLength(1);
+});
+
+it("keeps a Focused opening follow-up desktop draft sendable on after_safe_point or downgraded after_turn while rejecting unauthorized mutations", async () => {
+  const { main, renderer } = await harness.start();
+  const opening =
+    await import("@/components/epic-canvas/renderers/chat-tile-opening");
+  const handoffStore =
+    await import("@/stores/epics/initial-chat-handoff-store");
+  const scope = {
+    hostId: target.hostId,
+    userId: target.accountId,
+    epicId: address.epicId,
+  };
+  const chat = { ...scope, chatId: address.chatId };
+  handoffStore.registerInitialChatHandoff({
+    ...scope,
+    chatId: address.chatId,
+    content: MESSAGE_CONTENT,
+    settings: PICKED_SETTINGS,
+    worktreeIntent: null,
+    placement: null,
+    opensNewTask: true,
+    messageId: "opening-msg-1",
+    clientActionId: "opening-act-1",
+    createdAt: 1,
+  });
+
+  const focusedContent = composerDoc("Steer or downgrade");
+  renderer.composer.useComposerDraftStore
+    .getState()
+    .replaceDraft(address, focusedContent, null);
+  renderer.composer.recordComposerAuthoredEdit(address);
+  await main.flush();
+  const focusedDeliveries = renderer.mirror.captureComposerDraftDeliveries(
+    address,
+    target.hostId,
+  );
+  expect(
+    opening.queueOpeningFollowUp(
+      chat,
+      {
+        content: focusedContent,
+        files: NO_FILES,
+        contentText: "Steer or downgrade",
+        attachments: [],
+        settings: PICKED_SETTINGS,
+        deliveryPolicy: "after_turn",
+        restore: {
+          content: focusedContent,
+          browserAnnotations: [],
+          ...focusedDeliveries,
+        },
+        restartConfirmed: false,
+      },
+      true,
+    ),
+  ).toBe(true);
+  const focusedFollowUp = handoffStore.selectInitialChatHandoff(
+    handoffStore.useInitialChatHandoffStore.getState(),
+    scope,
+  )?.followUps?.[0];
+  if (focusedFollowUp === undefined) {
+    throw new Error("expected focused follow-up");
+  }
+  expect(focusedFollowUp.deliveryPolicy).toBe("after_safe_point");
+  expect(focusedFollowUp.desktopDraft).toBe(true);
+
+  const session = renderer.session.handle.store.getState();
+  const baseDispatch = {
+    draftDeliveries: [],
+    messageId: focusedFollowUp.messageId,
+    clientActionId: focusedFollowUp.clientActionId,
+    content: sendable(focusedContent),
+    sender: { type: "user" as const, userId: target.accountId },
+    settings: PICKED_SETTINGS,
+    accountContext: focusedFollowUp.accountContext,
+    worktreeIntent: null,
+  };
+  // Permitted capability-only downgrade from after_safe_point to after_turn
+  // matches main's fallback fingerprint and dispatches on the wire.
+  expect(
+    session.sendSeededUserMessage({
+      ...baseDispatch,
+      deliveryPolicy: "after_turn",
+    }),
+  ).not.toBeNull();
+  // Original after_safe_point still matches; unauthorized policy or altered
+  // text is rejected by main.
+  expect(
+    session.sendSeededUserMessage({
+      ...baseDispatch,
+      deliveryPolicy: "after_safe_point",
+    }),
+  ).not.toBeNull();
+  expect(
+    session.sendSeededUserMessage({
+      ...baseDispatch,
+      deliveryPolicy: "auto",
+    }),
+  ).toBeNull();
+  expect(
+    session.sendSeededUserMessage({
+      ...baseDispatch,
+      content: sendable(composerDoc("Tampered text")),
+      deliveryPolicy: "after_turn",
+    }),
+  ).toBeNull();
+
+  // Detailed follow-up (after_turn) cannot be upgraded to after_safe_point.
+  renderer.composer.detachComposerDraftAfterDispatch(address);
+  await main.flush();
+  const detailedContent = composerDoc("Detailed queue only");
+  renderer.composer.useComposerDraftStore
+    .getState()
+    .replaceDraft(address, detailedContent, null);
+  renderer.composer.recordComposerAuthoredEdit(address);
+  await main.flush();
+  const detailedDeliveries = renderer.mirror.captureComposerDraftDeliveries(
+    address,
+    target.hostId,
+  );
+  expect(
+    opening.queueOpeningFollowUp(
+      chat,
+      {
+        content: detailedContent,
+        files: NO_FILES,
+        contentText: "Detailed queue only",
+        attachments: [],
+        settings: PICKED_SETTINGS,
+        deliveryPolicy: "after_turn",
+        restore: {
+          content: detailedContent,
+          browserAnnotations: [],
+          ...detailedDeliveries,
+        },
+        restartConfirmed: false,
+      },
+      false,
+    ),
+  ).toBe(true);
+  const detailedFollowUp = handoffStore.selectInitialChatHandoff(
+    handoffStore.useInitialChatHandoffStore.getState(),
+    scope,
+  )?.followUps?.[1];
+  if (detailedFollowUp === undefined) {
+    throw new Error("expected detailed follow-up");
+  }
+  const detailedBase = {
+    draftDeliveries: [],
+    messageId: detailedFollowUp.messageId,
+    clientActionId: detailedFollowUp.clientActionId,
+    content: sendable(detailedContent),
+    sender: { type: "user" as const, userId: target.accountId },
+    settings: PICKED_SETTINGS,
+    accountContext: detailedFollowUp.accountContext,
+    worktreeIntent: null,
+  };
+  expect(
+    session.sendSeededUserMessage({
+      ...detailedBase,
+      deliveryPolicy: "after_safe_point",
+    }),
+  ).toBeNull();
+  expect(
+    session.sendSeededUserMessage({
+      ...detailedBase,
+      deliveryPolicy: "after_turn",
+    }),
+  ).not.toBeNull();
+
+  expect(
+    renderer.session.sent
+      .filter((frame) => frame.kind === "send")
+      .map((frame) => [frame.messageId, frame.deliveryPolicy]),
+  ).toEqual([
+    [focusedFollowUp.messageId, "after_turn"],
+    [focusedFollowUp.messageId, "after_safe_point"],
+    [detailedFollowUp.messageId, "after_turn"],
+  ]);
 });

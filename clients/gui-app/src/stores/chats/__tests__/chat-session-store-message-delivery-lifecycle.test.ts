@@ -44,14 +44,20 @@ import {
   readPersistedDeliveryRestoreAck,
   writePersistedDeliveryRestoreAck,
 } from "@/lib/chats/delivery-restore-ack-persistence";
-import { deliveryRestoreAckKey } from "@/lib/persist";
+import { deliveryRestoreAckKey, persistKey } from "@/lib/persist";
 import { getProcessMemoryRuntime } from "@/stores/replica-memory/process-memory-accountant";
+import { sendable } from "@/lib/composer/__tests__/supply-files-fixtures";
 
 const EPIC_ID = "epic-delivery-lifecycle";
 const CHAT_ID = "chat-delivery-lifecycle";
-const ADDRESS = { epicId: EPIC_ID, chatId: CHAT_ID };
 const OWNER_ID = "owner-delivery-lifecycle";
 const HOST_ID = "host-delivery-lifecycle";
+const ACK_SCOPE = {
+  accountId: OWNER_ID,
+  hostId: HOST_ID,
+  epicId: EPIC_ID,
+  chatId: CHAT_ID,
+};
 
 const CONTENT: JsonContent = {
   type: "doc",
@@ -275,7 +281,7 @@ function sendPrompt(harness: Harness): {
   readonly messageId: string;
 } {
   const action = harness.handle.store.getState().sendMessage({
-    content: CONTENT,
+    content: sendable(CONTENT),
     sender: { type: "user", userId: OWNER_ID },
     settings: SETTINGS,
     attachments: [],
@@ -733,7 +739,7 @@ describe("chat-session-store messageDelivery: take gates", () => {
     // Simulates another window/tab on this device already restoring this
     // exact message and persisting its own marker, read live at take-time
     // rather than only at store construction.
-    writePersistedDeliveryRestoreAck(ADDRESS, {
+    writePersistedDeliveryRestoreAck(ACK_SCOPE, {
       messageId: "message-1",
       expectedRevision: 1,
     });
@@ -743,6 +749,64 @@ describe("chat-session-store messageDelivery: take gates", () => {
 });
 
 describe("chat-session-store messageDelivery: acknowledgement marker", () => {
+  it("a marker kept under the key that named no account or host neither suppresses the withdrawal nor is read as this owner's", () => {
+    const legacyKey = `${persistKey("delivery-restore-ack-by-task")}:${EPIC_ID}:${CHAT_ID}`;
+    const legacyBytes = JSON.stringify({
+      messageId: "message-1",
+      expectedRevision: 1,
+    });
+    window.localStorage.setItem(legacyKey, legacyBytes);
+    harness = createHarness();
+    emitSnapshot(harness.callbacks(), {
+      messageDelivery: withdrawnDelivery("message-1", 1, {
+        restore: CONTENT,
+        restoreClaimed: false,
+      }),
+    });
+
+    expect(harness.sent).toHaveLength(0);
+    expect(
+      harness.handle.store.getState().peekMessageDeliveryRestoration(),
+    ).toEqual({ messageId: "message-1", revision: 1, content: CONTENT });
+    expect(readPersistedDeliveryRestoreAck(ACK_SCOPE)).toBeNull();
+    expect(window.localStorage.getItem(legacyKey)).toBe(legacyBytes);
+  });
+
+  it.each([
+    { label: "account", other: { ...ACK_SCOPE, accountId: "another-account" } },
+    { label: "host", other: { ...ACK_SCOPE, hostId: "another-host" } },
+  ])(
+    "a marker another $label persisted for the same task and chat neither suppresses this owner's restoration nor is acknowledged or cleared by it",
+    ({ other }) => {
+      const foreign = { messageId: "message-1", expectedRevision: 1 };
+      writePersistedDeliveryRestoreAck(other, foreign);
+      harness = createHarness();
+      emitSnapshot(harness.callbacks(), {
+        messageDelivery: withdrawnDelivery("message-1", 1, {
+          restore: CONTENT,
+          restoreClaimed: false,
+        }),
+      });
+
+      const restoration = takeRestoration(harness.handle);
+      expect(restoration).toEqual({
+        messageId: "message-1",
+        revision: 1,
+        content: CONTENT,
+      });
+      harness.handle.store.getState().messageDeliveryRestored({
+        messageId: "message-1",
+        expectedRevision: 1,
+      });
+
+      expect(harness.sent.map((frame) => frame.kind)).toEqual([
+        "messageDeliveryRestored",
+      ]);
+      expect(readPersistedDeliveryRestoreAck(ACK_SCOPE)).toEqual(foreign);
+      expect(readPersistedDeliveryRestoreAck(other)).toEqual(foreign);
+    },
+  );
+
   it("messageDeliveryRestored writes the persisted key with the right value", () => {
     harness = createHarness();
     const callbacks = harness.callbacks();
@@ -763,11 +827,10 @@ describe("chat-session-store messageDelivery: acknowledgement marker", () => {
 
     expect(
       JSON.parse(
-        window.localStorage.getItem(deliveryRestoreAckKey(EPIC_ID, CHAT_ID)) ??
-          "null",
+        window.localStorage.getItem(deliveryRestoreAckKey(ACK_SCOPE)) ?? "null",
       ),
     ).toEqual({ messageId: "message-1", expectedRevision: 3 });
-    expect(readPersistedDeliveryRestoreAck(ADDRESS)).toEqual({
+    expect(readPersistedDeliveryRestoreAck(ACK_SCOPE)).toEqual({
       messageId: "message-1",
       expectedRevision: 3,
     });
@@ -784,7 +847,7 @@ describe("chat-session-store messageDelivery: acknowledgement marker", () => {
       expectedRevision: 5,
     });
     expect(harness.sent).toHaveLength(0);
-    expect(readPersistedDeliveryRestoreAck(ADDRESS)).toEqual({
+    expect(readPersistedDeliveryRestoreAck(ACK_SCOPE)).toEqual({
       messageId: "message-1",
       expectedRevision: 5,
     });
@@ -833,7 +896,7 @@ describe("chat-session-store messageDelivery: acknowledgement marker", () => {
     expect(
       harness.handle.store.getState().unacknowledgedDeliveryRestore,
     ).toBeNull();
-    expect(readPersistedDeliveryRestoreAck(ADDRESS)).toBeNull();
+    expect(readPersistedDeliveryRestoreAck(ACK_SCOPE)).toBeNull();
   });
 
   it("a REJECTED ack of the acknowledgement ALSO clears the marker and the persisted key - the host never refuses one", () => {
@@ -861,7 +924,7 @@ describe("chat-session-store messageDelivery: acknowledgement marker", () => {
     expect(
       harness.handle.store.getState().unacknowledgedDeliveryRestore,
     ).toBeNull();
-    expect(readPersistedDeliveryRestoreAck(ADDRESS)).toBeNull();
+    expect(readPersistedDeliveryRestoreAck(ACK_SCOPE)).toBeNull();
   });
 
   it("a view that has moved on to another message clears the marker WITHOUT sending", () => {
@@ -882,7 +945,7 @@ describe("chat-session-store messageDelivery: acknowledgement marker", () => {
     expect(
       harness.handle.store.getState().unacknowledgedDeliveryRestore,
     ).toBeNull();
-    expect(readPersistedDeliveryRestoreAck(ADDRESS)).toBeNull();
+    expect(readPersistedDeliveryRestoreAck(ACK_SCOPE)).toBeNull();
   });
 
   it("a view the host has already claimed clears the marker WITHOUT sending", () => {
@@ -904,7 +967,7 @@ describe("chat-session-store messageDelivery: acknowledgement marker", () => {
     expect(
       harness.handle.store.getState().unacknowledgedDeliveryRestore,
     ).toBeNull();
-    expect(readPersistedDeliveryRestoreAck(ADDRESS)).toBeNull();
+    expect(readPersistedDeliveryRestoreAck(ACK_SCOPE)).toBeNull();
   });
 
   it("resends with a NEW clientActionId once the earlier one is no longer pending, as a reconnect sweep would leave it", () => {

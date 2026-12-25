@@ -64,6 +64,7 @@ interface Mount {
   readonly queueEditTargetId?: string;
   readonly steerEnabled?: boolean;
   readonly steerProtocolSupported?: boolean;
+  readonly settingsEndTurn?: boolean;
 }
 
 function mount(input: Mount) {
@@ -111,6 +112,7 @@ function mount(input: Mount) {
       hasPendingApprovals: false,
       sendDisabled: false,
       sendDisabledHint: null,
+      sendNoticeRef: null,
       workspaceBlocked: false,
       imagesUnsupported: false,
       attachmentPreparationPending: false,
@@ -118,7 +120,9 @@ function mount(input: Mount) {
       onSideChat: null,
       targetHostId: null,
       queueEditTargetId: input.queueEditTargetId ?? null,
+      supplyFiles: () => null,
       getDraftBlobBridgeSupported: () => false,
+      getSteerWithOtherSettingsEndsTurn: () => input.settingsEndTurn === true,
     }),
   );
   return { ...hook, onSubmitMessage };
@@ -199,7 +203,7 @@ describe("a bot's or a thread's chat, a send while a turn runs", () => {
   });
 
   it.each(["enter", "mod-enter"] as const)(
-    "sends %s to run next, with no restart dialog, when the model differs from the running turn's",
+    "sends %s to run next, with no restart dialog, when the model differs and the host runs it after the turn",
     (source) => {
       const { result, onSubmitMessage } = mount({
         activeTurn: RUNNING_TURN,
@@ -215,6 +219,27 @@ describe("a bot's or a thread's chat, a send while a turn runs", () => {
       expect(sent.deliveryPolicy).toBe("auto");
       expect(sent.settings).toMatchObject({ model: "claude-opus" });
       expect(sent.restartConfirmed).toBe(false);
+      expect(result.current.steerConflict.open).toBe(false);
+    },
+  );
+
+  it.each(["enter", "mod-enter"] as const)(
+    "steers %s into the turn, with no dialog, when the model differs and the host ends the turn for it",
+    (source) => {
+      const { result, onSubmitMessage } = mount({
+        activeTurn: RUNNING_TURN,
+        steerByDefault: true,
+        modelSlug: "claude-opus",
+        settingsEndTurn: true,
+      });
+
+      act(() => {
+        result.current.submitDraft(source);
+      });
+
+      const sent = sentOnce(onSubmitMessage);
+      expect(sent.deliveryPolicy).toBe("after_safe_point");
+      expect(sent.settings).toMatchObject({ model: "claude-opus" });
       expect(result.current.steerConflict.open).toBe(false);
     },
   );

@@ -9,6 +9,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup } from "@testing-library/react";
+import * as Y from "yjs";
 import { assertTestFixture } from "@/lib/registries/test-support/epic-session-pool-test-support";
 import { captureTimeouts } from "@/lib/registries/test-support/captured-timeouts";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
@@ -24,6 +25,7 @@ import {
 import {
   bodyDoc,
   COMPUTER_HOST_ID,
+  firstParagraphText,
   OTHER_COMPUTER_HOST_ID,
   openProofScenario,
   replaceWord,
@@ -342,6 +344,192 @@ describe("the successor holds what the old server confirmed", () => {
       expect(textOf(next.doc, artifactId)).toEqual(scenario.shown());
       expect(next.received()).toHaveLength(1);
       expect(scenario.unsynced()).toBe(false);
+    });
+
+    describe("a computer names the edits its saved version holds", () => {
+      const typed = ["vb", "vc"].map((word) => ({ word, position: undefined }));
+
+      /** Repeats the batches `indexes` of what `server` took, saved at 12. */
+      function nameSaved(
+        server: ProofServer,
+        indexes: readonly number[],
+      ): void {
+        const stream = server.stream();
+        assertTestFixture(stream, "expected an open document stream");
+        const batches = server.received();
+        stream.docUpdate(
+          server.guid,
+          Y.mergeUpdates(indexes.map((index) => batches[index].update)),
+          { publishedSeq: 12 },
+        );
+      }
+
+      it("puts none of them back on the pool's copy after a merge rewrote the line", async () => {
+        const scenario = await open("named-all", [computer(5), pool(5)], 10);
+        await confirmWords(scenario, scenario.first, typed);
+        const shown = scenario.shown();
+        nameSaved(scenario.first, [0, 1]);
+        await scenario.settle();
+        expect(scenario.shown()).toEqual(shown);
+
+        const next = await scenario.moveToNext({
+          seed: bodyDoc(scenario.artifactId, [`${SEED} vq`], 7101),
+          seedPosition: 12,
+        });
+        await scenario.settle();
+
+        expect(scenario.shownBy()).toBe(POOL_HOST_ID);
+        expect(scenario.shown()).toEqual([`${SEED} vq`]);
+        expect(next.received()).toHaveLength(0);
+        expect(scenario.unsynced()).toBe(false);
+      });
+
+      it("still puts the edit after them back, once", async () => {
+        const scenario = await open("named-first", [computer(5), pool(5)], 10);
+        await confirmWords(scenario, scenario.first, typed);
+        nameSaved(scenario.first, [0]);
+        await scenario.settle();
+
+        const next = await scenario.moveToNext({
+          seed: bodyDoc(scenario.artifactId, [`${SEED} vb`], 7102),
+          seedPosition: 12,
+        });
+        await scenario.settle();
+
+        expect(scenario.shown()).toEqual([`${SEED} vb vc`]);
+        expect(textOf(next.doc, scenario.artifactId)).toEqual([
+          `${SEED} vb vc`,
+        ]);
+        expect(next.received()).toHaveLength(1);
+      });
+
+      it("puts back none of their half-typed lines when another person's words are in the line too", async () => {
+        const written =
+          "Start words here. Written by A while offline. Final words here.";
+        const scenario = await open("two-people", [computer(5), pool(5)], 10);
+        const { first, artifactId } = scenario;
+        // A merge replaces the line, as the computer's own merge does.
+        const merge = async (words: string, seq: number): Promise<void> => {
+          first.refresh(
+            (fragment) => {
+              const text = firstParagraphText(fragment);
+              text.delete(0, text.length);
+              text.insert(0, words);
+            },
+            { publishedSeq: seq },
+          );
+          await scenario.settle();
+        };
+        const insert = async (at: number, words: string): Promise<void> => {
+          scenario.edit((fragment) =>
+            firstParagraphText(fragment).insert(at, words),
+          );
+          await scenario.settle();
+        };
+        const fromA = "Written by A while offline.";
+        await merge(fromA, 11);
+        await insert(fromA.length, " Final words ");
+        expect(scenario.shown()).toEqual([`${fromA} Final words `]);
+        // The merge that kept both people's words replaced the line again.
+        await merge(`${fromA} Final words `, 12);
+        await insert(0, "Start words");
+        await merge(`Start words${fromA} Final words `, 13);
+        await insert("Start words".length, " here. ");
+        expect(scenario.shown()).toEqual([
+          `Start words here. ${fromA} Final words `,
+        ]);
+        nameSaved(first, [0, 1, 2]);
+        await scenario.settle();
+
+        const next = await scenario.moveToNext({
+          seed: bodyDoc(artifactId, [written], 7107),
+          seedPosition: 14,
+        });
+        await scenario.settle();
+        expect(scenario.shownBy()).toBe(POOL_HOST_ID);
+        expect(scenario.shown()).toEqual([written]);
+        expect(next.received()).toHaveLength(0);
+      });
+
+      it("counts them again after the connection was lost", async () => {
+        const scenario = await open("named-back", [computer(5), pool(5)], 10);
+        await confirmWords(scenario, scenario.first, typed);
+        scenario.lose(scenario.first);
+        await scenario.settle();
+        scenario.reconnect(scenario.first);
+        await scenario.settle();
+        nameSaved(scenario.first, [0, 1]);
+        await scenario.settle();
+
+        await scenario.moveToNext({
+          seed: bodyDoc(scenario.artifactId, [`${SEED} vq`], 7103),
+          seedPosition: 12,
+        });
+        await scenario.settle();
+        expect(scenario.shown()).toEqual([`${SEED} vq`]);
+      });
+
+      it("puts none back when the computer restarts, nor on the pool's copy after it", async () => {
+        const merged = [`${SEED} vq`];
+        const scenario = await openWithAppSessions(
+          "named-restart",
+          [computer(5), computer(5), pool(5)],
+          10,
+          new Map([[1, { seedPosition: 12, paragraphs: merged }]]),
+        );
+        await confirmWords(scenario, scenario.first, typed);
+        nameSaved(scenario.first, [0, 1]);
+        await scenario.settle();
+        scenario.restart(scenario.first, {
+          minor: 5,
+          seed: bodyDoc(scenario.artifactId, merged, 7105),
+          seedPosition: 12,
+        });
+        await scenario.settle();
+        expect(scenario.shown()).toEqual(merged);
+        const restarted = scenario.servers()[1];
+        expect(restarted.received()).toHaveLength(0);
+
+        const next = await scenario.moveToNext({
+          seed: bodyDoc(scenario.artifactId, merged, 7106),
+          seedPosition: 12,
+        });
+        await scenario.settle();
+        expect(scenario.shownBy()).toBe(POOL_HOST_ID);
+        expect(scenario.shown()).toEqual(merged);
+        expect(next.received()).toHaveLength(0);
+      });
+
+      it.each(["named", "not named"] as const)(
+        "repeats no deletion that was %s where the pool does not say what arrived",
+        async (answer) => {
+          const scenario = await open(
+            `named-delete-${answer === "named"}`,
+            [computer(5), pool(5)],
+            10,
+          );
+          const { first, artifactId } = scenario;
+          scenario.edit((fragment) =>
+            fragment.doc?.transact(() => replaceWord(fragment, "words", "")),
+          );
+          await scenario.settle();
+          expect(first.received()).toHaveLength(1);
+          if (answer === "named") nameSaved(first, [0]);
+          else
+            first.refresh((fragment) => typeAtEnd(fragment, "vz"), {
+              publishedSeq: 12,
+            });
+          await scenario.settle();
+
+          const next = await scenario.moveToNext({
+            seed: bodyDoc(artifactId, ["published words vz"], 7104),
+            seedPosition: 12,
+          });
+          await scenario.settle();
+          expect(scenario.shown()).toEqual(["published words vz"]);
+          expect(next.received()).toHaveLength(0);
+        },
+      );
     });
 
     it("a copy at an earlier position is behind, even with the same text, and holds once it reaches the position", async () => {
@@ -731,6 +919,7 @@ describe("the successor holds what the old server confirmed", () => {
       const next = await scenario.moveToNext({
         seed: bodyDoc(artifactId, [`${SEED} vb`], 7011),
         seedPosition: 20,
+        receiptFrom: scenario.first,
       });
       await scenario.settle();
 
@@ -741,7 +930,7 @@ describe("the successor holds what the old server confirmed", () => {
     });
 
     it("keeps the peer’s marked paragraph alone when it holds the plain authored paragraph’s words", async () => {
-      const scenario = await open("marks", [pool(1), computer(1)], undefined);
+      const scenario = await open("marks", [pool(5), computer(5)], undefined);
       const { artifactId } = scenario;
       await confirmWords(scenario, scenario.first, [
         { word: "vb", position: undefined },
@@ -756,6 +945,7 @@ describe("the successor holds what the old server confirmed", () => {
       const next = await scenario.moveToNext({
         seed: marked,
         seedPosition: undefined,
+        receiptFrom: scenario.first,
       });
       await scenario.settle();
 
@@ -814,12 +1004,19 @@ describe("the successor holds what the old server confirmed", () => {
      * The document is on the chain: the first computer's seed states a position.
      * It confirms `vw` with no position and dies. Another person writes
      * `vu` on the pool, which never had `vw`. The computer in `returning` serves
-     * `copy`, with no receipt and no position.
+     * `copy`, with no position. Its receipt names what the first computer had
+     * when `holdsConfirmed`.
      */
     async function returnWithCopy(
       returning: ProofHost,
       copy: readonly string[],
-      holdSuccessorAck: boolean,
+      {
+        holdSuccessorAck,
+        holdsConfirmed,
+      }: {
+        readonly holdSuccessorAck: boolean;
+        readonly holdsConfirmed: boolean;
+      },
     ) {
       const scenario = await open(
         `returns-${returning.hostId}`,
@@ -850,6 +1047,7 @@ describe("the successor holds what the old server confirmed", () => {
       const back = await scenario.moveToNext({
         seed: bodyDoc(artifactId, copy, 7016),
         seedPosition: undefined,
+        receiptFrom: holdsConfirmed ? scenario.first : undefined,
         sameAs:
           returning.hostId === COMPUTER_HOST_ID ? scenario.first : undefined,
       });
@@ -869,7 +1067,10 @@ describe("the successor holds what the old server confirmed", () => {
     it("keeps an independent merged copy that holds the acknowledged word alone, with nothing written", async () => {
       const copy = [`${SEED} vw vu`];
       const { scenario, poolServer, back, artifactId, epicId, sourceHandle } =
-        await returnWithCopy(computer(5), copy, true);
+        await returnWithCopy(computer(5), copy, {
+          holdSuccessorAck: true,
+          holdsConfirmed: true,
+        });
 
       expect(scenario.shown()).toEqual(copy);
       expect(scenario.shownBy()).toBe(COMPUTER_HOST_ID);
@@ -893,7 +1094,10 @@ describe("the successor holds what the old server confirmed", () => {
         epicId,
         sourceHandle,
         confirmed,
-      } = await returnWithCopy(computer(5), copy, true);
+      } = await returnWithCopy(computer(5), copy, {
+        holdSuccessorAck: true,
+        holdsConfirmed: false,
+      });
 
       expect(scenario.shown()).toEqual(expected);
       expect(scenario.shownBy()).toBe(COMPUTER_HOST_ID);
@@ -924,7 +1128,7 @@ describe("the successor holds what the old server confirmed", () => {
       const { scenario, back } = await returnWithCopy(
         otherComputer(5),
         [`${SEED} vw vu`],
-        false,
+        { holdSuccessorAck: false, holdsConfirmed: true },
       );
 
       expect(scenario.shownBy()).toBe(OTHER_COMPUTER_HOST_ID);

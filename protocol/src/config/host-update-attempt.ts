@@ -146,6 +146,12 @@ export const HOST_UPDATE_REFUSES_RPC_CODE = "host-refuses-rpc";
 export const HOST_STORE_FORMAT_FLOOR_CODE = "E_HOST_STORE_FORMAT_FLOOR";
 
 /**
+ * CLI refusal when the disk has no room for the selected host. The host tries
+ * such an update again, and the GUI keeps its closed banner closed meanwhile.
+ */
+export const HOST_DISK_FULL_CODE = "E_HOST_DISK_FULL";
+
+/**
  * Durable provenance for a terminal conclusion written by crash recovery.
  *
  * A normal executor reaches `complete` through its verifying segment. Recovery
@@ -272,6 +278,16 @@ export type HostUpdateAttemptRecord = {
    * Here, forgetting is impossible to confuse with succeeding.
    */
   readonly verification?: HostUpdateAttemptVerification;
+  /**
+   * The boot of the machine this record was last written in
+   * (`currentBootId`). Nothing that wrote an active record of another boot is
+   * running any more, whatever the record's age.
+   *
+   * Additive and optional like the keys above: absent on records written
+   * before it existed and where the machine has no such id. Absence means
+   * unknown, never "this boot".
+   */
+  readonly bootId?: string;
 };
 
 /**
@@ -680,6 +696,9 @@ function parseAttemptFields(
     return null;
   }
 
+  // Never a reason to refuse the record: without it the record's age decides.
+  const bootId = nonEmptyString(obj.bootId);
+
   return {
     schemaVersion,
     attemptId,
@@ -698,6 +717,7 @@ function parseAttemptFields(
     ...(recovery === undefined ? {} : { recovery }),
     ...(claim === undefined ? {} : { claim }),
     ...(verification === undefined ? {} : { verification }),
+    ...(bootId === null ? {} : { bootId }),
   };
 }
 

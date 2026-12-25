@@ -74,8 +74,8 @@ export function readSkillDrop(dropped: readonly DroppedEntry[]): SkillDrop {
   const files = dropped.length === 1 ? folderFiles(dropped[0]) : null;
   const document =
     files === null || !storable(files) ? null : skillDocument(files);
-  if (files === null || document === null) return notASkill(names);
-  return { kind: "skill", label: names.join(", "), files, ...document };
+  if (document === null) return notASkill(names);
+  return { kind: "skill", label: names.join(", "), ...document };
 }
 
 function folderFiles(entry: DroppedEntry): readonly SkillFolderFile[] | null {
@@ -158,15 +158,72 @@ function foldersOf(path: string): string[] {
     .map((_, depth) => segments.slice(0, depth + 1).join("/"));
 }
 
-function skillDocument(
-  files: readonly SkillFolderFile[],
-): { readonly name: string; readonly description: string } | null {
+/**
+ * The skill's name and description, and the files to add. The server and
+ * agents' harnesses read front matter as strict YAML, which a plain value
+ * holding ": " breaks, as a description often does. When YAML cannot read it,
+ * the `name:` and `description:` lines are quoted, and the skill is added with
+ * that `SKILL.md`, so what is stored reads alike everywhere; every other byte
+ * stays as given.
+ */
+function skillDocument(files: readonly SkillFolderFile[]): {
+  readonly name: string;
+  readonly description: string;
+  readonly files: readonly SkillFolderFile[];
+} | null {
   const entries = files.filter(
     (file) => file.path.split("/").at(-1) === SKILL_ENTRY_FILE,
   );
   if (entries.length !== 1 || entries[0].path !== SKILL_ENTRY_FILE) return null;
   const text = textOrNull(entries[0].bytes);
-  return text === null ? null : frontMatter(text);
+  if (text === null) return null;
+  const read = frontMatter(text);
+  if (read !== null) return { ...read, files };
+  const quoted = withPlainLinesQuoted(text);
+  const requoted = quoted === null ? null : frontMatter(quoted);
+  if (quoted === null || requoted === null) return null;
+  const original = entries[0].bytes;
+  // Decoding dropped a leading byte-order mark; it goes back on, so only the quoted lines differ.
+  const byteOrderMark =
+    original[0] === 0xef && original[1] === 0xbb && original[2] === 0xbf
+      ? "\uFEFF"
+      : "";
+  const bytes = new TextEncoder().encode(`${byteOrderMark}${quoted}`);
+  return {
+    ...requoted,
+    files: files.map((file) =>
+      file.path === SKILL_ENTRY_FILE ? { path: file.path, bytes } : file,
+    ),
+  };
+}
+
+/**
+ * `text` with its front matter's top-level `name:` and `description:` lines
+ * quoted where their value is plain: on the same line, and not already quoted,
+ * a block, a list, a map or followed by a comment. Null when YAML can read the
+ * front matter as it is, so one it reads but refuses, such as
+ * `description: ~`, stays refused; and null when no line changes.
+ */
+function withPlainLinesQuoted(text: string): string | null {
+  const opening = /^---(?!-)[^\r\n]*\r?\n/.exec(text);
+  if (opening === null) return null;
+  const tail = text.slice(opening[0].length);
+  const closing = /^---[ \t]*\r?$/m.exec(tail);
+  if (closing === null) return null;
+  const block = tail.slice(0, closing.index);
+  if (readsAsYaml(block)) return null;
+  const quotedBlock = block.replace(
+    /^(name|description):((?:[ \t][^\r\n]*?)?)(\r?)$/gm,
+    (line: string, key: string, rest: string, carriage: string) => {
+      const value = rest.trim();
+      return value === "" || /^["'|>[{&*!]/.test(value) || /[ \t]#/.test(value)
+        ? line
+        : `${key}: ${JSON.stringify(value)}${carriage}`;
+    },
+  );
+  return quotedBlock === block
+    ? null
+    : `${opening[0]}${quotedBlock}${tail.slice(closing.index)}`;
 }
 
 function textOrNull(bytes: Uint8Array): string | null {
@@ -199,6 +256,12 @@ function frontMatter(
   if (name === null || description === null || !SKILL_NAME_PATTERN.test(name))
     return null;
   return { name, description };
+}
+
+/** Whether YAML reads `source` with no error or warning, whatever it holds. */
+function readsAsYaml(source: string): boolean {
+  const document = parseDocument(source, { merge: true });
+  return document.errors.length === 0 && document.warnings.length === 0;
 }
 
 function yamlData(source: string): object | null {

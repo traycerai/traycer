@@ -53,6 +53,7 @@ import {
 import { subscribeSignInReadsReask } from "@/lib/auth/sign-in-moves";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import { recordingRefusedHost } from "@/lib/host/refused-host";
+import { createAwakeChatSandboxes } from "@/lib/host/awake-chat-sandboxes";
 import { mountReturnWatch } from "@/lib/host/return-watch";
 import { acquireRendererSelectionKernel } from "@/lib/host/renderer-selection-kernel";
 import {
@@ -203,6 +204,7 @@ export function createHostRuntime<Registry extends VersionedRpcRegistry>(
   schedulingPolicy: RpcSchedulingPolicy<Registry>,
   runtimeState: HostRuntimeState<Registry>,
   credentialRenewalProbe: CredentialRenewalProbe<Registry> | null,
+  onRuntimeStarted: ((hostClient: HostClient<Registry>) => void) | null,
 ): TypedHostRuntime<Registry> {
   const {
     context,
@@ -383,15 +385,17 @@ export function createHostRuntime<Registry extends VersionedRpcRegistry>(
               },
               // A frozen sandbox's refused attach grant ends its session on
               // `SANDBOX_FROZEN`. The frozen tile frame and picker row read
-              // the host list, so re-read it (the directory and the picker's
-              // registry query) instead of leaving the host looking awake.
+              // the host list, so re-read it (the directory, the picker's
+              // registry query and the sandbox list, which sits under the same
+              // prefix) instead of leaving the host looking awake.
               onRemoteSessionTerminal: (_hostId, fatal) => {
                 refreshHostListOnSandboxFrozen(fatal, {
                   refreshDirectory: () => directory.refresh(),
                   invalidateRegisteredHosts: () =>
-                    queryClient.invalidateQueries({
-                      queryKey: authQueryKeys.registeredHostsAll(),
-                    }),
+                    queryClient.invalidateQueries(
+                      { queryKey: authQueryKeys.registeredHostsAll() },
+                      { cancelRefetch: false },
+                    ),
                 });
               },
             })).messenger;
@@ -582,6 +586,11 @@ export function createHostRuntime<Registry extends VersionedRpcRegistry>(
           ? mountReturnWatch({
               kernel: selectionKernel,
               directory,
+              awakeChatSandboxes: createAwakeChatSandboxes({
+                queryClient,
+                auth,
+                directory,
+              }),
               requestContextProvider,
               registry,
               auth: createStreamAuthRevalidator(auth),
@@ -646,6 +655,10 @@ export function createHostRuntime<Registry extends VersionedRpcRegistry>(
             client: runnerHost.selectionAuthority,
             kernel: selectionKernel,
           });
+          // Dial the pool immediately once auth, directory, runtime and the
+          // selection bridge are wired, rather than waiting for the rest of
+          // the React tree to mount `<PoolSessionMount />`.
+          onRuntimeStarted?.(activeRuntime.hostClient);
           const nextBinding = {
             runtime: activeRuntime,
             hostClient: activeRuntime.hostClient,

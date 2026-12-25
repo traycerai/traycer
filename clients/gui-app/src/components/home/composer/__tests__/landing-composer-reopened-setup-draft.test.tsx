@@ -30,9 +30,9 @@ import {
 } from "../../__tests__/landing-attachment-fixture";
 import {
   emptyLandingDraftWorkspaceSnapshot,
-  LANDING_DRAFT_PERSIST_KEY,
   useLandingDraftStore,
 } from "@/stores/home/landing-draft-store";
+import { landingDraftKey } from "@/lib/persist";
 import { landingDraftOwnSurfaceKey } from "@/stores/host/surface-host-selection-store";
 import {
   readStagedSandbox,
@@ -41,6 +41,8 @@ import {
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { budgetCatalogue } from "@/lib/sandboxes/__tests__/sandbox-catalogue-fixture";
 import type { StagedSandboxTarget } from "@/stores/composer/staged-sandbox-store";
+import type { StoredReturnedSandbox } from "@/lib/sandboxes/returned-sandbox";
+import type { SandboxSetupDraftStage } from "@/lib/sandboxes/sandbox-setup-draft-stage";
 import {
   handPendingSandboxSend,
   pickedRunSettings,
@@ -53,6 +55,7 @@ import type { WritePress } from "@/hooks/use-write-press";
 const FIRST_SANDBOX_ID = "setup-first-sandbox";
 const SECOND_SANDBOX_ID = "setup-second-sandbox";
 const DRAFT_ID = "reopened-setup-offer";
+const LANDING_DRAFT_PERSIST_KEY = landingDraftKey("user-a");
 const PERSONAL_NEW: Extract<StagedSandboxTarget, { kind: "new" }> = {
   kind: "new",
   configuration: { kind: "personal" },
@@ -202,6 +205,7 @@ function installSandboxApi(
               hostId: HOST_ID,
               state: latest.listedState,
               guestConfigured: latest.listedState === "awake",
+              phase: latest.listedState === "awake" ? "ready" : null,
             }),
           ];
     return Promise.resolve({ kind: "ok", response: { sandboxes } });
@@ -222,6 +226,8 @@ function installSetupDraft(input: {
   readonly id: string;
   readonly origin: typeof ORIGIN | null;
   readonly stage: Extract<StagedSandboxTarget, { kind: "new" }>;
+  readonly picked?: SandboxSetupDraftStage["picked"];
+  readonly returnedSandbox?: StoredReturnedSandbox;
   readonly closed: boolean;
 }): string {
   const installed = useLandingDraftStore.getState().installLandingDraft({
@@ -232,10 +238,10 @@ function installSetupDraft(input: {
     settings: null,
     workspace: emptyLandingDraftWorkspaceSnapshot(),
     closed: input.closed,
-    returnedSandbox: null,
+    returnedSandbox: input.returnedSandbox ?? null,
     namedHostId: null,
     ...(input.origin === null ? {} : { sandboxSetupOrigin: input.origin }),
-    sandboxSetupStage: { opened: input.stage, picked: null },
+    sandboxSetupStage: { opened: input.stage, picked: input.picked ?? null },
     durability: "in-memory",
   });
   if (!installed) throw new Error("expected the setup draft to install");
@@ -290,6 +296,7 @@ function createAnswer(
         hostId: HOST_ID,
         state,
         guestConfigured: state === "awake",
+        phase: state === "awake" ? "ready" : null,
       }),
     },
   };
@@ -415,6 +422,8 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+// The host here is an automation sandbox: its guest and phase report ready, and
+// it rejects environment.status as unsupported, so a send goes as main hands it.
 describe("a restored setup draft sent from the landing composer", () => {
   it("does not hand off after same-user re-entry while staged readiness is held", async () => {
     const attachment = await installAccount("user-a", "user-a");
@@ -754,7 +763,21 @@ describe("a restored setup draft sent from the landing composer", () => {
       ).toMatchObject({ target: EXISTING_PICK, userId: "user-a" }),
     );
 
+    const picked =
+      useLandingDraftStore.getState().drafts[0]?.sandboxSetupStage?.picked;
+    if (!picked) throw new Error("expected the selected setup sandbox");
     const accountB = await installAccount("user-b", "user-a");
+    expect(useLandingDraftStore.getState().drafts).toEqual([]);
+    // A separately installed draft may carry a pick made by another person.
+    act(() => {
+      installSetupDraft({
+        id: DRAFT_ID,
+        origin: ORIGIN,
+        stage: PERSONAL_NEW,
+        closed: false,
+        picked,
+      });
+    });
     const sandboxB = installSandboxApi(accountB.auth, {
       creates: [
         {
@@ -967,6 +990,16 @@ describe("a restored setup draft sent from the landing composer", () => {
     composer.unmount();
 
     const accountB = await installAccount("user-b", "user-a");
+    expect(useLandingDraftStore.getState().drafts).toEqual([]);
+    if (!returnedDraft?.returnedSandbox)
+      throw new Error("expected the given-back draft to retain its sandbox");
+    installSetupDraft({
+      id: returnedDraftId,
+      origin: ORIGIN,
+      stage: PERSONAL_NEW,
+      closed: true,
+      returnedSandbox: returnedDraft.returnedSandbox,
+    });
     const sandboxB = installSandboxApi(accountB.auth, {
       creates: [
         {

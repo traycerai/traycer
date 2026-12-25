@@ -1,7 +1,7 @@
 import { create } from "zustand";
 import { createJSONStorage } from "zustand/middleware";
 import { persistRouted } from "@/lib/persist/routed-persist";
-import { basePersistOptions, persistKey, STORE_KEYS } from "@/lib/persist";
+import { basePersistOptions, historySearchKey } from "@/lib/persist";
 import {
   DEFAULT_HISTORY_SEARCH,
   normalizePersistedHistorySearch,
@@ -9,7 +9,7 @@ import {
   type HistorySearchPatch,
   type HistorySearchState,
 } from "@/lib/history-search";
-import { preferenceStorage } from "@/lib/persist/preference-storage";
+import { accountPreferenceStorage } from "@/lib/persist/preference-storage";
 
 /**
  * Search / filter / sort state for the *ambient* history surfaces - the
@@ -27,39 +27,47 @@ import { preferenceStorage } from "@/lib/persist/preference-storage";
  */
 interface HistorySearchStoreState {
   readonly search: HistorySearchState;
+  /** An edit (including Clear) or a saved search, even when it matches the defaults. */
+  readonly hasMemory: boolean;
   readonly update: (patch: HistorySearchPatch) => void;
   readonly clear: () => void;
 }
-
-const HISTORY_SEARCH_PERSIST_KEY = persistKey(STORE_KEYS.historySearch);
 
 export const useHistorySearchStore = create<HistorySearchStoreState>()(
   persistRouted(
     (set, get) => ({
       search: DEFAULT_HISTORY_SEARCH,
+      hasMemory: false,
       update: (patch) => {
-        set({ search: patchHistorySearch(get().search, patch) });
+        set({
+          search: patchHistorySearch(get().search, patch),
+          hasMemory: true,
+        });
       },
       clear: () => {
-        if (get().search === DEFAULT_HISTORY_SEARCH) return;
-        set({ search: DEFAULT_HISTORY_SEARCH });
+        if (get().hasMemory && get().search === DEFAULT_HISTORY_SEARCH) return;
+        set({ search: DEFAULT_HISTORY_SEARCH, hasMemory: true });
       },
     }),
     {
-      ...basePersistOptions(HISTORY_SEARCH_PERSIST_KEY),
-      storage: createJSONStorage(() => preferenceStorage),
+      ...basePersistOptions(historySearchKey(null)),
+      storage: createJSONStorage(() => accountPreferenceStorage),
       // Persist only the data; the actions come from the initializer on rehydrate.
       partialize: (state) => ({ search: state.search }),
       // The default shallow merge takes the persisted `search` verbatim, so a
       // value written before a `HistorySearchState` field existed rehydrates
       // without it and every `.length` read on the new field crashes the
       // renderer (chatHosts, #1303). Normalize against defaults instead.
-      merge: (persistedState, currentState) => ({
-        ...currentState,
-        search: normalizePersistedHistorySearch(
-          isRecord(persistedState) ? persistedState.search : undefined,
-        ),
-      }),
+      merge: (persistedState, currentState) => {
+        const search = isRecord(persistedState)
+          ? persistedState.search
+          : undefined;
+        return {
+          ...currentState,
+          search: normalizePersistedHistorySearch(search),
+          hasMemory: isRecord(search),
+        };
+      },
     },
   ),
 );

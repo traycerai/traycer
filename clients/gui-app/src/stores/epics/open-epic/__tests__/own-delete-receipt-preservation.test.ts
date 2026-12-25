@@ -122,9 +122,6 @@ function openRig(
       epicId: epoch,
       userId: null,
       factories: {
-        streamClientFactory: () => {
-          throw new Error("expected records lane");
-        },
         laneSelection: {
           support: () => "supported",
           subscribeSupport: () => () => undefined,
@@ -652,7 +649,7 @@ it("carries and sends the confirmed #4298 Delete after pool replacement", async 
       source.handle.store.getState().poolReplacementWriteEvidence,
     ).toMatchObject([
       {
-        commandId: deleteId,
+        command: { commandId: deleteId },
         dispatch: "not-sent",
         baseline: { kind: "delete-artifact" },
       },
@@ -661,7 +658,6 @@ it("carries and sends the confirmed #4298 Delete after pool replacement", async 
       registry.replaceMounted(taskId, source.handle, successor.handle, {
         hostStamp: null,
         ownerIdentityKey: null,
-        editsTransferredToReplacement: false,
         poolRecovery: true,
       }),
     ).toBe(true);
@@ -787,7 +783,6 @@ it("drops a held Delete association on pool replacement and ignores its late ans
       registry.replaceMounted(taskId, source.handle, successor.handle, {
         hostStamp: null,
         ownerIdentityKey: null,
-        editsTransferredToReplacement: false,
         poolRecovery: true,
       }),
     ).toBe(true);

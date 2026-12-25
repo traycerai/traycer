@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { renderHook } from "@testing-library/react";
 import type { EnvironmentDescriptorV11 } from "@traycer/protocol/host/environment/contracts";
 import {
@@ -9,6 +9,7 @@ import {
   LANDING_DRAFT_PERSIST_KEY,
   useLandingDraftStore,
 } from "@/stores/home/landing-draft-store";
+import { installBrowserDraftOwner } from "@/stores/home/__tests__/browser-draft-storage.fixture";
 import type { HeaderTab } from "@/stores/tabs/types";
 import type { HeaderStripItem } from "@/stores/tabs/use-header-tabs";
 import { groupTaskList, taskListEnvironments } from "../task-list-grouping";
@@ -82,6 +83,7 @@ function newTaskSection(
     environments: ENVIRONMENTS,
     viewerId: VIEWER,
     activeItemId: DRAFT_ITEM.id,
+    assistantTaskId: null,
   });
   return groupTaskList({
     rows,
@@ -89,13 +91,17 @@ function newTaskSection(
     viewerId: VIEWER,
     groupBy: "environment",
   }).environmentSections.find((section) =>
-    section.tasks.some((row) => row.id === DRAFT_ID),
+    section.rows.some((row) => row.id === DRAFT_ID),
   )?.key;
 }
 
 function openNewTaskDrafts(): readonly IntroDraft[] {
   return renderHook(() => useOpenIntroDrafts()).result.current;
 }
+
+beforeEach(() => {
+  installBrowserDraftOwner(VIEWER);
+});
 
 afterEach(() => {
   useLandingDraftStore.setState({ drafts: [], activeDraftId: null });

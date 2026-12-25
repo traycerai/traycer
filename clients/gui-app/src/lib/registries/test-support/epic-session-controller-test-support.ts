@@ -23,10 +23,7 @@ import type { QueryClient } from "@tanstack/react-query";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
-import type { EpicStreamCallbacks } from "@traycer-clients/shared/host-transport/epic-stream-client";
-import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
 import type { AttributableDurableStreamTransport } from "@/lib/host/durable-stream-transport";
-import type { EpicStreamClientFactory } from "@/stores/epics/open-epic/runtime/legacy-epic-stream-adapter";
 import { createInProcessEpicRuntimeWorker } from "@/stores/epics/open-epic/test-support/in-process-epic-runtime-worker";
 import {
   answeringWorkspaceContext,
@@ -42,6 +39,8 @@ import {
   installEpicSessionControllerEnvironment,
 } from "@/lib/registries/epic-session-controller";
 import { __syncEpicParkingOpenTabsForTests } from "@/lib/epics/epic-parking-open-tabs";
+import type { ArtifactIndexLaneSource } from "@/lib/registries/artifact-index-seam";
+import type { FakeEpicIndexLane } from "@traycer-clients/shared/epic-lanes/__testing__/fake-epic-index-lane";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 
@@ -59,6 +58,7 @@ export interface TestEpicSessionEnvironment {
   readonly resolveHostClient: (
     hostId: string,
   ) => HostClient<HostRpcRegistry> | null;
+  readonly hostListed: (hostId: string) => boolean;
   readonly revalidateAuth: () => void;
   readonly queryClient: QueryClient | null;
   readonly attemptSharedSession:
@@ -67,37 +67,7 @@ export interface TestEpicSessionEnvironment {
         signal: AbortSignal,
       ) => Promise<"settled" | "not-shared">)
     | null;
-}
-
-export interface ControlledTestEpicStream {
-  readonly callbacks: EpicStreamCallbacks;
-  closeCount: number;
-}
-
-/** Install a real in-process document runtime with a controlled stream edge. */
-export function installTestLegacyEpicStreamFactory(
-  streams: ControlledTestEpicStream[],
-): void {
-  const factory: EpicStreamClientFactory = (_epicId, callbacks) => {
-    const stream: ControlledTestEpicStream = { callbacks, closeCount: 0 };
-    streams.push(stream);
-    return {
-      applyUpdate: () => undefined,
-      awareness: () => undefined,
-      applyArtifactRoomUpdate: () => undefined,
-      artifactRoomAwareness: () => undefined,
-      retryMigration: () => undefined,
-      close: () => {
-        stream.closeCount += 1;
-      },
-    };
-  };
-  __setEpicRuntimeWorkerFactoryForTests(() =>
-    createInProcessEpicRuntimeWorker({
-      streamClientFactory: factory,
-      laneSelection: null,
-    }).createWorker(),
-  );
+  readonly artifactIndexLane: ArtifactIndexLaneSource | null;
 }
 
 /**
@@ -131,27 +101,6 @@ export function serveTestLaneEpicTask(lanes: LaneSessionDriver): void {
   lanes.serve(laneTask({ title: "", permissionRole: "editor" }));
 }
 
-/** Publish the first open and snapshot from a controlled legacy stream. */
-export function deliverTestLegacyEpicSnapshot(
-  stream: ControlledTestEpicStream,
-  roomId: string,
-): void {
-  const snapshot: SnapshotMetaEpic = {
-    schemaVersion: "2.0.0",
-    roomId,
-    epicLight: null,
-    permissionRole: "editor",
-    repos: [],
-    workspaces: [],
-    repoMapping: [],
-    workspaceFolders: [],
-    unresolvedRepos: [],
-    hostStateVectorBase64: "AA==",
-  };
-  stream.callbacks.onConnectionStatus("open", null, false, null);
-  stream.callbacks.onSnapshot(snapshot, new Uint8Array([0, 0]));
-}
-
 /**
  * The environment a suite gets when it names nothing: the shared fake
  * transports (read per call, so a suite that churns `opener` is seen), no
@@ -161,16 +110,23 @@ export function defaultTestEpicSessionEnvironment(): TestEpicSessionEnvironment 
   return {
     openTransport: (hostId) => fakeDurableStreamTransports().opener(hostId),
     resolveHostClient: () => null,
+    hostListed: () => true,
     revalidateAuth: () => undefined,
     queryClient: null,
     attemptSharedSession: null,
+    artifactIndexLane: TEST_ARTIFACT_INDEX_LANE,
   };
 }
 
+/** A suite that names no directory gets one that lists every host. */
 export function installTestEpicSessionEnvironment(
-  environment: TestEpicSessionEnvironment,
+  environment: Omit<TestEpicSessionEnvironment, "hostListed"> &
+    Partial<Pick<TestEpicSessionEnvironment, "hostListed">>,
 ): void {
-  installEpicSessionControllerEnvironment(environment);
+  installEpicSessionControllerEnvironment({
+    hostListed: () => true,
+    ...environment,
+  });
 }
 
 /**
@@ -235,6 +191,15 @@ export function openTestEpicTab(
         [tabId]: state.tabsById[tabId] ?? { tabId, epicId, name },
       },
       openTabOrder: [...state.openTabOrder, tabId],
+      // An empty name stands for a task this window just created.
+      ...(name === ""
+        ? {
+            pendingEpicTitles: {
+              ...state.pendingEpicTitles,
+              [epicId]: { expectedTitle: "", startedAt: Date.now() },
+            },
+          }
+        : {}),
     });
   }
   // Unconditional: a suite that opened the tab itself, before this module's
@@ -275,4 +240,45 @@ export function readTestEpicSessionHostClientResolver():
 
 afterEach(() => {
   hostClientResolverOverride = null;
+});
+
+let artifactIndexLaneOverride: ArtifactIndexLaneSource | null = null;
+
+/**
+ * Turn the artifact index lane on for every session a suite opens from here
+ * on, from `source` (see `fakeArtifactIndexLaneSource`); `null` turns it off,
+ * as it is for every suite that names none. Reset after each test.
+ */
+export function setTestArtifactIndexLane(
+  source: ArtifactIndexLaneSource | null,
+): void {
+  artifactIndexLaneOverride = source;
+}
+
+/**
+ * The test environments' index lane: the suite's source, read when a session
+ * is decided, or no lane for any session when the suite set none.
+ */
+export const TEST_ARTIFACT_INDEX_LANE: ArtifactIndexLaneSource = {
+  serves: (client, state) =>
+    artifactIndexLaneOverride === null
+      ? false
+      : artifactIndexLaneOverride.serves(client, state),
+  streamClientFor: (client) => {
+    if (artifactIndexLaneOverride === null) {
+      throw new Error("No artifact index lane is set for this test.");
+    }
+    return artifactIndexLaneOverride.streamClientFor(client);
+  },
+};
+
+/** Every session reads its artifacts through `lane`. */
+export function fakeArtifactIndexLaneSource(
+  lane: FakeEpicIndexLane,
+): ArtifactIndexLaneSource {
+  return { serves: () => true, streamClientFor: () => lane };
+}
+
+afterEach(() => {
+  artifactIndexLaneOverride = null;
 });

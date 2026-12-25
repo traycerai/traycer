@@ -5,7 +5,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { SETTINGS_SEARCH_FIXTURES } from "@/components/settings/__tests__/settings-search-fixture-registry";
-import { LAYOUT_LAUNCH_ENTRIES } from "@/components/layout-editor/layout-search.definitions";
+import { LAYOUT_REGION_ENTRIES } from "@/components/layout-editor/layout-search.definitions";
 import type {
   AnySettingsSectionCollection,
   SettingsDefinition,
@@ -89,6 +89,23 @@ describe("settings search index", () => {
     });
   });
 
+  it("routes updates to the dedicated Updates tab anchor and omits the retired remote access keyword", () => {
+    const updatesMatches = searchSettings("updates", NO_BRIDGES);
+    expect(
+      updatesMatches.some(
+        (result) =>
+          result.entry.section === "host" &&
+          result.entry.label === "Updates" &&
+          result.entry.anchor === "host-overview-tab-updates",
+      ),
+    ).toBe(true);
+
+    const remoteAccessMatches = searchSettings("remote access", NO_BRIDGES);
+    expect(
+      remoteAccessMatches.some((result) => result.entry.section === "host"),
+    ).toBe(false);
+  });
+
   it("gives every entry a section that exists", () => {
     const sectionIds = new Set(SETTINGS_SECTIONS.map((section) => section.id));
     const unknown = SETTINGS_SEARCH_ENTRIES.filter(
@@ -132,7 +149,6 @@ describe("settings search index", () => {
     const hostReadingGroups = new Set<SettingsSectionGroupId>([
       "personal",
       "account",
-      "host",
     ]);
     const hostSections = new Set(
       SETTINGS_SECTIONS.filter((section) =>
@@ -205,15 +221,15 @@ describe("settings search assembly", () => {
     expect(misassembled).toEqual([]);
   });
 
-  it("is exactly its collections' entries, then the Layout launch results", () => {
-    // The launch results belong to no collection (there is no panel to render
+  it("is exactly its collections' entries, then the layout region results", () => {
+    // Region results belong to no collection (there is no panel to render
     // them from); they are generated from the region registry, appended after
     // every section's.
     expect(SETTINGS_SEARCH_ENTRIES).toEqual([
       ...SETTINGS_SEARCH_COLLECTIONS.flatMap(
         (collection) => collection.entries,
       ),
-      ...LAYOUT_LAUNCH_ENTRIES,
+      ...LAYOUT_REGION_ENTRIES,
     ]);
   });
 });

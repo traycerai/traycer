@@ -1,32 +1,81 @@
 import { describe, expect, it } from "vitest";
 import {
+  environmentConnectorSummarySchema,
+  type EnvironmentConnectorSummary,
+} from "@traycer/protocol/environment/connector-installs";
+import {
   proposalCardView,
   type ProposalCardView,
-  type ProposalConnectorPart,
   type ProposalEnvironmentRead,
-  type ProposalListedConnector,
   type ProposalServicesRead,
 } from "@/components/chat/segments/connector-proposal-policy";
+import {
+  githubAccount,
+  githubRow,
+  releasedGithubRow,
+  SELECTED_TOOLS_SERVER_ID,
+} from "@/components/settings/environment/__tests__/environment-connectors-support";
 
 const ENVIRONMENT: ProposalEnvironmentRead = {
   kind: "environment",
   environmentId: "env-1",
 };
 
-function part(status: string): ProposalConnectorPart {
-  return { status };
-}
+type PartStatus = "connected" | "awaiting_approval" | "disconnected";
+type ToolsStatus = "connected" | "disconnected";
 
+/** A summary as the services read accepts it; a null part is not offered. */
 function row(
   catalogueId: string,
-  tools: ProposalConnectorPart | null,
-  events: ProposalConnectorPart | null,
-): ProposalListedConnector {
-  return { catalogueId, tools, events };
+  toolsStatus: ToolsStatus | null,
+  eventsStatus: PartStatus | null,
+): EnvironmentConnectorSummary {
+  const tools =
+    toolsStatus === null
+      ? null
+      : { status: toolsStatus, serverId: SELECTED_TOOLS_SERVER_ID };
+  const installKey = "77777777-7777-4777-8777-777777777777";
+  const installs =
+    eventsStatus === null || eventsStatus === "disconnected"
+      ? []
+      : [
+          {
+            id: installKey,
+            environmentId: "env-1",
+            provider: catalogueId,
+            vendorAccountId: null,
+            vendorAccountLabel: null,
+            botAddress: null,
+            status: eventsStatus,
+            statusReason: null,
+          },
+        ];
+  return environmentConnectorSummarySchema.parse({
+    catalogueId,
+    tools,
+    events: eventsStatus === null ? null : { status: eventsStatus, installs },
+    actionSnapshot: {
+      tools:
+        tools === null
+          ? null
+          : {
+              serverId: tools.serverId,
+              updatedAt: "2026-12-12T08:30:00.000Z",
+            },
+      install:
+        installs.length === 0
+          ? null
+          : {
+              installKey,
+              ownershipGeneration: "88888888-8888-4888-8888-888888888888",
+              credentialRevision: 1,
+            },
+    },
+  });
 }
 
 function success(
-  connectors: readonly ProposalListedConnector[],
+  connectors: readonly EnvironmentConnectorSummary[],
 ): ProposalServicesRead {
   return { kind: "success", connectors };
 }
@@ -52,9 +101,7 @@ describe("proposalCardView", () => {
     expect(
       view({
         catalogueId: "not-in-catalogue",
-        services: success([
-          row("not-in-catalogue", part("connected"), part("connected")),
-        ]),
+        services: success([row("not-in-catalogue", "connected", "connected")]),
       }),
     ).toEqual({ kind: "hidden" });
   });
@@ -63,16 +110,14 @@ describe("proposalCardView", () => {
     expect(
       view({
         dismissed: true,
-        services: success([row("slack", part("connected"), part("connected"))]),
+        services: success([row("slack", "connected", "connected")]),
       }),
     ).toEqual({ kind: "hidden" });
   });
 
   it("stays dismiss-only while the environment is pending or unavailable", () => {
-    const connected = success([
-      row("slack", part("connected"), part("connected")),
-    ]);
-    const connectable = success([row("slack", part("disconnected"), null)]);
+    const connected = success([row("slack", "connected", "connected")]);
+    const connectable = success([row("slack", "disconnected", null)]);
 
     expect(
       view({ environment: { kind: "pending" }, services: connected }),
@@ -106,90 +151,172 @@ describe("proposalCardView", () => {
   it("hides a success list that omits the catalogue id", () => {
     expect(
       view({
-        services: success([
-          row("github", part("connected"), part("connected")),
-        ]),
+        services: success([row("sentry", "connected", "connected")]),
       }),
     ).toEqual({ kind: "hidden" });
     expect(view({ services: success([]) })).toEqual({ kind: "hidden" });
   });
 
   it("hides an entry whose tools and events are both null", () => {
-    expect(view({ services: success([row("slack", null, null)]) })).toEqual({
+    // The schema refuses this entry; the type still allows it.
+    const empty: EnvironmentConnectorSummary = {
+      catalogueId: "slack",
+      tools: null,
+      events: null,
+      actionSnapshot: { tools: null, install: null },
+    };
+
+    expect(view({ services: success([empty]) })).toEqual({
       kind: "hidden",
     });
   });
 
   it("shows connected when every offered part is connected", () => {
     expect(
-      view({ services: success([row("slack", part("connected"), null)]) }),
+      view({ services: success([row("slack", "connected", null)]) }),
     ).toEqual({ kind: "connected", name: "Slack" });
     expect(
-      view({ services: success([row("slack", null, part("connected"))]) }),
+      view({ services: success([row("slack", null, "connected")]) }),
     ).toEqual({ kind: "connected", name: "Slack" });
     expect(
       view({
-        services: success([row("slack", part("connected"), part("connected"))]),
+        services: success([row("slack", "connected", "connected")]),
       }),
     ).toEqual({ kind: "connected", name: "Slack" });
   });
 
-  it("offers connect when a part is awaiting approval or disconnected", () => {
-    const parts = ["awaiting_approval", "disconnected"] as const;
-    for (const status of parts) {
+  it.each([
+    ["no tools and no bot", "disconnected", "disconnected"],
+    ["only tools offered", "disconnected", null],
+    ["only a bot offered", null, "disconnected"],
+  ] as const)(
+    "offers Connect, not Reconnect, when nothing is connected: %s",
+    (_state, tools, events) => {
       for (const connectReady of [true, false]) {
         expect(
           view({
             connectReady,
-            services: success([row("slack", part(status), null)]),
+            services: success([row("slack", tools, events)]),
           }),
         ).toEqual({
           kind: "connect",
           name: "Slack",
           connectEnabled: connectReady,
-        });
-        expect(
-          view({
-            connectReady,
-            services: success([row("slack", null, part(status))]),
-          }),
-        ).toEqual({
-          kind: "connect",
-          name: "Slack",
-          connectEnabled: connectReady,
+          reconnect: false,
         });
       }
-    }
+    },
+  );
 
-    expect(
-      view({
-        services: success([
-          row("slack", part("connected"), part("awaiting_approval")),
-        ]),
-      }),
-    ).toEqual({ kind: "connect", name: "Slack", connectEnabled: true });
-    expect(
-      view({
-        connectReady: false,
-        services: success([
-          row("slack", part("disconnected"), part("connected")),
-        ]),
-      }),
-    ).toEqual({ kind: "connect", name: "Slack", connectEnabled: false });
-  });
+  it.each([
+    ["Slack with its tools and no bot", "slack", "connected", "disconnected"],
+    ["Slack with its bot and no tools", "slack", "disconnected", "connected"],
+    ["a waiting Teams", "teams", null, "awaiting_approval"],
+    [
+      "Sentry waiting for its approval",
+      "sentry",
+      "disconnected",
+      "awaiting_approval",
+    ],
+    ["an approved Sentry with no tools", "sentry", "disconnected", "connected"],
+  ] as const)(
+    "offers Reconnect for %s",
+    (_state, catalogueId, tools, events) => {
+      for (const connectReady of [true, false]) {
+        expect(
+          view({
+            catalogueId,
+            connectReady,
+            services: success([row(catalogueId, tools, events)]),
+          }),
+        ).toMatchObject({
+          kind: "connect",
+          connectEnabled: connectReady,
+          reconnect: true,
+        });
+      }
+    },
+  );
 
   it("uses the catalogue name", () => {
     expect(
       view({
         catalogueId: "slack",
-        services: success([row("slack", part("connected"), null)]),
+        services: success([row("slack", "connected", null)]),
       }),
     ).toEqual({ kind: "connected", name: "Slack" });
     expect(
       view({
-        catalogueId: "github",
-        services: success([row("github", part("connected"), null)]),
+        catalogueId: "linear",
+        services: success([row("linear", "connected", null)]),
       }),
-    ).toEqual({ kind: "connected", name: "GitHub" });
+    ).toEqual({ kind: "connected", name: "Linear" });
+  });
+
+  describe("GitHub", () => {
+    it("is dismiss-only on the released shape, whatever its tools and events say", () => {
+      const released = releasedGithubRow();
+      const managed = ["connected", "disconnected"] as const;
+      const events = [
+        null,
+        ...managed.map((status) => ({ ...released.events, status })),
+      ];
+      for (const part of events) {
+        for (const status of managed) {
+          const entry = environmentConnectorSummarySchema.parse({
+            ...released,
+            tools: { ...released.tools, status },
+            events: part,
+          });
+          expect(
+            view({ catalogueId: "github", services: success([entry]) }),
+          ).toEqual({ kind: "dismiss-only", name: "GitHub" });
+        }
+      }
+    });
+
+    it("shows connected from an aggregate connected native row", () => {
+      expect(
+        view({
+          catalogueId: "github",
+          services: success([githubRow([githubAccount(1, {})], true)]),
+        }),
+      ).toEqual({ kind: "connected", name: "GitHub" });
+    });
+
+    it.each([
+      ["no account", []],
+      [
+        "an account that is off",
+        [githubAccount(1, { status: "disconnected" })],
+      ],
+      [
+        "a request that waits",
+        [
+          githubAccount(1, {
+            status: "awaiting_approval",
+            statusReason: "github_install_requested",
+          }),
+        ],
+      ],
+    ])(
+      "offers Connect, not Reconnect, from a native row with %s",
+      (_state, accounts) => {
+        for (const connectReady of [true, false]) {
+          expect(
+            view({
+              catalogueId: "github",
+              connectReady,
+              services: success([githubRow(accounts, true)]),
+            }),
+          ).toEqual({
+            kind: "connect",
+            name: "GitHub",
+            connectEnabled: connectReady,
+            reconnect: false,
+          });
+        }
+      },
+    );
   });
 });

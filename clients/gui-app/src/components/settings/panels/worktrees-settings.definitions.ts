@@ -5,8 +5,9 @@ export const WORKTREES = defineSettingsSection("worktrees", {
   page: {
     availableWhen: alwaysAvailable,
     label: "Worktrees",
-    description: "Traycer-created worktrees on this host.",
+    description: "Traycer-created worktrees on a host.",
     keywords: [
+      "worktree",
       "git",
       "branch",
       "checkout",

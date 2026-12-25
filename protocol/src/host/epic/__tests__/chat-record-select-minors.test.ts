@@ -32,7 +32,12 @@ const responseSchema = selectVersion.contract.responseSchema;
 const wholeStamp = recordListStampFixture;
 const unarchivedStamp = { scope: "unarchived", cutAt: wholeStamp } as const;
 
-const row = { ...chatRecordRowFixture, publicId: null };
+const row = {
+  ...chatRecordRowFixture,
+  publicId: null,
+  ownerEpoch: null,
+  parentKind: "none",
+} as const;
 const archivedRow = {
   ...row,
   chatId: "chat-2",
@@ -182,7 +187,7 @@ describe("epic.listChatRecords select", () => {
     }
   });
 
-  it("a @1.12 answer to the whole read parses unchanged under the select minor", () => {
+  it("a @1.16 answer to the whole read parses unchanged under the select minor", () => {
     for (const response of [
       {
         kind: "snapshot",

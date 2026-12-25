@@ -1,5 +1,11 @@
 import { isDocumentAssetPath } from "@/lib/assets/image-extension-allowlist";
-import { Activity, AlarmClockCheck, CheckCheck, XCircle } from "lucide-react";
+import {
+  Activity,
+  AlarmClockCheck,
+  CheckCheck,
+  Target,
+  XCircle,
+} from "lucide-react";
 import { useState, type ReactNode } from "react";
 import type { AutonomousResumeTrigger } from "@traycer/protocol/persistence/epic/content-blocks";
 import { formatWorkedFor } from "@/lib/format-duration";
@@ -10,6 +16,7 @@ import type {
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { ManagedCommandTranscriptDoor } from "@/components/managed-commands/managed-command-transcript-door";
 import { ManagedCommandMonitorIcon } from "@/components/managed-commands/managed-command-monitor-icon";
+import { chatFindGoalUnitId } from "@/components/chat/chat-find";
 import { useMaybeChatTranscript } from "@/components/chat/chat-transcript-context";
 import { managedCommandNoun } from "@/lib/managed-commands/managed-command-copy";
 import { useManagedCommandDoor } from "@/lib/managed-commands/use-managed-command-door";
@@ -91,6 +98,17 @@ export function AutonomousResumeSegment(props: AutonomousResumeSegmentProps) {
       {triggers.map((trigger, index) => {
         const ending = index === lastIndex ? props.ending : null;
         const folded = index === lastIndex ? props.folded : NO_FOLDED_EVENTS;
+        if (trigger.codexGoal !== undefined) {
+          return (
+            <GoalTurnDivider
+              key={triggerKey(trigger)}
+              objective={trigger.codexGoal.objective}
+              findUnitId={chatFindGoalUnitId(trigger.blockId)}
+              ending={ending}
+              folded={folded}
+            />
+          );
+        }
         return (
           <ResumeCompletionCard
             key={triggerKey(trigger)}
@@ -216,6 +234,67 @@ function ResumeCompletionCard(props: {
     </div>
   );
 }
+
+/**
+ * The small line at the head of a turn Codex started for the chat's goal:
+ * the word and the objective it is working towards.
+ */
+function GoalTurnDivider(props: {
+  readonly objective: string;
+  readonly findUnitId: string;
+  readonly ending: BackgroundEventCardEnding | null;
+  readonly folded: ReadonlyArray<FoldedBackgroundEvent>;
+}) {
+  const { ending, folded } = props;
+  return (
+    <SegmentRow
+      header={
+        <>
+          <Target
+            className="size-3.5 shrink-0 text-foreground/60"
+            aria-hidden
+          />
+          <span className="shrink-0 text-ui-sm font-medium text-foreground/85">
+            Goal
+          </span>
+          <span aria-hidden className="shrink-0 text-muted-foreground/40">
+            ·
+          </span>
+          <TooltipWrapper
+            label={props.objective}
+            side="top"
+            sideOffset={undefined}
+            align={undefined}
+          >
+            <span
+              data-chat-find-unit={props.findUnitId}
+              className="min-w-0 flex-1 truncate text-ui-sm text-muted-foreground"
+            >
+              {collapseToSingleLine(props.objective)}
+            </span>
+          </TooltipWrapper>
+        </>
+      }
+      headerAction={null}
+      open={false}
+      onOpenChange={noOpenChange}
+      body={null}
+      tone="default"
+      stickyHeader={false}
+      expandable={false}
+      headerFindUnitId={null}
+      bodyFindUnitId={null}
+      className="w-fit max-w-full"
+      footer={
+        ending === null && folded.length === 0 ? null : (
+          <BackgroundEventFooter ending={ending} folded={folded} />
+        )
+      }
+    />
+  );
+}
+
+const noOpenChange = (): void => undefined;
 
 /** The static line an update takes inside an activity group. */
 function ResumeCompletionLine(props: {

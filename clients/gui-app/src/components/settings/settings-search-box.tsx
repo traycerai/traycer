@@ -1,5 +1,4 @@
 import { useId, useMemo, useRef, useState, type ReactNode } from "react";
-import { useNavigate } from "@tanstack/react-router";
 import { ChevronRight, Search, X } from "lucide-react";
 import {
   InputGroup,
@@ -16,19 +15,17 @@ import {
   settingsSearchResultKey,
   type SettingsSearchResult,
 } from "@/lib/settings-search/settings-search";
-import { useSettingsSearchStore } from "@/stores/settings/settings-search-store";
-import { navigateToSettingsSection } from "@/lib/settings-navigation";
+import {
+  navigateToLayoutRegion,
+  navigateToSettingsAnchor,
+} from "@/lib/settings-navigation";
 import { useSettingsAvailabilityContext } from "@/hooks/settings/use-settings-availability-context";
-import { openLayoutEditor } from "@/lib/layout/editor-session";
-import { activateTabIntent } from "@/lib/tab-navigation";
-import type { LayoutEditorEntryMethod } from "@/stores/layout/layout-editor-store";
-import { Badge } from "@/components/ui/badge";
-import { LAYOUT_REGIONS } from "@/components/layout-editor/regions/layout-regions";
 
 /** Scopes the highlight's scroll query to this list. See `moveHighlight`. */
 const RESULTS_SELECTOR = "[data-settings-search-results]";
 
 export interface SettingsSearchProps {
+  readonly canReviewMessages?: boolean;
   readonly query: string;
   readonly onQueryChange: (query: string) => void;
 }
@@ -48,7 +45,6 @@ export interface SettingsSearchProps {
  */
 export function SettingsSearch(props: SettingsSearchProps): ReactNode {
   const { query, onQueryChange } = props;
-  const requestReveal = useSettingsSearchStore((state) => state.requestReveal);
   // The highlight, not a selection: nothing is chosen until Enter or a click.
   // Reset to the top on every query change, because result 3 of the previous
   // query has nothing to do with result 3 of this one.
@@ -61,15 +57,15 @@ export function SettingsSearch(props: SettingsSearchProps): ReactNode {
   // The shell decides which entries exist at all — a row this build never
   // draws must not be offered. The same context the panels gate their rows on.
   const availability = useSettingsAvailabilityContext();
-  // Only the layout launch branch needs it, and only so the door can open the
-  // sample workspace as a real tab; every other result still goes through
-  // `navigateToSettingsSection`, which is surface-agnostic because this box
-  // renders inside the settings modal as well as in the tab.
-  const navigate = useNavigate();
 
   const results = useMemo(
-    () => searchSettings(query, availability),
-    [query, availability],
+    () =>
+      searchSettings(query, availability).filter(
+        (result) =>
+          result.entry.section !== "message-review" ||
+          props.canReviewMessages === true,
+      ),
+    [query, availability, props.canReviewMessages],
   );
   const active = isSettingsSearchActive(query);
   // Clamped rather than stored-and-corrected: `results` shrinks as the user
@@ -78,48 +74,23 @@ export function SettingsSearch(props: SettingsSearchProps): ReactNode {
   const activeIndex =
     results.length === 0 ? -1 : Math.min(highlighted, results.length - 1);
 
-  const select = (
-    result: SettingsSearchResult,
-    entryMethod: LayoutEditorEntryMethod,
-  ): void => {
+  const select = (result: SettingsSearchResult): void => {
     const { entry } = result;
-    // A layout region is not a row on a page: it is a piece of the app's own
-    // chrome, so the result opens the editor on it rather than scrolling a
-    // form (L-07, 5.3). The door owns what that means on a narrow window -
-    // there it lands on `Settings > Layout`, which is where an ordinary result
-    // would have gone anyway.
-    if (entry.launch !== null) {
-      openLayoutEditor({
-        source: "direct_ui",
-        entry: entryMethod,
-        target: entry.launch,
-        // Done returns to the page that has the region's own row (L-95),
-        // not to Presets, which the user never visited.
-        origin: {
-          kind: "settings",
-          area: LAYOUT_REGIONS[entry.launch].surface,
-        },
-        navigateToTabIntent: (intent) =>
-          activateTabIntent(navigate, intent, undefined),
-      });
-      return;
-    }
     Analytics.getInstance().track(AnalyticsEvent.SettingsOpened, {
       source: "direct_ui",
       section: entry.section,
     });
-    // The reveal is armed BEFORE navigating. The watcher polls for its element
-    // until a deadline, so arming first costs nothing and removes any question
-    // of which of the two lands in which frame. Armed for page results too
-    // (`anchor: null` scrolls the pane to its top): when the section is
-    // already on screen, the navigation below moves nothing.
-    requestReveal(entry.section, entry.anchor);
+    // Asked for page results too (`anchor: null` scrolls the pane to its top):
+    // when the section is already on screen, the navigation moves nothing.
+    //
     // The surface-agnostic navigator, not the router: this component is
     // rendered by the sidebar in BOTH surfaces, and the modal one has no route
-    // of its own to move. `navigateToSettingsSection` swaps the
-    // section in place under the overlay and focuses the settings tab at that
-    // section otherwise — the same path the leader-digit shortcuts take.
-    navigateToSettingsSection(entry.section);
+    // of its own to move. It swaps the section in place under the overlay and
+    // focuses the settings tab at that section otherwise — the same path the
+    // leader-digit shortcuts take.
+    if (entry.region === null)
+      navigateToSettingsAnchor(entry.section, entry.anchor);
+    else navigateToLayoutRegion(entry.region);
   };
 
   const moveHighlight = (delta: number): void => {
@@ -185,7 +156,7 @@ export function SettingsSearch(props: SettingsSearchProps): ReactNode {
               // its own statement that there is nothing to open.
               if (activeIndex < 0) return;
               event.preventDefault();
-              select(results[activeIndex], "keyboard");
+              select(results[activeIndex]);
               return;
             }
             if (event.key === "Escape" && active) {
@@ -261,10 +232,7 @@ function SettingsSearchResults(props: {
   readonly results: ReadonlyArray<SettingsSearchResult>;
   readonly activeIndex: number;
   readonly onHighlight: (index: number) => void;
-  readonly onSelect: (
-    result: SettingsSearchResult,
-    entryMethod: LayoutEditorEntryMethod,
-  ) => void;
+  readonly onSelect: (result: SettingsSearchResult) => void;
 }): ReactNode {
   if (props.results.length === 0) {
     return (
@@ -309,10 +277,7 @@ function SettingsSearchResultRow(props: {
   readonly index: number;
   readonly active: boolean;
   readonly onHighlight: (index: number) => void;
-  readonly onSelect: (
-    result: SettingsSearchResult,
-    entryMethod: LayoutEditorEntryMethod,
-  ) => void;
+  readonly onSelect: (result: SettingsSearchResult) => void;
 }): ReactNode {
   const { result, index, active } = props;
   return (
@@ -328,7 +293,7 @@ function SettingsSearchResultRow(props: {
       tabIndex={-1}
       onMouseDown={(event) => event.preventDefault()}
       onMouseEnter={() => props.onHighlight(index)}
-      onClick={() => props.onSelect(result, "pointer")}
+      onClick={() => props.onSelect(result)}
       className={cn(
         "flex w-full min-w-0 flex-col items-start gap-0.5 rounded-md px-3 py-2 text-left transition-colors",
         active
@@ -336,15 +301,8 @@ function SettingsSearchResultRow(props: {
           : "text-foreground/80 hover:bg-accent/60 hover:text-accent-foreground",
       )}
     >
-      <span className="flex w-full min-w-0 items-center gap-2 text-ui-sm">
-        <span className="min-w-0 truncate">{result.entry.label}</span>
-        {result.entry.launch === null ? null : (
-          // Says the result is a REGION of the layout rather than a row of a
-          // settings page, so the click that follows is not a surprise.
-          <Badge variant="muted" size="xs">
-            Layout
-          </Badge>
-        )}
+      <span className="w-full min-w-0 truncate text-ui-sm">
+        {result.entry.label}
       </span>
       <span className="flex w-full min-w-0 items-center gap-1 text-ui-xs text-muted-foreground">
         <Breadcrumb result={result} />
@@ -354,8 +312,8 @@ function SettingsSearchResultRow(props: {
 }
 
 /**
- * "Application › Appearance › Typography" — the scope, the page, and the group
- * inside it.
+ * "Application › Customization › Text and size" — the scope, the page, and
+ * the group inside it.
  *
  * The scope is not decoration: two pages are both called "Diagnostics" and two
  * are both called "Notifications", and the ONLY thing that distinguishes them

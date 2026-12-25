@@ -14,14 +14,14 @@
  */
 import type { BarrierRef, LaneCursor } from "./lane-cursor";
 import type { SeedTrust } from "./freshness";
-import type { EpicCloudSyncDurability } from "@traycer-clients/shared/host-transport/epic-stream-client";
+import type { EpicCloudSyncDurability } from "@traycer-clients/shared/epic/epic-status";
 import type { ArtifactSeedCoverage } from "@traycer/protocol/host/epic/artifact-subscribe";
 import type {
+  ChatCreateReadiness,
   EpicChatMigrationChat,
-  EpicChatMigrationUncheckedChat,
-  EpicChatMigrationExemptChat,
   EpicChatMigrationOutcome,
   EpicChatMigrationReason,
+  EpicChatMigrationUncheckedChat,
 } from "@traycer/protocol/host/epic/status-subscribe";
 
 // ─── Records ──────────────────────────────────────────────────────────────
@@ -387,6 +387,20 @@ export interface DocCoverageAckEvent {
 }
 
 /**
+ * The authority took in nothing of the placing `placedId`, nor of anything this
+ * client sent after it, and takes in nothing more on this subscription: it has
+ * taken in another server's revision since the copy the edits were placed on.
+ * The replica starts over on a fresh copy.
+ */
+export interface DocPlacedRefusedEvent {
+  readonly kind: "doc-placed-refused";
+  readonly authorityEpoch: string;
+  readonly docId: string;
+  readonly docGuid: string;
+  readonly placedId: string;
+}
+
+/**
  * Presence for one doc. Ephemeral by class - never replayed from a durable
  * store - but buffered briefly for a cold doc so a collaborator already sitting
  * in the body is visible the moment it materialises instead of after their next
@@ -497,6 +511,7 @@ export type DocReplicaEvent =
   | DocSnapshotEvent
   | DocUpdateEvent
   | DocCoverageAckEvent
+  | DocPlacedRefusedEvent
   | DocAwarenessEvent
   | DocReadyEvent
   | DocUnavailableEvent
@@ -717,7 +732,7 @@ export interface ChatMigrationFrame {
   readonly outcome: EpicChatMigrationOutcome;
   readonly reason: EpicChatMigrationReason | null;
   readonly kindlessAreUpdating: boolean;
-  readonly exemptChatIds: readonly EpicChatMigrationExemptChat[];
+  readonly chatCreateReadiness: ChatCreateReadiness;
   readonly uncheckedChatIds: readonly EpicChatMigrationUncheckedChat[];
   readonly setAsideChatIds: readonly EpicChatMigrationChat[];
   readonly counts: {

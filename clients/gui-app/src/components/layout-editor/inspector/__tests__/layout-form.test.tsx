@@ -93,6 +93,9 @@ describe("LayoutAllSettings (L-06)", () => {
     expect(rows.map((row) => row.getAttribute("data-layout-area"))).toEqual(
       SURFACE_AREAS.map((area) => area.id),
     );
+    expect(
+      screen.getByRole("heading", { name: "Layout presets" }),
+    ).toBeTruthy();
   });
 });
 
@@ -199,9 +202,9 @@ describe("Find (item 2, item 6)", () => {
       render(<Harness />);
 
       fireEvent.change(filterInput(), { target: { value: query } });
-      expect(screen.queryAllByRole("button", { name: /^Agent$/ })).toHaveLength(
-        0,
-      );
+      expect(
+        screen.queryAllByRole("button", { name: /^Conversation$/ }),
+      ).toHaveLength(0);
       expect(findResult(region)).not.toBeNull();
       expect(
         document.querySelectorAll("[data-layout-find-result]"),
@@ -225,7 +228,7 @@ describe("Find (item 2, item 6)", () => {
     const result = findResult("minimap");
     const mark = result.querySelector("mark");
     expect(mark?.textContent).toBe("Minimap");
-    expect(result.textContent).toContain("Agent");
+    expect(result.textContent).toContain("Conversation");
     // No detail matched the query itself, so the second line falls back to
     // Minimap's own current state (its side, under the default arrangement).
     expect(result.textContent).toContain("Right");
@@ -368,72 +371,6 @@ describe("layoutAreaSummary (L-91)", () => {
     expect(layoutAreaSummary("composer", useLayoutStore.getState())).toBe(
       "Chips",
     );
-  });
-});
-
-/**
- * Side tab view is not a region, but it is a row a pointer can hover and
- * select from `LayoutAreaLevel` exactly like one - `use-layout-surface.ts`'s
- * `useLayoutSettingPart` reads `hoveredSetting`/`selectedSetting` to light and
- * ring its part on the canvas (D9, item B).
- */
-describe("Side tab view's row lights and selects its canvas part", () => {
-  function sideStripViewRow(): HTMLElement {
-    const node = document.querySelector(
-      '[data-settings-anchor="layout-side-strip-view"]',
-    );
-    if (!(node instanceof HTMLElement)) {
-      throw new Error("no Side tab view row");
-    }
-    return node;
-  }
-
-  it("hovering the row sets hoveredSetting, and leaving the area clears it", () => {
-    const view = render(<Harness />);
-    act(() => {
-      useLayoutEditorStore.getState().openArea("topBar", null);
-    });
-
-    fireEvent.pointerOver(sideStripViewRow());
-    expect(useLayoutEditorStore.getState().hoveredSetting).toBe(
-      "sideStripView",
-    );
-
-    const outer = view.container.firstElementChild;
-    if (!(outer instanceof HTMLElement)) throw new Error("no area root");
-    fireEvent.pointerLeave(outer);
-
-    expect(useLayoutEditorStore.getState().hoveredSetting).toBeNull();
-  });
-
-  it("hovering a region row instead clears any hovered setting", () => {
-    render(<Harness />);
-    act(() => {
-      useLayoutEditorStore.getState().openArea("topBar", null);
-    });
-    fireEvent.pointerOver(sideStripViewRow());
-    expect(useLayoutEditorStore.getState().hoveredSetting).toBe(
-      "sideStripView",
-    );
-
-    fireEvent.pointerOver(row("homeTab"));
-
-    expect(useLayoutEditorStore.getState().hoveredSetting).toBeNull();
-    expect(useLayoutEditorStore.getState().hovered).toBe("homeTab");
-  });
-
-  it("a pointerdown inside the row selects the setting", () => {
-    render(<Harness />);
-    act(() => {
-      useLayoutEditorStore.getState().openArea("topBar", null);
-    });
-
-    fireEvent.pointerDown(sideStripViewRow());
-
-    expect(useLayoutEditorStore.getState().selectedSetting).toBe(
-      "sideStripView",
-    );
-    expect(useLayoutEditorStore.getState().area).toBe("topBar");
   });
 });
 

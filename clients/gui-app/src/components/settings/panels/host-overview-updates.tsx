@@ -174,11 +174,14 @@ const TONE_CLASSES: Record<
  * recheck), which is only honest while the fix that recheck is for is on
  * screen.
  *
- * Nor is a refused or failed attempt (`failureDescription`): a refused Force
- * update… is answered during the very park that counts as in flight, and the
- * dialog that asked closes on the refusal expecting this card to say why. It
- * is a red footer under whichever answer shows, or - under a quiet answer - a
- * destructive card of its own.
+ * Nor is a refused or failed update attempt (`attemptFailureDescription`): a
+ * refused Force update… is answered during the very park that counts as in
+ * flight, and the dialog that asked closes on the refusal expecting this card
+ * to say why. A catalog check failure (`check.transient`) is withheld with the
+ * rest of the catalog answer while an update is in flight. Outside flight (or
+ * beside a shown remedy), `failureDescription` is a red footer under whichever
+ * answer shows; under a quiet answer or in flight, `attemptFailureDescription`
+ * is a destructive card of its own.
  */
 export function HostOverviewAnswerCard(props: {
   /**
@@ -233,14 +236,16 @@ function resolveAnswerCard(props: {
   }
 
   const look = ANSWER_CARD_LOOK[summary.answerKind];
-  // In flight, only the fix survives; a quiet answer never draws.
+  // In flight, only the fix and a refused or failed update attempt survive (a
+  // catalog check failure is withheld with the rest of the catalog answer); a
+  // quiet answer never draws.
   if (look === null || (props.inFlight && summary.remedy === null)) {
-    return summary.failureDescription === null ? null : (
+    return summary.attemptFailureDescription === null ? null : (
       <AnswerCardFrame
         look={{
           tone: "destructive",
           icon: CircleAlert,
-          title: summary.failureDescription,
+          title: summary.attemptFailureDescription,
         }}
         kind="failed-attempt"
         body={null}
@@ -273,10 +278,10 @@ function resolveAnswerCard(props: {
         </>
       }
       actions={answerCardActions(props.answer)}
-      // The footer is the last ATTEMPT's failure, whichever attempt that was
-      // (`installFailure ?? check.transient`, or a store-format refusal), so
-      // it is never promoted to the answer: under "Update check failed" an
-      // earlier install's error would read as what the check reported.
+      // The footer is the last failure (`attemptFailureDescription ??
+      // checkFailureDescription`), so it is never promoted to the answer: under
+      // "Update check failed" an earlier install's error would read as what the
+      // check reported.
       footer={summary.failureDescription}
     />
   );
@@ -345,6 +350,7 @@ function answerCardActions(answer: HostOverviewVersionAnswer): ReactNode {
 export function HostOverviewUpdateAction(
   answer: HostOverviewVersionAnswer,
   inFlight: boolean,
+  autoUpdate: boolean,
 ): ReactNode {
   const { summary } = answer;
   if (
@@ -381,7 +387,7 @@ export function HostOverviewUpdateAction(
           variant={undefined}
         />
       ) : null}
-      Update now
+      {autoUpdate ? "Update now" : `Update to ${summary.updatableVersion}`}
     </Button>
   );
 }

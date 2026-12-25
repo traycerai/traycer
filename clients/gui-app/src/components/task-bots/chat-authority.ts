@@ -4,8 +4,11 @@ import {
   TILE_KIND_SNAPSHOT_DIFF,
 } from "@/stores/epics/canvas/tile-kinds";
 
-/** Compare only complete authorities; legacy rows may omit either field. */
-export function knownChatAuthorityMismatch(
+/**
+ * Whether two chats that each state a host and an owner have different owners.
+ * A legacy row may omit either, and then nothing is known to differ.
+ */
+export function knownChatOwnerMismatch(
   left: { readonly hostId: string | null; readonly userId: string | null },
   right: { readonly hostId: string | null; readonly userId: string | null },
 ): boolean {
@@ -14,15 +17,16 @@ export function knownChatAuthorityMismatch(
     left.userId !== null &&
     right.hostId !== null &&
     right.userId !== null &&
-    (left.hostId !== right.hostId || left.userId !== right.userId)
+    left.userId !== right.userId
   );
 }
 
 /**
  * Whether the task panel lists `thread` under `bot`: the thread names the bot,
- * and their known authorities agree. A legacy row that states no host or owner
- * still counts. The Bots list and every reveal of a thread row ask this one
- * rule, so a reveal is offered exactly where the list has the row.
+ * and their known owners agree. Their computers may differ, since a bot and
+ * its threads each move on their own. A legacy row that states no host or
+ * owner still counts. The Bots list and every reveal of a thread row ask this
+ * one rule, so a reveal is offered exactly where the list has the row.
  */
 export function threadListedUnderBot(
   thread: {
@@ -36,7 +40,7 @@ export function threadListedUnderBot(
     readonly userId: string | null;
   },
 ): boolean {
-  return thread.threadOf === bot.id && !knownChatAuthorityMismatch(thread, bot);
+  return thread.threadOf === bot.id && !knownChatOwnerMismatch(thread, bot);
 }
 
 /**
@@ -115,4 +119,18 @@ export function tileChatIdentity(tab: EpicCanvasTileRef): ChatIdentity | null {
     default:
       return null;
   }
+}
+
+/**
+ * Whether a thread is listed as one someone has written in: its host states a
+ * message was sent in it, or it branched from a message, which names it before
+ * anyone sends. A row whose host does not say reads as written.
+ */
+export function threadWritten(chat: {
+  readonly firstMessageAt?: number | null | undefined;
+  readonly anchorMessageId?: string | undefined;
+}): boolean {
+  return (
+    chat.firstMessageAt !== null || (chat.anchorMessageId ?? "").length > 0
+  );
 }

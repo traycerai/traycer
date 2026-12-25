@@ -1,4 +1,6 @@
-import type { ConnectorServiceActionSnapshot } from "@traycer/protocol/environment/connector-installs";
+import type { ReturnView } from "@/components/settings/environment/connector-return-broker";
+import type { GithubChoice } from "@/components/settings/environment/connector-selection";
+import type { EnvironmentConnectorSummary } from "@traycer/protocol/environment/connector-installs";
 import { useSyncExternalStore } from "react";
 import type { ConnectorServicesFencedRead } from "@/hooks/environment/use-connector-services";
 
@@ -6,18 +8,21 @@ import type { ConnectorServicesFencedRead } from "@/hooks/environment/use-connec
 export interface UnifiedConnectorConnectInput {
   readonly environmentId: string;
   readonly catalogueId: string;
-  /** False once the rendered answer, its sign-in, or the transcript computer moved. */
+  /** False once the press's access, its sign-in, or the transcript computer moved. */
   readonly current: () => boolean;
   /**
-   * The press's sign-in and view, without its rendered answer. A write's own
-   * refresh ends `current`, so only this decides what may follow that write:
-   * the hand-off, the page it opens, and the step still owed after it.
+   * The card is still on screen for the same person and proposal. A token
+   * refresh or a reread list ends `current`, never this: once it is false the
+   * press ends without a word.
    */
   readonly lifetime: () => boolean;
   /** The rendered services row. Connect retires this query and does not look one up. */
   readonly captured: ConnectorServicesFencedRead;
   /** The combined-list row on screen. Create is fenced to this snapshot. */
-  readonly actionSnapshot: ConnectorServiceActionSnapshot;
+  readonly row: EnvironmentConnectorSummary;
+  readonly githubConnected?: (choice: GithubChoice) => void;
+  /** Why the press did not connect. `failed` is the attempt's own view, when it left one. */
+  readonly refused: (code: string, failed: ReturnView | null) => void;
 }
 
 export type UnifiedConnectorConnect = (

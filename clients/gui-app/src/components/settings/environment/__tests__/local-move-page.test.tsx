@@ -12,9 +12,9 @@ import {
   recordNegotiatedHostManifest,
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
-import type { EnvironmentStatusResponseV13 } from "@traycer/protocol/host/environment-schemas";
+import type { EnvironmentStatusResponseV14 } from "@traycer/protocol/host/environment-schemas";
 import { LocalMovePageOr } from "@/components/settings/environment/local-move-page";
-import { EnvironmentPickUpkeep } from "@/components/settings/environment-picker";
+import { EnvironmentPickUpkeep } from "@/components/settings/environment/environment-pick-upkeep";
 import { environmentPickerModel } from "@/components/settings/environment/environment-picker-model";
 import type { EnvironmentPickerModel } from "@/components/settings/environment/environment-picker-model";
 import {
@@ -23,7 +23,7 @@ import {
   itemStatusFixture,
 } from "@/lib/environment/__tests__/environment-test-support";
 import type { HostRpcRegistry } from "@/lib/host";
-import { useMoveSheetStore } from "@/stores/settings/move-sheet-store";
+import { useOnePlanMoveStore } from "@/stores/settings/one-plan-move-store";
 import { PERSONAL_PICK } from "@/lib/settings-environment-pages";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope-store";
@@ -38,7 +38,7 @@ vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
 const pickerModelMock = vi.hoisted(
   (): {
     current: EnvironmentPickerModel | null;
-    statuses: Map<string, EnvironmentStatusResponseV13>;
+    statuses: Map<string, EnvironmentStatusResponseV14>;
   } => ({ current: null, statuses: new Map() }),
 );
 vi.mock(
@@ -88,7 +88,6 @@ vi.mock(
       state: "ready" as const,
       thisComputerUnread: false,
       readFailed: false,
-      collisions: [],
       retry: () => undefined,
     }),
   }),
@@ -105,8 +104,8 @@ vi.mock("@/components/settings/host-scope/use-host-options", async () => {
   return { useHostOptions: () => options };
 });
 function renderPage(
-  section: "mcp-servers" | "skills" | "sandboxes" | "storage",
-  status: EnvironmentStatusResponseV13,
+  section: "secrets" | "mcp-servers" | "skills" | "sandboxes" | "storage",
+  status: EnvironmentStatusResponseV14,
 ): void {
   const { client } = buildEnvironmentClient({
     hostId: HOST_ID,
@@ -114,7 +113,7 @@ function renderPage(
   });
   clientMock.current = client;
   recordNegotiatedHostManifest(HOST_ID, {
-    "environment.status": { major: 1, minor: 1 },
+    "environment.status": { major: 1, minor: 4 },
   });
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
@@ -129,7 +128,11 @@ function renderPage(
 }
 
 beforeEach(() => {
-  useMoveSheetStore.setState({ target: null });
+  useOnePlanMoveStore.setState({
+    request: null,
+    keptLocalHostIds: new Set(),
+    keptLocalByAccount: {},
+  });
   useSettingsHostScopeStore.getState().reset();
   useSettingsEnvironmentPickStore.setState({
     pick: { kind: "local", hostId: HOST_ID, hostName: "Old laptop" },
@@ -142,6 +145,11 @@ afterEach(() => {
   clientMock.current = null;
   pickerModelMock.current = null;
   pickerModelMock.statuses.clear();
+  useOnePlanMoveStore.setState({
+    request: null,
+    keptLocalHostIds: new Set(),
+    keptLocalByAccount: {},
+  });
   useSettingsEnvironmentPickStore.setState({ pick: null });
 });
 
@@ -150,8 +158,14 @@ describe("LocalMovePageOr", () => {
     [
       "mcp-servers",
       "Connectors",
-      "Add an MCP server once and every coding agent can use it, on this computer, your other computers and your sandboxes.",
-      "Move Old laptop to Personal to add and use them here.",
+      "Connectors are kept in an environment, not on a computer.",
+      "Move Old laptop to Personal to use Personal's connectors here. Old laptop's own MCP servers are under Providers.",
+    ],
+    [
+      "secrets",
+      "Secrets",
+      "Secrets are kept in an environment, not on a computer.",
+      "Move Old laptop to Personal to see Personal's secrets here.",
     ],
     [
       "sandboxes",
@@ -183,9 +197,12 @@ describe("LocalMovePageOr", () => {
       expect(page.textContent).toContain(afterMove);
       expect(within(page).getAllByRole("button")).toHaveLength(1);
       fireEvent.click(screen.getByTestId("local-move-page-move"));
-      expect(useMoveSheetStore.getState().target).toEqual({
+      expect(useOnePlanMoveStore.getState().request).toEqual({
         hostId: HOST_ID,
-        hostName: "Old laptop",
+        from: "local",
+        to: { kind: "personal" },
+        picked: null,
+        opening: 1,
       });
     },
   );
@@ -195,6 +212,7 @@ describe("LocalMovePageOr", () => {
       "sandboxes",
       environmentStatusFixture({
         setup: { stage: "moving_settings", state: "running" },
+        moveDestination: { kind: "personal" },
         items: [
           itemStatusFixture({ kind: "variable", key: "A", status: "applied" }),
         ],
@@ -207,11 +225,34 @@ describe("LocalMovePageOr", () => {
     expect(screen.queryByTestId("local-move-page-move")).toBeNull();
   });
 
+  it("names Personal while a Local to Personal move runs before the computer has a principal", async () => {
+    renderPage(
+      "sandboxes",
+      environmentStatusFixture({
+        principal: null,
+        planes: { records: "local", broker: "local", room: "local" },
+        setup: { stage: "moving_settings", state: "running" },
+        moveDestination: { kind: "personal" },
+        items: [
+          itemStatusFixture({ kind: "variable", key: "A", status: "applied" }),
+          itemStatusFixture({ kind: "variable", key: "B", status: "pending" }),
+        ],
+      }),
+    );
+
+    expect(
+      (await screen.findByTestId("host-settings-card-progress")).textContent,
+    ).toBe(
+      "Moving this computer's settings to Personal · 1 of 2 items applied",
+    );
+  });
+
   it("shows no count while the move has registered no item", async () => {
     renderPage(
-      "mcp-servers",
+      "sandboxes",
       environmentStatusFixture({
         setup: { stage: "moving_settings", state: "running" },
+        moveDestination: { kind: "personal" },
       }),
     );
 
@@ -224,7 +265,7 @@ describe("LocalMovePageOr", () => {
 
   it("says the move stopped, and not Move to Personal, once it stalled", async () => {
     renderPage(
-      "mcp-servers",
+      "sandboxes",
       environmentStatusFixture({
         setup: { stage: "moving_settings", state: "stalled" },
         items: [
@@ -244,11 +285,11 @@ describe("LocalMovePageOr", () => {
     ).toBeNull();
   });
 
-  it("keeps the real panel for a non-Local pick and an unrelated section", () => {
+  it("keeps the real panel for a non-Local pick and for an unrelated section on Local", () => {
     useSettingsEnvironmentPickStore.setState({ pick: { kind: "personal" } });
     render(
       <QueryClientProvider client={new QueryClient()}>
-        <LocalMovePageOr section="mcp-servers">
+        <LocalMovePageOr section="sandboxes">
           <p data-testid="normal-settings-panel">Real section panel</p>
         </LocalMovePageOr>
       </QueryClientProvider>,
@@ -305,7 +346,7 @@ describe("LocalMovePageOr", () => {
         statuses: new Map([[HOST_ID, status]]),
         versions: new Map([[HOST_ID, { major: 1, minor: 1 }]]),
         windowHostId: null,
-        running: { state: "loading", hosts: [] },
+        running: { state: "loading", hosts: [], unreadListedHostId: null },
         accountHosts: [],
         leases: [],
       });
@@ -315,13 +356,13 @@ describe("LocalMovePageOr", () => {
       render(
         <QueryClientProvider client={queryClient}>
           <EnvironmentPickUpkeep />
-          <LocalMovePageOr section="mcp-servers">
-            <p data-testid="real-mcp-servers-panel">MCP servers panel</p>
+          <LocalMovePageOr section="sandboxes">
+            <p data-testid="real-sandboxes-panel">Sandboxes panel</p>
           </LocalMovePageOr>
         </QueryClientProvider>,
       );
 
-      expect(await screen.findByTestId("real-mcp-servers-panel")).toBeTruthy();
+      expect(await screen.findByTestId("real-sandboxes-panel")).toBeTruthy();
       expect(screen.queryByTestId("local-move-page")).toBeNull();
       expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(
         PERSONAL_PICK,

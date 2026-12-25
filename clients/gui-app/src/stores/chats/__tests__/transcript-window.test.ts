@@ -31,11 +31,11 @@ import {
   applyRangeResponse,
   applySkeletonChunk,
   applyWindowedSnapshot,
+  classifyRewrittenRows,
   emptyTranscriptWindow,
   evictTranscriptWindowToBudget,
   holdsEveryRecordFrom,
   hydratedRecords,
-  isActiveTurnStreamingEcho,
   mapWindowMessages,
   rangeRecordsInstalled,
   planTranscriptHydration,
@@ -50,6 +50,7 @@ import {
   unhydratedRowCount,
   updateWindowMessage,
   TRANSCRIPT_WINDOW_MAX_BYTES,
+  type RewrittenRows,
   type TranscriptWindow,
 } from "@/stores/chats/transcript-window";
 
@@ -1148,61 +1149,96 @@ describe("the carried skeleton", () => {
   });
 });
 
-describe("isActiveTurnStreamingEcho", () => {
-  const turnId = "T";
-  const rowId = assistantRowId(turnId);
+describe("classifyRewrittenRows", () => {
+  // An earlier turn and its message, then the running turn split around a
+  // message that joined it, then a message past a row that has not arrived.
+  const rows = [
+    { rowId: "earlier-message", createdAt: 10, role: "user" },
+    { rowId: assistantRowId("earlier"), createdAt: 10, role: "assistant" },
+    {
+      rowId: `${assistantRowId("T")}:part:0`,
+      createdAt: 100,
+      role: "assistant",
+    },
+    { rowId: "joined-message", createdAt: 100, role: "user" },
+    {
+      rowId: `${assistantRowId("T")}:part:1`,
+      createdAt: 100,
+      role: "assistant",
+    },
+    undefined,
+    { rowId: "stranded-message", createdAt: 100, role: "user" },
+  ] as const;
 
-  it("is false when the frame carries a reindexed change", () => {
-    expect(
-      isActiveTurnStreamingEcho(
-        [
-          {
-            type: "updated",
-            entries: [{ ordinal: 0, entry: skeletonEntry(rowId, 0) }],
-          },
-          { type: "reindexed" },
-        ],
-        turnId,
-      ),
-    ).toBe(false);
+  const window = rows.reduce<TranscriptWindow>(
+    (seeded, row, ordinal) =>
+      row === undefined
+        ? seeded
+        : applySkeletonChunk(seeded, {
+            epoch: 1,
+            fromOrdinal: ordinal,
+            entries: [{ ...skeletonEntry(row.rowId, ordinal), ...row }],
+            isFinal: false,
+          }),
+    applyWindowedSnapshot(
+      emptyTranscriptWindow(),
+      {
+        epoch: 1,
+        rowCount: rows.length,
+        indexRevision: null,
+        tail: { fromOrdinal: rows.length, messages: [], events: [] },
+      },
+      null,
+      null,
+    ),
+  );
+
+  function classify(
+    ordinals: readonly number[],
+    activeTurnId: string | null,
+  ): RewrittenRows {
+    const entries = ordinals.map((ordinal) => {
+      const entry = window.skeleton[ordinal];
+      if (entry === undefined) throw new Error("expected an indexed row");
+      return { ordinal, entry };
+    });
+    return classifyRewrittenRows(
+      window,
+      [{ type: "updated", entries }],
+      activeTurnId,
+    );
+  }
+
+  it("tells a streamed slice, a joined message and any other row apart in one frame", () => {
+    expect(classify([1, 2, 3, 4], "T")).toEqual({
+      echoed: [2, 4],
+      joined: [3],
+      other: [1],
+    });
   });
 
-  it("is false when an updated entry names a row outside the active turn", () => {
-    // An event row id, not an assistant row of any turn.
-    expect(
-      isActiveTurnStreamingEcho(
-        [
-          {
-            type: "updated",
-            entries: [{ ordinal: 0, entry: skeletonEntry("event-row-1", 0) }],
-          },
-        ],
-        turnId,
-      ),
-    ).toBe(false);
+  it("counts every row as other while no turn is active", () => {
+    expect(classify([2, 3, 4], null)).toEqual({
+      echoed: [],
+      joined: [],
+      other: [2, 3, 4],
+    });
   });
 
-  it("is false when the frame carries no updated change at all", () => {
-    expect(
-      isActiveTurnStreamingEcho(
-        [{ type: "appended", entries: skeletonEntries(0, 1) }],
-        turnId,
-      ),
-    ).toBe(false);
+  it("does not join a message to the turn across a hole in the skeleton", () => {
+    expect(classify([6], "T")).toEqual({
+      echoed: [],
+      joined: [],
+      other: [6],
+    });
   });
 
-  it("is false when there is no active turn", () => {
-    expect(
-      isActiveTurnStreamingEcho(
-        [
-          {
-            type: "updated",
-            entries: [{ ordinal: 0, entry: skeletonEntry(rowId, 0) }],
-          },
-        ],
-        null,
-      ),
-    ).toBe(false);
+  it("does not join another turn's message to the active turn", () => {
+    expect(classify([0], "T")).toEqual({
+      echoed: [],
+      joined: [],
+      other: [0],
+    });
   });
 });
 
@@ -1557,6 +1593,43 @@ describe("range response for a projected oversized split turn", () => {
     ).toEqual([
       { fromOrdinal: turnFrom + 2, toOrdinal: turnFrom + turnIds.length },
     ]);
+  });
+
+  it("stales only a rewritten joined message and keeps it drawn", () => {
+    const { window, slice, turnIds, turnFrom } = fixture();
+    const held = applyRangeResponse(window, slice, null, null);
+    expect(held.spans.flatMap((span) => span.rowIds)).toEqual(turnIds);
+    const steered = held.skeleton[turnFrom + 1];
+    if (steered === undefined) throw new Error("expected the steered row");
+
+    const updated = applyIndexChange(held, {
+      activeTurnId: "turn-1",
+      epoch: 1,
+      rowCount: window.rowCount,
+      indexRevision: 1,
+      changes: [
+        {
+          type: "updated",
+          entries: [
+            {
+              ordinal: turnFrom + 1,
+              entry: { ...steered, bodyDigest: "rewritten" },
+            },
+          ],
+        },
+      ],
+    });
+
+    expect(updated.spans.flatMap((span) => span.rowIds)).toEqual([
+      turnIds[0],
+      turnIds[2],
+    ]);
+    expect(updated.staleSpans.flatMap((span) => span.rowIds)).toEqual([
+      turnIds[1],
+    ]);
+    expect(
+      hydratedRecords(updated).messages.map((message) => message.messageId),
+    ).toContain("steered");
   });
 });
 
@@ -4507,6 +4580,67 @@ describe("the record ledger", () => {
     expect(evicted.evictionTerminal).toBe("alias-group-unbreakable");
   });
 
+  it("revisits a cold zero-context span after a warmer bridge span drops for its exclusive record", () => {
+    // Cold span A (no rowContext) shares X with warmer bridge B; B also holds
+    // exclusive Z and shares Y with protected tail C. On pass 1 A's closure
+    // reaches C via B, then B drops for Z, leaving A as sole holder of X.
+    // Revisiting drops A and reaches budget cleanly instead of reporting
+    // alias-group-unbreakable.
+    const recordX = messageWithText(
+      userMessage("m-bridge-x", 0),
+      "x".repeat(500 * 1024),
+    );
+    const recordZ = messageWithText(
+      userMessage("m-bridge-z", 8),
+      "z".repeat(10 * 1024),
+    );
+    const recordY = messageWithText(
+      userMessage("m-bridge-y", 18),
+      "y".repeat(400 * 1024),
+    );
+    let window = windowWithSkeleton(20);
+    window = applyRangeResponse(
+      window,
+      rangeResponse({
+        epoch: 1,
+        fromOrdinal: 0,
+        rowIds: ["row-0", "row-1"],
+        messages: [recordX],
+      }),
+      null,
+      null,
+    );
+    window = applyRangeResponse(
+      window,
+      rangeResponse({
+        epoch: 1,
+        fromOrdinal: 8,
+        rowIds: ["row-8", "row-9"],
+        messages: [recordX, recordZ, recordY],
+      }),
+      null,
+      null,
+    );
+    window = applyRangeResponse(
+      window,
+      rangeResponse({
+        epoch: 1,
+        fromOrdinal: 18,
+        rowIds: ["row-18", "row-19"],
+        messages: [recordY],
+      }),
+      null,
+      null,
+    );
+
+    const evicted = evictTranscriptWindowToBudget(window, 600 * 1024, null, []);
+    expect(evicted.spans.map((span) => span.fromOrdinal)).toEqual([18]);
+    expect(evicted.records.messages.has("m-bridge-x")).toBe(false);
+    expect(evicted.records.messages.has("m-bridge-z")).toBe(false);
+    expect(evicted.records.messages.has("m-bridge-y")).toBe(true);
+    expect(evicted.evictionTerminal).toBe("none");
+  });
+
   it("evicts an alias closure of two unprotected spans as one unit, and prunes the shared record only once both are gone", () => {
     // Neither cold span has a positive marginal saving alone - each holds
     // ONLY the record they share, so evicting either alone frees nothing
@@ -5418,7 +5552,7 @@ describe("the streaming row's byte charge", () => {
     // and owned no ordinal yet was discarded and stayed gone until the
     // replacement index named it.
     const seeded = appendLiveRecords(windowWithSkeleton(10), {
-      messages: [],
+      messages: [userMessage("m-live", 9)],
       events: [event("evt-live", 5)],
     });
     expect(seeded.liveEvents).toHaveLength(1);
@@ -5435,6 +5569,50 @@ describe("the streaming row's byte charge", () => {
     expect(voided.liveEvents.map((entry) => entry.eventId)).toEqual([
       "evt-live",
     ]);
+    // What the void retains is charged: the fresh tier is empty, so the
+    // figure is the live set's bytes, and nothing else may move it.
+    expect(voided.liveMessages.map((entry) => entry.messageId)).toEqual([
+      "m-live",
+    ]);
+    expect(voided.hydratedBytes).toBeGreaterThan(0);
+    expect(voided.hydratedBytes).toBe(transcriptWindowChargedBytes(voided));
+  });
+
+  it("keeps the carried live charge exact when a later event trims the oldest", () => {
+    // The carried events are charged at the void, so the trim's own
+    // subtraction has something to subtract from: an uncharged carry would
+    // leave a negative figure here once the trimmed event outweighs the one
+    // appended.
+    const heavy = event(`evt-heavy-${"x".repeat(2_000)}`, 0);
+    const seeded = appendLiveRecords(windowWithSkeleton(10), {
+      messages: [],
+      events: [
+        heavy,
+        ...Array.from({ length: MAX_LIVE_EVENTS - 1 }, (_unused, index) =>
+          event(`evt-${index}`, index + 1),
+        ),
+      ],
+    });
+    const voided = applyIndexChange(seeded, {
+      activeTurnId: null,
+      epoch: 2,
+      rowCount: 10,
+      indexRevision: 1,
+      changes: [{ type: "reindexed" }],
+    });
+    expect(voided.liveEvents).toHaveLength(MAX_LIVE_EVENTS);
+
+    const appended = appendLiveRecords(voided, {
+      messages: [],
+      events: [event("evt-new", MAX_LIVE_EVENTS)],
+    });
+
+    expect(appended.liveEvents).toHaveLength(MAX_LIVE_EVENTS);
+    expect(appended.liveEvents.map((entry) => entry.eventId)).not.toContain(
+      heavy.eventId,
+    );
+    expect(appended.hydratedBytes).toBeGreaterThan(0);
+    expect(appended.hydratedBytes).toBe(transcriptWindowChargedBytes(appended));
   });
 
   it("drops live events when the void's authority says no rows remain", () => {
@@ -5455,6 +5633,7 @@ describe("the streaming row's byte charge", () => {
     });
 
     expect(voided.liveEvents).toEqual([]);
+    expect(voided.hydratedBytes).toBe(0);
   });
 
   it("keeps the warmest carry when the fresh tier alone is over budget", () => {

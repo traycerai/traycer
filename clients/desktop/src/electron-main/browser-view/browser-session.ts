@@ -1,4 +1,10 @@
 import {
+  connectorGuestAction,
+  guestCallbackHeaders,
+  guestVisibleUrl,
+} from "@traycer/protocol/host/browser/connector-guest-policy";
+import { config } from "../../config";
+import {
   app,
   session,
   webContents as electronWebContents,
@@ -132,6 +138,7 @@ interface BrowserViewPolicySession {
   }): string;
   readonly webRequest: {
     onBeforeRequest(listener: BrowserViewBeforeRequestListener): void;
+    onBeforeSendHeaders: Session["webRequest"]["onBeforeSendHeaders"];
   };
 }
 
@@ -162,6 +169,7 @@ export interface BrowserSessionCertificateErrorChange {
   readonly fingerprint: string;
   readonly subject: string;
   readonly issuer: string;
+  readonly certificatePem: string;
 }
 
 interface BrowserSessionPendingCertificateError extends BrowserSessionCertificateErrorChange {
@@ -626,11 +634,24 @@ function installBrowserViewSessionPolicy(
   target.webRequest.onBeforeRequest((details, callback) => {
     const webContentsId = details.webContentsId;
     if (
-      webContentsId !== undefined &&
-      gatedGuestWebContentsIds.has(webContentsId) &&
-      details.url !== BLANK_GUEST_REQUEST_URL
+      connectorGuestAction(details.url, config) === "deny" ||
+      (webContentsId !== undefined &&
+        gatedGuestWebContentsIds.has(webContentsId) &&
+        details.url !== BLANK_GUEST_REQUEST_URL)
     ) {
       callback({ cancel: true });
+      return;
+    }
+    callback({});
+  });
+  target.webRequest.onBeforeSendHeaders((details, callback) => {
+    if (
+      (details.method === "GET" || details.method === "HEAD") &&
+      connectorGuestAction(details.url, config) === "mark"
+    ) {
+      callback({
+        requestHeaders: guestCallbackHeaders(details.requestHeaders),
+      });
       return;
     }
     callback({});
@@ -789,6 +810,7 @@ export function handleBrowserViewCertificateError(
     fingerprint: input.fingerprint,
     subject: input.certificate.subject.commonName,
     issuer: input.certificate.issuer.commonName,
+    certificatePem: input.certificate.data,
     certificate: input.certificate,
   };
   pendingCertificateErrorsById.set(pending.certificateErrorId, pending);
@@ -821,12 +843,13 @@ function emitBrowserCertificateError(
   const change: BrowserSessionCertificateErrorChange = {
     webContentsId: pending.webContentsId,
     certificateErrorId: pending.certificateErrorId,
-    url: pending.url,
+    url: guestVisibleUrl(pending.url, config),
     hostname: pending.hostname,
     error: pending.error,
     fingerprint: pending.fingerprint,
     subject: pending.subject,
     issuer: pending.issuer,
+    certificatePem: pending.certificatePem,
   };
   browserCertificateListeners.forEach((listener) => listener(change));
 }

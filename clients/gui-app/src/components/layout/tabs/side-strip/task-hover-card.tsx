@@ -22,7 +22,7 @@ import { BotMascot } from "@/components/task-bots/bot-mascot";
 import { FactoryBadge } from "@/components/task-bots/factory-badge";
 import { OrganizationLabelChip } from "@/components/organization/organization-metadata";
 import {
-  addBotAction,
+  useAddBotAction,
   botStartsThreads,
 } from "@/components/task-bots/task-panel-actions";
 import {
@@ -45,6 +45,7 @@ import { TaskChatIndicatorScope } from "@/components/task-bots/task-panel/task-c
 import {
   useMeetThreads,
   useTaskChatFailures,
+  useTaskChatUnreadReplies,
 } from "@/components/task-bots/task-panel/use-task-bots";
 import { whenTaskChatReady } from "@/components/task-bots/task-panel/when-task-chat-ready";
 import {
@@ -59,14 +60,18 @@ import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id
 import { useHostQuery } from "@/hooks/host/use-host-query";
 import {
   drawnTaskLabels,
-  useOrganization,
   useTaskOrganization,
 } from "@/hooks/organization/organization-context";
 import { displayTitle } from "@/lib/display-title";
-import { startFreshThread, taskArtifactIds } from "@/lib/bots-in-tasks";
+import {
+  censusOf,
+  startFreshThread,
+  type TaskChatCensus,
+} from "@/lib/bots-in-tasks";
 import {
   CHAT_POWERS_ROW_LINE,
   chatPowers,
+  omitsTeamMigrationLine,
   type ChatPowers,
 } from "@/lib/bots-in-tasks/chat-powers";
 import { readChatPowersFacts } from "@/lib/bots-in-tasks/use-chat-powers";
@@ -75,17 +80,12 @@ import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
 import { useSampledNow } from "@/lib/relative-time";
 import { cn } from "@/lib/utils";
 import { useEpicAgentActivity } from "@/stores/agent-activity-store";
-import {
-  GUI_PROJECTS_EPIC_DOC_REPLICA,
-  isChatVisibleToUser,
-} from "@/stores/epics/open-epic/projection-helpers";
+import { isChatVisibleToUser } from "@/stores/epics/open-epic/projection-helpers";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import { useNeedsYouPrompts } from "@/stores/task-bots/needs-you-prompts";
-import {
-  isThreadUnread,
-  useThreadReadStore,
-} from "@/stores/task-bots/thread-read-store";
-import { uncheckedTaskChatIds } from "@/lib/bots-in-tasks/task-chat-census";
+import { chatFailureKey } from "@/stores/notifications/notification-indicator-state";
+import { useThreadReadStore } from "@/stores/task-bots/thread-read-store";
+import { taskChatCensus } from "@/lib/bots-in-tasks/task-chat-census";
 
 /** The most bots the card lists before "N more bots". */
 const CARD_BOT_LIMIT = 4;
@@ -112,8 +112,8 @@ interface TaskCardTask {
    * card reads from; `null` for the one the app is on.
    */
   readonly servingHostId: string | null;
-  /** The open tab the card is for, whose session its status foot reads. */
-  readonly tabId: string;
+  /** The open tab the card is for, whose session its status foot reads; `null` for a row with no tab. */
+  readonly tabId: string | null;
   /** A factory's badge, beside its name; `null` for a task. */
   readonly factoryBadge: { readonly color: TaskListBadgeColor | null } | null;
   /**
@@ -122,8 +122,10 @@ interface TaskCardTask {
    * already names it, or the task is shared with them.
    */
   readonly environmentName: string | null;
-  /** The row's close, which the card draws where the row does not. */
-  readonly close: SideTabRowClose;
+  /** The row's close, which the card draws where the row does not; `null` when the row cannot be closed here. */
+  readonly close: SideTabRowClose | null;
+  /** The row's pings in words (`TaskCountWords`), under the task's name; `null` with none. */
+  readonly counts: ReactNode;
 }
 
 /**
@@ -157,16 +159,7 @@ function OpenTaskCard(props: {
     props.handle.store,
     (state) => state.chatMigration.result,
   );
-  const artifacts = useStore(props.handle.store, (state) => state.artifacts);
-  const deletedArtifacts = useStore(
-    props.handle.store,
-    (state) => state.deletedArtifacts,
-  );
-  const artifactIds = useMemo(
-    () => taskArtifactIds({ artifacts, deletedArtifacts }),
-    [artifacts, deletedArtifacts],
-  );
-  const uncheckedChatIds = useStore(props.handle.store, uncheckedTaskChatIds);
+  const census = useStore(props.handle.store, taskChatCensus);
   const starters = useStore(
     props.handle.store,
     (state) => state.chatRecordStarters,
@@ -183,8 +176,7 @@ function OpenTaskCard(props: {
     <TaskCardView
       task={props.task}
       chats={rows}
-      artifactIds={artifactIds}
-      uncheckedChatIds={uncheckedChatIds}
+      census={census}
       loading={false}
       unavailable={false}
       sessionHostId={props.handle.hostId}
@@ -206,7 +198,7 @@ function ClosedTaskCard(props: { readonly task: TaskCardTask }): ReactNode {
     method: "epic.listChatRecords",
     params: {
       epicId: props.task.id,
-      hasDocReplica: GUI_PROJECTS_EPIC_DOC_REPLICA,
+      hasDocReplica: false,
       knownRevision: null,
     },
     options: { enabled: viewerId.length > 0, staleTime: 10_000 },
@@ -234,6 +226,7 @@ function ClosedTaskCard(props: { readonly task: TaskCardTask }): ReactNode {
             ? null
             : chat.threadOf,
         chatKind: chat.chatKind ?? null,
+        parentKind: chat.parentKind,
         appearance: chat.appearance,
         createdAt: chat.createdAt,
         updatedAt: chat.updatedAt,
@@ -243,10 +236,20 @@ function ClosedTaskCard(props: { readonly task: TaskCardTask }): ReactNode {
         userId: chat.ownerUserId,
         starterUserId: chat.starterUserId ?? null,
         pendingMove: chat.pendingMove,
+        firstMessageAt: chat.firstMessageAt,
+        anchorMessageId: chat.anchorMessageId,
       });
     }
     return list;
   }, [records.data, viewerId]);
+  const census = useMemo(
+    () =>
+      censusOf({
+        chatIds: rows.map((row) => row.id),
+        uncheckedChatIds: NO_UNCHECKED_CHATS,
+      }),
+    [rows],
+  );
   // The viewer is unknown only while the app starts, so the card waits for
   // it. A query that cannot run for want of a computer to ask has nothing on
   // the way, so it reads as unavailable rather than loading.
@@ -262,8 +265,7 @@ function ClosedTaskCard(props: { readonly task: TaskCardTask }): ReactNode {
     <TaskCardView
       task={props.task}
       chats={rows}
-      artifactIds={null}
-      uncheckedChatIds={NO_UNCHECKED_CHATS}
+      census={census}
       loading={!viewerKnown || (data === undefined && fetching)}
       unavailable={unavailable}
       sessionHostId={hostId ?? ""}
@@ -282,6 +284,7 @@ function openBotWhenReady(task: TaskCardTask, bot: TaskChatRow): void {
         task.id,
         taskChatRowOf(chat, handle.store.getState().chatRecordStarters),
         handle.hostId,
+        null,
       );
     },
     {
@@ -313,10 +316,7 @@ function startThreadWhenReady(task: TaskCardTask, bot: TaskChatRow): void {
 interface TaskCardViewProps {
   readonly task: TaskCardTask;
   readonly chats: ReadonlyArray<TaskChatRow>;
-  /** `null` for a task that is not open, whose artifacts are not known. */
-  readonly artifactIds: ReadonlyArray<string> | null;
-  /** The chats its computer could not check; none for a task that is not open. */
-  readonly uncheckedChatIds: ReadonlyArray<string>;
+  readonly census: TaskChatCensus;
   readonly loading: boolean;
   /** The task's computer could not be reached or could not answer. */
   readonly unavailable: boolean;
@@ -337,8 +337,10 @@ interface TaskCardViewProps {
 function cardReasonLine(
   powers: ChatPowers,
   result: ChatMigrationResult | null,
+  ordinaryTeamChat: boolean,
 ): string | null {
-  if (powers === "full") return null;
+  if (powers === "full" || omitsTeamMigrationLine(powers, ordinaryTeamChat))
+    return null;
   if (powers === "unknown" && result === null) return null;
   return CHAT_POWERS_ROW_LINE[powers];
 }
@@ -394,6 +396,7 @@ function TaskCardViewBody(props: TaskCardViewProps): ReactNode {
   const activity = useEpicAgentActivity(task.id);
   const needsYouPrompts = useNeedsYouPrompts(task.id);
   const failures = useTaskChatFailures(task.id, props.chats);
+  const unreadReplies = useTaskChatUnreadReplies(task.id, props.chats);
   const byChatId = useThreadReadStore((state) => state.byChatId);
   const viewerId = useThreadReadStore((state) => state.viewerId);
   const readState = { byChatId };
@@ -402,21 +405,12 @@ function TaskCardViewBody(props: TaskCardViewProps): ReactNode {
     () =>
       summarizeTaskBots({
         chats: props.chats,
-        artifactIds: props.artifactIds,
-        uncheckedChatIds: props.uncheckedChatIds,
+        census: props.census,
         activity,
         needsYou: needsYouByChat(needsYouPrompts, task.id),
         failures,
       }),
-    [
-      activity,
-      needsYouPrompts,
-      props.artifactIds,
-      props.chats,
-      props.uncheckedChatIds,
-      failures,
-      task.id,
-    ],
+    [activity, needsYouPrompts, props.census, props.chats, failures, task.id],
   );
   useMeetThreads(bots);
   const shown = cardBotsShown(bots);
@@ -424,9 +418,11 @@ function TaskCardViewBody(props: TaskCardViewProps): ReactNode {
   const unread = threadsOf(bots).filter(
     (thread) =>
       startedByViewer(thread.chat, viewerId) &&
-      isThreadUnread(readState, thread.chat),
+      thread.chat.hostId !== null &&
+      unreadReplies.get(chatFailureKey(thread.chat.hostId, thread.chat.id)) ===
+        true,
   ).length;
-  const addBot = addBotAction;
+  const addBot = useAddBotAction(task.id);
   const botsReachable = useTaskPanelViewReachable("bots");
   const openPanel = (): void => {
     task.onOpen();
@@ -468,6 +464,7 @@ function TaskCardViewBody(props: TaskCardViewProps): ReactNode {
         taskId={task.id}
         environmentName={task.environmentName}
       />
+      {task.counts}
       {bots.length === 0 ? (
         <CardNoBots loading={props.loading} unavailable={props.unavailable} />
       ) : null}
@@ -483,14 +480,14 @@ function TaskCardViewBody(props: TaskCardViewProps): ReactNode {
             bot={bot}
             startsThreads={
               botStartsThreads(bot.chat.hostId, props.sessionHostId) &&
-              powers === "full"
+              powers === "full" &&
+              bot.ordinaryTeamChat !== true
             }
-            // Read-only or set aside for a reason: the Bots tab's own line, in
-            // place of the state word, working or not.
-            // With no update result yet, "not checked yet" is not known to
-            // be true: a team computer never sorts its chats, and its open
-            // Bots tab shows them open. A reason known without one keeps it.
-            reason={cardReasonLine(powers, props.migrationResult)}
+            reason={cardReasonLine(
+              powers,
+              props.migrationResult,
+              bot.ordinaryTeamChat === true,
+            )}
             activity={botCardActivityParts(bot.state, bot.chat, readState, now)}
             // An action on a task that is not open waits for the task to open
             // and the bot's row to arrive, then runs on the session's own view
@@ -517,8 +514,7 @@ function TaskCardViewBody(props: TaskCardViewProps): ReactNode {
           onClick={openPanel}
         />
       ) : null}
-      {/* No thread's state shows here: the task's own row counts a thread
-          that works, needs the person or failed. */}
+      {/* A thread waiting on the person already reads Needs you on its bot's row. */}
       {unread > 0 && botsReachable ? (
         <CardLinkRow
           icon={
@@ -546,13 +542,9 @@ function CardEnvironmentAndLabels(props: {
   readonly taskId: string;
   readonly environmentName: string | null;
 }): ReactNode {
-  const userId = useOrganization()?.userId ?? null;
   const taskLabels = useTaskOrganization(props.taskId, undefined)?.labels;
   // The row's colour bar draws these same labels, in this order.
-  const labels = useMemo(
-    () => drawnTaskLabels(taskLabels ?? [], userId),
-    [taskLabels, userId],
-  );
+  const labels = useMemo(() => drawnTaskLabels(taskLabels ?? []), [taskLabels]);
   return (
     <>
       {props.environmentName === null ? null : (
@@ -610,13 +602,14 @@ function CardNoBots(props: {
 function CardCloseButton(props: { readonly task: TaskCardTask }): ReactNode {
   const { task } = props;
   const inDrawer = useTaskListInDrawer();
-  if (!inDrawer || task.close.disabled) return null;
+  if (!inDrawer || task.close === null || task.close.disabled) return null;
+  const close = task.close;
   return (
     <PanelIconButton
       label={
         task.factoryBadge === null ? "Close this task" : "Close this factory"
       }
-      onClick={task.close.onClose}
+      onClick={close.onClose}
     >
       <X />
     </PanelIconButton>

@@ -137,7 +137,7 @@ import { nextFrames } from "../support/fixtures.ts";
 // Not here, because a jsdom test decides it: the panel and canvas frames'
 // borders, radii, margins and pseudo-elements, and the seam suppression
 // (`app-column-frame.test.tsx`, `epic-shell.test.tsx`); the rail's 60px width
-// (`sides.spec.ts`) and its badge kinds (`side-tab-rail-badge.test.tsx`); the
+// (`sides.spec.ts`) and its count pings (`side-tab-strip.test.tsx`); the
 // vertical order of the top block (`side-tab-strip.test.tsx`); New Task's fill
 // (`side-strip-nav-rows.test.tsx`); the sample workspace never joining
 // (`side-tab-join.test.tsx`); which side an overlay opens on
@@ -152,9 +152,6 @@ test.use(layoutEditorUse());
 
 /** The seeded tasks' tiles and rows, and the panel's two sides. */
 type Side = "left" | "right";
-
-/** The waiting pulse's ring spread (`side-strip-waiting-pulse` in `index.css`). */
-const WAITING_PULSE_SPREAD = 8;
 
 const SHELL_READY =
   "document.querySelector('[data-shell-sheet]') !== null && document.querySelector('[data-fixture-hosted-body]') !== null";
@@ -1067,6 +1064,7 @@ interface StripTopRead {
   /** The rail's divider and Home's tile, drawn while Home is; `null` otherwise. */
   readonly divider: Box | null;
   readonly home: Box | null;
+  readonly tracy: Box | null;
   /** The expanded list's controls: each one in the row (or the band) that holds it. */
   readonly controls: ReadonlyArray<{
     readonly name: string;
@@ -1088,8 +1086,7 @@ interface StripTopRead {
     readonly rect: Box;
     readonly chip: Box | null;
     readonly meter: Box | null;
-    readonly badge: Box | null;
-    readonly badgeRadius: string | null;
+    readonly pings: ReadonlyArray<Box>;
   }>;
 }
 
@@ -1103,15 +1100,18 @@ const STRIP_TOP_PROBE = `(() => {
   const q = (selector) => strip.querySelector(selector);
   const titleRow = q('[data-testid="side-strip-title-row"]');
   const tiles = [...strip.querySelectorAll('[data-testid="header-tab-strip-scroll"] [data-side-tab="collapsed"]')].map((tile) => {
-    const badge = tile.querySelector('[data-testid="side-tab-rail-badge"]');
+    const pings = [
+      ...tile.querySelectorAll(
+        '[data-testid^="side-tab-tile-"][data-testid$="-ping"]',
+      ),
+    ];
     return {
       text: (tile.querySelector('[data-testid="side-tab-monogram-chip"]')?.textContent ?? "").trim(),
       joined: tile.hasAttribute("data-side-tab-joined"),
       rect: box(tile),
       chip: box(tile.querySelector('[data-testid="side-tab-monogram-chip"]')),
       meter: box(tile.querySelector('[data-testid="side-tab-meter"]')),
-      badge: box(badge),
-      badgeRadius: badge === null ? null : getComputedStyle(badge).borderTopLeftRadius,
+      pings: pings.map(box).filter((ping) => ping !== null),
     };
   });
   const HOLDERS = ["side-strip-list-controls", "side-strip-title-band-controls"];
@@ -1146,6 +1146,7 @@ const STRIP_TOP_PROBE = `(() => {
     history: box(q('[data-testid="history-button"]')),
     divider: box(q('[data-testid="side-strip-rail-divider"]')),
     home: box(q('[data-testid="tab-home"]')),
+    tracy: box(q('[data-testid="tab-tracy"]')),
     controls,
     holders,
     // The list's own items - a tile, a split pair, a group's column - as the
@@ -1169,8 +1170,6 @@ const STRIP_TOP_PROBE = `(() => {
 
 /** The rail's nav tiles (the toggle, the avatar): 32px squares (`size-8`). */
 const STRIP_NAV_TILE = 32;
-/** The rail tile's badge: a 14px disc of the strip's ground (`SIDE_TAB_RAIL_BADGE_CLASS`, D5). */
-const SIDE_TAB_RAIL_BADGE = 14;
 /** A hairline has to stand off the ground by at least this much to be seen. */
 const RAIL_DIVIDER_CONTRAST_FLOOR = 1.15;
 
@@ -1312,6 +1311,7 @@ function rhythmProblems(read: StripTopRead): string[] {
   }
   const rhythm = [
     read.home === null ? read.history : read.home,
+    read.tracy,
     ...read.items,
   ].filter((rect): rect is Box => rect !== null);
   const itemGaps = rhythm
@@ -1328,37 +1328,36 @@ function rhythmProblems(read: StripTopRead): string[] {
   return problems;
 }
 
-/** No badge spills past its tile, and each is the 14px disc (D5). */
-function badgeProblems(read: StripTopRead): string[] {
+/** Count pings anchor above the tile, share its right edge and keep their gap. */
+function tilePingProblems(read: StripTopRead): string[] {
   const problems: string[] = [];
   for (const tile of read.tiles) {
-    if (tile.badge === null || tile.chip === null) continue;
+    if (tile.pings.length === 0 || tile.chip === null) continue;
     const t = tile.joined
       ? { ...tile.rect, x: tile.chip.x + tile.chip.width / 2 - 20, width: 40 }
       : tile.rect;
-    if (
-      tile.badge.x + tile.badge.width > t.x + t.width + 0.5 ||
-      tile.badge.y < t.y - 1.5
-    ) {
+    for (const ping of tile.pings) {
+      if (Math.abs(ping.x + ping.width - (t.x + t.width + 8)) > 2) {
+        problems.push(
+          `the ${tile.text} ping ${boxText(ping)} is not at the upper-right of its tile ${boxText(t)}`,
+        );
+      }
+    }
+    const first = tile.pings[0];
+    if (tile.pings.length > 0 && Math.abs(first.y - (t.y - 4)) > 2) {
       problems.push(
-        `the ${tile.text} badge ${boxText(tile.badge)} spills past its tile ${boxText(t)}`,
+        `the ${tile.text} first ping ${boxText(first)} does not start 4px above its tile ${boxText(t)}`,
       );
     }
-    if (
-      Math.abs(tile.badge.width - SIDE_TAB_RAIL_BADGE) > 0.5 ||
-      Math.abs(tile.badge.height - SIDE_TAB_RAIL_BADGE) > 0.5
-    ) {
-      problems.push(
-        `the ${tile.text} badge is ${boxText(tile.badge)}, not a ${String(SIDE_TAB_RAIL_BADGE)}px disc`,
-      );
-    }
-    if (
-      tile.badgeRadius !== null &&
-      Number.parseFloat(tile.badgeRadius) < SIDE_TAB_RAIL_BADGE / 2
-    ) {
-      problems.push(
-        `the ${tile.text} badge's radius is ${tile.badgeRadius}, so it is not a disc`,
-      );
+    for (let index = 1; index < tile.pings.length; index += 1) {
+      const previous = tile.pings[index - 1];
+      const current = tile.pings[index];
+      const gap = current.y - (previous.y + previous.height);
+      if (Math.abs(gap - 2) > 0.5) {
+        problems.push(
+          `the ${tile.text} tile's count pings have a ${gap.toFixed(1)}px gap, not 2px`,
+        );
+      }
     }
   }
   return problems;
@@ -1405,7 +1404,7 @@ function titleBandProblems(read: StripTopRead, collapsed: boolean): string[] {
  * The rail is one column - every part centred on the rail's axis, the toggle
  * and avatar 32px, the bell and History one size and evenly apart, History
  * spaced from the first item as the items are from each other, the bell's
- * mark clear of History and no badge spilling past its 14px disc's tile.
+ * mark clear of History and each tile's count pings at its upper-right edge.
  * (Their order top to bottom is `side-tab-strip.test.tsx`'s.)
  */
 function railColumnProblems(read: StripTopRead): string[] {
@@ -1414,7 +1413,7 @@ function railColumnProblems(read: StripTopRead): string[] {
     ...navTileProblems(read),
     ...bellMarkProblems(read, true),
     ...rhythmProblems(read),
-    ...badgeProblems(read),
+    ...tilePingProblems(read),
     ...titleBandProblems(read, true),
   ];
 }
@@ -1549,7 +1548,6 @@ async function assertStripTop(
     : expandedTopProblems(read);
   for (const problem of problems) violations.add(`${label}: ${problem}`);
   if (input.collapsed) {
-    await probe(page, 'setStripView("activity")');
     await settleShell(page);
     for (const theme of ["light", "dark"] as const) {
       await setThemeAndWait(page, theme);
@@ -1925,96 +1923,6 @@ async function assertOverlays(page: Page): Promise<void> {
   violations.assertNone("The overlays");
 }
 
-interface LiveAgentsRead {
-  readonly group: Box | null;
-  readonly rows: readonly string[];
-  readonly active: Box | null;
-  readonly strip: Box | null;
-  /** Where the task's title text starts, and where the first agent's glyph does. */
-  readonly taskTitleX: number | null;
-  readonly glyphX: number | null;
-}
-
-const LIVE_AGENTS_PROBE = `(() => {
-  const group = document.querySelector('[data-testid="strip-agent-group"]');
-  const rows = group === null ? [] : [...group.querySelectorAll('[data-testid^="strip-agent-fixture-agent-"]')];
-  const box = (node) => {
-    if (node === null) return null;
-    const r = node.getBoundingClientRect();
-    return { x: r.x, y: r.y, width: r.width, height: r.height, cx: r.x + r.width / 2, cy: r.y + r.height / 2 };
-  };
-  const strip = document.querySelector('[data-testid="side-tab-strip"]');
-  const walker = document.createTreeWalker(strip, NodeFilter.SHOW_TEXT);
-  let taskTitleX = null;
-  for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
-    if (node.data.trim() !== "Epsilon cleanup") continue;
-    const range = document.createRange();
-    range.selectNodeContents(node);
-    taskTitleX = range.getBoundingClientRect().x;
-    break;
-  }
-  const glyph = rows.length === 0 ? null : rows[0].firstElementChild;
-  return {
-    group: box(group),
-    rows: rows.map((row) => row.getAttribute("data-testid")),
-    active: box(document.querySelector(${JSON.stringify(ACTIVE_ROW)})),
-    strip: box(strip),
-    taskTitleX,
-    glyphX: glyph === null ? null : glyph.getBoundingClientRect().x,
-  };
-})()`;
-
-/**
- * D9, on the open tabs' rows (the phone shell's strip): the active task's
- * agents nest under its row and inside the strip, their guide sits on the
- * task's title start edge, and their glyph column just inside it. That
- * alignment is read across two components - the task's title in the row, the
- * guide and glyph in the group - so it is measured here, not from either.
- */
-async function assertLiveAgents(page: Page): Promise<void> {
-  await settleShell(page);
-  await waitUntil(
-    page,
-    `document.querySelector('[data-testid="strip-agent-group"] [data-testid^="strip-agent-fixture-agent-"]') !== null`,
-  );
-  await settleShell(page);
-  const shown = await page.evaluate<LiveAgentsRead>(LIVE_AGENTS_PROBE);
-  const violations = violationLog();
-  if (
-    shown.taskTitleX === null ||
-    shown.glyphX === null ||
-    shown.group === null
-  ) {
-    let missing = "agent group";
-    if (shown.taskTitleX === null) missing = "task title text";
-    else if (shown.glyphX === null) missing = "agent glyph";
-    violations.add(`no ${missing} to measure`);
-  } else {
-    violations.check(
-      Math.abs(shown.group.x - shown.taskTitleX) <= 0.5,
-      `the agents' guide is at x=${shown.group.x.toFixed(1)}, ${(shown.group.x - shown.taskTitleX).toFixed(1)}px past the task's title start edge, expected 0`,
-    );
-    violations.check(
-      shown.glyphX - shown.group.x >= 1 && shown.glyphX - shown.group.x <= 12,
-      `the agents' glyph column starts ${(shown.glyphX - shown.group.x).toFixed(1)}px past the guide, expected just inside it (1px to 12px)`,
-    );
-  }
-  if (shown.group === null || shown.active === null || shown.strip === null) {
-    violations.add("no agent group or no active row to measure");
-  } else {
-    violations.check(
-      shown.group.y >= shown.active.y + shown.active.height - 0.5,
-      `the agents ${boxText(shown.group)} are not under the active row ${boxText(shown.active)}`,
-    );
-    violations.check(
-      shown.group.x >= shown.strip.x &&
-        shown.group.x + shown.group.width <= shown.strip.x + shown.strip.width,
-      `the agents ${boxText(shown.group)} leave the strip ${boxText(shown.strip)}`,
-    );
-  }
-  violations.assertNone("D9: the agents under the active row");
-}
-
 interface ActiveRowAgentsRead {
   readonly strip: Box | null;
   readonly row: Box | null;
@@ -2046,9 +1954,8 @@ const ACTIVE_ROW_AGENTS_PROBE = `(() => {
 
 /**
  * Where the task list says what the active task's agents do: its row's words
- * at the trailing edge, on the title's line and whole inside the row before
- * the panel toggle, which opens the task's panel with its agents and sits
- * inside the row and the strip on the same line.
+ * at the trailing edge, on the title's line and whole inside the row. The
+ * active row has no panel toggle on the wide desktop.
  */
 async function assertActiveRowAgents(page: Page): Promise<void> {
   await settleShell(page);
@@ -2073,26 +1980,12 @@ async function assertActiveRowAgents(page: Page): Promise<void> {
       Math.abs(words.cy - title.cy) <= 0.5,
       `the row's words are centred at y=${words.cy.toFixed(1)}, the title at y=${title.cy.toFixed(1)}`,
     );
-    const end = toggle === null ? row.x + row.width : toggle.x;
     violations.check(
       words.x >= title.x + title.width - 0.5 &&
-        words.x + words.width <= end + 0.5,
-      `the row's words ${boxText(words)} are not whole between the title ${boxText(title)} and x=${end.toFixed(1)}`,
+        words.x + words.width <= row.x + row.width + 0.5,
+      `the row's words ${boxText(words)} are not whole between the title ${boxText(title)} and the row's right edge`,
     );
-    if (toggle === null) {
-      violations.add("the active row draws no panel toggle");
-    } else {
-      violations.check(
-        toggle.x >= row.x - 0.5 &&
-          toggle.x + toggle.width <= row.x + row.width + 0.5 &&
-          toggle.x + toggle.width <= strip.x + strip.width + 0.5,
-        `the panel toggle ${boxText(toggle)} leaves the row ${boxText(row)} or the strip ${boxText(strip)}`,
-      );
-      violations.check(
-        Math.abs(toggle.cy - title.cy) <= 0.5,
-        `the panel toggle is centred at y=${toggle.cy.toFixed(1)}, the title at y=${title.cy.toFixed(1)}`,
-      );
-    }
+    violations.check(toggle === null, "the active row draws a panel toggle");
   }
   violations.assertNone("D9: the active row's agents");
 }
@@ -2725,7 +2618,7 @@ test.describe("the shell with the panel loaded on the left", () => {
     await releasePointer(page);
   });
 
-  test("a working task's mark shows whole at the list's scrolled edge, and on the rail a task going into waiting pulses past the last tile", async () => {
+  test("a working task's mark shows whole at the list's scrolled edge, and on the rail a task going into waiting pulses past its tile", async () => {
     const page = getPage();
     // The panel on the far side, so no tile is joined.
     await probe(page, 'setSidebarSide("right")');
@@ -2761,14 +2654,11 @@ test.describe("the shell with the panel loaded on the left", () => {
         mark.y + mark.height <= row.y + row.height,
       `Zeta's working mark ${boxText(mark)} leaves its row ${boxText(row)}`,
     ).toBe(true);
-    // The rail: Zeta's tile, the last, pulses once it goes into waiting.
+    // The rail: Zeta's tile pulses once it goes into waiting, which also moves
+    // it into the Needs you run, so the window is tall enough to show the whole list.
+    await setWindowHeight(page, 900);
     await probe(page, "setCollapsed(true)");
     await settleShell(page);
-    await scrollListToEnd(page);
-    const zeta = await rowRect(page, "epic:fixture-zeta");
-    const railList = await requireRect(page, STRIP_LIST);
-    const spot = { x: zeta.cx, y: zeta.y + zeta.height + 2 };
-    const quiet = await samplePixelAt(page, spot.x, spot.y);
     await setIndicators(page, RAIL_INDICATORS_WITH_ZETA_WAITING);
     // Held a third into its first ring: the spread is past 2px and the colour still shows.
     await waitUntil(
@@ -2784,23 +2674,20 @@ test.describe("the shell with the panel loaded on the left", () => {
       for (const ring of rings) { ring.pause(); ring.currentTime = 200; }
       return rings.length;
     })()`);
-    await nextFrames(page, 2);
+    expect(held, "Zeta going into waiting started no pulse").toBeGreaterThan(0);
+    await settleShell(page);
+    const zeta = await rowRect(page, "epic:fixture-zeta");
+    const spot = { x: zeta.cx, y: zeta.y + zeta.height + 2 };
     const pulsing = await samplePixelAt(page, spot.x, spot.y);
     await page.evaluate(
       `document.querySelector('[data-testid="side-tab-strip"] [data-testid="tab-epic-fixture-zeta"]').closest("[data-side-tab]").getAnimations().forEach((animation) => animation.finish())`,
     );
-    expect(held, "Zeta going into waiting started no pulse").toBeGreaterThan(0);
-    const room = railList.y + railList.height - (zeta.y + zeta.height);
-    expect(
-      room,
-      `the last tile ends ${room.toFixed(1)}px above the list's clip, less than the pulse's ${String(WAITING_PULSE_SPREAD)}px spread`,
-    ).toBeGreaterThanOrEqual(WAITING_PULSE_SPREAD - 0.5);
-    note(
-      `pulse below the last tile: ${rgbText(quiet)} -> ${rgbText(pulsing)}, ${room.toFixed(1)}px to the list's clip`,
-    );
+    await nextFrames(page, 2);
+    const quiet = await samplePixelAt(page, spot.x, spot.y);
+    note(`pulse below the tile: ${rgbText(quiet)} -> ${rgbText(pulsing)}`);
     expect(
       sameRgb(quiet, pulsing, 6),
-      `the pulse is not painted 2px below the last tile (${rgbText(pulsing)}, quiet ${rgbText(quiet)}): the list clips it`,
+      `the pulse is not painted 2px below Zeta's tile (${rgbText(pulsing)}, quiet ${rgbText(quiet)})`,
     ).toBe(false);
   });
 
@@ -2824,7 +2711,6 @@ test.describe("the shell with the panel loaded on the left", () => {
 
   test("a held handle across the snap point switches the layout live under a captured pointer, both ways", async () => {
     const page = getPage();
-    await probe(page, 'setStripView("activity")');
     await setActivity(page);
     await settleShell(page);
     const tokens = await stripTokens(page);
@@ -2836,7 +2722,6 @@ test.describe("the shell with the panel loaded on the left", () => {
 
   test("the crossing eases with the panel motion token, and Escape, a release and reduced motion land at once", async () => {
     const page = getPage();
-    await probe(page, 'setStripView("activity")');
     await setActivity(page);
     await settleShell(page);
     const tokens = await stripTokens(page);
@@ -2848,18 +2733,10 @@ test.describe("the shell with the panel loaded on the left", () => {
     });
   });
 
-  test("the active task's row says what its agents do at its trailing edge, on its title's line and whole before its panel toggle", async () => {
+  test("the active task's row says what its agents do at its trailing edge, on its title's line and whole to the row's right edge, with no panel toggle", async () => {
     const page = getPage();
     await setActivity(page);
     await assertActiveRowAgents(page);
-  });
-
-  test("on the open tabs' rows the active task's agents nest under its row and inside the strip, their guide on its title start edge", async () => {
-    const page = getPage();
-    await probe(page, 'setStripForm("expanded")');
-    await probe(page, 'setStripView("activity")');
-    await setActivity(page);
-    await assertLiveAgents(page);
   });
 
   test("the stacked pair's icon counts its members inside its own box, its bottom member's row rings that icon, and Enter and Space act once", async () => {
@@ -2909,7 +2786,6 @@ test.describe("the shell with the panel loaded on the right", () => {
   test("a held handle across the snap point switches the layout live on a right strip too", async () => {
     const page = getPage();
     await probe(page, 'setTabPlacement("right")');
-    await probe(page, 'setStripView("activity")');
     await setActivity(page);
     await settleShell(page);
     const tokens = await stripTokens(page);
@@ -2922,7 +2798,6 @@ test.describe("the shell with the panel loaded on the right", () => {
   test("the crossing eases, and Escape, a release and reduced motion land at once, on a right strip too", async () => {
     const page = getPage();
     await probe(page, 'setTabPlacement("right")');
-    await probe(page, 'setStripView("activity")');
     await setActivity(page);
     await settleShell(page);
     const tokens = await stripTokens(page);

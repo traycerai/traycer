@@ -10,7 +10,9 @@
  */
 import { afterEach, describe, expect, it } from "vitest";
 import { Profiler, type ProfilerOnRenderCallback } from "react";
-import { act, cleanup, render } from "@testing-library/react";
+import { act, cleanup, render, renderHook } from "@testing-library/react";
+import { taskChatCensus } from "@/lib/bots-in-tasks/task-chat-census";
+import { EMPTY_CHATS_SLICE } from "@/stores/epics/open-epic/types";
 import {
   answeringWorkspaceContext,
   createLaneSessionDriver,
@@ -35,11 +37,11 @@ interface Session {
   readonly revisions: Map<string, number>;
 }
 
-function newSession(): Session {
+function newSession(epicId: string): Session {
   const lanes = createLaneSessionDriver({
     unaries: answeringWorkspaceContext(
       emptyWorkspaceContext({
-        epicId: EPIC_ID,
+        epicId,
         title: "Render Counts",
         permissionRole: "editor",
       }),
@@ -47,7 +49,7 @@ function newSession(): Session {
     onLanesOpened: null,
   });
   const handle = openStoreForTest({
-    epicId: EPIC_ID,
+    epicId,
     userId: null,
     factories: lanes.factories,
     // Explicit: every edit here is the host's commit, so this suite never
@@ -113,7 +115,7 @@ afterEach(() => {
 
 describe("epic projector render-count regressions", () => {
   it("editing artifact A does NOT re-render a component subscribed to artifact B", async () => {
-    const session = newSession();
+    const session = newSession(EPIC_ID);
     const { handle } = session;
     const idA = addSpec(session);
     const idB = addSpec(session);
@@ -151,7 +153,7 @@ describe("epic projector render-count regressions", () => {
   });
 
   it("editing artifact title does NOT re-render the connection-status subscriber", async () => {
-    const session = newSession();
+    const session = newSession(EPIC_ID);
     const { handle } = session;
     const idA = addSpec(session);
 
@@ -182,7 +184,7 @@ describe("epic projector render-count regressions", () => {
   });
 
   it("tree slice stays referentially stable when only a title changes", async () => {
-    const session = newSession();
+    const session = newSession(EPIC_ID);
     const { handle } = session;
     const id = addSpec(session);
 
@@ -212,7 +214,7 @@ describe("epic projector render-count regressions", () => {
   });
 
   it("structural change DOES re-render the rootIds subscriber", () => {
-    const session = newSession();
+    const session = newSession(EPIC_ID);
     const { handle } = session;
 
     const spy = makeSpy();
@@ -237,4 +239,40 @@ describe("epic projector render-count regressions", () => {
     expect((spy.counts.get("root") ?? 0) - initial).toBeGreaterThanOrEqual(1);
     handle.dispose();
   });
+});
+
+it("shares one census across two stores with no chats", async () => {
+  const first = newSession("census-empty-a");
+  const second = newSession("census-empty-b");
+  try {
+    const idA = addSpec(first);
+    addSpec(second);
+    await first.handle.flush();
+    await second.handle.flush();
+
+    const storeA = first.handle.store;
+    const storeB = second.handle.store;
+    const stateA = storeA.getState();
+    const stateB = storeB.getState();
+    expect(stateA.chats.allIds).toBe(EMPTY_CHATS_SLICE.allIds);
+    expect(stateB.chats.allIds).toBe(stateA.chats.allIds);
+    const before = taskChatCensus(stateA);
+    expect(taskChatCensus(stateB)).toBe(before);
+    const after = taskChatCensus(stateA);
+
+    const viewA = renderHook(() => useStore(storeA, taskChatCensus));
+    const mountedA = viewA.result.current;
+    renderHook(() => useStore(storeB, taskChatCensus));
+    await act(async () => {
+      renameOnLane(first, idA, "Renamed without changing artifact membership");
+      await first.handle.flush();
+    });
+    expect(storeA.getState().artifacts.allIds).toBe(stateA.artifacts.allIds);
+    expect(after).toBe(before);
+    expect(viewA.result.current).toBe(mountedA);
+  } finally {
+    cleanup();
+    first.handle.dispose();
+    second.handle.dispose();
+  }
 });

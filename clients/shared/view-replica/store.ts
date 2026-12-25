@@ -91,13 +91,10 @@ export class ViewReplicaStore {
     if (!sameViewReplicaIdentity(record.identity, identity)) return null;
     const floor = this.#metaFor(address.accountId).floors[service.service];
     if (floor !== undefined && belowFloor(record, floor)) return null;
-    const page = service.join(
-      record.shell,
-      record.rows.map((row) => row.value),
-    );
+    const page = service.readCached(record);
     if (page === null) return null;
     return {
-      page: service.asCached(page, record.withdrawnScopes),
+      page,
       savedAt: record.savedAt,
       sourceGeneration: record.sourceGeneration,
       withdrawnScopes: record.withdrawnScopes,
@@ -132,19 +129,21 @@ export class ViewReplicaStore {
       return;
     }
     const parts = service.split(page);
+    const written: ViewReplicaStoredRecord = {
+      version: 1,
+      key,
+      identity,
+      shell: parts.shell,
+      rows: parts.rows,
+      withdrawnScopes: [],
+      savedAt: stamp.observedAt,
+      sourceGeneration: stamp.sourceGeneration,
+    };
     const record = fenceRecord(
-      {
-        version: 1,
-        key,
-        identity,
-        shell: parts.shell,
-        rows: parts.rows,
-        withdrawnScopes: [],
-        savedAt: stamp.observedAt,
-        sourceGeneration: stamp.sourceGeneration,
-      },
+      written,
       this.#metaFor(address.accountId).withdrawals,
     );
+    if (record === written) service.holdWritten(record, page);
     // One slot holds one page: a page under a superseded epoch or canonical
     // version is unreachable once this one exists, so it goes now.
     const slot = viewReplicaSlotKey(address);

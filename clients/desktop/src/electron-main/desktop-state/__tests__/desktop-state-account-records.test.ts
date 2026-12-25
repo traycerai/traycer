@@ -2540,7 +2540,7 @@ async function importStaging(
 }
 
 describe("worktree staging records", () => {
-  it("keeps A's selected computer, worktree, and draft through A→B→A and retires B while Desktop is open", async () => {
+  it("keeps A's selected computer, worktree, and draft through A→B→A and keeps retired B's draft for B while Desktop is open", async () => {
     const dir = requireDirectory();
     const harness = startWithRoutes(dir, new FsControl(), DESKTOP_STATE_ROUTES);
     const { fs, service } = harness;
@@ -2889,7 +2889,7 @@ describe("worktree staging records", () => {
       );
       await windowsStore.flush();
       const retiredWindows = await readFile(windowsPath, "utf8");
-      expect(retiredWindows).not.toContain(draftBId);
+      expect(retiredWindows).toContain(draftBId);
       expect(retiredWindows).toContain(draftId);
 
       const reopenedWindowsStore = new DesktopStateStore({
@@ -2940,11 +2940,12 @@ describe("worktree staging records", () => {
           ),
         ).toBe(true);
         expect(reopenedWindows.get(windowId)).toMatchObject({
-          landingDrafts: [],
-          activeLandingDraftId: null,
+          landingDrafts: [{ id: draftBId }],
+          activeLandingDraftId: draftBId,
+          activeRoute: `/draft/${draftBId}`,
         });
-        expect(reopenedWindows.get(windowId).activeRoute).not.toBe(
-          `/draft/${draftId}`,
+        expect(JSON.stringify(reopenedWindows.get(windowId))).not.toContain(
+          draftId,
         );
       } finally {
         stopReopenedAccounts();
@@ -3048,6 +3049,87 @@ describe("worktree staging records", () => {
       false,
     );
     expect(await reopenStaging(dir, ACCOUNT_A)).toBeNull();
+  });
+
+  it("lets go of the host the order moved a draft off, but not while another window shows the draft there", async () => {
+    const dir = requireDirectory();
+    const harness = startWithRoutes(dir, new FsControl(), DESKTOP_STATE_ROUTES);
+    await harness.service.load();
+    await importStaging(harness, ACCOUNT_A, "feat/a");
+    const windows = new PerWindowState(null);
+    const draft = (ruleHostId: string | undefined) => ({
+      id: "draft-1",
+      content: { type: "doc", content: [{ type: "paragraph" }] },
+      selection: null,
+      lastTouchedAt: 1,
+      settings: null,
+      workspace: null,
+      closed: false,
+      ...(ruleHostId === undefined ? {} : { ruleHostId }),
+    });
+    // No computer serves: the renderer put the draft on a sandbox.
+    const noComputerServes: SelectionAuthoritySnapshot = {
+      contractVersion: SELECTION_AUTHORITY_CONTRACT_VERSION,
+      revision: 1,
+      effectiveHostId: "host-1",
+      targetHostId: "host-1",
+      servingPeer: null,
+      noPeerPresentation: null,
+      leases: [],
+    };
+    await windows.update("window-a", {
+      landingDrafts: [draft("host-sandbox")],
+      activeLandingDraftId: "draft-1",
+    });
+    await windows.update("window-b", {
+      landingDrafts: [draft(undefined)],
+      activeLandingDraftId: "draft-1",
+    });
+    harness.service.setLandingStagingPlacement(
+      landingStagingShown(
+        windows,
+        () => true,
+        () => noComputerServes,
+      ),
+    );
+    const releaseLeftHost = (requestId: string) =>
+      harness.service.setItem({
+        requestId,
+        id: { key: STAGING_KEY, accountId: ACCOUNT_A },
+        edit: {
+          version: 2,
+          fields: [],
+          operation: {
+            kind: "staging-release-observed",
+            slot: "landing:host-1:draft-1",
+            expected: {
+              entries: [
+                {
+                  kind: "worktree",
+                  workspacePath: "/repo",
+                  isPrimary: true,
+                  repoIdentifier: null,
+                  branch: { type: "existing", name: "feat/a" },
+                  scripts: null,
+                },
+              ],
+            },
+            expectedConsumeId: null,
+          },
+        },
+      });
+
+    await expect(releaseLeftHost("release-while-shown")).resolves.toMatchObject(
+      { outcome: "unchanged" },
+    );
+
+    await windows.update("window-b", {
+      landingDrafts: [],
+      activeLandingDraftId: null,
+    });
+    await expect(releaseLeftHost("release-after-move")).resolves.toMatchObject({
+      outcome: "applied",
+    });
   });
 });
 
@@ -3392,8 +3474,7 @@ describe("pending landing return run settings", () => {
     followsDefault: false,
   };
   const expected = pendingLandingRunExpectation({
-    ...selection.settings,
-    ultracode: true,
+    settings: { ...selection.settings, ultracode: true },
   });
   if (expected === null) throw new Error("pending run settings are invalid");
   const matches = expected.matches;

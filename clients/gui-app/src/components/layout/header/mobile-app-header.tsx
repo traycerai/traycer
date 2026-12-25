@@ -1,10 +1,12 @@
 import { type ReactNode } from "react";
-import { ChevronRight, Menu } from "lucide-react";
+import { ChevronRight, PanelLeft } from "lucide-react";
 import { Link } from "@tanstack/react-router";
 import { useShallow } from "zustand/react/shallow";
 import { Button } from "@/components/ui/button";
 import { APP_HEADER_HEIGHT_CLASS } from "@/components/layout/header/app-header-height";
 import { SETTINGS_SECTIONS } from "@/lib/settings-sections";
+import { MobileSidebarButton } from "@/components/layout/header/mobile-sidebar-button";
+import { MobileHeaderControls } from "@/components/layout/header/mobile-header-controls";
 import { RateLimitIconButton } from "@/components/layout/header/rate-limit-icon";
 import { ResourceMonitorPopover } from "@/components/resources/resource-monitor-popover";
 import { MobileNotificationsButton } from "@/components/notifications/mobile-notifications-button";
@@ -12,6 +14,7 @@ import { MobileEpicHeaderTitle } from "@/components/epic-canvas/mobile/epic-mobi
 import { MobileArtifactSyncControl } from "@/components/layout/header/mobile-artifact-sync-control";
 import { useMobileStripForm } from "@/components/layout/tabs/mobile-strip-form-context";
 import { useKeyboardFocusOwner } from "@/hooks/ui/use-keyboard-focus-layout";
+import { useStatusColumn } from "@/lib/layout/status-column";
 import "@/components/layout/shell/mobile-shell-touch-targets.css";
 import { useRegisteredEpicTitle } from "@/lib/epic-selectors";
 import { useRegionShown, useStatusBarVisible } from "@/lib/layout-overrides";
@@ -27,18 +30,20 @@ import { useTaskCreatePending } from "@/stores/home/pending-task";
 
 /**
  * The phone app header. Replaces the desktop tab strip + control cluster with a
- * hamburger (opens the navigation drawer), the current surface title, and a
- * right slot the focused surface fills with its own actions. Rendered only
- * below md (see `AppHeader`), so desktop is untouched. While the form draws the
- * strip, the strip carries the menu and Notifications, so the header gives up
- * the hamburger and the bell. On a task showing one tile, the title is the tab
- * in front and the task's panel button follows the bell, both drawn by that task's
+ * leading pair (the button that brings the sidebar or the menu, and the
+ * bell), the current surface title, and a right slot the focused surface
+ * fills with its own actions. Rendered only below md (see `AppHeader`), so
+ * desktop is untouched. The sidebar's and the menu's own top rows draw the same
+ * trio in the same places, so while the sidebar is open beside the content the
+ * header draws none. On a task showing one tile, the title is the tab
+ * in front and the task's panel button is at the end, both drawn by that task's
  * view. While the focus layout serves a composer or a terminal, the row gives
  * its height up; it stays mounted, so its chords stay registered.
  */
 export function MobileAppHeader(): ReactNode {
   const setNavOpen = useMobileNavStore((state) => state.setOpen);
-  const stripMounted = useMobileStripForm() !== null;
+  const statusColumn = useStatusColumn();
+  const stripForm = useMobileStripForm();
   // Resolved, not read from a cell: the presented surface's registered actions,
   // derived from the same tab layout the title comes from. See
   // `useMobileHeaderRightActions` for why display is a resolution rather than
@@ -63,15 +68,18 @@ export function MobileAppHeader(): ReactNode {
   const taskInert = useTaskCreatePending(epicId);
   const title = useMobileHeaderTitle(surface, epicId, epicTabId);
   // An epic tab whose one-tile view names its front tab here: the view draws
-  // that name, and the panel button after the bell, into the two slots.
+  // that name, and the panel button at the end, into the two slots.
   const frontTab = useMobileHeaderStore(
     (state) => epicTabId !== null && state.frontTabTabIds.has(epicTabId),
   );
-  // A task's row is its tab's name, the bell and the task's own controls, and
-  // nothing else: the two readings stay on the footer when it is on.
+  // A task's row is the leading trio, its tab's name and the task's own
+  // controls, and nothing else: the two readings stay on the footer when it is on.
   const showGlobalResourceMonitor =
     !frontTab && !footerShown && resourceMonitorShown;
   const showUsageLimits = !frontTab && !footerShown && usageLimitsShown;
+  const setNotificationSlot = useMobileHeaderStore(
+    (state) => state.setNotificationSlot,
+  );
   const setTaskActionsSlot = useMobileHeaderStore(
     (state) => state.setTaskActionsSlot,
   );
@@ -99,18 +107,35 @@ export function MobileAppHeader(): ReactNode {
         "relative z-20 flex shrink-0 items-center gap-2 bg-background px-2 text-foreground after:absolute after:inset-x-0 after:bottom-0 after:z-1 after:h-px after:bg-border/90 after:content-[''] pointer-coarse:touch-chrome",
       )}
     >
-      {stripMounted ? null : (
-        <Button
-          type="button"
-          variant="muted"
-          size="icon-touch"
-          aria-label="Open menu"
-          data-testid="mobile-nav-trigger"
-          onClick={() => setNavOpen(true)}
-          className="shrink-0"
-        >
-          <Menu className="size-4" />
-        </Button>
+      {stripForm === "expanded" ? null : (
+        <div className="flex shrink-0 items-center">
+          {stripForm === "hidden" ? (
+            <>
+              <MobileSidebarButton />
+              {/* The hidden sidebar's own bell draws here, unless the open
+                  Duo's rail holds it. */}
+              <div ref={setNotificationSlot} className="contents" />
+            </>
+          ) : (
+            <>
+              {/* The closed Duo's top left corner is hard to press, so there
+                  the edge swipe alone opens the menu. */}
+              {statusColumn ? null : (
+                <Button
+                  type="button"
+                  variant="muted"
+                  size="icon-touch"
+                  aria-label="Open menu"
+                  data-testid="mobile-nav-trigger"
+                  onClick={() => setNavOpen(true)}
+                >
+                  <PanelLeft className="size-4" />
+                </Button>
+              )}
+              <MobileNotificationsButton />
+            </>
+          )}
+        </div>
       )}
       <MobileHeaderTitleSlot
         title={title}
@@ -119,26 +144,25 @@ export function MobileAppHeader(): ReactNode {
         frontTab={frontTab}
         inert={taskInert}
       />
-      {/* Right cluster: global status controls sit parallel to the hamburger,
+      {/* Right cluster: global status controls sit parallel to the leading trio,
           mirroring the desktop header's rate-limit + resource-monitor gating
           (navDisabled never applies here - MobileAppHeader only renders for the
           "app" variant), and giving both up to the footer when it is on. They come before the surface-provided actions so a
           surface's own controls (e.g. the epic overflow) land outermost. */}
       <div className="flex shrink-0 items-center gap-1">
-        {showUsageLimits ? <RateLimitIconButton form="glyph" /> : null}
-        {showGlobalResourceMonitor ? (
-          // The owner of `app.resources.open` on this viewport while the
-          // footer is off; with the footer on, this glyph is not drawn and the
-          // footer's own readout takes the chord.
-          <ResourceMonitorPopover
-            trigger="header-button"
-            form="glyph"
-            claimsOpenAction
-          />
-        ) : null}
-        {/* Last of the global controls, matching the desktop header's order
-            (rate limit -> resource monitor -> bell). */}
-        {stripMounted ? null : <MobileNotificationsButton />}
+        <MobileHeaderControls tabId={collapsed || taskInert ? null : epicTabId}>
+          {showUsageLimits ? <RateLimitIconButton form="glyph" /> : null}
+          {showGlobalResourceMonitor ? (
+            // The owner of `app.resources.open` on this viewport while the
+            // footer is off; with the footer on, this glyph is not drawn and the
+            // footer's own readout takes the chord.
+            <ResourceMonitorPopover
+              trigger="header-button"
+              form="glyph"
+              claimsOpenAction
+            />
+          ) : null}
+        </MobileHeaderControls>
         <span className="contents" inert={taskInert}>
           {epicId === null ? null : (
             <MobileArtifactSyncControl key={epicId} epicId={epicId} />

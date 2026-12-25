@@ -193,7 +193,13 @@ function render(
   chatKind: "bot" | "agent",
   outside: (inner: ReactNode) => ReactNode,
 ) {
-  warmEpic(EPIC_ID, [chatProjection(CHAT, { hostId: HOST, chatKind })]);
+  warmEpic(EPIC_ID, [
+    chatProjection(CHAT, {
+      hostId: HOST,
+      chatKind,
+      oldHistory: { version: 1, state: "new" },
+    }),
+  ]);
   const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
   if (handle === null) throw new Error("the task is not warm");
   handleHostIds.set(handle, HOST);
@@ -242,6 +248,8 @@ function props(
       canAct: true,
       readOnlyNotice: null,
       messageInput: true,
+      accessPending: false,
+      onRetryAccess: undefined,
       ...access,
     },
     turn: {
@@ -300,6 +308,7 @@ function props(
     },
     composer: {
       sessionSettingsSeed: null,
+      supplyFiles: () => null,
       fallbackSettingsSeed: null,
       nodeId: "chat-1",
       isActive: true,
@@ -321,6 +330,7 @@ function props(
       onContinueOnTeamHosts: () => undefined,
     },
     todo: null,
+    codexGoal: null,
     restoreContext: RESTORE_CONTEXT,
     providerFallback: NO_PROVIDER_FALLBACK,
     backgroundItems: undefined,
@@ -504,11 +514,14 @@ describe("the view eye in a chat tile's lower surface", () => {
     function mountSimple(
       overrides: Partial<ChatLowerInteractionSurfacesProps>,
     ) {
+      const base = props({}, { interview: SIMPLE });
       render(
         <>
           <CourierFloatingEye hidden={false} dock={null} />
           <ChatLowerInteractionSurfaces
-            {...props({}, { interview: SIMPLE, ...overrides })}
+            {...base}
+            turn={{ ...base.turn, activeTurnStatus: "running" }}
+            {...overrides}
           />
         </>,
         "bot",

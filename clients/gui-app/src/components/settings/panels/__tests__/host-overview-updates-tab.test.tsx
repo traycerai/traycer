@@ -28,7 +28,13 @@ vi.mock("@/components/settings/host-scope/use-host-scope", async () => {
   const { hostScopeFixture } =
     await import("@/components/settings/host-scope/host-scope-fixture");
   return {
+    WINDOW_HOST_SELECTION: {
+      scopedHostId: null,
+      setScopedHostId: () => undefined,
+      defaultsToFirstHost: false,
+    },
     useHostScope: () => hostScopeFixture(scopeOverrides.current),
+    useHostScopeFor: () => hostScopeFixture(scopeOverrides.current),
   };
 });
 
@@ -401,6 +407,7 @@ describe("<HostSettingsPanel /> Overview ▸ Updates tab", () => {
         version: "1.5.0",
         sandbox: {
           state: "awake",
+          registryState: "awake",
           frozen: false,
           summary: null,
           teamOwned: true,
@@ -523,6 +530,7 @@ describe("<HostSettingsPanel /> Overview ▸ Updates tab", () => {
         version: "0.0.1",
         sandbox: {
           state: "awake",
+          registryState: "awake",
           frozen: false,
           summary: null,
           teamOwned: true,
@@ -1803,6 +1811,7 @@ async function renderHeldUpdatesTab(input: {
     sandbox: input.sandbox
       ? {
           state: "awake",
+          registryState: "awake",
           frozen: false,
           summary: null,
           teamOwned: false,

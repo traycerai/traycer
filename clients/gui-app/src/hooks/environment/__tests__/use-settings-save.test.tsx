@@ -4,6 +4,8 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
   cleanup,
+  configure,
+  getConfig,
   fireEvent,
   render,
   renderHook,
@@ -40,6 +42,7 @@ import {
   installHostConnectionRegistrySource,
   resetHostConnectionRegistryForTest,
 } from "@traycer-clients/shared/host-client/host-connection-registry";
+import { otherComputerClient } from "@/hooks/environment/__tests__/other-computer";
 import type { EnvironmentHostReadResponseV11 } from "@traycer/protocol/host/environment/contracts";
 import type {
   ProviderCliState,
@@ -52,9 +55,26 @@ import {
   type ProviderMcpServerTransportWrite,
 } from "@traycer/protocol/host/provider-native-schemas";
 import * as settingsSaveMapping from "@traycer/protocol/host/environment/settings-save-mapping";
+import type { ShellConfigController } from "@/components/settings/panels/shell/shell-config-controller";
+import { BrowserAgentAccessGroup } from "@/components/settings/panels/browser-agent-access-group";
+import { useProvidersList } from "@/hooks/providers/use-providers-list-query";
+import { useWithKeptSaves } from "@/hooks/environment/use-kept-saves";
+import {
+  keptBrowserSaves,
+  keptVariableSaves,
+  keptProviderSaves,
+} from "@/lib/environment/kept-saves";
+import {
+  drawnFromNow,
+  RecordCommits,
+} from "@/hooks/environment/__tests__/drawn-from-now";
+import { ProviderEnvOverridesSection } from "@/components/settings/panels/provider-env-overrides-section";
 import { useProvidersDeleteEnvOverride } from "@/hooks/providers/use-providers-delete-env-override-mutation";
 import { useProvidersSetEnvOverride } from "@/hooks/providers/use-providers-set-env-override-mutation";
+import { useProvidersSetPackPolicy } from "@/hooks/providers/use-providers-set-pack-policy-mutation";
 import { useProvidersUsePackVersion } from "@/hooks/providers/use-providers-use-pack-version-mutation";
+import { ConfigurationSourceContext } from "@/components/settings/environment/configuration-source";
+import { SettingsSaveEditorProvider } from "@/providers/settings-save-editor-provider";
 import { useRenameProviderProfile } from "@/hooks/providers/use-rename-provider-profile-mutation";
 import { useRemoveProviderProfileForClient } from "@/hooks/providers/use-remove-provider-profile-mutation";
 import { useProvidersMcpMutate } from "@/hooks/providers/use-providers-mcp-mutate-mutation";
@@ -120,6 +140,20 @@ const addressableHostMock = vi.hoisted((): { id: string } => ({
 vi.mock("@/hooks/host/use-addressable-host-id", () => ({
   useAddressableHostId: () => addressableHostMock.id,
 }));
+
+/** The app's active computer, when a case makes it another than the page's. */
+const activeHostMock = vi.hoisted((): { id: string | null } => ({ id: null }));
+vi.mock("@/hooks/host/use-effective-host-id", async (importOriginal) => {
+  const original =
+    await importOriginal<typeof import("@/hooks/host/use-effective-host-id")>();
+  return {
+    ...original,
+    useEffectiveHostId: () => {
+      const hostId = original.useEffectiveHostId();
+      return activeHostMock.id ?? hostId;
+    },
+  };
+});
 
 const ACCOUNT_A = "account-a";
 const ACCOUNT_B = "account-b";
@@ -331,6 +365,10 @@ interface MutableAuthnState {
   failProvidersList: boolean;
   /** The service's read of this kind's rows fails. */
   failItemKind: string | null;
+  /** While set, the computer's answer to `environment.readNow` waits for it. */
+  readNowGate: Promise<void> | null;
+  listedVariables: ResponseOfMethod<HostRpcRegistry, "config.env.list">;
+  browserAccess: boolean;
 }
 
 interface SavePayload {
@@ -489,6 +527,9 @@ function makeSaveHarness(overrides: {
     serviceKeepsWrites: false,
     failProvidersList: false,
     failItemKind: null,
+    readNowGate: null,
+    listedVariables: { entries: [] },
+    browserAccess: false,
   };
   const authnRequests: EnvironmentTransportRequest[] = [];
   const hostRequests: string[] = [];
@@ -596,8 +637,9 @@ function makeSaveHarness(overrides: {
           },
         };
       },
-      "environment.readNow": () => {
+      "environment.readNow": async () => {
         hostEvents.push("request:environment.readNow");
+        await state.readNowGate;
         return { applied: true };
       },
       "providers.list": async (request) => {
@@ -646,7 +688,15 @@ function makeSaveHarness(overrides: {
       },
       "config.env.list": () => {
         hostRequests.push("config.env.list");
-        return { entries: [] };
+        return state.listedVariables;
+      },
+      "config.browser.get": () => {
+        hostRequests.push("config.browser.get");
+        return { agentAccess: state.browserAccess };
+      },
+      "config.browser.set": (request) => {
+        captureSave("config.browser.set", request);
+        return { agentAccess: request.agentAccess };
       },
       "config.env.set": (request) => {
         captureSave("config.env.set", request);
@@ -706,6 +756,8 @@ function makeSaveHarness(overrides: {
     "config.env.list": { major: 1, minor: 0 },
     "config.env.set": { major: 1, minor: 1 },
     "config.env.delete": { major: 1, minor: 0 },
+    "config.browser.get": { major: 1, minor: 0 },
+    "config.browser.set": { major: 1, minor: 0 },
     "config.shell.set": { major: 1, minor: 2 },
     "config.shell.add": { major: 1, minor: 2 },
     "config.shell.remove": { major: 1, minor: 2 },
@@ -853,6 +905,7 @@ function useEnvOverrideEditor() {
   return useProvidersSetEnvOverride(
     () => typedValue,
     () => undefined,
+    false,
   );
 }
 
@@ -863,6 +916,93 @@ function setTarget(value: string) {
     key: "CODEX_API_KEY",
     executableWriteGrant: null,
   } as const;
+}
+
+/** The variables a computer's Providers page draws, with its two saves. */
+function useProviderVariablesPage() {
+  const list = useProvidersList({ enabled: true, subscribed: true }).data;
+  const withKeptSaves = useWithKeptSaves(keptProviderSaves, HOST_ID);
+  return {
+    drawn:
+      list === undefined
+        ? undefined
+        : withKeptSaves(list).providers[0]?.envOverrides,
+    set: useEnvOverrideEditor(),
+    remove: useProvidersDeleteEnvOverride(),
+  };
+}
+
+/** A Personal computer that lists one provider variable and takes a while. */
+async function renderProviderVariables() {
+  const harness = makeSaveHarness({ ownerKind: "user" });
+  harness.state.listedProviders = [
+    {
+      ...providerMutationState(PROVIDER_ID),
+      envOverrides: [{ key: "CODEX_API_KEY", value: "old-value" }],
+    },
+  ];
+  const { result } = renderHook(() => useProviderVariablesPage(), {
+    wrapper: harness.wrapper,
+  });
+  await waitForPreparedReads(harness, "env_override");
+  await waitFor(() => expect(result.current.drawn).toHaveLength(1));
+  harness.state.readNowGate = new Promise<void>(() => undefined);
+  return { harness, result };
+}
+
+function listRequests(harness: SaveHarness): number {
+  return harness.hostEvents.filter(
+    (event) => event === "request:providers.list",
+  ).length;
+}
+
+/** A Personal computer that lists one shell variable. */
+function shellVariableComputer() {
+  const listed = [{ key: "FOO", value: "old-value" }];
+  const harness = makeSaveHarness({
+    ownerKind: "user",
+    rowsByKind: {
+      variable: [
+        itemRow(
+          { kind: "variable", key: "FOO" },
+          "macos",
+          { value: "old-value" },
+          3,
+        ),
+      ],
+    },
+  });
+  harness.state.listedVariables = { entries: listed };
+  return { harness, listed };
+}
+
+/** Its Shell page, on a computer taking a while. */
+async function renderShellVariables() {
+  const { harness, listed } = shellVariableComputer();
+  const { result } = renderHook(
+    () => useRpcShellConfigController({ enabled: true, pickProgramFile: null }),
+    { wrapper: harness.wrapper },
+  );
+  await waitFor(() => expect(result.current.overrides).toEqual(listed));
+  await waitFor(() => expect(harness.queryClient.isFetching()).toBe(0));
+  harness.state.readNowGate = new Promise<void>(() => undefined);
+  return { harness, result };
+}
+
+/** Runs a Shell page command, which tells the page once it has saved. */
+async function shellSave(
+  invoke: (callbacks: ShellCallbacks) => void,
+): Promise<void> {
+  let saved = false;
+  act(() =>
+    invoke({
+      onSuccess: () => {
+        saved = true;
+      },
+      onError: () => undefined,
+    }),
+  );
+  await waitFor(() => expect(saved).toBe(true));
 }
 
 function requestBody(request: EnvironmentTransportRequest): unknown {
@@ -927,6 +1067,7 @@ function EnvOverridePage(): ReactNode {
   const setOverride = useProvidersSetEnvOverride(
     () => typed.current,
     () => undefined,
+    false,
   );
   return (
     <EnvOverrideEditor
@@ -1009,7 +1150,16 @@ function expectNothingSent(harness: SaveHarness): void {
 const ENV_FAILED_TOAST = "Couldn't save the variable.";
 const ENV_FAILED_LINE = "Couldn't save this variable.";
 
+// Testing Library's waits give up after one second unless told otherwise, so a
+// slow machine could fail an arrival the test would still have seen. Every
+// `findBy` and `waitFor` here waits this long instead: under the test's own
+// limit, so it still fails with its own error.
+const ELEMENT_WAIT_MS = 15_000;
+const elementWait = { priorMs: getConfig().asyncUtilTimeout };
+
 beforeEach(() => {
+  elementWait.priorMs = getConfig().asyncUtilTimeout;
+  configure({ asyncUtilTimeout: ELEMENT_WAIT_MS });
   authIdentityGeneration = 1;
   window.localStorage.clear();
   useAuthStore.setState(useAuthStore.getInitialState(), true);
@@ -1017,9 +1167,14 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  configure({ asyncUtilTimeout: elementWait.priorMs });
   cleanup();
+  keptProviderSaves.store.setState([], true);
+  keptVariableSaves.store.setState([], true);
+  keptBrowserSaves.store.setState([], true);
   for (const harness of activeHarnesses.splice(0)) harness.dispose();
   addressableHostMock.id = HOST_ID;
+  activeHostMock.id = null;
   vi.restoreAllMocks();
   resetNegotiatedManifests();
   resetHostConnectionRegistryForTest();
@@ -1265,6 +1420,92 @@ describe("on a computer running Personal", () => {
     expect(harness.saveRequests).toEqual([]);
   });
 
+  describe("a Claude Code variable stored under both key forms", () => {
+    const CLAUDE_KEY = "claude:ANTHROPIC_API_KEY";
+    const OLD_CLAUDE_KEY = "claude-code:ANTHROPIC_API_KEY";
+    const CLAUDE_TARGET = {
+      providerId: "claude-code",
+      key: "ANTHROPIC_API_KEY",
+    } as const;
+
+    function claudeHarness(rows: readonly AuthnItemRow[]): SaveHarness {
+      const harness = makeSaveHarness({ ownerKind: "user", rows });
+      harness.state.serviceKeepsWrites = true;
+      harness.state.listedProviders = [providerMutationState("claude-code")];
+      return harness;
+    }
+
+    function storedRow(
+      key: string,
+      value: string,
+      revision: number,
+    ): AuthnItemRow {
+      return itemRow(
+        { kind: "env_override", key },
+        "macos",
+        { value },
+        revision,
+      );
+    }
+
+    it("edits an old-form row at its stored key and revision", async () => {
+      const harness = claudeHarness([storedRow(OLD_CLAUDE_KEY, "old", 5)]);
+      const { result } = renderHook(
+        () =>
+          useProvidersSetEnvOverride(
+            () => "new-value",
+            () => undefined,
+            false,
+          ),
+        { wrapper: harness.wrapper },
+      );
+      await waitForPreparedReads(harness, "env_override");
+
+      await act(async () => {
+        await result.current.mutateAsync({
+          ...CLAUDE_TARGET,
+          executableWriteGrant: null,
+        });
+      });
+
+      expect(itemWrites(harness)).toEqual([
+        {
+          method: "PUT",
+          body: {
+            key: OLD_CLAUDE_KEY,
+            os: "macos",
+            value: { value: "new-value" },
+            revision: 5,
+            upload: null,
+          },
+        },
+      ]);
+    });
+
+    it("sends one delete for the winning row when both forms exist at the same OS", async () => {
+      const harness = claudeHarness([
+        storedRow(CLAUDE_KEY, "shadowed", 2),
+        storedRow(OLD_CLAUDE_KEY, "winner", 7),
+      ]);
+      const { result } = renderHook(() => useProvidersDeleteEnvOverride(), {
+        wrapper: harness.wrapper,
+      });
+      await waitForPreparedReads(harness, "env_override");
+
+      await act(async () => {
+        await result.current.mutateAsync(CLAUDE_TARGET);
+      });
+
+      expect(itemWrites(harness)).toEqual([
+        {
+          method: "DELETE",
+          body: { key: OLD_CLAUDE_KEY, os: "macos", revision: 7, upload: null },
+        },
+      ]);
+      expect(harness.saveRequests).toEqual([]);
+    });
+  });
+
   it("keeps an account's rename on a computer too old to name its item", async () => {
     const harness = makeSaveHarness({
       ownerKind: "user",
@@ -1420,6 +1661,211 @@ describe("on a computer running Personal", () => {
       expect(answer).toEqual({ result: expected });
     },
   );
+
+  it("follows providers.usePackVersion and providers.setPackPolicy to pack_policy on a team pool page under one shared editor", async () => {
+    const harness = makeSaveHarness({
+      ownerKind: "organization",
+      rowsByKind: {
+        pack_policy: [
+          itemRow(
+            { kind: "pack_policy", key: "pack-a" },
+            null,
+            { pinnedVersion: "1.2.0", autoDownload: true },
+            3,
+          ),
+        ],
+      },
+    });
+    harness.state.serviceKeepsWrites = true;
+    harness.state.listedProviders = [
+      {
+        ...providerMutationState(PROVIDER_ID),
+        packId: "pack-a",
+        managedVersions: {
+          autoDownload: false,
+          pinnedVersion: "1.3.0",
+          updateAvailable: null,
+          sharedWithProviders: [],
+          totalSizeBytes: null,
+          available: [],
+        },
+      },
+    ];
+    const teamWrapper = ({ children }: { readonly children: ReactNode }) => (
+      <ConfigurationSourceContext.Provider
+        value={{
+          kind: "pool",
+          configuration: "team",
+          environmentId: ENVIRONMENT_ID,
+          roomId: "room-team",
+          providerHandle: null,
+          effectiveRole: "editor",
+        }}
+      >
+        <harness.wrapper>
+          <SettingsSaveEditorProvider>{children}</SettingsSaveEditorProvider>
+        </harness.wrapper>
+      </ConfigurationSourceContext.Provider>
+    );
+    const { result } = renderHook(
+      () => ({
+        usePack: useProvidersUsePackVersion(null),
+        setPolicy: useProvidersSetPackPolicy(),
+      }),
+      { wrapper: teamWrapper },
+    );
+    await waitFor(() => {
+      expect(
+        harness.authnRequests.some((request) =>
+          request.url.includes("/hosts?include=binding"),
+        ),
+      ).toBe(true);
+      expect(
+        harness.authnRequests.some((request) =>
+          request.url.includes("/items?kind=pack_policy"),
+        ),
+      ).toBe(true);
+      expect(harness.queryClient.isFetching()).toBe(0);
+    });
+
+    let pinAnswer: unknown = null;
+    await act(async () => {
+      pinAnswer = await result.current.usePack.mutateAsync({
+        packId: "pack-a",
+        version: "1.3.0",
+        policy: { pinnedVersion: "1.3.0", autoDownload: true },
+      });
+    });
+    expect(pinAnswer).toEqual({ result: { ok: true, pinnedVersion: "1.3.0" } });
+
+    await act(async () => {
+      await result.current.setPolicy.mutateAsync({
+        packId: "pack-a",
+        autoDownload: false,
+        policy: { pinnedVersion: "1.3.0", autoDownload: false },
+      });
+    });
+
+    const packPutRequests = harness.authnRequests.filter(
+      (request) =>
+        request.method === "PUT" && request.url.includes("/items/pack_policy"),
+    );
+    expect(packPutRequests).toHaveLength(2);
+    const writes = itemWrites(harness);
+    expect(writes).toHaveLength(2);
+    expect(writes[0]?.body).toMatchObject({
+      key: "pack-a",
+      value: { pinnedVersion: "1.3.0", autoDownload: true },
+      revision: 3,
+    });
+    expect(writes[1]?.body).toMatchObject({
+      key: "pack-a",
+      value: { pinnedVersion: "1.3.0", autoDownload: false },
+      revision: 4,
+    });
+    expect(harness.saveRequests).toEqual([]);
+  });
+
+  it("refuses a pack_policy save on a team pool page when authn no longer lists the viewed host", async () => {
+    const harness = makeSaveHarness({
+      ownerKind: "organization",
+      hostListed: false,
+    });
+    const teamWrapper = ({ children }: { readonly children: ReactNode }) => (
+      <ConfigurationSourceContext.Provider
+        value={{
+          kind: "pool",
+          configuration: "team",
+          environmentId: ENVIRONMENT_ID,
+          roomId: "room-team",
+          providerHandle: null,
+          effectiveRole: "editor",
+        }}
+      >
+        <harness.wrapper>{children}</harness.wrapper>
+      </ConfigurationSourceContext.Provider>
+    );
+    const { result } = renderHook(() => useProvidersUsePackVersion(null), {
+      wrapper: teamWrapper,
+    });
+    await waitFor(() => {
+      expect(
+        harness.authnRequests.some((request) =>
+          request.url.includes("/hosts?include=binding"),
+        ),
+      ).toBe(true);
+      expect(harness.queryClient.isFetching()).toBe(0);
+    });
+
+    await expect(
+      result.current.mutateAsync({
+        packId: "pack-a",
+        version: "1.3.0",
+        policy: { pinnedVersion: "1.3.0", autoDownload: true },
+      }),
+    ).rejects.toMatchObject({ code: "host-left-environment" });
+    expect(itemWrites(harness)).toEqual([]);
+    expect(harness.saveRequests).toEqual([]);
+  });
+
+  it("refuses a pack_policy save on a team pool page instead of sending directly to the host when authn read fails", async () => {
+    const harness = makeSaveHarness({
+      ownerKind: "organization",
+      failHosts: true,
+    });
+    const teamWrapper = ({ children }: { readonly children: ReactNode }) => (
+      <ConfigurationSourceContext.Provider
+        value={{
+          kind: "pool",
+          configuration: "team",
+          environmentId: ENVIRONMENT_ID,
+          roomId: "room-team",
+          providerHandle: null,
+          effectiveRole: "editor",
+        }}
+      >
+        <harness.wrapper>{children}</harness.wrapper>
+      </ConfigurationSourceContext.Provider>
+    );
+    const { result } = renderHook(() => useProvidersUsePackVersion(null), {
+      wrapper: teamWrapper,
+    });
+
+    await expect(
+      result.current.mutateAsync({
+        packId: "pack-a",
+        version: "1.3.0",
+        policy: { pinnedVersion: "1.3.0", autoDownload: true },
+      }),
+    ).rejects.toMatchObject({ code: "RPC_ERROR" });
+    expect(itemWrites(harness)).toEqual([]);
+    expect(harness.saveRequests).toEqual([]);
+  });
+
+  it("does not prefetch authn pack_policy items for a read-only team viewer", async () => {
+    const harness = makeSaveHarness({ ownerKind: "organization" });
+    const viewerWrapper = ({ children }: { readonly children: ReactNode }) => (
+      <ConfigurationSourceContext.Provider
+        value={{
+          kind: "pool",
+          configuration: "team",
+          environmentId: ENVIRONMENT_ID,
+          roomId: "room-team",
+          providerHandle: null,
+          effectiveRole: "viewer",
+        }}
+      >
+        <harness.wrapper>{children}</harness.wrapper>
+      </ConfigurationSourceContext.Provider>
+    );
+    renderHook(() => useProvidersUsePackVersion(null), {
+      wrapper: viewerWrapper,
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(harness.authnRequests).toEqual([]);
+  });
 
   describe("by the item the computer names", () => {
     const NAMED_PROFILE_KEY = "claude:named-profile";
@@ -1903,6 +2349,396 @@ describe("on a computer running Personal", () => {
       ).toEqual(harness.state.listedMcpServers);
       expect(harness.saveRequests).toEqual([]);
     });
+  });
+});
+
+describe("on a computer running Personal, a save it has not picked up yet", () => {
+  it("shows a provider variable as set, answered from the list on screen", async () => {
+    const { harness, result } = await renderProviderVariables();
+    const before = listRequests(harness);
+
+    let answer: SetEnvOverrideResponse | null = null;
+    await act(async () => {
+      answer = await result.current.set.mutateAsync(setTarget("new-value"));
+    });
+
+    const saved = [{ key: "CODEX_API_KEY", value: "new-value" }];
+    expect(answer).toMatchObject({ state: { envOverrides: saved } });
+    expect(result.current.drawn).toEqual(saved);
+    expect(harness.hostEvents).toContain("request:environment.readNow");
+    // The one read is the re-read every save asks for, not one for the answer.
+    expect(listRequests(harness)).toBe(before + 1);
+  });
+
+  it("shows a provider variable's new name and not its old one", async () => {
+    const { harness, result } = await renderProviderVariables();
+    const before = listRequests(harness);
+
+    typedValue = "old-value";
+    await act(async () => {
+      await result.current.set.mutateAsync({
+        providerId: PROVIDER_ID,
+        key: "CODEX_OTHER_KEY",
+        executableWriteGrant: null,
+      });
+      await result.current.remove.mutateAsync({
+        providerId: PROVIDER_ID,
+        key: "CODEX_API_KEY",
+      });
+    });
+
+    expect(result.current.drawn).toEqual([
+      { key: "CODEX_OTHER_KEY", value: "old-value" },
+    ]);
+    // One re-read for each of the two saves.
+    expect(listRequests(harness)).toBe(before + 2);
+  });
+
+  it("drops a removed provider variable", async () => {
+    const { harness, result } = await renderProviderVariables();
+    const before = listRequests(harness);
+
+    await act(async () => {
+      await result.current.remove.mutateAsync({
+        providerId: PROVIDER_ID,
+        key: "CODEX_API_KEY",
+      });
+    });
+
+    expect(result.current.drawn).toEqual([]);
+    expect(listRequests(harness)).toBe(before + 1);
+  });
+
+  it.each([
+    {
+      change: "set",
+      press: (page: ShellConfigController, callbacks: ShellCallbacks): void =>
+        page.setEnv({ key: "FOO", value: "new-value" }, callbacks),
+      shown: [{ key: "FOO", value: "new-value" }],
+    },
+    {
+      change: "renamed",
+      press: (page: ShellConfigController, callbacks: ShellCallbacks): void =>
+        page.renameEnv(
+          { oldKey: "FOO", newKey: "BAR", value: "old-value" },
+          callbacks,
+        ),
+      shown: [{ key: "BAR", value: "old-value" }],
+    },
+    {
+      change: "removed",
+      press: (page: ShellConfigController, callbacks: ShellCallbacks): void =>
+        page.deleteEnv("FOO", callbacks),
+      shown: [],
+    },
+  ])("shows a shell variable as $change", async ({ press, shown }) => {
+    const { harness, result } = await renderShellVariables();
+    const reads = harness.hostRequests.filter(
+      (method) => method === "config.env.list",
+    ).length;
+
+    await shellSave((callbacks) => press(result.current, callbacks));
+
+    expect(result.current.overrides).toEqual(shown);
+    expect(harness.hostEvents).toContain("request:environment.readNow");
+    expect(
+      harness.hostRequests.filter((method) => method === "config.env.list"),
+    ).toHaveLength(reads + 1);
+  });
+
+  it("guard: lasts until the computer has it for a caller whose next step runs there", async () => {
+    const harness = makeSaveHarness({ ownerKind: "user" });
+    let computerAnswers: () => void = () => undefined;
+    harness.state.readNowGate = new Promise<void>((resolve) => {
+      computerAnswers = resolve;
+    });
+    const { result } = renderHook(
+      () =>
+        useProvidersSetEnvOverride(
+          () => "new-value",
+          () => undefined,
+          true,
+        ),
+      { wrapper: harness.wrapper },
+    );
+    await waitForPreparedReads(harness, "env_override");
+
+    act(() => result.current.mutate(setTarget("new-value")));
+
+    await waitFor(() =>
+      expect(harness.hostEvents).toContain("request:environment.readNow"),
+    );
+    expect(result.current.isPending).toBe(true);
+    act(computerAnswers);
+    await waitFor(() => expect(result.current.isSuccess).toBe(true));
+  });
+
+  it("shows browser access as switched", async () => {
+    const harness = makeSaveHarness({ ownerKind: "user" });
+    harness.state.readNowGate = new Promise<void>(() => undefined);
+    render(
+      <RecordCommits>
+        {harness.wrapper({ children: <BrowserAgentAccessGroup /> })}
+      </RecordCommits>,
+    );
+    const access = (): HTMLElement =>
+      screen.getByLabelText("Let agents use the in-app browser");
+    await waitFor(() => {
+      expect(access().hasAttribute("disabled")).toBe(false);
+      expect(harness.queryClient.isFetching()).toBe(0);
+    });
+
+    fireEvent.click(access());
+
+    await waitFor(() =>
+      expect(harness.hostEvents).toContain("request:environment.readNow"),
+    );
+    await waitForSaveToEnd(harness);
+    expect(access().getAttribute("aria-checked")).toBe("true");
+    expect(access().hasAttribute("disabled")).toBe(false);
+  });
+
+  it("ends a shell choice once the page's computer has it, while the app's active one never answers", async () => {
+    activeHostMock.id = "host-b";
+    const { harness, result } = await renderShellVariables();
+    harness.state.readNowGate = null;
+    const activeReadNow = vi.fn(
+      () => new Promise<{ applied: boolean }>(() => undefined),
+    );
+    const active = otherComputerClient(activeReadNow);
+    const named = harness.client.createRequesterForHostId.bind(harness.client);
+    vi.spyOn(harness.client, "createRequesterForHostId").mockImplementation(
+      (hostId) => (hostId === "host-b" ? active : named(hostId)),
+    );
+
+    await shellSave((callbacks) =>
+      result.current.setShell({ path: "/bin/bash", args: null }, callbacks),
+    );
+
+    expect(activeReadNow).toHaveBeenCalledOnce();
+  });
+});
+
+/** Each variable row's name and value, as its two fields hold them. */
+function variableRows(): string {
+  const field = (label: string): string[] =>
+    Array.from(
+      document.querySelectorAll(
+        `input[aria-label^="${label} for "], textarea[aria-label^="${label} for "]`,
+      ),
+      (element) =>
+        element instanceof HTMLInputElement ||
+        element instanceof HTMLTextAreaElement
+          ? element.value
+          : "not a field",
+    );
+  const values = field("Value");
+  return field("Name")
+    .map((name, row) => `${name}=${values[row]}`)
+    .join(", ");
+}
+
+/** The rows, and the name typed for a variable that is still being added. */
+function variableRowsAndDraft(): string {
+  const draft = screen.queryByLabelText("New variable name");
+  return draft instanceof HTMLInputElement && draft.value !== ""
+    ? `${variableRows()}, adding ${draft.value}`
+    : variableRows();
+}
+
+function ProviderVariables(): ReactNode {
+  const { drawn } = useProviderVariablesPage();
+  if (drawn === undefined) return null;
+  return (
+    <ProviderEnvOverridesSection
+      providerId={PROVIDER_ID}
+      overrides={drawn}
+      envOverrideScope={
+        providerMutationState(PROVIDER_ID).nativeCapabilities.envOverrideScope
+      }
+    />
+  );
+}
+
+/** The Shell page's variable editor, over its real controller. */
+function ShellVariables(): ReactNode {
+  const controller = useRpcShellConfigController({
+    enabled: true,
+    pickProgramFile: null,
+  });
+  const run = (press: (callbacks: ShellCallbacks) => void): Promise<void> =>
+    new Promise((resolve, reject) => {
+      press({ onSuccess: () => resolve(), onError: reject });
+    });
+  return (
+    <EnvOverrideEditor
+      onFreshAddOpenChange={undefined}
+      rowNotes={new Map()}
+      overrides={controller.overrides}
+      disabled={controller.envPending}
+      namePlaceholder="NAME"
+      emptyLabel="No variables."
+      staleRefusal={null}
+      onCommit={(oldKey, newKey, value) =>
+        run((callbacks) =>
+          oldKey === newKey
+            ? controller.setEnv({ key: newKey, value }, callbacks)
+            : controller.renameEnv({ oldKey, newKey, value }, callbacks),
+        )
+      }
+      onDelete={(key) =>
+        run((callbacks) => controller.deleteEnv(key, callbacks))
+      }
+    />
+  );
+}
+
+describe("every value a Personal computer's setting draws, from the press until the computer lists it", () => {
+  const VARIABLE_CHANGES = [
+    {
+      change: "set",
+      press: (key: string): void => {
+        const input = screen.getByLabelText(`Value for ${key}`);
+        fireEvent.change(input, { target: { value: "new-value" } });
+        fireEvent.blur(input);
+      },
+      drawn: (key: string) => [`${key}=new-value`],
+      listed: (key: string) => [{ key, value: "new-value" }],
+    },
+    {
+      change: "added",
+      press: (): void => {
+        fireEvent.click(screen.getByRole("button", { name: "Add a variable" }));
+        fireEvent.change(screen.getByLabelText("New variable value"), {
+          target: { value: "added-value" },
+        });
+        fireEvent.change(screen.getByLabelText("New variable name"), {
+          target: { value: "ADDED" },
+        });
+        fireEvent.click(screen.getByRole("button", { name: "Apply variable" }));
+      },
+      drawn: (key: string) => [
+        `${key}=old-value, adding ADDED`,
+        `${key}=old-value, ADDED=added-value`,
+      ],
+      listed: (key: string) => [
+        { key, value: "old-value" },
+        { key: "ADDED", value: "added-value" },
+      ],
+    },
+    {
+      change: "removed",
+      press: (key: string): void => {
+        fireEvent.click(screen.getByRole("button", { name: `Remove ${key}` }));
+      },
+      drawn: () => [""],
+      listed: () => [],
+    },
+  ] as const;
+
+  it.each(VARIABLE_CHANGES)(
+    "a provider variable $change",
+    async ({ press, drawn: after, listed }) => {
+      const harness = makeSaveHarness({ ownerKind: "user" });
+      const withVariables = (
+        envOverrides: ProviderCliState["envOverrides"],
+      ): ProviderCliState[] => [
+        { ...providerMutationState(PROVIDER_ID), envOverrides },
+      ];
+      harness.state.listedProviders = withVariables([
+        { key: "CODEX_API_KEY", value: "old-value" },
+      ]);
+      render(
+        <RecordCommits>
+          {harness.wrapper({ children: <ProviderVariables /> })}
+        </RecordCommits>,
+      );
+      await waitForPreparedReads(harness, "env_override");
+      await screen.findByLabelText("Value for CODEX_API_KEY");
+      const computer = deferred<void>();
+      harness.state.readNowGate = computer.promise;
+      const drawn = drawnFromNow(variableRowsAndDraft);
+
+      press("CODEX_API_KEY");
+      await waitFor(() =>
+        expect(harness.hostEvents).toContain("request:environment.readNow"),
+      );
+      await waitForSaveToEnd(harness);
+      harness.state.listedProviders = withVariables([
+        ...listed("CODEX_API_KEY"),
+      ]);
+      computer.resolve(undefined);
+      await waitFor(() =>
+        expect(keptProviderSaves.store.getState()).toEqual([]),
+      );
+      await waitFor(() => expect(harness.queryClient.isFetching()).toBe(0));
+
+      expect(drawn).toEqual([
+        "CODEX_API_KEY=old-value",
+        ...after("CODEX_API_KEY"),
+      ]);
+    },
+  );
+
+  it.each(VARIABLE_CHANGES)(
+    "a shell variable $change",
+    async ({ press, drawn: after, listed }) => {
+      const { harness } = shellVariableComputer();
+      render(
+        <RecordCommits>
+          {harness.wrapper({ children: <ShellVariables /> })}
+        </RecordCommits>,
+      );
+      await screen.findByLabelText("Value for FOO");
+      await waitFor(() => expect(harness.queryClient.isFetching()).toBe(0));
+      const computer = deferred<void>();
+      harness.state.readNowGate = computer.promise;
+      const drawn = drawnFromNow(variableRowsAndDraft);
+
+      press("FOO");
+      await waitFor(() =>
+        expect(harness.hostEvents).toContain("request:environment.readNow"),
+      );
+      await waitForSaveToEnd(harness);
+      harness.state.listedVariables = { entries: [...listed("FOO")] };
+      computer.resolve(undefined);
+      await waitFor(() =>
+        expect(keptVariableSaves.store.getState()).toEqual([]),
+      );
+      await waitFor(() => expect(harness.queryClient.isFetching()).toBe(0));
+
+      expect(drawn).toEqual(["FOO=old-value", ...after("FOO")]);
+    },
+  );
+
+  it("browser access switched", async () => {
+    const harness = makeSaveHarness({ ownerKind: "user" });
+    const computer = deferred<void>();
+    harness.state.readNowGate = computer.promise;
+    render(
+      <RecordCommits>
+        {harness.wrapper({ children: <BrowserAgentAccessGroup /> })}
+      </RecordCommits>,
+    );
+    const access = (): HTMLElement =>
+      screen.getByLabelText("Let agents use the in-app browser");
+    await waitFor(() => {
+      expect(access().hasAttribute("disabled")).toBe(false);
+      expect(harness.queryClient.isFetching()).toBe(0);
+    });
+    const drawn = drawnFromNow(() => String(access().ariaChecked));
+
+    fireEvent.click(access());
+    await waitFor(() =>
+      expect(harness.hostEvents).toContain("request:environment.readNow"),
+    );
+    await waitForSaveToEnd(harness);
+    harness.state.browserAccess = true;
+    computer.resolve(undefined);
+    await waitFor(() => expect(keptBrowserSaves.store.getState()).toEqual([]));
+    await waitFor(() => expect(harness.queryClient.isFetching()).toBe(0));
+
+    expect(drawn).toEqual(["false", "true"]);
   });
 });
 

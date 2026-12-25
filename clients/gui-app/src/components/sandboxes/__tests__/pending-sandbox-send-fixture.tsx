@@ -7,18 +7,25 @@
  * list, the account's host directory, and each host's `harnesses` and
  * `providers` answers, `epic.createChat` and the terminal create.
  */
+import { withAccountStorageLock } from "@/lib/persist/account-storage-lock";
 import type { NestedFocusProvenance } from "@/lib/epic-nested-focus-navigation";
 import type { AuthenticatedUser } from "@traycer/protocol/auth";
 import type { TaskHostRow } from "@traycer/protocol/host/task-host-summary";
-import type { DraftsPutBlobResponseV12 } from "@traycer/protocol/host/drafts/schemas";
-import { useSyncExternalStore } from "react";
+import {
+  sandboxSettingsEvidence,
+  sandboxSettingsFailed,
+  sandboxSettingsReady,
+} from "@traycer/protocol/host/sandbox-settings";
+import { HostRequestAbortedError } from "@traycer-clients/shared/host-transport/host-messenger";
+import { useLayoutEffect, useSyncExternalStore } from "react";
 import { installLegendListTestClock } from "@/components/chat/__tests__/legend-list-test-environment";
 import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
+import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
+import { installFakeWebLocks } from "@/lib/persist/test-support/fake-web-locks";
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
 import type { ChatSessionStoreHandle } from "@/stores/chats/chat-session-store";
 
 import type { ReactNode } from "react";
-import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type {
   SandboxSetupBuildLogPage,
@@ -37,12 +44,17 @@ import {
   useQueryClient,
 } from "@tanstack/react-query";
 import { act, cleanup, render, waitFor } from "@testing-library/react";
-import { afterEach, beforeEach, expect, vi } from "vitest";
+import { resetEpicTerminalDurableCreatesForTests } from "@/lib/terminals/epic-terminal-durable-create-coordinator";
+import { afterEach, beforeEach, expect, onTestFinished, vi } from "vitest";
+import { z } from "zod";
+import { appLogger } from "@/lib/logger";
+import { setSandboxDeliveryClockForTests } from "@/lib/sandboxes/sandbox-delivery-timing";
 import type {
   GuiHarnessOption,
   HostRpcRegistry,
 } from "@traycer/protocol/host/index";
 import type { EnvironmentListResponseV11 } from "@traycer/protocol/host/environment/contracts";
+import type { EnvironmentStatusResponseV11 } from "@traycer/protocol/host/environment-schemas";
 import type { ProviderCliState } from "@traycer/protocol/host/provider-schemas";
 import type {
   SandboxCreateRequest,
@@ -50,11 +62,22 @@ import type {
   SandboxSummary,
 } from "@traycer/protocol/host/sandbox-control";
 import { createAuthenticatedUserFixture } from "@traycer-clients/shared/test-fixtures/authenticated-user";
-import type { SandboxWakeOutcome } from "@traycer-clients/shared/host-client/sandbox-control";
+import type {
+  SandboxCancelWakeFetchResult,
+  SandboxWakeOutcome,
+} from "@traycer-clients/shared/host-client/sandbox-control";
+import type {
+  TaskEnvironmentAttachmentRequest,
+  TaskEnvironmentAttachmentResult,
+} from "@traycer-clients/shared/host-client/task-environment-attachment";
 import type { TeamEnvironmentFetchResult } from "@traycer-clients/shared/host-client/sandbox-secrets";
 import type { SandboxVerbGesture } from "@traycer/protocol/host/sandbox-control";
 import type { SandboxVerbOutcome } from "@/hooks/sandboxes/use-sandbox-verb-mutation";
-import type { CreateChatResponseV12 } from "@traycer/protocol/host/epic/unary-schemas";
+import type {
+  CreateChatResponseV12,
+  UpdateChatRunSettingsRequestV13,
+  UpdateChatRunSettingsResponse,
+} from "@traycer/protocol/host/epic/unary-schemas";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import type {
   SandboxCreateFetchResult,
@@ -74,6 +97,15 @@ import {
   type SandboxBillingEnvironmentAnswer,
 } from "@/hooks/sandboxes/__tests__/sandbox-billing-runtime-fixture";
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
+import { environmentStatusResponseSchemaV11 } from "@traycer/protocol/host/environment-schemas";
+import {
+  nextListRead,
+  observeHostRegistration,
+  readHostRegistrationEpoch,
+  recordSetupRead,
+  useHostRegistrationEpoch,
+  useSetupAfter,
+} from "@/hooks/sandboxes/use-sandbox-setup-held";
 import {
   MESSAGE_CONTENT,
   PICKED_SETTINGS,
@@ -91,7 +123,7 @@ import type { UseNavigateResult } from "@tanstack/react-router";
 import { useAccountContextStore } from "@/stores/auth/account-context-store";
 import type { ChosenSignIn } from "@/lib/auth/auth-service";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import { hostQueryKeys } from "@/lib/query-keys";
+import { hostQueryKeys, sandboxQueryKeys } from "@/lib/query-keys";
 
 import {
   readStagedSandbox,
@@ -113,6 +145,7 @@ import { useStoppedSandboxSendReceiptStore } from "@/stores/sandboxes/stopped-sa
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import {
   composerSurfaceKey,
+  newBotSurfaceKey,
   newConversationSurfaceKey,
   useSurfaceHostSelectionStore,
 } from "@/stores/host/surface-host-selection-store";
@@ -149,6 +182,7 @@ vi.mock(
       snapshotLoaded: true,
       snapshotFetchError: null,
     }),
+    useSnapshotShown: () => true,
   }),
 );
 
@@ -263,15 +297,36 @@ const toastSpies = vi.hoisted(() => {
 // The existing chat's session, handed to the message dispatch driver: a real
 // session store over a fake stream (message-session-harness.ts), or none.
 const sessionBridge = vi.hoisted(
-  (): { handle: ChatSessionStoreHandle | null } => ({ handle: null }),
+  (): { handle: ChatSessionStoreHandle | null; holds: number } => ({
+    handle: null,
+    holds: 0,
+  }),
 );
 
-vi.mock("@/lib/registries/chat-session-registry", async (importOriginal) => ({
-  ...(await importOriginal<
-    typeof import("@/lib/registries/chat-session-registry")
-  >()),
-  useChatSessionHandleForContainer: () => sessionBridge.handle,
-}));
+vi.mock("@/lib/registries/chat-session-registry", async (importOriginal) => {
+  const { useEffect } = await import("react");
+  return {
+    ...(await importOriginal<
+      typeof import("@/lib/registries/chat-session-registry")
+    >()),
+    // `holds` counts who keeps the session open now.
+    useChatSessionHandleForContainer: (
+      _epicId: string,
+      _chatId: string,
+      _hostId: string,
+      enabled: boolean,
+    ) => {
+      useEffect(() => {
+        if (!enabled) return;
+        sessionBridge.holds += 1;
+        return () => {
+          sessionBridge.holds -= 1;
+        };
+      }, [enabled]);
+      return sessionBridge.handle;
+    },
+  };
+});
 
 // The unrecorded-prompt handoff, held open on request: the one place a Cancel
 // of a message to an existing chat can stay "returning" long enough to read.
@@ -313,6 +368,29 @@ const START_PAGE_PIN_HOST = "start-page-pin-host";
 
 export const SANDBOX_ID = "sbx-1";
 export const PERSONAL_ENVIRONMENT_ID = "env-personal";
+
+export const LEGACY_V11_SETTINGS_INPUT = {
+  principal: { kind: "personal" },
+  reachability: "connected",
+  bindingGeneration: 1,
+  desiredRevision: 1,
+  receivedRevision: 1,
+  appliedRevision: 1,
+  receiptAgeMs: 0,
+  remoteAccess: "on",
+  pendingUploads: [],
+  setup: { stage: "done", state: "done" },
+  items: [],
+} as const;
+
+export const READY_SETTINGS_STATUS = {
+  ...LEGACY_V11_SETTINGS_INPUT,
+  planes: { records: "moved", broker: "moved", room: "moved" },
+} as const;
+
+export const LEGACY_APPLIED_STATUS = environmentStatusResponseSchemaV11.parse(
+  LEGACY_V11_SETTINGS_INPUT,
+);
 
 export const SEND_ID = "send-1";
 
@@ -366,12 +444,17 @@ const mocks = vi.hoisted(() => ({
   hostAnswers: new Map<string, unknown>(),
   answerListeners: new Set<() => void>(),
   answerVersion: 0,
+  setupAnswer: null as { sandboxes: SandboxSummary[] } | null,
   createChatCalls: [] as unknown[],
   createChatError: null as Error | null,
   createChatDeferred: null as Promise<CreateChatResponseV12> | null,
   /** Holds every pending-send create, then answers each with its own chat. */
   createChatGate: null as Promise<void> | null,
+  beforeCreateIssue: null as (() => Promise<void>) | null,
+  /** Simulates a `missing-attachment-bytes` re-upload window before redispatch. */
+  createChatMissingAttachmentRetry: null as Promise<void> | null,
   createChatRefusal: null as CreateChatResponseV12["refusal"] | null,
+  terminalPlaced: true,
   openTile:
     vi.fn<(intent: unknown, provenance: NestedFocusProvenance) => void>(),
   /** The control plane. */
@@ -385,15 +468,22 @@ const mocks = vi.hoisted(() => ({
   retrySupported: true,
   legacySupported: false,
   legacyMutate: vi.fn(),
+  stagedReceipt: undefined as typeof LEGACY_APPLIED_STATUS | undefined,
   settingsStatus: undefined as
+    | typeof LEGACY_APPLIED_STATUS
+    | typeof READY_SETTINGS_STATUS
     | {
-        readonly principal: { readonly kind: "personal" };
+        readonly principal: EnvironmentStatusResponseV11["principal"];
         readonly items: readonly {
           readonly kind: string;
           readonly status: string;
         }[];
       }
     | undefined,
+  settingsReady: true,
+  settingsUnsupported: false,
+  /** Runs once after the next render that reads settings, before passive effects. */
+  afterSettingsRender: null as (() => void) | null,
   /** The held answer of the next sandbox verb; `null` settles it at rest. */
   verbAnswer: null as Promise<SandboxVerbOutcome> | null,
   /** The verb mutation's reactive state, as `useMutation` reports it. */
@@ -430,6 +520,13 @@ const mocks = vi.hoisted(() => ({
   ),
   /** Whether this client may ask a lifecycle route to wait for capacity. */
   capacityWaitSupported: false,
+  /** What reached the control plane's cancel-wake route, in order. */
+  cancelSandboxWake: vi.fn<
+    (
+      sandboxId: string,
+      operationId: string,
+    ) => Promise<SandboxCancelWakeFetchResult>
+  >(() => Promise.resolve({ kind: "ok" })),
   /** What reached the sandbox's client, in order: puts, then the create. */
   wire: [] as string[],
   filePuts: [] as Array<{
@@ -437,6 +534,8 @@ const mocks = vi.hoisted(() => ({
     request: PutFileBlobVariables["request"];
   }>,
   rejectFilePut: false,
+  /** The files `drafts.findFiles` says the sandbox lacks. */
+  lackedFiles: [] as string[],
   readSetupLog:
     vi.fn<
       (
@@ -453,6 +552,15 @@ const mocks = vi.hoisted(() => ({
   taskLookupHost: "task-host",
   /** The hosts asked, in order. */
   taskLookups: [] as string[],
+  /** What the task's own computer answers a team attachment's prepare step. */
+  attachPrepare: () => Promise.resolve({ attached: true }),
+  /** What the cloud answers a team attachment. */
+  attachTask:
+    vi.fn<
+      (
+        request: TaskEnvironmentAttachmentRequest,
+      ) => Promise<TaskEnvironmentAttachmentResult>
+    >(),
   /** Hosts whose client is not available here, as a host not dialled yet. */
   nullClientHosts: new Set<string>(),
   /** The account every host client's requests go out under; null: the signed-in one. */
@@ -543,7 +651,7 @@ const clients = vi.hoisted(
         readonly requestWithOptions: (
           method: string,
           params: { readonly sha256: string },
-        ) => Promise<DraftsPutBlobResponseV12>;
+        ) => Promise<unknown>;
       }
     >(),
 );
@@ -558,7 +666,9 @@ vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
     if (known !== undefined) return known;
     const created = {
       hostId,
+      getActiveHostId: () => hostId,
       request: (method: string, params: { readonly taskIds: string[] }) => {
+        if (method === "epic.attachEnvironment") return mocks.attachPrepare();
         if (method !== "epic.getTaskContexts")
           return Promise.reject(new Error(`unexpected ${method}`));
         mocks.taskLookups.push(hostId);
@@ -580,9 +690,18 @@ vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
         null,
       requestWithOptions: (
         method: string,
-        params: { readonly sha256: string } | PutFileBlobVariables["request"],
+        params:
+          | { readonly sha256: string }
+          | { readonly epicId: string | null }
+          | PutFileBlobVariables["request"],
       ) => {
+        if (!("sha256" in params)) {
+          mocks.wire.push(method);
+          return Promise.resolve({ missing: mocks.lackedFiles, unread: [] });
+        }
         mocks.wire.push(`${method}:${params.sha256}`);
+        if (method === "drafts.readFile")
+          return Promise.resolve({ ok: false, reason: "missing" } as const);
         if ("kind" in params) {
           mocks.filePuts.push({ hostId, request: params });
           if (mocks.rejectFilePut)
@@ -599,21 +718,12 @@ vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
   },
 }));
 
-// The staged run reads the sandbox host's environment.status; an older build
-// answers it with the typed unsupported-method error (a network failure would hold).
+// Successful staged runs receive an applied settings receipt from the host.
 vi.mock("@/lib/host/binding-host-client", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/host/binding-host-client")>()),
   resolveNamedHostClient: () => ({
     request: () =>
-      Promise.reject(
-        new HostRpcError({
-          code: "E_HOST_UNSUPPORTED",
-          message: "Unsupported.",
-          requestId: "request-1",
-          method: "environment.status",
-          fatalDetails: null,
-        }),
-      ),
+      Promise.resolve(mocks.stagedReceipt ?? READY_SETTINGS_STATUS),
   }),
 }));
 
@@ -750,7 +860,18 @@ vi.mock("@/hooks/providers/use-providers-list-query", () => ({
   },
 }));
 
+// Stable, as the real mutation's `mutateAsync` is: a new one each render would
+// restart whoever settles a chat's settings through it.
+const chatSettingsWrite = vi.hoisted(() => ({
+  mutateAsync: vi.fn<
+    (
+      request: UpdateChatRunSettingsRequestV13,
+    ) => Promise<UpdateChatRunSettingsResponse>
+  >(() => Promise.resolve({ updated: true })),
+}));
+
 vi.mock("@/hooks/epic/use-epic-chat-mutations", () => ({
+  useEpicUpdateChatRunSettingsForClient: () => chatSettingsWrite,
   useEpicCreateChatForHostClient: (client: FakeClient | null) => ({
     mutateAsync: (input: CreateChatMutationInput) => {
       mocks.wire.push("epic.createChat");
@@ -780,6 +901,28 @@ vi.mock("@/hooks/epic/use-epic-chat-mutations", () => ({
       request: input,
       issueCurrent,
     }: PendingChatMutationInput) => {
+      const recordIssue = () => {
+        if (issueCurrent?.(client as never) === false) {
+          throw new HostRequestAbortedError({
+            message: "This send is no longer current.",
+            requestId: "client-cancelled",
+            method: "epic.createChat",
+            mayHaveDispatched: false,
+          });
+        }
+        mocks.wire.push("epic.createChat");
+        mocks.createChatCalls.push({
+          clientHostId: client === null ? null : client.hostId,
+          input,
+          issueGuarded: issueCurrent !== null,
+        });
+      };
+      if (mocks.beforeCreateIssue !== null)
+        return mocks.beforeCreateIssue().then(() => {
+          recordIssue();
+          if (mocks.createChatError !== null) throw mocks.createChatError;
+          return { chatId: input.chatId, initialTurnStarted: true };
+        });
       mocks.wire.push("epic.createChat");
       mocks.createChatCalls.push({
         clientHostId: client === null ? null : client.hostId,
@@ -790,6 +933,17 @@ vi.mock("@/hooks/epic/use-epic-chat-mutations", () => ({
         return Promise.reject(mocks.createChatError);
       }
       if (mocks.createChatDeferred !== null) return mocks.createChatDeferred;
+      if (mocks.createChatMissingAttachmentRetry !== null) {
+        const retryGate = mocks.createChatMissingAttachmentRetry;
+        mocks.createChatMissingAttachmentRetry = null;
+        return retryGate.then(() => {
+          recordIssue();
+          return {
+            chatId: input.chatId,
+            initialTurnStarted: true,
+          };
+        });
+      }
       if (mocks.createChatGate !== null)
         return mocks.createChatGate.then(() => ({
           chatId: input.chatId,
@@ -811,7 +965,21 @@ vi.mock("@/hooks/epic/use-epic-nested-focus-navigation", () => ({
 }));
 
 vi.mock("@/hooks/epic/use-epic-tile-navigation", () => ({
-  useEpicTileNavigation: () => ({ openTile: mocks.openTile }),
+  useEpicTileNavigation: () => ({
+    openTile: mocks.openTile,
+    openTileReportingPlacement: (
+      intent: unknown,
+      provenance: NestedFocusProvenance,
+    ) => {
+      mocks.openTile(intent, provenance);
+      return {
+        target: null,
+        placement: mocks.terminalPlaced
+          ? { kind: "created", instanceId: SEND_ID }
+          : { kind: "not-placed" },
+      };
+    },
+  }),
 }));
 
 // The failed line's actions read it through their tab host's client: it
@@ -825,23 +993,8 @@ export const environmentListAnswer = {
 export const sandboxListState = {
   pending: false,
   failed: false,
+  realRows: false,
 };
-
-vi.mock("@/components/epic-canvas/sidebar/new-terminal-tile-ref", () => ({
-  mintNewEpicTerminalTile: (target: {
-    readonly hostId: string;
-    readonly cwd: string;
-  }) => ({ type: "terminal", hostId: target.hostId, cwd: target.cwd }),
-  mintPendingSandboxTerminalTile: (
-    target: { readonly hostId: string; readonly cwd: string },
-    sendId: string,
-  ) => ({
-    type: "terminal",
-    hostId: target.hostId,
-    cwd: target.cwd,
-    sendId,
-  }),
-}));
 
 vi.mock("@/lib/commands/actions/new-chat", () => ({
   openCreatedChatWhenProjectedWithNavigation: vi.fn(),
@@ -882,12 +1035,29 @@ const hostBinding = vi.hoisted(() => {
         chosen.identityGeneration === sandboxSession.generation &&
         chosen.accountGeneration === sandboxSession.generation,
       supportsCapacityWait: (): boolean => mocks.capacityWaitSupported,
+      cancelSandboxWake: mocks.cancelSandboxWake,
       environmentCloud: () => ({ onOriginSignIn: () => true }),
+      listEnvironments: () =>
+        Promise.resolve({
+          kind: "ok",
+          list: {
+            environments: [
+              {
+                ownerKind: "organization",
+                ownerId: "team-9",
+                environmentId: "env-team-9",
+              },
+            ],
+          },
+        }),
+      attachTaskEnvironment: mocks.attachTask,
       readSandboxSetupBuildLog: mocks.readSetupLog,
     },
     directory: {
       refresh: () => Promise.resolve(),
       findById: (hostId: string) => mocks.findById(hostId),
+      getLocalHostId: () => null,
+      onChange: () => ({ dispose: () => undefined }),
     },
     get hostClient() {
       return mocks.hostClient;
@@ -932,12 +1102,14 @@ vi.mock("@/components/settings/host-scope/use-host-options", async () => {
   };
 });
 
+const noAppWideHost = vi.hoisted(() => ({ getActiveHostId: () => null }));
+
 vi.mock("@/lib/host/runtime", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/host/runtime")>();
   return {
     ...actual,
     useHostClient: () =>
-      mocks.useRuntimeBinding ? actual.useHostClient() : null,
+      mocks.useRuntimeBinding ? actual.useHostClient() : noAppWideHost,
     useHostBinding: () =>
       mocks.useRuntimeBinding ? actual.useHostBinding() : hostBinding,
     // The failed line's real actions read the control plane through it.
@@ -1011,25 +1183,43 @@ vi.mock(
 
 // The real list query backs the staged run's own reads; the hook the ready
 // line reads is the account's rows.
-vi.mock("@/hooks/sandboxes/use-sandbox-list-query", async (importOriginal) => ({
-  ...(await importOriginal<
-    typeof import("@/hooks/sandboxes/use-sandbox-list-query")
-  >()),
-  useSandboxList: () => {
+vi.mock("@/hooks/sandboxes/use-sandbox-list-query", async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import("@/hooks/sandboxes/use-sandbox-list-query")
+    >();
+  function useFixtureAnswer() {
     useAnswerVersion();
-    return {
-      data:
-        sandboxListState.pending || sandboxListState.failed
-          ? undefined
-          : { sandboxes: mocks.sandboxes },
-      dataUpdatedAt: mocks.listReadAt,
-      refetch: mocks.refetchSandboxes,
-      isError: sandboxListState.failed,
-    };
-  },
-  // The answered request's send time; an old fixture's read is sent when it arrives.
-  sandboxListReadSentAt: () => mocks.listReadSentAt ?? mocks.listReadAt,
-}));
+    return sandboxListState.pending || sandboxListState.failed
+      ? undefined
+      : (mocks.setupAnswer ?? { sandboxes: mocks.sandboxes });
+  }
+  return {
+    ...actual,
+    useSandboxList: (...args: Parameters<typeof actual.useSandboxList>) => {
+      const answer = useFixtureAnswer();
+      if (sandboxListState.realRows) return actual.useSandboxList(...args);
+      return {
+        data: answer,
+        dataUpdatedAt: mocks.listReadAt,
+        refetch: mocks.refetchSandboxes,
+        isError: sandboxListState.failed,
+      };
+    },
+    useSandboxRow: (...args: Parameters<typeof actual.useSandboxRow>) => {
+      const answer = useFixtureAnswer();
+      if (sandboxListState.realRows) return actual.useSandboxRow(...args);
+      const [field, id] = args;
+      return answer?.sandboxes.find((row) => row[field] === id);
+    },
+    sandboxListReadSentAt: (
+      ...args: Parameters<typeof actual.sandboxListReadSentAt>
+    ) =>
+      sandboxListState.realRows
+        ? actual.sandboxListReadSentAt(...args)
+        : (mocks.listReadSentAt ?? mocks.listReadAt),
+  };
+});
 
 vi.mock("@/hooks/sandboxes/use-sandbox-verb-mutation", () => ({
   // A verb as the real mutation reports it: the call is recorded, the result
@@ -1084,13 +1274,130 @@ vi.mock("@/lib/links/open-link", () => ({
 
 // The isolated fixtures read the host's settings as ready; a settings hold is
 // exercised by its own test, not by every send.
-vi.mock("@/hooks/sandboxes/use-sandbox-settings-status", () => ({
-  useSandboxSettingsStatus: () => ({
-    // A failed item keeps the host's settings unready, as the real read does.
-    ready: mocks.settingsStatus === undefined,
-    data: mocks.settingsStatus,
-  }),
-}));
+vi.mock(
+  "@/hooks/sandboxes/use-sandbox-settings-status",
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import("@/hooks/sandboxes/use-sandbox-settings-status")
+      >();
+    const userIdFor = (row: SandboxSummary | null): string | null => {
+      if (row === null || mocks.nullClientHosts.has(row.hostId)) return null;
+      return (
+        mocks.requestContextUserId ??
+        useAuthStore.getState().contextMetadata?.userId ??
+        null
+      );
+    };
+    const readLiveHost = (
+      hostId: string | null,
+      registrationEpoch: number,
+    ): {
+      readonly liveHost: HostDirectoryEntry | null;
+      readonly liveEpoch: number;
+    } => {
+      if (hostId === null) return { liveHost: null, liveEpoch: 0 };
+      const beforeEpoch = readHostRegistrationEpoch(hostId);
+      const liveHost = mocks.findById(hostId);
+      if (beforeEpoch !== registrationEpoch && liveHost === null) {
+        return { liveHost: null, liveEpoch: beforeEpoch };
+      }
+      return {
+        liveHost,
+        liveEpoch: observeHostRegistration(hostId, liveHost).epoch,
+      };
+    };
+    const computeMockStatusNow = (
+      hostId: string | null,
+      renderedStamp: number | undefined,
+      registrationEpoch: number,
+    ): "ready" | "unready" | "pending" => {
+      if (
+        hostId !== null &&
+        useSetupAfter.getState().get(hostId)?.stamp !== renderedStamp
+      ) {
+        return "pending";
+      }
+      if (
+        readLiveHost(hostId, registrationEpoch).liveEpoch !== registrationEpoch
+      ) {
+        return "pending";
+      }
+      if (hostId === null) return "pending";
+      if (mocks.settingsUnsupported) return "ready";
+      if (mocks.settingsStatus === undefined) return "pending";
+      return mocks.settingsReady &&
+        sandboxSettingsReady(mocks.settingsStatus.items)
+        ? "ready"
+        : "unready";
+    };
+    const computeMockFailure = (row: SandboxSummary | null) => {
+      const items = mocks.settingsStatus?.items ?? [];
+      if (row?.guestConfigured !== false && !sandboxSettingsFailed(items)) {
+        return null;
+      }
+      return sandboxSettingsEvidence(items, row?.guestConfigured ?? null);
+    };
+    return {
+      ...actual,
+      useSandboxSettingsStatus: (row: SandboxSummary | null) => {
+        useLayoutEffect(() => {
+          const run = mocks.afterSettingsRender;
+          mocks.afterSettingsRender = null;
+          run?.();
+        });
+        const hostId = row?.hostId ?? null;
+        const renderHost = hostId === null ? null : mocks.findById(hostId);
+        const registrationEpoch = useHostRegistrationEpoch(
+          hostId,
+          hostBinding.directory,
+          renderHost,
+        );
+        const renderedStamp =
+          hostId === null
+            ? undefined
+            : useSetupAfter.getState().get(hostId)?.stamp;
+        const renderEpisode = actual.sandboxSettingsEpisode(
+          row,
+          renderHost,
+          userIdFor(row),
+          { stamp: renderedStamp, registrationEpoch },
+        );
+        const statusNow = () =>
+          computeMockStatusNow(hostId, renderedStamp, registrationEpoch);
+        const episodeNow = () => {
+          if (hostId === null) return renderEpisode;
+          const { liveHost, liveEpoch } = readLiveHost(
+            hostId,
+            registrationEpoch,
+          );
+          return actual.sandboxSettingsEpisode(row, liveHost, userIdFor(row), {
+            stamp: useSetupAfter.getState().get(hostId)?.stamp,
+            registrationEpoch: liveEpoch,
+          });
+        };
+        const failure = computeMockFailure(row);
+        return {
+          // A failed item keeps the host's settings unready, as the real read does.
+          ready:
+            mocks.settingsUnsupported ||
+            (mocks.settingsReady &&
+              sandboxSettingsReady(mocks.settingsStatus?.items ?? [])),
+          readyNow: () => statusNow() === "ready",
+          statusNow,
+          legacyReady: mocks.settingsUnsupported,
+          data: mocks.settingsStatus,
+          episode: renderEpisode,
+          episodeNow,
+          failure,
+          // A replacement query does not erase the captured query's receipt.
+          failureNow: () =>
+            episodeNow() === renderEpisode ? computeMockFailure(row) : failure,
+        };
+      },
+    };
+  },
+);
 
 vi.mock(
   "@/hooks/sandboxes/use-sandbox-repair-guest-configuration-mutation",
@@ -1180,6 +1487,8 @@ export function answerSandboxRows(
 ): void {
   mocks.sandboxes = sandboxes;
   mocks.listReadAt = readAt;
+  // setupAnswer was already admitted by the actual list query.
+  if (mocks.setupAnswer === null) recordSetupRead(sandboxes, nextListRead());
   notifyAnswerListeners();
 }
 
@@ -1297,18 +1606,20 @@ export const SEEDED: SeedOptions = {
 
 /** A message handed to its task, its create `phase` along. */
 export function seed(options: SeedOptions): void {
+  const sendId = options.send.id ?? SEND_ID;
+  const surfaceKey = pendingSendSurfaceKey(sendId);
   usePendingSandboxSendStore
     .getState()
-    .add(pendingSend({ id: SEND_ID, ...options.send }));
+    .add(pendingSend({ ...options.send, id: sendId }));
   const store = useStagedSandboxStore.getState();
-  store.stage(SURFACE, options.target);
+  store.stage(surfaceKey, options.target);
   store.begin(
-    SURFACE,
+    surfaceKey,
     false,
     Date.now() - options.elapsedSeconds * 1000,
     false,
   );
-  store.report(SURFACE, {
+  store.report(surfaceKey, {
     ownerId: null,
     sendTaken: true,
     step: options.phase === "handoff" ? "delivering" : "booting",
@@ -1323,18 +1634,115 @@ export function seed(options: SeedOptions): void {
 // The failed line's real actions build their mutations over the runner host.
 export const RUNNER_HOST = createFakeRunnerHost({});
 
-export function mount() {
-  const client = new QueryClient({
-    defaultOptions: { queries: { retry: false, gcTime: 0 } },
+/**
+ * Every `[sandbox-delivery]` line's fields, on a clock that moves at each read
+ * and by as much as `spend` says.
+ */
+export function deliveryLines(): {
+  readonly lines: () => unknown[];
+  readonly spend: (ms: number) => void;
+} {
+  let now = 0;
+  setSandboxDeliveryClockForTests(() => ++now);
+  const info = vi.spyOn(appLogger, "info");
+  onTestFinished(() => {
+    setSandboxDeliveryClockForTests(null);
+    info.mockRestore();
   });
-  return render(
+  return {
+    lines: () =>
+      info.mock.calls
+        .filter(([message]) => message === "[sandbox-delivery]")
+        .map(([, fields]) => fields),
+    spend: (ms) => {
+      now += ms;
+    },
+  };
+}
+
+const deliveredLineSchema = z.strictObject({
+  pendingId: z.string(),
+  outcome: z.literal("delivered"),
+  totalMs: z.number().nonnegative(),
+  handoffMs: z.number().nonnegative(),
+  settingsMs: z.number().nonnegative(),
+  agentMs: z.number().nonnegative(),
+  modelMs: z.number().nonnegative(),
+  prepareMs: z.number().nonnegative(),
+  contentMs: z.number().nonnegative(),
+  claimedMs: z.number().nonnegative(),
+  issueMs: z.number().nonnegative(),
+  answerMs: z.number().nonnegative(),
+  receiptMs: z.number().nonnegative(),
+});
+
+/**
+ * Every step is there, in order from `prepare` on, and nothing else is: the
+ * strict shape has no room for an account, a host or the message.
+ */
+export function expectDeliveredLine(fields: unknown, pendingId: string): void {
+  const line = deliveredLineSchema.parse(fields);
+  expect(line.pendingId).toBe(pendingId);
+  const inOrder = [
+    line.prepareMs,
+    line.contentMs,
+    line.claimedMs,
+    line.issueMs,
+    line.answerMs,
+    line.receiptMs,
+    line.totalMs,
+  ];
+  expect(inOrder).toEqual([...inOrder].sort((a, b) => a - b));
+}
+
+export function mount() {
+  return mountStripOn(
+    new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: 0 } },
+    }),
+  );
+}
+
+/**
+ * `mount`, with the rows the setup line shows also in the signed-in account's
+ * cached sandbox list, which is what a wait's Cancel checks its queue against.
+ * Its strip can be taken out while the driver, the sign-in, the host binding
+ * and the stores stay, as when the task's panel closes in a running app.
+ */
+export function mountDroppableStrip(): {
+  readonly client: QueryClient;
+  readonly dropStrip: () => void;
+} {
+  const client = new QueryClient({
+    // No observer holds the seeded list, which a zero gcTime would drop.
+    defaultOptions: { queries: { retry: false, gcTime: Infinity } },
+  });
+  client.setQueryData(
+    sandboxQueryKeys.list(
+      hostBinding.auth,
+      useAuthStore.getState().contextMetadata?.userId ?? null,
+    ),
+    { sandboxes: mocks.sandboxes },
+  );
+  const view = render(stripTree(client, true));
+  return { client, dropStrip: () => view.rerender(stripTree(client, false)) };
+}
+
+function stripTree(client: QueryClient, strip: boolean) {
+  return (
     <RunnerHostContext.Provider value={RUNNER_HOST}>
       <QueryClientProvider client={client}>
         <PendingSandboxSendsDriver />
-        <PendingSandboxSendStrip epicId="epic-1" tabId="tab-1" />
+        {strip ? (
+          <PendingSandboxSendStrip epicId="epic-1" tabId="tab-1" />
+        ) : null}
       </QueryClientProvider>
-    </RunnerHostContext.Provider>,
+    </RunnerHostContext.Provider>
   );
+}
+
+function mountStripOn(client: QueryClient) {
+  return render(stripTree(client, true));
 }
 
 /** The app's driver alone: no task tab shows a strip. */
@@ -1591,6 +1999,18 @@ export async function resolvePendingCreate(
   });
 }
 
+/** A bound message also takes the composer lock after the fixture clears storage. */
+export async function installLocksAndHydrateComposer(): Promise<() => void> {
+  const locks = installFakeWebLocks();
+  try {
+    await useComposerDraftStore.persist.rehydrate();
+    return locks.restore;
+  } catch (error) {
+    locks.restore();
+    throw error;
+  }
+}
+
 /**
  * Grants a real per-send exclusive reservation for withdrawal-specific cases.
  * Like the Web Locks API, the grant runs after the requesting call returns.
@@ -1602,9 +2022,12 @@ export function installImmediateExclusiveLocks(): () => void {
     value: {
       request: (
         _name: string,
-        _options: LockOptions,
+        options: LockOptions | (() => void),
         callback: () => Promise<void>,
-      ) => Promise.resolve().then(callback),
+      ) =>
+        Promise.resolve().then(
+          typeof options === "function" ? options : callback,
+        ),
     },
   });
   return () => {
@@ -1674,13 +2097,27 @@ afterEach(async () => {
   });
 });
 
+/** For a case that imports this fixture after the hooks ran: the host's settings read ready. */
+/** A host whose settings read answers "unsupported": no receipt, the legacy readiness. */
+export function answerSettingsUnsupported(): void {
+  mocks.settingsStatus = undefined;
+  mocks.settingsUnsupported = true;
+}
+
+export function answerReadySettings(): void {
+  mocks.settingsStatus = READY_SETTINGS_STATUS;
+  mocks.settingsReady = true;
+}
+
 beforeEach(() => {
   mocks.useRuntimeBinding = false;
+  mocks.setupAnswer = null;
   // Every team has answered, so a row no team holds is the person's own; `null`
   // means the teams are unknown.
   mocks.authUser = createAuthenticatedUserFixture(undefined);
   sandboxListState.pending = false;
   sandboxListState.failed = false;
+  sandboxListState.realRows = false;
   installLegendListTestClock();
   localStorage.clear();
   environmentListAnswer.role = null;
@@ -1691,11 +2128,16 @@ beforeEach(() => {
   useAccountContextStore.setState({ accountContext: { type: "PERSONAL" } });
   mocks.hostAnswers.clear();
   mocks.createChatCalls.length = 0;
+  chatSettingsWrite.mutateAsync.mockClear();
+  mocks.lackedFiles = [];
   mocks.createChatError = null;
   mocks.createChatDeferred = null;
   mocks.createChatGate = null;
+  mocks.beforeCreateIssue = null;
+  mocks.createChatMissingAttachmentRetry = null;
   mocks.createChatRefusal = null;
   mocks.openTile.mockReset();
+  mocks.terminalPlaced = true;
   mocks.createSandbox.mockReset();
   mocks.stopSandbox.mockReset();
   toastSpies.show.mockClear();
@@ -1709,7 +2151,12 @@ beforeEach(() => {
   mocks.retrySupported = true;
   mocks.legacySupported = false;
   mocks.legacyMutate.mockReset();
-  mocks.settingsStatus = undefined;
+  mocks.settingsStatus = READY_SETTINGS_STATUS;
+  mocks.settingsReady = true;
+  mocks.settingsUnsupported = false;
+  mocks.stagedReceipt = undefined;
+  mocks.afterSettingsRender = null;
+  useSetupAfter.setState(new Map(), true);
   mocks.verbState = { isPending: false, error: null };
   mocks.listSandboxes.mockReset();
   mocks.findById.mockReset();
@@ -1727,9 +2174,12 @@ beforeEach(() => {
       id: SANDBOX_ID,
       hostId: SANDBOX_HOST,
       state: "awake",
+      guestConfigured: true,
+      phase: "ready",
       environmentId: PERSONAL_ENVIRONMENT_ID,
     }),
   ];
+  recordSetupRead(mocks.sandboxes, nextListRead());
   mocks.sandboxCatalogue = null;
   mocks.listReadAt = Date.now() + 60_000;
   mocks.listReadSentAt = null;
@@ -1743,6 +2193,9 @@ beforeEach(() => {
   mocks.taskLookup = "confirmed-absent";
   mocks.taskLookupHost = "task-host";
   mocks.taskLookups.length = 0;
+  mocks.attachPrepare = () => Promise.resolve({ attached: true });
+  mocks.attachTask.mockReset();
+  mocks.attachTask.mockResolvedValue({ kind: "ok" });
   mocks.requestContextUserId = null;
   mocks.hostClient = null;
   mocks.modelsByHost.clear();
@@ -1758,14 +2211,14 @@ beforeEach(() => {
   mocks.wake.mockResolvedValue({ kind: "awake" });
   mocks.realWake = false;
   mocks.capacityWaitSupported = false;
+  mocks.cancelSandboxWake.mockReset();
+  mocks.cancelSandboxWake.mockResolvedValue({ kind: "ok" });
   mocks.runSandboxVerb.mockReset();
   mocks.runSandboxVerb.mockImplementation(() =>
     Promise.reject(new Error("Unexpected sandbox lifecycle request")),
   );
   resetNegotiatedManifests();
-  // The sandbox's host is a known older build: it serves forks and has no
-  // environment.status, which the staged run reads as an unsupported method (an
-  // unrecorded manifest would hold the send).
+  // The sandbox's host has a current, applied settings receipt.
   recordNegotiatedHostManifest(SANDBOX_HOST, {
     "epic.createChat": { major: 1, minor: 2 },
   });
@@ -1779,7 +2232,7 @@ beforeEach(() => {
   useSurfaceHostSelectionStore.getState().resetForTests();
   useSurfaceHostSelectionStore.setState({
     selections: {
-      [newConversationSurfaceKey("epic-1")]: TASK_PIN_HOST,
+      [newBotSurfaceKey("epic-1")]: TASK_PIN_HOST,
       [composerSurfaceKey(browserTabId())]: START_PAGE_PIN_HOST,
     },
   });
@@ -1790,6 +2243,10 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  resetEpicTerminalDurableCreatesForTests();
+  useEpicCanvasStore.setState({
+    pendingCreateTerminalIdentities: new Set<string>(),
+  });
   mocks.useRuntimeBinding = false;
   mocks.hostClient = null;
   useAuthStore.getState().setSignedOut();
@@ -1892,10 +2349,11 @@ export const navigateNowhere: UseNavigateResult<string> = () =>
 /** Rehydrates the task's new-agent drafts the way a new window does. */
 export async function reloadTaskDrafts(): Promise<void> {
   const key = persistKey(STORE_KEYS.newConversationDraft);
-  const saved = localStorage.getItem(key);
+  await withAccountStorageLock(() => undefined);
+  const saved = snapshotRecordMapStorage(key);
   useNewConversationModalStore.setState({ draftPatchesByEpicId: {} });
-  if (saved === null) localStorage.removeItem(key);
-  else localStorage.setItem(key, saved);
+  await withAccountStorageLock(() => undefined);
+  restoreRecordMapStorage(key, saved);
   await useNewConversationModalStore.persist.rehydrate();
 }
 
@@ -1951,10 +2409,22 @@ export function openTask(
   act(() => {
     handle.store.setState({
       snapshotLoaded,
-      chats: { allIds: [...chatIds], byId: {} },
+      chats: {
+        allIds: [...chatIds],
+        byId: Object.fromEntries(
+          chatIds.map((id) => [id, chatProjection(id, {})]),
+        ),
+      },
     });
   });
   return handle;
 }
 
-export { mirrorMountHosts, mocks, handoffHold, sessionBridge, toastSpies };
+export {
+  chatSettingsWrite,
+  handoffHold,
+  mirrorMountHosts,
+  mocks,
+  sessionBridge,
+  toastSpies,
+};

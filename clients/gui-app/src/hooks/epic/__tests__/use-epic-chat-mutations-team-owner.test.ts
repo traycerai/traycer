@@ -65,7 +65,7 @@ import {
   useEpicDeleteChat,
   type DeleteChatMutationOptions,
 } from "@/hooks/epic/use-epic-chat-mutations";
-import type { ChatRecordSummaryV17 } from "@traycer/protocol/host/epic/chat-records";
+import type { CompatibleChatRecordSummary } from "@traycer/protocol/host/epic/chat-records";
 import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
 import {
@@ -86,8 +86,8 @@ const ENV = "env_team";
 const OWNER_HOST = "owner-host";
 
 function record(
-  overrides: Partial<ChatRecordSummaryV17>,
-): ChatRecordSummaryV17 {
+  overrides: Partial<CompatibleChatRecordSummary>,
+): CompatibleChatRecordSummary {
   return {
     chatId: "env-chat",
     ownerUserId: ENV,
@@ -106,12 +106,13 @@ function record(
     docResident: false,
     evicted: false,
     pendingMove: false,
+    ownerEpoch: 0,
     ...overrides,
   };
 }
 
 function openEpicWith(
-  rows: readonly ChatRecordSummaryV17[],
+  rows: readonly CompatibleChatRecordSummary[],
 ): OpenEpicStoreHandle {
   const lanes = createLaneSessionDriver({
     onLanesOpened: null,

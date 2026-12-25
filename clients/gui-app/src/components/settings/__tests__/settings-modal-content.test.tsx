@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 // Every section mounts the pick's upkeep, which reads the window's host scope
 // and the account's queries; it has its own cases (`local-move-page.test.tsx`)
 // and this file holds the pick fixed.
-vi.mock("@/components/settings/environment-picker", () => ({
+vi.mock("@/components/settings/environment/environment-pick-upkeep", () => ({
   EnvironmentPickUpkeep: () => null,
 }));
 
@@ -22,8 +22,37 @@ vi.mock("@/components/settings/environment/local-move-page", () => ({
 }));
 
 vi.mock("@/components/settings/settings-sidebar", () => ({
-  SettingsSidebar: () => <div data-testid="settings-sidebar-probe" />,
+  SettingsSidebar: (props: {
+    readonly mode: { readonly activeSection: string };
+  }) => (
+    <div
+      data-active-section={props.mode.activeSection}
+      data-testid="settings-sidebar-probe"
+    />
+  ),
 }));
+
+vi.mock("@/components/settings/panels/general-settings-panel", () => ({
+  GeneralSettingsPanel: () => <div data-testid="general-page-probe" />,
+}));
+
+vi.mock("@/components/settings/panels/worktrees-settings-panel", () => ({
+  WorktreesSettingsPanel: () => <div data-testid="worktrees-page-probe" />,
+}));
+
+vi.mock("@/components/settings/hosts/hosts-page", async () => {
+  const React = await import("react");
+  const { SettingsRetiredHostTabContext } =
+    await import("@/components/settings/panels/host-overview-tab-state");
+  return {
+    HostsPage: () => {
+      const tab = React.useContext(SettingsRetiredHostTabContext);
+      return (
+        <div data-testid="hosts-page-probe" data-retired-host-tab={tab ?? ""} />
+      );
+    },
+  };
+});
 
 // The modal's section setter drives the router, which this suite is not
 // about; the panel is a probe so the only real thing mounted is the surface's
@@ -74,11 +103,21 @@ import {
   SettingsModalContent,
   SettingsPanelForSection,
 } from "@/components/settings/settings-modal-content";
+import { prepareSystemPageModal } from "@/lib/tab-navigation";
+import { setMobileApp } from "@/lib/mobile-app";
+import { useSettingsSectionStore } from "@/stores/tabs/settings-section-store";
+import {
+  resetSettingsOpenIntentForTests,
+  useSettingsOpenIntentStore,
+} from "@/stores/tabs/settings-open-intent-store";
 
 describe("<SettingsModalContent />", () => {
   afterEach(() => {
     cleanup();
     soundtrackOfferedMock.value = false;
+    setMobileApp(false);
+    useSettingsSectionStore.setState({ section: null });
+    resetSettingsOpenIntentForTests();
   });
 
   // A page result scrolls the pane the SURFACE owns, so every section has one
@@ -142,5 +181,58 @@ describe("<SettingsModalContent />", () => {
     render(<SettingsModalContent section="notifications" />);
 
     expect(screen.getByTestId("alerts-page-probe")).toBeTruthy();
+  });
+
+  it.each([
+    ["/settings/diagnostics", "diagnostics"],
+    ["/settings/host", ""],
+  ] as const)(
+    "keeps Hosts selected and carries the tab hint from %s into the modal",
+    (pathname, tab) => {
+      prepareSystemPageModal({ pathname, search: undefined, state: null });
+
+      expect(useSettingsOpenIntentStore.getState().intent).toBeNull();
+      render(
+        <SettingsModalContent
+          section={useSettingsSectionStore.getState().section}
+        />,
+      );
+
+      expect(
+        screen.getByTestId("settings-sidebar-probe").dataset.activeSection,
+      ).toBe("host");
+      expect(
+        screen.getByTestId("hosts-page-probe").dataset.retiredHostTab,
+      ).toBe(tab);
+    },
+  );
+
+  it("selects Worktrees, a page of its own, from /settings/worktrees", () => {
+    prepareSystemPageModal({
+      pathname: "/settings/worktrees",
+      search: undefined,
+      state: null,
+    });
+    render(
+      <SettingsModalContent
+        section={useSettingsSectionStore.getState().section}
+      />,
+    );
+
+    expect(
+      screen.getByTestId("settings-sidebar-probe").dataset.activeSection,
+    ).toBe("worktrees");
+    expect(screen.getByTestId("worktrees-page-probe")).toBeTruthy();
+    expect(screen.queryByTestId("hosts-page-probe")).toBeNull();
+  });
+
+  it("keeps the general visibility fallback for a section unavailable in the installed mobile app", () => {
+    setMobileApp(true);
+    render(<SettingsModalContent section="app-diagnostics" />);
+
+    expect(
+      screen.getByTestId("settings-sidebar-probe").dataset.activeSection,
+    ).toBe("general");
+    expect(screen.getByTestId("general-page-probe")).toBeTruthy();
   });
 });

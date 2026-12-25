@@ -21,7 +21,7 @@ import {
 } from "@/lib/registries/test-support/epic-session-held-body-release-rig";
 
 const DOC = "Doc B start.";
-const MINORS = { pool: 5, computer: 5 };
+const MINORS = { pool: 7, computer: 7 };
 
 let restore: (() => void) | null = null;
 let serial = 0;
@@ -64,6 +64,7 @@ async function typedOnComputer(): Promise<ReleaseRig> {
 describe("a body written from empty, then moved to a server that holds it", () => {
   it("shows the paragraph once when the pool's copy is the same text from another history, with nothing written", async () => {
     const rig = await typedOnComputer();
+    rig.serversRecordWhatArrived("answered");
 
     await rig.secondPoolSeeds(
       { paragraphs: [DOC], makeBody: otherHistory },
@@ -80,6 +81,7 @@ describe("a body written from empty, then moved to a server that holds it", () =
     const rig = await typedOnComputer();
     rig.closeTile();
     await rig.openTile();
+    rig.serversRecordWhatArrived("answered");
 
     await rig.secondPoolSeeds(
       { paragraphs: [DOC], makeBody: otherHistory },
@@ -210,13 +212,13 @@ describe("a full seed that rebuilds the body under the same GUID", () => {
     expect(writes).toBe(0);
   }, 20_000);
 
-  it("shows the paragraph once, with nothing written, when it is owed and the rebuild holds it", async () => {
+  it("writes the paragraph again when it is owed: the rebuild cannot say that it is the same one", async () => {
     const { rig, name } = await writtenOnComputer(true);
 
     const writes = await rebuiltUnderTheSameGuid(rig, name, [DOC]);
 
-    expect(rig.snapshot().shown).toEqual([DOC]);
-    expect(writes).toBe(0);
+    expect(rig.snapshot().shown).toEqual([DOC, DOC]);
+    expect(writes).toBe(1);
   }, 20_000);
 
   it("sends the paragraph back, with one write, when nothing is owed and the rebuild dropped it", async () => {
@@ -249,6 +251,7 @@ describe("held words reused on a later server", () => {
     // The carry translated the held words onto the empty copy: one write.
     expect(rig.snapshot().computerWrites).toBe(1);
     rig.computerAway();
+    rig.serversRecordWhatArrived("answered");
 
     await rig.secondPoolSeeds(
       { paragraphs: [DOC], makeBody: otherHistory },

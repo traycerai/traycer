@@ -1,7 +1,10 @@
 import type { ToolCallSandboxSetupProposalStamp } from "@traycer/protocol/persistence/epic/content-blocks";
+import { toast } from "sonner";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
+import { useChatSendOffReason } from "@/components/chat/chat-send-off-reason-context";
 import { useMaybeChatTranscript } from "@/components/chat/chat-transcript-context";
 import { useChatSandboxState } from "@/hooks/sandboxes/use-chat-sandbox-state";
+import type { AskSandboxSetupBot } from "@/hooks/sandbox-setup/use-ask-bot-to-fix-setup";
 import { useOpenSandboxSetupDraft } from "@/hooks/sandbox-setup/use-open-sandbox-setup-draft";
 import {
   isSandboxSetupOn,
@@ -12,8 +15,7 @@ import type { NextStepActionHandler } from "@/components/chat/segments/next-step
 import type { SandboxSetupTarget } from "./sandbox-setup-account";
 import { SandboxSetupProposalCard } from "./sandbox-setup-proposal-card";
 
-const updatePrompt = "The setup changed. Update this proposal.";
-type UpdateFor = (target: SandboxSetupTarget) => (() => void) | undefined;
+type AskFor = (target: SandboxSetupTarget) => AskSandboxSetupBot | undefined;
 
 interface StampedSetupProps {
   readonly stamp: ToolCallSandboxSetupProposalStamp;
@@ -25,7 +27,7 @@ export function StampedSandboxSetupProposal(props: StampedSetupProps) {
   const epicId = useMaybeOpenEpicHandle()?.epicId ?? null;
   const transcript = useMaybeChatTranscript();
   if (epicId === null || transcript === null)
-    return <ProposalTranscriptRow {...props} updateFor={undefined} />;
+    return <ProposalTranscriptRow {...props} askFor={undefined} />;
   return (
     <TaskProposalTranscriptRow
       {...props}
@@ -55,22 +57,48 @@ function TaskProposalTranscriptRow(
     gone ? stamp.environmentId : null,
     null,
   );
-  let updateFor: UpdateFor | undefined;
+  const offReason = useChatSendOffReason();
+  let askFor: AskFor | undefined;
   if (gone)
-    updateFor = ({ os }) => {
+    askFor = ({ os }) => {
       const start = open(os);
-      return start === null ? undefined : () => start(updatePrompt, null, null);
+      if (start === null) return undefined;
+      return {
+        offReason: null,
+        send: (prompt, log) => {
+          start(prompt, null, log);
+          return "elsewhere";
+        },
+      };
     };
-  else if (nextStepActions?.canSend === true)
-    updateFor = () => () => {
-      nextStepActions.onSend({ id: stamp.versionId, prompt: updatePrompt });
-    };
-  return <ProposalTranscriptRow {...props} updateFor={updateFor} />;
+  else if (
+    nextStepActions !== null &&
+    (nextStepActions.canSend || offReason !== null)
+  )
+    askFor = () => ({
+      offReason,
+      send: (prompt, log) => {
+        // An ask pressed before the install began goes out once its log is
+        // read, which may be after.
+        if (offReason !== null) {
+          toast(offReason);
+          return "refused";
+        }
+        const sent = nextStepActions.onSend({
+          id: stamp.versionId,
+          prompt,
+          file: log ?? undefined,
+        });
+        if (typeof sent === "boolean") return sent ? "taken" : "refused";
+        return sent.then((confirmed) => (confirmed ? "taken" : "elsewhere"));
+      },
+    });
+  return <ProposalTranscriptRow {...props} askFor={askFor} />;
 }
 
 function ProposalTranscriptRow(
   props: StampedSetupProps & {
-    readonly updateFor: UpdateFor | undefined;
+    readonly askFor: AskFor | undefined;
   },
 ) {
   const { environmentId, versionId } = props.stamp;
@@ -102,7 +130,7 @@ function ProposalTranscriptRow(
       <div data-find-skip className="contents">
         <SandboxSetupProposalCard
           {...props.stamp}
-          source={{ kind: "transcript", updateFor: props.updateFor }}
+          source={{ kind: "transcript", askFor: props.askFor }}
         />
       </div>
     </div>

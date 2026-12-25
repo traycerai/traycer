@@ -13,14 +13,14 @@ import {
   LIST_CHAT_RECORDS_PAGE_MAX_ROWS,
 } from "@traycer/protocol/host/epic/chat-records";
 import {
-  epicListChatRecordsUpgradeV113ToV114,
-  epicListChatRecordsV113,
-  epicListChatRecordsV114,
+  epicListChatRecordsUpgradeV117ToV118,
+  epicListChatRecordsV117,
+  epicListChatRecordsV118,
 } from "@traycer/protocol/host/epic/contracts";
 import { hostRpcRegistry } from "@traycer/protocol/host/registry";
 import { RELEASED_FLOOR_METHOD_NAMES } from "@traycer/protocol/host/released-floor";
 
-// What the `epic.listChatRecords@1.14` wire accepts. Whether a reply arm
+// What the `epic.listChatRecords@1.18` wire accepts. Whether a reply arm
 // matches the scope a client sent, whether a Host may choose it, and what a
 // client does with it belong to their own layers, not to these schemas.
 
@@ -35,6 +35,10 @@ const belowSelectVersions = [
   line.versions[10],
   line.versions[11],
   line.versions[12],
+  line.versions[13],
+  line.versions[14],
+  line.versions[15],
+  line.versions[16],
 ];
 
 const preferRequestSchema = preferVersion.contract.requestSchema;
@@ -42,15 +46,20 @@ const preferResponseSchema = preferVersion.contract.responseSchema;
 const selectRequestSchema = selectVersion.contract.requestSchema;
 const selectResponseSchema = selectVersion.contract.responseSchema;
 
-const V12 = { major: 1, minor: 12 } as const;
-const V13 = { major: 1, minor: 13 } as const;
-const V14 = { major: 1, minor: 14 } as const;
+const V16 = { major: 1, minor: 16 } as const;
+const V17 = { major: 1, minor: 17 } as const;
+const V18 = { major: 1, minor: 18 } as const;
 
 const whole = recordListStampFixture;
 const wholeTag = { scope: "whole", cutAt: whole } as const;
 const unarchivedTag = { scope: "unarchived", cutAt: whole } as const;
 
-const row = { ...chatRecordRowFixture, publicId: null };
+const row = {
+  ...chatRecordRowFixture,
+  publicId: null,
+  ownerEpoch: null,
+  parentKind: "none",
+} as const;
 
 const base = { epicId: "epic-1", hasDocReplica: true } as const;
 const selectRequest = (select: unknown) => ({
@@ -85,28 +94,28 @@ interface Case {
   readonly value: unknown;
 }
 
-describe("epic.listChatRecords@1.14 on the installed line", () => {
+describe("epic.listChatRecords@1.18 on the installed line", () => {
   it("installs the preference minor above the fixed select minor, on an optional method off the released floor", () => {
-    expect(preferVersion.contract).toBe(epicListChatRecordsV114);
+    expect(preferVersion.contract).toBe(epicListChatRecordsV118);
     expect(preferVersion.upgradeFromPreviousVersion).toBe(
-      epicListChatRecordsUpgradeV113ToV114,
+      epicListChatRecordsUpgradeV117ToV118,
     );
-    expect(preferVersion.upgradeFromPreviousVersion.from).toEqual(V13);
-    expect(preferVersion.upgradeFromPreviousVersion.to).toEqual(V14);
+    expect(preferVersion.upgradeFromPreviousVersion.from).toEqual(V17);
+    expect(preferVersion.upgradeFromPreviousVersion.to).toEqual(V18);
     // The floor of every fixed select stays where it was.
-    expect(CHAT_RECORD_SELECT_LIST_MINOR).toBe(13);
-    expect(selectVersion.contract).toBe(epicListChatRecordsV113);
+    expect(CHAT_RECORD_SELECT_LIST_MINOR).toBe(17);
+    expect(selectVersion.contract).toBe(epicListChatRecordsV117);
     expect(registry.degrade).toEqual({ kind: "unsupported" });
     expect(RELEASED_FLOOR_METHOD_NAMES).not.toContain("epic.listChatRecords");
   });
 
-  it("grows no reply at @1.14, so nothing is gated on it", () => {
+  it("grows no reply at @1.18, so nothing is gated on it", () => {
     expect(selectVersion).toHaveProperty("responseGrowthProjectionGated", true);
     expect(preferVersion).not.toHaveProperty("responseGrowthProjectionGated");
   });
 });
 
-describe("the @1.14 preference request", () => {
+describe("the @1.18 preference request", () => {
   it.each<Case>([
     { name: "no held cut", value: null },
     { name: "an unarchived cut", value: unarchivedTag },
@@ -192,7 +201,7 @@ describe("the @1.14 preference request", () => {
     expect(preferRequestSchema.safeParse(withoutStamp).success).toBe(false);
   });
 
-  it("is refused by @1.13, which never reads it as a whole read", () => {
+  it("is refused by @1.17, which never reads it as a whole read", () => {
     for (const held of [null, unarchivedTag, wholeTag]) {
       expect(selectRequestSchema.safeParse(preferRequest(held)).success).toBe(
         false,
@@ -201,7 +210,7 @@ describe("the @1.14 preference request", () => {
   });
 });
 
-describe("the requests @1.13 serves, at @1.14", () => {
+describe("the requests @1.17 serves, at @1.18", () => {
   it.each<Case>([
     { name: "a whole read", value: { ...base, knownRevision: null } },
     {
@@ -238,7 +247,7 @@ describe("the requests @1.13 serves, at @1.14", () => {
         limit: 20,
       }),
     },
-  ])("parses $name to the value @1.13 gives it", ({ value }) => {
+  ])("parses $name to the value @1.17 gives it", ({ value }) => {
     expect(preferRequestSchema.parse(value)).toEqual(
       selectRequestSchema.parse(value),
     );
@@ -283,7 +292,7 @@ describe("the requests @1.13 serves, at @1.14", () => {
         limit: LIST_CHAT_RECORDS_PAGE_MAX_ROWS + 1,
       }),
     },
-  ])("refuses $name, as @1.13 does", ({ value }) => {
+  ])("refuses $name, as @1.17 does", ({ value }) => {
     expect(selectRequestSchema.safeParse(value).success).toBe(false);
     expect(preferRequestSchema.safeParse(value).success).toBe(false);
   });
@@ -300,38 +309,38 @@ describe("a peer below the preference minor", () => {
     }
   });
 
-  it("carries a whole read and its answer forward from @1.12 to @1.14", () => {
+  it("carries a whole read and its answer forward from @1.16 to @1.18", () => {
     const request = { ...base, knownRevision: whole };
 
-    const upgraded = upgradeRequestToVersion(registry, V12, V14, request);
+    const upgraded = upgradeRequestToVersion(registry, V16, V18, request);
     expect(upgraded).toEqual(request);
     expect(preferRequestSchema.parse(upgraded)).toEqual(request);
     expect(
       preferResponseSchema.parse(
-        upgradeResponseToVersion(registry, V12, V14, wholeUnchanged),
+        upgradeResponseToVersion(registry, V16, V18, wholeUnchanged),
       ),
     ).toEqual(wholeUnchanged);
   });
 
-  it("carries the fixed unarchived select and its answer forward from @1.13 to @1.14", () => {
+  it("carries the fixed unarchived select and its answer forward from @1.17 to @1.18", () => {
     const request = {
       ...base,
       knownRevision: null,
       select: { kind: "unarchived", knownRevision: unarchivedTag },
     } as const;
 
-    const upgraded = upgradeRequestToVersion(registry, V13, V14, request);
+    const upgraded = upgradeRequestToVersion(registry, V17, V18, request);
     expect(upgraded).toEqual(request);
     expect(preferRequestSchema.parse(upgraded)).toEqual(request);
     expect(
       preferResponseSchema.parse(
-        upgradeResponseToVersion(registry, V13, V14, unarchivedUnchanged),
+        upgradeResponseToVersion(registry, V17, V18, unarchivedUnchanged),
       ),
     ).toEqual(unarchivedUnchanged);
   });
 });
 
-describe("the @1.14 replies", () => {
+describe("the @1.18 replies", () => {
   it.each<Case>([
     {
       name: "a whole snapshot",
@@ -353,7 +362,7 @@ describe("the @1.14 replies", () => {
       },
     },
     { name: "an unarchived unchanged", value: unarchivedUnchanged },
-  ])("answers $name exactly as @1.13 does", ({ value }) => {
+  ])("answers $name exactly as @1.17 does", ({ value }) => {
     expect(preferResponseSchema.parse(value)).toEqual(value);
     expect(selectResponseSchema.parse(value)).toEqual(value);
   });

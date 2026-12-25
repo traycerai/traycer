@@ -90,7 +90,7 @@ const VOCABULARY: ReadonlyArray<VocabularyCell> = [
   {
     replaces: "Individual, Teams",
     matches: [{ copy: "Individual", kind: "exact-label" }],
-    guidance: "Teams remains the environment-picker group heading.",
+    guidance: "Teams remains the Environments page group heading.",
   },
   {
     replaces:
@@ -152,37 +152,80 @@ const ADDITIONAL_PHRASES = [
 const ALLOWED_COPY: ReadonlyArray<VocabularyAllowance> = [
   // Worktree inactivity is not retired browser/terminal state.
   {
-    file: "components/settings/panels/worktree-auto-cleanup-chip.tsx",
-    texts: [
-      "Removes worktrees on this host that have been inactive and stay proven safe to delete. Age alone never makes one safe.",
-      "Inactive for",
-    ],
+    file: "components/settings/panels/inactive-days-field.tsx",
+    texts: ["Inactive for"],
+  },
+  {
+    file: "components/settings/panels/worktrees-settings-panel.tsx",
+    texts: ["No worktrees have been inactive for"],
   },
   // This is a captured log snapshot, not a sandbox state.
   {
     file: "components/layout/dialogs/desktop/report-issue-dialog.tsx",
     texts: ["Loading frozen tail...", "Could not load the frozen log tail."],
   },
-  // The Skills store uses Frozen for a skill's approval policy.
+  // The Skills store uses Frozen for a skill nothing changes.
   {
     file: "components/settings/skill-store/skill-dialog-words.ts",
-    texts: [
-      "Frozen",
-      "Self-evolving: agents' changes apply at once. Frozen: they wait for approval.",
-    ],
+    texts: ["Unavailable while it is Frozen."],
   },
+  // The picker leads with the host name. On non-Macs this is a trailing status.
   {
-    file: "components/settings/skill-store/skill-list-tab.tsx",
-    texts: ["Frozen"],
+    file: "components/settings/environment/environment-host-controls-model.ts",
+    texts: ["This computer"],
   },
   // This single-row badge identifies the physical computer, not an environment scope.
   {
     file: "components/settings/host-scope/host-choice-list.tsx",
     texts: ["Local"],
   },
+  // Approved Round 3 Environments UX prototype copy for Local environments and local folder skills.
   {
-    file: "components/settings/skill-store/built-in-following-dialog.tsx",
-    texts: ["Frozen"],
+    file: "components/settings/environment/environment-sidebar-switcher.tsx",
+    texts: ["Local"],
+  },
+  {
+    file: "components/settings/environments/environments-page.tsx",
+    texts: ["Local"],
+  },
+  {
+    file: "components/settings/environments/environments-page-model.ts",
+    texts: ["Local"],
+  },
+  {
+    file: "components/settings/panels/provider-skill-source-badge.ts",
+    texts: ["Local"],
+  },
+  // A still-local host seen from Personal: the Local environment it still runs on.
+  {
+    file: "components/settings/panels/host-overview-panel.tsx",
+    texts: ["Local"],
+  },
+  // Approved Environments UX prototype copy: the host Skills segment and the
+  // model-provider source column name a source that lives on the computer.
+  {
+    file: "components/settings/hosts/tabs/providers/host-skills-segment.tsx",
+    texts: ["Local"],
+  },
+  {
+    file: "components/settings/environment/cloud-model-providers-section.tsx",
+    texts: ["Local"],
+  },
+  // Approved Environments UX prototype copy for the Move: the computer's
+  // "Local" chip and "Keep <name> local" on the upgrade card, the "Local"
+  // destination ("<name>'s own settings") in the picker, and "Move <name> to
+  // Local" in the review.
+  {
+    file: "components/settings/move/one-plan/local-upgrade-card.tsx",
+    texts: ["Local", "local"],
+  },
+  {
+    file: "components/settings/move/one-plan/move-destination-picker.tsx",
+    texts: ["Local"],
+  },
+  {
+    file: "components/settings/move/one-plan/move-review-model.ts",
+    texts: ["Local"],
   },
 ];
 
@@ -668,7 +711,7 @@ describe("retired environment vocabulary", () => {
     ]);
     expect(
       hasExactAllowance({
-        file: "components/settings/panels/worktree-auto-cleanup-chip.tsx",
+        file: "components/settings/panels/inactive-days-field.tsx",
         line: 1,
         text: "Inactive for",
         context: "Inactive for",
@@ -676,7 +719,7 @@ describe("retired environment vocabulary", () => {
     ).toBe(true);
     expect(
       hasExactAllowance({
-        file: "components/settings/panels/worktree-auto-cleanup-chip.tsx",
+        file: "components/settings/panels/inactive-days-field.tsx",
         line: 1,
         text: "Inactive for these terminals",
         context: "Inactive for these terminals",

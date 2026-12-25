@@ -44,10 +44,8 @@ vi.mock("@/hooks/epic/use-task-sandbox-end", () => ({
   useTaskSandboxHost: () => sources.task,
 }));
 vi.mock("@/hooks/sandboxes/use-sandbox-list-query", () => ({
-  useSandboxList: () => ({
-    data:
-      sources.sandboxes === null ? undefined : { sandboxes: sources.sandboxes },
-  }),
+  useSandboxRow: (field: "hostId" | "id", id: string | null) =>
+    sources.sandboxes?.find((row) => row[field] === id),
 }));
 vi.mock(
   "@/hooks/sandboxes/use-sandbox-configurations",
@@ -225,7 +223,7 @@ describe("useChatSandboxState", () => {
   it.each([
     ["failed", { kind: "failed" }],
     ["released", { kind: "released" }],
-    ["destroyed", { kind: "moving", state: "destroyed" }],
+    ["destroyed", { kind: "moving", state: "destroyed", configuration: null }],
   ] as const)(
     "reads a listed %s sandbox by its own state, never as unknown",
     (state, expected) => {
@@ -244,12 +242,17 @@ describe("useChatSandboxState", () => {
     "stopping",
     "destroying",
   ] as const)(
-    "reads a %s sandbox as moving, with its row, never as unknown or not a sandbox",
+    "reads a %s sandbox as moving, with its row and payer, never as unknown or not a sandbox",
     (state) => {
-      const sandbox = row({ state });
+      const sandbox = row({ state, environmentId: TEAM_ENV });
       sources.sandboxes = [sandbox];
 
-      expect(stateOf(false)).toEqual({ kind: "moving", sandbox, state });
+      expect(stateOf(false)).toMatchObject({
+        kind: "moving",
+        sandbox,
+        state,
+        configuration: { kind: "team", teamName: "Acme" },
+      });
     },
   );
 

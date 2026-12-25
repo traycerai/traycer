@@ -12,15 +12,18 @@
  * layouts, but account-level truth (such as whether a cloud mutation can
  * target a row) must not drift between them.
  */
-import { useState, type ReactNode } from "react";
+import { use, useState, type ReactNode } from "react";
 import { Layers } from "lucide-react";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import { HistoryListRemediesContext } from "@/components/epics/history-list-remedies";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import { ReportIssueAction } from "@/components/report-issue/report-issue-action";
 import { Skeleton } from "@/components/ui/skeleton";
 import { NotificationIndicatorIcon } from "@/components/notifications/notification-indicator-icon";
 import { useSurfaceNotificationIndicatorState } from "@/components/notifications/notification-indicator-context";
+import { withoutPillStates } from "@/components/layout/tabs/side-strip/pill-owned-states";
+import { FactoryBadge } from "@/components/task-bots/factory-badge";
 import { useEpicActivityStatus } from "@/hooks/epic/use-epic-activity-status";
 import { createReportIssueContext } from "@/lib/report-issue-context";
 import { credentialRefusalHeadline } from "@/lib/host-error-toast";
@@ -37,6 +40,10 @@ import {
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { useStatusGlyphTooltipOpen } from "@/components/notifications/status-glyph-focus";
 import { cn } from "@/lib/utils";
+import {
+  unsupportedHistoryFilterMessage,
+  type UnsupportedHistoryFilterReason,
+} from "@/lib/cloud-epic-tasks-query/environment-filter-admission";
 import { useOptionalHostClient } from "@/lib/host";
 import { redialHostForRetry } from "@/lib/host/session-connectivity";
 
@@ -65,14 +72,24 @@ export function HistoryRowStatusIcon(props: {
   readonly testIdPrefix: string;
   readonly className: string | undefined;
   readonly defaultIcon: ReactNode;
+  /**
+   * The row draws the task's needs-you and failed pills, so the icon leaves
+   * a waiting request and an unread failure to them.
+   */
+  readonly withPills: boolean;
+  /** `words` after the title of a row whose own icon never changes. */
+  readonly presentation: "glyph" | "words";
 }): ReactNode {
   const activityStatus = useEpicActivityStatus(
     props.item.taskType === "epic" ? props.item.epicId : null,
   );
-  const indicatorState = useSurfaceNotificationIndicatorState(
+  const surfaceState = useSurfaceNotificationIndicatorState(
     { epicId: props.item.epicId },
     null,
   );
+  const indicatorState = props.withPills
+    ? withoutPillStates(surfaceState)
+    : surfaceState;
   const provenance = historyRowProvenance(props.item);
   return (
     <NotificationIndicatorIcon
@@ -100,6 +117,7 @@ export function HistoryRowStatusIcon(props: {
         )
       }
       agentSurface="gui"
+      presentation={props.presentation}
     />
   );
 }
@@ -166,22 +184,56 @@ function HistoryRowProvenanceGlyph(props: {
   );
 }
 
+/** What kind of task a row is: the layers icon, or a factory's coloured badge. */
+export function HistoryRowKindIcon(props: {
+  readonly item: HistoryItem;
+}): ReactNode {
+  if (props.item.taskType === "epic" && props.item.kind === "factory") {
+    return (
+      <FactoryBadge
+        color={props.item.badgeColor ?? null}
+        className={undefined}
+      />
+    );
+  }
+  return (
+    <Layers className="size-4 shrink-0 text-muted-foreground group-hover/list-row:text-foreground" />
+  );
+}
+
 /**
- * The history row's leading glyph: the task's status, and a plain layers icon
- * when it has none. Status rather than an action, which is why both list
- * bodies keep it however far they trim the rest of the row.
+ * The history row's leading glyph: an ordinary task or phase shows its status,
+ * or a plain layers icon when idle; a factory always shows its coloured badge,
+ * with any active status indicator beside it before the title. Status rather
+ * than an action, which is why both list bodies keep it however far they trim
+ * the rest of the row.
  */
 export function HistoryRowLeadingIcon(props: {
   readonly item: HistoryItem;
 }): ReactNode {
+  if (props.item.taskType === "epic" && props.item.kind === "factory") {
+    return (
+      <span className="inline-flex shrink-0 items-center gap-1.5">
+        <HistoryRowStatusIcon
+          item={props.item}
+          testIdPrefix="epics-list-row"
+          className="text-muted-foreground group-hover/list-row:text-foreground"
+          defaultIcon={null}
+          withPills={false}
+          presentation="glyph"
+        />
+        <HistoryRowKindIcon item={props.item} />
+      </span>
+    );
+  }
   return (
     <HistoryRowStatusIcon
       item={props.item}
       testIdPrefix="epics-list-row"
       className="text-muted-foreground group-hover/list-row:text-foreground"
-      defaultIcon={
-        <Layers className="size-4 shrink-0 text-muted-foreground group-hover/list-row:text-foreground" />
-      }
+      defaultIcon={<HistoryRowKindIcon item={props.item} />}
+      withPills={false}
+      presentation="glyph"
     />
   );
 }
@@ -221,8 +273,8 @@ export function EpicsListFilteringLoading(): ReactNode {
 }
 
 /**
- * Shown when a host filter is active but the serving peer cannot apply it, so
- * the rows were withheld. Deliberately NOT an empty-history message: the
+ * Shown when a host filter is active but the cloud page came back without
+ * applying it, so the rows were withheld. Deliberately NOT an empty-history message: the
  * account's tasks exist, this client just declined to show a list it could not
  * honestly call filtered.
  */
@@ -235,10 +287,29 @@ export function EpicsListChatHostFilterUnsupported(): ReactNode {
       <p className="font-medium text-foreground">
         Can&apos;t filter by host here
       </p>
-      <p className="max-w-full">
-        This host is running a version that doesn&apos;t support the host
-        filter. Update it, or clear the host filter to see your tasks.
-      </p>
+      <p className="max-w-full">Clear the host filter to see your tasks.</p>
+    </div>
+  );
+}
+
+/**
+ * Shown when an active History filter contract (`environmentIds`, combined
+ * Type + Labels, multi-kind, or >50 environments) cannot be enforced by the
+ * current host/server or violates the filter cap, so rows are withheld rather
+ * than shown partially or unfiltered.
+ */
+export function EpicsListFilterUnsupported(props: {
+  readonly reason: UnsupportedHistoryFilterReason;
+}): ReactNode {
+  const copy = unsupportedHistoryFilterMessage(props.reason);
+  return (
+    <div
+      className="flex flex-col items-center justify-center gap-2 py-[min(4rem,12vh)] text-center text-ui-sm text-muted-foreground"
+      data-testid="epics-list-filter-unsupported"
+      data-reason={props.reason}
+    >
+      <p className="font-medium text-foreground">{copy.title}</p>
+      <p className="max-w-full">{copy.detail}</p>
     </div>
   );
 }
@@ -285,24 +356,56 @@ export function EpicsListHostRequiresCloudToList(): ReactNode {
  * about, and the list is still worth reading.
  */
 export function EpicsListReducedCoverage(): ReactNode {
-  return (
+  const remedies = use(HistoryListRemediesContext);
+  const line = (
     <p
-      className="mb-2 text-ui-xs text-muted-foreground"
+      className={cn(
+        "text-ui-xs text-muted-foreground",
+        remedies === null && "mb-2",
+      )}
       role="status"
       data-testid="epics-list-reduced-coverage"
     >
       Some tasks may be missing from this list.
     </p>
   );
+  if (remedies === null) return line;
+  return (
+    <div className="mb-2 flex flex-wrap items-center gap-2 pointer-coarse:min-h-12">
+      {line}
+      {remedies.onRetry === null ? null : (
+        <Button
+          type="button"
+          size="xs"
+          variant="outline"
+          className="h-6.5"
+          aria-busy={remedies.isRetrying}
+          onClick={remedies.onRetry}
+        >
+          {remedies.isRetrying ? (
+            <AgentSpinningDots
+              className={undefined}
+              testId={undefined}
+              variant={undefined}
+              tone="muted"
+            />
+          ) : null}
+          Retry
+        </Button>
+      )}
+    </div>
+  );
 }
 
 export function EpicsListEmpty(): ReactNode {
+  const remedies = use(HistoryListRemediesContext);
   return (
     <div
       className="flex flex-col items-center justify-center gap-2 py-16 text-center text-ui-sm text-muted-foreground"
       data-testid="epics-list-empty"
     >
       <p className="font-medium text-foreground">No tasks yet</p>
+      {remedies === null ? null : <p>Tasks you start show up here.</p>}
     </div>
   );
 }
@@ -409,6 +512,30 @@ export function EpicsListNoRows(props: {
 }
 
 export function EpicsListFilteredEmpty(): ReactNode {
+  const remedies = use(HistoryListRemediesContext);
+  if (remedies !== null) {
+    const { noMatches, onApply } = remedies;
+    // Only a picked sort is on, and it hides nothing.
+    if (noMatches === null) return <EpicsListEmpty />;
+    return (
+      <div
+        className="flex flex-col items-center justify-center gap-2 py-[min(4rem,8vh)] text-center text-ui-sm text-muted-foreground"
+        data-testid="epics-list-filtered-empty"
+      >
+        <p role="status" className="font-medium text-foreground">
+          {noMatches.title}
+        </p>
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          onClick={() => onApply(noMatches.patch)}
+        >
+          {noMatches.action}
+        </Button>
+      </div>
+    );
+  }
   return (
     <div
       className="flex flex-col items-center justify-center gap-2 py-16 text-center text-ui-sm text-muted-foreground"

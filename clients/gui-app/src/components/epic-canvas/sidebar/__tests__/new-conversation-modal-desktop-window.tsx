@@ -38,6 +38,18 @@ export async function openModalWindow(
       () => undefined,
     ));
   }
+  const { useAuthStore } = await import("@/stores/auth/auth-store");
+  if (useAuthStore.getState().contextMetadata === null) {
+    useAuthStore.setState({
+      status: "signed-in",
+      contextMetadata: { userId: "user-1", username: "tester" },
+      profile: {
+        userId: "user-1",
+        userName: "tester",
+        email: "tester@example.test",
+      },
+    });
+  }
   const React = await import("react");
   const rtl = await import("@testing-library/react");
   const { QueryClient, QueryClientProvider } =
@@ -78,6 +90,7 @@ export async function openModalWindow(
                   parentId={null}
                   hostId={null}
                   dismissPickerRef={dismissPickerRef}
+                  inTile={false}
                   onSubmitted={() => undefined}
                 />
               </NewConversationTransientContext.Provider>

@@ -20,10 +20,13 @@ import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
 import { useSideTabStripStore } from "@/stores/layout/side-tab-strip-store";
 
+const NARROW_WINDOW_QUERY = "(width < 768px)";
 const viewport = { width: 450, height: 800 };
 let activeResizeObservers = 0;
 const observedTargets = new Set<Element>();
 const resizeObservers = new Set<TestResizeObserver>();
+/** Who listens for the window crossing the phone layout's width. */
+let narrowWindowListeners = 0;
 
 class TestResizeObserver implements ResizeObserver {
   private readonly callback: ResizeObserverCallback;
@@ -71,13 +74,17 @@ const THREAD: EpicCanvasTileRef = {
 let root: HTMLElement;
 const originalMatchMedia = window.matchMedia.bind(window);
 
+function fireResizeObservers(): void {
+  for (const observer of [...resizeObservers]) observer.fire();
+}
+
 function setViewport(width: number, height: number): void {
   viewport.width = width;
   viewport.height = height;
   root.getBoundingClientRect = () => new DOMRect(0, 0, width, height);
   act(() => {
     window.dispatchEvent(new Event("resize"));
-    for (const observer of [...resizeObservers]) observer.fire();
+    fireResizeObservers();
   });
 }
 
@@ -87,7 +94,7 @@ function installViewportQueries(): void {
     writable: true,
     value: (query: string) => ({
       get matches(): boolean {
-        if (query === "(width < 768px)") return viewport.width < 768;
+        if (query === NARROW_WINDOW_QUERY) return viewport.width < 768;
         const maxWidth = /^\(max-width: (\d+)px\)$/.exec(query)?.[1];
         if (maxWidth !== undefined) return viewport.width <= Number(maxWidth);
         if (query === "(orientation: landscape)") {
@@ -95,8 +102,12 @@ function installViewportQueries(): void {
         }
         return false;
       },
-      addEventListener: () => undefined,
-      removeEventListener: () => undefined,
+      addEventListener: () => {
+        if (query === NARROW_WINDOW_QUERY) narrowWindowListeners += 1;
+      },
+      removeEventListener: () => {
+        if (query === NARROW_WINDOW_QUERY) narrowWindowListeners -= 1;
+      },
     }),
   });
 }
@@ -182,6 +193,7 @@ function Rows(props: { readonly count: number; readonly nodeId: string }) {
 
 beforeEach(() => {
   activeResizeObservers = 0;
+  narrowWindowListeners = 0;
   resizeObservers.clear();
   observedTargets.clear();
   viewport.width = 450;
@@ -252,22 +264,59 @@ describe("TaskPanelCanvasScreenProvider", () => {
     expect(panelBot.result.current).toBe(standaloneBot.result.current);
   });
 
-  it("uses one layout observer for every task-panel row and releases it on unmount", () => {
+  it("reads the window once for every task-panel row on a computer, without observing the shell", () => {
     const tabId = openTaskCanvas();
-    const { rerender, unmount } = render(
-      <Rows count={1} nodeId={THREAD.id} />,
-      { wrapper: panelWrapper(tabId) },
-    );
+    const { rerender, unmount } = render(<Rows count={1} nodeId={BOT.id} />, {
+      wrapper: panelWrapper(tabId),
+    });
 
-    expect(activeResizeObservers).toBe(1);
+    expect(narrowWindowListeners).toBe(1);
+    expect(activeResizeObservers).toBe(0);
+    expect(screen.getByTestId("row-0").textContent).toBe("false");
+
+    rerender(<Rows count={12} nodeId={BOT.id} />);
+
+    expect(narrowWindowListeners).toBe(1);
+    expect(activeResizeObservers).toBe(0);
+    expect(screen.getByTestId("row-11").textContent).toBe("false");
+
+    // Wide enough for panes, where the bot's tab is in front beside the thread.
+    setViewport(1024, 768);
+
+    expect(screen.getByTestId("row-0").textContent).toBe("true");
+    expect(screen.getByTestId("row-11").textContent).toBe("true");
+
+    unmount();
+
+    expect(narrowWindowListeners).toBe(0);
+  });
+
+  it("follows a width only the shell's observer reports in the installed app, and releases it on unmount", () => {
+    setPhoneLayoutOnly(true);
+    setMobileAppPlatform("android");
+    setScreenOrientation("landscape-primary");
+    setViewport(1100, 800);
+    const tabId = openTaskCanvas();
+    act(() => {
+      useEpicCanvasStore.getState().setMobileSecondaryTile(tabId, {
+        instanceId: BOT.instanceId,
+        transient: false,
+      });
+    });
+    const { unmount } = render(<Rows count={2} nodeId={BOT.id} />, {
+      wrapper: panelWrapper(tabId),
+    });
+
     expect(observedTargets).toEqual(new Set([root]));
     expect(screen.getByTestId("row-0").textContent).toBe("true");
+    expect(screen.getByTestId("row-1").textContent).toBe("true");
 
-    rerender(<Rows count={12} nodeId={THREAD.id} />);
+    // Too narrow for two tiles even with the sidebar hidden.
+    root.getBoundingClientRect = () => new DOMRect(0, 0, 760, 700);
+    act(fireResizeObservers);
 
-    expect(activeResizeObservers).toBe(1);
-    expect(observedTargets).toEqual(new Set([root]));
-    expect(screen.getByTestId("row-11").textContent).toBe("true");
+    expect(screen.getByTestId("row-0").textContent).toBe("false");
+    expect(screen.getByTestId("row-1").textContent).toBe("false");
 
     unmount();
 
@@ -307,9 +356,10 @@ describe("TaskPanelCanvasScreenProvider", () => {
     expect(screen.getByTestId("standalone-front-bot").textContent).toBe(BOT.id);
     expect(screen.getByTestId("panel-front-bot").textContent).toBe(BOT.id);
 
-    viewport.width = 900;
-    viewport.height = 800;
-    root.getBoundingClientRect = () => new DOMRect(0, 0, 900, 800);
+    // Too narrow for two tiles even with the sidebar hidden.
+    viewport.width = 760;
+    viewport.height = 700;
+    root.getBoundingClientRect = () => new DOMRect(0, 0, 760, 700);
     fireEvent.click(screen.getByTestId("standalone-refresh"));
     fireEvent.click(screen.getByTestId("panel-refresh"));
 

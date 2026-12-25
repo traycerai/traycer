@@ -1,9 +1,6 @@
 import { compareNewestStarted } from "@/components/task-bots/chat-rows";
 import { SYSTEM_ACTOR_ID } from "@/lib/identity/person-identity";
-import {
-  isThreadUnread,
-  type ThreadReadState,
-} from "@/stores/task-bots/thread-read-store";
+import type { ThreadReadState } from "@/stores/task-bots/thread-read-store";
 import type { NeedsYouReason } from "@/stores/notifications/needs-you-items";
 import type {
   TaskBotState,
@@ -17,13 +14,6 @@ import {
 } from "@/components/courier/courier-time-label";
 
 type ReadState = Pick<ThreadReadState, "byChatId">;
-
-export function threadUnread(
-  state: ReadState,
-  thread: TaskThreadSummary,
-): boolean {
-  return isThreadUnread(state, thread.chat);
-}
 
 /**
  * Whether a thread is one of "My threads": the signed-in person started it,
@@ -84,19 +74,19 @@ export interface BotActivityParts {
 
 /**
  * A bot's activity on its row, in two parts: "Working" or "Waiting" while it
- * or a worker under it works, else its resting word, "Replied" or "Idle",
+ * or anything under it works, else its resting word, "Replied" or "Idle",
  * with when. No count: the bot's chat shows its workers.
  */
 export function botActivityParts(
   state: TaskBotState,
   bot: TaskChatRow,
-  readState: ReadState,
+  unread: boolean,
   now: number,
 ): BotActivityParts {
   if (state.activity === "working") return { word: "Working", detail: null };
   if (state.activity === "waiting") return { word: "Waiting", detail: null };
   return {
-    word: botReplied(readState, bot) ? "Replied" : "Idle",
+    word: unread ? "Replied" : "Idle",
     detail: panelTimeLabel(bot.updatedAt, now),
   };
 }

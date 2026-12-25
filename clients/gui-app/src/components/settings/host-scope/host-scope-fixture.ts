@@ -83,25 +83,33 @@ export function hostScopeOptionFixture(
  */
 export function buildAutomationHostScopeOptionFixture(input: {
   readonly state: HostSandboxState;
-  readonly registryState: HostSandboxState;
+  /** `null`: no registry row and no directory entry, an unenrolled sandbox. */
+  readonly registryState: HostSandboxState | null;
   readonly updating: boolean;
   readonly connectivity: HostListItem["status"]["connectivity"];
 }): HostScopeOption {
   const hostId = "sbx-host";
-  const registry = sandboxHostListItemFixture(
-    hostId,
-    input.registryState,
-    false,
-  );
-  const registryWithConnectivity = {
-    ...registry,
-    status: { ...registry.status, connectivity: input.connectivity },
-  };
+  const { registryState } = input;
+  const registry =
+    registryState === null
+      ? null
+      : sandboxHostListItemFixture(hostId, registryState, false);
   const host = buildHostScopeOptions({
     leases: [],
     authorityAttached: false,
-    directory: [sandboxHostEntryFixture(hostId, input.registryState, false)],
-    registry: [registryWithConnectivity],
+    directory:
+      registryState === null
+        ? []
+        : [sandboxHostEntryFixture(hostId, registryState, false)],
+    registry:
+      registry === null
+        ? []
+        : [
+            {
+              ...registry,
+              status: { ...registry.status, connectivity: input.connectivity },
+            },
+          ],
     localHostId: null,
     activeHostId: null,
     localService: undefined,
@@ -118,6 +126,7 @@ export function buildAutomationHostScopeOptionFixture(input: {
         updating: input.updating,
       }),
     ],
+    sandboxListFailed: false,
     nowMs: 0,
   }).find((option) => option.hostId === hostId);
   if (host === undefined) throw new Error("The sandbox host was not built");

@@ -1,3 +1,4 @@
+import { markedLine } from "@/components/chat/__tests__/marked-line-matcher";
 import {
   act,
   cleanup,
@@ -186,7 +187,7 @@ describe("RequestQuestionCard open", () => {
     );
 
     const input = screen.getByRole("textbox", { name: "Project name" });
-    const recommended = screen.getByText("Recommended: Apollo");
+    const recommended = screen.getByText(markedLine("Recommended: Apollo"));
 
     expect(recommended.parentElement?.contains(input)).toBe(true);
     expect(input.contains(recommended)).toBe(false);
@@ -243,7 +244,7 @@ describe("RequestQuestionCard open", () => {
       ),
     );
 
-    expect(screen.getByText("Recommended: eu-west")).toBeTruthy();
+    expect(screen.getByText(markedLine("Recommended: eu-west"))).toBeTruthy();
   });
 
   it("describes the recommended option by its badge, and the others by nothing", () => {
@@ -270,46 +271,23 @@ describe("RequestQuestionCard open", () => {
     expect(press("US dollars").getAttribute("aria-describedby")).toBeNull();
   });
 
-  it("answers short fields on one page and pages the rest", () => {
-    const shortFields = questionInput("Import", [
+  it("shows one question at a time when a card has several", () => {
+    const fields = questionInput("Import", [
       choiceField("batch", { label: "Batch" }),
       choiceField("stop", { label: "Stop" }),
     ]);
-    const longFields = questionInput("Deploy", [
-      choiceField("env", {
-        label: "Environment",
-        options: [
-          plainOption("1", "Dev"),
-          plainOption("2", "Staging"),
-          plainOption("3", "Prod"),
-        ],
-      }),
-      choiceField("region", { label: "Region" }),
-    ]);
-    const one = inputRequest("open-short", shortFields, {});
-    const two = inputRequest("open-long", longFields, {});
-    seatRequests(session, OWNER_ACCESS, [one, two]);
-
-    const { unmount } = render(
-      withScope(
-        <RequestQuestionCard
-          askedAt={null}
-          stamp={stampOf(one.id, shortFields, null)}
-        />,
-      ),
-    );
-    expect(screen.getAllByRole("button", { name: "Option A" })).toHaveLength(2);
-    expect(press("Send answers")).toBeDefined();
-    unmount();
+    const request = inputRequest("open-paged", fields, {});
+    seatRequests(session, OWNER_ACCESS, [request]);
 
     render(
       withScope(
         <RequestQuestionCard
           askedAt={null}
-          stamp={stampOf(two.id, longFields, null)}
+          stamp={stampOf(request.id, fields, null)}
         />,
       ),
     );
+    expect(screen.getAllByRole("button", { name: "Option A" })).toHaveLength(1);
     expect(screen.getByText("1 of 2")).toBeDefined();
     expect(press("Skip all")).toBeDefined();
     fireEvent.click(press("Next"));
@@ -402,7 +380,6 @@ describe("RequestQuestionCard option details", () => {
     expect(screen.getByText("main links")).toBeDefined();
     expect(press("Top bar").getAttribute("aria-describedby")).not.toBeNull();
     expect(screen.getByText("Links across the top")).toBeDefined();
-    expect(screen.getByText("For late work")).toBeDefined();
     expect(screen.queryByText(/\[Home\]/)).toBeNull();
     expect(
       screen.queryByRole("button", { name: "Side rail details" }),
@@ -412,6 +389,8 @@ describe("RequestQuestionCard option details", () => {
     expect(screen.getByText(/\[Home\] \[Docs\] \[Pricing\]/)).toBeDefined();
 
     fireEvent.click(press("Top bar"));
+    fireEvent.click(press("Next"));
+    expect(screen.getByText("For late work")).toBeDefined();
     fireEvent.click(press("Dark"));
     fireEvent.click(press("Send answers"));
     expect(session.sent).toContainEqual(
@@ -670,6 +649,79 @@ describe("RequestQuestionCard settled", () => {
       ).toBe(toggle);
       expect(screen.queryByText("Interrupt now")).toBeNull();
     });
+  });
+
+  it("stays answered when the request closes before its settled row is read", () => {
+    const request = inputRequest("closed-first", CURRENCY, {});
+    seatRequests(session, OWNER_ACCESS, [request]);
+    render(
+      withScope(
+        <RequestQuestionCard
+          askedAt={null}
+          stamp={stampOf(request.id, CURRENCY, null)}
+        />,
+      ),
+    );
+    act(() => {
+      session.callbacks().onRequestFrame({
+        kind: "requestChanged",
+        hasBinaryPayload: false,
+        ...REQUEST_IDS,
+        request: {
+          ...request,
+          settlement: settlement({
+            answers: [
+              {
+                fieldId: "currency",
+                value: { optionIds: ["usd"], text: null },
+              },
+            ],
+          }),
+        },
+      });
+      session.callbacks().onRequestFrame({
+        kind: "requestClosed",
+        hasBinaryPayload: false,
+        ...REQUEST_IDS,
+        requestId: request.id,
+      });
+    });
+    expect(screen.queryByText("Needs you")).toBeNull();
+    expect(
+      screen.getByRole("button", { expanded: false, name: /US dollars/ }),
+    ).toBeDefined();
+  });
+
+  it("stays answered when only a snapshot carried the settlement before the request closed", () => {
+    const request = {
+      ...inputRequest("snapshot-settled", CURRENCY, {}),
+      settlement: settlement({
+        answers: [
+          { fieldId: "currency", value: { optionIds: ["usd"], text: null } },
+        ],
+      }),
+    };
+    seatRequests(session, OWNER_ACCESS, [request]);
+    render(
+      withScope(
+        <RequestQuestionCard
+          askedAt={null}
+          stamp={stampOf(request.id, CURRENCY, null)}
+        />,
+      ),
+    );
+    act(() => {
+      session.callbacks().onRequestFrame({
+        kind: "requestClosed",
+        hasBinaryPayload: false,
+        ...REQUEST_IDS,
+        requestId: request.id,
+      });
+    });
+    expect(screen.queryByText("Needs you")).toBeNull();
+    expect(
+      screen.getByRole("button", { expanded: false, name: /US dollars/ }),
+    ).toBeDefined();
   });
 
   it("counts an answer the host refused as not sent", () => {

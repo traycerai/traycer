@@ -7,7 +7,6 @@ import {
   type PreviewArchivedBotsResponse,
 } from "@traycer/protocol/host/epic/archived-bot-preview";
 import { lastingHostRefusal } from "@/lib/host/lasting-host-refusal";
-import { GUI_PROJECTS_EPIC_DOC_REPLICA } from "@/stores/epics/open-epic/projection-helpers";
 
 const SIZE = ARCHIVED_BOT_PREVIEW_PAGE_ROWS;
 type Page = Extract<PreviewArchivedBotsResponse, { kind: "page" }>;
@@ -122,7 +121,7 @@ export function createArchiveBotSession(
       if (flight || refused || !source.current([])) return;
       const task = {
         epicId: scope.epicId,
-        hasDocReplica: GUI_PROJECTS_EPIC_DOC_REPLICA,
+        hasDocReplica: false,
       };
       const visible = [...panes];
       if (visible.some((pane) => wants(pane, "first")))
@@ -171,7 +170,7 @@ export function createArchiveBotSession(
     flight = null;
     const reply = previewArchivedBotsAnswerForRequest(request, answer, {
       ...scope,
-      hasDocReplica: GUI_PROJECTS_EPIC_DOC_REPLICA,
+      hasDocReplica: false,
       currentGeneration: generation,
       requestGeneration: call.generation,
       currentView: view,

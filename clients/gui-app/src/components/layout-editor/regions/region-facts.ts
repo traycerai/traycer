@@ -45,7 +45,7 @@ export type AnyGrammarRow = (typeof LAYOUT_REGIONS)[RegionId]["rows"][number];
  * A region's row, with only what a caller walking EVERY region can ask about.
  *
  * Which keys a control writes is the part that cannot survive the walk, since
- * `keyof LayoutValues[K]` collapses to what all twenty-seven regions share.
+ * `keyof LayoutValues[K]` collapses to what all twenty-nine regions share.
  */
 export type RegionRowFacts =
   | {
@@ -119,14 +119,9 @@ export function regionWhere(
 
 /**
  * Whether a region's row has a display control at all: something to show,
- * hide or size. Model has none - the picker always draws (G6) - and Access has
- * none in the phone layout, whose composer draws it one way.
+ * hide or size. Model has none - the picker always draws (G6).
  */
-export function regionHasDisplayControl(
-  region: RegionId,
-  phoneLayout: boolean,
-): boolean {
-  if (region === "access" && phoneLayout) return false;
+export function regionHasDisplayControl(region: RegionId): boolean {
   const shape = PRESET_VALUES.default[region];
   return "shown" in shape || "size" in shape;
 }

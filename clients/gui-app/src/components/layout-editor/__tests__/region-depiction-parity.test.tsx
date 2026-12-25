@@ -12,12 +12,14 @@ import { BackgroundItemsHeader } from "@/components/chat/chat-background-items-p
 import { ChatDockCompactChip } from "@/components/chat/chat-dock-compact-chip";
 import { ChatSandboxesHeader } from "@/components/chat/chat-sandboxes-panel";
 import { PinnedTodoPanel } from "@/components/chat/chat-pinned-stack";
+import { CodexGoalRow } from "@/components/chat/chat-codex-goal-panel";
 import { LeftPanelRailIcon } from "@/components/epic-canvas/sidebar/left-panel-rail-icon";
 import { ComposerAttachImageTrigger } from "@/components/home/toolbar/composer-attach-image-button";
 import { HarnessModelTrigger } from "@/components/home/pickers/harness-model-trigger";
 import { PermissionsTrigger } from "@/components/home/pickers/permissions-picker";
 import { StatusBarUsageReadings } from "@/components/layout/status-bar/status-bar-usage-readings";
 import { TabStripHomeItemView } from "@/components/layout/tabs/tab-strip-home-item";
+import { TracyStripItemView } from "@/components/layout/tabs/tab-strip-tracy-item";
 import { MinimapRailTick } from "@/components/minimap/minimap-rail-tick";
 import { depictRegion } from "@/components/layout-editor/region-depiction";
 import { LAYOUT_REGION_IDS } from "@/components/layout-editor/regions/region-facts";
@@ -64,7 +66,7 @@ const DEPICTION_FILE = path.join(EDITOR_DIR, "region-depiction.tsx");
 /**
  * How a region is drawn, and against which values.
  *
- * `values` is `null` for the shipped defaults; the five dock rows name both
+ * `values` is `null` for the shipped defaults; the six dock rows name both
  * of their sizes, because a chip and a full row are two different real
  * components and a table naming one would leave the other unguarded.
  */
@@ -108,6 +110,13 @@ const REGION_PARITY: Readonly<Record<RegionId, ReadonlyArray<ParityCase>>> = {
     realLeaf(
       TabStripHomeItemView,
       "@/components/layout/tabs/tab-strip-home-item",
+      null,
+    ),
+  ],
+  tracyTab: [
+    realLeaf(
+      TracyStripItemView,
+      "@/components/layout/tabs/tab-strip-tracy-item",
       null,
     ),
   ],
@@ -191,6 +200,10 @@ const REGION_PARITY: Readonly<Record<RegionId, ReadonlyArray<ParityCase>>> = {
   todo: [
     realLeaf(ChatDockCompactChip, CHIP_MODULE, AS_CHIP),
     realLeaf(PinnedTodoPanel, "@/components/chat/chat-pinned-stack", AS_FULL),
+  ],
+  goal: [
+    realLeaf(ChatDockCompactChip, CHIP_MODULE, AS_CHIP),
+    realLeaf(CodexGoalRow, "@/components/chat/chat-codex-goal-panel", AS_FULL),
   ],
   attachImage: [
     realLeaf(

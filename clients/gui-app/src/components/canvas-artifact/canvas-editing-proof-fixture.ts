@@ -1,14 +1,13 @@
-import {
-  openCanvasLayout,
-  setBoardMetadata,
-} from "@traycer/protocol/persistence/epic/canvas-layout";
 import type { ArtifactObjectRef } from "@traycer/protocol/persistence/epic/artifacts";
+import type { ArtifactProjection } from "@/stores/epics/open-epic/types";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
+import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import {
   createCanvasProofFixture,
-  type CanvasProofFixture,
+  openProofCanvas,
 } from "./canvas-proof-fixture";
+import type { CanvasArtifactFixture } from "./canvas-surface-context";
 
 export const CANVAS_PROOF_EPIC_ID = "canvas-proof";
 export const CANVAS_PROOF_VIEW_TAB_ID = "canvas-proof-view";
@@ -16,7 +15,7 @@ export const CANVAS_PROOF_VIEW_TAB_ID = "canvas-proof-view";
 const BOARDS = [
   {
     title: "Welcome",
-    body: '<h1 data-tid="welcome-title">Welcome</h1><p data-tid="welcome-text">Select this text to format it or send it to an agent.</p><p>Double-click the selected heading to retype it.</p>',
+    body: '<h1 data-tid="welcome-title">Welcome</h1><p data-tid="welcome-text">Select this text to comment on it or send it to a bot.</p><p>Double-click the selected heading to retype it.</p>',
     style: "",
     script: "",
   },
@@ -34,15 +33,15 @@ const BOARDS = [
       'window.addEventListener("load", () => { throw new Error("Canvas proof: page failed on load"); });',
   },
   {
-    title: "Theme tweaks",
-    body: '<h1>Theme tweaks</h1><p id="theme-sample">Change the accent, spacing, or greeting in Tweaks.</p>',
+    title: "Theme variables",
+    body: '<h1>Theme variables</h1><p id="theme-sample">The accent and spacing come from variables declared on the root.</p>',
     style:
       ':root{--accent-color:#6366f1;--sample-spacing:24px;--greeting:"Hello"}#theme-sample{border-left:6px solid var(--accent-color);padding:var(--sample-spacing)}',
     script: "",
   },
   {
-    title: "Image swap",
-    body: '<h1>Image swap</h1><img data-tid="proof-image" src="../assets/image.svg" alt="Canvas proof illustration" width="200" height="120"><p>Select the illustration to replace or paste an image.</p>',
+    title: "Image",
+    body: '<h1>Image</h1><img data-tid="proof-image" src="../assets/image.svg" alt="Canvas proof illustration" width="200" height="120"><p>This illustration is a file of the same artifact.</p>',
     style: "",
     script: "",
   },
@@ -66,8 +65,11 @@ function proofHtml(board: (typeof BOARDS)[number]): string {
   return `<!doctype html><html><head><meta charset="utf-8"><style>${board.style}body{box-sizing:border-box;margin:0;padding:32px;font-family:var(--font-sans);color:var(--color-text-primary);background:var(--color-background-primary)}h1{font-size:32px}p{line-height:1.6}a{color:var(--color-text-primary)}img{display:block}</style></head><body>${board.body}<script>${board.script}</script></body></html>`;
 }
 
-export interface CanvasEditingProofFixture extends CanvasProofFixture {
+export interface CanvasEditingProofFixture {
+  readonly artifact: ArtifactProjection;
+  readonly binding: CanvasArtifactFixture;
   readonly epic: OpenEpicStoreHandle;
+  readonly dispose: () => void;
 }
 
 /** Only the route mounts this isolated session; it never opens a task stream. */
@@ -78,26 +80,24 @@ export function createCanvasEditingProofFixture(): CanvasEditingProofFixture {
   };
   const bytesByHash = new Map<string, Uint8Array>();
   const encoder = new TextEncoder();
-  const layout = openCanvasLayout(fixture.binding.doc, fixture.artifact.id);
-  fixture.binding.doc.transact(() => {
-    for (const [index, board] of BOARDS.entries()) {
-      const path = `boards/screen-${index + 1}.html`;
-      const bytes = encoder.encode(proofHtml(board));
-      // Fixture-local addresses, never published as content-addressed objects.
-      const sha256 = `e${String(index + 1).padStart(63, "0")}`;
-      bytesByHash.set(sha256, bytes);
-      files[path] = {
-        sha256,
-        byteLength: bytes.length,
-        mediaType: "text/html",
-        status: "local-only",
-      };
-      setBoardMetadata(layout, path, {
-        title: board.title,
-        is_interactive: index === 1,
-        radius: undefined,
-      });
-    }
+  const boards = { ...fixture.layout.boards };
+  for (const [index, board] of BOARDS.entries()) {
+    const path = `boards/screen-${index + 1}.html`;
+    const bytes = encoder.encode(proofHtml(board));
+    // Fixture-local addresses, never published as content-addressed objects.
+    const sha256 = `e${String(index + 1).padStart(63, "0")}`;
+    bytesByHash.set(sha256, bytes);
+    files[path] = {
+      sha256,
+      byteLength: bytes.length,
+      mediaType: "text/html",
+      status: "local-only",
+    };
+    boards[path] = { ...boards[path], title: board.title };
+  }
+  const store = openProofCanvas(fixture.artifact.id, {
+    ...fixture.layout,
+    boards,
   });
   const artifact = {
     ...fixture.artifact,
@@ -109,17 +109,7 @@ export function createCanvasEditingProofFixture(): CanvasEditingProofFixture {
   const epic = openStoreForTest({
     epicId: CANVAS_PROOF_EPIC_ID,
     userId: null,
-    factories: {
-      laneSelection: null,
-      streamClientFactory: () => ({
-        applyUpdate: () => undefined,
-        awareness: () => undefined,
-        applyArtifactRoomUpdate: () => undefined,
-        artifactRoomAwareness: () => undefined,
-        retryMigration: () => undefined,
-        close: () => undefined,
-      }),
-    },
+    factories: silentLaneFactories(),
     writeCommand: null,
   });
   epic.store.setState({
@@ -130,6 +120,7 @@ export function createCanvasEditingProofFixture(): CanvasEditingProofFixture {
     epic,
     binding: {
       ...fixture.binding,
+      store,
       readSpan: (hash, offset, length, signal) => {
         signal.throwIfAborted();
         const bytes = bytesByHash.get(hash);
@@ -144,7 +135,7 @@ export function createCanvasEditingProofFixture(): CanvasEditingProofFixture {
     },
     dispose: () => {
       epic.dispose();
-      fixture.dispose();
+      store.dispose();
     },
   };
 }

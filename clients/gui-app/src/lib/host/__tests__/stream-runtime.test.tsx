@@ -14,7 +14,16 @@ import {
 import { cleanup, renderHook, act } from "@testing-library/react";
 import { resetRemoteResumeSweepForTest } from "@/lib/host/stream-wake-reconnect";
 import { StrictMode, useEffect, useLayoutEffect, type ReactNode } from "react";
-import { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import {
+  QueryObserver,
+  type QueryClient,
+  type QueryKey,
+} from "@tanstack/react-query";
+import {
+  HOST_AVAILABILITY_SWEEP_WINDOW_MS,
+  HostClient,
+  type IHostQueryInvalidator,
+} from "@traycer-clients/shared/host-client/host-client";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
@@ -39,7 +48,26 @@ import {
   type RemoteSessionIdentity,
 } from "@traycer-clients/shared/host-transport/remote/active-remote-sessions";
 import { FakeStreamSession } from "@traycer-clients/shared/host-transport/__testing__/fake-stream-client";
-import { REMOTE_SESSION_LINGER_MS } from "@traycer-clients/shared/host-transport/remote/config";
+import {
+  RELAY_WAKE_PROBE_TIMEOUT_MS,
+  REMOTE_SESSION_LINGER_MS,
+} from "@traycer-clients/shared/host-transport/remote/config";
+import { processReleasedHosts } from "@traycer-clients/shared/host-transport/released-sign-on";
+import {
+  STREAM_CAPABILITY_MUX_V1,
+  STREAM_CAPABILITY_READS_AGAIN_AFTER_SLEEP,
+} from "@traycer/protocol/framework/stream-ws-protocol";
+import {
+  ChunkReassembler,
+  encodeMuxMessageBody,
+} from "@traycer/protocol/host-transport/chunking";
+import {
+  decodeMuxFrame,
+  encodeMuxFrame,
+  MuxFrameType,
+  QosClass,
+  SESSION_CONTROL_STREAM_ID,
+} from "@traycer/protocol/host-transport/mux";
 import {
   hostRpcRegistry,
   type HostRpcRegistry,
@@ -223,6 +251,9 @@ vi.mock(
 );
 
 import { HostStreamProvider } from "@/lib/host/stream-runtime";
+import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
+import { createAppQueryClient } from "@/lib/query-client";
+import { queryKeys } from "@/lib/query-keys";
 import { useHostStreamClientBindingFor } from "@/hooks/host/use-host-stream-client-for";
 import { retryHostDoor } from "@/lib/host/host-door-retry";
 import {
@@ -316,9 +347,16 @@ class TestHostDirectory {
 function buildClient(
   directory: TestHostDirectory,
 ): HostClient<HostRpcRegistry> {
+  return buildClientSweeping(directory, { invalidateHostScope: () => {} });
+}
+
+function buildClientSweeping(
+  directory: TestHostDirectory,
+  invalidator: IHostQueryInvalidator,
+): HostClient<HostRpcRegistry> {
   const client = new HostClient<HostRpcRegistry>({
     registry: hostRpcRegistry,
-    invalidator: { invalidateHostScope: () => {} },
+    invalidator,
     messenger: new MockHostMessenger<HostRpcRegistry>({
       registry: hostRpcRegistry,
       requestId: () => "req-1",
@@ -653,6 +691,68 @@ const DEFAULT_PRESENTATION: DefaultHostReadinessPresentation = {
   },
 };
 
+/** Answers every ping on a shared local connection and counts its streams. */
+function answerPings(socket: FakeNativeWebSocket): {
+  readonly subscriptions: () => number;
+} {
+  const reader = new ChunkReassembler(undefined);
+  let pongs = 0;
+  let subscriptions = 0;
+  socket.onBinarySend = (bytes) => {
+    const message = reader.accept(decodeMuxFrame(bytes));
+    if (message?.type === MuxFrameType.SUBSCRIBE) subscriptions += 1;
+    if (message?.type !== MuxFrameType.LOCAL_PING) return;
+    const pong = encodeMuxFrame({
+      type: MuxFrameType.LOCAL_PONG,
+      streamId: SESSION_CONTROL_STREAM_ID,
+      seq: pongs,
+      qos: QosClass.INTERACTIVE,
+      chunked: false,
+      chunkFirst: false,
+      chunkLast: false,
+      compressed: false,
+      json: null,
+      binary: encodeMuxMessageBody(null, null),
+    });
+    pongs += 1;
+    queueMicrotask(() => socket.fireMessage(pong));
+  };
+  return { subscriptions: () => subscriptions };
+}
+
+/**
+ * A read on screen that nothing but a sweep asks again: it never goes stale
+ * and never retries.
+ */
+function mountRead(
+  queryClient: QueryClient,
+  runningDir: string,
+  answer: () => Promise<unknown>,
+): { readonly queryKey: QueryKey; readonly asked: () => number } {
+  const queryKey = queryKeys.hostMethod<HostRpcRegistry, "git.getCapabilities">(
+    mockLocalHostEntry.hostId,
+    "git.getCapabilities",
+    {
+      hostId: mockLocalHostEntry.hostId,
+      runningDir,
+      ignoreWhitespace: false,
+    },
+  );
+  let asked = 0;
+  const countedAnswer = (): Promise<unknown> => {
+    asked += 1;
+    return answer();
+  };
+  const observer = new QueryObserver(queryClient, {
+    queryKey,
+    staleTime: Infinity,
+    retry: false,
+    queryFn: countedAnswer,
+  });
+  onTestFinished(observer.subscribe(() => undefined));
+  return { queryKey, asked: () => asked };
+}
+
 function streamController(ready: boolean): HostReadinessController {
   return {
     readinessFor: () =>
@@ -900,6 +1000,115 @@ describe("HostStreamProvider", () => {
     );
     release?.();
   });
+
+  it.each(["the keepalive", "the wake signal"] as const)(
+    "asks a settled and a failed read again once after two minutes of sleep, seen first by %s, on the connection and streams it kept",
+    async (seenFirstBy) => {
+      vi.useFakeTimers();
+      vi.stubGlobal("WebSocket", FakeNativeWebSocket);
+      FakeNativeWebSocket.instances.length = 0;
+      localStorage.removeItem("traycer:disable-local-stream-mux");
+      onTestFinished(() => {
+        vi.unstubAllGlobals();
+      });
+      const queryClient = createAppQueryClient();
+      const directory = new TestHostDirectory();
+      directory.publishUnannounced([mockLocalHostEntry]);
+      installDirectory(directory);
+      pointWindowAt(
+        buildClientSweeping(directory, createHostQueryInvalidator(queryClient)),
+        mockLocalHostEntry.hostId,
+      );
+      processReleasedHosts.observeInstance(
+        mockLocalHostEntry.hostId,
+        `instance that sleeps, seen first by ${seenFirstBy}`,
+      );
+      runnerHostRef.host.hostTokens = await heldHostTokenSource(
+        FIXTURE_USER_ID,
+        mockLocalHostEntry.hostId,
+      );
+      const { result } = renderHook(() => useWsStreamClient(), { wrapper });
+      const client = result.current;
+      if (client === null) throw new Error("the window has no stream client");
+
+      // The first stream learns that this host shares one connection, on a
+      // socket of its own. The second one opens the shared connection.
+      const discovery = client.subscribe("epic.status.subscribe", {
+        epicId: "epic-1",
+      });
+      await vi.waitFor(() =>
+        expect(FakeNativeWebSocket.instances).toHaveLength(1),
+      );
+      const own = FakeNativeWebSocket.instances[0];
+      own.fireOpen();
+      await vi.waitFor(() =>
+        expect(sentFramesOfKind(own, "open")).toHaveLength(1),
+      );
+      own.fireMessage(openAckFrame([STREAM_CAPABILITY_MUX_V1], null));
+      await vi.waitFor(() =>
+        expect(sentFramesOfKind(own, "subscribe")).toHaveLength(1),
+      );
+      discovery.close();
+      const stream = client.subscribe("epic.status.subscribe", {
+        epicId: "epic-2",
+      });
+      onTestFinished(() => stream.close());
+      await vi.waitFor(() =>
+        expect(FakeNativeWebSocket.instances).toHaveLength(2),
+      );
+      const shared = FakeNativeWebSocket.instances[1];
+      const host = answerPings(shared);
+      shared.fireOpen();
+      await vi.waitFor(() =>
+        expect(sentFramesOfKind(shared, "open")).toHaveLength(1),
+      );
+      shared.fireMessage(
+        openAckFrame(
+          [STREAM_CAPABILITY_MUX_V1, STREAM_CAPABILITY_READS_AGAIN_AFTER_SLEEP],
+          null,
+        ),
+      );
+      await vi.waitFor(() => expect(host.subscriptions()).toBe(1));
+      // Connecting is a recovery of its own; its sweep window has to close
+      // before a second one is counted by itself.
+      await vi.advanceTimersByTimeAsync(HOST_AVAILABILITY_SWEEP_WINDOW_MS);
+      const settled = mountRead(queryClient, "/settled", () =>
+        Promise.resolve({ capabilities: [] }),
+      );
+      const failed = mountRead(queryClient, "/failed", () =>
+        Promise.reject(new Error("the host could not say")),
+      );
+      await vi.waitFor(() => {
+        expect(queryClient.getQueryState(settled.queryKey)?.status).toBe(
+          "success",
+        );
+        expect(queryClient.getQueryState(failed.queryKey)?.status).toBe(
+          "error",
+        );
+      });
+      expect([settled.asked(), failed.asked()]).toEqual([1, 1]);
+
+      // The wall clock moves on by two minutes and no timer fires.
+      vi.setSystemTime(Date.now() + 120_000);
+      if (seenFirstBy === "the wake signal") {
+        act(() => {
+          for (const handler of runnerHostRef.handlers) {
+            handler({ backgroundedForMs: null });
+          }
+        });
+      }
+      // Past the keepalive's next turn, the wake probe's deadline and the
+      // window that joins sweeps.
+      await vi.advanceTimersByTimeAsync(
+        RELAY_WAKE_PROBE_TIMEOUT_MS + HOST_AVAILABILITY_SWEEP_WINDOW_MS,
+      );
+
+      expect([settled.asked(), failed.asked()]).toEqual([2, 2]);
+      expect(FakeNativeWebSocket.instances).toHaveLength(2);
+      expect(shared.closed).toBeNull();
+      expect(host.subscriptions()).toBe(1);
+    },
+  );
 
   // Steady state only: `act()` flushes render and effects together, so this
   // cannot observe the commit-to-effect window (the test below does that).
@@ -1628,6 +1837,55 @@ describe("HostStreamProvider", () => {
     } finally {
       subscribeSpy.mockRestore();
       notifySpy.mockRestore();
+    }
+  });
+
+  it("sweeps a burst from its stream and another stream of the host once, once more at the window's end, and never again", async () => {
+    const subscribeSpy = vi.spyOn(
+      WsStreamClient.prototype,
+      "subscribeAvailabilityRecovered",
+    );
+    let stopListening: (() => void) | null = null;
+    try {
+      const { client } = mountLocalHost();
+      renderHook(() => useWsStreamClient(), { wrapper });
+      const sweeps: string[] = [];
+      stopListening = client.onChange((event) => {
+        if (event.reason === "availability-recovered") {
+          sweeps.push(event.currentHostId ?? "");
+        }
+      });
+      const reportFromStream = (): void => {
+        for (const [listener] of subscribeSpy.mock.calls) {
+          listener("reconnect");
+        }
+      };
+      const hostId = mockLocalHostEntry.hostId;
+      vi.useFakeTimers();
+
+      // Another stream of the same host, through the one HostClient, opens
+      // the window. This stream then reports twice inside it: a timer of its
+      // own would deliver the second report at 10.5s, after the trailing
+      // sweep, and owe a further sweep at 20s.
+      client.notifyHostAvailabilityRecovered(hostId, "reconnect");
+      await vi.advanceTimersByTimeAsync(500);
+      reportFromStream();
+      await vi.advanceTimersByTimeAsync(500);
+      reportFromStream();
+      expect(sweeps).toEqual([hostId]);
+
+      await vi.advanceTimersByTimeAsync(9_000);
+      expect(sweeps).toEqual([hostId, hostId]);
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(sweeps).toEqual([hostId, hostId]);
+
+      reportFromStream();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(sweeps).toEqual([hostId, hostId, hostId]);
+    } finally {
+      vi.useRealTimers();
+      stopListening?.();
+      subscribeSpy.mockRestore();
     }
   });
 

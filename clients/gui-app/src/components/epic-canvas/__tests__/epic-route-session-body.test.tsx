@@ -16,12 +16,23 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, render, screen } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
+import {
+  EpicSurfaceActiveContext,
+  EpicSurfaceAddressContext,
+} from "@/components/epic-tabs/epic-surface-route-context";
+import type { EpicFocusSearch } from "@/routes/epic-route-search";
 import { EpicRouteSessionBody } from "@/components/epic-canvas/epic-route-session-body";
 
 const useInitialChatHandoffMock = vi.hoisted(() => vi.fn());
 const useEpicRouteSynchronizationMock = vi.hoisted(() => vi.fn());
 const useEpicSyncChatRecordsMock = vi.hoisted(() => vi.fn());
 const useTaskSurfaceLookupsMock = vi.hoisted(() => vi.fn());
+const parkingHarness = vi.hoisted(() => ({ parked: false }));
+
+vi.mock("@/lib/epics/epic-parking", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/epics/epic-parking")>()),
+  useEpicParked: () => parkingHarness.parked,
+}));
 
 vi.mock("@/components/epic-canvas/hooks/use-initial-chat-handoff", () => ({
   useInitialChatHandoff: useInitialChatHandoffMock,
@@ -52,14 +63,9 @@ vi.mock("@/providers/epic-session-gate", () => ({
 }));
 
 vi.mock("@/components/epic-canvas/epic-shell", () => ({
-  EpicShell: (props: {
-    readonly active: boolean;
-    readonly epicId: string;
-    readonly tabId: string;
-  }) => (
+  EpicShell: (props: { readonly epicId: string; readonly tabId: string }) => (
     <div
       data-testid="epic-shell"
-      data-active={props.active ? "true" : "false"}
       data-epic-id={props.epicId}
       data-tab-id={props.tabId}
     />
@@ -72,13 +78,14 @@ vi.mock("@/components/epic-canvas/dialogs/epic-migration-modal", () => ({
   ),
 }));
 
+vi.mock("@/components/task-move/task-move-moving", () => ({
+  TaskMoveLayer: () => <div data-testid="task-move-layer-host" />,
+}));
+
 // The tab-level owners of a staged sandbox's send: placement only.
 vi.mock("@/components/epic-canvas/sidebar/new-conversation-modal", () => ({
-  NewConversationModalHost: (props: { readonly active: boolean }) => (
-    <div
-      data-testid="new-conversation-modal-host"
-      data-active={props.active ? "true" : "false"}
-    />
+  NewConversationModalHost: () => (
+    <div data-testid="new-conversation-modal-host" />
   ),
 }));
 vi.mock("@/components/epic-canvas/sidebar/new-terminal-staged-handoff", () => ({
@@ -91,18 +98,18 @@ vi.mock("@/components/epic-canvas/epic-plain-terminal-create-owner", () => ({
   EpicPlainTerminalCreateOwner: () => null,
 }));
 
-const BODY_PROPS = {
-  epicId: "epic-a",
-  tabId: "tab-a",
+const BODY_PROPS = { epicId: "epic-a", tabId: "tab-a" };
+const ADDRESS: EpicFocusSearch = {
   focusedAt: 123,
   focusArtifactId: "artifact-a",
   focusAgentPublicId: undefined,
   focusThreadId: "thread-a",
+  migrationSource: undefined,
   focusPaneId: "pane-a",
   focusTileInstanceId: "tile-a",
 };
 
-function renderBody(props: Parameters<typeof EpicRouteSessionBody>[0]): void {
+function renderBody(active: boolean): void {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
@@ -112,12 +119,20 @@ function renderBody(props: Parameters<typeof EpicRouteSessionBody>[0]): void {
       { client: queryClient },
       wrapperProps.children,
     );
-  render(<EpicRouteSessionBody {...props} />, { wrapper: Wrapper });
+  render(
+    <EpicSurfaceAddressContext value={ADDRESS}>
+      <EpicSurfaceActiveContext value={active}>
+        <EpicRouteSessionBody {...BODY_PROPS} />
+      </EpicSurfaceActiveContext>
+    </EpicSurfaceAddressContext>,
+    { wrapper: Wrapper },
+  );
 }
 
 describe("<EpicRouteSessionBody />", () => {
   afterEach(() => {
     cleanup();
+    parkingHarness.parked = false;
     useInitialChatHandoffMock.mockReset();
     useEpicRouteSynchronizationMock.mockReset();
     useEpicSyncChatRecordsMock.mockReset();
@@ -126,9 +141,10 @@ describe("<EpicRouteSessionBody />", () => {
   });
 
   it("keeps visual state mounted but suppresses route-global effects when inactive", () => {
-    renderBody({ ...BODY_PROPS, active: false });
+    renderBody(false);
 
-    expect(screen.getByTestId("epic-shell").dataset.active).toBe("false");
+    expect(screen.getByTestId("epic-shell").dataset.tabId).toBe("tab-a");
+    expect(screen.queryByTestId("task-move-layer-host")).toBeNull();
     expect(useInitialChatHandoffMock).toHaveBeenCalledWith("epic-a", "tab-a");
     expect(useEpicRouteSynchronizationMock).not.toHaveBeenCalled();
     // Session-scoped, NOT route-active-scoped: the chat record channel backs
@@ -138,24 +154,35 @@ describe("<EpicRouteSessionBody />", () => {
     // Beside the list: the tab's tiles are read whatever the active pane.
     expect(useTaskSurfaceLookupsMock).toHaveBeenCalledWith("tab-a");
     expect(screen.queryByTestId("epic-migration-modal")).toBeNull();
-    // A staged sandbox's send started in this tab finishes in the background;
-    // the modal is shown only for the active pane.
-    expect(
-      screen.getByTestId("new-conversation-modal-host").dataset.active,
-    ).toBe("false");
+    // A staged sandbox's send started in this tab finishes in the background.
+    expect(screen.getByTestId("new-conversation-modal-host")).toBeDefined();
     expect(screen.getByTestId("new-terminal-staged-handoff")).toBeDefined();
   });
 
   it("runs route synchronization and migration modal only for the active pane", () => {
-    renderBody({ ...BODY_PROPS, active: true });
+    renderBody(true);
 
-    expect(screen.getByTestId("epic-shell").dataset.active).toBe("true");
+    expect(screen.getByTestId("task-move-layer-host")).toBeDefined();
     expect(useEpicRouteSynchronizationMock).toHaveBeenCalledWith({
       ...BODY_PROPS,
+      focusedAt: ADDRESS.focusedAt,
+      focusArtifactId: ADDRESS.focusArtifactId,
+      focusAgentPublicId: ADDRESS.focusAgentPublicId,
+      focusThreadId: ADDRESS.focusThreadId,
+      focusPaneId: ADDRESS.focusPaneId,
+      focusTileInstanceId: ADDRESS.focusTileInstanceId,
       poolChats: null,
     });
     expect(screen.getByTestId("epic-migration-modal").dataset.tabId).toBe(
       "tab-a",
     );
+  });
+
+  it("stops record polling when an inactive task parks while keeping TaskMoveLayer out", () => {
+    parkingHarness.parked = true;
+    renderBody(false);
+
+    expect(screen.queryByTestId("task-move-layer-host")).toBeNull();
+    expect(useEpicSyncChatRecordsMock).not.toHaveBeenCalled();
   });
 });

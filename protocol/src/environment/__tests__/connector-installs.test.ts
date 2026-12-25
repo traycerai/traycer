@@ -4,9 +4,25 @@ import {
   connectorInstallListResponseReaderSchema,
   connectorInstallProvidersResponseSchema,
   connectorInstallProvidersResponseReaderSchema,
+  connectorInstallStatusSchema,
   connectorInstallSummarySchema,
+  connectorServiceConnection,
+  environmentConnectorSummarySchema,
   environmentConnectorsResponseSchema,
   environmentConnectorsResponseReaderSchema,
+  githubAccountActions,
+  githubAccountRefusalLine,
+  githubAccountStart,
+  githubConnectorInstallStartBodySchema,
+  githubConnectorInstallStartResponseSchema,
+  githubPersonLinkResponseReaderSchema,
+  githubPersonLinkStartBodySchema,
+  githubPersonUnlinkBodySchema,
+  githubPersonUnlinkResponseReaderSchema,
+  githubUnlinkCost,
+  GITHUB_UNLINK_COST,
+  githubStandsConnected,
+  type GithubConnectorAccount,
 } from "@traycer/protocol/environment/connector-installs";
 
 const MCP_SERVER_ID = "550e8400-e29b-41d4-a716-446655440000";
@@ -14,6 +30,9 @@ const OTHER_SERVER_ID = "f47ac10b-58cc-4372-a567-0e02b2c3d479";
 const INSTALL_KEY = "7c9e6679-7425-40de-944b-e07fc1f90ae7";
 const OTHER_INSTALL_KEY = "6ba7b810-9dad-41d1-80b4-00c04fd430c8";
 const OWNERSHIP_GENERATION = "9b2f5c1e-3a4d-4e6f-8a7b-1c2d3e4f5a6b";
+const GITHUB_LINK_ID = "3d9f1d7e-2bd3-4fe0-a2bb-baa594c0f4b3";
+const PRESS_ID = "b7ef6b57-a84b-4c89-9b97-05a08e01b01a";
+const SELECTION_VERSION = "a".repeat(64);
 
 const install = {
   id: "github:installation:opaque-7f4c",
@@ -49,6 +68,59 @@ const slackConnector = {
   events: { status: "connected", installs: [slackInstall] },
   actionSnapshot: { tools: toolsSnapshot, install: installSnapshot },
 } as const;
+
+const githubAccount = {
+  linkId: GITHUB_LINK_ID,
+  installKey: `github:${"b".repeat(64)}`,
+  accountLogin: "traycerai",
+  accountType: "Organization",
+  status: "connected",
+  statusReason: null,
+  repositorySelection: "selected",
+  repositoryCount: 3,
+  manageUrl:
+    "https://github.com/organizations/traycerai/settings/installations/1",
+  toolsServerId: null,
+  ownershipGeneration: OWNERSHIP_GENERATION,
+  revision: 4,
+} as const;
+
+const awaitingGithubAccount = {
+  ...githubAccount,
+  linkId: "6f9c3152-a81c-48fb-96b0-d99b5229e064",
+  installKey: null,
+  accountLogin: null,
+  accountType: null,
+  status: "awaiting_approval",
+  statusReason: "approval pending",
+  repositorySelection: null,
+  repositoryCount: null,
+  manageUrl: null,
+  toolsServerId: null,
+} as const;
+
+const disconnectedGithubAccount = {
+  ...githubAccount,
+  linkId: "57810fa0-28d5-44fa-9e30-5d2a562678d2",
+  status: "disconnected",
+} as const;
+
+function githubSummary(
+  accounts: readonly GithubConnectorAccount[],
+  status: "connected" | "awaiting_approval" | "disconnected",
+) {
+  return {
+    catalogueId: "github",
+    tools: null,
+    events: { kind: "github_accounts", status, installs: [] },
+    actionSnapshot: noSnapshot,
+    github: {
+      selectionVersion: SELECTION_VERSION,
+      personLinked: true,
+      accounts,
+    },
+  };
+}
 
 describe("credential-free connector install list", () => {
   it("accepts opaque install ids and each public status with nullable bot address", () => {
@@ -537,5 +609,712 @@ describe("credential-free combined environment connector response", () => {
         connectors: [connector],
       }).success,
     ).toBe(false);
+  });
+});
+
+describe("the Teams row's add-to-team link", () => {
+  const row = {
+    catalogueId: "teams",
+    tools: null,
+    events: {
+      status: "awaiting_approval",
+      installs: [
+        {
+          ...install,
+          id: INSTALL_KEY,
+          provider: "teams",
+          botAddress: null,
+          status: "awaiting_approval",
+        },
+      ],
+    },
+    actionSnapshot: { tools: null, install: installSnapshot },
+  } as const;
+  const link =
+    "https://teams.microsoft.com/l/app/7c9e6679?tenantId=vendor-account-1";
+  const elsewhere = "https://teams.microsoft.com.example.test/l/app/7c9e6679";
+
+  it("is accepted by the strict schema on Teams' own host and refused on another", () => {
+    const response = { connectors: [{ ...row, teamsAddUrl: link }] };
+    expect(environmentConnectorsResponseSchema.parse(response)).toEqual(
+      response,
+    );
+    expect(
+      environmentConnectorsResponseSchema.safeParse({
+        connectors: [{ ...row, teamsAddUrl: elsewhere }],
+      }).success,
+    ).toBe(false);
+  });
+
+  it("is kept by the reader when good", () => {
+    const response = { connectors: [{ ...row, teamsAddUrl: link }] };
+    expect(environmentConnectorsResponseReaderSchema.parse(response)).toEqual(
+      response,
+    );
+  });
+
+  it.each([
+    { label: "on another host", teamsAddUrl: elsewhere },
+    { label: "not a string", teamsAddUrl: 7 },
+  ])(
+    "is dropped by the reader when $label, keeping the row",
+    ({ teamsAddUrl }) => {
+      expect(
+        environmentConnectorsResponseReaderSchema.parse({
+          connectors: [{ ...row, teamsAddUrl }],
+        }),
+      ).toEqual({ connectors: [row] });
+    },
+  );
+});
+
+describe("GitHub account connector summaries", () => {
+  it("aggregates every account status, giving connected precedence over approval", () => {
+    const cases = [
+      {
+        accounts: [
+          githubAccount,
+          awaitingGithubAccount,
+          disconnectedGithubAccount,
+        ],
+        status: "connected",
+      },
+      {
+        accounts: [awaitingGithubAccount, disconnectedGithubAccount],
+        status: "awaiting_approval",
+      },
+      { accounts: [disconnectedGithubAccount], status: "disconnected" },
+      { accounts: [], status: "disconnected" },
+    ] as const;
+
+    for (const { accounts, status } of cases) {
+      const connector = githubSummary(accounts, status);
+      expect(environmentConnectorSummarySchema.parse(connector)).toEqual(
+        connector,
+      );
+    }
+    for (const { accounts, status } of cases) {
+      const wrongStatus = status === "connected" ? "disconnected" : "connected";
+      expect(
+        environmentConnectorSummarySchema.safeParse(
+          githubSummary(accounts, wrongStatus),
+        ).success,
+      ).toBe(false);
+    }
+  });
+
+  it("keeps a statusReason this reader does not know, since the wire reason is an open string", () => {
+    const future = { ...githubAccount, statusReason: "github_new_reason" };
+    const summary = githubSummary([future], "connected");
+
+    expect(
+      environmentConnectorsResponseReaderSchema.parse({
+        connectors: [summary],
+      }),
+    ).toEqual({ connectors: [summary] });
+  });
+
+  it("keeps an optional viewerCanFinish boolean for producers and readers", () => {
+    for (const viewerCanFinish of [true, false]) {
+      const account = { ...awaitingGithubAccount, viewerCanFinish };
+      const summary = githubSummary([account], "awaiting_approval");
+
+      expect(environmentConnectorSummarySchema.parse(summary)).toEqual(summary);
+      expect(
+        environmentConnectorsResponseReaderSchema.parse({
+          connectors: [
+            {
+              ...summary,
+              github: {
+                ...summary.github,
+                accounts: [{ ...account, futureAccountFact: true }],
+              },
+            },
+          ],
+        }),
+      ).toEqual({ connectors: [summary] });
+    }
+    const absent = githubSummary([awaitingGithubAccount], "awaiting_approval");
+    expect(environmentConnectorSummarySchema.parse(absent)).toEqual(absent);
+    expect(
+      environmentConnectorSummarySchema.safeParse({
+        ...absent,
+        github: {
+          ...absent.github,
+          accounts: [{ ...awaitingGithubAccount, viewerCanFinish: "no" }],
+        },
+      }).success,
+    ).toBe(false);
+  });
+
+  it("keeps an optional viewerLogin beside personLinked for producers and readers", () => {
+    const summary = githubSummary([githubAccount], "connected");
+    const named = {
+      ...summary,
+      github: { ...summary.github, viewerLogin: "octo-9" },
+    };
+
+    expect(environmentConnectorSummarySchema.parse(named)).toEqual(named);
+    expect(
+      environmentConnectorsResponseReaderSchema.parse({
+        connectors: [
+          {
+            ...named,
+            github: { ...named.github, futureGithubFact: true },
+          },
+        ],
+      }),
+    ).toEqual({ connectors: [named] });
+    expect(environmentConnectorSummarySchema.parse(summary)).toEqual(summary);
+    expect(
+      environmentConnectorSummarySchema.safeParse({
+        ...summary,
+        github: { ...summary.github, viewerLogin: 9 },
+      }).success,
+    ).toBe(false);
+  });
+
+  it("strips additive account-list fields for readers while strict serializers reject them", () => {
+    const summary = githubSummary([githubAccount], "connected");
+    const additive = {
+      ...summary,
+      futureConnectorFact: true,
+      events: { ...summary.events, futureEventsFact: true },
+      github: {
+        ...summary.github,
+        futureGithubFact: true,
+        accounts: [{ ...githubAccount, futureAccountFact: true }],
+      },
+    };
+
+    expect(
+      environmentConnectorsResponseReaderSchema.parse({
+        connectors: [additive],
+        futurePage: true,
+      }),
+    ).toEqual({ connectors: [summary] });
+    expect(
+      environmentConnectorsResponseSchema.safeParse({ connectors: [additive] })
+        .success,
+    ).toBe(false);
+  });
+
+  it("rejects malformed and crossed account-list shapes", () => {
+    const summary = githubSummary([githubAccount], "connected");
+    const malformed = [
+      {
+        ...summary,
+        github: {
+          ...summary.github,
+          accounts: [
+            {
+              ...githubAccount,
+              manageUrl: "https://github.com.attacker.test/path",
+            },
+          ],
+        },
+      },
+      {
+        ...summary,
+        github: {
+          ...summary.github,
+          accounts: [{ ...githubAccount, repositoryCount: -1 }],
+        },
+      },
+      { ...summary, tools: { status: "connected", serverId: MCP_SERVER_ID } },
+      {
+        ...summary,
+        events: {
+          kind: "github_accounts",
+          status: "connected",
+          installs: [install],
+        },
+      },
+      { ...summary, actionSnapshot: { tools: toolsSnapshot, install: null } },
+      { ...summary, catalogueId: "slack" },
+    ];
+    for (const connector of malformed) {
+      expect(
+        environmentConnectorSummarySchema.safeParse(connector).success,
+      ).toBe(false);
+    }
+  });
+});
+
+describe("GitHub dashboard start and unlink contracts", () => {
+  const snapshot = { tools: null, install: null };
+  const dashboardInstall = {
+    origin: "dashboard",
+    selectionVersion: SELECTION_VERSION,
+    actionSnapshot: snapshot,
+  };
+  const dashboardPersonLink = {
+    origin: "dashboard",
+    selectionVersion: SELECTION_VERSION,
+  };
+
+  it("accepts only the dashboard's strict install and person-link start bodies", () => {
+    expect(
+      githubConnectorInstallStartBodySchema.parse(dashboardInstall),
+    ).toEqual(dashboardInstall);
+    expect(githubPersonLinkStartBodySchema.parse(dashboardPersonLink)).toEqual(
+      dashboardPersonLink,
+    );
+    for (const refused of [
+      { ...dashboardInstall, origin: "app", pressId: PRESS_ID },
+      { ...dashboardInstall, origin: "app" },
+      { ...dashboardInstall, pressId: PRESS_ID },
+      { ...dashboardInstall, futureStartFact: true },
+    ]) {
+      expect(
+        githubConnectorInstallStartBodySchema.safeParse(refused).success,
+      ).toBe(false);
+    }
+    for (const refused of [
+      { ...dashboardPersonLink, origin: "app", pressId: PRESS_ID },
+      { ...dashboardPersonLink, origin: "app" },
+      { ...dashboardPersonLink, pressId: PRESS_ID },
+      { ...dashboardPersonLink, futureStartFact: true },
+    ]) {
+      expect(githubPersonLinkStartBodySchema.safeParse(refused).success).toBe(
+        false,
+      );
+    }
+  });
+
+  it("returns exactly a GitHub-origin url from the dashboard start", () => {
+    const url = "https://github.com/apps/traycer/installations/new";
+    expect(githubConnectorInstallStartResponseSchema.parse({ url })).toEqual({
+      url,
+    });
+    for (const refused of [
+      { url, pressId: PRESS_ID },
+      { url, pressId: PRESS_ID, expiresAtMs: 1_800_000_000_000 },
+      { url: "https://github.com.attacker.test/install" },
+      { url: "https://gitlab.com/apps/traycer/installations/new" },
+    ]) {
+      expect(
+        githubConnectorInstallStartResponseSchema.safeParse(refused).success,
+      ).toBe(false);
+    }
+  });
+
+  it("keeps person unlink strict and projects additive response fields", () => {
+    expect(
+      githubPersonUnlinkBodySchema.parse({
+        selectionVersion: SELECTION_VERSION,
+      }),
+    ).toEqual({ selectionVersion: SELECTION_VERSION });
+    expect(
+      githubPersonUnlinkBodySchema.safeParse({
+        selectionVersion: SELECTION_VERSION,
+        futureUnlinkFact: true,
+      }).success,
+    ).toBe(false);
+    expect(
+      githubPersonUnlinkResponseReaderSchema.parse({
+        status: "unlinked",
+        futureResultFact: true,
+      }),
+    ).toEqual({ status: "unlinked" });
+  });
+});
+
+describe("the actions a GitHub account offers", () => {
+  it.each([
+    {
+      status: "connected",
+      statusReason: null,
+      actions: { connect: false, cancel: false, disconnect: true },
+    },
+    {
+      status: "awaiting_approval",
+      statusReason: "github_install_requested",
+      actions: { connect: false, cancel: true, disconnect: false },
+    },
+    {
+      status: "awaiting_approval",
+      statusReason: "github_install_approved",
+      actions: { connect: true, cancel: true, disconnect: false },
+    },
+    {
+      status: "disconnected",
+      statusReason: "github_installation_suspended",
+      actions: { connect: false, cancel: false, disconnect: true },
+    },
+    {
+      status: "disconnected",
+      statusReason: "github_unavailable",
+      actions: { connect: false, cancel: false, disconnect: true },
+    },
+    {
+      status: "disconnected",
+      statusReason: "github_reproving",
+      actions: { connect: true, cancel: false, disconnect: true },
+    },
+    // An unknown reason, and a known reason on the wrong status, offer nothing.
+    {
+      status: "connected",
+      statusReason: "github_new_reason",
+      actions: { connect: false, cancel: false, disconnect: false },
+    },
+    {
+      status: "awaiting_approval",
+      statusReason: "github_reproving",
+      actions: { connect: false, cancel: false, disconnect: false },
+    },
+    {
+      status: "awaiting_approval",
+      statusReason: null,
+      actions: { connect: false, cancel: false, disconnect: false },
+    },
+    {
+      status: "disconnected",
+      statusReason: null,
+      actions: { connect: false, cancel: false, disconnect: false },
+    },
+  ] as const)(
+    "offers $actions for $status with $statusReason",
+    ({ status, statusReason, actions }) => {
+      expect(githubAccountActions(status, statusReason)).toEqual(actions);
+    },
+  );
+});
+
+describe("how much of a service is connected", () => {
+  const toolsStatuses = environmentConnectorSummarySchema.options[0].shape.tools
+    .unwrap()
+    .options.map((option) => option.shape.status.value);
+  const table = [
+    { tools: null, events: "connected", expected: "connected" },
+    { tools: null, events: "awaiting_approval", expected: "partly_connected" },
+    { tools: null, events: "disconnected", expected: "not_connected" },
+    { tools: "connected", events: null, expected: "connected" },
+    { tools: "connected", events: "connected", expected: "connected" },
+    {
+      tools: "connected",
+      events: "awaiting_approval",
+      expected: "partly_connected",
+    },
+    {
+      tools: "connected",
+      events: "disconnected",
+      expected: "partly_connected",
+    },
+    { tools: "disconnected", events: null, expected: "not_connected" },
+    {
+      tools: "disconnected",
+      events: "connected",
+      expected: "partly_connected",
+    },
+    {
+      tools: "disconnected",
+      events: "awaiting_approval",
+      expected: "partly_connected",
+    },
+    {
+      tools: "disconnected",
+      events: "disconnected",
+      expected: "not_connected",
+    },
+  ] as const;
+
+  it("decides every pair of part statuses the schema allows", () => {
+    // A part that is not offered is null; a service offers at least one.
+    const pairs = [null, ...toolsStatuses].flatMap((tools) =>
+      [null, ...connectorInstallStatusSchema.options].flatMap((events) =>
+        tools === null && events === null ? [] : [`${tools}/${events}`],
+      ),
+    );
+    expect(table.map((row) => `${row.tools}/${row.events}`).sort()).toEqual(
+      pairs.sort(),
+    );
+  });
+
+  it.each(table)(
+    "reads tools $tools with events $events as $expected",
+    ({ tools, events, expected }) => {
+      const summary = environmentConnectorSummarySchema.parse({
+        catalogueId: "slack",
+        tools:
+          tools === null ? null : { status: tools, serverId: MCP_SERVER_ID },
+        events:
+          events === null
+            ? null
+            : {
+                status: events,
+                installs: [{ ...slackInstall, status: events }],
+              },
+        actionSnapshot: {
+          tools: toolsSnapshot,
+          install: events === null ? null : installSnapshot,
+        },
+      });
+      expect(connectorServiceConnection(summary)).toBe(expected);
+    },
+  );
+});
+
+describe("what the GitHub Unlink question says it ends", () => {
+  it.each([
+    [["Personal"], 1, "Bots and sandboxes in Personal lose access through it."],
+    [
+      ["Personal", "return-proof-1220"],
+      2,
+      "Bots and sandboxes in Personal and return-proof-1220 lose access through it.",
+    ],
+    [
+      ["Personal", "return-proof-1220", "acme"],
+      3,
+      "Bots and sandboxes in Personal, return-proof-1220 and acme lose access through it.",
+    ],
+    [
+      ["Personal", "return-proof-1220"],
+      5,
+      "Bots and sandboxes in Personal, return-proof-1220 and 3 more environments lose access through it.",
+    ],
+    [
+      ["Personal"],
+      2,
+      "Bots and sandboxes in Personal and 1 more environment lose access through it.",
+    ],
+    [[], 2, "Bots and sandboxes in 2 environments lose access through it."],
+    [[], 1, "Bots and sandboxes in 1 environment lose access through it."],
+  ])("words %j of %i", (names, count, sentence) => {
+    expect(githubUnlinkCost({ names, count })).toBe(sentence);
+  });
+
+  it("stays general without the field or without any environment", () => {
+    expect(githubUnlinkCost(undefined)).toBe(GITHUB_UNLINK_COST);
+    expect(githubUnlinkCost({ names: [], count: 0 })).toBe(GITHUB_UNLINK_COST);
+  });
+
+  const link = { login: "octo", version: SELECTION_VERSION };
+
+  it("keeps the environments when reading", () => {
+    const answer = {
+      link: { ...link, environments: { names: ["Personal"], count: 1 } },
+    };
+
+    expect(githubPersonLinkResponseReaderSchema.parse(answer)).toEqual(answer);
+  });
+
+  it.each([
+    ["no field", {}],
+    ["a number for the field", { environments: 2 }],
+    ["names that are no list", { environments: { names: "a", count: 1 } }],
+    ["a negative count", { environments: { names: [], count: -1 } }],
+  ])("reads an answer with %s as naming nothing", (_name, extra) => {
+    const read = githubPersonLinkResponseReaderSchema.parse({
+      link: { ...link, ...extra },
+    });
+
+    expect(read).toEqual({ link });
+  });
+});
+
+describe("the button on a GitHub account's own line", () => {
+  const page = "https://github.com/settings/installations/41";
+  const line = {
+    linkId: GITHUB_LINK_ID,
+    viewerCanFinish: undefined,
+    manageUrl: page,
+  };
+  const start = { kind: "start", linkId: GITHUB_LINK_ID } as const;
+  const open = { kind: "open", url: page } as const;
+  const reasons = [
+    null,
+    "github_install_requested",
+    "github_install_approved",
+    "github_installation_suspended",
+    "github_unavailable",
+    "github_reproving",
+    "github_new_reason",
+  ] as const;
+
+  it.each([
+    ["connected", [null, null, null, null, null, null, null]],
+    ["awaiting_approval", [null, null, start, null, null, null, null]],
+    ["disconnected", [null, null, null, open, null, start, null]],
+  ] as const)("answers every reason of a %s account", (status, answers) => {
+    expect(
+      reasons.map((statusReason) =>
+        githubAccountStart({ ...line, status, statusReason }),
+      ),
+    ).toEqual(answers);
+  });
+
+  it("starts nothing for a viewer who can't finish", () => {
+    for (const [status, statusReason] of [
+      ["awaiting_approval", "github_install_approved"],
+      ["disconnected", "github_reproving"],
+    ] as const) {
+      expect(
+        githubAccountStart({
+          ...line,
+          status,
+          statusReason,
+          viewerCanFinish: false,
+        }),
+      ).toBeNull();
+      expect(
+        githubAccountStart({
+          ...line,
+          status,
+          statusReason,
+          viewerCanFinish: true,
+        }),
+      ).toEqual(start);
+    }
+  });
+
+  it("has no button for a suspended account without a page", () => {
+    expect(
+      githubAccountStart({
+        ...line,
+        status: "disconnected",
+        statusReason: "github_installation_suspended",
+        manageUrl: null,
+      }),
+    ).toBeNull();
+  });
+
+  it.each([
+    ["a connected account", "connected", null, true],
+    [
+      "a suspended account",
+      "disconnected",
+      "github_installation_suspended",
+      true,
+    ],
+    ["an unavailable account", "disconnected", "github_unavailable", true],
+    ["a reproving account", "disconnected", "github_reproving", true],
+    ["a request", "awaiting_approval", "github_install_requested", false],
+    [
+      "an approved request",
+      "awaiting_approval",
+      "github_install_approved",
+      false,
+    ],
+  ] as const)(
+    "says whether GitHub stands connected by %s",
+    (_name, status, statusReason, stands) => {
+      expect(githubStandsConnected([{ status, statusReason }])).toBe(stands);
+    },
+  );
+
+  it("holds GitHub connected by any one account and by no account at all", () => {
+    expect(
+      githubStandsConnected([
+        {
+          status: "awaiting_approval",
+          statusReason: "github_install_requested",
+        },
+        { status: "connected", statusReason: null },
+      ]),
+    ).toBe(true);
+    expect(githubStandsConnected([])).toBe(false);
+  });
+});
+
+describe("why a press on a GitHub account's own line connected nothing", () => {
+  const names = {
+    linkedLogin: "main-user",
+    signedInLogin: "other-user",
+    accountLogin: "acme",
+  };
+  const accountOnly = {
+    linkedLogin: undefined,
+    signedInLogin: undefined,
+    accountLogin: "acme",
+  };
+
+  it.each([
+    [
+      "github_linked_not_owner",
+      "Your linked GitHub account, @main-user, doesn't own acme. An owner can reconnect it, or you can change your linked account in Account settings.",
+      "Your linked GitHub account doesn't own acme. An owner can reconnect it, or you can change your linked account in Account settings.",
+    ],
+    [
+      "github_linked_other_account",
+      "Your linked GitHub account, @main-user, isn't @acme. @acme can reconnect it, or you can change your linked account in Account settings.",
+      "Your linked GitHub account isn't @acme. @acme can reconnect it, or you can change your linked account in Account settings.",
+    ],
+    [
+      "github_linked_no_access",
+      "Your linked GitHub account, @main-user, has no access to acme. Get access on GitHub, or change your linked account in Account settings.",
+      "Your linked GitHub account has no access to acme. Get access on GitHub, or change your linked account in Account settings.",
+    ],
+    [
+      "github_no_access",
+      "@other-user has no access to acme. Get access on GitHub, then press Reconnect again.",
+      "This GitHub account has no access to acme. Get access on GitHub, then press Reconnect again.",
+    ],
+  ])("words %s with and without the names", (code, named, unnamedPerson) => {
+    expect(githubAccountRefusalLine(code, names)).toBe(named);
+    expect(githubAccountRefusalLine(code, accountOnly)).toBe(unnamedPerson);
+    expect(
+      githubAccountRefusalLine(code, { ...names, accountLogin: undefined }),
+    ).toBeNull();
+  });
+
+  it("has no line for another refusal", () => {
+    expect(
+      githubAccountRefusalLine("github_identity_mismatch", names),
+    ).toBeNull();
+    expect(githubAccountRefusalLine("github_owner_required", names)).toBeNull();
+  });
+});
+
+describe("naming the account to connect", () => {
+  const startBody = {
+    origin: "dashboard",
+    selectionVersion: SELECTION_VERSION,
+    actionSnapshot: { tools: null, install: null },
+  };
+
+  it("takes an optional link id on an install start only", () => {
+    const named = { ...startBody, linkId: GITHUB_LINK_ID };
+    expect(githubConnectorInstallStartBodySchema.parse(named)).toEqual(named);
+    expect(
+      githubConnectorInstallStartBodySchema.safeParse({
+        ...startBody,
+        linkId: "not-a-link",
+      }).success,
+    ).toBe(false);
+    expect(
+      githubPersonLinkStartBodySchema.safeParse({
+        origin: "dashboard",
+        selectionVersion: SELECTION_VERSION,
+        linkId: GITHUB_LINK_ID,
+      }).success,
+    ).toBe(false);
+  });
+
+  it("reads an unknown connectsAccount as absent", () => {
+    const summary = githubSummary([githubAccount], "connected");
+    const connects = {
+      ...summary,
+      github: { ...summary.github, connectsAccount: true },
+    };
+    const unknown = {
+      ...summary,
+      github: { ...summary.github, connectsAccount: "later" },
+    };
+
+    expect(environmentConnectorSummarySchema.parse(connects)).toEqual(connects);
+    expect(environmentConnectorSummarySchema.safeParse(unknown).success).toBe(
+      false,
+    );
+    expect(
+      environmentConnectorsResponseReaderSchema.parse({
+        connectors: [connects],
+      }),
+    ).toEqual({ connectors: [connects] });
+    const [read] = environmentConnectorsResponseReaderSchema.parse({
+      connectors: [unknown],
+    }).connectors;
+    expect(read).toHaveProperty("github.accounts", [githubAccount]);
+    expect(read).toEqual(summary);
   });
 });

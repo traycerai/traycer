@@ -56,7 +56,7 @@ beforeEach(() => {
   signInLookupViewer(LOOKUP_VIEWER);
   session = openLookupSession();
   session.store.setState({ chatRecordListAuthoritative: true });
-  host = createLookupHost(13, LOOKUP_VIEWER);
+  host = createLookupHost(17, LOOKUP_VIEWER);
   detach = attachChatLookupTransport(session.store, host.transport);
   __getOpenEpicRegistryForTests().acquire(TASK, () => session);
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);

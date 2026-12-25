@@ -1,5 +1,5 @@
 import { useState } from "react";
-import type { ChatRecordSummaryV112 } from "@traycer/protocol/host/epic/chat-records";
+import type { ChatRecordSummaryV116 } from "@traycer/protocol/host/epic/chat-records";
 
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import {
@@ -162,6 +162,7 @@ export function useChatTitleMentionSearch(input: {
       : chatSuggestionEntries(
           chatTitleMentionHits({
             held,
+            text: input.query,
             rows,
             list: plan.list,
             viewerUserId,
@@ -189,7 +190,7 @@ function servedSearch(
   search: ChatTitleSearch,
   plan: ChatMentionSearchPlan,
   hits: (
-    rows: ReadonlyArray<ChatRecordSummaryV112>,
+    rows: ReadonlyArray<ChatRecordSummaryV116>,
   ) => ReadonlyArray<MentionMenuEntry>,
 ): ChatMentionSearch {
   switch (search.kind) {

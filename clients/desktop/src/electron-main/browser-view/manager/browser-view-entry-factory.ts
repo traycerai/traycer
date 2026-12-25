@@ -3,20 +3,27 @@ import type {
   Event,
   Input,
   InputEvent,
+  IpcMainEvent,
   MouseInputEvent,
   RenderProcessGoneDetails,
   Result,
 } from "electron";
+import { z } from "zod";
 import {
   browserZoomStepForKey,
   type BrowserViewStatus,
 } from "@traycer-clients/shared/platform/browser-view";
+import {
+  GUEST_FRAME_PRESS_CHANNEL,
+  type GuestFramePress,
+} from "../../../ipc-contracts/guest-frame-press-channel";
 import { log } from "../../app/logger";
 import { guestNavigationGuards } from "../browser-guest-navigation";
 import type { BrowserViewWebContents } from "../browser-view-port";
 import type { BrowserSessionProfile } from "../browser-session";
 import {
   type BrowserViewAgentFocus,
+  type BrowserViewFocusWindow,
   isButtonless,
   isFromDebugger,
   READY_TO_COMMIT_EVENT,
@@ -37,7 +44,10 @@ import {
 } from "./browser-view-entry-registry";
 import type { NativeCaptureNavigationEvent } from "../capture/native-capture-source";
 import type { BrowserViewFind } from "./browser-view-find";
+import type { BrowserViewGuestThrottling } from "./browser-view-guest-throttling";
+import type { MouseSender } from "./browser-view-mouse-aim";
 import type {
+  BrowserViewDesktopInput,
   BrowserViewGuestScrollPhase,
   BrowserViewTakeoverTrigger,
 } from "./browser-view-native-capture";
@@ -50,6 +60,15 @@ import {
 /** Chromium's `net::ERR_ABORTED`: the navigation was cancelled, not refused. */
 const ERR_ABORTED = -3;
 
+const guestFramePressSchema: z.ZodType<GuestFramePress> = z
+  .object({
+    button: z.enum(["left", "middle", "right"]),
+    pressedAt: z.number(),
+    x: z.number(),
+    y: z.number(),
+  })
+  .strict();
+
 /** Bounded, single-line copy for a load failure the tile shows the user. */
 function failedLoadReason(errorDescription: string): string {
   const description = errorDescription.trim();
@@ -59,6 +78,7 @@ function failedLoadReason(errorDescription: string): string {
 
 interface BrowserViewEntryFactoryOptions {
   readonly entries: BrowserViewEntryRegistry<BrowserViewEntry>;
+  readonly throttling: BrowserViewGuestThrottling;
   readonly annotations: BrowserViewAnnotationHost;
   readonly find: BrowserViewFind;
   readonly popups: BrowserViewPopups;
@@ -74,9 +94,10 @@ interface BrowserViewEntryFactoryOptions {
     reason: string | null,
   ) => void;
   readonly emitStatus: (entry: BrowserViewEntry) => void;
+  /** The page's zoom inside its window. */
+  readonly pageZoom: (entry: BrowserViewEntry) => number;
   readonly requestZoom: (entry: BrowserViewEntry, factor: number) => void;
   readonly refreshViewport: (entry: BrowserViewEntry) => void;
-  readonly holdViewportZoom: (entry: BrowserViewEntry) => void;
   readonly agentFocus: BrowserViewAgentFocus;
   readonly emitFocus: (entry: BrowserViewEntry) => void;
   readonly closeEntry: (entry: BrowserViewEntry) => void;
@@ -85,7 +106,7 @@ interface BrowserViewEntryFactoryOptions {
   /** The person pressed or typed in the guest. */
   readonly observeDesktopInput: (
     entry: BrowserViewEntry,
-    trigger: BrowserViewTakeoverTrigger,
+    trigger: BrowserViewDesktopInput,
   ) => void;
   /** The guest started to scroll, for the person or an injected command. */
   readonly observeGuestScroll: (
@@ -94,6 +115,32 @@ interface BrowserViewEntryFactoryOptions {
   ) => void;
   /** `isRemoteDebuggingOn` in `app/remote-debugging-port.ts`. */
   readonly isRemoteDebuggingOn: () => boolean;
+  /**
+   * A mouse event about to reach the guest, whoever sent it. Returns true for
+   * a release by the person's mouse whose press never came.
+   */
+  readonly observeGuestMouse: (
+    entry: BrowserViewEntry,
+    mouse: MouseInputEvent,
+    sender: MouseSender,
+  ) => boolean;
+  /**
+   * Asked first: who sent the event, or "taken" for a press or release that
+   * must not reach the guest. It was placed by another scale than the page
+   * has, and is sent again.
+   */
+  readonly takeGuestMouse: (
+    entry: BrowserViewEntry,
+    mouse: MouseInputEvent,
+    pressSender: MouseSender | null,
+  ) => MouseSender | "taken";
+  /** The guest's own page got a press that is an embedded page's. */
+  readonly takeMisroutedPress: (
+    entry: BrowserViewEntry,
+    press: GuestFramePress,
+  ) => void;
+  /** A page embedded in the guest's may be new. */
+  readonly findClosedFrames: (entry: BrowserViewEntry) => void;
   /** The guest's top frame changing documents, for its captures. */
   readonly observeNavigation: (
     entry: BrowserViewEntry,
@@ -110,6 +157,7 @@ interface BrowserViewEntryFactoryOptions {
  */
 export class BrowserViewEntryFactory {
   private readonly entries: BrowserViewEntryRegistry<BrowserViewEntry>;
+  private readonly throttling: BrowserViewGuestThrottling;
   private readonly annotations: BrowserViewAnnotationHost;
   private readonly find: BrowserViewFind;
   private readonly popups: BrowserViewPopups;
@@ -125,24 +173,39 @@ export class BrowserViewEntryFactory {
     reason: string | null,
   ) => void;
   private readonly emitStatus: (entry: BrowserViewEntry) => void;
+  private readonly pageZoom: (entry: BrowserViewEntry) => number;
   private readonly requestZoom: (
     entry: BrowserViewEntry,
     factor: number,
   ) => void;
   private readonly refreshViewport: (entry: BrowserViewEntry) => void;
-  private readonly holdViewportZoom: (entry: BrowserViewEntry) => void;
   private readonly agentFocus: BrowserViewAgentFocus;
   private readonly emitFocus: (entry: BrowserViewEntry) => void;
   private readonly closeEntry: (entry: BrowserViewEntry) => void;
   private readonly noteCrashedGuest: (entry: BrowserViewEntry) => void;
   private readonly observeDesktopInput: (
     entry: BrowserViewEntry,
-    trigger: BrowserViewTakeoverTrigger,
+    trigger: BrowserViewDesktopInput,
   ) => void;
   private readonly observeGuestScroll: (
     entry: BrowserViewEntry,
     phase: BrowserViewGuestScrollPhase,
   ) => void;
+  private readonly observeGuestMouse: (
+    entry: BrowserViewEntry,
+    mouse: MouseInputEvent,
+    sender: MouseSender,
+  ) => boolean;
+  private readonly takeGuestMouse: (
+    entry: BrowserViewEntry,
+    mouse: MouseInputEvent,
+    pressSender: MouseSender | null,
+  ) => MouseSender | "taken";
+  private readonly takeMisroutedPress: (
+    entry: BrowserViewEntry,
+    press: GuestFramePress,
+  ) => void;
+  private readonly findClosedFrames: (entry: BrowserViewEntry) => void;
   private readonly isRemoteDebuggingOn: () => boolean;
   private readonly observeNavigation: (
     entry: BrowserViewEntry,
@@ -152,6 +215,7 @@ export class BrowserViewEntryFactory {
 
   constructor(options: BrowserViewEntryFactoryOptions) {
     this.entries = options.entries;
+    this.throttling = options.throttling;
     this.annotations = options.annotations;
     this.find = options.find;
     this.popups = options.popups;
@@ -159,15 +223,19 @@ export class BrowserViewEntryFactory {
     this.observePrimaryProfileOrigin = options.observePrimaryProfileOrigin;
     this.setStatus = options.setStatus;
     this.emitStatus = options.emitStatus;
+    this.pageZoom = options.pageZoom;
     this.requestZoom = options.requestZoom;
     this.refreshViewport = options.refreshViewport;
-    this.holdViewportZoom = options.holdViewportZoom;
     this.agentFocus = options.agentFocus;
     this.emitFocus = options.emitFocus;
     this.closeEntry = options.closeEntry;
     this.noteCrashedGuest = options.noteCrashedGuest;
     this.observeDesktopInput = options.observeDesktopInput;
     this.observeGuestScroll = options.observeGuestScroll;
+    this.observeGuestMouse = options.observeGuestMouse;
+    this.takeGuestMouse = options.takeGuestMouse;
+    this.takeMisroutedPress = options.takeMisroutedPress;
+    this.findClosedFrames = options.findClosedFrames;
     this.observeNavigation = options.observeNavigation;
     this.isRemoteDebuggingOn = options.isRemoteDebuggingOn;
     this.userActivation = options.userActivation;
@@ -179,7 +247,31 @@ export class BrowserViewEntryFactory {
     profile: BrowserSessionProfile,
     partition: string,
     webContents: BrowserViewWebContents,
+    ownerWindow: BrowserViewFocusWindow | null,
   ): BrowserViewEntry {
+    // Electron identifies mouse releases by button, but reports touch
+    // events without a contact ID. Pair only within the same input source.
+    type Press = MouseInputEvent["button"] | "touch";
+    // A key or wheel during a press still reaches the guest. Only the
+    // matching release can resize the page under the pointer.
+    let pressed: Press;
+    const cancelPress = (): void => {
+      if (pressed === undefined) return;
+      this.userActivation.endTilePress(entry, false);
+      pressed = undefined;
+      ownerWindow?.off("blur", cancelPress);
+    };
+    const beginPress = (source: Press): void => {
+      pressed = source;
+      if (pressed !== undefined) ownerWindow?.on("blur", cancelPress);
+      this.observeDesktopInput(entry, "press");
+    };
+    const releasePress = (source: Press): void => {
+      if (pressed === undefined || pressed !== source) return;
+      this.userActivation.endTilePress(entry, true);
+      cancelPress();
+      this.observeDesktopInput(entry, "release");
+    };
     const entry: BrowserViewEntry = {
       surface: null,
       surfaceBindingId: null,
@@ -190,28 +282,91 @@ export class BrowserViewEntryFactory {
       webContents,
       listeners: {
         "before-input-event": (event: Event, input: Input): void => {
-          this.handleBeforeInputEvent(entry, event, input);
+          this.handleBeforeInputEvent(
+            entry,
+            event,
+            input,
+            pressed !== undefined,
+          );
         },
         "before-mouse-event": (event: Event, mouse: MouseInputEvent): void => {
+          const press =
+            mouse.type === "mouseDown" && !isButtonless(mouse)
+              ? this.agentFocus.takePress(entry)
+              : null;
+          const sender = this.takeGuestMouse(
+            entry,
+            mouse,
+            press?.sender ?? null,
+          );
+          if (sender === "taken") {
+            event.preventDefault();
+            return;
+          }
+          if (mouse.type === "mouseDown") cancelPress();
           if (this.agentFocus.handleGuestMouse(entry, mouse)) {
             event.preventDefault();
             return;
           }
-          if (mouse.type !== "mouseDown" || isButtonless(mouse)) return;
-          const press = this.agentFocus.takePress(entry);
-          if (press.person) this.userActivation.activated(entry);
-          else this.userActivation.driven(entry);
-          if (!press.injected) this.observeDesktopInput(entry, "pointer");
+          const lostPress = this.observeGuestMouse(entry, mouse, sender);
+          if (lostPress && pressed === undefined) beginPress(mouse.button);
+          if (mouse.type === "mouseUp") return releasePress(mouse.button);
+          if (press === null) return;
+          if (press.sender === "person") {
+            this.userActivation.activated(entry);
+            this.userActivation.tileInput(entry, "press");
+          } else this.userActivation.driven(entry);
+          if (!press.injected) beginPress(mouse.button);
+        },
+        "ipc-message": (
+          event: IpcMainEvent,
+          channel: string,
+          payload: unknown,
+        ): void => {
+          // The preload runs in the main frame.
+          if (
+            channel !== GUEST_FRAME_PRESS_CHANNEL ||
+            event.senderFrame?.parent !== null
+          )
+            return;
+          const press = guestFramePressSchema.safeParse(payload);
+          if (press.success) this.takeMisroutedPress(entry, press.data);
         },
         "input-event": (_event: Event, input: InputEvent): void => {
           this.agentFocus.handleGuestInput(entry, input);
-          const trigger = personGesture(input);
-          if (trigger !== null) this.observeUnmarkedInput(entry, trigger);
           const phase = scrollPhase(input.type);
           if (phase !== null) this.observeGuestScroll(entry, phase);
+          switch (input.type) {
+            case "touchStart":
+              cancelPress();
+              if (!isFromDebugger(input) && !this.isRemoteDebuggingOn()) {
+                this.userActivation.tileInput(entry, "press");
+                beginPress("touch");
+              } else {
+                this.userActivation.clearTileGesture(entry);
+              }
+              break;
+            case "touchEnd":
+              if (!isFromDebugger(input)) releasePress("touch");
+              break;
+            // `touchScrollStarted` can stay away in a pinch, but this one also
+            // comes for a scroll that a style then refuses.
+            case "gestureScrollBegin":
+              entry.debugSession?.notifyTouchScrollStarted();
+              break;
+            case "touchScrollStarted":
+              entry.debugSession?.notifyTouchScrollStepped();
+              break;
+            case "touchCancel":
+              if (pressed === "touch") cancelPress();
+              break;
+            case "mouseWheel":
+              if (pressed === undefined && !isFromDebugger(input))
+                this.observeUnmarkedInput(entry, "wheel");
+              break;
+          }
         },
         "did-navigate": (_event: Event, url: string): void => {
-          this.holdViewportZoom(entry);
           this.handleCommittedNavigation(entry, url);
         },
         "did-frame-navigate": (
@@ -223,35 +378,40 @@ export class BrowserViewEntryFactory {
           processId: number,
           routingId: number,
         ): void => {
+          this.throttling.pageArrived(entry);
           this.agentFocus.frameCommitted(
             entry,
             { processId, routingId },
             isMainFrame,
           );
           if (isMainFrame) this.observeNavigation(entry, "commit");
+          this.findClosedFrames(entry);
         },
         "did-stop-loading": (): void => {
           this.agentFocus.loadingStopped(entry);
           this.observeNavigation(entry, "stop");
+          // Until then a loading page answers no script of main's.
+          this.findClosedFrames(entry);
         },
         [READY_TO_COMMIT_EVENT]: (
           _event: Event,
           _url: string,
           isSameDocument: boolean,
-          _isMainFrame: boolean,
+          isMainFrame: boolean,
           processId: number,
           routingId: number,
         ): void => {
-          if (!isSameDocument) {
-            this.agentFocus.frameReadyToCommit(entry, { processId, routingId });
-          }
+          if (isSameDocument) return;
+          this.agentFocus.frameReadyToCommit(entry, { processId, routingId });
+          if (isMainFrame) this.observeNavigation(entry, "ready");
         },
         // The page-initiated half of the guest scheme gate (browser security
         // review, root cause C). `navigate` in the manager covers what this
         // process asks for; these cover what the page asks for on its own -
         // a link, a scripted `location =`, a server redirect, a subframe.
-        ...guestNavigationGuards(() =>
-          this.popups.hadRecentGuestGesture(webContents),
+        ...guestNavigationGuards(
+          () => this.popups.hadRecentGuestGesture(webContents),
+          () => this.popups.reportConnectorRefusal(entry),
         ),
         "did-start-navigation": (
           _event: Event,
@@ -260,7 +420,7 @@ export class BrowserViewEntryFactory {
           isMainFrame: boolean,
         ): void => {
           if (isMainFrame && !isInPlace) {
-            this.holdViewportZoom(entry);
+            cancelPress();
             this.agentFocus.navigationStarted(entry);
             if (!entry.internalNavigation) {
               this.userActivation.navigationStarted(entry);
@@ -280,6 +440,7 @@ export class BrowserViewEntryFactory {
           processId: number,
           routingId: number,
         ): void => {
+          this.throttling.pageArrived(entry);
           this.agentFocus.frameCommitted(
             entry,
             { processId, routingId },
@@ -304,6 +465,7 @@ export class BrowserViewEntryFactory {
         "found-in-page": (_event: Event, result: Result): void => {
           this.find.handleFoundInPage(entry, result);
         },
+        blur: cancelPress,
         focus: (): void => {
           this.emitFocus(entry);
         },
@@ -316,9 +478,11 @@ export class BrowserViewEntryFactory {
           _event: Event,
           details: RenderProcessGoneDetails,
         ): void => {
+          cancelPress();
           this.handleRenderProcessGone(entry, details.reason);
         },
         destroyed: (): void => {
+          cancelPress();
           this.closeEntry(entry);
         },
       },
@@ -350,9 +514,16 @@ export class BrowserViewEntryFactory {
     // The tile's opener context is a live view of the entry: read at open time,
     // so a `window.open` resolves against the tile's current location and
     // surface. A popup gets its own context installed by the popups module.
+    const guest = new WeakRef(entry);
     webContents.setWindowOpenHandler((details) =>
       this.popups.handleWindowOpen(
-        { surface: entry.surface, currentUrl: entry.currentUrl },
+        {
+          guest,
+          surface: entry.surface,
+          currentUrl: entry.currentUrl,
+          takeTileActivation: () =>
+            this.userActivation.takeTileActivation(entry),
+        },
         details,
         webContents,
       ),
@@ -529,6 +700,7 @@ export class BrowserViewEntryFactory {
     entry: BrowserViewEntry,
     event: Event,
     input: Input,
+    pressHeld: boolean,
   ): void {
     // Ahead of the chords: a stray key is the person's, typed for the owner.
     if (this.agentFocus.redirectStrayKey(entry, input)) {
@@ -537,8 +709,14 @@ export class BrowserViewEntryFactory {
     }
     if (input.type !== "keyDown") return;
     if (!isFromDebugger(input)) {
-      if (!input.isAutoRepeat) this.observeDesktopInput(entry, "keyboard");
-      if (isActivationKey(input)) this.userActivation.activated(entry);
+      if (!pressHeld && !input.isAutoRepeat)
+        this.observeDesktopInput(entry, "keyboard");
+      if (isActivationKey(input)) {
+        this.userActivation.activated(entry);
+        this.userActivation.tileInput(entry, "key");
+      }
+    } else {
+      this.userActivation.clearTileGesture(entry);
     }
     // The guest seam runs BEFORE the macOS app-menu accelerator and is the
     // only place in the chain that knows a browser tile has focus, so the
@@ -588,10 +766,8 @@ export class BrowserViewEntryFactory {
   }
 
   /**
-   * Input with no debugger mark to tell who made it: a guest's unmarked wheel
-   * or touch, or what the app page took for a held guest. A tool on an open
-   * DevTools port or pipe can synthesize the first and drive the page that
-   * reports the second, so with one open it takes nothing over.
+   * An open DevTools port or pipe can synthesize unmarked gestures and
+   * drive the app page that reports input for a held guest.
    */
   observeUnmarkedInput(
     entry: BrowserViewEntry,
@@ -610,7 +786,7 @@ export class BrowserViewEntryFactory {
     }
     const step = browserZoomStepForKey(input.key);
     if (step === null) return false;
-    const factor = step === 0 ? 1 : steppedEntryZoom(entry, step);
+    const factor = step === 0 ? 1 : steppedZoom(this.pageZoom(entry), step);
     this.requestZoom(entry, factor);
     return true;
   }
@@ -630,11 +806,7 @@ export function applyEntryZoom(
   return true;
 }
 
-export function steppedEntryZoom(
-  entry: BrowserViewEntry,
-  direction: 1 | -1,
-): number {
-  const current = entry.webContents.getZoomFactor();
+export function steppedZoom(current: number, direction: 1 | -1): number {
   if (direction === 1) {
     return (
       BROWSER_ZOOM_FACTORS.find((factor) => factor > current + 0.001) ??
@@ -650,20 +822,6 @@ export function steppedEntryZoom(
 const BROWSER_ZOOM_FACTORS: readonly number[] = [
   0.5, 0.67, 0.75, 0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2,
 ];
-
-/**
- * The takeover an unmarked wheel or touch begins (`isFromDebugger`). A touch
- * is a contact, as a press is.
- */
-function personGesture(input: InputEvent): BrowserViewTakeoverTrigger | null {
-  const trigger =
-    input.type === "mouseWheel"
-      ? "wheel"
-      : input.type === "touchStart"
-        ? "pointer"
-        : null;
-  return trigger === null || isFromDebugger(input) ? null : trigger;
-}
 
 /** A pinch moves the guest's content as a scroll does. */
 function scrollPhase(

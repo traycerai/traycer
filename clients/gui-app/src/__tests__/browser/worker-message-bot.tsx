@@ -1,5 +1,5 @@
+import { signInComposerViewer } from "./composer-viewer";
 import { useSyncExternalStore, type ReactNode } from "react";
-import { QueryClient } from "@tanstack/react-query";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
@@ -46,6 +46,7 @@ import type { EarlyMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
 import { setMobileApp } from "@/lib/mobile-app";
 import "@/lib/theme-applier";
 import "@/index.css";
+import { createPageQueryClient } from "./page-query-client";
 
 /**
  * A WORKER'S READ-ONLY BAR WITH "MESSAGE <BOT>", in real Chrome.
@@ -107,6 +108,8 @@ if (PARAMS.get("mobile") === "1") setMobileApp(true);
 const SINGLE_TILE = PARAMS.get("single") === "1";
 const RUNNING = PARAMS.get("running") === "1";
 const VIEWER = PARAMS.get("viewer") === "1";
+const viewerId = VIEWER ? "worker-bot-viewer" : OWNER_ID;
+signInComposerViewer(viewerId);
 const REASON = PARAMS.get("reason") === "unchecked" ? "unchecked" : null;
 if (REASON === "unchecked") {
   recordNegotiatedHostManifest(HOST_ID, {
@@ -127,9 +130,7 @@ const SETTINGS: ChatRunSettings = {
   profileId: null,
 };
 
-const queryClient = new QueryClient({
-  defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
-});
+const queryClient = createPageQueryClient();
 const runnerHost = createFixtureRunnerHost();
 
 const messengerFactory = createFixtureMessengerFactory({
@@ -162,7 +163,7 @@ const META: EarlyMetaEpic = {
 
 const SESSION = openFixtureSession({
   epicId: EPIC_ID,
-  userId: null,
+  userId: viewerId,
   context: META,
 });
 // The session's host is known, as it is in the app once the task has loaded.
@@ -211,7 +212,7 @@ SESSION.store.setState({
             outcome: "done",
             reason: null,
             kindlessAreUpdating: false,
-            exemptChatIds: [],
+            chatCreateReadiness: "ready",
             uncheckedChatIds: [
               {
                 ownerUserId: OWNER_ID,
@@ -335,6 +336,8 @@ function surfaceProps(): ChatLowerInteractionSurfacesProps {
           canAct: false,
           readOnlyNotice: null,
           messageInput: true,
+          accessPending: false,
+          onRetryAccess: undefined,
         }
       : {
           isViewer: false,
@@ -343,6 +346,8 @@ function surfaceProps(): ChatLowerInteractionSurfacesProps {
           canAct: true,
           readOnlyNotice: null,
           messageInput: false,
+          accessPending: false,
+          onRetryAccess: undefined,
         },
     turn: {
       activeTurnStatus: RUNNING ? "running" : null,
@@ -398,6 +403,7 @@ function surfaceProps(): ChatLowerInteractionSurfacesProps {
     },
     composer: {
       sessionSettingsSeed: SETTINGS,
+      supplyFiles: () => null,
       fallbackSettingsSeed: SETTINGS,
       nodeId: WORKER_ID,
       isActive: true,
@@ -414,6 +420,7 @@ function surfaceProps(): ChatLowerInteractionSurfacesProps {
       onContinueOnTeamHosts: sampleNoop,
     },
     todo: null,
+    codexGoal: null,
     restoreContext: { ...SAMPLE_RESTORE, accumulatedFileChanges: [] },
     providerFallback: NO_PROVIDER_FALLBACK,
     backgroundItems: [],
@@ -527,6 +534,7 @@ export function BotsPane(): ReactNode {
               isActive={isFront}
               sendDisabled={false}
               sendDisabledHint={null}
+              sendDisabledNotice="toast"
               mentionRoots={[]}
               runWorkingDirectory={null}
               fallbackToGlobalMentionRoots={false}
@@ -543,6 +551,7 @@ export function BotsPane(): ReactNode {
               steerProtocolSupported={false}
               autoPermissionModeProtocolSupported={null}
               ultracodeProtocolSupported={false}
+              supplyFiles={() => null}
               getDraftBlobBridgeSupported={() => false}
               getActiveTurnForSteer={() => null}
               editingQueueItemId={null}

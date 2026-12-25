@@ -9,10 +9,12 @@ import { servingBehaviour } from "@traycer-clients/shared/cloud-chat/__tests__/_
 import { chatSubscribeV17 } from "@traycer/protocol/host/agent/gui/contracts";
 import { useAppLocalNotificationsStore } from "@/stores/notifications/app-local-notifications-store";
 import { advanceLegendListTime } from "@/components/chat/__tests__/legend-list-test-environment";
+import { sendable } from "@/lib/composer/__tests__/supply-files-fixtures";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { clearChatPartCache } from "@/lib/chats/cloud-chat-part-cache";
+import { handleHostIds } from "@/lib/registries/epic-session-registry";
 
-installPublishedChatTileHooks();
+installPublishedChatTileHooks(undefined);
 
 describe("TabGroupView with the live and published chat renderers", () => {
   const canvas = mountPublishedChatCanvas();
@@ -31,6 +33,7 @@ describe("TabGroupView with the live and published chat renderers", () => {
     renderCanvas,
     renegotiateCurrentPoolSession,
     restoreCanvasOwner,
+    seedOwnerRecord,
     startDeferredPoolCopyRead,
     waitForCanvasHandle,
   } = canvas;
@@ -124,7 +127,7 @@ describe("TabGroupView with the live and published chat renderers", () => {
       const callbacksBeforeManualRetry = canvas.canvasStreamCallbacks.length;
       fireEvent.click(
         await screen.findByRole("button", {
-          name: "Retry original computer",
+          name: "Retry",
         }),
       );
       await waitFor(() => {
@@ -289,7 +292,7 @@ describe("TabGroupView with the live and published chat renderers", () => {
     };
     act(() => {
       owner.store.getState().sendMessage({
-        content,
+        content: sendable(content),
         sender: { type: "user", userId: "u-1" },
         settings: {
           ultracode: false,
@@ -345,9 +348,7 @@ describe("TabGroupView with the live and published chat renderers", () => {
     expect(owner.store.getState().fatalClose?.code).toBe(
       "HOST_OLDER_THAN_DATA",
     );
-    expect(
-      screen.queryByRole("button", { name: "Retry original computer" }),
-    ).toBeNull();
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
     const beforeUpgrade = canvas.canvasStreamCallbacks.length;
     act(() => {
       ownerVersion = "2.1.0";
@@ -369,9 +370,7 @@ describe("TabGroupView with the live and published chat renderers", () => {
     );
     expect(screen.getByText("here is the change")).not.toBeNull();
     const beforeRetry = canvas.canvasStreamCallbacks.length;
-    fireEvent.click(
-      await screen.findByRole("button", { name: "Retry original computer" }),
-    );
+    fireEvent.click(await screen.findByRole("button", { name: "Retry" }));
     await waitFor(() =>
       expect(canvas.canvasStreamCallbacks).toHaveLength(beforeRetry + 1),
     );
@@ -429,6 +428,8 @@ describe("TabGroupView with the live and published chat renderers", () => {
 
   it("recovers an evicted chat on its ready computer when the pool cannot serve its index", async () => {
     createCanvasAuthority("ready");
+    handleHostIds.set(canvas.session, OWNER_NODE.hostId);
+    seedOwnerRecord("u-1", OWNER_NODE.hostId);
     canvas.session.store.setState({
       evictedChatIds: new Set([OWNER_NODE.id]),
     });
@@ -453,8 +454,8 @@ describe("TabGroupView with the live and published chat renderers", () => {
     renderCanvas();
     await advanceLegendListTime(0);
 
-    // A saved chat without an owner tag uses the shared registry slot on either peer.
-    const poolHandle = await waitForCanvasHandle(node, "owner");
+    // The tile tags itself with the owner on record, so the pool's session is its own.
+    const poolHandle = await waitForCanvasHandle(node, "pool");
     expect(poolHandle.servingHostId).toBe(POOL_HOST_ID);
     const poolCallbacks = canvas.canvasStreamCallbacks.at(0);
     const poolHandshake = canvas.poolSessionFixtures.at(0)?.currentHandshake();

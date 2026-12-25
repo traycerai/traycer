@@ -3,7 +3,7 @@
  * has published its API and the gate is open), is only the modal, whichever
  * way the controller reaches it: a History intent, or an external `/epics`
  * location (a link, a restored route). Opening it adds no history entry, and a
- * link's search, filters and scope come with it. Driven through the real
+ * link's search and filters come with it. Driven through the real
  * router, the real tab navigation controller and its route bridge.
  */
 import { act, cleanup, render, waitFor } from "@testing-library/react";
@@ -23,10 +23,6 @@ import {
   historyTabIntent,
 } from "@/lib/tab-navigation";
 import {
-  armHistoryModalScope,
-  useHistoryModalScopeStore,
-} from "@/lib/history-scope-handoff";
-import {
   DEFAULT_HISTORY_SEARCH,
   historySearchParamsSchema,
 } from "@/lib/history-search";
@@ -37,6 +33,7 @@ import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useHistorySearchStore } from "@/stores/home/history-search-store";
 import { tabItemId } from "@/stores/tabs/layout";
 import { useTabsStore } from "@/stores/tabs/store";
+import { openHeldHistoryTab } from "@/stores/tabs/__tests__/system-tab-test-support";
 import {
   clearModalApi,
   publishModalApi,
@@ -125,7 +122,6 @@ beforeEach(() => {
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
   useTabsStore.setState(useTabsStore.getInitialState(), true);
   useHistorySearchStore.setState({ search: DEFAULT_HISTORY_SEARCH });
-  armHistoryModalScope("all");
   __resetTabNavigationControllerForTesting();
 });
 
@@ -137,7 +133,6 @@ afterEach(() => {
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
   useTabsStore.setState(useTabsStore.getInitialState(), true);
   useHistorySearchStore.setState({ search: DEFAULT_HISTORY_SEARCH });
-  armHistoryModalScope("all");
   __resetTabNavigationControllerForTesting();
 });
 
@@ -163,9 +158,9 @@ describe("a History intent on a wide window", () => {
     expect(router.history.canGoBack()).toBe(false);
   });
 
-  it("starts on all scopes when the modal was last left on Messages", async () => {
-    armHistoryModalScope("messages");
+  it("selects a held History tab for a History intent", async () => {
     const epicPath = seedEpicTab();
+    openHeldHistoryTab();
     const router = buildRouter([epicPath]);
     render(<RouterProvider router={router} />);
     await waitFor(() => expect(router.state.location.pathname).toBe(epicPath));
@@ -175,11 +170,15 @@ describe("a History intent on a wide window", () => {
     });
 
     await waitFor(() => {
-      expect(router.state.location.search).toMatchObject({
-        historyOverlay: true,
-      });
+      expect(router.state.location.pathname).toBe("/epics");
+      expect(useTabsStore.getState().activeItemId).toBe(
+        tabItemId({ kind: "history", id: "history" }),
+      );
     });
-    expect(useHistoryModalScopeStore.getState().scope).toBe("all");
+    expect(router.state.location.search).not.toHaveProperty("historyOverlay");
+    expect(useTabsStore.getState().systemTabs.history).toMatchObject({
+      openedAsTab: true,
+    });
   });
 
   it("still opens the History tab on a phone", async () => {
@@ -201,7 +200,25 @@ describe("a History intent on a wide window", () => {
 });
 
 describe("an /epics location on a wide window", () => {
-  it("is replaced on a cold boot by the page beneath with the modal, carrying the link's search and scope", async () => {
+  it("selects a held History tab for an external /epics location", async () => {
+    seedEpicTab();
+    openHeldHistoryTab();
+    const router = buildRouter(["/epics?historyQuery=compiler"]);
+    render(<RouterProvider router={router} />);
+
+    await waitFor(() => {
+      expect(router.state.location.pathname).toBe("/epics");
+      expect(useTabsStore.getState().activeItemId).toBe(
+        tabItemId({ kind: "history", id: "history" }),
+      );
+    });
+    expect(router.state.location.search).not.toHaveProperty("historyOverlay");
+    expect(useTabsStore.getState().systemTabs.history).toMatchObject({
+      openedAsTab: true,
+    });
+  });
+
+  it("is replaced on a cold boot by the page beneath with the modal, carrying the link's search and ignoring a retired historyScope", async () => {
     const epicPath = seedEpicTab();
     const router = buildRouter(["/epics?historyQuery=foo&historyScope=tasks"]);
     render(<RouterProvider router={router} />);
@@ -213,7 +230,6 @@ describe("an /epics location on a wide window", () => {
       });
     });
     expect(useHistorySearchStore.getState().search.query).toBe("foo");
-    expect(useHistoryModalScopeStore.getState().scope).toBe("tasks");
     expect(useTabsStore.getState().systemTabs.history).toBeNull();
     expect(router.history.canGoBack()).toBe(false);
   });
@@ -235,7 +251,6 @@ describe("an /epics location on a wide window", () => {
       });
     });
     expect(useHistorySearchStore.getState().search.query).toBe("foo");
-    expect(useHistoryModalScopeStore.getState().scope).toBe("tasks");
 
     act(() => {
       router.history.back();
@@ -246,12 +261,15 @@ describe("an /epics location on a wide window", () => {
     expect(router.state.location.pathname).toBe(epicPath);
   });
 
-  it("keeps the store's previous search for a plain link", async () => {
+  it.each([
+    ["a plain link", "/epics"],
+    ["a link with only a retired historyScope", "/epics?historyScope=messages"],
+  ])("keeps the store's previous search for %s", async (_name, link) => {
     useHistorySearchStore.setState({
       search: { ...DEFAULT_HISTORY_SEARCH, query: "previous" },
     });
     const epicPath = seedEpicTab();
-    const router = buildRouter(["/epics"]);
+    const router = buildRouter([link]);
     render(<RouterProvider router={router} />);
 
     await waitFor(() => {
@@ -261,6 +279,5 @@ describe("an /epics location on a wide window", () => {
       });
     });
     expect(useHistorySearchStore.getState().search.query).toBe("previous");
-    expect(useHistoryModalScopeStore.getState().scope).toBe("all");
   });
 });

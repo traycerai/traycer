@@ -34,6 +34,23 @@ vi.mock("@/lib/host", async () => {
     useHostRuntimeClient: () => support.MOCK_HOST_CLIENT,
   };
 });
+vi.mock(
+  "@traycer-clients/shared/host-transport/remote",
+  async (importOriginal) => {
+    const support = await import("./chat-tile-evicted-send-mock-state");
+    const actual =
+      await importOriginal<
+        typeof import("@traycer-clients/shared/host-transport/remote")
+      >();
+    return {
+      ...actual,
+      hasReadyRemoteSession: (hostId: string) =>
+        (hostId === support.HOST_ID &&
+          support.hostDirectoryTestState.runningSandbox !== null) ||
+        actual.hasReadyRemoteSession(hostId),
+    };
+  },
+);
 vi.mock("@/hooks/host/use-tab-host-client", async () => {
   const support = await import("./chat-tile-evicted-send-mock-state");
   return { useTabHostClient: () => support.MOCK_HOST_CLIENT };
@@ -89,13 +106,28 @@ vi.mock("@/hooks/host/use-effective-host-id", async () => {
 });
 vi.mock("@/hooks/environment/use-environment-list-query", async () => {
   const support = await import("./chat-tile-evicted-send-mock-state");
+  const { useLayoutEffect, useSyncExternalStore } = await import("react");
   return {
-    useEnvironmentListQuery: () => ({
-      data: support.environmentListTestState.data,
-      error: null,
-      isError: false,
-      refetch: () => Promise.resolve(),
-    }),
+    useEnvironmentListQuery: () => {
+      useLayoutEffect(() => {
+        support.layoutPhaseProbe.current?.();
+      });
+      const data = useSyncExternalStore(
+        (listener) => {
+          support.environmentListTestState.listeners.add(listener);
+          return () => {
+            support.environmentListTestState.listeners.delete(listener);
+          };
+        },
+        () => support.environmentListTestState.data,
+      );
+      return {
+        data,
+        error: null,
+        isError: false,
+        refetch: () => Promise.resolve(),
+      };
+    },
   };
 });
 

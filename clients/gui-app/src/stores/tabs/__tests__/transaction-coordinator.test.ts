@@ -8,7 +8,14 @@
  * commands finalize with exactly one normalize + one project; nested dirty
  * repair is an in-boundary deferred pass before projection/clear.
  */
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+} from "vitest";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { HostLeaseSnapshot } from "@traycer-clients/shared/host-selection/selection-authority-contract";
 import {
@@ -47,6 +54,7 @@ import {
 } from "@/stores/workspace/workspace-folders-store";
 import {
   flattenLayoutRefs,
+  tabItemId,
   tabRefKey,
   type PersistedTabStripLayout,
 } from "@/stores/tabs/layout";
@@ -59,7 +67,15 @@ import {
   type TabCommandCoordinatorDiagnostics,
 } from "@/stores/tabs/tab-command-coordinator";
 import { useTabsStore } from "@/stores/tabs/store";
-import type { EpicViewTab } from "@/stores/epics/canvas/types";
+import { registerTabCloseLockPredicate } from "@/stores/tabs/tab-structural-lock";
+import type {
+  EpicCanvasTileRef,
+  EpicViewTab,
+} from "@/stores/epics/canvas/types";
+import {
+  openingTilePlace,
+  retireOpeningTile,
+} from "@/lib/sandboxes/opening-tile-place";
 import type { TabRef } from "@/stores/tabs/types";
 import {
   landingDraftIsRetired,
@@ -237,6 +253,33 @@ function occupyDraftId(id: string): void {
 function openDraftSource(): TabRef {
   const draftId = useLandingDraftStore.getState().createDraft(null);
   return { kind: "draft", id: draftId };
+}
+
+function replaceGuarded(
+  draftId: string,
+  opened: { readonly epicId: string; readonly tabId: string },
+  reservedTab: EpicViewTab | null,
+  draftCurrent: boolean,
+) {
+  let state: "pre" | "consumed" = "pre";
+  return tabCommandCoordinator.replaceDraftWithEpicGuarded({
+    command: {
+      draftId,
+      epicId: opened.epicId,
+      epicTabId: opened.tabId,
+      epicName: undefined,
+    },
+    reservedTab,
+    current: () => draftCurrent && state === "pre",
+    postConsumeCurrent: () => state === "consumed",
+    consume: () => {
+      useLandingDraftStore.getState().deleteDraft(draftId);
+      state = "consumed";
+      return "consumed";
+    },
+    consumptionState: () => state,
+    publishTaskMetadata: () => undefined,
+  });
 }
 
 function readyLease(hostId: string): HostLeaseSnapshot {
@@ -489,32 +532,6 @@ describe("tab command coordinator transactions", () => {
   });
 
   describe("replaceDraftWithEpicGuarded with the draft's reserved tab", () => {
-    function replaceGuarded(
-      draftId: string,
-      reservedTab: EpicViewTab,
-      draftCurrent: boolean,
-    ) {
-      let state: "pre" | "consumed" = "pre";
-      return tabCommandCoordinator.replaceDraftWithEpicGuarded({
-        command: {
-          draftId,
-          epicId: reservedTab.epicId,
-          epicTabId: reservedTab.tabId,
-          epicName: undefined,
-        },
-        reservedTab,
-        current: () => draftCurrent && state === "pre",
-        postConsumeCurrent: () => state === "consumed",
-        consume: () => {
-          useLandingDraftStore.getState().deleteDraft(draftId);
-          state = "consumed";
-          return "consumed";
-        },
-        consumptionState: () => state,
-        publishTaskMetadata: () => undefined,
-      });
-    }
-
     it("opens the exact reserved record and canvas in the draft's slot", () => {
       const draftRef = openDraftSource();
       const claim = prepareGuardedEpicTab(
@@ -524,7 +541,7 @@ describe("tab command coordinator transactions", () => {
       );
       useEpicCanvasStore.getState().reserveEpicTab(claim);
 
-      const result = replaceGuarded(draftRef.id, claim.tab, true);
+      const result = replaceGuarded(draftRef.id, claim.tab, claim.tab, true);
 
       expect(result.kind).toBe("replaced");
       const canvas = useEpicCanvasStore.getState();
@@ -553,7 +570,7 @@ describe("tab command coordinator transactions", () => {
         tabsById: { ...state.tabsById, "reserved-tab": other.tab },
       }));
 
-      const result = replaceGuarded(draftRef.id, claim.tab, true);
+      const result = replaceGuarded(draftRef.id, claim.tab, claim.tab, true);
 
       expect(result.kind).toBe("veto");
       expect(useEpicCanvasStore.getState().openTabOrder).not.toContain(
@@ -575,7 +592,7 @@ describe("tab command coordinator transactions", () => {
         useEpicCanvasStore.getState().tabsById["reserved-tab"],
       ).toBeUndefined();
 
-      const result = replaceGuarded(draftRef.id, claim.tab, true);
+      const result = replaceGuarded(draftRef.id, claim.tab, claim.tab, true);
 
       expect(result.kind).toBe("veto");
       expect(
@@ -601,7 +618,7 @@ describe("tab command coordinator transactions", () => {
       );
       useEpicCanvasStore.getState().reserveEpicTab(claim);
 
-      const result = replaceGuarded(draftRef.id, claim.tab, false);
+      const result = replaceGuarded(draftRef.id, claim.tab, claim.tab, false);
 
       expect(result.kind).toBe("veto");
       const canvas = useEpicCanvasStore.getState();
@@ -611,6 +628,221 @@ describe("tab command coordinator transactions", () => {
       expect(refs).toContain(tabRefKey(placed.ref));
       expect(refs).toContain(tabRefKey(draftRef));
       expect(refs).not.toContain("epic:reserved-tab");
+    });
+  });
+
+  describe("discarding a placed tab that was never issued", () => {
+    const EPIC_ID = "epic-sent";
+    const TAB_ID = "placed-tab";
+    const OPENING: EpicCanvasTileRef = {
+      type: "chat-opening",
+      id: "opening-chat",
+      instanceId: "opening-tile",
+      name: "New chat",
+      hostId: "host-1",
+    };
+    const BESIDE: EpicCanvasTileRef = {
+      type: "spec",
+      id: "spec-1",
+      instanceId: "beside-tile",
+      name: "Spec",
+      hostId: "host-1",
+    };
+
+    /** The tab a Send places in its draft's slot, with no reservation or with one. */
+    function place(reservation: "none" | "reserved") {
+      const draftRef = openDraftSource();
+      const claim =
+        reservation === "reserved"
+          ? prepareGuardedEpicTab(TAB_ID, EPIC_ID, undefined)
+          : null;
+      if (claim !== null) useEpicCanvasStore.getState().reserveEpicTab(claim);
+      const result = replaceGuarded(
+        draftRef.id,
+        { epicId: EPIC_ID, tabId: TAB_ID },
+        claim === null ? null : claim.tab,
+        true,
+      );
+      if (result.kind !== "replaced") throw new Error("the tab was not placed");
+      return result;
+    }
+
+    function openTile(tile: EpicCanvasTileRef): void {
+      useEpicCanvasStore.getState().openTileInTab(TAB_ID, tile);
+    }
+
+    function retireOpening(): void {
+      const tilePlace = openingTilePlace({
+        epicId: EPIC_ID,
+        instanceId: OPENING.instanceId,
+      });
+      if (tilePlace === null) throw new Error("the opening tile is not drawn");
+      retireOpeningTile(tilePlace);
+    }
+
+    function tilesOfTab(): readonly string[] {
+      return Object.keys(
+        useEpicCanvasStore.getState().canvasByTabId[TAB_ID]
+          ?.tilesByInstanceId ?? {},
+      );
+    }
+
+    function expectTabKept(): void {
+      expect(flattenLayoutRefs(layoutFromTabsState()).map(tabRefKey)).toEqual([
+        `epic:${TAB_ID}`,
+      ]);
+      expect(useEpicCanvasStore.getState().openTabOrder).toContain(TAB_ID);
+    }
+
+    it("removes the tab once its opening tile came and was retired", () => {
+      const placed = place("none");
+      openTile(OPENING);
+      retireOpening();
+      expect(tilesOfTab()).toEqual([]);
+
+      expect(placed.discardUnissued(() => true)).toBe(true);
+
+      expect(flattenLayoutRefs(layoutFromTabsState())).toEqual([]);
+      const canvas = useEpicCanvasStore.getState();
+      expect(canvas.openTabOrder).not.toContain(TAB_ID);
+      expect(canvas.tabsById[TAB_ID]).toBeUndefined();
+    });
+
+    /** The strip's refs, in order, as keys. */
+    function stripKeys(): string[] {
+      return flattenLayoutRefs(layoutFromTabsState()).map(tabRefKey);
+    }
+
+    /**
+     * A Send places its tab in its draft's slot, with `before` tabs ahead of
+     * it and `after` tabs behind, and the app activates it right after.
+     */
+    function placeActivated(before: number, after: number) {
+      const ahead = Array.from({ length: before }, (_, at) =>
+        openEpicSource(`epic-before-${at}`, "Before"),
+      );
+      const draftRef = openDraftSource();
+      const behind = Array.from({ length: after }, (_, at) =>
+        openEpicSource(`epic-after-${at}`, "After"),
+      );
+      const placed = replaceGuarded(
+        draftRef.id,
+        { epicId: EPIC_ID, tabId: TAB_ID },
+        null,
+        true,
+      );
+      if (placed.kind !== "replaced") throw new Error("the tab was not placed");
+      const ref: TabRef = { kind: "epic", id: TAB_ID };
+      expect(
+        tabCommandCoordinator.activateTab({ kind: "ref", ref }),
+      ).not.toBeNull();
+      return { placed, ref, ahead, behind };
+    }
+
+    it.each([
+      { before: 0, after: 0 },
+      { before: 1, after: 1 },
+    ])(
+      "removes the activated tab once its opening tile was retired, with $before tab before it and $after after",
+      ({ before, after }) => {
+        const { placed, ahead, behind } = placeActivated(before, after);
+        openTile(OPENING);
+        retireOpening();
+
+        expect(placed.discardUnissued(() => true)).toBe(true);
+
+        expect(stripKeys()).toEqual(
+          [...ahead, ...behind].map(({ ref }) => tabRefKey(ref)),
+        );
+        expect(useEpicCanvasStore.getState().tabsById[TAB_ID]).toBeUndefined();
+      },
+    );
+
+    it("removes the activated tab after another tab was opened and one was closed", () => {
+      const { placed, ahead, behind } = placeActivated(1, 1);
+      const opened = openEpicSource("epic-meanwhile", "Meanwhile");
+      const closed = behind.at(0);
+      if (closed === undefined) throw new Error("no tab behind");
+      expect(tabCommandCoordinator.closeRef(closed.ref)).toBe(true);
+
+      expect(placed.discardUnissued(() => true)).toBe(true);
+
+      expect(stripKeys()).toEqual(
+        [...ahead.map(({ ref }) => ref), opened.ref].map(tabRefKey),
+      );
+    });
+
+    it.each([
+      {
+        why: "the person paired it into a split",
+        change: (ref: TabRef, other: TabRef) =>
+          tabCommandCoordinator.pairTabs({
+            left: ref,
+            right: other,
+            focusedRef: ref,
+            splitId: "split-1",
+            leftRatio: 0.5,
+          }),
+      },
+      {
+        why: "the person moved it along the strip past another tab",
+        change: (ref: TabRef) =>
+          tabCommandCoordinator.moveStripItem({
+            itemId: tabItemId(ref),
+            targetIndex: 2,
+          }),
+      },
+      {
+        why: "another tile is open in it",
+        change: () => {
+          openTile(BESIDE);
+          return true;
+        },
+      },
+      {
+        why: "the tab is close-locked",
+        change: (ref: TabRef) => {
+          const unlock = registerTabCloseLockPredicate(
+            (locked) => tabRefKey(locked) === tabRefKey(ref),
+          );
+          onTestFinished(unlock);
+          return true;
+        },
+      },
+    ])("keeps the activated tab when $why", ({ change }) => {
+      const { placed, ref, behind } = placeActivated(0, 2);
+      const other = behind.at(0);
+      if (other === undefined) throw new Error("no tab behind");
+      expect(change(ref, other.ref)).toBe(true);
+      const before = stripKeys();
+
+      expect(placed.discardUnissued(() => true)).toBe(false);
+
+      expect(stripKeys()).toEqual(before);
+      expect(stripKeys()).toContain(tabRefKey(ref));
+      expect(useEpicCanvasStore.getState().tabsById[TAB_ID]).toBeDefined();
+    });
+
+    it("keeps the tab when the person opened another tile in it", () => {
+      const placed = place("none");
+      openTile(OPENING);
+      openTile(BESIDE);
+      retireOpening();
+
+      expect(placed.discardUnissued(() => true)).toBe(false);
+
+      expectTabKept();
+      expect(tilesOfTab()).toEqual([BESIDE.instanceId]);
+    });
+
+    it("keeps a reserved tab that holds a tile", () => {
+      const placed = place("reserved");
+      openTile(BESIDE);
+
+      expect(placed.discardUnissued(() => true)).toBe(false);
+
+      expectTabKept();
+      expect(tilesOfTab()).toEqual([BESIDE.instanceId]);
     });
   });
 
@@ -1844,7 +2076,7 @@ describe("tab command coordinator transactions", () => {
       expect(after?.settings).toEqual(before?.settings);
     });
 
-    it("a DEAD pinned host falls through to the app-wide effective host, exactly as the reactive pin resolver does", () => {
+    it("a DEAD pinned host stays the new draft's host, exactly as in the reactive pin resolver", () => {
       pinComposerTo(HOST_REMOTE);
       useSelectionAuthorityStore.setState({
         attached: true,
@@ -1861,10 +2093,8 @@ describe("tab command coordinator transactions", () => {
       });
       const draft = mintedDraft(activation);
 
-      expect(draft.workspace.primaryPath).toBe(LOCAL_FOLDER.path);
-      expect(draft.settings).toEqual(LOCAL_SETTINGS);
-      // The pin itself is untouched by the fallback - only its RESOLUTION
-      // moved (selection model: death never clears a pin).
+      expect(draft.workspace.primaryPath).toBe(REMOTE_FOLDER.path);
+      expect(draft.settings).toEqual(REMOTE_SETTINGS);
       expect(
         useSurfaceHostSelectionStore.getState().selections[composerKey],
       ).toBe(HOST_REMOTE);

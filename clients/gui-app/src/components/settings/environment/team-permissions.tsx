@@ -84,6 +84,7 @@ function TeamPolicyEditor(props: {
       <MarkdownEditPreview
         value={body}
         onChange={setBody}
+        language="markdown"
         readOnly={!canEdit || mutation.isPending}
         placeholder={undefined}
         ariaLabel="Approval policy"

@@ -1,11 +1,18 @@
 import { type ReactNode, useCallback, useEffect, useLayoutEffect } from "react";
 import { toast } from "sonner";
 import { useUnsyncedWindowReload } from "@/components/layout/dialogs/use-unsynced-window-reload";
+import {
+  boundedFlushHeldBodyJournal,
+  getOpenEpicRegistry,
+} from "@/lib/registries/epic-session-registry";
 import { isMobileApp } from "@/lib/mobile-app";
 import { protectUnsyncedBrowserUnload } from "@/lib/windows/browser-unload-protection";
 import { resolveDesktopMenuBridge } from "@/lib/windows/desktop-capabilities";
+import { readWindowUnsyncedEdits } from "@/lib/windows/window-unsynced-edits";
 import { useRunnerHost } from "@/providers/use-runner-host";
 import { WindowReloadContext } from "./window-reload-context";
+
+const RELOAD_JOURNAL_FLUSH_TIMEOUT_MS = 150;
 
 function reportReloadFailure(): void {
   toast.error("Couldn't reload this window.");
@@ -66,14 +73,29 @@ export function WindowReloadProvider({
             .respondToWindowReload?.(reloadRequestId, decision)
             .catch(reportReloadFailure);
         };
-        promptReload({
-          onConfirm: () => respond("confirm"),
-          onCancel: () => respond("cancel"),
+        if (readWindowUnsyncedEdits().length === 0) {
+          respond("confirm");
+          return;
+        }
+        void boundedFlushHeldBodyJournal(
+          getOpenEpicRegistry(),
+          RELOAD_JOURNAL_FLUSH_TIMEOUT_MS,
+        ).then(() => {
+          if (presentedRequestId !== reloadRequestId) return;
+          if (readWindowUnsyncedEdits().length === 0) {
+            respond("confirm");
+            return;
+          }
+          promptReload({
+            onConfirm: () => respond("confirm"),
+            onCancel: () => respond("cancel"),
+          });
         });
       },
     );
     menu.setWindowReloadDialogAvailable(true);
     return () => {
+      presentedRequestId = null;
       menu.setWindowReloadDialogAvailable?.(false);
       subscription.dispose();
     };

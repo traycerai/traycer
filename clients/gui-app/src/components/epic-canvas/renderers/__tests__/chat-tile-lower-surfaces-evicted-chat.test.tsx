@@ -1,3 +1,6 @@
+import { stampDraftKey } from "@traycer-clients/shared/draft-entry-operations";
+import { phoneDraftRowKey } from "@/lib/persist/phone-draft-journal";
+import { installDraftStorageLock } from "@/lib/persist/test-support/draft-storage-lock";
 import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 import {
@@ -10,6 +13,7 @@ import {
 } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { domAnimation, LazyMotion } from "motion/react";
 import type { ReactElement, ReactNode } from "react";
 import type {
@@ -41,7 +45,7 @@ import {
   resolveChatSandbox,
   type ChatSandboxState,
   type RestingChatSandbox,
-  wakeOf,
+  boxSandboxOf,
 } from "@/lib/sandboxes/chat-sandbox-state";
 import {
   MESSAGE_CONTENT,
@@ -49,14 +53,20 @@ import {
 } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import {
-  newConversationSurfaceKey,
+  newBotSurfaceKey,
   useSurfaceHostSelectionStore,
 } from "@/stores/host/surface-host-selection-store";
 import { usePendingSandboxSendStore } from "@/stores/sandboxes/pending-sandbox-send-store";
 import { useStagedSandboxStore } from "@/stores/composer/staged-sandbox-store";
 import { persistKey, STORE_KEYS } from "@/lib/persist";
 
-const COMPOSER_DRAFT_STORAGE_KEY = persistKey(STORE_KEYS.composerDraftByTask);
+const CHAT_ADDRESS = { epicId: "epic-1", chatId: "chat-1" };
+const COMPOSER_DRAFT_STORAGE_KEY = phoneDraftRowKey(
+  persistKey(STORE_KEYS.composerDraftByTask),
+  "user-1",
+  "drafts",
+  stampDraftKey("user-1", chatDraftKey(CHAT_ADDRESS)),
+);
 const PERSONAL_SANDBOX_HOST_ID = "personal-sandbox-after-pool";
 const PERSONAL_SANDBOX_ID = "sandbox-after-pool";
 
@@ -140,6 +150,7 @@ vi.mock("@/components/chat/composer/chat-composer", () => ({
           onClick={() =>
             props.onSubmitMessage({
               content: MESSAGE_CONTENT,
+              files: NO_FILES,
               contentText: "continue the review",
               attachments: [],
               settings: PICKED_SETTINGS,
@@ -239,14 +250,10 @@ vi.mock("@/hooks/sandboxes/use-sandbox-list-query", async (importOriginal) => ({
   ...(await importOriginal<
     typeof import("@/hooks/sandboxes/use-sandbox-list-query")
   >()),
-  useSandboxList: () => ({
-    data: {
-      sandboxes:
-        chatSandboxStateHarness.sandbox === null
-          ? []
-          : [chatSandboxStateHarness.sandbox],
-    },
-  }),
+  useSandboxRow: (field: "hostId" | "id", id: string | null) => {
+    const row = chatSandboxStateHarness.sandbox;
+    return row !== null && row[field] === id ? row : undefined;
+  },
 }));
 vi.mock(
   "@/hooks/sandboxes/use-sandbox-configurations",
@@ -282,6 +289,7 @@ import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { useChatSandboxState } from "@/hooks/sandboxes/use-chat-sandbox-state";
 import { readinessCatalogue } from "@/lib/sandboxes/__tests__/sandbox-catalogue-fixture";
 import { createFakeRunnerHost } from "../../../../../__tests__/create-fake-runner-host";
+import { NO_FILES } from "@/lib/composer/message-files";
 
 const EMPTY_BACKGROUND_STOP_TASK_IDS: ReadonlySet<string> = new Set();
 const RESTING_CHAT: RestingChatSandbox = {
@@ -362,20 +370,29 @@ function render(ui: ReactElement) {
 
 /** `access` for an ordinary chat, which takes a message input unless it says not. */
 function props(
-  access: Omit<ChatLowerAccessState, "messageInput"> & {
+  access: Omit<
+    ChatLowerAccessState,
+    "messageInput" | "accessPending" | "onRetryAccess"
+  > & {
     readonly messageInput?: boolean;
+    readonly accessPending?: boolean;
+    readonly onRetryAccess?: (() => void) | undefined;
   },
 ): ChatLowerInteractionSurfacesProps {
   const interview = interviewState();
   return {
-    epicId: "epic-1",
+    ...CHAT_ADDRESS,
     viewTabId: "tab-1",
-    chatId: "chat-1",
     hostId: "host-1",
     // This component receives the loaded chat projection. T8's task-session
     // readiness and T10's chat transport are tested together in ChatTile.
     runtime: { snapshotLoaded: true },
-    access: { messageInput: true, ...access },
+    access: {
+      messageInput: true,
+      accessPending: false,
+      onRetryAccess: undefined,
+      ...access,
+    },
     turn: {
       activeTurnStatus: null,
       steerCapable: false,
@@ -422,6 +439,7 @@ function props(
     },
     composer: {
       sessionSettingsSeed: null,
+      supplyFiles: () => null,
       fallbackSettingsSeed: null,
       nodeId: "chat-1",
       isActive: true,
@@ -438,6 +456,7 @@ function props(
       onContinueOnTeamHosts: () => undefined,
     },
     todo: null,
+    codexGoal: null,
     restoreContext: RESTORE_CONTEXT,
     providerFallback: NO_PROVIDER_FALLBACK,
     backgroundItems: undefined,
@@ -590,8 +609,18 @@ const FROZEN_MOVING_STATE_CASES = MOVING_STATE_CASES.flatMap(
   ],
 );
 
+beforeEach(installDraftStorageLock);
 beforeEach(() => {
   window.localStorage.removeItem(COMPOSER_DRAFT_STORAGE_KEY);
+  useAuthStore.setState({
+    status: "signed-in",
+    contextMetadata: { userId: "user-1", username: "user-1" },
+    profile: {
+      userId: "user-1",
+      userName: "user-1",
+      email: "user-1@example.test",
+    },
+  });
   chatSandboxStateHarness.task = { kind: "other" };
   chatSandboxStateHarness.sandbox = null;
   chatSandboxStateHarness.entry = null;
@@ -626,6 +655,11 @@ function publishSandbox(entry: HostDirectoryEntry): void {
 
 afterEach(() => {
   cleanup();
+  useAuthStore.setState({
+    status: "signed-out",
+    contextMetadata: null,
+    profile: null,
+  });
   composerProps.length = 0;
   useSelectionAuthorityStore.getState().reset();
   useSurfaceHostSelectionStore.getState().resetForTests();
@@ -679,6 +713,7 @@ function ResolvedChatLowerSurface(props: {
     reachable: chatSandboxStateHarness.reachable,
     ownedByViewer: true,
     environmentOwned: false,
+    startAsked: false,
   });
   const stateLine = chatSandboxStateLine(view.line, null);
   const footerBlocksComposer =
@@ -693,7 +728,7 @@ function ResolvedChatLowerSurface(props: {
           <ChatLowerInteractionSurfaces {...props.lower} />
         </ChatStateLineContext.Provider>
       </ChatSandboxFooterBlocksComposerContext.Provider>
-      <ChatSandboxFooter line={view.line} />
+      <ChatSandboxFooter line={view.line} typingStarts />
     </>
   );
 }
@@ -735,7 +770,6 @@ describe("the composer of an evicted chat the pool serves", () => {
         expect(
           screen.queryByRole("button", { name: /^Clone( agent)?$/ }),
         ).toBeNull();
-        expect(screen.queryByTestId("host-workspace-selector")).toBeNull();
       }
       expect(
         screen.getByRole("button", { name: "Start a sandbox" }),
@@ -836,6 +870,7 @@ describe("the composer of an evicted chat the pool serves", () => {
         reachable: false,
         ownedByViewer: true,
         environmentOwned: false,
+        startAsked: false,
       });
       const stateLine = chatSandboxStateLine(
         view.line,
@@ -868,7 +903,6 @@ describe("the composer of an evicted chat the pool serves", () => {
       expect(
         screen.queryByRole("button", { name: /^Clone( agent)?$/ }),
       ).toBeNull();
-      expect(screen.queryByTestId("host-workspace-selector")).toBeNull();
       expect(screen.queryByTestId("composer-stub")).toBeNull();
       if (state.kind === "failed") {
         expect(screen.getByRole("button", { name: "Details" })).toBeTruthy();
@@ -1130,6 +1164,17 @@ describe("the composer of an evicted chat the pool serves", () => {
     useComposerDraftStore.setState({ drafts: {} });
     window.localStorage.setItem(COMPOSER_DRAFT_STORAGE_KEY, persistedBytes);
     vi.resetModules();
+    const { useAuthStore: freshAuthStore } =
+      await import("@/stores/auth/auth-store");
+    freshAuthStore.setState({
+      status: "signed-in",
+      contextMetadata: { userId: "user-1", username: "user-1" },
+      profile: {
+        userId: "user-1",
+        userName: "user-1",
+        email: "user-1@example.test",
+      },
+    });
     const freshDraftStoreModule =
       await import("@/stores/composer/composer-draft-store");
     expect(freshDraftStoreModule.useComposerDraftStore).not.toBe(
@@ -1293,7 +1338,7 @@ describe("the composer of an evicted chat the pool serves", () => {
     await waitFor(() =>
       expect(
         useSurfaceHostSelectionStore.getState().selections[
-          newConversationSurfaceKey(source.epicId)
+          newBotSurfaceKey(source.epicId)
         ],
       ).toBe(PERSONAL_SANDBOX_HOST_ID),
     );
@@ -1319,10 +1364,11 @@ describe("the composer of an evicted chat the pool serves", () => {
       reachable: false,
       ownedByViewer: true,
       environmentOwned: false,
+      startAsked: false,
     });
     expect(view.line).toMatchObject({ place: "footer", state: RESTING_CHAT });
-    const target = wakeOf(view);
-    if (target === undefined)
+    const target = boxSandboxOf(view);
+    if (target?.kind !== "resting")
       throw new Error("the known configuration did not permit wake");
 
     const BoundRestingComposer = () => {

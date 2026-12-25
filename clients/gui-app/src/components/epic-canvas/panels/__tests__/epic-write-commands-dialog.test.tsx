@@ -1,6 +1,7 @@
 import { cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { RefusedChange } from "@traycer/protocol/host/epic/refused-changes";
 import type { CommandRecord } from "@traycer-clients/shared/replica-runtime";
 import { EpicWriteCommandsDialog } from "@/components/epic-canvas/panels/epic-write-commands-dialog";
 import {
@@ -16,10 +17,29 @@ const mocks = vi.hoisted(() => ({
   retryWriteCommand: vi.fn<(commandId: string) => void>(),
   discardWriteCommand: vi.fn<(commandId: string) => void>(),
   commands: [] as EpicWriteCommandRow[],
+  refusedChanges: [] as RefusedChange[],
+  hostCanDismiss: true,
+  dismiss: vi.fn<(input: { epicId: string; ids: string[] }) => void>(),
+  dismissPending: false,
 }));
 
 vi.mock("@/lib/epic-selectors", () => ({
   useEpicWriteCommands: () => mocks.commands,
+  useEpicRefusedChanges: () => mocks.refusedChanges,
+  useOpenEpicId: () => "epic-1",
+}));
+
+vi.mock("@/hooks/host/use-host-supports-method", () => ({
+  useHostSupportsMethod: (_hostId: string | null, method: string) =>
+    method === "epic.refusedChanges.dismiss" && mocks.hostCanDismiss,
+}));
+
+vi.mock("@/hooks/epic/use-epic-dismiss-refused-changes-mutation", () => ({
+  useEpicDismissRefusedChanges: () => ({
+    mutate: mocks.dismiss,
+    isPending: mocks.dismissPending,
+    isSuccess: false,
+  }),
 }));
 
 /**
@@ -45,6 +65,10 @@ afterEach(() => {
   mocks.retryWriteCommand.mockReset();
   mocks.discardWriteCommand.mockReset();
   mocks.commands = [];
+  mocks.refusedChanges = [];
+  mocks.hostCanDismiss = true;
+  mocks.dismiss.mockReset();
+  mocks.dismissPending = false;
 });
 
 function queuedCommand(
@@ -379,5 +403,68 @@ describe("<EpicWriteCommandsDialog />", () => {
         within(row).queryByTestId("epic-write-command-discard"),
       ).toBeNull();
     }
+  });
+});
+
+describe("<EpicWriteCommandsDialog /> with changes refused later", () => {
+  const COMMENT: RefusedChange = {
+    id: "refused-1",
+    name: "Auth Spec",
+    commentText: "First line\nSecond line",
+  };
+
+  function renderRefused(changes: RefusedChange[]): void {
+    mocks.refusedChanges = changes;
+    renderDialog([]);
+  }
+
+  it("shows a refused document change by name and dismisses it on the host by its id", async () => {
+    const user = userEvent.setup();
+    renderRefused([{ id: "refused-2", name: "Auth Spec", commentText: null }]);
+    const row = screen.getByTestId("epic-refused-change-refused-2");
+    expect(within(row).getByText("Auth Spec")).toBeTruthy();
+    expect(within(row).getByText("Not saved")).toBeTruthy();
+    expect(within(row).queryByTestId("epic-refused-change-copy")).toBeNull();
+    expect(screen.queryByTestId("epic-write-commands-empty")).toBeNull();
+
+    await user.click(within(row).getByTestId("epic-refused-change-dismiss"));
+
+    expect(mocks.dismiss.mock.calls).toEqual([
+      [{ epicId: "epic-1", ids: ["refused-2"] }],
+    ]);
+    // The host's list is the only one: the row goes when the host says so.
+    expect(screen.getByTestId("epic-refused-change-refused-2")).toBeTruthy();
+  });
+
+  it("shows a comment's whole text and copies it", async () => {
+    const user = userEvent.setup();
+    renderRefused([COMMENT]);
+    const row = screen.getByTestId("epic-refused-change-refused-1");
+    expect(within(row).getByText("Comment on “Auth Spec”")).toBeTruthy();
+    expect(
+      within(row).getByTestId("epic-refused-change-text").textContent,
+    ).toBe(COMMENT.commentText);
+
+    await user.click(within(row).getByTestId("epic-refused-change-copy"));
+
+    expect(await navigator.clipboard.readText()).toBe(COMMENT.commentText);
+    expect(await within(row).findByText("Copied")).toBeTruthy();
+  });
+
+  it("offers no dismissal a host cannot answer, and none twice", () => {
+    mocks.hostCanDismiss = false;
+    renderRefused([COMMENT]);
+    expect(screen.queryByTestId("epic-refused-change-dismiss")).toBeNull();
+    expect(screen.getByTestId("epic-refused-change-copy")).toBeTruthy();
+    cleanup();
+
+    mocks.hostCanDismiss = true;
+    mocks.dismissPending = true;
+    renderRefused([COMMENT]);
+    expect(
+      screen
+        .getByTestId("epic-refused-change-dismiss")
+        .hasAttribute("disabled"),
+    ).toBe(true);
   });
 });

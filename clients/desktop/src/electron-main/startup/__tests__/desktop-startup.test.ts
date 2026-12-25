@@ -33,6 +33,7 @@ import {
 import { WsStreamClient } from "@traycer-clients/shared/host-transport/ws-stream-client";
 import { DesktopStateAdmissions } from "../../desktop-state/desktop-state-admissions";
 import { systemDesktopStateClock } from "../../desktop-state/desktop-state-service";
+import { ConnectorReturnInbox } from "../../ipc/connector-return-ipc";
 import type { DraftImageLedger } from "../../draft-images/draft-image-store";
 import { appIconBadgeWindows } from "../../windows/app-icon-badge-windows";
 import { PerWindowState } from "../../windows/per-window-state";
@@ -130,6 +131,15 @@ vi.mock("../../ipc/register-runner-ipc", () => ({
     disposeFns: Array<() => void> = [];
     install(): void {}
     fanOut(): void {}
+    refreshBrowserDisplayScale(): void {}
+    warmBearerKeys(): void {}
+    installDesktopState(): void {}
+    installDraftImages(): void {}
+    installUndeliveredSends(): void {}
+    installPendingLandingReturn(): void {}
+    installLandingSends(): void {}
+    installHostLifecycle(): void {}
+    safeSendToWindow(): void {}
     dispose(): void {}
   },
 }));
@@ -168,8 +178,15 @@ vi.mock("../../draft-images/draft-image-store", async (importOriginal) => ({
     }
   },
 }));
+const zoomListeners = vi.hoisted(() => new Set<() => void>());
 vi.mock("../../windows/window-zoom", () => ({
-  createWindowZoomController: () => ({ getZoomFactor: () => 1 }),
+  createWindowZoomController: () => ({
+    getZoomFactor: () => 1,
+    onChange: (listener: () => void) => {
+      zoomListeners.add(listener);
+      return () => zoomListeners.delete(listener);
+    },
+  }),
   loadInitialZoomPercentSync: () => 100,
   zoomPercentToFactor: () => 1,
 }));
@@ -182,9 +199,6 @@ vi.mock("../../windows/window-geometry", () => ({
   loadInitialWindowGeometrySync: () => null,
   resolvePrimaryWindowPlacement: () => ({}),
   resolveSecondaryWindowPlacement: () => ({}),
-}));
-vi.mock("../../windows/epic-window-ownership", () => ({
-  EpicWindowOwnership: class {},
 }));
 interface StartupAuthSnapshot {
   readonly status: "signed-in" | "signed-out" | "signing-in" | "unverified";
@@ -216,6 +230,7 @@ const startupWiring = vi.hoisted(() => ({
   >,
   persistedImageRootSources: [] as Array<() => Iterable<string>>,
   constructCredentialsStore: false,
+  constructLifecycleStore: false,
 }));
 
 function persistedImageRootSource(
@@ -419,10 +434,38 @@ vi.mock("../../auth/file-token-store", () => ({
     }
   },
 }));
+// Real past the lifecycle store, which only the app zoom case gets past.
+vi.mock("../../host/host-controller", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../host/host-controller")>()),
+  HostController: class {
+    onMutationProgress(): void {}
+    quiesce(): void {}
+  },
+}));
+vi.mock("../../host/host-lifecycle-transitions", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("../../host/host-lifecycle-transitions")
+  >()),
+  HostLifecycleService: class {
+    holdLaneOnLaunchPresence(): Promise<void> {
+      return Promise.resolve();
+    }
+    startObserving(): void {}
+    dispose(): void {}
+  },
+}));
+vi.mock("../../ipc/connector-attempt-ipc", () => ({
+  registerConnectorAttemptIpc: () => undefined,
+}));
 vi.mock("../../host/host-lifecycle-policy", () => ({
   HostLifecyclePolicyStore: class {
     constructor() {
-      throw new Error("stop-after-host-token-source");
+      if (!startupWiring.constructLifecycleStore) {
+        throw new Error("stop-after-host-token-source");
+      }
+    }
+    readPolicy(): Promise<{ mode: string; rev: number }> {
+      return Promise.resolve({ mode: "managed", rev: 0 });
     }
   },
 }));
@@ -722,10 +765,12 @@ describe("runPreReady - scheme/crash-reporter ordering", () => {
         environment: "dev",
         isDev: true,
         iconPath: "",
+        dockIconPath: "",
         preloadPath: "",
         authnBaseUrl: "",
       },
       pendingAuthReturnSignal: false,
+      connectorReturns: new ConnectorReturnInbox(),
       bridge: null,
     });
 
@@ -1367,5 +1412,34 @@ describe("the sign-in main's host token source mints with", () => {
       source.obtain("another-user", HOST_ID, true, ask),
     ).resolves.toEqual({ kind: "no-sign-in" });
     expect(mintHostTokenViaHttp).not.toHaveBeenCalled();
+  });
+
+  // Last: this one start runs on into the window phase.
+  it("has the browser tabs look at their scale again when the app's zoom changes", async () => {
+    const { RunnerIpcBridge } = await import("../../ipc/register-runner-ipc");
+    const refresh = vi.spyOn(
+      RunnerIpcBridge.prototype,
+      "refreshBrowserDisplayScale",
+    );
+    startupWiring.constructCredentialsStore = true;
+    startupWiring.constructLifecycleStore = true;
+    zoomListeners.clear();
+    const { runDesktopStartup } = await import("../desktop-startup");
+    const load = vi.spyOn(DesktopStateStore.prototype, "load");
+    try {
+      // It stops further on, at something this file's stubs leave out.
+      await runDesktopStartup().catch(() => undefined);
+      refresh.mockClear();
+
+      for (const listener of zoomListeners) listener();
+
+      expect(refresh).toHaveBeenCalledTimes(1);
+    } finally {
+      for (const store of load.mock.contexts)
+        if (store instanceof DesktopStateStore) startedStores.push(store);
+      load.mockRestore();
+      startupWiring.constructLifecycleStore = false;
+      refresh.mockRestore();
+    }
   });
 });

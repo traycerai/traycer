@@ -53,25 +53,18 @@ function projection(
   };
 }
 
-function taskState(
-  chats: readonly ChatProjection[],
-  artifactIds: readonly string[],
-  deletedArtifactIds: readonly string[],
-) {
+function taskState(chats: readonly ChatProjection[]) {
   return {
     chats: {
       allIds: chats.map((chat) => chat.id),
       byId: Object.fromEntries(chats.map((chat) => [chat.id, chat])),
     },
-    artifacts: { allIds: artifactIds, byId: {} },
-    deletedArtifacts: { allIds: deletedArtifactIds, byId: {} },
     chatMigration: EMPTY_CHAT_MIGRATION_SLICE,
   };
 }
 
-const KNOWN_ARTIFACTS = censusOf({
+const TASK_CENSUS = censusOf({
   chatIds: ["root", "child"],
-  artifactIds: ["art-1"],
   uncheckedChatIds: [],
 });
 
@@ -79,9 +72,9 @@ describe("chatTitleKind", () => {
   it.each<ChatKind>(["bot", "thread", "agent"])(
     "reads a stated %s kind",
     (kind) => {
-      expect(
-        chatTitleKind(source("c", { chatKind: kind }), KNOWN_ARTIFACTS),
-      ).toBe(kind);
+      expect(chatTitleKind(source("c", { chatKind: kind }), TASK_CENSUS)).toBe(
+        kind,
+      );
     },
   );
 
@@ -89,36 +82,54 @@ describe("chatTitleKind", () => {
     expect(
       chatTitleKind(
         source("child", { parentId: "root", chatKind: "bot" }),
-        KNOWN_ARTIFACTS,
+        TASK_CENSUS,
       ),
     ).toBe("bot");
   });
 
   it("reads a top-level chat with no stated kind as a bot", () => {
-    expect(chatTitleKind(source("root", {}), KNOWN_ARTIFACTS)).toBe("bot");
+    expect(chatTitleKind(source("root", {}), TASK_CENSUS)).toBe("bot");
   });
 
   it("reads a kind-less child of a chat of the task as an agent", () => {
     expect(
-      chatTitleKind(source("child", { parentId: "root" }), KNOWN_ARTIFACTS),
+      chatTitleKind(
+        source("child", { parentId: "root", parentKind: "chat" }),
+        TASK_CENSUS,
+      ),
     ).toBe("agent");
   });
 
   it("reads a chat carrying threadOf as a thread", () => {
-    expect(
-      chatTitleKind(source("t", { threadOf: "root" }), KNOWN_ARTIFACTS),
-    ).toBe("thread");
+    expect(chatTitleKind(source("t", { threadOf: "root" }), TASK_CENSUS)).toBe(
+      "thread",
+    );
   });
 
   it("keeps `chat` for a kind-less chat on one of the task's artifacts", () => {
     expect(
-      chatTitleKind(source("c", { parentId: "art-1" }), KNOWN_ARTIFACTS),
+      chatTitleKind(
+        source("c", { parentId: "art-1", parentKind: "artifact" }),
+        TASK_CENSUS,
+      ),
     ).toBe("chat");
   });
 
   it("keeps `chat` for a chat under a parent the task does not hold yet", () => {
     expect(
-      chatTitleKind(source("c", { parentId: "not-here" }), KNOWN_ARTIFACTS),
+      chatTitleKind(
+        source("c", { parentId: "not-here", parentKind: "none" }),
+        TASK_CENSUS,
+      ),
+    ).toBe("chat");
+  });
+
+  it("keeps `chat` for a kind-less chat whose parent kind is not confirmed", () => {
+    expect(
+      chatTitleKind(
+        source("c", { parentId: "root", parentKind: "unconfirmed" }),
+        TASK_CENSUS,
+      ),
     ).toBe("chat");
   });
 
@@ -126,33 +137,25 @@ describe("chatTitleKind", () => {
     expect(
       chatTitleKind(
         source("c", { chatKind: "bot", pendingMove: true }),
-        KNOWN_ARTIFACTS,
+        TASK_CENSUS,
       ),
     ).toBe("chat");
   });
 });
 
 describe("taskChatCensus", () => {
-  it("holds every chat and the live and deleted artifacts", () => {
+  it("holds every chat", () => {
     const census = taskChatCensus(
-      taskState(
-        [projection("a", {}), projection("b", {})],
-        ["art-1"],
-        ["art-gone"],
-      ),
+      taskState([projection("a", {}), projection("b", {})]),
     );
     expect([...census.chatIds]).toEqual(["a", "b"]);
-    expect([...(census.artifactIds ?? [])].sort()).toEqual([
-      "art-1",
-      "art-gone",
-    ]);
   });
 
   describe("sharing", () => {
     const chats = [projection("a", {}), projection("b", {})];
 
     function stateOf() {
-      return taskState(chats, ["art-1"], ["art-gone"]);
+      return taskState(chats);
     }
 
     it("returns one census for the same id arrays", () => {
@@ -185,30 +188,6 @@ describe("taskChatCensus", () => {
       expect([...first.chatIds]).toEqual(["a", "b"]);
     });
 
-    it("builds a fresh census for a new artifacts.allIds array", () => {
-      const state = stateOf();
-      const first = taskChatCensus(state);
-      const next = taskChatCensus({
-        ...state,
-        artifacts: { allIds: ["art-1", "art-2"], byId: {} },
-      });
-      expect(next).not.toBe(first);
-      expect(next.artifactIds?.has("art-2")).toBe(true);
-      expect(first.artifactIds?.has("art-2")).toBe(false);
-    });
-
-    it("builds a fresh census for a new deletedArtifacts.allIds array", () => {
-      const state = stateOf();
-      const first = taskChatCensus(state);
-      const next = taskChatCensus({
-        ...state,
-        deletedArtifacts: { allIds: [], byId: {} },
-      });
-      expect(next).not.toBe(first);
-      expect(next.artifactIds?.has("art-gone")).toBe(false);
-      expect(first.artifactIds?.has("art-gone")).toBe(true);
-    });
-
     it("builds a fresh census when the chats its computer could not check change", () => {
       const state = stateOf();
       const first = taskChatCensus(state);
@@ -218,7 +197,7 @@ describe("taskChatCensus", () => {
         outcome: "done",
         reason: null,
         kindlessAreUpdating: false,
-        exemptChatIds: [],
+        chatCreateReadiness: "ready",
         uncheckedChatIds: [
           { chatId: "a", ownerUserId: "user-1", reason: "no-evidence" },
         ],
@@ -239,15 +218,11 @@ describe("taskChatCensus", () => {
       const before = taskChatCensus(state);
       taskChatCensus({
         ...state,
-        artifacts: { allIds: [], byId: {} },
+        chats: { allIds: ["z"], byId: { z: projection("z", {}) } },
       });
-      // The cache holds one entry per chat id list: the original lists are
-      // rebuilt, never served the other artifacts' census.
+      // The cache holds one entry per chat id list: the original list is
+      // rebuilt, never served the other list's census.
       const again = taskChatCensus(state);
-      expect([...(again.artifactIds ?? [])].sort()).toEqual([
-        "art-1",
-        "art-gone",
-      ]);
       expect([...again.chatIds]).toEqual([...before.chatIds]);
     });
   });
@@ -255,22 +230,18 @@ describe("taskChatCensus", () => {
 
 describe("chatTitleKindIn", () => {
   it("reads `chat` for a chat the task holds no row for", () => {
-    expect(
-      chatTitleKindIn(taskState([projection("a", {})], [], []), "missing"),
-    ).toBe("chat");
+    expect(chatTitleKindIn(taskState([projection("a", {})]), "missing")).toBe(
+      "chat",
+    );
   });
 
   it("reads the role of a chat the task holds", () => {
-    const state = taskState(
-      [
-        projection("root", {}),
-        projection("child", { parentId: "root" }),
-        projection("thr", { chatKind: "thread" }),
-        projection("on-artifact", { parentId: "art-1" }),
-      ],
-      ["art-1"],
-      [],
-    );
+    const state = taskState([
+      projection("root", {}),
+      projection("child", { parentId: "root", parentKind: "chat" }),
+      projection("thr", { chatKind: "thread" }),
+      projection("on-artifact", { parentId: "art-1", parentKind: "artifact" }),
+    ]);
     expect(chatTitleKindIn(state, "root")).toBe("bot");
     expect(chatTitleKindIn(state, "child")).toBe("agent");
     expect(chatTitleKindIn(state, "thr")).toBe("thread");
@@ -278,9 +249,9 @@ describe("chatTitleKindIn", () => {
   });
 
   it("does not read an own-property name off the prototype", () => {
-    expect(
-      chatTitleKindIn(taskState([projection("a", {})], [], []), "toString"),
-    ).toBe("chat");
+    expect(chatTitleKindIn(taskState([projection("a", {})]), "toString")).toBe(
+      "chat",
+    );
   });
 });
 

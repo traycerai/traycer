@@ -27,6 +27,7 @@ import {
   artifactProjection,
   listedRefRow,
 } from "@/components/chat/__tests__/agent-reference-chip-support";
+import type { ArtifactRecord } from "@/stores/epics/open-epic/artifact-record";
 import type { ChatRecordRefRow } from "@/stores/epics/open-epic/chat-record-refs";
 import type {
   OpenEpicState,
@@ -490,7 +491,7 @@ describe("decideAgentOpen when the task's list collides with the agent", () => {
   });
 });
 
-describe("decideAgentOpen when the task has not said what holds the agent's chat id", () => {
+describe("decideAgentOpen while the task's index lane has not said whether an artifact holds the chat id", () => {
   it("is not checked whatever the public id, source or open tile", () => {
     for (const source of ["list", "host"] as const) {
       for (const publicId of ["agt-public-1", null]) {
@@ -522,7 +523,6 @@ describe("listedRefusesNewOpen", () => {
     expect(listedRefusesNewOpen("public-id-changed")).toBe(false);
   });
 });
-
 describe("decideAgentOpen when the open's tab holds a tile of another owner at the agent's address", () => {
   const held: OpenTaskView = {
     ...openTask(LISTED_SAME, false),
@@ -743,7 +743,12 @@ describe("listedAgentMatch", () => {
 
   it("is absent when nothing is listed under the chat id", () => {
     expect(
-      listedAgentMatch(emptyStore().store.getState(), served, "fallback-host"),
+      listedAgentMatch(
+        emptyStore().store.getState(),
+        served,
+        "fallback-host",
+        null,
+      ),
     ).toBe("absent");
   });
 
@@ -753,6 +758,7 @@ describe("listedAgentMatch", () => {
         listing([row("owner-1")]).store.getState(),
         served,
         "fallback-host",
+        null,
       ),
     ).toBe("same");
   });
@@ -764,6 +770,7 @@ describe("listedAgentMatch", () => {
           listing(rows).store.getState(),
           served,
           "fallback-host",
+          null,
         ),
       ).toBe("collides");
     }
@@ -777,6 +784,7 @@ describe("listedAgentMatch", () => {
         listing([converting]).store.getState(),
         served,
         "fallback-host",
+        null,
       ),
     ).toBe("collides");
   });
@@ -807,7 +815,7 @@ describe("listedAgentMatch", () => {
     });
 
     expect(
-      listedAgentMatch(handle.store.getState(), served, "fallback-host"),
+      listedAgentMatch(handle.store.getState(), served, "fallback-host", null),
     ).toBe("collides");
   });
 
@@ -819,6 +827,7 @@ describe("listedAgentMatch", () => {
         ]).store.getState(),
         served,
         "fallback-host",
+        null,
       ),
     ).toBe("collides");
   });
@@ -833,7 +842,7 @@ describe("listedAgentMatch", () => {
     });
 
     expect(
-      listedAgentMatch(handle.store.getState(), served, "fallback-host"),
+      listedAgentMatch(handle.store.getState(), served, "fallback-host", null),
     ).toBe("collides");
   });
 
@@ -846,7 +855,7 @@ describe("listedAgentMatch", () => {
 
     it("is pending for a chat id with no row and no removal fact", () => {
       expect(
-        listedAgentMatch(unarchivedStore({}), served, "fallback-host"),
+        listedAgentMatch(unarchivedStore({}), served, "fallback-host", null),
       ).toBe("pending");
     });
 
@@ -856,16 +865,25 @@ describe("listedAgentMatch", () => {
           unarchivedStore({ absentIds: new Set(["chat-1"]) }),
           served,
           "fallback-host",
+          null,
         ),
       ).toBe("absent");
     });
 
-    it("stays pending when the stream only retracted the bare id, which another owner or host can share", () => {
+    it("stays pending when the stream only retracted another owner's or another computer's copy of the id", () => {
       expect(
         listedAgentMatch(
-          unarchivedStore({ chatRetractions: { "chat-1": "deleted" } }),
+          unarchivedStore({
+            chatRetractions: {
+              "chat-1": {
+                [HOST_ID]: { "owner-2": "deleted" },
+                "host-other": { "owner-1": "deleted" },
+              },
+            },
+          }),
           served,
           "fallback-host",
+          null,
         ),
       ).toBe("pending");
     });
@@ -874,11 +892,14 @@ describe("listedAgentMatch", () => {
       expect(
         listedAgentMatch(
           unarchivedStore({
-            chatRetractions: { "chat-1": "deleted" },
+            chatRetractions: {
+              "chat-1": { "host-other": { "owner-1": "deleted" } },
+            },
             absentIds: new Set(["chat-1"]),
           }),
           served,
           "fallback-host",
+          null,
         ),
       ).toBe("absent");
     });
@@ -897,6 +918,7 @@ describe("listedAgentMatch", () => {
           }),
           served,
           "fallback-host",
+          null,
         ),
       ).toBe("absent");
     });
@@ -910,13 +932,19 @@ describe("listedAgentMatch", () => {
         });
 
       expect(
-        listedAgentMatch(deleted("owner-2", HOST_ID), served, "fallback-host"),
+        listedAgentMatch(
+          deleted("owner-2", HOST_ID),
+          served,
+          "fallback-host",
+          null,
+        ),
       ).toBe("pending");
       expect(
         listedAgentMatch(
           deleted("owner-1", "host-other"),
           served,
           "fallback-host",
+          null,
         ),
       ).toBe("pending");
     });
@@ -926,11 +954,104 @@ describe("listedAgentMatch", () => {
       handle.store.setState({ chatListCoverage: "unarchived" });
 
       expect(
-        listedAgentMatch(handle.store.getState(), served, "fallback-host"),
+        listedAgentMatch(
+          handle.store.getState(),
+          served,
+          "fallback-host",
+          null,
+        ),
       ).toBe("same");
     });
   });
 
+  describe("with the record of the chat id from the task's index lane", () => {
+    const LIVE: ArtifactRecord = { state: "live", kind: "spec" };
+    const DELETED: ArtifactRecord = { state: "deleted" };
+    const UNKNOWN: ArtifactRecord = { state: "unknown" };
+    const PENDING: ArtifactRecord = { state: "pending" };
+
+    it("collides when the lane holds a live artifact under the chat id, though the chat row is this agent's and the projection holds none", () => {
+      const state = listing([row("owner-1")]).store.getState();
+      expect(Object.hasOwn(state.artifacts.byId, "chat-1")).toBe(false);
+
+      expect(listedAgentMatch(state, served, "fallback-host", LIVE)).toBe(
+        "collides",
+      );
+    });
+
+    it("reads a deleted artifact as no artifact: the chat rows decide", () => {
+      const state = listing([row("owner-1")]).store.getState();
+
+      expect(listedAgentMatch(state, served, "fallback-host", DELETED)).toBe(
+        "same",
+      );
+      expect(
+        listedAgentMatch(
+          emptyStore().store.getState(),
+          served,
+          "fallback-host",
+          DELETED,
+        ),
+      ).toBe("absent");
+    });
+
+    it("reads an id the lane does not know as no artifact: the chat rows decide", () => {
+      const state = listing([row("owner-1")]).store.getState();
+
+      expect(listedAgentMatch(state, served, "fallback-host", UNKNOWN)).toBe(
+        "same",
+      );
+    });
+
+    it("is pending while the lane has not answered, with the chat row listed or with nothing listed", () => {
+      expect(
+        listedAgentMatch(
+          listing([row("owner-1")]).store.getState(),
+          served,
+          "fallback-host",
+          PENDING,
+        ),
+      ).toBe("pending");
+      expect(
+        listedAgentMatch(
+          emptyStore().store.getState(),
+          served,
+          "fallback-host",
+          PENDING,
+        ),
+      ).toBe("pending");
+    });
+
+    it("still collides on a chat row under another owner while the lane has not answered", () => {
+      expect(
+        listedAgentMatch(
+          listing([row("owner-2")]).store.getState(),
+          served,
+          "fallback-host",
+          PENDING,
+        ),
+      ).toBe("collides");
+    });
+
+    it("still collides on an artifact the projection holds while the lane has not answered", () => {
+      const handle = listing([row("owner-1")]);
+      handle.store.setState({
+        artifacts: {
+          allIds: ["chat-1"],
+          byId: { "chat-1": artifactProjection("chat-1") },
+        },
+      });
+
+      expect(
+        listedAgentMatch(
+          handle.store.getState(),
+          served,
+          "fallback-host",
+          PENDING,
+        ),
+      ).toBe("collides");
+    });
+  });
   describe("a projection chat the list does not hold", () => {
     const NO_HOST_CHAT = {
       id: "chat-1",
@@ -960,9 +1081,12 @@ describe("listedAgentMatch", () => {
           state,
           agent({ ownerHostId: "fallback-host" }),
           "fallback-host",
+          null,
         ),
       ).toBe("same");
-      expect(listedAgentMatch(state, served, "fallback-host")).toBe("collides");
+      expect(listedAgentMatch(state, served, "fallback-host", null)).toBe(
+        "collides",
+      );
     });
   });
 });

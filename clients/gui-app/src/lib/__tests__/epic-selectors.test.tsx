@@ -1,4 +1,3 @@
-import { keylessDirectoryPq } from "@traycer-clients/shared/test-fixtures/remote-host-identity";
 import { useMemo, type ReactNode } from "react";
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -16,9 +15,10 @@ import {
   deriveEpicCloudFreshnessView,
   epicNodeRecency,
   epicNodeRefForNodeId,
+  liveAgentIdsSnapshot,
   useEpicArtifactRecords,
+  useEpicChatRecords,
   useEpicChatBackupHasNoCloudTask,
-  useEpicChatHarnessId,
   useEpicAgentReference,
   useEpicCommentsHaveNoUsableRoom,
   useEpicFileArtifactViewer,
@@ -32,16 +32,31 @@ import {
 vi.mock("@/hooks/host/use-addressable-host-id", () => ({
   useAddressableHostId: () => "host-addressable",
 }));
+
+const build = vi.hoisted(() => ({ hasPool: false }));
+vi.mock(
+  "@traycer-clients/shared/host-client/host-rpc-routing",
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import("@traycer-clients/shared/host-client/host-rpc-routing")
+      >();
+    return {
+      ...actual,
+      readProcessHostRpcTierPlan: () =>
+        build.hasPool
+          ? actual.createHostRpcTierPlan(poolEntry)
+          : actual.NO_POOL_HOST_RPC_TIER_PLAN,
+    };
+  },
+);
 import {
   openStoreForTest,
   type OpenedStoreForTest,
 } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
-import type { RemoteHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
-import {
-  installHostConnectionRegistrySource,
-  resetHostConnectionRegistryForTest,
-} from "@traycer-clients/shared/host-client/host-connection-registry";
+import { chatRecordKey } from "@/stores/epics/open-epic/chat-record-head";
+import { poolEntry } from "@traycer-clients/shared/host-client/__tests__/routing-entry-fixtures";
 import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 
 const handles: OpenedStoreForTest[] = [];
@@ -53,7 +68,7 @@ afterEach(() => {
     handle.dispose();
   }
   handles.length = 0;
-  resetHostConnectionRegistryForTest();
+  build.hasPool = false;
 });
 
 describe("useRegisteredEpicLiveAgents", () => {
@@ -168,7 +183,11 @@ describe("useRegisteredEpicLiveAgents", () => {
         allIds: ["bot-1", "worker-1"],
         byId: {
           "bot-1": chat("bot-1", null),
-          "worker-1": { ...chat("worker-1", null), parentId: "bot-1" },
+          "worker-1": {
+            ...chat("worker-1", null),
+            parentId: "bot-1",
+            parentKind: "chat",
+          },
         },
       },
     });
@@ -186,39 +205,6 @@ describe("useRegisteredEpicLiveAgents", () => {
       "bot",
       "agent",
     ]);
-  });
-});
-
-describe("useEpicChatHarnessId", () => {
-  it("tracks a GUI harness and missing legacy settings", () => {
-    const handle = createHandle("epic-chat-harness");
-    handle.store.setState({
-      chats: {
-        allIds: ["chat-1"],
-        byId: {
-          "chat-1": chat("chat-1", "claude"),
-        },
-      },
-    });
-
-    const { result } = renderHook(() => useEpicChatHarnessId("chat-1"), {
-      wrapper: openEpicWrapper(handle),
-    });
-
-    expect(result.current).toBe("claude");
-
-    act(() => {
-      handle.store.setState({
-        chats: {
-          allIds: ["chat-1"],
-          byId: {
-            "chat-1": chat("chat-1", null),
-          },
-        },
-      });
-    });
-
-    expect(result.current).toBeNull();
   });
 });
 
@@ -253,46 +239,17 @@ describe("useEpicArtifactRecords", () => {
         handle.store.getState(),
         "owned-chat",
         "host-session",
+        "host-session",
       )?.hostId,
     ).toBe("host-a");
   });
 
-  it("keeps the environment owner key on a projected record reference for a team sandbox", () => {
-    const sandbox: RemoteHostDirectoryEntry = {
-      ...keylessDirectoryPq,
-      hostId: "host-team-sandbox",
-      label: "Team sandbox",
-      kind: "remote",
-      websocketUrl: null,
-      version: null,
-      transportDialability: "not-dialable",
-      owner: null,
-      publicKey: "team-key",
-      relayFuseGrace: false,
-      remoteStatus: {
-        connectivity: "offline",
-        viewerReachability: "ok",
-        clientCloud: "ok",
-        updateState: "current",
-        appVersion: null,
-        lastSeenAt: null,
-      },
-      sandbox: {
-        state: "suspended",
-        frozen: false,
-        profile: null,
-        ownerTeamName: "Platform",
-        ownerTeamId: "team-1",
-      },
-    };
-    installHostConnectionRegistrySource({
-      directory: {
-        findById: (hostId) => (hostId === sandbox.hostId ? sandbox : null),
-        onDirectoryChanged: () => ({ dispose: () => undefined }),
-      },
-      leases: null,
-    });
-    const handle = createHandle("epic-team-sandbox-owner");
+  it.each([
+    { copy: "with a copy in Traycer cloud", owner: "env_team" },
+    { copy: "without one", owner: undefined },
+  ])("names the owner $owner in the reference of a chat $copy", ({ owner }) => {
+    build.hasPool = true;
+    const handle = createHandle("epic-published-owner");
     handleHostIds.set(handle, "host-session");
     handle.store.setState({
       chats: {
@@ -301,24 +258,31 @@ describe("useEpicArtifactRecords", () => {
           "env-owned-chat": {
             ...chat("env-owned-chat", "claude"),
             userId: "env_team",
-            hostId: sandbox.hostId,
+            hostId: "host-team-sandbox",
           },
         },
       },
+      chatRecordHeads:
+        owner === undefined
+          ? {}
+          : {
+              [chatRecordKey(owner, "host-team-sandbox", "env-owned-chat")]: {
+                headSha256: "a".repeat(64),
+                throughRecordSeq: 1,
+                publishedAt: 1,
+              },
+            },
     });
 
-    expect(
-      epicNodeRefForNodeId(
-        handle.store.getState(),
-        "env-owned-chat",
-        "host-session",
-      ),
-    ).toMatchObject({
-      id: "env-owned-chat",
-      type: "chat",
-      hostId: sandbox.hostId,
-      ownerUserId: "env_team",
-    });
+    const reference = epicNodeRefForNodeId(
+      handle.store.getState(),
+      "env-owned-chat",
+      "host-session",
+      "host-session",
+    );
+    if (reference?.type !== "chat") throw new Error("expected a chat");
+    expect(reference.hostId).toBe("host-team-sandbox");
+    expect(reference.ownerUserId).toBe(owner);
   });
 });
 
@@ -1033,5 +997,107 @@ describe("useEpicFileArtifactViewer", () => {
       useRegisteredEpicFileArtifactViewer("epic-file-viewer", "docx-1"),
     );
     expect(registered.current).toBe("docx");
+  });
+});
+
+describe("liveAgentIdsSnapshot", () => {
+  it("skips an unchanged ID list and keeps membership stable across order changes", () => {
+    expect(liveAgentIdsSnapshot(null)).toBeNull();
+    const handle = createHandle("live-ids");
+    const reads = vi.fn();
+    const publish = (ids: string[]) => {
+      const allIds = new Proxy(ids, {
+        get(target, key, receiver): unknown {
+          if (key === "0") reads();
+          return Reflect.get(target, key, receiver);
+        },
+      });
+      handle.store.setState({
+        chats: {
+          allIds,
+          byId: Object.fromEntries(ids.map((id) => [id, chat(id, null)])),
+        },
+      });
+      reads.mockClear();
+    };
+    publish(["b", "a"]);
+    const initial = liveAgentIdsSnapshot(handle);
+    expect(initial).toEqual(new Set(["b", "a"]));
+    expect(reads).toHaveBeenCalled();
+    reads.mockClear();
+    handle.store.setState({ chats: { ...handle.store.getState().chats } });
+    expect(liveAgentIdsSnapshot(handle)).toBe(initial);
+    expect(reads).not.toHaveBeenCalled();
+    publish(["a", "b"]);
+    expect(liveAgentIdsSnapshot(handle)).toBe(initial);
+    expect(reads).toHaveBeenCalled();
+    reads.mockClear();
+    expect(liveAgentIdsSnapshot(handle)).toBe(initial);
+    expect(reads).not.toHaveBeenCalled();
+    publish(["a", "c"]);
+    expect(liveAgentIdsSnapshot(handle)).toEqual(new Set(["a", "c"]));
+    publish([]);
+    expect(liveAgentIdsSnapshot(handle)).toEqual(new Set());
+    expect(liveAgentIdsSnapshot(null)).toBeNull();
+  });
+});
+
+describe("useEpicChatRecords", () => {
+  it("uses the empty fallback between sessions and follows only the current store", () => {
+    const one = createHandle("optional-one");
+    const two = createHandle("optional-two");
+    const a = chat("a", null);
+    const b = { ...a, title: "second" };
+    one.store.setState({ chats: { allIds: ["a"], byId: { a } } });
+    two.store.setState({ chats: { allIds: ["a"], byId: { a: b } } });
+    let current: OpenedStoreForTest | null = null;
+    const { result, rerender } = renderHook(() => useEpicChatRecords(), {
+      wrapper: ({ children }: { readonly children: ReactNode }) => (
+        <EpicSessionContext.Provider value={current}>
+          {children}
+        </EpicSessionContext.Provider>
+      ),
+    });
+    const empty = result.current;
+    expect(empty).toEqual([]);
+    current = one;
+    rerender();
+    expect(result.current[0]).toBe(a);
+    current = null;
+    rerender();
+    expect(result.current).toBe(empty);
+    current = two;
+    rerender();
+    expect(result.current[0]).toBe(b);
+    const second = result.current;
+    act(() => one.store.setState({ chats: { allIds: [], byId: {} } }));
+    expect(result.current).toBe(second);
+    act(() => two.store.setState({ chats: { allIds: [], byId: {} } }));
+    expect(result.current).toBe(empty);
+  });
+
+  it("keeps the published chat array across unchanged slices and equal rebuilds", () => {
+    const handle = createHandle("equal-miss");
+    handleHostIds.set(handle, "served-a");
+    const a = chat("a", null);
+    const chats = { allIds: ["a"], byId: { a } };
+    handle.store.setState({ chats });
+    const { result, rerender } = renderHook(() => useEpicChatRecords(), {
+      wrapper: openEpicWrapper(handle),
+    });
+    const first = result.current;
+    const chatEntries = vi.spyOn(first, "entries");
+    try {
+      act(() => handle.store.setState({ chats: { ...chats } }));
+      expect(result.current).toBe(first);
+      chatEntries.mockClear();
+      act(() => handle.store.setState({}));
+      act(() => handle.store.setState({}));
+      rerender();
+      expect(chatEntries).not.toHaveBeenCalled();
+      expect(result.current).toBe(first);
+    } finally {
+      chatEntries.mockRestore();
+    }
   });
 });

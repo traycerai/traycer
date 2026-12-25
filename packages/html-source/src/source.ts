@@ -1,10 +1,6 @@
-import {
-  asciiLower,
-  isHtmlSpace,
-  parseDocument,
-  parseHtmlSource,
-  readAttributes,
-} from "./parse";
+import { toHtmlSource, type HtmlSource } from "./html-source";
+import { asciiLower, isHtmlSpace } from "./parse";
+import { readHtml } from "./source-tree";
 import type {
   ElementLocator,
   HtmlAttribute,
@@ -47,15 +43,31 @@ export function replaceRange(text: string, splice: SourceSplice): SourceChange {
   return applySplices(text, [splice]);
 }
 
+/** The elements of one start tag; the list is in source order. */
+export function elementsAt(
+  elements: HtmlElement[],
+  start: number,
+): HtmlElement[] {
+  let low = 0;
+  let high = elements.length;
+  while (low < high) {
+    const middle = (low + high) >> 1;
+    if ((elements[middle]?.startTag?.start ?? Infinity) < start)
+      low = middle + 1;
+    else high = middle;
+  }
+  let end = low;
+  while (elements[end]?.startTag?.start === start) end++;
+  return elements.slice(low, end);
+}
+
 export function locateElement(
-  text: string,
+  source: string | HtmlSource,
   locator: ElementLocator,
 ): LocateResult {
-  const elements = parseHtmlSource(text).elements;
+  const html = toHtmlSource(source);
   if (locator.kind === "position") {
-    const matches = elements.filter(
-      (candidate) => candidate.startTag?.start === locator.startTagOffset,
-    );
+    const matches = elementsAt(html.document.elements, locator.startTagOffset);
     const element = matches[0];
     if (!element) return { ok: false, reason: "not-found" };
     if (matches.length !== 1 || !element.isUniqueSource)
@@ -64,9 +76,11 @@ export function locateElement(
       return { ok: false, reason: "tag-mismatch" };
     return { ok: true, element };
   }
-  const matches = elements.filter(
-    (element) => element.effectiveTid === locator.tid,
-  );
+  return locateAmong(html.elementsWithTid(locator.tid));
+}
+
+/** The one element with an id, given every element that has it. */
+export function locateAmong(matches: HtmlElement[]): LocateResult {
   if (matches.some((element) => !element.isUniqueSource))
     return { ok: false, reason: "not-unique" };
   if (matches.length > 1) return { ok: false, reason: "ambiguous" };
@@ -178,48 +192,25 @@ export function stampPositions(
   const insertions = new Map<string, SourceSplice>();
   const removals: SourceSplice[] = [];
   const seen = new Set<number>();
-  // The hot serve path needs only start tags. Avoid allocating a second tree
-  // and decoding every attribute just to insert one marker per element.
-  const { elements, offset, nonUniqueNodes } = parseDocument(text);
-  for (const node of elements) {
-    const start = node.sourceCodeLocation?.startTag;
-    // Uniqueness was checked against EVERY node, before deduplicating the
+  for (const element of readHtml(text, name).document.elements) {
+    const { startTag, tagNameRange } = element;
+    // Uniqueness was checked against EVERY element, before deduplicating the
     // source edits themselves. An existing marker must also be stripped from
     // reconstructed tags, otherwise the browser would copy it to each clone.
-    if (!start || seen.has(start.startOffset)) continue;
-    seen.add(start.startOffset);
-    let nameEnd = start.startOffset + offset + 1;
-    while (
-      nameEnd < start.endOffset + offset &&
-      !isHtmlSpace(text.charAt(nameEnd)) &&
-      !"/>".includes(text.charAt(nameEnd))
-    )
-      nameEnd++;
-    const marker = String(start.startOffset + offset);
-    if (
-      node.attrs.some(
-        (attr) =>
-          asciiLower(
-            attr.prefix ? `${attr.prefix}:${attr.name}` : attr.name,
-          ) === name,
-      )
-    ) {
-      for (const attr of readAttributes(
-        text,
-        node,
-        nameEnd,
-        start.endOffset + offset,
-      )) {
-        if (attr.name !== name) continue;
-        removals.push(attributeRemoval(text, attr));
-      }
+    if (!startTag || !tagNameRange || seen.has(startTag.start)) continue;
+    seen.add(startTag.start);
+    if (element.keptValue !== null) {
+      for (const attr of element.attrs)
+        if (attr.name === name) removals.push(attributeRemoval(text, attr));
     }
-    if (!nonUniqueNodes.has(node))
+    if (element.isUniqueSource) {
+      const marker = String(startTag.start);
       insertions.set(marker, {
-        start: nameEnd,
-        end: nameEnd,
+        start: tagNameRange.end,
+        end: tagNameRange.end,
         replacement: ` ${options.attributeName}="${marker}"`,
       });
+    }
   }
   // The markers themselves change active-formatting identity. Removing a
   // conflicting marker can in turn change reconstruction of another tag, so
@@ -227,25 +218,17 @@ export function stampPositions(
   // source every time: returned splices must never reference an intermediate.
   for (let round = 0; round < 6; round++) {
     const changed = applyStampPlan(text, insertions, removals);
-    const served = parseDocument(changed.text);
     const marked = new Set<string>();
     const conflicts = new Set<string>();
-    for (const node of served.elements) {
-      const attr = node.attrs.find(
-        (candidate) =>
-          asciiLower(
-            candidate.prefix
-              ? `${candidate.prefix}:${candidate.name}`
-              : candidate.name,
-          ) === name,
-      );
-      if (!attr) continue;
+    for (const element of readHtml(changed.text, name).document.elements) {
+      const marker = element.keptValue;
+      if (marker === null) continue;
       if (
-        insertions.has(attr.value) &&
-        (marked.has(attr.value) || served.nonUniqueNodes.has(node))
+        insertions.has(marker) &&
+        (marked.has(marker) || !element.isUniqueSource)
       )
-        conflicts.add(attr.value);
-      marked.add(attr.value);
+        conflicts.add(marker);
+      marked.add(marker);
     }
     if (conflicts.size === 0) return changed;
     for (const conflict of conflicts) insertions.delete(conflict);

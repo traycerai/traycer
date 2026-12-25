@@ -54,6 +54,7 @@ import type {
   EnvironmentTransportRequest,
 } from "@traycer-clients/shared/environment/environment-cloud";
 import {
+  authnAnswer,
   mountTeamPage,
   mountTeamPageNegotiating,
   poolSource,
@@ -66,6 +67,7 @@ import {
 import { SecretsPage } from "@/components/settings/secrets/secrets-page";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import { SECRETS_EMPTY_TEXT } from "@/lib/sandboxes/secrets-page-copy";
+import { settingsDetailsQueryKeys } from "@/lib/query-keys/settings-details-query-keys";
 import { secretRowFixture } from "./secret-row-test-support";
 
 const AT = Date.UTC(2026, 9, 20, 9, 30);
@@ -719,6 +721,80 @@ describe("the Versions list", () => {
   });
 });
 
+describe("a GitHub secret", () => {
+  function rowNamed(name: string): HTMLElement {
+    const row = screen
+      .getAllByTestId("secret-row")
+      .find((candidate) => candidate.textContent.includes(name));
+    if (row === undefined) throw new Error(`No row for ${name}.`);
+    return row;
+  }
+
+  it("offers neither Replace nor Remove on GH_TOKEN, and leaves an ordinary key's alone", async () => {
+    mountRow(
+      freshHost({
+        secrets: [
+          secretRowFixture({
+            secretId: "sec-gh",
+            name: "GH_TOKEN",
+            kind: "github",
+            destinations: [],
+            currentVersionId: "ver-2",
+            updatedAt: AT,
+          }),
+          secretRowFixture({
+            secretId: "sec-2",
+            name: "STRIPE_KEY",
+            destinations: [],
+            currentVersionId: "ver-2",
+            updatedAt: AT,
+          }),
+        ],
+      }),
+    );
+    await screen.findAllByTestId("secret-row");
+
+    const github = rowNamed("GH_TOKEN");
+    expect(within(github).queryByTestId("secret-row-replace")).toBeNull();
+    expect(within(github).queryByTestId("secret-row-remove")).toBeNull();
+    const ordinary = rowNamed("STRIPE_KEY");
+    expect(within(ordinary).getByTestId("secret-row-replace")).toBeTruthy();
+    expect(within(ordinary).getByTestId("secret-row-remove")).toBeTruthy();
+  });
+
+  it("offers neither on a kind:github secret under any name", async () => {
+    mountRow(
+      freshHost({
+        secrets: [
+          secretRowFixture({
+            secretId: "sec-gh",
+            name: "MY_GITHUB_KEY",
+            kind: "github",
+            destinations: [],
+            currentVersionId: "ver-2",
+            updatedAt: AT,
+          }),
+        ],
+      }),
+    );
+    await screen.findByTestId("secret-row");
+
+    expect(screen.queryByTestId("secret-row-replace")).toBeNull();
+    expect(screen.queryByTestId("secret-row-remove")).toBeNull();
+
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: "Details" }));
+    const details = within(
+      await screen.findByTestId("secret-details-controls"),
+    );
+    expect(details.getByTestId("secret-row-verify")).toBeTruthy();
+    expect(details.queryByTestId("secret-versions")).toBeNull();
+    expect(details.queryByTestId("secret-recovery")).toBeNull();
+    expect(details.queryByTestId("secret-version-undo")).toBeNull();
+    expect(details.queryByTestId("secret-version-destroy")).toBeNull();
+  });
+});
+
 describe("a viewer", () => {
   it("reads the names, with no row, no write verb and no write call", async () => {
     const host = freshHost({});
@@ -1017,6 +1093,92 @@ describe("a removed secret the list has moved to removed", () => {
     );
   });
 
+  it("sends no destroy once a capabilities answer refuses the person during the held versions read", async () => {
+    const host = removedHost(removal("cleanup_requested"));
+    const harness = mountRow(host);
+    const status = await screen.findByTestId("secret-removal-status");
+    await waitFor(() => {
+      expect(harness.queryClient.isFetching()).toBe(0);
+    });
+    const baseCloud =
+      requireTeamEnvironmentAuthnBinding().auth.environmentCloud();
+    let releaseRead: (() => void) | null = null;
+    setTeamEnvironmentCloudOverride({
+      ...baseCloud,
+      transport: async (request: EnvironmentTransportRequest) => {
+        const answer = await baseCloud.transport(request);
+        if (
+          releaseRead !== null ||
+          !new URL(request.url).pathname.endsWith("/secrets/sec-1/versions")
+        ) {
+          return answer;
+        }
+        return new Promise<EnvironmentTransportAnswer>((resolve) => {
+          releaseRead = () => resolve(answer);
+        });
+      },
+    });
+    await userEvent
+      .setup()
+      .click(within(status).getByRole("button", { name: "Retry" }));
+    await waitFor(() => {
+      expect(releaseRead).not.toBeNull();
+    });
+
+    harness.cloudResponses.set(
+      "GET /api/v3/environments/env-a/secrets/capabilities",
+      () =>
+        authnAnswer(200, {
+          environmentSecretsEnabled: true,
+          environmentSecretsWrite: false,
+          networkPolicy: { mode: "enforce", allow: [] },
+        }),
+    );
+    await act(() =>
+      harness.queryClient.invalidateQueries({
+        queryKey: settingsDetailsQueryKeys.secretCapabilities(
+          "env-a",
+          "user-me",
+        ),
+      }),
+    );
+    // The page has the refusal: the editor's row is gone.
+    await waitFor(() => {
+      expect(screen.queryByTestId("removed-secret-row")).toBeNull();
+    });
+    act(() => {
+      releaseRead?.();
+    });
+
+    await waitFor(() => expect(harness.queryClient.isMutating()).toBe(0));
+    expect(harness.paramsOf("environment.secrets.destroy")).toEqual([]);
+  });
+
+  it("reads and destroys once for two presses of Retry before the next draw", async () => {
+    const harness = mountRow(removedHost(removal("cleanup_requested")));
+    const status = await screen.findByTestId("secret-removal-status");
+    await waitFor(() => {
+      expect(harness.queryClient.isFetching()).toBe(0);
+    });
+    const requestStart = harness.cloudRequests.length;
+    const button = within(status).getByRole("button", { name: "Retry" });
+
+    act(() => {
+      button.click();
+      button.click();
+    });
+
+    await waitFor(() => {
+      expect(destroyCalls(harness)).toHaveLength(1);
+    });
+    await waitFor(() => expect(harness.queryClient.isMutating()).toBe(0));
+    expect(destroyRequests(harness, requestStart)).toHaveLength(1);
+    const order = removalRequestOrder(harness, requestStart);
+    expect(
+      order.slice(0, order.indexOf("environment.secrets.destroy")),
+    ).toEqual(["environment.secrets.versions"]);
+  });
+
   it("uses the shared removal retry's refusal line for a removed row", async () => {
     const host = removedHost(removal("cleanup_requested"));
     host.destroyAnswer = { outcome: "refused", code: "version_current" };
@@ -1144,6 +1306,37 @@ describe("Retry on a removal still waiting for a host", () => {
     );
     expect(destroyCalls(harness)).toHaveLength(1);
     expect(toastCall).not.toHaveBeenCalled();
+  });
+
+  const VERSIONS_PATH = "/api/v3/environments/env-a/secrets/sec-1/versions";
+  const unavailable = () =>
+    authnAnswer(503, { code: "unavailable", error: "Unavailable" });
+
+  it("says a destroy authn answered with a 503 is unconfirmed", async () => {
+    const harness = mountRow(freshHost({ removal: waitingOn("e2e-sbx-t1") }));
+    harness.cloudResponses.set(
+      `POST ${VERSIONS_PATH}/ver-2/destroy`,
+      unavailable,
+    );
+
+    await retry();
+
+    expect((await screen.findByRole("alert")).textContent).toBe(
+      "Couldn't confirm this change. Try again.",
+    );
+  });
+
+  it("sends no destroy and says authn is unavailable when the first versions read is answered by a 503", async () => {
+    const harness = mountRow(freshHost({ removal: waitingOn("e2e-sbx-t1") }));
+    await screen.findByTestId("secret-removal-status");
+    harness.cloudResponses.set(`GET ${VERSIONS_PATH}`, unavailable);
+
+    await retry();
+
+    expect((await screen.findByRole("alert")).textContent).toBe(
+      "Cloud service is temporarily unavailable. Please try again shortly.",
+    );
+    expect(destroyRequests(harness, 0)).toEqual([]);
   });
 
   it("re-reads the secret after a destroy even when the follow-up versions read fails, with no error for a destroy that went through", async () => {

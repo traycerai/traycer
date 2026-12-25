@@ -11,7 +11,11 @@ import {
   parseNotificationPayload,
 } from "@/lib/notifications";
 import { appLocalNotificationsKey, basePersistOptions } from "@/lib/persist";
-import { taskVerdictCopy } from "@/lib/chats/fatal-close-copy";
+import { setMovedChatStreamFailureCleaner } from "@/lib/chats/chat-live-move-state";
+import {
+  CHAT_MOVE_FAILED,
+  taskVerdictCopy,
+} from "@/lib/chats/fatal-close-copy";
 import { quotedHostReference } from "@/hooks/agent/use-host-reachability";
 import type { HostNotificationsEntityRef } from "@traycer/protocol/host/notifications/contracts";
 import { clearAppLocalDisplayReceipts } from "@/lib/notifications/app-local-display-receipts";
@@ -126,6 +130,18 @@ export interface AppLocalNotificationsState {
   ) => void;
   /** Withdraws a host's stream faults: its sandbox was destroyed on purpose. */
   removeHostStreamFailures: (originHostId: string) => void;
+  /**
+   * Withdraws stream faults for one chat on hosts it has moved away from.
+   * When `originHostId` is named, only faults from that host are removed;
+   * `excludeHostId`, when named, leaves faults from the chat's current host
+   * intact.
+   */
+  removeChatStreamFailures: (input: {
+    readonly epicId: string;
+    readonly chatId: string;
+    readonly originHostId: string | null;
+    readonly excludeHostId: string | null;
+  }) => void;
   markAsRead: (id: string, readAt: number) => void;
   markEntityAsRead: (
     originHostId: string | null,
@@ -383,7 +399,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 export function createAppLocalNotificationsStore(initialName: string) {
   return create<AppLocalNotificationsState>()(
-    persist(
+    persist<AppLocalNotificationsState, [], [], unknown>(
       (set, get) => ({
         ...appLocalInitialState(),
 
@@ -545,6 +561,44 @@ export function createAppLocalNotificationsStore(initialName: string) {
                 entry.kind === "stream.transport.error" &&
                 entry.originHostId === originHostId,
             );
+            if (removed.length === 0) return state;
+            const byId = { ...state.byId };
+            for (const entry of removed) delete byId[entry.id];
+            const projection = projectAppLocalNotifications(byId);
+            return {
+              byId,
+              orderedIds: projection.orderedIds,
+              unreadCount: projection.unreadCount,
+            };
+          });
+        },
+
+        removeChatStreamFailures: (input) => {
+          set((state) => {
+            const removed = Object.values(state.byId).filter((entry) => {
+              if (entry.kind !== "stream.transport.error") return false;
+              if (
+                entry.payload?.kind !== "chat" ||
+                entry.payload.epicId !== input.epicId ||
+                entry.payload.chatId !== input.chatId
+              ) {
+                return false;
+              }
+              const entryHostId = entry.originHostId ?? null;
+              if (
+                input.originHostId !== null &&
+                entryHostId !== input.originHostId
+              ) {
+                return false;
+              }
+              if (
+                input.excludeHostId !== null &&
+                entryHostId === input.excludeHostId
+              ) {
+                return false;
+              }
+              return true;
+            });
             if (removed.length === 0) return state;
             const byId = { ...state.byId };
             for (const entry of removed) delete byId[entry.id];
@@ -840,8 +894,16 @@ export function createAppLocalNotificationsStore(initialName: string) {
           orderedIds: state.orderedIds,
           unreadCount: state.unreadCount,
         }),
-        migrate: (persisted) =>
-          migrateAppLocalNotificationsPersistedState(persisted),
+        migrate: (persisted) => persisted,
+        // A released v4 bucket already has this version. Its routes still
+        // cross the same decoder as a foreground notification.
+        merge: (persisted, current) =>
+          persisted === undefined
+            ? current
+            : {
+                ...current,
+                ...migrateAppLocalNotificationsPersistedState(persisted),
+              },
       },
     ),
   );
@@ -934,7 +996,10 @@ export function chatStreamErrorNotification(input: {
       epicId: input.epicId,
       chatId: input.chatId,
     },
-    message: verdict?.headline ?? "Agent stream closed unexpectedly.",
+    message:
+      input.details.code === CHAT_MOVE_FAILED
+        ? "Couldn’t move to another computer."
+        : (verdict?.headline ?? "Agent stream closed unexpectedly."),
     detail: verdict?.notificationDetail ?? input.details.reason,
   };
 }
@@ -973,3 +1038,7 @@ export function __resetAppLocalNotificationsStoreForTests(): void {
   });
   useAppLocalNotificationsStore.getState().resetForTests();
 }
+
+setMovedChatStreamFailureCleaner((input) => {
+  useAppLocalNotificationsStore.getState().removeChatStreamFailures(input);
+});

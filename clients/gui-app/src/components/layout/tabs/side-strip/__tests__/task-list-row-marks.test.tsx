@@ -1,15 +1,14 @@
 import { StrictMode, type ReactNode } from "react";
-import { act, cleanup, render, screen, within } from "@testing-library/react";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
-  afterEach,
-  beforeEach,
-  describe,
-  expect,
-  it,
-  onTestFinished,
-  vi,
-} from "vitest";
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  within,
+} from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { TestRouterProvider } from "@/__tests__/with-test-router";
 import type { ListTaskLight } from "@traycer/protocol/host/epic/unary-schemas";
 import type { HostNotificationsIndicatorStateResponse } from "@traycer/protocol/host/notifications/contracts";
@@ -32,20 +31,14 @@ import {
 import { TaskListInDrawerContext } from "../task-list-in-drawer";
 import { TaskList } from "../task-list";
 import { HEADER_STRIP_SCROLL_TEST_ID } from "../../header-strip-geometry";
-import { DeliverableResizeObserver } from "@/__tests__/deliverable-resize-observer";
 import type { TabStripController } from "../../tab-strip-controller";
 import { cloudRow, HANDLERS } from "./strip-sections-fixture";
-import {
-  chatProjection,
-  coolAllEpics,
-  titleWarmEpic,
-  warmEpic,
-} from "./warm-epic-fixture";
+import { chatProjection, coolAllEpics, warmEpic } from "./warm-epic-fixture";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 
 /**
  * What a Tasks-list row shows of its task, through the real list: the agent
- * meter, the Needs you label and the Failed label together, in that order;
+ * meter, the needs-you ping and the Failed ping together, in that order;
  * the time only when none shows. The selected row is `task-sel`, the other
  * `task-oth`.
  */
@@ -56,12 +49,39 @@ const headerItems = vi.hoisted(() => ({ items: [] as HeaderStripItem[] }));
 /** The cloud listing the list reads: empty unless a case lists a task's time. */
 const listing = vi.hoisted(() => ({ tasks: [] as unknown[] }));
 
+// The list asks which computer a new task starts on; the real hook needs the
+// runner host and readiness providers.
+vi.mock("@/hooks/host/use-new-bot-host", async () =>
+  (
+    await import("@/hooks/host/__tests__/new-task-host-seams")
+  ).newBotHostModule(),
+);
 vi.mock("@/hooks/epics/use-cloud-epic-tasks-query", () => ({
   useCloudEpicTasksQuery: () => ({
     tasks: listing.tasks,
     currentUserId: null,
     hostId: null,
   }),
+}));
+vi.mock("@/hooks/epic/use-epic-list-pinned-query", () => ({
+  useEpicListPinned: () => ({ data: undefined }),
+  useEpicListPinnedPeerId: () => null,
+}));
+vi.mock("@/hooks/epic/use-epic-reorder-pinned-mutation", () => ({
+  useEpicReorderPinned: () => ({ mutate: vi.fn(), isPending: false }),
+}));
+vi.mock(
+  "@/hooks/epic/use-epic-set-pinned-mutation",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@/hooks/epic/use-epic-set-pinned-mutation")
+    >()),
+    useEpicSetPinned: () => ({ mutate: vi.fn() }),
+  }),
+);
+vi.mock("@/lib/host", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/host")>()),
+  useHostClient: () => ({ getActiveHostId: () => null }),
 }));
 
 /**
@@ -122,6 +142,7 @@ vi.mock("@/hooks/notifications/use-fleet-notification-indicators", async () => {
         readonly hostId: string;
         readonly chatIds: ReadonlyArray<string>;
       }>;
+      readonly unaskedHostIds: ReadonlySet<string>;
     }) => {
       useSyncExternalStore(
         fleet.subscribe,
@@ -129,7 +150,8 @@ vi.mock("@/hooks/notifications/use-fleet-notification-indicators", async () => {
         () => fleet.state.version,
       );
       return input.scopes.map((scope) => {
-        if (scope.chatIds.length > 0) {
+        const asked = !input.unaskedHostIds.has(scope.hostId);
+        if (asked && scope.chatIds.length > 0) {
           fleet.state.asked.add(
             `${scope.hostId}|${[...scope.chatIds].sort().join(",")}`,
           );
@@ -140,6 +162,7 @@ vi.mock("@/hooks/notifications/use-fleet-notification-indicators", async () => {
           chatIds: scope.chatIds,
           dead: false,
           reachable: true,
+          asked,
           data: fleet.state.answers.get(scope.hostId) ?? empty,
           hasAnswer: !pending,
           isPending: pending,
@@ -158,8 +181,10 @@ vi.mock("@/stores/tabs/use-header-tabs", async (importOriginal) => {
 
 vi.mock("../use-task-list-environments", async () => {
   const { taskListEnvironments } = await import("../task-list-grouping");
+  const environments = taskListEnvironments([], []);
   return {
-    useTaskListEnvironments: () => taskListEnvironments([], []),
+    useTaskListEnvironments: () => environments,
+    useTaskListEnvironmentsRead: () => ({ environments, answered: true }),
   };
 });
 
@@ -254,6 +279,8 @@ function controller(): TabStripController {
     activeItemId: itemIds[0] ?? null,
     homeTabDrawn: false,
     homeIsActive: false,
+    tracy: null,
+    tracyItemIds: new Set(),
     isEmptyLanding: false,
     dropIndicatorIndex: null,
     dragSourceItemId: null,
@@ -270,7 +297,7 @@ function controller(): TabStripController {
   };
 }
 
-/** Whether the list mounts as the phone's drawer does. */
+/** Test-only drawer form of the task list; production uses a separate phone drawer. */
 const mountedIn = { drawer: false };
 /** The notification feed mode the list reads in. */
 const feed: { mode: "cloud" | "local" } = { mode: "cloud" };
@@ -358,6 +385,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
   queryClient.clear();
   useCloudNotificationsStore.getState().reset();
   tabIndicators.failedEpics = [];
@@ -531,12 +559,20 @@ function marksOf(row: HTMLElement): ReadonlyArray<string> {
     if (!(node instanceof HTMLElement)) continue;
     const id = node.dataset["testid"];
     if (id === "side-tab-meter") found.push("meter");
-    if (id === "task-row-needs-you-label") found.push("needs-you");
-    if (id === "side-tab-failed-chip" || id === "task-row-failed-glyph") {
+    if (id === "task-row-needs-you-ping") found.push("needs-you");
+    if (id === "task-row-failed-ping") {
       found.push("failed");
     }
   }
   return found;
+}
+
+function ping(row: HTMLElement, testId: string): HTMLElement | null {
+  return row.querySelector<HTMLElement>(`[data-testid="${testId}"]`);
+}
+
+function pingWords(element: HTMLElement): string {
+  return element.querySelector<HTMLElement>(".sr-only")?.textContent ?? "";
 }
 
 function pips(row: HTMLElement): ReadonlyArray<string | undefined> {
@@ -658,180 +694,100 @@ describe("the selected row", () => {
 
     expect(marksOf(row)).toEqual(["meter", "needs-you", "failed"]);
     expect(
-      within(row).getByTestId("task-row-needs-you-label").textContent,
+      within(row)
+        .getByTestId("task-row-needs-you-ping")
+        .querySelector(".sr-only")?.textContent,
     ).toBe("1 needs you");
     expect(row.textContent).not.toMatch(/worker|Working/);
   });
+
+  it.each([
+    { count: 1, visible: "1", words: "1 needs you" },
+    { count: 3, visible: "3", words: "3 need you" },
+    { count: 12, visible: "9+", words: "12 need you" },
+  ])(
+    "shows the needs-you ping for $count waiting conversations",
+    async ({ count, visible, words }) => {
+      stage([{ ...NOTHING, task: SELECTED, session: false }]);
+      useCloudNotificationsStore.getState().applySnapshot({
+        rows: Array.from({ length: count }, (_, index) =>
+          cloudRow({
+            entryId: `approval-${String(index)}`,
+            at: 1000 - index,
+            epicId: SELECTED,
+            entry: { kind: "approval.requested", agentTitle: "Asks" },
+          }),
+        ),
+        summary: {
+          totalCount: count,
+          unreadCount: count,
+          attentionCount: count,
+        },
+        version: 2,
+      });
+      const row = await rowOf(SELECTED);
+      const needs = ping(row, "task-row-needs-you-ping");
+
+      expect(needs?.dataset["pingCount"]).toBe(String(count));
+      expect(needs?.querySelector("[aria-hidden]")?.textContent).toBe(visible);
+      expect(needs === null ? "" : pingWords(needs)).toBe(words);
+      expect(marksOf(row)).toEqual(["needs-you"]);
+    },
+  );
 
   it("shows its idle line only when none of the marks shows", async () => {
     stage([{ ...NOTHING, task: SELECTED }]);
     const row = await rowOf(SELECTED);
 
     expect(marksOf(row)).toEqual([]);
+    expect(ping(row, "task-row-needs-you-ping")).toBeNull();
+    expect(ping(row, "task-row-failed-ping")).toBeNull();
     expect(row.textContent).toMatch(/Idle/);
   });
 });
 
-describe("a task name floor", () => {
-  it("waits for ResizeObserver to measure, caps at six rem, and drops a longer name on rename", async () => {
-    const draftId = "draft-one";
-    const originalFontSize = document.documentElement.style.fontSize;
-    document.documentElement.style.fontSize = "16px";
-    let naturalWidth = 240;
-    let reads = 0;
-    DeliverableResizeObserver.instances.clear();
-    vi.stubGlobal("ResizeObserver", DeliverableResizeObserver);
-    const scrollWidth = vi
-      .spyOn(HTMLElement.prototype, "scrollWidth", "get")
-      .mockImplementation(function (this: HTMLElement): number {
-        if (
-          this.matches("[data-task-row-name-text]") &&
-          this.closest(`[data-task-list-row="${draftId}"]`) !== null
-        ) {
-          reads += 1;
-          return naturalWidth;
-        }
-        return 0;
+describe("the task row's card counts", () => {
+  it.each([
+    {
+      label: "needs-you only",
+      needsYou: true,
+      failed: false,
+      words: "1 needs you",
+    },
+    { label: "failed only", needsYou: false, failed: true, words: "Failed" },
+    {
+      label: "both states",
+      needsYou: true,
+      failed: true,
+      words: "1 needs you·Failed",
+    },
+  ])(
+    "shows the same words as its pings for $label",
+    async ({ needsYou, failed, words }) => {
+      stage([{ ...NOTHING, task: OTHER, needsYou, failed, session: !failed }]);
+      const row = await rowOf(OTHER);
+      vi.useFakeTimers();
+      fireEvent.pointerEnter(row, { pointerType: "mouse" });
+      fireEvent.mouseEnter(row);
+      act(() => {
+        vi.advanceTimersByTime(1000);
       });
-    onTestFinished(() => {
-      document.documentElement.style.fontSize = originalFontSize;
-      scrollWidth.mockRestore();
-      vi.unstubAllGlobals();
-      DeliverableResizeObserver.instances.clear();
-    });
-
-    seedTabs([
-      epicTab(SELECTED),
-      epicTab(OTHER),
-      { ...draftTab(draftId), name: "A draft title longer than six rem" },
-    ]);
-    const view = render(<Mount />);
-    await screen.findByTestId(HEADER_STRIP_SCROLL_TEST_ID);
-    const nameSlot = (): HTMLElement => {
-      const slot = currentRow(draftId).querySelector<HTMLElement>(
-        '[data-testid="task-list-row-name"]',
+      expect(screen.getByTestId("task-hover-card-counts").textContent).toBe(
+        words,
       );
-      if (slot === null) throw new Error("draft name slot is missing");
-      return slot;
-    };
+    },
+  );
 
-    expect(reads).toBe(0);
-    expect(nameSlot().style.getPropertyValue("--task-name-floor")).toBe("");
-
-    act(() => DeliverableResizeObserver.deliver());
-
-    expect(reads).toBe(1);
-    expect(nameSlot().style.getPropertyValue("--task-name-floor")).toBe("96px");
-    const readsAfterLongName = reads;
-
-    naturalWidth = 32;
-    act(() => {
-      seedTabs([
-        epicTab(SELECTED),
-        epicTab(OTHER),
-        { ...draftTab(draftId), name: "Short" },
-      ]);
-      view.rerender(<Mount />);
-    });
-
-    expect(reads).toBe(readsAfterLongName);
-    expect(nameSlot().style.getPropertyValue("--task-name-floor")).toBe("");
-
-    act(() => DeliverableResizeObserver.deliver());
-
-    expect(reads).toBeGreaterThan(readsAfterLongName);
-    expect(nameSlot().style.getPropertyValue("--task-name-floor")).toBe("32px");
-  });
-
-  it("updates a marked task's name floor synchronously when its title grows", async () => {
-    const originalFontSize = document.documentElement.style.fontSize;
-    document.documentElement.style.fontSize = "16px";
-    let naturalWidth = 40;
-    let reads = 0;
-    DeliverableResizeObserver.instances.clear();
-    vi.stubGlobal("ResizeObserver", DeliverableResizeObserver);
-    const scrollWidth = vi
-      .spyOn(HTMLElement.prototype, "scrollWidth", "get")
-      .mockImplementation(function (this: HTMLElement): number {
-        if (
-          this.matches("[data-task-row-name-text]") &&
-          this.closest(`[data-task-list-row="${OTHER}"]`) !== null
-        ) {
-          reads += 1;
-          return naturalWidth;
-        }
-        return 0;
-      });
-    const clientWidth = vi
-      .spyOn(HTMLElement.prototype, "clientWidth", "get")
-      .mockImplementation(function (this: HTMLElement): number {
-        return this.dataset.testid === "task-row-marks" ? 100 : 0;
-      });
-    const offsetWidth = vi
-      .spyOn(HTMLElement.prototype, "offsetWidth", "get")
-      .mockImplementation(function (this: HTMLElement): number {
-        const measure = this.parentElement;
-        if (
-          measure?.hasAttribute("aria-hidden") &&
-          measure.parentElement?.dataset.testid === "task-row-marks"
-        ) {
-          return (
-            [230, 170, 60][Array.from(measure.children).indexOf(this)] ?? 0
-          );
-        }
-        return this.parentElement?.dataset.testid === "task-row-marks" ? 28 : 0;
-      });
-    const rect = vi
-      .spyOn(HTMLElement.prototype, "getBoundingClientRect")
-      .mockImplementation(function (this: HTMLElement): DOMRect {
-        return this.dataset.testid === "task-list-row-name"
-          ? new DOMRect(0, 0, 200, 32)
-          : new DOMRect(0, 0, 0, 0);
-      });
-    onTestFinished(() => {
-      document.documentElement.style.fontSize = originalFontSize;
-      scrollWidth.mockRestore();
-      clientWidth.mockRestore();
-      offsetWidth.mockRestore();
-      rect.mockRestore();
-      vi.unstubAllGlobals();
-      DeliverableResizeObserver.instances.clear();
-    });
-
-    stage([
-      {
-        ...NOTHING,
-        task: OTHER,
-        turn: ["bot"],
-        needsYou: true,
-        failed: true,
-      },
-    ]);
-    titleWarmEpic(OTHER, "Short");
+  it("has no counts line when the task has neither ping", async () => {
+    stage([{ ...NOTHING, task: OTHER, session: true }]);
     const row = await rowOf(OTHER);
-    const name = row.querySelector<HTMLElement>("[data-task-row-name-text]");
-    const nameSlot = row.querySelector<HTMLElement>(
-      '[data-testid="task-list-row-name"]',
-    );
-    const marks = row.querySelector<HTMLElement>(
-      '[data-testid="task-row-marks"]',
-    );
-    if (name === null || nameSlot === null || marks === null) {
-      throw new Error("expected a named task row with status marks");
-    }
-
-    expect(marksOf(row)).toEqual(["meter", "needs-you", "failed"]);
-    act(() => DeliverableResizeObserver.deliver());
-    expect(nameSlot.style.getPropertyValue("--task-name-floor")).toBe("40px");
-    expect(marks.dataset.marksFit).toBe("full");
-    const readsBeforeLongTitle = reads;
-
-    naturalWidth = 220;
-    titleWarmEpic(OTHER, "A much longer task title");
-
-    expect(name.textContent).toBe("A much longer task title");
-    expect(nameSlot.style.getPropertyValue("--task-name-floor")).toBe("96px");
-    expect(reads).toBeGreaterThan(readsBeforeLongTitle);
+    vi.useFakeTimers();
+    fireEvent.pointerEnter(row, { pointerType: "mouse" });
+    fireEvent.mouseEnter(row);
+    act(() => {
+      vi.advanceTimersByTime(1000);
+    });
+    expect(screen.queryByTestId("task-hover-card-counts")).toBeNull();
   });
 });
 
@@ -903,12 +859,17 @@ describe("where the two readings of Failed differ", () => {
     expect(marksOf(row)).toEqual([]);
   });
 
-  it("shows Failed for a task with no session whose tab reads a failure", async () => {
+  it("shows a one-count Failed ping for a task with no session whose tab reads a failure", async () => {
     stage([{ ...NOTHING, session: false }]);
     tabIndicators.failedEpics = [OTHER];
     const row = await rowOf(OTHER);
+    const failed = ping(row, "task-row-failed-ping");
 
     expect(marksOf(row)).toEqual(["failed"]);
+    expect(failed?.dataset["pingCount"]).toBe("1");
+    expect(failed?.querySelector("[aria-hidden]")?.textContent).toBe("1");
+    expect(failed === null ? "" : pingWords(failed)).toBe("Failed");
+    expect(pingWords(failed ?? row)).not.toBe("1 failed");
   });
 });
 
@@ -975,7 +936,7 @@ describe("a failed worker no listed bot holds", () => {
   );
 });
 
-describe("in the phone's drawer", () => {
+describe("in the task list's drawer form (not mounted in production)", () => {
   it("holds the same marks inside the card opener, which the marks describe", async () => {
     mountedIn.drawer = true;
     stage([
@@ -996,6 +957,12 @@ describe("in the phone's drawer", () => {
     const marks = within(opener).getByTestId("task-row-marks");
     expect(opener.getAttribute("aria-describedby")).toBe(marks.id);
     expect(marks.id).not.toBe("");
+    expect(
+      pingWords(within(marks).getByTestId("task-row-needs-you-ping")),
+    ).toBe("1 needs you");
+    expect(pingWords(within(marks).getByTestId("task-row-failed-ping"))).toBe(
+      "1 failed",
+    );
     expect(pips(row)).toEqual(["turn", "background"]);
   });
 
@@ -1158,19 +1125,129 @@ describe("the strip's one batch of chat indicators", () => {
   });
 });
 
-describe("a row that keeps its Failed while its task opens", () => {
+describe("needs-you conversation counts", () => {
+  it("deduplicates a bot and worker, skips an archived bot, and counts an unplaced chat once", async () => {
+    const chats = [
+      chatProjection("chat-bot", { chatKind: "bot", hostId: HOST }),
+      chatProjection("chat-worker", {
+        chatKind: "agent",
+        parentId: "chat-bot",
+        hostId: HOST,
+      }),
+      chatProjection("chat-archived", {
+        chatKind: "bot",
+        archivedAt: 5,
+        hostId: HOST,
+      }),
+    ];
+    stage([{ ...NOTHING, task: OTHER, needsYou: true, extraChats: chats }]);
+    const row = await rowOf(OTHER);
+    const approvals = ["bot", "worker", "archived"].map((id) =>
+      cloudRow({
+        entryId: id,
+        at: 1000,
+        epicId: OTHER,
+        entry: { kind: "approval.requested", agentTitle: id },
+      }),
+    );
+    act(() => {
+      useCloudNotificationsStore.getState().applySnapshot({
+        rows: approvals,
+        summary: {
+          totalCount: approvals.length,
+          unreadCount: approvals.length,
+          attentionCount: approvals.length,
+        },
+        version: 2,
+      });
+    });
+    const needs = ping(row, "task-row-needs-you-ping");
+    expect(needs?.dataset["pingCount"]).toBe("1");
+
+    setListed(OTHER, false);
+    const withUnplaced = [
+      ...approvals,
+      cloudRow({
+        entryId: "unplaced",
+        at: 900,
+        epicId: OTHER,
+        entry: { kind: "approval.requested", agentTitle: "Unplaced" },
+      }),
+    ];
+    act(() => {
+      useCloudNotificationsStore.getState().applySnapshot({
+        rows: withUnplaced,
+        summary: {
+          totalCount: withUnplaced.length,
+          unreadCount: withUnplaced.length,
+          attentionCount: withUnplaced.length,
+        },
+        version: 3,
+      });
+    });
+    expect(needs?.dataset["pingCount"]).toBe("2");
+    expect(needs?.querySelector(".sr-only")?.textContent).toBe("2 need you");
+  });
+});
+
+describe("the row and card share one failure reading", () => {
+  it("keeps the focused task tab mounted when its session opens", async () => {
+    const row = await rowOf(OTHER);
+    const tab = within(row).getByRole("tab");
+    tab.focus();
+    expect(document.activeElement).toBe(tab);
+
+    warmEpic(OTHER, [bot("bot", HOST)]);
+    setListed(OTHER, true);
+
+    expect(document.activeElement).toBe(tab);
+    expect(tab.isConnected).toBe(true);
+  });
+
+  it("keeps the focused task tab through a waiting request and arriving host failure", async () => {
+    feed.mode = "local";
+    const row = await rowOf(OTHER);
+    const tab = within(row).getByRole("tab");
+    tab.focus();
+    expect(document.activeElement).toBe(tab);
+
+    warmEpic(OTHER, [bot("bot", HOST)]);
+    setListed(OTHER, false);
+    fleet.state.pending.add(HOST);
+    setListed(OTHER, true);
+    act(() => {
+      useCloudNotificationsStore.getState().applySnapshot({
+        rows: [
+          cloudRow({
+            entryId: "ask",
+            at: 1000,
+            epicId: OTHER,
+            entry: { kind: "approval.requested", agentTitle: "Bot" },
+          }),
+        ],
+        summary: { totalCount: 1, unreadCount: 1, attentionCount: 1 },
+        version: 1,
+      });
+    });
+    expect(document.activeElement).toBe(tab);
+    expect(tab.isConnected).toBe(true);
+
+    fleet.state.pending.delete(HOST);
+    hostAnswers(HOST, ["bot"]);
+    expect(document.activeElement).toBe(tab);
+    expect(tab.isConnected).toBe(true);
+  });
+
   it("does not drop the tab's Failed while the session, its chat list or its host's answer is still arriving, and shows the listed bot's failure once known", async () => {
     feed.mode = "local";
     tabIndicators.failedEpics = [OTHER];
-    const row = await rowOf(OTHER);
+    await rowOf(OTHER);
     const marks = (): ReadonlyArray<string> => {
-      // The same row throughout: nothing remounted.
-      expect(currentRow(OTHER)).toBe(row);
-      return marksOf(row);
+      return marksOf(currentRow(OTHER));
     };
     expect(marks(), "no session").toEqual(["failed"]);
 
-    warmEpic(OTHER, [bot("bot", HOST)]);
+    warmEpic(OTHER, [bot("bot-one", HOST), bot("bot-two", HOST)]);
     setListed(OTHER, false);
     expect(marks(), "an empty session, its list not complete").toEqual([
       "failed",
@@ -1184,17 +1261,27 @@ describe("a row that keeps its Failed while its task opens", () => {
     expect(marks(), "its list complete, its host not yet answered").toEqual([
       "failed",
     ]);
+    const unsettled = ping(currentRow(OTHER), "task-row-failed-ping");
+    expect(unsettled?.dataset["pingCount"]).toBe("1");
+    expect(unsettled?.querySelector("[aria-hidden]")?.textContent).toBe("1");
+    expect(unsettled === null ? "" : pingWords(unsettled)).toBe("Failed");
 
     fleet.state.pending.delete(HOST);
-    hostAnswers(HOST, ["bot"]);
-    expect(marks(), "its host says the listed bot failed").toEqual(["failed"]);
+    hostAnswers(HOST, ["bot-one", "bot-two"]);
+    expect(marks(), "its host says both listed bots failed").toEqual([
+      "failed",
+    ]);
+    const failed = ping(currentRow(OTHER), "task-row-failed-ping");
+    expect(failed?.dataset["pingCount"]).toBe("2");
+    expect(failed?.querySelector("[aria-hidden]")?.textContent).toBe("2");
+    expect(failed === null ? "" : pingWords(failed)).toBe("2 failed");
   });
 
   it("clears once the chat list and the host have settled with no failure in a chat", async () => {
     feed.mode = "local";
     tabIndicators.failedEpics = [OTHER];
-    const row = await rowOf(OTHER);
-    expect(marksOf(row)).toEqual(["failed"]);
+    await rowOf(OTHER);
+    expect(marksOf(currentRow(OTHER))).toEqual(["failed"]);
 
     warmEpic(OTHER, [bot("bot", HOST)]);
     setListed(OTHER, false);
@@ -1208,7 +1295,94 @@ describe("a row that keeps its Failed while its task opens", () => {
       marksOf(currentRow(OTHER)),
       "once it is complete and answered",
     ).toEqual([]);
-    expect(currentRow(OTHER)).toBe(row);
+  });
+
+  it.each([
+    {
+      first: HOST,
+      second: "host-b",
+      firstChat: "bot",
+      secondChat: "second-bot",
+    },
+    {
+      first: "host-b",
+      second: HOST,
+      firstChat: "second-bot",
+      secondChat: "bot",
+    },
+  ])(
+    "keeps the row and open card in agreement as $first and $second answer",
+    async ({ first, second, firstChat, secondChat }) => {
+      feed.mode = "local";
+      stage([
+        {
+          ...NOTHING,
+          task: OTHER,
+          extraChats: [bot("second-bot", "host-b")],
+        },
+      ]);
+      fleet.state.pending.add(HOST);
+      fleet.state.pending.add("host-b");
+      const row = await rowOf(OTHER);
+      vi.useFakeTimers();
+      fireEvent.pointerEnter(row, { pointerType: "mouse" });
+      fireEvent.mouseEnter(row);
+      act(() => {
+        vi.advanceTimersByTime(1000);
+      });
+      expect(screen.getByTestId("task-hover-card")).toBeTruthy();
+
+      const expectPair = (count: string, words: string): void => {
+        const current = currentRow(OTHER);
+        const failed = ping(current, "task-row-failed-ping");
+        expect(failed?.dataset["pingCount"]).toBe(count);
+        expect(failed?.querySelector("[aria-hidden]")?.textContent).toBe(count);
+        expect(failed === null ? "" : pingWords(failed)).toBe(words);
+        expect(screen.getByTestId("task-hover-card-counts").textContent).toBe(
+          words,
+        );
+      };
+
+      fleet.state.pending.delete(first);
+      hostAnswers(first, [firstChat]);
+      expectPair("1", "Failed");
+
+      fleet.state.pending.delete(second);
+      hostAnswers(second, [secondChat]);
+      expectPair("2", "2 failed");
+    },
+  );
+
+  it("keeps the fallback failure count aligned while a session opens with the card open", async () => {
+    feed.mode = "local";
+    tabIndicators.failedEpics = [OTHER];
+    const row = await rowOf(OTHER);
+    const tab = within(row).getByRole("tab");
+    tab.focus();
+    vi.useFakeTimers();
+    fireEvent.pointerEnter(row, { pointerType: "mouse" });
+    fireEvent.mouseEnter(row);
+    act(() => {
+      vi.advanceTimersByTime(1000);
+    });
+
+    const expectAgreement = (): void => {
+      const failed = ping(currentRow(OTHER), "task-row-failed-ping");
+      expect(failed?.dataset["pingCount"]).toBe("1");
+      expect(failed?.querySelector("[aria-hidden]")?.textContent).toBe("1");
+      expect(failed === null ? "" : pingWords(failed)).toBe("Failed");
+      expect(screen.getByTestId("task-hover-card-counts").textContent).toBe(
+        "Failed",
+      );
+    };
+
+    expect(screen.getByTestId("task-hover-card")).toBeTruthy();
+    expectAgreement();
+    warmEpic(OTHER, [bot("bot", HOST)]);
+    setListed(OTHER, false);
+    expectAgreement();
+    expect(document.activeElement).toBe(tab);
+    expect(tab.isConnected).toBe(true);
   });
 });
 
@@ -1275,7 +1449,7 @@ describe("a row's time", () => {
   );
 });
 
-describe("in the phone's drawer, what the card opener is described by", () => {
+describe("in the task list's drawer form (not mounted in production), what the card opener is described by", () => {
   it("resolves for a time, a draft and an unknown time, and is the marks for a row that has them", async () => {
     mountedIn.drawer = true;
     const UNKNOWN = "task-unknown";
@@ -1315,9 +1489,10 @@ describe("in the phone's drawer, what the card opener is described by", () => {
     expect(draft, "the draft row").toBeDefined();
     if (draft !== undefined) {
       expect(targetOf(draft), "the draft's description target").not.toBeNull();
+      expect(within(draft).getByText("draft", { exact: true })).toBeTruthy();
+      expect(ping(draft, "task-row-needs-you-ping")).toBeNull();
+      expect(ping(draft, "task-row-failed-ping")).toBeNull();
     }
-    expect(targetOf(currentRow(MARKED))?.dataset["testid"]).toBe(
-      "task-row-marks",
-    );
+    expect(targetOf(currentRow(MARKED))?.hidden).toBe(true);
   });
 });

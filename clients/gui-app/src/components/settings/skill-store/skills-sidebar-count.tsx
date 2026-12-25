@@ -1,19 +1,32 @@
 import type { ReactNode } from "react";
 import { UnreadCountBadge } from "@/components/notifications/unread-count-badge";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
+import { usePersonalEnvironment } from "@/hooks/environment/use-addressed-environment";
 import { useSkillsWaitingCounts } from "@/hooks/skill-store/use-skills-waiting-counts";
+import { useEnvironmentPick } from "@/stores/settings/settings-environment-pick-store";
 
 /**
- * The Skills entry's number in the settings sidebar: every change waiting
- * for this person to decide, in every environment they belong to.
+ * The Skills entry's number in the settings sidebar: changes waiting for this
+ * person to decide in the environment the page shows, which is Personal on a
+ * Local pick.
  */
 export function SkillsSidebarCount(): ReactNode {
-  let count = 0;
-  for (const waiting of useSkillsWaitingCounts().values()) count += waiting;
+  const sidebarPick = useEnvironmentPick();
+  const personal = usePersonalEnvironment(sidebarPick.kind !== "team");
+  const waitingCounts = useSkillsWaitingCounts();
+
+  const activeEnvironmentId =
+    sidebarPick.kind === "team"
+      ? sidebarPick.environmentId
+      : personal.environmentId;
+  const count =
+    activeEnvironmentId === null
+      ? 0
+      : (waitingCounts.get(activeEnvironmentId) ?? 0);
   if (count === 0) return null;
   return (
     <TooltipWrapper
-      label="Changes waiting for you to decide, in every environment."
+      label="Changes waiting for you to decide."
       side="right"
       sideOffset={undefined}
       align={undefined}

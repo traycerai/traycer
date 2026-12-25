@@ -22,9 +22,15 @@ import {
   onTestFinished,
   vi,
 } from "vitest";
-import { act, cleanup, render } from "@testing-library/react";
+import { act, cleanup, render, renderHook } from "@testing-library/react";
+import {
+  QueryClient,
+  QueryClientProvider,
+  QueryObserver,
+} from "@tanstack/react-query";
+import type { ReactNode } from "react";
 import type {
-  ChatRecordSummaryStreamV16,
+  ChatRecordSummaryStreamV112,
   ChatRecordSummaryV17,
 } from "@traycer/protocol/host/epic/chat-records";
 import type { RecordListRevision } from "@traycer/protocol/host/epic/record-list-revision";
@@ -48,10 +54,13 @@ import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-sto
 import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import {
+  EpicSessionContext,
   getOpenEpicRegistry,
   handleHostIds,
 } from "@/lib/registries/epic-session-registry";
+import { useEpicChatRetraction } from "@/lib/epic-selectors";
 import { ChatRecordsStreamMount } from "@/providers/chat-records-stream-mount";
+import { cloudChatListQueryKey } from "@/lib/chats/cloud-chat-list-cache";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { chatRecordKey } from "@/stores/epics/open-epic/chat-record-head";
 import { subscribeRecordListDeltaStamps } from "@/lib/records/record-list-delta-stamps";
@@ -163,8 +172,8 @@ vi.mock(
 );
 
 function record(
-  overrides: Partial<ChatRecordSummaryStreamV16>,
-): ChatRecordSummaryStreamV16 {
+  overrides: Partial<ChatRecordSummaryStreamV112>,
+): ChatRecordSummaryStreamV112 {
   return {
     chatId: "chat-1",
     ownerUserId: "user-a",
@@ -181,6 +190,8 @@ function record(
     visibility: "private",
     origin: "own",
     pendingMove: false,
+    publicId: null,
+    ownerEpoch: 0,
     ...overrides,
   };
 }
@@ -192,7 +203,7 @@ function record(
  */
 function pollRecord(
   overrides: Partial<ChatRecordSummaryV17>,
-): ChatRecordSummaryV17 {
+): ChatRecordSummaryV17 & Pick<ChatRecordSummaryStreamV112, "ownerEpoch"> {
   return {
     ...record({}),
     docResident: false,
@@ -226,12 +237,45 @@ function openEpic(epicId: string, hostId: string | null): OpenEpicStoreHandle {
 
 const STAMP: RecordListRevision = { epoch: "E", revision: 1 };
 
-function emit(delta: ChatRecordDelta, listRevision: RecordListRevision): void {
-  const stream = streamState.opened.at(-1);
+/** Tasks posted through a `MessageChannel`, run by hand: {@link runPosted}. */
+const posted: Array<() => void> = [];
+
+class PostedTaskChannel {
+  readonly port1: { onmessage: (() => void) | null; close: () => void } = {
+    onmessage: null,
+    close: () => {
+      this.port1.onmessage = null;
+    },
+  };
+  readonly port2 = {
+    postMessage: () => {
+      posted.push(() => this.port1.onmessage?.());
+    },
+  };
+}
+
+/** The task the browser runs once the queued socket messages are delivered. */
+function runPosted(): void {
+  act(() => {
+    for (const task of posted.splice(0)) task();
+  });
+}
+
+/** Hands `stream` one frame and leaves it waiting for {@link runPosted}. */
+function arrive(
+  stream: OpenedStream | undefined,
+  delta: ChatRecordDelta,
+  listRevision: RecordListRevision,
+): void {
   if (stream === undefined) throw new Error("no stream opened");
   act(() => {
     stream.emit(delta, listRevision);
   });
+}
+
+function emit(delta: ChatRecordDelta, listRevision: RecordListRevision): void {
+  arrive(streamState.opened.at(-1), delta, listRevision);
+  runPosted();
 }
 
 function emitStatus(
@@ -290,7 +334,20 @@ function signedInOnOwnStream(userId: string): void {
   streamClientBuiltFor(userId);
 }
 
+let queryClient = new QueryClient();
+
+/** The mount, under the query client its record deltas may invalidate lists on. */
+function MountUnderQueries(): ReactNode {
+  return (
+    <QueryClientProvider client={queryClient}>
+      <ChatRecordsStreamMount />
+    </QueryClientProvider>
+  );
+}
+
 beforeEach(() => {
+  vi.stubGlobal("MessageChannel", PostedTaskChannel);
+  queryClient = new QueryClient();
   signedInOnOwnStream("user-a");
 });
 
@@ -298,6 +355,8 @@ afterEach(() => {
   useAuthStore.getState().setSignedOut();
   observeOwnHistoryRecordChange.mockClear();
   cleanup();
+  posted.length = 0;
+  vi.unstubAllGlobals();
   getOpenEpicRegistry().disposeAll();
   resetHostConnectionRegistryForTest();
   streamState.opened.length = 0;
@@ -309,7 +368,7 @@ afterEach(() => {
 
 describe("<ChatRecordsStreamMount />", () => {
   it("opens exactly one host-scoped subscription and closes it on unmount", () => {
-    const { unmount } = render(<ChatRecordsStreamMount />);
+    const { unmount } = render(<MountUnderQueries />);
     expect(streamState.opened).toHaveLength(1);
     unmount();
     expect(streamState.closes).toBe(1);
@@ -318,7 +377,7 @@ describe("<ChatRecordsStreamMount />", () => {
   it("routes an upsert into the named epic's record table, leaving the other alone", () => {
     const one = openEpic("epic-1", "host-A");
     const two = openEpic("epic-2", "host-A");
-    render(<ChatRecordsStreamMount />);
+    render(<MountUnderQueries />);
 
     emit(
       {
@@ -345,7 +404,7 @@ describe("<ChatRecordsStreamMount />", () => {
         [],
       );
     const handle = openEpic("epic-1", "host-A");
-    render(<ChatRecordsStreamMount />);
+    render(<MountUnderQueries />);
 
     handle.store.getState().applyChatRecords(
       [
@@ -401,13 +460,16 @@ describe("<ChatRecordsStreamMount />", () => {
     handle.store
       .getState()
       .applyChatRecords([pollRecord({ chatId: "gone" })], null);
-    render(<ChatRecordsStreamMount />);
+    render(<MountUnderQueries />);
 
     emit(
       {
         kind: "remove",
         epicId: "epic-1",
         chatId: "gone",
+        ownerUserId: "user-a",
+        originHostId: "host-A",
+        ownerEpoch: 0,
         reason: "revoked",
       },
       STAMP,
@@ -415,8 +477,67 @@ describe("<ChatRecordsStreamMount />", () => {
 
     expect(handle.store.getState().chats.allIds).toEqual([]);
     expect(handle.store.getState().chatRetractions).toEqual({
-      gone: "revoked",
+      gone: { "host-A": { "user-a": "revoked" } },
     });
+  });
+
+  it("keeps another owner's same-ID chat unretracted when one owner's chat is revoked on that host", () => {
+    const handle = openEpic("epic-1", "host-A");
+    handle.store.getState().applyChatRecords(
+      [
+        pollRecord({
+          chatId: "shared-id",
+          ownerUserId: "user-a",
+          origin: "foreign",
+          visibility: "task",
+        }),
+        pollRecord({
+          chatId: "shared-id",
+          ownerUserId: "user-b",
+          origin: "own",
+          visibility: "private",
+        }),
+      ],
+      null,
+    );
+    render(<MountUnderQueries />);
+
+    emit(
+      {
+        kind: "remove",
+        epicId: "epic-1",
+        chatId: "shared-id",
+        ownerUserId: "user-a",
+        originHostId: "host-A",
+        ownerEpoch: 0,
+        reason: "revoked",
+      },
+      STAMP,
+    );
+
+    const wrapper = ({
+      children,
+    }: {
+      readonly children: React.ReactNode;
+    }): React.JSX.Element => (
+      <EpicSessionContext value={handle}>{children}</EpicSessionContext>
+    );
+    const forOwnerB = renderHook(
+      () => useEpicChatRetraction("shared-id", "host-A", "user-b"),
+      { wrapper },
+    );
+    const forLiveUntagged = renderHook(
+      () => useEpicChatRetraction("shared-id", "host-A", null),
+      { wrapper },
+    );
+    const forOwnerA = renderHook(
+      () => useEpicChatRetraction("shared-id", "host-A", "user-a"),
+      { wrapper },
+    );
+
+    expect(forOwnerB.result.current).toBeNull();
+    expect(forLiveUntagged.result.current).toBeNull();
+    expect(forOwnerA.result.current).toBe("revoked");
   });
 
   it("drops a delta for a session bound to a DIFFERENT host than the stream", () => {
@@ -429,7 +550,7 @@ describe("<ChatRecordsStreamMount />", () => {
     // Ablation: drop the stamp comparison in the mount and the assertion
     // below flips - the row lands.
     const foreign = openEpic("epic-1", "host-B");
-    render(<ChatRecordsStreamMount />);
+    render(<MountUnderQueries />);
 
     emit(
       {
@@ -448,7 +569,7 @@ describe("<ChatRecordsStreamMount />", () => {
     // only difference is which host the session is stamped with - so the drop
     // above is attributable to the stamp and not to some unrelated gate.
     const bound = openEpic("epic-1", "host-A");
-    render(<ChatRecordsStreamMount />);
+    render(<MountUnderQueries />);
 
     emit(
       {
@@ -463,7 +584,7 @@ describe("<ChatRecordsStreamMount />", () => {
   });
 
   it("drops a delta for an epic with no live session rather than acquiring one", () => {
-    render(<ChatRecordsStreamMount />);
+    render(<MountUnderQueries />);
 
     emit(
       {
@@ -495,7 +616,7 @@ describe("<ChatRecordsStreamMount />", () => {
       .getState()
       .applyChatRecords([pollRecord({ chatId: "polled" })], null);
 
-    render(<ChatRecordsStreamMount />);
+    render(<MountUnderQueries />);
 
     expect(streamState.opened).toHaveLength(0);
     // The poll's rows are still exactly what the record table holds.
@@ -518,23 +639,23 @@ describe("<ChatRecordsStreamMount />", () => {
   it("waits for a transport and a bound host before subscribing", () => {
     const client = streamState.client;
     streamState.client = null;
-    const first = render(<ChatRecordsStreamMount />);
+    const first = render(<MountUnderQueries />);
     expect(streamState.opened).toHaveLength(0);
     first.unmount();
 
     streamState.client = client;
     streamState.hostId = null;
-    const second = render(<ChatRecordsStreamMount />);
+    const second = render(<MountUnderQueries />);
     expect(streamState.opened).toHaveLength(0);
     second.unmount();
   });
 
   it("re-subscribes when the active host changes, so a previous host's rows cannot leak", () => {
-    const view = render(<ChatRecordsStreamMount />);
+    const view = render(<MountUnderQueries />);
     expect(streamState.opened).toHaveLength(1);
 
     streamState.hostId = "host-B";
-    view.rerender(<ChatRecordsStreamMount />);
+    view.rerender(<MountUnderQueries />);
 
     expect(streamState.closes).toBe(1);
     expect(streamState.opened).toHaveLength(2);
@@ -562,7 +683,7 @@ describe("<ChatRecordsStreamMount /> the list revision announcement", () => {
 
   it("announces the stamp of a delta it actually routed", () => {
     openEpic("epic-1", "host-A");
-    render(<ChatRecordsStreamMount />);
+    render(<MountUnderQueries />);
     const spy = stampSpy("epic-1");
 
     const stamp: RecordListRevision = { epoch: "E", revision: 5 };
@@ -580,7 +701,7 @@ describe("<ChatRecordsStreamMount /> the list revision announcement", () => {
   });
 
   it("announces nothing for a delta dropped because no session is open for the epic", () => {
-    render(<ChatRecordsStreamMount />);
+    render(<MountUnderQueries />);
     const spy = stampSpy("epic-closed");
 
     emit(
@@ -598,7 +719,7 @@ describe("<ChatRecordsStreamMount /> the list revision announcement", () => {
 
   it("announces nothing for a delta dropped because the session is bound to a DIFFERENT host", () => {
     openEpic("epic-1", "host-B");
-    render(<ChatRecordsStreamMount />);
+    render(<MountUnderQueries />);
     const spy = stampSpy("epic-1");
 
     emit(
@@ -623,11 +744,90 @@ describe("<ChatRecordsStreamMount /> the list revision announcement", () => {
  * notification-family stores (`notifications-session-provider.test.tsx`'s
  * "reopens activity after a recoverable terminal close").
  */
+describe("<ChatRecordsStreamMount /> the viewer's cloud chat list", () => {
+  /** The list as `epic.listCloudChats` answered it, observed so a refetch can run. */
+  async function listedWithCollaboratorChat(): Promise<{
+    readonly isRefetching: () => boolean;
+  }> {
+    const key = cloudChatListQueryKey({
+      hostId: "host-A",
+      viewerUserId: "user-a",
+      taskId: "epic-1",
+    });
+    const answer = {
+      chats: [
+        {
+          identity: {
+            taskId: "epic-1",
+            chatId: "chat-1",
+            ownerUserId: "user-b",
+          },
+          visibility: "task",
+        },
+      ],
+    };
+    const observer = new QueryObserver(queryClient, {
+      queryKey: key,
+      queryFn: () => Promise.resolve(answer),
+      staleTime: Infinity,
+    });
+    onTestFinished(observer.subscribe(() => undefined));
+    await vi.waitFor(() => {
+      expect(observer.getCurrentResult().isSuccess).toBe(true);
+    });
+    return {
+      isRefetching: () => queryClient.isFetching({ queryKey: key }) > 0,
+    };
+  }
+
+  it("reads the list again when a collaborator's chat goes private on the stream", async () => {
+    openEpic("epic-1", "host-A");
+    const list = await listedWithCollaboratorChat();
+    render(<MountUnderQueries />);
+
+    emit(
+      {
+        kind: "upsert",
+        epicId: "epic-1",
+        record: record({
+          chatId: "chat-1",
+          ownerUserId: "user-b",
+          visibility: "private",
+        }),
+      },
+      STAMP,
+    );
+
+    expect(list.isRefetching()).toBe(true);
+  });
+
+  it("leaves the list alone for the viewer's own chat", async () => {
+    openEpic("epic-1", "host-A");
+    const list = await listedWithCollaboratorChat();
+    render(<MountUnderQueries />);
+
+    emit(
+      {
+        kind: "upsert",
+        epicId: "epic-1",
+        record: record({
+          chatId: "chat-1",
+          ownerUserId: "user-a",
+          visibility: "private",
+        }),
+      },
+      STAMP,
+    );
+
+    expect(list.isRefetching()).toBe(false);
+  });
+});
+
 describe("<ChatRecordsStreamMount /> reopen lane", () => {
   it("rebuilds the client after a reopenable terminal close, once the backoff elapses", () => {
     vi.useFakeTimers();
     try {
-      render(<ChatRecordsStreamMount />);
+      render(<MountUnderQueries />);
       expect(streamState.opened).toHaveLength(1);
 
       emitStatus("closed", fatalClose("UNAUTHORIZED"), null);
@@ -647,7 +847,7 @@ describe("<ChatRecordsStreamMount /> reopen lane", () => {
   it("does not reopen after a non-reopenable close (CLIENT_CLOSED)", () => {
     vi.useFakeTimers();
     try {
-      render(<ChatRecordsStreamMount />);
+      render(<MountUnderQueries />);
       expect(streamState.opened).toHaveLength(1);
 
       emitStatus("closed", fatalClose("CLIENT_CLOSED"), null);
@@ -663,7 +863,7 @@ describe("<ChatRecordsStreamMount /> reopen lane", () => {
   it("disposes the reopen lane and releases the host connection on unmount", () => {
     vi.useFakeTimers();
     try {
-      const { unmount } = render(<ChatRecordsStreamMount />);
+      const { unmount } = render(<MountUnderQueries />);
       expect(streamState.opened).toHaveLength(1);
       expect(hostConnectionRefCountForTest("host-A")).toBe(1);
 
@@ -690,7 +890,7 @@ describe("<ChatRecordsStreamMount /> reopen lane", () => {
     vi.useFakeTimers();
     try {
       vi.setSystemTime(0);
-      render(<ChatRecordsStreamMount />);
+      render(<MountUnderQueries />);
       expect(streamState.opened).toHaveLength(1);
 
       // First close never reported "open" at all, so it is not healthy - the
@@ -725,7 +925,7 @@ describe("<ChatRecordsStreamMount /> reopen lane", () => {
     vi.useFakeTimers();
     try {
       vi.setSystemTime(0);
-      render(<ChatRecordsStreamMount />);
+      render(<MountUnderQueries />);
       expect(streamState.opened).toHaveLength(1);
 
       // First close (also not healthy): schedules at the initial 5s, then
@@ -797,6 +997,9 @@ describe("<ChatRecordsStreamMount /> the chat references of the viewer its strea
         kind: "remove",
         epicId: "epic-1",
         chatId: "chat-second",
+        ownerUserId: "user-a",
+        originHostId: "host-A",
+        ownerEpoch: 0,
         reason: "deleted",
       },
       stamps[2],
@@ -807,17 +1010,141 @@ describe("<ChatRecordsStreamMount /> the chat references of the viewer its strea
   it("announces the stamp of upsert and remove frames from a client built for the signed-in viewer", () => {
     openEpic("epic-1", "host-A");
     const announced = announcedStamps();
-    render(<ChatRecordsStreamMount />);
+    render(<MountUnderQueries />);
 
     const stamps = emitEveryFrameKind();
 
     expect(announced).toEqual(stamps);
   });
 
+  function remove(chatId: string): ChatRecordDelta {
+    return {
+      kind: "remove",
+      epicId: "epic-1",
+      chatId,
+      ownerUserId: "user-a",
+      originHostId: "host-A",
+      ownerEpoch: 0,
+      reason: "deleted",
+    };
+  }
+
+  const stampAt = (revision: number): RecordListRevision => ({
+    epoch: "E",
+    revision,
+  });
+
+  it("applies the frames that arrived together as one change, in their order, and then announces each stamp", () => {
+    const handle = openEpic("epic-1", "host-A");
+    render(<MountUnderQueries />);
+    const stream = streamState.opened.at(-1);
+    const chatLists = new Set([handle.store.getState().chats]);
+    onTestFinished(
+      handle.store.subscribe((state) => {
+        chatLists.add(state.chats);
+      }),
+    );
+    const announced: { readonly revision: number; readonly shown: string[] }[] =
+      [];
+    onTestFinished(
+      subscribeRecordListDeltaStamps("epic-1", ({ revision }) => {
+        announced.push({
+          revision,
+          shown: [...handle.store.getState().chats.allIds].sort(),
+        });
+      }),
+    );
+
+    arrive(stream, upsert("chat-1"), stampAt(5));
+    arrive(stream, upsert("chat-2"), stampAt(6));
+    arrive(stream, remove("chat-1"), stampAt(7));
+    arrive(stream, upsert("chat-3"), stampAt(8));
+    expect(posted).toHaveLength(1);
+    expect(handle.store.getState().chats.allIds).toEqual([]);
+    expect(announced).toEqual([]);
+
+    runPosted();
+
+    const shown = ["chat-2", "chat-3"];
+    expect(announced).toEqual(
+      [5, 6, 7, 8].map((revision) => ({ revision, shown })),
+    );
+    expect(chatLists.size).toBe(2);
+    expect(handle.store.getState().chatRetractions).toEqual({
+      "chat-1": { "host-A": { "user-a": "deleted" } },
+    });
+    expect(
+      Object.keys(handle.store.getState().chatRecordRefs.byKey).sort(),
+    ).toEqual(shown.map((id) => chatRecordKey("user-a", "host-A", id)));
+
+    arrive(stream, upsert("chat-4"), stampAt(9));
+    runPosted();
+    expect(handle.store.getState().chats.allIds).toContain("chat-4");
+  });
+
+  it("applies the frames of two tasks that arrived together to their own task", () => {
+    const first = openEpic("epic-1", "host-A");
+    const second = openEpic("epic-2", "host-A");
+    render(<MountUnderQueries />);
+    const stream = streamState.opened.at(-1);
+
+    arrive(stream, upsert("chat-1"), stampAt(5));
+    arrive(stream, { ...upsert("chat-2"), epicId: "epic-2" }, stampAt(2));
+    arrive(stream, upsert("chat-3"), stampAt(6));
+    runPosted();
+
+    expect([...first.store.getState().chats.allIds].sort()).toEqual([
+      "chat-1",
+      "chat-3",
+    ]);
+    expect(second.store.getState().chats.allIds).toEqual(["chat-2"]);
+  });
+
+  it("applies what had arrived when the mount goes away, once", () => {
+    const handle = openEpic("epic-1", "host-A");
+    const announced = announcedStamps();
+    const view = render(<MountUnderQueries />);
+    arrive(streamState.opened.at(-1), upsert("chat-1"), stampAt(5));
+
+    view.unmount();
+    runPosted();
+
+    expect(handle.store.getState().chats.allIds).toEqual(["chat-1"]);
+    expect(announced).toEqual([stampAt(5)]);
+  });
+
+  it("applies what had arrived when the stream then closed for good", () => {
+    const handle = openEpic("epic-1", "host-A");
+    render(<MountUnderQueries />);
+    arrive(streamState.opened.at(-1), upsert("chat-1"), stampAt(5));
+
+    emitStatus("closed", fatalClose("UNAUTHORIZED"), null);
+    runPosted();
+
+    expect(handle.store.getState().chats.allIds).toEqual(["chat-1"]);
+  });
+
+  it("drops what had arrived for a viewer who left before it was applied, though the same account is back", () => {
+    const handle = openEpic("epic-1", "host-A");
+    const announced = announcedStamps();
+    render(<MountUnderQueries />);
+    arrive(streamState.opened.at(-1), upsert("chat-1"), stampAt(5));
+
+    act(() => {
+      useAuthStore.getState().setSignedOut();
+      signedInAs("user-a");
+    });
+    runPosted();
+
+    expect(handle.store.getState().chatRecordRefs.byKey).toEqual({});
+    expect(handle.store.getState().chats.allIds).toEqual([]);
+    expect(announced).toEqual([]);
+  });
+
   it("rejects delayed stream upserts and removals from the same user after A→null→A", () => {
     const handle = openEpic("epic-1", "host-A");
     const announced = announcedStamps();
-    const view = render(<ChatRecordsStreamMount />);
+    const view = render(<MountUnderQueries />);
     const oldStream = streamState.opened.at(-1);
     if (oldStream === undefined) throw new Error("initial stream did not open");
 
@@ -828,18 +1155,20 @@ describe("<ChatRecordsStreamMount /> the chat references of the viewer its strea
     act(() => {
       oldStream.emit(upsert("late-old-upsert"), { epoch: "E", revision: 8 });
     });
+    runPosted();
     expect(handle.store.getState().chatRecordRefs.byKey).toEqual({});
 
     streamClientBuiltFor("user-a");
-    view.rerender(<ChatRecordsStreamMount />);
+    view.rerender(<MountUnderQueries />);
     const currentStream = streamState.opened.at(-1);
     if (currentStream === undefined || currentStream === oldStream)
       throw new Error("replacement stream did not open");
     act(() => {
       currentStream.emit(upsert("current-chat"), { epoch: "E", revision: 9 });
     });
+    runPosted();
     expect(handle.store.getState().chatRecordRefs.byKey).toHaveProperty(
-      chatRecordKey("user-a", "current-chat"),
+      chatRecordKey("user-a", "host-A", "current-chat"),
     );
 
     act(() => {
@@ -848,13 +1177,17 @@ describe("<ChatRecordsStreamMount /> the chat references of the viewer its strea
           kind: "remove",
           epicId: "epic-1",
           chatId: "current-chat",
+          ownerUserId: "user-a",
+          originHostId: "host-A",
+          ownerEpoch: 0,
           reason: "deleted",
         },
         { epoch: "E", revision: 10 },
       );
     });
+    runPosted();
     expect(handle.store.getState().chatRecordRefs.byKey).toHaveProperty(
-      chatRecordKey("user-a", "current-chat"),
+      chatRecordKey("user-a", "host-A", "current-chat"),
     );
     expect(handle.store.getState().chats.byId["current-chat"]).toMatchObject({
       id: "current-chat",
@@ -867,7 +1200,7 @@ describe("<ChatRecordsStreamMount /> the chat references of the viewer its strea
   it("does not let an old stream remove tombstone the same user's replacement chat after A→null→A", () => {
     const handle = openEpic("epic-1", "host-A");
     const announced = announcedStamps();
-    const view = render(<ChatRecordsStreamMount />);
+    const view = render(<MountUnderQueries />);
     const oldStream = streamState.opened.at(-1);
     if (oldStream === undefined) throw new Error("initial stream did not open");
 
@@ -881,22 +1214,27 @@ describe("<ChatRecordsStreamMount /> the chat references of the viewer its strea
           kind: "remove",
           epicId: "epic-1",
           chatId: "current-chat",
+          ownerUserId: "user-a",
+          originHostId: "host-A",
+          ownerEpoch: 0,
           reason: "deleted",
         },
         { epoch: "E", revision: 8 },
       );
     });
+    runPosted();
 
     streamClientBuiltFor("user-a");
-    view.rerender(<ChatRecordsStreamMount />);
+    view.rerender(<MountUnderQueries />);
     const currentStream = streamState.opened.at(-1);
     if (currentStream === undefined || currentStream === oldStream)
       throw new Error("replacement stream did not open");
     act(() => {
       currentStream.emit(upsert("current-chat"), { epoch: "E", revision: 9 });
     });
+    runPosted();
     expect(handle.store.getState().chatRecordRefs.byKey).toHaveProperty(
-      chatRecordKey("user-a", "current-chat"),
+      chatRecordKey("user-a", "host-A", "current-chat"),
     );
     expect(handle.store.getState().chats.byId["current-chat"]).toMatchObject({
       id: "current-chat",
@@ -909,11 +1247,11 @@ describe("<ChatRecordsStreamMount /> the chat references of the viewer its strea
   it("takes a frame while that viewer is signed in, and after an account switch drops the next one and announces no stamp for it", () => {
     const handle = openEpic("epic-1", "host-A");
     const announced = announcedStamps();
-    render(<ChatRecordsStreamMount />);
+    render(<MountUnderQueries />);
 
     emit(upsert("before"), STAMP);
     expect(Object.keys(handle.store.getState().chatRecordRefs.byKey)).toEqual([
-      chatRecordKey("user-a", "before"),
+      chatRecordKey("user-a", "host-A", "before"),
     ]);
 
     signedInAs("user-b");
@@ -943,7 +1281,7 @@ describe("<ChatRecordsStreamMount /> the chat references of the viewer its strea
       arrange();
       const handle = openEpic("epic-1", "host-A");
       const announced = announcedStamps();
-      render(<ChatRecordsStreamMount />);
+      render(<MountUnderQueries />);
       const before = handle.store.getState().chatRecordRefs;
 
       // Ineligible clients must not open a stream at all. If the baseline
@@ -961,7 +1299,7 @@ describe("<ChatRecordsStreamMount /> the chat references of the viewer its strea
 describe("<ChatRecordsStreamMount /> the History edge of a team host's chat", () => {
   it("bumps for an environment-owned `own` row, though its owner is not the viewer", () => {
     signedInOnOwnStream("user-b");
-    render(<ChatRecordsStreamMount />);
+    render(<MountUnderQueries />);
 
     emit(
       {
@@ -984,7 +1322,7 @@ describe("<ChatRecordsStreamMount /> the History edge of a team host's chat", ()
   });
 
   it("does not attribute a team row the stream answered for the previous account to the account signed in at delivery", () => {
-    render(<ChatRecordsStreamMount />);
+    render(<MountUnderQueries />);
 
     // Control: with the opening account still signed in, the same shape of
     // frame is the viewer's own and is observed for them.
@@ -1032,7 +1370,7 @@ describe("<ChatRecordsStreamMount /> the History edge of a team host's chat", ()
 
   it("does not bump for a collaborator's `foreign` row", () => {
     signedInOnOwnStream("user-b");
-    render(<ChatRecordsStreamMount />);
+    render(<MountUnderQueries />);
 
     emit(
       {
@@ -1082,7 +1420,7 @@ describe("<ChatRecordsStreamMount /> the scoped list stamp across stream loss", 
     const here = await warmStamped("epic-here", "host-A", 1);
     const there = await warmStamped("epic-there", "host-B", 1);
 
-    render(<ChatRecordsStreamMount />);
+    render(<MountUnderQueries />);
 
     expect(here.store.getState().scopedChatListStamp).toBeNull();
     expect(here.store.getState().chatRecordsStreamInvalidationSeq).toBe(1);
@@ -1112,7 +1450,7 @@ describe("<ChatRecordsStreamMount /> the scoped list stamp across stream loss", 
   ])(
     "clears the stamp and advances the fence on $name, for this host's tasks only",
     async ({ lose }) => {
-      render(<ChatRecordsStreamMount />);
+      render(<MountUnderQueries />);
       const here = await warmStamped("epic-here", "host-A", 1);
       const there = await warmStamped("epic-there", "host-B", 1);
       const before = here.store.getState().chatRecordsStreamInvalidationSeq;
@@ -1129,7 +1467,7 @@ describe("<ChatRecordsStreamMount /> the scoped list stamp across stream loss", 
   );
 
   it("fences both the loss and the fresh open of a same-object reconnect, and a fresh cut between them holds", async () => {
-    render(<ChatRecordsStreamMount />);
+    render(<MountUnderQueries />);
     const task = await warmStamped("epic-here", "host-A", 1);
     const start = task.store.getState().chatRecordsStreamInvalidationSeq;
 
@@ -1153,7 +1491,7 @@ describe("<ChatRecordsStreamMount /> the scoped list stamp across stream loss", 
   });
 
   it("keeps the stamp across a held reconnect and a continued open", async () => {
-    render(<ChatRecordsStreamMount />);
+    render(<MountUnderQueries />);
     const task = await warmStamped("epic-here", "host-A", 1);
     const stamp = task.store.getState().scopedChatListStamp;
     const before = task.store.getState().chatRecordsStreamInvalidationSeq;
@@ -1166,7 +1504,7 @@ describe("<ChatRecordsStreamMount /> the scoped list stamp across stream loss", 
   });
 
   it("advances the fence for a routed delta that jumps the list revision from E1 to E3, though its stale row does not overwrite the projected one", async () => {
-    render(<ChatRecordsStreamMount />);
+    render(<MountUnderQueries />);
     const task = await warmStamped("epic-here", "host-A", 1);
     const before = task.store.getState().chatRecordsStreamInvalidationSeq;
 
@@ -1194,7 +1532,7 @@ describe("<ChatRecordsStreamMount /> the scoped list stamp across stream loss", 
   it("ignores a replaced client's callbacks", async () => {
     vi.useFakeTimers();
     try {
-      render(<ChatRecordsStreamMount />);
+      render(<MountUnderQueries />);
       const stale = streamState.opened.at(0);
       if (stale === undefined) throw new Error("no stream opened");
       emitStatus("closed", fatalClose("UNAUTHORIZED"), null);
@@ -1226,7 +1564,7 @@ describe("<ChatRecordsStreamMount /> the scoped list stamp across stream loss", 
   ])(
     "recovers on the same stream after a recoverable team-admission close with $coverage coverage, applying a fresh row before any replacement",
     async ({ coverage }) => {
-      render(<ChatRecordsStreamMount />);
+      render(<MountUnderQueries />);
       const task =
         coverage === "unarchived"
           ? await warmStamped("epic-here", "host-A", 1)
@@ -1262,7 +1600,7 @@ describe("<ChatRecordsStreamMount /> the scoped list stamp across stream loss", 
   );
 
   it("leaves a whole-coverage task's fence alone", () => {
-    render(<ChatRecordsStreamMount />);
+    render(<MountUnderQueries />);
     const whole = openEpic("epic-whole", "host-A");
     whole.store.setState({ chatListCoverage: "whole" });
 

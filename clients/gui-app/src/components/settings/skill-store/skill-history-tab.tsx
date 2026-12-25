@@ -1,9 +1,16 @@
-import { useState, type ReactNode } from "react";
-import { Bot, ExternalLink } from "lucide-react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { ExternalLink } from "lucide-react";
 import { TeamReadFailed } from "@/components/settings/environment/team-read-failed";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { useOpenSkillSaveInChat } from "@/hooks/skill-store/use-open-skill-save-in-chat";
 import { useSkillHistoryQuery } from "@/hooks/skill-store/use-skill-store-reads";
@@ -17,36 +24,136 @@ import { useCompactRelativeTime } from "@/lib/relative-time";
 import { cn } from "@/lib/utils";
 import {
   HISTORY_DIFF_HEADINGS,
+  HISTORY_EVENTS,
   READ_SKILL_FAILED,
+  RESTORE_STOPS_FOLLOWING_TITLE,
+  UNAVAILABLE_WHILE_FROZEN,
+  UNAVAILABLE_WHILE_WAITING,
   derivedFromLine,
+  restoreStopsFollowingDescription,
 } from "./skill-dialog-words";
-import type {
-  ListedSkill,
-  SavedByAgent,
+import {
+  skillIsFollowed,
+  type ListedSkill,
+  type SavedByAgent,
+  type SkillOwner,
 } from "@/lib/skill-store/skill-store-answers";
+import {
+  authorName,
+  ownerEnvironmentName,
+} from "@/lib/skill-store/skill-store-words";
+import { AuthorPicture } from "./author-picture";
 import { historyEntries, type HistoryEntry } from "./skill-history-entries";
-import { useComparedChange } from "./skill-version-change";
+import { shiftLine, useComparedChange } from "./skill-version-change";
 import { SkillVersionComparison } from "./skill-version-comparison";
+import { unavailableAria } from "./unavailable-aria";
+import { useViewerLock } from "./viewer-lock";
 
 const OPEN_IN_CHAT = "Open in chat";
 
+/**
+ * A listed skill's History, with "Restore this version" on an entry the
+ * person may go back to. `openedAt`: the version a chat's card asked for.
+ */
 export function SkillHistoryTab(props: {
   readonly environmentId: string;
   readonly skill: ListedSkill;
-  readonly canRestore: boolean;
-  readonly onClose: () => void;
+  readonly openedAt: string | null;
 }): ReactNode {
-  const history = useSkillHistoryQuery(
-    props.environmentId,
-    props.skill.skillId,
+  const { skill } = props;
+  const locked = useViewerLock();
+  // A followed skill goes back to an earlier text in its repository.
+  const changeable = skillIsFollowed(skill) ? null : changeableSkill(skill);
+  return (
+    <SkillHistory
+      environmentId={props.environmentId}
+      skillId={skill.skillId}
+      owner={skill.owner}
+      inUseVersion={skill.inUse?.version ?? skill.shared ?? ""}
+      openedAt={props.openedAt}
+      restore={
+        changeable === null
+          ? null
+          : {
+              skill: changeable,
+              unavailable: locked ?? restoreUnavailable(skill),
+              confirmStopsFollowing:
+                skill.mode === "auto_update" && skill.reviewer,
+              personal: skill.owner.kind === "user",
+              markerVersion: skill.source?.settled ?? null,
+            }
+      }
+    />
   );
+}
+
+/** Why "Restore this version" is off on the skill; null while it is offered. */
+function restoreUnavailable(skill: ListedSkill): string | null {
+  if (skill.mode === "frozen") return UNAVAILABLE_WHILE_FROZEN;
+  return skill.waiting.length > 0 ? UNAVAILABLE_WHILE_WAITING : null;
+}
+
+/**
+ * What "Restore this version" writes to: the skill as it can change, what
+ * about it turns the button off, which then says so, and whether a
+ * restore stops it taking its repository's updates: any version but the
+ * repository's own (`markerVersion`).
+ */
+type RestoreTarget = {
+  readonly skill: ChangeableSkill;
+  readonly unavailable: string | null;
+  readonly confirmStopsFollowing: boolean;
+  readonly personal: boolean;
+  readonly markerVersion: string | null;
+};
+
+/**
+ * A skill's History: its entries, newest first, and what the chosen one
+ * changed. It opens on the entry for `openedAt`, the version itself or the
+ * waiting change it accepted, and otherwise on the newest. `restore` offers
+ * "Restore this version" beside a version the skill can go back to; null
+ * where it cannot.
+ */
+export function SkillHistory(props: {
+  readonly environmentId: string;
+  readonly skillId: string;
+  readonly owner: SkillOwner;
+  readonly inUseVersion: string;
+  readonly openedAt: string | null;
+  readonly restore: RestoreTarget | null;
+}): ReactNode {
+  const history = useSkillHistoryQuery(props.environmentId, props.skillId);
   const [chosenVersion, setChosenVersion] = useState<string | null>(null);
+  const openedEntry = useRef<HTMLLIElement>(null);
+  const read = history.data;
+  const drawn =
+    read === null || read === undefined
+      ? null
+      : {
+          ...historyEntries(read, props.inUseVersion),
+          derivedFrom: read.derivedFrom,
+        };
+  const opened =
+    props.openedAt === null
+      ? undefined
+      : drawn?.entries.find(
+          (entry) =>
+            entry.version === props.openedAt ||
+            entry.request === props.openedAt,
+        );
+  // Once History has drawn the entry asked for, it is brought into view: on
+  // a long History it may sit far below the newest.
+  const openedVersion = opened?.version;
+  useEffect(() => {
+    if (openedVersion !== undefined)
+      openedEntry.current?.scrollIntoView({ block: "nearest" });
+  }, [openedVersion]);
   // Null is a refusal stored in place of the versions, so a later transport
   // failure has nothing authorized to put back, including after this tab
   // remounts. A transport failure of a read that had versions leaves them.
   // A cold read, with nothing stored, still offers Retry.
-  if (history.data === null || history.data === undefined) {
-    if (history.data === null || history.isError)
+  if (drawn === null) {
+    if (read === null || history.isError)
       return (
         <div className="px-5 py-4">
           <TeamReadFailed
@@ -61,25 +168,24 @@ export function SkillHistoryTab(props: {
       </div>
     );
   }
-  const { entries, currentVersion, createdVersion } = historyEntries(
-    history.data,
-    props.skill.inUse?.version ?? props.skill.shared ?? "",
-    props.skill.builtIn?.settled ?? null,
-  );
+  const { entries, currentVersion, createdVersion } = drawn;
   const chosen =
-    entries.find((entry) => entry.version === chosenVersion) ?? entries.at(0);
+    entries.find((entry) => entry.version === chosenVersion) ??
+    opened ??
+    entries.at(0);
   const derivedFrom =
-    history.data.derivedFrom === null
-      ? null
-      : derivedFromLine(history.data.derivedFrom);
-  const changeable = changeableSkill(props.skill);
+    drawn.derivedFrom === null ? null : derivedFromLine(drawn.derivedFrom);
   return (
     <div className="flex min-h-0 flex-1 flex-col sm:grid sm:grid-cols-10">
       <ol className="flex max-h-[25dvh] shrink-0 flex-col gap-0.5 overflow-y-auto border-b border-border/60 p-2 sm:col-span-3 sm:max-h-none sm:border-e sm:border-b-0">
         {entries.map((entry) => (
           // The open icon sits over the entry's corner, outside its button:
           // a button may not hold another.
-          <li key={entry.version} className="relative">
+          <li
+            key={entry.version}
+            ref={entry === opened ? openedEntry : undefined}
+            className="relative"
+          >
             <HistoryEntryButton
               entry={entry}
               current={entry.version === currentVersion}
@@ -96,27 +202,13 @@ export function SkillHistoryTab(props: {
       </ol>
       <div className="flex min-h-0 min-w-0 flex-1 flex-col px-5 py-4 sm:col-span-7">
         {chosen === undefined ? null : (
-          <EntryComparison
+          <ChosenEntry
             key={chosen.version}
             environmentId={props.environmentId}
-            skill={props.skill}
-            beforeVersion={chosen.beforeVersion}
-            version={chosen.version}
-            action={
-              changeable === null ||
-              chosen.version === currentVersion ? null : (
-                <RestoreThisVersion
-                  environmentId={props.environmentId}
-                  skill={changeable}
-                  version={chosen.version}
-                  available={props.canRestore}
-                  onRestored={(version) => {
-                    if (props.skill.builtIn?.settled === version)
-                      props.onClose();
-                  }}
-                />
-              )
-            }
+            skillId={props.skillId}
+            owner={props.owner}
+            entry={chosen}
+            restore={chosen.version === currentVersion ? null : props.restore}
           />
         )}
       </div>
@@ -146,24 +238,24 @@ function HistoryEntryButton(props: {
     >
       <span className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 font-medium">
         <span className="flex min-w-0 items-center gap-1">
-          {props.entry.byAgent ? (
-            <Bot
-              aria-hidden
-              className="size-3 shrink-0 text-muted-foreground"
-            />
-          ) : null}
-          <span className="truncate">{props.entry.who}</span>
+          <AuthorPicture author={props.entry.by} />
+          <span className="truncate">{authorName(props.entry.by)}</span>
           <span className="shrink-0"> · {age}</span>
         </span>
-        {props.current ? (
-          <Badge variant="success" size="xs">
-            Current
-          </Badge>
-        ) : null}
-        {props.created ? (
-          <Badge variant="muted" size="xs">
-            Created
-          </Badge>
+        {/* The marks wrap as one, so Created never sits alone under Current. */}
+        {props.current || props.created ? (
+          <span className="flex shrink-0 items-center gap-1.5">
+            {props.current ? (
+              <Badge variant="success" size="xs">
+                Current
+              </Badge>
+            ) : null}
+            {props.created ? (
+              <Badge variant="muted" size="xs">
+                Created
+              </Badge>
+            ) : null}
+          </span>
         ) : null}
       </span>
       {props.derivedFrom === null ? null : (
@@ -207,62 +299,215 @@ function OpenInChat(props: { readonly agent: SavedByAgent }): ReactNode {
   );
 }
 
-/** What the chosen entry changed against its preceding shared version. */
-function EntryComparison(props: {
+/**
+ * What the chosen entry did to the skill, with "Restore this version" beside
+ * it where `restore` allows.
+ */
+function ChosenEntry(props: {
   readonly environmentId: string;
-  readonly skill: ListedSkill;
-  readonly beforeVersion: string | null;
-  readonly version: string;
-  readonly action: ReactNode;
+  readonly skillId: string;
+  readonly owner: SkillOwner;
+  readonly entry: HistoryEntry;
+  readonly restore: RestoreTarget | null;
 }): ReactNode {
-  const compared = useComparedChange({
-    environmentId: props.environmentId,
-    skillId: props.skill.skillId,
-    beforeVersion: props.beforeVersion,
-    afterVersion: props.version,
-    keepPlaces: false,
-  });
+  const { entry } = props;
+  const confirmStopsFollowing =
+    props.restore !== null &&
+    props.restore.confirmStopsFollowing &&
+    (entry.customized ?? entry.version !== props.restore.markerVersion);
   return (
-    <SkillVersionComparison
+    <EntryComparison
       environmentId={props.environmentId}
-      skill={props.skill}
-      compared={compared}
-      headings={HISTORY_DIFF_HEADINGS}
-      readFailed={READ_SKILL_FAILED}
+      skillId={props.skillId}
+      owner={props.owner}
+      entry={entry}
       action={
-        compared.kind === "read" && !compared.change.gone ? props.action : null
+        props.restore === null ? null : (
+          <RestoreThisVersion
+            environmentId={props.environmentId}
+            skill={props.restore.skill}
+            version={entry.version}
+            unavailable={props.restore.unavailable}
+            confirmStopsFollowing={confirmStopsFollowing}
+            personal={props.restore.personal}
+          />
+        )
       }
-      entryFileWhole
-      onDrawn={undefined}
     />
   );
 }
 
-/** History stays on the version restored from; the new one lands on top. */
+/**
+ * The chosen entry beside the shared version before it, under a line that says
+ * what it did besides its files. A removal takes the whole text away and a
+ * restore brings one, so a removed version counts as empty on either side.
+ */
+function EntryComparison(props: {
+  readonly environmentId: string;
+  readonly skillId: string;
+  readonly owner: SkillOwner;
+  readonly entry: HistoryEntry;
+  readonly action: ReactNode;
+}): ReactNode {
+  const { entry } = props;
+  const compared = useComparedChange({
+    environmentId: props.environmentId,
+    skillId: props.skillId,
+    beforeVersion: entry.beforeVersion,
+    afterVersion: entry.version,
+    keepPlaces: false,
+  });
+  const shift =
+    compared.kind === "read"
+      ? shiftLine(compared.change, ownerEnvironmentName(props.owner))
+      : null;
+  const said = entry.event === null ? shift : HISTORY_EVENTS[entry.event].said;
+  return (
+    <div className="flex min-h-0 flex-1 flex-col gap-3">
+      {said === null ? null : (
+        <p className="shrink-0 text-muted-foreground">{said}</p>
+      )}
+      <SkillVersionComparison
+        environmentId={props.environmentId}
+        skill={{ skillId: props.skillId, owner: props.owner }}
+        compared={compared}
+        headings={HISTORY_DIFF_HEADINGS}
+        movedAs={null}
+        readFailed={READ_SKILL_FAILED}
+        // A server from before History marked removals draws one as a version,
+        // and a removal is never one to go back to.
+        action={
+          compared.kind === "read" && !compared.change.gone
+            ? props.action
+            : null
+        }
+        entryFileWhole
+        onDrawn={undefined}
+      />
+    </div>
+  );
+}
+
+/**
+ * History stays on the version restored from; the new one lands on top.
+ * Where the skill turns it off it is drawn off and says why
+ * (`unavailableAria`), and restores nothing.
+ */
+function RestoreStopsFollowingDialog(props: {
+  readonly personal: boolean;
+  readonly pending: boolean;
+  readonly confirmDisabled: boolean;
+  readonly onCancel: () => void;
+  readonly onConfirm: () => void;
+}): ReactNode {
+  return (
+    <Dialog
+      open
+      onOpenChange={(open) => {
+        if (!open && !props.pending) props.onCancel();
+      }}
+    >
+      <DialogContent
+        layout="banded"
+        showCloseButton={false}
+        className="flex w-[min(92vw,28rem)] flex-col sm:max-w-md"
+      >
+        <div className="flex flex-col gap-1.5 p-5">
+          <DialogTitle className="wrap-anywhere">
+            {RESTORE_STOPS_FOLLOWING_TITLE}
+          </DialogTitle>
+          <DialogDescription className="wrap-anywhere">
+            {restoreStopsFollowingDescription(props.personal)}
+          </DialogDescription>
+        </div>
+        <DialogFooter>
+          <Button
+            type="button"
+            variant="outline"
+            size="default-touch"
+            disabled={props.pending}
+            onClick={props.onCancel}
+          >
+            Cancel
+          </Button>
+          <Button
+            type="button"
+            size="default-touch"
+            disabled={props.confirmDisabled}
+            onClick={props.onConfirm}
+          >
+            {props.pending ? <MutedAgentSpinner /> : null}
+            Restore
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
 function RestoreThisVersion(props: {
   readonly environmentId: string;
   readonly skill: ChangeableSkill;
   readonly version: string;
-  readonly available: boolean;
-  readonly onRestored: (version: string) => void;
+  readonly unavailable: string | null;
+  readonly confirmStopsFollowing: boolean;
+  readonly personal: boolean;
 }): ReactNode {
-  const restore = useSkillRestore(props.environmentId, props.skill, (request) =>
-    props.onRestored(request.version),
-  );
+  const [confirmTarget, setConfirmTarget] = useState<{
+    readonly base: string;
+  } | null>(null);
+  const restore = useSkillRestore(props.environmentId, props.skill);
   const writing = useSkillWriteOnItsWay(props.skill.skillId);
+  const reason = props.unavailable;
+  // A skill that turns restoring off, or no longer needs the notice, closes
+  // the confirmation.
+  const showConfirm =
+    confirmTarget !== null &&
+    (restore.isPending || (props.confirmStopsFollowing && reason === null));
+  if (confirmTarget !== null && !showConfirm) setConfirmTarget(null);
+  const activeConfirm = showConfirm ? confirmTarget : null;
+  const runRestore = (base: string): void => {
+    if (reason !== null) return;
+    restore.mutate(
+      { base, version: props.version },
+      { onSettled: () => setConfirmTarget(null) },
+    );
+  };
   return (
-    <Button
-      type="button"
-      variant="outline"
-      size="sm"
-      disabled={writing || !props.available}
-      onClick={() => {
-        if (props.available)
-          restore.mutate({ base: props.skill.base, version: props.version });
-      }}
-    >
-      {restore.isPending ? <MutedAgentSpinner /> : null}
-      Restore this version
-    </Button>
+    <>
+      <TooltipWrapper
+        label={reason}
+        side="top"
+        sideOffset={undefined}
+        align="end"
+      >
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          disabled={reason === null && writing}
+          {...unavailableAria(reason)}
+          className="aria-disabled:opacity-50"
+          onClick={() => {
+            if (reason !== null) return;
+            if (props.confirmStopsFollowing)
+              setConfirmTarget({ base: props.skill.base });
+            else runRestore(props.skill.base);
+          }}
+        >
+          {restore.isPending ? <MutedAgentSpinner /> : null}
+          Restore this version
+        </Button>
+      </TooltipWrapper>
+      {activeConfirm !== null ? (
+        <RestoreStopsFollowingDialog
+          personal={props.personal}
+          pending={restore.isPending}
+          confirmDisabled={writing || reason !== null}
+          onCancel={() => setConfirmTarget(null)}
+          onConfirm={() => runRestore(activeConfirm.base)}
+        />
+      ) : null}
+    </>
   );
 }

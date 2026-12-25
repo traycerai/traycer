@@ -40,11 +40,9 @@ import {
   type OverviewHostFixture,
 } from "@/components/settings/panels/__tests__/host-overview-test-support";
 
-export {
-  hostUpdateAttempt as attempt,
-  managedHostInstallation as managedInstallation,
-  hostStagedRecord as stagedRecord,
-} from "@/components/settings/panels/__tests__/host-overview-test-support";
+// Not `export … from`: Vitest runs that line before this file's `vi.mock`
+// calls, and every module it loads would keep the real `sonner`.
+export { attempt, managedInstallation, stagedRecord };
 
 vi.mock("@/components/settings/host-scope/use-scoped-stream-binding", () => ({
   useScopedStreamBinding: () => null,
@@ -66,7 +64,17 @@ const scopeOverrides = vi.hoisted((): { current: Record<string, unknown> } => ({
 vi.mock("@/components/settings/host-scope/use-host-scope", async () => {
   const { hostScopeFixture } =
     await import("@/components/settings/host-scope/host-scope-fixture");
-  return { useHostScope: () => hostScopeFixture(scopeOverrides.current) };
+  return {
+    WINDOW_HOST_SELECTION: {
+      scopedHostId: null,
+      setScopedHostId: () => undefined,
+      defaultsToFirstHost: false,
+    },
+    useHostScope: () => hostScopeFixture(scopeOverrides.current),
+    // The Overview's upgrade card counts the window's computers through the
+    // scope for the window's own selection.
+    useHostScopeFor: () => hostScopeFixture(scopeOverrides.current),
+  };
 });
 
 // This directory also feeds the policy-route hook, so panel tests can change
@@ -81,6 +89,7 @@ interface HostBindingMock {
       readonly dispose: () => void;
     };
     readonly getLocalEntry: () => null;
+    readonly getLocalHostId: () => string | null;
     readonly findById: (hostId: string) => HostDirectoryEntry | null;
   };
 }
@@ -182,6 +191,7 @@ export function bindingWith(hostClient: unknown): HostBindingMock {
       list: () => Promise.resolve([]),
       onChange: () => ({ dispose: () => undefined }),
       getLocalEntry: () => null,
+      getLocalHostId: () => null,
       findById: () => null,
     },
   };
@@ -214,6 +224,7 @@ export function bindingWithMutableEntry(
           };
         },
         getLocalEntry: () => null,
+        getLocalHostId: () => null,
         findById: () => entry,
       },
     },

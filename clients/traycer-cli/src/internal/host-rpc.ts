@@ -10,7 +10,9 @@ import {
   isManagedCliAuth,
   isManagedSignIn,
   managedSignInRefusal,
+  managedAnswerLate,
   managedHostStopped,
+  managedModelListLost,
   managedWaiting,
   managedUnavailable,
   readManagedHostCredential,
@@ -49,12 +51,8 @@ import { TEAM_TRANSFER_REFUSALS } from "@traycer-clients/shared/host-client/team
 import { NO_TRANSPORT_EVIDENCE } from "@traycer-clients/shared/host-selection/transport-evidence";
 import { randomUUID } from "node:crypto";
 import type { ZodType } from "zod";
-import {
-  hostRpcRegistry,
-  type HostRpcRegistry,
-} from "@traycer/protocol/host/registry";
+import type { HostRpcRegistry } from "@traycer/protocol/host/registry";
 import { STATUS_ONLY_FLOOR_MANIFEST } from "@traycer/protocol/host/status-only-floor";
-import { getLatestContract } from "@traycer/protocol/framework/versioned-rpc";
 import type { OpenFrameBearerSource } from "../../../shared/auth/bearer-source";
 import type { RefusalAwareAuthRevalidator } from "../../../shared/auth/bearer-revalidator";
 import { markRefusalAfterRejectedSignIn } from "./sign-in-rejection";
@@ -70,7 +68,10 @@ import {
   NO_RETRY_TRANSPORT_POLICY,
   type TransportRetryPolicy,
 } from "../../../shared/host-transport/retrying-messenger";
-import { DEFAULT_DIAL_TIMEOUT_MS } from "../../../shared/host-transport/transport-config";
+import {
+  DEFAULT_DIAL_TIMEOUT_MS,
+  isResponseTimeoutMessage,
+} from "../../../shared/host-transport/transport-config";
 import {
   HostCapabilityMissingError,
   HostRpcError,
@@ -90,7 +91,9 @@ import {
   type WsRpcClientOptions,
 } from "../../../shared/host-transport/ws-rpc-client";
 import { createCliWebSocketFactory } from "./cli-websocket";
+import { loadHostContract } from "./host-contract";
 import type { IWebSocketFactory } from "../../../shared/host-transport/ws-factory";
+import { localShutdownRefusalSource } from "../../../shared/host-transport/local-shutdown-refusal";
 import {
   isProfileLifecycleRejection,
   isRemovedProfileRefusal,
@@ -159,6 +162,7 @@ export async function callHostRpc<
       params,
       await resolveManagedEndpoint(),
       PLAIN_DISPATCH,
+      null,
     );
   }
   const auth = await resolveHostAuth("required");
@@ -268,6 +272,7 @@ export async function callHostRpcWithDispatch<
       params,
       await resolveManagedEndpoint(),
       dispatch,
+      null,
     );
   }
   const { response } = await callHostRpcWithDispatchAndAuth(
@@ -300,10 +305,13 @@ export function createManagedHostRequest(): typeof callHostRpcWithDispatch {
       !isManagedCliAuth()
     )
       throw managedUnavailable(false);
-    return requestWithManagedHostAuth(method, params, endpoint, {
-      ...dispatch,
-      [checkManagedIdentity]: verify,
-    });
+    return requestWithManagedHostAuth(
+      method,
+      params,
+      endpoint,
+      { ...dispatch, [checkManagedIdentity]: verify },
+      null,
+    );
   };
 }
 
@@ -391,6 +399,7 @@ export async function callHostRpcWithAgentCredential<
     );
     throw signedOutCliError();
   }
+  const { hostRpcRegistry } = await loadHostContract();
   const endpoint = await resolveEndpoint();
   const capability = credential.capability;
   createCliLogger(config.environment).debug(
@@ -403,6 +412,7 @@ export async function callHostRpcWithAgentCredential<
   );
   try {
     return await requestWithHostToken(
+      hostRpcRegistry,
       method,
       params,
       endpoint,
@@ -413,6 +423,7 @@ export async function callHostRpcWithAgentCredential<
         ? NO_RETRY_TRANSPORT_POLICY
         : DEFAULT_TRANSPORT_RETRY_POLICY,
       dispatch,
+      null,
     );
   } catch (err) {
     const refusal = hostRpcErrorForReporting(err);
@@ -557,7 +568,14 @@ export async function requireHostRpcCapabilityAtEndpoint(
   ) {
     throw hostNotRunningCliError();
   }
-  const client = createLocalRpcClient(null, NO_RETRY_TRANSPORT_POLICY, false);
+  const { hostRpcRegistry } = await loadHostContract();
+  const client = createLocalRpcClient(
+    hostRpcRegistry,
+    null,
+    NO_RETRY_TRANSPORT_POLICY,
+    false,
+    null,
+  );
   const abortSignal = new AbortController().signal;
   if (isManagedCliAuth()) {
     const stored = await readManagedHostCredential(endpoint, abortSignal);
@@ -610,7 +628,7 @@ export async function callHostRpcAtExplicitEndpoint<
     hostId: endpoint.hostId,
   });
   if (isManagedCliAuth()) {
-    return requestWithManagedHostAuth(method, params, endpoint, dispatch);
+    return requestWithManagedHostAuth(method, params, endpoint, dispatch, null);
   }
   const auth = await resolveHostAuth("required");
   if (auth === null) {
@@ -772,6 +790,41 @@ async function verdictBeforeCaller<V>(
   }
 }
 
+interface RequestFrameRecorder {
+  readonly note: (data: unknown) => void;
+  /**
+   * Whether a frame carrying a request (not the open or a fatalError) went
+   * out on any socket of this call. Only this boolean survives, never the
+   * frame.
+   */
+  readonly written: () => boolean;
+}
+
+function requestFrameRecorder(): RequestFrameRecorder {
+  let requestWritten = false;
+  return {
+    note: (data) => {
+      try {
+        if (typeof data === "string") {
+          const frame: unknown = JSON.parse(data);
+          if (
+            typeof frame === "object" &&
+            frame !== null &&
+            !Array.isArray(frame) &&
+            "kind" in frame &&
+            (frame.kind === "open" || frame.kind === "fatalError")
+          )
+            return;
+        }
+      } catch {
+        // Not read: written, as is any frame this does not recognise as the open.
+      }
+      requestWritten = true;
+    },
+    written: () => requestWritten,
+  };
+}
+
 async function requestAtEndpoint<Method extends keyof HostRpcRegistry & string>(
   method: Method,
   params: RequestOfMethod<HostRpcRegistry, Method>,
@@ -780,6 +833,8 @@ async function requestAtEndpoint<Method extends keyof HostRpcRegistry & string>(
   retryPolicy: TransportRetryPolicy,
   dispatch: HostRpcDispatch,
 ): Promise<ResponseOfMethod<HostRpcRegistry, Method>> {
+  // Loaded before the call's budget and its token's mint start.
+  const { hostRpcRegistry } = await loadHostContract();
   const metadata = isPreviousAccountMethod(method)
     ? await readHostPidMetadata(config.environment)
     : null;
@@ -797,27 +852,7 @@ async function requestAtEndpoint<Method extends keyof HostRpcRegistry & string>(
   // A refusal that may end the command is kept as evidence only: unless the
   // call was answered anyway, the gate decides what ends it.
   const ended: { refusal: CliRefusalEvidence | null } = { refusal: null };
-  // Whether a frame carrying a request (not the open or a fatalError) went out
-  // on any socket of this call. Only this boolean survives, never the frame.
-  let requestWritten = false;
-  const noteFrameSent = (data: unknown): void => {
-    try {
-      if (typeof data === "string") {
-        const frame: unknown = JSON.parse(data);
-        if (
-          typeof frame === "object" &&
-          frame !== null &&
-          !Array.isArray(frame) &&
-          "kind" in frame &&
-          (frame.kind === "open" || frame.kind === "fatalError")
-        )
-          return;
-      }
-    } catch {
-      // Not read: written, as is any frame this does not recognise as the open.
-    }
-    requestWritten = true;
-  };
+  const frames = requestFrameRecorder();
   const stopRefusals = session.tokens.onRefusalEndingCommand((evidence) => {
     if (evidence.hostId === endpoint.hostId) ended.refusal ??= evidence;
   });
@@ -861,6 +896,7 @@ async function requestAtEndpoint<Method extends keyof HostRpcRegistry & string>(
     let firstOpen = true;
     try {
       return await requestWithHostToken(
+        hostRpcRegistry,
         method,
         params,
         endpoint,
@@ -891,16 +927,17 @@ async function requestAtEndpoint<Method extends keyof HostRpcRegistry & string>(
               processReleasedHosts.currentInstance(endpoint.hostId),
             ),
           requirePersonalSignIn: dispatch.requirePersonalSignIn === true,
-          noteFrameSent,
+          noteFrameSent: frames.note,
         },
         retryPolicy,
         dispatch,
+        null,
       );
     } catch (err) {
       // A caller that has given up gets its own ending at once: no verdict
       // read starts after its deadline, and one under way replaces nothing.
       if (dispatch.signal?.aborted === true) throw err;
-      if (!requestWritten && err instanceof HostCapabilityMissingError) {
+      if (!frames.written() && err instanceof HostCapabilityMissingError) {
         throw markWroteNoRequest(err);
       }
       // A request frame of this call was written: the host may have carried
@@ -910,7 +947,7 @@ async function requestAtEndpoint<Method extends keyof HostRpcRegistry & string>(
       // The one judgement for this exit, and the exit in the same turn as it.
       // With no refusal reported, the gate's verdict on the stored sign-in
       // rides on the refusal thrown now, to its synchronous mapping.
-      if (ended.refusal === null || requestWritten) {
+      if (ended.refusal === null || frames.written()) {
         const refusal = hostRpcErrorForReporting(err);
         if (refusal instanceof HostRpcError) {
           const judged = await verdictBeforeCaller(
@@ -923,7 +960,7 @@ async function requestAtEndpoint<Method extends keyof HostRpcRegistry & string>(
             rejectionOfRefusal.set(refusal, judged.value);
           }
         }
-        throw requestWritten ? err : markWroteNoRequest(err);
+        throw frames.written() ? err : markWroteNoRequest(err);
       }
       const judged = await verdictBeforeCaller(
         session.tokens.refusalEndingCommandNow(endpoint.hostId),
@@ -971,7 +1008,10 @@ interface LocalHostDoor {
  * The factory a local call dials through: each socket reports every frame it
  * sends to the door before sending it, and sends it as it would have.
  */
-function recordingSocketFactory(localDoor: LocalHostDoor): IWebSocketFactory {
+function recordingSocketFactory(
+  noteFrameSent: (data: unknown) => void,
+  requirePersonalSignIn: boolean,
+): IWebSocketFactory {
   const inner = createCliWebSocketFactory();
   return {
     create: (url, priority) => {
@@ -979,10 +1019,10 @@ function recordingSocketFactory(localDoor: LocalHostDoor): IWebSocketFactory {
       const send = socket.send.bind(socket);
       socket.send = (data: string): void => {
         // The run slot can change while the host answers the open.
-        if (localDoor.requirePersonalSignIn && isManagedSignIn())
+        if (requirePersonalSignIn && isManagedSignIn())
           throw managedSignInRefusal();
         try {
-          localDoor.noteFrameSent(data);
+          noteFrameSent(data);
         } catch {
           // The recorder never throws; the frame goes out either way.
         }
@@ -1007,14 +1047,71 @@ export function isOlderManagedDoorRefusal(error: unknown): boolean {
   );
 }
 
-async function requestWithManagedHostAuth<
+/**
+ * The managed door's refusal of the method itself, decided at the host's
+ * method gate before any handler runs: the host carried out nothing.
+ */
+const managedDoorRefusals = new WeakSet<object>();
+
+/** Whether `error` is the managed door's refusal of the method asked. */
+export function isManagedDoorRefusal(error: unknown): boolean {
+  return (
+    typeof error === "object" &&
+    error !== null &&
+    managedDoorRefusals.has(error)
+  );
+}
+
+/**
+ * A managed call refused by a host that is restarting or stopping, at the
+ * open or after the request went out. It reads as any unreachable host; the
+ * mark only lets a read that asks again while the host is not ready do so
+ * here too.
+ */
+const hostStoppingRefusals = new WeakSet<object>();
+
+/** Whether `error` is a managed call refused by a host restarting or stopping. */
+export function isManagedHostStoppingRefusal(error: unknown): boolean {
+  return (
+    typeof error === "object" &&
+    error !== null &&
+    hostStoppingRefusals.has(error)
+  );
+}
+
+/**
+ * A call at `endpoint` presenting this machine's managed credential, sent only
+ * while that credential acts for `actorUserId`, the account
+ * `readManagedActor` confirmed. A failure before the request frame is written
+ * says so (`hostRpcWroteNoRequest`).
+ */
+export function callManagedHostRpcAsActor<
   Method extends keyof HostRpcRegistry & string,
 >(
   method: Method,
   params: RequestOfMethod<HostRpcRegistry, Method>,
   endpoint: HostTransportEndpoint,
+  actorUserId: string,
   dispatch: HostRpcDispatch,
 ): Promise<ResponseOfMethod<HostRpcRegistry, Method>> {
+  return requestWithManagedHostAuth(
+    method,
+    params,
+    endpoint,
+    dispatch,
+    actorUserId,
+  );
+}
+
+async function managedOpenAt(
+  method: string,
+  endpoint: HostTransportEndpoint,
+  dispatch: HostRpcDispatch,
+  actorUserId: string | null,
+): Promise<{
+  readonly websocketUrl: string;
+  readonly bearer: OpenFrameBearerSource;
+}> {
   if (
     endpoint.websocketUrl === null ||
     !isValidLocalHostWebsocketUrl(endpoint.websocketUrl)
@@ -1023,24 +1120,47 @@ async function requestWithManagedHostAuth<
   if (dispatch.requirePersonalSignIn === true) throw managedSignInRefusal();
   const stored = await readManagedHostCredential(endpoint, dispatch.signal);
   dispatch[checkManagedIdentity]?.(stored.identity);
-  const url = new URL(endpoint.websocketUrl);
+  if (actorUserId !== null && stored.actorId !== actorUserId)
+    throw managedUnavailable(false);
   const credential =
     method === "worktree.listBindingsForEpic" && stored.identity.kind === "team"
       ? readAgentCommandCredential(PROCESS_AGENT_ENVIRONMENT)
       : null;
-  const { websocketUrl, bearer } = managedRpcOpen(
-    url,
+  return managedRpcOpen(
+    new URL(endpoint.websocketUrl),
     stored.token,
     credential?.kind === "capability"
       ? credential.capability.bearer.getBearerToken()
       : null,
   );
+}
+
+async function requestWithManagedHostAuth<
+  Method extends keyof HostRpcRegistry & string,
+>(
+  method: Method,
+  params: RequestOfMethod<HostRpcRegistry, Method>,
+  endpoint: HostTransportEndpoint,
+  dispatch: HostRpcDispatch,
+  actorUserId: string | null,
+): Promise<ResponseOfMethod<HostRpcRegistry, Method>> {
+  const { hostRpcRegistry } = await loadHostContract();
+  const open = await managedOpenAt(
+    method,
+    endpoint,
+    dispatch,
+    actorUserId,
+  ).catch((error: unknown) => {
+    throw markWroteNoRequest(error);
+  });
+  const frames = requestFrameRecorder();
   try {
     return await requestWithHostToken(
+      hostRpcRegistry,
       method,
       params,
-      { ...endpoint, websocketUrl },
-      bearer,
+      { ...endpoint, websocketUrl: open.websocketUrl },
+      open.bearer,
       {
         revalidateExpectedBearer: async () => "rejected",
         revalidateRefusedBearer: async () => "rejected",
@@ -1048,50 +1168,93 @@ async function requestWithManagedHostAuth<
       null,
       NO_RETRY_TRANSPORT_POLICY,
       { ...dispatch, reauthenticate: "before-request" },
+      frames.note,
     );
   } catch (error) {
-    const refusal = finalRefusalOf(error);
-    if (refusal instanceof HostRpcError) {
-      if (refusal.fatalDetails?.reason === MANAGED_CLI_REFUSAL)
-        throw managedSignInRefusal();
-      if (refusal.fatalDetails?.reason === MANAGED_CLI_WAITING)
-        throw managedWaiting();
-      if (refusal.fatalDetails?.retryable === true)
-        throw managedUnavailable(true);
-    }
-    if (refusal instanceof HostTransportFailureError)
-      throw managedUnavailable(true);
-    if (refusal instanceof HostRpcError && refusal.code === "UNAUTHORIZED")
-      throw managedUnavailable(false);
-    // The managed door's own refusal of a method this machine's command line
-    // may not call here.
-    if (
-      refusal instanceof HostRpcError &&
-      refusal.code === "MANAGED_NOT_AVAILABLE"
-    )
-      throw cliError({
-        code: CLI_ERROR_CODES.AUTH_REJECTED,
-        message: MANAGED_CLI_NOT_AVAILABLE,
-        details: null,
-        exitCode: 1,
-      });
-    // Only a door from before that code answers a bare VERB_NOT_ALLOWED.
-    if (
-      refusal instanceof HostRpcError &&
-      refusal.code === "VERB_NOT_ALLOWED"
-    ) {
-      const older = managedSignInRefusal();
-      olderDoorRefusals.add(older);
-      throw older;
-    }
-    throw error;
+    const requestWritten = frames.written();
+    const failure = managedCallFailure(error, method, requestWritten);
+    throw requestWritten ? failure : markWroteNoRequest(failure);
   }
 }
 
+/**
+ * The person's error for a failed managed call. Once a request frame went
+ * out the host may have carried it out, so nothing but a read leaves with a
+ * retry line or a retry-safe code.
+ */
+function managedCallFailure(
+  error: unknown,
+  method: string,
+  requestWritten: boolean,
+): unknown {
+  const refusal = finalRefusalOf(error);
+  if (refusal instanceof HostRpcError) {
+    if (refusal.fatalDetails?.reason === MANAGED_CLI_REFUSAL)
+      return managedSignInRefusal();
+    // The door's account verdicts are answers to the open, not to a request
+    // already sent.
+    if (!requestWritten && refusal.fatalDetails?.reason === MANAGED_CLI_WAITING)
+      return managedWaiting();
+    if (!requestWritten && refusal.fatalDetails?.retryable === true) {
+      const unavailable = managedUnavailable(true);
+      if (localShutdownRefusalSource(refusal) === "open")
+        hostStoppingRefusals.add(unavailable);
+      return unavailable;
+    }
+  }
+  // The door answered the open, so the account was confirmed; only the
+  // answer to the request itself is late or lost.
+  if (
+    requestWritten &&
+    refusal instanceof HostTransportFailureError &&
+    mayHaveReachedHost(refusal)
+  ) {
+    if (isResponseTimeoutMessage(refusal.message))
+      return managedAnswerLate(method);
+    return method === "agent.listHarnessModels"
+      ? managedModelListLost()
+      : requestOutcomeUnknownCliError(refusal.message);
+  }
+  if (refusal instanceof HostTransportFailureError) {
+    const unavailable = managedUnavailable(true);
+    if (localShutdownRefusalSource(refusal) === "response")
+      hostStoppingRefusals.add(unavailable);
+    return unavailable;
+  }
+  if (refusal instanceof HostRpcError && refusal.code === "UNAUTHORIZED")
+    return managedUnavailable(false);
+  // The managed door's own refusal of a method this machine's command line
+  // may not call here.
+  if (
+    refusal instanceof HostRpcError &&
+    refusal.code === "MANAGED_NOT_AVAILABLE"
+  ) {
+    const notAvailable = cliError({
+      code: CLI_ERROR_CODES.AUTH_REJECTED,
+      message: MANAGED_CLI_NOT_AVAILABLE,
+      details: null,
+      exitCode: 1,
+    });
+    managedDoorRefusals.add(notAvailable);
+    return notAvailable;
+  }
+  // Only a door from before that code answers a bare VERB_NOT_ALLOWED.
+  if (refusal instanceof HostRpcError && refusal.code === "VERB_NOT_ALLOWED") {
+    const older = managedSignInRefusal();
+    olderDoorRefusals.add(older);
+    managedDoorRefusals.add(older);
+    return older;
+  }
+  return error;
+}
+
 function createLocalRpcClient(
+  registry: HostRpcRegistry,
   localDoor: LocalHostDoor | null,
   retryPolicy: TransportRetryPolicy,
   useReleasedUpdateManifest: boolean,
+  /** Told of every frame a call with no door sends, before it goes out. */
+  noteFrameSent: ((data: unknown) => void) | null,
 ): WsRpcClient<HostRpcRegistry> {
   return new WsRpcClient<HostRpcRegistry>({
     ...(localDoor === null
@@ -1137,12 +1300,17 @@ function createLocalRpcClient(
           releasedHosts: localDoor.releasedSignOn.hosts,
           surfacesNotProvisioned: true,
         }),
-    registry: hostRpcRegistry,
+    registry,
     requestId: () => randomUUID(),
     webSocketFactory:
-      localDoor === null
-        ? createCliWebSocketFactory()
-        : recordingSocketFactory(localDoor),
+      localDoor !== null
+        ? recordingSocketFactory(
+            localDoor.noteFrameSent,
+            localDoor.requirePersonalSignIn,
+          )
+        : noteFrameSent !== null
+          ? recordingSocketFactory(noteFrameSent, false)
+          : createCliWebSocketFactory(),
     dialTimeoutMs: DEFAULT_DIAL_TIMEOUT_MS,
     frameTimeoutMs: FRAME_TIMEOUT_MS,
     hostAttestationWindowMs: attestationWindowForPolicy(retryPolicy),
@@ -1163,6 +1331,7 @@ const refusalHostVersions = new WeakMap<HostRpcError, string>();
 async function requestWithHostToken<
   Method extends keyof HostRpcRegistry & string,
 >(
+  registry: HostRpcRegistry,
   method: Method,
   params: RequestOfMethod<HostRpcRegistry, Method>,
   endpoint: HostTransportEndpoint,
@@ -1171,13 +1340,16 @@ async function requestWithHostToken<
   localDoor: LocalHostDoor | null,
   retryPolicy: TransportRetryPolicy,
   dispatch: HostRpcDispatch,
+  noteFrameSent: ((data: unknown) => void) | null,
 ): Promise<ResponseOfMethod<HostRpcRegistry, Method>> {
   const logger = createCliLogger(config.environment);
   const client = createLocalRpcClient(
+    registry,
     localDoor,
     retryPolicy,
     dispatch[releasedUpdateManifest] === true &&
       isHostBelowCompatibilityFloor(endpoint.hostVersion),
+    noteFrameSent,
   );
   const messenger = createRetryingMessenger<HostRpcRegistry>(
     createAuthAwareMessenger<HostRpcRegistry>(
@@ -1305,7 +1477,8 @@ export async function resolveEndpoint(): Promise<HostTransportEndpoint> {
   };
 }
 
-async function resolveManagedEndpoint(): Promise<HostTransportEndpoint> {
+/** {@link resolveEndpoint}, with a stopped host worded for a managed sign-in. */
+export async function resolveManagedEndpoint(): Promise<HostTransportEndpoint> {
   try {
     return await resolveEndpoint();
   } catch (error) {
@@ -1404,27 +1577,6 @@ export function parseUserInput<T>(schema: ZodType<T>, value: unknown): T {
   });
 }
 
-/**
- * Validate a host RESPONSE against its protocol schema. A failure here means
- * the host replied with a shape this CLI can't read - almost always a
- * host/CLI version skew - so it surfaces as a clean `E_HOST_INCOMPATIBLE`
- * with `details: null` instead of letting the raw `ZodError` (with its stack)
- * leak into the NDJSON envelope as the runner's blanket `E_UNEXPECTED`. Mirrors
- * `parseUserInput` on the request side.
- */
-function parseHostResponse<T>(schema: ZodType<T>, value: unknown): T {
-  const parsed = schema.safeParse(value);
-  if (parsed.success) return parsed.data;
-  createCliLogger(config.environment).warn(
-    "Host RPC response validation failed",
-    {
-      environment: config.environment,
-      issueCount: parsed.error.issues.length,
-    },
-  );
-  throw invalidHostResponseError();
-}
-
 export function invalidHostResponseError(): CliError {
   return cliError({
     code: CLI_ERROR_CODES.HOST_INCOMPATIBLE,
@@ -1433,79 +1585,6 @@ export function invalidHostResponseError(): CliError {
     details: null,
     exitCode: 1,
   });
-}
-
-/**
- * Validate a host response against the CANONICAL (latest installed) response
- * schema for `method`, resolved from the same `hostRpcRegistry` the transport
- * negotiates against.
- *
- * Why this exists rather than each call site naming a schema: the transport
- * hands back a payload already at the client's canonical version - either the
- * host spoke it directly (returned unvalidated, so this parse IS the validation
- * boundary) or `upgradeResponseAlongChain` bridged an older host's reply up to
- * it. A call site that names an older `...SchemaVNN` therefore validates the
- * wrong contract AND, because Zod strips unknown keys, silently discards every
- * field added since - turning a host fact the CLI was told into one it never
- * saw. That skew is invisible to the type checker, because `parseHostResponse`
- * takes `value: unknown` and returns whatever the schema it was handed infers.
- *
- * Naming the METHOD alongside the schema is what closes that hole. The schema
- * parameter is typed as the method's canonical `ResponseOfMethod` - the same
- * type `callHostRpc` already promises for the value being parsed - so handing
- * it a stale `...SchemaVNN` is a compile error at the call site instead of a
- * silent field drop at runtime. When a protocol minor lands, every CLI call
- * site on that method stops compiling until someone decides what the new field
- * means here, which is the loud, reviewable moment the old signature never had.
- * `assertCanonicalResponseSchema` covers the residue the types cannot see.
- */
-export function parseCanonicalHostResponse<
-  Method extends keyof HostRpcRegistry & string,
->(
-  method: Method,
-  schema: ZodType<ResponseOfMethod<HostRpcRegistry, Method>>,
-  value: unknown,
-): ResponseOfMethod<HostRpcRegistry, Method> {
-  assertCanonicalResponseSchema(method, schema);
-  return parseHostResponse(schema, value);
-}
-
-/**
- * The canonical (latest installed) response schema the registry declares for
- * `method` - the contract the transport negotiates and therefore the only one a
- * plain response parse may use. Exported so a test can assert the pairing for
- * every method without re-deriving the traversal.
- */
-export function canonicalResponseSchemaFor(
-  method: keyof HostRpcRegistry & string,
-): ZodType<unknown> {
-  return getLatestContract(hostRpcRegistry[method], undefined).responseSchema;
-}
-
-/**
- * Backstop for the drift the signature alone cannot catch. The
- * `ZodType<ResponseOfMethod<...>>` parameter rejects a stale schema whenever the
- * versions differ by a REQUIRED field - which is what an additive protocol minor
- * normally adds, since its upgrade path has to supply a value for older hosts.
- * It does not reject a schema that merely differs by an optional field, and it
- * cannot see a base-name alias that tracks the latest line today but is free to
- * stop doing so (`agentGetProviderProfileRateLimitsResponseSchema` is exactly
- * that shape).
- *
- * So compare identity against the registry as well. This is an O(1) property
- * walk against a call that just crossed a WebSocket, and it fails as a plain
- * `Error`, not a `CliError`: reaching it means the CLI was built with a
- * mismatched pairing, which is a bug in this repo rather than anything the user
- * or the host did.
- */
-function assertCanonicalResponseSchema(
-  method: keyof HostRpcRegistry & string,
-  schema: ZodType<unknown>,
-): void {
-  if (canonicalResponseSchemaFor(method) === schema) return;
-  throw new Error(
-    `traycer: internal error - '${method}' is parsed with a non-canonical response schema. Parse the latest contract in the versioned-RPC registry; an older '...SchemaVNN' silently strips every field added since.`,
-  );
 }
 
 /**
@@ -1638,6 +1717,20 @@ const FACTORY_METRIC_REFUSALS: ReadonlyMap<string, CliErrorCode> = new Map([
   ],
 ]);
 
+/**
+ * A request that went out with no answer read: the host may have carried it
+ * out, so it is never offered as a retry. `transportMessage` is the
+ * transport's own text and carries no host text.
+ */
+function requestOutcomeUnknownCliError(transportMessage: string): CliError {
+  return cliError({
+    code: CLI_ERROR_CODES.HOST_REQUEST_OUTCOME_UNKNOWN,
+    message: `traycer: ${transportMessage} - the request was sent and the host may have carried it out; check before sending it again.`,
+    details: null,
+    exitCode: 1,
+  });
+}
+
 function mapHostRpcError(err: HostRpcError): CliError {
   const rejection = rejectionOfRefusal.get(err) ?? null;
   // A released host refused this person's sign-in: its own sentence, as the
@@ -1669,17 +1762,8 @@ function mapHostRpcError(err: HostRpcError): CliError {
   // `agent.sendMessage` whose message was delivered exited
   // `E_HOST_UNREACHABLE`, and the callers that retried on it delivered the same
   // message twice.
-  //
-  // The message keeps the transport's own text (it carries no host text) and
-  // adds what the caller has to do about it.
-  if (mayHaveReachedHost(err)) {
-    return cliError({
-      code: CLI_ERROR_CODES.HOST_REQUEST_OUTCOME_UNKNOWN,
-      message: `traycer: ${err.message} - the request was sent and the host may have carried it out; check before sending it again.`,
-      details: null,
-      exitCode: 1,
-    });
-  }
+  if (mayHaveReachedHost(err))
+    return requestOutcomeUnknownCliError(err.message);
   const hostVersion = refusalHostVersions.get(err);
   const floorError = hostFloorRefusal(err.code, hostVersion);
   if (floorError !== null) return floorError;
@@ -1784,12 +1868,16 @@ function mapHostRpcError(err: HostRpcError): CliError {
     });
   }
   // A person's message refused by the chat it was sent to: an agent's chat,
-  // or one its host is still updating or could not check. The host's
+  // one its host is still updating, could not check, has a kind conflict on, or
+  // could not load access facts for, or whose task is moving. The host's
   // sentence says which; it is the person's answer, not a CLI defect.
   if (
     err.code === "AGENT_CHAT_READ_ONLY" ||
     err.code === "CHAT_BEING_UPDATED" ||
-    err.code === "CHAT_NOT_CHECKED"
+    err.code === "CHAT_NOT_CHECKED" ||
+    err.code === "CHAT_KIND_CONFLICT" ||
+    err.code === "CHAT_ACCESS_UNAVAILABLE" ||
+    err.code === "TASK_MOVING"
   ) {
     return cliError({
       code: CLI_ERROR_CODES.CHAT_READ_ONLY,

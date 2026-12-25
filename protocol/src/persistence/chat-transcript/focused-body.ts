@@ -21,7 +21,10 @@ import {
   type FocusedTurnDetails,
 } from "@traycer/protocol/persistence/chat-transcript/focused-copies";
 import { richTextCopy } from "@traycer/protocol/persistence/chat-transcript/focused-rich-text";
-import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
+import {
+  personMessageOf,
+  personReactionOf,
+} from "@traycer/protocol/persistence/chat-transcript/person-message";
 import { profileLabelFromSnapshot } from "@traycer/protocol/host/agent/gui/profile-label";
 import type { FocusedSegment } from "@traycer/protocol/persistence/chat-transcript/focused-segments";
 import type {
@@ -295,7 +298,7 @@ function declinedShape(
   for (const block of blocks) {
     if (
       block.type === "tool_call" &&
-      block.personReaction !== undefined &&
+      personReactionOf(block) !== null &&
       (block.parentBlockId ?? null) !== null
     ) {
       return "nested-reaction";
@@ -629,12 +632,16 @@ function turnDetails(
   let serviceTier: string | null = null;
   let envCredentialVar: string | null = null;
   let costUsd: number | null = null;
+  let costEstimated = false;
   let recorded: AssistantProfile | null = null;
   for (const record of input.records) {
     reasoningEffort = reasoningEffort ?? record.reasoningEffort;
     serviceTier = serviceTier ?? record.serviceTier;
     envCredentialVar = envCredentialVar ?? record.envCredentialVar;
-    costUsd = record.usage?.costUsd ?? costUsd;
+    if (record.usage?.costUsd !== undefined) {
+      costUsd = record.usage.costUsd;
+      costEstimated = record.usage.costEstimated === true;
+    }
     if (record.turnProfile !== undefined) recorded = record.turnProfile;
   }
   return {
@@ -645,6 +652,7 @@ function turnDetails(
     envCredentialVar,
     profileLabel: recorded === null ? null : profileLabelFromSnapshot(recorded),
     costUsd,
+    costEstimated,
   };
 }
 
@@ -659,8 +667,7 @@ export function isPersonBubble(block: OpenContentBlock): boolean {
   if (request !== null && (request.input !== null || request.secret !== null)) {
     return false;
   }
-  const send = block.agentMessageSend ?? null;
-  return send !== null && send.receiverAgentId === COURIER_PERSON_RECIPIENT;
+  return personMessageOf(block) !== null;
 }
 
 /**

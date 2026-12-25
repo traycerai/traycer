@@ -12,13 +12,14 @@ import {
 } from "@/lib/chats/ensure-chats-held";
 import { isMainToWorkerFrame } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import { chatRecordKey } from "@/stores/epics/open-epic/chat-record-head";
-import type { ChatRecordSummaryV112 } from "@traycer/protocol/host/epic/chat-records";
+import type { ChatRecordSummaryV116 } from "@traycer/protocol/host/epic/chat-records";
 import {
   allAbsent,
   createLookupHost,
   LOOKUP_VIEWER,
   lookupFailure,
   lookupRow,
+  type ChatLookupRow,
   type LookupHost,
   type LookupReply,
 } from "./chat-lookup-fixture";
@@ -55,7 +56,7 @@ function gated(): Array<(reply: LookupReply) => void> {
   return release;
 }
 
-function rowsReply(...rows: ChatRecordSummaryV112[]): LookupReply {
+function rowsReply(...rows: ChatRecordSummaryV116[]): LookupReply {
   return { kind: "rows", chats: rows, absent: [], notChat: [] };
 }
 
@@ -85,12 +86,10 @@ async function afterRefreshReplied(): Promise<void> {
   await expect.poll(() => chatLookupVerdict(rig.store, "barrier")).toBe("held");
 }
 
-const FOREIGN_KEY = chatRecordKey("user-b", "b");
+const FOREIGN_KEY = chatRecordKey("user-b", "host-2", "b");
 
 /** Another person's chat `b`, which the task's projection never holds. */
-function foreignB(
-  overrides: Partial<ChatRecordSummaryV112>,
-): ChatRecordSummaryV112 {
+function foreignB(overrides: Partial<ChatLookupRow>): ChatLookupRow {
   return lookupRow("b", {
     origin: "foreign",
     ownerUserId: "user-b",
@@ -152,7 +151,7 @@ describe("an omitted held row", () => {
     expect(rig.store.getState().chatRetractions).toEqual({});
     expect(
       rig.store.getState().chatRecordRefs.byKey[
-        chatRecordKey(LOOKUP_VIEWER, "b")
+        chatRecordKey(LOOKUP_VIEWER, "host-1", "b")
       ],
     ).toBeUndefined();
     expect(rig.store.getState().chats.byId.a).toBeDefined();
@@ -241,8 +240,8 @@ describe("an omitted held row", () => {
     await afterRefreshReplied();
 
     const { byKey } = rig.store.getState().chatRecordRefs;
-    expect(byKey[chatRecordKey("user-b", "b")]).toBeDefined();
-    expect(byKey[chatRecordKey(LOOKUP_VIEWER, "b")]).toBeDefined();
+    expect(byKey[chatRecordKey("user-b", "host-2", "b")]).toBeDefined();
+    expect(byKey[chatRecordKey(LOOKUP_VIEWER, "host-1", "b")]).toBeDefined();
     expect(rig.store.getState().absentIds.has("b")).toBe(false);
     expect(rig.store.getState().chatRetractions).toEqual({});
   });
@@ -348,7 +347,7 @@ describe("coalescing", () => {
         expect(rig.store.getState().chats.byId.b).toBeUndefined();
         expect(
           rig.store.getState().chatRecordRefs.byKey[
-            chatRecordKey(LOOKUP_VIEWER, "b")
+            chatRecordKey(LOOKUP_VIEWER, "host-1", "b")
           ],
         ).toBeUndefined();
       }
@@ -406,7 +405,7 @@ describe("the lists and senders around a refresh", () => {
       expect(rig.store.getState().chats.byId.b).toBeUndefined();
       expect(
         rig.store.getState().chatRecordRefs.byKey[
-          chatRecordKey(LOOKUP_VIEWER, "b")
+          chatRecordKey(LOOKUP_VIEWER, "host-1", "b")
         ],
       ).toBeUndefined();
       expect(chatLookupVerdict(rig.store, "b")).toBe(verdict);
@@ -426,7 +425,7 @@ describe("the lists and senders around a refresh", () => {
 
   it("reads a previously listed foreign-only row that a list drops, and withdraws its exact ref on an absent answer", async () => {
     rig.host.answer = allAbsent;
-    const foreignKey = chatRecordKey("user-b", "b");
+    const foreignKey = chatRecordKey("user-b", "host-2", "b");
     await applyScoped(
       rig.store,
       listUnarchived(
@@ -643,7 +642,7 @@ describe("the lists and senders around a refresh", () => {
     const older = dispatchFactsOf(rig.store);
     release[0](allAbsent(["b"]));
     await expect.poll(() => chatLookupVerdict(rig.store, "b")).toBe("gone");
-    const key = chatRecordKey(LOOKUP_VIEWER, "b");
+    const key = chatRecordKey(LOOKUP_VIEWER, "host-1", "b");
     expect(rig.store.getState().chatRecordRefs.withdrawnAt[key]).toBeDefined();
 
     await applyScoped(
@@ -696,7 +695,7 @@ describe("the lists and senders around a refresh", () => {
     expect(rig.store.getState().absentIds.has("b")).toBe(true);
     expect(
       rig.store.getState().chatRecordRefs.byKey[
-        chatRecordKey(LOOKUP_VIEWER, "b")
+        chatRecordKey(LOOKUP_VIEWER, "host-1", "b")
       ],
     ).toBeUndefined();
     expect(rig.host.requests).toEqual([["b"]]);
@@ -736,7 +735,7 @@ describe("the lists and senders around a refresh", () => {
     rig.detachReader();
     release[0](allAbsent(["b"]));
 
-    const later = createLookupHost(13, LOOKUP_VIEWER);
+    const later = createLookupHost(17, LOOKUP_VIEWER);
     later.answer = allAbsent;
     const detachLater = attachChatLookupTransport(rig.store, later.transport);
     try {
@@ -831,6 +830,7 @@ describe("ordinary demands, other hosts and archived winners around a refresh", 
       rowsReply(
         lookupRow("b", {
           originHostId: "host-2",
+          ownerEpoch: 1,
           archived: true,
           archivedAt: 9,
           revision: 2,
@@ -842,6 +842,7 @@ describe("ordinary demands, other hosts and archived winners around a refresh", 
       rowsReply(
         lookupRow("b", {
           originHostId: "host-2",
+          ownerEpoch: 1,
           revision: 3,
           title: "on host 2",
         }),
@@ -986,7 +987,7 @@ describe("ordinary demands, other hosts and archived winners around a refresh", 
     expect(rig.store.getState().chats.byId.b).toBeUndefined();
     expect(
       rig.store.getState().chatRecordRefs.byKey[
-        chatRecordKey(LOOKUP_VIEWER, "b")
+        chatRecordKey(LOOKUP_VIEWER, "host-1", "b")
       ],
     ).toBeUndefined();
   });
@@ -1168,6 +1169,9 @@ describe("a stream removal", () => {
       kind: "remove",
       epicId: EPIC,
       chatId: "b",
+      ownerUserId: LOOKUP_VIEWER,
+      originHostId: "host-1",
+      ownerEpoch: 0,
       reason: "deleted",
     });
 
@@ -1182,7 +1186,9 @@ describe("a stream removal", () => {
       .toBe("held");
 
     expect(rig.host.requests).toEqual([["barrier"]]);
-    expect(rig.store.getState().chatRetractions.b).toBe("deleted");
+    expect(rig.store.getState().chatRetractions).toEqual({
+      b: { "host-1": { [LOOKUP_VIEWER]: "deleted" } },
+    });
     expect(chatLookupVerdict(rig.store, "b")).toBe("gone");
   });
 
@@ -1201,6 +1207,9 @@ describe("a stream removal", () => {
       kind: "remove",
       epicId: EPIC,
       chatId: "b",
+      ownerUserId: LOOKUP_VIEWER,
+      originHostId: "host-1",
+      ownerEpoch: 0,
       reason: "revoked",
     });
 
@@ -1215,6 +1224,8 @@ describe("a stream removal", () => {
     );
 
     expect(rig.store.getState().chats.byId.b).toBeUndefined();
-    expect(rig.store.getState().chatRetractions.b).toBe("revoked");
+    expect(rig.store.getState().chatRetractions).toEqual({
+      b: { "host-1": { [LOOKUP_VIEWER]: "revoked" } },
+    });
   });
 });

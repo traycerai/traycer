@@ -131,6 +131,7 @@ import type { RpcErrorCode } from "@traycer/protocol/framework/index";
 import { Analytics, AnalyticsEvent } from "@/lib/analytics";
 import { UNCONFIRMED_WRITE_EXPIRY } from "@/stores/epics/open-epic/runtime/epic-write-command";
 import { hostQueryKeys } from "@/lib/query-keys";
+import { SupersededEpicWriteError } from "@/lib/local-epic-write-outcome";
 
 function makeError(code: RpcErrorCode): HostRpcError {
   return new HostRpcError({
@@ -452,13 +453,15 @@ describe("useEpicRenameArtifact", () => {
       useEpicRenameArtifact("artifact-1", true),
     );
 
-    await expect(
-      result.current.mutateAsync({
-        epicId: "epic-1",
-        artifactId: "artifact-1",
-        title: "Renamed",
-      }),
-    ).rejects.toThrow("A newer authoritative change superseded this write");
+    const renamed = result.current.mutateAsync({
+      epicId: "epic-1",
+      artifactId: "artifact-1",
+      title: "Renamed",
+    });
+    await expect(renamed).rejects.toBeInstanceOf(SupersededEpicWriteError);
+    await expect(renamed).rejects.toThrow(
+      "A newer authoritative change superseded this write",
+    );
     expect(toast.error).toHaveBeenCalledWith("Couldn't rename artifact.", {
       description: "A newer authoritative change superseded this write",
     });

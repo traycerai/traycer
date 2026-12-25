@@ -16,8 +16,8 @@ import {
   CHAT_RECORD_SELECT_LIST_MINOR,
   LIST_CHAT_RECORDS_MAX_IDS,
   rowsAnswerForIds,
-  type ChatRecordSummaryV112,
-  type ListChatRecordsResponseV113,
+  type ChatRecordSummaryV116,
+  type ListChatRecordsResponseV117,
 } from "@traycer/protocol/host/epic/chat-records";
 import { hostQueryOptions } from "@/hooks/host/use-host-queries";
 import { readHostMethodSchemaVersion } from "@/hooks/host/use-host-supports-method";
@@ -29,16 +29,20 @@ import type { HostRpcRegistry } from "@/lib/host";
 import { lastingHostRefusal } from "@/lib/host/lasting-host-refusal";
 import { captureReportIssueError } from "@/lib/report-issue-error-capture";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import { chatRecordKey } from "@/stores/epics/open-epic/chat-record-head";
+import {
+  chatRecordKey,
+  parseChatRecordKey,
+} from "@/stores/epics/open-epic/chat-record-head";
+import { chatRetractionReason } from "@/stores/epics/open-epic/chat-retraction";
 import {
   currentViewerGeneration,
   subscribeViewerGeneration,
 } from "@/stores/auth/viewer-generation";
 import type {
   ChatRecordRef,
+  ChatRecordRefRemoval,
   ChatRecordRefs,
 } from "@/stores/epics/open-epic/chat-record-refs";
-import { GUI_PROJECTS_EPIC_DOC_REPLICA } from "@/stores/epics/open-epic/projection-helpers";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 
 const METHOD = "epic.listChatRecords";
@@ -122,7 +126,7 @@ type Settlement =
       readonly sender: string;
     };
 
-type ChatLookupAnswer = Extract<ListChatRecordsResponseV113, { kind: "rows" }>;
+type ChatLookupAnswer = Extract<ListChatRecordsResponseV117, { kind: "rows" }>;
 
 interface SentBatch {
   readonly ids: readonly string[];
@@ -210,6 +214,11 @@ interface ChatLookupReader {
     ChatRecordRefs["byKey"],
     ReadonlyMap<string, ReadonlyArray<readonly [string, ChatRecordRef]>>
   >;
+  /** Each removals table's entries grouped the same way. */
+  readonly removalsIndexes: WeakMap<
+    ChatRecordRefs["removedAt"],
+    ReadonlyMap<string, ReadonlyArray<readonly [string, ChatRecordRefRemoval]>>
+  >;
   inFlight: InFlightRead | null;
   applyingScopedRefresh: boolean;
   pumpScheduled: boolean;
@@ -237,6 +246,7 @@ function readerOf(store: StoreApi<OpenEpicState>): ChatLookupReader {
     walkDemand: new Set(),
     askedAbove: new Set(),
     refsIndexes: new WeakMap(),
+    removalsIndexes: new WeakMap(),
     inFlight: null,
     applyingScopedRefresh: false,
     pumpScheduled: false,
@@ -339,31 +349,51 @@ function senderKeyOf(reader: ChatLookupReader): string {
   ]);
 }
 
-/** `byKey`'s rows by chat id, each group in record-key order. */
+/** `table`'s entries by chat id, each group in record-key order. */
+function groupedByChatId<T>(
+  table: Readonly<Record<string, T>>,
+): ReadonlyMap<string, ReadonlyArray<readonly [string, T]>> {
+  const index = new Map<string, Array<readonly [string, T]>>();
+  for (const [key, value] of Object.entries(table)) {
+    const chatId = parseChatRecordKey(key)?.chatId;
+    if (chatId === undefined) continue;
+    const group = index.get(chatId);
+    if (group === undefined) index.set(chatId, [[key, value]]);
+    else group.push([key, value]);
+  }
+  // Record keys are unique, so no two entries compare equal.
+  for (const group of index.values()) {
+    group.sort(([a], [b]) => (a < b ? -1 : 1));
+  }
+  return index;
+}
+
 function refsIndexOf(
   reader: ChatLookupReader,
   byKey: ChatRecordRefs["byKey"],
 ): ReadonlyMap<string, ReadonlyArray<readonly [string, ChatRecordRef]>> {
   const held = reader.refsIndexes.get(byKey);
   if (held !== undefined) return held;
-  const index = new Map<string, Array<readonly [string, ChatRecordRef]>>();
-  for (const [key, ref] of Object.entries(byKey)) {
-    const group = index.get(ref.chatId);
-    if (group === undefined) index.set(ref.chatId, [[key, ref]]);
-    else group.push([key, ref]);
-  }
-  // Record keys are unique, so no two entries compare equal.
-  for (const group of index.values()) {
-    group.sort(([a], [b]) => (a < b ? -1 : 1));
-  }
+  const index = groupedByChatId(byKey);
   reader.refsIndexes.set(byKey, index);
   return index;
 }
 
+function removalsIndexOf(
+  reader: ChatLookupReader,
+  removedAt: ChatRecordRefs["removedAt"],
+): ReadonlyMap<string, ReadonlyArray<readonly [string, ChatRecordRefRemoval]>> {
+  const held = reader.removalsIndexes.get(removedAt);
+  if (held !== undefined) return held;
+  const index = groupedByChatId(removedAt);
+  reader.removalsIndexes.set(removedAt, index);
+  return index;
+}
+
 /**
- * The record facts about `id` beside the held rows: every owner's listed row
- * of it as stated, its last stream removal, and, while a snapshot states any
- * of its rows, that snapshot. A snapshot that lists the id, a stream change
+ * The record facts about `id` beside the held rows: every owner's and host's
+ * listed row of it as stated, the last stream removal of each, and, while a
+ * snapshot states any of its rows, that snapshot. A snapshot that lists the id, a stream change
  * to it and a conversion each move it; a snapshot that lists nothing of it
  * does not, even while a stream write it kept names the id.
  */
@@ -374,12 +404,9 @@ function refsStampOf(
 ): string {
   const refs = state.chatRecordRefs;
   const entries = refsIndexOf(reader, refs.byKey).get(id) ?? [];
-  const removedAt = Object.hasOwn(refs.removedAt, id)
-    ? refs.removedAt[id]
-    : null;
   return JSON.stringify([
     entries,
-    removedAt,
+    removalsIndexOf(reader, refs.removedAt).get(id) ?? [],
     !state.chatRecordRefsAreScoped &&
     entries.some(([, ref]) => ref.deltaSeq === null)
       ? state.chatRecordSnapshotSequence
@@ -399,6 +426,11 @@ function notChatEvidence(
     sender,
     refsStampOf(reader, state, id),
   ]);
+}
+
+/** Which of the task's list answers was the last. */
+function answerSequenceOf(state: OpenEpicState): number {
+  return state.chatRecordListAnswerSequence.getState();
 }
 
 function settlementHolds(
@@ -421,7 +453,7 @@ function settlementHolds(
     case "failed":
       return (
         settlement.authority === authorityOf(state) &&
-        settlement.answerSequence === state.chatRecordListAnswerSequence &&
+        settlement.answerSequence === answerSequenceOf(state) &&
         settlement.sender === senderKeyOf(reader)
       );
     case "refused":
@@ -443,7 +475,6 @@ function needsLookup(
 ): boolean {
   if (
     id.length === 0 ||
-    Object.hasOwn(state.chatRetractions, id) ||
     reader.queued.has(id) ||
     reader.inFlight?.sent.ids.includes(id) === true
   )
@@ -464,7 +495,11 @@ function needsLookup(
   }
   // An ordinary absence can leave a listed ref behind. Only its exact
   // omission refresh can reconcile that ref, even with the absence held.
-  if (state.absentIds.has(id) || Object.hasOwn(state.chats.byId, id))
+  if (
+    state.absentIds.has(id) ||
+    Object.hasOwn(state.chatRetractions, id) ||
+    Object.hasOwn(state.chats.byId, id)
+  )
     return false;
   if (settlement === undefined) return true;
   if (settlementHolds(reader, settlement, state, id)) return false;
@@ -500,12 +535,12 @@ function holdsRefreshTarget(
   target: ScopedChatRefreshTarget,
 ): boolean {
   const { chatId, ownerUserId, originHostId } = target;
-  if (
-    Object.hasOwn(state.chatRetractions, chatId) ||
-    deletedHere(state, target)
-  ) {
-    return false;
-  }
+  const retracted = chatRetractionReason(state, {
+    chatId,
+    hostId: originHostId,
+    ownerUserId,
+  });
+  if (retracted !== null || deletedHere(state, target)) return false;
   if (Object.hasOwn(state.chats.byId, chatId)) {
     const chat = state.chats.byId[chatId];
     return (
@@ -514,9 +549,10 @@ function holdsRefreshTarget(
       chat.archivedAt === null
     );
   }
-  const key = chatRecordKey(ownerUserId, chatId);
-  const { byKey } = state.chatRecordRefs;
-  return Object.hasOwn(byKey, key) && byKey[key].hostId === originHostId;
+  return Object.hasOwn(
+    state.chatRecordRefs.byKey,
+    chatRecordKey(ownerUserId, originHostId, chatId),
+  );
 }
 
 /** An omitted scoped row needs one refresh for its current evidence even when held. */
@@ -766,9 +802,14 @@ export function subscribeChatLookupVerdicts(
   const reader = readerOf(store);
   reader.verdictListeners.add(listener);
   const unsubscribe = store.subscribe(listener);
+  // An answer that moves no row renews what a failed read may ask again.
+  const unsubscribeAnswers = store
+    .getState()
+    .chatRecordListAnswerSequence.subscribe(listener);
   return () => {
     reader.verdictListeners.delete(listener);
     unsubscribe();
+    unsubscribeAnswers();
   };
 }
 
@@ -811,7 +852,7 @@ function askFor(
   id: string,
   level: number,
 ): void {
-  const answer = state.chatRecordListAnswerSequence;
+  const answer = answerSequenceOf(state);
   const held = reader.bases.get(id);
   if (held === undefined || held.answer !== answer || level < held.level) {
     reader.bases.set(id, { answer, level });
@@ -850,10 +891,11 @@ function wantedLevel(
   state: OpenEpicState,
   id: string,
 ): number | null {
+  const answer = answerSequenceOf(state);
   let fewest: number | null = null;
   for (const [asked, distance] of reader.levels.get(id) ?? []) {
     const base = reader.bases.get(asked);
-    if (base?.answer !== state.chatRecordListAnswerSequence) continue;
+    if (base?.answer !== answer) continue;
     const level = base.level + distance;
     if (level > CHAT_LOOKUP_PARENT_DEPTH) continue;
     if (fewest === null || level < fewest) fewest = level;
@@ -1072,7 +1114,7 @@ function send(
     sender: transport,
     authority: authorityOf(state),
     absentIdsGeneration: state.absentIdsGeneration,
-    issuedAtSeq: state.chatIngestSeq,
+    issuedAtSeq: state.peekChatIngestSeq(),
     moved: new Set(),
     joined: new Set(),
     askedAgain: new Set(),
@@ -1116,7 +1158,7 @@ function send(
           throw new Error("The read by id was replaced before it left.");
         }
         // Its answer is as new as this attempt, a retry's included.
-        sent.issuedAtSeq = reader.store.getState().chatIngestSeq;
+        sent.issuedAtSeq = reader.store.getState().peekChatIngestSeq();
         for (const id of sent.moved) {
           if (!sent.refreshes.has(id)) sent.moved.delete(id);
         }
@@ -1131,7 +1173,7 @@ function send(
       method: METHOD,
       params: {
         epicId: state.epicId,
-        hasDocReplica: GUI_PROJECTS_EPIC_DOC_REPLICA,
+        hasDocReplica: false,
         knownRevision: null,
         select: { kind: "ids", ids: [...ids] },
       },
@@ -1415,7 +1457,7 @@ function acceptScopedVerdicts(
 /** Whether `row`'s identity is one this app's own delete removed. */
 function deletedHere(
   state: OpenEpicState,
-  row: Pick<ChatRecordSummaryV112, "chatId" | "ownerUserId" | "originHostId">,
+  row: Pick<ChatRecordSummaryV116, "chatId" | "ownerUserId" | "originHostId">,
 ): boolean {
   return state.confirmedChatDeletions.some(
     (deletion) =>
@@ -1434,7 +1476,7 @@ function deletedHere(
  */
 function walkParents(
   reader: ChatLookupReader,
-  rows: readonly ChatRecordSummaryV112[],
+  rows: readonly ChatRecordSummaryV116[],
 ): void {
   const state = reader.store.getState();
   syncWalkAuthority(reader, state);
@@ -1485,7 +1527,7 @@ function markUnanswered(
     : {
         kind: "failed",
         authority: sent.authority,
-        answerSequence: state.chatRecordListAnswerSequence,
+        answerSequence: answerSequenceOf(state),
         sender: senderKeyOf(reader),
       };
   // Held since it left, even if it left again: the task could see it, so no

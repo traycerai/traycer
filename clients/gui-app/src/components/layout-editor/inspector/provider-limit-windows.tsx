@@ -35,14 +35,26 @@ export function LayoutUsageProvider(props: {
   const scopedBinding = useScopedHostBinding(scope);
   const ambientBinding = useHostBinding();
   const hostName = scope.host?.name ?? "the watched host";
+  const unreachable =
+    scope.status === "unreachable" || scope.status === "vanished";
   return (
     <HostRuntimeContext.Provider value={scopedBinding ?? ambientBinding}>
       {hasExplicitPick && !isHostScopeUsable(scope.status) ? (
-        <LayoutUsageContext value={{ ...EMPTY_USAGE, hostName }}>
+        <LayoutUsageContext
+          value={{
+            ...EMPTY_USAGE,
+            hostName,
+            providerList: unreachable ? "unavailable" : "loading",
+          }}
+        >
           {props.children}
         </LayoutUsageContext>
       ) : (
-        <ReadLayoutUsage hostId={scope.hostId} hostName={hostName}>
+        <ReadLayoutUsage
+          hostId={scope.hostId}
+          hostName={hostName}
+          unreachable={unreachable}
+        >
           {props.children}
         </ReadLayoutUsage>
       )}
@@ -53,13 +65,18 @@ export function LayoutUsageProvider(props: {
 function ReadLayoutUsage(props: {
   readonly hostId: string | null;
   readonly hostName: string;
+  /** The watched host is known not to be reachable, so no list is coming. */
+  readonly unreachable: boolean;
   readonly children: ReactNode;
 }): ReactNode {
   const providers = useStatusBarWindowedProviders();
-  const { computerNeeded } = useProvidersList({
+  const { computerNeeded, isPending, isError } = useProvidersList({
     enabled: true,
     subscribed: true,
   });
+  const unavailable = isError || computerNeeded || props.unreachable;
+  const loadedList = isPending ? "loading" : "read";
+  const providerList = unavailable ? "unavailable" : loadedList;
   const profileSelection = useRateLimitProfileSelection(props.hostId);
   const { cluster } = useStatusBarRateLimitSegments({
     providers,
@@ -87,6 +104,7 @@ function ReadLayoutUsage(props: {
         cluster,
         computerNeeded,
         hostName: props.hostName,
+        providerList,
       }}
     >
       {props.children}

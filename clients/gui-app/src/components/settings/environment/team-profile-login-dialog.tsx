@@ -21,6 +21,8 @@ import {
   AddProfileWaitingStep,
   type ProviderTargetLoginControls,
 } from "@/components/settings/panels/add-provider-profile-dialog";
+import { profileSignInTitle } from "@/components/providers/profile-sync-copy";
+import { ProfileSignInDialog } from "@/components/settings/panels/profile-edit-dialog-presentation";
 import {
   providerProfileLoginProgress,
   providerLoginDestinationSupported,
@@ -74,6 +76,8 @@ interface TeamLoginProps {
   readonly onClose: () => void;
   readonly onSelect: (profileId: string) => void;
   readonly onAddAsNew: () => void;
+  /** The profile's agents switch, shown above a sign-in to that profile. */
+  readonly eligibility: ReactNode;
 }
 
 export function TeamProfileLoginDialog(props: TeamLoginProps): ReactNode {
@@ -154,7 +158,10 @@ export function TeamProfileLoginDialog(props: TeamLoginProps): ReactNode {
   return (
     <TeamAddLoginContext.Provider value={{ ...props, teamName }}>
       <AddProviderProfileDialog
-        state={state}
+        state={{
+          ...state,
+          profiles: teamProfilesOf(records.data, props.providerId),
+        }}
         client={client}
         isLocalHost={isLocalHost}
         open
@@ -175,6 +182,20 @@ export function TeamProfileLoginDialog(props: TeamLoginProps): ReactNode {
       />
     </TeamAddLoginContext.Provider>
   );
+}
+
+/** What a new profile sits beside: the team's, not those of the computer it signs in on. */
+function teamProfilesOf(
+  records: EnvironmentProfileRecords | null | undefined,
+  providerId: ProviderId,
+): ProviderProfile[] {
+  const listed = records?.providers.find(
+    (provider) => provider.providerId === providerId,
+  );
+  return (listed?.profiles ?? []).map((profile) => ({
+    ...profile,
+    environmentProfileId: profile.profileId,
+  }));
 }
 
 /** Whether the dialog can offer a sign-in, rather than say why not. */
@@ -208,7 +229,9 @@ function TeamLoginNotReadyDialog(props: {
       <DialogContent>
         <DialogHeader>
           <DialogTitle>
-            {props.profile === null ? "Add a profile" : "Sign in again"}
+            {props.profile === null
+              ? "Add a profile"
+              : profileSignInTitle(props.profile)}
           </DialogTitle>
         </DialogHeader>
         <TeamLoginNotReadyBody {...props} />
@@ -430,19 +453,14 @@ function TeamProfileReauthDialog(
     );
   }
   return (
-    <Dialog
-      open
-      onOpenChange={(open) => {
-        if (!open && !flow.commitPending) close();
-      }}
+    <ProfileSignInDialog
+      profile={props.profile}
+      settled={settled}
+      onClose={close}
     >
-      <DialogContent>
-        <DialogHeader>
-          <DialogTitle>Sign in again</DialogTitle>
-        </DialogHeader>
-        {body}
-      </DialogContent>
-    </Dialog>
+      {props.eligibility}
+      {body}
+    </ProfileSignInDialog>
   );
 }
 

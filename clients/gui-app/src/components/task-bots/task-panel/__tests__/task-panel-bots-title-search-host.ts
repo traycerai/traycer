@@ -5,7 +5,7 @@
  * a time.
  */
 import type {
-  ChatRecordSummaryV112,
+  ChatRecordSummaryV116,
   TaskChatRole,
 } from "@traycer/protocol/host/epic/chat-records";
 import type { ChatSearchMessageMatch } from "@traycer/protocol/host/chat-search/schemas";
@@ -22,7 +22,7 @@ import {
   panel,
 } from "./task-panel-bots-search-fixture";
 
-function roleOf(row: ChatRecordSummaryV112): TaskChatRole {
+function roleOf(row: ChatRecordSummaryV116): TaskChatRole {
   if (row.chatKind === "bot") return "bot";
   if (row.chatKind === "thread") return "thread";
   return "agent";
@@ -32,8 +32,8 @@ function roleOf(row: ChatRecordSummaryV112): TaskChatRole {
 export function ownRow(
   chatId: string,
   title: string,
-  overrides: Partial<ChatRecordSummaryV112>,
-): ChatRecordSummaryV112 {
+  overrides: Partial<ChatRecordSummaryV116>,
+): ChatRecordSummaryV116 {
   return chatRow({
     chatId,
     title,
@@ -46,7 +46,7 @@ export function ownRow(
 
 /** The page of `rows` a search asks for, `pageSize` rows at most. */
 export function titlePage(
-  rows: ReadonlyArray<ChatRecordSummaryV112>,
+  rows: ReadonlyArray<ChatRecordSummaryV116>,
   pageSize: number,
   select: SearchSelect,
 ): PageReply {
@@ -65,7 +65,7 @@ export function titlePage(
 
 /** Answers every title search from `rows`. */
 export function serveTitles(
-  rows: ReadonlyArray<ChatRecordSummaryV112>,
+  rows: ReadonlyArray<ChatRecordSummaryV116>,
   pageSize: number,
 ): void {
   panel.titleHandler = (select) => titlePage(rows, pageSize, select);

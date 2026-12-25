@@ -1,3 +1,4 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { NO_EXCHANGE_PEERS } from "@/components/courier/courier-bot-exchanges";
 import {
   cleanup,
@@ -12,6 +13,10 @@ import type { Mock } from "vitest";
 import type { ReactNode } from "react";
 import { ChatExpansionTestProviders } from "@/components/chat/__tests__/chat-expansion-test-providers";
 import { AssistantMessageBody } from "@/components/chat/chat-message-assistant-body";
+import {
+  ChatRetirementHoldContext,
+  RETIREMENT_HOLD_SHORT,
+} from "@/components/chat/composer/chat-retirement-hold-context";
 import {
   OpenSubagentAsChatContext,
   queryOpenAsChatControl,
@@ -33,6 +38,10 @@ import { projectCourierTranscript } from "@/components/courier/courier-transcrip
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
 import type { ExternalReplyStamp } from "@traycer/protocol/persistence/epic/content-blocks";
+import type {
+  ConnectorProposalStamp,
+  TriggerProposalStamp,
+} from "@traycer/protocol/persistence/epic/connector-proposal";
 import { deriveToolInputDetail } from "@traycer/protocol/host/agent/gui/tool-input-detail";
 import { formatMessageTimeWithSeconds } from "@/lib/relative-time";
 import type { AutonomousResumeTrigger } from "@traycer/protocol/persistence/epic/content-blocks";
@@ -49,6 +58,7 @@ import type {
   ToolSegment,
 } from "@/stores/composer/chat-store";
 import { makeMessage } from "@/components/chat/__tests__/chat-message-fixtures";
+import { personSend } from "@/components/courier/__tests__/courier-person-send-fixture";
 
 function render(ui: ReactNode) {
   return rtlRender(
@@ -211,6 +221,7 @@ const META: AssistantTurnMeta = {
   serviceTierLabel: null,
   envCredentialVar: null,
   costUsd: null,
+  costEstimated: false,
 };
 
 interface BodyPropsOverrides {
@@ -1206,6 +1217,156 @@ function decidedApproval(approved: boolean): ApprovalSegment {
   };
 }
 
+const DISMISSED_CONNECTOR_PROPOSAL: ConnectorProposalStamp = {
+  catalogueId: "slack",
+  reason: "Send updates to Slack.",
+  dismissed: true,
+};
+
+const DISMISSED_TRIGGER_PROPOSAL: TriggerProposalStamp = {
+  catalogueId: "sentry",
+  scopeKey: "project:checkout-web",
+  scopeLabel: "checkout-web",
+  eventKind: "issue.created",
+  filters: { levels: ["fatal"] },
+  reason: "Find fatal checkout errors.",
+  installSnapshot: { state: "connected", installKeys: ["sentry-install-a"] },
+  dismissed: true,
+};
+
+const PENDING_TRIGGER_PROPOSAL: TriggerProposalStamp = {
+  ...DISMISSED_TRIGGER_PROPOSAL,
+  dismissed: false,
+};
+
+function proposalTool(
+  id: string,
+  proposal: {
+    readonly connectorProposal?: ConnectorProposalStamp;
+    readonly triggerProposal?: TriggerProposalStamp;
+  },
+): ToolSegment {
+  return {
+    ...personSend(id, "", 1),
+    toolName: "proposal",
+    agentMessageSend: null,
+    ...proposal,
+  };
+}
+
+function renderProposalBody(ui: ReactNode) {
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+  });
+  return render(
+    <QueryClientProvider client={queryClient}>{ui}</QueryClientProvider>,
+  );
+}
+
+function focusedProposalSegments(
+  segments: ReadonlyArray<MessageSegment>,
+): ReadonlyArray<MessageSegment> {
+  const rows = projectCourierTranscript({
+    messages: [
+      { ...makeMessage(0, "user"), content: "Set up the integrations." },
+      { ...makeMessage(1, "assistant"), segments: [...segments] },
+    ],
+    judgingApprovalIds: new Set(),
+    exchangePeers: NO_EXCHANGE_PEERS,
+  });
+  const assistant = rows.find((row) => row.role === "assistant");
+  if (assistant === undefined || assistant.role !== "assistant") {
+    throw new Error("Expected the projected bot conversation row.");
+  }
+  return assistant.segments;
+}
+
+describe("AssistantMessageBody proposal cards in a bot conversation", () => {
+  it("mounts pending proposal cards in source order inside Focused request bubbles", () => {
+    const segments = focusedProposalSegments([
+      personSend("send-before-connector", "First update.", 1),
+      proposalTool("ordinary-before-connector", {}),
+      proposalTool("connector-proposal", {
+        connectorProposal: {
+          ...DISMISSED_CONNECTOR_PROPOSAL,
+          dismissed: false,
+        },
+      }),
+      personSend("send-between-proposals", "Second update.", 2),
+      proposalTool("ordinary-before-trigger", {}),
+      proposalTool("trigger-proposal", {
+        triggerProposal: PENDING_TRIGGER_PROPOSAL,
+      }),
+      personSend("send-after-trigger", "Final update.", 3),
+    ]);
+    const view = renderProposalBody(
+      <CourierSkinContext value>
+        <AssistantMessageBody turnId={null} {...bodyProps({ segments })} />
+      </CourierSkinContext>,
+    );
+
+    const blockIds = Array.from(
+      view.container.querySelectorAll<HTMLElement>("[data-block-id]"),
+      (anchor) => anchor.dataset.blockId,
+    );
+    expect(blockIds).toEqual([
+      "send-before-connector",
+      "connector-proposal",
+      "send-between-proposals",
+      "trigger-proposal",
+      "send-after-trigger",
+    ]);
+    const cards = screen.getAllByTestId(/^(connector|trigger)-proposal$/);
+    expect(cards.map((card) => card.getAttribute("data-testid"))).toEqual([
+      "connector-proposal",
+      "trigger-proposal",
+    ]);
+    for (const card of cards) {
+      expect(card.closest("[data-request-card]")).not.toBeNull();
+    }
+    expect(screen.queryByText("Needs you")).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: /^(Connect|Dismiss|Allow)$/ }),
+    ).toBeNull();
+  });
+
+  it("keeps dismissed proposals visible as settled request bubbles only in Focused", () => {
+    const segments: ReadonlyArray<MessageSegment> = [
+      proposalTool("connector-proposal", {
+        connectorProposal: DISMISSED_CONNECTOR_PROPOSAL,
+      }),
+      proposalTool("trigger-proposal", {
+        triggerProposal: DISMISSED_TRIGGER_PROPOSAL,
+      }),
+    ];
+    renderProposalBody(
+      <CourierSkinContext value>
+        <AssistantMessageBody turnId={null} {...bodyProps({ segments })} />
+      </CourierSkinContext>,
+    );
+
+    const cards = screen.getAllByTestId(/^(connector|trigger)-proposal$/);
+    expect(cards.map((card) => card.getAttribute("data-testid"))).toEqual([
+      "connector-proposal",
+      "trigger-proposal",
+    ]);
+    expect(screen.getAllByText("Dismissed")).toHaveLength(2);
+    for (const card of cards) {
+      expect(card.closest("[data-request-card]")).not.toBeNull();
+    }
+
+    cleanup();
+    renderProposalBody(
+      <CourierSkinContext value={false}>
+        <AssistantMessageBody turnId={null} {...bodyProps({ segments })} />
+      </CourierSkinContext>,
+    );
+    expect(screen.queryByTestId("connector-proposal")).toBeNull();
+    expect(screen.queryByTestId("trigger-proposal")).toBeNull();
+    expect(screen.queryByText("Dismissed")).toBeNull();
+  });
+});
+
 describe("AssistantMessageBody decided approvals in a bot's chat", () => {
   it.each([
     { approved: true, verdict: "Allowed once" },
@@ -1414,6 +1575,8 @@ function courierMarksFor(segmentId: string): CourierThreadMarks {
     otherPersonRows: new Map(),
     cardRunTime: new Map(),
     unreadFrom: null,
+    unreadCount: 0,
+    unreadMore: false,
   };
 }
 
@@ -1491,6 +1654,8 @@ describe("AssistantMessageBody, the time inside a bot's bubble", () => {
     authorStart: new Set(),
     otherPersonRows: new Map(),
     unreadFrom: null,
+    unreadCount: 0,
+    unreadMore: false,
   };
 
   function Bubble(props: {
@@ -1697,4 +1862,43 @@ describe("the next steps a bot's reply offers", () => {
       ).toBe(false);
     },
   );
+});
+
+describe("AssistantRunIndicator retirement hold", () => {
+  afterEach(cleanup);
+
+  it("shows Waiting with the retirement hold tooltip while waiting for the previous run to stop", async () => {
+    const user = userEvent.setup();
+    render(
+      <ChatRetirementHoldContext value>
+        <AssistantMessageBody
+          turnId={null}
+          {...bodyProps({ runState: "running" })}
+        />
+      </ChatRetirementHoldContext>,
+    );
+
+    const indicator = screen.getByTestId("assistant-run-indicator");
+    expect(indicator.textContent).toContain("Waiting");
+    await user.hover(indicator);
+    expect(await screen.findByRole("tooltip")).toHaveProperty(
+      "textContent",
+      RETIREMENT_HOLD_SHORT,
+    );
+  });
+
+  it("keeps Stopping even while a retirement hold is active", () => {
+    render(
+      <ChatRetirementHoldContext value>
+        <AssistantMessageBody
+          turnId={null}
+          {...bodyProps({ runState: "stopping" })}
+        />
+      </ChatRetirementHoldContext>,
+    );
+
+    const indicator = screen.getByTestId("assistant-run-indicator");
+    expect(indicator.textContent).toContain("Stopping");
+    expect(indicator.textContent).not.toContain("Waiting");
+  });
 });

@@ -1,3 +1,4 @@
+import { personReactionOf } from "@traycer/protocol/persistence/chat-transcript/person-message";
 import type { AssistantTurnRowPlan } from "@traycer/protocol/persistence/chat-transcript/row-projection";
 import type { OpenContentBlock } from "@traycer/protocol/persistence/epic/open-harness-records";
 
@@ -40,7 +41,41 @@ import type { OpenContentBlock } from "@traycer/protocol/persistence/epic/open-h
  * wording change, a working-line label or a read-time decision over unchanged
  * stored inputs (the greeting, the old-history cut) needs no bump.
  */
-export const BOTS_VIEW_RULE_VERSION = 7;
+export const BOTS_VIEW_RULE_VERSION = 12;
+
+type ToolBlock = Extract<OpenContentBlock, { readonly type: "tool_call" }>;
+type SandboxCardSource = Pick<
+  ToolBlock,
+  | "toolName"
+  | "sandboxSetupProposal"
+  | "artifact"
+  | "personReaction"
+  | "feedbackDraft"
+  | "mcpApp"
+> &
+  Partial<Pick<ToolBlock, "sandbox">>;
+
+/**
+ * After requests, sends, skills and connector/trigger proposals, setup draws
+ * directly in AssistantSegment. A created sandbox reaches ToolSegment only
+ * after the earlier card types. A mixed stamp must never promote a private
+ * tool's image, feedback draft or app into the conversation.
+ */
+export function focusedSandboxCard(
+  call: SandboxCardSource,
+): "sandboxSetup" | "sandbox" | null {
+  if (call.sandboxSetupProposal !== undefined) return "sandboxSetup";
+  if (
+    (call.sandbox ?? null) === null ||
+    (call.artifact ?? null) !== null ||
+    personReactionOf(call) !== null ||
+    call.toolName === "image_generation" ||
+    (call.feedbackDraft ?? null) !== null ||
+    (call.mcpApp ?? null) !== null
+  )
+    return null;
+  return "sandbox";
+}
 
 export type FocusedRowClass =
   | "none"

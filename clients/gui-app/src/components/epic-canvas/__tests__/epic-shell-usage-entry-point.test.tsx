@@ -1,4 +1,5 @@
 import { useState, type ReactElement, type ReactNode } from "react";
+import { taskSandboxUsageAnswer } from "@/components/usage-analytics/__tests__/sandbox-usage-answers";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -177,13 +178,13 @@ const liveHostClientSpine = new HostClient<HostRpcRegistry>({
         usageSummaryRequests.push(request);
         return pricedUsageSummaryResponse();
       },
-      "host.usage.sandboxSummary": () => {
+      "host.usage.sandboxSummary": (request) => {
         sandboxSummaryCallCount.current += 1;
-        return {
+        return taskSandboxUsageAnswer(request, {
           window: { fromAtMs: 0, toAtMs: 1 },
           coverage: "complete",
           sandboxes: [],
-        };
+        });
       },
       "worktree.listAllForHost": () => emptyWorktreeListResponse(),
     },
@@ -315,10 +316,14 @@ function EntryPointInSession(): ReactNode {
       />
       <DropdownMenu open>
         <DropdownMenuContent>
-          <EpicUsageMenuItem onSelect={() => setUsageOpen(true)} />
+          <EpicUsageMenuItem
+            epicId={EPIC_ID}
+            onSelect={() => setUsageOpen(true)}
+          />
         </DropdownMenuContent>
       </DropdownMenu>
       <EpicUsageMenuDialog
+        viewTabId="view-tab"
         epicId={EPIC_ID}
         open={usageOpen}
         onOpenChange={setUsageOpen}
@@ -377,7 +382,7 @@ describe("<EpicUsageRequestDialog /> and <EpicUsageMenuItem /> - real host RPC r
       <QueryClientProvider client={queryClient}>
         <TestRouterProvider>
           <TooltipProvider>
-            <EpicUsageRequestDialog epicId={EPIC_ID} />
+            <EpicUsageRequestDialog epicId={EPIC_ID} viewTabId="view-tab" />
           </TooltipProvider>
         </TestRouterProvider>
       </QueryClientProvider>,
@@ -394,18 +399,20 @@ describe("<EpicUsageRequestDialog /> and <EpicUsageMenuItem /> - real host RPC r
       epicId: EPIC_ID,
       sandboxId: "sandbox-selected",
     });
+    // The sandbox reads are the task's list and the selected sandbox.
     await waitFor(() => {
-      for (const method of [
-        "host.usage.summary",
-        "host.usage.sandboxSummary",
+      for (const { method, reads } of [
+        { method: "host.usage.summary", reads: 1 },
+        { method: "host.usage.sandboxSummary", reads: 2 },
       ]) {
         const observed = queryClient.getQueryCache().findAll({
           predicate: (query) =>
             hostQueryKeys.matchesMethodOnAnyHost(query.queryKey, method) &&
             query.getObserversCount() > 0,
         });
-        expect(observed).toHaveLength(1);
-        expect(observed[0]?.isActive()).toBe(false);
+        expect(observed.map((query) => query.isActive())).toEqual(
+          Array.from({ length: reads }, () => false),
+        );
       }
     });
     expect(usageSummaryCallCount.current).toBe(0);
@@ -413,7 +420,7 @@ describe("<EpicUsageRequestDialog /> and <EpicUsageMenuItem /> - real host RPC r
     queryClient.clear();
   });
 
-  it("keeps another task's selection when Overview and close act on an open dialog", async () => {
+  it("keeps another task's selection when the open dialog closes", async () => {
     const queryClient = new QueryClient({
       defaultOptions: { queries: { retry: false } },
     });
@@ -426,14 +433,14 @@ describe("<EpicUsageRequestDialog /> and <EpicUsageMenuItem /> - real host RPC r
       <QueryClientProvider client={queryClient}>
         <TestRouterProvider>
           <TooltipProvider>
-            <EpicUsageRequestDialog epicId={EPIC_ID} />
+            <EpicUsageRequestDialog epicId={EPIC_ID} viewTabId="view-tab" />
           </TooltipProvider>
         </TestRouterProvider>
       </QueryClientProvider>,
     );
     act(() => openSandboxUsage(EPIC_ID, "owned-sandbox", "Owned sandbox"));
     await screen.findByRole("dialog");
-    await user.click(screen.getByRole("button", { name: /^Overview$/ }));
+    await user.click(screen.getByRole("button", { name: "All usage" }));
     expect(useSandboxUsageNavigation.getState().request).toBeNull();
     act(() => openSandboxUsage("other-epic", "other-sandbox", "Other sandbox"));
     const foreignRequest = useSandboxUsageNavigation.getState().request;
@@ -441,8 +448,6 @@ describe("<EpicUsageRequestDialog /> and <EpicUsageMenuItem /> - real host RPC r
       epicId: "other-epic",
       sandboxId: "other-sandbox",
     });
-    await user.click(screen.getByRole("button", { name: /^Overview$/ }));
-    expect(useSandboxUsageNavigation.getState().request).toBe(foreignRequest);
     await user.keyboard("{Escape}");
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(useSandboxUsageNavigation.getState().request).toBe(foreignRequest);
@@ -461,7 +466,7 @@ describe("<EpicUsageRequestDialog /> and <EpicUsageMenuItem /> - real host RPC r
       <QueryClientProvider client={queryClient}>
         <TestRouterProvider>
           <TooltipProvider>
-            <EpicUsageRequestDialog epicId={EPIC_ID} />
+            <EpicUsageRequestDialog epicId={EPIC_ID} viewTabId="view-tab" />
           </TooltipProvider>
         </TestRouterProvider>
       </QueryClientProvider>,
@@ -498,7 +503,7 @@ describe("<EpicUsageRequestDialog /> and <EpicUsageMenuItem /> - real host RPC r
       <QueryClientProvider client={queryClient}>
         <TestRouterProvider>
           <TooltipProvider>
-            <EpicUsageRequestDialog epicId={EPIC_ID} />
+            <EpicUsageRequestDialog epicId={EPIC_ID} viewTabId="view-tab" />
           </TooltipProvider>
         </TestRouterProvider>
       </QueryClientProvider>

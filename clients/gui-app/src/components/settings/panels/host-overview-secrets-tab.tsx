@@ -9,7 +9,11 @@ import {
   useQueryClient,
   type UseQueryResult,
 } from "@tanstack/react-query";
-import type { EnvironmentHostRecordV12 } from "@traycer/protocol/host/environment/contracts";
+import {
+  readHostVariables,
+  type HostVariables,
+} from "@traycer-clients/shared/environment/configuration-hosts";
+import type { ListedSecret } from "@traycer-clients/shared/environment/configuration-secrets";
 import type { EnvironmentHostBinding } from "@traycer/protocol/host/environment/contracts";
 import { SandboxSecretsPanel } from "@/components/hosts/sandbox-card";
 import type { HostHealthState } from "@/components/settings/host-scope/host-health";
@@ -21,11 +25,34 @@ import { useInventoryAnswer } from "@/components/settings/panels/use-overview-in
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import {
   environmentCloudQuery,
-  useEnvironmentCloudOperation,
+  useEnvironmentCloudRead,
+  useEnvironmentCloudOwnRead,
 } from "@/hooks/environment/use-environment-cloud";
 import { useBoundedRead } from "@/hooks/environment/team/use-bounded-read";
-import { useConfigurationHostListQuery } from "@/hooks/environment/use-configuration-host-list-query";
+import { useEnvironmentSecretsReachComputers } from "@/hooks/environment/team/use-environment-secret-access";
+import {
+  secretNotOnComputerLine,
+  secretSandboxesOnlyLine,
+} from "@/lib/sandboxes/secrets-page-copy";
 import { getConditionPollEpisodeCoordinator } from "@/lib/query/condition-poll-episode-coordinator";
+
+export function HostOverviewComputerInventory(props: {
+  readonly binding: EnvironmentHostBinding;
+}): ReactNode {
+  return (
+    <EnvironmentInventory
+      key={JSON.stringify([
+        props.binding.hostId,
+        props.binding.environment.environmentId,
+        props.binding.environment.ownerId,
+        "sharingGeneration" in props.binding
+          ? props.binding.sharingGeneration
+          : null,
+      ])}
+      binding={props.binding}
+    />
+  );
+}
 
 export function HostOverviewSecretsTab(
   props:
@@ -43,24 +70,14 @@ export function HostOverviewSecretsTab(
           sandbox={props.sandbox}
         />
       ) : (
-        <EnvironmentInventory
-          key={JSON.stringify([
-            props.binding.hostId,
-            props.binding.environment.environmentId,
-            props.binding.environment.ownerId,
-            "sharingGeneration" in props.binding
-              ? props.binding.sharingGeneration
-              : null,
-          ])}
-          binding={props.binding}
-        />
+        <HostOverviewComputerInventory binding={props.binding} />
       )}
     </HostOverviewTabSections>
   );
 }
 
 /**
- * The viewer's host list excludes revoked hosts and supplies this binding's
+ * The selected computer must still be listed to supply its
  * reported variable names. Never read shell settings or variable values.
  */
 function EnvironmentInventory({
@@ -69,8 +86,12 @@ function EnvironmentInventory({
   readonly binding: EnvironmentHostBinding;
 }): ReactNode {
   const { environmentId, ownerKind } = binding.environment;
-  const hosts = useConfigurationHostListQuery({
-    environmentId,
+  const cacheKeyIdentity = ["variables", binding.hostId];
+  const hosts = useEnvironmentCloudOwnRead({
+    method: "environment.host.list",
+    params: { environmentId },
+    cacheKeyIdentity,
+    read: (cloud) => readHostVariables(cloud, environmentId, binding.hostId),
     enabled: true,
     poll: true,
   });
@@ -80,14 +101,12 @@ function EnvironmentInventory({
       "environment.host.list",
       { environmentId },
       viewer,
-      [],
+      cacheKeyIdentity,
     ).queryKey,
     hosts,
     binding.hostId,
   );
-  const host = membership?.data.hosts.find(
-    (row) => row.hostId === binding.hostId,
-  );
+  const host = membership?.data;
   const listed =
     host?.kind === "personal" &&
     !(ownerKind === "user" && host.hasLocalRow === true);
@@ -115,10 +134,13 @@ function InventoryNames({
   readonly environmentId: string;
   readonly current: () => boolean;
   readonly viewer: string;
-  readonly host: EnvironmentHostRecordV12;
+  readonly host: HostVariables;
 }): ReactNode {
   const client = useQueryClient();
-  const begin = useEnvironmentCloudOperation();
+  const read = useEnvironmentCloudRead();
+  const reach = useEnvironmentSecretsReachComputers(environmentId);
+  // Until the server gives secrets to computers, nothing here speaks of it.
+  const report = reach ? tellingReport(host.computerSecrets) : null;
   const method = "environment.secrets.list";
   // A shared revision change invalidates both lists before the next render.
   // Keep this gate local to Overview, including refetches and queued retries.
@@ -134,8 +156,10 @@ function InventoryNames({
       ),
       ...scope,
       enabled: current,
-      queryFn: () =>
-        current() ? begin()(method, { environmentId }) : Promise.resolve(null),
+      queryFn: (query) =>
+        current()
+          ? read(method, { environmentId }, query)
+          : Promise.resolve(null),
     }),
   );
   const names =
@@ -150,19 +174,16 @@ function InventoryNames({
       !secret.revoked &&
       !removed.has(secret.secretId),
   );
-  const variables = host.applied
-    .filter(
-      (item) =>
-        item.state === "applied" && item.itemKey.startsWith("variable:"),
-    )
-    .map((item) => item.itemKey.slice("variable:".length));
+  const variables = host.variableNames;
   return (
     <div className="flex min-w-0 flex-col gap-4 text-ui-sm wrap-anywhere">
       <section className="flex flex-col gap-2" aria-label="Secret names">
         <h3 className="font-medium">Secret names</h3>
-        <p className="text-muted-foreground">
-          Viewing these names doesn’t grant this host access.
-        </p>
+        {report === null ? (
+          <p className="text-muted-foreground">
+            Viewing these names doesn’t grant this host access.
+          </p>
+        ) : null}
         {live.length === 0 ? (
           <p className="text-muted-foreground">No secrets listed.</p>
         ) : (
@@ -176,6 +197,9 @@ function InventoryNames({
                     {secret.variables.join(", ")}
                   </span>
                 ) : null}
+                {report === null ? null : (
+                  <NotOnComputerLine secret={secret} report={report} />
+                )}
               </li>
             ))}
           </ul>
@@ -198,6 +222,37 @@ function InventoryNames({
         )}
       </section>
     </div>
+  );
+}
+
+/** A computer that holds no secrets and names none it lacks tells nothing of them. */
+function tellingReport(
+  report: HostVariables["computerSecrets"],
+): HostVariables["computerSecrets"] {
+  return report?.set === null && report.missing.length === 0 ? null : report;
+}
+
+/** Why this computer doesn't have a secret; nothing for one it has. */
+function NotOnComputerLine(props: {
+  readonly secret: ListedSecret;
+  readonly report: NonNullable<HostVariables["computerSecrets"]>;
+}): ReactNode {
+  const { secretId, computerRelease } = props.secret;
+  const lacked = props.report.missing.find(
+    (missing) => missing.secretId === secretId,
+  );
+  let line: string | null = null;
+  if (lacked !== undefined) line = secretNotOnComputerLine(lacked.code);
+  else if (computerRelease !== undefined) {
+    line = secretSandboxesOnlyLine(computerRelease);
+  }
+  return line === null ? null : (
+    <span
+      className="text-ui-xs text-muted-foreground"
+      data-testid="secret-not-on-computer"
+    >
+      {line}
+    </span>
   );
 }
 

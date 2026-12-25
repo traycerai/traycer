@@ -2,15 +2,15 @@ import { useMemo } from "react";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import { mintNewEpicTerminalTile } from "@/components/epic-canvas/sidebar/new-terminal-tile-ref";
 import { useEpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
-import { useSandboxList } from "@/hooks/sandboxes/use-sandbox-list-query";
+import { useSandboxRow } from "@/hooks/sandboxes/use-sandbox-list-query";
 import { tileIntent } from "@/lib/canvas/tile-open/intent";
 import {
   openChatClone,
   useChatCloneAvailable,
 } from "@/lib/chats/chat-clone-registry";
-import type { RestingChatSandbox } from "@/lib/sandboxes/chat-sandbox-state";
+import type { ChatBoxSandbox } from "@/lib/sandboxes/chat-sandbox-state";
 import type { SandboxAgentRemedies } from "@/lib/sandboxes/sandbox-agent-refusal";
-import { openSandboxDetails } from "@/stores/sandboxes/sandbox-details-store";
+import { requestSandboxPage } from "@/stores/sandboxes/sandbox-page-request-store";
 
 /**
  * What a chat bound to a sandbox offers beside "Choose a model" when its
@@ -28,15 +28,17 @@ export function useBoundSandboxRemedies(input: {
   readonly epicId: string | null;
   readonly viewTabId: string | null;
   readonly hostId: string;
-  readonly restingSandbox: RestingChatSandbox | null;
+  readonly restingSandbox: ChatBoxSandbox | null;
   readonly onCancelMessage: () => void;
 }): SandboxAgentRemedies {
   const { chatId, epicId, viewTabId, hostId, onCancelMessage } = input;
-  const list = useSandboxList();
+  const listed = useSandboxRow(
+    "hostId",
+    input.restingSandbox === null ? hostId : null,
+    true,
+  );
   const sandbox: SandboxSummary | null =
-    input.restingSandbox?.sandbox ??
-    list.data?.sandboxes.find((row) => row.hostId === hostId) ??
-    null;
+    input.restingSandbox?.sandbox ?? listed ?? null;
   const cloneAvailable = useChatCloneAvailable(chatId);
   const { openTile } = useEpicTileNavigation();
   return useMemo((): SandboxAgentRemedies => {
@@ -66,7 +68,7 @@ export function useBoundSandboxRemedies(input: {
           }
         : undefined,
       onCancelMessage,
-      onDetails: () => openSandboxDetails(sandbox.id),
+      onDetails: () => requestSandboxPage(sandbox.id, null),
     };
   }, [
     chatId,

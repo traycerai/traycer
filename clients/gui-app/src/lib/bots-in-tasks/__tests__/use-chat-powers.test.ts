@@ -80,7 +80,7 @@ const STATE = {
       outcome: "done",
       reason: null,
       kindlessAreUpdating: false,
-      exemptChatIds: [],
+      chatCreateReadiness: "ready",
       uncheckedChatIds: [],
       setAsideChatIds: [{ ownerUserId: OWNER, chatId: CHAT }],
       counts: { labelled: 0, unchecked: 0, setAside: 1, waiting: 0 },
@@ -168,16 +168,17 @@ describe("chatPowersIn", () => {
     ).toBe("unknown");
   });
 
-  it("reads the kind of a row with no host, a legacy or carried row, as this chat's", () => {
+  it("does not read a row with no host, a legacy or carried row, as the chat on any host", () => {
     const carried = {
       ...STATE,
       chats: {
         allIds: [CHAT],
         byId: {
-          [CHAT]: {
-            ...chatProjection(CHAT, { hostId: null, userId: OWNER }),
-            chatKind: "bot" as const,
-          },
+          [CHAT]: chatProjection(CHAT, {
+            hostId: null,
+            userId: OWNER,
+            chatKind: "bot",
+          }),
         },
       },
       chatMigration: { ...STATE.chatMigration, result: null },
@@ -190,31 +191,62 @@ describe("chatPowersIn", () => {
         LANE_HOST,
         NONE,
       ),
-    ).toBe("full");
+    ).toBe("unknown");
+    expect(
+      chatPowersIn(
+        carried,
+        { chatId: CHAT, hostId: LANE_HOST, ownerUserId: OWNER },
+        LANE_HOST,
+        NONE,
+      ),
+    ).toBe("unknown");
+    expect(
+      statedKindOn(
+        carried,
+        { chatId: CHAT, hostId: LANE_HOST, ownerUserId: OWNER },
+        LANE_HOST,
+      ),
+    ).toBeNull();
   });
-});
 
-describe("statedKindOn", () => {
-  it("reads an exempt entry's kind only for the lane host's chat whose row states none", () => {
-    const exemptAgent = {
+  it("qualifies a row on the host by owner when the caller names one", () => {
+    const onLane = {
       ...STATE,
-      chatMigration: {
-        ...STATE.chatMigration,
-        result: {
-          ...STATE.chatMigration.result,
-          setAsideChatIds: [],
-          exemptChatIds: [
-            { ownerUserId: OWNER, chatId: CHAT, kind: "agent" as const },
-          ],
+      chats: {
+        allIds: [CHAT],
+        byId: {
+          [CHAT]: chatProjection(CHAT, {
+            hostId: LANE_HOST,
+            userId: OWNER,
+            chatKind: "bot",
+          }),
         },
       },
+      chatMigration: { ...STATE.chatMigration, result: null },
     };
 
     expect(
-      statedKindOn(exemptAgent, { chatId: CHAT, hostId: LANE_HOST }, LANE_HOST),
-    ).toBe("agent");
+      chatPowersIn(
+        onLane,
+        { chatId: CHAT, hostId: LANE_HOST, ownerUserId: OWNER },
+        LANE_HOST,
+        NONE,
+      ),
+    ).toBe("full");
     expect(
-      statedKindOn(exemptAgent, { chatId: CHAT, hostId: "host-b" }, LANE_HOST),
+      chatPowersIn(
+        onLane,
+        { chatId: CHAT, hostId: LANE_HOST, ownerUserId: "other-owner" },
+        LANE_HOST,
+        NONE,
+      ),
+    ).toBe("unknown");
+    expect(
+      statedKindOn(
+        onLane,
+        { chatId: CHAT, hostId: LANE_HOST, ownerUserId: "other-owner" },
+        LANE_HOST,
+      ),
     ).toBeNull();
   });
 });
@@ -327,6 +359,7 @@ describe("useChatPowers in an open task before the chat record arrives", () => {
       head: null,
       evicted: false,
       pendingMove: false,
+      ownerEpoch: 0,
     };
     const handle = openStoreForTest({
       epicId: EPIC_ID,

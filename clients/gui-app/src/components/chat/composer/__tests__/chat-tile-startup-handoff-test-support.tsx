@@ -15,10 +15,12 @@ import type { GuiHarnessOption } from "@traycer/protocol/host/index";
 import type { ChatRequest } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { ProviderCliState } from "@traycer/protocol/host/provider-schemas";
 import type { ChatRunSettings } from "@traycer/protocol/persistence/epic/foundation";
-import type {
-  SandboxCatalogue,
-  SandboxSummary,
-} from "@traycer/protocol/host/sandbox-control";
+import type { SandboxCatalogue } from "@traycer/protocol/host/sandbox-control";
+import {
+  installComposerWebLocks,
+  removeComposerWebLocks,
+  type ComposerWebLocks,
+} from "@/stores/composer/__tests__/composer-web-locks-fixture";
 import type { TileOpenIntent } from "@/lib/canvas/tile-open/intent";
 import type { ComposerToolbarStore } from "@/stores/composer/composer-toolbar-store";
 
@@ -28,7 +30,6 @@ const answers = vi.hoisted(() => ({
   catalogue: undefined as SandboxCatalogue | undefined,
   catalogueFetching: false,
   refetchCatalogue: vi.fn(),
-  sandboxes: [] as ReadonlyArray<SandboxSummary>,
   /** Whether the tab host answers its model lists; a resting sandbox doesn't. */
   tabHostAnswersModels: true,
   /** The cloud catalog's Traycer models, `undefined` while unread. */
@@ -121,11 +122,9 @@ vi.mock("@/hooks/sandboxes/use-sandbox-catalogue-query", () => ({
     refetch: answers.refetchCatalogue,
   }),
 }));
-// The cloud's sandbox list, which names an awake sandbox host's sandbox.
 vi.mock("@/hooks/sandboxes/use-sandbox-list-query", () => ({
-  useSandboxList: () => ({
-    data: { sandboxes: answers.sandboxes },
-  }),
+  useSandboxHostListed: () => false,
+  useSandboxRow: () => undefined,
   // The chat's own sandboxes row: none of these chats has one.
   useSandboxListSelection: () => ({ data: undefined }),
 }));
@@ -213,7 +212,7 @@ vi.mock("@/hooks/host/use-host-supports-method", () => ({
     if (hostId === null) return null;
     if (method === "epic.create" || method === "epic.createChat")
       return { major: 1, minor: 4 };
-    if (method === "epic.updateChatRunSettings") return { major: 1, minor: 2 };
+    if (method === "epic.updateChatRunSettings") return { major: 1, minor: 3 };
     return null;
   },
 }));
@@ -271,6 +270,7 @@ vi.mock("@/hooks/composer/use-composer-paste", async (importOriginal) => ({
     onDragLeave: () => undefined,
     attachImageFiles: () => undefined,
     attachFiles: () => undefined,
+    resumeFileUpload: null,
     dragOverlayVariant: null,
     isIngestingImages: false,
     isResolvingFilePaths: false,
@@ -352,6 +352,11 @@ vi.mock("@/hooks/agent/use-agent-stop-controls", () => ({
 vi.mock("@/hooks/agent/use-stop-agent-mutation", () => ({
   useAgentStop: () => ({ mutate: () => undefined }),
 }));
+// Keep the auth store unified with the mocked composer-draft-store across
+// `vi.resetModules()`, since Vitest caches `vi.mock` factories per file.
+vi.mock("@/stores/auth/auth-store", async (importOriginal) =>
+  importOriginal<typeof import("@/stores/auth/auth-store")>(),
+);
 // The authored-edit seam is observed at the module boundary and still runs.
 vi.mock("@/stores/composer/composer-draft-store", async (importOriginal) => {
   const actual =
@@ -407,6 +412,7 @@ export const RESTORED_BINDING: BoundRestoredChatDraft = {
   canRetain: () => true,
   mayConfirm: () => true,
   mayEdit: () => true,
+  mayKeep: () => true,
 };
 
 let keys: StartupKeys;
@@ -416,6 +422,7 @@ export let ChatLowerDock: Placement["ChatLowerDock"];
 let RestoredChatComposerSnapshot: Placement["RestoredChatComposerSnapshot"];
 export let TileContext: ContextModule["ComposerStartupTileContext"];
 export let draftStore: DraftStoreModule;
+export let composerLocks: ComposerWebLocks;
 let resetDraftMirrorCoordinatorForTests: DraftMirrorModule["resetDraftMirrorCoordinatorForTests"];
 export let bindComposerDraftHost: DraftMirrorModule["bindComposerDraftHost"];
 export let chatDraftKey: typeof import("@/lib/drafts/chat-draft-address").chatDraftKey;
@@ -429,6 +436,13 @@ export let seen: KeyboardEvent[] = [];
 const noteKey = (event: KeyboardEvent): void => {
   seen.push(event);
 };
+
+// The first import of the chat's surfaces transforms every file under them,
+// which on a busy machine takes longer than a hook may. So it happens as the
+// test file loads; each test then imports instances of its own from the
+// transformed files.
+await import("@/components/epic-canvas/renderers/chat-tile-lower-surfaces");
+await import("../restored-chat-composer");
 
 export function installChatTileStartupHandoffHooks(): void {
   beforeEach(async () => {
@@ -459,7 +473,14 @@ export function installChatTileStartupHandoffHooks(): void {
       await import("@/lib/composer/workspace-composer-availability"));
     ({ harnessRow, providerRow } =
       await import("@/lib/sandboxes/__tests__/pending-send-fixtures"));
+    composerLocks = installComposerWebLocks();
     window.localStorage.clear();
+    useAuthStore.setState({
+      status: "signed-in",
+      profile: { userId: USER, userName: "Alice", email: "alice@example.com" },
+      contextMetadata: { userId: USER, username: USER },
+    });
+    await draftStore.useComposerDraftStore.persist.rehydrate();
     draftStore.useComposerDraftStore.setState({
       drafts: {},
       pendingSubmittedDraftDeletes: {},
@@ -467,7 +488,6 @@ export function installChatTileStartupHandoffHooks(): void {
     answers.harnesses = [harnessRow("traycer", {})];
     answers.providers = [];
     answers.catalogue = undefined;
-    answers.sandboxes = [];
     answers.cloudTraycerModels = undefined;
     answers.authoredEdits = [];
     answers.submitDraft.mockClear();
@@ -475,10 +495,6 @@ export function installChatTileStartupHandoffHooks(): void {
     answers.showToolbar = false;
     answers.openRequests = [];
     committedSettings = null;
-    useAuthStore.setState({
-      status: "signed-in",
-      profile: { userId: USER, userName: "Alice", email: "alice@example.com" },
-    });
     keys.keepStartupKeys(window);
     keys.bindStartupKeysToChat(TILE);
     keys.bindStartupKeysToAccount(USER);
@@ -486,13 +502,19 @@ export function installChatTileStartupHandoffHooks(): void {
     window.addEventListener("keydown", noteKey);
   });
 
-  afterEach(() => {
+  afterEach(async () => {
     cleanup();
     keys.dropStartupKeys();
     window.removeEventListener("keydown", noteKey);
     resetDraftMirrorCoordinatorForTests();
     window.localStorage.clear();
-    useAuthStore.setState({ status: "signed-out", profile: null });
+    useAuthStore.setState({
+      status: "signed-out",
+      profile: null,
+      contextMetadata: null,
+    });
+    await composerLocks.idle();
+    removeComposerWebLocks();
   });
 }
 
@@ -526,6 +548,8 @@ export function surfaceProps(
       readOnlyNotice: null,
       messageInput: options?.messageInput ?? true,
       sandboxesReadOnly: false,
+      accessPending: false,
+      onRetryAccess: undefined,
     },
     turn: {
       activeTurnStatus: null,
@@ -581,6 +605,7 @@ export function surfaceProps(
     },
     composer: {
       sessionSettingsSeed: committedSettings,
+      supplyFiles: () => null,
       fallbackSettingsSeed: null,
       nodeId: CHAT,
       isActive: true,
@@ -597,6 +622,7 @@ export function surfaceProps(
       onContinueOnTeamHosts: () => undefined,
     },
     todo: null,
+    codexGoal: null,
     restoreContext: {
       accessRole: "owner",
       activeHostId: "host-1",

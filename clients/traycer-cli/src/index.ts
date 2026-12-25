@@ -7,11 +7,9 @@
 import "@traycer-clients/shared/platform/install-socket-tos-guard";
 import "./net/install-env-proxy";
 import "./store/windows-cli-entry-image";
-import "./sentry";
-import * as Sentry from "@sentry/node";
+import { selectSandboxReportSpool } from "./sentry";
 import {
   Command,
-  CommanderError,
   Option,
   type Command as CommanderCommand,
   type ParseOptions,
@@ -24,10 +22,13 @@ import { config } from "./config";
 import { resolveHostAuth } from "./internal/host-auth";
 import { currentCliAuthMode } from "./internal/managed-host-auth";
 import { resolveCliVersion } from "./cli-version";
+import { admitCliInvocation } from "./data-migration-admission";
 import {
-  admitCliInvocation,
-  unexpectedDefaultDataRootWarning,
-} from "./data-migration-admission";
+  applyRunnerErrorRouting,
+  argvCommandPath,
+  installProcessFailureHandlers,
+  runCliEntry,
+} from "./cli-entry";
 import {
   runDataControlEntry,
   selectsDataControlCommand,
@@ -100,6 +101,7 @@ import {
   buildMetricsPublishCommand,
   readMetricsPublishStdin,
 } from "./commands/metrics-publish";
+import { buildNotificationsFollowCommand } from "./commands/notifications-follow";
 import { buildWorktreeListCommand } from "./commands/worktree-list";
 import { buildWorktreeDeleteCommand } from "./commands/worktree-delete";
 import {
@@ -151,8 +153,7 @@ import {
   type HostMaintenanceLeaseAdmission,
 } from "./commands/host-maintenance-lease";
 import { buildHostRestartCommand } from "./commands/host-restart";
-import type { RunHostStartOptions } from "./commands/host-start";
-import { runHostStartCommand } from "./commands/host-start-command";
+import { registerHostStartCommand } from "./commands/host-start-registration";
 import { readHostStartAdoptionNonce } from "./host/host-start-adoption";
 import { LIFECYCLE_ORIGIN_COMMANDS } from "@traycer/protocol/config/lifecycle-origin-commands";
 import {
@@ -167,10 +168,6 @@ import {
 } from "./host/cgroup-relocation";
 import { buildHostStampRuntimeCommand } from "./commands/host-stamp-runtime";
 import { runHostCapabilities } from "./host/capabilities";
-import {
-  openForegroundConsole,
-  resolveForegroundStartMode,
-} from "./host/foreground-console";
 import { hostStatusCommand } from "./commands/host-status";
 import {
   buildHostActivationDeferCommand,
@@ -198,43 +195,22 @@ import {
   cliError,
   toCliError,
 } from "./runner/errors";
-import {
-  createCliLogger,
-  describeErrorOrigin,
-  errorFromUnknown,
-  type ILogger,
-} from "./logger";
-import {
-  isRunningFromWellKnownSlot,
-  refreshWellKnownSlotForSupervisedStart,
-  refreshWellKnownSlotIfStale,
-  wellKnownSlotRefreshHasConverged,
-} from "./store/well-known-cli";
+import { createCliLogger } from "./logger";
 import { addRunnerFlags, extractRunnerFlags } from "./runner/commander-flags";
-import {
-  finishAfterProcessFatal,
-  finishAndExit,
-  isProcessFatal,
-  markProcessFatal,
-} from "./runner/exit";
+import { finishAndExit, isProcessFatal } from "./runner/exit";
 import { parsePositiveIntegerArg } from "./runner/parse-positive-integer-arg";
 import {
   runCommand,
   runCommandWithExit,
   type CommandFn,
 } from "./runner/runner";
-import { readonlyEnv, resolveRuntimeContext } from "./runner/runtime";
-import { createOutput } from "./runner/output";
+import { readonlyEnv } from "./runner/runtime";
 import {
   agentWorktreeCreateOffered,
   assertAgentWorktreeCreateAllowed,
   readAgentWorktreeCreatePolicy,
 } from "./agent-worktree-create";
-import {
-  installStdioErrorGuards,
-  writeStderr,
-  writeStdout,
-} from "./runner/std-write";
+import { installStdioErrorGuards, writeStdout } from "./runner/std-write";
 
 // Helper: register a runner-aware action handler. The runner owns
 // process termination, so anything composed via `withRunner` participates in
@@ -720,150 +696,8 @@ export function isTraycerCliEntrypoint(argv1: string | undefined): boolean {
 // and would close a cycle). Re-exported here because this is where every
 // existing caller and test looks for them.
 export { LOCAL_CLI_VERSION, resolveCliVersion } from "./cli-version";
-
-// Upkeep, never a gate: a command must run whatever the slot's state is, so
-// every outcome here is logged and swallowed. `stageWellKnownCliBinary`
-// reports filesystem trouble as a `failed` OUTCOME rather than throwing, so
-// that case needs its own branch - logging it as a success would hide the
-// one situation where the service really is pinned to stale bytes.
-//
-// Returns whether the binary THIS process is executing is the one that was
-// just replaced. On POSIX a rename leaves the running image on its old
-// inode, so such a process keeps running the previous version's code no
-// matter what now sits at the path it was launched from - see the caller for
-// why that matters for the supervised entry specifically.
-async function refreshCliSlotBeforeCommand(
-  supervised: boolean,
-): Promise<boolean> {
-  const logger = createCliLogger(config.environment);
-  try {
-    // Asked BEFORE the refresh, and the ordering is the entire point.
-    //
-    // Afterwards the question cannot be answered at all in the case that
-    // matters most. A slot left as a SYMLINK by an older Desktop resolves to
-    // some other binary A, and `process.execPath` reports A because Node
-    // resolves symlinks when it reports the running executable. The refresh
-    // then replaces that link with a real copy - which is exactly what it
-    // should do - and a comparison made after the fact sees A's path against
-    // a freshly written file and concludes this process was not the one
-    // replaced. It was. The supervisor would go on running A until something
-    // restarted the service, which is the stale-supervisor failure this whole
-    // change exists to end, reached through the fix for it.
-    //
-    // Before the refresh both sides still resolve to A, so they match.
-    //
-    // Only the supervised entry acts on the answer, so only it pays for the
-    // two `realpath` calls; every other command skips them entirely.
-    const launchedFromSlot = supervised
-      ? await isRunningFromWellKnownSlot(config.environment)
-      : false;
-    // The supervised entry waits for the lock; an ordinary command does not.
-    // See `refreshWellKnownSlotForSupervisedStart` for why the cost of losing
-    // this race is not symmetric between the two.
-    const refreshed = await (supervised
-      ? refreshWellKnownSlotForSupervisedStart(config.environment)
-      : refreshWellKnownSlotIfStale(config.environment));
-    if (refreshed === null) return false;
-    if (refreshed.staged === "failed") {
-      logger.warn("CLI well-known slot refresh failed", {
-        environment: config.environment,
-        wellKnownPath: refreshed.wellKnownPath,
-        errorName: refreshed.errorName,
-        errorMessage: refreshed.errorMessage,
-      });
-      return false;
-    }
-    if (refreshed.staged === "deferred-busy") {
-      // Logged rather than swallowed, and logged loudest for the supervised
-      // entry: this is the one state where a long-lived host process is about
-      // to run bytes nobody verified, so when that turns up in a report the
-      // reason should already be in the log rather than inferred. Proceeding
-      // is still correct - a supervisor that cannot start because another
-      // process holds a lock is a worse outcome than one running last week's
-      // CLI, and the next command or restart repairs it.
-      logger.warn(
-        "CLI well-known slot refresh deferred - the CLI lock is held",
-        {
-          environment: config.environment,
-          wellKnownPath: refreshed.wellKnownPath,
-          supervised,
-        },
-      );
-      return false;
-    }
-    logger.info("CLI well-known slot refreshed", {
-      environment: config.environment,
-      staged: refreshed.staged,
-    });
-    // Only `staged` publishes a replacement; `already-well-known` and
-    // `not-applicable` leave the running binary exactly where it was. The
-    // supervision gate is already inside `launchedFromSlot` - hard-wired
-    // false for non-supervised runs above - so this return is the ONLY
-    // encoding of "only host start restarts"; do not re-add a supervised
-    // check at the call site.
-    if (refreshed.staged !== "staged" || !launchedFromSlot) return false;
-    // `staged` alone is not licence to exit for a relaunch. Staging is
-    // allowed to lose two best-effort writes (the mtime mirror and the
-    // `.source.json` record), and on a volume that persistently loses both
-    // the relaunched process would find the slot unprovably fresh, stage
-    // again, and exit again - a supervisor restart loop copying ~100 MB per
-    // lap with the host never up. Asking the planner "would you copy again
-    // right now?" is the terminating condition: only a NO makes the restart
-    // safe, and a YES means the durable state cannot express freshness, so
-    // this process must keep running its stale-but-working bytes instead.
-    const converged = await wellKnownSlotRefreshHasConverged(
-      config.environment,
-    );
-    if (!converged) {
-      logger.warn(
-        "CLI slot was staged but freshness did not persist - continuing on the running binary instead of restarting",
-        { environment: config.environment, supervised },
-      );
-      return false;
-    }
-    return true;
-  } catch (cause) {
-    logger.warn("CLI well-known slot refresh threw", {
-      environment: config.environment,
-      errorName: errorFromUnknown(cause).name,
-      errorMessage: errorFromUnknown(cause).message,
-    });
-    return false;
-  }
-}
-
-interface ArgvCommandPath {
-  // Index of the `--` terminator within the command-relative slice, or -1.
-  readonly separatorIndex: number;
-  // Command-relative tokens preceding any `--`, options included.
-  readonly beforeSeparator: readonly string[];
-  // Those tokens with option spellings dropped: the command path proper.
-  readonly commandPath: readonly string[];
-}
-
-// Which command an argv selects: positional tokens ahead of any `--`, with
-// option tokens dropped. `commandOffset` is 2 for a Node-style argv, or
-// whatever `commandOffsetFor` reports for a commander `ParseOptions`.
-//
-// Single-sourced deliberately. Both callers decide WHICH COMMAND an argv
-// names, and they have to agree: if the rule drifted, the restart guard and
-// the `host update --version` rewrite would disagree about what
-// `traycer host start` is, and only one of them would be right. A comment
-// asking two copies to stay identical is not a mechanism - this is.
-function argvCommandPath(
-  argv: readonly string[],
-  commandOffset: number,
-): ArgvCommandPath {
-  const commandArgs = argv.slice(commandOffset);
-  const separatorIndex = commandArgs.indexOf("--");
-  const beforeSeparator =
-    separatorIndex === -1 ? commandArgs : commandArgs.slice(0, separatorIndex);
-  return {
-    separatorIndex,
-    beforeSeparator,
-    commandPath: beforeSeparator.filter((token) => !token.startsWith("-")),
-  };
-}
+export { argvSelectsSupervisedHostStart } from "./cli-entry";
+export { hostStartOptionsFromCommand } from "./commands/host-start-registration";
 
 function selectsWindowsBytesOnlyInstall(
   program: Command,
@@ -898,6 +732,22 @@ function selectsWindowsBytesOnlyInstall(
   return bytesOnly;
 }
 
+/**
+ * Admission can register a participant on disk. A nonfresh slot must refuse
+ * before even that registration or any CLI log.
+ */
+async function refuseStaleWindowsSlot(): Promise<CliError | null> {
+  try {
+    await assertFreshWindowsInstallSlot(config.environment);
+    return null;
+  } catch (error) {
+    return error instanceof CliError &&
+      error.code === CLI_ERROR_CODES.INVALID_ARGUMENT
+      ? error
+      : windowsFreshInstallRequired("slot-evidence");
+  }
+}
+
 function skipWindowsPreparseSlotRefresh(argv: readonly string[]): boolean {
   const { commandPath } = argvCommandPath(argv, 2);
   const [group, command] = commandPath;
@@ -911,23 +761,6 @@ function skipWindowsPreparseSlotRefresh(argv: readonly string[]): boolean {
       command === "finalize-upgrade")
   );
 }
-
-// Whether this argv selects the long-lived supervised entry, `host start`.
-//
-// Against a Node-style argv (offset 2), which is what the script entry below
-// always passes. Exported for the same reason `isTraycerCliEntrypoint` is: so
-// the matrix can be pinned by unit test rather than by spawning a subprocess.
-export function argvSelectsSupervisedHostStart(
-  argv: readonly string[],
-): boolean {
-  const { commandPath } = argvCommandPath(argv, 2);
-  return commandPath[0] === "host" && commandPath[1] === "start";
-}
-
-// Sysexits' EX_TEMPFAIL: "try again later". Chosen over 1 so an operator
-// reading the supervisor's log can tell a deliberate restart-me exit from a
-// genuine startup failure, and so `Restart=on-failure` units still restart.
-const EXIT_RESTART_INTO_REFRESHED_SLOT = 75;
 
 export function buildProgram(): Command {
   const program = new Command();
@@ -1062,71 +895,6 @@ function isParseOptions(value: unknown): value is ParseOptions {
   return from === "node" || from === "user" || from === "electron";
 }
 
-// Commander stdout (help/version) captured under `--json` so the entry catch
-// can emit it as a structured envelope. Empty in human mode (text streams
-// straight through). Module-scoped because the `writeOut` override and the
-// entry catch live in different scopes; this process runs one command then
-// exits.
-let commanderStdoutBuffer = "";
-
-function applyRunnerErrorRouting(root: Command): void {
-  const route = (cmd: Command): void => {
-    cmd.exitOverride();
-    cmd.configureOutput({
-      writeErr: (str) => {
-        if (!argvRequestsJson(root)) writeStderr(str);
-      },
-      writeOut: (str) => {
-        if (argvRequestsJson(root)) commanderStdoutBuffer += str;
-        else writeStdout(str);
-      },
-    });
-    for (const sub of cmd.commands) route(sub);
-  };
-  route(root);
-}
-
-// True when the user passed the global `--json` flag. We can't reuse the
-// runner's parsed flag here because this runs on a *parse failure* (or inside
-// commander's own output hooks, before the action). We replicate the one rule
-// that matters: a token that is the *value* of a value-taking option (e.g.
-// `--message --json`) is not the flag. Collecting the value-taking flags from
-// the real command tree keeps this faithful to the actual schema instead of a
-// naive `argv.includes("--json")`, which mistook such a value for the flag.
-let valueOptionFlagsCache: Set<string> | null = null;
-function argvRequestsJson(root: Command): boolean {
-  if (valueOptionFlagsCache === null) {
-    valueOptionFlagsCache = collectValueOptionFlags(root);
-  }
-  const valueFlags = valueOptionFlagsCache;
-  const args = process.argv.slice(2);
-  for (let i = 0; i < args.length; i += 1) {
-    const token = args[i];
-    if (token === "--") break;
-    if (token === "--json" || token.startsWith("--json=")) return true;
-    // Skip the value of a `--opt <value>` so a following `--json` consumed as
-    // that value is not mistaken for the flag. The `--opt=value` form is a
-    // single token, so it needs no skip.
-    if (valueFlags.has(token)) i += 1;
-  }
-  return false;
-}
-
-function collectValueOptionFlags(root: Command): Set<string> {
-  const flags = new Set<string>();
-  const visit = (cmd: Command): void => {
-    for (const opt of cmd.options) {
-      // Boolean flags (`required` and `optional` both false) take no value.
-      if (!opt.required && !opt.optional) continue;
-      if (opt.long) flags.add(opt.long);
-      if (opt.short) flags.add(opt.short);
-    }
-    for (const sub of cmd.commands) visit(sub);
-  };
-  visit(root);
-  return flags;
-}
-
 // Thin orchestrator: each child registrar owns one logical command
 // group and returns void after wiring its commands onto `program`. Keep
 // this split when adding new commands - the body of `registerCommands`
@@ -1144,6 +912,7 @@ function registerCommands(program: Command): void {
   registerSandboxCommands(program);
   registerTaskCommands(program);
   registerMetricsCommands(program);
+  registerNotificationsCommands(program);
   registerAgentCommands(program);
 }
 
@@ -1307,182 +1076,7 @@ function registerHostCommands(program: Command): void {
       "Install, run, update, and troubleshoot the Traycer host on this machine",
     );
 
-  // `host start` is the long-running supervisor invoked by service
-  // manifests (launchd / systemd-user / Windows Scheduled Task) as
-  // `traycer host start`. The deploy slot is baked into the build via
-  // `config.environment` - there is no flag to pass. It does NOT go through
-  // `withRunner`/`runCommand` - it owns its own spawn lifecycle and must
-  // not switch to the shared NDJSON runner. We still call `addRunnerFlags(...)`
-  // so commander accepts the shared globals (`--json`, `--quiet`, …) when
-  // they appear AFTER `host start`.
-  //
-  // It stays a FOREGROUND supervisor, and the description says so rather than
-  // hiding the command. Every service definition already on a machine
-  // executes this exact command path, and the CLI slot it points at is
-  // replaced independently of the definition - so "start in the background
-  // and return" cannot become the meaning of bare `host start` without a
-  // migration invariant that does not exist yet. `host service start` is the
-  // background action; this is the supervisor, and the foreground console
-  // below is what stops an interactive invocation from looking hung.
-  addRunnerFlags(
-    host
-      .command("start")
-      .description(
-        "Run the host in the foreground and supervise it until it exits (this is also the entrypoint launchd / systemd / Scheduled Tasks invoke). Blocks; press Ctrl-C to stop. To start the background service and return, use 'traycer host service start'.",
-      )
-      .option(
-        "--cwd <path>",
-        "Working directory for the host (defaults to the host home directory)",
-      )
-      // Identity binding for journal-authorised reclaim probes. Existing
-      // registrations remain valid without these options; a probe requires
-      // all three and otherwise produces no correlated marker.
-      //
-      // Hidden per the house convention for `"Internal:"` options - and
-      // deliberately so: the emitted service definitions gate on
-      // `host capabilities --has service-label`, never on help text, so
-      // hiding these cannot silently disable the identity binding. Adding
-      // `.hideHelp()` here IS the regression this decoupling exists to
-      // survive; see host/capabilities.ts.
-      .addOption(
-        new Option(
-          "--service-label <label>",
-          "Internal: owning service label",
-        ).hideHelp(),
-      )
-      .addOption(
-        new Option(
-          "--adoption-nonce <nonce>",
-          "Internal: service-launch adoption nonce",
-        ).hideHelp(),
-      )
-      .addOption(
-        new Option(
-          "--launcher-retry",
-          "Internal: launcher will retry",
-        ).hideHelp(),
-      )
-      .addOption(
-        new Option(
-          "--transition-id <id>",
-          "Internal: lifecycle transition id",
-        ).hideHelp(),
-      )
-      .addOption(
-        new Option(
-          "--probe-nonce <nonce>",
-          "Internal: lifecycle probe nonce",
-        ).hideHelp(),
-      )
-      .addHelpText(
-        "after",
-        [
-          "",
-          "Foreground behaviour:",
-          "  Interactive runs print a banner naming the host log and how to stop, then",
-          "  stay quiet. They do NOT mirror the log: writing it from this process would",
-          "  block the supervisor's own event loop on a slow or flow-stopped terminal and",
-          "  could stop Ctrl-C reaching the host. Use 'traycer host logs --follow' in",
-          "  another terminal to watch it.",
-          "  Ordinary service-manager starts, non-TTY runs and --quiet print nothing",
-          "  human-readable, exactly as before (--quiet suppresses human output, not the",
-          "  --json event - that is what --no-progress is for, matching the runner).",
-          "  One exception, by design: a Windows Scheduled Task registered before the",
-          "  launcher was hidden holds a console and carries no identity flag, so it is",
-          "  indistinguishable from a person and gets the banner. That is one short",
-          "  write, not a stream.",
-          "  --json emits one structured lifecycle progress event and never raw log lines,",
-          "  and --no-progress suppresses that event too.",
-          "  The host writes to one log either way - see 'traycer host logs'.",
-          "",
-        ].join("\n"),
-      ),
-  ).action(async (...actionArgs: unknown[]) => {
-    // `optsWithGlobals()` rather than the local opts bag, for the same reason
-    // `host capabilities` uses it: `--json` / `--quiet` are also declared
-    // globally by `addRunnerFlags(program)`, and commander binds a token that
-    // appears BEFORE the command path to the root option, leaving the
-    // subcommand's copy unset. This command owns its own lifecycle instead of
-    // going through the runner, so nothing else resolves them for it.
-    const command = actionArgs[actionArgs.length - 1] as CommanderCommand;
-    const opts = command.optsWithGlobals() as Record<string, unknown>;
-    const runtime = resolveRuntimeContext(
-      extractRunnerFlags(opts),
-      readonlyEnv(),
-    );
-    const logger = runtime.logger;
-    const output = createOutput(runtime);
-    const serviceLabel =
-      typeof opts.serviceLabel === "string" ? opts.serviceLabel : null;
-    const transitionId =
-      typeof opts.transitionId === "string" ? opts.transitionId : null;
-    const probeNonce =
-      typeof opts.probeNonce === "string" ? opts.probeNonce : null;
-    const adoptionNonce =
-      typeof opts.adoptionNonce === "string" ? opts.adoptionNonce : null;
-    const mode = resolveForegroundStartMode({
-      // Any identity flag means a registered service definition produced this
-      // invocation. Positive evidence, checked before any inference about the
-      // terminal - a service manager must never have the host log duplicated
-      // into its own stdout.
-      serviceManaged:
-        serviceLabel !== null ||
-        transitionId !== null ||
-        probeNonce !== null ||
-        adoptionNonce !== null,
-      json: opts.json === true,
-      quiet: opts.quiet === true,
-      // Commander materialises `--no-progress` as `progress: false`, matching
-      // `extractRunnerFlags`' own reading of the same option.
-      noProgress: opts.progress === false,
-      interactive: process.stdout.isTTY === true,
-    });
-    logger.info("Host supervisor command invoked", {
-      environment: config.environment,
-      hasCwdOverride: typeof opts.cwd === "string",
-      foregroundMode: mode,
-    });
-    // Opened BEFORE `runHostStart`, which is the point: the first thing that
-    // command does is a chain of awaits (probe authority, incumbent check,
-    // target resolution, download-free but not instant) and then a spawn it
-    // waits on forever. The banner has to precede all of it.
-    const foreground = openForegroundConsole(
-      { environment: config.environment, mode },
-      {},
-    );
-    try {
-      await runHostStartCommand(
-        { runtime, output, progress: (info) => output.progress(info) },
-        hostStartOptionsFromCommand({
-          environment: config.environment,
-          cwd: typeof opts.cwd === "string" ? opts.cwd : null,
-          serviceLabel,
-          adoptionNonce,
-          launcherRetry: opts.launcherRetry === true,
-          transitionId,
-          probeNonce,
-        }),
-        {
-          // The supervisor's exit is deliberately a bare synchronous
-          // `process.exit` (see runner/exit.ts on why it does not route
-          // through `finishAndExit`). Closing here keeps that property while
-          // making sure the last log lines before shutdown - the ones a person
-          // watching a Ctrl-C most wants - are drained synchronously rather
-          // than lost with the pending poll.
-          exit: (code) => {
-            foreground.close();
-            process.exit(code);
-          },
-        },
-      );
-    } finally {
-      // Unreached on the ordinary path (the `exit` above ends the process),
-      // and that is exactly why it is here: `runHostStart` can also leave by
-      // THROWING, and a mirror left polling would hold the event loop open
-      // while the entry's own terminator tries to end the process.
-      foreground.close();
-    }
-  });
+  registerHostStartCommand(host, "cli");
 
   // The service wrapper obtains this opaque value immediately before it execs
   // `host start`. It is raw stdout by design: launchd/systemd/VBScript use it
@@ -2271,7 +1865,7 @@ function registerHostCommands(program: Command): void {
       // unknown option and exits before this command's body runs - whatever
       // image the slot holds at that instant, including one the CLI's own
       // pre-parse self-refresh (`refreshCliSlotBeforeCommand`, awaited in
-      // `runEntry` before `program.parseAsync`) just staged. `--version`
+      // `runCliEntry` before `program.parseAsync`) just staged. `--version`
       // preflights cannot substitute: they prove the image that ANSWERED, not
       // the image that runs next. `allowUnknownOption` is never enabled on
       // root, `host` or `update`, which is what makes that exit reachable.
@@ -2659,83 +2253,6 @@ function registerHostCommands(program: Command): void {
       };
     },
   );
-}
-
-export function hostStartOptionsFromCommand(input: {
-  readonly environment: typeof config.environment;
-  readonly cwd: string | null;
-  readonly serviceLabel: string | null;
-  readonly adoptionNonce: string | null;
-  readonly launcherRetry?: boolean;
-  readonly transitionId: string | null;
-  readonly probeNonce: string | null;
-}): RunHostStartOptions {
-  if (
-    input.adoptionNonce !== null &&
-    (input.serviceLabel === null ||
-      input.transitionId !== null ||
-      input.probeNonce !== null)
-  ) {
-    throw cliError({
-      code: CLI_ERROR_CODES.INVALID_ARGUMENT,
-      message:
-        "host start adoption nonce requires a service label and cannot be combined with a probe",
-      details: {
-        serviceLabelProvided: input.serviceLabel !== null,
-        transitionIdProvided: input.transitionId !== null,
-        probeNonceProvided: input.probeNonce !== null,
-      },
-      exitCode: 1,
-    });
-  }
-  const probeValues = [
-    input.serviceLabel,
-    input.transitionId,
-    input.probeNonce,
-  ];
-  const probeValueCount = probeValues.filter((value) => value !== null).length;
-  if (probeValueCount === 0) {
-    return { environment: input.environment, cwd: input.cwd };
-  }
-  if (
-    input.serviceLabel !== null &&
-    input.transitionId === null &&
-    input.probeNonce === null
-  ) {
-    return {
-      environment: input.environment,
-      cwd: input.cwd,
-      serviceLabel: input.serviceLabel,
-      adoptionNonce: input.adoptionNonce,
-      ...(input.launcherRetry === true ? { launcherRetry: true } : {}),
-    };
-  }
-  if (
-    input.serviceLabel === null ||
-    input.transitionId === null ||
-    input.probeNonce === null
-  ) {
-    throw cliError({
-      code: CLI_ERROR_CODES.INVALID_ARGUMENT,
-      message:
-        "host start probe requires --service-label, --transition-id, and --probe-nonce together",
-      details: {
-        serviceLabelProvided: input.serviceLabel !== null,
-        transitionIdProvided: input.transitionId !== null,
-        probeNonceProvided: input.probeNonce !== null,
-      },
-      exitCode: 1,
-    });
-  }
-  return {
-    environment: input.environment,
-    cwd: input.cwd,
-    probe: {
-      serviceLabel: input.serviceLabel,
-      transitionId: input.transitionId,
-      probeNonce: input.probeNonce,
-    },
-  };
 }
 
 function registerServiceCommands(host: Command): void {
@@ -3588,7 +3105,7 @@ function registerWorktreeCommands(program: Command): void {
 function registerSandboxCommands(program: Command): void {
   const sandbox = program
     .command("sandbox")
-    .description("Manage sandboxes waiting for capacity");
+    .description("Manage sandboxes waiting for room");
   withRunner(
     sandbox
       .command("waits")
@@ -3600,9 +3117,7 @@ function registerSandboxCommands(program: Command): void {
       .command("cancel-wake")
       .argument("<sandbox-id>", "Sandbox ID from traycer sandbox waits")
       .argument("<operation-id>", "Operation ID of the wait to cancel")
-      .description(
-        "Cancel a start or resume that is still waiting for capacity",
-      ),
+      .description("Cancel a start or resume that is still waiting for room"),
     (_opts, [sandboxId, operationId]) =>
       cancelSandboxWakeCommand(sandboxId ?? "", operationId ?? ""),
   );
@@ -3804,6 +3319,49 @@ function stringValues(value: unknown): string[] {
   return Array.isArray(value)
     ? value.filter((entry): entry is string => typeof entry === "string")
     : [];
+}
+
+function registerNotificationsCommands(program: Command): void {
+  const notifications = program
+    .command("notifications")
+    .description("Follow your notifications");
+
+  withRunner(
+    notifications
+      .command("follow")
+      .description(
+        "Print each new notification as one JSON line until you stop it. The first run starts from now and prints nothing you already have.",
+      )
+      .option(
+        "--kind <list>",
+        "Only these kinds: needs_action, failure, done, info. Separate several with commas.",
+        collectRepeatedOption,
+        [],
+      )
+      .option(
+        "--category <list>",
+        "Only these categories: task, collaboration. Separate several with commas.",
+        collectRepeatedOption,
+        [],
+      )
+      .option("--unread", "Leave out notifications you have already read")
+      .option(
+        "--include-own-task",
+        "In a shell Traycer started, also print notifications from that shell's own Task",
+      )
+      .option(
+        "--cursor <name>",
+        "Continue where the last run with this name stopped. Without it, a shell Traycer started continues from its own last run.",
+      ),
+    (opts) =>
+      buildNotificationsFollowCommand({
+        kinds: stringValues(opts.kind),
+        categories: stringValues(opts.category),
+        unread: opts.unread === true,
+        includeOwnTask: opts.includeOwnTask === true,
+        cursor: typeof opts.cursor === "string" ? opts.cursor : null,
+      }),
+  );
 }
 
 function registerAgentCommands(program: Command): void {
@@ -4265,6 +3823,7 @@ async function executeWindowsHostStopRequest(
       exitCode: 1,
     });
   }
+  selectSandboxReportSpool(config.environment);
   const worker: HostStopWorker = { command: request.command, outcome: null };
   hostStopWorker = worker;
   try {
@@ -4315,303 +3874,19 @@ if (
   !dataControl &&
   retiredCommand === null
 ) {
-  const entryLogger = createCliLogger(config.environment);
   // Before any command runs, so every writer is covered - including the ones
   // that bypass std-write (bare `process.stdout.write`, `console.error`). A
   // reader that closed the pipe is not a CLI fault; see std-write.ts.
   installStdioErrorGuards();
   const program = buildProgram();
-  // Keep the well-known CLI slot pointing at the anchored binary, BEFORE
-  // commander parses anything.
-  //
-  // The slot is what the host daemon shells and what registered services
-  // launch, but the only code that re-stages it sits on service REGISTRATION
-  // paths. A channel whose upgrade replaces the executable without
-  // re-registering - winget, whose portable manifest cannot run a
-  // post-install hook at all - would otherwise leave both running the
-  // previous version indefinitely, up to a protocol-incompatible one, no
-  // matter how much the user exercises the CLI in between.
-  //
-  // Here rather than in a `preAction` hook, which was the earlier placement
-  // and had a hole exactly where this cohort steps: commander resolves
-  // `--version` and `--help` during option handling and exits before any
-  // hook runs, and `traycer --version` is precisely what someone runs to
-  // confirm a winget upgrade landed. The real executable would report the
-  // new version while the slot stayed on the old one - and a command
-  // launched FROM that stale slot cannot repair it, because with no manifest
-  // the slot is its own authority. Running before `parseAsync` covers
-  // informational exits too. Windows bytes-only install and explicit slot
-  // writers must reach their own admission checks first.
-  //
-  // Affordable there because the refresh self-guards: an interpreter run
-  // (dev, tests) returns before touching the filesystem, and an unchanged
-  // install costs a small manifest read and two stats. Awaited rather than
-  // fired and forgotten - a copy racing process exit would be interrupted on
-  // every short command and never complete.
-  // Straight-line awaits inside ONE async function, not a floating promise
-  // chain: the sequencing IS the point (nothing may parse until the slot is
-  // settled), and a `void ...then()` spelling of the same order has already
-  // been misread once as parsing racing the refresh. Not top-level await,
-  // although the source is ESM - the npm distribution bundles this entry to
-  // CJS, where TLA cannot compile. So exactly one `void` remains, on the
-  // whole entry: the `catch` below is terminal for every expected failure,
-  // and `installProcessFailureHandlers` above is the backstop for anything
-  // that escapes it.
-  const supervisedStart = argvSelectsSupervisedHostStart(process.argv);
-  const runEntry = async (): Promise<void> => {
-    try {
-      const windowsBytesOnly =
-        process.platform === "win32" &&
-        selectsWindowsBytesOnlyInstall(program, process.argv);
-      if (windowsBytesOnly) {
-        try {
-          // Admission can register a participant on disk. A nonfresh slot
-          // must refuse before even that registration or any CLI log.
-          await assertFreshWindowsInstallSlot(config.environment);
-        } catch (error) {
-          const refusal =
-            error instanceof CliError &&
-            error.code === CLI_ERROR_CODES.INVALID_ARGUMENT
-              ? error
-              : windowsFreshInstallRequired("slot-evidence");
-          if (argvRequestsJson(program)) {
-            writeStdout(
-              `${JSON.stringify({
-                type: "result",
-                status: "error",
-                error: {
-                  code: refusal.code,
-                  message: refusal.message,
-                  details: refusal.details,
-                },
-                timestamp: new Date().toISOString(),
-              })}\n`,
-            );
-          } else {
-            writeStderr(`error: ${refusal.message} [code=${refusal.code}]\n`);
-          }
-          await finishAndExit(refusal.exitCode);
-          return;
-        }
-      }
-      installProcessFailureHandlers(entryLogger);
-      // Before the slot refresh and before Commander: the slot, the CLI log and
-      // every command write under the data root, and none of that may happen
-      // while a data migration holds its startup barrier. A refusal writes
-      // nothing - not even the CLI log.
-      const admission = await admitCliInvocation();
-      if (admission.kind === "refused") {
-        if (argvRequestsJson(program)) {
-          const event = {
-            type: "result",
-            status: "error",
-            error: {
-              code: CLI_ERROR_CODES.DATA_MIGRATION_BLOCKED,
-              message: admission.message,
-              details: null,
-            },
-            timestamp: new Date().toISOString(),
-          };
-          writeStdout(`${JSON.stringify(event)}\n`);
-        } else {
-          writeStderr(
-            `traycer: ${admission.message} [code=${CLI_ERROR_CODES.DATA_MIGRATION_BLOCKED}]\n`,
-          );
-        }
-        await finishAndExit(1);
-        return;
-      }
-      // A person at a terminal hears about a populated default data folder
-      // that is not a known migration backup (Desktop shows its own notice);
-      // a service or Desktop-spawned invocation does not repeat it.
-      if (process.stderr.isTTY === true) {
-        const warning = unexpectedDefaultDataRootWarning();
-        if (warning !== null) writeStderr(`traycer: warning: ${warning}\n`);
-      }
-      // After admission: at debug level this appends to the CLI log under the
-      // data root.
-      entryLogger.debug("CLI entrypoint parsing argv", {
-        environment: config.environment,
-        argvLength: process.argv.length,
-      });
-      const replacedRunningBinary =
-        process.platform === "win32" &&
-        (windowsBytesOnly || skipWindowsPreparseSlotRefresh(process.argv))
-          ? false
-          : await refreshCliSlotBeforeCommand(supervisedStart);
-      // The refresh repaired the slot for everything that launches from it
-      // NEXT, but this process is still executing the bytes it started with:
-      // a rename leaves the running image on its old inode. For a short
-      // command that is harmless - it finishes in a moment. For `host start`
-      // it is not, because that process is the long-lived service, and
-      // nothing would replace it until the next restart, which may be weeks.
-      //
-      // So exit and let the supervisor start us again, now from the repaired
-      // slot. Exiting cannot loop: the very next run finds the slot already
-      // mirroring its source and refreshes nothing, so `replacedRunningBinary`
-      // is false and this branch is not reached again. Deliberately not a
-      // re-exec - proxying a supervised process would put this CLI between
-      // the service manager and the host for the life of the service, and
-      // signal delivery for graceful shutdown is not worth re-implementing to
-      // save one restart.
-      // No `&& supervisedStart` here on purpose: `refreshCliSlotBeforeCommand`
-      // can only return true for a supervised start (its launched-from-slot
-      // answer is hard-wired false otherwise), and a second copy of that gate
-      // would be a second place for the rule to drift.
-      if (replacedRunningBinary) {
-        entryLogger.warn("CLI restarting into the refreshed well-known slot", {
-          environment: config.environment,
-          execPath: process.execPath,
-          exitCode: EXIT_RESTART_INTO_REFRESHED_SLOT,
-        });
-        // One line to stderr, because a human can be on this path too: a
-        // hand-typed `traycer host start` from the slot is indistinguishable
-        // from a supervised launch by argv, and without this the command
-        // exits 75 with an empty terminal - the only trace a log file the
-        // operator has no reason to open. A supervisor's log captures the
-        // line harmlessly.
-        writeStderr(
-          "traycer: the CLI was refreshed to a newer build; restarting host start from the updated binary. If you ran this by hand, run 'traycer host start' again.\n",
-        );
-        process.exit(EXIT_RESTART_INTO_REFRESHED_SLOT);
-      }
-      await program.parseAsync(process.argv);
-    } catch (err) {
-      if (err instanceof CommanderError) {
-        const jsonMode = argvRequestsJson(program);
-        // Help (`--help`) and version (`--version`) flow through exitOverride
-        // with exitCode 0. In human mode commander already streamed the text
-        // to stdout; in --json mode that text was buffered (see the `write`
-        // override) so we wrap it in a single `result/ok` envelope rather than
-        // leaking raw prose onto an NDJSON stream.
-        if (err.exitCode === 0) {
-          entryLogger.debug("Commander handled informational exit", {
-            json: jsonMode,
-            commanderCode: err.code,
-            exitCode: err.exitCode,
-          });
-          if (jsonMode) {
-            const event = {
-              type: "result",
-              status: "ok",
-              data: { output: commanderStdoutBuffer.trimEnd() },
-              timestamp: new Date().toISOString(),
-            };
-            writeStdout(`${JSON.stringify(event)}\n`);
-          }
-          // `--help` under `--json` wraps the whole help text in one line;
-          // long help easily clears the 64 KiB pipe buffer. See std-write.ts.
-          await finishAndExit(0);
-        } else {
-          // Parse failure. In --json mode emit the runner's NDJSON error
-          // envelope so downstream consumers see a coded `result/error`;
-          // in human mode commander already wrote the message to stderr
-          // (via the configureOutput passthrough above).
-          entryLogger.warn("Commander parse failed", {
-            json: jsonMode,
-            commanderCode: err.code,
-            exitCode: err.exitCode || 1,
-          });
-          if (jsonMode) {
-            const event = {
-              type: "result",
-              status: "error",
-              error: {
-                code: CLI_ERROR_CODES.INVALID_ARGUMENT,
-                // Commander prefixes its messages with "error: "; strip it so
-                // the envelope's `message` is clean (the `error` wrapper and
-                // `code` already convey severity).
-                message: err.message.replace(/^error:\s*/i, ""),
-                details: { commanderCode: err.code },
-              },
-              timestamp: new Date().toISOString(),
-            };
-            writeStdout(`${JSON.stringify(event)}\n`);
-          }
-          await finishAndExit(err.exitCode || 1);
-        }
-      } else {
-        const error = errorFromUnknown(err);
-        entryLogger.error(
-          "CLI entrypoint failed outside Commander",
-          { exitCode: 1 },
-          error,
-        );
-        Sentry.captureException(err);
-        if (argvRequestsJson(program)) {
-          const event = {
-            type: "result",
-            status: "error",
-            error: {
-              code: CLI_ERROR_CODES.UNEXPECTED,
-              message: "Unexpected CLI failure. See the CLI log for details.",
-              details: null,
-            },
-            timestamp: new Date().toISOString(),
-          };
-          writeStdout(`${JSON.stringify(event)}\n`);
-        } else {
-          writeStderr(
-            `error: unexpected CLI failure [code=${CLI_ERROR_CODES.UNEXPECTED}]\n`,
-          );
-        }
-        await finishAndExit(1);
-      }
-    }
-  };
-  void runEntry();
-}
-
-let fatalExitInProgress = false;
-
-function installProcessFailureHandlers(logger: ILogger): void {
-  process.on("unhandledRejection", (reason) => {
-    exitAfterUnhandledFailure(
-      logger,
-      "Unhandled CLI promise rejection",
-      reason,
-    );
+  const windowsBytesOnly =
+    process.platform === "win32" &&
+    selectsWindowsBytesOnlyInstall(program, process.argv);
+  void runCliEntry({
+    program,
+    refuseBeforeAdmission: windowsBytesOnly ? refuseStaleWindowsSlot : null,
+    skipSlotRefresh:
+      process.platform === "win32" &&
+      (windowsBytesOnly || skipWindowsPreparseSlotRefresh(process.argv)),
   });
-  process.on("uncaughtException", (err) => {
-    exitAfterUnhandledFailure(logger, "Uncaught CLI exception", err);
-  });
-}
-
-function exitAfterUnhandledFailure(
-  logger: ILogger,
-  message: string,
-  cause: unknown,
-): void {
-  if (fatalExitInProgress) {
-    return;
-  }
-  fatalExitInProgress = true;
-  // Tell the runner the PROCESS has failed. Draining leaves an interrupted
-  // command running, and a command that goes on to succeed must not emit a
-  // terminal `ok` for a process that is already doomed - Desktop now trusts
-  // that envelope over the exit code. See runner.ts and exit.ts.
-  markProcessFatal();
-  const error = errorFromUnknown(cause);
-  logger.error(message, { exitCode: 1 }, error);
-  Sentry.captureException(cause);
-  // The `[code=...]` token is the machine-readable half and stays exactly as
-  // it was. What follows it is for the human: a fixed sentence told a user
-  // nothing about WHAT failed, so a field report arrived as "it printed
-  // unexpected CLI failure" with no way to tell an out-of-disk from an
-  // assertion inside the HTTP client. One sanitized frame is what separates
-  // them. The full message and stack are in the CLI log, not here.
-  writeStderr(
-    `error: unexpected CLI failure [code=${CLI_ERROR_CODES.UNEXPECTED}] (${describeErrorOrigin(error)})\n`,
-  );
-  // Routed through the same terminator as every other exit - but only when no
-  // command is in flight to finish the process itself. While one is, the
-  // code is recorded at once and the watchdog is armed by the runner AFTER
-  // the command's work (an install-directory swap, a service restart) is
-  // done; a watchdog armed here fired one second after that swap on the
-  // real-host matrix. This is the one path where an abrupt teardown could be
-  // argued for - the process is already in an unknown state - but that is
-  // exactly the state the win32 abort fires in, and the watchdog still bounds
-  // how long a wedged handle can hold it once armed. See
-  // `finishAfterProcessFatal` in exit.ts.
-  void finishAfterProcessFatal();
 }

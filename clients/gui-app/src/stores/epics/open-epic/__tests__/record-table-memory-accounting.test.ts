@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import type { ChatRecordSummaryV17 } from "@traycer/protocol/host/epic/chat-records";
+import type {
+  ChatRecordSummaryStreamV112,
+  ChatRecordSummaryV17,
+  CompatibleChatRecordSummary,
+} from "@traycer/protocol/host/epic/chat-records";
 import type { ChatRecordDelta } from "@traycer-clients/shared/host-transport/chat-records-stream-client";
 import {
   createRecordTable,
@@ -7,11 +11,13 @@ import {
 } from "../runtime/record-table";
 import { createChatRecordTable } from "../runtime/chat-record-table";
 
+type StatedWatermark = Pick<ChatRecordSummaryStreamV112, "ownerEpoch">;
+
 const EPIC_ID = "epic-record-table-memory-accounting";
 
 function chatRecord(
-  overrides: Partial<ChatRecordSummaryV17>,
-): ChatRecordSummaryV17 {
+  overrides: Partial<ChatRecordSummaryV17 & StatedWatermark>,
+): ChatRecordSummaryV17 & StatedWatermark & { readonly publicId: null } {
   return {
     chatId: "chat-accounting",
     ownerUserId: "owner-accounting",
@@ -30,6 +36,8 @@ function chatRecord(
     docResident: false,
     evicted: false,
     pendingMove: false,
+    publicId: null,
+    ownerEpoch: 0,
     ...overrides,
   };
 }
@@ -87,6 +95,9 @@ describe("record table retained-row accounting", () => {
       kind: "remove",
       epicId: EPIC_ID,
       chatId: "chat-accounting",
+      ownerUserId: "owner-accounting",
+      originHostId: "host-accounting",
+      ownerEpoch: 0,
       reason: "deleted",
     };
     expect(table.applyDelta(removal)).not.toBeNull();
@@ -107,6 +118,8 @@ describe("record table retained-row accounting", () => {
     const plane: RecordTablePlane<Row, readonly Row[]> = {
       rowKey: (row) => row.id,
       retractionIdOf: (row) => row.id,
+      watermarkOf: () => 0,
+      nodeIdOf: (row) => row.id,
       isVisibleToUser: () => true,
       supersedesOnSnapshot: (candidate, held) =>
         candidate.revision > held.revision,
@@ -123,20 +136,31 @@ describe("record table retained-row accounting", () => {
       onBeforePublish: () => undefined,
       onRowServed: () => undefined,
       onUpsertAdmitted: () => undefined,
-      onRemoval: () => false,
     });
     const baseline = table.retainedRowSize();
 
-    const publication = table.applyRemoval("never-held", "deleted");
+    const publication = table.applyRemoval(
+      "never-held",
+      { reason: "deleted", watermark: 0 },
+      () => false,
+    );
     expect(publication).not.toBeNull();
-    expect(publication?.retractions).toEqual({ "never-held": "deleted" });
+    expect(publication?.retractions).toEqual(
+      new Map([["never-held", "deleted"]]),
+    );
     const retained = table.retainedRowSize();
     expect(retained.rawBytes).toBeGreaterThan(baseline.rawBytes);
     expect(retained.estimatedHeapBytes).toBeGreaterThan(
       baseline.estimatedHeapBytes,
     );
 
-    expect(table.applyRemoval("never-held", "deleted")).toBeNull();
+    expect(
+      table.applyRemoval(
+        "never-held",
+        { reason: "deleted", watermark: 0 },
+        () => false,
+      ),
+    ).toBeNull();
     expect(table.retainedRowSize()).toEqual(retained);
 
     table.forgetRetractions();
@@ -158,7 +182,7 @@ describe("a scoped refresh settled in one call", () => {
     const first = chatRecord({ chatId: "chat-1" });
     const second = chatRecord({ chatId: "chat-2" });
     const request = (
-      records: readonly ChatRecordSummaryV17[],
+      records: readonly CompatibleChatRecordSummary[],
       answerSequence: number,
     ) => ({
       records,
@@ -204,7 +228,7 @@ describe("a scoped refresh settled in one call", () => {
     const first = chatRecord({ chatId: "chat-1" });
     const second = chatRecord({ chatId: "chat-2" });
     const request = (
-      records: readonly ChatRecordSummaryV17[],
+      records: readonly CompatibleChatRecordSummary[],
       answerSequence: number,
       issuedAtSeq: number,
     ) => ({

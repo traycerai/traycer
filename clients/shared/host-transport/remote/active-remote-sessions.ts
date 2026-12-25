@@ -165,6 +165,12 @@ interface CacheEntry {
    */
   readonly identity: RemoteSessionIdentity;
   /**
+   * The suite `identity`'s keys admit, or null when nothing is checked against
+   * them. Kept because every readiness read compares it with the live session,
+   * and deriving it decodes both keys.
+   */
+  readonly admittedSuite: 1 | 2 | null;
+  /**
    * Whether the process-wide proactive sweep may touch this entry at all -
    * poke its socket on a wake, or force-drop it after a long background.
    *
@@ -389,15 +395,7 @@ export interface RemoteSessionAcquirePolicy {
 function suiteMatchesIdentity(entry: CacheEntry): boolean {
   if (entry.identity.openAuth !== "session-grant-or-sign-in") return true;
   const suite = entry.session.noiseSuite();
-  return (
-    suite !== null &&
-    suite ===
-      admittedHostKeySuite(
-        entry.identity.hostId,
-        entry.identity.hostPublicKey,
-        entry.identity.hostPqPublicKey,
-      )
-  );
+  return suite !== null && suite === entry.admittedSuite;
 }
 
 export class UnusableRemoteIdentityError extends Error {}
@@ -502,6 +500,14 @@ export function acquireRemoteSession<
       dialDemand,
       session,
       identity,
+      admittedSuite:
+        identity.openAuth === "session-grant-or-sign-in"
+          ? admittedHostKeySuite(
+              identity.hostId,
+              identity.hostPublicKey,
+              identity.hostPqPublicKey,
+            )
+          : null,
       proactiveWakeEligible: policy.proactiveWakeEligible,
       refCount: 0,
       borrowCount: 0,
@@ -1311,19 +1317,66 @@ export function liveRemoteSessionHostIds(userId: string): readonly string[] {
   return Array.from(hostIds);
 }
 
-export function hasReadyRemoteSession(hostId: string): boolean {
+/**
+ * Whether `userId` holds an active (neither superseded nor terminally closed)
+ * remote session to `hostId`, ready or still dialing/reconnecting.
+ */
+export function hasOpenRemoteSession(hostId: string, userId: string): boolean {
   for (const entry of entriesByKey.values()) {
     if (
       entry.identity.openAuth !== "local-host" &&
       entry.identity.hostId === hostId &&
+      entry.identity.userId === userId &&
       !entry.superseded &&
-      suiteMatchesIdentity(entry) &&
-      entry.session.isReady()
+      !entry.session.isClosed()
     ) {
       return true;
     }
   }
   return false;
+}
+
+function isReadyRemoteEntry(entry: CacheEntry): boolean {
+  return (
+    entry.identity.openAuth !== "local-host" &&
+    !entry.superseded &&
+    suiteMatchesIdentity(entry) &&
+    entry.session.isReady()
+  );
+}
+
+export function hasReadyRemoteSession(hostId: string): boolean {
+  for (const entry of entriesByKey.values()) {
+    if (entry.identity.hostId === hostId && isReadyRemoteEntry(entry)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+let lastReadyHostIds: ReadonlySet<string> = new Set();
+
+/**
+ * Every host {@link hasReadyRemoteSession} answers yes for, in one walk over
+ * the sessions: a reader of many hosts would otherwise walk them once per host.
+ *
+ * Read off the sessions each time, never kept from the last notification: a
+ * session can move before its change is announced. The same Set comes back
+ * while the answer holds, so a reader can skip its own work on a wake that
+ * changed no host.
+ */
+export function readyRemoteSessionHostIds(): ReadonlySet<string> {
+  const ready = new Set<string>();
+  for (const entry of entriesByKey.values()) {
+    if (isReadyRemoteEntry(entry)) ready.add(entry.identity.hostId);
+  }
+  if (
+    ready.size !== lastReadyHostIds.size ||
+    [...ready].some((hostId) => !lastReadyHostIds.has(hostId))
+  ) {
+    lastReadyHostIds = ready;
+  }
+  return lastReadyHostIds;
 }
 
 /**

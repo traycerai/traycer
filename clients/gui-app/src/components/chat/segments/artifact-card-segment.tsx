@@ -24,12 +24,8 @@ import {
   isMarkdownArtifactKind,
   EPIC_NODE_SENTENCE_NOUNS,
 } from "@/lib/artifacts/node-display";
-import {
-  useArtifactById,
-  useEpicDeletedArtifact,
-  useEpicFileArtifactViewer,
-  useOpenEpicId,
-} from "@/lib/epic-selectors";
+import { useOpenEpicId } from "@/lib/epic-selectors";
+import { useArtifactCardFacts } from "./use-artifact-card-facts";
 import type { ArtifactFileViewer } from "@/lib/files/artifact-file-viewer";
 import { artifactDiffRenderable } from "@traycer/protocol/host/agent/gui/artifact-diff-renderable";
 import { artifactOperationVerb } from "@/lib/chat/artifact-operation-verb";
@@ -65,11 +61,14 @@ type MarkdownArtifactCardSegmentProps = Omit<
  * real button, sibling to the open-artifact button, so the header has valid
  * interactive markup. Opens / closes the merged diff connected below the card.
  */
-function ArtifactDiffToggle(props: {
+export function ArtifactDiffToggle(props: {
   readonly open: boolean;
   readonly onToggle: () => void;
+  /** What the diff is of, for its name among several; `null` on a card. */
+  readonly subject: string | null;
 }) {
   const label = props.open ? "Hide diff" : "View diff";
+  const name = props.subject === null ? label : `${label}: ${props.subject}`;
   return (
     <TooltipWrapper
       label={label}
@@ -79,7 +78,7 @@ function ArtifactDiffToggle(props: {
     >
       <button
         type="button"
-        aria-label={label}
+        aria-label={name}
         aria-expanded={props.open}
         onClick={(event) => {
           event.stopPropagation();
@@ -88,6 +87,7 @@ function ArtifactDiffToggle(props: {
         className={cn(
           "flex size-5 shrink-0 cursor-pointer items-center justify-center rounded-md border transition-colors",
           "focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-none",
+          // muted-fill-ok: open, a border-border outlines the toggle and its glyph swings to text-foreground
           props.open
             ? "border-border bg-muted/60 text-foreground"
             : "border-transparent text-muted-foreground hover:bg-muted/50 hover:text-foreground",
@@ -249,10 +249,12 @@ const ARTIFACT_KIND_HOVER_CLASSES: Readonly<
  */
 function ArtifactOperationBadge(props: {
   readonly operation: ArtifactOperationAction;
+  /** Its tooltip and accessible name. */
+  readonly label: string;
 }) {
   const base =
     "flex size-5 shrink-0 items-center justify-center rounded-md border text-ui-base font-semibold leading-none shadow-sm";
-  const label = artifactOperationVerb(props.operation);
+  const { label } = props;
   if (props.operation === "create") {
     return (
       <TooltipWrapper
@@ -341,7 +343,10 @@ function ArtifactKindMeta(props: {
       ? (STATUS_LABELS[props.status] ?? null)
       : null;
   return (
-    <span className="truncate text-ui-xs text-muted-foreground">
+    <span
+      data-find-skip=""
+      className="truncate text-ui-xs text-muted-foreground"
+    >
       {statusLabel !== null ? `${kindLabel} · ${statusLabel}` : kindLabel}
     </span>
   );
@@ -384,6 +389,7 @@ function ArtifactSummaryControl(props: {
         onClick={props.onOpen}
         onAuxClick={onMiddleClick(props.onOpen)}
         aria-label={`Open ${props.openTitle}`}
+        data-find-include="true"
         className={className}
       >
         {content}
@@ -406,6 +412,7 @@ function ArtifactDiffControls(props: {
         <ArtifactDiffToggle
           open={props.diffOpen}
           onToggle={props.onToggleDiff}
+          subject={null}
         />
       ) : null}
       {props.diffOpen && props.change !== null ? (
@@ -414,6 +421,7 @@ function ArtifactDiffControls(props: {
           beforeHash={props.change.beforeHash}
           afterHash={props.change.afterHash}
           title={props.openTitle}
+          subject={null}
         />
       ) : null}
     </>
@@ -494,12 +502,11 @@ function canOpenArtifactCard(input: {
 
 /**
  * Lighter single-row card for one artifact create / update / delete (no group
- * header / count). Resolution is REACTIVE: the live title / ticket status comes
- * from `artifacts.byId[artifactId]` and the deletion tombstone from
- * `deletedArtifacts.byId[artifactId]`, both subscribed - so a just-minted or
- * cross-host-synced id that is absent at first render fills in (pending →
- * resolved) without a remount, and a later rename/status-change/delete reflects
- * live. The whole card opens the artifact in the epic's canvas (a tombstone has
+ * header / count). Resolution is REACTIVE: the live title / ticket status and
+ * the deletion tombstone come from `useArtifactCardFacts`, subscribed - so a
+ * just-minted or cross-host-synced id that is absent at first render fills in
+ * (pending → resolved) without a remount, and a later rename/status-change/
+ * delete reflects live. The whole card opens the artifact in the epic's canvas (a tombstone has
  * no body, so a deleted card is not openable).
  */
 export function ArtifactCardSegment(props: ArtifactCardSegmentProps) {
@@ -561,7 +568,7 @@ function ObjectArtifactCardLabel(
       <span className="min-w-0 flex-1 truncate">
         {props.title || EPIC_NODE_LABELS[props.artifactKind]}
       </span>
-      <span className="text-muted-foreground">
+      <span data-find-skip="" className="text-muted-foreground">
         {EPIC_NODE_SENTENCE_NOUNS[props.artifactKind]}
       </span>
     </span>
@@ -622,9 +629,10 @@ const NO_CARD_DRAG: ObjectCardDrag = {
 /**
  * The frame of a one-row card: an html page's or a canvas's, and a changed
  * skill's (`SkillChangeCard`). The icon, the title over its kind line, an
- * action beside the badge, and the badge. `onOpen` null: the title opens
- * nothing; a struck one says why in `struckLabel`. `drag` null: nothing is
- * dragged from the card (a changed skill's).
+ * action beside the badge, and the badge, named `label`. `onOpen` null: the
+ * title opens nothing. `drag` null: nothing is dragged from the card (a
+ * changed skill's). `badge` null: no badge (a change that has not taken
+ * effect).
  */
 export function ObjectCardFrame(props: {
   readonly tone: ObjectCardTone;
@@ -632,12 +640,14 @@ export function ObjectCardFrame(props: {
   readonly icon: ReactNode;
   readonly title: string;
   readonly struck: boolean;
-  readonly struckLabel: string | undefined;
   readonly kindLine: ReactNode;
   readonly onOpen: ((event: MouseEvent<HTMLButtonElement>) => void) | null;
   readonly drag: ObjectCardDrag | null;
   readonly action: ReactNode;
-  readonly operation: ArtifactOperationAction;
+  readonly badge: {
+    readonly operation: ArtifactOperationAction;
+    readonly label: string;
+  } | null;
 }): ReactNode {
   const { tone, onOpen } = props;
   const drag = props.drag ?? NO_CARD_DRAG;
@@ -653,22 +663,18 @@ export function ObjectCardFrame(props: {
         {props.icon}
       </span>
       <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-        <TooltipWrapper
-          label={props.struck ? props.struckLabel : undefined}
-          side="top"
-          sideOffset={undefined}
-          align={undefined}
+        <span
+          className={cn(
+            "min-w-0 flex-1 truncate text-ui-base font-semibold text-foreground/95",
+            props.struck && "text-muted-foreground line-through",
+          )}
         >
-          <span
-            className={cn(
-              "min-w-0 flex-1 truncate text-ui-base font-semibold text-foreground/95",
-              props.struck && "text-muted-foreground line-through",
-            )}
-          >
-            {props.title}
-          </span>
-        </TooltipWrapper>
-        <span className="truncate text-ui-xs text-muted-foreground">
+          {props.title}
+        </span>
+        <span
+          data-find-skip=""
+          className="truncate text-ui-xs text-muted-foreground"
+        >
           {props.kindLine}
         </span>
       </span>
@@ -705,13 +711,19 @@ export function ObjectCardFrame(props: {
             onClick={onOpen}
             onAuxClick={onMiddleClick(onOpen)}
             aria-label={`Open ${props.title}`}
+            data-find-include="true"
             className="flex min-w-0 flex-1 cursor-pointer items-center gap-2.5 text-left focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-none"
           >
             {content}
           </button>
         )}
         {props.action}
-        <ArtifactOperationBadge operation={props.operation} />
+        {props.badge === null ? null : (
+          <ArtifactOperationBadge
+            operation={props.badge.operation}
+            label={props.badge.label}
+          />
+        )}
       </ArtifactCardHeaderRow>
     </div>
   );
@@ -762,6 +774,7 @@ function FileArtifactCardShell(props: {
       onClick={onOpen}
       onAuxClick={onMiddleClick(onOpen)}
       aria-label={`Open ${openTitle}`}
+      data-find-include="true"
       className={cn(
         "w-full rounded-md border border-border/60 px-2.5 py-2 text-left text-ui-sm hover:bg-foreground/5 focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-none",
         isDragging ? "cursor-grabbing" : "cursor-pointer",
@@ -774,9 +787,9 @@ function FileArtifactCardShell(props: {
 }
 
 function ObjectArtifactCard(props: ObjectArtifactCardProps) {
-  const live = useArtifactById(props.artifactId);
-  const tombstone = useEpicDeletedArtifact(props.artifactId);
-  const fileViewer = useEpicFileArtifactViewer(props.artifactId);
+  const { live, shown, tombstone, fileViewer } = useArtifactCardFacts(
+    props.artifactId,
+  );
   const epicId = useOpenEpicId();
   const hostId = useTabHostId();
   const viewTabId = useEpicViewTabId();
@@ -784,7 +797,7 @@ function ObjectArtifactCard(props: ObjectArtifactCardProps) {
   const kind = props.artifactKind;
   const unavailable = tombstone !== null || props.operation === "delete";
   const canOpen = live !== null && !unavailable;
-  const title = live?.title ?? tombstone?.title ?? props.title;
+  const title = shown?.title ?? tombstone?.title ?? props.title;
   const openTitle =
     title !== null && title.length > 0 ? title : EPIC_NODE_LABELS[kind];
   const {
@@ -849,7 +862,6 @@ function ObjectArtifactCard(props: ObjectArtifactCardProps) {
       icon={<StaticEpicNodeIcon type={kind} className="size-3.5" />}
       title={openTitle}
       struck={unavailable}
-      struckLabel={undefined}
       kindLine={
         unavailable
           ? `${EPIC_NODE_LABELS[kind]} · Unavailable`
@@ -863,7 +875,10 @@ function ObjectArtifactCard(props: ObjectArtifactCardProps) {
         isDragging,
       }}
       action={null}
-      operation={props.operation}
+      badge={{
+        operation: props.operation,
+        label: artifactOperationVerb(props.operation),
+      }}
     />
   );
 }
@@ -876,7 +891,10 @@ function ArtifactCardInert(props: MarkdownArtifactCardSegmentProps) {
       data-testid="artifact-card-inert"
       className="flex w-full items-center gap-2 rounded-md border border-border/60 px-2.5 py-2 text-left text-ui-sm"
     >
-      <ArtifactOperationBadge operation={props.operation} />
+      <ArtifactOperationBadge
+        operation={props.operation}
+        label={artifactOperationVerb(props.operation)}
+      />
       <span className="min-w-0 flex-1 truncate">
         {title ?? EPIC_NODE_LABELS[props.artifactKind]}
       </span>
@@ -900,17 +918,17 @@ function artifactCardDiffStateKey(props: ArtifactCardSegmentProps): string {
 
 function ArtifactCardSegmentContent(props: MarkdownArtifactCardSegmentProps) {
   const { operation, artifactKind, artifactId } = props;
-  const live = useArtifactById(artifactId);
-  const tombstone = useEpicDeletedArtifact(artifactId);
+  const { live, shown, tombstone, absenceIsDeletion } =
+    useArtifactCardFacts(artifactId);
   const epicId = useOpenEpicId();
   const activeHostId = useTabHostId();
   const { openTile } = useEpicTileNavigation();
   const [diffOpen, setDiffOpen] = useState(false);
 
   // Prefer the tombstone for a delete (the live entry is already gone); else the
-  // live projection. Both null ⇒ pending/unavailable - render a graceful
+  // artifact as shown. Both null ⇒ pending/unavailable - render a graceful
   // placeholder; the subscription fills it in when the id syncs.
-  const resolved = tombstone ?? live;
+  const resolved = tombstone ?? shown;
   const displayKind = isMarkdownArtifactKind(resolved?.kind)
     ? resolved.kind
     : artifactKind;
@@ -918,11 +936,15 @@ function ArtifactCardSegmentContent(props: MarkdownArtifactCardSegmentProps) {
   const title = resolveArtifactTitle(projectionTitle, props.title);
   const hasLiveArtifact = live !== null;
   const hasTombstone = tombstone !== null;
-  const unavailableWithTitle = isUnavailableDeletedArtifact({
-    hasLiveArtifact,
-    hasTombstone,
-    title,
-  });
+  // Through the index lane only a deletion marker says it was deleted: a pin
+  // that waits, or one answered `unknownId`, keeps the card's own label.
+  const unavailableWithTitle =
+    absenceIsDeletion &&
+    isUnavailableDeletedArtifact({
+      hasLiveArtifact,
+      hasTombstone,
+      title,
+    });
   // A delete can race tombstone projection, and older history may point at an
   // artifact that no longer exists. If the artifact is already unavailable and
   // we still have a title, show the missing/deleted title treatment while
@@ -1022,7 +1044,10 @@ function ArtifactCardSegmentContent(props: MarkdownArtifactCardSegmentProps) {
         change={change}
         openTitle={openTitle}
       />
-      <ArtifactOperationBadge operation={operation} />
+      <ArtifactOperationBadge
+        operation={operation}
+        label={artifactOperationVerb(operation)}
+      />
     </>
   );
 
@@ -1057,7 +1082,7 @@ function ArtifactCardSegmentContent(props: MarkdownArtifactCardSegmentProps) {
         {header}
       </ArtifactCardHeaderRow>
       {diffOpen && change !== null ? (
-        <div className="px-2.5 py-2.5">
+        <div data-find-skip="" className="px-2.5 py-2.5">
           <SnapshotHashInlineDiff
             filePath="index.md"
             beforeHash={change.beforeHash}

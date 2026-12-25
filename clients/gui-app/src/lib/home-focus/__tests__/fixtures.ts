@@ -39,7 +39,6 @@ export function makeMergedNotificationRow(
     agentSurface: null,
     hostKind: null,
     appLocalKind: null,
-    globalEntry: null,
     severity: "info",
     outcome: null,
     resolvedAt: null,
@@ -92,7 +91,6 @@ export function makeEpicAgentActivity(
   return {
     working: new Set(working),
     turn: new Set(turn),
-    doing: new Map<string, string>(),
   };
 }
 

@@ -1,9 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
 import { QueryClient } from "@tanstack/react-query";
-import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
+import type { CloudChatSummaryV16 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import { cloudChatListQueryKey } from "@/lib/chats/cloud-chat-list-cache";
 import {
-  applyOwnCloudChatVisibility,
+  applyCloudChatSharingDefault,
   invalidateCloudChatViewerScope,
   reconcileCloudChatSummary,
 } from "@/lib/chats/cloud-chat-visibility-cache";
@@ -17,7 +17,7 @@ function summary(
   chatId: string,
   visibility: "private" | "task",
   ownerUserId: string,
-): CloudChatSummary {
+): CloudChatSummaryV16 {
   return {
     identity: { taskId: TASK, chatId, ownerUserId },
     ownerHostId: HOST_ID,
@@ -57,7 +57,8 @@ describe("reconcileCloudChatSummary", () => {
     reconcileCloudChatSummary(queryClient, {
       hostId: HOST_ID,
       viewerUserId: VIEWER,
-      chat: summary("chat-1", "task", VIEWER),
+      taskId: TASK,
+      chats: [summary("chat-1", "task", VIEWER)],
     });
 
     expect(queryClient.getQueryData(listKey())).toEqual({
@@ -65,6 +66,73 @@ describe("reconcileCloudChatSummary", () => {
         summary("chat-1", "task", VIEWER),
         summary("chat-2", "task", VIEWER),
       ],
+    });
+  });
+
+  it("folds every returned row in one cache write and keeps list-only keys", () => {
+    const queryClient = new QueryClient();
+    queryClient.setQueryData(listKey(), {
+      chats: [
+        {
+          ...summary("bot-1", "task", VIEWER),
+          chatKind: "bot",
+          ownVisibility: "task",
+        },
+        {
+          ...summary("thread-1", "task", VIEWER),
+          chatKind: "thread",
+          threadOf: "bot-1",
+          ownVisibility: "task",
+        },
+      ],
+    });
+    const setQueryData = vi.spyOn(queryClient, "setQueryData");
+
+    reconcileCloudChatSummary(queryClient, {
+      hostId: HOST_ID,
+      viewerUserId: VIEWER,
+      taskId: TASK,
+      chats: [
+        summary("thread-1", "private", VIEWER),
+        { ...summary("bot-1", "private", VIEWER), ownVisibility: "private" },
+      ],
+    });
+
+    expect(setQueryData).toHaveBeenCalledTimes(1);
+    expect(queryClient.getQueryData(listKey())).toEqual({
+      chats: [
+        {
+          ...summary("bot-1", "private", VIEWER),
+          chatKind: "bot",
+          ownVisibility: "private",
+        },
+        {
+          ...summary("thread-1", "private", VIEWER),
+          chatKind: "thread",
+          threadOf: "bot-1",
+          ownVisibility: "task",
+        },
+      ],
+    });
+  });
+
+  it("keeps the list's sharingDefault when it folds rows in", () => {
+    const queryClient = new QueryClient();
+    queryClient.setQueryData(listKey(), {
+      sharingDefault: "task",
+      chats: [summary("chat-1", "private", VIEWER)],
+    });
+
+    reconcileCloudChatSummary(queryClient, {
+      hostId: HOST_ID,
+      viewerUserId: VIEWER,
+      taskId: TASK,
+      chats: [summary("chat-1", "task", VIEWER)],
+    });
+
+    expect(queryClient.getQueryData(listKey())).toEqual({
+      sharingDefault: "task",
+      chats: [summary("chat-1", "task", VIEWER)],
     });
   });
 
@@ -82,7 +150,8 @@ describe("reconcileCloudChatSummary", () => {
     reconcileCloudChatSummary(queryClient, {
       hostId: HOST_ID,
       viewerUserId: VIEWER,
-      chat: summary("chat-1", "task", VIEWER),
+      taskId: TASK,
+      chats: [summary("chat-1", "task", VIEWER)],
     });
 
     expect(queryClient.getQueryData(otherKey)).toEqual({
@@ -91,7 +160,7 @@ describe("reconcileCloudChatSummary", () => {
   });
 });
 
-describe("applyOwnCloudChatVisibility", () => {
+describe("applyCloudChatSharingDefault", () => {
   it("rewrites only the viewer's own rows", () => {
     const queryClient = new QueryClient();
     const foreign = summary("chat-foreign", "task", "someone-else");
@@ -99,15 +168,126 @@ describe("applyOwnCloudChatVisibility", () => {
       chats: [summary("chat-1", "private", VIEWER), foreign],
     });
 
-    applyOwnCloudChatVisibility(queryClient, {
+    applyCloudChatSharingDefault(queryClient, {
       hostId: HOST_ID,
       viewerUserId: VIEWER,
       taskId: TASK,
       visibility: "task",
+      applyToExisting: true,
     });
 
     expect(queryClient.getQueryData(listKey())).toEqual({
       chats: [summary("chat-1", "task", VIEWER), foreign],
+    });
+  });
+
+  it("states the written default only where the cached list already has one", () => {
+    const queryClient = new QueryClient();
+    const own = summary("chat-1", "private", VIEWER);
+    const withDefault = { sharingDefault: "private", chats: [own] };
+    queryClient.setQueryData(listKey(), withDefault);
+
+    applyCloudChatSharingDefault(queryClient, {
+      hostId: HOST_ID,
+      viewerUserId: VIEWER,
+      taskId: TASK,
+      visibility: "task",
+      applyToExisting: false,
+    });
+    expect(queryClient.getQueryData(listKey())).toEqual({
+      sharingDefault: "task",
+      chats: [own],
+    });
+
+    queryClient.setQueryData(listKey(), { chats: [own] });
+    applyCloudChatSharingDefault(queryClient, {
+      hostId: HOST_ID,
+      viewerUserId: VIEWER,
+      taskId: TASK,
+      visibility: "task",
+      applyToExisting: false,
+    });
+    expect(queryClient.getQueryData(listKey())).toEqual({ chats: [own] });
+  });
+
+  it("patches own rows only when applyToExisting, and keeps the default's list", () => {
+    const queryClient = new QueryClient();
+    const own = summary("chat-1", "private", VIEWER);
+    queryClient.setQueryData(listKey(), {
+      sharingDefault: "private",
+      chats: [own],
+    });
+
+    applyCloudChatSharingDefault(queryClient, {
+      hostId: HOST_ID,
+      viewerUserId: VIEWER,
+      taskId: TASK,
+      visibility: "task",
+      applyToExisting: true,
+    });
+
+    expect(queryClient.getQueryData(listKey())).toEqual({
+      sharingDefault: "task",
+      chats: [{ ...own, visibility: "task" }],
+    });
+  });
+
+  it("moves ownVisibility with the master toggle: Share all clears every row, Make all private only the bots'", () => {
+    const queryClient = new QueryClient();
+    const rows: CloudChatSummaryV16[] = [
+      {
+        ...summary("bot-1", "task", VIEWER),
+        chatKind: "bot",
+        ownVisibility: "task",
+      },
+      {
+        ...summary("thread-1", "task", VIEWER),
+        chatKind: "thread",
+        threadOf: "bot-1",
+        ownVisibility: "task",
+      },
+      {
+        ...summary("thread-2", "private", VIEWER),
+        chatKind: "thread",
+        threadOf: "bot-1",
+        ownVisibility: "private",
+      },
+      summary("legacy", "task", VIEWER),
+    ];
+    queryClient.setQueryData(listKey(), { chats: rows });
+
+    applyCloudChatSharingDefault(queryClient, {
+      hostId: HOST_ID,
+      viewerUserId: VIEWER,
+      taskId: TASK,
+      visibility: "private",
+      applyToExisting: true,
+    });
+
+    expect(queryClient.getQueryData(listKey())).toEqual({
+      chats: [
+        { ...rows[0], visibility: "private", ownVisibility: "private" },
+        { ...rows[1], visibility: "private", ownVisibility: "task" },
+        { ...rows[2], visibility: "private", ownVisibility: "private" },
+        { ...rows[3], visibility: "private" },
+      ],
+    });
+
+    applyCloudChatSharingDefault(queryClient, {
+      hostId: HOST_ID,
+      viewerUserId: VIEWER,
+      taskId: TASK,
+      visibility: "task",
+      applyToExisting: true,
+    });
+
+    expect(queryClient.getQueryData(listKey())).toEqual({
+      chats: [
+        { ...rows[0], visibility: "task", ownVisibility: "task" },
+        { ...rows[1], visibility: "task", ownVisibility: "task" },
+        { ...rows[2], visibility: "task", ownVisibility: "task" },
+        { ...rows[3], visibility: "task" },
+      ],
     });
   });
 });

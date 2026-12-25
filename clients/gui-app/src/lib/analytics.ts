@@ -84,6 +84,10 @@ export type AnalyticsBlocker =
    * (a rebind the person performs, versus a re-upload the client performs).
    */
   | "refused:missing-attachment-bytes"
+  | "refused:mismatch"
+  | "refused:task-refused"
+  | "abandoned:epoch-replaced"
+  | "abandoned:create-failed"
   | "unknown";
 
 export type AnalyticsCommand =
@@ -117,6 +121,7 @@ export type AnalyticsSettingsSection =
   | "dev-canvas-proof"
   | "devices"
   | "diagnostics"
+  | "environments"
   | "fallback"
   | "general"
   | "getting-started"
@@ -135,6 +140,7 @@ export type AnalyticsSettingsSection =
   | "notifications"
   | "opening-behavior"
   | "permissions"
+  | "message-review"
   | "providers"
   | "sandboxes"
   | "secrets"
@@ -157,7 +163,10 @@ export type AnalyticsArtifactKind =
  * (menu, palette, shortcut), while this names the surface whose region was
  * captured - an export is always a direct button press, so the gesture axis
  * carries no signal here. */
-export type AnalyticsUsageImageExportSource = "epic_dialog" | "settings";
+export type AnalyticsUsageImageExportSource =
+  | "epic_dialog"
+  | "settings"
+  | "task_dashboard";
 
 /** The images the "share on X" dialog offers. */
 export type AnalyticsShareImage = "setup" | "screen" | "usage" | "team";
@@ -270,6 +279,10 @@ export type AnalyticsNotificationHostState = "exact" | "unknown";
 
 export type AnalyticsNotificationFilter =
   | "unread_only"
+  | "needs_action"
+  | "failure"
+  | "done"
+  | "info"
   | AnalyticsNotificationCategory;
 
 export type AnalyticsNotificationSection = "attention" | "recent";
@@ -401,6 +414,7 @@ export type AnalyticsSetting =
   | "codeFontFamily"
   | "codeFontSize"
   | "contextIndicatorStyle"
+  | "defaultChatView"
   | "defaultEditor"
   | "defaultPermission"
   | "defaultReasoning"
@@ -423,6 +437,7 @@ export type AnalyticsSetting =
   | "startPageWallpaperCurated"
   | "startPageWallpaperTint"
   | "steerOnModEnterEnabled"
+  | "askBeforeEndingTurn"
   | "storageArchivedChats"
   | "storageChats"
   | "storageFileEditSnapshots"
@@ -1007,7 +1022,12 @@ export interface AnalyticsEventProperties {
     readonly image: AnalyticsShareImage | "none";
     readonly char_count: number;
   };
-  readonly [AnalyticsEvent.CommentCreated]: { readonly has_mention: boolean };
+  readonly [AnalyticsEvent.CommentCreated]: {
+    readonly has_mention: boolean;
+    /** Both `null` for a comment that shows only once it is saved. */
+    readonly press_to_pin_ms: number | null;
+    readonly press_to_saved_ms: number | null;
+  };
   readonly [AnalyticsEvent.CommentReplied]: { readonly has_mention: boolean };
   readonly [AnalyticsEvent.CommentEdited]: null;
   readonly [AnalyticsEvent.CommentResolved]: null;
@@ -1414,6 +1434,7 @@ const ANALYTICS_HARNESSES = new Set<string>([
 const ANALYTICS_LAYOUT_REGIONS = new Set<string>(
   Object.keys({
     homeTab: true,
+    tracyTab: true,
     usageLimits: true,
     resourceMonitor: true,
     minimap: true,
@@ -1426,6 +1447,7 @@ const ANALYTICS_LAYOUT_REGIONS = new Set<string>(
     background: true,
     sandboxes: true,
     todo: true,
+    goal: true,
     attachImage: true,
     access: true,
     model: true,
@@ -1490,6 +1512,7 @@ const ANALYTICS_SETTINGS_SECTIONS = new Set<string>(
     "dev-canvas-proof": true,
     devices: true,
     diagnostics: true,
+    environments: true,
     fallback: true,
     general: true,
     "getting-started": true,
@@ -1506,6 +1529,7 @@ const ANALYTICS_SETTINGS_SECTIONS = new Set<string>(
     notifications: true,
     "opening-behavior": true,
     permissions: true,
+    "message-review": true,
     providers: true,
     sandboxes: true,
     members: true,
@@ -1545,6 +1569,7 @@ const ANALYTICS_SETTINGS = new Set<string>(
     codeFontFamily: true,
     codeFontSize: true,
     contextIndicatorStyle: true,
+    defaultChatView: true,
     defaultEditor: true,
     defaultPermission: true,
     defaultReasoning: true,
@@ -1564,6 +1589,7 @@ const ANALYTICS_SETTINGS = new Set<string>(
     startPageWallpaperCurated: true,
     startPageWallpaperTint: true,
     steerOnModEnterEnabled: true,
+    askBeforeEndingTurn: true,
     storageArchivedChats: true,
     storageChats: true,
     storageFileEditSnapshots: true,
@@ -1664,6 +1690,10 @@ const ANALYTICS_NOTIFICATION_HOST_STATES = new Set<string>([
 
 const ANALYTICS_NOTIFICATION_FILTERS = new Set<string>([
   "unread_only",
+  "needs_action",
+  "failure",
+  "done",
+  "info",
   "task",
   "collaboration",
   "system",
@@ -1946,9 +1976,10 @@ const EVENT_PROPERTY_KEYS = new Map<AnalyticsEvent, ReadonlyArray<string>>([
     ["line_id", "edited", "image", "char_count"],
   ),
   ...eventKeyEntries(
-    [AnalyticsEvent.CommentCreated, AnalyticsEvent.CommentReplied],
-    ["has_mention"],
+    [AnalyticsEvent.CommentCreated],
+    ["has_mention", "press_to_pin_ms", "press_to_saved_ms"],
   ),
+  ...eventKeyEntries([AnalyticsEvent.CommentReplied], ["has_mention"]),
   ...eventKeyEntries(
     [AnalyticsEvent.ShareInviteSent, AnalyticsEvent.ShareRoleChanged],
     ["target", "role"],
@@ -2045,7 +2076,6 @@ const EVENT_PROPERTY_KEYS = new Map<AnalyticsEvent, ReadonlyArray<string>>([
       "layout_resource_side",
       "layout_tab_strip_placement",
       "layout_sidebar_side",
-      "layout_side_strip_view",
       "layout_dock_reordered",
       "layout_toolbar_left_reordered",
       "layout_toolbar_right_reordered",
@@ -2196,7 +2226,6 @@ const EXACT_PROPERTY_VALUES: {
   layout_resource_side: new Set(["left", "right"]),
   layout_tab_strip_placement: new Set(["top", "left", "right"]),
   layout_sidebar_side: new Set(["left", "right"]),
-  layout_side_strip_view: new Set(["layered", "activity"]),
   permission: new Set(["denied", "granted", "unavailable"]),
   pressure_tier: ANALYTICS_RESOURCE_PRESSURE_TIERS,
   provider: ANALYTICS_PROVIDERS,
@@ -2397,7 +2426,7 @@ const EVENT_EXACT_PROPERTY_VALUES = new Map<string, ReadonlySet<string>>([
   ...eventValueEntries(
     [AnalyticsEvent.UsageImageExported],
     "source",
-    new Set(["epic_dialog", "settings"]),
+    new Set(["epic_dialog", "settings", "task_dashboard"]),
   ),
   ...eventValueEntries(
     [AnalyticsEvent.SharePromptShown],
@@ -2610,6 +2639,8 @@ const MEASURE_PROPERTY_KEYS = new Set<string>([
   "heap_slope_mb_per_h",
   "js_heap_limit_mb",
   "js_heap_mb",
+  "press_to_pin_ms",
+  "press_to_saved_ms",
 ]);
 
 function analyticsPropertyHasValidator(

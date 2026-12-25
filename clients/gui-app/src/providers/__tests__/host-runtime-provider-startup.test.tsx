@@ -100,11 +100,7 @@ function renderProvider(runnerHost: MockRunnerHost): void {
           registry={hostRpcRegistry}
           fallback={
             <div data-testid="startup-fallback">
-              <HostRuntimeBootFallback
-                onConfigureShell={() => undefined}
-                onOpenSettings={() => undefined}
-                onMenuOpenSettings={() => undefined}
-              />
+              <HostRuntimeBootFallback onMenuOpenSettings={() => undefined} />
             </div>
           }
           // THE POINT OF THIS SUITE. `null` is what every production shell
@@ -154,12 +150,10 @@ describe("HostRuntimeProvider startup (real messenger path)", () => {
     // children mounted synchronously, the suite above stops proving anything.
     expect(screen.queryByTestId("startup-fallback")).not.toBeNull();
     expect(screen.queryByTestId("startup-complete")).toBeNull();
-    // Desktop renders the real boot card here, unchanged: this window IS a
-    // host starting on a machine that has one, so the heading and the
-    // `Open settings` escape hatch both mean what they say. The installed
-    // mobile app takes the other branch in `HostRuntimeBootFallback`, where the
-    // same window is only a keychain read.
-    expect(screen.queryByTestId("host-boot-open-settings")).not.toBeNull();
+    // Desktop draws the launch mark. The installed mobile app takes the other
+    // branch in `HostRuntimeBootFallback`, where the same window is only a
+    // keychain read.
+    expect(screen.queryByTestId("host-runtime-boot-surface")).not.toBeNull();
   });
 
   it("tells the runtime messenger about the host list from the directory's changes, so a thawed sandbox's verdict can end", async () => {

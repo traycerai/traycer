@@ -1,7 +1,6 @@
 /**
  * Pins that open-request side effects (the dock's requests chip, the
- * screen-reader announcer, the child-session holders, and the fullscreen hold)
- * run only where `OpenRequestsReader` is mounted (the normal composer path, a
+ * screen-reader announcer and the child-session holders) run only where `OpenRequestsReader` is mounted (the normal composer path, a
  * pending interview, and a bot's question card while `messageInput` is true),
  * stay off everywhere else, and that `ChatLowerInteractionSurfacesBody` does
  * not re-render on unrelated notification or session updates.
@@ -9,6 +8,7 @@
 import {
   act,
   cleanup,
+  fireEvent,
   render as testingRender,
   screen,
 } from "@testing-library/react";
@@ -93,6 +93,8 @@ vi.mock("@/stores/tabs/use-system-tab-modal", () => ({
   useSystemTabModalActions: () => ({ openSettings: () => undefined }),
 }));
 
+import { ArtifactExpandButton } from "@/components/artifacts/artifact-expand-button";
+import { ArtifactExpansion } from "@/components/artifacts/artifact-expansion";
 import { ChatAttachmentScopeContext } from "@/components/chat/chat-attachment-scope-context";
 import {
   EPIC,
@@ -126,7 +128,7 @@ import { WORKSPACE_COMPOSER_READY } from "@/lib/composer/workspace-composer-avai
 import { disposeAllChatSessions } from "@/lib/registries/chat-session-registry";
 import {
   claimFullscreen,
-  isFullscreenBlocked,
+  isAppFullscreenBlocked,
   releaseFullscreen,
   type FullscreenClaim,
 } from "@/lib/sandbox/overlay-owner";
@@ -176,6 +178,8 @@ const OWNER_ACCESS_PROPS: ChatLowerAccessState = {
   canAct: true,
   readOnlyNotice: null,
   messageInput: true,
+  accessPending: false,
+  onRetryAccess: undefined,
 };
 
 const OWN_QUESTION = inputRequest(
@@ -286,6 +290,7 @@ function surfaceProps(
     },
     composer: {
       sessionSettingsSeed: null,
+      supplyFiles: () => null,
       fallbackSettingsSeed: null,
       nodeId: PARENT,
       isActive: true,
@@ -302,6 +307,7 @@ function surfaceProps(
       onContinueOnTeamHosts: () => undefined,
     },
     todo: null,
+    codexGoal: null,
     restoreContext: RESTORE_CONTEXT,
     providerFallback: NO_PROVIDER_FALLBACK,
     backgroundItems: undefined,
@@ -372,14 +378,14 @@ function makeFullscreenClaim(): FullscreenClaim {
   return {
     exit: () => undefined,
     pinnedRowKey: null,
-    surface: null,
+    kind: "app",
   };
 }
 
 function assertFullscreenNotBlocked(): void {
   const claim = makeFullscreenClaim();
   try {
-    expect(isFullscreenBlocked()).toBe(false);
+    expect(isAppFullscreenBlocked()).toBe(false);
     expect(claimFullscreen(claim)).toBe(true);
   } finally {
     releaseFullscreen(claim);
@@ -402,7 +408,7 @@ afterEach(() => {
 });
 
 describe("ChatLowerInteractionSurfaces open-request side effects with the requests chip", () => {
-  it("control: on the normal composer path, shows the requests chip, announces 1 needs you, blocks fullscreen, and holds the asking child session", () => {
+  it("control: on the normal composer path, shows the requests chip, announces 1 needs you, holds the asking child session, and leaves fullscreen free", () => {
     seedRows([asking("child", EPIC)]);
     holdSession(PARENT, "host-a", [OWN_QUESTION]);
     holdSession("child", "host-b", []);
@@ -412,13 +418,12 @@ describe("ChatLowerInteractionSurfaces open-request side effects with the reques
     expect(screen.getByTestId("chat-dock-requests-chip")).toBeDefined();
     expect(statusTexts()).toContain("1 needs you");
     expect(mocks.acquired).toContainEqual(["child", "host-b", true]);
-
-    const claim = makeFullscreenClaim();
-    expect(isFullscreenBlocked()).toBe(true);
-    expect(claimFullscreen(claim)).toBe(false);
+    // The agent goes on working while these are open, so an artifact or app
+    // may still expand over them.
+    assertFullscreenNotBlocked();
   });
 
-  it("viewer: draws no chip, announces nothing, holds no child session, and does not block fullscreen", () => {
+  it("viewer: draws no chip, announces nothing, and holds no child session", () => {
     seedOwnAndChildRequests();
 
     renderSurfaces(
@@ -433,10 +438,9 @@ describe("ChatLowerInteractionSurfaces open-request side effects with the reques
     expect(screen.queryByTestId("chat-dock-requests-chip")).toBeNull();
     expect(statusTexts().some((text) => /needs? you/i.test(text))).toBe(false);
     expect(mocks.acquired).toEqual([]);
-    assertFullscreenNotBlocked();
   });
 
-  it("state line: draws no chip, announces nothing, holds no child session, and does not block fullscreen", () => {
+  it("state line: draws no chip, announces nothing, and holds no child session", () => {
     seedOwnAndChildRequests();
 
     renderSurfaces(<ChatLowerInteractionSurfaces {...surfaceProps({})} />, {
@@ -446,10 +450,9 @@ describe("ChatLowerInteractionSurfaces open-request side effects with the reques
     expect(screen.queryByTestId("chat-dock-requests-chip")).toBeNull();
     expect(statusTexts().some((text) => /needs? you/i.test(text))).toBe(false);
     expect(mocks.acquired).toEqual([]);
-    assertFullscreenNotBlocked();
   });
 
-  it("footer blocks composer: draws no chip, announces nothing, holds no child session, and does not block fullscreen", () => {
+  it("footer blocks composer: draws no chip, announces nothing, and holds no child session", () => {
     seedOwnAndChildRequests();
     mountTestSelectionAuthority({ hosts: [] }).openPool();
 
@@ -460,10 +463,9 @@ describe("ChatLowerInteractionSurfaces open-request side effects with the reques
     expect(screen.queryByTestId("chat-dock-requests-chip")).toBeNull();
     expect(statusTexts().some((text) => /needs? you/i.test(text))).toBe(false);
     expect(mocks.acquired).toEqual([]);
-    assertFullscreenNotBlocked();
   });
 
-  it("pool actions replace composer: draws no chip, announces nothing, holds no child session, and does not block fullscreen", () => {
+  it("pool actions replace composer: draws no chip, announces nothing, and holds no child session", () => {
     seedOwnAndChildRequests();
     mountTestSelectionAuthority({ hosts: [] }).openPool();
 
@@ -473,7 +475,6 @@ describe("ChatLowerInteractionSurfaces open-request side effects with the reques
     expect(screen.queryByTestId("chat-dock-requests-chip")).toBeNull();
     expect(statusTexts().some((text) => /needs? you/i.test(text))).toBe(false);
     expect(mocks.acquired).toEqual([]);
-    assertFullscreenNotBlocked();
   });
 
   it("pending interview: keeps the requests chip, announces 1 needs you, and holds the asking child session", () => {
@@ -493,6 +494,45 @@ describe("ChatLowerInteractionSurfaces open-request side effects with the reques
     expect(screen.getByTestId("chat-dock-requests-chip")).toBeDefined();
     expect(statusTexts()).toContain("1 needs you");
     expect(mocks.acquired).toContainEqual(["child", "host-b", true]);
+  });
+
+  it("keeps a draft answer while the reader expands and closes an artifact", () => {
+    holdSession(PARENT, "host-a", []);
+    const pending = {
+      ...ANSWERABLE_CARD,
+      questions: [{ ...INTERVIEW_QUESTION, options: [] }],
+    };
+
+    renderSurfaces(
+      <>
+        <ChatLowerInteractionSurfaces
+          {...surfaceProps({ interview: interviewState({ pending }) })}
+        />
+        <ArtifactExpansion title="Doc" commentsInline>
+          <ArtifactExpandButton />
+        </ArtifactExpansion>
+      </>,
+      {},
+    );
+    fireEvent.change(
+      screen.getByRole("textbox", { name: "Interview answer" }),
+      {
+        target: { value: "Keep both changes" },
+      },
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Expand" }));
+    expect(screen.getByRole("dialog", { name: "Doc" })).toBeDefined();
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    expect(screen.getByRole("button", { name: "Expand" })).toBeDefined();
+    expect(screen.getByDisplayValue("Keep both changes")).toBeDefined();
+
+    const app = makeFullscreenClaim();
+    try {
+      expect(claimFullscreen(app)).toBe(false);
+    } finally {
+      releaseFullscreen(app);
+    }
   });
 
   it("bot question card: keeps the requests chip, announces 1 needs you, and holds the asking child session", () => {

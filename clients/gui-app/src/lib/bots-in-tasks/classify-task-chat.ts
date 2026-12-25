@@ -1,8 +1,7 @@
-import type { ChatKind } from "@traycer/protocol/host/epic/chat-records";
 import type {
-  ArtifactsSlice,
-  DeletedArtifactsSlice,
-} from "@/stores/epics/open-epic/types";
+  ChatKind,
+  ChatParentKind,
+} from "@traycer/protocol/host/epic/chat-records";
 
 /**
  * Which pane, if any, a task chat belongs in.
@@ -10,18 +9,21 @@ import type {
  * `bot`, `thread` and `agent` are the chat's stated kind, or for a chat with
  * none, what its position makes it: a top-level chat, one carrying
  * `threadOf`, a child of a chat in this task. `artifact-chat` is a chat with
- * no stated kind parented at one of this task's artifacts.
+ * no stated kind whose parent the serving computer states is an artifact of
+ * the task, live or deleted.
  */
 export type TaskChatRole = "bot" | "thread" | "agent" | "artifact-chat";
 
 /**
  * One chat row, reduced to the fields classification reads. `threadOf` and
- * `chatKind` are `null` when the record plane has not stated them.
- * `pendingMove` is a terminal agent the host is still converting into a chat.
+ * `chatKind` are `null` when the record plane has not stated them;
+ * `parentKind` is `unconfirmed` when it has not. `pendingMove` is a terminal
+ * agent the host is still converting into a chat.
  */
 export interface ClassifiableTaskChat {
   readonly id: string;
   readonly parentId: string | null;
+  readonly parentKind: ChatParentKind;
   readonly threadOf: string | null;
   readonly chatKind: ChatKind | null;
   readonly createdAt: number;
@@ -42,43 +44,33 @@ export interface TaskChatSource {
   readonly archivedAt: number | null;
   readonly threadOf?: string | null;
   readonly chatKind?: ChatKind | null;
+  readonly parentKind?: ChatParentKind | null;
   readonly pendingMove?: boolean;
 }
 
 /**
- * Ids of every chat and artifact in the task, archived and deleted
- * included. `artifactIds` is `null` where the task's artifacts are
- * not known (a task that is not open, read from its chat records alone).
+ * Ids of every chat in the task, archived and deleted included.
  * `uncheckedChatIds` are the chats the task's chat update on their own
  * computer could not check (`uncheckedTaskChatIds`): empty where that
  * computer's answer is not known.
  */
 export interface TaskChatCensus {
   readonly chatIds: ReadonlySet<string>;
-  readonly artifactIds: ReadonlySet<string> | null;
   readonly uncheckedChatIds: ReadonlySet<string>;
+  /** Admitted ordinary team rows with a completed status answer. */
+  readonly ordinaryTeamChatIds?: ReadonlySet<string>;
 }
 
 export interface TaskChatCensusIds {
   readonly chatIds: ReadonlyArray<string>;
-  readonly artifactIds: ReadonlyArray<string> | null;
   readonly uncheckedChatIds: ReadonlyArray<string>;
 }
 
 export function censusOf(ids: TaskChatCensusIds): TaskChatCensus {
   return {
     chatIds: new Set(ids.chatIds),
-    artifactIds: ids.artifactIds === null ? null : new Set(ids.artifactIds),
     uncheckedChatIds: new Set(ids.uncheckedChatIds),
   };
-}
-
-/** The open task's artifact ids, deleted ones included. */
-export function taskArtifactIds(state: {
-  readonly artifacts: ArtifactsSlice;
-  readonly deletedArtifacts: DeletedArtifactsSlice;
-}): ReadonlyArray<string> {
-  return [...state.artifacts.allIds, ...state.deletedArtifacts.allIds];
 }
 
 function statedString(value: string | null | undefined): string | null {
@@ -90,6 +82,7 @@ export function classifiableChat(source: TaskChatSource): ClassifiableTaskChat {
   return {
     id: source.id,
     parentId: statedString(source.parentId),
+    parentKind: source.parentKind ?? "unconfirmed",
     threadOf: statedString(source.threadOf),
     chatKind: source.chatKind ?? null,
     createdAt: source.createdAt,
@@ -100,11 +93,12 @@ export function classifiableChat(source: TaskChatSource): ClassifiableTaskChat {
 }
 
 /**
- * A role, and whether a bot's rests on a parent the census does not hold: a
- * parent that may be a chat of this task that has not arrived yet, and would
- * make the chat a child once it does. A chat its own computer could not check
- * waits for no parent: that computer has read the task and found none, and the
- * chat is listed read-only by its powers rather than hidden.
+ * A role, and whether a bot's rests on a parent that is not settled: one the
+ * serving computer has not confirmed yet, or one that may be a chat of this
+ * task that has not arrived, and would make the chat a child once it does. A
+ * chat its own computer could not check waits for no confirmed parent: that
+ * computer has read the task and found none, and the chat is listed read-only
+ * by its powers rather than hidden.
  */
 interface TaskChatReading {
   readonly role: TaskChatRole;
@@ -120,13 +114,12 @@ function settled(role: TaskChatRole): TaskChatReading {
  * one for a chat: the kind the chat's creating host stated decides alone.
  *
  * A chat with no stated kind reads by its position: a stated `threadOf` makes
- * it a thread, a parent among this task's artifacts an artifact chat, no
- * parent a bot, a chat of this task as parent a child, and any other parent
- * leaves it a bot that is not settled, since the parent may be a chat of this
- * task that has not arrived.
- *
- * With the artifacts unknown, such a chat under a parent this task holds no
- * chat under reads as an artifact's: people open chats on artifacts.
+ * it a thread, no parent a bot, and otherwise the parent's kind as the serving
+ * computer states it. An artifact of the task, live or deleted, makes it an
+ * artifact chat. A chat of this task as parent makes it a child. Any other
+ * confirmed parent leaves it a bot that is not settled, since the parent may
+ * be a chat of this task that has not arrived. A kind not confirmed yet is
+ * not guessed: the bot it reads as is not settled.
  */
 function readTaskChat(
   record: ClassifiableTaskChat,
@@ -136,29 +129,37 @@ function readTaskChat(
   if (record.threadOf !== null) return settled("thread");
   const parentId = record.parentId;
   if (parentId === null) return settled("bot");
-  const parentInTask = census.chatIds.has(parentId);
-  if (isArtifactParent(parentId, parentInTask, census)) {
-    return settled("artifact-chat");
+  switch (record.parentKind) {
+    case "artifact":
+    case "deleted-artifact":
+      return settled("artifact-chat");
+    case "unconfirmed":
+      return { role: "bot", parentUnresolved: true };
+    case "chat":
+    case "none":
+      if (census.chatIds.has(parentId)) return settled("agent");
+      return {
+        role: "bot",
+        parentUnresolved:
+          !census.uncheckedChatIds.has(record.id) &&
+          !census.ordinaryTeamChatIds?.has(record.id),
+      };
   }
-  if (parentInTask) return settled("agent");
-  return {
-    role: "bot",
-    parentUnresolved: !census.uncheckedChatIds.has(record.id),
-  };
 }
 
 /**
- * Whether the parent is one of this task's artifacts: by the artifacts where
- * they are known, whatever else holds the same id; else a parent this task
- * holds no chat under.
+ * Whether a row's role waits on its parent's kind: no stated kind or thread,
+ * a parent, and a kind the serving computer has not confirmed. Such a row
+ * reads as a bot that is not settled ({@link readTaskChat}); a surface that
+ * lists every chat shows it as a plain chat, never as a bot.
  */
-function isArtifactParent(
-  parentId: string,
-  parentInTask: boolean,
-  census: TaskChatCensus,
-): boolean {
-  if (census.artifactIds !== null) return census.artifactIds.has(parentId);
-  return !parentInTask;
+export function awaitsParentKind(record: ClassifiableTaskChat): boolean {
+  return (
+    record.chatKind === null &&
+    record.threadOf === null &&
+    record.parentId !== null &&
+    record.parentKind === "unconfirmed"
+  );
 }
 
 /** Classify one row against the task's own ids ({@link readTaskChat}). */

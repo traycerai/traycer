@@ -1,4 +1,10 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+} from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import userEvent from "@testing-library/user-event";
 import {
@@ -14,8 +20,15 @@ import {
   handleHostIds,
 } from "@/lib/registries/epic-session-registry";
 import { openTaskChat } from "@/components/task-bots/task-panel/task-panel-open";
+import { dragWithMouse } from "@/components/epic-canvas/dnd/__tests__/drag-gesture-test-support";
+import { DragSurface } from "@/components/epic-canvas/dnd/__tests__/drag-surface-test-support";
+import type { EpicCanvasDragSourceData } from "@/components/epic-canvas/dnd/dnd";
+import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
 
 const openConversation = vi.hoisted(() => vi.fn());
+const onDrag = vi.hoisted(() =>
+  vi.fn<(source: EpicCanvasDragSourceData | null) => void>(),
+);
 
 vi.mock("@/components/task-bots/task-panel/task-panel-open", () => ({
   openTaskChat: vi.fn(),
@@ -29,14 +42,31 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 const TASK = "exchange-line-component-task";
-function mount(peers: string[], direction: "sent" | "received") {
-  return mountWithTitles(peers, direction, new Map());
+interface ExchangeLineFixture {
+  readonly messages: number;
+  readonly failed: number;
+  readonly failedPeers: string[];
+  readonly scope: "present" | "absent";
+}
+
+function mount(
+  peers: string[],
+  direction: "sent" | "received" | "both",
+  messages: number,
+) {
+  return mountWithTitles(peers, direction, new Map(), {
+    messages,
+    failed: 0,
+    failedPeers: [],
+    scope: "present",
+  });
 }
 
 function mountWithTitles(
   peers: string[],
-  direction: "sent" | "received",
+  direction: "sent" | "received" | "both",
   titles: ReadonlyMap<string, string>,
+  fixture: ExchangeLineFixture,
 ) {
   const chats = peers.map((id, index) =>
     chatProjection(id, {
@@ -62,14 +92,27 @@ function mountWithTitles(
     botTitle: "Bot",
     canCreateThread: true,
   };
+  const { scope: scopePresence, ...counts } = fixture;
+  const line = (
+    <CourierBotExchangeLine
+      exchange={{ direction, peers, ...counts, messageId: "message-1" }}
+      findUnitId="exchange-line"
+    />
+  );
   return render(
-    <EpicSessionContext value={handle}>
-      <CourierChatScopeContext value={scope}>
-        <CourierBotExchangeLine
-          exchange={{ direction, peers, messageId: "message-1" }}
-        />
-      </CourierChatScopeContext>
-    </EpicSessionContext>,
+    <DragSurface onDrag={onDrag}>
+      <EpicSessionContext value={handle}>
+        <EpicViewTabContext value="view-tab">
+          {scopePresence === "present" ? (
+            <CourierChatScopeContext value={scope}>
+              {line}
+            </CourierChatScopeContext>
+          ) : (
+            line
+          )}
+        </EpicViewTabContext>
+      </EpicSessionContext>
+    </DragSurface>,
   );
 }
 
@@ -83,20 +126,21 @@ describe("CourierBotExchangeLine", () => {
     mount(
       Array.from({ length: count }, (_, index) => `peer-${index + 1}`),
       "sent",
+      1,
     );
     const lineText =
       screen.getByText("Messaged").parentElement?.textContent ?? "";
     expect(lineText.replace(/[\s,]/g, "")).toBe(expected.replace(/[\s,]/g, ""));
   });
   it("names a thread and opens the named task chat", () => {
-    mount(["peer-thread"], "sent");
+    mount(["peer-thread"], "sent", 1);
     fireEvent.click(screen.getByRole("button", { name: /Peer 1/ }));
     expect(openTaskChat).toHaveBeenCalledWith(TASK, "peer-thread", null);
     expect(openConversation).not.toHaveBeenCalled();
   });
 
   it("opens the conversation from the line's own button, by pointer or key", async () => {
-    mount(["peer-1"], "sent");
+    mount(["peer-1"], "sent", 1);
     fireEvent.click(
       screen.getByRole("button", { name: "Read these messages" }),
     );
@@ -108,7 +152,7 @@ describe("CourierBotExchangeLine", () => {
     });
     cleanup();
     vi.clearAllMocks();
-    mount(["peer-1"], "sent");
+    mount(["peer-1"], "sent", 1);
     const chevron = screen.getByRole("button", { name: "Read these messages" });
     expect(screen.queryByRole("menu")).toBeNull();
     const user = userEvent.setup();
@@ -123,7 +167,7 @@ describe("CourierBotExchangeLine", () => {
   });
 
   it("offers and opens each conversation from a line with multiple peers", async () => {
-    mount(["peer-1", "peer-2"], "sent");
+    mount(["peer-1", "peer-2"], "sent", 1);
     const user = userEvent.setup();
     const open = screen.getByRole("button", { name: "Read these messages" });
     await user.click(open);
@@ -152,7 +196,7 @@ describe("CourierBotExchangeLine", () => {
   });
 
   it("opens a multiple-peer menu only on completed pointer, click, or key activation", async () => {
-    mount(["peer-1", "peer-2"], "sent");
+    mount(["peer-1", "peer-2"], "sent", 1);
     const open = screen.getByRole("button", { name: "Read these messages" });
 
     fireEvent.pointerDown(open, {
@@ -184,10 +228,20 @@ describe("CourierBotExchangeLine", () => {
     expect(screen.getAllByRole("menuitem")).toHaveLength(2);
   });
   it("reads received peers as Heard from names", () => {
-    mount(["peer-1", "peer-2"], "received");
+    mount(["peer-1", "peer-2"], "received", 1);
     const lineText =
       screen.getByText("Heard from").parentElement?.textContent ?? "";
     expect(lineText.replace(/[\s,]/g, "")).toBe("HeardfromPeer1andPeer2");
+  });
+
+  it("shows the count for one peer in both directions", () => {
+    mount(["peer-1"], "both", 4);
+    expect(screen.getByText("Exchanged 4 messages with")).toBeTruthy();
+  });
+
+  it("shows a sent count after the peer name", () => {
+    mount(["peer-1"], "sent", 2);
+    expect(screen.getByText("twice", { exact: true })).toBeTruthy();
   });
 
   it.each(["sent", "received"] as const)(
@@ -197,6 +251,7 @@ describe("CourierBotExchangeLine", () => {
         ["reserved-chat-123"],
         direction,
         new Map([["reserved-chat-123", "Traycer"]]),
+        { messages: 1, failed: 0, failedPeers: [], scope: "present" },
       );
       const line = screen.getByText(
         direction === "sent" ? "Messaged" : "Heard from",
@@ -207,14 +262,19 @@ describe("CourierBotExchangeLine", () => {
   );
 
   it("uses New bot for a peer with an empty title", () => {
-    mountWithTitles(["peer-empty"], "received", new Map([["peer-empty", ""]]));
+    mountWithTitles(["peer-empty"], "received", new Map([["peer-empty", ""]]), {
+      messages: 1,
+      failed: 0,
+      failedPeers: [],
+      scope: "present",
+    });
     expect(screen.getByText("Heard from").parentElement?.textContent).toContain(
       "New bot",
     );
   });
 
   it("opens once on middle click and ignores a press moved beyond the click slop", () => {
-    mount(["peer-1"], "sent");
+    mount(["peer-1"], "sent", 1);
     const button = screen.getByRole("button", { name: /Peer 1/ });
     fireEvent(
       button,
@@ -228,9 +288,119 @@ describe("CourierBotExchangeLine", () => {
   });
 
   it("labels received conversation lines as heard from their peer", () => {
-    mount(["peer-1"], "received");
+    mount(["peer-1"], "received", 1);
     expect(screen.getByText("Heard from").parentElement?.textContent).toContain(
       "Peer 1",
     );
+  });
+
+  it("says a scoped failure once in the button name and hides the drawn words", () => {
+    mountWithTitles(["peer-1"], "sent", new Map(), {
+      messages: 1,
+      failed: 1,
+      failedPeers: ["peer-1"],
+      scope: "present",
+    });
+    const opener = screen.getByRole("button", {
+      name: "Read these messages, not delivered",
+    });
+    expect(opener.getAttribute("aria-label")).toBe(
+      "Read these messages, not delivered",
+    );
+    expect(
+      screen
+        .getByText("not delivered", { exact: true })
+        .closest('[aria-hidden="true"]'),
+    ).not.toBeNull();
+  });
+
+  it("exposes an unscoped failure through its drawn words exactly once", () => {
+    mountWithTitles(["peer-1"], "sent", new Map(), {
+      messages: 1,
+      failed: 1,
+      failedPeers: ["peer-1"],
+      scope: "absent",
+    });
+    const words = screen.getAllByText("not delivered", { exact: true });
+    expect(words).toHaveLength(1);
+    expect(words[0]?.getAttribute("aria-hidden")).toBeNull();
+    expect(words[0]?.closest('[aria-hidden="true"]')).toBeNull();
+  });
+
+  it("names the failed chats in a several-peer button name", () => {
+    mountWithTitles(["peer-1", "peer-2"], "sent", new Map(), {
+      messages: 3,
+      failed: 2,
+      failedPeers: ["peer-1", "peer-2"],
+      scope: "present",
+    });
+    expect(
+      screen.getByRole("button", {
+        name: "Read these messages, 2 not delivered to Peer 1 and Peer 2",
+      }),
+    ).toBeTruthy();
+  });
+});
+
+describe("dragging a name in a line", () => {
+  it("carries the named chat, opening neither it nor the conversation", () => {
+    mount(["peer-thread"], "sent", 1);
+    const name = screen.getByRole("button", { name: /Peer 1/ });
+
+    dragWithMouse(name, document.body);
+
+    expect(onDrag.mock.calls).toMatchObject([
+      [
+        {
+          kind: "sidebar-node",
+          epicId: TASK,
+          viewTabId: "view-tab",
+          hostId: "host-a",
+          nodeId: "peer-thread",
+          chatRow: true,
+          rowKind: null,
+        },
+      ],
+    ]);
+    expect(openTaskChat).not.toHaveBeenCalled();
+    expect(openConversation).not.toHaveBeenCalled();
+  });
+
+  it("does not drag a chat being moved", () => {
+    mount(["peer-1"], "sent", 1);
+    const handle = __getOpenEpicRegistryForTests().peek(TASK);
+    if (handle === null) throw new Error("task missing");
+    act(() => {
+      handle.store.setState((state) => ({
+        chats: {
+          ...state.chats,
+          byId: {
+            ...state.chats.byId,
+            "peer-1": { ...state.chats.byId["peer-1"], pendingMove: true },
+          },
+        },
+      }));
+    });
+    const name = screen.getByRole("button", { name: /Peer 1/ });
+
+    dragWithMouse(name, document.body);
+
+    expect(onDrag).not.toHaveBeenCalled();
+    expect(name.classList).not.toContain("cursor-grab");
+  });
+
+  it("does not drag where there is no courier scope and a click opens nothing", () => {
+    mountWithTitles(["peer-1"], "sent", new Map(), {
+      messages: 1,
+      failed: 0,
+      failedPeers: [],
+      scope: "absent",
+    });
+    const name = screen.getByRole("button", { name: /Peer 1/ });
+
+    dragWithMouse(name, document.body);
+
+    expect(onDrag).not.toHaveBeenCalled();
+    expect(name.classList).not.toContain("cursor-grab");
   });
 });

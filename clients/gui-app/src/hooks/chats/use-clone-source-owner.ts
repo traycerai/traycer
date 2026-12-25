@@ -34,9 +34,8 @@ import { useCloudChatList } from "@/hooks/chats/use-cloud-chat-queries";
 /**
  * `""` is not an owner.
  *
- * The projection reads this field straight off the Yjs record without a
- * length check (`readMaybeNullableString`), and the record can have been
- * written by any build or by a remote writer - the host applies the same
+ * The projection carries this field without a length check, and the record can
+ * have been written by any build or by a remote writer - the host applies the same
  * non-empty guard when it reads its own copy. It matters more here than it
  * looks: the wire field is `z.string().min(1).nullable()`, so forwarding `""`
  * would fail request validation and turn a clone that should have degraded to
@@ -119,6 +118,22 @@ export interface UseCloneSourceOwnerUserIdArgs {
 export function useCloneSourceOwnerUserId(
   args: UseCloneSourceOwnerUserIdArgs,
 ): string | null {
+  return useCloneSourceOwner(args).ownerUserId;
+}
+
+/** Failed reads of the list after which no surface waits for an owner. */
+const OWNER_READ_FAILURES = 3;
+
+export interface CloneSourceOwner {
+  /** `null` while nobody has named one. */
+  readonly ownerUserId: string | null;
+  /** The list that has to name one has not answered, and still may soon. */
+  readonly isLoading: boolean;
+}
+
+export function useCloneSourceOwner(
+  args: UseCloneSourceOwnerUserIdArgs,
+): CloneSourceOwner {
   const chatRecord = useChatById(args.chatId);
   const localRecordOwnerUserId = chatRecord?.userId ?? null;
   // The list is consulted only when the local record cannot answer. Where it
@@ -130,10 +145,19 @@ export function useCloneSourceOwnerUserId(
     taskId: args.epicId,
     enabled: needsCloudRow,
   });
-  return resolveCloneSourceOwnerUserId({
-    chatId: args.chatId,
-    localRecordOwnerUserId,
-    cloudChats: cloudChats.data?.chats ?? null,
-    sourceOwnerHostId: args.sourceOwnerHostId,
-  });
+  return {
+    ownerUserId: resolveCloneSourceOwnerUserId({
+      chatId: args.chatId,
+      localRecordOwnerUserId,
+      cloudChats: cloudChats.data?.chats ?? null,
+      sourceOwnerHostId: args.sourceOwnerHostId,
+    }),
+    // A read under way when the local record arrives still loads. The list
+    // repeats a failed connection for as long as anything shows it, so its own
+    // loading has no end.
+    isLoading:
+      needsCloudRow &&
+      cloudChats.isLoading &&
+      cloudChats.failureCount < OWNER_READ_FAILURES,
+  };
 }

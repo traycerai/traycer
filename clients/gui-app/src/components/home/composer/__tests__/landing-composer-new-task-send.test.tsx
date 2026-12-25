@@ -4,12 +4,23 @@
  * wherever the computer picked in the composer belongs, so Send reads the
  * owner from that computer as it stands when it is pressed.
  */
+import { phoneDraftRowKey } from "@/lib/persist/phone-draft-journal";
+import {
+  COMPOSER_DRAFTS_KEY,
+  NEW_CONVERSATION_DRAFTS_KEY,
+} from "@traycer-clients/shared/draft-entry-operations";
+import { withAccountStorageLock } from "@/lib/persist/account-storage-lock";
+import { installFakeWebLocks } from "@/lib/persist/test-support/fake-web-locks";
+import { useNewConversationModalStore } from "@/stores/epics/new-conversation-modal-store";
+import { isRecord } from "@/lib/editor/prosemirror-json";
+import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
 import { toast } from "sonner";
 import { z } from "zod";
 import {
   act,
   fireEvent,
   screen,
+  within,
   type RenderResult,
 } from "@testing-library/react";
 import {
@@ -24,9 +35,17 @@ import {
 import type { EpicExistenceVerdict } from "@/lib/epics/epic-existence-poll";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import { HELD_LANDING_SEND_DEADLINE_MS } from "@traycer-clients/shared/landing-send-operations";
-import { HostTransportFailureError } from "@traycer-clients/shared/host-transport/host-messenger";
+import {
+  HostRpcError,
+  HostTransportFailureError,
+} from "@traycer-clients/shared/host-transport/host-messenger";
+import {
+  recordNegotiatedHostManifest,
+  resetNegotiatedManifests,
+} from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { extractPlainTextFromComposerJSONContent } from "@/lib/composer/tiptap-json-content";
 import {
+  HOST_ID,
   LANDING_SURFACE,
   editComposerContent,
   mountComposer,
@@ -59,6 +78,7 @@ import {
 import { useAccountContextStore } from "@/stores/auth/account-context-store";
 import {
   readComposerDraftSnapshot,
+  readStoredComposerDraftContent,
   useComposerDraftStore,
 } from "@/stores/composer/composer-draft-store";
 import {
@@ -69,6 +89,15 @@ import {
   type TaskReservation,
 } from "@/stores/home/pending-task";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import {
+  installComposerWebLocks,
+  removeComposerWebLocks,
+} from "@/stores/composer/__tests__/composer-web-locks-fixture";
+import {
+  installHostDirectoryRows,
+  resetHostDirectoryRows,
+  sandboxHostEntry,
+} from "@/lib/sandboxes/__tests__/sandbox-host-directory-fixture";
 
 const lostAnswer = vi.hoisted(() => ({
   enabled: false,
@@ -129,24 +158,32 @@ const world = vi.hoisted(() => ({
 
 vi.mock(
   "@traycer-clients/shared/host-client/host-connection-registry",
-  async (importOriginal) => ({
-    ...(await importOriginal<object>()),
-    readHostDirectoryEntry: (hostId: string) => {
-      const owner = world.owners[hostId];
-      if (owner === undefined) return null;
-      return hostId === "host-test"
-        ? { hostId, label: "Test PC", kind: "local", owner }
-        : {
-            hostId,
-            label: hostId,
-            kind: "remote",
-            owner,
-            sandbox: null,
-            remoteStatus: null,
-            publicKey: `${hostId}-key`,
-          };
-    },
-  }),
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import("@traycer-clients/shared/host-client/host-connection-registry")
+      >();
+    return {
+      ...actual,
+      readHostDirectoryEntry: (hostId: string) => {
+        const owner = world.owners[hostId];
+        // A computer this file names no owner for is read from the rows a
+        // test installed.
+        if (owner === undefined) return actual.readHostDirectoryEntry(hostId);
+        return hostId === "host-test"
+          ? { hostId, label: "Test PC", kind: "local", owner }
+          : {
+              hostId,
+              label: hostId,
+              kind: "remote",
+              owner,
+              sandbox: null,
+              remoteStatus: null,
+              publicKey: `${hostId}-key`,
+            };
+      },
+    };
+  },
 );
 
 /** A new id each test: a deleted draft's id is retired and is not drawn again. */
@@ -398,25 +435,32 @@ describe("a pending new task across draft and chat transitions", () => {
 });
 
 describe("an unanswered create", () => {
-  it.each(["retry", "edit and resubmit"] as const)(
+  // A browser answer is saved under the composer lock.
+  beforeEach(async () => {
+    installComposerWebLocks();
+    await useComposerDraftStore.persist.rehydrate();
+  });
+  afterEach(removeComposerWebLocks);
+
+  it.each(["retry", "edit and resubmit", "intent retry"] as const)(
     "%s reuses the first create's wire fields and billing after the clock and selection change",
     async (recovery) => {
       lostAnswer.enabled = true;
+      if (recovery === "intent retry") {
+        // A local handshake advertises only unary methods.
+        recordNegotiatedHostManifest(HOST_ID, {
+          "epic.create": { major: 1, minor: 7 },
+        });
+        onTestFinished(resetNegotiatedManifests);
+      }
       useLandingDraftStore.getState().createDraftWithId(DRAFT_ID, null);
       markOpenedDraftAsNewTask(DRAFT_ID);
       mountComposer(DRAFT_ID, null);
       await prepareComposerContent();
       vi.useFakeTimers();
       vi.setSystemTime(new Date("2026-01-01T00:00:00Z"));
-      createEpic.mockRejectedValueOnce(
-        new HostTransportFailureError({
-          code: "RPC_ERROR",
-          message: "connection closed before reply",
-          requestId: "lost-create",
-          method: "epic.create",
-          fatalDetails: null,
-        }),
-      );
+      const firstAnswer = Promise.withResolvers<unknown>();
+      createEpic.mockImplementationOnce(() => firstAnswer.promise);
       createEpic.mockImplementation(() => new Promise(() => undefined));
 
       press();
@@ -426,6 +470,17 @@ describe("an unanswered create", () => {
       expect(
         payloadAt(first, ["chat", "initialMessage", "accountContext"]),
       ).toEqual({ type: "PERSONAL" });
+      expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+      firstAnswer.reject(
+        new HostTransportFailureError({
+          code: "RPC_ERROR",
+          message: "connection closed before reply",
+          requestId: "lost-create",
+          method: "epic.create",
+          fatalDetails: null,
+        }),
+      );
+      await advance(0);
       await advance(HELD_LANDING_SEND_DEADLINE_MS + 1);
       expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
       act(() => {
@@ -434,13 +489,21 @@ describe("an unanswered create", () => {
         });
       });
       vi.setSystemTime(Date.now() + 10_000);
-      if (recovery === "retry") {
+      if (recovery !== "edit and resubmit") {
         fireEvent.click(screen.getByRole("button", { name: "Retry" }));
       } else {
         press();
       }
       await advance(0);
       expect(createEpic).toHaveBeenCalledTimes(2);
+      if (recovery === "intent retry") {
+        const pending = screen.getByRole("button", { name: "Retry" });
+        expect(pending.hasAttribute("disabled")).toBe(true);
+        expect(
+          within(pending).getByTestId("composer-host-notice-action-pending"),
+        ).toBeTruthy();
+        expect(lostAnswer.probes).toBe(0);
+      }
       const second = createEpic.mock.calls[1]?.[0];
       expect(payloadAt(second, ["epic"])).toEqual(payloadAt(first, ["epic"]));
       expect(payloadAt(second, ["chat"])).toEqual(payloadAt(first, ["chat"]));
@@ -950,6 +1013,89 @@ it("places the task and consumes the draft as the answer is handled, leaving no 
   expect(await restorableDraftIds()).not.toContain(DRAFT_ID);
 });
 
+const followUpWarning = "Couldn't save your follow-up.";
+const ordinaryWarning = "Your draft hasn't been saved.";
+const warningId = "phone-draft-save-failed";
+
+function interceptJournal(task: ReservedTask) {
+  const owner = task.reservation.userId;
+  if (owner === null) throw new Error("Expected a signed-in owner");
+  const composer = phoneDraftRowKey(
+    COMPOSER_DRAFTS_KEY,
+    owner,
+    "pending",
+    "active",
+  );
+  const modal = phoneDraftRowKey(
+    NEW_CONVERSATION_DRAFTS_KEY,
+    owner,
+    "pending",
+    "active",
+  );
+  const denied = { composer: true, modal: false, onlyFollowUp: false };
+  const rejected: string[] = [];
+  const local = localStorage.setItem.bind(localStorage);
+  const session = sessionStorage.setItem.bind(sessionStorage);
+  const storage = vi
+    .spyOn(Storage.prototype, "setItem")
+    .mockImplementation(function (this: Storage, key, value) {
+      if (
+        this === localStorage &&
+        ((key === composer &&
+          denied.composer &&
+          (!denied.onlyFollowUp || value.includes("follow-up"))) ||
+          (key === modal && denied.modal))
+      ) {
+        rejected.push(key);
+        throw new DOMException("quota exceeded", "QuotaExceededError");
+      }
+      (this === localStorage ? local : session)(key, value);
+    });
+  onTestFinished(() => {
+    storage.mockRestore();
+  });
+  return { denied, rejected, composer, modal, storage };
+}
+
+function observeWarnings() {
+  const error = vi.spyOn(toast, "error").mockReturnValue("toast");
+  const dismiss = vi.spyOn(toast, "dismiss");
+  onTestFinished(() => {
+    error.mockRestore();
+    dismiss.mockRestore();
+  });
+  function retry() {
+    const action: unknown = error.mock.calls.at(-1)?.[1]?.action;
+    if (
+      !isRecord(action) ||
+      action.label !== "Retry" ||
+      typeof action.onClick !== "function"
+    )
+      throw new Error("Expected a draft Retry action");
+    Reflect.apply(action.onClick, action, [
+      new MouseEvent("click", { cancelable: true }),
+    ]);
+  }
+  return { error, dismiss, retry };
+}
+
+const retryClick: unknown = expect.any(Function);
+const retryOptions = {
+  id: warningId,
+  duration: Infinity,
+  cancel: null,
+  action: { label: "Retry", onClick: retryClick },
+};
+const followUpOptions = {
+  ...retryOptions,
+  description:
+    "It is still in the message box. Send it before you close this window.",
+};
+const ordinaryOptions = {
+  ...retryOptions,
+  description: "Keep this tab open and try saving again.",
+};
+
 it("places the task and tells the person the follow-up is still in the box when it cannot be saved at the answer, keeping the stored draft above it, its caret, and releasing the reserved record", async () => {
   const { answer, task } = await sendFromDraftInStrip();
   const { epicId, tabId } = task.reservation;
@@ -962,21 +1108,8 @@ it("places the task and tells the person the follow-up is still in the box when 
   holdPendingTaskText(epicId, textDoc("follow-up"));
   holdPendingTaskSelection(epicId, caret);
   // The composer drafts' storage is full; everything else writes.
-  const draftsKey = useComposerDraftStore.persist.getOptions().name;
-  const write = Storage.prototype.setItem.bind(window.localStorage);
-  const storage = vi.spyOn(Storage.prototype, "setItem");
-  onTestFinished(() => {
-    storage.mockRestore();
-  });
-  storage.mockImplementation((key: string, value: string) => {
-    if (key === draftsKey)
-      throw new DOMException("quota exceeded", "QuotaExceededError");
-    write(key, value);
-  });
-  const error = vi.spyOn(toast, "error").mockReturnValue("toast");
-  onTestFinished(() => {
-    error.mockRestore();
-  });
+  const { storage, rejected, composer } = interceptJournal(task);
+  const { error, retry } = observeWarnings();
   const state = useComposerDraftStore.getState();
   const replace = vi.spyOn(state, "replaceDraft");
   onTestFinished(() => {
@@ -1007,7 +1140,10 @@ it("places the task and tells the person the follow-up is still in the box when 
   // Both positions sit after "other window" (12 characters) and the two block
   // boundaries around it.
   expect(kept.selection).toEqual({ from: caret.from + 14, to: caret.to + 14 });
+  expect(rejected).toContain(composer);
+  expect(error).toHaveBeenCalledTimes(1);
   expect(error).toHaveBeenCalledWith("Couldn't save your follow-up.", {
+    ...retryOptions,
     description:
       "It is still in the message box. Send it before you close this window.",
   });
@@ -1015,7 +1151,174 @@ it("places the task and tells the person the follow-up is still in the box when 
     "Couldn't create task.",
   );
   expect(pendingTaskText(epicId)).toBeNull();
+  storage.mockRestore();
+  retry();
+  expect(readStoredComposerDraftContent(task.address)).toEqual(kept.content);
+  expect(replace).toHaveBeenCalledTimes(1);
+  expect(error).toHaveBeenCalledTimes(1);
 });
+
+it("keeps a foreign draft and the follow-up under a fresh identity on inline quota refusal", async () => {
+  const { answer, task } = await sendFromDraftInStrip();
+  const key = chatDraftKey(task.address);
+  useComposerDraftStore
+    .getState()
+    .replaceDraft(task.address, textDoc("replica"), null);
+  const row = readComposerDraftSnapshot(task.address);
+  expect(row.draftId).toEqual(expect.any(String));
+  useComposerDraftStore.setState((state) => ({
+    drafts: {
+      ...state.drafts,
+      [key]: { ...row, origin: "replica", ownerHostId: "foreign-host" },
+    },
+  }));
+  holdPendingTaskText(task.reservation.epicId, textDoc("follow-up"));
+  holdPendingTaskSelection(task.reservation.epicId, { from: 1, to: 3 });
+  const { storage, rejected, composer } = interceptJournal(task);
+  const { error, retry } = observeWarnings();
+  await answerCreate(answer);
+  const kept = readComposerDraftSnapshot(task.address);
+  expect(kept.draftId).toEqual(expect.any(String));
+  expect(kept.draftId).not.toBe(row.draftId);
+  expect(kept).toMatchObject({
+    supersedes: row.draftId,
+    ownerHostId: null,
+    origin: null,
+    selection: { from: 10, to: 12 },
+  });
+  expect(kept.content.content).toEqual([
+    ...(textDoc("replica").content ?? []),
+    ...(textDoc("follow-up").content ?? []),
+  ]);
+  expect(rejected).toContain(composer);
+  expect(error).toHaveBeenCalledExactlyOnceWith(
+    followUpWarning,
+    followUpOptions,
+  );
+  storage.mockRestore();
+  retry();
+  expect(readStoredComposerDraftContent(task.address)).toEqual(kept.content);
+});
+
+it("keeps one follow-up warning and Retry when Web Locks refuses the answer", async () => {
+  const locks = installFakeWebLocks();
+  onTestFinished(locks.restore);
+  const { answer, task } = await sendFromDraftInStrip();
+  await withAccountStorageLock(() => undefined);
+  holdPendingTaskText(task.reservation.epicId, textDoc("follow-up"));
+  const { error, retry, dismiss } = observeWarnings();
+  const allow = locks.refuseRequests();
+  await answerCreate(answer);
+  expect(readComposerDraftSnapshot(task.address).content).toEqual(
+    textDoc("follow-up"),
+  );
+  expect(readStoredComposerDraftContent(task.address)).toBeNull();
+  expect(error).toHaveBeenCalledExactlyOnceWith(
+    followUpWarning,
+    followUpOptions,
+  );
+  allow();
+  retry();
+  await withAccountStorageLock(() => undefined);
+  expect(readStoredComposerDraftContent(task.address)).toEqual(
+    textDoc("follow-up"),
+  );
+  expect(dismiss).toHaveBeenCalledWith(warningId);
+  expect(error).toHaveBeenCalledTimes(1);
+});
+
+it("keeps the older ordinary failure until Retry reaches the follow-up", async () => {
+  const { answer, task } = await sendFromDraftInStrip();
+  const other = { ...task.address, chatId: "unrelated" };
+  const { denied, storage } = interceptJournal(task);
+  const { error, retry, dismiss } = observeWarnings();
+  expect(() =>
+    useComposerDraftStore
+      .getState()
+      .setSnapshot(other, textDoc("elsewhere"), null),
+  ).toThrow("quota exceeded");
+  expect(error).toHaveBeenCalledExactlyOnceWith(
+    ordinaryWarning,
+    ordinaryOptions,
+  );
+  holdPendingTaskText(task.reservation.epicId, textDoc("follow-up"));
+  await answerCreate(answer);
+  expect(error).toHaveBeenCalledTimes(1);
+  expect(readComposerDraftSnapshot(task.address).content).toEqual(
+    textDoc("follow-up"),
+  );
+  denied.onlyFollowUp = true;
+  retry();
+  expect(readStoredComposerDraftContent(other)).toEqual(textDoc("elsewhere"));
+  expect(readStoredComposerDraftContent(task.address)).toBeNull();
+  expect(error).toHaveBeenNthCalledWith(2, followUpWarning, followUpOptions);
+  expect(dismiss).not.toHaveBeenCalledWith(warningId);
+  storage.mockRestore();
+  retry();
+  expect(readStoredComposerDraftContent(task.address)).toEqual(
+    textDoc("follow-up"),
+  );
+  expect(dismiss).toHaveBeenCalledWith(warningId);
+  expect(error).toHaveBeenCalledTimes(2);
+});
+
+it.each(["modal", "follow-up"])(
+  "retains the outstanding warning after selective recovery when %s fails first",
+  async (first) => {
+    const locks = installFakeWebLocks();
+    onTestFinished(locks.restore);
+    const { answer, task } = await sendFromDraftInStrip();
+    await withAccountStorageLock(() => undefined);
+    holdPendingTaskText(task.reservation.epicId, textDoc("follow-up"));
+    const { error, retry, dismiss } = observeWarnings();
+    const { denied, rejected, composer, modal } = interceptJournal(task);
+    denied.modal = true;
+    const writeModal = async () => {
+      useNewConversationModalStore
+        .getState()
+        .setContent("modal-" + DRAFT_ID, textDoc("modal edit"));
+      await withAccountStorageLock(() => undefined);
+    };
+    const putModalFirst = first === "modal";
+    if (putModalFirst) await writeModal();
+    await answerCreate(answer);
+    await withAccountStorageLock(() => undefined);
+    if (!putModalFirst) await writeModal();
+    expect(rejected).toContain(composer);
+    expect(rejected).toContain(modal);
+    expect(error.mock.calls).toEqual(
+      putModalFirst
+        ? [
+            [ordinaryWarning, ordinaryOptions],
+            [followUpWarning, followUpOptions],
+          ]
+        : [[followUpWarning, followUpOptions]],
+    );
+    denied.composer = !putModalFirst;
+    denied.modal = putModalFirst;
+    retry();
+    await withAccountStorageLock(() => undefined);
+    expect(error.mock.calls.at(-1)).toEqual(
+      putModalFirst
+        ? [ordinaryWarning, ordinaryOptions]
+        : [followUpWarning, followUpOptions],
+    );
+    expect(error).toHaveBeenCalledTimes(putModalFirst ? 3 : 1);
+    expect(readStoredComposerDraftContent(task.address)).toEqual(
+      putModalFirst ? textDoc("follow-up") : null,
+    );
+    expect(dismiss).not.toHaveBeenCalledWith(warningId);
+    denied.modal = false;
+    denied.composer = false;
+    retry();
+    await withAccountStorageLock(() => undefined);
+    expect(readStoredComposerDraftContent(task.address)).toEqual(
+      textDoc("follow-up"),
+    );
+    expect(dismiss).toHaveBeenCalledWith(warningId);
+    expect(error).toHaveBeenCalledTimes(putModalFirst ? 3 : 1);
+  },
+);
 
 it("keeps the task's reservation and opening mark when the answered create places it and closes the draft", async () => {
   const { answer, task } = await sendFromDraftInStrip();
@@ -1083,22 +1386,25 @@ it("keeps queued and unfinished follow-ups as editable draft paragraphs after cl
   expect(createEpic).toHaveBeenCalledTimes(1);
 });
 
-it("retries a refused create, and the draft stays editable with its text after another refusal", async () => {
+it("shows the host's refusal, retries, and keeps the draft editable with its text after another refusal", async () => {
   useLandingDraftStore.getState().createDraftWithId(DRAFT_ID, null);
   markOpenedDraftAsNewTask(DRAFT_ID);
   mountComposer(DRAFT_ID, null);
   await prepareComposerContent();
   vi.useFakeTimers();
-  createEpic.mockResolvedValue({ refusal: { message: "not now" } });
+  const message = "This computer can’t open its local store.";
+  createEpic.mockResolvedValue({
+    refusal: { kind: "local-store-unavailable", message, remedy: "Repair it." },
+  });
 
   press();
   await advance(0);
-  expect(screen.getByRole("alert").textContent).toContain(
-    "Couldn’t confirm delivery",
-  );
+  expect(screen.getByRole("alert").textContent).toContain(message);
+  expect(screen.queryByText(/confirm delivery/)).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Retry" }));
   await advance(0);
   expect(createEpic).toHaveBeenCalledTimes(2);
+  expect(screen.getByRole("alert").textContent).toContain(message);
   expect(taskReservationsSnapshot().has(DRAFT_ID)).toBe(false);
   expect(
     screen.getByRole<HTMLButtonElement>("button", { name: "Submit landing" })
@@ -1106,6 +1412,44 @@ it("retries a refused create, and the draft stays editable with its text after a
   ).toBe(false);
   expect(draftText()).toBe("hello");
 });
+
+it.each([
+  {
+    computer: "a sandbox",
+    hostId: "host-sandbox",
+    sentence:
+      "This sandbox's disk is full. Free up some space, then send again in a minute.",
+  },
+  {
+    computer: "any other computer",
+    hostId: "host-mine",
+    sentence:
+      "The host computer is out of disk space. Free some space on it, then try again.",
+  },
+])(
+  "names the full disk in the unsent notice on $computer, and Retry sends again",
+  async ({ hostId, sentence }) => {
+    installHostDirectoryRows([sandboxHostEntry("host-sandbox", ACME)]);
+    onTestFinished(resetHostDirectoryRows);
+    createEpic.mockRejectedValue(
+      new HostRpcError({
+        code: "E_HOST_STORAGE_FULL",
+        message: "ENOSPC: no space left on device",
+        requestId: "full-disk-create",
+        method: "epic.create",
+        fatalDetails: null,
+      }),
+    );
+    await newTaskOn(hostId);
+
+    press();
+    await advance(0);
+    expect(within(screen.getByRole("alert")).getByText(sentence)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await advance(0);
+    expect(createEpic).toHaveBeenCalledTimes(2);
+  },
+);
 
 it("reserves the task's tab at the press and releases it with the draft back when the create is refused", async () => {
   useLandingDraftStore.getState().createDraftWithId(DRAFT_ID, null);

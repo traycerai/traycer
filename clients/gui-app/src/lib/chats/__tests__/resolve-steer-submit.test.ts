@@ -127,8 +127,8 @@ describe("resolveSubmitDeliveryPolicy", () => {
 
   it("still yields after_safe_point on an unsupported harness when protocol supports steer", () => {
     // Harness capability is deliberately not an argument - the renderer keeps
-    // the steer intent so the host can mark a labeled "After turn" fallback
-    // (decisions 5, 11) instead of erasing it into plain auto.
+    // the steer intent so the host can end the turn at the gap between steps
+    // and run the message next, instead of erasing it into plain auto.
     expect(
       resolveSubmitDeliveryPolicy({
         source: "mod-enter",

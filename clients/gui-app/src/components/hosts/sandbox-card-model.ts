@@ -8,21 +8,44 @@ import {
   sandboxSupportReference,
   type SandboxKind,
   type SandboxLifecycleVerb,
-  type SandboxMember,
   type SandboxSummary,
 } from "@traycer/protocol/host/sandbox-control";
-import { sandboxWakeCapacityRefusalMessage } from "@traycer-clients/shared/host-client/sandbox-control";
+import {
+  sandboxSettingsEvidence,
+  sandboxSettingsSteps,
+  type SandboxSettingsSteps,
+} from "@traycer/protocol/host/sandbox-settings";
+import {
+  sandboxImageVerificationStoppedMessage,
+  sandboxWakeRefusalMessage,
+} from "@traycer-clients/shared/host-client/sandbox-control";
 import type { HostHealthState } from "@/components/settings/host-scope/host-health";
 import { frozenDestroyAt } from "@/lib/sandboxes/sandbox-balance";
+import { formatMemory } from "@/lib/sandboxes/sandbox-pricing";
 import {
   SANDBOX_DEFAULT_IDLE_MINUTES,
   formatSandboxDate,
   formatSandboxUtcDay,
+  sandboxIdleKind,
+  type SandboxIdleKind,
   sandboxFailedToStart,
   sandboxFrozenClock,
+  sandboxKeepOffered,
+  sandboxPeriodLabel,
+  sandboxRestingUnreported,
+  sandboxRetentionIsWithdrawn,
   sandboxWakeCancelled,
 } from "@/lib/sandboxes/sandbox-row-lines";
-import { teamPossessive } from "@/lib/sandboxes/sandbox-strings";
+import {
+  KEPT_UNTIL_YOU_DESTROY_IT,
+  NODE_DELETED_STOPPED_LINE,
+  PROVIDER_LOST_STOPPED_LINE,
+  SANDBOX_NODE_DELETED_CODE,
+  SETUP_BUILD_REMOVAL_LINE,
+  sandboxStoppedUnexpectedly,
+  sentenceCase,
+  teamPossessive,
+} from "@/lib/sandboxes/sandbox-strings";
 
 /**
  * The sandbox card's per-state copy and actions, kept free of React so the
@@ -126,24 +149,6 @@ export const SANDBOX_CARD_ACTION_LABEL: Record<SandboxCardAction, string> = {
   destroy: "Destroy",
 };
 
-const STATE_LINE: Record<HostSandboxState, string> = {
-  creating:
-    "Provisioning and booting. This takes about 10 seconds once capacity is found.",
-  awake: "Running. Billed at the awake rate.",
-  suspending: "Suspending. Billing moves to storage.",
-  suspended:
-    "Suspended, resumes on your next action. Billed at the storage rate.",
-  resuming: "Resuming. Back in a few seconds.",
-  stopping: "Stopping. Its disk is kept; running processes end.",
-  stopped:
-    "Stopped. Disk kept, processes ended. Start boots it again; shells marked relaunch-on-restart come back.",
-  starting: "Starting. Booting from its disk.",
-  destroying: "Destroying. Its disk is being deleted.",
-  destroyed: "Destroyed. Its disk is gone and nothing more is billed.",
-  failed: "Failed to start.",
-  released: `${hostSandboxStateWord("released")}, files kept. The next shell starts it.`,
-};
-
 /** "Nov 7, 2026", in the reader's own zone: for an instant that happened. */
 export function formatSandboxDay(at: number): string {
   return new Date(at).toLocaleDateString(undefined, {
@@ -201,20 +206,6 @@ export function sandboxWithdrawalLine(
     : `This sandbox stops running and ${rebuilt}`;
 }
 
-/**
- * Who made a team sandbox, as the words that follow "Created by", or `null`
- * when the server does not say (a personal sandbox, or a server before the
- * field).
- */
-export function sandboxCreatorName(
-  summary: SandboxSummary,
-  viewerUserId: string | null,
-): string | null {
-  const creator = summary.createdBy;
-  if (creator === null) return null;
-  return memberWords(creator, viewerUserId, CREATOR_WORDS);
-}
-
 /** A frozen team sandbox: the team's bundle ran out, whoever woke it last. */
 export function sandboxTeamFrozenLine(teamName: string): string {
   return `${HOST_FROZEN_WORD}: ${teamPossessive(teamName)} bundle is out.`;
@@ -245,72 +236,26 @@ export function sandboxCardShowsCostView(teamOwned: boolean): boolean {
   return !teamOwned;
 }
 
-/** How a line names a member: the viewer, a named member, an unnamed one. */
-interface MemberWords {
-  readonly viewer: string;
-  readonly named: (displayName: string) => string;
-  readonly unnamed: string;
-}
-
-const CREATOR_WORDS: MemberWords = {
-  viewer: "you",
-  named: (displayName) => displayName,
-  unnamed: "a team member",
-};
-
-function memberWords(
-  member: SandboxMember,
-  viewerUserId: string | null,
-  words: MemberWords,
-): string {
-  if (viewerUserId !== null && member.userId === viewerUserId) {
-    return words.viewer;
-  }
-  return member.displayName === null
-    ? words.unnamed
-    : words.named(member.displayName);
-}
-
 /** The control plane's code for a host that refused a newer `chat.db`. */
 const CHAT_STORE_NEWER_CODE = "chat-store-newer";
 
 /** Why a stopped sandbox's last start did not complete, in the person's terms. */
 function stoppedFailureLine(failureCode: string): string {
-  const roomRefusal = sandboxWakeCapacityRefusalMessage(failureCode);
-  if (roomRefusal !== null) return roomRefusal;
+  const refusal =
+    sandboxImageVerificationStoppedMessage(failureCode) ??
+    sandboxWakeRefusalMessage(failureCode);
+  if (refusal !== null) return refusal;
   if (failureCode === CHAT_STORE_NEWER_CODE) {
     return "This sandbox's data was saved by a newer version of Traycer, so it can't start yet. Start it again after the next Traycer update.";
   }
+  if (failureCode === SANDBOX_NODE_DELETED_CODE)
+    return NODE_DELETED_STOPPED_LINE;
+  if (sandboxStoppedUnexpectedly(failureCode))
+    return PROVIDER_LOST_STOPPED_LINE;
   const reference = sandboxSupportReference(failureCode);
   return reference === null
     ? "The last start didn't finish. Start tries again."
     : `The last start didn't finish (${reference}). Start tries again.`;
-}
-
-/** The card's one-line description of where the sandbox is. */
-export function sandboxStateLine(
-  state: HostSandboxState | null,
-  summary: SandboxSummary | null,
-): string {
-  if (state === null) return "Sandbox";
-  if (state === "failed" && summary !== null && summary.failureCode !== null) {
-    return `${sandboxFailedToStart(summary.failureCode)}.`;
-  }
-  // The control plane clears the code only when the row next wakes, so on a
-  // stopped row it is a start (or stop) that did not complete: a rolled-back
-  // start lands here, and without the reason the person retries forever.
-  if (
-    state === "stopped" &&
-    summary !== null &&
-    summary.failureCode !== null &&
-    !sandboxWakeCancelled(summary)
-  ) {
-    return stoppedFailureLine(summary.failureCode);
-  }
-  if (state === "awake" && summary?.kind === "automation") {
-    return "Running.";
-  }
-  return STATE_LINE[state];
 }
 
 /** Operational facts stay on Installation; the header owns state and rate. */
@@ -327,7 +272,7 @@ export function sandboxOperationalLine(
     case "failed":
       return null;
     case "creating":
-      return "This takes about 10 seconds once capacity is found.";
+      return "This takes about 10 seconds once there is room.";
     case "stopping":
       return "Its disk is kept; running processes end.";
     case "stopped":
@@ -379,10 +324,79 @@ function formatMinutes(minutes: number): string {
   return Number.isInteger(hours) ? `${hours} h` : `${hours.toFixed(1)} h`;
 }
 
+/** A failed refresh can leave the summary one lifecycle behind the registry. */
+export function sandboxCardIdleKind(
+  summary: SandboxSummary,
+  state: HostSandboxState | null,
+): SandboxIdleKind {
+  return sandboxIdleKind(
+    state === null || state === summary.state ? summary : { ...summary, state },
+  );
+}
+
 /**
- * The idle rule as the card states it. A burst sandbox is destroyed, not
- * suspended, once idle for its period; the Automations
- * row is released, its files kept, once no shell has run for its period.
+ * How long the sandbox is kept once suspended or stopped, as a rule. `null`
+ * where something else decides: an Automations row is never suspended, a failed
+ * agent's sandbox and a setup build's end by their idle rule, a withdrawn one on
+ * its announced day and one out of credits on its credit deadline; and where the
+ * server does not report the rule.
+ */
+export function sandboxAsleepLine(
+  summary: SandboxSummary,
+  state: HostSandboxState | null,
+  frozen: boolean,
+): string | null {
+  if (
+    frozen ||
+    summary.frozen ||
+    summary.kind === "automation" ||
+    sandboxCardIdleKind(summary, state) !== "suspends" ||
+    sandboxRetentionIsWithdrawn(summary) ||
+    sandboxRestingUnreported(summary)
+  )
+    return null;
+  const period = summary.destroyAfterRestingMinutes;
+  // `0` is never, as the server spells it.
+  return period === null || period === 0
+    ? sentenceCase(KEPT_UNTIL_YOU_DESTROY_IT)
+    : `Destroyed after ${sandboxPeriodLabel(period)}`;
+}
+
+/** Whether the idle settings can be changed: on a sandbox that suspends when idle, once it is awake or at rest. */
+export function sandboxCardIdleSettingsOffered(
+  summary: SandboxSummary,
+  state: HostSandboxState | null,
+  frozen: boolean,
+): boolean {
+  return (
+    summary.kind !== "automation" &&
+    !frozen &&
+    sandboxCardIdleKind(summary, state) === "suspends" &&
+    (state === "awake" || state === "suspended" || state === "stopped")
+  );
+}
+
+/** Keep claims an agent's sandbox that can still be used, so not one out of credits, failed or ending. */
+export function sandboxCardKeepOffered(
+  summary: SandboxSummary,
+  state: HostSandboxState | null,
+  frozen: boolean,
+): boolean {
+  return (
+    sandboxKeepOffered(summary) &&
+    !frozen &&
+    state !== null &&
+    state !== "failed" &&
+    state !== "destroying" &&
+    state !== "destroyed"
+  );
+}
+
+/**
+ * What a sandbox does when idle, as the words after "When idle". It suspends
+ * once idle for its period; a failed agent's sandbox is destroyed instead, and a
+ * setup build's is removed when its build ends. The Automations row is
+ * released, its files kept, once no shell has run for its period.
  * Once released, the state line already says the files are kept and the next
  * shell starts it, so the rule keeps only its period.
  */
@@ -393,12 +407,17 @@ export function sandboxIdleLine(
   const minutes = summary.idleMinutes ?? SANDBOX_DEFAULT_IDLE_MINUTES;
   if (summary.kind === "automation") {
     return state === "released"
-      ? `Stops after ${formatMinutes(minutes)} idle`
-      : `Stops after ${formatMinutes(minutes)} idle · files kept · the next shell starts it`;
+      ? `Stops after ${formatMinutes(minutes)}`
+      : `Stops after ${formatMinutes(minutes)} · files kept · the next shell starts it`;
   }
-  return summary.burst
-    ? `Destroyed after ${formatMinutes(minutes)} idle`
-    : `Suspends after ${formatMinutes(minutes)} idle`;
+  switch (sandboxCardIdleKind(summary, state)) {
+    case "destroys":
+      return `Destroyed after ${formatMinutes(minutes)}`;
+    case "setup-build":
+      return SETUP_BUILD_REMOVAL_LINE;
+    case "suspends":
+      return `Suspends after ${formatMinutes(minutes)}`;
+  }
 }
 
 /**
@@ -421,6 +440,28 @@ export function sandboxSuspendKeepsLine(
   }
 }
 
+/**
+ * The settings steps that landed, and how many there are with those still
+ * arriving. A step of several settings has not applied while one is arriving.
+ */
+export function sandboxSettingsProgress(
+  items: readonly { readonly kind: string; readonly status: string }[],
+  guestConfigured: boolean | null,
+): { readonly steps: SandboxSettingsSteps; readonly total: number } {
+  // The shared step names, read by naming every arriving setting as landed.
+  const arriving = sandboxSettingsSteps(
+    items
+      .filter(({ status }) => status === "pending" || status === "received")
+      .map(({ kind }) => ({ kind, status: "applied" })),
+  ).applied;
+  const landed = sandboxSettingsEvidence(items, guestConfigured);
+  const applied = landed.applied.filter((step) => !arriving.includes(step));
+  return {
+    steps: { applied, notApplied: landed.notApplied },
+    total: new Set([...applied, ...landed.notApplied, ...arriving]).size,
+  };
+}
+
 /** The translated setup failure, absent once settings apply or before a report. */
 export function sandboxGuestConfigFailure(
   summary: SandboxSummary,
@@ -439,9 +480,21 @@ export function sandboxGuestConfigFailureReason(reason: string | null): string {
       return "The sandbox couldn't connect to Traycer.";
     case "guest-runtime-unavailable":
       return "Sandbox setup isn't available right now.";
+    case "disk-full":
+      return "This sandbox's disk is full. Agents can't start here until you free up space.";
     default:
       return "Settings did not apply. Agents can't start here until they do.";
   }
+}
+
+/** `null` while there is room, and while the card already says that the disk is full. */
+export function sandboxLowDiskLine(summary: SandboxSummary): string | null {
+  const freeMb = summary.lowDiskFreeMb ?? null;
+  if (freeMb === null || summary.guestConfigFailureReason === "disk-full")
+    return null;
+  // The host reports in steps of 100 MB, so 0 is any smaller rest.
+  const left = freeMb < 100 ? "less than 100 MB" : formatMemory(freeMb);
+  return `This sandbox's disk is almost full: ${left} left.`;
 }
 
 /**
@@ -472,8 +525,8 @@ export function sandboxHostVouches(hostState: HostHealthState): boolean {
  * `null` when there is nothing to say: the sandbox is not awake (its grants
  * are refused until it is, and the state line already says where it stands),
  * its host is not reachable, the server reports no phase (one from before the
- * field, or a sandbox with no brokered secrets), or the phase is one this
- * build does not know - which is shown as nothing, never as ready.
+ * field), or the phase is one this build does not know - which is shown as
+ * nothing, never as ready.
  *
  * The phase is the one the host LAST reported, so the line stands only while
  * `sandboxHostVouches(hostState)`.
@@ -575,16 +628,20 @@ export function sandboxHeaderFailureLine(sandbox: {
   readonly frozen: boolean;
   readonly summary: SandboxSummary | null;
 }): string | null {
+  const { summary } = sandbox;
   if (sandbox.frozen) return null;
   if (sandbox.state === "failed")
-    return sandboxStateLine(sandbox.state, sandbox.summary);
+    return `${sandboxFailedToStart(summary?.failureCode ?? null)}.`;
+  // The control plane clears the code only when the row next wakes, so on a
+  // stopped row it is a start (or stop) that did not complete: a rolled-back
+  // start lands here, and without the reason the person retries forever.
   if (
     sandbox.state === "stopped" &&
-    sandbox.summary !== null &&
-    sandbox.summary.failureCode !== null &&
-    !sandboxWakeCancelled(sandbox.summary)
+    summary !== null &&
+    summary.failureCode !== null &&
+    !sandboxWakeCancelled(summary)
   )
-    return sandboxStateLine(sandbox.state, sandbox.summary);
+    return stoppedFailureLine(summary.failureCode);
   return null;
 }
 

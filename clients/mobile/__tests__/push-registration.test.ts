@@ -2526,6 +2526,27 @@ describe("activationPayloadFromPushData", () => {
         blockId: "feedback-1",
       },
     },
+    {
+      target: "agent request",
+      data: { requestId: "request-1", requestBlockId: "block-1" },
+      route: {
+        kind: "chat",
+        epicId: "ep",
+        chatId: "ch",
+        requestId: "request-1",
+        requestBlockId: "block-1",
+      },
+    },
+    {
+      target: "agent request with no block",
+      data: { requestId: "request-1" },
+      route: {
+        kind: "chat",
+        epicId: "ep",
+        chatId: "ch",
+        requestId: "request-1",
+      },
+    },
   ])("maps an exact $target route with its origin host", ({ data, route }) => {
     expect(
       activationPayloadFromPushData({
@@ -2590,6 +2611,37 @@ describe("activationPayloadFromPushData", () => {
       feed: { source: "cloud", id: "e" },
       originHostId: null,
     });
+  });
+
+  it.each([
+    {
+      label: "its chat, with the setup to open once the chat is gone",
+      data: { epicId: "ep", chatId: "ch", setupOs: "windows" },
+      route: {
+        kind: "chat",
+        epicId: "ep",
+        chatId: "ch",
+        ifGone: { kind: "sandboxSetup", environmentId: "env", os: "windows" },
+      },
+    },
+    {
+      label: "the setup when it has no chat",
+      data: { epicId: null, chatId: null, setupOs: "windows" },
+      route: { kind: "sandboxSetup", environmentId: "env", os: "windows" },
+    },
+    {
+      label: "its chat alone when the system is missing",
+      data: { epicId: "ep", chatId: "ch" },
+      route: { kind: "chat", epicId: "ep", chatId: "ch" },
+    },
+  ])("routes a push about a sandbox setup to $label", ({ data, route }) => {
+    expect(
+      activationPayloadFromPushData({
+        entryId: "e",
+        setupEnvironmentId: "env",
+        ...data,
+      }),
+    ).toHaveProperty("route", route);
   });
 
   it("routes to the chat alone when an older push still names a bot, a thread and a row", () => {

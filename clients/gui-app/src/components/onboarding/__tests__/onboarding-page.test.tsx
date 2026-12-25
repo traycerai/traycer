@@ -225,6 +225,7 @@ function tourScope(selection: HostScopeSelection): HostScope {
           kind: "sandbox",
           sandbox: {
             state: "awake",
+            registryState: "awake",
             frozen: false,
             summary: null,
             ownerKind: "unknown",

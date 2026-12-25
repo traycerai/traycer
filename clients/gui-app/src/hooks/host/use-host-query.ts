@@ -26,6 +26,10 @@ import {
 import type { HostRequester } from "@traycer-clients/shared/host-client/host-client";
 import { anyAbortSignal } from "@traycer-clients/shared/auth/request-abort";
 import {
+  beginModelCatalogRead,
+  shareModelCatalogResult,
+} from "@/lib/query/model-catalog-evidence";
+import {
   guardHostDispatch,
   hostDispatchIsCurrent,
 } from "@traycer/protocol/host-transport/dispatch-lifetime";
@@ -39,6 +43,7 @@ import {
 } from "@traycer-clients/shared/host-client/host-rpc-routing";
 import { HostRequestControlFlowError } from "@traycer-clients/shared/host-client/host-request-coordinator";
 import {
+  HostRequestAbortedError,
   HostRpcError,
   toHostRpcError,
   type RequestOfMethod,
@@ -54,6 +59,7 @@ import type { HostRpcRegistry } from "@/lib/host";
 import { queryKeys } from "@/lib/query-keys";
 import { HostBelowMinimumError } from "@/lib/host/host-below-minimum-error";
 import {
+  guardedHostSelect,
   withHostQueryErrorBoundary,
   withHostMutationErrorBoundary,
 } from "@/lib/query/host-query-error-boundary";
@@ -202,6 +208,25 @@ export interface UseHostQueryWithResponseMapOptions<
    * on the retained host credential.
    */
   readonly preflight?: () => void;
+  /**
+   * Read again when the host client is about to send this dispatch, which
+   * can be after it waited in the client's queue behind another call, and
+   * before each transport retry: `false` drops it unsent. For a read whose
+   * demand can end while it waits, which neither `enabled` nor `preflight`
+   * reaches once the request has left the queryFn.
+   */
+  readonly dispatchIsCurrent?: (dispatchSignal: AbortSignal) => boolean;
+  /**
+   * Opts in to sending a dispatch once more, at once, when the host client
+   * withdrew it unsent before `dispatchIsCurrent` was asked about it: the
+   * client may hold it together with another caller's identical request,
+   * sent only if that caller's check allows. It is sent again only while the
+   * fetch is still wanted and `dispatchIsCurrent` holds, and is checked again
+   * at that dispatch. Never after its own refusal or cancellation, a send
+   * that may have reached the host, or a second withdrawal. Needs
+   * `dispatchIsCurrent`.
+   */
+  readonly resendJoinedWithdrawal?: boolean;
   /** Version floor checked by the connection carrying this dispatch. */
   readonly requiredHostMethodVersion?: () => RequiredHostMethodVersion | null;
   /**
@@ -246,7 +271,117 @@ export type UseHostQueryOptions<
   "mapResponse" | "poolDraftsScopeId"
 >;
 
-function runHostQueryPreflight(
+/** A dispatch with a response budget, a copy retry or a dispatch-time check. */
+function dispatchesWithOptions(args: {
+  readonly responseTimeoutMs?: number;
+  readonly copyReadRetryId?: string | undefined;
+  readonly dispatchIsCurrent?: (dispatchSignal: AbortSignal) => boolean;
+}): boolean {
+  return (
+    args.responseTimeoutMs !== undefined ||
+    args.copyReadRetryId !== undefined ||
+    args.dispatchIsCurrent !== undefined
+  );
+}
+
+/** One request attempt's record of its dispatch guard. */
+interface DispatchGuardRecord {
+  /** Set when the guard was asked about this attempt's dispatch. */
+  asked: boolean;
+  /** Set when the guard refused this attempt's dispatch. */
+  refused: boolean;
+}
+
+/**
+ * The dispatch lifetime that carries `dispatchIsCurrent`, when there is one.
+ * A refusal is recorded as the guard gives it: whether the read is wanted
+ * again by the time the failure arrives does not make it a failure.
+ */
+function dispatchLifetime(
+  signal: AbortSignal,
+  dispatchIsCurrent: ((dispatchSignal: AbortSignal) => boolean) | undefined,
+  record: DispatchGuardRecord,
+): { readonly dispatchSignal?: AbortSignal } {
+  if (dispatchIsCurrent === undefined) return {};
+  const dispatchSignal = AbortSignal.any([signal]);
+  return {
+    dispatchSignal: guardHostDispatch(dispatchSignal, () => {
+      record.asked = true;
+      const current = dispatchIsCurrent(dispatchSignal);
+      if (!current) record.refused = true;
+      return current;
+    }),
+  };
+}
+
+/**
+ * `send`, and once more at once when `isCurrent` is given and the host client
+ * withdrew the first send unsent before this attempt's own guard was asked:
+ * it may have held it together with another caller's identical request, sent
+ * only if that caller's check allowed. The second send goes only while the
+ * fetch is still wanted and `isCurrent` holds, and its own guard is asked at
+ * its dispatch. Nothing more after the attempt's own refusal or cancellation,
+ * a send that may have reached the host, or a second withdrawal.
+ */
+async function sendOnceMoreIfWithdrawnUnasked<Response>(
+  send: (record: DispatchGuardRecord) => Promise<Response>,
+  record: DispatchGuardRecord,
+  signal: AbortSignal,
+  isCurrent: ((dispatchSignal: AbortSignal) => boolean) | null,
+): Promise<Response> {
+  try {
+    return await send(record);
+  } catch (error) {
+    if (
+      isCurrent === null ||
+      !(error instanceof HostRequestAbortedError) ||
+      error.mayHaveDispatched ||
+      record.asked ||
+      signal.aborted ||
+      !isCurrent(signal)
+    )
+      throw error;
+    return send(record);
+  }
+}
+
+/** A dispatch this attempt's own guard dropped before it was sent. */
+function droppedByDispatchGuard(
+  error: unknown,
+  record: DispatchGuardRecord,
+): boolean {
+  return (
+    record.refused &&
+    error instanceof HostRequestAbortedError &&
+    !error.mayHaveDispatched
+  );
+}
+
+/** What a failed request attempt throws, once it has reverted what it must. */
+function failedAttemptOutcome(
+  error: unknown,
+  attempt: {
+    readonly guardRecord: DispatchGuardRecord;
+    readonly signal: AbortSignal;
+    readonly cancelCurrentFetch: () => void;
+  },
+): unknown {
+  if (error instanceof HostBelowMinimumError) {
+    // Throwing a silent cancellation alone leaves an initial fetch in
+    // flight, where the recovery sweep deliberately does not reach it.
+    attempt.cancelCurrentFetch();
+  }
+  if (droppedByDispatchGuard(error, attempt.guardRecord)) {
+    // Never sent: the read was withdrawn, not failed. It reverts quietly, as
+    // a refused preflight does, before Query decides on a retry; an attempt
+    // already cancelled has nothing left to revert.
+    if (!attempt.signal.aborted) attempt.cancelCurrentFetch();
+    return new HostRequestControlFlowError("request-superseded");
+  }
+  return error;
+}
+
+export function runHostQueryPreflight(
   preflight: (() => void) | undefined,
   signal: AbortSignal,
   cancelCurrentFetch: () => void,
@@ -275,7 +410,7 @@ function runHostQueryPreflight(
  * time: a second derivation agrees until this one moves, and then it silently
  * names a different entry with every type still checking.
  */
-function useHostQueryEntry<
+export function useHostQueryEntry<
   Registry extends HostRpcRegistry,
   Method extends keyof Registry & keyof HostRpcRegistry & string,
 >(
@@ -558,6 +693,12 @@ export function useHostQueryWithResponseMap<
     method,
     poll,
   );
+  // Opted in, a dispatch withdrawn before its own check was asked is sent
+  // once more while this check holds.
+  const resendIsCurrent =
+    args.resendJoinedWithdrawal === true
+      ? (args.dispatchIsCurrent ?? null)
+      : null;
   const cancelCurrentFetch = (): void => {
     void queryClient.cancelQueries(
       { queryKey, exact: true },
@@ -569,6 +710,10 @@ export function useHostQueryWithResponseMap<
   // Coordinator control flow deliberately remains TanStack cancellation.
   const request = ({ signal }: QueryFunctionContext): Promise<TData> =>
     withHostQueryErrorBoundary(method, async () => {
+      const guardRecord: DispatchGuardRecord = {
+        asked: false,
+        refused: false,
+      };
       try {
         // Refused here as dispatch would refuse it, so nothing is sent.
         if (computerNeeded) throw computerNeededError(method);
@@ -599,19 +744,31 @@ export function useHostQueryWithResponseMap<
           cancelCurrentFetch();
           throw new HostRequestControlFlowError("authority-superseded");
         }
-        const responseTimeoutMs = args.responseTimeoutMs;
+        const acceptModelCatalog = beginModelCatalogRead({
+          method,
+          client,
+          hostId: servingHostId,
+          queryClient,
+          queryKey,
+          signal,
+        });
         let response: ResponseOfMethod<Registry, Method>;
-        if (
-          responseTimeoutMs !== undefined ||
-          args.copyReadRetryId !== undefined
-        ) {
-          response = await client.requestWithOptions(method, payload, {
-            responseTimeoutMs: responseTimeoutMs ?? null,
-            copyReadRetryId: args.copyReadRetryId,
-            idempotencyKey: null,
-            requiredHostMethodVersion: requirement,
+        if (dispatchesWithOptions(args)) {
+          const send = (record: DispatchGuardRecord) =>
+            client.requestWithOptions(method, payload, {
+              responseTimeoutMs: args.responseTimeoutMs ?? null,
+              copyReadRetryId: args.copyReadRetryId,
+              idempotencyKey: null,
+              requiredHostMethodVersion: requirement,
+              signal,
+              ...dispatchLifetime(signal, args.dispatchIsCurrent, record),
+            });
+          response = await sendOnceMoreIfWithdrawnUnasked(
+            send,
+            guardRecord,
             signal,
-          });
+            resendIsCurrent,
+          );
         } else if (requirement !== null) {
           response = await client.requestWithSignalRequiringHostMethodVersion(
             method,
@@ -623,25 +780,28 @@ export function useHostQueryWithResponseMap<
           response = await client.requestWithSignal(method, payload, signal);
         }
         return await mapResponse({
-          response,
+          response: acceptModelCatalog(response),
           queryClient,
           queryKey,
           requestContext,
           signal,
         });
       } catch (error) {
-        if (error instanceof HostBelowMinimumError) {
-          // Throwing a silent cancellation alone leaves an initial fetch in
-          // flight, where the recovery sweep deliberately does not reach it.
-          cancelCurrentFetch();
-        }
-        throw error;
+        throw failedAttemptOutcome(error, {
+          guardRecord,
+          signal,
+          cancelCurrentFetch,
+        });
       }
     });
 
   const finalOptions = queryOptions<TData, HostRpcError, TSelected>({
     ...queryOptionsWithoutReservedFields,
     ...tablePollingOptions,
+    ...(method === "agent.gui.listModels" &&
+    baseOptions.structuralSharing === undefined
+      ? { structuralSharing: shareModelCatalogResult }
+      : {}),
     // The refusal is lasting until a computer serves, which moves the key.
     ...(computerNeeded ? { retry: false } : {}),
     // With a `select`, TanStack shares the selected value through this
@@ -660,19 +820,8 @@ export function useHostQueryWithResponseMap<
           },
         }
       : {}),
-    // A throw inside a caller-supplied `select` is stored by the observer
-    // as `result.error` - the same `HostRpcError`-typed channel the queryFn
-    // boundary protects - so it must be normalized too.
     select:
-      select === undefined
-        ? undefined
-        : (data) => {
-            try {
-              return select(data);
-            } catch (error) {
-              throw toHostRpcError(error, method);
-            }
-          },
+      select === undefined ? undefined : guardedHostSelect(select, method),
     queryKey,
     queryFn: request,
     // The builder's stamp is an identity input to the coordinator. It must
@@ -785,6 +934,13 @@ export interface UseHostMutationOptions<
    * way to have a command applied twice under one name.
    */
   readonly idempotencyKey?: (variables: TVariables) => string | null;
+  /** Keep a refused write pending on its original press, before any settlement. */
+  readonly sendPending?: (
+    client: HostRequester<Registry>,
+    request: RequestOfMethod<Registry, Method>,
+    send: () => Promise<ResponseOfMethod<Registry, Method>>,
+    signal: AbortSignal | undefined,
+  ) => Promise<ResponseOfMethod<Registry, Method>>;
   /**
    * Substitutes the response the rest of the mutation sees, with the ability to
    * SEND AGAIN first.
@@ -1082,23 +1238,32 @@ function dispatchOnPress<
             });
     const send = (): Promise<ResponseOfMethod<Registry, Method>> =>
       sendOnPress(write, args.method, null, mappedDispatch);
-    const dispatched =
-      settings === null
-        ? await send()
-        : await sendFollowedSave(
-            pendingOnPress(
-              write,
-              await settings.follow.follow(params, client, settings.origin),
-            ),
+    let dispatched: ResponseOfMethod<Registry, Method>;
+    if (settings !== null) {
+      dispatched = await sendFollowedSave(
+        pendingOnPress(
+          write,
+          await settings.follow.follow(params, client, settings.origin),
+        ),
+        send,
+        (saved) =>
+          settings.follow.answerSaved({
+            request: params,
+            client,
+            saved,
             send,
-            (saved) =>
-              settings.follow.answerSaved({
-                request: params,
-                client,
-                saved,
-                send,
-              }),
-          );
+          }),
+      );
+    } else if (args.sendPending !== undefined) {
+      dispatched = await args.sendPending(
+        client,
+        params,
+        send,
+        args.signalFor?.(variables),
+      );
+    } else {
+      dispatched = await send();
+    }
     // Between the dispatch and `onResponse`, so a substituted response is
     // what every arm below sees - including the caller's `onSuccess` and
     // whatever `mutateAsync` resolves with.

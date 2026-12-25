@@ -36,7 +36,10 @@ export interface OwnershipEntry {
 
 export type OwnershipClaimResult =
   | { readonly ok: true }
-  | { readonly ok: false; readonly currentOwner: string };
+  | { readonly ok: false; readonly currentOwner: string }
+  | { readonly ok: false; readonly unadmitted: true };
+
+export type OwnershipReleaseResult = { readonly released: boolean };
 
 /**
  * Which Epics one window currently has a VISIBLE pane of - the cross-window
@@ -131,6 +134,13 @@ export interface PerWindowLandingDraft {
    * Present only while the draft has one.
    */
   readonly namedHostId?: string;
+  /**
+   * The host the renderer's order for a new bot placed the draft on while no
+   * computer served the app; present only while set.
+   */
+  readonly ruleHostId?: string;
+  /** The computer's folders, kept while the draft is on a sandbox. */
+  readonly keptWorkspace?: JsonValue;
   /** Host that owns or is adopting the mirrored row. */
   readonly mirrorHostId?: string;
   /** Closed on this device only, never sent to a host; present only while set. */

@@ -41,7 +41,13 @@ const mocks = vi.hoisted(() => {
     ]),
     navigate: vi.fn(),
     openTile,
-    epicHandle: { store: {} },
+    epicHandle: {
+      store: {
+        getState: () => ({ artifactRecordMode: null }),
+        getInitialState: () => ({ artifactRecordMode: null }),
+        subscribe: () => () => undefined,
+      },
+    },
     // A STABLE object reference returned on every call, matching how the
     // real hook (context/Zustand-backed) behaves - a fresh literal per call
     // would destabilize every memo/callback downstream of it for reasons
@@ -224,6 +230,9 @@ beforeEach(() => {
 
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
 
+/** One function for every render, as the tile's own check is. */
+const alwaysNavigable = (): boolean => true;
+
 describe("useArtifactLinkOpener", () => {
   it("queries roots with the tab client while resolving artifacts with the default client", () => {
     renderHook(
@@ -232,6 +241,7 @@ describe("useArtifactLinkOpener", () => {
           epicId: "epic-1",
           artifactId: "artifact-1",
           viewTabId: "tab-1",
+          canNavigate: alwaysNavigable,
         }),
       { wrapper: QueryWrapper },
     );
@@ -260,6 +270,7 @@ describe("useArtifactLinkOpener", () => {
           epicId: "epic-1",
           artifactId: "artifact-1",
           viewTabId: "tab-1",
+          canNavigate: alwaysNavigable,
         }),
       { wrapper: QueryWrapper },
     );
@@ -303,6 +314,7 @@ describe("useArtifactLinkOpener", () => {
           epicId: "epic-1",
           artifactId: "artifact-1",
           viewTabId: "tab-1",
+          canNavigate: alwaysNavigable,
         }),
       { wrapper: QueryWrapper },
     );
@@ -331,6 +343,7 @@ describe("useArtifactLinkOpener", () => {
           epicId: "epic-1",
           artifactId: "artifact-1",
           viewTabId: "tab-1",
+          canNavigate: alwaysNavigable,
         }),
       { wrapper: QueryWrapper },
     );
@@ -356,6 +369,7 @@ describe("useArtifactLinkOpener", () => {
           epicId: "epic-1",
           artifactId: "artifact-1",
           viewTabId: "tab-1",
+          canNavigate: alwaysNavigable,
         }),
       { wrapper: QueryWrapper },
     );
@@ -385,6 +399,7 @@ describe("useArtifactLinkOpener", () => {
           epicId: "epic-1",
           artifactId: "artifact-1",
           viewTabId: "tab-1",
+          canNavigate: alwaysNavigable,
         }),
       { wrapper: QueryWrapper },
     );
@@ -404,6 +419,7 @@ describe("useArtifactLinkOpener", () => {
           epicId: "epic-1",
           artifactId: "artifact-1",
           viewTabId: "tab-1",
+          canNavigate: alwaysNavigable,
         }),
       { wrapper: QueryWrapper },
     );
@@ -427,6 +443,7 @@ describe("useArtifactLinkOpener", () => {
           epicId: "epic-1",
           artifactId: "artifact-1",
           viewTabId: "tab-1",
+          canNavigate: alwaysNavigable,
         }),
       { wrapper: QueryWrapper },
     );
@@ -467,6 +484,7 @@ describe("useArtifactLinkOpener", () => {
           epicId: "epic-1",
           artifactId: "artifact-1",
           viewTabId: "tab-1",
+          canNavigate: alwaysNavigable,
         }),
       { wrapper: QueryWrapper },
     );
@@ -492,6 +510,7 @@ describe("useArtifactLinkOpener", () => {
           epicId: "epic-1",
           artifactId: "artifact-1",
           viewTabId: "tab-1",
+          canNavigate: alwaysNavigable,
         }),
       { wrapper: QueryWrapper },
     );
@@ -521,6 +540,7 @@ describe("useArtifactLinkOpener", () => {
           epicId: "epic-1",
           artifactId: "artifact-1",
           viewTabId: "tab-1",
+          canNavigate: alwaysNavigable,
         }),
       { wrapper: QueryWrapper },
     );
@@ -566,6 +586,7 @@ describe("useArtifactLinkOpener", () => {
           epicId: "epic-1",
           artifactId: "artifact-1",
           viewTabId: "tab-1",
+          canNavigate: alwaysNavigable,
         }),
       { wrapper: QueryWrapper },
     );
@@ -611,8 +632,12 @@ describe("useArtifactLinkOpener", () => {
       name: "Sub ticket",
       hostId: "tab-host",
     });
+    // A tab of its own: a preview would take the linking artifact's place.
     expect(mocks.openTile).toHaveBeenCalledWith(
-      expect.objectContaining({ target: { tabId: "tab-1" } }),
+      expect.objectContaining({
+        target: { tabId: "tab-1" },
+        gesture: "explicit",
+      }),
       "user",
     );
   });
@@ -637,6 +662,7 @@ describe("useArtifactLinkOpener", () => {
           epicId: "epic-1",
           artifactId: "artifact-1",
           viewTabId: "tab-1",
+          canNavigate: alwaysNavigable,
         }),
       { wrapper: QueryWrapper },
     );
@@ -688,6 +714,7 @@ describe("useArtifactLinkOpener", () => {
           epicId: "epic-1",
           artifactId: "artifact-1",
           viewTabId: "tab-1",
+          canNavigate: alwaysNavigable,
         }),
       { wrapper: QueryWrapper },
     );
@@ -720,6 +747,7 @@ describe("useArtifactLinkOpener", () => {
           epicId: "epic-1",
           artifactId: "artifact-1",
           viewTabId: "tab-1",
+          canNavigate: alwaysNavigable,
         }),
       { wrapper: QueryWrapper },
     );
@@ -762,6 +790,7 @@ describe("useArtifactLinkOpener", () => {
           epicId: "epic-1",
           artifactId: "artifact-1",
           viewTabId: "tab-1",
+          canNavigate: alwaysNavigable,
         }),
       { wrapper: QueryWrapper },
     );
@@ -816,6 +845,7 @@ describe("useArtifactLinkOpener", () => {
           epicId: "epic-1",
           artifactId: "artifact-1",
           viewTabId: "tab-1",
+          canNavigate: alwaysNavigable,
         }),
       { wrapper: QueryWrapper },
     );
@@ -860,6 +890,7 @@ describe("useArtifactLinkOpener", () => {
           epicId: "epic-1",
           artifactId: "artifact-1",
           viewTabId: "tab-1",
+          canNavigate: alwaysNavigable,
         }),
       { wrapper: QueryWrapper },
     );
@@ -897,6 +928,7 @@ describe("useArtifactLinkOpener", () => {
           epicId: "epic-1",
           artifactId: "artifact-1",
           viewTabId: "tab-1",
+          canNavigate: alwaysNavigable,
         }),
       { wrapper: QueryWrapper },
     );
@@ -925,6 +957,7 @@ describe("useArtifactLinkOpener", () => {
           epicId: "epic-1",
           artifactId: "artifact-1",
           viewTabId: "tab-1",
+          canNavigate: alwaysNavigable,
         }),
       { wrapper: QueryWrapper },
     );

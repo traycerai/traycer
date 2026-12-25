@@ -1,6 +1,7 @@
 import "fake-indexeddb/auto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, renderHook } from "@testing-library/react";
+import type { HostNotificationsCloudFeedRowV114 } from "@traycer/protocol/host/notifications/contracts";
 import { createIndexedDbViewReplicaBackend } from "@traycer-clients/shared/view-replica/indexeddb-backend";
 import { ViewReplicaStore } from "@traycer-clients/shared/view-replica/store";
 import {
@@ -32,7 +33,10 @@ function address() {
 }
 
 /** A previous session's replica: on disk, not in this memory. */
-async function seedPreviousSession(entryIds: readonly string[]): Promise<void> {
+async function seedPreviousSession(
+  entryIds: readonly string[],
+  extraRows: readonly HostNotificationsCloudFeedRowV114[],
+): Promise<void> {
   const previous = new ViewReplicaStore(
     createIndexedDbViewReplicaBackend(
       () => globalThis.indexedDB,
@@ -44,7 +48,7 @@ async function seedPreviousSession(entryIds: readonly string[]): Promise<void> {
     notificationFeedReplicaService,
     address(),
     {
-      rows: entryIds.map(feedRow),
+      rows: [...entryIds.map(feedRow), ...extraRows],
       summary: FEED_SUMMARY,
       cloudFeedVersion: { major: 1, minor: 2 },
     },
@@ -71,7 +75,7 @@ describe("notification feed replica", () => {
   });
 
   it("paints the cached feed rows by entry id once warm, and seeds them without making them authoritative", async () => {
-    await seedPreviousSession(["entry-1", "entry-2"]);
+    await seedPreviousSession(["entry-1", "entry-2"], []);
     const { result } = renderHook(() =>
       useViewReplicaPaint(notificationFeedReplicaService, address()),
     );
@@ -105,6 +109,37 @@ describe("notification feed replica", () => {
     const state = useCloudNotificationsStore.getState();
     expect(state.hasSnapshot).toBe(false);
     expect(state.version).toBeNull();
+  });
+
+  it("paints an ordinary row and a task move request together after a cold start", async () => {
+    const ordinary = feedRow("entry-1");
+    const moveRequest: HostNotificationsCloudFeedRowV114 = {
+      ...ordinary,
+      entryId: "move-1",
+      entry: {
+        id: "move-1",
+        updatedAt: 2,
+        readAt: null,
+        kind: "task.move.requested",
+        sourceRef: null,
+        severity: "needs_action",
+        outcome: "completed",
+        epicId: "epic-1",
+        chatId: null,
+        payload: { kind: "task_move_requested", moveId: "move-id-1" },
+      },
+    };
+    await seedPreviousSession([], [ordinary, moveRequest]);
+    const { result } = renderHook(() =>
+      useViewReplicaPaint(notificationFeedReplicaService, address()),
+    );
+    await act(async () => {
+      await viewReplicaStore.warm(ACCOUNT);
+    });
+    expect(result.current?.rows.map((row) => row.entryId)).toEqual([
+      "entry-1",
+      "move-1",
+    ]);
   });
 
   it("does not seed over a live snapshot", () => {
@@ -236,7 +271,7 @@ describe("notification feed replica", () => {
   });
 
   it("stops admitting the cached feed once the account is refused", async () => {
-    await seedPreviousSession(["entry-1"]);
+    await seedPreviousSession(["entry-1"], []);
     await viewReplicaStore.warm(ACCOUNT);
     const { result } = renderHook(() =>
       useViewReplicaPaint(notificationFeedReplicaService, address()),

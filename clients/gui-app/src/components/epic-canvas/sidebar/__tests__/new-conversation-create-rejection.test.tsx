@@ -17,7 +17,11 @@ import {
   useInitialChatHandoffStore,
   type InitialChatHandoff,
 } from "@/stores/epics/initial-chat-handoff-store";
-import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import {
+  HostRpcError,
+  HostTransportFailureError,
+} from "@traycer-clients/shared/host-transport/host-messenger";
+import { markTargetAnswer } from "@traycer/protocol/host-transport/remote/rpc-types";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { createAppQueryClient } from "@/lib/query-client";
 import { NewConversationModalBody } from "../new-conversation-modal";
@@ -84,6 +88,7 @@ interface RejectionCreateChatRequest {
 }
 
 const testState = vi.hoisted(() => ({
+  closeTiles: vi.fn<(epicId: string, chatId: string, hostId: string) => void>(),
   /** Resolved per test - a rejection, or a deferred one for the race case. */
   createChat:
     vi.fn<(request: RejectionCreateChatRequest) => Promise<unknown>>(),
@@ -199,6 +204,9 @@ vi.mock("@/hooks/host/use-composer-placement", () => ({
     submitTarget: PLACEMENT_TARGET,
     hostLabelFor: () => PLACEMENT_TARGET.hostLabel,
     followsEffective: true,
+    nothingCanTake: false,
+    ownerPending: false,
+    thisComputerAllowed: true,
   }),
 }));
 
@@ -226,11 +234,6 @@ vi.mock("@/hooks/epic/use-epic-chat-mutations", () => ({
   }),
 }));
 
-// The agent gates read the placement host's own lists; nothing here stages a
-// sandbox or sits on one, so none of them holds or refuses a send.
-vi.mock("@/hooks/sandboxes/use-sandbox-agent-gate", () => ({
-  useSandboxAgentGate: () => ({ blocked: false, hint: null, notice: null }),
-}));
 vi.mock("@/hooks/sandboxes/use-staged-send-sign-in-check", () => ({
   useStagedSendSignInCheck: () => ({
     check: () => null,
@@ -412,6 +415,7 @@ vi.mock("@/hooks/use-epic-store", () => ({
   useEpicStore: () => ({
     chats: { byId: {}, allIds: [] },
   }),
+  useMaybeEpicStore: (_selector: unknown, fallback: unknown) => fallback,
 }));
 vi.mock("@/providers/use-runner-host", () => ({
   useRunnerHost: () => ({
@@ -478,13 +482,13 @@ vi.mock(
 );
 vi.mock("@/lib/attachments/use-attachment-blob-src", () => ({
   useEpicImageFetcher: () => vi.fn(),
-  useEpicAttachmentBytesPresence: () => null,
 }));
 vi.mock("@/stores/epics/canvas/store", () => ({
   useEpicCanvasStore: {
     getState: () => ({
       markChatTitlePending: vi.fn(),
       clearChatTitlePending: vi.fn(),
+      closeConfirmedDeletedAgentTiles: testState.closeTiles,
     }),
   },
 }));
@@ -519,6 +523,7 @@ function Harness() {
                   parentId={null}
                   hostId={null}
                   dismissPickerRef={dismissPickerRef}
+                  inTile={false}
                   onSubmitted={() => setOpen(false)}
                 />
               </NewConversationTransientContext.Provider>
@@ -577,6 +582,7 @@ beforeEach(() => {
   useNewConversationModalStore.getState().setContent(EPIC_ID, DIRTY_CONTENT);
   useInitialChatHandoffStore.getState().resetForTests();
   testState.createRequests.length = 0;
+  testState.closeTiles.mockReset();
   testState.createChat.mockReset();
   testState.createChat.mockRejectedValue(worktreeCreateRejection());
   testState.getLocalHostId.mockReset();
@@ -641,6 +647,51 @@ describe("new-conversation modal: a rejected create leaves no live pending tab",
     const settled = handoff();
     expect(settled?.status).toBe("failed");
     expect(settled?.failureReason).toBe("Couldn't create the bot.");
+  });
+
+  it.each([
+    {
+      how: "rejects with the host's refusal",
+      answer: () => {
+        const refusal = worktreeCreateRejection();
+        markTargetAnswer(refusal);
+        testState.createChat.mockRejectedValue(refusal);
+      },
+    },
+    {
+      how: "resolves with a refusal",
+      answer: () => {
+        testState.createChat.mockResolvedValue({
+          refusal: { kind: "worktree" },
+        });
+      },
+    },
+  ])("closes the chat's tab when the create $how", async ({ answer }) => {
+    answer();
+    renderModal();
+    await submitAndSettle();
+
+    expect(handoff()?.status).toBe("failed");
+    expect(testState.closeTiles.mock.calls).toEqual([
+      [EPIC_ID, testState.createRequests[0].chatId, HOST_ID],
+    ]);
+  });
+
+  it("keeps the chat's tab when the create's outcome is unknown", async () => {
+    testState.createChat.mockRejectedValue(
+      new HostTransportFailureError({
+        code: "RPC_ERROR",
+        message: "The host did not answer in time.",
+        requestId: "req-1",
+        method: "epic.createChat",
+        fatalDetails: null,
+      }),
+    );
+    renderModal();
+    await submitAndSettle();
+
+    expect(handoff()?.status).toBe("failed");
+    expect(testState.closeTiles).not.toHaveBeenCalled();
   });
 
   // The symmetric case. `markInitialTurnStarted` was

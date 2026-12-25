@@ -1,11 +1,12 @@
 // A signed-in command line, Desktop's and an agent session's included, writes
 // the variables and the selected shell of the environment this computer is in
 // at authn, whether or not a host is running: a host in an environment refuses
-// a change to it. A computer authn confirms is Local, one never enrolled, and
-// a command line with no person's sign-in keep today's way (the host, else the
-// shared file). A machine whose sign-in is managed (a sandbox) asks its
-// running host alone, which sends the save on its own credential; the shared
-// file is never written there (`writeConfigViaRunningHost`).
+// a change to it. A computer authn confirms is Local and one never enrolled
+// keep today's way (the host, else the shared file). A machine whose sign-in
+// is managed (a sandbox) asks its running host alone, which sends the save on
+// its own credential; the shared file is never written there
+// (`writeConfigViaRunningHost`). On a team's host nothing is saved, whoever
+// runs the command, and a computer with nobody signed in asks for a sign-in.
 import { readdir, readFile } from "node:fs/promises";
 import {
   defaultShellArgs,
@@ -46,9 +47,6 @@ import {
   type CliConfig,
 } from "../store/config-store";
 import { readCredentials } from "../store/credentials";
-import type { AuthenticatedUser } from "@traycer/protocol/auth";
-import { composeRequestAbort } from "@traycer-clients/shared/auth/request-abort";
-import { validateAuthTokenIdentityAccessOnceAbortable } from "../../../shared/auth/auth-validation";
 import {
   isProcessAlive,
   matchLiveProcessStartIdentity,
@@ -71,9 +69,12 @@ import {
   ownershipUnconfirmedCliError,
   storedCredentialRejectedCliError,
 } from "./host-door-words";
-import { currentCliAuthMode } from "./managed-host-auth";
+import {
+  currentCliAuthMode,
+  printableLabel,
+  teamMachineOfHostCredential,
+} from "./managed-host-auth";
 import type { HostAuth } from "./host-auth";
-import { printable } from "./profile-target";
 
 // The host already prints these when it refuses an environment write.
 const ENVIRONMENT_REFUSED_MESSAGE =
@@ -108,7 +109,14 @@ const hostListSchema = z.object({
 /** A row for this host must carry its binding: an environment id, or null for Local. */
 const hostPlacementSchema = z.object({
   environmentId: z.string().min(1).nullable(),
+  kind: z.unknown().optional(),
+  owner: z.unknown().optional(),
 });
+
+const hostOwnerSchema = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("user") }),
+  z.object({ kind: z.literal("team"), name: z.string() }),
+]);
 
 const itemRowSchema = z.object({
   key: z.string().min(1),
@@ -121,7 +129,7 @@ const itemRowsSchema = z.object({
   items: z.array(itemRowSchema),
 });
 
-const variableValueSchema = z.object({ value: z.string() });
+const variableValueSchema = z.object({ value: z.string().nullable() });
 
 const shellValueSchema = z.object({
   path: z.string().min(1),
@@ -143,63 +151,20 @@ export interface EnvironmentTarget {
   readonly userId: string;
 }
 
-/** How long a refusal already decided waits to name its environment's page. */
-const SETTINGS_PAGE_READ_MS = 3_000;
+/** The team this machine belongs to. `name` is null when authn did not state it. */
+interface OwningTeam {
+  readonly machine: "computer" | "sandbox";
+  readonly name: string | null;
+}
 
 /**
- * Where in the app a setting of `target`'s environment is changed, as its
- * host says it: "Settings ▸ Personal", "Settings ▸ " and a team's name as the
- * app's picker shows it (its slug), "Settings ▸ your team" while the sign-in
- * record names no slug for it, or "Settings" while the kind is unknown. It is
- * one access-only read on the command's own bearer, bounded so it cannot hold
- * up the refusal: nothing is refreshed, and nothing is left running.
+ * `local`: today's way (a running host, else the shared file). `team` is null
+ * on a person's computer.
  */
-export async function settingsPageOf(
-  target: EnvironmentTarget,
-): Promise<string> {
-  let auth: HostAuth;
-  try {
-    auth = pinnedHostAuth(target);
-  } catch {
-    return "Settings";
-  }
-  const deadline = composeRequestAbort(null, SETTINGS_PAGE_READ_MS);
-  try {
-    const read = await validateAuthTokenIdentityAccessOnceAbortable({
-      authnBaseUrl: auth.authnBaseUrl,
-      token: auth.token,
-      signal: deadline.signal,
-    });
-    return read.kind === "valid" && read.user.user.id === auth.userId
-      ? settingsPageIn(read.user, target.environmentId)
-      : "Settings";
-  } finally {
-    deadline.clear();
-  }
-}
-
-function settingsPageIn(
-  user: AuthenticatedUser,
-  environmentId: string,
-): string {
-  if (user.environments.personal === environmentId)
-    return "Settings ▸ Personal";
-  const team = user.environments.teams.find(
-    (row) => row.environmentId === environmentId,
-  );
-  if (team === undefined) return "Settings";
-  const slug = user.teamSubscriptions.find(
-    (subscription) => subscription.team.id === team.teamId,
-  )?.team.slug;
-  return slug === undefined || slug.trim().length === 0
-    ? "Settings ▸ your team"
-    : `Settings ▸ ${printable(slug)}`;
-}
-
-/** `local`: today's way (a running host, else the shared file). */
-type EnvironmentPlacement =
+type EnvironmentPlacement = { readonly team: OwningTeam | null } & (
   | { readonly kind: "local" }
-  | ({ readonly kind: "environment" } & EnvironmentTarget);
+  | ({ readonly kind: "environment" } & EnvironmentTarget)
+);
 
 /**
  * authn could not be reached on a read, before anything that changes the
@@ -235,6 +200,27 @@ function environmentHeld(): CliError {
     details: null,
     exitCode: 1,
   });
+}
+
+/** Every save on a team's host. A person changes it in Settings, on their own role. */
+function teamHostRefusal(team: OwningTeam): CliError {
+  const { machine } = team;
+  const name = team.name === null ? "" : printableLabel(team.name).trim();
+  return cliError({
+    code: CLI_ERROR_CODES.CONFIG_TEAM_HOST,
+    message:
+      name.length === 0
+        ? `This ${machine} belongs to a team. Change this in Settings \u25B8 your team.`
+        : `This ${machine} belongs to ${name}. Change this in Settings \u25B8 ${name}.`,
+    details: null,
+    exitCode: 1,
+  });
+}
+
+/** Refuses the save when the host's own credential files name a team. */
+async function refuseTeamHost(): Promise<void> {
+  const machine = await teamMachineOfHostCredential();
+  if (machine !== null) throw teamHostRefusal({ machine, name: null });
 }
 
 const unreachableErrors = new WeakSet<CliError>();
@@ -462,15 +448,18 @@ function unreadablePlacement(): CliError {
 }
 
 /**
- * Null only when authn names this computer and states it is in no
- * environment. A computer the person's directory does not list (another
- * person's, or a team the person left), or a row without its binding, is not
- * shown to be Local, so nothing is saved.
+ * `environmentId` is null only when authn names this computer and states it
+ * is in no environment. A computer the person's directory does not list
+ * (another person's, or a team the person left), or a row without its
+ * binding, is not shown to be Local, so nothing is saved.
  */
-async function computerEnvironmentId(
+async function computerPlacement(
   session: CliEnvironmentCloud,
   hostId: string,
-): Promise<string | null> {
+): Promise<{
+  readonly environmentId: string | null;
+  readonly team: OwningTeam | null;
+}> {
   const answer = await readAuthn(session, async () => {
     const sent = await ask(session, "GET", HOSTS_PATH, null);
     const failure = refusalOf(session, sent);
@@ -483,19 +472,33 @@ async function computerEnvironmentId(
   const list = hostListSchema.safeParse(answer.body);
   if (!list.success) throw unreadablePlacement();
   const placements = new Set<string | null>();
+  let team: OwningTeam | null = null;
   for (const host of list.data.hosts) {
     if (host.hostId !== hostId) continue;
     const placement = hostPlacementSchema.safeParse(host);
     if (!placement.success) throw unreadablePlacement();
     placements.add(placement.data.environmentId);
+    team ??= owningTeam(placement.data);
   }
   const [environmentId, ...others] = [...placements];
   if (environmentId === undefined || others.length > 0)
     throw unreadablePlacement();
-  return environmentId;
+  return { environmentId, team };
 }
 
-const LOCAL: EnvironmentPlacement = { kind: "local" };
+/** authn leaves the owner out when it cannot read the team's name, so a missing one is a team. */
+function owningTeam(
+  host: z.infer<typeof hostPlacementSchema>,
+): OwningTeam | null {
+  const machine = host.kind === "sandbox" ? "sandbox" : "computer";
+  const parsed = hostOwnerSchema.safeParse(host.owner);
+  if (!parsed.success) return { machine, name: null };
+  return parsed.data.kind === "team"
+    ? { machine, name: parsed.data.name }
+    : null;
+}
+
+const NEVER_ENROLLED: EnvironmentPlacement = { kind: "local", team: null };
 
 /** The command line's sign-in, held for the whole command. */
 interface SignIn {
@@ -505,9 +508,7 @@ interface SignIn {
 
 /**
  * The person's sign-in this computer holds, or null: none stored, or a machine
- * whose sign-in is managed (`resolveHostAuth`'s rule). Sign-in is the
- * credentials file, not `resolveHostAuth`: the existing config tests mock that
- * function, and they have no credentials file.
+ * whose sign-in is managed (`resolveHostAuth`'s rule).
  */
 async function commandSignIn(): Promise<SignIn | null> {
   if (currentCliAuthMode() !== "interactive") return null;
@@ -530,12 +531,16 @@ async function environmentPlacement(
   signIn: SignIn,
 ): Promise<EnvironmentPlacement> {
   const hostId = await enrolledHostId();
-  if (hostId === null) return LOCAL;
-  const environmentId = await computerEnvironmentId(signIn.session, hostId);
+  if (hostId === null) return NEVER_ENROLLED;
+  const { environmentId, team } = await computerPlacement(
+    signIn.session,
+    hostId,
+  );
   return environmentId === null
-    ? LOCAL
+    ? { kind: "local", team }
     : {
         kind: "environment",
+        team,
         environmentId,
         hostId,
         session: signIn.session,
@@ -576,11 +581,17 @@ async function handOver(signIn: SignIn, environmentId: string): Promise<void> {
 }
 
 /**
- * A save. In an environment it is made at authn, then handed to this
+ * A save. On a team's host it is refused before anything is written, whoever
+ * runs it: authn's answer decides whose the computer is, and without one the
+ * host's own credential files do. With nobody signed in on a computer `viaHost`
+ * asks for a sign-in, also before it writes. This stops the ordinary path
+ * only: an agent runs as the same system user and can read the sign-in file.
+ *
+ * In an environment it is made at authn, then handed to this
  * computer's running host (`handOver`). Elsewhere it goes today's
  * way: `viaHost`, then `toFile` when no host answered (`viaHost` is null).
- * `viaHost` gets the sign-in to ask the host under, or null for the stored
- * one (no sign-in is held). When authn could not be reached on the read of
+ * `viaHost` gets the sign-in to ask the host under, or null on a machine
+ * whose sign-in is managed. When authn could not be reached on the read of
  * this computer's placement, a running host takes the save, also from Desktop
  * and an agent session: it saves it as its own on a Local computer and refuses
  * it in an environment, where the unreachable error is what the command says.
@@ -594,8 +605,10 @@ export async function saveConfig<T>(save: {
   readonly toFile: () => Promise<T>;
 }): Promise<T> {
   const signIn = await commandSignIn();
-  if (signIn === null)
+  if (signIn === null) {
+    if (currentCliAuthMode() !== "unreadable") await refuseTeamHost();
     return (await save.viaHost(null)) ?? (await save.toFile());
+  }
   const inEnvironment = async (target: EnvironmentTarget): Promise<T> => {
     try {
       const saved = await save.inEnvironment(target);
@@ -610,14 +623,17 @@ export async function saveConfig<T>(save: {
   let placement: EnvironmentPlacement | undefined;
   try {
     placement = await environmentPlacement(signIn);
+    if (placement.team !== null) throw teamHostRefusal(placement.team);
     if (placement.kind === "environment") return await inEnvironment(placement);
   } catch (error) {
     if (!(error instanceof CliError)) throw error;
+    if (placement === undefined) await refuseTeamHost();
     if (placement?.kind === "environment" && placementRefusals.has(error)) {
-      const environmentId = await computerEnvironmentId(
+      const { environmentId, team } = await computerPlacement(
         signIn.session,
         placement.hostId,
       );
+      if (team !== null) throw teamHostRefusal(team);
       if (environmentId !== null)
         return inEnvironment({ ...placement, environmentId });
     } else {
@@ -871,7 +887,7 @@ function rowsInForce<T>(
 export async function putEnvironmentVariable(
   target: EnvironmentTarget,
   key: string,
-  value: string,
+  value: string | null,
 ): Promise<void> {
   const rows = await readItemRows(target, "variable");
   await putItem(target, rows, "variable", key, { value });
@@ -886,12 +902,12 @@ export async function deleteEnvironmentVariable(
   return deleteItem(target, rows, "variable", key);
 }
 
-/** A value that is not `{ value: string }` is skipped. */
+/** Preserve null masks so they take precedence over the local file. */
 export async function listEnvironmentVariables(
   target: EnvironmentTarget,
-): Promise<ReadonlyMap<string, string>> {
+): Promise<ReadonlyMap<string, string | null>> {
   const rows = await readItemRows(target, "variable");
-  const merged = new Map<string, string>();
+  const merged = new Map<string, string | null>();
   for (const [key, { value }] of rowsInForce(rows, variableValueSchema)) {
     merged.set(key, value);
   }

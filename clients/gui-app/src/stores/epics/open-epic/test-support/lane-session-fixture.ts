@@ -22,7 +22,7 @@
  */
 import {
   epicArtifactRecordSchema,
-  epicStateSubscribeServerFrameSchemaV17,
+  epicStateSubscribeServerFrameSchemaV18,
   type EpicArtifactRecord,
   type EpicCommentThreadRecord,
   type EpicDeletedArtifactRecord,
@@ -47,7 +47,7 @@ import type {
   ChatRecordSummaryV17,
   CompatibleChatRecordSummary,
 } from "@traycer/protocol/host/epic/chat-records";
-import type { EpicStreamClientFactory, OpenEpicStoreHandle } from "../store";
+import type { OpenEpicStoreHandle } from "../store";
 import type {
   EpicLaneSelectionSources,
   EpicLaneUnaries,
@@ -55,10 +55,6 @@ import type {
 import type { EpicRuntimeStreamFactories } from "../runtime/worker/epic-runtime-composition";
 import { absentLaneUnaries } from "./absent-lane-unaries";
 import type { OpenedStoreForTest } from "./open-store-for-test";
-
-const retiredLegacyStreamFactory: EpicStreamClientFactory = () => {
-  throw new Error("epic.subscribe must not open: suites run on the lane arm");
-};
 
 const inertArtifactStreamFactory: ArtifactStreamClientFactory = () => ({
   applyUpdate: () => undefined,
@@ -185,14 +181,14 @@ export function laneStatusSnapshot(input: {
 /** The records lane's snapshot, every row replaced. */
 export function laneStateSnapshot(input: {
   readonly authorityEpoch: string;
-  readonly basis: "cold" | "authorityEpochChanged";
+  readonly basis: "cold" | "authorityEpochChanged" | "resumeTooOld";
   readonly position: number;
   readonly title: string;
   readonly artifactRecords: readonly EpicArtifactRecord[];
   readonly deletedArtifacts: readonly EpicDeletedArtifactRecord[];
   readonly commentThreads: readonly EpicCommentThreadRecord[];
 }): EpicStateSnapshotFrame {
-  const parsed = epicStateSubscribeServerFrameSchemaV17.parse({
+  const parsed = epicStateSubscribeServerFrameSchemaV18.parse({
     kind: "snapshot",
     hasBinaryPayload: false,
     authorityEpoch: input.authorityEpoch,
@@ -266,13 +262,14 @@ export function listedChatRecord(
     pendingMove: false,
     head: null,
   };
-  if (!spec.docResident) return { ...row, publicId: null };
+  if (!spec.docResident) return { ...row, publicId: null, ownerEpoch: 0 };
   return {
     ...row,
     // The host's rule for a chat with no creator fact: the owner started it,
     // or the host did when no owner is named.
     starterUserId: spec.ownerUserId.length > 0 ? spec.ownerUserId : "system",
     publicId: null,
+    ownerEpoch: 0,
   };
 }
 
@@ -363,7 +360,6 @@ function laneSelection(
 /** Lane factories whose lanes never answer. */
 export function silentLaneFactories(): EpicRuntimeStreamFactories {
   return {
-    streamClientFactory: retiredLegacyStreamFactory,
     laneSelection: laneSelection(
       absentLaneUnaries(),
       () => ({ close: () => undefined }),
@@ -420,7 +416,6 @@ export function createLaneSessionDriver(options: {
 
   return {
     factories: {
-      streamClientFactory: retiredLegacyStreamFactory,
       laneSelection: laneSelection(
         options.unaries,
         (_epicId, callbacks) => {
@@ -465,7 +460,7 @@ export function createLaneSessionDriver(options: {
     deliverStateDelta(delta) {
       if (authorityEpoch === null) throw new Error("no task is served yet");
       position += 1;
-      const parsed = epicStateSubscribeServerFrameSchemaV17.parse({
+      const parsed = epicStateSubscribeServerFrameSchemaV18.parse({
         kind: "delta",
         hasBinaryPayload: false,
         authorityEpoch,

@@ -55,7 +55,6 @@ export function useTaskFeedChatIds(
       ...activity.working,
       ...activity.turn,
       ...(activity.awaitingReplies ?? []),
-      ...activity.doing.keys(),
       ...warm,
       ...notified,
     ]);

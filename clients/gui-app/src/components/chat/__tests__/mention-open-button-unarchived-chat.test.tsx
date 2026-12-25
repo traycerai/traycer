@@ -136,7 +136,7 @@ beforeEach(() => {
   session.store
     .getState()
     .applyChatRecords([lookupRow(BOT.id, { chatKind: "bot" })], null);
-  host = createLookupHost(13, LOOKUP_VIEWER);
+  host = createLookupHost(17, LOOKUP_VIEWER);
   detach = attachChatLookupTransport(session.store, host.transport);
   __getOpenEpicRegistryForTests().acquire(TASK, () => session);
   tabId = useEpicCanvasStore.getState().openEpicTab(TASK, "Task");

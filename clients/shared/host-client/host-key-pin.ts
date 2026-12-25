@@ -29,6 +29,17 @@ import type { TimerHandle } from "../host-transport/timer-handle";
  * against the host and its static key, and an absent key cannot erase it.
  */
 
+/** Every remembered PQ pin, from one reading of the store. */
+export interface HostPqPinReading {
+  /**
+   * Whether no pin write has begun since the reading. Ask in the same turn as
+   * the answer is used: a pin written later may differ from it.
+   */
+  isCurrent(): boolean;
+  /** What `readPq` answered for this host when the reading was made. */
+  pqKeyFor(hostId: string, publicKey: string): string | null;
+}
+
 /** The store a shell backs the pins with; see `installHostKeyPinStore`. */
 export interface HostKeyPinStore {
   /** The key pinned for `hostId`, or `null` when this host has never been seen. */
@@ -49,6 +60,8 @@ export interface HostKeyPinStore {
   pin(hostId: string, publicKey: string): Promise<string>;
   /** PQ pin access follows the same atomic first-write rule as the static pin. */
   readPq(hostId: string, publicKey: string): Promise<string | null>;
+  /** One durable reading for a pass over many hosts. Rejects when `readPq` may. */
+  readAllPq(): Promise<HostPqPinReading>;
   pinPq(
     hostId: string,
     publicKey: string,
@@ -406,6 +419,27 @@ function identityKey(hostId: string, publicKey: string): string {
   }
 }
 
+/** Bind the out-of-band comparison to the computer and the complete key suite.
+ * Decode first so a base64 enrollment and a hex directory row compare alike. */
+export function hostVerificationCode(
+  hostId: string,
+  publicKey: string,
+  pqPublicKey: string | null,
+): string {
+  const digest = sha256(
+    concatBytes(
+      utf8ToBytes(JSON.stringify(["traycer-host-verification-v1", hostId])),
+      decodeHostPublicKey(publicKey),
+      pqPublicKey === null
+        ? new Uint8Array()
+        : decodeHostPqPublicKey(pqPublicKey),
+    ),
+  );
+  return bytesToHex(digest)
+    .toUpperCase()
+    .replace(/(.{8})(?=.)/g, "$1-");
+}
+
 export function canonicalHostStaticKey(publicKey: string): string {
   try {
     return bytesToHex(decodeHostPublicKey(publicKey));
@@ -614,10 +648,19 @@ export async function applyHostKeyPinsDeferred(
 export async function applyHostKeyPinsGuarded(
   hosts: readonly HostListItem[],
   isCurrent: () => boolean,
-): Promise<{ readonly hosts: HostListItem[]; readonly notify: () => void }> {
+): Promise<{
+  readonly hosts: HostListItem[];
+  readonly changedStaticKeys?: ReadonlySet<string>;
+  readonly notify: () => void;
+}> {
+  const changedStaticKeys = new Set<string>();
   const notices: Array<() => void> = [];
   const pinning = installed;
   const admitted: HostListItem[] = [];
+  // Shared by the hosts compared before; a first comparison reads for itself.
+  // Started inside the loop: awaited ahead of it, a cached row could be dialed
+  // before the first-read fence below is up.
+  let sharedPqReading: Promise<HostPqPinReading | null> | null = null;
   for (const host of hosts) {
     if (!isCurrent()) return { hosts: [...hosts], notify: () => undefined };
     const offered = host.pqPublicKey ?? null;
@@ -721,6 +764,7 @@ export async function applyHostKeyPinsGuarded(
         !sameHostStaticKey(host.hostId, classical, host.publicKey)
       ) {
         rejectedStaticKeys.add(identity);
+        changedStaticKeys.add(host.hostId);
         report(classical, host.publicKey);
         finishFirstRead();
         continue;
@@ -739,9 +783,19 @@ export async function applyHostKeyPinsGuarded(
     let readFailed = false;
     if (pinning !== null) {
       try {
-        firstRead?.start();
-        durable = await (firstRead?.read ??
-          pinning.store.readPq(host.hostId, host.publicKey));
+        let reading: HostPqPinReading | null = null;
+        if (firstRead === null) {
+          sharedPqReading ??= pinning.store.readAllPq().catch(() => null);
+          reading = await sharedPqReading;
+        }
+        if (reading !== null && reading.isCurrent()) {
+          durable = reading.pqKeyFor(host.hostId, host.publicKey);
+        } else {
+          // A failed or overtaken reading decides nothing for this host.
+          firstRead?.start();
+          durable = await (firstRead?.read ??
+            pinning.store.readPq(host.hostId, host.publicKey));
+        }
         if (durable !== null) {
           decodeHostPqPublicKey(durable);
           // Held before the first-read gate opens, even by a refresh that has
@@ -816,6 +870,7 @@ export async function applyHostKeyPinsGuarded(
   // A row admitted early in this answer can be overtaken by a fence or a K
   // learned while a later row's store reads were pending.
   return {
+    changedStaticKeys,
     hosts: admitted.filter((host) =>
       isHostKeyRowAdmitted(
         host.hostId,

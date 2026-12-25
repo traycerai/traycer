@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { Dialog as DialogPrimitive } from "radix-ui";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import {
   createMemoryHistory,
   createRootRoute,
@@ -33,6 +33,7 @@ import { createResourcesStore } from "@/stores/resources/resources-store";
 import { resourcesRegistry } from "@/stores/resources/resources-registry";
 import "@/lib/theme-applier";
 import "@/index.css";
+import { createPageQueryClient } from "./page-query-client";
 
 const SURFACE =
   new URLSearchParams(window.location.search).get("surface") === "version-menu"
@@ -150,7 +151,11 @@ if (SURFACE === "resources") {
             restricted: null,
           });
         });
-        return { close: () => undefined, setDemand: () => undefined };
+        return {
+          close: () => undefined,
+          setDemand: () => undefined,
+          refreshNames: () => undefined,
+        };
       },
     }),
   );
@@ -257,11 +262,7 @@ const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
     },
   });
 
-const queryClient = new QueryClient({
-  defaultOptions: {
-    queries: { retry: false },
-  },
-});
+const queryClient = createPageQueryClient();
 
 function ResourcesSurface(): ReactNode {
   return (
@@ -287,6 +288,7 @@ function VersionMenuSurface(): ReactNode {
           contentClassName="h-[80vh] w-[80vw] max-w-[min(95vw,80rem)]"
           dataAttributes={{}}
           headerActions={null}
+          promote={null}
           closeTestId="fixture-settings-close"
           onClose={() => undefined}
           onEscapeKeyDown={() => undefined}

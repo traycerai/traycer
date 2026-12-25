@@ -69,6 +69,7 @@ function setup() {
       configure: () => undefined,
       stop: () => undefined,
       settledNavigationGeneration: () => null,
+      documentGeneration: () => null,
       newestViewGeneration: () => null,
     }),
     openStream: (capture, streamHandlers) => {
@@ -137,6 +138,7 @@ describe("NativeCaptureCoordinator", () => {
       composingStart: null,
       composingEnd: null,
       rect: null,
+      caret: null,
     };
     h.fieldReports.get("registration-1")?.(fieldSample, 13);
 

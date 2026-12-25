@@ -115,6 +115,54 @@ export function uncheckedReportContext(
   });
 }
 
+/** Notice when a chat's committed local kind disagrees with the cloud kind. */
+export function conflictChatNotice(chatKind: ChatTitleKind): string {
+  const noun = chatNoun(chatKind);
+  return `This ${noun} is read-only because this computer and your account disagree on what kind of chat it is. Report it so we can fix it.`;
+}
+
+/** Report context for a local/cloud chat kind conflict. */
+export function conflictReportContext(
+  chatKind: ChatTitleKind,
+): ReportIssueContext {
+  return createReportIssueContext({
+    title: `Conflicting ${chatNoun(chatKind)} record`,
+    message: conflictChatNotice(chatKind),
+    code: "chat-access:kind-conflict",
+    source: "chat-access",
+  });
+}
+
+/** Notice when write access could not be confirmed yet (retryable). */
+export function unconfirmedAccessNotice(chatKind: ChatTitleKind): string {
+  return `We couldn't confirm write access to this ${chatNoun(chatKind)}. Try again in a moment.`;
+}
+
+/** Notice when access details could not be loaded (retryable + reportable). */
+export function unavailableAccessNotice(chatKind: ChatTitleKind): string {
+  return `We couldn't load access details for this ${chatNoun(chatKind)}. It's read-only for now.`;
+}
+
+/** Report context when chat access details could not be loaded. */
+export function unavailableAccessReportContext(
+  chatKind: ChatTitleKind,
+): ReportIssueContext {
+  return createReportIssueContext({
+    title: `Couldn't load ${chatNoun(chatKind)} access`,
+    message: unavailableAccessNotice(chatKind),
+    code: "chat-access:unavailable",
+    source: "chat-access",
+  });
+}
+
+/** Whether a Bots row omits the migration placeholder for an ordinary team chat. */
+export function omitsTeamMigrationLine(
+  powers: ChatPowers,
+  ordinaryTeamChat: boolean,
+): boolean {
+  return ordinaryTeamChat && (powers === "unknown" || powers === "updating");
+}
+
 /** Readable, taking no person's message: `unchecked` or `updating`. */
 export function isReadOnlyChatPowers(
   powers: ChatPowers,
@@ -170,7 +218,7 @@ export function chatPowers(
   );
 }
 
-/** Only the chat's own host can name it unchecked or exempt. */
+/** Only the chat's own host can name it unchecked. */
 function kindlessPowers(
   chatId: string,
   record: ChatPowersRecord | null,
@@ -183,10 +231,17 @@ function kindlessPowers(
   if (createdHere || (record !== null && record.threadOf !== null))
     return "full";
   if (result === null) return "unknown";
-  if (names(result.exemptChatIds, chatId, owner)) return "full";
   // A run that stopped early labelled none it had not reached, and no update
   // of them is under way: they could not be checked, with Try again.
   if (result.outcome === "could-not-finish") return "unchecked";
+  // A held file can block creation while its existing chats remain usable.
+  // The chat stream still decides whether this subscriber can send.
+  if (
+    record !== null &&
+    result.chatCreateReadiness === "file-converting" &&
+    !result.kindlessAreUpdating
+  )
+    return "full";
   if (saysNothingYet(result)) return "unknown";
   return "updating";
 }
@@ -197,24 +252,9 @@ function saysNothingYet(result: ChatMigrationResult): boolean {
     result.runId === 0 &&
     result.outcome === "done" &&
     !result.kindlessAreUpdating &&
-    result.exemptChatIds.length === 0 &&
     result.uncheckedChatIds.length === 0 &&
     result.setAsideChatIds.length === 0
   );
-}
-
-/**
- * The kind the lane's result says an exempt chat of its host was made as, or
- * `null` when it names none: a held file stores no kind, so the result says
- * it. A host before that field says none.
- */
-export function exemptKindOf(
-  result: ChatMigrationResult | null,
-  chatId: string,
-  ownerUserId: string | null,
-): ChatKind | null {
-  if (result === null) return null;
-  return entryNaming(result.exemptChatIds, chatId, ownerUserId)?.kind ?? null;
 }
 
 const membershipByList = new WeakMap<
@@ -242,22 +282,5 @@ function names(
   const owners = members.get(chatId);
   return (
     owners !== undefined && (ownerUserId === null || owners.has(ownerUserId))
-  );
-}
-
-/**
- * The entry of `chats` that names `chatId`: by its owner when the row says it,
- * else by its id alone, since a host mints its chat ids, so the id on the
- * lane's host is this chat.
- */
-function entryNaming<Chat extends EpicChatMigrationChat>(
-  chats: readonly Chat[],
-  chatId: string,
-  ownerUserId: string | null,
-): Chat | undefined {
-  return chats.find(
-    (chat) =>
-      chat.chatId === chatId &&
-      (ownerUserId === null || chat.ownerUserId === ownerUserId),
   );
 }

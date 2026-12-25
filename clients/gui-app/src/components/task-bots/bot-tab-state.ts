@@ -2,22 +2,21 @@ import { createContext } from "react";
 import { createStore, type StoreApi } from "zustand/vanilla";
 import type { NeedsYouReason } from "@/stores/notifications/needs-you-items";
 import type {
+  TaskBotActivity,
+  TaskBotState,
   TaskBotSummary,
-  TaskChatMarks,
-  TaskChatRow,
 } from "./task-panel/task-bots-model";
 
 /**
- * The one mark a bot's or a thread's tab wears on its mascot or its thread
- * glyph: `failed`, else a question (`reply`) or a permission or secret
- * (`approval`) waiting on the person, else `working` while a reply is
- * produced. `null` is no mark.
+ * The one mark a bot's tab wears on its mascot: `failed`, else a question
+ * (`reply`) or a permission or secret (`approval`) waiting on the person,
+ * else `working` while a reply is produced. `null` is no mark.
  */
 export type BotTabMark = "failed" | "reply" | "approval" | "working";
 
 /**
- * A bot's or a thread's tab mark, with the host its row reads the chat's
- * powers under and the account that owns the chat.
+ * A bot's tab mark, with the host its row reads the bot's powers under and
+ * the account that owns the bot's chat.
  */
 export interface BotTabState {
   readonly mark: BotTabMark;
@@ -25,10 +24,7 @@ export interface BotTabState {
   readonly ownerUserId: string | null;
 }
 
-/**
- * Each marked bot and thread of a task by its chat id; a chat with no mark is
- * absent.
- */
+/** Each marked bot of a task by its chat id; a bot with no mark is absent. */
 export type BotTabStates = ReadonlyMap<string, BotTabState>;
 
 const NEEDS_YOU_MARK: Readonly<Record<NeedsYouReason, BotTabMark>> = {
@@ -38,11 +34,11 @@ const NEEDS_YOU_MARK: Readonly<Record<NeedsYouReason, BotTabMark>> = {
 };
 
 /**
- * The one mark of the three a bot's or a thread's row shows side by side
- * (Failed, Needs you, Working) that its tab wears, first match wins. Waiting
- * and idle get none.
+ * The one mark of the three a bot's row shows side by side (Failed, Needs
+ * you, Working) that its tab wears, first match wins. Waiting and idle get
+ * none.
  */
-export function botTabMark(state: TaskChatMarks): BotTabMark | null {
+export function botTabMark(state: TaskBotState): BotTabMark | null {
   if (state.failed) return "failed";
   if (state.needsYou !== null) return NEEDS_YOU_MARK[state.needsYou];
   if (state.activity === "working") return "working";
@@ -50,27 +46,22 @@ export function botTabMark(state: TaskChatMarks): BotTabMark | null {
 }
 
 /**
- * The marks of a task's bots and threads, from the summaries their Bots panel
- * rows read, every thread included, written in or not. Each chat's mark is
- * read from its own row's marks, a failure on another host than the tab's
- * included, so a tab never disagrees with its row.
+ * The marks of a task's bots, from the summaries its Bots panel rows read.
+ * A bot's mark is its row's aggregate, a failure on another host than the
+ * tab's included (`failedHostIds`), so a tab never disagrees with its row.
  */
 export function botTabStates(
   bots: ReadonlyArray<TaskBotSummary>,
 ): BotTabStates {
   const states = new Map<string, BotTabState>();
-  const add = (chat: TaskChatRow, state: TaskChatMarks): void => {
-    const mark = botTabMark(state);
-    if (mark === null) return;
-    states.set(chat.id, {
-      mark,
-      hostId: chat.hostId,
-      ownerUserId: chat.userId,
-    });
-  };
   for (const bot of bots) {
-    add(bot.chat, bot.state);
-    for (const thread of bot.threads) add(thread.chat, thread.state);
+    const mark = botTabMark(bot.state);
+    if (mark === null) continue;
+    states.set(bot.chat.id, {
+      mark,
+      hostId: bot.chat.hostId,
+      ownerUserId: bot.chat.userId,
+    });
   }
   return states;
 }
@@ -95,9 +86,99 @@ export function createBotTabStatesStore(): StoreApi<BotTabStates> {
 }
 
 /**
- * The marks of the open task's bots and threads for its desktop canvas's tab
- * strips; `null` outside one, where a bot's or a thread's tab wears no mark.
+ * The marks of the open task's bots for its desktop canvas's tab strips;
+ * `null` outside one, where a bot's tab wears no mark.
  */
 export const BotTabStatesContext = createContext<StoreApi<BotTabStates> | null>(
   null,
 );
+
+/**
+ * A thread's rolled-up status for its desktop canvas tab, with the host and
+ * owner its row reads under. `activity` and `workerFailedHostIds` come from
+ * child workers alone so the thread's own awareness or terminal-failure state
+ * cannot be distorted by merging with its own indicator, and a host-bound
+ * thread tab shows a child-worker failure only for its own host.
+ */
+export interface ThreadTabState {
+  readonly activity: TaskBotActivity;
+  readonly needsYou: NeedsYouReason | null;
+  readonly workerFailedHostIds: ReadonlyArray<string>;
+  readonly hostId: string | null;
+  readonly ownerUserId: string | null;
+}
+
+/** Each thread with child-worker activity, a prompt, or a child-worker failure by chat id. */
+export type ThreadTabStates = ReadonlyMap<string, ThreadTabState>;
+
+/**
+ * The rolled-up states of a task's threads, from the summaries its Bots panel
+ * rows read, so a thread's desktop canvas tab reflects child workers just as
+ * its side-panel row does. `activity` and `workerFailedHostIds` are read from
+ * child workers alone so the thread's own awareness cannot override its
+ * session's running state, its own terminal failure is not promoted to
+ * non-terminal, and cross-host worker failures stay scoped to the worker's
+ * host; threads with idle workers, no prompt, and no worker failure are
+ * omitted.
+ */
+export function threadTabStates(
+  bots: ReadonlyArray<TaskBotSummary>,
+): ThreadTabStates {
+  const states = new Map<string, ThreadTabState>();
+  for (const bot of bots) {
+    for (const thread of bot.threads) {
+      if (
+        thread.workerActivity === "idle" &&
+        thread.needsYou === null &&
+        thread.workerFailedHostIds.length === 0
+      ) {
+        continue;
+      }
+      states.set(thread.chat.id, {
+        activity: thread.workerActivity,
+        needsYou: thread.needsYou,
+        workerFailedHostIds: thread.workerFailedHostIds,
+        hostId: thread.chat.hostId,
+        ownerUserId: thread.chat.userId,
+      });
+    }
+  }
+  return states;
+}
+
+function sameHostIds(
+  left: ReadonlyArray<string>,
+  right: ReadonlyArray<string>,
+): boolean {
+  if (left === right) return true;
+  if (left.length !== right.length) return false;
+  return left.every((hostId, index) => hostId === right[index]);
+}
+
+export function sameThreadTabState(
+  left: ThreadTabState | null,
+  right: ThreadTabState | null,
+): boolean {
+  if (left === right) return true;
+  if (left === null || right === null) return false;
+  return (
+    left.activity === right.activity &&
+    left.needsYou === right.needsYou &&
+    sameHostIds(left.workerFailedHostIds, right.workerFailedHostIds) &&
+    left.hostId === right.hostId &&
+    left.ownerUserId === right.ownerUserId
+  );
+}
+
+const NO_THREAD_TAB_STATES: ThreadTabStates = new Map();
+
+export function createThreadTabStatesStore(): StoreApi<ThreadTabStates> {
+  return createStore<ThreadTabStates>()(() => NO_THREAD_TAB_STATES);
+}
+
+/**
+ * The rolled-up states of the open task's threads for its desktop canvas's tab
+ * strips; `null` outside one, where a thread tab reads only its own chat id.
+ */
+export const ThreadTabStatesContext =
+  createContext<StoreApi<ThreadTabStates> | null>(null);

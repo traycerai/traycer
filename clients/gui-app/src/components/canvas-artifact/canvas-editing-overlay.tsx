@@ -1,10 +1,11 @@
+import { followInsertedIds } from "@/lib/comments/board-file-order";
 import { CanvasCommentAction } from "./canvas-comments";
 import {
   type AnchoredDraftOwner,
   ownsAnchoredDraft,
   useAnchoredDraftStore,
 } from "@/stores/comments/anchored-draft-store";
-import { useState, useSyncExternalStore, type ReactNode } from "react";
+import { useSyncExternalStore, type ReactNode } from "react";
 import type { CanvasAnnotationScope } from "./canvas-annotation-action";
 import type {
   CanvasFrameRegistry,
@@ -21,107 +22,91 @@ import {
   canvasSourceElement,
   type CanvasBoardDocument,
 } from "./canvas-board-document";
-import { CanvasInlineTextEditor } from "./canvas-inline-text-editor";
+import {
+  CanvasRetypeFields,
+  type RetypeField,
+  type RetypeRequest,
+} from "./canvas-retype-fields";
+import type { LiveBoardRevisions } from "./live-board-revisions";
 import { useCanvasEditComputerNeeded } from "./use-artboard-edit";
 import { ComputerNeededState } from "@/components/host/computer-needed-state";
-import { canvasRetypeTarget } from "./canvas-inline-text-edit";
-import { CANVAS_SCRIPT_TEXT_NOTE } from "./canvas-text-validation";
-import type { CanvasElementLocator } from "@/lib/sandbox/canvas-bridge";
-import { CanvasStructureOverlay } from "./canvas-structure-overlay";
+import {
+  CANVAS_SCRIPT_TEXT_NOTE,
+  canvasRetypeTarget,
+} from "./canvas-inline-text-edit";
 import { selectCanvasParentElement } from "./canvas-select-parent";
 
+/** The request to retype what is selected, also where the page took in another
+ * edit since. */
 function currentRetype(
   selection: CanvasSelection | null,
   entry: CanvasSelectionFrame,
   generation: number,
-  dismissed: string | null,
-) {
+): RetypeRequest | null {
   const request = entry.retype;
   if (
     selection === null ||
     request === null ||
-    request.id === dismissed ||
     request.generation !== generation ||
-    request.sha256 !== selection.servedSha256 ||
-    entry.sha256 !== request.sha256 ||
+    request.sha256 === null ||
+    entry.sha256 !== selection.servedSha256 ||
     entry.bridge === null ||
-    entry.bridge !== request.bridge ||
-    !sameCanvasElement(request.element, selection.element)
+    entry.bridge !== request.bridge
   )
     return null;
-  return request;
-}
-async function readRetypeText(context: {
-  readonly registry: CanvasFrameRegistry;
-  readonly selection: CanvasSelection;
-  readonly request: NonNullable<CanvasSelectionFrame["retype"]>;
-}): Promise<string | null> {
-  const { registry, selection, request } = context;
-  const isCurrent = (): boolean => {
-    const entry = registry.get(selection.boardPath);
-    return (
-      entry.retype?.id === request.id &&
-      entry.bridge === request.bridge &&
-      entry.sha256 === request.sha256
-    );
-  };
-  if (!isCurrent()) return null;
-  const { tid, marker } = request.element;
-  let locator: CanvasElementLocator;
-  if (tid !== null) locator = { tid };
-  else if (marker !== null) locator = { marker };
-  else return null;
-  const element = await request.bridge.describeElement(locator);
-  return element !== null &&
-    isCurrent() &&
-    sameCanvasElement(request.element, element)
-    ? (element.textSnapshot?.content ?? null)
+  const asked = followInsertedIds(
+    { ...selection, servedSha256: request.sha256, element: request.element },
+    selection.servedSha256,
+  );
+  return asked !== null && sameCanvasElement(asked.element, selection.element)
+    ? request
     : null;
 }
-function EditingControls(props: {
-  readonly selection: CanvasSelection;
-  readonly document: CanvasBoardDocument | undefined;
+
+/** The field a request opens, or `null` where its text cannot be retyped. */
+function retypeField(
+  request: RetypeRequest | null,
+  selection: CanvasSelection | null,
+  document: CanvasBoardDocument | undefined,
+  registry: CanvasFrameRegistry,
+): RetypeField | null {
+  if (
+    request === null ||
+    selection === null ||
+    document?.sha256 !== selection.servedSha256
+  )
+    return null;
+  const source = canvasSourceElement(
+    registry.parsedText(selection.boardPath, document.text),
+    selection.element,
+  );
+  const target = source === null ? null : canvasRetypeTarget(source);
+  return target === null ? null : { request, selection, target };
+}
+
+/** Whether the page shows the text of the file, so no script changed it. */
+function showsSourceText(field: RetypeField | null): boolean {
+  return (
+    field !== null &&
+    field.request.element.textSnapshot?.content === field.target.text
+  );
+}
+
+/** What a double-click shows instead of a field where no field can open. */
+function RetypeRefusal(props: {
   readonly pending: boolean;
-  readonly request: CanvasSelectionFrame["retype"];
-  readonly registry: CanvasFrameRegistry;
-  readonly onClose: () => void;
+  readonly computerNeeded: boolean;
+  readonly field: RetypeField | null;
 }) {
-  const request = props.request;
-  // Retyping saves through an element edit, which needs a computer.
-  const computerNeeded = useCanvasEditComputerNeeded();
-  if (request === null) return null;
-  if (computerNeeded)
+  if (props.computerNeeded)
     return (
       <EditingStatus>
         <ComputerNeededState testId="canvas-retype-computer-needed" />
       </EditingStatus>
     );
-  const source =
-    props.document?.sha256 === props.selection.servedSha256
-      ? canvasSourceElement(props.document, props.selection.element)
-      : null;
-  const target = source === null ? null : canvasRetypeTarget(source);
-  const liveText =
-    target === null ? null : (request.element.textSnapshot?.content ?? null);
-  if (target !== null && liveText === target.text)
-    return (
-      <CanvasInlineTextEditor
-        key={request.id}
-        selection={props.selection}
-        target={target}
-        readText={() =>
-          readRetypeText({
-            registry: props.registry,
-            selection: props.selection,
-            request,
-          })
-        }
-        onClose={props.onClose}
-      />
-    );
   let message = "Ask the agent to change this element.";
   if (props.pending) message = "Opening text…";
-  else if (target !== null) message = CANVAS_SCRIPT_TEXT_NOTE;
+  else if (props.field !== null) message = CANVAS_SCRIPT_TEXT_NOTE;
   return <EditingStatus>{message}</EditingStatus>;
 }
 
@@ -163,31 +148,26 @@ export function CanvasEditingOverlay(
     readonly scope: CanvasAnnotationScope;
     readonly boardPath: string;
     readonly registry: CanvasFrameRegistry;
+    readonly revisions: LiveBoardRevisions;
     /** See `CanvasSelectionOverlay`'s `pointerInPage`. */
     readonly pointerInPage: boolean;
-    readonly onPick: (
-      path: string,
-      point: { x: number; y: number; additive?: boolean },
-    ) => void;
+    readonly onPick: (path: string, point: { x: number; y: number }) => void;
     readonly onRetire: (path: string) => void;
     readonly onEscape: () => void;
   },
 ) {
-  useSyncExternalStore(props.registry.subscribe, props.registry.getSnapshot);
   const selection = useCanvasSelectionStore((state) =>
     boardSelection(state, props.scope.artifactId, props.boardPath),
   );
   const generation = useCanvasSelectionStore((state) => state.generation);
-  const additional = useCanvasSelectionStore(
-    (state) => state.additionalElements,
-  );
   const document = useCanvasBoardDocument(
     props.scope.artifactId,
     props.boardPath,
     props.registry,
     selection !== null,
   );
-  const [dismissed, setDismissed] = useState<string | null>(null);
+  // Retyping saves through an element edit, which needs a computer.
+  const computerNeeded = useCanvasEditComputerNeeded();
   // A comment draft box open for this tile stands in for the action bar: the
   // box offers the same actions, so the two together would show them twice.
   // The bar is painted invisible rather than unmounted, so its send keeps
@@ -196,70 +176,71 @@ export function CanvasEditingOverlay(
   const draftOpen = useAnchoredDraftStore((state) =>
     ownsAnchoredDraft(state.byEpicId[props.scope.epicId], props),
   );
-  const entry = props.registry.get(props.boardPath);
-  const request = currentRetype(selection, entry, generation, dismissed);
-  const boardDocument = document.data ?? null;
-  // Comment mode comes from the registry this component already subscribes
-  // to, not a prop: a memoized board node can render before the editor's
-  // effect publishes the new view, and a prop captured then would stay stale.
-  const commenting = props.registry.view?.commenting === true;
+  const { registry, boardPath } = props;
+  const entry = useSyncExternalStore(registry.subscribe, () =>
+    registry.get(boardPath),
+  );
+  const request = currentRetype(selection, entry, generation);
+  // Comment mode comes from the registry, not a prop: a memoized board node
+  // can render before the editor's effect publishes the new view, and a prop
+  // captured then would stay stale.
+  const commenting = useSyncExternalStore(
+    registry.subscribe,
+    () => registry.view?.commenting === true,
+  );
+  const field = retypeField(request, selection, document.data, registry);
+  const opened = !computerNeeded && showsSourceText(field) ? field : null;
+  // Beside the selection's own controls, which go with the selection.
+  const unsaved = (
+    <CanvasRetypeFields
+      opened={commenting ? null : opened}
+      artifactId={props.scope.artifactId}
+      boardPath={boardPath}
+      revisions={props.revisions}
+    />
+  );
   if (commenting)
     return (
-      <CanvasSelectionOverlay
-        {...props}
-        commenting
-        hideAction
-        hideHandles
-        onSelectParent={null}
-      />
+      <>
+        <CanvasSelectionOverlay
+          {...props}
+          commenting
+          hideAction
+          onSelectParent={null}
+        />
+        {unsaved}
+      </>
     );
   const selectParent = selectParentAction(selection, request, props.registry);
   const controls =
-    selection === null ? null : (
-      <EditingControls
-        key={
-          request === null
-            ? `${selection.servedSha256}:${selection.element.marker}:${selection.textRange?.start}:${selection.textRange?.end}`
-            : request.id
-        }
-        selection={selection}
-        document={document.data}
+    request === null || opened !== null ? null : (
+      <RetypeRefusal
         pending={document.isPending}
-        request={request}
-        registry={props.registry}
-        onClose={() => setDismissed(request?.id ?? null)}
+        computerNeeded={computerNeeded}
+        field={field}
       />
     );
   return (
-    <CanvasSelectionOverlay
-      {...props}
-      controls={
-        <>
-          {controls}
-          {selection !== null && request === null ? (
-            <CanvasStructureOverlay
+    <>
+      <CanvasSelectionOverlay
+        {...props}
+        controls={controls}
+        actionControls={
+          request === null && selection !== null ? (
+            <CanvasCommentAction
+              scope={props.scope}
+              tileId={props.tileId}
+              commentCardId={props.commentCardId}
               selection={selection}
               registry={props.registry}
-              document={boardDocument}
             />
-          ) : null}
-        </>
-      }
-      actionControls={
-        request === null && selection !== null && additional.length === 0 ? (
-          <CanvasCommentAction
-            scope={props.scope}
-            tileId={props.tileId}
-            commentCardId={props.commentCardId}
-            selection={selection}
-            registry={props.registry}
-          />
-        ) : null
-      }
-      onSelectParent={selectParent}
-      hideAction={request !== null || additional.length > 0}
-      concealAction={draftOpen}
-      hideHandles
-    />
+          ) : null
+        }
+        onSelectParent={selectParent}
+        hideAction={request !== null}
+        concealAction={draftOpen}
+      />
+      {unsaved}
+    </>
   );
 }

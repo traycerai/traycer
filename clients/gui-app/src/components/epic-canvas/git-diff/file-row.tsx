@@ -10,10 +10,10 @@ import { gitChangedFileTooltipContent } from "@/lib/git/panel-file-rendering";
 import type { HighlightRanges } from "@/lib/git/path-highlight";
 import { FilePathTooltip } from "@/components/file-path-tooltip";
 import {
-  GIT_DIFF_TILE_DND_TYPE,
-  getGitDiffTileDragId,
+  DIFF_TILE_DND_TYPE,
+  getDiffTileDragId,
   getPaneScopedDndId,
-  type EpicCanvasGitDiffTileDragData,
+  type EpicCanvasDiffTileDragData,
 } from "@/components/epic-canvas/dnd/dnd";
 import { useDragSourceDisabled } from "@/components/epic-canvas/dnd/use-drag-source-disabled";
 import { GitChangedFileRow } from "./git-changed-file-row";
@@ -80,9 +80,9 @@ export function FileRow(props: FileRowProps): ReactNode {
     [openTile, props.viewTabId, tile],
   );
 
-  const dragData = useMemo<EpicCanvasGitDiffTileDragData>(
+  const dragData = useMemo<EpicCanvasDiffTileDragData>(
     () => ({
-      kind: GIT_DIFF_TILE_DND_TYPE,
+      kind: DIFF_TILE_DND_TYPE,
       epicId: props.epicId,
       viewTabId: props.viewTabId,
       tile,
@@ -91,7 +91,7 @@ export function FileRow(props: FileRowProps): ReactNode {
   );
   const dragDisabled = useDragSourceDisabled();
   const { listeners, setNodeRef: dragRef } = useDraggable({
-    id: getPaneScopedDndId(props.viewTabId, getGitDiffTileDragId(tile.id)),
+    id: getPaneScopedDndId(props.viewTabId, getDiffTileDragId(tile.id)),
     data: dragData,
     disabled: dragDisabled,
   });

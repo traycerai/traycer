@@ -43,7 +43,7 @@ export interface LoaderResource {
   readonly theme: LoaderTheme;
   readonly shortcuts: readonly LoaderShortcut[];
   readonly artifactPage: ArtifactPageRole;
-  readonly artifactRootPath?: string;
+  readonly artifactPageFolders?: readonly string[];
 }
 
 interface BootstrapConfig {
@@ -54,7 +54,7 @@ interface BootstrapConfig {
   /** False for an MCP App, which applies the host context's theme itself. */
   readonly applyTheme: boolean;
   readonly artifactPage: ArtifactPageRole;
-  readonly artifactRootPath: string | null;
+  readonly artifactPageFolders: readonly string[];
   /** The page's starting `--traycer-page-inset-top`, or `""` for none. */
   readonly pageInset: string;
   readonly pictureInPictureSettleMs: number;
@@ -757,24 +757,27 @@ function bootstrapMain(config: BootstrapConfig): void {
     : (mountInPath.exec(location.pathname)?.[0] ?? "");
 
   // Links the frame follows itself: an anchor within this page, and on a
-  // served artifact page another `.html` page of the same folder, which loads
-  // through the same server and prelude. Any other file would load without
-  // the prelude and never prove itself to the app.
+  // served artifact page a `.html` page in a folder that holds this artifact's
+  // pages, which loads through the same server and prelude. Any other file
+  // would load without the prelude and never prove itself to the app, and so
+  // would an artifact nested inside this one, which has a folder of its own.
   const followsInFrame = (url: URL): boolean => {
     if (url.protocol !== location.protocol || url.host !== location.host) {
       return false;
     }
     if (url.pathname === location.pathname) return url.hash !== "";
-    if (config.artifactPage === null || config.artifactRootPath === null)
-      return false;
+    if (config.artifactPage === null) return false;
     let targetPath: string;
     try {
       targetPath = decodeURIComponent(url.pathname);
     } catch {
       return false;
     }
+    const targetFolder = targetPath.slice(0, targetPath.lastIndexOf("/") + 1);
     return (
-      targetPath.startsWith(mountPrefix + config.artifactRootPath) &&
+      config.artifactPageFolders.some(
+        (folder) => mountPrefix + folder === targetFolder,
+      ) &&
       (/\.html?$/i.test(targetPath) || targetPath.endsWith("/"))
     );
   };
@@ -824,7 +827,7 @@ function bootstrapMain(config: BootstrapConfig): void {
     }
     event.preventDefault();
     // Another place in the artifacts tree, or a file of this artifact that is
-    // not a page. The app opens it: it can see the tree, and the frame cannot
+    // not a page. The app answers it: it can see the tree, and the frame cannot
     // load another artifact's page with this prelude in it. The href goes as
     // authored, because the resolved URL has already lost any `../` that
     // walked above the tree's root. A link to this same page (`#`, `?tab=2`)
@@ -951,7 +954,7 @@ export const buildDocument = (resource: LoaderResource): string => {
       resource.theme.appliesToRoot && resource.theme.background !== null,
     applyTheme: resource.theme.appliesToRoot,
     artifactPage: resource.artifactPage,
-    artifactRootPath: resource.artifactRootPath ?? null,
+    artifactPageFolders: resource.artifactPageFolders ?? [],
     pageInset:
       resource.theme.variables.find(
         ([name]) => name === PAGE_INSET_TOP_VARIABLE,

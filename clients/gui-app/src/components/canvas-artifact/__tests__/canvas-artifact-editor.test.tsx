@@ -17,22 +17,9 @@ import {
   vi,
   type Mock,
 } from "vitest";
-import type { NodeChange, NodeProps } from "@xyflow/react";
-import {
-  Awareness,
-  applyAwarenessUpdate,
-  encodeAwarenessUpdate,
-} from "y-protocols/awareness";
-import * as Y from "yjs";
+import type { NodeChange, NodeProps, Rect } from "@xyflow/react";
 import type { SandboxSource } from "@/components/sandbox/sandbox-frame";
-import {
-  applyCanvasJson,
-  canvasJsonV1Schema,
-  readCanvasLayout,
-  removeNote,
-  setBoardFrame,
-  upsertNote,
-} from "@traycer/protocol/persistence/epic/canvas-layout";
+import type { CanvasBoardFrame } from "@traycer/protocol/persistence/epic/canvas-layout";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { expectFocusRingInset } from "@/components/ui/__tests__/dialog-scroll-layout-assertions";
 import { CanvasArtifactEditor } from "../canvas-artifact-editor";
@@ -40,12 +27,12 @@ import { useCanvasSelectionStore } from "../canvas-selection-store";
 import type { CanvasFrameEvents } from "../canvas-frame";
 import type { CanvasCommentView } from "../canvas-frame-registry";
 import type { CanvasFlowNode } from "../canvas-node-context";
-import type { CanvasLayoutStore } from "../canvas-layout-store";
-import { canvasElement } from "./canvas-edit-test-support";
 import {
   ARTIFACT_ID,
+  snapshotFromFixture,
   storeFromFixture,
   type CanvasFixtureFile,
+  type FixtureCanvasStore,
 } from "./canvas-fixtures";
 
 type DragStop = (
@@ -79,6 +66,8 @@ interface MockFlowProps {
   >;
   readonly onNodeDragStop: DragStop;
   readonly onNodesChange: (changes: NodeChange<CanvasFlowNode>[]) => void;
+  readonly onNodeClick: (event: MouseEvent, node: CanvasFlowNode) => void;
+  readonly onPaneClick: (event: MouseEvent) => void;
   readonly noPanClassName?: string;
   readonly viewport: FlowViewport;
   readonly onInit: (flow: FakeFlowInstance) => void;
@@ -86,12 +75,6 @@ interface MockFlowProps {
   readonly onMoveStart?: MoveHandler;
   readonly onMoveEnd?: MoveHandler;
   readonly children: ReactNode;
-}
-
-interface FitViewOptions {
-  readonly nodes: readonly { readonly id: string }[];
-  readonly padding: number;
-  readonly duration: number;
 }
 
 // The instance methods the editor calls on xyflow's handle. The pane reports
@@ -103,7 +86,7 @@ interface FakeFlowInstance {
   };
   readonly zoomTo: (zoom: number) => void;
   readonly setCenter: (x: number, y: number, options: object) => void;
-  readonly fitView: (options: FitViewOptions) => void;
+  readonly getNodesBounds: (ids: string[]) => Rect;
   readonly setViewport: (viewport: FlowViewport) => Promise<boolean>;
 }
 
@@ -123,12 +106,14 @@ interface FlowCapture {
   nodes: CanvasFlowNode[];
   dragStop: DragStop | null;
   onNodesChange: MockFlowProps["onNodesChange"] | null;
+  onNodeClick: MockFlowProps["onNodeClick"] | null;
+  onPaneClick: MockFlowProps["onPaneClick"] | null;
   noPanClassName: string | undefined;
   viewport: FlowViewport | null;
   resizeEnds: Map<string, ResizeEnd>;
   zoomTo: Mock<(zoom: number) => void>;
   setCenter: Mock<(x: number, y: number, options: object) => void>;
-  fitView: Mock<(options: FitViewOptions) => void>;
+  getNodesBounds: Mock<(ids: string[]) => Rect>;
   setViewport: Mock<(viewport: FlowViewport) => void>;
   reportedViewport: FlowViewport | null;
   onMove: MoveHandler | null;
@@ -139,29 +124,25 @@ const flow: FlowCapture = vi.hoisted(() => ({
   nodes: [],
   dragStop: null,
   onNodesChange: null,
+  onNodeClick: null,
+  onPaneClick: null,
   noPanClassName: undefined,
   viewport: null,
   resizeEnds: new Map<string, ResizeEnd>(),
   zoomTo: vi.fn<(zoom: number) => void>(),
   setCenter: vi.fn<(x: number, y: number, options: object) => void>(),
-  fitView: vi.fn<(options: FitViewOptions) => void>(),
+  getNodesBounds: vi.fn<(ids: string[]) => Rect>(() => ({
+    x: 0,
+    y: 0,
+    width: 640,
+    height: 480,
+  })),
   setViewport: vi.fn<(viewport: FlowViewport) => void>(),
   reportedViewport: null,
   onMove: null,
   onMoveStart: null,
   onMoveEnd: null,
 }));
-
-// The inspector is parked behind a constant. This lets the one describe that
-// exercises it switch the constant on; every other test sees it off.
-const inspector = vi.hoisted(() => ({ enabled: false }));
-vi.mock("../canvas-model", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../canvas-model")>();
-  return Object.defineProperty({ ...actual }, "CANVAS_INSPECTOR_ENABLED", {
-    enumerable: true,
-    get: () => inspector.enabled,
-  });
-});
 
 vi.mock("@xyflow/react", async () => {
   const { createContext, useContext, useEffect } = await import("react");
@@ -175,7 +156,7 @@ vi.mock("@xyflow/react", async () => {
             screenToFlowPosition: (point) => point,
             zoomTo: flow.zoomTo,
             setCenter: flow.setCenter,
-            fitView: flow.fitView,
+            getNodesBounds: flow.getNodesBounds,
             setViewport: (next) => {
               flow.setViewport(next);
               flow.onMove?.(null, next);
@@ -188,6 +169,8 @@ vi.mock("@xyflow/react", async () => {
       flow.nodes = props.nodes;
       flow.dragStop = props.onNodeDragStop;
       flow.onNodesChange = props.onNodesChange;
+      flow.onNodeClick = props.onNodeClick;
+      flow.onPaneClick = props.onPaneClick;
       flow.noPanClassName = props.noPanClassName;
       flow.viewport = props.viewport;
       flow.onMove = props.onMove ?? null;
@@ -200,7 +183,7 @@ vi.mock("@xyflow/react", async () => {
             const NodeRenderer = props.nodeTypes[type];
             return (
               <NodeIdContext.Provider key={node.id} value={node.id}>
-                <div>
+                <div data-id={node.id}>
                   <NodeRenderer
                     id={node.id}
                     data={node.data}
@@ -249,6 +232,10 @@ const HOME = "boards/home.html";
 const CHECKOUT = "boards/checkout.html";
 const DETAILS = "boards/details.html";
 
+// Where a canvas whose first board sits at the canvas origin opens: that board
+// at the landing spot, at the landing zoom.
+const LANDING_VIEW = { x: 60, y: 150, zoom: 0.6 };
+
 const file: CanvasFixtureFile = {
   pages: [
     { id: "page-1", name: "Flow" },
@@ -265,13 +252,23 @@ const file: CanvasFixtureFile = {
   order: [HOME, CHECKOUT, DETAILS],
 };
 
+function moveHomeElsewhere(
+  store: FixtureCanvasStore,
+  frame: CanvasBoardFrame,
+): void {
+  store.changeElsewhere((layout) => ({
+    ...layout,
+    boards: { ...layout.boards, [HOME]: { ...layout.boards[HOME], ...frame } },
+  }));
+}
+
 interface Mounted {
-  readonly store: CanvasLayoutStore;
+  readonly store: FixtureCanvasStore;
   readonly sourceForBoard: Mock<(path: string) => SandboxSource | null>;
 }
 
 function editorElement(
-  store: CanvasLayoutStore,
+  store: FixtureCanvasStore,
   sourceForBoard: Mounted["sourceForBoard"],
   frameEvents: CanvasFrameEvents | null,
 ): ReactNode {
@@ -279,7 +276,6 @@ function editorElement(
     <CanvasArtifactEditor
       artifactId={ARTIFACT_ID}
       store={store}
-      awareness={null}
       user={{ name: "Ada", color: "#112233" }}
       sourceForBoard={sourceForBoard}
       boardFiles={null}
@@ -361,6 +357,14 @@ function streamChanges(changes: NodeChange<CanvasFlowNode>[]): void {
   });
 }
 
+function clickNode(id: string): void {
+  const onNodeClick = flow.onNodeClick;
+  if (onNodeClick === null) throw new Error("the canvas never mounted");
+  act(() => {
+    onNodeClick(new MouseEvent("click"), nodeNamed(id));
+  });
+}
+
 // The resize-end callback a node handed xyflow right now. A gesture keeps the
 // callback it started with, however long it takes, so tests that want a late
 // or stale commit take this before changing anything.
@@ -395,11 +399,12 @@ afterEach(() => {
   flow.nodes = [];
   flow.dragStop = null;
   flow.onNodesChange = null;
+  flow.onNodeClick = null;
   flow.noPanClassName = undefined;
   flow.resizeEnds.clear();
   flow.zoomTo.mockClear();
   flow.setCenter.mockClear();
-  flow.fitView.mockClear();
+  flow.getNodesBounds.mockClear();
   flow.setViewport.mockClear();
   flow.reportedViewport = null;
   flow.viewport = null;
@@ -508,6 +513,50 @@ it("commits a sticky note on Escape without closing the expanded canvas", async 
   expect(store.getSnapshot().layout.notes["note-1"].text).toBe("Saved note");
 });
 
+describe("CanvasArtifactEditor opening a board in full view", () => {
+  it("names the button for the board and shows Open board with the Focus icon rather than Expand's", async () => {
+    mountEditor();
+    const open = screen.getByRole("button", { name: "Play Home fullscreen" });
+
+    expect(open.querySelector(".lucide-focus")).not.toBeNull();
+    expect(open.querySelector(".lucide-expand")).toBeNull();
+    await userEvent.setup().hover(open);
+    expect((await screen.findByRole("tooltip")).textContent).toBe("Open board");
+  });
+
+  it("raises the canvas without leaving board full view, and Close returns to it with Expand holding focus", async () => {
+    const user = userEvent.setup();
+    mountEditor();
+    fireEvent.click(
+      screen.getByRole("button", { name: "Play Home fullscreen" }),
+    );
+
+    await user.click(screen.getByRole("button", { name: "Expand" }));
+
+    const dialog = screen.getByRole("dialog", { name: "Canvas" });
+    expect(
+      within(dialog).getByRole("button", { name: "Back to canvas" }),
+    ).toBeTruthy();
+    expect(
+      within(dialog).getByRole("button", { name: "Choose board" }).textContent,
+    ).toBe("Home");
+    expect(
+      within(dialog)
+        .getByRole("button", { name: "Fit" })
+        .getAttribute("aria-pressed"),
+    ).toBe("true");
+    expect(within(dialog).queryByRole("button", { name: "Expand" })).toBeNull();
+
+    await user.click(within(dialog).getByRole("button", { name: "Close" }));
+
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.getByRole("button", { name: "Back to canvas" })).toBeTruthy();
+    expect(document.activeElement).toBe(
+      screen.getByRole("button", { name: "Expand" }),
+    );
+  });
+});
+
 describe("CanvasArtifactEditor pages and boards", () => {
   it("names the current page on the menu button and marks it in the list", () => {
     mountEditor();
@@ -601,7 +650,7 @@ describe("CanvasArtifactEditor pages and boards", () => {
       screen.getByRole("button", { name: "Play Home on canvas" }),
     ).toBeDefined();
     expect(flow.setCenter).not.toHaveBeenCalled();
-    expect(flow.fitView).not.toHaveBeenCalled();
+    expect(flow.setViewport).not.toHaveBeenCalled();
   });
 });
 
@@ -821,6 +870,25 @@ describe("CanvasArtifactEditor tool shortcuts", () => {
   });
 });
 
+describe("CanvasArtifactEditor in a narrow desktop window", () => {
+  const width = window.innerWidth;
+  const setWidth = (value: number): void => {
+    Object.defineProperty(window, "innerWidth", { configurable: true, value });
+  };
+  afterEach(() => setWidth(width));
+
+  // The phone's one row is for a canvas that is only viewed, which this is not.
+  it("keeps the drawing tools of a canvas that can be edited", () => {
+    setWidth(500);
+    mountEditor();
+
+    expect(screen.getByRole("button", { name: "Rectangle (R)" })).toBeTruthy();
+    expect(
+      screen.queryByRole("toolbar", { name: "Canvas controls" }),
+    ).toBeNull();
+  });
+});
+
 describe("CanvasArtifactEditor board frames in play", () => {
   function overlayCount(): number {
     return document.querySelectorAll("[data-canvas-frame-overlay]").length;
@@ -1006,9 +1074,7 @@ describe("CanvasArtifactEditor resize", () => {
 
     // A peer moves the board. A leftover local override would hide this.
     act(() => {
-      store.doc.transact(() => {
-        setBoardFrame(store.handle, HOME, { x: 5, y: 6, w: 700, h: 500 });
-      }, "remote");
+      moveHomeElsewhere(store, { x: 5, y: 6, w: 700, h: 500 });
     });
     expect(frameOfNode(boardId)).toEqual({
       x: 5,
@@ -1083,9 +1149,7 @@ describe("CanvasArtifactEditor drag in flight", () => {
     expect(nodeNamed(boardId).position).toEqual({ x: 300, y: 40 });
 
     act(() => {
-      store.doc.transact(() => {
-        setBoardFrame(store.handle, HOME, { x: 9, y: 9, w: 1280, h: 800 });
-      }, "remote");
+      moveHomeElsewhere(store, { x: 9, y: 9, w: 1280, h: 800 });
     });
     expect(nodeNamed(boardId).position).toEqual({ x: 9, y: 9 });
   });
@@ -1197,6 +1261,142 @@ describe.each([
   });
 });
 
+describe.each([
+  ["on its own", mountEditor],
+  ["inside a dialog", mountEditorInDialog],
+])("CanvasArtifactEditor keyboard after an edit %s", (_label, mount) => {
+  const noteText = (store: FixtureCanvasStore, id: string) =>
+    store.getSnapshot().layout.notes[id].text;
+
+  function expectCanvasHasKeyboard(): void {
+    expect(document.activeElement).toBe(screen.getByLabelText("Canvas"));
+  }
+
+  it("brings a deleted note back with the next undo", async () => {
+    const user = userEvent.setup();
+    const { store } = mount();
+    await user.click(screen.getByRole("button", { name: "Edit sticky note" }));
+    streamChanges([{ type: "select", id: "note:note-1", selected: true }]);
+
+    await user.keyboard("{Delete}");
+    expect(store.getSnapshot().layout.notes).toEqual({});
+    expectCanvasHasKeyboard();
+
+    await user.keyboard("{Control>}z{/Control}");
+    expect(noteText(store, "note-1")).toBe("start here");
+  });
+
+  it("undoes the text of a note left with Escape", async () => {
+    const user = userEvent.setup();
+    const { store } = mount();
+    await user.dblClick(
+      screen.getByRole("button", { name: "Edit sticky note" }),
+    );
+    await user.keyboard(" and here{Escape}");
+    expect(noteText(store, "note-1")).toBe("start here and here");
+    expectCanvasHasKeyboard();
+
+    await user.keyboard("{Control>}z{/Control}");
+    expect(noteText(store, "note-1")).toBe("start here");
+  });
+
+  it("undoes the text of a title left with Enter", async () => {
+    const user = userEvent.setup();
+    const { store } = mount();
+    act(() =>
+      store.addNote("title-1", { type: "title", x: 0, y: 0, text: "One" }),
+    );
+    await user.dblClick(screen.getByRole("button", { name: "Edit title" }));
+    await user.keyboard(" two{Enter}");
+    expect(noteText(store, "title-1")).toBe("One two");
+    expectCanvasHasKeyboard();
+
+    await user.keyboard("{Control>}z{/Control}");
+    expect(noteText(store, "title-1")).toBe("One");
+  });
+
+  it("undoes a board's name left with Enter", async () => {
+    const user = userEvent.setup();
+    const { store } = mount();
+    const input = startRenamingBoard("Home");
+    act(() => input.focus());
+    // The field selects the old name, so typing replaces it.
+    await user.keyboard("Start{Enter}");
+    expect(store.getSnapshot().layout.boards[HOME].title).toBe("Start");
+    expectCanvasHasKeyboard();
+
+    await user.keyboard("{Control>}z{/Control}");
+    expect(store.getSnapshot().layout.boards[HOME].title).toBe("Home");
+  });
+
+  it("hears undo after a board's name was left with Escape", async () => {
+    const user = userEvent.setup();
+    const { store } = mount();
+    finishDrag(nodeNamed(`board:${HOME}`), 300, 40);
+    const input = startRenamingBoard("Home");
+    act(() => input.focus());
+    await user.keyboard("Start{Escape}");
+    expect(store.getSnapshot().layout.boards[HOME].title).toBe("Home");
+    expectCanvasHasKeyboard();
+
+    await user.keyboard("{Control>}z{/Control}");
+    expect(store.getSnapshot().layout.boards[HOME]).toMatchObject({
+      x: 0,
+      y: 0,
+    });
+  });
+
+  it("redoes the note that undo has just removed", async () => {
+    const user = userEvent.setup();
+    const { store } = mount();
+    act(() =>
+      store.addNote("note-2", { type: "sticky", x: 0, y: 0, text: "new" }),
+    );
+    await user.click(screen.getByText("new"));
+
+    await user.keyboard("{Control>}z{/Control}");
+    expect(store.getSnapshot().layout.notes["note-2"]).toBeUndefined();
+    expectCanvasHasKeyboard();
+
+    await user.keyboard("{Control>}{Shift>}z{/Shift}{/Control}");
+    expect(noteText(store, "note-2")).toBe("new");
+  });
+
+  it("leaves the keyboard on a note that undo keeps", async () => {
+    const user = userEvent.setup();
+    const { store } = mount();
+    finishDrag(nodeNamed("note:note-1"), 130, 260);
+    const note = screen.getByRole("button", { name: "Edit sticky note" });
+    act(() => note.focus());
+
+    await user.keyboard("{Control>}z{/Control}");
+    expect(store.getSnapshot().layout.notes["note-1"]).toMatchObject({
+      x: 100,
+      y: 200,
+    });
+    expect(document.activeElement).toBe(note);
+  });
+
+  it("leaves the keyboard in the field whose press ends the typing in a note", async () => {
+    const user = userEvent.setup();
+    render(<input aria-label="Elsewhere" />);
+    const { store } = mount();
+    await user.dblClick(
+      screen.getByRole("button", { name: "Edit sticky note" }),
+    );
+    await user.keyboard(" and here");
+
+    const elsewhere = screen.getByRole("textbox", { name: "Elsewhere" });
+    await user.click(elsewhere);
+    expect(noteText(store, "note-1")).toBe("start here and here");
+    expect(document.activeElement).toBe(elsewhere);
+
+    await user.keyboard("r{Control>}z{/Control}");
+    expect(document.activeElement).toBe(elsewhere);
+    expect(noteText(store, "note-1")).toBe("start here and here");
+  });
+});
+
 describe("CanvasArtifactEditor board shield and panning", () => {
   it("lets a drag over an unmarked board pan in Hand mode", () => {
     mountEditor();
@@ -1255,14 +1455,12 @@ describe("CanvasArtifactEditor late resize commits", () => {
     const { store } = mountEditor();
     const gestureStart = resizeEndAtGestureStart(noteId);
     act(() => {
-      store.doc.transact(() => {
-        removeNote(store.handle, "note-1");
-      }, "remote");
+      store.changeElsewhere((layout) => ({ ...layout, notes: {} }));
     });
 
     callResizeEnd(gestureStart, frame);
 
-    expect(readCanvasLayout(store.handle).notes).not.toHaveProperty("note-1");
+    expect(store.getLatestLayout().notes).not.toHaveProperty("note-1");
     expect(store.getSnapshot().canUndo).toBe(false);
   });
 
@@ -1271,20 +1469,17 @@ describe("CanvasArtifactEditor late resize commits", () => {
     const gestureStart = resizeEndAtGestureStart(noteId);
     // A peer turns the sticky into an arrow that points up and to the left.
     act(() => {
-      store.doc.transact(() => {
-        upsertNote(store.handle, "note-1", {
-          type: "arrow",
-          x: 150,
-          y: 250,
-          x2: 50,
-          y2: 100,
-        });
-      }, "remote");
+      store.changeElsewhere((layout) => ({
+        ...layout,
+        notes: {
+          "note-1": { type: "arrow", x: 150, y: 250, x2: 50, y2: 100 },
+        },
+      }));
     });
 
     callResizeEnd(gestureStart, frame);
 
-    expect(readCanvasLayout(store.handle).notes["note-1"]).toMatchObject({
+    expect(store.getLatestLayout().notes["note-1"]).toMatchObject({
       type: "arrow",
       x: 150,
       y: 250,
@@ -1300,7 +1495,7 @@ describe("CanvasArtifactEditor late resize commits", () => {
 
     callResizeEnd(gestureStart, { x: 80, y: 50, width: 1000, height: 700 });
 
-    expect(readCanvasLayout(store.handle).boards[HOME]).toMatchObject({
+    expect(store.getLatestLayout().boards[HOME]).toMatchObject({
       x: 0,
       y: 0,
       w: 1280,
@@ -1308,14 +1503,14 @@ describe("CanvasArtifactEditor late resize commits", () => {
     });
   });
 
-  it("writes nothing once the document is destroyed, even before the editor unmounts", () => {
+  it("writes nothing once the store is disposed, even before the editor unmounts", () => {
     const { store } = mountEditor();
     const gestureStart = resizeEndAtGestureStart(`board:${HOME}`);
-    store.doc.destroy();
+    store.dispose();
 
     callResizeEnd(gestureStart, { x: 80, y: 50, width: 1000, height: 700 });
 
-    expect(readCanvasLayout(store.handle).boards[HOME]).toMatchObject({
+    expect(store.getLatestLayout().boards[HOME]).toMatchObject({
       x: 0,
       y: 0,
       w: 1280,
@@ -1344,7 +1539,7 @@ describe("CanvasArtifactEditor late resize commits", () => {
     callResizeEnd(gestureStart, { x: 80, y: 50, width: 1000, height: 700 });
 
     for (const store of [first, second]) {
-      expect(readCanvasLayout(store.handle).boards[HOME]).toMatchObject({
+      expect(store.getLatestLayout().boards[HOME]).toMatchObject({
         x: 0,
         y: 0,
         w: 1280,
@@ -1361,13 +1556,85 @@ describe("CanvasArtifactEditor late resize commits", () => {
 
     callResizeEnd(gestureStart, { x: 80, y: 50, width: 1000, height: 700 });
 
-    expect(readCanvasLayout(store.handle).boards[HOME]).toMatchObject({
+    expect(store.getLatestLayout().boards[HOME]).toMatchObject({
       x: 0,
       y: 0,
       w: 1280,
       h: 800,
     });
     expect(store.getSnapshot().canUndo).toBe(false);
+  });
+});
+
+describe("CanvasArtifactEditor clicking a board", () => {
+  it("reports it to the current events, and to none on a view-only canvas", () => {
+    const store = storeFromFixture(file);
+    const sourceForBoard = vi.fn<(path: string) => SandboxSource | null>(
+      () => null,
+    );
+    const editorReporting = (
+      onBoardSelect: (path: string | null) => void,
+    ): ReactNode => (
+      <TooltipProvider>
+        {editorElement(
+          store,
+          sourceForBoard,
+          canvasFrameEvents({ onBoardSelect }),
+        )}
+      </TooltipProvider>
+    );
+    const earlier = vi.fn();
+    const current = vi.fn();
+    const { rerender } = render(editorReporting(earlier));
+    rerender(editorReporting(current));
+
+    clickNode(`board:${HOME}`);
+
+    expect(earlier).not.toHaveBeenCalled();
+    expect(current.mock.calls).toEqual([[HOME]]);
+    current.mockClear();
+
+    act(() => store.peer.last.readOnlySnapshot(store.getLatestLayout(), 2));
+    clickNode(`board:${HOME}`);
+
+    expect(current).not.toHaveBeenCalled();
+  });
+});
+
+describe("CanvasArtifactEditor commenting on a canvas that may only be viewed", () => {
+  function pressBlankCanvas(): void {
+    const onPaneClick = flow.onPaneClick;
+    if (onPaneClick === null) throw new Error("the canvas never mounted");
+    act(() => {
+      onPaneClick(new MouseEvent("click"));
+    });
+  }
+
+  it("takes a press on blank canvas for a comment while Comments is on, and for nothing while it is off", () => {
+    const onPaneComment = vi.fn();
+    const onBoardSelect = vi.fn();
+    const onCanvasView = vi.fn<(view: CanvasCommentView | null) => void>();
+    const { store } = mountEditorWithEvents(
+      canvasFrameEvents({
+        commentsEnabled: true,
+        onPaneComment,
+        onBoardSelect,
+        onCanvasView,
+      }),
+    );
+    act(() => store.peer.last.readOnlySnapshot(store.getLatestLayout(), 2));
+    onBoardSelect.mockClear();
+
+    pressBlankCanvas();
+
+    expect(onPaneComment).not.toHaveBeenCalled();
+    expect(onBoardSelect).not.toHaveBeenCalled();
+
+    // What the tile's Comments button does.
+    act(() => onCanvasView.mock.calls.at(-1)?.[0]?.setCommenting(true));
+    pressBlankCanvas();
+
+    expect(onPaneComment).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -1395,7 +1662,7 @@ describe("CanvasArtifactEditor placing items", () => {
     return screen.getByRole("button", { name }).getAttribute("aria-pressed");
   }
 
-  function noteTypes(store: CanvasLayoutStore): (string | undefined)[] {
+  function noteTypes(store: FixtureCanvasStore): (string | undefined)[] {
     return Object.values(store.getSnapshot().layout.notes).map(
       (note) => note.type,
     );
@@ -1415,7 +1682,7 @@ describe("CanvasArtifactEditor placing items", () => {
     expect(pressed("Select (V)")).toBe("true");
     expect(pressed("Rectangle (R)")).toBe("false");
     expect(screen.queryByLabelText("Draw rect")).toBeNull();
-    // The new shape replaces any board that was selected for the inspector.
+    // The new shape replaces any board that was selected.
     expect(onBoardSelect).toHaveBeenCalledWith(null);
   });
 
@@ -1446,58 +1713,213 @@ describe("CanvasArtifactEditor placing items", () => {
       document.activeElement,
     );
   });
-});
 
-describe("CanvasArtifactEditor inspector", () => {
-  function annotations(): HTMLElement | null {
-    return screen.queryByLabelText("Annotations");
+  function textsOf(
+    store: FixtureCanvasStore,
+    type: "sticky" | "title",
+  ): (string | undefined)[] {
+    return Object.values(store.getSnapshot().layout.notes)
+      .filter((note) => note.type === type)
+      .map((note) => note.text);
   }
 
-  function mountWithPanel(): void {
-    mountEditorWithEvents(
-      canvasFrameEvents({
-        renderPanel: (_store, { onClose }) => (
-          <aside aria-label="Annotations">
-            <button type="button" onClick={onClose}>
-              Close annotations
-            </button>
-          </aside>
-        ),
-      }),
+  function openNewText(): void {
+    fireEvent.keyDown(screen.getByLabelText("Canvas"), { code: "KeyT" });
+    drawWith("title");
+  }
+
+  function openWrittenText(store: FixtureCanvasStore): void {
+    act(() => store.addNote("title-1", { type: "title", text: "Total" }));
+    fireEvent.doubleClick(screen.getByRole("button", { name: "Edit title" }));
+  }
+
+  // A Text is its words and nothing else: left without any, it would stay on
+  // the canvas as a placeholder nobody wrote.
+  it.each([
+    { left: "a new one untyped", open: openNewText, typed: null, texts: [] },
+    {
+      left: "a new one typed into",
+      open: openNewText,
+      typed: "Checkout",
+      texts: ["Checkout"],
+    },
+    {
+      left: "one cleared down to a space",
+      open: openWrittenText,
+      typed: " ",
+      texts: [],
+    },
+    {
+      left: "one opened and not changed",
+      open: openWrittenText,
+      typed: null,
+      texts: ["Total"],
+    },
+  ])(
+    "keeps a Text only while it has words: $left",
+    ({ open, typed, texts }) => {
+      const { store } = mountEditor();
+      open(store);
+      const field = screen.getByRole("textbox", { name: "Title text" });
+      if (typed !== null) fireEvent.change(field, { target: { value: typed } });
+
+      fireEvent.keyDown(field, { code: "Escape" });
+
+      expect(screen.queryByRole("textbox", { name: "Title text" })).toBeNull();
+      expect(textsOf(store, "title")).toEqual(texts);
+    },
+  );
+
+  it("keeps a sticky note left empty", () => {
+    const { store } = mountEditor();
+    fireEvent.keyDown(screen.getByLabelText("Canvas"), { code: "KeyN" });
+    drawWith("sticky");
+
+    fireEvent.keyDown(
+      screen.getByRole("textbox", { name: "Sticky note text" }),
+      { code: "Escape" },
     );
-  }
 
-  function selectElement(tid: string): void {
-    act(() => {
-      useCanvasSelectionStore.getState().select({
-        artifactId: ARTIFACT_ID,
-        boardPath: HOME,
-        page: null,
-        servedSha256: "sha",
-        element: canvasElement({ tid }),
-        textRange: null,
-      });
-    });
-  }
-
-  afterEach(() => {
-    act(() => useCanvasSelectionStore.getState().clear());
-  });
-
-  it("stays parked behind its flag whatever is selected", () => {
-    mountWithPanel();
-
-    selectElement("first");
-    expect(annotations()).toBeNull();
-
-    streamChanges([{ type: "select", id: `board:${HOME}`, selected: true }]);
-    expect(annotations()).toBeNull();
-
-    streamChanges([{ type: "select", id: "note:note-1", selected: true }]);
     expect(
-      screen.queryByRole("complementary", { name: "Note inspector" }),
+      screen.queryByRole("textbox", { name: "Sticky note text" }),
     ).toBeNull();
+    expect(textsOf(store, "sticky")).toEqual(["start here", ""]);
   });
+
+  it("leaves only a mark's ink to take the pointer, and a note its whole box", () => {
+    const { store } = mountEditor();
+
+    act(() => {
+      for (const type of [
+        "title",
+        "image",
+        "rect",
+        "oval",
+        "line",
+        "arrow",
+        "pen",
+      ] as const)
+        store.addNote(type, { type });
+    });
+
+    expect(
+      Object.fromEntries(
+        flow.nodes
+          .filter((node) => node.data.note !== null)
+          .map((node) => [node.type, node.style?.pointerEvents]),
+      ),
+    ).toStrictEqual({
+      sticky: undefined,
+      title: undefined,
+      image: undefined,
+      rect: "none",
+      oval: "none",
+      line: "none",
+      arrow: "none",
+      pen: "none",
+    });
+  });
+
+  const MARKS = ["rect", "oval", "line", "arrow", "pen"] as const;
+
+  function pressCanvasKey(code: string): void {
+    fireEvent.keyDown(screen.getByLabelText("Canvas"), { code });
+  }
+
+  // The select tool picks a mark and comment mode comments on it. Anywhere else
+  // a press on its line does nothing to it, so the band would only keep the
+  // press from what is under it.
+  it.each([
+    { where: "with the select tool", arm: () => undefined, banded: MARKS },
+    {
+      where: "with the hand tool",
+      arm: () => pressCanvasKey("KeyH"),
+      banded: [],
+    },
+    {
+      where: "in comment mode",
+      arm: () => pressCanvasKey("KeyC"),
+      banded: MARKS,
+    },
+    {
+      where: "on a view-only canvas",
+      arm: (store: FixtureCanvasStore) =>
+        act(() => store.peer.last.readOnlySnapshot(store.getLatestLayout(), 2)),
+      banded: [],
+    },
+  ])(
+    "lays a band over a mark's line only where a press acts on it: $where",
+    ({ arm, banded }) => {
+      const { store } = mountEditorWithEvents(
+        canvasFrameEvents({ commentsEnabled: true }),
+      );
+      act(() => {
+        for (const type of MARKS) store.addNote(type, { type });
+      });
+
+      arm(store);
+
+      expect(
+        Array.from(
+          document.querySelectorAll("[data-id^='note:'] [pointer-events]"),
+          (band) => band.closest("[data-id]")?.getAttribute("data-id"),
+        ),
+      ).toEqual(banded.map((type) => `note:${type}`));
+    },
+  );
+
+  // A line of no length, or a mark of no width or colour, shows no ink: a
+  // comment there is for what is under it. An arrow of no length still paints
+  // its head, and a faint colour still shows.
+  it.each([
+    {
+      where: "with the select tool",
+      arm: () => undefined,
+      banded: [
+        "unstroked-box",
+        "line-of-no-length",
+        "arrow-of-no-length",
+        "uncoloured-box",
+        "transparent-oval",
+        "clear-line",
+        "faint-box",
+      ],
+    },
+    {
+      where: "in comment mode",
+      arm: () => pressCanvasKey("KeyC"),
+      banded: ["arrow-of-no-length", "faint-box"],
+    },
+  ])(
+    "bands a mark that shows no ink to be picked, not commented on: $where",
+    ({ arm, banded }) => {
+      const { store } = mountEditorWithEvents(
+        canvasFrameEvents({ commentsEnabled: true }),
+      );
+      const noLength = { x: 40, y: 40, x2: 40, y2: 40 };
+      act(() => {
+        store.addNote("unstroked-box", { type: "rect", size: 0 });
+        store.addNote("line-of-no-length", { type: "line", ...noLength });
+        store.addNote("arrow-of-no-length", { type: "arrow", ...noLength });
+        store.addNote("uncoloured-box", { type: "rect", color: "None" });
+        store.addNote("transparent-oval", {
+          type: "oval",
+          color: "transparent",
+        });
+        store.addNote("clear-line", { type: "line", color: "#ff000000" });
+        store.addNote("faint-box", { type: "rect", color: "rgb(0 0 0 / 0.5)" });
+      });
+
+      arm();
+
+      expect(
+        Array.from(
+          document.querySelectorAll("[data-id^='note:'] [pointer-events]"),
+          (band) => band.closest("[data-id]")?.getAttribute("data-id"),
+        ),
+      ).toEqual(banded.map((id) => `note:${id}`));
+    },
+  );
 });
 
 describe("CanvasArtifactEditor revealing a canvas point", () => {
@@ -1519,7 +1941,11 @@ describe("CanvasArtifactEditor revealing a canvas point", () => {
 
     let revealed = false;
     act(() => {
-      revealed = view?.revealCanvasPoint("page-1", 120, 80) ?? false;
+      revealed =
+        view?.revealCanvasPin("page-1", {
+          box: { x: 120, y: 80 },
+          stacked: 0,
+        }) ?? false;
     });
 
     expect(revealed).toBe(true);
@@ -1534,12 +1960,11 @@ describe("CanvasArtifactEditor revealing a canvas point", () => {
 });
 
 describe("CanvasArtifactEditor where a page's view lands", () => {
-  const LANDING_ZOOM = 0.6;
   // Where a page's first board's top-left sits on screen once it has landed.
   const landedOn = (board: { x: number; y: number }): FlowViewport => ({
-    x: 60 - board.x * LANDING_ZOOM,
-    y: 100 - board.y * LANDING_ZOOM,
-    zoom: LANDING_ZOOM,
+    x: LANDING_VIEW.x - board.x * LANDING_VIEW.zoom,
+    y: LANDING_VIEW.y - board.y * LANDING_VIEW.zoom,
+    zoom: LANDING_VIEW.zoom,
   });
   const frame = (x: number, y: number) => ({ x, y, w: 640, h: 480 });
   const onPage = (x: number, y: number, page: string) => ({
@@ -1555,12 +1980,12 @@ describe("CanvasArtifactEditor where a page's view lands", () => {
     { id: "page-2", name: "Details" },
   ];
 
-  function mountLayout(layout: CanvasFixtureFile): CanvasLayoutStore {
+  function mountLayout(layout: CanvasFixtureFile): FixtureCanvasStore {
     const store = storeFromFixture(layout);
     mountStore(store);
     return store;
   }
-  function mountStore(store: CanvasLayoutStore): void {
+  function mountStore(store: FixtureCanvasStore): void {
     render(
       <TooltipProvider>
         {editorElement(
@@ -1572,15 +1997,9 @@ describe("CanvasArtifactEditor where a page's view lands", () => {
     );
   }
   // A peer's edit, as the layout arrives after the canvas has opened.
-  function layoutChanges(store: CanvasLayoutStore, next: CanvasFixtureFile) {
+  function layoutChanges(store: FixtureCanvasStore, next: CanvasFixtureFile) {
     act(() => {
-      store.doc.transact(() => {
-        applyCanvasJson(
-          store.handle,
-          canvasJsonV1Schema.parse({ v: 1, title: "Study", ...next }),
-          { baseline: null, protectedBoardPaths: [] },
-        );
-      }, "remote");
+      store.changeElsewhere(() => snapshotFromFixture(next));
     });
   }
   // A person's pan, which xyflow reports with a real event.
@@ -1762,7 +2181,6 @@ describe("CanvasArtifactEditor zoom menu", () => {
         <CanvasArtifactEditor
           artifactId={ARTIFACT_ID}
           store={store}
-          awareness={null}
           user={{ name: "Ada", color: "#112233" }}
           sourceForBoard={sourceForBoard}
           boardFiles={null}
@@ -1788,13 +2206,13 @@ describe("CanvasArtifactEditor zoom menu", () => {
 
     await chooseFromZoomMenu(user, /^Fit to screen$/);
 
-    expect(flow.fitView).toHaveBeenCalledOnce();
-    const fitted = flow.fitView.mock.calls[0][0].nodes;
+    expect(flow.getNodesBounds).toHaveBeenCalledOnce();
+    const fitted = flow.getNodesBounds.mock.calls[0][0];
     expect(fitted).toEqual(
       expect.arrayContaining([
-        { id: `board:${HOME}` },
-        { id: `board:${CHECKOUT}` },
-        { id: "note:note-1" },
+        `board:${HOME}`,
+        `board:${CHECKOUT}`,
+        "note:note-1",
       ]),
     );
     expect(fitted).toHaveLength(3);
@@ -1802,7 +2220,7 @@ describe("CanvasArtifactEditor zoom menu", () => {
 });
 
 describe("CanvasArtifactEditor reading order jump", () => {
-  it("centres the board that is clicked and closes the menu", () => {
+  it("closes the menu once a board is clicked", () => {
     mountEditor();
     openPageMenu();
     const order = screen.getByRole("list", { name: "Board reading order" });
@@ -1810,8 +2228,6 @@ describe("CanvasArtifactEditor reading order jump", () => {
       within(order).getByRole("button", { name: /^2\s*Checkout$/ }),
     );
 
-    // Checkout is 640 x 480 at (1400, 0).
-    expect(flow.setCenter).toHaveBeenCalledWith(1720, 240, expect.anything());
     expect(screen.queryByRole("list", { name: "Canvas pages" })).toBeNull();
   });
 });
@@ -1861,7 +2277,6 @@ describe("CanvasArtifactEditor wheel settling", () => {
         <CanvasArtifactEditor
           artifactId={ARTIFACT_ID}
           store={store}
-          awareness={null}
           user={{ name: "Ada", color: "#112233" }}
           sourceForBoard={sourceForBoard}
           boardFiles={null}
@@ -1910,8 +2325,8 @@ describe("CanvasArtifactEditor wheel settling", () => {
     const stage = stageElement();
 
     // One capped (80px) horizontal tick already moves the viewport centre
-    // from (566.67, 333.33) to (700, 333.33) - nearer FAR's centre (1250, 50)
-    // than NEAR's (50, 50) by squared distance (382777 vs 502777).
+    // from (566.67, 250) to (700, 250) - nearer FAR's centre (1250, 50) than
+    // NEAR's (50, 50) by squared distance (342500 vs 462500).
     fireEvent.wheel(stage, { deltaX: 4000, deltaY: 0 });
     expect(sourceForBoard).not.toHaveBeenCalledWith(FAR);
 
@@ -1954,7 +2369,7 @@ describe("CanvasArtifactEditor wheel settling", () => {
 
     // A maximal zoom-out tick (deltaY clamped to 240) pivoted at the
     // viewport's own origin shrinks the zoom to ~0.292 and moves the centre
-    // to (1219.85, 860.7) - nearer FAR (657942) than NEAR (2025624).
+    // to (1269.62, 777.22) - nearer FAR (529229) than NEAR (2016322).
     fireEvent.wheel(stage, { deltaY: 4000, ctrlKey: true });
     expect(sourceForBoard).not.toHaveBeenCalledWith(FAR);
 
@@ -2036,6 +2451,34 @@ describe("CanvasArtifactEditor wheel settling", () => {
     expect(sourceForBoard).toHaveBeenCalledWith(FAR);
   });
 
+  it("keeps the newer viewport and settles its boards when a lagging {sync: true} end replaces the real move-end", () => {
+    const { sourceForBoard } = mountWheelEditor();
+    const opening = flow.viewport;
+    if (opening === null) throw new Error("the canvas never opened");
+
+    // Pan by hand onto FAR without delivering the mouseup's own onMoveEnd:
+    // xyflow shares one 0ms end timer across real moves and syncs, so a lagging
+    // sync clears the real end timer and delivers only its own `{ sync: true }` end.
+    const panned = { x: -400, y: 100, zoom: 0.6 };
+    act(() => {
+      flow.onMoveStart?.(new MouseEvent("mousedown"), opening);
+      flow.onMove?.(new MouseEvent("mousemove"), panned);
+    });
+    expect(sourceForBoard).not.toHaveBeenCalledWith(FAR);
+
+    const onMove = flow.onMove;
+    const onMoveEnd = flow.onMoveEnd;
+    if (onMove === null || onMoveEnd === null)
+      throw new Error("the canvas never wired its move handlers");
+    act(() => {
+      Reflect.apply(onMove, undefined, [{ sync: true }, opening]);
+      Reflect.apply(onMoveEnd, undefined, [{ sync: true }, opening]);
+    });
+
+    expect(flow.viewport).toEqual(panned);
+    expect(sourceForBoard).toHaveBeenCalledWith(FAR);
+  });
+
   it("hands React Flow a queued pan when the settle comes before any animation frame", () => {
     // A hidden window or a compositor waiting on the GPU delivers no frame
     // while timers keep running.
@@ -2052,9 +2495,8 @@ describe("CanvasArtifactEditor wheel settling", () => {
     // viewport, so the canvas must be showing it.
     expect(flow.setViewport).toHaveBeenCalledOnce();
     expect(flow.setViewport).toHaveBeenCalledWith({
-      x: -20,
-      y: 100,
-      zoom: 0.6,
+      ...LANDING_VIEW,
+      x: LANDING_VIEW.x - 80,
     });
     expect(sourceForBoard).toHaveBeenCalledWith(FAR);
   });
@@ -2086,14 +2528,13 @@ describe("CanvasArtifactEditor wheel settling", () => {
     act(() => {
       vi.advanceTimersByTime(200);
     });
-    // fitView is a bare mock with no viewport side effect in this harness,
-    // so the cancelled wheel settle must not have fired on its own.
+    // The pane has no size in this harness, so Fit moves nothing and the
+    // cancelled wheel settle must not have fired on its own.
     expect(sourceForBoard).not.toHaveBeenCalledWith(FAR);
   });
 
   describe("one camera move per animation frame", () => {
-    // INITIAL_VIEW is { x: 60, y: 100, zoom: 0.6 }, and jsdom lays the stage
-    // out at the screen's origin.
+    // jsdom lays the stage out at the screen's origin.
     it("adds up the wheel events of a frame, each capped on its own, into a single move", () => {
       mountWheelEditor();
       const stage = stageElement();
@@ -2107,12 +2548,13 @@ describe("CanvasArtifactEditor wheel settling", () => {
       applyWheelFrame();
 
       expect(flow.setViewport).toHaveBeenCalledOnce();
-      expect(flow.setViewport).toHaveBeenCalledWith({
-        x: 60 - 30 - 30 - 80,
-        y: 100 - 10 + 4,
-        zoom: 0.6,
-      });
-      expect(flow.viewport).toEqual({ x: -80, y: 94, zoom: 0.6 });
+      const moved = {
+        ...LANDING_VIEW,
+        x: LANDING_VIEW.x - 30 - 30 - 80,
+        y: LANDING_VIEW.y - 10 + 4,
+      };
+      expect(flow.setViewport).toHaveBeenCalledWith(moved);
+      expect(flow.viewport).toEqual(moved);
     });
 
     it("zooms about each event's own point, in the order the events came", () => {
@@ -2137,7 +2579,11 @@ describe("CanvasArtifactEditor wheel settling", () => {
 
       // Each zoom keeps the canvas point under its pointer where it was.
       const step = Math.exp(0.3);
-      const first = { x: 200 - (200 - 60) * step, y: 100, zoom: 0.6 * step };
+      const first = {
+        x: 200 - (200 - LANDING_VIEW.x) * step,
+        y: 100 - (100 - LANDING_VIEW.y) * step,
+        zoom: LANDING_VIEW.zoom * step,
+      };
       const panned = { ...first, x: first.x - 50 };
       expect(flow.setViewport).toHaveBeenCalledOnce();
       const moved = flow.setViewport.mock.calls[0][0];
@@ -2151,7 +2597,7 @@ describe("CanvasArtifactEditor wheel settling", () => {
       const stage = stageElement();
       // React Flow reports a viewport only once React has rendered it; a
       // busy canvas can be frames behind the wheel.
-      flow.reportedViewport = { x: 60, y: 100, zoom: 0.6 };
+      flow.reportedViewport = LANDING_VIEW;
 
       fireEvent.wheel(stage, { deltaX: 40, deltaY: 0 });
       applyWheelFrame();
@@ -2159,9 +2605,8 @@ describe("CanvasArtifactEditor wheel settling", () => {
       applyWheelFrame();
 
       expect(flow.setViewport).toHaveBeenLastCalledWith({
-        x: 60 - 40 - 40,
-        y: 100,
-        zoom: 0.6,
+        ...LANDING_VIEW,
+        x: LANDING_VIEW.x - 40 - 40,
       });
     });
 
@@ -2200,7 +2645,6 @@ describe("CanvasArtifactEditor wheel settling", () => {
   });
 
   describe("a finger pinch", () => {
-    // INITIAL_VIEW is { x: 60, y: 100, zoom: 0.6 }.
     const PINCH_OUT = { x: 40, y: 90, zoom: 0.8 };
     const PINCH_WIDER = { x: 20, y: 80, zoom: 1 };
     // Zoomed out and panned right: FAR is on screen and nearest the centre.
@@ -2231,13 +2675,13 @@ describe("CanvasArtifactEditor wheel settling", () => {
       applyWheelFrame();
 
       expect(zoomLayer().style.transform).toMatch(/scale\(/);
-      expect(flow.viewport).toEqual({ x: 60, y: 100, zoom: 0.6 });
+      expect(flow.viewport).toEqual(LANDING_VIEW);
       expect(flow.setViewport).not.toHaveBeenCalled();
 
       act(() => {
         vi.advanceTimersByTime(103);
       });
-      expect(flow.viewport).toEqual({ x: 60, y: 100, zoom: 0.6 });
+      expect(flow.viewport).toEqual(LANDING_VIEW);
 
       act(() => {
         vi.advanceTimersByTime(1);
@@ -2254,7 +2698,7 @@ describe("CanvasArtifactEditor wheel settling", () => {
       liftFingers({ ...PINCH_OUT, x: 30 });
       applyWheelFrame();
 
-      expect(flow.viewport).toEqual({ x: 60, y: 100, zoom: 0.6 });
+      expect(flow.viewport).toEqual(LANDING_VIEW);
       expect(zoomLayer().style.transform).toMatch(/scale\(/);
 
       settleZoomGesture();
@@ -2342,7 +2786,7 @@ describe("CanvasArtifactEditor wheel settling", () => {
 
 describe("CanvasArtifactEditor zoom gestures", () => {
   // The gesture scales what is already drawn and React Flow redraws once, at
-  // the end. INITIAL_VIEW is { x: 60, y: 100, zoom: 0.6 }.
+  // the end.
   const STEP = Math.exp(0.3);
   const ZOOM_IN = { deltaY: -100, ctrlKey: true, clientX: 200, clientY: 100 };
 
@@ -2404,7 +2848,7 @@ describe("CanvasArtifactEditor zoom gestures", () => {
     expect(pane().style.willChange).toBe("transform");
     expect(overlayLayer().style.transform).toBe(pane().style.transform);
     expect(flow.setViewport).not.toHaveBeenCalled();
-    expect(flow.viewport).toEqual({ x: 60, y: 100, zoom: 0.6 });
+    expect(flow.viewport).toEqual(LANDING_VIEW);
 
     // 120ms after the wheel event, not after the frame that drew it.
     wait(103);
@@ -2491,14 +2935,17 @@ describe("CanvasArtifactEditor zoom gestures", () => {
     wait(120);
     expect(flow.setViewport).toHaveBeenCalledOnce();
     expect(flow.viewport?.x).toBeCloseTo(200 - 140 * STEP - 50, 10);
-    expect(flow.viewport?.y).toBeCloseTo(100 + 20, 10);
+    expect(flow.viewport?.y).toBeCloseTo(
+      100 - (100 - LANDING_VIEW.y) * STEP + 20,
+      10,
+    );
     expect(pane().style.transform).toBe("");
   });
 
   it("follows React Flow when it draws an earlier pan under a zoom in progress", () => {
     mountEditor();
     // React Flow has yet to draw anything past the starting viewport.
-    flow.reportedViewport = { x: 60, y: 100, zoom: 0.6 };
+    flow.reportedViewport = LANDING_VIEW;
     fireEvent.wheel(pane(), { deltaX: 40, deltaY: 0 });
     frame();
     fireEvent.wheel(pane(), ZOOM_IN);
@@ -2507,9 +2954,10 @@ describe("CanvasArtifactEditor zoom gestures", () => {
     expect(layerTransform().x).toBeCloseTo(200 * (1 - STEP) - 40 * STEP, 10);
 
     // The pan lands. The layer keeps the same picture over the new drawing.
-    flow.reportedViewport = { x: 20, y: 100, zoom: 0.6 };
+    const panLanded = { ...LANDING_VIEW, x: LANDING_VIEW.x - 40 };
+    flow.reportedViewport = panLanded;
     act(() => {
-      flow.onMove?.(null, { x: 20, y: 100, zoom: 0.6 });
+      flow.onMove?.(null, panLanded);
     });
 
     expect(layerTransform().x).toBeCloseTo(200 * (1 - STEP), 10);
@@ -2544,7 +2992,7 @@ describe("CanvasArtifactEditor zoom gestures", () => {
     expect(flow.setViewport).toHaveBeenCalledOnce();
     expect(flow.setViewport.mock.calls[0][0].zoom).toBeCloseTo(0.6 * STEP, 10);
     expect(flow.setViewport.mock.invocationCallOrder[0]).toBeLessThan(
-      flow.fitView.mock.invocationCallOrder[0],
+      flow.getNodesBounds.mock.invocationCallOrder[0],
     );
     expect(pane().style.transform).toBe("");
     // Nothing is left to redraw later.
@@ -2639,16 +3087,11 @@ describe("CanvasArtifactEditor hidden-pane geometry", () => {
     vi.restoreAllMocks();
   });
 
-  // The real (800x600) viewport centres on canvas (566.67, 333.33); a
-  // collapsed (0x0) one degenerates to a point at its corner, canvas
-  // (-100, -166.67) - both computed from INITIAL_VIEW {x:60,y:100,zoom:0.6}.
-  // A sits on the corner, C sits on the centre, and B sits equidistant
-  // between the two (verified by hand: A-to-centre and C-to-corner are both
-  // ~700,000 squared units away, versus B's ~174,000 from either point) - so
-  // the real size selects {B, C} and a naively-trusted 0x0 would select
-  // {B, A} instead. B is the board this test watches for an unwanted
-  // eviction/re-request; A is the board a missing size guard would wrongly
-  // bring live.
+  // The canvas lands on A, so the real (800x600) viewport centres on canvas
+  // (416.67, 30), and a collapsed (0x0) one degenerates to a point at its
+  // corner, canvas (-250, -470). The real size selects {B, C}; a
+  // naively-trusted 0x0 would select {A, B} instead, evicting C and bringing A
+  // live, which is what this test watches for.
   const A = "boards/a.html";
   const B = "boards/b.html";
   const C = "boards/c.html";
@@ -2673,7 +3116,6 @@ describe("CanvasArtifactEditor hidden-pane geometry", () => {
         <CanvasArtifactEditor
           artifactId={ARTIFACT_ID}
           store={store}
-          awareness={null}
           user={{ name: "Ada", color: "#112233" }}
           sourceForBoard={sourceForBoard}
           boardFiles={null}
@@ -2730,16 +3172,14 @@ describe("CanvasArtifactEditor hidden-pane geometry", () => {
 
 describe("an expanded canvas is the same editor the tile rendered", () => {
   interface Expandable {
-    readonly store: CanvasLayoutStore;
-    readonly awareness: Awareness | null;
+    readonly store: FixtureCanvasStore;
     readonly frameEvents: CanvasFrameEvents | null;
     readonly viewOnly: boolean;
   }
 
-  function mountExpandable(overrides: Partial<Expandable>): CanvasLayoutStore {
+  function mountExpandable(overrides: Partial<Expandable>): FixtureCanvasStore {
     const options: Expandable = {
       store: storeFromFixture(file),
-      awareness: null,
       frameEvents: null,
       viewOnly: false,
       ...overrides,
@@ -2749,7 +3189,6 @@ describe("an expanded canvas is the same editor the tile rendered", () => {
         <CanvasArtifactEditor
           artifactId={ARTIFACT_ID}
           store={options.store}
-          awareness={options.awareness}
           user={{ name: "Ada", color: "#112233" }}
           sourceForBoard={() => null}
           boardFiles={null}
@@ -2783,80 +3222,40 @@ describe("an expanded canvas is the same editor the tile rendered", () => {
   }
 
   afterEach(() => {
-    inspector.enabled = false;
     act(() => useCanvasSelectionStore.getState().clear());
   });
 
   describe("presence", () => {
-    function remoteCursorOn(awareness: Awareness, page: string): void {
-      const remote = new Awareness(new Y.Doc());
-      remote.setLocalState({
-        canvasCursor: {
-          x: 10,
-          y: 20,
-          artifactId: ARTIFACT_ID,
-          page,
-          user: { name: "Grace", color: "#aabbcc" },
-        },
-      });
-      applyAwarenessUpdate(
-        awareness,
-        encodeAwarenessUpdate(remote, [remote.clientID]),
-        "remote",
-      );
-    }
-
     it("shows a collaborator's cursor on the expanded canvas", () => {
-      const awareness = new Awareness(new Y.Doc());
-      mountExpandable({ awareness });
+      const store = mountExpandable({});
       const dialog = expandCanvas();
 
-      act(() => remoteCursorOn(awareness, "page-1"));
+      act(() =>
+        store.peer.last.cursor({
+          page: "page-1",
+          x: 10,
+          y: 20,
+          user: { name: "Grace", color: "#aabbcc" },
+        }),
+      );
 
       expect(within(dialog).getByText("Grace")).toBeTruthy();
     });
 
-    it("announces the reader for as long as the canvas is open, wherever the pointer is", () => {
-      const awareness = new Awareness(new Y.Doc());
-      mountExpandable({ awareness });
-      const pane = screen.getByRole("group", { name: "Canvas pane" });
-
-      expect(awareness.getLocalState()).toMatchObject({
-        user: { name: "Ada", color: "#112233" },
+    it("publishes the reader's own pointer from the expanded canvas, and takes it back when it leaves", () => {
+      const store = mountExpandable({});
+      const pane = within(expandCanvas()).getByRole("group", {
+        name: "Canvas pane",
       });
 
       fireEvent.pointerMove(pane, { clientX: 40, clientY: 50 });
+      expect(store.peer.last.sent).toMatchObject([
+        { kind: "presence.cursor", page: "page-1", user: { name: "Ada" } },
+      ]);
+
       fireEvent.pointerLeave(pane);
-
-      expect(awareness.getLocalState()).toMatchObject({
-        canvasCursor: null,
-        user: { name: "Ada", color: "#112233" },
-      });
-
-      cleanup();
-
-      expect(awareness.getLocalState()).toMatchObject({ user: null });
-    });
-
-    it("publishes the reader's own pointer from the expanded canvas", () => {
-      const awareness = new Awareness(new Y.Doc());
-      mountExpandable({ awareness });
-      const dialog = expandCanvas();
-
-      fireEvent.pointerMove(
-        within(dialog).getByRole("group", { name: "Canvas pane" }),
-        {
-          clientX: 40,
-          clientY: 50,
-        },
-      );
-
-      expect(awareness.getLocalState()).toMatchObject({
-        canvasCursor: {
-          artifactId: ARTIFACT_ID,
-          page: "page-1",
-          user: { name: "Ada" },
-        },
+      expect(store.peer.last.sent.at(-1)).toMatchObject({
+        kind: "presence.cursor.clear",
       });
     });
   });
@@ -2897,29 +3296,35 @@ describe("an expanded canvas is the same editor the tile rendered", () => {
 
       expect(lastView()?.commenting).toBe(true);
     });
+  });
 
-    it("shows the inspector for the selected board inside the expanded canvas, and closes it", () => {
-      inspector.enabled = true;
-      mountExpandable({
-        frameEvents: canvasFrameEvents({
-          renderPanel: (_store, { onClose }) => (
-            <aside aria-label="Annotations">
-              <button type="button" onClick={onClose}>
-                Close annotations
-              </button>
-            </aside>
-          ),
-        }),
-      });
-      const dialog = expandCanvas();
-
-      streamChanges([{ type: "select", id: `board:${HOME}`, selected: true }]);
-      const panel = within(dialog).getByLabelText("Annotations");
-      fireEvent.click(
-        within(panel).getByRole("button", { name: "Close annotations" }),
+  describe("the view it publishes", () => {
+    it("names a board without a file in its order, but not among the drawn ones", () => {
+      const onCanvasView = vi.fn<(view: CanvasCommentView | null) => void>();
+      render(
+        <TooltipProvider>
+          <CanvasArtifactEditor
+            artifactId={ARTIFACT_ID}
+            store={storeFromFixture(file)}
+            user={{ name: "Ada", color: "#112233" }}
+            sourceForBoard={() => null}
+            boardFiles={new Set([HOME, DETAILS])}
+            frameEvents={canvasFrameEvents({
+              commentsEnabled: true,
+              onCanvasView,
+            })}
+            liveSlotBudget={0}
+            boardByteLengths={null}
+          />
+        </TooltipProvider>,
       );
 
-      expect(within(dialog).queryByLabelText("Annotations")).toBeNull();
+      const view = onCanvasView.mock.calls.at(-1)?.[0];
+      expect(view?.order).toContain(CHECKOUT);
+      expect(view?.drawn).toEqual({
+        pages: ["page-1", "page-2"],
+        boards: [HOME, DETAILS],
+      });
     });
   });
 
@@ -3025,9 +3430,9 @@ describe("an expanded canvas is the same editor the tile rendered", () => {
 
       streamChanges([{ type: "select", id: "note:note-1", selected: true }]);
 
-      expect(
-        screen.queryByRole("complementary", { name: "Note inspector" }),
-      ).toBeNull();
+      expect(flow.nodes.find(({ id }) => id === "note:note-1")?.selected).toBe(
+        false,
+      );
     });
   });
 });

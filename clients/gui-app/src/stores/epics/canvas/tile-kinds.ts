@@ -19,6 +19,7 @@ export const TILE_KIND_MANAGED_COMMAND_OUTPUT = "managed-command-output";
  * `CommGraphTileRef`).
  */
 export const TILE_KIND_COMM_GRAPH = "comm-graph";
+export const TILE_KIND_DASHBOARD = "dashboard";
 /** Epic-scoped recovery surface for retained artifact deletions. */
 export const TILE_KIND_DELETED_ARTIFACTS = "deleted-artifacts";
 /**
@@ -40,6 +41,13 @@ export const TILE_KIND_PUBLISHED_CHAT = "published-chat";
  * Epic-scoped like `comm-graph`, so it carries no host binding.
  */
 export const TILE_KIND_AGENT_CONVERSATION = "agent-conversation";
+/**
+ * A task's first chat before the computer it will run on is known: its first
+ * message waits, and the tile draws it from this window's record of it
+ * (`opening-send-store`). `id` is the chat's, and the chat's own tile replaces
+ * it. Never saved: another window or a reload has no such record.
+ */
+export const TILE_KIND_CHAT_OPENING = "chat-opening";
 export const TILE_KIND_PR_DETAIL = "pr-detail";
 export const TILE_KIND_PR_DIFF = "pr-diff";
 /**
@@ -53,6 +61,7 @@ export const TILE_KIND_SIMULATOR = "simulator";
 export const TILE_KIND_BLANK = "blank";
 
 export type TileKindId =
+  | "chat-draft"
   | typeof TILE_KIND_CHAT
   | typeof TILE_KIND_SPEC
   | typeof TILE_KIND_TICKET
@@ -68,15 +77,18 @@ export type TileKindId =
   | typeof TILE_KIND_SNAPSHOT_DIFF
   | typeof TILE_KIND_MANAGED_COMMAND_OUTPUT
   | typeof TILE_KIND_COMM_GRAPH
+  | typeof TILE_KIND_DASHBOARD
   | typeof TILE_KIND_DELETED_ARTIFACTS
   | typeof TILE_KIND_PUBLISHED_CHAT
   | typeof TILE_KIND_AGENT_CONVERSATION
+  | typeof TILE_KIND_CHAT_OPENING
   | typeof TILE_KIND_PR_DETAIL
   | typeof TILE_KIND_PR_DIFF
   | typeof TILE_KIND_SIMULATOR
   | typeof TILE_KIND_BLANK;
 
 export const isTileKind = makeLiteralGuard<TileKindId>({
+  "chat-draft": true,
   [TILE_KIND_CHAT]: true,
   [TILE_KIND_SPEC]: true,
   [TILE_KIND_TICKET]: true,
@@ -92,9 +104,11 @@ export const isTileKind = makeLiteralGuard<TileKindId>({
   [TILE_KIND_SNAPSHOT_DIFF]: true,
   [TILE_KIND_MANAGED_COMMAND_OUTPUT]: true,
   [TILE_KIND_COMM_GRAPH]: true,
+  [TILE_KIND_DASHBOARD]: true,
   [TILE_KIND_DELETED_ARTIFACTS]: true,
   [TILE_KIND_PUBLISHED_CHAT]: true,
   [TILE_KIND_AGENT_CONVERSATION]: true,
+  [TILE_KIND_CHAT_OPENING]: true,
   [TILE_KIND_PR_DETAIL]: true,
   [TILE_KIND_PR_DIFF]: true,
   [TILE_KIND_SIMULATOR]: true,

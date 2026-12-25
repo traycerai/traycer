@@ -15,6 +15,13 @@ import {
   type StartSideChatArgs,
 } from "@/lib/commands/actions/start-side-chat";
 import type { CreateChatCommand } from "@/lib/commands/actions/new-chat";
+import { messageFiles, NO_FILES } from "@/lib/composer/message-files";
+import { testWritePress } from "@/lib/composer/__tests__/file-attachment-fixtures";
+import {
+  deviceFile,
+  docOfDeviceFiles,
+  fileComputer,
+} from "@/lib/composer/__tests__/file-computer-fixtures";
 import type { CreateChatMutationInput } from "@/hooks/epic/use-epic-chat-mutations";
 import { Analytics, AnalyticsEvent } from "@/lib/analytics";
 import { setMobileApp } from "@/lib/mobile-app";
@@ -139,6 +146,7 @@ function baseArgs(overrides: Partial<StartSideChatArgs>): StartSideChatArgs {
     sourceOwnerUserId: null,
     command: "side",
     content: QUESTION_CONTENT,
+    files: NO_FILES,
     settings: SETTINGS,
     accountContext: { type: "PERSONAL" },
     worktreeIntent: null,
@@ -171,6 +179,10 @@ function unrelatedError(): HostRpcError {
 }
 
 const scope = { hostId: HOST_ID, userId: USER_ID, epicId: EPIC_ID };
+
+function threadOf(botChatId: string): StartSideChatArgs["thread"] {
+  return { botChatId, open: vi.fn(), openCreated: vi.fn() };
+}
 
 describe("startSideChat", () => {
   beforeEach(() => {
@@ -236,6 +248,47 @@ describe("startSideChat", () => {
       expect(handoff?.clientActionId).toBe(
         request.initialMessage?.clientActionId,
       );
+    });
+
+    it("sends the file the step settled with the first message", async () => {
+      const file = await deviceFile("a.csv");
+      const content = docOfDeviceFiles([file]);
+      const computer = fileComputer({
+        hostId: HOST_ID,
+        files: [file],
+        held: [file],
+      });
+      const outcome = await computer.supply(content, testWritePress().press);
+      if (outcome.kind !== "supplied") throw new Error("not supplied");
+      const recorder = createChatRecorder();
+
+      startSideChat(
+        baseArgs({
+          createChat: recorder.createChat,
+          content,
+          files: outcome.files,
+        }),
+      );
+
+      const sent = recorder.calls[0].request.initialMessage?.content;
+      expect(
+        messageFiles(sent ?? EMPTY_CONTENT).map(({ hash }) => hash),
+      ).toEqual([file.hash]);
+    });
+
+    it("does not create a side chat for a file the step did not settle", async () => {
+      const file = await deviceFile("a.csv");
+      const recorder = createChatRecorder();
+
+      expect(
+        startSideChat(
+          baseArgs({
+            createChat: recorder.createChat,
+            content: docOfDeviceFiles([file]),
+          }),
+        ),
+      ).toBeNull();
+      expect(recorder.calls).toEqual([]);
     });
 
     it("does not create a side chat when main cannot save its first message", () => {
@@ -420,19 +473,21 @@ describe("startSideChat", () => {
   describe("in a bot's chat (thread set)", () => {
     const BOT_CHAT_ID = "bot-chat-1";
 
-    it("creates a thread of the bot: no forkSource, no workspace, parent the bot, untitled", () => {
+    it("forks the bot into a thread: thread and forkSource, parent the bot, prefixed title, the source's workspace", () => {
       const recorder = createChatRecorder();
       const open = vi.fn();
       startSideChat(
         baseArgs({
           createChat: recorder.createChat,
+          sourceChatId: BOT_CHAT_ID,
+          sourceOwnerUserId: "owner-1",
           worktreeIntent: WORKTREE_INTENT,
           placement: {
             kind: "beside",
             paneId: "pane-1",
             category: "side-chat",
           },
-          thread: { botChatId: BOT_CHAT_ID, open },
+          thread: { botChatId: BOT_CHAT_ID, open, openCreated: vi.fn() },
         }),
       );
 
@@ -442,9 +497,11 @@ describe("startSideChat", () => {
         epicId: EPIC_ID,
         hostId: HOST_ID,
         parentId: BOT_CHAT_ID,
-        title: "",
+        title: "Side - why is it slow?",
         chatId: request.chatId,
         settings: SETTINGS,
+        workspaceMode: "inherit",
+        worktreeIntent: WORKTREE_INTENT,
         initialMessage: {
           messageId: request.initialMessage?.messageId,
           clientActionId: request.initialMessage?.clientActionId,
@@ -453,6 +510,11 @@ describe("startSideChat", () => {
           settings: SETTINGS,
           accountContext: { type: "PERSONAL" },
           sentFromHostId: "host-local-typing",
+        },
+        forkSource: {
+          boundary: "latest",
+          sourceChatId: BOT_CHAT_ID,
+          sourceOwnerUserId: "owner-1",
         },
         thread: {
           botChatId: BOT_CHAT_ID,
@@ -474,8 +536,42 @@ describe("startSideChat", () => {
         useInitialChatHandoffStore.getState(),
         scope,
       );
-      expect(handoff?.worktreeIntent).toBeNull();
+      expect(handoff?.worktreeIntent).toBe(WORKTREE_INTENT);
       expect(handoff?.placement).toBeNull();
+    });
+
+    it("sends no workspace when the source has none, so the host gives the thread its bot's", () => {
+      const recorder = createChatRecorder();
+      startSideChat(
+        baseArgs({
+          createChat: recorder.createChat,
+          worktreeIntent: null,
+          thread: threadOf(BOT_CHAT_ID),
+        }),
+      );
+
+      const { request } = recorder.calls[0];
+      expect(request.worktreeIntent ?? null).toBeNull();
+      expect(request.workspaceMode).toBeUndefined();
+    });
+
+    it("in a thread's chat names that thread as the fork source and the bot as the thread's bot", () => {
+      const recorder = createChatRecorder();
+      startSideChat(
+        baseArgs({
+          createChat: recorder.createChat,
+          sourceChatId: "sibling-thread-1",
+          thread: threadOf(BOT_CHAT_ID),
+        }),
+      );
+
+      const { request } = recorder.calls[0];
+      expect(request.parentId).toBe(BOT_CHAT_ID);
+      expect(request.thread?.botChatId).toBe(BOT_CHAT_ID);
+      expect(request.forkSource).toMatchObject({
+        boundary: "latest",
+        sourceChatId: "sibling-thread-1",
+      });
     });
 
     it("builds a request only a host that reads threads keeps: its thread is stripped at 1.5", () => {
@@ -483,7 +579,7 @@ describe("startSideChat", () => {
       startSideChat(
         baseArgs({
           createChat: recorder.createChat,
-          thread: { botChatId: BOT_CHAT_ID, open: vi.fn() },
+          thread: threadOf(BOT_CHAT_ID),
         }),
       );
       const { request } = recorder.calls[0];
@@ -502,44 +598,139 @@ describe("startSideChat", () => {
       startSideChat(
         baseArgs({
           createChat: recorder.createChat,
-          thread: { botChatId: BOT_CHAT_ID, open },
+          thread: { botChatId: BOT_CHAT_ID, open, openCreated: vi.fn() },
         }),
       );
 
       expect(open).toHaveBeenCalledTimes(1);
-      expect(open).toHaveBeenCalledWith(recorder.calls[0].request.chatId);
+      expect(open).toHaveBeenCalledWith(
+        recorder.calls[0].request.chatId,
+        "Side - why is it slow?",
+      );
     });
 
-    it("does not retry a failed create and tracks no fork", () => {
-      const track = vi.spyOn(Analytics.getInstance(), "track");
+    it("uses the BTW - prefix for /btw in a bot's chat", () => {
+      const recorder = createChatRecorder();
+      const open = vi.fn();
+      startSideChat(
+        baseArgs({
+          createChat: recorder.createChat,
+          command: "btw",
+          thread: { botChatId: BOT_CHAT_ID, open, openCreated: vi.fn() },
+        }),
+      );
+
+      expect(recorder.calls[0].request.title).toBe("BTW - why is it slow?");
+      expect(open).toHaveBeenCalledExactlyOnceWith(
+        recorder.calls[0].request.chatId,
+        "BTW - why is it slow?",
+      );
+    });
+
+    it("retries a recoverable fork refusal once without forkSource, still as a thread", () => {
+      const onHistoryUnavailable = vi.fn();
       const recorder = createChatRecorder();
       startSideChat(
         baseArgs({
           createChat: recorder.createChat,
-          thread: { botChatId: BOT_CHAT_ID, open: vi.fn() },
+          onHistoryUnavailable,
+          worktreeIntent: WORKTREE_INTENT,
+          thread: threadOf(BOT_CHAT_ID),
         }),
       );
 
       recorder.calls[0].onError(checkpointUnavailableError());
 
-      expect(recorder.calls).toHaveLength(1);
-      const handoff = selectInitialChatHandoff(
-        useInitialChatHandoffStore.getState(),
-        scope,
+      expect(onHistoryUnavailable).toHaveBeenCalledWith("no-checkpoint");
+      expect(recorder.calls).toHaveLength(2);
+      const retry = recorder.calls[1].request;
+      expect(retry.forkSource).toBeNull();
+      expect(retry.thread).toEqual({
+        botChatId: BOT_CHAT_ID,
+        anchorMessageId: null,
+        anchorAt: null,
+      });
+      expect(retry.chatId).toBe(recorder.calls[0].request.chatId);
+    });
+
+    it("tracks ChatForked for a forked thread, without history after the retry", () => {
+      const track = vi.spyOn(Analytics.getInstance(), "track");
+      const first = createChatRecorder();
+      startSideChat(
+        baseArgs({
+          createChat: first.createChat,
+          thread: threadOf(BOT_CHAT_ID),
+        }),
       );
-      expect(handoff?.status).toBe("failed");
+      first.calls[0].onSuccess({ chatId: "t", initialTurnStarted: true });
+      expect(track).toHaveBeenCalledWith(
+        AnalyticsEvent.ChatForked,
+        expect.objectContaining({ include_history: true }),
+      );
+      track.mockClear();
 
       const second = createChatRecorder();
       startSideChat(
         baseArgs({
           createChat: second.createChat,
-          thread: { botChatId: BOT_CHAT_ID, open: vi.fn() },
+          thread: threadOf(BOT_CHAT_ID),
         }),
       );
-      second.calls[0].onSuccess({ chatId: "t", initialTurnStarted: true });
-      expect(track).not.toHaveBeenCalledWith(
+      second.calls[0].onError(checkpointUnavailableError());
+      second.calls[1].onSuccess({ chatId: "t2", initialTurnStarted: true });
+      expect(track).toHaveBeenCalledWith(
         AnalyticsEvent.ChatForked,
-        expect.anything(),
+        expect.objectContaining({ include_history: false }),
+      );
+    });
+
+    it("a bare /btw forks too, and opens the made thread where threads open, not as a placed tab", () => {
+      const recorder = createChatRecorder();
+      const open = vi.fn();
+      const openCreated = vi.fn();
+      startSideChat(
+        baseArgs({
+          createChat: recorder.createChat,
+          content: EMPTY_CONTENT,
+          placement: {
+            kind: "beside",
+            paneId: "pane-1",
+            category: "side-chat",
+          },
+          thread: { botChatId: BOT_CHAT_ID, open, openCreated },
+        }),
+      );
+
+      const { request } = recorder.calls[0];
+      expect(request.initialMessage).toBeNull();
+      expect(request.thread?.botChatId).toBe(BOT_CHAT_ID);
+      expect(request.forkSource).toMatchObject({ boundary: "latest" });
+      expect(open).not.toHaveBeenCalled();
+
+      recorder.calls[0].onSuccess({ chatId: "made-thread" });
+
+      expect(openCreated).toHaveBeenCalledExactlyOnceWith("made-thread", "");
+      expect(open).not.toHaveBeenCalled();
+    });
+
+    it("a bare /btw on a titled source carries the prefixed source title to create and openCreated", () => {
+      const recorder = createChatRecorder();
+      const openCreated = vi.fn();
+      startSideChat(
+        baseArgs({
+          createChat: recorder.createChat,
+          command: "btw",
+          content: EMPTY_CONTENT,
+          sourceChatTitle: "Auth refactor",
+          thread: { botChatId: BOT_CHAT_ID, open: vi.fn(), openCreated },
+        }),
+      );
+
+      expect(recorder.calls[0].request.title).toBe("BTW - Auth refactor");
+      recorder.calls[0].onSuccess({ chatId: "made-thread" });
+      expect(openCreated).toHaveBeenCalledExactlyOnceWith(
+        "made-thread",
+        "BTW - Auth refactor",
       );
     });
   });
@@ -625,7 +816,7 @@ describe("startSideChat", () => {
       const started = startSideChat(
         baseArgs({
           createChat: recorder.createChat,
-          thread: { botChatId: "bot-chat-1", open: vi.fn() },
+          thread: threadOf("bot-chat-1"),
         }),
       );
 

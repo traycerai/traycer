@@ -3,11 +3,14 @@ import { useMutation } from "@tanstack/react-query";
 import { SettingsPanelShell } from "@/components/settings/settings-panel-shell";
 import { SettingsRow } from "@/components/settings/settings-row";
 import { SettingsGroup } from "@/components/settings/settings-group";
+import { EnumSelect } from "@/components/settings/settings-enum-select";
 import { VoiceSettingsSection } from "@/components/settings/voice-settings-section";
 import { PreventSleepSettingsSection } from "@/components/settings/prevent-sleep-settings-section";
 import { HostLifecycleSettingsRow } from "@/components/settings/host-lifecycle-settings-section";
 import { WorktreeBranchPrefixSection } from "@/components/settings/worktree-branch-prefix-section";
 import { ChatAutoArchiveSettingsRow } from "@/components/settings/panels/chat-auto-archive-settings-row";
+import { HostOverviewDesktopAppRow } from "@/components/settings/panels/host-overview-desktop-app-row";
+import { useDesktopAppUpdates } from "@/hooks/runner/use-desktop-app-updates";
 import { useSettingsDensity } from "@/providers/settings-density-context";
 import { cn } from "@/lib/utils";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
@@ -18,10 +21,16 @@ import { runnerMutationKeys } from "@/lib/query-keys";
 import { clearAllPersistedStores } from "@/lib/persist/wipe";
 import { useWindowsBridge } from "@/providers/windows-bridge-context";
 import type {
+  DesktopAppUpdateSnapshot,
+  DesktopAppUpdatesBridge,
   DesktopJsonValue,
   DesktopWindowsBridge,
 } from "@/lib/windows/types";
 import { toastFromRunnerError } from "@/lib/runner-error-toast";
+import {
+  setDefaultDetailedView,
+  useDefaultDetailedView,
+} from "@/stores/courier/courier-detailed-view-store";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import { trackSettingChanged, type AnalyticsSetting } from "@/lib/analytics";
 import {
@@ -31,6 +40,17 @@ import {
 import { useSettingsAvailabilityContext } from "@/hooks/settings/use-settings-availability-context";
 import { useRunnerFeatureSettingsQuery } from "@/hooks/runner/use-runner-feature-settings-query";
 import { useRunnerAgentFeedbackSet } from "@/hooks/runner/use-runner-agent-feedback-set-mutation";
+
+type DefaultChatView = "focused" | "detailed";
+
+const DEFAULT_CHAT_VIEW_LABELS: Record<DefaultChatView, string> = {
+  focused: "Focused view",
+  detailed: "Detailed view",
+};
+
+function isDefaultChatView(value: string): value is DefaultChatView {
+  return value === "focused" || value === "detailed";
+}
 
 function trackGeneralSetting(setting: AnalyticsSetting): void {
   trackSettingChanged("general", setting);
@@ -49,10 +69,17 @@ export function GeneralSettingsPanel() {
   const setSteerOnModEnterEnabled = useSettingsStore(
     (s) => s.setSteerOnModEnterEnabled,
   );
+  const askBeforeEndingTurn = useSettingsStore((s) => s.askBeforeEndingTurn);
+  const setAskBeforeEndingTurn = useSettingsStore(
+    (s) => s.setAskBeforeEndingTurn,
+  );
+  const defaultDetailedView = useDefaultDetailedView();
   const compact = useSettingsDensity() === "compact";
   const featureSettings = useRunnerFeatureSettingsQuery();
   const setAgentFeedback = useRunnerAgentFeedbackSet();
   const availability = useSettingsAvailabilityContext();
+  const desktopAppAvailable =
+    GENERAL.definitions.desktopApp.availableWhen(availability);
   const agentFeedbackAvailable =
     GENERAL.definitions.agentFeedback.availableWhen(availability);
 
@@ -63,6 +90,8 @@ export function GeneralSettingsPanel() {
       bodyClassName="overflow-visible rounded-none border-none bg-transparent"
     >
       <div className={cn("flex flex-col", compact ? "gap-3.5" : "gap-5")}>
+        {desktopAppAvailable ? <GeneralDesktopAppSection /> : null}
+
         <SettingsGroup
           group={GENERAL.definitions.chatComposer}
           showTitle
@@ -70,6 +99,21 @@ export function GeneralSettingsPanel() {
           dataTestId={undefined}
           fill={false}
         >
+          <SettingsRow
+            row={GENERAL.definitions.defaultChatView}
+            control={
+              <EnumSelect
+                labels={DEFAULT_CHAT_VIEW_LABELS}
+                isValue={isDefaultChatView}
+                value={defaultDetailedView ? "detailed" : "focused"}
+                onValueChange={(view) => {
+                  trackGeneralSetting("defaultChatView");
+                  setDefaultDetailedView(view === "detailed");
+                }}
+                ariaLabel={GENERAL.definitions.defaultChatView.label}
+              />
+            }
+          />
           <VoiceSettingsSection />
           {availability.mobileApp ? (
             <SettingsRow
@@ -106,6 +150,19 @@ export function GeneralSettingsPanel() {
                   setSteerOnModEnterEnabled(value);
                 }}
                 aria-label={`Steer with ${MOD_ENTER_LABEL}`}
+              />
+            }
+          />
+          <SettingsRow
+            row={GENERAL.definitions.askBeforeEndingTurn}
+            control={
+              <Switch
+                checked={askBeforeEndingTurn}
+                onCheckedChange={(value) => {
+                  trackGeneralSetting("askBeforeEndingTurn");
+                  setAskBeforeEndingTurn(value);
+                }}
+                aria-label="Ask before ending a turn to send a message"
               />
             }
           />
@@ -154,6 +211,87 @@ export function GeneralSettingsPanel() {
         <DangerZoneSection />
       </div>
     </SettingsPanelShell>
+  );
+}
+
+function hasActiveDesktopAppUpdateCard(
+  snapshot: DesktopAppUpdateSnapshot,
+): boolean {
+  if (snapshot.currentVersion === "") return false;
+  return (
+    snapshot.status === "available" ||
+    snapshot.status === "downloading" ||
+    snapshot.status === "ready" ||
+    snapshot.status === "error"
+  );
+}
+
+function formatDesktopAppStatus(
+  snapshot: DesktopAppUpdateSnapshot,
+): string | undefined {
+  if (snapshot.status === "checking") {
+    return snapshot.currentVersion === ""
+      ? "Checking for updates…"
+      : `Version ${snapshot.currentVersion} · Checking for updates…`;
+  }
+  if (snapshot.currentVersion === "") return undefined;
+  if (snapshot.status === "up-to-date") {
+    return `Version ${snapshot.currentVersion} · Up to date`;
+  }
+  return `Version ${snapshot.currentVersion}`;
+}
+
+function GeneralDesktopAppSection() {
+  const { bridge, snapshot } = useDesktopAppUpdates();
+  const check = useMutation({
+    mutationKey: runnerMutationKeys.checkForAppUpdates(),
+    mutationFn: (updates: DesktopAppUpdatesBridge) =>
+      updates.checkForUpdates("manual"),
+    onError: (error) => {
+      toastFromRunnerError(error, "Couldn't check for updates.");
+    },
+  });
+  if (bridge === null) return null;
+  const checking = check.isPending || snapshot.status === "checking";
+  const activeCard = hasActiveDesktopAppUpdateCard(snapshot);
+  return (
+    <SettingsGroup
+      group={GENERAL.definitions.desktopApp}
+      showTitle={false}
+      tone="default"
+      dataTestId="settings-general-desktop-app"
+      fill={false}
+    >
+      {activeCard ? (
+        <div className="p-3">
+          <HostOverviewDesktopAppRow bridge={bridge} snapshot={snapshot} />
+        </div>
+      ) : (
+        <SettingsRow
+          row={GENERAL.definitions.desktopAppVersion}
+          status={formatDesktopAppStatus(snapshot)}
+          control={
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              data-testid="settings-general-check-app-updates"
+              disabled={checking || snapshot.status === "unavailable"}
+              onClick={() => check.mutate(bridge)}
+            >
+              {checking ? (
+                <AgentSpinningDots
+                  className={undefined}
+                  testId="settings-general-check-app-updates-spinner"
+                  variant={undefined}
+                />
+              ) : null}
+              Check for updates
+            </Button>
+          }
+        />
+      )}
+    </SettingsGroup>
   );
 }
 

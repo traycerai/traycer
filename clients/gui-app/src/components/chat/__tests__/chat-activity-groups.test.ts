@@ -11,11 +11,17 @@ import type {
   ChatActivityTimelineItem,
 } from "@/components/chat/chat-activity-groups";
 import { deriveActivityGroupRenderId } from "@/components/chat/chat-collapsible-key";
+import {
+  questionInput,
+  stampOf,
+} from "@/stores/chats/__tests__/request-test-support";
+import { sandboxSetupProposalStamp } from "@traycer/protocol/host/__tests__/__fixtures__/sandbox-setup";
 import type { MessageSegment } from "@/stores/composer/chat-store";
 import type {
   AgentMessageSend,
   AutonomousResumeTrigger,
 } from "@traycer/protocol/persistence/epic/content-blocks";
+import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
 import { deriveToolInputDetail } from "@traycer/protocol/host/agent/gui/tool-input-detail";
 import { deriveToolInputSummary } from "@traycer/protocol/host/agent/gui/tool-input-summary";
 import {
@@ -37,6 +43,104 @@ function toolInputFields(toolName: string, input: unknown) {
       : null,
   };
 }
+
+describe("created sandboxes", () => {
+  const drawn = (segments: MessageSegment[]) =>
+    buildCompleteTimeline(segments).map((item) => {
+      if (item.kind === "sandbox_group")
+        return item.segments.map((segment) => segment.id);
+      return item.kind === "activity_group"
+        ? item.group.segments.length
+        : item.id;
+    });
+
+  it("share one card where the first was created, and the work between them stays one run", () => {
+    expect(
+      drawn([
+        toolSegment("create-1", "traycer_sandbox_create", {}),
+        sandboxSegment("sandbox-1"),
+        toolSegment("create-2", "traycer_sandbox_create", {}),
+        sandboxSegment("sandbox-2"),
+        a2aToolSegment("brief", "traycer_send_message", sendTo("worker-1")),
+        toolSegment("create-3", "traycer_sandbox_create", {}),
+        sandboxSegment("sandbox-3"),
+        toolSegment("read", "read_file", { path: "/repo/a.ts" }),
+      ]),
+    ).toEqual([1, ["sandbox-1", "sandbox-2", "sandbox-3"], 1, "brief", 2]);
+  });
+
+  it.each([
+    ["the agent's text", textSegment("message", "Two more")],
+    [
+      "a message to the person",
+      a2aToolSegment(
+        "message",
+        "traycer_reply",
+        sendTo(COURIER_PERSON_RECIPIENT),
+      ),
+    ],
+    [
+      "a question",
+      {
+        ...toolSegment("message", "traycer_request_input", {}),
+        request: stampOf("request-1", questionInput(null, []), null),
+      },
+    ],
+    [
+      "a plan",
+      {
+        id: "message",
+        kind: "plan" as const,
+        planId: "plan-1",
+        planStatus: "approved" as const,
+        harnessId: "codex",
+        source: {
+          harnessId: "codex",
+          sessionId: null,
+          turnId: null,
+          kind: "structured" as const,
+        },
+        title: null,
+        summary: "Build on six sandboxes",
+        markdownPreview: "",
+        fullContentRef: null,
+        steps: [],
+        actions: [],
+        approvalId: null,
+        supersededByPlanId: null,
+        isStreaming: false,
+        contentIdentity: "identity-1",
+      },
+    ],
+    [
+      "a permission request",
+      {
+        id: "message",
+        kind: "approval" as const,
+        toolName: "traycer_sandbox_create",
+        description: null,
+        inputSummary: null,
+        inputDetail: null,
+        decision: null,
+        request: stampOf("request-1", questionInput(null, []), null),
+      },
+    ],
+    [
+      "a setup proposal",
+      {
+        ...toolSegment("message", "sandbox_setup_propose", {}),
+        sandboxSetupProposal: sandboxSetupProposalStamp,
+      },
+    ],
+  ])("start a new card after %s", (_label, message) => {
+    const segments = [
+      sandboxSegment("sandbox-1"),
+      message,
+      sandboxSegment("sandbox-2"),
+    ];
+    expect(drawn(segments)).toEqual([["sandbox-1"], "message", ["sandbox-2"]]);
+  });
+});
 
 describe("chat activity grouping", () => {
   it("summarizes the Traycer browser REPL as browser activity", () => {
@@ -113,6 +217,25 @@ describe("chat activity grouping", () => {
       "segment",
       "activity_group",
     ]);
+  });
+
+  it("keeps a dashboard preview out of activity groups, and a look at the dashboard in them", () => {
+    const timeline = buildCompleteTimeline([
+      toolSegment("look", "traycer_dashboard", { action: "look" }),
+      toolSegment("preview", "traycer_dashboard", {
+        action: "change",
+        requestId: "request-1",
+      }),
+      toolSegment("read", "read_file", { path: "/repo/a.ts" }),
+    ]);
+
+    expect(
+      timeline.map((item) =>
+        item.kind === "activity_group"
+          ? item.group.segments.map((segment) => segment.id)
+          : item.id,
+      ),
+    ).toEqual([["look"], "preview", ["read"]]);
   });
 
   it("keeps provider notices out of activity groups", () => {
@@ -600,6 +723,34 @@ describe("chat activity grouping", () => {
     expect(timeline[0].group.isStreaming).toBe(true);
     expect(timeline[0].group.isActive).toBe(true);
     expect(timeline[0].group.label).toBe("Read 1 file, ran 1 command");
+  });
+
+  it("keeps the work a bot is running marked as running when a worker's skill change stands behind it", () => {
+    const timeline = buildActiveTimeline([
+      toolSegment("tool-1", "read_file", { path: "/repo/a.ts" }),
+      {
+        ...toolSegment("worker-skill", "", {}),
+        skillChange: {
+          operation: "update",
+          environmentId: "env-1",
+          skillId: "notes",
+          version: "notes-v2",
+          name: "notes",
+          waiting: false,
+        },
+        skillChangeBy: {
+          chatId: "worker-1",
+          name: "Reword steps",
+          deleted: false,
+        },
+      },
+    ]);
+
+    expect(timeline).toHaveLength(2);
+    expect(timeline[0]).toMatchObject({
+      kind: "activity_group",
+      group: { isActive: true },
+    });
   });
 
   it("exposes the active child's start for the group elapsed heartbeat", () => {
@@ -1141,7 +1292,7 @@ describe("chat activity grouping", () => {
     expect(timeline[2]?.id).toBe("promoted:subagent-2");
   });
 
-  it("promotes the bot's stamped reaction call out of generic activity groups, a clear included", () => {
+  it("keeps the bot's stamped reaction call folded into generic activity groups, a clear included", () => {
     const stamped = (
       id: string,
       emoji: "👍" | null,
@@ -1156,17 +1307,10 @@ describe("chat activity grouping", () => {
       commandSegment("command-1", "bun test", false, null),
     ]);
 
-    expect(timeline.map((item) => item.kind)).toEqual([
-      "activity_group",
-      "segment",
-      "segment",
-      "activity_group",
-    ]);
+    expect(timeline.map((item) => item.kind)).toEqual(["activity_group"]);
     expect(
-      timeline.flatMap((item) =>
-        item.kind === "segment" ? [item.segment.id] : [],
-      ),
-    ).toEqual(["react-1", "react-2"]);
+      soleGroup(timeline, 0).segments.map((segment) => segment.id),
+    ).toEqual(["tool-1", "react-1", "react-2", "command-1"]);
   });
 
   it("promotes A2A send-message tools out of generic activity groups", () => {
@@ -1709,6 +1853,29 @@ function toolSegment(
     startedAt: 0,
     durationMs: null,
     parentId: null,
+  };
+}
+
+function sandboxSegment(id: string): MessageSegment {
+  return {
+    ...toolSegment(id, "traycer_sandbox_create", {}),
+    sandbox: {
+      sandboxId: id,
+      hostId: `host-${id}`,
+      name: id,
+      os: "linux",
+      cpus: 2,
+      memoryMb: 4096,
+    },
+  };
+}
+
+function sendTo(receiverAgentId: string): AgentMessageSend {
+  return {
+    receiverAgentId,
+    message: "Start",
+    responseId: "response-1",
+    expectReply: false,
   };
 }
 

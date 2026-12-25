@@ -17,7 +17,6 @@ import type { ComposerPromptEditorHandle } from "@/components/chat/composer/comp
 import { createComposerEditorIncarnation } from "@/lib/composer/composer-editor-incarnation";
 import { useNewConversationModalStore } from "@/stores/epics/new-conversation-modal-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import { collectImageAtoms } from "@/lib/composer/image-atoms";
 import { SurfacePresentationBoundary } from "@/components/layout/surface-presentation-boundary";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
 import {
@@ -114,7 +113,7 @@ const testState = vi.hoisted(() => ({
   installEditor: null as (() => void) | null,
   ingesting: false,
   resolvingPaths: false,
-  attachmentPresence: null as ((hash: string) => boolean) | null,
+  taskLoaded: false,
   bodyAttachmentPresence: null as ((hash: string) => boolean) | null,
   bodyPickerStore: null as ComposerPickerStore | null,
   bodyInitialSelection: null as { from: number; to: number } | null,
@@ -275,11 +274,6 @@ const TOOLBAR_DEFAULTS = vi.hoisted(
   }),
 );
 
-// The agent gates read the placement host's own lists; nothing here stages a
-// sandbox or sits on one, so none of them holds or refuses a send.
-vi.mock("@/hooks/sandboxes/use-sandbox-agent-gate", () => ({
-  useSandboxAgentGate: () => ({ blocked: false, hint: null, notice: null }),
-}));
 vi.mock("@/hooks/sandboxes/use-staged-send-sign-in-check", () => ({
   useStagedSendSignInCheck: () => ({
     check: () => null,
@@ -433,6 +427,9 @@ vi.mock("@/hooks/host/use-composer-placement", () => {
       submitTarget: target,
       hostLabelFor: () => "Local",
       followsEffective: true,
+      nothingCanTake: false,
+      ownerPending: false,
+      thisComputerAllowed: true,
     }),
   };
 });
@@ -462,6 +459,7 @@ vi.mock("@/hooks/use-epic-store", () => ({
   useEpicStore: () => ({
     chats: { byId: {}, allIds: [] },
   }),
+  useMaybeEpicStore: () => testState.taskLoaded,
 }));
 
 vi.mock("@/providers/use-runner-host", () => ({
@@ -585,7 +583,6 @@ vi.mock(
 );
 vi.mock("@/lib/attachments/use-attachment-blob-src", () => ({
   useEpicImageFetcher: () => vi.fn(),
-  useEpicAttachmentBytesPresence: () => testState.attachmentPresence,
 }));
 vi.mock("@/stores/epics/canvas/store", () => ({
   useEpicCanvasStore: {
@@ -621,7 +618,7 @@ afterEach(() => {
   testState.installEditor = null;
   testState.ingesting = false;
   testState.resolvingPaths = false;
-  testState.attachmentPresence = null;
+  testState.taskLoaded = false;
   testState.bodyAttachmentPresence = null;
   testState.bodyPickerStore = null;
   testState.bodyInitialSelection = null;
@@ -667,6 +664,7 @@ function Med4Harness(props: { readonly focused: boolean }) {
               parentId={null}
               hostId={null}
               dismissPickerRef={dismissPickerRef}
+              inTile={false}
               onSubmitted={() => undefined}
             />
           </NewConversationTransientContext.Provider>
@@ -730,6 +728,7 @@ describe("NewConversationModalBody direct submit gate", () => {
         parentId={null}
         hostId={null}
         dismissPickerRef={createRef<(() => boolean) | null>()}
+        inTile={false}
         onSubmitted={() => undefined}
       />,
       { wrapper: QueryWrapper },
@@ -772,6 +771,7 @@ describe("NewConversationModalBody direct submit gate", () => {
         parentId={null}
         hostId={null}
         dismissPickerRef={createRef<(() => boolean) | null>()}
+        inTile={false}
         onSubmitted={() => undefined}
       />,
       { wrapper: QueryWrapper },
@@ -808,6 +808,7 @@ describe("NewConversationModalBody direct submit gate", () => {
         parentId={null}
         hostId={null}
         dismissPickerRef={createRef<(() => boolean) | null>()}
+        inTile={false}
         onSubmitted={() => undefined}
       />,
       { wrapper: QueryWrapper },
@@ -840,6 +841,7 @@ describe("NewConversationModalBody direct submit gate", () => {
         parentId={null}
         hostId={null}
         dismissPickerRef={createRef<(() => boolean) | null>()}
+        inTile={false}
         onSubmitted={() => undefined}
       />,
       { wrapper: QueryWrapper },
@@ -856,12 +858,7 @@ describe("NewConversationModalBody direct submit gate", () => {
     expect(request.initialMessage?.sentFromHostId ?? null).toBeNull();
   });
 
-  it("treats every hash as present before snapshot readiness, then defers to the real predicate", () => {
-    // The modal's `hasPastedImageBytes` is now the union of this window's
-    // composer image store (always available, hash-first) and the epic's
-    // attachment-presence snapshot. Before that snapshot is ready it treats
-    // every hash as present rather than withholding a predicate entirely -
-    // there is no longer a "no predicate" state.
+  it("treats every hash as present before the task loads, then only what this window's image store holds", () => {
     const view = render(
       <NewConversationModalBody
         epicId="epic-1"
@@ -870,6 +867,7 @@ describe("NewConversationModalBody direct submit gate", () => {
         parentId={null}
         hostId={null}
         dismissPickerRef={createRef<(() => boolean) | null>()}
+        inTile={false}
         onSubmitted={() => undefined}
       />,
       { wrapper: QueryWrapper },
@@ -877,7 +875,7 @@ describe("NewConversationModalBody direct submit gate", () => {
 
     expect(testState.bodyAttachmentPresence?.("anything")).toBe(true);
 
-    testState.attachmentPresence = (hash) => hash === "present-hash";
+    testState.taskLoaded = true;
     view.rerender(
       <NewConversationModalBody
         epicId="epic-1"
@@ -886,11 +884,11 @@ describe("NewConversationModalBody direct submit gate", () => {
         parentId={null}
         hostId={null}
         dismissPickerRef={createRef<(() => boolean) | null>()}
+        inTile={false}
         onSubmitted={() => undefined}
       />,
     );
 
-    expect(testState.bodyAttachmentPresence?.("present-hash")).toBe(true);
     expect(testState.bodyAttachmentPresence?.("missing-hash")).toBe(false);
   });
 
@@ -904,6 +902,7 @@ describe("NewConversationModalBody direct submit gate", () => {
         parentId={null}
         hostId={null}
         dismissPickerRef={createRef<(() => boolean) | null>()}
+        inTile={false}
         onSubmitted={() => undefined}
       />,
       { wrapper: QueryWrapper },
@@ -926,6 +925,7 @@ describe("NewConversationModalBody direct submit gate", () => {
         parentId={null}
         hostId={null}
         dismissPickerRef={createRef<(() => boolean) | null>()}
+        inTile={false}
         onSubmitted={() => undefined}
       />,
     );
@@ -946,6 +946,7 @@ describe("NewConversationModalBody direct submit gate", () => {
         parentId={null}
         hostId={null}
         dismissPickerRef={createRef<(() => boolean) | null>()}
+        inTile={false}
         onSubmitted={() => undefined}
       />,
       { wrapper: QueryWrapper },
@@ -968,6 +969,7 @@ describe("NewConversationModalBody direct submit gate", () => {
         parentId={null}
         hostId={null}
         dismissPickerRef={createRef<(() => boolean) | null>()}
+        inTile={false}
         onSubmitted={() => undefined}
       />,
     );
@@ -1006,21 +1008,6 @@ function hashOnlyDoc(text: string): JsonContent {
   };
 }
 
-function docText(content: JsonContent): string {
-  const parts: string[] = [];
-  const walk = (node: JsonContent): void => {
-    if (typeof node.text === "string") parts.push(node.text);
-    for (const child of node.content ?? []) walk(child);
-  };
-  walk(content);
-  return parts.join("");
-}
-
-// Both of these are about the window between pressing send and the create going
-// out. The modal's editor is NOT disabled across the image read, and the create
-// ends in `cleanupAfterSubmit` - which clears the draft store AND the editor. So
-// a submit that dispatches the document it captured and then clears the current
-// one destroys whatever was typed during the read, with no way back.
 describe("NewConversationModalBody submit generation guard", () => {
   beforeEach(() => {
     useAuthStore.setState({
@@ -1034,16 +1021,59 @@ describe("NewConversationModalBody submit generation guard", () => {
     imageStoreMocks.sessionImageBytes.mockReturnValue(null);
   });
 
-  it("typing during the await is preserved: the create carries the NEW document", async () => {
-    let releaseRead: ((bytes: Uint8Array) => void) | null = null;
-    imageStoreMocks.getImageBytes.mockImplementation(() => {
-      // Only the FIRST read is held open; the re-resolution of the edited
-      // document resolves at once.
-      if (releaseRead !== null) return Promise.resolve(MODAL_BYTES);
-      return new Promise<Uint8Array | undefined>((resolve) => {
-        releaseRead = resolve;
-      });
+  it("keeps the latest draft without creating a chat if typing continues through both image reads", async () => {
+    const first = Promise.withResolvers<Uint8Array>();
+    const retry = Promise.withResolvers<Uint8Array>();
+    imageStoreMocks.getImageBytes
+      .mockReturnValueOnce(first.promise)
+      .mockReturnValueOnce(retry.promise);
+
+    render(<Med4Harness focused />, { wrapper: QueryWrapper });
+    act(() => {
+      testState.installEditor?.();
+      testState.bodySubmit?.();
     });
+    await vi.waitFor(() =>
+      expect(imageStoreMocks.getImageBytes).toHaveBeenCalledTimes(1),
+    );
+
+    function edit(content: JsonContent): void {
+      act(() => {
+        testState.editorDoc = content;
+        useNewConversationModalStore.getState().setContent("epic-1", content);
+      });
+    }
+
+    edit(hashOnlyDoc("second"));
+    await act(async () => {
+      first.resolve(MODAL_BYTES);
+      await first.promise;
+    });
+    expect(imageStoreMocks.getImageBytes).toHaveBeenCalledTimes(2);
+    const notice =
+      "Your text changed while images were being prepared. Review it, then press Send again. The draft is kept.";
+    expect(screen.queryByText(notice)).toBeNull();
+
+    const latest = hashOnlyDoc("third");
+    edit(latest);
+    await act(async () => {
+      retry.resolve(MODAL_BYTES);
+      await retry.promise;
+    });
+
+    expect(screen.getByText(notice)).not.toBeNull();
+    expect(imageStoreMocks.getImageBytes).toHaveBeenCalledTimes(2);
+    expect(testState.createChat).not.toHaveBeenCalled();
+    expect(
+      useNewConversationModalStore.getState().draftPatchesByEpicId["epic-1"]
+        ?.content,
+    ).toEqual(latest);
+  });
+
+  it("a late create success after the draft was edited leaves the new text in place", async () => {
+    imageStoreMocks.getImageBytes.mockResolvedValue(MODAL_BYTES);
+    const created = Promise.withResolvers<{ initialTurnStarted: boolean }>();
+    testState.createChat.mockImplementationOnce(() => created.promise);
 
     render(<Med4Harness focused />, { wrapper: QueryWrapper });
     act(() => {
@@ -1052,39 +1082,25 @@ describe("NewConversationModalBody submit generation guard", () => {
     act(() => {
       testState.bodySubmit?.();
     });
-    expect(testState.createChat).not.toHaveBeenCalled();
-
-    // A real keystroke: the document changes and the editor boundary records
-    // the mutation, which is what bumps the draft `revision` the generation is
-    // read from.
-    const typed = hashOnlyDoc("first and then more");
-    act(() => {
-      testState.editorDoc = typed;
-      useNewConversationModalStore.getState().setContent("epic-1", typed);
-    });
-
     await act(async () => {
-      releaseRead?.(MODAL_BYTES);
+      await flushMicrotasks();
+    });
+    expect(testState.createChat).toHaveBeenCalledTimes(1);
+
+    const edited = hashOnlyDoc("typed after Send");
+    act(() => {
+      testState.editorDoc = edited;
+      useNewConversationModalStore.getState().setContent("epic-1", edited);
+    });
+    await act(async () => {
+      created.resolve({ initialTurnStarted: false });
       await flushMicrotasks();
     });
 
-    expect(testState.createChat).toHaveBeenCalledTimes(1);
-    const sent = testState.createChat.mock.calls[0][0].initialMessage;
-    // Narrowed rather than asserted-and-then-indexed: `expect().not.toBeNull()`
-    // does not narrow for the compiler, and a named sentence beats the
-    // TypeError three lines down if the modal ever ships a message-less create.
-    if (sent === null || sent === undefined) {
-      throw new Error("the modal dispatched a create with no initial message");
-    }
-    // The create carries the text typed DURING the read. With the captured
-    // document this reads "first".
-    expect(docText(sent.content)).toContain("and then more");
-    // It was re-resolved from scratch rather than sent stale and patched up.
-    expect(imageStoreMocks.getImageBytes).toHaveBeenCalledTimes(2);
-    const atoms = collectImageAtoms(sent.content);
-    expect(atoms[0]?.b64content).toBe(
-      btoa(String.fromCharCode(...MODAL_BYTES)),
-    );
+    expect(
+      useNewConversationModalStore.getState().draftPatchesByEpicId["epic-1"]
+        ?.content,
+    ).toEqual(edited);
   });
 
   it("a second submit during the await is a no-op, including via the synchronous path", async () => {
@@ -1104,7 +1120,9 @@ describe("NewConversationModalBody submit generation guard", () => {
       testState.bodySubmit?.();
     });
     expect(testState.createChat).not.toHaveBeenCalled();
-    expect(imageStoreMocks.getImageBytes).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() =>
+      expect(imageStoreMocks.getImageBytes).toHaveBeenCalledTimes(1),
+    );
 
     // Session-warm by the time the user clicks again, so this second submit
     // would take the SYNCHRONOUS path - the one the per-arm guard never
@@ -1206,6 +1224,7 @@ describe("NewConversationModalBody mirror line", () => {
         parentId={null}
         hostId={null}
         dismissPickerRef={createRef<(() => boolean) | null>()}
+        inTile={false}
         onSubmitted={() => undefined}
       />,
       { wrapper: QueryWrapper },

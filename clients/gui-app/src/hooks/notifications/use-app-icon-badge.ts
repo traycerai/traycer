@@ -4,19 +4,21 @@ import { useShellLocalPlaneAdmission } from "@/hooks/auth/use-shell-local-plane-
 import { appIconBadgeCount } from "@/lib/notifications/bell-mark";
 import { appLogger, describeLogErrorSummary } from "@/lib/logger";
 import { useRunnerHost } from "@/providers/use-runner-host";
-import { useNotificationBellState } from "@/stores/notifications/merged-notifications";
-import { useNotificationsNeedsYouCount } from "@/stores/notifications/needs-you-task-count-store";
+import {
+  useBellState,
+  useNotificationsNeedsYouCount,
+} from "@/stores/notifications/needs-you-task-count-store";
 
 /**
  * Hands the shell the number this app shows, for its icon: the bell's inputs,
  * counted the way the shell's `countSource` says its app draws them. `0` while
  * the app shell is not admitted (signed out, or a session this shell refuses),
- * since neither the bell nor the phone's Notifications row is drawn then, and
+ * since the bell is not drawn then, and
  * `0` on unmount. Mount once per window; a shell with no badge gets nothing.
  */
 export function useAppIconBadge(): void {
   const { appIconBadge } = useRunnerHost();
-  const bellState = useNotificationBellState();
+  const bellState = useBellState();
   const needsYouCount = useNotificationsNeedsYouCount();
   const { admitted } = useShellLocalPlaneAdmission();
   const count =

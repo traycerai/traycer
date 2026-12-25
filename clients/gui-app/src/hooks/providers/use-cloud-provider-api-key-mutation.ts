@@ -86,7 +86,7 @@ async function executeCloudProviderKeyChange(
     }
     // The key is spent; it is not held while a computer reads.
     apiKey = "";
-    if (result.kind === "record") await handOver(captured.environmentId);
+    if (result.kind === "record") handOver(captured.environmentId);
     return result;
   } finally {
     apiKey = "";
@@ -145,6 +145,11 @@ export function useCloudProviderApiKeyMutation(
         scope.environmentId,
         providerId,
       ),
+      // Serialize key writes for one scope+provider so an older write cannot
+      // race and commit after a newer one across permission or tab changes.
+      scope: {
+        id: `cloud-provider-key:${scope.viewerId}:${String(scope.identityGeneration)}:${scope.environmentId}:${providerId}`,
+      },
       retry: false,
       mutationFn: (_variables, captured) =>
         executeCloudProviderKeyChange(auth, captured, handOver, () =>

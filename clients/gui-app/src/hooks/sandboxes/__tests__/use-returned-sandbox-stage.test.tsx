@@ -3,6 +3,7 @@
  * the draft: the composer stages it again after a reload, never over a pick
  * of its own, and a deleted draft takes it along.
  */
+import { installDraftStorageLock } from "@/lib/persist/test-support/draft-storage-lock";
 import { act, cleanup, render, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { draftTestWritePress } from "@/lib/drafts/__tests__/draft-test-request-methods";
@@ -13,6 +14,8 @@ import {
   deleteNewChatDraftRow,
 } from "@/lib/drafts/draft-inventory-actions";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { recordMapStorageKey } from "@/lib/persist/keys";
+import { stampDraftKey } from "@traycer-clients/shared/draft-entry-operations";
 import { persistKey, STORE_KEYS } from "@/lib/persist";
 import {
   markReturnedSandboxRestored,
@@ -97,7 +100,10 @@ function giveBack(): void {
 /** A reload: the composer's stage is gone with the window, drafts are read back. */
 async function reload(): Promise<void> {
   cleanup();
-  const key = persistKey(STORE_KEYS.newConversationDraft);
+  const key = recordMapStorageKey(
+    recordMapStorageKey(persistKey(STORE_KEYS.newConversationDraft), "user-a"),
+    JSON.stringify(["draftPatchesByEpicId", stampDraftKey("user-a", EPIC_ID)]),
+  );
   const saved = localStorage.getItem(key);
   useStagedSandboxStore.getState().clear(SURFACE);
   useNewConversationModalStore.setState({ draftPatchesByEpicId: {} });
@@ -114,6 +120,8 @@ function returnedOnDraft(): StoredReturnedSandbox | undefined {
   return useNewConversationModalStore.getState().draftPatchesByEpicId[EPIC_ID]
     ?.returnedSandbox;
 }
+
+beforeEach(installDraftStorageLock);
 
 beforeEach(() => {
   localStorage.clear();
@@ -495,7 +503,7 @@ describe("useLandingReturnedSandbox", () => {
     expect(readStagedSandbox(WINDOW_SURFACE)).toBeNull();
   });
 
-  it("restores the owner's stage through the real identity teardown, and keeps the record across the switch", () => {
+  it("holds the owner's draft and stage only while the owner is signed in, and restores both when the owner returns", () => {
     installReturnedDraft("draft-a", RETURNED);
     function Composer(): null {
       useLandingReturnedSandbox(WINDOW_SURFACE, "draft-a", true);
@@ -510,16 +518,23 @@ describe("useLandingReturnedSandbox", () => {
 
     act(() => signInAs("user-b"));
     expect(readStagedSandbox(WINDOW_SURFACE)).toBeNull();
-    expect(landingReturned("draft-a")).toEqual(stored(RETURNED));
+    expect(landingDraftIds()).not.toContain("draft-a");
 
     act(() => signInAs("user-a"));
+    expect(landingDraftContent("draft-a")).toEqual(MESSAGE);
+    expect(landingReturned("draft-a")).toEqual(stored(RETURNED));
     expect(readStagedSandbox(WINDOW_SURFACE)?.target).toEqual(RETURNED.target);
 
     act(() =>
       useAuthStore.setState({ status: "signed-out", contextMetadata: null }),
     );
     expect(readStagedSandbox(WINDOW_SURFACE)).toBeNull();
+    expect(landingDraftIds()).not.toContain("draft-a");
+
+    act(() => signInAs("user-a"));
+    expect(landingDraftContent("draft-a")).toEqual(MESSAGE);
     expect(landingReturned("draft-a")).toEqual(stored(RETURNED));
+    expect(readStagedSandbox(WINDOW_SURFACE)?.target).toEqual(RETURNED.target);
   });
 
   it("never writes the window's host pin when it restores", () => {
@@ -643,6 +658,16 @@ function mountLanding(
     { initialProps: { shown: null } },
   );
   return (draftId) => composers.rerender({ shown: draftId });
+}
+
+function landingDraftIds(): readonly string[] {
+  return useLandingDraftStore.getState().drafts.map((draft) => draft.id);
+}
+
+function landingDraftContent(draftId: string): unknown {
+  return useLandingDraftStore
+    .getState()
+    .drafts.find((draft) => draft.id === draftId)?.content;
 }
 
 function landingReturned(

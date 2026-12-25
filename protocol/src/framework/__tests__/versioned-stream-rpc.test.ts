@@ -142,26 +142,37 @@ describe("validateVersionedStreamRpcRegistry", () => {
     // assert the registry against itself.
     // @1.3 adds the optional `readOnly` mark for a body served from a
     // root-inline fragment; @1.2 remains frozen for older peers. @1.4 adds
-    // the seed coverage receipt, @1.5 the optional chain position and @1.6
-    // the client's minimum published-position request.
-    expect(hostStreamRpcRegistry["artifact.subscribe"][1].latestMinor).toBe(6);
+    // the seed coverage receipt, @1.5 the optional chain position, @1.6
+    // the client's minimum published-position request, @1.7 its question for
+    // the records of earlier documents, @1.8 what it placed again of them and
+    // @1.9 the export identity guard.
+    expect(hostStreamRpcRegistry["artifact.subscribe"][1].latestMinor).toBe(9);
+    expect(hostStreamRpcRegistry["canvas.subscribe"][1].latestMinor).toBe(1);
     // @1.50 carries the sandbox a tool call created; @1.51 shells on another
     // host; @1.52 a send's quoted person message; @1.53 a bot's reaction stamp;
     // @1.54 the requests an agent raises; @1.55 the previous-run retirement hold;
     // @1.56 the host half of reactions, with no schema of its own; @1.57
     // external messages and replies; @1.58 connector proposals; @1.59 a send's
-    // next steps; @1.60 held records; @1.61 a host-written card's skill change.
-    expect(hostStreamRpcRegistry["chat.subscribe"][1].latestMinor).toBe(61);
+    // next steps; @1.60 held records; @1.61 skill changes; @1.62 trigger proposals;
+    // @1.63 access and publication; @1.64 the revisioned chat history fact;
+    // @1.65 a steer with other settings ends the turn; the active turn names `midTurnSettings`;
+    // @1.66 forwards on any port from 1; @1.67 a Codex chat's goal; @1.68 a waiting trigger card;
+    // @1.69 the delivery's sender, @1.70 a secret request answered by the app's save.
+    expect(hostStreamRpcRegistry["chat.subscribe"][1].latestMinor).toBe(70);
     // @1.6 added the `viewer` intent on the open request; @1.7 added the
     // `viewer` client frame; @1.8 added the `viewers` server frame.
     expect(hostStreamRpcRegistry["terminal.subscribe"][1].latestMinor).toBe(8);
     // @1.1 carries the resume cursor that lets a reconnect skip the catch-up.
     expect(hostStreamRpcRegistry["worktree.changed"][1].latestMinor).toBe(1);
     // @1.10 adds the bot's description and @1.11 the external conversation
-    // of a thread to chat-record rows, optional keys an older reader strips.
+    // of a thread to chat-record rows; @1.12 states each row's transfer
+    // watermark and has every `remove` name the whole chat identity; @1.13
+    // states when each chat's first message was accepted; @1.14 adds positive
+    // evidence of writing without a known time; @1.15 adds the required parent
+    // kind.
     expect(
       hostStreamRpcRegistry["host.chatRecords.subscribe"][1].latestMinor,
-    ).toBe(11);
+    ).toBe(15);
     // @1.1 adds optional creator attribution to environment-owned chat rows.
     expect(
       hostStreamRpcRegistry["environment.chats.subscribe"][1].latestMinor,
@@ -174,7 +185,7 @@ describe("validateVersionedStreamRpcRegistry", () => {
       hostStreamRpcRegistry["notifications.subscribe"][1].latestMinor,
     ).toBe(2);
     // The host feed's @1.9 carries copy deltas, @1.10 per-severity summaries
-    // and @1.11 `request.opened`; cloudFeed @1.12 adds `a2a.review.pending`, @1.11 `a2a.review.decided`, @1.10 `request.opened`, @1.9
+    // and @1.11 `request.opened`; cloudFeed @1.14 adds `setup.image.failed` and `setup.proposal.sent`, @1.13 adds the two task move kinds, @1.12 `a2a.review.pending`, @1.11 `a2a.review.decided`, @1.10 `request.opened`, @1.9
     // collaboration notices, @1.8 its read-only retirement widening and @1.7
     // its feedback-only widening.
     expect(
@@ -183,7 +194,7 @@ describe("validateVersionedStreamRpcRegistry", () => {
     expect(
       hostStreamRpcRegistry["host.notifications.cloudFeed.subscribe"][1]
         .latestMinor,
-    ).toBe(12);
+    ).toBe(14);
     // @1.1 carries the in-flight `opening` list and the session identity;
     // `simulator.stream` is still on the @1.0 it opened with.
     expect(hostStreamRpcRegistry["simulator.sessions"][1].latestMinor).toBe(1);
@@ -740,4 +751,181 @@ describe("stream compatibility", () => {
     );
     expect(terminalAsClient.ok).toBe(true);
   });
+});
+
+describe("retired whole-document stream compatibility", () => {
+  const liveHostManifest = buildStreamManifest(
+    hostStreamRpcRegistry,
+    SERVES_EVERY_INSTALLED_MAJOR,
+  );
+  const roomlessHostManifest = { ...liveHostManifest };
+  delete roomlessHostManifest["epic.subscribe"];
+  delete roomlessHostManifest["notifications.subscribe"];
+  const retiredMethods = [
+    ...Array.from({ length: 7 }, (_, minor) => ({
+      method: "epic.subscribe",
+      minor,
+      reason: "Update Traycer to open this task.",
+    })),
+    ...Array.from({ length: 3 }, (_, minor) => ({
+      method: "notifications.subscribe",
+      minor,
+      reason: "Update Traycer to open your inbox.",
+    })),
+  ];
+
+  it.each(retiredMethods)(
+    "$method@1.$minor directs the client to update on both sides of the handshake",
+    ({ method, minor, reason }) => {
+      const mixedClientManifest = {
+        ...roomlessHostManifest,
+        [method]: { major: 1, minor },
+      };
+      const hostRole = checkStreamMethodCompatibility(
+        hostStreamRpcRegistry,
+        roomlessHostManifest,
+        mixedClientManifest,
+        "host",
+        method,
+      );
+      const clientRole = checkStreamMethodCompatibility(
+        hostStreamRpcRegistry,
+        mixedClientManifest,
+        roomlessHostManifest,
+        "client",
+        method,
+      );
+      const expected = {
+        ok: false,
+        details: {
+          code: "INCOMPATIBLE",
+          reason,
+          incompatibleMethods: null,
+          upgradeGuidance: {
+            clientShouldUpgrade: true,
+            hostShouldUpgrade: false,
+          },
+        },
+      };
+      expect(hostRole).toEqual(expected);
+      expect(clientRole).toEqual(expected);
+    },
+  );
+
+  it.each([
+    { method: "epic.subscribe", major: 1, minor: 7 },
+    { method: "notifications.subscribe", major: 1, minor: 3 },
+    { method: "epic.subscribe", major: 2, minor: 0 },
+    { method: "notifications.subscribe", major: 2, minor: 0 },
+    { method: "future.room.subscribe", major: 1, minor: 0 },
+  ])(
+    "does not apply room guidance to $method@$major.$minor",
+    ({ method, major, minor }) => {
+      const peerManifest = {
+        ...roomlessHostManifest,
+        [method]: { major, minor },
+      };
+      const result = checkStreamMethodCompatibility(
+        hostStreamRpcRegistry,
+        roomlessHostManifest,
+        peerManifest,
+        "host",
+        method,
+      );
+      expect(result).toMatchObject({
+        ok: false,
+        details: {
+          code: "INCOMPATIBLE",
+          upgradeGuidance: {
+            clientShouldUpgrade: false,
+            hostShouldUpgrade: true,
+          },
+        },
+      });
+    },
+  );
+
+  it.each([
+    "epic.state.subscribe",
+    "epic.status.subscribe",
+    "artifact.subscribe",
+    "chat.subscribe",
+    "terminal.subscribe",
+  ])(
+    "keeps available split/editor and non-room method %s compatible",
+    (method) => {
+      const mixedClientManifest = {
+        ...roomlessHostManifest,
+        "epic.subscribe": { major: 1, minor: 6 },
+        "notifications.subscribe": { major: 1, minor: 2 },
+      };
+      expect(
+        checkStreamMethodCompatibility(
+          hostStreamRpcRegistry,
+          roomlessHostManifest,
+          mixedClientManifest,
+          "host",
+          method,
+        ),
+      ).toEqual({ ok: true });
+    },
+  );
+
+  it.each([
+    { missing: ["epic.subscribe"], newerChat: false },
+    { missing: ["notifications.subscribe"], newerChat: false },
+    {
+      missing: ["epic.subscribe", "notifications.subscribe"],
+      newerChat: false,
+    },
+    { missing: ["epic.subscribe", "notifications.subscribe"], newerChat: true },
+  ])(
+    "preserves full-manifest details for $missing and newer chat $newerChat",
+    ({ missing, newerChat }) => {
+      const host = { ...liveHostManifest };
+      const client: typeof liveHostManifest = {
+        ...liveHostManifest,
+        "epic.subscribe": { major: 1, minor: 6 },
+        "notifications.subscribe": { major: 1, minor: 1 },
+        ...(newerChat ? { "chat.subscribe": { major: 2, minor: 0 } } : {}),
+      };
+      for (const method of missing) delete host[method];
+      const incompatibleMethods = missing.map((method) => ({
+        method,
+        clientCanonical: client[method],
+        hostCanonical: null,
+        blocking: "host-missing-method",
+      }));
+      const expected = {
+        ok: false,
+        details: {
+          code: "INCOMPATIBLE",
+          reason: `Incompatible methods: ${[...(newerChat ? ["chat.subscribe"] : []), ...missing].join(", ")}`,
+          incompatibleMethods: [
+            ...(newerChat
+              ? [
+                  {
+                    method: "chat.subscribe",
+                    clientCanonical: client["chat.subscribe"],
+                    hostCanonical: host["chat.subscribe"],
+                    blocking: "no-bridge",
+                  },
+                ]
+              : []),
+            ...incompatibleMethods,
+          ],
+          upgradeGuidance: {
+            clientShouldUpgrade: false,
+            hostShouldUpgrade: true,
+          },
+        },
+      };
+      expect(
+        checkStreamCompatibility(hostStreamRpcRegistry, host, client, "host"),
+      ).toEqual(expected);
+      expect(
+        checkStreamCompatibility(hostStreamRpcRegistry, client, host, "client"),
+      ).toEqual(expected);
+    },
+  );
 });

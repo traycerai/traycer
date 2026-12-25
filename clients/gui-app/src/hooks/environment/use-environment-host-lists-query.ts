@@ -7,9 +7,11 @@ import {
 } from "@tanstack/react-query";
 import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import type {
-  EnvironmentHostListResponseV12,
-  EnvironmentHostRecordV11,
-} from "@traycer/protocol/host/environment/contracts";
+  EnvironmentHostSummaries,
+  EnvironmentHostSummary,
+  IdleSandboxes,
+} from "@traycer-clients/shared/environment/configuration-hosts";
+import { hostListKeyIdentity } from "@/hooks/environment/environment-host-list-key";
 import {
   beginEnvironmentCloudAnswers,
   environmentCloudQuery,
@@ -30,7 +32,7 @@ export interface EnvironmentHostLists {
    */
   readonly hostsByEnvironmentId: ReadonlyMap<
     string,
-    ReadonlyArray<EnvironmentHostRecordV11>
+    ReadonlyArray<EnvironmentHostSummary>
   >;
   /** Environments whose last read FAILED (refused, timed out), including a
    * refetch of a list that had answered before; never in the map. */
@@ -54,6 +56,7 @@ export interface EnvironmentHostLists {
 export function useEnvironmentHostLists(
   environmentIds: ReadonlyArray<string>,
   enabled: boolean,
+  idleSandboxes: IdleSandboxes,
 ): EnvironmentHostLists {
   const cloud = useEnvironmentCloud();
   const viewerUserId = useCloudChatViewerId();
@@ -69,13 +72,11 @@ export function useEnvironmentHostLists(
   // answer moves rather than new ones every render.
   const combine = useCallback(
     (
-      results: Array<
-        UseQueryResult<EnvironmentHostListResponseV12, HostRpcError>
-      >,
+      results: Array<UseQueryResult<EnvironmentHostSummaries, HostRpcError>>,
     ): EnvironmentHostLists => {
       const hostsByEnvironmentId = new Map<
         string,
-        ReadonlyArray<EnvironmentHostRecordV11>
+        ReadonlyArray<EnvironmentHostSummary>
       >();
       const failedEnvironmentIds = new Set<string>();
       const failedRefetches: Array<() => Promise<unknown>> = [];
@@ -104,15 +105,23 @@ export function useEnvironmentHostLists(
   return useQueries({
     queries: ids.map((environmentId) =>
       queryOptions<
-        EnvironmentHostListResponseV12,
+        EnvironmentHostSummaries,
         HostRpcError
         // `cloud` is the sign-in of the viewer the key already names; adding
         // it would refetch on its identity alone.
         // eslint-disable-next-line @tanstack/query/exhaustive-deps
       >({
-        ...environmentCloudQuery(METHOD, { environmentId }, viewerUserId, []),
+        ...environmentCloudQuery(
+          METHOD,
+          { environmentId },
+          viewerUserId,
+          hostListKeyIdentity(idleSandboxes),
+        ),
         queryFn: () =>
-          beginEnvironmentCloudAnswers(cloud).hostList(environmentId),
+          beginEnvironmentCloudAnswers(cloud).hostList(
+            environmentId,
+            idleSandboxes,
+          ),
         enabled:
           enabled && cloud !== null && viewerUserId.length > 0 && authorized,
         refetchOnWindowFocus: false,

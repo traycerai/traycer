@@ -1,4 +1,5 @@
 import { useTaskAwaitingFirstSession } from "@/stores/epics/use-new-task-handoff";
+import { HostPickerRefreshControl } from "@/components/settings/host-scope/host-refresh-buttons";
 import type { BrowserCatalogModel } from "@/hooks/browser/use-browser-catalog-inventory";
 import type { HostScopeOption } from "@/components/settings/host-scope/host-scope-model";
 import { isBrowserDeviceOffline } from "./browser-device-availability";
@@ -28,7 +29,7 @@ import {
   type HostOptions,
 } from "@/components/settings/host-scope/use-host-options";
 import { pickableHostOptions } from "@/components/settings/host-scope/host-option-model";
-import { useBrowserSessionsContext } from "@/components/epic-canvas/renderers/browser-sessions-context";
+import { useCanvasHostId } from "@/components/epic-canvas/hooks/use-canvas-host-id";
 import { useBrowserCatalogContext } from "@/components/epic-canvas/renderers/browser-catalog-context";
 import { useBrowserCatalogActions } from "@/hooks/browser/use-browser-catalog-actions";
 import { useServingLocalHostId } from "@/hooks/browser/use-browser-open-host";
@@ -159,20 +160,20 @@ export function BrowserCreatePicker(props: {
   const contentRef = useRef<HTMLDivElement>(null);
   const catalog = useBrowserCatalogContext();
   const taskHostIds = useEpicNodeHostIds();
-  const localSessions = useBrowserSessionsContext();
+  const canvasHostId = useCanvasHostId();
   const scope = creationScope(catalog);
   const creationContext = useRef({
     catalog,
-    ownerHostId: localSessions.hostId,
+    ownerHostId: canvasHostId,
     epicId: props.epicId,
   });
   useLayoutEffect(() => {
     creationContext.current = {
       catalog,
-      ownerHostId: localSessions.hostId,
+      ownerHostId: canvasHostId,
       epicId: props.epicId,
     };
-  }, [catalog, localSessions.hostId, props.epicId]);
+  }, [catalog, canvasHostId, props.epicId]);
   function canCreateInCurrentScope(hostId: string): boolean {
     const current = creationContext.current;
     return (
@@ -289,7 +290,7 @@ export function BrowserCreatePicker(props: {
     },
   );
   const adding = useIsMutatingOf({ mutationKey: key }) > 0;
-  const hosts = creationDevices(options.hosts, scope, localSessions.hostId);
+  const hosts = creationDevices(options.hosts, scope, canvasHostId);
   const hasCreateTarget = (poolServing: boolean): boolean =>
     scope !== "inaccessible" &&
     (!poolServing ||
@@ -429,6 +430,7 @@ export function BrowserCreatePicker(props: {
             heading="New browser on"
             alwaysShowSearch
             onChoose={choose}
+            refreshControl={<HostPickerRefreshControl />}
             onDismiss={() => setOpen(false)}
             renderRow={null}
             footer={feedback}

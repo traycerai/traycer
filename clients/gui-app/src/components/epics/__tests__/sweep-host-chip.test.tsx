@@ -125,6 +125,10 @@ vi.mock("@/lib/host/runtime", () => {
   };
 });
 
+vi.mock("@/components/settings/host-scope/host-refresh-buttons", () => ({
+  HostPickerRefreshControl: () => null,
+}));
+
 vi.mock("@/lib/sandboxes/sandbox-wake", () => ({
   wakeSandboxOnPick: vi.fn(),
 }));
@@ -262,6 +266,7 @@ function sleepingSandbox(hostId: string, awakeMc: number): HostScopeOption {
     entry: sandboxHostEntryFixture(hostId, "suspended", false),
     sandbox: {
       state: "suspended",
+      registryState: "suspended",
       frozen: false,
       summary: sandboxSummaryFixture({
         hostId,
