@@ -64,7 +64,7 @@ export function useTaskSandboxList(input: {
   return {
     summary: isEnabled && !reloading && !unread ? (query.data ?? null) : null,
     loading: reporting.membershipPending || (isEnabled && reloading),
-    retry: isEnabled && unread ? query.refetch : null,
+    retry: isEnabled && unread && !reloading ? query.refetch : null,
     paging: {
       hasMore: isEnabled && query.hasNextPage,
       loadingMore: isFetchingNextPage,
