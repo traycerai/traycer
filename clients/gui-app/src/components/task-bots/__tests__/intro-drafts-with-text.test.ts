@@ -1,4 +1,12 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import type { UseNavigateResult } from "@tanstack/react-router";
 import {
   recordNegotiatedHostManifest,
@@ -13,6 +21,7 @@ import {
   pickComposerHost,
   readComposerHostIdSnapshot,
 } from "@/lib/composer/composer-host-snapshot";
+import { installNewTaskHostReader } from "@/lib/composer/new-task-host-reader";
 import { draftTabIntent } from "@/lib/tab-navigation/intents";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
@@ -127,5 +136,20 @@ describe("a new task opened with text", () => {
     ]);
 
     expect(readComposerHostIdSnapshot(null)).toBe("host-a");
+  });
+
+  it("keeps the sandbox the composer chose by itself once it would choose another", () => {
+    onTestFinished(() =>
+      installNewTaskHostReader(() => ({ hostId: null, tier: null })),
+    );
+    installNewTaskHostReader(() => ({ hostId: "sandbox-a", tier: "sandbox" }));
+
+    openIntroDraftWithText(navigate, "Add a webhook: ", [
+      "host-a",
+      "sandbox-a",
+    ]);
+    installNewTaskHostReader(() => ({ hostId: "sandbox-b", tier: "sandbox" }));
+
+    expect(readComposerHostIdSnapshot(null)).toBe("sandbox-a");
   });
 });

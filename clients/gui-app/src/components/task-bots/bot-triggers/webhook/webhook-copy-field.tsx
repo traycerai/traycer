@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import type { ConnectorWebhook } from "@traycer/protocol/environment/connector-webhooks";
+import { useNextToCopy } from "@/components/task-bots/bot-triggers/webhook/use-next-to-copy";
 import type { WebhookActions } from "@/components/task-bots/bot-triggers/webhook/webhook-actions";
 import {
   maskedKey,
@@ -10,7 +11,6 @@ import {
   useWebhookPressStore,
   type WebhookCopyPart,
 } from "@/components/task-bots/bot-triggers/webhook/webhook-press-store";
-import { isAfter } from "@/components/task-bots/bot-triggers/webhook/webhook-status";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { isBotConnectorOutage } from "@/hooks/bot-connectors/bot-connector-settings-read";
@@ -48,6 +48,7 @@ export function WebhookCopyButton(props: {
     <>
       <Button
         type="button"
+        data-copy={part}
         size="default-touch"
         variant={props.primary ? "default" : "outline"}
         className={props.className}
@@ -112,11 +113,7 @@ export function WebhookAddressAndKey(props: {
 }) {
   const { webhook, actions } = props;
   const { bindingId, address } = webhook;
-  const toCopy = useWebhookPressStore((state) => state.toCopy[bindingId]);
-  const next =
-    toCopy === undefined || isAfter(webhook.lastDelivered, toCopy.since)
-      ? undefined
-      : toCopy.parts[0];
+  const next = useNextToCopy(webhook);
   const markCopied = useWebhookPressStore((state) => state.markCopied);
   const addressHidden = webhook.keyKind === "none";
   return (

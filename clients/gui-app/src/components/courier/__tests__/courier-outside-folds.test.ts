@@ -736,7 +736,7 @@ describe("foldOutsideExchanges: a webhook's request", () => {
     const drawn = draw(
       [
         { ...request, message },
-        turn("t1", DAY_ONE + 1, [reply("answer", DAY_ONE + 1, "request")]),
+        turn("t1", DAY_ONE + 1, [words("answer", DAY_ONE + 1, "request")]),
       ],
       [],
       asListed,
