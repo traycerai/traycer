@@ -243,14 +243,8 @@ export function openDialogAtTab(
   pictureRoutes: boolean,
   tab: "profile" | "channels" | "triggers",
 ): void {
-  if (!pictureRoutes) withoutPictureRoutes(server);
-  warmTask(ownerId);
-  act(() => {
+  mountDialog(server, ownerId, pictureRoutes, () => {
     openBotSettings(EPIC_ID, BOT_ID, null, null);
-  });
-  render(<BotSettingsDialogMount epicId={EPIC_ID} />, {
-    wrapper: (props: { readonly children: ReactNode }) =>
-      withProviders(server, props.children),
   });
   if (tab !== "profile") {
     const label = tab === "channels" ? "Channels" : "Triggers";
@@ -261,6 +255,22 @@ export function openDialogAtTab(
       });
     });
   }
+}
+
+/** Draws the task's settings surface once `open` has asked for the bot's. */
+export function mountDialog(
+  server: Server,
+  ownerId: string | null,
+  pictureRoutes: boolean,
+  open: () => void,
+): void {
+  if (!pictureRoutes) withoutPictureRoutes(server);
+  warmTask(ownerId);
+  act(open);
+  render(<BotSettingsDialogMount epicId={EPIC_ID} />, {
+    wrapper: (props: { readonly children: ReactNode }) =>
+      withProviders(server, props.children),
+  });
 }
 
 export function saveButton(): HTMLButtonElement {

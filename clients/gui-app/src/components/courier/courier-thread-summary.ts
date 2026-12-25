@@ -1,5 +1,8 @@
 import { useEffect } from "react";
-import { externalSenderName } from "@/components/chat/external-sender-label";
+import {
+  externalSenderName,
+  isExternalNoteLine,
+} from "@/components/chat/external-sender-label";
 import {
   courierSegmentTime,
   projectCourierTranscript,
@@ -30,12 +33,14 @@ export function courierThreadSummary(
 ): CourierThreadSummary {
   let count = 0;
   let newest: CourierThreadNewest | null = null;
-  // A line naming other bots is no message, so none is drawn here.
+  // A line naming other bots is no message, so none is drawn here, nor is a
+  // note of what happened in a place outside.
   for (const row of projectCourierTranscript({
     messages,
     judgingApprovalIds,
     exchangePeers: NO_EXCHANGE_PEERS,
   })) {
+    if (isExternalNoteLine(row)) continue;
     if (row.role === "user") {
       count += 1;
       const external = row.externalMessage;

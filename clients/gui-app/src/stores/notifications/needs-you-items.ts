@@ -2,6 +2,7 @@ import { weakMapMemoize } from "reselect";
 import { useMemo } from "react";
 import {
   hostNotificationSenderContext,
+  type HostNotificationBotServicePayload,
   type HostNotificationChatSender,
 } from "@traycer/protocol/host/notifications/contracts";
 import {
@@ -15,8 +16,22 @@ import {
   type MergedNotificationRow,
 } from "@/stores/notifications/merged-notifications";
 
-/** What an agent is waiting on the person for. */
-export type NeedsYouReason = "approval" | "reply" | "secret";
+/**
+ * What a notification says an agent is waiting on the person for: an answer to
+ * something it asked, or what lets a bot answer in a chat service again.
+ */
+export type FiledNeedsYouReason =
+  | "approval"
+  | "reply"
+  | "secret"
+  | HostNotificationBotServicePayload["cause"];
+
+/**
+ * What a chat is waiting on the person for. A bot whose service refused its
+ * permissions, or that somebody removed there, has no notification: the server
+ * says so.
+ */
+export type NeedsYouReason = FiledNeedsYouReason | "permissions" | "removed";
 
 /**
  * One agent prompt waiting on the person: the Notifications drawer's Needs you group, its
@@ -25,18 +40,47 @@ export type NeedsYouReason = "approval" | "reply" | "secret";
 export interface NeedsYouItem {
   /** The notification row behind the item; activating it opens the chat. */
   readonly row: MergedNotificationRow;
-  readonly reason: NeedsYouReason;
+  readonly reason: FiledNeedsYouReason;
   readonly ask: string;
   readonly taskTitle: string;
   readonly agentTitle: string | null;
   readonly createdAt: number;
 }
 
-const ASK_BY_REASON: Readonly<Record<NeedsYouReason, string>> = {
+const ASK_BY_REASON: Readonly<
+  Record<Exclude<FiledNeedsYouReason, "sign_in">, string>
+> = {
   approval: "Approval requested",
   reply: "Question waiting",
   secret: "Secret requested",
+  credits: "Out of credits",
 };
+
+/** Which sign-in a bot lost: "Sign-in to Priya's Account ran out". */
+export function signInRanOut(account: string | null): string {
+  return account === null || account.trim().length === 0
+    ? "Its sign-in ran out"
+    : `Sign-in to ${account} ran out`;
+}
+
+function askOf(
+  row: MergedNotificationRow,
+  reason: FiledNeedsYouReason,
+): string {
+  return reason === "sign_in"
+    ? signInRanOut(row.botService?.account ?? null)
+    : ASK_BY_REASON[reason];
+}
+
+/**
+ * The reasons a chat's live session does not know of: the row that filed one
+ * stands until it is resolved.
+ */
+export const FILED_ONLY_REASONS: ReadonlySet<FiledNeedsYouReason> = new Set([
+  "secret",
+  "credits",
+  "sign_in",
+]);
 
 /**
  * What an agent's request waits on the person for, by what it asks: a
@@ -46,7 +90,7 @@ const ASK_BY_REASON: Readonly<Record<NeedsYouReason, string>> = {
  */
 export function needsYouReasonOfRequest(
   requestKind: "input" | "permission" | "secret" | null,
-): NeedsYouReason {
+): FiledNeedsYouReason {
   if (requestKind === "permission") return "approval";
   if (requestKind === "secret") return "secret";
   return "reply";
@@ -54,8 +98,8 @@ export function needsYouReasonOfRequest(
 
 /**
  * The rows that light `pendingApproval` / `pendingInterview`: an agent
- * approval, interview or request whose prompt is not yet
- * resolved, read or not - the host's indicator SQL and
+ * approval, interview or request, or a bot that can't answer in a chat
+ * service, not yet resolved, read or not - the host's indicator SQL and
  * `indicatorContribution` key on resolution alone. Browser prompts belong to
  * their browser tab and are not agent asks.
  *
@@ -64,13 +108,14 @@ export function needsYouReasonOfRequest(
  */
 export function needsYouReasonOf(
   row: MergedNotificationRow,
-): NeedsYouReason | null {
+): FiledNeedsYouReason | null {
   if (row.resolvedAt !== null) return null;
   if (row.hostKind === "approval.requested") return "approval";
   if (row.hostKind === "interview.requested") return "reply";
   if (row.hostKind === "request.opened") {
     return needsYouReasonOfRequest(row.requestKind ?? null);
   }
+  if (row.hostKind === "bot.service") return row.botService?.cause ?? null;
   return null;
 }
 
@@ -144,7 +189,7 @@ const needsYouItem = weakMapMemoize(function needsYouItem(
   return {
     row,
     reason,
-    ask: ASK_BY_REASON[reason],
+    ask: askOf(row, reason),
     taskTitle: row.title,
     agentTitle: agentTitleOf(row),
     createdAt: row.createdAt,

@@ -453,12 +453,13 @@ export function SettledFacts(props: {
   const { settlement, session } = props;
   const decidedAt = useMessageTime(settlement.at);
   const toldAt = useMessageTime(session.toldAt ?? settlement.at);
-  const who = {
+  const role = {
     owner: session.isOwner ? "You" : (session.ownerName ?? "The chat owner"),
     member: "A teammate",
     agent: "The agent",
     host: "Traycer",
   }[settlement.by];
+  const who = settlement.byName ?? role;
   // A question answered in a message was settled by the agent reading it; the
   // person wrote the answer, so the line's verdict says it all.
   const decided =
