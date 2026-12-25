@@ -1,6 +1,7 @@
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
 import { type ChatTitleKind } from "./chat-title-kind";
-import { chatTitleKindIn } from "./task-chat-census";
+import { classifiableChat, settledTaskChatRole } from "./classify-task-chat";
+import { chatTitleKindIn, taskChatCensus } from "./task-chat-census";
 
 /**
  * {@link chatTitleKindIn} for a task by id, read from its open session the
@@ -18,8 +19,8 @@ export function chatTitleKindForTask(
 /**
  * The chat whose row a task's lists show `chatId` on: the chat itself unless
  * it is a worker, then the nearest chat above it that is not one, its bot or
- * thread. The chat itself when the task is not open here, or when the chats
- * above it have not all arrived.
+ * thread. The chat itself when the task is not open here, or while the chats
+ * above it have not all arrived or settled.
  */
 export function workerOwnerForTask(taskId: string, chatId: string): string {
   const handle = getOpenEpicRegistry().peek(taskId);
@@ -35,5 +36,14 @@ export function workerOwnerForTask(taskId: string, chatId: string): string {
     }
     id = parentId;
   }
-  return seen.has(id) ? chatId : id;
+  if (seen.has(id)) return chatId;
+  // A chat still waiting on its own parent may turn out a worker too: the
+  // worker keeps its own row until that settles, so its row never moves.
+  const settled =
+    id === chatId ||
+    settledTaskChatRole(
+      classifiableChat(state.chats.byId[id]),
+      taskChatCensus(state),
+    ) !== null;
+  return settled ? id : chatId;
 }

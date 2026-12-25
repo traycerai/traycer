@@ -12,7 +12,17 @@ import {
   __setAgentActivityStateForTests,
 } from "@/stores/agent-activity-store";
 import type { SurfaceNotificationIndicators } from "@/stores/notifications/notification-indicator-state";
+import { DEFAULT_ARRANGEMENT } from "@/lib/layout/layout-arrangement";
+import {
+  DEFAULT_LAYOUT_SNAPSHOT,
+  useLayoutStore,
+} from "@/stores/layout/layout-store";
+import type { MergedNotificationRow } from "@/stores/notifications/merged-notifications";
+import { selectNeedsYouItems } from "@/stores/notifications/needs-you-items";
+import { StripTaskNeedsYouContext } from "../strip-needs-you-context";
 import { useStripTaskAgents } from "../strip-task-agents";
+import { useStripTaskGroup } from "../strip-task-group";
+import { epicTab } from "./strip-sections-fixture";
 import { chatProjection, coolAllEpics, warmEpic } from "./warm-epic-fixture";
 
 const NO_FLAGS = {
@@ -38,7 +48,40 @@ afterEach(() => {
   cleanup();
   coolAllEpics();
   __resetAgentActivityStoreForTests();
+  useLayoutStore.setState({ ...DEFAULT_LAYOUT_SNAPSHOT });
 });
+
+function approvalRow(
+  epicId: string,
+  chatId: string,
+  createdAt: number,
+): MergedNotificationRow {
+  return {
+    feedId: `host:approval-${chatId}`,
+    source: "host",
+    sourceId: `approval-${chatId}`,
+    createdAt,
+    readAt: null,
+    title: "Approval requested",
+    body: "Waiting for approval",
+    payload: {
+      kind: "approval",
+      epicId,
+      chatId,
+      approvalId: `approval-${chatId}`,
+      sessionId: undefined,
+      artifactId: undefined,
+    },
+    hostKind: "approval.requested",
+    appLocalKind: null,
+    severity: "needs_action",
+    outcome: null,
+    resolvedAt: null,
+    sourceRef: `approval-${chatId}`,
+    originHostId: null,
+    category: "task",
+  };
+}
 
 describe("useStripTaskAgents", () => {
   it("names a warm task's live agents: needs you, failed, running (latest first), background", () => {
@@ -120,6 +163,51 @@ describe("useStripTaskAgents", () => {
     ).toEqual([{ id: "bot", title: "Builder", status: "turn", since: 30 }]);
   });
 
+  it("leaves a worker its own row while the chat above it is not settled", () => {
+    warmEpic("epic-unsettled", [
+      chatProjection("parent", {
+        parentId: "not-arrived",
+        parentKind: "unconfirmed",
+      }),
+      chatProjection("worker", { parentId: "parent" }),
+    ]);
+    __setAgentActivityStateForTests(
+      { "epic-unsettled": { working: ["worker"], turn: ["worker"] } },
+      "local",
+      "connected",
+    );
+
+    const { result } = renderHook(() => useStripTaskAgents("epic-unsettled"), {
+      wrapper: wrapperOf({}),
+    });
+
+    expect(result.current.agents.map(({ id }) => id)).toEqual(["worker"]);
+  });
+
+  it("lists an artifact chat's running worker on the artifact chat's row", () => {
+    warmEpic("epic-artifact-chat", [
+      chatProjection("artifact-chat", {
+        parentId: "artifact-1",
+        parentKind: "artifact",
+      }),
+      chatProjection("worker", { parentId: "artifact-chat" }),
+    ]);
+    __setAgentActivityStateForTests(
+      { "epic-artifact-chat": { working: ["worker"], turn: ["worker"] } },
+      "local",
+      "connected",
+    );
+
+    const { result } = renderHook(
+      () => useStripTaskAgents("epic-artifact-chat"),
+      { wrapper: wrapperOf({}) },
+    );
+
+    expect(result.current.agents.map(({ id }) => id)).toEqual([
+      "artifact-chat",
+    ]);
+  });
+
   it("says a thread is waiting for its worker's prompt, and leaves the bot's row", () => {
     warmEpic("epic-thread-worker", [
       chatProjection("bot", { title: "Builder", updatedAt: 10 }),
@@ -185,5 +273,54 @@ describe("useStripTaskAgents", () => {
     });
 
     expect(result.current).toEqual({ warm: true, agents: [] });
+  });
+});
+
+describe("useStripTaskGroup", () => {
+  it("gives a waiting bot's row its own prompt, not its worker's listed first", () => {
+    useLayoutStore.setState({
+      arrangement: {
+        ...DEFAULT_ARRANGEMENT,
+        tabStripPlacement: "left",
+        sideTabView: "bots",
+      },
+    });
+    warmEpic("epic-two-prompts", [
+      chatProjection("bot", { title: "Builder" }),
+      chatProjection("worker", { parentId: "bot" }),
+    ]);
+    const needsYou = selectNeedsYouItems(
+      [
+        approvalRow("epic-two-prompts", "worker", 2_000),
+        approvalRow("epic-two-prompts", "bot", 1_000),
+      ],
+      () => null,
+    );
+    const source = {
+      subscribe: () => () => undefined,
+      get: () => needsYou,
+    };
+    const Indicators = wrapperOf({});
+    const tab = epicTab("epic-two-prompts");
+
+    const { result } = renderHook(
+      () => useStripTaskGroup(tab, true, null, "chevron"),
+      {
+        wrapper: (props: { readonly children: ReactNode }) => (
+          <Indicators>
+            <StripTaskNeedsYouContext value={source}>
+              {props.children}
+            </StripTaskNeedsYouContext>
+          </Indicators>
+        ),
+      },
+    );
+
+    expect(
+      result.current?.rows.map(({ agent, prompt }) => ({
+        id: agent.id,
+        prompt: prompt?.feedId,
+      })),
+    ).toEqual([{ id: "bot", prompt: "host:approval-bot" }]);
   });
 });

@@ -150,20 +150,27 @@ export function useStripTaskGroup(
       prompt: null,
     });
     if (!warm) return namedOnRow ? [] : needsYou.map(promptRow);
-    const promptOfChat = new Map<string, MergedNotificationRow>();
+    const promptsOfRow = new Map<string, NeedsYouItem[]>();
     for (const item of needsYou) {
-      const chatId = promptRowId(epicId, item);
-      if (chatId !== null && !promptOfChat.has(chatId)) {
-        promptOfChat.set(chatId, item.row);
-      }
+      const rowId = promptRowId(epicId, item);
+      if (rowId === null) continue;
+      const held = promptsOfRow.get(rowId);
+      if (held === undefined) promptsOfRow.set(rowId, [item]);
+      else held.push(item);
     }
+    // The prompt behind the state the row says: a waiting row's time is its
+    // prompt's, the row's own chat first when two were filed together.
+    const promptOf = (agent: StripAgent): MergedNotificationRow | null => {
+      const asked = (promptsOfRow.get(agent.id) ?? []).filter(
+        (item) => item.createdAt === agent.since,
+      );
+      const own = asked.find((item) => needsYouItemChatId(item) === agent.id);
+      return (own ?? asked.at(0))?.row ?? null;
+    };
     const agentRow = (agent: StripAgent): StripGroupRow => ({
       agent,
       notification: null,
-      prompt:
-        agent.status === "waiting"
-          ? (promptOfChat.get(agent.id) ?? null)
-          : null,
+      prompt: agent.status === "waiting" ? promptOf(agent) : null,
     });
     // `agents` is in the strip's order, waiting ones first.
     if (namedOnRow) return expanded ? agents.map(agentRow) : [];
