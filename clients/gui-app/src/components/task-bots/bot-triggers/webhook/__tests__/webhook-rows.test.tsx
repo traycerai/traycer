@@ -5,8 +5,8 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import { userEvent, type UserEvent } from "@testing-library/user-event";
-import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import type { UserEvent } from "@testing-library/user-event";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { CHAT_SUBSCRIBE_TRIGGER_PROPOSAL_MINOR } from "@traycer/protocol/host/agent/gui/chat-subscribe-connector-minors";
 import {
   recordNegotiatedStreamMethodVersions,
@@ -17,10 +17,8 @@ import {
   BOT_ID,
   HOST_ID,
   OWNER_ID,
-  dialogState,
   deferred,
   openDialogAtTab,
-  setupDialogChannelsHooks,
 } from "@/components/task-bots/__tests__/bot-settings-dialog-channels-support";
 import {
   G1_ROW,
@@ -43,79 +41,26 @@ import {
   BACKUPS,
   WEBHOOK_KEY_VALUE,
   webhookServer,
-  type WebhookOp,
 } from "@/components/task-bots/bot-triggers/webhook/__tests__/webhook-server";
-import { useWebhookPressStore } from "@/components/task-bots/bot-triggers/webhook/webhook-press-store";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
 
-setupDialogChannelsHooks();
+import {
+  announced,
+  everythingHeld,
+  expanded,
+  hold,
+  isOn,
+  open,
+  openRow,
+  pressAddWebhook,
+  rowNamed,
+  serverWith,
+  settled,
+  setupWebhookRowHooks,
+  textbox,
+} from "@/components/task-bots/bot-triggers/webhook/__tests__/webhook-rows-support";
 
-beforeEach(() => {
-  useWebhookPressStore.setState(useWebhookPressStore.getInitialState(), true);
-});
-
-/** The bot's settings on Triggers, with these webhooks. */
-function open(server: Server): UserEvent {
-  openDialogAtTab(server, OWNER_ID, false, "triggers");
-  return userEvent.setup();
-}
-
-function serverWith(webhooks: Parameters<typeof webhookServer>[0]): Server {
-  return createServer({ channels: [], webhooks: webhookServer(webhooks) });
-}
-
-function rowNamed(name: string): Promise<HTMLElement> {
-  return screen.findByRole("region", { name });
-}
-
-async function openRow(user: UserEvent, name: string): Promise<HTMLElement> {
-  const row = await rowNamed(name);
-  await user.click(within(row).getByRole("button", { name }));
-  return row;
-}
-
-function textbox(
-  scope: HTMLElement,
-  name: string,
-): HTMLInputElement | HTMLTextAreaElement {
-  const element = within(scope).getByRole("textbox", { name });
-  if (
-    element instanceof HTMLInputElement ||
-    element instanceof HTMLTextAreaElement
-  ) {
-    return element;
-  }
-  throw new Error(name);
-}
-
-function expanded(row: HTMLElement, name: string): string | null {
-  return within(row)
-    .getByRole("button", { name })
-    .getAttribute("aria-expanded");
-}
-
-function isOn(row: HTMLElement): string | null {
-  return within(row).getByRole("switch").getAttribute("aria-checked");
-}
-
-async function settled(): Promise<void> {
-  await waitFor(() => {
-    expect(dialogState.queryClient.isMutating()).toBe(0);
-    expect(dialogState.queryClient.isFetching()).toBe(0);
-  });
-}
-
-function hold(server: Server, op: WebhookOp): { resolve: () => void } {
-  const gate = deferred();
-  server.state.webhooks.holds[op] = gate.promise;
-  return gate;
-}
-
-/** What a row's status line reads out. */
-function announced(row: HTMLElement): string | null {
-  return within(within(row).getByTestId("webhook-status")).getByRole("status")
-    .textContent;
-}
+setupWebhookRowHooks();
 
 /** Hands the bot to someone else, or back. Only its owner may edit it. */
 function setOwned(ownedByViewer: boolean): void {
@@ -132,11 +77,6 @@ function setOwned(ownedByViewer: boolean): void {
         },
       }));
   });
-}
-
-async function pressAddWebhook(user: UserEvent): Promise<void> {
-  await user.click(await screen.findByRole("button", { name: "Add by hand" }));
-  await user.click(await screen.findByRole("button", { name: "Webhook" }));
 }
 
 describe("adding a webhook by hand", () => {
@@ -447,27 +387,6 @@ describe("a webhook's text", () => {
 });
 
 describe("copying", () => {
-  function everythingHeld(): string {
-    return JSON.stringify([
-      dialogState.queryClient
-        .getQueryCache()
-        .getAll()
-        .map((query) => query.state.data),
-      dialogState.queryClient
-        .getMutationCache()
-        .getAll()
-        .map((mutation) => [mutation.state.data, mutation.state.variables]),
-      useWebhookPressStore.getState(),
-      document.body.innerHTML,
-      [...document.querySelectorAll("input, textarea")].map((field) =>
-        field instanceof HTMLInputElement ||
-        field instanceof HTMLTextAreaElement
-          ? field.value
-          : "",
-      ),
-    ]);
-  }
-
   it("copies the address without asking the server", async () => {
     const server = serverWith([ALERTS]);
     const user = open(server);

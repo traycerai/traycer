@@ -6,9 +6,12 @@ import type {
 import type {
   WebhookActions,
   WebhookKeyChange,
-  WebhookOutcome,
 } from "@/components/task-bots/bot-triggers/webhook/webhook-actions";
 import { WebhookCopyButton } from "@/components/task-bots/bot-triggers/webhook/webhook-copy-field";
+import {
+  useLostReplacement,
+  type LostReplacement,
+} from "@/components/task-bots/bot-triggers/webhook/use-lost-replacement";
 import {
   maskedKey,
   maskedKeyName,
@@ -68,6 +71,8 @@ export function WebhookKeyDialog(props: {
   /** Whether it is back from "Replace key?", which its Replace button opened. */
   readonly focusReplace: boolean;
   readonly onClose: () => void;
+  /** The webhook takes a key of this kind now. */
+  readonly onChanged: (keyKind: ConnectorWebhookKeyKind) => void;
   readonly onReplace: () => void;
   readonly onCloseAutoFocus: ((event: Event) => void) | undefined;
 }) {
@@ -104,6 +109,7 @@ export function WebhookKeyDialog(props: {
           webhook={props.webhook}
           actions={props.actions}
           onClose={props.onClose}
+          onChanged={props.onChanged}
           onReplace={props.onReplace}
         />
       </DialogContent>
@@ -115,13 +121,18 @@ function KeyForm(props: {
   readonly webhook: ConnectorWebhook;
   readonly actions: WebhookActions;
   readonly onClose: () => void;
+  readonly onChanged: (keyKind: ConnectorWebhookKeyKind) => void;
   readonly onReplace: () => void;
 }) {
-  const { webhook, actions } = props;
+  const { webhook, actions, onChanged } = props;
   const current = webhook.keyKind;
   const [choice, setChoice] = useState<ConnectorWebhookKeyKind>(current);
   const [secret, setSecret] = useState("");
-  const [failure, setFailure] = useState<string | null>(null);
+  const [failure, setFailure] = useState<{
+    readonly text: string;
+    readonly lost: LostReplacement<ConnectorWebhookKeyKind> | null;
+  } | null>(null);
+  useLostReplacement(failure?.lost ?? null, webhook, onChanged);
   const markCopied = useWebhookPressStore((state) => state.markCopied);
   const writing = actions.writing !== null;
   const change = keyChange(choice, secret, current);
@@ -133,12 +144,19 @@ function KeyForm(props: {
     if (change === null || writing) return;
     setFailure(null);
     void actions.changeKey(change).then((outcome) => {
-      if (outcome === "done") props.onClose();
-      else setFailure(changeFailure(outcome));
+      if (outcome === "done") {
+        onChanged(change.keyKind);
+        return;
+      }
+      const offline = outcome === "offline";
+      setFailure({
+        text: webhookFailure("Couldn’t change the key", offline),
+        lost: offline ? { what: change.keyKind, before: webhook } : null,
+      });
     });
   };
   const copyFailed = (offline: boolean): void =>
-    setFailure(webhookFailure("Couldn’t copy", offline));
+    setFailure({ text: webhookFailure("Couldn’t copy", offline), lost: null });
   const copyKey = {
     part: "key",
     primary: false,
@@ -223,7 +241,7 @@ function KeyForm(props: {
       </RadioGroup>
       {failure === null ? null : (
         <div role="alert">
-          <WebhookWords tone="bad">{failure}</WebhookWords>
+          <WebhookWords tone="bad">{failure.text}</WebhookWords>
         </div>
       )}
       <div className="flex justify-end gap-2">
@@ -271,10 +289,6 @@ function keyChange(
     return toolSecret === "" ? null : { keyKind: "tool", toolSecret };
   }
   return choice === current ? null : { keyKind: choice };
-}
-
-function changeFailure(outcome: Exclude<WebhookOutcome, "done">): string {
-  return webhookFailure("Couldn’t change the key", outcome === "offline");
 }
 
 function KeyOption(props: {

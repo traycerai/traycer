@@ -10,6 +10,10 @@ import { ChevronDown, ChevronRight, Webhook } from "lucide-react";
 import type { ConnectorWebhook } from "@traycer/protocol/environment/connector-webhooks";
 import { useWebhookActions } from "@/components/task-bots/bot-triggers/webhook/use-webhook-actions";
 import type { BotWebhooksForm } from "@/components/task-bots/bot-triggers/webhook/use-bot-webhooks-form";
+import {
+  draftOver,
+  type WebhookSaveFailure,
+} from "@/components/task-bots/bot-triggers/webhook/use-webhook-draft";
 import type { WebhookActions } from "@/components/task-bots/bot-triggers/webhook/webhook-actions";
 import { WebhookAddressAndKey } from "@/components/task-bots/bot-triggers/webhook/webhook-copy-field";
 import {
@@ -30,7 +34,7 @@ import { Switch } from "@/components/ui/switch";
 export interface WebhookReceiver {
   readonly name: string;
   /** Null for someone who cannot open it. */
-  readonly onOpen: (() => void) | null;
+  readonly onOpen: ((opener: HTMLElement) => void) | null;
 }
 
 export function WebhookMark() {
@@ -48,9 +52,10 @@ function RowTitle(props: {
   readonly webhook: ConnectorWebhook;
   readonly receiver: WebhookReceiver | null;
   readonly computer: string | null;
-  readonly onOpenRequests: (() => void) | null;
+  readonly onOpenRequests: ((opener: HTMLElement) => void) | null;
 }) {
   const { webhook, receiver } = props;
+  const openReceiver = receiver?.onOpen ?? null;
   return (
     <div className="flex min-w-0 flex-1 flex-col gap-0.5">
       <p className="flex min-w-0 items-baseline gap-2">
@@ -64,13 +69,13 @@ function RowTitle(props: {
           ) : (
             <>
               goes to{" "}
-              {receiver.onOpen === null ? (
+              {openReceiver === null ? (
                 receiver.name
               ) : (
                 <button
                   type="button"
                   className="relative z-2 rounded-sm underline underline-offset-3 outline-none hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 pointer-coarse:after:absolute pointer-coarse:after:inset-x-0 pointer-coarse:after:-top-4 pointer-coarse:after:bottom-0"
-                  onClick={receiver.onOpen}
+                  onClick={(event) => openReceiver(event.currentTarget)}
                 >
                   {receiver.name}
                 </button>
@@ -145,6 +150,8 @@ export function WebhookRow(
   }, [takesFocus, rowFocused]);
   const bodyId = useId();
   const open = form.openId === bindingId && !form.removalsOnly;
+  const showRequests = (opener: HTMLElement): void =>
+    form.leave(() => form.showRequests(bindingId), opener);
   const Chevron = open ? ChevronDown : ChevronRight;
   return (
     <section aria-label={webhook.name} className={CARD}>
@@ -157,7 +164,7 @@ export function WebhookRow(
             aria-controls={open ? bodyId : undefined}
             aria-label={webhook.name}
             className="shrink-0 text-muted-foreground outline-none after:absolute after:inset-0 after:rounded-lg focus-visible:after:ring-3 focus-visible:after:ring-ring/50"
-            onClick={() => form.toggle(bindingId)}
+            onClick={(event) => form.toggle(bindingId, event.currentTarget)}
           >
             <Chevron aria-hidden className="size-3.5" />
           </button>
@@ -167,11 +174,7 @@ export function WebhookRow(
           webhook={webhook}
           receiver={props.receiver}
           computer={props.computer}
-          onOpenRequests={
-            form.removalsOnly
-              ? null
-              : () => form.leave(() => form.showRequests(bindingId))
-          }
+          onOpenRequests={form.removalsOnly ? null : showRequests}
         />
         {form.removalsOnly ? null : (
           <ReceiveSwitch webhook={webhook} actions={actions} />
@@ -179,7 +182,8 @@ export function WebhookRow(
         <WebhookMenu
           name={webhook.name}
           removalsOnly={form.removalsOnly}
-          onRequests={() => form.leave(() => form.showRequests(bindingId))}
+          busy={actions.writing !== null}
+          onRequests={showRequests}
           onDialog={(dialog, opener) => setShown({ dialog, opener })}
         />
       </div>
@@ -198,11 +202,11 @@ export function WebhookRow(
         opener={shown.opener}
         onClose={() => setShown((was) => ({ ...was, dialog: null }))}
         onReplaced={() => {
-          if (form.openId !== bindingId) form.toggle(bindingId);
+          if (form.openId !== bindingId) form.toggle(bindingId, shown.opener);
         }}
         onRemoved={() => {
           removed.current = true;
-          form.dropDraft();
+          form.dropDraft(bindingId);
         }}
         onCloseAutoFocus={(event) => {
           if (!removed.current) return;
@@ -221,10 +225,9 @@ function ReceiveSwitch(props: {
 }) {
   const { webhook, actions } = props;
   const id = useId();
-  const receiving =
-    actions.writing === "pause"
-      ? false
-      : actions.writing === "resume" || webhook.state === "active";
+  const { writing } = actions;
+  const moving = writing === "pause" || writing === "resume";
+  const receiving = moving ? writing === "resume" : webhook.state === "active";
   return (
     // The label is the target; the switch keeps its size.
     <label
@@ -235,6 +238,8 @@ function ReceiveSwitch(props: {
         id={id}
         aria-label={`Receive requests for ${webhook.name}`}
         checked={receiving}
+        disabled={writing !== null && !moving}
+        aria-disabled={moving ? true : undefined}
         onCheckedChange={actions.setReceiving}
       />
     </label>
@@ -248,31 +253,24 @@ function WebhookRowBody(props: {
   readonly actions: WebhookActions;
 }) {
   const { webhook, form, actions } = props;
-  const { draft } = form;
-  const [failure, setFailure] = useState<string | null>(null);
-  const changed = useRef(false);
-  const typed = draft?.bindingId === webhook.bindingId ? draft : null;
+  const draft = form.draft?.bindingId === webhook.bindingId ? form.draft : null;
+  const typed = draft === null ? null : draftOver(draft, webhook);
+  const text = typed?.text ?? webhook;
+  const failure = draft?.failure ?? null;
   const saving = actions.writing === "save";
-  const text = typed ?? webhook;
   const fields = useRef<HTMLFormElement | null>(null);
   useFieldInView(fields);
   const blank = text.name.trim() === "";
   const save = (): void => {
-    if (typed === null || blank) return;
-    setFailure(null);
+    if (draft === null || typed === null || blank) return;
+    const { from } = typed;
+    form.draftSent(draft, from);
     void actions
-      .save(
-        // Told that someone changed it, a second Save is over their text.
-        changed.current ? textOf(webhook) : typed.from,
-        { name: typed.name.trim(), instruction: typed.instruction },
-      )
+      .save(from, { name: text.name.trim(), instruction: text.instruction })
       .then((outcome) => {
         if (outcome === "held") return;
-        changed.current = outcome === "changed";
-        if (outcome === "done") {
-          form.dropDraft();
-          form.focusRow(webhook.bindingId);
-        } else setFailure(SAVE_FAILED[outcome]);
+        form.draftAnswered(draft, outcome);
+        if (outcome === "done") form.focusRow(webhook.bindingId);
       });
   };
   return (
@@ -297,7 +295,7 @@ function WebhookRowBody(props: {
         <RowFooter>
           {failure === null ? null : (
             <div role="alert" className="me-auto">
-              <WebhookWords tone="bad">{failure}</WebhookWords>
+              <WebhookWords tone="bad">{SAVE_FAILED[failure]}</WebhookWords>
             </div>
           )}
           <Button
@@ -305,14 +303,19 @@ function WebhookRowBody(props: {
             size="default-touch"
             variant="ghost"
             disabled={saving}
-            onClick={() => form.leave(() => form.focusRow(webhook.bindingId))}
+            onClick={(event) =>
+              form.leave(
+                () => form.focusRow(webhook.bindingId),
+                event.currentTarget,
+              )
+            }
           >
             Cancel
           </Button>
           <Button
             type="submit"
             size="default-touch"
-            disabled={blank}
+            disabled={blank || (actions.writing !== null && !saving)}
             aria-disabled={saving ? true : undefined}
           >
             {saving ? (
@@ -335,11 +338,7 @@ const SAVE_FAILED = {
   offline: "Couldn’t save · no connection",
   changed: "Couldn’t save · someone changed it",
   refused: "Couldn’t save",
-} as const;
-
-function textOf(webhook: ConnectorWebhook) {
-  return { name: webhook.name, instruction: webhook.instruction };
-}
+} as const satisfies Record<WebhookSaveFailure, string>;
 
 /**
  * Keeps the field being typed in clear of Cancel and Save when they appear
@@ -386,10 +385,11 @@ function TestButton(props: {
       size="default-touch"
       variant="outline"
       className="self-end"
-      aria-disabled={actions.writing === null ? undefined : true}
+      disabled={actions.writing !== null}
+      aria-disabled={actions.testing ? true : undefined}
       onClick={actions.test}
     >
-      {actions.writing === "test" ? (
+      {actions.testing ? (
         <AgentSpinningDots
           className={undefined}
           testId="webhook-testing"

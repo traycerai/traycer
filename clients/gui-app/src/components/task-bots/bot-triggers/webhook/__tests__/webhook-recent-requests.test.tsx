@@ -1,4 +1,4 @@
-import { screen, waitFor, within } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import { userEvent, type UserEvent } from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ConnectorWebhookRequest } from "@traycer/protocol/environment/connector-webhooks";
@@ -174,6 +174,36 @@ describe("Send to bot", () => {
     expect(alert.textContent).toBe("Couldn’t send · no connection");
     expect(lines()[1].contains(alert)).toBe(true);
     expect(within(lines()[0]).getByText("Paused")).not.toBeNull();
+  });
+});
+
+describe("a Couldn’t send that no longer holds", () => {
+  const sent = request("r-1", "First", "delivered");
+  const gone = { ...request("r-1", "First", "expired"), canSend: false };
+
+  it.each([
+    ["was delivered", "Delivered", sent],
+    ["can no longer be sent", "Expired", gone],
+  ])("gives way once the request %s", async (_name, words, now) => {
+    const { server, user } = await openRequests([
+      request("r-1", "First", "paused"),
+    ]);
+    server.state.webhooks.failures["webhooks.requests.send"] = {
+      kind: "unavailable",
+    };
+    await user.click(
+      screen.getByRole("button", { name: "Send to bot: First" }),
+    );
+    await screen.findByRole("alert");
+    await settled();
+
+    server.state.webhooks.requests = { [ALERTS_ID]: [now] };
+    await act(() => dialogState.queryClient.refetchQueries());
+
+    await waitFor(() =>
+      expect(within(lines()[0]).getByText(words)).not.toBeNull(),
+    );
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 });
 

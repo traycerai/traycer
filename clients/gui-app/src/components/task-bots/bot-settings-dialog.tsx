@@ -916,7 +916,7 @@ function BotSettingsForm(props: BotSettingsFormProps): ReactNode {
   const close = (): void => {
     const end = (): void => closeSettingsOf(epicId, chat.id, props.opening);
     if (connectors === null) end();
-    else connectors.webhooks.leave(end);
+    else connectors.webhooks.leave(end, null);
   };
   const [name, setName] = useState(chat.title);
   const [tab, setTab] = useState(props.initialTab);

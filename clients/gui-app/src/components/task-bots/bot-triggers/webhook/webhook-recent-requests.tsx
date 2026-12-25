@@ -139,7 +139,10 @@ function RequestList(props: {
           key={request.id}
           request={request}
           now={now}
-          failed={failed?.id === request.id ? failed.text : null}
+          failed={
+            // One that went after all, or can no longer go, tells so itself.
+            request.canSend && failed?.id === request.id ? failed.text : null
+          }
           sending={slot.holder}
           onSend={send}
           onOpenLanding={props.onOpenLanding}
