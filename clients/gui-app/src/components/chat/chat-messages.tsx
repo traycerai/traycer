@@ -301,6 +301,8 @@ import { useHeldCourierRows } from "@/components/courier/use-held-courier-rows";
 import { useCourierThreadMarks } from "@/components/courier/courier-thread-context";
 import { isTransientLiveAssistantMessageId } from "@/lib/chat/transient-live-assistant-message-id";
 import type { CourierExchangePeers } from "@/components/courier/courier-bot-exchanges";
+import type { WorkerSkillChangesByTurn } from "@/components/chat/worker-skill-changes";
+import { WorkerSkillChangesContext } from "@/components/chat/worker-skill-changes-context";
 import { isLinesOnly } from "@/components/courier/courier-lines";
 import { useCourierExchangePeers } from "@/components/courier/use-courier-exchange-peers";
 import {
@@ -681,6 +683,7 @@ function courierRowView({
   fetchStart,
   saved,
   exchangePeers,
+  workerChanges,
   omittedRowMemory,
 }: {
   readonly messages: readonly ChatMessageModel[];
@@ -692,6 +695,7 @@ function courierRowView({
   readonly fetchStart: number;
   readonly saved: SavedChatTabScrollState | null;
   readonly exchangePeers: CourierExchangePeers;
+  readonly workerChanges: WorkerSkillChangesByTurn;
   readonly omittedRowMemory: CourierOmittedRowMemory;
 }): TranscriptRowView {
   const drawnIds = new Set(drawn.map((message) => message.id));
@@ -730,7 +734,12 @@ function courierRowView({
     (entry.rowId !== greetingEndRowId &&
       (cut?.kind !== "fold" || entry.createdAt >= cut.before));
   const rememberedOmitted = (entry: RowSkeletonEntry): boolean =>
-    omittedRowMemory.isOmitted({ entry, transcript, exchangePeers });
+    omittedRowMemory.isOmitted({
+      entry,
+      transcript,
+      exchangePeers,
+      workerChanges,
+    });
   const isSilentLiveRow = (rowId: string): boolean => {
     if (silentLiveRowIds.has(rowId)) return true;
     // The index can name the slices of a turn whose live copy is still whole.
@@ -3388,6 +3397,8 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   const courierSkin = useCourierSkin();
   const judgingApprovalIds = useCourierJudgingApprovals();
   const exchangePeers = useCourierExchangePeers();
+  // The tile laid them into `messages`: asked here for the rows not loaded.
+  const workerChanges = use(WorkerSkillChangesContext);
   // An old chat's cut: its old part is drawn classic, whole until the person
   // writes again and folded after. The fold is closed whenever the chat opens.
   const oldHistory = useCourierOldHistory();
@@ -3535,6 +3546,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       messages,
       keptBeforeJoin: viewMessages,
       exchangePeers,
+      workerChanges,
       cut: oldHistoryCutNow,
     });
   }, [
@@ -3545,6 +3557,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     projectBotRows,
     transcriptWindow,
     viewMessages,
+    workerChanges,
   ]);
   const dependentOmittedRowIds = useMemo((): ReadonlySet<string> => {
     if (!projectBotRows || renderedMessages.length === viewMessages.length) {
@@ -3576,6 +3589,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
             fetchStart,
             saved: savedForView,
             exchangePeers,
+            workerChanges,
             omittedRowMemory,
           })
         : null,
@@ -3590,6 +3604,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       savedForView,
       tailStart,
       transcriptWindow,
+      workerChanges,
     ],
   );
   const followOmittedOrdinals = useMemo(
@@ -4834,9 +4849,9 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   const wasSurfaceVisibleRef = useRef(visible);
   // The scroll node's raw geometry at the moment it was concealed, or `null`
   // when the hide had already collapsed it (a `display:none` top-level tab;
-  // `readIntactConcealedGeometry` says how that is read). A retained in-pane chat
-  // is concealed with `visibility:hidden` (`use-mounted-pane-tabs.ts`) and its
-  // hosted record keeps its rect (`stable-tile-surface-host.tsx`), so the list
+  // `readIntactConcealedGeometry` says how that is read). A retained in-pane
+  // chat's hosted record keeps its rect while it is hidden and is laid out
+  // after every change (`stable-tile-surface-host.tsx`), so the list
   // never stops measuring and `scrollTop` survives. Replaying the saved anchor
   // over that intact list is not a no-op: LegendList's `scrollToOffset` /
   // `scrollToEnd` re-resolve unmeasured rows from an average-size snapshot

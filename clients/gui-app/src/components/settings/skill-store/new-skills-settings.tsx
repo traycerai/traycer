@@ -123,6 +123,12 @@ export function NewSkillsSettings(props: {
       {offered.length === 0 ? null : (
         <SettingsRow
           row={SKILLS.definitions.fromFollowed}
+          // One raised from here arrives from there too, and does not go by this.
+          status={
+            writable
+              ? "A new skill raised from here as a pull request starts with agents proposing."
+              : undefined
+          }
           controlSpansLine
           control={
             <FromFollowedSelect

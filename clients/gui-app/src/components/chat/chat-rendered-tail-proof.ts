@@ -1,4 +1,5 @@
 import type { LegendListState } from "@legendapp/list/react";
+import { inHiddenChatRecord } from "@/components/epic-canvas/surface-host/hosted-tile-dom";
 
 type RenderedTailState = Pick<
   LegendListState,
@@ -157,7 +158,8 @@ export function renderedTailIsCurrent<
   proof: RenderedTailProof<T>,
 ): boolean {
   const node = list.getScrollableNode();
-  if (!node || !node.isConnected) return false;
+  // The rows of a hidden chat that rests compute as visible.
+  if (!node || !node.isConnected || inHiddenChatRecord(node)) return false;
   const state = list.getState();
   const start = state.indexByKey(anchorKey);
   if (start === undefined || start < 0 || rows.length !== state.data.length)
