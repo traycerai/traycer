@@ -45,6 +45,7 @@ export function ConnectorBotsButton(props: {
       <AddToBotButton
         title={title}
         environmentId={usedBy.environmentId}
+        catalogueId={catalogueId}
         triggersOn={newTriggerOpening(catalogueId, usedBy.installKey)}
         variant="default"
         size="default"
@@ -126,6 +127,7 @@ export function ConnectorBotList(props: {
             <AddToBotButton
               title={title}
               environmentId={usedBy.environmentId}
+              catalogueId={catalogueId}
               triggersOn={newTriggerOpening(catalogueId, usedBy.installKey)}
               variant="outline"
               size="sm"

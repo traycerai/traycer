@@ -1,10 +1,11 @@
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import type { UseQueryResult } from "@tanstack/react-query";
 import type { ConnectorEditableBot } from "@traycer/protocol/environment/connector-bot-settings";
 import type { TriggersOpening } from "@/components/task-bots/bot-settings-dialog-store";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import { useEditableBots } from "@/hooks/bot-connectors/use-editable-bots-query";
+import { subscribeBotChoice } from "@/stores/settings/connectors-page-store";
 import { AddToBotPicker, type PickableBots } from "./add-to-bot-picker";
 import { useUsageBotLinks } from "./use-usage-bot-links";
 
@@ -13,16 +14,22 @@ export function AddToBotButton(props: {
   /** The picker's, from `addToBotTitle`. */
   readonly title: string;
   readonly environmentId: string;
+  readonly catalogueId: string | null;
   /** The new-trigger form to open on, or null for the Triggers tab. */
   readonly triggersOn: TriggersOpening | null;
   readonly variant: "default" | "outline";
   readonly size: "default" | "sm";
 }): ReactNode {
+  const { environmentId, catalogueId } = props;
   const { editing, opened, edit } = useUsageBotLinks();
   const [open, setOpen] = useState(false);
   /** This button, once a pick from it opened a bot. */
   const [pickedFrom, setPickedFrom] = useState<HTMLElement | null>(null);
-  const bots = pickable(useEditableBots(props.environmentId, open));
+  const bots = pickable(useEditableBots(environmentId, open));
+  useEffect(
+    () => subscribeBotChoice(environmentId, catalogueId, () => setOpen(true)),
+    [environmentId, catalogueId],
+  );
   return (
     <AddToBotPicker
       title={props.title}
