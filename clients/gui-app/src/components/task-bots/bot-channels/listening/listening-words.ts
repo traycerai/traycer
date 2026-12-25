@@ -21,6 +21,8 @@ export interface ListeningWords {
    * thread is known by the words that began it.
    */
   readonly threadOf: string | null;
+  /** The thread of the bot's that gets what a thread there brings. */
+  readonly receiverThread: string;
 }
 
 const COMMON: Omit<ListeningWords, "title"> = {
@@ -36,6 +38,7 @@ const COMMON: Omit<ListeningWords, "title"> = {
   directMessage: "a direct message",
   givenTo: "→",
   threadOf: null,
+  receiverThread: "A Traycer thread",
 };
 
 const TELEGRAM: ListeningWords = {
@@ -52,6 +55,7 @@ const TELEGRAM: ListeningWords = {
   directMessage: "a message in a private chat",
   givenTo: "›",
   threadOf: "›",
+  receiverThread: "Its own thread",
 };
 
 export function listeningWords(provider: string): ListeningWords {

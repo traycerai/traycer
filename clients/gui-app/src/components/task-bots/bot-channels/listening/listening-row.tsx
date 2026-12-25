@@ -26,8 +26,6 @@ import {
 import { displayTitle } from "@/lib/display-title";
 import { cn } from "@/lib/utils";
 
-const TRAYCER_THREAD = "A Traycer thread";
-
 /**
  * What `row` shows after its receiver: what came in, or where a thread is when
  * its title doesn't say.
@@ -72,7 +70,12 @@ function Receiver(props: {
   return (
     <div className="mt-0.5 flex min-w-0 items-center text-ui-xs text-muted-foreground">
       {role === null ? (
-        <SharedReceiver bot={bot} chatId={chatId} thread={thread} />
+        <SharedReceiver
+          bot={bot}
+          provider={provider}
+          chatId={chatId}
+          thread={thread}
+        />
       ) : (
         <>
           <TaskChatMark
@@ -86,7 +89,7 @@ function Receiver(props: {
             onOpen={() => openTaskChat(bot.taskId, chatId, null)}
           >
             {role === "thread"
-              ? TRAYCER_THREAD
+              ? listeningWords(provider).receiverThread
               : displayTitle(title, role === "bot" ? "bot" : "agent")}
           </ReceiverLink>
         </>
@@ -111,10 +114,11 @@ function Receiver(props: {
  */
 function SharedReceiver(props: {
   readonly bot: ConnectorBotKey;
+  readonly provider: PlacesProvider;
   readonly chatId: string;
   readonly thread: boolean;
 }): ReactNode {
-  const { bot, chatId, thread } = props;
+  const { bot, provider, chatId, thread } = props;
   const open = useOpenCloudTaskChat(bot.taskId, null);
   const chat = useTaskCloudChats(bot.taskId)?.find(
     ({ identity }) =>
@@ -135,7 +139,7 @@ function SharedReceiver(props: {
         thread={thread}
         onOpen={() => open(chat, name, kind === "bot" ? "bots" : "side")}
       >
-        {kind === "thread" ? TRAYCER_THREAD : name}
+        {kind === "thread" ? listeningWords(provider).receiverThread : name}
       </ReceiverLink>
     </>
   );

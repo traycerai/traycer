@@ -487,6 +487,43 @@ describe("listening in Telegram", () => {
     ).toBe(`Release fixer · ${words}`);
   });
 
+  it("calls the bot's thread that a topic has the topic's own", async () => {
+    onTestFinished(coolAllEpics);
+    const task = warmTask(BOT.taskId, [
+      chatProjection(BOT.botChatId, { title: "Triage Bot", chatKind: "bot" }),
+      chatProjection("thread-1", {
+        title: "Changelog",
+        chatKind: "thread",
+        threadOf: BOT.botChatId,
+      }),
+    ]);
+    const server = createServer({
+      telegram: CONNECTED,
+      places: placesPage({
+        threads: [
+          {
+            ...DEPLOY,
+            name: "Exports",
+            inPlace: "Support",
+            receiverChatId: "thread-1",
+          },
+        ],
+      }),
+    });
+    const user = userEvent.setup();
+    mountInTask(server, EDITABLE, task);
+
+    await user.click(
+      await screen.findByRole("button", { name: "Telegram settings" }),
+    );
+    const panel = await screen.findByRole("dialog", { name: PANEL });
+
+    const list = await within(panel).findByRole("list", { name: HEARS });
+    expect(within(list).getAllByRole("listitem")[0]?.textContent).toBe(
+      "Support › ExportsIts own threadEvery reply",
+    );
+  });
+
   it("puts the bot's handle under the title on a phone alone", async () => {
     const desktop = mountConnected(CONNECTED, {});
     expect(
