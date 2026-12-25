@@ -19,7 +19,7 @@ import {
 import { EpicWriteCommandsDialog } from "@/components/epic-canvas/panels/epic-write-commands-dialog";
 import { EpicWriteCommandsLabelledButton } from "@/components/epic-canvas/panels/epic-write-commands-entry-point";
 import { StatusRowChromeBoundary } from "@/components/epic-canvas/panels/status-row-chrome-boundary";
-import { useEpicSnapshotLoaded } from "@/lib/epic-selectors";
+import { useEpicShown, useEpicSnapshotLoaded } from "@/lib/epic-selectors";
 import { cn } from "@/lib/utils";
 import type { EpicSessionTabSnapshot } from "@/lib/registries/epic-session-controller";
 import { useTabSessionSnapshot } from "@/hooks/epic/use-tab-session-snapshot";
@@ -64,6 +64,7 @@ function TaskCardStatusRows(props: {
 }): ReactNode {
   const { epicId, tabId } = props;
   const snapshotLoaded = useEpicSnapshotLoaded();
+  const shown = useEpicShown();
   const durability = useEpicDurabilityPlane();
   const openDialog = useTaskCardDialogStore((state) => state.open);
   return (
@@ -87,7 +88,7 @@ function TaskCardStatusRows(props: {
             openDialog({ epicId, tabId, dialog: "pending-changes" });
           }}
         />
-        {snapshotLoaded ? (
+        {shown ? (
           <>
             <EpicDurabilityRemedies />
             <TaskDashboardAction

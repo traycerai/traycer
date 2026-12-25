@@ -115,7 +115,7 @@ import { subscribeRecordWriteRouting } from "@/lib/host/owner-gone-write-routing
 import { isEditableRole } from "@/lib/epic-permissions";
 import {
   useEpicPermissionRole,
-  useEpicSnapshotLoaded,
+  useEpicShown,
 } from "@/lib/epic-selectors";
 import { epicMutationKeys } from "@/lib/query-keys";
 import { useSampledNow } from "@/lib/relative-time";
@@ -404,7 +404,7 @@ function TaskBotsList(
   const open = useOpenCloudTaskChat(epicId, use(MobileTileOpenTargetContext));
   const viewerId = useThreadReadStore((state) => state.viewerId);
   const threadFilter = useTaskThreadFilter(tabId);
-  const loaded = useEpicSnapshotLoaded();
+  const taskShown = useEpicShown();
   const canEdit = isEditableRole(useEpicPermissionRole());
   const sessionHostId = useEpicSessionHostId();
   // While one of the list's bots is dragged, the list stays as the drag found
@@ -469,7 +469,7 @@ function TaskBotsList(
     () => supportByHost(restoreSupport),
     [restoreSupport],
   );
-  const empty = props.bots.length === 0 && !loaded;
+  const empty = props.bots.length === 0 && !taskShown;
   // A teammate's threads are listed under All threads only: the person
   // started none of them. The person's own under a teammate's bot, which only
   // a team's computer has, are listed either way. Each of their bots is its
