@@ -81,6 +81,7 @@ import {
   forgetNotifiedRemovedArtifacts,
   supportsRemovedArtifactAttribution,
   sweepRemovedCanvasTabs,
+  takeRestoredOwnDeletions,
 } from "@/components/epic-canvas/hooks/removed-artifact-tab-notice";
 import {
   replaceMovedChatTabsInEpic,
@@ -1346,6 +1347,14 @@ export function useEpicRouteSynchronization(
     const hasLiveRecord = (id: string) => liveIds.has(id);
     if (projectionDecides && projectionHasArtifacts) {
       forgetNotifiedRemovedArtifacts(epicId, liveIds);
+      const { selfDeletedArtifactIds, unmarkArtifactSelfDeleted } =
+        useEpicCanvasStore.getState();
+      takeRestoredOwnDeletions(
+        epicId,
+        selfDeletedArtifactIds,
+        liveIds,
+        deletedArtifacts.byId,
+      ).forEach(unmarkArtifactSelfDeleted);
     }
     // Only rows that prove a same-host tile's chat, the predicate
     // `usePublishedChatFallbackRef` gates on too: `chatId` is host-minted and
