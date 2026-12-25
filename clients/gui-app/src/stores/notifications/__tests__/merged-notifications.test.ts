@@ -3,7 +3,7 @@ import type {
   HostNotificationEntry,
   HostNotificationsCloudFeedRow,
   HostNotificationsCloudFeedRowV111,
-  HostNotificationsCloudFeedRowV114,
+  HostNotificationsCloudFeedRowV115,
 } from "@traycer/protocol/host/notifications/contracts";
 import {
   appLocalFeedId,
@@ -361,6 +361,37 @@ describe("merged notifications feed", () => {
       messageId: undefined,
       eventId: undefined,
       scrollToEnd: true,
+    });
+  });
+
+  it("opens the bot's own chat from a bot.service row", () => {
+    const entry: HostNotificationFeedEntry = {
+      id: "notification-bot-service",
+      updatedAt: 10,
+      readAt: null,
+      kind: "bot.service",
+      sourceRef: null,
+      severity: "needs_action",
+      outcome: null,
+      resolvedAt: null,
+      epicId: "epic-1",
+      chatId: "chat-1",
+      payload: {
+        kind: "bot_service",
+        epicId: "epic-1",
+        chatId: "chat-1",
+        chatTitle: "Triage bot",
+        taskTitle: "Checkout",
+        service: "slack",
+        cause: "credits",
+        account: null,
+      },
+    };
+
+    expect(rowFromHostEntry(entry).payload).toEqual({
+      kind: "chat",
+      epicId: "epic-1",
+      chatId: "chat-1",
     });
   });
 
@@ -1386,7 +1417,7 @@ describe("merged notifications feed", () => {
   describe("a team's waiting review count cloud rows", () => {
     const pendingRow = (
       payload: Record<string, unknown>,
-    ): HostNotificationsCloudFeedRowV114 => ({
+    ): HostNotificationsCloudFeedRowV115 => ({
       entryId: "review-pending-1",
       originHostId: "00000000-0000-0000-0000-000000000000",
       coalesceKey: "a2a-review-queue:env-1",
@@ -1533,7 +1564,7 @@ describe("merged notifications feed", () => {
     });
 
     it("strips markdown from personReply preview on cloud rows", () => {
-      const feedRow: HostNotificationsCloudFeedRowV114 = {
+      const feedRow: HostNotificationsCloudFeedRowV115 = {
         entryId: "cloud-reply-md-1",
         originHostId: "00000000-0000-0000-0000-000000000000",
         coalesceKey: "agent.stopped:chat-1",

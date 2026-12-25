@@ -1,11 +1,11 @@
 import {
+  parseAppLink,
+  type AppLink,
+} from "@traycer-clients/shared/platform/app-link";
+import {
   parseConnectorReturn,
   type ConnectorReturnDelivery,
 } from "@traycer-clients/shared/platform/connector-return";
-import {
-  parseConnectorAppLink,
-  type ConnectorAppLink,
-} from "@traycer/protocol/environment/connector-app-links";
 import { app } from "electron";
 import { config, DESKTOP_PROTOCOL_SCHEME } from "../../config";
 import { log } from "../app/logger";
@@ -100,13 +100,13 @@ export function connectorReturnScheme(): string | null {
  * The protocol registration is unchanged from the redirect era; only the
  * handler is demoted. A `traycer://auth/callback` deep link fires the
  * payload-free `AuthReturnSignalHandler` (focus + poll-nudge); it parses no
- * payload and drives no exchange. Connector returns, and the places the
- * website opens, each have their own handler.
+ * payload and drives no exchange. Connector returns and links to a place in the
+ * app each have their own handler.
  */
 export function registerDeepLinkHandling(
   handler: AuthReturnSignalHandler,
   onConnectorReturn: (delivery: ConnectorReturnDelivery) => void,
-  onConnectorAppLink: (link: ConnectorAppLink) => void,
+  onAppLink: (link: AppLink) => void,
 ): void {
   if (process.defaultApp) {
     if (process.argv.length >= 2) {
@@ -124,13 +124,13 @@ export function registerDeepLinkHandling(
       handler();
       return;
     }
-    const delivery = parseConnectorReturn(uri, connectorReturnScheme());
-    if (delivery !== null) {
-      onConnectorReturn(delivery);
+    const link = parseAppLink(uri, PROTOCOL_SCHEME);
+    if (link !== null) {
+      onAppLink(link);
       return;
     }
-    const link = parseConnectorAppLink(uri, PROTOCOL_SCHEME);
-    if (link !== null) onConnectorAppLink(link);
+    const delivery = parseConnectorReturn(uri, connectorReturnScheme());
+    if (delivery !== null) onConnectorReturn(delivery);
   };
 
   app.on("open-url", (event, url) => {

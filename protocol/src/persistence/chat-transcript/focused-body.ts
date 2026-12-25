@@ -1,4 +1,5 @@
 import {
+  drawsRequestCard,
   sliceBlockIndicesHomedToCards,
   type FocusedRowClass,
 } from "@traycer/protocol/persistence/chat-transcript/bots-view";
@@ -14,6 +15,7 @@ import {
   interviewCopy,
   neutralToolCallCopy,
   noticeCopy,
+  outsideAnswerCopy,
   openApprovalCopy,
   personRecordCopy,
   steerSenderCopy,
@@ -379,6 +381,9 @@ function partCopy(
       // the turn's settled notice is on the same row.
       return anchorErrorCopy(block, model.routingSettledNoticeId !== null);
     case "text":
+      if (block.providerNotice === null && block.answersEvent !== undefined) {
+        return outsideAnswerCopy(block);
+      }
       // The settled routing card wins over the unchecked-command line.
       return (
         noticeCopy(
@@ -663,10 +668,7 @@ function turnDetails(
  */
 export function isPersonBubble(block: OpenContentBlock): boolean {
   if (block.type !== "tool_call") return false;
-  const request = block.request ?? null;
-  if (request !== null && (request.input !== null || request.secret !== null)) {
-    return false;
-  }
+  if (drawsRequestCard(block)) return false;
   return personMessageOf(block) !== null;
 }
 

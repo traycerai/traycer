@@ -417,6 +417,7 @@ export interface Server {
 
 export const TELEGRAM_SETUP_ID = "22222222-2222-4222-8222-222222222222";
 export const TELEGRAM_INSTALL_KEY = "33333333-3333-4333-8333-333333333333";
+export const TELEGRAM_CONNECTION_ID = "55555555-5555-4555-8555-555555555555";
 export const TELEGRAM_OPEN_LINK = "https://t.me/triage_bot";
 /** The link attaching a ticket's bot answers with. */
 export const TELEGRAM_ATTACH_LINK = "https://t.me/traycer_bot?start=attach";
@@ -433,6 +434,7 @@ export function telegramConnected(
   return {
     kind: "connected",
     installKey: TELEGRAM_INSTALL_KEY,
+    connectionId: TELEGRAM_CONNECTION_ID,
     username: "triage_bot",
     enabled: true,
     openLink: TELEGRAM_OPEN_LINK,

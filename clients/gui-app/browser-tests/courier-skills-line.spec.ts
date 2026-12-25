@@ -30,3 +30,26 @@ test("a press on a line that counts skills opens their menu over the message bel
     ),
   ).toBe(true);
 });
+
+test("a press on a row of workers' changes opens who on the workers and what on the rest", async ({
+  page,
+}) => {
+  await page.goto(`${fixture("courier-documents-line")}?case=worker-skills`);
+  const row = page.locator("[data-worker-skills-line]");
+  await expect(row).toBeVisible();
+  await nextFrames(page, 2);
+  const entries = page.getByRole("menuitem");
+
+  for (const [words, listed] of [
+    ["2 workers", ["Reword steps", "Tidy folders", "Tidy folders"]],
+    ["2 skills", ["notes", "drafts"]],
+  ] as const) {
+    const at = await centreOf(row.getByText(words, { exact: true }));
+    await page.mouse.click(at.x, at.y);
+    await expect(entries).toHaveCount(listed.length);
+    for (const name of new Set(listed))
+      await expect(entries.filter({ hasText: name })).not.toHaveCount(0);
+    await page.keyboard.press("Escape");
+    await expect(entries).toHaveCount(0);
+  }
+});

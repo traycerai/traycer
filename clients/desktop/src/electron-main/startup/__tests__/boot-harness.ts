@@ -1,6 +1,7 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, vi } from "vitest";
+import type { AppLink } from "@traycer-clients/shared/platform/app-link";
 import { RunnerHostInvoke } from "../../../ipc-contracts/ipc-channels";
 import type { UnsyncedEditsSnapshotEntry } from "../../../ipc-contracts/app-lifecycle-types";
 import type { DesktopStateAdmission } from "../../../ipc-contracts/desktop-state-types";
@@ -58,6 +59,8 @@ const shell = vi.hoisted(() => ({
   // null for the quit's capture of every window).
   verdicts: [] as string[],
   stopRequests: [] as unknown[],
+  launchLink: null as AppLink | null,
+  linkHandler: null as ((link: AppLink) => void) | null,
   modeWrites: [] as unknown[],
   serviceRefreshes: 0,
   soundtrackFinishes: 0,
@@ -185,7 +188,16 @@ vi.mock("../../app/jumplist-commands", () => ({
 }));
 vi.mock("../../auth/deep-link", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../auth/deep-link")>()),
-  registerDeepLinkHandling: () => undefined,
+  // Keeps the link handler the boot registers, and hands it the link that
+  // started the app, as the real registration does.
+  registerDeepLinkHandling: (
+    _onAuthReturn: unknown,
+    _onConnectorReturn: unknown,
+    onAppLink: (link: AppLink) => void,
+  ) => {
+    shell.linkHandler = onAppLink;
+    if (shell.launchLink !== null) onAppLink(shell.launchLink);
+  },
 }));
 vi.mock("../../ipc/connector-attempt-ipc", () => ({
   registerConnectorAttemptIpc: () => {
@@ -821,6 +833,8 @@ export function useBootHarness(): void {
     shell.profileCaptures.length = 0;
     shell.profileCaptureHeld = null;
     shell.pageLoad = null;
+    shell.launchLink = null;
+    shell.linkHandler = null;
   });
 
   afterEach(() => {

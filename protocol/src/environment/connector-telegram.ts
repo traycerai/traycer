@@ -53,6 +53,8 @@ const connectedSchema = lazySchema(() =>
   z.strictObject({
     kind: z.literal("connected"),
     installKey: uuid,
+    /** This connection, for Remove. Connecting a bot again gives another. */
+    connectionId: uuid,
     username: telegramUsername,
     enabled: z.boolean(),
     openLink: telegramUrl,
@@ -201,7 +203,14 @@ export const telegramSetupRequestSchema = lazySchema(() =>
 );
 export type TelegramSetupRequest = z.infer<typeof telegramSetupRequestSchema>;
 
-/** POST `remove` and `groups/enable`. */
+/** POST `remove`: the connection the person saw. A 409 means another is there
+ * now. */
+export const telegramRemoveRequestSchema = lazySchema(() =>
+  connectorBotKeySchema.extend({ connectionId: uuid }),
+);
+export type TelegramRemoveRequest = z.infer<typeof telegramRemoveRequestSchema>;
+
+/** POST `groups/enable`. */
 export const telegramInstallRequestSchema = lazySchema(() =>
   connectorBotKeySchema.extend({ installKey: uuid }),
 );

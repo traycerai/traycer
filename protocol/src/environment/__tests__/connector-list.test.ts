@@ -411,6 +411,7 @@ describe("connectorAddress", () => {
     ["acme-mcp", ["-p", "hunter2"], "acme-mcp -p ••••"],
     ["acme-mcp", ["-phunter2"], "acme-mcp -p••••"],
     ["acme-mcp", ["-p=hunter2"], "acme-mcp -p=••••"],
+    ["acme-mcp", ["-p=-hunter2"], "acme-mcp -p=••••"],
     ["acme-mcp", ["-P", "letmein"], "acme-mcp -P ••••"],
     ["acme-mcp", ["-p", "open the door"], "acme-mcp -p ••••door"],
     ["redis-cli", ["-a", "hunter2"], "redis-cli -a ••••"],

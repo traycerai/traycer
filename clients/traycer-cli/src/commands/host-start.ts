@@ -70,7 +70,9 @@ import {
 } from "../host/crash-telemetry";
 import {
   consumeHostStartAdoption,
+  readOfferedHostStartAdoptionNonce,
   type HostStartAdoptionConsumeResult,
+  type HostStartAdoptionGrant,
 } from "../host/host-start-adoption";
 import {
   admitSupervisorLifecycle,
@@ -102,6 +104,7 @@ import {
   type LifecycleObserverHandle,
   type LifecycleObserverRuntime,
 } from "../host/lifecycle-observer";
+import { releaseUnusedHeap } from "../host/release-heap";
 import {
   createLifecycleTeardown,
   type LifecycleTeardownPlatform,
@@ -447,6 +450,8 @@ const FORWARDED_SHUTDOWN_SIGNALS = [
  */
 const SERVICE_RELAUNCH_BUSY_EXIT_CODE = 76;
 const SERVICE_ADOPTION_NONCE_REQUIRED_EXIT_CODE = 80;
+/** How often a supervisor waiting for admission asks again. */
+const ADMISSION_POLL_INTERVAL_MS = 50;
 
 class ServiceAdoptionNonceRequired extends Error {}
 
@@ -634,12 +639,17 @@ export type AdmitHostStartSpawn = (
  * - every attempt under Background, and every relaunch - means consume here,
  * exactly as before the gate existed.
  *
+ * `isRelaunch` says the nonce this process started with is spent. A service
+ * relaunch asks for the one on offer now: a command that publishes a grant
+ * while this supervisor runs has nobody else to take it.
+ *
  * `onGranted` is told the proof's origin when the admission rides a grant, so
  * the supervisor's run state can say who asked for this run. Informational
  * only: it cannot refuse anything.
  */
 export interface HostStartAdoptionHandoff {
   readonly attemptId: string;
+  readonly isRelaunch: boolean;
   readonly consumed: HostStartAdoptionConsumeResult | null;
   readonly onGranted: (origin: HostStartOrigin | null) => void;
   /**
@@ -723,6 +733,12 @@ function describeHostStartAdmission(
 export interface RunHostStartDeps extends ResolveHostStartTargetDeps {
   /** Advisory work beside supervision, after the first admitted spawn. */
   readonly onHostStarted: (() => Promise<void>) | null;
+  /**
+   * Gives back the memory only a start needed (`releaseUnusedHeap`), once per
+   * start of a host. Synchronous, and must never throw. Injected so a test
+   * does not collect its whole worker's heap.
+   */
+  readonly releaseStartMemory: () => void;
   readonly admitHostStartSpawn: AdmitHostStartSpawn;
   readonly spawn: SpawnImpl;
   // Injected so tests can drive the "another host already owns this data
@@ -880,6 +896,7 @@ export interface RunHostStartDeps extends ResolveHostStartTargetDeps {
 
 const defaultRunDeps: RunHostStartDeps = {
   onHostStarted: null,
+  releaseStartMemory: releaseUnusedHeap,
   ...defaultDeps,
   admitHostStartSpawn: async (options, run, onAdmittedBeside, handoff) => {
     // A service controller that already owns the outer attempt capability
@@ -893,12 +910,24 @@ const defaultRunDeps: RunHostStartDeps = {
       "serviceLabel" in options ? options.serviceLabel : null;
     const adoptionNonce =
       "adoptionNonce" in options ? options.adoptionNonce : null;
+    const offeredNonce = async (): Promise<string | null> =>
+      serviceLabel === null || "probe" in options
+        ? null
+        : readOfferedHostStartAdoptionNonce(options.environment, serviceLabel);
+    // The lifecycle gate asks with the nonce this process started with, so on
+    // a relaunch its refusal does not answer for the nonce on offer now.
+    const carried =
+      handoff.isRelaunch &&
+      (handoff.consumed?.kind === "nonce-required" ||
+        handoff.consumed?.kind === "refused")
+        ? null
+        : handoff.consumed;
     const adoption =
-      handoff.consumed ??
+      carried ??
       (await consumeHostStartAdoption(
         options.environment,
         serviceLabel,
-        adoptionNonce,
+        handoff.isRelaunch ? await offeredNonce() : adoptionNonce,
       ));
     if (adoption.kind !== "absent" && adoption.kind !== "grant") {
       if (adoption.kind === "nonce-required") {
@@ -919,8 +948,10 @@ const defaultRunDeps: RunHostStartDeps = {
         );
       });
     };
-    if (adoption.kind === "grant") {
-      handoff.onGranted(adoption.grant.origin);
+    const spawnUnderGrant = async (
+      grant: HostStartAdoptionGrant,
+    ): Promise<UpdateContenderOutcome<ChildProcess>> => {
+      handoff.onGranted(grant.origin);
       let child: ChildProcess | null = null;
       try {
         // The publisher already retired positively exited rows under the
@@ -932,7 +963,7 @@ const defaultRunDeps: RunHostStartDeps = {
             throw cause;
           });
         child = await run();
-        if (!(await adoption.grant.acknowledgeSpawn())) {
+        if (!(await grant.acknowledgeSpawn())) {
           child.kill("SIGTERM");
           throw new Error(
             "host-start adoption parent capability was lost before spawn acknowledgement",
@@ -949,94 +980,125 @@ const defaultRunDeps: RunHostStartDeps = {
         }
         throw error;
       } finally {
-        await adoption.grant.abandon();
+        await grant.abandon();
       }
-    }
+    };
+    if (adoption.kind === "grant") return spawnUnderGrant(adoption.grant);
     const stopped: {
       value: { readonly reason: StopIntentReason | null } | null;
     } = { value: null };
+    const offered: { nonce: string | null } = { nonce: null };
+    const waitUntilMs = performance.now() + SUPERVISOR_ADMISSION_WAIT_MS;
     let interrupted: HostUpdateAttemptRecord | null = null;
-    const outcome = await withSupervisorRelaunchContender(
-      {
-        hostHomeDir: home,
-        reason: "host-supervisor-spawn",
-        // NOT zero (Q13). A relaunched supervisor now arrives while the
-        // update that stopped the host may still be running, and an instant
-        // `busy` refusal would exit, be restarted `RestartSec` later, and be
-        // refused again - about ten spurious starts per healthy update, which
-        // is also what makes a start-limit unusable. One start, one wait, one
-        // admission. See `host/update-budget.ts`.
-        //
-        // WAITING IS ONLY SAFE BECAUSE TARGET RESOLUTION IS INSIDE THIS
-        // CALLBACK. A supervisor that sleeps through a swap must not spawn the
-        // bytes it resolved before the swap - and it does not, because
-        // `resolveHostStartTarget` is called again below, after admission is
-        // granted. The earlier resolve above the loop is the pre-admission
-        // read, and its answer is deliberately not the one that gets spawned.
-        // Hoist that inner call out for a "cheap early read" and the waiting
-        // design breaks silently, with a supervisor launching the pre-swap
-        // install. (Cold review B, Q13-H3.)
-        waitMs: SUPERVISOR_ADMISSION_WAIT_MS,
-        pollIntervalMs: 50,
-        stopWaiting: async () => {
-          stopped.value = await handoff.stopRequested();
-          return stopped.value !== null;
-        },
-        // Read UNDER the attempt lock, and only for a record whose phase could
-        // admit this relaunch. `resolveHostStartTarget` read the same record
-        // before we contended, and deliberately is not reused: an install
-        // that moved between that read and this lock is exactly the case the
-        // baseline comparison exists to catch. That reuse would be sharpest
-        // for the interrupted-active arm, whose window is exactly when a live
-        // holder is most likely to be moving. The one reader `host ensure`'s
-        // start of the installed bytes uses too, so both starts are judged
-        // alike.
-        recoverInterruptedStart: async (record) => {
-          if (
-            process.platform !== "darwin" ||
-            serviceLabel === null ||
-            !(await isPackagedRun()) ||
-            (await interruptedMacUpdateCommand(
-              options.environment,
-              serviceLabel,
-              record,
-            )) === null ||
-            !(await canStartInterruptedMacUpdate(options.environment, record))
-          )
-            return false;
-          interrupted = record;
-          return true;
-        },
-        readInstalledIdentity: () =>
-          readSupervisorRelaunchInstalledIdentity(options.environment),
-      },
-      async (capability, context) => {
-        // Announced only when a record actually stood. An admitted relaunch
-        // over a durable attempt is invisible otherwise: the host simply comes
-        // up, and the record it came up beside stays open for a recovery this
-        // supervisor is not performing and holds no capability to perform.
-        // Whoever reads the log next has to be able to tell "the host is up
-        // and an update is still outstanding" from "the host is up".
-        if (context.activeAttempt !== null) {
-          onAdmittedBeside(context.activeAttempt);
-        }
-        if ("probe" in options) return run();
-        const receipt = await retireExitedTeardownProcessesForStart(
-          capability,
-          async () => {
-            if (
-              (await verifyUpdateMutationCapability(capability, home)).kind !==
-              "live"
-            ) {
-              throw new Error("The host start lock was lost");
-            }
+    const contend = (): Promise<UpdateContenderOutcome<ChildProcess>> =>
+      withSupervisorRelaunchContender(
+        {
+          hostHomeDir: home,
+          reason: "host-supervisor-spawn",
+          // NOT zero (Q13). A relaunched supervisor now arrives while the
+          // update that stopped the host may still be running, and an instant
+          // `busy` refusal would exit, be restarted `RestartSec` later, and be
+          // refused again - about ten spurious starts per healthy update, which
+          // is also what makes a start-limit unusable. One start, one wait, one
+          // admission. See `host/update-budget.ts`.
+          //
+          // WAITING IS ONLY SAFE BECAUSE TARGET RESOLUTION IS INSIDE THIS
+          // CALLBACK. A supervisor that sleeps through a swap must not spawn the
+          // bytes it resolved before the swap - and it does not, because
+          // `resolveHostStartTarget` is called again below, after admission is
+          // granted. The earlier resolve above the loop is the pre-admission
+          // read, and its answer is deliberately not the one that gets spawned.
+          // Hoist that inner call out for a "cheap early read" and the waiting
+          // design breaks silently, with a supervisor launching the pre-swap
+          // install. (Cold review B, Q13-H3.)
+          waitMs: Math.max(0, waitUntilMs - performance.now()),
+          pollIntervalMs: ADMISSION_POLL_INTERVAL_MS,
+          // The holder may be waiting for this very supervisor: a start or a
+          // registration that published its grant after the read above holds the
+          // lock until that grant is acknowledged. A stop is asked first, so a
+          // supervisor that is leaving does not use up its successor's grant.
+          stopWaiting: async () => {
+            stopped.value = await handoff.stopRequested();
+            if (stopped.value !== null) return true;
+            offered.nonce = await offeredNonce();
+            return offered.nonce !== null;
           },
-        );
-        const child = await run();
-        if (receipt === "unreadable") resetAfterSpawn(child);
-        return child;
-      },
-    );
+          // Read UNDER the attempt lock, and only for a record whose phase could
+          // admit this relaunch. `resolveHostStartTarget` read the same record
+          // before we contended, and deliberately is not reused: an install
+          // that moved between that read and this lock is exactly the case the
+          // baseline comparison exists to catch. That reuse would be sharpest
+          // for the interrupted-active arm, whose window is exactly when a live
+          // holder is most likely to be moving. The one reader `host ensure`'s
+          // start of the installed bytes uses too, so both starts are judged
+          // alike.
+          recoverInterruptedStart: async (record) => {
+            if (
+              process.platform !== "darwin" ||
+              serviceLabel === null ||
+              !(await isPackagedRun()) ||
+              (await interruptedMacUpdateCommand(
+                options.environment,
+                serviceLabel,
+                record,
+              )) === null ||
+              !(await canStartInterruptedMacUpdate(options.environment, record))
+            )
+              return false;
+            interrupted = record;
+            return true;
+          },
+          readInstalledIdentity: () =>
+            readSupervisorRelaunchInstalledIdentity(options.environment),
+        },
+        async (capability, context) => {
+          // Announced only when a record actually stood. An admitted relaunch
+          // over a durable attempt is invisible otherwise: the host simply comes
+          // up, and the record it came up beside stays open for a recovery this
+          // supervisor is not performing and holds no capability to perform.
+          // Whoever reads the log next has to be able to tell "the host is up
+          // and an update is still outstanding" from "the host is up".
+          if (context.activeAttempt !== null) {
+            onAdmittedBeside(context.activeAttempt);
+          }
+          if ("probe" in options) return run();
+          const receipt = await retireExitedTeardownProcessesForStart(
+            capability,
+            async () => {
+              if (
+                (await verifyUpdateMutationCapability(capability, home))
+                  .kind !== "live"
+              ) {
+                throw new Error("The host start lock was lost");
+              }
+            },
+          );
+          const child = await run();
+          if (receipt === "unreadable") resetAfterSpawn(child);
+          return child;
+        },
+      );
+    let outcome = await contend();
+    while (
+      outcome.kind === "busy" &&
+      stopped.value === null &&
+      offered.nonce !== null
+    ) {
+      const late = await consumeHostStartAdoption(
+        options.environment,
+        serviceLabel,
+        offered.nonce,
+      );
+      if (late.kind === "grant") return spawnUnderGrant(late.grant);
+      // Withdrawn between the read and the claim: contend again for what is
+      // left of the wait.
+      offered.nonce = null;
+      if (performance.now() >= waitUntilMs) break;
+      await new Promise((resolve) => {
+        setTimeout(resolve, ADMISSION_POLL_INTERVAL_MS);
+      });
+      outcome = await contend();
+    }
     if (
       outcome.kind === "ran" &&
       interrupted !== null &&
@@ -2475,6 +2537,7 @@ export async function runHostStart(
     } = { value: null };
     const adoptionHandoff: HostStartAdoptionHandoff = {
       attemptId,
+      isRelaunch: !isFirstAttempt,
       consumed: pendingAdoption,
       onGranted: (origin) => {
         granted.value = { origin };
@@ -3194,6 +3257,11 @@ export async function runHostStart(
           );
         });
     }
+
+    // From here on this process only waits, so what the start needed would stay
+    // with it for as long as the host runs. After the observer's first tick,
+    // the last of the start's own work.
+    void observer?.firstTick.then(deps.releaseStartMemory);
 
     const ending = await childEnding;
     // Stamped HERE, at the child's death, not where uptime is finally compared.

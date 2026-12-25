@@ -160,6 +160,9 @@ export const RunnerHostInvoke = {
   openFullDiskAccessSettings: "runnerHost:openFullDiskAccessSettings",
   notificationOpenSystemSettings: "runnerHost:notifications:openSystemSettings",
   notificationShow: "runnerHost:notifications:show",
+  // PRELOAD-INTERNAL: whether this window's GUI hears `notificationClick`, so
+  // main can hold a chat link until a window it started or reopened does.
+  notificationClickListening: "runnerHost:notifications:clickListening",
   traySetEpics: "runnerHost:tray:setEpics",
   traySetIndicator: "runnerHost:tray:setIndicator",
   workspaceFoldersPick: "runnerHost:workspaceFolders:pick",

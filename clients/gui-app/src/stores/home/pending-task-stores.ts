@@ -64,7 +64,7 @@ function reportFollowUpNotSaved(options: ExternalToast | undefined): void {
 }
 
 /** Adds `typed` below the chat's draft, on the computer the chat runs on. */
-function addTypedToChatDraft(
+export function addTypedToChatDraft(
   chat: {
     readonly epicId: string;
     readonly chatId: string;
