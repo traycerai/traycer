@@ -302,6 +302,7 @@ describe("sandbox row operations", () => {
         "receipt-epic",
         useSurfaceHostSelectionStore.getState().selections,
         useStagedSandboxStore.getState().bySurface,
+        undefined,
       ),
     };
     useStoppedSandboxSendReceiptStore.setState({ receipts: { receipt } });

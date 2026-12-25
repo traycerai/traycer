@@ -77,6 +77,7 @@ import { useTabHostClient } from "@/hooks/host/use-tab-host-client";
 import { useHostClient } from "@/lib/host";
 import { buildChatRunSettings } from "@/lib/composer/chat-run-settings";
 import { fallbackSeedSource } from "@/lib/composer/composer-seed-source";
+import { capturedTaskPin } from "@/lib/composer/new-bot-pick";
 import { openCreatedChatWhenProjectedWithNavigation } from "@/lib/commands/actions/new-chat";
 import {
   chatForkSource,
@@ -1167,6 +1168,7 @@ function ChatForkDialogBody(props: ChatForkDialogProps) {
         },
       );
       if (!decision.effects.includes("handoff")) return;
+      const releaseTaskPin = capturedTaskPin(epicId);
       createChat.mutate(
         {
           epicId,
@@ -1207,6 +1209,9 @@ function ChatForkDialogBody(props: ChatForkDialogProps) {
                 { epicId, chatId: result.chatId },
               );
             applyWorktreeStagingWrite(lifetime, () => clearForkWorkspaces());
+            // The task's next bot starts where this one went.
+            if (thread === null && result.refusal === undefined)
+              releaseTaskPin();
             if (thread !== null) {
               openForkedThread({
                 taskId: epicId,

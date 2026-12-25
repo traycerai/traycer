@@ -58,7 +58,6 @@ import {
   runSettingsFromDraftEcho,
 } from "@/lib/drafts/draft-write-codec";
 import { dropLeftMarkedSendsForDraft } from "@/lib/sandboxes/pending-sandbox-send";
-import { returnedSandboxFor } from "@/lib/sandboxes/returned-sandbox";
 import { activateTabIntent } from "@/lib/tab-navigation";
 import {
   openEpicTabIntent,
@@ -76,7 +75,6 @@ import {
   useComposerDraftStore,
   type DraftState,
 } from "@/stores/composer/composer-draft-store";
-import { useAuthStore } from "@/stores/auth/auth-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useNewConversationModalOpenStore } from "@/stores/epics/new-conversation-modal-open-store";
 import {
@@ -240,20 +238,14 @@ export function openNewChatDraftRow(
     openEpicTabIntent({ epicId: row.epicId, focus: undefined }),
     undefined,
   );
-  // A message given back on a sandbox opens unnamed, as its give-back does:
-  // the composer then stages that sandbox again, so Send goes there. Only
-  // for the account it was returned under: another's is never restored.
-  const returned = returnedSandboxFor(
-    useNewConversationModalStore.getState().draftPatchesByEpicId[row.epicId]
-      ?.returnedSandbox ?? null,
-    useAuthStore.getState().contextMetadata?.userId ?? null,
-  );
   useNewConversationModalOpenStore.getState().open({
     epicId: row.epicId,
     tabId,
     placement: null,
     parentId: null,
-    hostId: returned === null ? row.ownerHostId : null,
+    // `ownerHostId` keeps the draft's copy, which says nothing about where its
+    // bot goes: the draft's own host answers that, or the task's default.
+    hostId: null,
   });
   return true;
 }
@@ -901,11 +893,14 @@ function restoreNewChatDraft(
   const store = useNewConversationModalStore.getState();
   store.setContent(epicId, content);
   if (patch.settings !== null) store.setSettings(epicId, patch.settings);
-  if (patch.workspace !== null) {
-    store.addResolvedFolders(epicId, patch.workspace, []);
+  const workspace = patch.workspace ?? patch.keptWorkspace ?? null;
+  if (workspace !== null) {
+    store.addResolvedFolders(epicId, workspace, []);
+    if (patch.workspace === null) store.keepWorkspaceAside(epicId);
   }
   if (patch.selection !== null) store.setSelection(epicId, patch.selection);
   store.setReturnedSandbox(epicId, patch.returnedSandbox ?? null);
+  store.setPlacedHost(epicId, patch.placedHost ?? null);
   recordNewChatAuthoredEdit(epicId);
   if (ownerHostId === null) return;
   const place = draftPlace(ownerHostId, client);

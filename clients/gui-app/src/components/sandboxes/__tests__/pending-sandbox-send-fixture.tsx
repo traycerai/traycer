@@ -146,6 +146,7 @@ import { useStoppedSandboxSendReceiptStore } from "@/stores/sandboxes/stopped-sa
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import {
   composerSurfaceKey,
+  newBotSurfaceKey,
   newConversationSurfaceKey,
   useSurfaceHostSelectionStore,
 } from "@/stores/host/surface-host-selection-store";
@@ -1044,6 +1045,8 @@ const hostBinding = vi.hoisted(() => {
     directory: {
       refresh: () => Promise.resolve(),
       findById: (hostId: string) => mocks.findById(hostId),
+      getLocalHostId: () => null,
+      onChange: () => ({ dispose: () => undefined }),
     },
     get hostClient() {
       return mocks.hostClient;
@@ -2217,7 +2220,7 @@ beforeEach(() => {
   useSurfaceHostSelectionStore.getState().resetForTests();
   useSurfaceHostSelectionStore.setState({
     selections: {
-      [newConversationSurfaceKey("epic-1")]: TASK_PIN_HOST,
+      [newBotSurfaceKey("epic-1")]: TASK_PIN_HOST,
       [composerSurfaceKey(browserTabId())]: START_PAGE_PIN_HOST,
     },
   });

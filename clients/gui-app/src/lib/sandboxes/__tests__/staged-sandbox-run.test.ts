@@ -105,6 +105,7 @@ import {
 } from "@/stores/composer/staged-sandbox-store";
 import { sandboxListQueryOptions } from "@/hooks/sandboxes/use-sandbox-list-query";
 import {
+  sandboxHostEntryFixture,
   sandboxOperationFixture,
   sandboxSummaryFixture,
 } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
@@ -124,6 +125,12 @@ import {
   usePendingSandboxSendStore,
 } from "@/stores/sandboxes/pending-sandbox-send-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import {
+  installHostConnectionRegistrySource,
+  resetHostConnectionRegistryForTest,
+} from "@traycer-clients/shared/host-client/host-connection-registry";
+import { markSentToSandbox } from "@/stores/host/in-use-sandboxes";
+import { useNewConversationModalStore } from "@/stores/epics/new-conversation-modal-store";
 import {
   created,
   DIALABLE,
@@ -4736,6 +4743,68 @@ describe("a setup draft's own stage once its draft is gone", () => {
     expect(failures).toEqual([{ kind: "settings", ownerLive: false }]);
     expect(auth.verbs).toEqual([{ sandboxId: SANDBOX_ID, verb: "stop" }]);
   });
+
+  it.each([
+    [
+      "a bot another composer sent to it",
+      (): void => {
+        markSentToSandbox(NEW_HOST_ID);
+      },
+    ],
+    [
+      "a draft of a task held on it",
+      (): void => {
+        const drafts = useNewConversationModalStore.getState();
+        drafts.setContent("task-in-use", {
+          type: "doc",
+          content: [
+            { type: "paragraph", content: [{ type: "text", text: "hi" }] },
+          ],
+        });
+        drafts.setPlacedHost("task-in-use", {
+          hostId: NEW_HOST_ID,
+          chosenBy: "hold",
+        });
+      },
+    ],
+  ])(
+    "keeps the sandbox a create made when %s while it was being made, though the draft's tab closed",
+    async (_label, putInUse) => {
+      onTestFinished(() => {
+        resetHostConnectionRegistryForTest();
+        useNewConversationModalStore.getState().resetForTests();
+      });
+      installHostConnectionRegistrySource({
+        directory: {
+          findById: (hostId) =>
+            hostId === NEW_HOST_ID
+              ? sandboxHostEntryFixture(NEW_HOST_ID, "awake", false)
+              : null,
+          onDirectoryChanged: () => ({ dispose: () => undefined }),
+        },
+        leases: null,
+      });
+      const unmount = openSetupDraft(PERSONAL_NEW);
+      const { auth, deps } = harness(
+        {
+          createSandbox: () => {
+            closeDraftTab(unmount);
+            putInUse();
+            return created;
+          },
+          lists: [SETTINGS_FAILED],
+        },
+        true,
+      );
+      const removed = stageRemoved();
+
+      await runOwnStage(deps);
+      await removed;
+      await releaseStopsSettled(deps);
+
+      expect(auth.verbs).toEqual([]);
+    },
+  );
 
   it("stops the sandbox, removes the stage and refreshes what the line's Stop refreshes when the run stopped short while the draft was open and its tab closes after", async () => {
     const unmount = openSetupDraft(PERSONAL_NEW);

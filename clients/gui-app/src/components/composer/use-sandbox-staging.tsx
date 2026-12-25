@@ -9,6 +9,8 @@ import { hostQueryEntryKey } from "@/hooks/host/use-host-query";
 import { readEffectiveHostIdSnapshot } from "@/stores/host/selection-authority-store";
 import { readAppServingDecision } from "@/lib/host/app-serving-decision";
 import { letGoOfPickedSandbox } from "@/lib/composer/composer-host-snapshot";
+import { releaseNewBotHost } from "@/lib/composer/new-bot-pick";
+import { newBotTaskOfStage } from "@/stores/host/surface-host-selection-store";
 import { cloudChatListCacheKeyIdentity } from "@/lib/chats/cloud-chat-list-cache";
 import {
   authorizesCloudCapability,
@@ -439,6 +441,7 @@ export function useSandboxStaging(input: {
     (target: NewStagedSandboxTarget): void => {
       const namedTarget = { ...target, name: stagedSandboxName(target.name) };
       supersedeReturnedSandbox(surfaceKey);
+      releaseStagedTaskHost(surfaceKey);
       void useStagedSandboxStore.getState().pick(surfaceKey, namedTarget, null);
     },
     [surfaceKey],
@@ -463,6 +466,7 @@ export function useSandboxStaging(input: {
           stageConfigurationKey(facts.configuration)
       ) {
         confirmSandboxPick(current.target);
+        releaseStagedTaskHost(surfaceKey);
         return true;
       }
       const provider = stageProviderForShape(catalogue, facts.shape);
@@ -761,6 +765,12 @@ export function useSandboxStaging(input: {
     },
     chooseAnotherHostLabel,
   };
+}
+
+/** A new sandbox takes the place of any host chosen for the task's next bot. */
+function releaseStagedTaskHost(surfaceKey: string): void {
+  const epicId = newBotTaskOfStage(surfaceKey);
+  if (epicId !== null) releaseNewBotHost(epicId);
 }
 
 /** A resting row needs an identifiable payer before staging or transferring. */

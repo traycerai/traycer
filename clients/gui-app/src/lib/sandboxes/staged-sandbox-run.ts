@@ -81,11 +81,13 @@ import type { EnvironmentStatusResponseV11 } from "@traycer/protocol/host/enviro
 import {
   landingDraftIdOfOwnSurfaceKey,
   isTaskTerminalSurface,
+  newBotTaskOfStage,
   stagedSandboxPinSurfaceKey,
   isWindowComposerSurfaceKey,
   surfaceHostKey,
   useSurfaceHostSelectionStore,
 } from "@/stores/host/surface-host-selection-store";
+import { useNewConversationModalStore } from "@/stores/epics/new-conversation-modal-store";
 import { useLandingPanelStore } from "@/stores/home/landing-panel-store";
 import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 import {
@@ -1866,7 +1868,11 @@ function handOff(
   );
   markStagedSandboxInUse(surfaceKey, hostId);
   retireTerminalRequest(surfaceKey, readStagedSandbox(surfaceKey));
+  const epicId = newBotTaskOfStage(surfaceKey);
   applyAccountWrite(lifetime, () => {
+    // The draft reads the pin only while it has no host of its own.
+    if (epicId !== null)
+      useNewConversationModalStore.getState().setPlacedHost(epicId, null);
     useSurfaceHostSelectionStore.getState().setSelection(pinKey, hostId);
   });
   const stage = readStagedSandbox(surfaceKey);

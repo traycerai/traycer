@@ -169,15 +169,23 @@ export function usePoolSandboxDefault(input: {
   readonly pinnedHostId: string | null;
   readonly unavailable: boolean;
   readonly hasDraft: boolean;
+  /**
+   * A task's composer: `unavailable` is then the whole answer of
+   * `newBotHost`, and this machine takes a typed suggestion's place only if
+   * it may take the task's bots. `null` on the Start page.
+   */
+  readonly task: { readonly thisComputerAllowed: boolean } | null;
 }): boolean {
-  const { hasDraft } = input;
+  const { hasDraft, task } = input;
   const surfaceKey = input.active ? input.surfaceKey : null;
   const claimDraftId = hasDraft ? input.landingDraftId : null;
+  const noReadyComputer = useNoReadyComputer(input.hosts);
   const unavailable =
-    useNoReadyComputer(input.hosts) &&
+    (task !== null || noReadyComputer) &&
     input.unavailable &&
     input.pinnedHostId === null;
-  const thisComputerServes = useThisComputerServes(input.hosts);
+  const thisComputerServes =
+    useThisComputerServes(input.hosts) && task?.thisComputerAllowed !== false;
   const enabled = surfaceKey !== null && unavailable;
   const catalogue = useSandboxCatalogue(enabled).data;
   const defaults = useSandboxDefaultsLookup(enabled);

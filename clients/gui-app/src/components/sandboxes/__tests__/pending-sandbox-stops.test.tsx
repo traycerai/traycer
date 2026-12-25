@@ -93,6 +93,7 @@ import {
 } from "@/stores/sandboxes/stopped-sandbox-send-receipt-store";
 
 import {
+  newBotSurfaceKey,
   newConversationSurfaceKey,
   useSurfaceHostSelectionStore,
 } from "@/stores/host/surface-host-selection-store";
@@ -528,7 +529,7 @@ describe("choosing Stop on an unclaimed send", () => {
     expect(readStagedSandbox(newConversationSurfaceKey("epic-1"))).toBeNull();
     expect(
       useSurfaceHostSelectionStore.getState().selections[
-        newConversationSurfaceKey("epic-1")
+        newBotSurfaceKey("epic-1")
       ],
     ).toBe(TASK_PIN_HOST);
     expect(document.body.textContent).toContain(BACK_IN_COMPOSER_RECEIPT);
@@ -797,10 +798,9 @@ describe("choosing Stop on an unclaimed send", () => {
   });
 
   it("clears a task receipt when an ordinary successful send consumes its composer draft", async () => {
-    const taskSurface = newConversationSurfaceKey("epic-1");
     useSurfaceHostSelectionStore
       .getState()
-      .setSelection(taskSurface, "pinned-host");
+      .setSelection(newBotSurfaceKey("epic-1"), "pinned-host");
 
     await chooseStopAndConfirmRest();
     expect(document.body.textContent).toContain(BACK_IN_COMPOSER_RECEIPT);
@@ -811,7 +811,9 @@ describe("choosing Stop on an unclaimed send", () => {
         ?.returnedSandbox,
     ).toMatchObject({ target: { kind: "existing", hostId: SANDBOX_HOST } });
     expect(
-      useSurfaceHostSelectionStore.getState().selections[taskSurface],
+      useSurfaceHostSelectionStore.getState().selections[
+        newBotSurfaceKey("epic-1")
+      ],
     ).toBe("pinned-host");
 
     act(() => {
@@ -823,7 +825,9 @@ describe("choosing Stop on an unclaimed send", () => {
     });
     expect(usePendingSandboxSendStore.getState().sends).toEqual({});
     expect(
-      useSurfaceHostSelectionStore.getState().selections[taskSurface],
+      useSurfaceHostSelectionStore.getState().selections[
+        newBotSurfaceKey("epic-1")
+      ],
     ).toBe("pinned-host");
   });
 

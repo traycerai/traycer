@@ -427,6 +427,9 @@ vi.mock("@/hooks/host/use-composer-placement", () => {
       submitTarget: target,
       hostLabelFor: () => "Local",
       followsEffective: true,
+      nothingCanTake: false,
+      ownerPending: false,
+      thisComputerAllowed: true,
     }),
   };
 });

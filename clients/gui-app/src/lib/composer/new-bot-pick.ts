@@ -1,0 +1,90 @@
+import { draftAwaitsSandbox } from "@/components/host/sandbox-starts";
+import { getHostBindingSnapshot } from "@/lib/host/runtime";
+import { signedInUserId } from "@/lib/sandboxes/sandbox-account-fence";
+import {
+  isNewConversationDraftOccupied,
+  useNewConversationModalStore,
+} from "@/stores/epics/new-conversation-modal-store";
+import {
+  announceSurfaceHostPick,
+  newBotSurfaceKey,
+  useSurfaceHostSelectionStore,
+} from "@/stores/host/surface-host-selection-store";
+
+function draftOf(epicId: string) {
+  return useNewConversationModalStore.getState().draftPatchesByEpicId[epicId];
+}
+
+function draftOccupied(epicId: string): boolean {
+  return isNewConversationDraftOccupied(draftOf(epicId), signedInUserId());
+}
+
+/**
+ * The person's pick of the host for the task's New bot dialog, `null` to let
+ * it follow again: kept by a draft with something in it, and by the task
+ * until there is one.
+ */
+export function pickNewBotHost(epicId: string, hostId: string | null): void {
+  const pinKey = newBotSurfaceKey(epicId);
+  const pins = useSurfaceHostSelectionStore.getState();
+  const drafts = useNewConversationModalStore.getState();
+  if (hostId === null || !draftOccupied(epicId)) {
+    drafts.setPlacedHost(epicId, null);
+    pins.setSelection(pinKey, hostId);
+    return;
+  }
+  drafts.setPlacedHost(epicId, { hostId, chosenBy: "person" });
+  pins.setSelection(pinKey, null);
+  // The task may have had no pin to clear.
+  announceSurfaceHostPick(pinKey);
+}
+
+/** The person asked for a new sandbox here: no host chosen before it stays. */
+export function releaseNewBotHost(epicId: string): void {
+  pickNewBotHost(epicId, null);
+}
+
+/** A held host gives way to a sandbox started from a chat; a pick does not. */
+export function releaseHeldNewBotHost(epicId: string): void {
+  if (draftOf(epicId)?.placedHost?.chosenBy !== "hold") return;
+  useNewConversationModalStore.getState().setPlacedHost(epicId, null);
+}
+
+/**
+ * What was picked for an empty New bot dialog ends as it closes, unless a
+ * sandbox is being started for it: a change here would cancel that.
+ */
+export function dropEmptyNewBotPick(epicId: string): void {
+  const auth = getHostBindingSnapshot()?.auth ?? null;
+  if (draftOccupied(epicId) || draftAwaitsSandbox(auth, epicId, null)) return;
+  releaseNewBotHost(epicId);
+}
+
+/**
+ * A waiting message made its bot on `hostId`: a pin on that sandbox was that
+ * message's. A pin on any other host is for a later bot.
+ */
+export function dropDeliveredNewBotPin(epicId: string, hostId: string): void {
+  const pinKey = newBotSurfaceKey(epicId);
+  const pins = useSurfaceHostSelectionStore.getState();
+  if (pins.selections[pinKey] === hostId) pins.setSelection(pinKey, null);
+}
+
+/**
+ * Read at a create, called once the host accepted the bot: the pin the task
+ * had by then has done its work, and one set since belongs to the next bot.
+ */
+export function capturedTaskPin(epicId: string): () => void {
+  const pinKey = newBotSurfaceKey(epicId);
+  const used = useSurfaceHostSelectionStore.getState().selections[pinKey];
+  return () => {
+    if (used !== undefined) dropDeliveredNewBotPin(epicId, used);
+  };
+}
+
+/** {@link capturedTaskPin} for the dialog: a draft with its own host never used the pin. */
+export function capturedNewBotPin(epicId: string): () => void {
+  return draftOf(epicId)?.placedHost === undefined
+    ? capturedTaskPin(epicId)
+    : () => undefined;
+}

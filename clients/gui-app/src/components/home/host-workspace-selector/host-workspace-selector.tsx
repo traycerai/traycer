@@ -1,3 +1,4 @@
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import {
   accountWriteLifetimeCurrent,
   captureAccountWriteLifetime,
@@ -35,6 +36,7 @@ import {
 import {
   connectingHostOption,
   findHostOption,
+  noComputerOption,
   unavailableHostOption,
   type HostScopeOption,
 } from "@/components/settings/host-scope/host-scope-model";
@@ -849,6 +851,13 @@ function activeHostRows(args: {
     }
     return { shownHostId: null, selected: null, listed: null, hosts };
   }
+  if (activeHostId === POOL_HOST_ID)
+    return {
+      shownHostId: activeHostId,
+      selected: noComputerOption(),
+      listed: null,
+      hosts,
+    };
   const selected =
     activeListed ??
     (args.following

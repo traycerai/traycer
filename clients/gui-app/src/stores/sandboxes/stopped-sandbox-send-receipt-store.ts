@@ -1,5 +1,6 @@
 import { newChatDraftSlotId } from "@/lib/persist/draft-take-source";
 import { create } from "zustand";
+import type { NewBotDraftHost } from "@/lib/composer/new-bot-draft-host";
 import type { ReturnedPendingSandboxSend } from "@/lib/sandboxes/pending-sandbox-send";
 import { useNewConversationModalStore } from "@/stores/epics/new-conversation-modal-store";
 import {
@@ -7,6 +8,7 @@ import {
   useStagedSandboxStore,
 } from "@/stores/composer/staged-sandbox-store";
 import {
+  newBotSurfaceKey,
   newConversationSurfaceKey,
   surfaceHostKey,
   useSurfaceHostSelectionStore,
@@ -74,10 +76,15 @@ export function stoppedReceiptStripKey(
   return JSON.stringify([userId, epicId]);
 }
 
+/**
+ * What the person has picked for the task's next bot and on the Start pages.
+ * `placedHost` is the New bot draft's own host: a held one is no pick.
+ */
 export function stoppedReceiptPicks(
   epicId: string,
   pins: Readonly<Partial<Record<string, string>>>,
   stages: Readonly<Partial<Record<string, StagedSandbox>>>,
+  placedHost: NewBotDraftHost | undefined,
 ): Readonly<Record<string, ReceiptPick>> {
   const taskKey = newConversationSurfaceKey(epicId);
   const keys = new Set([taskKey, ...Object.keys(pins), ...Object.keys(stages)]);
@@ -87,8 +94,24 @@ export function stoppedReceiptPicks(
         (key) =>
           key === taskKey || key.startsWith(surfaceHostKey("composer", "")),
       )
-      .map((key) => [key, { pin: pins[key], target: stages[key]?.target }]),
+      .map((key) => [
+        key,
+        {
+          pin:
+            key === taskKey
+              ? taskPick(pins[newBotSurfaceKey(epicId)], placedHost)
+              : pins[key],
+          target: stages[key]?.target,
+        },
+      ]),
   );
+}
+
+function taskPick(
+  pin: string | undefined,
+  placedHost: NewBotDraftHost | undefined,
+): string | undefined {
+  return placedHost?.chosenBy === "person" ? placedHost.hostId : pin;
 }
 
 /** Called only after the existing give-back has replaced the pending copy. */
@@ -187,6 +210,8 @@ function recordReturnedSandboxSend(
       send.epicId,
       useSurfaceHostSelectionStore.getState().selections,
       useStagedSandboxStore.getState().bySurface,
+      useNewConversationModalStore.getState().draftPatchesByEpicId[send.epicId]
+        ?.placedHost,
     ),
   };
   useStoppedSandboxSendReceiptStore.setState((state) => ({
