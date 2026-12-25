@@ -211,7 +211,7 @@ vi.mock("@/hooks/host/use-host-directory-list-query", () => ({
 vi.mock("@/hooks/task-move/use-task-move-destination-setup", () => ({
   useTaskMoveDestinationSetup: () => ({
     access: { canEdit: true, transportReadOnly: false },
-    secrets: { status: "ok", names: new Set() },
+    secrets: { status: "ok", names: new Set(), computerNames: new Set() },
     secretsReachComputers: harness.secretsReachComputers,
     connectors: {
       services: { status: "ok", services: [] },

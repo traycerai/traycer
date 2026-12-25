@@ -61,7 +61,11 @@ function pre(overrides: Partial<Parameters<typeof buildPreMoveSetup>[0]>) {
     sourceFactsByChatId: facts,
     bindingImpacts: [],
     destination,
-    destinationSecrets: { status: "ok", names: new Set() },
+    destinationSecrets: {
+      status: "ok",
+      names: new Set(),
+      computerNames: new Set(),
+    },
     destinationConnectors: {
       services: { status: "ok", services: [] },
       servers: { status: "ok", servers: [] },
@@ -85,7 +89,11 @@ describe("task move setup dependencies", () => {
   it("distinguishes sandbox secrets from physical-host checks", () => {
     const sandbox = pre({
       movingBots: [botA],
-      destinationSecrets: { status: "ok", names: new Set(["STRIPE_KEY"]) },
+      destinationSecrets: {
+        status: "ok",
+        names: new Set(["STRIPE_KEY"]),
+        computerNames: new Set(["STRIPE_KEY"]),
+      },
     });
     expect(sandbox.secrets.map((row) => [row.key, row.status])).toEqual([
       ["stripe_key", "missing"],
@@ -104,7 +112,13 @@ describe("task move setup dependencies", () => {
   });
 
   it.each([
-    { read: { status: "ok" as const, names: new Set(["STRIPE_KEY"]) } },
+    {
+      read: {
+        status: "ok" as const,
+        names: new Set(["STRIPE_KEY"]),
+        computerNames: new Set(["STRIPE_KEY"]),
+      },
+    },
     { read: { status: "unavailable" as const } },
     { read: { status: "loading" as const } },
   ])(
@@ -132,7 +146,11 @@ describe("task move setup dependencies", () => {
         targetHost: { label: "MacBook", sandbox: false },
         secretsReachComputers: true,
       },
-      destinationSecrets: { status: "ok", names: new Set(["STRIPE_KEY"]) },
+      destinationSecrets: {
+        status: "ok",
+        names: new Set(["STRIPE_KEY"]),
+        computerNames: new Set(["STRIPE_KEY"]),
+      },
     });
     expect(model.secrets.map((row) => [row.key, row.status])).toEqual([
       ["stripe_key", "missing"],
@@ -143,6 +161,36 @@ describe("task move setup dependencies", () => {
     expect(model.summaryLine).toContain("1 secret missing");
     expect(model.summaryLine).not.toContain("MacBook");
   });
+
+  it.each([
+    { target: "MacBook", sandbox: false, status: "check-on-host" },
+    { target: "Acme sandbox", sandbox: true, status: "configured" },
+  ])(
+    "never calls a secret that stays on sandboxes configured on a computer ($target)",
+    ({ target, sandbox, status }) => {
+      const model = pre({
+        movingBots: [botA],
+        destination: {
+          ...destination,
+          targetHost: { label: target, sandbox },
+          secretsReachComputers: true,
+        },
+        destinationSecrets: {
+          status: "ok",
+          names: new Set(["STRIPE_KEY", "stripe_key"]),
+          computerNames: new Set(["stripe_key"]),
+        },
+      });
+      expect(
+        model.secrets.map((row) => [row.key, row.status, row.targetHostLabel]),
+      ).toEqual(
+        status === "configured" ? [] : [["STRIPE_KEY", status, target]],
+      );
+      expect(model.alreadyConfigured.map((item) => item.label)).toEqual(
+        status === "configured" ? ["STRIPE_KEY", "stripe_key"] : ["stripe_key"],
+      );
+    },
+  );
 
   it("matches canonical endpoint identity without folding path case", () => {
     const normal = canonicalizeMcpEndpointUrl(
@@ -505,20 +553,36 @@ describe("task move setup dependencies", () => {
 
   it.each([
     {
-      read: { status: "ok" as const, names: new Set(["OPENAI_KEY"]) },
-      keys: ["STRIPE_KEY"],
+      read: {
+        status: "ok" as const,
+        names: new Set(["OPENAI_KEY"]),
+        computerNames: new Set(["OPENAI_KEY"]),
+      },
+      items: [["environment-secret", "STRIPE_KEY"]],
+      note: null,
+    },
+    {
+      read: {
+        status: "ok" as const,
+        names: new Set(["OPENAI_KEY"]),
+        computerNames: new Set<string>(),
+      },
+      items: [
+        ["physical-secret", "OPENAI_KEY"],
+        ["environment-secret", "STRIPE_KEY"],
+      ],
       note: null,
     },
     {
       read: { status: "unavailable" as const },
-      keys: [],
+      items: [],
       note: "Couldn’t check Acme setup",
     },
-    { read: { status: "loading" as const }, keys: [], note: null },
-    { read: { status: "unauthorized" as const }, keys: [], note: null },
+    { read: { status: "loading" as const }, items: [], note: null },
+    { read: { status: "unauthorized" as const }, items: [], note: null },
   ])(
     "asks a computer that landed for the destination's missing secrets once they reach it ($read.status)",
-    ({ read, keys, note }) => {
+    ({ read, items, note }) => {
       const model = buildPostMoveSetup({
         snapshot: {
           movingBots: [{ chatId: "a", title: "Alpha" }],
@@ -546,12 +610,13 @@ describe("task move setup dependencies", () => {
         },
       });
       expect(
-        model.items.map((item) =>
-          item.kind === "environment-secret"
-            ? [item.key, item.targetIsSandbox]
-            : item.kind,
-        ),
-      ).toEqual(keys.map((key) => [key, false]));
+        model.items.map((item) => [
+          item.kind,
+          item.kind === "environment-secret" || item.kind === "physical-secret"
+            ? item.key
+            : null,
+        ]),
+      ).toEqual(items);
       expect(model.unavailableNote).toBe(note);
     },
   );
@@ -575,7 +640,11 @@ describe("task move setup dependencies", () => {
         targetIsSandbox: true,
         secretsReachComputers: false,
       },
-      destinationSecrets: { status: "ok", names: new Set() },
+      destinationSecrets: {
+        status: "ok",
+        names: new Set(),
+        computerNames: new Set(),
+      },
       destinationConnectors: {
         services: { status: "ok", services: [] },
         servers: { status: "ok", servers: [] },
@@ -598,7 +667,11 @@ describe("task move setup dependencies", () => {
         targetIsSandbox: true,
         secretsReachComputers: false,
       },
-      destinationSecrets: { status: "ok", names: new Set() },
+      destinationSecrets: {
+        status: "ok",
+        names: new Set(),
+        computerNames: new Set(),
+      },
       destinationConnectors: {
         services: { status: "ok", services: [] },
         servers: { status: "ok", servers: [] },

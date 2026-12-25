@@ -200,7 +200,11 @@ export const INPUTS: MoveInputs = {
   activeTurnChatIds: new Set(),
   runningShellChatIds: new Set(),
   destinationAccess: { canEdit: true, transportReadOnly: false },
-  destinationSecrets: { status: "ok", names: new Set() },
+  destinationSecrets: {
+    status: "ok",
+    names: new Set(),
+    computerNames: new Set(),
+  },
   secretsReachComputers: false,
   destinationConnectors: {
     services: { status: "ok", services: [] },

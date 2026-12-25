@@ -19,7 +19,11 @@ import {
 
 const harness = vi.hoisted(() => ({
   access: { canEdit: true, transportReadOnly: false },
-  secrets: { status: "ok", names: new Set<string>() } as DestinationSecretsRead,
+  secrets: {
+    status: "ok",
+    names: new Set<string>(),
+    computerNames: new Set<string>(),
+  } as DestinationSecretsRead,
   secretsReachComputers: false,
   connectors: {
     services: { status: "ok", services: [] },
@@ -170,7 +174,11 @@ beforeEach(() => {
   resetSetupStore();
   useSettingsEnvironmentPickStore.getState().setPick(null);
   harness.access = { canEdit: true, transportReadOnly: false };
-  harness.secrets = { status: "ok", names: new Set() };
+  harness.secrets = {
+    status: "ok",
+    names: new Set(),
+    computerNames: new Set(),
+  };
   harness.secretsReachComputers = false;
   harness.connectors = {
     services: { status: "ok", services: [] },
@@ -308,40 +316,82 @@ describe("TaskMoveSetupStrip", () => {
     expect(screen.queryByRole("button", { name: "Open Secrets ↗" })).toBeNull();
   });
 
-  it.each([
-    { target: "a computer", targetIsSandbox: false, line: "Secret" },
-    { target: "a sandbox", targetIsSandbox: true, line: "Sandbox secret" },
-  ])(
-    "sends a missing secret to Secrets for $target once secrets reach computers, and clears it when saved",
-    async ({ targetIsSandbox, line }) => {
-      const user = userEvent.setup();
-      harness.secretsReachComputers = true;
-      saveSetup("move-1");
-      const record = useTaskMoveSetupStore
-        .getState()
-        .records.get("user-me\ntask-1\nmove-1");
-      if (record === undefined) throw new Error("expected setup record");
-      useTaskMoveSetupStore.getState().saveRecord({
-        ...record,
-        targetHostLabel: "MacBook",
-        targetIsSandbox,
-        snapshot: { ...snapshot, mcpServers: [] },
-      });
-      const view = mount();
-      await user.click(
-        await screen.findByRole("button", { name: "Review setup" }),
+  it("follows the destination's secrets on a computer while the strip is open", async () => {
+    const user = userEvent.setup();
+    saveSetup("move-1");
+    const record = useTaskMoveSetupStore
+      .getState()
+      .records.get("user-me\ntask-1\nmove-1");
+    if (record === undefined) throw new Error("expected setup record");
+    useTaskMoveSetupStore.getState().saveRecord({
+      ...record,
+      targetHostLabel: "MacBook",
+      targetIsSandbox: false,
+      snapshot: { ...snapshot, mcpServers: [] },
+    });
+    const view = mount();
+    const reread = () =>
+      view.rerender(
+        <QueryClientProvider client={queryClient}>
+          <TaskMoveSetupStrip epicId="task-1" />
+        </QueryClientProvider>,
       );
-      expect(screen.getByText(`Release helper · ${line}`)).toBeTruthy();
-      expect(document.body.textContent).not.toContain("on MacBook");
-      expect(screen.queryByRole("button", { name: "Open bot" })).toBeNull();
-      await user.click(screen.getByRole("button", { name: "Open Secrets ↗" }));
-      expect(harness.navigate).toHaveBeenCalledWith("secrets");
-      view.unmount();
-      harness.secrets = { status: "ok", names: new Set(["API_KEY"]) };
-      mount();
-      expect(screen.queryByTestId("task-move-setup-strip")).toBeNull();
-    },
-  );
+    await user.click(
+      await screen.findByRole("button", { name: "Review setup" }),
+    );
+    const item = () => screen.getByTestId("task-move-setup-item").textContent;
+    const today =
+      "Check API_KEY on MacBookRelease helper · Local computerOpen bot";
+    expect(item()).toBe(today);
+
+    // Secrets reach computers now, and the destination has none by this name.
+    harness.secretsReachComputers = true;
+    reread();
+    expect(item()).toBe("API_KEYRelease helper · SecretOpen Secrets ↗");
+
+    // Saved, but as one that stays on sandboxes.
+    harness.secrets = {
+      status: "ok",
+      names: new Set(["API_KEY"]),
+      computerNames: new Set(),
+    };
+    reread();
+    expect(item()).toBe(today);
+
+    harness.secrets = {
+      status: "ok",
+      names: new Set(["API_KEY"]),
+      computerNames: new Set(["API_KEY"]),
+    };
+    reread();
+    expect(screen.queryByTestId("task-move-setup-strip")).toBeNull();
+  });
+
+  it("opens Secrets for a computer's missing secret, and still says Sandbox secret for a sandbox", async () => {
+    const user = userEvent.setup();
+    harness.secretsReachComputers = true;
+    saveSetup("move-1");
+    const view = mount();
+    await user.click(
+      await screen.findByRole("button", { name: "Review setup" }),
+    );
+    expect(screen.getByText("Release helper · Sandbox secret")).toBeTruthy();
+    view.unmount();
+    const record = useTaskMoveSetupStore
+      .getState()
+      .records.get("user-me\ntask-1\nmove-1");
+    if (record === undefined) throw new Error("expected setup record");
+    useTaskMoveSetupStore
+      .getState()
+      .saveRecord({ ...record, targetIsSandbox: false });
+    mount();
+    await user.click(
+      await screen.findByRole("button", { name: "Review setup" }),
+    );
+    expect(screen.getByText("Release helper · Secret")).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "Open Secrets ↗" }));
+    expect(harness.navigate).toHaveBeenCalledWith("secrets");
+  });
 
   it("keeps destination read failures neutral and live configuration clears setup", async () => {
     const user = userEvent.setup();
@@ -385,14 +435,22 @@ describe("TaskMoveSetupStrip", () => {
     );
     physicalView.unmount();
     resetSetupStore();
-    harness.secrets = { status: "ok", names: new Set() };
+    harness.secrets = {
+      status: "ok",
+      names: new Set(),
+      computerNames: new Set(),
+    };
     harness.connectors = {
       services: { status: "ok", services: [] },
       servers: { status: "ok", servers: [] },
     };
     saveSetup("auto-clear");
     const autoClearView = mount();
-    harness.secrets = { status: "ok", names: new Set(["API_KEY"]) };
+    harness.secrets = {
+      status: "ok",
+      names: new Set(["API_KEY"]),
+      computerNames: new Set(["API_KEY"]),
+    };
     harness.connectors = {
       services: { status: "ok", services: [] },
       servers: {

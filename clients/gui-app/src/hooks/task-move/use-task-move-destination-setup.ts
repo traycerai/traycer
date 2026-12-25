@@ -17,6 +17,7 @@ import { useEnvironmentSecretsReachComputers } from "@/hooks/environment/team/us
 import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
 import { useSecretsRead } from "@/hooks/environment/use-environment-secrets-calls";
 import { useWindowHostOwnership } from "@/hooks/environment/use-window-host-is-team-computer";
+import { settingsDetailsQueryKeys } from "@/lib/query-keys/settings-details-query-keys";
 import type {
   DestinationConnectorServicesRead,
   DestinationConnectorsRead,
@@ -105,6 +106,7 @@ export function useTaskMoveDestinationSetup(input: {
     if (!authorized) return { status: "unauthorized" };
     if (secretsQuery.data !== undefined) {
       const names = new Set<string>();
+      const computerNames = new Set<string>();
       for (const secret of secretsQuery.data.secrets) {
         if (
           secret.revoked ||
@@ -113,12 +115,12 @@ export function useTaskMoveDestinationSetup(input: {
         ) {
           continue;
         }
-        names.add(secret.name);
-        for (const variableName of secret.variables) {
-          names.add(variableName);
+        for (const name of [secret.name, ...secret.variables]) {
+          names.add(name);
+          if (secret.computerRelease === "released") computerNames.add(name);
         }
       }
-      return { status: "ok", names };
+      return { status: "ok", names, computerNames };
     }
     if (secretsQuery.isError) return { status: "unavailable" };
     return { status: "loading" };
@@ -185,6 +187,12 @@ export function useTaskMoveDestinationSetup(input: {
         viewerId,
         [],
       ).queryKey,
+    });
+    void queryClient.invalidateQueries({
+      queryKey: settingsDetailsQueryKeys.secretCapabilities(
+        resolvedEnvironmentId,
+        viewerId,
+      ),
     });
     void queryClient.invalidateQueries({
       queryKey: environmentCloudQuery(
