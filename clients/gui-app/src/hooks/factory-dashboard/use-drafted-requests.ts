@@ -15,6 +15,7 @@ import {
   subscribeDraftedRequests,
   watchRemovedRequests,
   type DraftedRequest,
+  type RemovalOutcome,
   type RequestTakenFrom,
 } from "@/lib/factory-dashboard/drafted-requests";
 import type { HostRpcRegistry } from "@/lib/host";
@@ -112,13 +113,16 @@ export function useCancelRemovedRequests(input: {
   });
   const writes = useDashboardChangeWrites({ client, epicId });
   const cancelRemoved = useEffectEvent(
-    async (requestId: string, from: RequestTakenFrom): Promise<boolean> => {
-      if (client === null) return false;
+    async (
+      requestId: string,
+      from: RequestTakenFrom,
+    ): Promise<RemovalOutcome> => {
+      if (client === null) return "unread";
       const { data, isSuccess } = await refetch();
       // Put back in a draft while the host was asked.
-      if (isHeldRequest(epicId, requestId)) return true;
+      if (isHeldRequest(epicId, requestId)) return "settled";
       // A failed read still has the last answer, from before a send perhaps.
-      if (!isSuccess) return false;
+      if (!isSuccess) return "unread";
       const state = data.requests.find(
         (request) => request.requestId === requestId,
       )?.state;
@@ -127,15 +131,18 @@ export function useCancelRemovedRequests(input: {
         (state === "sent" &&
           from !== "emptiedDraft" &&
           !isQueued(epicId, requestId));
-      return !taken || (await writes.answer("cancel", requestId));
+      if (!taken) return "settled";
+      const cancelled = await writes.answer("cancel", requestId);
+      return cancelled ? "settled" : "cancelFailed";
     },
   );
   useEffect(() => {
     // One after the other: a message can carry more than one request.
-    let last = Promise.resolve(true);
+    let last: Promise<unknown> = Promise.resolve();
     return watchRemovedRequests(epicId, (requestId, from) => {
-      last = last.then(() => cancelRemoved(requestId, from));
-      return last;
+      const outcome = last.then(() => cancelRemoved(requestId, from));
+      last = outcome;
+      return outcome;
     });
   }, [epicId]);
 }

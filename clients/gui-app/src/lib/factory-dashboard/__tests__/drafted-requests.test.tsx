@@ -135,7 +135,7 @@ describe("requests waiting in drafts", () => {
 
 describe("noticing a request the person removed", () => {
   const removed = vi.fn((_requestId: string, _from: RequestTakenFrom) =>
-    Promise.resolve(true),
+    Promise.resolve("settled" as const),
   );
   let stop: () => void = () => undefined;
 
@@ -403,6 +403,33 @@ describe("cancelling a removed request", () => {
         expect(host.request(requestId).state).toBe("cancelled");
       },
     );
+
+    it("tries a failed cancel once more, and no third time", async () => {
+      watch();
+      failing(WRITE);
+      const cancel = host.handlers[WRITE];
+      type(TYPED);
+      await firstTry(REMOVED_REQUEST_SETTLE_MS);
+      expect(cancel).toHaveBeenCalledTimes(1);
+      await wait(REMOVED_REQUEST_RETRY_MS);
+      expect(cancel).toHaveBeenCalledTimes(2);
+
+      await wait(3 * REMOVED_REQUEST_RETRY_MS);
+      expect(cancel).toHaveBeenCalledTimes(2);
+    });
+
+    it("keeps trying while the host can't be asked", async () => {
+      watch();
+      const recover = failing(READ);
+      type(TYPED);
+      await firstTry(REMOVED_REQUEST_SETTLE_MS);
+      await wait(3 * REMOVED_REQUEST_RETRY_MS);
+      recover();
+
+      await wait(REMOVED_REQUEST_RETRY_MS);
+      await wait(10_000);
+      expect(host.request(requestId).state).toBe("cancelled");
+    });
 
     it("keeps one put back in the draft before the next try", async () => {
       watch();

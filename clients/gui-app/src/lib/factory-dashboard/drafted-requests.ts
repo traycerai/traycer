@@ -96,8 +96,10 @@ export const REMOVED_REQUEST_SETTLE_MS = 5_000;
  */
 export const EMPTIED_DRAFT_SETTLE_MS = 180_000;
 
-/** Seldom, because each cancel that fails says so in a toast. */
 export const REMOVED_REQUEST_RETRY_MS = 180_000;
+
+/** `unread` when the host could not say where the request stands. */
+export type RemovalOutcome = "settled" | "unread" | "cancelFailed";
 
 /**
  * What a request was taken out of: a draft the person edited, a draft that
@@ -145,13 +147,16 @@ export function takeRequestsFromQueue(
 /**
  * Tells of each request the person took out of its draft or of the queue,
  * once it has been in no draft of the task for a while. The caller asks the
- * host where the request stands before it cancels anything, and answers
- * whether that is settled: if not, it is told again later, unless a draft
- * holds the request by then.
+ * host where the request stands before it cancels anything. Until that is
+ * settled it is told again later, unless a draft holds the request by then. A
+ * failed cancel shows a toast, so the second one is the last.
  */
 export function watchRemovedRequests(
   epicId: string,
-  onRemoved: (requestId: string, from: RequestTakenFrom) => Promise<boolean>,
+  onRemoved: (
+    requestId: string,
+    from: RequestTakenFrom,
+  ) => Promise<RemovalOutcome>,
 ): () => void {
   let held = heldRequests(epicId);
   let stopped = false;
@@ -160,14 +165,22 @@ export function watchRemovedRequests(
     ms: number,
     requestId: string,
     from: RequestTakenFrom,
+    cancelFailed: boolean,
   ): void => {
     window.clearTimeout(waiting.get(requestId));
     const tell = async (): Promise<void> => {
       waiting.delete(requestId);
-      if (await onRemoved(requestId, from)) return;
+      const outcome = await onRemoved(requestId, from);
+      const failed = outcome === "cancelFailed";
+      if (outcome === "settled" || (failed && cancelFailed)) return;
       // Put back meanwhile, and maybe taken out again, which waits by itself.
       if (stopped || held.has(requestId) || waiting.has(requestId)) return;
-      tellAfter(REMOVED_REQUEST_RETRY_MS, requestId, from);
+      tellAfter(
+        REMOVED_REQUEST_RETRY_MS,
+        requestId,
+        from,
+        failed || cancelFailed,
+      );
     };
     waiting.set(
       requestId,
@@ -181,6 +194,7 @@ export function watchRemovedRequests(
         : REMOVED_REQUEST_SETTLE_MS,
       requestId,
       from,
+      false,
     );
   const read = (): void => {
     const next = heldRequests(epicId);
