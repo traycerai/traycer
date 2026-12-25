@@ -2070,6 +2070,79 @@ async function openUnmarkedBoardADraft(
   return dialog;
 }
 
+test.describe("the outline of the element a comment box is about", () => {
+  /** The picked element's outline; the one without a ring follows the mouse. */
+  function pickedOutline(page: Page): Locator {
+    return page.locator("[data-canvas-selection-outline].ring-1");
+  }
+
+  for (const way of ["Escape", "Cancel"] as const) {
+    test(`goes with the box discarded by ${way}, and Comments stays on`, async ({
+      page,
+    }) => {
+      const questions: string[] = [];
+      page.on("dialog", (dialog) => {
+        questions.push(dialog.message());
+        return dialog.accept();
+      });
+      await open(page);
+      const box = await openUnmarkedBoardADraft(page, "a few typed words");
+      await expect(pickedOutline(page)).toHaveCount(1);
+
+      if (way === "Escape") await page.keyboard.press("Escape");
+      else await box.getByRole("button", { name: "Cancel" }).click();
+
+      await expect(box).toHaveCount(0);
+      expect(questions).toEqual([
+        "Discard this comment draft? Unsaved text will be lost.",
+      ]);
+      await expect(pickedOutline(page)).toHaveCount(0);
+      await expect(commentsToggle(page)).toHaveAttribute(
+        "aria-pressed",
+        "true",
+      );
+    });
+  }
+
+  test("stays with the element picked while an empty box is open", async ({
+    page,
+  }) => {
+    await open(page);
+    const box = await openUnmarkedBoardADraft(page, "");
+    await expect(box).toContainText("Unmarked");
+    const onB = await pointOnBoard(page, "B", '[data-tid="name"]');
+    await page.mouse.click(onB.x, onB.y);
+
+    // Once the box no longer names board A's element, the old one has closed.
+    await expect(box).not.toContainText("Unmarked");
+    await expect(box).toBeVisible();
+    await expect.poll(() => selectionDistanceFrom(page, onB)).toBeLessThan(2);
+  });
+
+  test("stays through Comments on and off for an element picked before", async ({
+    page,
+  }) => {
+    await open(page);
+    const onA = await pointOnBoard(page, "A", "#unmarked");
+    await page.mouse.click(onA.x, onA.y);
+    // The picked element's own toolbar, with Comments still off.
+    await page.getByRole("button", { name: "Comment", exact: true }).click();
+    const box = page.getByRole("dialog", { name: "New comment" });
+    await expect(box).toBeVisible();
+
+    // By keyboard: a pointer's press on Comments is a press outside the box,
+    // which closes it before the mode is on.
+    await commentsToggle(page).press("Enter");
+    await expect(commentsToggle(page)).toHaveAttribute("aria-pressed", "true");
+    await expect(box).toBeVisible();
+    await commentsToggle(page).press("Enter");
+
+    await expect(commentsToggle(page)).toHaveAttribute("aria-pressed", "false");
+    await expect(box).toHaveCount(0);
+    await expect.poll(() => selectionDistanceFrom(page, onA)).toBeLessThan(2);
+  });
+});
+
 test.describe("existing pins while a board's text reloads", () => {
   test("existing pins on a board stay visible throughout a first comment's in-place adoption and text reload", async ({
     page,
