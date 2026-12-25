@@ -271,7 +271,7 @@ function ExistingTrigger(props: {
   const [editing, setEditing] = useState(false);
   const { binding, draft, descriptor } = props;
   const webhook = binding.provider === "webhook";
-  const label = scopeLabel(binding.provider, props.options, draft.scopeKey);
+  const label = scopeLabel(binding, props.options);
   const mentions = mixedMentions(descriptor, binding);
   return (
     <div className="flex min-w-0 flex-col gap-3 rounded-lg border border-border/60 p-3">
@@ -879,14 +879,18 @@ function mixedMentions(
     : null;
 }
 
+/** Where a trigger listens, by the name it was saved with if there's no other. */
 function scopeLabel(
-  provider: ConnectorProviderId,
+  binding: ConnectorBindingDetails,
   options: BotTriggerScopeOptions["options"],
-  key: string,
 ): string {
+  const { provider, scopeKey, scopeName } = binding;
   if (provider === "webhook") return "Incoming webhook";
-  const match = options.find((option) => option.key === key);
-  return shownLabel(match?.label ?? "", unnamedPlace(provider, key));
+  const match = options.find((option) => option.key === scopeKey);
+  return shownLabel(
+    match?.label ?? "",
+    shownLabel(scopeName ?? "", unnamedPlace(provider, scopeKey)),
+  );
 }
 
 function TriggerSummary({

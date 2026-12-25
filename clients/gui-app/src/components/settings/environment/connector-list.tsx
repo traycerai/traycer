@@ -62,7 +62,10 @@ export function ConnectorListControls(props: {
   );
 }
 
-/** Speaks a connector's name and standing whenever its standing changes. */
+/**
+ * Speaks a connector's name and standing whenever its standing changes, and
+ * keeps no words that the list doesn't show any more.
+ */
 function ConnectorAnnouncements(props: {
   readonly section: RefObject<HTMLElement | null>;
 }): ReactNode {
@@ -72,22 +75,38 @@ function ConnectorAnnouncements(props: {
     const root = section.current;
     if (root === null) return;
     const heard = new Map<string, string>();
-    const listen = (): string[] =>
-      [
-        ...root.querySelectorAll<HTMLElement>("[data-connector-status]"),
-      ].flatMap((line) => {
+    let spoken: readonly string[] = [];
+    const listen = () => {
+      const present = new Set<string>();
+      const shown = new Set<string>();
+      const news: string[] = [];
+      for (const line of root.querySelectorAll<HTMLElement>(
+        "[data-connector-status]",
+      )) {
         const connector =
           line.closest<HTMLElement>("[data-connector]")?.dataset.connector ??
           "";
         const text = `${line.dataset.connectorStatus ?? ""}: ${line.textContent}`;
-        if (heard.get(connector) === text) return [];
+        present.add(connector);
+        shown.add(text);
+        if (heard.get(connector) === text) continue;
         heard.set(connector, text);
-        return [text];
-      });
+        news.push(text);
+      }
+      for (const item of root.querySelectorAll<HTMLElement>(
+        "[data-connector]",
+      )) {
+        const connector = item.dataset.connector ?? "";
+        if (!present.has(connector)) heard.delete(connector);
+      }
+      return { shown, news };
+    };
     listen();
     const changes = new MutationObserver(() => {
-      const news = listen();
-      if (news.length > 0) setSaid(news.join(". "));
+      const { shown, news } = listen();
+      if (news.length === 0 && spoken.every((text) => shown.has(text))) return;
+      spoken = news;
+      setSaid(news.join(". "));
     });
     changes.observe(root, {
       childList: true,
