@@ -10,9 +10,9 @@ import { connectorProviderIdSchema } from "./connector-bindings";
  * What a bot's chat services say beyond the channel list, whose released
  * readers take no new key: `GET /api/connector-bindings/chat-services`. With a
  * bot's key it answers for that bot. With `taskId` alone it answers for every
- * bot of the task the person can see, which "Needs you" reads for `permissions`
- * and `removed`. A server without the route answers 404: the rows draw from
- * the list alone.
+ * bot of the task the person can see, which "Needs you" reads for
+ * `permissions`, `removed`, `approved` and a `waiting` that was turned down. A
+ * server without the route answers 404: the rows draw from the list alone.
  */
 
 const label = lazySchema(() => z.string().min(1).max(512));
@@ -60,6 +60,12 @@ export const chatServiceSchema = lazySchema(() =>
     /** The install covers a whole organisation, which isn't supported. */
     organisationWide: z.boolean(),
     waiting: chatServiceWaitingSchema.nullable(),
+    /**
+     * The admins said yes to what this bot asked for, and a person has to go
+     * on: add the bot, now that Traycer is in the workspace (`workspace`), or
+     * put the approved bot into a team (`bot`). Missing or null: nothing to do.
+     */
+    approved: z.enum(["workspace", "bot"]).nullable().optional(),
     /**
      * The bot needs new permissions: the service refused them (`refused`), they
      * have to be asked for (`needs_request`), or that is done (`requested`).
