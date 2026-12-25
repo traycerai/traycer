@@ -1,5 +1,7 @@
 import { useCallback, useMemo } from "react";
 import { useQueryClient } from "@tanstack/react-query";
+import type { SandboxSecretComputerRelease } from "@traycer/protocol/host/sandbox-secrets-human-routes";
+import type { ListedSecret } from "@traycer-clients/shared/environment/configuration-secrets";
 import { listConfigurationMcpServers } from "@traycer-clients/shared/environment/configuration-settings";
 import {
   configurationRoleOf,
@@ -8,6 +10,10 @@ import {
 } from "@/components/settings/environment/configuration-source";
 import { isEnvironmentListedSecret } from "@/components/settings/secrets/listed-secrets";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
+import {
+  givesSecretsToComputers,
+  useSecretsCapabilitiesOf,
+} from "@/hooks/environment/team/use-environment-secret-access";
 import { useConnectorServices } from "@/hooks/environment/use-connector-services";
 import {
   environmentCloudQuery,
@@ -17,6 +23,7 @@ import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-lis
 import { useSecretsRead } from "@/hooks/environment/use-environment-secrets-calls";
 import { useWindowHostOwnership } from "@/hooks/environment/use-window-host-is-team-computer";
 import type {
+  ComputerSecretsRead,
   DestinationConnectorServicesRead,
   DestinationConnectorsRead,
   DestinationMcpServersRead,
@@ -78,6 +85,16 @@ export function useTaskMoveDestinationSetup(input: {
     poll: false,
   });
 
+  const capabilities = useSecretsCapabilitiesOf({
+    environmentId: resolvedEnvironmentId,
+    resolved: canRead,
+  });
+  const computersGetSecrets = givesSecretsToComputers(capabilities);
+  const computersUnread =
+    capabilities.canAsk &&
+    capabilities.query.data === undefined &&
+    !capabilities.query.isError;
+
   const connectorServices = useConnectorServices(
     canRead ? resolvedEnvironmentId : null,
   );
@@ -97,26 +114,30 @@ export function useTaskMoveDestinationSetup(input: {
     if (envList.isError) return { status: "unavailable" };
     if (!authorized) return { status: "unauthorized" };
     if (secretsQuery.data !== undefined) {
-      const names = new Set<string>();
-      for (const secret of secretsQuery.data.secrets) {
-        if (
-          secret.revoked ||
-          secret.state === "removed" ||
-          !isEnvironmentListedSecret(secret)
-        ) {
-          continue;
-        }
-        names.add(secret.name);
-        for (const variableName of secret.variables) {
-          names.add(variableName);
-        }
+      const listed = secretsQuery.data.secrets.filter(
+        (secret) =>
+          !secret.revoked &&
+          secret.state !== "removed" &&
+          isEnvironmentListedSecret(secret),
+      );
+      const names = new Set(
+        listed.flatMap((secret) => [secret.name, ...secret.variables]),
+      );
+      if (computersGetSecrets) {
+        return { status: "ok", names, onComputers: computerAnswersOf(listed) };
       }
-      return { status: "ok", names };
+      return {
+        status: "ok",
+        names,
+        onComputers: computersUnread ? "loading" : "none",
+      };
     }
     if (secretsQuery.isError) return { status: "unavailable" };
     return { status: "loading" };
   }, [
     authorized,
+    computersGetSecrets,
+    computersUnread,
     enabled,
     envList.isError,
     envList.isPending,
@@ -196,4 +217,25 @@ export function useTaskMoveDestinationSetup(input: {
     connectors,
     refresh,
   };
+}
+
+/**
+ * The list's answer about computers, by the name programs read. A computer
+ * gets a secret under its own name only, so another secret's variable of a
+ * name stays on sandboxes.
+ */
+function computerAnswersOf(
+  secrets: readonly ListedSecret[],
+): Exclude<ComputerSecretsRead, string> {
+  const answers = new Map<string, SandboxSecretComputerRelease>();
+  for (const { variables, computerRelease } of secrets) {
+    if (computerRelease === undefined) continue;
+    const reason =
+      computerRelease === "released" ? "withheld" : computerRelease;
+    for (const variable of variables) answers.set(variable, reason);
+  }
+  for (const { name, computerRelease } of secrets) {
+    if (computerRelease !== undefined) answers.set(name, computerRelease);
+  }
+  return answers;
 }

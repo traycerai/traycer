@@ -228,6 +228,7 @@ const INPUTS: MoveInputs = {
   destinationSecrets: {
     status: "ok",
     names: new Set(["STRIPE_WEBHOOK_SECRET"]),
+    onComputers: "none",
   },
   destinationConnectors: {
     services: {
@@ -591,7 +592,11 @@ function MovingFixture(): ReactElement {
         targetHostLabel: "api-dev-sandbox",
         targetIsSandbox: true,
       },
-      destinationSecrets: { status: "ok", names: new Set() },
+      destinationSecrets: {
+        status: "ok",
+        names: new Set(),
+        onComputers: "none",
+      },
       destinationConnectors: {
         services: { status: "ok", services: [] },
         servers: { status: "ok", servers: [] },

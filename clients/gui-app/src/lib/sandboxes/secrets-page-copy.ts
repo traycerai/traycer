@@ -118,7 +118,7 @@ export type SecretAudience =
   | "unknown";
 
 /** The names the server keeps from computers. */
-const RESERVED_NAME_CLAUSE =
+export const RESERVED_NAME_CLAUSE =
   "changes how programs run or where they send requests";
 
 /** Ends a custody sentence of a secret computers get. */

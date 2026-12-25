@@ -5,6 +5,7 @@ import {
   sandboxSecretAccessConflictSchema,
   sandboxSecretAccessPutRequestSchema,
   sandboxSecretAccessPutResponseSchema,
+  sandboxSecretComputersSchema,
   sandboxSecretNameTakenConflictSchema,
   sandboxSecretValueCreateRequestSchema,
   sandboxSecretValueCreateResponseSchema,
@@ -204,8 +205,9 @@ export async function listSecrets(
 
 /**
  * One live secret as a request for a name reads it: the variables it gives
- * programs, the sandboxes that hold it and the sites it may go to. An older
- * server leaves the access fields out.
+ * programs, the sandboxes that hold it, the sites it may go to and whether
+ * computers get it. An older server leaves the access fields out, and one that
+ * gives computers no secrets leaves `computerRelease` out.
  */
 const secretHoldingSchema = lazySchema(() =>
   z.object({
@@ -219,6 +221,7 @@ const secretHoldingSchema = lazySchema(() =>
     heldBy: z.array(z.object({ hostId: z.string().min(1) })),
     accessMode: z.string().optional(),
     destinationPatterns: z.array(z.string()).optional(),
+    computerRelease: sandboxSecretComputersSchema.shape.computerRelease,
   }),
 );
 export type SecretHolding = z.infer<typeof secretHoldingSchema>;
@@ -227,7 +230,7 @@ const secretHoldingsSchema = lazySchema(() =>
   z.object({ secrets: z.array(secretHoldingSchema) }),
 );
 
-/** Every live secret with who holds it and where it may go. */
+/** Every live secret with who holds it, where it may go and whether computers get it. */
 export async function listSecretHoldings(
   cloud: EnvironmentCloud,
   environmentId: string,
@@ -235,7 +238,7 @@ export async function listSecretHoldings(
   const answer = await get(
     cloud,
     environmentId,
-    "?include=access&omit=removed",
+    "?include=access,computers&omit=removed",
   );
   return accept(answer, secretHoldingsSchema).secrets;
 }

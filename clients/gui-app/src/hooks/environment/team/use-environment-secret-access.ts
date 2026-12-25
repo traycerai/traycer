@@ -374,13 +374,20 @@ export function useEnvironmentSecretsWriter(
  * older server's, a read still out and a failed one all say no. The last answer
  * is kept through a failed refresh.
  */
-export function useSecretsReachComputers(
-  client: HostClient<HostRpcRegistry>,
+export function givesSecretsToComputers(
+  capabilities: SecretsCloudRead<SecretsCapabilities>,
 ): boolean {
-  const { query, canAsk } = useSecretsCapabilitiesRead(client);
+  const { query, canAsk } = capabilities;
   return (
     canAsk && query.data?.answer?.environmentSecretsReachComputers === true
   );
+}
+
+/** `givesSecretsToComputers` for the environment `client`'s page shows. */
+export function useSecretsReachComputers(
+  client: HostClient<HostRpcRegistry>,
+): boolean {
+  return givesSecretsToComputers(useSecretsCapabilitiesRead(client));
 }
 
 /**

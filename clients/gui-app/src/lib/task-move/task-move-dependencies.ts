@@ -13,6 +13,7 @@ import type {
   TaskMove,
   TaskMoveBindingImpact,
 } from "@traycer/protocol/host/epic/task-move-cloud";
+import type { SandboxSecretComputerRelease } from "@traycer/protocol/host/sandbox-secrets-human-routes";
 import type { ConfigurationConnectorServer } from "@traycer-clients/shared/environment/configuration-settings";
 
 /** Bot attribution carried by each deduplicated or per-bot setup row. */
@@ -30,8 +31,28 @@ export interface SourceChatDependencies {
 
 /** Live destination secrets read (names only — never secret values). */
 export type DestinationSecretsRead =
-  | { readonly status: "ok"; readonly names: ReadonlySet<string> }
+  | {
+      readonly status: "ok";
+      readonly names: ReadonlySet<string>;
+      readonly onComputers: ComputerSecretsRead;
+    }
   | { readonly status: "loading" | "unavailable" | "unauthorized" };
+
+/**
+ * What the destination's computers get, by the name programs read: `none`
+ * where the server gives computers no secrets. A name without an answer has
+ * its own path to computers.
+ */
+export type ComputerSecretsRead =
+  | ReadonlyMap<string, SandboxSecretComputerRelease>
+  | "none"
+  | "loading";
+
+/** Why computers don't get a secret the destination has. */
+export type KeptFromComputers = Exclude<
+  SandboxSecretComputerRelease,
+  "released"
+>;
 
 /** Live destination catalogue connector services read. */
 export type DestinationConnectorServicesRead =
@@ -83,8 +104,10 @@ export interface PreMoveSecretRow {
   readonly id: string;
   readonly key: string;
   readonly bots: ReadonlyArray<SetupBotRef>;
-  readonly status: "missing" | "check-on-host" | "unchecked";
+  readonly status: "missing" | "check-on-host" | "unchecked" | "sandboxes-only";
   readonly targetHostLabel: string | null;
+  /** Set on a `sandboxes-only` row. */
+  readonly keptFromComputers: KeptFromComputers | null;
 }
 
 interface PreMoveMcpRow {
@@ -138,10 +161,13 @@ export interface CapturedMoveSetupSnapshot {
 
 export type PostMoveSetupItem =
   | {
-      readonly kind: "sandbox-secret";
+      readonly kind: "environment-secret";
       readonly id: string;
       readonly key: string;
       readonly bots: ReadonlyArray<SetupBotRef>;
+      readonly onSandbox: boolean;
+      /** The destination has the secret, and its computers don't get it. */
+      readonly keptFromComputers: KeptFromComputers | null;
       readonly canEdit: boolean;
       readonly readOnlyLine: string | null;
     }
@@ -474,6 +500,51 @@ function slackMayPauseLine(
   return `Slack may pause unless ${destinationLabel} connects Slack first.`;
 }
 
+type SecretMatch =
+  | {
+      readonly state:
+        | "configured"
+        | "missing"
+        | "check-on-host"
+        | "loading"
+        | "unavailable"
+        | "unauthorized";
+    }
+  | {
+      readonly state: "sandboxes-only";
+      readonly keptFromComputers: KeptFromComputers;
+    };
+
+/**
+ * Whether programs on the host the task moves to get `key` from the
+ * destination. On a computer only the list's own answer says so; without one
+ * the person checks the computer.
+ */
+function matchSecretInDestination(
+  key: string,
+  onSandbox: boolean,
+  read: DestinationSecretsRead,
+): SecretMatch {
+  if (read.status !== "ok") {
+    return {
+      state:
+        onSandbox || read.status === "loading" ? read.status : "check-on-host",
+    };
+  }
+  const saved = read.names.has(key);
+  if (onSandbox) return { state: saved ? "configured" : "missing" };
+  const { onComputers } = read;
+  if (onComputers === "loading") return { state: "loading" };
+  if (onComputers === "none") return { state: "check-on-host" };
+  const release = onComputers.get(key);
+  if (release === undefined) {
+    return { state: saved ? "check-on-host" : "missing" };
+  }
+  return release === "released"
+    ? { state: "configured" }
+    : { state: "sandboxes-only", keptFromComputers: release };
+}
+
 function appendSecretSummaryParts(
   parts: string[],
   secrets: ReadonlyArray<PreMoveSecretRow>,
@@ -483,6 +554,16 @@ function appendSecretSummaryParts(
   if (sandboxMissing.length > 0) {
     parts.push(
       plural(sandboxMissing.length, "secret missing", "secrets missing"),
+    );
+  }
+  const sandboxesOnly = secrets.filter((s) => s.status === "sandboxes-only");
+  if (sandboxesOnly.length > 0) {
+    parts.push(
+      plural(
+        sandboxesOnly.length,
+        "secret for sandboxes only",
+        "secrets for sandboxes only",
+      ),
     );
   }
   const physical = secrets.filter((s) => s.status === "check-on-host");
@@ -623,44 +704,33 @@ function classifyPreMoveSecrets(input: {
   const { targetHost, destinationSecrets, alreadyConfigured } = input;
   const rows: PreMoveSecretRow[] = [];
   const targetHostLabel = targetHost?.label ?? null;
+  const onSandbox = targetHost === null || targetHost.sandbox;
 
   for (const [key, bots] of input.secretBotsByKey) {
-    if (targetHost !== null && !targetHost.sandbox) {
-      // Physical hosts do not receive broker secrets; verify locally on the computer.
-      rows.push({
-        id: `secret:${key}`,
-        key,
-        bots,
-        status: "check-on-host",
-        targetHostLabel: targetHost.label,
-      });
-      continue;
-    }
-    if (destinationSecrets.status === "ok") {
-      if (destinationSecrets.names.has(key)) {
-        alreadyConfigured.push({
-          id: `secret:${key}`,
-          label: key,
-          kind: "secret",
-          bots,
-        });
-      } else {
+    const id = `secret:${key}`;
+    const match = matchSecretInDestination(key, onSandbox, destinationSecrets);
+    const row = { id, key, bots, targetHostLabel, keptFromComputers: null };
+    switch (match.state) {
+      case "loading":
+        break;
+      case "configured":
+        alreadyConfigured.push({ id, label: key, kind: "secret", bots });
+        break;
+      case "sandboxes-only":
         rows.push({
-          id: `secret:${key}`,
-          key,
-          bots,
-          status: "missing",
-          targetHostLabel,
+          ...row,
+          status: match.state,
+          keptFromComputers: match.keptFromComputers,
         });
-      }
-    } else if (destinationSecrets.status !== "loading") {
-      rows.push({
-        id: `secret:${key}`,
-        key,
-        bots,
-        status: "unchecked",
-        targetHostLabel,
-      });
+        break;
+      case "missing":
+      case "check-on-host":
+        rows.push({ ...row, status: match.state });
+        break;
+      case "unavailable":
+      case "unauthorized":
+        rows.push({ ...row, status: "unchecked" });
+        break;
     }
   }
   return rows;
@@ -847,7 +917,13 @@ function buildPostMoveSecretItems(input: {
 
   for (const secret of input.secrets) {
     const bots = input.resolveBots(secret.botIds);
-    if (!destination.targetIsSandbox) {
+    const onSandbox = destination.targetIsSandbox;
+    const match = matchSecretInDestination(
+      secret.key,
+      onSandbox,
+      destinationSecrets,
+    );
+    if (match.state === "check-on-host") {
       const primaryChatId = secret.botIds[0] ?? "";
       if (primaryChatId.length === 0) continue;
       items.push({
@@ -860,17 +936,19 @@ function buildPostMoveSecretItems(input: {
       });
       continue;
     }
-    if (destinationSecrets.status === "unavailable") {
+    if (match.state === "unavailable") {
       unavailable = true;
       continue;
     }
-    if (destinationSecrets.status !== "ok") continue;
-    if (destinationSecrets.names.has(secret.key)) continue;
+    if (match.state !== "missing" && match.state !== "sandboxes-only") continue;
     items.push({
-      kind: "sandbox-secret",
-      id: `sandbox-secret:${secret.key}`,
+      kind: "environment-secret",
+      id: `environment-secret:${secret.key}`,
       key: secret.key,
       bots,
+      onSandbox,
+      keptFromComputers:
+        match.state === "sandboxes-only" ? match.keptFromComputers : null,
       canEdit: destination.canEdit,
       readOnlyLine: input.readOnlyLine,
     });

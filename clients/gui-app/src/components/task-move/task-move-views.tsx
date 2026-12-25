@@ -34,6 +34,7 @@ import {
 } from "@/lib/relative-time";
 import {
   formatBotAttribution,
+  type KeptFromComputers,
   type PreMoveBindingRow,
   type PreMoveSecretRow,
   type SetupBotRef,
@@ -45,6 +46,7 @@ import type {
   TargetOption,
 } from "@/lib/task-move/task-move-overview";
 import { requestTimeLeftLabel } from "@/lib/task-move/task-move-progress";
+import { secretSandboxesOnlyLine } from "@/lib/sandboxes/secrets-page-copy";
 import { focusDialogItself } from "@/lib/focus-dialog-itself";
 import { cn } from "@/lib/utils";
 
@@ -676,11 +678,13 @@ function otherImpactSuffix(row: PreMoveBindingRow): string | null {
     : "Recreate in Bot Settings after move";
 }
 
-function secretRowStatusLabel(row: PreMoveSecretRow): string {
+/** Null for a row whose own line says it: a secret kept from computers. */
+function secretRowStatusLabel(row: PreMoveSecretRow): string | null {
   if (row.status === "check-on-host") {
     return `Check on ${row.targetHostLabel ?? "computer"}`;
   }
   if (row.status === "missing") return "Needs secret";
+  if (row.status === "sandboxes-only") return null;
   return "Couldn’t check";
 }
 
@@ -795,6 +799,7 @@ export function TaskMoveSetupDetailsView(props: {
                       {row.key}
                     </p>
                     <BotAttributionLine bots={row.bots} suffix={null} />
+                    <KeptFromComputersLine reason={row.keptFromComputers} />
                   </div>
                 </div>
                 <span
@@ -993,6 +998,18 @@ export function SetupMarkBox(props: {
         />
       )}
     </span>
+  );
+}
+
+/** Why the computer a task moves to doesn't get a secret its destination has. */
+export function KeptFromComputersLine(props: {
+  readonly reason: KeptFromComputers | null;
+}): ReactNode {
+  if (props.reason === null) return null;
+  return (
+    <p className="text-ui-xs text-warning-foreground">
+      {secretSandboxesOnlyLine(props.reason)}
+    </p>
   );
 }
 

@@ -1,5 +1,6 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, renderHook } from "@testing-library/react";
+import type { SandboxSecretComputerRelease } from "@traycer/protocol/host/sandbox-secrets-human-routes";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -18,7 +19,10 @@ const harness = vi.hoisted(() => ({
     readonly revoked: boolean;
     readonly state: "active" | "removed";
     readonly kind: string;
+    readonly computerRelease?: SandboxSecretComputerRelease;
   }>,
+  capabilitiesState: "ok" as "loading" | "error" | "ok" | "signed-out",
+  computersGetSecrets: false,
   servicesState: "loading" as "loading" | "error" | "denied" | "ok",
   serverState: "loading" as "loading" | "error" | "ok",
   refetchServices: vi.fn(),
@@ -85,6 +89,28 @@ vi.mock("@/hooks/environment/use-environment-secrets-calls", () => ({
     isError: harness.secretsState === "error",
   }),
 }));
+vi.mock(
+  "@/hooks/environment/team/use-environment-secret-access",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@/hooks/environment/team/use-environment-secret-access")
+    >()),
+    useSecretsCapabilitiesOf: () => ({
+      canAsk: harness.capabilitiesState !== "signed-out",
+      query: {
+        data:
+          harness.capabilitiesState === "ok"
+            ? {
+                answer: {
+                  environmentSecretsReachComputers: harness.computersGetSecrets,
+                },
+              }
+            : undefined,
+        isError: harness.capabilitiesState === "error",
+      },
+    }),
+  }),
+);
 vi.mock("@/hooks/environment/use-connector-services", () => ({
   useConnectorServices: () => ({
     data: harness.servicesState === "ok" ? { connectors: [] } : undefined,
@@ -100,9 +126,15 @@ vi.mock("@/hooks/environment/use-environment-cloud", () => ({
     isError: harness.serverState === "error",
   }),
 }));
-vi.mock("@traycer-clients/shared/environment/configuration-settings", () => ({
-  listConfigurationMcpServers: () => Promise.resolve({ servers: [] }),
-}));
+vi.mock(
+  "@traycer-clients/shared/environment/configuration-settings",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@traycer-clients/shared/environment/configuration-settings")
+    >()),
+    listConfigurationMcpServers: () => Promise.resolve({ servers: [] }),
+  }),
+);
 
 const { useTaskMoveDestinationSetup } =
   await import("../use-task-move-destination-setup");
@@ -128,6 +160,8 @@ beforeEach(() => {
   harness.ownership = "not-team";
   harness.secretsState = "loading";
   harness.secretRows = [];
+  harness.capabilitiesState = "ok";
+  harness.computersGetSecrets = false;
   harness.servicesState = "loading";
   harness.serverState = "loading";
   harness.refetchServices.mockReset();
@@ -205,8 +239,64 @@ describe("useTaskMoveDestinationSetup", () => {
     expect(readSetup(true, "team").result.current.secrets).toEqual({
       status: "ok",
       names: new Set(["VISIBLE", "VARIABLE"]),
+      onComputers: "none",
     });
   });
+
+  it("reads what computers get from the list, and keeps another secret's variable from them", () => {
+    harness.secretsState = "ok";
+    harness.computersGetSecrets = true;
+    const row = { revoked: false, state: "active", kind: "user" } as const;
+    harness.secretRows = [
+      {
+        ...row,
+        name: "READY",
+        variables: ["READY", "ALIAS"],
+        computerRelease: "released",
+      },
+      {
+        ...row,
+        name: "ORDERS_DB",
+        variables: ["PGHOST"],
+        computerRelease: "login_in_parts",
+      },
+      { ...row, name: "GITHUB_TOKEN", variables: ["GH_TOKEN"] },
+    ];
+    expect(readSetup(true, "team").result.current.secrets).toEqual({
+      status: "ok",
+      names: new Set([
+        "READY",
+        "ALIAS",
+        "ORDERS_DB",
+        "PGHOST",
+        "GITHUB_TOKEN",
+        "GH_TOKEN",
+      ]),
+      onComputers: new Map([
+        ["READY", "released"],
+        ["ALIAS", "withheld"],
+        ["PGHOST", "login_in_parts"],
+        ["ORDERS_DB", "login_in_parts"],
+      ]),
+    });
+  });
+
+  it.each([
+    { state: "loading", onComputers: "loading" },
+    { state: "error", onComputers: "none" },
+    { state: "signed-out", onComputers: "none" },
+  ] as const)(
+    "says $onComputers for computers while the server's answer about them is $state",
+    ({ state, onComputers }) => {
+      harness.secretsState = "ok";
+      harness.capabilitiesState = state;
+      expect(readSetup(true, "team").result.current.secrets).toEqual({
+        status: "ok",
+        names: new Set(),
+        onComputers,
+      });
+    },
+  );
 
   it("returns destination edit access and transport read-only independently", () => {
     harness.environmentState = "viewer";

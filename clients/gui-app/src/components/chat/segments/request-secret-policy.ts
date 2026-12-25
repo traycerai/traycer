@@ -4,10 +4,12 @@ import {
   isManagedGithubSecret,
 } from "@/components/settings/secrets/listed-secrets";
 import type {
+  EnvironmentSecretPlace,
   SecretEnvironment,
   SecretPlace,
 } from "@/hooks/environment/team/use-requested-secret";
 import type { SecretReplaceTarget } from "@/hooks/environment/team/use-secret-value-mutations";
+import { RESERVED_NAME_CLAUSE } from "@/lib/sandboxes/secrets-page-copy";
 
 /** What an open secret card offers, and the lines under its name. */
 export interface SecretCardView {
@@ -55,7 +57,6 @@ export function secretCardView(facts: {
   readonly place: SecretPlace;
   /** Whether the host takes an answer saved in its environment. */
   readonly canTell: boolean;
-  readonly environmentSecretsUsable: boolean | null;
 }): SecretCardView {
   const { name, place } = facts;
   switch (place.kind) {
@@ -69,22 +70,20 @@ export function secretCardView(facts: {
         lines: ["Saved to Settings › Secrets."],
         save: { kind: "this_machine" },
       };
-    case "computer":
+    case "computer_without_secrets":
       return saying(
-        facts.environmentSecretsUsable === true
-          ? "Update Traycer to answer this request."
-          : `Agents on this computer can't use a secret from ${place.environment.label} yet.`,
+        `Agents on this computer can't use a secret from ${place.environment.label} yet.`,
       );
-    case "sandbox":
+    case "environment":
       if (!facts.canTell) return saying("Secrets can't be saved here yet.");
-      return sandboxView(name, facts.hostId, place);
+      return environmentView(name, facts.hostId, place);
   }
 }
 
-function sandboxView(
+function environmentView(
   name: string,
   hostId: string | null,
-  place: Extract<SecretPlace, { kind: "sandbox" }>,
+  place: EnvironmentSecretPlace,
 ): SecretCardView {
   const { environment, right, holdings } = place;
   if (holdings === null) {
@@ -95,7 +94,10 @@ function sandboxView(
       retry: true,
     };
   }
-  const taken = takenNameOf(holdings, name, hostId);
+  const taken =
+    place.host === "sandbox"
+      ? takenNameOnSandbox(holdings, name, hostId)
+      : takenNameOnComputer(holdings, name);
   if (taken !== null) {
     if (!taken.usable) return saying(taken.line);
     return {
@@ -129,12 +131,22 @@ function sandboxView(
     case "may":
       return {
         ...SKIP_ONLY,
-        lines: [
-          `Saved to ${environment.label} › Secrets for all its sandboxes.`,
-        ],
+        lines: [savedToLine(environment, place.reachesComputers)],
         save: { kind: "create", environment },
       };
   }
+}
+
+/** Where a new secret goes, and who can read it there. */
+function savedToLine(
+  environment: SecretEnvironment,
+  reachesComputers: boolean,
+): string {
+  const savedTo = `Saved to ${environment.label} › Secrets for all its sandboxes`;
+  if (!reachesComputers) return `${savedTo}.`;
+  return environment.personal
+    ? `${savedTo} and computers. Programs on your computers can read it.`
+    : `${savedTo} and computers. Anyone who can run work on one of its computers can read it.`;
 }
 
 type TakenName =
@@ -157,19 +169,78 @@ const NAMED_FOR_ITSELF: ReadonlySet<string> = new Set([
 
 const siteNames = new Intl.ListFormat("en", { type: "conjunction" });
 
-/** What the environment already saves under `name`, or null. */
-function takenNameOf(
+/** Whether programs on a sandbox get `name` as one of the secret's variables. */
+function gives(secret: SecretHolding, name: string): boolean {
+  return secret.variables.some((variable) => variable.name === name);
+}
+
+/** The key a typed value may replace: no sign-in's or connection's own. */
+function replaceTargetOf(secret: SecretHolding): SecretReplaceTarget | null {
+  return isEnvironmentListedSecret(secret) && !isManagedGithubSecret(secret)
+    ? { secretId: secret.id, expectedVersionId: secret.currentVersionId }
+    : null;
+}
+
+/**
+ * What the environment already saves under `name`, for a request from a
+ * computer. Whether computers get a secret is the list's own answer. A name
+ * another secret gives sandboxes is taken too: the same save reaches them.
+ */
+function takenNameOnComputer(
+  holdings: readonly SecretHolding[],
+  name: string,
+): TakenName | null {
+  const named = holdings.find((secret) => secret.name === name);
+  if (named === undefined) {
+    const source = holdings.find((secret) => gives(secret, name));
+    if (source === undefined) return null;
+    return {
+      usable: false,
+      line: `${name} already comes from the secret ${source.name} on sandboxes. The agent can ask under another name.`,
+    };
+  }
+  if (named.computerRelease === "released") {
+    return { usable: true, line: null, replace: replaceTargetOf(named) };
+  }
+  return {
+    usable: false,
+    line: `${keptFromComputersLine(name, named.computerRelease)} The agent can ask under another name.`,
+  };
+}
+
+function keptFromComputersLine(
+  name: string,
+  reason: Exclude<SecretHolding["computerRelease"], "released">,
+): string {
+  switch (reason) {
+    case "login_in_parts":
+      return `${name} is already used by a login saved in parts, which computers aren't given.`;
+    case "not_a_variable":
+      return `${name} is already used by a key that isn't one value a program can read.`;
+    case "reserved_name":
+      return `${name} is already saved, but computers aren't given a name that ${RESERVED_NAME_CLAUSE}.`;
+    case "withheld":
+    case undefined:
+      return `${name} is already used by a key this computer isn't given.`;
+  }
+}
+
+/**
+ * What the environment already saves under `name`, for a request from the
+ * sandbox `hostId`, or null.
+ */
+function takenNameOnSandbox(
   holdings: readonly SecretHolding[],
   name: string,
   hostId: string | null,
 ): TakenName | null {
   const isHeld = (secret: SecretHolding): boolean =>
     secret.heldBy.some((holder) => holder.hostId === hostId);
-  const gives = (secret: SecretHolding): boolean =>
-    secret.variables.some((variable) => variable.name === name);
   const named = holdings.find((secret) => secret.name === name);
   if (named === undefined) {
-    const source = holdings.find((secret) => isHeld(secret) && gives(secret));
+    const source = holdings.find(
+      (secret) => isHeld(secret) && gives(secret, name),
+    );
     if (source === undefined) return null;
     return {
       usable: true,
@@ -187,14 +258,11 @@ function takenNameOf(
     return {
       usable: true,
       line: sentOnlyTo(named.destinationPatterns ?? []),
-      replace:
-        isEnvironmentListedSecret(named) && !isManagedGithubSecret(named)
-          ? { secretId: named.id, expectedVersionId: named.currentVersionId }
-          : null,
+      replace: replaceTargetOf(named),
     };
   }
   if (
-    gives(named) ||
+    gives(named, name) ||
     (named.kind !== "provider" && NAMED_FOR_ITSELF.has(named.protocol))
   ) {
     return {

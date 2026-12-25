@@ -55,7 +55,7 @@ import {
   useTaskMoveSetupStore,
   type TaskMoveSetupRecord,
 } from "@/stores/task-move/task-move-setup-store";
-import { SetupMarkBox } from "./task-move-views";
+import { KeptFromComputersLine, SetupMarkBox } from "./task-move-views";
 
 interface TaskMoveSetupStripActions {
   readonly onOpenSecrets: () => void;
@@ -160,7 +160,7 @@ function SetupPopoverRow(props: {
 }): ReactNode {
   const { item, onClose, actions } = props;
   switch (item.kind) {
-    case "sandbox-secret":
+    case "environment-secret":
       return (
         <li
           className="flex items-center justify-between gap-3 px-3.5 py-2.5"
@@ -177,8 +177,10 @@ function SetupPopoverRow(props: {
                 {item.key}
               </p>
               <p className="truncate text-ui-xs text-muted-foreground">
-                {formatBotAttribution(item.bots)} · Sandbox secret
+                {formatBotAttribution(item.bots)} ·{" "}
+                {item.onSandbox ? "Sandbox secret" : "Secret"}
               </p>
+              <KeptFromComputersLine reason={item.keptFromComputers} />
             </div>
           </div>
           <div className="shrink-0">

@@ -19,7 +19,11 @@ import {
 
 const harness = vi.hoisted(() => ({
   access: { canEdit: true, transportReadOnly: false },
-  secrets: { status: "ok", names: new Set<string>() } as DestinationSecretsRead,
+  secrets: {
+    status: "ok",
+    names: new Set<string>(),
+    onComputers: "none",
+  } as DestinationSecretsRead,
   connectors: {
     services: { status: "ok", services: [] },
     servers: { status: "ok", servers: [] },
@@ -168,7 +172,11 @@ beforeEach(() => {
   resetSetupStore();
   useSettingsEnvironmentPickStore.getState().setPick(null);
   harness.access = { canEdit: true, transportReadOnly: false };
-  harness.secrets = { status: "ok", names: new Set() };
+  harness.secrets = {
+    status: "ok",
+    names: new Set(),
+    onComputers: "none",
+  };
   harness.connectors = {
     services: { status: "ok", services: [] },
     servers: { status: "ok", servers: [] },
@@ -241,6 +249,45 @@ describe("TaskMoveSetupStrip", () => {
     );
     await user.click(screen.getByRole("button", { name: "Open Connectors ↗" }));
     expect(harness.navigate).toHaveBeenCalledWith("mcp-servers");
+  });
+
+  it("says why a computer doesn't get a key its destination has, and opens Secrets", async () => {
+    const user = userEvent.setup();
+    harness.secrets = {
+      status: "ok",
+      names: new Set(["API_KEY"]),
+      onComputers: new Map([["API_KEY", "login_in_parts"]]),
+    };
+    useTaskMoveSetupStore.getState().saveRecord({
+      userId: "user-me",
+      taskId: "task-1",
+      moveId: "computer",
+      destinationKind: "team",
+      destinationEnvironmentId: "env-acme",
+      destinationLabel: "Acme",
+      targetHostId: "host-mac",
+      targetHostLabel: "MacBook",
+      targetIsSandbox: false,
+      snapshot,
+    });
+    useTaskMoveSetupStore.getState().markLanded({
+      userId: "user-me",
+      taskId: "task-1",
+      moveId: "computer",
+      pausedThreads: [],
+    });
+    mount();
+    await user.click(
+      await screen.findByRole("button", { name: "Review setup" }),
+    );
+    expect(
+      screen.getByText(
+        "Sandboxes only: a login saved in parts. Save it again as one address to use it on computers.",
+      ),
+    ).toBeTruthy();
+    expect(document.body.textContent).not.toContain("Check API_KEY");
+    await user.click(screen.getByRole("button", { name: "Open Secrets ↗" }));
+    expect(harness.navigate).toHaveBeenCalledWith("secrets");
   });
 
   it("shows physical host checks, team viewer guidance, and Personal transport read-only guidance", async () => {
@@ -347,14 +394,22 @@ describe("TaskMoveSetupStrip", () => {
     );
     physicalView.unmount();
     resetSetupStore();
-    harness.secrets = { status: "ok", names: new Set() };
+    harness.secrets = {
+      status: "ok",
+      names: new Set(),
+      onComputers: "none",
+    };
     harness.connectors = {
       services: { status: "ok", services: [] },
       servers: { status: "ok", servers: [] },
     };
     saveSetup("auto-clear");
     const autoClearView = mount();
-    harness.secrets = { status: "ok", names: new Set(["API_KEY"]) };
+    harness.secrets = {
+      status: "ok",
+      names: new Set(["API_KEY"]),
+      onComputers: "none",
+    };
     harness.connectors = {
       services: { status: "ok", services: [] },
       servers: {
