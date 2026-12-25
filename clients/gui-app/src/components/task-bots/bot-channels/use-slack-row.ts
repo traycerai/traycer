@@ -1,4 +1,4 @@
-import { useCallback, useLayoutEffect, useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import type { UseQueryResult } from "@tanstack/react-query";
 import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
 import type { ChatService } from "@traycer/protocol/environment/connector-chat-services";
@@ -18,7 +18,7 @@ import {
   useSlackPage,
   type SlackPage,
 } from "@/hooks/bot-connectors/use-slack-page";
-import { useRereadOnReturn } from "@/hooks/environment/use-reread-on-return";
+import { useAppReturn } from "@/hooks/use-app-return";
 import { useOpenLink } from "@/lib/links/open-link";
 import {
   needsConnection,
@@ -108,11 +108,9 @@ function useAway({ refetch }: Pick<UseQueryResult, "refetch">): {
   readonly leave: () => void;
 } {
   const [away, setAway] = useState(false);
-  const back = useCallback(
-    () => refetch({ cancelRefetch: false }).then(() => setAway(false)),
-    [refetch],
-  );
-  useRereadOnReturn(away, back);
+  useAppReturn(away, () => {
+    void refetch({ cancelRefetch: false }).then(() => setAway(false));
+  });
   return { away, leave: () => setAway(true) };
 }
 
