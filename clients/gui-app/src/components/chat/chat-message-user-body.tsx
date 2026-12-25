@@ -377,6 +377,7 @@ function ExternalMessageDisplayView(props: {
   const { message, external } = props;
   // A bot's conversation draws the time inside the bubble instead.
   const courierSkin = useCourierSkin();
+  const otherPerson = useCourierOtherPerson();
   const { note } = external;
   const senderUnitId = chatFindMessageSenderUnitId(message.id);
   const line = isExternalNoteLine(message);
@@ -387,7 +388,7 @@ function ExternalMessageDisplayView(props: {
           "flex min-w-0 gap-1.5 text-ui-sm text-muted-foreground",
           // A note wraps, with the mark on its first line.
           note === undefined ? "items-center" : "items-start *:first:mt-0.5",
-          courierSkin && "justify-end",
+          courierSkin && !otherPerson && "justify-end",
         )}
       >
         <ExternalProviderMark provider={external.sender.provider} />
