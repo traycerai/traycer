@@ -74,6 +74,23 @@ describe("withoutRowsLeftOut", () => {
     ).toEqual([rows[0]]);
   });
 
+  it("drops a row the old index classes none while the new one has not come to it", () => {
+    const window = windowWith(hidden, { ruleVersion: 1 });
+    const replaced = (skeleton: TranscriptWindow["skeleton"]) => ({
+      ...window,
+      skeleton,
+      skeletonComplete: false,
+      invalidated: true,
+      carriedSkeleton: window.skeleton,
+    });
+
+    expect(withoutRowsLeftOut(rows, replaced([]))).toEqual([rows[0]]);
+    // The new index lists the row again, at another place.
+    expect(withoutRowsLeftOut(rows, replaced([skeletonEntry("m-1")]))).toBe(
+      rows,
+    );
+  });
+
   it("returns the same array when it drops nothing", () => {
     expect(
       withoutRowsLeftOut(

@@ -1,8 +1,11 @@
+import { displayOrder } from "@traycer/protocol/persistence/chat-transcript/focused-body";
 import {
   settledFocusedPart,
   settledFocusedRows,
   type FocusedPart,
 } from "@traycer/protocol/persistence/chat-transcript/focused-parts";
+import { focusedTurnSlices } from "@traycer/protocol/persistence/chat-transcript/focused-turn";
+import { planAssistantTurnRows } from "@traycer/protocol/persistence/chat-transcript/row-projection";
 import type { OpenContentBlock } from "@traycer/protocol/persistence/epic/open-harness-records";
 import { beforeEach, describe, expect, it } from "vitest";
 import {
@@ -15,6 +18,7 @@ import {
   fileChange,
   INPUT_REQUEST_STAMP,
   interview,
+  parseBlock,
   PERMISSION_REQUEST_STAMP,
   PERSON_SENDER,
   REACTION_STAMP,
@@ -356,7 +360,7 @@ describe("settledFocusedPart's copy of a settled part", () => {
     expect(JSON.stringify(first)).not.toContain("PRIVATE");
   });
 
-  it("shrinks a part of private steps alone to one stub", () => {
+  it("shrinks a part of private steps alone to a stub on each side of its last text", () => {
     const copy = copyOf(
       [1, 2, 3].flatMap(() => [
         reasoning({ content: "PRIVATE-thinking" }),
@@ -364,7 +368,7 @@ describe("settledFocusedPart's copy of a settled part", () => {
         text({ text: "PRIVATE-prose" }),
       ]),
     );
-    expect(copy).toHaveLength(1);
+    expect(copy.map((block) => block.type)).toEqual(["reasoning", "text"]);
     expect(JSON.stringify(copy)).not.toContain("PRIVATE");
   });
 
@@ -390,7 +394,7 @@ describe("settledFocusedPart's copy of a settled part", () => {
     ]);
   });
 
-  it("leaves one stub for a left-out stretch across two edits", () => {
+  it("counts a left-out stretch across two edits as one", () => {
     const stretch = (): readonly Block[] => [
       reasoning({}),
       toolCall({}),
@@ -403,11 +407,84 @@ describe("settledFocusedPart's copy of a settled part", () => {
       fileChange({ blockId: "two:file-change:0" }),
       ...stretch(),
     ]);
-    expect(copy.map((block) => block.type).sort()).toEqual([
+    expect(copy.map((block) => block.type)).toEqual([
+      "reasoning",
       "file_change",
       "file_change",
       "text",
     ]);
+  });
+});
+
+/** The ids each row of the turn draws, in order. */
+function drawnIn(blocks: readonly OpenContentBlock[]): readonly unknown[] {
+  const plan = planAssistantTurnRows(blocks);
+  const models = focusedTurnSlices({
+    slices: plan.entries.flatMap((entry) =>
+      entry.kind === "slice"
+        ? [
+            {
+              chunkIndex: entry.chunkIndex,
+              split: plan.split,
+              blockIds: entry.blockIndices.map(
+                (index) => blocks[index].blockId,
+              ),
+            },
+          ]
+        : [],
+    ),
+    blocksById: new Map(blocks.map((block) => [block.blockId, block])),
+    harnessId: "claude",
+    events: [],
+  });
+  if (models === "unknown") throw new Error("a block stands twice");
+  return Array.from(models.values(), displayOrder);
+}
+
+describe("the artifact cards of a later part", () => {
+  const card = (at: number): OpenContentBlock =>
+    parseBlock(
+      artifactOperation({
+        blockId: `card at ${String(at)}`,
+        timestamp: at,
+        operation: "create",
+        kind: "html",
+      }),
+    );
+
+  it.each([
+    {
+      name: "two texts",
+      closed: () => [text({ timestamp: 10 }), text({ timestamp: 20 })],
+    },
+    {
+      name: "a step and a text",
+      closed: () => [reasoning({ timestamp: 10 }), text({ timestamp: 20 })],
+    },
+    {
+      name: "a text and an edit kept for the changed files",
+      closed: () => [
+        text({ timestamp: 20 }),
+        fileChange({ blockId: "one:file-change:0", timestamp: 10 }),
+      ],
+    },
+    {
+      name: "a text and a text of a card before the steer",
+      closed: () => [
+        subagent({ blockId: "card", timestamp: 1 }),
+        steer({ blockId: "s1", messageId: "m-s1", timestamp: 2 }),
+        reasoning({ timestamp: 10 }),
+        text({ timestamp: 20 }),
+        text({ timestamp: 30, parentBlockId: "card" }),
+      ],
+    },
+  ])("stand over the copy as over the whole part of $name", ({ closed }) => {
+    const blocks = closed();
+    const cards = [card(15), card(5)];
+
+    expect(drawnIn([...copyOf(blocks), ...cards])).toEqual(
+      drawnIn([...blocks.map(parseBlock), ...cards]),
+    );
   });
 });
 

@@ -149,6 +149,30 @@ describe("Focused exchange rows with no peer among their agents", () => {
     });
   });
 
+  it("are still loaded when required though no row takes a place", () => {
+    const window = focusedWindow(
+      [exchange("x-0", WORKER), exchange("x-1", WORKER)],
+      [],
+      [],
+    );
+
+    expect(planTranscriptHydration(window, null, [1])).toEqual({
+      fromOrdinal: 1,
+      toOrdinal: 2,
+    });
+  });
+
+  it("are not loaded with nothing required, on screen or not", () => {
+    const window = focusedWindow(
+      [exchange("x-0", WORKER), exchange("x-1", WORKER)],
+      [],
+      [],
+    );
+
+    expect(planTranscriptHydration(window, null, [])).toBeNull();
+    expect(planTranscriptHydration(window, all(window), [])).toBeNull();
+  });
+
   it("are still a gap when the row ends a new bot's greeting turn", () => {
     const greeting = botGreetingMessageId("chat-1");
     const window = focusedWindow(

@@ -45,6 +45,7 @@ import {
   HIDDEN_READ,
   mixedTurn,
   skeletonOf,
+  wheelTo,
   type PagedChat,
   type PagedStream,
 } from "./chat-tile-focused-jump-scene";
@@ -205,8 +206,12 @@ function expectFocusedOnScreen(): void {
   expect(screen.getByText(CARRIED_TEXT)).toBeTruthy();
 }
 
-function expectDetailedOnScreen(): void {
+/** Detailed's own rows, the hidden call among them. */
+async function expectDetailedOnScreen(): Promise<void> {
   expect(bubbles()).toBe(0);
+  // Here a list that mounts at its end with every row draws none before it is
+  // scrolled.
+  await wheelTo(0);
   expect(hiddenCall()).not.toBeNull();
 }
 
@@ -235,7 +240,7 @@ describe("a move in progress and the two views", () => {
     expectFocusedOnScreen();
 
     await deliver(1, detailedChat());
-    expect(bubbles()).toBe(0);
+    await expectDetailedOnScreen();
   });
 
   it("draws the carried Focused rows in Focused when the tile mounts wanting Detailed", async () => {
@@ -247,7 +252,7 @@ describe("a move in progress and the two views", () => {
     expectFocusedOnScreen();
 
     await deliver(1, detailedChat());
-    expect(bubbles()).toBe(0);
+    await expectDetailedOnScreen();
   });
 
   it("replaces the list at once on the eye when the carried rows are whole", async () => {
@@ -256,13 +261,13 @@ describe("a move in progress and the two views", () => {
 
     await pressEye();
 
-    expect(bubbles()).toBe(0);
+    await expectDetailedOnScreen();
   });
 
   it("draws Detailed from carried whole rows when the tile mounts wanting it", async () => {
     setCourierDetailedView(CHAT_ARTIFACT.id, true);
     await renderMidMove(detailedChat());
 
-    expectDetailedOnScreen();
+    await expectDetailedOnScreen();
   });
 });

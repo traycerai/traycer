@@ -2956,10 +2956,24 @@ interface AskedBlockJump {
   readonly card: ChatScrollCardKind;
 }
 
+/** Expands the card `blockId` is drawn as; an inline plan has nothing to open. */
+function openBlockCard(
+  tileInstanceId: string,
+  blockId: string,
+  card: ChatScrollCardKind,
+): void {
+  if (card === "subagent") {
+    useSubagentOpenStore.getState().setOpen(tileInstanceId, blockId, true);
+  } else if (card === "tool") {
+    useToolOpenStore.getState().setOpen(tileInstanceId, blockId, true);
+  }
+}
+
 /**
  * Asks the host for the row of `jump`'s block and lands on it, if that row is
  * loaded. A block no Focused row holds may be one its turn was reduced by, and
- * a press on it scrolls to the row that held it.
+ * a press on it scrolls to the row that held it. `jumpInDetailed` takes over a
+ * jump whose person has switched to Detailed, where the row may not be loaded.
  */
 function useLandAskedBlock(
   args: Omit<ChatTileLocateArgs, "target"> & {
@@ -2972,9 +2986,11 @@ function useLandAskedBlock(
       glide: QuoteGlide,
       locatedRowId: string | null,
     ) => void;
+    readonly jumpInDetailed: (jump: AskedBlockJump) => void;
   },
 ): void {
-  const { focused, jump, messagesRef, scrollToBlock, setJump } = args;
+  const { focused, jump, jumpInDetailed, messagesRef } = args;
+  const { scrollToBlock, setJump } = args;
   const inFocusedIndex = focused !== null;
   const blockId = jump?.blockId ?? null;
   const target = useMemo<TranscriptRowLocator | null>(
@@ -2989,12 +3005,20 @@ function useLandAskedBlock(
     const landed = locatedLanding(answer, messagesRef.current);
     queueMicrotask(() => {
       setJump(null);
-      if (inFocusedIndex && landed === null) return;
-      // The person switched to Detailed before the host answered: its rows hold
-      // their blocks whole, so the block is looked for in them.
-      scrollToBlock(jump.blockId, jump.card, NO_GLIDE, landed?.rowId ?? null);
+      if (!inFocusedIndex) jumpInDetailed(jump);
+      else if (landed !== null) {
+        scrollToBlock(jump.blockId, jump.card, NO_GLIDE, landed.rowId);
+      }
     });
-  }, [answer, inFocusedIndex, jump, messagesRef, scrollToBlock, setJump]);
+  }, [
+    answer,
+    inFocusedIndex,
+    jump,
+    jumpInDetailed,
+    messagesRef,
+    scrollToBlock,
+    setJump,
+  ]);
 }
 
 /** `null` on a copy whose one window serves both views. */
@@ -3200,11 +3224,19 @@ interface ChatTileSessionViewBodyProps extends ChatTileSessionViewProps {
   readonly transcriptReveal: SurfaceReveal | null;
 }
 
-/** Whether `handle`'s transcript is on screen now, or was before. */
-function useDrawnOnce(handle: ChatSessionStoreHandle, drawn: boolean): boolean {
+/**
+ * Whether `handle`'s transcript is on screen now, or was before. One that went
+ * back to loading opens anew.
+ */
+function useDrawnOnce(
+  handle: ChatSessionStoreHandle,
+  drawn: boolean,
+  loading: boolean,
+): boolean {
   const [drawnFor, setDrawnFor] = useState<ChatSessionStoreHandle | null>(null);
   if (drawn && drawnFor !== handle) setDrawnFor(handle);
-  return drawn || drawnFor === handle;
+  if (!drawn && loading && drawnFor !== null) setDrawnFor(null);
+  return drawn || (!loading && drawnFor === handle);
 }
 
 /**
@@ -3564,16 +3596,7 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewBodyProps) {
         if (inFocusedIndex) setAskedBlockJump({ blockId, card });
         return;
       }
-      if (card === "subagent") {
-        useSubagentOpenStore
-          .getState()
-          .setOpen(props.node.instanceId, blockId, true);
-      } else if (card === "tool") {
-        useToolOpenStore
-          .getState()
-          .setOpen(props.node.instanceId, blockId, true);
-      }
-      // `plan`: the inline plan card is already visible; no collapsible to open.
+      openBlockCard(props.node.instanceId, blockId, card);
       issueScrollRequest({
         kind: "message",
         messageId,
@@ -3684,6 +3707,20 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewBodyProps) {
   );
   const consumeTranscriptJump = useChatTranscriptJumpStore(
     (s) => s.consumeJump,
+  );
+  const requestTileJump = useChatTranscriptJumpStore((s) => s.requestTileJump);
+  // Parked like a jump from outside the tile, which asks for a row that is not
+  // loaded and waits for it. That one opens the card of a block no background
+  // item names as a tool, so the card is opened here.
+  const jumpInDetailed = useCallback(
+    ({ blockId, card }: AskedBlockJump): void => {
+      openBlockCard(props.node.instanceId, blockId, card);
+      requestTileJump(hostId, props.node.id, props.node.instanceId, {
+        kind: "block",
+        blockId,
+      });
+    },
+    [hostId, props.node.id, props.node.instanceId, requestTileJump],
   );
   // Reached through the session rather than the `view` projection: this is an
   // ACTION, stable for the life of the window it belongs to, so routing it
@@ -3819,6 +3856,7 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewBodyProps) {
     focused: focusedLocate,
     messagesRef,
     scrollToBlock,
+    jumpInDetailed,
   });
   const holdRowInDetailed = useHoldRowInDetailed(viewHandle);
   const scrollRequest = useScrollRequestForView({
@@ -5560,6 +5598,7 @@ function useChatTileSessionViewModel(
   const opensLoaded = useDrawnOnce(
     handle,
     props.opensLoaded || drawsOpening || transcript !== sessionTranscript,
+    !transcript.snapshotLoaded,
   );
   // Read live, hidden or not: the queue projection decides which queued prompt
   // an open queue edit still names, and the composer's signed-out defaults

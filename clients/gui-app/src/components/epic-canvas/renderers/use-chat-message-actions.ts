@@ -1310,7 +1310,14 @@ export function useChatMessageActions(
     if (userMessageSenderForProfile(profile) === null) return;
     if (revertScopeLoading) {
       const { sessionId } = activeInlineEdit;
-      if (awaitingScopeRef.current?.sessionId !== sessionId) {
+      const awaiting = awaitingScopeRef.current;
+      // A press whose account has gone sends nothing, so it holds no place
+      // against a later one.
+      if (
+        awaiting === null ||
+        awaiting.sessionId !== sessionId ||
+        writePressEnded(awaiting.press)
+      ) {
         awaitingScopeRef.current = { sessionId, press: takeWritePress() };
       }
       return;

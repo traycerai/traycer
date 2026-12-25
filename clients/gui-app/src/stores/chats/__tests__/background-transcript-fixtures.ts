@@ -221,6 +221,7 @@ export function chat(input: {
     storeOf: (index: Index) =>
       index === input.index ? behindStore : screenStore,
     open,
+    openAgain: () => undefined,
     openBehind,
     ready: (index: Index) => index !== input.index || behindReady,
     behind: (index: Index) => index === input.index && behindEnded,

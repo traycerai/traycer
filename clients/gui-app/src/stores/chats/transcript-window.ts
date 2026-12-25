@@ -1779,6 +1779,19 @@ function retainUnavailableRows(
   };
 }
 
+/** `window`, its newest row to be asked for even if the host had it incomplete. */
+export function withNewestRowToAskFor(
+  window: TranscriptWindow,
+): TranscriptWindow {
+  const newest = transcriptTailEnd(window) - 1;
+  return retainUnavailableRows(
+    window,
+    window.unavailableRowOrdinals.flatMap((ordinal, index) =>
+      ordinal === newest ? [] : [index],
+    ),
+  );
+}
+
 function withoutUnavailableRows(
   window: TranscriptWindow,
   rowIds: readonly string[],
@@ -10669,7 +10682,9 @@ export function planTranscriptHydration(
 ): OrdinalRange | null {
   if (window.invalidated) return null;
   const tailEnd = transcriptTailEnd(window);
-  if (tailEnd === 0) return null;
+  // Rows that take no place are never loaded for their own sake, but a jump or
+  // a find can still require one.
+  if (tailEnd === 0) return firstRequiredGap(window, required);
   const pendingTail = firstUnresolvedSetupRange(window, {
     fromOrdinal: tailEnd - 1,
     toOrdinal: tailEnd,

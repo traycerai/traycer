@@ -2,6 +2,7 @@ import {
   createContext,
   use,
   useCallback,
+  useEffect,
   useLayoutEffect,
   useState,
   useSyncExternalStore,
@@ -20,11 +21,17 @@ import {
 import type { ViewOpening } from "@/stores/chats/opening-screen";
 import { useFirstScreenLoaded } from "@/stores/chats/use-first-screen-loaded";
 
+/** How long a late or lost answer keeps the view the person asked for away. */
+const SWITCH_WAIT_MS = 2_000;
+
 interface DrawnTranscript {
   readonly handle: ChatSessionStoreHandle;
   readonly index: TranscriptIndex;
+  readonly session: StoreApi<ChatSessionState>;
   /** Whether its rows are on screen, and not the loading state. */
   readonly loaded: boolean;
+  /** Whether it took the place of the other view without waiting for its rows. */
+  readonly late: boolean;
 }
 
 interface TranscriptOnScreen {
@@ -68,7 +75,11 @@ export function useTranscriptAround<Session>(
  *
  * A view whose rows are still on their way does not replace one that is on
  * screen: the person keeps reading the rows they have until those the other
- * view opens on are here, so a switch never shows a placeholder.
+ * view opens on are here, so a switch never shows a placeholder. An answer that
+ * takes longer than {@link SWITCH_WAIT_MS} is asked for again, and the wanted
+ * view opens without it, as a chat does: loading until its rows are in. The same
+ * goes for a view whose own window comes to serve it while it is on screen: the
+ * rows it was drawn from until then stay as long.
  *
  * `wanted` is `null` while it is not known which view the chat shows. What is
  * on screen then stays, and with nothing there no view is opened or drawn.
@@ -88,19 +99,58 @@ export function useTranscriptOnScreen(
   const [drawn, setDrawn] = useState<DrawnTranscript>({
     handle,
     index: wanted ?? "detailed",
+    session: handle.store,
     loaded: false,
+    late: false,
   });
-  const onScreen = drawn.handle === handle && drawn.loaded ? drawn.index : null;
-  const known = wanted ?? onScreen;
-  const next = known ?? "detailed";
+  const { onScreen, known, next, late } = viewsAsked(drawn, handle, wanted);
+  const { subscribe, nextSession, behind } = useViewStores(
+    handle,
+    wanted,
+    next,
+  );
+  const replaces = onScreen !== null && onScreen !== next;
+  useLateSwitch(handle, next, replaces, setDrawn);
+  const nextLoaded = useFirstScreenLoaded(
+    nextSession,
+    opening,
+    replaces || late,
+    known !== null && !(replaces && behind),
+  );
+  const index = useSyncExternalStore(subscribe, () =>
+    indexOnScreen({ handle, next, nextLoaded, carried, onScreen }),
+  );
+  const keepsRows = onScreen === index && index === next && !nextLoaded;
+  const session = useSyncExternalStore(subscribe, () =>
+    keepsRows && servesView(drawn.session.getState(), index)
+      ? drawn.session
+      : (views?.storeOf(index) ?? handle.store),
+  );
+  const loaded = index !== next || nextLoaded || session !== nextSession;
+  const now = { handle, index, session, loaded, late: late && !loaded };
+  if (drawnChanged(drawn, now)) setDrawn(now);
+  return { index, session, loaded };
+}
+
+/** How the views of `handle` are read: the wanted view's session, and whether it is behind. */
+function useViewStores(
+  handle: ChatSessionStoreHandle,
+  wanted: TranscriptIndex | null,
+  next: TranscriptIndex,
+): {
+  readonly subscribe: (listener: () => void) => () => void;
+  readonly nextSession: StoreApi<ChatSessionState>;
+  readonly behind: boolean;
+} {
+  const views = handle.transcripts ?? null;
+  useLayoutEffect(() => {
+    if (wanted !== null) views?.open(wanted);
+  }, [views, wanted]);
   const subscribe = useCallback(
     (listener: () => void) =>
       views?.subscribe(listener) ?? handle.store.subscribe(listener),
     [views, handle],
   );
-  useLayoutEffect(() => {
-    if (wanted !== null) views?.open(wanted);
-  }, [views, wanted]);
   const nextSession = useSyncExternalStore(
     subscribe,
     () => views?.storeOf(next) ?? handle.store,
@@ -109,33 +159,93 @@ export function useTranscriptOnScreen(
     subscribe,
     () => views?.behind(next) ?? false,
   );
-  const replaces = onScreen !== null && onScreen !== next;
-  const nextLoaded = useFirstScreenLoaded(
-    nextSession,
-    opening,
-    replaces,
-    known !== null && !(replaces && behind),
+  return { subscribe, nextSession, behind };
+}
+
+/**
+ * The view on screen, the one the chat shows, the one to draw next, and whether
+ * that one took the screen without waiting for its rows.
+ */
+function viewsAsked(
+  drawn: DrawnTranscript,
+  handle: ChatSessionStoreHandle,
+  wanted: TranscriptIndex | null,
+): {
+  readonly onScreen: TranscriptIndex | null;
+  readonly known: TranscriptIndex | null;
+  readonly next: TranscriptIndex;
+  readonly late: boolean;
+} {
+  const mine = drawn.handle === handle;
+  const onScreen = mine && drawn.loaded ? drawn.index : null;
+  const known = wanted ?? onScreen;
+  const next = known ?? "detailed";
+  return {
+    onScreen,
+    known,
+    next,
+    late: mine && drawn.index === next && drawn.late,
+  };
+}
+
+function drawnChanged(drawn: DrawnTranscript, now: DrawnTranscript): boolean {
+  return (
+    drawn.handle !== now.handle ||
+    drawn.index !== now.index ||
+    drawn.session !== now.session ||
+    drawn.loaded !== now.loaded
   );
-  const index = useSyncExternalStore(subscribe, () => {
-    if (nextLoaded && views?.ready(next) === true) return next;
-    const focused = views?.storeOf("focused") ?? handle.store;
-    if (focusedStandsIn(focused, carried)) return "focused";
-    if (views === null || onScreen === null) return next;
-    return mayReplace(views, onScreen) ? next : onScreen;
-  });
-  const loaded = index !== next || nextLoaded;
-  if (
-    drawn.handle !== handle ||
-    drawn.index !== index ||
-    drawn.loaded !== loaded
-  ) {
-    setDrawn({ handle, index, loaded });
-  }
-  const session = useSyncExternalStore(
-    subscribe,
-    () => views?.storeOf(index) ?? handle.store,
+}
+
+/**
+ * After {@link SWITCH_WAIT_MS} the wanted view takes the place of the one on
+ * screen, and what it lacks is asked for once more.
+ */
+function useLateSwitch(
+  handle: ChatSessionStoreHandle,
+  next: TranscriptIndex,
+  replaces: boolean,
+  setDrawn: (drawn: DrawnTranscript) => void,
+): void {
+  const views = handle.transcripts ?? null;
+  useEffect(() => {
+    if (!replaces) return;
+    const timer = window.setTimeout(() => {
+      views?.openAgain(next);
+      const session = views?.storeOf(next) ?? handle.store;
+      setDrawn({ handle, index: next, session, loaded: false, late: true });
+    }, SWITCH_WAIT_MS);
+    return () => window.clearTimeout(timer);
+  }, [handle, next, replaces, setDrawn, views]);
+}
+
+/** The view drawn now: the wanted one as soon as it can be. */
+function indexOnScreen(input: {
+  readonly handle: ChatSessionStoreHandle;
+  readonly next: TranscriptIndex;
+  readonly nextLoaded: boolean;
+  readonly carried: TranscriptWindow | null;
+  readonly onScreen: TranscriptIndex | null;
+}): TranscriptIndex {
+  const { handle, next, nextLoaded, carried, onScreen } = input;
+  const views = handle.transcripts ?? null;
+  if (nextLoaded && views?.ready(next) === true) return next;
+  const focused = views?.storeOf("focused") ?? handle.store;
+  if (focusedStandsIn(focused, carried)) return "focused";
+  if (views === null || onScreen === null) return next;
+  return mayReplace(views, onScreen) ? next : onScreen;
+}
+
+/**
+ * Whether rows of `state` can be drawn in that view. The full index holds those
+ * of both views; a Focused index lacks rows and bodies Detailed draws.
+ */
+function servesView(state: ChatSessionState, index: TranscriptIndex): boolean {
+  return (
+    state.snapshotLoaded &&
+    (index === "focused" ||
+      transcriptIndexOf(state.transcriptWindow) === "detailed")
   );
-  return { index, session, loaded };
 }
 
 function focusedStandsIn(

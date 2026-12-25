@@ -9286,8 +9286,8 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     [blockReveal, onRowsDrawn, scheduleChatFindMountedHighlightSync],
   );
   useEffect(() => {
-    if (empty) onRowsDrawn?.();
-  }, [empty, onRowsDrawn]);
+    if (empty || foldOnly) onRowsDrawn?.();
+  }, [empty, foldOnly, onRowsDrawn]);
 
   const placeholderPaintLog = useMemo(
     () => ({

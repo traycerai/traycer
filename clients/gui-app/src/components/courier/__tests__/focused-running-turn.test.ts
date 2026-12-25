@@ -456,9 +456,42 @@ function lateCardTimeline(shape: {
   });
 }
 
+/** Two cards of a later part, the second from before all an earlier part holds. */
+function lateCardPairTimeline(
+  name: string,
+  earlier: (w: Writer, between: () => void) => void,
+): Timeline {
+  return writeTimeline(`two late cards around ${name}`, "claude", (w) => {
+    const first = w.now();
+    let second = 0;
+    earlier(w, () => {
+      second = w.now();
+    });
+    [second, first].forEach((timestamp, index) => {
+      w.privateSteps(1);
+      artifactOperation(
+        w,
+        `late-${String(index)}`,
+        { operation: "create", kind: "html" },
+        { timestamp, artifactId: `late-doc-${String(index)}` },
+      );
+    });
+  });
+}
+
 function lateCardTimelines(): readonly Timeline[] {
   const fillers = ["text", "reasoning", "command", "mix"] as const;
   return [
+    lateCardPairTimeline("two texts", (w, between) => {
+      w.text({});
+      between();
+      w.text({});
+    }),
+    lateCardPairTimeline("a step and a text", (w, between) => {
+      w.command({});
+      between();
+      w.text({});
+    }),
     ...fillers.flatMap((filler) =>
       (["run start", "mid run", "run end"] as const).map((place) =>
         lateCardTimeline({ filler, place, kind: "html" }),

@@ -5,6 +5,8 @@ import { botGreetingMessageId } from "@traycer/protocol/host/courier/constants";
 import type { RowSkeletonEntry } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
 import {
   BOT,
+  FOLDED,
+  OLD_ROWS,
   bubbleRow,
   cleanUpOldHistoryEnvironment,
   installOldHistoryEnvironment,
@@ -306,6 +308,15 @@ describe("telling the tile the rows are on the page", () => {
     const onRowsDrawn = vi.fn();
     mount({ ...scene(null, []), onRowsDrawn });
     await settle();
+    expect(onRowsDrawn).toHaveBeenCalled();
+  });
+
+  it("says so for a chat whose only row is the closed fold of its old history", async () => {
+    const onRowsDrawn = vi.fn();
+    mount({ ...scene(FOLDED, OLD_ROWS), onRowsDrawn });
+    await settle();
+    expect(screen.getByTestId("old-history-fold")).toBeTruthy();
+    expect(screen.queryByText("Old question")).toBeNull();
     expect(onRowsDrawn).toHaveBeenCalled();
   });
 });

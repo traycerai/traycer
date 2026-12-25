@@ -114,11 +114,12 @@ export function useChatLocateRowAnswer(
       ? UNSUPPORTED
       : FAILED;
   }
-  // A miss stands only once no new ask is in flight: a reader mounted to ask
-  // again finds the earlier miss still cached while its own request runs. (A
-  // rejection needs no such guard: asking again puts the query back to
-  // pending, out of its error.)
-  return located.status === "missing" && isFetching ? WAITING : located;
+  // "No row to land on" stands only once no new ask is in flight: a reader
+  // mounted to ask again finds the earlier answer still cached while its own
+  // request runs, and the row may have come into the view since. (A rejection
+  // needs no such guard: asking again puts the query back to pending, out of
+  // its error.)
+  return located.status !== "found" && isFetching ? WAITING : located;
 }
 
 export interface ChatLocateRowArgs {
@@ -179,7 +180,8 @@ export interface LocatedRow {
  * - `found`: the ordinal, in this window's epoch. `row` is set for a window of
  *   the Focused index only.
  * - `hidden`: the row exists and Focused does not list it. `lastListedOrdinal`
- *   is the last row Focused does list of the same record, if any.
+ *   is the last row Focused does list of the same record, if any. Like
+ *   `missing`, it reads `waiting` while the row is asked for again.
  * - `missing`: settled without a row. Final for this target and epoch until
  *   it is asked again: while a new ask is in flight the earlier miss is not
  *   its answer, and it reads `waiting`. `cause` says how it settled: the

@@ -367,6 +367,20 @@ describe("useChatLocateRowAnswer for a window of the Focused index", () => {
     });
   });
 
+  it("reads waiting while a new request runs over a cached hidden answer", () => {
+    const hidden: ChatLocateRowResponse = {
+      found: false,
+      hiddenInFocused: {
+        epoch: 7,
+        rowId: "row-hidden",
+        blockId: null,
+        lastListedOrdinal: null,
+      },
+    };
+    status.fetching = true;
+    expect(locateFocused(hidden, "row-2")).toEqual({ status: "waiting" });
+  });
+
   it("does not use an ordinal that names no row as a Focused position", () => {
     expect(
       locateFocused({ found: true, ordinal: 2, epoch: 7 }, "row-2"),

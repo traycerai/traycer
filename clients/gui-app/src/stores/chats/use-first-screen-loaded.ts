@@ -29,8 +29,8 @@ interface FirstScreen {
  * is drawn. The answer holds for the store: a row that arrives later without
  * its body does not take it back.
  *
- * Unless it `replaces` a view on screen, which can stay meanwhile, a Detailed
- * view is drawn as soon as its newest row is there.
+ * Unless it `replaces` a view that is on screen, or was until this one was late,
+ * a Detailed view is drawn as soon as its newest row is there.
  *
  * Without `current`, what the store holds is not what the view will open on:
  * nothing is judged by it, asked of it or timed from it.

@@ -78,13 +78,16 @@ import {
   silentTurn,
   skeletonOf,
   steeredTurn,
+  wheelTo,
   type PagedChat,
   type PagedStream,
 } from "./chat-tile-focused-jump-scene";
 
 const FOCUSED_EPOCH = 7;
 const locateRequests: ChatLocateRowRequest[] = [];
-let locate: (request: ChatLocateRowRequest) => ChatLocateRowResponse;
+let locate: (
+  request: ChatLocateRowRequest,
+) => ChatLocateRowResponse | Promise<ChatLocateRowResponse>;
 /** The session's subscription first, then the Detailed view's once opened. */
 const streams: PagedStream[] = [];
 const closedStreams = new Set<PagedStream>();
@@ -391,6 +394,29 @@ describe("a jump in the Focused view over the Focused index", () => {
     expect(highlighted()).toBe(1);
   });
 
+  /** A press on a running command whose block the Focused rows leave out. */
+  async function pressBackgroundItem(
+    session: PagedStream,
+    focused: PagedChat,
+  ): Promise<void> {
+    const item: BackgroundItem = {
+      taskId: "task-1",
+      kind: "command",
+      title: "bun test",
+      blockId: HIDDEN_READ,
+      parentTaskId: null,
+      scheduledFor: null,
+      individualStopUnavailable: null,
+    };
+    emitPaged(session, focused, 0, [item]);
+    await settleLegendList();
+    fireEvent.click(
+      screen.getByRole("button", { name: /Background.*1 running/ }),
+    );
+    fireEvent.click(screen.getByRole("button", { name: /bun test.*Command/ }));
+    await settleLegendList();
+  }
+
   const locateHiddenRead = (focused: PagedChat) => () => ({
     found: true as const,
     ordinal: ordinalIn(focused, "assistant:turn-message-mixed"),
@@ -419,25 +445,34 @@ describe("a jump in the Focused view over the Focused index", () => {
       allLoaded(around(mixedTurn())),
     );
     locate = locateHiddenRead(focused);
-    const item: BackgroundItem = {
-      taskId: "task-1",
-      kind: "command",
-      title: "bun test",
-      blockId: HIDDEN_READ,
-      parentTaskId: null,
-      scheduledFor: null,
-      individualStopUnavailable: null,
-    };
-    emitPaged(session, focused, 0, [item]);
-    await settleLegendList();
-
-    fireEvent.click(
-      screen.getByRole("button", { name: /Background.*1 running/ }),
-    );
-    fireEvent.click(screen.getByRole("button", { name: /bun test.*Command/ }));
-    await settleLegendList();
+    await pressBackgroundItem(session, focused);
 
     expectAskedInFocused();
+    expectLandedOn("assistant:turn-message-mixed");
+    expect(openedReads()).toHaveLength(1);
+  });
+
+  it("lands a background item in Detailed when the person switches before the host has answered", async () => {
+    const messages = around(mixedTurn());
+    const { focused, session } = await openDense({
+      ...allLoaded(messages),
+      detailedTailFrom: 12,
+    });
+    const detailed = detailedChat(messages);
+    const target = ordinalIn(detailed, "assistant:turn-message-mixed");
+    locate = (request) =>
+      request.focused === undefined
+        ? { found: true, ordinal: target, epoch: detailed.epoch }
+        : new Promise(() => undefined);
+    await pressBackgroundItem(session, focused);
+    expect(highlighted()).toBe(0);
+
+    await showDetailed();
+    const full = streams.at(1);
+    if (full === undefined) throw new Error("expected the Detailed stream");
+    await serveRanges(full, detailed);
+    await settleLegendList();
+
     expectLandedOn("assistant:turn-message-mixed");
     expect(openedReads()).toHaveLength(1);
   });
@@ -452,15 +487,7 @@ describe("a jump in the Focused view over the Focused index", () => {
       detailedTailFrom: 30,
       detailedAnswers,
     });
-    const scroller = screen.getByTestId("chat-messages-scroll");
-    await act(async () => {
-      fireEvent.wheel(scroller, { deltaY: -120 });
-      scroller.scrollTop = 0;
-      fireEvent.scroll(scroller);
-      await advanceLegendListFrames(1);
-      fireEvent(scroller, new Event("scrollend"));
-    });
-    await settleLegendList();
+    await wheelTo(0);
     await serveRanges(session, focused);
     await advanceLegendListTime(CHAT_NAVIGATION_HIGHLIGHT_DURATION_MS);
 
@@ -569,19 +596,6 @@ describe("a jump in the Focused view over the Focused index", () => {
 });
 
 describe("the load of Detailed behind a Focused chat", () => {
-  /** A wheel up the list, to `top`. */
-  async function wheelTo(top: number): Promise<void> {
-    const scroller = screen.getByTestId("chat-messages-scroll");
-    await act(async () => {
-      fireEvent.wheel(scroller, { deltaY: -120 });
-      scroller.scrollTop = top;
-      fireEvent.scroll(scroller);
-      await advanceLegendListFrames(1);
-      fireEvent(scroller, new Event("scrollend"));
-    });
-    await settleLegendList();
-  }
-
   it("ends its stream when the person wheels the list", async () => {
     const { session } = await openDense({
       ...allLoaded(personTurns()),

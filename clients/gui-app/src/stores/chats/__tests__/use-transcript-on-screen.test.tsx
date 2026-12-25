@@ -32,12 +32,20 @@ import {
   type Harness,
 } from "./chat-transcript-views-harness";
 import {
+  answerAsk,
   answerLastAsk,
+  askAt,
   chatOf,
   deliver,
   snapshotOf,
 } from "./focused-exchange-chat-fixtures";
-import { CHAT_ID, hostSkeleton, snapshot } from "./held-records-host-fixture";
+import {
+  CHAT_ID,
+  hostAnswer,
+  hostSkeleton,
+  indexChanged,
+  snapshot,
+} from "./held-records-host-fixture";
 
 interface Props {
   readonly handle: ChatSessionStoreHandle;
@@ -47,6 +55,7 @@ interface Props {
 interface Drawn {
   readonly index: TranscriptIndex;
   readonly session: StoreApi<ChatSessionState>;
+  readonly loaded: boolean;
 }
 
 function draw(initial: Props, opening: ViewOpening) {
@@ -164,6 +173,25 @@ describe("useTranscriptOnScreen", () => {
     expect(renders.at(-1)?.index).toBe("focused");
     first.handle.dispose();
     second.handle.dispose();
+  });
+
+  it("draws Detailed from its own window, not from a session that went over to the Focused index", () => {
+    const harness = answered("detailed");
+    const { handle } = harness;
+    const { result } = draw({ handle, wanted: "detailed" }, AT_THE_NEWEST);
+    expect(result.current).toMatchObject({ index: "detailed", loaded: true });
+
+    act(() => {
+      streamAt(harness.session, 0).callbacks.onWindowedSnapshot(
+        inIndex("focused", oneRow("converted", 2)),
+      );
+    });
+
+    const detailed = viewsOf(harness).storeOf("detailed");
+    expect(detailed).not.toBe(handle.store);
+    expect(result.current).toMatchObject({ index: "detailed", loaded: false });
+    expect(result.current.session).toBe(detailed);
+    handle.dispose();
   });
 
   it("goes back to Focused after the session's Focused window went over to the full index", () => {
@@ -366,7 +394,7 @@ describe("useTranscriptOnScreen", () => {
 
       rerender({ handle, wanted: "detailed" });
       act(() => {
-        vi.advanceTimersByTime(10_000);
+        vi.advanceTimersByTime(1_000);
       });
       expect(harness.beside.opened).toHaveLength(2);
       expect(harness.beside.opened.flatMap(({ ranges }) => ranges)).toEqual([]);
@@ -385,7 +413,7 @@ describe("useTranscriptOnScreen", () => {
         );
       });
       act(() => {
-        vi.advanceTimersByTime(1_999);
+        vi.advanceTimersByTime(999);
       });
       expect(result.current).toMatchObject({ index: "focused", loaded: true });
       expect(fresh.ranges.at(-1)).toMatchObject(asked);
@@ -396,6 +424,252 @@ describe("useTranscriptOnScreen", () => {
       handle.dispose();
     },
   );
+
+  const wait = (ms: number): void => {
+    act(() => {
+      vi.advanceTimersByTime(ms);
+    });
+  };
+
+  it("takes the wanted view with the rows it holds where an ended stream gets no fresh snapshot", () => {
+    vi.useFakeTimers();
+    const chat = chatOf(60, () => false);
+    const harness = createHarness("focused", true);
+    const { handle } = harness;
+    deliver(streamAt(harness.session, 0), "focused", chat, 0);
+    const { result, rerender } = draw(
+      { handle, wanted: "focused" },
+      AT_THE_NEWEST,
+    );
+    act(() => {
+      const endStream = viewsOf(harness).openBehind("detailed");
+      deliver(streamAt(harness.beside, 0), "detailed", chat, 0);
+      endStream();
+    });
+
+    rerender({ handle, wanted: "detailed" });
+    wait(1_999);
+    expect(result.current).toMatchObject({ index: "focused", loaded: true });
+
+    wait(1);
+    expect(result.current.index).toBe("detailed");
+    expect(result.current.session).toBe(viewsOf(harness).storeOf("detailed"));
+    expect(
+      result.current.session
+        .getState()
+        .messages.map(({ messageId }) => messageId),
+    ).toContain("u-59");
+    handle.dispose();
+  });
+
+  describe("when the other view is late", () => {
+    const chat = chatOf(10, () => false);
+    const grown = chatOf(11, () => false);
+
+    /** A chat drawn in `from`, the view its session opened in. */
+    function drawnIn(from: TranscriptIndex) {
+      vi.useFakeTimers();
+      const harness = createHarness(from, true);
+      deliver(streamAt(harness.session, 0), from, chat, 0);
+      const drawn = draw(
+        { handle: harness.handle, wanted: from },
+        AT_THE_NEWEST,
+      );
+      const click = (wanted: TranscriptIndex): void => {
+        drawn.rerender({ handle: harness.handle, wanted });
+      };
+      return { harness, handle: harness.handle, click, ...drawn };
+    }
+
+    /**
+     * Both views loaded and `from` on screen, then the other one grows by a row
+     * without its body, whose request is on its way.
+     */
+    function grownBehind(from: TranscriptIndex) {
+      const run = drawnIn(from);
+      const to = other(from);
+      run.click(to);
+      const beside = streamAt(run.harness.beside, 0);
+      act(() => deliver(beside, to, chat, 0));
+      expect(run.result.current).toMatchObject({ index: to, loaded: true });
+      run.click(from);
+      expect(run.result.current).toMatchObject({ index: from, loaded: true });
+      act(() => {
+        beside.callbacks.onIndexChanged(
+          indexChanged({
+            epoch: 1,
+            rowCount: 11,
+            indexRevision: 1,
+            changes: [{ type: "appended", entries: [grown.entries[10]] }],
+          }),
+        );
+      });
+      expect(beside.ranges).toHaveLength(1);
+      expect(askAt(beside, 0)).toMatchObject({ toOrdinal: 10 });
+      return { ...run, to, beside };
+    }
+
+    it.each(["detailed", "focused"] as const)(
+      "takes the other view from %s after 2 s though its stream never answers",
+      (from) => {
+        const to = other(from);
+        const { harness, handle, click, result } = drawnIn(from);
+
+        click(to);
+        wait(1_999);
+        expect(result.current).toMatchObject({ index: from, loaded: true });
+
+        wait(1);
+        // The full index holds the rows of Focused too, and none the other way.
+        expect(result.current).toMatchObject({
+          index: to,
+          loaded: to === "focused",
+        });
+        expect(result.current.session).toBe(viewsOf(harness).storeOf(to));
+
+        act(() => deliver(streamAt(harness.beside, 0), to, chat, 0));
+        expect(result.current).toMatchObject({ index: to, loaded: true });
+        expect(result.current.session).toBe(viewsOf(harness).storeOf(to));
+        handle.dispose();
+      },
+    );
+
+    it("keeps Focused on the full index's rows until its own window has the screen", () => {
+      const { harness, handle, click, result, renders } = drawnIn("detailed");
+      click("focused");
+      wait(2_000);
+      expect(result.current).toMatchObject({ index: "focused", loaded: true });
+      const beside = streamAt(harness.beside, 0);
+      const before = renders.length;
+
+      act(() => deliver(beside, "focused", chat, 9));
+
+      const own = viewsOf(harness).storeOf("focused");
+      expect(own).not.toBe(handle.store);
+      expect(result.current).toMatchObject({ index: "focused", loaded: true });
+      expect(result.current.session).toBe(handle.store);
+      expect(askAt(beside, -1)).toMatchObject({ toOrdinal: 8 });
+
+      act(() => answerLastAsk(beside, chat));
+
+      expect(result.current.session).toBe(own);
+      const after = renders.slice(before);
+      expect(after.every(({ index }) => index === "focused")).toBe(true);
+      expect(after.every(({ loaded }) => loaded)).toBe(true);
+      handle.dispose();
+    });
+
+    it("waits for the screen of a late Detailed view, not only its newest row", () => {
+      const { harness, handle, click, result } = drawnIn("focused");
+      click("detailed");
+      wait(2_000);
+      const beside = streamAt(harness.beside, 0);
+
+      act(() => deliver(beside, "detailed", chat, 9));
+
+      expect(result.current).toMatchObject({
+        index: "detailed",
+        loaded: false,
+      });
+      expect(askAt(beside, -1)).toMatchObject({ toOrdinal: 8 });
+
+      act(() => answerLastAsk(beside, chat));
+
+      expect(result.current).toMatchObject({ index: "detailed", loaded: true });
+      handle.dispose();
+    });
+
+    it.each(["detailed", "focused"] as const)(
+      "asks once more from %s for the newest row, and takes the first answer still",
+      (from) => {
+        const to = other(from);
+        const { harness, handle, click, result } = drawnIn(from);
+        click(to);
+        const beside = streamAt(harness.beside, 0);
+        act(() => deliver(beside, to, chat, 10));
+        const asked = beside.ranges.length;
+        const first = askAt(beside, -1);
+        expect(first.toOrdinal).toBe(9);
+
+        wait(1_999);
+        expect(result.current).toMatchObject({ index: from, loaded: true });
+        expect(beside.ranges).toHaveLength(asked);
+
+        wait(1);
+        expect(result.current.index).toBe(to);
+        expect(beside.ranges).toHaveLength(asked + 1);
+        expect(askAt(beside, -1).toOrdinal).toBe(9);
+
+        act(() => answerAsk(beside, chat, first));
+        expect(result.current).toMatchObject({ index: to, loaded: true });
+        handle.dispose();
+      },
+    );
+
+    it.each(["detailed", "focused"] as const)(
+      "asks again from %s for a grown row whose answer never came",
+      (from) => {
+        const { handle, click, result, to, beside } = grownBehind(from);
+
+        click(to);
+        wait(1_999);
+        expect(result.current).toMatchObject({ index: from, loaded: true });
+        expect(beside.ranges).toHaveLength(1);
+
+        wait(1);
+        expect(result.current.index).toBe(to);
+        expect(beside.ranges).toHaveLength(2);
+        expect(askAt(beside, 1)).toMatchObject({ toOrdinal: 10 });
+        handle.dispose();
+      },
+    );
+
+    it.each(["detailed", "focused"] as const)(
+      "asks again from %s for a row the host answered as incomplete",
+      (from) => {
+        const { handle, click, result, to, beside } = grownBehind(from);
+        const whole = hostAnswer(grown, askAt(beside, 0), 1);
+        act(() => {
+          beside.callbacks.onRange({
+            ...whole,
+            range: {
+              ...whole.range,
+              messages: [],
+              incompleteRowIds: [...whole.range.rowIds],
+            },
+          });
+        });
+        const before = beside.ranges.length;
+
+        click(to);
+        wait(1_999);
+        expect(result.current).toMatchObject({ index: from, loaded: true });
+        expect(beside.ranges).toHaveLength(before);
+
+        wait(1);
+        expect(result.current.index).toBe(to);
+        expect(beside.ranges).toHaveLength(before + 1);
+        expect(askAt(beside, -1)).toMatchObject({ toOrdinal: 10 });
+        handle.dispose();
+      },
+    );
+
+    it.each(["detailed", "focused"] as const)(
+      "changes nothing for a person back on %s within 2 s",
+      (from) => {
+        const { handle, click, result, to, beside } = grownBehind(from);
+
+        click(to);
+        wait(1_000);
+        click(from);
+        wait(10_000);
+
+        expect(result.current).toMatchObject({ index: from, loaded: true });
+        expect(beside.ranges).toHaveLength(1);
+        handle.dispose();
+      },
+    );
+  });
 
   it("draws carried Focused rows in Focused on a handle without views, until its snapshot arrives", () => {
     const session = fakeStreams(true, null);

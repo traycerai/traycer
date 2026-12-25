@@ -3,7 +3,7 @@
  * one scene for a window of every row and a window of the Focused index.
  */
 import { expect } from "vitest";
-import { act, screen } from "@testing-library/react";
+import { act, fireEvent, screen } from "@testing-library/react";
 import type { ChatStreamCallbacks } from "@traycer-clients/shared/host-transport/chat-stream-client";
 import type { BackgroundItem } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { ChatLoadRangeRequest } from "@traycer/protocol/host/agent/gui/subscribe-windowed";
@@ -20,7 +20,10 @@ import {
   userMessageSchema,
 } from "@traycer/protocol/persistence/epic/messages";
 import { CHAT_TIMELINE_NAVIGATION_VIEW_OFFSET_PX } from "@/components/chat/chat-messages-scroll-helpers";
-import { settleLegendList } from "@/components/chat/__tests__/legend-list-test-environment";
+import {
+  advanceLegendListFrames,
+  settleLegendList,
+} from "@/components/chat/__tests__/legend-list-test-environment";
 import { setCourierDetailedView } from "@/stores/courier/courier-detailed-view-store";
 import { useChatTranscriptJumpStore } from "@/stores/chats/chat-transcript-jump-store";
 import { useToolOpenStore } from "@/stores/chats/tool-open-store";
@@ -130,6 +133,19 @@ export function expectLandedOn(rowId: string): void {
 export async function showDetailed(): Promise<void> {
   act(() => {
     setCourierDetailedView(CHAT_ARTIFACT.id, true);
+  });
+  await settleLegendList();
+}
+
+/** A wheel up the list, to `top`. */
+export async function wheelTo(top: number): Promise<void> {
+  const scroller = screen.getByTestId("chat-messages-scroll");
+  await act(async () => {
+    fireEvent.wheel(scroller, { deltaY: -120 });
+    scroller.scrollTop = top;
+    fireEvent.scroll(scroller);
+    await advanceLegendListFrames(1);
+    fireEvent(scroller, new Event("scrollend"));
   });
   await settleLegendList();
 }

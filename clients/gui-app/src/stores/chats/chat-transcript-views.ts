@@ -32,6 +32,11 @@ export interface ChatTranscriptViews {
    */
   open(index: TranscriptIndex): void;
   /**
+   * The same for a view whose answer is overdue: the rows its window still lacks
+   * are asked for once more as well.
+   */
+  openAgain(index: TranscriptIndex): void;
+  /**
    * The same for the view nobody asked for yet. Returns what ends that stream
    * again: its answers on the way are dropped, and it stays ended until either
    * of the two is called. It does nothing while that is the view the person
@@ -117,6 +122,7 @@ type TranscriptSlice = Pick<
   | "holdTranscriptOrdinals"
   | "holdReaderTranscriptOrdinal"
   | "reportVisibleTranscriptRange"
+  | "askAgainForMissingRows"
   | "readOlderFocusedRows"
   | "transcriptReadsSettled"
 >;
@@ -144,6 +150,7 @@ function transcriptSliceOf(state: ChatSessionState): TranscriptSlice {
     holdTranscriptOrdinals: state.holdTranscriptOrdinals,
     holdReaderTranscriptOrdinal: state.holdReaderTranscriptOrdinal,
     reportVisibleTranscriptRange: state.reportVisibleTranscriptRange,
+    askAgainForMissingRows: state.askAgainForMissingRows,
     readOlderFocusedRows: state.readOlderFocusedRows,
     transcriptReadsSettled: state.transcriptReadsSettled,
   };
@@ -174,6 +181,7 @@ function unopenedSliceOf(session: ChatSessionState): TranscriptSlice {
     holdTranscriptOrdinals: () => nothingToRelease,
     holdReaderTranscriptOrdinal: () => nothingToRelease,
     reportVisibleTranscriptRange: nothingToRelease,
+    askAgainForMissingRows: nothingToRelease,
     readOlderFocusedRows: () => "done",
     transcriptReadsSettled: false,
   };
@@ -507,15 +515,23 @@ export function createChatTranscriptViews(input: {
     openMissingWindow();
     publish();
   };
+  const open = (index: TranscriptIndex): void => {
+    askedByPerson = index;
+    start(index);
+  };
 
   return {
     views: {
       storeOf,
       ready,
       behind,
-      open: (index) => {
-        askedByPerson = index;
-        start(index);
+      open,
+      openAgain: (index) => {
+        open(index);
+        if (opened?.index === index)
+          opened.window.store.getState().askAgainForMissingRows();
+        else if (sessionIndex() === index)
+          session.getState().askAgainForMissingRows();
       },
       openBehind: (index) => {
         start(index);

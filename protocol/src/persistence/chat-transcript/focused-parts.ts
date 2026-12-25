@@ -2,6 +2,7 @@ import { isTaskTodoToolName } from "@traycer/protocol/host/agent/gui/task-todo-t
 import {
   isRenderableSubAgentBlock,
   nestsUnderCard,
+  sliceBlockIndicesHomedToCards,
 } from "@traycer/protocol/persistence/chat-transcript/bots-view";
 import {
   authoredRowAnswer,
@@ -61,7 +62,7 @@ import type {
  * - every file edit, which the count of changed files is taken from until the
  *   turn ends, and which a request card of the same approval lists, in
  *   whichever part it is;
- * - a stub for each run of left-out blocks (`gapStubs`), so a late
+ * - stubs for each run of left-out blocks (`gapStubs`), so a late
  *   artifact card of a later part finds the same place, and every run between
  *   steers keeps its chunk index and row id.
  */
@@ -117,11 +118,8 @@ export function settledFocusedPart(input: {
     blocks.map((block) => blockHold(block, byId)).find(isHold) ??
     lateCardHold(blocks);
   if (hold !== null) return { settled: false, hold };
-  const models = modelsOf(
-    blocks,
-    planAssistantTurnRows(blocks),
-    sender.harnessId,
-  );
+  const plan = planAssistantTurnRows(blocks);
+  const models = modelsOf(blocks, plan, sender.harnessId);
   if (models === "unknown") return { settled: false, hold: "repeated-block" };
 
   const shownIn = new Map<string, FocusedSliceModel>();
@@ -170,7 +168,7 @@ export function settledFocusedPart(input: {
   const shape = declinedShape(blocks, kept);
   if (shape !== null) return { settled: false, hold: shape };
 
-  const copied = withGapStubs(blocks, kept, placeless);
+  const copied = withGapStubs(blocks, plan, kept, placeless);
   const reduced = modelsOf(
     copied,
     planAssistantTurnRows(copied),
@@ -430,58 +428,86 @@ function taskStepCopy(
   };
 }
 
-/** The kept copies in order, with a stub for each run left out between them. */
+/** The kept copies in order, with stubs for each run left out between them. */
 function withGapStubs(
   blocks: readonly OpenContentBlock[],
+  plan: AssistantTurnRowPlan,
   kept: ReadonlyMap<string, OpenContentBlock>,
   placeless: ReadonlySet<string>,
 ): readonly OpenContentBlock[] {
+  // The row a card's block is drawn in, where a steer parted it from its card.
+  const rowOf = new Map<string, number>();
+  for (const [row, indices] of sliceBlockIndicesHomedToCards(plan, blocks)) {
+    for (const index of indices) rowOf.set(blocks[index].blockId, row);
+  }
   const out: OpenContentBlock[] = [];
   let gap: OpenContentBlock[] = [];
   for (const block of blocks) {
     const copy = kept.get(block.blockId);
-    if (copy === undefined) {
+    if (copy === undefined || placeless.has(block.blockId)) {
       gap.push(block);
-    } else if (placeless.has(block.blockId)) {
-      out.push(copy);
     } else {
-      out.push(...gapStubs(gap), copy);
+      out.push(...gapStubs(gap, kept, rowOf), copy);
       gap = [];
     }
   }
-  out.push(...gapStubs(gap));
+  out.push(...gapStubs(gap, kept, rowOf));
   return out;
 }
 
 /**
- * Stands in for a run of left-out blocks, one stub for each card they nest
- * under. A late artifact card asks of the blocks before it whether one had
- * started by its time and which is the last text (`placeArtifactCards`): a
- * stub answers both as its blocks did. An old host's sweep card asks more, and
- * no turn that still runs holds one.
+ * Stands in for a run of left-out blocks, in which a kept copy nothing is drawn
+ * at stays where it is. A late artifact card goes after the last block that had
+ * started by its time, else before its row's last text (`placeArtifactCards`).
+ * So of each row the run is cut at its last text, and either side is one stub,
+ * as early as its earliest block, for each card its blocks nest under: a card
+ * then goes to the same side of that text, and cards on one side stand in the
+ * order of their times. An old host's sweep card asks more, and no turn that
+ * still runs holds one.
  */
 function gapStubs(
   gap: readonly OpenContentBlock[],
+  kept: ReadonlyMap<string, OpenContentBlock>,
+  rowOf: ReadonlyMap<string, number>,
 ): readonly OpenContentBlock[] {
-  const byParent = new Map<string | null, OpenContentBlock[]>();
+  const lastTexts = new Map<number | undefined, string>();
   for (const block of gap) {
-    const parentId = nestsUnderCard(block)
-      ? (block.parentBlockId ?? null)
-      : null;
-    const siblings = byParent.get(parentId) ?? [];
-    siblings.push(block);
-    byParent.set(parentId, siblings);
+    if (block.type === "text")
+      lastTexts.set(rowOf.get(block.blockId), block.blockId);
   }
-  return Array.from(byParent, ([parentBlockId, siblings]) => {
+  const pastText = new Set<number | undefined>();
+  const sides = new Map<string, OpenContentBlock[]>();
+  for (const block of gap) {
+    if (kept.has(block.blockId)) continue;
+    const row = rowOf.get(block.blockId);
+    if (lastTexts.get(row) === block.blockId) pastText.add(row);
+    const side = JSON.stringify([pastText.has(row), cardIdOf(block)]);
+    const siblings = sides.get(side);
+    if (siblings === undefined) sides.set(side, [block]);
+    else siblings.push(block);
+  }
+  const stubs = new Map<string, OpenContentBlock>();
+  for (const siblings of sides.values()) {
+    const first = siblings[0];
     const startedAt = Math.min(...siblings.map(blockStartedAt));
-    const text = siblings.find((block) => block.type === "text");
-    return {
-      ...(text === undefined
-        ? emptyReasoning(siblings[0].blockId, startedAt)
-        : emptyStub(text, startedAt)),
-      parentBlockId,
-    };
+    const isLastText =
+      lastTexts.get(rowOf.get(first.blockId)) === first.blockId;
+    stubs.set(first.blockId, {
+      ...(isLastText
+        ? emptyStub(first, startedAt)
+        : emptyReasoning(first.blockId, startedAt)),
+      parentBlockId: cardIdOf(first),
+    });
+  }
+  return gap.flatMap((block) => {
+    const copy = kept.get(block.blockId) ?? stubs.get(block.blockId);
+    return copy === undefined ? [] : [copy];
   });
+}
+
+/** The card a block nests under, if any. */
+function cardIdOf(block: OpenContentBlock): string | null {
+  return nestsUnderCard(block) ? (block.parentBlockId ?? null) : null;
 }
 
 function emptyReasoning(blockId: string, timestamp: number): OpenContentBlock {

@@ -246,6 +246,7 @@ import {
   updatedPositionalBodyOrdinals,
   withholdUnavailableProofForTurn,
   windowInIndex,
+  withNewestRowToAskFor,
   withoutClassedOnlyRows,
   TRANSCRIPT_WINDOW_MAX_BYTES,
   type ExchangePeerIds,
@@ -2840,6 +2841,12 @@ export interface ChatSessionState {
    * re-sent while the one in flight is unanswered.
    */
   reportVisibleTranscriptRange: (range: OrdinalRange | null) => void;
+  /**
+   * Asks once more for the rows this transcript waits for, its newest above
+   * all, without waiting out the answer that is overdue. That one still counts
+   * if it comes. A newest row the host called incomplete is asked for again too.
+   */
+  askAgainForMissingRows: () => void;
   /**
    * Asks for the next page of older rows of a Focused index ahead of the person,
    * while the loaded rows take less than `limitBytes`. It sends nothing while
@@ -9586,6 +9593,17 @@ function buildChatSessionStore(
       passiveRetryTimers.set(requestId, timer);
     };
 
+    /** Ends the wait for an answer. It can still seat its rows via the ledger. */
+    const endHydrationWait = (request: HydrationRequest): void => {
+      if (inFlightHydrationRequest === request) clearInFlightHydration();
+      if (pendingTail === request) pendingTail = null;
+      const entry = recovery.range(request.requestId);
+      if (hydrationWaitWasSuperseded(request)) reconsiderPassiveRead(entry);
+      else resumeLaterPassiveRetries(entry);
+      const mark = hydrationRequestMarks.get(request.requestId);
+      if (mark !== undefined) mark.wait = null;
+    };
+
     const awaitHydration = (request: HydrationRequest): void => {
       const displaced = inFlightHydrationRequest;
       if (displaced !== null && displaced !== request) {
@@ -9599,19 +9617,23 @@ function buildChatSessionStore(
       hydrationRequestTimer = window.setTimeout(
         () => {
           if (disposed || inFlightHydrationRequest !== request) return;
-          hydrationRequestTimer = null;
-          inFlightHydrationRequest = null;
-          if (pendingTail === request) pendingTail = null;
-          const entry = recovery.range(request.requestId);
-          if (hydrationWaitWasSuperseded(request)) reconsiderPassiveRead(entry);
-          else resumeLaterPassiveRetries(entry);
-          const mark = hydrationRequestMarks.get(request.requestId);
-          if (mark !== undefined) mark.wait = null;
-          // Release the wait, but a late answer can still seat via the ledger.
+          endHydrationWait(request);
           requestPlannedHydration();
         },
         Math.max(0, request.deadline - performance.now()),
       );
+    };
+
+    const askAgainForMissingRows = (): void => {
+      if (disposed || !windowedLine) return;
+      for (const request of new Set([pendingTail, inFlightHydrationRequest])) {
+        // Whoever reads ahead of the person has a time limit of its own.
+        if (request !== null && !request.speculative) endHydrationWait(request);
+      }
+      const { transcriptWindow } = get();
+      const toAskFor = withNewestRowToAskFor(transcriptWindow);
+      if (toAskFor !== transcriptWindow) set({ transcriptWindow: toAskFor });
+      requestPlannedHydration();
     };
 
     const resumeMatchingRead = (
@@ -12939,19 +12961,23 @@ function buildChatSessionStore(
     /**
      * Publishes a window whose index or peers say which rows take a place. That
      * can move the tail's end up to a row already seated, which is all a held
-     * snapshot waits for.
+     * snapshot waits for. A void index names no tail, also when it counts no
+     * rows, so the snapshot it asks for replaces the held one instead.
      */
-    const publishPlacedRows = (window: TranscriptWindow): void => {
+    const publishPlacedRows = (
+      window: TranscriptWindow,
+      provenance: Pick<ChatSessionState, "transcriptDerived"> | null,
+    ): void => {
       const deferred = deferredWindowedSnapshot;
-      if (deferred === null || !isTailHydrated(window)) {
-        publishWindowedTranscript(window, null);
+      if (deferred === null || window.invalidated || !isTailHydrated(window)) {
+        publishWindowedTranscript(window, provenance);
         return;
       }
       applyOrDeferWindowedSnapshot(
         deferred,
         window,
         deferredWindowedSnapshotProof,
-        { transcriptWindow: window },
+        { transcriptWindow: window, ...(provenance ?? {}) },
       );
       commitChatWindowBudget(window);
     };
@@ -12961,7 +12987,7 @@ function buildChatSessionStore(
       // The index of every row says nothing of them, and a snapshot of the
       // Focused one takes them as they are then.
       if (disposed || window.focused === null) return;
-      publishPlacedRows({ ...window, exchangePeers: peers });
+      publishPlacedRows({ ...window, exchangePeers: peers }, null);
       requestPlannedHydration();
     };
     const stopExchangePeers = exchangePeers.subscribe(({ peers }) => {
@@ -15020,7 +15046,7 @@ function buildChatSessionStore(
         if (window.skeletonComplete) {
           recovery.skeletonCompleted(window.epoch);
         }
-        publishPlacedRows(window);
+        publishPlacedRows(window, null);
         if (window.skeletonComplete && !window.invalidated) {
           if (expectedPoolOwner === null)
             rememberSkeletonForResume(skeletonCacheKey, window);
@@ -15145,7 +15171,7 @@ function buildChatSessionStore(
         }
         setObservedInterviewEpoch(window.epoch);
         const derived = window === beforeFold ? undefined : frame.derived;
-        publishWindowedTranscript(
+        publishPlacedRows(
           window,
           derived === undefined ? null : { transcriptDerived: derived },
         );
@@ -17373,6 +17399,9 @@ function buildChatSessionStore(
       // otherwise the coordinator keeps invoking this store's flush/hasPending
       // callbacks for the lifetime of the process.
       lease.unregister();
+      // The chat's session outlives a window that failed to open, and goes on
+      // telling its listeners of the peers.
+      stopExchangePeers();
       // The budget holder is attached before the factory runs, and the same
       // reasoning applies to it: no handle is returned, so `dispose()` - which
       // holds this exact pair - is unreachable for this id.
@@ -17557,6 +17586,7 @@ function buildChatSessionStore(
         if (disposed) return;
         applyVisibleTranscriptRange(range);
       },
+      askAgainForMissingRows,
       readOlderFocusedRows,
       transcriptReadsSettled: true,
 

@@ -218,4 +218,15 @@ describe("Save pressed while Detailed's rows are on their way", () => {
 
     expect(edit.editUserMessage).not.toHaveBeenCalled();
   });
+
+  it("sends once for the account that presses again after a change", async () => {
+    const edit = focusedEdit(NO_FILES);
+
+    edit.save();
+    await act(() => signIn.switchTo("user-b"));
+    edit.save();
+    edit.load();
+
+    expect(edit.editUserMessage).toHaveBeenCalledTimes(1);
+  });
 });

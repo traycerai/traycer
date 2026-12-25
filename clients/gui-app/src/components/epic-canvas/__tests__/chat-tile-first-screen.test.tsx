@@ -6,6 +6,7 @@ import "./chat-tile-queue-edit-stubs";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { act, screen, waitFor } from "@testing-library/react";
 import {
+  advanceLegendListTime,
   setLegendListScrollContainerScrollHeightOverride,
   settleLegendList,
 } from "@/components/chat/__tests__/legend-list-test-environment";
@@ -236,5 +237,41 @@ describe("a bot's chat opening with only its newest row", () => {
 
     expect(loadingState()).toBeNull();
     expect(mountedRow(rowId(NEWEST))).not.toBeNull();
+  });
+});
+
+describe("a switch to Detailed whose stream does not answer", () => {
+  it("shows the loading state after two seconds, until the screen it opens on is loaded", async () => {
+    const focused = botChat(true);
+    const stream = await openOnNewestRow(focused);
+    answerWhileLoading(stream, focused);
+    await settleLegendList();
+
+    act(() => {
+      setCourierDetailedView(CHAT_ARTIFACT.id, true);
+    });
+    expect(streams).toHaveLength(2);
+    await advanceLegendListTime(1_999);
+    expect(loadingState()).toBeNull();
+    expect(listRows()).toBeGreaterThan(0);
+
+    await advanceLegendListTime(1);
+    expect(loadingState()).not.toBeNull();
+    expect(listRows()).toBe(0);
+
+    const detailed = botChat(false);
+    const beside = streams[1];
+    act(() => {
+      beside.callbacks.onConnectionStatus("open", null, null, null);
+    });
+    emitPaged(beside, detailed, NEWEST, []);
+    expect(loadingState()).not.toBeNull();
+    const answered = answerWhileLoading(beside, detailed);
+    await settleLegendList();
+
+    expect(answered).toContain(NEWEST - 1);
+    expect(rowsOnScreen()).toEqual(
+      expect.arrayContaining([rowId(NEWEST - 1), rowId(NEWEST)]),
+    );
   });
 });

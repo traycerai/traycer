@@ -136,6 +136,7 @@ function detailedViews(serving: () => ViewportHarness) {
     open: () => undefined,
     openBehind: () => () => undefined,
     rest: () => undefined,
+    openAgain: () => undefined,
     resting: () => false,
     behind: () => false,
     ready: () => true,

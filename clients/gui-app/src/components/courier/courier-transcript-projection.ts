@@ -740,7 +740,9 @@ export function isLeftOutAt(
 
 /**
  * `rows` without the ones that left the Focused view while this window held
- * them, loaded or live. A window keeps the body a row had when it left.
+ * them, loaded or live. A window keeps the body a row had when it left, also
+ * while its index is replaced: the old index then says it for a row the new
+ * one has not come to yet.
  */
 export function withoutRowsLeftOut(
   rows: ReadonlyArray<ChatMessage>,
@@ -748,9 +750,15 @@ export function withoutRowsLeftOut(
 ): ReadonlyArray<ChatMessage> {
   if (window === null || window.focused === null) return rows;
   const ordinals = skeletonOrdinalByRowId(window.skeleton);
+  const carriedOrdinals = skeletonOrdinalByRowId(window.carriedSkeleton);
   const leftOut = (row: ChatMessage): boolean => {
     const ordinal = ordinals.get(row.id);
-    return ordinal !== undefined && isRowLeftOut(window, ordinal);
+    if (ordinal !== undefined) return isRowLeftOut(window, ordinal);
+    const carried = carriedOrdinals.get(row.id);
+    return (
+      carried !== undefined &&
+      window.carriedSkeleton[carried]?.focusedClass === "none"
+    );
   };
   return rows.some(leftOut) ? rows.filter((row) => !leftOut(row)) : rows;
 }

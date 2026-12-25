@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { TranscriptIndex } from "@/stores/chats/transcript-window";
 import {
   answer,
@@ -10,11 +10,13 @@ import {
 } from "./chat-transcript-views-harness";
 import {
   answerLastAsk,
+  answerAsk,
+  askAt,
   chatOf,
   deliver,
   WORKER,
 } from "./focused-exchange-chat-fixtures";
-import type { HostTranscript } from "./held-records-host-fixture";
+import { indexChanged, type HostTranscript } from "./held-records-host-fixture";
 
 /** What a chat's windows load of rows only an exchange between agents draws. */
 
@@ -137,5 +139,82 @@ describe("the first report of what is on screen", () => {
       { fromOrdinal: 7, toOrdinal: 26 },
     ]);
     expect(asksAbove("detailed", allDraw, 57)).toEqual([]);
+  });
+});
+
+describe("a Focused snapshot held for its newest row", () => {
+  /** Three rows with no tail, then an answer that brings the first two. */
+  function heldSnapshot() {
+    const chat = chatOf(3, () => false);
+    const harness = harnessIn("focused");
+    const stream = streamAt(harness.session, 0);
+    deliver(stream, "focused", chat, 3);
+    answerAsk(stream, chat, {
+      ...askAt(stream, -1),
+      fromOrdinal: 0,
+      toOrdinal: 1,
+    });
+    const state = () => harness.handle.store.getState();
+    expect(state().snapshotLoaded).toBe(false);
+    return { chat, stream, state, store: harness.handle.store };
+  }
+
+  it("completes once the index says the newest row draws nothing", () => {
+    const { chat, stream, state, store } = heldSnapshot();
+    const derived = {
+      latestAssistantUsage: null,
+      pinnedTodo: null,
+      pinnedTaskTodoItems: [],
+      latestForkableAssistantMessageId: "from-the-index-change",
+      restorableSetupInterruption: null,
+      interviewAnswerability: [],
+      latestAssistantAuthFailureTurnKey: null,
+      setupCardWindows: [],
+    };
+    const loadedWith: unknown[] = [];
+    onTestFinished(
+      store.subscribe((next, previous) => {
+        if (next.snapshotLoaded && !previous.snapshotLoaded)
+          loadedWith.push(next.transcriptDerived);
+      }),
+    );
+
+    stream.callbacks.onIndexChanged({
+      ...indexChanged({
+        epoch: 1,
+        rowCount: 3,
+        indexRevision: 1,
+        changes: [
+          {
+            type: "updated",
+            entries: [
+              {
+                ordinal: 2,
+                entry: { ...chat.entries[2], focusedClass: "none" },
+              },
+            ],
+          },
+        ],
+      }),
+      derived,
+    });
+
+    expect(state().snapshotLoaded).toBe(true);
+    expect(loadedWith).toEqual([derived]);
+  });
+
+  it("does not complete on an index that is void", () => {
+    const { stream, state } = heldSnapshot();
+
+    stream.callbacks.onIndexChanged(
+      indexChanged({
+        epoch: 2,
+        rowCount: 0,
+        indexRevision: 1,
+        changes: [{ type: "reindexed" }],
+      }),
+    );
+
+    expect(state().snapshotLoaded).toBe(false);
   });
 });

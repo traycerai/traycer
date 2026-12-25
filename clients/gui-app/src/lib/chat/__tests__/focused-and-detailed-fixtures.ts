@@ -322,6 +322,7 @@ export function detailedBeside(): DetailedBeside {
       },
       openBehind: () => () => undefined,
       rest: () => undefined,
+      openAgain: () => undefined,
       resting: () => false,
       behind: () => false,
       ready: () => handle.store.getState().snapshotLoaded,

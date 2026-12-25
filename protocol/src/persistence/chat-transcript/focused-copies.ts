@@ -544,7 +544,10 @@ function agentReceiptCopy(receipt: AgentMessageReceipt): AgentMessageReceipt {
   return copy;
 }
 
-/** Whether a send to another computer is known not to have arrived. */
+/**
+ * Whether a send to another computer is known not to have arrived. That the
+ * computer looked offline is said on the Detailed view's card alone.
+ */
 function agentDeliveryCopy(
   delivery: AgentMessageDelivery,
 ): AgentMessageDelivery {

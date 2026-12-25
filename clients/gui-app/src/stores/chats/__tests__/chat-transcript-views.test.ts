@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import { BOTS_VIEW_RULE_VERSION } from "@traycer/protocol/persistence/chat-transcript/bots-view";
 import { CHAT_SUBSCRIBE_HELD_RECORDS_MINOR } from "@traycer/protocol/host/agent/gui/chat-subscribe-held-records";
 import type { ChatStreamCallbacks } from "@traycer-clients/shared/host-transport/chat-stream-client";
@@ -123,7 +123,8 @@ describe("transcript views: one window for both", () => {
     expect(views.ready("focused")).toBe(false);
 
     answer(beside, oneRow("theirs", 1));
-    await vi.waitFor(() => expect(beside.closed).toBe(true));
+    await Promise.resolve();
+    expect(beside.closed).toBe(true);
 
     expect(views.storeOf("focused")).toBe(harness.handle.store);
     expect(views.storeOf("detailed")).toBe(harness.handle.store);
@@ -683,7 +684,8 @@ describe("transcript views: the life of the second stream", () => {
     expect(harness.beside.opened).toHaveLength(1);
 
     session.callbacks.onConnectionStatus("open", null, null, null);
-    await vi.waitFor(() => expect(harness.beside.opened).toHaveLength(2));
+    await Promise.resolve();
+    expect(harness.beside.opened).toHaveLength(2);
     harness.handle.dispose();
   });
 
@@ -720,7 +722,8 @@ describe("transcript views: the life of the second stream", () => {
     expect(harness.beside.opened).toHaveLength(1);
 
     closeForGood(streamAt(harness.beside, 0));
-    await vi.waitFor(() => expect(harness.beside.opened).toHaveLength(2));
+    await Promise.resolve();
+    expect(harness.beside.opened).toHaveLength(2);
     expect(messageIds(views.storeOf("focused").getState())).toEqual(["theirs"]);
 
     connect(streamAt(harness.beside, 1));
