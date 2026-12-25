@@ -45,7 +45,9 @@ export function skillsLineFindText(run: SkillsRun): string {
 /** A line's words as its elements hold them, then the names it only counts. */
 function findText(run: SkillsRun, skills: readonly ChangedSkill[]): string {
   const { who, verb, skills: named, rest } = skillsLineWords(run, skills);
-  return [who ?? "", verb, named, rest, countedNames(run, skills)].join("\n");
+  // One skill's name is an element of its own, which can shorten alone.
+  const what = skills.length === 1 ? [named, rest] : [`${named}${rest}`];
+  return [who ?? "", verb, ...what, countedNames(run, skills)].join("\n");
 }
 
 /** What a line says, in the order it is drawn. `who` is null where it does not say who did it. */

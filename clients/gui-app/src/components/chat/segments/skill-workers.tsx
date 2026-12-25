@@ -12,6 +12,7 @@ import { useA2AMessagePeer } from "@/hooks/agent/use-a2a-message-peer";
 import { useOpenA2AMessagePeer } from "@/hooks/agent/use-open-a2a-message-peer";
 import type { SkillChangeWorker } from "@/stores/composer/chat-store";
 import type { SkillChangeStanding, SkillHome } from "./skill-change-standing";
+import { useOpenAfterMenu } from "./use-open-after-menu";
 import { skillOpener } from "./use-skill-change-standings";
 import {
   shortWorkerName,
@@ -80,10 +81,12 @@ export function WorkerChangesButton(props: {
 }): ReactNode {
   const { byWorkers, standings, namesSkills, home } = props;
   const [open, setOpen] = useState(false);
+  const { triggerRef, openAfterMenu, onCloseAutoFocus } = useOpenAfterMenu();
   return (
     <DropdownMenu open={open} onOpenChange={setOpen}>
       <DropdownMenuTrigger asChild>
         <Button
+          ref={triggerRef}
           type="button"
           variant="plain-link"
           size="inline"
@@ -104,6 +107,7 @@ export function WorkerChangesButton(props: {
       </DropdownMenuTrigger>
       <DropdownMenuContent
         align="start"
+        onCloseAutoFocus={onCloseAutoFocus}
         className="w-max max-w-[min(90vw,36rem)]"
       >
         {byWorkers.map((segment, index) => (
@@ -113,6 +117,7 @@ export function WorkerChangesButton(props: {
             standing={standings[index]}
             namesSkill={namesSkills}
             home={home}
+            openAfterMenu={openAfterMenu}
           />
         ))}
       </DropdownMenuContent>
@@ -125,6 +130,7 @@ function WorkerChangeItem(props: {
   readonly standing: SkillChangeStanding;
   readonly namesSkill: boolean;
   readonly home: SkillHome | null;
+  readonly openAfterMenu: (open: () => void) => void;
 }): ReactNode {
   const { segment, standing } = props;
   const open = skillOpener(props.home, {
@@ -132,7 +138,12 @@ function WorkerChangeItem(props: {
     opens: standing.opens,
   });
   return (
-    <DropdownMenuItem disabled={open === null} onSelect={() => open?.()}>
+    <DropdownMenuItem
+      disabled={open === null}
+      onSelect={() => {
+        if (open !== null) props.openAfterMenu(open);
+      }}
+    >
       <span className="min-w-0 flex-auto truncate pr-6">
         {shortWorkerName(segment.skillChangeBy.name)}
       </span>

@@ -1,6 +1,6 @@
 /* oxlint-disable react/only-export-components -- Test harness exports helpers alongside its JSX fixtures. */
-import { useQueries } from "@tanstack/react-query";
-import { render, screen } from "@testing-library/react";
+import { notifyManager, useQueries } from "@tanstack/react-query";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { expect } from "vitest";
 import type { EnvironmentDescriptorV11 } from "@traycer/protocol/host/environment/contracts";
@@ -169,4 +169,17 @@ export function expectAsked(
     section: "skills",
     review: { environmentId, skillId, opens },
   });
+}
+
+/**
+ * Waits until what History answers is drawn. A row can say the same words for
+ * a moment before that, so waiting for the words alone may pass too soon.
+ */
+export async function whenHistoryDrawn(
+  shell: SkillStoreShell,
+  harness: TeamPageHarness,
+): Promise<void> {
+  await waitFor(() => expect(shell.callsTo("history")).not.toHaveLength(0));
+  await waitFor(() => expect(harness.queryClient.isFetching()).toBe(0));
+  await act(() => new Promise<void>((drawn) => notifyManager.schedule(drawn)));
 }

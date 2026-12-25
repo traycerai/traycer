@@ -26,33 +26,38 @@ import {
  * The skills a line counts, one entry each, which opens the skill at its
  * latest change. What waits stands first and apart, under a heading that says
  * so, so the word at the end of its entry is what a press does. The entries
- * keep the places the menu opened with, so a decision made meanwhile moves
- * none of them. An entry of changes workers made also says who and when.
+ * keep the places the menu opened with, and a skill that comes meanwhile takes
+ * the last, so nothing moves under the pointer. An entry of changes workers made also says who and when.
  */
 export function ChangedSkillsMenu(props: {
   readonly skills: readonly ChangedSkill[];
   /** The workers' changes the skills are of, or `null` for the bot's own. */
   readonly byWorkers: readonly WorkerSkillSegment[] | null;
   readonly home: SkillHome | null;
+  readonly openAfterMenu: (open: () => void) => void;
 }): ReactNode {
   const { skills, home } = props;
   const byWorkers = props.byWorkers ?? [];
   // The row names its only worker itself.
   const namesWorkers = skillWorkersOf(byWorkers).length > 1;
   const [openedWith] = useState(() => changedSkillsInOrder(skills));
+  const [places, setPlaces] = useState(() =>
+    openedWith.map(({ skillId }) => skillId),
+  );
+  // `skills` has the newest first, and the newest goes last here.
+  const arrived = skills
+    .map(({ skillId }) => skillId)
+    .filter((skillId) => !places.includes(skillId))
+    .toReversed();
+  if (arrived.length > 0) setPlaces([...places, ...arrived]);
+  const listed = places.flatMap(
+    (skillId) => skills.find((skill) => skill.skillId === skillId) ?? [],
+  );
   const waitedAtOpen = new Set(
     openedWith
       .filter(({ outcome }) => outcome === "waiting")
       .map(({ skillId }) => skillId),
   );
-  const listed = [
-    ...openedWith.flatMap(
-      ({ skillId }) => skills.find((skill) => skill.skillId === skillId) ?? [],
-    ),
-    ...skills.filter(
-      ({ skillId }) => !openedWith.some((held) => held.skillId === skillId),
-    ),
-  ];
   const waiting = listed.filter(({ skillId }) => waitedAtOpen.has(skillId));
   const others = listed.filter(({ skillId }) => !waitedAtOpen.has(skillId));
   const entryOf = (skill: ChangedSkill) => ({
@@ -64,6 +69,7 @@ export function ChangedSkillsMenu(props: {
     ),
     namesWorkers,
     home,
+    openAfterMenu: props.openAfterMenu,
   });
   return (
     <>
@@ -99,13 +105,19 @@ function ChangedSkillItem(props: {
   readonly workers: readonly SkillWorker[];
   readonly namesWorkers: boolean;
   readonly home: SkillHome | null;
+  readonly openAfterMenu: (open: () => void) => void;
   /** It stands under the heading that says it waits. */
   readonly underWaiting: boolean;
 }): ReactNode {
   const { skill, workers, namesWorkers } = props;
   const open = skillOpener(props.home, skill);
   return (
-    <DropdownMenuItem disabled={open === null} onSelect={() => open?.()}>
+    <DropdownMenuItem
+      disabled={open === null}
+      onSelect={() => {
+        if (open !== null) props.openAfterMenu(open);
+      }}
+    >
       <Sparkles className="size-3.5 text-muted-foreground" aria-hidden />
       <span className="min-w-0 flex-auto truncate pr-6">{skill.name}</span>
       <span
@@ -118,7 +130,8 @@ function ChangedSkillItem(props: {
       </span>
       {workers.length === 0 ? null : (
         // Where room is short the worker's name gives way before the skill's.
-        <span className="flex min-w-0 shrink-10 text-ui-xs text-muted-foreground">
+        // The time brings its own " · ", whose spaces a flex row would drop.
+        <span className="flex min-w-0 shrink-10 text-ui-xs whitespace-pre text-muted-foreground">
           {namesWorkers ? (
             <span className="min-w-0 truncate">
               {skillWorkersPhrase(workers)}

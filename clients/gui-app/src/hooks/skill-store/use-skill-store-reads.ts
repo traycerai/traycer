@@ -530,14 +530,13 @@ export function useSkillHistoryQuery(
  * Several skills' versions, by skill id, each read and kept as
  * {@link useSkillHistoryQuery} does one's, until `isEnough` of what is held: a
  * line can stand for many skills, and would read each again at every focus. A
- * skill is absent until its read has versions. A null `environmentId` reads
- * nothing.
+ * null `environmentId` reads nothing.
  */
 export function useSkillHistoriesQuery(
   environmentId: string | null,
   skillIds: readonly string[],
   isEnough: (skillId: string, history: SkillHistory) => boolean,
-): ReadonlyMap<string, SkillHistory> {
+): ReadonlyMap<string, UseQueryResult<SkillHistory | null>> {
   const viewer = useSkillStoreViewer();
   const histories = useQueries({
     queries:
@@ -562,10 +561,7 @@ export function useSkillHistoriesQuery(
           }),
   });
   return new Map(
-    skillIds.flatMap((skillId, index) => {
-      const history = histories.at(index)?.data ?? null;
-      return history === null ? [] : [[skillId, history] as const];
-    }),
+    histories.map((history, index) => [skillIds[index], history]),
   );
 }
 
