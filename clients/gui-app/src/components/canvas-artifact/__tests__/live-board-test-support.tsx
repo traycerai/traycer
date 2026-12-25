@@ -851,7 +851,6 @@ async function openSurfaces(
       commentOnSpot: async (spotPage, text, on) => {
         act(() => {
           eventsOf(tile).onPaneComment?.({
-            screen: { x: 300, y: 200 },
             canvas: { x: 40, y: 12 },
             page: spotPage,
             on,

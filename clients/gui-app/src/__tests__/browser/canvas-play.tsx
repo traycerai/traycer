@@ -27,12 +27,18 @@ import type {
 import type { Disposable } from "@traycer-clients/shared/platform/uri-callback";
 import { parseArtifactAddress } from "@/lib/sandbox/artifact-serving/artifact-address";
 import { CommentSidebarPanel } from "@/components/comments";
-import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
+import {
+  DEFAULT_LEFT_PANEL_ID,
+  useLeftPanelStore,
+} from "@/stores/epics/left-panel-store";
 import { useAnchoredDraftStore } from "@/stores/comments/anchored-draft-store";
 import { usePendingCommentStore } from "@/stores/comments/pending-comment-store";
 import { CanvasArtifactSurface } from "@/components/canvas-artifact/canvas-artifact-surface";
 import { CanvasSelectionProvider } from "@/components/canvas-artifact/canvas-selection-provider";
-import type { CanvasNote } from "@traycer/protocol/persistence/epic/canvas-layout";
+import type {
+  CanvasLayoutSnapshot,
+  CanvasNote,
+} from "@traycer/protocol/persistence/epic/canvas-layout";
 import { openProofCanvas } from "@/components/canvas-artifact/canvas-proof-fixture";
 import { CanvasArtifactFixtureProvider } from "@/components/canvas-artifact/canvas-surface-context";
 import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
@@ -43,6 +49,9 @@ import {
 import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { answerTextEdit } from "@/components/canvas-artifact/__tests__/canvas-host-edit-test-support";
+import { FakePeer } from "@/components/canvas-artifact/__tests__/canvas-peer-test-support";
+import { RecordsCanvasLayoutStore } from "@/components/canvas-artifact/records-canvas-layout-store";
+import type { CanvasRemoteDrag } from "@/components/canvas-artifact/canvas-layout-store";
 import {
   HostRuntimeProvider,
   hostRpcRegistry,
@@ -193,6 +202,8 @@ interface PlayProbe {
   /** With `?inPane`, puts an empty pane beside the canvas's; returns its id. */
   readonly splitCanvasPane: () => string | null;
   readonly closeCanvasPane: (paneId: string) => void;
+  /** Opens or closes the comments panel at the canvas's left. */
+  readonly showCommentsSidebar: (shown: boolean) => void;
   /** Adds the canvas-point thread (`THREAD_POINT`) to the epic's threads. */
   readonly addPointThread: () => void;
   /**
@@ -241,6 +252,8 @@ interface PlayProbe {
     readonly first: string;
     readonly now: string;
   };
+  /** With `?teammate`, someone else is dragging these; none, and they let go. */
+  readonly dragAsTeammate: (items: CanvasRemoteDrag["items"]) => void;
 }
 interface ProbeWindow extends Window {
   __playProbe?: PlayProbe;
@@ -344,7 +357,7 @@ const rowTitle = query.has("rowTitle");
 if (rowTitle)
   document.documentElement.style.fontSize = `${String(DEFAULT_UI_FONT_SIZE)}px`;
 
-const canvasStore = openProofCanvas(ARTIFACT_ID, {
+const canvasLayout: CanvasLayoutSnapshot = {
   v: 1,
   title: "Play",
   pages: [{ id: "page", name: "Page", pos: "0" }],
@@ -373,7 +386,23 @@ const canvasStore = openProofCanvas(ARTIFACT_ID, {
     : {},
   order: [BOARD_A_PATH, BOARD_B_PATH],
   extra: {},
-});
+};
+
+// `?teammate` opens the canvas on a peer the probe speaks for, so that a spec
+// can have someone else drag an item.
+const teammate = query.has("teammate") ? new FakePeer(1, "teammate") : null;
+
+function openOnPeer(peer: FakePeer): RecordsCanvasLayoutStore {
+  const store = new RecordsCanvasLayoutStore("canvas-proof", ARTIFACT_ID);
+  store.setPeer(peer);
+  peer.last.snapshot(canvasLayout, 1, 0);
+  return store;
+}
+
+const canvasStore =
+  teammate === null
+    ? openProofCanvas(ARTIFACT_ID, canvasLayout)
+    : openOnPeer(teammate);
 
 useAuthStore
   .getState()
@@ -773,6 +802,13 @@ probeWindow.__playProbe = {
           .splitPaneEmptyInTab(VIEW_TAB_ID, canvasPaneId, "horizontal"),
   closeCanvasPane: (paneId) =>
     useEpicCanvasStore.getState().closeCanvasPane(VIEW_TAB_ID, paneId),
+  showCommentsSidebar: (shown) =>
+    useLeftPanelStore
+      .getState()
+      .setActivePanelId(
+        VIEW_TAB_ID,
+        shown ? "comments" : DEFAULT_LEFT_PANEL_ID,
+      ),
   setPicture: (state) => {
     pictureState = state;
     if (state === "held") return;
@@ -787,6 +823,12 @@ probeWindow.__playProbe = {
     return { first: BOARD_A_HTML, now: new TextDecoder().decode(saved) };
   },
   serve: (url) => artifactBridge.serve(url),
+  dragAsTeammate: (items) =>
+    teammate?.last.drag({
+      page: "page",
+      user: { name: "Grace", color: "#445566" },
+      items,
+    }),
   addItemThread: (noteId, threadId) =>
     epicHandle.store.setState((state) => {
       const threads = state.commentThreads.byArtifactId[ARTIFACT_ID] ?? [];
@@ -1146,7 +1188,11 @@ function CanvasStage(): ReactNode {
       root={canvas.root}
       sizesByGroupId={canvas.sizesByGroupId}
       PaneComponent={CanvasOrEmptyPane}
-      onResizeGroup={() => undefined}
+      onResizeGroup={(groupId, sizes) =>
+        useEpicCanvasStore
+          .getState()
+          .resizeSplitInTab(VIEW_TAB_ID, groupId, sizes)
+      }
     />
   );
 }

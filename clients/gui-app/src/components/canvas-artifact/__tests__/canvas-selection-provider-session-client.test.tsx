@@ -114,7 +114,6 @@ function ChatRowSurface() {
         type="button"
         onClick={() =>
           events.onPaneComment?.({
-            screen: { x: 10, y: 10 },
             canvas: { x: 1, y: 2 },
             page: "index.html",
             on: null,
@@ -124,7 +123,7 @@ function ChatRowSurface() {
         Pin a comment
       </button>
       <iframe title="Page" />
-      {events.renderCommentDraft?.()}
+      {events.renderCommentDraft?.(null)}
     </>
   );
 }

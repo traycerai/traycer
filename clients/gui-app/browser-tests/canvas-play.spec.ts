@@ -1,6 +1,16 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 
 import { drag, draw, markNode } from "./support/canvas-draw.ts";
+import {
+  board,
+  commentsToggle,
+  loadCanvas,
+  openCanvas,
+  openTwoPanes,
+  pointOnBoard,
+  serveBoardsFromPage,
+  type ProbeWindow,
+} from "./support/canvas-play.ts";
 import { expectTypingAtCaret, typeAndStepBack } from "./support/comment-box.ts";
 import {
   centreOf,
@@ -20,40 +30,6 @@ import {
 
 test.use({ viewport: { width: 1400, height: 900 }, actionTimeout: 10_000 });
 
-interface PlayProbe {
-  readonly ready: boolean;
-  readonly splitCanvasPane: () => string | null;
-  readonly closeCanvasPane: (paneId: string) => void;
-  readonly addPointThread: () => void;
-  readonly addItemThread: (noteId: string, threadId: string) => void;
-  readonly draftAnchor: () => unknown;
-  readonly addNote: (
-    noteId: string,
-    note: Readonly<Record<string, string | number>>,
-  ) => void;
-  readonly addSavingComment: (
-    threadId: string,
-    on: { readonly noteId: string } | { readonly elementId: string },
-  ) => void;
-  readonly addSecondThreadOnBoardA: () => void;
-  readonly makeBoardBThreadOlder: () => void;
-  readonly seedSidebarPinLayout: () => void;
-  readonly rewriteBoardA: () => void;
-  readonly holdBoardReloadRead: () => void;
-  readonly isBoardReloadReadHeld: () => boolean;
-  readonly releaseBoardReloadRead: () => void;
-  readonly isBoardReloadReadComplete: () => boolean;
-  readonly publishStampedBoardA: () => boolean;
-  readonly changeStylesheet: () => void;
-  readonly serve: (url: string) => Promise<{
-    readonly status: number;
-    readonly mediaType: string;
-    readonly base64: string;
-  }>;
-}
-interface ProbeWindow extends Window {
-  __playProbe?: PlayProbe;
-}
 /** What board A's page on screen showed, sampled on every painted frame. */
 interface ShownNames {
   readonly names: readonly string[];
@@ -75,10 +51,6 @@ interface LaggingSchedulerWindow extends Window {
   __deferredPassiveTurns?: () => number;
 }
 
-function board(within: Page | Locator, title: string) {
-  return within.frameLocator(`iframe[title="${title}"]`);
-}
-
 function canvasSurface(page: Page) {
   return page.getByRole("application", { name: "Canvas", exact: true });
 }
@@ -87,50 +59,8 @@ async function tokenOf(page: Page, title: string): Promise<string> {
   return board(page, title).locator('[data-tid="token"]').innerText();
 }
 
-/**
- * Boards come from an address no network answers; the page serves them, each
- * with `appended` at its end.
- */
-async function serveBoardsFromPage(
-  page: Page,
-  appended: string,
-): Promise<void> {
-  await page.route(
-    /^https:\/\/artifact-[^/]+\.traycer-artifact\.invalid\//,
-    async (route) => {
-      const served = await page.evaluate(
-        (url) => (window as ProbeWindow).__playProbe?.serve(url),
-        route.request().url(),
-      );
-      if (served === undefined) {
-        await route.abort();
-        return;
-      }
-      await route.fulfill({
-        status: served.status,
-        contentType: served.mediaType,
-        body: Buffer.concat([
-          Buffer.from(served.base64, "base64"),
-          Buffer.from(appended),
-        ]),
-      });
-    },
-  );
-}
-
-async function loadCanvas(page: Page, query: string): Promise<void> {
-  await page.goto(`${fixture("canvas-play")}${query}`);
-  await page.waitForFunction(
-    () => (window as ProbeWindow).__playProbe?.ready === true,
-  );
-  // The positive event: both boards' pages are drawn.
-  await expect(board(page, "A").locator('[data-tid="name"]')).toHaveText("A");
-  await expect(board(page, "B").locator('[data-tid="name"]')).toHaveText("B");
-}
-
-async function open(page: Page): Promise<void> {
-  await serveBoardsFromPage(page, "");
-  await loadCanvas(page, "");
+function open(page: Page): Promise<void> {
+  return openCanvas(page, "");
 }
 
 /** How long one click may take to focus the board before it is treated as
@@ -176,30 +106,6 @@ async function clickWhenBoardOwnsPoint(
       },
     )
     .toBe("owned");
-}
-
-/** The centre of an element of a board's page, where the canvas draws it. */
-async function pointOnBoard(
-  within: Page | Locator,
-  title: string,
-  selector: string,
-): Promise<{ readonly x: number; readonly y: number }> {
-  const frameBox = await boxOf(within.locator(`iframe[title="${title}"]`));
-  const inBoard = await board(within, title)
-    .locator(selector)
-    .evaluate((element) => {
-      const rect = element.getBoundingClientRect();
-      return {
-        x: rect.x + rect.width / 2,
-        y: rect.y + rect.height / 2,
-        viewportWidth: innerWidth,
-      };
-    });
-  const scale = frameBox.width / inBoard.viewportWidth;
-  return {
-    x: frameBox.x + inBoard.x * scale,
-    y: frameBox.y + inBoard.y * scale,
-  };
 }
 
 test("a canvas keeps its zoom, its place and comment mode when its pane is split and when the new pane closes", async ({
@@ -1670,9 +1576,6 @@ test.describe("a two-finger pinch on the canvas", () => {
 // `epic.createCommentThread@1.2` so `useFrameCommentsEnabled` admits the
 // toolbar's Comments control.
 
-function commentsToggle(page: Page) {
-  return page.getByRole("button", { name: "Comments" });
-}
 function commentPin(page: Page, number: number) {
   return page.getByRole("button", { name: `Open comment ${number}` });
 }
@@ -4492,16 +4395,6 @@ test.describe("a comment with words in it, and a press outside its box", () => {
       markNode(page, "rect").locator("[data-canvas-selection-outline]"),
     ).toHaveCount(1);
   });
-
-  /** The canvas twice, side by side. */
-  async function openTwoPanes(page: Page): Promise<Locator> {
-    await serveBoardsFromPage(page, "");
-    await page.goto(`${fixture("canvas-play")}?twoPanes`);
-    await page.waitForFunction(
-      () => (window as ProbeWindow).__playProbe?.ready === true,
-    );
-    return page.locator("[data-fixture-pane]");
-  }
 
   for (const pick of [
     { where: "its own pane", picking: 0 },

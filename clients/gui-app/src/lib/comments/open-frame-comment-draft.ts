@@ -13,7 +13,6 @@ import { followInsertedIds } from "./board-file-order";
 import { savesInBackground } from "./pending-comment-sender";
 import {
   commentAnchorForSelection,
-  frameCommentScreenRect,
   literalCommentSelection,
 } from "./frame-comment-anchor";
 import {
@@ -150,7 +149,6 @@ export async function openFrameCommentDraft(
       readonly artifactType: "html" | "canvas";
       readonly selection: CanvasSelection;
       readonly bridge: SandboxBridgeHost;
-      readonly frame: HTMLIFrameElement;
       readonly isCurrent: () => boolean;
     },
 ): Promise<string | null> {
@@ -191,10 +189,7 @@ export async function openFrameCommentDraft(
     // Beside what the reader pressed, not what the comment anchors to: a
     // script-built element is retargeted to a container that can span many
     // screens.
-    rect: frameCommentScreenRect(
-      args.frame,
-      args.selection.textRange?.rects.at(0) ?? args.selection.element.box,
-    ),
+    rect: args.selection.textRange?.rects.at(0) ?? args.selection.element.box,
   });
   return null;
 }

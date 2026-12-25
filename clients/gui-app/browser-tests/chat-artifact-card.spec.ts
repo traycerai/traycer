@@ -1275,6 +1275,43 @@ test("accepting the question replaces the parked draft with the new one", async 
   await expect(draftIn(page, CARD_A)).toHaveCount(0);
 });
 
+/** How far the draft's box is from standing under the element it is on. */
+async function offElement(page: Page, title: string): Promise<number> {
+  const frame = await page.locator(`iframe[title="${title}"]`).boundingBox();
+  const bottom = await pageFrame(page, title)
+    .locator("#known")
+    .evaluate((known) => known.getBoundingClientRect().bottom);
+  const box = await draftBox(page).boundingBox();
+  if (frame === null || box === null) return Number.POSITIVE_INFINITY;
+  return Math.abs(box.y - (frame.y + bottom + 8));
+}
+
+// A raised card's page is drawn over the window: the box is placed by where the
+// page is drawn, not by the card's row, which has no height left.
+test("a comment's box in a raised card stands under its element", async ({
+  page,
+}) => {
+  await open(page);
+  await bringIntoView(page, CARD_A);
+  await raiseCard(page, CARD_A);
+
+  await openDraft(page, CARD_A, "#known", "typed words");
+
+  await expect.poll(() => offElement(page, CARD_A)).toBeLessThanOrEqual(1);
+});
+
+test("a parked draft's box stands under its element when the card is raised again", async ({
+  page,
+}) => {
+  await open(page);
+  await parkDraftInA(page, "unsent words");
+
+  await expandCard(page, CARD_A);
+
+  await expect(draftText(page)).toHaveText("unsent words");
+  await expect.poll(() => offElement(page, CARD_A)).toBeLessThanOrEqual(1);
+});
+
 test("an empty parked draft is replaced without a question", async ({
   page,
 }) => {

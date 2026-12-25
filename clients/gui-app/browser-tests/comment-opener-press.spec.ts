@@ -125,7 +125,7 @@ function draftText(page: Page): Locator {
 
 /** What the draft says it is on: the line above its composer. */
 function draftLabel(page: Page): Locator {
-  return page.locator('[data-slot="anchored-draft-popover"] > p').first();
+  return page.locator('[data-slot="anchored-draft-popover"] > button').first();
 }
 
 async function serveArtifactFromPage(page: Page): Promise<void> {
@@ -462,6 +462,96 @@ test("a press on a control beside the page asks nothing and acts, and the draft 
   );
   expect(saved).toBe("thread-posted-1");
   expect(answers.asked).toHaveLength(0);
+});
+
+function draftBox(page: Page): Locator {
+  return page.locator('[data-slot="anchored-draft-popover"]');
+}
+
+async function ringBox(page: Page): Promise<Box> {
+  const at = await selectionRing(page).boundingBox();
+  if (at === null) throw new Error("no outline");
+  return at;
+}
+
+/** How far the box is from standing under the outline, its left edge on it. */
+async function boxOffOutline(page: Page): Promise<number> {
+  const on = await ringBox(page);
+  const at = await draftBox(page).boundingBox();
+  if (at === null) return Number.POSITIVE_INFINITY;
+  return Math.max(
+    Math.abs(at.x - on.x),
+    Math.abs(at.y - (on.y + on.height + 8)),
+  );
+}
+
+// The page scrolls inside its frame: the outline follows its element there, and
+// the box follows the outline, to the edge of its view once that is past it.
+test("takes the box along as the page scrolls", async ({ page }) => {
+  await open(page);
+  await pressComments(page, true);
+  // Indented, so that the box is not held off the edge of its view beside it.
+  await mousePick(page, "#fresh");
+  await expect(newComment(page)).toBeVisible();
+  await draftText(page).fill(WORDS);
+  const box = draftBox(page);
+  const outline = (): Promise<Box> => ringBox(page);
+  const offOutline = (): Promise<number> => boxOffOutline(page);
+  await expect.poll(offOutline).toBeLessThanOrEqual(1);
+  const before = await outline();
+  // Over the page, clear of the box.
+  await page.mouse.move(800, 600);
+
+  await page.mouse.wheel(0, 20);
+
+  await expect
+    .poll(async () => (await outline()).y)
+    .toBeLessThan(before.y - 10);
+  await expect.poll(offOutline).toBeLessThanOrEqual(1);
+
+  await page.mouse.wheel(0, 900);
+
+  const view = await frameElement(page).boundingBox();
+  if (view === null) throw new Error("no layout box for the frame");
+  await expect
+    .poll(async () => {
+      const at = await box.boundingBox();
+      return at === null ? null : Math.round(at.y - view.y);
+    })
+    .toBe(8);
+  await expect(draftText(page)).toHaveText(WORDS);
+});
+
+// The box stays in a tile too narrow for it where its element is, narrowing.
+// Raised over the window, the page leaves the tile, and the box goes with it.
+test("keeps the box in its tile as the tile narrows, and under its element as the page is expanded", async ({
+  page,
+}) => {
+  await open(page);
+  await pressComments(page, true);
+  await mousePick(page, "#fresh");
+  await expect(newComment(page)).toBeVisible();
+  await draftText(page).fill(WORDS);
+  await expect.poll(() => boxOffOutline(page)).toBeLessThanOrEqual(1);
+
+  await page.evaluate(() => {
+    const tile = document.querySelector<HTMLElement>("#root");
+    if (tile !== null) tile.style.width = "300px";
+  });
+
+  // Held off both edges of the tile, so no longer under the element's left.
+  await expect
+    .poll(async () => {
+      const at = await draftBox(page).boundingBox();
+      return at === null ? null : [at.x, at.x + at.width];
+    })
+    .toEqual([8, 292]);
+
+  await page.getByRole("button", { name: "Expand" }).click();
+
+  await expect(page.getByRole("button", { name: "Close" })).toBeVisible();
+  await expect.poll(() => boxOffOutline(page)).toBeLessThanOrEqual(1);
+  await expect(draftText(page)).toHaveText(WORDS);
 });
 
 test.describe("on a touch screen", () => {

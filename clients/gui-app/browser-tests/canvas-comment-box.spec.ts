@@ -1,0 +1,1000 @@
+import { expect, test, type Locator, type Page } from "@playwright/test";
+
+import {
+  commentsToggle,
+  openCanvas,
+  openTwoPanes,
+  pointOnBoard,
+  type ProbeWindow,
+} from "./support/canvas-play.ts";
+import {
+  boxOf,
+  nextFrames,
+  wheelsDelivered,
+  type Box,
+  type Point,
+} from "./support/fixtures.ts";
+
+// Where the box of a comment being written on a canvas stands: beside what the
+// comment is on through pans, zooms and drags, at its pane's edge while that is
+// out of view, and inside its pane. Real layout, wheel input and frames, which
+// jsdom has none of.
+
+test.use({ viewport: { width: 1400, height: 900 }, actionTimeout: 10_000 });
+
+/** Kept between the box and what it is beside, and the edge it rests at. */
+const GAP = 8;
+const BOX = '[data-slot="anchored-draft-popover"]';
+const WORDS = "words";
+const BOARD_A_FRAME = 'iframe[title="A"]';
+/** A sticky below the boards, clear of both. */
+const STICKY = {
+  type: "sticky",
+  page: "page",
+  x: 100,
+  y: 520,
+  w: 240,
+  h: 100,
+  text: "Ship it",
+} as const;
+const STICKY_NODE = '.react-flow__node[data-id="note:sticky"]';
+
+function commentBox(page: Page): Locator {
+  return page.locator(BOX);
+}
+
+function field(page: Page): Locator {
+  return page.locator(`${BOX} [contenteditable]`);
+}
+
+/** The line above the field: what the comment is on. Pressed, it brings that back. */
+function label(page: Page): Locator {
+  return page.locator(`${BOX} > button`).first();
+}
+
+/** The outline of the element commented on. */
+function outline(within: Page | Locator): Locator {
+  return within.locator("[data-canvas-selection-outline].ring-1");
+}
+
+async function writeWords(page: Page): Promise<void> {
+  await expect(field(page)).toBeFocused();
+  await page.keyboard.type(WORDS);
+  await expect(field(page)).toHaveText(WORDS);
+}
+
+async function clickName(page: Page, within: Page | Locator): Promise<void> {
+  const at = await pointOnBoard(within, "A", '[data-tid="name"]');
+  await page.mouse.click(at.x, at.y);
+  await writeWords(page);
+}
+
+/** A comment on the name on board A, with words in its box. */
+async function commentOnName(page: Page, query: string): Promise<void> {
+  await openCanvas(page, query);
+  await commentsToggle(page).click();
+  await clickName(page, page);
+}
+
+/** The lower left corner of the element commented on. */
+async function underOutline(within: Page | Locator): Promise<Point> {
+  const on = await boxOf(outline(within));
+  return { x: on.x, y: on.y + on.height };
+}
+
+interface BoardPlace {
+  /** Across and down board A's page, both in widths of it. */
+  readonly across: number;
+  readonly down: number;
+}
+
+/**
+ * A place on the canvas, kept by where board A's page is, so that it can be
+ * found again after any pan or zoom, and in the board's full view.
+ */
+async function boardPlace(page: Page, at: Point): Promise<BoardPlace> {
+  return placeWithin(await boxOf(page.locator(BOARD_A_FRAME)), at);
+}
+
+function placeWithin(board: Box, at: Point): BoardPlace {
+  return {
+    across: (at.x - board.x) / board.width,
+    down: (at.y - board.y) / board.width,
+  };
+}
+
+function placeOn(board: Box, { across, down }: BoardPlace): Point {
+  return {
+    x: board.x + across * board.width,
+    y: board.y + down * board.width,
+  };
+}
+
+async function placeNow(page: Page, place: BoardPlace): Promise<Point> {
+  return placeOn(await boxOf(page.locator(BOARD_A_FRAME)), place);
+}
+
+/** How far the box is from standing under `place`, its left edge on it. */
+async function offFrom(page: Page, place: BoardPlace): Promise<number> {
+  const box = await boxOf(commentBox(page));
+  const at = await placeNow(page, place);
+  return Math.max(Math.abs(box.x - at.x), Math.abs(box.y - (at.y + GAP)));
+}
+
+async function expectUnder(page: Page, place: BoardPlace): Promise<void> {
+  // Whole device pixels, and a fraction of one for the outline's own place.
+  await expect.poll(() => offFrom(page, place)).toBeLessThanOrEqual(1);
+}
+
+/** Waits until board A's page is drawn (x, y) from where it was in `from`. */
+async function boardArrives(
+  within: Page | Locator,
+  from: Box,
+  x: number,
+  y: number,
+): Promise<void> {
+  await expect
+    .poll(async () => {
+      const now = await boxOf(within.locator(BOARD_A_FRAME));
+      return Math.max(
+        Math.abs(now.x - from.x - x),
+        Math.abs(now.y - from.y - y),
+      );
+    })
+    .toBeLessThanOrEqual(1);
+}
+
+/**
+ * Moves what the canvas in `within` draws by (x, y). One wheel moves it 80px at
+ * most, and the canvas draws the move when React gets to it.
+ */
+async function pan(
+  page: Page,
+  within: Page | Locator,
+  x: number,
+  y: number,
+): Promise<void> {
+  const from = await boxOf(within.locator(BOARD_A_FRAME));
+  const steps = Math.ceil(Math.max(Math.abs(x), Math.abs(y)) / 80);
+  await wheelsDelivered(
+    page,
+    Array.from({ length: steps }, () => ({
+      deltaX: -x / steps,
+      deltaY: -y / steps,
+    })),
+    1,
+  );
+  await boardArrives(within, from, x, y);
+  await nextFrames(page, 2);
+}
+
+/** A ctrl + wheel zoom in at the mouse. */
+async function zoomIn(page: Page): Promise<void> {
+  await page.keyboard.down("Control");
+  await wheelsDelivered(page, [{ deltaX: 0, deltaY: -60 }], 0);
+  await page.keyboard.up("Control");
+}
+
+/** Whether the box is what a person sees at its own corners. */
+function seenWhole(page: Page): Promise<boolean> {
+  return commentBox(page).evaluate((box) => {
+    const { left, top, right, bottom } = box.getBoundingClientRect();
+    return [
+      [left + 3, top + 3],
+      [right - 3, top + 3],
+      [left + 3, bottom - 3],
+      [right - 3, bottom - 3],
+    ].every(([x, y]) => box.contains(document.elementFromPoint(x, y)));
+  });
+}
+
+test.describe("the box beside what a comment is on", () => {
+  for (const target of [
+    {
+      on: "a board's element",
+      comment: async (page: Page): Promise<Point> => {
+        await commentOnName(page, "");
+        return underOutline(page);
+      },
+    },
+    {
+      on: "blank canvas",
+      comment: async (page: Page): Promise<Point> => {
+        await openCanvas(page, "");
+        await commentsToggle(page).click();
+        await page.mouse.click(600, 700);
+        await writeWords(page);
+        return { x: 600, y: 700 };
+      },
+    },
+  ])
+    test(`stays under ${target.on} through a pan and a zoom, at the same size`, async ({
+      page,
+    }) => {
+      const at = await target.comment(page);
+      const place = await boardPlace(page, at);
+      await expectUnder(page, place);
+      const size = await boxOf(commentBox(page));
+      await page.mouse.move(1200, 500);
+
+      await pan(page, page, -60, -80);
+      await expectUnder(page, place);
+
+      // Beside the place and clear of the box, so that the zoom moves it.
+      const panned = await placeNow(page, place);
+      await page.mouse.move(panned.x - 60, panned.y + 150);
+      await zoomIn(page);
+      await expect
+        .poll(async () => (await placeNow(page, place)).y)
+        .toBeLessThan(panned.y - 10);
+      await expectUnder(page, place);
+
+      const zoomed = await boxOf(commentBox(page));
+      expect([zoomed.width, zoomed.height]).toEqual([size.width, size.height]);
+    });
+
+  for (const edge of [
+    {
+      side: "left",
+      past: { x: -600, y: 0 },
+      gap: (box: Box) => box.x,
+      beyond: (at: Point) => at.x < -200,
+    },
+    {
+      side: "right",
+      past: { x: 1500, y: 0 },
+      gap: (box: Box) => 1400 - (box.x + box.width),
+      beyond: (at: Point) => at.x > 1400,
+    },
+    {
+      side: "top",
+      past: { x: 0, y: -600 },
+      gap: (box: Box) => box.y,
+      beyond: (at: Point) => at.y < 0,
+    },
+    {
+      side: "bottom",
+      past: { x: 0, y: 900 },
+      gap: (box: Box) => 900 - (box.y + box.height),
+      beyond: (at: Point) => at.y > 900,
+    },
+  ])
+    test(`rests inside the ${edge.side} edge, whole, while the element is past it, and goes back under it`, async ({
+      page,
+    }) => {
+      await commentOnName(page, "");
+      const place = await boardPlace(page, await underOutline(page));
+      const size = await boxOf(commentBox(page));
+      await page.mouse.move(700, 600);
+
+      await pan(page, page, edge.past.x, edge.past.y);
+
+      expect(edge.beyond(await placeNow(page, place))).toBe(true);
+      await expect
+        .poll(async () => edge.gap(await boxOf(commentBox(page))))
+        .toBeCloseTo(GAP, 0);
+      const resting = await boxOf(commentBox(page));
+      expect([resting.width, resting.height]).toEqual([
+        size.width,
+        size.height,
+      ]);
+      expect(await seenWhole(page)).toBe(true);
+
+      await pan(page, page, -edge.past.x, -edge.past.y);
+
+      await expectUnder(page, place);
+    });
+
+  test("stays below an element that nears the bottom, and never jumps over it", async ({
+    page,
+  }) => {
+    await commentOnName(page, "");
+    const place = await boardPlace(page, await underOutline(page));
+    await page.mouse.move(1200, 400);
+    const tops = [(await boxOf(commentBox(page))).y];
+
+    for (let step = 0; step < 14; step += 1) {
+      await pan(page, page, 0, 40);
+      tops.push((await boxOf(commentBox(page))).y);
+    }
+
+    // Still in view, with no room under it for the box.
+    const at = await placeNow(page, place);
+    expect(at.y).toBeGreaterThan(800);
+    expect(at.y).toBeLessThan(900);
+    expect(tops).toEqual([...tops].sort((a, b) => a - b));
+    const last = await boxOf(commentBox(page));
+    expect(900 - (last.y + last.height)).toBeCloseTo(GAP, 0);
+  });
+
+  test("opens above an element with no room under it, and stays above when room comes", async ({
+    page,
+  }) => {
+    await openCanvas(page, "");
+    await commentsToggle(page).click();
+    await page.mouse.move(1200, 400);
+    await pan(page, page, 0, 520);
+    await clickName(page, page);
+    const offAbove = async (): Promise<number> => {
+      const box = await boxOf(commentBox(page));
+      const on = await boxOf(outline(page));
+      return Math.abs(box.y + box.height + GAP - on.y);
+    };
+    await expect.poll(offAbove).toBeLessThanOrEqual(1);
+    await page.mouse.move(1200, 400);
+
+    await pan(page, page, 0, -400);
+
+    await expect.poll(offAbove).toBeLessThanOrEqual(1);
+  });
+});
+
+test.describe("the box and its pane", () => {
+  /** The canvas twice, with a comment on the name in the first. */
+  async function commentInFirstPane(page: Page): Promise<Locator> {
+    const writing = (await openTwoPanes(page)).nth(0);
+    await commentsToggle(page).first().click();
+    await clickName(page, writing);
+    return writing;
+  }
+
+  test("stays inside its own pane when the canvas is in two", async ({
+    page,
+  }) => {
+    const writing = await commentInFirstPane(page);
+    const pane = await boxOf(writing);
+    const edge = pane.x + pane.width;
+    await page.mouse.move(pane.x + 300, 800);
+
+    await pan(page, writing, 900, 0);
+
+    // The element is past the divider, under the other pane.
+    expect((await boxOf(outline(writing))).x).toBeGreaterThan(edge);
+    await expect
+      .poll(async () => {
+        const box = await boxOf(commentBox(page));
+        return edge - (box.x + box.width);
+      })
+      .toBeCloseTo(GAP, 0);
+
+    await pan(page, writing, -1800, 0);
+
+    await expect
+      .poll(async () => (await boxOf(commentBox(page))).x - pane.x)
+      .toBeCloseTo(GAP, 0);
+  });
+
+  test("is no wider than a pane narrower than itself", async ({ page }) => {
+    const writing = await commentInFirstPane(page);
+
+    await page.setViewportSize({ width: 640, height: 900 });
+
+    const pane = await boxOf(writing);
+    await expect
+      .poll(async () => (await boxOf(commentBox(page))).width)
+      .toBeCloseTo(pane.width - 2 * GAP, 0);
+    const box = await boxOf(commentBox(page));
+    expect(box.x).toBeGreaterThanOrEqual(pane.x);
+    expect(box.x + box.width).toBeLessThanOrEqual(pane.x + pane.width);
+  });
+
+  test("scrolls inside itself in a pane lower than itself", async ({
+    page,
+  }) => {
+    await commentOnName(page, "");
+    const place = await boardPlace(page, await underOutline(page));
+
+    await page.setViewportSize({ width: 1400, height: 130 });
+
+    await expect
+      .poll(async () => (await boxOf(commentBox(page))).height)
+      .toBeCloseTo(130 - 2 * GAP, 0);
+    const submit = commentBox(page).getByRole("button", { name: "Comment" });
+    await expect(submit).not.toBeInViewport({ ratio: 1 });
+    const box = await boxOf(commentBox(page));
+    const before = await placeNow(page, place);
+    // Over the label, above what scrolls in the field.
+    await page.mouse.move(box.x + 100, box.y + 10);
+
+    await wheelsDelivered(page, [{ deltaX: 0, deltaY: 80 }], 0);
+
+    await expect(submit).toBeInViewport({ ratio: 1 });
+    await nextFrames(page, 3);
+    expect(await placeNow(page, place)).toEqual(before);
+  });
+});
+
+test.describe("the box's label", () => {
+  test("names the element and its board, and pressed brings it back with the keyboard still in the comment", async ({
+    page,
+  }) => {
+    await commentOnName(page, "");
+    await expect(label(page)).toContainText('div "A"');
+    await expect(label(page)).toContainText("· A");
+    const place = await boardPlace(page, await underOutline(page));
+    await page.mouse.move(700, 600);
+    await pan(page, page, -900, 0);
+    expect((await placeNow(page, place)).x).toBeLessThan(0);
+
+    await label(page).click();
+
+    await expect
+      .poll(async () => (await placeNow(page, place)).x)
+      .toBeGreaterThan(0);
+    await expectUnder(page, place);
+    await expect(field(page)).toBeFocused();
+    await page.keyboard.type(" more");
+    await expect(field(page)).toHaveText(`${WORDS} more`);
+  });
+
+  test("brings the element back from another board's full view", async ({
+    page,
+  }) => {
+    await commentOnName(page, "");
+    const place = await boardPlace(page, await underOutline(page));
+    const shown = page.getByRole("button", { name: "Choose board" });
+    await page.getByRole("button", { name: "Play B fullscreen" }).click();
+    await expect(shown).toHaveText("B");
+
+    await label(page).click();
+
+    await expect(shown).toHaveText("A");
+    await expectUnder(page, place);
+    await expect(field(page)).toBeFocused();
+  });
+});
+
+test.describe("the box while the view moves under it", () => {
+  test("takes every letter typed while the canvas pans", async ({ page }) => {
+    await commentOnName(page, "");
+    await page.mouse.move(1200, 600);
+    const more = " and more words while the canvas moves";
+    const typing = { done: false };
+    const typed = page.keyboard.type(more, { delay: 20 }).then(() => {
+      typing.done = true;
+    });
+    const seenAt = new Set<number>();
+
+    for (let step = 0; !typing.done; step += 1) {
+      const way = step % 10 < 5 ? 1 : -1;
+      await page.mouse.wheel(40 * way, 30 * way);
+      seenAt.add((await boxOf(commentBox(page))).x);
+    }
+    await typed;
+
+    expect(seenAt.size).toBeGreaterThan(3);
+    await expect(field(page)).toHaveText(`${WORDS}${more}`);
+    await expect(field(page)).toBeFocused();
+  });
+
+  test("passes a wheel turned over it on to the canvas, to pan and to zoom", async ({
+    page,
+  }) => {
+    await commentOnName(page, "");
+    const place = await boardPlace(page, await underOutline(page));
+    const box = await boxOf(commentBox(page));
+    await page.mouse.move(box.x + 100, box.y + 60);
+    const before = await placeNow(page, place);
+
+    await wheelsDelivered(page, [{ deltaX: 0, deltaY: 40 }], 0);
+
+    await expect
+      .poll(async () => (await placeNow(page, place)).y)
+      .toBeCloseTo(before.y - 40, 0);
+    const board = await boxOf(page.locator(BOARD_A_FRAME));
+
+    await zoomIn(page);
+
+    await expect
+      .poll(async () => (await boxOf(page.locator(BOARD_A_FRAME))).width)
+      .toBeGreaterThan(board.width);
+    await expectUnder(page, place);
+  });
+
+  test("keeps a wheel that scrolls its own long text", async ({ page }) => {
+    await commentOnName(page, "");
+    // Past the 40% of the window the field may take.
+    for (let line = 0; line < 20; line += 1) {
+      await page.keyboard.press("Shift+Enter");
+      await page.keyboard.type("line");
+    }
+    const place = await boardPlace(page, await underOutline(page));
+    // The field, or what holds it, that the words scroll in.
+    const scrolled = (): Promise<number> =>
+      field(page).evaluate((editor) => {
+        let node: Element | null = editor;
+        while (node !== null && node.scrollHeight <= node.clientHeight)
+          node = node.parentElement;
+        return node?.scrollTop ?? Number.NaN;
+      });
+    const atEnd = await scrolled();
+    expect(atEnd).toBeGreaterThan(0);
+    const before = await placeNow(page, place);
+    const words = await boxOf(field(page));
+    await page.mouse.move(words.x + 100, words.y + 30);
+
+    await wheelsDelivered(page, [{ deltaX: 0, deltaY: -40 }], 0);
+
+    await expect.poll(scrolled).toBeLessThan(atEnd);
+    await nextFrames(page, 3);
+    expect(await placeNow(page, place)).toEqual(before);
+  });
+
+  test("goes along as a board in full view is scrolled", async ({ page }) => {
+    await page.setViewportSize({ width: 1400, height: 500 });
+    await openCanvas(page, "");
+    await page.getByRole("button", { name: "Play A fullscreen" }).click();
+    await page.getByRole("button", { name: "Fill width" }).click();
+    await commentsToggle(page).first().click();
+    await page.mouse.move(1300, 300);
+    await wheelsDelivered(page, [{ deltaX: 0, deltaY: 200 }], 0);
+    await expect
+      .poll(async () => (await pointOnBoard(page, "A", '[data-tid="name"]')).y)
+      .toBeLessThan(300);
+    await clickName(page, page);
+    const place = await boardPlace(page, await underOutline(page));
+    await expectUnder(page, place);
+    const before = await placeNow(page, place);
+    await page.mouse.move(1300, 450);
+
+    await wheelsDelivered(page, [{ deltaX: 0, deltaY: 100 }], 0);
+
+    await expect
+      .poll(async () => (await placeNow(page, place)).y)
+      .toBeCloseTo(before.y - 100, 0);
+    await expectUnder(page, place);
+  });
+
+  test("stands under its element when full view is expanded over the window, and when that closes", async ({
+    page,
+  }) => {
+    await commentOnName(page, "");
+    const place = await boardPlace(page, await underOutline(page));
+    const close = page.getByRole("button", { name: "Close", exact: true });
+    await page.getByRole("button", { name: "Play A fullscreen" }).click();
+    await expectUnder(page, place);
+
+    await page.getByRole("button", { name: "Expand", exact: true }).click();
+
+    await expect(close).toBeVisible();
+    await expectUnder(page, place);
+
+    await close.click();
+
+    await expect(close).toHaveCount(0);
+    await expectUnder(page, place);
+  });
+
+  test("takes the @ list along", async ({ page }) => {
+    await commentOnName(page, "");
+    await page.keyboard.type(" @");
+    const list = page.locator('[data-slot="mention-suggestion"]');
+    await expect(list).toBeVisible();
+    const apart = async (): Promise<Point> => {
+      const at = await boxOf(list);
+      const box = await boxOf(commentBox(page));
+      return { x: at.x - box.x, y: at.y - box.y };
+    };
+    const beside = await apart();
+    const before = await boxOf(commentBox(page));
+    await page.mouse.move(1200, 600);
+
+    await pan(page, page, -60, -40);
+
+    expect((await boxOf(commentBox(page))).x).toBeCloseTo(before.x - 60, 0);
+    await expect.poll(apart).toEqual(beside);
+  });
+});
+
+// The box and what it is beside, read together in every frame the browser
+// draws: a box placed a frame late is off by one step of the move.
+test.describe("the box in every frame of a move", () => {
+  interface Frame {
+    readonly box: Point;
+    readonly on: Box;
+  }
+  interface FrameWindow extends Window {
+    __stopFrames?: () => readonly Frame[];
+  }
+
+  /** Records from now until the answer is called. */
+  async function recordFrames(
+    page: Page,
+    beside: string,
+  ): Promise<() => Promise<readonly Frame[]>> {
+    await page.evaluate(
+      ([boxSelector, onSelector]) => {
+        const frames: Frame[] = [];
+        let stopped = false;
+        const rect = (selector: string): DOMRect => {
+          const found = document.querySelector(selector);
+          if (found === null) throw new Error(`nothing at ${selector}`);
+          return found.getBoundingClientRect();
+        };
+        const read = (): void => {
+          const box = rect(boxSelector);
+          const on = rect(onSelector);
+          frames.push({
+            box: { x: box.x, y: box.y },
+            on: { x: on.x, y: on.y, width: on.width, height: on.height },
+          });
+          if (!stopped) requestAnimationFrame(read);
+        };
+        requestAnimationFrame(read);
+        (window as FrameWindow).__stopFrames = () => {
+          stopped = true;
+          return frames;
+        };
+      },
+      [BOX, beside] as const,
+    );
+    return () =>
+      page.evaluate(() => (window as FrameWindow).__stopFrames?.() ?? []);
+  }
+
+  /** How far the box is from its place beside `on`, at its furthest. */
+  function furthest(frames: readonly Frame[], place: BoardPlace): number {
+    return Math.max(
+      ...frames.map(({ box, on }) => {
+        const at = placeOn(on, place);
+        return Math.hypot(box.x - at.x, box.y - (at.y + GAP));
+      }),
+    );
+  }
+
+  /** The box stands on whole device pixels: half a pixel each way at most. */
+  const ROUNDED = Math.hypot(0.5, 0.5) + 0.01;
+
+  test("takes each step of a pan with the board", async ({ page }) => {
+    await commentOnName(page, "");
+    await page.mouse.move(1200, 600);
+    const from = await boxOf(page.locator(BOARD_A_FRAME));
+    const stop = await recordFrames(page, BOARD_A_FRAME);
+
+    await wheelsDelivered(
+      page,
+      Array.from({ length: 30 }, () => ({ deltaX: -7, deltaY: -5 })),
+      1,
+    );
+    await boardArrives(page, from, 210, 150);
+    await nextFrames(page, 3);
+
+    const frames = await stop();
+    const steps = frames.slice(1).map((frame, index) => ({
+      board: {
+        x: frame.on.x - frames[index].on.x,
+        y: frame.on.y - frames[index].on.y,
+      },
+      box: {
+        x: frame.box.x - frames[index].box.x,
+        y: frame.box.y - frames[index].box.y,
+      },
+    }));
+    // Several steps to compare: a slow machine draws many wheels in one frame.
+    expect(steps.filter((step) => step.board.x !== 0).length).toBeGreaterThan(
+      2,
+    );
+    // Whole pixels of wheel move the board by whole pixels, so the box's
+    // rounding takes nothing from a step: each is the board's own.
+    expect(
+      steps.filter(
+        (step) =>
+          Math.abs(step.box.x - step.board.x) > 0.01 ||
+          Math.abs(step.box.y - step.board.y) > 0.01,
+      ),
+    ).toEqual([]);
+  });
+
+  test("stays with the board through a ctrl + wheel zoom", async ({ page }) => {
+    await commentOnName(page, "");
+    const at = await underOutline(page);
+    const place = await boardPlace(page, at);
+    await page.mouse.move(at.x - 100, at.y + 150);
+    const stop = await recordFrames(page, BOARD_A_FRAME);
+
+    await page.keyboard.down("Control");
+    await wheelsDelivered(
+      page,
+      Array.from({ length: 20 }, () => ({ deltaX: 0, deltaY: -10 })),
+      1,
+    );
+    await page.keyboard.up("Control");
+    // Past the hand over from the stretched picture to the drawn zoom.
+    await nextFrames(page, 60);
+
+    const frames = await stop();
+    const first = placeOn(frames[0].on, place);
+    const last = placeOn(frames[frames.length - 1].on, place);
+    expect(Math.hypot(last.x - first.x, last.y - first.y)).toBeGreaterThan(50);
+    expect(furthest(frames, place)).toBeLessThanOrEqual(ROUNDED);
+  });
+
+  for (const dragged of [
+    {
+      what: "a drawn item",
+      comment: async (page: Page): Promise<Point> => {
+        await page.evaluate(
+          (note) =>
+            (window as ProbeWindow).__playProbe?.addNote("sticky", note),
+          STICKY,
+        );
+        await commentsToggle(page).click();
+        const on = await boxOf(page.locator(STICKY_NODE));
+        const at = { x: on.x + 40, y: on.y + 30 };
+        await page.mouse.click(at.x, at.y);
+        await writeWords(page);
+        return at;
+      },
+      beside: STICKY_NODE,
+      item: { kind: "note", id: "sticky", x: STICKY.x, y: STICKY.y },
+    },
+    {
+      what: "a board",
+      comment: async (page: Page): Promise<Point> => {
+        await commentsToggle(page).click();
+        await clickName(page, page);
+        return underOutline(page);
+      },
+      beside: BOARD_A_FRAME,
+      item: { kind: "board", id: "boards/a.html", x: 0, y: 0 },
+    },
+  ] as const)
+    test(`stays with ${dragged.what} while a teammate drags it`, async ({
+      page,
+    }) => {
+      await openCanvas(page, "?teammate");
+      const at = await dragged.comment(page);
+      const on = await boxOf(page.locator(dragged.beside));
+      const place = {
+        across: (at.x - on.x) / on.width,
+        down: (at.y - on.y) / on.width,
+      };
+      const stop = await recordFrames(page, dragged.beside);
+
+      await page.evaluate(async (item) => {
+        for (let step = 1; step <= 20; step += 1) {
+          (window as ProbeWindow).__playProbe?.dragAsTeammate([
+            { ...item, x: item.x + step * 13, y: item.y + step * 7 },
+          ]);
+          await new Promise((resolve) => requestAnimationFrame(resolve));
+        }
+      }, dragged.item);
+      await expect
+        .poll(async () => (await boxOf(page.locator(dragged.beside))).x - on.x)
+        .toBeGreaterThan(100);
+      await nextFrames(page, 3);
+
+      const frames = await stop();
+      const moved = frames[frames.length - 1].on.x - frames[0].on.x;
+      expect(moved).toBeGreaterThan(100);
+      expect(furthest(frames, place)).toBeLessThanOrEqual(ROUNDED);
+    });
+});
+
+// The box keeps inside its pane, and beside its element, through a change of
+// the layout around the canvas, and does so in the frame that draws the change.
+test.describe("the box through a change of layout", () => {
+  const NODE_B = '.react-flow__node[data-id="board:boards/b.html"]';
+  const PANE = "[data-canvas-surface]";
+
+  interface Painted {
+    readonly box: Box;
+    readonly pane: Box;
+    readonly on: Box;
+  }
+  interface PaintedWindow extends Window {
+    __readPainted?: () => Painted;
+    __stopPainted?: () => readonly Painted[];
+    __paintedSoFar?: () => number;
+  }
+
+  /**
+   * Records every painted frame until the answer is called. A frame callback
+   * runs before the observer that places the box in that frame, so a frame is
+   * read by a message posted from the callback, which runs once it is painted.
+   * A task can still run in between and lay the pane out anew; what is read
+   * then was never painted, and is left to the next frame.
+   */
+  async function recordPainted(
+    page: Page,
+  ): Promise<() => Promise<readonly Painted[]>> {
+    await page.evaluate(() => {
+      const frames: Painted[] = [];
+      let stopped = false;
+      let paneBefore = "";
+      const channel = new MessageChannel();
+      const read = (window as PaintedWindow).__readPainted;
+      if (read === undefined) throw new Error("nothing reads a frame");
+      const frame = (): void => {
+        paneBefore = JSON.stringify(read().pane);
+        channel.port2.postMessage(null);
+      };
+      channel.port1.onmessage = () => {
+        const now = read();
+        if (JSON.stringify(now.pane) === paneBefore) frames.push(now);
+        if (!stopped) requestAnimationFrame(frame);
+      };
+      requestAnimationFrame(frame);
+      (window as PaintedWindow).__stopPainted = () => {
+        stopped = true;
+        return frames;
+      };
+      (window as PaintedWindow).__paintedSoFar = () => frames.length;
+    });
+    // Frames from before the change, so that the recording holds both sides.
+    await page.waitForFunction(
+      () => ((window as PaintedWindow).__paintedSoFar?.() ?? 0) >= 2,
+    );
+    return () =>
+      page.evaluate(() => (window as PaintedWindow).__stopPainted?.() ?? []);
+  }
+
+  async function readNow(page: Page): Promise<Painted> {
+    const now = await page.evaluate(() =>
+      (window as PaintedWindow).__readPainted?.(),
+    );
+    if (now === undefined) throw new Error("nothing reads a frame");
+    return now;
+  }
+
+  /** `wanted`, or 8px inside the end of the stretch it has left. */
+  function held(wanted: number, start: number, end: number): number {
+    return Math.max(start + GAP, Math.min(wanted, end - GAP));
+  }
+
+  /** How far a frame has the box from where it stands in that pane. */
+  function amiss({ box, pane, on }: Painted, place: BoardPlace): number {
+    const at = placeOn(on, place);
+    const right = pane.x + pane.width;
+    const bottom = pane.y + pane.height;
+    return Math.max(
+      Math.abs(box.x - held(at.x, pane.x, right - box.width)),
+      Math.abs(box.y - held(at.y + GAP, pane.y, bottom - box.height)),
+      box.x + box.width - (right - GAP),
+      box.y + box.height - (bottom - GAP),
+    );
+  }
+
+  async function expectHeld(page: Page, place: BoardPlace): Promise<void> {
+    await expect
+      .poll(async () => amiss(await readNow(page), place))
+      .toBeLessThanOrEqual(1);
+  }
+
+  /** A comment on board B's name, in the right half of the only pane. */
+  async function commentOnBoardB(page: Page): Promise<BoardPlace> {
+    await openCanvas(page, "?inPane");
+    await page.evaluate(
+      ([boxSelector, paneSelector, onSelector]) => {
+        const rect = (selector: string): Box => {
+          const found = document.querySelector(selector);
+          if (found === null) throw new Error(`nothing at ${selector}`);
+          const { x, y, width, height } = found.getBoundingClientRect();
+          return { x, y, width, height };
+        };
+        (window as PaintedWindow).__readPainted = () => ({
+          box: rect(boxSelector),
+          pane: rect(paneSelector),
+          on: rect(onSelector),
+        });
+      },
+      [BOX, PANE, NODE_B] as const,
+    );
+    await commentsToggle(page).click();
+    const name = await pointOnBoard(page, "B", '[data-tid="name"]');
+    await page.mouse.click(name.x, name.y);
+    await writeWords(page);
+    return placeWithin(
+      await boxOf(page.locator(NODE_B)),
+      await underOutline(page),
+    );
+  }
+
+  /** Splits the canvas's pane, and answers how to close the new one. */
+  async function splitPane(page: Page): Promise<() => Promise<void>> {
+    const added = await page.evaluate(
+      () => (window as ProbeWindow).__playProbe?.splitCanvasPane() ?? null,
+    );
+    if (added === null) throw new Error("the split added no pane");
+    const divider = page.getByRole("slider", { name: "Resize pane" });
+    await expect(divider).toBeVisible();
+    return async () => {
+      await page.evaluate(
+        (paneId) =>
+          (window as ProbeWindow).__playProbe?.closeCanvasPane(paneId),
+        added,
+      );
+      await expect(divider).toHaveCount(0);
+    };
+  }
+
+  async function dragDivider(page: Page, by: number): Promise<void> {
+    const divider = await boxOf(
+      page.getByRole("slider", { name: "Resize pane" }),
+    );
+    const x = divider.x + divider.width / 2;
+    await page.mouse.move(x, 800);
+    await page.mouse.down();
+    await page.mouse.move(x + by, 800, { steps: 15 });
+    await page.mouse.up();
+  }
+
+  async function showSidebar(page: Page, shown: boolean): Promise<void> {
+    await page.evaluate(
+      (open) => (window as ProbeWindow).__playProbe?.showCommentsSidebar(open),
+      shown,
+    );
+    await expect(
+      page.getByRole("complementary", { name: "Comments sidebar" }),
+    ).toHaveCount(shown ? 1 : 0);
+  }
+
+  for (const layout of [
+    {
+      change: "its pane is split, and the new pane closes",
+      before: (): Promise<void> => Promise.resolve(),
+      make: splitPane,
+    },
+    {
+      change: "the divider beside its pane is dragged, and dragged back",
+      before: async (page: Page): Promise<void> => {
+        await splitPane(page);
+      },
+      make: async (page: Page): Promise<() => Promise<void>> => {
+        await dragDivider(page, -250);
+        return () => dragDivider(page, 250);
+      },
+    },
+    {
+      change: "a side panel opens at the left, and closes",
+      before: (): Promise<void> => Promise.resolve(),
+      make: async (page: Page): Promise<() => Promise<void>> => {
+        await showSidebar(page, true);
+        return () => showSidebar(page, false);
+      },
+    },
+    {
+      change: "the window is made smaller, and restored",
+      before: (): Promise<void> => Promise.resolve(),
+      make: async (page: Page): Promise<() => Promise<void>> => {
+        await page.setViewportSize({ width: 800, height: 400 });
+        return () => page.setViewportSize({ width: 1400, height: 900 });
+      },
+    },
+  ])
+    test(`keeps its place when ${layout.change}`, async ({ page }) => {
+      const place = await commentOnBoardB(page);
+      await layout.before(page);
+      await expectHeld(page, place);
+      const start = await boxOf(commentBox(page));
+
+      /** Runs `change`, and checks every frame painted while it did. */
+      async function through<Answer>(
+        change: () => Promise<Answer>,
+      ): Promise<Answer> {
+        const stop = await recordPainted(page);
+        const answer = await change();
+        await expectHeld(page, place);
+        await nextFrames(page, 3);
+        const frames = await stop();
+        // The box was seen to move, so the change fell inside the recording.
+        expect(
+          new Set(frames.map((frame) => JSON.stringify(frame.box))).size,
+        ).toBeGreaterThan(1);
+        expect(
+          frames
+            .map((frame) => ({ by: amiss(frame, place), ...frame }))
+            .filter((frame) => frame.by > 1),
+        ).toEqual([]);
+        await expect(field(page)).toBeFocused();
+        await expect(field(page)).toHaveText(WORDS);
+        return answer;
+      }
+
+      const undo = await through(() => layout.make(page));
+      // The change moved the box, or the frames above had nothing to show.
+      expect(await boxOf(commentBox(page))).not.toEqual(start);
+      await through(undo);
+      await expect.poll(() => boxOf(commentBox(page))).toEqual(start);
+    });
+});

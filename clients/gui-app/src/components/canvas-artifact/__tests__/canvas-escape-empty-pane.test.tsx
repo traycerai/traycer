@@ -15,6 +15,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { use, type ReactNode } from "react";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { composerEditorAt } from "@/components/comments/__tests__/comment-submit-test-support";
+import { STILL_COMMENT_SURFACE } from "@/components/comments/test-support/still-comment-surface";
 import { TabGroupView } from "@/components/epic-canvas/canvas/tab-group-view";
 import { PaneVisibilityContext } from "@/components/epic-tabs/pane-visibility-context";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -111,7 +112,6 @@ function CanvasStandIn() {
         type="button"
         onClick={() =>
           events?.onPaneComment?.({
-            screen: { x: 10, y: 10 },
             canvas: { x: 1, y: 2 },
             page: "page",
             on: null,
@@ -120,7 +120,7 @@ function CanvasStandIn() {
       >
         Pin a comment
       </button>
-      {events?.renderCommentDraft?.()}
+      {events?.renderCommentDraft?.(STILL_COMMENT_SURFACE)}
     </>
   );
 }

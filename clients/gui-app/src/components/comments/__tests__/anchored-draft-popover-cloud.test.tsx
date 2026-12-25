@@ -70,6 +70,7 @@ import {
   composerEditorAt,
   typeIntoEditor,
 } from "./comment-submit-test-support";
+import { STILL_COMMENT_SURFACE } from "@/components/comments/test-support/still-comment-surface";
 
 const EPIC_ID = "epic-1";
 const ARTIFACT_ID = "canvas-1";
@@ -144,6 +145,7 @@ function popover(captureFrameDocument: (path: string) => () => boolean) {
         onClosed={onClosed}
         captureFrameDocument={captureFrameDocument}
         sendToChat={null}
+        surface={STILL_COMMENT_SURFACE}
       />
     </QueryClientProvider>
   );
@@ -249,7 +251,6 @@ describe("a comment on a canvas tile on Traycer cloud", () => {
     const bridge = realBridge();
     onTestFinished(disposeBridges);
     vi.spyOn(bridge, "describeElement").mockResolvedValue(null);
-    const frame = document.createElement("iframe");
     const queryClient = new QueryClient();
     const reopen = () =>
       openFrameCommentDraft({
@@ -261,7 +262,6 @@ describe("a comment on a canvas tile on Traycer cloud", () => {
           artifactId: ARTIFACT_ID,
         },
         bridge,
-        frame,
         board: { adoptedText: null, source: null },
         registry: new CanvasFrameRegistry(),
         queryClient,
@@ -507,7 +507,6 @@ async function pick(marker: number, tid: string | null): Promise<void> {
         servedSha256: page.sha256,
       },
       bridge,
-      frame: document.createElement("iframe"),
       board: { adoptedText: null, source: null },
       registry: new CanvasFrameRegistry(),
       queryClient: new QueryClient(),

@@ -169,7 +169,11 @@ function MentionSuggestionListContent({
       });
     };
     reposition();
-    const cleanup = autoUpdate(virtualReference, floating, reposition);
+    // The caret also moves with a comment's box that travels over a canvas,
+    // which nothing but the caret's own place tells.
+    const cleanup = autoUpdate(virtualReference, floating, reposition, {
+      animationFrame: true,
+    });
     return () => {
       active = false;
       cleanup();

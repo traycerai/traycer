@@ -14,6 +14,7 @@ import {
   type CanvasEditVariables,
 } from "../use-artboard-edit";
 import { titleOf } from "./live-board-title";
+import { STILL_COMMENT_SURFACE } from "@/components/comments/test-support/still-comment-surface";
 
 export type ArtboardEditSend = (
   variables: CanvasEditVariables,
@@ -97,7 +98,7 @@ export function LiveBoardStage(props: {
           {events?.renderOverlay?.(path, editing)}
         </div>
       ))}
-      {events?.renderCommentDraft?.()}
+      {events?.renderCommentDraft?.(STILL_COMMENT_SURFACE)}
       {store === null ? null : events?.renderTextUndo?.(store)}
     </CanvasNodeContext.Provider>
   );

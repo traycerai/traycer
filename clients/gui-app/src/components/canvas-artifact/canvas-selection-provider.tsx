@@ -29,6 +29,7 @@ import {
   CanvasCommentPointPins,
   CanvasCommentsControl,
 } from "./canvas-comments";
+import { useHtmlCommentedSurface } from "./canvas-commented-surface";
 import { CanvasCommentedSpotProvider } from "./canvas-commented-spot-provider";
 import { CanvasNoteOutline } from "./canvas-outlines";
 import { TileFindContext } from "@/components/epic-canvas/tile-find/tile-find-adapter-context";
@@ -177,7 +178,7 @@ export function CanvasSelectionProvider(
     async (selection: CanvasSelection): Promise<void> => {
       if (!commentsEnabled) return;
       const entry = registry.get(selection.boardPath);
-      if (entry.bridge === null || entry.frame === null) return;
+      if (entry.bridge === null) return;
       const generation = useCanvasSelectionStore.getState().generation;
       await openFrameCommentDraft({
         epicId,
@@ -185,7 +186,6 @@ export function CanvasSelectionProvider(
         artifactType,
         selection,
         bridge: entry.bridge,
-        frame: entry.frame,
         board: entry,
         registry,
         queryClient,
@@ -285,6 +285,18 @@ export function CanvasSelectionProvider(
     },
     [artifactId, queryClient, registry, revisions],
   );
+  const keepInView = useCallback(
+    ({ selection }: AnchoredCommentDraft): void => {
+      if (selection === null) return;
+      const locator = frameLocator(selection.element);
+      if (locator !== null)
+        void registry
+          .get(selection.boardPath)
+          .bridge?.keepElementInView(locator);
+    },
+    [registry],
+  );
+  const htmlSurface = useHtmlCommentedSurface(registry, root, keepInView);
   const [errorAttachment, setErrorAttachment] = useState<{
     path: string;
     error: CanvasPageError;
@@ -489,7 +501,7 @@ export function CanvasSelectionProvider(
         // The comment is on this spot now, so no element stays picked for it.
         dropElement();
         useCommentThreadsStore.getState().setActiveThread(epicId, null);
-        const rect = { ...point.screen, width: 0, height: 0 };
+        const rect = { ...point.canvas, width: 0, height: 0 };
         const target = {
           anchor: {
             kind: "canvas-point",
@@ -543,8 +555,9 @@ export function CanvasSelectionProvider(
             fullscreenBoard={fullscreenBoard}
           />
         ) : null,
-      renderCommentDraft: () => (
+      renderCommentDraft: (canvas) => (
         <AnchoredDraftPopover
+          surface={canvas ?? htmlSurface}
           epicId={epicId}
           artifactId={artifactId}
           {...owner}
@@ -566,14 +579,7 @@ export function CanvasSelectionProvider(
           }}
           onTidInserted={adoptInsertedTid}
           stamper={stamper}
-          keepInView={({ selection }) => {
-            if (selection === null) return;
-            const locator = frameLocator(selection.element);
-            if (locator !== null)
-              void registry
-                .get(selection.boardPath)
-                .bridge?.keepElementInView(locator);
-          }}
+          keepInView={keepInView}
           captureFrameDocument={(path) => {
             const filed = filedDocuments.current.get(path);
             if (filed === undefined) return () => false;
@@ -831,6 +837,8 @@ export function CanvasSelectionProvider(
       adoptInsertedTid,
       revisions,
       stamper,
+      keepInView,
+      htmlSurface,
       props.viewOnly,
       hostClient,
       queryClient,

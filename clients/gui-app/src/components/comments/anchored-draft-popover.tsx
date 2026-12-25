@@ -20,7 +20,6 @@ import {
 } from "@/lib/sandbox/overlay-owner";
 import { NEEDS_NEW_PICK } from "@/components/canvas-artifact/artboard-edit-refusals";
 import { useCanvasSelectionStore } from "@/components/canvas-artifact/canvas-selection-store";
-import { useSafeAreaCollisionPadding } from "@/components/ui/safe-area-collision-padding";
 import { appLogger } from "@/lib/logger";
 import { cn } from "@/lib/utils";
 import type { CommentAnchor } from "@traycer/protocol/host/epic/unary-schemas";
@@ -33,13 +32,6 @@ import {
   useState,
 } from "react";
 import { createPortal } from "react-dom";
-import {
-  autoUpdate,
-  computePosition,
-  flip,
-  offset,
-  shift,
-} from "@floating-ui/dom";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostRpcRegistry } from "@/lib/host";
@@ -69,8 +61,10 @@ import {
   AnchoredDraftSendToChatSlot,
   type AnchoredDraftSendToChatSurface,
 } from "./anchored-draft-send-to-chat";
-import { DraftTargetLine } from "./draft-target-line";
+import type { CommentedSurface } from "./commented-surface";
+import { DraftTarget } from "./draft-target-line";
 import { useNewCommentBoxPlace } from "./new-comment-box-place";
+import { useBoxBesideSpot } from "./use-box-beside-spot";
 
 export interface AnchoredDraftTidInsertion {
   readonly boardPath: string;
@@ -186,7 +180,9 @@ export function AnchoredDraftPopover(
     /** `yielded` when the box closed for an opener, not by the reader's hand. */
     readonly onClosed: (yielded: boolean) => void;
     readonly anchorElement?: HTMLElement;
-    /** Brings what the draft is on into view, where no `anchorElement` can. */
+    /** The view around the box, which it stays in and travels with. */
+    readonly surface: CommentedSurface;
+    /** Brings what the draft is on into view above a docked box, where `surface` does not. */
     readonly keepInView?: (draft: AnchoredCommentDraft) => void;
     readonly captureFrameDocument?: (path: string) => () => boolean;
     /** Lets the surface adopt a first comment's tid without reloading the board. */
@@ -225,7 +221,6 @@ export function AnchoredDraftPopover(
   const paneContainer = usePanePortalContainer();
   const commentContainer = useContext(FrameCommentPortalContext);
   const focused = usePaneFocused();
-  const insets = useSafeAreaCollisionPadding();
   const signOutQuestionOpen = useSignOutConfirmStore((state) => state.open);
   const pending = isFrameCommentPending(
     draft,
@@ -337,12 +332,11 @@ export function AnchoredDraftPopover(
     floating: {
       container: commentContainer ?? paneContainer ?? document.body,
       className:
-        "fixed z-50 m-0 w-[min(90vw,24rem)] max-w-safe-dvw rounded-md border border-border bg-popover p-2 text-popover-foreground shadow-lg outline-none",
+        "fixed top-0 left-0 z-50 m-0 w-[min(90vw,24rem)] max-w-safe-dvw overflow-y-auto rounded-md border border-border bg-popover p-2 text-popover-foreground shadow-lg outline-none",
     },
     bringIntoView: () => {
-      if (props.anchorElement !== undefined)
-        props.anchorElement.scrollIntoView({ block: "nearest" });
-      else if (draft !== null) props.keepInView?.(draft);
+      if (draft !== null)
+        (props.keepInView ?? props.surface.bringIntoView)(draft);
     },
     onBack: () => void dismiss(),
     onCreated,
@@ -373,53 +367,12 @@ export function AnchoredDraftPopover(
       window.removeEventListener("auxclick", clickOfPress, true);
     };
   }, [hasDraft, focused, signOutQuestionOpen]);
-  useLayoutEffect(() => {
-    const floating = floatingRef.current;
-    if (floating === null || draft === null || box.docked) return;
-    const reference = props.anchorElement ?? {
-      getBoundingClientRect: () =>
-        new DOMRect(
-          draft.rect.x,
-          draft.rect.y,
-          draft.rect.width,
-          draft.rect.height,
-        ),
-    };
-    let active = true;
-    const reposition = (): void => {
-      void computePosition(reference, floating, {
-        strategy: "fixed",
-        placement: "bottom-start",
-        // An element taller than the window has room neither below nor above
-        // it, so the box moves over the element rather than off screen. The
-        // box is portalled outside `#root`, so it keeps clear of the device
-        // insets itself.
-        middleware: [
-          offset(8),
-          flip(),
-          shift({
-            crossAxis: true,
-            padding: {
-              top: insets.top + 8,
-              right: insets.right + 8,
-              bottom: insets.bottom + 8,
-              left: insets.left + 8,
-            },
-          }),
-        ],
-      }).then(({ x, y }) => {
-        if (active) {
-          floating.style.left = `${x}px`;
-          floating.style.top = `${y}px`;
-        }
-      });
-    };
-    const stop = autoUpdate(reference, floating, reposition);
-    return () => {
-      active = false;
-      stop();
-    };
-  }, [draft, box.docked, paneContainer, insets, props.anchorElement]);
+  useBoxBesideSpot({
+    boxRef: floatingRef,
+    draft,
+    surface: props.surface,
+    place: box,
+  });
   const refuseEdit = (
     target: AnchoredCommentDraft,
     { reason, detail }: { readonly reason: string; readonly detail: string },
@@ -633,8 +586,6 @@ export function AnchoredDraftPopover(
   };
   const concealed = useBoxConcealed();
   if (draft === null) return null;
-  let label = draft.artifactType === "canvas" ? "Whole canvas" : "Whole page";
-  if (draft.anchor.kind !== "artifact") label = draft.anchor.label;
   const content = draft.submission?.content ?? draft.content ?? null;
   return createPortal(
     <dialog
@@ -649,7 +600,12 @@ export function AnchoredDraftPopover(
         if (event.target === event.currentTarget) composer.current?.focus();
       }}
     >
-      <DraftTargetLine label={label} />
+      <DraftTarget
+        draft={draft}
+        surface={props.surface}
+        docked={box.docked}
+        focusComment={() => composer.current?.focus()}
+      />
       {draft.generatedText ? (
         <p className="mb-2 text-ui-xs text-muted-foreground">
           This text was built by a script; commenting on its container.

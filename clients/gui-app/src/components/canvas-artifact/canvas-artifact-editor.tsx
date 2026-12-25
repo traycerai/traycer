@@ -109,6 +109,8 @@ import {
 } from "@/lib/canvas-page";
 import { isRelayedGuestFramePress } from "@/lib/guest-frame-press-relay";
 import type { CanvasFrameEvents } from "./canvas-frame";
+import type { CommentedSurface } from "@/components/comments/commented-surface";
+import { useCanvasCommentedSurface } from "./canvas-commented-surface";
 import { useKeepCommentedSpotInView } from "./use-keep-commented-spot-in-view";
 import { CanvasPhoneControls } from "./canvas-phone-controls";
 import { finishCanvasTyping } from "./finish-canvas-typing";
@@ -388,15 +390,17 @@ function canvasCommentSurfaces({
   page,
   viewport,
   placedNotes,
+  surface,
 }: {
   readonly events: CanvasFrameEvents | null;
   readonly fullscreen: boolean;
   readonly page: string;
   readonly viewport: Viewport;
   readonly placedNotes: ReadonlyMap<string, PlacedNote>;
+  readonly surface: CommentedSurface;
 }) {
   return {
-    draft: events?.renderCommentDraft?.(),
+    draft: events?.renderCommentDraft?.(surface),
     // Point pins live outside every board, so a fullscreen board shows none.
     pointPins: fullscreen
       ? null
@@ -1170,13 +1174,6 @@ function CanvasEditorSurface({
     () => placeNotes(items.notes, interactions, remoteNoteDrags),
     [items.notes, interactions, remoteNoteDrags],
   );
-  const commentSurfaces = canvasCommentSurfaces({
-    events: frameEvents,
-    fullscreen: presentation.fullscreen,
-    page,
-    viewport,
-    placedNotes,
-  });
   const selectEnabled = canvasSelectionEnabled(readOnly, activeTool);
   const commentMode = canvasCommentMode(activeTool, frameEvents);
   // A canvas that is only viewed still takes comments.
@@ -1512,6 +1509,24 @@ function CanvasEditorSurface({
       setFullscreen,
     ],
   );
+  const commentedSurface = useCanvasCommentedSurface({
+    snapshot,
+    nodes,
+    page,
+    stageRef,
+    seen: seenViewport,
+    fullscreenBoard: activeFullscreen,
+    revealBoard: revealCommentBoard,
+    revealPoint: revealCanvasPin,
+  });
+  const commentSurfaces = canvasCommentSurfaces({
+    events: frameEvents,
+    fullscreen: presentation.fullscreen,
+    page,
+    viewport,
+    placedNotes,
+    surface: commentedSurface,
+  });
   const clearNodeSelection = useCallback((): void => {
     setEditingNote(null);
     setInteractions((previous) => {
@@ -1773,10 +1788,8 @@ function CanvasEditorSurface({
       event: { readonly clientX: number; readonly clientY: number },
       on: CommentedNote | null,
     ): void => {
-      const screen = { x: event.clientX, y: event.clientY };
       frameEvents?.onPaneComment?.({
-        screen,
-        canvas: toCanvas(screen),
+        canvas: toCanvas({ x: event.clientX, y: event.clientY }),
         page,
         on,
       });

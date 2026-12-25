@@ -47,6 +47,7 @@ import {
   activateTile,
   leaveEveryTile,
 } from "@/stores/tile-find/test-support/activate-tile";
+import { STILL_COMMENT_SURFACE } from "@/components/comments/test-support/still-comment-surface";
 
 // The panels and annotation action are other tests' subjects, and the real ones
 // need the host's edit transport. The editing overlay is stood in for by the
@@ -713,7 +714,6 @@ describe("CanvasSelectionProvider comment mode", () => {
 
     act(() =>
       provider.events().onPaneComment?.({
-        screen: { x: 300, y: 200 },
         canvas: { x: 40, y: -12 },
         page: "flow",
         on: null,
@@ -728,7 +728,7 @@ describe("CanvasSelectionProvider comment mode", () => {
       y: -12,
       label: "Pinned on canvas",
     });
-    expect(draft?.rect).toEqual({ x: 300, y: 200, width: 0, height: 0 });
+    expect(draft?.rect).toEqual({ x: 40, y: -12, width: 0, height: 0 });
     expect(
       useCommentThreadsStore.getState().activeByEpicId[EPIC_ID],
     ).toBeNull();
@@ -744,7 +744,6 @@ describe("CanvasSelectionProvider comment mode", () => {
 
     act(() =>
       provider.events().onPaneComment?.({
-        screen: { x: 300, y: 200 },
         canvas: { x: 40, y: -12 },
         page: "flow",
         on: { noteId: "note-7", quote: "rectangle" },
@@ -763,7 +762,6 @@ describe("CanvasSelectionProvider comment mode", () => {
       const other = mountProvider("artifact-b");
       act(() =>
         other.events().onPaneComment?.({
-          screen: { x: 300, y: 200 },
           canvas: { x: 40, y: -12 },
           page: "flow",
           on: { noteId: "note-7", quote: "rectangle" },
@@ -816,7 +814,6 @@ describe("CanvasSelectionProvider comment mode", () => {
       await settle();
       act(() =>
         provider.events().onPaneComment?.({
-          screen: { x: 10, y: 10 },
           canvas: { x: 10, y: 10 },
           page: "flow",
           on: null,
@@ -1011,7 +1008,6 @@ describe("CanvasSelectionProvider turning Comments off", () => {
   function openNewCommentBox(provider: MountedProvider, typed: boolean): void {
     act(() =>
       provider.events().onPaneComment?.({
-        screen: { x: 300, y: 200 },
         canvas: { x: 40, y: -12 },
         page: "flow",
         on: null,
@@ -1254,7 +1250,9 @@ describe("CanvasSelectionProvider tid adoption", () => {
   };
 
   async function adopt(provider: MountedProvider): Promise<void> {
-    render(<>{provider.events().renderCommentDraft?.()}</>);
+    render(
+      <>{provider.events().renderCommentDraft?.(STILL_COMMENT_SURFACE)}</>,
+    );
     const onTidInserted = popover.onTidInserted;
     if (onTidInserted === null) throw new Error("no popover rendered");
     await act(async () => {
@@ -1317,7 +1315,9 @@ describe("CanvasSelectionProvider while a comment is being posted", () => {
     });
 
   function frameCapture(provider: MountedProvider) {
-    render(<>{provider.events().renderCommentDraft?.()}</>);
+    render(
+      <>{provider.events().renderCommentDraft?.(STILL_COMMENT_SURFACE)}</>,
+    );
     const capture = popover.captureFrameDocument;
     if (capture === null) throw new Error("no popover rendered");
     return capture;
@@ -1470,7 +1470,6 @@ describe("CanvasSelectionProvider with one canvas in two panes", () => {
   ): void {
     act(() =>
       provider.events().onPaneComment?.({
-        screen: { x: 300, y: 200 },
         canvas: { x: 40, y: -12 },
         page: "flow",
         on,

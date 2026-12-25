@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { AnchoredDraftPopover } from "@/components/comments/anchored-draft-popover";
+import { useElementSurface } from "@/components/comments/commented-surface";
 import {
   FrameCommentsToolbar,
   FrameCommentsUnavailable,
@@ -41,6 +42,12 @@ function indexElements(wrapper: HTMLElement | null, sha256: string) {
     elements.set(sha256 + ":" + String(elements.size + 1), node);
   }
   return elements;
+}
+
+/** The box the slides scroll in, around the shadow tree they are drawn in. */
+function scrollAreaOf(wrapper: HTMLElement | null): HTMLElement | null {
+  const root = wrapper?.getRootNode();
+  return root instanceof ShadowRoot ? root.host.parentElement : null;
 }
 
 function slideOf(node: HTMLElement): string {
@@ -160,6 +167,12 @@ export function CommentablePresentation({
       : null;
   const selected =
     ownDraft?.anchor.kind === "element" ? ownDraft.anchor.elementId : null;
+  const selectedElement =
+    selected === null ? undefined : elements.get(selected);
+  const surface = useElementSurface(
+    selectedElement,
+    useMemo(() => ({ current: scrollAreaOf(wrapper) }), [wrapper]),
+  );
   const available = supported && wrapper !== null && threads !== null;
   const commenting = available && (requested || ownDraft !== null);
   useEffect(() => {
@@ -291,10 +304,11 @@ export function CommentablePresentation({
         tileId={tileId}
         hostClient={client}
         isOnPage={(target) => wrapper?.contains(target) === true}
+        surface={surface}
         onCreated={activate}
         onClosed={() => setRequested(true)}
         sendToChat={null}
-        anchorElement={selected === null ? undefined : elements.get(selected)}
+        anchorElement={selectedElement}
       />
     </>
   );
