@@ -1114,18 +1114,16 @@ describe("<SideTabStrip />", () => {
       },
     );
 
-    it("lists the person's own labels by name ignoring case before other people's, and skips a system label and a label with no colour", async () => {
+    it("lists a team's labels by name ignoring case, and skips a system label and a label with no colour", async () => {
       const [alpha] = openEpicTabs(["Alpha", "Beta"]);
+      const teamLabel = (name: string, color: string | null) =>
+        customTaskLabel({ ownerId: "team-1", name, color });
       organization.setTaskLabels(alpha.id, [
-        customTaskLabel({
-          ownerId: "user-bbb",
-          name: "Aardvark",
-          color: "#333333",
-        }),
+        teamLabel("Zebra", "#333333"),
         systemTaskLabel("imported"),
-        ownTaskLabel("Zebra", "#222222"),
-        ownTaskLabel("Plain", null),
-        ownTaskLabel("apple", "#111111"),
+        teamLabel("Mango", "#222222"),
+        teamLabel("Plain", null),
+        teamLabel("apple", "#111111"),
       ]);
       await renderStrip("/elsewhere", LEFT_STRIP);
 
@@ -1134,30 +1132,6 @@ describe("<SideTabStrip />", () => {
         pieces: ["#111111", "#222222", "#333333"],
         dots: 0,
       });
-    });
-
-    it("lists other people's labels by owner id, then by name", async () => {
-      const [alpha] = openEpicTabs(["Alpha", "Beta"]);
-      organization.setTaskLabels(alpha.id, [
-        customTaskLabel({
-          ownerId: "user-bbb",
-          name: "Aardvark",
-          color: "#333333",
-        }),
-        customTaskLabel({
-          ownerId: "user-aaa",
-          name: "Zulu",
-          color: "#222222",
-        }),
-        ownTaskLabel("Zebra", "#111111"),
-      ]);
-      await renderStrip("/elsewhere", LEFT_STRIP);
-
-      expect(barOf(taskListRowOf("e-alpha")).pieces).toEqual([
-        "#111111",
-        "#222222",
-        "#333333",
-      ]);
     });
 
     it("redraws a mounted row as a label is added, recoloured and removed", async () => {

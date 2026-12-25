@@ -282,9 +282,14 @@ describe("a Personal profile's one dialog", () => {
       within(editor).getByLabelText("Profile name"),
       " desk",
     );
-    // Every save has it read again, along with the item list.
+    // Every save has it read again: the item list, under another computer.
     const slowRead = new QueryObserver(harness.queryClient, {
-      queryKey: hostQueryKeys.methodScope("slow-host", "environment.list"),
+      queryKey: hostQueryKeys.method<
+        HostRpcRegistry,
+        "environment.configuration.items"
+      >("slow-host", "environment.configuration.items", {
+        environmentId: "env-personal",
+      }),
       queryFn: () => slowAnswer.promise,
       initialData: "known",
       staleTime: Infinity,

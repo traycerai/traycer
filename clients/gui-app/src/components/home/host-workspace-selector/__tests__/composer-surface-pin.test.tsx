@@ -201,6 +201,7 @@ function renderComposerPicker(
     <QueryClientProvider client={queryClient}>
       <TooltipProvider>
         <ActiveHostWorkspaceControls
+          folderless={false}
           sandboxStaging={null}
           disabled={false}
           stagingKey={{ surface: "landing", hostId: null, draftId }}

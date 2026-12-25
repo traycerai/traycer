@@ -17,6 +17,7 @@ import { useTaskMoveDialogStore } from "@/stores/task-move/task-move-dialog-stor
 import { TASK_MOVING_MESSAGE } from "@/lib/task-move/task-move-progress";
 import type { CreateChatResponseV17 } from "@traycer/protocol/host/epic/unary-schemas";
 import type { ChatAccessVerdict } from "@traycer/protocol/host/agent/gui/chat-subscribe-access-publication";
+import { useIsAssistantTask } from "@/hooks/epic/use-is-assistant-task";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
 import { usePublishedChatOwner } from "@/lib/chats/published-chat-owner";
 import { getEpicSessionHandleHostId } from "@/lib/registries/epic-session-registry";
@@ -800,7 +801,10 @@ import {
 } from "@/lib/bots-in-tasks/use-chat-title-kind";
 import { chatTitleKindForTask } from "@/lib/bots-in-tasks/chat-title-kind-for-task";
 import { ChatTitleKindContext } from "@/lib/bots-in-tasks/chat-title-kind-context";
-import type { ChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
+import {
+  statedChatTitleKind,
+  type ChatTitleKind,
+} from "@/lib/bots-in-tasks/chat-title-kind";
 import { ThreadStartTileScope } from "@/components/courier/thread-start-tile-scope";
 
 import type { UserMessageSender } from "@traycer/protocol/persistence/epic/schemas";
@@ -2523,6 +2527,16 @@ function ChatDeadTileFallbackBanner(
   const openChangeHost = useOpenChangeHost();
   const { moves, offer } = props;
   const gone = useHostGone(props.chat.sourceHostId) && moves;
+  const clones = !useIsAssistantTask(props.chat.epicId);
+  const act = (): void => {
+    if (moves) {
+      openChangeHost({
+        chat: props.chat,
+        name: props.sourceTitle,
+        pickedHostId: null,
+      });
+    } else if (!offer.readUnavailableOnPool()) offer.clone();
+  };
   return (
     <ChatDeadTileBanner
       hostLabel={props.hostLabel}
@@ -2533,15 +2547,7 @@ function ChatDeadTileFallbackBanner(
       environmentOwned={props.environmentOwned}
       showsPublishedCopy={props.showsPublishedCopy}
       chatKind={props.chatKind}
-      onAction={() => {
-        if (moves) {
-          openChangeHost({
-            chat: props.chat,
-            name: props.sourceTitle,
-            pickedHostId: null,
-          });
-        } else if (!offer.readUnavailableOnPool()) offer.clone();
-      }}
+      onAction={moves || clones ? act : null}
       actionUnavailable={!moves && offer.unavailableOnPool}
       actionPending={offer.cloning}
       extraActions={props.extraActions}
@@ -2635,7 +2641,7 @@ export function ChatDeadTileBannerContainer(
 /**
  * What the line of a sandbox that ended or failed offers for the chat: Change
  * host. An ended one also has Details, and Clone for someone who cannot move
- * the chat.
+ * the chat, but in the assistant task, which holds one bot.
  */
 export function SandboxEndActions(props: {
   readonly chat: ChatOfferSource;
@@ -2646,9 +2652,10 @@ export function SandboxEndActions(props: {
     useChatCloneOffer(props.chat);
   const openChangeHost = useOpenChangeHost();
   const moves = ownedByViewer || environmentOwned;
+  const clones = !useIsAssistantTask(props.chat.epicId);
   return (
     <>
-      {moves || ended !== null ? (
+      {moves || (clones && ended !== null) ? (
         <Button
           type="button"
           variant="outline"
@@ -4750,13 +4757,16 @@ function selectTranscriptFields(session: ChatSessionState) {
  * its bot; any other chat keeps the session record's parent, which for a
  * worker is the chat that started it. A chat whose record states no parent (a
  * bot, a published copy) forks with none, whatever its owner's row says.
+ * In the assistant task a worker is not forked at all.
  */
 function chatForkParent(input: {
   readonly projected: ChatProjection | null;
   readonly cloudRow: CloudChatSummaryV13 | null;
   readonly sessionSaysThread: boolean;
   readonly sessionParentId: string | null;
+  readonly assistantTaskWorker: boolean;
 }): ChatForkParent {
+  if (input.assistantTaskWorker) return { kind: "none" };
   if (input.sessionParentId === null) return { kind: "known", parentId: null };
   const facts = input.projected ?? input.cloudRow;
   if (facts === null && input.sessionSaysThread) {
@@ -5057,9 +5067,9 @@ function useChatTileSessionViewModel(
     taskId: currentEpicId,
     enabled: projectedRecord === null,
   });
-  const sessionSaysThread = useStore(
+  const sessionRoleKind = useStore(
     handle.store,
-    (s) => effectiveChatRole(s).kind === "thread",
+    (s) => effectiveChatRole(s).kind,
   );
   // A chat whose STATED kind is agent takes no person's message, from anyone
   // and switches in place when the record is labelled. A chat of
@@ -6515,15 +6525,31 @@ function useChatTileSessionViewModel(
       ) ?? null,
     [chatHostId, currentEpicId, forkCloudChats.data, forkOwnerUserId, node.id],
   );
+  const assistantTask = useIsAssistantTask(currentEpicId);
+  // A row the task does not hold yet has its stated kind in the cloud list, and
+  // with neither the chat's own host says it.
+  const forkKind =
+    projectedRecord === null && forkCloudRow !== null
+      ? statedChatTitleKind(forkCloudRow)
+      : chatKind;
+  const assistantTaskWorker =
+    assistantTask && (forkKind === "agent" || sessionRoleKind === "agent");
   const forkParent = useMemo(
     () =>
       chatForkParent({
         projected: projectedRecord,
         cloudRow: forkCloudRow,
-        sessionSaysThread,
+        sessionSaysThread: sessionRoleKind === "thread",
         sessionParentId,
+        assistantTaskWorker,
       }),
-    [forkCloudRow, projectedRecord, sessionParentId, sessionSaysThread],
+    [
+      assistantTaskWorker,
+      forkCloudRow,
+      projectedRecord,
+      sessionParentId,
+      sessionRoleKind,
+    ],
   );
   const {
     messageActionsFor,
@@ -7557,10 +7583,12 @@ function useChatTileSessionViewModel(
           onBindingCommitted: clearMissingPathsAfterBindingCommit,
           onMoveToHost: canAct && !inputClosed ? moveToPickedHost : null,
           readOnly: inputClosed,
+          folderless: assistantTask,
         }}
       />
     ),
     [
+      assistantTask,
       unwrittenNewBot,
       activeHostId,
       currentEpicId,
@@ -7769,7 +7797,7 @@ function useChatTileSessionViewModel(
     pendingInterview?.assistantMessageId ?? null;
   const forkFromPendingInterview = useMemo(
     () =>
-      forkPendingInterviewAssistantMessageId === null
+      assistantTaskWorker || forkPendingInterviewAssistantMessageId === null
         ? null
         : (mode: ChatForkMode) =>
             forkAtAssistantMessage(
@@ -7779,6 +7807,7 @@ function useChatTileSessionViewModel(
               FORK_ON_SOURCE_HOST,
             ),
     [
+      assistantTaskWorker,
       forkPendingInterviewAssistantMessageId,
       forkAtAssistantMessage,
       pendingInterview?.blockId,

@@ -108,6 +108,8 @@ import { createPageQueryClient } from "./page-query-client";
 const NO_LIVE_LEAF: Readonly<Partial<Record<RegionId, string>>> = {
   homeTab:
     "the real Home item is drawn by the tab strip, which reads the tabs store and the router",
+  tracyTab:
+    "the real Tracy item is drawn by the tab strip, which reads the tabs store and the router",
   usageLimits:
     "the status bar's usage cluster resolves the watched host's rate-limit subscription",
   resourceMonitor:
