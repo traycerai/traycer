@@ -1,5 +1,6 @@
 import { act, fireEvent, waitFor } from "@testing-library/react";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
+import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
 import type { UnifiedConnectorConnect } from "@/components/chat/segments/connector-proposal-connect";
 import {
   chatProjection,
@@ -12,8 +13,11 @@ import {
   GITLAB_CONNECTION,
   opsOf,
 } from "@/components/task-bots/bot-channels/__tests__/bot-channels-test-fixtures";
+import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
+import { chatRecordKey } from "@/stores/epics/open-epic/chat-record-head";
 import {
   ENVIRONMENT_ID,
+  VIEWER_ID,
   environmentAnswer,
   harness,
   installLiveHarness,
@@ -25,11 +29,15 @@ import {
 installLiveHarness();
 
 /** Presses Connect on a service's card in a bot's chat; answers what it sent. */
-async function pressConnect(catalogueId: string, person: "owner" | "teammate") {
+async function pressConnect(
+  catalogueId: string,
+  person: "owner" | "teammate",
+  bot: ConnectorBotKey,
+) {
   const server = createServer({
     gitlab: { connection: GITLAB_CONNECTION, bot: null },
   });
-  harness.botChat = { bot: BOT, client: server.client };
+  harness.botChat = { bot, client: server.client };
   const connect = vi.fn<UnifiedConnectorConnect>();
   serveListed(catalogueId, "disconnected");
   renderLive({
@@ -47,7 +55,7 @@ async function pressConnect(catalogueId: string, person: "owner" | "teammate") {
 
 describe("a connect card in a bot's chat", () => {
   it("sends the bot with a GitLab Connect, and adds it once connected", async () => {
-    const { server, forBot } = await pressConnect("gitlab", "owner");
+    const { server, forBot } = await pressConnect("gitlab", "owner", BOT);
     expect(forBot?.bot).toEqual(BOT);
     expect(opsOf(server, "gitlab.add")).toHaveLength(0);
 
@@ -65,7 +73,7 @@ describe("a connect card in a bot's chat", () => {
   it("stores the bot's picture before it adds it", async () => {
     warmEpic(BOT.taskId, [chatProjection(BOT.botChatId, {})]);
     onTestFinished(coolAllEpics);
-    const { server, forBot } = await pressConnect("gitlab", "owner");
+    const { server, forBot } = await pressConnect("gitlab", "owner", BOT);
 
     act(() => {
       forBot?.ended("connected", false);
@@ -87,9 +95,36 @@ describe("a connect card in a bot's chat", () => {
   ] as const)(
     "sends no bot with $whose Connect",
     async ({ catalogueId, person }) => {
-      const { forBot } = await pressConnect(catalogueId, person);
+      const { forBot } = await pressConnect(catalogueId, person, BOT);
 
       expect(forBot).toBeNull();
+    },
+  );
+
+  it.each([
+    { who: "the person who created it", starter: VIEWER_ID, sent: true },
+    { who: "somebody else of the team", starter: "user-2", sent: false },
+  ])(
+    "on the team's own computer, sends the team's bot with a Connect by $who: $sent",
+    async ({ starter, sent }) => {
+      const bot = { ...BOT, botOwnerKey: "env_team" };
+      const chat = chatProjection(bot.botChatId, {
+        userId: bot.botOwnerKey,
+        hostId: "host-team",
+        ownedByViewer: true,
+      });
+      warmEpic(bot.taskId, [chat]);
+      onTestFinished(coolAllEpics);
+      harness.task = getOpenEpicRegistry().peek(bot.taskId);
+      harness.task?.store.setState({
+        chatRecordStarters: {
+          [chatRecordKey(bot.botOwnerKey, "host-team", bot.botChatId)]: starter,
+        },
+      });
+
+      const { forBot } = await pressConnect("gitlab", "owner", bot);
+
+      expect(forBot?.bot ?? null).toEqual(sent ? bot : null);
     },
   );
 });

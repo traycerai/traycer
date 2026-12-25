@@ -1,6 +1,8 @@
 import type { ReactNode } from "react";
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
+import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
 import {
   BotConnectorSettingsClientContext,
@@ -137,6 +139,8 @@ interface LiveHarness {
     readonly bot: ConnectorBotKey;
     readonly client: BotConnectorSettingsClient;
   } | null;
+  /** The open task around the card. */
+  task: OpenEpicStoreHandle | null;
 }
 
 /** The state a test file assigns, one object so importers can write it. */
@@ -147,6 +151,7 @@ export const harness: LiveHarness = {
   servicesCalls: [],
   servicesRoute: () => undefined,
   botChat: null,
+  task: null,
 };
 
 let previousAuth: AuthSnapshot | null = null;
@@ -163,6 +168,7 @@ export function installLiveHarness(): void {
     harness.servicesCalls = [];
     harness.servicesRoute = () => undefined;
     harness.botChat = null;
+    harness.task = null;
     const state = useAuthStore.getState();
     previousAuth = {
       status: state.status,
@@ -422,23 +428,25 @@ export function renderLive(props: {
               canWrite={props.canWrite ?? shown.canEdit}
               canDismissConnect={props.canDismissConnect ?? shown.canEdit}
             >
-              <ChatViewerContext value={shown.viewer}>
-                <ChatTileSessionContext value={chatSession}>
-                  <TranscriptHost chatId={CHAT_ID} hostId={hostHolder.hostId}>
-                    {props.runner === undefined ? null : (
-                      <UnifiedConnectorConnectMount />
-                    )}
-                    {shown.primary ? primaryProposal() : null}
-                    {props.peerBlockId === undefined
-                      ? null
-                      : proposal(
-                          props.peerBlockId,
-                          props.peerCatalogueId ?? props.catalogueId,
-                          false,
-                        )}
-                  </TranscriptHost>
-                </ChatTileSessionContext>
-              </ChatViewerContext>
+              <EpicSessionContext value={harness.task}>
+                <ChatViewerContext value={shown.viewer}>
+                  <ChatTileSessionContext value={chatSession}>
+                    <TranscriptHost chatId={CHAT_ID} hostId={hostHolder.hostId}>
+                      {props.runner === undefined ? null : (
+                        <UnifiedConnectorConnectMount />
+                      )}
+                      {shown.primary ? primaryProposal() : null}
+                      {props.peerBlockId === undefined
+                        ? null
+                        : proposal(
+                            props.peerBlockId,
+                            props.peerCatalogueId ?? props.catalogueId,
+                            false,
+                          )}
+                    </TranscriptHost>
+                  </ChatTileSessionContext>
+                </ChatViewerContext>
+              </EpicSessionContext>
             </TriggerProposalProvider>
           </BotConnectorSettingsClientContext>
         </OwnEnvironmentAuthProvider>
