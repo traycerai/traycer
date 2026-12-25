@@ -1,5 +1,4 @@
 import type { ReactNode } from "react";
-import { useNavigate, useRouter } from "@tanstack/react-router";
 import { ChevronDown, ChevronUp } from "lucide-react";
 import { connectorCatalogueProvider } from "@traycer/protocol/environment/connector-catalogue";
 import { connectorMentionProviderSchema } from "@traycer/protocol/environment/connector-mentions";
@@ -8,27 +7,46 @@ import {
   type ConnectorUsageBot,
 } from "@traycer/protocol/environment/connector-usage";
 import { Button } from "@/components/ui/button";
-import { BotMascot } from "@/components/task-bots/bot-mascot";
-import { OpenTaskChatMark } from "@/components/task-bots/task-chat-mark-icon";
+import { useEnvironmentMembers } from "@/hooks/environment/use-environment-members-query";
+import { displayPersonName } from "@/lib/identity/person-name";
+import { AddToBotButton } from "./add-to-bot-button";
+import { BotTriggerActivity } from "./bot-trigger-activity";
 import {
-  settleUsageBotSettings,
-  openUsageBotSettings,
-  useBotSettingsDialogStore,
-} from "@/components/task-bots/bot-settings-dialog-store";
-import { closeSystemOverlay } from "@/lib/settings-navigation";
-import { activateTabIntent, openEpicTabIntent } from "@/lib/tab-navigation";
-import type { ConnectorBots } from "./connector-list-model";
+  addToBotTitle,
+  type ConnectorBots,
+  type ConnectorUse,
+} from "./connector-list-model";
+import { UsageBotMascot } from "./usage-bot-mascot";
+import { useUsageBotLinks } from "./use-usage-bot-links";
 
-/** Opens the list of the bots that use a connector. */
+/**
+ * Opens the list of the bots that use a connector. Where none does, gives it
+ * to the first one instead.
+ */
 export function ConnectorBotsButton(props: {
-  readonly bots: ConnectorBots;
+  readonly usedBy: ConnectorBots;
+  readonly catalogueId: string | null;
+  /** Whether this person may change the connectors here. */
+  readonly canEdit: boolean;
   readonly expanded: boolean;
   readonly onToggle: () => void;
 }): ReactNode {
-  const { bots, expanded } = props;
-  if (bots === null) return null;
-  if (bots === "unread")
+  const { usedBy, catalogueId, expanded } = props;
+  if (usedBy === null) return null;
+  if (usedBy === "unread")
     return <span className="text-ui-sm text-muted-foreground">Unknown</span>;
+  const { bots } = usedBy;
+  if (bots.length === 0) {
+    const title = props.canEdit ? addToBotTitle(catalogueId) : null;
+    return title === null ? null : (
+      <AddToBotButton
+        title={title}
+        environmentId={usedBy.environmentId}
+        variant="default"
+        size="default"
+      />
+    );
+  }
   const Chevron = expanded ? ChevronUp : ChevronDown;
   return (
     <Button
@@ -44,93 +62,132 @@ export function ConnectorBotsButton(props: {
   );
 }
 
-/** An open task's own row is newer than the picture the usage read carried. */
-function UsageBotMascot(props: { readonly bot: ConnectorUsageBot }): ReactNode {
-  const { bot } = props;
-  return (
-    <OpenTaskChatMark
-      epicId={bot.taskId}
-      chat={{
-        chatId: bot.botChatId,
-        ownerUserId: bot.botOwnerKey,
-        hostId: null,
-      }}
-      className="size-3.5"
-      mascotSize="sm"
-      fallback={
-        <BotMascot
-          chatId={bot.botChatId}
-          appearance={bot.appearance ?? null}
-          size="sm"
-        />
-      }
-    />
-  );
-}
-
-/** The bots that use a connector, each with the way to its settings. */
-export function ConnectorBotList(props: {
+/** The bots a Disconnect stops, by name, under its question's first line. */
+export function StoppingBots(props: {
   readonly bots: readonly ConnectorUsageBot[];
-  readonly catalogueId: string | null;
 }): ReactNode {
-  const navigate = useNavigate();
-  const router = useRouter();
-  const busy = useBotSettingsDialogStore((state) => state.target !== null);
-  const provider = connectorCatalogueProvider(props.catalogueId ?? "");
-  const channels =
-    provider === "slack" ||
-    provider === "discord" ||
-    provider === "teams" ||
-    connectorMentionProviderSchema.safeParse(provider).success;
-  function edit(bot: ConnectorUsageBot, opener: HTMLElement): void {
-    if (!openUsageBotSettings(bot, channels ? "channels" : "triggers", opener))
-      return;
-    const pending = useBotSettingsDialogStore.getState().pendingUsage;
-    if (!pending) return;
-    const cancel = () => settleUsageBotSettings(pending, null);
-    closeSystemOverlay();
-    activateTabIntent(
-      async (options) => {
-        try {
-          await navigate(options);
-          const match = router.state.matches.at(-1);
-          if (
-            match?.routeId !== "/epics/$epicId/$tabId" ||
-            match.params.epicId !== bot.taskId ||
-            match.status !== "success"
-          )
-            cancel();
-        } catch (error) {
-          cancel();
-          throw error;
-        }
-      },
-      openEpicTabIntent({ epicId: bot.taskId, focus: undefined }),
-      { onRejected: cancel },
-    );
-  }
   return (
-    <ul className="min-w-0 divide-y border-t">
+    <ul className="flex min-w-0 flex-col gap-2 px-5 pb-5 text-ui-sm">
       {props.bots.map((bot) => (
         <li
           key={usageBotKey(bot)}
-          className="flex min-w-0 items-center gap-2 py-2"
+          className="flex min-w-0 items-center gap-2.5"
         >
           <UsageBotMascot bot={bot} />
-          <span className="min-w-0 flex-1 truncate text-ui-sm">
-            {bot.title}
-          </span>
-          <Button
-            type="button"
-            size="sm"
-            variant="outline"
-            disabled={busy}
-            onClick={(event) => edit(bot, event.currentTarget)}
-          >
-            Edit bot
-          </Button>
+          <span className="min-w-0 wrap-anywhere">{bot.title}</span>
         </li>
       ))}
     </ul>
+  );
+}
+
+/** The bots that use a connector: what each listens to, and the way to it. */
+export function ConnectorBotList(props: {
+  readonly usedBy: ConnectorUse;
+  readonly catalogueId: string | null;
+  /** Whether this person may change the connectors here. */
+  readonly canEdit: boolean;
+}): ReactNode {
+  const { usedBy, catalogueId } = props;
+  const nameOf = useEnvironmentMembers(
+    usedBy.environmentId,
+    usedBy.connectedBy !== null,
+  );
+  // Nobody is named for a person who has left since.
+  const connectedBy =
+    usedBy.connectedBy === null
+      ? null
+      : displayPersonName(nameOf(usedBy.connectedBy)?.displayName ?? null);
+  const title = props.canEdit ? addToBotTitle(catalogueId) : null;
+  return (
+    <div className="flex min-w-0 flex-col divide-y border-t text-ui-sm">
+      <ul className="min-w-0 divide-y">
+        {usedBy.bots.map((bot) => (
+          <UsingBot
+            key={usageBotKey(bot)}
+            bot={bot}
+            catalogueId={catalogueId}
+            installKey={usedBy.installKey}
+          />
+        ))}
+      </ul>
+      {connectedBy === null && title === null ? null : (
+        <div className="flex min-w-0 items-center justify-end gap-2 py-2">
+          {connectedBy === null ? null : (
+            <span className="min-w-0 flex-1 wrap-anywhere text-muted-foreground">
+              Connected by {connectedBy}
+            </span>
+          )}
+          {title === null ? null : (
+            <AddToBotButton
+              title={title}
+              environmentId={usedBy.environmentId}
+              variant="outline"
+              size="sm"
+            />
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function UsingBot(props: {
+  readonly bot: ConnectorUsageBot;
+  readonly catalogueId: string | null;
+  readonly installKey: string | null;
+}): ReactNode {
+  const { bot, catalogueId } = props;
+  const { editing, edit } = useUsageBotLinks();
+  return (
+    <li className="flex min-w-0 items-center gap-2 py-2">
+      <UsageBotMascot bot={bot} />
+      <span className="flex min-w-0 flex-1 flex-col">
+        <span className="truncate">{bot.title}</span>
+        {bot.triggers?.map(({ bindingId, line }) => (
+          <span
+            key={bindingId}
+            className="text-ui-xs wrap-anywhere text-muted-foreground"
+          >
+            {line}
+          </span>
+        ))}
+      </span>
+      <BotTriggerActivity
+        bot={bot}
+        catalogueId={catalogueId}
+        installKey={props.installKey}
+      />
+      {/* An older server doesn't say who may change it; the editor does then. */}
+      {bot.canEdit === false ? null : (
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          aria-label={`Edit ${bot.title}`}
+          disabled={editing}
+          onClick={(event) =>
+            edit(
+              bot,
+              usesChannels(catalogueId) ? "channels" : "triggers",
+              event.currentTarget,
+            )
+          }
+        >
+          Edit
+        </Button>
+      )}
+    </li>
+  );
+}
+
+/** Whether a bot meets a connector on its Channels tab, not on Triggers. */
+function usesChannels(catalogueId: string | null): boolean {
+  const provider = connectorCatalogueProvider(catalogueId ?? "");
+  return (
+    provider === "slack" ||
+    provider === "discord" ||
+    provider === "teams" ||
+    connectorMentionProviderSchema.safeParse(provider).success
   );
 }
