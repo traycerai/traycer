@@ -1,8 +1,14 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, onTestFinished } from "vitest";
 import {
   chatOpensPublishedCopy,
   makeChatOpenTileRef,
 } from "@/lib/chats/chat-open-tile-ref";
+import {
+  installHostDirectoryRows,
+  offlineSandboxHost,
+  plainHostEntry,
+  resetHostDirectoryRows,
+} from "@/lib/sandboxes/__tests__/sandbox-host-directory-fixture";
 
 const BASE_INPUT = {
   taskId: "epic-1",
@@ -101,6 +107,33 @@ describe("makeChatOpenTileRef", () => {
 
     expect(ref).toMatchObject({ type: "chat", hostId: "host-owner" });
   });
+
+  it.each([
+    {
+      owner: "a person's own sandbox",
+      row: offlineSandboxHost("host-owner"),
+      ref: { type: "chat", hostId: "host-owner", ownerUserId: "user-owner" },
+    },
+    {
+      owner: "a computer",
+      row: plainHostEntry("host-owner"),
+      ref: { type: "published-chat", hostId: "host-session" },
+    },
+  ])(
+    "opens the right tile for $owner the host list still calls unreachable, with no cloud connection",
+    ({ row, ref }) => {
+      installHostDirectoryRows([row]);
+      onTestFinished(resetHostDirectoryRows);
+
+      expect(
+        makeChatOpenTileRef({
+          ...BASE_INPUT,
+          ownerIsUnreachable: true,
+          ownerPoolState: "holding",
+        }),
+      ).toMatchObject(ref);
+    },
+  );
 
   it("keeps the owner-bound live fallback when a published identity is incomplete", () => {
     const ref = makeChatOpenTileRef({

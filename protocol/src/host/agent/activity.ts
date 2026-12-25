@@ -99,10 +99,19 @@ export const agentActivityEpicBucketSchemaPre14 = lazySchema(() =>
     turn: z.array(z.string()),
   }),
 );
-export const agentActivityEpicBucketSchema = lazySchema(() =>
+export const agentActivityEpicBucketSchemaV14 = lazySchema(() =>
   agentActivityEpicBucketSchemaPre14.extend({
     awaitingReplies: z.array(z.string()).optional(),
     doing: z.record(z.string(), z.string().max(120)).optional(),
+  }),
+);
+/**
+ * `@1.5`: `since` is when each working agent's current run started, epoch
+ * ms, kept across a reconnect. Absent from a host before `@1.5`.
+ */
+export const agentActivityEpicBucketSchema = lazySchema(() =>
+  agentActivityEpicBucketSchemaV14.extend({
+    since: z.record(z.string(), z.number().int().nonnegative()).optional(),
   }),
 );
 export type AgentActivityEpicBucket = z.infer<
@@ -111,6 +120,9 @@ export type AgentActivityEpicBucket = z.infer<
 
 export const agentActivityByEpicSchemaPre14 = lazySchema(() =>
   z.record(z.string(), agentActivityEpicBucketSchemaPre14),
+);
+export const agentActivityByEpicSchemaV14 = lazySchema(() =>
+  z.record(z.string(), agentActivityEpicBucketSchemaV14),
 );
 export const agentActivityByEpicSchema = lazySchema(() =>
   z.record(z.string(), agentActivityEpicBucketSchema),
@@ -176,10 +188,25 @@ export const agentActivitySubscribeServerFrameSchema = lazySchema(() =>
   ]),
 );
 export type AgentActivitySubscribeServerFrame = z.infer<
-  typeof agentActivitySubscribeServerFrameSchemaV14
+  typeof agentActivitySubscribeServerFrameSchemaV15
 >;
 
 export const agentActivitySubscribeServerFrameSchemaV14 = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    z.object({
+      kind: z.literal("state"),
+      servedBy: agentActivityServedBySchema,
+      byEpic: agentActivityByEpicSchemaV14,
+      cloudSyncStatus: agentActivityCloudSyncStatusSchema
+        .nullable()
+        .default(null),
+      hasBinaryPayload: z.literal(false),
+    }),
+    z.object({ kind: z.literal("pong"), hasBinaryPayload: z.literal(false) }),
+  ]),
+);
+
+export const agentActivitySubscribeServerFrameSchemaV15 = lazySchema(() =>
   z.discriminatedUnion("kind", [
     z.object({
       kind: z.literal("state"),
@@ -256,5 +283,14 @@ export const agentActivitySubscribeV14 = defineStreamRpcContract({
   schemaVersion: { major: 1, minor: 4 } as const,
   openRequestSchema: agentActivitySubscribeOpenRequestSchema,
   serverFrameSchema: agentActivitySubscribeServerFrameSchemaV14,
+  clientFrameSchema: agentActivitySubscribeClientFrameSchema,
+});
+
+/** `@1.5` adds each working agent's `since` to the epic bucket. */
+export const agentActivitySubscribeV15 = defineStreamRpcContract({
+  method: "agent.activity.subscribe",
+  schemaVersion: { major: 1, minor: 5 } as const,
+  openRequestSchema: agentActivitySubscribeOpenRequestSchema,
+  serverFrameSchema: agentActivitySubscribeServerFrameSchemaV15,
   clientFrameSchema: agentActivitySubscribeClientFrameSchema,
 });

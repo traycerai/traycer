@@ -7,6 +7,7 @@ import {
   agentActivitySubscribeV12,
   agentActivitySubscribeV13,
   agentActivitySubscribeV14,
+  agentActivitySubscribeV15,
 } from "@traycer/protocol/host/agent/activity";
 import { hostStreamRpcRegistry } from "@traycer/protocol/host/registry";
 
@@ -107,7 +108,7 @@ describe("agent.activity.subscribe@1.1", () => {
     ).toBe(false);
   });
 
-  it("registers 1.0 through 1.4 densely with 1.4 as the latest minor", () => {
+  it("registers 1.0 through 1.5 densely with 1.5 as the latest minor", () => {
     expect(
       agentActivitySubscribeClientFrameSchema.parse({
         kind: "ping",
@@ -115,12 +116,13 @@ describe("agent.activity.subscribe@1.1", () => {
       }),
     ).toEqual({ kind: "ping", hasBinaryPayload: false });
     const entry = hostStreamRpcRegistry["agent.activity.subscribe"];
-    expect(entry[1].latestMinor).toBe(4);
+    expect(entry[1].latestMinor).toBe(5);
     expect(entry[1].versions[0].contract).toBe(agentActivitySubscribeV10);
     expect(entry[1].versions[1].contract).toBe(agentActivitySubscribeV11);
     expect(entry[1].versions[2].contract).toBe(agentActivitySubscribeV12);
     expect(entry[1].versions[3].contract).toBe(agentActivitySubscribeV13);
     expect(entry[1].versions[4].contract).toBe(agentActivitySubscribeV14);
+    expect(entry[1].versions[5].contract).toBe(agentActivitySubscribeV15);
   });
 
   // `1.3` grows nothing on the wire - it exists only so the host can tell
@@ -187,5 +189,28 @@ describe("agent.activity.subscribe@1.1", () => {
       hasBinaryPayload: false,
     });
     expect(Object.hasOwn(parsed, "cloudSyncStatus")).toBe(false);
+  });
+
+  it("1.5 adds when each working agent's run started, and 1.4 drops only that", () => {
+    const bucket = {
+      working: ["agent-1"],
+      turn: ["agent-1"],
+      awaitingReplies: ["agent-1"],
+      doing: { "agent-1": "Running tests" },
+    };
+    const frame = {
+      kind: "state",
+      servedBy: "local",
+      byEpic: { "epic-1": { ...bucket, since: { "agent-1": 1000 } } },
+      cloudSyncStatus: null,
+      hasBinaryPayload: false,
+    };
+    expect(agentActivitySubscribeV15.serverFrameSchema.parse(frame)).toEqual(
+      frame,
+    );
+    expect(agentActivitySubscribeV14.serverFrameSchema.parse(frame)).toEqual({
+      ...frame,
+      byEpic: { "epic-1": bucket },
+    });
   });
 });

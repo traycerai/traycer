@@ -138,6 +138,7 @@ import type { SandboxAgentRemedies } from "@/lib/sandboxes/sandbox-agent-refusal
 import type { ChatBoxSandbox } from "@/lib/sandboxes/chat-sandbox-state";
 import { AsleepSandboxContext } from "@/lib/host/asleep-sandbox-context";
 import { useRemoteSessionPollReadiness } from "@/hooks/agent/use-host-reachability";
+import { useChatFilesHost } from "@/hooks/sandboxes/use-chat-files-host";
 import { useSandboxUploadGate } from "@/hooks/sandboxes/use-sandbox-upload-gate";
 import { useFileSendHold } from "./use-file-send-hold";
 import {
@@ -899,18 +900,21 @@ function ChatComposerImpl(
     },
     [draftAddress],
   );
-  // Files go to the tab's host, the host that holds this draft, as its images
-  // do - a resting sandbox's chat included. A send on another host pulls them
-  // by hash from the cloud copy that host publishes.
+  // A send on another host pulls a file by its hash from the cloud copy that
+  // the one it went to publishes.
+  const filesHost = useChatFilesHost(
+    { hostId: tabHostId, client: hostClient },
+    restingSandbox,
+  );
   const fileRoute = useComposerFileRoute({
-    hostId: tabHostId,
-    client: hostClient,
+    hostId: filesHost.hostId,
+    client: filesHost.client,
     runsElsewhere: resting,
     putFileBlob,
     settleDraft: settleDraftFile,
     uploadAdmission:
       restoredDraft === undefined ? undefined : waitForFileAdmission,
-    gate: useSandboxUploadGate(tabHostId),
+    gate: useSandboxUploadGate(filesHost.hostId),
   });
   // A typed path is read where the turn runs, which for a resting sandbox's
   // chat is the sandbox, not the tab's host.
@@ -1450,7 +1454,7 @@ function ChatComposerImpl(
   );
   const { startsSandboxOnly, holdsSend } = useFileSendHold({
     draftAddress,
-    filesHostId: tabHostId,
+    filesHostId: filesHost.hostId,
     box: restingSandbox,
     sendRefused: sandboxSendRefusal !== null,
     editsWaitingMessage: editingQueueItemId !== null,
