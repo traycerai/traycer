@@ -21,8 +21,9 @@ export function drawnConnectorLine(
     case "watching":
     case "receiver":
       return line;
-    // It is a card of its own.
+    // Each is a card of its own.
     case "recent":
+    case "waited":
     case "place":
     case undefined:
       return null;

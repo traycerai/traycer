@@ -77,11 +77,11 @@ export function usedReplyNextSteps(
 /** What a call offers to send: a reply's steps, or past events to try. */
 function offeredSteps(segment: ToolSegment): ReadonlyArray<string> {
   const past = pastEventsOf(segment);
-  return past === null
-    ? (segment.nextSteps ?? [])
-    : past.events.map((event) =>
+  return past?.kind === "recent"
+    ? past.events.map((event) =>
         tryEventPrompt({ ...event, provider: past.provider }),
-      );
+      )
+    : (segment.nextSteps ?? []);
 }
 
 export function sameUsedReplyNextSteps(

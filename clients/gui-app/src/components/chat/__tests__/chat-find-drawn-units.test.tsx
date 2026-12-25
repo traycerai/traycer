@@ -52,6 +52,7 @@ import {
   incidentMessage,
   offerSegment,
   recentIncidents,
+  waitedIncidents,
 } from "./incident-fixtures";
 
 vi.mock("@/lib/composer/landing-image-store", () => ({
@@ -734,6 +735,18 @@ describe("the words around a message, counted and drawn", () => {
     expectUnit(message, unitId, incident.title);
     expect(drawnInPage("Trying a past incident")).toBe(0);
     expect(drawnInPage("why is it red?")).toBe(0);
+  });
+
+  it("agree on the incidents that waited for a computer, by their titles alone", () => {
+    const waited = waitedIncidents(INCIDENT_AT);
+    const message = assistant(offerSegment("waited-1", waited));
+    drawAssistant(message);
+
+    expect(countedUnits(message).size).toBe(waited.events.length);
+    for (const { id, title } of waited.events) {
+      expectUnit(message, pastEventFindUnitId("waited-1", id), title);
+    }
+    expect(drawnInPage("Still open")).toBe(0);
   });
 
   it("agree on the past incidents a bot offers, by their titles alone", () => {

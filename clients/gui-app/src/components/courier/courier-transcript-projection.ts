@@ -158,8 +158,7 @@ export interface CourierTranscriptInput {
  *   lifted from subagents, with the live cards' original identities;
  * - connector and trigger proposals, including settled ones and those under
  *   a subagent, as requests at their original position;
- * - a call that lists past events the person can have the bot try, those under
- *   a subagent too;
+ * - a call that lists past events for the person, those under a subagent too;
  * - a call that answered a dashboard request with a preview, for the card with
  *   its Keep and Discard, those under a subagent too;
  * - a tool call stamped with a request (a question raised for the person),

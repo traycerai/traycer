@@ -224,6 +224,17 @@ export const pastEventSchema = lazySchema(() =>
 );
 export type PastEvent = z.infer<typeof pastEventSchema>;
 
+/**
+ * An event that came in while the bot's computer was off. `resolvedAt` is null
+ * while it still needs someone.
+ */
+export const waitedEventSchema = lazySchema(() =>
+  pastEventSchema
+    .omit({ level: true })
+    .extend({ resolvedAt: z.number().nullable() }),
+);
+export type WaitedEvent = z.infer<typeof waitedEventSchema>;
+
 /** A past event a person has their bot try (`triedEventOf`). */
 export const triedEventSchema = lazySchema(() =>
   pastEventSchema.extend({ provider: outsideIdSchema }),
@@ -232,7 +243,7 @@ export type TriedEvent = z.infer<typeof triedEventSchema>;
 
 /**
  * The one quiet line a bot's tool call leaves in the conversation, or its list
- * of past events (`recent`).
+ * of past events (`recent`, `waited`).
  */
 export const connectorLineSchema = lazySchema(() =>
   z.discriminatedUnion("kind", [
@@ -274,6 +285,12 @@ export const connectorLineSchema = lazySchema(() =>
       kind: z.literal("recent"),
       provider: outsideIdSchema,
       events: z.array(pastEventSchema).min(1).max(10),
+    }),
+    /** What came in while the bot's computer was off, oldest first. */
+    z.object({
+      kind: z.literal("waited"),
+      provider: outsideIdSchema,
+      events: z.array(waitedEventSchema).min(1).max(10),
     }),
   ]),
 );

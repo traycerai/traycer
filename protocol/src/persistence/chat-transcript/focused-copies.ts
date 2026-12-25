@@ -27,6 +27,7 @@ import type {
   OutsidePlace,
   OutsidePostCount,
   PastEvent,
+  WaitedEvent,
 } from "@traycer/protocol/persistence/epic/outside-conversation";
 import type {
   AgentFailure,
@@ -461,6 +462,14 @@ function connectorLineCopy(line: ConnectorLine): ConnectorLine {
       };
       return copy;
     }
+    case "waited": {
+      const copy: LineOf<"waited"> = {
+        kind: "waited",
+        provider: line.provider,
+        events: line.events.map(waitedEventCopy),
+      };
+      return copy;
+    }
   }
 }
 
@@ -472,6 +481,17 @@ function pastEventCopy(event: PastEvent): Every<PastEvent> {
     level: event.level,
     place: event.place,
     url: event.url,
+  };
+}
+
+function waitedEventCopy(event: WaitedEvent): Every<WaitedEvent> {
+  return {
+    id: event.id,
+    title: event.title,
+    at: event.at,
+    place: event.place,
+    url: event.url,
+    resolvedAt: event.resolvedAt,
   };
 }
 
