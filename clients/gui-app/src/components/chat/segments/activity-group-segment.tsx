@@ -486,6 +486,7 @@ function ActivityChildRow(props: ActivityChildRowProps) {
           managedCommand={segment.managedCommand}
           agentMessageReceipt={segment.agentMessageReceipt}
           agentMessageDelivery={segment.agentMessageDelivery}
+          status={segment.status}
           isStreaming={segment.isStreaming}
           endState={segment.endState}
           stopped={segment.stopped}

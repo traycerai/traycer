@@ -13,9 +13,11 @@ import {
   environmentCloudQuery,
   useEnvironmentCloudOwnRead,
 } from "@/hooks/environment/use-environment-cloud";
+import { useEnvironmentSecretsReachComputers } from "@/hooks/environment/team/use-environment-secret-access";
 import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
 import { useSecretsRead } from "@/hooks/environment/use-environment-secrets-calls";
 import { useWindowHostOwnership } from "@/hooks/environment/use-window-host-is-team-computer";
+import { settingsDetailsQueryKeys } from "@/lib/query-keys/settings-details-query-keys";
 import type {
   DestinationConnectorServicesRead,
   DestinationConnectorsRead,
@@ -27,6 +29,8 @@ import type { MoveDestinationAccess } from "@/lib/task-move/task-move-overview";
 interface TaskMoveDestinationSetup {
   readonly access: MoveDestinationAccess;
   readonly secrets: DestinationSecretsRead;
+  /** The service gives these secrets to the destination's computers too. */
+  readonly secretsReachComputers: boolean;
   readonly connectors: DestinationConnectorsRead;
   readonly refresh: () => void;
 }
@@ -78,6 +82,10 @@ export function useTaskMoveDestinationSetup(input: {
     poll: false,
   });
 
+  const secretsReachComputers = useEnvironmentSecretsReachComputers(
+    canRead ? resolvedEnvironmentId : null,
+  );
+
   const connectorServices = useConnectorServices(
     canRead ? resolvedEnvironmentId : null,
   );
@@ -98,6 +106,7 @@ export function useTaskMoveDestinationSetup(input: {
     if (!authorized) return { status: "unauthorized" };
     if (secretsQuery.data !== undefined) {
       const names = new Set<string>();
+      const computerNames = new Set<string>();
       for (const secret of secretsQuery.data.secrets) {
         if (
           secret.revoked ||
@@ -106,12 +115,12 @@ export function useTaskMoveDestinationSetup(input: {
         ) {
           continue;
         }
-        names.add(secret.name);
-        for (const variableName of secret.variables) {
-          names.add(variableName);
+        for (const name of [secret.name, ...secret.variables]) {
+          names.add(name);
+          if (secret.computerRelease === "released") computerNames.add(name);
         }
       }
-      return { status: "ok", names };
+      return { status: "ok", names, computerNames };
     }
     if (secretsQuery.isError) return { status: "unavailable" };
     return { status: "loading" };
@@ -180,6 +189,12 @@ export function useTaskMoveDestinationSetup(input: {
       ).queryKey,
     });
     void queryClient.invalidateQueries({
+      queryKey: settingsDetailsQueryKeys.secretCapabilities(
+        resolvedEnvironmentId,
+        viewerId,
+      ),
+    });
+    void queryClient.invalidateQueries({
       queryKey: environmentCloudQuery(
         "environment.configuration.mcpServers.list",
         { environmentId: resolvedEnvironmentId },
@@ -193,6 +208,7 @@ export function useTaskMoveDestinationSetup(input: {
   return {
     access: { canEdit, transportReadOnly },
     secrets,
+    secretsReachComputers,
     connectors,
     refresh,
   };

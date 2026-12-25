@@ -15,6 +15,7 @@ import type {
   SandboxSetupScriptEdit,
   SandboxSetupTab,
 } from "@/hooks/sandbox-setup/use-sandbox-setup-tab";
+import { relativeTimeInSentence } from "@/lib/relative-time";
 import { cn } from "@/lib/utils";
 import type { SandboxSetupOs } from "./sandbox-setup-account";
 import {
@@ -23,7 +24,6 @@ import {
 } from "./sandbox-setup-cards";
 import {
   platformName,
-  relativeTimeInSentence,
   setupImageStatus,
   type PlatformSetupSettings,
 } from "./sandbox-setup-platforms";
