@@ -981,7 +981,7 @@ export interface DesktopWindowsBridge {
   };
   perWindowState: {
     get(): Promise<PerWindowSnapshot>;
-    capabilities?(): Promise<PerWindowStateCapabilities>;
+    capabilities(): Promise<PerWindowStateCapabilities>;
     update(
       patch: PerWindowStatePatch,
     ): Promise<PerWindowStateUpdateAcknowledgement | void>;

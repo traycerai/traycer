@@ -55,7 +55,7 @@ async function appQuestions(host: DesktopPreloadBridge) {
     session: await host.windows.authSession.get(),
     localHostId: await host.getLastKnownLocalHostId(),
     hostRemoved: await host.hostManagement.getRemovalState(),
-    capabilities: await host.windows.perWindowState.capabilities?.(),
+    capabilities: await host.windows.perWindowState.capabilities(),
     tabs: await host.windows.perWindowState.get(),
   };
 }

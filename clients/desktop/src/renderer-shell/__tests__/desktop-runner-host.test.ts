@@ -718,11 +718,13 @@ function buildFakeBridge(
           landingDrafts: [],
           activeLandingDraftId: null,
         }),
+        capabilities: async () => ({ schemaVersion: 1, features: [] }),
         update: async () => undefined,
         clear: async () => undefined,
         onChange: (_handler) => ({ dispose: () => undefined }),
       },
       authSession: {
+        restoreLocal: async () => "unavailable" as const,
         get: async () => ({
           status: "signed-out",
           token: null,
