@@ -114,8 +114,9 @@ export interface TeamCardWorld {
   readonly connect: Mock<UnifiedConnectorConnect>;
   /** What the next read of the connectors answers. */
   show(next: () => Response): void;
-  /** Every later read of the environments fails. */
+  /** Every later read of the environments fails, until they are served again. */
   failEnvironments(): void;
+  serveEnvironments(): void;
   cancels(): number;
 }
 
@@ -129,18 +130,25 @@ export function mountTeamCard(input: {
   readonly chat?: TeamChat;
   /** The chat's computer has no way to dismiss a proposal. */
   readonly noDismiss?: boolean;
+  /** The environments, and so the person's right, aren't read until then. */
+  readonly untilRight?: Promise<void>;
   readonly first: () => Response;
   readonly cancel: () => Response | Promise<Response>;
 }): TeamCardWorld {
   let read = input.first;
   let cancels = 0;
   let environmentsDown = false;
+  const directory = teamDirectory(input.role);
   const environmentPath = `/api/v3/environments/${ENVIRONMENT_ID}`;
   harness.transport?.restore();
   harness.transport = installOwnEnvironmentTransport((request) => {
     const { pathname } = request.url;
-    if (environmentsDown && request.url.toString() === DIRECTORY_URL) {
-      return jsonResponse(503, {});
+    if (request.url.toString() === DIRECTORY_URL) {
+      const answer = () =>
+        environmentsDown ? jsonResponse(503, {}) : jsonResponse(200, directory);
+      return input.untilRight === undefined
+        ? answer()
+        : input.untilRight.then(answer);
     }
     if (
       request.method === "POST" &&
@@ -156,7 +164,7 @@ export function mountTeamCard(input: {
       return jsonResponse(200, { hosts: [] });
     }
     return servicesAnswer(request);
-  }, teamDirectory(input.role));
+  }, directory);
   harness.servicesRoute = () => read();
   const connect = vi.fn<UnifiedConnectorConnect>();
   const chat = input.chat ?? "own";
@@ -178,6 +186,9 @@ export function mountTeamCard(input: {
     },
     failEnvironments: () => {
       environmentsDown = true;
+    },
+    serveEnvironments: () => {
+      environmentsDown = false;
     },
     cancels: () => cancels,
   };
