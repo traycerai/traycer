@@ -117,9 +117,10 @@ function watchOpening(selector: string): void {
     const rows = built
       .filter(({ box }) => box.bottom > view.top && box.top < view.bottom)
       .sort((a, b) => a.box.top - b.box.top);
-    // Before the first row there is nothing to show; after it, rows that are
-    // gone again are a blank frame.
-    if (rows.length === 0 && opening.frames.length === 0) return;
+    // Before the first row is built there is nothing to show. From then on a
+    // frame with no row in the view is a blank one: the rows can stand outside
+    // it, or be gone again.
+    if (built.length === 0 && opening.frames.length === 0) return;
     let covered = view.top;
     let uncovered = 0;
     for (const { box } of rows) {
