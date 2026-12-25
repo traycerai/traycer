@@ -52,6 +52,21 @@ function advanceVideo(video: HTMLVideoElement): void {
   fireEvent.timeUpdate(video);
 }
 
+/** Holds the element's frame callbacks for the test to run. */
+function queueFrameCallbacks(
+  video: HTMLVideoElement,
+): VideoFrameRequestCallback[] {
+  const callbacks: VideoFrameRequestCallback[] = [];
+  Object.defineProperties(video, {
+    requestVideoFrameCallback: {
+      configurable: true,
+      value: (callback: VideoFrameRequestCallback) => callbacks.push(callback),
+    },
+    cancelVideoFrameCallback: { configurable: true, value: () => {} },
+  });
+  return callbacks;
+}
+
 afterEach(() => {
   cleanup();
   vi.useRealTimers();
@@ -260,15 +275,7 @@ describe("PipPreviewSurface", () => {
       <PipPreviewSurface preview={preview} stream={fakeStream("initial")} />,
     );
     const video = previewVideo();
-    const callbacks: VideoFrameRequestCallback[] = [];
-    Object.defineProperties(video, {
-      requestVideoFrameCallback: {
-        configurable: true,
-        value: (callback: VideoFrameRequestCallback) =>
-          callbacks.push(callback),
-      },
-      cancelVideoFrameCallback: { configurable: true, value: () => {} },
-    });
+    const callbacks = queueFrameCallbacks(video);
     setVideoDimensions(video, 720, 1280);
     const present = (
       index: number,
@@ -314,6 +321,51 @@ describe("PipPreviewSurface", () => {
     present(3, 720, 1280, earlier);
     expect(previewImage()?.hidden).toBe(false);
     present(4, 720, 1280, performance.now());
+    expect(previewImage()?.hidden).toBe(true);
+  });
+
+  it("goes by its own counters on timestamped pictures, with no mark to wait for", () => {
+    vi.useFakeTimers();
+    const preview = {
+      ...jpegPreview,
+      logicalViewport: { width: 360, height: 640 },
+    };
+    const view = render(
+      <PipPreviewSurface preview={preview} stream={fakeStream("initial")} />,
+    );
+    const video = previewVideo();
+    const callbacks = queueFrameCallbacks(video);
+    setVideoDimensions(video, 720, 1280);
+    const stream = fakeStream("shared");
+    view.rerender(<PipPreviewSurface preview={preview} stream={stream} />);
+    const present = (presentedFrames: number): void => {
+      const callback = callbacks.at(-1);
+      if (callback === undefined) throw new Error("expected a frame callback");
+      vi.advanceTimersByTime(16);
+      act(() =>
+        callback(performance.now(), {
+          width: 720,
+          height: 1280,
+          presentationTime: performance.now(),
+          expectedDisplayTime: performance.now() + 16,
+          mediaTime: 1,
+          presentedFrames,
+          rtpTimestamp: presentedFrames * 3_000,
+        }),
+      );
+    };
+
+    present(1);
+    expect(previewImage()?.hidden).toBe(true);
+    view.rerender(
+      <PipPreviewSurface
+        preview={{ ...preview, viewportEpoch: 2 }}
+        stream={stream}
+      />,
+    );
+    expect(previewImage()?.hidden).toBe(false);
+    present(2);
+
     expect(previewImage()?.hidden).toBe(true);
   });
 
