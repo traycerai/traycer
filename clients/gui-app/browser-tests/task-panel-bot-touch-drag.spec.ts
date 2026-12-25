@@ -16,7 +16,7 @@ import { centreOf, fixture, nextFrames } from "./support/fixtures.ts";
 const EPIC_ID = "bot-reorder-task";
 const BOT_A = "bot-reorder-a";
 const BOT_B = "bot-reorder-b";
-const THREAD_ID = "bot-reorder-thread";
+const THREAD_GRANDCHILD_ID = "bot-reorder-thread-grandchild";
 /** The hold that opens a row's menu and lifts the row. */
 const HOLD_MS = 700;
 
@@ -55,6 +55,12 @@ function threadRow(page: Page): Locator {
   return page
     .getByTestId("task-panel-thread-row")
     .filter({ hasText: "Alpha thread" });
+}
+
+function grandchildThreadRow(page: Page): Locator {
+  return page.locator(
+    `[data-testid="task-panel-thread-row"][data-sidebar-node-id="${THREAD_GRANDCHILD_ID}"]`,
+  );
 }
 
 async function press(cdp: CDPSession, at: Point): Promise<void> {
@@ -129,13 +135,13 @@ test("a swipe that moves at once neither drags the row nor opens its menu", asyn
   expect(await moves(page)).toEqual([]);
 });
 
-test("a thread held, then dragged onto another bot, moves there", async ({
+test("a nested thread held, then dragged onto its own bot, moves there", async ({
   page,
 }) => {
   const cdp = await openList(page);
-  const from = await hold(page, cdp, threadRow(page));
+  const from = await hold(page, cdp, grandchildThreadRow(page));
 
-  await slide(cdp, from, await centreOf(botRow(page, BOT_B)));
+  await slide(cdp, from, await centreOf(botRow(page, BOT_A)));
 
   await expect(page.getByRole("menu")).toHaveCount(0);
   await expect(page.getByTestId("thread-parent-highlight")).toBeVisible();
@@ -145,11 +151,26 @@ test("a thread held, then dragged onto another bot, moves there", async ({
     .toEqual([
       {
         epicId: EPIC_ID,
-        chatId: THREAD_ID,
-        newParentId: BOT_B,
+        chatId: THREAD_GRANDCHILD_ID,
+        newParentId: BOT_A,
         threadAction: "move",
       },
     ]);
+});
+
+test("a thread held, then dragged onto another bot, stays where it is", async ({
+  page,
+}) => {
+  const cdp = await openList(page);
+  const from = await hold(page, cdp, threadRow(page));
+
+  await slide(cdp, from, await centreOf(botRow(page, BOT_B)));
+  await nextFrames(page, 2);
+
+  await expect(page.getByTestId("thread-parent-highlight")).toHaveCount(0);
+  await lift(cdp);
+  await expect(threadRow(page)).not.toHaveClass(/opacity-60/);
+  expect(await moves(page)).toEqual([]);
 });
 
 test("a thread held and let go without moving keeps its menu and moves nothing", async ({

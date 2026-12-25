@@ -1,4 +1,4 @@
-import { traycerToolName } from "@/lib/chat/traycer-tool-name";
+import { traycerToolName } from "@traycer/protocol/host/agent/gui/traycer-tool-name";
 
 /** Settles what waits on a skill: accepts it, declines it or merges it. */
 const SETTLING_TOOL = "traycer_reconcile_skill";
