@@ -136,7 +136,7 @@ function wrapper(props: { readonly children: ReactNode }): ReactNode {
 }
 
 function renderDestinations(
-  ownerUserId: string,
+  ownerUserId: string | null,
 ): RenderHookResult<ChatMoveDestinations, undefined> {
   return renderHook(
     () =>
@@ -270,6 +270,13 @@ describe("where a person's chat can move", () => {
 
     expect(ids(result.current.hosts)).toEqual([TARGET_HOST_ID]);
   });
+
+  it("takes a chat with no named owner on a personal computer as the person's own", () => {
+    const { result } = renderDestinations(null);
+
+    expect(ids(result.current.offered)).toEqual([TARGET_HOST_ID]);
+    expect(result.current.teamOwned).toBe(false);
+  });
 });
 
 describe("where a team's chat can move", () => {
@@ -294,6 +301,42 @@ describe("where a team's chat can move", () => {
     );
     expect(result.current.teamOwned).toBe(true);
     expect(harness.askedHostIds.size).toBe(0);
+  });
+
+  it("takes a chat with no named owner on a team's computer as that team's chat", () => {
+    harness.directory = [
+      teamComputer(SOURCE_HOST_ID, TEAM_ID),
+      teamComputer(TARGET_HOST_ID, TEAM_ID),
+      teamComputer("host-other-team", "team-2"),
+      computer("host-personal", "Mine"),
+    ];
+    harness.bindings = new Map([
+      ["host-personal", personalBinding("host-personal")],
+    ]);
+
+    const { result } = renderDestinations(null);
+
+    expect(ids(result.current.offered)).toEqual([TARGET_HOST_ID]);
+    expect(result.current.teamOwned).toBe(true);
+  });
+
+  it("offers nothing for a chat with no named owner on a team's computer when that team's environment is not listed", () => {
+    harness.directory = [
+      teamComputer(SOURCE_HOST_ID, TEAM_ID),
+      teamComputer(TARGET_HOST_ID, TEAM_ID),
+      teamComputer("host-other-team", "team-2"),
+      computer("host-personal", "Mine"),
+    ];
+    harness.bindings = new Map([
+      ["host-personal", personalBinding("host-personal")],
+    ]);
+    harness.environments = ENVIRONMENTS.filter(
+      (env) => env.ownerKind !== "organization",
+    );
+
+    const { result } = renderDestinations(null);
+
+    expect(result.current.offered).toEqual([]);
   });
 });
 

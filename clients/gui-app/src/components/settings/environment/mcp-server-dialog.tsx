@@ -1,4 +1,5 @@
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import type { UseQueryResult } from "@tanstack/react-query";
 import { ArrowUpRight, Check, Clock } from "lucide-react";
 import {
   openAddForm,
@@ -18,6 +19,8 @@ import {
   submitOpensBrowser,
   waitingForBrowser,
 } from "@traycer/protocol/environment/custom-connector-form-words";
+import type { CustomConnectorSignInAnswer } from "@traycer/protocol/environment/custom-connector-requests";
+import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { McpServerEnableOutcome } from "@traycer-clients/shared/environment/configuration-custom-connectors";
 import type { ConfigurationConnectorServer } from "@traycer-clients/shared/environment/configuration-settings";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
@@ -109,9 +112,13 @@ export function ConnectorKeyDialog(
   },
 ): ReactNode {
   const { service, name, url } = props;
+  // Only saved headers change what a key save sends, so only they are read.
+  const { query, read, ready } = useSignInAtOpening(
+    props.server?.hasCustomHeaders === true ? props.server.serverId : null,
+  );
   const work = useCustomConnectorForm({
-    open: () => openKeyOnlyForm({ service, name, url }),
-    ready: true,
+    open: () => openKeyOnlyForm({ service, name, url, signIn: read ?? null }),
+    ready,
     saved: props.server,
     fence: props.fence,
     onClose: props.onClose,
@@ -120,7 +127,15 @@ export function ConnectorKeyDialog(
   });
   return (
     <ConnectorDialog dialog={props}>
-      <ConnectorForm work={work} notice={props.notice} />
+      {ready ? (
+        <ConnectorForm work={work} notice={props.notice} />
+      ) : (
+        <UnreadConnector
+          title={formTitle(work.form)}
+          query={query}
+          onClose={props.onClose}
+        />
+      )}
     </ConnectorDialog>
   );
 }
@@ -147,17 +162,9 @@ export function EditConnectorDialog(
     args: server.args,
     connected: server.oauthConnected,
   }));
-  const signIn = useCustomConnectorSignIn(
+  const { query, read, ready } = useSignInAtOpening(
     server.url === null ? null : server.serverId,
   );
-  // An answer from an earlier opening may be out of date, and stays when a read
-  // after this one fails: only a newer answer opens the form.
-  const [cachedAt] = useState(signIn.dataUpdatedAt);
-  const read =
-    signIn.isFetchedAfterMount && signIn.dataUpdatedAt !== cachedAt
-      ? signIn.data
-      : undefined;
-  const ready = server.url === null || read !== undefined;
   const work = useCustomConnectorForm({
     open: () => openEditForm({ ...saved, signIn: read ?? null }),
     ready,
@@ -172,26 +179,61 @@ export function EditConnectorDialog(
       {ready ? (
         <ConnectorForm work={work} notice={props.notice} />
       ) : (
-        <>
-          <FormTitle notice={null}>{formTitle(work.form)}</FormTitle>
-          <FormBody>
-            {signIn.isError && !signIn.isFetching ? (
-              <TeamReadFailed
-                message="Couldn't read this connector."
-                onRetry={() => void signIn.refetch()}
-              />
-            ) : (
-              <MutedAgentSpinner />
-            )}
-          </FormBody>
-          <FormButtons>
-            <Button type="button" variant="outline" onClick={props.onClose}>
-              {WORDS.cancel}
-            </Button>
-          </FormButtons>
-        </>
+        <UnreadConnector
+          title={formTitle(work.form)}
+          query={query}
+          onClose={props.onClose}
+        />
       )}
     </ConnectorDialog>
+  );
+}
+
+/**
+ * How a saved connector signs in, read for this opening; null has nothing to
+ * read. An answer from an earlier opening may be out of date, and stays when a
+ * read after this one fails: only a newer answer opens the form.
+ */
+function useSignInAtOpening(serverId: string | null): {
+  readonly query: UseQueryResult<CustomConnectorSignInAnswer, HostRpcError>;
+  readonly read: CustomConnectorSignInAnswer | undefined;
+  readonly ready: boolean;
+} {
+  const query = useCustomConnectorSignIn(serverId);
+  const [cachedAt] = useState(query.dataUpdatedAt);
+  const read =
+    query.isFetchedAfterMount && query.dataUpdatedAt !== cachedAt
+      ? query.data
+      : undefined;
+  return { query, read, ready: serverId === null || read !== undefined };
+}
+
+/** The dialog of a saved connector before it was read how it signs in. */
+function UnreadConnector(props: {
+  readonly title: string;
+  readonly query: UseQueryResult<CustomConnectorSignInAnswer, HostRpcError>;
+  readonly onClose: () => void;
+}): ReactNode {
+  const { query } = props;
+  return (
+    <>
+      <FormTitle notice={null}>{props.title}</FormTitle>
+      <FormBody>
+        {query.isError && !query.isFetching ? (
+          <TeamReadFailed
+            message="Couldn't read this connector."
+            onRetry={() => void query.refetch()}
+          />
+        ) : (
+          <MutedAgentSpinner />
+        )}
+      </FormBody>
+      <FormButtons>
+        <Button type="button" variant="outline" onClick={props.onClose}>
+          {WORDS.cancel}
+        </Button>
+      </FormButtons>
+    </>
   );
 }
 

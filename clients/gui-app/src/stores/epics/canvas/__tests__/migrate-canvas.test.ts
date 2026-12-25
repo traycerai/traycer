@@ -15,10 +15,12 @@ import {
   savedMarkOf,
   tileSavedWithMark,
 } from "@/components/task-bots/__tests__/chat-mark-fixture";
+import { UNKNOWN_HOST_PLACEHOLDER } from "@/lib/host/constants";
 import { makePublishedChatTileRef } from "@/stores/epics/canvas/tile-schema/published-chat-tile";
 import { describe, expect, it } from "vitest";
 import {
   parseCanvasByTabId,
+  parseDesktopEpicCanvasState,
   parseEpicCanvasState,
   serializeEpicCanvasState,
   serializeTileNode,
@@ -35,10 +37,12 @@ import type { TileGroup, TilePane } from "@/stores/epics/canvas/tile-tree";
 import {
   CHAT_A,
   GIT_FILE_B,
+  SPEC_A,
   SPEC_B,
   TICKET_C,
   TEST_HOST_ID,
   expectCanvasInvariants,
+  pane,
   reachableInstanceIds,
 } from "./canvas-test-fixtures";
 
@@ -536,5 +540,44 @@ describe("parseCanvasByTabId", () => {
     if (canvas.root?.kind !== "pane") throw new Error("expected pane");
     expect(canvas.root.activationHistory).toEqual([CHAT_A.instanceId]);
     expectCanvasInvariants(canvas);
+  });
+});
+
+describe("a chat that is still opening, in the saved canvas", () => {
+  const opening: EpicCanvasTileRef = {
+    type: "chat-opening",
+    id: "chat-opening-1",
+    instanceId: "inst-opening",
+    name: "New chat",
+    hostId: UNKNOWN_HOST_PLACEHOLDER,
+  };
+  const held: EpicCanvasState = {
+    root: pane("pane-1", [SPEC_A.instanceId, opening.instanceId]),
+    activePaneId: "pane-1",
+    tilesByInstanceId: {
+      [SPEC_A.instanceId]: SPEC_A,
+      [opening.instanceId]: opening,
+    },
+    sizesByGroupId: {},
+  };
+
+  it("stays in the window that holds it when desktop echoes the save", () => {
+    const echoed = parseDesktopEpicCanvasState(
+      serializeEpicCanvasState(held),
+      held,
+    );
+
+    expect(echoed?.tilesByInstanceId[opening.instanceId]).toEqual(opening);
+    expect(echoed === null ? [] : reachableInstanceIds(echoed)).toEqual([
+      SPEC_A.instanceId,
+      opening.instanceId,
+    ]);
+  });
+
+  it("is not there for a window that reads the save without holding it", () => {
+    const fresh = requireParse(serializeEpicCanvasState(held));
+
+    expect(reachableInstanceIds(fresh)).toEqual([SPEC_A.instanceId]);
+    expectCanvasInvariants(fresh);
   });
 });

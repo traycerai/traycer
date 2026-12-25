@@ -81,7 +81,9 @@ export function whyNotRaised(
         ? NAME_ALREADY_HERE
         : `${repository} already has a skill named ${name}. Rename it in the file.`;
     case "already_proposed":
-      return `Your pull request #${String(problem.number)} in ${repository} already adds ${name}. Change it there.`;
+      return problem.mine
+        ? `Your pull request #${String(problem.number)} in ${repository} already adds ${name}. Change it there.`
+        : `Pull request #${String(problem.number)} in ${repository} already adds ${name}. Rename it in the file.`;
     case "already_merged":
       return `Your pull request #${String(problem.number)} was merged. ${name} will be here soon.`;
     case "busy":
@@ -138,6 +140,47 @@ const NAMELESS = { bot: "A bot", task: "A task", person: "Someone" } as const;
 
 function nameless(author: Author): string {
   return NAMELESS[agentShown(author)?.kind ?? "person"];
+}
+
+/**
+ * Whom {@link authorName} names, to know them again by. Null for a repository,
+ * whose updates are each a version of its own, and for one whose name the
+ * reader is not told: joining would tell them which of the unnamed ones are the
+ * same.
+ */
+export function knownMaker(author: Author): string | null {
+  if (author.source !== null) return null;
+  const agent = agentShown(author);
+  if (agent === null) return personKey(author);
+  if (agent.name === null) return null;
+  return agent.kind === "bot" ? agent.chatId : agent.taskId;
+}
+
+/** The answer has no id of a person, so two are told apart by name and picture. Null for one without a name. */
+export function personKey({ person, avatarUrl }: Author): string | null {
+  return person === null ? null : JSON.stringify([person, avatarUrl]);
+}
+
+/**
+ * Several at the start of a line, in the order given and each once: agents of
+ * one task can all be shown as the task. Those without a name come last and
+ * together, since nothing tells the reader one from another.
+ */
+export function authorNames(authors: readonly Author[]): string {
+  const makers = authors.map(knownMaker);
+  const named = authors.filter(
+    (_, index) =>
+      makers[index] !== null && makers.indexOf(makers[index]) === index,
+  );
+  const unnamed = authors.filter((_, index) => makers[index] === null);
+  const count = named.length + unnamed.length;
+  if (count === 1) return authorName(authors[0]);
+  const names = named.map(authorName);
+  if (unnamed.length === 1) names.push(authorNameInLine(unnamed[0]));
+  if (unnamed.length > 1) names.push(`${String(unnamed.length)} bots`);
+  return names.length < 3
+    ? names.join(" and ")
+    : `${names[0]} and ${String(count - 1)} more`;
 }
 
 /**
