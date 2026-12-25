@@ -50,9 +50,13 @@ it("drops the queued modal write even while both notifications of an accepted Cl
       upsert,
       delete: () => Promise.resolve({ deleted: false }),
       retract: () => Promise.resolve({ retracted: false }),
+      listCloud: () => null,
     },
     sink: {
       heldDraftIds: () => new Set(),
+      heldDraftsForHost: () => [],
+      renumber: () => undefined,
+      copySpentDraft: () => null,
       applyUpsert: () => Promise.resolve(),
       openListing: () => ({
         queueUpsert: () => Promise.resolve({ installed: Promise.resolve() }),

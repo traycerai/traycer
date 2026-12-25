@@ -1295,7 +1295,7 @@ describe("a new conversation following the default account", () => {
     if (patch === undefined || patch.draftId === null) {
       throw new Error("expected a draft id");
     }
-    newChatDraftRememberSynced(patch.draftId, 2, patch.generation);
+    newChatDraftRememberSynced(patch.draftId, 2, patch.generation, undefined);
     expect(applyNewChatHostDocument(terminalEcho(patch.draftId, 3))).toBe(true);
     const after =
       useNewConversationModalStore.getState().draftPatchesByEpicId[EPIC_ID];
@@ -1372,7 +1372,12 @@ describe("a new conversation following the default account", () => {
       throw new Error("the foreign document dropped the patch");
     expect(held.content).toEqual(localContent);
     expect(held.hostRevision).toBe(ownRevision + 1);
-    newChatDraftRememberSynced(patch.draftId, ownRevision, held.generation);
+    newChatDraftRememberSynced(
+      patch.draftId,
+      ownRevision,
+      held.generation,
+      undefined,
+    );
     expect(
       applyNewChatHostDocument(terminalEcho(patch.draftId, ownRevision + 1)),
     ).toBe(true);

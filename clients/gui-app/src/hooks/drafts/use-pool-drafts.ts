@@ -12,13 +12,10 @@ import {
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { webCryptoSha256Hex } from "@traycer-clients/shared/cloud-chat/bytes";
-import { readProcessHostRpcTierPlan } from "@traycer-clients/shared/host-client/host-rpc-routing";
 import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { DraftsListResponse } from "@traycer/protocol/host";
 import { hostClientUnavailableError } from "@/hooks/host/use-host-query";
-import { usePoolTierHostClient } from "@/hooks/host/use-pool-tier";
-import { useReactiveHostReadiness } from "@/hooks/host/use-reactive-host-readiness";
 import {
   onWritePress,
   useWritePress,
@@ -32,6 +29,7 @@ import {
   setPoolDraftsCloudScopeId,
 } from "@/lib/drafts/draft-mirror-coordinator";
 import { useCloudDraftsIngest } from "./use-cloud-drafts-ingest";
+import { usePoolDraftClient } from "./use-pool-draft-client";
 import { cloudChatListQueryKey } from "@/lib/chats/cloud-chat-list-cache";
 import {
   readCloudDraft,
@@ -45,7 +43,7 @@ import {
   type PoolDraftRow,
   type PoolDraftSaveResult,
 } from "@/lib/drafts/pool-drafts";
-import { useHostBinding, type HostRpcRegistry } from "@/lib/host";
+import type { HostRpcRegistry } from "@/lib/host";
 import { cloudVerdictPreflight } from "@/lib/host/cloud-verdict-preflight";
 import { useServedByCloud } from "@/lib/host/serving-decision";
 import { queryClient as appQueryClient } from "@/lib/query-client";
@@ -73,29 +71,6 @@ function draftViewer(state: AuthState): string | null {
   return authorizesCloudCapability(state.status)
     ? (state.contextMetadata?.userId ?? null)
     : null;
-}
-
-function usePoolDraftClient() {
-  const binding = useHostBinding();
-  // Without a pool the tier resolver returns the surface computer. It
-  // cannot answer for another computer's published drafts.
-  const client = usePoolTierHostClient(
-    readProcessHostRpcTierPlan().pool !== null
-      ? (binding?.hostClient ?? null)
-      : null,
-  );
-  const readiness = useReactiveHostReadiness(client);
-  const viewer = useAuthStore((state) => state.contextMetadata?.userId ?? null);
-  const authorized = useAuthStore((state) =>
-    authorizesCloudCapability(state.status),
-  );
-  const ready =
-    authorized &&
-    viewer !== null &&
-    readiness.canExecute &&
-    readiness.hostId === POOL_HOST_ID &&
-    readiness.requestContextUserId === viewer;
-  return { client: ready ? client : null, viewer };
 }
 
 function poolDraftListOptions(
