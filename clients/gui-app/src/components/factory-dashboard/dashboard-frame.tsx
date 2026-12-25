@@ -35,7 +35,7 @@ import { useDashboardWorkList } from "@/components/factory-dashboard/use-dashboa
 import { useKeepFocus } from "@/components/factory-dashboard/use-keep-focus";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Tabs, TabsContent } from "@/components/ui/tabs";
-import { useEpicGetTaskContexts } from "@/hooks/epic/use-epic-get-task-contexts-query";
+import { useEpicGetTaskContextsForClient } from "@/hooks/epic/use-epic-get-task-contexts-query";
 import { useDashboardChangeWrites } from "@/hooks/factory-dashboard/use-dashboard-change-writes";
 import {
   useDashboardEdits,
@@ -170,7 +170,13 @@ function OpenDashboard(props: OpenDashboardProps): ReactNode {
   );
   const [naming, setNaming] = useState<string | null>(null);
   const [filters, setFilters] = useState<LabelFilters>({});
-  const range = usePeriodRange(period, tab, epicId);
+  const range = usePeriodRange({
+    client: props.client,
+    open: props.open,
+    period,
+    tab,
+    epicId,
+  });
   const root = useRef<HTMLDivElement>(null);
   const panel = useRef<HTMLDivElement>(null);
   const keepFocus = useKeepFocus(root);
@@ -440,11 +446,14 @@ function useFollowRemovedTab(input: {
   }, [first, onTabChange, removed]);
 }
 
-function usePeriodRange(
-  period: DashboardPeriod,
-  tab: FactoryDashboardTab,
-  epicId: string,
-): DashboardPeriodRange {
+function usePeriodRange(input: {
+  readonly client: HostClient<HostRpcRegistry> | null;
+  readonly open: boolean;
+  readonly period: DashboardPeriod;
+  readonly tab: FactoryDashboardTab;
+  readonly epicId: string;
+}): DashboardPeriodRange {
+  const { client, epicId, open, period, tab } = input;
   const compareOnOverview = useDashboardPreferencesStore(
     (state) => state.compareOnOverview,
   );
@@ -458,8 +467,8 @@ function usePeriodRange(
     authorizesCloudCapability(state.status),
   );
   const epicIds = useMemo(() => [epicId], [epicId]);
-  const contexts = useEpicGetTaskContexts(epicIds, userId, {
-    enabled: fromMeta === null && cloudAuthorized,
+  const contexts = useEpicGetTaskContextsForClient(client, epicIds, userId, {
+    enabled: open && fromMeta === null && cloudAuthorized,
   });
   const taskCreatedAt =
     fromMeta ?? contexts.tasksById.get(epicId)?.epic?.light?.createdAt ?? null;

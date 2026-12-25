@@ -45,7 +45,7 @@ import {
 import { useExistingChatSessionHandle } from "@/lib/registries/chat-session-registry";
 import {
   useAgentActivityCoverage,
-  useEpicAgentActivity,
+  useAttestedEpicAgentActivity,
   useEpicAgentRunStarts,
 } from "@/stores/agent-activity-store";
 import { chatActivityIndicator } from "@/stores/chats/chat-run-activity";
@@ -263,20 +263,17 @@ function useAgentWorking(
   const sessionWorking = useSyncExternalStore(subscribe, () => {
     if (session === null) return null;
     const state = session.store.getState();
+    if (state.connectionStatus !== "open" || !state.snapshotLoaded) return null;
     if (chatActivityIndicator(state) !== null) return true;
-    return session.servingHostId !== POOL_HOST_ID &&
-      state.connectionStatus === "open" &&
-      state.snapshotLoaded
-      ? false
-      : null;
+    return session.servingHostId === POOL_HOST_ID ? null : false;
   });
-  const activity = useEpicAgentActivity(epicId);
+  const activity = useAttestedEpicAgentActivity(epicId);
   const coverage = useAgentActivityCoverage(ownerHostId);
   // A request to a bot that was new when it was made may name none for good.
   if (agentId === null) return true;
-  if (sessionWorking === true || activity.working.has(agentId)) return true;
-  if (sessionWorking === false || coverage === "covered") return false;
-  return null;
+  if (sessionWorking !== null) return sessionWorking;
+  if (activity.working.has(agentId)) return true;
+  return coverage === "covered" ? false : null;
 }
 
 /** Where the request stands, read again while its agent has it or soon will. */

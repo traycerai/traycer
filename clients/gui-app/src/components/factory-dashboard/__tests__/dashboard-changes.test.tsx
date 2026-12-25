@@ -16,9 +16,17 @@ import {
   sentRequest,
 } from "@/components/factory-dashboard/__tests__/dashboard-work-page";
 import { contentWithRequests } from "@/lib/factory-dashboard/__tests__/dashboard-request-content";
-import { REQUEST_ANSWER_GRACE_MS } from "@/lib/factory-dashboard/dashboard-request-state";
+import {
+  REQUEST_ANSWER_GRACE_MS,
+  REQUEST_UNKNOWN_RUN_MS,
+} from "@/lib/factory-dashboard/dashboard-request-state";
 import { queuedMessage } from "@/lib/factory-dashboard/__tests__/queued-message-fixture";
-import { __setHostAgentActivityHealthForTests } from "@/stores/agent-activity-store";
+import { disposeAllChatSessions } from "@/lib/registries/chat-session-registry";
+import {
+  __setHostAgentActivityHealthForTests,
+  __setHostAgentActivityStateForTests,
+  noteAgentActivityConnectionStatus,
+} from "@/stores/agent-activity-store";
 import { holdChatSession } from "@/stores/chats/test-support/held-chat-session";
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
 
@@ -110,6 +118,18 @@ it("a request whose agent is out of sight reads as working for two minutes, or w
 
   await pass(20_000);
   expect(titles()).toEqual([working, newBot]);
+  act(() => {
+    holdChatSession({
+      epicId: DASHBOARD_EPIC_ID,
+      chatId: "agent-boot",
+      hostId: DASHBOARD_HOST_ID,
+      connectionStatus: "open",
+      pendingApprovals: [],
+    });
+  });
+  expect(titles()).toEqual([noPreview, newBot]);
+  act(() => disposeAllChatSessions());
+  expect(titles()).toEqual([working, newBot]);
   await pass(100_000);
   expect(titles()).toEqual([noPreview, newBot]);
 
@@ -129,6 +149,115 @@ it("a request whose agent is out of sight reads as working for two minutes, or w
   expect(titles()).toEqual([working, newBot]);
   await pass(5_000);
   expect(titles()).toEqual([noPreview, newBot]);
+});
+
+it("a running chat that loses its connection stops holding the bar on working after the grace and two minutes", async () => {
+  const { page, task } = await openWork(DASHBOARD_METHODS, () => undefined);
+  vi.useFakeTimers({
+    toFake: [
+      "Date",
+      "setTimeout",
+      "clearTimeout",
+      "setInterval",
+      "clearInterval",
+    ],
+    now: DASHBOARD_NOW,
+    shouldAdvanceTime: true,
+  });
+  await sentRequest(task, { kind: "tab", tabId: "work" });
+  await page.agentChanges((current) => current);
+  const pass = (ms: number) =>
+    act(async () => {
+      await vi.advanceTimersByTimeAsync(ms);
+    });
+
+  const chat = holdChatSession({
+    epicId: DASHBOARD_EPIC_ID,
+    chatId: "agent-boot",
+    hostId: DASHBOARD_HOST_ID,
+    connectionStatus: "open",
+    pendingApprovals: [],
+  });
+  act(() => chat.store.setState({ runStatus: "running" }));
+  await pass(5_000);
+  act(() => chat.store.setState({ connectionStatus: "reconnecting" }));
+
+  await pass(REQUEST_ANSWER_GRACE_MS + 5_000);
+  expect(screen.getByTestId("dashboard-request-bar-working")).toBeDefined();
+  await pass(REQUEST_UNKNOWN_RUN_MS);
+  expect(
+    screen.getByTestId("dashboard-request-bar-noPreview").textContent,
+  ).toContain("No preview from agent Boot time yet");
+});
+
+it("a dropped activity stream stops holding the bar on working after the grace and two minutes, and an open chat answers first", async () => {
+  const { page, task } = await openWork(DASHBOARD_METHODS, () => undefined);
+  vi.useFakeTimers({
+    toFake: [
+      "Date",
+      "setTimeout",
+      "clearTimeout",
+      "setInterval",
+      "clearInterval",
+    ],
+    now: DASHBOARD_NOW,
+    shouldAdvanceTime: true,
+  });
+  const reportWorking = () => {
+    noteAgentActivityConnectionStatus(DASHBOARD_HOST_ID, "open", null, null);
+    __setHostAgentActivityStateForTests(
+      DASHBOARD_HOST_ID,
+      {
+        [DASHBOARD_EPIC_ID]: {
+          working: ["agent-boot"],
+          turn: ["agent-boot"],
+        },
+      },
+      "local",
+      null,
+    );
+  };
+  act(reportWorking);
+  await sentRequest(task, { kind: "tab", tabId: "work" });
+  await page.agentChanges((current) => current);
+  const pass = (ms: number) =>
+    act(async () => {
+      await vi.advanceTimersByTimeAsync(ms);
+    });
+
+  await pass(REQUEST_UNKNOWN_RUN_MS + 5_000);
+  expect(screen.getByTestId("dashboard-request-bar-working")).toBeDefined();
+
+  act(() =>
+    noteAgentActivityConnectionStatus(
+      DASHBOARD_HOST_ID,
+      "reconnecting",
+      null,
+      null,
+    ),
+  );
+  await pass(REQUEST_ANSWER_GRACE_MS - 5_000);
+  expect(screen.getByTestId("dashboard-request-bar-working")).toBeDefined();
+  await pass(5_000);
+  expect(
+    screen.getByTestId("dashboard-request-bar-noPreview").textContent,
+  ).toContain("No preview from agent Boot time yet");
+
+  act(reportWorking);
+  expect(screen.getByTestId("dashboard-request-bar-working")).toBeDefined();
+  act(() => {
+    holdChatSession({
+      epicId: DASHBOARD_EPIC_ID,
+      chatId: "agent-boot",
+      hostId: DASHBOARD_HOST_ID,
+      connectionStatus: "open",
+      pendingApprovals: [],
+    });
+  });
+  await pass(REQUEST_ANSWER_GRACE_MS);
+  expect(
+    screen.getByTestId("dashboard-request-bar-noPreview").textContent,
+  ).toContain("No preview from agent Boot time yet");
 });
 
 describe("what the form sends", () => {
