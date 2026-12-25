@@ -29,7 +29,7 @@ import {
   useSettingsOpenIntentStore,
 } from "@/stores/tabs/settings-open-intent-store";
 import {
-  bellKeepingLists,
+  BellKeepingLists,
   change,
   expectAsked,
   mountInChat,
@@ -357,7 +357,7 @@ describe("what a skills line says", () => {
     const harness = prepareHarness(shell);
     const chat = (scrolledAway: boolean): ReactNode => (
       <harness.Wrapper>
-        {bellKeepingLists([TEAM_ENVIRONMENT])}
+        <BellKeepingLists environmentIds={[TEAM_ENVIRONMENT]} />
         {scrolledAway ? null : line("line", [proposal("waits")])}
       </harness.Wrapper>
     );

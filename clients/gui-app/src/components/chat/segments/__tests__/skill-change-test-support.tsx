@@ -1,3 +1,4 @@
+/* oxlint-disable react/only-export-components -- Test harness exports helpers alongside its JSX fixtures. */
 import { useQueries } from "@tanstack/react-query";
 import { render, screen } from "@testing-library/react";
 import type { ReactNode } from "react";
@@ -109,7 +110,7 @@ function AfterEnvironmentsRead(props: {
  * cache, where nothing else would (the test client drops an unobserved query
  * at once).
  */
-function BellKeepingLists(props: {
+export function BellKeepingLists(props: {
   readonly environmentIds: readonly string[];
 }): ReactNode {
   const { auth, userId } = useSkillStoreViewer();
@@ -120,11 +121,6 @@ function BellKeepingLists(props: {
     })),
   });
   return null;
-}
-
-/** {@link BellKeepingLists} of `environmentIds`, for a chat a case draws itself. */
-export function bellKeepingLists(environmentIds: readonly string[]): ReactNode {
-  return <BellKeepingLists environmentIds={environmentIds} />;
 }
 
 /**
