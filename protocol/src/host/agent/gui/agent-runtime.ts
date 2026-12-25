@@ -66,6 +66,11 @@ import {
   canCarryDeferredTrigger,
   deferredTriggerProposalStampSchema,
 } from "@traycer/protocol/persistence/epic/connector-proposal";
+import {
+  answersEventSchema,
+  connectorLineSchema,
+  connectorPostStampSchema,
+} from "@traycer/protocol/persistence/epic/outside-conversation";
 
 export {
   agentFailureSchema,
@@ -681,10 +686,31 @@ export const toolCallCompletedEventSchemaPreDeferredTriggerProposal =
     }),
   );
 
+/** Tool-call completion on `chat.subscribe@1.68` through `@1.70`: nothing of a conversation outside Traycer beyond the reply stamp. */
+export const toolCallCompletedEventSchemaPreOutsideConversations = lazySchema(
+  () =>
+    toolCallCompletedEventSchemaPreDeferredTriggerProposal
+      .extend({
+        deferredTriggerProposal: deferredTriggerProposalStampSchema.optional(),
+      })
+      .refine(
+        (value) =>
+          value.deferredTriggerProposal === undefined ||
+          canCarryDeferredTrigger(value),
+        "Expected a standalone deferred trigger proposal",
+      ),
+);
+
 export const toolCallCompletedEventSchema = lazySchema(() =>
   toolCallCompletedEventSchemaPreDeferredTriggerProposal
     .extend({
       deferredTriggerProposal: deferredTriggerProposalStampSchema.optional(),
+      // What the call did in a conversation outside Traycer, host-stamped
+      // (`chat.subscribe@1.71`). Optional for the same reason as
+      // `quotedPersonMessage`.
+      connectorPost: connectorPostStampSchema.optional().catch(undefined),
+      connectorLine: connectorLineSchema.optional().catch(undefined),
+      answersEvent: answersEventSchema.optional(),
     })
     .refine(
       (value) =>
