@@ -453,6 +453,7 @@ import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-lis
 import { useEpicChatInitialPermissionMode } from "@/hooks/chats/use-epic-chat-initial-permission-mode";
 import type { CloudChatSummaryV13 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import { EVICTED_SEND_FAILED_MESSAGE } from "@/lib/chats/evicted-chat-refusal";
+import { useImageWaitsForComputer } from "@/hooks/agent/use-image-waits-for-computer";
 import { useTabHostId } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import type { TranscriptRowLocator } from "@traycer/protocol/host/agent/gui/subscribe-windowed";
 import {
@@ -3014,6 +3015,7 @@ function useChatTileAttachmentScope(input: {
   const tabHostUnreachable =
     useHostReachability(tabHostId).status === "unreachable";
   const computerOutOfReach = tabHostId === POOL_HOST_ID || tabHostUnreachable;
+  const imageWaitsFor = useImageWaitsForComputer(tabHostId);
   return useMemo(
     () => ({
       epicId,
@@ -3021,6 +3023,7 @@ function useChatTileAttachmentScope(input: {
       hostId: tabHostId,
       servingHostId,
       computerOutOfReach,
+      imageWaitsFor,
       hostVersion,
       client,
     }),
@@ -3030,6 +3033,7 @@ function useChatTileAttachmentScope(input: {
       computerOutOfReach,
       epicId,
       hostVersion,
+      imageWaitsFor,
       servingHostId,
       tabHostId,
     ],
@@ -6971,10 +6975,16 @@ function useChatTileSessionViewModel(
   }, [dropArmedEvictedSend, holdsMessage]);
   const isAtRest =
     props.restingSandbox !== undefined || evictedSend?.served === true;
+  // Keep the read enabled once requested while mounted, so rest transitions do
+  // not toggle it off and on and bypass the query's mount-retry pause.
+  const [keepsReadingTeams, setKeepsReadingTeams] = useState(isAtRest);
+  if (isAtRest && !keepsReadingTeams) setKeepsReadingTeams(true);
+  const readsTeams = isAtRest || keepsReadingTeams;
   // This only chooses local capture while the read-only pool serves the chat.
   // The host's fresh access verdict still decides whether a captured send goes.
-  const ownerAdmitsViewer = useChatOwnerAdmits(state.chat?.userId, isAtRest);
-  const teamsKnown = useEnvironmentListQuery(isAtRest).data !== undefined;
+  const ownerAdmitsViewer = useChatOwnerAdmits(state.chat?.userId, readsTeams);
+  const teamsKnown =
+    useEnvironmentListQuery(readsTeams ? "at-once" : false).data !== undefined;
   // An agent's chat takes no person's message. The copy says so in its verdict
   // to the chat's creator only, and names the kind to everyone.
   const isAgentChat = useStore(

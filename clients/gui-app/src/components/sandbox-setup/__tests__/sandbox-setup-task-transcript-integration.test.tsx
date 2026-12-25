@@ -3311,6 +3311,7 @@ describe("proposals of one chat, one replacing another", () => {
               hostId: "task-host",
               servingHostId: "task-host",
               computerOutOfReach: false,
+              imageWaitsFor: null,
               hostVersion: null,
               client: null,
             }}
