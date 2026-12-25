@@ -79,6 +79,7 @@ import {
   type EnvironmentConnectorSummary,
 } from "@traycer/protocol/environment/connector-installs";
 import { CONNECTOR_LIST_COPY } from "@traycer/protocol/environment/connector-list";
+import { linearNeed } from "@traycer/protocol/environment/linear-standing";
 import { SettingsPanelShell } from "@/components/settings/settings-panel-shell";
 import { Button } from "@/components/ui/button";
 import { ConfirmDestructiveDialog } from "@/components/ui/confirm-destructive-dialog";
@@ -163,6 +164,19 @@ interface ConnectorVisit {
   ) => void;
 }
 
+/** Whether a row waits for something done on the service's own page. */
+function goesOnElsewhere(
+  service: EnvironmentConnectorSummary,
+  readAt: number,
+): boolean {
+  if ("github" in service)
+    return service.github.accounts.some(
+      (account) => githubAccountStart(account)?.kind === "open",
+    );
+  const need = linearNeed(service, readAt);
+  return need !== null && need.kind !== "approval";
+}
+
 export function EnvironmentMcpServersPage(props: {
   readonly visit?: ConnectorVisit;
 }): ReactNode {
@@ -171,13 +185,14 @@ export function EnvironmentMcpServersPage(props: {
   const services = useConnectorServices(
     source.kind === "pool" ? source.environmentId : null,
   );
-  // An owner lifts a suspension on GitHub, so the row changes behind this page.
-  // A Connect view doesn't reread: its Connect is out of reach during a read.
-  const suspended = services.data?.connectors
-    .flatMap((row) => ("github" in row ? row.github.accounts : []))
-    .some((account) => githubAccountStart(account)?.kind === "open");
+  // An owner lifts a suspension on GitHub, and an admin adds the app or its
+  // teams in Linear, so those rows change behind this page. A Connect view
+  // doesn't reread: its Connect is out of reach during a read.
+  const rereads = services.data?.connectors.some((row) =>
+    goesOnElsewhere(row, services.readAt),
+  );
   useRereadOnReturn(
-    props.visit === undefined && suspended === true,
+    props.visit === undefined && rereads === true,
     services.refetch,
   );
   if (props.visit?.catalogueId === "github") {
@@ -1237,17 +1252,21 @@ function EnvironmentMcpServers({
   };
   const reconnectService = (
     service: EnvironmentConnectorSummary,
-    entry: ConnectorCatalogueEntry | undefined,
+    opener: HTMLElement | null,
   ): void => {
     if (environmentId === null || service.catalogueId === "github") return;
-    if (reconnectConnectStep(service).kind !== "start") return;
+    const { kind } = reconnectConnectStep(service);
+    if (kind === "done" || kind === "unavailable") return;
+    const entry = CONNECTOR_CATALOGUE.find(
+      (candidate) => candidate.id === service.catalogueId,
+    );
     begin(
       { kind: "service", row: service, reconnect: true },
       connectorCatalogueName(service.catalogueId) ??
         entry?.name ??
         service.catalogueId,
       entry,
-      null,
+      opener,
     );
   };
   const pressListedConnector = (
@@ -1462,6 +1481,7 @@ function EnvironmentMcpServers({
     rows: combined,
     disconnectingKey,
     onPress: pressConnector,
+    onReconnect: reconnectService,
     onDisconnect: (
       service: EnvironmentConnectorSummary,
       opener: HTMLElement,
@@ -1611,7 +1631,7 @@ function VisitTarget(props: {
   ) => void;
   readonly reconnectService: (
     service: EnvironmentConnectorSummary,
-    entry: ConnectorCatalogueEntry | undefined,
+    opener: HTMLElement | null,
   ) => void;
   readonly pressListedConnector: (
     server: ConfigurationConnectorServer,
@@ -1658,7 +1678,7 @@ function VisitTarget(props: {
         )
           return;
         if (visit.reconnect) {
-          props.reconnectService(service, entry);
+          props.reconnectService(service, null);
           return;
         }
         // A visit never disconnects, so its press has no button to return to.

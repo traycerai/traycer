@@ -26,8 +26,8 @@ export type LinearNeed =
 
 /**
  * What Linear's connection waits for, null where its parts alone say how it
- * stands. An ended approval leaves both parts disconnected, or both looking
- * connected, so a list asks this first. `readAt` is when the service was read.
+ * stands. An ended approval leaves both parts disconnected, as if Linear were
+ * never there, so a list asks this first. `readAt` is when the service was read.
  */
 export function linearNeed(
   service: EnvironmentConnectorSummary | undefined,
@@ -64,10 +64,10 @@ export function linearNeed(
 }
 
 function approvalEnded(status: string, reason: string | null): boolean {
-  if (status === "connected") return reason === LINEAR_PERSON_ENDED;
   return (
-    status === "disconnected" &&
-    (reason === "credential_revoked" || reason === "sign_in_refused")
+    reason === LINEAR_PERSON_ENDED ||
+    (status === "disconnected" &&
+      (reason === "credential_revoked" || reason === "sign_in_refused"))
   );
 }
 

@@ -82,6 +82,15 @@ describe("what Linear's connection waits for", () => {
     },
     {
       state: "the person's approval ended",
+      status: "disconnected",
+      reason: "linear_person_ended",
+      linear: NO_WAIT,
+      kind: "approval",
+      personal: "Needs approval again · Acme",
+      team: "Needs approval again · Acme",
+    },
+    {
+      state: "the person's approval ended, the parts reading connected",
       status: "connected",
       reason: "linear_person_ended",
       linear: NO_WAIT,

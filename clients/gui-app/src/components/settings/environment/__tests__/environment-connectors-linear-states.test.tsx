@@ -13,13 +13,20 @@ import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useLayoutStore } from "@/stores/layout/layout-store";
 import { useNewConversationModalOpenStore } from "@/stores/epics/new-conversation-modal-open-store";
 import {
-  ADMIN_NEEDED,
-  CONNECTED,
-  LATER,
+  LINEAR_ADMIN_NEEDED,
+  LINEAR_ASKED_MINE,
+  LINEAR_ASKED_THEIRS,
+  LINEAR_CONNECTED,
+  LINEAR_NO_TEAMS,
+  LINEAR_PERSON_ENDED,
+  LINEAR_REVOKED,
+  LINEAR_SIGN_IN_REFUSED,
+  type LinearState,
+} from "@traycer/protocol/environment/__fixtures__/linear-service-fixture";
+import {
   mountLinearRow,
   prepareLinearPage,
   rowSays,
-  type LinearState,
   type Viewer,
 } from "./environment-connectors-linear-support";
 import {
@@ -39,30 +46,10 @@ interface Case {
   readonly offers: readonly string[];
 }
 
-const WAITING_MINE: LinearState = {
-  ...ADMIN_NEEDED,
-  wait: { expiresAt: LATER, mine: true },
-};
-const WAITING_THEIRS: LinearState = {
-  ...ADMIN_NEEDED,
-  wait: { expiresAt: LATER, mine: false },
-};
 const LAPSED: LinearState = {
-  ...ADMIN_NEEDED,
+  ...LINEAR_ADMIN_NEEDED,
   wait: { expiresAt: "2001-01-01T00:00:00.000Z", mine: true },
 };
-const PERSON_ENDED: LinearState = {
-  ...ADMIN_NEEDED,
-  status: "connected",
-  reason: "linear_person_ended",
-};
-const REVOKED: LinearState = {
-  ...ADMIN_NEEDED,
-  status: "disconnected",
-  reason: "credential_revoked",
-};
-const REFUSED: LinearState = { ...REVOKED, reason: "sign_in_refused" };
-const NO_TEAMS: LinearState = { ...CONNECTED, reason: "linear_no_teams" };
 const WITH_TOOLS = { tools: true } as const;
 
 const BOTS_NEED = "Bots need a Linear admin · Acme";
@@ -76,21 +63,21 @@ const ENDS_TEAM = "Disconnect for Acme";
 const CASES: readonly Case[] = [
   {
     state: "an admin is needed",
-    linear: ADMIN_NEEDED,
+    linear: LINEAR_ADMIN_NEEDED,
     viewer: "personal",
     line: BOTS_NEED,
-    offers: ["Copy link for an admin", "Disconnect"],
+    offers: ["Copy link for an admin", "Reconnect", "Disconnect"],
   },
   {
     state: "an admin is needed, tools on",
-    linear: { ...ADMIN_NEEDED, ...WITH_TOOLS },
+    linear: { ...LINEAR_ADMIN_NEEDED, ...WITH_TOOLS },
     viewer: "personal",
     line: BOTS_NEED,
-    offers: ["Copy link for an admin", "Tools", "Disconnect"],
+    offers: ["Copy link for an admin", "Tools", "Reconnect", "Disconnect"],
   },
   {
     state: "an admin is needed",
-    linear: ADMIN_NEEDED,
+    linear: LINEAR_ADMIN_NEEDED,
     viewer: "team",
     line: NEEDS,
     offers: ["Copy link for an admin", "Cancel"],
@@ -104,91 +91,98 @@ const CASES: readonly Case[] = [
   },
   {
     state: "my link waits, tools on",
-    linear: { ...WAITING_MINE, ...WITH_TOOLS },
+    linear: { ...LINEAR_ASKED_MINE, ...WITH_TOOLS },
     viewer: "personal",
     line: WAITING,
-    offers: ["Copy link", "Cancel", "Tools"],
+    offers: ["Copy link", "Cancel", "Tools", "Reconnect"],
   },
   {
     state: "my link waits",
-    linear: WAITING_MINE,
+    linear: LINEAR_ASKED_MINE,
     viewer: "team",
     line: WAITING,
     offers: ["Copy link", "Cancel"],
   },
   {
     state: "somebody else's link waits",
-    linear: WAITING_THEIRS,
+    linear: LINEAR_ASKED_THEIRS,
     viewer: "personal",
     line: WAITING,
-    offers: ["Cancel"],
+    offers: ["Cancel", "Reconnect"],
   },
   {
     state: "somebody else's link waits",
-    linear: WAITING_THEIRS,
+    linear: LINEAR_ASKED_THEIRS,
     viewer: "team",
     line: WAITING,
     offers: ["Cancel"],
   },
   {
     state: "the person's approval ended",
-    linear: PERSON_ENDED,
+    linear: LINEAR_PERSON_ENDED,
+    viewer: "personal",
+    line: AGAIN,
+    offers: ["Reconnect", "Disconnect"],
+  },
+  {
+    state: "the person's approval ended",
+    linear: LINEAR_PERSON_ENDED,
+    viewer: "team",
+    line: AGAIN,
+    offers: ["Reconnect", ENDS_TEAM],
+  },
+  {
+    state: "the credential was revoked",
+    linear: LINEAR_REVOKED,
     viewer: "personal",
     line: AGAIN,
     offers: ["Reconnect", "Disconnect"],
   },
   {
     state: "the credential was revoked",
-    linear: REVOKED,
-    viewer: "personal",
-    line: AGAIN,
-    offers: ["Reconnect", "Disconnect"],
-  },
-  {
-    state: "the credential was revoked",
-    linear: REVOKED,
+    linear: LINEAR_REVOKED,
     viewer: "team",
     line: AGAIN,
     offers: ["Reconnect", ENDS_TEAM],
   },
   {
     state: "a sign-in was refused",
-    linear: REFUSED,
+    linear: LINEAR_SIGN_IN_REFUSED,
     viewer: "personal",
     line: AGAIN,
     offers: ["Reconnect", "Disconnect"],
   },
   {
     state: "a sign-in was refused",
-    linear: REFUSED,
+    linear: LINEAR_SIGN_IN_REFUSED,
     viewer: "team",
     line: AGAIN,
     offers: ["Reconnect", ENDS_TEAM],
   },
   {
     state: "no team can be read",
-    linear: NO_TEAMS,
+    linear: LINEAR_NO_TEAMS,
     viewer: "personal",
     line: NO_TEAMS_LINE,
     offers: ["Open Linear", "Tools", "Disconnect"],
   },
   {
     state: "no team can be read",
-    linear: NO_TEAMS,
+    linear: LINEAR_NO_TEAMS,
     viewer: "team",
     line: NO_TEAMS_LINE,
     offers: ["Open Linear", "Tools", ENDS_TEAM],
   },
   {
     state: "no bot can be asked",
-    linear: CONNECTED,
+    linear: LINEAR_CONNECTED,
     viewer: "personal",
     line: NO_BOTS,
     offers: ["New bot", "Tools", "Disconnect"],
   },
   {
     state: "no bot can be asked",
-    linear: CONNECTED,
+    linear: LINEAR_CONNECTED,
     viewer: "team",
     line: NO_BOTS,
     offers: ["New bot", "Tools", ENDS_TEAM],
@@ -196,35 +190,35 @@ const CASES: readonly Case[] = [
   // Who can't change connectors is offered nothing that writes.
   {
     state: "an admin is needed",
-    linear: ADMIN_NEEDED,
+    linear: LINEAR_ADMIN_NEEDED,
     viewer: "team viewer",
     line: NEEDS,
     offers: [],
   },
   {
     state: "a link waits",
-    linear: WAITING_MINE,
+    linear: LINEAR_ASKED_MINE,
     viewer: "team viewer",
     line: WAITING,
     offers: [],
   },
   {
     state: "the credential was revoked",
-    linear: REVOKED,
+    linear: LINEAR_REVOKED,
     viewer: "team viewer",
     line: AGAIN,
     offers: [],
   },
   {
     state: "no team can be read",
-    linear: NO_TEAMS,
+    linear: LINEAR_NO_TEAMS,
     viewer: "team viewer",
     line: NO_TEAMS_LINE,
     offers: ["Tools"],
   },
   {
     state: "no bot can be asked",
-    linear: CONNECTED,
+    linear: LINEAR_CONNECTED,
     viewer: "team viewer",
     line: NO_BOTS,
     offers: ["Tools"],
@@ -285,7 +279,10 @@ describe("New bot on Linear's row", () => {
           .openEpicTabInBackground("task-open", undefined)
       : null;
     if (tabId !== null) useEpicCanvasStore.getState().setActiveTab(tabId);
-    const mounted = prepareLinearPage("team", { state: CONNECTED, ...UNSET });
+    const mounted = prepareLinearPage("team", {
+      state: LINEAR_CONNECTED,
+      ...UNSET,
+    });
     const router = createRouter({
       routeTree: createRootRoute({ component: () => mounted.page }),
       history: createMemoryHistory({ initialEntries: ["/settings"] }),

@@ -7,9 +7,10 @@ import {
 } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import type { ConnectorUnnamedBotResponse } from "@traycer/protocol/environment/connector-bot-settings";
+import { LINEAR_CONNECTED } from "@traycer/protocol/environment/__fixtures__/linear-service-fixture";
+import { ConfigurationSourceContext } from "@/components/settings/environment/configuration-source";
 import { authnWritesSince } from "./environment-mcp-servers-test-support";
 import {
-  CONNECTED,
   INSTALL,
   linearBot,
   prepareLinearPage,
@@ -23,6 +24,10 @@ import {
   mountHeldServiceRow,
   settled,
 } from "./environment-connectors-plain-row-support";
+import {
+  personalPoolSource,
+  poolSource,
+} from "./team-configuration-test-support";
 import {
   connectorNamed,
   menuOf,
@@ -52,7 +57,7 @@ function chosen(
 /** A connected Linear with two bots, drawn with the app's stale time. */
 async function mountConnected(viewer: Viewer, unnamed: LinearWorld["unnamed"]) {
   const mounted = prepareLinearPage(viewer, {
-    state: CONNECTED,
+    state: LINEAR_CONNECTED,
     bots: [REVIEWER, BUILDER],
     unnamed,
   });
@@ -62,14 +67,31 @@ async function mountConnected(viewer: Viewer, unnamed: LinearWorld["unnamed"]) {
     ...defaults,
     queries: { ...defaults.queries, staleTime: 60_000 },
   });
-  render(mounted.page, { wrapper: Wrapper });
+  const source =
+    viewer === "personal" ? personalPoolSource() : poolSource("editor");
+  const view = render(
+    <ConfigurationSourceContext value={source}>
+      {mounted.page}
+    </ConfigurationSourceContext>,
+    { wrapper: Wrapper },
+  );
   await rowSays("Connected · Acme");
   await waitFor(() =>
     expect(screen.queryByRole("button", { name: "2 bots" })).not.toBeNull(),
   );
   // A read that never answers is never settled.
   if (unnamed !== "unanswered") await settled(mounted.harness);
-  return { ...mounted, start: mounted.harness.cloudRequests.length };
+  const loseTheRight = () =>
+    view.rerender(
+      <ConfigurationSourceContext value={poolSource("viewer")}>
+        {mounted.page}
+      </ConfigurationSourceContext>,
+    );
+  return {
+    ...mounted,
+    start: mounted.harness.cloudRequests.length,
+    loseTheRight,
+  };
 }
 
 function moreButton(): HTMLElement {
@@ -240,6 +262,19 @@ describe("the bot Linear's menu names", () => {
     fireEvent.click(screen.getByRole("menuitemradio", { name: "Reviewer" }));
 
     expect(entry(`${SETTING} · Reviewer`)).toBeTruthy();
+    await settled(mounted.harness);
+    expect(authnWritesSince(mounted.harness, mounted.start)).toEqual([]);
+  });
+
+  it("sends nothing, and says the save failed, when the right to edit is lost after the press", async () => {
+    const mounted = await mountConnected("team", chosen(REVIEWER, true));
+    openMenu();
+    fireEvent.click(entry(`${SETTING} · Reviewer`));
+
+    fireEvent.click(screen.getByRole("menuitemradio", { name: "Builder" }));
+    mounted.loseTheRight();
+
+    expect(await screen.findByText(SAVE_FAILED)).toBeTruthy();
     await settled(mounted.harness);
     expect(authnWritesSince(mounted.harness, mounted.start)).toEqual([]);
   });

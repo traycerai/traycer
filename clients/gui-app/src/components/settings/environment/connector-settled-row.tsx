@@ -71,6 +71,11 @@ export interface ConnectorListPage extends ConnectorRowPage {
   readonly disconnectingKey: string | null;
   /** Connects or reconnects it, or disconnects one that is connected. */
   readonly onPress: (listing: ConnectorListing, opener: HTMLElement) => void;
+  /** Asks for its approval again, and never disconnects. */
+  readonly onReconnect: (
+    service: EnvironmentConnectorSummary,
+    opener: HTMLElement,
+  ) => void;
   readonly onDisconnect: (
     service: EnvironmentConnectorSummary,
     opener: HTMLElement,
@@ -363,8 +368,7 @@ function SettledRow(
   // A connector that is off still offers Tools; its panel says none are listed.
   const hasTools = toolsServer !== null;
   const editable = page.canEdit && listing.standing !== "unsure";
-  // Nothing else can be done while the row offers to stop waiting.
-  const own = endsAdminWait(need, personal) ? [] : props.items;
+  const own = ownItems(props, need, personal);
   return (
     <>
       <ConnectorRowHead
@@ -526,6 +530,41 @@ function rowExtras(listing: ConnectorListing, page: ConnectorListPage) {
   };
 }
 
+/** The menu without Tools, which only a listed server has. */
+function ownItems(
+  {
+    listing,
+    page,
+    items,
+  }: SettledRowProps & { readonly items: readonly ConnectorMenuItem[] },
+  need: LinearNeed | null,
+  personal: boolean,
+): readonly ConnectorMenuItem[] {
+  return [
+    ...(personal && need?.kind === "admin"
+      ? adminReconnect(listing, page)
+      : []),
+    // Nothing else can be done while the row offers to stop waiting.
+    ...(endsAdminWait(need, personal) ? [] : items),
+  ];
+}
+
+/** A person who is a Linear admin adds the app without a link to themself. */
+function adminReconnect(
+  { service, blocked }: ConnectorListing,
+  page: ConnectorListPage,
+): readonly ConnectorMenuItem[] {
+  if (service === undefined || blocked || !page.canEdit) return [];
+  return [
+    {
+      label: COPY.reconnect,
+      opensPanel: false,
+      destructive: false,
+      onSelect: (menu) => page.onReconnect(service, menu),
+    },
+  ];
+}
+
 /** An approval that ended or never came leaves no tools to list. */
 function listsTools(
   service: EnvironmentConnectorSummary | undefined,
@@ -578,12 +617,12 @@ function ConnectButton(
   props: SettledRowProps & { readonly variant: "default" | "outline" },
 ): ReactNode {
   const { listing, page } = props;
-  const { standing } = listing;
+  const { standing, service, need } = listing;
   if (
     !page.canEdit ||
     page.environmentId === null ||
-    // Asking again can't give what only a Linear admin can.
-    listing.need?.kind === "admin" ||
+    // Only a Linear admin can give what is missing.
+    need?.kind === "admin" ||
     !(
       standing === "unfinished" ||
       (standing === "signed-out" && serverActionOffered(listing))
@@ -595,7 +634,11 @@ function ConnectButton(
       type="button"
       variant={props.variant}
       disabled={page.held || listing.blocked}
-      onClick={(event) => page.onPress(listing, event.currentTarget)}
+      onClick={({ currentTarget }) => {
+        if (need !== null && service !== undefined)
+          page.onReconnect(service, currentTarget);
+        else page.onPress(listing, currentTarget);
+      }}
     >
       {standing === "unfinished" ? COPY.reconnect : COPY.connect}
     </Button>

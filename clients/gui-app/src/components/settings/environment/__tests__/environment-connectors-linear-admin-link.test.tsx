@@ -3,13 +3,16 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { ConfigurationSourceContext } from "@/components/settings/environment/configuration-source";
 import { authnWritesSince } from "./environment-mcp-servers-test-support";
 import {
-  ADMIN_NEEDED,
+  LINEAR_ADMIN_NEEDED,
+  LINEAR_ASKED_MINE,
+  LINEAR_LINK_LATER,
+  type LinearState,
+} from "@traycer/protocol/environment/__fixtures__/linear-service-fixture";
+import {
   INSTALL,
-  LATER,
   prepareLinearPage,
   rowSays,
   type LinearPage,
-  type LinearState,
   type Viewer,
 } from "./environment-connectors-linear-support";
 import { settled } from "./environment-connectors-plain-row-support";
@@ -29,15 +32,30 @@ const COPY_FAILED = "Couldn't copy the link. Try again.";
 const BOTS_NEED = "Bots need a Linear admin · Acme";
 const NEEDS = "Needs a Linear admin · Acme";
 const WAITING = "Waiting for a Linear admin · Acme";
-const MINE: LinearState = {
-  ...ADMIN_NEEDED,
-  wait: { expiresAt: LATER, mine: true },
-};
 const SENT = {
   actionSnapshot: { tools: null, install: INSTALL },
 } as const;
 
 const clipboard = vi.fn<(text: string) => Promise<void>>();
+
+class HeldItem {
+  readonly data: Readonly<Record<string, Promise<Blob>>>;
+
+  constructor(data: Readonly<Record<string, Promise<Blob>>>) {
+    this.data = data;
+  }
+}
+
+function textOf(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === "string") resolve(reader.result);
+      else reject(new Error("The blob read as no text."));
+    };
+    reader.readAsText(blob);
+  });
+}
 
 function answerClipboard(answer: () => Promise<void>): void {
   // Without it the text is written once it has arrived.
@@ -102,10 +120,10 @@ function linkPath({ environmentPath }: LinearPage): string {
 /** The server makes a link, and the row it reads out next is waiting. */
 function serveLink(mounted: LinearPage): void {
   mounted.harness.cloudResponses.set(`POST ${linkPath(mounted)}`, () => {
-    mounted.world.state = MINE;
+    mounted.world.state = LINEAR_ASKED_MINE;
     return {
       status: 200,
-      text: JSON.stringify({ url: ADDRESS, expiresAt: LATER }),
+      text: JSON.stringify({ url: ADDRESS, expiresAt: LINEAR_LINK_LATER }),
     };
   });
 }
@@ -143,7 +161,7 @@ describe("Copy link for an admin", () => {
   it("asks once for two presses, copies the answer's address and keeps it nowhere", async () => {
     answerClipboard(() => Promise.resolve());
     const logged = recordAppLoggerCalls();
-    const mounted = await mountWaitingRow("team", ADMIN_NEEDED, NEEDS);
+    const mounted = await mountWaitingRow("team", LINEAR_ADMIN_NEEDED, NEEDS);
     serveLink(mounted);
 
     pressTwice("Copy link for an admin");
@@ -162,6 +180,49 @@ describe("Copy link for an admin", () => {
     expect(logged()).not.toContain("made-up-secret-token");
   });
 
+  it("starts the clipboard write in the press, and fills it with the answer", async () => {
+    const written: HeldItem[] = [];
+    const write = vi.fn(async (items: readonly HeldItem[]) => {
+      written.push(...items);
+      await items[0].data["text/plain"];
+    });
+    vi.stubGlobal("ClipboardItem", HeldItem);
+    clipboard.mockReset();
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { write, writeText: clipboard },
+    });
+    const mounted = await mountWaitingRow("team", LINEAR_ADMIN_NEEDED, NEEDS);
+    const answered = Promise.withResolvers<void>();
+    mounted.harness.cloudResponses.set(
+      `POST ${linkPath(mounted)}`,
+      async () => {
+        await answered.promise;
+        mounted.world.state = LINEAR_ASKED_MINE;
+        return {
+          status: 200,
+          text: JSON.stringify({
+            url: ADDRESS,
+            expiresAt: LINEAR_LINK_LATER,
+          }),
+        };
+      },
+    );
+
+    fireEvent.click(button("Copy link for an admin"));
+
+    // The server has not answered: only a write begun here keeps the press.
+    expect(write).toHaveBeenCalledTimes(1);
+
+    answered.resolve();
+
+    await rowSays(WAITING);
+    await settled(mounted.harness);
+    expect(await textOf(await written[0].data["text/plain"])).toBe(ADDRESS);
+    expect(button("Copied")).toBeTruthy();
+    expect(clipboard).not.toHaveBeenCalled();
+  });
+
   it.each([
     {
       failing: "the server refuses",
@@ -178,12 +239,12 @@ describe("Copy link for an admin", () => {
     async ({ status, clipboardAnswer }) => {
       answerClipboard(clipboardAnswer);
       const logged = recordAppLoggerCalls();
-      const mounted = await mountWaitingRow("team", ADMIN_NEEDED, NEEDS);
+      const mounted = await mountWaitingRow("team", LINEAR_ADMIN_NEEDED, NEEDS);
       mounted.harness.cloudResponses.set(`POST ${linkPath(mounted)}`, () => ({
         status,
         text: JSON.stringify(
           status === 200
-            ? { url: ADDRESS, expiresAt: LATER }
+            ? { url: ADDRESS, expiresAt: LINEAR_LINK_LATER }
             : { code: "revision_conflict" },
         ),
       }));
@@ -210,12 +271,12 @@ describe("Copy link for an admin", () => {
 
 describe("Cancel on a row that waits for an admin", () => {
   it.each([
-    { viewer: "personal", after: ADMIN_NEEDED, line: BOTS_NEED },
+    { viewer: "personal", after: LINEAR_ADMIN_NEEDED, line: BOTS_NEED },
     { viewer: "team", after: null, line: null },
   ] as const)(
     "sends one DELETE and shows what the server says next: $viewer",
     async ({ viewer, after, line }) => {
-      const mounted = await mountWaitingRow(viewer, MINE, WAITING);
+      const mounted = await mountWaitingRow(viewer, LINEAR_ASKED_MINE, WAITING);
       mounted.harness.cloudResponses.set(`DELETE ${linkPath(mounted)}`, () => {
         mounted.world.state = after;
         return { status: 200, text: JSON.stringify({ status: "ended" }) };
@@ -236,7 +297,7 @@ describe("Cancel on a row that waits for an admin", () => {
   );
 
   it("says so when the server refuses", async () => {
-    const mounted = await mountWaitingRow("team", MINE, WAITING);
+    const mounted = await mountWaitingRow("team", LINEAR_ASKED_MINE, WAITING);
     mounted.harness.cloudResponses.set(`DELETE ${linkPath(mounted)}`, () => ({
       status: 409,
       text: JSON.stringify({ code: "revision_conflict" }),
@@ -250,17 +311,21 @@ describe("Cancel on a row that waits for an admin", () => {
 
 describe("a right to edit that is lost after the press", () => {
   it.each([
-    { pressed: "Copy link", method: "POST" },
-    { pressed: "Cancel", method: "DELETE" },
-  ])("sends no $method for $pressed", async ({ pressed }) => {
-    answerClipboard(() => Promise.resolve());
-    const mounted = await mountWaitingRow("team", MINE, WAITING);
-    serveLink(mounted);
+    { pressed: "Copy link", method: "POST", failure: COPY_FAILED },
+    { pressed: "Cancel", method: "DELETE", failure: "Couldn't cancel" },
+  ])(
+    "sends no $method for $pressed, and says it failed",
+    async ({ pressed, failure }) => {
+      answerClipboard(() => Promise.resolve());
+      const mounted = await mountWaitingRow("team", LINEAR_ASKED_MINE, WAITING);
+      serveLink(mounted);
 
-    fireEvent.click(button(pressed));
-    mounted.loseTheRight();
+      fireEvent.click(button(pressed));
+      mounted.loseTheRight();
 
-    await settled(mounted.harness);
-    expect(authnWritesSince(mounted.harness, mounted.start)).toEqual([]);
-  });
+      expect(await screen.findByText(failure)).toBeTruthy();
+      await settled(mounted.harness);
+      expect(authnWritesSince(mounted.harness, mounted.start)).toEqual([]);
+    },
+  );
 });

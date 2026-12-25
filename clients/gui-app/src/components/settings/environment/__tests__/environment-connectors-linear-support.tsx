@@ -9,6 +9,10 @@ import type { ConnectorUsageResponse } from "@traycer/protocol/environment/conne
 import type { ConnectorUnnamedBotResponse } from "@traycer/protocol/environment/connector-bot-settings";
 import type { EnvironmentConnectorSummary } from "@traycer/protocol/environment/connector-installs";
 import {
+  linearService,
+  type LinearState,
+} from "@traycer/protocol/environment/__fixtures__/linear-service-fixture";
+import {
   BotConnectorSettingsClientContext,
   type BotConnectorSettingsClient,
   type BotConnectorSignIn,
@@ -27,6 +31,7 @@ import {
   connectedOAuthAuthnServer,
   serverDeclaration,
   settled,
+  startedOAuthAuthnServer,
 } from "./environment-connectors-plain-row-support";
 import { negotiateMethods } from "./mcp-skills-test-support";
 import {
@@ -39,29 +44,6 @@ import {
 import { connectorNamed, standingOf } from "./connector-list-test-support";
 
 export type Viewer = "personal" | "team" | "team viewer";
-
-export interface LinearState {
-  readonly status: "connected" | "awaiting_approval" | "disconnected";
-  readonly reason: string | null;
-  readonly wait: { readonly expiresAt: string; readonly mine: boolean } | null;
-  readonly tools: boolean;
-}
-
-export const LATER = "2099-01-01T00:00:00.000Z";
-
-export const CONNECTED: LinearState = {
-  status: "connected",
-  reason: null,
-  wait: null,
-  tools: true,
-};
-
-export const ADMIN_NEEDED: LinearState = {
-  status: "awaiting_approval",
-  reason: "linear_admin_needed",
-  wait: null,
-  tools: false,
-};
 
 export type LinearBot = Extract<
   ConnectorUsageResponse["installs"][number],
@@ -92,9 +74,11 @@ export interface LinearWorld {
   unnamed: ConnectorUnnamedBotResponse | null | "unanswered";
 }
 
-function linearService(
+/** `added` is a server made for tools that are not signed in yet. */
+function reported(
   environmentId: string,
   state: LinearState | null,
+  added: boolean,
 ): EnvironmentConnectorSummary {
   if (state === null)
     return {
@@ -103,37 +87,19 @@ function linearService(
       events: { status: "disconnected", installs: [] },
       actionSnapshot: EMPTY_ACTION_SNAPSHOT,
     };
-  const { status, reason, wait, tools } = state;
+  const tools = {
+    serverId: SELECTED_TOOLS_SERVER_ID,
+    updatedAt: new Date(10).toISOString(),
+  };
+  const service = linearService(
+    { environmentId, tools, install: INSTALL },
+    state,
+  );
+  if (state.tools || !added) return service;
   return {
-    catalogueId: "linear",
-    linear: { workspaceUrlKey: "acme", adminWait: wait },
-    tools: tools
-      ? { status: "connected", serverId: SELECTED_TOOLS_SERVER_ID }
-      : { status: "disconnected", serverId: null },
-    events: {
-      status,
-      installs: [
-        {
-          id: SLACK_INSTALL_KEY,
-          environmentId,
-          provider: "linear",
-          vendorAccountId: "workspace-1",
-          vendorAccountLabel: "Acme",
-          botAddress: null,
-          status,
-          statusReason: reason,
-        },
-      ],
-    },
-    actionSnapshot: {
-      tools: tools
-        ? {
-            serverId: SELECTED_TOOLS_SERVER_ID,
-            updatedAt: new Date(10).toISOString(),
-          }
-        : null,
-      install: INSTALL,
-    },
+    ...service,
+    tools: { status: "disconnected", serverId: SELECTED_TOOLS_SERVER_ID },
+    actionSnapshot: { tools, install: INSTALL },
   };
 }
 
@@ -196,6 +162,8 @@ export interface LinearPage {
   readonly world: LinearWorld;
   readonly environmentPath: string;
   readonly page: ReactNode;
+  /** The same environment's Connect view for Linear. */
+  readonly visiting: ReactNode;
 }
 
 /** The Connectors page over Linear alone, not yet drawn. */
@@ -212,7 +180,9 @@ export function prepareLinearPage(
     catalogueEntryById("linear").url,
     { key: "linear", revision: 1, toolToggles: {}, offFor: [] },
   );
-  const declared = () => (world.state?.tools === true ? [declaration] : []);
+  let added = false;
+  const declared = () =>
+    world.state?.tools === true || added ? [declaration] : [];
   negotiateMethods(ALL_METHODS);
   const harness = mountSignedInTeamPage(
     viewer === "personal"
@@ -226,30 +196,51 @@ export function prepareLinearPage(
   harness.cloudResponses.set(`GET ${environmentPath}/mcp-servers`, () => ({
     status: 200,
     text: JSON.stringify({
-      servers: declared().map((server) => connectedOAuthAuthnServer(server)),
+      servers: declared().map((server) =>
+        world.state?.tools === true
+          ? connectedOAuthAuthnServer(server)
+          : startedOAuthAuthnServer(server),
+      ),
     }),
   }));
+  harness.cloudResponses.set(`POST ${environmentPath}/mcp-servers`, () => {
+    added = true;
+    return {
+      status: 200,
+      text: JSON.stringify({ server: startedOAuthAuthnServer(declaration) }),
+    };
+  });
   harness.cloudResponses.set(
     `GET ${environmentPath}/connector-services`,
     () => ({
       status: 200,
       text: JSON.stringify({
         connectors: [
-          linearService(environmentId, world.state),
+          reported(environmentId, world.state, added),
           githubRow([], false),
         ],
       }),
     }),
   );
+  const client = new LinearBotsClient(environmentId, world);
   return {
     harness,
     world,
     environmentPath,
     page: (
-      <BotConnectorSettingsClientContext
-        value={new LinearBotsClient(environmentId, world)}
-      >
+      <BotConnectorSettingsClientContext value={client}>
         <EnvironmentMcpServersPage />
+      </BotConnectorSettingsClientContext>
+    ),
+    visiting: (
+      <BotConnectorSettingsClientContext value={client}>
+        <EnvironmentMcpServersPage
+          visit={{
+            environmentId,
+            catalogueId: "linear",
+            onReturn: () => undefined,
+          }}
+        />
       </BotConnectorSettingsClientContext>
     ),
   };
