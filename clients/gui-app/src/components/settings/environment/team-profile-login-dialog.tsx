@@ -158,7 +158,10 @@ export function TeamProfileLoginDialog(props: TeamLoginProps): ReactNode {
   return (
     <TeamAddLoginContext.Provider value={{ ...props, teamName }}>
       <AddProviderProfileDialog
-        state={state}
+        state={{
+          ...state,
+          profiles: teamProfilesOf(records.data, props.providerId),
+        }}
         client={client}
         isLocalHost={isLocalHost}
         open
@@ -179,6 +182,20 @@ export function TeamProfileLoginDialog(props: TeamLoginProps): ReactNode {
       />
     </TeamAddLoginContext.Provider>
   );
+}
+
+/** What a new profile sits beside: the team's, not those of the computer it signs in on. */
+function teamProfilesOf(
+  records: EnvironmentProfileRecords | null | undefined,
+  providerId: ProviderId,
+): ProviderProfile[] {
+  const listed = records?.providers.find(
+    (provider) => provider.providerId === providerId,
+  );
+  return (listed?.profiles ?? []).map((profile) => ({
+    ...profile,
+    environmentProfileId: profile.profileId,
+  }));
 }
 
 /** Whether the dialog can offer a sign-in, rather than say why not. */
