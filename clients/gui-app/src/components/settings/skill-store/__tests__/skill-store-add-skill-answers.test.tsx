@@ -161,6 +161,16 @@ describe("Add skill while new skills become pull requests", () => {
       line: "Couldn't open the pull request. Your pull request #4 in acme/skills already adds deploy-notes. Change it there.",
     },
     {
+      why: "somebody else's pull request adds it",
+      problem: {
+        kind: "already_proposed",
+        name: "deploy-notes",
+        number: 4,
+        mine: false,
+      },
+      line: "Couldn't open the pull request. Pull request #4 in acme/skills already adds deploy-notes. Rename it in the file.",
+    },
+    {
       why: "their pull request was merged",
       problem: { kind: "already_merged", name: "deploy-notes", number: 4 },
       line: "Couldn't open the pull request. Your pull request #4 was merged. deploy-notes will be here soon.",

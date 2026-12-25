@@ -211,7 +211,7 @@ describe("useSlashItems over a sleeping sandbox", () => {
           hostId: mockLocalHostEntry.hostId,
           name: "test-box",
           listsFromIt: true,
-          nextMessageWakes: true,
+          start: () => undefined,
         }}
       >
         {props.children}

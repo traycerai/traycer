@@ -8,6 +8,7 @@ import {
   sliceBlockIndicesHomedToCards,
   type FocusedRowClass,
 } from "@traycer/protocol/persistence/chat-transcript/bots-view";
+import { dashboardPreviewRequestId } from "@traycer/protocol/persistence/chat-transcript/dashboard-preview-call";
 import {
   sliceSegmentsOf,
   type FocusedSegment,
@@ -323,9 +324,9 @@ function sliceModelOf(
           }
           break;
         case "text":
-          if (block.type === "text" && block.externalReply !== undefined) {
-            wholeRow = true;
-          }
+          if (block.type !== "text") break;
+          if (block.externalReply !== undefined) wholeRow = true;
+          else if (block.answersEvent !== undefined) drawnIds.push(segment.id);
           break;
         case "command":
         case "reasoning":
@@ -405,15 +406,17 @@ function liftedToolCard(block: ToolCallBlock): boolean {
     (block.triggerProposal !== undefined ||
       block.deferredTriggerProposal !== undefined ||
       block.connectorProposal !== undefined ||
-      focusedSandboxCard(block) !== null)
+      focusedSandboxCard(block) !== null ||
+      dashboardPreviewRequestId(block) !== null)
   );
 }
 
 /**
  * `nestedKeptCalls`: what a card shows the person of its children, at any
  * depth: a call to the person (as `projectToolSegment` decides it) and a
- * call stamped with an artifact, a skill change, a proposal, a created sandbox,
- * or a post or quiet line of a conversation outside Traycer.
+ * call stamped with an artifact, a skill change, a proposal, a created sandbox
+ * or a post or quiet line of a conversation outside Traycer, or one that
+ * answered a dashboard request with a preview.
  */
 function liftedIds(children: readonly FocusedSegment[]): readonly string[] {
   return children.flatMap((child) => {

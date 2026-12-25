@@ -28,6 +28,8 @@ import {
   externalMessageEventSchema,
   externalMessageNoteSchema,
   externalMessagePlaceSchema,
+  outsideIdSchema,
+  outsideTextSchema,
 } from "@traycer/protocol/persistence/epic/outside-conversation";
 import {
   agentSenderSchema,
@@ -361,12 +363,12 @@ export const externalUserMessageSchema = lazySchema(() =>
        * What the service says about a writer the team does not know, "in Acme's
        * Slack, not a guest". Shown beside the name. Absent: nothing to say.
        */
-      detail: z.string().min(1).optional(),
+      detail: outsideTextSchema.optional().catch(undefined),
       /**
        * The writer's own id in the service, to mention them in a post. Never
        * drawn and never logged. Absent: not known, or no person wrote.
        */
-      accountId: z.string().min(1).optional(),
+      accountId: outsideIdSchema.optional().catch(undefined),
     }),
     replyable: z.boolean(),
     late: z.boolean(),
@@ -390,8 +392,8 @@ export const externalUserMessageSchema = lazySchema(() =>
         standing: externalPersonStandingSchema.optional(),
       })
       .optional(),
-    /** The server's id of the delivery that brought it. */
-    deliveryId: z.string().min(1).optional(),
+    /** The server's id of the delivery that brought it, as the bot's usage names its last one. */
+    deliveryId: outsideIdSchema.optional().catch(undefined),
     /** Absent: a conversation that is not kept by place. */
     place: externalMessagePlaceSchema.optional().catch(undefined),
     /** Absent: a message somebody wrote. */
@@ -399,7 +401,7 @@ export const externalUserMessageSchema = lazySchema(() =>
     /** Absent: no trigger brought it. */
     event: externalMessageEventSchema.optional().catch(undefined),
     /** The work on this message is over. Absent: it is not, or was never told. */
-    ended: z.literal(true).optional(),
+    ended: z.literal(true).optional().catch(undefined),
   }),
 );
 export type ExternalUserMessage = z.infer<typeof externalUserMessageSchema>;

@@ -2471,10 +2471,10 @@ function projectHeldRecordsFrame(
 }
 
 /**
- * Tool call stamps and the first minor that carries each. A peer below it
- * receives rows and `tool_call.completed` events without the stamp.
+ * Block stamps and the first minor that carries each. A peer below it receives
+ * rows and block events without the stamp.
  */
-const TOOL_CALL_STAMP_MINORS = [
+const BLOCK_STAMP_MINORS = [
   ["connectorProposal", CHAT_SUBSCRIBE_CONNECTOR_PROPOSAL_MINOR],
   ["nextSteps", CHAT_SUBSCRIBE_REPLY_NEXT_STEPS_MINOR],
   ["connectorPost", CHAT_SUBSCRIBE_OUTSIDE_CONVERSATIONS_MINOR],
@@ -2496,7 +2496,7 @@ function projectToolCallStampsFrame(
   frame: ProjectedChatSubscribeServerFrame,
   negotiated: SchemaVersion | null,
 ): ProjectedChatSubscribeServerFrame {
-  const stampsTheLineLacks: string[] = TOOL_CALL_STAMP_MINORS.filter(
+  const stampsTheLineLacks: string[] = BLOCK_STAMP_MINORS.filter(
     ([, minor]) => !(negotiated?.major === 1 && negotiated.minor >= minor),
   ).map(([stamp]) => stamp);
   if (stampsTheLineLacks.length === 0) return frame;

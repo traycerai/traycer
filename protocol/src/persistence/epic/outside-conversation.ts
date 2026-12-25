@@ -9,6 +9,21 @@ import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
  * note or line costs the row nothing but that line.
  */
 
+// One value past its limit costs the key that carries it, never the row.
+export const outsideIdSchema = lazySchema(() => z.string().min(1).max(255));
+export const outsideTextSchema = lazySchema(() => z.string().min(1).max(1_000));
+/** A name that may be empty: the service, or Traycer, has none for it. */
+const outsideName = lazySchema(() => z.string().max(1_000));
+/** A thread's first message, cut to one line. */
+const threadTitle = lazySchema(() => outsideName.nullable().catch(null));
+const httpsUrl = lazySchema(() =>
+  z
+    .url({ protocol: /^https$/ })
+    .max(2_048)
+    .nullable()
+    .catch(null),
+);
+
 /**
  * A channel, group, chat, direct message, team, issue or project in a service.
  * `name` is what a person sees, sign included ("#eng"); a direct message's is
@@ -16,8 +31,8 @@ import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
  */
 export const outsidePlaceSchema = lazySchema(() =>
   z.object({
-    id: z.string().min(1),
-    name: z.string(),
+    id: outsideIdSchema,
+    name: outsideName,
     kind: z.enum([
       "public",
       "private",
@@ -42,11 +57,13 @@ export const externalMessagePlaceSchema = lazySchema(() =>
   outsidePlaceSchema.extend({
     /** The place is shared with another company. */
     shared: z.boolean(),
-    thread: z.string().min(1).nullable(),
-    /** The thread's first message, cut to one line. */
-    threadTitle: z.string().nullable(),
-    /** The service's own id of the message. */
-    message: z.string().min(1),
+    thread: outsideIdSchema.nullable(),
+    threadTitle,
+    /**
+     * The service's own id of the message. Null: a note about the place or the
+     * thread.
+     */
+    message: outsideIdSchema.nullable(),
     /** It mentions the bot, or is a direct message. */
     asked: z.boolean(),
     /**
@@ -75,7 +92,7 @@ export const externalMessageNoteSchema = lazySchema(() =>
       emoji: z.string().min(1),
       removed: z.boolean(),
     }),
-    z.object({ kind: z.literal("press"), label: z.string() }),
+    z.object({ kind: z.literal("press"), label: outsideName }),
     /** The bot was added to the place, or removed from it. */
     z.object({ kind: z.literal("added") }),
     z.object({ kind: z.literal("removed") }),
@@ -95,8 +112,6 @@ export const externalMessageNoteSchema = lazySchema(() =>
       from: z.number(),
       to: z.number(),
     }),
-    /** Someone new wrote. The text is not shown before the team says yes. */
-    z.object({ kind: z.literal("held") }),
     /** `content` is the whole line, in Traycer's words. */
     z.object({ kind: z.literal("told") }),
   ]),
@@ -111,14 +126,14 @@ export type ExternalMessageNote = z.infer<typeof externalMessageNoteSchema>;
  */
 export const externalMessageEventSchema = lazySchema(() =>
   z.object({
-    title: z.string(),
-    url: z.string().nullable(),
+    title: outsideTextSchema,
+    url: httpsUrl,
     /** What people call it, "CHECKOUT-42". */
-    reference: z.string().nullable(),
-    facts: z.array(z.string()),
-    triggers: z.array(
-      z.object({ bindingId: z.string().min(1), line: z.string() }),
-    ),
+    reference: outsideTextSchema.nullable(),
+    facts: z.array(outsideTextSchema).max(16),
+    triggers: z
+      .array(z.object({ bindingId: outsideIdSchema, line: outsideTextSchema }))
+      .max(64),
     batch: z
       .object({
         count: z.number().int().positive(),
@@ -135,7 +150,7 @@ export type ExternalMessageEvent = z.infer<typeof externalMessageEventSchema>;
  * Never stamped on a turn that holds anything from Traycer.
  */
 export const answersEventSchema = lazySchema(() =>
-  z.object({ messageId: z.string().min(1) }),
+  z.object({ messageId: outsideIdSchema }),
 );
 export type AnswersEvent = z.infer<typeof answersEventSchema>;
 
@@ -156,10 +171,10 @@ export type ConnectorPostCause = z.infer<typeof connectorPostCauseSchema>;
  */
 export const connectorPostStampSchema = lazySchema(() =>
   z.object({
-    sendId: z.string().min(1),
-    provider: z.string().min(1),
+    sendId: outsideIdSchema,
+    provider: outsideIdSchema,
     place: outsidePlaceSchema,
-    thread: z.string().min(1).nullable(),
+    thread: outsideIdSchema.nullable(),
     /** `checking`: the service has not confirmed it yet. */
     status: z.enum(["posted", "checking", "failed"]),
     /** Set exactly when `status` is `failed`. */
@@ -177,7 +192,7 @@ export type ConnectorPostStamp = z.infer<typeof connectorPostStampSchema>;
 
 /** Who hears a place or gets a trigger's events: a worker or a thread. `null` elsewhere means the bot. */
 export const connectorReceiverSchema = lazySchema(() =>
-  z.object({ chatId: z.string().min(1), name: z.string() }),
+  z.object({ chatId: outsideIdSchema, name: outsideName }),
 );
 export type ConnectorReceiver = z.infer<typeof connectorReceiverSchema>;
 
@@ -187,33 +202,33 @@ export const connectorLineSchema = lazySchema(() =>
     /** A trigger the bot set. `line` is the server's words for it. */
     z.object({
       kind: z.literal("watching"),
-      provider: z.string().min(1),
-      bindingId: z.string().min(1),
-      line: z.string(),
+      provider: outsideIdSchema,
+      bindingId: outsideIdSchema,
+      line: outsideTextSchema,
     }),
     /** All triggers of a service got another receiver. */
     z.object({
       kind: z.literal("receiver"),
-      provider: z.string().min(1),
+      provider: outsideIdSchema,
       receiver: connectorReceiverSchema.nullable(),
     }),
     /** What became of a change the bot asked a person about. */
     z.object({
       kind: z.literal("changed"),
-      provider: z.string().min(1),
+      provider: outsideIdSchema,
       outcome: z.enum(["done", "declined", "failed", "unknown"]),
-      line: z.string(),
-      url: z.string().nullable(),
+      line: outsideTextSchema,
+      url: httpsUrl,
       /** The action the person allowed for good with this answer. */
-      always: z.string().min(1).nullable(),
+      always: outsideIdSchema.nullable(),
     }),
     /** What the bot hears in a place now, "#sentry-alerts → Sentry triage". */
     z.object({
       kind: z.literal("place"),
-      provider: z.string().min(1),
+      provider: outsideIdSchema,
       place: outsidePlaceSchema,
-      thread: z.string().min(1).nullable(),
-      threadTitle: z.string().nullable(),
+      thread: outsideIdSchema.nullable(),
+      threadTitle,
       level: listeningLevelSchema.nullable(),
       receiver: connectorReceiverSchema.nullable(),
     }),
@@ -227,12 +242,12 @@ export type ConnectorLine = z.infer<typeof connectorLineSchema>;
  */
 export const chatRequestChangeSchema = lazySchema(() =>
   z.object({
-    provider: z.string().min(1),
-    question: z.string(),
-    subject: z.string(),
-    url: z.string().nullable(),
+    provider: outsideIdSchema,
+    question: outsideTextSchema,
+    subject: outsideTextSchema,
+    url: httpsUrl,
     always: z
-      .object({ action: z.string().min(1), label: z.string().min(1) })
+      .object({ action: outsideIdSchema, label: outsideTextSchema })
       .nullable(),
   }),
 );
@@ -250,10 +265,10 @@ export type OutsidePostCount = z.infer<typeof outsidePostCountSchema>;
  */
 export const chatRequestListeningSchema = lazySchema(() =>
   z.object({
-    provider: z.string().min(1),
+    provider: outsideIdSchema,
     place: outsidePlaceSchema,
-    thread: z.string().min(1).nullable(),
-    threadTitle: z.string().nullable(),
+    thread: outsideIdSchema.nullable(),
+    threadTitle,
     level: listeningLevelSchema,
     posts: outsidePostCountSchema.nullable(),
     receiver: connectorReceiverSchema.nullable(),

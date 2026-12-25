@@ -34,6 +34,7 @@ function screenKindOfTab(focused: TabRef | null): TopLevelScreenKind | "task" {
 /** The screen a task's tile shows; `blank` is a task with no tile open. */
 const SCREEN_KIND_OF_TILE: Readonly<Record<TileKindId, VisibleScreenKind>> = {
   chat: "chat",
+  "chat-opening": "chat",
   "published-chat": "chat",
   canvas: "canvas",
   html: "page",

@@ -2488,11 +2488,13 @@ export const chatSyncSchemaSurfaceBaseline = {
                                       },
                                       "detail": {
                                         "type": "string",
-                                        "minLength": 1
+                                        "minLength": 1,
+                                        "maxLength": 1000
                                       },
                                       "accountId": {
                                         "type": "string",
-                                        "minLength": 1
+                                        "minLength": 1,
+                                        "maxLength": 255
                                       }
                                     },
                                     "required": [
@@ -2543,17 +2545,20 @@ export const chatSyncSchemaSurfaceBaseline = {
                                   },
                                   "deliveryId": {
                                     "type": "string",
-                                    "minLength": 1
+                                    "minLength": 1,
+                                    "maxLength": 255
                                   },
                                   "place": {
                                     "type": "object",
                                     "properties": {
                                       "id": {
                                         "type": "string",
-                                        "minLength": 1
+                                        "minLength": 1,
+                                        "maxLength": 255
                                       },
                                       "name": {
-                                        "type": "string"
+                                        "type": "string",
+                                        "maxLength": 1000
                                       },
                                       "kind": {
                                         "type": "string",
@@ -2574,7 +2579,8 @@ export const chatSyncSchemaSurfaceBaseline = {
                                         "anyOf": [
                                           {
                                             "type": "string",
-                                            "minLength": 1
+                                            "minLength": 1,
+                                            "maxLength": 255
                                           },
                                           {
                                             "type": "null"
@@ -2582,9 +2588,11 @@ export const chatSyncSchemaSurfaceBaseline = {
                                         ]
                                       },
                                       "threadTitle": {
+                                        "default": null,
                                         "anyOf": [
                                           {
-                                            "type": "string"
+                                            "type": "string",
+                                            "maxLength": 1000
                                           },
                                           {
                                             "type": "null"
@@ -2592,8 +2600,16 @@ export const chatSyncSchemaSurfaceBaseline = {
                                         ]
                                       },
                                       "message": {
-                                        "type": "string",
-                                        "minLength": 1
+                                        "anyOf": [
+                                          {
+                                            "type": "string",
+                                            "minLength": 1,
+                                            "maxLength": 255
+                                          },
+                                          {
+                                            "type": "null"
+                                          }
+                                        ]
                                       },
                                       "asked": {
                                         "type": "boolean"
@@ -2693,7 +2709,8 @@ export const chatSyncSchemaSurfaceBaseline = {
                                             "const": "press"
                                           },
                                           "label": {
-                                            "type": "string"
+                                            "type": "string",
+                                            "maxLength": 1000
                                           }
                                         },
                                         "required": [
@@ -2825,19 +2842,6 @@ export const chatSyncSchemaSurfaceBaseline = {
                                         "properties": {
                                           "kind": {
                                             "type": "string",
-                                            "const": "held"
-                                          }
-                                        },
-                                        "required": [
-                                          "kind"
-                                        ],
-                                        "additionalProperties": false
-                                      },
-                                      {
-                                        "type": "object",
-                                        "properties": {
-                                          "kind": {
-                                            "type": "string",
                                             "const": "told"
                                           }
                                         },
@@ -2852,12 +2856,17 @@ export const chatSyncSchemaSurfaceBaseline = {
                                     "type": "object",
                                     "properties": {
                                       "title": {
-                                        "type": "string"
+                                        "type": "string",
+                                        "minLength": 1,
+                                        "maxLength": 1000
                                       },
                                       "url": {
+                                        "default": null,
                                         "anyOf": [
                                           {
-                                            "type": "string"
+                                            "type": "string",
+                                            "maxLength": 2048,
+                                            "format": "uri"
                                           },
                                           {
                                             "type": "null"
@@ -2867,7 +2876,9 @@ export const chatSyncSchemaSurfaceBaseline = {
                                       "reference": {
                                         "anyOf": [
                                           {
-                                            "type": "string"
+                                            "type": "string",
+                                            "minLength": 1,
+                                            "maxLength": 1000
                                           },
                                           {
                                             "type": "null"
@@ -2875,22 +2886,29 @@ export const chatSyncSchemaSurfaceBaseline = {
                                         ]
                                       },
                                       "facts": {
+                                        "maxItems": 16,
                                         "type": "array",
                                         "items": {
-                                          "type": "string"
+                                          "type": "string",
+                                          "minLength": 1,
+                                          "maxLength": 1000
                                         }
                                       },
                                       "triggers": {
+                                        "maxItems": 64,
                                         "type": "array",
                                         "items": {
                                           "type": "object",
                                           "properties": {
                                             "bindingId": {
                                               "type": "string",
-                                              "minLength": 1
+                                              "minLength": 1,
+                                              "maxLength": 255
                                             },
                                             "line": {
-                                              "type": "string"
+                                              "type": "string",
+                                              "minLength": 1,
+                                              "maxLength": 1000
                                             }
                                           },
                                           "required": [
@@ -3538,6 +3556,20 @@ export const chatSyncSchemaSurfaceBaseline = {
                                               "required": [
                                                 "sendId",
                                                 "status"
+                                              ],
+                                              "additionalProperties": false
+                                            },
+                                            "answersEvent": {
+                                              "type": "object",
+                                              "properties": {
+                                                "messageId": {
+                                                  "type": "string",
+                                                  "minLength": 1,
+                                                  "maxLength": 255
+                                                }
+                                              },
+                                              "required": [
+                                                "messageId"
                                               ],
                                               "additionalProperties": false
                                             }
@@ -5371,7 +5403,8 @@ export const chatSyncSchemaSurfaceBaseline = {
                                                             },
                                                             "byName": {
                                                               "type": "string",
-                                                              "minLength": 1
+                                                              "minLength": 1,
+                                                              "maxLength": 1000
                                                             }
                                                           },
                                                           "required": [
@@ -5393,18 +5426,26 @@ export const chatSyncSchemaSurfaceBaseline = {
                                                       "properties": {
                                                         "provider": {
                                                           "type": "string",
-                                                          "minLength": 1
+                                                          "minLength": 1,
+                                                          "maxLength": 255
                                                         },
                                                         "question": {
-                                                          "type": "string"
+                                                          "type": "string",
+                                                          "minLength": 1,
+                                                          "maxLength": 1000
                                                         },
                                                         "subject": {
-                                                          "type": "string"
+                                                          "type": "string",
+                                                          "minLength": 1,
+                                                          "maxLength": 1000
                                                         },
                                                         "url": {
+                                                          "default": null,
                                                           "anyOf": [
                                                             {
-                                                              "type": "string"
+                                                              "type": "string",
+                                                              "maxLength": 2048,
+                                                              "format": "uri"
                                                             },
                                                             {
                                                               "type": "null"
@@ -5418,11 +5459,13 @@ export const chatSyncSchemaSurfaceBaseline = {
                                                               "properties": {
                                                                 "action": {
                                                                   "type": "string",
-                                                                  "minLength": 1
+                                                                  "minLength": 1,
+                                                                  "maxLength": 255
                                                                 },
                                                                 "label": {
                                                                   "type": "string",
-                                                                  "minLength": 1
+                                                                  "minLength": 1,
+                                                                  "maxLength": 1000
                                                                 }
                                                               },
                                                               "required": [
@@ -5451,17 +5494,20 @@ export const chatSyncSchemaSurfaceBaseline = {
                                                       "properties": {
                                                         "provider": {
                                                           "type": "string",
-                                                          "minLength": 1
+                                                          "minLength": 1,
+                                                          "maxLength": 255
                                                         },
                                                         "place": {
                                                           "type": "object",
                                                           "properties": {
                                                             "id": {
                                                               "type": "string",
-                                                              "minLength": 1
+                                                              "minLength": 1,
+                                                              "maxLength": 255
                                                             },
                                                             "name": {
-                                                              "type": "string"
+                                                              "type": "string",
+                                                              "maxLength": 1000
                                                             },
                                                             "kind": {
                                                               "type": "string",
@@ -5487,7 +5533,8 @@ export const chatSyncSchemaSurfaceBaseline = {
                                                           "anyOf": [
                                                             {
                                                               "type": "string",
-                                                              "minLength": 1
+                                                              "minLength": 1,
+                                                              "maxLength": 255
                                                             },
                                                             {
                                                               "type": "null"
@@ -5495,9 +5542,11 @@ export const chatSyncSchemaSurfaceBaseline = {
                                                           ]
                                                         },
                                                         "threadTitle": {
+                                                          "default": null,
                                                           "anyOf": [
                                                             {
-                                                              "type": "string"
+                                                              "type": "string",
+                                                              "maxLength": 1000
                                                             },
                                                             {
                                                               "type": "null"
@@ -5544,10 +5593,12 @@ export const chatSyncSchemaSurfaceBaseline = {
                                                               "properties": {
                                                                 "chatId": {
                                                                   "type": "string",
-                                                                  "minLength": 1
+                                                                  "minLength": 1,
+                                                                  "maxLength": 255
                                                                 },
                                                                 "name": {
-                                                                  "type": "string"
+                                                                  "type": "string",
+                                                                  "maxLength": 1000
                                                                 }
                                                               },
                                                               "required": [
@@ -5578,7 +5629,8 @@ export const chatSyncSchemaSurfaceBaseline = {
                                                       "properties": {
                                                         "messageId": {
                                                           "type": "string",
-                                                          "minLength": 1
+                                                          "minLength": 1,
+                                                          "maxLength": 255
                                                         }
                                                       },
                                                       "required": [
@@ -5851,10 +5903,12 @@ export const chatSyncSchemaSurfaceBaseline = {
                                                       "properties": {
                                                         "chatId": {
                                                           "type": "string",
-                                                          "minLength": 1
+                                                          "minLength": 1,
+                                                          "maxLength": 255
                                                         },
                                                         "name": {
-                                                          "type": "string"
+                                                          "type": "string",
+                                                          "maxLength": 1000
                                                         }
                                                       },
                                                       "required": [
@@ -5869,7 +5923,8 @@ export const chatSyncSchemaSurfaceBaseline = {
                                                   "type": "string",
                                                   "enum": [
                                                     "paused",
-                                                    "turned_down"
+                                                    "turned_down",
+                                                    "allow"
                                                   ]
                                                 }
                                               },
@@ -5967,21 +6022,25 @@ export const chatSyncSchemaSurfaceBaseline = {
                                               "properties": {
                                                 "sendId": {
                                                   "type": "string",
-                                                  "minLength": 1
+                                                  "minLength": 1,
+                                                  "maxLength": 255
                                                 },
                                                 "provider": {
                                                   "type": "string",
-                                                  "minLength": 1
+                                                  "minLength": 1,
+                                                  "maxLength": 255
                                                 },
                                                 "place": {
                                                   "type": "object",
                                                   "properties": {
                                                     "id": {
                                                       "type": "string",
-                                                      "minLength": 1
+                                                      "minLength": 1,
+                                                      "maxLength": 255
                                                     },
                                                     "name": {
-                                                      "type": "string"
+                                                      "type": "string",
+                                                      "maxLength": 1000
                                                     },
                                                     "kind": {
                                                       "type": "string",
@@ -6007,7 +6066,8 @@ export const chatSyncSchemaSurfaceBaseline = {
                                                   "anyOf": [
                                                     {
                                                       "type": "string",
-                                                      "minLength": 1
+                                                      "minLength": 1,
+                                                      "maxLength": 255
                                                     },
                                                     {
                                                       "type": "null"
@@ -6104,14 +6164,18 @@ export const chatSyncSchemaSurfaceBaseline = {
                                                     },
                                                     "provider": {
                                                       "type": "string",
-                                                      "minLength": 1
+                                                      "minLength": 1,
+                                                      "maxLength": 255
                                                     },
                                                     "bindingId": {
                                                       "type": "string",
-                                                      "minLength": 1
+                                                      "minLength": 1,
+                                                      "maxLength": 255
                                                     },
                                                     "line": {
-                                                      "type": "string"
+                                                      "type": "string",
+                                                      "minLength": 1,
+                                                      "maxLength": 1000
                                                     }
                                                   },
                                                   "required": [
@@ -6131,7 +6195,8 @@ export const chatSyncSchemaSurfaceBaseline = {
                                                     },
                                                     "provider": {
                                                       "type": "string",
-                                                      "minLength": 1
+                                                      "minLength": 1,
+                                                      "maxLength": 255
                                                     },
                                                     "receiver": {
                                                       "anyOf": [
@@ -6140,10 +6205,12 @@ export const chatSyncSchemaSurfaceBaseline = {
                                                           "properties": {
                                                             "chatId": {
                                                               "type": "string",
-                                                              "minLength": 1
+                                                              "minLength": 1,
+                                                              "maxLength": 255
                                                             },
                                                             "name": {
-                                                              "type": "string"
+                                                              "type": "string",
+                                                              "maxLength": 1000
                                                             }
                                                           },
                                                           "required": [
@@ -6174,7 +6241,8 @@ export const chatSyncSchemaSurfaceBaseline = {
                                                     },
                                                     "provider": {
                                                       "type": "string",
-                                                      "minLength": 1
+                                                      "minLength": 1,
+                                                      "maxLength": 255
                                                     },
                                                     "outcome": {
                                                       "type": "string",
@@ -6186,12 +6254,17 @@ export const chatSyncSchemaSurfaceBaseline = {
                                                       ]
                                                     },
                                                     "line": {
-                                                      "type": "string"
+                                                      "type": "string",
+                                                      "minLength": 1,
+                                                      "maxLength": 1000
                                                     },
                                                     "url": {
+                                                      "default": null,
                                                       "anyOf": [
                                                         {
-                                                          "type": "string"
+                                                          "type": "string",
+                                                          "maxLength": 2048,
+                                                          "format": "uri"
                                                         },
                                                         {
                                                           "type": "null"
@@ -6202,7 +6275,8 @@ export const chatSyncSchemaSurfaceBaseline = {
                                                       "anyOf": [
                                                         {
                                                           "type": "string",
-                                                          "minLength": 1
+                                                          "minLength": 1,
+                                                          "maxLength": 255
                                                         },
                                                         {
                                                           "type": "null"
@@ -6229,17 +6303,20 @@ export const chatSyncSchemaSurfaceBaseline = {
                                                     },
                                                     "provider": {
                                                       "type": "string",
-                                                      "minLength": 1
+                                                      "minLength": 1,
+                                                      "maxLength": 255
                                                     },
                                                     "place": {
                                                       "type": "object",
                                                       "properties": {
                                                         "id": {
                                                           "type": "string",
-                                                          "minLength": 1
+                                                          "minLength": 1,
+                                                          "maxLength": 255
                                                         },
                                                         "name": {
-                                                          "type": "string"
+                                                          "type": "string",
+                                                          "maxLength": 1000
                                                         },
                                                         "kind": {
                                                           "type": "string",
@@ -6265,7 +6342,8 @@ export const chatSyncSchemaSurfaceBaseline = {
                                                       "anyOf": [
                                                         {
                                                           "type": "string",
-                                                          "minLength": 1
+                                                          "minLength": 1,
+                                                          "maxLength": 255
                                                         },
                                                         {
                                                           "type": "null"
@@ -6273,9 +6351,11 @@ export const chatSyncSchemaSurfaceBaseline = {
                                                       ]
                                                     },
                                                     "threadTitle": {
+                                                      "default": null,
                                                       "anyOf": [
                                                         {
-                                                          "type": "string"
+                                                          "type": "string",
+                                                          "maxLength": 1000
                                                         },
                                                         {
                                                           "type": "null"
@@ -6304,10 +6384,12 @@ export const chatSyncSchemaSurfaceBaseline = {
                                                           "properties": {
                                                             "chatId": {
                                                               "type": "string",
-                                                              "minLength": 1
+                                                              "minLength": 1,
+                                                              "maxLength": 255
                                                             },
                                                             "name": {
-                                                              "type": "string"
+                                                              "type": "string",
+                                                              "maxLength": 1000
                                                             }
                                                           },
                                                           "required": [
@@ -6340,7 +6422,8 @@ export const chatSyncSchemaSurfaceBaseline = {
                                               "properties": {
                                                 "messageId": {
                                                   "type": "string",
-                                                  "minLength": 1
+                                                  "minLength": 1,
+                                                  "maxLength": 255
                                                 }
                                               },
                                               "required": [
@@ -6739,7 +6822,8 @@ export const chatSyncSchemaSurfaceBaseline = {
                                                             },
                                                             "byName": {
                                                               "type": "string",
-                                                              "minLength": 1
+                                                              "minLength": 1,
+                                                              "maxLength": 1000
                                                             }
                                                           },
                                                           "required": [
@@ -6761,18 +6845,26 @@ export const chatSyncSchemaSurfaceBaseline = {
                                                       "properties": {
                                                         "provider": {
                                                           "type": "string",
-                                                          "minLength": 1
+                                                          "minLength": 1,
+                                                          "maxLength": 255
                                                         },
                                                         "question": {
-                                                          "type": "string"
+                                                          "type": "string",
+                                                          "minLength": 1,
+                                                          "maxLength": 1000
                                                         },
                                                         "subject": {
-                                                          "type": "string"
+                                                          "type": "string",
+                                                          "minLength": 1,
+                                                          "maxLength": 1000
                                                         },
                                                         "url": {
+                                                          "default": null,
                                                           "anyOf": [
                                                             {
-                                                              "type": "string"
+                                                              "type": "string",
+                                                              "maxLength": 2048,
+                                                              "format": "uri"
                                                             },
                                                             {
                                                               "type": "null"
@@ -6786,11 +6878,13 @@ export const chatSyncSchemaSurfaceBaseline = {
                                                               "properties": {
                                                                 "action": {
                                                                   "type": "string",
-                                                                  "minLength": 1
+                                                                  "minLength": 1,
+                                                                  "maxLength": 255
                                                                 },
                                                                 "label": {
                                                                   "type": "string",
-                                                                  "minLength": 1
+                                                                  "minLength": 1,
+                                                                  "maxLength": 1000
                                                                 }
                                                               },
                                                               "required": [
@@ -6819,17 +6913,20 @@ export const chatSyncSchemaSurfaceBaseline = {
                                                       "properties": {
                                                         "provider": {
                                                           "type": "string",
-                                                          "minLength": 1
+                                                          "minLength": 1,
+                                                          "maxLength": 255
                                                         },
                                                         "place": {
                                                           "type": "object",
                                                           "properties": {
                                                             "id": {
                                                               "type": "string",
-                                                              "minLength": 1
+                                                              "minLength": 1,
+                                                              "maxLength": 255
                                                             },
                                                             "name": {
-                                                              "type": "string"
+                                                              "type": "string",
+                                                              "maxLength": 1000
                                                             },
                                                             "kind": {
                                                               "type": "string",
@@ -6855,7 +6952,8 @@ export const chatSyncSchemaSurfaceBaseline = {
                                                           "anyOf": [
                                                             {
                                                               "type": "string",
-                                                              "minLength": 1
+                                                              "minLength": 1,
+                                                              "maxLength": 255
                                                             },
                                                             {
                                                               "type": "null"
@@ -6863,9 +6961,11 @@ export const chatSyncSchemaSurfaceBaseline = {
                                                           ]
                                                         },
                                                         "threadTitle": {
+                                                          "default": null,
                                                           "anyOf": [
                                                             {
-                                                              "type": "string"
+                                                              "type": "string",
+                                                              "maxLength": 1000
                                                             },
                                                             {
                                                               "type": "null"
@@ -6912,10 +7012,12 @@ export const chatSyncSchemaSurfaceBaseline = {
                                                               "properties": {
                                                                 "chatId": {
                                                                   "type": "string",
-                                                                  "minLength": 1
+                                                                  "minLength": 1,
+                                                                  "maxLength": 255
                                                                 },
                                                                 "name": {
-                                                                  "type": "string"
+                                                                  "type": "string",
+                                                                  "maxLength": 1000
                                                                 }
                                                               },
                                                               "required": [
@@ -6946,7 +7048,8 @@ export const chatSyncSchemaSurfaceBaseline = {
                                                       "properties": {
                                                         "messageId": {
                                                           "type": "string",
-                                                          "minLength": 1
+                                                          "minLength": 1,
+                                                          "maxLength": 255
                                                         }
                                                       },
                                                       "required": [
@@ -7719,7 +7822,8 @@ export const chatSyncSchemaSurfaceBaseline = {
                                                             },
                                                             "byName": {
                                                               "type": "string",
-                                                              "minLength": 1
+                                                              "minLength": 1,
+                                                              "maxLength": 1000
                                                             }
                                                           },
                                                           "required": [
@@ -7741,18 +7845,26 @@ export const chatSyncSchemaSurfaceBaseline = {
                                                       "properties": {
                                                         "provider": {
                                                           "type": "string",
-                                                          "minLength": 1
+                                                          "minLength": 1,
+                                                          "maxLength": 255
                                                         },
                                                         "question": {
-                                                          "type": "string"
+                                                          "type": "string",
+                                                          "minLength": 1,
+                                                          "maxLength": 1000
                                                         },
                                                         "subject": {
-                                                          "type": "string"
+                                                          "type": "string",
+                                                          "minLength": 1,
+                                                          "maxLength": 1000
                                                         },
                                                         "url": {
+                                                          "default": null,
                                                           "anyOf": [
                                                             {
-                                                              "type": "string"
+                                                              "type": "string",
+                                                              "maxLength": 2048,
+                                                              "format": "uri"
                                                             },
                                                             {
                                                               "type": "null"
@@ -7766,11 +7878,13 @@ export const chatSyncSchemaSurfaceBaseline = {
                                                               "properties": {
                                                                 "action": {
                                                                   "type": "string",
-                                                                  "minLength": 1
+                                                                  "minLength": 1,
+                                                                  "maxLength": 255
                                                                 },
                                                                 "label": {
                                                                   "type": "string",
-                                                                  "minLength": 1
+                                                                  "minLength": 1,
+                                                                  "maxLength": 1000
                                                                 }
                                                               },
                                                               "required": [
@@ -7799,17 +7913,20 @@ export const chatSyncSchemaSurfaceBaseline = {
                                                       "properties": {
                                                         "provider": {
                                                           "type": "string",
-                                                          "minLength": 1
+                                                          "minLength": 1,
+                                                          "maxLength": 255
                                                         },
                                                         "place": {
                                                           "type": "object",
                                                           "properties": {
                                                             "id": {
                                                               "type": "string",
-                                                              "minLength": 1
+                                                              "minLength": 1,
+                                                              "maxLength": 255
                                                             },
                                                             "name": {
-                                                              "type": "string"
+                                                              "type": "string",
+                                                              "maxLength": 1000
                                                             },
                                                             "kind": {
                                                               "type": "string",
@@ -7835,7 +7952,8 @@ export const chatSyncSchemaSurfaceBaseline = {
                                                           "anyOf": [
                                                             {
                                                               "type": "string",
-                                                              "minLength": 1
+                                                              "minLength": 1,
+                                                              "maxLength": 255
                                                             },
                                                             {
                                                               "type": "null"
@@ -7843,9 +7961,11 @@ export const chatSyncSchemaSurfaceBaseline = {
                                                           ]
                                                         },
                                                         "threadTitle": {
+                                                          "default": null,
                                                           "anyOf": [
                                                             {
-                                                              "type": "string"
+                                                              "type": "string",
+                                                              "maxLength": 1000
                                                             },
                                                             {
                                                               "type": "null"
@@ -7892,10 +8012,12 @@ export const chatSyncSchemaSurfaceBaseline = {
                                                               "properties": {
                                                                 "chatId": {
                                                                   "type": "string",
-                                                                  "minLength": 1
+                                                                  "minLength": 1,
+                                                                  "maxLength": 255
                                                                 },
                                                                 "name": {
-                                                                  "type": "string"
+                                                                  "type": "string",
+                                                                  "maxLength": 1000
                                                                 }
                                                               },
                                                               "required": [
@@ -7926,7 +8048,8 @@ export const chatSyncSchemaSurfaceBaseline = {
                                                       "properties": {
                                                         "messageId": {
                                                           "type": "string",
-                                                          "minLength": 1
+                                                          "minLength": 1,
+                                                          "maxLength": 255
                                                         }
                                                       },
                                                       "required": [
@@ -9531,6 +9654,20 @@ export const chatSyncSchemaSurfaceBaseline = {
                                                 "type": "string"
                                               },
                                               "additionalProperties": {}
+                                            },
+                                            "answersEvent": {
+                                              "type": "object",
+                                              "properties": {
+                                                "messageId": {
+                                                  "type": "string",
+                                                  "minLength": 1,
+                                                  "maxLength": 255
+                                                }
+                                              },
+                                              "required": [
+                                                "messageId"
+                                              ],
+                                              "additionalProperties": false
                                             }
                                           },
                                           "required": [

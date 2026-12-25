@@ -173,6 +173,16 @@ export function registerSupportIpc(bridge: RunnerIpcBridge): void {
   );
 
   bridge.handleInvoke(
+    RunnerHostInvoke.notificationClickListening,
+    (event, listening: unknown) => {
+      const windowId = bridge.resolveSenderWindowId(event);
+      if (windowId !== null) {
+        bridge.setNotificationClickListening(windowId, listening === true);
+      }
+    },
+  );
+
+  bridge.handleInvoke(
     RunnerHostInvoke.notificationShow,
     async (
       event,
