@@ -793,6 +793,15 @@ export function addToBotTitle(catalogueId: string | null): string | null {
   return ADD_TO_BOT_TITLES.get(catalogueId) ?? null;
 }
 
+const NEW_BOT_MESSAGES: ReadonlyMap<string | null, string> = new Map([
+  ["sentry", "Look into every new Sentry issue"],
+]);
+
+/** The first message written for the person when making a bot for a connector. */
+export function newBotMessage(catalogueId: string | null): string {
+  return NEW_BOT_MESSAGES.get(catalogueId) ?? "";
+}
+
 /** Every bot that stops with a service. Null where the read can't tell. */
 export function botsStopping(
   service: EnvironmentConnectorSummary | undefined,

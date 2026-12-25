@@ -15,26 +15,18 @@ import { QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { Toaster } from "sonner";
-import { beforeEach, describe, expect, it, vi } from "vitest";
-import { HostClient } from "@traycer-clients/shared/host-client/host-client";
-import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
-import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
-import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
-import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
+import { describe, expect, it, vi } from "vitest";
 import {
   createServer,
   DISABLED_SLACK,
 } from "@/components/task-bots/bot-channels/__tests__/bot-channels-test-fixtures";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { BotConnectorSettingsClientContext } from "@/hooks/bot-connectors/bot-connector-settings-client";
-import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
-import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
-import { installEpicSessionControllerEnvironment } from "@/lib/registries/epic-session-controller";
-import { defaultTestEpicSessionEnvironment } from "@/lib/registries/test-support/epic-session-controller-test-support";
 import { BotOverSettings } from "../bot-over-settings";
 import { ConnectorBotList } from "../connector-bots";
 import { ConnectorRow } from "../connector-list-row";
 import { listedBotRow } from "./listed-bot-row";
+import { computer, loadTask, setupTaskComputer } from "./task-computer";
 
 setupDialogChannelsHooks();
 setupHeldTask();
@@ -49,64 +41,7 @@ const ROW = listedBotRow({
   title: OWN_BOT.title,
 });
 
-/** How the bot's computer treats a read of the task's chats. */
-const computer: { answers: "rows" | "error" | "never" } = { answers: "rows" };
-
-beforeEach(() => {
-  computer.answers = "rows";
-  const entry = { ...mockLocalHostEntry, hostId: HOST_ID };
-  const spine = new HostClient<HostRpcRegistry>({
-    registry: hostRpcRegistry,
-    invalidator: createHostQueryInvalidator(dialogState.queryClient),
-    findHostById: (hostId) => (hostId === HOST_ID ? entry : null),
-    messenger: new MockHostMessenger<HostRpcRegistry>({
-      registry: hostRpcRegistry,
-      requestId: () => "request",
-      handlers: {
-        "epic.listChatRecords": () => {
-          if (computer.answers === "never") {
-            return new Promise<never>(() => undefined);
-          }
-          if (computer.answers === "error") {
-            return Promise.reject(
-              new HostRpcError({
-                code: "RPC_ERROR",
-                message: "record list request failed",
-                requestId: "request",
-                method: "epic.listChatRecords",
-                fatalDetails: null,
-              }),
-            );
-          }
-          return Promise.resolve({
-            kind: "snapshot" as const,
-            publicationRedirectRevision: null,
-            listStamp: null,
-            chats: [ROW],
-          });
-        },
-      },
-    }),
-  });
-  spine.setRequestContext(
-    createRequestContextFixture({ origin: "renderer", bearerToken: "token" }),
-  );
-  const client = spine.createRequester(entry);
-  installEpicSessionControllerEnvironment({
-    ...defaultTestEpicSessionEnvironment(),
-    artifactIndexLane: null,
-    resolveHostClient: () => client,
-  });
-  loadTask();
-});
-
-/** What the silent lanes never send; the chats come from the computer alone. */
-function loadTask(): void {
-  taskHandle().store.setState({
-    snapshotLoaded: true,
-    permissionRole: "owner",
-  });
-}
+setupTaskComputer(ROW);
 
 function renderPage(): void {
   const server = createServer({
@@ -187,7 +122,7 @@ describe("a bot whose task was never on screen", () => {
 
   it("gives up after 30 seconds without an answer", async () => {
     vi.useFakeTimers();
-    computer.answers = "never";
+    computer.answers = "held";
     renderPage();
     fireEvent.click(editBot());
 
