@@ -30,6 +30,16 @@ const desktopBundles = [
     entry: "src/electron-preload/guest-prompt-preload.ts",
     output: "preload/guest-prompt.js",
   },
+  {
+    label: "web-rtc-frame-preload",
+    entry: "src/electron-preload/web-rtc-frame-preload.ts",
+    output: "preload/web-rtc-frame.js",
+  },
+  {
+    label: "web-rtc-service-worker-preload",
+    entry: "src/electron-preload/web-rtc-service-worker-preload.ts",
+    output: "preload/web-rtc-service-worker.js",
+  },
 ];
 
 /**

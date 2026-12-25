@@ -10,7 +10,8 @@ import type { LoopbackAddress } from "@traycer/protocol/host/loopback-tunnel";
  *   as in any tab they open.
  * - `via-home`: a tab of a machine whose outgoing traffic its own gateway
  *   governs. Everything goes to the home, which looks the name up and opens
- *   the connection; nothing is dialled or looked up on the Mac.
+ *   the connection; nothing is dialled or looked up on the Mac. WebRTC, which
+ *   asks no proxy, is closed (`web-rtc-closure.ts`).
  */
 export type RemoteEgressMode = "direct" | "via-home";
 

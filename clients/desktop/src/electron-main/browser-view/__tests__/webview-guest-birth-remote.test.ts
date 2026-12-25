@@ -22,6 +22,8 @@ interface FakeSession {
   readonly proxyConfigs: ProxyConfig[];
   setProxy(config: ProxyConfig): Promise<void>;
   setCertificateVerifyProc(): void;
+  registerPreloadScript(): string;
+  readonly webRequest: { onHeadersReceived(): void };
   clearStorageData(): Promise<void>;
   clearCache(): Promise<void>;
   readonly cookies: {
@@ -47,6 +49,8 @@ function getOrCreateSession(partition: string): FakeSession {
     partition,
     proxyConfigs: [],
     setCertificateVerifyProc: () => undefined,
+    registerPreloadScript: () => "preload",
+    webRequest: { onHeadersReceived: () => undefined },
     setProxy: async (config) => {
       created.proxyConfigs.push(config);
       if (state.setProxyDeferred !== null) {

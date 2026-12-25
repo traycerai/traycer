@@ -11,7 +11,7 @@ import {
  * Electron replaces it in the page's world with one that throws; a world it
  * does not touch still has the original, which main's dialog relay answers.
  * A page whose prompt nothing would show, such as a popup's, keeps
- * Electron's. This preload only runs in the main frame.
+ * Electron's.
  */
 const PRISTINE_WORLD_ID = 1_871;
 
@@ -21,38 +21,45 @@ function isPrompt(value: unknown): value is Prompt {
   return typeof value === "function";
 }
 
-claimFramePresses();
-offerGuestFrames();
-answerEmbedQuestions();
-
-webFrame
-  .executeJavaScriptInIsolatedWorld(
-    PRISTINE_WORLD_ID,
-    [
-      {
-        code: "(message, defaultText) => window.prompt(message, defaultText)",
-      },
-    ],
-    false,
-    (native: unknown) => {
-      if (!isPrompt(native)) return;
-      const relayed = (): boolean =>
-        ipcRenderer.sendSync(GUEST_PROMPT_RELAYED_CHANNEL) === true;
-      contextBridge.executeInMainWorld({
-        func: (isRelayed: () => boolean, ask: Prompt) => {
-          window.prompt = function prompt(message, defaultText) {
-            // Electron's own throws before it reads an argument.
-            if (!isRelayed()) throw new Error("prompt() is not supported.");
-            // As Chromium converts them: the bridge would not run a page
-            // object's own `toString`.
-            return ask(
-              message === undefined ? "" : `${message}`,
-              defaultText === undefined ? "" : `${defaultText}`,
-            );
-          };
+function givePromptBack(): void {
+  webFrame
+    .executeJavaScriptInIsolatedWorld(
+      PRISTINE_WORLD_ID,
+      [
+        {
+          code: "(message, defaultText) => window.prompt(message, defaultText)",
         },
-        args: [relayed, native],
-      });
-    },
-  )
-  .catch(() => undefined);
+      ],
+      false,
+      (native: unknown) => {
+        if (!isPrompt(native)) return;
+        const relayed = (): boolean =>
+          ipcRenderer.sendSync(GUEST_PROMPT_RELAYED_CHANNEL) === true;
+        contextBridge.executeInMainWorld({
+          func: (isRelayed: () => boolean, ask: Prompt) => {
+            window.prompt = function prompt(message, defaultText) {
+              // Electron's own throws before it reads an argument.
+              if (!isRelayed()) throw new Error("prompt() is not supported.");
+              // As Chromium converts them: the bridge would not run a page
+              // object's own `toString`.
+              return ask(
+                message === undefined ? "" : `${message}`,
+                defaultText === undefined ? "" : `${defaultText}`,
+              );
+            };
+          },
+          args: [relayed, native],
+        });
+      },
+    )
+    .catch(() => undefined);
+}
+
+// Only the tab's own page: a session with WebRTC closed runs its preloads in
+// embedded pages too.
+if (window === window.top) {
+  claimFramePresses();
+  offerGuestFrames();
+  answerEmbedQuestions();
+  givePromptBack();
+}

@@ -65,6 +65,7 @@ import {
   mintAttachmentGrant,
   releaseAttachmentGrant,
 } from "../webview-guest-birth";
+import { closeWebRtc } from "../web-rtc-closure";
 
 const WINDOW_A = "window-a";
 const WINDOW_B = "window-b";
@@ -229,6 +230,33 @@ describe("webview guest birth", () => {
     expect(webPreferences.preload).toBeUndefined();
     expect(webPreferences.additionalArguments).toBeUndefined();
     expect(webPreferences.enableBlinkFeatures).toBeUndefined();
+  });
+
+  it("runs the preloads in embedded pages of a session with WebRTC closed", () => {
+    const partition = "persist:traycer-closed";
+    closeWebRtc(
+      Object.assign(ensureBrowserViewSessionForPartition(partition), {
+        registerPreloadScript: (): string => "preload",
+        webRequest: { onHeadersReceived: (): void => undefined },
+      }),
+    );
+    const host = hostFor(1, WINDOW_A);
+    const { mount } = mintAttachmentGrant({
+      windowId: WINDOW_A,
+      partition,
+      onAttached: attachedOk,
+      onExpired: null,
+    });
+
+    const { webPreferences } = willAttach(
+      host,
+      mount.registrationId,
+      { nodeIntegrationInSubFrames: false },
+      { partition },
+    );
+
+    expect(webPreferences.nodeIntegrationInSubFrames).toBe(true);
+    expect(webPreferences.nodeIntegration).toBe(false);
   });
 
   it("consumes partition and did-attach type/host/session mismatch; does not consume no-grant, wrong-window or an unnamed src", () => {

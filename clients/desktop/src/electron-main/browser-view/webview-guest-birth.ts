@@ -19,6 +19,7 @@ import {
   isViaHomePartitionSession,
   remotePartitionProxyReady,
 } from "./remote-network/remote-networks";
+import { isWebRtcClosed } from "./web-rtc-closure";
 
 /**
  * How long a minted grant may wait for did-attach and for `onAttached` to
@@ -306,7 +307,10 @@ function hardenGuestPreferences(
     }
   }
   prefs.nodeIntegration = false;
-  prefs.nodeIntegrationInSubFrames = false;
+  // Runs the session's preloads in embedded pages too, and gives no page Node.
+  prefs.nodeIntegrationInSubFrames = isWebRtcClosed(
+    ensureBrowserViewSessionForPartition(partition),
+  );
   prefs.sandbox = true;
   prefs.contextIsolation = true;
   prefs.webSecurity = true;

@@ -51,6 +51,8 @@ interface FakeBrowserSession {
   setProxy(config: ProxyConfig): Promise<void>;
   certificateVerifyProc: CertificateVerifyProc | null;
   setCertificateVerifyProc(proc: CertificateVerifyProc): void;
+  registerPreloadScript(): string;
+  readonly webRequest: { onHeadersReceived(): void };
   clearStorageData(): Promise<void>;
   clearCache(): Promise<void>;
   readonly cookies: {
@@ -96,6 +98,8 @@ function getOrCreateSession(partition: string): FakeBrowserSession {
     setProxy: async (config) => {
       created.proxyConfigs.push(config);
     },
+    registerPreloadScript: () => "preload",
+    webRequest: { onHeadersReceived: () => undefined },
     clearStorageData: async () => {
       created.clearStorageDataCalls += 1;
       if (state.clearHook !== null) await state.clearHook(partition);
@@ -220,6 +224,7 @@ vi.mock("../../browser-session", () => ({
 
 import { createServer as createRawServer } from "node:net";
 import { ensureBrowserViewSessionForPartition } from "../../browser-session";
+import { isWebRtcClosed } from "../../web-rtc-closure";
 import {
   initBrowserSavedLogins,
   setBrowserSavedLoginsEnabled,
@@ -554,6 +559,12 @@ describe("RemoteNetworks", () => {
     }
     expect(ansP.mode).toBe("direct");
     expect(ansS.mode).toBe("via-home");
+    expect(
+      isWebRtcClosed(ensureBrowserViewSessionForPartition(ansP.partition)),
+    ).toBe(false);
+    expect(
+      isWebRtcClosed(ensureBrowserViewSessionForPartition(ansS.partition)),
+    ).toBe(true);
 
     const portP = proxyPortFromSession(ansP.partition);
     const portS = proxyPortFromSession(ansS.partition);

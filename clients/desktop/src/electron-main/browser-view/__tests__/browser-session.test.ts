@@ -50,6 +50,7 @@ type BeforeSendHeadersListener = (
     readonly requestHeaders: Record<string, string>;
   },
   callback: (response: {
+    readonly cancel?: boolean;
     readonly requestHeaders?: Record<string, string>;
   }) => void,
 ) => void;
@@ -178,6 +179,7 @@ class FakePolicySession {
     onBeforeSendHeaders: (listener: BeforeSendHeadersListener): void => {
       this.beforeSendHeadersListener = listener;
     },
+    onHeadersReceived: (): void => {},
   };
 
   /**
@@ -217,12 +219,12 @@ class FakePolicySession {
   }
 
   readonly preloadScripts: {
-    readonly type: "frame";
+    readonly type: "frame" | "service-worker";
     readonly filePath: string;
   }[] = [];
 
   registerPreloadScript(script: {
-    readonly type: "frame";
+    readonly type: "frame" | "service-worker";
     readonly filePath: string;
   }): string {
     this.preloadScripts.push(script);
@@ -1084,6 +1086,34 @@ describe("browser view session policy", () => {
     dispose();
     ask({ url: "https://example/", webContentsId: 77 });
     expect(replies).toEqual([{}]);
+  });
+
+  it("cancels a request made ahead of a visit only where WebRTC is closed", async () => {
+    const mod = await import("../browser-session");
+    const { closeWebRtc } = await import("../web-rtc-closure");
+    const session = electronState.browserSession;
+    if (session === null) throw new Error("browser session fake missing");
+    const hardened = mod.ensureBrowserViewSession(PRIMARY);
+    const listener = session.beforeSendHeadersListener;
+    if (listener === null)
+      throw new Error("beforeSendHeaders listener missing");
+    const replies: Array<{ readonly cancel?: boolean }> = [];
+    const ask = (): void => {
+      listener(
+        {
+          url: "https://example/next",
+          method: "GET",
+          requestHeaders: { "Sec-Purpose": "prefetch;prerender" },
+        },
+        (response) => replies.push(response),
+      );
+    };
+
+    ask();
+    closeWebRtc(hardened);
+    ask();
+
+    expect(replies).toEqual([{}, { cancel: true }]);
   });
 
   it.each([

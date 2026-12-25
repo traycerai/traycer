@@ -58,10 +58,12 @@ class FakeElectronCookieJar {
   registerPreloadScript(): string {
     return "preload";
   }
+  setCertificateVerifyProc(): void {}
   setDisplayMediaRequestHandler(): void {}
   readonly webRequest = {
     onBeforeRequest: (): void => undefined,
     onBeforeSendHeaders: (): void => undefined,
+    onHeadersReceived: (): void => undefined,
   };
   on(): void {}
 
@@ -322,6 +324,7 @@ vi.mock("electron", async () => {
     setDevToolsWebContents(): void {}
     openDevTools(): void {}
     setWindowOpenHandler(): void {}
+    setWebRTCIPHandlingPolicy(): void {}
   }
   class FakeWindowWebContents extends EE {
     readonly id = 101;
@@ -479,6 +482,8 @@ vi.mock("../../browser-sessions/browser-sessions-transport", () => ({
   },
   openRemoteTunnelSession: (target: RemoteHostDirectoryEntry) => {
     const port = new FakeTunnelSessionPort(true, "supported");
+    // Without it the app draws no tab of a sandbox.
+    if (target.sandbox !== null) port.egress = "supported";
     electronState.tunnelPorts.set(target.hostId, port);
     return port;
   },

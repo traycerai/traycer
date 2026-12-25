@@ -70,6 +70,14 @@ class FakePartitionCookieJar {
     }
   }
 
+  registerPreloadScript(): string {
+    return "preload";
+  }
+
+  readonly webRequest = {
+    onHeadersReceived: (): void => undefined,
+  };
+
   seed(cookie: Cookie): void {
     this.upsert(cookie);
   }

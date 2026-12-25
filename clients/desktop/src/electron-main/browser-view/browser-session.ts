@@ -41,6 +41,7 @@ import {
   BROWSER_COOKIE_DELTA_WINDOW_MS,
 } from "./storage/browser-cookie-change-observer";
 import { SiteRemovalMarks } from "./storage/site-removal-marks";
+import { isFetchedAhead, isWebRtcClosed } from "./web-rtc-closure";
 
 /**
  * The one durable jar every account on this computer shared before each
@@ -645,6 +646,10 @@ function installBrowserViewSessionPolicy(
     callback({});
   });
   target.webRequest.onBeforeSendHeaders((details, callback) => {
+    if (isWebRtcClosed(target) && isFetchedAhead(details.requestHeaders)) {
+      callback({ cancel: true });
+      return;
+    }
     if (
       (details.method === "GET" || details.method === "HEAD") &&
       connectorGuestAction(details.url, config) === "mark"

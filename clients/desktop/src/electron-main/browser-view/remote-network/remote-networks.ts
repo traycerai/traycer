@@ -14,6 +14,7 @@ import {
 } from "@traycer-clients/shared/host-client/remote-fetcher";
 import { describeLogError, log } from "../../app/logger";
 import { ensureBrowserViewSessionForPartition } from "../browser-session";
+import { closeWebRtc } from "../web-rtc-closure";
 import {
   BROWSER_COOKIE_DELTA_WINDOW_MS,
   BrowserCookieChangeObserver,
@@ -615,6 +616,7 @@ export class RemoteNetworks {
     if (mode === "via-home") {
       const anchor = this.trustAnchorOf(target);
       this.viaHomeSessions.set(partitionSession, anchor);
+      closeWebRtc(partitionSession);
       anchor.read();
       partitionSession.setCertificateVerifyProc(
         verifyAgainstTrustAnchor(anchor),
