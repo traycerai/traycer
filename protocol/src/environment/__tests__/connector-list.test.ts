@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  CONNECTOR_LIST_COPY,
   connectedWithBots,
   connectorAddress,
   connectorFailureLine,
@@ -343,6 +344,15 @@ const CASES: ReadonlyArray<
   [failure("broker_unavailable", {}), SLACK, retriable(UNKNOWN)],
   [failure("a_code_added_later", {}), SLACK, retriable(UNKNOWN)],
 ];
+
+describe("the line of a connector whose access ended", () => {
+  it.each([
+    ["acme", "GitLab ended the access · acme"],
+    [null, "GitLab ended the access"],
+  ])("names the service, with the place %s", (place, line) => {
+    expect(CONNECTOR_LIST_COPY.accessEnded("GitLab", place)).toBe(line);
+  });
+});
 
 describe("connectorFailureLine", () => {
   it.each(CASES)("%o for %o", (refused, connector, expected) => {
