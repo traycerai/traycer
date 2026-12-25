@@ -377,6 +377,44 @@ export function savedReaderAnchorFields(input: {
   };
 }
 
+/**
+ * `place` for the chat's other view, which draws rows at other heights, cuts
+ * long turns elsewhere and leaves some rows out. The paragraph being read stays
+ * where it was if that view draws it, else its row stays in view. For a row it
+ * leaves out, the nearest above stands in, else the nearest below.
+ */
+export function placeInOtherView(
+  place: SavedChatTabScrollState,
+  rowKeys: readonly string[],
+  drawn: ReadonlyArray<ChatMessageModel>,
+  messages: ReadonlyArray<ChatMessageModel>,
+): SavedChatTabScrollState {
+  const { anchorMessageId, readerAnchorReading: reading } = place;
+  if (anchorMessageId === null) return place;
+  const at = rowKeys.indexOf(anchorMessageId);
+  const near = rowKeys.slice(0, at).reverse().slice(0, 50);
+  near.push(...rowKeys.slice(at + 1, at + 51));
+  const message = place.anchorRowKey ?? anchorMessageId;
+  const first = drawn.find(({ id }) => id === message)?.segments.at(0);
+  const block = reading?.blockId ?? first?.id ?? null;
+  const key = remapReadingRow(messages, message, block, true);
+  const offset = Math.max(place.offset, 0);
+  return {
+    ...place,
+    anchorMessageId: key,
+    anchorRowKey: message,
+    offset,
+    readerAnchorFallbacks: near.map((row) => ({ key: row, offset: 0 })),
+    // No row is 0 wide, so the paragraph is looked for at any width.
+    readerAnchorReading: reading && {
+      ...reading,
+      key,
+      offsetInRow: reading.offsetInRow + place.offset - offset,
+      rowWidth: 0,
+    },
+  };
+}
+
 /** Pre-collapse inset from a Courier row's outer top to its message body,
  *  paired with the visible outer offset captured at the same instant. */
 export interface SavedCourierAnchorBodyInset {

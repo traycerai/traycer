@@ -30,6 +30,7 @@ import {
   readingViewOffset,
   resolveReaderAnchorNode,
   placeChatReaderAnchor,
+  placeInOtherView,
   sameReaderAnchorPlacements,
   type SavedCourierAnchorBodyInset,
 } from "@/components/chat/chat-reader-anchor";
@@ -129,6 +130,7 @@ import type {
   OrdinalRange,
   TranscriptWindow,
 } from "@/stores/chats/transcript-window";
+import { subscribeCourierViewPick } from "@/stores/courier/courier-detailed-view-store";
 import { captureChatFreeScrollingOffset } from "@/components/chat/chat-scroll-restoration";
 import {
   commitChatTabStateToDurable,
@@ -146,7 +148,10 @@ import {
   type SavedChatTabScrollState,
   type SaveChatTabStateInput,
 } from "@/stores/chats/chat-tab-state-cache";
-import { registerChatTabViewportCapture } from "@/stores/chats/chat-tab-viewport-handoff";
+import {
+  flushChatTabViewportHandoff,
+  registerChatTabViewportCapture,
+} from "@/stores/chats/chat-tab-viewport-handoff";
 import { ChatTurnMinimap } from "@/components/chat/chat-turn-minimap";
 import {
   BlankPlaceholdersContext,
@@ -5822,6 +5827,34 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
         readingPositionIdentityForChat(identity),
       ),
     [captureLiveChatTabScrollSnapshot, identity, instanceId],
+  );
+
+  // The chat's other view opens where the reader is in this one.
+  useLayoutEffect(
+    () =>
+      subscribeCourierViewPick(taskId, () => {
+        flushChatTabViewportHandoff([instanceId]);
+        const place = peekSavedChatTabState(identity);
+        if (place === null) return;
+        const prefix = courierSkin ? "" : COURIER_KEY_PREFIX;
+        const otherView = {
+          ...identity,
+          tileInstanceId: prefix + instanceId,
+          chatId: prefix + taskId,
+        };
+        const rowKeys = chatRowsRef.current.map((row) => row.key);
+        forgetPendingHydrationRestore(otherView);
+        saveChatTabState({
+          ...placeInOtherView(
+            place,
+            rowKeys,
+            renderedMessagesRef.current,
+            messagesRef.current,
+          ),
+          identity: otherView,
+        });
+      }),
+    [courierSkin, identity, instanceId, taskId],
   );
 
   const onListMetricsChange = useCallback(
