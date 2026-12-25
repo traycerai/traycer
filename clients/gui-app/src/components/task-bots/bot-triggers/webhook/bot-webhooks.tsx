@@ -1,0 +1,201 @@
+import { useRef } from "react";
+import { ChevronRight, Webhook } from "lucide-react";
+import type { ConnectorWebhook } from "@traycer/protocol/environment/connector-webhooks";
+import type { BotWebhooksForm } from "@/components/task-bots/bot-triggers/webhook/use-bot-webhooks-form";
+import { webhookOutcomeOf } from "@/components/task-bots/bot-triggers/webhook/use-webhook-actions";
+import {
+  WebhookRecentRequests,
+  type WebhookLanding,
+} from "@/components/task-bots/bot-triggers/webhook/webhook-recent-requests";
+import {
+  WebhookRow,
+  WebhookViewerRow,
+  type WebhookReceiver,
+} from "@/components/task-bots/bot-triggers/webhook/webhook-row";
+import { WebhookWords } from "@/components/task-bots/bot-triggers/webhook/webhook-status-line";
+import { closeBotSettings } from "@/components/task-bots/bot-settings-dialog-store";
+import { chatRow } from "@/components/task-bots/chat-rows";
+import { openTaskChat } from "@/components/task-bots/task-panel/task-panel-open";
+import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
+import { ConfirmDestructiveDialog } from "@/components/ui/confirm-destructive-dialog";
+import {
+  useBotWebhookRequestsQuery,
+  useSendBotWebhookRequestMutation,
+} from "@/hooks/bot-connectors/use-bot-webhooks";
+import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
+import { computerNameFromLabel } from "@/lib/host/host-name";
+import { useEpicStore } from "@/hooks/use-epic-store";
+import { useChatTranscriptJumpStore } from "@/stores/chats/chat-transcript-jump-store";
+
+/** The bot's webhooks among its triggers. */
+export function BotWebhooks(props: { readonly form: BotWebhooksForm }) {
+  const { form } = props;
+  const list = useRef<HTMLDivElement | null>(null);
+  const host = useHostDirectoryEntry(form.hostId);
+  const computer =
+    host === null ? null : computerNameFromLabel(host.label, form.hostId);
+  return (
+    <div ref={list} className="flex min-w-0 flex-col gap-3 empty:hidden">
+      {form.webhooks.map((webhook) => (
+        <BotWebhook
+          key={webhook.bindingId}
+          webhook={webhook}
+          computer={computer}
+          form={form}
+          focusList={() =>
+            list.current?.closest<HTMLElement>('[role="tabpanel"]')?.focus()
+          }
+        />
+      ))}
+    </div>
+  );
+}
+
+/**
+ * The question before the settings, or a webhook's row, close over typed
+ * text. It stays while the tab that text is on does not.
+ */
+export function WebhookDiscardQuestion(props: {
+  readonly form: BotWebhooksForm;
+}) {
+  const { question } = props.form;
+  return (
+    <ConfirmDestructiveDialog
+      open={question !== null}
+      onOpenChange={(open) => {
+        if (!open) question?.keep();
+      }}
+      returnFocusTo={question?.opener ?? null}
+      title="Discard changes?"
+      description={null}
+      cascadeSummary={null}
+      cancelLabel="Keep editing"
+      actionLabel="Discard"
+      isPending={false}
+      blockedReason={null}
+      onConfirm={() => question?.discard()}
+    />
+  );
+}
+
+function BotWebhook(props: {
+  readonly webhook: ConnectorWebhook;
+  readonly computer: string | null;
+  readonly form: BotWebhooksForm;
+  readonly focusList: () => void;
+}) {
+  const { form } = props;
+  const receiver = useWebhookReceiver(form, props.webhook.receiverChatId);
+  return form.canEdit || form.removalsOnly ? (
+    <WebhookRow {...props} receiver={receiver} />
+  ) : (
+    <WebhookViewerRow
+      webhook={props.webhook}
+      receiver={receiver}
+      computer={props.computer}
+    />
+  );
+}
+
+/** Who gets a webhook's requests, where that is a worker or a thread the person has. */
+function useWebhookReceiver(
+  form: BotWebhooksForm,
+  chatId: string | null,
+): WebhookReceiver | null {
+  const { bot } = form;
+  const name = useEpicStore((state) =>
+    chatId === null || chatId === bot.botChatId
+      ? null
+      : (chatRow(state.chats.byId, chatId)?.title ?? null),
+  );
+  if (chatId === null || name === null) return null;
+  return {
+    name,
+    onOpen: () =>
+      form.leave(() => {
+        if (openTaskChat(bot.taskId, chatId, null)) closeBotSettings();
+      }),
+  };
+}
+
+/** One webhook's recent requests, in the place of the list of triggers. */
+export function BotWebhookRequests(props: {
+  readonly form: BotWebhooksForm;
+  readonly webhook: ConnectorWebhook;
+}) {
+  const { form, webhook } = props;
+  const { bot } = form;
+  const { bindingId } = webhook;
+  const requests = useBotWebhookRequestsQuery(bot, bindingId, true);
+  const { mutateAsync: send } = useSendBotWebhookRequestMutation(
+    bot,
+    bindingId,
+  );
+  const requestJump = useChatTranscriptJumpStore((state) => state.requestJump);
+  const chats = useEpicStore((state) => state.chats.byId);
+  const openLanding = ({ chatId, messageId }: WebhookLanding): void => {
+    const hostId = chatRow(chats, chatId)?.hostId ?? form.hostId;
+    if (!openTaskChat(bot.taskId, chatId, null)) return;
+    if (messageId !== null) {
+      requestJump(hostId, chatId, { kind: "message", messageId });
+    }
+    closeBotSettings();
+  };
+  return (
+    <WebhookRecentRequests
+      name={webhook.name}
+      requests={requests}
+      onBack={form.hideRequests}
+      onOpenLanding={openLanding}
+      send={(requestId) =>
+        send(requestId).then(() => "done" as const, webhookOutcomeOf)
+      }
+    />
+  );
+}
+
+/** "Webhook" in the list "Add by hand" opens; pressing it adds one at once. */
+export function WebhookServiceRow(props: {
+  readonly form: BotWebhooksForm | null;
+  readonly disabled: boolean;
+  readonly onAdded: () => void;
+}) {
+  const { form } = props;
+  if (form === null || !form.offered) return null;
+  return (
+    <li>
+      <button
+        type="button"
+        className="flex w-full min-w-0 items-center gap-3 rounded-lg p-3 text-left hover:bg-foreground/5 focus-visible:ring-2 focus-visible:ring-ring"
+        disabled={props.disabled}
+        aria-disabled={form.adding ? true : undefined}
+        onClick={() => form.add(props.onAdded)}
+      >
+        <Webhook aria-hidden className="size-4 shrink-0" />
+        <span className="min-w-0 truncate text-ui-sm font-medium">Webhook</span>
+        <span className="ml-auto flex shrink-0 text-muted-foreground">
+          {form.adding ? (
+            <AgentSpinningDots
+              className={undefined}
+              testId="webhook-adding"
+              variant={undefined}
+              tone="muted"
+            />
+          ) : (
+            <ChevronRight aria-hidden className="size-4" />
+          )}
+        </span>
+      </button>
+    </li>
+  );
+}
+
+export function WebhookAddFailure(props: { readonly form: BotWebhooksForm }) {
+  const { addFailure } = props.form;
+  if (addFailure === null) return null;
+  return (
+    <div role="alert">
+      <WebhookWords tone="bad">{addFailure}</WebhookWords>
+    </div>
+  );
+}
