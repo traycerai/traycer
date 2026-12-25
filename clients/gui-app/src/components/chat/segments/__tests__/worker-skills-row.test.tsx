@@ -6,6 +6,7 @@ import { findTextMatches } from "@traycer/protocol/common/find-text";
 import { assistantRowId } from "@traycer/protocol/persistence/chat-transcript/row-projection";
 import type { ToolCallSkillChange } from "@traycer/protocol/persistence/epic/content-blocks";
 import { ChatExpansionTestProviders } from "@/components/chat/__tests__/chat-expansion-test-providers";
+import { PLAIN_FIND_RENDERING } from "@/components/chat/__tests__/chat-find-rendering-fixture";
 import { makeMessageAt } from "@/components/chat/__tests__/chat-message-fixtures";
 import { sendTool } from "@/components/chat/__tests__/chat-messages-old-history-helpers";
 import { buildChatFindRows } from "@/components/chat/chat-find";
@@ -19,6 +20,7 @@ import {
   coolAllEpics,
   warmEpic,
 } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
+import type { TeamPageHarness } from "@/components/settings/environment/__tests__/team-configuration-test-support";
 import {
   historyVersion,
   listedSkill,
@@ -42,7 +44,8 @@ import {
 import {
   change,
   expectAsked,
-  mountInChat,
+  prepareHarness,
+  renderAfterEnvironmentsRead,
   saidBy,
   TEAM_ENVIRONMENT,
 } from "./skill-change-test-support";
@@ -188,6 +191,17 @@ function detailed(turn: readonly ChatMessage[]): ReactNode {
   );
 }
 
+/** Mounts `turn` in the Detailed view, with `shell` as the store, and waits for its rows. */
+async function mountDetailed(
+  shell: SkillStoreShell,
+  turn: readonly ChatMessage[],
+): Promise<TeamPageHarness> {
+  const harness = prepareHarness(shell);
+  renderAfterEnvironmentsRead(harness, detailed(turn), {});
+  await waitFor(() => expect(rows()).not.toHaveLength(0));
+  return harness;
+}
+
 /** Every row of workers' changes, top to bottom. */
 function rows(): HTMLElement[] {
   return Array.from(
@@ -247,14 +261,12 @@ function storeWaitingOn(
 }
 
 describe("where a worker's skill change stands in the Detailed view", () => {
-  it("is a row that says who made it, between the bot's own changes, which stay cards", () => {
-    mountInChat(
+  it("is a row that says who made it, between the bot's own changes, which stay cards", async () => {
+    await mountDetailed(
       new SkillStoreShell(),
-      detailed(
-        turnWith(
-          [ownChange(1, "guide"), ownChange(9, "drafts")],
-          [updated("reword", 5, "notes")],
-        ),
+      turnWith(
+        [ownChange(1, "guide"), ownChange(9, "drafts")],
+        [updated("reword", 5, "notes")],
       ),
     );
 
@@ -313,8 +325,8 @@ describe("where a worker's skill change stands in the Detailed view", () => {
         "Tidy folders updated drafts · minute 2",
       ],
     ],
-  ])("draws %s", (_what, own, changes, said) => {
-    mountInChat(new SkillStoreShell(), detailed(turnWith(own, changes)));
+  ])("draws %s", async (_what, own, changes, said) => {
+    await mountDetailed(new SkillStoreShell(), turnWith(own, changes));
 
     expect(rows().map(rowSays)).toEqual(said);
   });
@@ -322,24 +334,22 @@ describe("where a worker's skill change stands in the Detailed view", () => {
 
 describe("what a row of workers' skill changes says", () => {
   it("counts the skills of several workers by kind, each once, and what waits", async () => {
-    mountInChat(
+    await mountDetailed(
       storeWaitingOn(["plan", "tone"], true),
-      detailed(
-        turnWith(
-          [],
-          [
-            madeBy(
-              "reword",
-              1,
-              change({ skillId: "guide", operation: "create" }),
-            ),
-            updated("tidy", 2, "notes"),
-            updated("links", 3, "drafts"),
-            proposed("long", 4, "plan"),
-            updated("reword", 5, "notes"),
-            proposed("tidy", 6, "tone"),
-          ],
-        ),
+      turnWith(
+        [],
+        [
+          madeBy(
+            "reword",
+            1,
+            change({ skillId: "guide", operation: "create" }),
+          ),
+          updated("tidy", 2, "notes"),
+          updated("links", 3, "drafts"),
+          proposed("long", 4, "plan"),
+          updated("reword", 5, "notes"),
+          proposed("tidy", 6, "tone"),
+        ],
       ),
     );
 
@@ -367,16 +377,14 @@ describe("what a row of workers' skill changes says", () => {
         },
       }),
     ]);
-    mountInChat(
+    await mountDetailed(
       shell,
-      detailed(
-        turnWith(
-          [],
-          [
-            proposed("reword", 1, "notes"),
-            { ...updated("reword", 2, "notes"), settles: true },
-          ],
-        ),
+      turnWith(
+        [],
+        [
+          proposed("reword", 1, "notes"),
+          { ...updated("reword", 2, "notes"), settles: true },
+        ],
       ),
     );
 
@@ -387,11 +395,10 @@ describe("what a row of workers' skill changes says", () => {
 
   it("cuts a long name before its bracket, and says the whole name on hover", async () => {
     const user = userEvent.setup();
-    mountInChat(
+    await mountDetailed(
       new SkillStoreShell(),
-      detailed(turnWith([], [updated("long", 1, "notes")])),
+      turnWith([], [updated("long", 1, "notes")]),
     );
-    await screen.findByRole("button", { name: "Open notes" });
 
     await user.hover(
       screen.getByRole("button", {
@@ -404,9 +411,9 @@ describe("what a row of workers' skill changes says", () => {
 
   it("changes by itself when an admin decides, and offers a member no Review", async () => {
     const shell = storeWaitingOn(["notes"], false);
-    const harness = mountInChat(
+    const harness = await mountDetailed(
       shell,
-      detailed(turnWith([], [proposed("reword", 1, "notes")])),
+      turnWith([], [proposed("reword", 1, "notes")]),
     );
     await waitFor(() => expect(shell.callsTo("list")).not.toHaveLength(0));
     await waitFor(() => expect(harness.queryClient.isFetching()).toBe(0));
@@ -438,11 +445,10 @@ describe("what a row of workers' skill changes says", () => {
 describe("a press on the start of the row, which is who", () => {
   it("opens the chat of the one worker it names", async () => {
     const user = userEvent.setup();
-    mountInChat(
+    await mountDetailed(
       new SkillStoreShell(),
-      detailed(turnWith([], [updated("reword", 1, "notes")])),
+      turnWith([], [updated("reword", 1, "notes")]),
     );
-    await screen.findByRole("button", { name: "Open notes" });
 
     await user.click(screen.getByRole("button", { name: "Reword steps" }));
 
@@ -462,32 +468,32 @@ describe("a press on the start of the row, which is who", () => {
       "in no chat this person can open",
       { chatId: "elsewhere", name: "Reword steps", deleted: false },
     ],
-  ])("is a name and no button for a worker that is %s", (_why, worker) => {
-    mountInChat(
-      new SkillStoreShell(),
-      detailed(turnWith([], [{ ...updated("reword", 1, "notes"), worker }])),
-    );
+  ])(
+    "is a name and no button for a worker that is %s",
+    async (_why, worker) => {
+      await mountDetailed(
+        new SkillStoreShell(),
+        turnWith([], [{ ...updated("reword", 1, "notes"), worker }]),
+      );
 
-    expect(rowSays(onlyRow())).toBe("Reword steps updated notes · minute 1");
-    expect(screen.queryByRole("button", { name: "Reword steps" })).toBeNull();
-  });
+      expect(rowSays(onlyRow())).toBe("Reword steps updated notes · minute 1");
+      expect(screen.queryByRole("button", { name: "Reword steps" })).toBeNull();
+    },
+  );
 
   it("lists the changes of several workers in order of time, and opens the very change pressed", async () => {
     const user = userEvent.setup();
-    mountInChat(
+    await mountDetailed(
       new SkillStoreShell(),
-      detailed(
-        turnWith(
-          [],
-          [
-            updated("reword", 1, "notes"),
-            updated("tidy", 2, "notes"),
-            updated("reword", 3, "notes"),
-          ],
-        ),
+      turnWith(
+        [],
+        [
+          updated("reword", 1, "notes"),
+          updated("tidy", 2, "notes"),
+          updated("reword", 3, "notes"),
+        ],
       ),
     );
-    await screen.findByRole("button", { name: "Open notes" });
 
     await user.click(screen.getByRole("button", { name: "2 workers" }));
 
@@ -506,13 +512,11 @@ describe("a press on the start of the row, which is who", () => {
 
   it("names the skill of each change when the row counts several, and opens the review of one that waits", async () => {
     const user = userEvent.setup();
-    mountInChat(
+    await mountDetailed(
       storeWaitingOn(["plan"], true),
-      detailed(
-        turnWith(
-          [],
-          [updated("reword", 1, "notes"), proposed("tidy", 2, "plan")],
-        ),
+      turnWith(
+        [],
+        [updated("reword", 1, "notes"), proposed("tidy", 2, "plan")],
       ),
     );
     await screen.findByRole("button", { name: "Review" });
@@ -534,17 +538,15 @@ describe("a press on the start of the row, which is who", () => {
 describe("a press on the rest of the row, which is what", () => {
   it("opens the one skill it names at its latest change", async () => {
     const user = userEvent.setup();
-    mountInChat(
+    await mountDetailed(
       new SkillStoreShell(),
-      detailed(
-        turnWith(
-          [],
-          [updated("reword", 1, "notes"), updated("tidy", 2, "notes")],
-        ),
+      turnWith(
+        [],
+        [updated("reword", 1, "notes"), updated("tidy", 2, "notes")],
       ),
     );
 
-    await user.click(await screen.findByRole("button", { name: "Open notes" }));
+    await user.click(screen.getByRole("button", { name: "Open notes" }));
 
     expectAsked(TEAM_ENVIRONMENT, "notes", {
       kind: "history",
@@ -554,17 +556,15 @@ describe("a press on the rest of the row, which is what", () => {
 
   it("opens a menu of the skills it counts, which says who and when as words and opens a skill or its review", async () => {
     const user = userEvent.setup();
-    mountInChat(
+    await mountDetailed(
       storeWaitingOn(["plan"], true),
-      detailed(
-        turnWith(
-          [],
-          [
-            updated("reword", 1, "notes"),
-            proposed("tidy", 2, "plan"),
-            updated("links", 3, "notes"),
-          ],
-        ),
+      turnWith(
+        [],
+        [
+          updated("reword", 1, "notes"),
+          proposed("tidy", 2, "plan"),
+          updated("links", 3, "notes"),
+        ],
       ),
     );
     await screen.findByRole("button", { name: "Review" });
@@ -600,16 +600,13 @@ describe("a press on the rest of the row, which is what", () => {
 describe("the row with the keyboard", () => {
   it("opens each of its two lists, and has the focus back when one closes", async () => {
     const user = userEvent.setup();
-    mountInChat(
+    await mountDetailed(
       new SkillStoreShell(),
-      detailed(
-        turnWith(
-          [],
-          [updated("reword", 1, "notes"), updated("tidy", 2, "drafts")],
-        ),
+      turnWith(
+        [],
+        [updated("reword", 1, "notes"), updated("tidy", 2, "drafts")],
       ),
     );
-    await screen.findByRole("button", { name: "Show these 2 skills" });
 
     for (const name of ["2 workers", "Show these 2 skills"]) {
       const button = screen.getByRole("button", { name });
@@ -627,11 +624,10 @@ describe("the row with the keyboard", () => {
 
   it("stops at who and at what, and nowhere else", async () => {
     const user = userEvent.setup();
-    mountInChat(
+    await mountDetailed(
       new SkillStoreShell(),
-      detailed(turnWith([], [updated("reword", 1, "notes")])),
+      turnWith([], [updated("reword", 1, "notes")]),
     );
-    await screen.findByRole("button", { name: "Open notes" });
 
     await user.tab();
     const stops = [document.activeElement];
@@ -650,11 +646,11 @@ describe("the row with the keyboard", () => {
 
   it("opens the worker's chat and the skill", async () => {
     const user = userEvent.setup();
-    mountInChat(
+    await mountDetailed(
       new SkillStoreShell(),
-      detailed(turnWith([], [updated("reword", 1, "notes")])),
+      turnWith([], [updated("reword", 1, "notes")]),
     );
-    const skill = await screen.findByRole("button", { name: "Open notes" });
+    const skill = screen.getByRole("button", { name: "Open notes" });
 
     act(() => screen.getByRole("button", { name: "Reword steps" }).focus());
     await user.keyboard("{Enter}");
@@ -685,20 +681,19 @@ describe("find in the Detailed view", () => {
     ],
   ])(
     "counts the words of %s, and marks each where it lands",
-    (_what, changes, queries) => {
+    async (_what, changes, queries) => {
       // jsdom has no CSS Custom Highlight API, without which nothing is painted.
       vi.stubGlobal("CSS", { highlights: new Map() });
       vi.stubGlobal("Highlight", class {});
       const turn = turnWith([], changes);
-      mountInChat(new SkillStoreShell(), detailed(turn));
+      await mountDetailed(new SkillStoreShell(), turn);
 
-      const { units } = buildChatFindRows(turn, "tile", new Set(), {
-        hideReasoning: false,
-        queuePauseReasonProtocolSupported: null,
-        splitLongTurns: true,
-        drawnReplyQuote: null,
-        isBotConversationRow: () => false,
-      })[0];
+      const { units } = buildChatFindRows(
+        turn,
+        "tile",
+        new Set(),
+        PLAIN_FIND_RENDERING,
+      )[0];
       expect(units).toHaveLength(1);
       const unit = document.querySelector<HTMLElement>(
         `[data-chat-find-unit="${units[0].unitId}"]`,
