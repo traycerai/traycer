@@ -5,7 +5,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { DEFAULT_ACCOUNT_CONTEXT } from "@traycer/protocol/common/schemas";
 import type { HostRpcRegistry } from "@/lib/host";
 import { hostQueryKeys, providersListQueryKey } from "@/lib/query-keys";
-import { observeProfileUsageRetirements } from "@/lib/rate-limits/observe-profile-usage-retirements";
+import { observeProfileUsage } from "@/lib/rate-limits/observe-profile-usage";
 import { retireProfileUsageForRecord } from "@/lib/rate-limits/retire-profile-usage";
 import { useTeamProfileActions } from "@/hooks/environment/team/use-team-profile-actions";
 
@@ -60,7 +60,7 @@ it.each(["signOut", "remove"] as const)(
       client.setQueryData(usage(host, "local-row"), "old");
       client.setQueryData(usage(host, "other"), "other");
     }
-    const stopObserving = observeProfileUsageRetirements(client);
+    const stopObserving = observeProfileUsage(client);
     // A successful partial list omits the matching row without a tombstone.
     client.setQueryData(providersListQueryKey("one"), {
       ...team,
@@ -111,7 +111,7 @@ it("does not apply an old team witness to a newer mirrorless list", async () => 
     providers: rows,
   });
   client.setQueryData(usage("former", "local-row"), "local usage");
-  const stopObserving = observeProfileUsageRetirements(client);
+  const stopObserving = observeProfileUsage(client);
   client.setQueryData(key, { providers: rows });
   client.removeQueries({ queryKey: key, exact: true });
   const wrapper = (props: { readonly children: ReactNode }): ReactNode => (
@@ -145,7 +145,7 @@ it("does not retain omitted aliases without an environment witness", () => {
     ],
   });
   client.setQueryData(usage("host", "local-row"), "old");
-  const stopObserving = observeProfileUsageRetirements(client);
+  const stopObserving = observeProfileUsage(client);
   client.setQueryData(key, {
     providers: [{ providerId: "codex", profiles: [] }],
   });

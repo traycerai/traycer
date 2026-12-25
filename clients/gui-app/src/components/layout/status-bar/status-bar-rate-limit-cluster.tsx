@@ -581,7 +581,7 @@ export function StatusBarProviderMountRefresh(props: {
     providerId: props.target.providerId,
     profileId: props.target.profileId,
     usageUpdatedAt: props.target.usageUpdatedAt,
-    hasCachedValue: props.target.hasCachedValue,
+    cachedReadingAt: props.target.cachedReadingAt,
     fetchEligible: true,
     refetch: null,
   });

@@ -81,6 +81,7 @@ import {
 import { providerRateLimitQueryOptions } from "@/hooks/host/provider-rate-limit-query-options";
 import {
   mapResponseToProviderRateLimitEnvelope,
+  usageReadingTakenAt,
   type ProviderRateLimitEnvelope,
 } from "@/lib/rate-limits/rate-limit-envelope";
 import { useAddressableHostId } from "@/hooks/host/use-addressable-host-id";
@@ -2142,7 +2143,7 @@ function SingleProfileRateLimitProviderBlock({
     providerId,
     profileId: null,
     usageUpdatedAt: null,
-    hasCachedValue: query.data !== undefined && query.data.lastGood !== null,
+    cachedReadingAt: query.data?.lastGoodAt ?? null,
     fetchEligible,
     isFetching: query.isFetching,
     refetch: query.refetch,
@@ -2914,7 +2915,7 @@ function RateLimitProviderProfileRow({
     providerId,
     profileId,
     usageUpdatedAt: profile.usageUpdatedAt,
-    hasCachedValue: query.data !== undefined && query.data.lastGood !== null,
+    cachedReadingAt: query.data?.lastGoodAt ?? null,
     fetchEligible,
     refetch: null,
   });
@@ -2962,7 +2963,8 @@ function RateLimitProviderProfileRow({
           <ProfileUsageUpdatedLabel
             updatedAt={
               displayedUsage === query.data
-                ? profile.usageUpdatedAt
+                ? (usageReadingTakenAt(query.data, profile.usageUpdatedAt) ??
+                  profile.usageUpdatedAt)
                 : (displayedUsage?.lastGoodAt ?? null)
             }
             refreshing={query.isFetching || refreshProfileStatus.isPending}

@@ -11,7 +11,10 @@ import { useRefreshProviderRateLimitsOnTurn } from "@/hooks/host/use-refresh-pro
 import { useProviderRateLimitRefresh } from "@/hooks/rate-limits/use-provider-rate-limit-refresh";
 import { useRelativeTimestamp } from "@/lib/relative-time";
 import { resolveProviderRateLimitViewState } from "@/lib/provider-rate-limit-content";
-import type { ProviderRateLimitEnvelope } from "@/lib/rate-limits/rate-limit-envelope";
+import {
+  usageReadingTakenAt,
+  type ProviderRateLimitEnvelope,
+} from "@/lib/rate-limits/rate-limit-envelope";
 import {
   isRateLimitCapableProvider,
   type RateLimitProviderId,
@@ -71,11 +74,11 @@ function RateLimitsHeading({
 }
 
 /**
- * When the reading the body shows was taken, as the popover dates it: the
- * host's capture time for a profile, the reading's own time otherwise. Only
- * for a fresh reading with quota: an unavailable answer or a billing notice
- * shows no reading, and a degraded one prints its own time in the body. The
- * panel's "Checked" is the last provider status check, not this reading.
+ * When the reading the body shows was taken, as the popover dates it
+ * (`usageReadingTakenAt`). Only for a fresh reading with quota: an unavailable
+ * answer or a billing notice shows no reading, and a degraded one prints its
+ * own time in the body. The panel's "Checked" is the last provider status
+ * check, not this reading.
  */
 function shownReadingAt(
   query: {
@@ -94,7 +97,7 @@ function shownReadingAt(
   });
   if (view.kind !== "data" || !view.data.available || view.degraded)
     return null;
-  return usageUpdatedAt ?? view.lastGoodAt;
+  return usageReadingTakenAt(query.data, usageUpdatedAt);
 }
 
 function ReadingUpdated({
@@ -179,7 +182,7 @@ function EmbeddedProviderRateLimitSettingsCard({
     providerId,
     profileId,
     usageUpdatedAt,
-    hasCachedValue: query.data !== undefined && query.data.lastGood !== null,
+    cachedReadingAt: query.data?.lastGoodAt ?? null,
     fetchEligible,
     isFetching: query.isFetching,
     refetch: query.refetch,
@@ -245,7 +248,7 @@ function ProviderRateLimitSettingsCard({
     providerId,
     profileId,
     usageUpdatedAt,
-    hasCachedValue: query.data !== undefined && query.data.lastGood !== null,
+    cachedReadingAt: query.data?.lastGoodAt ?? null,
     fetchEligible,
     isFetching: query.isFetching,
     refetch: query.refetch,

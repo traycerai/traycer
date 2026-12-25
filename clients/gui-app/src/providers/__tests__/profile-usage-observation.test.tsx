@@ -31,7 +31,7 @@ import {
   type ProviderRateLimitEnvelope,
   type AvailableProviderRateLimits,
 } from "@/lib/rate-limits/rate-limit-envelope";
-import { ProfileUsageRetirementsMount } from "@/providers/providers-changed-stream-mount";
+import { ProfileUsageObserverMount } from "@/providers/providers-changed-stream-mount";
 import { useProvidersRefreshProfileStatusForClient } from "@/hooks/providers/use-providers-refresh-profile-status-mutation";
 import { useSignOutProviderProfileForClient } from "@/hooks/providers/use-sign-out-provider-profile-mutation";
 
@@ -53,6 +53,8 @@ function profile(
   return {
     profileId: "work",
     kind: "managed",
+    auth: { status: state === null ? "authenticated" : "unauthenticated" },
+    usageUpdatedAt: null,
     credentialIdentity,
     credentialHome: {
       homeAddress: "home",
@@ -72,6 +74,29 @@ function list<T extends { readonly profileId: string }>(row: T) {
       { providerId: "codex", profiles: [row, { ...row, profileId: "other" }] },
     ],
   };
+}
+const CODEX_USAGE: AvailableProviderRateLimits = {
+  provider: "codex",
+  available: true,
+  planType: "plus",
+  limitId: null,
+  limitName: null,
+  primary: null,
+  secondary: null,
+  extraWindows: [],
+  credits: null,
+  individualLimit: null,
+  resetCredits: null,
+  rateLimitReachedType: null,
+};
+const readings = new Map<string, ProviderRateLimitEnvelope>();
+/** The same stored reading for each use of a name, so a test can tell which one is held. */
+function reading(name: string): ProviderRateLimitEnvelope {
+  const held =
+    readings.get(name) ??
+    buildProviderRateLimitEnvelopeFromSnapshot(undefined, CODEX_USAGE, 1);
+  readings.set(name, held);
+  return held;
 }
 function usage(hostId: string, profileId: string) {
   return hostQueryKeys.method<HostRpcRegistry, "host.getRateLimitUsage">(
@@ -123,10 +148,10 @@ describe("profile usage retirement", () => {
   ])("observes %s on a remote host", (_name, before, after, removed) => {
     const client = new QueryClient();
     client.setQueryData(providersListQueryKey("remote"), list(before));
-    client.setQueryData(usage("remote", "work"), "old");
-    client.setQueryData(usage("remote", "other"), "other");
-    client.setQueryData(usage("local", "work"), "local");
-    render(<ProfileUsageRetirementsMount />, { wrapper: wrap(client) });
+    client.setQueryData(usage("remote", "work"), reading("old"));
+    client.setQueryData(usage("remote", "other"), reading("other"));
+    client.setQueryData(usage("local", "work"), reading("local"));
+    render(<ProfileUsageObserverMount />, { wrapper: wrap(client) });
     act(() => {
       client.setQueryData(providersListQueryKey("remote"), {
         ...list(after),
@@ -139,10 +164,12 @@ describe("profile usage retirement", () => {
       });
     });
     expect(client.getQueryData(usage("remote", "work"))).toBe(
-      removed ? undefined : "old",
+      removed ? undefined : reading("old"),
     );
-    expect(client.getQueryData(usage("remote", "other"))).toBe("other");
-    expect(client.getQueryData(usage("local", "work"))).toBe("local");
+    expect(client.getQueryData(usage("remote", "other"))).toBe(
+      reading("other"),
+    );
+    expect(client.getQueryData(usage("local", "work"))).toBe(reading("local"));
   });
 
   it("retires the prior ambient usage reading when its folded managed owner has a different account", () => {
@@ -162,8 +189,11 @@ describe("profile usage retirement", () => {
       terminalOnThisComputer: true,
     };
     client.setQueryData(key, list(previousAmbient));
-    client.setQueryData(usage("remote", "ambient"), "old ambient reading");
-    render(<ProfileUsageRetirementsMount />, { wrapper: wrap(client) });
+    client.setQueryData(
+      usage("remote", "ambient"),
+      reading("old ambient reading"),
+    );
+    render(<ProfileUsageObserverMount />, { wrapper: wrap(client) });
 
     act(() => {
       client.setQueryData(key, list(foldedOwner));
@@ -185,8 +215,11 @@ describe("profile usage retirement", () => {
       terminalOnThisComputer: true,
     };
     client.setQueryData(key, list(previousAmbient));
-    client.setQueryData(usage("remote", "ambient"), "old ambient reading");
-    render(<ProfileUsageRetirementsMount />, { wrapper: wrap(client) });
+    client.setQueryData(
+      usage("remote", "ambient"),
+      reading("old ambient reading"),
+    );
+    render(<ProfileUsageObserverMount />, { wrapper: wrap(client) });
 
     act(() => {
       client.setQueryData(key, {
@@ -201,7 +234,7 @@ describe("profile usage retirement", () => {
     });
 
     expect(client.getQueryData(usage("remote", "ambient"))).toBe(
-      "old ambient reading",
+      reading("old ambient reading"),
     );
 
     const changedOwner = {
@@ -239,8 +272,11 @@ describe("profile usage retirement", () => {
       localSignIn: { status: "signed-in", needsSignIn: false },
     };
     client.setQueryData(key, { native: null, providers: [provider] });
-    client.setQueryData(usage("remote", "ambient"), "old ambient reading");
-    render(<ProfileUsageRetirementsMount />, { wrapper: wrap(client) });
+    client.setQueryData(
+      usage("remote", "ambient"),
+      reading("old ambient reading"),
+    );
+    render(<ProfileUsageObserverMount />, { wrapper: wrap(client) });
 
     act(() => {
       client.setQueryData(key, { native: null, providers: [] });
@@ -276,24 +312,7 @@ describe("profile usage retirement", () => {
   it("clears a mounted reader before a timeout for the next account", async () => {
     const client = new QueryClient();
     const key = usage("host-a", "work");
-    const good: AvailableProviderRateLimits = {
-      provider: "codex",
-      available: true,
-      planType: "plus",
-      limitId: null,
-      limitName: null,
-      primary: null,
-      secondary: null,
-      extraWindows: [],
-      credits: null,
-      individualLimit: null,
-      resetCredits: null,
-      rateLimitReachedType: null,
-    };
-    client.setQueryData(
-      key,
-      buildProviderRateLimitEnvelopeFromSnapshot(undefined, good, 1),
-    );
+    client.setQueryData(key, reading("old"));
     const hook = renderHook(
       () =>
         useQuery(
@@ -306,7 +325,7 @@ describe("profile usage retirement", () => {
         ),
       { wrapper: wrap(client) },
     );
-    expect(hook.result.current.data?.lastGood).toEqual(good);
+    expect(hook.result.current.data?.lastGood).toEqual(CODEX_USAGE);
     act(() => retireProfileUsage(client, "host-a", "codex", "work"));
     await waitFor(() => expect(hook.result.current.data).toBeUndefined());
     act(() => {
@@ -325,15 +344,15 @@ describe("profile usage retirement", () => {
     const client = new QueryClient();
     const key = providersListQueryKey("remote");
     client.setQueryData(key, list(profile(7, unidentified, null)));
-    client.setQueryData(usage("remote", "work"), "old");
-    render(<ProfileUsageRetirementsMount />, { wrapper: wrap(client) });
+    client.setQueryData(usage("remote", "work"), reading("old"));
+    render(<ProfileUsageObserverMount />, { wrapper: wrap(client) });
     act(() => {
       client.removeQueries({ queryKey: key, exact: true });
     });
     act(() => {
       client.setQueryData(key, list(profile("unknown", unidentified, null)));
     });
-    expect(client.getQueryData(usage("remote", "work"))).toBe("old");
+    expect(client.getQueryData(usage("remote", "work"))).toBe(reading("old"));
     act(() => {
       client.setQueryData(key, list(profile(8, unidentified, null)));
     });
@@ -355,13 +374,13 @@ describe("profile usage retirement", () => {
       },
     };
     client.setQueryData(key, list(before));
-    client.setQueryData(usage("remote", "work"), "old");
-    render(<ProfileUsageRetirementsMount />, { wrapper: wrap(client) });
+    client.setQueryData(usage("remote", "work"), reading("old"));
+    render(<ProfileUsageObserverMount />, { wrapper: wrap(client) });
     act(() => {
       client.setQueryData(key, list(newHome));
     });
     expect(client.getQueryData(usage("remote", "work"))).toBeUndefined();
-    client.setQueryData(usage("remote", "work"), "new");
+    client.setQueryData(usage("remote", "work"), reading("new"));
     act(() => {
       client.setQueryData(
         key,
@@ -374,7 +393,7 @@ describe("profile usage retirement", () => {
         }),
       );
     });
-    expect(client.getQueryData(usage("remote", "work"))).toBe("new");
+    expect(client.getQueryData(usage("remote", "work"))).toBe(reading("new"));
   });
 
   it("retains known identity through an unidentified observation", () => {
@@ -382,12 +401,12 @@ describe("profile usage retirement", () => {
     const key = providersListQueryKey("remote");
     const before = profile("unknown", identity, null);
     client.setQueryData(key, list(before));
-    client.setQueryData(usage("remote", "work"), "old");
-    render(<ProfileUsageRetirementsMount />, { wrapper: wrap(client) });
+    client.setQueryData(usage("remote", "work"), reading("old"));
+    render(<ProfileUsageObserverMount />, { wrapper: wrap(client) });
     act(() => {
       client.setQueryData(key, list(profile("unknown", unidentified, null)));
     });
-    expect(client.getQueryData(usage("remote", "work"))).toBe("old");
+    expect(client.getQueryData(usage("remote", "work"))).toBe(reading("old"));
     const changed = {
       ...identity,
       spendScopeKey: { providerId: "codex", email: "other@example.test" },
@@ -402,14 +421,14 @@ describe("profile usage retirement", () => {
     const client = new QueryClient();
     const key = providersListQueryKey("remote");
     client.setQueryData(key, list(profile("unknown", identity, null)));
-    client.setQueryData(usage("remote", "work"), "old");
-    render(<ProfileUsageRetirementsMount />, { wrapper: wrap(client) });
+    client.setQueryData(usage("remote", "work"), reading("old"));
+    render(<ProfileUsageObserverMount />, { wrapper: wrap(client) });
     act(() => {
       client.setQueryData(key, {
         providers: [{ providerId: "codex", profiles: [] }],
       });
     });
-    expect(client.getQueryData(usage("remote", "work"))).toBe("old");
+    expect(client.getQueryData(usage("remote", "work"))).toBe(reading("old"));
     const changed = {
       ...identity,
       spendScopeKey: { providerId: "codex", email: "other@example.test" },
@@ -424,8 +443,8 @@ describe("profile usage retirement", () => {
     const client = new QueryClient();
     const key = providersListQueryKey("remote");
     client.setQueryData(key, list(profile("unknown", identity, null)));
-    client.setQueryData(usage("remote", "work"), "old");
-    render(<ProfileUsageRetirementsMount />, { wrapper: wrap(client) });
+    client.setQueryData(usage("remote", "work"), reading("old"));
+    render(<ProfileUsageObserverMount />, { wrapper: wrap(client) });
     act(() => {
       client.setQueryData(key, {
         providers: [{ providerId: "codex", profiles: [] }],
@@ -497,7 +516,7 @@ describe("profile usage retirement", () => {
     queryClient.setQueryData(key, {
       providers: [{ providerId: "antigravity", profiles: [before] }],
     });
-    render(<ProfileUsageRetirementsMount />, { wrapper: wrap(queryClient) });
+    render(<ProfileUsageObserverMount />, { wrapper: wrap(queryClient) });
     const hook = renderHook(
       () => useProvidersRefreshProfileStatusForClient(requester),
       { wrapper: wrap(queryClient) },
@@ -567,8 +586,8 @@ describe("profile usage retirement", () => {
       }),
     );
     const requester = spine.createRequester(host);
-    queryClient.setQueryData(usage("host-a", "work"), "old");
-    queryClient.setQueryData(usage("host-a", "other"), "other");
+    queryClient.setQueryData(usage("host-a", "work"), reading("old"));
+    queryClient.setQueryData(usage("host-a", "other"), reading("other"));
     const hook = renderHook(
       () => useSignOutProviderProfileForClient(requester),
       { wrapper: wrap(queryClient) },
@@ -580,6 +599,8 @@ describe("profile usage retirement", () => {
       });
     });
     expect(queryClient.getQueryData(usage("host-a", "work"))).toBeUndefined();
-    expect(queryClient.getQueryData(usage("host-a", "other"))).toBe("other");
+    expect(queryClient.getQueryData(usage("host-a", "other"))).toBe(
+      reading("other"),
+    );
   });
 });

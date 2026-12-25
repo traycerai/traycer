@@ -46,6 +46,7 @@ import {
 import { ProfileUsageSidecar } from "@/components/providers/profile-usage-sidecar";
 import { isProfileUsageSidecarTarget } from "@/components/providers/profile-usage-sidecar-target";
 import { ProfileUsageCompactMeter } from "@/components/providers/profile-usage-compact-meter";
+import { useReadUsageOnOpen } from "@/hooks/rate-limits/use-read-usage-on-open";
 import { cn } from "@/lib/utils";
 import type { ProviderProfile } from "@traycer/protocol/host/provider-schemas";
 import {
@@ -240,6 +241,7 @@ function ProfileDropdownView({
     setOpen(nextOpen);
     if (!nextOpen) setPreview(null);
   };
+  useReadUsageOnOpen(open, usagePresentation);
   useImperativeHandle(picker?.openHandle ?? null, () => ({
     open: () => changeOpen(true),
   }));

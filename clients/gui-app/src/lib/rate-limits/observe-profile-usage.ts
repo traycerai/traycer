@@ -15,6 +15,7 @@ import {
   profileUsageRefreshPending,
   retireProfileUsage,
 } from "@/lib/rate-limits/retire-profile-usage";
+import { shareAccountUsage } from "@/lib/rate-limits/share-account-usage";
 
 function revisionChanged(
   before: number | "unknown",
@@ -133,10 +134,13 @@ function listHostId(queryKey: readonly unknown[]): string | null {
     : null;
 }
 
-/** Observe list updates for every host, including hosts other than the selected one. */
-export function observeProfileUsageRetirements(
-  queryClient: QueryClient,
-): () => void {
+/**
+ * Keeps stored usage readings true to the accounts the computers list: drops
+ * the reading of a sign-in that changed, then shares what is left between the
+ * computers signed in to the same account. Observes every host's list, not only
+ * the selected one's.
+ */
+export function observeProfileUsage(queryClient: QueryClient): () => void {
   const latest = profileObservations(queryClient);
   const previous = profileComparisonObservations(queryClient);
   const recordRows = profileRecordObservations(queryClient);
@@ -168,6 +172,7 @@ export function observeProfileUsageRetirements(
         : next,
     );
     latest.set(hostId, next);
+    shareAccountUsage(queryClient, hostId, next);
   }
   for (const query of queryClient.getQueryCache().getAll()) {
     const hostId = listHostId(query.queryKey);

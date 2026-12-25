@@ -9,9 +9,11 @@ import { useProviderRateLimitFetchScope } from "@/hooks/rate-limits/use-provider
 import { fetchProviderRateLimits } from "@/lib/rate-limits/provider-rate-limit-fetch";
 
 /**
- * On mount (and whenever `providerId` changes), fetches when no successful
- * detailed value is cached OR the host's persisted summary is at least one
- * freshness window old. A fresh summary plus a cached detailed value no-ops.
+ * On mount (and whenever `providerId` changes), fetches when no reading is
+ * cached, when the host's own reading (`usageUpdatedAt`) is at least one
+ * freshness window old, or when the host has read the account since the cached
+ * reading was taken: a turn on that host updates its reading and not this
+ * renderer's. A cached reading at least as new as the host's fresh one no-ops.
  * This matters for managed profiles: the app-shell interval cannot assume
  * every one is already represented in this renderer's query cache.
  *
@@ -29,7 +31,8 @@ export interface ProviderRateLimitsMountRefreshInput {
   readonly providerId: RateLimitProviderId;
   readonly profileId: string | null;
   readonly usageUpdatedAt: number | null;
-  readonly hasCachedValue: boolean;
+  /** When the cached reading was taken; `null` when none is cached. */
+  readonly cachedReadingAt: number | null;
   readonly fetchEligible: boolean;
   readonly refetch: (() => Promise<unknown>) | null;
 }
@@ -38,17 +41,21 @@ export function useRefreshProviderRateLimitsOnMount({
   providerId,
   profileId,
   usageUpdatedAt,
-  hasCachedValue,
+  cachedReadingAt,
   fetchEligible,
   refetch,
 }: ProviderRateLimitsMountRefreshInput): void {
   const fetchScope = useProviderRateLimitFetchScope();
+  // A flag, not the time itself, so a reading that lands does not re-run the
+  // effect and ask for the next one.
+  const cachedReadingCurrent =
+    cachedReadingAt !== null && cachedReadingAt >= (usageUpdatedAt ?? 0);
   useEffect(() => {
     if (!fetchEligible) return;
     const summaryFresh =
       usageUpdatedAt !== null &&
       Date.now() - usageUpdatedAt < PROVIDER_RATE_LIMITS_STALE_TIME_MS;
-    if (summaryFresh && hasCachedValue) return;
+    if (summaryFresh && cachedReadingCurrent) return;
     if (rateLimitFetchLane(providerId) === "httpFetch") {
       if (refetch === null) return;
       void refetch();
@@ -62,7 +69,7 @@ export function useRefreshProviderRateLimitsOnMount({
   }, [
     fetchEligible,
     fetchScope,
-    hasCachedValue,
+    cachedReadingCurrent,
     profileId,
     providerId,
     refetch,

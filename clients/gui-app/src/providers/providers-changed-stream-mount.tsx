@@ -20,15 +20,15 @@ import {
   useStreamMethodSupport,
   useWsStreamClient,
 } from "@/lib/host/stream-runtime-context";
-import { observeProfileUsageRetirements } from "@/lib/rate-limits/observe-profile-usage-retirements";
+import { observeProfileUsage } from "@/lib/rate-limits/observe-profile-usage";
 import { hostQueryKeys } from "@/lib/query-keys";
 import { rereadMountedQueries } from "@/lib/host/reread-mounted-queries";
 
 const HEALTHY_SESSION_RESET_MS = 30_000;
 
-export function ProfileUsageRetirementsMount(): ReactNode {
+export function ProfileUsageObserverMount(): ReactNode {
   const queryClient = useQueryClient();
-  useEffect(() => observeProfileUsageRetirements(queryClient), [queryClient]);
+  useEffect(() => observeProfileUsage(queryClient), [queryClient]);
   return null;
 }
 

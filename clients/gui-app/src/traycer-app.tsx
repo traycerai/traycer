@@ -65,7 +65,7 @@ import { WorktreeChangedStreamMount } from "@/providers/worktree-changed-stream-
 import { LandingDraftMirrorMount } from "@/hooks/drafts/use-landing-draft-mirror";
 import { PoolDraftsIngestMount } from "@/hooks/drafts/use-pool-drafts";
 import {
-  ProfileUsageRetirementsMount,
+  ProfileUsageObserverMount,
   ProvidersChangedDefaultHostMount,
   ProvidersChangedStreamMount,
 } from "@/providers/providers-changed-stream-mount";
@@ -359,7 +359,7 @@ function TraycerAuthenticatedRuntime(props: TraycerAuthenticatedRuntimeProps) {
                   <ViewReplicaLifecycleMount />
                   <HistoryLocalContributionMount />
                   <HostStreamProvider>
-                    <ProfileUsageRetirementsMount />
+                    <ProfileUsageObserverMount />
                     <PoolDraftsIngestMount />
                     <HostScopeReady scope="default-host">
                       <WorktreeChangedStreamMount />

@@ -211,7 +211,7 @@ export interface StatusBarRateLimitMountTarget {
   readonly providerId: RateLimitProviderId;
   readonly profileId: string | null;
   readonly usageUpdatedAt: number | null;
-  readonly hasCachedValue: boolean;
+  readonly cachedReadingAt: number | null;
 }
 
 /** Everything the one `↻` needs to fan out over the cluster's providers. */
@@ -1085,7 +1085,7 @@ export function useStatusBarRateLimitSegments(input: {
           providerId: target.provider.providerId,
           profileId: target.profileId,
           usageUpdatedAt: target.usageUpdatedAt,
-          hasCachedValue: envelope !== undefined && envelope.lastGood !== null,
+          cachedReadingAt: envelope?.lastGoodAt ?? null,
         },
       ];
     }),

@@ -511,6 +511,17 @@ function readyResult(
   };
 }
 
+/** A ready result whose reading was taken at `lastGoodAt`. */
+function readyResultTakenAt(
+  snapshot: ProviderRateLimitSnapshot,
+  lastGoodAt: number,
+): QueryResult {
+  return {
+    ...readyResult(snapshot),
+    data: { ...envelopeFor(snapshot), lastGoodAt },
+  };
+}
+
 /** A `ready` result whose envelope retains `lastGood` across a transient
  * unavailable `latest` - the "dimmed reading + specific transient message"
  * scenario the retention treatment adds. */
@@ -2570,7 +2581,10 @@ describe("<RateLimitPopover /> rail", () => {
       },
     ];
     mocks.results = {
-      [resultKey("codex", "work-profile")]: readyResult(codexReady()),
+      [resultKey("codex", "work-profile")]: readyResultTakenAt(
+        codexReady(),
+        NOW,
+      ),
     };
 
     renderPopover();
@@ -2613,14 +2627,14 @@ describe("<RateLimitPopover /> rail", () => {
           fetchEligibility: { ambient: false, managedProfiles: true },
         },
       ];
+      mocks.results = Object.fromEntries(
+        profiles.map((profile) => [
+          resultKey("codex", profile.profileId),
+          readyResultTakenAt(codexReady(), usageUpdatedAt),
+        ]),
+      );
     };
     configure(NOW - 4 * 60_000);
-    mocks.results = Object.fromEntries(
-      profiles.map((profile) => [
-        resultKey("codex", profile.profileId),
-        readyResult(codexReady()),
-      ]),
-    );
     // The host's list answers with the capture time of the reading the click
     // just took.
     mocks.refetchProvidersListAfterRefresh.mockImplementation(
@@ -2664,14 +2678,11 @@ describe("<RateLimitPopover /> rail", () => {
         fetchEligibility: { ambient: false, managedProfiles: true },
       },
     ];
-    const cached = readyResult(codexReady());
-    const withLastGoodAt = (lastGoodAt: number): QueryResult => ({
-      ...cached,
-      data:
-        cached.data === undefined ? undefined : { ...cached.data, lastGoodAt },
-    });
     mocks.results = {
-      [resultKey("codex", "work-profile")]: withLastGoodAt(NOW - 4 * 60_000),
+      [resultKey("codex", "work-profile")]: readyResultTakenAt(
+        codexReady(),
+        NOW - 4 * 60_000,
+      ),
     };
 
     const { rerenderPopover } = renderPopover();
@@ -2683,7 +2694,10 @@ describe("<RateLimitPopover /> rail", () => {
     // A `force: false` read the host answered from its gauge: this renderer
     // stamps its receipt time on the reading, the gauge is still 4 minutes old.
     mocks.results = {
-      [resultKey("codex", "work-profile")]: withLastGoodAt(Date.now()),
+      [resultKey("codex", "work-profile")]: readyResultTakenAt(
+        codexReady(),
+        Date.now(),
+      ),
     };
     rerenderPopover();
 
@@ -2828,7 +2842,7 @@ describe("<RateLimitPopover /> rail", () => {
       },
     ];
     mocks.results = {
-      codex: readyResult(codexReady()),
+      codex: readyResultTakenAt(codexReady(), NOW),
       [resultKey("codex", "work-profile")]: {
         ...readyResult(codexReady()),
         isFetching: true,
@@ -2851,8 +2865,8 @@ describe("<RateLimitPopover /> rail", () => {
 
   it("skips open-time refresh only for a row whose summary is fresh AND cached; a stale-summary cached row still fetches", () => {
     // The mount hook (`useRefreshProviderRateLimitsOnMount`) now skips ONLY
-    // when the host-persisted summary (`usageUpdatedAt`) is fresh AND a
-    // detailed value is cached - see its own suite's skip matrix. The ambient
+    // when the host-persisted summary (`usageUpdatedAt`) is fresh AND the
+    // cached reading is as new - see its own suite's skip matrix. The ambient
     // row here has both, so it stays passive on open; the work-profile row's
     // summary is past the freshness window despite carrying a cached value,
     // so opening the popover still fetches it.
@@ -2879,8 +2893,11 @@ describe("<RateLimitPopover /> rail", () => {
       },
     ];
     mocks.results = {
-      codex: readyResult(codexReady()),
-      [resultKey("codex", "work-profile")]: readyResult(codexReady()),
+      codex: readyResultTakenAt(codexReady(), NOW),
+      [resultKey("codex", "work-profile")]: readyResultTakenAt(
+        codexReady(),
+        NOW,
+      ),
     };
 
     renderPopover();
@@ -4400,8 +4417,11 @@ describe("<RateLimitPopover /> per-provider refresh", () => {
       },
     ];
     mocks.results = {
-      codex: readyResult(codexReady()),
-      [resultKey("codex", "work-profile")]: readyResult(codexReady()),
+      codex: readyResultTakenAt(codexReady(), NOW),
+      [resultKey("codex", "work-profile")]: readyResultTakenAt(
+        codexReady(),
+        NOW,
+      ),
     };
     renderPopover();
     fireEvent.click(screen.getByRole("tab", { name: "Codex" }));

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, renderHook, waitFor } from "@testing-library/react";
+import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { DEFAULT_ACCOUNT_CONTEXT } from "@traycer/protocol/common/schemas";
 import type {
@@ -15,11 +15,19 @@ import {
   type HostRpcRegistry,
 } from "@traycer/protocol/host/index";
 import type { ReactNode } from "react";
-import { queryKeys } from "@/lib/query-keys";
+import { providersListQueryKey, queryKeys } from "@/lib/query-keys";
 import { hostRpcSchedulingPolicy } from "@/lib/host-rpc-policy/host-method-policy-table";
 import type { RunTargetHost } from "@/hooks/rate-limits/use-run-target-host";
-import { __resetProviderRateLimitFetchesForTests } from "@/lib/rate-limits/provider-rate-limit-fetch";
-import type { RateLimitUsageResponse } from "@/lib/rate-limits/rate-limit-envelope";
+import { observeProfileUsage } from "@/lib/rate-limits/observe-profile-usage";
+import {
+  __resetProviderRateLimitFetchesForTests,
+  fetchProviderRateLimits,
+} from "@/lib/rate-limits/provider-rate-limit-fetch";
+import {
+  buildProviderRateLimitEnvelope,
+  type ProviderRateLimitEnvelope,
+  type RateLimitUsageResponse,
+} from "@/lib/rate-limits/rate-limit-envelope";
 import { rateLimitProviderState } from "./profile-usage-fixtures";
 
 // Mirrors `use-profile-usage-comparison.test.tsx`'s mocking approach:
@@ -142,6 +150,23 @@ function goodResponse(): RateLimitUsageResponse {
       subscriptionType: "max" as const,
       fiveHour: { usedPercent: 10, resetsAt: null, durationMinutes: 300 },
       sevenDay: null,
+      sevenDayOpus: null,
+      sevenDaySonnet: null,
+      modelScoped: [],
+      extraUsage: null,
+    },
+  };
+}
+
+function weeklyUse(usedPercent: number): RateLimitUsageResponse {
+  return {
+    ...goodResponse(),
+    providerRateLimits: {
+      provider: "claude-code",
+      available: true,
+      subscriptionType: "max",
+      fiveHour: null,
+      sevenDay: { usedPercent, resetsAt: null, durationMinutes: 10_080 },
       sevenDayOpus: null,
       sevenDaySonnet: null,
       modelScoped: [],
@@ -285,6 +310,89 @@ describe("useProfileUsagePresentation", () => {
     expect(result.current.entries.get("p-fresh")?.projection.kind).toBe(
       "detail",
     );
+  });
+
+  it("shows the run target the newest reading of an account another computer read", async () => {
+    const queryClient = new QueryClient();
+    const stopObserving = observeProfileUsage(queryClient);
+    const mac = buildHostScope("mac", queryClient, () => weeklyUse(3), true);
+    const linux = buildHostScope(
+      "linux",
+      queryClient,
+      () => weeklyUse(3),
+      true,
+    );
+    scopesRef.byHostId.set("linux", linux.scope);
+    const personal = profile("personal", "managed", "Personal", {
+      credentialIdentity: {
+        kind: "spend-scoped",
+        spendScopeKey: {
+          providerId: "claude-code",
+          accountId: "account-1",
+          organizationId: null,
+        },
+        provenance: "test",
+      },
+    });
+    const list = (hostId: string): void => {
+      queryClient.setQueryData(providersListQueryKey(hostId), {
+        native: null,
+        providers: [
+          {
+            ...rateLimitProviderState("claude-code", "authenticated"),
+            profiles: [personal],
+          },
+        ],
+      });
+    };
+    const anHourAgo = Date.now() - 60 * 60_000;
+    queryClient.setQueryData<ProviderRateLimitEnvelope>(
+      queryKeys.hostMethod<HostRpcRegistry, "host.getRateLimitUsage">(
+        "linux",
+        "host.getRateLimitUsage",
+        {
+          accountContext: DEFAULT_ACCOUNT_CONTEXT,
+          providerId: "claude-code",
+          profileId: "personal",
+        },
+      ),
+      buildProviderRateLimitEnvelope(undefined, weeklyUse(97), anHourAgo),
+      { updatedAt: anHourAgo },
+    );
+    list("linux");
+    const { result } = renderHook(
+      () =>
+        useProfileUsagePresentation({
+          runTargetHostId: "linux",
+          providerId: "claude-code",
+          profiles: [personal],
+        }),
+      { wrapper: wrapperFor(queryClient) },
+    );
+    const shown = () => result.current.entries.get("personal")?.projection;
+    expect(shown()).toMatchObject({
+      kind: "stale",
+      compactWindow: { window: { usedPercent: 97 } },
+    });
+
+    await fetchProviderRateLimits(
+      mac.scope.fetchScope,
+      {
+        providerId: "claude-code",
+        accountContext: DEFAULT_ACCOUNT_CONTEXT,
+        profileId: "personal",
+      },
+      { force: false },
+    );
+    act(() => list("mac"));
+
+    await waitFor(() =>
+      expect(shown()).toMatchObject({
+        kind: "detail",
+        compactWindow: { window: { usedPercent: 3 } },
+      }),
+    );
+    stopObserving();
   });
 
   it("does not present cached hard-limit semantics for a managed Antigravity profile", () => {

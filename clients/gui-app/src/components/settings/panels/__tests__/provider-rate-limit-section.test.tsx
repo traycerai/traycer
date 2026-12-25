@@ -229,7 +229,7 @@ describe("ProviderRateLimitForProvider", () => {
       providerId: "codex",
       profileId: "work-profile",
       usageUpdatedAt: 123,
-      hasCachedValue: false,
+      cachedReadingAt: null,
       fetchEligible: true,
       refetch: mocks.refetch,
     });

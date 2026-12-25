@@ -121,7 +121,7 @@ function hasUsableCredential(status: ProviderAuthStatus): boolean {
   return status === "authenticated" || status === "configured";
 }
 
-function hasUsableProfileCredential(profile: ProviderProfile): boolean {
+export function hasUsableProfileCredential(profile: ProviderProfile): boolean {
   if (profile.readability?.kind === "unreadable") return false;
   if (profile.presence?.kind === "revoking") return false;
   return hasUsableCredential(profile.auth.status);

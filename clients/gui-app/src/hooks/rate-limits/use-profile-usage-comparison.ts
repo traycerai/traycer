@@ -68,11 +68,12 @@ const EMPTY_RATE_LIMIT_REQUESTS: ReadonlyArray<
  *
  * Cache-only observation: every envelope query mounts with
  * `PASSIVE_PROVIDER_RATE_LIMIT_OPTIONS` (`enabled: false`), so calling this
- * hook - on picker mount, profile-menu open, hover, focus, or row change -
- * never itself initiates a `host.getRateLimitUsage` request. It only
- * reflects whatever another actor (the app-shell poll, an explicit refresh
- * from this same hook, or another mounted observer of the same host) has
- * already written into that exact `(host, provider, profile)` cache key.
+ * hook - on picker mount, hover, focus, or row change - never itself
+ * initiates a `host.getRateLimitUsage` request. It only reflects whatever
+ * another actor (the app-shell poll, a refresh or `ensureFresh` from this same
+ * hook, another mounted observer of the same host, or another computer signed
+ * in to the same account - `shareAccountUsage`) has already written into that
+ * exact `(host, provider, profile)` cache key.
  *
  * Explicit refresh addresses exactly one `(host, provider, profile)`: the
  * `ephemeralProcess` lane (codex, claude-code, grok) calls

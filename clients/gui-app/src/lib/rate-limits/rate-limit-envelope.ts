@@ -137,6 +137,27 @@ export interface ProviderRateLimitEnvelope {
   readonly lastFailureAt: number | null;
   readonly credentialGeneration: string | null;
   readonly episode: number;
+  /**
+   * Set while `lastGood` is a reading another computer signed in to the same
+   * account took (`shareAccountUsage`), which `lastGoodAt` then dates exactly.
+   */
+  readonly fromAnotherComputer?: true;
+}
+
+/**
+ * When the reading an envelope holds was taken. A computer can answer with a
+ * reading it took a little earlier, so its own is dated by its list row
+ * (`usageUpdatedAt`), and by its arrival when the computer has read the
+ * account again since.
+ */
+export function usageReadingTakenAt(
+  envelope: ProviderRateLimitEnvelope | undefined,
+  usageUpdatedAt: number | null,
+): number | null {
+  if (envelope === undefined || envelope.lastGoodAt === null) return null;
+  return envelope.fromAnotherComputer === true || usageUpdatedAt === null
+    ? envelope.lastGoodAt
+    : Math.min(envelope.lastGoodAt, usageUpdatedAt);
 }
 
 /**
@@ -296,7 +317,10 @@ function credentialGenerationChanged(
 function carriedRun(
   previous: ProviderRateLimitEnvelope | undefined,
   latest: UnavailableProviderRateLimits,
-): Pick<ProviderRateLimitEnvelope, "lastGood" | "lastGoodAt" | "episode"> {
+): Pick<
+  ProviderRateLimitEnvelope,
+  "lastGood" | "lastGoodAt" | "fromAnotherComputer" | "episode"
+> {
   if (credentialGenerationChanged(previous, latest)) {
     return { lastGood: null, lastGoodAt: null, episode: nextEpisode() };
   }
@@ -307,6 +331,9 @@ function carriedRun(
   return {
     lastGood: previous?.lastGood ?? null,
     lastGoodAt: previous?.lastGoodAt ?? null,
+    ...(previous?.fromAnotherComputer === true
+      ? { fromAnotherComputer: true }
+      : {}),
     episode,
   };
 }

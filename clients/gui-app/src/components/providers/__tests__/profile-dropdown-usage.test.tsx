@@ -142,7 +142,10 @@ function renderDropdown(
   usagePresentation: ProfileDropdownUsagePresentation | null,
   onSelectProfile: (profileId: string | null) => void,
 ) {
-  const dropdown = (profiles: readonly ProviderProfile[]) => (
+  const dropdown = (
+    profiles: readonly ProviderProfile[],
+    usage: ProfileDropdownUsagePresentation | null,
+  ) => (
     <TooltipProvider>
       <ProfileDropdownWithOpenHandle
         openHandle={null}
@@ -163,7 +166,7 @@ function renderDropdown(
         profileEnablementPending={null}
         contentContainer={null}
         onCloseAutoFocus={null}
-        usagePresentation={usagePresentation}
+        usagePresentation={usage}
         eligibilityControls={null}
         admissionByProfileId={null}
         showTerminalBadge
@@ -172,12 +175,15 @@ function renderDropdown(
       />
     </TooltipProvider>
   );
-  const { rerender } = render(dropdown(initialProfiles));
+  const { rerender } = render(dropdown(initialProfiles, usagePresentation));
   fireEvent.pointerDown(
     screen.getByRole("button", { name: /^Codex profile:/ }),
     { button: 0, ctrlKey: false },
   );
-  return (next: readonly ProviderProfile[]) => rerender(dropdown(next));
+  return (
+    next: readonly ProviderProfile[],
+    usage: ProfileDropdownUsagePresentation | null,
+  ) => rerender(dropdown(next, usage));
 }
 
 describe("ProfileDropdown picker usage opt-in", () => {
@@ -211,6 +217,33 @@ describe("ProfileDropdown picker usage opt-in", () => {
     ).toBeDefined();
     expect(screen.queryByTestId("profile-usage-bar-null")).toBeNull();
     expect(screen.queryByRole("complementary")).toBeNull();
+  });
+
+  it("asks the computer for each account it can read, once, when the list opens", async () => {
+    const readAmbient = vi.fn(() => Promise.resolve());
+    const readWork = vi.fn(() => Promise.resolve());
+    const refresh = vi.fn(() => Promise.resolve());
+    const usage = (isHostReady: boolean): ProfileDropdownUsagePresentation => ({
+      isHostReady,
+      entries: new Map([
+        [null, { ...semanticEntry(refresh, false), ensureFresh: readAmbient }],
+        [
+          "work",
+          { ...detailEntry("work", refresh, true), ensureFresh: readWork },
+        ],
+      ]),
+    });
+
+    const update = renderDropdown(PROFILES, usage(false), vi.fn());
+    await screen.findByTestId("profile-usage-bar-work");
+    expect(readWork).not.toHaveBeenCalled();
+
+    update(PROFILES, usage(true));
+    update(PROFILES, usage(true));
+
+    expect(readWork).toHaveBeenCalledTimes(1);
+    expect(readAmbient).not.toHaveBeenCalled();
+    expect(refresh).not.toHaveBeenCalled();
   });
 
   it("opens usage details only when a compact row is focused or hovered", async () => {
@@ -355,31 +388,33 @@ describe("ProfileDropdown picker usage opt-in", () => {
 
   it("keeps usage on a mounted row and clears it when that row moves into the At limit section", async () => {
     const refresh = vi.fn(() => Promise.resolve());
-    const updateProfiles = renderDropdown(
-      PROFILES,
-      {
-        isHostReady: true,
-        entries: new Map([[null, semanticEntry(refresh, true)]]),
-      },
-      vi.fn(),
-    );
+    const usage: ProfileDropdownUsagePresentation = {
+      isHostReady: true,
+      entries: new Map([[null, semanticEntry(refresh, true)]]),
+    };
+    const update = renderDropdown(PROFILES, usage, vi.fn());
     fireEvent.pointerMove(
       await screen.findByRole("menuitem", {
         name: /Local sign-in on this computer/,
       }),
     );
     const card = await screen.findByRole("complementary");
-    updateProfiles([
-      {
-        ...AMBIENT,
-        rateLimitStatus: "hard_limit",
-        rateLimitLimitedScopes: [{ family: "Gemini", severity: "hard_limit" }],
-      },
-      WORK,
-    ]);
+    update(
+      [
+        {
+          ...AMBIENT,
+          rateLimitStatus: "hard_limit",
+          rateLimitLimitedScopes: [
+            { family: "Gemini", severity: "hard_limit" },
+          ],
+        },
+        WORK,
+      ],
+      usage,
+    );
     expect(screen.getByRole("complementary")).toBe(card);
 
-    updateProfiles([{ ...AMBIENT, rateLimitStatus: "hard_limit" }, WORK]);
+    update([{ ...AMBIENT, rateLimitStatus: "hard_limit" }, WORK], usage);
     expect(
       within(screen.getByRole("group", { name: "At limit" })).getByRole(
         "menuitem",
@@ -397,23 +432,20 @@ describe("ProfileDropdown picker usage opt-in", () => {
       ...expired,
       auth: { ...expired.auth, status: "unauthenticated" },
     };
-    const updateProfiles = renderDropdown(
-      [AMBIENT, WORK, signedOut],
-      {
-        isHostReady: true,
-        entries: new Map([
-          [
+    const usage: ProfileDropdownUsagePresentation = {
+      isHostReady: true,
+      entries: new Map([
+        [
+          "expired",
+          detailEntry(
             "expired",
-            detailEntry(
-              "expired",
-              vi.fn(() => Promise.resolve()),
-              true,
-            ),
-          ],
-        ]),
-      },
-      vi.fn(),
-    );
+            vi.fn(() => Promise.resolve()),
+            true,
+          ),
+        ],
+      ]),
+    };
+    const update = renderDropdown([AMBIENT, WORK, signedOut], usage, vi.fn());
     const section = await screen.findByRole("group", {
       name: "Needs sign-in",
     });
@@ -422,7 +454,7 @@ describe("ProfileDropdown picker usage opt-in", () => {
     ).toBeDefined();
     expect(screen.queryByTestId("profile-usage-bar-expired")).toBeNull();
 
-    updateProfiles([AMBIENT, WORK, expired]);
+    update([AMBIENT, WORK, expired], usage);
     expect(screen.queryByRole("group", { name: "Needs sign-in" })).toBeNull();
     expect(screen.getByTestId("profile-usage-bar-expired")).toBeDefined();
   });

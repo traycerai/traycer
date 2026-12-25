@@ -39,7 +39,7 @@ export interface ProviderRateLimitRefreshInput {
   readonly providerId: RateLimitProviderId;
   readonly profileId: string | null;
   readonly usageUpdatedAt: number | null;
-  readonly hasCachedValue: boolean;
+  readonly cachedReadingAt: number | null;
   readonly fetchEligible: boolean;
   readonly isFetching: boolean;
   readonly refetch: () => Promise<unknown>;
@@ -49,7 +49,7 @@ export function useProviderRateLimitRefresh({
   providerId,
   profileId,
   usageUpdatedAt,
-  hasCachedValue,
+  cachedReadingAt,
   fetchEligible,
   isFetching,
   refetch,
@@ -65,7 +65,7 @@ export function useProviderRateLimitRefresh({
     providerId,
     profileId,
     usageUpdatedAt,
-    hasCachedValue,
+    cachedReadingAt,
     fetchEligible,
     refetch,
   });

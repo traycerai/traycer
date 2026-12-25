@@ -83,8 +83,9 @@ export interface ProfileUsageComparisonEntry {
   /** Addresses exactly this `(host, provider, profile)` - see
    *  `useProfileUsageComparison`'s doc comment for routing. */
   readonly refresh: () => Promise<void>;
-  /** Non-forced sibling of `refresh` for AUTOMATIC callers (the composer
-   *  banner's single unknown-destination check). On the `ephemeralProcess`
+  /** Non-forced sibling of `refresh` for AUTOMATIC callers (the picker's
+   *  account list opening, the composer banner's single unknown-destination
+   *  check). On the `ephemeralProcess`
    *  lane (claude-code / codex / grok / antigravity) it passes `force: false`, so it no-ops
    *  on still-fresh cache and lets the host serve its gauge inside its floors -
    *  including the long one it keeps after a Claude `usage_fetch_failed` -
