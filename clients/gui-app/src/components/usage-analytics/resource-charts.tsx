@@ -44,29 +44,7 @@ function date(at: number, grain: Response["grain"]): string {
   return grain === "day" ? day : `${day} ${timeFormatter.format(at)}`;
 }
 
-function totalCoverage(
-  data: Response,
-  metric: Metric,
-  index: number,
-): string | null {
-  const running = data.running[index];
-  if (running === null || running < 1) return null;
-  const hasValue =
-    metric.write === null
-      ? metric.used.avg[index] !== null ||
-        metric.used.peak[index] !== null ||
-        (metric.given !== null && metric.given.avg[index] !== null)
-      : metric.used.avg[index] !== null || metric.write.avg[index] !== null;
-  if (!hasValue) return null;
-  const measured = metric.used.sandboxes[index] ?? 0;
-  return `${measured} of ${running} sandboxes`;
-}
-
-function option(
-  data: Response,
-  metric: Metric,
-  totals: boolean,
-): UsageChartOption {
+function option(data: Response, metric: Metric): UsageChartOption {
   const values = (series: Series, field: "avg" | "peak") =>
     series[field].map((v) => (v === null ? null : v / metric.divisor));
   const avg = values(metric.used, "avg");
@@ -245,8 +223,6 @@ function option(
           if (metric.kept !== null) add("Kept asleep", metric.kept.avg[index]);
         }
         if (parts.length > 1) parts[parts.length - 1] += ` ${metric.unit}`;
-        const coverage = totals ? totalCoverage(data, metric, index) : null;
-        if (coverage !== null) parts.push(coverage);
         return parts.join(" · ");
       },
     },
@@ -259,8 +235,8 @@ interface ResourceChartsProps {
   readonly loading: boolean;
   readonly unavailable: boolean;
   readonly retry: () => void;
-  readonly totals: boolean;
-  readonly layout: "detail" | "totals";
+  /** `wide` draws its charts in one row where they fit, `detail` two by two. */
+  readonly layout: "detail" | "wide";
 }
 
 interface Frame {
@@ -376,7 +352,7 @@ function ChartFrame(
     content = (
       <div className="relative">
         <EChartsContainer
-          option={option(data, metric, props.totals)}
+          option={option(data, metric)}
           className="h-[clamp(7rem,16vh,9rem)] w-full"
           ariaLabel={`${frame.title} over time`}
           testId={`resource-chart-${props.index}`}
@@ -442,7 +418,7 @@ function legendClass(label: string): string {
 export function ResourceCharts(props: ResourceChartsProps): ReactNode {
   let columns = "@sm:grid-cols-2";
   if (props.data?.diskActivityMeasured === false) columns = "@sm:grid-cols-3";
-  else if (props.layout === "totals") columns = "@lg:grid-cols-4";
+  else if (props.layout === "wide") columns = "@lg:grid-cols-4";
   const labels = ["Used", "Peak", "Given", "Kept asleep", "Asleep"];
   if (props.data?.diskActivityMeasured !== false) labels.push("Read", "Write");
   return (
