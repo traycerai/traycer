@@ -26,6 +26,7 @@ import {
   chatFindMessageContentUnitId,
   chatFindSegmentUnitId,
   type ChatFindUnit,
+  chatFindConnectorLineUnitId,
 } from "@/components/chat/chat-find";
 import { queryMountedChatFindUnit } from "@/components/chat/chat-find-highlighter";
 import { AssistantMessageBody } from "@/components/chat/chat-message-assistant-body";
@@ -40,7 +41,10 @@ import {
   questionLabelFindUnitId,
   questionTitleFindUnitId,
 } from "@/components/chat/segments/question-find-units";
+import { TriggerProposalContext } from "@/components/chat/segments/trigger-proposal-context";
 import { TabHostProvider } from "@/components/epic-canvas/tab-host-provider";
+import { personSend } from "@/components/courier/__tests__/courier-person-send-fixture";
+import { projectCourierTranscript } from "@/components/courier/courier-transcript-projection";
 import { CourierSkinContext } from "@/components/courier/courier-skin-context";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { drawnTextMatches } from "@/lib/find-engine/drawn-text-lines";
@@ -551,6 +555,49 @@ describe("a proposal card's counted words and its drawn ones", () => {
     ]);
   });
 
+  it.each([
+    {
+      dismissed: false,
+      isBot: false,
+      counted: "Sentry\nAcme web\nError, fatal",
+    },
+    {
+      dismissed: false,
+      isBot: true,
+      counted: "Sentry\nAcme web\nError, fatal",
+    },
+    {
+      dismissed: true,
+      isBot: true,
+      counted: "Sentry\nAcme web · Sentry issue created\nError, fatal",
+    },
+  ])(
+    "agree on a trigger to resume (dismissed: $dismissed, bot conversation: $isBot)",
+    ({ dismissed, isBot, counted }) => {
+      const message = assistant([
+        tool({
+          triggerProposal: {
+            ...rule,
+            filters: { levels: ["error", "fatal"] },
+            heldBecause: "paused",
+            scopeLabel: "Acme web",
+            installSnapshot: { state: "disconnected" },
+            dismissed,
+          },
+        }),
+      ]);
+      drawAssistant(message, isBot);
+      const units = unitsOf([message], isBot);
+      openForMatches(units);
+
+      expectUnits(units, { [unitId]: counted }, [
+        "Resume trigger",
+        "Dismissed",
+        "Level",
+      ]);
+    },
+  );
+
   // Only its provider knows what such a card calls the event.
   it.each([false, true])(
     "leave out the event of a trigger the person can act on (bot conversation: %o)",
@@ -582,6 +629,72 @@ describe("a proposal card's counted words and its drawn ones", () => {
       expect(queryMountedChatFindUnit(document.body, unitId)).toBeNull();
     },
   );
+});
+
+describe("a trigger line's counted words and its drawn ones", () => {
+  it.each(
+    [false, true].flatMap((isBot) => [
+      {
+        isBot,
+        line: {
+          kind: "watching" as const,
+          provider: "sentry",
+          bindingId: "binding-1",
+          line: "Watching new issues in Sentry",
+        },
+        counted: "Watching new issues in Sentry",
+      },
+      {
+        isBot,
+        line: {
+          kind: "receiver" as const,
+          provider: "sentry",
+          receiver: "Sentry triage",
+        },
+        counted: "Sentry › Sentry triage",
+      },
+    ]),
+  )("agree on “$counted” (bot conversation: $isBot)", (input) => {
+    // A line stands under its reply; one that leads a turn is drawn by the row.
+    const message = assistant([
+      personSend("reply", "Done", 1),
+      tool({ connectorLine: input.line }),
+    ]);
+    const shown = input.isBot
+      ? projectCourierTranscript({
+          messages: [message],
+          judgingApprovalIds: new Set(),
+          exchangePeers: new Map(),
+        })
+      : [message];
+    // With a bot to open, the line is the button a bot's conversation draws.
+    draw(
+      <TriggerProposalContext.Provider
+        value={{
+          bot: {
+            taskId: REQUEST_IDS.epicId,
+            botOwnerKey: "owner-1",
+            botChatId: REQUEST_IDS.chatId,
+          },
+          hostId: "host-a",
+          canEdit: true,
+          connecting: false,
+          connect: () => undefined,
+          confirmation: () => null,
+        }}
+      >
+        {assistantBody(shown[0])}
+      </TriggerProposalContext.Provider>,
+      input.isBot,
+    );
+    const lineUnitId = chatFindConnectorLineUnitId("tool-1");
+    const units = unitsOf(shown, input.isBot).filter(
+      (unit) => unit.unitId === lineUnitId,
+    );
+    openForMatches(units);
+
+    expectUnits(units, { [lineUnitId]: input.counted }, []);
+  });
 });
 
 describe("a decided approval's counted words and its drawn ones", () => {

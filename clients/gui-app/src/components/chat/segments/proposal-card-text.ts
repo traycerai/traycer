@@ -5,7 +5,7 @@ import type {
 } from "@traycer/protocol/persistence/epic/connector-proposal";
 import { triggerParameterLabel } from "@/hooks/bot-triggers/bot-trigger-model";
 import type { ToolSegment } from "@/stores/composer/chat-store";
-import { proposedEventLabel } from "./trigger-proposal-policy";
+import { proposedEventLabel, resumesTrigger } from "./trigger-proposal-policy";
 
 /** Find's unit in the card of a connector or a trigger a bot proposed. */
 export function proposalFindUnitId(blockId: string): string {
@@ -20,15 +20,16 @@ export function triggerProposalText(
   readonly scope: string;
   readonly filters: ReadonlyArray<string>;
 } {
+  const resumes = resumesTrigger(proposal);
   return {
     name: connectorCatalogueName(proposal.catalogueId) ?? proposal.catalogueId,
     scope: "state" in proposal ? proposal.scopeKey : proposal.scopeLabel,
-    filters: Object.entries(proposal.filters).map(
-      ([key, value]) =>
-        `${triggerParameterLabel(key)} · ${
-          Array.isArray(value) ? value.join(", ") : String(value)
-        }`,
-    ),
+    filters: Object.entries(proposal.filters).map(([key, value]) => {
+      const values = Array.isArray(value) ? value.join(", ") : String(value);
+      return resumes && key === "levels"
+        ? values.charAt(0).toUpperCase() + values.slice(1)
+        : `${triggerParameterLabel(key)} · ${values}`;
+    }),
   };
 }
 
@@ -65,8 +66,12 @@ export function proposalFindText(
     "state" in trigger ? trigger.state === "dismissed" : trigger.dismissed;
   if (dismissed && !isBotConversation) return null;
   const { filters, name, scope } = triggerProposalText(trigger);
-  const event = isEventFound(trigger)
-    ? [proposedEventLabel(trigger, undefined)]
-    : [];
-  return [name, scope, ...event, ...filters].join("\n");
+  const place = isEventFound(trigger)
+    ? [scope, proposedEventLabel(trigger, undefined)]
+    : [scope];
+  return [
+    name,
+    place.join(resumesTrigger(trigger) ? " · " : "\n"),
+    ...filters,
+  ].join("\n");
 }

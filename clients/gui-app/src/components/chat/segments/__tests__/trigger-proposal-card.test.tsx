@@ -2,6 +2,7 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { TriggerProposalStamp } from "@traycer/protocol/persistence/epic/connector-proposal";
+import { ProposalRequestShell } from "@/components/chat/segments/request-shell";
 import { TriggerProposalCard } from "@/components/chat/segments/trigger-proposal-card";
 
 afterEach(cleanup);
@@ -160,4 +161,61 @@ describe("TriggerProposalCard", () => {
     ).toBeTruthy();
     expect(screen.getByText("Issue priority · High")).toBeTruthy();
   });
+
+  function drawHeld(
+    heldBecause: TriggerProposalStamp["heldBecause"],
+    view: "plain" | "bubble",
+  ) {
+    return render(
+      <TriggerProposalCard
+        blockId="proposal-block"
+        proposal={{ ...PROPOSAL, heldBecause }}
+        eventLabel="Issue created"
+        status={null}
+        disconnected={false}
+        actions={null}
+        renderRequest={
+          view === "bubble"
+            ? (request) => (
+                <ProposalRequestShell
+                  blockId="proposal-block"
+                  request={request}
+                  askedAt={1}
+                />
+              )
+            : undefined
+        }
+      />,
+    );
+  }
+
+  it.each(["plain", "bubble"] as const)(
+    "draws a paused trigger as one to resume, in lines, in the %s card",
+    (view) => {
+      drawHeld("paused", view);
+
+      screen.getByText("Resume trigger");
+      expect(screen.queryByText("Add trigger")).toBeNull();
+      expect(screen.queryByText("Trigger")).toBeNull();
+      expect(screen.getByText(/^checkout-web/).textContent).toBe(
+        "checkout-web · Issue created",
+      );
+      screen.getByText("Fatal");
+      expect(screen.queryByText("Issue created")).toBeNull();
+      expect(screen.queryByText("Level · fatal")).toBeNull();
+    },
+  );
+
+  it.each(["turned_down", "allow", undefined] as const)(
+    "draws the ordinary card for a trigger held because of %s",
+    (heldBecause) => {
+      drawHeld(heldBecause, "plain");
+
+      screen.getByText("Add trigger");
+      screen.getByText("checkout-web");
+      screen.getByText("Issue created");
+      screen.getByText("Level · fatal");
+      expect(screen.queryByText("Resume trigger")).toBeNull();
+    },
+  );
 });

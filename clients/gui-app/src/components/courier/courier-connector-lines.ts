@@ -1,18 +1,34 @@
+import {
+  connectorHeaderLabel,
+  connectorProviderLabel,
+} from "@traycer/protocol/environment/connector-provider-labels";
 import type { ConnectorLine } from "@traycer/protocol/persistence/epic/connector-proposal";
 
 /** The kinds of line this app draws. */
-export type DrawnConnectorLine = Extract<ConnectorLine, { kind: "changed" }>;
+export type DrawnConnectorLine = Extract<
+  ConnectorLine,
+  { kind: "changed" | "watching" | "receiver" }
+>;
 
 /** `line` when it is drawn. Any other leaves its call as it is without one. */
 export function drawnConnectorLine(
   line: ConnectorLine | undefined,
 ): DrawnConnectorLine | null {
-  return line?.kind === "changed" ? line : null;
+  switch (line?.kind) {
+    case "changed":
+    case "watching":
+    case "receiver":
+      return line;
+    case undefined:
+      return null;
+  }
 }
 
-/** A line's own words, as find reads them. */
+/** A line's own words, as it draws them and find reads them. */
 export function connectorLineText(line: DrawnConnectorLine): string {
-  return line.line;
+  return line.kind === "receiver"
+    ? `${connectorHeaderLabel(connectorProviderLabel(line.provider))} › ${line.receiver}`
+    : line.line;
 }
 
 const lines = new WeakMap<object, DrawnConnectorLine>();

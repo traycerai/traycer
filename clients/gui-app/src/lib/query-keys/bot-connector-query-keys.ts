@@ -170,16 +170,6 @@ export const botConnectorQueryKeys = {
     ...scopeParts(scope),
     ...botParts(bot),
   ],
-  /** What the bot may do in a service without asking. */
-  standing: (
-    scope: BotConnectorReadScope,
-    bot: ConnectorBotKey,
-  ): readonly unknown[] => [
-    "bot-connector-settings",
-    "standing",
-    ...scopeParts(scope),
-    ...botParts(bot),
-  ],
 };
 
 /**
