@@ -39,14 +39,25 @@ export function madeChanges(
   run: readonly SkillChangeStanding[],
 ): readonly SkillChangeStanding[] {
   return run.filter(
-    ({ outcome, onlyDecides, change: { skillId } }, index) =>
-      outcome !== "deciding" &&
-      (!onlyDecides ||
-        !run
-          .slice(0, index)
-          .some(
-            ({ change, decidable }) => decidable && change.skillId === skillId,
-          )),
+    (standing, index) =>
+      standing.outcome !== "deciding" &&
+      (!standing.onlyDecides ||
+        !run.slice(0, index).some((earlier) => tellsOf(earlier, standing))),
+  );
+}
+
+/** Whether what `earlier` says became of it can be what `decision` decided. */
+function tellsOf(
+  earlier: SkillChangeStanding,
+  decision: SkillChangeStanding,
+): boolean {
+  // An accept took another change than one that was declined.
+  const tookAnother =
+    decision.outcome === "applied" && earlier.outcome === "declined";
+  return (
+    earlier.decidable &&
+    !tookAnother &&
+    earlier.change.skillId === decision.change.skillId
   );
 }
 

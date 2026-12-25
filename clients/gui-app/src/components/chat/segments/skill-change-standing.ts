@@ -103,7 +103,8 @@ export interface SkillChangeStanding {
   readonly accepted: AcceptedProposal | null;
   /**
    * A decision on the skill after it can be the one on it: it waited, though it
-   * can have been live here at once, and is not known to have ended undecided.
+   * can have been live here at once, is not known to have ended undecided, and
+   * can still tell the person viewing what became of it.
    */
   readonly decidable: boolean;
 }
@@ -279,7 +280,13 @@ function proposalStanding(
   const opensSkill: SkillOpened | null =
     listed === undefined || listed.inUse === null ? null : { kind: "skill" };
   if (told === null)
-    return { ...applied, outcome: "proposed", opens: opensSkill };
+    return {
+      ...applied,
+      outcome: "proposed",
+      opens: opensSkill,
+      // Once read, a list that does not tell never will.
+      decidable: listed === undefined,
+    };
   if (recorded === null)
     return { ...applied, outcome: "proposed", opens: null };
   const { entry, later } = recorded;
