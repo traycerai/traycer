@@ -1,6 +1,7 @@
 import type { ConnectorBindingSchema } from "@traycer/protocol/environment/connector-bindings";
 import type { ConnectorBindingDetails } from "@traycer/protocol/environment/connector-bot-settings";
 import {
+  isFilledParameter,
   shownLabel,
   triggerParameterLabel,
   type TriggerDraft,
@@ -55,7 +56,7 @@ export function triggerLines(input: {
       ({ kind }) => kind === trigger.kind,
     );
     if (definition?.addressesBot === true) continue;
-    const filter = (definition?.parameters ?? [])
+    const filter = saidParameters(definition?.parameters ?? [], trigger)
       .map(({ key }) =>
         filterWords(
           binding.provider,
@@ -81,6 +82,25 @@ export function triggerLines(input: {
   return [joined([place, labels.join(", ")]), filter].filter(
     (line) => line !== "",
   );
+}
+
+/**
+ * The parameters a person sets. What Traycer filled in is said only where it
+ * is stored without them, as the one filter the trigger has.
+ */
+function saidParameters(
+  parameters: ConnectorBindingSchema["triggers"][number]["parameters"],
+  trigger: TriggerDraft,
+) {
+  const isStored = ({ key }: { readonly key: string }) =>
+    Object.hasOwn(trigger.parameters, key);
+  const set = parameters.filter((parameter) => !isFilledParameter(parameter));
+  const filled = parameters.filter(
+    (parameter) => isFilledParameter(parameter) && isStored(parameter),
+  );
+  return set.length === 0 || set.some(isStored) || filled.length === 0
+    ? set
+    : filled;
 }
 
 function joined(parts: readonly string[]): string {
