@@ -22,6 +22,8 @@ export function useBotListening(args: {
   readonly provider: PlacesProvider;
   /** Whether the bot is in the service; null while that loads. */
   readonly connected: boolean | null;
+  /** How many teams the bot is in. Null for a service without teams. */
+  readonly teams: number | null;
   readonly disabled: boolean;
   /** The levels show, and cannot be changed. */
   readonly locked: boolean;
@@ -66,6 +68,7 @@ export function useBotListening(args: {
       ? {
           bot,
           provider,
+          teams: args.teams,
           anchor,
           locked: args.locked,
           onClose: close,

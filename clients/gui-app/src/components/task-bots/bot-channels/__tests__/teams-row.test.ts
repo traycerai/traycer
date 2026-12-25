@@ -584,6 +584,12 @@ describe("a bot's Teams row", () => {
         "@Reviewer · everything in Engineering › Alerts · mentions only in Marketing",
       ],
       [
+        "everything in a channel while every team hears mentions only",
+        TEAMS_PAGE_STATES["mentions-only"].app,
+        ["Engineering › Alerts"],
+        "@Reviewer · mentions only",
+      ],
+      [
         "an adding team with hearsAll false beside an added team that hears all",
         {
           ...on,

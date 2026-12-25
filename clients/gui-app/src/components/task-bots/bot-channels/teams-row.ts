@@ -232,23 +232,28 @@ function connectedRow(input: TeamsRowInput, app: ConnectedTeamsApp): TeamsRow {
   return { ...inTeams, line: connectedLine(app, input.everythingIn) };
 }
 
+/** The teams the bot is in, without those that are still adding it. */
+export function addedTeams(app: ConnectedTeamsApp): ConnectedTeamsApp["teams"] {
+  return app.teams.filter((team) => team.state === "added");
+}
+
 function connectedLine(
   app: ConnectedTeamsApp,
   everythingIn: readonly string[],
 ): string {
+  const added = addedTeams(app);
+  const limited = added.filter((team) => !team.hearsAll);
+  // Such a team hears no whole channel, whatever is set for the channel.
+  if (limited.length > 0 && limited.length === added.length)
+    return `@${app.name} · ${COPY.mentionsOnly}`;
   const parts = [`@${app.name}`];
   if (everythingIn.length === 1)
     parts.push(COPY.everythingInOne(everythingIn[0]));
   else if (everythingIn.length > 1)
     parts.push(COPY.everythingInMany(everythingIn.length));
-  const active = app.teams.filter((team) => team.state === "added");
-  const limited = active.filter((team) => !team.hearsAll);
-  if (active.length > 0 && limited.length > 0) {
-    if (limited.length === active.length) parts.push(COPY.mentionsOnly);
-    else if (limited.length === 1)
-      parts.push(COPY.mentionsOnlyInOne(limited[0].name));
-    else parts.push(COPY.mentionsOnlyInMany(limited.length));
-  }
+  if (limited.length === 1) parts.push(COPY.mentionsOnlyInOne(limited[0].name));
+  else if (limited.length > 1)
+    parts.push(COPY.mentionsOnlyInMany(limited.length));
   return parts.join(" · ");
 }
 

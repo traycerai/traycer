@@ -1,4 +1,10 @@
-import { act, cleanup, screen, within } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  screen,
+  within,
+} from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { toast } from "sonner";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -30,6 +36,7 @@ import {
   BOT,
   chatMention,
   createServer,
+  DISABLED_SLACK,
   EDITABLE,
   mount,
   opsOf,
@@ -786,6 +793,7 @@ describe("changing the teams", () => {
           { ...ENGINEERING, state: "added", hearsAll: true },
           { ...MARKETING, state: "added", hearsAll: false },
           { ...SUPPORT, state: "adding", hearsAll: false },
+          { ...SALES, state: "failed", hearsAll: false },
         ],
       },
       { teamsWriteGate: gate.promise },
@@ -830,6 +838,10 @@ describe("listening in Teams", () => {
     name: "Engineering › General",
     level: "mentions",
   });
+
+  const press = async (user: UserEvent, name: string) => {
+    await user.click(await screen.findByRole("button", { name }));
+  };
 
   it("names a channel set to everything on the row, and opens and closes Listening in Teams", async () => {
     const server = teamsServer(CONNECTED, {
@@ -906,6 +918,151 @@ describe("listening in Teams", () => {
     expect(
       screen.queryByRole("dialog", { name: "Teams with @Reviewer" }),
     ).toBeNull();
+  });
+
+  const PANELS = [
+    {
+      panel: "Listening in Slack",
+      opened: (user: UserEvent) => press(user, "Slack"),
+    },
+    {
+      panel: "Listening in Teams",
+      opened: (user: UserEvent) => press(user, "Teams settings"),
+    },
+    {
+      panel: "Teams with @Reviewer",
+      opened: (user: UserEvent) => choose(user, "Change teams"),
+    },
+    {
+      panel: "Discord",
+      opened: (user: UserEvent) => press(user, "Discord"),
+    },
+  ];
+
+  it.each(
+    PANELS.flatMap((first) =>
+      PANELS.filter((second) => second !== first).map((second) => ({
+        first,
+        second,
+        name: `${first.panel}, then ${second.panel}`,
+      })),
+    ),
+  )("has one panel open: $name", async ({ first, second }) => {
+    const server = teamsServer(CONNECTED, {
+      channels: [DISABLED_SLACK],
+      places: placesPage({}),
+      slackApp: {
+        state: "connected",
+        installKey: "22222222-2222-4222-8222-222222222222",
+        name: "Reviewer",
+        openUrl: "https://slack.com/app_redirect?app=A1&team=T1",
+      },
+      descriptors: [UNCONNECTED_GITHUB],
+      chatMentions: [chatMention("discord")],
+    });
+    const user = userEvent.setup();
+    open(server);
+
+    await first.opened(user);
+    await screen.findByRole("dialog", { name: first.panel });
+    await second.opened(user);
+    await screen.findByRole("dialog", { name: second.panel });
+
+    expect(screen.queryByRole("dialog", { name: first.panel })).toBeNull();
+  });
+
+  it.each([
+    { channels: 6, button: "2 teams, 6 channels", line: null },
+    { channels: 0, button: null, line: "In no channels yet" },
+  ])(
+    "counts the teams the bot is in over $channels channels",
+    async ({ channels, button, line }) => {
+      const server = teamsServer(
+        {
+          ...CONNECTED,
+          teams: [
+            { ...ENGINEERING, state: "added", hearsAll: true },
+            { ...MARKETING, state: "added", hearsAll: true },
+            { ...SUPPORT, state: "adding", hearsAll: true },
+          ],
+        },
+        {
+          places: placesPage({ counts: { places: channels, threads: 0 } }),
+        },
+      );
+      const user = userEvent.setup();
+      open(server);
+
+      await press(user, "Teams settings");
+      const panel = await screen.findByRole("dialog", {
+        name: "Listening in Teams",
+      });
+      await within(panel).findByRole("list", { name: "What it hears" });
+
+      expect(
+        within(panel).queryByRole("button", { name: /channel/ })?.textContent ??
+          null,
+      ).toBe(button);
+      expect(
+        within(panel).queryByText("In no channels yet")?.textContent ?? null,
+      ).toBe(line);
+      expect(within(panel).queryAllByText(/\d teams?\b/)).toHaveLength(
+        button === null ? 0 : 1,
+      );
+    },
+  );
+
+  it("lets someone who may not edit read Listening in Teams, and no more", async () => {
+    const server = teamsServer(CONNECTED, {
+      places: placesPage({
+        places: [ALERTS],
+        counts: { places: 1, threads: 0 },
+      }),
+    });
+    const user = userEvent.setup();
+    brokerClient = mount(server, { ...OPTIONS, canEdit: false }).queryClient;
+
+    await press(user, "Teams settings");
+    const panel = await screen.findByRole("dialog", {
+      name: "Listening in Teams",
+    });
+    const level = await within(panel).findByRole("combobox", {
+      name: `What it hears in ${ALERTS.name}`,
+    });
+
+    expect(level.hasAttribute("disabled")).toBe(true);
+    expect(screen.queryByRole("button", { name: "More for Teams" })).toBeNull();
+  });
+
+  it("keeps the list of teams and its tick when it closes Telegram's panel", async () => {
+    beginTeamsAdding(environmentId, BOT);
+    const server = teamsServer(ASKED, {
+      channels: [
+        {
+          provider: "telegram",
+          state: "connected",
+          installKey: "TG1",
+          enabled: true,
+          handle: "reviewer_bot",
+        },
+      ],
+    });
+    const user = userEvent.setup();
+    const view = open(server);
+    await press(user, "Telegram");
+    await screen.findByRole("dialog", { name: "Telegram" });
+
+    server.state.teamsApp = NONE_FULL;
+    await readAgain(view);
+    await teamBox(ENGINEERING.name);
+    // A bare click: a pointer press would dismiss the list by itself.
+    fireEvent.click(screen.getByRole("button", { name: "Close Telegram" }));
+    expect(screen.queryByRole("dialog", { name: "Telegram" })).toBeNull();
+    await user.click(await teamBox(ENGINEERING.name));
+
+    expect((await teamBox(ENGINEERING.name)).getAttribute("aria-checked")).toBe(
+      "true",
+    );
   });
 
   it("offers no Teams settings button on a server without places.list", async () => {

@@ -170,6 +170,10 @@ export const CONNECTOR_USAGE_APPEARANCE_CAPABILITY =
 /** Sent on the usage read by a caller that reads `more`, for the same reason. */
 export const CONNECTOR_USAGE_MORE_CAPABILITY = "connector-usage-more";
 
+/** Sent on a bot's channels read by a caller that reads `mayChange`. */
+export const CONNECTOR_CHANNELS_MAY_CHANGE_CAPABILITY =
+  "connector-channels-may-change";
+
 /**
  * Sent on the usage read by a caller that reads what each bot listens to:
  * `triggers`, `lastEvent`, `canEdit`, `connectedBy` and `moreBots`. The
@@ -238,9 +242,9 @@ const usageInstall = lazySchema(() => {
         bots: z.array(bot).max(1_000),
         total: z.number().int().nonnegative(),
         /**
-         * On the row of bots' own Teams apps: how many more bots lose their app
-         * with a Disconnect. This person can't see them, or they wait for a
-         * Teams administrator.
+         * On the row of bots' own Teams apps: how many more bots a Disconnect
+         * ends. This person can't see them, or their app isn't in Teams: it is
+         * being made, waits for a Teams administrator, or was turned down.
          */
         more: z.number().int().nonnegative().optional(),
       })
