@@ -140,20 +140,30 @@ const REACT_COMPILER_REGRESSION_FILES =
 // compiles components too, so the listed files get that transform before
 // anything else touches them; the rest of the suite keeps development JSX.
 // `react-compiler-harness.test.tsx` fails if a listed component stops compiling.
-const shippedJsxForCompilerRegressionFiles = {
-  name: "traycer:shipped-jsx-for-compiler-regression-files",
-  enforce: "pre" as const,
-  async transform(code: string, id: string) {
-    const file = id.split("?")[0];
-    if (!file.endsWith(".tsx") || !REACT_COMPILER_REGRESSION_FILES.test(file)) {
-      return null;
-    }
-    const result = await transformWithOxc(code, file, {
-      jsx: { runtime: "automatic", development: false },
-    });
-    return { code: result.code, map: result.map };
-  },
-};
+export function compiledAsShipped(files: RegExp[]) {
+  return [
+    {
+      name: "traycer:shipped-jsx-for-compiled-files",
+      enforce: "pre" as const,
+      async transform(code: string, id: string) {
+        const file = id.split("?")[0];
+        if (
+          !file.endsWith(".tsx") ||
+          !files.some((pattern) => pattern.test(file))
+        ) {
+          return null;
+        }
+        const result = await transformWithOxc(code, file, {
+          jsx: { runtime: "automatic", development: false },
+        });
+        return { code: result.code, map: result.map };
+      },
+    },
+    babel({ include: files, presets: [reactCompilerPreset()] }).then(
+      (plugin) => ({ ...plugin, enforce: "post" as const }),
+    ),
+  ];
+}
 
 export default defineConfig({
   // Run the affected composer boundary through the packaged desktop
@@ -163,7 +173,7 @@ export default defineConfig({
   // keeps unrelated GUI tests on their existing fast transform path.
   plugins: [
     vitestRunTemp(),
-    shippedJsxForCompilerRegressionFiles,
+    ...compiledAsShipped([REACT_COMPILER_REGRESSION_FILES]),
     react(),
     // This config is ALSO what the browser regressions serve their fixtures
     // from - every driver in `scripts/*-browser.mjs` spawns vite with
@@ -183,13 +193,6 @@ export default defineConfig({
     // jsdom runs are unaffected: vitest does not process CSS by default, so
     // this changes what the dev server serves, not what the suite transforms.
     tailwindcss(),
-    babel({
-      include: REACT_COMPILER_REGRESSION_FILES,
-      presets: [reactCompilerPreset()],
-    }).then((plugin) => ({
-      ...plugin,
-      enforce: "post" as const,
-    })),
   ],
   resolve: {
     alias: [

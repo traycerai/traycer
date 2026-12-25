@@ -2,8 +2,8 @@ import { useSyncExternalStore } from "react";
 import { useWindowsBridgeHydrated } from "@/providers/windows-bridge-context";
 import {
   desktopSavedTabsPending,
-  subscribeDesktopRestoredRoute,
-} from "@/stores/tabs/desktop-tabs-persistence";
+  subscribeDesktopLandingAdmission,
+} from "@/stores/tabs/desktop-landing-admission";
 
 /**
  * Whether the open tabs are the ones this window saved. Its first load can end
@@ -11,7 +11,7 @@ import {
  */
 export function useSavedTabsKnown(): boolean {
   const pending = useSyncExternalStore(
-    subscribeDesktopRestoredRoute,
+    subscribeDesktopLandingAdmission,
     desktopSavedTabsPending,
     desktopSavedTabsPending,
   );
