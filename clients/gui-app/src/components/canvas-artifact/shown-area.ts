@@ -140,8 +140,41 @@ export function clipsInside(
 }
 
 /**
+ * The largest rectangle, as far in on every side, that a box's rounded corners
+ * leave whole. A box that clips cuts its corners away as well, and what lies
+ * behind it shows there: beside a canvas raised over the window, another pane.
+ */
+function insideCorners(box: Element, style: CSSStyleDeclaration): DOMRect {
+  const rect = box.getBoundingClientRect();
+  const radius = Math.max(
+    ...[
+      style.borderTopLeftRadius,
+      style.borderTopRightRadius,
+      style.borderBottomRightRadius,
+      style.borderBottomLeftRadius,
+    ].map((corner) => Number.parseFloat(corner) || 0),
+  );
+  if (radius === 0) return rect;
+  // The style is in the box's own pixels, and a canvas draws its boards scaled.
+  const scale =
+    box instanceof HTMLElement && box.offsetWidth > 0
+      ? rect.width / box.offsetWidth
+      : 1;
+  // A pill's radius says more than half the box, and is drawn as half.
+  const drawn = Math.min(radius * scale, rect.width / 2, rect.height / 2);
+  const inset = drawn * (1 - Math.SQRT1_2);
+  return new DOMRect(
+    rect.x + inset,
+    rect.y + inset,
+    rect.width - 2 * inset,
+    rect.height - 2 * inset,
+  );
+}
+
+/**
  * The part of the window an element shows in: its pane, less whatever a
- * scroller or another box around it hides. `null` when that is nothing. What
+ * scroller or another box around it hides. A rectangle, so a box with rounded
+ * corners counts as what fits inside them. `null` when that is nothing. What
  * is drawn over the element is not taken out.
  */
 export function shownArea(element: Element): ScreenArea | null {
@@ -158,7 +191,7 @@ export function shownArea(element: Element): ScreenArea | null {
     const style = window.getComputedStyle(box);
     const lifted = inTopLayer(box);
     const clip = lifted ? WHOLE_SCREEN : clipFor(style.position, clips);
-    const rect = box.getBoundingClientRect();
+    const rect = insideCorners(box, style);
     clips = clipsInside({ style, rect, lifted, clip }, clips);
   }
   const { position } = window.getComputedStyle(element);
