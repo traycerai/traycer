@@ -177,6 +177,15 @@ function clockFromNow(): (ms: number) => Promise<void> {
   return (ms) => tick(start + ms - Date.now());
 }
 
+/** A promise the test resolves when it calls `open`. */
+function gate(): { readonly opened: Promise<void>; readonly open: () => void } {
+  let open: () => void = () => undefined;
+  const opened = new Promise<void>((resolve) => {
+    open = resolve;
+  });
+  return { opened, open };
+}
+
 function ownActivity(taskId: string): void {
   act(() => {
     observeOwnHistoryRecordChange(USER_ID, taskId, Date.now());
@@ -794,10 +803,7 @@ describe("History reads its page while it is on screen", () => {
     const server = await historyServer(onePage);
     server.serveLocalHistory(oneLocalRow);
     await mountPanel(server, {});
-    let open: () => void = () => undefined;
-    const opened = new Promise<void>((resolve) => {
-      open = resolve;
-    });
+    const { opened, open } = gate();
     let asked = 0;
     server.serveLocalHistory(() => {
       asked += 1;
@@ -817,6 +823,153 @@ describe("History reads its page while it is on screen", () => {
     await server.settle();
     expect(screen.getByText("Orphan")).toBeTruthy();
   });
+
+  /** A computer's settled page of `ids`, with what it says of local rows. */
+  const statingPage = (
+    ids: ReadonlyArray<string>,
+    localRows: "none" | "present" | "truncated" | null,
+  ): ListTasksResponse => {
+    const { completeness, ...page } = computerPage(ids, "settled");
+    if (localRows === null) return page;
+    if (completeness === undefined)
+      throw new Error("A settled page states its completeness");
+    return { ...page, completeness: { ...completeness, localRows } };
+  };
+
+  it.each([
+    {
+      says: "it has no local rows",
+      answer: statingPage(["newer"], "none"),
+      shown: ["newer"],
+    },
+    {
+      says: "it has another local row",
+      answer: statingPage(["newer", "other"], "present"),
+      shown: ["newer", "other"],
+    },
+    {
+      says: "its local rows are cut short",
+      answer: statingPage(["newer"], "truncated"),
+      shown: ["newer", "Orphan"],
+    },
+    {
+      says: "nothing of its local rows",
+      answer: statingPage(["newer"], null),
+      shown: ["newer", "Orphan"],
+    },
+  ])(
+    "weighs a row kept from before against a computer's page that says $says",
+    async ({ answer, shown }) => {
+      const server = await computerHistoryServer(() =>
+        Promise.resolve(computerPage(["listed"], "settled")),
+      );
+      server.serveLocalHistory(oneLocalRow);
+      await mountPanel(server, {});
+      expect(screen.getByText("Orphan")).toBeTruthy();
+      server.serveLocalHistory(unreadable);
+      server.serve(() => Promise.resolve(answer));
+      const onScreen = (): ReadonlyArray<string> =>
+        ["listed", "newer", "other", "Orphan"].filter(
+          (title) => screen.queryByText(title) !== null,
+        );
+
+      for (let ticks = 0; ticks < 2; ticks += 1) {
+        const before = server.reads().length;
+        await tick(15_000);
+        await server.settle();
+        expect(server.reads().length).toBeGreaterThan(before);
+        expect(onScreen()).toEqual(shown);
+      }
+    },
+  );
+
+  it.each([
+    { change: "one more", after: ["orphan", "extra"] },
+    { change: "one fewer", after: [] },
+  ])(
+    "leaves the list alone when a tick that Select all crosses reads $change local row",
+    async ({ after }) => {
+      const localRows = (ids: ReadonlyArray<string>) =>
+        completeLocalHistoryRead(
+          [],
+          ids.map((id) => preservedCloudLocalHistoryRow(id, id, 100, 1)),
+          [],
+        );
+      const threePages: Reply = (params) => {
+        if (params.cursor === undefined) return shortFirstPage(params);
+        return Promise.resolve(
+          params.cursor === "page-three"
+            ? settledPoolTailPageAt16([row("oldest")], {
+                hasMore: false,
+                nextCursor: undefined,
+              })
+            : settledPoolTailPageAt16([row("older")], {
+                hasMore: true,
+                nextCursor: "page-three",
+              }),
+        );
+      };
+      const server = await historyServer(threePages);
+      server.serveLocalHistory(() => localRows(["orphan"]));
+      await mountPanel(server, {});
+      await showMore();
+      await committed(server.expectIdle);
+      const onScreen = (): ReadonlyArray<string> =>
+        ["orphan", "extra"].filter((id) => screen.queryByText(id) !== null);
+      expect(onScreen()).toEqual(["orphan"]);
+
+      const tickList = heldReply(threePages);
+      const cursorList = heldReply(threePages);
+      server.serve((params) =>
+        params.cursor === undefined
+          ? tickList.reply(params)
+          : cursorList.reply(params),
+      );
+      const tickLocal = gate();
+      const cursorLocal = gate();
+      let localReads = 0;
+      server.serveLocalHistory(() => {
+        localReads += 1;
+        // The tick's read, then the cursor's; any later one sees the change.
+        if (localReads === 1)
+          return tickLocal.opened.then(() => localRows(after));
+        if (localReads === 2)
+          return cursorLocal.opened.then(() => localRows(["orphan"]));
+        return localRows(after);
+      });
+      await tick(15_000);
+      expect(localReads).toBe(1);
+      await startSelecting();
+      await press("Select all");
+
+      tickLocal.open();
+      await tick(0);
+      // The cursor's read waited its turn behind the tick's, and is held.
+      expect(localReads).toBe(2);
+      expect(onScreen()).toEqual(["orphan"]);
+
+      await tickList.release(() =>
+        expect(server.queryClient.isFetching()).toBe(0),
+      );
+      expect(onScreen()).toEqual(["orphan"]);
+      cursorLocal.open();
+      await cursorList.release(server.expectIdle);
+      expect(screen.getByRole("button", { name: "Deselect all" })).toBeTruthy();
+      for (const id of ["top", "bottom", "older", "oldest"])
+        expect(
+          screen
+            .getByRole("checkbox", { name: `Select ${id}` })
+            .getAttribute("aria-checked"),
+        ).toBe("true");
+      expect(screen.queryByText("Some tasks couldn't be loaded")).toBeNull();
+
+      server.serve(threePages);
+      await press("Cancel");
+      await tick(15_000);
+      await server.settle();
+      expect(onScreen()).toEqual(after);
+    },
+  );
 
   it("keeps every loaded row for a list that mounts after a failed tick", async () => {
     const server = await historyServer(twoPages);

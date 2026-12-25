@@ -356,8 +356,15 @@ export function fetchCloudEpicTasksFirstPageByHostId(
       if (contributionResult.status === "rejected") {
         throw contributionResult.reason;
       }
+      const kept =
+        contributionResult.value.kind === "absent"
+          ? keptHistoryContribution(localTarget, userId, {
+              filters: options.request.filters,
+              abortSignal: options.abortSignal,
+            })
+          : null;
       const composition: Omit<ComposeHistoryPageInput, "page"> = {
-        contribution: contributionResult.value,
+        contribution: kept ?? contributionResult.value,
         contributingPeerId: localTarget?.hostId ?? null,
         sort: options.request.sort,
         query: options.request.filters?.query,
@@ -422,15 +429,30 @@ export function fetchCloudEpicTasksFirstPageByHostId(
         options.queryClient,
         readSequence,
         admitCloudEpicTasksFirstPage(
-          composeHistoryPage({
-            ...composition,
-            page: historyPageFromAddress(page, hostId),
-          }),
+          composeComputerPage(
+            { ...composition, page: historyPageFromAddress(page, hostId) },
+            kept !== null,
+          ),
           { hostId, userId },
         ),
       );
     },
   );
+}
+
+/**
+ * A computer's own page with its contribution. One only kept from before gives
+ * way to a settled page that says which local rows there are now, or none.
+ */
+function composeComputerPage(
+  input: ComposeHistoryPageInput,
+  isKept: boolean,
+): HistoryListedPage {
+  const stated = input.page.completeness;
+  const statesLocalRows =
+    stated?.cloudPage === "settled" &&
+    (stated.localRows === "none" || stated.localRows === "present");
+  return isKept && statesLocalRows ? input.page : composeHistoryPage(input);
 }
 
 /**
@@ -548,6 +570,40 @@ function historyLocalTarget(listHostId: string): HistoryLocalTarget | null {
 }
 
 /**
+ * For each first page read that gives way to cursor reads, whether one of them
+ * has started or ended on its page since it began.
+ */
+const cursorReadCrossings = new WeakMap<AbortSignal, () => boolean>();
+
+function wasCrossedByCursorRead(signal: AbortSignal | undefined): boolean {
+  return signal !== undefined && cursorReadCrossings.get(signal)?.() === true;
+}
+
+/**
+ * What the computer contributed before a read nobody asked for that could not
+ * ask it. Such a failure says nothing about its rows, so they stay.
+ */
+function keptHistoryContribution(
+  target: HistoryLocalTarget | null,
+  userId: string,
+  options: {
+    readonly filters: ListCloudTasksRequest["filters"];
+    readonly abortSignal: AbortSignal | undefined;
+  },
+): HistoryHostContribution | null {
+  const { filters, abortSignal } = options;
+  if (
+    target === null ||
+    abortSignal === undefined ||
+    unaskedReaderOf(abortSignal) === null
+  ) {
+    return null;
+  }
+  const last = lastHistoryContribution(userId, target.hostId, filters);
+  return last?.kind === "contributed" ? last : null;
+}
+
+/**
  * The host's contribution to one History page, read under the same
  * request-context rule as the page: it waits for, or requires, a context
  * naming the page's user and refuses one that names anyone else, exactly as
@@ -577,17 +633,8 @@ async function readHistoryContributionForPage(
     );
   }
   const unfiltered = options.filters === null;
-  // A read nobody asked for that cannot ask the computer says nothing about
-  // the rows it gave before: they stay, also while it is still opening.
-  const isUnasked =
-    options.abortSignal !== undefined &&
-    unaskedReaderOf(options.abortSignal) !== null;
-  const contributedBefore = (): HistoryHostContribution | null => {
-    const last = isUnasked
-      ? lastHistoryContribution(userId, hostId, options.filters)
-      : undefined;
-    return last?.kind === "contributed" ? last : null;
-  };
+  const keepsLast = (): boolean =>
+    keptHistoryContribution(target, userId, options) !== null;
   const held: { abandon: (() => void) | null } = { abandon: null };
   const readStartedAt = startUnfilteredHistoryContributionRead();
   try {
@@ -597,7 +644,7 @@ async function readHistoryContributionForPage(
       signal: options.abortSignal,
       onIncomplete: unfiltered
         ? () => {
-            if (contributedBefore() !== null) return;
+            if (keepsLast()) return;
             held.abandon = noteUnfilteredHistoryContributionPending(
               userId,
               hostId,
@@ -605,8 +652,9 @@ async function readHistoryContributionForPage(
           }
         : null,
     });
-    const kept = contribution.kind === "absent" ? contributedBefore() : null;
-    if (kept !== null) return kept;
+    // Its page will be dropped, and these rows would change the list alone.
+    if (wasCrossedByCursorRead(options.abortSignal)) return contribution;
+    if (contribution.kind === "absent" && keepsLast()) return contribution;
     if (unfiltered || readProcessHostRpcTierPlan().pool !== null) {
       noteHistoryContribution(userId, hostId, {
         filters: options.filters,
@@ -855,7 +903,13 @@ export function cloudEpicTasksFirstPageQueryOptions(
       // A read nobody asked for waits for the whole answer: the local half
       // alone is less than the page on screen, and its cloud half can fail.
       const unaskedReader = unaskedReaderOf(signal);
-      const cursorReadSteps = cloudEpicTasksCursorReadSteps(identity);
+      if (unaskedReader === "list") {
+        const steps = cloudEpicTasksCursorReadSteps(identity);
+        cursorReadCrossings.set(
+          signal,
+          () => cloudEpicTasksCursorReadSteps(identity) !== steps,
+        );
+      }
       const keptUnlessReplaced =
         unaskedReader !== null &&
         held !== undefined &&
@@ -874,9 +928,7 @@ export function cloudEpicTasksFirstPageQueryOptions(
           ? answer
           : answerReplacing(keptUnlessReplaced, answer, {
               signal,
-              wasExtended: () =>
-                unaskedReader === "list" &&
-                cloudEpicTasksCursorReadSteps(identity) !== cursorReadSteps,
+              wasExtended: () => wasCrossedByCursorRead(signal),
               isStale: () =>
                 client.getQueryState(queryKey)?.isInvalidated === true,
             });
