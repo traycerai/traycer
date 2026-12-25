@@ -168,41 +168,15 @@ function BotWebhookCard(
       </PlainCard>
     );
   }
+  if (!canEdit) return <PlainCard {...shared}>{null}</PlainCard>;
   return (
-    <PlainCard {...shared}>
-      {canEdit ? (
-        <EditorAnswers
-          bot={bot}
-          body={view.body}
-          answer={answer}
-          publishedCopy={publishedCopy}
-          onPress={pressed}
-        />
-      ) : null}
-    </PlainCard>
-  );
-}
-
-/**
- * The answers, once the person's connector right is read. Only someone who can
- * edit the bot has answers, so only they make that read.
- */
-function EditorAnswers(props: {
-  readonly bot: ConnectorBotKey;
-  readonly body: WebhookCardBody;
-  readonly answer: WebhookCardAnswer;
-  readonly publishedCopy: boolean;
-  readonly onPress: () => void;
-}): ReactNode {
-  const right = useBotConnectorRight(props.bot);
-  if (right === "unread") return null;
-  return (
-    <Answers
-      body={props.body}
-      mayAdd={right === "may"}
-      answer={props.answer}
-      publishedCopy={props.publishedCopy}
-      onPress={props.onPress}
+    <EditorPlainCard
+      {...shared}
+      bot={bot}
+      body={view.body}
+      answer={answer}
+      publishedCopy={publishedCopy}
+      onPress={pressed}
     />
   );
 }
@@ -212,6 +186,35 @@ interface SharedCardProps {
   readonly view: WebhookCardView;
   readonly section: RefObject<HTMLElement | null> | undefined;
   readonly receiver: ReactNode;
+}
+
+/**
+ * That card for someone who can edit the bot, with their answers once the
+ * connector right is read. Only they have answers, so only they make that read.
+ */
+function EditorPlainCard(
+  props: SharedCardProps & {
+    readonly bot: ConnectorBotKey;
+    readonly body: WebhookCardBody;
+    readonly answer: WebhookCardAnswer;
+    readonly publishedCopy: boolean;
+    readonly onPress: () => void;
+  },
+): ReactNode {
+  const right = useBotConnectorRight(props.bot);
+  return (
+    <PlainCard {...props}>
+      {right === "unread" ? null : (
+        <Answers
+          body={props.body}
+          mayAdd={right === "may"}
+          answer={props.answer}
+          publishedCopy={props.publishedCopy}
+          onPress={props.onPress}
+        />
+      )}
+    </PlainCard>
+  );
 }
 
 /** The card while there is nothing to do to its webhook. */

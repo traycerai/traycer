@@ -111,11 +111,12 @@ function factsOf(
 
 type BotConnectorRight = "unread" | "may" | "may_not";
 
+/** A read that failed refuses nothing: the server still does, on the write. */
 function connectorRight(
-  described: boolean,
+  unread: boolean,
   listing: MentionListing | undefined,
 ): BotConnectorRight {
-  if (!described || listing === undefined) return "unread";
+  if (unread) return "unread";
   return factsOf(listing).canEdit ? "may" : "may_not";
 }
 
@@ -178,6 +179,7 @@ function useMentionReads(bot: ConnectorBotKey) {
     descriptors.isSuccess && supported && mentions.isSuccess
       ? mentionServices(descriptors.data.providers, mentions.data)
       : [];
+  const unread = rightUnread(descriptors, mentions);
   const rename = useRecentBotRename(bot.taskId, bot.botChatId);
   const live = rows ?? [];
   const failed =
@@ -192,11 +194,8 @@ function useMentionReads(bot: ConnectorBotKey) {
     queryKey,
     stamp,
     failed,
-    right: connectorRight(descriptors.data !== undefined, mentions.data),
-    facts: {
-      ...factsOf(mentions.data),
-      canEditUnread: rightUnread(descriptors, mentions),
-    },
+    right: connectorRight(unread, mentions.data),
+    facts: { ...factsOf(mentions.data), canEditUnread: unread },
     notFound: isBotConnectorNotFound(descriptors.error ?? mentions.error),
     pending,
     live:

@@ -151,7 +151,7 @@ interface Scene {
   readonly webhooks: ReadonlyArray<ConnectorWebhook>;
   readonly canEdit: boolean;
   /** Whether they may change the bot's connectors; "unread" never answers. */
-  readonly right: "may" | "may_not" | "unread";
+  readonly right: "may" | "may_not" | "unread" | "failed";
   readonly session: boolean;
   /** Drawn as the chat's published copy does. */
   readonly copy: boolean;
@@ -198,6 +198,8 @@ export function mount(changes: Partial<Scene>) {
             descriptors: { providers: [] },
           },
         };
+      if (request.op === "mentions.list" && scene.right === "failed")
+        return { kind: "not_found" };
       if (request.op === "mentions.list")
         return scene.right === "unread"
           ? new Promise<never>(() => undefined)
