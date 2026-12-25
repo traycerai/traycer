@@ -8,7 +8,6 @@ import { FailedLine } from "@/components/task-bots/bot-triggers/read-lines";
 import { TriggerRow } from "@/components/task-bots/bot-triggers/trigger-row";
 import { Button } from "@/components/ui/button";
 import {
-  linksToConnectors,
   serviceLabels,
   serviceOf,
 } from "@/hooks/bot-triggers/bot-trigger-model";
@@ -50,7 +49,6 @@ export function TriggerList(props: {
   });
   const ended = services.filter(
     (service) =>
-      linksToConnectors(service.provider) &&
       accessEnded(service) &&
       rows.some((row) => row.service === service && !row.item.removed),
   );

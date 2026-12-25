@@ -5,6 +5,7 @@ import { z } from "zod";
 import {
   CONNECTOR_TRIGGER_ANSWERS_CAPABILITY,
   CONNECTOR_USAGE_APPEARANCE_CAPABILITY,
+  CONNECTOR_USAGE_WEBHOOKS_CAPABILITY,
   CONNECTOR_USAGE_COMPUTER_CAPABILITY,
   CONNECTOR_USAGE_TRIGGERS_CAPABILITY,
   connectorUsageResponseSchema,
@@ -79,12 +80,20 @@ import {
   type ConnectorBotPictureResponse,
 } from "@traycer/protocol/environment/connector-bot-picture";
 import {
+  connectorInUseQuerySchema,
+  connectorInUseRemoveSchema,
+  connectorInUseResponseReaderSchema,
+  type ConnectorInUseItem,
+} from "@traycer/protocol/environment/connector-in-use";
+import {
   chatServiceAnswerReaderSchema,
   chatServicesOf,
   chatServicesResponseReaderSchema,
   chatServiceWriteSchema,
+  waitingBotsResponseReaderSchema,
   type ChatService,
   type ChatServicesOfBot,
+  type WaitingBot,
 } from "@traycer/protocol/environment/connector-chat-services";
 import {
   connectorPlaceAnswerReaderSchema,
@@ -122,6 +131,22 @@ import {
   type ConnectorMentionNameResponse,
   type ConnectorMentionUpdate,
 } from "@traycer/protocol/environment/connector-mentions";
+import {
+  connectorWebhookAnswerReaderSchema,
+  connectorWebhookConflictBodySchema,
+  connectorWebhookCreateSchema,
+  connectorWebhookKeyChangeSchema,
+  connectorWebhookKeyRevealResponseReaderSchema,
+  connectorWebhookParamsSchema,
+  connectorWebhookRequestAnswerReaderSchema,
+  connectorWebhookRequestParamsSchema,
+  connectorWebhookRequestsResponseReaderSchema,
+  connectorWebhookUpdateSchema,
+  connectorWebhooksResponseReaderSchema,
+  type ConnectorWebhook,
+  type ConnectorWebhookConflict,
+  type ConnectorWebhookRequest,
+} from "@traycer/protocol/environment/connector-webhooks";
 import { composeRequestAbort, untilAborted } from "../auth/request-abort";
 import {
   CAPABILITIES_HEADER,
@@ -131,23 +156,6 @@ import {
 
 /** The routes run on the server's `standard` forward tier (60 s); the margin lets its own answer arrive first. */
 const BOT_CONNECTOR_SETTINGS_TIMEOUT_MS = 70_000;
-
-const botWebhookReaderSchema = z.object({
-  installKey: z.string().uuid(),
-  url: z.string().url(),
-});
-const botWebhookReadReaderSchema = z.union([
-  botWebhookReaderSchema,
-  z.object({ installKey: z.null(), url: z.null() }),
-]);
-const issuedBotWebhookReaderSchema = botWebhookReaderSchema.extend({
-  key: z.string().regex(/^[A-Za-z0-9_-]{43}$/u),
-});
-
-/** A bot's generic webhook: the address a sender posts its events to. */
-export type BotWebhook = z.infer<typeof botWebhookReaderSchema>;
-/** A webhook as created, with the key its sender presents; never read again. */
-export type IssuedBotWebhook = z.infer<typeof issuedBotWebhookReaderSchema>;
 
 // IPC and HTTP both validate the call. The normalized target carries null,
 // while the server's GET omits the scope outside GitLab.
@@ -259,6 +267,10 @@ export const botConnectorSettingsRequestSchema = z.discriminatedUnion("op", [
     taskId: connectorBotKeySchema.shape.taskId,
   }),
   z.strictObject({
+    op: z.literal("chat-services.waiting"),
+    environmentId: z.string().min(1),
+  }),
+  z.strictObject({
     op: z.literal("chat-services.update"),
     write: chatServiceWriteSchema,
   }),
@@ -335,15 +347,59 @@ export const botConnectorSettingsRequestSchema = z.discriminatedUnion("op", [
     bot: connectorBotKeySchema,
   }),
   z.strictObject({
-    op: z.literal("webhook.get"),
+    op: z.literal("in-use.list"),
+    query: connectorInUseQuerySchema,
+  }),
+  z.strictObject({
+    op: z.literal("in-use.remove"),
+    write: connectorInUseRemoveSchema,
+  }),
+  z.strictObject({
+    op: z.literal("webhooks.list"),
     bot: connectorBotKeySchema,
   }),
   z.strictObject({
-    op: z.literal("webhook.create"),
+    op: z.literal("webhooks.create"),
+    write: connectorWebhookCreateSchema,
+  }),
+  z.strictObject({
+    op: z.literal("webhooks.update"),
+    ...connectorWebhookParamsSchema.shape,
+    write: connectorWebhookUpdateSchema,
+  }),
+  z.strictObject({
+    op: z.literal("webhooks.key.reveal"),
+    ...connectorWebhookParamsSchema.shape,
     bot: connectorBotKeySchema,
   }),
   z.strictObject({
-    op: z.literal("webhook.remove"),
+    op: z.literal("webhooks.key.change"),
+    ...connectorWebhookParamsSchema.shape,
+    write: connectorWebhookKeyChangeSchema,
+  }),
+  z.strictObject({
+    op: z.literal("webhooks.address.replace"),
+    ...connectorWebhookParamsSchema.shape,
+    bot: connectorBotKeySchema,
+  }),
+  z.strictObject({
+    op: z.literal("webhooks.test"),
+    ...connectorWebhookParamsSchema.shape,
+    bot: connectorBotKeySchema,
+  }),
+  z.strictObject({
+    op: z.literal("webhooks.requests"),
+    ...connectorWebhookParamsSchema.shape,
+    bot: connectorBotKeySchema,
+  }),
+  z.strictObject({
+    op: z.literal("webhooks.requests.send"),
+    ...connectorWebhookRequestParamsSchema.shape,
+    bot: connectorBotKeySchema,
+  }),
+  z.strictObject({
+    op: z.literal("webhooks.remove"),
+    ...connectorWebhookParamsSchema.shape,
     bot: connectorBotKeySchema,
   }),
 ]);
@@ -351,6 +407,23 @@ export const botConnectorSettingsRequestSchema = z.discriminatedUnion("op", [
 export type BotConnectorSettingsRequest = z.infer<
   typeof botConnectorSettingsRequestSchema
 >;
+
+/** The writes that answer with the webhook as it is after them. */
+type ChangedWebhookAnswer = {
+  readonly [
+    Op in
+      | "webhooks.create"
+      | "webhooks.update"
+      | "webhooks.key.change"
+      | "webhooks.address.replace"
+      | "webhooks.test"
+  ]: { readonly op: Op; readonly webhook: ConnectorWebhook };
+}[
+  | "webhooks.create"
+  | "webhooks.update"
+  | "webhooks.key.change"
+  | "webhooks.address.replace"
+  | "webhooks.test"];
 
 export type BotConnectorSettingsAnswer =
   | {
@@ -442,6 +515,11 @@ export type BotConnectorSettingsAnswer =
       readonly bots: readonly ChatServicesOfBot[] | null;
     }
   | {
+      readonly op: "chat-services.waiting";
+      /** Null when this server does not serve them. */
+      readonly bots: readonly WaitingBot[] | null;
+    }
+  | {
       readonly op: "chat-services.update";
       readonly service: ChatService;
       /** The service's page to open for the person, if the press needs one. */
@@ -465,6 +543,8 @@ export type BotConnectorSettingsAnswer =
       readonly chatMentions: readonly ConnectorChatMention[] | null;
       /** Null when this server does not list the connected projects. */
       readonly gitlabConnected: readonly ConnectorGitlabConnected[] | null;
+      /** False for a bot's owner who may not change what it is connected to. */
+      readonly canEdit: boolean;
     }
   | {
       readonly op: "mentions.update";
@@ -520,9 +600,26 @@ export type BotConnectorSettingsAnswer =
       readonly op: "descriptors.list";
       readonly descriptors: ConnectorTriggerDescriptors;
     }
-  | { readonly op: "webhook.get"; readonly webhook: BotWebhook | null }
-  | { readonly op: "webhook.create"; readonly webhook: IssuedBotWebhook }
-  | { readonly op: "webhook.remove" };
+  | {
+      readonly op: "in-use.list";
+      readonly items: ReadonlyArray<ConnectorInUseItem>;
+    }
+  | { readonly op: "in-use.remove" }
+  | {
+      readonly op: "webhooks.list";
+      readonly webhooks: ReadonlyArray<ConnectorWebhook>;
+    }
+  | ChangedWebhookAnswer
+  | { readonly op: "webhooks.key.reveal"; readonly key: string }
+  | {
+      readonly op: "webhooks.requests";
+      readonly requests: ReadonlyArray<ConnectorWebhookRequest>;
+    }
+  | {
+      readonly op: "webhooks.requests.send";
+      readonly request: ConnectorWebhookRequest;
+    }
+  | { readonly op: "webhooks.remove" };
 
 /**
  * A non-`ok` answer:
@@ -537,6 +634,8 @@ export type BotConnectorSettingsAnswer =
  *                         server's sentence for the person (409 on a place).
  *  - `not_connected`    — the install a channel write named is gone or no
  *                         longer the environment's current one (409).
+ *  - `webhook_refused`  — a webhook call that cannot be done, and why (409 on
+ *                         a webhook call).
  *  - `invalid`          — the server will not take this picture: not a PNG it
  *                         accepts, or too large (400, 413 on a picture call).
  *  - `unsupported`      — an older server, which holds one audience for the
@@ -553,6 +652,10 @@ export type BotConnectorSettingsFailure =
   | { readonly kind: "channel_refused"; readonly code: SlackChannelRefusal }
   | { readonly kind: "place_refused"; readonly message: string }
   | { readonly kind: "not_connected" }
+  | {
+      readonly kind: "webhook_refused";
+      readonly code: ConnectorWebhookConflict;
+    }
   | { readonly kind: "invalid" }
   | { readonly kind: "unsupported" }
   | { readonly kind: "unavailable" };
@@ -582,6 +685,20 @@ function botQuery(bot: ConnectorBotKey): Record<string, string> {
     taskId: bot.taskId,
     botOwnerKey: bot.botOwnerKey,
     botChatId: bot.botChatId,
+  };
+}
+
+function webhookRoute(
+  method: EnvironmentHttpMethod,
+  path: string,
+  sent: { readonly query: ConnectorBotKey } | { readonly body: unknown },
+): RouteCall {
+  return {
+    root: "connector-bindings",
+    method,
+    path: path === "" ? "webhooks" : `webhooks/${path}`,
+    query: "query" in sent ? botQuery(sent.query) : null,
+    body: "body" in sent ? sent.body : null,
   };
 }
 
@@ -790,6 +907,14 @@ function routeOf(request: BotConnectorSettingsRequest): RouteCall {
         query: { taskId: request.taskId },
         body: null,
       };
+    case "chat-services.waiting":
+      return {
+        root: "connector-bindings",
+        method: "GET",
+        path: "chat-services",
+        query: { environmentId: request.environmentId },
+        body: null,
+      };
     case "chat-services.update":
     case "places.update":
       return {
@@ -925,30 +1050,58 @@ function routeOf(request: BotConnectorSettingsRequest): RouteCall {
         query: botQuery(request.bot),
         body: null,
       };
-    case "webhook.get":
+    case "in-use.list": {
+      const { botChatId, ...owner } = request.query;
       return {
         root: "connector-bindings",
         method: "GET",
-        path: "webhook",
-        query: botQuery(request.bot),
+        path: "in-use",
+        query: botChatId === undefined ? owner : { ...owner, botChatId },
         body: null,
       };
-    case "webhook.create":
+    }
+    case "in-use.remove":
       return {
         root: "connector-bindings",
         method: "POST",
-        path: "webhook",
+        path: "in-use/remove",
         query: null,
-        body: { ...botQuery(request.bot), preset: "generic" },
+        body: request.write,
       };
-    case "webhook.remove":
-      return {
-        root: "connector-bindings",
-        method: "DELETE",
-        path: "webhook",
-        query: botQuery(request.bot),
-        body: null,
-      };
+    case "webhooks.list":
+      return webhookRoute("GET", "", { query: request.bot });
+    case "webhooks.create":
+      return webhookRoute("POST", "", { body: request.write });
+    case "webhooks.update":
+      return webhookRoute("PATCH", request.bindingId, { body: request.write });
+    case "webhooks.key.reveal":
+      return webhookRoute("POST", `${request.bindingId}/key/reveal`, {
+        body: request.bot,
+      });
+    case "webhooks.key.change":
+      return webhookRoute("POST", `${request.bindingId}/key`, {
+        body: request.write,
+      });
+    case "webhooks.address.replace":
+      return webhookRoute("POST", `${request.bindingId}/address`, {
+        body: request.bot,
+      });
+    case "webhooks.test":
+      return webhookRoute("POST", `${request.bindingId}/test`, {
+        body: request.bot,
+      });
+    case "webhooks.requests":
+      return webhookRoute("GET", `${request.bindingId}/requests`, {
+        query: request.bot,
+      });
+    case "webhooks.requests.send":
+      return webhookRoute(
+        "POST",
+        `${request.bindingId}/requests/${request.requestId}/send`,
+        { body: request.bot },
+      );
+    case "webhooks.remove":
+      return webhookRoute("DELETE", request.bindingId, { query: request.bot });
   }
 }
 
@@ -1123,6 +1276,10 @@ function answerOf(
       const parsed = chatServicesResponseReaderSchema.safeParse(body);
       return parsed.success ? { op: request.op, bots: parsed.data.bots } : null;
     }
+    case "chat-services.waiting": {
+      const parsed = waitingBotsResponseReaderSchema.safeParse(body);
+      return parsed.success ? { op: request.op, bots: parsed.data.bots } : null;
+    }
     case "chat-services.update": {
       const parsed = chatServiceAnswerReaderSchema.safeParse(body);
       return parsed.success &&
@@ -1156,6 +1313,7 @@ function answerOf(
             gitlabProjects: gitlabProjects ?? null,
             chatMentions: chatMentions ?? null,
             gitlabConnected: gitlabConnected ?? null,
+            canEdit: parsed.data.canEdit !== false,
           }
         : null;
     }
@@ -1237,19 +1395,56 @@ function answerOf(
         ? { op: request.op, descriptors: parsed.data }
         : null;
     }
-    case "webhook.get": {
-      const parsed = botWebhookReadReaderSchema.safeParse(body);
-      if (!parsed.success) return null;
-      return {
-        op: request.op,
-        webhook: parsed.data.installKey === null ? null : parsed.data,
-      };
+    case "in-use.list": {
+      const parsed = connectorInUseResponseReaderSchema.safeParse(body);
+      const { botChatId } = request.query;
+      return parsed.success &&
+        (botChatId === undefined ||
+          parsed.data.items.every((item) => item.botChatId === botChatId))
+        ? { op: request.op, items: parsed.data.items }
+        : null;
     }
-    case "webhook.create": {
-      const parsed = issuedBotWebhookReaderSchema.safeParse(body);
-      return parsed.success ? { op: request.op, webhook: parsed.data } : null;
+    case "in-use.remove":
+      return { op: request.op };
+    case "webhooks.list": {
+      const parsed = connectorWebhooksResponseReaderSchema.safeParse(body);
+      return parsed.success
+        ? { op: request.op, webhooks: parsed.data.webhooks }
+        : null;
     }
-    case "webhook.remove":
+    case "webhooks.create":
+    case "webhooks.update":
+    case "webhooks.key.change":
+    case "webhooks.address.replace":
+    case "webhooks.test": {
+      const parsed = connectorWebhookAnswerReaderSchema.safeParse(body);
+      const named =
+        request.op === "webhooks.create"
+          ? request.write.bindingId
+          : request.bindingId;
+      return parsed.success && parsed.data.webhook.bindingId === named
+        ? { op: request.op, webhook: parsed.data.webhook }
+        : null;
+    }
+    case "webhooks.key.reveal": {
+      const parsed =
+        connectorWebhookKeyRevealResponseReaderSchema.safeParse(body);
+      return parsed.success ? { op: request.op, key: parsed.data.key } : null;
+    }
+    case "webhooks.requests": {
+      const parsed =
+        connectorWebhookRequestsResponseReaderSchema.safeParse(body);
+      return parsed.success
+        ? { op: request.op, requests: parsed.data.requests }
+        : null;
+    }
+    case "webhooks.requests.send": {
+      const parsed = connectorWebhookRequestAnswerReaderSchema.safeParse(body);
+      return parsed.success && parsed.data.request.id === request.requestId
+        ? { op: request.op, request: parsed.data.request }
+        : null;
+    }
+    case "webhooks.remove":
       return { op: request.op };
   }
 }
@@ -1305,6 +1500,12 @@ function conflictOf(
   if (notConnectedBodySchema.safeParse(body).success) {
     return { kind: "not_connected" };
   }
+  if (request.op.startsWith("webhooks.")) {
+    const refused = connectorWebhookConflictBodySchema.safeParse(body);
+    return refused.success
+      ? { kind: "webhook_refused", code: refused.data.code }
+      : { kind: "unavailable" };
+  }
   const refusal = botChannelRefusalBodySchema.safeParse(body);
   if (
     refusal.success &&
@@ -1345,16 +1546,24 @@ function failureOf(
   }
 }
 
-/** A read of a route that an older server does not have, as its own answer. */
+/**
+ * A read of a route that an older server does not have, as its own answer. One
+ * that has the route but not this query of it answers 400.
+ */
 function notOfferedAnswer(
   request: BotConnectorSettingsRequest,
+  status: number,
 ): BotConnectorSettingsAnswer | null {
+  if (status === 400 && request.op === "chat-services.waiting")
+    return { op: request.op, bots: null };
+  if (status !== 404) return null;
   switch (request.op) {
     case "slack-app.get":
       return { op: request.op, slackApp: { state: "unavailable" } };
     case "chat-services.list":
       return { op: request.op, services: null };
     case "chat-services.task":
+    case "chat-services.waiting":
       return { op: request.op, bots: null };
     case "places.list":
       return { op: request.op, page: null };
@@ -1411,6 +1620,7 @@ export async function botConnectorSettingsViaHttp(
   if (checked.data.op === "usage.list")
     headers[CAPABILITIES_HEADER] = [
       CONNECTOR_USAGE_APPEARANCE_CAPABILITY,
+      CONNECTOR_USAGE_WEBHOOKS_CAPABILITY,
       CONNECTOR_USAGE_TRIGGERS_CAPABILITY,
       CONNECTOR_USAGE_COMPUTER_CAPABILITY,
       CONNECTOR_TRIGGER_ANSWERS_CAPABILITY,
@@ -1439,8 +1649,7 @@ export async function botConnectorSettingsViaHttp(
     abort.clear();
   }
   const body = parsedText(answer.text);
-  const notOffered =
-    answer.status === 404 ? notOfferedAnswer(checked.data) : null;
+  const notOffered = notOfferedAnswer(checked.data, answer.status);
   if (notOffered !== null) return { kind: "ok", answer: notOffered };
   if (answer.status < 200 || answer.status >= 300) {
     return failureOf(request, answer.status, body);

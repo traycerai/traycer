@@ -41,6 +41,9 @@ import {
   registerJumplistCommandHandling,
 } from "../app/jumplist-commands";
 import { ConnectorReturnInbox } from "../ipc/connector-return-ipc";
+import { WebhookLinkInbox } from "../ipc/webhook-link-ipc";
+import { webhookLinkPressStorage } from "../app/webhook-link-presses";
+import { WebhookLinkPresses } from "@traycer-clients/shared/platform/webhook-link";
 import { registerDeepLinkHandling, type AppLink } from "../auth/deep-link";
 import { createMainWindow, loadMainWindow } from "../windows/window-factory";
 import {
@@ -402,6 +405,7 @@ export async function runDesktopStartup(): Promise<void> {
 
 interface BootState {
   readonly connectorReturns: ConnectorReturnInbox;
+  readonly webhookLinks: WebhookLinkInbox;
   readonly sandboxArtifacts: SandboxArtifactServer;
   readonly config: DesktopConfig;
   // Set when a browser-return deep link arrives before the bridge is installed;
@@ -495,6 +499,7 @@ async function runTestStartupPhases(
     ),
     config: testHooks.config,
     connectorReturns: new ConnectorReturnInbox(),
+    webhookLinks: new WebhookLinkInbox(),
     pendingAuthReturnSignal: false,
     pendingAppLink: null,
     openAppLink: null,
@@ -521,6 +526,7 @@ async function runProductionStartupPhases(): Promise<DeferredStartupPlan> {
     ),
     config,
     connectorReturns: new ConnectorReturnInbox(),
+    webhookLinks: new WebhookLinkInbox(),
     pendingAuthReturnSignal: false,
     pendingAppLink: null,
     openAppLink: null,
@@ -696,6 +702,7 @@ export function runPreReady(state: BootState): void {
       if (state.openAppLink === null) state.pendingAppLink = link;
       else state.openAppLink(link);
     },
+    (link, live) => state.webhookLinks.receive(link, live),
   );
 }
 
@@ -2025,6 +2032,12 @@ function wireAppLifecycle(
     services.bridge,
     services.windowRegistry,
     reopenWindow,
+  );
+  state.webhookLinks.install(
+    services.bridge,
+    services.windowRegistry,
+    reopenWindow,
+    new WebhookLinkPresses(webhookLinkPressStorage()),
   );
   const openAppLink = (link: AppLink): void => {
     services.bridge.deliverAppLink(link);

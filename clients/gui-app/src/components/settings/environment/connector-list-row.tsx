@@ -1,4 +1,4 @@
-import { useRef, useState, type ReactNode } from "react";
+import { useRef, useState, type ComponentProps, type ReactNode } from "react";
 import {
   Check,
   CircleAlert,
@@ -17,6 +17,9 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuSub,
+  DropdownMenuSubContent,
+  DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { cn } from "@/lib/utils";
@@ -53,6 +56,23 @@ export function ConnectorRow(props: {
   );
 }
 
+/*
+ * On a narrow list, a row's "⋯" or "✕" leaves the line of buttons for the top
+ * right corner, and only the name keeps clear of it, so the line under the name
+ * has the row's width. It stays where it is in the document, so the keyboard
+ * reaches it after the buttons. "✕" is level with the name, since at the
+ * height of "⋯" it would touch a long line under it.
+ */
+const HEAD_CORNER =
+  "relative @max-[560px]:has-data-[connector-corner=menu]:**:data-connector-name:pr-8.5 @max-[560px]:has-data-[connector-corner=dismiss]:**:data-connector-name:pr-9.5 @max-[560px]:**:data-connector-corner:absolute @max-[560px]:**:data-[connector-corner=menu]:top-3 @max-[560px]:**:data-[connector-corner=dismiss]:top-1 @max-[560px]:**:data-connector-corner:right-3";
+
+/*
+ * Buttons beside the corner control end with a gap its size. Where the two
+ * don't fit in one row, the gap drops to a row of its own and takes no height.
+ */
+const CORNER_GAP =
+  "@max-[560px]:has-[>[data-connector-corner=menu]:not(:only-child)]:after:w-7 @max-[560px]:has-[>[data-connector-corner=dismiss]:not(:only-child)]:after:w-8 @max-[560px]:has-[>[data-connector-corner]:not(:only-child)]:after:-mt-1.5";
+
 /** A row's first line: whose it is, how it stands, and what can be done now. */
 export function ConnectorRowHead(props: {
   readonly name: string;
@@ -67,16 +87,26 @@ export function ConnectorRowHead(props: {
 }): ReactNode {
   const { name, wraps } = props;
   return (
-    <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2 px-3 py-2.5">
+    <div
+      className={cn(
+        "flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2 px-3 py-2.5",
+        HEAD_CORNER,
+      )}
+    >
       <div
         className={cn(
           "flex max-w-full items-center gap-3",
-          wraps ? "min-w-0 grow" : "flex-1",
+          wraps
+            ? "min-w-0 grow"
+            : "flex-1 @max-[560px]:min-w-0 @max-[560px]:flex-auto",
         )}
       >
         <ConnectorListMark name={name} catalogueId={props.catalogueId} />
         <span className="flex min-w-0 flex-col">
-          <span className="text-ui-sm font-semibold wrap-break-word">
+          <span
+            data-connector-name=""
+            className="text-ui-sm font-semibold wrap-break-word"
+          >
             {name}
           </span>
           {props.status}
@@ -95,7 +125,12 @@ export function ConnectorActions(props: {
     <div
       className={cn(
         "ml-auto flex items-center justify-end gap-1.5 empty:hidden",
-        props.wraps ? "flex-wrap" : "shrink-0",
+        props.wraps
+          ? "flex-wrap"
+          : "shrink-0 @max-[560px]:shrink @max-[560px]:flex-wrap",
+        // Holding the corner control alone, it takes no line of its own.
+        "@max-[560px]:has-[>[data-connector-corner]:only-child]:contents",
+        CORNER_GAP,
       )}
     >
       {props.children}
@@ -190,10 +225,49 @@ export interface ConnectorMenuItem {
   readonly onSelect: (menu: HTMLButtonElement) => void;
 }
 
+/** An entry of a row's "⋯" that opens a list of its own. */
+export interface ConnectorMenuList {
+  readonly label: string;
+  /** The list's menu items. */
+  readonly list: ReactNode;
+}
+
+export type ConnectorMenuEntry = ConnectorMenuItem | ConnectorMenuList;
+
+/** A row's "⋯" itself, for whichever menu it opens. */
+export function ConnectorMenuButton({
+  name,
+  pending,
+  inert,
+  ...button
+}: {
+  readonly name: string;
+  readonly pending: boolean;
+  /** Through `aria-disabled`, so it keeps the focus it has. */
+  readonly inert: boolean;
+} & Omit<ComponentProps<typeof Button>, "name">): ReactNode {
+  return (
+    <Button
+      {...button}
+      type="button"
+      variant="muted"
+      size="icon"
+      disabled={false}
+      aria-disabled={inert || undefined}
+      aria-label={COPY.more(name)}
+      className="aria-disabled:opacity-50 @max-[560px]:-ml-1"
+      data-connector-menu=""
+      data-connector-corner="menu"
+    >
+      {pending ? <MutedAgentSpinner /> : <MoreHorizontal />}
+    </Button>
+  );
+}
+
 /** A row's "⋯", absent where it would hold nothing. */
 export function ConnectorMenu(props: {
   readonly name: string;
-  readonly items: readonly ConnectorMenuItem[];
+  readonly items: readonly ConnectorMenuEntry[];
   /** A write of this row's own is on its way. */
   readonly pending: boolean;
   /** Something else holds the row's actions for now. */
@@ -209,21 +283,12 @@ export function ConnectorMenu(props: {
         if (open) openedPanel.current = false;
       }}
     >
-      <DropdownMenuTrigger asChild disabled={inert}>
-        {/* Inert through `aria-disabled`, so it keeps the focus it has. */}
-        <Button
-          ref={trigger}
-          type="button"
-          variant="muted"
-          size="icon"
-          disabled={false}
-          aria-disabled={inert || undefined}
-          aria-label={COPY.more(props.name)}
-          className="aria-disabled:opacity-50 @max-[560px]:-ml-1"
-          data-connector-menu=""
-        >
-          {props.pending ? <MutedAgentSpinner /> : <MoreHorizontal />}
-        </Button>
+      <DropdownMenuTrigger ref={trigger} asChild disabled={inert}>
+        <ConnectorMenuButton
+          name={props.name}
+          pending={props.pending}
+          inert={inert}
+        />
       </DropdownMenuTrigger>
       <DropdownMenuContent
         align="end"
@@ -238,18 +303,25 @@ export function ConnectorMenu(props: {
           panel.focus();
         }}
       >
-        {props.items.map((item) => (
-          <DropdownMenuItem
-            key={item.label}
-            variant={item.destructive ? "destructive" : "default"}
-            onSelect={() => {
-              openedPanel.current = item.opensPanel;
-              if (trigger.current !== null) item.onSelect(trigger.current);
-            }}
-          >
-            {item.label}
-          </DropdownMenuItem>
-        ))}
+        {props.items.map((item) =>
+          "list" in item ? (
+            <DropdownMenuSub key={item.label}>
+              <DropdownMenuSubTrigger>{item.label}</DropdownMenuSubTrigger>
+              <DropdownMenuSubContent>{item.list}</DropdownMenuSubContent>
+            </DropdownMenuSub>
+          ) : (
+            <DropdownMenuItem
+              key={item.label}
+              variant={item.destructive ? "destructive" : "default"}
+              onSelect={() => {
+                openedPanel.current = item.opensPanel;
+                if (trigger.current !== null) item.onSelect(trigger.current);
+              }}
+            >
+              {item.label}
+            </DropdownMenuItem>
+          ),
+        )}
       </DropdownMenuContent>
     </DropdownMenu>
   );
@@ -265,39 +337,60 @@ export function ConnectorTile(props: {
   readonly held: boolean;
 }): ReactNode {
   const { name, onPress, held } = props;
-  const parts = connectorNameParts(name);
   return (
     <li
       data-connector={props.connector}
       data-settings-anchor={connectorAnchor(props.connector)}
       className="min-w-0"
     >
-      <button
-        type="button"
-        className="group/tile flex size-full min-h-14 min-w-0 items-center gap-3 rounded-lg border border-border/60 px-2.5 py-2 text-left outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 enabled:hover:border-muted-foreground enabled:hover:bg-foreground/5 enabled:active:press-scrim disabled:border-transparent disabled:pl-0 disabled:text-muted-foreground @max-[560px]:gap-2 @max-[560px]:px-2"
+      <ConnectorTileButton
+        connector={props.connector}
+        name={name}
         disabled={onPress === null}
         aria-disabled={held || undefined}
         aria-label={onPress === null ? name : `${COPY.connect} ${name}`}
         onClick={(event) => {
           if (!held) onPress?.(event.currentTarget);
         }}
-      >
-        <ConnectorListMark name={name} catalogueId={props.connector} />
-        <span className="min-w-0 flex-1 text-ui-sm leading-tight font-medium wrap-break-word">
-          {parts.name}
-          {parts.detail === null ? null : (
-            <span className="block text-ui-xs font-normal text-muted-foreground">
-              {parts.detail}
-            </span>
-          )}
-        </span>
-        {onPress === null ? null : (
-          <Plus
-            aria-hidden
-            className="size-4 shrink-0 text-muted-foreground group-hover/tile:text-foreground @max-[420px]:hidden"
-          />
-        )}
-      </button>
+      />
     </li>
+  );
+}
+
+/** The tile itself, for a press or for the menu it opens. */
+export function ConnectorTileButton({
+  connector,
+  name,
+  ...button
+}: {
+  readonly connector: string;
+  readonly name: string;
+} & Omit<
+  ComponentProps<"button">,
+  "name" | "type" | "className" | "children"
+>): ReactNode {
+  const parts = connectorNameParts(name);
+  return (
+    <button
+      {...button}
+      type="button"
+      className="group/tile flex size-full min-h-14 min-w-0 items-center gap-3 rounded-lg border border-border/60 px-2.5 py-2 text-left outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 enabled:hover:border-muted-foreground enabled:hover:bg-foreground/5 enabled:active:press-scrim disabled:border-transparent disabled:pl-0 disabled:text-muted-foreground @max-[560px]:gap-2 @max-[560px]:px-2"
+    >
+      <ConnectorListMark name={name} catalogueId={connector} />
+      <span className="min-w-0 flex-1 text-ui-sm leading-tight font-medium wrap-break-word">
+        {parts.name}
+        {parts.detail === null ? null : (
+          <span className="block text-ui-xs font-normal text-muted-foreground">
+            {parts.detail}
+          </span>
+        )}
+      </span>
+      {button.disabled === true ? null : (
+        <Plus
+          aria-hidden
+          className="size-4 shrink-0 text-muted-foreground group-hover/tile:text-foreground @max-[420px]:hidden"
+        />
+      )}
+    </button>
   );
 }

@@ -3,6 +3,10 @@ import type {
   TriggerProposalStamp,
   DeferredTriggerProposalStamp,
 } from "@traycer/protocol/persistence/epic/connector-proposal";
+import type {
+  WebhookRequestDrawing,
+  WebhookStamp,
+} from "@traycer/protocol/environment/connector-webhooks";
 import { TRAYCER_SYSTEM_SENDER_AGENT_ID } from "@traycer/protocol/host/agent/system-sender";
 import {
   drawsRequestCard,
@@ -60,6 +64,7 @@ import type {
 } from "@traycer/protocol/persistence/epic/open-harness-records";
 import {
   approvalCardText,
+  askedPost,
   nameIsWholeInput,
 } from "@traycer/protocol/host/agent/gui/approval-text";
 import { courierAsksSimply } from "@traycer/protocol/host/agent/gui/courier-question-shape";
@@ -209,6 +214,7 @@ export function neutralToolCallCopy(block: ToolCallBlock): ToolCallBlock {
     connectorProposal: undefined,
     triggerProposal: undefined,
     deferredTriggerProposal: undefined,
+    webhook: undefined,
     nextSteps: undefined,
     skillChange: undefined,
     connectorPost: undefined,
@@ -222,14 +228,15 @@ export function neutralToolCallCopy(block: ToolCallBlock): ToolCallBlock {
  * The one card a tool call draws in the bots view (`projectToolSegment`'s
  * precedence): a request with a form or a secret, else a send to the person
  * (drawn when it completed without error, a failed one drawn as nothing),
- * else a skill change, trigger proposal, connector proposal, sandbox
- * setup proposal, created sandbox, artifact or dashboard preview;
+ * else a skill change, webhook card, trigger proposal, connector proposal,
+ * sandbox setup proposal, created sandbox, artifact or dashboard preview;
  * `null` for a call that draws no card.
  */
 type ToolCallPayload =
   | "request"
   | "send"
   | "failedSend"
+  | "webhook"
   | "trigger"
   | "connector"
   | "sandboxSetup"
@@ -245,6 +252,7 @@ function toolCallPayload(block: ToolCallBlock): ToolCallPayload {
   if (message !== null) return message.reached ? "send" : "failedSend";
   if (block.skillChange !== undefined) return "skill";
   if ((block.agentMessageSend ?? null) === null) {
+    if (block.webhook !== undefined) return "webhook";
     if (
       block.triggerProposal !== undefined ||
       block.deferredTriggerProposal !== undefined
@@ -275,6 +283,7 @@ function toolCallPayload(block: ToolCallBlock): ToolCallPayload {
  * - a proposal: the service and dismissal, plus the trigger's visible
  *   scope, event and filters and the scope and account keys Allow rechecks.
  *   The agent's reason appears on neither card;
+ * - a webhook card: its stamp, all of which the card draws;
  * - a setup proposal: its version, environment and repository labels;
  * - a created sandbox: lookup ids and the name and shape shown when there
  *   is no live row. State, access and actions come from live reads;
@@ -333,6 +342,10 @@ export function toolCallCopy(block: ToolCallBlock): ToolCallBlock {
     triggerProposal:
       payload === "trigger" && block.triggerProposal !== undefined
         ? triggerProposalCopy(block.triggerProposal)
+        : undefined,
+    webhook:
+      payload === "webhook" && block.webhook !== undefined
+        ? webhookStampCopy(block.webhook)
         : undefined,
     connectorProposal:
       payload === "connector" && block.connectorProposal !== undefined
@@ -682,6 +695,38 @@ function channelCopy(channel: ProposedChannel): Every<ProposedChannel> {
   return { state: channel.state, name: channel.name, url: channel.url };
 }
 
+function webhookStampCopy(stamp: WebhookStamp): Every<WebhookStamp> {
+  return {
+    kind: stamp.kind,
+    bindingId: stamp.bindingId,
+    name: stamp.name,
+    instruction: stamp.instruction,
+    receiverChatId: stamp.receiverChatId,
+    state: stamp.state,
+    reason: stamp.reason,
+    forkedWithoutAnswer: stamp.forkedWithoutAnswer,
+  };
+}
+
+function webhookRequestCopy(
+  request: WebhookRequestDrawing,
+): Every<WebhookRequestDrawing> {
+  return {
+    bindingId: request.bindingId,
+    name: request.name,
+    title: request.title,
+    fields: request.fields.map(
+      ({ label, value }): Every<WebhookRequestDrawing["fields"][number]> => ({
+        label,
+        value,
+      }),
+    ),
+    raw: request.raw,
+    cut: request.cut,
+    test: request.test,
+  };
+}
+
 type ProposedPlace = NonNullable<ConnectorProposalStamp["place"]>;
 
 function placeCopy(place: ProposedPlace): Every<ProposedPlace> {
@@ -1026,7 +1071,11 @@ export function decidedApprovalCopy(block: ApprovalBlock): ApprovalBlock {
 function decidedLineSubject(block: ApprovalBlock): ApprovalSubject {
   return {
     toolName: block.toolName,
-    description: block.toolName === null ? block.description : null,
+    description:
+      block.toolName === null ||
+      askedPost(block.toolName, block.description) !== null
+        ? block.description
+        : null,
     inputSummary: block.inputSummary,
     inputDetail:
       block.inputDetail === null
@@ -1060,10 +1109,11 @@ function permissionSubject(block: ApprovalBlock): ApprovalSubject {
     detail,
   );
   // The card draws a call named by its whole input as that name alone
-  // (`nameIsWholeInput`), and otherwise heads with the description only when
-  // `approvalCardText` makes it the headline.
+  // (`nameIsWholeInput`), and otherwise heads with the description for an
+  // asked post or when `approvalCardText` makes it the headline.
   const descriptionDrawn =
-    !nameIsWholeInput(block.toolName, detail) && text.headline !== null;
+    askedPost(block.toolName, block.description) !== null ||
+    (!nameIsWholeInput(block.toolName, detail) && text.headline !== null);
   return {
     toolName: block.toolName,
     description: descriptionDrawn ? block.description : null,
@@ -1928,6 +1978,10 @@ function payloadCopy(payload: PersonWrittenPayload): UserPayload {
         // Consent belongs to the source chat's person, never to a copy's.
         fromCreator: undefined,
         textAuthor: undefined,
+        webhook:
+          payload.webhook === undefined
+            ? undefined
+            : webhookRequestCopy(payload.webhook),
         writer: undefined,
         deliveryId: payload.deliveryId,
         place:
@@ -2007,6 +2061,7 @@ function neutralPayload(
         occurredAt: undefined,
         fromCreator: undefined,
         textAuthor: undefined,
+        webhook: undefined,
         writer: undefined,
         deliveryId: undefined,
         place: undefined,

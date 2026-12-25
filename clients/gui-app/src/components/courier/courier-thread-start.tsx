@@ -16,6 +16,11 @@ import {
   NEW_THREAD_NOTE,
   newThreadTitle,
 } from "@/components/courier/new-thread-words";
+import {
+  useThreadStarter,
+  type ThreadOpener,
+  type ThreadStarter,
+} from "@/components/courier/thread-starter";
 import { useShallow } from "zustand/react/shallow";
 import { useEpicStore } from "@/hooks/use-epic-store";
 import type { ChatAppearance } from "@traycer/protocol/host/epic/chat-appearance";
@@ -33,8 +38,6 @@ interface ThreadStartFacts {
   readonly botAppearance: ChatAppearance | null;
   readonly title: string;
   readonly createdAt: number;
-  /** Whether it belongs to a conversation outside Traycer. */
-  readonly startedOutside: boolean;
   readonly anchorMessageId: string | null;
   readonly anchorAt: number | null;
 }
@@ -50,14 +53,15 @@ export function CourierThreadStart(props: {
   readonly chatId: string;
   readonly sessionHostId: string | null;
   readonly hasMessages: boolean;
-  /** Who started it from outside Traycer, by its first message (`outsideStarterName`). */
-  readonly outsideStarter: string | null;
+  /** Who wrote the thread's first message, where that is loaded. */
+  readonly opener: ThreadOpener | null;
 }): ReactNode {
   const facts = useEpicStore(
     useShallow((s) => threadStartFacts(s, props.chatId)),
   );
   const start = useThreadStart(props.chatId);
   const message = useThreadStartMessage(props.chatId);
+  const starter = useThreadStarter(props.chatId, props.opener);
   if (facts === null) return null;
   if (facts.anchorMessageId === null && !props.hasMessages) {
     return (
@@ -72,13 +76,7 @@ export function CourierThreadStart(props: {
   return (
     <ThreadOpening
       title={facts.title}
-      line={
-        <StartedLine
-          facts={facts}
-          start={start}
-          outsideStarter={props.outsideStarter}
-        />
-      }
+      line={<StartedLine facts={facts} start={start} starter={starter} />}
       message={message}
     />
   );
@@ -96,7 +94,12 @@ export function SentThreadStart(props: {
   return (
     <ThreadOpening
       title={props.title}
-      line={<StartedBy who="you" suffix={fromMessageSuffix(props.anchorAt)} />}
+      line={
+        <StartedBy
+          starter={{ kind: "you" }}
+          suffix={fromMessageSuffix(props.anchorAt)}
+        />
+      }
       message={props.message}
     />
   );
@@ -126,7 +129,10 @@ function ThreadOpening(props: {
         <h2 className="m-0 mt-1.5 text-title-md font-bold text-foreground">
           {displayTitle(title, "thread")}
         </h2>
-        <p data-find-skip="" className="m-0 text-ui-sm text-muted-foreground">
+        <p
+          data-find-skip=""
+          className="m-0 max-w-full text-ui-sm wrap-anywhere text-muted-foreground"
+        >
           {line}
         </p>
       </div>
@@ -149,33 +155,32 @@ function ThreadOpening(props: {
 function StartedLine(props: {
   readonly facts: ThreadStartFacts;
   readonly start: ThreadStart;
-  readonly outsideStarter: string | null;
+  readonly starter: ThreadStarter | null;
 }): ReactNode {
-  const { facts, start, outsideStarter } = props;
+  const { facts, start, starter } = props;
   if (facts.anchorMessageId !== null && start === "removed") {
     return "Started from a deleted message";
   }
   if (facts.anchorMessageId !== null && start === "unknown") {
     return "Started from a message";
   }
-  return (
-    <StartedBy
-      who={outsideStarter ?? (facts.startedOutside ? null : "you")}
-      suffix={startedSuffix(facts)}
-    />
-  );
+  return <StartedBy starter={starter} suffix={startedSuffix(facts)} />;
 }
 
+/** Names no one where the starter is not known. */
 function StartedBy(props: {
-  /** `null` when nothing says who. */
-  readonly who: string | null;
+  readonly starter: ThreadStarter | null;
   readonly suffix: string;
 }): ReactNode {
-  if (props.who === null) return `Started${props.suffix}`;
+  const { starter, suffix } = props;
+  if (starter === null) return `Started${suffix}`;
   return (
     <>
-      Started by <b className="font-semibold text-foreground/80">{props.who}</b>
-      {props.suffix}
+      Started by{" "}
+      <b className="font-semibold text-foreground/80">
+        {starter.kind === "you" ? "you" : starter.name}
+      </b>
+      {suffix}
     </>
   );
 }
@@ -209,7 +214,6 @@ function threadStartFacts(
     botAppearance: bot?.appearance ?? null,
     title: chat.title,
     createdAt: chat.createdAt,
-    startedOutside: Boolean(chat.external),
     anchorMessageId: chat.anchorMessageId ?? null,
     anchorAt: chat.anchorAt ?? null,
   };

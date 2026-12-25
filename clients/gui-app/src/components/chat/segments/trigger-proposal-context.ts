@@ -27,6 +27,12 @@ export interface TriggerProposalSession {
   readonly tabId?: string | undefined;
   readonly waitingTriggers?: WaitingTriggers | undefined;
   readonly canEdit: boolean;
+  /**
+   * Whether the chat is drawn from the last copy its computer published, which
+   * that computer takes no answer through. `ProposalEditContext` stays false
+   * there, and only what a server answers can be done.
+   */
+  readonly publishedCopy: boolean;
   readonly connecting: boolean;
   readonly connect: (request: ConnectRequest) => void;
   readonly confirmation: (

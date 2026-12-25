@@ -97,9 +97,6 @@ export function TriggerForm(props: {
   const { descriptor } = service;
   const { counted, shared } = triggerServiceForm(service.provider);
   const disabled = controller.saving || !controller.canEdit;
-  // A phone's two buttons share the row, under a line for a failed save.
-  const phone = useBotEditorSheet();
-  const footButton = cn("pointer-coarse:min-h-11", phone && "flex-1");
   return (
     <div
       ref={rootRef}
@@ -159,56 +156,85 @@ export function TriggerForm(props: {
           />
         </>
       ) : (
-        <SharedFields
-          shared={shared}
-          descriptor={descriptor}
-          source={source}
-          value={value}
-          saved={rest.saved}
-          scope={rest.scope}
-          priorities={rest.priorities}
-          placeFixed={rest.placeFixed}
-          disabled={disabled}
-          idPrefix={rest.idPrefix}
-          listKey={rest.listKey}
-          onTriggers={rest.onTriggers}
-          onEverywhere={rest.onEverywhere}
-        />
+        // What is moved to comes to rest above the foot, not under it.
+        <div className="flex flex-col gap-3 **:scroll-mb-16">
+          <SharedFields
+            shared={shared}
+            descriptor={descriptor}
+            source={source}
+            value={value}
+            saved={rest.saved}
+            scope={rest.scope}
+            priorities={rest.priorities}
+            placeFixed={rest.placeFixed}
+            disabled={disabled}
+            idPrefix={rest.idPrefix}
+            listKey={rest.listKey}
+            onTriggers={rest.onTriggers}
+            onEverywhere={rest.onEverywhere}
+          />
+        </div>
       )}
-      <div className="flex flex-wrap items-center justify-end gap-2">
-        {controller.saveFailed ? (
-          <FailedLine
-            text="Couldn't save"
-            className={phone ? "basis-full" : "mr-auto"}
+      <FormFoot
+        controller={controller}
+        disabled={disabled}
+        inView={shared !== undefined}
+        onClose={rest.onClose}
+      />
+    </div>
+  );
+}
+
+/** Save and Cancel, for a long form always in view under its fields. */
+function FormFoot(props: {
+  readonly controller: BotTriggersController;
+  readonly disabled: boolean;
+  readonly inView: boolean;
+  readonly onClose: () => void;
+}) {
+  const { controller } = props;
+  // A phone's two buttons share the row, under a line for a failed save.
+  const phone = useBotEditorSheet();
+  const button = cn("pointer-coarse:min-h-11", phone && "flex-1");
+  return (
+    <div
+      className={cn(
+        "flex flex-wrap items-center justify-end gap-2",
+        props.inView && "sticky bottom-0 border-t bg-popover pt-3",
+      )}
+    >
+      {controller.saveFailed ? (
+        <FailedLine
+          text="Couldn't save"
+          className={phone ? "basis-full" : "mr-auto"}
+        />
+      ) : null}
+      <Button
+        type="button"
+        size="sm"
+        variant={phone ? "outline" : "ghost"}
+        className={button}
+        disabled={controller.saving}
+        onClick={props.onClose}
+      >
+        Cancel
+      </Button>
+      <Button
+        type="button"
+        size="sm"
+        className={button}
+        disabled={!controller.canSave || props.disabled}
+        onClick={() => void controller.save()}
+      >
+        Save
+        {controller.saving ? (
+          <AgentSpinningDots
+            className="ml-1"
+            testId="bot-triggers-save-spinner"
+            variant={undefined}
           />
         ) : null}
-        <Button
-          type="button"
-          size="sm"
-          variant={phone ? "outline" : "ghost"}
-          className={footButton}
-          disabled={controller.saving}
-          onClick={rest.onClose}
-        >
-          Cancel
-        </Button>
-        <Button
-          type="button"
-          size="sm"
-          className={footButton}
-          disabled={!controller.canSave || disabled}
-          onClick={() => void controller.save()}
-        >
-          Save
-          {controller.saving ? (
-            <AgentSpinningDots
-              className="ml-1"
-              testId="bot-triggers-save-spinner"
-              variant={undefined}
-            />
-          ) : null}
-        </Button>
-      </div>
+      </Button>
     </div>
   );
 }

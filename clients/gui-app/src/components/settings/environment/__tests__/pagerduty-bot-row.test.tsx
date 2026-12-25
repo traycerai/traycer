@@ -845,7 +845,7 @@ describe("adding PagerDuty to a bot", () => {
     const bot = await botToPick("option");
     fireEvent.click(bot);
 
-    expect(within(bot).getByText("Added")).toBeTruthy();
+    expect(within(bot).getByRole("img", { name: "Added" })).toBeTruthy();
     expect(bot.getAttribute("aria-disabled")).toBe("true");
     expect(useBotSettingsDialogStore.getState().target).toBeNull();
     expect(server.sent("bindings.create")).toEqual([]);
@@ -893,7 +893,7 @@ describe("adding PagerDuty to a bot", () => {
       within(bot).getByRole("button", { name: "Edit Build bot" }),
     );
 
-    expect(within(bot).queryByText("Added")).toBeNull();
+    expect(within(bot).queryByRole("img", { name: "Added" })).toBeNull();
     expect(within(bot).queryByRole("button", { name: "Undo" })).toBeNull();
     const offAfterClear = within(bot).getByText(said);
     expect(offAfterClear.closest(".text-warning-foreground")).not.toBeNull();

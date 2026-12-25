@@ -1,5 +1,5 @@
+import { useState, type ReactNode } from "react";
 import { ChevronRight } from "lucide-react";
-import { useState } from "react";
 import type { ConnectorProviderId } from "@traycer/protocol/environment/connector-bindings";
 import { ServiceTitle } from "@/components/task-bots/bot-triggers/bot-trigger-service";
 import { TriggerServiceMark } from "@/components/task-bots/bot-triggers/trigger-service-mark";
@@ -14,6 +14,8 @@ import type { PickedTriggerService } from "@/hooks/bot-triggers/use-bot-triggers
 
 /** The services "Add by hand" can open, one row per account. */
 export function TriggerServiceList(props: {
+  /** Rows before the services' own. */
+  readonly first: ReactNode;
   readonly services: readonly BotTriggerServiceAdvertisement[];
   readonly disabled: boolean;
   readonly onPick: (picked: PickedTriggerService) => void;
@@ -26,13 +28,12 @@ export function TriggerServiceList(props: {
       aria-label="Services"
       className="flex min-w-0 flex-col divide-y divide-border/60 rounded-lg border border-border/60"
     >
-      {props.services
-        .filter((service) => service.provider !== "webhook")
-        .map((service) => (
-          <li key={`${service.provider}:${service.installKey ?? ""}`}>
-            <ServiceRow {...props} service={service} />
-          </li>
-        ))}
+      {props.first}
+      {props.services.map((service) => (
+        <li key={`${service.provider}:${service.installKey ?? ""}`}>
+          <ServiceRow {...props} service={service} />
+        </li>
+      ))}
     </ul>
   );
 }

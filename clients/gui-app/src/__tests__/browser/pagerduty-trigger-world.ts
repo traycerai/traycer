@@ -9,7 +9,8 @@ import type { ConnectorTriggerDescriptor } from "@traycer/protocol/environment/c
  * The answers of a bot's PagerDuty triggers for `?settings-triggers=<scene>`:
  * `pagerduty` (none yet), `pagerduty-stored`, `pagerduty-high` (two services,
  * high urgency), `pagerduty-incident` (its answers go to a note, and an
- * incident came at 14:22), `pagerduty-paused` (the same, switched off),
+ * incident came at 14:22), `pagerduty-worker` (the same, for the bot's
+ * worker), `pagerduty-paused` (the same, switched off),
  * `pagerduty-priorities` (P1 and P2), `pagerduty-differ` (two
  * events with lists of their own), `pagerduty-unread` (a priority filter whose
  * names can't be read), `pagerduty-gone` (one of its services was deleted),
@@ -75,6 +76,7 @@ const STORED: Readonly<Record<string, Triggers>> = {
   }),
   "pagerduty-high": TWO_SERVICES,
   "pagerduty-incident": TWO_SERVICES,
+  "pagerduty-worker": TWO_SERVICES,
   "pagerduty-paused": TWO_SERVICES,
   "pagerduty-saving": TWO_SERVICES,
   "pagerduty-save-failed": TWO_SERVICES,
@@ -107,11 +109,18 @@ export function pagerDutyTriggerAnswers(input: {
     readonly botChatId: string;
   };
   readonly viewerId: string;
+  /** The worker of the bot that gets the events of `pagerduty-worker`. */
+  readonly workerId: string;
 }) {
   const { scene } = input;
-  const used = scene === "pagerduty-incident" || scene === "pagerduty-paused";
+  const used = [
+    "pagerduty-incident",
+    "pagerduty-worker",
+    "pagerduty-paused",
+  ].includes(scene);
   const details = {
     ...(used && { answers: "a note on the incident" }),
+    receiverChatId: scene === "pagerduty-worker" ? input.workerId : null,
     paused: scene === "pagerduty-paused",
     origin: "manual" as const,
     createdByUserId: input.viewerId,

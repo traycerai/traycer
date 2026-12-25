@@ -694,6 +694,35 @@ async function openPagerDuty(
   return form;
 }
 
+/** The last field is there to press, with Save in view under it. */
+async function expectAboveFoot(form: Locator, name: string): Promise<void> {
+  const field = form.getByRole("checkbox", { name });
+  const save = form.getByRole("button", { name: "Save" });
+  await expect(field).toBeInViewport({ ratio: 1 });
+  await expect(save).toBeInViewport({ ratio: 1 });
+  const [above, below] = await Promise.all([
+    field.boundingBox(),
+    save.boundingBox(),
+  ]);
+  expect((above?.y ?? 0) + (above?.height ?? 0)).toBeLessThan(below?.y ?? 0);
+}
+
+test("a low window keeps Save in view, and a field moved to above it", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: WIDE.width, height: 460 });
+  const form = await openPagerDuty(page, WIDE, "pagerduty-stored");
+  await expect(form.getByRole("button", { name: "Save" })).toBeInViewport({
+    ratio: 1,
+  });
+  await form.getByRole("checkbox", { name: "Incident triggered" }).focus();
+  for (let press = 0; press < 12; press += 1) await page.keyboard.press("Tab");
+  await expect(
+    form.getByRole("checkbox", { name: "No priority" }),
+  ).toBeFocused();
+  await expectAboveFoot(form, "No priority");
+});
+
 for (const size of [WIDE, PHONE]) {
   const prefix = size.touch ? "phone-pagerduty" : "pagerduty";
   test.describe(`PagerDuty trigger form, ${size.name}`, () => {
@@ -707,6 +736,7 @@ for (const size of [WIDE, PHONE]) {
       await shoot(page, info, `${prefix}-form`);
       await expectInside(form);
       await expectWhole(week);
+      await expectAboveFoot(form, "No priority");
       if (size.touch) {
         await expectTouchHeights(eventRows(form));
         await expectTouchHeights(services(form));
@@ -799,9 +829,53 @@ for (const size of [WIDE, PHONE]) {
       await expectInside(row);
       await last.click();
       await expect(
-        page.getByRole("dialog", { name: "What Incident triage received" }),
+        page.getByRole("dialog", {
+          name: size.touch
+            ? "Incident triage"
+            : "What Incident triage received",
+          exact: true,
+        }),
       ).toBeVisible();
     });
+
+    for (const { name, scene, board } of [
+      { name: "Notes worker", scene: "", board: "worker" },
+      {
+        name: "Payments and billing alerts, first look",
+        scene: "&settings-listening=long",
+        board: "worker-long",
+      },
+    ])
+      test(`a row says which worker gets its events: ${board}`, async ({
+        page,
+      }, info) => {
+        if (size.touch) await page.setViewportSize({ width: 320, height: 640 });
+        const dialog = await openTriggers(
+          page,
+          size,
+          `pagerduty-worker${scene}`,
+        );
+        const row = dialog
+          .getByRole("list", { name: "Event triggers" })
+          .getByRole("listitem");
+        const worker = row.getByRole("button", { name, exact: true });
+        const last = row.getByRole("button", { name: /^Last incident /u });
+        await expect(last).toBeVisible();
+        await expect(row.getByText(name, { exact: true })).toHaveCount(1);
+        await shoot(page, info, `${prefix}-row-${board}`);
+        const [answers, goesTo, incident] = await Promise.all([
+          boxOf(row.getByText("Answers: a note on the incident")),
+          boxOf(worker),
+          boxOf(last),
+        ]);
+        expect(goesTo.y).toBeGreaterThanOrEqual(answers.y + answers.height);
+        expect(incident.y).toBeGreaterThanOrEqual(goesTo.y + goesTo.height);
+        await expectInside(row);
+        await expectWhole(worker);
+        if (size.touch) await expectTouchHeights(worker);
+        await worker.click();
+        await expect(dialog).toHaveCount(0);
+      });
 
     test("a paused row says Paused", async ({ page }, info) => {
       const dialog = await openTriggers(page, size, "pagerduty-paused");

@@ -6,7 +6,10 @@ import {
   type RefObject,
 } from "react";
 import { Bot, Pencil, Trash2 } from "lucide-react";
-import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
+import type {
+  ConnectorBindingDetails,
+  ConnectorBotKey,
+} from "@traycer/protocol/environment/connector-bot-settings";
 import { PROJECT_OFF_NOTE } from "@/components/task-bots/bot-channels/mention-model";
 import { PagerDutyTriggerLines } from "@/components/task-bots/bot-triggers/pagerduty-trigger-lines";
 import { FailedLine } from "@/components/task-bots/bot-triggers/read-lines";
@@ -65,7 +68,6 @@ export function TriggerRow(props: TriggerRowProps): ReactNode {
     descriptor: service.descriptor,
     read,
   });
-  const webhook = binding.provider === "webhook";
   const row = useRef<HTMLLIElement>(null);
   useFocusKept(row, removed, props.onFocusLost);
   return (
@@ -79,36 +81,25 @@ export function TriggerRow(props: TriggerRowProps): ReactNode {
       <TriggerServiceMark provider={binding.provider} />
       <div className="flex min-w-0 flex-1 flex-col gap-0.5">
         <span className="flex min-w-0 items-center gap-1.5 text-ui-sm">
-          <span className="shrink-0 font-medium">
-            {webhook ? "Incoming webhook" : provider}
-          </span>
+          <span className="shrink-0 font-medium">{provider}</span>
           {account === "" ? null : (
             <span className="min-w-0 truncate text-muted-foreground">
               {account}
             </span>
           )}
-          <Receiver
-            taskId={binding.taskId}
-            chatId={
-              binding.receiverChatId === bot.botChatId
-                ? null
-                : (binding.receiverChatId ?? null)
-            }
-          />
+          <Receiver taskId={binding.taskId} chatId={headingReceiver(binding)} />
         </span>
-        {webhook
-          ? null
-          : lines.map((line) => (
-              <span
-                key={line}
-                className={cn(
-                  "text-ui-xs wrap-anywhere text-muted-foreground",
-                  removed && "line-through",
-                )}
-              >
-                {line}
-              </span>
-            ))}
+        {lines.map((line) => (
+          <span
+            key={line}
+            className={cn(
+              "text-ui-xs wrap-anywhere text-muted-foreground",
+              removed && "line-through",
+            )}
+          >
+            {line}
+          </span>
+        ))}
         {binding.provider === "pagerduty" && !removed ? (
           <PagerDutyTriggerLines
             binding={binding}
@@ -139,12 +130,7 @@ export function TriggerRow(props: TriggerRowProps): ReactNode {
             variant={undefined}
           />
         ) : null}
-        <Controls
-          {...props}
-          name={[webhook ? "Incoming webhook" : serviceName, ...lines].join(
-            ", ",
-          )}
-        />
+        <Controls {...props} name={[serviceName, ...lines].join(", ")} />
       </div>
     </li>
   );
@@ -158,7 +144,7 @@ function Controls(
 ): ReactNode {
   const { item, service, live, name, disabled, onChange } = props;
   const { binding, removed, pending } = item;
-  const { id, paused, provider } = binding;
+  const { id, paused } = binding;
   if (removed)
     return (
       <Button
@@ -194,7 +180,7 @@ function Controls(
           }
         />
       ) : null}
-      {live && provider !== "webhook" ? (
+      {live ? (
         <Button
           type="button"
           size="icon-sm-touch"
@@ -207,24 +193,22 @@ function Controls(
           <Pencil aria-hidden />
         </Button>
       ) : null}
-      {provider === "webhook" ? null : (
-        <Button
-          type="button"
-          size="icon-sm-touch"
-          variant="ghost"
-          disabled={disabled || !removable}
-          aria-busy={pending}
-          aria-label={`Remove ${name}`}
-          data-testid={`bot-trigger-remove-${id}`}
-          data-trigger-focus
-          onClick={() => {
-            if (removal !== null)
-              onChange({ op: "remove", bindingId: id, keep: removal.keep });
-          }}
-        >
-          <Trash2 aria-hidden />
-        </Button>
-      )}
+      <Button
+        type="button"
+        size="icon-sm-touch"
+        variant="ghost"
+        disabled={disabled || !removable}
+        aria-busy={pending}
+        aria-label={`Remove ${name}`}
+        data-testid={`bot-trigger-remove-${id}`}
+        data-trigger-focus
+        onClick={() => {
+          if (removal !== null)
+            onChange({ op: "remove", bindingId: id, keep: removal.keep });
+        }}
+      >
+        <Trash2 aria-hidden />
+      </Button>
     </>
   );
 }
@@ -262,6 +246,14 @@ function standingOf(
   if (binding.provider === "pagerduty") return "";
   const origin = binding.origin === "chat" ? "From chat" : "By hand";
   return author === null ? origin : `${origin} · ${author}`;
+}
+
+/** The chat a row's heading names. PagerDuty's lines link to theirs instead. */
+function headingReceiver(binding: ConnectorBindingDetails): string | null {
+  const { provider, receiverChatId, botChatId } = binding;
+  return provider === "pagerduty" || receiverChatId === botChatId
+    ? null
+    : (receiverChatId ?? null);
 }
 
 /** The agent of the bot that gets the events, where that isn't the bot. */

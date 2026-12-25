@@ -36,37 +36,30 @@ export function omittedSlackFileNames({ omitted }: SlackMessage): string {
   return omitted.map((file) => file.fileName).join(", ");
 }
 
+/** The sender's own sanitized name, or `null` when the service gave none. */
+export function externalSenderOwnName(
+  sender: ExternalMessage["sender"],
+): string | null {
+  const displayName = connectorHeaderLabel(sender.displayName ?? "");
+  return displayName.length > 0 ? displayName : null;
+}
+
+/** Whether a person wrote it: an app did not, nor did anyone an event names no one for. */
+export function isOutsidePerson(sender: ExternalMessage["sender"]): boolean {
+  return sender.standing !== "app" && externalSenderOwnName(sender) !== null;
+}
+
 /**
  * The name an external row shows: the sender's sanitized display name, or
  * "<Provider> · Event" when that name is blank.
  */
 export function externalSenderName(sender: ExternalMessage["sender"]): string {
-  const displayName = connectorHeaderLabel(sender.displayName ?? "");
-  if (displayName.length > 0) return displayName;
+  const displayName = externalSenderOwnName(sender);
+  if (displayName !== null) return displayName;
   const provider = connectorHeaderLabel(
     connectorProviderLabel(sender.provider),
   );
   return `${provider} · ${BOT_CONNECTION_COPY.event}`;
-}
-
-/**
- * Who a thread's first message says started it from outside Traycer: the
- * service for an event, else the person who wrote it. `null` when it names
- * nobody, or a person wrote it in Traycer.
- */
-export function outsideStarterName(first: ChatMessage | null): string | null {
-  const external = first?.externalMessage;
-  if (external === undefined)
-    return (
-      connectorHeaderLabel(first?.slackMessage?.author.displayName ?? "") ||
-      null
-    );
-  const { sender, event } = external;
-  const writer = event === undefined ? sender.displayName : null;
-  return (
-    connectorHeaderLabel(writer ?? connectorProviderLabel(sender.provider)) ||
-    null
-  );
 }
 
 /**
@@ -125,18 +118,42 @@ function timeSpan(firstAt: number, lastAt: number): string {
   return first === last ? first : `${first} to ${last}`;
 }
 
-/** The service and what people call the event there, "Sentry · CHECKOUT-42". */
+/**
+ * The service and what people call the event there, "Sentry · CHECKOUT-42". An
+ * incident goes by what it is about, "PagerDuty · search".
+ */
 export function externalEventName(
   sender: ExternalMessage["sender"],
   event: ExternalEvent,
 ): string {
-  const reference = connectorHeaderLabel(event.reference ?? "");
+  const about = sender.provider === "pagerduty" ? incidentService(event) : null;
   return [
-    connectorHeaderLabel(connectorProviderLabel(sender.provider)),
-    reference.length > 0 ? reference : connectorHeaderLabel(event.title),
+    connectorProviderLabel(sender.provider),
+    about ??
+      (connectorHeaderLabel(event.reference ?? "") ||
+        connectorHeaderLabel(event.title)),
   ]
+    .map(connectorHeaderLabel)
     .filter((part) => part.length > 0)
     .join(" · ");
+}
+
+/** An incident's urgency, as a computer words it. */
+const INCIDENT_URGENCIES: ReadonlySet<string> = new Set(["High", "Low"]);
+
+/**
+ * The PagerDuty service an incident is of. Its facts say what happened, then
+ * the urgency, then the service; either of those two can be missing.
+ */
+export function incidentService({ facts }: ExternalEvent): string | null {
+  const [, ...known] = facts;
+  const last = known.at(-1);
+  if (
+    last === undefined ||
+    (known.length === 1 && INCIDENT_URGENCIES.has(last))
+  )
+    return null;
+  return connectorHeaderLabel(last) || null;
 }
 
 /** Whether a row draws what a trigger brought, which no person here wrote. */
@@ -162,19 +179,27 @@ export function eventFactsHoldTime(sender: ExternalMessage["sender"]): boolean {
   return sender.provider === "pagerduty";
 }
 
+/** What happened, as an event's card says it first: "Incident resolved". */
+export function externalEventKind({ facts }: ExternalEvent): string {
+  return facts.length === 0 ? "" : facts[0];
+}
+
 export function externalEventLines(
   sender: ExternalMessage["sender"],
   event: ExternalEvent,
   at: number,
 ): ExternalEventLines {
-  const [kind, ...about] = event.facts;
   return {
     title: connectorHeaderLabel(event.title),
     facts: factsLine(
       eventFactsHoldTime(sender) &&
         event.facts.length > 0 &&
         hasRenderableMessageTime(at)
-        ? [kind, courierClockLabel(at), ...about]
+        ? [
+            externalEventKind(event),
+            courierClockLabel(at),
+            ...event.facts.slice(1),
+          ]
         : event.facts,
     ),
   };
@@ -188,9 +213,7 @@ export function factsLine(facts: ReadonlyArray<string>): string {
 }
 
 /** A place as a line beside its writer or a thread names it; "" where the service gave no name. */
-export function outsidePlaceLabel(
-  place: Pick<OutsidePlace, "kind" | "name">,
-): string {
+function outsidePlaceLabel(place: Pick<OutsidePlace, "kind" | "name">): string {
   return place.kind === "direct"
     ? "direct message"
     : connectorHeaderLabel(place.name);

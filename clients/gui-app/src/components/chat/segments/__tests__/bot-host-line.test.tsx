@@ -54,6 +54,7 @@ function draw({ entries, role, bot, Part }: Drawing): void {
     hostId: SOURCE_HOST_ID,
     tabId: "tab-1",
     canEdit: true,
+    publishedCopy: false,
     connecting: false,
     connect: () => undefined,
     confirmation: () => null,

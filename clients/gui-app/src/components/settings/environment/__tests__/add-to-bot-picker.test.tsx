@@ -393,6 +393,23 @@ describe("the bot picker's rows", () => {
   });
 });
 
+it("puts Enter on the first bot to pick, once the bots are read", async () => {
+  const other = pickable("c", "Triage bot", "Sort the inbox");
+  const { becomes, button, onNewBot, onPick } = mount({
+    bots: LOADING,
+    newBot: true,
+    taken: [FIRST],
+    startOpen: false,
+  });
+  await userEvent.click(button);
+
+  becomes(ready([FIRST, other]));
+  await userEvent.keyboard("{Enter}");
+
+  expect(onPick.mock.calls.map(([bot]) => bot)).toEqual([other]);
+  expect(onNewBot).not.toHaveBeenCalled();
+});
+
 describe.each([
   { surface: "popover", phone: false, search: "combobox", row: "option" },
   { surface: "sheet", phone: true, search: "searchbox", row: "button" },

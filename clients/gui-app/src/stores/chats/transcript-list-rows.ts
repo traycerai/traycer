@@ -148,8 +148,15 @@ export interface OutsideFoldHead {
   readonly label: string;
   /** How many messages it stands for. */
   readonly count: number;
-  /** Whether someone wrote one of them, rather than each being a note of what happened. */
+  /** What they are, where the label doesn't say it: "PagerDuty · 4 incidents". */
+  readonly noun?: string;
+  /**
+   * Whether someone wrote one of them, rather than each being a note of what
+   * happened or a webhook's request.
+   */
   readonly written: boolean;
+  /** It counts a webhook's requests under the webhook's name alone. */
+  readonly requests?: boolean;
   readonly open: boolean;
   /** When the bot sent the person each message the fold holds. */
   readonly sentAt: ReadonlyArray<number>;
@@ -162,6 +169,16 @@ export interface OutsideFoldEdges {
   readonly end: boolean;
   /** Under that last item the line of the next open fold stands, not a rule. */
   readonly endsAtLine: boolean;
+  /** The box it is drawn in, one for what a webhook's turn took in and answered. */
+  readonly box?: OutsideFoldBox;
+}
+
+/** Where in its open fold's box an item stands. */
+export interface OutsideFoldBox {
+  readonly first: boolean;
+  readonly last: boolean;
+  /** The divider does not name the box's requests, so each says its own title. */
+  readonly titled: boolean;
 }
 
 export type TranscriptListRow =

@@ -3701,12 +3701,14 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   }, []);
   const readerFollowsEndRef = useRef<() => boolean>(() => true);
   const readerFollowsEnd = useCallback(() => readerFollowsEndRef.current(), []);
+  const workerFolds =
+    useChatTitleKind(taskId) === "agent" ? "requests" : "nothing";
   const {
     rows: chatRows,
     closedOver: closedOutsideRows,
     hiddenRowIds: foldedOutsideRowIds,
   } = useFoldedOutsideRows({
-    folds: projectBotRows,
+    folds: projectBotRows ? "exchanges" : workerFolds,
     rows: unfoldedChatRows,
     turnEvents: outsideEvents,
     waitingEvents,
@@ -5621,14 +5623,18 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     rowIndexByKeyRef.current = listIndex;
   }, [listIndex]);
 
-  /** Opens the closed fold over the row `rowKey` names, whose row is then listed. */
+  /**
+   * Opens the closed fold over the row `rowKey` names, whose row is then listed.
+   * False when no closed fold is over it.
+   */
   const openOutsideFoldOver = useCallback(
-    (rowKey: string): void => {
+    (rowKey: string): boolean => {
       const eventId = closedOutsideRowsRef.current.get(rowKey);
-      if (eventId === undefined) return;
+      if (eventId === undefined) return false;
       activityGroupOpenStore
         .getState()
         .setOpen(outsideFoldOpenId(eventId), true);
+      return true;
     },
     [activityGroupOpenStore],
   );
@@ -9522,6 +9528,14 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     // would carry that placement into the reader's view instead.
     if (pending.state === "suspended") return;
     if (scrollRequestLandingIssuedRef.current === pending.requestId) return;
+    // A row that loaded under a closed fold lands once the fold's rows are listed.
+    const rowKey = chatTimelineRowKeyForBlock(
+      renderedMessagesRef.current,
+      pending.messageId,
+      pending.blockId,
+      splitLongTurns,
+    );
+    if (openOutsideFoldOver(rowKey)) return;
     if (landScrollRequestRow(pending)) {
       scrollRequestLandingIssuedRef.current = pending.requestId;
     }
@@ -9529,7 +9543,9 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     fullscreenPinnedRowKeys,
     landScrollRequestRow,
     listRows,
+    openOutsideFoldOver,
     scrollRequest?.requestId,
+    splitLongTurns,
   ]);
 
   // --- Transcript completion signal ----------------------------------------

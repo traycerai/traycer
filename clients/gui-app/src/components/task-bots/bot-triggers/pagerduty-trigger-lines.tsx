@@ -10,6 +10,7 @@ import {
   LastIncident,
   MessageTime,
 } from "@/components/settings/environment/pagerduty-bot";
+import { TriggerReceiver } from "@/components/task-bots/bot-triggers/trigger-receiver";
 import { useConnectorUsageQuery } from "@/hooks/bot-connectors/use-connector-usage-query";
 import { useBotConnectorBindings } from "@/hooks/bot-triggers/use-bot-connector-bindings";
 import { useHostOwnEnvironment } from "@/hooks/environment/use-host-own-environment";
@@ -17,8 +18,9 @@ import { usePagerDutyTest } from "@/hooks/environment/use-pagerduty-test";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
 
 /**
- * Where a PagerDuty trigger's answers go, and whether incidents reach the bot:
- * its computer is off, or else when the last one came.
+ * Where a PagerDuty trigger's answers go, which agent of the bot gets its
+ * events, and whether incidents reach the bot: its computer is off, or else
+ * when the last one came.
  */
 export function PagerDutyTriggerLines(props: {
   readonly binding: ConnectorBindingDetails;
@@ -29,6 +31,7 @@ export function PagerDutyTriggerLines(props: {
 }): ReactNode {
   const { binding, hostId } = props;
   const { taskId, botOwnerKey, botChatId, installKey, answers } = binding;
+  const receiverChatId = binding.receiverChatId ?? botChatId;
   const bot: ConnectorBotKey = { taskId, botOwnerKey, botChatId };
   const list = useBotConnectorBindings(bot).data;
   // The last incident is known for a connection, not for each trigger on it.
@@ -44,6 +47,9 @@ export function PagerDutyTriggerLines(props: {
         <span className="text-ui-xs wrap-anywhere text-muted-foreground">
           Answers: {answers ?? "in its chat"}
         </span>
+      )}
+      {receiverChatId === botChatId ? null : (
+        <TriggerReceiver taskId={taskId} chatId={receiverChatId} />
       )}
       {binding.paused ? null : (
         <Incoming

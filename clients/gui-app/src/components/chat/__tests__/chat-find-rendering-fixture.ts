@@ -28,4 +28,5 @@ export const PLAIN_FIND_RENDERING: Parameters<typeof buildChatFindRows>[3] = {
     ofDocument: (document) => document.title ?? "",
     threadsFrom: () => [],
   },
+  webhookWords: () => null,
 };
