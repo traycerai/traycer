@@ -15,9 +15,14 @@ import {
   type FakePrestartSession,
 } from "@/lib/epics/__tests__/new-chat-prestart-fixtures";
 
+import type {
+  ChatDraftPrestartReason,
+  ChatDraftPrestartState,
+} from "@traycer/protocol/host/agent/gui/draft-prestart";
 import type { StreamCloseReason } from "@traycer-clients/shared/host-transport/i-stream-session";
 import {
   closeAllNewChatPrestarts,
+  newChatPrestartKeepsChatId,
   takeNewChatLaunchIds,
   takeNewChatPrestart,
   type NewChatLaunch,
@@ -676,6 +681,10 @@ describe("switching host", () => {
 });
 
 describe("a draft that already shows a chat id", () => {
+  /** Whether a Send now would leave the draft its id, asked before it is made. */
+  const keepsId = (launch: NewChatLaunch): boolean =>
+    newChatPrestartKeepsChatId("draft-1", "host-a", launch);
+
   // An id is used by one launch per window, so each case shows its own.
   it("starts its first stream under that id, and a Send takes it", () => {
     const chatId = "0b7f4a52-3c51-4f0d-9a1c-1a2b3c4d5e61";
@@ -683,6 +692,7 @@ describe("a draft that already shows a chat id", () => {
     composer.edit();
 
     expect(onlyLive(clients.a).params.chatId).toBe(chatId);
+    expect(keepsId(prestartLaunch({}))).toBe(true);
     expect(
       takeNewChatPrestart("draft-1", "host-a", prestartLaunch({}))?.chatId,
     ).toBe(chatId);
@@ -693,23 +703,60 @@ describe("a draft that already shows a chat id", () => {
     const composer = mountComposer(draftOf({ chatId }));
     composer.edit();
 
-    composer.update(
-      draftOf({
-        chatId,
-        launch: prestartLaunch({
-          settings: { ...PRESTART_SETTINGS, model: "opus" },
-        }),
-      }),
-    );
+    const launch = prestartLaunch({
+      settings: { ...PRESTART_SETTINGS, model: "opus" },
+    });
+    composer.update(draftOf({ chatId, launch }));
 
     const next = onlyLive(clients.a).params.chatId;
     expect(next).toMatch(UUID);
     expect(next).not.toBe(chatId);
+    expect(keepsId(launch)).toBe(false);
   });
+
+  it.each<
+    [string, string, ChatDraftPrestartState, ChatDraftPrestartReason | null]
+  >([
+    [
+      "already has that chat",
+      "0b7f4a52-3c51-4f0d-9a1c-1a2b3c4d5e65",
+      "already_sent",
+      null,
+    ],
+    [
+      "starts no such agent early",
+      "0b7f4a52-3c51-4f0d-9a1c-1a2b3c4d5e66",
+      "unsupported",
+      "harness",
+    ],
+  ])(
+    "leaves the draft its id when the computer %s, also after a launch change",
+    (_name, chatId, state, reason) => {
+      const composer = mountComposer(draftOf({ chatId }));
+      const launches = [
+        prestartLaunch({}),
+        prestartLaunch({ settings: { ...PRESTART_SETTINGS, model: "opus" } }),
+      ];
+      composer.edit();
+      for (const launch of launches) {
+        composer.update(draftOf({ chatId, launch }));
+        const session = onlyLive(clients.a);
+        expect(session.params.chatId).toBe(chatId);
+
+        act(() => {
+          session.emitState(state, reason);
+        });
+
+        expect(keepsId(launch)).toBe(true);
+      }
+      expect(takeNewChatPrestart("draft-1", "host-a", launches[1])).toBeNull();
+    },
+  );
 
   it("takes nothing when no agent was started, leaving the draft its id", () => {
     mountComposer(draftOf({ chatId: "0b7f4a52-3c51-4f0d-9a1c-1a2b3c4d5e63" }));
 
+    expect(keepsId(prestartLaunch({}))).toBe(true);
     expect(
       takeNewChatPrestart("draft-1", "host-a", prestartLaunch({})),
     ).toBeNull();
@@ -721,6 +768,7 @@ describe("a draft that already shows a chat id", () => {
     composer.edit();
     composer.update(draftOf({ chatId, eligible: false }));
 
+    expect(keepsId(prestartLaunch({}))).toBe(false);
     const ids = takeNewChatPrestart("draft-1", "host-a", prestartLaunch({}));
 
     expect(ids?.chatId).toMatch(UUID);
