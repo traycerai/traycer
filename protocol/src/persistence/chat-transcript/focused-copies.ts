@@ -623,7 +623,19 @@ function connectorProposalCopy(
 type ProposedChannel = NonNullable<ConnectorProposalStamp["channel"]>;
 
 function channelCopy(channel: ProposedChannel): Every<ProposedChannel> {
-  return { state: channel.state, name: channel.name, url: channel.url };
+  return {
+    state: channel.state,
+    name: channel.name,
+    url: channel.url,
+    server:
+      channel.server === undefined ? undefined : serverCopy(channel.server),
+  };
+}
+
+type ProposedServer = NonNullable<ProposedChannel["server"]>;
+
+function serverCopy(server: ProposedServer): Every<ProposedServer> {
+  return { id: server.id, name: server.name };
 }
 
 type ProposedPlace = NonNullable<ConnectorProposalStamp["place"]>;
