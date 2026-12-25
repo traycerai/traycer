@@ -714,6 +714,8 @@ describe("ChatComposer starts the sleeping sandbox under it", () => {
           startSelection: null,
           hold: () => undefined,
           holdSelection: () => undefined,
+          placeholder: null,
+          sendOnly: false,
         },
       }),
     );

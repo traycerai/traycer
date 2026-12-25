@@ -96,6 +96,11 @@ export const REMOVED_REQUEST_SETTLE_MS = 5_000;
  */
 export const EMPTIED_DRAFT_SETTLE_MS = 180_000;
 
+export const REMOVED_REQUEST_RETRY_MS = 180_000;
+
+/** `unread` when the host could not say where the request stands. */
+export type RemovalOutcome = "settled" | "unread" | "cancelFailed";
+
 /**
  * What a request was taken out of: a draft the person edited, a draft that
  * was emptied, as a send does, or a message that waited in the queue.
@@ -142,29 +147,53 @@ export function takeRequestsFromQueue(
 /**
  * Tells of each request the person took out of its draft or of the queue,
  * once it has been in no draft of the task for a while. The caller asks the
- * host where the request stands before it cancels anything.
+ * host where the request stands before it cancels anything. Until that is
+ * settled it is told again later, unless a draft holds the request by then. A
+ * failed cancel shows a toast, so the second one is the last.
  */
 export function watchRemovedRequests(
   epicId: string,
-  onRemoved: (requestId: string, from: RequestTakenFrom) => void,
+  onRemoved: (
+    requestId: string,
+    from: RequestTakenFrom,
+  ) => Promise<RemovalOutcome>,
 ): () => void {
   let held = heldRequests(epicId);
+  // The latest check of each request, from its wait to its outcome.
   const waiting = new Map<string, number>();
-  const settle = (requestId: string, from: RequestTakenFrom): void => {
+  const tellAfter = (
+    ms: number,
+    requestId: string,
+    from: RequestTakenFrom,
+    cancelFailed: boolean,
+  ): void => {
     window.clearTimeout(waiting.get(requestId));
-    waiting.set(
-      requestId,
-      window.setTimeout(
-        () => {
-          waiting.delete(requestId);
-          onRemoved(requestId, from);
-        },
-        from === "emptiedDraft"
-          ? EMPTIED_DRAFT_SETTLE_MS
-          : REMOVED_REQUEST_SETTLE_MS,
-      ),
-    );
+    const tell = async (): Promise<void> => {
+      const outcome = await onRemoved(requestId, from);
+      // Put back meanwhile, and maybe taken out again, which has its own check.
+      if (waiting.get(requestId) !== timer) return;
+      waiting.delete(requestId);
+      const failed = outcome === "cancelFailed";
+      if (outcome === "settled" || (failed && cancelFailed)) return;
+      tellAfter(
+        REMOVED_REQUEST_RETRY_MS,
+        requestId,
+        from,
+        failed || cancelFailed,
+      );
+    };
+    const timer = window.setTimeout(() => void tell(), ms);
+    waiting.set(requestId, timer);
   };
+  const settle = (requestId: string, from: RequestTakenFrom): void =>
+    tellAfter(
+      from === "emptiedDraft"
+        ? EMPTIED_DRAFT_SETTLE_MS
+        : REMOVED_REQUEST_SETTLE_MS,
+      requestId,
+      from,
+      false,
+    );
   const read = (): void => {
     const next = heldRequests(epicId);
     for (const requestId of next.keys()) {
@@ -193,6 +222,7 @@ export function watchRemovedRequests(
     asideListeners.delete(read);
     queueListeners.delete(fromQueue);
     for (const timer of waiting.values()) window.clearTimeout(timer);
+    waiting.clear();
   };
 }
 

@@ -41,6 +41,7 @@ import { TaskDashboardTile } from "@/components/factory-dashboard/task-dashboard
 import { DeletedArtifactsTile } from "./deleted-artifacts-tile";
 import { AgentConversationTile } from "@/components/agent-conversation/agent-conversation-tile";
 import { ChatDraftTile } from "./chat-draft-tile";
+import { ChatOpeningTile } from "./chat-opening-tile";
 import { PublishedChatTile } from "./published-chat-tile";
 import { PrDetailTile } from "./pr-detail-tile";
 import { PrDiffTile } from "./pr-diff-tile";
@@ -170,6 +171,16 @@ const TILE_RENDERERS: TileRendererRegistry = {
   // surrounding `TabHostProvider` carries the ref's inert placeholder.
   "chat-draft": ({ node, epicId, isActive }) => (
     <ChatDraftTile node={node} epicId={epicId} isActive={isActive} />
+  ),
+  "chat-opening": ({ node, epicId, viewTabId, tileId, isActive }) => (
+    <ChatOpeningTile
+      key={node.instanceId}
+      node={node}
+      epicId={epicId}
+      viewTabId={viewTabId}
+      paneId={tileId}
+      isActive={isActive}
+    />
   ),
   "agent-conversation": ({ node, viewTabId, tileId, isActive }) => (
     <AgentConversationTile

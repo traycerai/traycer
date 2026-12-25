@@ -3768,7 +3768,11 @@ describe("a send whose sandbox rests while it waits for the agent", () => {
         failureCode: "capacity-wait-cancelled",
       }),
     );
-    expect(await screen.findByText("Wake cancelled")).toBeTruthy();
+    expect(
+      within(await screen.findByTestId("sandbox-setup-line-toggle")).getByText(
+        "Wake cancelled",
+      ),
+    ).toBeTruthy();
     expect(screen.getByTestId("sandbox-setup-retry")).toBeTruthy();
     expect(screen.getByTestId("pending-sandbox-message").textContent).toBe(
       "fix the login bug",
@@ -4131,7 +4135,11 @@ describe("a message for an existing chat whose sandbox rests", () => {
         failureCode: "capacity-wait-cancelled",
       }),
     );
-    expect(await screen.findByText("Wake cancelled")).toBeTruthy();
+    expect(
+      within(await screen.findByTestId("sandbox-setup-line-toggle")).getByText(
+        "Wake cancelled",
+      ),
+    ).toBeTruthy();
     expect(screen.getByTestId("pending-sandbox-message").textContent).toBe(
       message.contentText,
     );
