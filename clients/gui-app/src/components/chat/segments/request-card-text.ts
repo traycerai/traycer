@@ -12,9 +12,9 @@ import type {
 import type { ChatRequestListening } from "@traycer/protocol/persistence/epic/outside-conversation";
 import {
   heardPlace,
-  LISTENING_LEVEL_LABEL,
   postsIn24h,
 } from "@/components/chat/external-sender-label";
+import { LEVEL_LABELS } from "@/components/task-bots/bot-channels/listening/listening-levels";
 import { searchableLine } from "@/lib/find-engine/searchable-text";
 import type { ApprovalSegment } from "@/stores/composer/chat-store";
 
@@ -36,7 +36,7 @@ export type PermissionSubject =
 /** What a request to hear more asks for, "#sentry-alerts: Everything". */
 export function listeningAsk(listening: ChatRequestListening): string {
   const { place, thread, threadTitle, level } = listening;
-  return `${heardPlace({ ...place, thread, threadTitle })}: ${LISTENING_LEVEL_LABEL[level]}`;
+  return `${heardPlace({ ...place, thread, threadTitle })}: ${LEVEL_LABELS[level]}`;
 }
 
 /** How much would come, and to whom: "214 posts in 24 h, to Sentry triage", or "". */

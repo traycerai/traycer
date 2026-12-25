@@ -1,12 +1,12 @@
 import type {
   ExternalMessageNote,
   ExternalMessagePlace,
-  ListeningLevel,
   OutsidePlace,
   OutsidePostCount,
 } from "@traycer/protocol/persistence/epic/outside-conversation";
 import { courierClockLabel } from "@/components/courier/courier-time-label";
 import type { ChatMessage } from "@/stores/composer/chat-store";
+import { LEVEL_LABELS } from "@/components/task-bots/bot-channels/listening/listening-levels";
 import { BOT_CONNECTION_COPY } from "@/components/task-bots/bot-connections-copy";
 import {
   connectorHeaderLabel,
@@ -39,13 +39,6 @@ export function externalSenderName(sender: ExternalMessage["sender"]): string {
   );
   return `${provider} · ${BOT_CONNECTION_COPY.event}`;
 }
-
-/** What a bot can hear in a place, as the app names each level. */
-export const LISTENING_LEVEL_LABEL: Readonly<Record<ListeningLevel, string>> = {
-  mentions: "Mentions",
-  replies: "People’s replies",
-  everything: "Everything",
-};
 
 /** A place as a line beside its writer or a thread names it; "" where the service gave no name. */
 export function outsidePlaceLabel(
@@ -160,7 +153,7 @@ function levelWords(
 ): string {
   return note.level === null
     ? `set ${heardPlace(place)} back to the default`
-    : `set ${heardPlace(place)} to ${LISTENING_LEVEL_LABEL[note.level]}`;
+    : `set ${heardPlace(place)} to ${LEVEL_LABELS[note.level]}`;
 }
 
 /** " in #eng", or nothing for a place without a name. */

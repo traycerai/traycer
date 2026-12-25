@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import { ChevronRight } from "lucide-react";
+import { connectorProviderIdSchema } from "@traycer/protocol/environment/connector-bindings";
 import { heardPlace } from "@/components/chat/external-sender-label";
 import { useOutsideBot } from "@/components/chat/outside-bot";
 import type { CourierPlace } from "@/components/courier/courier-places";
@@ -16,6 +17,7 @@ export function ConnectorPlaceLine(props: {
 }): ReactNode {
   const { line } = props;
   const bot = useOutsideBot();
+  const { data: provider } = connectorProviderIdSchema.safeParse(line.provider);
   const words = (
     <>
       <ExternalProviderMark provider={line.provider} />
@@ -29,7 +31,7 @@ export function ConnectorPlaceLine(props: {
       </span>
     </>
   );
-  if (bot === null) {
+  if (bot === null || provider === undefined) {
     return (
       <p className="m-0 flex min-w-0 items-center gap-2 px-1 py-1 text-ui-sm text-muted-foreground">
         {words}
@@ -43,7 +45,12 @@ export function ConnectorPlaceLine(props: {
         variant="muted"
         size="activity-row"
         onClick={(event) => {
-          openBotListening(bot.taskId, bot.botChatId, event.currentTarget);
+          openBotListening(
+            bot.taskId,
+            bot.botChatId,
+            provider,
+            event.currentTarget,
+          );
         }}
       >
         {words}

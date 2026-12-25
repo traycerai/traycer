@@ -1,3 +1,4 @@
+import type { ConnectorProviderId } from "@traycer/protocol/environment/connector-bindings";
 import type { ConnectorUsageBot } from "@traycer/protocol/environment/connector-usage";
 import { create } from "zustand";
 import {
@@ -49,6 +50,8 @@ export interface BotSettingsTarget {
   readonly botChatId: string;
   readonly view: BotSettingsView;
   readonly initialTab?: "channels" | "triggers";
+  /** The service whose "Listening in" opens with Channels, until it has. */
+  readonly listening?: ConnectorProviderId;
   readonly botOwnerKey?: string;
   readonly usageTabId?: string;
   /** The control that opened the settings, which closing returns focus to. */
@@ -177,19 +180,31 @@ export function openBotTriggers(
   });
 }
 
-/** What the bot hears in a service, on its Channels. */
+/** The bot's Channels, with what it hears in `provider` open beside them. */
 export function openBotListening(
   taskId: string,
   botChatId: string,
+  provider: ConnectorProviderId,
   opener: HTMLElement,
 ): void {
+  if (useBotSettingsDialogStore.getState().target !== null) return;
   openBotView({
     taskId,
     botChatId,
     view: "settings",
     initialTab: "channels",
+    listening: provider,
     opener,
     releaseAnchor: null,
+  });
+}
+
+/** Coming back to Channels later does not open the panel again. */
+export function settleBotListening(): void {
+  useBotSettingsDialogStore.setState(({ target }) => {
+    if (target?.listening === undefined) return {};
+    const { listening: _opened, ...rest } = target;
+    return { target: rest };
   });
 }
 
@@ -199,6 +214,7 @@ interface BotViewRequest {
   readonly botChatId: string;
   readonly view: BotSettingsView;
   readonly initialTab?: "channels" | "triggers";
+  readonly listening?: ConnectorProviderId;
   readonly botOwnerKey?: string;
   readonly usageTabId?: string;
   /** The control that opened it, which closing returns focus to. */
@@ -234,6 +250,9 @@ function openBotView(request: BotViewRequest): void {
       ...(request.initialTab === undefined
         ? {}
         : { initialTab: request.initialTab }),
+      ...(request.listening === undefined
+        ? {}
+        : { listening: request.listening }),
       opener,
       anchor: anchorLease(
         request.usageTabId === undefined
