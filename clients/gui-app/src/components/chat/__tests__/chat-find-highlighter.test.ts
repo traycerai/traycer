@@ -251,6 +251,27 @@ describe("ChatFindHighlighter", () => {
     highlighter.dispose();
   });
 
+  it("paints a phrase that runs over bold as one range", () => {
+    const root = document.createElement("div");
+    root.innerHTML = "<p>save <strong>the</strong> file</p>";
+    document.body.append(root);
+    const highlighter = new ChatFindHighlighter();
+
+    highlighter.paint({
+      root,
+      query: "save the file",
+      matchCase: false,
+      activeMatchIndex: 0,
+      scrollActiveIntoView: false,
+    });
+
+    const texts = root.querySelector("p")?.childNodes;
+    expect(activeRanges()).toHaveLength(1);
+    expect(activeRanges()[0].startContainer).toBe(texts?.item(0));
+    expect(activeRanges()[0].endContainer).toBe(texts?.item(2));
+    highlighter.dispose();
+  });
+
   it("marks a source hit's block active and paints drawn labels as non-active ranges", () => {
     const { root, block, foSpan } = buildIntroAndMermaidWithVisibleSave();
     const highlighter = new ChatFindHighlighter();

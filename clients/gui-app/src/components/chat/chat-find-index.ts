@@ -138,11 +138,13 @@ export interface ChatFindIndexHit {
 export type ChatFindIndexAnswer =
   /**
    * Every way the index cannot answer: no query, nothing unhydrated, a host
-   * that does not serve it, a refused request, or one still in flight.
-   * One state on purpose - find then behaves exactly as it did without the
-   * index, caveat included, and no error reaches the bar.
+   * that does not serve it, or a refused request. One state on purpose - find
+   * then behaves exactly as it did without the index, caveat included, and no
+   * error reaches the bar.
    */
   | { readonly kind: "absent" }
+  /** The host has been asked and has not answered yet. */
+  | { readonly kind: "pending"; readonly search: ChatFindSearch }
   | {
       readonly kind: "ready";
       /** The search these hits answer; any other search ignores them. */
@@ -523,6 +525,13 @@ export function chatFindIndexCoverageMessage(
   if (corpus === "conversation") return `${lead} older ${noun} may match.`;
   return `${lead} older ${noun} may match; older reasoning, subagent and tool output are not searched.`;
 }
+
+/**
+ * The full transcript's caveat once every older message the host named has been
+ * read: all that is left out is the text it does not look in.
+ */
+export const CHAT_FIND_INDEX_UNSEARCHED_MESSAGE =
+  "Partial results: older reasoning, subagent and tool output are not searched.";
 
 /** The caveat while a step waits on a candidate's read. */
 export const CHAT_FIND_INDEX_CHECKING_MESSAGE = "Checking an older message…";

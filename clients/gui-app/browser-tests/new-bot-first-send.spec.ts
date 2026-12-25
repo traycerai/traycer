@@ -1,4 +1,4 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Browser, type Page } from "@playwright/test";
 
 import { fixture, nextFrames, recordTileCrashes } from "./support/fixtures.ts";
 
@@ -190,6 +190,73 @@ test("nothing moves from the press through the running bot's first snapshot", as
       `settings buttons in frame ${String(index)}`,
     ).toEqual(new Set(["1"]));
   });
+});
+
+/** A style pass of Chrome's own trace, and the marks around the change. */
+interface TraceEvent {
+  readonly name: string;
+  readonly ts: number;
+  readonly args: { readonly elementCount?: number };
+}
+
+/** How many elements Chrome styles again when one more part is put into the last message. */
+async function styledByOnePart(browser: Browser, page: Page): Promise<number> {
+  await browser.startTracing(page, {
+    categories: ["devtools.timeline", "blink.user_timing"],
+  });
+  await page.evaluate((bubble) => {
+    const part = document.createElement("i");
+    // A state other components' `:has()` rules read, as a new row's buttons have.
+    part.dataset.state = "open";
+    document.body.getBoundingClientRect();
+    performance.mark("part-put-in");
+    Array.from(document.querySelectorAll(bubble)).at(-1)?.append(part);
+    document.body.getBoundingClientRect();
+    performance.mark("part-styled");
+  }, BUBBLE);
+  const trace = (await browser.stopTracing()).toString("utf8");
+  const { traceEvents } = JSON.parse(trace) as {
+    readonly traceEvents: ReadonlyArray<TraceEvent>;
+  };
+  const at = (mark: string): number => {
+    const event = traceEvents.find(({ name }) => name === mark);
+    if (event === undefined) throw new Error(`no ${mark} in the trace`);
+    return event.ts;
+  };
+  const [from, to] = [at("part-put-in"), at("part-styled")];
+  return traceEvents
+    .filter(
+      ({ name, ts }) => name === "UpdateLayoutTree" && ts >= from && ts <= to,
+    )
+    .reduce((sum, { args }) => sum + (args.elementCount ?? 0), 0);
+}
+
+const MORE_MESSAGES = Array.from(
+  { length: 12 },
+  (_, index) => `Step ${String(index + 1)}`,
+);
+
+test("one more part in a message does not have the whole chat styled again", async ({
+  browser,
+  page,
+}) => {
+  await openNewBot(page);
+  await page.keyboard.press("Enter");
+  await answerCreate(page);
+  await deliverFirstSnapshot(page);
+  // Enough messages that one row is a small part of the chat.
+  await page.evaluate(
+    `window.__newBotProbe.deliverMoreMessages(${JSON.stringify(MORE_MESSAGES)})`,
+  );
+  await expect(page.locator(BUBBLE).last()).toContainText("Step 12");
+  await nextFrames(page, 10);
+
+  const inChat = await page
+    .locator('[data-testid^="stable-tile-surface-record-"]')
+    .evaluate((frame) => frame.getElementsByTagName("*").length);
+  const styled = await styledByOnePart(browser, page);
+  expect(styled, "the new part is styled").toBeGreaterThan(0);
+  expect(styled, `of ${String(inChat)} elements`).toBeLessThan(inChat / 2);
 });
 
 test("text typed while the bot is being created is in the running bot's box", async ({

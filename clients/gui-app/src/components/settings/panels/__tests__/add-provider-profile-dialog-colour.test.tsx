@@ -7,6 +7,8 @@ import {
 } from "@traycer/protocol/host/provider-schemas";
 import { resetNegotiatedManifests } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import type { HostRpcRegistry } from "@/lib/host";
+import { hostQueryKeys } from "@/lib/query-keys";
 import type { AuthService } from "@/lib/auth/auth-service";
 import { unavailableSignInRequestAuthService } from "@/lib/auth/__tests__/provider-sign-in-request-test-support";
 import { AddProviderProfileDialog } from "@/components/settings/panels/add-provider-profile-dialog";
@@ -38,7 +40,7 @@ vi.mock("@/lib/links/open-link", async (importOriginal) => {
   return { ...actual, useOpenLink: () => () => Promise.resolve() };
 });
 
-const [FIRST_COLOR, SECOND_COLOR] = PROVIDER_PROFILE_ACCENT_COLORS;
+const [FIRST_COLOR, SECOND_COLOR, THIRD_COLOR] = PROVIDER_PROFILE_ACCENT_COLORS;
 
 const WORK = {
   ...profile("work", "managed"),
@@ -60,16 +62,28 @@ interface Mounted {
 }
 
 /** The dialog open on `state`; `show` hands the same open dialog a newer provider row. */
-function renderDialog(state: ProviderCliState): Mounted {
+function renderDialog(
+  state: ProviderCliState,
+  offersSignIns: boolean,
+): Mounted {
+  const hostId = "colour-warning";
+  const listed = { providers: [state], native: null, offersSignIns };
   const { client } = buildEnvironmentClient({
-    hostId: "colour-warning",
-    handlers: {
-      "providers.list": () => ({ providers: [state], native: null }),
-    },
+    hostId,
+    handlers: { "providers.list": () => listed },
   });
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   });
+  // The dialog reads the offer from the list its caller already holds.
+  queryClient.setQueryData(
+    hostQueryKeys.method<HostRpcRegistry, "providers.list">(
+      hostId,
+      "providers.list",
+      { native: null },
+    ),
+    listed,
+  );
   const dialogFor = (current: ProviderCliState) => (
     <QueryClientProvider client={queryClient}>
       <TooltipProvider>
@@ -105,7 +119,7 @@ afterEach(() => {
 
 describe("the Add dialog's duplicate-colour warning", () => {
   it("does not name the profile this dialog's own sign-in created", () => {
-    const dialog = renderDialog(provider("claude-code", [WORK]));
+    const dialog = renderDialog(provider("claude-code", [WORK]), false);
     expect(screen.queryByText(ALREADY_USES)).toBeNull();
 
     dialog.show(provider("claude-code", [WORK, PERSONAL_3]));
@@ -119,7 +133,7 @@ describe("the Add dialog's duplicate-colour warning", () => {
   });
 
   it("still names a profile that was there when the dialog opened", () => {
-    const dialog = renderDialog(provider("claude-code", [WORK]));
+    const dialog = renderDialog(provider("claude-code", [WORK]), false);
     dialog.show(provider("claude-code", [WORK, PERSONAL_3]));
 
     fireEvent.click(
@@ -129,4 +143,52 @@ describe("the Add dialog's duplicate-colour warning", () => {
     expect(screen.getByText(/Work already uses this color/)).toBeTruthy();
     expect(screen.queryByText(/Personal 3 already uses/)).toBeNull();
   });
+});
+
+describe("the Add dialog's preselected colour", () => {
+  /** A profile the environment holds, in the first color. */
+  const SHARED = {
+    ...profile("shared", "managed"),
+    accentColor: FIRST_COLOR,
+    aliases: [],
+    environmentProfileId: "shared",
+  };
+  /** A folder still linked to an environment id it is not listed under. */
+  const LINKED_FOLDER = {
+    ...profile("folder", "managed"),
+    accentColor: SECOND_COLOR,
+    environmentProfileId: "another-id",
+  };
+  /** A sign-in only this computer has, in the third color. */
+  const LOCAL_SIGN_IN = {
+    ...profile("local", "managed"),
+    accentColor: THIRD_COLOR,
+  };
+
+  it.each([
+    {
+      joins: "an environment",
+      offersSignIns: true,
+      preselected: SECOND_COLOR,
+    },
+    {
+      joins: "this computer only",
+      offersSignIns: false,
+      preselected: PROVIDER_PROFILE_ACCENT_COLORS[3],
+    },
+  ])(
+    "is the first free beside the profiles of $joins",
+    ({ offersSignIns, preselected }) => {
+      renderDialog(
+        provider("claude-code", [SHARED, LINKED_FOLDER, LOCAL_SIGN_IN]),
+        offersSignIns,
+      );
+
+      expect(
+        screen
+          .getByRole("button", { name: `Use color ${preselected}` })
+          .getAttribute("aria-pressed"),
+      ).toBe("true");
+    },
+  );
 });

@@ -160,7 +160,7 @@ describe("chat find adapter", () => {
     // The reading this exists to prevent: "0 results" over a subset, which is
     // indistinguishable from "not in this chat" without the caveat.
     expect(adapter.getSnapshot()).toMatchObject({
-      status: "ready",
+      status: "partial",
       total: 0,
       coverageMessage: "Partial results: 412 older messages are not loaded.",
     });
@@ -983,21 +983,38 @@ describe("chat find adapter", () => {
     );
   });
 
-  it("ends scanning after clear so post-close streaming does no projection work", () => {
+  it.each([
+    {
+      ending: "the bar closes",
+      endSearch: (adapter: ChatFindAdapter) => adapter.clear(),
+    },
+    {
+      ending: "its words are deleted",
+      endSearch: (adapter: ChatFindAdapter) => {
+        void adapter.search({ requestId: 2, query: "", matchCase: false });
+      },
+    },
+  ])("lets go of the rows and does no more work once $ending", (testCase) => {
     const reconcileMatch = vi.fn();
-    const { adapter, setRows, getRowsCalls } = createChatFindTestAdapter({
-      tileInstanceId: "chat-tile-clear",
-      revealMatch: vi.fn(),
-      reconcileMatch,
-      clearReveal: vi.fn(),
-      getMountedMessageRoot: () => null,
-      getMountedUnitRoot: () => null,
-    });
+    const { adapter, setRows, getRowsCalls, getReleaseRowsCalls } =
+      createChatFindTestAdapter({
+        tileInstanceId: "chat-tile-clear",
+        revealMatch: vi.fn(),
+        reconcileMatch,
+        clearReveal: vi.fn(),
+        getMountedMessageRoot: () => null,
+        getMountedUnitRoot: () => null,
+      });
     setRows([testRow("row-1", "unit-1", "alpha beta alpha")]);
     void adapter.search({ requestId: 1, query: "alpha", matchCase: false });
     expect(adapter.getSnapshot().total).toBe(2);
+    void adapter.search({ requestId: 1, query: "beta", matchCase: false });
+    setRows([testRow("row-1", "unit-1", "alpha beta alpha beta")]);
+    // A standing query keeps what it has parsed for the next scan.
+    expect(getReleaseRowsCalls()).toBe(0);
 
-    adapter.clear();
+    testCase.endSearch(adapter);
+    expect(getReleaseRowsCalls()).toBe(1);
     expect(adapter.getSnapshot()).toMatchObject({
       query: "",
       total: 0,
@@ -1006,7 +1023,7 @@ describe("chat find adapter", () => {
 
     reconcileMatch.mockClear();
     const closedGetRowsCalls = getRowsCalls();
-    // Simulate streaming tokens after the bar closed: notifyRowsChanged runs
+    // Simulate streaming tokens after the search ended: notifyRowsChanged runs
     // from a layout effect on every messages change. With scanning ended it
     // must neither pull rows from the supplier (no transcript projection /
     // markdown tokenization) nor re-run findMatches, so matches stay empty and
@@ -1022,7 +1039,7 @@ describe("chat find adapter", () => {
     expect(getRowsCalls()).toBe(closedGetRowsCalls);
 
     // Reopening still works: a fresh search scans the current rows again.
-    void adapter.search({ requestId: 2, query: "alpha", matchCase: false });
+    void adapter.search({ requestId: 3, query: "alpha", matchCase: false });
     expect(adapter.getSnapshot().total).toBe(4);
   });
 
@@ -1119,6 +1136,7 @@ interface ChatFindTestAdapter {
   // Number of times the adapter has pulled rows from the supplier - used to
   // prove a closed find session does no projection work.
   readonly getRowsCalls: () => number;
+  readonly getReleaseRowsCalls: () => number;
   // Stand in for a windowed transcript that only partly hydrated. Mirrors the
   // renderer, which recomputes the caveat from the CURRENT window every time
   // the adapter asks.
@@ -1131,6 +1149,7 @@ function createChatFindTestAdapter(
 ): ChatFindTestAdapter {
   let rows: ReadonlyArray<ChatFindRow> = [];
   let getRowsCalls = 0;
+  let releaseRowsCalls = 0;
   let coverageMessage: string | null = null;
   let getCoverageCalls = 0;
   const adapter = createChatFindAdapter({
@@ -1138,6 +1157,9 @@ function createChatFindTestAdapter(
     getRows: () => {
       getRowsCalls += 1;
       return rows;
+    },
+    releaseRows: () => {
+      releaseRowsCalls += 1;
     },
     getCoverageMessage: () => {
       getCoverageCalls += 1;
@@ -1163,6 +1185,7 @@ function createChatFindTestAdapter(
       adapter.notifyRowsChanged();
     },
     getRowsCalls: () => getRowsCalls,
+    getReleaseRowsCalls: () => releaseRowsCalls,
     setCoverageMessage: (next) => {
       coverageMessage = next;
     },

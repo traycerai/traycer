@@ -1329,7 +1329,10 @@ export const SANDBOX_ANSWER_ONCE_RECORDED_KEY = "answerOnceRecorded";
  */
 export interface SandboxLifecycleVerbRequest {
   readonly gesture: SandboxVerbGesture | null;
-  /** Explicit manual Suspend after a busy refusal. Older servers ignore it. */
+  /**
+   * Suspend: the person's explicit Suspend after a busy refusal. Stop: signing
+   * out everywhere, which ends running work. Older servers ignore it.
+   */
   readonly force?: true;
   /** Start and Resume only, when both ends support observation and cancellation. */
   readonly waitForCapacity?: true;

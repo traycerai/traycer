@@ -1117,8 +1117,8 @@ describe("RelaySocket on a local leg, across a sleep", () => {
     readonly pings: () => number;
   }
 
-  /** An open local leg whose keepalive is a mux frame, as the session sends it. */
-  function openLeg(): LocalLeg {
+  /** A local leg whose keepalive is a mux frame, as the session sends it. */
+  function dialLeg(): LocalLeg {
     const { factory, sockets } = makeFactory();
     const onClose = vi.fn<RelaySocketHandlers["onClose"]>();
     const socket: RelaySocket = new RelaySocket({
@@ -1129,13 +1129,18 @@ describe("RelaySocket on a local leg, across a sleep", () => {
       sendPing: () => socket.sendData(PING),
     });
     const stream = sockets[0];
-    stream.open();
     return {
       socket,
       stream,
       onClose,
       pings: () => stream.sent.filter((frame) => frame === PING).length,
     };
+  }
+
+  function openLeg(): LocalLeg {
+    const leg = dialLeg();
+    leg.stream.open();
+    return leg;
   }
 
   /** The same leg to a host that reads its open tasks again after a sleep. */
@@ -1415,6 +1420,102 @@ describe("RelaySocket on a local leg, across a sleep", () => {
       socket.close(1000, "test-teardown");
     },
   );
+
+  it("says that the host is back after a short sleep that the wake signal saw first, when the next turn would have ended the leg", () => {
+    const { socket, stream, onClose, onSleptThrough } = openLocal();
+    vi.advanceTimersByTime(RELAY_PING_TICK_MS);
+    socket.sendData(REQUEST);
+
+    computerSleeps(20_000);
+    vi.advanceTimersByTime(1_000);
+    socket.pokeKeepalive(RELAY_WAKE_PROBE_TIMEOUT_MS, false);
+    vi.advanceTimersByTime(RELAY_PING_TICK_MS - 1_000);
+    expect(onSleptThrough).not.toHaveBeenCalled();
+    stream.emitBinary(PONG);
+
+    expect(onClose).not.toHaveBeenCalled();
+    expect(onSleptThrough).toHaveBeenCalledTimes(1);
+    socket.close(1000, "test-teardown");
+  });
+
+  it("says that the host is back after a short sleep that one turn saw, when the turn after it would have ended the leg", () => {
+    const { socket, stream, onClose, onSleptThrough } = openLocal();
+    vi.advanceTimersByTime(RELAY_PING_TICK_MS);
+    socket.sendData(REQUEST);
+
+    computerSleeps(RELAY_PING_TICK_MS + 500);
+    vi.advanceTimersByTime(2 * RELAY_PING_TICK_MS);
+    expect(onSleptThrough).not.toHaveBeenCalled();
+    stream.emitBinary(PONG);
+
+    expect(onClose).not.toHaveBeenCalled();
+    expect(onSleptThrough).toHaveBeenCalledTimes(1);
+    socket.close(1000, "test-teardown");
+  });
+
+  it("says that the host is back after two sleeps of a quiet leg that only together would have ended it", () => {
+    const { socket, stream, onClose, onSleptThrough } = openLocal();
+    vi.advanceTimersByTime(RELAY_PING_TICK_MS);
+
+    computerSleeps(10_000);
+    vi.advanceTimersByTime(RELAY_PING_TICK_MS);
+    computerSleeps(40_000);
+    vi.advanceTimersByTime(RELAY_PING_TICK_MS);
+    expect(onSleptThrough).not.toHaveBeenCalled();
+    stream.emitBinary(PONG);
+
+    expect(onClose).not.toHaveBeenCalled();
+    expect(onSleptThrough).toHaveBeenCalledTimes(1);
+    socket.close(1000, "test-teardown");
+  });
+
+  it("says nothing after short sleeps when the host answered after each", () => {
+    const { socket, stream, onClose, onSleptThrough } = openLocal();
+
+    for (let sleep = 1; sleep <= 4; sleep += 1) {
+      vi.advanceTimersByTime(4 * RELAY_PING_TICK_MS);
+      socket.sendData(REQUEST);
+      computerSleeps(RELAY_PING_TICK_MS + 500);
+      vi.advanceTimersByTime(RELAY_PING_TICK_MS);
+      stream.emitBinary(PONG);
+    }
+
+    expect(onClose).not.toHaveBeenCalled();
+    expect(onSleptThrough).not.toHaveBeenCalled();
+    socket.close(1000, "test-teardown");
+  });
+
+  it("says nothing of a sleep from before the leg was open", () => {
+    const { socket, stream, onClose } = dialLeg();
+    computerSleeps(SLEEP_MS);
+    stream.open();
+    const onSleptThrough = vi.fn();
+    socket.surviveSleeps(onSleptThrough);
+
+    vi.advanceTimersByTime(RELAY_PING_TICK_MS);
+    stream.emitBinary(PONG);
+
+    expect(onClose).not.toHaveBeenCalled();
+    expect(onSleptThrough).not.toHaveBeenCalled();
+    socket.close(1000, "test-teardown");
+  });
+
+  it("says nothing after a short sleep when the host answers the wake signal before the next turn", () => {
+    const { socket, stream, onClose, onSleptThrough } = openLocal();
+    vi.advanceTimersByTime(RELAY_PING_TICK_MS);
+    socket.sendData(REQUEST);
+
+    computerSleeps(20_000);
+    vi.advanceTimersByTime(1_000);
+    socket.pokeKeepalive(RELAY_WAKE_PROBE_TIMEOUT_MS, false);
+    vi.advanceTimersByTime(ANSWER_MS);
+    stream.emitBinary(PONG);
+    vi.advanceTimersByTime(4 * RELAY_PING_TICK_MS);
+
+    expect(onClose).not.toHaveBeenCalled();
+    expect(onSleptThrough).not.toHaveBeenCalled();
+    socket.close(1000, "test-teardown");
+  });
 
   it("says nothing after a sleep that would not have ended the leg", () => {
     const { socket, stream, onClose, onSleptThrough } = openLocal();

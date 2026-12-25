@@ -172,6 +172,6 @@ function harnessOf(key: string): string {
   return key.slice(0, key.indexOf(":"));
 }
 
-function profileIdOf(key: string): string {
+export function profileIdOf(key: string): string {
   return key.slice(key.indexOf(":") + 1);
 }

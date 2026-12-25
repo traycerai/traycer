@@ -61,8 +61,15 @@ export function skillRepositoriesReadFailed(name: string): string {
   return `Couldn't read ${name}'s repositories.`;
 }
 
-export const SECRET_OPTION_LINE =
-  "Pick or add a secret. It is sent only to this server's address.";
+/**
+ * Over the secret pick. `reach`: the server gives secrets to computers, so a
+ * picked one goes to them too and the second sentence isn't true.
+ */
+export function secretOptionLine(reach: boolean): string {
+  return reach
+    ? "Pick or add a secret."
+    : "Pick or add a secret. It is sent only to this server's address.";
+}
 
 /** Personal's computers receive it as a value; a team's sentence is the one every team value shares. */
 export function custodySentence(personal: boolean, name: string): string {
