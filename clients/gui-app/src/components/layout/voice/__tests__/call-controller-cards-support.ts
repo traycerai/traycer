@@ -4,16 +4,19 @@
  */
 import {
   CALL,
+  HOST_ID,
+  USER_ID,
   advance,
   appendedTexts,
   assistantRow,
   callbacksOf,
   chat,
   dialLive,
+  events,
   publish,
   say,
   settle,
-  voiceSays,
+  voiceReads,
   world,
   type ChatServer,
 } from "./call-controller-harness";
@@ -26,9 +29,11 @@ import {
   type ChatRequest,
 } from "@traycer/protocol/host/agent/gui/subscribe";
 import {
+  OWNER_ACCESS,
   choiceField,
   inputRequest,
   questionInput,
+  windowedSnapshotWith,
 } from "@/stores/chats/__tests__/request-test-support";
 
 let held: ReadonlyArray<string> = [];
@@ -58,9 +63,19 @@ export async function hear(): Promise<string> {
   await soon();
   const line = appendedTexts().at(-1);
   if (line === undefined) throw new Error("the voice was given nothing");
-  voiceSays(line);
+  await voiceReads(line);
   await quiet();
   return line;
+}
+
+/** The person's words, which they began to say then on the session's clock. */
+export function speakAt(words: string, beganAt: number): void {
+  act(() => events().onInputTranscriptDelta(words, beganAt));
+}
+
+/** The voice's words, which it had said by then on the session's clock. */
+export function voiceSaysAt(words: string, endedAt: number): void {
+  act(() => events().onOutputTranscriptDelta(words, endedAt));
 }
 
 export function routes(outcome: VoiceAnswerOutcome): void {
@@ -122,8 +137,11 @@ export const MIGRATION = toolCall(
   "psql -f 0042.sql",
 );
 
-export const MIGRATION_READING =
-  "Permission needed: Apply the migration. The full command is on screen. Allow or deny?";
+/** What is read of {@link MIGRATION}, out and back. */
+export const MIGRATION_ASKS =
+  "Apply the migration. The full command is on screen.";
+export const MIGRATION_READING = `Permission needed: ${MIGRATION_ASKS} Allow or deny?`;
+export const MIGRATION_READ_BACK = `Allow: ${MIGRATION_ASKS} Is that right?`;
 
 /**
  * The requests the host now holds open: one it did not hold is opened, one it
@@ -148,6 +166,34 @@ export function holdRequests(requests: ReadonlyArray<ChatRequest>): void {
     }
   });
   held = [...ids];
+}
+
+/**
+ * The chat opens, or opens again, with a windowed snapshot that holds
+ * `requests` open. Its server's `autoOpen` is off: the full snapshot that
+ * answers a subscription by itself carries none, and would empty them.
+ */
+export function openHolding(requests: ReadonlyArray<ChatRequest>): void {
+  const server = bot();
+  const frame = windowedSnapshotWith(
+    { epicId: CALL.epicId, chatId: server.chatId, userId: USER_ID },
+    OWNER_ACCESS,
+    requests,
+  );
+  act(() => {
+    callbacksOf(server).onConnectionStatus("open", null, null, null);
+    callbacksOf(server).onWindowedSnapshot({
+      ...frame,
+      snapshot: {
+        ...frame.snapshot,
+        chat: {
+          ...frame.snapshot.chat,
+          hostId: HOST_ID,
+          settings: server.settings,
+        },
+      },
+    });
+  });
 }
 
 /** A live call on the bot's chat, with `requests` raised and the first being read. */

@@ -1,0 +1,350 @@
+import {
+  CALL,
+  advance,
+  appendedTexts,
+  cardActions,
+  closeForGood,
+  dialLive,
+  disconnect,
+  endCall,
+  hearVoiceWithLevelDetection,
+  remoteSpeaking,
+  say,
+  sentTexts,
+  setUpCall,
+  speak,
+  tearDownCall,
+  voiceReads,
+  voiceSays,
+  world,
+} from "./call-controller-harness";
+import {
+  MIGRATION,
+  MIGRATION_READ_BACK,
+  answer,
+  bot,
+  expectSpoken,
+  hear,
+  picked,
+  question,
+  questionReading,
+  quiet,
+  raise,
+  raiseApproval,
+  routes,
+  soon,
+} from "./call-controller-cards-support";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import type { VoiceAnswerOutcome } from "@traycer-clients/shared/host-client/voice-sessions";
+import type { ChatRequest } from "@traycer/protocol/host/agent/gui/subscribe";
+import { CALL_HOLD_LINE } from "@/lib/voice/call";
+import { MORE_ON_SCREEN_LINE } from "@/lib/voice/spoken-reply";
+import { useUnsentMessageStore } from "@/stores/chats/unsent-message-store";
+import {
+  choiceField,
+  inputRequest,
+  plainOption,
+  questionInput,
+} from "@/stores/chats/__tests__/request-test-support";
+
+beforeEach(setUpCall);
+afterEach(tearDownCall);
+
+const SENT_NOTHING: ReadonlyArray<never> = [];
+const OPTION_B = "Option B. Is that right?";
+const YES: VoiceAnswerOutcome = { outcome: "confirm", yes: true };
+
+/** A question of one field, asked as `label`, with these options. */
+function fieldCard(label: string, options: ReadonlyArray<string>): ChatRequest {
+  return inputRequest(
+    "r1",
+    questionInput(null, [
+      choiceField("notes", {
+        label,
+        type: options.length === 0 ? "text" : "choice",
+        options: options.map((option, place) =>
+          plainOption(`o${place}`, option),
+        ),
+        pick: null,
+      }),
+    ]),
+    {},
+  );
+}
+
+/** The route answers only after `ms`. */
+function routesAfter(ms: number, outcome: VoiceAnswerOutcome): void {
+  world().answer.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        window.setTimeout(() => resolve({ kind: "ok", answer: outcome }), ms);
+      }),
+  );
+}
+
+/** The question read out, answered in other words, and that read back. */
+async function awaitingOptionB(): Promise<void> {
+  await raise([question("r1")]);
+  await hear();
+  await answer("the other one", picked(["2"], null, false));
+  expect(await hear()).toBe(OPTION_B);
+}
+
+describe("a read-back that did not sound for long enough", () => {
+  const READ_BACK = "Your answer is Production. Is that right?";
+
+  // A detector reports the end of a sound half a second late.
+  it.each([
+    { sounded: 1_200, sends: 0, given: 2 },
+    { sounded: 2_200, sends: 1, given: 1 },
+  ])(
+    "takes a yes to one that sounded for $sounded ms: $sends",
+    async ({ sounded, sends, given }) => {
+      await raise([
+        fieldCard("Where", ["Your answer is Production", "Staging"]),
+      ]);
+      hearVoiceWithLevelDetection();
+      await hear();
+      await answer("the first", picked(["1"], null, false));
+      await soon();
+      expect(appendedTexts().at(-1)).toBe(READ_BACK);
+
+      remoteSpeaking(true);
+      voiceSays(READ_BACK);
+      await advance(sounded + 500);
+      remoteSpeaking(false);
+      await advance(1_000);
+      await answer("yes", YES);
+      await soon();
+
+      expect(cardActions(bot())).toHaveLength(sends);
+      expect(appendedTexts().filter((line) => line === READ_BACK)).toHaveLength(
+        given,
+      );
+    },
+  );
+});
+
+describe("asking to hear it again", () => {
+  it("reads the whole card again for its choices, without asking the route", async () => {
+    await raise([question("r1")]);
+    await hear();
+
+    await say("What are my choices?");
+
+    expect(await hear()).toBe(questionReading("r1"));
+    expect(world().answer).not.toHaveBeenCalled();
+  });
+
+  it("repeats a read-back that waits, and takes the yes to it", async () => {
+    await awaitingOptionB();
+
+    await say("say that again");
+    expect(await hear()).toBe(OPTION_B);
+    expect(world().answer).toHaveBeenCalledTimes(1);
+    await answer("yes", YES);
+
+    expect(cardActions(bot())).toMatchObject([{ kind: "requestAnswer" }]);
+  });
+
+  it("reads the card again over a read-back when its options are asked for, and takes the next words as its answer", async () => {
+    await awaitingOptionB();
+
+    await say("what are my options");
+    expect(await hear()).toBe(questionReading("r1"));
+    await answer("one", picked(["1"], null, true));
+
+    expect(cardActions(bot())).toMatchObject([{ kind: "requestAnswer" }]);
+  });
+
+  it("sends at once an exact answer begun while the card was read a second time", async () => {
+    await raise([question("r1")]);
+    await hear();
+    await say("say that again");
+    await soon();
+
+    speak("number ");
+    await voiceReads(questionReading("r1"));
+    await quiet();
+    speak("two");
+    routes(picked(["2"], null, true));
+    voiceSays("Okay.");
+    await soon();
+
+    expect(cardActions(bot())).toMatchObject([{ kind: "requestAnswer" }]);
+  });
+
+  it("takes no yes to a read-back asked for again and not yet given again", async () => {
+    await awaitingOptionB();
+
+    await answer("again", { outcome: "repeat" });
+    await answer("yes", YES);
+
+    expect(cardActions(bot())).toEqual(SENT_NOTHING);
+  });
+});
+
+describe("what a card does not take for a yes, a no or a choice", () => {
+  it("routes a no said over the read-back, and gives it to the bot when the route says so", async () => {
+    await raiseApproval(MIGRATION);
+    await hear();
+    await answer("let it run", { outcome: "decision", decision: "allow" });
+    await soon();
+    routes({ outcome: "other" });
+
+    speak("no");
+    voiceSays(MIGRATION_READ_BACK);
+    await quiet();
+    voiceSays("Okay.");
+    await advance(0);
+
+    expect(world().answer.mock.calls.at(-1)?.[2]).toMatchObject({
+      card: { kind: "confirm" },
+      said: "no",
+    });
+    expect(sentTexts(bot())).toEqual(["no"]);
+  });
+
+  it("reads the whole card again for words it cannot place, said before the reading was over", async () => {
+    await raise([question("r1")]);
+    await soon();
+
+    await answer("mm", { outcome: "unclear" });
+    await quiet();
+
+    expect(appendedTexts().at(-1)).toBe(
+      `I didn't get that. ${questionReading("r1")}`,
+    );
+  });
+
+  it.each([
+    { part: "label", card: fieldCard("\u2014", ["Staging", "Production"]) },
+    { part: "option", card: fieldCard("Where", ["Staging", "\u2014"]) },
+  ])(
+    "only announces a question whose $part has nothing to say",
+    async ({ card }) => {
+      await raise([card]);
+
+      expect(await hear()).toBe("There's a question for you on screen.");
+    },
+  );
+});
+
+describe("the hold line while the route thinks", () => {
+  async function answerSlowly(ms: number): Promise<void> {
+    await raise([question("r1")]);
+    await hear();
+    routesAfter(ms, picked(["2"], null, false));
+    await say("the other one");
+  }
+
+  it("is said once when the route takes long, before the read-back", async () => {
+    await answerSlowly(5_000);
+
+    await advance(5_000);
+    voiceSays(CALL_HOLD_LINE);
+    await soon();
+
+    expect(appendedTexts().slice(1)).toEqual([CALL_HOLD_LINE, OPTION_B]);
+  });
+
+  it("is not said when the route answers soon", async () => {
+    await answerSlowly(1_000);
+
+    await advance(5_000);
+
+    expect(appendedTexts().slice(1)).toEqual([OPTION_B]);
+  });
+
+  it("is not said once the call has ended, nor on the next one", async () => {
+    await answerSlowly(5_000);
+    await endCall();
+    await advance(10_000);
+
+    expect(appendedTexts()).not.toContain(CALL_HOLD_LINE);
+    await dialLive(CALL);
+    await hear();
+
+    expectSpoken([questionReading("r1")]);
+  });
+
+  it("is not said of a chat gone for good, and the words stay as Not sent", async () => {
+    await answerSlowly(5_000);
+
+    closeForGood(bot());
+    await advance(10_000);
+    await voiceReads(appendedTexts().at(-1) ?? "");
+    await quiet();
+
+    expect(appendedTexts()).not.toContain(CALL_HOLD_LINE);
+    const kept = Object.values(useUnsentMessageStore.getState().messages);
+    expect(kept).toMatchObject([{ spoken: true }]);
+    expect(JSON.stringify(kept[0].content)).toContain("the other one");
+  });
+
+  it("is said for words that wait for the chat while a card is open", async () => {
+    await raise([question("r1")]);
+    await hear();
+    disconnect(bot());
+
+    await answer("check the logs", { outcome: "other" });
+    await advance(5_000);
+
+    expect(appendedTexts()).toContain(CALL_HOLD_LINE);
+  });
+});
+
+describe("a long answer in the person's own words", () => {
+  const SENTENCE =
+    "We should move the launch to the second week of January, after the team has had a full week to test,";
+  const LONG = `${SENTENCE} ${"and then tell everyone, ".repeat(9)}thanks`;
+  const JAPANESE = "来週の月曜日まで発表を延期してください。";
+  const HALF = "a".repeat(50);
+
+  it.each([
+    {
+      name: "over 300 characters",
+      text: LONG,
+      readBack: `${SENTENCE.slice(0, -1)}, and so on, for about 60 words. Is that right?`,
+    },
+    {
+      name: "in a script without spaces",
+      text: JAPANESE.repeat(20),
+      readBack: `${JAPANESE.repeat(5)}, and so on, for about 400 characters. Is that right?`,
+    },
+    {
+      name: "with its only space halfway to the cut",
+      text: `${HALF} ${"b".repeat(300)}`,
+      readBack: `${HALF} ${"b".repeat(49)}, and so on, for about 350 characters. Is that right?`,
+    },
+    {
+      name: "with its only space past halfway to the cut",
+      text: `${HALF}a ${"b".repeat(300)}`,
+      readBack: `${HALF}a, and so on, for about 350 characters. Is that right?`,
+    },
+    {
+      name: "of exactly 300 characters",
+      text: `${HALF} ${"b".repeat(249)}`,
+      readBack: `${HALF} ${"b".repeat(249)}. Is that right?`,
+    },
+  ])("reads one $name back, and sends it whole", async ({ text, readBack }) => {
+    await raise([fieldCard("Notes", [])]);
+    await hear();
+
+    await answer(text, picked([], text, false));
+    expect(await hear()).toBe(readBack);
+    await answer("yes", YES);
+
+    expect(JSON.stringify(cardActions(bot()))).toContain(text);
+  });
+
+  it("cuts a long label without a space at the limit", async () => {
+    await raise([fieldCard("a".repeat(320), [])]);
+
+    const reading = await hear();
+
+    expect(
+      reading.startsWith(`${"a".repeat(300)}. ${MORE_ON_SCREEN_LINE}`),
+    ).toBe(true);
+  });
+});

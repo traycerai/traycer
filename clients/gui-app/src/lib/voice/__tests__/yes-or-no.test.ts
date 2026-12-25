@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { yesOrNo } from "../yes-or-no";
+import { askedToHear, yesOrNo } from "../yes-or-no";
 
 describe("yesOrNo", () => {
   it.each([
@@ -50,5 +50,44 @@ describe("yesOrNo", () => {
     "",
   ])("reads %j as neither", (said) => {
     expect(yesOrNo(said)).toBeNull();
+  });
+});
+
+describe("askedToHear", () => {
+  it.each([
+    "say that again",
+    "Say it again.",
+    "repeat that",
+    "Can you repeat that?",
+    "um, say that again please",
+  ])("reads %j as asking for the last thing again", (said) => {
+    expect(askedToHear(said)).toBe("last");
+  });
+
+  it.each([
+    "what are my choices",
+    "What are my options?",
+    "what are the choices",
+    "what are the options",
+    "what were my choices",
+    "what were my options",
+    "what were the choices",
+    "what were the options",
+    "um, what are my choices please",
+  ])("reads %j as asking for the choices again", (said) => {
+    expect(askedToHear(said)).toBe("choices");
+  });
+
+  it.each([
+    "what are my choices for lunch",
+    "repeat that three times",
+    "say that again to the bot",
+    "can you repeat that test",
+    "what are your options",
+    "again",
+    "yes",
+    "",
+  ])("reads %j as asking for neither", (said) => {
+    expect(askedToHear(said)).toBeNull();
   });
 });

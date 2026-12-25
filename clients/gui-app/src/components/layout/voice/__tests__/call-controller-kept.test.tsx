@@ -18,6 +18,7 @@ import {
   remoteSpeaking,
   appendedTexts,
   callbacksOf,
+  closeForGood,
   chatStreamClient,
   okMint,
   openChat,
@@ -128,26 +129,6 @@ async function replaceSession(server: ChatServer): Promise<void> {
 
 function session() {
   return getChatSessionRegistry().peek(CALL.epicId, CALL.chatId, CALL.hostId);
-}
-
-function closeForGood(server: ChatServer): void {
-  act(() =>
-    callbacksOf(server).onConnectionStatus(
-      "closed",
-      {
-        kind: "fatalError",
-        signInVerdict: null,
-        details: {
-          code: "CHAT_INVALID",
-          reason: "The chat could not be read.",
-          incompatibleMethods: null,
-          upgradeGuidance: null,
-        },
-      },
-      null,
-      null,
-    ),
-  );
 }
 
 beforeEach(setUpCall);
