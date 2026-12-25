@@ -32,6 +32,10 @@ import {
   type ConnectorServiceActionSnapshot,
 } from "@traycer/protocol/environment/connector-installs";
 import {
+  connectorKey,
+  isConnectorKey,
+} from "@traycer/protocol/environment/custom-connector-requests";
+import {
   ITEM_ROUTE_KINDS,
   MANAGED_PROFILE_IDENTITY_CAPABILITY,
   managedProfileEntryId,
@@ -679,8 +683,13 @@ export async function writeConfigurationMcpServer(
     serverId === null
       ? undefined
       : items.find((row) => row.mcpServerId === serverId);
+  // Hosts name the server by its item's key, which harnesses take without spaces.
+  const key = connectorKey(body.name);
   if (
-    items.some((row) => row.key === body.name && row.mcpServerId !== serverId)
+    items.some(
+      (row) =>
+        isConnectorKey(row.key, body.name) && row.mcpServerId !== serverId,
+    )
   ) {
     return { outcome: "refused", reason: "name_taken", server: null };
   }
@@ -698,11 +707,11 @@ export async function writeConfigurationMcpServer(
             ...body,
             ...credential.fields,
             item: {
-              key: body.name,
+              key,
               value: mcpServerItemValue(serverId, toolToggles, offFor),
-              revision: held.key === body.name ? held.revision : null,
+              revision: held.key === key ? held.revision : null,
               retire:
-                held.key === body.name
+                held.key === key
                   ? null
                   : { key: held.key, revision: held.revision },
             },
@@ -760,7 +769,7 @@ export async function writeConfigurationMcpServer(
   let itemAnswer: EnvironmentAnswer;
   try {
     itemAnswer = await sendMcpWrite(cloud, "PUT", `${path}/items/mcp_server`, {
-      key: body.name,
+      key,
       os: null,
       value: mcpServerItemValue(saved.id, body.toolToggles, offFor),
       revision: null,
@@ -1008,11 +1017,11 @@ export async function setConfigurationMcpServerEnabled(
   if (server.managedGithub !== undefined) {
     throw new GithubToolsRefusal();
   }
-  if (items.some((row) => row.key === server.name)) {
+  if (items.some((row) => isConnectorKey(row.key, server.name))) {
     return { outcome: "refused", reason: "name_taken" };
   }
   const answer = await sendMcpWrite(cloud, "PUT", `${path}/items/mcp_server`, {
-    key: server.name,
+    key: connectorKey(server.name),
     os: null,
     value: mcpServerItemValue(server.id, server.toolToggles, []),
     revision: null,

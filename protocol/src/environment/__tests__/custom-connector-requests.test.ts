@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  connectorKey,
   customConnectorCheckAnswerReaderSchema,
   customConnectorCheckAnswerSchema,
   customConnectorCheckBodySchema,
@@ -7,8 +8,37 @@ import {
   customConnectorSignInAnswerReaderSchema,
   customConnectorSignInAnswerSchema,
   customHeaderNameSchema,
+  isConnectorKey,
 } from "../custom-connector-requests";
 import { ADDRESS, KEY, SECRET_ID } from "./custom-connector-fixtures";
+
+describe("a connector's key", () => {
+  it.each([
+    ["acme-mcp", "acme-mcp"],
+    ["Acme_2", "Acme_2"],
+    ["-acme-", "-acme-"],
+    ["Acme mcp", "Acme-mcp"],
+    ["  Acme  / mcp! ", "Acme-mcp"],
+  ])("of %j is %j", (name, key) => {
+    expect(connectorKey(name)).toBe(key);
+  });
+
+  it("of a name with nothing usable is its own, the same every time", () => {
+    const key = connectorKey("日本語");
+    expect(key).toMatch(/^connector-[0-9a-z]+$/);
+    expect(connectorKey("日本語")).toBe(key);
+    expect(connectorKey("中文")).not.toBe(key);
+  });
+
+  it.each([
+    { key: "Acme mcp", named: true },
+    { key: "Acme-mcp", named: true },
+    { key: "acme-mcp", named: false },
+    { key: "Acme_mcp", named: false },
+  ])("$key names Acme mcp: $named", ({ key, named }) => {
+    expect(isConnectorKey(key, "Acme mcp")).toBe(named);
+  });
+});
 
 describe("a header name", () => {
   it.each([

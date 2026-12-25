@@ -228,4 +228,111 @@ describe("Saving a custom connector", () => {
       expect(writes().map(({ route }) => route)).toEqual(routes);
     },
   );
+
+  it("keys the item of a name with a space by its key, and keeps the name on the row", async () => {
+    const { cloud, writes } = authn({});
+    const saved = await saveCustomConnector(cloud, {
+      ...CREATE,
+      definition: { ...CREATE.definition, name: "Acme mcp" },
+    });
+    expect(saved).toMatchObject({ outcome: "saved" });
+    expect(writes()).toMatchObject([
+      { route: `POST ${SERVERS}`, body: { name: "Acme mcp" } },
+      { route: `PUT ${ITEM}`, body: { key: "Acme-mcp" } },
+    ]);
+  });
+
+  it("moves an item saved under the name itself to its key on an edit", async () => {
+    const value = { mcpServerId: "server-1", toolToggles: {} };
+    const { cloud, writes } = authn({
+      [`GET ${BASE}/items`]: () => ({
+        status: 200,
+        text: JSON.stringify({
+          items: [
+            {
+              kind: "mcp_server",
+              key: "Acme mcp",
+              os: null,
+              value,
+              revision: 3,
+              updatedAt: 1_000,
+              writtenBy: { source: "test", hostId: null, hostName: null },
+            },
+          ],
+        }),
+      }),
+    });
+    const saved = await saveCustomConnector(cloud, {
+      ...CREATE,
+      serverId: "server-1",
+      seen: {
+        ...ROW,
+        name: "Acme mcp",
+        transport: "http",
+        serverId: "server-1",
+        credential: {
+          kind: "secret",
+          secretId: null,
+          secretName: null,
+          owned: false,
+        },
+        authType: "PAT",
+        oauthConnected: false,
+        oauthPresent: false,
+        ownCredential: false,
+        item: { key: "Acme mcp", revision: 3, toolToggles: {}, offFor: [] },
+      },
+      definition: { ...CREATE.definition, name: "Acme mcp" },
+      credential: { customHeaders: null, pat: KEY },
+    });
+    expect(saved).toMatchObject({ outcome: "saved" });
+    expect(writes()).toMatchObject([
+      {
+        route: `PATCH ${SERVER}`,
+        body: {
+          name: "Acme mcp",
+          item: {
+            key: "Acme-mcp",
+            value,
+            revision: null,
+            retire: { key: "Acme mcp", revision: 3 },
+          },
+        },
+      },
+    ]);
+  });
+
+  it.each([
+    { name: "Acme mcp", heldKey: "Acme-mcp" },
+    { name: "Acme mcp", heldKey: "Acme mcp" },
+  ])(
+    "refuses $name while another connector's item is keyed $heldKey",
+    async ({ name, heldKey }) => {
+      const { cloud, writes } = authn({
+        [`GET ${BASE}/items`]: () => ({
+          status: 200,
+          text: JSON.stringify({
+            items: [
+              {
+                kind: "mcp_server",
+                key: heldKey,
+                os: null,
+                value: { mcpServerId: "server-2", toolToggles: {} },
+                revision: 3,
+                updatedAt: 1_000,
+                writtenBy: { source: "test", hostId: null, hostName: null },
+              },
+            ],
+          }),
+        }),
+      });
+      expect(
+        await saveCustomConnector(cloud, {
+          ...CREATE,
+          definition: { ...CREATE.definition, name },
+        }),
+      ).toMatchObject({ outcome: "refused", reason: "name_taken" });
+      expect(writes()).toEqual([]);
+    },
+  );
 });

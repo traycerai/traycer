@@ -13,6 +13,33 @@ export const customConnectorSignInSchema = lazySchema(() =>
 );
 export type CustomConnectorSignIn = z.infer<typeof customConnectorSignInSchema>;
 
+/** A name every harness takes for a server: Claude Code and Codex take no other. */
+const SERVER_KEY = /^[A-Za-z0-9_-]+$/;
+
+/**
+ * The key of a custom connector's `mcp_server` setting, which hosts give each
+ * harness as the server's name. A name that is a key already is its own; any
+ * other has each run of other characters made one `-`. A name with nothing of
+ * a key in it gets one that is always the same for that name.
+ */
+export function connectorKey(name: string): string {
+  if (SERVER_KEY.test(name)) return name;
+  const key = name.replace(/[^A-Za-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "");
+  if (key !== "") return key;
+  // FNV-1a, so the key needs no crypto and reads the same everywhere.
+  let hash = 0x811c9dc5;
+  for (const char of name) {
+    hash ^= char.codePointAt(0) ?? 0;
+    hash = Math.imul(hash, 0x01000193) >>> 0;
+  }
+  return `connector-${hash.toString(36)}`;
+}
+
+/** Whether an `mcp_server` key names this connector, as released apps or this rule wrote it. */
+export function isConnectorKey(key: string, name: string): boolean {
+  return key === name || key === connectorKey(name);
+}
+
 /** A header's name, unless the transport or MCP itself sets that header. */
 const CUSTOM_HEADER_NAME =
   /^(?!(?:accept|accept-encoding|connection|content-length|content-type|cookie|expect|host|keep-alive|last-event-id|mcp-.*|origin|proxy-.*|referer|te|trailer|transfer-encoding|upgrade|user-agent|x-mcp-tools)$)[!#$%&'*+.^_`|~0-9A-Za-z-]{1,256}$/i;
