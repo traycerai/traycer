@@ -56,6 +56,8 @@ const refusedSchema = lazySchema(() =>
       "cancelled",
       /** Whoever asked can no longer add bots there. */
       "no_access",
+      /** Whoever approved may not add apps to that server. */
+      "service_permission",
       "service_down",
     ]),
   }),
