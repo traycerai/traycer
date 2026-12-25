@@ -2399,12 +2399,30 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
       return incumbent;
     }
 
+    // While convergeReady runs in the background for a local host that already
+    // hit confirmed offline death after serving, let another ready computer or
+    // the open pool serve (keeping the hold only when no fallback is ready).
+    // Brief disconnects and normal restarts lack confirmed-death evidence, so
+    // they keep their hold and never bounce.
+    const hasReadyFallback = (): boolean =>
+      (poolOpen && discoverySettled) ||
+      this.firstReadyComputer(
+        leases,
+        this.failoverRemoteOrder ?? this.mruEffectiveHostIds,
+      ) !== null;
+    const ensuringHere = (lease: HostLeaseSnapshot | null): boolean =>
+      lease?.status === "connecting" &&
+      this.isLocalDeadUnderEnsure(lease.hostId, now) &&
+      this.servedByComputer &&
+      hasReadyFallback();
+
     // With the cloud open, a computer that has never served this identity is
     // starting, not reconnecting: the launch's own computer serves no hold.
     const heldEffective =
       (effective?.status === "restarting-expected" &&
         !restartingHere(effective)) ||
       (effective?.status === "connecting" &&
+        !ensuringHere(effective) &&
         ((incumbentLease?.hostId === effective.hostId &&
           (this.servedByComputer || !poolOpen)) ||
           (!poolOpen &&
@@ -3472,6 +3490,10 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
       if (silenceDead) {
         return { hostId, status: "dead", dead: { reason: "offline" } };
       }
+      if (evidence !== null && silenceExpired && this.isIncumbentHost(hostId)) {
+        evidence.silenceDead = true;
+        return { hostId, status: "dead", dead: { reason: "offline" } };
+      }
       // The engine's own provisioning request is in flight (D14). It outranks
       // the expected-outage arm below deliberately: that arm's signal is the
       // HostController mutation lane, which THIS request drives, so deferring
@@ -3561,6 +3583,26 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
    */
   private isLocalNeverDialed(hostId: string): boolean {
     return !this.evidence.has(hostId) && !this.hasLiveSession(hostId);
+  }
+
+  /**
+   * Whether the local host carries confirmed offline-death evidence currently
+   * masked only by its in-flight `localEnsureToken`.
+   */
+  private isLocalDeadUnderEnsure(hostId: string, now: number): boolean {
+    if (
+      hostId !== this.fleet.localHostId ||
+      this.localEnsureToken?.hostId !== hostId ||
+      this.hasLiveSession(hostId)
+    ) {
+      return false;
+    }
+    const evidence = this.evidence.get(hostId) ?? null;
+    return (
+      this.localEnsureFailedAt(now) ||
+      (evidence !== null &&
+        evidence.refusalStreak >= CONFIRMED_DEATH_REFUSAL_STREAK)
+    );
   }
 
   /** Whether a failed ensure is still holding the local lease dead. */
@@ -3844,7 +3886,8 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
       const hostId = served.hostId;
       const lease = this.leaseFor(hostId, leases);
       if (
-        lease?.dead?.reason === "offline" &&
+        (lease?.dead?.reason === "offline" ||
+          this.isLocalDeadUnderEnsure(hostId, now)) &&
         this.allowsAutomaticFallback(hostId) &&
         this.hasProvedAliveAtLeastOnce(hostId) &&
         !this.departures.has(hostId)

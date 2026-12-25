@@ -62,10 +62,10 @@ describe("useDraftFirstImageFetcher", () => {
     );
     const fetcher = renderHook(() => useDraftFirstImageFetcher(base, null));
     const first = renderHook(() =>
-      useImageBlobUrlState(HASH, "image/png", fetcher.result.current, null),
+      useImageBlobUrlState(HASH, "image/png", fetcher.result.current),
     );
     const second = renderHook(() =>
-      useImageBlobUrlState(HASH, "image/png", fetcher.result.current, null),
+      useImageBlobUrlState(HASH, "image/png", fetcher.result.current),
     );
 
     expect(resolveMocks.resolveDraftImageBytes).toHaveBeenCalledTimes(1);
