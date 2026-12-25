@@ -17,6 +17,7 @@ import type {
 import {
   choiceLabel,
   choicesAtPlace,
+  entriesToday,
   projectsNote,
   useListedChoices,
 } from "@/hooks/bot-triggers/use-listed-choices";
@@ -89,6 +90,8 @@ export function FixedChoiceField(
 export function ListedChoiceField(
   props: ChoiceFieldProps & {
     readonly choices: ListedChoices;
+    /** The ids the server keeps behind the stored names. */
+    readonly storedIds: readonly string[];
     readonly source: TriggerCountSource;
     /** Where the trigger listens; null while no place is chosen. */
     readonly scopeKey: string | null;
@@ -107,12 +110,13 @@ export function ListedChoiceField(
           label: unsent.fix,
           open: () => void openLink(manageUrl, "account", null),
         };
-  const { shown, entries } = choicesAtPlace(
+  const { shown, entries } = choicesAtPlace({
     choices,
-    stored ?? [],
-    list.whole,
-    props.scopeKey,
-  );
+    stored: stored ?? [],
+    storedIds: props.storedIds,
+    whole: list.whole,
+    scopeKey: props.scopeKey,
+  });
   const options = [
     ...(shown ?? []).map((option, _index, all): PickManyOption => {
       const blocked = unsent !== null && option.sendsToTraycer === false;
@@ -173,7 +177,11 @@ export function ListedChoiceField(
         disabled={props.disabled}
         testId={props.testId}
         onOpen={null}
-        onValues={props.onStored}
+        onValues={(values) =>
+          props.onStored(
+            values === null ? null : entriesToday(choices, entries, values),
+          )
+        }
       />
       {stored === null && none && fix !== null ? (
         <Button

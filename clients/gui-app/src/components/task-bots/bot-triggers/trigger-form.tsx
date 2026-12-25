@@ -29,6 +29,7 @@ import {
   triggerServiceForm,
   withKnownChoices,
 } from "@/hooks/bot-triggers/trigger-form-services";
+import { storedIdsOf } from "@/hooks/bot-triggers/trigger-words";
 import type {
   BotTriggerScopeOption,
   BotTriggerScopeOptions,
@@ -297,9 +298,11 @@ function ParameterField(props: {
   const { triggers, scopeKey } = props.value;
   const label = triggerParameterLabel(parameterKey);
   const testId = `bot-trigger-param-${props.idPrefix}-${kind}-${parameterKey}`;
-  const current = triggers.find((trigger) => trigger.kind === kind)?.parameters[
-    parameterKey
-  ];
+  const parameters =
+    triggers.find((trigger) => trigger.kind === kind)?.parameters ?? {};
+  const current = Object.hasOwn(parameters, parameterKey)
+    ? parameters[parameterKey]
+    : undefined;
   const setValue = (
     value: string | number | boolean | readonly string[] | undefined,
   ) => {
@@ -359,8 +362,23 @@ function ParameterField(props: {
       <ListedChoiceField
         {...field}
         choices={choices}
+        storedIds={storedIdsOf(choices, parameters)}
         source={source}
         scopeKey={scopeKey}
+        onStored={(stored) => {
+          const named = withParameter(
+            triggers,
+            kind,
+            parameterKey,
+            stored ?? undefined,
+          );
+          // The ids stood behind the names before this change.
+          props.onTriggers(
+            choices.idsIn === undefined
+              ? named
+              : withParameter(named, kind, choices.idsIn, undefined),
+          );
+        }}
       />
     );
   }

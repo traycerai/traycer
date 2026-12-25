@@ -12,6 +12,7 @@ import {
 import {
   listedEntriesOf,
   listedFilterOf,
+  storedIdsOf,
   triggerLines,
 } from "@/hooks/bot-triggers/trigger-words";
 import {
@@ -29,7 +30,7 @@ export function useTriggerText(input: {
   readonly read: boolean;
 }): {
   readonly lines: readonly string[];
-  /** Why it can't start the bot any more: its filter names something gone. */
+  /** Says that its filter names something the service no longer has. */
   readonly gone: string | null;
 } {
   const { bot, binding, descriptor, read } = input;
@@ -58,7 +59,15 @@ export function useTriggerText(input: {
   const stored =
     filter === null
       ? []
-      : choicesAtPlace(filter, entries, choices.whole, scopeKey).entries;
+      : choicesAtPlace({
+          choices: filter,
+          stored: entries,
+          storedIds: binding.triggers.flatMap(({ parameters }) =>
+            storedIdsOf(filter, parameters),
+          ),
+          whole: choices.whole,
+          scopeKey,
+        }).entries;
   return {
     lines: triggerLines({
       binding,
