@@ -74,6 +74,7 @@ import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
 import { useEpicSetChatAppearance } from "@/hooks/epic/use-epic-set-chat-appearance-mutation";
 import { useEpicSetChatDescription } from "@/hooks/epic/use-epic-set-chat-description-mutation";
 import { useBotDeleteOffer } from "@/hooks/epic/use-bot-delete-refusal";
+import { useIsAssistantTask } from "@/hooks/epic/use-is-assistant-task";
 import { useTaskSandboxHost } from "@/hooks/epic/use-task-sandbox-end";
 import { useHostOwnerTeamId } from "@/hooks/sandboxes/use-on-team-sandbox";
 import { connectorBotKeyOf } from "@/hooks/bot-connectors/connector-bot-key";
@@ -721,11 +722,13 @@ function BotSettingsFormWithConnectors(
 }
 
 function BotSettingsDeleteNote(props: {
+  readonly epicId: string;
   readonly canEdit: boolean;
   readonly note: string | null;
   readonly id: string;
 }): ReactNode {
-  if (!props.canEdit || props.note === null) return null;
+  const assistantTask = useIsAssistantTask(props.epicId);
+  if (assistantTask || !props.canEdit || props.note === null) return null;
   return (
     <p id={props.id} className="text-ui-xs text-muted-foreground">
       {props.note}
@@ -1123,6 +1126,7 @@ function BotSettingsForm(props: BotSettingsFormProps): ReactNode {
             channels={connectors?.channels ?? null}
           />
           <BotSettingsDeleteNote
+            epicId={epicId}
             canEdit={canEditTask}
             note={footerNote}
             id={footerNoteId}
@@ -1164,7 +1168,10 @@ function BotSettingsForm(props: BotSettingsFormProps): ReactNode {
   );
 }
 
-/** Archive bot, Delete bot, Cancel and Save; Archive and Delete open their confirms. */
+/**
+ * Archive bot, Delete bot, Cancel and Save; Archive and Delete open their
+ * confirms. The assistant task never loses its bot, so it offers no Delete.
+ */
 function EditFooterActions(props: {
   readonly epicId: string;
   readonly opening: number;
@@ -1178,6 +1185,7 @@ function EditFooterActions(props: {
   readonly onSave: () => void;
 }): ReactNode {
   const { epicId, chat, hostId, saving } = props;
+  const assistantTask = useIsAssistantTask(epicId);
   // Each confirm keeps the button that opened it, pressed with focus or not.
   const [archiveOpener, setArchiveOpener] = useState<HTMLElement | null>(null);
   const [deleteOpener, setDeleteOpener] = useState<HTMLElement | null>(null);
@@ -1216,16 +1224,18 @@ function EditFooterActions(props: {
           disabled={saving}
           onArchive={setArchiveOpener}
         />
-        <Button
-          type="button"
-          variant="destructive-ghost"
-          size="sm"
-          aria-describedby={props.describedBy}
-          disabled={props.deleteRefused || saving}
-          onClick={(event) => setDeleteOpener(event.currentTarget)}
-        >
-          Delete bot
-        </Button>
+        {assistantTask ? null : (
+          <Button
+            type="button"
+            variant="destructive-ghost"
+            size="sm"
+            aria-describedby={props.describedBy}
+            disabled={props.deleteRefused || saving}
+            onClick={(event) => setDeleteOpener(event.currentTarget)}
+          >
+            Delete bot
+          </Button>
+        )}
       </div>
       <Button
         type="button"

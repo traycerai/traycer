@@ -401,11 +401,13 @@ describe("<TabStrip /> - Home placement", () => {
 describe("<TabStrip /> - pre-hydration skeleton", () => {
   function renderSkeleton(): void {
     render(
-      <WindowsBridgeContext.Provider
-        value={{ bridge: null, hasHydrated: false }}
-      >
-        <TabStrip />
-      </WindowsBridgeContext.Provider>,
+      <QueryClientProvider client={new QueryClient()}>
+        <WindowsBridgeContext.Provider
+          value={{ bridge: null, hasHydrated: false }}
+        >
+          <TabStrip />
+        </WindowsBridgeContext.Provider>
+      </QueryClientProvider>,
     );
   }
 

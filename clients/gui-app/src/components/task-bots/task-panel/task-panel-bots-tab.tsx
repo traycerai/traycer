@@ -68,7 +68,7 @@ import { useVirtualRowPin } from "@/components/task-bots/task-panel/task-panel-v
 import { BotMascot } from "@/components/task-bots/bot-mascot";
 import { ThreadMark } from "@/components/task-bots/thread-mark";
 import {
-  addBotAction,
+  useAddBotAction,
   useBotStartsThreads,
 } from "@/components/task-bots/task-panel-actions";
 import { ReportIssueAction } from "@/components/report-issue/report-issue-action";
@@ -1345,7 +1345,7 @@ function TaskBotsHeading(props: {
 }): ReactNode {
   const teammates = use(TeammateTaskBotsContext);
   const closeDrawer = useTaskPanelDrawerClose();
-  const addBot = addBotAction;
+  const addBot = useAddBotAction(props.epicId);
   return (
     <PanelListHeading
       label="Bots"

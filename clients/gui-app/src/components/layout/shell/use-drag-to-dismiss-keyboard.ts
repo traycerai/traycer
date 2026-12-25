@@ -9,6 +9,7 @@ import {
   verticalScrollTargetForDownwardDrag,
   type DirectionalCommitLimits,
 } from "@/components/layout/shell/shell-gestures";
+import { blurUnmarked } from "@/lib/dom/blur-unmarked";
 import { isMobileApp } from "@/lib/mobile-app";
 
 /**
@@ -282,7 +283,7 @@ export function useDragToDismissKeyboard(): void {
       const entry = focusedAtStart;
       if (entry === null) return;
       if (document.activeElement !== entry) return;
-      if (entry instanceof HTMLElement) entry.blur();
+      if (entry instanceof HTMLElement) blurUnmarked(entry);
     };
 
     const handleTouchCancel = (): void => {

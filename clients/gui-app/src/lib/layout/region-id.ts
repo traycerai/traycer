@@ -65,6 +65,7 @@ export type AutoRailRegionId =
 
 export type RegionId =
   | "homeTab"
+  | "tracyTab"
   | "usageLimits"
   | "resourceMonitor"
   | "minimap"

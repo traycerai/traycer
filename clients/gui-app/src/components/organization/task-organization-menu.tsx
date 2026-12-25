@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import { TaskAvatarSheetMenu } from "@/components/task-bots/task-avatar-sheet-menu";
 import { TaskTypeMenu } from "@/components/task-bots/task-type-menu";
+import { useIsAssistantTask } from "@/hooks/epic/use-is-assistant-task";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { TaskLabelsSubmenu } from "./task-labels-submenu";
 import { useTaskMoveFreeze } from "@/hooks/task-move/use-task-move-progress";
@@ -44,7 +45,7 @@ export function TaskOrganizationMenu(props: {
   const hasView = useOrganizationView((view) => view !== undefined, Object.is);
   const moving = useTaskMoveFreeze(props.taskId) !== null;
   const isMobile = useIsMobileViewport();
-  const showType = props.includeType;
+  const showType = !useIsAssistantTask(props.taskId) && props.includeType;
   const showLabels = organization !== null && hasView;
   const showUpdatePrompt =
     organization !== null && !hasView && organization.hostSupport === false;

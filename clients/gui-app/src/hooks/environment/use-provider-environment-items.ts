@@ -19,7 +19,10 @@ import type {
 import { harnessIdOfProvider } from "@traycer/protocol/host/environment/item-identity";
 import type { ProviderId } from "@traycer/protocol/host/provider-schemas";
 import type { ConfigurationItem } from "@/hooks/environment/team/use-configuration-items-query";
-import { invalidateConfigurationReads } from "@/hooks/environment/environment-host-list-key";
+import {
+  ITEM_READS,
+  refreshReadsAfterItemWrite,
+} from "@/hooks/environment/revision-rereads";
 import {
   awaitFreshReads,
   commitFencedWrite,
@@ -32,6 +35,11 @@ import {
 import { useOneConfigurationWrite } from "@/hooks/environment/use-one-configuration-write";
 import { useCanEditConfigurationNow } from "@/components/settings/environment/configuration-source";
 import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
+import {
+  knownRevision,
+  noteItemDeleted,
+  noteItemSaved,
+} from "@/lib/environment/revision-reads";
 import { environmentMutationKeys } from "@/lib/query-keys";
 import { hostOverrideQueryKeys } from "@/lib/query-keys/host-override-keys";
 
@@ -264,10 +272,12 @@ interface ItemPress {
 
 export const ENVIRONMENT_ITEM_WRITE_FAILED = "Couldn't save these settings.";
 
-function refreshItemReads(queries: QueryClient, environmentId: string): void {
-  invalidateConfigurationReads(queries, environmentId, [
-    "environment.configuration.items",
-  ]);
+function refreshItemReads(
+  queries: QueryClient,
+  environmentId: string,
+  stored: boolean,
+): void {
+  void refreshReadsAfterItemWrite(queries, environmentId, stored, ITEM_READS);
   void queries.invalidateQueries({
     queryKey: hostOverrideQueryKeys.environment(environmentId),
   });
@@ -280,7 +290,7 @@ function fenceItemReads(
   return awaitFreshReads(
     queries,
     (queryKey) => matchesProviderItemWriteReads(queryKey, environmentId),
-    () => refreshItemReads(queries, environmentId),
+    () => refreshItemReads(queries, environmentId, true),
   );
 }
 
@@ -313,18 +323,24 @@ export function usePutProviderEnvironmentItemMutation(): UseMutationResult<
     mutationKey: environmentMutationKeys.configurationItemsPut(),
     mutationFn: async (write, captured) =>
       commitFencedWrite({
-        run: () =>
-          putConfigurationItem(rejectUnwritable(captured), {
-            environmentId: write.environmentId,
-            kind: write.kind,
-            key: write.key,
-            os: null,
-            value: write.value,
-            revision: write.revision,
-            from: null,
-          }),
+        run: async () => {
+          const answer = await putConfigurationItem(
+            rejectUnwritable(captured),
+            {
+              environmentId: write.environmentId,
+              kind: write.kind,
+              key: write.key,
+              os: null,
+              value: write.value,
+              revision: write.revision,
+              from: null,
+            },
+          );
+          noteItemSaved(queries, write, answer.movedTo);
+          return answer;
+        },
         failedText: ENVIRONMENT_ITEM_WRITE_FAILED,
-        refresh: () => refreshItemReads(queries, write.environmentId),
+        refresh: () => refreshItemReads(queries, write.environmentId, false),
         fence: () => fenceItemReads(queries, write.environmentId),
       }),
   });
@@ -348,16 +364,24 @@ export function useDeleteProviderEnvironmentItemMutation(): UseMutationResult<
     mutationKey: environmentMutationKeys.configurationItemsDelete(),
     mutationFn: async (write, captured) =>
       commitFencedWrite({
-        run: () =>
-          deleteConfigurationItem(rejectUnwritable(captured), {
-            environmentId: write.environmentId,
-            kind: write.kind,
-            key: write.key,
-            os: null,
-            revision: write.revision,
-          }),
+        run: async () => {
+          const knownWhenSent = knownRevision(queries, write.environmentId);
+          const answer = await deleteConfigurationItem(
+            rejectUnwritable(captured),
+            {
+              environmentId: write.environmentId,
+              kind: write.kind,
+              key: write.key,
+              os: null,
+              revision: write.revision,
+            },
+          );
+          if (answer.outcome === "saved")
+            noteItemDeleted(queries, write, knownWhenSent);
+          return answer;
+        },
         failedText: ENVIRONMENT_ITEM_WRITE_FAILED,
-        refresh: () => refreshItemReads(queries, write.environmentId),
+        refresh: () => refreshItemReads(queries, write.environmentId, false),
         fence: () => fenceItemReads(queries, write.environmentId),
       }),
   });

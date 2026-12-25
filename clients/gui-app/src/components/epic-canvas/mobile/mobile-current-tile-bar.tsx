@@ -46,6 +46,8 @@ interface MobileCurrentTileBarProps {
    * trigger opens it and the bar is a label.
    */
   readonly onSwitch: (() => void) | null;
+  /** Hands over the place for a tile's own few controls (`TileBarSlotContext`). */
+  readonly onSlotElement?: (element: HTMLDivElement | null) => void;
   /** What the pane's header carries past the tile's own controls. */
   readonly trailing: ReactNode;
   /** Only the engaged pane contributes navigation to the shared rail. */
@@ -85,7 +87,7 @@ function MobileCurrentTileBarBody(
     readonly label: MobileTileLabelParts;
   },
 ) {
-  const { epicId, tabId, tile, onSwitch, label } = props;
+  const { epicId, tabId, tile, onSwitch, label, onSlotElement } = props;
 
   // A chat is the one tile kind whose own stream can be away while its content
   // stays on screen with nothing said about it. Terminals already overlay
@@ -216,6 +218,10 @@ function MobileCurrentTileBarBody(
             </span>
           </Button>
         )}
+        <div
+          ref={onSlotElement}
+          className="flex shrink-0 items-center gap-1 empty:hidden"
+        />
         <MobileTileActions {...props} />
         {props.trailing}
       </div>

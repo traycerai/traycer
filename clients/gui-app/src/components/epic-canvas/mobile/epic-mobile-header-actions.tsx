@@ -24,6 +24,7 @@ import {
 import { isEditableRole } from "@/lib/epic-permissions";
 import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
+import { useIsAssistantTask } from "@/hooks/epic/use-is-assistant-task";
 import { useEpicUpdateTitle } from "@/hooks/epic/use-epic-title-mutation";
 import { resolveTaskTabTitleRequester } from "@/lib/epic-title-requester";
 import { getHostBindingSnapshot } from "@/lib/host/runtime";
@@ -129,7 +130,9 @@ export function MobileEpicHeaderTitle(props: {
   const titlePermission = useRegisteredEpicPermissionRole(epicId);
   const titleBusy = useRegisteredTaskTitleBusy(epicId);
   const moving = useTaskMoveFreeze(epicId) !== null;
+  const assistantTask = useIsAssistantTask(epicId);
   const canEdit =
+    !assistantTask &&
     !moving &&
     isEditableRole(titlePermission) &&
     (localHome || cloudAuthorized);

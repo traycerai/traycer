@@ -97,6 +97,7 @@ import {
   useAuthStore,
 } from "@/stores/auth/auth-store";
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
+import { useIsAssistantTask } from "@/hooks/epic/use-is-assistant-task";
 import { useNewConversationModalOpenStore } from "@/stores/epics/new-conversation-modal-open-store";
 import { projectTreeSlice } from "@/stores/epics/open-epic/projection-helpers";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
@@ -153,6 +154,7 @@ interface ClassifiedChat {
 
 interface PartitionInputs {
   readonly ctx: CommandContext;
+  readonly assistantTask: boolean;
   readonly projection: OpenEpicState | null;
   readonly allCloudRows: ReadonlyArray<CloudChatSummaryV13>;
   readonly publicationChatIdByChatId: ReadonlyMap<string, string>;
@@ -527,6 +529,7 @@ function classifyCloudChats(
 function partitionOpenerChats(inputs: PartitionInputs): OpenerChatPartition {
   const {
     ctx,
+    assistantTask,
     projection,
     publicationChatIdByChatId,
     activeHostId,
@@ -571,7 +574,7 @@ function partitionOpenerChats(inputs: PartitionInputs): OpenerChatPartition {
   const orderedBots = [...activeBots, ...archivedBots];
 
   const botItems: CommandItem[] = [
-    newBot,
+    ...(assistantTask ? [] : [newBot]),
     ...orderedBots.map((bot) => materializeChatItem(bot, null)),
   ];
   if (orderedBots.length === 0) {
@@ -923,11 +926,13 @@ export function useChatsOpenerItems(ctx: CommandContext): OpenerChatPartition {
     [epicAgentActivity],
   );
   const { readLoading, readFailed } = openerReadFlags(projection, cloudChats);
+  const assistantTask = useIsAssistantTask(ctx.activeEpicId);
 
   return useMemo(
     () =>
       partitionOpenerChats({
         ctx,
+        assistantTask,
         projection,
         allCloudRows,
         publicationChatIdByChatId,
@@ -942,6 +947,7 @@ export function useChatsOpenerItems(ctx: CommandContext): OpenerChatPartition {
       }),
     [
       ctx,
+      assistantTask,
       projection,
       allCloudRows,
       publicationChatIdByChatId,

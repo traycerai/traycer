@@ -7,6 +7,7 @@ import type { ForwardedShortcut } from "../forwarded-shortcuts";
 import { buildDocument, type ArtifactPageRole } from "../sandbox-document";
 import type { SandboxTheme } from "../theme-map";
 import { buildHtmlViewerPrelude } from "../html-viewer-bootstrap";
+import { buildPageFindPrelude } from "../page-find-prelude";
 
 // Every intersecting policy must name the scheme: WebKit's wildcard does
 // not admit custom-scheme subresources from an opaque sandbox document.
@@ -75,7 +76,7 @@ export function buildUnreachablePageDocument(
 /**
  * What each kind of document carries besides its own markup. A page a reader
  * can comment on is a plain page (zoom, pinch, scrollbars, reveals kept in
- * the frame) plus the position stamps and the selection script, so turning
+ * the frame, search) plus the position stamps and the selection script, so turning
  * the comment tool on or off is a message to the loaded page, never another
  * document. `canvas` is the ordinary bootstrap's board flag, which only a
  * canvas board sets.
@@ -89,7 +90,11 @@ function documentParts(
   readonly canvas: boolean;
 } {
   if (options.canvas !== true)
-    return { html, extraScript: buildHtmlViewerPrelude(), canvas: false };
+    return {
+      html,
+      extraScript: buildHtmlViewerPrelude() + buildPageFindPrelude(),
+      canvas: false,
+    };
   const stamped = stampPositions(html, {
     attributeName: "data-traycer-pos",
   }).text;
@@ -100,12 +105,14 @@ function documentParts(
       // selection script's, which keeps touches from the page while the
       // reader comments.
       extraScript:
-        buildHtmlViewerPrelude() + buildHtmlSelectionPrelude(options.nonce),
+        buildHtmlViewerPrelude() +
+        buildPageFindPrelude() +
+        buildHtmlSelectionPrelude(options.nonce),
       canvas: false,
     };
   return {
     html: stamped,
-    extraScript: buildCanvasPrelude(options.nonce),
+    extraScript: buildCanvasPrelude(options.nonce) + buildPageFindPrelude(),
     canvas: true,
   };
 }
