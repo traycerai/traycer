@@ -28,8 +28,9 @@ import { EpicWriteCommandsDialog } from "@/components/epic-canvas/panels/epic-wr
 import { HomeFocusTaskStopCluster } from "@/components/home-focus/home-focus-rows";
 import type { HomeFocusRowActions } from "@/components/home-focus/home-focus-rows";
 import { SandboxShapeSheet } from "@/components/hosts/sandbox-shape-sheet";
-import { McpServerDialog } from "@/components/settings/environment/mcp-server-dialog";
+import { AddConnectorDialog } from "@/components/settings/environment/mcp-server-dialog";
 import { AddHostDialog } from "@/components/settings/host-scope/add-host-dialog";
+import { expectFocusRingInset } from "./dialog-scroll-layout-assertions";
 import { hostScopeOptionFixture } from "@/components/settings/host-scope/host-scope-fixture";
 import type { HostScope } from "@/components/settings/host-scope/use-host-scope";
 import type { HostScopeOption } from "@/components/settings/host-scope/host-scope-model";
@@ -489,7 +490,7 @@ describe("overlay cap and scroll classes", () => {
     assertOutsideScroll(within(submenu).getByText("Open links on"), list);
   });
 
-  it("McpServerDialog content carries the dialog cap and the fields carry the scroll classes", async () => {
+  it("AddConnectorDialog content carries the dialog cap and the fields carry the scroll classes", async () => {
     negotiateMethods({
       "environment.configuration.mcpServers.list": { major: 1, minor: 0 },
       "environment.configuration.mcpServers.put": { major: 1, minor: 1 },
@@ -498,7 +499,16 @@ describe("overlay cap and scroll classes", () => {
     });
     const harness = mountTeamPage(personalPoolSource(), mcpHandlers());
     render(
-      <McpServerDialog server={null} fence={null} onClose={() => undefined} />,
+      <AddConnectorDialog
+        text=""
+        services={[]}
+        notice={null}
+        returnFocusTo={null}
+        fence={null}
+        onConnect={() => undefined}
+        onSaved={() => undefined}
+        onClose={() => undefined}
+      />,
       {
         wrapper: harness.Wrapper,
       },
@@ -508,6 +518,7 @@ describe("overlay cap and scroll classes", () => {
     assertColumn(dialog);
     const fields = innerOverflowYAuto(dialog);
     assertScrollClasses(fields);
+    expectFocusRingInset(fields, ["px-5", "pt-4", "pb-5"]);
     assertOutsideScroll(
       within(dialog).getByRole("button", { name: "Cancel" }),
       fields,

@@ -1,5 +1,6 @@
 import type { z } from "zod";
 import {
+  CONNECTOR_RETRY_LINK_CAPABILITY,
   GITHUB_CONNECT_CAPABILITY,
   TEAMS_SIGN_IN_FIRST_CAPABILITY,
 } from "@traycer/protocol/environment/connector-installs";
@@ -89,9 +90,12 @@ function basePath(environmentId: string): string {
 }
 
 /** What this app says it can do when it prepares and starts a Connect. */
-const CAPABILITIES: Partial<Record<ConnectorReturnProvider, string>> = {
-  github: GITHUB_CONNECT_CAPABILITY,
-  teams: TEAMS_SIGN_IN_FIRST_CAPABILITY,
+const CAPABILITIES: readonly string[] = [CONNECTOR_RETRY_LINK_CAPABILITY];
+const PROVIDER_CAPABILITIES: Partial<
+  Record<ConnectorReturnProvider, readonly string[]>
+> = {
+  github: [GITHUB_CONNECT_CAPABILITY, ...CAPABILITIES],
+  teams: [TEAMS_SIGN_IN_FIRST_CAPABILITY, ...CAPABILITIES],
 };
 
 // One call even on a 401 or lost response. Never carry a transport exception,
@@ -104,12 +108,17 @@ async function request<T>(
   /** Set on prepare and start. */
   admitted: ConnectorReturnProvider | null,
 ): Promise<T> {
-  const capability = admitted === null ? undefined : CAPABILITIES[admitted];
   let answer: EnvironmentAnswer;
   try {
-    answer = capability
-      ? await postSettingsWithCapabilities(cloud, path, body, [capability])
-      : await sendSettings(cloud, body === null ? "GET" : "POST", path, body);
+    answer =
+      admitted === null
+        ? await sendSettings(cloud, body === null ? "GET" : "POST", path, body)
+        : await postSettingsWithCapabilities(
+            cloud,
+            path,
+            body,
+            PROVIDER_CAPABILITIES[admitted] ?? CAPABILITIES,
+          );
   } catch {
     throw new EnvironmentCloudError("no_response", CONNECT_FAILED);
   }

@@ -44,7 +44,7 @@ function SkillChangeCardAt(props: {
   const { change, home } = props;
   // The card says what the stamp says, also of a settling.
   const [standing] = useSkillChangeStandings(
-    [{ ...change, settles: false }],
+    [{ ...change, settles: false, by: null }],
     home,
   );
   const open = skillOpener(home, {

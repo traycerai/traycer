@@ -13,44 +13,35 @@ declare global {
 }
 
 const SERVICES = [
-  {
-    disconnects: "a whole service",
-    id: "slack",
-    name: "Slack",
-    offers: "Connect",
-  },
-  {
-    disconnects: "a service's tools alone",
-    id: "notion",
-    name: "Notion",
-    offers: "Connect",
-  },
+  { disconnects: "a whole service", id: "slack", name: "Slack" },
+  { disconnects: "a service's tools alone", id: "notion", name: "Notion" },
   {
     disconnects: "a service with events alone",
     id: "discord",
     name: "Discord",
-    offers: "Connect",
   },
   {
     disconnects: "a whole service with a pasted token",
     id: "pagerduty",
     name: "PagerDuty",
-    offers: "Connect",
   },
-  {
-    disconnects: "a removed server",
-    id: "square",
-    name: "Square",
-    offers: "Add",
-  },
+  { disconnects: "a removed server", id: "square", name: "Square" },
 ];
 
-function buttonIn(page: Page, service: string, name: string): Locator {
-  return page
-    .getByRole("listitem")
-    .filter({ hasText: service })
-    .getByRole("button", { name, exact: true });
+/** A connector's tile or its row, whichever the page draws. */
+function connector(page: Page, id: string): Locator {
+  return page.locator(`li[data-connector="${id}"]`);
 }
+
+function buttonIn(page: Page, id: string, name: string): Locator {
+  return connector(page, id).getByRole("button", { name, exact: true });
+}
+
+const tile = (page: Page, id: string, name: string): Locator =>
+  buttonIn(page, id, `Connect ${name}`);
+
+const more = (page: Page, id: string, name: string): Locator =>
+  buttonIn(page, id, `More for ${name}`);
 
 /** Presses from the keyboard, so focus is on the button when it is pressed. */
 async function press(button: Locator): Promise<void> {
@@ -64,16 +55,17 @@ async function sent(page: Page): Promise<void> {
     .toBe(1);
 }
 
-async function turnOn(page: Page, service: string): Promise<void> {
+async function turnOn(page: Page, id: string, name: string): Promise<void> {
   await page.goto(fixture("connector-focus"));
-  await press(buttonIn(page, service, `Turn on ${service}`));
+  await press(buttonIn(page, id, `Turn on ${name}`));
   await sent(page);
 }
 
-/** Disconnects a service and answers the question that opens first. */
-async function disconnect(page: Page, service: string): Promise<void> {
+/** Disconnects a service from its menu and answers the question that opens. */
+async function disconnect(page: Page, id: string, name: string): Promise<void> {
   await page.goto(fixture("connector-focus"));
-  await press(buttonIn(page, service, "Disconnect"));
+  await press(more(page, id, name));
+  await press(page.getByRole("menuitem", { name: "Disconnect", exact: true }));
   await press(
     page.getByRole("dialog").getByRole("button", { name: "Disconnect" }),
   );
@@ -84,65 +76,71 @@ async function answer(page: Page): Promise<void> {
   await page.evaluate(() => window.__connectorFocus?.answer());
 }
 
-test("Turn on hands focus to Disconnect", async ({ page }) => {
-  await turnOn(page, "Sentry");
+test("Turn on keeps focus on the row, on its menu", async ({ page }) => {
+  await turnOn(page, "sentry", "Sentry");
   await answer(page);
 
-  await expect(buttonIn(page, "Sentry", "Disconnect")).toBeFocused();
+  await expect(more(page, "sentry", "Sentry")).toBeFocused();
 });
 
 for (const service of SERVICES) {
-  test(`disconnecting ${service.disconnects} hands focus to ${service.offers}`, async ({
+  test(`disconnecting ${service.disconnects} hands focus to its tile`, async ({
     page,
   }) => {
-    await disconnect(page, service.name);
+    await disconnect(page, service.id, service.name);
     await answer(page);
 
-    await expect(buttonIn(page, service.name, service.offers)).toBeFocused();
+    await expect(tile(page, service.id, service.name)).toBeFocused();
   });
 }
 
 for (const service of SERVICES.filter(({ id }) =>
   ["slack", "notion", "square"].includes(id),
 )) {
-  test(`a refused disconnect of ${service.disconnects} leaves focus alone when the service disconnects later`, async ({
+  test(`a refused disconnect of ${service.disconnects} leaves no claim on focus when the service disconnects later`, async ({
     page,
   }) => {
-    await disconnect(page, service.name);
+    await disconnect(page, service.id, service.name);
     await page.evaluate(() => window.__connectorFocus?.refuse());
-    await expect(buttonIn(page, service.name, "Disconnect")).toBeEnabled();
+    await expect(more(page, service.id, service.name)).toBeFocused();
+    // The person has moved on to another connector's menu.
+    const elsewhere = more(page, "pagerduty", "PagerDuty");
+    await elsewhere.focus();
     await page.evaluate(
       (id) => window.__connectorFocus?.disconnectElsewhere(id),
       service.id,
     );
-    await expect(buttonIn(page, service.name, service.offers)).toBeEnabled();
+    await expect(tile(page, service.id, service.name)).toBeEnabled();
     await nextFrames(page, 2);
 
-    await expect(
-      buttonIn(page, service.name, service.offers),
-    ).not.toBeFocused();
+    await expect(elsewhere).toBeFocused();
   });
 }
 
-for (const { action, start, service, then } of [
-  { action: "Turn on", start: turnOn, service: "Sentry", then: "Disconnect" },
-  {
-    action: "Disconnect",
-    start: disconnect,
-    service: "Slack",
-    then: "Connect",
-  },
-]) {
-  test(`focus stays in the search box when the person moves there during ${action}`, async ({
-    page,
-  }) => {
-    await start(page, service);
-    const search = page.getByRole("searchbox", { name: "Search connectors" });
-    await search.click();
-    await answer(page);
-    await expect(buttonIn(page, service, then)).toBeEnabled();
-    await nextFrames(page, 2);
+const searchBox = (page: Page): Locator =>
+  page.getByRole("searchbox", { name: "Search connectors" });
 
-    await expect(search).toBeFocused();
-  });
-}
+test("focus stays in the search box when the person moves there during Turn on", async ({
+  page,
+}) => {
+  await turnOn(page, "sentry", "Sentry");
+  await searchBox(page).click();
+  await answer(page);
+  await expect(more(page, "sentry", "Sentry")).toBeEnabled();
+  await expect(buttonIn(page, "sentry", "Turn on Sentry")).toHaveCount(0);
+  await nextFrames(page, 2);
+
+  await expect(searchBox(page)).toBeFocused();
+});
+
+test("focus stays in the search box when the person moves there during Disconnect", async ({
+  page,
+}) => {
+  await disconnect(page, "slack", "Slack");
+  await searchBox(page).click();
+  await answer(page);
+  await expect(tile(page, "slack", "Slack")).toBeEnabled();
+  await nextFrames(page, 2);
+
+  await expect(searchBox(page)).toBeFocused();
+});

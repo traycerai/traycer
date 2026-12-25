@@ -32,6 +32,10 @@ import {
   type ConnectorServiceActionSnapshot,
 } from "@traycer/protocol/environment/connector-installs";
 import {
+  connectorKey,
+  isConnectorKey,
+} from "@traycer/protocol/environment/custom-connector-requests";
+import {
   ITEM_ROUTE_KINDS,
   MANAGED_PROFILE_IDENTITY_CAPABILITY,
   managedProfileEntryId,
@@ -545,6 +549,7 @@ export type ConfigurationConnectorServer =
     oauthConnected: boolean;
     oauthPresent: boolean;
     ownCredential: boolean;
+    hasCustomHeaders: boolean;
   };
 
 async function readMcpServers(
@@ -587,6 +592,7 @@ export async function listConfigurationMcpServers(
         oauthPresent: server.credentials.oauth.present,
         oauthConnected: isMcpServerOAuthConnected(server),
         ownCredential: hasMcpServerOwnCredential(server),
+        hasCustomHeaders: server.credentials.customHeaders.present,
         credential: listedCredential(server),
         item:
           item === undefined
@@ -602,6 +608,36 @@ export async function listConfigurationMcpServers(
   };
 }
 
+/** Where a server runs, and how computers use it: a save without its credential. */
+export type McpServerDefinitionWrite = Omit<
+  EnvironmentConfigurationMcpServerPutRequestV11,
+  "credential"
+>;
+
+/** A write's credential, in authn's own fields. */
+export interface McpServerCredentialWrite {
+  readonly fields: Readonly<Record<string, unknown>>;
+  /** The save starts a browser sign-in: authn commits the item once it finishes. */
+  readonly awaitsSignIn: boolean;
+}
+
+export interface McpServerWriteResult {
+  readonly outcome: EnvironmentConfigurationWriteResponse["outcome"];
+  readonly reason: string | null;
+  /** The saved row, null unless the write was saved. Its address may hold a key, so not here. */
+  readonly server: SavedMcpServer | null;
+}
+
+type SavedMcpServer = Pick<AuthnMcpServer, "id" | "updatedAt">;
+
+function savedMcpServer(answer: EnvironmentAnswer): SavedMcpServer {
+  const { id, updatedAt } = parseSettings(
+    answer,
+    authnMcpServerResponseSchema,
+  ).server;
+  return { id, updatedAt };
+}
+
 /**
  * `seenItemRevision`: the server item's revision the editor showed, null when it
  * showed none. An item moved since is a revision conflict.
@@ -612,45 +648,72 @@ export async function putConfigurationMcpServer(
   seenItemRevision: number | null,
   fence: RenderedMcpServerFence | null,
 ): Promise<EnvironmentConfigurationMcpServerPutResponseV11> {
-  const { environmentId, serverId, credential, offFor, ...body } = request;
+  const { credential, ...definition } = request;
   // The broker binds a credential to an http destination; a stdio server has none.
   if (
-    body.transport === "stdio" &&
+    definition.transport === "stdio" &&
     credential.kind !== "none" &&
     credential.kind !== "unchanged"
   ) {
     return { outcome: "refused", reason: "stdio_credential", serverId: null };
   }
+  const { server, ...result } = await writeConfigurationMcpServer(
+    cloud,
+    definition,
+    {
+      fields: credentialBody(credential, definition.serverId === null),
+      awaitsSignIn: false,
+    },
+    seenItemRevision,
+    fence,
+  );
+  return { ...result, serverId: server?.id ?? null };
+}
+
+/** {@link putConfigurationMcpServer} with the credential already in authn's fields. */
+export async function writeConfigurationMcpServer(
+  cloud: EnvironmentCloud,
+  request: McpServerDefinitionWrite,
+  credential: McpServerCredentialWrite,
+  seenItemRevision: number | null,
+  fence: RenderedMcpServerFence | null,
+): Promise<McpServerWriteResult> {
+  const { environmentId, serverId, offFor, ...body } = request;
   const path = environmentPath(environmentId);
   const items = await readMcpServerItems(cloud, environmentId);
   const held =
     serverId === null
       ? undefined
       : items.find((row) => row.mcpServerId === serverId);
+  // Hosts name the server by its item's key, which harnesses take without spaces.
+  const key = connectorKey(body.name);
   if (
-    items.some((row) => row.key === body.name && row.mcpServerId !== serverId)
+    items.some(
+      (row) =>
+        isConnectorKey(row.key, body.name) && row.mcpServerId !== serverId,
+    )
   ) {
-    return { outcome: "refused", reason: "name_taken", serverId: null };
+    return { outcome: "refused", reason: "name_taken", server: null };
   }
   if (serverId !== null && (held?.revision ?? null) !== seenItemRevision) {
-    return { outcome: "refused", reason: "revision_conflict", serverId: null };
+    return { outcome: "refused", reason: "revision_conflict", server: null };
   }
   if (serverId !== null) {
     // One request: authn writes the row, its item and a rename's old key in one commit.
     // A server switched off has no item and stays off: only its row is written.
     const { toolToggles, ...definition } = body;
     const released =
-      held === undefined
-        ? { ...definition, ...credentialBody(credential, false) }
+      held === undefined || credential.awaitsSignIn
+        ? { ...definition, ...credential.fields }
         : {
             ...body,
-            ...credentialBody(credential, false),
+            ...credential.fields,
             item: {
-              key: body.name,
+              key,
               value: mcpServerItemValue(serverId, toolToggles, offFor),
-              revision: held.key === body.name ? held.revision : null,
+              revision: held.key === key ? held.revision : null,
               retire:
-                held.key === body.name
+                held.key === key
                   ? null
                   : { key: held.key, revision: held.revision },
             },
@@ -662,7 +725,7 @@ export async function putConfigurationMcpServer(
       withRenderedFence(released, fence),
     );
     if (answer.status === 403) {
-      return { outcome: "forbidden", reason: null, serverId: null };
+      return { outcome: "forbidden", reason: null, server: null };
     }
     if (isRedirect(answer)) throw settingsRefusal(answer);
     if (!isSuccess(answer)) {
@@ -671,24 +734,25 @@ export async function putConfigurationMcpServer(
         reason:
           errorBodyCode(answer.body) ??
           (answer.status === 409 ? "revision_conflict" : "item_refused"),
-        serverId: null,
+        server: null,
       };
     }
     return {
       outcome: "saved",
       reason: null,
-      serverId: parseSettings(answer, authnMcpServerResponseSchema).server.id,
+      server: savedMcpServer(answer),
     };
   }
   const answer = await sendMcpWrite(
     cloud,
     "POST",
     `${path}/mcp-servers`,
-    withRenderedFence({ ...body, ...credentialBody(credential, true) }, fence),
+    withRenderedFence({ ...body, ...credential.fields }, fence),
   );
   const written = mcpServerCreateOutcome(answer);
-  if (written.outcome !== "saved") return { ...written, serverId: null };
-  const saved = parseSettings(answer, authnMcpServerResponseSchema).server;
+  if (written.outcome !== "saved") return { ...written, server: null };
+  const saved = savedMcpServer(answer);
+  if (credential.awaitsSignIn) return { ...written, server: saved };
   // The row reaches hosts only through its item: a row whose item cannot be written
   // is removed, and authn revokes its credentials with it.
   const rollBack = async (): Promise<void> => {
@@ -707,7 +771,7 @@ export async function putConfigurationMcpServer(
   let itemAnswer: EnvironmentAnswer;
   try {
     itemAnswer = await sendMcpWrite(cloud, "PUT", `${path}/items/mcp_server`, {
-      key: body.name,
+      key,
       os: null,
       value: mcpServerItemValue(saved.id, body.toolToggles, offFor),
       revision: null,
@@ -718,14 +782,14 @@ export async function putConfigurationMcpServer(
     throw error;
   }
   if (isSuccess(itemAnswer)) {
-    return { outcome: "saved", reason: null, serverId: saved.id };
+    return { outcome: "saved", reason: null, server: saved };
   }
   await rollBack();
   if (itemAnswer.status === 401 || itemAnswer.status === 403) {
     return {
       outcome: "refused",
       reason: itemAnswer.status === 401 ? "unauthorized" : "forbidden",
-      serverId: null,
+      server: null,
     };
   }
   if (isRedirect(itemAnswer)) throw settingsRefusal(itemAnswer);
@@ -735,7 +799,7 @@ export async function putConfigurationMcpServer(
       itemAnswer.status === 409
         ? "name_taken"
         : (errorBodyCode(itemAnswer.body) ?? "item_refused"),
-    serverId: null,
+    server: null,
   };
 }
 
@@ -955,11 +1019,11 @@ export async function setConfigurationMcpServerEnabled(
   if (server.managedGithub !== undefined) {
     throw new GithubToolsRefusal();
   }
-  if (items.some((row) => row.key === server.name)) {
+  if (items.some((row) => isConnectorKey(row.key, server.name))) {
     return { outcome: "refused", reason: "name_taken" };
   }
   const answer = await sendMcpWrite(cloud, "PUT", `${path}/items/mcp_server`, {
-    key: server.name,
+    key: connectorKey(server.name),
     os: null,
     value: mcpServerItemValue(server.id, server.toolToggles, []),
     revision: null,
