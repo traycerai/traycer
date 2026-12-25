@@ -53,7 +53,8 @@ export function ListeningLevelSelect(props: {
   const slot = useWriteSlot<ListeningLevel>();
   const [open, setOpen] = useState(false);
   const saving = slot.holder !== null;
-  const shown = open && !props.locked;
+  // Shut for good, so that it does not open by itself once the lock lifts.
+  if (props.locked && open) setOpen(false);
   const level = slot.holder ?? row.level;
   const choices = levelChoices(
     // Named all the same, with the reason it is off.
@@ -74,7 +75,7 @@ export function ListeningLevelSelect(props: {
     <>
       <Select
         value={level}
-        open={shown}
+        open={open}
         disabled={props.locked}
         onOpenChange={(next) => setOpen(next && !saving)}
         onValueChange={pick}

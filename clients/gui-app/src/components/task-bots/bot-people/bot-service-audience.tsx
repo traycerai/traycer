@@ -90,7 +90,8 @@ export function BotServiceAudience(props: {
     ) : null;
   }
   const saving = slot.holder;
-  const shown = open && !locked;
+  // Shut for good, so that it does not open by itself once the lock lifts.
+  if (locked && open) setOpen(false);
   const choices = choicesOf(audience, teamBot);
   function pick(value: string): void {
     const choice = choices.find(([offered]) => offered === value)?.[0];
@@ -118,7 +119,7 @@ export function BotServiceAudience(props: {
         )}
         <Select
           value={saving ?? audience.choice}
-          open={shown}
+          open={open}
           disabled={locked}
           onOpenChange={(next) => setOpen(next && saving === null)}
           onValueChange={pick}
