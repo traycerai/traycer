@@ -23,6 +23,7 @@ import { useHtmlArtifactVersion } from "@/hooks/epic/use-epic-html-artifact-vers
 import type { PagePlacement } from "@/hooks/epic/use-index-artifact-content";
 import type { CardPick } from "./artifact-row-state";
 import { useCoarsePointer } from "@/hooks/ui/use-coarse-pointer";
+import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { Button } from "@/components/ui/button";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import type { SandboxSize, SandboxStatus } from "@/lib/sandbox/bridge-host";
@@ -204,13 +205,27 @@ function CardPage(props: {
         Showing latest
       </figcaption>
     ) : null;
-  const actions = (
-    <InlineArtifactActions
+  const phone = useIsMobileViewport();
+  const openArtifact = (
+    <OpenArtifactButton
       source={source}
       scope={scope}
       title={stamp.title}
       htmlVersion={selected}
     />
+  );
+  // A phone's card is a preview: everything else is on the artifact's own tile.
+  const actions = phone ? (
+    openArtifact
+  ) : (
+    <>
+      <HtmlArtifactDownloadButton
+        source={source}
+        title={stamp.title}
+        hostId={scope.hostId}
+      />
+      {openArtifact}
+    </>
   );
   if (viewTabId !== null) {
     // One surface whatever version is on show, so moving between versions,
@@ -240,12 +255,14 @@ function CardPage(props: {
           onStatus={props.onStatus}
           toolbarControls={
             <>
-              <CardVersionActions
-                scope={scope}
-                stamp={stamp}
-                view={view}
-                onPick={props.onPick}
-              />
+              {phone ? null : (
+                <CardVersionActions
+                  scope={scope}
+                  stamp={stamp}
+                  view={view}
+                  onPick={props.onPick}
+                />
+              )}
               {actions}
             </>
           }
@@ -357,7 +374,7 @@ function CardVersionActions(props: {
   );
 }
 
-function InlineArtifactActions(props: {
+function OpenArtifactButton(props: {
   readonly source: ArtifactFrameSource;
   readonly scope: ChatAttachmentScopeValue;
   readonly title: string;
@@ -370,7 +387,7 @@ function InlineArtifactActions(props: {
   readonly htmlVersion: HtmlArtifactVersionSelection | null;
 }) {
   const { openTile } = useEpicTileNavigation();
-  const coarsePointer = useCoarsePointer();
+  const look = useOpenButtonLook(props.title);
   const viewTabId = useEpicViewTabId();
   // The expanded view covers the panes, so a drag would have nowhere to land.
   const expanded = useArtifactExpanded();
@@ -389,57 +406,70 @@ function InlineArtifactActions(props: {
     });
   const grabCursor = isDragging ? "cursor-grabbing" : "cursor-grab";
   return (
-    <>
-      <HtmlArtifactDownloadButton
-        source={props.source}
-        title={props.title}
-        hostId={props.scope.hostId}
-      />
-      <TooltipWrapper
-        label="Open in panel"
-        side="top"
-        sideOffset={undefined}
-        align={undefined}
-      >
-        <Button
-          ref={setNodeRef}
-          {...listeners}
-          // Enter and Space open the tile. The root KeyboardSensor's listener
-          // would make them start a drag instead.
-          onKeyDown={undefined}
-          type="button"
-          variant="ghost"
-          size={coarsePointer ? "icon-touch" : "icon-sm"}
-          className={isDraggable ? grabCursor : undefined}
-          aria-label="Open in panel"
-          onClick={() => {
-            openTile(
-              {
-                node: {
-                  ...artifact,
-                  instanceId: crypto.randomUUID(),
-                  ...(props.htmlVersion === null
-                    ? {}
-                    : { htmlVersion: props.htmlVersion }),
-                },
-                target: { epicId: props.scope.epicId },
-                gesture: "explicit",
-                modifiers: null,
-                placement: null,
-                // One tile per artifact, like every other opener. A tile that
-                // is already open adopts this card's version on the hit, Latest
-                // included (`executeTileOpen`), so it shows what the card shows.
-                dedupe: true,
-                source: "direct_ui",
-                adoptHtmlVersion: true,
+    <TooltipWrapper
+      label="Open in panel"
+      side="top"
+      sideOffset={undefined}
+      align={undefined}
+    >
+      <Button
+        ref={setNodeRef}
+        {...listeners}
+        // Enter and Space open the tile. The root KeyboardSensor's listener
+        // would make them start a drag instead.
+        onKeyDown={undefined}
+        type="button"
+        variant={look.variant}
+        size={look.size}
+        className={isDraggable ? grabCursor : undefined}
+        aria-label={look.label}
+        onClick={() => {
+          openTile(
+            {
+              node: {
+                ...artifact,
+                instanceId: crypto.randomUUID(),
+                ...(props.htmlVersion === null
+                  ? {}
+                  : { htmlVersion: props.htmlVersion }),
               },
-              "user",
-            );
-          }}
-        >
-          <PanelsTopLeft className="size-4" />
-        </Button>
-      </TooltipWrapper>
-    </>
+              target: { epicId: props.scope.epicId },
+              gesture: "explicit",
+              modifiers: null,
+              placement: null,
+              // One tile per artifact, like every other opener. A tile that
+              // is already open adopts this card's version on the hit, Latest
+              // included (`executeTileOpen`), so it shows what the card shows.
+              dedupe: true,
+              source: "direct_ui",
+              adoptHtmlVersion: true,
+            },
+            "user",
+          );
+        }}
+      >
+        <PanelsTopLeft className="size-4" />
+        {look.text}
+      </Button>
+    </TooltipWrapper>
   );
+}
+
+/** One of a row of icons, or on a phone the one button over the preview. */
+function useOpenButtonLook(title: string) {
+  const phone = useIsMobileViewport();
+  const coarsePointer = useCoarsePointer();
+  if (phone)
+    return {
+      variant: "outline",
+      size: "sm",
+      label: `Open ${title}`,
+      text: "Open",
+    } as const;
+  return {
+    variant: "ghost",
+    size: coarsePointer ? "icon-touch" : "icon-sm",
+    label: "Open in panel",
+    text: null,
+  } as const;
 }
