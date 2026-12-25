@@ -1,12 +1,13 @@
 import "../../../../__tests__/test-browser-apis";
 import {
+  act,
   cleanup,
   fireEvent,
   render,
   screen,
   waitFor,
 } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   ProposalEditContext,
@@ -27,6 +28,7 @@ import {
   BOT,
   createServer,
   endTriggersTest,
+  only,
   startTriggersTest,
   stored,
   type Server,
@@ -144,17 +146,24 @@ const PAGERDUTY_TRIGGER = stored({
   triggers: [{ kind: "incident.triggered", parameters: {} }],
 });
 
-/** Each line in the chat where it was written, over the bot's one list. */
-function drawCards(
-  server: Server,
-  lines: Readonly<Record<string, DrawnConnectorLine>>,
-): void {
+type Lines = Readonly<Record<string, DrawnConnectorLine>>;
+
+/**
+ * Each line in the chat where it was written, over the bot's one list. Answers
+ * how to draw the chat with other lines.
+ */
+function drawCards(server: Server, lines: Lines): (next: Lines) => void {
   const queryClient = new QueryClient({
     defaultOptions: {
-      queries: { queryKeyHashFn: hashAppQueryKey, retry: false },
+      queries: {
+        queryKeyHashFn: hashAppQueryKey,
+        retry: false,
+        // The app's own: a card drawn within it doesn't read the list again.
+        staleTime: 60 * 1000,
+      },
     },
   });
-  render(
+  const chat = (drawn: Lines) => (
     <QueryClientProvider client={queryClient}>
       <BotConnectorSettingsClientContext value={server.client}>
         <HostDirectoryReadingContext
@@ -162,7 +171,7 @@ function drawCards(
         >
           <TriggerProposalContext value={{ ...SESSION, bot: BOT }}>
             <ProposalEditContext value>
-              {Object.entries(lines).map(([segmentId, line]) => (
+              {Object.entries(drawn).map(([segmentId, line]) => (
                 <CourierConnectorLine
                   key={segmentId}
                   segmentId={segmentId}
@@ -173,13 +182,18 @@ function drawCards(
           </TriggerProposalContext>
         </HostDirectoryReadingContext>
       </BotConnectorSettingsClientContext>
-    </QueryClientProvider>,
+    </QueryClientProvider>
   );
+  const { rerender } = render(chat(lines));
+  return (next) => rerender(chat(next));
 }
 
 describe("the line about a PagerDuty trigger", () => {
   beforeEach(startTriggersTest);
-  afterEach(endTriggersTest);
+  afterEach(() => {
+    vi.useRealTimers();
+    endTriggersTest();
+  });
 
   it("is the card of the running trigger, with Edit and Pause", async () => {
     drawCards(createServer({ bindings: [PAGERDUTY_TRIGGER] }), {
@@ -252,5 +266,141 @@ describe("the line about a PagerDuty trigger", () => {
 
     await screen.findByRole("button", { name: "Pause" });
     screen.getByText(NARROWER_WORDS);
+  });
+
+  /** The trigger as the bot's `call` set it, and that call's line. */
+  function setBy(call: string, urgency: "high" | "low") {
+    return {
+      trigger: {
+        ...NARROWER,
+        originRef: call,
+        triggers: [
+          { kind: "incident.triggered", parameters: { urgencies: [urgency] } },
+        ],
+      },
+      line: { ...PAGERDUTY, line: `Set by ${call}`, originRef: call },
+    };
+  }
+  const ONE = setBy("call-1", "low");
+  const TWO = setBy("call-2", "high");
+  const THREE = setBy("call-3", "low");
+
+  /** What each card says, with its buttons. */
+  function cards(): (string | null)[] {
+    return screen
+      .getAllByText(/^(All services|Set by|Edit$|Pause$)/)
+      .map((part) => part.textContent);
+  }
+  const running = (urgency: string) => [
+    `All services · Incident triggered · ${urgency} urgency`,
+    "Edit",
+    "Pause",
+  ];
+
+  it("moves the buttons to the newest card each time the bot changes its trigger", async () => {
+    const server = createServer({ bindings: [ONE.trigger] });
+    const drawNext = drawCards(server, { one: ONE.line });
+    await waitFor(() => expect(cards()).toEqual(running("Low")));
+
+    server.state.bindings = [TWO.trigger];
+    drawNext({ one: ONE.line, two: TWO.line });
+    await waitFor(() =>
+      expect(cards()).toEqual(["Set by call-1", ...running("High")]),
+    );
+
+    server.state.bindings = [THREE.trigger];
+    drawNext({ one: ONE.line, two: TWO.line, three: THREE.line });
+    await waitFor(() =>
+      expect(cards()).toEqual([
+        "Set by call-1",
+        "Set by call-2",
+        ...running("Low"),
+      ]),
+    );
+    expect(only(server, "bindings.list")).toHaveLength(3);
+  });
+
+  it("reads the list once for two changes that are drawn together", async () => {
+    const server = createServer({ bindings: [ONE.trigger] });
+    const drawNext = drawCards(server, { one: ONE.line });
+    await waitFor(() => expect(cards()).toEqual(running("Low")));
+
+    server.state.bindings = [THREE.trigger];
+    drawNext({ one: ONE.line, two: TWO.line, three: THREE.line });
+
+    await waitFor(() =>
+      expect(cards()).toEqual([
+        "Set by call-1",
+        "Set by call-2",
+        ...running("Low"),
+      ]),
+    );
+    expect(only(server, "bindings.list")).toHaveLength(2);
+  });
+
+  it("reads it again for a change made while it was being read", async () => {
+    const server = createServer({ bindings: [ONE.trigger] });
+    const drawNext = drawCards(server, { one: ONE.line });
+    await waitFor(() => expect(cards()).toEqual(running("Low")));
+
+    const answer = Promise.withResolvers<void>();
+    server.state.bindings = [TWO.trigger];
+    server.state.listAnswerHold = answer.promise;
+    drawNext({ one: ONE.line, two: TWO.line });
+    await waitFor(() => expect(only(server, "bindings.list")).toHaveLength(2));
+    server.state.bindings = [THREE.trigger];
+    server.state.listAnswerHold = null;
+    drawNext({ one: ONE.line, two: TWO.line, three: THREE.line });
+    answer.resolve();
+
+    await waitFor(() =>
+      expect(cards()).toEqual([
+        "Set by call-1",
+        "Set by call-2",
+        ...running("Low"),
+      ]),
+    );
+    expect(only(server, "bindings.list")).toHaveLength(3);
+  });
+
+  /** Runs until every read, and what its answer sets going, is over. */
+  const settled = () => act(() => vi.advanceTimersByTimeAsync(100));
+
+  it("reads it once for a trigger that is gone, however often its line is drawn", async () => {
+    vi.useFakeTimers();
+    const server = createServer({ bindings: [ONE.trigger] });
+    const drawNext = drawCards(server, { one: ONE.line });
+    await settled();
+    expect(cards()).toEqual(running("Low"));
+
+    server.state.bindings = [];
+    drawNext({ two: TWO.line });
+    await settled();
+    expect(only(server, "bindings.list")).toHaveLength(2);
+
+    // As when the chat is scrolled away from it and back.
+    drawNext({});
+    drawNext({ two: TWO.line });
+    await settled();
+    expect(only(server, "bindings.list")).toHaveLength(2);
+    expect(cards()).toEqual(["Set by call-2"]);
+  });
+
+  it("doesn't read it over and over while that fails", async () => {
+    vi.useFakeTimers();
+    const server = createServer({ bindings: [ONE.trigger] });
+    const drawNext = drawCards(server, { one: ONE.line });
+    await settled();
+    expect(cards()).toEqual(running("Low"));
+
+    const answer = Promise.withResolvers<void>();
+    server.state.listAnswerHold = answer.promise;
+    server.state.bindingsFailure = { kind: "not_found" };
+    drawNext({ one: ONE.line, two: TWO.line });
+    await settled();
+    answer.resolve();
+    await settled();
+    expect(only(server, "bindings.list")).toHaveLength(2);
+    expect(cards()).toEqual([...running("Low"), "Set by call-2"]);
   });
 });

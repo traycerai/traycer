@@ -1,10 +1,11 @@
-import { use, type ReactNode } from "react";
+import { use, useState, type ReactNode } from "react";
 import type { ConnectorProviderId } from "@traycer/protocol/environment/connector-bindings";
 import { connectorProviderLabel } from "@traycer/protocol/environment/connector-provider-labels";
 import { openBotTriggers } from "@/components/task-bots/bot-settings-dialog-store";
 import { FailedLine } from "@/components/task-bots/bot-triggers/read-lines";
 import { Button } from "@/components/ui/button";
 import {
+  useBindingsReadFor,
   useBotConnectorBindings,
   type BotBindingsList,
 } from "@/hooks/bot-triggers/use-bot-connector-bindings";
@@ -92,11 +93,18 @@ interface SessionProps extends WatchProps {
 }
 
 function ListedTrigger(props: SessionProps): ReactNode {
-  const { data } = useBotConnectorBindings(props.session.bot);
-  const binding = triggerOf(
-    data?.bindings.find(({ id }) => id === props.bindingId),
-    props,
-  );
+  const { bot } = props.session;
+  const list = useBotConnectorBindings(bot);
+  const listed = list.data?.bindings.find(({ id }) => id === props.bindingId);
+  const binding = triggerOf(listed, props);
+  // Also while the card has it from a read of its own: the list still gives an
+  // older card the trigger that this one took the place of.
+  const inList = listed !== undefined && binding === listed;
+  // One the list had and lacks now was replaced or removed since.
+  const [known, setKnown] = useState(false);
+  if (inList && !known) setKnown(true);
+  const missing = list.data !== undefined && !inList && !known;
+  useBindingsReadFor(bot, list, missing ? (props.originRef ?? null) : null);
   return binding === null ? (
     <GoneTrigger {...props} />
   ) : (
