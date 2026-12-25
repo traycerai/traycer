@@ -1346,9 +1346,9 @@ class ChatFindAdapterImpl implements ChatFindAdapter {
     if (this.awaitingIndex(search)) return "searching";
     const answer = this.indexAnswer;
     if (answer.kind !== "ready" || this.unreadHits() > 0) return "partial";
+    if (answer.loadingMore) return "searching";
     // Over an index still arriving, a hit can be in a row not named yet.
-    if (answer.loadingMore || !this.placement.complete) return "searching";
-    return answer.more ? "partial" : "ready";
+    return answer.more || !this.placement.complete ? "partial" : "ready";
   }
 
   /** Whether the host has yet to answer `search`: asked, or about to be. */

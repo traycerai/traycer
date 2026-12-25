@@ -2307,14 +2307,13 @@ describe("chat find over a windowed transcript: older rows from the index", () =
     });
     await settle();
     // No KNOWN slice of T is unhydrated, so the hit places `loaded` - and
-    // part:0 is simply not named yet.
+    // part:0 is simply not named yet. The index can stop arriving, so the bar
+    // does not wait for it.
     expect(adapter.getSnapshot()).toMatchObject({
-      status: "searching",
+      status: "partial",
       total: 0,
+      coverageMessage: "2 older messages are not loaded.",
     });
-    expect(adapter.getSnapshot().coverageMessage ?? "").not.toContain(
-      "may match",
-    );
 
     // The skeleton completes from ordinal 0 in the SAME epoch, naming part:0
     // as an unhydrated slice of the held turn.
