@@ -41,7 +41,11 @@ import {
   useConnectorsPageStore,
 } from "@/stores/settings/connectors-page-store";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
-import { ConnectorBotList, ConnectorBotsButton } from "../connector-bots";
+import {
+  AddToFirstBotButton,
+  ConnectorBotList,
+  ConnectorBotsButton,
+} from "../connector-bots";
 import {
   connectorBots,
   listedBots,
@@ -230,8 +234,13 @@ function Row(props: RowProps): ReactNode {
     <section aria-label={catalogueId}>
       <ConnectorBotsButton
         usedBy={props.usedBy}
-        catalogueId={catalogueId}
-        canEdit={canEdit}
+        whenNone={
+          <AddToFirstBotButton
+            usedBy={props.usedBy}
+            catalogueId={catalogueId}
+            canEdit={canEdit}
+          />
+        }
         expanded={open}
         onToggle={() => setOpen(!open)}
       />
@@ -1048,7 +1057,7 @@ describe("adding a connector no bot uses to one", () => {
 
   it.each([
     { who: "a viewer", catalogueId: "sentry", canEdit: false },
-    { who: "Slack", catalogueId: "slack", canEdit: true },
+    { who: "Discord", catalogueId: "discord", canEdit: true },
   ])("offers nothing to $who", async ({ catalogueId, canEdit }) => {
     await draw(
       NO_READS,

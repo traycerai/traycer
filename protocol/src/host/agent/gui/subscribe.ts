@@ -10561,7 +10561,7 @@ const openChatSubscribeWindowedServerFrameSchemaV170 = lazySchema(() =>
   ]),
 );
 
-/** The open server frame `chat.subscribe@1.71` ships: 1.70's frames, whose tool calls carry a post, a quiet line and the message they answer. */
+/** The open server frame `chat.subscribe@1.71` ships: 1.70's frames, whose tool calls carry a post, a quiet line and the message they answer, or a webhook card. */
 const openChatSubscribeWindowedServerFrameSchemaV171 = lazySchema(() =>
   z.discriminatedUnion("kind", [
     ...composeOpenChatWindowedServerFrameSchema({
@@ -11477,11 +11477,13 @@ export const chatSubscribeV170 = defineStreamRpcContract({
  * 1.71: conversations outside Traycer in a bot's own chat. A tool call carries
  * the post it made (`connectorPost`), its quiet line (`connectorLine`) and the
  * message it answers (`answersEvent`), which a text and a question carry too.
+ * A tool call the host writes may also be the card of a webhook (`webhook`).
  * The open request and the client frames are 1.70's.
  *
- * `1.70` and every older line are sent the blocks without the three keys
- * (`CHAT_SUBSCRIBE_OUTSIDE_CONVERSATIONS_MINOR`). What else 1.71 names sits on
- * objects those lines read while dropping the keys they do not know.
+ * `1.70` and every older line are sent the blocks without the three keys, and
+ * no webhook card (`CHAT_SUBSCRIBE_OUTSIDE_CONVERSATIONS_MINOR`). What else
+ * 1.71 names sits on objects those lines read while dropping the keys they do
+ * not know.
  */
 export const chatSubscribeV171 = defineStreamRpcContract({
   method: "chat.subscribe",

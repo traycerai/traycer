@@ -452,7 +452,7 @@ const openContentBlockSchemaPreDeferredTriggerProposal = lazySchema(() =>
     ...openBlockOptionsAfterApprovalPreOutsideConversations,
   ]),
 );
-/** Open blocks `chat.subscribe@1.68` through `@1.70` ship: no post, line or answered message on a tool call. */
+/** Open blocks `chat.subscribe@1.68` through `@1.70` ship: no webhook card, post, line or answered message on a tool call. */
 const openContentBlockSchemaPreOutsideConversations = lazySchema(() =>
   z.discriminatedUnion("type", [
     openTextBlockSchemaPreOutsideConversations,

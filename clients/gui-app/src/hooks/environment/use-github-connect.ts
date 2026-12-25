@@ -6,6 +6,7 @@ import {
 import { EnvironmentCloudError } from "@traycer-clients/shared/environment/environment-cloud";
 import {
   GITHUB_CONNECT_COPY as COPY,
+  githubRequestGoesOn,
   type GithubConnectorAccount,
   type GithubConnectorSummary,
   type GithubConnectTrip,
@@ -45,10 +46,10 @@ import {
 import {
   cancelGithubAccountList,
   connectGithubAccountDirectly,
-  rereadGithub,
   tellGithubConnected,
   type GithubOperationScope,
 } from "./github-account-operations";
+import { rereadBesideGithub, rereadGithub } from "./github-reread";
 import {
   captureConnectorServicesContinuation,
   captureRenderedConnectorServices,
@@ -233,6 +234,30 @@ export function useGithubConnect(
     }
   });
 
+  // An owner ends a request without a press here. The answer that shows it read
+  // only the row.
+  const requests = useRef<{
+    readonly environmentId: string;
+    readonly linkIds: ReadonlySet<string>;
+  } | null>(null);
+  const givenUp = useRef<string | null>(null);
+  useEffect(() => {
+    if (row === undefined || !rendered) return;
+    const { environmentId: place } = rendered;
+    const before = requests.current;
+    const linkIds = new Set(
+      accounts.filter(githubRequestGoesOn).map(({ linkId }) => linkId),
+    );
+    requests.current = { environmentId: place, linkIds };
+    if (
+      before?.environmentId === place &&
+      [...before.linkIds].some(
+        (linkId) => linkId !== givenUp.current && !linkIds.has(linkId),
+      )
+    )
+      rereadBesideGithub(rendered);
+  });
+
   function say(line: string | null): void {
     setNotice({ line, askers: [] });
   }
@@ -409,6 +434,7 @@ export function useGithubConnect(
           read.environmentId,
           account,
         );
+        givenUp.current = account.linkId;
         // The write outlives the view. Only its original sign-in owns the refresh.
         if (!read.cloud.onOriginSignIn()) return;
         await rereadGithub(read, true);

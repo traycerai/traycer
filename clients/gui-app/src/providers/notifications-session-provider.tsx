@@ -79,6 +79,7 @@ import { useAuthService, useHostClient } from "@/lib/host";
 import { useNotificationsServingHostEntry } from "@/hooks/host/use-notifications-serving-host-entry";
 import { useReactiveLocalHostEntry } from "@/hooks/host/use-reactive-local-host-entry";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
+import { rereadEndedGithubRequests } from "@/hooks/environment/github-reread";
 import { useNotificationShow } from "@/hooks/notifications/use-notifications";
 import { useNotificationNotifies } from "@/hooks/notifications/use-notification-notifies";
 import { useNotificationActivationWithNavigate } from "@/hooks/notifications/use-notification-activation";
@@ -1366,6 +1367,7 @@ function NotificationsSessionBody(
             })),
           );
           completeIndicatorsReask.schedule();
+          rereadEndedGithubRequests(queryClient, accountId, arrivals);
           void displayCloudSnapshotArrivals(arrivals, {
             showNotification,
             playChime: playNotificationChime,
@@ -1381,6 +1383,7 @@ function NotificationsSessionBody(
       cloudFeedPeerHostId,
       recordCompletions,
       completeIndicatorsReask,
+      queryClient,
       showNotification,
       notifies,
     ],

@@ -301,6 +301,8 @@ export const connectorMentionsResponseSchema = lazySchema(() =>
     /** The bot was taken off GitHub. Said whether or not an account works:
      * with none working, GitHub has no choice here to say it. */
     removed: z.boolean().optional(),
+    /** False when the asking person's writes are refused. Absent when not. */
+    canEdit: z.boolean().optional(),
     gitlabProjects: z.array(connectorMentionProjectSchema).max(128).optional(),
     chatMentions: z
       .array(chatMentionEntry)

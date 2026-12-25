@@ -26,6 +26,7 @@ import {
   ACME,
   ADDRESS,
   addPress,
+  buttonNamesIn,
   choose,
   descriptor,
   githubServer,
@@ -342,5 +343,86 @@ describe("the press that adds GitHub", () => {
 
     await addPress();
     expect(screen.queryByText("Couldn’t add GitHub")).toBeNull();
+  });
+});
+
+describe("a bot's owner who may not change what it is connected to", () => {
+  it("sees the bot's row on GitHub, and can only copy its address", async () => {
+    world.mount(githubServer([ACME], { canEditMentions: false }), {});
+
+    const row = await rowSaying(ADDRESS);
+
+    await waitFor(() =>
+      expect(buttonNamesIn(row)).toEqual(["More for GitHub"]),
+    );
+    await userEvent.click(within(row).getByRole("button"));
+    const items = screen.getAllByRole("menuitem");
+    expect(items.map(({ textContent }) => textContent)).toEqual([
+      `Copy ${ADDRESS}`,
+      "Remove from GitHub",
+    ]);
+    expect(items.map((item) => item.hasAttribute("data-disabled"))).toEqual([
+      false,
+      true,
+    ]);
+  });
+
+  it("isn't offered a connected GitHub, where adding the bot would be refused", async () => {
+    world.mount(
+      githubServer([ACME], { mentions: OFF, canEditMentions: false }),
+      {},
+    );
+
+    await waitFor(() => expect(world.accountReads()).toBeGreaterThan(0));
+    await screen.findByRole("region");
+    expect(screen.queryByRole("button", { name: "Add to GitHub" })).toBeNull();
+  });
+
+  it("can connect GitHub, which leaves a removed bot off", async () => {
+    world.state.accounts = [];
+    const server = githubServer([], { canEditMentions: false });
+    const user = userEvent.setup();
+    let finished = false;
+    const { wire, runtime } = await world.mountConnect(
+      server,
+      {},
+      {
+        attempt: (call, operation) =>
+          operation === "status" && finished
+            ? wireEnvelope(call, githubConnectedResult(ACME), WIRE_PHASE_ID)
+            : null,
+      },
+    );
+
+    await user.click(await addPress());
+    await waitFor(() => expect(runtime.opened).toHaveLength(1));
+
+    finished = true;
+    world.state.accounts = [ACME];
+    server.state.descriptors = [descriptor([ACME])];
+    server.state.mentions = OFF;
+    returnFromGithub({ wire, runtime });
+
+    await waitFor(() =>
+      expect(screen.queryByText("Waiting for GitHub")).toBeNull(),
+    );
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("button", { name: "Add to GitHub" }),
+      ).toBeNull(),
+    );
+    expect(opsOf(server, "mentions.update")).toEqual([]);
+  });
+
+  it("can still ask who connects GitHub", async () => {
+    world.state.accounts = [];
+    world.state.role = "viewer";
+    world.state.members = [{ name: "Sam Lee", role: "admin" }];
+    const user = userEvent.setup();
+    world.mount(githubServer([], { canEditMentions: false }), {});
+
+    await user.click(await addPress());
+
+    expect(await screen.findByText("Sam Lee can connect GitHub")).toBeTruthy();
   });
 });

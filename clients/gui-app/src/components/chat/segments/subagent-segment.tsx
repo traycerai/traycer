@@ -1285,6 +1285,11 @@ function WorkflowResultTotals(props: {
 function subagentToolLine(
   child: Extract<SubagentChildSegment, { kind: "tool" }>,
 ): SubagentCardLine | null {
+  if (child.webhook !== undefined) {
+    return child.webhook.state === "dismissed"
+      ? null
+      : endTruncated(child.webhook.name);
+  }
   const proposal =
     child.deferredTriggerProposal ??
     child.triggerProposal ??

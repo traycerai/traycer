@@ -29,19 +29,23 @@ interface ConnectorListService {
   readonly category: string | null;
 }
 
+function serviceOnly(id: string): readonly ConnectorListService[] {
+  return CONNECTOR_SERVICE_ONLY_CATALOGUE.filter((entry) => entry.id === id);
+}
+
 /** Every service the list offers, in the order it shows them. */
-export const CONNECTOR_LIST_SERVICES: readonly ConnectorListService[] =
-  CONNECTOR_CATALOGUE.flatMap((entry): readonly ConnectorListService[] =>
+export const CONNECTOR_LIST_SERVICES: readonly ConnectorListService[] = [
+  ...CONNECTOR_CATALOGUE.flatMap((entry): readonly ConnectorListService[] =>
     entry.id === "slack"
       ? [
           entry,
           { id: "teams", name: "Microsoft Teams", category: "Productivity" },
-          ...CONNECTOR_SERVICE_ONLY_CATALOGUE.filter(
-            ({ id }) => id === "discord",
-          ),
+          ...serviceOnly("discord"),
         ]
       : [entry],
-  );
+  ),
+  ...serviceOnly("webhook"),
+];
 
 export const CONNECTOR_LIST_COPY = {
   title: "Connectors",
@@ -54,6 +58,10 @@ export const CONNECTOR_LIST_COPY = {
   noMatches: "No matches",
   addAsCustom: (text: string) => `Add “${text}” as custom`,
   more: (name: string) => `More for ${name}`,
+  bots: (count: number) => (count === 1 ? "1 bot" : `${count} bots`),
+  newBot: "New bot",
+  inTheApp: "In the Traycer app",
+  getTheApp: "Get the app",
   connected: (place: string | null) => withPlace("Connected", place),
   notConnected: "Not connected",
   notLoggedIn: (address: string) => `Not logged in · ${address}`,
@@ -505,6 +513,8 @@ export function connectorFailureLine(
       if (failure.reason === "service_down")
         return failed(`${name} isn't responding`);
       break;
+    case "github_unavailable":
+      return failed(`${name} isn't responding`);
   }
   // A code this build doesn't know is no proof that the service refused.
   return failed("Something went wrong in Traycer");

@@ -1,4 +1,5 @@
 import { commonRecordRegistry } from "@traycer/protocol/common/registry";
+import { webhookRequestDrawingSchema } from "@traycer/protocol/environment/connector-webhooks";
 import { getRecordSchema } from "@traycer/protocol/framework/versioned-record";
 import {
   toolCallFeedbackDraftStampSchema,
@@ -354,7 +355,8 @@ const externalPersonStandingSchema = lazySchema(() =>
  * delivered: `person` names their account in this conversation, `service` is
  * the service's own word on it, `answer` the team's (`at` is `null` for someone
  * who counts as yes without having been asked about), and `approvedOnly` marks
- * a bot that helps only people the team said yes to. Neither name is a proof.
+ * a message to a bot that helps only people the team said yes to; a trigger
+ * never carries the mark. Neither name is a proof.
  * `place` is where they wrote, for a later turn that answers them there.
  */
 const externalWriterSchema = lazySchema(() =>
@@ -428,6 +430,11 @@ export const externalUserMessageSchema = lazySchema(() =>
         standing: externalPersonStandingSchema.optional(),
       })
       .optional(),
+    /**
+     * What a webhook's request is drawn from. The bot reads `content`, never
+     * this. Absent for every other service.
+     */
+    webhook: webhookRequestDrawingSchema.optional(),
     /**
      * Absent: an older server sent none, or no person sent the message. One
      * this build can't read is read as absent, never as a broken message.

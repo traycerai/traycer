@@ -1,5 +1,5 @@
 import type { GithubChoice } from "@/hooks/environment/use-github-connect";
-import type { ReactNode } from "react";
+import { useRef, type ReactNode } from "react";
 import { connectorCatalogueName } from "@traycer/protocol/environment/connector-catalogue";
 import { BotEditorOverlay } from "@/components/task-bots/bot-editor-overlay";
 import { Button } from "@/components/ui/button";
@@ -21,10 +21,21 @@ interface VisitProps {
   ) => void;
 }
 
+/** What the window hands its page, which can come down and back in one visit. */
+interface VisitPageProps extends VisitProps {
+  readonly claimStart: () => boolean;
+}
+
 export default function ConnectorSettingsVisit(props: VisitProps): ReactNode {
   const { intent, onReturn } = props;
   const { returnTo } = intent;
   const name = connectorCatalogueName(intent.catalogueId);
+  const started = useRef(false);
+  const claimStart = () => {
+    if (started.current) return false;
+    started.current = true;
+    return true;
+  };
   return (
     <BotEditorOverlay
       wide
@@ -46,9 +57,17 @@ export default function ConnectorSettingsVisit(props: VisitProps): ReactNode {
       </div>
       <div className="min-h-0 min-w-0 overflow-y-auto">
         {returnTo.kind === "bot" ? (
-          <BotConnectorTarget {...props} hostId={returnTo.hostId} />
+          <BotConnectorTarget
+            {...props}
+            claimStart={claimStart}
+            hostId={returnTo.hostId}
+          />
         ) : (
-          <VisitEnvironment {...props} environmentId={returnTo.environmentId} />
+          <VisitEnvironment
+            {...props}
+            claimStart={claimStart}
+            environmentId={returnTo.environmentId}
+          />
         )}
       </div>
     </BotEditorOverlay>
@@ -56,7 +75,7 @@ export default function ConnectorSettingsVisit(props: VisitProps): ReactNode {
 }
 
 function BotConnectorTarget(
-  props: VisitProps & { readonly hostId: string },
+  props: VisitPageProps & { readonly hostId: string },
 ): ReactNode {
   const client = useHostClientForHostId(props.hostId);
   const placement = useHostOwnEnvironment(client, props.hostId, true);
@@ -82,7 +101,7 @@ function BotConnectorTarget(
 }
 
 function VisitEnvironment(
-  props: VisitProps & { readonly environmentId: string },
+  props: VisitPageProps & { readonly environmentId: string },
 ): ReactNode {
   const list = useEnvironmentListQuery(true);
   const entry = list.data?.environments.find(
@@ -113,6 +132,7 @@ function VisitEnvironment(
           visit={{
             catalogueId: props.intent.catalogueId,
             environmentId: entry.environmentId,
+            claimStart: props.claimStart,
             onReturn: props.onReturn,
             ...(props.onConnected === undefined
               ? {}

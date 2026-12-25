@@ -171,7 +171,12 @@ function AttemptRow(
       }
       button={
         code.view === null ? (
-          <AttemptWaysOn view={view} look="row" onEnterCode={code.open} />
+          <AttemptWaysOn
+            view={view}
+            look="row"
+            onEnterCode={code.open}
+            onCancel={trips.leave}
+          />
         ) : null
       }
     >

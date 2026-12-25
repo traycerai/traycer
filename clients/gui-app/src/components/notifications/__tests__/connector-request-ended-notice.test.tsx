@@ -11,7 +11,6 @@ import { useEffect, useRef, type ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { toast } from "sonner";
 import type { NotificationShowOutcome } from "@traycer-clients/shared/platform/runner-host";
-import type { HostNotificationsCloudFeedRowV116 } from "@traycer/protocol/host/notifications/contracts";
 import { NotificationFocusBridge } from "@/components/layout/bridges/notification-focus-bridge";
 import { NotificationsPopover } from "@/components/notifications/notifications-popover";
 import { Toaster } from "@/components/ui/sonner";
@@ -36,6 +35,10 @@ import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-envi
 import { useSettingsSectionStore } from "@/stores/tabs/settings-section-store";
 import { activationPayloadFromPushData } from "../../../../../mobile/src/push-registration";
 import { publishCloudRows } from "./collaboration-feed-fixture";
+import {
+  connectorRequestEndedRow,
+  ENDED_ENTRY_ID,
+} from "./connector-request-ended-row";
 
 vi.mock("@tanstack/react-router", async (importActual) => ({
   ...(await importActual<typeof import("@tanstack/react-router")>()),
@@ -63,8 +66,7 @@ vi.mock("@/lib/notifications/notification-feed-mode", async (importActual) => ({
   useNotificationFeedModeSettling: () => false,
 }));
 
-const ENTRY_ID = "request-ended-1";
-const NOTICE_ID = `cloud:${ENTRY_ID}`;
+const NOTICE_ID = `cloud:${ENDED_ENTRY_ID}`;
 const TITLE = "globex is connected";
 
 interface Configuration {
@@ -90,34 +92,6 @@ const CONFIGURATIONS: readonly Configuration[] = [
     pick: { kind: "team", environmentId: "env-1" },
   },
 ];
-
-function endedRow(teamName: string | null): HostNotificationsCloudFeedRowV116 {
-  return {
-    entryId: ENTRY_ID,
-    originHostId: "00000000-0000-0000-0000-000000000000",
-    coalesceKey: `environment:${ENTRY_ID}`,
-    entry: {
-      id: ENTRY_ID,
-      updatedAt: 1,
-      readAt: null,
-      kind: "connector.request.ended",
-      sourceRef: null,
-      severity: "done",
-      outcome: "completed",
-      epicId: null,
-      chatId: null,
-      payload: {
-        kind: "connector_request_ended",
-        environmentId: "env-1",
-        teamName,
-        service: "github",
-        accountName: "globex",
-        outcome: "connected",
-      },
-    },
-    presentation: { epicTitle: null, chatTitle: null },
-  };
-}
 
 function List(): ReactNode {
   const headingRef = useRef<HTMLHeadingElement>(null);
@@ -164,13 +138,16 @@ function listRow(): HTMLElement {
 
 async function showToast(teamName: string | null): Promise<Element> {
   await act(() =>
-    displayCloudSnapshotArrivals([endedRow(teamName)], {
-      showNotification: () =>
-        Promise.resolve<NotificationShowOutcome>("presented"),
-      playChime: () => undefined,
-      onToastClick: (row) => pressToast(row),
-      notifies: () => true,
-    }),
+    displayCloudSnapshotArrivals(
+      [connectorRequestEndedRow("env-1", teamName)],
+      {
+        showNotification: () =>
+          Promise.resolve<NotificationShowOutcome>("presented"),
+        playChime: () => undefined,
+        onToastClick: (row) => pressToast(row),
+        notifies: () => true,
+      },
+    ),
   );
   await act(() => vi.advanceTimersByTimeAsync(0));
   const surface = document.querySelector("[data-sonner-toast]");
@@ -202,11 +179,13 @@ const PRESSES: ReadonlyArray<
   [
     "a desktop system alert",
     ({ teamName }) => {
-      const route = rowFromCloudFeedRow(endedRow(teamName)).payload;
+      const route = rowFromCloudFeedRow(
+        connectorRequestEndedRow("env-1", teamName),
+      ).payload;
       if (route === null) throw new Error("expected a routable payload");
       const envelope = buildNotificationActivationEnvelope({
         route,
-        feed: { source: "cloud", id: ENTRY_ID },
+        feed: { source: "cloud", id: ENDED_ENTRY_ID },
         chimeEventType: "done",
         originHostId: null,
         sender: null,
@@ -224,7 +203,7 @@ const PRESSES: ReadonlyArray<
       act(() => {
         useNotificationEventsStore.getState().recordClick(
           activationPayloadFromPushData({
-            entryId: ENTRY_ID,
+            entryId: ENDED_ENTRY_ID,
             connectorsConfigurationId: configurationId,
             connectorService: "github",
           }),
@@ -275,7 +254,9 @@ describe("the notice that a connector request ended", () => {
   it.each(CONFIGURATIONS)(
     "shows GitHub's mark and both lines for $place, in the list and as a toast",
     async ({ teamName, place }) => {
-      act(() => publishCloudRows([endedRow(teamName)]));
+      act(() =>
+        publishCloudRows([connectorRequestEndedRow("env-1", teamName)]),
+      );
       const row = listRow();
       expect(within(row).getByText(TITLE)).toBeDefined();
       expect(within(row).getByText(place)).toBeDefined();
@@ -293,7 +274,11 @@ describe("the notice that a connector request ended", () => {
     it.each(CONFIGURATIONS)(
       "opens Connectors in the configuration of $place",
       async (configuration) => {
-        act(() => publishCloudRows([endedRow(configuration.teamName)]));
+        act(() =>
+          publishCloudRows([
+            connectorRequestEndedRow("env-1", configuration.teamName),
+          ]),
+        );
 
         await press(configuration);
         await act(() => vi.advanceTimersByTimeAsync(0));

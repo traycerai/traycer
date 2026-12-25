@@ -141,14 +141,16 @@ export function AttemptActions(props: AttemptActionsProps): ReactNode {
   }
   return (
     <>
-      <AttemptWaysOn {...props} />
+      <AttemptWaysOn {...props} onCancel={returnActions(props.view).cancel} />
       <CancelAttempt view={props.view} look={props.look} />
     </>
   );
 }
 
 /** The same without Cancel, for a row that has its own. */
-export function AttemptWaysOn(props: AttemptActionsProps): ReactNode {
+export function AttemptWaysOn(
+  props: AttemptActionsProps & { readonly onCancel: () => void },
+): ReactNode {
   const { view, look } = props;
   const controls = ATTEMPT_LOOKS[look];
   const actions = returnActions(view);
@@ -178,7 +180,7 @@ export function AttemptWaysOn(props: AttemptActionsProps): ReactNode {
           type="button"
           variant="outline"
           {...controls}
-          onClick={actions.cancel}
+          onClick={props.onCancel}
         >
           {COPY.cancelAgain}
         </Button>
@@ -401,8 +403,7 @@ function useAttemptBots({ bots, catalogueId }: AttemptProps): {
     button: (
       <ConnectorBotsButton
         usedBy={bots}
-        catalogueId={catalogueId}
-        canEdit={false}
+        whenNone={null}
         expanded={open === "bots"}
         onToggle={() => setOpen(open === "bots" ? null : "bots")}
       />

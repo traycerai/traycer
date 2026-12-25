@@ -10,7 +10,13 @@ import {
   useSyncExternalStore,
   type ReactNode,
 } from "react";
-import { act, cleanup, render, waitFor } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  render,
+  renderHook,
+  waitFor,
+} from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { toast } from "sonner";
 import {
@@ -50,6 +56,7 @@ import {
   installChatOpenExpectation,
   type ChatOpenExpectationEntry,
 } from "@/lib/chats/chat-open-expectations";
+import { useAgentChipIdentityMismatch } from "@/components/chat/focus-loading-agent-tile";
 import { AGENT_NOT_IDENTIFIED_NOTICE } from "@/components/chat/located-agent-open";
 import {
   EpicSessionContext,
@@ -1080,6 +1087,200 @@ describe("a route that names an agent by its public id", () => {
         expected: { ownerUserId: OWNER_KEY, publicId: PUBLIC_ID },
       });
       expect(toastError).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("with the agent's tile open in the route's tab but not shown since the app started", () => {
+    const UNSHOWN = "inst-not-shown";
+
+    /** The tab holds the chat's tile, with no body mounted for it, and another tile; `active` is in front. */
+    function seedUnshownTile(
+      active: "the agent's" | "another",
+      ownerTag: string | undefined,
+    ): void {
+      const bystander = makeOpenableNodeRef({
+        id: BYSTANDER_ID,
+        instanceId: "inst-bystander",
+        type: "spec",
+        name: "Bystander",
+        hostId: HOST_ID,
+      });
+      recordsStore.set([
+        {
+          id: CHAT_ID,
+          parentId: null,
+          name: "Fix the build",
+          type: "chat",
+          hostId: HOST_ID,
+        },
+        {
+          id: BYSTANDER_ID,
+          parentId: null,
+          name: "Bystander",
+          type: "spec",
+          hostId: HOST_ID,
+        },
+      ]);
+      const chat =
+        ownerTag === undefined
+          ? chatTile(UNSHOWN)
+          : { ...chatTile(UNSHOWN), ownerUserId: ownerTag };
+      const store = useEpicCanvasStore.getState();
+      for (const tile of active === "another"
+        ? [chat, bystander]
+        : [bystander, chat])
+        store.openTileInTab(TAB_ID, tile);
+    }
+
+    /** The task the route is in, served by this window, listing the chat. */
+    function serveListingTheChat(handle: OpenEpicStoreHandle): void {
+      listTheChat(handle);
+      getOpenEpicRegistry().acquire(EPIC_ID, () => handle);
+      onTestFinished(() => {
+        getOpenEpicRegistry().release(EPIC_ID, "discard", null);
+      });
+    }
+
+    function expectNothingOpenedOrFiled(): void {
+      expect(instancesIn(TAB_ID).sort()).toEqual(["inst-bystander", UNSHOWN]);
+      expect(expectationOfTheChat()).toBeNull();
+      expect(installChatOpenExpectation).not.toHaveBeenCalled();
+    }
+
+    it("selects that tile from behind another: it opens no other, files nothing and says nothing", async () => {
+      seedUnshownTile("another", undefined);
+      answerNow(agentAnswer(EPIC_ID));
+
+      mountWith(INTENT, serveListingTheChat);
+
+      await waitFor(() => expect(activeArtifactId()).toBe(CHAT_ID));
+      await answerHandled();
+      expectNothingOpenedOrFiled();
+      expect(toastError).not.toHaveBeenCalled();
+    });
+
+    it("leaves that tile in front where it already is: it opens and files nothing and says nothing", async () => {
+      seedUnshownTile("the agent's", undefined);
+      answerNow(agentAnswer(EPIC_ID));
+
+      mountWith(INTENT, serveListingTheChat);
+
+      await answerHandled();
+      expect(activeArtifactId()).toBe(CHAT_ID);
+      expectNothingOpenedOrFiled();
+      expect(hostMocks.navigate).not.toHaveBeenCalled();
+      expect(toastError).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ["another", "the agent", OWNER_KEY, false],
+      ["another", "another agent", "owner-key-other", true],
+      ["the agent's", "the agent", OWNER_KEY, false],
+      ["the agent's", "another agent", "owner-key-other", true],
+    ] as const)(
+      "with %s tile in front, judges it once it shows %s",
+      async (active, _shows, shown, mismatch) => {
+        seedUnshownTile(active, undefined);
+        answerNow(agentAnswer(EPIC_ID));
+        mountWith(INTENT, serveListingTheChat);
+        await answerHandled();
+        await waitFor(() => expect(activeArtifactId()).toBe(CHAT_ID));
+        // What the tile reads to draw its own notice.
+        const notice = renderHook(() => useAgentChipIdentityMismatch(UNSHOWN));
+        expect(notice.result.current).toBe(false);
+
+        mountTileSurface(UNSHOWN, shown);
+
+        expect(notice.result.current).toBe(mismatch);
+        expectNothingOpenedOrFiled();
+        expect(toastError).not.toHaveBeenCalled();
+      },
+    );
+
+    it.each([
+      ["the agent", OWNER_KEY, false],
+      ["another agent", "owner-key-other", true],
+    ] as const)(
+      "says nothing for that tile in front while its body loads, and judges it once it shows %s",
+      async (_shows, shown, mismatch) => {
+        seedUnshownTile("the agent's", undefined);
+        mountTileSurface(UNSHOWN, shown);
+        const session = __getChatSessionRegistryForTests().peek(
+          EPIC_ID,
+          { chatId: CHAT_ID, tileInstanceId: UNSHOWN },
+          HOST_ID,
+        );
+        if (session === null) throw new Error("the body has no session");
+        session.store.setState({
+          connectionStatus: "connecting",
+          snapshotLoaded: false,
+        });
+        answerNow(agentAnswer(EPIC_ID));
+
+        mountWith(INTENT, serveListingTheChat);
+
+        await answerHandled();
+        const notice = renderHook(() => useAgentChipIdentityMismatch(UNSHOWN));
+        expect(toastError).not.toHaveBeenCalled();
+        expect(notice.result.current).toBe(false);
+
+        act(() => {
+          session.store.setState({
+            connectionStatus: "open",
+            snapshotLoaded: true,
+          });
+        });
+
+        expect(notice.result.current).toBe(mismatch);
+        expect(activeArtifactId()).toBe(CHAT_ID);
+        expectNothingOpenedOrFiled();
+        expect(toastError).not.toHaveBeenCalled();
+      },
+    );
+
+    it("still refuses a tile tagged with another owner", async () => {
+      seedUnshownTile("another", "owner-key-other");
+      answerNow(agentAnswer(EPIC_ID));
+
+      mountWith(INTENT, serveListingTheChat);
+
+      await waitFor(() => expect(distinctNotices()).toHaveLength(1));
+      await answerHandled();
+      expect(activeArtifactId()).toBe(BYSTANDER_ID);
+      expectNothingOpenedOrFiled();
+    });
+
+    it("still refuses while an expectation of another agent is held at the address, and leaves it", async () => {
+      seedUnshownTile("another", undefined);
+      // Only a tile that shows its owner takes an expectation: its body files
+      // this one, then goes.
+      mountTileSurface(UNSHOWN, OWNER_KEY);
+      const held = holdCheckedExpectation(
+        { ownerUserId: OWNER_KEY, publicId: "agt-public-other" },
+        "agt-public-other",
+      );
+      mountedBodies.get(UNSHOWN)?.unmount();
+      answerNow(agentAnswer(EPIC_ID));
+
+      mountWith(INTENT, serveListingTheChat);
+
+      await waitFor(() => expect(distinctNotices()).toHaveLength(1));
+      await answerHandled();
+      expect(activeArtifactId()).toBe(BYSTANDER_ID);
+      expect(instancesIn(TAB_ID).sort()).toEqual(["inst-bystander", UNSHOWN]);
+      expect(expectationOfTheChat()).toEqual(held);
+    });
+
+    it("still refuses a chat the task does not list", async () => {
+      seedUnshownTile("another", undefined);
+      answerNow(agentAnswer(EPIC_ID));
+
+      mount(INTENT);
+
+      await waitFor(() => expect(distinctNotices()).toHaveLength(1));
+      await answerHandled();
+      expect(activeArtifactId()).toBe(BYSTANDER_ID);
+      expectNothingOpenedOrFiled();
     });
   });
 

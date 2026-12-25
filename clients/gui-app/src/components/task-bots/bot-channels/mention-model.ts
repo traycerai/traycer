@@ -37,6 +37,8 @@ export interface MentionListing {
   readonly gitlabConnected: readonly ConnectorGitlabConnected[] | null;
   /** The bot was taken off GitHub, also where no account lists its choice. */
   readonly githubRemoved: boolean;
+  /** False for a bot's owner who may not change what it is connected to. */
+  readonly canEdit: boolean;
 }
 type Install = Pick<
   ConnectorTriggerDescriptors["providers"][number]["installs"][number],

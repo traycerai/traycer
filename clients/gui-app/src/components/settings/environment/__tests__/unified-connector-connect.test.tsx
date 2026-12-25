@@ -28,8 +28,6 @@ import {
   GITHUB_CAPABILITY_HEADER,
   GITHUB_LINKED_RESULT,
   githubAccount,
-  githubCandidate,
-  githubChooseResult,
   githubConnectedResult,
   githubRow,
   githubSelection,
@@ -3625,21 +3623,6 @@ describe("GitHub through the unified return broker", () => {
     expect(posts(test, "/start")).toEqual([]);
   });
 
-  it("fails an older server's choose-github answer and leaves nothing waiting", async () => {
-    const test = githubHarness({
-      redeemResult: githubChooseResult([githubCandidate(1)], true),
-    });
-    await beginConnector(githubPress(test, vi.fn()), test.runtime);
-
-    await hasRedeemed(test);
-
-    await vi.waitFor(() =>
-      expect(returnView(INSTALL_KEY)?.state.kind).toBe("failed"),
-    );
-    expect(test.store.records.size).toBe(0);
-    expect(posts(test, "/choose")).toEqual([]);
-  });
-
   it("says a wrong return code in GitHub's words", async () => {
     const test = githubHarness({
       previewError: {
@@ -4447,27 +4430,6 @@ async function startedSlack(options: Partial<HarnessOptions>) {
   };
   return { test, wire, attemptId, view, startedOnce };
 }
-
-describe("a trip that a waiting bot started", () => {
-  it("names the bot to the server and leaves it out of the saved attempt", async () => {
-    const test = harness({});
-    await beginConnector(
-      {
-        ...test.press,
-        target: { kind: "service", row, waitingBot: "bot-chat" },
-      },
-      test.runtime,
-    );
-
-    expect(sentTo(test, "/prepare")[0].body).toHaveProperty(
-      "selection.botChatId",
-      "bot-chat",
-    );
-    // An older app must still read its saved list after a rollback.
-    const [saved] = test.store.records.values();
-    expect(saved.selection).not.toHaveProperty("botChatId");
-  });
-});
 
 describe("Not an admin? and Start again", () => {
   it("cancels this attempt and starts exactly one new one", async () => {

@@ -1,5 +1,7 @@
 import {
+  Fragment,
   useEffect,
+  useEffectEvent,
   useState,
   useSyncExternalStore,
   type ReactNode,
@@ -16,7 +18,19 @@ import {
   connectorAddress,
   connectorShortName,
 } from "@traycer/protocol/environment/connector-list";
+import {
+  webhookUsageBots,
+  type ConnectorUsageBot,
+} from "@traycer/protocol/environment/connector-usage";
+import { useBotConnectorViewer } from "@/hooks/bot-connectors/bot-connector-settings-read";
+import type { ConnectorUsageRead } from "@/hooks/bot-connectors/use-connector-usage-query";
 import type { GithubConnection } from "@/hooks/environment/use-github-connect";
+import {
+  acknowledgeSettingsOpenIntent,
+  useSettingsOpenIntent,
+} from "@/stores/tabs/settings-open-intent-store";
+import { WEBHOOK_SERVICE } from "./bot-service";
+import { BotServiceRow, BotServiceTile } from "./bot-service-entry";
 import {
   connectorApprovalEnded,
   connectorApprovalWait,
@@ -26,6 +40,7 @@ import { ConnectorAttempt, ConnectorAttemptFailed } from "./connector-attempt";
 import {
   connectorConfigured,
   connectorSwitchedOff,
+  githubToolsAlone,
   matchesSearch,
   repairedBots,
   slackStanding,
@@ -89,6 +104,8 @@ interface Entry {
   readonly name: string;
   /** Null where a press on its tile can do nothing. */
   readonly connect: ((opener: HTMLElement) => void) | null;
+  /** A tile of its own. Null for one that a press connects. */
+  readonly tile: ReactNode;
 }
 
 const NEEDS_THE_PERSON = 0;
@@ -118,6 +135,19 @@ export function EnvironmentConnectorList(props: {
     environmentId === null ? NO_RETURNS : environmentReturns(environmentId),
   );
   const searched = search.trim() !== "";
+  const webhook = useWebhookBots(page.usage);
+  /** `asked` while Settings was opened at Webhook and its bots aren't counted. */
+  const [webhookPicker, setWebhookPicker] = useState<
+    "closed" | "asked" | "open"
+  >("closed");
+  useWebhookAsked(() => {
+    props.onSearch(WEBHOOK_SERVICE.id);
+    setWebhookPicker("asked");
+  });
+  if (webhookPicker === "asked") {
+    if (search !== WEBHOOK_SERVICE.id) setWebhookPicker("closed");
+    else if (webhook.settled) setWebhookPicker("open");
+  }
   const entries = [
     githubEntry(props.github, page),
     ...props.listings.map((listing) =>
@@ -128,6 +158,10 @@ export function EnvironmentConnectorList(props: {
         adding: props.addingKey === listing.key,
       }),
     ),
+    webhookEntry(webhook.bots, page, {
+      picking: webhookPicker === "open",
+      onPicking: (picking) => setWebhookPicker(picking ? "open" : "closed"),
+    }),
   ].filter((entry) => entry !== null);
   const touchedSet = new Set(touched);
   const fresh = entries.flatMap(({ key, row }) =>
@@ -178,23 +212,27 @@ export function EnvironmentConnectorList(props: {
               (first, second) =>
                 serviceIndex(first.key) - serviceIndex(second.key),
             )
-            .map(({ key, name, connect }) => (
-              <ConnectorTile
-                key={key}
-                connector={key}
-                name={name}
-                held={page.held}
-                onPress={
-                  connect === null
-                    ? null
-                    : (tile) => {
-                        // Its row must be in sight, whatever was searched for.
-                        props.onSearch("");
-                        connect(tile);
-                      }
-                }
-              />
-            ))}
+            .map(({ key, name, connect, tile }) =>
+              tile === null ? (
+                <ConnectorTile
+                  key={key}
+                  connector={key}
+                  name={name}
+                  held={page.held}
+                  onPress={
+                    connect === null
+                      ? null
+                      : (pressed) => {
+                          // Its row must be in sight, whatever was searched for.
+                          props.onSearch("");
+                          connect(pressed);
+                        }
+                  }
+                />
+              ) : (
+                <Fragment key={key}>{tile}</Fragment>
+              ),
+            )}
         </ConnectorsToAdd>
       ) : null}
       {searched && rows.length === 0 && tiles.length === 0 ? (
@@ -248,6 +286,83 @@ function EntryRow(props: {
   );
 }
 
+/**
+ * The bots that have a webhook, as last read, so a reread moves nothing.
+ * `settled` once the first read has answered or failed: until then a bot that
+ * has one may still turn its tile into a row.
+ */
+function useWebhookBots(usage: ConnectorUsageRead): {
+  readonly bots: readonly ConnectorUsageBot[];
+  readonly settled: boolean;
+} {
+  const [known, setKnown] = useState<readonly ConnectorUsageBot[]>([]);
+  const [settled, setSettled] = useState(false);
+  // Nothing is asked before the person's sign-in is ready.
+  const { ready } = useBotConnectorViewer();
+  const read = usage === "loading" ? null : webhookUsageBots(usage);
+  if (read !== null && read !== known) setKnown(read);
+  if (ready && usage !== "loading" && !settled) setSettled(true);
+  return { bots: read ?? known, settled };
+}
+
+/** Runs `show` once for each time Settings is opened at Webhook. */
+function useWebhookAsked(show: () => void): void {
+  const intent = useSettingsOpenIntent("mcp-servers");
+  const asked = intent?.tab === WEBHOOK_SERVICE.id ? intent.id : null;
+  const onAsked = useEffectEvent(show);
+  useEffect(() => {
+    if (asked === null) return;
+    onAsked();
+    acknowledgeSettingsOpenIntent(asked);
+  }, [asked]);
+}
+
+function webhookEntry(
+  bots: readonly ConnectorUsageBot[],
+  page: ConnectorListPage,
+  picker: {
+    readonly picking: boolean;
+    readonly onPicking: (picking: boolean) => void;
+  },
+): Entry {
+  const { id, name } = WEBHOOK_SERVICE;
+  const category = serviceCategory(id);
+  const shared = {
+    ...picker,
+    service: WEBHOOK_SERVICE,
+    held: page.held,
+    canEdit: page.canEdit && page.environmentId !== null,
+  };
+  return {
+    key: id,
+    name,
+    category,
+    words: [name, category ?? ""],
+    connect: null,
+    tile: <BotServiceTile {...shared} />,
+    row:
+      bots.length === 0 || page.environmentId === null
+        ? null
+        : {
+            rank: SETTLED,
+            connecting: false,
+            connected: true,
+            attempted: false,
+            content: (
+              <BotServiceRow
+                {...shared}
+                usedBy={{
+                  environmentId: page.environmentId,
+                  installKey: null,
+                  connectedBy: null,
+                  bots,
+                }}
+              />
+            ),
+          },
+  };
+}
+
 function serviceIndex(key: string): number {
   return CONNECTOR_LIST_SERVICES.findIndex(({ id }) => id === key);
 }
@@ -297,6 +412,7 @@ function listingEntry(
       page.canEdit && page.environmentId !== null && !listing.blocked
         ? (opener: HTMLElement) => page.onPress(listing, opener)
         : null,
+    tile: null,
   };
   if (now.adding)
     return {
@@ -426,11 +542,13 @@ function githubConnected(
 
 function githubWords(
   accounts: readonly GithubConnectorAccount[],
-  { managed, legacy }: GithubListing,
+  { connection, managed, legacy }: GithubListing,
 ): readonly string[] {
   return [
     ...accounts.map((account) => account.accountLogin ?? ""),
-    ...managed.map((server) => server.managedGithub?.accountLogin ?? ""),
+    ...githubToolsAlone(connection, managed).map(
+      (server) => server.managedGithub?.accountLogin ?? "",
+    ),
     ...legacy.flatMap((server) => [server.name, connectorAddress(server)]),
   ];
 }
@@ -443,7 +561,8 @@ function githubEntry(
   const { row } = connection;
   const accounts = row?.github.accounts ?? [];
   const attempted = githubAttempted(connection);
-  const holds = accounts.length + managed.length + legacy.length > 0;
+  const alone = githubToolsAlone(connection, managed);
+  const holds = accounts.length + alone.length + legacy.length > 0;
   if (!github.hasService && !holds && !attempted) return null;
   const connected = githubConnected(accounts, github);
   const category = serviceCategory(GITHUB);
@@ -453,6 +572,7 @@ function githubEntry(
     category,
     words: ["GitHub", category ?? "", ...githubWords(accounts, github)],
     connect: page.canEdit ? connection.connect : null,
+    tile: null,
     // Accounts that couldn't be read are a line in the list, not an offer.
     row:
       holds || attempted || row === undefined

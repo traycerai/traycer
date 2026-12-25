@@ -1,6 +1,5 @@
 import {
   GITHUB_ACCOUNT_COPY as COPY,
-  githubAccountActions,
   type GithubConnectorAccount,
   type GithubSignIn,
 } from "./connector-installs";
@@ -232,7 +231,7 @@ function lostSignInAction(
       ? { kind: "sign-in", label: COPY.signIn, linkId: account.linkId }
       : null;
   }
-  return githubAccountActions(account.status, account.statusReason).connect
+  return account.statusReason === "github_reproving"
     ? { kind: "connect", label: COPY.reconnect }
     : null;
 }
@@ -260,6 +259,7 @@ export function githubConnectRefusalView(
         action: { kind: "sign-in", label: COPY.signIn, linkId: null },
       });
     case "broker_unavailable":
+    case "github_unavailable":
       return failed(COPY.noAnswer, {
         action: { kind: "again", label: COPY.tryAgain },
       });

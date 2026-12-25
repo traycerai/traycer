@@ -144,14 +144,17 @@ function keptHostId(draft: ChatDraft): string | null {
     : draft.hostId;
 }
 
+/** `start` is what its box opens with: a paragraph to go on from, or a quote to write under. */
 export function createChatDraft(
   target: DraftTarget,
-  quote: JsonContent | null,
+  start: JsonContent | null,
 ): Promise<ChatDraft> {
-  const empty: JsonContent = { type: "paragraph" };
   return createWrittenChatDraft(target, {
     type: "doc",
-    content: quote === null ? [empty] : [quote, empty],
+    content: [
+      ...(start === null ? [] : [start]),
+      ...(start?.type === "paragraph" ? [] : [{ type: "paragraph" }]),
+    ],
   });
 }
 

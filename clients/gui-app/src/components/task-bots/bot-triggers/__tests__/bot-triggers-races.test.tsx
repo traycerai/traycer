@@ -1,11 +1,10 @@
 /**
  * The Triggers section held across sign-in, disconnect and undo, its scope
- * labels, its page, save and conflict races, and its webhook. Over a fake
+ * labels, its page, and save and conflict races. Over a fake
  * connector client (`bot-triggers-test-support.tsx`).
  */
 import {
   act,
-  cleanup,
   fireEvent,
   render,
   screen,
@@ -23,27 +22,19 @@ import {
   vi,
 } from "vitest";
 import type { ConnectorBindingWrite } from "@traycer/protocol/environment/connector-bot-settings";
-import { botConnectorQueryKeys } from "@/lib/query-keys";
 import {
-  BOT,
   BOT_B,
-  WEBHOOK_INSTALL,
-  WEBHOOK_URL,
-  WEBHOOK_KEY,
   LATER,
   PUSH_DESCRIPTOR,
   LINEAR,
   LINEAR_DISCONNECTED,
-  WEBHOOK,
   GITHUB,
   GITHUB_G2,
   JIRA,
   MAIN_ONLY,
   GITHUB_ROW,
   JIRA_ROW,
-  moveIdentity,
   createServer,
-  readScope,
   bindingsKey,
   cachedTriggers,
   saveGateText,
@@ -161,10 +152,7 @@ describe("Triggers held across sign-in, disconnect, and undo", () => {
     await waitFor(() => {
       expect(saveGateText()).toBe("blocked");
     });
-    rerender({ ...BASE, services: [WEBHOOK] });
-    await waitFor(() => {
-      expect(screen.getByText("Webhook")).toBeTruthy();
-    });
+    rerender({ ...BASE, services: [JIRA] });
     expect(saveGateText()).toBe("blocked");
     rerender(BASE);
     resume();
@@ -185,9 +173,8 @@ describe("Triggers held across sign-in, disconnect, and undo", () => {
     fireEvent.change(branchInput(), { target: { value: "main" } });
     expect(saveButton().disabled).toBe(false);
 
-    rerender({ ...BASE, services: [WEBHOOK] });
+    rerender({ ...BASE, services: [JIRA] });
 
-    await screen.findByText("Webhook");
     await waitFor(() => {
       expect(saveGateText()).toBe("open");
     });
@@ -974,194 +961,5 @@ describe("Triggers page, save, and conflict races", () => {
     ).toBe(false);
     expect(screen.queryByText("Linear access ended")).toBeNull();
     expect(branchInput().disabled).toBe(false);
-  });
-});
-
-describe("Triggers webhook", () => {
-  it.each(["replacement", "removal"] as const)(
-    "keeps Copy Key on first advertisement and retires it on descriptor %s",
-    async (change) => {
-      const server = createServer({});
-      const { rerender } = renderTriggers(server, {
-        ...BASE,
-        services: [WEBHOOK],
-      });
-      await userEvent.click(await screen.findByTestId("bot-webhook-create"));
-      await screen.findByRole("button", { name: "Copy Key" });
-
-      const installed = {
-        ...WEBHOOK,
-        connected: true,
-        installKey: WEBHOOK_INSTALL,
-      };
-      rerender({ ...BASE, services: [installed] });
-      expect(screen.queryByRole("button", { name: "Copy Key" })).not.toBeNull();
-
-      // Descriptors can move before the address read catches up.
-      const next =
-        change === "removal"
-          ? WEBHOOK
-          : { ...installed, installKey: "replacement" };
-      rerender({ ...BASE, services: [next] });
-      expect(screen.queryByRole("button", { name: "Copy Key" })).toBeNull();
-      rerender({ ...BASE, services: [installed] });
-      expect(screen.queryByRole("button", { name: "Copy Key" })).toBeNull();
-    },
-  );
-
-  it.each(["bot", "viewer", "session", "removal"] as const)(
-    "releases Save while waiting for the first advertisement on %s change",
-    async (change) => {
-      const server = createServer({});
-      const options = {
-        ...BASE,
-        services: [{ ...WEBHOOK, connected: true, installKey: "previous" }],
-      };
-      const { queryClient, rerender } = renderTriggers(server, options);
-      await userEvent.click(await screen.findByTestId("bot-webhook-create"));
-      await screen.findByRole("button", { name: "Copy URL" });
-      await waitFor(() => expect(queryClient.isMutating()).toBe(0));
-      expect(saveGateText()).toBe("blocked");
-      expect(screen.queryByRole("button", { name: "Copy Key" })).toBeNull();
-
-      if (change === "bot") rerender({ ...options, bot: BOT_B });
-      if (change === "viewer") signIn("user-2");
-      if (change === "session") {
-        act(() => {
-          moveIdentity(null);
-          moveIdentity("user-1");
-          server.client.notify();
-        });
-      }
-      if (change === "removal") {
-        await userEvent.click(screen.getByTestId("bot-webhook-remove"));
-        await screen.findByTestId("bot-webhook-create");
-      }
-      await waitFor(() => expect(saveGateText()).toBe("open"));
-      expect(screen.queryByRole("button", { name: "Copy Key" })).toBeNull();
-    },
-  );
-
-  it("resets URL copy feedback when the address changes to another install", async () => {
-    const user = userEvent.setup();
-    const server = createServer({
-      webhook: { installKey: WEBHOOK_INSTALL, url: WEBHOOK_URL },
-    });
-    const queryClient = mount(server, { ...BASE, services: [WEBHOOK] });
-    const copy = await screen.findByRole("button", { name: "Copy URL" });
-    await user.click(copy);
-    await waitFor(() => expect(copy.textContent).toBe("Copied"));
-
-    const url = "https://events.example.test/webhooks/replacement";
-    server.state.webhook = { installKey: "replacement", url };
-    await act(async () => {
-      await queryClient.invalidateQueries({
-        queryKey: botConnectorQueryKeys.webhook(readScope(server.client), BOT),
-      });
-    });
-    await screen.findByText(url);
-    const replacement = screen.getByRole("button", { name: "Copy URL" });
-    expect(replacement.textContent).toBe("Copy");
-  });
-
-  it("does not restore the key when a stale address follows a read with no webhook", async () => {
-    const server = createServer({});
-    const queryClient = mount(server, { ...BASE, services: [WEBHOOK] });
-    await userEvent.click(await screen.findByTestId("bot-webhook-create"));
-    await screen.findByRole("button", { name: "Copy Key" });
-    const address = server.state.webhook;
-    const queryKey = botConnectorQueryKeys.webhook(
-      readScope(server.client),
-      BOT,
-    );
-
-    server.state.webhook = null;
-    await act(async () => {
-      await queryClient.invalidateQueries({ queryKey });
-    });
-    await screen.findByTestId("bot-webhook-create");
-    server.state.webhook = address;
-    await act(async () => {
-      await queryClient.invalidateQueries({ queryKey });
-    });
-    await screen.findByRole("button", { name: "Copy URL" });
-    expect(screen.queryByRole("button", { name: "Copy Key" })).toBeNull();
-  });
-
-  it.each(["bot", "viewer", "client", "session"] as const)(
-    "drops the issued view when the %s changes even with cached reads for the same install",
-    async (change) => {
-      const server = createServer({});
-      const options = { ...BASE, services: [WEBHOOK] };
-      const { queryClient, rerender } = renderTriggers(server, options);
-      await userEvent.click(await screen.findByTestId("bot-webhook-create"));
-      await screen.findByRole("button", { name: "Copy Key" });
-
-      // With a warm destination the card never unmounts for a loading screen.
-      const bot = change === "bot" ? BOT_B : BOT;
-      const client =
-        change === "client" ? server.anotherClient() : server.client;
-      act(() => {
-        if (change === "viewer") signIn("user-2");
-        if (change === "session") {
-          moveIdentity(null);
-          moveIdentity("user-1");
-          client.notify();
-        }
-        const scope = readScope(client);
-        queryClient.setQueryData(botConnectorQueryKeys.bindings(scope, bot), {
-          op: "bindings.list",
-          bindings: [],
-          supportsPause: true,
-        });
-        queryClient.setQueryData(
-          botConnectorQueryKeys.webhook(scope, bot),
-          server.state.webhook,
-        );
-        rerender({ ...options, bot, client });
-      });
-      expect(screen.getByRole("button", { name: "Copy URL" })).toBeTruthy();
-      expect(screen.queryByRole("button", { name: "Copy Key" })).toBeNull();
-    },
-  );
-
-  it("creates the bot's webhook, shows its URL and the key only as created, and removes it", async () => {
-    const writeText = vi.fn((_value: string) => Promise.resolve());
-    Object.defineProperty(navigator, "clipboard", {
-      configurable: true,
-      value: { writeText },
-    });
-    onTestFinished(() => {
-      Reflect.deleteProperty(navigator, "clipboard");
-    });
-    const server = createServer({});
-    mount(server, { ...BASE, services: [WEBHOOK] });
-
-    await userEvent.click(await screen.findByTestId("bot-webhook-create"));
-
-    expect(only(server, "webhook.create")).toEqual([
-      { op: "webhook.create", bot: BOT },
-    ]);
-    expect((await screen.findByTestId("bot-webhook-url")).textContent).toBe(
-      WEBHOOK_URL,
-    );
-    expect(screen.getByTestId("bot-webhook-key").textContent).toBe(WEBHOOK_KEY);
-    await userEvent.click(screen.getByRole("button", { name: "Copy Key" }));
-    expect(writeText).toHaveBeenCalledWith(WEBHOOK_KEY);
-
-    cleanup();
-    mount(server, { ...BASE, services: [WEBHOOK] });
-    expect((await screen.findByTestId("bot-webhook-url")).textContent).toBe(
-      WEBHOOK_URL,
-    );
-    expect(screen.queryByTestId("bot-webhook-key")).toBeNull();
-
-    await userEvent.click(screen.getByTestId("bot-webhook-remove"));
-
-    expect(only(server, "webhook.remove")).toEqual([
-      { op: "webhook.remove", bot: BOT },
-    ]);
-    await screen.findByTestId("bot-webhook-create");
-    expect(screen.queryByTestId("bot-webhook-url")).toBeNull();
   });
 });

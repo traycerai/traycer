@@ -143,6 +143,7 @@ import { useCourierChatScope } from "@/components/courier/courier-chat-scope";
 import { CourierMessageDetailsButton } from "@/components/courier/courier-message-details";
 import { setCourierDetailedView } from "@/stores/courier/courier-detailed-view-store";
 import { CourierThreadChip } from "@/components/courier/courier-thread-chips";
+import { useOutsideFoldBox } from "@/components/courier/outside-fold-box";
 import type { ChatMessageForkAction } from "./chat-message";
 import type { InterviewDeliveryRetryAction } from "./segments/interview-delivery-retry-action";
 import { ActivityGroupSegment } from "./segments/activity-group-segment";
@@ -1049,7 +1050,9 @@ function CourierTextBubble({
   const scope = useCourierChatScope();
   const scrollToBlock = useScrollToChatBlock();
   const key = courierSegmentKey(messageId, segment.id);
-  const time = marks?.botBubbleTime.get(key) ?? null;
+  // An open fold's box says one time, the message's own.
+  const boxed = useOutsideFoldBox() !== null;
+  const time = boxed ? null : (marks?.botBubbleTime.get(key) ?? null);
   const quote = courierSegmentQuote(segment);
   const nextSteps = segment.nextSteps ?? [];
   const hasNextSteps = nextSteps.length > 0;
@@ -2327,6 +2330,7 @@ export function AssistantSegment({
             connectorProposal={segment.connectorProposal}
             triggerProposal={segment.triggerProposal}
             deferredTriggerProposal={segment.deferredTriggerProposal}
+            webhook={segment.webhook}
             skillChange={segment.skillChange ?? null}
             personNextSteps={
               segment.nextSteps === undefined ? null : (

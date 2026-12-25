@@ -49,9 +49,9 @@ import {
 import {
   GITHUB_ACCOUNT_STATUS_REASONS,
   connectorInstallStatusSchema,
-  githubAccountActions,
-  githubAccountStart,
+  githubStandsConnected,
 } from "@traycer/protocol/environment/connector-installs";
+import { githubAccountView } from "@traycer/protocol/environment/github-account-view";
 import type { EnvironmentMcpServerDeclaration } from "@traycer/protocol/host/environment/configuration-contracts";
 import { EnvironmentMcpServersPage } from "@/components/settings/environment/environment-mcp-servers";
 import { connectorServicesEnvironmentKey } from "@/hooks/environment/use-connector-services";
@@ -158,22 +158,28 @@ function cellsOf(service: Service, server: ServerState): SummaryVariant[] {
   ];
 }
 
-// The accounts here differ only in status and reason. Of an account the page
-// reads, to decide a line's buttons, whether it is connected, what
-// `githubAccountActions` offers for it and what `githubAccountStart` does. The
-// heading and the top button follow from the same values. So two pairs with the
-// same two kinds of line, in either order, can't differ. Each status with each
-// reason is still drawn alone.
-function lineKind(account: GithubState["accounts"][number]): string {
+// The accounts here differ only in status and reason. A line's look and its
+// buttons come from `githubAccountView`, and GitHub's heading from whether an
+// account is connected or off. So two pairs with the same two kinds of line, in
+// either order, can't differ. Each status with each reason is still drawn alone.
+function lineKind(
+  account: GithubState["accounts"][number],
+  state: GithubState,
+): string {
+  const { tone, action, giveUp } = githubAccountView(account, state, null);
   return JSON.stringify([
-    account.status === "connected",
-    githubAccountActions(account.status, account.statusReason),
-    githubAccountStart(account)?.kind ?? null,
+    tone,
+    action?.kind ?? null,
+    giveUp,
+    githubStandsConnected([account]),
   ]);
 }
 
 function combinationOf(state: GithubState): string {
-  return state.accounts.map(lineKind).sort().join(" + ");
+  return state.accounts
+    .map((account) => lineKind(account, state))
+    .sort()
+    .join(" + ");
 }
 
 /** No account, each account alone, and the first pair of each combination. */

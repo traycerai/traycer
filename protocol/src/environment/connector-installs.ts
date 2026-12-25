@@ -643,7 +643,7 @@ function hasConsistentConnector(connector: {
   );
 }
 
-/** Known to account action menus. Keep the wire open to newer reasons. */
+/** The reasons known here. Keep the wire open to newer ones. */
 export const GITHUB_ACCOUNT_STATUS_REASONS = [
   "github_install_requested",
   "github_install_approved",
@@ -747,22 +747,15 @@ export const GITHUB_ACCOUNT_COPY = {
   add: "Connect another account",
   all: "All repositories",
   count: (n: number) => (n === 1 ? "1 repository" : `${n} repositories`),
-  unknown: null,
   manage: "Manage repositories",
   waiting: "Waiting for GitHub",
   requested: "Waiting for a GitHub owner",
   disconnected: "Not connected",
-  link: "Link my account",
   unavailable: "Couldn't load GitHub accounts. Try again.",
   choose: "Choose a GitHub account",
-  another: "Another account",
-  unlinkTitle: "Unlink GitHub?",
-  unlinkTitleFor: (login: string) => `Unlink @${login}?`,
   confirmUnlink: "Unlink",
   tools: (login: string) => `Tools for ${login}`,
-  toolName: (login: string) => `GitHub · ${login}`,
   reserved: "Connect GitHub in Connectors.",
-  cancelRequest: "Cancel request",
   cancel: (login: string) => `Cancel request for ${login}`,
 
   addAccount: "Add account",
@@ -908,41 +901,13 @@ export const GITHUB_SANDBOX_COPY = {
   none: (account: string) => `${account} · No repositories`,
 } as const;
 
-// Suspended and unavailable links are still removable. Each client also
-// checks edit permission before offering any of these actions.
-export function githubAccountActions(
-  status: GithubConnectorAccount["status"],
-  statusReason: GithubConnectorAccount["statusReason"],
-): { connect: boolean; cancel: boolean; disconnect: boolean } {
-  const none = { connect: false, cancel: false, disconnect: false };
-  if (statusReason === null)
-    return { ...none, disconnect: status === "connected" };
-  const reason: GithubAccountStatusReason | undefined =
-    GITHUB_ACCOUNT_STATUS_REASONS.find((value) => value === statusReason);
-  switch (reason) {
-    case undefined:
-      return none;
-    case "github_install_requested":
-    case "github_install_approved":
-      return status === "awaiting_approval"
-        ? {
-            connect: reason === "github_install_approved",
-            cancel: true,
-            disconnect: false,
-          }
-        : none;
-    case "github_installation_suspended":
-    case "github_unavailable":
-    case "github_reproving":
-      return status === "disconnected"
-        ? {
-            connect: reason === "github_reproving",
-            cancel: false,
-            disconnect: true,
-          }
-        : none;
-  }
-}
+/** Why an account that is connected here can be off for now. */
+const CONNECTED_BUT_OFF: ReadonlySet<string | null> =
+  new Set<GithubAccountStatusReason>([
+    "github_installation_suspended",
+    "github_unavailable",
+    "github_reproving",
+  ]);
 
 /**
  * Whether GitHub stands with the connected services: by an account that is
@@ -952,34 +917,28 @@ export function githubStandsConnected(
   accounts: readonly Pick<GithubConnectorAccount, "status" | "statusReason">[],
 ): boolean {
   return accounts.some(
-    (account) =>
-      account.status === "connected" ||
-      githubAccountActions(account.status, account.statusReason).disconnect,
+    ({ status, statusReason }) =>
+      status === "connected" ||
+      (status === "disconnected" && CONNECTED_BUT_OFF.has(statusReason)),
   );
 }
 
 /**
- * What the button on an account's own line does: start with that account, or
- * open its page on GitHub, where an owner can lift a suspension. Null: no
- * button.
+ * Whether the account's request goes on. Its owner answers on GitHub, so while
+ * one does, the accounts are read again every `GITHUB_REQUEST_REREAD_MS`.
  */
-export function githubAccountStart(
-  account: Pick<
-    GithubConnectorAccount,
-    "linkId" | "status" | "statusReason" | "viewerCanFinish" | "manageUrl"
-  >,
-): { kind: "start"; linkId: string } | { kind: "open"; url: string } | null {
-  const { linkId, status, statusReason, viewerCanFinish, manageUrl } = account;
-  if (
-    status === "disconnected" &&
-    statusReason === "github_installation_suspended"
-  )
-    return manageUrl === null ? null : { kind: "open", url: manageUrl };
-  return githubAccountActions(status, statusReason).connect &&
-    viewerCanFinish !== false
-    ? { kind: "start", linkId }
-    : null;
+export function githubRequestGoesOn({
+  status,
+  reason,
+}: Pick<GithubConnectorAccount, "status" | "reason">): boolean {
+  return (
+    status === "awaiting_approval" &&
+    reason !== "declined" &&
+    reason !== "installed_not_connected"
+  );
 }
+
+export const GITHUB_REQUEST_REREAD_MS = 60_000;
 
 /** Why a press on an account's own line connected nothing. */
 export type GithubAccountRefusalCode =

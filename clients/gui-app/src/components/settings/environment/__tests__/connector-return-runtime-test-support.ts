@@ -411,9 +411,9 @@ export interface ConnectorReturnWire {
   readonly capabilityReads: () => number;
   readonly prepares: () => readonly WireCall[];
   readonly starts: () => readonly WireCall[];
-  /** Answers the status, preview, cancel, redeem and choose of an attempt no prepare made. */
+  /** Answers the status, preview, cancel, redeem, choose and relaunch of an attempt no prepare made. */
   readonly serve: (attemptId: string, provider: string) => void;
-  /** Status reads, previews, cancels, redeems and chooses of an attempt, in order. */
+  /** Status reads, previews, cancels, redeems, chooses and relaunches of an attempt, in order. */
   readonly attemptCalls: () => ReadonlyArray<{
     readonly operation: string;
     readonly body: Record<string, unknown>;
@@ -426,12 +426,13 @@ const ATTEMPT_OPERATIONS = [
   "cancel",
   "redeem",
   "choose",
+  "relaunch",
 ] as const;
 
 /**
  * Serves the authenticated connect-return wire from the harness's cloud: the
  * capability read, a prepare and a start per provider, and each prepared
- * attempt's status, cancel, redeem and choose. No legacy connect route is served.
+ * attempt's status, cancel, redeem, choose and relaunch. No legacy connect route is served.
  */
 export function installConnectorReturnWire(
   cloudResponses: TeamEnvironmentCloudResponses,
@@ -460,6 +461,7 @@ export function installConnectorReturnWire(
   function serveAttempt(attemptId: string, provider: string): void {
     if (known.has(attemptId)) return;
     known.add(attemptId);
+    let phaseId = WIRE_PHASE_ID;
     for (const operation of ATTEMPT_OPERATIONS) {
       cloudResponses.set(
         `POST ${RETURNS_PATH}/${attemptId}/${operation}`,
@@ -468,10 +470,14 @@ export function installConnectorReturnWire(
           attemptCalls.push({ operation, body: call.body });
           const answer = await options.attempt?.(call, operation);
           if (answer !== null && answer !== undefined) return answer;
+          if (operation === "relaunch") {
+            phaseId = crypto.randomUUID();
+            return wireEnvelope(call, wireAuthorize(provider), phaseId);
+          }
           return wireEnvelope(
             call,
             { kind: operation === "cancel" ? "cancelled" : "waiting" },
-            WIRE_PHASE_ID,
+            phaseId,
           );
         },
       );

@@ -6,7 +6,7 @@ import {
   within,
 } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   WIRE_PHASE_ID,
   wireEnvelope,
@@ -327,6 +327,36 @@ describe("connecting in the row", () => {
     );
   });
 
+  it("cancels on the server from Cancel again after a Cancel that failed", async () => {
+    world.state.accounts = [];
+    let fails = true;
+    const server = githubServer([], { githubRemoved: true });
+    const user = userEvent.setup();
+    const { wire } = await world.mountConnect(
+      server,
+      {},
+      {
+        attempt: (_call, operation) =>
+          operation === "cancel" && fails ? wireJson(500, {}) : null,
+      },
+    );
+    const cancels = () =>
+      wire.attemptCalls().filter(({ operation }) => operation === "cancel");
+    await user.click(await addPress());
+    const row = await rowSaying("Waiting for GitHub");
+
+    await user.click(within(row).getByRole("button", { name: "Cancel" }));
+    const again = await within(row).findByRole("button", {
+      name: "Cancel again",
+    });
+    const failed = cancels().length;
+    fails = false;
+    await user.click(again);
+
+    await addPress();
+    expect(cancels()).toHaveLength(failed + 1);
+  });
+
   it.each([
     {
       code: "connector_access_denied",
@@ -588,5 +618,27 @@ describe("connecting in the row", () => {
     within(row).getByRole("button", { name: "Try again" });
     await user.click(within(row).getByRole("button", { name: "Dismiss" }));
     await addPress();
+  });
+});
+
+describe("a row left open while its request waits", () => {
+  it("stands connected, with the bot's name, within a minute of the owner's approval", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      world.state.accounts = [WAITING];
+      const server = githubServer([], {});
+      world.mount(server, {});
+      await rowSaying("Waiting for a GitHub owner");
+
+      world.state.accounts = [ACME];
+      server.state.descriptors = [descriptor([ACME])];
+      server.state.mentions = [onGithub([ACME])];
+      await act(() => vi.advanceTimersByTimeAsync(60_000));
+
+      await rowSaying(ADDRESS);
+      expect(screen.queryByText("Waiting for a GitHub owner")).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

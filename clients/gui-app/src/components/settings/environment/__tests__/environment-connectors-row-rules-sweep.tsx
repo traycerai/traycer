@@ -359,8 +359,10 @@ function buttonsIn(row: Element): Element[] {
 }
 
 /** The action a button names. A switched-off server's "Turn on" carries its name. */
+/** The label without the name it carries, as the rules compare it. */
 function actionOf(label: string): string {
-  return label.startsWith("Turn on ") ? "Turn on" : label;
+  if (label.startsWith("Turn on ")) return "Turn on";
+  return label.startsWith("Disconnect for ") ? "Disconnect" : label;
 }
 
 /**
@@ -471,6 +473,8 @@ export function readRows(stateOf: (service: string) => string): Reading {
   for (const row of items) {
     // An account's line is an item of its row's own list, not a row.
     if (row.parentElement?.closest("li")) continue;
+    // Webhook belongs to a bot: the environment has nothing of it to connect.
+    if (row.dataset.connector === "webhook") continue;
     const service = serviceOf(row);
     services.add(service);
     const standing = standingKind(row);

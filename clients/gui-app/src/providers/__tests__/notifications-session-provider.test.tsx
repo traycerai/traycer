@@ -13,7 +13,13 @@ import {
   waitFor,
 } from "@testing-library/react";
 import { useContext, type ReactNode } from "react";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  QueryClient,
+  QueryClientProvider,
+  QueryObserver,
+} from "@tanstack/react-query";
+import { connectorRequestEndedRow } from "@/components/notifications/__tests__/connector-request-ended-row";
+import { connectorServicesScopeKey } from "@/hooks/environment/use-connector-services";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import { setAppSuspended } from "@/lib/notifications/notification-presence";
@@ -58,6 +64,7 @@ import {
   type HostNotificationEntryV29,
   type HostNotificationsCloudFeedRow,
   type HostNotificationsCloudFeedRowV112,
+  type HostNotificationsCloudFeedRowV116,
   type HostNotificationsCloudFeedRowV17,
   type HostNotificationsIndicatorStateResponse,
   type HostNotificationsMarkReadRequest,
@@ -2664,6 +2671,59 @@ describe("<NotificationsSessionProvider />", () => {
       expect(mockAuth.revalidateCurrentContext).not.toHaveBeenCalled();
     },
   );
+
+  it("reads an environment's connector services again when a new notice says a GitHub request ended", async () => {
+    streamState.cloudFeedSupport = "supported";
+    const { queryClient, streamClient } =
+      await renderHostNotificationsProvider();
+    const read = vi.fn(() => Promise.resolve("services"));
+    const stop = new QueryObserver(queryClient, {
+      queryKey: connectorServicesScopeKey("env-a", "alice@example.com"),
+      queryFn: read,
+      staleTime: Infinity,
+    }).subscribe(() => undefined);
+    await waitFor(() => {
+      expect(streamClient.subscribedMethods).toContain(
+        "host.notifications.cloudFeed.subscribe",
+      );
+    });
+    const session = streamClient.sessionFor(
+      "host.notifications.cloudFeed.subscribe",
+    );
+    const snapshot = (
+      version: number,
+      rows: ReadonlyArray<HostNotificationsCloudFeedRowV116>,
+    ): void => {
+      act(() => {
+        session.emitServerFrame({
+          kind: "snapshot",
+          hasBinaryPayload: false,
+          connectionState: "connected",
+          version,
+          rows,
+          summary: {
+            totalCount: rows.length,
+            unreadCount: rows.length,
+            attentionCount: 0,
+          },
+        });
+      });
+    };
+    const ended = connectorRequestEndedRow("env-a", "Acme");
+    const later = {
+      ...ended,
+      entryId: "request-ended-2",
+      coalesceKey: "environment:request-ended-2",
+      entry: { ...ended.entry, id: "request-ended-2", updatedAt: 2 },
+    };
+
+    // What a session opens with is old news.
+    snapshot(7, [ended]);
+    expect(read).toHaveBeenCalledTimes(1);
+    snapshot(8, [ended, later]);
+    await waitFor(() => expect(read).toHaveBeenCalledTimes(2));
+    stop();
+  });
 
   it("turns only post-baseline cloud snapshot arrivals into notification displays", async () => {
     const queryClient = new QueryClient();

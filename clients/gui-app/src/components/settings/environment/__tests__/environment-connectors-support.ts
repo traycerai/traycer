@@ -163,28 +163,6 @@ export function githubConnectedResult(account: GithubConnectorAccount) {
   } as const;
 }
 
-interface GithubCandidate {
-  readonly installationId: string;
-  readonly accountLogin: string;
-  readonly accountType: string;
-}
-
-/** One approved account the picker offers, derived from `n` (1 to 9). */
-export function githubCandidate(n: number): GithubCandidate {
-  return {
-    installationId: `${n}${n}${n}${n}${n}${n}`,
-    accountLogin: `candidate-${n}`,
-    accountType: "Organization",
-  };
-}
-
-export function githubChooseResult(
-  candidates: readonly GithubCandidate[],
-  allowAnother: boolean,
-) {
-  return { kind: "choose-github", candidates, allowAnother } as const;
-}
-
 /** The v1 result of a person link whose settlement committed. */
 export const GITHUB_LINKED_RESULT = { kind: "linked" } as const;
 /** The v1 result of a recorded request still waiting for GitHub owner approval. */

@@ -104,6 +104,7 @@ function renderGithubVisit(harness: TeamPageHarness) {
       visit={{
         environmentId: "env-a",
         catalogueId: "github",
+        claimStart: () => false,
         onReturn: vi.fn<(connected: boolean) => void>(),
         onConnected,
       }}
@@ -145,7 +146,7 @@ describe("a direct Connect in a Connect visit", () => {
       button: "Copy message",
     },
     {
-      code: "broker_unavailable",
+      code: "github_unavailable",
       line: "GitHub didn’t answer",
       button: "Try again with octo-org",
     },

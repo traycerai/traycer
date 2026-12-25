@@ -182,6 +182,7 @@ export const githubAccountRefusalSchema = lazySchema(() =>
     "github_sign_in_required",
     "revision_conflict",
     "broker_unavailable",
+    "github_unavailable",
   ]),
 );
 export type GithubAccountRefusal = z.infer<typeof githubAccountRefusalSchema>;

@@ -403,7 +403,8 @@ function liftedToolCard(block: ToolCallBlock): boolean {
   if (drawsRequestCard(block)) return false;
   return (
     (block.agentMessageSend ?? null) === null &&
-    (block.triggerProposal !== undefined ||
+    (block.webhook !== undefined ||
+      block.triggerProposal !== undefined ||
       block.deferredTriggerProposal !== undefined ||
       block.connectorProposal !== undefined ||
       focusedSandboxCard(block) !== null ||
@@ -414,9 +415,9 @@ function liftedToolCard(block: ToolCallBlock): boolean {
 /**
  * `nestedKeptCalls`: what a card shows the person of its children, at any
  * depth: a call to the person (as `projectToolSegment` decides it) and a
- * call stamped with an artifact, a skill change, a proposal, a created sandbox
- * or a post or quiet line of a conversation outside Traycer, or one that
- * answered a dashboard request with a preview.
+ * call stamped with an artifact, a skill change, a proposal, a webhook card, a
+ * created sandbox or a post or quiet line of a conversation outside Traycer, or
+ * one that answered a dashboard request with a preview.
  */
 function liftedIds(children: readonly FocusedSegment[]): readonly string[] {
   return children.flatMap((child) => {

@@ -268,47 +268,6 @@ describe("connector return wire schemas", () => {
     ).toBe(false);
   });
 
-  it("takes the bot that a press is for on Slack's install only", () => {
-    const press = {
-      attemptId: ATTEMPT_ID,
-      challenge: PROOF,
-      scheme: null,
-      purpose: "install",
-    };
-    const slack = { ...baseSelection, catalogueId: "slack" };
-    const accepts = (
-      body: typeof press,
-      selection: Readonly<Record<string, unknown>>,
-    ) =>
-      [selection, { ...selection, botChatId: "chat-1" }].map(
-        (sent) =>
-          connectorReturnPrepareBodySchema.safeParse({
-            ...body,
-            selection: sent,
-          }).success,
-      );
-    const person = {
-      ...slack,
-      part: "person",
-      offer: { tools: null, events: "connected" },
-      actionSnapshot: {
-        tools: null,
-        install: {
-          installKey: LINK_ID,
-          ownershipGeneration: GENERATION,
-          credentialRevision: 1,
-        },
-      },
-    };
-
-    expect(accepts(press, slack)).toEqual([true, true]);
-    expect(accepts(press, baseSelection)).toEqual([true, false]);
-    expect(accepts({ ...press, purpose: "person-link" }, person)).toEqual([
-      true,
-      false,
-    ]);
-  });
-
   it("keeps capabilities closed to unknown write providers and never lists GitHub as a fixed MCP client", () => {
     expect(
       connectorReturnCapabilitiesSchema.safeParse({
@@ -513,57 +472,6 @@ describe("connector return wire schemas", () => {
         }),
       ).success,
     ).toBe(false);
-  });
-
-  it("requires a GitHub choice to offer a candidate or another account", () => {
-    const candidate = {
-      installationId: "42",
-      accountLogin: "traycerai",
-      accountType: "Organization",
-    };
-    for (const accepted of [
-      { candidates: [candidate], allowAnother: false },
-      { candidates: [candidate], allowAnother: true },
-      { candidates: [], allowAnother: true },
-    ]) {
-      expect(
-        connectorReturnEnvelopeSchema.safeParse(
-          envelope({ kind: "choose-github", ...accepted }),
-        ).success,
-      ).toBe(true);
-    }
-    expect(
-      connectorReturnEnvelopeSchema.safeParse(
-        envelope({
-          kind: "choose-github",
-          candidates: [],
-          allowAnother: false,
-        }),
-      ).success,
-    ).toBe(false);
-    expect(
-      connectorReturnEnvelopeReaderSchema.safeParse(
-        envelope({
-          kind: "choose-github",
-          candidates: [],
-          allowAnother: false,
-        }),
-      ).success,
-    ).toBe(false);
-    expect(
-      connectorReturnEnvelopeReaderSchema.parse(
-        envelope({
-          kind: "choose-github",
-          candidates: [{ ...candidate, token: "private" }],
-          allowAnother: false,
-          future: true,
-        }),
-      ).result,
-    ).toEqual({
-      kind: "choose-github",
-      candidates: [candidate],
-      allowAnother: false,
-    });
   });
 
   it("carries the account list and the Switch question to the app", () => {

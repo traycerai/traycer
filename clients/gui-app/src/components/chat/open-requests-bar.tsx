@@ -16,7 +16,10 @@ import {
   useChatAttachmentScope,
 } from "@/components/chat/chat-attachment-scope-context";
 import { ChatSurfaceAttentionContext } from "@/components/chat/chat-surface-attention-context";
-import { fileEditPathSummary } from "@traycer/protocol/host/agent/gui/approval-text";
+import {
+  askedPost,
+  fileEditPathSummary,
+} from "@traycer/protocol/host/agent/gui/approval-text";
 import { ChatDockPhoneLineContext } from "@/components/chat/chat-dock-compact-context";
 import { ChatDockCompactChip } from "@/components/chat/chat-dock-compact-chip";
 import {
@@ -128,7 +131,9 @@ function requestTitle(
         );
       }
       const { toolName, description, input } = approval.card;
-      const shown = approvalDisplay(toolName, description, input).description;
+      const shown =
+        askedPost(toolName, description)?.question ??
+        approvalDisplay(toolName, description, input).description;
       return shown.length > 0 ? shown : toolName;
     }
     case "secret":

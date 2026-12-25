@@ -152,6 +152,29 @@ describe("chat services through botConnectorSettingsViaHttp", () => {
     });
   });
 
+  it("asks with the environment alone for the bots that wait", async () => {
+    const waiting = {
+      ...BOT,
+      provider: "slack",
+      title: "Reviewer",
+      for: "workspace",
+      canEdit: true,
+    };
+    const { result, sent } = await call(
+      200,
+      { bots: [waiting] },
+      { op: "chat-services.waiting", environmentId: "env-1" },
+    );
+
+    expect(sent[0].request.method).toBe("GET");
+    expect(sent[0].url.pathname).toBe("/api/connector-bindings/chat-services");
+    expect(queryOf(sent)).toEqual({ environmentId: "env-1" });
+    expect(result).toEqual({
+      kind: "ok",
+      answer: { op: "chat-services.waiting", bots: [waiting] },
+    });
+  });
+
   it("puts the press and answers with the service after it", async () => {
     const openUrl = "https://slack.com/permissions";
     const { result, sent } = await call(
@@ -253,6 +276,13 @@ describe("a server without these routes", () => {
       answer: { op: "chat-services.task", bots: null },
     },
     {
+      request: {
+        op: "chat-services.waiting",
+        environmentId: "env-1",
+      } as const,
+      answer: { op: "chat-services.waiting", bots: null },
+    },
+    {
       request: { op: "places.list", query: QUERY } as const,
       answer: { op: "places.list", page: null },
     },
@@ -260,6 +290,23 @@ describe("a server without these routes", () => {
     const { result } = await call(404, {}, request);
 
     expect(result).toEqual({ kind: "ok", answer });
+  });
+
+  // A server that has the route refuses the query it doesn't know.
+  it("answers chat-services.waiting with null when the query is refused", async () => {
+    const { result } = await call(
+      400,
+      {},
+      {
+        op: "chat-services.waiting",
+        environmentId: "env-1",
+      },
+    );
+
+    expect(result).toEqual({
+      kind: "ok",
+      answer: { op: "chat-services.waiting", bots: null },
+    });
   });
 
   it("fails a level change", async () => {

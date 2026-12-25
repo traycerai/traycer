@@ -43,6 +43,7 @@ describe("the readback of a GitHub result", () => {
     const visit = {
       environmentId: "env-a",
       catalogueId: "github",
+      claimStart: () => false,
       onReturn,
       onConnected,
     };
