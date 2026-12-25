@@ -146,7 +146,7 @@ function resolveChatTimelineMvcp(
 // Consumers read the live measured size via `onListMetricsChange`, so they
 // adapt automatically; nothing here is a hardcoded assumption elsewhere.
 const CHAT_TIMELINE_LIST_HEADER = (
-  <div aria-hidden="true" className="h-3 sm:h-4" />
+  <div aria-hidden="true" data-chat-list-top="" className="h-3 sm:h-4" />
 );
 const CHAT_TIMELINE_LIST_FOOTER = (
   <div aria-hidden="true" className="h-3 sm:h-4" />

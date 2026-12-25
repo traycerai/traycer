@@ -19,7 +19,7 @@ import {
   chatFindNextStepsUnitId,
   chatFindOmittedFilesUnitId,
   chatFindSegmentUnitId,
-  chatFindStartedCommandUnitId,
+  chatFindBackgroundCommandUnitId,
   type ChatFindUnit,
 } from "@/components/chat/chat-find";
 import { queryMountedChatFindUnit } from "@/components/chat/chat-find-highlighter";
@@ -31,6 +31,7 @@ import { drawnTextMatches } from "@/lib/find-engine/drawn-text-lines";
 import type {
   ChatMessage as ChatMessageModel,
   MessageSegment,
+  ToolSegment,
 } from "@/stores/composer/chat-store";
 import { ChatExpansionTestProviders } from "./chat-expansion-test-providers";
 import { ForceOpenHandle, type ForceOpen } from "./chat-find-drawn-units";
@@ -237,7 +238,7 @@ function drawnInPage(words: string): number {
   return drawnTextMatches(document.body, words, false).length;
 }
 
-const STARTED_COMMAND: MessageSegment = {
+const STARTED_COMMAND: ToolSegment = {
   ...sendTool("shell-1", ""),
   agentMessageSend: null,
   inputSummary: "deploy watcher",
@@ -248,6 +249,23 @@ const STARTED_COMMAND: MessageSegment = {
     description: "deploy watcher",
     monitoring: true,
     cwd: null,
+  },
+};
+
+const RESTARTED_COMMAND: ToolSegment = {
+  ...STARTED_COMMAND,
+  // Its own block: which cards are open outlives a test, by block id.
+  id: "shell-2",
+  managedCommand: {
+    event: "restarted",
+    commandId: "cmd-1",
+    description: "deploy watcher",
+    monitoring: true,
+    effectiveCommand: "tail -F deploy.log",
+    effectiveCwd: "/work/repo",
+    commandChanged: true,
+    cwdChanged: false,
+    outcome: { state: "running", pid: 4410, startedAtMs: 1 },
   },
 };
 
@@ -275,8 +293,14 @@ describe("a segment's words, counted and drawn", () => {
     {
       name: "a started background command",
       segment: STARTED_COMMAND,
-      unitId: chatFindStartedCommandUnitId("shell-1"),
+      unitId: chatFindBackgroundCommandUnitId("shell-1"),
       text: "tail -f deploy.log",
+    },
+    {
+      name: "a restarted background command",
+      segment: RESTARTED_COMMAND,
+      unitId: chatFindBackgroundCommandUnitId("shell-2"),
+      text: "tail -F deploy.log",
     },
   ])(
     "agree on $name, which a match opens for good",

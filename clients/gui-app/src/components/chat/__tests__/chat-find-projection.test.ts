@@ -18,7 +18,7 @@ import {
   chatFindActivityGroupSummaryUnitId,
   chatFindMessageContentUnitId,
   chatFindSegmentUnitId,
-  chatFindStartedCommandUnitId,
+  chatFindBackgroundCommandUnitId,
   chatFindSubagentBodyUnitId,
   chatFindSubagentHeaderUnitId,
   chatFindSubagentResultUnitId,
@@ -1492,7 +1492,7 @@ describe("chat find projection", () => {
       new Set(),
       PLAIN_FIND_RENDERING,
     )[0];
-    const unitId = chatFindStartedCommandUnitId("shell-1");
+    const unitId = chatFindBackgroundCommandUnitId("shell-1");
 
     expect(row.units).toEqual([
       expect.objectContaining({
@@ -1503,7 +1503,7 @@ describe("chat find projection", () => {
     ]);
   });
 
-  it("counts nothing of a restarted background command", () => {
+  it("counts the command a restart ran, under its own card", () => {
     const assistant: ChatMessageModel = {
       ...makeMessage(21, "assistant"),
       segments: [
@@ -1514,9 +1514,9 @@ describe("chat find projection", () => {
             commandId: "cmd-1",
             description: "deploy watcher",
             monitoring: true,
-            effectiveCommand: "tail -f deploy.log",
+            effectiveCommand: "tail -F deploy.log",
             effectiveCwd: "/work/repo",
-            commandChanged: false,
+            commandChanged: true,
             cwdChanged: false,
             outcome: { state: "running", pid: 4410, startedAtMs: 1 },
           },
@@ -1530,8 +1530,15 @@ describe("chat find projection", () => {
       new Set(),
       PLAIN_FIND_RENDERING,
     )[0];
+    const unitId = chatFindBackgroundCommandUnitId("shell-2");
 
-    expect(row.units).toEqual([]);
+    expect(row.units).toEqual([
+      expect.objectContaining({
+        unitId,
+        text: "tail -F deploy.log",
+        owningChain: [deriveInterviewCollapsibleKey(TILE_INSTANCE_ID, unitId)],
+      }),
+    ]);
   });
 
   it("indexes a top-level provider notice's line, not the details it folds away, ungated by any activity group", () => {
@@ -1882,7 +1889,7 @@ describe("chat find projection", () => {
         kind: "a started background command",
         child: startedCommand("child-shell", CARD_ID),
         words: "tail -f deploy.log",
-        cardId: chatFindStartedCommandUnitId("child-shell"),
+        cardId: chatFindBackgroundCommandUnitId("child-shell"),
       },
     ])(
       "opens the card and then $kind inside it for a match there",

@@ -350,8 +350,8 @@ export function chatFindSegmentUnitId(segmentId: string): string {
 }
 
 /** The command a background command's card folds away. */
-export function chatFindStartedCommandUnitId(segmentId: string): string {
-  return `tool:${segmentId}:started-command`;
+export function chatFindBackgroundCommandUnitId(segmentId: string): string {
+  return `tool:${segmentId}:background-command`;
 }
 
 export function chatFindToolImageGalleryUnitId(segmentId: string): string {
@@ -714,13 +714,14 @@ function textCard(
     const text = uncheckedCommandOf(segment.message ?? null);
     return { cardId: unitId, texts: [{ unitId, text }] };
   }
-  if (
-    segment.kind === "tool" &&
-    segment.managedCommand?.event === "started" &&
-    segment.inputDetail?.kind === "command"
-  ) {
-    const commandUnitId = chatFindStartedCommandUnitId(segment.id);
-    const text = segment.inputDetail.command;
+  if (segment.kind === "tool" && segment.managedCommand !== null) {
+    const { inputDetail, managedCommand } = segment;
+    const commandUnitId = chatFindBackgroundCommandUnitId(segment.id);
+    const asked = inputDetail?.kind === "command" ? inputDetail.command : "";
+    const text =
+      managedCommand.event === "restarted"
+        ? managedCommand.effectiveCommand
+        : asked;
     return { cardId: commandUnitId, texts: [{ unitId: commandUnitId, text }] };
   }
   return null;

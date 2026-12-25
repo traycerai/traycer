@@ -3,7 +3,6 @@ import {
   queryMountedChatBlock,
   queryMountedChatFindUnit,
   queryMountedChatMessageRoot,
-  queryTopVisibleChatMessage,
 } from "@/components/chat/chat-find";
 import { ChatFindHighlighter } from "../chat-find-highlighter";
 import {
@@ -81,29 +80,6 @@ describe("queryMountedChatBlock", () => {
     expect(queryMountedChatBlock(messageRoot, trickyId)).toBe(target);
     expect(queryMountedChatBlock(messageRoot, "tool:other")).toBe(decoy);
     expect(queryMountedChatBlock(messageRoot, "missing")).toBeNull();
-  });
-});
-
-describe("queryTopVisibleChatMessage", () => {
-  function placed(element: HTMLElement, top: number, height: number): void {
-    element.getBoundingClientRect = () => new DOMRect(0, top, 400, height);
-  }
-
-  it("names the topmost row that shows, whatever order the rows are in", () => {
-    const scroller = document.createElement("div");
-    placed(scroller, 0, 600);
-    for (const [id, top] of [
-      ["lower", 300],
-      ["scrolled-past", -500],
-      ["topmost", -20],
-    ] as const) {
-      const row = document.createElement("div");
-      row.dataset.messageId = id;
-      placed(row, top, 200);
-      scroller.append(row);
-    }
-
-    expect(queryTopVisibleChatMessage(scroller)).toBe("topmost");
   });
 });
 
@@ -374,6 +350,54 @@ describe("ChatFindHighlighter", () => {
       highlighter.dispose();
     },
   );
+
+  it("scrolls to a match in the heading of a closed section and leaves it closed, opening the one around it", () => {
+    const scroll = vi
+      .spyOn(Element.prototype, "scrollIntoView")
+      .mockImplementation(() => undefined);
+    const root = document.createElement("div");
+    root.innerHTML =
+      "<details><summary>outer</summary><details><summary>needle</summary><p>body</p></details></details>";
+    document.body.append(root);
+    const highlighter = new ChatFindHighlighter();
+
+    highlighter.paint({
+      root,
+      query: "needle",
+      matchCase: false,
+      activeMatchIndex: 0,
+      scrollActiveIntoView: true,
+    });
+
+    expect(
+      Array.from(root.querySelectorAll("details"), (fold) => fold.open),
+    ).toEqual([true, false]);
+    expect(scroll.mock.contexts[0]).toBe(root.querySelectorAll("summary")[1]);
+    highlighter.dispose();
+  });
+
+  it("shows a cut line whole where a match only ends in it", () => {
+    const root = document.createElement("div");
+    const start = document.createElement("span");
+    start.textContent = "nee";
+    const line = document.createElement("span");
+    line.style.textOverflow = "ellipsis";
+    line.textContent = "dle";
+    root.append(start, line);
+    document.body.append(root);
+    const highlighter = new ChatFindHighlighter();
+
+    highlighter.paint({
+      root,
+      query: "needle",
+      matchCase: false,
+      activeMatchIndex: 0,
+      scrollActiveIntoView: false,
+    });
+
+    expect(line.hasAttribute("data-find-whole-line")).toBe(true);
+    highlighter.dispose();
+  });
 
   it("shows a line cut by an ellipsis whole only while the active match is in it", () => {
     const root = document.createElement("div");

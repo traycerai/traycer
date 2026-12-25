@@ -173,6 +173,31 @@ test("every match ends where it can be read", async ({ page }) => {
   }
 });
 
+test("a match in the first message comes out from under the bar, which moves nothing as it opens", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 320, height: 700 });
+  await page.goto(fixture("chat-find-scroll-model"));
+  await nextFrames(page, 6);
+  const first = page.getByText("Question 0:");
+  await page.locator(SCROLL).evaluate((scroller) => {
+    scroller.dispatchEvent(
+      new WheelEvent("wheel", { deltaY: -1, bubbles: true }),
+    );
+    scroller.scrollTop = 0;
+  });
+  await expect(first).toBeInViewport();
+  const before = await first.boundingBox();
+
+  await page.evaluate(() => window.__chatFindScrollProbe?.openFind());
+  await expect(page.locator(FIND_INPUT)).toBeVisible();
+  await nextFrames(page, 10);
+  expect(await first.boundingBox()).toEqual(before);
+
+  await openFindAndSearch(page, "Question 0");
+  await expect.poll(() => whatHidesTheMatch(page)).toBeNull();
+});
+
 test("reveals the matched sentence nearest above the reader, holds it there, and a find-next hop to a second, distant occurrence does the same", async ({
   page,
 }) => {

@@ -8916,6 +8916,14 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     (): string | null => chatRowsRef.current.at(0)?.key ?? null,
     [],
   );
+  const getTopVisibleMessageId = useCallback((): string | null => {
+    const start = chatTimelineRef.current?.getState().start ?? 0;
+    if (listStartRef.current + start <= 0) return null;
+    const row = listRowsRef.current
+      .slice(start)
+      .find((candidate) => candidate.kind === "hydrated");
+    return row?.model.id ?? null;
+  }, []);
   const drawnReplyQuote = useDrawnReplyQuoteReader();
   const isBotConversationRow = useCallback(
     (message: ChatMessageModel): boolean =>
@@ -8959,6 +8967,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     requestIndexRead: setFindIndexRead,
     rowIndexByKeyRef,
     getFirstRowKey,
+    getTopVisibleMessageId,
     revealRowInSlice,
     openFoldOverRow,
     getScroller,

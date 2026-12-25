@@ -284,6 +284,7 @@ export function TileFindBar(props: TileFindBarProps) {
   return (
     <search
       data-testid="tile-find-bar"
+      data-tile-find-bar=""
       className={cn(
         "pointer-events-auto z-30 flex gap-1 rounded-md border border-border bg-popover px-2 py-1 shadow-md",
         placementClass(props.placement),

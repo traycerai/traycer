@@ -95,25 +95,6 @@ export function queryMountedChatMessageRoots(
   return roots;
 }
 
-/** The topmost message any of which shows in `scroller`. */
-export function queryTopVisibleChatMessage(
-  scroller: HTMLElement | null,
-): string | null {
-  if (scroller === null) return null;
-  const viewTop = scroller.getBoundingClientRect().top;
-  // The list does not keep its rows in reading order.
-  let topmost: { readonly id: string; readonly top: number } | null = null;
-  for (const row of scroller.querySelectorAll<HTMLElement>(
-    "[data-message-id]",
-  )) {
-    const { top, bottom } = row.getBoundingClientRect();
-    const id = row.dataset.messageId;
-    if (id === undefined || bottom <= viewTop) continue;
-    if (topmost === null || top < topmost.top) topmost = { id, top };
-  }
-  return topmost?.id ?? null;
-}
-
 export function queryMountedChatBlock(
   root: ParentNode,
   blockId: string,
@@ -274,25 +255,27 @@ const FIND_WHOLE_LINE_ATTR = "data-find-whole-line";
 
 function cutLinesAround(range: Range | null): ReadonlyArray<HTMLElement> {
   const lines: HTMLElement[] = [];
-  let element = range?.startContainer.parentElement ?? null;
-  while (element !== null) {
-    const { textOverflow, webkitLineClamp } = getComputedStyle(element);
-    const isCut =
-      element.hasAttribute(FIND_WHOLE_LINE_ATTR) ||
-      textOverflow === "ellipsis" ||
-      /^\d/.test(webkitLineClamp);
-    if (isCut) lines.push(element);
-    element = element.parentElement;
+  for (const end of [range?.startContainer, range?.endContainer]) {
+    let element = end?.parentElement ?? null;
+    while (element !== null) {
+      const { textOverflow, webkitLineClamp } = getComputedStyle(element);
+      const isCut =
+        element.hasAttribute(FIND_WHOLE_LINE_ATTR) ||
+        textOverflow === "ellipsis" ||
+        /^\d/.test(webkitLineClamp);
+      if (isCut) lines.push(element);
+      element = element.parentElement;
+    }
   }
   return lines;
 }
 
 /**
- * What floats over a transcript, in px: the find bar at its top, and the button
- * to the latest message above the room its scroll padding keeps for the
- * message box.
+ * What floats over a transcript, in px: the find bar at its top, which wraps
+ * in a narrow pane, and the button to the latest message above the room its
+ * scroll padding keeps for the message box.
  */
-const FLOATING_ROOM = { top: 64, bottom: 48 };
+const FLOATING_ROOM = { top: 88, bottom: 48 };
 
 /**
  * Scrolls a match to where it can be read: out of a closed `<details>`, inside
@@ -306,7 +289,8 @@ function bringIntoClearView(range: Range): void {
     fold !== null;
     fold = fold.parentElement?.closest("details:not([open])") ?? null
   ) {
-    fold.open = true;
+    // Its heading shows while it is closed.
+    if (element.closest("summary")?.parentElement !== fold) fold.open = true;
   }
   announceChatTimelineReveal(element);
   element.scrollIntoView({ block: "nearest", inline: "nearest" });

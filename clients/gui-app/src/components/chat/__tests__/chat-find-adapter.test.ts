@@ -1086,6 +1086,9 @@ describe("chat find adapter", () => {
       adapter.search({ requestId: 1, query: "alpha", matchCase: false }),
     );
     expect(adapter.getSnapshot()).toMatchObject({ current: 0, total: 3 });
+    // The bar repeats words typed just before the view was drawn.
+    void adapter.search({ requestId: 2, query: "alpha", matchCase: false });
+    expect(adapter.getSnapshot()).toMatchObject({ current: 0, total: 3 });
 
     setRows([...ROWS_AROUND_A_READER, testRow("row-6", "unit-6", "alpha")]);
     expect(adapter.getSnapshot()).toMatchObject({ current: 0, total: 4 });
@@ -1099,8 +1102,18 @@ describe("chat find adapter", () => {
     void adapter.next();
     expect(adapter.getSnapshot().current).toBe(3);
 
-    void adapter.search({ requestId: 2, query: "gamma", matchCase: false });
-    expect(adapter.getSnapshot()).toMatchObject({ current: 1, total: 2 });
+    // Only a repeat of what was counted is held back: not another match case,
+    // and not other words.
+    for (const { query, matchCase } of [
+      { query: "alpha", matchCase: true },
+      { query: "gamma", matchCase: false },
+    ]) {
+      void adapter.countOnly(() =>
+        adapter.search({ requestId: 3, query: "alpha", matchCase: false }),
+      );
+      void adapter.search({ requestId: 4, query, matchCase });
+      expect(adapter.getSnapshot().current).toBeGreaterThan(0);
+    }
   });
 
   it("does not rebuild the projection on message changes while the bar is closed", () => {

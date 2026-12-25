@@ -2373,3 +2373,11 @@ html[data-chips-as-twins]
   white-space: normal;
   -webkit-line-clamp: none;
 }
+
+/*
+ * Room over a chat's first message while the find bar floats there: the list
+ * cannot scroll past its start, so the message could not come out from under it.
+ */
+[data-tile-find-scope]:has(> [data-tile-find-bar]) [data-chat-list-top] {
+  height: 5.5rem;
+}

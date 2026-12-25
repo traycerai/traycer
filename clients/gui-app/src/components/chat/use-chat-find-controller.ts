@@ -6,7 +6,6 @@ import {
   queryMountedChatFindUnit,
   queryMountedChatMessageRoot,
   queryMountedChatMessageRoots,
-  queryTopVisibleChatMessage,
   subagentChatFindRowId,
   threadOpeningFindRow,
   type ChatFindAdapter,
@@ -134,6 +133,11 @@ interface ChatFindControllerArgs {
    */
   readonly getFirstRowKey: () => string | null;
   /**
+   * The first message the reader sees any of; `null` at the chat's start,
+   * where a thread's opening stands above its rows.
+   */
+  readonly getTopVisibleMessageId: () => string | null;
+  /**
    * Brings a chat row the list does not hold into it (the list holds a slice
    * of the chat) and calls `then` once it does.
    *
@@ -225,6 +229,7 @@ export function useChatFindController(
     requestIndexRead,
     rowIndexByKeyRef,
     getFirstRowKey,
+    getTopVisibleMessageId,
     revealRowInSlice,
     openFoldOverRow,
     getScroller,
@@ -268,6 +273,7 @@ export function useChatFindController(
     getFirstRowKey,
     getNavigationGeneration,
     getSubagentViewRoot,
+    getTopVisibleMessageId,
     isBotConversationRow,
     openFoldOverRow,
     queuePauseReasonSupport,
@@ -799,7 +805,7 @@ export function useChatFindController(
       getReaderNavigationGeneration: () =>
         latestRef.current.getNavigationGeneration() -
         findNavigationBumpsRef.current,
-      getTopVisibleMessageId: () => queryTopVisibleChatMessage(getScroller()),
+      getTopVisibleMessageId: () => latestRef.current.getTopVisibleMessageId(),
       indexDemand,
       jumpToIndexHit: (target) => latestRef.current.requestIndexJump(target),
       readIndexHit: (read) => latestRef.current.requestIndexRead(read),
@@ -830,7 +836,6 @@ export function useChatFindController(
     clearFindReveal,
     getFindCoverageMessage,
     getMountedMessageRoot,
-    getScroller,
     indexDemand,
     instanceId,
     messagesRef,

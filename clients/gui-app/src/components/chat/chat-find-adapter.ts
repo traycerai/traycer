@@ -103,7 +103,7 @@ interface ChatFindAdapterOptions {
    * the step it served no longer owns the viewport.
    */
   readonly getReaderNavigationGeneration: () => number;
-  /** The topmost message the reader sees any of; `null` with none drawn. */
+  /** The first message the reader sees any of; `null` at the chat's start. */
   readonly getTopVisibleMessageId: () => string | null;
   /** Where the adapter asks for index pages; see `ChatFindIndexDemandSource`. */
   readonly indexDemand: ChatFindIndexDemandSource;
@@ -430,6 +430,12 @@ class ChatFindAdapterImpl implements ChatFindAdapter {
       this.endSearch(requestId, matchCase);
       return;
     }
+    // The bar repeats words typed just before the view was drawn.
+    const countOnly =
+      this.countingOnly ||
+      (this.awaitsFirstStep &&
+        query === this.snapshot.query &&
+        matchCase === this.snapshot.matchCase);
     this.dropPendingWork();
     // A settled query is what the index is asked about - the bar debounces
     // typing before it calls here, so this is that debounce too.
@@ -441,18 +447,16 @@ class ChatFindAdapterImpl implements ChatFindAdapter {
     this.placement = this.getPlacement();
     this.rowsQueuePauseReasonSupport = this.getQueuePauseReasonSupport();
     this.applyScan(search);
-    this.awaitsFirstStep = this.countingOnly;
-    this.activeStopIndex = this.countingOnly
-      ? null
-      : this.firstStopFromReader();
-    this.followOlderFrom = this.countingOnly
+    this.awaitsFirstStep = countOnly;
+    this.activeStopIndex = countOnly ? null : this.firstStopFromReader();
+    this.followOlderFrom = countOnly
       ? null
       : this.getReaderNavigationGeneration();
     this.publishMatchState({
       requestId,
       query,
       matchCase,
-      navigate: !this.countingOnly,
+      navigate: !countOnly,
     });
   }
 

@@ -1,8 +1,3 @@
-import { chatFindStartedCommandUnitId } from "@/components/chat/chat-find";
-import {
-  useCardFind,
-  useOpenedByFind,
-} from "@/stores/chats/chat-find-force-store-context";
 import type { ToolCallManagedCommandStarted } from "@traycer/protocol/persistence/epic/content-blocks";
 import type {
   ChatManagedCommand,
@@ -27,14 +22,10 @@ import {
   type ManagedCommandPresence,
 } from "@/stores/managed-commands/managed-commands-for-chat";
 import { useMaybeChatTranscript } from "@/components/chat/chat-transcript-context";
-import {
-  scopedChatOpenId,
-  useChatOpenStoreScope,
-} from "@/stores/chats/open-store-scope";
-import { useToolOpenStore } from "@/stores/chats/tool-open-store";
 import { LiveElapsed } from "./segment-elapsed";
 import { SegmentCard, SegmentCardHeaderActionCell } from "./segment-card";
-import { SegmentPanel } from "./segment-panel";
+import { ManagedCommandPanel } from "./managed-command-panel";
+import { useManagedCommandOpen } from "./use-managed-command-open";
 import { SegmentRow } from "./segment-row";
 
 /**
@@ -255,16 +246,7 @@ export function ManagedCommandStartSegment(
   const { live, gone, stampedStatus, shellHostId, monitoring, description } =
     readStartCard(managedCommand, presence, chatHostId);
   const door = useManagedCommandDoor();
-  const openScope = useChatOpenStoreScope();
-  const chosenOpen = useToolOpenStore((state) =>
-    state.openIds.has(scopedChatOpenId(openScope, props.id)),
-  );
-  const setToolOpen = useToolOpenStore((state) => state.setOpen);
-  const commandFindUnitId = chatFindStartedCommandUnitId(props.id);
-  const [open, setOpen] = useOpenedByFind(useCardFind(commandFindUnitId), [
-    chosenOpen,
-    (next) => setToolOpen(openScope, props.id, next),
-  ]);
+  const [open, setOpen] = useManagedCommandOpen(props.id);
 
   const isStarting = live?.starting === true;
 
@@ -320,23 +302,7 @@ export function ManagedCommandStartSegment(
   // read off a shell that may no longer exist.
   const body =
     open && command !== null ? (
-      <SegmentPanel
-        label="Command"
-        copyValue={command}
-        tone="default"
-        bodyChrome="framed"
-        className={undefined}
-      >
-        <pre
-          data-chat-find-unit={commandFindUnitId}
-          className="m-0 px-3 py-2 font-mono text-code-sm whitespace-pre-wrap text-foreground/90"
-        >
-          <span data-find-skip="" className="text-muted-foreground">
-            ${" "}
-          </span>
-          {command}
-        </pre>
-      </SegmentPanel>
+      <ManagedCommandPanel id={props.id} command={command} />
     ) : null;
 
   if (variant === "row") {

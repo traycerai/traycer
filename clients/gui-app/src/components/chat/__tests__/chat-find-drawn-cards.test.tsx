@@ -8,7 +8,7 @@ import {
   screen,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { useEffect, type ReactNode } from "react";
+import type { ReactNode } from "react";
 import type {
   ChatRequestSettlement,
   ChatRequestStamp,
