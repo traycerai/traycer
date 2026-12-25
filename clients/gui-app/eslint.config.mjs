@@ -1296,7 +1296,10 @@ const restyleExemptions = [
     // its glyph stays legible over the wrapped text underneath; and
     // `@max-[30rem]:px-0` folds a row's stop control to an icon when its
     // CONTAINER narrows, which no size can be conditional on.
-    files: ["src/components/layout/shell/mobile-nav-drawer.tsx"],
+    files: [
+      "src/components/layout/shell/mobile-nav-drawer.tsx",
+      "src/components/layout/shell/sidebar-task-history.tsx",
+    ],
     contracts: [{ pattern: "^Button$", allow: ["spacing"] }],
   },
   {

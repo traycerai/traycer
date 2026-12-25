@@ -1106,6 +1106,16 @@ describe("foldOutsideExchanges: an issue", () => {
     expect(drawn.rows).toBe(drawn.listed);
   });
 
+  it("says nobody wrote it, so its divider makes no group chat", () => {
+    const drawn = draw([...answered, LATER], [], asListed);
+
+    expect(
+      drawn.rows.map((row) =>
+        row.kind === "hydrated" ? row.outsideFold?.head?.written : undefined,
+      ),
+    ).toEqual([false, undefined]);
+  });
+
   it("counts a row that is not loaded as something newer", () => {
     const drawn = draw(answered, [], (rows) => [
       ...rows,

@@ -1,5 +1,6 @@
 import { assistantRowTurnKey } from "@traycer/protocol/persistence/chat-transcript/row-projection";
 import {
+  drawsExternalEvent,
   externalEventName,
   externalWriterAndPlace,
   isExternalNoteLine,
@@ -502,6 +503,10 @@ function drawGroup(
     events,
     label: group[0].label,
     count: messages.length,
+    written: group.some(
+      ({ event: { model } }) =>
+        !isExternalNoteLine(model) && !drawsExternalEvent(model),
+    ),
     open,
     sentAt: group.flatMap(({ items }) => items.flatMap(sendTimes)),
   };

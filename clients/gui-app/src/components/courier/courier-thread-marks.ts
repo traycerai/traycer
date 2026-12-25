@@ -65,7 +65,8 @@ export interface CourierThreadMarks {
   /**
    * List key of each message another person wrote, in a group chat, with
    * their member id: `null` for someone the chat cannot name, a Slack author
-   * with no linked member or a member who answered one of the bot's requests.
+   * with no linked member, or a member who answered one of the bot's requests
+   * whose record does not say which.
    */
   readonly otherPersonRows: ReadonlyMap<string, string | null>;
   /**
@@ -367,37 +368,38 @@ function personSide(message: ChatMessage, authorship: Authorship): Side {
     : `member:${message.senderUserId}`;
 }
 
-/**
- * Who gave the answer to request `requestId` the host delivered: the
- * settlement names only the answerer's role, so it is another person's only
- * where the viewer's own role rules the viewer out, the owner's when the
- * viewer is not the owner, a member's, unnamed, when the viewer is. Any other
- * answer is drawn as the viewer's, as before.
- */
+/** Who gave the answer to request `requestId` the host delivered. */
 function answerSide(requestId: string, authorship: Authorship): Side {
-  const answerer = otherAnswererOf(
-    authorship.settlements.get(requestId)?.by ?? null,
-    authorship,
-  );
+  const settlement = authorship.settlements.get(requestId);
+  const answerer =
+    settlement === undefined ? null : otherAnswererOf(settlement, authorship);
   return answerer === null ? "you" : `member:${answerer}`;
 }
 
 /**
- * The member id of whoever answered a request settled `by` a role, when that
- * is someone other than the viewer: empty for a member the chat cannot name,
- * and `null` where the answer reads as the viewer's. A chat on a team's
- * computer belongs to the environment (`env_`), where each member answers as
- * the owner, so that role rules no viewer out.
+ * The member id of whoever settled a request, when that is someone other than
+ * the viewer: empty for a member the chat cannot name, and `null` where the
+ * answer reads as the viewer's.
+ *
+ * A record without the account id names only a role, so the answer is another
+ * person's only where the viewer's own role rules the viewer out. A chat on a
+ * team's computer belongs to the environment (`env_`), where each member
+ * answers as the owner, so that role rules no viewer out.
  */
 export function otherAnswererOf(
-  by: ChatRequestSettlement["by"] | null,
+  settlement: Pick<ChatRequestSettlement, "by" | "byUserId">,
   people: {
     readonly viewerUserId: string | null;
     readonly ownerUserId: string | null;
   },
 ): string | null {
+  const { by, byUserId } = settlement;
   const { viewerUserId, ownerUserId } = people;
-  if (ownerUserId === null || viewerUserId === null) return null;
+  if (viewerUserId === null) return null;
+  if (byUserId !== undefined) {
+    return byUserId === viewerUserId ? null : byUserId;
+  }
+  if (ownerUserId === null) return null;
   if (ownerUserId.startsWith("env_")) return null;
   if (by === "owner" && ownerUserId !== viewerUserId) return ownerUserId;
   return by === "member" && ownerUserId === viewerUserId ? "" : null;
@@ -434,16 +436,17 @@ function rowSettlements(
 }
 
 /**
- * Whether a row the list holds is another person's message. A line saying what
- * happened in a place outside is nobody's.
+ * Whether a row the list holds is another person's message, or the divider of
+ * a fold that holds one. A line saying what happened in a place outside is
+ * nobody's.
  */
-function isOtherPersonRow(
+function holdsOtherPersonMessage(
   row: TranscriptListRow,
   authorship: Authorship,
 ): boolean {
+  if (row.kind !== "hydrated" || row.model.role !== "user") return false;
+  if (row.outsideFold?.head?.written === true) return true;
   return (
-    row.kind === "hydrated" &&
-    row.model.role === "user" &&
     !isExternalNoteLine(row.model) &&
     personSide(row.model, authorship) !== "you"
   );
@@ -583,7 +586,7 @@ function isGroupChat(
   return (
     context.group ||
     context.authors !== null ||
-    rows.some((row) => isOtherPersonRow(row, authorship))
+    rows.some((row) => holdsOtherPersonMessage(row, authorship))
   );
 }
 

@@ -5,7 +5,8 @@
  * each test.
  */
 import { useEffect, useState, type ReactNode } from "react";
-import { act, cleanup, render, screen } from "@testing-library/react";
+import { notifyManager } from "@tanstack/react-query";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import {
   createMemoryHistory,
@@ -14,7 +15,7 @@ import {
   createRouter,
   RouterProvider,
 } from "@tanstack/react-router";
-import { vi, type Mock } from "vitest";
+import { expect, vi, type Mock } from "vitest";
 import type { MockHandlerMap } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import { resetNegotiatedManifests } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
@@ -102,6 +103,8 @@ export interface RenderTaskDashboardInput {
     /** Something else of the task's, such as a way in to the dashboard. */
     | { readonly kind: "elements"; readonly elements: ReactNode };
   readonly taskCreatedAt: number;
+  /** How old an answer may be and still be drawn unasked; a minute in the app. */
+  readonly staleTime: number;
 }
 
 /** A current computer, the three built-in tabs and someone who may edit. */
@@ -111,6 +114,7 @@ export const DASHBOARD_DEFAULTS = {
   role: "editor",
   surface: { kind: "dialog", initialTabId: null },
   taskCreatedAt: DASHBOARD_TASK_CREATED_AT,
+  staleTime: 0,
 } as const satisfies Omit<RenderTaskDashboardInput, "tabs">;
 
 /** Holds the page back until the tile's own client may ask its computer. */
@@ -147,6 +151,8 @@ export interface RenderedTaskDashboard {
   readonly agentChanges: (
     change: (dashboard: FactoryDashboardV2) => FactoryDashboardV2,
   ) => Promise<void>;
+  /** Every read under way has ended, and what came of it is drawn. */
+  readonly settled: () => Promise<void>;
 }
 
 export async function renderTaskDashboard(
@@ -201,6 +207,7 @@ export async function renderTaskDashboard(
   });
 
   const queryClient = createPageQueryClient();
+  queryClient.setQueryDefaults(["host"], { staleTime: input.staleTime });
   const runnerHost = new MockRunnerHost({
     signInUrl: "http://127.0.0.1:9/sign-in",
     authnBaseUrl: "http://127.0.0.1:9",
@@ -303,6 +310,13 @@ export async function renderTaskDashboard(
     agentChanges: async (change) => {
       host.change(change);
       await act(() => queryClient.invalidateQueries());
+    },
+    settled: async () => {
+      await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+      // Notices are delivered in order, so this one comes after the reads'.
+      await act(
+        () => new Promise<void>((resolve) => notifyManager.schedule(resolve)),
+      );
     },
   };
 }
