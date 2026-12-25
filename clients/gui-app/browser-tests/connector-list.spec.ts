@@ -795,6 +795,46 @@ test("a row that fits a phone keeps its bots beside its name", async ({
   }
 });
 
+for (const [width, scene, beside] of [
+  [520, "sentryApprovalEnded", "Reconnect"],
+  [390, "sentryApprovalEnded&role=viewer", "1 bot"],
+] as const) {
+  test(`${scene}: ⋯ is level with the button beside two state lines at ${width}`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width, height: 900 });
+    await open(page, scene);
+    const button = await box(buttonIn(page, "sentry", beside));
+    const menu = await box(buttonIn(page, "sentry", "More for Sentry"));
+
+    expect(button.right).toBeLessThanOrEqual(menu.left);
+    expect(
+      Math.abs(menu.top + menu.bottom - button.top - button.bottom),
+    ).toBeLessThanOrEqual(1);
+  });
+}
+
+// A line of words or a link is lower than one of buttons.
+for (const [scene, id, name] of [
+  ["unreadBots", "slack", "Slack"],
+  ["services", "notion", "Notion"],
+] as const) {
+  test(`${scene}: ⋯ is level with the name over a low second line at 320`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 320, height: 900 });
+    await open(page, scene);
+    const label = await box(
+      connector(page, id).getByText(name, { exact: true }).first(),
+    );
+    const menu = await box(buttonIn(page, id, `More for ${name}`));
+
+    expect(
+      Math.abs(menu.top + menu.bottom - label.top - label.bottom),
+    ).toBeLessThanOrEqual(2);
+  });
+}
+
 test("on a desktop ⋯ stays in the line of buttons", async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 800 });
   await open(page, "pagerDutyWebhookOff");

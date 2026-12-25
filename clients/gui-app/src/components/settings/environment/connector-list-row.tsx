@@ -67,7 +67,7 @@ export function ConnectorRow(props: {
  * its `clamp()` starts from, and higher once they take a line of their own.
  */
 const HEAD_CORNER =
-  "relative @max-[560px]:has-data-[connector-corner=menu]:**:data-connector-name:pr-8.5 @max-[560px]:has-data-[connector-corner=dismiss]:**:data-connector-name:pr-9.5 @max-[560px]:**:data-connector-corner:absolute @max-[560px]:**:data-connector-corner:top-1.25 @max-[560px]:**:data-[connector-corner=menu]:not-only:top-[clamp(--spacing(1.25),(--spacing(18)-100%)*99,50%-(--spacing(3.5)))] @max-[560px]:**:data-connector-corner:size-7 @max-[560px]:**:data-connector-corner:after:absolute @max-[560px]:**:data-connector-corner:after:-inset-1 @max-[560px]:**:data-connector-corner:focus-visible:ring-inset @max-[560px]:**:data-connector-corner:right-3";
+  "relative @max-[560px]:has-data-[connector-corner=menu]:**:data-connector-name:pr-8.5 @max-[560px]:has-data-[connector-corner=dismiss]:**:data-connector-name:pr-9.5 @max-[560px]:**:data-connector-corner:absolute @max-[560px]:**:data-connector-corner:top-1.25 @max-[560px]:**:data-[connector-corner=menu]:not-only:top-[clamp(--spacing(1.25),(--spacing(19)-100%)*99,50%-(--spacing(3.5)))] @max-[560px]:**:data-connector-corner:size-7 @max-[560px]:**:data-connector-corner:after:absolute @max-[560px]:**:data-connector-corner:after:-inset-1 @max-[560px]:**:data-connector-corner:focus-visible:ring-inset @max-[560px]:**:data-connector-corner:right-3";
 
 /*
  * Buttons beside the corner control end with a gap its size. Where the two
