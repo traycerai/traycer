@@ -59,9 +59,10 @@ export interface SpeechItem {
   /**
    * Runs once if the item is given up on: its attempts are spent without a
    * confirmed delivery, or a replacement takes the engine with none left.
-   * Never after `onDelivered`, and not when the session ends.
+   * Never after `onDelivered`, and not when the session ends. `heard` tells
+   * whether the voice spoke for it, in words that did not prove it.
    */
-  readonly onGivenUp: (() => void) | null;
+  readonly onGivenUp: ((heard: boolean) => void) | null;
 }
 
 /** The three facts, as the call bar and the store read them. */
@@ -216,6 +217,8 @@ interface QueuedItem {
   attempts: number;
   /** An append happened, even if suspension later refunded its attempt. */
   appended: boolean;
+  /** The voice spoke more than acknowledgement after an append of it that was taken whole. */
+  heard: boolean;
 }
 
 /** One text of an item, as it was handed over. */
@@ -405,6 +408,23 @@ export function createSpeechScheduler(
     }
   }
 
+  /**
+   * Puts an item whose append did not prove it back at the front while it has
+   * attempts left. `givesUp` tells one with none that it was given up on.
+   */
+  const retryOrGiveUp = (
+    { queued, handed, transcript }: InFlight,
+    givesUp: boolean,
+  ): void => {
+    queued.heard ||=
+      !handed.some((part) => part.refused) && !isBackchannelOnly(transcript);
+    if (queued.item.retry && queued.attempts < MAX_DELIVERY_ATTEMPTS) {
+      queue.unshift(queued);
+    } else if (givesUp) {
+      queued.item.onGivenUp?.(queued.heard);
+    }
+  };
+
   const settleInFlight = (delivered: boolean): void => {
     const current = inFlight;
     if (current === null) return;
@@ -432,14 +452,7 @@ export function createSpeechScheduler(
         }),
       };
     }
-    if (
-      current.queued.item.retry &&
-      current.queued.attempts < MAX_DELIVERY_ATTEMPTS
-    ) {
-      queue.unshift(current.queued);
-    } else {
-      current.queued.item.onGivenUp?.();
-    }
+    retryOrGiveUp(current, true);
   };
 
   const dispatch = (): void => {
@@ -501,7 +514,7 @@ export function createSpeechScheduler(
   return {
     enqueue(item) {
       if (disposed) return;
-      queue.push({ item, attempts: 0, appended: false });
+      queue.push({ item, attempts: 0, appended: false, heard: false });
       dispatch();
     },
     withdraw(itemId) {
@@ -671,16 +684,7 @@ export function createSpeechScheduler(
       // Its append was spent on the engine that is going; the item keeps
       // what is left of its retry budget, and is given up with none left.
       // Single-append filler has spent its budget. One withdrawn is simply gone.
-      if (!inFlight.withdrawn) {
-        if (
-          inFlight.queued.item.retry &&
-          inFlight.queued.attempts < MAX_DELIVERY_ATTEMPTS
-        ) {
-          queue.unshift(inFlight.queued);
-        } else if (givesUp) {
-          inFlight.queued.item.onGivenUp?.();
-        }
-      }
+      if (!inFlight.withdrawn) retryOrGiveUp(inFlight, givesUp);
       inFlight = null;
     }
     for (const timer of [

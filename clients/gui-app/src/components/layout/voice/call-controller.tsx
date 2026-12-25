@@ -40,6 +40,7 @@ import {
   CALL_AWAY_LIMIT_MS,
   CALL_HOLD_DELAY_MS,
   CALL_HOLD_LINE,
+  CALL_UNREAD_REPLY_LINE,
   MAX_SHORT_SESSIONS,
   REMINT_BEFORE_EXPIRY_MS,
   REMINT_CONTEXT_USAGE_RATIO,
@@ -306,11 +307,13 @@ export function CallController(): ReactNode {
           text,
         }),
         onDelivered: null,
-        // A reply the voice cannot be brought to say is never passed over.
-        onGivenUp: sayFailure,
+        // A reply the person has not heard is never passed over in silence.
+        onGivenUp: (heard) => {
+          if (!heard) sayLine("unread", CALL_UNREAD_REPLY_LINE, null);
+        },
       });
     },
-    [ensureSpeech, sayFailure],
+    [ensureSpeech, sayLine],
   );
 
   /** What the person waits on now; one wait for as long as there is any. */

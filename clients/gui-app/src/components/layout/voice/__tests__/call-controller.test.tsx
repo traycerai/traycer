@@ -56,6 +56,7 @@ import { plainTextPromptContent } from "@traycer-clients/shared/epic/plain-text-
 import { installChatOpenExpectation } from "@/lib/chats/chat-open-expectations";
 import { getChatSessionRegistry } from "@/lib/registries/chat-session-registry";
 import {
+  CALL_UNREAD_REPLY_LINE,
   CALL_HOLD_DELAY_MS,
   CALL_HOLD_LINE,
   callFailureLine,
@@ -475,7 +476,7 @@ describe("holding the floor while the bot's turn runs", () => {
     ]);
   });
 
-  it("says the failure line for a reply refused on every attempt", async () => {
+  it("says the unread line for a reply refused on every attempt", async () => {
     const server = await askedAndRunning();
     botSays(server, "refused", "Green across the board");
     await untilQuiet();
@@ -489,7 +490,49 @@ describe("holding the floor while the bot's turn runs", () => {
         { length: MAX_DELIVERY_ATTEMPTS },
         () => "Green across the board",
       ),
-      FAILURE,
+      CALL_UNREAD_REPLY_LINE,
+    ]);
+  });
+
+  it("says nothing more for a reply the voice reads in other words on every attempt", async () => {
+    const server = await askedAndRunning();
+    botSays(server, "figure", "100");
+    endTurn(server, "turn-1", sentMessages(server)[0].messageId, "completed");
+    await untilQuiet();
+
+    for (let attempt = 0; attempt < MAX_DELIVERY_ATTEMPTS; attempt += 1) {
+      voiceSays("One hundred.");
+      await advance(CONFIRM_WINDOW_MS);
+    }
+
+    const attempts = Array.from({ length: MAX_DELIVERY_ATTEMPTS }, () => "100");
+    expect(appendedTexts()).toEqual(attempts);
+    expect(phase()).toBe("live");
+
+    botSays(server, "next", "Green");
+    await untilQuiet();
+
+    expect(appendedTexts()).toEqual([...attempts, "Green"]);
+  });
+
+  it("says the unread line once for a reply the voice never says anything for", async () => {
+    const server = await askedAndRunning();
+    botSays(server, "silent", "Green across the board");
+    endTurn(server, "turn-1", sentMessages(server)[0].messageId, "completed");
+    await untilQuiet();
+
+    for (let attempt = 0; attempt < MAX_DELIVERY_ATTEMPTS; attempt += 1) {
+      await advance(CONFIRM_WINDOW_MS);
+    }
+    voiceSays(CALL_UNREAD_REPLY_LINE);
+    await advance(CONFIRM_WINDOW_MS * MAX_DELIVERY_ATTEMPTS);
+
+    expect(appendedTexts()).toEqual([
+      ...Array.from(
+        { length: MAX_DELIVERY_ATTEMPTS },
+        () => "Green across the board",
+      ),
+      CALL_UNREAD_REPLY_LINE,
     ]);
   });
 

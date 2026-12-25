@@ -28,6 +28,10 @@ export function callFailureLine(botTitle: string): string {
   return `${botTitle} couldn't finish that. The call is still open.`;
 }
 
+/** What the voice says for a reply it could not be brought to read. */
+export const CALL_UNREAD_REPLY_LINE =
+  "That reply couldn't be read aloud. It's on screen.";
+
 /** What the voice says when the bot cannot be reached; the call then ends. */
 export function callUnreachableLine(botTitle: string): string {
   return `${botTitle} can't be reached right now.`;

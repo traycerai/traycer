@@ -703,23 +703,66 @@ describe("delivery confirmation", () => {
 
 describe("giving up", () => {
   it("runs onGivenUp once after the last unconfirmed append, and never onDelivered", () => {
-    let givenUp = 0;
+    const onGivenUp = vi.fn();
     let delivered = 0;
-    scheduler.enqueue(
-      item("a", { onGivenUp: () => givenUp++, onDelivered: () => delivered++ }),
-    );
+    scheduler.enqueue(item("a", { onGivenUp, onDelivered: () => delivered++ }));
 
     for (let i = 0; i < MAX_DELIVERY_ATTEMPTS - 1; i++) {
       clock.advance(CONFIRM_WINDOW_MS);
     }
-    expect(givenUp).toBe(0);
+    expect(onGivenUp).not.toHaveBeenCalled();
     clock.advance(CONFIRM_WINDOW_MS);
     clock.advance(CONFIRM_WINDOW_MS);
 
     expect(appended).toHaveLength(MAX_DELIVERY_ATTEMPTS);
-    expect(givenUp).toBe(1);
+    expect(onGivenUp).toHaveBeenCalledExactlyOnceWith(false);
     expect(delivered).toBe(0);
     expect(scheduler.pendingCount()).toBe(0);
+  });
+
+  const OTHER = "Let me think about something else.";
+
+  it.each([
+    {
+      said: "other words after each append",
+      after: [OTHER, OTHER, OTHER],
+      heard: true,
+    },
+    {
+      said: "other words after the first append only",
+      after: [OTHER, "", ""],
+      heard: true,
+    },
+    {
+      said: "only a backchannel after each append",
+      after: ["Mm-hmm.", "Mm-hmm.", "Mm-hmm."],
+      heard: false,
+    },
+  ])("tells onGivenUp $heard for $said", ({ after, heard }) => {
+    const onGivenUp = vi.fn();
+    scheduler.enqueue(item("a", { onGivenUp }));
+
+    for (const words of after) {
+      if (words !== "") scheduler.noteOutputTranscript(words);
+      clock.advance(CONFIRM_WINDOW_MS);
+    }
+
+    expect(appended).toHaveLength(MAX_DELIVERY_ATTEMPTS);
+    expect(onGivenUp).toHaveBeenCalledExactlyOnceWith(heard);
+  });
+
+  it("tells onGivenUp true when words came after the first append and the next two are refused", () => {
+    const onGivenUp = vi.fn();
+    scheduler.enqueue(item("a", { onGivenUp }));
+    scheduler.noteOutputTranscript(OTHER);
+    clock.advance(CONFIRM_WINDOW_MS);
+    expect(appended).toHaveLength(2);
+
+    scheduler.noteAppendRefused("append-2");
+    scheduler.noteAppendRefused("append-3");
+
+    expect(appended).toHaveLength(MAX_DELIVERY_ATTEMPTS);
+    expect(onGivenUp).toHaveBeenCalledExactlyOnceWith(true);
   });
 });
 
@@ -1011,9 +1054,23 @@ describe("a handoff spends delivery attempts", () => {
       scheduler.setReady(true);
     }
 
-    expect(onGivenUp).toHaveBeenCalledTimes(1);
+    expect(onGivenUp).toHaveBeenCalledExactlyOnceWith(false);
     expect(appended).toHaveLength(MAX_DELIVERY_ATTEMPTS);
     expect(scheduler.pendingCount()).toBe(0);
+  });
+
+  it("tells onGivenUp true when words had come in the last attempt", () => {
+    const onGivenUp = vi.fn();
+    scheduler.enqueue(item("a", { onGivenUp }));
+    for (let i = 0; i < MAX_DELIVERY_ATTEMPTS - 1; i++) {
+      clock.advance(CONFIRM_WINDOW_MS);
+    }
+    expect(appended).toHaveLength(MAX_DELIVERY_ATTEMPTS);
+    scheduler.noteOutputTranscript("Let me think about something else.");
+
+    scheduler.handoff();
+
+    expect(onGivenUp).toHaveBeenCalledExactlyOnceWith(true);
   });
 });
 
@@ -1243,8 +1300,38 @@ describe("a refused text", () => {
     clock.advance(CONFIRM_WINDOW_MS);
 
     expect(appended).toHaveLength(MAX_DELIVERY_ATTEMPTS);
-    expect(onGivenUp).toHaveBeenCalledTimes(1);
+    expect(onGivenUp).toHaveBeenCalledExactlyOnceWith(false);
     expect(onDelivered).not.toHaveBeenCalled();
+    expect(scheduler.pendingCount()).toBe(0);
+  });
+
+  it("tells onGivenUp false when the text before it was read and it is refused to the end", () => {
+    const onGivenUp = vi.fn();
+    const first = sentences("alpha");
+    const second = sentences("bravo");
+    scheduler.enqueue(
+      item("a", {
+        text: `${first} ${second}`,
+        confirmWords: ["alpha", "bravo"],
+        onGivenUp,
+      }),
+    );
+    scheduler.noteAppendRefused("append-2");
+    scheduler.noteOutputTranscript(first);
+    clock.advance(READING_PAUSE_MS);
+    let refused = 2;
+    expect(appended.length).toBeGreaterThan(refused);
+
+    for (let attempt = 1; attempt < MAX_DELIVERY_ATTEMPTS; attempt++) {
+      const handed = appended.length;
+      while (refused < handed) {
+        scheduler.noteAppendRefused(`append-${++refused}`);
+      }
+    }
+    clock.advance(CONFIRM_WINDOW_MS);
+
+    expect(appended).toHaveLength(refused);
+    expect(onGivenUp).toHaveBeenCalledExactlyOnceWith(false);
     expect(scheduler.pendingCount()).toBe(0);
   });
 
