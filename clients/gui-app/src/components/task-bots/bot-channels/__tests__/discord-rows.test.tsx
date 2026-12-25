@@ -13,6 +13,7 @@ import type {
   EnvironmentTransportRequest,
 } from "@traycer-clients/shared/environment/environment-cloud";
 import type { BotConnectorSettingsResult } from "@traycer-clients/shared/host-client/bot-connector-settings";
+import { botPictureSourceOf } from "@traycer-clients/shared/host-client/bot-picture-source";
 import type {
   DiscordBot,
   DiscordBotAddResponse,
@@ -34,6 +35,12 @@ import {
   type DiscordRequest,
   type Server,
 } from "@/components/task-bots/bot-channels/__tests__/bot-channels-test-fixtures";
+import {
+  chatProjection,
+  coolAllEpics,
+  warmEpic,
+} from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
+import { savedChatAppearance } from "@/lib/task-bots/mascot-mark";
 import {
   placeRow,
   placesPage,
@@ -442,6 +449,59 @@ describe("adding a bot where Traycer is in a server", () => {
     await openedPage();
     expect(opsOf(server, "discord.add")).toEqual([addOf({})]);
     expect(discordPage.starts[0].trip?.serverId).toBeNull();
+  });
+});
+
+describe("the picture a bot takes into a server", () => {
+  const LOOK = {
+    ...savedChatAppearance(BOT.botChatId, null),
+    color: "#123456",
+  };
+
+  /** Edit bot's Channels, in the bot's open task, with one server to add to. */
+  async function pressAdd(discord: Discord, server: Server): Promise<void> {
+    warmEpic(BOT.taskId, [chatProjection(BOT.botChatId, { appearance: LOOK })]);
+    onTestFinished(coolAllEpics);
+    const live = discordServer("1", "Alpha", [botThere({})]);
+    discord.onAdd = () => {
+      discord.list = { ...discord.list, servers: [live] };
+    };
+    const user = userEvent.setup();
+    mount(server, { ...EDITABLE, pictureRoutes: true });
+    await user.click(await findTile());
+  }
+
+  it("is stored before the server is asked to add the bot", async () => {
+    const empty = discordServer("1", "Alpha", []);
+    const { discord, server } = discordWith([empty], [added(empty)]);
+    const gate = Promise.withResolvers<void>();
+    server.state.pictureUpdateGate = gate.promise;
+
+    await pressAdd(discord, server);
+
+    await waitFor(() =>
+      expect(opsOf(server, "picture.update")).toHaveLength(1),
+    );
+    expect(opsOf(server, "picture.stage")).toMatchObject([
+      { upload: { ...BOT, source: await botPictureSourceOf(LOOK) } },
+    ]);
+    expect(opsOf(server, "discord.add")).toEqual([]);
+    act(() => gate.resolve());
+
+    await screen.findByText("@Triage Bot · Alpha");
+    expect(opsOf(server, "discord.add")).toEqual([addOf({ serverId: "1" })]);
+  });
+
+  it("does not hold back the add when the server refuses it", async () => {
+    const empty = discordServer("1", "Alpha", []);
+    const { discord, server } = discordWith([empty], [added(empty)]);
+    server.state.pictureStageFailure = { kind: "invalid" };
+
+    await pressAdd(discord, server);
+
+    await screen.findByText("@Triage Bot · Alpha");
+    expect(opsOf(server, "picture.stage")).toHaveLength(1);
+    expect(opsOf(server, "discord.add")).toEqual([addOf({ serverId: "1" })]);
   });
 });
 

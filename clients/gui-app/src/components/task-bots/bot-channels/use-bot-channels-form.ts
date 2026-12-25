@@ -198,8 +198,7 @@ export interface BotChannelsForm {
   readonly revert: () => void;
   /**
    * The picture Profile's Save sends once the host holds the look as `saved`:
-   * while the bot is live on Slack, the saved look's when the stored one does
-   * not show it.
+   * the saved look's when the stored one does not show it.
    */
   readonly sendPicture: (saved: SavedBotLook) => Promise<void>;
 }
@@ -324,14 +323,10 @@ export function useBotChannelsForm(args: {
   const queryClient = useQueryClient();
   const stamp = botDraftStamp(bot, viewer);
   const claim = useClaimableChannels(bot, stamp, viewer, canEdit);
-  const sendPicture = (
-    saved: SavedBotLook,
-    wanted: () => boolean,
-  ): Promise<void> => sendBotPicture({ viewer, bot, saved, wanted });
-  // Slack is turned on only after this, so the press alone decides that the
-  // picture is wanted.
-  const connectPicture = (): Promise<void> =>
-    sendPicture(args.saved, () => true);
+  // Nothing that turns a service off or on takes a picture's use away.
+  const sendPicture = (saved: SavedBotLook): Promise<void> =>
+    sendBotPicture({ viewer, bot, saved, wanted: () => true });
+  const connectPicture = (): Promise<void> => sendPicture(args.saved);
   const slackApp = useBotSlackApp({
     bot,
     botName: args.botName,
@@ -520,8 +515,7 @@ export function useBotChannelsForm(args: {
         renameRefusal: current.renameRefusal,
       })),
     sendPicture: async (saved) => {
-      const onSlack = (): boolean => slackIsOn(queryClient, viewer, bot);
-      if (canEdit && onSlack()) await sendPicture(saved, onSlack);
+      if (canEdit) await sendPicture(saved);
     },
   };
 }
@@ -546,21 +540,6 @@ export function inChatService(
         service.answers &&
         (service.provider === "discord" || service.provider === "teams"),
     )
-  );
-}
-
-/** Whether Slack is on as the last channels read answers; false if it failed. */
-function slackIsOn(
-  queryClient: QueryClient,
-  viewer: BotConnectorViewer,
-  bot: ConnectorBotKey,
-): boolean {
-  const channels = queryClient.getQueryState<ReadonlyArray<BotChannel>>(
-    botConnectorQueryKeys.channels(viewer, bot),
-  );
-  return (
-    channels?.status === "success" &&
-    connectedSlack(channels.data)?.enabled === true
   );
 }
 

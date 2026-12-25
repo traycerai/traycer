@@ -10,6 +10,8 @@ import type {
   EnvironmentTransportAnswer,
   EnvironmentTransportRequest,
 } from "@traycer-clients/shared/environment/environment-cloud";
+import { encodeBase64 } from "@traycer-clients/shared/cloud-chat/bytes";
+import { botPictureSourceOf } from "@traycer-clients/shared/host-client/bot-picture-source";
 import {
   DISCORD_ACCOUNT_USER_PATH,
   DISCORD_ADMIN_LINK_USER_PATH,
@@ -24,10 +26,17 @@ import {
 import type { ReturnView } from "@/components/settings/environment/connector-return-broker";
 import { EnvironmentMcpServersPage } from "@/components/settings/environment/environment-mcp-servers";
 import {
+  createServer,
+  opsOf,
+  type Server,
+} from "@/components/task-bots/bot-channels/__tests__/bot-channels-test-fixtures";
+import {
   discordPage,
   resetDiscordPage,
 } from "@/components/task-bots/bot-channels/__tests__/discord-page-mock";
 import { useBotSettingsDialogStore } from "@/components/task-bots/bot-settings-dialog-store";
+import { chatMascot, savedChatAppearance } from "@/lib/task-bots/mascot-mark";
+import { mascotPng } from "@/lib/task-bots/mascot-png";
 import {
   CONNECTOR_SERVICES_PATH,
   EMPTY_ACTION_SNAPSHOT,
@@ -71,6 +80,8 @@ type DiscordWrite = Extract<
 
 class DiscordClient implements BotConnectorSettingsClient {
   readonly writes: DiscordWrite[] = [];
+  /** The server's picture routes. Null: a server without them. */
+  pictures: Server | null = null;
   private held: {
     readonly op: BotConnectorSettingsRequest["op"];
     readonly released: Promise<void>;
@@ -111,6 +122,11 @@ class DiscordClient implements BotConnectorSettingsClient {
     )
       this.writes.push(request);
     if (this.held?.op === request.op) await this.held.released;
+    if (this.pictures !== null && request.op.startsWith("picture.")) {
+      // That server's client takes only its own stamp of the sign-in.
+      const own = this.pictures.client.signIn();
+      if (own !== null) return this.pictures.client.send(request, own);
+    }
     return this.discord.answer(request, "env-a") ?? { kind: "not_found" };
   }
 }
@@ -295,6 +311,45 @@ describe("connecting Discord from the list", () => {
       serverId: null,
       waitingId: trip?.waitingId,
     });
+  });
+
+  it("stores the picture of a bot whose task is not open, then adds it", async () => {
+    discord.join(ACME, 1, {});
+    const appearance = {
+      ...savedChatAppearance("chat-1", null),
+      color: "#123456",
+    };
+    discord.bots = discord.bots.map((bot) =>
+      bot.botChatId === "chat-1" ? { ...bot, appearance } : bot,
+    );
+    const pictures = createServer({});
+    const gate = Promise.withResolvers<void>();
+    pictures.state.pictureUpdateGate = gate.promise;
+    const client = await mountPage("editor");
+    client.pictures = pictures;
+
+    choose(await rowSaying("Connected · Acme HQ · 1 bot"), "Add a bot");
+    await pickBot("Release Notes");
+
+    await waitFor(() =>
+      expect(opsOf(pictures, "picture.update")).toHaveLength(1),
+    );
+    expect(opsOf(pictures, "picture.stage")).toMatchObject([
+      {
+        upload: {
+          taskId: "task-1",
+          botOwnerKey: "owner-1",
+          botChatId: "chat-1",
+          pngBase64: encodeBase64(mascotPng(chatMascot("chat-1", appearance))),
+          source: await botPictureSourceOf(appearance),
+        },
+      },
+    ]);
+    expect(client.writes).toEqual([]);
+    act(() => gate.resolve());
+
+    await rowSaying("Connected · Acme HQ · 2 bots");
+    expect(client.writes.map(({ op }) => op)).toEqual(["discord.add"]);
   });
 
   it("is a tile again after a cancel, and leaves the wait to Discord's page", async () => {

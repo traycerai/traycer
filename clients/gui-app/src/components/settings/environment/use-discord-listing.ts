@@ -201,6 +201,7 @@ export function useDiscordListing(
       connect.add({
         bot: { taskId, botOwnerKey, botChatId },
         botName: title,
+        listed: bot.appearance ?? null,
         server,
         rowId: null,
         name: null,
@@ -353,6 +354,13 @@ function retry(
   else if (again !== null) allowAgain(again);
   else if (view !== null && view.discord !== null) {
     const { bot, botName, waitingId } = view.discord;
-    connect.add({ bot, botName, server, rowId: waitingId, name: null });
+    connect.add({
+      bot,
+      botName,
+      listed: undefined,
+      server,
+      rowId: waitingId,
+      name: null,
+    });
   } else if (view !== null) returnActions(view).again();
 }

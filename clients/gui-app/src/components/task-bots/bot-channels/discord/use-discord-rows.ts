@@ -197,6 +197,7 @@ export function useDiscordRows(args: {
   const request = (entry: BotInDiscord, name: string | null) => ({
     bot,
     botName,
+    listed: undefined,
     server: entry.server,
     rowId: entry.id === NEW_ROW ? null : entry.id,
     name,
@@ -208,7 +209,14 @@ export function useDiscordRows(args: {
       askedName(entry) ?? (entry.name === botName ? null : entry.name),
     );
   const addTo = (server: DiscordServer | null): void =>
-    connect.add({ bot, botName, server, rowId: null, name: null });
+    connect.add({
+      bot,
+      botName,
+      listed: undefined,
+      server,
+      rowId: null,
+      name: null,
+    });
   const press = (entry: BotInDiscord, pressed: DiscordPress): void => {
     const { state } = entry;
     if (pressed === "open") {
