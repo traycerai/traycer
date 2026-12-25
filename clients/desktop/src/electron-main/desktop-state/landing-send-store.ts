@@ -288,6 +288,7 @@ export interface LandingSendsLedger {
   applyChatDraftTake?(take: DraftTake): void;
   canRestoreChatDraftTake?(take: DraftTake, newAddress: boolean): boolean;
   restoreChatDraftTake?(take: DraftTake, newAddress: boolean): boolean;
+  chatDraftReturnId?(take: DraftTake): string;
   unreadIndexRevision?(): number | null;
   unreadIndexAllowsSends?(): boolean;
   mirroredDraftOwner?(draftId: string): string | null;
@@ -1628,7 +1629,7 @@ export class LandingSendStore {
     const returnedTo =
       returned === undefined
         ? null
-        : chatDraftReturnedTo(tracked, normalizedTake, returned);
+        : this.chatDraftReturnedTo(tracked, normalizedTake, returned);
     const settled =
       held === undefined && this.isCurrentDraftAccount(tracked.accountId);
     return unchanged({
@@ -2260,7 +2261,7 @@ export class LandingSendStore {
             : returned === "chat-displaced"
               ? "displaced"
               : returned;
-      const returnedTo = chatDraftReturnedTo(
+      const returnedTo = this.chatDraftReturnedTo(
         draftSend,
         normalizedTake,
         returned,
@@ -2343,6 +2344,28 @@ export class LandingSendStore {
       true
       ? "chat-slot"
       : "chat-displaced";
+  }
+
+  /** The slot and id a refused send's draft went back to, when main put it in one. */
+  private chatDraftReturnedTo(
+    send: TrackedChatSend,
+    take: DraftTake,
+    returned: NonNullable<TrackedChatSend["returned"]>,
+  ): ChatDraftReturnDestination | null {
+    const handBack =
+      returned === "slot"
+        ? stampedDraftTake(send.accountId, take)
+        : returned === "chat-slot"
+          ? boundChatHandBack(send, take)
+          : null;
+    return handBack === null
+      ? null
+      : {
+          address: handBack.address,
+          draftId:
+            this.options.ledger.chatDraftReturnId?.(handBack) ??
+            handBack.freshId,
+        };
   }
 
   private recordChatDraftReturn(
@@ -4010,23 +4033,6 @@ function stampedDraftTake(accountId: string, take: DraftTake): DraftTake {
 function stampedRestoreReceipt(receipt: RestoreReceipt): RestoreReceipt {
   const address = stampedDraftAddress(receipt.claim.accountId, receipt.address);
   return address === receipt.address ? receipt : { ...receipt, address };
-}
-
-/** The slot and id a refused send's draft went back to, when main put it in one. */
-function chatDraftReturnedTo(
-  send: TrackedChatSend,
-  take: DraftTake,
-  returned: NonNullable<TrackedChatSend["returned"]>,
-): ChatDraftReturnDestination | null {
-  const handBack =
-    returned === "slot"
-      ? stampedDraftTake(send.accountId, take)
-      : returned === "chat-slot"
-        ? boundChatHandBack(send, take)
-        : null;
-  return handBack === null
-    ? null
-    : { address: handBack.address, draftId: handBack.freshId };
 }
 
 function boundChatHandBack(send: TrackedChatSend, take: DraftTake): DraftTake {

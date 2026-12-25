@@ -1,4 +1,3 @@
-import type { AutoJudgeBilling } from "@/lib/auto-mode/auto-judge-billing";
 import { memo, use, useMemo } from "react";
 import { useStore } from "zustand";
 
@@ -7,7 +6,6 @@ import {
   catalogSupportedPermissionModes,
 } from "@/components/home/data/landing-options";
 import { useHostMethodSchemaVersion } from "@/hooks/host/use-host-supports-method";
-import { useAutoJudgeBilling } from "@/hooks/auto-mode/use-auto-judge-billing";
 import { useOpenPermissionSettings } from "@/hooks/settings/use-open-permission-settings";
 import { ComposerFocusLayoutContext } from "@/components/home/composer/composer-focus-layout-context";
 import { ComposerToolbarLeft } from "@/components/home/toolbar/composer-toolbar-left";
@@ -75,24 +73,6 @@ function ComposerToolbarLive(props: ComposerToolbarProps) {
     props.runTargetHostId === null
       ? null
       : autoModeOfferableHere(listHarnessesLine, props.chatLineCarriesAutoMode);
-  const runHarnessId = useStore(
-    props.store,
-    (state) => state.selection.harnessId,
-  );
-  const runModelSlug = useStore(
-    props.store,
-    (state) => state.selection.modelSlug,
-  );
-  const runProfileId = useStore(
-    props.store,
-    (state) => state.selection.profileId,
-  );
-  const judgeBilling = useAutoJudgeBilling(
-    props.runTargetHostId,
-    runHarnessId,
-    runModelSlug,
-    runProfileId,
-  );
   const openPermissionSettings = useOpenPermissionSettings(
     props.runTargetHostId,
   );
@@ -100,7 +80,6 @@ function ComposerToolbarLive(props: ComposerToolbarProps) {
     <ComposerToolbarView
       {...props}
       hostKnowsAutoMode={hostKnowsAutoMode}
-      judgeBilling={judgeBilling}
       onOpenPermissionSettings={openPermissionSettings}
     />
   );
@@ -110,7 +89,6 @@ function ComposerToolbarImpl(props: ComposerToolbarProps) {
     <ComposerToolbarView
       {...props}
       hostKnowsAutoMode={null}
-      judgeBilling={null}
       onOpenPermissionSettings={null}
     />
   ) : (
@@ -120,7 +98,6 @@ function ComposerToolbarImpl(props: ComposerToolbarProps) {
 function ComposerToolbarView(
   props: ComposerToolbarProps & {
     readonly hostKnowsAutoMode: boolean | null;
-    readonly judgeBilling: AutoJudgeBilling | null;
     readonly onOpenPermissionSettings: (() => void) | null;
   },
 ) {
@@ -143,7 +120,6 @@ function ComposerToolbarView(
     runTargetHostId,
     terminalLoginSurface,
     hostKnowsAutoMode,
-    judgeBilling,
   } = props;
 
   // Left-group slices. The store is the single source for harness-level
@@ -199,7 +175,6 @@ function ComposerToolbarView(
     // the picker's own mid-turn notice is what says so. `settingsLocked`
     // surfaces cannot flip at all.
     turnActive: activeTurnStatus !== null && !settingsLocked,
-    judgeBilling,
     onOpenPermissionSettings: props.onOpenPermissionSettings,
     settingsLocked,
     settingsPending,

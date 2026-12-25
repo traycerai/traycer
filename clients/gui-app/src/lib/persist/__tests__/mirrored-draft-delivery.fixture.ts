@@ -61,6 +61,7 @@ import {
   target,
   type Renderer,
 } from "./mirrored-draft-delivery-test-support";
+import { sendable } from "@/lib/composer/__tests__/supply-files-fixtures";
 import { savedLandingSends } from "../../../../../desktop/src/electron-main/desktop-state/__tests__/saved-landing-sends";
 
 const harness = createMirroredDraftDeliveryHarness();
@@ -402,7 +403,7 @@ async function dispatchSandboxFallback(
   const input = {
     clientActionId,
     messageId,
-    content: MESSAGE_CONTENT,
+    content: sendable(MESSAGE_CONTENT),
     settings: PICKED_SETTINGS,
     worktreeIntent: null,
   };
@@ -480,7 +481,7 @@ async function dispatchTaskChatForReturn(
   if (draftId === null) throw new Error("expected the originating chat draft");
   await main.flush();
   const sent = session.handle.store.getState().sendMessage({
-    content,
+    content: sendable(content),
     sender: { type: "user", userId: target.accountId },
     settings: PICKED_SETTINGS,
     attachments: [],
@@ -646,7 +647,7 @@ function submitTrackedQueueEdit(
   const editId = renderer.session.handle.store.getState().submitQueueEdit({
     queueItemId: "q1",
     editSessionId: "edit-1",
-    content: editedContent,
+    content: sendable(editedContent),
     restore: {
       content: editedContent,
       browserAnnotations: [],
@@ -1643,7 +1644,7 @@ function registerSuccessorDeliveries(
         );
       await main.flush();
       const secondSend = before.session.handle.store.getState().sendMessage({
-        content: editedContent,
+        content: sendable(editedContent),
         sender: { type: "user", userId: target.accountId },
         settings: PICKED_SETTINGS,
         attachments: [],

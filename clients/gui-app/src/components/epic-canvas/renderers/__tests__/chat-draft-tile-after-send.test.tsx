@@ -11,6 +11,7 @@ import {
   USER,
   type MountedTileRig,
 } from "@/components/epic-canvas/renderers/__tests__/chat-draft-tile-test-support";
+import { File as NodeFile } from "node:buffer";
 import { act, fireEvent, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
@@ -45,6 +46,20 @@ import {
   readChatDraft,
   useChatDrafts,
 } from "@/stores/task-bots/chat-draft-store";
+import {
+  deviceFile,
+  docOfDeviceFiles,
+  type DeviceFile,
+} from "@/lib/composer/__tests__/file-computer-fixtures";
+import { messageFiles } from "@/lib/composer/message-files";
+import { queryClient } from "@/lib/query-client";
+import { authQueryKeys } from "@/lib/query-keys";
+
+const toasts = vi.hoisted(() => ({ error: vi.fn() }));
+
+vi.mock("@/lib/reportable-error-toast", () => ({
+  reportableErrorToast: toasts.error,
+}));
 
 /** `epic.createChat` calls, each answered by the test. */
 function heldCreates(): {
@@ -1017,5 +1032,112 @@ describe("ChatDraftTile after Send", () => {
       expect.objectContaining({ type: "chat", id: draft.chatId }),
     ]);
     expect(composerContent(draft.chatId)).toEqual(doc("typed after"));
+  });
+});
+
+describe("ChatDraftTile: a draft's files", () => {
+  beforeEach(() => {
+    toasts.error.mockClear();
+    vi.stubGlobal("File", NodeFile);
+  });
+
+  afterEach(() => {
+    queryClient.removeQueries({ queryKey: authQueryKeys.hostOwnershipAll() });
+  });
+
+  /** A computer that lacks `file` until it is put to it. */
+  function fileComputerHandlers(file: DeviceFile): {
+    readonly askedChatIds: Array<string | null>;
+    readonly handlers: MockHandlerMap<HostRpcRegistry>;
+  } {
+    const askedChatIds: Array<string | null> = [];
+    let stored = false;
+    return {
+      askedChatIds,
+      handlers: {
+        "drafts.findFiles": (params) => {
+          askedChatIds.push(params.chatId);
+          return { missing: stored ? [] : [file.hash], unread: [] };
+        },
+        "drafts.putBlob": () => {
+          stored = true;
+          return { ok: true };
+        },
+      },
+    };
+  }
+
+  /** A draft whose box names `file`, keeping its bytes where `keeps` says so. */
+  async function sendDraftWithFile(file: DeviceFile, keeps: boolean) {
+    const creates = heldCreates();
+    const computer = fileComputerHandlers(file);
+    const rig = await mountDraftTile(
+      async (created) => {
+        await changeChatDraft(created, (current) => ({
+          ...current,
+          files: keeps
+            ? [
+                {
+                  hash: file.hash,
+                  fileName: file.fileName,
+                  mediaType: "text/plain",
+                  file: new File([file.bytes], file.fileName, {
+                    type: "text/plain",
+                  }),
+                },
+              ]
+            : [],
+          content: docOfDeviceFiles([file]),
+        }));
+      },
+      [],
+      { ...creates.handlers, ...computer.handlers },
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    return { ...rig, creates, computer };
+  }
+
+  it("uploads what the computer lacks before the create, and a Retry asks with the chat's id", async () => {
+    const file = await deviceFile("a.csv");
+    const { draft, messenger, creates, computer } = await sendDraftWithFile(
+      file,
+      true,
+    );
+    await untilClockless(() => creates.requests.length === 1);
+
+    expect(
+      messenger.calls
+        .map((call) => call.method)
+        .filter(
+          (method) =>
+            method === "drafts.putBlob" || method === "epic.createChat",
+        ),
+    ).toEqual(["drafts.putBlob", "epic.createChat"]);
+    const content = creates.requests[0].initialMessage?.content;
+    expect(messageFiles(content ?? doc("")).map(({ hash }) => hash)).toEqual([
+      file.hash,
+    ]);
+    expect(computer.askedChatIds).toEqual([null, null]);
+
+    await answerRefused(creates.answers[0], draft.chatId);
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await untilClockless(() => creates.requests.length === 2);
+
+    expect(computer.askedChatIds).toEqual([null, null, draft.chatId]);
+    await answerCreated(creates.answers[1], draft.chatId);
+  });
+
+  it("leaves the draft unfrozen when a team's computer cannot be given a file", async () => {
+    queryClient.setQueryData(authQueryKeys.hostOwnership(null, USER, HOST), {
+      owner: { kind: "team", id: "team-1" },
+    });
+    const file = await deviceFile("a.csv");
+    const { draft, creates } = await sendDraftWithFile(file, false);
+
+    await untilClockless(() => toasts.error.mock.calls.length === 1);
+
+    expect(toasts.error.mock.calls[0][0]).toBe("a.csv isn't available.");
+    expect(creates.requests).toEqual([]);
+    expect((await readChatDraft(USER, draft.id))?.submission).toBeNull();
   });
 });

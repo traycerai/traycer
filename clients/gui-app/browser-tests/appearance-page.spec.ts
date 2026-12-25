@@ -131,7 +131,7 @@ async function changeEveryLayoutSection(page: Page): Promise<void> {
   await page.evaluate(`(async () => {
     const { useLayoutStore } = await import("/src/stores/layout/layout-store.ts");
     const { arrangement, setArrangement, setRegionValues } = useLayoutStore.getState();
-    setArrangement({ ...arrangement, tabStripPlacement: "top", sidebarSide: "right", readingWidth: "wide" });
+    setArrangement({ ...arrangement, tabStripPlacement: "top", sidebarSide: "left", readingWidth: "wide" });
     setRegionValues("mic", { shown: "hidden" });
     setRegionValues("usageLimits", { shown: "hidden" });
   })()`);
@@ -1640,7 +1640,7 @@ test.describe("the Layout tab's names and the page's tabs", () => {
     await page.evaluate(`(async () => {
       const { useLayoutStore } = await import("/src/stores/layout/layout-store.ts");
       const { arrangement, setArrangement, setRegionValues } = useLayoutStore.getState();
-      setArrangement({ ...arrangement, sidebarSide: "right", sidebarStartCollapsed: true });
+      setArrangement({ ...arrangement, sidebarSide: "left", sidebarStartCollapsed: true });
       setRegionValues("resourceMonitor", { shown: "hidden" });
     })()`);
 

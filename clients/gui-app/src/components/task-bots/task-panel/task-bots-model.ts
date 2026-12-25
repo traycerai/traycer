@@ -18,7 +18,7 @@ import {
   settledTaskChatRole,
   type TaskChatCensus,
   type TaskChatRole,
-} from "@/lib/bots-in-tasks";
+} from "@/lib/bots-in-tasks/classify-task-chat";
 import { keepHeldValues } from "@/stores/epics/open-epic/runtime/keep-held-values";
 import { chatRecordKey } from "@/stores/epics/open-epic/chat-record-head";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
@@ -312,9 +312,11 @@ export function summarizeTaskBots(input: {
     census,
   );
   const archivedThreads = archivedThreadsByBot(input.chats, census);
-  // Read under each chat's own host; a chat with no host shows none.
+  // Read under each chat's own host; a chat with no host shows none. No key is
+  // built while nothing failed: every agent start or stop comes through here.
+  const anyFailed = [...input.failures.values()].includes(true);
   const failedIds = new Set(
-    input.chats
+    (anyFailed ? input.chats : [])
       .filter(
         (chat) =>
           chat.hostId !== null &&

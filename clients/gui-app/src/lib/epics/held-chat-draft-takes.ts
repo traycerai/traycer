@@ -326,7 +326,7 @@ async function saveDisplacedTake(
       settings,
       // A folder is a path on the computer it was picked on.
       workspace:
-        hostId === readComposerHostIdSnapshot()
+        hostId === readComposerHostIdSnapshot(null)
           ? parseLandingDraftWorkspaceSnapshot(row?.workspace)
           : null,
       displacedRecovery: {

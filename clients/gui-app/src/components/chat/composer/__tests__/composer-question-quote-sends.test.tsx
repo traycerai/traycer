@@ -98,6 +98,7 @@ function setup() {
       onSideChat: null,
       targetHostId: null,
       queueEditTargetId: null,
+      supplyFiles: () => null,
       getDraftBlobBridgeSupported: () => false,
     }),
   }));

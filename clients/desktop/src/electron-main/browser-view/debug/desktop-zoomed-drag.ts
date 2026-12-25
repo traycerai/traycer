@@ -346,7 +346,8 @@ export class DesktopZoomedDrag {
     }
     const { drag } = this;
     if (drag === null) return pass;
-    await this.untilJudged(drag);
+    // No wait without need: the next step would pass this one before it is judged.
+    if (drag.phase === "judging") await this.untilJudged(drag);
     if (this.drag !== drag) return pass;
     if (drag.phase === "taken" || drag.phase === "spent") {
       if (input.type !== "touchStart") return suppressed;
@@ -410,12 +411,12 @@ export class DesktopZoomedDrag {
       if (finger === null || lastSent === undefined) return;
       drag.lastSent = lastSent;
       if (drag.velocity !== null) sampleVelocity(drag.velocity, finger, at);
-      // Told first: the finger goes on while the page answers for the cancel.
-      const step = drag.line.moveTo(finger);
       if (drag.phase === "judging" && lastSent === drag.judgedAt)
         await this.takeUnlessRefused(drag, finger, at);
-      else if (drag.phase === "taken" && drag.aim !== null)
+      else if (drag.phase === "taken" && drag.aim !== null) {
+        const step = drag.line.moveTo(finger);
         this.scrollBy(drag.aim, { x: -step.x, y: -step.y });
+      }
       return;
     }
     if (plan.nextContactCount > 0) return;
@@ -486,6 +487,8 @@ export class DesktopZoomedDrag {
     const finger = fingerOnTile(input, plan);
     const point = input.touchPoints[0];
     if (finger === null || point === undefined) return input;
+    // Told before it is sent: the next step can come before this one is answered.
+    drag.line.moveTo(finger);
     const travel = distance(finger, drag.start);
     const heldMs = this.port.now() - drag.startMs;
     if (
@@ -508,7 +511,6 @@ export class DesktopZoomedDrag {
     drag.judgedAt = point;
     drag.answerBy = this.port.now() + ANSWER_LIMIT_MS;
     const way = { x: finger.x - drag.start.x, y: finger.y - drag.start.y };
-    drag.line.moveTo(finger);
     const isHandedOn = await this.inTime(
       drag,
       this.isHandedOn(drag, drag.line.way),

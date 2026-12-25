@@ -318,7 +318,7 @@ describe("host RPC routing table", () => {
     expect(hostRpcRouteOf("not.a.method")).toBeNull();
   });
 
-  it("routes the four pool-only streams, the team guide and a computer's drafts to the pool", () => {
+  it("routes the four pool-only streams, the team guide, a computer's drafts and cloud drafts' files to the pool", () => {
     const poolOnly = [
       ...Object.entries(HOST_UNARY_RPC_ROUTES),
       ...Object.entries(HOST_STREAM_RPC_ROUTES),
@@ -330,6 +330,7 @@ describe("host RPC routing table", () => {
       "chat.serving.subscribe",
       "drafts.deleteForHost",
       "drafts.listForHost",
+      "drafts.readFile",
       "drafts.saveForHost",
       "environment.chats.subscribe",
       "environment.communicationGraph.subscribe",
@@ -1228,11 +1229,12 @@ describe("hostRpcServingTierHostId", () => {
     }
   });
 
-  it("names the pool for a person's drafts for a computer, also when the caller's computer is another one", () => {
+  it("names the pool for a person's drafts for a computer and their files, also when the caller's computer is another one", () => {
     for (const method of [
       "drafts.listForHost",
       "drafts.saveForHost",
       "drafts.deleteForHost",
+      "drafts.readFile",
     ]) {
       expect(
         hostRpcServingTierHostId(

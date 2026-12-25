@@ -1,3 +1,5 @@
+import { RestoredChatComposerOwner } from "@/components/chat/composer/restored-chat-composer";
+import type { BoundRestoredChatDraft } from "@/lib/composer/restored-chat-draft";
 import { TestRouterProvider } from "@/__tests__/with-test-router";
 import { noteChatCreatedHere } from "@/lib/bots-in-tasks/created-here";
 import { expect } from "vitest";
@@ -10,7 +12,7 @@ import {
   waitFor,
 } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { isValidElement } from "react";
+import { isValidElement, type ReactNode } from "react";
 import { toast } from "sonner";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { settleProcessHostRpcTierPlan } from "@traycer-clients/shared/host-client/host-rpc-routing";
@@ -106,6 +108,20 @@ export const CHAT_ARTIFACT = {
   type: "chat" as const,
   name: "Chat 1",
   hostId: HOST_ID,
+};
+const VIEW_TAB_ID = "tab-evicted-send";
+const RESTORED_DRAFT: BoundRestoredChatDraft = {
+  tile: {
+    epicId: EPIC_ID,
+    chatId: CHAT_ARTIFACT.id,
+    viewTabId: VIEW_TAB_ID,
+    tileInstanceId: CHAT_ARTIFACT.instanceId,
+  },
+  hostId: HOST_ID,
+  canRetain: () => true,
+  mayConfirm: () => true,
+  mayEdit: () => true,
+  mayKeep: () => true,
 };
 export const CHAT_ADDRESS = { epicId: EPIC_ID, chatId: CHAT_ARTIFACT.id };
 export interface ChatSourceFixture {
@@ -304,6 +320,35 @@ export function openStream(
     ownerUserId,
     turn: "settled",
   });
+}
+
+type SnapshotFrame = Parameters<ChatStreamCallbacks["onSnapshot"]>[0];
+
+/** `openStream` whose snapshot differs from the fixture's by `differs`. */
+export function openStreamWith(
+  stream: ChatStream,
+  differs: Partial<SnapshotFrame["snapshot"]>,
+  access: ChatAccessFixture,
+  ownerUserId: string,
+): void {
+  const { callbacks } = stream;
+  openStream(
+    {
+      ...stream,
+      callbacks: {
+        ...callbacks,
+        onSnapshot: (frame) => {
+          callbacks.onSnapshot({
+            ...frame,
+            snapshot: { ...frame.snapshot, ...differs },
+          });
+        },
+      },
+    },
+    access,
+    undefined,
+    ownerUserId,
+  );
 }
 
 /** `openStream` whose snapshot says a turn is streaming, or idle. */
@@ -567,8 +612,9 @@ function mountListedTile(input: {
   readonly evicted: boolean;
   /** The tile's node already names the chat's owner. */
   readonly tagged: boolean;
+  readonly frameTile: (tile: ReactNode) => ReactNode;
 }): Mounted {
-  const { source, tabHostId, evicted, tagged } = input;
+  const { source, tabHostId, evicted, tagged, frameTile } = input;
   const authority = mountTestSelectionAuthority({
     hosts: [
       { hostId: HOST_ID, kind: "remote", teamOwned: false, route: "relay" },
@@ -611,18 +657,20 @@ function mountListedTile(input: {
                 >
                   <TabHostProvider hostId={tabHostId}>
                     <PaneVisibleHost>
-                      <ChatTile
-                        node={{
-                          ...CHAT_ARTIFACT,
-                          hostId: tabHostId,
-                          ...(tagged
-                            ? { ownerUserId: source.ownerUserId }
-                            : {}),
-                        }}
-                        viewTabId="tab-evicted-send"
-                        tileId="pane-evicted-send"
-                        isActive
-                      />
+                      {frameTile(
+                        <ChatTile
+                          node={{
+                            ...CHAT_ARTIFACT,
+                            hostId: tabHostId,
+                            ...(tagged
+                              ? { ownerUserId: source.ownerUserId }
+                              : {}),
+                          }}
+                          viewTabId={VIEW_TAB_ID}
+                          tileId="pane-evicted-send"
+                          isActive
+                        />,
+                      )}
                     </PaneVisibleHost>
                   </TabHostProvider>
                 </ListedChat>
@@ -634,6 +682,43 @@ function mountListedTile(input: {
     </TestRouterProvider>,
   );
   return { witnessClient, witness, queryClient, authority };
+}
+
+function unframed(tile: ReactNode): ReactNode {
+  return tile;
+}
+
+/**
+ * `mountTaggedOnThePool` in a window started again, whose message box holds
+ * the draft of this chat on this computer until the chat takes it. jsdom
+ * measures that window's dock as tall as the pane, so the transcript draws no
+ * rows. Answers the message box; the chat's copy has not come yet.
+ */
+export async function mountRestoredOnThePool(
+  source: ChatSourceFixture,
+): Promise<HTMLElement> {
+  mountListedTile({
+    source,
+    tabHostId: HOST_ID,
+    evicted: true,
+    tagged: true,
+    frameTile: (tile) => (
+      <RestoredChatComposerOwner
+        binding={RESTORED_DRAFT}
+        showPending
+        liveRouteMatches
+        livePresented
+        maySettle
+        liveReadOnly={false}
+        composing={false}
+      >
+        {tile}
+      </RestoredChatComposerOwner>
+    ),
+  });
+  const box = await screen.findByTestId("composer-editor");
+  await waitFor(() => expect(streams).toHaveLength(1));
+  return box;
 }
 
 export function mountOnThePool(
@@ -653,6 +738,7 @@ export async function mountOnThePoolUnanswered(
     tabHostId: HOST_ID,
     evicted: true,
     tagged: false,
+    frameTile: unframed,
   });
   await openFirstStream(access, source);
   return mounted;
@@ -668,6 +754,7 @@ export async function mountOnItsHost(
     tabHostId: HOST_ID,
     evicted: false,
     tagged: false,
+    frameTile: unframed,
   });
   await openFirstStream(access, source);
   expect(sessionPeers()).toEqual([HOST_ID]);
@@ -675,6 +762,16 @@ export async function mountOnItsHost(
 }
 
 async function openFirstStream(
+  access: ChatAccessFixture,
+  source: ChatSourceFixture,
+): Promise<void> {
+  await answerFirstStream(access, source);
+  await waitFor(() => {
+    expect(screen.getByText("An earlier message")).not.toBeNull();
+  });
+}
+
+async function answerFirstStream(
   access: ChatAccessFixture,
   source: ChatSourceFixture,
 ): Promise<void> {
@@ -687,9 +784,6 @@ async function openFirstStream(
     undefined,
     source.ownerUserId,
   );
-  await waitFor(() => {
-    expect(screen.getByText("An earlier message")).not.toBeNull();
-  });
 }
 
 /** Who serves each chat session the app holds, in the order they were opened. */
@@ -716,7 +810,13 @@ export async function mountOnThePoolBoundTo(
   source: ChatSourceFixture,
 ): Promise<Mounted> {
   return mountOnTheCopy(
-    mountListedTile({ source, tabHostId, evicted: true, tagged: false }),
+    mountListedTile({
+      source,
+      tabHostId,
+      evicted: true,
+      tagged: false,
+      frameTile: unframed,
+    }),
     { tabHostId, access, source },
   );
 }
@@ -736,6 +836,7 @@ export function mountTaggedOnThePool(
       tabHostId: HOST_ID,
       evicted: true,
       tagged: true,
+      frameTile: unframed,
     }),
     { tabHostId: HOST_ID, access, source },
   );
@@ -817,8 +918,15 @@ export function clickSend(): void {
 
 /** The chat's host closes the session it opened after the hydrate, for good. */
 export function closeForGood(code: "CHAT_OPEN_FAILED" | "FORBIDDEN"): void {
+  closeStreamForGood(streams[1], code);
+}
+
+export function closeStreamForGood(
+  stream: ChatStream,
+  code: "CHAT_OPEN_FAILED" | "FORBIDDEN",
+): void {
   act(() => {
-    streams[1].callbacks.onConnectionStatus(
+    stream.callbacks.onConnectionStatus(
       "closed",
       {
         kind: "fatalError",

@@ -1,7 +1,14 @@
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+} from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import { stampDraftKey } from "@traycer-clients/shared/draft-entry-operations";
 import {
@@ -120,6 +127,26 @@ describe("putting a taken message back into a New bot box", () => {
     await service.flush();
   }
 
+  /** A window's write of its own row: a field edit, as the drafts store sends. */
+  async function writeRow(row: string): Promise<void> {
+    writes += 1;
+    await service.setItem({
+      requestId: `row-${writes}`,
+      id: { key: draftTakeRecordKey(address), accountId: null },
+      edit: {
+        version: 1,
+        fields: [
+          {
+            kind: "set",
+            path: ["draftPatchesByEpicId", address.key],
+            value: row,
+          },
+        ],
+      },
+    });
+    await service.flush();
+  }
+
   async function savedState(): Promise<Record<string, unknown>> {
     await service.flush();
     const file: unknown = JSON.parse(
@@ -131,10 +158,15 @@ describe("putting a taken message back into a New bot box", () => {
     return state;
   }
 
+  async function savedRows(): Promise<Readonly<Record<string, unknown>>> {
+    const rows = (await savedState()).draftPatchesByEpicId;
+    if (!isFieldRecord(rows)) throw new Error("expected saved rows");
+    return rows;
+  }
+
   /** The box's saved row, or `null` while it holds none. */
   async function savedBox(): Promise<unknown> {
-    const rows = (await savedState()).draftPatchesByEpicId;
-    const row = isFieldRecord(rows) ? rows[address.key] : undefined;
+    const row = (await savedRows())[address.key];
     if (row === undefined) return null;
     if (typeof row !== "string") throw new Error("expected a saved row");
     return JSON.parse(row);
@@ -182,10 +214,86 @@ describe("putting a taken message back into a New bot box", () => {
     expect(service.restoreChatDraftTake(take, false)).toBe(true);
 
     expect(await savedBox()).toMatchObject({
-      draftId: take.freshId,
+      draftId,
       content: typed("the sent message"),
       ...kept,
     });
+  });
+
+  const ownHost = { hostId: "picked-host", chosenBy: "person" };
+  const heldHost = { hostId: "held-host", chosenBy: "hold" };
+  const sentHost = { hostId: "sent-host", chosenBy: "person" };
+  const returnedSandbox = {
+    target: { kind: "existing", hostId: "sent-sandbox" },
+    clientRequestId: null,
+    userId: "acct-a",
+  };
+  const setAside = { folders: ["/set-aside"] };
+
+  it.each([
+    {
+      keeps: "the host the person picked, and not where the message was going",
+      picked: { placedHost: ownHost },
+      sent: { placedHost: sentHost, returnedSandbox },
+      kept: { placedHost: ownHost },
+    },
+    {
+      keeps: "where the message was going, over a held host",
+      picked: { placedHost: heldHost },
+      sent: { placedHost: sentHost, returnedSandbox },
+      kept: { placedHost: sentHost, returnedSandbox },
+    },
+    {
+      keeps: "the message's sandbox alone, and not a held host",
+      picked: { placedHost: heldHost },
+      sent: { returnedSandbox },
+      kept: { returnedSandbox },
+    },
+    {
+      keeps: "a held host when the message names none",
+      picked: { placedHost: heldHost },
+      sent: {},
+      kept: { placedHost: heldHost },
+    },
+    {
+      keeps: "folders set aside, and not the message's folders",
+      picked: { workspace: null, keptWorkspace: setAside },
+      sent: { workspace: sentChoices.workspace },
+      kept: { workspace: null, keptWorkspace: setAside },
+    },
+    {
+      keeps: "the message's folders, set aside or not, when none was picked",
+      picked: { settings: pickedChoices.settings, workspace: null },
+      sent: { workspace: sentChoices.workspace, keptWorkspace: setAside },
+      kept: { workspace: sentChoices.workspace, keptWorkspace: setAside },
+    },
+  ])("keeps $keeps", async ({ picked, sent, kept }) => {
+    await saveBox(boxRow(PICKED_HERE, picked), LEFT_BY_SEND);
+
+    expect(
+      service.restoreChatDraftTake(
+        {
+          ...take,
+          submitted: JSON.stringify({
+            draftId: "submitted",
+            content: typed("the sent message"),
+            settings: sentChoices.settings,
+            ...sent,
+          }),
+        },
+        false,
+      ),
+    ).toBe(true);
+
+    const box = await savedBox();
+    if (!isFieldRecord(box)) throw new Error("expected a saved draft");
+    expect(box.content).toEqual(typed("the sent message"));
+    expect({
+      placedHost: box.placedHost,
+      returnedSandbox: box.returnedSandbox,
+      workspace: box.workspace,
+      keptWorkspace: box.keptWorkspace,
+    }).toEqual(kept);
   });
 
   it.each([
@@ -341,5 +449,131 @@ describe("putting a taken message back into a New bot box", () => {
     expect(service.restoreChatDraftTake(take, false)).toBe(false);
 
     expect(await savedBox()).toEqual(JSON.parse(emptied));
+  });
+
+  it("goes on in the pick's row, with its place on its computer and past its edits", async () => {
+    const place = {
+      ownerHostId: "host-a",
+      hostRevision: 4,
+      syncedGeneration: 2,
+      origin: "own",
+      publication: { status: "unpublished" },
+      supersedes: null,
+    };
+    await saveBox(
+      boxRow(PICKED_HERE, {
+        ...pickedChoices,
+        ...place,
+        generation: 3,
+        selection: { from: 1, to: 1 },
+      }),
+      LEFT_BY_SEND,
+    );
+    const sent: DraftTake = {
+      ...take,
+      submitted: JSON.stringify({
+        draftId: "submitted",
+        content: typed("the sent message"),
+        ...sentChoices,
+        ownerHostId: "host-b",
+        hostRevision: 9,
+        syncedGeneration: 7,
+        generation: 7,
+      }),
+    };
+
+    expect(service.restoreChatDraftTake(sent, false)).toBe(true);
+
+    expect(await savedBox()).toMatchObject({
+      ...place,
+      draftId: PICKED_HERE,
+      draftEditId: "returned:fresh",
+      generation: 1_007,
+      selection: null,
+      content: typed("the sent message"),
+    });
+  });
+
+  it("answers the id it goes back under, before the restore and after it", async () => {
+    await saveBox(boxRow(PICKED_HERE, pickedChoices), LEFT_BY_SEND);
+
+    expect(service.chatDraftReturnId(take)).toBe(PICKED_HERE);
+    expect(service.restoreChatDraftTake(take, false)).toBe(true);
+    await service.flush();
+    // The box has moved on; the answer for this take has not.
+    await saveBox(
+      boxRow("next-box", { draftEditId: "returned:fresh" }),
+      LEFT_BY_SEND,
+    );
+
+    expect(service.chatDraftReturnId(take)).toBe(PICKED_HERE);
+  });
+
+  it.each([
+    { box: "no row", row: null },
+    {
+      box: "text",
+      row: boxRow(PICKED_HERE, { content: typed("another draft") }),
+    },
+  ])("answers the take's own id for a box with $box", async ({ row }) => {
+    if (row !== null) await saveBox(row, LEFT_BY_SEND);
+
+    expect(service.chatDraftReturnId(take)).toBe(take.freshId);
+  });
+
+  it("refuses the window's late write of the pick, and admits one that has seen the return", async () => {
+    // Main holds a window's row writes to its own edits once it tracks these.
+    onTestFinished(
+      service.trackMirroredDraftRetirements({
+        retiredState: () => "live",
+        retirementReady: () => true,
+        onRetirementChange: () => () => undefined,
+      }),
+    );
+    await saveBox(boxRow(PICKED_HERE, pickedChoices), LEFT_BY_SEND);
+    expect(service.restoreChatDraftTake(take, false)).toBe(true);
+    await service.flush();
+
+    await writeRow(boxRow(PICKED_HERE, pickedChoices));
+    expect(await savedBox()).toMatchObject({
+      draftEditId: "returned:fresh",
+      content: typed("the sent message"),
+    });
+
+    await writeRow(
+      boxRow(PICKED_HERE, {
+        draftEditId: "returned:fresh",
+        content: typed("typed after the return"),
+      }),
+    );
+    expect(await savedBox()).toMatchObject({
+      content: typed("typed after the return"),
+    });
+  });
+
+  it("brings along a pick in the row saved before the account was known, and retires that row", async () => {
+    await service.setItem({
+      requestId: "unstamped-box",
+      id: { key: draftTakeRecordKey(address), accountId: null },
+      value: {
+        version: 1,
+        state: {
+          draftPatchesByEpicId: {
+            "epic-1": boxRow(PICKED_HERE, pickedChoices),
+          },
+        },
+      },
+    });
+    await service.flush();
+
+    expect(service.chatDraftReturnId(take)).toBe(PICKED_HERE);
+    expect(service.restoreChatDraftTake(take, false)).toBe(true);
+
+    expect(await savedBox()).toMatchObject({
+      draftId: PICKED_HERE,
+      content: typed("the sent message"),
+      ...pickedChoices,
+    });
+    expect(Object.keys(await savedRows())).toEqual([address.key]);
   });
 });

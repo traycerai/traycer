@@ -1200,6 +1200,12 @@ export const HOST_METHOD_POLL_TABLE = {
   "epic.getTaskContexts": { ...LATEST_SCHEDULING, poll: null },
   // Creating an epic persists a new collaboration root.
   "epic.create": { mode: "fifo", joinResponseTimeoutMs: null, poll: null },
+  // The first open creates the person's assistant task.
+  "epic.openAssistant": {
+    mode: "fifo",
+    joinResponseTimeoutMs: null,
+    poll: null,
+  },
   // Batch deletion permanently removes the selected epics.
   "epic.batchDelete": { mode: "fifo", joinResponseTimeoutMs: null, poll: null },
   // Preparing folders persists their repo-to-workspace mappings.
@@ -1797,6 +1803,12 @@ export const HOST_METHOD_POLL_TABLE = {
     poll: null,
   },
   "drafts.readBlob": { ...LATEST_SCHEDULING, poll: null },
+  // Up to 16 MiB in one response, on the way to a team's computer.
+  "drafts.readFile": {
+    ...LATEST_SCHEDULING,
+    joinResponseTimeoutMs: CHAT_FILE_READ_RESPONSE_TIMEOUT_MS,
+    poll: null,
+  },
   // Asked once before each send, and again after an upload. The host may be
   // fetching a file of the chat from the cloud before it can answer, so it gets
   // the budget of a file read.
