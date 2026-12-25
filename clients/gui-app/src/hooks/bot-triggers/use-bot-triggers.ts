@@ -99,12 +99,10 @@ export type BotTriggerSaveResult =
   | "unavailable"
   | "idle";
 
-/** One field's write on the bot settings Save; answers whether it landed. */
+/** One field's write in the Edit bot window; answers whether it landed. */
 export type BotSettingsFieldWrite = {
   readonly field: string;
   readonly write: () => Promise<boolean>;
-  /** Called after the Save's last write. */
-  readonly reread: () => Promise<void>;
 };
 
 const TRIGGERS_FIELD = "Triggers";
@@ -125,8 +123,8 @@ export type BotTriggersController = {
   readonly setWebhookAwaitingDisplay: (waiting: boolean) => void;
   readonly canSave: boolean;
   /**
-   * Save closes the settings dialog. Keep it off until webhook issuance
-   * finishes or while an edit is incomplete or waiting on a read.
+   * Webhook issuance has not finished, or an edit is incomplete or waiting on
+   * a read.
    */
   readonly saveBlocked: boolean;
   readonly discardUnavailableEdits: (() => void) | null;
@@ -316,8 +314,8 @@ export function useBotTriggers(input: {
   const update = (change: (current: Held) => Held): void => {
     setHeld((current) => change(ownsHeld(current, stamp, viewer.client)));
   };
-  const save = (): Promise<BotTriggerSaveResult> =>
-    runSave({
+  const save = async (): Promise<BotTriggerSaveResult> => {
+    const result = await runSave({
       savingRef,
       saveOwnerRef,
       saveGenerationRef,
@@ -340,6 +338,9 @@ export function useBotTriggers(input: {
       now,
       newId,
     });
+    void rereadGitlabProjects(queryClient, draft);
+    return result;
+  };
 
   return {
     phase: read.phase,
@@ -375,7 +376,6 @@ export function useBotTriggers(input: {
           {
             field: TRIGGERS_FIELD,
             write: async () => (await save()) === "saved",
-            reread: () => rereadGitlabProjects(queryClient, draft),
           },
         ]
       : [],
