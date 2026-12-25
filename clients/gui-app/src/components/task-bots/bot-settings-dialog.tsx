@@ -75,7 +75,6 @@ import { useEpicSetChatAppearance } from "@/hooks/epic/use-epic-set-chat-appeara
 import { useEpicSetChatDescription } from "@/hooks/epic/use-epic-set-chat-description-mutation";
 import { useBotDeleteOffer } from "@/hooks/epic/use-bot-delete-refusal";
 import { useTaskSandboxHost } from "@/hooks/epic/use-task-sandbox-end";
-import { useHostOwnerTeamId } from "@/hooks/sandboxes/use-on-team-sandbox";
 import { connectorBotKeyOf } from "@/hooks/bot-connectors/connector-bot-key";
 import {
   useHostSupportsMethod,
@@ -690,13 +689,10 @@ function BotSettingsFormWithConnectors(
   const host = useTaskSandboxHost(props.epicId, props.chat.hostId);
   const sandboxRemoved = props.chat.ownedByViewer && host.kind === "ended";
   const mentions = useBotMentions(bot, canEdit, sandboxRemoved);
-  const teamBot = useHostOwnerTeamId(props.chat.hostId) !== null;
   const channels = useBotChannelsForm({
-    mentionRows: mentions.installed.length > 0,
     mentionOpen: mentions.active !== null,
     bot,
     botName: props.chat.title,
-    teamBot,
     saved: {
       appearance,
       look: chatMascot(props.chat.id, appearance),
@@ -1392,13 +1388,11 @@ async function unsavedFields(
   writes: ReadonlyArray<FieldWrite>,
   sendPicture: () => Promise<void>,
 ): Promise<ReadonlyArray<string>> {
-  // Trigger writes need a settled binding list. An audience failure can
-  // refresh it, and each install refreshes all the connector reads.
+  // Trigger writes need a settled binding list, and each install refreshes
+  // all the connector reads.
   const failed = new Set<string>();
-  let allowActivation = true;
   for (const phase of [
     "trigger",
-    "restriction",
     "mention-name",
     "mentions",
     undefined,
@@ -1409,23 +1403,19 @@ async function unsavedFields(
         if (item.phase === phase) failed.add(item.field);
       continue;
     }
-    // After every other write: the audience's moves the version the picture
-    // is sent against. A look the host does not hold is not sent.
+    // A look the host does not hold is not sent.
     if (phase === "install" && !failed.has(MASCOT_FIELD)) await sendPicture();
     const fields = writes.filter((item) => item.phase === phase);
     if (fields.length === 0) continue;
     const skipInstall = phase === "install" && failed.has(MASCOT_FIELD);
     const results = await Promise.allSettled(
       fields.map((item) =>
-        skipInstall || (item.activatesDestination && !allowActivation)
-          ? Promise.resolve(false)
-          : item.write(),
+        skipInstall ? Promise.resolve(false) : item.write(),
       ),
     );
     results.forEach((result, index) => {
       if (result.status === "fulfilled" && result.value) return;
       failed.add(fields[index].field);
-      if (phase === "restriction") allowActivation = false;
     });
   }
   return [...failed];

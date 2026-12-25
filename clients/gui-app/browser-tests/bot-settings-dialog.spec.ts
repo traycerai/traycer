@@ -646,7 +646,6 @@ test.describe("desktop Slack channel submenu", () => {
     const writes = (await page.evaluate(connectorOperationsInPage)).filter(
       (operation) =>
         !operation.endsWith(".list") &&
-        operation !== "audience.get" &&
         operation !== "picture.get" &&
         operation !== "webhook.get" &&
         operation !== "options.list" &&
