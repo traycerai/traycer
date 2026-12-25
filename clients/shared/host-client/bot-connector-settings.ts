@@ -647,8 +647,11 @@ export type BotConnectorSettingsAnswer =
  *  - `unauthorized`     — the session was rejected (401).
  *  - `forbidden`        — signed in, but without write access where the bot lives (403).
  *  - `not_found`        — the bot is not visible or editable to this person, or
- *                         the server serves no such route (404).
+ *                         the server serves no such route (404), or it has
+ *                         webhooks switched off (400 on their list).
  *  - `stale`            — a versioned write lost to a newer one; read again (409).
+ *  - `duplicate`        — the bot already has the trigger that was sent (409 on
+ *                         a trigger's create or update).
  *  - `channel_refused`  — Slack refused the handle for a known reason (409 on
  *                         a Slack channel write).
  *  - `place_refused`    — a place's level cannot be set; `message` is the
@@ -669,6 +672,7 @@ export type BotConnectorSettingsFailure =
   | { readonly kind: "forbidden" }
   | { readonly kind: "not_found" }
   | { readonly kind: "stale" }
+  | { readonly kind: "duplicate" }
   | { readonly kind: "mention_taken" }
   | { readonly kind: "channel_refused"; readonly code: SlackChannelRefusal }
   | { readonly kind: "place_refused"; readonly message: string }
@@ -696,6 +700,12 @@ interface RouteCall {
 
 const staleBodySchema = z.object({
   code: z.enum([CONNECTOR_BOT_SETTINGS_STALE, CONNECTOR_BINDING_STALE]),
+});
+const bindingDuplicateBodySchema = z.object({
+  code: z.literal("CONNECTOR_BINDING_DUPLICATE"),
+});
+const invalidRequestBodySchema = z.object({
+  code: z.literal("INVALID_REQUEST"),
 });
 const notConnectedBodySchema = z.object({
   code: z.literal(CONNECTOR_NOT_CONNECTED),
@@ -1547,6 +1557,12 @@ function conflictOf(
   if (notConnectedBodySchema.safeParse(body).success) {
     return { kind: "not_connected" };
   }
+  if (
+    (request.op === "bindings.create" || request.op === "bindings.update") &&
+    bindingDuplicateBodySchema.safeParse(body).success
+  ) {
+    return { kind: "duplicate" };
+  }
   if (request.op.startsWith("webhooks.")) {
     const refused = connectorWebhookConflictBodySchema.safeParse(body);
     return refused.success
@@ -1578,6 +1594,15 @@ function failureOf(
   }
   if (status === 400 && request.op === "service-audience.get") {
     return { kind: "unsupported" };
+  }
+  // The list itself is always well-formed: a server refuses it as a request
+  // only while it does not offer webhooks.
+  if (
+    status === 400 &&
+    request.op === "webhooks.list" &&
+    invalidRequestBodySchema.safeParse(body).success
+  ) {
+    return { kind: "not_found" };
   }
   switch (status) {
     case 401:

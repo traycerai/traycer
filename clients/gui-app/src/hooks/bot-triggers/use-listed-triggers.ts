@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect } from "react";
 import type {
   ConnectorBindingDetails,
   ConnectorBotKey,
@@ -7,6 +7,7 @@ import {
   useTriggerChanges,
   type TriggerChange,
 } from "@/hooks/bot-triggers/use-trigger-changes";
+import { createWindowKept } from "@/components/task-bots/window-kept";
 
 /** A trigger as the list draws it. */
 export interface ListedTrigger {
@@ -27,6 +28,8 @@ interface RemovedTrigger {
   readonly left: boolean;
 }
 
+const useKeptRemovals = createWindowKept<readonly RemovedTrigger[]>([]);
+
 /**
  * A bot's triggers with the ones removed here, each in its old place for as
  * long as the list is open. A press works at once.
@@ -44,13 +47,15 @@ export function useListedTriggers(
   ) => Promise<void>;
 } {
   const { applyTriggerChange, pending, failed } = useTriggerChanges(bot);
-  const [removals, setKept] = useState<readonly RemovedTrigger[]>([]);
+  const [removals, setKept] = useKeptRemovals();
   const kept = stillKept(
     removals,
     bindings,
     (id) => settled && !pending.has(id),
   );
-  if (kept !== removals) setKept(kept);
+  useEffect(() => {
+    if (kept !== removals) setKept(() => kept);
+  }, [kept, removals, setKept]);
   const drawn = withRemoved(bindings, kept);
   return {
     triggers: drawn.map(({ binding, removed }) => ({

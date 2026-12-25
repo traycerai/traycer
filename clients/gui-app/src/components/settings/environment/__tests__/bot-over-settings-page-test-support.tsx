@@ -43,6 +43,8 @@ import {
 import { connectorNamed } from "./connector-list-test-support";
 import { TEAM_TEST_VIEWER } from "./team-configuration-test-support";
 import { json } from "./environment-connectors-github-test-support";
+import { BotOverSettings } from "../bot-over-settings";
+import { SettingsOpenContext } from "./settings-presence-stand-in";
 
 const SIGN_IN: BotConnectorSignIn = {
   identity: TEAM_TEST_VIEWER,
@@ -146,6 +148,9 @@ export async function mountBotPage(initial: PageState) {
   const page = (state: PageState): ReactNode => (
     <BotConnectorSettingsClientContext value={client}>
       {state.settings ? <EnvironmentMcpServersPage /> : null}
+      <SettingsOpenContext value={state.settings}>
+        <BotOverSettings />
+      </SettingsOpenContext>
       {state.visit === null ? null : (
         <EnvironmentMcpServersPage
           visit={{

@@ -151,7 +151,7 @@ for (const phone of [false, true])
     const panel = page.getByRole("dialog", { name: "Listening in Teams" });
     await expect(panel).toBeVisible();
     await expect(
-      panel.getByRole("radiogroup", { name: "Who can message" }),
+      panel.getByRole("combobox", { name: "Who can message" }),
     ).toBeVisible();
     await expect(panel.getByText("Everywhere")).toBeVisible();
     await expect(
@@ -300,7 +300,7 @@ test("mentions-only row still opens Listening in Teams and marks Change teams", 
   const panel = page.getByRole("dialog", { name: "Listening in Teams" });
   await expect(panel).toBeVisible();
   await expect(
-    panel.getByRole("radiogroup", { name: "Who can message" }),
+    panel.getByRole("combobox", { name: "Who can message" }),
   ).toBeVisible();
 
   await open(page, "change-teams-mentions-only");

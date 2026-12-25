@@ -33,6 +33,8 @@ interface ConnectorProposalCardProps {
   readonly connected: boolean;
   readonly dismissed: boolean;
   readonly showConnect: boolean;
+  /** The person may answer the bot's request, so "Not now" is theirs too. */
+  readonly showDismiss: boolean;
   /** Connect is for a service that is partly connected. */
   readonly reconnect: boolean;
   readonly connectDisabled: boolean;
@@ -120,18 +122,21 @@ export function ConnectorProposalCard(
 }
 
 function ConnectorActions(props: ConnectorProposalCardProps): ReactNode {
+  if (!props.showDismiss && !props.showConnect) return null;
   return (
     <ServiceCardActions>
-      <Button
-        type="button"
-        variant="ghost"
-        size="sm"
-        className={SERVICE_CARD_TARGET}
-        disabled={props.dismissDisabled}
-        onClick={props.onDismiss}
-      >
-        {COPY.dismiss}
-      </Button>
+      {props.showDismiss ? (
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          className={SERVICE_CARD_TARGET}
+          disabled={props.dismissDisabled}
+          onClick={props.onDismiss}
+        >
+          {COPY.dismiss}
+        </Button>
+      ) : null}
       {props.showConnect ? (
         <Button
           type="button"

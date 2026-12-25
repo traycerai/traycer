@@ -57,6 +57,14 @@ export function botConnectorRefusal(
   return kind === "forbidden" || kind === "not_found" ? kind : null;
 }
 
+/** The bot already has the trigger that was sent. */
+export function isBotConnectorDuplicate(error: unknown): boolean {
+  return (
+    error instanceof BotConnectorSettingsError &&
+    error.failure.kind === "duplicate"
+  );
+}
+
 /** The write named a version that is no longer the stored one. */
 export function isBotConnectorStale(error: unknown): boolean {
   return (

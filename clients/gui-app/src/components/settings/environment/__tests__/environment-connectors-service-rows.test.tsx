@@ -5,7 +5,11 @@ import {
   oauthAuthnServer,
   authnWritesSince,
 } from "./environment-mcp-servers-test-support";
-import { press, settled } from "./environment-connectors-plain-row-support";
+import {
+  press,
+  sentryServiceRow,
+  settled,
+} from "./environment-connectors-plain-row-support";
 import {
   openForm,
   paste,
@@ -1324,6 +1328,36 @@ function teamsConnectorService(
     ...(teamsAddUrl === null ? {} : { teamsAddUrl }),
   };
 }
+
+describe("a Connect visit for Sentry", () => {
+  it.each([
+    { reason: "sentry_admin_approved", opens: 1 },
+    { reason: "sentry_admin_requested", opens: 0 },
+  ])("opens its page by itself $opens times at $reason", async (state) => {
+    negotiateMethods(ALL_METHODS);
+    const harness = mountVisitPage("editor");
+    harness.cloudResponses.set(`GET ${CONNECTOR_SERVICES_PATH}`, () => ({
+      status: 200,
+      text: JSON.stringify({
+        connectors: [
+          sentryServiceRow({
+            status: "awaiting_approval",
+            statusReason: state.reason,
+            approval: null,
+            tools: null,
+          }),
+        ],
+      }),
+    }));
+    const { runtime } = await mountConnectorReturns(harness, {});
+    renderVisitWindow(harness, "sentry");
+
+    if (state.opens === 0) await continueButton();
+    else await screen.findByText("Waiting for Sentry");
+    await settled(harness);
+    expect(runtime.opened).toHaveLength(state.opens);
+  });
+});
 
 describe("a Connect visit for Teams", () => {
   async function mountTeamsVisit(

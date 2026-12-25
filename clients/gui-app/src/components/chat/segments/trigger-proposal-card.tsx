@@ -116,7 +116,7 @@ export function TriggerProposalCard(props: {
   const { proposal, eventLabel, disconnected, status, actions } = props;
   const { dismissed, readOnly } = proposalState(proposal, actions);
   if (dismissed && props.renderRequest === undefined) return null;
-  const { name, scope } = triggerProposalText(proposal);
+  const { filters, name, scope } = triggerProposalText(proposal);
   const resumes = resumesTrigger(proposal);
   const details = (
     <div
@@ -139,7 +139,7 @@ export function TriggerProposalCard(props: {
     return props.renderRequest({
       kind: resumes ? "Resume trigger" : "Trigger",
       readOnly,
-      subject: [name, scope, eventLabel].join(" · "),
+      subject: [name, scope, eventLabel, ...filters].join(" · "),
       verdict,
       verdictNotice: verdict === "Disconnected" ? statusLine : null,
       body: (
