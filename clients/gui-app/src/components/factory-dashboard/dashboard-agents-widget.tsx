@@ -476,8 +476,8 @@ function AgentIdentity(props: {
       <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
         <span className="flex max-w-full min-w-0 items-baseline gap-1">
           {props.botName === null ? null : (
-            <span className="shrink-0 text-muted-foreground">
-              {props.botName} ›
+            <span className="flex min-w-0 gap-1 text-muted-foreground">
+              <span className="truncate">{props.botName}</span> <span>›</span>
             </span>
           )}
           <DashboardAgentName

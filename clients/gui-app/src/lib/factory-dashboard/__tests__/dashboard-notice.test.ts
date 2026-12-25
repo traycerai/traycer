@@ -129,6 +129,17 @@ describe("what a notice says", () => {
     );
   });
 
+  it("keeps a chart apart from a whole tab, whatever its tab's id", () => {
+    const set = notice("set", [
+      wholeTab("added", "spend", "Spend"),
+      chart("added", "tab", "Tabs", "Reviews"),
+    ]);
+
+    expect(noticeSentence(set, "overview")).toBe(
+      "added the Spend tab, and added the chart “Reviews” to Tabs on Dec 21.",
+    );
+  });
+
   it("says what a removed tab showed is gone when nothing of it was moved", () => {
     const set = notice("set", [wholeTab("removed", "usage", "Usage")]);
 

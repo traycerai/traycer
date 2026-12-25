@@ -57,7 +57,8 @@ export function noticeSentence(
 ): string {
   const groups = new Map<string, NoticeItem[]>();
   for (const item of notice.items) {
-    const key = `${item.action}\n${item.widgetId === null ? "tab" : item.tabId}`;
+    const chartsTabId = item.widgetId === null ? null : item.tabId;
+    const key = JSON.stringify([item.action, chartsTabId]);
     groups.set(key, [...(groups.get(key) ?? []), item]);
   }
   // Only a set spread over tabs has to say where each chart is.

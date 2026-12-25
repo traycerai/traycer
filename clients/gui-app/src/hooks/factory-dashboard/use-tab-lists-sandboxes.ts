@@ -1,5 +1,6 @@
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { useTaskDashboard } from "@/hooks/factory-dashboard/use-task-dashboard";
+import { dashboardRowTabs } from "@/lib/factory-dashboard/dashboard-preview";
 import {
   shownDashboardTab,
   visibleDashboardWidgets,
@@ -19,7 +20,10 @@ export function useTabListsSandboxes(input: {
   return (
     dashboard !== null &&
     visibleDashboardWidgets(
-      shownDashboardTab(dashboard.tabs, input.tabId),
+      shownDashboardTab(
+        dashboardRowTabs(dashboard).map(({ tab }) => tab),
+        input.tabId,
+      ),
     ).some((widget) => widget.source === "sandboxes")
   );
 }

@@ -21,6 +21,7 @@ import { DASHBOARD_EPIC_ID } from "@/components/factory-dashboard/__tests__/dash
 import { DASHBOARD_HOST_ID } from "@/components/factory-dashboard/__tests__/dashboard-host-fixture";
 import { TaskDashboardTile } from "@/components/factory-dashboard/task-dashboard-dialog";
 import type { HostRpcRegistry } from "@/lib/host";
+import { previewOf } from "@/lib/factory-dashboard/__tests__/dashboard-preview-cases";
 import { useSandboxUsageNavigation } from "@/stores/sandboxes/sandbox-usage-navigation";
 import { makeDashboardTileRef } from "@/stores/epics/canvas/tile-schema/dashboard-tile";
 
@@ -217,8 +218,8 @@ describe("threads in an agents list", () => {
       await screen.findByText("Boot time");
 
       const botName = async (agentId: string) =>
-        within(await agentRowNamed(agentId)).queryByText(/›$/)?.textContent ??
-        null;
+        within(await agentRowNamed(agentId)).queryByText("›")?.parentElement
+          ?.textContent ?? null;
 
       expect([
         await botName("agent-boot"),
@@ -431,40 +432,57 @@ describe("a task's sandboxes", () => {
     },
   );
 
-  it("open in the dashboard tile on an agent's own tab, which claims the request", async () => {
-    const user = userEvent.setup();
-    charge([2, 7]);
-    const world = serve([
-      tabOf("mine", [
-        sandboxesWidget(
-          { visualization: "table", query: { sortBy: "charge", limit: 10 } },
-          0,
-        ),
-      ]),
-    ]);
-    tile.client = world.task.client;
-    render(
-      createElement(TaskDashboardTile, {
-        node: makeDashboardTileRef({
-          epicId: DASHBOARD_EPIC_ID,
-          hostId: DASHBOARD_HOST_ID,
-          dashboardTabId: "mine",
-        }),
-        epicId: DASHBOARD_EPIC_ID,
-        viewTabId: "view-tab",
-      }),
-      { wrapper: world.wrapper },
-    );
-    const row = await sandboxButton("Box 7");
-    expect(
-      useSandboxUsageNavigation.getState().openMenuDialogCounts[
-        DASHBOARD_EPIC_ID
+  it.each([
+    {
+      on: "an agent's own tab",
+      tabs: [tabOf("mine", [SANDBOX_TABLE])],
+      adds: [],
+    },
+    {
+      on: "a tab only a preview adds",
+      tabs: [tabOf("usage", [AGENT_LIST])],
+      adds: [
+        {
+          op: "addTab" as const,
+          tabId: "mine",
+          title: "Mine",
+          widgets: [SANDBOX_TABLE],
+          copyOf: null,
+        },
       ],
-    ).toBe(1);
+    },
+  ])(
+    "open in the dashboard tile on $on, which claims the request",
+    async ({ tabs, adds }) => {
+      const user = userEvent.setup();
+      charge([2, 7]);
+      const world = serve(tabs);
+      const previews = adds.length === 0 ? [] : [await previewOf(tabs, adds)];
+      world.task.change((dashboard) => ({ ...dashboard, previews }));
+      tile.client = world.task.client;
+      render(
+        createElement(TaskDashboardTile, {
+          node: makeDashboardTileRef({
+            epicId: DASHBOARD_EPIC_ID,
+            hostId: DASHBOARD_HOST_ID,
+            dashboardTabId: "mine",
+          }),
+          epicId: DASHBOARD_EPIC_ID,
+          viewTabId: "view-tab",
+        }),
+        { wrapper: world.wrapper },
+      );
+      const row = await sandboxButton("Box 7");
+      expect(
+        useSandboxUsageNavigation.getState().openMenuDialogCounts[
+          DASHBOARD_EPIC_ID
+        ],
+      ).toBe(1);
 
-    await user.click(row);
+      await user.click(row);
 
-    await screen.findByTestId("dashboard-sandbox-detail");
-    expect(screen.getByTestId("task-dashboard-tile")).toBeDefined();
-  });
+      await screen.findByTestId("dashboard-sandbox-detail");
+      expect(screen.getByTestId("task-dashboard-tile")).toBeDefined();
+    },
+  );
 });
