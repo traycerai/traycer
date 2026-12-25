@@ -1,21 +1,29 @@
-import { CURRENT_EPIC_VERSION } from "@traycer-clients/shared/epic/epic-version";
-import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
-import type {
-  CreateChatInitialMessageV15,
-  TaskRepoIdentifier,
-} from "@traycer/protocol/host/epic/unary-schemas";
 import type { HostRpcRegistry } from "@traycer/protocol/host/registry";
-import type { WorktreeFolderIntent } from "@traycer/protocol/host/worktree-schemas";
 import type { RequestOfMethod } from "@traycer/protocol/host-transport/remote/rpc-types";
-import type { Chat, ComputerClient, Task } from "../../client";
-import { confirmFirstMessage } from "./first-message";
+import type { EpicCreateRefusal } from "@traycer/protocol/host/epic/unary-schemas";
+import {
+  type LocalStoreRepairRequest,
+  openLocalStoreRepair,
+} from "@/stores/local-store/local-store-repair-store";
+import type { Chat, ComputerClient } from "../../client";
+import type { Toast } from "../shell/toast";
 
 export type Remote = NonNullable<ComputerClient["remote"]>;
 
-export async function request<M extends keyof HostRpcRegistry & string>(
+export function request<M extends keyof HostRpcRegistry & string>(
   remote: Remote,
   method: M,
   params: RequestOfMethod<HostRpcRegistry, M>,
+) {
+  return requestWithin(remote, method, params, undefined);
+}
+
+/** `timeoutMs` undefined is the connection's own limit for an answer. */
+export async function requestWithin<M extends keyof HostRpcRegistry & string>(
+  remote: Remote,
+  method: M,
+  params: RequestOfMethod<HostRpcRegistry, M>,
+  timeoutMs: number | undefined,
 ) {
   if (remote.signal.aborted) throw new Error("Disconnected");
   const result = await remote.session.sendUnary(
@@ -24,7 +32,7 @@ export async function request<M extends keyof HostRpcRegistry & string>(
     null,
     remote.signal,
     null,
-    undefined,
+    timeoutMs,
     false,
     null,
   );
@@ -32,26 +40,44 @@ export async function request<M extends keyof HostRpcRegistry & string>(
   return result;
 }
 
-export const factoryChoices = [
-  {
-    label: "Review every pull request",
-    bot: "Reviews",
-    task: "Pull request Factory",
-  },
-  {
-    label: "Ship the weekly release",
-    bot: "Release",
-    task: "Weekly release Factory",
-  },
-  { label: "Sort new bug reports", bot: "Triage", task: "Bug report Factory" },
-  {
-    label: "Keep dependencies up to date",
-    bot: "Updates",
-    task: "Dependency Factory",
-  },
-];
-
 export class CreateRefused extends Error {}
+
+/** The computer cannot open its local store, which a person can have repaired. */
+class StoreRefused extends CreateRefused {
+  constructor(readonly repair: LocalStoreRepairRequest) {
+    super(`${repair.refusal.message} ${repair.refusal.remedy}`);
+  }
+}
+
+/** The error for a computer's own refusal to create something. */
+export function refusedBy(
+  hostId: string,
+  refusal: {
+    readonly kind: string;
+    readonly message: string;
+    readonly remedy: string;
+  },
+): CreateRefused {
+  const { kind, message, remedy } = refusal;
+  if (kind !== "local-store-unavailable")
+    return new CreateRefused(`${message} ${remedy}`);
+  const store: EpicCreateRefusal = { kind, message, remedy };
+  return new StoreRefused({ hostId, refusal: store });
+}
+
+/** What to tell the person, with Repair where that is the way out. */
+export function refusalToast(error: unknown): Toast {
+  if (!(error instanceof CreateRefused))
+    return { message: "Couldn't create task.", tone: "error" };
+  return {
+    message: error.message,
+    tone: "error",
+    action:
+      error instanceof StoreRefused
+        ? { label: "Repair", onPress: () => openLocalStoreRepair(error.repair) }
+        : undefined,
+  };
+}
 
 export async function addChat(
   remote: Remote | null,
@@ -72,10 +98,7 @@ export async function addChat(
       parentId,
       workspaceMode: bindings?.rows.length === 0 ? "folderless" : "inherit",
     });
-    if (result.refusal)
-      throw new CreateRefused(
-        result.refusal.message + " " + result.refusal.remedy,
-      );
+    if (result.refusal) throw refusedBy(remote.hostId, result.refusal);
     if (result.chatId !== chatId) throw new Error("Unexpected chat");
   }
   const now = Date.now();
@@ -86,157 +109,5 @@ export async function addChat(
     parentId,
     createdAt: now,
     updatedAt: now,
-  };
-}
-
-export interface Created {
-  task: Task;
-  chat: Chat;
-  initialMessage: string;
-  deliveryUnconfirmed: boolean;
-  factoryPending: boolean;
-}
-
-export async function markFactory(
-  remote: Remote,
-  epicId: string,
-): Promise<boolean> {
-  // Personal tasks are promoted to the cloud after creation. Only the kind
-  // write is safe to repeat while the cloud record catches up.
-  for (const wait of [0, 1000, 2000, 4000]) {
-    if (remote.signal.aborted) return false;
-    if (wait) await new Promise<void>((resolve) => setTimeout(resolve, wait));
-    try {
-      await request(remote, "epic.setTaskKind", {
-        epicId,
-        kind: "factory",
-        appearance: null,
-      });
-      return true;
-    } catch (error) {
-      if (!(
-        error instanceof Error &&
-        "code" in error &&
-        (error.code === "E_INVALID_ARGUMENT" ||
-          error.code === "E_WRITE_NOT_APPLIED")
-      ))
-        return false;
-    }
-  }
-  return false;
-}
-
-export async function startTask(
-  remote: Remote | null,
-  kind: "task" | "factory",
-  text: string,
-  settings: ChatRunSettings,
-  folders: readonly WorktreeFolderIntent[],
-): Promise<Created> {
-  const choice =
-    kind === "factory"
-      ? factoryChoices.find((item) => item.label === text.trim())
-      : undefined;
-  const now = Date.now();
-  const epicId = globalThis.crypto.randomUUID();
-  const chatId = globalThis.crypto.randomUUID();
-  const title = choice?.task ?? "";
-  const task: Task = {
-    id: epicId,
-    kind,
-    title: title || text.trim().replace(/\s+/g, " ").slice(0, 72),
-    createdAt: now,
-    updatedAt: now,
-  };
-  const chat: Chat = {
-    id: chatId,
-    kind: "bot",
-    title: choice?.bot ?? "New bot",
-    createdAt: now,
-    updatedAt: now,
-  };
-  if (remote === null) {
-    return {
-      task,
-      chat,
-      initialMessage: text,
-      deliveryUnconfirmed: false,
-      factoryPending: false,
-    };
-  }
-
-  const initialMessage: CreateChatInitialMessageV15 = {
-    messageId: globalThis.crypto.randomUUID(),
-    clientActionId: globalThis.crypto.randomUUID(),
-    content: {
-      type: "doc",
-      content: text.split(/\r?\n/).map((line) => ({
-        type: "paragraph",
-        content: line ? [{ type: "text", text: line }] : [],
-      })),
-    },
-    settings,
-    sender: { type: "user", userId: remote.userId },
-    accountContext: { type: "PERSONAL" },
-    sentFromHostId: null,
-  };
-  const repos = new Map<string, TaskRepoIdentifier>();
-  for (const { repoIdentifier: repo } of folders) {
-    if (repo) repos.set(`${repo.owner}/${repo.repo}`, repo);
-  }
-  const response = await request(remote, "epic.create", {
-    owner: null,
-    epic: {
-      id: epicId,
-      title,
-      initialUserPrompt: text,
-      status: "todo",
-      createdBy: remote.userId,
-      createdAt: now,
-      updatedAt: now,
-      version: CURRENT_EPIC_VERSION,
-      specCount: 0,
-      ticketCount: 0,
-      storyCount: 0,
-      reviewCount: 0,
-    },
-    repoIdentifiers: Array.from(repos.values()),
-    workspaces: folders.map(({ workspacePath }) => ({ workspacePath })),
-    chat: {
-      chatId,
-      hostId: remote.hostId,
-      title: choice?.bot ?? "",
-      parentId: null,
-      workspaceMode: folders.length ? "inherit" : "folderless",
-      worktreeIntent: folders.length
-        ? {
-            entries: folders.map((entry, i) => ({
-              ...entry,
-              isPrimary: i === 0,
-            })),
-          }
-        : null,
-      initialMessage,
-    },
-  });
-  if (response.refusal)
-    throw new CreateRefused(
-      response.refusal.message + " " + response.refusal.remedy,
-    );
-  // From here on, failure cannot return the UI to a create button. A task
-  // already exists, even when either follow-up operation fails.
-  const [delivered, marked] = await Promise.all([
-    response.initialTurnStarted === true ||
-      confirmFirstMessage(remote, epicId, chatId, initialMessage).catch(
-        () => false,
-      ),
-    kind !== "factory" || markFactory(remote, epicId),
-  ]);
-  return {
-    task: marked ? task : { ...task, kind: "task" },
-    chat,
-    initialMessage: "",
-    deliveryUnconfirmed: !delivered,
-    factoryPending: !marked,
   };
 }

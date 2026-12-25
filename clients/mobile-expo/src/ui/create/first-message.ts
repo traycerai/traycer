@@ -136,6 +136,9 @@ export async function confirmFirstMessage(
           onHeldUpdatesChanged: ignore,
           onThinkingTokens: ignore,
           onPersonWriteChanged: ignore,
+          onAccessPublicationChanged: ignore,
+          onChatHistoryChanged: ignore,
+          onCodexGoalChanged: ignore,
         },
       });
       if (settled) stream.close();
