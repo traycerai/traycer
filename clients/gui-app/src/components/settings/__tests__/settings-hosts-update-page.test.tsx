@@ -544,7 +544,7 @@ function SidebarReader(): ReactNode {
   useEffect(() => {
     sidebarReader.rerender = () => setTurn((turn) => turn + 1);
   }, []);
-  useEnvironmentHostLists([PERSONAL_ENVIRONMENT_ID], true);
+  useEnvironmentHostLists([PERSONAL_ENVIRONMENT_ID], true, "left-out");
   return null;
 }
 

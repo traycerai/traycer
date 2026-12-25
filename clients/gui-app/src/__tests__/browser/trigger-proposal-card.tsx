@@ -177,6 +177,7 @@ function PendingRequestsFixture() {
     <main className={TRANSCRIPT}>
       {kinds.map((kind) => (
         <RequestShell
+          find={null}
           key={kind}
           label={kind}
           kind={kind}

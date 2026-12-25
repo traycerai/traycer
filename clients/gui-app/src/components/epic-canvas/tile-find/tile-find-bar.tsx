@@ -4,6 +4,7 @@ import {
   useCallback,
   useEffect,
   useRef,
+  useState,
 } from "react";
 import {
   CaseSensitive,
@@ -29,6 +30,8 @@ import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 // match on every findInPage, which flashes while typing. Mirrors the artifact
 // adapter's rescan debounce window (ARTIFACT_FIND_RESCAN_DEBOUNCE_MS).
 const TYPED_FIND_QUERY_DEBOUNCE_MS = 80;
+
+const SEARCHING_LABEL_DELAY_MS = 150;
 
 interface TileFindBarProps {
   readonly tileInstanceId: string;
@@ -394,7 +397,8 @@ function TileFindStatusLabel(props: {
   readonly snapshot: TileFindStateSnapshot;
   readonly noMatchesLabel: string;
 }) {
-  const { snapshot, noMatchesLabel } = props;
+  const { noMatchesLabel } = props;
+  const snapshot = useSettledSnapshot(props.snapshot);
   const label = statusLabel(snapshot, noMatchesLabel);
   if (label === null) return null;
   const destructive =
@@ -411,7 +415,8 @@ function TileFindStatusLabel(props: {
     >
       <span
         className={cn(
-          "min-w-[5ch] text-right text-ui-xs text-muted-foreground",
+          // Room left beside the input and the buttons in the bar's own cap.
+          "max-w-[min(42vw,16rem)] min-w-[5ch] truncate text-right text-ui-xs text-muted-foreground",
           destructive && "text-destructive",
           snapshot.status === "partial" && "text-warning-foreground",
         )}
@@ -421,6 +426,40 @@ function TileFindStatusLabel(props: {
       </span>
     </TooltipWrapper>
   );
+}
+
+/**
+ * The snapshot to read out: a search answered within
+ * {@link SEARCHING_LABEL_DELAY_MS} never shows as searching, so the bar does
+ * not change its words and width twice on every key. Only words that lasted a
+ * frame are held: a new search can pass through a reading nobody saw on its
+ * way to searching.
+ */
+function useSettledSnapshot(
+  snapshot: TileFindStateSnapshot,
+): TileFindStateSnapshot {
+  const [answered, setAnswered] = useState(snapshot);
+  const [searchIsSlow, setSearchIsSlow] = useState(false);
+  const searching = snapshot.status === "searching";
+  useEffect(() => {
+    if (searching) return undefined;
+    const frame = requestAnimationFrame(() => setAnswered(snapshot));
+    return () => cancelAnimationFrame(frame);
+  }, [searching, snapshot]);
+  // Once per search, whatever the search reports meanwhile: a reply that
+  // streams in reports on every update.
+  useEffect(() => {
+    if (!searching) return undefined;
+    const timer = setTimeout(
+      () => setSearchIsSlow(true),
+      SEARCHING_LABEL_DELAY_MS,
+    );
+    return () => {
+      clearTimeout(timer);
+      setSearchIsSlow(false);
+    };
+  }, [searching]);
+  return searching && !searchIsSlow ? answered : snapshot;
 }
 
 function statusLabel(

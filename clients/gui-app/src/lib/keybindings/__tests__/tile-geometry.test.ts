@@ -173,3 +173,50 @@ describe("readTileRects normalizes pane-scoped child markers", () => {
     expect(findNeighbor(rects[0], rects, "right")).toBe("pane-B");
   });
 });
+
+describe("readTileRects and the tasks around a pane", () => {
+  afterEach(() => {
+    document.body.innerHTML = "";
+    vi.restoreAllMocks();
+  });
+
+  /** A top-level surface as `TopLevelTabHost` marks it, holding one pane. */
+  function appendTask(
+    paneId: string,
+    visible: boolean,
+    box: readonly [number, number, number, number],
+  ): void {
+    const surface = document.createElement("div");
+    surface.dataset.surfaceRef = `epic:${paneId}`;
+    surface.dataset.visible = String(visible);
+    const pane = document.createElement("div");
+    pane.dataset.groupId = paneId;
+    vi.spyOn(pane, "getBoundingClientRect").mockReturnValue(
+      new DOMRect(...box),
+    );
+    surface.append(pane);
+    document.body.append(surface);
+  }
+
+  function neighborOf(paneId: string, dir: "left" | "right"): string | null {
+    const rects = readTileRects(document);
+    const active = rects.find((each) => each.id === paneId);
+    if (active === undefined) throw new Error(`${paneId} was not read`);
+    return findNeighbor(active, rects, dir);
+  }
+
+  it("finds no neighbour in a hidden task", () => {
+    appendTask("shown", true, [300, 40, 900, 600]);
+    appendTask("hidden", false, [0, 0, 0, 0]);
+
+    expect(neighborOf("shown", "left")).toBeNull();
+  });
+
+  it("moves into the other task of a split and back", () => {
+    appendTask("one", true, [300, 40, 450, 600]);
+    appendTask("two", true, [750, 40, 450, 600]);
+
+    expect(neighborOf("one", "right")).toBe("two");
+    expect(neighborOf("two", "left")).toBe("one");
+  });
+});

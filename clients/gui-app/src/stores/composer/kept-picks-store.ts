@@ -215,6 +215,21 @@ export function messageParked(chat: KeptPicksChat): boolean {
     .parked.some((entry) => keptPicksKey(entry) === key);
 }
 
+/** For a chat that now lives on `chat.hostId`: drops what was picked elsewhere. */
+export function dropKeptPicksOnOtherHosts(
+  chat: Omit<KeptPicksChat, "userId">,
+): void {
+  const { byChat, drop } = useKeptPicksStore.getState();
+  for (const { chat: kept } of Object.values(byChat)) {
+    if (
+      kept.epicId === chat.epicId &&
+      kept.chatId === chat.chatId &&
+      kept.hostId !== chat.hostId
+    )
+      drop(kept);
+  }
+}
+
 /** The signed-in person's picks for a chat, or `null`, and the chat as theirs. */
 export function useKeptPicks(input: Omit<KeptPicksChat, "userId">): {
   readonly chat: KeptPicksChat;
