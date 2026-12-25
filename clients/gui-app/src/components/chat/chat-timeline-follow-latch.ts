@@ -13,6 +13,7 @@ import type {
   LegendListState,
 } from "@legendapp/list/react";
 import { VIEWPORT_ACTIVE_ANCHOR_OFFSET_PX } from "@/components/chat/chat-messages-scroll-helpers";
+import { watchChatSelectionAutoScroll } from "@/components/chat/chat-selection-auto-scroll";
 import type { AppLogFields } from "@/lib/logger";
 import { LIVE_ASSISTANT_ROW_ID } from "@/stores/chats/rendered-messages";
 import { SANDBOX_SCROLL_GESTURE_EVENT } from "@/lib/sandbox/bridge-host";
@@ -4786,6 +4787,11 @@ export function useChatTimelineFollowLatch(
     const node = scrollNode;
     if (!node) return;
 
+    const stopSelectionAutoScroll = watchChatSelectionAutoScroll(
+      node,
+      noteReaderGesture,
+    );
+
     let heldFrame: number | null = null;
     let renderedContentObserver: MutationObserver | null = null;
     const content = node.querySelector(
@@ -5481,6 +5487,7 @@ export function useChatTimelineFollowLatch(
     followEndIfPermitted();
 
     return () => {
+      stopSelectionAutoScroll();
       node.removeEventListener(
         "legend-list-reader-anchor-held",
         onReaderAnchorHeld,
