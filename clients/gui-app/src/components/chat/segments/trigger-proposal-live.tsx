@@ -55,6 +55,7 @@ import { TriggerProposalCard, DeclineProposal } from "./trigger-proposal-card";
 import {
   NEW_PROPOSAL_NEEDED,
   proposedEventLabel,
+  resumesTrigger,
   SCOPE_UNAVAILABLE,
   triggerProposalView,
   type ProposalView,
@@ -338,6 +339,14 @@ function useProposalWrites(
     dismissFailed: dismiss.isError || dismiss.data?.kind === "error",
     canDismiss: client !== null && dismissSupported,
     inFlight: () => queries.isMutating({ mutationKey }) > 0,
+    /** Whether the trigger is there, whoever added it. */
+    isAdded: async () => {
+      const list = await sendBotConnectorRead(viewer, {
+        op: "bindings.list",
+        bot: reference,
+      });
+      return list.proposalDecision?.state === "bound";
+    },
   };
 }
 
@@ -364,11 +373,7 @@ function useAlwaysAllow(
     )
   )
     return null;
-  // The trigger itself is added by then, which is what the card goes on to say.
-  return () =>
-    standing.allow({ provider, action: CONNECTOR_SET_UP_ACTION }).catch(() => {
-      toast.error("Couldn’t save Always allow");
-    });
+  return () => standing.allow({ provider, action: CONNECTOR_SET_UP_ACTION });
 }
 
 function proposalStatus(
@@ -378,15 +383,18 @@ function proposalStatus(
     readonly dismissFailed: boolean;
     readonly allowFailed: boolean;
     readonly scopeGone: boolean;
+    readonly resumes: boolean;
   },
 ) {
-  const { loading, dismissFailed, allowFailed, scopeGone } = flags;
+  const { loading, dismissFailed, allowFailed, scopeGone, resumes } = flags;
   const pending = view.action === "allow" || view.action === "connect";
   let status = view.status;
   if (status === "Unavailable" && loading) status = "Checking…";
   if (pending && dismissFailed) status = "Couldn’t dismiss";
-  if (view.action === "allow" && allowFailed)
-    status = scopeGone ? SCOPE_UNAVAILABLE : "Couldn’t add trigger";
+  if (view.action === "allow" && allowFailed) {
+    const failed = resumes ? "Couldn’t resume trigger" : "Couldn’t add trigger";
+    status = scopeGone ? SCOPE_UNAVAILABLE : failed;
+  }
 
   return status;
 }
@@ -431,6 +439,7 @@ function EditableCard(props: EditableProps) {
     dismissFailed,
     canDismiss,
     inFlight,
+    isAdded,
   } = useProposalWrites(props, client, confirmed);
   const changed =
     allow.error instanceof ConnectionChanged &&
@@ -440,7 +449,7 @@ function EditableCard(props: EditableProps) {
     changed ? { ...confirmed, installKey: null, github: null } : confirmed,
     duplicate,
   );
-  const always = useAlwaysAllow(bot, proposal);
+  const allowLater = useAlwaysAllow(bot, proposal);
   const [selection, select] = useState("");
   if (dismissed) {
     return (
@@ -457,16 +466,27 @@ function EditableCard(props: EditableProps) {
   }
   const canPress = !busy && viewer.ready && !loading;
   const chosen = selectedAccount(view, selection);
-  function approve(then: (() => Promise<void>) | null) {
+  function approve(always: (() => Promise<void>) | null) {
     if (!canPress || !mayWrite() || !chosen || scopeGone || inFlight()) return;
     const release = slot.take("allow");
-    if (release)
-      void allow
-        .mutateAsync(chosen.installKey)
-        .then((added) => (added === null ? undefined : then?.()))
-        // The card says itself that a trigger wasn't added.
-        .catch(() => undefined)
-        .finally(release);
+    if (release) void add(chosen.installKey, always).finally(release);
+  }
+  async function add(
+    installKey: string,
+    always: (() => Promise<void>) | null,
+  ): Promise<void> {
+    // The card says itself that a trigger wasn't added.
+    const answered = await allow.mutateAsync(installKey).then(
+      (added) => added !== null,
+      () => false,
+    );
+    if (always === null) return;
+    try {
+      // It is there too when the answer was lost or someone else was first.
+      if (answered || (await isAdded())) await always();
+    } catch {
+      toast.error("Couldn’t save Always allow");
+    }
   }
   function decline() {
     if (!canPress || !mayWrite() || !canDismiss || inFlight()) return;
@@ -488,6 +508,7 @@ function EditableCard(props: EditableProps) {
     dismissFailed,
     allowFailed: allow.isError && !(allow.error instanceof ConnectionChanged),
     scopeGone,
+    resumes: resumesTrigger(proposal),
   });
   const retry =
     status === "Unavailable" || (view.action === "connect" && placement.failed);
@@ -522,7 +543,7 @@ function EditableCard(props: EditableProps) {
                 }
           }
           approve={scopeGone ? null : () => approve(null)}
-          always={always === null ? null : () => approve(always)}
+          always={allowLater === null ? null : () => approve(allowLater)}
           retry={
             retry
               ? () => {

@@ -1,7 +1,11 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { TriggerProposalStamp } from "@traycer/protocol/persistence/epic/connector-proposal";
+import type {
+  DeferredTriggerProposalStamp,
+  TriggerProposalStamp,
+} from "@traycer/protocol/persistence/epic/connector-proposal";
+import { proposalFindText } from "@/components/chat/segments/proposal-card-text";
 import { ProposalRequestShell } from "@/components/chat/segments/request-shell";
 import { TriggerProposalCard } from "@/components/chat/segments/trigger-proposal-card";
 
@@ -216,6 +220,159 @@ describe("TriggerProposalCard", () => {
       screen.getByText("Issue created");
       screen.getByText("Level · fatal");
       expect(screen.queryByText("Resume trigger")).toBeNull();
+    },
+  );
+});
+
+/** The card for `proposal`, and the words Find counts in it. */
+function drawAndCount(
+  proposal: TriggerProposalStamp | DeferredTriggerProposalStamp,
+): string | null {
+  render(
+    <TriggerProposalCard
+      blockId="proposal-block"
+      proposal={proposal}
+      eventLabel="Issue created"
+      status={null}
+      disconnected={false}
+      actions={null}
+    />,
+  );
+  return proposalFindText(
+    "state" in proposal
+      ? { deferredTriggerProposal: proposal }
+      : { triggerProposal: proposal },
+    false,
+  );
+}
+
+function textsAfter(first: Element, skipped: number): ReadonlyArray<string> {
+  return Array.from(first.parentElement?.children ?? [])
+    .slice(skipped)
+    .map((element) => element.textContent);
+}
+
+describe("a trigger's filters on its card, as Find counts them", () => {
+  it.each<{
+    readonly catalogueId: string;
+    readonly eventKind: string;
+    readonly filters: TriggerProposalStamp["filters"];
+    readonly lines: ReadonlyArray<string>;
+  }>([
+    {
+      catalogueId: "sentry",
+      eventKind: "issue.created",
+      filters: { levels: ["fatal", "error"] },
+      lines: ["Fatal, Error"],
+    },
+    {
+      catalogueId: "sentry",
+      eventKind: "alert.triggered",
+      filters: { rules: ["id:7:Checkout error spike"] },
+      lines: ["Checkout error spike"],
+    },
+    {
+      catalogueId: "sentry",
+      eventKind: "alert.triggered",
+      filters: { rules: ["id:7:Checkout error spike", "id:9"] },
+      lines: ["Checkout error spike, Rule 9"],
+    },
+    {
+      catalogueId: "sentry",
+      eventKind: "alert.triggered",
+      filters: { rules: ["My rule"] },
+      lines: ["My rule"],
+    },
+    {
+      catalogueId: "sentry",
+      eventKind: "issue.created",
+      filters: {},
+      lines: ["All levels"],
+    },
+    {
+      catalogueId: "sentry",
+      eventKind: "issue.regressed",
+      filters: { levels: [] },
+      lines: ["All levels"],
+    },
+    {
+      catalogueId: "sentry",
+      eventKind: "alert.triggered",
+      filters: {},
+      lines: ["Any rule"],
+    },
+    {
+      catalogueId: "sentry",
+      eventKind: "issue.resolved",
+      filters: {},
+      lines: [],
+    },
+    {
+      catalogueId: "github",
+      eventKind: "issue.created",
+      filters: {},
+      lines: [],
+    },
+  ])(
+    "says $lines on the resume card of $catalogueId $eventKind with $filters",
+    ({ catalogueId, eventKind, filters, lines }) => {
+      const found = drawAndCount({
+        ...PROPOSAL,
+        catalogueId,
+        eventKind,
+        filters,
+        heldBecause: "paused",
+      });
+
+      const scope = screen.getByText(/^checkout-web/);
+      // The card's name and its scope stand above the lines.
+      expect(textsAfter(scope, 2)).toEqual(lines);
+      expect(found?.split("\n").slice(2)).toEqual(lines);
+    },
+  );
+
+  const CHIPS: ReadonlyArray<{
+    readonly filters: TriggerProposalStamp["filters"];
+    readonly chips: ReadonlyArray<string>;
+  }> = [
+    {
+      filters: { rules: ["id:7:Checkout error spike"] },
+      chips: ["Rule · Checkout error spike"],
+    },
+    { filters: { rules: ["id:9"] }, chips: ["Rule · 9"] },
+    { filters: { levels: ["fatal"] }, chips: ["Level · fatal"] },
+    { filters: { rules: [] }, chips: [] },
+  ];
+
+  it.each(CHIPS)(
+    "draws the chips $chips on the ordinary card",
+    ({ filters, chips }) => {
+      const found = drawAndCount({ ...PROPOSAL, filters });
+
+      // The event's chip stands first.
+      expect(textsAfter(screen.getByText("Issue created"), 1)).toEqual(chips);
+      expect(found?.split("\n").slice(2)).toEqual(chips);
+    },
+  );
+
+  it.each(CHIPS)(
+    "draws the chips $chips on the waiting card",
+    ({ filters, chips }) => {
+      const { catalogueId, scopeKey, eventKind, reason, installSnapshot } =
+        PROPOSAL;
+      const found = drawAndCount({
+        catalogueId,
+        scopeKey,
+        eventKind,
+        filters,
+        reason,
+        installSnapshot,
+        state: "waiting",
+      });
+
+      expect(textsAfter(screen.getByText("Issue created"), 1)).toEqual(chips);
+      // A waiting card's event is counted too.
+      expect(found?.split("\n").slice(3)).toEqual(chips);
     },
   );
 });

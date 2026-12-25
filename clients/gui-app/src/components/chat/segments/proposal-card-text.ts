@@ -1,3 +1,4 @@
+import { readSentryRule } from "@traycer/protocol/environment/connector-bot-settings";
 import { connectorCatalogueName } from "@traycer/protocol/environment/connector-catalogue";
 import type {
   DeferredTriggerProposalStamp,
@@ -12,6 +13,49 @@ export function proposalFindUnitId(blockId: string): string {
   return `proposal:${blockId}`;
 }
 
+/** What a Sentry trigger with no filter listens to, as its row says it. */
+const UNFILTERED: ReadonlyMap<string, string> = new Map([
+  ["issue.created", "All levels"],
+  ["issue.regressed", "All levels"],
+  ["alert.triggered", "Any rule"],
+]);
+
+/** A filter as a chip, or in the words the trigger's row has for it. */
+function filterText(
+  key: string,
+  values: ReadonlyArray<string>,
+  inRow: boolean,
+): string {
+  if (inRow && key === "levels") {
+    return values
+      .map((level) => level.charAt(0).toUpperCase() + level.slice(1))
+      .join(", ");
+  }
+  const label = triggerParameterLabel(key);
+  if (key !== "rules") return `${label} · ${values.join(", ")}`;
+  const rules = values.map((value) => {
+    const { id, name } = readSentryRule(value);
+    return name ?? (inRow ? `${label} ${id}` : id);
+  });
+  return inRow ? rules.join(", ") : `${label} · ${rules.join(", ")}`;
+}
+
+function filterTexts(
+  proposal: TriggerProposalStamp | DeferredTriggerProposalStamp,
+): ReadonlyArray<string> {
+  const inRow = resumesTrigger(proposal);
+  const texts = Object.entries(proposal.filters).flatMap(([key, value]) => {
+    const values = Array.isArray(value) ? value : [String(value)];
+    // An empty list filters nothing out.
+    return values.length === 0 ? [] : [filterText(key, values, inRow)];
+  });
+  if (!inRow || texts.length > 0 || proposal.catalogueId !== "sentry") {
+    return texts;
+  }
+  const all = UNFILTERED.get(proposal.eventKind);
+  return all === undefined ? [] : [all];
+}
+
 /** What a proposed trigger's card names besides its event. */
 export function triggerProposalText(
   proposal: TriggerProposalStamp | DeferredTriggerProposalStamp,
@@ -20,16 +64,10 @@ export function triggerProposalText(
   readonly scope: string;
   readonly filters: ReadonlyArray<string>;
 } {
-  const resumes = resumesTrigger(proposal);
   return {
     name: connectorCatalogueName(proposal.catalogueId) ?? proposal.catalogueId,
     scope: "state" in proposal ? proposal.scopeKey : proposal.scopeLabel,
-    filters: Object.entries(proposal.filters).map(([key, value]) => {
-      const values = Array.isArray(value) ? value.join(", ") : String(value);
-      return resumes && key === "levels"
-        ? values.charAt(0).toUpperCase() + values.slice(1)
-        : `${triggerParameterLabel(key)} · ${values}`;
-    }),
+    filters: filterTexts(proposal),
   };
 }
 

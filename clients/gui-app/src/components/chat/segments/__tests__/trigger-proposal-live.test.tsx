@@ -8,7 +8,15 @@ import {
 } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
 import { toast } from "sonner";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+  type MockInstance,
+} from "vitest";
 import type {
   BotConnectorSettingsRequest,
   BotConnectorSettingsResult,
@@ -76,7 +84,7 @@ const state = vi.hoisted(() => ({
   binding: null as ConnectorBindingDetails | null,
   alreadyAdded: false,
   allowAnswerLost: false,
-  allowFailure: false,
+  allowFailure: null as BotConnectorSettingsResult | null,
   allowHold: null as Promise<void> | null,
   standing: [] as ConnectorStandingRow[],
   standingReadFailure: null as BotConnectorSettingsResult | null,
@@ -332,7 +340,7 @@ function answer(
       };
     case "bindings.allow": {
       state.allowWrites.push(request.write);
-      if (state.allowFailure) return { kind: "not_found" };
+      if (state.allowFailure !== null) return state.allowFailure;
       const binding = bindingFor(
         request.write.installKey,
         false,
@@ -466,7 +474,7 @@ beforeEach(() => {
   state.binding = null;
   state.alreadyAdded = false;
   state.allowAnswerLost = false;
-  state.allowFailure = false;
+  state.allowFailure = null;
   state.allowHold = null;
   state.standing = [];
   state.standingReadFailure = null;
@@ -842,7 +850,7 @@ describe("TriggerProposalLive", () => {
     "asks for another proposal when Allow refuses the scope in $name",
     async ({ name, mountView }) => {
       state.installKeys = ["sentry-install-1"];
-      state.allowFailure = true;
+      state.allowFailure = { kind: "not_found" };
       const proposal: TriggerProposalStamp = {
         ...PROPOSAL,
         installSnapshot: {
@@ -1454,7 +1462,7 @@ describe("Always allow on a trigger the bot may not set up by itself", () => {
   });
 
   it("allows nothing for good where the trigger can't be added", async () => {
-    state.allowFailure = true;
+    state.allowFailure = { kind: "not_found" };
     mount(HELD, { canEdit: true });
 
     fireEvent.click(
@@ -1508,6 +1516,146 @@ describe("Always allow on a trigger the bot may not set up by itself", () => {
 
     expect(writes()).toEqual(["bindings.allow"]);
   });
+
+  describe("a trigger added without this press hearing of it", () => {
+    let toasted: MockInstance<typeof toast.error>;
+    beforeEach(() => {
+      toasted = vi.spyOn(toast, "error");
+    });
+    afterEach(() => {
+      toasted.mockRestore();
+    });
+
+    const COULD_NOT_SAVE = ["Couldn’t save Always allow"];
+
+    /** Somebody else's Allow, landing after the card was drawn. */
+    function addElsewhere(): void {
+      const binding = bindingFor("sentry-install-1", false, "manual", null);
+      state.binding = binding;
+      state.decision = {
+        state: "bound",
+        bindingId: binding.id,
+        createdAt: binding.createdAt,
+      };
+    }
+
+    it.each([
+      {
+        how: "its answer is lost",
+        card: "Trigger added",
+        land: () => {
+          state.allowAnswerLost = true;
+        },
+        standingFails: false,
+        sent: ["bindings.allow", "standing.allow"],
+        toasts: [],
+      },
+      {
+        how: "its answer is lost",
+        card: "Trigger added",
+        land: () => {
+          state.allowAnswerLost = true;
+        },
+        standingFails: true,
+        sent: ["bindings.allow", "standing.allow"],
+        toasts: [COULD_NOT_SAVE],
+      },
+      {
+        how: "somebody else was first",
+        card: "Already added",
+        land: addElsewhere,
+        standingFails: false,
+        sent: ["standing.allow"],
+        toasts: [],
+      },
+      {
+        how: "somebody else was first",
+        card: "Already added",
+        land: addElsewhere,
+        standingFails: true,
+        sent: ["standing.allow"],
+        toasts: [COULD_NOT_SAVE],
+      },
+    ])(
+      "still allows the later ones where $how (saving that fails: $standingFails)",
+      async ({ card, land, standingFails, sent, toasts }) => {
+        state.standingWriteFailure = standingFails;
+        mount(HELD, { canEdit: true });
+        const always = await screen.findByRole("button", {
+          name: "Always allow",
+        });
+        land();
+
+        fireEvent.click(always);
+        await screen.findByText(card);
+        // The card takes presses again once the whole press is over.
+        await waitFor(() => expect(button("Manage").disabled).toBe(false));
+        await waitFor(() => expect(writes()).toEqual(sent));
+        await waitFor(() => expect(toasted.mock.calls).toEqual(toasts));
+      },
+    );
+
+    it("says it couldn't save Always allow where it can't tell whether the trigger is there", async () => {
+      let release = (): void => undefined;
+      state.allowHold = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      state.allowAnswerLost = true;
+      mount(HELD, { canEdit: true });
+
+      fireEvent.click(
+        await screen.findByRole("button", { name: "Always allow" }),
+      );
+      await waitFor(() => expect(state.allowWrites).toHaveLength(1));
+      state.listFailure = true;
+      release();
+
+      await waitFor(() => expect(toasted.mock.calls).toEqual([COULD_NOT_SAVE]));
+      expect(writes()).toEqual(["bindings.allow"]);
+    });
+
+    it("allows only this trigger from a plain Allow whose answer is lost", async () => {
+      state.allowAnswerLost = true;
+      mount(HELD, { canEdit: true });
+      await screen.findByRole("button", { name: "Always allow" });
+
+      fireEvent.click(button("Allow"));
+      await screen.findByText("Trigger added");
+      await waitFor(() => expect(button("Manage").disabled).toBe(false));
+
+      expect(writes()).toEqual(["bindings.allow"]);
+      expect(toasted).not.toHaveBeenCalled();
+    });
+  });
+
+  it.each([
+    {
+      kind: "a trigger to resume",
+      heldBecause: "paused" as const,
+      pausedBinding: true,
+      words: "Couldn’t resume trigger",
+    },
+    {
+      kind: "a new trigger",
+      heldBecause: undefined,
+      pausedBinding: false,
+      words: "Couldn’t add trigger",
+    },
+  ])(
+    "says what failed where the write of $kind fails",
+    async ({ heldBecause, pausedBinding, words }) => {
+      if (pausedBinding) {
+        state.binding = bindingFor("sentry-install-1", true, "manual", null);
+      }
+      state.allowFailure = { kind: "unavailable" };
+      mount({ ...HELD, heldBecause }, { canEdit: true });
+
+      fireEvent.click(await screen.findByRole("button", { name: "Allow" }));
+
+      await screen.findByText(words);
+      expect(state.allowWrites).toHaveLength(1);
+    },
+  );
 
   it.each([
     { name: "an agent", to: "agent-9", sent: { chatId: "agent-9" } },
