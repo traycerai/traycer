@@ -324,6 +324,8 @@ function replacedRowHold(
     "readerAnchorScreenOffset",
     "rebaseReplacedReaderAnchorCandidates",
     "getReaderAnchorOffsetInRow",
+    "getUncommittedGrowth",
+    "getReaderAnchorHoldReach",
     "reportReaderAnchorHeld",
     "holdReaderAnchor",
   ].map((name) => sliceFunction(source, name));
@@ -737,7 +739,14 @@ function loadScrollAdjustHandler(
   if (start === -1 || end === -1) {
     throw new Error("the adjust handler is not in the installed build");
   }
-  const body = source.slice(start, end + 3);
+  // A reader anchor's move is bounded by the reach the build measures itself.
+  const reach = [
+    "getReaderAnchorScroller",
+    "getReaderAnchorReach",
+    "getUncommittedGrowth",
+    "getReaderAnchorHoldReach",
+  ].map((name) => sliceFunction(source, name));
+  const body = [...reach, source.slice(start, end + 3)].join("\n");
   const factory: unknown = runInNewContext(
     `(function (set$, peek$, clampScrollOffset, checkFinishedScroll, calculateItemsInView, calculateOffsetForIndex, calculateOffsetWithOffsetPosition) { ${body}\n return ScrollAdjustHandler; })`,
     {},
@@ -1121,8 +1130,10 @@ function loadReaderAnchorRecheck(source: string) {
     "announcesScrollerMoves",
     "getReaderAnchor",
     "getReaderAnchorOffsetInRow",
+    "getReaderAnchorHoldReach",
     "getReaderAnchorReach",
     "getReaderAnchorScroller",
+    "getUncommittedGrowth",
     "hasReaderAnchorCandidate",
     "holdReaderAnchor",
     "isReaderAnchorCurrent",
@@ -6471,6 +6482,8 @@ recheckReaderAnchor(ctx);`,
       const source = readFileSync(join(packageDir, file), "utf8");
       const bodies = [
         "getReaderAnchorReach",
+        "getUncommittedGrowth",
+        "getReaderAnchorHoldReach",
         "isReaderAnchorRangePending",
         "reportReaderAnchorHeld",
         "holdReaderAnchor",
@@ -6495,7 +6508,11 @@ recheckReaderAnchor(ctx);`,
         scrollAdjustPending: 0,
         totalSize: 50000,
       };
-      const control = { writeLands: true, retireOnWrite: false };
+      const control = {
+        writeLands: true,
+        retireOnWrite: false,
+        absorbed: false,
+      };
       const state: Record<string, unknown> = {
         indexByKey: new Map([["row", 0]]),
         positions: [42715],
@@ -6513,7 +6530,8 @@ recheckReaderAnchor(ctx);`,
         const observeReaderAnchorRange = () => {};
         const peek$ = (_ctx, key) => signals[key];
         const requestAdjust = (_ctx, diff) => {
-          if (control.writeLands) scroller.scrollTop += diff;
+          if (control.absorbed) signals.scrollAdjustPending += diff;
+          else if (control.writeLands) scroller.scrollTop += diff;
           if (control.retireOnWrite) state.readerAnchorFence = 1;
         };
         const announcesScrollerMoves = () => true;
@@ -6528,9 +6546,16 @@ recheckReaderAnchor(ctx);`,
         { Map, scroller, anchor, signals, state, control },
       );
       if (typeof holdFn !== "function") throw new Error("no holdReaderAnchor");
+      // The scroller reaches 32144 now, and 17156 more once React commits the
+      // published 50000 over the 32844 it has committed.
       const base = {
         touchOwed: undefined as { generation: number } | undefined,
-        committedTotalSize: 32844,
+        position: 42715,
+        committedTotalSize: 32844 as number | undefined,
+        // Where the view stands, with the correction a touch keeps in the layout.
+        expectView: 42715,
+        expectReach: 49300,
+        absorbed: false,
         writeLands: true,
         retireOnWrite: false,
         expectPendingHold: true,
@@ -6543,15 +6568,33 @@ recheckReaderAnchor(ctx);`,
         {},
         {
           touchOwed: { generation: 1 },
+          absorbed: true,
+        },
+        // Past the published height too: the rest waits for a later commit.
+        { position: 60000, expectView: 49300 },
+        // A height about to shrink takes nothing off what is reached now.
+        {
+          committedTotalSize: 60000,
+          expectView: 32144,
+          expectReach: 32144,
+        },
+        {
+          committedTotalSize: undefined,
+          expectView: 32144,
+          expectPendingHold: false,
+          expectAwaitingCommit: undefined,
+          expectReport: { pending: false, refused: false },
         },
         {
           committedTotalSize: 50000,
+          expectView: 32144,
           expectPendingHold: false,
           expectAwaitingCommit: undefined,
           expectReport: { pending: false, refused: false },
         },
         {
           writeLands: false,
+          expectView: 31606,
           expectPendingHold: false,
           expectReport: { pending: true, refused: true },
         },
@@ -6569,9 +6612,11 @@ recheckReaderAnchor(ctx);`,
           scenario.touchOwed !== undefined ? 538 : 0;
         control.writeLands = scenario.writeLands;
         control.retireOnWrite = scenario.retireOnWrite;
+        control.absorbed = scenario.absorbed;
         Object.assign(state, {
           scroll: 31606,
           scrollPending: 31606,
+          positions: [scenario.position],
           readerAnchorTouchOwed: scenario.touchOwed,
           readerAnchorCommittedTotalSize: scenario.committedTotalSize,
           readerAnchorAwaitingCommit: undefined,
@@ -6583,9 +6628,12 @@ recheckReaderAnchor(ctx);`,
         const passOwner: { pendingHold?: { hold: unknown; reach: number } } =
           {};
         Reflect.apply(holdFn, undefined, [{ state }, anchor, false, passOwner]);
+        expect(scroller.scrollTop + signals.scrollAdjustPending).toBe(
+          scenario.expectView,
+        );
         expect(passOwner.pendingHold).toEqual(
           scenario.expectPendingHold
-            ? { hold: state.readerAnchorHold, reach: 32144 }
+            ? { hold: state.readerAnchorHold, reach: scenario.expectReach }
             : undefined,
         );
         expect(state.readerAnchorAwaitingCommit).toBe(
@@ -7349,6 +7397,51 @@ recheckReaderAnchor(ctx);`,
       expect(fixture.ctx.values.get("scrollAdjust")).toBe(300);
       expect(fixture.ctx.values.get("scrollAdjustPending")).toBe(0);
       expect(fixture.ctx.state.scroll).toBe(4500);
+    });
+
+    // A hold's move can end in height the list has published and React has yet
+    // to commit. Under a finger it waits in the layout like any other adjust,
+    // whole: cut off at the old end, the commit could replace the row the rest
+    // was meant for. The scroller reaches 4300 now, and 8300 with the 4000
+    // still to commit.
+    it(`${file} keeps a reader hold's move into uncommitted height under the finger, and lands it whole at the lift`, () => {
+      const source = readFileSync(join(packageDir, file), "utf8");
+      const run = (add: number) => {
+        const fixture = adjustFixture(4200);
+        const node = { scrollTop: 4200, scrollHeight: 5000, clientHeight: 700 };
+        const { state, values } = fixture.ctx;
+        state.touchScroll = { touching: true, momentum: false };
+        Object.assign(state.refScroller.current, {
+          getScrollableNode: () => node,
+        });
+        Object.assign(state, {
+          readerAnchorWrite: true,
+          readerAnchorCommittedTotalSize: 5000,
+        });
+        values.set("totalSize", 9000);
+        const handler = loadScrollAdjustHandler(source, 9000).make(fixture);
+        handler.requestAdjust(add);
+        return { handler, state, values };
+      };
+
+      const { handler, state, values } = run(3000);
+      expect(values.get("scrollAdjustPending")).toBe(3000);
+      expect(values.has("scrollAdjust")).toBe(false);
+
+      // The finger lifts before React has committed the height.
+      Object.assign(state, {
+        readerAnchorWrite: undefined,
+        readerAnchorPendingLive: true,
+        scroll: 4200,
+        touchScroll: { touching: false, momentum: false },
+      });
+      handler.commitPendingAdjust();
+      expect(values.get("scrollAdjust")).toBe(3000);
+
+      // Past the published height it could not land, so it is written at once.
+      const past = run(4500);
+      expect(past.values.get("scrollAdjustPending")).toBe(0);
+      expect(past.values.get("scrollAdjust")).toBe(4500);
     });
 
     // Chrome scrolls an element that holds the focus into view when it is
