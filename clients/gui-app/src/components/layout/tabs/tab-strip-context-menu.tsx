@@ -725,16 +725,17 @@ function TabStripPlacementMenuItems(): ReactNode {
 }
 
 /**
- * Home's right-click menu: Home's own layout verbs, the tabs' placement, then
- * the way into the layout editor on Home - the region menu every other piece
- * of chrome has, with the placement group added.
+ * The right-click menu of Home and of Tracy: the row's own layout verbs, the
+ * tabs' placement, then the way into the layout editor on that row - the
+ * region menu every other piece of chrome has, with the placement group added.
  */
-export function HomeTabContextMenu(props: {
+export function FixedTabContextMenu(props: {
+  readonly regionId: "homeTab" | "tracyTab";
   readonly children: ReactNode;
 }): ReactNode {
   return (
     <LayoutRegionContextMenuWithItems
-      regionId="homeTab"
+      regionId={props.regionId}
       extraItems={
         <>
           <TabStripPlacementMenuItems />

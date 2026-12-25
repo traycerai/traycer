@@ -41,6 +41,8 @@ import { SwitcherBrowsersList } from "@/components/epic-canvas/mobile/switcher-b
 import { SwitcherCategoryTabs } from "@/components/epic-canvas/mobile/switcher-category-tabs";
 import { SwitcherCommentsList } from "@/components/epic-canvas/mobile/switcher-comments-list";
 import { SwitcherLastTileRow } from "@/components/epic-canvas/mobile/switcher-last-tile-row";
+import { isLeftPanelAvailable } from "@/components/epic-canvas/sidebar/left-panel-registry";
+import { useIsAssistantTask } from "@/hooks/epic/use-is-assistant-task";
 import type { TaskActionSurface } from "@/components/epic-canvas/panels/task-action-control";
 import { useColumnOverlayPlacement } from "@/components/layout/column-edge-context";
 import { Button } from "@/components/ui/button";
@@ -124,11 +126,6 @@ export function TaskPanel(props: {
   );
 }
 
-/** The drawer lists every rail panel, Bots included. */
-function listEveryPanel(): boolean {
-  return true;
-}
-
 function keepOpen(): void {}
 
 /**
@@ -151,9 +148,13 @@ function TaskPanelBody(props: {
   const setActivePanelId = useLeftPanelStore((state) => state.setActivePanelId);
   const rail = useLayoutRail();
   const visibilityOverrides = usePanelVisibilityOverrides();
+  const assistantTask = useIsAssistantTask(epicId);
   const categories = useMemo(
-    () => switcherCategories(rail, visibilityOverrides, listEveryPanel),
-    [rail, visibilityOverrides],
+    () =>
+      switcherCategories(rail, visibilityOverrides, (panelId) =>
+        isLeftPanelAvailable(panelId, assistantTask),
+      ),
+    [assistantTask, rail, visibilityOverrides],
   );
   // A task whose panel no one has chosen opens on the default panel, as the
   // rail does; one whose chosen panel this build does not list opens on the
