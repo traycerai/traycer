@@ -47,6 +47,19 @@ vi.mock("@/lib/composer/landing-image-store", () => ({
   getImageBytes: () => Promise.resolve(undefined),
 }));
 
+// A plan card mounts its closed dialog, which needs a theme and a host.
+vi.mock("@/providers/use-resolved-theme", () => ({
+  useResolvedTheme: () => "light",
+}));
+
+vi.mock("@/hooks/agent/use-agent-plan-query", () => ({
+  useAgentPlanQuery: () => ({
+    data: undefined,
+    isError: false,
+    isFetching: false,
+  }),
+}));
+
 const TILE_INSTANCE_ID = "drawn-units-tile";
 
 let forceOpen: ForceOpen;
@@ -424,6 +437,50 @@ describe("the app's own words", () => {
           checkpointManifest: null,
           hasLaterOverlappingChanges: false,
         },
+        {
+          ...sendTool("grep-1", ""),
+          agentMessageSend: null,
+          toolName: "Grep",
+          inputSummary: "needle",
+          status: "errored",
+          error: "boom",
+        },
+        {
+          id: "plan-1",
+          kind: "plan",
+          planId: "plan-1",
+          planStatus: "approved",
+          harnessId: "codex",
+          source: {
+            harnessId: "codex",
+            sessionId: null,
+            turnId: null,
+            kind: "structured",
+          },
+          title: "Refactor the search index",
+          summary: null,
+          markdownPreview: "",
+          fullContentRef: null,
+          steps: [],
+          actions: [],
+          approvalId: null,
+          supersededByPlanId: null,
+          isStreaming: false,
+          contentIdentity: "identity-1",
+        },
+        {
+          id: "todo-1",
+          kind: "todo",
+          items: [
+            {
+              id: "t1",
+              status: "completed",
+              text: "Wire the adapter",
+              priority: null,
+              activeForm: null,
+            },
+          ],
+        },
       ],
     };
     drawAssistant(message);
@@ -450,8 +507,10 @@ describe("the app's own words", () => {
     fireEvent.click(
       screen.getByRole("button", { name: "Thought for 6s, ran 1 command" }),
     );
-    // The step inside the group is lit, so the words below could be.
+    fireEvent.click(screen.getByRole("button", { name: "Searched 1 place" }));
+    // The steps inside the groups are lit, so the words below could be.
     expect(litInUnits("echo hi")).toBe(1);
+    expect(litInUnits("needle")).toBe(1);
 
     for (const words of [
       "ran 1 command",
@@ -459,6 +518,9 @@ describe("the app's own words", () => {
       "Thinking",
       "Changes",
       "Imported from Claude Code",
+      "error",
+      "Approved",
+      "1 of 1 Done",
     ]) {
       // On screen: most are a button's label, which the matcher itself skips.
       expect(document.body.textContent).toContain(words);

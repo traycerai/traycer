@@ -74,7 +74,6 @@ import {
   planCardSubtitle,
   planFallbackMarkdown,
   planHeadline,
-  planStatusBadgeLabel,
 } from "@/components/chat/segments/plan-display";
 import {
   normalizeSearchableText,
@@ -112,7 +111,7 @@ import {
   questionAnswerWords,
   settledFieldValue,
 } from "@/components/chat/segments/request-question-values";
-import { skillsLineFindText } from "@/components/chat/segments/skills-line-find";
+import { skillsLineNames } from "@/components/chat/segments/skills-line-find";
 import { requestIdOfAnswerMessage } from "@/components/chat/segments/use-request-session";
 import type {
   ChatRequestInput,
@@ -600,15 +599,16 @@ function courierLineUnits(
     ];
   }
   const skillChanges = courierSkillChangesOf(item);
-  return compactUnits([
-    skillChanges === null
-      ? null
-      : chatFindUnit({
-          unitId: chatFindSegmentUnitId(item.id),
-          text: skillsLineFindText(skillChanges),
-          owningChain: [],
-        }),
-  ]);
+  if (skillChanges === null) return [];
+  const names = skillsLineNames(skillChanges).map(searchableLine);
+  const line = {
+    unitId: chatFindSegmentUnitId(item.id),
+    text: names.join("\n"),
+  };
+  // A match on skills the line only counts shows their names under it.
+  return names.length === 1
+    ? compactUnits([chatFindUnit({ ...line, owningChain: [] })])
+    : foldingCardUnits({ cardId: item.id, texts: [line] }, reading, []);
 }
 
 /** The chips of the threads started from a message or bubble, under it. */
@@ -1362,6 +1362,8 @@ function toolSegmentSearchText(segment: ToolSegment): ReadonlyArray<string> {
   if (isMcpAppToolCall(segment)) return [];
   // Its line names it by a description; the command is a unit of its own.
   if (segment.managedCommand !== null) return [];
+  // Its card shows the picture, and what was asked for in a fold.
+  if (segment.toolName === "image_generation") return [];
   if (segment.agentMessageSend !== null) {
     // The header's "Sent message" label is screen-reader-only, so it is not
     // indexed: a find hit on it would highlight nothing. The collapsed
@@ -1384,7 +1386,6 @@ function toolSegmentSearchText(segment: ToolSegment): ReadonlyArray<string> {
           segment.inputSummary,
           segment.inputDetail,
         ) ?? "",
-        segment.error === null || segment.error.length === 0 ? "" : "error",
       ].join(" "),
     ),
   ];
@@ -1563,10 +1564,10 @@ function subagentBodySearchText(
   ];
 }
 
-// Index ONLY what the inline plan card renders: the headline, the status badge
-// label (suppressed for awaiting_approval), the optional subtitle, and the first
-// N step labels. The full markdown preview and the remaining steps live behind
-// an unopened dialog, so indexing them would over-count un-findable matches.
+// Index ONLY what the inline plan card says: the headline, the optional
+// subtitle, and the first N step labels. The full markdown preview and the
+// remaining steps live behind an unopened dialog, so indexing them would
+// over-count un-findable matches.
 function planSegmentSearchText(
   segment: PlanSegmentModel,
 ): ReadonlyArray<string> {
@@ -1575,7 +1576,6 @@ function planSegmentSearchText(
     normalizeSearchableText(
       [
         cardHeadline,
-        planStatusBadgeLabel(segment.planStatus) ?? "",
         planCardSubtitle(segment, cardHeadline) ?? "",
         ...segment.steps
           .slice(0, PLAN_PREVIEW_STEP_LIMIT)
@@ -1585,19 +1585,12 @@ function planSegmentSearchText(
   ];
 }
 
-// The todo card renders a "<done> of <total> Done" header line and one
-// status-aware label per item. The status / priority words are NOT rendered, so
-// they must not be indexed (they were phantom matches before).
+// One status-aware label per item. The status / priority words are NOT rendered,
+// so they must not be indexed (they were phantom matches before).
 function todoSegmentSearchText(
   segment: Extract<MessageSegment, { kind: "todo" }>,
 ): ReadonlyArray<string> {
-  const done = segment.items.filter(
-    (item) => item.status === "completed",
-  ).length;
-  return [
-    `${done} of ${segment.items.length} Done`,
-    ...segment.items.map((item) => segmentStepLabel(item)),
-  ];
+  return segment.items.map((item) => segmentStepLabel(item));
 }
 
 function fileChangeVerb(operation: string): string {

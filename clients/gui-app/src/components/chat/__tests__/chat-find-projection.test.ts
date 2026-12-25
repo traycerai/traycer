@@ -1105,7 +1105,7 @@ describe("chat find projection", () => {
     expect(headerUnit?.text).toBe("Subagent");
   });
 
-  it("indexes the todo header count and item labels, not status or priority words", () => {
+  it("indexes the todo item labels, not the header count or status and priority words", () => {
     const assistant: ChatMessageModel = {
       ...makeMessage(8, "assistant"),
       segments: [
@@ -1146,7 +1146,7 @@ describe("chat find projection", () => {
       PLAIN_FIND_RENDERING,
     )[0];
 
-    expect(rowSearchText(row)).toContain("1 of 3 Done");
+    expect(rowSearchText(row)).not.toContain("1 of 3 Done");
     // Completed item renders its plain text, never its active form.
     expect(rowSearchText(row)).toContain("Wire the adapter");
     expect(rowSearchText(row)).not.toContain("Wiring the adapter");
@@ -1204,8 +1204,7 @@ describe("chat find projection", () => {
     )[0];
 
     expect(rowSearchText(row)).toContain("Refactor the search index");
-    // The status badge LABEL is indexed, not the raw enum value.
-    expect(rowSearchText(row)).toContain("Approved");
+    expect(rowSearchText(row)).not.toContain("Approved");
     expect(rowSearchText(row)).toContain("Split projection from rendering");
     // The first four steps render on the card.
     expect(rowSearchText(row)).toContain("Plan step 0");
@@ -2537,6 +2536,30 @@ describe("chat find projection of the app's own words", () => {
         sourceProvider: "claude" as const,
         importedAt: 1700000000000,
         sourceCwd: "/repo/work",
+      },
+      counted: [],
+    },
+    {
+      name: "a failed tool's error badge",
+      role: "assistant" as const,
+      segment: {
+        ...sendTool("grep-1", ""),
+        agentMessageSend: null,
+        toolName: "Grep",
+        inputSummary: "needle",
+        status: "errored" as const,
+        error: "boom",
+      },
+      counted: ["Grep needle"],
+    },
+    {
+      name: "a generated image's folded prompt",
+      role: "assistant" as const,
+      segment: {
+        ...sendTool("image-1", ""),
+        agentMessageSend: null,
+        toolName: "image_generation",
+        inputSummary: "a red fox",
       },
       counted: [],
     },
