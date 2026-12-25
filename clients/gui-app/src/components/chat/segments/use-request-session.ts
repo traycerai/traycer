@@ -8,7 +8,10 @@ import type {
 } from "@traycer/protocol/persistence/epic/content-blocks";
 import type { ChatRequest } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { JsonContent } from "@traycer/protocol/common/registry";
-import { answeredCallSubject } from "@/components/chat/segments/request-card-text";
+import {
+  answeredCallSubject,
+  listeningAsk,
+} from "@/components/chat/segments/request-card-text";
 import { useChatAttachmentScope } from "@/components/chat/chat-attachment-scope-context";
 import { useCollaboratorDisplayName } from "@/hooks/epics/use-collaborator-display-name";
 import { useExistingChatSessionHandle } from "@/lib/registries/chat-session-registry";
@@ -110,7 +113,14 @@ function recordedRequestOf(
   if (stamp.input !== null) {
     return { ...asked, kind: "question", input: stamp.input };
   }
-  return { ...asked, kind: "permission", subject: answeredCallSubject(block) };
+  return {
+    ...asked,
+    kind: "permission",
+    subject:
+      stamp.listening === undefined
+        ? answeredCallSubject(block)
+        : listeningAsk(stamp.listening),
+  };
 }
 
 /** What the person has chosen for one field, before it is sent. */

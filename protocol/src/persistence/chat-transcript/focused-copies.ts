@@ -499,6 +499,7 @@ function messagePlaceCopy(
     shared: place.shared,
     thread: place.thread,
     threadTitle: place.threadTitle,
+    answerIn: place.answerIn,
     message: place.message,
     asked: place.asked,
     botsInARow: place.botsInARow,
