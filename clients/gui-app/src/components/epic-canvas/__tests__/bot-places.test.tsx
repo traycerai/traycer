@@ -1,0 +1,259 @@
+import { QueryClientProvider } from "@tanstack/react-query";
+import type { QueryClient } from "@tanstack/react-query";
+import { act, cleanup, renderHook } from "@testing-library/react";
+import type { ReactNode } from "react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { ChatService } from "@traycer/protocol/environment/connector-chat-services";
+import type { ConnectorPlacesResponse } from "@traycer/protocol/environment/connector-places";
+import type {
+  BotConnectorSettingsRequest,
+  BotConnectorSettingsResult,
+} from "@traycer-clients/shared/host-client/bot-connector-settings";
+import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
+import { BotPlaces } from "@/components/epic-canvas/bot-places";
+import { SLACK_SERVICE } from "@/components/epic-canvas/__tests__/chat-service-fixture";
+import {
+  BOT,
+  signIn,
+  signOut,
+} from "@/components/task-bots/bot-channels/__tests__/bot-channels-test-fixtures";
+import {
+  answerPlaces,
+  isPlacesRequest,
+  NO_PLACES,
+  placeRow,
+  placesPage,
+} from "@/components/task-bots/bot-channels/__tests__/bot-places-fixtures";
+import {
+  BotConnectorSettingsClientContext,
+  type BotConnectorSettingsClient,
+  type BotConnectorSignIn,
+} from "@/hooks/bot-connectors/bot-connector-settings-client";
+import { createAppQueryClient } from "@/lib/query-client";
+import { RunnerHostContext } from "@/providers/runner-host-context";
+import { __setAgentActivityStateForTests } from "@/stores/agent-activity-store";
+import {
+  setGivenPlaces,
+  useListeningAgentsStore,
+  useListensIn,
+} from "@/stores/task-bots/listening-agents-store";
+import { givenPlace } from "@/stores/task-bots/__tests__/given-place-fixture";
+
+/** The routes `BotPlaces` reads: the task's services, and a service's places. */
+class PlacesServer implements BotConnectorSettingsClient {
+  placeReads = 0;
+  serviceReads = 0;
+  service: ChatService = SLACK_SERVICE;
+  /** Null: a server without the list. */
+  places: ConnectorPlacesResponse | null = null;
+  private readonly identity: BotConnectorSignIn = {
+    identity: "user-1",
+    session: 1,
+    credential: 1,
+  };
+
+  signIn(): BotConnectorSignIn {
+    return this.identity;
+  }
+
+  subscribe(): () => void {
+    return () => undefined;
+  }
+
+  send(
+    request: BotConnectorSettingsRequest,
+  ): Promise<BotConnectorSettingsResult> {
+    if (isPlacesRequest(request)) {
+      this.placeReads += 1;
+      return Promise.resolve(
+        answerPlaces({ ...NO_PLACES, places: this.places }, request),
+      );
+    }
+    if (request.op !== "chat-services.task")
+      return Promise.resolve({ kind: "not_found" });
+    this.serviceReads += 1;
+    return Promise.resolve({
+      kind: "ok",
+      answer: {
+        op: request.op,
+        bots: [
+          {
+            botOwnerKey: BOT.botOwnerKey,
+            botChatId: BOT.botChatId,
+            services: [this.service],
+          },
+        ],
+      },
+    });
+  }
+}
+
+let queryClient: QueryClient;
+let server: PlacesServer;
+let runnerHost: MockRunnerHost;
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  queryClient = createAppQueryClient();
+  server = new PlacesServer();
+  runnerHost = new MockRunnerHost({
+    signInUrl: "https://auth.traycer.test/sign-in",
+    authnBaseUrl: "https://auth.traycer.test",
+    localHost: null,
+    hosts: [],
+    workspaceFolderPickerPaths: undefined,
+    hasLocalHost: false,
+    traycerCli: null,
+  });
+  signIn("user-1");
+});
+
+afterEach(() => {
+  cleanup();
+  queryClient.clear();
+  signOut();
+  __setAgentActivityStateForTests({}, "local", "connected");
+  useListeningAgentsStore.setState({ given: new Map() });
+  vi.useRealTimers();
+});
+
+/** The open task, and the mark the row of `chatId` wears. */
+function openTask(chatId: string) {
+  const wrapper = (props: { readonly children: ReactNode }): ReactNode => (
+    <QueryClientProvider client={queryClient}>
+      <RunnerHostContext.Provider value={runnerHost}>
+        <BotConnectorSettingsClientContext value={server}>
+          <BotPlaces epicId={BOT.taskId} />
+          {props.children}
+        </BotConnectorSettingsClientContext>
+      </RunnerHostContext.Provider>
+    </QueryClientProvider>
+  );
+  return renderHook(() => useListensIn(chatId), { wrapper });
+}
+
+/** Lets the services answer, then the places they lead to. */
+async function answered(): Promise<void> {
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(10);
+  });
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(10);
+  });
+}
+
+function receivers(): ReadonlyArray<string> {
+  return [...useListeningAgentsStore.getState().given.values()]
+    .flat()
+    .map((given) => given.receiverChatId);
+}
+
+async function turnOf(chatId: string, running: boolean): Promise<void> {
+  const agents = running ? [chatId] : [];
+  act(() => {
+    __setAgentActivityStateForTests(
+      { [BOT.taskId]: { working: agents, turn: agents } },
+      "local",
+      "connected",
+    );
+  });
+  await answered();
+}
+
+const GIVEN = placesPage({
+  places: [
+    placeRow({
+      place: "C-alerts",
+      name: "#sentry-alerts",
+      level: "everything",
+      receiverChatId: "triage",
+    }),
+    placeRow({ place: "C-eng", name: "#eng" }),
+  ],
+  threads: [
+    placeRow({
+      place: "C-eng",
+      thread: "thread-1",
+      name: "Checkout is failing",
+      inPlace: "#eng",
+      receiverChatId: "checkout",
+    }),
+  ],
+});
+
+function givenBefore(): void {
+  setGivenPlaces(BOT.botChatId, "slack", [
+    givenPlace("triage", { name: "#eng", level: "mentions", posts: null }),
+  ]);
+}
+
+describe("BotPlaces", () => {
+  it("keeps the places and threads given to a worker or a thread, not the bot's own", async () => {
+    server.places = GIVEN;
+    const { result } = openTask("checkout");
+    await answered();
+
+    expect(receivers()).toEqual(["triage", "checkout"]);
+    expect(result.current).toBe("slack");
+  });
+
+  it("asks nothing of a service the bot is nowhere in, and takes out what it gave before", async () => {
+    givenBefore();
+    server.service = { ...SLACK_SERVICE, channels: 0, threads: 0 };
+    server.places = GIVEN;
+    openTask("triage");
+    await answered();
+
+    expect(server.placeReads).toBe(0);
+    expect(receivers()).toEqual([]);
+  });
+
+  it("gives nothing where the server has no list", async () => {
+    givenBefore();
+    openTask("triage");
+    await answered();
+
+    expect(server.placeReads).toBe(1);
+    expect(receivers()).toEqual([]);
+  });
+
+  it("reads the places again when the bot's turn ends, not when it begins", async () => {
+    server.places = placesPage({});
+    const { result } = openTask("triage");
+    await answered();
+
+    server.places = GIVEN;
+    await turnOf(BOT.botChatId, true);
+    expect(server.placeReads).toBe(1);
+
+    await turnOf(BOT.botChatId, false);
+    expect(server.placeReads).toBe(2);
+    expect(result.current).toBe("slack");
+  });
+
+  it("reads the services again after a bot's turn, and the places of its first one", async () => {
+    server.service = { ...SLACK_SERVICE, channels: 0, threads: 0 };
+    server.places = GIVEN;
+    const { result } = openTask("triage");
+    await answered();
+    await turnOf(BOT.botChatId, true);
+    expect([server.serviceReads, server.placeReads]).toEqual([1, 0]);
+
+    server.service = SLACK_SERVICE;
+    await turnOf(BOT.botChatId, false);
+
+    expect([server.serviceReads, server.placeReads]).toEqual([2, 1]);
+    expect(result.current).toBe("slack");
+  });
+
+  it("reads nothing when a worker's turn ends", async () => {
+    server.places = GIVEN;
+    openTask("triage");
+    await answered();
+
+    await turnOf("triage", true);
+    await turnOf("triage", false);
+
+    expect([server.serviceReads, server.placeReads]).toEqual([1, 1]);
+  });
+});

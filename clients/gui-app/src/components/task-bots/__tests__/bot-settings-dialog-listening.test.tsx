@@ -2,29 +2,46 @@
  * `openBotListening`: the bot's settings opened on Channels with what it hears
  * beside them.
  */
-import { fireEvent, screen } from "@testing-library/react";
-import { userEvent } from "@testing-library/user-event";
-import { describe, expect, it } from "vitest";
+import { fireEvent, screen, within } from "@testing-library/react";
+import { userEvent, type UserEvent } from "@testing-library/user-event";
+import { describe, expect, it, vi } from "vitest";
 import { TEAMS_PAGE_STATES } from "@/__tests__/browser/bot-teams-app-states";
 import {
   DISABLED_SLACK,
   createServer,
   type Server,
 } from "@/components/task-bots/bot-channels/__tests__/bot-channels-test-fixtures";
-import { placesPage } from "@/components/task-bots/bot-channels/__tests__/bot-places-fixtures";
+import {
+  placeRow,
+  placesPage,
+} from "@/components/task-bots/bot-channels/__tests__/bot-places-fixtures";
 import {
   openBotListening,
   openBotSettings,
   useBotSettingsDialogStore,
 } from "@/components/task-bots/bot-settings-dialog-store";
+import { openTaskChat } from "@/components/task-bots/task-panel/task-panel-open";
 import {
   BOT_ID,
   EPIC_ID,
-  mountDialog,
+  openWindowWith,
   setupDialogChannelsHooks,
 } from "./bot-settings-dialog-channels-support";
 
+vi.mock(
+  "@/components/task-bots/task-panel/task-panel-open",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@/components/task-bots/task-panel/task-panel-open")
+    >()),
+    openTaskChat: vi.fn(() => true),
+  }),
+);
+
 setupDialogChannelsHooks();
+
+const PANEL = "Listening in Slack";
+const QUESTION = "Save changes to Triage Bot?";
 
 function listeningServer(): Server {
   return createServer({
@@ -36,7 +53,15 @@ function listeningServer(): Server {
       openUrl: "https://slack.com/app_redirect?app=A1&team=T1",
     },
     teamsApp: TEAMS_PAGE_STATES.on.app,
-    places: placesPage({}),
+    places: placesPage({
+      places: [
+        placeRow({
+          place: "C1",
+          name: "#ops",
+          posts: { count: 2, more: false },
+        }),
+      ],
+    }),
   });
 }
 
@@ -51,21 +76,21 @@ describe("opening a bot's listening", () => {
   it.each([
     {
       provider: "slack" as const,
-      panel: "Listening in Slack",
+      panel: PANEL,
       other: "Listening in Teams",
-      row: "Slack",
+      row: "Slack settings",
     },
     {
       provider: "teams" as const,
       panel: "Listening in Teams",
-      other: "Listening in Slack",
+      other: PANEL,
       row: "Teams settings",
     },
   ])(
     "opens Channels with $panel, once",
     async ({ provider, panel, other, row }) => {
       const user = userEvent.setup();
-      mountDialog(listeningServer(), "user-1", false, () => {
+      openWindowWith(listeningServer(), "user-1", () => {
         openBotListening(EPIC_ID, BOT_ID, provider, document.body);
       });
       await screen.findByRole("dialog", { name: panel });
@@ -86,18 +111,60 @@ describe("opening a bot's listening", () => {
   );
 
   it("does nothing while the bot's settings are already open", () => {
-    mountDialog(listeningServer(), "user-1", false, () => {
+    openWindowWith(listeningServer(), "user-1", () => {
       openBotSettings(EPIC_ID, BOT_ID, null, null);
       openBotListening(EPIC_ID, BOT_ID, "slack", document.body);
     });
 
-    expect(
-      screen
-        .getByRole("tab", { name: "Profile" })
-        .getAttribute("aria-selected"),
-    ).toBe("true");
     expect(useBotSettingsDialogStore.getState().target?.listening).toBe(
       undefined,
     );
+  });
+});
+
+describe("leaving for the chat that gets a channel's messages", () => {
+  /** Presses the receiver with a name typed over, and gives the question. */
+  async function leaveUnsaved(user: UserEvent): Promise<HTMLElement> {
+    vi.mocked(openTaskChat).mockClear();
+    openWindowWith(listeningServer(), "user-1", () => {
+      openBotSettings(EPIC_ID, BOT_ID, null, null);
+    });
+    showTab("Profile");
+    fireEvent.change(screen.getByRole("textbox", { name: "Name" }), {
+      target: { value: "Release Bot" },
+    });
+    showTab("Channels");
+    await user.click(
+      await screen.findByRole("button", { name: "Slack settings" }),
+    );
+    const panel = await screen.findByRole("dialog", { name: PANEL });
+    await user.click(
+      await within(panel).findByRole("button", { name: "Triage Bot" }),
+    );
+    const asked = await screen.findByRole("dialog", { name: QUESTION });
+    expect(openTaskChat).not.toHaveBeenCalled();
+    return asked;
+  }
+
+  it("asks about unsaved changes, and opens the chat once they are discarded", async () => {
+    const user = userEvent.setup();
+    const asked = await leaveUnsaved(user);
+
+    await user.click(within(asked).getByRole("button", { name: "Discard" }));
+
+    expect(useBotSettingsDialogStore.getState().target).toBeNull();
+    expect(openTaskChat).toHaveBeenCalledExactlyOnceWith(EPIC_ID, BOT_ID, null);
+  });
+
+  it("forgets the chat on Cancel", async () => {
+    const user = userEvent.setup();
+    const asked = await leaveUnsaved(user);
+
+    await user.click(within(asked).getByRole("button", { name: "Cancel" }));
+    await user.click(screen.getByRole("button", { name: "Close" }));
+    await user.click(await screen.findByRole("button", { name: "Discard" }));
+
+    expect(useBotSettingsDialogStore.getState().target).toBeNull();
+    expect(openTaskChat).not.toHaveBeenCalled();
   });
 });

@@ -16,6 +16,7 @@ import type {
   ChatRequestSettlement,
   ChatRequestStamp,
 } from "@traycer/protocol/persistence/epic/content-blocks";
+import { CourierSkinContext } from "@/components/courier/courier-skin-context";
 import { ChatAttachmentScopeContext } from "@/components/chat/chat-attachment-scope-context";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import type { ChatSessionStoreHandle } from "@/stores/chats/chat-session-store";
@@ -447,6 +448,43 @@ describe("RequestQuestionCard settled", () => {
       const line = screen.getByRole("button", { expanded: false });
       expect(within(line).getByText(verdict)).toBeDefined();
       expect(line.textContent).toContain(subject);
+    },
+  );
+
+  it.each([
+    [
+      "the owner answered under a name",
+      { ...answeredUsd, byName: "Mia Chen" },
+      "Answered",
+      " · answered by Mia Chen",
+    ],
+    ["the owner answered under no name", answeredUsd, "You answered", ""],
+    [
+      "was skipped under a name",
+      settlement({ outcome: "skipped", byName: "Mia Chen" }),
+      "Skipped",
+      "",
+    ],
+  ] as const)(
+    "names on the closed line of a bot's conversation who answered: a question %s",
+    (_case, settled, verdict, named) => {
+      seatRequests(session, OWNER_ACCESS, []);
+      render(
+        withScope(
+          <CourierSkinContext value>
+            <RequestQuestionCard
+              askedAt={null}
+              stamp={stampOf("named", CURRENCY, settled)}
+            />
+          </CourierSkinContext>,
+        ),
+      );
+
+      const line = screen.getByRole("button", { expanded: false });
+      expect(within(line).getByText(verdict)).toBeDefined();
+      expect(/ · answered by \D+/.exec(line.textContent)?.[0] ?? "").toBe(
+        named,
+      );
     },
   );
 

@@ -1,7 +1,8 @@
-import type { ReactNode } from "react";
+import { use, type ReactNode } from "react";
 import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
 import type { ConnectorPlaceRow } from "@traycer/protocol/environment/connector-places";
-import { closeBotSettings } from "@/components/task-bots/bot-settings-dialog-store";
+import { postsIn24h } from "@/components/chat/external-sender-label";
+import { LeaveBotSettingsContext } from "@/components/task-bots/bot-settings-leave";
 import { chatRow, taskChatRole } from "@/components/task-bots/chat-rows";
 import {
   rowTitle,
@@ -18,9 +19,7 @@ function besideReceiver(row: ConnectorPlaceRow): string | null {
   const { posts } = row;
   const inPlace = threadPlace(row);
   if (inPlace !== null) return `in ${inPlace}`;
-  if (posts === null) return null;
-  if (posts.count === 1 && !posts.more) return "1 post in 24 h";
-  return `${posts.count.toLocaleString()}${posts.more ? "+" : ""} posts in 24 h`;
+  return posts === null ? null : postsIn24h(posts);
 }
 
 /** Who gets the messages, by the name the task's own chat list has. */
@@ -29,6 +28,7 @@ function Receiver(props: {
   readonly row: ConnectorPlaceRow;
 }): ReactNode {
   const { bot, row } = props;
+  const leaveSettings = use(LeaveBotSettingsContext);
   const chatId = row.receiverChatId ?? bot.botChatId;
   const role = useMaybeEpicStore((state) => taskChatRole(state, chatId), null);
   const title = useMaybeEpicStore(
@@ -56,10 +56,9 @@ function Receiver(props: {
             // receiver, which leaves room for its mark alone.
             thread && "max-w-[calc(100%-1.25rem)] shrink-0",
           )}
-          onClick={() => {
-            closeBotSettings();
-            openTaskChat(bot.taskId, chatId, null);
-          }}
+          onClick={() =>
+            leaveSettings(() => openTaskChat(bot.taskId, chatId, null))
+          }
         >
           {role === "thread"
             ? "A Traycer thread"

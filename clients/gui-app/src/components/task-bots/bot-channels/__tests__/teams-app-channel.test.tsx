@@ -254,7 +254,7 @@ async function readAgain(view: Mounted): Promise<void> {
 }
 
 function connectTeams(): Promise<HTMLElement> {
-  return screen.findByRole("button", { name: "Connect Teams" });
+  return screen.findByRole("button", { name: "Add to Teams" });
 }
 
 async function pressTeams(user: UserEvent): Promise<void> {
@@ -558,7 +558,7 @@ describe("adding a bot while Teams isn't connected", () => {
     });
 
     expect(
-      screen.queryByRole("button", { name: "Connect Teams" }),
+      screen.queryByRole("button", { name: "Add to Teams" }),
     ).not.toBeNull();
     expect(writes(server)).toEqual([]);
   });
@@ -1008,10 +1008,12 @@ describe("which Teams row a bot has", () => {
     expect(await screen.findByRole("switch", { name: "Teams" })).not.toBeNull();
   });
 
-  it("keeps the shared app's row, with its own Connect beside it, for a bot that answers there", async () => {
+  it("keeps the shared app's row, with its own app behind Add, for a bot that answers there", async () => {
+    const user = userEvent.setup();
     open(teamsServer(NONE_FULL, shared(true)));
 
     await screen.findByRole("switch", { name: "Teams" });
+    await user.click(screen.getByRole("button", { name: "Add" }));
 
     expect(await connectTeams()).not.toBeNull();
   });
@@ -1021,7 +1023,7 @@ describe("which Teams row a bot has", () => {
 
     await screen.findByText("@Reviewer");
     // Listed by the same read as the shared app's Teams.
-    await screen.findByRole("button", { name: "Connect GitHub" });
+    await screen.findByRole("button", { name: "Add" });
 
     expect(sharedRow()).toBeNull();
   });

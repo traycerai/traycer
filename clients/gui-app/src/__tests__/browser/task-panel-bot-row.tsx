@@ -1384,32 +1384,23 @@ function connectorListeningAnswer(
   }
 }
 
-/**
- * The bot's connector settings as the server answers them for a bot whose
- * Slack is not connected yet, on a server without the trigger descriptors
- * route, so the dialog draws Channels and no Triggers.
- */
-function connectorAnswer(
+function connectorBindings(): ConnectorBindingDetails[] {
+  return SETTINGS_CHANNELS === null ? [] : slackBindings;
+}
+
+function connectorBindingAnswer(
   request: BotConnectorSettingsRequest,
 ): BotConnectorSettingsResult {
   const answer =
     connectorAppAnswer(request) ?? connectorListeningAnswer(request);
   if (answer !== null) return answer;
   switch (request.op) {
-    case "channels.list":
-      return {
-        kind: "ok",
-        answer: {
-          op: request.op,
-          channels: connectorChannels(),
-        },
-      };
     case "bindings.list":
       return {
         kind: "ok",
         answer: {
           op: request.op,
-          bindings: SETTINGS_CHANNELS === null ? [] : slackBindings,
+          bindings: connectorBindings(),
           supportsPause: true,
         },
       };
@@ -1426,6 +1417,28 @@ function connectorAnswer(
       ];
       return { kind: "ok", answer: { op: request.op, binding: stored } };
     }
+    default:
+      return { kind: "unavailable" };
+  }
+}
+
+/**
+ * The bot's connector settings as the server answers them for a bot whose
+ * Slack is not connected yet, on a server without the trigger descriptors
+ * route, so the dialog draws Channels and no Triggers.
+ */
+function connectorAnswer(
+  request: BotConnectorSettingsRequest,
+): BotConnectorSettingsResult {
+  switch (request.op) {
+    case "channels.list":
+      return {
+        kind: "ok",
+        answer: {
+          op: request.op,
+          channels: connectorChannels(),
+        },
+      };
     case "options.list":
       return {
         kind: "ok",
@@ -1443,7 +1456,7 @@ function connectorAnswer(
     case "mention-name.update":
       return connectorMentionAnswer(request);
     default:
-      return { kind: "unavailable" };
+      return connectorBindingAnswer(request);
   }
 }
 

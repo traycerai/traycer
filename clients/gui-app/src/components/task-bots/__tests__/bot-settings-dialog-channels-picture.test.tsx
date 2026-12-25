@@ -32,7 +32,6 @@ import {
   STAMP,
   storedPicture,
   createServer,
-  isChecked,
   opsOf,
   type Server,
 } from "@/components/task-bots/bot-channels/__tests__/bot-channels-test-fixtures";
@@ -526,20 +525,18 @@ describe("the picture a Save of a changed look sends", () => {
 });
 
 describe("the picture a bot's own Slack app starts with", () => {
-  /** Presses the switch of a bot that has no app yet. */
+  /** Presses "Add to Slack" for a bot that has no app yet. */
   async function pressConnect(server: Server): Promise<void> {
     const user = userEvent.setup();
     openDialog(server, OWNER_ID, true);
-    await user.click(await screen.findByRole("switch", { name: "Slack" }));
+    await user.click(
+      await screen.findByRole("button", { name: "Add to Slack" }),
+    );
   }
 
-  /** The switch is drawn anew once the Connect has answered. */
+  /** Only a bot in Slack has the row's menu. */
   async function connected(): Promise<void> {
-    await waitFor(() => {
-      expect(isChecked(screen.getByRole("switch", { name: "Slack" }))).toBe(
-        true,
-      );
-    });
+    await screen.findByRole("button", { name: "More for Slack" });
   }
 
   function appless(init: Partial<Server["state"]>): Server {

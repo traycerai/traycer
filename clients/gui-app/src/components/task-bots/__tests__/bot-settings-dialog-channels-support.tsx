@@ -328,22 +328,6 @@ export async function writesSettled(): Promise<void> {
   await waitFor(() => expect(dialogState.queryClient.isMutating()).toBe(0));
 }
 
-/** Draws the task's settings surface once `open` has asked for the bot's. */
-export function mountDialog(
-  server: Server,
-  ownerId: string | null,
-  pictureRoutes: boolean,
-  open: () => void,
-): void {
-  if (!pictureRoutes) withoutPictureRoutes(server);
-  warmTask(ownerId);
-  act(open);
-  render(<BotSettingsDialogMount epicId={EPIC_ID} />, {
-    wrapper: (props: { readonly children: ReactNode }) =>
-      withProviders(server, props.children),
-  });
-}
-
 export function saveButton(): HTMLButtonElement {
   const button = screen.getByRole("button", { name: /^Save/ });
   if (!(button instanceof HTMLButtonElement)) throw new Error("Save");

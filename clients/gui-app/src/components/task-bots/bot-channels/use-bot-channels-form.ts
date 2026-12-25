@@ -60,6 +60,7 @@ import {
   botConnectorMutationKeys,
   botConnectorQueryKeys,
 } from "@/lib/query-keys";
+import type { BotMentionsForm } from "./use-bot-mentions";
 import {
   DEFAULT_SLACK_CHANNEL_SELECTION,
   handleOfInput,
@@ -333,7 +334,7 @@ export function useBotChannelsForm(args: {
   const viewer = useBotConnectorViewer();
   const canEdit = mayEdit(args.canEdit, viewer);
   const queryClient = useQueryClient();
-  const stamp = draftStamp(bot, viewer);
+  const stamp = botDraftStamp(bot, viewer);
   const claim = useClaimableChannels(bot, stamp, viewer, canEdit);
   const sendPicture = (
     saved: SavedBotLook,
@@ -547,6 +548,29 @@ export function useBotChannelsForm(args: {
   };
 }
 
+/** Whether the bot can be messaged in a chat service. */
+export function inChatService(
+  channels: ReadonlyArray<BotChannel>,
+  mentions: BotMentionsForm,
+): boolean {
+  return (
+    channels.some(
+      (entry) =>
+        entry.state === "connected" &&
+        entry.enabled &&
+        // Once the mentions list a service, they say whether the bot is in it.
+        !mentions.services.some(
+          (service) => service.provider === entry.provider,
+        ),
+    ) ||
+    mentions.services.some(
+      (service) =>
+        service.answers &&
+        (service.provider === "discord" || service.provider === "teams"),
+    )
+  );
+}
+
 /** Whether Slack is on as the last channels read answers; false if it failed. */
 function slackIsOn(
   queryClient: QueryClient,
@@ -587,7 +611,10 @@ function mayEdit(canEdit: boolean, viewer: BotConnectorViewer): boolean {
 }
 
 /** Names the bot, the viewer and the client's session a draft belongs to. */
-function draftStamp(bot: ConnectorBotKey, viewer: BotConnectorViewer): string {
+export function botDraftStamp(
+  bot: ConnectorBotKey,
+  viewer: BotConnectorViewer,
+): string {
   return JSON.stringify([
     bot.taskId,
     bot.botOwnerKey,
