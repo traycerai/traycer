@@ -273,6 +273,10 @@ interface ServerState extends PlacesState {
   chatMentions: ConnectorChatMention[] | null;
   /** Every connected GitLab project; null is a server that cannot list them. */
   gitlabConnected: ConnectorGitlabConnected[] | null;
+  /** The services where the bot's name is still being registered. */
+  waitingNames: string[];
+  /** Holds each mentions read until the test releases it. */
+  mentionsGate: Promise<void> | null;
   mentionsFailure: BotConnectorSettingsFailure | null;
   mentionsUpdateFailure: BotConnectorSettingsFailure | null;
   mentionName: ConnectorMentionNameResponse;
@@ -954,6 +958,7 @@ function answerMentions(
             gitlabProjects: state.gitlabProjects,
             chatMentions: state.chatMentions,
             gitlabConnected: state.gitlabConnected,
+            waitingNames: state.waitingNames,
           },
         }
       );
@@ -1244,6 +1249,8 @@ export function createServer(init: Partial<ServerState>): Server {
     gitlabProjects: null,
     chatMentions: null,
     gitlabConnected: null,
+    waitingNames: [],
+    mentionsGate: null,
     mentionsFailure: null,
     mentionsUpdateFailure: null,
     mentionName: {
@@ -1354,6 +1361,8 @@ function otherGate(
   request: BotConnectorSettingsRequest,
 ): Promise<void> | null {
   switch (request.op) {
+    case "mentions.list":
+      return state.mentionsGate;
     case "bindings.create":
       return state.bindingCreateGate;
     case "chat-services.list":

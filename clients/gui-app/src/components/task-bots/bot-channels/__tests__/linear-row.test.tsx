@@ -2,7 +2,13 @@
  * Linear in a bot's Channels: its row, its tile, and what "Linear settings"
  * opens. Over the fake connector server.
  */
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import { userEvent, type UserEvent } from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { SlackAppState } from "@traycer/protocol/environment/connector-slack-app";
@@ -28,6 +34,7 @@ import {
   slackService,
   sectionLoaded,
   type HarnessOptions,
+  type Server,
 } from "@/components/task-bots/bot-channels/__tests__/bot-channels-test-fixtures";
 import {
   ADDED,
@@ -35,6 +42,7 @@ import {
   EVERYWHERE,
   HANDLE,
   IN_ENGINEERING,
+  INSTALLED,
   ISSUE,
   NOT_INSTALLED,
   linearServer,
@@ -44,6 +52,7 @@ import {
   closeBotSettings,
   openBotListening,
 } from "@/components/task-bots/bot-settings-dialog-store";
+import { useBotRenameStore } from "@/stores/task-bots/bot-rename-store";
 import {
   chooseOption,
   openCombobox,
@@ -102,6 +111,7 @@ const writeText = vi.fn<(text: string) => Promise<void>>();
 afterEach(() => {
   closeBotSettings();
   coolAllEpics();
+  useBotRenameStore.setState({ renames: new Map() });
   workspace.key = null;
   workspace.allowed = true;
   workspace.read = true;
@@ -109,8 +119,7 @@ afterEach(() => {
   Reflect.deleteProperty(navigator, "clipboard");
 });
 
-async function show(linear: Linear, options: HarnessOptions) {
-  const server = linearServer(linear);
+function mountReviewer(server: Server, options: HarnessOptions) {
   const task = warmTask(BOT.taskId, [
     chatProjection(BOT.botChatId, { title: "Reviewer", chatKind: "bot" }),
     chatProjection("worker-1", {
@@ -124,7 +133,12 @@ async function show(linear: Linear, options: HarnessOptions) {
       threadOf: BOT.botChatId,
     }),
   ]);
-  const view = mountInTask(server, { ...options, botName: "Reviewer" }, task);
+  return mountInTask(server, { ...options, botName: "Reviewer" }, task);
+}
+
+async function show(linear: Linear, options: HarnessOptions) {
+  const server = linearServer(linear);
+  const view = mountReviewer(server, options);
   await sectionLoaded();
   return { server, ...view };
 }
@@ -244,6 +258,100 @@ describe("Linear's row", () => {
     );
 
     await waitFor(() => expect(runnerHost.openedExternalLinks).toEqual([url]));
+  });
+
+  describe("while the bot's name there is still to come", () => {
+    const UNNAMED = { ...EVERYWHERE, names: [] };
+    const named = (mentionName: string) => ({
+      ...EVERYWHERE,
+      names: EVERYWHERE.names?.map((name) => ({
+        ...name,
+        mentionName,
+        followsDisplayName: true,
+      })),
+    });
+
+    const advance = (ms: number) =>
+      act(async () => {
+        await vi.advanceTimersByTimeAsync(ms);
+      });
+    const reads = (server: Server) => opsOf(server, "mentions.list").length;
+
+    async function showOnFakeTime(server: Server) {
+      vi.useFakeTimers();
+      mountReviewer(server, EDITABLE);
+      await advance(100);
+    }
+
+    it("reads each second while the name is being registered, then shows it", async () => {
+      const server = linearServer({ ...ADDED, choice: UNNAMED });
+      server.state.waitingNames = ["linear"];
+      await showOnFakeTime(server);
+      const before = reads(server);
+      await advance(2_100);
+      expect(reads(server)).toBeGreaterThanOrEqual(before + 2);
+      expect(screen.queryByText("Name unavailable")).toBeNull();
+      expect(screen.queryByText(HANDLE)).toBeNull();
+
+      server.state.mentions = [EVERYWHERE];
+      server.state.waitingNames = [];
+      await advance(1_000);
+      expect(screen.getByText(HANDLE)).toBeTruthy();
+      const settled = reads(server);
+      await advance(20_000);
+      expect(reads(server)).toBe(settled);
+    });
+
+    it("says the name is unavailable when none is being registered", async () => {
+      const server = linearServer({ ...ADDED, choice: UNNAMED });
+      await showOnFakeTime(server);
+      expect(screen.getByText("Name unavailable")).toBeTruthy();
+      const before = reads(server);
+      await advance(20_000);
+      expect(reads(server)).toBe(before);
+    });
+
+    it("waits for the new name after a rename of the bot", async () => {
+      const server = linearServer({ ...ADDED, choice: named("Reviewer") });
+      await showOnFakeTime(server);
+      expect(screen.getByText(HANDLE)).toBeTruthy();
+
+      act(() => {
+        useBotRenameStore
+          .getState()
+          .note(BOT.taskId, BOT.botChatId, "Release Bot");
+      });
+      await advance(2_100);
+      expect(screen.queryByText(HANDLE)).toBeNull();
+      expect(screen.queryByText("Name unavailable")).toBeNull();
+
+      server.state.mentions = [named("Release Bot")];
+      await advance(1_000);
+      expect(screen.getByText("@traycerai Release Bot")).toBeTruthy();
+    });
+  });
+
+  it("waits for the mentions read of a service just connected", async () => {
+    const server = linearServer({ ...ADDED, choice: null });
+    const view = mountReviewer(server, EDITABLE);
+    await sectionLoaded();
+    await waitFor(() =>
+      expect(screen.queryByText("Loading mentions…")).toBeNull(),
+    );
+
+    let release = (): void => {};
+    server.state.mentionsGate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    server.state.descriptors = [INSTALLED];
+    server.state.mentions = [EVERYWHERE];
+    act(() => void view.queryClient.invalidateQueries());
+
+    expect(await screen.findByText("Loading mentions…")).toBeTruthy();
+    expect(screen.queryByText("Couldn't load Channels.")).toBeNull();
+
+    release();
+    expect(await screen.findByText(HANDLE)).toBeTruthy();
   });
 
   it("copies the bot's name there", async () => {
