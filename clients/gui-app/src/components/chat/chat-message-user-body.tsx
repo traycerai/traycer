@@ -142,7 +142,7 @@ import { ExternalEventCard } from "@/components/chat/external-event-card";
 import {
   drawnExternalEvent,
   externalBatchLine,
-  externalHeadDetail,
+  externalHead,
   externalNoteSentence,
   externalSenderName,
   isOutsidePerson,
@@ -151,6 +151,7 @@ import {
   slackSenderName,
   type ExternalEvent,
 } from "@/components/chat/external-sender-label";
+import { NumberedPlace } from "@/components/chat/numbered-place";
 import { outsideBotName, useOutsideBot } from "@/components/chat/outside-bot";
 import { ExternalProviderMark } from "@/components/task-bots/external-provider-mark";
 import { collapseToSingleLine } from "@/lib/text/format-single-line";
@@ -487,10 +488,9 @@ function ExternalMessageDisplayView(props: ExternalMessageProps): ReactNode {
         {note === undefined ? (
           <span
             data-chat-find-unit={senderUnitId}
-            className={cn("min-w-0 truncate", !courierSkin && "flex-1")}
+            className={cn("flex min-w-0", !courierSkin && "flex-1")}
           >
-            <ExternalWriter name={externalSenderName(external.sender)} />
-            {externalHeadDetail(external)}
+            <ExternalMessageHead external={external} />
           </span>
         ) : (
           <span
@@ -548,6 +548,37 @@ function DetailedOutsideWriter(props: {
         {props.children}
       </CourierOtherPersonContext>
     </div>
+  );
+}
+
+/** Who wrote a message, and where. Cut short, it keeps the place's number. */
+function ExternalMessageHead(props: {
+  readonly external: NonNullable<ChatMessageModel["externalMessage"]>;
+}): ReactNode {
+  const { place, number, detail } = externalHead(props.external);
+  const writer = (
+    <ExternalWriter name={externalSenderName(props.external.sender)} />
+  );
+  if (number === null)
+    return (
+      <span className="min-w-0 truncate">
+        {writer}
+        {place}
+        {detail}
+      </span>
+    );
+  return (
+    <>
+      <NumberedPlace number={number}>
+        {writer}
+        {place}
+      </NumberedPlace>
+      {detail === "" ? null : (
+        <span className="min-w-0 overflow-hidden text-ellipsis whitespace-pre">
+          {detail}
+        </span>
+      )}
+    </>
   );
 }
 

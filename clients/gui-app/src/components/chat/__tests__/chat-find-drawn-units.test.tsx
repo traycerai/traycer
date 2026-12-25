@@ -636,6 +636,35 @@ describe("the words around a message, counted and drawn", () => {
     );
   });
 
+  it("agree on the merge request a comment in GitLab is on", () => {
+    const message = userMessage({
+      externalMessage: {
+        sender: { displayName: "Sam Rivera", provider: "gitlab" },
+        replyable: true,
+        late: false,
+        place: {
+          id: "42",
+          name: "acme/web",
+          kind: "project",
+          shared: false,
+          thread: "!42",
+          threadTitle: "!42 Retry safely",
+          message: "!42#note_1007",
+          asked: true,
+          botsInARow: null,
+          url: null,
+        },
+      },
+    });
+    drawUser(message);
+
+    expectUnit(
+      message,
+      chatFindMessageSenderUnitId(message.id),
+      "Sam Rivera · acme/web !42",
+    );
+  });
+
   it.each([
     {
       name: "with facts",

@@ -3173,6 +3173,39 @@ describe("<UserMessageBody /> a message from a place outside", () => {
     expect(headLine(outsideMessage(external))).toBe(line);
   });
 
+  it.each([
+    {
+      on: "merge request",
+      thread: "!42",
+      detail: undefined,
+      line: "acme/web !42",
+    },
+    { on: "issue", thread: "#7", detail: undefined, line: "acme/web #7" },
+    {
+      on: "issue, by a writer GitLab says more about",
+      thread: "#7",
+      detail: "Guest",
+      line: "acme/web #7 · Guest",
+    },
+  ])("adds the number of a GitLab $on", ({ thread, detail, line }) => {
+    const message = outsideMessage({
+      sender: { displayName: "Sam Rivera", provider: "gitlab", detail },
+      place: { ...PLACE, kind: "project", name: "acme/web", thread },
+    });
+    render(<UserMessageBody actions={null} message={message} />);
+
+    expect(
+      screen.getByRole("img", { name: "GitLab" }).nextElementSibling
+        ?.textContent,
+    ).toBe(`Sam Rivera · ${line}`);
+  });
+
+  it("adds no number for a thread in Slack", () => {
+    expect(
+      headLine(outsideMessage({ place: { ...PLACE, thread: "1718.42" } })),
+    ).toBe("Priya Shah · #eng");
+  });
+
   const FROM = new Date(2026, 5, 10, 9, 0).getTime();
   const TO = new Date(2026, 5, 10, 9, 45).getTime();
 

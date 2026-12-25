@@ -132,26 +132,55 @@ function outsidePlaceLabel(place: Pick<OutsidePlace, "kind" | "name">): string {
     : connectorHeaderLabel(place.name);
 }
 
-/** The writer and the place, "Priya Shah · #eng". */
-export function externalWriterAndPlace(external: ExternalMessage): string {
-  const { sender, place } = external;
-  return [
-    externalSenderName(sender),
-    place === undefined ? "" : outsidePlaceLabel(place),
-  ]
-    .filter((part) => part.length > 0)
-    .join(" · ");
+const GITLAB_THREAD = /^([!#]\d+)(?:#note_\d+)?$/;
+
+/**
+ * The merge request or issue a thread in GitLab is, "!42" or "#7", also from a
+ * comment on it. `null` elsewhere: other services' ids say nothing to a person.
+ */
+export function threadNumber(
+  provider: string,
+  thread: string | null,
+): string | null {
+  return provider === "gitlab"
+    ? (GITLAB_THREAD.exec(thread ?? "")?.[1] ?? null)
+    : null;
 }
 
-/** What follows the writer's name on a message's row: the place, then the service's line about the writer. */
-export function externalHeadDetail(external: ExternalMessage): string {
-  return [
-    external.place === undefined ? "" : outsidePlaceLabel(external.place),
-    connectorHeaderLabel(external.sender.detail ?? ""),
-  ]
-    .filter((part) => part.length > 0)
-    .map((part) => ` · ${part}`)
-    .join("");
+/** What a message's row says after the writer's name, in its order. */
+export interface ExternalHead {
+  readonly place: string;
+  /** Beside the place: one project has many. */
+  readonly number: string | null;
+  /** The service's line about the writer. */
+  readonly detail: string;
+}
+
+function afterDot(part: string): string {
+  return part.length === 0 ? "" : ` · ${part}`;
+}
+
+export function externalHead({ sender, place }: ExternalMessage): ExternalHead {
+  const name = place === undefined ? "" : outsidePlaceLabel(place);
+  return {
+    place: afterDot(name),
+    number:
+      place === undefined || name.length === 0
+        ? null
+        : threadNumber(sender.provider, place.thread),
+    detail: afterDot(connectorHeaderLabel(sender.detail ?? "")),
+  };
+}
+
+/** The writer and the place, "Priya Shah · #eng". */
+export function externalWriterAndPlace(external: ExternalMessage): string {
+  const { place, number } = externalHead(external);
+  return `${externalSenderName(external.sender)}${place}${number === null ? "" : ` ${number}`}`;
+}
+
+/** The whole head of a message's row, as one text. */
+export function externalHeadText(external: ExternalMessage): string {
+  return `${externalWriterAndPlace(external)}${externalHead(external).detail}`;
 }
 
 /** Whether a row is one quiet line: a note with no words of a person's under it. */

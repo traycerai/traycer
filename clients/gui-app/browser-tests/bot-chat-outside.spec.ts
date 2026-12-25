@@ -28,6 +28,8 @@ const PICTURES: ReadonlyArray<Picture> = [
   { view: "rows", long: true, press: null, ready: "Try again" },
   shown("fold", "Omar Farouk ·"),
   { view: "fold", long: true, press: null, ready: "Omar Farouk ·" },
+  shown("m-mention", "Sent to"),
+  { view: "m-mention", long: true, press: null, ready: "Sent to" },
   shown("ask-asked", "Add to Slack"),
   {
     view: "ask-waiting",
@@ -127,6 +129,26 @@ for (const form of FORMS) {
         }
         await picture(page, testInfo, name);
         expect(await runsPast(page)).toEqual([]);
+
+        if (view === "m-mention") {
+          // Each number stands whole, in both lines, however long the project.
+          for (const number of ["!42", "#7"]) {
+            const shownNumbers = page.getByText(number, { exact: true });
+            await expect(shownNumbers).toHaveCount(2);
+            for (const one of await shownNumbers.all())
+              expect(
+                await one.evaluate((element) => {
+                  const box = element.getBoundingClientRect();
+                  return element.contains(
+                    document.elementFromPoint(
+                      box.right - 2,
+                      box.top + box.height / 2,
+                    ),
+                  );
+                }),
+              ).toBe(true);
+          }
+        }
 
         if (view === "fold") {
           const dividers = page.getByTestId("outside-fold").getByRole("button");
