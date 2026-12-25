@@ -39,12 +39,35 @@ import { DEFAULT_HISTORY_SEARCH } from "@/lib/history-search";
 import { cn } from "@/lib/utils";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import { HeldTaskSession } from "./held-task-session";
+import { OpenNewBotContext, type NewBotRequest } from "./new-bot-context";
 import { sendNewBotInNewTask, sendNewBotInTask } from "./send-new-bot";
 
 /** Where the new bot goes: a task, or a new one on this computer. */
 type NewBotPlace =
   | { readonly kind: "task"; readonly taskId: string; readonly title: string }
   | { readonly kind: "new-task"; readonly hostId: string };
+
+/** Holds one `NewBotWindow` over the Connectors page, outliving list redraws. */
+export function NewBotWindowHost(props: {
+  readonly children: ReactNode;
+}): ReactNode {
+  const [opened, setOpened] = useState<NewBotRequest | null>(null);
+  const open = (request: NewBotRequest): void =>
+    setOpened((current) => current ?? request);
+  return (
+    <OpenNewBotContext value={open}>
+      {props.children}
+      {opened === null ? null : (
+        <NewBotWindow
+          environmentId={opened.environmentId}
+          message={opened.message}
+          opener={opened.opener}
+          onClose={() => setOpened(null)}
+        />
+      )}
+    </OpenNewBotContext>
+  );
+}
 
 /**
  * Makes a bot from the Connectors page: first the task it works in, then its
@@ -132,6 +155,7 @@ function NewBotFrame(props: {
           side="bottom"
           className="pb-safe-bottom"
           aria-describedby={undefined}
+          returnFocusTo={props.opener}
         >
           <div className="flex min-h-0 min-w-0 flex-col gap-4 p-4">
             <SheetTitle>{heading}</SheetTitle>

@@ -104,6 +104,7 @@ import { ConfigurationWriteFeedback } from "./configuration-write-feedback";
 import type { ConfigurationWriteIssue } from "./configuration-write-issue";
 import { StoppingBots } from "./connector-bots";
 import { ConnectorList, ConnectorListControls } from "./connector-list";
+import { NewBotWindowHost } from "./new-bot-window";
 import {
   botsStopping,
   attemptFailure,
@@ -196,12 +197,17 @@ export function EnvironmentMcpServersPage(props: {
       />
     );
   }
-  return (
+  const page = (
     <EnvironmentMcpServers
       key={`${configurationKey}:${services.viewKey}`}
       services={services}
       visit={props.visit}
     />
+  );
+  return props.visit === undefined ? (
+    <NewBotWindowHost>{page}</NewBotWindowHost>
+  ) : (
+    page
   );
 }
 

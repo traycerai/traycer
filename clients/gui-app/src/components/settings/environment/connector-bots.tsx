@@ -13,6 +13,7 @@ import { AddToBotButton } from "./add-to-bot-button";
 import { BotTriggerActivity } from "./bot-trigger-activity";
 import {
   addToBotTitle,
+  newBotMessage,
   type ConnectorBots,
   type ConnectorUse,
 } from "./connector-list-model";
@@ -42,6 +43,7 @@ export function ConnectorBotsButton(props: {
       <AddToBotButton
         title={title}
         environmentId={usedBy.environmentId}
+        newBotMessage={newBotMessage(catalogueId)}
         variant="default"
         size="default"
       />
@@ -122,6 +124,7 @@ export function ConnectorBotList(props: {
             <AddToBotButton
               title={title}
               environmentId={usedBy.environmentId}
+              newBotMessage={newBotMessage(catalogueId)}
               variant="outline"
               size="sm"
             />
