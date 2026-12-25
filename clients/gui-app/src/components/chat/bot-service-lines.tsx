@@ -18,7 +18,6 @@ import type {
 } from "@/components/chat/service-rows/service-row-view";
 import { ServiceRowFor } from "@/components/chat/service-rows/service-rows";
 import { useServiceRowBot } from "@/components/chat/service-rows/use-service-row-bot";
-import { useOutsideBot } from "@/components/chat/outside-bot";
 import { ServiceRowButton } from "@/components/task-bots/bot-channels/service-row";
 import { chatRow } from "@/components/task-bots/chat-rows";
 import { Button } from "@/components/ui/button";
@@ -88,7 +87,7 @@ function BotChatServiceLines(props: {
     return dismissedStops.has(key) ? [] : [{ key, payload }];
   });
   const serviceNeeds = useChatServiceNeeds(epicId, chatId);
-  const bot = useServiceRowBot(useOutsideBot());
+  const bot = useServiceRowBot();
   const dismissStop = (key: string): void => {
     setDismissedStops((prior) => new Set([...prior, key]));
   };

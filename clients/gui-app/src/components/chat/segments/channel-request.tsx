@@ -3,11 +3,7 @@ import { ArrowUpRight, X } from "lucide-react";
 import { connectorCatalogueName } from "@traycer/protocol/environment/connector-catalogue";
 import type { ConnectorProposalStamp } from "@traycer/protocol/persistence/epic/connector-proposal";
 import { useChatTileSession } from "@/components/chat/chat-tile-session-context";
-import {
-  outsideBotName,
-  useOutsideBot,
-  useTranscriptBot,
-} from "@/components/chat/outside-bot";
+import { outsideBotName, useOutsideBot } from "@/components/chat/outside-bot";
 import type {
   ServiceRowBot,
   ServiceRowView,
@@ -17,6 +13,7 @@ import {
   ServiceRowFor,
 } from "@/components/chat/service-rows/service-rows";
 import { useServiceRowBot } from "@/components/chat/service-rows/use-service-row-bot";
+import { useTranscriptBot } from "@/components/chat/use-transcript-bot";
 import { Button } from "@/components/ui/button";
 import { useWriteSlot } from "@/hooks/use-write-slot";
 import { useOpenLink } from "@/lib/links/open-link";
@@ -46,13 +43,13 @@ interface ChannelRequestProps {
 export function ChannelRequest(props: ChannelRequestProps): ReactNode {
   const { catalogueId, channel, renderRequest } = props;
   const ownBot = useOutsideBot();
-  const readBot = useTranscriptBot();
+  const readBot = useTranscriptBot(ownBot === null);
   const bot = ownBot ?? readBot;
-  const rowBot = useServiceRowBot(bot);
+  const rowBot = useServiceRowBot();
   const canEdit = useCanEditProposals();
   const service = connectorCatalogueName(catalogueId);
   if (service === null) return null;
-  const name = bot === null ? outsideBotName(bot) : `@${bot.name}`;
+  const name = bot === null ? outsideBotName(null) : `@${bot.name}`;
   const card = { ...props, name, service };
   if (channel.state === "added")
     return (
@@ -79,10 +76,11 @@ export function ChannelRequest(props: ChannelRequestProps): ReactNode {
         body: <ChannelAsk {...card} />,
         footer,
       });
-    return rowBot === null ? (
+    const asked = rowBot ?? readBot;
+    return asked === null ? (
       ask(null)
     ) : (
-      <ServiceRequestReader catalogueId={catalogueId} bot={rowBot.key}>
+      <ServiceRequestReader catalogueId={catalogueId} bot={asked.key}>
         {ask}
       </ServiceRequestReader>
     );

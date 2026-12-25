@@ -11,6 +11,7 @@ import {
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SlackAppState } from "@traycer/protocol/environment/connector-slack-app";
+import type { CloudChatSummaryV14 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import type { ConnectorProposalStamp } from "@traycer/protocol/persistence/epic/connector-proposal";
 import type { BotConnectorSettingsResult } from "@traycer-clients/shared/host-client/bot-connector-settings";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
@@ -21,7 +22,10 @@ import {
 import { ChatExpansionTestProviders } from "@/components/chat/__tests__/chat-expansion-test-providers";
 import { AssistantMessageBody } from "@/components/chat/chat-message-assistant-body";
 import { ChatTileSessionContext } from "@/components/chat/chat-tile-session-context";
-import { ChatTranscriptProvider } from "@/components/chat/chat-transcript-context";
+import {
+  ChatOwnerContext,
+  ChatTranscriptProvider,
+} from "@/components/chat/chat-transcript-context";
 import { SlackChatServer } from "@/components/chat/__tests__/slack-chat-server";
 import {
   proposalFindText,
@@ -47,6 +51,8 @@ import {
 } from "@/components/task-bots/bot-channels/__tests__/slack-page-mock";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { BotConnectorSettingsClientContext } from "@/hooks/bot-connectors/bot-connector-settings-client";
+import type { UseCloudChatListArgs } from "@/hooks/chats/use-cloud-chat-queries";
+import { cloudRowOwnedBy } from "@/lib/chats/__tests__/cloud-row-fixtures";
 import { buildEnvironmentClient } from "@/lib/environment/__tests__/environment-test-support";
 import { createAppQueryClient } from "@/lib/query-client";
 import {
@@ -61,6 +67,18 @@ const host = vi.hoisted<{ binding: { hostClient: unknown } | null }>(() => ({
   binding: null,
 }));
 
+const cloudChats = vi.hoisted<{ rows: ReadonlyArray<CloudChatSummaryV14> }>(
+  () => ({ rows: [] }),
+);
+
+vi.mock("@/hooks/chats/use-cloud-chat-queries", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/hooks/chats/use-cloud-chat-queries")
+  >()),
+  useCloudChatList: (args: UseCloudChatListArgs) => ({
+    data: args.enabled ? { chats: cloudChats.rows } : undefined,
+  }),
+}));
 vi.mock("@/lib/links/open-link", () => ({ useOpenLink: () => openLink }));
 vi.mock("@/lib/host", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/host")>()),
@@ -74,6 +92,8 @@ vi.mock(
 const EPIC_ID = "epic-request";
 const BOT_ID = "bot-reviewer";
 const HOST_ID = "host-a";
+const VIEWER = "user-1";
+const TEAMMATE = "user-2";
 const BLOCK_ID = "block-1";
 const INSTALL_KEY = "22222222-2222-4222-8222-222222222222";
 const PAGE = "https://slack.com/app_redirect?app=A1&team=T1";
@@ -104,7 +124,7 @@ beforeEach(() => {
   });
   host.binding = { hostClient: built.spine };
   recordNegotiatedHostMethods(HOST_ID, ["chat.connectorProposal"]);
-  signIn("user-1");
+  signIn(VIEWER);
 });
 
 afterEach(() => {
@@ -117,6 +137,7 @@ afterEach(() => {
   useBotSettingsDialogStore.setState({ target: null, pendingUsage: null });
   openLink.mockReset();
   host.binding = null;
+  cloudChats.rows = [];
 });
 
 function proposal(
@@ -141,12 +162,12 @@ const ASKED = { state: "asked", name: null, url: null } as const;
 interface View {
   readonly courierSkin: boolean;
   readonly canEdit: boolean;
-  /** Whether the person has the chat open on its computer, not just to read. */
-  readonly session: boolean;
+  /** False for a teammate's bot, read from its published copy. */
+  readonly own: boolean;
 }
 
-const CONVERSATION: View = { courierSkin: true, canEdit: true, session: true };
-const READER: View = { courierSkin: true, canEdit: false, session: false };
+const CONVERSATION: View = { courierSkin: true, canEdit: true, own: true };
+const READER: View = { courierSkin: true, canEdit: false, own: false };
 
 /** `segment` in a turn of the bot Reviewer's chat. */
 function mount(
@@ -154,13 +175,24 @@ function mount(
   segment: ToolSegment,
   view: View,
 ): void {
-  warmEpic(EPIC_ID, [
-    chatProjection(BOT_ID, {
-      title: "Reviewer",
-      chatKind: "bot",
-      userId: "user-1",
-    }),
-  ]);
+  const bot = { title: "Reviewer", chatKind: "bot" } as const;
+  if (view.own) {
+    warmEpic(EPIC_ID, [chatProjection(BOT_ID, { ...bot, userId: VIEWER })]);
+  } else {
+    warmEpic(EPIC_ID, []);
+    cloudChats.rows = [
+      {
+        ...cloudRowOwnedBy({
+          taskId: EPIC_ID,
+          chatId: BOT_ID,
+          ownerUserId: TEAMMATE,
+          isOwnedByViewer: false,
+          ownerHostId: "host-b",
+        }),
+        ...bot,
+      },
+    ];
+  }
   const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
   if (handle === null) throw new Error("the task is not warm");
   const runnerHost = new MockRunnerHost({
@@ -179,49 +211,51 @@ function mount(
           <EpicSessionContext value={handle}>
             <ChatTileSessionContext
               value={
-                view.session
+                view.own
                   ? { epicId: EPIC_ID, address: BOT_ID, hostId: HOST_ID }
                   : null
               }
             >
-              <ProposalEditContext value={view.canEdit}>
-                <ChatTranscriptProvider
-                  value={{
-                    chatId: BOT_ID,
-                    hostId: HOST_ID,
-                    payerHostId: null,
-                  }}
-                >
-                  <CourierSkinContext value={view.courierSkin}>
-                    <TooltipProvider delayDuration={0}>
-                      <ChatExpansionTestProviders tileInstanceId="request-test">
-                        <AssistantMessageBody
-                          turnId={null}
-                          segments={[segment]}
-                          backgroundToolBlockIds={new Set<string>()}
-                          runState={null}
-                          messageId="assistant:request"
-                          elapsedStartedAt={0}
-                          turnHasOnlyAutonomousResumeSegments={false}
-                          autonomousResumeOwed={false}
-                          foldedBackgroundEvents={undefined}
-                          showCompletionFooter={false}
-                          pausedDurationMs={0}
-                          pausedSinceMs={null}
-                          completedAt={null}
-                          stopped={null}
-                          meta={null}
-                          manualRungAnchorId={null}
-                          routingSettledNoticeId={null}
-                          nextStepActions={null}
-                          forkAction={null}
-                          interviewDeliveryRetry={null}
-                        />
-                      </ChatExpansionTestProviders>
-                    </TooltipProvider>
-                  </CourierSkinContext>
-                </ChatTranscriptProvider>
-              </ProposalEditContext>
+              <ChatOwnerContext value={view.own ? VIEWER : TEAMMATE}>
+                <ProposalEditContext value={view.canEdit}>
+                  <ChatTranscriptProvider
+                    value={{
+                      chatId: BOT_ID,
+                      hostId: HOST_ID,
+                      payerHostId: null,
+                    }}
+                  >
+                    <CourierSkinContext value={view.courierSkin}>
+                      <TooltipProvider delayDuration={0}>
+                        <ChatExpansionTestProviders tileInstanceId="request-test">
+                          <AssistantMessageBody
+                            turnId={null}
+                            segments={[segment]}
+                            backgroundToolBlockIds={new Set<string>()}
+                            runState={null}
+                            messageId="assistant:request"
+                            elapsedStartedAt={0}
+                            turnHasOnlyAutonomousResumeSegments={false}
+                            autonomousResumeOwed={false}
+                            foldedBackgroundEvents={undefined}
+                            showCompletionFooter={false}
+                            pausedDurationMs={0}
+                            pausedSinceMs={null}
+                            completedAt={null}
+                            stopped={null}
+                            meta={null}
+                            manualRungAnchorId={null}
+                            routingSettledNoticeId={null}
+                            nextStepActions={null}
+                            forkAction={null}
+                            interviewDeliveryRetry={null}
+                          />
+                        </ChatExpansionTestProviders>
+                      </TooltipProvider>
+                    </CourierSkinContext>
+                  </ChatTranscriptProvider>
+                </ProposalEditContext>
+              </ChatOwnerContext>
             </ChatTileSessionContext>
           </EpicSessionContext>
         </BotConnectorSettingsClientContext>
@@ -657,7 +691,7 @@ describe("a request to add the bot to Slack", () => {
     expectFoundOnce(segment);
   });
 
-  it("tells somebody who only reads the chat who can connect Slack, with the request to copy", async () => {
+  it("tells somebody who reads a teammate's bot who can connect Slack, with the request to copy", async () => {
     const user = userEvent.setup();
     const server = new SlackChatServer(NONE);
     server.service = {
@@ -669,6 +703,12 @@ describe("a request to add the bot to Slack", () => {
     mount(server, segment, READER);
 
     await screen.findByText("Dana Reed can connect Slack");
+    expect(server.serviceRequests).toEqual([
+      {
+        op: "chat-services.list",
+        bot: { taskId: EPIC_ID, botOwnerKey: TEAMMATE, botChatId: BOT_ID },
+      },
+    ]);
     expect(sentence("Add @Reviewer to Slack")).not.toBeNull();
     await user.click(button("Copy request"));
 

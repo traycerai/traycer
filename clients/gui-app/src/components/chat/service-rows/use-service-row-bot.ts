@@ -1,5 +1,5 @@
 import { useMemo } from "react";
-import type { OutsideBot } from "@/components/chat/outside-bot";
+import { useOutsideBot } from "@/components/chat/outside-bot";
 import { chatRow } from "@/components/task-bots/chat-rows";
 import { connectorBotKeyOf } from "@/hooks/bot-connectors/connector-bot-key";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
@@ -7,11 +7,12 @@ import { chatMascot } from "@/lib/task-bots/mascot-mark";
 import type { ServiceRowBot } from "./service-row-view";
 
 /**
- * A chat's bot, for its row in a chat service. Null while the task has not
- * loaded it, and for one with no owner or computer on record: no server knows
- * such a bot.
+ * The bot of the chat a tile draws, for its row in a chat service. Null while
+ * the task has not loaded it, and for one with no owner or computer on record:
+ * no server knows such a bot.
  */
-export function useServiceRowBot(bot: OutsideBot | null): ServiceRowBot | null {
+export function useServiceRowBot(): ServiceRowBot | null {
+  const bot = useOutsideBot();
   const chat = useMaybeEpicStore(
     (state) => (bot === null ? null : chatRow(state.chats.byId, bot.botChatId)),
     null,
