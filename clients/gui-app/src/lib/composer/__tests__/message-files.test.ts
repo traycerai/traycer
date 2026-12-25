@@ -190,7 +190,10 @@ describe("supplyMessageFiles", () => {
         kind === "missing" ? { kind, fileNames: ["report.csv"] } : { kind },
       );
       expect(put).toHaveBeenCalledTimes(puts);
-      expect(question).toHaveBeenCalledTimes(questions);
+      // A read of the person's cloud drafts is not a question to the computer.
+      expect(
+        question.mock.calls.filter(([method]) => method === "drafts.findFiles"),
+      ).toHaveLength(questions);
     },
   );
 

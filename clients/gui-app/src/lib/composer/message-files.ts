@@ -30,6 +30,7 @@ import {
   fileAttachmentAttrsOf,
   fileAttachmentIdentity,
 } from "./file-attachments";
+import { base64ToBytes } from "./image-base64";
 import {
   ensureMeasuredImageSizes,
   getImageBytes,
@@ -213,7 +214,10 @@ export async function supplyMessageFiles(
   }
 }
 
-/** What the computer still lacks, and this device does not hold either. */
+/**
+ * What the computer still lacks, and neither this device nor, for a computer
+ * that cannot read them itself, the person's cloud drafts hold.
+ */
 async function uploadLackingFiles(
   input: SupplyMessageFilesInput,
   target: MessageFilesTarget,
@@ -223,21 +227,39 @@ async function uploadLackingFiles(
   const byHash = new Map(files.map((file) => [file.hash, file]));
   let lacking = await findLackingFiles(target, files, signal);
   const uploaded = new Set<string>();
+  const cloudUnread = new Set<string>();
   for (let round = 0; round < UPLOAD_ROUNDS; round += 1) {
     let sent = false;
     for (const file of byHash.values()) {
       if (!isLacking(lacking, file.hash)) continue;
       if (round > 0 && !uploaded.has(file.hash)) continue;
-      if (!(await uploadHeldFile(input, target, file, signal))) continue;
+      const source = await uploadFoundFile(input, target, file, signal);
+      if (source === "unread") cloudUnread.add(file.hash);
+      if (source !== "uploaded") continue;
       uploaded.add(file.hash);
       sent = true;
     }
-    if (lacking === null || !sent) return lacking;
+    if (lacking === null) return null;
+    if (!sent) return withUnread(lacking, cloudUnread);
     lacking = await findLackingFiles(target, files, signal);
   }
   if ([...uploaded].some((hash) => isLacking(lacking, hash)))
     throw new FileNotSuppliedError(false);
-  return lacking;
+  return lacking === null ? null : withUnread(lacking, cloudUnread);
+}
+
+/** A file whose read from the cloud failed may be there, so it is not missing. */
+function withUnread(
+  { missing, unread }: LackingFiles,
+  cloudUnread: ReadonlySet<string>,
+): LackingFiles {
+  return {
+    missing: new Set([...missing].filter((hash) => !cloudUnread.has(hash))),
+    unread: new Set([
+      ...unread,
+      ...[...missing].filter((hash) => cloudUnread.has(hash)),
+    ]),
+  };
 }
 
 /** A computer that cannot be asked counts as lacking every file. */
@@ -247,16 +269,23 @@ export function isLacking(lacking: LackingFiles | null, hash: string): boolean {
   );
 }
 
-/** Whether this device held the file, and so uploaded it. */
-async function uploadHeldFile(
+/**
+ * Uploads a file from this device or, unless a person is known to own the
+ * computer, from their cloud drafts. `"unread"` is a cloud read that failed.
+ */
+async function uploadFoundFile(
   input: SupplyMessageFilesInput,
   target: MessageFilesTarget,
   file: MessageFile,
   signal: AbortSignal,
-): Promise<boolean> {
+): Promise<"uploaded" | "missing" | "unread"> {
   const { readHeld, put, press } = input;
-  const bytes = await readHeld(file.hash);
-  if (bytes === undefined) return false;
+  const bytes =
+    (await readHeld(file.hash)) ??
+    (readHostOwner(target.hostId)?.kind === "user"
+      ? "missing"
+      : await readCloudDraftFile(target, file.hash, signal));
+  if (typeof bytes === "string") return bytes;
   const outcome = await uploadMessageFile({
     file,
     target,
@@ -267,7 +296,40 @@ async function uploadHeldFile(
   });
   if (outcome !== "stored")
     throw new FileNotSuppliedError(outcome === "host-outdated");
-  return true;
+  return "uploaded";
+}
+
+/**
+ * A file from the person's own cloud drafts. The request goes to Traycer cloud
+ * whatever computer `client` is for; in a build without it nothing serves the
+ * read, and the file is missing.
+ */
+async function readCloudDraftFile(
+  { client }: MessageFilesTarget,
+  sha256: string,
+  signal: AbortSignal,
+): Promise<ImageBytes | "missing" | "unread"> {
+  try {
+    const read = await client.requestWithOptions(
+      "drafts.readFile",
+      { sha256 },
+      {
+        idempotencyKey: null,
+        responseTimeoutMs: CHAT_FILE_READ_RESPONSE_TIMEOUT_MS,
+        requiredHostMethodVersion: null,
+        signal,
+        dispatchSignal: signal,
+      },
+    );
+    return read.ok ? (base64ToBytes(read.bytesBase64) ?? "unread") : "missing";
+  } catch (error: unknown) {
+    if (error instanceof HostRpcError && isUnservedMethodCode(error.code))
+      return "missing";
+    appLogger.warn("[message-files] reading a cloud draft's file failed", {
+      error: describeLogError(error),
+    });
+    return "unread";
+  }
 }
 
 /** Ask a computer which of `files` it lacks. */

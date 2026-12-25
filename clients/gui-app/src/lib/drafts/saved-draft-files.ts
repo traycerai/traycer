@@ -1,7 +1,9 @@
 import type { DraftWrite } from "@traycer/protocol/host";
 import { MAX_FILE_ATTACHMENTS_PER_MESSAGE } from "@traycer/protocol/common/file-attachment";
+import { POOL_FILE_MAX_BYTES } from "@traycer/protocol/host/drafts/schemas";
 import { anyAbortSignal } from "@traycer-clients/shared/auth/request-abort";
 import { guardHostDispatch } from "@traycer/protocol/host-transport/dispatch-lifetime";
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { filePutIdempotencyKey } from "@/hooks/drafts/use-drafts-put-file-blob-mutation";
 import { PressLegs, type WritePress } from "@/hooks/use-write-press";
 import {
@@ -18,13 +20,17 @@ import {
   findLackingFiles,
   isLacking,
   messageFiles,
+  type LackingFiles,
+  type MessageFilesTarget,
 } from "@/lib/composer/message-files";
 import {
   ensureMeasuredImageSizes,
   getImageBytes,
   hasLandingImageBytes,
+  measuredLandingImageSize,
 } from "@/lib/composer/landing-image-store";
 import { readHostOwner } from "@/lib/host/host-owner";
+import { readNegotiatedMethodVersion } from "@/lib/host/read-negotiated-method-version";
 import { appLogger, describeLogError } from "@/lib/logger";
 import { currentDraftBlobOwnerId } from "./draft-blob-transport";
 import { DRAFT_BLOB_PUT_RESPONSE_TIMEOUT_MS } from "./draft-blob-transport-budget";
@@ -40,7 +46,7 @@ function claimOf(hostId: string, hash: string): string {
   return `${hostId}\u0000${hash}`;
 }
 
-/** Claims the files this device holds that nobody has seen to on `hostId`. */
+/** Claims the files this device can send to `hostId` that nobody has seen to there. */
 function claimOwedFiles(
   owner: string,
   hostId: string,
@@ -53,7 +59,7 @@ function claimOwedFiles(
     if (
       underway.has(claim) ||
       fileSeenTo(owner, hostId, file.hash) ||
-      !hasLandingImageBytes(file.hash)
+      !holdsFileFor(hostId, file.hash)
     )
       continue;
     underway.add(claim);
@@ -71,6 +77,41 @@ const putSavedFile: PutFileBlob = ({ target, request, signal }) =>
     dispatchSignal: signal,
   });
 
+/**
+ * Whether a saved draft's files go where the draft was saved: to a computer
+ * that a person owns, and to Traycer cloud where it can also give them back.
+ */
+function takesDraftFiles(hostId: string): boolean {
+  if (hostId === POOL_HOST_ID) {
+    const reads = readNegotiatedMethodVersion(hostId, "drafts.readFile");
+    return reads !== null && reads !== false;
+  }
+  return (
+    readHostOwner(hostId)?.kind === "user" &&
+    hostFileAttachmentSupport(hostId) !== "outdated"
+  );
+}
+
+/** Whether this device holds a file that `hostId` can be sent. */
+function holdsFileFor(hostId: string, hash: string): boolean {
+  return (
+    hasLandingImageBytes(hash) &&
+    (hostId !== POOL_HOST_ID ||
+      (measuredLandingImageSize(hash) ?? 0) <= POOL_FILE_MAX_BYTES)
+  );
+}
+
+/** Traycer cloud is not asked: a file is sent there once, by digest. */
+function lackingAt(
+  target: MessageFilesTarget,
+  files: readonly MessageFile[],
+  signal: AbortSignal,
+): Promise<LackingFiles | null> {
+  return target.hostId === POOL_HOST_ID
+    ? Promise.resolve(null)
+    : findLackingFiles(target, files, signal);
+}
+
 /** No press is behind a save. Its own signal ends it with the sign-in. */
 function savePress(): WritePress {
   return {
@@ -80,20 +121,13 @@ function savePress(): WritePress {
   };
 }
 
-/** Whether a saved draft's files go where the draft was saved: to a computer that a person owns. */
-function takesDraftFiles(hostId: string): boolean {
-  return (
-    readHostOwner(hostId)?.kind === "user" &&
-    hostFileAttachmentSupport(hostId) !== "outdated"
-  );
-}
-
 /**
  * After `draft` was saved on a computer that a person owns: sends that computer
  * the draft's files that it lacks and this device holds. A file can be missing
  * there because the owner was not known when it was attached, a team's computer
  * was picked then, or the draft moved. A team's computer gets a file with the
- * message alone.
+ * message alone: its drafts are saved in Traycer cloud, and so are their files
+ * up to {@link POOL_FILE_MAX_BYTES}, for the person's other devices.
  *
  * Runs beside the saves, which never wait for it, and never throws. What fails
  * is tried again after the next save.
@@ -125,7 +159,7 @@ export async function supplySavedDraftFiles(
     owed = claimOwedFiles(owner, target.hostId, named);
     if (owed.length === 0) return;
     const { epicId, chatId } = draft.target;
-    const lacking = await findLackingFiles(
+    const lacking = await lackingAt(
       { ...target, epicId, chatId },
       owed,
       signal,
