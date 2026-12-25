@@ -64,8 +64,8 @@ function Receiver(props: {
           type="button"
           className={cn(
             "ml-1.5 min-w-0 truncate text-foreground underline decoration-foreground/35 underline-offset-3 outline-none hover:decoration-foreground focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:py-1",
-            // A count is never cut, and a thread's place is cut before its
-            // receiver, which leaves room for its mark alone.
+            // A count alone is never cut, and a thread's place is cut before
+            // its receiver, which leaves room for its mark alone.
             thread && "max-w-[calc(100%-1.25rem)] shrink-0",
           )}
           onClick={() =>
@@ -81,7 +81,7 @@ function Receiver(props: {
         <span
           className={cn(
             "whitespace-pre",
-            thread ? "min-w-0 truncate" : "shrink-0",
+            thread || setter !== null ? "min-w-0 truncate" : "shrink-0",
           )}
         >
           {` · ${beside}`}
