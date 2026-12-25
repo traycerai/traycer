@@ -173,8 +173,9 @@ export const LISTED_INCIDENTS_MAX = 100;
 
 /**
  * One incident of a message that stands for several. `state` is how it stood
- * when the bot was told; its `at` is when it was resolved, null where the
- * service didn't say or it is still open.
+ * when the bot was told, or how a later event left it; its `at` is when it was
+ * resolved or that event came, null where the service didn't say or it was
+ * still open when the bot was told.
  */
 export const listedIncidentSchema = lazySchema(() =>
   pastEventSchema.extend({

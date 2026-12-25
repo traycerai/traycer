@@ -95,10 +95,10 @@ export function incidentNewsOf(row: ChatMessage): ReadonlyArray<IncidentNews> {
   ];
 }
 
-/** The incidents of which the newest thing `rows` tell is that they are resolved. */
-export function resolvedIncidents(
+/** The newest thing `rows` tell of each incident, by its `incident`. */
+export function newestIncidentNews(
   rows: ReadonlyArray<ChatMessage>,
-): ReadonlySet<string> {
+): ReadonlyMap<string, IncidentNews> {
   const newest = new Map<string, IncidentNews>();
   for (const news of rows.flatMap(incidentNewsOf)) {
     const known = newest.get(news.incident);
@@ -107,8 +107,15 @@ export function resolvedIncidents(
       newest.set(news.incident, news);
     }
   }
+  return newest;
+}
+
+/** The incidents of which the newest thing `rows` tell is that they are resolved. */
+export function resolvedIncidents(
+  rows: ReadonlyArray<ChatMessage>,
+): ReadonlySet<string> {
   return new Set(
-    [...newest.values()].flatMap(({ incident, resolved }) =>
+    [...newestIncidentNews(rows).values()].flatMap(({ incident, resolved }) =>
       resolved ? [incident] : [],
     ),
   );

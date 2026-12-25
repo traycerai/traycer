@@ -308,7 +308,14 @@ import { isTransientLiveAssistantMessageId } from "@/lib/chat/transient-live-ass
 import type { CourierExchangePeers } from "@/components/courier/courier-bot-exchanges";
 import type { WorkerSkillChangesByTurn } from "@/components/chat/worker-skill-changes";
 import { WorkerSkillChangesContext } from "@/components/chat/worker-skill-changes-context";
-import { joinIncidentsAcrossRows } from "@/components/courier/courier-incidents";
+import {
+  joinIncidentsAcrossRows,
+  newestIncidentNews,
+} from "@/components/courier/courier-incidents";
+import {
+  IncidentNewsContext,
+  sameIncidentNews,
+} from "./segments/incident-news";
 import { isLinesOnly } from "@/components/courier/courier-lines";
 import { useCourierExchangePeers } from "@/components/courier/use-courier-exchange-peers";
 import {
@@ -2317,12 +2324,18 @@ export function ChatMessages(props: ChatMessagesProps) {
     ),
     sameUsedReplyNextSteps,
   );
+  const incidentNews = useStableValue(
+    useMemo(() => newestIncidentNews(props.messages), [props.messages]),
+    sameIncidentNews,
+  );
   return (
     <A2AOpenStoreProvider store={a2aOpenStore}>
       <ChatFindForceStoreProvider tileInstanceId={props.instanceId}>
         <ChatTranscriptProvider value={transcriptIdentity}>
           <UsedReplyNextStepsContext value={usedNextSteps}>
-            <ChatMessagesInner {...props} identity={identity} />
+            <IncidentNewsContext value={incidentNews}>
+              <ChatMessagesInner {...props} identity={identity} />
+            </IncidentNewsContext>
           </UsedReplyNextStepsContext>
         </ChatTranscriptProvider>
       </ChatFindForceStoreProvider>

@@ -20,7 +20,12 @@ import { useThreadReadStore } from "@/stores/task-bots/thread-read-store";
 import type { ChatMessage } from "@/stores/composer/chat-store";
 import { issueMessage } from "@/components/courier/__tests__/issue-message-fixture";
 import { makeMessageAt } from "./chat-message-fixtures";
-import { INCIDENT, incidentMessage } from "./incident-fixtures";
+import {
+  INCIDENT,
+  incidentMessage,
+  offerSegment,
+  waitedIncidents,
+} from "./incident-fixtures";
 import {
   BOT,
   cleanUpOldHistoryEnvironment,
@@ -524,6 +529,43 @@ function turnOver(turn: string, at: number, about: string | null): ChatMessage {
 }
 
 describe("PagerDuty's incidents in the list", () => {
+  it("says of one that waited for the computer that it is resolved, once the chat is told", async () => {
+    const waited = waitedIncidents(100);
+    const list: ChatMessage = {
+      ...turnOver("turn-1", 100, null),
+      segments: [
+        offerSegment("waited-1", {
+          ...waited,
+          events: waited.events.map((event) => ({
+            ...event,
+            resolvedAt: null,
+          })),
+        }),
+      ],
+    };
+    const mounted = mount(scene(null, [list]));
+    await settle();
+    expect(screen.getAllByText(/Still open/)).toHaveLength(3);
+
+    const [{ url }] = waited.events;
+    mounted.update({
+      messages: [
+        list,
+        incidentMessage(1, 110, {
+          ...INCIDENT,
+          url,
+          facts: ["Incident resolved"],
+        }),
+      ],
+    });
+    await settle();
+
+    expect(screen.getAllByText(/Still open/)).toHaveLength(2);
+    expect(screen.getByText(/Resolved at/).textContent).toContain(
+      "mobile-gateway",
+    );
+  });
+
   it("draws one in full until it is resolved, the bot is done and another comes, then a line with its service", async () => {
     const open = [
       told(1, 27, "triggered", "search"),

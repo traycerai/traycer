@@ -2254,7 +2254,13 @@ export function AssistantSegment({
         );
       const past = pastEventsOf(segment);
       if (past?.kind === "waited")
-        return <WaitedEventsCard blockId={segment.id} waited={past} />;
+        return (
+          <WaitedEventsCard
+            blockId={segment.id}
+            waited={past}
+            readAt={segment.startedAt}
+          />
+        );
       if (past !== null)
         return (
           <PastEventsCard

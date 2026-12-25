@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { use, type ReactNode } from "react";
 import {
   connectorHeaderLabel,
   connectorProviderLabel,
@@ -8,6 +8,7 @@ import {
   EventRow,
 } from "@/components/chat/external-event-card";
 import { useSampledNow } from "@/lib/relative-time";
+import { IncidentNewsContext, waitedEventSince } from "./incident-news";
 import {
   pastEventFindUnitId,
   waitedEventLines,
@@ -18,8 +19,11 @@ import {
 export function WaitedEventsCard(props: {
   readonly blockId: string;
   readonly waited: WaitedEvents;
+  /** When the list was read. */
+  readonly readAt: number;
 }): ReactNode {
-  const { blockId, waited } = props;
+  const { blockId, waited, readAt } = props;
+  const news = use(IncidentNewsContext);
   const { provider, events } = waited;
   const now = useSampledNow();
   const service = connectorHeaderLabel(connectorProviderLabel(provider));
@@ -30,7 +34,7 @@ export function WaitedEventsCard(props: {
           <EventRow
             key={event.id}
             provider={provider}
-            lines={waitedEventLines(event, now)}
+            lines={waitedEventLines(waitedEventSince(event, readAt, news), now)}
             url={event.url}
             findUnitId={pastEventFindUnitId(blockId, event.id)}
           />
