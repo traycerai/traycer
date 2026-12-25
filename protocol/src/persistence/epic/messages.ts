@@ -362,6 +362,11 @@ export const externalUserMessageSchema = lazySchema(() =>
        * Slack, not a guest". Shown beside the name. Absent: nothing to say.
        */
       detail: z.string().min(1).optional(),
+      /**
+       * The writer's own id in the service, to mention them in a post. Never
+       * drawn and never logged. Absent: not known, or no person wrote.
+       */
+      accountId: z.string().min(1).optional(),
     }),
     replyable: z.boolean(),
     late: z.boolean(),

@@ -2489,6 +2489,10 @@ export const chatSyncSchemaSurfaceBaseline = {
                                       "detail": {
                                         "type": "string",
                                         "minLength": 1
+                                      },
+                                      "accountId": {
+                                        "type": "string",
+                                        "minLength": 1
                                       }
                                     },
                                     "required": [
@@ -2549,8 +2553,7 @@ export const chatSyncSchemaSurfaceBaseline = {
                                         "minLength": 1
                                       },
                                       "name": {
-                                        "type": "string",
-                                        "minLength": 1
+                                        "type": "string"
                                       },
                                       "kind": {
                                         "type": "string",
@@ -2560,7 +2563,8 @@ export const chatSyncSchemaSurfaceBaseline = {
                                           "group",
                                           "direct",
                                           "team",
-                                          "issue"
+                                          "issue",
+                                          "project"
                                         ]
                                       },
                                       "shared": {
@@ -2594,6 +2598,18 @@ export const chatSyncSchemaSurfaceBaseline = {
                                       "asked": {
                                         "type": "boolean"
                                       },
+                                      "botsInARow": {
+                                        "anyOf": [
+                                          {
+                                            "type": "integer",
+                                            "minimum": 0,
+                                            "maximum": 9007199254740991
+                                          },
+                                          {
+                                            "type": "null"
+                                          }
+                                        ]
+                                      },
                                       "url": {
                                         "anyOf": [
                                           {
@@ -2614,6 +2630,7 @@ export const chatSyncSchemaSurfaceBaseline = {
                                       "threadTitle",
                                       "message",
                                       "asked",
+                                      "botsInARow",
                                       "url"
                                     ],
                                     "additionalProperties": false
@@ -2809,6 +2826,19 @@ export const chatSyncSchemaSurfaceBaseline = {
                                           "kind": {
                                             "type": "string",
                                             "const": "held"
+                                          }
+                                        },
+                                        "required": [
+                                          "kind"
+                                        ],
+                                        "additionalProperties": false
+                                      },
+                                      {
+                                        "type": "object",
+                                        "properties": {
+                                          "kind": {
+                                            "type": "string",
+                                            "const": "told"
                                           }
                                         },
                                         "required": [
@@ -5431,8 +5461,7 @@ export const chatSyncSchemaSurfaceBaseline = {
                                                               "minLength": 1
                                                             },
                                                             "name": {
-                                                              "type": "string",
-                                                              "minLength": 1
+                                                              "type": "string"
                                                             },
                                                             "kind": {
                                                               "type": "string",
@@ -5442,7 +5471,8 @@ export const chatSyncSchemaSurfaceBaseline = {
                                                                 "group",
                                                                 "direct",
                                                                 "team",
-                                                                "issue"
+                                                                "issue",
+                                                                "project"
                                                               ]
                                                             }
                                                           },
@@ -5951,8 +5981,7 @@ export const chatSyncSchemaSurfaceBaseline = {
                                                       "minLength": 1
                                                     },
                                                     "name": {
-                                                      "type": "string",
-                                                      "minLength": 1
+                                                      "type": "string"
                                                     },
                                                     "kind": {
                                                       "type": "string",
@@ -5962,7 +5991,8 @@ export const chatSyncSchemaSurfaceBaseline = {
                                                         "group",
                                                         "direct",
                                                         "team",
-                                                        "issue"
+                                                        "issue",
+                                                        "project"
                                                       ]
                                                     }
                                                   },
@@ -6209,8 +6239,7 @@ export const chatSyncSchemaSurfaceBaseline = {
                                                           "minLength": 1
                                                         },
                                                         "name": {
-                                                          "type": "string",
-                                                          "minLength": 1
+                                                          "type": "string"
                                                         },
                                                         "kind": {
                                                           "type": "string",
@@ -6220,7 +6249,8 @@ export const chatSyncSchemaSurfaceBaseline = {
                                                             "group",
                                                             "direct",
                                                             "team",
-                                                            "issue"
+                                                            "issue",
+                                                            "project"
                                                           ]
                                                         }
                                                       },
@@ -6799,8 +6829,7 @@ export const chatSyncSchemaSurfaceBaseline = {
                                                               "minLength": 1
                                                             },
                                                             "name": {
-                                                              "type": "string",
-                                                              "minLength": 1
+                                                              "type": "string"
                                                             },
                                                             "kind": {
                                                               "type": "string",
@@ -6810,7 +6839,8 @@ export const chatSyncSchemaSurfaceBaseline = {
                                                                 "group",
                                                                 "direct",
                                                                 "team",
-                                                                "issue"
+                                                                "issue",
+                                                                "project"
                                                               ]
                                                             }
                                                           },
@@ -7779,8 +7809,7 @@ export const chatSyncSchemaSurfaceBaseline = {
                                                               "minLength": 1
                                                             },
                                                             "name": {
-                                                              "type": "string",
-                                                              "minLength": 1
+                                                              "type": "string"
                                                             },
                                                             "kind": {
                                                               "type": "string",
@@ -7790,7 +7819,8 @@ export const chatSyncSchemaSurfaceBaseline = {
                                                                 "group",
                                                                 "direct",
                                                                 "team",
-                                                                "issue"
+                                                                "issue",
+                                                                "project"
                                                               ]
                                                             }
                                                           },

@@ -5,7 +5,7 @@ import {
   HOST_NOTIFICATION_CATEGORIES,
   hostNotificationsCloudFeedSubscribeServerFrameSchemaV114,
   hostNotificationSeveritySchema,
-  type HostNotificationsCloudFeedRowV114,
+  type HostNotificationsCloudFeedRowV115,
 } from "@traycer/protocol/host/notifications/contracts";
 import {
   hostStreamRpcRegistry,
@@ -273,7 +273,7 @@ async function followFeed(watch: FeedWatch): Promise<void> {
 
 interface FeedPrinter {
   /** Prints what `rows`, the whole feed as it stands, has that was not there before. */
-  readonly take: (rows: readonly HostNotificationsCloudFeedRowV114[]) => void;
+  readonly take: (rows: readonly HostNotificationsCloudFeedRowV115[]) => void;
   /** Once all that was taken is out and recorded, or its reader stopped taking it. */
   readonly settled: () => Promise<void>;
 }
@@ -364,7 +364,7 @@ async function openFeedPrinter(
 async function dialFeed(
   auth: HostAuth,
   { logger, stop }: FeedWatch,
-  onRows: (rows: readonly HostNotificationsCloudFeedRowV114[]) => void,
+  onRows: (rows: readonly HostNotificationsCloudFeedRowV115[]) => void,
 ): Promise<CliError> {
   const endpoint = await resolveEndpoint().catch((error: unknown) => {
     if (
@@ -441,7 +441,7 @@ function readFeed(
     readonly hostVersion: string | null | undefined;
     readonly signal: AbortSignal;
     readonly onRows: (
-      rows: readonly HostNotificationsCloudFeedRowV114[],
+      rows: readonly HostNotificationsCloudFeedRowV115[],
     ) => void;
   },
 ): Promise<CliError> {
