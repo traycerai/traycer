@@ -88,6 +88,7 @@ import {
   RestoredChatComposerSnapshot,
   ChatLowerDock,
   RestoredChatLiveVerdict,
+  type RestoredChatVerdict,
 } from "@/components/chat/composer/restored-chat-composer";
 import { RestoredComposerContext } from "@/components/chat/composer/restored-chat-composer-context";
 import type { BoundRestoredChatDraft } from "@/lib/composer/restored-chat-draft";
@@ -449,7 +450,7 @@ import { useChatOwnerCopyFacts } from "@/hooks/environment/use-team-environment-
 import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
 import { useEpicChatStarter } from "@/hooks/chats/use-epic-chat-starter";
 import { useEpicChatInitialPermissionMode } from "@/hooks/chats/use-epic-chat-initial-permission-mode";
-import { useEnvironmentArmChats } from "@/hooks/environment/use-environment-arms";
+import { useEnvironmentArmChatState } from "@/hooks/environment/use-environment-arms";
 import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
 import type { CloudChatSummaryV13 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import { cloudChatBelongsToViewer } from "@/lib/chats/cloud-chat-view-ownership";
@@ -4279,6 +4280,7 @@ function useRestoredComposerForTile(input: {
   readonly view: {
     readonly handle: ChatSessionStoreHandle;
     readonly fatalClose: FatalErrorDetails | null;
+    readonly droppedChatBox: RestoredChatVerdict | null;
     readonly lower: {
       readonly runtime: ChatLowerRuntimeState;
       readonly access: {
@@ -4298,14 +4300,19 @@ function useRestoredComposerForTile(input: {
   const restoredOwner = use(RestoredComposerContext);
   const restoredDraft =
     restoredOwner?.pending === true ? restoredOwner.binding : null;
-  const servingHostId = view.handle.servingHostId;
+  // A chat its host dropped has no session there until a message brings it
+  // back, so its copy takes the draft, once it is known who may write.
+  const draftHostId =
+    view.droppedChatBox === null || view.droppedChatBox === "pending"
+      ? view.handle.servingHostId
+      : hostId;
   const composerRuntime = useMemo(
     () =>
       composerRuntimeForTile({
         draft: restoredDraft,
         tile,
         hostId,
-        servingHostId,
+        draftHostId,
         active,
         runtime: view.lower.runtime,
         fatalClose: view.fatalClose,
@@ -4315,7 +4322,7 @@ function useRestoredComposerForTile(input: {
       restoredDraft,
       tile,
       hostId,
-      servingHostId,
+      draftHostId,
       active,
       view.lower.runtime,
       view.fatalClose,
@@ -4328,6 +4335,8 @@ function useRestoredComposerForTile(input: {
       <RestoredChatLiveVerdict
         tile={tile}
         hostId={restoredDraft.hostId}
+        draftHostId={draftHostId}
+        droppedChatBox={view.droppedChatBox}
         handle={view.handle}
         messageInput={view.lower.access.messageInput}
         isCopy={view.lower.access.isCopy}
@@ -4339,15 +4348,31 @@ function useRestoredComposerForTile(input: {
     restoredVerdict,
     hasRestoredDock:
       restoredOwner !== null &&
-      (restoredOwner.pending || restoredOwner.binding.hostId === servingHostId),
+      (restoredOwner.pending || restoredOwner.binding.hostId === draftHostId),
   };
+}
+
+/**
+ * What the message box over the copy of a chat its host dropped makes of a
+ * saved draft: it takes it, takes none, or stands once the reads of who may
+ * write have answered. `null` for a chat that nobody's message brings back.
+ */
+function droppedChatBoxOf(input: {
+  readonly parksSend: boolean;
+  readonly readsOnly: boolean;
+  readonly writersKnown: boolean;
+}): RestoredChatVerdict | null {
+  if (!input.parksSend) return null;
+  if (!input.readsOnly) return "writable";
+  return input.writersKnown ? "refused" : "pending";
 }
 
 function composerRuntimeForTile(input: {
   readonly draft: BoundRestoredChatDraft | null;
   readonly tile: StartupChatTile;
   readonly hostId: string;
-  readonly servingHostId: string | undefined;
+  /** The host whose chat takes the draft now. */
+  readonly draftHostId: string | undefined;
   readonly active: boolean;
   readonly runtime: ChatLowerRuntimeState;
   readonly fatalClose: FatalErrorDetails | null;
@@ -4357,13 +4382,13 @@ function composerRuntimeForTile(input: {
     draft,
     tile,
     hostId,
-    servingHostId,
+    draftHostId,
     active,
     runtime,
     fatalClose,
     isCopy,
   } = input;
-  if (draft !== null && draft.hostId !== servingHostId)
+  if (draft !== null && draft.hostId !== draftHostId)
     return { snapshotLoaded: false };
   return !runtime.snapshotLoaded &&
     active &&
@@ -6887,7 +6912,7 @@ function useChatTileSessionViewModel(
     taskId: currentEpicId,
     enabled: isAtRest,
   });
-  const environmentChatRows = useEnvironmentArmChats(
+  const environmentChats = useEnvironmentArmChatState(
     isAtRest ? currentEpicId : "",
   );
   const cloudChat = useMemo(() => {
@@ -6901,12 +6926,12 @@ function useChatTileSessionViewModel(
     }
     const viewerRow = atRestCloudChats.data?.chats.find(namesThisChat);
     if (viewerRow?.creatorUserId !== undefined) return viewerRow;
-    return environmentChatRows.find(namesThisChat) ?? viewerRow;
+    return environmentChats.chats.find(namesThisChat) ?? viewerRow;
   }, [
     activeHostId,
     atRestCloudChats.data,
     currentEpicId,
-    environmentChatRows,
+    environmentChats.chats,
     node.id,
     props.cloudChat,
     state.chat?.userId,
@@ -8148,6 +8173,14 @@ function useChatTileSessionViewModel(
       transcript.snapshotLoaded &&
       (isCopy || chatHostId !== laneHostId || !viewPending),
     drawsOpening,
+    droppedChatBox: droppedChatBoxOf({
+      parksSend: evictedSend?.parks === true,
+      readsOnly,
+      writersKnown:
+        atRestCloudChats.data !== undefined &&
+        environmentChats.settled &&
+        teamEnvironments.data !== undefined,
+    }),
     /** Loaded, or drawn as loaded from a new task's first message. */
     drawnLoaded: state.snapshotLoaded || drawsOpening,
     /** The bot is working: its turn runs, or its first message is on its way. */
