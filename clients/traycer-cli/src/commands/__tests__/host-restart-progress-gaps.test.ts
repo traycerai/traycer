@@ -133,7 +133,7 @@ const durations = vi.hoisted(() =>
   commandTest.fixture(() => ({
     stopLadderMs: 0,
     relaunchEdgeMs: 64_750,
-    ackWaitMs: 50_000,
+    ackWaitMs: 76_000,
     statusReadMs: 10_000,
     refusedSupervisorWaitMs: 90_000,
   })),
