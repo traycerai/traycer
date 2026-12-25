@@ -1,6 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
-import type { WebhookStamp } from "@traycer/protocol/environment/connector-webhooks";
+import {
+  findWebhookOfCard,
+  type WebhookStamp,
+} from "@traycer/protocol/environment/connector-webhooks";
 import { useBotWebhooksQuery } from "@/hooks/bot-connectors/use-bot-webhooks";
 import type { WebhookKnown } from "./webhook-card-policy";
 
@@ -22,10 +25,8 @@ export function useKnownWebhook(
   },
 ): WebhookKnown {
   const { bindingId, state } = card;
-  const { data, dataUpdatedAt, isError, refetch } = useBotWebhooksQuery(
-    bot,
-    true,
-  );
+  const { data, dataUpdatedAt, errorUpdateCount, refetch } =
+    useBotWebhooksQuery(bot, true);
   const [seen, setSeen] = useState(() => ({
     state,
     readAt: dataUpdatedAt - card.startedAt > SETTLED_MS ? 0 : dataUpdatedAt,
@@ -40,8 +41,9 @@ export function useKnownWebhook(
     void refetch({ cancelRefetch: !first });
   }, [state, refetch]);
 
-  if (data === undefined) return isError ? UNREAD : UNKNOWN;
-  const webhook = data.find((row) => row.bindingId === bindingId);
+  // Still unread while the list is asked again.
+  if (data === undefined) return errorUpdateCount > 0 ? UNREAD : UNKNOWN;
+  const webhook = findWebhookOfCard(data, bindingId);
   const current = dataUpdatedAt > seen.readAt;
   if (webhook !== undefined) return { kind: "found", webhook, current };
   return current ? { kind: "gone" } : UNKNOWN;

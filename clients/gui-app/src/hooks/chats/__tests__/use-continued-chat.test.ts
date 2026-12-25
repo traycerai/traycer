@@ -37,6 +37,7 @@ vi.mock("@/hooks/host/use-host-query", () => ({
         : undefined,
       // As TanStack has it: a query that is off is pending too.
       isPending: !answered && asked.lookup !== "failed",
+      isEnabled: args.options.enabled,
     };
   },
 }));

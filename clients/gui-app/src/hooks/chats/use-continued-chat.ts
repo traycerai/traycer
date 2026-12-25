@@ -52,7 +52,6 @@ export function useContinuedChatFirstId(
     () => ({ epicId, chatIds: listed.length === 0 ? [] : listed.split("\n") }),
     [epicId, listed],
   );
-  const asked = listed.length > 0 && viewerUserId.length > 0;
   const query = useHostQuery<
     HostRpcRegistry,
     typeof PUBLICATION_TARGETS_METHOD
@@ -61,13 +60,14 @@ export function useContinuedChatFirstId(
     client,
     method: PUBLICATION_TARGETS_METHOD,
     params,
-    options: { enabled: asked },
+    options: { enabled: listed.length > 0 && viewerUserId.length > 0 },
   });
   return {
     firstId:
       query.data?.redirected.find((entry) => entry.publicationChatId === chatId)
         ?.chatId ?? null,
-    waiting: asked && query.isPending,
+    // A lookup that is off, as when the host cannot be asked, stays pending.
+    waiting: query.isEnabled && query.isPending,
   };
 }
 

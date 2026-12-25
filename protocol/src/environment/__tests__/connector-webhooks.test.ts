@@ -4,6 +4,8 @@ import {
   connectorWebhookSetRequestSchema,
   connectorWebhookSetResponseReaderSchema,
   connectorWebhooksResponseReaderSchema,
+  findWebhookOfCard,
+  secondWebhookBindingId,
   webhookRequestDrawingSchema,
 } from "@traycer/protocol/environment/connector-webhooks";
 
@@ -66,6 +68,43 @@ describe("adding a webhook", () => {
     expect(
       connectorWebhookCreateSchema.safeParse({ ...write, ...kind }).success,
     ).toBe(false);
+  });
+});
+
+describe("a card's second webhook id", () => {
+  const second = "b922d633-8a34-50ab-9a11-b1385d6c0c66";
+
+  it("is the same for good, and one an add takes", () => {
+    expect(secondWebhookBindingId(bindingId)).toBe(second);
+    expect(
+      connectorWebhookCreateSchema.safeParse({
+        ...bot,
+        bindingId: second,
+        name: null,
+        instruction: null,
+        receiverChatId: null,
+        keyKind: "none",
+      }).success,
+    ).toBe(true);
+  });
+
+  const own = { bindingId };
+  const other = { bindingId: second };
+
+  it.each([
+    { listed: [own, other], order: "first" },
+    { listed: [other, own], order: "last" },
+  ])(
+    "finds the one under its own id when that is listed $order",
+    ({ listed }) => {
+      expect(findWebhookOfCard(listed, bindingId)).toBe(own);
+    },
+  );
+
+  it("finds nothing where neither id is listed", () => {
+    const another = { bindingId: "7c9e6679-7425-40de-944b-e07fc1f90ae7" };
+
+    expect(findWebhookOfCard([another], bindingId)).toBeUndefined();
   });
 });
 

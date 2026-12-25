@@ -1121,10 +1121,15 @@ function botServiceStatus(
   if (resolvedAt !== null) return "Answering again";
   if (known?.kind !== "bot_service") return "Needs you";
   if (known.cause === "credits") return "Out of credits";
-  const account = nonEmptyTitle(known.account);
-  return account === null
-    ? "Its sign-in ran out"
-    : `Sign-in to ${account} ran out`;
+  return botAccountStoppedText(known.account);
+}
+
+/**
+ * A bot's `sign_in` stop as a stored row words it: the row does not say
+ * whether the account is signed out, switched off or removed.
+ */
+export function botAccountStoppedText(account: string | null): string {
+  return `${nonEmptyTitle(account) ?? "Its AI account"} can’t be used right now`;
 }
 
 function knownPresentationContext(

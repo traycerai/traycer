@@ -11,6 +11,7 @@ import { useEditableBots } from "@/hooks/bot-connectors/use-editable-bots-query"
 import { subscribeBotChoice } from "@/stores/settings/connectors-page-store";
 import { AddToBotPicker, type PickableBots } from "./add-to-bot-picker";
 import { newBotMessage } from "./connector-list-model";
+import { ADD_TO_A_BOT } from "./mcp-skills-copy";
 import { useNewBotWindow } from "./new-bot-context";
 import { useUsageBotLinks } from "./use-usage-bot-links";
 
@@ -77,7 +78,7 @@ export function AddToBotButton(props: {
         aria-disabled={off || undefined}
         className="aria-disabled:opacity-50"
       >
-        Add to a bot
+        {ADD_TO_A_BOT}
         {pickedFrom !== null && opened?.opener === pickedFrom ? (
           <AgentSpinningDots
             className={undefined}

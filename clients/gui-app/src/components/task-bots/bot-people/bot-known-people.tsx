@@ -48,7 +48,7 @@ function KnownPerson(props: {
     username ??
     `${connectorProviderLabel(provider)} account`;
   return (
-    <li className="flex min-w-0 flex-wrap items-center gap-x-3.5 gap-y-1.5 px-3.5 py-2.5">
+    <li className="flex min-w-0 flex-wrap items-center gap-x-3.5 gap-y-1.5 py-2.5">
       <span className="min-w-0 flex-1 text-ui-sm wrap-anywhere text-foreground">
         <span className="font-semibold">{name}</span>{" "}
         <span className="text-ui-xs text-muted-foreground">
@@ -91,8 +91,7 @@ function KnownPerson(props: {
 
 /**
  * Everyone the bot's team answered about in one service, each with Remove.
- * Draws nothing while there is nobody, and on a server without the list. Its
- * rows reach the edges of whatever holds it, which brings the frame.
+ * Draws nothing while there is nobody, and on a server without the list.
  */
 export function BotKnownPeople(props: {
   readonly bot: ConnectorBotKey;
@@ -114,9 +113,9 @@ export function BotKnownPeople(props: {
   return (
     <section
       aria-label="People you answered about"
-      className="flex min-w-0 flex-col border-t"
+      className="flex min-w-0 flex-col border-t border-border/60"
     >
-      <h3 className="px-3.5 pt-2.5 pb-1 text-ui-xs font-semibold text-muted-foreground">
+      <h3 className="pt-2.5 pb-1 text-ui-xs font-semibold text-muted-foreground">
         People you answered about
       </h3>
       <ul className="flex min-w-0 flex-col divide-y divide-border">
