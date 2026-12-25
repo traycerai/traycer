@@ -388,7 +388,7 @@ vi.mock("../../internal/host-rpc", async (importOriginal) => {
 
 // `../../service/spawn-edge`: replaces the whole lease/ack mechanism with
 // exactly the two bounds this file models - the edge itself (`start()`, the
-// controller's own bounded call) plus the ack wait (50s,
+// controller's own bounded call) plus the ack wait (76s,
 // `HOST_START_ADOPTION_ACK_WAIT_MS` - spawn-edge-bounds.ts). Whether the
 // FIRST call is acknowledged is per-test (`spawnEdgeConfig`): g1/g2 need it
 // unacknowledged/acknowledged respectively.

@@ -649,7 +649,10 @@ async function publisherIsLive(
     startedAtMs: adoption.holder.processStartedAtMs,
     startIdentity: adoption.holder.processStartIdentity,
   });
-  return verdict !== "dead" && verdict !== "alive-different";
+  if (verdict === "dead" || verdict === "alive-different") return false;
+  // Asked again: a publisher that gives up while its identity is being read
+  // releases the lock, and its process can still be there.
+  return validateUpdateMutationCapabilityAdoption(adoption, home);
 }
 
 async function hasLivePublisher(

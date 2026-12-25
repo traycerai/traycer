@@ -1289,7 +1289,7 @@ function spawnLastingHost(): ChildProcess {
   return host;
 }
 
-describe("a grant whose publisher was killed", () => {
+describe("a grant whose publisher is gone or gives up", () => {
   it.each([
     { label: "without a nonce", nonce: null },
     { label: "with an older nonce", nonce: OLDER_NONCE },
@@ -1327,6 +1327,34 @@ describe("a grant whose publisher was killed", () => {
       kind: "refused",
       reason: "host-start adoption parent was not live",
     });
+  });
+
+  it("does not acknowledge a child when the living publisher releases its lock while its identity is read", async () => {
+    const home = await freshHome();
+    homeRef.current = home;
+    const publisher = await startGrantPublisher(home, serviceLabel);
+    const nonce = await publisher.publish();
+    const consumed = await consumeHostStartAdoption(
+      "production",
+      serviceLabel,
+      nonce,
+    );
+    if (consumed.kind !== "grant") throw new Error("the grant was not given");
+    const asked: number[] = [];
+    const readLiveness = __setAsyncProcessLivenessReaderForTest(async (pid) => {
+      asked.push(pid);
+      await rm(updateAttemptLockPath(home));
+      return readLiveness(pid);
+    });
+    try {
+      expect(await consumed.grant.acknowledgeSpawn()).toBe(false);
+    } finally {
+      __setAsyncProcessLivenessReaderForTest(readLiveness);
+    }
+    expect(asked).toEqual([publisher.pid]);
+    await expect(
+      readFile(join(home, `.host-start-adoption.${nonce}.ack`)),
+    ).rejects.toMatchObject({ code: "ENOENT" });
   });
 
   /** Give the lock and the grant of a killed publisher this holder. */
@@ -1423,7 +1451,7 @@ describe("a grant whose publisher was killed", () => {
   );
 });
 
-describe("a supervisor's own restart beside another command", () => {
+describe("a supervisor's start beside another command", () => {
   it.each([
     { label: "without its nonce", nonce: null, kind: "nonce-required" },
     { label: "with an older nonce", nonce: OLDER_NONCE, kind: "refused" },
@@ -1476,28 +1504,36 @@ describe("a supervisor's own restart beside another command", () => {
     },
   );
 
-  it("takes the grant the lock's living holder publishes while the relaunch waits for that lock", async () => {
-    const home = await freshHome();
-    homeRef.current = home;
-    const publisher = await startGrantPublisher(home, serviceLabel);
-    const host = spawnLastingHost();
-    let offered: Promise<string> | null = null;
+  // The time limit is far below the wait for the lock.
+  it.each([
+    { label: "first start", isRelaunch: false },
+    { label: "relaunch", isRelaunch: true },
+  ])(
+    "takes the grant the lock's living holder publishes while the $label waits for that lock",
+    async ({ isRelaunch }) => {
+      const home = await freshHome();
+      homeRef.current = home;
+      const publisher = await startGrantPublisher(home, serviceLabel);
+      const host = spawnLastingHost();
+      let offered: Promise<string> | null = null;
 
-    const admission = await admitServiceStart({
-      nonce: null,
-      isRelaunch: true,
-      consumed: null,
-      run: async () => host,
-      // Asked only once the relaunch has found the lock held.
-      stopRequested: async () => {
-        offered ??= publisher.publish();
-        return null;
-      },
-    });
+      const admission = await admitServiceStart({
+        nonce: null,
+        isRelaunch,
+        consumed: null,
+        run: async () => host,
+        // Asked only once the start has found the lock held.
+        stopRequested: async () => {
+          offered ??= publisher.publish();
+          return null;
+        },
+      });
 
-    expect(admission).toEqual({ kind: "ran", result: host });
-    expect(await publisher.acknowledged()).toBe(process.pid);
-  }, 20_000);
+      expect(admission).toEqual({ kind: "ran", result: host });
+      expect(await publisher.acknowledged()).toBe(process.pid);
+    },
+    20_000,
+  );
 
   it("leaves the grant for the next supervisor when it was told to stop while it waits", async () => {
     const home = await freshHome();
