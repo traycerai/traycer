@@ -16,6 +16,10 @@ import {
   InputGroupAddon,
   InputGroupInput,
 } from "@/components/ui/input-group";
+import {
+  askToAddSentence,
+  useConfigurationCanChangeNames,
+} from "@/hooks/environment/team/can-change-names";
 import { useConnectorFocus } from "./use-connector-focus";
 
 export type ConnectorCategory = (typeof CONNECTOR_CATEGORIES)[number] | null;
@@ -149,7 +153,18 @@ export function YourConnectors(props: {
   );
 }
 
+/** Over the tiles for a person who can't connect them. */
+function AskToAddHeading(props: { readonly count: number }): ReactNode {
+  return (
+    <ListHeading
+      title={askToAddSentence(useConfigurationCanChangeNames())}
+      count={props.count}
+    />
+  );
+}
+
 export function ConnectorsToAdd(props: {
+  readonly canEdit: boolean;
   readonly count: number;
   readonly category: ConnectorCategory;
   /** Null while a search looks through every category. */
@@ -160,7 +175,11 @@ export function ConnectorsToAdd(props: {
   return (
     <div className="flex min-w-0 flex-col gap-2.5">
       <div className="flex min-h-7 flex-wrap items-center gap-x-3.5 gap-y-2">
-        <ListHeading title={COPY.add} count={props.count} />
+        {props.canEdit ? (
+          <ListHeading title={COPY.add} count={props.count} />
+        ) : (
+          <AskToAddHeading count={props.count} />
+        )}
         {onCategory === null ? null : (
           <div
             role="group"

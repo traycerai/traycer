@@ -481,9 +481,16 @@ export function mountHeldServiceRow(options: {
 
 /** Answers one bot for each named provider's install. */
 export class OneBotUsageClient implements BotConnectorSettingsClient {
-  private readonly providers: readonly ("slack" | "gitlab" | "sentry")[];
+  private readonly providers: readonly (
+    | "slack"
+    | "gitlab"
+    | "sentry"
+    | "pagerduty"
+  )[];
 
-  constructor(...providers: readonly ("slack" | "gitlab" | "sentry")[]) {
+  constructor(
+    ...providers: readonly ("slack" | "gitlab" | "sentry" | "pagerduty")[]
+  ) {
     this.providers = providers;
   }
 
@@ -501,7 +508,7 @@ export class OneBotUsageClient implements BotConnectorSettingsClient {
     return () => undefined;
   }
 
-  protected botsOf(provider: "slack" | "gitlab" | "sentry") {
+  protected botsOf(provider: "slack" | "gitlab" | "sentry" | "pagerduty") {
     return [
       {
         taskId: `${provider}-task`,
@@ -568,6 +575,35 @@ export function sentryServiceRow(state: {
           status,
           statusReason,
           ...(approval === null ? {} : { approval }),
+        },
+      ],
+    },
+    actionSnapshot: SENTRY_ACTION_SNAPSHOT,
+  };
+}
+
+/** PagerDuty's events at acme, on the install `OneBotUsageClient` counts bots for. */
+export function pagerDutyServiceRow(state: {
+  readonly status: "connected" | "disconnected";
+  readonly statusReason: string | null;
+  readonly tools: EnvironmentConnectorSummary["tools"];
+}): EnvironmentConnectorSummary {
+  const { status, statusReason, tools } = state;
+  return {
+    catalogueId: "pagerduty",
+    tools,
+    events: {
+      status,
+      installs: [
+        {
+          id: SLACK_INSTALL_KEY,
+          environmentId: "env-a",
+          provider: "pagerduty",
+          vendorAccountId: "account-acme",
+          vendorAccountLabel: "acme",
+          botAddress: null,
+          status,
+          statusReason,
         },
       ],
     },

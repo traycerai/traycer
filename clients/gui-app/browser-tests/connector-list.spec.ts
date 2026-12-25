@@ -22,7 +22,7 @@ const CUSTOM = "server:44444444-0000-4000-8000-00000000000";
 async function open(page: Page, scene: string): Promise<void> {
   await page.goto(`${fixture("connector-list")}?scene=${scene}`);
   await expect(
-    page.getByRole("heading", { name: /^Add a connector/ }),
+    page.getByRole("heading", { name: /^(Add a connector|Ask an admin)/ }),
   ).toBeVisible({ timeout: 30_000 });
 }
 
@@ -233,6 +233,57 @@ for (const { scene, line, buttons } of SENTRY_SCENES) {
     expect(await beyondViewport(page)).toEqual({ page: 0, connectors: [] });
   });
 }
+
+test("PagerDuty's webhook is switched on from the keyboard on a phone", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 900 });
+  await open(page, "pagerDutyWebhookOff");
+  const row = connector(page, "pagerduty");
+  await expect(
+    row.getByText("Webhook switched off in PagerDuty", { exact: true }),
+  ).toBeVisible();
+  await expect(buttonIn(page, "pagerduty", "1 bot")).toBeVisible();
+  for (const button of await row.getByRole("button").all())
+    await expect(button).toBeInViewport({ ratio: 1 });
+  expect((await ids(rows(page)))[0]).toBe("pagerduty");
+  expect(await beyondViewport(page)).toEqual({ page: 0, connectors: [] });
+
+  await buttonIn(page, "pagerduty", "Switch on PagerDuty").press("Enter");
+
+  await expect(row.getByText("Connected · acme")).toBeVisible();
+  await expectFocusIn(page, "pagerduty");
+});
+
+test("the message for a PagerDuty admin fits a phone", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 900 });
+  await open(page, "empty");
+  await connectByKeyboard(page, "pagerduty", "PagerDuty");
+
+  await page.evaluate(() => {
+    window.__connectorList?.answer("status", {
+      kind: "result",
+      result: {
+        kind: "refused",
+        code: "connector_provider_refused",
+        reason: "app_not_installed",
+        approvalUrl: `https://app.pagerduty.com/oauth_apps/${"traycer".repeat(12)}`,
+        accounts: { signedIn: "acme" },
+      },
+    });
+    window.dispatchEvent(new Event("focus"));
+  });
+
+  const row = connector(page, "pagerduty");
+  await expect(
+    row.getByText("Can you install Traycer in our PagerDuty account (acme)?", {
+      exact: false,
+    }),
+  ).toBeInViewport({ ratio: 1 });
+  for (const button of await row.getByRole("button").all())
+    await expect(button).toBeInViewport({ ratio: 1 });
+  expect(await beyondViewport(page)).toEqual({ page: 0, connectors: [] });
+});
 
 test("focus stays in Sentry's row when it turns out an admin has to approve", async ({
   page,

@@ -166,6 +166,7 @@ export function EnvironmentConnectorList(props: {
       )}
       {props.offersServices && (tiles.length > 0 || !searched) ? (
         <ConnectorsToAdd
+          canEdit={page.canEdit}
           count={tiles.length}
           category={category}
           onCategory={searched ? null : setCategory}
@@ -214,7 +215,12 @@ export function GithubAlone(props: {
   if (entry === null || props.github.connection.row === undefined) return null;
   const { key, name, row, connect } = entry;
   return row === null ? (
-    <ConnectorsToAdd count={1} category={null} onCategory={null}>
+    <ConnectorsToAdd
+      canEdit={props.page.canEdit}
+      count={1}
+      category={null}
+      onCategory={null}
+    >
       <ConnectorTile
         connector={key}
         name={name}
@@ -283,7 +289,8 @@ function listingEntry(
   const { attempt } = now;
   const failed = attempt?.state.kind === "failed";
   // A failed attempt took nothing from a connector that is still connected.
-  const shown = failed && connected ? null : attempt;
+  const shown =
+    failed && (connected || standing === "stopped") ? null : attempt;
   const entry = {
     key,
     name,
@@ -361,6 +368,7 @@ function standingRank({ standing, service }: ConnectorListing): number {
   if (
     standing === "unfinished" ||
     standing === "lost" ||
+    standing === "stopped" ||
     connectorApprovalEnded(service)
   )
     return NEEDS_THE_PERSON;

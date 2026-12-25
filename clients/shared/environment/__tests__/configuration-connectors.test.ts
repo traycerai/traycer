@@ -13,6 +13,7 @@ import {
   cancelSentryAdminRequest,
   renewSentryAdminRequest,
   startConfigurationConnectorInstall,
+  switchOnPagerDutyWebhook,
   unlinkGithubPerson,
 } from "../configuration-connectors";
 import type { GithubConnectorSummary } from "@traycer/protocol/environment/connector-installs";
@@ -1138,4 +1139,40 @@ describe("cancelling the request to a Sentry admin", () => {
     expect(failure).toMatchObject(expected);
     expect(requests).toHaveLength(1);
   });
+});
+
+describe("switching PagerDuty's webhook on", () => {
+  it("names the connection it was pressed on, and nothing else", async () => {
+    const { cloud, requests } = cloudReturning({ state: "on" });
+
+    await switchOnPagerDutyWebhook(cloud, ENVIRONMENT_ID, installSnapshot);
+
+    expect(requests).toHaveLength(1);
+    expect(requests[0]?.method).toBe("POST");
+    expect(requestPath(requests[0]?.url)).toBe(
+      `/api/v3/environments/${ENVIRONMENT_ID}/connector-services/pagerduty/webhook/switch-on`,
+    );
+    expect(requests[0]?.body).toEqual({
+      installKey: INSTALL_KEY,
+      ownershipGeneration: OWNERSHIP_GENERATION,
+    });
+  });
+
+  it.each([
+    [409, "connector_install_changed", true],
+    [404, "connector_install_not_found", false],
+    [403, "connector_provider_refused", false],
+  ])(
+    "tells a changed connection from a %i %s",
+    async (status, code, changed) => {
+      const { cloud } = cloudAnswering(status, { code });
+
+      const failure = await thrownBy(
+        switchOnPagerDutyWebhook(cloud, ENVIRONMENT_ID, installSnapshot),
+      );
+
+      expect(failure).toBeInstanceOf(EnvironmentCloudError);
+      expect(failure instanceof ConnectorRevisionConflictError).toBe(changed);
+    },
+  );
 });
