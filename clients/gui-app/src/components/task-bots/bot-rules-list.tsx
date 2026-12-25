@@ -42,7 +42,7 @@ export function BotRulesList(props: {
       </ul>
       {rules.map(({ stays }) =>
         stays === undefined ? null : (
-          <p key={stays} className="wrap-anywhere">
+          <p key={stays} className="wrap-anywhere text-muted-foreground">
             {`@${stays} stays in your Telegram until you delete it there.`}
           </p>
         ),
