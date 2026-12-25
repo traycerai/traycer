@@ -1,3 +1,4 @@
+import type { ConnectorProviderId } from "@traycer/protocol/environment/connector-bindings";
 import type { ConnectorUsageBot } from "@traycer/protocol/environment/connector-usage";
 import { create } from "zustand";
 import {
@@ -43,12 +44,25 @@ function anchorLease(release: (() => void) | null): BotSettingsAnchorLease {
  */
 export type BotSettingsView = "settings" | "archive" | "delete";
 
+/** The form the Triggers tab opens on. */
+export type TriggersOpening =
+  /** One the bot has. Where it is gone by now, the tab opens without a form. */
+  | { readonly kind: "trigger"; readonly bindingId: string }
+  /** A new one of a connected service. */
+  | {
+      readonly kind: "new";
+      readonly provider: ConnectorProviderId;
+      readonly installKey: string;
+    };
+
 /** The bot whose settings are open, and the task it is in. */
 export interface BotSettingsTarget {
   readonly taskId: string;
   readonly botChatId: string;
   readonly view: BotSettingsView;
   readonly initialTab?: "channels" | "triggers";
+  /** Null for the tab without a form. */
+  readonly triggersOn: TriggersOpening | null;
   readonly botOwnerKey?: string;
   readonly usageTabId?: string;
   /** The control that opened the settings, which closing returns focus to. */
@@ -165,6 +179,7 @@ export function openBotTriggers(
   taskId: string,
   botChatId: string,
   opener: HTMLElement,
+  on: TriggersOpening | null,
 ): void {
   if (useBotSettingsDialogStore.getState().target !== null) return;
   openBotView({
@@ -172,6 +187,7 @@ export function openBotTriggers(
     botChatId,
     view: "settings",
     initialTab: "triggers",
+    triggersOn: on,
     opener,
     releaseAnchor: null,
   });
@@ -183,6 +199,7 @@ interface BotViewRequest {
   readonly botChatId: string;
   readonly view: BotSettingsView;
   readonly initialTab?: "channels" | "triggers";
+  readonly triggersOn?: TriggersOpening | null;
   readonly botOwnerKey?: string;
   readonly usageTabId?: string;
   /** The control that opened it, which closing returns focus to. */
@@ -218,6 +235,7 @@ function openBotView(request: BotViewRequest): void {
       ...(request.initialTab === undefined
         ? {}
         : { initialTab: request.initialTab }),
+      triggersOn: request.triggersOn ?? null,
       opener,
       anchor: anchorLease(
         request.usageTabId === undefined
