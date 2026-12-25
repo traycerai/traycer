@@ -14,9 +14,6 @@ import {
 
 const HANDLED_KEY = "traycer.mobile.connectorLinksHandled";
 
-/** How close together the two announcements of one launch arrive. */
-const SAME_LAUNCH_MS = 5_000;
-
 interface Arrival {
   readonly url: string;
   readonly link: ConnectorLink;
@@ -27,41 +24,22 @@ interface Arrival {
  * Settings, because the launch URL is read before the app is drawn.
  *
  * The OS announces a launch as an open link too, and announces both again to a
- * WebView it makes anew. So a launch handled before opens nothing, while a link
- * pressed in the running app always opens.
+ * WebView it makes anew. Each press makes a link of its own, so one that was
+ * handled before is such a repeat.
  */
 export class MobileConnectorLinks {
   private pending: Arrival | null = null;
   private handler: ((link: ConnectorLink) => void) | null = null;
   private readonly handled = readHandled();
-  /** Undefined until this start's launch has been read. */
-  private launched:
-    | { readonly url: string | null; readonly atMs: number }
-    | undefined;
-  /** Handled before, and either pressed again or this start's launch. */
-  private unsure: Arrival | null = null;
 
   constructor(private readonly scheme: string) {}
 
   /** Whether `url` was such a link, which nothing else then reads. */
   offer(url: string): boolean {
-    const arrival = this.read(url);
-    if (arrival === null) return false;
-    if (this.launched === undefined && this.wasHandled(url))
-      this.unsure = arrival;
-    else if (!this.isLaunch(url)) this.accept(arrival);
-    return true;
-  }
-
-  /** The same for the URL that started the app. Null: none did. */
-  launch(url: string | null): boolean {
-    this.launched = { url, atMs: Date.now() };
-    const { unsure } = this;
-    this.unsure = null;
-    if (unsure !== null && unsure.url !== url) this.accept(unsure);
-    const arrival = url === null ? null : this.read(url);
-    if (arrival === null) return false;
-    if (!this.wasHandled(arrival.url)) this.accept(arrival);
+    const link = parseConnectorLink(url, this.scheme);
+    if (link === null) return false;
+    if (!isLive(this.handled.get(sha256Utf8Hex(url)), Date.now()))
+      this.accept({ url, link });
     return true;
   }
 
@@ -77,11 +55,6 @@ export class MobileConnectorLinks {
     };
   }
 
-  private read(url: string): Arrival | null {
-    const link = parseConnectorLink(url, this.scheme);
-    return link === null ? null : { url, link };
-  }
-
   private accept(arrival: Arrival): void {
     if (this.handler === null) {
       this.pending = arrival;
@@ -94,15 +67,6 @@ export class MobileConnectorLinks {
     this.handled.set(digest, Date.now() + HISTORY_MS);
     trimOldest(this.handled);
     saveHandled(this.handled);
-  }
-
-  private wasHandled(url: string): boolean {
-    return isLive(this.handled.get(sha256Utf8Hex(url)), Date.now());
-  }
-
-  private isLaunch(url: string): boolean {
-    const { launched } = this;
-    return launched?.url === url && Date.now() - launched.atMs < SAME_LAUNCH_MS;
   }
 }
 

@@ -14,7 +14,7 @@ export const CHAT_GONE_WAIT_MS = 2_000;
 /**
  * Whether the signed-in person can no longer open the chat, asked of Traycer
  * cloud now: it was deleted, or they lost access to it. `false` when the cloud
- * does not say so within {@link CHAT_GONE_WAIT_MS}, a refusal included, so a
+ * does not say so within `waitMs`, a refusal included, so a
  * chat is only ever called gone on its word. Each press reads under its own
  * key: an answer from before it proves nothing.
  */
@@ -23,6 +23,7 @@ export async function isChatGone(input: {
   readonly client: HostClient<HostRpcRegistry>;
   readonly epicId: string;
   readonly chatId: string;
+  readonly waitMs: number;
 }): Promise<boolean> {
   const { queryClient } = input;
   const cloud = resolvePoolTierHostClient(input.client);
@@ -38,7 +39,7 @@ export async function isChatGone(input: {
   // Cancelling the read rejects it here and aborts its request.
   const limit = setTimeout(
     () => void queryClient.cancelQueries({ queryKey }),
-    CHAT_GONE_WAIT_MS,
+    input.waitMs,
   );
   try {
     const { chat } = await queryClient.fetchQuery({

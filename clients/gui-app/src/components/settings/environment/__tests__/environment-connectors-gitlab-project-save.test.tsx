@@ -27,6 +27,7 @@ import {
   CHOICES_READ,
   CONNECTED,
   EVERY,
+  LEFT_PATH,
   NONE_IN_USE,
   ONLY,
   PROJECTS_PATH,
@@ -261,10 +262,13 @@ describe("a GitLab project list that cannot be read or saved", () => {
     await waitFor(() => expect(servicesReads(harness)).toBe(reads + 1));
   });
 
-  it.each(["save", "list read"])(
+  it.each(["save", "list read", "left-out read"])(
     "reads the connectors again when the %s finds GitLab disconnected elsewhere",
     async (request) => {
-      const harness = mountGitlab(CONNECTED, projectsAnswer({}));
+      const harness = mountGitlab(
+        CONNECTED,
+        projectsAnswer({ left: { total: 1240, connected: 1000 } }),
+      );
       harness.cloudResponses.set(CHOICES_READ, () =>
         json(200, choicesOf(1, [1])),
       );
@@ -285,9 +289,16 @@ describe("a GitLab project list that cannot be read or saved", () => {
         harness.cloudResponses.set(PROJECTS_READ, gone);
         harness.cloudResponses.set(CHOICES_READ, gone);
         harness.cloudResponses.set(SAVE, gone);
+        harness.cloudResponses.set(`GET ${LEFT_PATH}`, gone);
       };
-      if (request === "list read") disconnect();
-      fireEvent.click(open);
+      if (request !== "save") disconnect();
+      fireEvent.click(
+        request === "left-out read"
+          ? screen.getByRole("button", {
+              name: "Show: 240 projects not connected",
+            })
+          : open,
+      );
       if (request === "save") {
         await screen.findByRole("radio", { name: ONLY });
         disconnect();

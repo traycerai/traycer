@@ -9,7 +9,9 @@ export interface ConnectorLink {
 /**
  * Reads `<scheme>://settings/connectors/<service>`, with `?environment=<id>`
  * where the link is about one. Anybody can send the app a link, so it only ever
- * opens a page: nothing changes without a press there.
+ * opens a page: nothing changes without a press there. The sender adds
+ * `press=<random>` anew at each press, which tells a new press from a link the
+ * OS announces again. It is no part of what the link says.
  */
 export function parseConnectorLink(
   url: string,

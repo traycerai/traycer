@@ -121,6 +121,20 @@ export function useGitlabAccountsIn(
         )?.accountsIn ?? []);
 }
 
+/** A read that fails may mean that GitLab was disconnected, which the row then says. */
+async function orReadConnectorsAgain<T>(
+  read: Promise<T>,
+  queries: QueryClient,
+  connectors: QueryKey,
+): Promise<T> {
+  try {
+    return await read;
+  } catch (error) {
+    void queries.invalidateQueries({ queryKey: connectors });
+    throw error;
+  }
+}
+
 /**
  * One read for each opening of the list. Its handle names the list a save
  * answers to, so nothing reads it again behind the person's ticks.
@@ -145,18 +159,14 @@ export function useGitlabProjectChoicesQuery(
       staleTime: Infinity,
       gcTime: 0,
       enabled: source !== null && allowed,
-      queryFn: async () => {
+      queryFn: () => {
         if (source === null)
           throw new EnvironmentCloudError("no_response", "No sign-in");
-        try {
-          return await readGitlabProjectChoices(source(), environmentId);
-        } catch (error) {
-          // It may mean that GitLab was disconnected, which the row then says.
-          void queries.invalidateQueries({
-            queryKey: connectorServicesScopeKey(environmentId, viewerId),
-          });
-          throw error;
-        }
+        return orReadConnectorsAgain(
+          readGitlabProjectChoices(source(), environmentId),
+          queries,
+          connectorServicesScopeKey(environmentId, viewerId),
+        );
       },
     }),
   );
@@ -255,6 +265,7 @@ export function useGitlabProjectsLeftQuery(
   text: string,
 ): UseInfiniteQueryResult<InfiniteData<GitlabProjectsLeftResponse, number>> {
   const source = useEnvironmentCloud();
+  const queries = useQueryClient();
   const viewerId = useCloudChatViewerId();
   const allowed = useCloudReadAllowed();
   const typed = useDebouncedValue(text.trim(), SEARCH_PAUSE_MS);
@@ -277,11 +288,10 @@ export function useGitlabProjectsLeftQuery(
       queryFn: ({ pageParam }) => {
         if (source === null)
           throw new EnvironmentCloudError("no_response", "No sign-in");
-        return readGitlabProjectsLeft(
-          source(),
-          environmentId,
-          pageParam,
-          search,
+        return orReadConnectorsAgain(
+          readGitlabProjectsLeft(source(), environmentId, pageParam, search),
+          queries,
+          connectorServicesScopeKey(environmentId, viewerId),
         );
       },
       getNextPageParam: (last, _pages, page) =>
