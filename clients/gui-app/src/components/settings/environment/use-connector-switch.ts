@@ -22,24 +22,29 @@ import { answersShown } from "@/lib/query/answers-shown";
 import { useConfigurationSource } from "./configuration-source";
 import { useRowSwitches } from "./use-row-switches";
 
-export interface ConnectorSwitchPress {
-  readonly serverId: string;
+interface ConnectorSwitchPress {
   readonly enabled: boolean;
   readonly fence: GuardedConnectorFence | null;
   readonly onResult: (result: EnvironmentConfigurationWriteResponse) => void;
   readonly onFailed: (error: HostRpcError) => void;
 }
 
-export interface ConnectorSwitches {
-  /** Whether a server is on: where the person left it, until the list has that. */
-  readonly isOn: (server: EnvironmentMcpServer) => boolean;
-  /** Whether a server's press, or a read its next write needs, is still out. */
-  readonly saving: (serverId: string) => boolean;
+interface ConnectorSwitch {
+  /** Whether the server is on: where the person left it, until the list has that. */
+  readonly on: boolean;
+  /** Whether a press, or a read the next write needs, is still out. */
+  readonly saving: boolean;
   readonly press: (press: ConnectorSwitchPress) => void;
 }
 
-/** The connectors' on and off, for the component that reads their list. */
-export function useConnectorSwitches(): ConnectorSwitches {
+/**
+ * A connector's on and off. Its row holds it, not the page: a page of rows is
+ * slow to draw, and a press draws its holder several times.
+ */
+export function useConnectorSwitch(
+  server: EnvironmentMcpServer,
+): ConnectorSwitch {
+  const { serverId } = server;
   const source = useConfigurationSource();
   const queries = useQueryClient();
   const { environmentId, viewerId, identityGeneration } =
@@ -54,9 +59,9 @@ export function useConnectorSwitches(): ConnectorSwitches {
     (asked) => answeredSince(list, asked),
   );
   return {
-    isOn: (server) => switches.shown(server.serverId) ?? server.item !== null,
-    saving: switches.saving,
-    press: ({ serverId, enabled, fence, onResult, onFailed }) => {
+    on: switches.shown(serverId) ?? server.item !== null,
+    saving: switches.saving(serverId),
+    press: ({ enabled, fence, onResult, onFailed }) => {
       if (source.kind !== "pool") return;
       const write = { environmentId, serverId, enabled };
       let spent = false;

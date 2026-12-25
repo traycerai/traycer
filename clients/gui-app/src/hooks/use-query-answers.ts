@@ -20,7 +20,8 @@ export function answeredSince(now: QueryAnswers, asked: QueryAnswers): boolean {
 /**
  * The entry's answers, counted in the render that reads its data, so the two
  * are the same answer. The data alone would not re-render on an answer that
- * changes nothing, which structural sharing hands back as the same data.
+ * changes nothing, which structural sharing hands back as the same data. A
+ * read's other steps draw nothing: many rows can each count the same entry.
  */
 export function useQueryAnswers(queryKey: QueryKey): QueryAnswers & {
   /**
@@ -42,11 +43,16 @@ export function useQueryAnswers(queryKey: QueryKey): QueryAnswers & {
     },
     [queries, entryHash],
   );
-  const read = useCallback(
-    () => queries.getQueryCache().get(entryHash)?.state,
+  const answersNow = useCallback(
+    () => queries.getQueryCache().get(entryHash)?.state.dataUpdateCount ?? 0,
     [queries, entryHash],
   );
-  const entry = useSyncExternalStore(subscribe, read, read);
+  const failuresNow = useCallback(
+    () => queries.getQueryCache().get(entryHash)?.state.errorUpdateCount ?? 0,
+    [queries, entryHash],
+  );
+  const answers = useSyncExternalStore(subscribe, answersNow, answersNow);
+  const failures = useSyncExternalStore(subscribe, failuresNow, failuresNow);
   const ask = useCallback(
     async (reread: () => Promise<unknown>): Promise<QueryAnswers> => {
       // A read in flight may carry a list from before the question, so it is
@@ -54,11 +60,10 @@ export function useQueryAnswers(queryKey: QueryKey): QueryAnswers & {
       // so the counts are taken once the cancel has settled. A count cannot
       // tie, or run backward with the clock, the way a Date.now() stamp can.
       await queries.getQueryCache().get(entryHash)?.cancel({ revert: true });
-      const asked = queries.getQueryCache().get(entryHash)?.state;
       const question = {
         entryHash,
-        answers: asked?.dataUpdateCount ?? 0,
-        failures: asked?.errorUpdateCount ?? 0,
+        answers: answersNow(),
+        failures: failuresNow(),
       };
       const settled = Promise.withResolvers<void>();
       const stop = queries.getQueryCache().subscribe(({ query }) => {
@@ -74,12 +79,7 @@ export function useQueryAnswers(queryKey: QueryKey): QueryAnswers & {
       await Promise.race([reread(), settled.promise]).finally(stop);
       return question;
     },
-    [queries, entryHash],
+    [queries, entryHash, answersNow, failuresNow],
   );
-  return {
-    entryHash,
-    answers: entry?.dataUpdateCount ?? 0,
-    failures: entry?.errorUpdateCount ?? 0,
-    ask,
-  };
+  return { entryHash, answers, failures, ask };
 }

@@ -169,10 +169,7 @@ import {
   useMcpProviders,
 } from "./mcp-servers-model";
 import { dropSecondPress } from "./drop-second-press";
-import {
-  useConnectorSwitches,
-  type ConnectorSwitches,
-} from "./use-connector-switches";
+import { useConnectorSwitch } from "./use-connector-switch";
 import {
   DISABLED_SERVER_PHRASE,
   REMOVE_SERVER_LABEL,
@@ -873,7 +870,6 @@ function ListedConnectorRow(props: {
     opener: HTMLElement,
   ) => void;
   readonly onRemoving: (catalogueId: string) => void;
-  readonly switches: ConnectorSwitches;
   readonly onIssue: (issue: ConfigurationWriteIssue) => void;
   readonly overrideHosts: ReadonlyMap<string, EnvironmentOverrideHost>;
   readonly difference: ConnectorDifference | undefined;
@@ -980,7 +976,6 @@ function ListedConnectorRow(props: {
         canToggleConnector(props.server, props.actionPending)
       }
       fence={fence}
-      switches={props.switches}
       onIssue={props.onIssue}
     />
   );
@@ -1428,7 +1423,6 @@ function EnvironmentMcpServers({
   const refetchConnectorServices = services.refetch;
   const openedAddToTeam = useRereadAfterAddToTeam(services);
   const query = useConfigurationMcpServersQuery(false);
-  const switches = useConnectorSwitches();
   const providers = useMcpProviders();
   const canEdit = useCanEditConfiguration();
   const name = useConfigurationName();
@@ -1547,7 +1541,6 @@ function EnvironmentMcpServers({
     toolsPending,
     usage,
     canEdit,
-    switches,
     onIssue: setIssue,
   });
   const { disconnect, setDisconnect } = useServiceDisconnect(
@@ -2070,7 +2063,6 @@ function EnvironmentMcpServers({
                     }}
                     disconnectingId={disconnectingId}
                     onRemoving={disconnecting}
-                    switches={switches}
                     onIssue={(next) => {
                       // A removal that failed leaves no Connect to move to.
                       if (next !== null) disconnecting(null);
@@ -2612,7 +2604,6 @@ function McpServerRow(props: {
   readonly canEdit: boolean;
   readonly canToggle: boolean;
   readonly fence: GuardedConnectorFence | null;
-  readonly switches: ConnectorSwitches;
   readonly onIssue: (issue: ConfigurationWriteIssue) => void;
 }): ReactNode {
   const { server, catalogue, displayName, onIssue } = props;
@@ -2623,13 +2614,13 @@ function McpServerRow(props: {
   const { remove } = useConfigurationMcpServerMutations();
   const fencedRemove = useFencedMcpServerRemove();
   const configuration = useConfigurationName();
-  const switching = props.switches.saving(server.serverId);
+  const connector = useConnectorSwitch(server);
   const [open, setOpen] = useState(false);
   const [detail, setDetail] = useState<string | null>(null);
   const [confirming, setConfirming] = useState(false);
   const removal = useWriteSlot<"remove">();
   const using = providersUsing(server, props.providers);
-  const enabled = props.switches.isOn(server);
+  const enabled = connector.on;
   const removing = [remove, fencedRemove].some((write) => write.isPending);
   const removeOpen = props.canEdit && confirming;
   const ending = removalDisconnect(catalogue, props.disconnect);
@@ -2688,12 +2679,11 @@ function McpServerRow(props: {
             catalogue={catalogue}
             disconnect={props.disconnect}
             enabled={enabled}
-            switching={switching}
+            switching={connector.saving}
             removing={removing}
             canToggle={props.canToggle}
             onEnabled={(next) =>
-              props.switches.press({
-                serverId: server.serverId,
+              connector.press({
                 enabled: next,
                 fence: props.fence,
                 // A switch answers a configuration write, not an item write: it
@@ -4186,7 +4176,6 @@ function githubSettingsRow(
     readonly toolsPending: boolean;
     readonly usage: ConnectorUsageRead;
     readonly canEdit: boolean;
-    readonly switches: ConnectorSwitches;
     readonly onIssue: (issue: ConfigurationWriteIssue) => void;
   },
 ) {
@@ -4221,7 +4210,6 @@ function githubSettingsRow(
           }}
           actions={null}
           fence={null}
-          switches={props.switches}
           onIssue={props.onIssue}
         />
       ))}

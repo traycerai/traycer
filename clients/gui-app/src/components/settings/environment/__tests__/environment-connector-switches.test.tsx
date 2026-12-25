@@ -22,6 +22,27 @@ import {
   type TeamPageHarness,
 } from "./team-configuration-test-support";
 
+/** How often the row of each name was drawn: a row draws one mark. */
+const rowDraws = vi.hoisted(() => new Map<string, number>());
+
+vi.mock(
+  "@/components/settings/environment/connector-mark",
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import("@/components/settings/environment/connector-mark")
+      >();
+    const drawMark = actual.ConnectorMark;
+    return {
+      ...actual,
+      ConnectorMark: (props: Parameters<typeof drawMark>[0]) => {
+        rowDraws.set(props.name, (rowDraws.get(props.name) ?? 0) + 1);
+        return drawMark(props);
+      },
+    };
+  },
+);
+
 const ITEM_WRITE = "/api/v3/environments/env-a/items/mcp_server";
 
 interface Connector {
@@ -38,6 +59,8 @@ interface ConnectorService {
   written: boolean;
   /** When the row's snapshot is from: a write moves it. */
   updatedAt: string;
+  /** Holds the answer to a switch-off. */
+  offGate: Promise<void>;
   /** Holds the connected services' next answers. */
   servicesGate: Promise<void>;
 }
@@ -48,6 +71,20 @@ const PLAIN: Connector = {
   serverId: "srv-1",
   url: "https://mcp.example.com/github",
 };
+
+/** Listed beside the connector under test, and never pressed. */
+const NEIGHBOUR = declaredServer({
+  serverId: "srv-neighbour",
+  name: "neighbour",
+  url: "https://mcp.example.com/neighbour",
+  credential: {
+    kind: "secret",
+    secretId: "sec-2",
+    secretName: "Neighbour token",
+    owned: true,
+  },
+  item: { key: "neighbour", revision: 1, toolToggles: {}, offFor: [] },
+});
 
 /** A catalogue service under a name of its own: switching it off sends the snapshot its row was drawn from. */
 function guarded(): Connector {
@@ -62,7 +99,7 @@ function guarded(): Connector {
   };
 }
 
-/** The page over one connector, on a service that holds each read after a write. */
+/** The page over a connector and its neighbour, on a service that holds each read after a write. */
 function mountConnector(connector: Connector, startsOn: boolean) {
   negotiateMethods(ALL_METHODS);
   const reread = Promise.withResolvers<void>();
@@ -70,6 +107,7 @@ function mountConnector(connector: Connector, startsOn: boolean) {
     on: startsOn,
     written: false,
     updatedAt: TOOLS_ACTION_SNAPSHOT.tools.updatedAt,
+    offGate: Promise.resolve(),
     servicesGate: Promise.resolve(),
   };
   const save = (on: boolean) => {
@@ -92,16 +130,17 @@ function mountConnector(connector: Connector, startsOn: boolean) {
         : null,
     });
   const harness = mountSignedInTeamPage(poolSource("editor"), {
-    ...handlers({ servers: () => [declared()], hostServers: [] }),
+    ...handlers({ servers: () => [declared(), NEIGHBOUR], hostServers: [] }),
     "environment.configuration.mcpServers.list": async () => {
       if (service.written) await reread.promise;
-      return { servers: [declared()] };
+      return { servers: [declared(), NEIGHBOUR] };
     },
     "environment.configuration.items.put": () => {
       save(true);
       return { outcome: "saved", revision: 5 };
     },
-    "environment.configuration.items.delete": () => {
+    "environment.configuration.items.delete": async () => {
+      await service.offGate;
       save(false);
       return { outcome: "saved", revision: null };
     },
@@ -212,6 +251,35 @@ describe("a connector's switch", () => {
       expect(drawn).toEqual([`${startsOn}`, `${!startsOn}`]);
     },
   );
+
+  it("draws the other rows only as the page reads its list again", async () => {
+    const { harness, service, answerReread } = mountConnector(PLAIN, true);
+    const off = Promise.withResolvers<void>();
+    service.offGate = off.promise;
+    render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
+    await waitFor(() => {
+      expect(connectorSwitch(PLAIN)).toHaveProperty("disabled", false);
+      expect(harness.queryClient.isFetching()).toBe(0);
+    });
+    rowDraws.clear();
+
+    await userEvent.click(connectorSwitch(PLAIN));
+    await waitFor(() => {
+      expect(itemWrites(harness)).toBe(1);
+    });
+    expect(connectorSwitch(PLAIN).getAttribute("aria-checked")).toBe("false");
+    expect(rowDraws.has(PLAIN.label)).toBe(true);
+    expect(rowDraws.has(NEIGHBOUR.name)).toBe(false);
+    off.resolve();
+    answerReread();
+    await waitFor(() => {
+      expect(connectorSwitch(PLAIN)).toHaveProperty("disabled", false);
+      expect(harness.queryClient.isFetching()).toBe(0);
+    });
+
+    // Once as the read begins, and once with its answer.
+    expect(rowDraws.get(NEIGHBOUR.name)).toBeLessThanOrEqual(2);
+  });
 
   it.each([
     { answer: "refuses", connector: PLAIN },
