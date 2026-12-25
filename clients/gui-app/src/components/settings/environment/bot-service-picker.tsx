@@ -5,6 +5,7 @@ import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bo
 import type { ChatAppearance } from "@traycer/protocol/host/epic/chat-appearance";
 import { BotMascot } from "@/components/task-bots/bot-mascot";
 import {
+  botWindowUp,
   settleUsageBotSettings,
   useBotSettingsDialogStore,
 } from "@/components/task-bots/bot-settings-dialog-store";
@@ -250,7 +251,9 @@ function BotItem(props: {
 }): ReactNode {
   const { service, bot } = props;
   const leaveForTask = useLeaveSettingsForTask();
-  const busy = useBotSettingsDialogStore((state) => state.target !== null);
+  const busy = useBotSettingsDialogStore(
+    (state) => botWindowUp(state.target) !== null,
+  );
 
   function pick(): void {
     const opener = props.opener();

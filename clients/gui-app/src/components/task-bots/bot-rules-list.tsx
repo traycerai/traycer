@@ -1,81 +1,141 @@
 import { useId, type ReactNode } from "react";
 import { Webhook } from "lucide-react";
 import type { ConnectorProviderId } from "@traycer/protocol/environment/connector-bindings";
+import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
 import type { ConnectorInUseItem } from "@traycer/protocol/environment/connector-in-use";
-import { connectorCatalogueIdForProvider } from "@traycer/protocol/environment/connector-catalogue";
 import { connectorProviderLabel } from "@traycer/protocol/environment/connector-provider-labels";
-import { ConnectorMarkImage } from "@/components/settings/environment/connector-mark";
-import { ExternalProviderMark } from "@/components/task-bots/external-provider-mark";
+import { TriggerServiceMark } from "@/components/task-bots/bot-triggers/trigger-service-mark";
+import { RemovedItemWords } from "@/components/task-bots/removed-item-words";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Label } from "@/components/ui/label";
 import type { BotRulesListChoice } from "@/hooks/bot-connectors/use-bot-rules-list-choice";
+import { countOf } from "@/lib/task-bots/bot-rules-copy";
+
+/** The threads and workers that go with the bot; nothing where it has none. */
+export function BotGroupLine(props: {
+  readonly label: string;
+  readonly threads: number;
+  readonly workers: number;
+}): ReactNode {
+  const { threads, workers } = props;
+  if (threads + workers === 0) return null;
+  return (
+    <div className="flex min-w-0 items-center justify-between gap-2.5">
+      <span className="shrink-0 text-muted-foreground">{props.label}</span>
+      <span className="min-w-0 text-right">
+        {[
+          ...(threads > 0 ? [countOf(threads, "thread")] : []),
+          ...(workers > 0 ? [countOf(workers, "worker")] : []),
+        ].join(", ")}
+      </span>
+    </div>
+  );
+}
+
+/** What an archive or a delete removes from the services that reach the bot. */
+export function BotRulesList(props: {
+  readonly bot: ConnectorBotKey | null;
+  readonly rules: readonly ConnectorInUseItem[];
+}): ReactNode {
+  const { bot, rules } = props;
+  if (bot === null || rules.length === 0) return null;
+  const channels = oneOfEach(rules.filter(({ kind }) => kind === "channel"));
+  const triggers = rules.filter(({ kind }) => kind === "trigger");
+  return (
+    <div data-testid="bot-rules-list" className="flex min-w-0 flex-col gap-2.5">
+      <span className="font-medium">Removed for good</span>
+      <RemovedGroup bot={bot} title="Channels" items={channels} />
+      <RemovedGroup bot={bot} title="Triggers" items={triggers} />
+    </div>
+  );
+}
 
 /**
- * What an archive or a delete removes from the services that reach the bot,
- * with "Don't ask again" under it. Nothing while there is nothing to list,
- * and nothing for a person who ticked that box here before.
+ * A name chosen for several places is one channel, with a rule for each. Only
+ * Slack can have two: its shared handle and an app of the bot's own.
  */
-export function BotRulesList(props: {
-  readonly rules: readonly ConnectorInUseItem[];
-  readonly choice: BotRulesListChoice;
-  readonly disabled: boolean;
+function oneOfEach(
+  channels: readonly ConnectorInUseItem[],
+): readonly ConnectorInUseItem[] {
+  return [
+    ...new Map(
+      channels.map((item) => [
+        item.provider === "slack" ? `slack:${item.name}` : item.provider,
+        item,
+      ]),
+    ).values(),
+  ];
+}
+
+function RemovedGroup(props: {
+  readonly bot: ConnectorBotKey;
+  readonly title: string;
+  readonly items: readonly ConnectorInUseItem[];
 }): ReactNode {
-  const checkboxId = useId();
-  const { choice, rules } = props;
-  if (choice.hidden || rules.length === 0) return null;
+  const titleId = useId();
+  if (props.items.length === 0) return null;
   return (
     <>
-      <ul
-        aria-label="Removed for good"
-        data-testid="bot-rules-list"
-        className="flex max-h-60 min-w-0 flex-col divide-y divide-border/60 overflow-y-auto rounded-lg border border-border/60"
+      <span
+        id={titleId}
+        className="text-ui-xs font-semibold text-muted-foreground"
       >
-        {rules.map((rule, index) => (
+        {props.title}
+      </span>
+      <ul
+        aria-labelledby={titleId}
+        className="flex min-w-0 flex-col divide-y divide-border/60 rounded-lg border border-border/60"
+      >
+        {props.items.map((item) => (
           <li
-            key={rule.bindingId ?? `${rule.provider}:${String(index)}`}
-            className="flex min-w-0 items-center gap-2 px-3 py-2 text-foreground"
+            key={item.bindingId ?? `${item.provider}:${item.name}`}
+            className="flex min-h-12 min-w-0 items-center gap-3 px-3 py-1.5"
           >
-            <RuleMark provider={rule.provider} />
-            <span className="min-w-0 wrap-anywhere">{rule.name}</span>
+            <RemovedMark provider={item.provider} />
+            <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+              <span>{connectorProviderLabel(item.provider)}</span>
+              <RemovedItemWords bot={props.bot} item={item} />
+            </div>
           </li>
         ))}
       </ul>
-      <div className="flex items-center gap-2">
-        <Checkbox
-          id={checkboxId}
-          checked={choice.dontAsk}
-          disabled={props.disabled}
-          onCheckedChange={(value) => choice.setDontAsk(value === true)}
-        />
-        <Label htmlFor={checkboxId} variant="muted">
-          Don&apos;t ask again
-        </Label>
-      </div>
     </>
   );
 }
 
-function RuleMark(props: {
+function RemovedMark(props: {
   readonly provider: ConnectorProviderId;
 }): ReactNode {
-  const { provider } = props;
-  return (
+  return props.provider === "webhook" ? (
     <span
-      role="img"
-      aria-label={connectorProviderLabel(provider)}
-      className="flex size-4 shrink-0 items-center justify-center"
+      aria-hidden
+      className="flex size-7 shrink-0 items-center justify-center rounded-md bg-foreground/6"
     >
-      {provider === "webhook" ? (
-        <Webhook className="size-4 text-muted-foreground" aria-hidden />
-      ) : (
-        <span aria-hidden className="contents">
-          <ConnectorMarkImage
-            id={connectorCatalogueIdForProvider(provider) ?? provider}
-            className="size-4"
-            fallback={<ExternalProviderMark provider={provider} />}
-          />
-        </span>
-      )}
+      <Webhook className="size-4 text-muted-foreground" />
     </span>
+  ) : (
+    <TriggerServiceMark provider={props.provider} />
+  );
+}
+
+/** "Don't ask again": ticked, the next press does it without the window. */
+export function DontAskAgain(props: {
+  readonly choice: BotRulesListChoice;
+  readonly disabled: boolean;
+}): ReactNode {
+  const checkboxId = useId();
+  const { choice } = props;
+  return (
+    <div className="flex min-h-7.5 items-center gap-2.5 pointer-coarse:min-h-11">
+      <Checkbox
+        id={checkboxId}
+        checked={choice.dontAsk}
+        disabled={props.disabled}
+        onCheckedChange={(value) => choice.setDontAsk(value === true)}
+      />
+      <Label htmlFor={checkboxId} className="pointer-coarse:min-h-11">
+        Don&apos;t ask again
+      </Label>
+    </div>
   );
 }

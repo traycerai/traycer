@@ -635,8 +635,8 @@ export const PERSIST_STORES = [
     leaf: "team-continue-caution-seen",
     kind: "static",
   },
-  // The people who chose not to see again what a bot's archive or delete
-  // removes (`bot-rules-list-store.ts`).
+  // The people whose Archive or Delete bot no longer asks first
+  // (`bot-rules-list-store.ts`).
   {
     camelName: "botRulesListHidden",
     leaf: "bot-rules-list-hidden",

@@ -7,6 +7,7 @@ import type {
 } from "@traycer/protocol/environment/connector-webhooks";
 import { assistantRowId } from "@traycer/protocol/persistence/chat-transcript/row-projection";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
+import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import {
   ProposalEditContext,
   TriggerProposalContext,
@@ -38,6 +39,7 @@ import {
   createFixtureMessengerFactory,
   openFixtureSessionAtHost,
 } from "./chat-tree-fixture-session";
+import { connectorRightAnswer, untilAnswered } from "./held-connector-reads";
 import { FIXTURE_ORGANIZATION_OWNER_ID } from "./organization-seed";
 import { createPageQueryClient } from "./page-query-client";
 import { ViewerContext } from "./viewer-context";
@@ -50,7 +52,8 @@ import { ViewerContext } from "./viewer-context";
  * `&fail=add,test` leaves those calls without an answer, `&slow=1000` holds
  * every write that many milliseconds, `&viewer` draws it for someone who can
  * only look, and `&copy` as the chat's published copy does.
- * `window.__webhookCalls` lists what was sent.
+ * `window.__webhookCalls` lists what was sent. The read of the person's
+ * connector right can be held, as in `held-connector-reads.ts`.
  *
  * A conversation scene also answers `window.__openFind()`, which no keybinding
  * reaches here, and `window.__receive(n)`, which brings that many more
@@ -75,6 +78,11 @@ const PERSON_ID = FIXTURE_ORGANIZATION_OWNER_ID;
 const WORKER_ID = "webhook-worker";
 const HOST_ID = "webhook-host";
 const DRAWN_AT = Date.now() - 20 * 60_000;
+
+// The computer can keep a "Not now".
+recordNegotiatedHostManifest(HOST_ID, {
+  "chat.triggerProposal": { major: 1, minor: 0 },
+});
 
 function ago(minutes: number): string {
   return new Date(Date.now() - minutes * 60_000).toISOString();
@@ -208,6 +216,13 @@ function cardServer(
         window.__webhookCalls.push(call);
         if (slow > 0) await new Promise((resolve) => setTimeout(resolve, slow));
       }
+      await untilAnswered(request.op);
+      if (request.op === "descriptors.list")
+        return {
+          kind: "ok",
+          answer: { op: request.op, descriptors: { providers: [] } },
+        };
+      if (request.op === "mentions.list") return connectorRightAnswer();
       return (
         (await answerWebhookRequest(server, request)) ?? { kind: "not_found" }
       );

@@ -766,6 +766,7 @@ import {
   userMessageSenderForProfile,
   composerTurnStatus,
   resolvedTurnStatus,
+  chatProposalRights,
   chatTileCanAct,
   findPendingInterview,
   findUnanswerableInterviews,
@@ -1626,19 +1627,19 @@ function useTriggerSession({
           id: chatId,
           userId: chat?.userId ?? ownerUserId ?? null,
         });
-  const canEdit =
-    canEditTask &&
-    chat?.ownedByViewer === true &&
-    !chat.pendingMove &&
-    chat.archivedAt === null &&
-    readOnlyNotice === null;
+  const { canWrite, canEdit } = chatProposalRights({
+    chat,
+    canEditTask,
+    readOnlyNotice,
+  });
   const eligible = useWaitingTriggerEditor(
     bot,
-    canEdit && chatKind === "bot" && chat.hostId === session?.hostId,
+    canEdit && chatKind === "bot" && chat?.hostId === session?.hostId,
   );
   return {
     bot,
     canEdit,
+    canWrite,
     waitingTriggers: eligible ? handle?.waitingTriggers : undefined,
   };
 }

@@ -2,6 +2,7 @@ import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { fixture, nextFrames } from "./support/fixtures.ts";
+import { expectAnswersHoldPlaces } from "./support/held-answers.ts";
 
 const SHOTS_DIR = process.env.TRIGGER_LINES_SHOTS_DIR;
 const WIDTHS = [390, 1152] as const;
@@ -182,3 +183,49 @@ test("the answers keep their row where Not now fails", async ({ page }) => {
   await expectOneRow(card);
   await saveShot(page, "ask-dismiss-failed-390.png");
 });
+
+// A press meant for "Not now" must never find another answer under it.
+for (const width of WIDTHS) {
+  for (const [view, role, detailed] of [
+    ["bot", "region", "0"],
+    ["Detailed", "group", "1"],
+  ] as const) {
+    for (const { name, op, adding, right } of [
+      {
+        name: "once the person may add",
+        op: "mentions.list",
+        adding: ["Allow", "Always allow"],
+        right: "may",
+      },
+      {
+        name: "once the person may not add",
+        op: "mentions.list",
+        adding: ["Allow", "Always allow"],
+        right: "may_not",
+      },
+      {
+        name: "once Always allow may be offered",
+        op: "standing.list",
+        adding: ["Always allow", "Allow"],
+        right: "may",
+      },
+    ] as const) {
+      test(`${view} view at ${String(width)} px: the answers keep their places ${name}`, async ({
+        page,
+      }) => {
+        await resize(page, width);
+        await open(
+          page,
+          `scene=ask&detailed=${detailed}&held=${op}&right=${right}`,
+        );
+        await expectAnswersHoldPlaces({
+          page,
+          card: page.getByRole(role, { name: "Proposed trigger" }),
+          op,
+          adding,
+          mayAdd: right === "may",
+        });
+      });
+    }
+  }
+}
