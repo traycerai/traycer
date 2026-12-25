@@ -5,6 +5,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { useOpenEpicDraftGuard } from "@/lib/epics/use-epic-draft-guard";
 
 /**
  * The address-bar draft policy both browser chromes share. It follows
@@ -96,6 +97,7 @@ export function useAddressDraft(
     setSeenLiveUrl(liveUrl);
     if (draft?.origin === "typed" && !focused) setDraft(null);
   }
+  useOpenEpicDraftGuard(draft?.origin === "typed" && draft.value !== liveUrl);
   if (
     draft?.origin === "submitted" &&
     draft.submittedAtEndCount !== navigationsEnded

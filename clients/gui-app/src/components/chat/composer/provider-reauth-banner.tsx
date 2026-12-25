@@ -781,6 +781,10 @@ function OAuthReauthForm({
     // `failed` state renders inline below instead.
     onFailed: noop,
   });
+  // The sign-in, and a code typed for it, end with this form.
+  useOpenEpicDraftGuard(
+    flow.state.kind === "starting" || flow.state.kind === "waiting",
+  );
 
   const onAuthenticate = (): void => {
     flow.start({ label: null, shareSkillsAndPlugins: false });

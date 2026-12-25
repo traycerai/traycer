@@ -114,7 +114,9 @@ export function useDashboardSelection(input: {
   const { open } = input;
   const [form, setForm] = useState<DashboardFormStart | null>(null);
   const [note, setNote] = useState("");
-  useOpenEpicDraftGuard(form !== null && note !== "");
+  // A closed dialog stays mounted and starts over at its next open, so what was
+  // typed into it is already given up.
+  useOpenEpicDraftGuard(open && form !== null && note !== "");
   const tool = useRef<HTMLButtonElement>(null);
   const field = useRef<HTMLTextAreaElement>(null);
   const opener = useRef<Element | null>(null);

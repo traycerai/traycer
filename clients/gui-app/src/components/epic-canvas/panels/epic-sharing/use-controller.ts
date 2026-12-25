@@ -190,10 +190,6 @@ export function useEpicSharingPanelController(
     sharingPanelReducer,
     INITIAL_SHARING_PANEL_STATE,
   );
-  useEpicDraftGuard(
-    epicId,
-    state.inviteInput !== "" || state.queuedInvites.length > 0,
-  );
 
   const collaborators = collaboratorsQuery.data;
   const teamOnly = taskSharesOnlyWithTeam(collaborators);
@@ -203,6 +199,11 @@ export function useEpicSharingPanelController(
     teamOnly,
     moving,
   });
+  useEpicDraftGuard(
+    epicId,
+    canInvitePeople &&
+      (state.inviteInput !== "" || state.queuedInvites.length > 0),
+  );
   const directUsers = collaborators?.directUsers ?? EMPTY_DIRECT_USERS;
   const move = useTaskMoveEntry(epicId, isOwner, collaborators);
   const { ownerTeam, teamRows, sharedTeamCount } = useTeamAccessRows(

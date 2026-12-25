@@ -564,6 +564,44 @@ describe("<SharingPanel />", () => {
     });
   });
 
+  it("releases the task's draft guard when the viewer can no longer invite while the panel stays open", () => {
+    const { rerender } = render(
+      <TooltipProvider>
+        <SharingPanel epicId="epic-1" />
+      </TooltipProvider>,
+    );
+
+    const input = screen.getByTestId("invite-identifier-input");
+    fireEvent.change(input, { target: { value: "sharm@gmail.com" } });
+    expect(epicHoldsUnsavedDraft("epic-1")).toBe(true);
+
+    act(() => {
+      useAuthStore.setState({ status: "signed-out" });
+    });
+    expect(screen.queryByTestId("invite-card")).toBeNull();
+    expect(epicHoldsUnsavedDraft("epic-1")).toBe(false);
+
+    act(() => {
+      useAuthStore.setState({ status: "signed-in" });
+    });
+    expect(epicHoldsUnsavedDraft("epic-1")).toBe(true);
+
+    fireEvent.keyDown(screen.getByTestId("invite-identifier-input"), {
+      key: "Enter",
+    });
+    expect(screen.getAllByTestId("invite-queue-item")).toHaveLength(1);
+    expect(epicHoldsUnsavedDraft("epic-1")).toBe(true);
+
+    testState.role = null;
+    rerender(
+      <TooltipProvider>
+        <SharingPanel epicId="epic-1" />
+      </TooltipProvider>,
+    );
+    expect(screen.queryByTestId("invite-card")).toBeNull();
+    expect(epicHoldsUnsavedDraft("epic-1")).toBe(false);
+  });
+
   it("reads the collaborator list on the EPIC SESSION's client, not the app-wide one", () => {
     // The panel's grant/revoke/role mutations were moved
     // onto the Epic session's client, and the list must agree with the host

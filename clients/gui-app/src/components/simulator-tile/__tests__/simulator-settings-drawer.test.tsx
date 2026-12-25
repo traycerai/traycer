@@ -296,7 +296,7 @@ describe("SimulatorSettingsDrawer", () => {
     ).toBe(true);
   });
 
-  it("holds the open task's draft guard while location coordinates or a URL are typed and releases when cleared", () => {
+  it("holds the open task's draft guard for unsent location, URL, app id, or push text and releases after sending", () => {
     const handle = warmTask(EPIC, []);
     render(
       <EpicSessionContext.Provider value={handle}>
@@ -315,20 +315,89 @@ describe("SimulatorSettingsDrawer", () => {
 
     typeInto("Latitude", "37.33");
     expect(epicHoldsUnsavedDraft(EPIC)).toBe(true);
-
     typeInto("Longitude", "-122.03");
     expect(epicHoldsUnsavedDraft(EPIC)).toBe(true);
 
-    typeInto("Latitude", "");
-    expect(epicHoldsUnsavedDraft(EPIC)).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: "Set location" }));
+    expectSent({ type: "setLocation", latitude: 37.33, longitude: -122.03 });
+    expect(screen.getByRole("textbox", { name: "Latitude" })).toHaveProperty(
+      "value",
+      "37.33",
+    );
+    expect(screen.getByRole("textbox", { name: "Longitude" })).toHaveProperty(
+      "value",
+      "-122.03",
+    );
+    expect(epicHoldsUnsavedDraft(EPIC)).toBe(false);
 
-    typeInto("Longitude", "");
+    typeInto("Latitude", "38.00");
+    expect(epicHoldsUnsavedDraft(EPIC)).toBe(true);
+    fakes.mutate.mockClear();
+    fireEvent.click(screen.getByRole("button", { name: "Set location" }));
+    expectSent({ type: "setLocation", latitude: 38, longitude: -122.03 });
     expect(epicHoldsUnsavedDraft(EPIC)).toBe(false);
 
     typeInto("URL", "https://example.com");
     expect(epicHoldsUnsavedDraft(EPIC)).toBe(true);
+    fakes.mutate.mockClear();
+    fireEvent.click(screen.getByRole("button", { name: "Open" }));
+    expectSent({ type: "openUrl", url: "https://example.com" });
+    expect(screen.getByRole("textbox", { name: "URL" })).toHaveProperty(
+      "value",
+      "https://example.com",
+    );
+    expect(epicHoldsUnsavedDraft(EPIC)).toBe(false);
 
+    typeInto("URL", "https://other.example");
+    expect(epicHoldsUnsavedDraft(EPIC)).toBe(true);
     typeInto("URL", "");
+    expect(epicHoldsUnsavedDraft(EPIC)).toBe(false);
+
+    typeInto("Bundle ID", "com.example.app");
+    expect(epicHoldsUnsavedDraft(EPIC)).toBe(true);
+    fakes.mutate.mockClear();
+    fireEvent.click(screen.getByRole("button", { name: "Launch" }));
+    expectSent({ type: "launchApp", appId: "com.example.app" });
+    expect(screen.getByRole("textbox", { name: "Bundle ID" })).toHaveProperty(
+      "value",
+      "com.example.app",
+    );
+    expect(epicHoldsUnsavedDraft(EPIC)).toBe(false);
+
+    typeInto("Bundle ID", "com.other.app");
+    typeInto("Push message", "Hello");
+    expect(epicHoldsUnsavedDraft(EPIC)).toBe(true);
+    fakes.mutate.mockClear();
+    fireEvent.click(screen.getByRole("button", { name: "Launch" }));
+    expectSent({ type: "launchApp", appId: "com.other.app" });
+    expect(epicHoldsUnsavedDraft(EPIC)).toBe(true);
+
+    fakes.mutate.mockClear();
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    expectSent({
+      type: "sendPush",
+      appId: "com.other.app",
+      payload: "Hello",
+    });
+    expect(screen.getByRole("textbox", { name: "Bundle ID" })).toHaveProperty(
+      "value",
+      "com.other.app",
+    );
+    expect(
+      screen.getByRole("textbox", { name: "Push message" }),
+    ).toHaveProperty("value", "Hello");
+    expect(epicHoldsUnsavedDraft(EPIC)).toBe(false);
+
+    typeInto("Push message", "World");
+    expect(epicHoldsUnsavedDraft(EPIC)).toBe(true);
+    typeInto("Push message", "Hello");
+    expect(epicHoldsUnsavedDraft(EPIC)).toBe(false);
+
+    typeInto("Bundle ID", "com.third.app");
+    expect(epicHoldsUnsavedDraft(EPIC)).toBe(true);
+    fakes.mutate.mockClear();
+    fireEvent.click(screen.getByRole("button", { name: "Terminate" }));
+    expectSent({ type: "terminateApp", appId: "com.third.app" });
     expect(epicHoldsUnsavedDraft(EPIC)).toBe(false);
   });
 });

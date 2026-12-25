@@ -24,6 +24,7 @@ import {
   REQUEST_IDS,
   seatRequests,
   settlement,
+  VIEWER_ACCESS,
 } from "@/stores/chats/__tests__/request-test-support";
 
 const session = openCardSession();
@@ -216,6 +217,32 @@ describe("RequestSecretCard", () => {
         {card(stamp(settlement({ outcome: "provided" })))}
       </EpicSessionContext.Provider>,
     );
+    expect(epicHoldsUnsavedDraft(REQUEST_IDS.epicId)).toBe(false);
+  });
+
+  it("releases the open task's draft guard when the mounted card stops taking a value", async () => {
+    seatRequests(session(), OWNER_ACCESS, [REQUEST]);
+    const handle = warmTask(REQUEST_IDS.epicId, []);
+    renderInChat(
+      onOwnComputer(),
+      <EpicSessionContext.Provider value={handle}>
+        {card(stamp(null))}
+      </EpicSessionContext.Provider>,
+    );
+    const input = await screen.findByLabelText("Value for STRIPE_KEY");
+
+    fireEvent.change(input, { target: { value: VALUE } });
+    expect(epicHoldsUnsavedDraft(REQUEST_IDS.epicId)).toBe(true);
+
+    act(() => seatRequests(session(), OWNER_ACCESS, []));
+    expect(screen.queryByLabelText("Value for STRIPE_KEY")).toBeNull();
+    expect(epicHoldsUnsavedDraft(REQUEST_IDS.epicId)).toBe(false);
+
+    act(() => seatRequests(session(), OWNER_ACCESS, [REQUEST]));
+    expect(epicHoldsUnsavedDraft(REQUEST_IDS.epicId)).toBe(true);
+
+    act(() => seatRequests(session(), VIEWER_ACCESS, [REQUEST]));
+    expect(screen.getByText("Only Priya can answer this.")).toBeDefined();
     expect(epicHoldsUnsavedDraft(REQUEST_IDS.epicId)).toBe(false);
   });
 });

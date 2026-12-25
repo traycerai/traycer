@@ -3478,6 +3478,89 @@ describe("<ProviderReauthBanner />", () => {
     });
   });
 
+  it("holds the open task's draft guard while browser sign-in is starting or waiting, and releases when cancelled or failed", async () => {
+    let calls = 0;
+    mocks.startLoginMutate.mockImplementation(
+      (
+        _vars: { readonly providerId: string },
+        opts: {
+          readonly onSuccess: (data: {
+            readonly url: string | null;
+            readonly started: boolean;
+            readonly profileId: string | null;
+            readonly pending: "starting" | null;
+          }) => void;
+        },
+      ) => {
+        calls += 1;
+        if (calls === 1) {
+          opts.onSuccess({
+            url: null,
+            started: false,
+            profileId: null,
+            pending: "starting",
+          });
+        }
+      },
+    );
+    const handle = warmTask("epic-1", []);
+    render(
+      <EpicSessionContext.Provider value={handle}>
+        <ProviderReauthBanner
+          epicId="epic-1"
+          viewTabId={null}
+          providerId="claude-code"
+          state={claudeState(CLAUDE_CAP)}
+          reason="provider_unauthenticated"
+          profileId={null}
+          profileLabel={null}
+          onContinueOnAmbient={null}
+        />
+      </EpicSessionContext.Provider>,
+    );
+
+    expect(epicHoldsUnsavedDraft("epic-1")).toBe(false);
+    await clickAuthenticate();
+    expect(screen.getByText("Starting Claude Code…")).toBeDefined();
+    expect(epicHoldsUnsavedDraft("epic-1")).toBe(true);
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+      await Promise.resolve();
+    });
+    expect(epicHoldsUnsavedDraft("epic-1")).toBe(false);
+
+    mockStartLoginAlwaysSucceeds();
+    await clickAuthenticate();
+    expect(screen.getByText(/Approve sign-in in your browser/)).toBeDefined();
+    expect(epicHoldsUnsavedDraft("epic-1")).toBe(true);
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+      await Promise.resolve();
+    });
+    expect(epicHoldsUnsavedDraft("epic-1")).toBe(false);
+
+    await clickAuthenticate();
+    expect(epicHoldsUnsavedDraft("epic-1")).toBe(true);
+    const [, awaitOptions] = latestAwaitLoginCall();
+    act(() => {
+      awaitOptions.onError();
+    });
+    expect(screen.getByRole("button", { name: "Sign in" })).toBeDefined();
+    expect(epicHoldsUnsavedDraft("epic-1")).toBe(false);
+
+    mocks.startLoginMutate.mockImplementation(
+      (_vars: unknown, opts: { readonly onError: (error: Error) => void }) => {
+        opts.onError(new Error("host refused"));
+      },
+    );
+    await clickAuthenticate();
+    expect(screen.getByText("Sign-in did not start. Try again.")).toBeDefined();
+    expect(screen.getByRole("button", { name: "Try again" })).toBeDefined();
+    expect(epicHoldsUnsavedDraft("epic-1")).toBe(false);
+  });
+
   describe("profile-specific reasons", () => {
     it("offers only the ambient fallback (no OAuth/token form) for a missing profile", () => {
       const onContinueOnAmbient = vi.fn();

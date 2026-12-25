@@ -427,6 +427,16 @@ function parseCoordinate(text: string, limit: number): number | null {
   return value;
 }
 
+/**
+ * Keeps the task's screen while `text` was typed and not sent. A sent field
+ * keeps its text for another go, so the caller says when it was sent.
+ */
+function useUnsentText(text: string): () => void {
+  const [sent, setSent] = useState("");
+  useOpenEpicDraftGuard(text !== "" && text !== sent);
+  return () => setSent(text);
+}
+
 function LocationSection(props: {
   readonly location: SimulatorSettings["location"];
   readonly disabled: boolean;
@@ -438,7 +448,8 @@ function LocationSection(props: {
 }) {
   const [latitude, setLatitude] = useState("");
   const [longitude, setLongitude] = useState("");
-  useOpenEpicDraftGuard(latitude !== "" || longitude !== "");
+  const markLatitudeSent = useUnsentText(latitude);
+  const markLongitudeSent = useUnsentText(longitude);
   const lat = parseCoordinate(latitude, 90);
   const lng = parseCoordinate(longitude, 180);
   return (
@@ -473,7 +484,10 @@ function LocationSection(props: {
           size="sm"
           disabled={props.disabled || lat === null || lng === null}
           onClick={() => {
-            if (lat !== null && lng !== null) props.onSet(lat, lng);
+            if (lat === null || lng === null) return;
+            markLatitudeSent();
+            markLongitudeSent();
+            props.onSet(lat, lng);
           }}
         >
           Set location
@@ -502,7 +516,7 @@ function OpenUrlSection(props: {
   readonly onOpen: (url: string) => void;
 }) {
   const [url, setUrl] = useState("");
-  useOpenEpicDraftGuard(url !== "");
+  const markUrlSent = useUnsentText(url);
   const trimmed = url.trim();
   const valid = URL_PATTERN.test(trimmed);
   return (
@@ -511,7 +525,9 @@ function OpenUrlSection(props: {
         className="flex gap-2"
         onSubmit={(event) => {
           event.preventDefault();
-          if (valid) props.onOpen(trimmed);
+          if (!valid) return;
+          markUrlSent();
+          props.onOpen(trimmed);
         }}
       >
         <Input
@@ -546,10 +562,16 @@ function AppsSection(props: {
   readonly feedback: (key: ControlKey) => ReactNode;
   readonly onSend: (action: SimulatorAction) => void;
 }) {
-  const { platform, disabled, feedback, onSend } = props;
+  const { platform, disabled, feedback } = props;
   const [appId, setAppId] = useState("");
   const [permission, setPermission] = useState<SimulatorPermission>("camera");
   const [pushMessage, setPushMessage] = useState("");
+  const markAppIdSent = useUnsentText(appId);
+  const markPushMessageSent = useUnsentText(pushMessage);
+  const onSend = (action: SimulatorAction): void => {
+    markAppIdSent();
+    props.onSend(action);
+  };
   const id = appId.trim();
   const idValid = APP_ID_PATTERN.test(id);
   const can = (type: Exclude<SimulatorAction["type"], "setToggle">) =>
@@ -676,6 +698,7 @@ function AppsSection(props: {
               event.preventDefault();
               const message = pushMessage.trim();
               if (!blocked && message.length > 0) {
+                markPushMessageSent();
                 onSend({ type: "sendPush", appId: id, payload: message });
               }
             }}

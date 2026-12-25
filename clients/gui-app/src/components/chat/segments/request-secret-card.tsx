@@ -208,7 +208,6 @@ function OpenSecretCard(props: {
 }): ReactNode {
   const { requestId, secret, session } = props;
   const [value, setValue] = useState("");
-  useOpenEpicDraftGuard(value !== "");
   const [pressed, setPressed] = useState<"save" | "skip" | null>(null);
   const live = session.live;
   const find = useCardFind(requestId);
@@ -323,6 +322,8 @@ function SecretValueForm(props: {
   readonly onSubmit: () => void;
 }): ReactNode {
   const { value, disabled, readOnly } = props;
+  // Here and not on the card: a card that stops taking a value drops this form.
+  useOpenEpicDraftGuard(value !== "");
   const [shown, setShown] = useState(false);
   const field = useRef<HTMLInputElement>(null);
   return (
