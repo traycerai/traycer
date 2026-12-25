@@ -6,6 +6,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
 import {
@@ -38,6 +39,7 @@ import {
 import {
   mount,
   EDITABLE,
+  GITLAB_DESCRIPTOR,
   signIn,
   signOut,
   statusLine,
@@ -1060,6 +1062,49 @@ describe("BotServiceLines for a chat service that keeps the bot out", () => {
       },
     );
 
+    /** Edit bot's Channels, beside the line over the same bot. */
+    function channelsSection(server: SlackChatServer): Promise<HTMLElement> {
+      mount(server.base, { ...EDITABLE, bot: BOT_KEY, botName: "Reviewer" });
+      return screen.findByRole("region", { name: "Channels" });
+    }
+
+    it("draws the row in Edit bot too, with no ✕ while nobody is adding the bot", async () => {
+      const { server } = mountAnswered(
+        { ...NONE_APP, access: "each" },
+        "approved",
+        "env-answered-7",
+      );
+
+      const channels = await channelsSection(server);
+      await within(channels).findByRole("button", { name: "Add to Teams" });
+
+      expect(
+        within(channels).queryByRole("button", { name: "Cancel" }),
+      ).toBeNull();
+      expect(teamsSends(server)).toEqual([]);
+    });
+
+    it("keeps the row in Edit bot after the list of teams is closed", async () => {
+      const { server } = mountAnswered(NONE_APP, "approved", "env-answered-8");
+      const user = userEvent.setup();
+      const channels = await channelsSection(server);
+      await user.click(
+        await within(channels).findByRole("button", { name: "Choose teams" }),
+      );
+      await screen.findByRole("dialog", { name: "Add @Reviewer to" });
+
+      await user.keyboard("{Escape}");
+
+      await waitFor(() =>
+        expect(
+          screen.queryByRole("dialog", { name: "Add @Reviewer to" }),
+        ).toBeNull(),
+      );
+      expect(
+        within(channels).getByRole("button", { name: "Choose teams" }),
+      ).toBeDefined();
+    });
+
     it("waits for a press to add a bot that needs no team chosen", async () => {
       const { server } = mountAnswered(
         { ...NONE_APP, access: "each" },
@@ -1131,6 +1176,73 @@ describe("BotServiceLines for a chat service that keeps the bot out", () => {
       await screen.findByText(statusLine(REMOVED_IN_TEAMS));
       expect(buttons()).toEqual(["Dismiss"]);
     });
+
+    it.each<{ readonly app: string; readonly teamsApp: TeamsAppState }>([
+      // Somebody who may add this bot would send it in by itself.
+      {
+        app: "approved",
+        teamsApp: {
+          state: "none",
+          access: "each",
+          refusal: null,
+          refusalName: null,
+          request: null,
+        },
+      },
+      // Somebody who may not would read whom to ask.
+      { app: "teammate", teamsApp: TEAMS_PAGE_STATES.teammate.app },
+    ])(
+      "offers and sends nothing for $app until the server says it takes their changes",
+      async ({ app, teamsApp }) => {
+        const environmentId = `env-unread-${app}`;
+        const server = new SlackChatServer(NONE);
+        server.base.state.channelsFailure = { kind: "unavailable" };
+        // Edit bot then draws its list without the channels read.
+        server.base.state.descriptors = [GITLAB_DESCRIPTOR];
+        server.base.state.mentionsFailure = { kind: "unavailable" };
+        server.base.state.teamsEnvironmentId = environmentId;
+        server.base.state.teamsApp = teamsApp;
+        beginTeamsAdding(environmentId, BOT_KEY);
+        act(() => {
+          setBotServiceNeeds(EPIC_ID, [
+            {
+              epicId: EPIC_ID,
+              chatId: BOT,
+              provider: "teams",
+              reason: "removed",
+            },
+          ]);
+        });
+        const queryClient = createAppQueryClient();
+        const lines = mountBotLines(server, { queryClient });
+        const editBot = mount(server.base, {
+          ...EDITABLE,
+          bot: BOT_KEY,
+          botName: "Reviewer",
+        });
+        await waitFor(
+          () => {
+            expect(server.base.requests.map(({ op }) => op)).toEqual(
+              expect.arrayContaining([
+                "channels.list",
+                "mentions.list",
+                "teams-app.get",
+              ]),
+            );
+            expect(queryClient.isFetching()).toBe(0);
+            expect(editBot.queryClient.isFetching()).toBe(0);
+          },
+          { timeout: 10_000 },
+        );
+        // The answers are drawn, and whatever they set off has been sent.
+        await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
+
+        expect(lines.textContent).toBe("");
+        expect(document.querySelector('[data-service="teams"]')).toBeNull();
+        expect(screen.queryAllByRole("button", { name: /Teams/ })).toEqual([]);
+        expect(teamsSends(server)).toEqual([]);
+      },
+    );
 
     /** As `mountUnchangeable`, over a bot that was removed in Slack. */
     async function mountUnchangeableSlack(

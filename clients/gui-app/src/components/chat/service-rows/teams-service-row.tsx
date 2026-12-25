@@ -1,5 +1,4 @@
 import type { ReactNode } from "react";
-import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
 import {
   addedTeams,
   type TeamsRow,
@@ -32,7 +31,6 @@ import {
 } from "@/hooks/bot-connectors/use-bot-channels-query";
 import { useBotTeamsApp } from "@/hooks/bot-connectors/use-bot-teams-app";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
-import { useBotServiceNeedsStore } from "@/stores/task-bots/bot-service-needs-store";
 import type { ServiceRowProps, ServiceRowView } from "./service-row-view";
 import { StandingStatus } from "./standing-status";
 
@@ -43,10 +41,11 @@ import { StandingStatus } from "./standing-status";
 export function TeamsRowInChat(props: ServiceRowProps): ReactNode {
   const { bot, locked, look, children } = props;
   const { key, name, saved } = bot;
-  // This read is what tells whether the server takes this person's changes.
-  useBotChannelsQuery(key, false);
+  // This read is what tells whether the server takes this person's changes,
+  // so until it has answered the row offers and sends nothing.
+  const read = useBotChannelsQuery(key, false).data !== undefined;
   const mayChange = useMayChangeBotChannels(key);
-  const canEdit = props.canEdit && mayChange;
+  const canEdit = props.canEdit && read && mayChange;
   const viewer = useBotConnectorViewer();
   const description = useMaybeEpicStore(
     (state) => chatRow(state.chats.byId, key.botChatId)?.description ?? null,
@@ -66,7 +65,6 @@ export function TeamsRowInChat(props: ServiceRowProps): ReactNode {
     canEdit,
     removalsOnly: false,
     everythingIn: [],
-    answered: useAdminAnswered(key),
     openedPanel: null,
     onOpenPanel: () => undefined,
     onPick: () => openBotTeamsList(key.taskId, key.botChatId),
@@ -74,6 +72,7 @@ export function TeamsRowInChat(props: ServiceRowProps): ReactNode {
   });
   const code = useCodeEntry(teams.trip);
   const added = addedView(teams);
+  if (!read) return children({ added, standing: null, add: null, leave: null });
   const parts = partsInChat({ teams, code, added, locked, look });
   if (parts === null) {
     const openChannels = () =>
@@ -101,18 +100,6 @@ export function TeamsRowInChat(props: ServiceRowProps): ReactNode {
     add: null,
     leave: parts.end,
   });
-}
-
-/** An administrator said yes or no, and a person has to go on. */
-function useAdminAnswered(bot: ConnectorBotKey): boolean {
-  return useBotServiceNeedsStore(({ byTask }) =>
-    (byTask.get(bot.taskId) ?? []).some(
-      ({ chatId, provider, reason }) =>
-        chatId === bot.botChatId &&
-        provider === "teams" &&
-        (reason === "approved" || reason === "turned_down"),
-    ),
-  );
 }
 
 function addedView({ connectedApp }: TeamsRowControl): ServiceRowView["added"] {

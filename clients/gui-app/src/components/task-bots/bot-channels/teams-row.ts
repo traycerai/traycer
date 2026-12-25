@@ -148,7 +148,7 @@ export function teamsRow(input: TeamsRowInput): TeamsRow | null {
     case "sign_in":
     case "none":
       if (removalsOnly) return null;
-      return canEdit ? unaddedRow(input, app) : askingRow(input, app);
+      return canEdit ? addableRow(input, app) : askingRow(input, app);
   }
   if (removalsOnly)
     return {
@@ -326,7 +326,20 @@ function askingRow(
   const row = standingRow({ ...input, refusalSeen: false }, app);
   return row === null || row.request === null
     ? null
-    : { ...row, action: null, end: PUT_AWAY };
+    : { ...row, action: null, end: input.adding ? PUT_AWAY : null };
+}
+
+/** ✕ that stops adding the bot, where nobody is adding it, would do nothing. */
+function withoutIdleLeave(row: TeamsRow, adding: boolean): TeamsRow {
+  return adding || row.end?.step.kind !== "leave" ? row : { ...row, end: null };
+}
+
+function addableRow(
+  input: TeamsRowInput,
+  app: UnaddedTeamsApp,
+): TeamsRow | null {
+  const row = unaddedRow(input, app);
+  return row === null ? null : withoutIdleLeave(row, input.adding);
 }
 
 function unaddedRow(
