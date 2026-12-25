@@ -1,6 +1,6 @@
 /**
  * What a PagerDuty trigger's row says beyond where it listens: where its
- * answers go, and whether incidents reach the bot.
+ * answers go, whether incidents reach the bot, and one to try before the first.
  */
 import {
   createMemoryHistory,
@@ -11,13 +11,15 @@ import {
 import { QueryClient } from "@tanstack/react-query";
 import { act, render, screen, within } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   recordNegotiatedHostMethods,
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import type { ConnectorBindingDetails } from "@traycer/protocol/environment/connector-bot-settings";
 import type { ConnectorUsageBot } from "@traycer/protocol/environment/connector-usage";
+import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
+import { LeaveBotSettingsContext } from "@/components/task-bots/bot-settings-leave";
 import {
   authnHostRowFixture,
   installOwnEnvironmentTransport,
@@ -46,6 +48,41 @@ import {
   pagerDutyRow,
 } from "./pagerduty-trigger-test-support";
 
+/** What the row's button opens the bot's chat with. */
+const drafted = vi.hoisted(() => vi.fn());
+
+vi.mock("@/lib/tab-navigation", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/tab-navigation")>()),
+  navigateToTabIntent: () => true,
+}));
+vi.mock("@/components/task-bots/task-panel/when-task-chat-ready", () => ({
+  whenTaskChatReady: (
+    _taskId: string,
+    chatId: string,
+    run: (handle: unknown, chat: unknown) => void,
+  ) =>
+    run(
+      {
+        hostId: "host-a",
+        store: { getState: () => ({ chatRecordStarters: {} }) },
+      },
+      chatProjection(chatId, { chatKind: "bot", userId: BOT.botOwnerKey }),
+    ),
+}));
+vi.mock(
+  "@/components/task-bots/task-panel/task-panel-open",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@/components/task-bots/task-panel/task-panel-open")
+    >()),
+    openBotWithDraft: drafted,
+  }),
+);
+
+/** The window's way out, which can ask about unsaved changes first. */
+const leaveWindow = vi.fn((then: () => void): void => then());
+
+const TRY = { name: "Try an incident" };
 const TEAM = "env-team-a";
 const AT = "2026-01-05T10:00:00.000Z";
 
@@ -168,8 +205,11 @@ async function drawRows(server: Server): Promise<HTMLElement[]> {
   });
   const router = createRouter({
     routeTree: createRootRoute({
-      component: () =>
-        triggerTree(queries, server, { ...BASE, services: [PAGERDUTY] }),
+      component: () => (
+        <LeaveBotSettingsContext value={leaveWindow}>
+          {triggerTree(queries, server, { ...BASE, services: [PAGERDUTY] })}
+        </LeaveBotSettingsContext>
+      ),
     }),
     history: createMemoryHistory({ initialEntries: ["/"] }),
   });
@@ -183,6 +223,8 @@ async function drawRows(server: Server): Promise<HTMLElement[]> {
 beforeEach(startTriggersTest);
 
 afterEach(() => {
+  drafted.mockClear();
+  leaveWindow.mockClear();
   transport?.restore();
   transport = null;
   resetNegotiatedManifests();
@@ -202,6 +244,7 @@ describe("a PagerDuty trigger's row", () => {
       within(row).getByText("Answers: a note on the incident"),
     ).toBeTruthy();
     expect(within(row).queryByText(/By hand/u)).toBeNull();
+    expect(within(row).queryByRole("button", TRY)).toBeNull();
     await userEvent.click(
       within(row).getByRole("button", { name: `Last incident ${clock}` }),
     );
@@ -223,6 +266,30 @@ describe("a PagerDuty trigger's row", () => {
     );
   });
 
+  it("offers an incident to try before the first, in the bot's chat", async () => {
+    const [row] = await drawRows(pagerDutyTeamServer([ROW], null));
+    const offer = within(row).getByRole("button", TRY);
+    expect(offer.compareDocumentPosition(within(row).getByRole("switch"))).toBe(
+      Node.DOCUMENT_POSITION_FOLLOWING,
+    );
+
+    // The window asked about unsaved changes, and the person stayed.
+    leaveWindow.mockImplementationOnce(() => undefined);
+    await userEvent.click(offer);
+    expect(leaveWindow).toHaveBeenCalledTimes(1);
+    expect(drafted).not.toHaveBeenCalled();
+
+    await userEvent.click(offer);
+    expect(drafted.mock.calls).toEqual([
+      [
+        BOT.taskId,
+        expect.objectContaining({ id: BOT.botChatId }),
+        "host-a",
+        "Show me a recent incident you could work on.",
+      ],
+    ]);
+  });
+
   it.each([
     { when: "it is paused", rows: [{ ...ROW, paused: true }], paused: 1 },
     {
@@ -239,6 +306,7 @@ describe("a PagerDuty trigger's row", () => {
 
     expect(rows).toHaveLength(given.rows.length);
     expect(screen.queryByText(/Last incident|No incidents yet/u)).toBeNull();
+    expect(screen.queryByRole("button", TRY)).toBeNull();
     expect(only(server, "usage.list")).toHaveLength(0);
     expect(screen.queryAllByText("Paused")).toHaveLength(given.paused);
     expect(screen.getAllByText("Answers: a note on the incident")).toHaveLength(
