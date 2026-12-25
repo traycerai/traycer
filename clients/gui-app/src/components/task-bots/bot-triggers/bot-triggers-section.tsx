@@ -120,9 +120,8 @@ function BotTriggers(props: SectionProps & { readonly bot: ConnectorBotKey }) {
     choosing || !offers ? null : (
       <AddButtons
         buttonRef={addButton}
-        onAsk={props.onAsk}
+        onAsk={askOverTyped(props)}
         controller={controller}
-        typing={isTyping(webhooks)}
         first={empty}
         wide={phone}
       />
@@ -213,9 +212,13 @@ function readNothing(props: SectionProps): boolean {
   );
 }
 
-/** Whether text of a webhook's open row isn't saved. */
-function isTyping(webhooks: BotWebhooksForm | null): boolean {
-  return webhooks !== null && webhooks.draft !== null;
+/** Ask in chat closes the settings, so what is typed in a webhook is asked about first. */
+function askOverTyped({
+  onAsk,
+  webhooks,
+}: SectionProps): (() => void) | null | undefined {
+  if (!onAsk || webhooks === null) return onAsk;
+  return () => webhooks.leave(onAsk, null);
 }
 
 /** Whether the person can add a trigger here: a webhook, or another service's. */
@@ -276,11 +279,7 @@ function ServiceChooser(props: {
   return (
     <TriggerServiceList
       first={
-        <WebhookServiceRow
-          form={props.webhooks}
-          disabled={controller.saving}
-          onAdded={() => controller.setAdding(null)}
-        />
+        <WebhookServiceRow form={props.webhooks} disabled={controller.saving} />
       }
       services={
         controller.canEdit || controller.saving ? controller.services : []
@@ -470,14 +469,12 @@ function AddButtons(props: {
   readonly buttonRef: Ref<HTMLButtonElement>;
   readonly onAsk: (() => void) | null | undefined;
   readonly controller: BotTriggersController;
-  /** What is typed in a webhook's open row comes first. */
-  readonly typing: boolean;
   /** Whether the bot has no trigger yet. */
   readonly first: boolean;
   /** Each as wide as the other, across the whole width. */
   readonly wide: boolean;
 }) {
-  const { buttonRef, onAsk, controller, typing, first, wide } = props;
+  const { buttonRef, onAsk, controller, first, wide } = props;
   const grow = wide ? "min-h-11 flex-1" : undefined;
   return (
     <div className={cn("flex flex-wrap gap-2", wide && "w-full")}>
@@ -487,7 +484,7 @@ function AddButtons(props: {
           size="sm"
           variant={first ? "default" : "outline"}
           className={grow}
-          disabled={onAsk === null || controller.saving || typing}
+          disabled={onAsk === null || controller.saving}
           onClick={onAsk ?? undefined}
         >
           <MessageSquare aria-hidden /> Ask in chat
@@ -499,7 +496,6 @@ function AddButtons(props: {
         size="sm"
         variant="outline"
         className={grow}
-        disabled={typing}
         onClick={() => controller.setAdding("choose")}
       >
         <Plus aria-hidden /> Add by hand
