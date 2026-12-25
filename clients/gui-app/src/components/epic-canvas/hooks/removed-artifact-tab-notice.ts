@@ -167,13 +167,12 @@ function isRemovedByViewer(
   selfDeletedIds: ReadonlySet<string>,
   viewerUserId: string,
 ): boolean {
-  if (selfDeletedIds.has(artifactId)) return true;
   const remover = tombstone?.removedBy;
-  return (
-    remover?.kind === "person" &&
-    viewerUserId !== "" &&
-    remover.userId === viewerUserId
-  );
+  // The mark of an own deletion outlives a restore, so it says nothing about a
+  // removal that names who made it.
+  if (remover === undefined || viewerUserId === "")
+    return selfDeletedIds.has(artifactId);
+  return remover.kind === "person" && remover.userId === viewerUserId;
 }
 
 function reconcileRemovedArtifactTab(
