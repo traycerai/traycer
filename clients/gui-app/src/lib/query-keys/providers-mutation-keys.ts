@@ -13,6 +13,10 @@ export const providersMutationKeys = {
     ["providers.update", hostId] as const,
   setProfileEnabled: (hostId: string | null, providerId: string | null) =>
     ["providers.setProfileEnabled", hostId, providerId] as const,
+  // Apart from `setProfileEnabled`, which holds the row it is on. Host and
+  // provider travel in the variables so a queued press still reports pending on
+  // the computer it was pressed on if the page moves before it dispatches.
+  switchProfileRecord: () => ["providers.switchProfileRecord"] as const,
   setApiKey: () => ["providers.setApiKey"] as const,
   clearApiKey: () => ["providers.clearApiKey"] as const,
   // Distinct from `setApiKey`/`clearApiKey` above, which are the PROVIDER-wide

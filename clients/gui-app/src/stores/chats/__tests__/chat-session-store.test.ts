@@ -100,6 +100,7 @@ import {
 import { NO_TRANSPORT_EVIDENCE } from "@traycer-clients/shared/host-selection/transport-evidence";
 import { TEST_CLIENT_IDENTITY } from "@traycer-clients/shared/test-fixtures/client-identity";
 import { CHAT_STORE_TEST_ENVIRONMENT } from "@/stores/chats/test-support/chat-store-test-environment";
+import { sendable } from "@/lib/composer/__tests__/supply-files-fixtures";
 
 /**
  * The plain text send these suites exercise: content in, no browser context,
@@ -115,7 +116,7 @@ function sendTestMessage(
   },
 ): SentChatMessageAction | null {
   return store.getState().sendMessage({
-    content,
+    content: sendable(content),
     sender,
     settings: delivery.settings,
     attachments: buildAttachmentsFromJSONContent(content),
@@ -3132,7 +3133,7 @@ describe("createChatSessionStore", () => {
 
     const result = harness.handle.store.getState().editUserMessage({
       targetMessageId: "msg-original",
-      content: CONTENT,
+      content: sendable(CONTENT),
       sender: { type: "user", userId: OWNER_ID },
       settings: SETTINGS,
       revertFileChanges: false,
@@ -3213,7 +3214,7 @@ describe("createChatSessionStore", () => {
 
     const result = harness.handle.store.getState().editUserMessage({
       targetMessageId: "msg-original",
-      content: CONTENT,
+      content: sendable(CONTENT),
       sender: { type: "user", userId: OWNER_ID },
       settings: SETTINGS,
       revertFileChanges: false,
@@ -3304,7 +3305,7 @@ describe("createChatSessionStore", () => {
     expect(
       harness.handle.store.getState().editUserMessage({
         targetMessageId: "msg-original",
-        content: CONTENT,
+        content: sendable(CONTENT),
         sender: { type: "user", userId: OWNER_ID },
         settings: SETTINGS,
         revertFileChanges: false,
@@ -3429,7 +3430,7 @@ describe("createChatSessionStore", () => {
     expect(
       harness.handle.store.getState().editUserMessage({
         targetMessageId: "msg-original",
-        content: CONTENT,
+        content: sendable(CONTENT),
         sender: { type: "user", userId: OWNER_ID },
         settings: SETTINGS,
         revertFileChanges: false,
@@ -5236,7 +5237,7 @@ describe("createChatSessionStore", () => {
     expect(
       harness.handle.store.getState().editUserMessage({
         targetMessageId: "msg-original",
-        content: SECOND_CONTENT,
+        content: sendable(SECOND_CONTENT),
         sender: { type: "user", userId: OWNER_ID },
         settings: SETTINGS,
         revertFileChanges: false,
@@ -5688,7 +5689,7 @@ describe("createChatSessionStore", () => {
       .setIntent(key, worktreeIntentFor("feat/edit"));
     harness.handle.store.getState().editUserMessage({
       targetMessageId: "msg-original",
-      content: CONTENT,
+      content: sendable(CONTENT),
       sender: { type: "user", userId: OWNER_ID },
       settings: SETTINGS,
       revertFileChanges: false,
@@ -5751,7 +5752,7 @@ describe("createChatSessionStore", () => {
     useWorktreeIntentStagingStore.getState().setIntent(key, editIntent);
     harness.handle.store.getState().editUserMessage({
       targetMessageId: "msg-original",
-      content: CONTENT,
+      content: sendable(CONTENT),
       sender: { type: "user", userId: OWNER_ID },
       settings: SETTINGS,
       revertFileChanges: false,
@@ -5818,7 +5819,7 @@ describe("createChatSessionStore", () => {
       .setIntent(key, worktreeIntentFor("feat/edit"));
     harness.handle.store.getState().editUserMessage({
       targetMessageId: "msg-original",
-      content: CONTENT,
+      content: sendable(CONTENT),
       sender: { type: "user", userId: OWNER_ID },
       settings: SETTINGS,
       revertFileChanges: false,
@@ -5973,7 +5974,7 @@ describe("createChatSessionStore", () => {
       .setIntent(key, worktreeIntentFor("feat/edit"));
     harness.handle.store.getState().editUserMessage({
       targetMessageId: "msg-original",
-      content: CONTENT,
+      content: sendable(CONTENT),
       sender: { type: "user", userId: OWNER_ID },
       settings: SETTINGS,
       revertFileChanges: false,
@@ -6510,7 +6511,7 @@ describe("createChatSessionStore", () => {
     harness.handle.store.getState().sendSeededUserMessage({
       messageId: "seeded-1",
       clientActionId: "seeded-action-1",
-      content: SECOND_CONTENT,
+      content: sendable(SECOND_CONTENT),
       sender: { type: "user", userId: OWNER_ID },
       settings: SETTINGS,
       worktreeIntent: null,
@@ -8121,7 +8122,7 @@ describe("createChatSessionStore", () => {
     harness.handle.store.getState().sendSeededUserMessage({
       clientActionId: "retry-steered",
       messageId: "message-steered",
-      content: CONTENT,
+      content: sendable(CONTENT),
       sender: { type: "user", userId: OWNER_ID },
       settings: SETTINGS,
       worktreeIntent: null,
@@ -8587,7 +8588,7 @@ describe("createChatSessionStore", () => {
 
     const sent = harness.handle.store.getState().editUserMessage({
       targetMessageId: "message-1",
-      content: CONTENT,
+      content: sendable(CONTENT),
       sender: { type: "user", userId: OWNER_ID },
       settings: SETTINGS,
       revertFileChanges: false,
@@ -8658,7 +8659,7 @@ describe("createChatSessionStore", () => {
 
     harness.handle.store.getState().editUserMessage({
       targetMessageId: "message-1",
-      content: CONTENT,
+      content: sendable(CONTENT),
       sender: { type: "user", userId: OWNER_ID },
       settings: SETTINGS,
       revertFileChanges: false,
@@ -8713,7 +8714,7 @@ describe("createChatSessionStore", () => {
 
     harness.handle.store.getState().editUserMessage({
       targetMessageId: "message-1",
-      content: CONTENT,
+      content: sendable(CONTENT),
       sender: { type: "user", userId: OWNER_ID },
       settings: SETTINGS,
       revertFileChanges: false,
@@ -8796,7 +8797,7 @@ describe("createChatSessionStore", () => {
 
     const result = harness.handle.store.getState().editUserMessage({
       targetMessageId: "message-1",
-      content: CONTENT,
+      content: sendable(CONTENT),
       sender: { type: "user", userId: OWNER_ID },
       settings: SETTINGS,
       revertFileChanges: false,
@@ -13573,7 +13574,7 @@ describe("non-message pendings across a missed-ack reconnect", () => {
     expect(
       store.getState().editUserMessage({
         targetMessageId: "msg-1",
-        content: { type: "doc", content: [] },
+        content: sendable({ type: "doc", content: [] }),
         sender: { type: "user", userId: OWNER_ID },
         settings: SETTINGS,
         revertFileChanges: false,
@@ -14771,6 +14772,82 @@ describe("preSnapshotRetries", () => {
       null,
     );
     expect(harness.handle.store.getState().preSnapshotRetries).toBeNull();
+    harness.handle.dispose();
+  });
+
+  /** Two failed attempts the host said `CHAT_OPEN_FAILED` of. */
+  function refuseTwice(callbacks: ChatStreamCallbacks): void {
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      callbacks.onConnectionStatus(
+        "reconnecting",
+        null,
+        {
+          code: "CHAT_OPEN_FAILED",
+          reason: "CHAT_OPEN_FAILED: host refused to open this chat",
+          incompatibleMethods: null,
+          upgradeGuidance: null,
+          retryable: true,
+        },
+        null,
+      );
+    }
+  }
+
+  it("drops the code and reason of the refusals before a close for good, and keeps their count", () => {
+    const harness = createHarness();
+    const callbacks = harness.callbacks();
+    refuseTwice(callbacks);
+    const refused = preSnapshotRetries(harness);
+    expect(refused.code).toBe("CHAT_OPEN_FAILED");
+
+    callbacks.onConnectionStatus(
+      "closed",
+      {
+        kind: "fatalError",
+        signInVerdict: null,
+        details: {
+          code: "CHAT_STORE_UNUSABLE",
+          reason: "CHAT_STORE_UNUSABLE: nope",
+          incompatibleMethods: null,
+          upgradeGuidance: null,
+        },
+      },
+      null,
+      null,
+    );
+
+    expect(preSnapshotRetries(harness)).toEqual({
+      count: 2,
+      firstAt: refused.firstAt,
+      firstElapsedAt: refused.firstElapsedAt,
+      code: null,
+      reason: null,
+    });
+    harness.handle.dispose();
+  });
+
+  it.each([
+    {
+      what: "a caller's close",
+      happens: (callbacks: ChatStreamCallbacks) =>
+        callbacks.onConnectionStatus("closed", { kind: "caller" }, null, null),
+    },
+    {
+      what: "a plain reconnect",
+      happens: (callbacks: ChatStreamCallbacks) =>
+        callbacks.onConnectionStatus("reconnecting", null, null, null),
+    },
+  ])("keeps the code and reason over $what", ({ happens }) => {
+    const harness = createHarness();
+    const callbacks = harness.callbacks();
+    refuseTwice(callbacks);
+
+    happens(callbacks);
+
+    expect(preSnapshotRetries(harness)).toMatchObject({
+      code: "CHAT_OPEN_FAILED",
+      reason: "CHAT_OPEN_FAILED: host refused to open this chat",
+    });
     harness.handle.dispose();
   });
 

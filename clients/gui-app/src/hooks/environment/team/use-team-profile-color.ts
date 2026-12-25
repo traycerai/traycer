@@ -14,6 +14,7 @@ import { providerIdToGuiHarnessId } from "@/lib/provider-ordering";
 import { useAuthService } from "@/lib/host";
 import { toastSaveFailure } from "@/lib/host-error-toast";
 import { environmentMutationKeys } from "@/lib/query-keys";
+import { answersShown } from "@/lib/query/answers-shown";
 import { cloudProviderKeyKeys } from "@/lib/query-keys/cloud-provider-key-keys";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import { useEnvironmentHandOver } from "@/hooks/environment/use-environment-cloud";
@@ -64,14 +65,16 @@ export function useTeamProfileColor(
         },
       ),
     onError: (error) => toastSaveFailure(error, error.message),
-    onSettled: (_data, _error, request) =>
-      queries.invalidateQueries({
+    onSettled: async (_data, _error, request) => {
+      await queries.invalidateQueries({
         queryKey: cloudProviderKeyKeys.records(
           viewerId,
           auth.getIdentityGeneration(),
           request.environmentId,
         ),
-      }),
+      });
+      await answersShown();
+    },
   });
   return {
     pending: write.isPending,

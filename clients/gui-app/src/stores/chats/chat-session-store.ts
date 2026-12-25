@@ -381,6 +381,7 @@ import {
 } from "@traycer/protocol/common/registry";
 import { buildAttachmentsFromJSONContent } from "@/lib/composer/tiptap-json-content";
 import type { Attachment } from "@/lib/composer/types";
+import type { SendableContent } from "@/lib/composer/message-files";
 import type { BrowserAnnotationRecord } from "@/lib/browser-view/annotation/browser-annotation-record";
 import {
   collectAnnotationImageHashes,
@@ -442,7 +443,7 @@ import {
   CHAT_NOT_CHECKED_CODE,
   type ChatPersonWriteRefusal,
 } from "@traycer/protocol/host/agent/gui/subscribe";
-import { hostRunsOlderTraycer } from "@/lib/bots-in-tasks/older-computer";
+import { hostRunsOlderTraycer } from "@/lib/host/older-host";
 import type {
   ChatKind,
   ChatRevisionedHistoryFact,
@@ -1185,7 +1186,7 @@ export interface SubmitQueueEditInput {
   /** The editing session whose picked folders the edit carries. */
   readonly editSessionId: string;
   /** The document that goes on the wire in the `queueEdit` frame. */
-  readonly content: JsonContent;
+  readonly content: SendableContent;
   /** The composer's own document and annotation cards - what a hand-back returns. */
   readonly restore: ChatSendRestore;
   readonly settings: ChatRunSettings;
@@ -1549,7 +1550,7 @@ export interface UnacknowledgedDeliveryRestore {
 
 export interface EditUserMessageInput {
   readonly targetMessageId: string;
-  readonly content: JsonContent;
+  readonly content: SendableContent;
   readonly sender: UserMessageSender;
   readonly settings: ChatRunSettings;
   readonly revertFileChanges: boolean;
@@ -1765,7 +1766,7 @@ export interface PreSnapshotRetryEvidence {
   /**
    * The host's own code and reason from the most recent attempt that carried
    * them - an attempt that carries none leaves the last pair standing rather
-   * than erasing it.
+   * than erasing it. A close for good erases it.
    *
    * Both transports publish a retryable close's details as the `retryCause`
    * of the `reconnecting` transition it causes - a host's `CHAT_OPEN_FAILED`,
@@ -2810,6 +2811,21 @@ export interface ChatSessionState {
     input: SendChatSessionMessageInput,
   ) => SentChatMessageAction | null;
   /**
+   * Gives a seeded message that is not to be sent back to the composer, the way
+   * a refused send comes back.
+   */
+  returnSeededUserMessage: (input: {
+    readonly browserAnnotations: ReadonlyArray<BrowserAnnotationRecord>;
+    readonly draftDeliveries: readonly DesktopDraftDelivery[] | undefined;
+    readonly accountContext: AccountContext | undefined;
+    readonly messageId: string;
+    readonly clientActionId: string;
+    readonly content: JsonContent;
+    readonly sender: UserMessageSender;
+    readonly settings: ChatRunSettings;
+    readonly reason: string;
+  }) => void;
+  /**
    * Sends the initial handoff message reusing its pre-minted ids (shared with
    * the host turn-overlap idempotency gate). The driver's fallback `send`
    * path uses this when the host did not already start the turn from
@@ -2822,7 +2838,7 @@ export interface ChatSessionState {
     readonly accountContext?: AccountContext | undefined;
     readonly messageId: string;
     readonly clientActionId: string;
-    readonly content: JsonContent;
+    readonly content: SendableContent;
     readonly sender: UserMessageSender;
     readonly settings: ChatRunSettings;
     /**
@@ -16473,7 +16489,14 @@ export function createChatSessionStoreWithNotificationDependencies(
           // have their own surface - a terminal `closed` carries
           // `fatalClose`, and `open`/`connecting` are attempts still in
           // flight.
+          //
+          // A close for good is the host's newer answer: what it said on the
+          // refusals before it no longer holds, their count does.
+          const fatalClose = resolveFatalClose();
           const resolvePreSnapshotRetries = () => {
+            if (fatalClose !== null && state.preSnapshotRetries !== null) {
+              return { ...state.preSnapshotRetries, code: null, reason: null };
+            }
             if (
               state.snapshotLoaded ||
               status !== "reconnecting" ||
@@ -16509,7 +16532,7 @@ export function createChatSessionStoreWithNotificationDependencies(
               resolveQueuePauseReasonProtocolSupported(),
             managedCommandsOpenOnly: resolveManagedCommandsOpenOnly(),
             historyFactProtocolSupported: resolveHistoryFactProtocolSupported(),
-            fatalClose: resolveFatalClose(),
+            fatalClose,
             poolStreamHandshake: poolHandshake ?? state.poolStreamHandshake,
             poolCopyRefusal: keepsPoolCopyRefusal
               ? state.poolCopyRefusal
@@ -17478,6 +17501,41 @@ export function createChatSessionStoreWithNotificationDependencies(
           }
           return { currentComposerSettings: settings };
         });
+      },
+      returnSeededUserMessage: (input) => {
+        const recovery: HashOnlyRecoveryState = {
+          sentAt: Date.now(),
+          lifetime: captureAccountWriteLifetime(),
+          clientActionId: input.clientActionId,
+          messageId: input.messageId,
+          wireContent: input.content,
+          restore: {
+            content: input.content,
+            browserAnnotations: input.browserAnnotations,
+            ...(input.draftDeliveries === undefined
+              ? {}
+              : { draftDeliveries: input.draftDeliveries }),
+          },
+          sender: input.sender,
+          settings: input.settings,
+          deliveryPolicy: "auto",
+          // The chat already runs in the folders it was created with.
+          worktreeIntent: null,
+          accountContext:
+            input.accountContext ??
+            useAccountContextStore.getState().accountContext,
+          sentFromHostId: sentFromHostIdSnapshot(),
+          pendingUserMessage: null,
+          hadOptimisticQueueRow: false,
+          reason: input.reason,
+        };
+        set((state) => ({
+          hashOnlyRecoveries: {
+            ...state.hashOnlyRecoveries,
+            [input.clientActionId]: recovery,
+          },
+        }));
+        abandonHashOnlyRecovery(recovery, input.reason, false);
       },
       sendSeededUserMessage: (input) => {
         // Sends the first message using the handoff's PRE-MINTED ids (shared
@@ -21039,7 +21097,7 @@ export function disposingForIdentityTeardown(run: () => void): void {
  * went red only when someone ran the file.
  */
 export interface SendChatSessionMessageInput {
-  readonly content: JsonContent;
+  readonly content: SendableContent;
   readonly sender: UserMessageSender;
   readonly settings: ChatRunSettings;
   readonly attachments: ReadonlyArray<Attachment>;

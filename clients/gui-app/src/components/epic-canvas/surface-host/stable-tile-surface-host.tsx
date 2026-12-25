@@ -90,15 +90,17 @@ import {
 import {
   getTileSurfaceEnvironment,
   hasLiveTileEnvironment,
-  hasTileSurfaceLiveFrame,
   isTileSurfacePaintHeld,
   isTileSurfacePresented,
   subscribeTileSurfaceEnvironment,
-  subscribeTileSurfaceLiveFrames,
   subscribeTileSurfacePaintHold,
   type ReadyTileSurfaceEnvironment,
   type TileSurfaceEnvironment,
 } from "@/components/epic-canvas/surface-host/tile-surface-environment-registry";
+import {
+  hasTileSurfaceLiveFrame,
+  subscribeTileSurfaceLiveFrames,
+} from "@/components/epic-canvas/surface-host/tile-surface-holds";
 import {
   isUsableTileSurfaceRect,
   registerTileSurfaceGeometryHost,

@@ -168,6 +168,8 @@ export interface AutoJudgeTargetInput {
    * Settings already reads it that way.
    */
   readonly runJudgeDefaultModel: string | null;
+  /** Whether the host runs its judge on the run harness at all. */
+  readonly runHarnessCanJudge: boolean;
 }
 
 const UNKNOWN_TARGET: AutoJudgeTarget = { kind: "unknown" };
@@ -209,7 +211,8 @@ function fallbackJudgeModelSlug(
  *   from the composer's own run settings. A conversation that itself runs on
  *   `traycer` has no fallback at all: its own provider IS the default that
  *   just could not answer, billed the same way, so the host offers no second
- *   Traycer candidate (`autoJudgeCandidates`) and asks the person instead.
+ *   Traycer candidate (`autoJudgeCandidates`) and asks the person instead. Nor
+ *   has one on a harness the host never judges on (`canJudge: false`).
  * - `undefined` is a host that predates `effective` (an unreleased `1.0`
  *   build). A stored selection still names the judge; an unset one names a
  *   server-flagged model this client cannot see, so it is `unknown`.
@@ -230,6 +233,7 @@ export function autoJudgeTarget(input: AutoJudgeTargetInput): AutoJudgeTarget {
   if (effective.source === "fallback") {
     if (input.runHarnessId === null) return UNKNOWN_TARGET;
     if (input.runHarnessId === TRAYCER_JUDGE_HARNESS_ID) return NO_JUDGE_TARGET;
+    if (!input.runHarnessCanJudge) return NO_JUDGE_TARGET;
     const modelSlug = fallbackJudgeModelSlug(
       input.runJudgeDefaultModel,
       input.runModelSlug,

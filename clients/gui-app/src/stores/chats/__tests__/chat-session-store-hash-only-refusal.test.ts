@@ -95,6 +95,7 @@ import {
   handedOffDrafts,
   resetHandedOffDrafts,
 } from "@/stores/chats/__tests__/handoff-draft-observer";
+import { sendable } from "@/lib/composer/__tests__/supply-files-fixtures";
 
 // `chat-session-store.ts` reaches `draft-mirror-coordinator.ts` (via
 // `draft-image-retry-content.ts` -> `draft-image-byte-target.ts`), which pulls
@@ -520,7 +521,7 @@ function sendMessageWithContent(
   readonly messageId: string;
 } {
   const action = harness.handle.store.getState().sendMessage({
-    content: wireContent,
+    content: sendable(wireContent),
     sender: { type: "user", userId: OWNER_ID },
     settings: SETTINGS,
     attachments: buildAttachmentsFromJSONContent(wireContent),
@@ -1979,7 +1980,7 @@ describe("chat session store - hash-only refusal (T5)", () => {
     emitOwnerSnapshot(harness.callbacks(), []);
     const wireContent = hashOnlyContent(hash);
     const action = harness.handle.store.getState().sendMessage({
-      content: wireContent,
+      content: sendable(wireContent),
       sender: { type: "user", userId: OWNER_ID },
       settings: SETTINGS,
       attachments: buildAttachmentsFromJSONContent(wireContent),
@@ -3313,7 +3314,7 @@ describe("chat session store - hash-only refusal (T5)", () => {
     ]);
     const wireContent = hashOnlyContent(hash);
     const action = harness.handle.store.getState().sendMessage({
-      content: wireContent,
+      content: sendable(wireContent),
       sender: { type: "user", userId: OWNER_ID },
       settings: SETTINGS,
       attachments: buildAttachmentsFromJSONContent(wireContent),
