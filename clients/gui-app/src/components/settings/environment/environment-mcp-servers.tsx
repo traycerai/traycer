@@ -1,7 +1,4 @@
-import {
-  useRereadAfterAddToTeam,
-  useRereadOnReturn,
-} from "@/hooks/environment/use-reread-after-add-to-team";
+import { useConnectorServiceRereads } from "@/hooks/environment/use-connector-service-rereads";
 import { SettingsPageLoading } from "@/components/settings/settings-page-loading";
 import { useWriteSlot } from "@/hooks/use-write-slot";
 import {
@@ -74,14 +71,10 @@ import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-m
 import type { ProviderId } from "@traycer/protocol/host/provider-schemas";
 import {
   connectorServiceConnection,
-  githubAccountStart,
   type EnvironmentConnectorSummary,
 } from "@traycer/protocol/environment/connector-installs";
 import { CONNECTOR_LIST_COPY } from "@traycer/protocol/environment/connector-list";
-import {
-  linearDisconnectQuestion,
-  linearNeed,
-} from "@traycer/protocol/environment/linear-standing";
+import { linearDisconnectQuestion } from "@traycer/protocol/environment/linear-standing";
 import type { ConnectorUsageBot } from "@traycer/protocol/environment/connector-usage";
 import { SettingsPanelShell } from "@/components/settings/settings-panel-shell";
 import { Button } from "@/components/ui/button";
@@ -169,19 +162,6 @@ interface ConnectorVisit {
   ) => void;
 }
 
-/** Whether a row waits for something done on the service's own page. */
-function goesOnElsewhere(
-  service: EnvironmentConnectorSummary,
-  readAt: number,
-): boolean {
-  if ("github" in service)
-    return service.github.accounts.some(
-      (account) => githubAccountStart(account)?.kind === "open",
-    );
-  const need = linearNeed(service, readAt);
-  return need !== null && need.kind !== "approval";
-}
-
 export function EnvironmentMcpServersPage(props: {
   readonly visit?: ConnectorVisit;
 }): ReactNode {
@@ -189,16 +169,6 @@ export function EnvironmentMcpServersPage(props: {
   const source = useConfigurationSource();
   const services = useConnectorServices(
     source.kind === "pool" ? source.environmentId : null,
-  );
-  // An owner lifts a suspension on GitHub, and an admin adds the app or its
-  // teams in Linear, so those rows change behind this page. A Connect view
-  // doesn't reread: its Connect is out of reach during a read.
-  const rereads = services.data?.connectors.some((row) =>
-    goesOnElsewhere(row, services.readAt),
-  );
-  useRereadOnReturn(
-    props.visit === undefined && rereads === true,
-    services.refetch,
   );
   if (props.visit?.catalogueId === "github") {
     return (
@@ -820,7 +790,6 @@ function EnvironmentMcpServers({
   }, []);
   const serviceViewAllowed = services.isViewAllowed;
   const refetchConnectorServices = services.refetch;
-  const openedAddToTeam = useRereadAfterAddToTeam(services);
   const query = useConfigurationMcpServersQuery(false);
   const providers = useMcpProviders();
   const canEdit = useCanEditConfiguration();
@@ -864,6 +833,11 @@ function EnvironmentMcpServers({
   );
   const actionsHeld = writing || findingCreatedServer;
   const environmentId = source.kind === "pool" ? source.environmentId : null;
+  const openedAddToTeam = useConnectorServiceRereads(
+    environmentId,
+    services,
+    visit !== undefined,
+  );
   const latestPress = useRef(0);
   const [gateFailure, setGateFailure] = useState<GateFailure | null>(null);
   const gateTarget = gateFailure ?? NO_GATE_TARGET;
@@ -906,7 +880,7 @@ function EnvironmentMcpServers({
     services.isSuccess,
     environmentId,
   );
-  const usage = useConnectorUsageQuery(usageEnvId, services.isFetching);
+  const usage = useConnectorUsageQuery(usageEnvId, services.isAskedFetching);
   const slack = useSlackServiceQuery(usageEnvId);
   const github = useGithubConnect(
     services,

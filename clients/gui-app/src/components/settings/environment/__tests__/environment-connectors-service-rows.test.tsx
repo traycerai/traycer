@@ -1136,6 +1136,11 @@ describe("a Connect visit for Teams", () => {
       screen.getByRole("button", { name: "Continue in browser" }),
     ).toBeTruthy();
     const fetchStart = harness.cloudRequests.length;
+    act(() => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    // Until its press, a read would only put the visit's Connect out of reach.
+    expect(harness.queryClient.isFetching()).toBe(0);
 
     await userEvent.click(add);
     status = "connected";

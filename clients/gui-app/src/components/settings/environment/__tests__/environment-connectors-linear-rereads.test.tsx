@@ -1,7 +1,9 @@
 // @vitest-environment jsdom
 
-import { act, render, screen } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { act, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { EnvironmentTransportAnswer } from "@traycer-clients/shared/environment/environment-cloud";
+import type { SystemResumeEvent } from "@traycer-clients/shared/platform/runner-host";
 import {
   LINEAR_ADMIN_NEEDED,
   LINEAR_ASKED_MINE,
@@ -16,11 +18,47 @@ import {
   rowSays,
   type LinearPage,
 } from "./environment-connectors-linear-support";
+import { connectorNamed, rowButton } from "./connector-list-test-support";
 import { settled } from "./environment-connectors-plain-row-support";
 
 const CONNECTED_LINE = "Connected · Acme";
+const NO_TEAMS_LINE = "Connected · Acme · No Linear teams yet";
+const APPROVAL_LINE = "Needs approval again · Acme";
+const POLL_MS = 5_000;
 
-/** Linear with the app's stale time, so only the window's return rereads. */
+const WAITING = [
+  {
+    state: "an admin is needed",
+    linear: LINEAR_ADMIN_NEEDED,
+    line: "Needs a Linear admin · Acme",
+  },
+  {
+    state: "a link was copied",
+    linear: LINEAR_ASKED_MINE,
+    line: "Waiting for a Linear admin · Acme",
+  },
+  {
+    state: "no team can be read",
+    linear: LINEAR_NO_TEAMS,
+    line: NO_TEAMS_LINE,
+  },
+  {
+    state: "it needs approval again",
+    linear: LINEAR_REVOKED,
+    line: APPROVAL_LINE,
+  },
+];
+
+beforeEach(() => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.useRealTimers();
+});
+
+/** Linear with the app's stale time, so only a reread moves its row. */
 function prepare(state: LinearState): LinearPage {
   const mounted = prepareLinearPage("team", {
     state,
@@ -36,77 +74,86 @@ function prepare(state: LinearState): LinearPage {
   return mounted;
 }
 
-/** Comes back to the window, and answers how often the services were read. */
-async function comeBack({
-  harness,
-  environmentPath,
-}: LinearPage): Promise<number> {
-  const reads = () =>
-    harness.cloudRequests.filter(
-      ({ method, url }) =>
-        method === "GET" &&
-        new URL(url).pathname === `${environmentPath}/connector-services`,
-    ).length;
-  const before = reads();
-  // The reread a return starts is under way once this returns.
-  act(() => {
-    window.dispatchEvent(new Event("focus"));
-  });
-  await settled(harness);
-  return reads() - before;
+async function draw(state: LinearState, line: string): Promise<LinearPage> {
+  const mounted = prepare(state);
+  render(mounted.page, { wrapper: mounted.harness.Wrapper });
+  await rowSays(line);
+  await settled(mounted.harness);
+  return mounted;
 }
 
+const servicesRoute = ({ environmentPath }: LinearPage): string =>
+  `GET ${environmentPath}/connector-services`;
+
+function serviceReads(mounted: LinearPage): number {
+  return mounted.harness.cloudRequests.filter(
+    ({ method, url }) =>
+      `${method} ${new URL(url).pathname}` === servicesRoute(mounted),
+  ).length;
+}
+
+/** What `during` adds to the reads of the services. */
+async function readsFor(
+  mounted: LinearPage,
+  during: () => void | Promise<void>,
+): Promise<number> {
+  const before = serviceReads(mounted);
+  // A reread that `during` starts is under way once this returns.
+  await act(async () => {
+    await during();
+  });
+  await settled(mounted.harness);
+  return serviceReads(mounted) - before;
+}
+
+const comeBack = (): void => {
+  window.dispatchEvent(new Event("focus"));
+};
+
+const wait = async (ms: number): Promise<void> => {
+  await vi.advanceTimersByTimeAsync(ms);
+};
+
 describe("Linear's row when the window comes back", () => {
-  it.each([
-    {
-      state: "an admin is needed",
-      linear: LINEAR_ADMIN_NEEDED,
-      line: "Needs a Linear admin · Acme",
-      reads: 1,
-      after: CONNECTED_LINE,
-    },
-    {
-      state: "a link was copied",
-      linear: LINEAR_ASKED_MINE,
-      line: "Waiting for a Linear admin · Acme",
-      reads: 1,
-      after: CONNECTED_LINE,
-    },
-    {
-      state: "no team can be read",
-      linear: LINEAR_NO_TEAMS,
-      line: "Connected · Acme · No Linear teams yet",
-      reads: 1,
-      after: CONNECTED_LINE,
-    },
-    {
-      state: "it needs approval again",
-      linear: LINEAR_REVOKED,
-      line: "Needs approval again · Acme",
-      reads: 0,
-      after: "Needs approval again · Acme",
-    },
-    {
-      state: "it is connected",
-      linear: LINEAR_CONNECTED,
-      line: CONNECTED_LINE,
-      reads: 0,
-      after: CONNECTED_LINE,
-    },
-  ])(
-    "reads the services $reads more time where $state",
-    async ({ linear, line, reads, after }) => {
-      const mounted = prepare(linear);
-      render(mounted.page, { wrapper: mounted.harness.Wrapper });
-      await rowSays(line);
-      await settled(mounted.harness);
-      mounted.world.state = LINEAR_CONNECTED;
+  it.each(WAITING)("turns where $state", async ({ linear, line }) => {
+    const mounted = await draw(linear, line);
+    mounted.world.state = LINEAR_CONNECTED;
 
-      expect(await comeBack(mounted)).toBe(reads);
+    expect(await readsFor(mounted, comeBack)).toBe(1);
 
-      await rowSays(after);
-    },
-  );
+    await rowSays(CONNECTED_LINE);
+  });
+
+  it("shows an approval that has ended since it was connected", async () => {
+    const mounted = await draw(LINEAR_CONNECTED, CONNECTED_LINE);
+    mounted.world.state = LINEAR_REVOKED;
+
+    expect(await readsFor(mounted, comeBack)).toBe(1);
+
+    await rowSays(APPROVAL_LINE);
+  });
+
+  it("turns when the phone's app returns to the front, not behind its lock screen", async () => {
+    const mounted = prepare(LINEAR_CONNECTED);
+    const resumed = vi.spyOn(mounted.harness.runnerHost, "onSystemResumed");
+    render(mounted.page, { wrapper: mounted.harness.Wrapper });
+    await rowSays(CONNECTED_LINE);
+    await settled(mounted.harness);
+    const event: SystemResumeEvent = {
+      backgroundedForMs: null,
+      screenLocked: true,
+    };
+    const resume = (screenLocked: boolean) => () => {
+      for (const [handler] of resumed.mock.calls)
+        handler({ ...event, screenLocked });
+    };
+    mounted.world.state = LINEAR_REVOKED;
+
+    expect(await readsFor(mounted, resume(true))).toBe(0);
+    expect(await readsFor(mounted, resume(false))).toBe(1);
+
+    await rowSays(APPROVAL_LINE);
+  });
 
   it("leaves a Connect view for Linear as it is", async () => {
     const mounted = prepare(LINEAR_ADMIN_NEEDED);
@@ -114,6 +161,97 @@ describe("Linear's row when the window comes back", () => {
     await screen.findByRole("button", { name: "Continue in browser" });
     await settled(mounted.harness);
 
-    expect(await comeBack(mounted)).toBe(0);
+    expect(await readsFor(mounted, comeBack)).toBe(0);
+    expect(await readsFor(mounted, () => wait(3 * POLL_MS))).toBe(0);
+  });
+});
+
+describe("Linear's row on a page left open", () => {
+  it.each(WAITING)(
+    "turns by itself where $state, and is read no more",
+    async ({ linear, line }) => {
+      const mounted = await draw(linear, line);
+      mounted.world.state = LINEAR_CONNECTED;
+
+      expect(await readsFor(mounted, () => wait(POLL_MS))).toBe(1);
+
+      await rowSays(CONNECTED_LINE);
+      expect(rowButton(connectorNamed("Linear"), "Open Linear")).toBe(
+        undefined,
+      );
+      expect(await readsFor(mounted, () => wait(6 * POLL_MS))).toBe(0);
+    },
+  );
+
+  it("isn't read while the app is in the background", async () => {
+    const mounted = await draw(LINEAR_NO_TEAMS, NO_TEAMS_LINE);
+    const visibility = vi
+      .spyOn(document, "visibilityState", "get")
+      .mockReturnValue("hidden");
+    expect(await readsFor(mounted, () => wait(3 * POLL_MS))).toBe(0);
+
+    visibility.mockReturnValue("visible");
+    expect(await readsFor(mounted, () => wait(POLL_MS))).toBe(1);
+  });
+
+  it("isn't read while a press on it is at work", async () => {
+    const mounted = await draw(
+      LINEAR_ASKED_MINE,
+      "Waiting for a Linear admin · Acme",
+    );
+    const answer = Promise.withResolvers<EnvironmentTransportAnswer>();
+    mounted.harness.cloudResponses.set(
+      `DELETE ${mounted.environmentPath}/connectors/linear/admin-link`,
+      () => answer.promise,
+    );
+    const cancel = rowButton(connectorNamed("Linear"), "Cancel");
+    if (cancel === undefined) throw new Error("The row has no Cancel.");
+    const before = serviceReads(mounted);
+    fireEvent.click(cancel);
+
+    await act(async () => {
+      await wait(2 * POLL_MS);
+      comeBack();
+    });
+    expect(serviceReads(mounted)).toBe(before);
+
+    mounted.world.state = LINEAR_ADMIN_NEEDED;
+    answer.resolve({
+      status: 200,
+      text: JSON.stringify({ status: "ended" }),
+    });
+    await rowSays("Needs a Linear admin · Acme");
+  });
+
+  it("keeps an open menu and the bots beside it while it is read", async () => {
+    const mounted = await draw(LINEAR_NO_TEAMS, NO_TEAMS_LINE);
+    const { cloudResponses } = mounted.harness;
+    const route = servicesRoute(mounted);
+    const served = cloudResponses.get(route);
+    if (served === undefined) throw new Error("The services are not served.");
+    const reading = Promise.withResolvers<void>();
+    cloudResponses.set(route, async (request) => {
+      await reading.promise;
+      return served(request);
+    });
+    const bots = rowButton(connectorNamed("Linear"), "1 bot");
+    if (bots === undefined) throw new Error("The row names no bot.");
+    fireEvent.keyDown(screen.getByRole("button", { name: "More for Linear" }), {
+      key: "Enter",
+    });
+    const item = screen.getByRole("menuitem", { name: "Tools" });
+    const before = serviceReads(mounted);
+
+    await act(() => wait(POLL_MS));
+    expect(serviceReads(mounted)).toBe(before + 1);
+    expect(bots.isConnected).toBe(true);
+
+    await act(async () => {
+      reading.resolve();
+      await wait(0);
+    });
+    await settled(mounted.harness);
+    expect(bots.isConnected).toBe(true);
+    expect(item.isConnected).toBe(true);
   });
 });
