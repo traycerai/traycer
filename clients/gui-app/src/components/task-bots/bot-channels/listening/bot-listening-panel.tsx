@@ -101,7 +101,7 @@ export function BotListeningPanel(props: BotListeningPanelProps): ReactNode {
   if (phone)
     return (
       <BotEditorOverlay leading={back} title={title} onClose={onClose}>
-        <div className="flex min-h-0 min-w-0 flex-col overflow-y-auto">
+        <div className="-mx-4 flex min-h-0 min-w-0 flex-col overflow-y-auto px-4">
           {body}
         </div>
       </BotEditorOverlay>
@@ -118,6 +118,7 @@ export function BotListeningPanel(props: BotListeningPanelProps): ReactNode {
         </span>
       }
       footer={null}
+      tall
       onClose={onClose}
     >
       <div className="-my-2 flex min-w-0 flex-col">{body}</div>

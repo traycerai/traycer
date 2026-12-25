@@ -38,6 +38,20 @@ function cutBy(matches: Locator): Promise<readonly number[]> {
   );
 }
 
+/** How far the panel, or a scroller in it, can be pushed sideways. */
+function sideways(panel: Locator): Promise<number> {
+  return panel.evaluate((root) =>
+    Math.max(
+      ...[root, ...root.querySelectorAll("*")]
+        .filter((node) =>
+          ["auto", "scroll"].includes(getComputedStyle(node).overflowX),
+        )
+        .map((node) => node.scrollWidth - node.clientWidth),
+      0,
+    ),
+  );
+}
+
 for (const form of [
   { width: 1280, height: 800, label: "dialog" },
   { width: 390, height: 844, label: "sheet" },
@@ -52,11 +66,10 @@ for (const form of [
       test(`fits with ${listening} places`, async ({ page }, testInfo) => {
         const panel = await openListening(page, listening);
         const none = listening === "none";
-        await expect(
-          panel.getByText(
-            none ? "In no channels yet" : "5 channels, 12 threads",
-          ),
-        ).toBeVisible();
+        const last = panel.getByText(
+          none ? "In no channels yet" : "5 channels, 12 threads",
+        );
+        await expect(last).toBeVisible();
         const who = panel.getByRole("radiogroup", { name: "Who can message" });
         await expect(who).toBeVisible();
         const people = panel.getByRole("region", {
@@ -67,6 +80,10 @@ for (const form of [
         await page.screenshot({
           path: testInfo.outputPath(`${form.label}-${listening}.png`),
         });
+        expect(await sideways(panel)).toBe(0);
+        // Two places leave the way to the full list in sight.
+        if (listening !== "long")
+          await expect(last).toBeInViewport({ ratio: 1 });
 
         const levels = panel.getByRole("combobox");
         await expect(levels).toHaveCount(none ? 0 : 2);
@@ -122,6 +139,7 @@ for (const form of [
         path: testInfo.outputPath(`${form.label}-all.png`),
       });
       expect(Math.max(...(await cutBy(panel)))).toBeLessThanOrEqual(0);
+      expect(await sideways(panel)).toBe(0);
     });
   });
 }
