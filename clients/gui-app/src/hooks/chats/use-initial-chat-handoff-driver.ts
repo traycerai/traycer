@@ -95,6 +95,7 @@ import {
   prepareDraftImageInlining,
 } from "@/lib/drafts/draft-image-inlining";
 import {
+  handoffMessageIsOut,
   nextHandoffTransition,
   type HandoffStep,
 } from "@/lib/chats/next-handoff-transition";
@@ -229,12 +230,13 @@ export function useInitialChatHandoffDriver(
     watchEdits ? useWorktreeIntentStagingStore.subscribe : noEditSubscription,
     () => watchEdits && isQueueEditOpen(),
   );
-  const seed = seededMessage(handoff, firstUnsettled);
+  const messageOut = ownMessageIsOut(handoff, chatSnapshot, openingSettled);
+  const seed = seededMessage(handoff, firstUnsettled, messageOut);
   const preparedActionId = seed?.clientActionId ?? null;
   const supplySeedFiles = useSeedFilesSupply(
     supplyFiles,
     chatTakesMessages(chatSnapshot) &&
-      handoffTakesFiles(handoff, profileUserId),
+      handoffTakesFiles(handoff, profileUserId, messageOut),
   );
   const seededSend = useSeededSend(
     seed,
@@ -346,11 +348,31 @@ export function useInitialChatHandoffDriver(
   );
 }
 
+function ownMessageIsOut(
+  handoff: InitialChatHandoff | null,
+  chat: Pick<ChatSessionState, "messages"> & {
+    readonly delivery: ChatSessionState["messageDelivery"];
+  },
+  openingSettled: boolean,
+): boolean {
+  return (
+    handoff !== null &&
+    handoffMessageIsOut(handoff, {
+      messages: chat.messages,
+      deliveryMessageId: chat.delivery?.messageId ?? null,
+      openingSettled,
+    })
+  );
+}
+
+/** The next message to send: the handoff's own, or its first follow-up. */
 function seededMessage(
   handoff: InitialChatHandoff | null,
   first: TaskFollowUp | undefined,
+  messageOut: boolean,
 ) {
-  if (handoff?.opening === undefined) return handoff;
+  if (handoff === null) return null;
+  if (handoff.opening === undefined && !messageOut) return handoff;
   if (first?.content === undefined) return null;
   return {
     key: handoff.key,
@@ -389,11 +411,14 @@ function chatTakesMessages(chat: {
 function handoffTakesFiles(
   handoff: InitialChatHandoff | null,
   profileUserId: string | null,
+  messageOut: boolean,
 ): boolean {
   return (
     handoff !== null &&
     handoff.userId === profileUserId &&
-    (handoff.opening !== undefined || handoff.status === "waitingChat")
+    (handoff.opening !== undefined ||
+      messageOut ||
+      handoff.status === "waitingChat")
   );
 }
 

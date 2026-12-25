@@ -1019,7 +1019,9 @@ describe("NewConversationModalBody submit generation guard", () => {
       testState.installEditor?.();
       testState.bodySubmit?.();
     });
-    expect(imageStoreMocks.getImageBytes).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() =>
+      expect(imageStoreMocks.getImageBytes).toHaveBeenCalledTimes(1),
+    );
 
     function edit(content: JsonContent): void {
       act(() => {
@@ -1104,7 +1106,9 @@ describe("NewConversationModalBody submit generation guard", () => {
       testState.bodySubmit?.();
     });
     expect(testState.createChat).not.toHaveBeenCalled();
-    expect(imageStoreMocks.getImageBytes).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() =>
+      expect(imageStoreMocks.getImageBytes).toHaveBeenCalledTimes(1),
+    );
 
     // Session-warm by the time the user clicks again, so this second submit
     // would take the SYNCHRONOUS path - the one the per-arm guard never

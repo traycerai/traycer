@@ -7143,7 +7143,12 @@ function useChatTileSessionViewModel(
       if (step.file === undefined) return send(NO_FILES);
       return supplyChatFiles(content, takeWritePress()).then((outcome) => {
         const files = suppliedOrTold(outcome, "message");
-        return files !== null && nextStepSendRefusal() === null && send(files);
+        if (files === null) return false;
+        const refusal = nextStepSendRefusal();
+        const sent = refusal === null && send(files);
+        // The press has long returned, so a refusal is told here.
+        if (sent === false) toast(refusal ?? "Message not sent. Try again.");
+        return sent;
       });
     },
     [
