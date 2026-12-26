@@ -97,6 +97,8 @@ interface CommGraphTimelineStore {
   readonly stateByEpicId: Readonly<
     Record<string, CommGraphTimelineEpicState | undefined>
   >;
+  /** The tasks with `pendingSteps`, for a reader too frequent to go through all. */
+  readonly waitingEpicIds: ReadonlyArray<string>;
   readonly setCursor: (
     epicId: string,
     cursor: CommGraphTimeCursor | null,
@@ -140,6 +142,16 @@ function readEpicState(
   return { ...DEFAULT_EPIC_STATE, ...store.stateByEpicId[epicId] };
 }
 
+/** `ids` with or without `id`, and the same list where that changes nothing. */
+function withMember(
+  ids: ReadonlyArray<string>,
+  id: string,
+  isMember: boolean,
+): ReadonlyArray<string> {
+  if (ids.includes(id) === isMember) return ids;
+  return isMember ? [...ids, id] : ids.filter((other) => other !== id);
+}
+
 export const useCommGraphTimelineStore = create<CommGraphTimelineStore>(
   (set, get) => {
     const patch = (
@@ -154,11 +166,17 @@ export const useCommGraphTimelineStore = create<CommGraphTimelineStore>(
         if (patched === null) return state;
         return {
           stateByEpicId: { ...state.stateByEpicId, [epicId]: patched },
+          waitingEpicIds: withMember(
+            state.waitingEpicIds,
+            epicId,
+            patched.pendingSteps.length > 0,
+          ),
         };
       });
     };
     return {
       stateByEpicId: {},
+      waitingEpicIds: [],
 
       setCursor: (epicId, cursor) =>
         patch(epicId, (current) =>
@@ -260,9 +278,7 @@ export function dropCommGraphPendingSteps(epicId: string): void {
 
 /** The tasks in whose graph steps of the person's wait for messages. */
 export function commGraphEpicIdsWithPendingSteps(): ReadonlyArray<string> {
-  return Object.entries(useCommGraphTimelineStore.getState().stateByEpicId)
-    .filter(([, state]) => (state?.pendingSteps ?? []).length > 0)
-    .map(([epicId]) => epicId);
+  return useCommGraphTimelineStore.getState().waitingEpicIds;
 }
 
 /**
