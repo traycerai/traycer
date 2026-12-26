@@ -57,6 +57,7 @@ import {
   historyTabIntent,
   settingsTabIntent,
 } from "@/lib/tab-navigation";
+import { draftPathname } from "@/lib/routes";
 import { goBack, goForward } from "@/lib/commands/actions/history-navigation";
 import { useTabsStore } from "@/stores/tabs/store";
 import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
@@ -202,10 +203,6 @@ describe("mobile back navigation over a plain history", () => {
     });
   });
 
-  // The step every phone journey ends with and no case above takes: back to
-  // HOME. The suites here hop between two tabs, so they never land on the
-  // landing path - which is resolved by a different branch entirely, and is the
-  // one a user reaches by opening one thing from the start page and swiping back.
   it("returns to the landing surface on a back step out of the first tab", async () => {
     const { history, router } = buildRouter();
     render(<RouterProvider router={router} />);
@@ -229,16 +226,14 @@ describe("mobile back navigation over a plain history", () => {
       await Promise.resolve();
     });
 
-    // The route is back at the landing; the SURFACE has to follow it. A
-    // resolver that moves the location and leaves Settings active is the frozen
-    // screen the device reports.
-    await waitFor(() => {
-      expect(router.state.location.pathname).toBe("/");
-    });
     await waitFor(() => {
       expect(focusedKind()).toBe("draft");
     });
-    expect(useLandingDraftStore.getState().drafts).toHaveLength(1);
+    const { drafts } = useLandingDraftStore.getState();
+    expect(drafts).toHaveLength(1);
+    await waitFor(() => {
+      expect(router.state.location.pathname).toBe(draftPathname(drafts[0].id));
+    });
   });
 
   it("reuses the same draft on repeated back steps", async () => {

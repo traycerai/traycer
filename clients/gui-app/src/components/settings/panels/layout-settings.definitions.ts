@@ -1,6 +1,5 @@
 import { surfaceGroupLabel } from "@/components/layout-editor/regions/region-grammar";
 import {
-  type SettingsAvailabilityContext,
   alwaysAvailable,
   isDesktopLayoutRowAvailable,
   isLayoutEditorAvailable,
@@ -82,8 +81,8 @@ export const LAYOUT_MEMBERS = {
     label: surfaceGroupLabel("topBar"),
     description: null,
     breadcrumb: null,
-    availableWhen: (context: SettingsAvailabilityContext) =>
-      isDesktopLayoutRowAvailable(context) || context.tracyOn,
+    // Phones still offer Side tab view when Tracy is off.
+    availableWhen: alwaysAvailable,
     keywords: ["tabs", "top bar", "title bar"],
   },
   /**
