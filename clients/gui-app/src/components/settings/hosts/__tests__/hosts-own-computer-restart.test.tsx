@@ -1300,40 +1300,6 @@ describe("Settings does not infer another computer's environment from failover",
       expect(result.current.scopedHostId).toBe(WINDOW_HOST_ID),
     );
 
-    act(() => {
-      useAuthStore.setState({
-        status: "signed-in",
-        contextMetadata: { userId: "other-viewer", username: "Other" },
-        profile: {
-          userId: "other-viewer",
-          userName: "Other",
-          email: "other@example.test",
-        },
-      });
-      expect(
-        liveSwitcherHost(
-          switcherScope,
-          ownRow,
-          OTHER_HOST_ID,
-          scope.readHostAtDispatch,
-        ),
-      ).toBeNull();
-    });
-    act(() => {
-      useAuthStore.setState({
-        status: "signed-in",
-        contextMetadata: {
-          userId: "restart-test-user",
-          username: "Restart Test",
-        },
-        profile: {
-          userId: "restart-test-user",
-          userName: "Restart Test",
-          email: "restart-test@example.test",
-        },
-      });
-    });
-
     const fleet = authority.fleetComputers();
     act(() => {
       authority.publishFleet(fleet, FOREIGN_HOST_ID);
@@ -1349,11 +1315,48 @@ describe("Settings does not infer another computer's environment from failover",
     act(() => {
       authority.publishFleet(fleet, WINDOW_HOST_ID);
     });
+    expect(
+      liveSwitcherHost(
+        switcherScope,
+        ownRow,
+        OTHER_HOST_ID,
+        scope.readHostAtDispatch,
+      )?.hostId,
+    ).toBe(WINDOW_HOST_ID);
 
     act(() => {
       world.registry = world.registry.filter(
         (item) => item.hostId !== WINDOW_HOST_ID,
       );
+      expect(
+        liveSwitcherHost(
+          switcherScope,
+          ownRow,
+          OTHER_HOST_ID,
+          scope.readHostAtDispatch,
+        ),
+      ).toBeNull();
+    });
+    world.registry = [ownAccountItem("offline"), ...world.registry];
+    expect(
+      liveSwitcherHost(
+        switcherScope,
+        ownRow,
+        OTHER_HOST_ID,
+        scope.readHostAtDispatch,
+      )?.hostId,
+    ).toBe(WINDOW_HOST_ID);
+
+    act(() => {
+      useAuthStore.setState({
+        status: "signed-in",
+        contextMetadata: { userId: "other-viewer", username: "Other" },
+        profile: {
+          userId: "other-viewer",
+          userName: "Other",
+          email: "other@example.test",
+        },
+      });
       expect(
         liveSwitcherHost(
           switcherScope,
