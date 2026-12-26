@@ -1507,6 +1507,18 @@ export const HOST_METHOD_POLL_TABLE = {
     joinResponseTimeoutMs: null,
     poll: null,
   },
+  // Closing the lesson of a migrated task saves that it was seen, and the tick.
+  "epic.closeMigrationLesson": {
+    mode: "fifo",
+    joinResponseTimeoutMs: null,
+    poll: null,
+  },
+  // One method reads the person's setting for the lesson and saves its tick.
+  "epic.migrationLessonSettings": {
+    mode: (params) => (params.action === "read" ? "latest" : "fifo"),
+    joinResponseTimeoutMs: null,
+    poll: null,
+  },
   // Granting access changes the epic's collaborator set.
   "epic.grantAccess": { mode: "fifo", joinResponseTimeoutMs: null, poll: null },
   "epic.attachEnvironment": {

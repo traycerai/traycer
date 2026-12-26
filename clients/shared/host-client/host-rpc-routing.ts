@@ -882,6 +882,8 @@ export const HOST_UNARY_RPC_ROUTES = {
   "epic.resolveArtifactByPath": "target-host",
   "epic.resolveCloudChatHead": "target-host-live-pool-at-rest",
   "epic.retryChatMigration": "target-host",
+  "epic.closeMigrationLesson": "target-host",
+  "epic.migrationLessonSettings": "target-host",
   "epic.retryMigration": "addressed-peer",
   "epic.revokeCollaborator": "addressed-peer",
   "epic.searchArtifacts": "target-host",

@@ -1243,6 +1243,7 @@ import {
   epicStatusSubscribeV13,
   epicStatusSubscribeV14,
   epicStatusSubscribeV15,
+  epicStatusSubscribeV16,
 } from "@traycer/protocol/host/epic/status-subscribe";
 import {
   artifactSubscribeV10,
@@ -1266,6 +1267,10 @@ import {
   epicRetryChatMigrationV10,
   epicRetryMigrationV10,
 } from "@traycer/protocol/host/epic/lane-unaries";
+import {
+  epicCloseMigrationLessonV10,
+  epicMigrationLessonSettingsV10,
+} from "@traycer/protocol/host/epic/migration-lesson";
 import {
   workspaceBrowseFoldersV10,
   workspaceBrowseFoldersV11,
@@ -12029,6 +12034,35 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
     },
     degrade: { kind: "unsupported" },
   },
+  // Optional (non-floor) capabilities: the lesson of a migrated task, closed
+  // for good, and the person's own setting for it. An app shows no lesson and
+  // no card for it on a peer that does not serve them.
+  "epic.closeMigrationLesson": {
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: epicCloseMigrationLessonV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+    degrade: { kind: "unsupported" },
+  },
+  "epic.migrationLessonSettings": {
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: epicMigrationLessonSettingsV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+    degrade: { kind: "unsupported" },
+  },
   // One chat image attachment's bytes off the CHAT plane, resolved by the
   // viewer's tab host (its own disk store, else a bearer pass-through to the
   // published cloud blob). Optional for the usual reason - a new method name is
@@ -17692,10 +17726,13 @@ const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
   // frame, which the host drops for older peers
   // (`EPIC_STATUS_CHAT_MIGRATION_MINOR`). `@1.4` adds the snapshot's
   // `artifactPair` and the `artifactPairSelected` frame, which the host drops
-  // for older peers (`EPIC_STATUS_ARTIFACT_PAIR_MINOR`).
+  // for older peers (`EPIC_STATUS_ARTIFACT_PAIR_MINOR`). `@1.5` adds
+  // `conversionLoss` and `@1.6` adds `lesson` to `snapshot` and
+  // `cloudSyncStatus`, each dropped for older peers the same way
+  // (`EPIC_STATUS_CONVERSION_LOSS_MINOR`, `EPIC_STATUS_LESSON_MINOR`).
   "epic.status.subscribe": {
     1: {
-      latestMinor: 5,
+      latestMinor: 6,
       versions: {
         0: {
           contract: epicStatusSubscribeV10,
@@ -17714,6 +17751,9 @@ const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
         },
         5: {
           contract: epicStatusSubscribeV15,
+        },
+        6: {
+          contract: epicStatusSubscribeV16,
         },
       },
     },

@@ -2,6 +2,7 @@ import type {
   EpicArtifactSync,
   EpicConversionLoss,
 } from "@traycer/protocol/host/epic/status-subscribe";
+import type { EpicMigrationLesson } from "@traycer/protocol/host/epic/migration-lesson";
 import type { PermissionRole } from "@traycer/protocol/host/epic/unary-schemas";
 import type {
   EpicCloudFreshness,
@@ -306,6 +307,7 @@ export function createEpicControlReplica(
   let outboundSyncBlocked = false;
   let refusedChanges = NO_REFUSED_CHANGES;
   let conversionLoss: EpicConversionLoss | null = null;
+  let lesson: EpicMigrationLesson | null = null;
   let durabilityLegsNegotiated = false;
   let durabilityStatusNegotiated = false;
   /**
@@ -418,6 +420,7 @@ export function createEpicControlReplica(
     | "outboundSyncBlocked"
     | "refusedChanges"
     | "conversionLoss"
+    | "lesson"
     | "durabilityLegsNegotiated"
     | "durabilityStatusNegotiated"
     | "retainedDurabilityStatus"
@@ -441,6 +444,7 @@ export function createEpicControlReplica(
       outboundSyncBlocked,
       refusedChanges,
       conversionLoss,
+      lesson,
       durabilityLegsNegotiated,
       durabilityStatusNegotiated,
       retainedDurabilityStatus,
@@ -726,6 +730,7 @@ export function createEpicControlReplica(
     outboundSyncBlocked = durable.outboundSyncBlocked === true;
     refusedChanges = durable.refusedChanges ?? NO_REFUSED_CHANGES;
     conversionLoss = durable.conversionLoss ?? null;
+    lesson = durable.lesson ?? null;
     // Recorded from the SAME frame the legs came on, so the reading "this
     // peer omitted a leg it speaks" is made against the peer that actually
     // omitted it rather than against whatever the handshake looks like by the
@@ -910,6 +915,7 @@ export function createEpicControlReplica(
       outboundSyncBlocked = false;
       refusedChanges = NO_REFUSED_CHANGES;
       conversionLoss = null;
+      lesson = null;
       durabilityLegsNegotiated = false;
       durabilityStatusNegotiated = false;
       retainedDurabilityStatus = null;
@@ -983,6 +989,7 @@ export function createEpicControlReplica(
       outboundSyncBlocked = false;
       refusedChanges = NO_REFUSED_CHANGES;
       conversionLoss = null;
+      lesson = null;
       durabilityLegsNegotiated = false;
       durabilityStatusNegotiated = false;
       // Cleared HERE and not on an ordinary cycle reset: a re-subscribe is
