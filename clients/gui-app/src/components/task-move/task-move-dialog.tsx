@@ -32,7 +32,6 @@ import { useTaskMoveReads } from "@/hooks/task-move/use-task-move-reads";
 import { useAcceptedRequest } from "@/hooks/task-move/use-task-move-request";
 import { useRegisteredEpicTitle } from "@/lib/epic-selectors";
 import { taskMoveQueryKeys } from "@/lib/query-keys/task-move-query-keys";
-import { PERSONAL_PICK } from "@/lib/settings-environment-pages";
 import {
   closeSystemOverlay,
   navigateToSettingsSection,
@@ -60,10 +59,7 @@ import {
   type TaskMoveDialogTarget,
 } from "@/stores/task-move/task-move-dialog-store";
 import { useTaskMoveSetupStore } from "@/stores/task-move/task-move-setup-store";
-import {
-  TaskMoveRequestClosedView,
-  TaskMoveRequestDialog,
-} from "./task-move-request";
+import { TaskMoveRequestClosedView } from "./task-move-request";
 import {
   TaskMoveDialogContent,
   TaskMoveOverviewView,
@@ -159,8 +155,6 @@ function useResumeSuspendedMoveFromSettings(): void {
 export function TaskMoveDialogHost(): ReactNode {
   const target = useTaskMoveDialogStore((state) => state.target);
   const close = useTaskMoveDialogStore((state) => state.closeOverview);
-  const requestTarget = useTaskMoveDialogStore((state) => state.requestTarget);
-  const closeRequest = useTaskMoveDialogStore((state) => state.closeRequest);
   const acceptTarget = useTaskMoveDialogStore((state) => state.acceptTarget);
   const closeAccept = useTaskMoveDialogStore((state) => state.closeAccept);
   const starting = useTaskMoveStarting();
@@ -183,27 +177,7 @@ export function TaskMoveDialogHost(): ReactNode {
             <TaskMoveOverviewDialog
               key={`${target.taskId}\n${target.environmentId}`}
               target={target}
-              acceptContext={null}
               onClose={close}
-            />
-          )}
-        </TaskMoveDialogContent>
-      </Dialog>
-      <Dialog
-        open={requestTarget !== null}
-        onOpenChange={(open) => {
-          if (!open) closeRequest();
-        }}
-      >
-        <TaskMoveDialogContent
-          closeDisabled={false}
-          onCloseAutoFocus={undefined}
-        >
-          {requestTarget === null ? null : (
-            <TaskMoveRequestDialog
-              key={requestTarget.taskId}
-              target={requestTarget}
-              onClose={closeRequest}
             />
           )}
         </TaskMoveDialogContent>
@@ -231,22 +205,7 @@ export function TaskMoveDialogHost(): ReactNode {
   );
 }
 
-interface AcceptReviewContext {
-  readonly acceptTarget: TaskMoveAcceptTarget;
-  readonly moveId: string;
-  readonly fromTeamName: string | null;
-  readonly askedBy: string | null;
-  readonly expiresAt: number | null;
-  readonly declining: boolean;
-  readonly onDecline: () => void;
-  readonly onRequestRefused: (code: TaskMoveRefusalCode) => boolean;
-}
-
-/**
- * Merged 1-screen `Team -> Person` recipient review (`Take over “{Task}”?`).
- * `Decline` is enabled immediately once the request is verified open, even
- * while Personal computers and preview are still loading.
- */
+/** An outstanding request can still be declined until it expires. */
 function TaskMoveAcceptDialog(props: {
   readonly target: TaskMoveAcceptTarget;
   readonly onClose: () => void;
@@ -297,62 +256,34 @@ function TaskMoveAcceptDialog(props: {
     );
   }
 
-  const acceptContext: AcceptReviewContext = {
-    acceptTarget: target,
-    moveId: target.moveId,
-    fromTeamName: request.teamName,
-    askedBy: request.askedBy,
-    expiresAt: request.expiresAt,
-    declining: decline.isPending,
-    onDecline: () =>
-      decline.mutate({
-        op: "decline",
-        body: { taskId: target.taskId, moveId: target.moveId },
-      }),
-    onRequestRefused: endIfRequestRefused,
-  };
-
-  // Even if `personalEnvironmentId` hasn't resolved yet, render the merged
-  // Take over? view with `Decline` already enabled while Personal loads.
-  if (request.personalEnvironmentId === null) {
-    return (
-      <TaskMoveOverviewView
-        taskTitle={taskTitle}
-        mode={{
-          kind: "accept",
-          fromTeamName: request.teamName,
-          askedBy: request.askedBy,
-          expiresAt: request.expiresAt,
-          declining: decline.isPending,
-          onDecline: acceptContext.onDecline,
-        }}
-        overview={null}
-        rechecking={false}
-        starting={starting}
-        focusDetails={false}
-        actions={{
-          onPickTarget: () => undefined,
-          onOfflineAnswer: () => undefined,
-          onTogglePrivate: () => undefined,
-          onCheckAgain: () => undefined,
-          onOpenDetails: () => undefined,
-          onCancel: onClose,
-          onStart: () => undefined,
-        }}
-      />
-    );
-  }
-
   return (
-    <TaskMoveOverviewDialog
-      target={{
-        taskId: target.taskId,
-        taskTitle,
-        environmentId: request.personalEnvironmentId,
-        teamName: "Personal",
+    <TaskMoveOverviewView
+      taskTitle={taskTitle}
+      mode={{
+        kind: "accept",
+        fromTeamName: request.teamName,
+        askedBy: request.askedBy,
+        expiresAt: request.expiresAt,
+        declining: decline.isPending,
+        onDecline: () =>
+          decline.mutate({
+            op: "decline",
+            body: { taskId: target.taskId, moveId: target.moveId },
+          }),
       }}
-      acceptContext={acceptContext}
-      onClose={onClose}
+      overview={null}
+      rechecking={false}
+      starting={starting}
+      focusDetails={false}
+      actions={{
+        onPickTarget: () => undefined,
+        onOfflineAnswer: () => undefined,
+        onTogglePrivate: () => undefined,
+        onCheckAgain: () => undefined,
+        onOpenDetails: () => undefined,
+        onCancel: onClose,
+        onStart: () => undefined,
+      }}
     />
   );
 }
@@ -371,20 +302,9 @@ function previewAnswersPlan(
 }
 
 function reviewModeOf(
-  acceptContext: AcceptReviewContext | null,
   target: TaskMoveDialogTarget,
   direction: MoveInputs["direction"],
 ): TaskMoveReviewMode {
-  if (acceptContext !== null) {
-    return {
-      kind: "accept",
-      fromTeamName: acceptContext.fromTeamName,
-      askedBy: acceptContext.askedBy,
-      expiresAt: acceptContext.expiresAt,
-      declining: acceptContext.declining,
-      onDecline: acceptContext.onDecline,
-    };
-  }
   return {
     kind: "direct",
     teamName: target.teamName,
@@ -457,11 +377,9 @@ function useMoveChoicesDraft(draftKey: string): {
  */
 function TaskMoveOverviewDialog(props: {
   readonly target: TaskMoveDialogTarget;
-  readonly acceptContext: AcceptReviewContext | null;
   readonly onClose: () => void;
 }): ReactNode {
-  const { target, acceptContext } = props;
-  const toPerson = acceptContext !== null;
+  const { target } = props;
   const queryClient = useQueryClient();
   const viewerId = useCloudChatViewerId();
   const openTitle = useRegisteredEpicTitle(target.taskId);
@@ -485,10 +403,9 @@ function TaskMoveOverviewDialog(props: {
   const [screen, setScreen] = useState<"overview" | "details" | "back">(() =>
     resumeOnDetails ? "details" : "overview",
   );
-  const [mintedMoveId] = useState(() => crypto.randomUUID());
-  const moveId = acceptContext?.moveId ?? mintedMoveId;
+  const [moveId] = useState(() => crypto.randomUUID());
 
-  const reads = useTaskMoveReads(target, toPerson);
+  const reads = useTaskMoveReads(target, false);
   const baseInputs = reads.inputs;
   const draftPlan = buildMoveOverview(baseInputs, choices).draftPlan;
   const previewQuery = useTaskMovePreviewQuery(target.taskId, draftPlan);
@@ -543,7 +460,6 @@ function TaskMoveOverviewDialog(props: {
 
   const send = useStartedMoveHandOff(target, current, {
     moveId,
-    onRequestRefused: acceptContext?.onRequestRefused ?? null,
   });
 
   const start = () => {
@@ -554,7 +470,7 @@ function TaskMoveOverviewDialog(props: {
         userId: viewerId,
         taskId: target.taskId,
         moveId,
-        destinationKind: toPerson ? "personal" : "team",
+        destinationKind: "team",
         destinationEnvironmentId: target.environmentId,
         destinationLabel: target.teamName,
         targetHostId: shownOverview.target.hostId,
@@ -572,47 +488,31 @@ function TaskMoveOverviewDialog(props: {
   const openConnectorsInSettings = useCallback(() => {
     useSettingsEnvironmentPickStore
       .getState()
-      .setPick(
-        toPerson
-          ? PERSONAL_PICK
-          : { kind: "team", environmentId: target.environmentId },
-      );
+      .setPick({ kind: "team", environmentId: target.environmentId });
     saveCurrentChoices(choices);
-    const suspended: SuspendedMoveForConnectors =
-      acceptContext !== null
-        ? {
-            kind: "accept",
-            target: acceptContext.acceptTarget,
-            draftKey,
-            returnPathname: pathname,
-          }
-        : {
-            kind: "overview",
-            target,
-            draftKey,
-            returnPathname: pathname,
-          };
+    const suspended: SuspendedMoveForConnectors = {
+      kind: "overview",
+      target,
+      draftKey,
+      returnPathname: pathname,
+    };
     if (navigateToSettingsSection("mcp-servers")) {
       suspendForConnectors(suspended);
     }
   }, [
-    acceptContext,
     choices,
     draftKey,
     pathname,
     saveCurrentChoices,
     suspendForConnectors,
     target,
-    toPerson,
   ]);
 
   if (screen === "details" && !checking) {
     return (
       <TaskMoveSetupDetailsView
         taskId={target.taskId}
-        breadcrumbLabel={
-          toPerson ? "Move to Personal" : `Move to ${target.teamName}`
-        }
+        breadcrumbLabel={`Move to ${target.teamName}`}
         destinationLabel={target.teamName}
         setup={shownOverview.setup}
         rechecking={reads.recheckingSources || previewQuery.isFetching}
@@ -627,7 +527,7 @@ function TaskMoveOverviewDialog(props: {
   return (
     <TaskMoveOverviewView
       taskTitle={taskTitle}
-      mode={reviewModeOf(acceptContext, target, baseInputs.direction)}
+      mode={reviewModeOf(target, baseInputs.direction)}
       overview={checking ? null : shownOverview}
       rechecking={reads.recheckingSources}
       starting={send.isPending}
@@ -694,10 +594,9 @@ function useStartedMoveHandOff(
   current: TaskMoveRead | undefined,
   start: {
     readonly moveId: string;
-    readonly onRequestRefused: ((code: TaskMoveRefusalCode) => boolean) | null;
   },
 ): UseMutationResult<TaskMoveRead, Error, TaskMoveWriteCall> {
-  const { moveId, onRequestRefused } = start;
+  const { moveId } = start;
   const viewerId = useCloudChatViewerId();
   const showStarted = useTaskMoveDialogStore((state) => state.showStarted);
   const discardPending = useTaskMoveSetupStore((state) => state.discardPending);
@@ -708,7 +607,6 @@ function useStartedMoveHandOff(
     if (call.op !== "start") return;
     if (answer.kind === "refused") {
       if (viewerId.length > 0) discardPending(viewerId, taskId, moveId);
-      if (onRequestRefused?.(answer.code) === true) return;
       if (answer.code === "CHAT_NOT_MOVABLE" || answer.code === "UNKNOWN") {
         void queryClient.invalidateQueries({
           queryKey: taskMoveQueryKeys.previews(),

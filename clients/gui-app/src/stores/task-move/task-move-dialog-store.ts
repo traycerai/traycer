@@ -110,7 +110,6 @@ export function chatMoveSwapKey(
 
 interface TaskMoveDialogState {
   readonly target: TaskMoveDialogTarget | null;
-  readonly requestTarget: TaskMoveDialogTarget | null;
   readonly acceptTarget: TaskMoveAcceptTarget | null;
   /** Preserved review choices keyed by `moveDraftKey`, surviving Settings link-out. */
   readonly draftsByKey: ReadonlyMap<string, MoveChoices>;
@@ -132,8 +131,6 @@ interface TaskMoveDialogState {
   readonly completedMoves: ReadonlyMap<string, CompletedTaskMove>;
   readonly openOverview: (target: TaskMoveDialogTarget) => void;
   readonly closeOverview: () => void;
-  readonly openRequest: (target: TaskMoveDialogTarget) => void;
-  readonly closeRequest: () => void;
   readonly openAccept: (target: TaskMoveAcceptTarget) => void;
   readonly closeAccept: () => void;
   readonly setDraftChoices: (key: string, choices: MoveChoices) => void;
@@ -186,7 +183,6 @@ function samePlace(left: TaskMove["to"], right: TaskMove["to"]): boolean {
 function emptyDialogFields(): Pick<
   TaskMoveDialogState,
   | "target"
-  | "requestTarget"
   | "acceptTarget"
   | "draftsByKey"
   | "suspendedForConnectors"
@@ -202,7 +198,6 @@ function emptyDialogFields(): Pick<
 > {
   return {
     target: null,
-    requestTarget: null,
     acceptTarget: null,
     draftsByKey: new Map(),
     suspendedForConnectors: null,
@@ -346,8 +341,6 @@ export const useTaskMoveDialogStore = create<TaskMoveDialogState>((set) => ({
         resumeOnDetails: false,
       };
     }),
-  openRequest: (requestTarget) => set({ requestTarget }),
-  closeRequest: () => set({ requestTarget: null }),
   openAccept: (acceptTarget) =>
     set((state) => ({
       acceptTarget,

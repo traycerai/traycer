@@ -10,8 +10,6 @@ import {
 import {
   TaskMoveRequestBarView,
   TaskMoveRequestClosedView,
-  TaskMoveRequestPickerView,
-  type TaskMoveMemberOption,
 } from "@/components/task-move/task-move-request";
 import { TaskMoveSetupStripView } from "@/components/task-move/task-move-setup-strip";
 import {
@@ -50,7 +48,7 @@ import "@/index.css";
 /**
  * Browser visual fixture for the v2 Task Move screens:
  * `?state=` is `clean`, `choices`, `details`, `checking`, `blocker`, `outdated`,
- * `team-source`, `sub-agents`, `person`, `waiting`, `accept`, `request-ended`,
+ * `team-source`, `sub-agents`, `waiting`, `accept`, `request-ended`,
  * `person-local`, `moving`, `stop`, `undoing`, `undo-long`, `stuck`,
  * `finish-long`, `hidden`, `finishing`, `landed`, `cancelled`, or `walk`.
  */
@@ -406,17 +404,6 @@ const PERSON_LOCAL_INPUTS: MoveInputs = {
   notInPersonal: ["Personal MacBook Pro"],
 };
 
-const MEMBERS: ReadonlyArray<TaskMoveMemberOption> = [
-  {
-    userId: "user-me",
-    label: "You (Jordan Lee)",
-    sub: "Admin · Moves straight to your Personal review",
-    isSelf: true,
-  },
-  { userId: "user-alex", label: "Alex Rivera", sub: "Editor", isSelf: false },
-  { userId: "user-priya", label: "Priya Nair", sub: "Editor", isSelf: false },
-];
-
 const ANSWERED: MoveChoices = {
   ...INITIAL_MOVE_CHOICES,
   targetHostId: "host-sandbox",
@@ -739,7 +726,6 @@ const REQUEST_MOVE: TaskMove = {
 };
 
 function RequestFixture(): ReactElement {
-  const [picked, setPicked] = useState<string | null>("user-alex");
   const [acceptChoices, setAcceptChoices] =
     useState<MoveChoices>(INITIAL_MOVE_CHOICES);
   const [acceptScreen, setAcceptScreen] = useState<"overview" | "details">(
@@ -779,21 +765,7 @@ function RequestFixture(): ReactElement {
     );
   }
   let dialogContent: ReactElement;
-  if (STATE === "person") {
-    dialogContent = (
-      <TaskMoveRequestPickerView
-        taskTitle="Checkout Flow Redesign"
-        teamName="Acme Platform"
-        members={MEMBERS}
-        onRetryMembers={null}
-        picked={picked}
-        sending={false}
-        onPick={setPicked}
-        onCancel={NO_OP}
-        onSend={NO_OP}
-      />
-    );
-  } else if (STATE === "request-ended") {
+  if (STATE === "request-ended") {
     dialogContent = (
       <TaskMoveRequestClosedView
         closedLine={taskMoveRequestRefusalSentence(
@@ -956,12 +928,7 @@ function OverviewFixture(): ReactElement {
 }
 
 export function Fixture(): ReactElement {
-  if (
-    STATE === "person" ||
-    STATE === "waiting" ||
-    STATE === "accept" ||
-    STATE === "request-ended"
-  ) {
+  if (STATE === "waiting" || STATE === "accept" || STATE === "request-ended") {
     return (
       <TooltipProvider>
         <RequestFixture />
