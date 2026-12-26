@@ -283,10 +283,14 @@ interface BrowserViewManagerOptions {
    * Answers the part of the seed the JAR does not hold - the localStorage the
    * caller may install as a document script - narrowed to what survived that
    * validation, or `null` when nothing may be seeded at all.
+   *
+   * `isWanted` is asked as the write's turn in the jar comes: the person can
+   * have left the page the seed is for while it queued.
    */
   readonly seedStorageState: (
     input: BrowserViewEnsureTab,
     webContents: BrowserViewWebContents,
+    isWanted: () => boolean,
   ) => Promise<BrowserStorageState | null>;
   /**
    * Whether the seed's site was removed from the tab's jar after the seed was
@@ -1771,7 +1775,9 @@ export class BrowserViewManager {
     try {
       const input = await logins;
       if (input === null || !this.isLatestAttempt(entry, attempt)) return;
-      await this.seedStorageState(input, entry.webContents);
+      await this.seedStorageState(input, entry.webContents, () =>
+        this.isLatestAttempt(entry, attempt),
+      );
     } catch (error) {
       log.warn("[browser-view] a typed address loads without its saved login", {
         error: describeLogError(error),
@@ -1800,13 +1806,14 @@ export class BrowserViewManager {
     this.emitStatus(entry);
     if (logins !== null) {
       this.attemptsAwaitingLogins.set(entry, attempt);
+      this.userActivation.hold(entry);
       await this.landLogins(entry, logins, attempt);
       if (!this.isLatestAttempt(entry, attempt)) return;
       this.attemptsAwaitingLogins.delete(entry);
       // The page still shown can have committed a navigation of its own.
       entry.requestedUrl = url;
       this.setStatus(entry, "loading", null);
-      this.userActivation.extend(entry);
+      this.userActivation.release(entry);
     }
     try {
       await entry.webContents.loadURL(url);

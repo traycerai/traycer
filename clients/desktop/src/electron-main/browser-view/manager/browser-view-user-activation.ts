@@ -31,6 +31,8 @@ export class BrowserViewUserActivation {
     { at: number; held: boolean }
   >();
   private readonly activatedAt = new WeakMap<BrowserViewEntry, number>();
+  /** The activation of an address that waits to load ({@link hold}). */
+  private readonly heldActivations = new WeakSet<BrowserViewEntry>();
   private readonly activatedNavigations = new WeakSet<BrowserViewEntry>();
   private readonly inFlight = new WeakMap<
     BrowserViewEntry,
@@ -90,9 +92,20 @@ export class BrowserViewUserActivation {
     this.activatedAt.set(entry, this.now());
   }
 
-  /** The person's activation still stands: it counts from now, not from its input. */
-  extend(entry: BrowserViewEntry): void {
-    if (this.activatedAt.has(entry)) this.activatedAt.set(entry, this.now());
+  /**
+   * The person's address waits before it loads. Its activation is kept for
+   * it, so a navigation of the page still shown neither takes nor bears it.
+   */
+  hold(entry: BrowserViewEntry): void {
+    if (this.activatedAt.delete(entry)) this.heldActivations.add(entry);
+    else this.heldActivations.delete(entry);
+  }
+
+  /** The held address loads now: its activation counts from here. */
+  release(entry: BrowserViewEntry): void {
+    if (this.heldActivations.delete(entry)) {
+      this.activatedAt.set(entry, this.now());
+    }
   }
 
   /**
@@ -102,7 +115,7 @@ export class BrowserViewUserActivation {
    */
   driven(entry: BrowserViewEntry): void {
     this.clearTileGesture(entry);
-    this.activatedAt.delete(entry);
+    this.clearActivation(entry);
   }
 
   /** Runs a host-relayed command that can act on `entry`'s guest. */
@@ -111,7 +124,7 @@ export class BrowserViewUserActivation {
     cause: "viewport" | "command",
     run: () => Promise<T>,
   ): Promise<T> {
-    this.activatedAt.delete(entry);
+    this.clearActivation(entry);
     if (cause === "command") this.clearTileGesture(entry);
     const active = this.inFlight.get(entry) ?? { command: 0, viewport: 0 };
     active[cause]++;
@@ -122,7 +135,7 @@ export class BrowserViewUserActivation {
       active[cause]--;
       if (active.command === 0 && active.viewport === 0)
         this.inFlight.delete(entry);
-      this.activatedAt.delete(entry);
+      this.clearActivation(entry);
     }
   }
 
@@ -164,6 +177,11 @@ export class BrowserViewUserActivation {
 
   isReportingActivatedCommit(entry: BrowserViewEntry): boolean {
     return this.reportingCommitOf === entry;
+  }
+
+  private clearActivation(entry: BrowserViewEntry): void {
+    this.activatedAt.delete(entry);
+    this.heldActivations.delete(entry);
   }
 
   private isDriven(entry: BrowserViewEntry): boolean {

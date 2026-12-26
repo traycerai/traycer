@@ -782,7 +782,7 @@ export function registerBrowserViewIpc(
       };
       return resolveRemote();
     },
-    seedStorageState: async (input, webContents) => {
+    seedStorageState: async (input, webContents, isWanted) => {
       if (input.seedStorageState === null || input.profile === "isolated") {
         return null;
       }
@@ -797,6 +797,7 @@ export function registerBrowserViewIpc(
           | "account-changed"
           | "owned-by-desktop"
           | "nothing-applied"
+          | "page-left"
           | BrowserObservedProfileOutcome,
       ): null => {
         log.info("[browser-view] refused a home's sign-in seed for a tab", {
@@ -878,9 +879,10 @@ export function registerBrowserViewIpc(
           durableJar: isPrimaryDurable,
         }),
         (site) =>
-          homePartition === null
+          !isWanted() ||
+          (homePartition === null
             ? isPrimaryDurable && isPrimaryJarWriteStale(primaryJar, site)
-            : isHomePartitionSeedStale(homePartition, input.hostId, site),
+            : isHomePartitionSeedStale(homePartition, input.hostId, site)),
       );
       // One verdict for the whole seed. The frame-level refusals are the ones
       // that mean "this write may not land at all" - above all `ledger-unacked`,
@@ -888,7 +890,9 @@ export function registerBrowserViewIpc(
       // acked pruning it when the create arrived. Seeding the localStorage of
       // a site whose cookies were just refused would restore by another door
       // exactly what the forget removed.
-      if (result.outcome !== "applied") return refuseSeed(result.outcome);
+      if (result.outcome !== "applied") {
+        return refuseSeed(isWanted() ? result.outcome : "page-left");
+      }
       // The localStorage half has no per-key merge: installing it runs
       // `clear()` and rewrites the whole origin, which is a DESTRUCTIVE write
       // however add-only the cookie half was. Two shapes therefore refuse it,
