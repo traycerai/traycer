@@ -51,10 +51,8 @@ import {
   type SurfaceNotificationIndicators,
   type UnreadLocalFailures,
 } from "@/stores/notifications/notification-indicator-state";
-import {
-  useCommGraphCursor,
-  useCommGraphSpeed,
-} from "@/stores/epics/comm-graph-timeline-store";
+import { useCommGraphSpeed } from "@/stores/epics/comm-graph-timeline-store";
+import type { CommGraphTimeCursor } from "@/lib/comm-graph/comm-graph-timeline";
 import type { CommGraphCanvasProps } from "@/components/epic-canvas/comm-graph/comm-graph-canvas";
 import {
   aggregateCommGraphEdges,
@@ -2701,6 +2699,8 @@ function OfficeChromeRow(props: {
 }
 
 export interface CommGraphOfficeCanvasProps extends CommGraphCanvasProps {
+  /** The position drawn, `null` being live: the held feed's, with its rows. */
+  readonly position: CommGraphTimeCursor | null;
   /**
    * WHICH view draws this canvas - a value, not an id: the plan, the measure
    * and the painter all come out of it, and the scene is rebuilt when it
@@ -2760,6 +2760,7 @@ export function CommGraphOfficeCanvas(props: CommGraphOfficeCanvasProps) {
     onRegisterFlush,
     placedEvents,
     playing,
+    position,
     pulse,
     pulseKey,
     ready,
@@ -2853,11 +2854,10 @@ export function CommGraphOfficeCanvas(props: CommGraphOfficeCanvasProps) {
   const { resolvedTheme } = useResolvedTheme();
   const themeRevision = useThemeRevision();
   const speed = useCommGraphSpeed(epicId);
-  // The cursor's capture time decides which agents read as archived AS OF the
+  // The position's capture time decides which agents read as archived AS OF the
   // floor being shown, and what the wall clock says during replay.
-  const cursor = useCommGraphCursor(epicId);
-  const cursorMs = cursor?.timestamp ?? null;
-  const cursorEventId = cursor?.eventId ?? null;
+  const cursorMs = position?.timestamp ?? null;
+  const cursorEventId = position?.eventId ?? null;
   const activityTiers = useEpicAgentActivityTiers();
   const reducedMotion = usePrefersReducedMotion();
 

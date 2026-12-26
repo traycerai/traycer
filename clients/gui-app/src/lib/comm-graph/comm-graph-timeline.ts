@@ -108,10 +108,10 @@ export function commGraphEventsAsOfCursor(
 /**
  * Index of the first row strictly AFTER `cursor` in an array sorted by
  * `compareCommGraphEvents` (`events.length` when no such row exists). THE one
- * upper-bound search: the as-of slice, the playback "next" step, and the
- * transport's cursor index all step through this - the rationale above (tens
- * of thousands of rows, re-derived every playback tick) applies to each of
- * them equally, so none may fall back to a linear scan or fork its own copy.
+ * upper-bound search: the as-of slice and the transport's cursor index both
+ * step through this - the rationale above (many rows, re-derived every playback
+ * tick) applies to each of them equally, so none may fall back to a linear scan
+ * or fork its own copy.
  */
 export function commGraphUpperBoundIndex(
   events: ReadonlyArray<CommGraphEvent>,
@@ -154,22 +154,6 @@ export function commGraphEventTouchesAgent(
   agentId: string,
 ): boolean {
   return event.senderAgentId === agentId || event.receiverAgentId === agentId;
-}
-
-/**
- * The next row strictly after `cursor`, or null at the end.
- *
- * There is no filtered variant any more: the log is A2A-only and the density
- * controls are gone with the sidebar panel, so playback steps through exactly
- * the array the canvas projects. One list, one order, nothing to disagree about.
- */
-export function nextCommGraphTimelineEvent(
-  events: ReadonlyArray<CommGraphEvent>,
-  cursor: CommGraphTimeCursor | null,
-): CommGraphEvent | null {
-  if (events.length === 0) return null;
-  if (cursor === null) return null;
-  return events[commGraphUpperBoundIndex(events, cursor)] ?? null;
 }
 
 /**

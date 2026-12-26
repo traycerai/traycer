@@ -4,10 +4,10 @@
  * Agents are nodes, aggregated A2A exchanges are edges. Lineage is a layout
  * constraint rather than a drawn edge - see `comm-graph-layout.ts`.
  *
- * The graph is rendered AS OF THE EPIC'S TIME CURSOR: it receives the picture at
- * the cursor (`comm-graph-picture.ts`), and which element the cursor event should
- * pulse. Nothing below reads a clock - "now" is just the cursor being live. The
- * transport that MOVES the cursor is docked at the bottom of this canvas.
+ * The graph is rendered AS OF THE POSITION SHOWN: it receives the picture there
+ * (`comm-graph-picture.ts`), and which element the row it stands on should
+ * pulse. Nothing below reads a clock - "now" is just the position being live. The
+ * transport that MOVES it is docked at the bottom of this canvas.
  */
 import {
   useCallback,

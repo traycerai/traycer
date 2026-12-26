@@ -1,23 +1,24 @@
 /**
  * The media-player transport docked under the graph: play/pause, speed, and a
- * scrubber whose track carries one marker per captured event.
+ * scrubber whose track carries one marker per place in time with a message.
  *
  * IT OWNS THE CURSOR, and it is the only thing that does. The sidebar panel that
  * used to own playback is gone; the per-epic cursor store survived it, so the
  * graph still remembers where it was left when the tile is closed and reopened.
  *
- * THE TRACK IS THE LOG. Markers are the events themselves, one per row - not
- * buckets, not a sample. Crowding IS the information: a burst of traffic should
- * look like a burst, which is also why the axis they sit on measures REPLAY
- * time rather than wall time (see `comm-graph-transport.ts`): an idle hour that
- * playback crosses in one step no longer takes half the bar away from the
- * exchanges either side of it.
+ * THE TRACK IS THE HELD PART OF THE LOG. Markers are the messages themselves,
+ * not buckets, not a sample. Crowding IS the information: a burst of traffic
+ * should look like a burst, which is also why the axis they sit on measures
+ * REPLAY time rather than wall time (see `comm-graph-transport.ts`): an idle
+ * hour that playback crosses in one step no longer takes half the bar away from
+ * the exchanges either side of it. An end with more messages beyond it has a
+ * mark of its own.
  *
  * LIVE IS THE RIGHT EDGE, not a mode. `cursor === null` puts the playhead at the
- * end of everything captured and lets new rows extend the track under it;
- * scrubbing back sets a cursor and detaches, exactly like the old scroller
- * detach did; scrubbing (or playing) to the end re-attaches. There is no
- * separate "live" rendering path that could disagree with the replayed one.
+ * end of everything held and lets new rows extend the track under it;
+ * scrubbing back sets a cursor and detaches; scrubbing (or playing) to the end
+ * re-attaches, unless newer messages exist beyond it. There is no separate
+ * "live" rendering path that could disagree with the replayed one.
  *
  * SEEKING HAS A KEYBOARD PATH, and not only for accessibility: pointer seeking
  * needs a laid-out track (`getBoundingClientRect`), which jsdom does not
@@ -34,22 +35,32 @@ import {
   useState,
   type KeyboardEvent,
   type PointerEvent,
+  type ReactNode,
 } from "react";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
-import { PauseIcon, PlayIcon } from "lucide-react";
+import {
+  ChevronFirstIcon,
+  ChevronLastIcon,
+  PauseIcon,
+  PlayIcon,
+} from "lucide-react";
 import { cn, formatSingleLine } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { ButtonGroup } from "@/components/ui/button-group";
 import { LivePulse } from "@/components/ui/live-pulse";
 import { markdownToPlainText } from "@/lib/markdown/markdown-to-plain-text";
 import type { CommGraphEvent } from "@/lib/comm-graph/comm-graph-events";
+import type { CommGraphHeldFeed } from "@/lib/comm-graph/held-feed";
 import {
-  commGraphEventAtFraction,
+  commGraphCursorIndex,
   commGraphMarkerIndexNearFraction,
+  commGraphMoveToFraction,
   commGraphPlayheadFraction,
   commGraphTransportMarkers,
   commGraphTransportTrack,
+  type CommGraphHeldRows,
   type CommGraphTransportMarker,
+  type CommGraphTransportTrack,
 } from "@/lib/comm-graph/comm-graph-transport";
 import {
   useCommGraphTransport,
@@ -93,11 +104,18 @@ const markerTitles = new WeakMap<CommGraphEvent, string>();
 export interface CommGraphTransportBarProps {
   readonly epicId: string;
   /**
-   * The FULL merged array, not the as-of prefix: the track spans everything
-   * captured, and the playhead moves across it. Handing this the projection
-   * would shrink the track every time the user scrubbed back.
+   * EVERY held row, not the as-of prefix: the track spans them all, and the
+   * playhead moves across it. Handing this the projection would shrink the
+   * track every time the user scrubbed back.
    */
-  readonly events: ReadonlyArray<CommGraphEvent>;
+  readonly held: CommGraphHeldFeed;
+}
+
+/** What the bar draws, and what a place on it means. */
+interface CommGraphBar extends CommGraphHeldRows {
+  /** `null` without a message held. */
+  readonly track: CommGraphTransportTrack | null;
+  readonly markers: ReadonlyArray<CommGraphTransportMarker>;
 }
 
 function markerTitle(event: CommGraphEvent): string {
@@ -121,33 +139,43 @@ function buildMarkerTitle(event: CommGraphEvent): string {
 }
 
 export function CommGraphTransportBar(props: CommGraphTransportBarProps) {
-  const { epicId, events } = props;
-  const transport = useCommGraphTransport(epicId, events);
+  const { epicId, held } = props;
+  const { events, newer, older } = held;
+  const transport = useCommGraphTransport(epicId, held);
 
-  // ONE MEMO FOR BOTH, from the same array: the markers index into the track's
-  // own offsets, so a track built from a different log than the markers were
-  // would place them by somebody else's arithmetic.
-  const track = useMemo(() => commGraphTransportTrack(events), [events]);
-  const markers = useMemo(
-    () => (track === null ? [] : commGraphTransportMarkers(events, track)),
-    [events, track],
-  );
-  const playhead = commGraphPlayheadFraction(events, transport.cursor, track);
+  // ONE MEMO, from the same array: the markers index into the track's own
+  // offsets, so a track built from a different log than the markers were would
+  // place them by somebody else's arithmetic.
+  const current = useMemo((): CommGraphBar => {
+    const track = commGraphTransportTrack(events);
+    const markers =
+      track === null ? [] : commGraphTransportMarkers(events, track);
+    return { events, older, newer, track, markers };
+  }, [events, newer, older]);
 
+  // A DRAG KEEPS THE BAR IT BEGAN ON. Reaching for a message can bring a page
+  // in and let another go, and marks that moved under the pointer would make
+  // the place it holds mean another message.
+  const [dragged, setDragged] = useState<CommGraphBar | null>(null);
+  const bar = dragged ?? current;
+  const isEmpty = bar.events.length === 0;
+  const startDrag = useCallback(() => setDragged(current), [current]);
+  const endDrag = useCallback(() => setDragged(null), []);
+
+  const { moveTo } = transport;
   const seekToFraction = useCallback(
     (fraction: number) => {
-      if (track === null) return;
-      const event = commGraphEventAtFraction(events, track, fraction);
-      if (event === null) return;
-      transport.seekToEvent(event);
+      if (bar.track === null) return;
+      const move = commGraphMoveToFraction(bar, bar.track, fraction);
+      if (move !== null) moveTo(move.to);
     },
-    [events, track, transport],
+    [bar, moveTo],
   );
 
   return (
     <div
       data-testid="comm-graph-transport"
-      className="flex w-full min-w-0 shrink-0 items-center gap-2 border-t border-border/60 bg-background px-2 py-1.5"
+      className="@container flex w-full min-w-0 shrink-0 items-center gap-2 border-t border-border/60 bg-background px-2 py-1.5"
     >
       <ButtonGroup>
         <Button
@@ -156,7 +184,7 @@ export function CommGraphTransportBar(props: CommGraphTransportBarProps) {
           variant="outline"
           aria-label={transport.playing ? "Pause playback" : "Play timeline"}
           data-testid="comm-graph-transport-play"
-          disabled={events.length === 0}
+          disabled={isEmpty}
           onClick={transport.togglePlay}
         >
           {transport.playing ? <PauseIcon /> : <PlayIcon />}
@@ -174,34 +202,79 @@ export function CommGraphTransportBar(props: CommGraphTransportBarProps) {
         </Button>
       </ButtonGroup>
 
-      <CommGraphTransportTrack
+      {bar.older === "end" || isEmpty ? null : (
+        <CommGraphEndMark
+          label="Earlier messages"
+          testId="comm-graph-transport-earlier"
+          icon={<ChevronFirstIcon />}
+          onPress={transport.goToFirst}
+        />
+      )}
+      <CommGraphTransportTrackArea
         transport={transport}
-        events={events}
-        markers={markers}
-        playhead={playhead}
+        bar={bar}
         onSeekToFraction={seekToFraction}
+        onDragStart={startDrag}
+        onDragEnd={endDrag}
       />
+      {bar.newer === "end" || isEmpty ? null : (
+        <CommGraphEndMark
+          label="Later messages"
+          testId="comm-graph-transport-later"
+          icon={<ChevronLastIcon />}
+          onPress={transport.followLive}
+        />
+      )}
 
-      <CommGraphCursorTime transport={transport} events={events} />
+      {/* Nothing held: no reading to hold room for. */}
+      {isEmpty ? null : <CommGraphCursorTime cursorMs={transport.cursorMs} />}
 
       {/*
         WITH NOTHING CAPTURED THERE IS NO LIVE BADGE either: "Live" next to an
         empty track reads as a feed that is stuck, when the truth is that there
         has been nothing to feed. The track itself says so.
       */}
-      {events.length === 0 ? null : (
-        <CommGraphFollowLiveButton transport={transport} />
-      )}
+      {isEmpty ? null : <CommGraphFollowLiveButton transport={transport} />}
     </div>
+  );
+}
+
+/** The mark of an end with more messages beyond it, which leads to them. */
+function CommGraphEndMark(props: {
+  readonly label: string;
+  readonly testId: string;
+  readonly icon: ReactNode;
+  readonly onPress: () => void;
+}) {
+  return (
+    <TooltipWrapper
+      label={props.label}
+      side="top"
+      sideOffset={4}
+      align="center"
+    >
+      <Button
+        type="button"
+        size="icon-xs"
+        variant="ghost"
+        aria-label={props.label}
+        data-testid={props.testId}
+        // A narrow pane has no room for both marks and a track to drag on.
+        className="shrink-0 @max-[20rem]:hidden"
+        onClick={props.onPress}
+      >
+        {props.icon}
+      </Button>
+    </TooltipWrapper>
   );
 }
 
 interface CommGraphTransportTrackProps {
   readonly transport: CommGraphTransport;
-  readonly events: ReadonlyArray<CommGraphEvent>;
-  readonly markers: ReadonlyArray<CommGraphTransportMarker>;
-  readonly playhead: number;
+  readonly bar: CommGraphBar;
   readonly onSeekToFraction: (fraction: number) => void;
+  readonly onDragStart: () => void;
+  readonly onDragEnd: () => void;
 }
 
 /**
@@ -217,14 +290,24 @@ interface CommGraphTransportTrackProps {
  * survive the empty interval and open a label the moment a row came back,
  * wherever the pointer had gone meanwhile.
  */
-function CommGraphTransportTrack(props: CommGraphTransportTrackProps) {
-  if (props.events.length === 0)
-    return <CommGraphEmptyTrack following={props.transport.following} />;
+function CommGraphTransportTrackArea(props: CommGraphTransportTrackProps) {
+  const { bar, transport } = props;
+  if (bar.events.length === 0) {
+    return (
+      <CommGraphEmptyTrack
+        following={transport.following}
+        isLogEmpty={bar.older === "end" && bar.newer === "end"}
+      />
+    );
+  }
   return <CommGraphScrubTrack {...props} />;
 }
 
 function CommGraphScrubTrack(props: CommGraphTransportTrackProps) {
-  const { events, markers, onSeekToFraction, playhead, transport } = props;
+  const { bar, onDragEnd, onDragStart, onSeekToFraction, transport } = props;
+  const { events, markers, track } = bar;
+  const playhead = commGraphPlayheadFraction(events, transport.cursor, track);
+  const cursorIndex = commGraphCursorIndex(events, transport.cursor);
   const trackRef = useRef<HTMLDivElement | null>(null);
 
   // THE HOVER IS WHERE THE POINTER IS, not which tick it was on. Rows landing
@@ -247,9 +330,9 @@ function CommGraphScrubTrack(props: CommGraphTransportTrackProps) {
 
   const pointerOnTrack = useCallback(
     (clientX: number): PointerOnTrack | null => {
-      const track = trackRef.current;
-      if (track === null) return null;
-      return measurePointerOnTrack(track, clientX);
+      const element = trackRef.current;
+      if (element === null) return null;
+      return measurePointerOnTrack(element, clientX);
     },
     [],
   );
@@ -264,14 +347,16 @@ function CommGraphScrubTrack(props: CommGraphTransportTrackProps) {
   // takes the track out from under the pointer altogether reaches the track
   // as `pointerleave`.
   useEffect(() => {
-    const track = trackRef.current;
-    if (track === null) return;
+    const element = trackRef.current;
+    if (element === null) return;
     const observer = new ResizeObserver(() => {
       setHoverPointer((current) =>
-        current === null ? null : measurePointerOnTrack(track, current.clientX),
+        current === null
+          ? null
+          : measurePointerOnTrack(element, current.clientX),
       );
     });
-    observer.observe(track);
+    observer.observe(element);
     return () => observer.disconnect();
   }, []);
 
@@ -285,9 +370,10 @@ function CommGraphScrubTrack(props: CommGraphTransportTrackProps) {
       // A drag carries no label. It never did: with the pointer captured the
       // ticks stopped receiving it, so none of their tooltips could open.
       setHoverPointer(null);
+      onDragStart();
       onSeekToFraction(pointer.fraction);
     },
-    [onSeekToFraction, pointerOnTrack],
+    [onDragStart, onSeekToFraction, pointerOnTrack],
   );
 
   const handlePointerMove = useCallback(
@@ -318,9 +404,10 @@ function CommGraphScrubTrack(props: CommGraphTransportTrackProps) {
   // holds the pointer, so a drag that ends outside the track would leave the
   // hover set. Releasing clears the tick and keeps the delay paid - the
   // pointer has not left.
-  const clearHoveredMarker = useCallback(() => {
+  const handleRelease = useCallback(() => {
     setHoverPointer(null);
-  }, []);
+    onDragEnd();
+  }, [onDragEnd]);
 
   const handlePointerLeave = useCallback(() => {
     cancelHoverDelay();
@@ -330,7 +417,6 @@ function CommGraphScrubTrack(props: CommGraphTransportTrackProps) {
 
   const handleKeyDown = useCallback(
     (event: KeyboardEvent<HTMLDivElement>) => {
-      if (events.length === 0) return;
       if (event.key === "ArrowRight") {
         event.preventDefault();
         transport.stepForward();
@@ -343,7 +429,7 @@ function CommGraphScrubTrack(props: CommGraphTransportTrackProps) {
       }
       if (event.key === "Home") {
         event.preventDefault();
-        transport.seekToEvent(events[0]);
+        transport.goToFirst();
         return;
       }
       if (event.key === "End") {
@@ -351,7 +437,7 @@ function CommGraphScrubTrack(props: CommGraphTransportTrackProps) {
         transport.followLive();
       }
     },
-    [events, transport],
+    [transport],
   );
 
   const hoveredMarker = hoverArmed
@@ -366,16 +452,16 @@ function CommGraphScrubTrack(props: CommGraphTransportTrackProps) {
       aria-label="Event timeline"
       aria-valuemin={0}
       aria-valuemax={events.length - 1}
-      aria-valuenow={transport.cursorIndex}
-      aria-valuetext={trackValueText(transport)}
+      aria-valuenow={cursorIndex}
+      aria-valuetext={transport.following ? "Live" : `Event ${cursorIndex + 1}`}
       data-testid="comm-graph-transport-track"
       data-following={transport.following ? "true" : "false"}
       data-empty="false"
       className="relative h-6 min-w-0 flex-1 cursor-pointer rounded-sm bg-muted/40 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
       onPointerDown={handlePointerDown}
       onPointerMove={handlePointerMove}
-      onPointerUp={clearHoveredMarker}
-      onLostPointerCapture={clearHoveredMarker}
+      onPointerUp={handleRelease}
+      onLostPointerCapture={handleRelease}
       onPointerLeave={handlePointerLeave}
       onKeyDown={handleKeyDown}
     >
@@ -496,7 +582,7 @@ function CommGraphMarkerHover(props: {
 /**
  * THE TICKS, AND NOTHING ELSE.
  *
- * ONE BARE ELEMENT PER ROW. Each tick used to be wrapped in its own Radix
+ * ONE BARE ELEMENT PER TICK. Each used to be wrapped in its own Radix
  * tooltip, which is about ten components and a click handler per tick - and a
  * row landing moves every tick, because the track it is a fraction of just
  * grew. So while an epic's history was still arriving, every row that landed
@@ -527,12 +613,10 @@ const CommGraphTransportMarkerLayer = memo(
             key={marker.key}
             aria-hidden
             data-testid={`comm-graph-transport-marker-${marker.key}`}
-            data-kind={marker.event.kind}
+            data-kind={marker.hasNotice ? "a2a_notice" : marker.event.kind}
             className={cn(
               "pointer-events-none absolute top-1 bottom-1 w-px -translate-x-1/2",
-              marker.event.kind === "a2a_notice"
-                ? "bg-warning/70"
-                : "bg-foreground/25",
+              marker.hasNotice ? "bg-warning/70" : "bg-foreground/25",
             )}
             style={{ left: `${marker.fraction * 100}%` }}
           />
@@ -551,9 +635,13 @@ const CommGraphTransportMarkerLayer = memo(
  * The empty track SAYS it is empty instead. A blank bar beside a disabled play
  * button reads as a control that is broken; a word in its place reads as a log
  * that has nothing in it yet - which is the only thing that is true. Short and
- * literal: created rows are events too, so this is not "no messages".
+ * literal: created rows are events too, so this is not "no messages". A log
+ * nothing has been read of yet says nothing here.
  */
-function CommGraphEmptyTrack(props: { readonly following: boolean }) {
+function CommGraphEmptyTrack(props: {
+  readonly following: boolean;
+  readonly isLogEmpty: boolean;
+}) {
   return (
     <div
       aria-disabled
@@ -562,12 +650,14 @@ function CommGraphEmptyTrack(props: { readonly following: boolean }) {
       data-empty="true"
       className="relative flex h-6 min-w-0 flex-1 cursor-default items-center justify-center rounded-sm bg-muted/40"
     >
-      <span
-        data-testid="comm-graph-transport-empty"
-        className="text-ui-xs text-muted-foreground"
-      >
-        No events yet
-      </span>
+      {!props.isLogEmpty ? null : (
+        <span
+          data-testid="comm-graph-transport-empty"
+          className="text-ui-xs text-muted-foreground"
+        >
+          No events yet
+        </span>
+      )}
     </div>
   );
 }
@@ -584,7 +674,7 @@ function CommGraphEmptyTrack(props: { readonly following: boolean }) {
  * scrubbed back to an hour ago is pixel-identical to a live one, and the
  * playhead gives a position without a time. So it moved to the scrubber, where
  * a media player puts it and where it costs a canvas nothing - the same value
- * the chip read (`cursor.timestamp`), in the bar that owns the cursor.
+ * the chip read (the cursor's time), in the bar that owns the cursor.
  *
  * NO "PAUSED AT" / "REPLAYING" PREFIX any more. The chip carried one because it
  * stood alone over a floor; here it sits a few pixels from the play/pause
@@ -592,7 +682,8 @@ function CommGraphEmptyTrack(props: { readonly following: boolean }) {
  *
  * NOTHING WHILE LIVE - not the current time, which would be a clock, and not a
  * dash holding the space. Live has no cursor to report, and the Live badge
- * beside it says so.
+ * beside it says so. Nothing either while the first message is asked for and
+ * its time is not known yet.
  *
  * BUT IT HOLDS ITS FOOTPRINT WHILE LIVE, which is a different question and one
  * the chip never had to answer. This sits in the bar's flex row beside a track
@@ -615,15 +706,8 @@ function CommGraphEmptyTrack(props: { readonly following: boolean }) {
  * somewhere you did not probe. {@link TRANSPORT_TIME_FORMAT} removes the
  * variance instead of chasing it - see there.
  */
-function CommGraphCursorTime(props: {
-  readonly transport: CommGraphTransport;
-  readonly events: ReadonlyArray<CommGraphEvent>;
-}) {
-  const { events, transport } = props;
-  // Nothing captured: no reading to hold room for, and the Live badge beside
-  // this is hidden for the same reason.
-  if (events.length === 0) return null;
-  const cursor = transport.cursor;
+function CommGraphCursorTime(props: { readonly cursorMs: number | null }) {
+  const { cursorMs } = props;
   return (
     <span
       // `shrink-0` against a track that is `flex-1 min-w-0`: the readout is a
@@ -637,12 +721,12 @@ function CommGraphCursorTime(props: {
       >
         {RESERVED_TIME_TEXT}
       </span>
-      {cursor === null ? null : (
+      {cursorMs === null ? null : (
         <span
           data-testid="comm-graph-transport-cursor-time"
           className="absolute inset-0 whitespace-nowrap"
         >
-          {cursorTimeText(cursor.timestamp)}
+          {cursorTimeText(cursorMs)}
         </span>
       )}
     </span>
@@ -737,9 +821,4 @@ function CommGraphFollowLiveButton(props: {
       {button}
     </TooltipWrapper>
   );
-}
-
-function trackValueText(transport: CommGraphTransport): string {
-  if (transport.following) return "Live";
-  return `Event ${transport.cursorIndex + 1}`;
 }

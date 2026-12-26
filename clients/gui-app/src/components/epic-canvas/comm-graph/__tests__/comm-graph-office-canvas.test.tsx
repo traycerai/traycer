@@ -348,6 +348,7 @@ function officeElement(
       pulse={options.pulse}
       pulseKey={options.pulseKey}
       modeToggle={null}
+      position={null}
       view={OFFICE_VIEW}
       officeView={OFFICE_VIEWS.floor}
       ready
@@ -1090,20 +1091,15 @@ describe("CommGraphOfficeCanvas", () => {
           officeElement(
             new Set([ORCHESTRATOR.id, REVIEWER.id]),
             { ...STATIC_OFFICE, playing },
-            {},
+            { position: { timestamp: 1_000, hostId: "host-1", id: 1 } },
           ),
         ),
       );
-      act(() => {
-        useCommGraphTimelineStore
-          .getState()
-          .setCursor("epic-1", { timestamp: 1_000, hostId: "host-1", id: 1 });
-      });
 
       expect(screen.queryByTestId("comm-graph-office-cursor-chip")).toBeNull();
       expect(screen.queryByText(/paused at/i)).toBeNull();
       expect(screen.queryByText(/replaying/i)).toBeNull();
-      // ANTI-VACUITY: the canvas really mounted with a cursor set, so "no
+      // ANTI-VACUITY: the canvas really mounted at a held position, so "no
       // chip" is a fact about this floor and not about a render that never
       // reached the state the chip needed.
       expect(screen.getByTestId("comm-graph-office-zoom-in")).toBeDefined();
@@ -3072,12 +3068,12 @@ describe("CommGraphOfficeCanvas", () => {
     expect(screen.queryByTestId("comm-graph-thread-panel")).toBeNull();
   });
 
-  it("plans from the placed messages and stands the floor at the cursor's time", () => {
+  it("plans from the placed messages and stands the floor at the position it is given", () => {
     const syncSpy = vi.spyOn(OfficeScene.prototype, "sync");
     act(() => {
       useCommGraphTimelineStore
         .getState()
-        .setCursor("epic-1", { timestamp: 5_000, hostId: "host-1", id: 1 });
+        .setCursor("epic-1", { timestamp: 9_000, hostId: "host-1", id: 2 });
     });
     render(
       withQueryClient(
@@ -3085,6 +3081,12 @@ describe("CommGraphOfficeCanvas", () => {
           agents: [ORCHESTRATOR],
           epicAgents: [ORCHESTRATOR, REVIEWER],
           placedEvents: [REQUEST_EVENT],
+          position: {
+            timestamp: 5_000,
+            hostId: "host-1",
+            id: 1,
+            eventId: "row-1",
+          },
         }),
       ),
     );
@@ -3094,6 +3096,7 @@ describe("CommGraphOfficeCanvas", () => {
     expect(input?.partition.members.get(ORCHESTRATOR.id)?.named).toBe(true);
     expect(input?.recordedAgents).toEqual([ORCHESTRATOR, REVIEWER]);
     expect(input?.cursorMs).toBe(5_000);
+    expect(input?.cursorEventId).toBe("row-1");
     expect(input?.clockMs).toBe(5_000);
   });
 
@@ -4847,6 +4850,7 @@ function officeElementWithView(
       pulse={null}
       pulseKey={null}
       modeToggle={null}
+      position={null}
       view={FIXED_CAMERA_VIEW}
       officeView={officeView}
       ready

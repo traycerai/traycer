@@ -1,6 +1,7 @@
 /**
- * ONE time cursor per epic, read by the graph canvas and driven by the
- * on-canvas transport.
+ * ONE time cursor per epic, driven by the on-canvas transport: where the person
+ * or play wants to be. The held feed reads it to get those messages, and the
+ * canvas is drawn at the feed's own position, which follows once they are held.
  *
  * It outlived the sidebar panel that used to own it, and deliberately: keeping
  * the cursor here rather than inside the tile means closing and reopening the
@@ -61,7 +62,7 @@ export interface CommGraphTimelineEpicState {
    * Where the cursor sat when "Live" was last pressed, so the same button can
    * take the person back. Only meaningful while `cursor` is `null`; a manual
    * seek replaces it the next time Live is pressed. Never cleared by an
-   * arriving row - the position it names is a row, and rows are not removed.
+   * arriving row, nor by letting go of its own: it names a place to read at.
    */
   readonly returnCursor: CommGraphTimeCursor | null;
   /**

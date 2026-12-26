@@ -10,7 +10,6 @@ import {
   commGraphEventsAsOfCursor,
   commGraphNodePulse,
   commGraphPulseForEvent,
-  nextCommGraphTimelineEvent,
 } from "@/lib/comm-graph/comm-graph-timeline";
 
 function a2a(
@@ -110,40 +109,6 @@ describe("commGraphEventsAsOfCursor", () => {
     );
     expect(asOf).toHaveLength(1);
     expect(asOf[0]).toBe(events[0]);
-  });
-});
-
-describe("nextCommGraphTimelineEvent", () => {
-  it("steps to the following row", () => {
-    const events = [
-      a2a({ id: 1, timestamp: 10 }),
-      a2a({ id: 2, timestamp: 20 }),
-    ];
-    const next = nextCommGraphTimelineEvent(
-      events,
-      commGraphCursorForEvent(events[0]),
-    );
-    expect(next?.id).toBe(2);
-  });
-
-  it("returns null at the end of the list", () => {
-    const events = [a2a({ id: 1, timestamp: 10 })];
-    expect(
-      nextCommGraphTimelineEvent(events, commGraphCursorForEvent(events[0])),
-    ).toBeNull();
-  });
-
-  it("steps over a row that was merged in behind the cursor", () => {
-    const events = [
-      a2a({ id: 1, timestamp: 10 }),
-      a2a({ id: 2, timestamp: 20 }),
-      a2a({ id: 3, timestamp: 30 }),
-    ];
-    const next = nextCommGraphTimelineEvent(
-      events,
-      commGraphCursorForEvent(events[1]),
-    );
-    expect(next?.id).toBe(3);
   });
 });
 
