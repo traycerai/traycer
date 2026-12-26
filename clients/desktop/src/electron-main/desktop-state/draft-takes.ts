@@ -1,3 +1,4 @@
+import { contentHasInput } from "@/lib/composer/composer-blocks";
 import { joinComposerEdits } from "@/lib/drafts/join-composer-edits";
 import { jsonValuesEqual } from "@/lib/json-values-equal";
 import { isJsonContent } from "@/lib/editor/prosemirror-json";
@@ -10,6 +11,7 @@ import {
   type DraftTakeSource,
 } from "@traycer-clients/shared/draft-take-operations";
 import {
+  landingDraftContentFingerprint,
   parseMirroredDraftRow,
   type DraftRestoreExpectation,
 } from "@traycer-clients/shared/landing-send-operations";
@@ -108,6 +110,100 @@ export function returnBesidePick(
   });
 }
 
+function draftPayloadFingerprint(
+  row: Readonly<Record<string, unknown>>,
+): string {
+  const {
+    composerMode: _composerMode,
+    draftId: _draftId,
+    draftEditId: _draftEditId,
+    selection: _selection,
+    resetEpoch: _resetEpoch,
+    revision: _revision,
+    lastTouchedAt: _lastTouchedAt,
+    hostRevision: _hostRevision,
+    numberedBy: _numberedBy,
+    generation: _generation,
+    syncedGeneration: _syncedGeneration,
+    ownerHostId: _ownerHostId,
+    origin: _origin,
+    publication: _publication,
+    supersedes: _supersedes,
+    supersedesRevision: _supersedesRevision,
+    desktopEditBase: _desktopEditBase,
+    desktopEditStart: _desktopEditStart,
+    returnedDraftDeliveries: _returnedDraftDeliveries,
+    chatTitle: _chatTitle,
+    epicTitle: _epicTitle,
+    ...userPayload
+  } = row;
+  return landingDraftContentFingerprint(userPayload);
+}
+
+function hasNewerHostDraft(
+  held: Readonly<Record<string, unknown>>,
+  submitted: Readonly<Record<string, unknown>>,
+): boolean {
+  const heldRev = typeof held.hostRevision === "number" ? held.hostRevision : 0;
+  const subRev =
+    typeof submitted.hostRevision === "number" ? submitted.hostRevision : 0;
+  return heldRev > subRev;
+}
+
+function unseenDraftRow(
+  source: DraftTakeSource,
+  submitted: Readonly<Record<string, unknown>>,
+  current: DraftTakeSlot | null,
+): Record<string, unknown> | null {
+  const held = parseMirroredDraftRow(current?.row);
+  if (held === null) return null;
+  if (draftPayloadFingerprint(held) === draftPayloadFingerprint(submitted))
+    return null;
+  const editId = current?.editId ?? null;
+  if (editId !== null && editId !== source.observedEditId) return held;
+  return hasNewerHostDraft(held, submitted) ? held : null;
+}
+
+const EMPTY_COMPOSER_DOC = {
+  type: "doc" as const,
+  content: [{ type: "paragraph" as const }],
+};
+
+function subtractSubmittedDraftRow(
+  unseen: Readonly<Record<string, unknown>>,
+  submitted: Readonly<Record<string, unknown>>,
+  kind: DraftTakeAddress["kind"],
+): Record<string, unknown> | null {
+  if (
+    kind !== "chat-composer" ||
+    (hasNewerHostDraft(unseen, submitted) &&
+      unseen.generation === unseen.syncedGeneration) ||
+    !isJsonContent(unseen.content, 0) ||
+    !isJsonContent(submitted.content, 0)
+  ) {
+    return { ...unseen };
+  }
+  const remainder = joinComposerEdits(
+    submitted.content,
+    unseen.content,
+    null,
+    EMPTY_COMPOSER_DOC,
+  ).content;
+  if (
+    !contentHasInput(remainder) &&
+    draftPayloadFingerprint({ ...unseen, content: EMPTY_COMPOSER_DOC }) ===
+      draftPayloadFingerprint({ ...submitted, content: EMPTY_COMPOSER_DOC })
+  ) {
+    return null;
+  }
+  return {
+    ...unseen,
+    content: remainder,
+    desktopEditBase: undefined,
+    desktopEditStart: undefined,
+  };
+}
+
 /** Close the observed ID without substituting the latest sibling's payload. */
 export function prepareDraftTake(
   source: DraftTakeSource,
@@ -120,10 +216,11 @@ export function prepareDraftTake(
   if (current !== null && current.draftId !== source.draftId) return null;
   const freshId = randomUUID();
   const editId = current?.editId ?? null;
-  const unseen =
-    editId !== null && editId !== source.observedEditId
-      ? parseMirroredDraftRow(current?.row)
-      : null;
+  const unseen = unseenDraftRow(source, submitted, current);
+  const kept =
+    unseen === null
+      ? null
+      : subtractSubmittedDraftRow(unseen, submitted, source.address.kind);
   return {
     address: source.address,
     draftId: source.draftId,
@@ -132,10 +229,13 @@ export function prepareDraftTake(
     clearGeneration,
     submitted: JSON.stringify(payload),
     kept:
-      unseen === null
+      kept === null
         ? null
         : moveDraftPayload(
-            { ...unseen, draftEditId: editId },
+            {
+              ...kept,
+              ...(editId === null ? {} : { draftEditId: editId }),
+            },
             freshId,
             source.address.kind,
           ),
