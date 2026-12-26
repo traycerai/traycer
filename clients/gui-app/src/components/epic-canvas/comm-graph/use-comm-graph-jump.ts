@@ -35,7 +35,10 @@ import { tagTabsOpenedBeforeTheirCopy } from "@/lib/canvas/tile-open/tag-tabs-op
 import { useHostDirectory } from "@/lib/host";
 import { UNKNOWN_HOST_PLACEHOLDER } from "@/lib/host/constants";
 import { useRemoteSessionsPollReadiness } from "@/hooks/host/use-remote-sessions-poll-readiness";
-import { dialableHostEndpointFor } from "@/lib/host/transport-key";
+import {
+  dialableHostEndpoint,
+  dialableHostEndpointFor,
+} from "@/lib/host/transport-key";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import {
@@ -219,7 +222,7 @@ export function useCommGraphJump(
       if (
         place === null ||
         at === null ||
-        !availableHostIds.has(at.readingHostId)
+        dialableHostEndpoint(directory.findById(at.readingHostId)) === null
       ) {
         return;
       }
@@ -237,7 +240,7 @@ export function useCommGraphJump(
       requestTileJump(node.hostId, agent.id, placement.instanceId, place);
     },
     [
-      availableHostIds,
+      directory,
       epicId,
       openTileReportingPlacement,
       requestJump,

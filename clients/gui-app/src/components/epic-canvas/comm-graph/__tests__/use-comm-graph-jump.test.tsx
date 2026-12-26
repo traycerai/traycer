@@ -903,6 +903,30 @@ describe("a click", () => {
     expect(onlyTile()).toMatchObject({ type: "published-chat" });
     expectNothingSent();
   });
+
+  it("sends the tab to its place when the copy's computer came in reach, though nobody was told", () => {
+    reach(AGENT_HOST_ID, "dialable");
+    renderRow(MOVED_CARD, WAYS[1].event);
+    reach(AGENT_HOST_ID, "not-dialable");
+    reach(SESSION_HOST_ID, "dialable");
+
+    click(SCROLL_LINK);
+
+    expect(onlyTile()).toMatchObject({ type: "published-chat" });
+    expectOpenedTabSentTo("message");
+  });
+
+  it("sends nothing when the computer the chat is read from went out of reach, though nobody was told", () => {
+    reachPool();
+    const store = renderRecordedRow(AGENT_HOST_ID);
+    act(() => store.setState({ chatRecordHeads: headOf(AGENT_HOST_ID) }));
+    hostDirectory.entries.delete(poolEntry.hostId);
+
+    click(SCROLL_LINK);
+
+    expect(onlyTile()).toMatchObject({ type: "chat", hostId: AGENT_HOST_ID });
+    expectNothingSent();
+  });
 });
 
 /** `count` messages from the first agent to the moved chat, each with a place. */
