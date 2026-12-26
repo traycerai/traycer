@@ -1,69 +1,163 @@
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 import { afterEach, describe, expect, it } from "vitest";
+import type { EpicMigrationLesson } from "@traycer/protocol/host/epic/migration-lesson";
+import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
+import type { OpenedStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import {
-  recordNegotiatedHostManifest,
-  resetNegotiatedManifests,
-} from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
-import {
-  EpicSessionContext,
-  handleHostIds,
-} from "@/lib/registries/epic-session-registry";
-import { openStoreForTestAtHost } from "@/stores/epics/open-epic/test-support/open-store-for-test";
-import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
+  DUE_LESSON,
+  EXPECTED_LESSON,
+  PENDING_LESSON,
+  lessonSnapshot,
+  lessonSync,
+  makeRig,
+  parsed,
+} from "@/stores/epics/open-epic/test-support/migration-lesson-stream-rig";
 import { useMigrationLesson } from "../use-migration-lesson";
 
-const HOST_ID = "lesson-host";
+afterEach(cleanup);
+
+function renderLesson(handle: OpenedStoreForTest) {
+  const values: (EpicMigrationLesson | null)[] = [];
+  const wrapper = ({ children }: { readonly children: ReactNode }) =>
+    createElement(EpicSessionContext.Provider, { value: handle }, children);
+  const hook = renderHook(
+    () => {
+      const lesson = useMigrationLesson();
+      values.push(lesson);
+      return lesson;
+    },
+    { wrapper },
+  );
+  return { hook, values };
+}
 
 describe("useMigrationLesson", () => {
-  afterEach(() => {
-    cleanup();
-    resetNegotiatedManifests();
+  it("shows expected, hides it during a real disconnect, and clears on the new snapshot", async () => {
+    const { rig, transport } = await makeRig(6);
+    const { hook } = renderLesson(rig.handle);
+    await act(async () => {
+      transport.send(lessonSnapshot(EXPECTED_LESSON, "lesson-epoch-1", null));
+      await rig.handle.flush();
+    });
+    expect(hook.result.current).toEqual(EXPECTED_LESSON);
+
+    await act(async () => {
+      transport.drop();
+      await rig.handle.flush();
+    });
+    expect(hook.result.current).toBeNull();
+    expect(rig.handle.store.getState().lesson).toEqual(EXPECTED_LESSON);
+
+    await act(async () => {
+      transport.reconnect(6, lessonSnapshot(undefined, "lesson-epoch-2", null));
+      await rig.handle.flush();
+    });
+    expect(hook.result.current).toBeNull();
   });
 
-  it("shows a stored word only after this host's handshake serves close", () => {
-    const handle = openStoreForTestAtHost(
-      {
-        epicId: "lesson-epic",
-        userId: null,
-        factories: silentLaneFactories(),
-        writeCommand: null,
-      },
-      HOST_ID,
-    );
-    handleHostIds.set(handle, HOST_ID);
-    handle.store.setState({
-      lesson: {
-        state: "due",
-        migratedAt: 42,
-        hideForOtherTasks: "unset",
-      },
-    });
-    const wrapper = ({ children }: { readonly children: ReactNode }) =>
-      createElement(EpicSessionContext.Provider, { value: handle }, children);
-    const hook = renderHook(useMigrationLesson, { wrapper });
-    expect(hook.result.current).toBeNull();
+  it("hides the stored word when a frame names a new authority epoch", async () => {
+    const { rig, transport } = await makeRig(6);
+    const { hook } = renderLesson(rig.handle);
 
-    act(() => {
-      recordNegotiatedHostManifest(HOST_ID, {});
+    await act(async () => {
+      transport.send(lessonSnapshot(DUE_LESSON, "lesson-epoch-1", null));
+      await rig.handle.flush();
+    });
+    expect(hook.result.current).toEqual(DUE_LESSON);
+
+    await act(async () => {
+      transport.send(
+        parsed({
+          kind: "dirtyChanged",
+          authorityEpoch: "lesson-epoch-2",
+          dirty: true,
+        }),
+      );
+      await rig.handle.flush();
     });
     expect(hook.result.current).toBeNull();
+    expect(rig.handle.store.getState().lesson).toEqual(DUE_LESSON);
+  });
 
-    act(() => {
-      recordNegotiatedHostManifest(HOST_ID, {
-        "epic.closeMigrationLesson": { major: 1, minor: 0 },
-      });
+  it("hides a late cloud status word after the new epoch snapshot", async () => {
+    const { rig, transport } = await makeRig(6);
+    const { hook } = renderLesson(rig.handle);
+    await act(async () => {
+      transport.send(lessonSnapshot(DUE_LESSON, "lesson-epoch-1", null));
+      await rig.handle.flush();
     });
-    expect(hook.result.current).toEqual({
-      state: "due",
-      migratedAt: 42,
-      hideForOtherTasks: "unset",
-    });
-
-    act(() => {
-      recordNegotiatedHostManifest(HOST_ID, {});
+    await act(async () => {
+      transport.send(lessonSnapshot(undefined, "lesson-epoch-2", null));
+      await rig.handle.flush();
     });
     expect(hook.result.current).toBeNull();
-    handle.dispose();
+
+    await act(async () => {
+      transport.send(lessonSync(DUE_LESSON, "lesson-epoch-1"));
+      await rig.handle.flush();
+    });
+    expect(hook.result.current).toBeNull();
+  });
+
+  it("shows a word when a later snapshot returns to an earlier epoch name", async () => {
+    const { rig, transport } = await makeRig(6);
+    const { hook } = renderLesson(rig.handle);
+    await act(async () => {
+      transport.send(lessonSnapshot(DUE_LESSON, "lesson-epoch-1", null));
+      await rig.handle.flush();
+    });
+    await act(async () => {
+      transport.send(lessonSnapshot(undefined, "lesson-epoch-2", null));
+      await rig.handle.flush();
+    });
+    await act(async () => {
+      transport.send(lessonSnapshot(DUE_LESSON, "lesson-epoch-1", null));
+      await rig.handle.flush();
+    });
+    expect(hook.result.current).toEqual(DUE_LESSON);
+  });
+
+  it("moves directly from expected to pending across an authority replacement", async () => {
+    const { rig, transport } = await makeRig(6);
+    const { hook, values } = renderLesson(rig.handle);
+    await act(async () => {
+      transport.send(lessonSnapshot(EXPECTED_LESSON, "lesson-epoch-1", null));
+      await rig.handle.flush();
+    });
+    expect(hook.result.current).toEqual(EXPECTED_LESSON);
+    const beforeReplacement = values.length;
+
+    await act(async () => {
+      transport.send(lessonSnapshot(PENDING_LESSON, "lesson-epoch-2", null));
+      await rig.handle.flush();
+    });
+    expect(hook.result.current).toEqual(PENDING_LESSON);
+    expect(values.slice(beforeReplacement)).toContainEqual(PENDING_LESSON);
+    expect(values.slice(beforeReplacement)).not.toContain(null);
+  });
+
+  it("keeps the word visible across a held pause and continued resume", async () => {
+    const { rig, transport } = await makeRig(6);
+    const { hook } = renderLesson(rig.handle);
+    await act(async () => {
+      transport.send(lessonSnapshot(DUE_LESSON, "lesson-epoch-1", null));
+      await rig.handle.flush();
+    });
+    expect(hook.result.current).toEqual(DUE_LESSON);
+
+    await act(async () => {
+      transport.hold();
+      await rig.handle.flush();
+    });
+    expect(rig.handle.store.getState().hasCurrentStatusSnapshot).toBe(true);
+    expect(hook.result.current).toEqual(DUE_LESSON);
+
+    await act(async () => {
+      transport.resume();
+      await rig.handle.flush();
+    });
+    expect(rig.handle.store.getState().hasCurrentStatusSnapshot).toBe(true);
+    expect(hook.result.current).toEqual(DUE_LESSON);
   });
 });

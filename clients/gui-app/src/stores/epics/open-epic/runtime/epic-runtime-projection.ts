@@ -417,6 +417,13 @@ export interface EpicControlProjection {
    */
   readonly lesson: EpicMigrationLesson | null;
   /**
+   * Whether a status snapshot has arrived on this connection under the epoch
+   * the host last named. Until then, what an earlier connection or epoch said
+   * is kept but is not the host's word now. A connection that is held and
+   * resumed is still the same one.
+   */
+  readonly hasCurrentStatusSnapshot: boolean;
+  /**
    * Whether the peer serving this stream negotiated the `@1.6` minor that
    * carries the three legs above - `s5-status-truthfulness`.
    *
@@ -529,6 +536,7 @@ export const INITIAL_CONTROL_PROJECTION: EpicControlProjection = Object.freeze({
   refusedChanges: NO_REFUSED_CHANGES,
   conversionLoss: null,
   lesson: null,
+  hasCurrentStatusSnapshot: false,
   durabilityLegsNegotiated: false,
   durabilityStatusNegotiated: false,
   retainedDurabilityStatus: null,

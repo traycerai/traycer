@@ -820,6 +820,13 @@ export interface OpenEpicState {
    */
   readonly lesson: EpicMigrationLesson | null;
   /**
+   * Whether a status snapshot has arrived on this connection under the epoch
+   * the host last named. Until then, what an earlier connection or epoch said
+   * is kept but is not the host's word now. A connection that is held and
+   * resumed is still the same one.
+   */
+  readonly hasCurrentStatusSnapshot: boolean;
+  /**
    * Whether the peer serving this stream negotiated the `@1.6` minor that
    * carries the three legs above - `s5-status-truthfulness`. Every one of
    * those legs is optional on the wire, so `null` alone cannot say WHICH

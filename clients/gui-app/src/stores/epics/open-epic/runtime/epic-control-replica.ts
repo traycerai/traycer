@@ -421,6 +421,7 @@ export function createEpicControlReplica(
     | "refusedChanges"
     | "conversionLoss"
     | "lesson"
+    | "hasCurrentStatusSnapshot"
     | "durabilityLegsNegotiated"
     | "durabilityStatusNegotiated"
     | "retainedDurabilityStatus"
@@ -445,6 +446,7 @@ export function createEpicControlReplica(
       refusedChanges,
       conversionLoss,
       lesson,
+      hasCurrentStatusSnapshot: hasFreshRootSnapshotForOpenCycle,
       durabilityLegsNegotiated,
       durabilityStatusNegotiated,
       retainedDurabilityStatus,

@@ -24,6 +24,9 @@ const timestampSchema = lazySchema(() => z.number().int().nonnegative());
  *   chose. With the tick on there is no lesson, so `on` is not a value here.
  *
  * Absent is the final answer: nothing to show, and an open lesson closes.
+ *
+ * A host sends a word only if it serves `epic.closeMigrationLesson`. The word
+ * is that statement: an app needs no other proof that the close can be saved.
  */
 export const epicMigrationLessonSchema = lazySchema(() =>
   z.discriminatedUnion("state", [
@@ -69,8 +72,9 @@ const migrationLessonRefusedSchema = lazySchema(() =>
  * `saved` means the close is stored on that computer. A second call for the
  * same close waits for that same save.
  *
- * Optional and off the released floor. An app shows no lesson on a host that
- * does not serve it, because closing it could not be saved.
+ * Optional and off the released floor. A host that does not serve it sends no
+ * `lesson` word. Should one do so all the same, the call is unsupported there,
+ * and an app treats that as a close that was not saved, like any other.
  */
 export const closeMigrationLessonRequestSchema = lazySchema(() =>
   z.object({
