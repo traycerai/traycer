@@ -13,6 +13,7 @@ import {
   TEAM_OWNER,
   WHOLE_ENVIRONMENT,
   skillOn,
+  skillWithCopy,
 } from "./skill-list-world";
 import { writableRepository } from "./skill-repository-world";
 import { groupBy, heading } from "./skill-store-list-test-support";
@@ -31,6 +32,7 @@ import {
   traycerSkill,
   unmountSkillsPage,
   waitingChange,
+  minutesAgo,
   type ListedSkill,
   type ShellAnswer,
 } from "./skill-store-test-support";
@@ -557,7 +559,11 @@ describe("the skills that are ticked", () => {
     shell.skills = [
       skillOn(TEAM_OWNER, "handover", [EVERYWHERE]),
       {
-        ...skillOn(ACME_OWNER, "releases", [EVERYWHERE]),
+        // Changed before "handover", so that the list and the sentence name it second.
+        ...skillWithCopy(ACME_OWNER, "releases", {
+          places: [EVERYWHERE],
+          changedAt: minutesAgo(20),
+        }),
         reviewer: false,
       },
     ];
