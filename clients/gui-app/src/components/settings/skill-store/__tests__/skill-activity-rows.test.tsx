@@ -12,6 +12,7 @@ import {
   byBot,
   byBotChat,
   byWorkerOf,
+  botPictureIn,
   byPerson,
   bySource,
   diffLines,
@@ -466,7 +467,7 @@ describe("who History says made a thread's or a worker's change", () => {
       ["proposed", "Pull request #7 raised", "Proposed by Scribe"],
     ]);
     const [worker, loose] = rows.map((each) => partsOf(each)[2]);
-    expect(worker.querySelector(".lucide-bot")).not.toBeNull();
+    expect(botPictureIn(worker, "chat-release")).not.toBeNull();
     expect(loose.querySelector(".lucide-layers")).not.toBeNull();
     expect(loose.querySelector(".lucide-bot")).toBeNull();
   });

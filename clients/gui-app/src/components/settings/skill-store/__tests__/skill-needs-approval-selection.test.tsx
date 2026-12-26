@@ -14,6 +14,7 @@ import {
   SkillStoreShell,
   answered,
   byAgent,
+  botPictureIn,
   byBotChat,
   byWorkerOf,
   findNotice,
@@ -906,15 +907,14 @@ describe("Needs approval selection lifecycle and bulk settlement outcomes", () =
     await user.click(needsApprovalRowButton(strip, "notes", false));
     const dialog = await screen.findByRole("dialog", { name: "notes" });
 
-    for (const [who, sign] of [
-      ["Release bot", ".lucide-bot"],
-      ["Release 2.1", ".lucide-layers"],
-    ]) {
-      const tab = within(dialog).getByRole("tab", {
+    const tabOf = (who: string) =>
+      within(dialog).getByRole("tab", {
         name: new RegExp(`^${who.replaceAll(".", "\\.")}`),
       });
-      expect(tab.querySelector(sign)).not.toBeNull();
-      await user.click(tab);
+    expect(botPictureIn(tabOf("Release bot"), "chat-release")).not.toBeNull();
+    expect(tabOf("Release 2.1").querySelector(".lucide-layers")).not.toBeNull();
+    for (const who of ["Release bot", "Release 2.1"]) {
+      await user.click(tabOf(who));
       const shown = within(dialog).getByRole("tabpanel");
       // Over the proposed side of the comparison, beside "Yours".
       expect(await within(shown).findByText(who)).toBeTruthy();

@@ -1709,6 +1709,14 @@ export function said(element: HTMLElement): string {
   return element.textContent.replaceAll("\u00a0", " ");
 }
 
+/** The picture of the bot `chatId` drawn inside `root`; null where there is none. */
+export function botPictureIn(
+  root: HTMLElement,
+  chatId: string,
+): HTMLElement | null {
+  return within(root).queryByTestId(`bot-mascot-${chatId}`);
+}
+
 /**
  * The figure the sprite of the bot `chatId` draws inside `root`, as markup:
  * its saved look, or the one its id alone gives.
