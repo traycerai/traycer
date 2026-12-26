@@ -1,8 +1,13 @@
 import { useMobileHeaderStore } from "@/stores/layout/mobile-header-store";
 import { createPersistentMemoryHistory } from "@/lib/persistent-history";
+import {
+  EpicSurfaceRoute,
+  OnActiveEpicSurface,
+} from "@/components/epic-tabs/epic-surface-route";
 import { EpicSurfaceActiveContext } from "@/components/epic-tabs/epic-surface-route-context";
 import { FirstLanding } from "@/components/epic-canvas/first-landing";
 import { CommandPaletteRouterContext } from "@/components/command-palette/command-palette-context";
+import { epicPathname } from "@/lib/routes";
 import { routerAdapterFor } from "@/lib/keybindings/router-adapter";
 import { setPhoneLayoutOnly } from "@/lib/mobile-app";
 import { assistantTaskIdFor } from "@traycer/protocol/host/epic/assistant-task";
@@ -999,6 +1004,11 @@ if (options.has("shell")) {
   window.__taskReady = () => SESSION.store.setState({ snapshotLoaded: true });
 }
 function LandingRoute() {
+  const focusPaneId = useEpicCanvasStore((state) =>
+    options.has("closed")
+      ? (state.canvasByTabId[tabId]?.activePaneId ?? undefined)
+      : undefined,
+  );
   useEpicRouteSynchronization({
     epicId: EPIC_ID,
     tabId,
@@ -1006,13 +1016,40 @@ function LandingRoute() {
     focusArtifactId: undefined,
     focusAgentPublicId: undefined,
     focusThreadId: undefined,
-    focusPaneId: options.has("closed")
-      ? (useEpicCanvasStore.getState().canvasByTabId[tabId]?.activePaneId ??
-        undefined)
-      : undefined,
+    focusPaneId,
     focusTileInstanceId: undefined,
   });
   return null;
+}
+
+const warmRoute = Promise.withResolvers<void>();
+
+function LandingShell({
+  active,
+  ready,
+}: {
+  readonly active: boolean;
+  readonly ready: boolean;
+}) {
+  const task = (
+    <FirstLanding epicId={EPIC_ID} tabId={tabId}>
+      <EpicShell epicId={EPIC_ID} tabId={tabId} />
+      {ready ? (
+        <OnActiveEpicSurface>
+          <LandingRoute />
+        </OnActiveEpicSurface>
+      ) : null}
+    </FirstLanding>
+  );
+  if (options.has("warm"))
+    return (
+      <EpicSurfaceRoute epicId={EPIC_ID} tabId={tabId}>
+        {task}
+      </EpicSurfaceRoute>
+    );
+  return (
+    <EpicSurfaceActiveContext value={active}>{task}</EpicSurfaceActiveContext>
+  );
 }
 
 function FirstTask() {
@@ -1031,7 +1068,12 @@ function FirstTask() {
   const [active, activate] = useState(!options.has("history"));
   useLayoutEffect(() => {
     window.__mountTask = () => setOpen(true);
-    window.__activateHistoryTask = activate;
+    window.__activateHistoryTask = options.has("warm")
+      ? (ownRoute) => {
+          if (ownRoute) warmRoute.resolve();
+          else void router.navigate({ to: "/" });
+        }
+      : activate;
     window.__giveHandle = () => {
       getOpenEpicRegistry().acquire(EPIC_ID, () => SESSION);
       giveHandle(true);
@@ -1039,7 +1081,17 @@ function FirstTask() {
   }, []);
   if (!open)
     return (
-      <button className="mt-32" type="button" onClick={() => setOpen(true)}>
+      <button
+        className="mt-32"
+        type="button"
+        onClick={() => {
+          setOpen(true);
+          if (options.has("warm"))
+            void router.navigate({
+              href: epicPathname({ epicId: EPIC_ID, tabId }),
+            });
+        }}
+      >
         Open task
       </button>
     );
@@ -1050,12 +1102,7 @@ function FirstTask() {
           <RootDndProvider>
             <div className="flex h-safe-dvh w-full">
               {landing ? (
-                <EpicSurfaceActiveContext value={active}>
-                  <FirstLanding epicId={EPIC_ID} tabId={tabId}>
-                    <EpicShell epicId={EPIC_ID} tabId={tabId} />
-                    {active && ready ? <LandingRoute /> : null}
-                  </FirstLanding>
-                </EpicSurfaceActiveContext>
+                <LandingShell active={active} ready={ready} />
               ) : (
                 <EpicShell epicId={EPIC_ID} tabId={tabId} />
               )}
@@ -1139,8 +1186,13 @@ const indexRoute = createRoute({
   path: "/",
   component: () => null,
 });
+const taskRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/epics/$epicId/$tabId",
+  loader: () => warmRoute.promise,
+});
 const router = createRouter({
-  routeTree: rootRoute.addChildren([indexRoute]),
+  routeTree: rootRoute.addChildren([indexRoute, taskRoute]),
   history: landing
     ? createPersistentMemoryHistory("/", null)
     : createMemoryHistory({ initialEntries: ["/"] }),

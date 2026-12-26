@@ -220,3 +220,58 @@ for (const width of [960, 390]) {
     },
   );
 }
+
+async function openWarmTask(page: Page, width: number) {
+  await page.setViewportSize({ width, height: 740 });
+  await page.goto(
+    fixture("chat-unlabelled-closed") +
+      "?restore&holdReads&shell&arm&firstOpen&landing&warm",
+  );
+  await page.waitForFunction(() => window.__giveHandle !== undefined);
+  await page.evaluate(() => {
+    window.__giveHandle?.();
+    window.__taskReady?.();
+    window.__answerRecords?.(false);
+  });
+  const film = await watch(page);
+  await page.getByText("Open task", { exact: true }).click();
+  await page.getByTestId("epic-shell").waitFor();
+  await nextFrames(page, 4);
+  return film;
+}
+
+test("leaving a pending warm task route releases the visible inactive pane", async ({
+  page,
+}) => {
+  const film = await openWarmTask(page, 960);
+  await page.evaluate(() => window.__activateHistoryTask?.(false));
+  await expect(page.getByTestId("pane-opener")).toBeVisible();
+  await nextFrames(page, 3);
+  expect(await film.evaluate((finish) => finish())).toEqual([
+    expect.stringMatching(/^Loading conversation… [\d.]+,[\d.]+$/),
+    "choices",
+  ]);
+});
+
+for (const width of [960, 390]) {
+  test(
+    "warm task while History navigation is pending " + width,
+    async ({ page }) => {
+      const film = await openWarmTask(page, width);
+      await page.evaluate(() => window.__activateHistoryTask?.(true));
+      await page.waitForFunction(
+        () => window.__restoreChat !== undefined,
+        undefined,
+        { timeout: 3000 },
+      );
+      await nextFrames(page, 3);
+      await page.evaluate(() => window.__restoreChat?.arrive());
+      await expect(page.locator("[data-message-id]").first()).toBeVisible();
+      await nextFrames(page, 3);
+      expect(await film.evaluate((finish) => finish())).toEqual([
+        expect.stringMatching(/^Loading conversation… [\d.]+,[\d.]+$/),
+        "header|messages|editor",
+      ]);
+    },
+  );
+}
