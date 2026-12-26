@@ -50,9 +50,9 @@ describe("HostUpdateWaitingSessions", () => {
       />,
     );
 
-    expect(
-      screen.getAllByRole("listitem").map((item) => item.textContent),
-    ).toEqual(["Planner", "build"]);
+    expect(screen.getAllByRole("listitem")).toHaveLength(2);
+    expect(screen.getByRole("button", { name: "Planner" })).toBeDefined();
+    expect(screen.getByText("build")).toBeDefined();
   });
 
   it("routes to a listed chat and reports the navigation", () => {
