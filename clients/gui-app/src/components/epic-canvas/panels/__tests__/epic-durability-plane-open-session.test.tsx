@@ -284,6 +284,7 @@ async function waitForPill(): Promise<void> {
     expect(directory?.hasConcludedDiscovery()).toBe(true);
     expect(directory?.isRefreshing()).toBe(false);
   });
+  await act(async () => {});
 }
 
 /**
