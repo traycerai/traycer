@@ -824,6 +824,7 @@ const CANVAS_REGIONS = [
   "access",
   "model",
   "mic",
+  "call",
 ];
 
 async function mountedRegions(page: Page): Promise<readonly string[]> {

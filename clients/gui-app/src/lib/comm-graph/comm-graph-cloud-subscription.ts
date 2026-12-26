@@ -8,21 +8,18 @@ import {
   type CommGraphHostStatus,
   type CommGraphSnapshot,
 } from "@/lib/comm-graph/comm-graph-events";
+import {
+  CommGraphCloudRelay,
+  sameOrderedHostIds,
+  type CommGraphRelayReconciliation,
+  type CommGraphRelayTurn,
+} from "@/lib/comm-graph/comm-graph-cloud-relay";
 import { commGraphEventKey } from "@/lib/comm-graph/comm-graph-timeline";
-import { appLogger } from "@/lib/logger";
 
 export type CommGraphCloudAvailability =
   | "pending"
   | "available"
   | "unsupported";
-
-const RECONNECTING_RELAY_FAILOVER_MS = 15_000;
-
-/** The two halves of one directory update, installed together. */
-export interface CommGraphRelayReconciliation {
-  readonly hostIds: ReadonlyArray<string>;
-  readonly readinessKeys: ReadonlyMap<string, string>;
-}
 
 export interface CommGraphCloudSubscriptionHandlers {
   readonly onAvailability: (availability: "available") => void;
@@ -65,15 +62,10 @@ export class CommGraphCloudSubscriptionManager {
   private readonly opener: CommGraphCloudSubscriptionOpener;
   private readonly onRowsPruned: (rowKeys: ReadonlySet<string>) => void;
   private readonly listeners = new Set<() => void>();
-  private relayHostIds: ReadonlyArray<string> = [];
-  private relayReadinessKeys = new Map<string, string>();
+  private readonly relay: CommGraphCloudRelay;
   /** Every host whose agents this epic projects. The cloud feed is shared
    * across them, so its state must not be shown only on the transport relay. */
   private originHostIds: ReadonlyArray<string> = [];
-  private rejectedRelayHostIds = new Set<string>();
-  private unsupportedRelayHostIds = new Set<string>();
-  private relayHostId: string | null = null;
-  private relayStatus: CommGraphHostStatus = "connecting";
   private publishedRelayStatus: CommGraphHostStatus = "connecting";
   private cursor: HostCommunicationGraphCloudFeedCursor | null = null;
   private historyBoundary: number | null = null;
@@ -82,14 +74,10 @@ export class CommGraphCloudSubscriptionManager {
   private availability: CommGraphCloudAvailability = "pending";
   private events: CommGraphEvent[] = [];
   private lastArrival: CommGraphEvent | null = null;
-  private handle: CommGraphCloudSubscriptionHandle | null = null;
-  private reconnectingFailoverTimer: number | null = null;
   private readonly dataCommitWindowMs: number;
   private dataCommitTimer: number | null = null;
   /** When the snapshot was last published, by any path. */
   private lastCommitAt = Number.NEGATIVE_INFINITY;
-  private generation = 0;
-  private attached = false;
   private disposed = false;
   private snapshot: CommGraphSnapshot = {
     events: [],
@@ -113,121 +101,29 @@ export class CommGraphCloudSubscriptionManager {
     this.opener = opener;
     this.onRowsPruned = onRowsPruned;
     this.dataCommitWindowMs = dataCommitWindowMs;
+    this.relay = new CommGraphCloudRelay(
+      epicId,
+      (turn) => this.openStream(turn),
+      () => {
+        if (this.relay.isUnsupported()) this.availability = "unsupported";
+        this.commit();
+      },
+    );
   }
 
   setRelayHostIds(hostIds: ReadonlyArray<string>): void {
     if (this.disposed) return;
-    const next = Array.from(new Set(hostIds));
-    if (sameOrderedHostIds(next, this.relayHostIds)) return;
-    this.relayHostIds = next;
-    this.retainVerdictsForListedHosts(next);
-    if (this.relayHostId !== null && next.includes(this.relayHostId)) {
-      this.scheduleReconnectingFailover(this.relayHostId);
-      return;
-    }
-    this.closeCurrent();
-    if (this.attached) this.openNextRelay();
-    this.commit();
+    this.relay.setRelayHostIds(hostIds);
   }
 
-  /**
-   * Clears retained dial verdicts when the directory changes the transport
-   * identity of a relay without changing its host ID. This lets a host that
-   * published late, restarted, or upgraded get another cloud-feed attempt.
-   */
   setRelayReadinessKeys(readinessKeys: ReadonlyMap<string, string>): void {
     if (this.disposed) return;
-    const changedHostIds = changedReadinessHostIds(
-      this.relayReadinessKeys,
-      readinessKeys,
-    );
-    if (changedHostIds.size === 0) return;
-    this.relayReadinessKeys = new Map(readinessKeys);
-    if (!this.attached) return;
-    this.clearVerdictsFor(changedHostIds);
-    // A re-enrollment can keep the same host ID while rotating the relay's
-    // transport identity. Reopen an active stream as well as retrying failed
-    // candidates so it renegotiates with the new key rather than retaining a
-    // stale authenticated channel. An unrelated host's directory update must
-    // not interrupt a healthy relay.
-    if (this.relayHostId !== null && changedHostIds.has(this.relayHostId)) {
-      this.closeCurrent();
-      this.openNextRelay();
-    } else if (this.handle === null) {
-      this.openNextRelay();
-    }
-    if (this.relayHostId !== null) {
-      this.scheduleReconnectingFailover(this.relayHostId);
-    }
-    this.commit();
+    this.relay.setRelayReadinessKeys(readinessKeys);
   }
 
-  /**
-   * Installs a relay list and its readiness keys as ONE update, with every
-   * dial-affecting side effect deferred until both are installed.
-   *
-   * The two setters above are each a complete update on their own - they close
-   * and reopen synchronously - so pushing the two halves of a single directory
-   * change through them in sequence makes the manager act on half-installed
-   * state twice: the first call decides against the other half's stale value,
-   * and a terminal verdict the opener reports SYNCHRONOUSLY during that open
-   * (the replay `openNextRelay` guards below) is then wiped by the second
-   * call's readiness sweep, so the relay it just refused becomes a candidate
-   * again. Both are artifacts of the split, not decisions anyone made. They
-   * stay because the registry's acquire path and the manager suites still push
-   * one half at a time.
-   *
-   * Every verdict edit here therefore happens BEFORE any open, which is what
-   * makes a verdict produced during this reconcile survive it.
-   */
   reconcileRelays(reconciliation: CommGraphRelayReconciliation): void {
     if (this.disposed) return;
-    const nextHostIds = Array.from(new Set(reconciliation.hostIds));
-    const hostIdsUnchanged = sameOrderedHostIds(nextHostIds, this.relayHostIds);
-    const changedHostIds = changedReadinessHostIds(
-      this.relayReadinessKeys,
-      reconciliation.readinessKeys,
-    );
-    // The conjunction of the two setters' own no-op guards. The hook rebuilds
-    // both memos by identity on every directory re-emit, and an update that
-    // moves neither value is one neither setter would have acted on.
-    if (hostIdsUnchanged && changedHostIds.size === 0) return;
-
-    this.relayHostIds = nextHostIds;
-    this.relayReadinessKeys = new Map(reconciliation.readinessKeys);
-    // Retry the hosts whose transport identity moved, then drop the verdicts
-    // of hosts that are no longer candidates at all. Clearing while detached
-    // is inert rather than a widening: `attach` discards both sets wholesale.
-    this.clearVerdictsFor(changedHostIds);
-    this.retainVerdictsForListedHosts(nextHostIds);
-
-    // One decision for the incumbent. Relay preference applies at SELECTION:
-    // a healthy relay is not torn down because a higher-priority candidate
-    // appeared ahead of it, nor because an unrelated host's readiness moved.
-    // Only its OWN transport identity changing, or its removal from the list,
-    // reopens - and the reopen then picks up the new order. `openNextRelay`
-    // no-ops while a handle is held, so the single call below is the whole
-    // decision: reopen after a close, open when nothing is held, keep
-    // otherwise.
-    const incumbentHostId = this.relayHostId;
-    if (
-      incumbentHostId !== null &&
-      (!nextHostIds.includes(incumbentHostId) ||
-        changedHostIds.has(incumbentHostId))
-    ) {
-      this.closeCurrent();
-    }
-    this.openNextRelay();
-
-    // An incumbent that has been `reconnecting` with nowhere to fail over arms
-    // no deadline, so a newly listed alternative - or one whose `unsupported`
-    // verdict the readiness change above just cleared - has to be able to arm
-    // the timer that was previously ineligible. The call preserves an
-    // already-armed deadline, so a pure reorder never restarts the budget.
-    if (this.relayHostId !== null) {
-      this.scheduleReconnectingFailover(this.relayHostId);
-    }
-    this.commit();
+    this.relay.reconcileRelays(reconciliation);
   }
 
   setOriginHostIds(hostIds: ReadonlyArray<string>): void {
@@ -239,25 +135,13 @@ export class CommGraphCloudSubscriptionManager {
   }
 
   attach(): void {
-    if (this.disposed || this.attached) return;
-    this.attached = true;
-    // Unsupported and failed are verdicts for a single retained dial cycle,
-    // not permanent facts about a host. A close/reopen must retry the current
-    // set so a restarted or upgraded host can become the cloud relay.
-    this.rejectedRelayHostIds.clear();
-    this.unsupportedRelayHostIds.clear();
-    this.openNextRelay();
+    if (this.disposed) return;
+    this.relay.attach();
   }
 
   detach(): void {
-    if (!this.attached) return;
-    this.attached = false;
-    this.closeCurrent();
-    // Retained cloud rows remain readable while authorization is unavailable,
-    // but a detached relay must not advertise them as a live feed. This marks
-    // retained data as non-live; retries resume only on attach. Feed-health UI
-    // gates on isAttached(), so detaching does not claim an active retry.
-    this.relayStatus = "reconnecting";
+    if (!this.relay.isAttached()) return;
+    this.relay.detach();
     // A later attach opens a new stream whose first snapshot is backlog learned
     // while this surface was absent. Retain rows/cursor, but start a fresh
     // arrival boundary so that backlog cannot pulse as live activity.
@@ -269,15 +153,7 @@ export class CommGraphCloudSubscriptionManager {
   }
 
   redialHosts(hostIds: ReadonlyArray<string>): void {
-    if (
-      !this.attached ||
-      this.relayHostId === null ||
-      !hostIds.includes(this.relayHostId)
-    ) {
-      return;
-    }
-    this.closeCurrent();
-    this.openNextRelay();
+    this.relay.redialHosts(hostIds);
   }
 
   getAvailability(): CommGraphCloudAvailability {
@@ -290,7 +166,7 @@ export class CommGraphCloudSubscriptionManager {
 
   /** See `CommGraphSubscriptionManager.isAttached`. */
   isAttached(): boolean {
-    return this.attached;
+    return this.relay.isAttached();
   }
 
   isInitialHistoryCaughtUp(): boolean {
@@ -327,109 +203,36 @@ export class CommGraphCloudSubscriptionManager {
     return this.disposed;
   }
 
-  /**
-   * Retries the hosts whose transport identity moved. Both verdicts are
-   * per-dial-cycle judgements about a specific transport, so a host that
-   * published late, restarted, upgraded or was re-enrolled gets another turn.
-   */
-  private clearVerdictsFor(hostIds: ReadonlySet<string>): void {
-    for (const hostId of hostIds) {
-      this.rejectedRelayHostIds.delete(hostId);
-      this.unsupportedRelayHostIds.delete(hostId);
-    }
-  }
-
-  /** Drops the verdicts of hosts that are no longer candidates at all. */
-  private retainVerdictsForListedHosts(hostIds: ReadonlyArray<string>): void {
-    this.rejectedRelayHostIds = new Set(
-      Array.from(this.rejectedRelayHostIds).filter((hostId) =>
-        hostIds.includes(hostId),
-      ),
-    );
-    this.unsupportedRelayHostIds = new Set(
-      Array.from(this.unsupportedRelayHostIds).filter((hostId) =>
-        hostIds.includes(hostId),
-      ),
-    );
-  }
-
-  private openNextRelay(): void {
-    if (!this.attached || this.handle !== null) return;
-    const hostId = this.relayHostIds.find(
-      (candidate) => !this.rejectedRelayHostIds.has(candidate),
-    );
-    if (hostId === undefined) {
-      if (
-        this.relayHostIds.length > 0 &&
-        this.relayHostIds.every((candidate) =>
-          this.unsupportedRelayHostIds.has(candidate),
-        )
-      ) {
-        this.availability = "unsupported";
-      }
-      this.commit();
-      return;
-    }
-    this.relayHostId = hostId;
-    this.relayStatus = "connecting";
-    this.generation += 1;
-    const generation = this.generation;
-    const isCurrent = (): boolean =>
-      !this.disposed &&
-      this.relayHostId === hostId &&
-      this.generation === generation;
-    try {
-      const handle = this.opener({
-        hostId,
-        epicId: this.epicId,
-        readSinceCursor: () => this.cursor,
-        handlers: {
-          onAvailability: () => {
-            if (!isCurrent()) return;
-            this.applyAvailability();
-          },
-          onSnapshot: (events, headVersion, frontier) => {
-            if (!isCurrent()) return;
-            this.apply(events, headVersion, frontier);
-          },
-          onEvent: (event) => {
-            if (!isCurrent()) return;
-            this.apply([event], null, null);
-          },
-          onCaughtUp: (cursor, headVersion) => {
-            if (!isCurrent()) return;
-            this.applyCaughtUp(cursor, headVersion);
-          },
-          onStatus: (status) => {
-            if (!isCurrent()) return;
-            this.applyStatus(hostId, status);
-          },
+  /** One relay's stream of the feed, from the last row applied. */
+  private openStream(
+    turn: CommGraphRelayTurn,
+  ): CommGraphCloudSubscriptionHandle {
+    return this.opener({
+      hostId: turn.hostId,
+      epicId: this.epicId,
+      readSinceCursor: () => this.cursor,
+      handlers: {
+        onAvailability: () => {
+          if (!turn.isCurrent()) return;
+          this.applyAvailability();
         },
-      });
-      // A LogicalStream can replay a terminal status while the opener is
-      // still returning. That status may synchronously fail over to another
-      // relay, whose handle must not be overwritten by this stale one.
-      if (isCurrent()) {
-        this.handle = handle;
-      } else {
-        this.closeHandle(handle, hostId);
-      }
-    } catch (cause) {
-      this.relayStatus = "failed";
-      // A synchronous dial failure has no handle to emit an `unreachable`
-      // status. Reject this candidate ourselves before continuing through the
-      // remaining scoped relays; otherwise the unchanged relay set would keep
-      // the manager wedged on this null-handle host indefinitely.
-      this.rejectedRelayHostIds.add(hostId);
-      this.relayHostId = null;
-      appLogger.error(
-        "[comm-graph] cloud relay dial failed",
-        { epicId: this.epicId, hostId },
-        cause,
-      );
-      this.openNextRelay();
-      this.commit();
-    }
+        onSnapshot: (events, headVersion, frontier) => {
+          if (!turn.isCurrent()) return;
+          this.apply(events, headVersion, frontier);
+        },
+        onEvent: (event) => {
+          if (!turn.isCurrent()) return;
+          this.apply([event], null, null);
+        },
+        onCaughtUp: (cursor, headVersion) => {
+          if (!turn.isCurrent()) return;
+          this.applyCaughtUp(cursor, headVersion);
+        },
+        onStatus: (status) => {
+          this.applyStatus(turn, status);
+        },
+      },
+    });
   }
 
   private applyAvailability(): void {
@@ -543,7 +346,10 @@ export class CommGraphCloudSubscriptionManager {
     this.lastArrival = row;
   }
 
-  private applyStatus(hostId: string, status: CommGraphHostStatus): void {
+  private applyStatus(
+    turn: CommGraphRelayTurn,
+    status: CommGraphHostStatus,
+  ): void {
     // THE STREAM REPORTS `live` AHEAD OF EVERY FRAME IT DELIVERS, so a status
     // that publishes unconditionally publishes once per frame and the data
     // path's coalescing coalesces nothing. A status that is already the
@@ -553,105 +359,20 @@ export class CommGraphCloudSubscriptionManager {
     // a relay sets the field to `connecting` without publishing, so the first
     // `connecting` the stream reports matches the field and is still the first
     // anyone downstream hears of this relay.
-    if (status === this.relayStatus && this.publishedStatusIs(status)) return;
-    this.relayStatus = status;
-    if (status !== "reconnecting") this.clearReconnectingFailover();
-    if (status === "unsupported" || status === "unreachable") {
-      this.rejectedRelayHostIds.add(hostId);
-      if (status === "unsupported") this.unsupportedRelayHostIds.add(hostId);
-      this.closeCurrent();
-      this.openNextRelay();
-      return;
-    }
-    if (status === "reconnecting") {
-      this.scheduleReconnectingFailover(hostId);
-    }
-    this.commit();
-  }
-
-  private scheduleReconnectingFailover(hostId: string): void {
-    const hasUntriedAlternative = this.relayHostIds.some(
-      (candidate) =>
-        candidate !== hostId && !this.rejectedRelayHostIds.has(candidate),
-    );
-    const hasRetryableRejectedAlternative = this.relayHostIds.some(
-      (candidate) =>
-        candidate !== hostId &&
-        this.rejectedRelayHostIds.has(candidate) &&
-        !this.unsupportedRelayHostIds.has(candidate),
-    );
     if (
-      this.relayStatus !== "reconnecting" ||
-      this.reconnectingFailoverTimer !== null ||
-      (!hasUntriedAlternative && !hasRetryableRejectedAlternative)
+      status === this.relay.getRelayStatus() &&
+      this.publishedStatusIs(status)
     ) {
       return;
     }
-    this.reconnectingFailoverTimer = window.setTimeout(() => {
-      this.reconnectingFailoverTimer = null;
-      if (
-        !this.attached ||
-        this.disposed ||
-        this.relayHostId !== hostId ||
-        this.relayStatus !== "reconnecting"
-      ) {
-        return;
-      }
-      this.rejectedRelayHostIds.add(hostId);
-      this.closeCurrent();
-      // Once every candidate in this dial cycle has timed out, begin another
-      // bounded cycle. Earlier reconnecting/unreachable relays may have
-      // recovered while the later candidates were being tried; retaining all
-      // rejection marks would otherwise leave the cloud-authoritative graph
-      // stale forever. An explicit `unsupported` verdict remains sticky for
-      // this attachment and is never retried by the timeout cycle.
-      if (
-        this.relayHostIds.every((candidate) =>
-          this.rejectedRelayHostIds.has(candidate),
-        )
-      ) {
-        this.rejectedRelayHostIds = new Set(this.unsupportedRelayHostIds);
-      }
-      this.openNextRelay();
-      this.commit();
-    }, RECONNECTING_RELAY_FAILOVER_MS);
-  }
-
-  private clearReconnectingFailover(): void {
-    if (this.reconnectingFailoverTimer === null) return;
-    window.clearTimeout(this.reconnectingFailoverTimer);
-    this.reconnectingFailoverTimer = null;
-  }
-
-  private closeCurrent(): void {
-    this.clearReconnectingFailover();
-    this.generation += 1;
-    const handle = this.handle;
-    this.handle = null;
-    this.relayHostId = null;
-    if (handle === null) return;
-    this.closeHandle(handle, null);
-  }
-
-  private closeHandle(
-    handle: CommGraphCloudSubscriptionHandle,
-    hostId: string | null,
-  ): void {
-    try {
-      handle.close();
-    } catch (cause) {
-      appLogger.error(
-        "[comm-graph] cloud relay close failed",
-        { epicId: this.epicId, hostId },
-        cause,
-      );
-    }
+    turn.report(status);
   }
 
   /** The hosts the feed's status is reported on - see `originHostIds`. */
   private statusHostIds(): ReadonlyArray<string> {
-    if (this.originHostIds.length === 0 && this.relayHostId !== null) {
-      return [this.relayHostId];
+    const relayHostId = this.relay.getRelayHostId();
+    if (this.originHostIds.length === 0 && relayHostId !== null) {
+      return [relayHostId];
     }
     return this.originHostIds;
   }
@@ -727,12 +448,12 @@ export class CommGraphCloudSubscriptionManager {
     if (this.disposed) return;
     this.clearDataCommitTimer();
     this.lastCommitAt = Date.now();
-    this.publishedRelayStatus = this.relayStatus;
+    this.publishedRelayStatus = this.relay.getRelayStatus();
     this.snapshot = {
       events: this.events,
       hosts: this.statusHostIds().map((hostId) => ({
         hostId,
-        status: this.relayStatus,
+        status: this.publishedRelayStatus,
         cursor: this.cursor?.ingestVersion ?? null,
         snapshotBoundary: this.historyBoundaryInitialized
           ? { highestId: this.historyBoundary }
@@ -743,38 +464,6 @@ export class CommGraphCloudSubscriptionManager {
     };
     for (const listener of Array.from(this.listeners)) listener();
   }
-}
-
-/**
- * ORDERED identity, deliberately not set identity: a pure reorder IS a change
- * to these callers, because the list is a preference order and its head is the
- * next candidate `openNextRelay` picks. Comparing as sets would let a reorder
- * take an early return and never reach the incumbent decision.
- */
-function sameOrderedHostIds(
-  left: ReadonlyArray<string>,
-  right: ReadonlyArray<string>,
-): boolean {
-  return (
-    left.length === right.length &&
-    left.every((hostId, index) => hostId === right[index])
-  );
-}
-
-/**
- * The hosts whose readiness key moved, taken over the UNION of both maps - so
- * a host that appears and one that disappears each count as changed, not just
- * the ones present in both.
- */
-function changedReadinessHostIds(
-  previous: ReadonlyMap<string, string>,
-  next: ReadonlyMap<string, string>,
-): Set<string> {
-  const changed = new Set<string>();
-  for (const hostId of new Set([...previous.keys(), ...next.keys()])) {
-    if (previous.get(hostId) !== next.get(hostId)) changed.add(hostId);
-  }
-  return changed;
 }
 
 /** A cloud feed event as the graph's row; shared by every cloud source. */

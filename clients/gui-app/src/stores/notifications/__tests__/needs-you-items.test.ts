@@ -414,6 +414,18 @@ describe("withLiveTitles", () => {
         "Docs bot (renamed)",
       ],
       [
+        "a bot named as its task by that name",
+        { chatKind: "bot", bot: null },
+        { title: "Deploy checkout fix", hostId: null },
+        "Deploy checkout fix",
+      ],
+      [
+        "a worker named as its task as Worker",
+        { chatKind: "agent", bot: null },
+        { title: "Deploy checkout fix", hostId: null },
+        "Worker",
+      ],
+      [
         "an unnamed worker as Worker",
         { chatKind: "agent", bot: null },
         { title: null, hostId: null },

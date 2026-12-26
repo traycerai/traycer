@@ -277,9 +277,6 @@ const KEYBOARD_KEY_READS: Readonly<Record<string, number>> = {
   // Escape closes an open dialog while its dismiss layer is still arming: a
   // named key, not a registered chord.
   "gui-app/src/components/ui/dialog.tsx": 1,
-  // Escape closes a dialog with the presses nothing in it used: a named key,
-  // not a registered chord.
-  "gui-app/src/components/ui/escape-last-layer.tsx": 2,
   "gui-app/src/components/ui/select.tsx": 1,
   "gui-app/src/components/worktree/worktree-pr-state-icons.tsx": 2,
   "gui-app/src/editor-core/links/artifact-link-popover.tsx": 3,

@@ -83,6 +83,8 @@ import type {
   SandboxVersionPolicyFetchResult,
 } from "../host-client/sandbox-control";
 import type {
+  VoiceAnswerFetchResult,
+  VoiceAnswerRequest,
   VoiceAvailabilityFetchResult,
   VoiceSessionEndFetchResult,
   VoiceSessionMintFetchResult,
@@ -640,10 +642,11 @@ export interface IRunnerHost extends SandboxSetupBuildCalls {
   /**
    * The voice session routes (traycer-server `/api/voice/sessions`) with the
    * user bearer: the SDP exchange that opens a session on the person's own
-   * account, and the end that closes it. Same placement as the sandbox
-   * control plane above (Electron main on desktop, native HTTP on mobile, the
-   * shared helpers in `host-client/voice-sessions.ts` elsewhere). Never
-   * throw: failures collapse into the discriminated results.
+   * account, the match of their words to a card, and the end that closes it.
+   * Same placement as the sandbox control plane above (Electron main on
+   * desktop, native HTTP on mobile, the shared helpers in
+   * `host-client/voice-sessions.ts` elsewhere). Never throw: failures
+   * collapse into the discriminated results.
    */
   getVoiceAvailability(
     bearerToken: string,
@@ -652,6 +655,11 @@ export interface IRunnerHost extends SandboxSetupBuildCalls {
     bearerToken: string,
     request: VoiceSessionMintRequest,
   ): Promise<VoiceSessionMintFetchResult>;
+  answerVoiceCard(
+    bearerToken: string,
+    voiceSessionId: string,
+    request: VoiceAnswerRequest,
+  ): Promise<VoiceAnswerFetchResult>;
   endVoiceSession(
     bearerToken: string,
     voiceSessionId: string,

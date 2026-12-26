@@ -2096,8 +2096,9 @@ describe("planCity", () => {
       layout: OfficeLayout,
     ): ReadonlyMap<string, ReadonlyArray<string>> => {
       const byKind = new Map<string, ReadonlyArray<string>>();
-      for (const room of layout.floors.flatMap((floor) => floor.civic)) {
-        if (room.hostId !== "host-b") continue;
+      for (const room of layout.floors
+        .filter((floor) => floor.hostId === "host-b")
+        .flatMap((floor) => floor.civic)) {
         byKind.set(room.kind, [
           room.civicRoomId,
           ...room.seatIds.map((seatId) => {

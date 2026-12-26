@@ -261,9 +261,9 @@ function noWorkerIsDrawn(): void {
   // A failed worker marks its bot's row, never a row of its own.
   expect(
     screen
-      .queryAllByTestId("side-tab-failed-chip")
+      .queryAllByTestId("bot-failed-ping")
       .filter(
-        (chip) => chip.closest('[data-testid="task-panel-bot-row"]') === null,
+        (ping) => ping.closest('[data-testid="task-panel-bot-row"]') === null,
       ),
   ).toEqual([]);
   expect(screen.queryByRole("tree", { hidden: true })).toBeNull();
@@ -271,8 +271,8 @@ function noWorkerIsDrawn(): void {
   expect(screen.queryByText(/^Worker w/)).toBeNull();
 }
 
-function failedChipsOn(row: HTMLElement): number {
-  return drawnByTestId(row, "side-tab-failed-chip").length;
+function failedPingsOn(row: HTMLElement): number {
+  return drawnByTestId(row, "bot-failed-ping").length;
 }
 
 /**
@@ -1647,9 +1647,11 @@ describe("a bot's row reads what happens under it, with Show archived off and on
         within(botRow("botA")).getByTestId("bot-activity-word").textContent,
       ).toMatch(/^Idle/);
       const threadRow = screen.getByTestId("task-panel-thread-row");
+      const waitingDot = within(threadRow).getByTestId("thread-waiting-glyph");
+      expect(waitingDot.getAttribute("data-status-dot")).toBe("background");
       expect(
-        within(threadRow).getByTestId("thread-waiting-glyph"),
-      ).toBeTruthy();
+        within(threadRow).getByRole("status").getAttribute("aria-label"),
+      ).toBe("Waiting");
     });
 
     it("keeps a failed thread on the thread row, not on its working bot", () => {
@@ -1661,7 +1663,7 @@ describe("a bot's row reads what happens under it, with Show archived off and on
       expect(within(row).getByTestId("bot-activity-word").textContent).toBe(
         "Working",
       );
-      expect(failedChipsOn(row)).toBe(0);
+      expect(failedPingsOn(row)).toBe(0);
       const threadRow = screen.getByTestId("task-panel-thread-row");
       expect(within(threadRow).getByTestId("thread-failed-glyph")).toBeTruthy();
     });
@@ -1689,8 +1691,8 @@ describe("a bot's row reads what happens under it, with Show archived off and on
         botsListState.unreadFailures = new Set([id]);
         mountBotsList(SEED);
 
-        expect(failedChipsOn(botRow("botA"))).toBe(1);
-        expect(failedChipsOn(botRow("botB"))).toBe(0);
+        expect(failedPingsOn(botRow("botA"))).toBe(1);
+        expect(failedPingsOn(botRow("botB"))).toBe(0);
       },
     );
 
@@ -1698,8 +1700,8 @@ describe("a bot's row reads what happens under it, with Show archived off and on
       botsListState.unreadFailures = new Set(["w3"]);
       mountBotsList(SEED);
 
-      expect(failedChipsOn(botRow("botA"))).toBe(0);
-      expect(failedChipsOn(botRow("botB"))).toBe(0);
+      expect(failedPingsOn(botRow("botA"))).toBe(0);
+      expect(failedPingsOn(botRow("botB"))).toBe(0);
       const threadRow = screen.getByTestId("task-panel-thread-row");
       expect(within(threadRow).getByTestId("thread-failed-glyph")).toBeTruthy();
     });
@@ -1708,7 +1710,7 @@ describe("a bot's row reads what happens under it, with Show archived off and on
       botsListState.unreadFailures = new Set(["aw"]);
       mountBotsList([...SEED, archived(worker("aw", "botA", 100))]);
 
-      expect(failedChipsOn(botRow("botA"))).toBe(0);
+      expect(failedPingsOn(botRow("botA"))).toBe(0);
       noWorkerIsDrawn();
     });
   });
@@ -1729,14 +1731,13 @@ describe("a bot's row reads what happens under it, with Show archived off and on
         word: /^[A-Za-z]+/.exec(
           within(row).getByTestId("bot-activity-word").textContent,
         )?.[0],
-        bar: row.querySelector(".bg-info") !== null,
         bold: within(row)
           .getByRole("button", { name: new RegExp(`^Bot ${id}`) })
           .className.includes(UNREAD_NAME_CLASS),
       };
     };
-    const replied = { word: "Replied", bar: true, bold: true };
-    const idle = { word: "Idle", bar: false, bold: false };
+    const replied = { word: "Replied", bold: true };
+    const idle = { word: "Idle", bold: false };
 
     expect(reading("botA")).toEqual(replied);
     expect(reading("botB")).toEqual(replied);
@@ -1750,12 +1751,12 @@ describe("a bot's row reads what happens under it, with Show archived off and on
   it("says no Failed on a bot's row once the worker's failure is read", () => {
     botsListState.unreadFailures = new Set(["w1"]);
     mountBotsList(SEED);
-    expect(failedChipsOn(botRow("botA"))).toBe(1);
+    expect(failedPingsOn(botRow("botA"))).toBe(1);
     cleanup();
 
     botsListState.unreadFailures = new Set();
     mountBotsList(SEED);
-    expect(failedChipsOn(botRow("botA"))).toBe(0);
+    expect(failedPingsOn(botRow("botA"))).toBe(0);
   });
 
   it("gives an archived bot's row its threads and no worker count", () => {
@@ -1771,5 +1772,106 @@ describe("a bot's row reads what happens under it, with Show archived off and on
     const row = screen.getByTestId("task-panel-archived-bot-row");
     expect(row.textContent).toContain("1 thread");
     expect(row.textContent).not.toMatch(/worker/i);
+  });
+});
+
+describe("compact last-active time on thread rows", () => {
+  it("shows compact last-active time on an idle thread, yields to the menu on desktop, and stays visible in the drawer", () => {
+    const tenMinutesAgo = Date.now() - 10 * 60_000;
+    mountBotsList([
+      bot("botA", tenMinutesAgo),
+      thread("th1", "botA", tenMinutesAgo),
+    ]);
+
+    const row = screen.getByTestId("task-panel-thread-row");
+    const time = within(row).getByTestId("chat-row-idle-time");
+    expect(time.textContent).toBe("10m");
+    expect(time.parentElement?.getAttribute("aria-hidden")).toBe("true");
+    expect(time.parentElement?.className).toContain(
+      "group-hover/tree-item:hidden",
+    );
+    expect(time.parentElement?.className).toContain(
+      "group-focus-within/tree-item:hidden",
+    );
+    expect(time.parentElement?.className).toContain(
+      "group-has-[[data-row-menu-trigger][aria-expanded=true]]/tree-item:hidden",
+    );
+
+    cleanup();
+    botsListState.inDrawer = true;
+    mountBotsList([
+      bot("botA", tenMinutesAgo),
+      thread("th1", "botA", tenMinutesAgo),
+    ]);
+
+    const drawerTime = within(
+      screen.getByTestId("task-panel-thread-row"),
+    ).getByTestId("chat-row-idle-time");
+    expect(drawerTime.textContent).toBe("10m");
+    expect(drawerTime.parentElement?.className).not.toContain(
+      "group-hover/tree-item:hidden",
+    );
+  });
+
+  it("hides the idle time while a thread is working or waiting, and omits an unknown timestamp", () => {
+    const threeHoursAgo = Date.now() - 3 * 3_600_000;
+    mountBotsList([
+      bot("botA", threeHoursAgo),
+      thread("th1", "botA", threeHoursAgo),
+    ]);
+    const row = screen.getByTestId("task-panel-thread-row");
+    expect(within(row).getByTestId("chat-row-idle-time").textContent).toBe(
+      "3h",
+    );
+
+    setWorking(["th1"]);
+    expect(within(row).queryByTestId("chat-row-idle-time")).toBeNull();
+    expect(within(row).getByTestId("thread-working-glyph")).toBeTruthy();
+
+    setWorking([]);
+    setBackground(["th1"]);
+    expect(within(row).queryByTestId("chat-row-idle-time")).toBeNull();
+    expect(within(row).getByTestId("thread-waiting-glyph")).toBeTruthy();
+
+    cleanup();
+    mountBotsList([bot("botA", threeHoursAgo), thread("th-zero", "botA", 0)]);
+    expect(
+      within(screen.getByTestId("task-panel-thread-row")).queryByTestId(
+        "chat-row-idle-time",
+      ),
+    ).toBeNull();
+  });
+
+  it("shows compact last-active time on teammate threads and archived threads", () => {
+    const twoDaysAgo = Date.now() - 2 * 86_400_000;
+    const threeHoursAgo = Date.now() - 3 * 3_600_000;
+    const tb = cloudRow({ chatId: "tb", kind: "bot", parentId: null });
+    const tt: CloudChatSummaryV13 = {
+      ...cloudRow({ chatId: "tt", kind: "thread", parentId: "tb" }),
+      threadOf: "tb",
+      publishedAt: twoDaysAgo,
+      metadataUpdatedAt: twoDaysAgo,
+    };
+    botsListState.teammates = [{ ...teammateBot(tb), threads: [tt] }];
+    setShowArchived(true);
+    mountBotsList([
+      bot("botA", threeHoursAgo),
+      archived(thread("th-arch", "botA", threeHoursAgo)),
+    ]);
+    act(() => {
+      useTaskPanelStore.getState().setThreadFilter(botsListState.tabId, "all");
+    });
+
+    const teammateRow = screen.getByTestId("task-panel-teammate-thread-row");
+    const teammateTime = within(teammateRow).getByTestId("chat-row-idle-time");
+    expect(teammateTime.textContent).toBe("2d");
+    expect(teammateTime.parentElement?.className).not.toContain(
+      "group-hover/tree-item:hidden",
+    );
+
+    const archivedRow = screen.getByTestId("task-panel-archived-thread-row");
+    expect(
+      within(archivedRow).getByTestId("chat-row-idle-time").textContent,
+    ).toBe("3h");
   });
 });

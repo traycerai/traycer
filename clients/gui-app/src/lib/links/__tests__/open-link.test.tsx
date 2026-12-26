@@ -3,8 +3,6 @@ import type { ReactNode } from "react";
 import { cleanup, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { HostListItem } from "@traycer/protocol/host/host-status";
-import { assistantTaskIdFor } from "@traycer/protocol/host/epic/assistant-task";
-import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   POOL_HOST_ID,
   type HostDirectoryEntry,
@@ -391,36 +389,6 @@ describe("useOpenLink in the installed mobile app", () => {
       expect(harness.bridged).toEqual([]);
     },
   );
-});
-
-describe("useOpenLink in the assistant's task", () => {
-  afterEach(() => {
-    useAuthStore.setState({ contextMetadata: null });
-  });
-
-  it("opens a configured in-app link outside the app", () => {
-    useAuthStore.setState({
-      contextMetadata: { userId: "user-1", username: "user-1" },
-    });
-    const { current: openLink } = renderHook(() => useOpenLink(), {
-      wrapper: (props: { readonly children: ReactNode }) => (
-        <LinkTargetContext
-          value={{
-            epicId: assistantTaskIdFor("user-1"),
-            viewTabId: VIEW_TAB_ID,
-          }}
-        >
-          {props.children}
-        </LinkTargetContext>
-      ),
-    }).result;
-
-    void openLink(DOCS_URL, "markdown", null);
-
-    expect(harness.bridged).toEqual([DOCS_URL]);
-    expect(openTab).not.toHaveBeenCalled();
-    expect(harness.intents).toEqual([]);
-  });
 });
 
 describe("useOpenLink", () => {

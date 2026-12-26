@@ -1,3 +1,7 @@
+import {
+  isRecoveryReply,
+  isReplySend,
+} from "@traycer/protocol/persistence/chat-transcript/reply-bubble";
 import { replaceEqualDeep } from "@tanstack/react-query";
 import { isBotGreetingMessageId } from "@traycer/protocol/host/courier/constants";
 import { personReactionOfRow } from "@/lib/chat/person-reaction-rows";
@@ -1216,7 +1220,7 @@ function projectText(
   segment: TextSegment,
   unpostedTexts: ReadonlySet<string>,
 ): ReadonlyArray<MessageSegment> {
-  if (segment.externalReply === undefined && !unpostedTexts.has(segment.id)) {
+  if (!isRecoveryReply(segment) && !unpostedTexts.has(segment.id)) {
     return [];
   }
   return segment.sentAt === undefined
@@ -1280,7 +1284,7 @@ function projectPersonSend(
   segment: ToolSegment,
   message: PersonMessage,
 ): ReadonlyArray<MessageSegment> {
-  if (!message.reached) return [];
+  if (!isReplySend(message, false)) return [];
   const sent = answering(
     quoting(
       timed(

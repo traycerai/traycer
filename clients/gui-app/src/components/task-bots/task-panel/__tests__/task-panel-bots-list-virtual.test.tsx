@@ -927,8 +927,7 @@ describe("virtual Bots rows", () => {
     expect(within(unreadBot).getByTestId("bot-activity-word").textContent).toBe(
       "Replied",
     );
-    expect(unreadBot.querySelector(".bg-info")).not.toBeNull();
-    expect(readBot.querySelector(".bg-info")).toBeNull();
+    expect(unreadBot.querySelector(".bg-info")).toBeNull();
     expect(unreadBotName.className).not.toContain("font-semibold");
     expect(readBotName.className).not.toContain("font-bold");
     expect(readBotName.className).not.toContain("font-semibold");

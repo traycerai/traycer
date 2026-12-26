@@ -32,8 +32,18 @@ export function holdSession(
   hostId: string,
   requests: ReadonlyArray<ChatRequest>,
 ): ChatSessionStoreHandle {
+  return holdSessionOfTask(EPIC, chatId, hostId, requests);
+}
+
+/** {@link holdSession} for a chat of another task than {@link EPIC}. */
+export function holdSessionOfTask(
+  taskId: string,
+  chatId: string,
+  hostId: string,
+  requests: ReadonlyArray<ChatRequest>,
+): ChatSessionStoreHandle {
   const handle = __getChatSessionRegistryForTests().acquire(
-    { epicId: EPIC, chatId, hostId, scopeKey: "child-request-support" },
+    { epicId: taskId, chatId, hostId, scopeKey: "child-request-support" },
     (epicId, id) =>
       createChatSessionStore({
         environment: CHAT_STORE_TEST_ENVIRONMENT,
@@ -84,7 +94,7 @@ export function requestRow(input: {
   readonly requestKind: "input" | "permission";
   readonly epicId: string;
   readonly resolvedAt: number | null;
-}): HostNotificationFeedEntry {
+}): Extract<HostNotificationFeedEntry, { kind: "request.opened" }> {
   const id = `row-${input.chatId}-${input.requestKind}-${input.epicId}`;
   return {
     id,

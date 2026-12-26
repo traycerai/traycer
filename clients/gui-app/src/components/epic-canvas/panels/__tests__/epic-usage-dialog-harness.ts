@@ -22,7 +22,7 @@ import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
 import { hostRpcSchedulingPolicy } from "@/lib/host-rpc-policy/host-method-policy-table";
 import { EpicUsageDialog } from "@/components/epic-canvas/panels/epic-usage-dialog";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
-import { taskSandboxUsageAnswer } from "@/components/usage-analytics/__tests__/sandbox-usage-answers";
+import { sandboxUsageAnswer } from "@/components/usage-analytics/__tests__/sandbox-usage-answers";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useSandboxUsageNavigation } from "@/stores/sandboxes/sandbox-usage-navigation";
 
@@ -379,7 +379,7 @@ function renderDialog(
         "host.usage.sandboxSummary":
           sandboxHandler ??
           ((request: SandboxUsageRequest) =>
-            taskSandboxUsageAnswer(request, {
+            sandboxUsageAnswer(request, {
               window: { fromAtMs: 0, toAtMs: 1 },
               coverage: "unavailable",
               sandboxes: [],

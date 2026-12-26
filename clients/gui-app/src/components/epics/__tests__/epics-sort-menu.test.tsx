@@ -2,6 +2,7 @@ import { cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { EpicsSortMenu } from "@/components/epics/epics-sort-menu";
+import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import type { HistorySortOption } from "@/components/home/data/home-page.data";
 
 function renderMenu(args: {
@@ -14,6 +15,7 @@ function renderMenu(args: {
       {...args}
       relevanceAvailable
       compact={false}
+      viewItems={null}
       onChange={onChange}
     />,
   );
@@ -47,6 +49,28 @@ describe("EpicsSortMenu", () => {
     expect(
       screen.getByRole("menuitemradio", { name: "Title A → Z" }),
     ).toBeTruthy();
+  });
+
+  it("draws the list's own view items under the sorts", async () => {
+    const user = userEvent.setup();
+    render(
+      <EpicsSortMenu
+        value="recent"
+        createdSortAvailable
+        relevanceAvailable
+        compact={false}
+        viewItems={<DropdownMenuItem>View item</DropdownMenuItem>}
+        onChange={vi.fn()}
+      />,
+    );
+
+    await user.click(screen.getByRole("button", { name: /most recent/i }));
+
+    const lastSort = screen.getAllByRole("menuitemradio").at(-1);
+    const viewItem = screen.getByRole("menuitem", { name: "View item" });
+    expect(lastSort?.compareDocumentPosition(viewItem)).toBe(
+      Node.DOCUMENT_POSITION_FOLLOWING,
+    );
   });
 
   it("keeps naming a saved oldest sort on the trigger", () => {

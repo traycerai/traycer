@@ -1,4 +1,4 @@
-import { useRef, type ReactNode } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import type { HostSandboxResourcesResponse } from "@traycer/protocol/host/usage-analytics/schemas";
 import type { LineSeriesOption } from "echarts/charts";
 import { EChartsContainer } from "@/components/usage-analytics/echarts-container";
@@ -22,6 +22,12 @@ const usedColor = "#3b82f6";
 const writeColor = "#f59e0b";
 const keptColor = "#10b981";
 
+/** The least width of an asleep band that holds the word above it. */
+const ASLEEP_WORD_PX = 36;
+/** The dot for a reading with none on either side, which no line shows. */
+const LONE_READING_PX = 3;
+const DAY_MS = 86_400_000;
+
 const numberFormatter = new Intl.NumberFormat(undefined, {
   maximumFractionDigits: 1,
 });
@@ -44,41 +50,51 @@ function date(at: number, grain: Response["grain"]): string {
   return grain === "day" ? day : `${day} ${timeFormatter.format(at)}`;
 }
 
-function totalCoverage(
-  data: Response,
-  metric: Metric,
-  index: number,
-): string | null {
-  const running = data.running[index];
-  if (running === null || running < 1) return null;
-  const hasValue =
-    metric.write === null
-      ? metric.used.avg[index] !== null ||
-        metric.used.peak[index] !== null ||
-        (metric.given !== null && metric.given.avg[index] !== null)
-      : metric.used.avg[index] !== null || metric.write.avg[index] !== null;
-  if (!hasValue) return null;
-  const measured = metric.used.sandboxes[index] ?? 0;
-  return `${measured} of ${running} sandboxes`;
+/** The day or the time: two ends with both do not fit under a narrow chart. */
+function endDate(at: number, data: Response): string {
+  if (data.grain === "day" || data.at.length === 1) return date(at, data.grain);
+  return data.at[data.at.length - 1] - data.at[0] >= DAY_MS
+    ? dayFormatter.format(at)
+    : timeFormatter.format(at);
+}
+
+interface Band {
+  readonly start: number;
+  readonly end: number;
+}
+
+function asleepBands(data: Response): Band[] {
+  const bands: Band[] = [];
+  for (let i = 0; i < data.asleep.length; i++) {
+    if (!data.asleep[i]) continue;
+    const start = i;
+    while (i + 1 < data.asleep.length && data.asleep[i + 1]) i++;
+    bands.push({ start, end: i + 1 });
+  }
+  return bands;
+}
+
+function widest(bands: readonly Band[]): Band | null {
+  return bands.reduce<Band | null>(
+    (best, band) =>
+      best === null || band.end - band.start > best.end - best.start
+        ? band
+        : best,
+    null,
+  );
 }
 
 function option(
   data: Response,
   metric: Metric,
-  totals: boolean,
+  nameAsleep: boolean,
 ): UsageChartOption {
   const values = (series: Series, field: "avg" | "peak") =>
     series[field].map((v) => (v === null ? null : v / metric.divisor));
   const avg = values(metric.used, "avg");
   const peak = values(metric.used, "peak");
-  const asleep: Array<[{ xAxis: number; name: string }, { xAxis: number }]> =
-    [];
-  for (let i = 0; i < data.asleep.length; i++) {
-    if (!data.asleep[i]) continue;
-    const start = i;
-    while (i + 1 < data.asleep.length && data.asleep[i + 1]) i++;
-    asleep.push([{ xAxis: start, name: "Asleep" }, { xAxis: i + 1 }]);
-  }
+  const asleep = asleepBands(data);
+  const named = nameAsleep ? widest(asleep) : null;
   const line = (
     name: string,
     points: (number | null)[],
@@ -87,27 +103,38 @@ function option(
     name,
     type: "line",
     data: points.map((point, index) => [index + 0.5, point]),
-    showSymbol: true,
+    symbol: "none",
+    connectNulls: false,
+    lineStyle: { color, width: 1.75 },
+    itemStyle: { color },
+  });
+  const reading = (
+    name: string,
+    points: (number | null)[],
+    color: string,
+  ): LineSeriesOption => ({
+    ...line(name, points, color),
+    symbol: "circle",
     symbolSize: (_value, params) => {
       const index = params.dataIndex;
       return points[index] !== null &&
         (index === 0 || points[index - 1] === null) &&
         (index === points.length - 1 || points[index + 1] === null)
-        ? 6
+        ? LONE_READING_PX
         : 0;
     },
-    connectNulls: false,
-    lineStyle: { color, width: 1.75 },
-    itemStyle: { color },
   });
   const series: LineSeriesOption[] = [
     {
-      ...line(metric.write === null ? "Used" : "Read", avg, usedColor),
+      ...reading(metric.write === null ? "Used" : "Read", avg, usedColor),
       markArea: {
         silent: true,
         itemStyle: { color: "var(--accent)", opacity: 0.45 },
         label: { color: "var(--muted-foreground)", fontSize: 10 },
-        data: asleep,
+        data: asleep.map((band) => [
+          { xAxis: band.start, name: band === named ? "Asleep" : "" },
+          { xAxis: band.end },
+        ]),
       },
     },
   ];
@@ -119,7 +146,6 @@ function option(
           avg.map((v, i) => (peak[i] === null ? null : v)),
           usedColor,
         ),
-        showSymbol: false,
         stack: "peak",
         lineStyle: { opacity: 0 },
         silent: true,
@@ -134,7 +160,6 @@ function option(
           ),
           usedColor,
         ),
-        showSymbol: false,
         stack: "peak",
         lineStyle: { opacity: 0 },
         areaStyle: { color: usedColor, opacity: 0.18 },
@@ -168,7 +193,6 @@ function option(
     }
     series.push({
       ...line("Kept asleep", kept, keptColor),
-      showSymbol: false,
       silent: true,
       tooltip: { show: false },
       lineStyle: { opacity: 0 },
@@ -181,7 +205,7 @@ function option(
     });
   }
   if (metric.write !== null)
-    series.push(line("Write", values(metric.write, "avg"), writeColor));
+    series.push(reading("Write", values(metric.write, "avg"), writeColor));
   const span = Math.max(1, data.at.length);
   const interval =
     data.grain === "day" && span > 3 ? Math.ceil(span / 2) : span;
@@ -202,7 +226,7 @@ function option(
         formatter: (value: number) => {
           if (data.at.length <= 1 && value > 0) return "";
           const index = Math.min(data.at.length - 1, Math.floor(value));
-          return index < 0 ? "" : date(data.at[index], data.grain);
+          return index < 0 ? "" : endDate(data.at[index], data);
         },
       },
       axisTick: { show: false },
@@ -245,8 +269,6 @@ function option(
           if (metric.kept !== null) add("Kept asleep", metric.kept.avg[index]);
         }
         if (parts.length > 1) parts[parts.length - 1] += ` ${metric.unit}`;
-        const coverage = totals ? totalCoverage(data, metric, index) : null;
-        if (coverage !== null) parts.push(coverage);
         return parts.join(" · ");
       },
     },
@@ -259,8 +281,8 @@ interface ResourceChartsProps {
   readonly loading: boolean;
   readonly unavailable: boolean;
   readonly retry: () => void;
-  readonly totals: boolean;
-  readonly layout: "detail" | "totals";
+  /** `wide` draws its charts in one row where they fit, `detail` two by two. */
+  readonly layout: "detail" | "wide";
 }
 
 interface Frame {
@@ -357,6 +379,7 @@ function ChartFrame(
   },
 ): ReactNode {
   const overlayRef = useRef<HTMLDivElement | null>(null);
+  const [nameAsleep, setNameAsleep] = useState(false);
   const { data, frame } = props;
   const metric = frame.metric;
   let content: ReactNode;
@@ -376,11 +399,17 @@ function ChartFrame(
     content = (
       <div className="relative">
         <EChartsContainer
-          option={option(data, metric, props.totals)}
+          option={option(data, metric, nameAsleep)}
           className="h-[clamp(7rem,16vh,9rem)] w-full"
           ariaLabel={`${frame.title} over time`}
           testId={`resource-chart-${props.index}`}
           onGridRect={(rect) => {
+            const band = widest(asleepBands(data));
+            setNameAsleep(
+              band !== null &&
+                (rect.width * (band.end - band.start)) / data.at.length >=
+                  ASLEEP_WORD_PX,
+            );
             const overlay = overlayRef.current;
             if (overlay === null) return;
             overlay.style.left = `${rect.x}px`;
@@ -442,7 +471,7 @@ function legendClass(label: string): string {
 export function ResourceCharts(props: ResourceChartsProps): ReactNode {
   let columns = "@sm:grid-cols-2";
   if (props.data?.diskActivityMeasured === false) columns = "@sm:grid-cols-3";
-  else if (props.layout === "totals") columns = "@lg:grid-cols-4";
+  else if (props.layout === "wide") columns = "@lg:grid-cols-4";
   const labels = ["Used", "Peak", "Given", "Kept asleep", "Asleep"];
   if (props.data?.diskActivityMeasured !== false) labels.push("Read", "Write");
   return (

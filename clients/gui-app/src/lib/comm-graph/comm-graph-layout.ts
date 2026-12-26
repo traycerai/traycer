@@ -19,18 +19,21 @@
  * dagre resolves any cycle between the two sets itself (it reverses edges
  * internally for ranking), so a child messaging its own parent is fine.
  *
- * Positions are recomputed from the node and pair sets on every data change and
- * are never persisted: an agent created, archived, or reparented would strand a
- * stored coordinate. Only the viewport is remembered (see
- * `CommGraphTileViewState`).
+ * Positions are recomputed when the node or pair set changes and are never
+ * persisted: an agent created, deleted, or reparented would strand a stored
+ * coordinate. Only the viewport is remembered (see `CommGraphTileViewState`).
  *
  * Coordinates are React Flow FLOW-space units, not CSS layout - the canvas
  * surface itself stays fluid.
  */
 import dagre from "@dagrejs/dagre";
+import type { CommGraphEvent } from "@/lib/comm-graph/comm-graph-events";
 import {
+  commGraphAgentNodeId,
+  commGraphEventNodes,
   commGraphPairId,
   type CommGraphAgentNode,
+  type CommGraphPeerTaskStub,
 } from "@/lib/comm-graph/comm-graph-model";
 
 export const COMM_GRAPH_NODE_WIDTH = 208;
@@ -59,6 +62,75 @@ export type CommGraphLayoutNode = Pick<
   CommGraphAgentNode,
   "id" | "parentId" | "createdAt"
 >;
+
+/** Everything the layout is a function of, by the graph's node ids. */
+export interface CommGraphTopology {
+  readonly nodes: ReadonlyArray<CommGraphLayoutNode>;
+  /** One entry per pair that has talked, by `commGraphPairId`. */
+  readonly pairs: ReadonlyMap<string, CommGraphLayoutEdge>;
+}
+
+export function commGraphTopology(
+  agents: ReadonlyArray<CommGraphLayoutNode>,
+  standIns: ReadonlyArray<CommGraphPeerTaskStub>,
+  events: ReadonlyArray<CommGraphEvent>,
+): CommGraphTopology {
+  const nodes = [
+    ...agents.map(({ createdAt, id, parentId }): CommGraphLayoutNode => ({
+      id: commGraphAgentNodeId(id),
+      parentId: parentId === null ? null : commGraphAgentNodeId(parentId),
+      createdAt,
+    })),
+    ...standIns.map(({ nodeId }): CommGraphLayoutNode => ({
+      id: nodeId,
+      parentId: null,
+      // After every agent. Its first message is no date to order it by: which
+      // one that is changes as rows come and go.
+      createdAt: Number.POSITIVE_INFINITY,
+    })),
+  ];
+  const agentIds = new Set(agents.map((agent) => agent.id));
+  const known = new Set(nodes.map((node) => node.id));
+  const pairs = new Map<string, CommGraphLayoutEdge>();
+  for (const event of events) {
+    const { receiverAgentId, senderAgentId } = commGraphEventNodes(
+      event,
+      agentIds,
+    );
+    if (senderAgentId === null || receiverAgentId === null) continue;
+    if (!known.has(senderAgentId) || !known.has(receiverAgentId)) continue;
+    const id = commGraphPairId(senderAgentId, receiverAgentId);
+    if (pairs.has(id)) continue;
+    // The endpoints in the id's own order: dagre ranks by direction, and which
+    // side spoke first must not decide a position.
+    const inOrder = senderAgentId < receiverAgentId;
+    pairs.set(id, {
+      agentAId: inOrder ? senderAgentId : receiverAgentId,
+      agentBId: inOrder ? receiverAgentId : senderAgentId,
+    });
+  }
+  return { nodes, pairs };
+}
+
+/** Whether both lay out alike. Order is not compared: the layout sorts. */
+export function sameCommGraphTopology(
+  held: CommGraphTopology,
+  next: CommGraphTopology,
+): boolean {
+  if (held.nodes.length !== next.nodes.length) return false;
+  if (held.pairs.size !== next.pairs.size) return false;
+  const heldById = new Map(held.nodes.map((node) => [node.id, node]));
+  return (
+    next.nodes.every((node) => {
+      const previous = heldById.get(node.id);
+      return (
+        previous !== undefined &&
+        previous.parentId === node.parentId &&
+        previous.createdAt === node.createdAt
+      );
+    }) && Array.from(next.pairs.keys()).every((id) => held.pairs.has(id))
+  );
+}
 
 /**
  * Insertion order decides dagre's tie-breaks, so it is pinned to

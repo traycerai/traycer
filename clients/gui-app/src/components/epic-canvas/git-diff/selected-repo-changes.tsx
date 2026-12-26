@@ -55,6 +55,7 @@ import { NoMatchingFiles } from "./empty-states/no-matching-files";
 import { SubscriptionErrorState } from "./empty-states/subscription-error-state";
 import { SubmoduleUnavailable } from "./empty-states/submodule-unavailable";
 import { GitErrorBlock } from "./git-error-block";
+import { GitListScroller } from "./git-list-scroller";
 import type { GitDiffSectionCollapseController } from "./git-diff-section";
 
 const GIT_MODULE_SEARCH_DEBOUNCE_MS = 150;
@@ -760,10 +761,9 @@ function GitModuleGroupsView(props: {
           isRefreshing={props.isRefreshing}
         />
       ) : (
-        <div
-          ref={moduleGroupsRef}
-          className="flex min-h-0 flex-1 flex-col overflow-y-auto pb-1"
-          data-testid="git-module-groups"
+        <GitListScroller
+          scrollerRef={moduleGroupsRef}
+          testId="git-module-groups"
         >
           {/* One list: moving header to header hands the card over. */}
           <HoverCardGroup openDelayMs={HOVER_CARD_OPEN_DELAY_MS}>
@@ -821,7 +821,7 @@ function GitModuleGroupsView(props: {
               </button>
             </div>
           ) : null}
-        </div>
+        </GitListScroller>
       )}
     </div>
   );
@@ -901,10 +901,7 @@ function SingleRepoChangesView(props: {
   readonly isRefreshing: boolean;
 }): ReactNode {
   return (
-    <div
-      className="flex min-h-0 flex-1 flex-col overflow-y-auto pb-1"
-      data-testid="git-single-repo-changes"
-    >
+    <GitListScroller scrollerRef={undefined} testId="git-single-repo-changes">
       <GitModuleBody
         epicId={props.epicId}
         viewTabId={props.viewTabId}
@@ -919,7 +916,7 @@ function SingleRepoChangesView(props: {
         onRefresh={props.onRefresh}
         isRefreshing={props.isRefreshing}
       />
-    </div>
+    </GitListScroller>
   );
 }
 

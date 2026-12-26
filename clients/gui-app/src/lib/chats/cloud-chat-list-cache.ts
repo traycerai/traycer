@@ -5,7 +5,10 @@ import type { ListCloudChatsResponseV16 } from "@traycer/protocol/host/epic/clou
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
 import { cloudRowKeepsChatTileLive } from "@/lib/chats/unified-chat-list";
 import { queryKeys } from "@/lib/query-keys";
-import { useAuthStore } from "@/stores/auth/auth-store";
+import {
+  authorizesCloudCapability,
+  useAuthStore,
+} from "@/stores/auth/auth-store";
 
 import {
   filterDeletedCloudChats,
@@ -149,6 +152,26 @@ function listMissesRecordDelta(
  */
 export function cloudChatViewerIdSnapshot(): string {
   return useAuthStore.getState().contextMetadata?.userId ?? "";
+}
+
+/**
+ * Whether the cloud's list of the task has answered this session, which one
+ * that can never answer has not: the imperative twin of the list query's
+ * `isSuccess` in a session the cloud vouches for. An answer from before the
+ * cloud stopped doing so counts for nothing.
+ */
+export function cloudChatListAnswered(
+  queryClient: QueryClient,
+  args: {
+    readonly hostId: string | null;
+    readonly viewerUserId: string;
+    readonly taskId: string;
+  },
+): boolean {
+  return (
+    authorizesCloudCapability(useAuthStore.getState().status) &&
+    queryClient.getQueryState(cloudChatListQueryKey(args))?.status === "success"
+  );
 }
 
 /**

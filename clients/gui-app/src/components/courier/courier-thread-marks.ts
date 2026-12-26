@@ -1,3 +1,7 @@
+import {
+  isReplyBubble,
+  isUnreadReply,
+} from "@traycer/protocol/persistence/chat-transcript/reply-bubble";
 import { personReactionOfRow } from "@/lib/chat/person-reaction-rows";
 import type { ChatRequestSettlement } from "@traycer/protocol/persistence/epic/content-blocks";
 import { requestStampOf } from "@/components/chat/segments/request-answer-links";
@@ -8,6 +12,7 @@ import {
   courierLineOpensRun,
   courierLocalDay,
   courierRowTime,
+  courierSegmentTime,
   laterTime,
   type CourierDayWalk,
 } from "@/components/courier/courier-transcript-projection";
@@ -85,8 +90,8 @@ export interface CourierThreadMarks {
    *  loaded. */
   readonly unreadCount: number;
   /**
-   * Rows that are not loaded stand after everything known to be seen, so
-   * they may hold more that is new: `unreadCount` is then a floor.
+   * An unloaded row may hold a later send even when a row below it is
+   * already seen. The loaded count then gives only a lower bound.
    */
   readonly unreadMore: boolean;
 }
@@ -216,7 +221,7 @@ interface MutableMarks {
   readonly otherPersonRows: Map<string, string | null>;
   unreadFrom: string | null;
   unreadCount: number;
-  /** A row not loaded has been passed since the last thing known seen. */
+  /** Even a later, seen row cannot rule out a send in a gap. */
   unreadMore: boolean;
 }
 
@@ -252,16 +257,6 @@ export function isBarePost(segment: MessageSegment): boolean {
     segment.markdown.length === 0 &&
     segment.connectorPost.files.length === 0
   );
-}
-
-/** The text blocks a bot's turn draws as bubbles. */
-function isBubble(segment: MessageSegment): boolean {
-  return segment.kind === "text" && segment.browserSession === undefined;
-}
-
-/** The bubbles that show their own time in their corner. */
-function isTimedBubble(segment: MessageSegment): boolean {
-  return isBubble(segment) && !isBarePost(segment);
 }
 
 /**
@@ -509,16 +504,22 @@ function walkTurn(
     floor = at;
     if (drawn?.has(segment) === false) continue;
     run.time = at;
-    run.endsOnBubble = isTimedBubble(segment);
     run.endsOnRequest = isRequestItem(segment);
-    if (isBubble(segment)) {
-      placeTime(
-        marks.botBubbleTime,
-        courierSegmentKey(message.id, segment.id),
-        at,
-      );
-      markUnread(walk.unseen, { rowKey, at }, marks);
+    if (!isReplyBubble(segment)) {
+      run.endsOnBubble = false;
+      continue;
     }
+    run.endsOnBubble = !isBarePost(segment);
+    placeTime(
+      marks.botBubbleTime,
+      courierSegmentKey(message.id, segment.id),
+      at,
+    );
+    markUnread(
+      walk.unseen,
+      { rowKey, at: courierSegmentTime(segment) ?? at },
+      marks,
+    );
   }
   run.messageId = message.id;
   run.running = message.runState !== null;
@@ -531,23 +532,10 @@ function markUnread(
   { rowKey, at }: { readonly rowKey: string; readonly at: number },
   marks: MutableMarks,
 ): void {
-  if (isUnseen(unseen, at)) {
+  if (isUnreadReply(unseen, at)) {
     marks.unreadFrom ??= rowKey;
     marks.unreadCount += 1;
-  } else if (isSeen(unseen, at)) {
-    marks.unreadMore = false;
   }
-}
-
-/** Whether a bubble sent at `at` is one the person had not seen. */
-function isUnseen(unseen: CourierUnseen | null, at: number): boolean {
-  return unseen !== null && at > unseen.after && at <= unseen.upTo;
-}
-
-/** Sent by the time the person last saw the conversation: so was everything
- *  before it. */
-function isSeen(unseen: CourierUnseen | null, at: number): boolean {
-  return unseen !== null && at <= unseen.after;
 }
 
 /**
@@ -624,7 +612,6 @@ function atClosedFold(
   if (head === null) return false;
   endRun(walk, marks);
   if (head.open) return false;
-  if (isSeen(walk.unseen, courierRowTime(row.model))) marks.unreadMore = false;
   for (const at of head.sentAt) {
     markUnread(walk.unseen, { rowKey: row.key, at }, marks);
   }
@@ -685,7 +672,6 @@ function walkMessage(
     marks.runEnd.add(row.key);
     return;
   }
-  if (isSeen(walk.unseen, at)) marks.unreadMore = false;
   if (message.externalMessage?.webhook !== undefined) {
     endRun(walk, marks);
     return;

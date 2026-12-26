@@ -1877,13 +1877,14 @@ function chatContext(
  * - a worker: its name, or "Worker".
  *
  * `chatName` is the chat's own name as the row reads it; `title` is the row's
- * title (its task). A name that is missing, a host's placeholder for an
- * untitled chat, or the same as `title` counts as no name.
+ * title (its task), or `null` to keep a name that repeats it. A name that is
+ * missing, a host's placeholder for an untitled chat, or the same as `title`
+ * counts as no name.
  */
 export function hostNotificationSenderContext(
   sender: HostNotificationChatSender,
   chatName: string | null,
-  title: string,
+  title: string | null,
 ): string {
   const own = chatNameOf(chatName, title);
   switch (sender.chatKind) {

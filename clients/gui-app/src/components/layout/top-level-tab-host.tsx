@@ -78,6 +78,7 @@ import {
   type PaneActivationFocusIntent,
 } from "@/components/epic-canvas/pane-activation";
 import { TabSurfaceActivityProvider } from "./tab-surface-activity";
+import { TaskChatOwners } from "./task-chat-owners";
 import { TaskEntranceLayer } from "./task-entrance-layer";
 import { SurfacePresentationBoundary } from "./surface-presentation-boundary";
 import {
@@ -208,6 +209,10 @@ export function TopLevelTabHost() {
   );
   const activateSurface = useTopLevelSurfaceActivator();
   const pendingTaskTabs = usePendingTaskTabs();
+  const taskTabs = useMemo(
+    () => [...headerTabs, ...pendingTaskTabs.values()],
+    [headerTabs, pendingTaskTabs],
+  );
   // A hosted tile resolves the surface it is in; a pending task's surface is
   // selected as its draft.
   const ownersBySurfaceKey = useMemo(() => {
@@ -270,6 +275,7 @@ export function TopLevelTabHost() {
     >
       <PhaseMigrationControllerHost />
       <TaskMoveControllerHost />
+      <TaskChatOwners tabs={taskTabs} />
       {homeIsMounted ? (
         <TopLevelSurfaceMount
           mount={homeMount}

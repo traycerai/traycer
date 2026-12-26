@@ -16,6 +16,8 @@ import type {
 export interface ReturnedSandbox {
   readonly target: StagedSandboxTarget;
   readonly clientRequestId: string | null;
+  /** Omitted on legacy keys. Null is the original pre-task create. */
+  readonly createTaskId?: string | null;
 }
 
 /**
@@ -38,6 +40,9 @@ export function storeReturnedSandbox(
   return {
     target: returned.target,
     clientRequestId: returned.clientRequestId,
+    ...(returned.createTaskId === undefined
+      ? {}
+      : { createTaskId: returned.createTaskId }),
     userId:
       "userId" in returned
         ? returned.userId
@@ -147,7 +152,10 @@ export function stageIsReturnedSandbox(
     );
   if (target.kind !== "new") return false;
   if (returned.clientRequestId !== null)
-    return stage.clientRequestId === returned.clientRequestId;
+    return (
+      stage.clientRequestId === returned.clientRequestId &&
+      stage.createTaskId === returned.createTaskId
+    );
   return (
     stage.clientRequestId === null &&
     JSON.stringify(target) === JSON.stringify(returned.target)
@@ -162,6 +170,7 @@ export function sameReturnedSandbox(
   if (a === null || b === null) return a === b;
   return (
     a.clientRequestId === b.clientRequestId &&
+    a.createTaskId === b.createTaskId &&
     JSON.stringify(a.target) === JSON.stringify(b.target)
   );
 }
@@ -181,6 +190,9 @@ export function returnedSandboxToJson(
   return {
     target: stagedTargetToJson(returned.target),
     clientRequestId: returned.clientRequestId,
+    ...(returned.createTaskId === undefined
+      ? {}
+      : { createTaskId: returned.createTaskId }),
     userId: returned.userId,
   };
 }
@@ -225,8 +237,19 @@ export function parseReturnedSandbox(
   if (!isRecord(value)) return null;
   const target = parseStagedTarget(value.target);
   if (target === null) return null;
+  const { createTaskId } = value;
+  if (
+    createTaskId !== undefined &&
+    (target.kind !== "new" ||
+      typeof value.clientRequestId !== "string" ||
+      value.clientRequestId.trim() === "" ||
+      (createTaskId !== null &&
+        (typeof createTaskId !== "string" || createTaskId.trim() === "")))
+  )
+    return null;
   return {
     target,
+    ...(createTaskId === undefined ? {} : { createTaskId }),
     clientRequestId:
       typeof value.clientRequestId === "string" ? value.clientRequestId : null,
     userId: typeof value.userId === "string" ? value.userId : null,

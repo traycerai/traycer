@@ -13493,42 +13493,35 @@ describe("in-flight block finalization on stop / steer", () => {
 });
 
 describe("approval decisions", () => {
-  function decidedApprovalIds(harness: Harness): string[] {
-    return harness.sent.flatMap((frame) =>
-      frame.kind === "approvalDecision" ? [frame.approvalId] : [],
-    );
-  }
+  it.each(["approvalDecision", "fileEditApprovalDecision"] as const)(
+    "%s sends one decision per approval until the host refuses it",
+    (kind) => {
+      const harness = createHarness();
+      emitSnapshot(harness.callbacks(), "owner");
+      const store = harness.handle.store;
+      const decide = (approvalId: string, approved: boolean): string | null =>
+        store.getState()[kind](approvalId, { approved });
 
-  it("sends one decision per approval until the host refuses it", () => {
-    const harness = createHarness();
-    emitSnapshot(harness.callbacks(), "owner");
-    const store = harness.handle.store;
+      const allowed = decide("approval-1", true);
+      expect(allowed).not.toBeNull();
+      // A second click, or Deny while Allow once is on its way, sends nothing.
+      expect(decide("approval-1", false)).toBe(allowed);
+      // Accepted, the approval still takes no second decision.
+      acceptLastAction(harness);
+      expect(decide("approval-1", true)).toBe(allowed);
 
-    const allowed = store
-      .getState()
-      .approvalDecision("approval-1", { approved: true });
-    expect(allowed).not.toBeNull();
-    // A second click, or Deny while Allow once is on its way, sends nothing.
-    expect(
-      store.getState().approvalDecision("approval-1", { approved: false }),
-    ).toBe(allowed);
-    // Accepted, the approval still takes no second decision.
-    acceptLastAction(harness);
-    expect(
-      store.getState().approvalDecision("approval-1", { approved: true }),
-    ).toBe(allowed);
+      // Another approval is decided on its own, and once refused, again.
+      decide("approval-2", true);
+      rejectLastAction(harness, "The approval request is no longer pending.");
+      decide("approval-2", false);
 
-    // Another approval is decided on its own, and once refused, again.
-    store.getState().approvalDecision("approval-2", { approved: true });
-    rejectLastAction(harness, "The approval request is no longer pending.");
-    store.getState().approvalDecision("approval-2", { approved: false });
-
-    expect(decidedApprovalIds(harness)).toEqual([
-      "approval-1",
-      "approval-2",
-      "approval-2",
-    ]);
-  });
+      expect(
+        harness.sent.flatMap((frame) =>
+          frame.kind === kind ? [frame.approvalId] : [],
+        ),
+      ).toEqual(["approval-1", "approval-2", "approval-2"]);
+    },
+  );
 });
 
 // Non-message pendings (stop / approvalDecision / restoreCheckpoint /

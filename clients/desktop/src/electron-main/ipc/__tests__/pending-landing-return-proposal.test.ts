@@ -1,3 +1,4 @@
+import { STAGED_NEW_TARGET } from "@/stores/composer/__tests__/staged-sandbox-fixtures";
 import { describe, expect, it } from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import {
@@ -102,6 +103,50 @@ function proposal(raw: string) {
 }
 
 describe("pending landing return proposal", () => {
+  it("keeps a pre-task key distinct from a legacy or task-bound key in the saved row", () => {
+    const content = {
+      type: "doc",
+      content: [
+        { type: "paragraph", content: [{ type: "text", text: "fix" }] },
+      ],
+    };
+    const parsed: unknown = JSON.parse(source(content, marker, "fix"));
+    if (!isFieldRecord(parsed)) throw new Error("invalid pending fixture");
+    const key = { target: STAGED_NEW_TARGET, clientRequestId: "early" };
+    const raw = (createTaskId: unknown) =>
+      JSON.stringify({
+        ...parsed,
+        returnRequested: {
+          saveInDrafts: true,
+          destination: { ...key, createTaskId },
+        },
+      });
+    const record = pendingLandingReturnRecord(raw(null), "send-1", "alice");
+    const result = proposal(raw(null));
+    if (record === null || result === null) throw new Error("missing proposal");
+    expect(result.draft.returnedSandbox).toEqual({
+      ...key,
+      userId: "alice",
+      createTaskId: null,
+    });
+    for (const other of [undefined, "some-task"]) {
+      const changed = proposal(raw(other));
+      if (changed === null) throw new Error("missing alternate proposal");
+      expect(
+        pendingLandingRowMatch(
+          record,
+          result.draft.id,
+          changed.draft,
+          changed.draft,
+        ),
+      ).toBeNull();
+    }
+    for (const invalid of ["  ", 42])
+      expect(
+        pendingLandingReturnRecord(raw(invalid), "send-1", "alice"),
+      ).toBeNull();
+  });
+
   it("keeps legacy records and rejects malformed marked source evidence", () => {
     const content = {
       type: "doc",
