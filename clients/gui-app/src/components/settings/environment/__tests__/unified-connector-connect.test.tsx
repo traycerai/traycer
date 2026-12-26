@@ -864,7 +864,7 @@ describe("unified connector return broker", () => {
     expect(returnView(key)?.state).toEqual({ kind: "waiting", copied: false });
 
     refreshConnectorReturns();
-    await vi.waitFor(() =>
+    await waitForBroker(() =>
       expect(test.requests.at(-1)?.path).toMatch(/\/status$/),
     );
     expect(
@@ -959,7 +959,7 @@ describe("unified connector return broker", () => {
           receipt: RECEIPT,
         }),
       ).toBe(true);
-      await vi.waitFor(() =>
+      await waitForBroker(() =>
         expect(returnView(key)).toMatchObject({
           state: { kind: "pending" },
           busy: false,
@@ -996,14 +996,16 @@ describe("unified connector return broker", () => {
       gate.resolve();
       // A status read of the later attempt outlasts what follows the earlier one's reread.
       refreshConnectorReturns();
-      await vi.waitFor(() =>
+      await waitForBroker(() =>
         expect(statusAttempts(test)).toEqual([
           ATTEMPT_ID,
           SECOND_ATTEMPT_ID,
           SECOND_ATTEMPT_ID,
         ]),
       );
-      await vi.waitFor(() => expect(test.runtime.client.isMutating()).toBe(0));
+      await waitForBroker(() =>
+        expect(test.runtime.client.isMutating()).toBe(0),
+      );
       expect(returnView(key)).toMatchObject({
         state: { kind: "waiting" },
         line: null,
@@ -1030,7 +1032,7 @@ describe("unified connector return broker", () => {
       expect(returnView(key)).toBeNull();
 
       deliverConnectorReturn({ attemptId: SECOND_ATTEMPT_ID, receipt: null });
-      await vi.waitFor(() =>
+      await waitForBroker(() =>
         expect(returnView(key)?.state.kind).toBe("waiting"),
       );
       await settled(test);
@@ -1072,7 +1074,7 @@ describe("unified connector return broker", () => {
     expect(
       deliverConnectorReturn({ attemptId: attempt.attemptId, receipt }),
     ).toBe(true);
-    await vi.waitFor(() =>
+    await waitForBroker(() =>
       expect(
         test.requests.filter(({ path }) => path.endsWith("/redeem")),
       ).toHaveLength(1),
@@ -1084,7 +1086,9 @@ describe("unified connector return broker", () => {
       test.requests.filter(({ path }) => path.endsWith("/redeem")),
     ).toHaveLength(1);
     releaseRedeem?.();
-    await vi.waitFor(() => expect(returnView(key)?.state.kind).toBe("pending"));
+    await waitForBroker(() =>
+      expect(returnView(key)?.state.kind).toBe("pending"),
+    );
   });
 
   it("rotates copied launch links and stops after the fifth relaunch", async () => {
@@ -1095,7 +1099,7 @@ describe("unified connector return broker", () => {
       const view = returnView(key);
       if (view === null) throw new Error("return attempt disappeared");
       returnActions(view).submit({ kind: "copy" });
-      await vi.waitFor(() =>
+      await waitForBroker(() =>
         expect(
           test.writes.filter((item) => item.startsWith("copy:")).length,
         ).toBe(copy),
@@ -1280,7 +1284,7 @@ describe("unified connector return broker", () => {
       await beginConnector(test.press, test.runtime);
       const attemptId = ownedAttempts().at(0) ?? "";
       deliverConnectorReturn({ attemptId, receipt: "E".repeat(43) });
-      await vi.waitFor(() =>
+      await waitForBroker(() =>
         expect(
           returnView(connectorKey(ENVIRONMENT_ID, catalogueId, null)),
         ).toMatchObject({ state: { kind: "failed" }, line }),
@@ -1560,14 +1564,14 @@ describe("unified connector return broker", () => {
     fireEvent.click(troubleItem("Enter return code"));
     const input = screen.getByLabelText("Return code");
     fireEvent.change(input, { target: { value: "ABCD-EFGH" } });
-    await vi.waitFor(() =>
+    await waitForBroker(() =>
       expect(test.requests.some(({ path }) => path.endsWith("/preview"))).toBe(
         true,
       ),
     );
     fireEvent.change(input, { target: { value: "ABCD-EF" } });
     releasePreview?.();
-    await vi.waitFor(() => expect(test.previewCompletions()).toBe(1));
+    await waitForBroker(() => expect(test.previewCompletions()).toBe(1));
     expect(screen.queryByText("Slack · Northstar")).toBeNull();
     expect(screen.getByRole("button", { name: "Connect" })).toHaveProperty(
       "disabled",
@@ -1604,7 +1608,7 @@ describe("unified connector return broker", () => {
     render(<ReturnPanel catalogueId="atlassian" />);
     expect(screen.getByText("Choose a Jira site")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Example Jira" }));
-    await vi.waitFor(() =>
+    await waitForBroker(() =>
       expect(test.requests.some(({ path }) => path.endsWith("/choose"))).toBe(
         true,
       ),
@@ -1630,8 +1634,8 @@ describe("unified connector return broker", () => {
       test.runtime,
     );
 
-    await vi.waitFor(() => expect(returnView(key)).toBeNull());
-    await vi.waitFor(() => expect(test.store.records.size).toBe(0));
+    await waitForBroker(() => expect(returnView(key)).toBeNull());
+    await waitForBroker(() => expect(test.store.records.size).toBe(0));
     expect(test.writes.filter((write) => write.startsWith("open:"))).toEqual(
       [],
     );
@@ -1694,7 +1698,7 @@ describe("unified connector return broker", () => {
     await beginConnector(test.press, test.runtime);
     refreshConnectorReturns();
 
-    await vi.waitFor(() =>
+    await waitForBroker(() =>
       expect([...test.store.records.values()].at(0)?.phaseId).toBe(movedPhase),
     );
     expect(returnView(key)?.state).toEqual({ kind: "waiting", copied: false });
@@ -1776,7 +1780,7 @@ describe("unified connector return broker", () => {
     if (toolsAttempt === undefined) throw new Error("attempt was not saved");
     expect(toolsAttempt.attemptId).not.toBe(ATTEMPT_ID);
     refreshConnectorReturns();
-    await vi.waitFor(() =>
+    await waitForBroker(() =>
       expect(test.writes).toEqual([
         `open:${LAUNCH_NONCE}`,
         "refresh:false",
@@ -1955,7 +1959,7 @@ describe("unified connector return broker", () => {
       );
       const refused = vi.fn();
       const first = await returnFromBrowser(test, refused);
-      await vi.waitFor(() => expect(returnView(jiraKey)).toBeNull());
+      await waitForBroker(() => expect(returnView(jiraKey)).toBeNull());
 
       expect(
         test.requests.find(({ path }) => path.endsWith("/prepare"))?.body,
@@ -1989,14 +1993,14 @@ describe("unified connector return broker", () => {
         false,
       );
       expect(refused).not.toHaveBeenCalled();
-      await vi.waitFor(() => expect(test.store.records.size).toBe(0));
+      await waitForBroker(() => expect(test.store.records.size).toBe(0));
     });
 
     it("keeps the tools and opens nothing more when the second approval did not come back", async () => {
       const test = trip({ readbackRow: toolsOnly, second: null }, {});
       const refused = vi.fn();
       await returnFromBrowser(test, refused);
-      await vi.waitFor(() => expect(returnView(jiraKey)).toBeNull());
+      await waitForBroker(() => expect(returnView(jiraKey)).toBeNull());
 
       expect(redemptions(test)).toHaveLength(1);
       expect(test.writes).toEqual([
@@ -2025,7 +2029,7 @@ describe("unified connector return broker", () => {
       );
       const refused = vi.fn();
       await returnFromBrowser(test, refused);
-      await vi.waitFor(() =>
+      await waitForBroker(() =>
         expect(returnView(jiraKey)?.state.kind).toBe("failed"),
       );
 
@@ -2055,7 +2059,7 @@ describe("unified connector return broker", () => {
         {},
       );
       await returnFromBrowser(test, () => undefined);
-      await vi.waitFor(() =>
+      await waitForBroker(() =>
         expect(returnView(jiraKey)?.state).toEqual({ kind: "sites", sites }),
       );
       expect(ownedAttempts()).toEqual([NEXT_ID]);
@@ -2120,7 +2124,7 @@ describe("unified connector return broker", () => {
       );
       await returnFromBrowser(test, () => undefined);
       // Two trips, as before: the events attempt opens the browser itself.
-      await vi.waitFor(() =>
+      await waitForBroker(() =>
         expect(
           test.writes.filter((write) => write.startsWith("open:")),
         ).toHaveLength(2),
@@ -2165,7 +2169,7 @@ describe("unified connector return broker", () => {
       act(() => returnActions(waiting).submit({ kind: "copy" }));
       preview.resolve();
 
-      await vi.waitFor(() => expect(redemptions(test)).toHaveLength(2));
+      await waitForBroker(() => expect(redemptions(test)).toHaveLength(2));
       expect(returnView(jiraKey)?.workspace).toBe("Northstar");
       const steps = test.requests
         .map(({ path }) => path.split("/").slice(-2))
@@ -2196,7 +2200,7 @@ describe("unified connector return broker", () => {
         },
       );
       const first = await returnFromBrowser(test, () => undefined);
-      await vi.waitFor(() => expect(returnView(jiraKey)).toBeNull());
+      await waitForBroker(() => expect(returnView(jiraKey)).toBeNull());
 
       expect(redemptions(test).map(({ id }) => id)).toEqual([
         first.attemptId,
@@ -2229,7 +2233,7 @@ describe("unified connector return broker", () => {
         attemptId: first.attemptId,
         receipt: RECEIPT_PROOF,
       });
-      await vi.waitFor(() =>
+      await waitForBroker(() =>
         expect(returnView(jiraKey)?.state.kind).toBe("cancel-retry"),
       );
       expect(redemptions(test).map(({ id }) => id)).toEqual([first.attemptId]);
@@ -2336,7 +2340,7 @@ describe("unified connector return broker", () => {
           });
         });
 
-        await vi.waitFor(() => expect(line()).toMatch(second));
+        await waitForBroker(() => expect(line()).toMatch(second));
         expect(
           test.writes.filter((write) => write.startsWith("open:")),
         ).toHaveLength(2);
@@ -2379,11 +2383,11 @@ describe("unified connector return broker", () => {
           { redeemResults, statusResults },
         );
         const { attemptId } = await returnFromBrowser(test, () => undefined);
-        await vi.waitFor(() => expect(redemptions(test)).toHaveLength(2));
+        await waitForBroker(() => expect(redemptions(test)).toHaveLength(2));
         const settle = async (kind: "waiting" | "pending") => {
           statusResults.set(NEXT_ID, { kind });
           lost.reject(new Error("The transport did not answer."));
-          await vi.waitFor(() =>
+          await waitForBroker(() =>
             expect(returnView(jiraKey)).toMatchObject({
               state: { kind },
               busy: false,
@@ -2404,9 +2408,9 @@ describe("unified connector return broker", () => {
           const before = reads();
           await act(async () => {
             refreshConnectorReturns();
-            await vi.waitFor(() => expect(reads()).toBe(before + 1));
+            await waitForBroker(() => expect(reads()).toBe(before + 1));
           });
-          await vi.waitFor(() =>
+          await waitForBroker(() =>
             expect(test.runtime.client.isMutating()).toBe(0),
           );
         };
@@ -2424,7 +2428,7 @@ describe("unified connector return broker", () => {
         expect(redemptions(test)).toHaveLength(2);
 
         expect(reopenLink()).toBe(true);
-        await vi.waitFor(() => expect(returnView(jiraKey)).toBeNull());
+        await waitForBroker(() => expect(returnView(jiraKey)).toBeNull());
         const [, second, third, ...rest] = redemptions(test);
         expect(third).toEqual(second);
         expect(rest).toEqual([]);
@@ -2544,7 +2548,7 @@ describe("unified connector return broker", () => {
           attemptId: record.attemptId,
           receipt: RECEIPT_PROOF,
         });
-        await vi.waitFor(() => expect(returnView(jiraKey)).toBeNull());
+        await waitForBroker(() => expect(returnView(jiraKey)).toBeNull());
 
         expect(redemptions(restarted).map(({ id }) => id)).toEqual(
           second ? [record.attemptId, NEXT_ID] : [record.attemptId],
@@ -2577,7 +2581,7 @@ describe("unified connector return broker", () => {
       const waiting = returnView(jiraKey);
       if (waiting === null) throw new Error("the attempt has no view");
       returnActions(waiting).submit({ kind: "copy" });
-      await vi.waitFor(() =>
+      await waitForBroker(() =>
         expect(returnView(jiraKey)).toMatchObject({
           state: { kind: "waiting" },
           busy: false,
@@ -2607,7 +2611,7 @@ describe("unified connector return broker", () => {
         attemptId: first.attemptId,
         receipt: RECEIPT_PROOF,
       });
-      await vi.waitFor(() => expect(returnView(jiraKey)).toBeNull());
+      await waitForBroker(() => expect(returnView(jiraKey)).toBeNull());
 
       expect(redemptions(test).map(({ id }) => id)).toEqual([
         first.attemptId,
@@ -2624,7 +2628,7 @@ describe("unified connector return broker", () => {
         {},
       );
       await returnFromBrowser(test, () => undefined);
-      await vi.waitFor(() => expect(redemptions(test)).toHaveLength(2));
+      await waitForBroker(() => expect(redemptions(test)).toHaveLength(2));
       expect([...test.store.records.keys()]).toEqual([NEXT_ID]);
       const saved = structuredClone([...test.store.records.values()]);
       expect(JSON.stringify(saved)).not.toContain(RECEIPT_PROOF);
@@ -2677,7 +2681,7 @@ describe("unified connector return broker", () => {
     expect(saved.phaseId).toBe(movedPhase);
 
     fireEvent.click(screen.getByRole("button", { name: "Connect" }));
-    await vi.waitFor(() =>
+    await waitForBroker(() =>
       expect(test.requests.some(({ path }) => path.endsWith("/redeem"))).toBe(
         true,
       ),
@@ -2707,7 +2711,7 @@ describe("unified connector return broker", () => {
     render(<ReturnPanel catalogueId="slack" />);
 
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
-    await vi.waitFor(() => expect(test.store.records.size).toBe(0));
+    await waitForBroker(() => expect(test.store.records.size).toBe(0));
     const cancel = test.requests.find(({ path }) => path.endsWith("/cancel"));
     expect(cancel?.body).toMatchObject({ verifier: record.verifier });
     expect(cancel?.body).not.toHaveProperty("attemptId");
@@ -2741,7 +2745,7 @@ describe("unified connector return broker", () => {
 
     options.cancelFails = false;
     fireEvent.click(screen.getByRole("button", { name: "Cancel again" }));
-    await vi.waitFor(() => expect(test.store.records.size).toBe(0));
+    await waitForBroker(() => expect(test.store.records.size).toBe(0));
     expect(cancels().map(({ path }) => path.split("/").at(-2))).toEqual([
       record.attemptId,
       record.attemptId,
@@ -3489,7 +3493,7 @@ describe("GitHub through the unified return broker", () => {
       const test = githubHarness(options);
       await beginConnector(githubPress(test, vi.fn()), test.runtime);
 
-      await vi.waitFor(() => expect(posts(test, "/cancel")).toHaveLength(1));
+      await waitForBroker(() => expect(posts(test, "/cancel")).toHaveLength(1));
       const steps = test.requests.map(
         ({ method, path }) => `${method} ${path.split("/").at(-1)}`,
       );
@@ -3546,7 +3550,9 @@ describe("GitHub through the unified return broker", () => {
       const test = githubHarness(options);
       await beginConnector(githubPress(test, vi.fn()), test.runtime);
 
-      await vi.waitFor(() => expect(posts(test, "/prepare")).toHaveLength(1));
+      await waitForBroker(() =>
+        expect(posts(test, "/prepare")).toHaveLength(1),
+      );
       act(() => {
         refreshConnectorReturns();
       });
@@ -3562,7 +3568,7 @@ describe("GitHub through the unified return broker", () => {
     const gate = Promise.withResolvers<void>();
     const test = githubHarness({ prepareGate: gate.promise });
     const started = beginConnector(githubPress(test, vi.fn()), test.runtime);
-    await vi.waitFor(() => expect(posts(test, "/prepare")).toHaveLength(1));
+    await waitForBroker(() => expect(posts(test, "/prepare")).toHaveLength(1));
     const view = returnView(INSTALL_KEY);
     if (view === null) throw new Error("The press owns no view yet.");
 
@@ -3574,7 +3580,7 @@ describe("GitHub through the unified return broker", () => {
     expect(test.writes.filter((write) => write.startsWith("open:"))).toEqual(
       [],
     );
-    await vi.waitFor(() => expect(test.store.records.size).toBe(0));
+    await waitForBroker(() => expect(test.store.records.size).toBe(0));
   });
 
   it("restores a stored GitHub record with a status read and no start", async () => {
@@ -3635,12 +3641,12 @@ describe("GitHub through the unified return broker", () => {
         receipt: "E".repeat(43),
       }),
     ).toBe(true);
-    await vi.waitFor(() =>
+    await waitForBroker(() =>
       expect(test.store.records.has(ATTEMPT_ID)).toBe(false),
     );
 
     expect(posts(test, "/redeem")).toHaveLength(1);
-    await vi.waitFor(() =>
+    await waitForBroker(() =>
       expect(test.writes.slice(writesBefore)).toEqual([
         "refresh:true",
         "grants",
@@ -3730,7 +3736,7 @@ describe("GitHub through the unified return broker", () => {
     expect(deliverConnectorReturn({ attemptId, receipt: "E".repeat(43) })).toBe(
       true,
     );
-    await vi.waitFor(() => expect(posts(test, "/redeem")).toHaveLength(1));
+    await waitForBroker(() => expect(posts(test, "/redeem")).toHaveLength(1));
   };
 
   it.each([
@@ -3817,7 +3823,7 @@ describe("GitHub through the unified return broker", () => {
 
     await hasRedeemed(test);
 
-    await vi.waitFor(() => expect(test.lists).toHaveLength(1));
+    await waitForBroker(() => expect(test.lists).toHaveLength(1));
     expect(test.lists[0]).toEqual({
       environmentId: ENVIRONMENT_ID,
       askers: waiting,
@@ -3833,7 +3839,7 @@ describe("GitHub through the unified return broker", () => {
     await beginConnector(githubPress(test, vi.fn()), test.runtime);
 
     await hasRedeemed(test);
-    await vi.waitFor(() =>
+    await waitForBroker(() =>
       expect(returnView(INSTALL_KEY)?.state).toEqual(SWITCH_QUESTION),
     );
     expect(test.writes).toContain(`show:${ENVIRONMENT_ID}`);
@@ -3844,7 +3850,7 @@ describe("GitHub through the unified return broker", () => {
     returnActions(view).submit({ kind: "github-switch" });
     returnActions(view).submit({ kind: "github-switch" });
 
-    await vi.waitFor(() => expect(posts(test, "/choose")).toHaveLength(1));
+    await waitForBroker(() => expect(posts(test, "/choose")).toHaveLength(1));
     expect(posts(test, "/choose")[0].body).toMatchObject({
       phaseId: PHASE_ID,
       choice: { kind: "github-switch" },
@@ -3856,7 +3862,7 @@ describe("GitHub through the unified return broker", () => {
     const test = githubHarness({ redeemResult: SWITCH_QUESTION });
     await beginConnector(githubPress(test, vi.fn()), test.runtime);
     await hasRedeemed(test);
-    await vi.waitFor(() =>
+    await waitForBroker(() =>
       expect(returnView(INSTALL_KEY)?.state.kind).toBe("github-switch"),
     );
     const view = returnView(INSTALL_KEY);
@@ -3864,7 +3870,7 @@ describe("GitHub through the unified return broker", () => {
 
     returnActions(view).cancel();
 
-    await vi.waitFor(() => expect(returnView(INSTALL_KEY)).toBeNull());
+    await waitForBroker(() => expect(returnView(INSTALL_KEY)).toBeNull());
     expect(posts(test, "/cancel")).toHaveLength(1);
     expect(posts(test, "/choose")).toEqual([]);
   });
@@ -3879,7 +3885,7 @@ describe("GitHub through the unified return broker", () => {
   async function readStatus(test: Harness, times: number): Promise<void> {
     for (let read = 0; read < times; read += 1) {
       const reads = posts(test, "/status").length;
-      await vi.waitFor(() => {
+      await waitForBroker(() => {
         act(() => {
           refreshConnectorReturns();
         });
@@ -3924,7 +3930,7 @@ describe("GitHub through the unified return broker", () => {
     await beginConnector(githubPress(test, vi.fn()), test.runtime);
 
     await hasRedeemed(test);
-    await vi.waitFor(() =>
+    await waitForBroker(() =>
       expect(returnView(INSTALL_KEY)?.state).toEqual(SWITCH_QUESTION),
     );
     await readStatus(test, 2);
@@ -3988,7 +3994,7 @@ describe("GitHub through the unified return broker", () => {
       true,
     );
 
-    await vi.waitFor(() =>
+    await waitForBroker(() =>
       expect(returnView(INSTALL_KEY)?.line).toBe(
         "Update Traycer to connect GitHub.",
       ),
@@ -4025,7 +4031,7 @@ describe("GitHub through the unified return broker", () => {
 
     await hasRedeemed(test);
 
-    await vi.waitFor(() => expect(test.returned).toEqual([ENVIRONMENT_ID]));
+    await waitForBroker(() => expect(test.returned).toEqual([ENVIRONMENT_ID]));
   });
 
   it("says nobody is back when the trip ran out", async () => {
@@ -4040,7 +4046,7 @@ describe("GitHub through the unified return broker", () => {
 
     await hasRedeemed(test);
 
-    await vi.waitFor(() =>
+    await waitForBroker(() =>
       expect(returnView(INSTALL_KEY)?.state.kind).toBe("failed"),
     );
     expect(test.returned).toEqual([]);
@@ -4057,7 +4063,7 @@ describe("GitHub through the unified return broker", () => {
 
     returnActions(view).cancel();
 
-    await vi.waitFor(() => expect(returnView(INSTALL_KEY)).toBeNull());
+    await waitForBroker(() => expect(returnView(INSTALL_KEY)).toBeNull());
     expect(test.writes).toContain("refresh:true");
     expect(test.returned).toEqual([]);
   });
@@ -4076,7 +4082,7 @@ describe("GitHub through the unified return broker", () => {
     });
     await beginConnector(githubPress(test, vi.fn()), test.runtime);
     await hasRedeemed(test);
-    await vi.waitFor(() =>
+    await waitForBroker(() =>
       expect(returnView(INSTALL_KEY)?.state).toEqual(SWITCH_QUESTION),
     );
 
@@ -4095,8 +4101,8 @@ describe("GitHub through the unified return broker", () => {
     });
     await beginConnector(githubPress(test, vi.fn()), test.runtime);
     await hasRedeemed(test);
-    await vi.waitFor(() => expect(posts(test, "/status")).toHaveLength(1));
-    await vi.waitFor(() =>
+    await waitForBroker(() => expect(posts(test, "/status")).toHaveLength(1));
+    await waitForBroker(() =>
       expect(returnView(INSTALL_KEY)).toMatchObject({
         busy: false,
         state: { kind: "waiting" },
@@ -4107,14 +4113,16 @@ describe("GitHub through the unified return broker", () => {
     if (view === null) throw new Error("The press owns no view.");
 
     returnActions(view).submit({ kind: "open" });
-    await vi.waitFor(() => expect(test.writes).toHaveLength(2));
-    await vi.waitFor(() => expect(returnView(INSTALL_KEY)?.busy).toBe(false));
+    await waitForBroker(() => expect(test.writes).toHaveLength(2));
+    await waitForBroker(() =>
+      expect(returnView(INSTALL_KEY)?.busy).toBe(false),
+    );
     deliverConnectorReturn({
       attemptId: ownedAttempts().at(0) ?? "",
       receipt: "I".repeat(43),
     });
 
-    await vi.waitFor(() =>
+    await waitForBroker(() =>
       expect(test.returned).toEqual([ENVIRONMENT_ID, ENVIRONMENT_ID]),
     );
   });
@@ -4149,7 +4157,7 @@ describe("GitHub through the unified return broker", () => {
 
     await hasRedeemed(test);
 
-    await vi.waitFor(() => expect(test.returned).toEqual([ENVIRONMENT_ID]));
+    await waitForBroker(() => expect(test.returned).toEqual([ENVIRONMENT_ID]));
   });
 
   it("says nobody is back for an answer to the start itself", async () => {
@@ -4424,7 +4432,7 @@ describe("a service that changed before its start", () => {
     async ({ admittedRows }) => {
       const test = await pressOver(admittedRows);
 
-      await vi.waitFor(() =>
+      await waitForBroker(() =>
         expect(returnView(target)?.line).toBe(
           "This connector changed. Try again.",
         ),
@@ -4482,7 +4490,7 @@ describe("the reread before a Try again line", () => {
       expect(refused).not.toHaveBeenCalled();
 
       gate.resolve();
-      await vi.waitFor(() =>
+      await waitForBroker(() =>
         expect(returnView(key)?.state.kind).toBe("failed"),
       );
       expect(returnView(key)?.line).toBe(line);
@@ -4502,7 +4510,9 @@ describe("the reread before a Try again line", () => {
     });
     await beginConnector(test.press, test.runtime);
 
-    await vi.waitFor(() => expect(returnView(key)?.state.kind).toBe("failed"));
+    await waitForBroker(() =>
+      expect(returnView(key)?.state.kind).toBe("failed"),
+    );
     expect(returnView(key)?.line).toBe("This connector changed. Try again.");
   });
 
@@ -4527,10 +4537,12 @@ describe("the reread before a Try again line", () => {
 
     returnActions(waiting).submit({ kind: "copy" });
 
-    await vi.waitFor(() => expect(copied).toHaveBeenCalledWith(null));
+    await waitForBroker(() => expect(copied).toHaveBeenCalledWith(null));
     expect(returnView(key)?.state.kind).toBe("rereading");
     gate.resolve();
-    await vi.waitFor(() => expect(returnView(key)?.state.kind).toBe("failed"));
+    await waitForBroker(() =>
+      expect(returnView(key)?.state.kind).toBe("failed"),
+    );
   });
 
   it("still reports a start refused after its press went stale", async () => {
@@ -4546,7 +4558,7 @@ describe("the reread before a Try again line", () => {
       test.runtime,
     );
 
-    await vi.waitFor(() =>
+    await waitForBroker(() =>
       expect(returnView(key)?.line).toBe("This connector changed. Try again."),
     );
     expect(test.writes.filter((write) => write.startsWith("open:"))).toEqual(
@@ -4565,8 +4577,13 @@ function preparedAttempt(test: Harness): string {
   return id;
 }
 
+// Broker reads and writes have no DOM mutation to wake a waiting check.
+function waitForBroker<T>(check: () => T) {
+  return vi.waitFor(check, { interval: 5 });
+}
+
 async function settled(test: Harness): Promise<void> {
-  await vi.waitFor(() => expect(test.runtime.client.isMutating()).toBe(0));
+  await waitForBroker(() => expect(test.runtime.client.isMutating()).toBe(0));
 }
 
 const DENIED = {
@@ -4590,14 +4607,14 @@ describe("the return page's Try again", () => {
     const end = async () => {
       options.statusResult = DENIED;
       refreshConnectorReturns();
-      await vi.waitFor(() =>
+      await waitForBroker(() =>
         expect(returnView(key)?.state.kind).toBe("failed"),
       );
       await settled(test);
       options.statusResult = { kind: "waiting" };
     };
     const startedAgain = async (prepares: number) => {
-      await vi.waitFor(() =>
+      await waitForBroker(() =>
         expect(returnView(key)?.state.kind).toBe("waiting"),
       );
       await settled(test);
@@ -4738,7 +4755,7 @@ describe("the return page's Try again", () => {
     const sent = test.requests.length;
 
     expect(tryAgain(attemptId)).toBe(true);
-    await vi.waitFor(() => expect(sentTo(test, "/status")).toHaveLength(1));
+    await waitForBroker(() => expect(sentTo(test, "/status")).toHaveLength(1));
     await settled(test);
     expect(test.requests).toHaveLength(sent + 1);
     expect(returnView(key)?.state.kind).toBe("waiting");
@@ -4914,7 +4931,7 @@ async function startedSlack(options: Partial<HarnessOptions>) {
   };
   /** Waits for the one new attempt, and for nothing more to follow it. */
   const startedOnce = async () => {
-    await vi.waitFor(() => expect(sentTo(test, "/start")).toHaveLength(2));
+    await waitForBroker(() => expect(sentTo(test, "/start")).toHaveLength(2));
     await settled(test);
     expect(sentTo(test, "/prepare")).toHaveLength(2);
     expect(preparedAttempt(test)).not.toBe(attemptId);
@@ -4941,13 +4958,13 @@ describe("Start again", () => {
       cancelGate: cancel.promise,
     });
     refreshConnectorReturns();
-    await vi.waitFor(() => expect(sentTo(test, "/status")).toHaveLength(1));
+    await waitForBroker(() => expect(sentTo(test, "/status")).toHaveLength(1));
 
     returnActions(view()).restart();
-    await vi.waitFor(() => expect(sentTo(test, "/cancel")).toHaveLength(1));
+    await waitForBroker(() => expect(sentTo(test, "/cancel")).toHaveLength(1));
     read.resolve();
     // The app has taken the read's answer in: only the cancel is still out.
-    await vi.waitFor(() => expect(test.runtime.client.isMutating()).toBe(1));
+    await waitForBroker(() => expect(test.runtime.client.isMutating()).toBe(1));
     cancel.resolve();
     await startedOnce();
 
@@ -4965,7 +4982,9 @@ describe("a Try again that arrives while the app can't act on it", () => {
       relaunchGate: link.promise,
     });
     returnActions(view()).submit({ kind: "copy" });
-    await vi.waitFor(() => expect(sentTo(test, "/relaunch")).toHaveLength(1));
+    await waitForBroker(() =>
+      expect(sentTo(test, "/relaunch")).toHaveLength(1),
+    );
 
     expect(tryAgain(attemptId)).toBe(true);
     expect(sentTo(test, "/status")).toEqual([]);
@@ -4984,7 +5003,7 @@ describe("a Try again that arrives while the app can't act on it", () => {
       () => true,
       () => undefined,
     );
-    await vi.waitFor(() => expect(sentTo(test, "/preview")).toHaveLength(1));
+    await waitForBroker(() => expect(sentTo(test, "/preview")).toHaveLength(1));
 
     expect(tryAgain(attemptId)).toBe(true);
     wire.statusResult = DENIED;
@@ -5012,7 +5031,7 @@ describe("a Try again that arrives while the app can't act on it", () => {
       } else {
         await advance(3_000);
       }
-      await vi.waitFor(() => expect(sentTo(test, "/start")).toHaveLength(2));
+      await waitForBroker(() => expect(sentTo(test, "/start")).toHaveLength(2));
       expect(sentTo(test, "/status")).toHaveLength(2);
       expect(sentTo(test, "/prepare")).toHaveLength(2);
     },
@@ -5031,7 +5050,7 @@ describe("a Try again that arrives while the app can't act on it", () => {
 
     wire.statusResult = { kind: "cancelled" };
     await advance(3_000);
-    await vi.waitFor(() => expect(sentTo(test, "/start")).toHaveLength(2));
+    await waitForBroker(() => expect(sentTo(test, "/start")).toHaveLength(2));
     expect(sentTo(test, "/prepare")).toHaveLength(2);
   });
 
@@ -5046,7 +5065,7 @@ describe("a Try again that arrives while the app can't act on it", () => {
       reason: null,
     };
     refreshConnectorReturns();
-    await vi.waitFor(() => expect(view().state.kind).toBe("rereading"));
+    await waitForBroker(() => expect(view().state.kind).toBe("rereading"));
 
     expect(tryAgain(attemptId)).toBe(true);
     expect(sentTo(test, "/prepare")).toHaveLength(1);
@@ -5061,12 +5080,14 @@ describe("a Try again that arrives while the app can't act on it", () => {
       relaunchGate: link.promise,
     });
     returnActions(view()).submit({ kind: "copy" });
-    await vi.waitFor(() => expect(sentTo(test, "/relaunch")).toHaveLength(1));
+    await waitForBroker(() =>
+      expect(sentTo(test, "/relaunch")).toHaveLength(1),
+    );
     expect(tryAgain(attemptId)).toBe(true);
 
     returnActions(view()).cancel();
     link.resolve();
-    await vi.waitFor(() => expect(returnView(key)).toBeNull());
+    await waitForBroker(() => expect(returnView(key)).toBeNull());
     await settled(test);
 
     expect(sentTo(test, "/cancel")).toHaveLength(1);
@@ -5119,7 +5140,7 @@ describe("Try again after the app restarted", () => {
     async ({ part, service }) => {
       const test = await retried(service, part, "connected");
 
-      await vi.waitFor(() => expect(sentTo(test, "/start")).toHaveLength(1));
+      await waitForBroker(() => expect(sentTo(test, "/start")).toHaveLength(1));
       expect(sentTo(test, "/prepare")).toHaveLength(1);
     },
   );
@@ -5166,7 +5187,7 @@ describe("waiting bots and followers on an open attempt", () => {
         receipt: "A".repeat(43),
       }),
     ).toBe(true);
-    await vi.waitFor(() => expect(returnView(key)).toBeNull());
+    await waitForBroker(() => expect(returnView(key)).toBeNull());
     await settled(test);
   }
 
@@ -5262,7 +5283,7 @@ describe("waiting bots and followers on an open attempt", () => {
     if (waiting === null) throw new Error("The attempt is gone.");
 
     returnActions(waiting).cancel();
-    await vi.waitFor(() => expect(returnView(key)).toBeNull());
+    await waitForBroker(() => expect(returnView(key)).toBeNull());
     await settled(test);
 
     expect(firstEnded).toHaveBeenCalledExactlyOnceWith("cancelled", true);
@@ -5291,7 +5312,9 @@ describe("waiting bots and followers on an open attempt", () => {
 
     wire.statusResult = DENIED;
     refreshConnectorReturns();
-    await vi.waitFor(() => expect(returnView(key)?.state.kind).toBe("failed"));
+    await waitForBroker(() =>
+      expect(returnView(key)?.state.kind).toBe("failed"),
+    );
     await settled(test);
 
     expect(openRefused).toHaveBeenCalledExactlyOnceWith(
@@ -5335,14 +5358,16 @@ describe("waiting bots and followers on an open attempt", () => {
 
     wire.statusResult = DENIED;
     refreshConnectorReturns();
-    await vi.waitFor(() => expect(returnView(key)?.state.kind).toBe("failed"));
+    await waitForBroker(() =>
+      expect(returnView(key)?.state.kind).toBe("failed"),
+    );
     await settled(test);
     const failed = returnView(key);
     if (failed === null) throw new Error("The failed attempt is gone.");
 
     wire.statusResult = { kind: "waiting" };
     returnActions(failed).again();
-    await vi.waitFor(() => expect(sentTo(test, "/start")).toHaveLength(2));
+    await waitForBroker(() => expect(sentTo(test, "/start")).toHaveLength(2));
     await settled(test);
     expect(returnView(key)?.bots).toEqual([BOT_A, BOT_B]);
 
@@ -5499,7 +5524,7 @@ describe("adding a bot to another Discord server", () => {
       });
       const discordKey = connectorKey(ENVIRONMENT_ID, "discord", null);
       await restoreConnectorReturns(test.runtime, test.press.cloud);
-      await vi.waitFor(() =>
+      await waitForBroker(() =>
         expect(returnView(discordKey)?.state.kind).toBe("failed"),
       );
       const failed = returnView(discordKey);
@@ -5509,7 +5534,7 @@ describe("adding a bot to another Discord server", () => {
 
       act(() => returnActions(failed).again());
 
-      await vi.waitFor(() =>
+      await waitForBroker(() =>
         expect(preparedBody(test)).toMatchObject({
           selection: {
             catalogueId: "discord",
@@ -5671,7 +5696,7 @@ describe("a trip for bots' own Teams apps", () => {
 
     refreshConnectorReturns();
 
-    await vi.waitFor(() => expect(test.writes).toContain("refresh:true"));
+    await waitForBroker(() => expect(test.writes).toContain("refresh:true"));
     await settled(test);
     expect(returnView(TEAMS_KEY)?.state.kind ?? null).toBe(left);
   });

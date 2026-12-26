@@ -1,9 +1,10 @@
-import { useEffect, useMemo } from "react";
+import { useLayoutEffect, useMemo } from "react";
 import { readProcessHostRpcTierPlan } from "@traycer-clients/shared/host-client/host-rpc-routing";
 import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
 import {
   publishEnvironmentArmScope,
   type EnvironmentArmMethod,
+  type ChatDiscovery,
 } from "@/hooks/environment/use-environment-arms";
 import { useRoutedStreamClient } from "@/hooks/host/use-pool-tier";
 import { useStreamMethodSupportFor } from "@/lib/host/stream-runtime-context";
@@ -54,10 +55,14 @@ function PoolEnvironmentArmScope(): null {
   );
   const environments = useEnvironmentListQuery(authorized);
   const environmentData = environments.data;
+  const teams = useMemo(
+    () =>
+      (environmentData?.environments ?? []).filter(
+        (environment) => environment.ownerKind === "organization",
+      ),
+    [environmentData],
+  );
   const scope = useMemo(() => {
-    const teams = (environmentData?.environments ?? []).filter(
-      (environment) => environment.ownerKind === "organization",
-    );
     const environmentIds = teams.map(
       (environment) => environment.environmentId,
     );
@@ -92,28 +97,31 @@ function PoolEnvironmentArmScope(): null {
       ),
       supported,
     };
-  }, [
-    authorized,
-    chats,
-    client,
-    environmentData,
-    graph,
-    pool,
-    terminals,
-    viewerId,
-  ]);
-  const pending =
+  }, [authorized, chats, client, teams, graph, pool, terminals, viewerId]);
+  // A directory that failed to load cannot certify that there are no
+  // team chats. Keep any authorized rows from a previous answer usable.
+  const needsDirectory =
     authorized &&
     viewerId !== null &&
-    ((hasTeams && environmentData === undefined && environments.isFetching) ||
-      (scope !== null && chats === "unknown"));
-  const chatsPending =
-    pending && chats === "supported" && environments.failureCount === 0
-      ? "directory"
-      : pending;
-  useEffect(() => {
-    publishEnvironmentArmScope(scope, chatsPending);
-  }, [scope, chatsPending]);
-  useEffect(() => () => publishEnvironmentArmScope(null, false), []);
+    (hasTeams || teams.length > 0) &&
+    chats !== "unsupported";
+  let discovery: ChatDiscovery = "ready";
+  if (needsDirectory && environments.isError) discovery = "failed";
+  else if (
+    needsDirectory &&
+    (environmentData === undefined ||
+      // A cached directory can arrive before the pool binds the viewer.
+      (teams.length > 0 && (client === null || chats !== "supported")))
+  )
+    discovery =
+      chats === "supported" &&
+      environments.isFetching &&
+      environments.failureCount === 0
+        ? "directory"
+        : "pending";
+  useLayoutEffect(() => {
+    publishEnvironmentArmScope(scope, discovery);
+  }, [scope, discovery]);
+  useLayoutEffect(() => () => publishEnvironmentArmScope(null, "ready"), []);
   return null;
 }

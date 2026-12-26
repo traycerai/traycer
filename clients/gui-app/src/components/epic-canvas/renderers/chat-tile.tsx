@@ -6061,6 +6061,8 @@ function useChatTileSessionViewModel(
       subscriberMayAct: s.subscriberMayAct,
       queue: s.queue,
       messageDelivery: s.messageDelivery,
+      restoringWithdrawnMessageId: s.restoringWithdrawnMessageId,
+      restoringWithdrawnOrigin: s.restoringWithdrawnOrigin,
       runStatus: s.runStatus,
       activeTurn: s.activeTurn,
       steerProtocolSupported: s.steerProtocolSupported,
@@ -6528,6 +6530,38 @@ function useChatTileSessionViewModel(
       transcript.transcriptWindow.snapshotProvisionalEventIds,
     ],
   );
+  const restoringWithdrawnDelivery = useMemo(() => {
+    const delivery = state.messageDelivery;
+    if (
+      delivery === null ||
+      state.restoringWithdrawnMessageId !== delivery.messageId ||
+      delivery.state.phase !== "withdrawn" ||
+      delivery.state.restore === null
+    ) {
+      return null;
+    }
+    const origin =
+      state.restoringWithdrawnOrigin?.messageId === delivery.messageId
+        ? state.restoringWithdrawnOrigin
+        : null;
+    return {
+      messageId: delivery.messageId,
+      content: delivery.state.restore.content,
+      ...(origin === null
+        ? {}
+        : {
+            timestamp: origin.timestamp,
+            sender: origin.sender,
+            attachments: origin.attachments,
+            browserAnnotations: origin.browserAnnotations,
+            settings: origin.settings,
+          }),
+    };
+  }, [
+    state.messageDelivery,
+    state.restoringWithdrawnMessageId,
+    state.restoringWithdrawnOrigin,
+  ]);
   const renderedMessages = useRenderedMessages(
     {
       messages: transcript.messages,
@@ -6544,6 +6578,7 @@ function useChatTileSessionViewModel(
       waitingPersonSends: queueSplit.waiting,
       queueItems: projectedQueue.items,
       withdrawnMessageId: withdrawnMessageDeliveryId(state.messageDelivery),
+      restoringWithdrawnDelivery,
       startedMessageId: startedMessageDeliveryId(state.messageDelivery),
       opening: opening?.rows ?? null,
       liveAssistantMessage: transcript.liveAssistantMessage,

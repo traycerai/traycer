@@ -8,6 +8,7 @@ import { useCoarsePointer } from "@/hooks/ui/use-coarse-pointer";
 import { useTaskPanelDrawerClose } from "./task-panel-drawer-context";
 
 interface TreeTabProps {
+  readonly loading?: boolean;
   readonly epicId: string;
   readonly tabId: string;
 }
@@ -32,6 +33,7 @@ export function TaskPanelArtifactsTreeTab(props: TreeTabProps): ReactNode {
         epicId={props.epicId}
         tabId={props.tabId}
         panelId="artifacts"
+        loading={props.loading === true}
       />
     </ArtifactTreeSurfaceContext>
   );

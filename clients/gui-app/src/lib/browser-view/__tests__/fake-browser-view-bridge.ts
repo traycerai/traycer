@@ -29,7 +29,7 @@ import type {
   BrowserViewPasskeyPickerChange,
   BrowserViewGuestMountRequested,
   BrowserViewGuestReleaseRequested,
-  BrowserViewGuestViewportEvent,
+  BrowserViewGuestViewportRequested,
   BrowserViewGuestViewportResult,
   BrowserViewReservedChord,
   BrowserViewSnapshotInvalidatedChange,
@@ -100,7 +100,7 @@ export class FakeBrowserViewBridge implements BrowserViewBridge {
     (request: BrowserViewGuestReleaseRequested) => void
   >();
   private readonly guestViewportHandlers = new Set<
-    (request: BrowserViewGuestViewportEvent) => void
+    (request: BrowserViewGuestViewportRequested) => void
   >();
   private readonly snapshotInvalidationHandlers = new Set<
     (change: BrowserViewSnapshotInvalidatedChange) => void
@@ -417,7 +417,7 @@ export class FakeBrowserViewBridge implements BrowserViewBridge {
   }
 
   onGuestViewportRequested(
-    handler: (request: BrowserViewGuestViewportEvent) => void,
+    handler: (request: BrowserViewGuestViewportRequested) => void,
   ): { dispose: () => void } {
     this.guestViewportHandlers.add(handler);
     return {
@@ -583,7 +583,7 @@ export class FakeBrowserViewBridge implements BrowserViewBridge {
     for (const handler of this.guestReleaseHandlers) handler(request);
   }
 
-  emitGuestViewportRequested(request: BrowserViewGuestViewportEvent): void {
+  emitGuestViewportRequested(request: BrowserViewGuestViewportRequested): void {
     for (const handler of this.guestViewportHandlers) handler(request);
   }
 }

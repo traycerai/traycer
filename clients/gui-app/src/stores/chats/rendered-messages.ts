@@ -266,10 +266,27 @@ export interface RenderedMessagesInput {
   /**
    * The opening the host's delivery view says is withdrawn, or `null`
    * (`withdrawnMessageDeliveryId`). Its user row, persisted or optimistic, is
-   * not drawn: the prompt is back in the composer, and the host's own removal
-   * can trail the view by a round trip.
+   * hidden once its prompt has been restored to the composer (or a visible
+   * draft-save failure action has taken over); the host's own removal can trail
+   * the view by a round trip.
    */
   readonly withdrawnMessageId: string | null;
+  /**
+   * The withdrawn opening whose prompt is still being written back into the
+   * composer (`useChatMessageDeliveryRestoreDriver`), or `null` once the
+   * restore has landed or a visible draft-save failure action has taken over.
+   * Keeps the user row on screen across the asynchronous draft write so no
+   * frame shows the prompt missing from both the transcript and the composer.
+   */
+  readonly restoringWithdrawnDelivery?: {
+    readonly messageId: string;
+    readonly content: OpenChatQueuedPromptItem["message"]["content"];
+    readonly timestamp?: number;
+    readonly sender?: OpenChatQueuedPromptItem["sender"];
+    readonly attachments?: PendingUserMessage["attachments"] | null;
+    readonly browserAnnotations?: PendingUserMessage["attachments"];
+    readonly settings?: PendingUserMessage["settings"] | null;
+  } | null;
   /**
    * The opening the host's delivery view reports as `"started"`
    * (`startedMessageDeliveryId`), or `null`. Once started, the host owns the
@@ -1571,7 +1588,11 @@ export function useRenderedMessages(
     input.queuedPromptMessageIds ?? NO_QUEUED_PROMPT_IDS;
   const waitingPersonSends = input.waitingPersonSends ?? NO_WAITING_SENDS;
   const unansweredSendIds = input.unansweredSendIds ?? NO_UNANSWERED_SEND_IDS;
-  const withdrawnMessageId = input.withdrawnMessageId;
+  const { restoringWithdrawn, hiddenWithdrawnMessageId } =
+    resolveWithdrawnTranscriptState(
+      input.withdrawnMessageId,
+      input.restoringWithdrawnDelivery,
+    );
   const startedMessageId = input.startedMessageId;
   const turnPauseAccounting = useMemo(
     () =>
@@ -1716,9 +1737,9 @@ export function useRenderedMessages(
       ...userMessagesById.keys(),
       ...input.pendingUserMessages.map((message) => message.messageId),
     ]);
-    if (withdrawnMessageId !== null) ids.delete(withdrawnMessageId);
+    if (hiddenWithdrawnMessageId !== null) ids.delete(hiddenWithdrawnMessageId);
     return ids;
-  }, [userMessagesById, input.pendingUserMessages, withdrawnMessageId]);
+  }, [userMessagesById, input.pendingUserMessages, hiddenWithdrawnMessageId]);
 
   const activeTurnSteeredIdsKey = activeTurnSteeredIdsContentKey(
     partition.activeTurn,
@@ -1887,7 +1908,7 @@ export function useRenderedMessages(
     pending: input.pendingUserMessages,
     hostRows: [persisted, activeTurn, waiting],
     queue: input.queueItems,
-    withdrawnMessageId,
+    withdrawnMessageId: hiddenWithdrawnMessageId,
   });
   const pending = useMemo(
     () =>
@@ -1898,6 +1919,18 @@ export function useRenderedMessages(
         displayContext,
       ),
     [input.pendingUserMessages, opening, openingId, displayContext],
+  );
+  const projectedWithdrawnUserRow = useMemo(
+    () =>
+      restoringWithdrawn === null
+        ? null
+        : renderRestoringWithdrawnUserRow({
+            restoring: restoringWithdrawn,
+            fallbackTimestamp: observedAt,
+            fallbackUserId: ownerId,
+            ctx: displayContext,
+          }),
+    [restoringWithdrawn, observedAt, ownerId, displayContext],
   );
 
   const live = useMemo(
@@ -1936,13 +1969,16 @@ export function useRenderedMessages(
     // the one place that gap is closed, and every row below reads these.
     const shownPersisted = withoutWithdrawnUserRow(
       persisted,
-      withdrawnMessageId,
+      hiddenWithdrawnMessageId,
     );
     const shownActiveTurn = withoutWithdrawnUserRow(
       activeTurn,
-      withdrawnMessageId,
+      hiddenWithdrawnMessageId,
     );
-    const shownPending = withoutWithdrawnUserRow(pending, withdrawnMessageId);
+    const shownPending = withoutWithdrawnUserRow(
+      pending,
+      hiddenWithdrawnMessageId,
+    );
     // A transcript send owns its working row from Enter. The host turn later
     // replaces the placeholder id; its presentation keeps the same send origin.
     // Local message timestamps also floor the row's position below its prompt.
@@ -1999,7 +2035,7 @@ export function useRenderedMessages(
     // delivered it, which can be a frame before its queue item leaves.
     const shownWaiting = withoutWithdrawnUserRow(
       waiting,
-      withdrawnMessageId,
+      hiddenWithdrawnMessageId,
     ).filter((message) => !persistedIds.has(message.id));
     // A new task's first message yields to a queue item only where the queue
     // item is drawn as a row.
@@ -2018,6 +2054,13 @@ export function useRenderedMessages(
           (message.id === openingId && openingQueuedUndrawn)),
     );
 
+    const heldWithdrawnRows = selectHeldWithdrawnUserRows(
+      projectedWithdrawnUserRow,
+      persistedIds,
+      shownWaiting,
+      dedupedPending,
+    );
+
     // `baseRows` = everything that sorts by `createdAt`. Assembled before the
     // cards so the common case can early-out without the anchor machinery. The
     // imported-chat markers are deliberately NOT here - they are pinned (see
@@ -2031,6 +2074,7 @@ export function useRenderedMessages(
         shownWaiting,
       ]),
       ...shownWaiting,
+      ...heldWithdrawnRows,
       ...live,
       ...stoppedWithoutAssistantRecords,
       ...forkedChatLinkMessages,
@@ -2135,7 +2179,8 @@ export function useRenderedMessages(
     queuedPromptMessageIds,
     opening,
     openingId,
-    withdrawnMessageId,
+    hiddenWithdrawnMessageId,
+    projectedWithdrawnUserRow,
     startedMessageId,
     activeRunState,
     activeTurnId,
@@ -2284,6 +2329,77 @@ function withoutWithdrawnUserRow(
   if (withdrawnMessageId === null) return rows;
   return rows.filter(
     (row) => row.role !== "user" || row.id !== withdrawnMessageId,
+  );
+}
+
+function resolveWithdrawnTranscriptState(
+  withdrawnMessageId: string | null,
+  restoringWithdrawnDelivery: RenderedMessagesInput["restoringWithdrawnDelivery"],
+): {
+  readonly restoringWithdrawn: NonNullable<
+    RenderedMessagesInput["restoringWithdrawnDelivery"]
+  > | null;
+  readonly hiddenWithdrawnMessageId: string | null;
+} {
+  const restoringWithdrawn =
+    restoringWithdrawnDelivery !== undefined &&
+    restoringWithdrawnDelivery !== null &&
+    restoringWithdrawnDelivery.messageId === withdrawnMessageId
+      ? restoringWithdrawnDelivery
+      : null;
+  return {
+    restoringWithdrawn,
+    hiddenWithdrawnMessageId:
+      restoringWithdrawn === null ? withdrawnMessageId : null,
+  };
+}
+
+function selectHeldWithdrawnUserRows(
+  projected: ChatMessageModel | null,
+  persistedIds: ReadonlySet<string>,
+  shownWaiting: ReadonlyArray<ChatMessageModel>,
+  dedupedPending: ReadonlyArray<ChatMessageModel>,
+): ReadonlyArray<ChatMessageModel> {
+  if (projected === null) return NO_RENDERED_MESSAGES;
+  if (
+    persistedIds.has(projected.id) ||
+    shownWaiting.some((row) => row.id === projected.id) ||
+    dedupedPending.some((row) => row.id === projected.id)
+  ) {
+    return NO_RENDERED_MESSAGES;
+  }
+  return [projected];
+}
+
+function renderRestoringWithdrawnUserRow(input: {
+  readonly restoring: NonNullable<
+    RenderedMessagesInput["restoringWithdrawnDelivery"]
+  >;
+  readonly fallbackTimestamp: number;
+  readonly fallbackUserId: string;
+  readonly ctx: RenderedMessagesDisplayContext;
+}): ChatMessageModel {
+  const { restoring, fallbackTimestamp, fallbackUserId, ctx } = input;
+  const annotations = restoring.browserAnnotations ?? [];
+  const attachments =
+    restoring.attachments ??
+    (annotations.length === 0
+      ? buildAttachmentsFromJSONContent(restoring.content)
+      : [
+          ...buildAttachmentsFromJSONContent(restoring.content),
+          ...annotations,
+        ]);
+  return renderUnstoredUserRow(
+    {
+      messageId: restoring.messageId,
+      content: restoring.content,
+      attachments,
+      settings: restoring.settings ?? null,
+      timestamp: restoring.timestamp ?? fallbackTimestamp,
+      sender: restoring.sender ?? { type: "user", userId: fallbackUserId },
+    },
+    null,
+    ctx,
   );
 }
 
@@ -4977,8 +5093,11 @@ export interface OpeningRows {
 function renderUnstoredUserRow(
   message: Pick<
     PendingUserMessage,
-    "messageId" | "content" | "attachments" | "settings" | "timestamp"
-  > & { readonly sender: OpenChatQueuedPromptItem["sender"] },
+    "messageId" | "content" | "attachments" | "timestamp"
+  > & {
+    readonly settings: PendingUserMessage["settings"] | null;
+    readonly sender: OpenChatQueuedPromptItem["sender"];
+  },
   statusLabel: "Sending" | typeof WAITING_STATUS_LABEL | null,
   ctx: RenderedMessagesDisplayContext,
 ): ChatMessageModel {

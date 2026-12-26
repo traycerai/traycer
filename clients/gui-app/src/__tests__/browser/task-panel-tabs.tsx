@@ -97,6 +97,8 @@ const OWNER_ID = "task-panel-tabs-owner";
 const NOW = Date.now();
 // The person the task's threads are "mine" for.
 useAuthStore.setState({
+  status: "signed-in",
+  contextMetadata: { userId: OWNER_ID, username: OWNER_ID },
   profile: {
     userId: OWNER_ID,
     userName: "Person",
@@ -112,6 +114,7 @@ const runnerHost = createFixtureRunnerHost();
 const SEARCH_MINOR =
   new URLSearchParams(window.location.search).get("search") === "1.1" ? 1 : 0;
 recordNegotiatedHostManifest(HOST_ID, {
+  "epic.listCloudChats": { major: 1, minor: 6 },
   "epic.createChat": { major: 1, minor: 6 },
   "chat.search": { major: 1, minor: SEARCH_MINOR },
   // Agent rows offer Archive only where the host can archive.
@@ -247,7 +250,10 @@ const SESSION_HOST_CLIENT = createFixtureSessionHostClient({
   queryClient,
   requestId: () => "task-panel-tabs-session",
   bearerToken: "tok-1",
-  handlers: TERMINAL_HANDLERS,
+  handlers: {
+    ...TERMINAL_HANDLERS,
+    "epic.listCloudChats": () => ({ chats: [] }),
+  },
 });
 
 const messengerFactory = createFixtureMessengerFactory({
@@ -528,6 +534,8 @@ const TREE_ENTRIES: ReadonlyArray<FixtureTreeEntry> = [
 ];
 
 SESSION.store.setState({
+  chatRecordListAuthoritative: true,
+  snapshotLoaded: true,
   artifacts: {
     allIds: SEEDED_ARTIFACTS.map((entry) => entry.id),
     byId: Object.fromEntries(

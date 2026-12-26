@@ -36,7 +36,10 @@ import type {
 } from "@traycer/protocol/host/sandbox-control";
 import type { GuiAgentModelOption } from "@traycer/protocol/host/agent/gui/unary-schemas";
 import type { JsonContent } from "@traycer/protocol/common/registry";
-import type { ProviderCliState } from "@traycer/protocol/host/provider-schemas";
+import type {
+  ProviderCliState,
+  ProvidersListResponse,
+} from "@traycer/protocol/host/provider-schemas";
 import {
   HostRuntimeProvider,
   hostRpcRegistry,
@@ -141,6 +144,10 @@ export interface StartPageHost {
   readonly traycerProfiles: () => ProviderCliState["profiles"];
   /** Whether the person chose the account the draft's settings run on. */
   readonly accountChosen: boolean;
+  readonly codexLists: {
+    readonly full: Promise<void>;
+    readonly scoped: () => void;
+  } | null;
 }
 
 export const ACCEPTING_HOST: StartPageHost = {
@@ -149,6 +156,7 @@ export const ACCEPTING_HOST: StartPageHost = {
   beside: null,
   traycerProfiles: () => [],
   accountChosen: true,
+  codexLists: null,
 };
 
 export interface StartPageHarness {
@@ -243,6 +251,18 @@ export async function mountStartPage(
     environmentId: "environment-1",
     os: "linux",
   });
+  const { codexLists } = host;
+  const harnessId = codexLists === null ? "traycer" : "codex";
+  const providerAnswer = (): ProvidersListResponse => ({
+    providers: [
+      {
+        ...providerRow(harnessId, { status: "installed" }),
+        profiles: host.traycerProfiles(),
+      },
+      opencodeProviderRow({ status: "installed" }, {}),
+    ],
+    native: null,
+  });
 
   class FixtureRunnerHost extends MockRunnerHost {
     override validateAuthTokenIdentity(bearer: string) {
@@ -312,22 +332,23 @@ export async function mountStartPage(
       complete: true,
     }),
     "agent.gui.listHarnesses": () => ({
-      harnesses: [harnessRow("traycer", {})],
+      harnesses:
+        codexLists === null
+          ? [harnessRow("traycer", {})]
+          : [harnessRow("codex", {}), harnessRow("traycer", {})],
     }),
-    "agent.gui.listModels": ({ harnessId }) => ({
-      harnessId,
-      models: [MODEL],
+    "agent.gui.listModels": (params) => ({
+      harnessId: params.harnessId,
+      models: [{ ...MODEL, harnessId: params.harnessId }],
     }),
-    "providers.list": () => ({
-      providers: [
-        {
-          ...providerRow("traycer", { status: "installed" }),
-          profiles: host.traycerProfiles(),
-        },
-        opencodeProviderRow({ status: "installed" }, {}),
-      ],
-      native: null,
-    }),
+    "providers.list": (params) => {
+      if (codexLists === null) return providerAnswer();
+      if ("onlyProvider" in params && params.onlyProvider === "codex") {
+        codexLists.scoped();
+        return providerAnswer();
+      }
+      return codexLists.full.then(providerAnswer);
+    },
     "epic.create": (params) => {
       epicCreates.push(params);
       const answer = host.epicCreate();
@@ -380,7 +401,7 @@ export async function mountStartPage(
     lastTouchedAt: Date.now(),
     settings: {
       ...PICKED_SETTINGS,
-      harnessId: "traycer",
+      harnessId,
       model: MODEL.slug,
     },
     ...(host.accountChosen ? {} : { accountFollowsDefault: true as const }),
@@ -490,8 +511,15 @@ export async function mountStartPage(
       await stageLooksAgain();
     },
     sandboxAwake: () => list({ state: "awake" }),
-    sandboxReady: () =>
-      list({ state: "awake", guestConfigured: true, phase: "ready" }),
+    sandboxReady: () => {
+      if (codexLists !== null) {
+        recordNegotiatedHostManifest(SANDBOX_HOST_ID, {
+          "providers.list": { major: 10, minor: 23 },
+          "epic.create": { major: 1, minor: 4 },
+        });
+      }
+      return list({ state: "awake", guestConfigured: true, phase: "ready" });
+    },
     sandboxStopped: async () => {
       sandbox = { ...creating, state: "stopped" };
       await stageLooksAgain();

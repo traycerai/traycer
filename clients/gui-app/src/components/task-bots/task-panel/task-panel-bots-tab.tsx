@@ -150,10 +150,13 @@ import {
   type ThreadLine,
 } from "./thread-display-rows";
 import {
+  OpeningList,
+  PanelListFailure,
   PanelEmpty,
   PanelGroupHeading,
   PanelIconButton,
   PanelListHeading,
+  PanelLoadingRows,
   PanelNeedsYouDot,
 } from "./task-panel-parts";
 import {
@@ -187,6 +190,8 @@ import {
   type ChatIdentity,
 } from "@/components/task-bots/chat-authority";
 import {
+  BotListStatusContext,
+  useBotListPresentation,
   TaskBotsSearchDraftContext,
   TaskBotsSearchingContext,
 } from "./task-rail-context";
@@ -271,6 +276,42 @@ interface TaskPanelBotsTabProps {
   readonly bots: ReadonlyArray<TaskBotSummary>;
 }
 
+// Keep search mounted in its normal place even before the session exists.
+export function WaitingBots(props: {
+  readonly epicId: string;
+  readonly tabId: string;
+}) {
+  const [query, setQuery] = useSearchText(props.epicId);
+  return (
+    <>
+      <TaskBotsSearchField
+        epicId={props.epicId}
+        value={query}
+        onValueChange={setQuery}
+      />
+      {query.trim() ? null : (
+        <TaskBotsHeading
+          epicId={props.epicId}
+          tabId={props.tabId}
+          count={null}
+        />
+      )}
+      <OpeningList list="bots">
+        <PanelLoadingRows />
+      </OpeningList>
+    </>
+  );
+}
+
+function BotListNotice(props: { readonly failed: boolean }) {
+  if (props.failed) return <PanelListFailure list="bots" />;
+  return (
+    <p role="status" className="px-2 py-1 text-ui-xs text-muted-foreground">
+      Loading bots…
+    </p>
+  );
+}
+
 function BotsTabBody(props: TaskPanelBotsTabProps): ReactNode {
   const [query, setQuery] = useSearchText(props.epicId);
   useReportSearching(query.trim().length > 0);
@@ -295,31 +336,53 @@ function BotsTabBody(props: TaskPanelBotsTabProps): ReactNode {
   }
   const searching = query.trim().length > 0;
   const drafts = useDraftTaskBots(props.epicId, props.tabId, props.bots);
+  const total =
+    props.bots.length + drafts.length + use(TeammateTaskBotsContext).length;
+  const showArchived =
+    useChatArchiveVisibility(props.epicId) !==
+      CHAT_ARCHIVE_VISIBILITY.Unarchived &&
+    use(AttentionContext).filter.length === 0;
+  const archived = useArchivedTaskBots(showArchived && !searching);
+  const { count, pending, notice } = useBotListPresentation({
+    epicId: props.epicId,
+    tabId: props.tabId,
+    first: props.bots.at(0)?.chat.id,
+    rowCount: total,
+    hasContent: searching || archived.length > 0,
+  });
+  const rows = searching ? (
+    <TaskBotsSearchList
+      epicId={props.epicId}
+      sessionHostId={props.sessionHostId}
+      query={query}
+      bots={props.bots}
+    />
+  ) : (
+    <TaskBotsList
+      {...props}
+      drafts={drafts}
+      archived={archived}
+      showArchived={showArchived}
+      revealActive={activePanel === "bots"}
+    />
+  );
   return (
     <>
-      <TaskBotsSearchField value={query} onValueChange={setQuery} />
+      <TaskBotsSearchField
+        epicId={props.epicId}
+        value={query}
+        onValueChange={setQuery}
+      />
       {searching ? null : (
         <TaskBotsHeading
           epicId={props.epicId}
           tabId={props.tabId}
-          count={props.bots.length + drafts.length}
+          count={count}
         />
       )}
       {searching ? null : <TaskBotsOrderSyncNote epicId={props.epicId} />}
-      {searching ? (
-        <TaskBotsSearchList
-          epicId={props.epicId}
-          sessionHostId={props.sessionHostId}
-          query={query}
-          bots={props.bots}
-        />
-      ) : (
-        <TaskBotsList
-          {...props}
-          drafts={drafts}
-          revealActive={activePanel === "bots"}
-        />
-      )}
+      {pending ? <PanelLoadingRows /> : rows}
+      {notice === null ? null : <BotListNotice failed={notice === "failed"} />}
     </>
   );
 }
@@ -371,6 +434,8 @@ function TaskBotsList(
   props: TaskPanelBotsTabProps & {
     readonly drafts: ReadonlyArray<DraftTaskBot>;
     readonly revealActive: boolean;
+    readonly archived: ReadonlyArray<ArchivedTaskBot>;
+    readonly showArchived: boolean;
   },
 ): ReactNode {
   const { epicId, tabId, drafts } = props;
@@ -382,16 +447,14 @@ function TaskBotsList(
   const { chats, filter } = use(AttentionContext);
   const filtered = filter.length > 0;
   useRevealAddedDraft(tabId, drafts, !filtered);
-  const showArchived =
-    useChatArchiveVisibility(epicId) !== CHAT_ARCHIVE_VISIBILITY.Unarchived &&
-    !filtered;
-  const archived = useArchivedTaskBots(showArchived);
+  const { showArchived, archived } = props;
   const teammateBots = use(TeammateTaskBotsContext);
   const threadsOfOwnBots = use(TeammateThreadsOfOwnBotsContext);
   const open = useOpenCloudTaskChat(epicId, use(MobileTileOpenTargetContext));
   const viewerId = useThreadReadStore((state) => state.viewerId);
   const threadFilter = useTaskThreadFilter(tabId);
   const taskShown = useEpicShown();
+  const complete = use(BotListStatusContext) === "complete";
   // While one of the list's bots is dragged, the list stays as the drag found
   // it: an order that arrives meanwhile is drawn once the drag ends, and a
   // drop is saved against the order shown when it began.
@@ -431,15 +494,16 @@ function TaskBotsList(
     showArchived,
     levels,
   });
-  const removed = showArchived
-    ? archivedBotSection({
-        epicId,
-        tabId,
-        sessionHostId: props.sessionHostId,
-        archived,
-      })
-    : NO_SECTION;
-  const empty = props.bots.length === 0 && !taskShown;
+  const removed =
+    showArchived && (complete || archived.length > 0)
+      ? archivedBotSection({
+          epicId,
+          tabId,
+          sessionHostId: props.sessionHostId,
+          archived,
+        })
+      : NO_SECTION;
+  const empty = complete && props.bots.length === 0 && !taskShown;
   // A teammate's threads are listed under All threads only: the person
   // started none of them. The person's own under a teammate's bot, which only
   // a team's computer has, are listed either way. Each of their bots is its
@@ -570,8 +634,8 @@ function TaskBotsList(
         content: <HiddenChatLink item={item} />,
       })),
     ];
-    return matches.length === 0 ? [NO_FILTER_MATCH_ROW] : matches;
-  }, [bots, empty, removed, hidden, filtered]);
+    return complete && matches.length === 0 ? [NO_FILTER_MATCH_ROW] : matches;
+  }, [bots, empty, removed, hidden, filtered, complete]);
   const rowKeys = useMemo(() => rows.map((row) => row.key), [rows]);
   // A bot being moved to another computer, or set aside, is not moved here.
   const blocks = useMemo(() => {
@@ -1230,21 +1294,22 @@ function archivedBotSection(
 function TaskBotsHeading(props: {
   readonly epicId: string;
   readonly tabId: string;
-  readonly count: number;
+  readonly count: number | null;
 }): ReactNode {
-  const teammates = use(TeammateTaskBotsContext);
+  const ready = useMaybeOpenEpicHandle() !== null;
   const closeDrawer = useTaskPanelDrawerClose();
   const addBot = useAddBotAction(props.epicId);
   return (
     <PanelListHeading
       label="Bots"
-      count={props.count + teammates.length}
+      count={props.count}
       add={
         <>
           <BotsListFilter epicId={props.epicId} tabId={props.tabId} />
           {addBot === null ? null : (
             <PanelIconButton
               label="Add a bot"
+              disabled={!ready}
               onClick={() => {
                 addBot(props.epicId);
                 closeDrawer?.();

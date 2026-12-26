@@ -192,6 +192,50 @@ describe("the screen held during a replacement", () => {
     },
   );
 
+  it("keeps the leading marks on a refreshed send only while it stays first", () => {
+    const owner = {};
+    const send = {
+      ...model("sent"),
+      role: "user" as const,
+      persistentMessageId: null,
+    };
+    const rows = transcriptListRows({
+      window: null,
+      rendered: [send, model("next")],
+      splitLongTurns: true,
+      oldHistory: null,
+    });
+    const heldStart = { opensDay: false, afterRunEnd: true };
+    rememberDrawnScreen({
+      owner,
+      identity,
+      rows,
+      first: 0,
+      last: 1,
+      epoch: 1,
+      atEnd: true,
+      rowStart: () => heldStart,
+    });
+    const draw = (present: boolean) =>
+      heldPresentation({
+        owner,
+        identity,
+        window: rebuilding,
+        rows: gaps,
+        rendered: present
+          ? [{ ...send, content: "changed" }, model("next")]
+          : [model("next")],
+      })?.rows[0];
+    expect(draw(true)).toMatchObject({
+      key: "sent",
+      heldStart,
+      model: { content: "changed" },
+    });
+    const next = draw(false);
+    expect(next?.key).toBe("next");
+    expect(next).not.toHaveProperty("heldStart");
+  });
+
   it("reclaims a warm screen under pressure only after its last reader leaves", () => {
     const owner = {};
     const other = { ...identity, tileInstanceId: "other" };
