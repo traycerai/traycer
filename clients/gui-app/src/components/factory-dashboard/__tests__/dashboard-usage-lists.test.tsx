@@ -14,15 +14,24 @@ import { mocks } from "@/components/epic-canvas/panels/__tests__/epic-usage-dial
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { createElement } from "react";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostSandboxUsageSummaryResponse } from "@traycer/protocol/host/usage-analytics/schemas";
 import { DASHBOARD_EPIC_ID } from "@/components/factory-dashboard/__tests__/dashboard-figures-fixture";
 import { DASHBOARD_HOST_ID } from "@/components/factory-dashboard/__tests__/dashboard-host-fixture";
+import { setWorkingAgents } from "@/components/factory-dashboard/__tests__/work-dashboard-harness";
 import { TaskDashboardTile } from "@/components/factory-dashboard/task-dashboard-dialog";
 import type { HostRpcRegistry } from "@/lib/host";
+import {
+  markCounts,
+  mascotMarkup,
+  NO_MARK,
+  OWN_LOOK,
+  THREAD_MARK,
+} from "@/components/task-bots/__tests__/chat-mark-fixture";
 import { previewOf } from "@/lib/factory-dashboard/__tests__/dashboard-preview-cases";
 import { useSandboxUsageNavigation } from "@/stores/sandboxes/sandbox-usage-navigation";
+import { useAgentActivityStore } from "@/stores/agent-activity-store";
 import { makeDashboardTileRef } from "@/stores/epics/canvas/tile-schema/dashboard-tile";
 
 const tile = vi.hoisted(() => ({
@@ -41,6 +50,20 @@ vi.mock(
   }),
 );
 
+const SHEET = "robots.avatars-4x2.png";
+
+// Only the dashboard's own task holds the sheet.
+vi.mock(
+  import("@/components/task-bots/use-task-sprite-sheet-source"),
+  async (importOriginal) => ({
+    ...(await importOriginal()),
+    useTaskSpriteSheet: (taskId: string | null, fileName: string) =>
+      taskId === DASHBOARD_EPIC_ID && fileName === SHEET
+        ? { columns: 4, rows: 2, url: "blob:robots" }
+        : null,
+  }),
+);
+
 const AGENT_LIST = agentsWidget(
   { columns: ["turns", "tokens", "cost"], sortBy: "cost", limit: 10 },
   0,
@@ -55,6 +78,11 @@ const TWELVE = [3, 11, 7, 1, 12, 5, 9, 2, 10, 4, 8, 6];
 
 async function agentRowNamed(agentId: string): Promise<HTMLElement> {
   return screen.findByTestId(`dashboard-agent-row-${agentId}`);
+}
+
+/** The plain agent glyphs inside `root`. */
+function glyphs(root: HTMLElement): number {
+  return root.querySelectorAll("svg.lucide-bot").length;
 }
 
 function cells(row: HTMLElement): ReadonlyArray<string | null> {
@@ -207,9 +235,9 @@ describe("threads in an agents list", () => {
     "carry their bot's name only across two bots ($otherBot)",
     async ({ otherBot, names }) => {
       // The record of agent-notes names no bot.
-      host.threadOf = {
-        "agent-boot": "agent-canvas",
-        "agent-reviews": otherBot,
+      host.chatOf = {
+        "agent-boot": { threadOf: "agent-canvas" },
+        "agent-reviews": { threadOf: otherBot },
       };
       host.agents = ["agent-boot", "agent-reviews", "agent-notes"].map(
         (agentId) => agentRow(agentId, { kind: "thread" }),
@@ -228,6 +256,110 @@ describe("threads in an agents list", () => {
       ]).toEqual(names);
     },
   );
+});
+
+describe("an agent's mark", () => {
+  it.each([
+    { bot: "a live bot", archivedAt: null },
+    { bot: "an archived bot", archivedAt: 1 },
+  ])("draws the saved look of $bot", async ({ archivedAt }) => {
+    host.chatOf = {
+      "agent-canvas": {
+        chatKind: "bot",
+        appearance: OWN_LOOK,
+        archivedAt,
+      },
+    };
+    openDashboard([tabOf("usage", [AGENT_LIST])]);
+    const row = await agentRowNamed("agent-canvas");
+
+    const drawn = row.querySelector(
+      '[data-testid="bot-mascot-agent-canvas"] svg[data-slot="bot-mascot"]',
+    )?.innerHTML;
+
+    expect(drawn).toBe(mascotMarkup("agent-canvas", OWN_LOOK, "xs"));
+    expect(drawn).not.toBe(mascotMarkup("agent-canvas", null, "xs"));
+  });
+
+  it("draws the sheet icon a bot's look names, from the dashboard's task", async () => {
+    host.chatOf = {
+      "agent-canvas": {
+        chatKind: "bot",
+        appearance: { ...OWN_LOOK, sprite: { sheet: SHEET, cell: 5 } },
+      },
+    };
+    openDashboard([tabOf("usage", [AGENT_LIST])]);
+    const row = await agentRowNamed("agent-canvas");
+
+    const icon = within(row)
+      .getByTestId("bot-mascot-agent-canvas")
+      .querySelector<HTMLElement>('[data-slot="bot-sprite"]');
+
+    expect(icon?.style.getPropertyValue("--sprite-image")).toBe(
+      'url("blob:robots")',
+    );
+  });
+
+  it.each([
+    { held: "holds", agentId: "agent-boot" },
+    { held: "does not hold", agentId: "agent-elsewhere" },
+  ])("is the thread mark for a thread the task $held", async ({ agentId }) => {
+    host.chatOf = {
+      "agent-boot": { chatKind: "thread", threadOf: "agent-canvas" },
+    };
+    host.agents = [agentRow(agentId, { kind: "thread" })];
+    openDashboard([tabOf("usage", [AGENT_LIST])]);
+
+    const row = await agentRowNamed(agentId);
+
+    expect(markCounts(row)).toEqual(THREAD_MARK);
+    expect(glyphs(row)).toBe(0);
+  });
+
+  it("is the plain agent glyph, with no mascot, for a bot the task does not hold", async () => {
+    host.agents = [agentRow("agent-elsewhere", { kind: "bot" })];
+    openDashboard([tabOf("usage", [AGENT_LIST])]);
+
+    const row = await agentRowNamed("agent-elsewhere");
+
+    expect(markCounts(row)).toEqual(NO_MARK);
+    expect(glyphs(row)).toBe(1);
+  });
+
+  it("is not drawn for All agents, beside the bots that have theirs", async () => {
+    openDashboard([
+      tabOf("usage", [
+        agentsWidget({ columns: ["delivered"], sortBy: "cost", limit: 10 }, 0),
+      ]),
+    ]);
+    const bot = await agentRowNamed("agent-canvas");
+    const total = screen.getByTestId("dashboard-agents-total");
+
+    expect(markCounts(bot).mascots).toEqual(["bot-mascot-agent-canvas"]);
+    expect(markCounts(total)).toEqual(NO_MARK);
+    expect(glyphs(total)).toBe(0);
+  });
+
+  it("leads the row's first cell, before the name and what the bot is doing", async () => {
+    const activity = useAgentActivityStore.getState();
+    onTestFinished(() => useAgentActivityStore.setState(activity, true));
+    setWorkingAgents(["agent-canvas"], DASHBOARD_EPIC_ID);
+    openDashboard([tabOf("usage", [AGENT_LIST])]);
+    const row = await agentRowNamed("agent-canvas");
+    const cell = within(row).getByRole("rowheader");
+    const name = await within(cell).findByText("Canvas comments");
+
+    const mark = within(cell).getByTestId("bot-mascot-agent-canvas");
+    const status = within(cell).getByText("Working");
+
+    expect(row.firstElementChild).toBe(cell);
+    expect(mark.compareDocumentPosition(name)).toBe(
+      Node.DOCUMENT_POSITION_FOLLOWING,
+    );
+    expect(name.compareDocumentPosition(status)).toBe(
+      Node.DOCUMENT_POSITION_FOLLOWING,
+    );
+  });
 });
 
 describe("a task's sandboxes", () => {

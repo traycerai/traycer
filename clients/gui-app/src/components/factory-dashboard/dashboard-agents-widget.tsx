@@ -1,5 +1,5 @@
 import { useMemo, useState, type CSSProperties, type ReactNode } from "react";
-import { ChevronRight } from "lucide-react";
+import { Bot, ChevronRight } from "lucide-react";
 import type { FactoryAgentsWidgetColumn } from "@traycer/protocol/host/factory-dashboard";
 import { Button } from "@/components/ui/button";
 import { DashboardAgentName } from "@/components/factory-dashboard/dashboard-agent-name";
@@ -22,6 +22,8 @@ import {
   FactoryWidgetCard,
   FactoryWidgetFailed,
 } from "@/components/factory-dashboard/factory-widget-card";
+import { OpenTaskChatMark } from "@/components/task-bots/task-chat-mark-icon";
+import { ThreadMark } from "@/components/task-bots/thread-mark";
 import {
   useAgentStatuses,
   type AgentStatus,
@@ -275,12 +277,18 @@ function AgentFiguresRow(props: {
       data-testid={props.testId}
     >
       <th scope="row" className={cn(LIST_CELL, !strong && "font-normal")}>
-        <span className="flex min-w-0 flex-col gap-0.5">
-          {props.name}
-          <span
-            className={cn("text-ui-xs text-muted-foreground", LIST_ONLY_NARROW)}
-          >
-            {agentCountsLine(figures, columns)}
+        <span className="flex min-w-0 gap-2">
+          {props.agent === null ? null : <AgentMark agent={props.agent} />}
+          <span className="flex min-w-0 flex-col gap-0.5">
+            {props.name}
+            <span
+              className={cn(
+                "text-ui-xs text-muted-foreground",
+                LIST_ONLY_NARROW,
+              )}
+            >
+              {agentCountsLine(figures, columns)}
+            </span>
           </span>
         </span>
       </th>
@@ -466,6 +474,32 @@ function CostByDay(props: {
           }
         />
       ))}
+    </span>
+  );
+}
+
+/**
+ * The mark an agent wears in the task's other lists. A bot whose chat the task
+ * does not hold gets no mascot: its look is unknown, and the one its id gives
+ * could be a different figure from its own.
+ */
+function AgentMark(props: { readonly agent: AgentRow }): ReactNode {
+  const { epicId } = useDashboardTabScope();
+  const { agentId, kind } = props.agent;
+  return (
+    <span className="flex h-lh shrink-0 items-center">
+      <OpenTaskChatMark
+        epicId={epicId}
+        chat={{ chatId: agentId, ownerUserId: null, hostId: null }}
+        className="size-4"
+        fallback={
+          kind === "thread" ? (
+            <ThreadMark className="size-4" />
+          ) : (
+            <Bot className="size-4 text-muted-foreground" aria-hidden />
+          )
+        }
+      />
     </span>
   );
 }
