@@ -206,6 +206,7 @@ describe("the bots that use Slack", () => {
       await within(slack()).findByRole("button", { name: ADD }),
     ).not.toBeNull();
     expect(lineOf(slack())).toBe("Connected · Acme · No bots yet");
+    expect(button(slack(), "New bot")).toBeNull();
     expect(lineOf(connectorNamed("Linear"))).toBe(
       "Connected · Guild · No bots yet",
     );

@@ -48,7 +48,11 @@ export function LinearActions(props: {
   const { service } = listing;
   const personal = useConfigurationIsPersonal();
   const mayEdit = useCanEditConfigurationNow();
-  if (!page.canEdit || service === undefined || page.environmentId === null)
+  if (
+    !page.canEdit ||
+    service?.catalogueId !== "linear" ||
+    page.environmentId === null
+  )
     return null;
   if (need === null)
     return showsNoBots(listing, page.usage) ? <NewBotButton /> : null;
