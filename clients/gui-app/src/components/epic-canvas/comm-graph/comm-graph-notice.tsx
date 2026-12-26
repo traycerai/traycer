@@ -3,6 +3,7 @@
  * are loading, or cannot be loaded. What is drawn meanwhile is the last complete
  * picture, which nothing else here says.
  */
+import type { ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import type { CommGraphTimeCursor } from "@/lib/comm-graph/comm-graph-timeline";
 import { commGraphIsShown } from "@/lib/comm-graph/comm-graph-transport";
@@ -12,6 +13,26 @@ import {
   type CommGraphHeldState,
 } from "@/lib/comm-graph/held-feed";
 import { useCommGraphCursor } from "@/stores/epics/comm-graph-timeline-store";
+
+/**
+ * A canvas (`children`) with the notice on it. The notice lies between the
+ * corners both canvases keep their controls in, and in a canvas too narrow for
+ * that it is a row of its own above it.
+ *
+ * Its distances are in rem and at least what they are at a 16px text size: the
+ * office's controls grow with the text, and the graph's are 41px whatever it is.
+ */
+export function CommGraphNoticeFrame(props: {
+  readonly notice: ReactNode;
+  readonly children: ReactNode;
+}) {
+  return (
+    <div className="@container relative flex h-full min-h-0 w-full min-w-0 flex-1 flex-col">
+      {props.notice}
+      {props.children}
+    </div>
+  );
+}
 
 export interface CommGraphNoticeProps {
   readonly epicId: string;
@@ -28,12 +49,10 @@ export function CommGraphNotice(props: CommGraphNoticeProps) {
     // The region stays mounted, so a screen reader hears the line change.
     <div
       role="status"
-      className="@container pointer-events-none absolute inset-x-2 bottom-2 z-10"
+      className="pointer-events-none z-10 shrink-0 @min-[max(13rem,208px)]:absolute @min-[max(13rem,208px)]:inset-x-2 @min-[max(13rem,208px)]:bottom-2"
     >
       {text === null ? null : (
-        // Between the corners both canvases keep their controls in, and over
-        // them where a panel leaves the canvas too narrow for that.
-        <div className="flex justify-center @min-[12rem]:px-10">
+        <div className="flex justify-center p-1 @min-[max(13rem,208px)]:px-[max(2.5rem,40px)] @min-[max(13rem,208px)]:py-0">
           <div
             data-testid="comm-graph-notice"
             className="flex min-w-0 flex-wrap items-center justify-center gap-x-2 gap-y-1 rounded-md border border-border bg-popover px-2 py-1 text-ui-xs text-popover-foreground shadow-xs"

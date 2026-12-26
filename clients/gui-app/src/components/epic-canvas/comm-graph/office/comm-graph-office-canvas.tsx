@@ -69,6 +69,7 @@ import {
   isDefaultCommGraphView,
 } from "@/stores/epics/canvas/tile-schema/comm-graph-tile";
 import { CommGraphAgentDetailSurface } from "@/components/epic-canvas/comm-graph/comm-graph-agent-detail-surface";
+import { CommGraphNoticeFrame } from "@/components/epic-canvas/comm-graph/comm-graph-notice";
 import { CommGraphThreadPanel } from "@/components/epic-canvas/comm-graph/comm-graph-thread-panel";
 import { OFFICE_ENVELOPE_TINTS } from "@/components/epic-canvas/comm-graph/office/office-envelope-tints";
 import { officePipColor } from "@/components/epic-canvas/comm-graph/office/office-pip-color";
@@ -4483,95 +4484,95 @@ export function CommGraphOfficeCanvas(props: CommGraphOfficeCanvasProps) {
 
   return (
     <div className="flex h-full min-h-0 w-full min-w-0">
-      <div
-        ref={containerRef}
-        className="relative h-full min-h-0 w-full min-w-0 flex-1 overflow-hidden"
-        data-testid="comm-graph-office-canvas"
-        // The wheel (pan/zoom) listener is on this container, and overlay
-        // controls are its children: a wheel over any of them is a wheel over
-        // the floor, never a history swipe.
-        data-history-gesture-owner=""
-        onPointerMove={trackHoverPointer}
-      >
-        <canvas
-          ref={canvasRef}
-          className="absolute inset-0 h-full w-full touch-none"
-          // The camera gestures live on the CANVAS, never on the wrapper. The
-          // wrapper is also the parent of every overlay control, and a
-          // pointerdown there took pointer capture - which retargets the
-          // following `click` to the capturing element, so the mode toggle's
-          // own button never saw its click at all.
-          onPointerDown={handlePointerDown}
-          onPointerMove={handlePointerMove}
-          onPointerUp={handlePointerUp}
-          onPointerCancel={handlePointerCancel}
-          onPointerLeave={handlePointerLeave}
-          onDoubleClick={handleDoubleClick}
-          onKeyDown={handleKeyDown}
-          // FOCUSABLE, so the camera has a keyboard route at all: arrows pan,
-          // `+`/`-` zoom, `F` fits and `0` returns to 1x. Everything a pointer
-          // can do to the framing, a keyboard can now do too.
-          tabIndex={0}
-          // Nearest-neighbour scaling is what makes this pixel art rather than
-          // a blurry upscale; the draw disables smoothing on its side too.
-          style={{ imageRendering: "pixelated" }}
-          role="img"
-          aria-label="Office view of the communication graph"
-        />
-        {/*
+      <CommGraphNoticeFrame notice={notice}>
+        <div
+          ref={containerRef}
+          className="relative h-full min-h-0 w-full min-w-0 flex-1 overflow-hidden"
+          data-testid="comm-graph-office-canvas"
+          // The wheel (pan/zoom) listener is on this container, and overlay
+          // controls are its children: a wheel over any of them is a wheel over
+          // the floor, never a history swipe.
+          data-history-gesture-owner=""
+          onPointerMove={trackHoverPointer}
+        >
+          <canvas
+            ref={canvasRef}
+            className="absolute inset-0 h-full w-full touch-none"
+            // The camera gestures live on the CANVAS, never on the wrapper. The
+            // wrapper is also the parent of every overlay control, and a
+            // pointerdown there took pointer capture - which retargets the
+            // following `click` to the capturing element, so the mode toggle's
+            // own button never saw its click at all.
+            onPointerDown={handlePointerDown}
+            onPointerMove={handlePointerMove}
+            onPointerUp={handlePointerUp}
+            onPointerCancel={handlePointerCancel}
+            onPointerLeave={handlePointerLeave}
+            onDoubleClick={handleDoubleClick}
+            onKeyDown={handleKeyDown}
+            // FOCUSABLE, so the camera has a keyboard route at all: arrows pan,
+            // `+`/`-` zoom, `F` fits and `0` returns to 1x. Everything a pointer
+            // can do to the framing, a keyboard can now do too.
+            tabIndex={0}
+            // Nearest-neighbour scaling is what makes this pixel art rather than
+            // a blurry upscale; the draw disables smoothing on its side too.
+            style={{ imageRendering: "pixelated" }}
+            role="img"
+            aria-label="Office view of the communication graph"
+          />
+          {/*
           The mode toggle is passed in already positioned for this row by the
           tile - it pins itself to the corner in the node graph, which has no
           row to sit in.
         */}
-        <OfficeChromeRow viewPicker={viewPicker} modeToggle={modeToggle} />
-        {notice}
-        {hoverCard === null || hoveredAgent === null ? null : (
-          <OfficeAgentHover
-            epicId={epicId}
-            agentId={hoveredAgent.id}
-            name={hoveredAgent.name}
-            screenRect={hoverCard.rect}
-            onPointerDown={handlePointerDown}
-            onDoubleClick={handleDoubleClick}
-            extraContent={
-              <OfficeHoverSupplement
-                status={statusById.get(hoveredAgent.id) ?? "idle"}
-                modelTier={
-                  hoveredAgent.model === null
-                    ? null
-                    : officeModelTier(hoveredAgent.model)
-                }
-                // Asked of the LIVE scene as the card re-renders, which it does
-                // every time the character it points at moves - so "at their
-                // desk" becomes "Kitchen" on the frame they get up.
-                whereabouts={hoverCard.whereabouts}
-              />
-            }
-            onSelect={setSelectedAgentId}
-            onLeave={clearHover}
-          />
-        )}
-        <OfficeLegend />
-        {/*
+          <OfficeChromeRow viewPicker={viewPicker} modeToggle={modeToggle} />
+          {hoverCard === null || hoveredAgent === null ? null : (
+            <OfficeAgentHover
+              epicId={epicId}
+              agentId={hoveredAgent.id}
+              name={hoveredAgent.name}
+              screenRect={hoverCard.rect}
+              onPointerDown={handlePointerDown}
+              onDoubleClick={handleDoubleClick}
+              extraContent={
+                <OfficeHoverSupplement
+                  status={statusById.get(hoveredAgent.id) ?? "idle"}
+                  modelTier={
+                    hoveredAgent.model === null
+                      ? null
+                      : officeModelTier(hoveredAgent.model)
+                  }
+                  // Asked of the LIVE scene as the card re-renders, which it does
+                  // every time the character it points at moves - so "at their
+                  // desk" becomes "Kitchen" on the frame they get up.
+                  whereabouts={hoverCard.whereabouts}
+                />
+              }
+              onSelect={setSelectedAgentId}
+              onLeave={clearHover}
+            />
+          )}
+          <OfficeLegend />
+          {/*
           The keyboard and assistive-tech route to every character on the floor,
           and the only handle a test has on a canvas. Same select handler as the
           pointer, so the two cannot open different things.
         */}
-        <ul className="sr-only">
-          {visibleAgents.map((agent) => (
-            <li key={agent.id}>
-              <button
-                type="button"
-                data-testid={`comm-graph-office-agent-${agent.id}`}
-                aria-label={`Open ${agent.name}`}
-                onClick={() => setSelectedAgentId(agent.id)}
-              >
-                {agent.name}
-              </button>
-            </li>
-          ))}
-        </ul>
-        {/*
+          <ul className="sr-only">
+            {visibleAgents.map((agent) => (
+              <li key={agent.id}>
+                <button
+                  type="button"
+                  data-testid={`comm-graph-office-agent-${agent.id}`}
+                  aria-label={`Open ${agent.name}`}
+                  onClick={() => setSelectedAgentId(agent.id)}
+                >
+                  {agent.name}
+                </button>
+              </li>
+            ))}
+          </ul>
+          {/*
           NOTHING BUT THE BUTTONS SITS HERE ANY MORE. Three chips have stood in
           this corner and all three are gone: Auto's measurement and the zoom
           band went first ("the text at the bottom left is too
@@ -4584,44 +4585,45 @@ export function CommGraphOfficeCanvas(props: CommGraphOfficeCanvasProps) {
           settling is not a state worth spending the corner on. Do not add a
           fourth chip here without asking.
         */}
-        <div
-          className={cn(
-            "absolute bottom-2 left-2 z-10 flex flex-col gap-0.5",
-            "rounded-md border border-border bg-popover p-0.5 shadow-xs",
-          )}
-        >
-          <Button
-            type="button"
-            size="icon-sm"
-            variant="outline"
-            aria-label="Zoom in"
-            data-testid="comm-graph-office-zoom-in"
-            onClick={handleZoomIn}
+          <div
+            className={cn(
+              "absolute bottom-2 left-2 z-10 flex flex-col gap-0.5",
+              "rounded-md border border-border bg-popover p-0.5 shadow-xs",
+            )}
           >
-            <Plus aria-hidden />
-          </Button>
-          <Button
-            type="button"
-            size="icon-sm"
-            variant="outline"
-            aria-label="Zoom out"
-            data-testid="comm-graph-office-zoom-out"
-            onClick={handleZoomOut}
-          >
-            <Minus aria-hidden />
-          </Button>
-          <Button
-            type="button"
-            size="icon-sm"
-            variant="outline"
-            aria-label="Fit the office floor"
-            data-testid="comm-graph-office-fit"
-            onClick={handleFit}
-          >
-            <Maximize aria-hidden />
-          </Button>
+            <Button
+              type="button"
+              size="icon-sm"
+              variant="outline"
+              aria-label="Zoom in"
+              data-testid="comm-graph-office-zoom-in"
+              onClick={handleZoomIn}
+            >
+              <Plus aria-hidden />
+            </Button>
+            <Button
+              type="button"
+              size="icon-sm"
+              variant="outline"
+              aria-label="Zoom out"
+              data-testid="comm-graph-office-zoom-out"
+              onClick={handleZoomOut}
+            >
+              <Minus aria-hidden />
+            </Button>
+            <Button
+              type="button"
+              size="icon-sm"
+              variant="outline"
+              aria-label="Fit the office floor"
+              data-testid="comm-graph-office-fit"
+              onClick={handleFit}
+            >
+              <Maximize aria-hidden />
+            </Button>
+          </div>
         </div>
-      </div>
+      </CommGraphNoticeFrame>
       {selectedPair === null ? null : (
         <CommGraphThreadPanel
           key={selectedPair.id}

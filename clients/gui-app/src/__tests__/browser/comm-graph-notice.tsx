@@ -1,0 +1,188 @@
+import { useState, type ReactNode } from "react";
+import type { EarlyMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
+import { CommGraphCanvas } from "@/components/epic-canvas/comm-graph/comm-graph-canvas";
+import { CommGraphNotice } from "@/components/epic-canvas/comm-graph/comm-graph-notice";
+import { CommGraphViewModeToggle } from "@/components/epic-canvas/comm-graph/comm-graph-view-mode-toggle";
+import { CommGraphOfficeCanvas } from "@/components/epic-canvas/comm-graph/office/comm-graph-office-canvas";
+import { OfficeViewPicker } from "@/components/epic-canvas/comm-graph/office/office-view-picker";
+import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
+import { SnapshotLoadingProvider } from "@/components/epic-canvas/snapshots/snapshot-loading-context";
+import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
+import { heldFeedOf } from "@/lib/comm-graph/__tests__/held-feed-fixture";
+import type { CommGraphAgentNode } from "@/lib/comm-graph/comm-graph-model";
+import { OFFICE_VIEWS } from "@/lib/comm-graph/office/views/office-view";
+import {
+  EpicSessionContext,
+  handleHostIds,
+} from "@/lib/registries/epic-session-registry";
+import { ThemeProvider } from "@/providers/theme-provider";
+import { DEFAULT_COMM_GRAPH_VIEW } from "@/stores/epics/canvas/tile-schema/comm-graph-tile";
+import { useSettingsStore } from "@/stores/settings/settings-store";
+import { FixtureProviders } from "./chat-tree-fixture-providers";
+import {
+  createFixtureMessengerFactory,
+  createFixtureRunnerHost,
+  mountFixturePage,
+  openFixtureSession,
+} from "./chat-tree-fixture-session";
+import { createPageQueryClient } from "./page-query-client";
+import "@/lib/theme-applier";
+import "@/index.css";
+
+/**
+ * THE NOTICE ON BOTH CANVASES, in real Chrome: the real `CommGraphNotice` of a
+ * feed that failed, on the real office or, with `?mode=graph`, the real graph.
+ * `?width=` sets the width of the canvas in pixels, and `?font=` the interface
+ * font size.
+ */
+
+const EPIC_ID = "comm-graph-notice-epic";
+const HOST_ID = "comm-graph-notice-host";
+
+const META: EarlyMetaEpic = {
+  epicLight: {
+    id: EPIC_ID,
+    title: "Notice Task",
+    initialUserPrompt: "",
+    ticketCount: 0,
+    specCount: 0,
+    storyCount: 0,
+    reviewCount: 0,
+    status: "open",
+    createdAt: 0,
+    updatedAt: 0,
+    createdBy: "u",
+    version: "1",
+  },
+  permissionRole: "editor",
+  repos: [],
+  workspaces: [],
+  repoMapping: [],
+  workspaceFolders: [],
+  unresolvedRepos: [],
+};
+
+const session = openFixtureSession({
+  epicId: EPIC_ID,
+  userId: null,
+  context: META,
+});
+handleHostIds.set(session, HOST_ID);
+
+const AGENTS: ReadonlyArray<CommGraphAgentNode> = ["a", "b"].map((id) => ({
+  id,
+  kind: "chat",
+  name: `Bot ${id}`,
+  hostId: HOST_ID,
+  parentId: null,
+  harnessId: null,
+  model: null,
+  archived: false,
+  archivedAt: null,
+  createdAt: 1,
+}));
+const AGENT_IDS: ReadonlySet<string> = new Set(AGENTS.map(({ id }) => id));
+
+const query = new URLSearchParams(window.location.search);
+const mode = query.get("mode") === "graph" ? "graph" : "office";
+const width = Number(query.get("width") ?? "800");
+const font = query.get("font");
+if (font !== null) useSettingsStore.getState().setUiFontSize(Number(font));
+
+const queryClient = createPageQueryClient();
+const runnerHost = createFixtureRunnerHost();
+const messengerFactory = createFixtureMessengerFactory({
+  requestIdPrefix: "comm-graph-notice",
+  extra: {},
+});
+const noop = (): void => undefined;
+
+function NoticeOnCanvas(): ReactNode {
+  const [retries, setRetries] = useState(0);
+  const canvasProps = {
+    epicId: EPIC_ID,
+    tileInstanceId: "comm-graph-notice-tile",
+    agents: AGENTS,
+    epicAgents: AGENTS,
+    agentIds: AGENT_IDS,
+    placedEvents: [],
+    asOfEvents: [],
+    events: [],
+    hosts: [],
+    initialHistoryCaughtUp: true,
+    position: null,
+    playing: false,
+    pulse: null,
+    pulseKey: null,
+    modeToggle: (
+      <CommGraphViewModeToggle
+        mode={mode}
+        onModeChange={noop}
+        className={mode === "office" ? "static" : undefined}
+      />
+    ),
+    notice: (
+      <CommGraphNotice
+        epicId={EPIC_ID}
+        held={heldFeedOf({
+          state: "failed",
+          retry: () => setRetries((count) => count + 1),
+        })}
+      />
+    ),
+    view: { ...DEFAULT_COMM_GRAPH_VIEW, mode },
+    onCameraChange: noop,
+    canOpenAgentForEvent: () => true,
+    canJump: () => false,
+    onJump: noop,
+    canJumpToSender: () => false,
+    onJumpToSender: noop,
+    canJumpToCreated: () => false,
+    onJumpToCreated: noop,
+    onOpenAgent: noop,
+  } as const;
+  return (
+    <>
+      <div data-testid="tile" className="h-96" style={{ width }}>
+        {mode === "graph" ? (
+          <CommGraphCanvas {...canvasProps} />
+        ) : (
+          <CommGraphOfficeCanvas
+            {...canvasProps}
+            officeView={OFFICE_VIEWS.floor}
+            ready
+            onRegisterFlush={noop}
+            viewPicker={<OfficeViewPicker choice="floor" onChoose={noop} />}
+          />
+        )}
+      </div>
+      <output aria-label="Retries">{retries}</output>
+    </>
+  );
+}
+
+export function CommGraphNoticeFixture(): ReactNode {
+  return (
+    <FixtureProviders
+      queryClient={queryClient}
+      runnerHost={runnerHost}
+      messengerFactory={messengerFactory}
+    >
+      <ThemeProvider>
+        <EpicSessionContext value={session}>
+          <SnapshotLoadingProvider
+            value={{ snapshotLoaded: true, snapshotFetchError: null }}
+          >
+            <EpicViewTabContext value="comm-graph-notice-tab">
+              <TabHostContext value={HOST_ID}>
+                <NoticeOnCanvas />
+              </TabHostContext>
+            </EpicViewTabContext>
+          </SnapshotLoadingProvider>
+        </EpicSessionContext>
+      </ThemeProvider>
+    </FixtureProviders>
+  );
+}
+
+mountFixturePage(() => <CommGraphNoticeFixture />);

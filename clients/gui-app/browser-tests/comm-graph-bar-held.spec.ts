@@ -355,28 +355,4 @@ test.describe("communication graph transport bar over part of a log", () => {
 
     await expect(asked(page)).toHaveText("message 30");
   });
-
-  // A canvas of 120px is what a half-width panel leaves of a 240px pane.
-  for (const width of [120, 240]) {
-    test(`the notice over a canvas ${String(width)}px wide lies inside it and takes a click`, async ({
-      page,
-    }) => {
-      await openBar(page, `?notice=${String(width)}`);
-      const canvas = await boxOf(page.getByTestId("notice-canvas"));
-      const retry = page.getByRole("button", { name: "Try again" });
-
-      for (const part of [page.getByTestId("comm-graph-notice"), retry]) {
-        const box = await boxOf(part);
-        expect(box.x).toBeGreaterThanOrEqual(canvas.x);
-        expect(box.y).toBeGreaterThanOrEqual(canvas.y);
-        expect(box.x + box.width).toBeLessThanOrEqual(canvas.x + canvas.width);
-        expect(box.y + box.height).toBeLessThanOrEqual(
-          canvas.y + canvas.height,
-        );
-      }
-      await retry.click();
-
-      await expect(page.getByLabel("Retries")).toHaveText("1");
-    });
-  }
 });
