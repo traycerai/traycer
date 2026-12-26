@@ -23,7 +23,7 @@ export const NO_TICKS: SkillTicks = {
   status: new Set(),
 };
 
-/** "changed", the newest change first, is how the list opens and has no column of its own. */
+/** "changed", the newest change first, is how the list opens. It has no column of its own, so only "Sort by" names it. */
 export type SkillSort = TableSort<
   "name" | "changed" | Exclude<ValueColumn, "status">
 >;

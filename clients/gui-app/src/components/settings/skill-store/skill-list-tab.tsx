@@ -1,6 +1,6 @@
 import { useRef, type ReactNode } from "react";
 import { isSandboxHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
-import { ChevronRight } from "lucide-react";
+import { ArrowUpDown, ChevronRight } from "lucide-react";
 import { useEnvironmentOverrideHosts } from "@/components/settings/environment/environment-host-controls-model";
 import { Button } from "@/components/ui/button";
 import { useHostOverridesSummaryReadQuery } from "@/hooks/environment/use-host-overrides-summary-query";
@@ -31,10 +31,12 @@ import {
   filterColumns,
   matchingRows,
   placeValue,
+  sortChoices,
   tableContents,
   ticksInTable,
 } from "./skill-table-model";
 import { TableFilter, TableFilterChips } from "./table-filter";
+import { TableChoice } from "./table-choice";
 import { TableGroupBy } from "./table-group-by";
 import { TableSearch, TableTally, TableToolbar } from "./table-tools";
 import { AS_GROUPED } from "./table-values";
@@ -66,7 +68,7 @@ interface SkillListTabProps {
   readonly onReview: (skill: SkillWithCopy, change: WaitingChange) => void;
 }
 
-/** The Shared tab: the skills of the environment, or of one bot, in one table, with its search, its filter and its grouping over it. */
+/** The Shared tab: the skills of the environment, or of one bot, in one table, with its search, its filter, its grouping and its sort over it. */
 export function SkillListTab(props: SkillListTabProps): ReactNode {
   const { environment, bot, rows } = props;
   const list = (
@@ -189,6 +191,17 @@ function SkillList(
           }
           onFold={(folding) => onView((set) => ({ ...set, folding }))}
         />
+        <TableChoice
+          icon={ArrowUpDown}
+          label="Sort by"
+          options={sortChoices(table)}
+          value={view.sort.column}
+          onChoose={(column) =>
+            onView((set) => ({ ...set, sort: { column, reversed: false } }))
+          }
+        >
+          {null}
+        </TableChoice>
         <TableTally
           shown={listed.length}
           all={table.rows.length}

@@ -33,6 +33,7 @@ import {
   type SkillTicks,
   type ValueColumn,
 } from "./skill-list-view";
+import type { TableOption } from "./table-choice";
 import { A_TO_Z, type SortWords } from "./table-sort";
 import {
   plainValue,
@@ -533,6 +534,21 @@ function rowsWithAny(
   return rows.filter((row) =>
     keysIn(table, column, row).some((key) => keys.has(key)),
   );
+}
+
+/** What "Sort by" offers, how the table opens first. All but "Last changed" are heads of the table too. */
+export function sortChoices(
+  table: TableContents,
+): readonly TableOption<SkillSort["column"]>[] {
+  const second = secondColumn(table);
+  const named = { id: second, label: COLUMN_NAMES[second] };
+  const changed = { id: "changed" as const, label: "Last changed" };
+  const name = { id: "name" as const, label: "Name" };
+  return [
+    ...(table.bot === null ? [changed, name, named] : [named, changed, name]),
+    { id: "source", label: COLUMN_NAMES.source },
+    { id: "mode", label: COLUMN_NAMES.mode },
+  ];
 }
 
 /** How the table stands before a head is pressed, and again after its third press. */
