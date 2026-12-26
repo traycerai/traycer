@@ -437,11 +437,12 @@ function EnvironmentChoices(props: Omit<SwitchProps, "children">): ReactNode {
     disabled: boolean,
   ): ReactNode => {
     const id = environmentPickValue(target);
+    const kindWord = target.kind === "personal" ? "individual" : target.kind;
     return (
       <CommandItem
         key={id}
         value={id}
-        keywords={[name, target.kind]}
+        keywords={[name, kindWord]}
         data-checked={selected === id}
         disabled={disabled}
         onSelect={() => props.onPick(target)}

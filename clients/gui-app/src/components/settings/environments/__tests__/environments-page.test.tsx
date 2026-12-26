@@ -1041,6 +1041,25 @@ describe("EnvironmentsPage & EnvironmentSidebarGroupTop", () => {
     expect(trigger.getAttribute("aria-expanded")).toBe("false");
   });
 
+  it("finds Personal by the kind line it shows", async () => {
+    setPickDirectly({ kind: "team", environmentId: "env-acme" });
+    renderWithProviders(
+      <EnvironmentSidebarGroupTop
+        label="Environment"
+        globalScope={harnessState.hostScope}
+        mode={{ kind: "modal", activeSection: "providers", onSelect: vi.fn() }}
+        variant="rail"
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Switch environment" }));
+    const input = await screen.findByPlaceholderText("Find an environment");
+    fireEvent.change(input, { target: { value: "individual" } });
+    expect(
+      await screen.findByRole("option", { name: /^Personal\s*Individual$/ }),
+    ).toBeTruthy();
+    expect(screen.queryByRole("option", { name: "Acme Eng" })).toBeNull();
+  });
+
   it("finds a specific same-named Local computer and keeps the current Providers page", async () => {
     const localRows = ["desk-alpha", "desk-beta"].map((hostId) =>
       makeLocalRow({
