@@ -162,6 +162,8 @@ import { useEpicSetChatAppearance } from "@/hooks/epic/use-epic-set-chat-appeara
 import { useEpicSetChatDescription } from "@/hooks/epic/use-epic-set-chat-description-mutation";
 import { useTaskSandboxHost } from "@/hooks/epic/use-task-sandbox-end";
 import { connectorBotKeyOf } from "@/hooks/bot-connectors/connector-bot-key";
+import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
+import { useHostOwnEnvironment } from "@/hooks/environment/use-host-own-environment";
 import {
   useBotDiscordQuery,
   type DiscordRead,
@@ -598,6 +600,8 @@ interface BotConnectorForms {
   readonly webhooks: BotWebhooksForm;
   /** The bot's sandbox was destroyed: only removing a connection still works. */
   readonly sandboxRemoved: boolean;
+  /** The bot's computer is in no environment, so it offers no connectors. */
+  readonly local: boolean;
 }
 
 interface BotSettingsFormProps {
@@ -870,6 +874,7 @@ function ConnectorSections(props: {
           mentions={mentions}
           profile={props.name}
           sandboxRemoved={sandboxRemoved}
+          local={props.connectors.local}
           form={channels}
           disabled={props.busy}
           onRename={props.onRename}
@@ -955,6 +960,11 @@ function BotSettingsFormWithConnectors(
 ): ReactNode {
   const { bot, webhook, ...formProps } = props;
   const canEdit = useCanWriteOwn(props.chat);
+  const { local } = useHostOwnEnvironment(
+    useHostClientForHostId(props.hostId),
+    props.hostId,
+    canEdit,
+  );
   const appearance = props.chat.appearance ?? null;
   // Only the task's own record proves a destroyed sandbox: a host list that is
   // still loading, or that lost another kind of computer, reads the same.
@@ -994,6 +1004,7 @@ function BotSettingsFormWithConnectors(
     canEdit: canEdit && mayChangeTriggers,
     canEditUnread: mentions.canEditUnread,
     removalsOnly: sandboxRemoved,
+    local,
     opening: webhook,
     // The services to add stand in for the list it is in. A trigger's form
     // opened since the press stays, with what is typed in it.
@@ -1012,6 +1023,7 @@ function BotSettingsFormWithConnectors(
         webhooks,
         mentions,
         sandboxRemoved,
+        local,
       }}
     />
   );
