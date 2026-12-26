@@ -29,6 +29,7 @@ declare global {
       reconnect(): void;
       show(value: boolean): void;
       remount(): void;
+      mount(instanceId: string | null): void;
       accept(): void;
       beginReply(): void;
       providerKey(): void;
@@ -330,6 +331,35 @@ async function finish(page: Page, delivery: Delivery) {
   await nextFrames(page, 4);
 }
 const views = ["focused", "detailed"] as const;
+for (const view of views) {
+  test(`reopening a closed chat keeps the scrolled reading place visible in ${view}`, async ({
+    page,
+  }, info) => {
+    await page.setViewportSize({ width: 960, height: 760 });
+    await page.goto(
+      fixture("courier-old-chat-eye") +
+        "?held=1&history=new&resetRows=900" +
+        (view === "detailed" ? "&detailed=1" : ""),
+    );
+    await page.waitForFunction(() => "__resetTile" in window);
+    await page.evaluate(() => window.__resetTile.start());
+    await ready(page, view);
+    await park(page, "above");
+    const track = await record(page);
+    await nextFrames(page, 2);
+    await page.evaluate(() => window.__resetTile.mount(null));
+    await expect(page.locator(scroll)).toHaveCount(0);
+    await page.evaluate(() => window.__resetTile.mount(crypto.randomUUID()));
+    await ready(page, view);
+    const frames = await stop(track, info, "reopen");
+    // Exclude only the time with the tab closed. A mounted list hidden by
+    // the loading cover has height but no visible rows.
+    const open = frames.filter((frame) => frame.height > 0);
+    expect(open.length).toBeGreaterThan(2);
+    checkStationary(open, "reopen", false);
+  });
+}
+
 const places = ["above", "end"] as const;
 for (const view of views)
   for (const place of places) {

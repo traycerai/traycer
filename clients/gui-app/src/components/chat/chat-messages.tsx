@@ -42,6 +42,8 @@ import {
   courierReplayViewOffset,
   savedCourierBodyInsetFor,
   savedReaderAnchorFields,
+  rememberClosedReading,
+  showsClosedReading,
   readingViewOffset,
   resolveReaderAnchorNode,
   placeChatReaderAnchor,
@@ -560,6 +562,7 @@ interface ChatMessagesProps {
 export type ChatTranscriptLayoutOutcome = "laid-out" | "hidden" | "unsettled";
 
 export interface ChatTranscriptLayoutHandle {
+  readonly showsClosedReading?: () => boolean;
   /**
    * Answers once the rows this transcript holds stand where the reader will
    * see them. That means every row in the list's rendered window has been
@@ -6392,8 +6395,15 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
           ? mirror
           : (captureLiveChatTabScrollSnapshot() ?? mirror);
       if (snapshot === null) return;
-      const commit = isLive ? saveChatTabState : commitChatTabStateToDurable;
-      commit({ identity, ...snapshot });
+      if (isLive) return saveChatTabState({ identity, ...snapshot });
+      const saved = commitChatTabStateToDurable({ identity, ...snapshot });
+      if (snapshot !== mirror)
+        rememberClosedReading(
+          saved,
+          transcriptWindowRef.current,
+          chatTimelineRef.current,
+          committedEndInsetRef.current,
+        );
     };
     persistCurrentScrollRef.current = persistCurrentScroll;
     return (): void => {
@@ -8403,6 +8413,13 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     layoutHandleRef,
     (): ChatTranscriptLayoutHandle => ({
       whenLaidOut,
+      showsClosedReading: () =>
+        showsClosedReading(
+          restoreSourceSnapshotRef.current,
+          transcriptWindowRef.current,
+          chatTimelineRef.current,
+          committedEndInsetRef.current,
+        ),
       placeForOtherView: () => placeForOtherViewRef.current(),
     }),
     [whenLaidOut],

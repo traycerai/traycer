@@ -584,7 +584,7 @@ const resetHost = PARAMS.has("resetRows")
       assistantMessage,
       snapshot: (cb) => sendSnapshot(cb, []),
       show: (value) => showTile?.(value),
-      remount: () => remountTile?.(),
+      remount: (id) => remountTile?.(id),
     })
   : null;
 if (resetHost) setCourierDetailedView(CHAT_ID, PARAMS.has("detailed"));
@@ -852,13 +852,17 @@ function RetainedTileShell(props: { readonly children: ReactNode }): ReactNode {
 }
 
 let showTile: ((value: boolean) => void) | null = null;
-let remountTile: (() => void) | null = null;
+let remountTile: ((id: string | null | undefined) => void) | null = null;
 function RemountableTile() {
   const [shown, setShown] = useState(true);
+  const [instance, setInstance] = useState<string | null>(TILE_INSTANCE_ID);
   const [mount, setMount] = useState(0);
   useEffect(() => {
     showTile = setShown;
-    remountTile = () => setMount((value) => value + 1);
+    remountTile = (id) => {
+      if (id !== undefined) setInstance(id);
+      setMount((value) => value + 1);
+    };
     return () => {
       showTile = null;
       remountTile = null;
@@ -873,17 +877,17 @@ function RemountableTile() {
           visibility: shown ? "visible" : "hidden",
         }}
       >
-        {tile}
+        {instance === null ? null : tile(instance)}
       </div>
     </TabBodySelectedContext>
   );
 }
 
-const tile = (
+const tile = (instanceId: string) => (
   <ChatTile
     node={{
       id: CHAT_ID,
-      instanceId: TILE_INSTANCE_ID,
+      instanceId,
       type: "chat",
       name: THREAD ? "A thread" : "An old bot",
       hostId: HOST_ID,
@@ -894,7 +898,11 @@ const tile = (
   />
 );
 
-const chatTileElement = resetHost ? <RemountableTile /> : tile;
+const chatTileElement = resetHost ? (
+  <RemountableTile />
+) : (
+  tile(TILE_INSTANCE_ID)
+);
 const container = document.querySelector("#root");
 if (container === null) throw new Error("probe root missing");
 const rootRoute = createRootRoute({

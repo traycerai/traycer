@@ -76,8 +76,18 @@ import { evictChatTabState } from "@/stores/chats/chat-tab-state-cache";
 import { evictChatTileLoadEpisodes } from "@/stores/chats/chat-tile-load-waits";
 import { evictPendingHydrationRestores } from "@/stores/chats/chat-tab-pending-hydration-restore";
 import { flushChatTabViewportHandoff } from "@/stores/chats/chat-tab-viewport-handoff";
-import { evictActivityGroupOpenStores } from "@/stores/chats/activity-group-open-store-core";
-import { evictA2AOpenStores } from "@/stores/chats/a2a-open-store-context";
+import type { ActivityGroupOpenChoices } from "@/stores/chats/activity-group-open-store-context";
+import {
+  evictActivityGroupOpenStores,
+  readActivityGroupChoices,
+  restoreActivityGroupChoices,
+} from "@/stores/chats/activity-group-open-store-core";
+import {
+  type A2AOpenSnapshot,
+  evictA2AOpenStores,
+  readA2AChoices,
+  restoreA2AChoices,
+} from "@/stores/chats/a2a-open-store-context";
 import {
   toolOpenInitializedScopes,
   useToolOpenStore,
@@ -93,7 +103,11 @@ import {
 import { useCommentThreadsStore } from "@/stores/comments/comment-threads-store";
 import { evictTileFindUi, resetFind } from "@/stores/tile-find/tile-find-store";
 import { promoteChatTabPersistenceToDurable } from "@/stores/chats/chat-tab-persistence-eviction";
-import type { ChatTabPersistenceIdentity } from "@/stores/chats/chat-tab-persistence-key";
+import {
+  chatViewTabKeys,
+  courierTabKey,
+  type ChatTabPersistenceIdentity,
+} from "@/stores/chats/chat-tab-persistence-key";
 import { selectMobileTile } from "@/components/epic-canvas/mobile/mobile-tile-selection";
 import {
   closeAllTabs,
@@ -385,6 +399,12 @@ export interface TabSplitArgs {
 
 export interface ClosedTilePayload {
   readonly node: EpicCanvasTileRef;
+  // Keep choices only for Back, which returns to this exact instance.
+  // A new tile of the same chat must start with its own courier cards.
+  readonly courierCards?: {
+    readonly sentAndReceived: A2AOpenSnapshot | undefined;
+    readonly groups: ActivityGroupOpenChoices | undefined;
+  };
   readonly pendingCreate: boolean;
 }
 
@@ -1489,15 +1509,41 @@ function captureClosedTilePayloads(
   );
   for (const ref of removed) {
     payloads.delete(ref.instanceId);
+    const key = courierTabKey(ref.instanceId);
+    const sentAndReceived = readA2AChoices(key);
+    const groups = readActivityGroupChoices(key);
     payloads.set(ref.instanceId, {
       node: ref,
       pendingCreate: pendingCreateForClosedRef(state, ref),
+      ...(sentAndReceived || groups
+        ? { courierCards: { sentAndReceived, groups } }
+        : {}),
     });
   }
   return {
     ...state.closedTilePayloadsByTabId,
     [tabId]: Object.fromEntries(payloads),
   };
+}
+
+// Seed fresh stores only after a successful placement and before the canvas
+// publishes it. A new instance of this chat has no history payload to read.
+function restoreCourierCards(
+  saved: ClosedTilePayload | undefined,
+  node: EpicCanvasTileRef,
+): void {
+  if (
+    !saved?.courierCards ||
+    saved.node.type !== "chat" ||
+    node.type !== "chat" ||
+    node.id !== saved.node.id ||
+    node.hostId !== saved.node.hostId
+  )
+    return;
+  const { sentAndReceived, groups } = saved.courierCards;
+  const key = courierTabKey(node.instanceId);
+  if (sentAndReceived) restoreA2AChoices(key, sentAndReceived);
+  if (groups) restoreActivityGroupChoices(key, groups);
 }
 
 function clearClosedTilePendingCreate(
@@ -3077,6 +3123,7 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
                 ? state
                 : { closedTilePayloadsByTabId: withoutRestored };
             }
+            restoreCourierCards(restoredPayload, node);
             const pendingUnchanged =
               pendingCreateArtifactIds === state.pendingCreateArtifactIds &&
               pendingCreateTerminalIdentities ===
@@ -5481,16 +5528,14 @@ useEpicCanvasStore.subscribe((state) => {
         if (identity !== null) promoteChatTabPersistenceToDurable(identity);
       }
     }
-    // Chat-tile-only per-tab persistence, evicted the same way -
-    // proactively on a permanent close, not just LRU/registry-capped. The
-    // reading-position cache and the collapse-state registries key by the
-    // exact same tile instanceId, so one `removed` list covers all of them;
-    // tool/subagent are global stores namespaced by that id via `reset`.
+    // A tile may have been read in both views. Each owns its open cards
+    // and pending restore, while the load episode belongs to the tile.
+    const removedViews = chatViewTabKeys(removed);
     evictChatTabState(removed);
     evictChatTileLoadEpisodes(removed);
-    evictPendingHydrationRestores(removed);
-    evictActivityGroupOpenStores(removed);
-    evictA2AOpenStores(removed);
+    evictPendingHydrationRestores(removedViews);
+    evictActivityGroupOpenStores(removedViews);
+    evictA2AOpenStores(removedViews);
     // Tile-find serves every tile kind, not just chat -
     // a tile whose adapter unregistered while still live (switched-away, not
     // closed) is skipped by scheduleUiReclaim's own liveness check and never
@@ -5510,12 +5555,10 @@ useEpicCanvasStore.subscribe((state) => {
         anchored.clearDraft(epicId, draft.draftId);
       }
     }
-    removed.forEach((instanceId) => {
+    removedViews.forEach((instanceId) => {
       useToolOpenStore.getState().reset(instanceId);
       useSubagentOpenStore.getState().reset(instanceId);
-      // Bounds the initialized-scope markers -
-      // this tileInstanceId can never be seen again (a reopen always mints
-      // a fresh one), so nothing else will ever need this entry.
+      // A restored tile initializes its new stores on first use.
       toolOpenInitializedScopes.delete(instanceId);
       subagentOpenInitializedScopes.delete(instanceId);
     });
