@@ -289,8 +289,6 @@ export interface ReturnView {
   readonly workspace: string | null;
   /** What the browser has approved, while it asks once more. */
   readonly approvedPlace: string | null;
-  /** Whether the open browser trip asks for the bot's approval. */
-  readonly asksForEvents: boolean;
   /** The bots it was pressed for. */
   readonly bots: readonly ConnectorBotKey[];
   /** The server's lists don't have it. Null for a trip an earlier run of the app began. */
@@ -1152,7 +1150,6 @@ class Connection {
       line: null,
       workspace: null,
       approvedPlace: null,
-      asksForEvents: false,
       bots: press.bot === undefined ? [] : [press.bot],
       discord: discord?.trip ?? null,
       discordInstall: discord?.server?.install.installKey ?? null,
@@ -1196,7 +1193,6 @@ class Connection {
       cancelling: this.cancelling,
       line,
       catalogueId: this.attempt?.selection.catalogueId ?? null,
-      asksForEvents: this.askedForEvents,
       copyLimit: (this.attempt?.copies ?? 0) >= 5,
     };
     this.watch();

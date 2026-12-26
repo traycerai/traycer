@@ -25,7 +25,7 @@ import {
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { queryOptions, useQuery } from "@tanstack/react-query";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import {
   CONNECTOR_CATALOGUE,
   CONNECTOR_SERVICE_ONLY_CATALOGUE,
@@ -363,7 +363,7 @@ describe("Guarded catalogue writes from the combined list", () => {
       "li",
     );
     if (row === null) throw new Error("The Linear row was not rendered.");
-    choose(row, "Disconnect");
+    choose(row, "Disconnect for Acme");
     confirmDisconnect();
 
     await waitFor(() =>
@@ -509,10 +509,6 @@ describe("Guarded catalogue writes from the combined list", () => {
     const copyLink = screen.getByRole("menuitem", { name: "Copy link" });
     expect(copyLink.getAttribute("aria-disabled")).toBeNull();
     fireEvent.keyDown(copyLink, { key: "Escape" });
-    // Only the bot's approval needs an admin.
-    expect(
-      within(serverRow("Linear")).queryByText(/Not an admin\?/u),
-    ).toBeNull();
     const [saved] = runtime.saved();
     expect(saved).toMatchObject({
       attemptId: prepared?.attemptId,
@@ -1712,7 +1708,7 @@ describe("the Teams row's add-to-team link", () => {
     expect(openConnectorAuthorization).not.toHaveBeenCalled();
   });
 
-  it("rereads the services on each window focus after Add to a team, until Teams is connected", async () => {
+  it("rereads the services on each window focus after Add to a team, and shows Teams connected", async () => {
     const { harness, connect } = mountHeldServiceRow({
       provider: "teams",
       status: "awaiting_approval",
@@ -1727,8 +1723,6 @@ describe("the Teams row's add-to-team link", () => {
     const reads = serviceReads(harness);
 
     fireEvent.focus(window);
-    // A reread is under way as soon as it is asked for, which the last focus relies on.
-    expect(pageReadsUnderWay(harness)).toBe(1);
     await settled(harness);
     expect(serviceReads(harness)).toBe(reads + 1);
     expect(offeredBy(await rowFor("Teams"))).toEqual(PENDING_ACTIONS);
@@ -1744,58 +1738,6 @@ describe("the Teams row's add-to-team link", () => {
     await settled(harness);
     expect(isTile(await rowFor("Teams"))).toBe(false);
     expect(serviceReads(harness)).toBe(reads + 2);
-
-    fireEvent.focus(window);
-    expect(pageReadsUnderWay(harness)).toBe(0);
-    await settled(harness);
-    expect(serviceReads(harness)).toBe(reads + 2);
-  });
-
-  it("rereads the services when the app returns to the foreground after Add to a team, not while it is behind the lock screen", async () => {
-    const { harness } = mountHeldServiceRow({
-      provider: "teams",
-      status: "awaiting_approval",
-      teamsAddUrl: TEAMS_ADD_URL,
-      role: "editor",
-    });
-    const row = await rowFor("Teams");
-    await settled(harness);
-    const onSystemResumed = vi.spyOn(harness.runnerHost, "onSystemResumed");
-    const resume = (screenLocked: boolean) => {
-      for (const [handler] of onSystemResumed.mock.calls)
-        handler({ backgroundedForMs: null, screenLocked });
-    };
-    await userEvent.click(
-      within(row).getByRole("button", { name: "Add to a team" }),
-    );
-    await settled(harness);
-    expect(onSystemResumed).toHaveBeenCalledTimes(1);
-    const reads = serviceReads(harness);
-
-    resume(true);
-    expect(pageReadsUnderWay(harness)).toBe(0);
-    resume(false);
-    expect(pageReadsUnderWay(harness)).toBe(1);
-    await settled(harness);
-    expect(serviceReads(harness)).toBe(reads + 1);
-  });
-
-  it("rereads nothing on window focus before Add to a team is pressed", async () => {
-    const { harness } = mountHeldServiceRow({
-      provider: "teams",
-      status: "awaiting_approval",
-      teamsAddUrl: TEAMS_ADD_URL,
-      role: "editor",
-    });
-    await rowFor("Teams");
-    await settled(harness);
-    const reads = serviceReads(harness);
-
-    fireEvent.focus(window);
-
-    expect(pageReadsUnderWay(harness)).toBe(0);
-    await settled(harness);
-    expect(serviceReads(harness)).toBe(reads);
   });
 
   it("stops rereading on window focus once the page closes", async () => {

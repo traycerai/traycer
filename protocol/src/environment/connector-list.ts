@@ -79,6 +79,22 @@ export const CONNECTOR_LIST_COPY = {
   notLoggedIn: (address: string) => `Not logged in · ${address}`,
   off: (address: string | null) => withPlace("Off", address),
   unfinished: "Setup not finished",
+  noBots: (place: string | null) =>
+    `${withPlace("Connected", place)} · No bots yet`,
+  botsNeedLinearAdmin: (place: string | null) =>
+    withPlace("Bots need a Linear admin", place),
+  needsLinearAdmin: (place: string | null) =>
+    withPlace("Needs a Linear admin", place),
+  waitingForLinearAdmin: (place: string | null) =>
+    withPlace("Waiting for a Linear admin", place),
+  copyAdminLink: "Copy link for an admin",
+  needsApprovalAgain: (place: string | null) =>
+    withPlace("Needs approval again", place),
+  noLinearTeams: (place: string | null) =>
+    `${withPlace("Connected", place)} · No Linear teams yet`,
+  openLinear: "Open Linear",
+  unnamedBot: "When no bot is named",
+  nobody: "Nobody",
   /** Its sign-in ended there. Only a Reconnect brings it back. */
   accessEnded: (name: string, place: string | null) =>
     withPlace(`${name} ended the access`, place),
@@ -94,7 +110,6 @@ export const CONNECTOR_LIST_COPY = {
   adminApproved: (name: string, place: string | null) =>
     `A ${name} admin approved ${place ?? "Traycer"}`,
   approvalEnded: (name: string) => `${name} approval ended`,
-  notAnAdmin: "Not an admin?",
   havingTrouble: "Having trouble?",
   openAgain: "Open again",
   copyLink: "Copy link",

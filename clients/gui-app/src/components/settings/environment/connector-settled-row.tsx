@@ -9,6 +9,7 @@ import {
   connectorShortName,
   type ConnectorFailureLine,
 } from "@traycer/protocol/environment/connector-list";
+import type { LinearNeed } from "@traycer/protocol/environment/linear-standing";
 import { JIRA_APP_COPY } from "@traycer/protocol/environment/connector-jira-app";
 import type { ConnectorUsageBot } from "@traycer/protocol/environment/connector-usage";
 import type { SlackServiceResponse } from "@traycer/protocol/environment/slack-service";
@@ -20,6 +21,7 @@ import type { GuardedConnectorFence } from "@/hooks/environment/team/use-mcp-ser
 import { useGitlabLinkQuery } from "@/hooks/environment/use-gitlab-link";
 import { AddToTeamButton } from "./add-to-team-button";
 import type { ConfigurationWriteIssue } from "./configuration-write-issue";
+import { useConfigurationIsPersonal } from "./configuration-source";
 import {
   connectorApprovalEnded,
   connectorWebhookStopped,
@@ -41,6 +43,10 @@ import {
   botsStopping,
   canToggleConnector,
   disconnectRemovesServer,
+  endsAdminWait,
+  endsOwnLinear,
+  linearStandingLine,
+  linearWithoutBots,
   listedBots,
   listingWithEnabled,
   serverActionOffered,
@@ -72,7 +78,12 @@ import type {
 import { GitlabAddBot } from "./gitlab-add-bot";
 import { GitlabProjects } from "./gitlab-projects";
 import { GitlabUnlinkDialog } from "./gitlab-unlink-dialog";
-import { useConfigurationName } from "./mcp-servers-model";
+import { LinearActions } from "./linear-row-actions";
+import { LinearMenu } from "./linear-unnamed-bot";
+import {
+  useConfigurationName,
+  useKnownConfigurationName,
+} from "./mcp-servers-model";
 import { ADD_BOT_TO_SLACK } from "./mcp-skills-copy";
 import { RemoveServerDialog } from "./remove-server-dialog";
 import { useJiraBotsMenu } from "./use-jira-bots-menu";
@@ -116,8 +127,11 @@ export interface ConnectorListPage extends ConnectorRowPage {
     /** What it costs, where the row can say more than the question would. */
     reach: string | null,
   ) => void;
-  /** Signs in again to one that is connected. It keeps working meanwhile. */
-  readonly onReconnect: (service: EnvironmentConnectorSummary) => void;
+  /** Asks for its approval again, and never disconnects. It keeps working. */
+  readonly onReconnect: (
+    service: EnvironmentConnectorSummary,
+    opener: HTMLElement,
+  ) => void;
   /** Withdraws the request to a service's own admin. */
   readonly onCancelApproval: (
     catalogueId: string,
@@ -140,6 +154,11 @@ export interface ConnectorListPage extends ConnectorRowPage {
 interface ListingProps {
   readonly listing: ConnectorListing;
   readonly page: ConnectorListPage;
+}
+
+/** What Linear waits for, where its row says so. */
+function shownNeed({ standing, need }: ConnectorListing): LinearNeed | null {
+  return standing === "connected" || standing === "unfinished" ? need : null;
 }
 
 function connectedLine(
@@ -263,6 +282,7 @@ function SettledListing(props: SettledRowProps): ReactNode {
 function SettledService(props: SettledRowProps): ReactNode {
   const { listing, page, slackBots } = props;
   const { service } = listing;
+  const disconnectLabel = useDisconnectLabel(listing);
   return (
     <SettledRow
       {...props}
@@ -274,7 +294,7 @@ function SettledService(props: SettledRowProps): ReactNode {
         page.canEdit && service !== undefined && listing.standing !== "absent"
           ? [
               {
-                label: slackBots?.disconnect ?? COPY.disconnect,
+                label: slackBots?.disconnect ?? disconnectLabel,
                 opensPanel: false,
                 destructive: true,
                 onSelect: (menu) =>
@@ -285,6 +305,15 @@ function SettledService(props: SettledRowProps): ReactNode {
       }
     />
   );
+}
+
+/** Linear's names the team, as one workspace can serve several. */
+function useDisconnectLabel({ service }: ConnectorListing): string {
+  const personal = useConfigurationIsPersonal();
+  const team = useKnownConfigurationName();
+  return service?.catalogueId === "linear" && !personal && team !== null
+    ? COPY.disconnectFor(team)
+    : COPY.disconnect;
 }
 
 /** What a server's row can do with it, as the reads stand. */
@@ -388,6 +417,7 @@ function SettledServer(
   // Reads that agree again must not bring back a question they took away.
   if (removal !== null && !can.editable) setRemoval(null);
   const togglable = canToggleConnector(effectiveServer, page.held);
+  const disconnectLabel = useDisconnectLabel(listing);
   // Slack's bots go with its service, whatever its tools server is called.
   const ending =
     can.ending ?? (slackBots === null ? undefined : effectiveListing.service);
@@ -397,7 +427,7 @@ function SettledServer(
       togglable,
       enabled: shown,
       managed: effectiveListing.managed,
-      disconnectLabel: slackBots?.disconnect ?? COPY.disconnect,
+      disconnectLabel: slackBots?.disconnect ?? disconnectLabel,
     },
     {
       edit: (menu) => page.onEdit(server, menu),
@@ -440,6 +470,11 @@ function SettledServer(
           server={server}
           displayName={listing.name}
           disconnects={removal.disconnects}
+          linear={
+            removal.disconnects
+              ? endsOwnLinear(ending?.catalogueId, server)
+              : false
+          }
           bots={removal.bots}
           effect={null}
           pending={removing}
@@ -541,6 +576,7 @@ function hasWideButton(
   return (
     difference !== undefined ||
     addToTeam !== undefined ||
+    shownNeed(listing) !== null ||
     listing.standing === "ended" ||
     jiraBotsOf(listing.service) !== undefined ||
     listing.standing === "stopped" ||
@@ -684,8 +720,11 @@ function RowFrame(
     readonly details: ReactNode;
   },
 ): ReactNode {
-  const { listing, page, toolsServer, slackBots } = props;
+  const { listing, page, slackBots } = props;
   const { service, catalogueId, name } = listing;
+  const need = shownNeed(listing);
+  const personal = useConfigurationIsPersonal();
+  const toolsServer = serverWithTools(props.toolsServer, service, need);
   const usage = useLastUsage(props.usage);
   const usedBy = useRowBots(service, usage, page.environmentId);
   const [open, setOpen] = useRowPanel(usedBy);
@@ -703,7 +742,7 @@ function RowFrame(
     listing,
     page,
     rowMenu(
-      props.items,
+      ownItems(props, need, personal),
       slackBots,
       // A connector that is off still offers Tools; its panel says none are
       // listed.
@@ -789,8 +828,15 @@ function RowFrame(
               variant={connectVariant(listing, addToTeam)}
               wait={slackBots?.wait ?? null}
             />
-            <ConnectorMenu
-              name={name}
+            <LinearActions
+              listing={listing}
+              need={need}
+              page={page}
+              held={held}
+            />
+            <RowMenu
+              listing={listing}
+              page={page}
               items={items}
               pending={props.pending || slackBots?.wait?.pending === true}
               held={menuHeld(page, webhook.switching)}
@@ -897,6 +943,23 @@ function slackMenu({
   ];
 }
 
+/** What the row says of its connection, as the reads stand. */
+function rowLine(
+  { listing, page }: ListingProps,
+  personal: boolean,
+  slack: SlackStanding,
+  usedBy: ConnectorBots | null,
+): StandingLine | null {
+  const need = shownNeed(listing);
+  if (need !== null) return linearStandingLine(need, personal);
+  if (linearWithoutBots(listing, page.usage))
+    return {
+      tone: "done",
+      line: COPY.noBots(connectorShownAccount(listing.service)),
+    };
+  return standingLine(listing, slack, usedBy);
+}
+
 function Standing(
   props: ListingProps & {
     /** What Switch on was just refused for, which says more than the standing. */
@@ -906,10 +969,11 @@ function Standing(
 ): ReactNode {
   const { listing, page, refusal } = props;
   const { name, catalogueId } = listing;
+  const personal = useConfigurationIsPersonal();
   const slack = slackStanding(listing, page.slack);
   const standing =
     refusal === null
-      ? standingLine(listing, slack, props.usedBy)
+      ? rowLine(props, personal, slack, props.usedBy)
       : ({ tone: "failed", line: refusal.line } as const);
   const ended = slack.connectAgain || connectorApprovalEnded(listing.service);
   return (
@@ -933,26 +997,88 @@ function Standing(
   );
 }
 
+function RowMenu(props: {
+  readonly listing: ConnectorListing;
+  readonly page: ConnectorListPage;
+  readonly items: readonly ConnectorMenuEntry[];
+  readonly pending: boolean;
+  readonly held: boolean;
+}): ReactNode {
+  return props.listing.service?.catalogueId === "linear" ? (
+    <LinearMenu {...props} />
+  ) : (
+    <ConnectorMenu
+      name={props.listing.name}
+      items={props.items}
+      pending={props.pending}
+      held={props.held}
+    />
+  );
+}
+
 /** What a row shows beside its bots: a computer's own settings, a team to add. */
-function rowExtras(
-  { server, service }: ConnectorListing,
+function rowExtras(listing: ConnectorListing, page: ConnectorListPage) {
+  const { server, service } = listing;
+  // A bots-only service has no settings a computer could change.
+  const difference =
+    server !== undefined && service?.tools !== null
+      ? page.differences.get(server.serverId)
+      : undefined;
+  const addToTeam =
+    page.canEdit &&
+    // No team gets the shared app where a bot can have its own.
+    page.teams === null &&
+    service !== undefined &&
+    "teamsAddUrl" in service
+      ? service.teamsAddUrl
+      : undefined;
+  return { difference, addToTeam };
+}
+
+/** The menu without Tools, which only a listed server has. */
+function ownItems(
+  {
+    listing,
+    page,
+    items,
+  }: ListingProps & { readonly items: readonly ConnectorMenuItem[] },
+  need: LinearNeed | null,
+  personal: boolean,
+): readonly ConnectorMenuItem[] {
+  return [
+    ...(personal && need?.kind === "admin"
+      ? adminReconnect(listing, page)
+      : []),
+    // Nothing else can be done while the row offers to stop waiting.
+    ...(endsAdminWait(need, personal) ? [] : items),
+  ];
+}
+
+/** A person who is a Linear admin adds the app without a link to themself. */
+function adminReconnect(
+  { service, blocked }: ConnectorListing,
   page: ConnectorListPage,
-) {
-  return {
-    // A bots-only service has no settings a computer could change.
-    difference:
-      server !== undefined && service?.tools !== null
-        ? page.differences.get(server.serverId)
-        : undefined,
-    addToTeam:
-      page.canEdit &&
-      // No team gets the shared app where a bot can have its own.
-      page.teams === null &&
-      service !== undefined &&
-      "teamsAddUrl" in service
-        ? service.teamsAddUrl
-        : undefined,
-  };
+): readonly ConnectorMenuItem[] {
+  if (service === undefined || blocked || !page.canEdit) return [];
+  return [
+    {
+      label: COPY.reconnect,
+      opensPanel: false,
+      destructive: false,
+      onSelect: (menu) => page.onReconnect(service, menu),
+    },
+  ];
+}
+
+/** An approval that ended or never came leaves no tools to list. */
+function serverWithTools(
+  server: ConfigurationConnectorServer | null,
+  service: EnvironmentConnectorSummary | undefined,
+  need: LinearNeed | null,
+): ConfigurationConnectorServer | null {
+  return need === null || service?.tools?.status === "connected"
+    ? server
+    : null;
 }
 
 /** All of a row's "⋯". `onTools` is null where it has none. */
@@ -1059,6 +1185,40 @@ function CancelWait(props: {
   );
 }
 
+/** Slack waits for its admins: the request to copy, and the way back to it. */
+function FinishInSlack({
+  listing,
+  page,
+  request,
+  disabled,
+  wait,
+}: ListingProps & {
+  readonly request: string;
+  readonly disabled: boolean;
+  readonly wait: SlackRowBots["wait"];
+}): ReactNode {
+  return (
+    <>
+      <CopyMessageButton
+        look="row"
+        label={COPY.copyMessage}
+        message={request}
+        shown={false}
+        describedBy={undefined}
+      />
+      <Button
+        type="button"
+        disabled={disabled}
+        onClick={(event) => page.onPress(listing, event.currentTarget)}
+      >
+        Finish in Slack
+        <ArrowUpRight aria-hidden />
+      </Button>
+      {wait === null ? null : <CancelWait wait={wait} held={page.held} />}
+    </>
+  );
+}
+
 /** Finishes or repairs a connection, or signs in to somebody's own connector. */
 function ConnectButton(
   props: ListingProps & {
@@ -1069,32 +1229,13 @@ function ConnectButton(
   },
 ): ReactNode {
   const { listing, page } = props;
-  const { service, standing } = listing;
+  const { service, standing, need } = listing;
   if (!page.canEdit || page.environmentId === null) return null;
   const disabled = props.held || listing.blocked;
   const slack = slackStanding(listing, page.slack);
   if (slack.request !== null)
     return (
-      <>
-        <CopyMessageButton
-          look="row"
-          label={COPY.copyMessage}
-          message={slack.request}
-          shown={false}
-          describedBy={undefined}
-        />
-        <Button
-          type="button"
-          disabled={disabled}
-          onClick={(event) => page.onPress(listing, event.currentTarget)}
-        >
-          Finish in Slack
-          <ArrowUpRight aria-hidden />
-        </Button>
-        {props.wait === null ? null : (
-          <CancelWait wait={props.wait} held={page.held} />
-        )}
-      </>
+      <FinishInSlack {...props} request={slack.request} disabled={disabled} />
     );
   // It still works, and signing in again is what repairs it.
   const live =
@@ -1102,7 +1243,9 @@ function ConnectButton(
     standing !== "unsure" &&
     (slack.connectAgain || connectorApprovalEnded(service));
   const shared = onlySharedTeams(page.teams, listing);
-  if (!live && !shared && !offersConnect(listing)) return null;
+  // Only a Linear admin can give what is missing.
+  if (need?.kind === "admin" || (!live && !shared && !offersConnect(listing)))
+    return null;
   const reconnects =
     ["unfinished", "lost", "ended"].includes(standing) || live || shared;
   return (
@@ -1110,9 +1253,10 @@ function ConnectButton(
       type="button"
       variant={props.variant}
       disabled={disabled}
-      onClick={(event) => {
-        if (live) page.onReconnect(service);
-        else page.onPress(listing, event.currentTarget);
+      onClick={({ currentTarget }) => {
+        if (service !== undefined && (live || need !== null))
+          page.onReconnect(service, currentTarget);
+        else page.onPress(listing, currentTarget);
       }}
     >
       {reconnects ? COPY.reconnect : COPY.connect}

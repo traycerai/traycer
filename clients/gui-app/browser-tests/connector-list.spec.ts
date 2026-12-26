@@ -1494,9 +1494,9 @@ test("Disconnect keeps its buttons in view, however many bots it names", async (
 }) => {
   await page.setViewportSize({ width: 390, height: 640 });
   await open(page, "manyBots");
-  await expect(buttonIn(page, "linear", "30 bots")).toBeVisible();
+  await expect(buttonIn(page, "discord", "30 bots")).toBeVisible();
 
-  await buttonIn(page, "linear", "More for Linear").click();
+  await buttonIn(page, "discord", "More for Discord").click();
   await item(page, "Disconnect").click();
 
   const dialog = page.getByRole("dialog");
@@ -1923,24 +1923,32 @@ for (const [width, scene, beside] of [
   });
 }
 
-// A line of words or a link is lower than one of buttons.
-for (const [scene, id, name] of [
-  ["unreadBots", "slack", "Slack"],
-  ["services", "notion", "Notion"],
+for (const [scene, id, name, beside] of [
+  ["slackOnly", "slack", "Slack", "3 bots"],
+  ["unreadBots", "slack", "Slack", "Unknown"],
+  ["one", "notion", "Notion", null],
+  ["services", "notion", "Notion", "Differs on Sam's Mac"],
 ] as const) {
-  test(`${scene}: ⋯ is level with the name over a low second line at 320`, async ({
+  test(`${scene}: ⋯ aligns with the name at 320 and the whole label at 704`, async ({
     page,
   }) => {
-    await page.setViewportSize({ width: 320, height: 900 });
     await open(page, scene);
-    const label = await box(
-      connector(page, id).getByText(name, { exact: true }).first(),
-    );
-    const menu = await box(buttonIn(page, id, `More for ${name}`));
+    // At the app's root size, "Unknown" fits beside Slack even at 320.
+    await page.addStyleTag({ content: "html { font-size: 15px }" });
+    const row = connector(page, id);
+    const menu = buttonIn(page, id, `More for ${name}`);
+    const label = row.locator("[data-connector-name]");
+    if (beside === null) await expect(row.getByRole("button")).toHaveCount(1);
+    else await expect(row.getByText(beside, { exact: true })).toBeVisible();
 
-    expect(
-      Math.abs(menu.top + menu.bottom - label.top - label.bottom),
-    ).toBeLessThanOrEqual(2);
+    for (const width of [320, 704]) {
+      await page.setViewportSize({ width, height: 900 });
+      const target = await box(width === 320 ? label : label.locator(".."));
+      const corner = await box(menu);
+      expect(
+        Math.abs(corner.top + corner.bottom - target.top - target.bottom),
+      ).toBeLessThanOrEqual(2);
+    }
   });
 }
 

@@ -387,6 +387,10 @@ interface ServerState extends PlacesState {
   mentions: ListedMentionChoice[];
   /** Discord and Teams; null is a server that cannot answer them. */
   chatMentions: ConnectorChatMention[] | null;
+  /** The services where the bot's name is still being registered. */
+  waitingNames: string[];
+  /** Holds each mentions read until the test releases it. */
+  mentionsGate: Promise<void> | null;
   githubRemoved: boolean;
   /** False for a bot's owner who may not change what it is connected to. */
   canEditMentions: boolean;
@@ -1310,6 +1314,7 @@ function answerMentions(
             op: request.op,
             mentions: state.mentions,
             chatMentions: state.chatMentions,
+            waitingNames: state.waitingNames,
             githubRemoved: state.githubRemoved,
             canEdit: state.canEditMentions,
           },
@@ -1784,6 +1789,8 @@ export function createServer(init: Partial<ServerState>): Server {
     descriptorsGate: null,
     mentions: [],
     chatMentions: null,
+    waitingNames: [],
+    mentionsGate: null,
     githubRemoved: false,
     canEditMentions: true,
     gitlab: null,
@@ -1942,12 +1949,10 @@ function otherGate(
   request: BotConnectorSettingsRequest,
 ): Promise<void> | null {
   switch (request.op) {
-    case "bindings.create":
-      return state.bindingCreateGate;
+    case "mentions.list":
+      return state.mentionsGate;
     case "bindings.state":
       return state.bindingStateGate;
-    case "chat-services.list":
-      return state.chatServicesGate;
     case "gitlab.add":
     case "gitlab.rename":
     case "gitlab.mentions":
@@ -1970,6 +1975,8 @@ function gateFor(
       return state.optionsGate;
     case "bindings.create":
       return state.bindingCreateGate;
+    case "chat-services.list":
+      return state.chatServicesGate;
     case "channels.update":
       return state.channelUpdateGate;
     case "service-audience.update":
@@ -2128,6 +2135,7 @@ export const EDITABLE: HarnessOptions = {
   botName: "Triage Bot",
   canEdit: true,
   saving: false,
+  sandboxRemoved: false,
   botDescription: null,
   onRename: () => undefined,
 };

@@ -27,11 +27,7 @@ import {
 import { displayTitle } from "@/lib/display-title";
 import { cn } from "@/lib/utils";
 
-/**
- * What `row` shows after its receiver: what came in, or where a thread is when
- * its title doesn't say, "in #eng" or GitHub's "acme/web #42". Telegram names
- * who set the level there instead, and one line has no room for a count as well.
- */
+/** What `row` shows after its receiver (`ListeningWords.beside`). */
 function besideReceiver(
   row: ConnectorPlaceRow,
   provider: PlacesProvider,
@@ -39,13 +35,25 @@ function besideReceiver(
   // An issue’s key already says which project it is in.
   if (provider === "jira") return null;
   const { posts } = row;
-  const inPlace = threadPlace(row);
-  if (inPlace !== null) {
-    if (provider === "github")
-      return [inPlace, row.thread].filter(Boolean).join(" ");
-    return listeningWords(provider).threadOf === null ? `in ${inPlace}` : null;
+  switch (listeningWords(provider).beside) {
+    case "setter":
+      return setterOf(row, true);
+    case "today":
+      return posts === null
+        ? null
+        : `${posts.count.toLocaleString()}${posts.more ? "+" : ""} today`;
+    case "posts": {
+      const inPlace = threadPlace(row);
+      if (inPlace !== null) {
+        if (provider === "github")
+          return [inPlace, row.thread].filter(Boolean).join(" ");
+        return listeningWords(provider).threadOf === null
+          ? `in ${inPlace}`
+          : null;
+      }
+      return posts === null ? null : postsIn24h(posts);
+    }
   }
-  return posts === null || provider === "telegram" ? null : postsIn24h(posts);
 }
 
 /** The setter stands on the line of a service that has `oneLine`. */
@@ -228,12 +236,8 @@ export function ListeningRow(props: {
   readonly children: ReactNode;
 }): ReactNode {
   const { bot, provider, row } = props;
-  const oneLine = provider === "telegram";
-  const setter = setterOf(row, oneLine);
-  const beside = [
-    besideReceiver(row, provider) ?? [],
-    (oneLine ? setter : null) ?? [],
-  ].flat();
+  const words = listeningWords(provider);
+  const setter = words.beside === "posts" ? setterOf(row, false) : null;
   const untouched =
     row.thread === null &&
     row.receiverChatId === null &&
@@ -257,11 +261,11 @@ export function ListeningRow(props: {
             bot={bot}
             provider={provider}
             receiverChatId={row.receiverChatId}
-            beside={beside.length === 0 ? null : beside.join(" · ")}
-            cut={besideCut(row, oneLine)}
+            beside={besideReceiver(row, provider)}
+            cut={besideCut(row, words.beside === "setter")}
           />
         )}
-        {setter === null || oneLine ? null : (
+        {setter === null ? null : (
           <div className="mt-0.5 truncate text-ui-xs text-muted-foreground">
             {setter}
           </div>

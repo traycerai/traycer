@@ -197,7 +197,7 @@ describe("the bots that use Slack", () => {
     expect(menuOf(slack())).toEqual(["Disconnect for Acme"]);
   });
 
-  it("offers to add one where Slack has none, and another connector does not", async () => {
+  it("offers to add one where Slack has none, and says it alone of another connector", async () => {
     openTask("editor", [openTaskBot("chat-new", "Newcomer", {})]);
     await mountPage(new SlackServer(), CONNECTED);
 
@@ -205,19 +205,21 @@ describe("the bots that use Slack", () => {
       await within(slack()).findByRole("button", { name: ADD }),
     ).not.toBeNull();
     expect(lineOf(slack())).toBe("Connected · Acme");
-    expect(lineOf(connectorNamed("Linear"))).toBe("Connected · Guild");
+    expect(lineOf(connectorNamed("Linear"))).toBe(
+      "Connected · Guild · No bots yet",
+    );
     expect(button(connectorNamed("Linear"), ADD)).toBeNull();
   });
 });
 
 describe("Disconnect", () => {
-  it("names the environment on Slack's row alone", async () => {
+  it("names the environment on Slack's and Linear's rows", async () => {
     await mountPage(new SlackServer(), CONNECTED);
 
     await waitForOffer(() =>
       expect(menuOf(slack())).toEqual(["Disconnect for Acme"]),
     );
-    expect(menuOf(connectorNamed("Linear"))).toEqual(["Disconnect"]);
+    expect(menuOf(connectorNamed("Linear"))).toEqual(["Disconnect for Acme"]);
   });
 
   async function question(row: string, entry: string): Promise<string> {
@@ -333,7 +335,7 @@ describe("Disconnect", () => {
     );
   });
 
-  it("counts and lists the bots of another connector", async () => {
+  it("leaves Linear its own sentence", async () => {
     const server = new SlackServer();
     server.linearBots = [TRIAGE];
     await mountPage(server, CONNECTED);
@@ -341,10 +343,11 @@ describe("Disconnect", () => {
       name: "1 bot",
     });
 
-    const text = await question("Linear", "Disconnect");
+    const text = await question("Linear", "Disconnect for Acme");
 
-    expect(text).toContain("1 bot stops working with Linear.");
-    expect(text).toContain("Triage");
+    expect(text).toContain(
+      "Triage and the team’s other agents stop working with Linear.",
+    );
     confirmDisconnect();
   });
 });

@@ -270,20 +270,21 @@ export function draftTriggers(
 ): readonly TriggerDraft[] {
   return triggers.map(({ kind, parameters }) => ({
     kind,
-    parameters:
-      provider === "pagerduty" || provider === "jira"
-        ? withoutEmptyLists(parameters)
-        : { ...parameters },
+    parameters: draftParameters(provider, kind, parameters),
   }));
 }
 
-/**
- * Jira and PagerDuty treat a stored empty list as no filter. Leave it out so
- * that an empty list in a draft is only ever one the person emptied.
- */
-function withoutEmptyLists(
+/** Leave stored empty filters out so only a list emptied in the editor blocks Save. */
+function draftParameters(
+  provider: ConnectorProviderId,
+  kind: string,
   parameters: TriggerDraft["parameters"],
 ): TriggerDraft["parameters"] {
+  if (provider === "linear" && kind === "issue.status_changed") {
+    const { statusNames, ...rest } = parameters;
+    if (Array.isArray(statusNames) && statusNames.length === 0) return rest;
+  }
+  if (provider !== "pagerduty" && provider !== "jira") return { ...parameters };
   return Object.fromEntries(
     Object.entries(parameters).filter(
       ([, value]) => !Array.isArray(value) || value.length > 0,
@@ -434,12 +435,21 @@ const TRIGGER_PARAMETER_LABELS: Readonly<Record<string, string>> = {
   assigneeAccountIds: "Assignee",
   toStatuses: "New status",
   stateTypes: "State type",
+  statusNames: "Changed to",
   urgencies: "Urgency",
   priorityIds: "Priority",
   levels: "Level",
   rules: "Rule",
   emoji: "Emoji",
 };
+
+/** A parameter Traycer fills in by itself, which no person sets. */
+export function isFilledParameter(parameter: {
+  readonly key: string;
+  readonly filled?: boolean;
+}): boolean {
+  return parameter.filled === true;
+}
 
 export function triggerParameterLabel(key: string): string {
   if (Object.hasOwn(TRIGGER_PARAMETER_LABELS, key)) {

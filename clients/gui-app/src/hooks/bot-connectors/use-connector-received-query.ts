@@ -52,8 +52,7 @@ export function useConnectorReceived(
       gcTime: 0,
       initialPageParam: null,
       queryFn: async ({ pageParam, signal }) => {
-        let before = pageParam;
-        for (let step = 0; ; step += 1) {
+        const read = async (before: string | null) => {
           const { page } = await sendBotConnectorRead(viewer, {
             op: "received.list",
             query: {
@@ -62,15 +61,19 @@ export function useConnectorReceived(
               ...(before === null ? {} : { before }),
             },
           });
-          if (
-            page.received.length > 0 ||
-            page.next === null ||
-            step + 1 >= EMPTY_PAGE_LIMIT ||
-            signal.aborted
-          )
-            return page;
-          before = page.next;
-        }
+          return page;
+        };
+        let page = await read(pageParam);
+        for (
+          let step = 1;
+          step < EMPTY_PAGE_LIMIT &&
+          page.received.length === 0 &&
+          page.next !== null &&
+          !signal.aborted;
+          step += 1
+        )
+          page = await read(page.next);
+        return page;
       },
       getNextPageParam: ({ next }) => next,
       select: ({ pages }: InfiniteData<ConnectorReceivedResponse>) =>

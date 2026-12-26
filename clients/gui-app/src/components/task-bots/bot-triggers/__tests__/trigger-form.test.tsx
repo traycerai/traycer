@@ -339,7 +339,7 @@ describe("what the form keeps", () => {
       key: "organization",
       type: "string" as const,
       required: false,
-      filled: true,
+      filled: true as const,
     };
     const descriptor: ConnectorBindingSchema = {
       ...SENTRY_EVENTS,

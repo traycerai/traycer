@@ -253,7 +253,6 @@ function failedTrip(
     copyLimit: false,
     line: null,
     workspace: null,
-    asksForEvents: false,
     bots: [],
     discord: null,
     teamsApproval: null,

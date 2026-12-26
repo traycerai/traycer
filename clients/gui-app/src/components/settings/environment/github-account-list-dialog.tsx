@@ -25,7 +25,7 @@ import {
   useGithubRepositoryNamesQuery,
 } from "@/hooks/environment/use-github-accounts";
 import type { GithubConnection } from "@/hooks/environment/use-github-connect";
-import { useRereadOnReturn } from "@/hooks/environment/use-reread-after-add-to-team";
+import { useAppReturn } from "@/hooks/use-app-return";
 import { environmentQueryKeys } from "@/lib/query-keys";
 import { CopyMessageButton } from "./connector-attempt";
 import { ConnectorLine, type ConnectorTone } from "./connector-list-row";
@@ -59,7 +59,7 @@ export function GithubAccountListDialog(props: {
     });
   const openPage = useGithubAccountPage(connection, reread);
   // Over a trip, the person can go back to GitHub and finish there.
-  useRereadOnReturn(connection.waiting, reread);
+  useAppReturn(connection.waiting, reread);
   const { data } = list;
   if (data === undefined)
     return (

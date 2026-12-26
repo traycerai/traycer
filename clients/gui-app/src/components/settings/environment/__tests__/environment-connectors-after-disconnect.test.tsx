@@ -35,8 +35,8 @@ import {
   connectorNamed,
   connectorsNamed,
   expectTile,
-  isTile,
   listedConnectors,
+  offeredBy,
   spokenLine,
   standingOf,
 } from "./connector-list-test-support";
@@ -215,38 +215,43 @@ describe("a connector whose service ended the access", () => {
     return harness;
   }
 
+  const approval = {
+    line: "Needs approval again · sam-acme",
+    actions: ["Reconnect", "Disconnect for Acme"],
+  };
+
+  function rowDetails(row: HTMLElement) {
+    return { line: standingOf(row), actions: offeredBy(row) };
+  }
+
   it.each([
-    {
-      name: "GitLab",
-      service: {
-        ...over,
-        tools: null,
-      },
-      listed: { rows: ["GitLab"], tile: false },
-    },
-    {
-      name: "Linear",
-      service: revoked,
-      listed: { rows: [], tile: true },
-    },
+    { name: "GitLab", service: { ...over, tools: null } },
+    { name: "Linear", service: revoked },
   ])(
     "is listed once while the server list still has $name's sign-in",
-    async ({ name, service, listed }) => {
+    async ({ name, service }) => {
       const harness = openEnded(service, "signed in");
       await waitFor(() => connectorNamed(name));
       await settled(harness);
 
-      expect(listedConnectors().rows).toEqual(listed.rows);
-      expect(listedConnectors().tiles.includes(name)).toBe(listed.tile);
+      expect(listedConnectors().rows).toEqual([name]);
+      expect(listedConnectors().tiles).not.toContain(name);
+      if (name === "Linear")
+        expect(rowDetails(connectorNamed(name))).toEqual(approval);
     },
   );
 
-  it("keeps a switched-off entry that has a token of its own", async () => {
+  it("keeps the switched-off token entry beside the Linear approval that ended", async () => {
     const harness = openEnded(revoked, "off, with a token");
-    await waitFor(() => expect(listedConnectors().rows).toEqual(["Linear"]));
+    await waitFor(() => expect(connectorsNamed("Linear")).toHaveLength(2));
     await settled(harness);
 
-    const [row] = connectorsNamed("Linear").filter((item) => !isTile(item));
-    expect(standingOf(row)).toBe("Off · mcp.linear.app");
+    const entries = connectorsNamed("Linear").map(rowDetails);
+    expect(entries).toHaveLength(2);
+    expect(entries).toContainEqual(approval);
+    expect(entries).toContainEqual({
+      line: "Off · mcp.linear.app",
+      actions: ["Turn on Linear", "Edit", "Tools", "Turn on", "Remove"],
+    });
   });
 });

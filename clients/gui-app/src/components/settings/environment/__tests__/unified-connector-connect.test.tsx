@@ -52,6 +52,7 @@ import {
 import { ConnectorAttempt } from "../connector-attempt";
 import { troubleItems } from "./environment-connectors-github-test-support";
 import { ConnectorReturnControls } from "../connector-return-controls";
+import { attemptPhase, attemptStatus } from "../connector-attempt-status";
 import type { GithubChoice } from "../connector-selection";
 import { useConnectorReturn } from "../use-connector-return";
 
@@ -2272,48 +2273,76 @@ describe("unified connector return broker", () => {
       ]);
     });
 
-    it("tells a Linear member who is not an admin what to do until both approvals are given", async () => {
-      const notAnAdmin = { name: CONNECTOR_LIST_COPY.notAnAdmin };
-      const linear = { ...toolsOnly, catalogueId: "linear" };
-      const test = trip(
-        { readbackRow: linear, second: null },
-        {
-          row: { ...offered, catalogueId: "linear" },
-          capabilities: {
-            version: 1,
-            providers: ["mcp", "linear"],
-            fixedMcpCatalogueIds: [],
-            continuesToEvents: true,
-          },
-          redeemResult: {
-            ...toolsConnected,
-            next: {
-              ...next,
-              provider: "linear",
-              selection: { ...next.selection, catalogueId: "linear" },
+    it.each([
+      {
+        catalogueId: "linear",
+        provider: "linear",
+        name: "Linear",
+        second: /^Waiting for Linear$/u,
+      },
+      {
+        catalogueId: "atlassian",
+        provider: "jira",
+        name: "Jira",
+        second: /^One more approval in your browser/u,
+      },
+    ])(
+      "says how $name's first and second page wait",
+      async ({ catalogueId, provider, name, second }) => {
+        // An older server: the second approval has a browser page of its own.
+        const test = trip(
+          { readbackRow: { ...toolsOnly, catalogueId }, second: null },
+          {
+            row: { ...offered, catalogueId },
+            capabilities: {
+              version: 1,
+              providers: ["mcp", provider],
+              fixedMcpCatalogueIds: [],
+              continuesToEvents: true,
             },
+            refusesContinueTo: true,
+            startResults: new Map([
+              [
+                "linear",
+                {
+                  kind: "authorize",
+                  url: "https://linear.app/oauth/authorize?client_id=1",
+                  launchNonce: LAUNCH_NONCE,
+                },
+              ],
+            ]),
           },
-          previewError: {
-            statusCode: 409,
-            code: "connector_return_invalid",
-            reason: "wrong_code",
-          },
-        },
-      );
-      await beginConnector({ ...test.press, name: "Linear" }, test.runtime);
-      render(<ReturnPanel catalogueId="linear" />);
-      expect(screen.getByRole("button", notAnAdmin)).toBeTruthy();
+        );
+        await beginConnector({ ...test.press, name }, test.runtime);
+        render(<ReturnPanel catalogueId={catalogueId} />);
+        const line = () => {
+          const view = returnView(
+            connectorKey(ENVIRONMENT_ID, catalogueId, null),
+          );
+          if (view === null) throw new Error("the attempt has no view");
+          const phase = attemptPhase(view);
+          if (phase === "failed") throw new Error("the attempt failed");
+          return attemptStatus(view, phase, name, `Waiting for ${name}`).line;
+        };
+        expect(line()).toBe(`Waiting for ${name}`);
+        expect(screen.queryByText(/admin/iu)).toBeNull();
 
-      const waiting = returnView(connectorKey(ENVIRONMENT_ID, "linear", null));
-      if (waiting === null) throw new Error("the attempt has no view");
-      act(() =>
-        returnActions(waiting).submit({ kind: "code", code: "ABCDEFGH" }),
-      );
-      expect(await screen.findByRole("alert")).toBeTruthy();
-      expect(ownedAttempts()).toEqual([NEXT_ID]);
-      expect(troubleItem("Copy link").getAttribute("aria-disabled")).toBeNull();
-      expect(screen.queryByRole("button", notAnAdmin)).toBeNull();
-    });
+        const first = [...test.store.records.values()].at(0);
+        if (first === undefined) throw new Error("attempt was not saved");
+        act(() => {
+          deliverConnectorReturn({
+            attemptId: first.attemptId,
+            receipt: RECEIPT_PROOF,
+          });
+        });
+
+        await vi.waitFor(() => expect(line()).toMatch(second));
+        expect(
+          test.writes.filter((write) => write.startsWith("open:")),
+        ).toHaveLength(2);
+        expect(screen.queryByText(/admin/iu)).toBeNull();
+      },
+    );
 
     it("claims the second approval once an automatic read names its phase, and never again by itself", async () => {
       const test = trip(
@@ -4893,7 +4922,7 @@ async function startedSlack(options: Partial<HarnessOptions>) {
   return { test, wire, attemptId, view, startedOnce };
 }
 
-describe("Not an admin? and Start again", () => {
+describe("Start again", () => {
   it("cancels this attempt and starts exactly one new one", async () => {
     const { test, view, startedOnce } = await startedSlack({});
 

@@ -42,7 +42,6 @@ const ATTEMPT: ReturnView = {
   line: null,
   workspace: null,
   approvedPlace: null,
-  asksForEvents: false,
   askers: [],
   bots: [],
   discordInstall: null,

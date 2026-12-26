@@ -10,6 +10,10 @@ import {
 } from "@traycer/protocol/environment/connector-installs";
 import type { ConnectorProposalStamp } from "@traycer/protocol/persistence/epic/connector-proposal";
 import {
+  linearNeed,
+  type LinearNeed,
+} from "@traycer/protocol/environment/linear-standing";
+import {
   connectorApprovalEnded,
   connectorApprovalWait,
   type ConnectorApprovalWait,
@@ -47,7 +51,15 @@ export type ProposalServicesRead =
       readonly kind: "success";
       /** The viewer's connector-services list. An omitted id is not a row. */
       readonly connectors: readonly EnvironmentConnectorSummary[];
+      /** When it was read. */
+      readonly readAt: number;
     };
+
+/** What Linear waits for in Linear itself, where no Connect helps. */
+export type LinearCardNeed = Extract<
+  LinearNeed,
+  { readonly kind: "admin" | "teams" }
+>;
 
 export type ProposalCardView =
   | { readonly kind: "hidden" }
@@ -63,6 +75,11 @@ export type ProposalCardView =
       /** The service's own admin has to approve it first. */
       readonly approval: ConnectorApprovalWait | null;
     }
+  | {
+      readonly kind: "linear";
+      readonly name: string;
+      readonly need: LinearCardNeed;
+    }
   | { readonly kind: "dismiss-only"; readonly name: string };
 
 /** The display name for a connector that can be proposed for an environment. */
@@ -71,6 +88,15 @@ export function connectorCatalogueName(catalogueId: string): string | null {
     (entry) => entry.id === catalogueId,
   );
   return service?.connectScope === "bot" ? null : catalogueName(catalogueId);
+}
+
+/** An approval that ended is asked for again with Connect, so it is none. */
+function linearCardNeed(
+  entry: EnvironmentConnectorSummary,
+  readAt: number,
+): LinearCardNeed | null {
+  const need = linearNeed(entry, readAt);
+  return need?.kind === "approval" ? null : need;
 }
 
 /** The connected account of `owner`, whichever way its name is cased. */
@@ -151,6 +177,8 @@ export function proposalCardView(input: {
   if (entry.catalogueId === "github" && !("github" in entry)) {
     return { kind: "dismiss-only", name };
   }
+  const need = linearCardNeed(entry, input.services.readAt);
+  if (need !== null) return { kind: "linear", name, need };
   return serviceCardView(entry, name, input);
 }
 

@@ -1,6 +1,6 @@
 import {
   HOST_ID,
-  MENTIONED_LINEAR,
+  MENTIONED_JIRA,
   OWNER_ID,
   STORED,
   dialogState,
@@ -123,7 +123,7 @@ const TELEGRAM = {
   handle: "triage_bot",
 } as const;
 
-/** Slack, Linear mentions and a GitHub trigger; Discord offered. */
+/** Slack, Jira mentions and a GitHub trigger; Discord offered. */
 function connectedServer(): Server {
   return createServer({
     channels: [
@@ -134,10 +134,10 @@ function connectedServer(): Server {
     bindings: [STORED, G1_ROW],
     descriptors: [
       { ...GITHUB_DESCRIPTOR, installs: [GITHUB_DESCRIPTOR.installs[0]] },
-      MENTIONED_LINEAR,
+      MENTIONED_JIRA,
       { ...GITHUB_DESCRIPTOR, provider: "gitlab", installs: [] },
     ],
-    mentions: [{ provider: "linear", state: "everywhere", scopes: [] }],
+    mentions: [{ provider: "jira", state: "everywhere", scopes: [] }],
     chatMentions: [],
   });
 }
@@ -150,13 +150,13 @@ async function removeSandbox(): Promise<void> {
   });
 }
 
-/** Empties Linear's mention name while the sandbox still exists. */
+/** Empties Jira's mention name while the sandbox still exists. */
 async function emptyMentionName() {
   taskHosts.view = listed(SANDBOX);
   const server = connectedServer();
   server.state.mentions = [
     {
-      provider: "linear",
+      provider: "jira",
       state: "everywhere",
       scopes: [],
       names: [
@@ -173,12 +173,12 @@ async function emptyMentionName() {
   ];
   openDialogAtTab(server, OWNER_ID, false, "channels");
   const user = userEvent.setup();
-  await user.click(await screen.findByRole("button", { name: "Linear" }));
-  const linear = await screen.findByRole("dialog", { name: "Linear" });
+  await user.click(await screen.findByRole("button", { name: "Jira" }));
+  const jira = await screen.findByRole("dialog", { name: "Jira" });
   await user.click(
-    within(linear).getByRole("button", { name: "Edit mention name" }),
+    within(jira).getByRole("button", { name: "Edit mention name" }),
   );
-  const field = await within(linear).findByRole("textbox", {
+  const field = await within(jira).findByRole("textbox", {
     name: "Mention name",
   });
   await user.clear(field);
@@ -290,13 +290,13 @@ describe("a bot whose sandbox was removed", () => {
     const user = userEvent.setup();
 
     const channels = screen.getByRole("tabpanel", { name: "Channels" });
-    await within(channels).findByRole("button", { name: "Linear" });
+    await within(channels).findByRole("button", { name: "Jira" });
     expect(channels.textContent).toContain(REMOVED);
     expect(buttonNames(channels)).toEqual([
       "Slack",
       "Copy @triage-bot",
       "More for Telegram",
-      "Linear",
+      "Jira",
     ]);
 
     await user.click(
@@ -321,16 +321,16 @@ describe("a bot whose sandbox was removed", () => {
     );
     await writesSettled();
 
-    fireEvent.click(within(channels).getByRole("button", { name: "Linear" }));
-    const linear = await screen.findByRole("dialog", { name: "Linear" });
+    fireEvent.click(within(channels).getByRole("button", { name: "Jira" }));
+    const jira = await screen.findByRole("dialog", { name: "Jira" });
     expect(
       buttonOf(
-        within(linear).getByRole("button", {
-          name: "All connected teams",
+        within(jira).getByRole("button", {
+          name: "All connected projects",
         }),
       ).disabled,
     ).toBe(true);
-    const mentions = within(channels).getByRole("switch", { name: "Linear" });
+    const mentions = within(channels).getByRole("switch", { name: "Jira" });
     await user.click(mentions);
     await waitFor(() =>
       expect(opsOf(server, "mentions.update")).toHaveLength(1),
@@ -449,7 +449,7 @@ describe("a bot whose sandbox was removed", () => {
     const server = connectedServer();
     server.state.channels = [DISABLED_SLACK, TELEGRAM];
     server.state.mentions = [
-      { provider: "linear", state: "removed", scopes: [] },
+      { provider: "jira", state: "removed", scopes: [] },
     ];
     openDialogAtTab(server, OWNER_ID, false, "channels");
 
@@ -618,7 +618,7 @@ describe("a bot whose sandbox was removed", () => {
     const server = connectedServer();
     openDialogAtTab(server, OWNER_ID, false, "channels");
     const channels = screen.getByRole("tabpanel", { name: "Channels" });
-    await within(channels).findByRole("button", { name: "Linear" });
+    await within(channels).findByRole("button", { name: "Jira" });
 
     server.state.descriptorsFailure = UNAVAILABLE;
     await removeSandbox();
@@ -669,10 +669,10 @@ describe("a bot whose sandbox was removed", () => {
     const { server, user } = await emptyMentionName();
 
     await removeSandbox();
-    const linear = screen.getByRole("switch", { name: "Linear" });
-    await waitFor(() => expect(linear.hasAttribute("disabled")).toBe(false));
-    await user.click(linear);
-    expect(isChecked(linear)).toBe(false);
+    const jira = screen.getByRole("switch", { name: "Jira" });
+    await waitFor(() => expect(jira.hasAttribute("disabled")).toBe(false));
+    await user.click(jira);
+    expect(isChecked(jira)).toBe(false);
 
     await waitFor(() =>
       expect(opsOf(server, "mentions.update")).toHaveLength(1),

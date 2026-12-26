@@ -2,6 +2,7 @@ import {
   queryOptions,
   useQuery,
   useQueryClient,
+  type QueryClient,
   type UseQueryResult,
 } from "@tanstack/react-query";
 import { useState } from "react";
@@ -17,6 +18,7 @@ import {
   useBotConnectorViewer,
   type BotConnectorViewer,
 } from "@/hooks/bot-connectors/bot-connector-settings-read";
+import { useBotServiceRereads } from "@/hooks/bot-connectors/use-bot-service-rereads";
 import { useBotTriggerDescriptorsQuery } from "@/hooks/bot-connectors/use-bot-trigger-descriptors-query";
 import { useReadOnReturn } from "@/hooks/bot-connectors/use-read-on-return";
 import { signInReadMeta } from "@/lib/auth/sign-in-moves";
@@ -90,21 +92,38 @@ function empty(stamp: string): Draft {
   return { stamp, changes: new Map(), labels: new Map(), open: null };
 }
 
-/** Hides the automatic names a rename has retired. Custom names outlive it. */
+/** Hides the automatic names a rename has retired, whose new ones are still to
+ * come. Custom names outlive it. */
 function withoutRetiredNames(
   services: readonly MentionService[],
-  rename: BotRename,
+  rename: BotRename | null,
   readAt: number,
 ): readonly MentionService[] {
-  return services.map((service) => ({
-    ...service,
-    workspaces: service.workspaces.filter(
+  if (rename === null) return services;
+  return services.map((service) => {
+    const workspaces = service.workspaces.filter(
       (workspace) =>
         workspace.followsDisplayName !== true ||
         (readAt >= rename.at &&
           nameFollowsTitle(workspace.mentionName, rename.title)),
-    ),
-  }));
+    );
+    return {
+      ...service,
+      workspaces,
+      naming: service.naming || workspaces.length < service.workspaces.length,
+    };
+  });
+}
+
+function missingMentionName(listing: MentionListing | undefined): boolean {
+  return [...(listing?.mentions ?? []), ...(listing?.chatMentions ?? [])].some(
+    (choice) => !choice.names?.length,
+  );
+}
+
+function configuredStaleTime(client: QueryClient): number {
+  const configured = client.getDefaultOptions().queries?.staleTime;
+  return typeof configured === "number" ? configured : 0;
 }
 
 /**
@@ -211,9 +230,11 @@ export function useMentionReads(
     ) === true;
   // Read whatever the services are: `canEdit` comes with it, and a viewer's
   // services may be ones that take no mentions.
-  const mentions = useQuery(
-    botMentionsQueryOptions(viewer, bot, descriptors.isSuccess),
-  );
+  const mentions = useQuery({
+    ...botMentionsQueryOptions(viewer, bot, descriptors.isSuccess),
+    staleTime: (query) =>
+      missingMentionName(query.state.data) ? 0 : configuredStaleTime(client),
+  });
   useNotFoundOnReturn(descriptors, readsAgain);
   useNotFoundOnReturn(mentions, readsAgain);
   const { rows, lastKnown } = readServices(
@@ -223,12 +244,14 @@ export function useMentionReads(
   );
   const canEditUnread = rightUnread(descriptors, mentions);
   const rename = useRecentBotRename(bot.taskId, bot.botChatId);
-  const live = rows ?? [];
-  const failed =
-    descriptors.isError || (supported && mentions.isError) || rows === null;
   const pending =
     descriptors.isFetching ||
     (supported && (mentions.isPending || mentions.isFetching));
+  // One read can know of a service just connected before the other does.
+  const failed =
+    descriptors.isError ||
+    (supported && mentions.isError) ||
+    (rows === null && !pending);
   return {
     viewer,
     client,
@@ -240,10 +263,7 @@ export function useMentionReads(
     facts: { ...factsOf(mentions.data), canEditUnread },
     refusal: botConnectorRefusal(descriptors.error ?? mentions.error),
     pending,
-    live:
-      rename === null
-        ? live
-        : withoutRetiredNames(live, rename, mentions.dataUpdatedAt),
+    live: withoutRetiredNames(rows ?? [], rename, mentions.dataUpdatedAt),
     /** What the last good read said, kept while a later one fails. */
     lastKnown,
     /** Reads both again. */
@@ -364,6 +384,20 @@ export function useBotMentions(
     ready,
     currentRows,
   });
+  useBotServiceRereads(
+    viewer,
+    bot,
+    [
+      !viewer.ready,
+      failed,
+      pending,
+      live.length === 0,
+      names.editing !== null,
+      names.pending,
+      names.dirty,
+      draft.changes.size > 0,
+    ].includes(true),
+  );
   // A conflict outlives a failed list refresh. Only the same installation
   // and still-covered workspace target can restore the editable surface.
   const restore = names.editingService?.identity;

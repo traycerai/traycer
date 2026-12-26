@@ -24,7 +24,8 @@ import {
   type TeamPageHarness,
 } from "./team-configuration-test-support";
 
-const RETURNS_PATH = "/api/v3/environments/env-a/connector-returns";
+const TEAM_ENVIRONMENT_PATH = "/api/v3/environments/env-a";
+const RETURNS_PATH = `${TEAM_ENVIRONMENT_PATH}/connector-returns`;
 /** The family the projected test session carries; the harness's own token has none. */
 const TEST_SESSION_FAMILY = "test-session-family";
 export const WIRE_PHASE_ID = "22222222-2222-4222-8222-222222222222";
@@ -231,6 +232,8 @@ type WireAnswer = EnvironmentTransportAnswer;
 type MaybeAnswer = WireAnswer | Promise<WireAnswer | null> | null;
 
 export interface ConnectorReturnWireOptions {
+  /** The environment whose connect-return routes are served. */
+  readonly environmentPath: string;
   readonly providers: readonly string[];
   readonly fixedMcpCatalogueIds: readonly string[];
   /** Answers the capability read; null serves `providers` and `fixedMcpCatalogueIds`. */
@@ -259,6 +262,7 @@ const WIRE_PROVIDERS = [
 ];
 
 const WIRE_DEFAULTS: ConnectorReturnWireOptions = {
+  environmentPath: TEAM_ENVIRONMENT_PATH,
   providers: WIRE_PROVIDERS,
   fixedMcpCatalogueIds: CONNECTOR_CATALOGUE.filter(
     (entry) => entry.signIn === "browser_fixed_client",
@@ -439,6 +443,7 @@ export function installConnectorReturnWire(
   overrides: Partial<ConnectorReturnWireOptions>,
 ): ConnectorReturnWire {
   const options = { ...WIRE_DEFAULTS, ...overrides };
+  const returnsPath = `${options.environmentPath}/connector-returns`;
   let capabilityReads = 0;
   const prepares: WireCall[] = [];
   const starts: WireCall[] = [];
@@ -447,7 +452,7 @@ export function installConnectorReturnWire(
     body: Record<string, unknown>;
   }> = [];
   const known = new Set<string>();
-  cloudResponses.set(`GET ${RETURNS_PATH}/capabilities`, () => {
+  cloudResponses.set(`GET ${returnsPath}/capabilities`, () => {
     capabilityReads += 1;
     return (
       options.capabilities?.() ??
@@ -464,7 +469,7 @@ export function installConnectorReturnWire(
     let phaseId = WIRE_PHASE_ID;
     for (const operation of ATTEMPT_OPERATIONS) {
       cloudResponses.set(
-        `POST ${RETURNS_PATH}/${attemptId}/${operation}`,
+        `POST ${returnsPath}/${attemptId}/${operation}`,
         async (request: EnvironmentTransportRequest) => {
           const call = { provider, attemptId, body: bodyRecord(request.body) };
           attemptCalls.push({ operation, body: call.body });
@@ -485,7 +490,7 @@ export function installConnectorReturnWire(
   }
   for (const provider of WIRE_PROVIDERS) {
     cloudResponses.set(
-      `POST ${RETURNS_PATH}/${provider}/prepare`,
+      `POST ${returnsPath}/${provider}/prepare`,
       async (request) => {
         const call = callFor(provider, request.body);
         prepares.push(call);
@@ -501,7 +506,7 @@ export function installConnectorReturnWire(
       },
     );
     cloudResponses.set(
-      `POST ${RETURNS_PATH}/${provider}/start`,
+      `POST ${returnsPath}/${provider}/start`,
       async (request) => {
         const call = callFor(provider, request.body);
         starts.push(call);

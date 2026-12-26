@@ -145,6 +145,8 @@ export const connectorBindingDefinitionSchema = lazySchema(() =>
                 key: identifier,
                 type: z.enum(CONNECTOR_TRIGGER_PARAMETER_TYPES),
                 required: z.boolean(),
+                /** The server fills it; a form draws no field for it. */
+                filled: z.literal(true).optional(),
               }),
             )
             .max(64),

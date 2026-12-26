@@ -333,6 +333,7 @@ export function createRulesServer(rules: ConnectorInUseItem[]): RulesServer {
                 op: request.op,
                 mentions: server.mentions,
                 chatMentions: null,
+                waitingNames: [],
                 githubRemoved: false,
                 canEdit: true,
               },

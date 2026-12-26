@@ -110,7 +110,7 @@ export function answerRules(
 /** Opens the menu of one filter by the name its closed control starts with. */
 export async function openFilter(
   user: UserEvent,
-  label: "Rule" | "Level",
+  label: "Rule" | "Level" | "Changed to",
 ): Promise<void> {
   await user.click(
     screen.getByRole("button", { name: new RegExp(`^${label}: `) }),

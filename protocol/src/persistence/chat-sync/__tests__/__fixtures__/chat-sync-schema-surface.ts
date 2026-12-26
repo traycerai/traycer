@@ -2795,6 +2795,11 @@ export const chatSyncSchemaSurfaceBaseline = {
                                           "project"
                                         ]
                                       },
+                                      "threadKey": {
+                                        "type": "string",
+                                        "minLength": 1,
+                                        "maxLength": 1000
+                                      },
                                       "shared": {
                                         "type": "boolean"
                                       },
@@ -6006,6 +6011,11 @@ export const chatSyncSchemaSurfaceBaseline = {
                                                                 "issue",
                                                                 "project"
                                                               ]
+                                                            },
+                                                            "threadKey": {
+                                                              "type": "string",
+                                                              "minLength": 1,
+                                                              "maxLength": 1000
                                                             }
                                                           },
                                                           "required": [
@@ -6702,6 +6712,11 @@ export const chatSyncSchemaSurfaceBaseline = {
                                                         "issue",
                                                         "project"
                                                       ]
+                                                    },
+                                                    "threadKey": {
+                                                      "type": "string",
+                                                      "minLength": 1,
+                                                      "maxLength": 1000
                                                     }
                                                   },
                                                   "required": [
@@ -7006,6 +7021,11 @@ export const chatSyncSchemaSurfaceBaseline = {
                                                             "issue",
                                                             "project"
                                                           ]
+                                                        },
+                                                        "threadKey": {
+                                                          "type": "string",
+                                                          "minLength": 1,
+                                                          "maxLength": 1000
                                                         }
                                                       },
                                                       "required": [
@@ -7878,6 +7898,11 @@ export const chatSyncSchemaSurfaceBaseline = {
                                                                 "issue",
                                                                 "project"
                                                               ]
+                                                            },
+                                                            "threadKey": {
+                                                              "type": "string",
+                                                              "minLength": 1,
+                                                              "maxLength": 1000
                                                             }
                                                           },
                                                           "required": [
@@ -8886,6 +8911,11 @@ export const chatSyncSchemaSurfaceBaseline = {
                                                                 "issue",
                                                                 "project"
                                                               ]
+                                                            },
+                                                            "threadKey": {
+                                                              "type": "string",
+                                                              "minLength": 1,
+                                                              "maxLength": 1000
                                                             }
                                                           },
                                                           "required": [
@@ -9217,6 +9247,11 @@ export const chatSyncSchemaSurfaceBaseline = {
                                                             "issue",
                                                             "project"
                                                           ]
+                                                        },
+                                                        "threadKey": {
+                                                          "type": "string",
+                                                          "minLength": 1,
+                                                          "maxLength": 1000
                                                         }
                                                       },
                                                       "required": [

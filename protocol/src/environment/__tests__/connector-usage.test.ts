@@ -1,4 +1,9 @@
 import { describe, expect, it } from "vitest";
+import {
+  linearService,
+  LINEAR_ADMIN_NEEDED,
+  LINEAR_TEAM_REMOVED,
+} from "../__fixtures__/linear-service-fixture";
 import { connectorUsageResponseSchema } from "../connector-bindings";
 import {
   CONNECTOR_ACCESS_ENDED,
@@ -104,6 +109,44 @@ function usage(installs: unknown) {
 }
 
 describe("connector usage projection", () => {
+  it("names bots after removal in Linear only for the same ownership generation", () => {
+    const report = {
+      environmentId: ENVIRONMENT_ID,
+      tools: { serverId: "tools", updatedAt: new Date(0).toISOString() },
+      install: {
+        installKey: INSTALL_KEY,
+        ownershipGeneration: OWNERSHIP_GENERATION,
+        credentialRevision: 1,
+      },
+    };
+    const revoked = linearService(report, LINEAR_TEAM_REMOVED);
+    const waiting = linearService(report, LINEAR_ADMIN_NEEDED);
+    const row = {
+      provider: "linear",
+      installKey: INSTALL_KEY,
+      complete: true,
+      total: 1,
+      bots: [BOT],
+    };
+    expect(
+      connectorUsageBots(
+        revoked,
+        usage([{ ...row, ownershipGeneration: OWNERSHIP_GENERATION }]),
+      ),
+    ).toEqual([BOT]);
+    expect(
+      connectorUsageBots(
+        revoked,
+        usage([{ ...row, ownershipGeneration: "another" }]),
+      ),
+    ).toBeNull();
+    for (const ownershipGeneration of ["another", OWNERSHIP_GENERATION])
+      expect(
+        connectorUsageBots(waiting, usage([{ ...row, ownershipGeneration }])),
+      ).toBeNull();
+    expect(connectorUsageBots(revoked, usage([row]))).toBeNull();
+  });
+
   it("deduplicates full bot keys from the current direct install", () => {
     const answer = usage([
       {

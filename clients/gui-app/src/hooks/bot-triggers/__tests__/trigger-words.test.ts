@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { ConnectorBindingSchema } from "@traycer/protocol/environment/connector-bindings";
 import type { ConnectorBindingDetails } from "@traycer/protocol/environment/connector-bot-settings";
 import { PUSH_WITH_MENTION_DESCRIPTOR } from "@/components/task-bots/bot-triggers/__tests__/bot-triggers-test-support";
+import { LINEAR_EVENTS } from "@/components/task-bots/bot-triggers/__tests__/linear-trigger-test-support";
 import { JIRA_EVENTS } from "@/components/task-bots/bot-triggers/__tests__/jira-trigger-test-support";
 import { SENTRY_EVENTS } from "@/components/task-bots/bot-triggers/__tests__/sentry-trigger-test-support";
 import {
@@ -111,6 +112,47 @@ const CASES: readonly LineCase[] = [
     ],
     listed: {},
     expected: ["Repo One · Push", "Branch: main"],
+  },
+  {
+    name: "the names of the statuses without what Traycer filled in",
+    provider: "linear",
+    descriptor: LINEAR_EVENTS,
+    place: "All teams",
+    triggers: [
+      {
+        kind: "issue.status_changed",
+        parameters: {
+          statusNames: ["In Review", "Done"],
+          stateIds: ["s-1", "s-2"],
+          stateTypes: ["started", "completed"],
+        },
+      },
+    ],
+    listed: { "In Review": "In Review", Done: "Done" },
+    expected: ["All teams · Issue status changed", "In Review, Done"],
+  },
+  {
+    name: "no status chosen as Any status",
+    provider: "linear",
+    descriptor: LINEAR_EVENTS,
+    place: "All teams",
+    triggers: [{ kind: "issue.status_changed", parameters: {} }],
+    listed: {},
+    expected: ["All teams · Issue status changed", "Any status"],
+  },
+  {
+    name: "a trigger from before statuses had names by its state type",
+    provider: "linear",
+    descriptor: LINEAR_EVENTS,
+    place: "All teams",
+    triggers: [
+      {
+        kind: "issue.status_changed",
+        parameters: { stateTypes: ["completed"] },
+      },
+    ],
+    listed: {},
+    expected: ["All teams · Issue status changed", "State type: completed"],
   },
   {
     name: "Jira's events, each leading into its own names",
@@ -266,6 +308,28 @@ describe("proposedFilterWords", () => {
       expect(words).toEqual(expected);
       // The list's first line is the place and the event.
       expect(lines.slice(1).join(" · ")).toBe(words.join(" · "));
+    },
+  );
+
+  it.each<{
+    readonly parameters: LineCase["triggers"][number]["parameters"];
+    readonly expected: readonly string[];
+  }>([
+    { parameters: {}, expected: ["Any status"] },
+    { parameters: { statusNames: ["In Review"] }, expected: ["In Review"] },
+    {
+      parameters: { stateTypes: ["completed"] },
+      expected: ["State type: completed"],
+    },
+  ])(
+    "says a Linear status rule with $parameters",
+    ({ parameters, expected }) => {
+      expect(
+        proposedFilterWords("linear", {
+          kind: "issue.status_changed",
+          parameters,
+        }),
+      ).toEqual(expected);
     },
   );
 

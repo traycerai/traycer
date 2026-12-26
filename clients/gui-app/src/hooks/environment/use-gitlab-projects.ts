@@ -45,7 +45,10 @@ import {
 import { useDebouncedValue } from "@/hooks/ui/use-debounced-value";
 import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
 import { signInReadMeta } from "@/lib/auth/sign-in-moves";
-import { environmentQueryKeys } from "@/lib/query-keys";
+import {
+  environmentMutationKeys,
+  environmentQueryKeys,
+} from "@/lib/query-keys";
 import {
   authorizesCloudCapability,
   useAuthStore,
@@ -378,6 +381,7 @@ export function useGitlabProjectsSave(
     GitlabProjectsSave,
     PressedCloudSave
   >(() => press(null), {
+    mutationKey: environmentMutationKeys.connectorServiceWrite(),
     mutationFn: (save, pressed) =>
       onPressedSignIn(
         pressed,

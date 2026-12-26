@@ -1,11 +1,11 @@
 import {
   queryOptions,
+  replaceEqualDeep,
   useQuery,
   useQueryClient,
   type Query,
   type QueryClient,
   type QueryFilters,
-  type UseQueryResult,
 } from "@tanstack/react-query";
 import { useCallback, useSyncExternalStore } from "react";
 import { listConfigurationConnectors } from "@traycer-clients/shared/environment/configuration-connectors";
@@ -18,9 +18,10 @@ import {
 } from "@traycer/protocol/environment/connector-installs";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import { useEnvironmentCloud } from "@/hooks/environment/use-environment-cloud";
-import { useRereadOnReturn } from "@/hooks/environment/use-reread-after-add-to-team";
+import { useAppReturn } from "@/hooks/use-app-return";
 import { signInReadMeta, subscribeSignInMoved } from "@/lib/auth/sign-in-moves";
 import { useHostBinding } from "@/lib/host";
+import { environmentMutationKeys } from "@/lib/query-keys";
 import {
   authorizesCloudCapability,
   useAuthStore,
@@ -33,6 +34,11 @@ let stopAuthorizationWatch: (() => void) | null = null;
 const authorizationListeners = new Set<() => void>();
 const deniedAnswers = new WeakMap<Query, number | null>();
 const deniedEnvironments = new WeakMap<object, Map<string, EnvironmentCloud>>();
+/** The queries whose next read is a `reread`, until that read begins. */
+const rereads = new WeakSet<Query>();
+/** The queries whose latest read began as a `reread`. */
+const quietReads = new WeakSet<Query>();
+const quietReadListeners = new Set<() => void>();
 let nextAnswer = 0;
 
 interface ConnectorServicesAnswer {
@@ -71,9 +77,66 @@ interface ConnectorServicesDenial {
 
 function connectorServicesAnswer(
   value: EnvironmentConnectorsResponse,
+  kept: ConnectorServicesAnswer | null,
 ): ConnectorServicesAnswer {
+  if (kept !== null && replaceEqualDeep(kept.value, value) === kept.value)
+    return kept;
   nextAnswer += 1;
   return { value, sequence: nextAnswer };
+}
+
+/**
+ * The answer a `reread` leaves in place while the rows are as they were, so a
+ * press made on them goes on unchanged. Null for a read that was asked for, and
+ * after a refusal or a failure: the read is then always a new answer.
+ */
+function takeAnswerToKeep(
+  query: Query | undefined,
+  cached: ConnectorServicesAnswer | undefined,
+): ConnectorServicesAnswer | null {
+  if (query === undefined) return null;
+  const quiet = rereads.delete(query);
+  if (quiet) quietReads.add(query);
+  else quietReads.delete(query);
+  for (const notify of quietReadListeners) notify();
+  return quiet &&
+    cached !== undefined &&
+    query.state.status === "success" &&
+    deniedAnswers.get(query) !== cached.sequence
+    ? cached
+    : null;
+}
+
+function subscribeQuietReads(listener: () => void): () => void {
+  quietReadListeners.add(listener);
+  return () => void quietReadListeners.delete(listener);
+}
+
+/** Whether a read is on its way that somebody waits for. */
+function useReadProgress(
+  query: Query | undefined,
+  fetching: boolean,
+  answer: ConnectorServicesAnswer | undefined,
+) {
+  const isQuiet = useSyncExternalStore(
+    subscribeQuietReads,
+    () => query !== undefined && quietReads.has(query),
+    () => false,
+  );
+  const isFetching = fetching && !isQuiet;
+  return { isFetching, isAwaited: isFetching && !isUnasked(query, answer) };
+}
+
+/** Whether a press on a connector is still at work. It reads again itself. */
+export function connectorPressRuns(client: QueryClient): boolean {
+  return [
+    environmentMutationKeys.connectorServiceWrite(),
+    environmentMutationKeys.connectorReturn(),
+    environmentMutationKeys.githubUnlink(),
+    environmentMutationKeys.configurationMcpServersPut(),
+    environmentMutationKeys.configurationMcpServersDelete(),
+    environmentMutationKeys.configurationMcpServersSetEnabled(),
+  ].some((mutationKey) => client.isMutating({ mutationKey }) > 0);
 }
 
 function isAccessRefusal(error: unknown): boolean {
@@ -112,23 +175,17 @@ function isUnasked(
   );
 }
 
-function isAwaitedRead(
-  query: Query | undefined,
-  result: Pick<UseQueryResult<ConnectorServicesAnswer>, "isFetching" | "data">,
-): boolean {
-  return result.isFetching && !isUnasked(query, result.data);
-}
-
-/** Whether a read that failed twice leaves the last answer on the page. */
+/** A quiet reread keeps its answer immediately, a GitHub refresh after one retry. */
 function keepsAnswer(
   query: Query | undefined,
-  answer: ConnectorServicesAnswer | undefined,
+  answer: ConnectorServicesAnswer,
+  kept: ConnectorServicesAnswer | null,
   error: unknown,
 ): boolean {
+  if (isAccessRefusal(error)) return false;
   return (
-    isUnasked(query, answer) &&
-    query?.state.fetchFailureCount === 1 &&
-    !isAccessRefusal(error)
+    kept !== null ||
+    (isUnasked(query, answer) && query?.state.fetchFailureCount === 1)
   );
 }
 
@@ -684,10 +741,13 @@ export interface ConnectorServicesResult {
   readonly viewKey: string;
   readonly answer: ConnectorServicesAnswerScope | null;
   readonly data: EnvironmentConnectorsResponse | undefined;
+  /** When `data` was read. */
+  readonly readAt: number;
   readonly error: Error | null;
   readonly isPending: boolean;
   readonly isError: boolean;
   readonly isSuccess: boolean;
+  /** False during a `reread`, which nobody waits for. */
   readonly isFetching: boolean;
   /**
    * False while the read under way is one that nobody asked for, made because of
@@ -700,6 +760,12 @@ export interface ConnectorServicesResult {
   readonly isViewAllowed: () => boolean;
   readonly fetchStatus: "fetching" | "paused" | "idle";
   readonly refetch: () => Promise<void>;
+  /**
+   * Reads again though nobody asked: not beside another read or while a press
+   * is at work. A failure other than a refusal changes nothing. Answers
+   * whether the rows have changed.
+   */
+  readonly reread: () => Promise<boolean>;
 }
 
 export function useConnectorServices(
@@ -794,6 +860,7 @@ export function useConnectorServices(
           issuingQuery !== undefined &&
           queryClient.getQueryCache().find({ queryKey, exact: true }) ===
             issuingQuery;
+        const kept = takeAnswerToKeep(issuingQuery, cached);
         let value: EnvironmentConnectorsResponse;
         try {
           value = await listConfigurationConnectors(cloud, environmentId);
@@ -812,7 +879,7 @@ export function useConnectorServices(
           });
           if (
             cached !== undefined &&
-            keepsAnswer(issuingQuery, cached, error) &&
+            keepsAnswer(issuingQuery, cached, kept, error) &&
             connectorServicesEraCurrent(era)
           )
             return cached;
@@ -827,7 +894,7 @@ export function useConnectorServices(
         if (!signal.aborted && sameIssuingQuery() && auth !== null) {
           forgetConnectorServicesDenial(auth, environmentId, viewerId);
         }
-        return connectorServicesAnswer(value);
+        return connectorServicesAnswer(value, kept);
       },
     }),
   );
@@ -853,7 +920,7 @@ export function useConnectorServices(
   });
   const refetchQuery = result.refetch;
   // A window beside the browser regains focus without having been hidden.
-  useRereadOnReturn(
+  useAppReturn(
     requestGoesOn(stored),
     useCallback(async () => {
       await refetchQuery({ cancelRefetch: false });
@@ -862,6 +929,21 @@ export function useConnectorServices(
   const refetch = useCallback(async () => {
     await refetchQuery();
   }, [refetchQuery]);
+  const progress = useReadProgress(query, result.isFetching, result.data);
+  const { isEnabled } = result;
+  const reread = async (): Promise<boolean> => {
+    if (
+      !isEnabled ||
+      query?.state.fetchStatus !== "idle" ||
+      connectorPressRuns(queryClient)
+    )
+      return false;
+    const before = query.state.data;
+    rereads.add(query);
+    await refetchQuery();
+    rereads.delete(query);
+    return query.state.data !== before;
+  };
   return {
     viewKey: JSON.stringify([
       environmentId,
@@ -872,16 +954,17 @@ export function useConnectorServices(
     ]),
     answer,
     data,
+    readAt: result.dataUpdatedAt,
     error: result.error,
     isPending: result.isPending,
     isError: result.isError,
     isSuccess: result.isSuccess,
-    isFetching: result.isFetching,
-    isAwaited: isAwaitedRead(query, result),
+    ...progress,
     isFetchedAfterMount: result.isFetchedAfterMount,
     accessRefused,
     isViewAllowed,
     fetchStatus: result.fetchStatus,
     refetch,
+    reread,
   };
 }

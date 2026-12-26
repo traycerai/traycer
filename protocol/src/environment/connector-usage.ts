@@ -9,7 +9,9 @@ import { TEAMS_OWN_APPS_USAGE_KEY } from "./connector-teams-app";
 export type ConnectorUsageBot =
   ConnectorUsageResponse["installs"][number]["bots"][number];
 
-export function usageBotKey(bot: ConnectorUsageBot): string {
+export function usageBotKey(
+  bot: Pick<ConnectorUsageBot, "taskId" | "botOwnerKey" | "botChatId">,
+): string {
   return JSON.stringify([bot.taskId, bot.botOwnerKey, bot.botChatId]);
 }
 
@@ -41,9 +43,16 @@ export function teamsUsage(usage: ConnectorUsageResponse): TeamsUsage | null {
 function holdsBots(
   events: NonNullable<EnvironmentConnectorSummary["events"]>,
 ): boolean {
+  const install = events.installs[0];
+  if (install?.provider === "linear")
+    return (
+      events.status === "connected" ||
+      (events.status === "disconnected" &&
+        install.statusReason === "credential_revoked")
+    );
   return (
     events.status !== "disconnected" ||
-    events.installs[0]?.statusReason === CONNECTOR_ACCESS_ENDED
+    install?.statusReason === CONNECTOR_ACCESS_ENDED
   );
 }
 
@@ -51,7 +60,8 @@ function holdsBots(
  * Managed GitHub accounts have no install IDs in the service list. The
  * server supplies the complete account set together or withholds it. For
  * direct installs a stale answer from before reconnect must never match. A
- * waiting or lost install has no connection for the answer to be stale about.
+ * revoked Linear install retains its generation until Disconnect. Other
+ * waiting or lost installs have no generation to compare.
  *
  * Null means that the bots are not known. The server answers for a waiting and
  * a lost install as it does for a connected one, so there too a missing row is
@@ -89,7 +99,7 @@ export function connectorUsageBots(
     if (!row.complete) return null;
     if (
       provider !== "github" &&
-      events.status === "connected" &&
+      (events.status === "connected" || provider === "linear") &&
       (snapshot === null ||
         row.ownershipGeneration !== snapshot.ownershipGeneration)
     )

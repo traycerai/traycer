@@ -11,7 +11,7 @@ import {
 } from "@traycer/protocol/environment/github-account-view";
 import { OPEN_OVERLAY_SELECTOR } from "@/components/onboarding/guide-overlays";
 import type { GithubConnection } from "@/hooks/environment/use-github-connect";
-import { useRereadOnReturn } from "@/hooks/environment/use-reread-after-add-to-team";
+import { useAppReturn } from "@/hooks/use-app-return";
 import { useGithubView } from "@/stores/settings/github-accounts-store";
 import {
   useCanEditConfiguration,
@@ -199,7 +199,7 @@ function useWayBackToList(
   const { attempt, backToList } = connection;
   const place = useRef<HTMLSpanElement>(null);
   const away = attempt?.state.kind === "waiting" && !attempt.busy;
-  useRereadOnReturn(inFront && away, () => {
+  useAppReturn(inFront && away, () => {
     // Read now: a renewed sign-in draws the view again while the trip is read.
     const behind = windowsBehind(place.current);
     return backToList(() => busyElsewhere(behind));

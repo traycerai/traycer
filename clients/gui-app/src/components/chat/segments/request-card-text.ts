@@ -20,7 +20,7 @@ import {
   heardPlace,
   postsIn24h,
 } from "@/components/chat/external-sender-label";
-import { listeningWords } from "@/components/task-bots/bot-channels/listening/listening-words";
+import { levelLabel } from "@/components/task-bots/bot-channels/listening/listening-words";
 import { displayTitle } from "@/lib/display-title";
 import { searchableLine } from "@/lib/find-engine/searchable-text";
 import type { ApprovalSegment } from "@/stores/composer/chat-store";
@@ -57,7 +57,7 @@ export function listeningAsk(listening: ChatRequestListening): string {
   const heard = heardPlace({ ...place, thread, threadTitle }, provider);
   return provider === "telegram" && level === "everything"
     ? `Hear all messages in ${heard}`
-    : `${heard}: ${listeningWords(provider).levels[level]}`;
+    : `${heard}: ${levelLabel(provider, { thread }, level)}`;
 }
 
 /** What heads the card: the service, for more to hear in Telegram. */

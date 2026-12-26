@@ -3,7 +3,12 @@ import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { ProjectedChatSubscribeServerFrame } from "@traycer/protocol/host/agent/gui/chat-frame-compat";
 import { snapshotFrame } from "./chat-subscribe-frame-fixtures";
 
-export const PLACE = { id: "C1", name: "#eng", kind: "public" } as const;
+export const PLACE = {
+  id: "C1",
+  name: "#eng",
+  kind: "public",
+  threadKey: "ENG-42",
+} as const;
 
 export const STAMPS = {
   connectorPost: {

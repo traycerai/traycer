@@ -31,6 +31,8 @@ export interface MentionListing {
   readonly mentions: readonly MentionChoice[];
   /** Discord and Teams. Null when the server cannot answer them. */
   readonly chatMentions: readonly ConnectorChatMention[] | null;
+  /** The services where the bot's name is still being registered. */
+  readonly waitingNames: readonly string[];
   readonly githubRemoved: boolean;
   /** False for a bot's owner who may not change what it is connected to. */
   readonly canEdit: boolean;
@@ -55,6 +57,8 @@ export interface MentionService {
   /** Whether the bot answers here as saved, whatever is being edited. */
   readonly answers: boolean;
   readonly workspaces: readonly MentionWorkspace[];
+  /** Whether the bot's name here is still to come. */
+  readonly naming: boolean;
 }
 export interface MentionDraft {
   readonly identity: string;
@@ -73,6 +77,7 @@ export function mentionProviderOf(
 export function mentionListing(answer: {
   readonly mentions: readonly ListedMentionChoice[];
   readonly githubRemoved: boolean;
+  readonly waitingNames: readonly string[];
   readonly chatMentions: readonly ConnectorChatMention[] | null;
   readonly canEdit: boolean;
 }): MentionListing {
@@ -83,6 +88,7 @@ export function mentionListing(answer: {
   return {
     mentions,
     chatMentions: answer.chatMentions,
+    waitingNames: answer.waitingNames,
     githubRemoved: answer.githubRemoved,
     canEdit: answer.canEdit,
   };
@@ -162,6 +168,7 @@ export function mentionServices(
       choice,
       answers: isOn(choice),
       workspaces,
+      naming: listing.waitingNames.includes(provider),
       where: { allLabel: scope.label, optionsKind },
       removed: provider === "github" && listing.githubRemoved,
     });
@@ -190,6 +197,7 @@ function withChats(
       removed: false,
       answers: isOn(choice),
       workspaces,
+      naming: false,
       where: null,
     });
   }

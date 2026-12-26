@@ -96,7 +96,7 @@ export function GithubAllConversations(props: ConversationsProps): ReactNode {
   const text = search.trim().toLowerCase();
   const rows = withoutRepeats(pages.flatMap((page) => page.threads)).filter(
     (row) =>
-      `${fullRowName(row)}\n${threadPlace(row) ?? ""} ${row.thread ?? ""}`
+      `${fullRowName(row, "github")}\n${threadPlace(row) ?? ""} ${row.thread ?? ""}`
         .toLowerCase()
         .includes(text),
   );

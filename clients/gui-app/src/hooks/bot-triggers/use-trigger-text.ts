@@ -112,12 +112,13 @@ function useStoredChoices(
   );
   if (filter === undefined) return { entries: [], gone: null };
   const { choices } = filter;
-  const { entries } = choicesAtPlace(
+  const { entries } = choicesAtPlace({
     choices,
-    filter.entries,
-    list.whole,
+    stored: filter.entries,
+    storedIds: filter.storedIds,
+    whole: list.whole,
     scopeKey,
-  );
+  });
   return {
     // After an event's name stands the service's name for a choice: what is
     // stored may be an account id, or a status typed in another case.

@@ -1,7 +1,4 @@
-import {
-  useRereadAfterAddToTeam,
-  useRereadOnReturn,
-} from "@/hooks/environment/use-reread-after-add-to-team";
+import { useConnectorServiceRereads } from "@/hooks/environment/use-connector-service-rereads";
 import { SettingsPageLoading } from "@/components/settings/settings-page-loading";
 import { useWriteSlot } from "@/hooks/use-write-slot";
 import {
@@ -50,6 +47,7 @@ import {
   hasBotsInJira,
   isManagedElsewhere,
   ownedCatalogueId,
+  targetConnectStep,
   unifiedConnectStep,
 } from "./connector-selection";
 import { AddToTeamButton } from "./add-to-team-button";
@@ -91,6 +89,7 @@ import {
   gitlabAccountsStay,
   CONNECTOR_LIST_COPY,
 } from "@traycer/protocol/environment/connector-list";
+import { linearDisconnectQuestion } from "@traycer/protocol/environment/linear-standing";
 import { githubAccountView } from "@traycer/protocol/environment/github-account-view";
 import type { ConnectorUsageBot } from "@traycer/protocol/environment/connector-usage";
 import { SettingsPanelShell } from "@/components/settings/settings-panel-shell";
@@ -137,6 +136,7 @@ import {
   catalogueLabel,
   connectorDisplayName,
   connectorListings,
+  endsOwnLinear,
   matchesSearch,
   githubServerRows,
   listedConnectorModel,
@@ -210,18 +210,6 @@ interface ConnectorVisit {
   ) => void;
 }
 
-function waitsForSomeoneElse(row: EnvironmentConnectorSummary): boolean {
-  const wait = connectorApprovalWait(row);
-  if (wait !== null) return wait.phase !== "approved";
-  return (
-    "github" in row &&
-    row.github.accounts.some(
-      (account) =>
-        githubAccountView(account, row.github, null).action?.kind === "open",
-    )
-  );
-}
-
 /** Settings › Connectors, for the picked configuration. */
 export function McpServersSettingsPanel(): ReactNode {
   return <EnvironmentMcpServersPage />;
@@ -236,14 +224,6 @@ export function EnvironmentMcpServersPage(props: {
   const services = useConnectorServices(environmentId);
   // The view below is drawn anew when the sign-in moves; the page stays open.
   useDropLinkOnClose(props.visit === undefined ? environmentId : null);
-  // An owner lifts a suspension on GitHub, and an admin approves in the
-  // service, so the row changes behind this page.
-  // A Connect view doesn't reread: its Connect is out of reach during a read.
-  const changesElsewhere = services.data?.connectors.some(waitsForSomeoneElse);
-  useRereadOnReturn(
-    props.visit === undefined && changesElsewhere === true,
-    services.refetch,
-  );
   if (props.visit?.catalogueId === "github") {
     return (
       <GithubVisit
@@ -663,6 +643,8 @@ interface ServiceDisconnect {
   /** The tools server whose pasted credential the question also speaks of. */
   readonly server: ConfigurationConnectorServer | null;
   readonly name: string;
+  /** It is the environment's own Linear, which asks in its own words. */
+  readonly linear: boolean;
   /** The service whose bots in Jira it ends too. */
   readonly jira: {
     readonly service: EnvironmentConnectorSummary;
@@ -883,6 +865,18 @@ function ConnectorWriteDialogs(props: {
   );
 }
 
+/** A signed-out companion keeps its revision for the write, but has
+ * no separate row or pasted credential to warn about. */
+function toolsListDisagrees(
+  service: EnvironmentConnectorSummary,
+  server: ConfigurationConnectorServer | undefined,
+): boolean {
+  if (service.actionSnapshot.tools === null) return false;
+  return "toolsServerHidden" in service && service.toolsServerHidden
+    ? server !== undefined
+    : server === undefined;
+}
+
 /** The open question. Only a press asks: one that closed under the person stays closed. */
 function useServiceDisconnect(
   answerable: boolean,
@@ -989,6 +983,7 @@ function DisconnectServiceDialog(props: {
         server={disconnect.server}
         displayName={disconnect.name}
         disconnects
+        linear={disconnect.linear}
         bots={disconnect.bots}
         effect={disconnect.reach}
         pending={false}
@@ -997,12 +992,18 @@ function DisconnectServiceDialog(props: {
         onConfirm={confirm}
       />
     );
+  const { bots } = disconnect;
+  // Linear's question says its bots' names in its own line.
+  const linear = disconnect.linear
+    ? linearDisconnectQuestion(personal ? null : name, bots)
+    : null;
   return (
     <ConfirmDestructiveDialog
       open
       onOpenChange={props.onClose}
-      title={disconnectTitle(disconnect.name)}
+      title={linear?.title ?? disconnectTitle(disconnect.name)}
       description={
+        linear?.reach ??
         disconnect.reach ??
         teamsDisconnectReach(
           ownTeamsConnection(props.teams, disconnect.ends.catalogueId),
@@ -1011,7 +1012,7 @@ function DisconnectServiceDialog(props: {
             { personal, name },
             disconnect.name,
             disconnect.ends.catalogueId,
-            disconnect.bots?.length ?? null,
+            bots?.length ?? null,
           ),
         )
       }
@@ -1022,7 +1023,7 @@ function DisconnectServiceDialog(props: {
       returnFocusTo={disconnect.opener}
       onConfirm={confirm}
     >
-      {disconnect.bots?.length ? <StoppingBots bots={disconnect.bots} /> : null}
+      {linear === null && bots?.length ? <StoppingBots bots={bots} /> : null}
     </ConfirmDestructiveDialog>
   );
 }
@@ -1083,7 +1084,6 @@ function EnvironmentMcpServers({
   }, []);
   const serviceViewAllowed = services.isViewAllowed;
   const refetchConnectorServices = services.refetch;
-  const openedAddToTeam = useRereadAfterAddToTeam(services);
   const query = useConfigurationMcpServersQuery(false);
   const providers = useMcpProviders();
   const canEdit = useCanEditConfiguration();
@@ -1131,6 +1131,11 @@ function EnvironmentMcpServers({
   ]);
   const actionsHeld = writing || findingCreatedServer;
   const environmentId = source.kind === "pool" ? source.environmentId : null;
+  const openedAddToTeam = useConnectorServiceRereads(
+    environmentId,
+    services,
+    visit !== undefined,
+  );
   const teamsRead = useTeamsListing({
     environmentId: teamsEnvironmentId(visit, environmentId),
     canEdit,
@@ -1246,6 +1251,7 @@ function EnvironmentMcpServers({
       servers: genericServers,
       listed,
       rows,
+      readAt: services.readAt,
       environmentId,
       combinedUnavailable,
     }),
@@ -1482,7 +1488,7 @@ function EnvironmentMcpServers({
     if (catalogueId !== null && endsAsOne(service, ownTeams)) {
       const toolsId = service.actionSnapshot.tools?.serverId;
       const server = query.data.find((item) => item.serverId === toolsId);
-      if (toolsId !== undefined && server === undefined) {
+      if (toolsListDisagrees(service, server)) {
         startPress();
         // Its credential is unknown, so what the question says is too.
         setIssue({ kind: "refused", line: DISCONNECT_FAILED });
@@ -1520,6 +1526,7 @@ function EnvironmentMcpServers({
         ends: { catalogueId, serverId: toolsId ?? null },
         server: pastedServer(server),
         name: disconnectName(catalogueId, withOwnRow(server)),
+        linear: endsOwnLinear(catalogueId, withOwnRow(server)),
         jira: hasBotsInJira(service) ? { service, environmentId } : null,
         bots,
         reach: reach ?? disconnectEffect(catalogueId, bots),
@@ -1535,6 +1542,7 @@ function EnvironmentMcpServers({
       ends: { catalogueId: service.catalogueId, serverId: toolsServerId },
       server: null,
       name: disconnectName(service.catalogueId, withOwnRow(tools)),
+      linear: endsOwnLinear(service.catalogueId, withOwnRow(tools)),
       jira: null,
       bots: null,
       reach,
@@ -1606,6 +1614,25 @@ function EnvironmentMcpServers({
       opener,
     );
   };
+  const reconnectService = (
+    service: EnvironmentConnectorSummary,
+    opener: HTMLElement | null,
+  ): void => {
+    if (environmentId === null || service.catalogueId === "github") return;
+    const kind = targetConnectStep(service, true)?.kind ?? "unavailable";
+    if (kind === "done" || kind === "unavailable") return;
+    const entry = CONNECTOR_CATALOGUE.find(
+      (candidate) => candidate.id === service.catalogueId,
+    );
+    begin(
+      { kind: "service", row: service, reconnect: true },
+      connectorCatalogueName(service.catalogueId) ??
+        entry?.name ??
+        service.catalogueId,
+      entry,
+      opener,
+    );
+  };
   const pressListedConnector = (
     server: ConfigurationConnectorServer,
     model: ListedConnectorModel,
@@ -1652,6 +1679,7 @@ function EnvironmentMcpServers({
         ends: { catalogueId: null, serverId: server.serverId },
         server: null,
         name: connectorDisplayName(server),
+        linear: false,
         jira: null,
         bots: null,
         reach: null,
@@ -1839,13 +1867,7 @@ function EnvironmentMcpServers({
     firstBotPicker,
     disconnectingKey,
     onPress: pressConnector,
-    onReconnect: (service: EnvironmentConnectorSummary): void =>
-      begin(
-        { kind: "service", row: service, reconnect: true },
-        connectorCatalogueName(service.catalogueId) ?? service.catalogueId,
-        CONNECTOR_CATALOGUE.find((item) => item.id === service.catalogueId),
-        null,
-      ),
+    onReconnect: reconnectService,
     onDisconnect: (
       service: EnvironmentConnectorSummary,
       opener: HTMLElement,

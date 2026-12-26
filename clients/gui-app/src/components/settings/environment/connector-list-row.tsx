@@ -1,5 +1,6 @@
 import {
   Fragment,
+  useLayoutEffect,
   useRef,
   useState,
   type ComponentProps,
@@ -24,6 +25,8 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
   DropdownMenuSeparator,
   DropdownMenuSub,
   DropdownMenuSubContent,
@@ -81,12 +84,12 @@ export function ConnectorRow(props: {
  * has the row's width. It stays where it is in the document, so the keyboard
  * reaches it after the buttons. It is level with the name, and small enough
  * that its box and focus ring end above the letters of a long line under it.
- * What it takes a press on is larger. While the other buttons fit beside the
- * name, "⋯" is level with them instead: the head is then lower than the height
- * its `clamp()` starts from, and higher once they take a line of their own.
+ * Its hit area is larger. Plain text like "Unknown" leaves ⋯ beside the name.
+ * Only a button or link beside it calls for centering ⋯ on the whole row.
+ * Once those controls wrap, the taller row brings it back up to the name.
  */
 const HEAD_CORNER =
-  "relative @max-[560px]:has-data-[connector-corner=menu]:**:data-connector-name:pr-8.5 @max-[560px]:has-data-[connector-corner=dismiss]:**:data-connector-name:pr-9.5 @max-[560px]:**:data-connector-corner:absolute @max-[560px]:**:data-connector-corner:top-1.25 @max-[560px]:**:data-[connector-corner=menu]:not-only:top-[clamp(--spacing(1.25),(--spacing(19)-100%)*99,50%-(--spacing(3.5)))] @max-[560px]:**:data-connector-corner:size-7 @max-[560px]:**:data-connector-corner:after:absolute @max-[560px]:**:data-connector-corner:after:-inset-1 @max-[560px]:**:data-connector-corner:focus-visible:ring-inset @max-[560px]:**:data-connector-corner:right-3";
+  "relative @max-[560px]:has-data-[connector-corner=menu]:**:data-connector-name:pr-8.5 @max-[560px]:has-data-[connector-corner=dismiss]:**:data-connector-name:pr-9.5 @max-[560px]:**:data-connector-corner:absolute @max-[560px]:**:data-connector-corner:top-1.25 @max-[560px]:[&_:is(button,a)~[data-connector-corner=menu]]:top-[clamp(--spacing(1.25),(--spacing(19)-100%)*99,50%-(--spacing(3.5)))] @max-[560px]:**:data-connector-corner:size-7 @max-[560px]:**:data-connector-corner:after:absolute @max-[560px]:**:data-connector-corner:after:-inset-1 @max-[560px]:**:data-connector-corner:focus-visible:ring-inset @max-[560px]:**:data-connector-corner:right-3";
 
 /*
  * Buttons beside the corner control end with a gap its size. Where the two
@@ -266,6 +269,25 @@ export interface ConnectorMenuItem {
   readonly onSelect: (menu: HTMLButtonElement) => void;
 }
 
+/** A setting in the menu, whose choices take the menu's place. */
+export interface ConnectorMenuSetting {
+  readonly label: string;
+  readonly value: string;
+  readonly saving: boolean;
+  /** Null where nothing can be chosen. */
+  readonly choices: ConnectorMenuChoices | null;
+}
+
+interface ConnectorMenuChoices {
+  readonly chosen: string;
+  readonly options: readonly {
+    readonly id: string;
+    readonly name: string;
+    readonly mark: ReactNode;
+  }[];
+  readonly onChoose: (id: string) => void;
+}
+
 /** An entry of a row's "⋯" that opens a list of its own. */
 export interface ConnectorMenuList {
   readonly label: string;
@@ -273,7 +295,14 @@ export interface ConnectorMenuList {
   readonly list: ReactNode;
 }
 
-export type ConnectorMenuEntry = ConnectorMenuItem | ConnectorMenuList;
+export type ConnectorMenuEntry =
+  | ConnectorMenuItem
+  | ConnectorMenuList
+  | ConnectorMenuSetting;
+
+function isSetting(entry: ConnectorMenuEntry): entry is ConnectorMenuSetting {
+  return "choices" in entry;
+}
 
 /** A row's "⋯" itself, for whichever menu it opens. */
 export function ConnectorMenuButton({
@@ -316,12 +345,27 @@ export function ConnectorMenu(props: {
 }): ReactNode {
   const trigger = useRef<HTMLButtonElement>(null);
   const openedPanel = useRef(false);
+  /** The setting last opened in this menu, and whether its choices show. */
+  const [visited, setVisited] = useState<{
+    readonly label: string;
+    readonly open: boolean;
+  } | null>(null);
   if (props.items.length === 0) return null;
   const inert = props.pending || props.held;
+  const choices =
+    visited?.open === true
+      ? (props.items
+          .filter(isSetting)
+          .find(({ label }) => label === visited.label)?.choices ?? null)
+      : null;
+  const back = (): void =>
+    setVisited((last) => (last === null ? null : { ...last, open: false }));
   return (
     <DropdownMenu
       onOpenChange={(open) => {
-        if (open) openedPanel.current = false;
+        if (!open) return;
+        openedPanel.current = false;
+        setVisited(null);
       }}
     >
       <DropdownMenuTrigger ref={trigger} asChild disabled={inert}>
@@ -334,6 +378,11 @@ export function ConnectorMenu(props: {
       <DropdownMenuContent
         align="end"
         className="w-max min-w-48"
+        onEscapeKeyDown={(event) => {
+          if (choices === null) return;
+          event.preventDefault();
+          back();
+        }}
         onCloseAutoFocus={(event) => {
           if (!openedPanel.current) return;
           const panel = trigger.current
@@ -344,17 +393,34 @@ export function ConnectorMenu(props: {
           panel.focus();
         }}
       >
-        {props.items.map((item, index) => (
-          <Fragment key={item.label}>
-            {"list" in item ? (
-              <DropdownMenuSub>
-                <DropdownMenuSubTrigger disabled={inert}>
-                  {item.label}
-                </DropdownMenuSubTrigger>
-                <DropdownMenuSubContent>{item.list}</DropdownMenuSubContent>
-              </DropdownMenuSub>
-            ) : (
-              <>
+        {visited !== null && choices !== null ? (
+          <SettingChoices
+            label={visited.label}
+            choices={choices}
+            onBack={back}
+          />
+        ) : (
+          props.items.map((item, index) => {
+            if (isSetting(item))
+              return (
+                <SettingEntry
+                  key={item.label}
+                  setting={item}
+                  returned={item.label === visited?.label}
+                  onOpen={() => setVisited({ label: item.label, open: true })}
+                />
+              );
+            if ("list" in item)
+              return (
+                <DropdownMenuSub key={item.label}>
+                  <DropdownMenuSubTrigger disabled={inert}>
+                    {item.label}
+                  </DropdownMenuSubTrigger>
+                  <DropdownMenuSubContent>{item.list}</DropdownMenuSubContent>
+                </DropdownMenuSub>
+              );
+            return (
+              <Fragment key={item.label}>
                 {item.apart === true && index > 0 ? (
                   <DropdownMenuSeparator />
                 ) : null}
@@ -378,12 +444,87 @@ export function ConnectorMenu(props: {
                   </span>
                   {item.external === true ? <ArrowUpRight aria-hidden /> : null}
                 </DropdownMenuItem>
-              </>
-            )}
-          </Fragment>
-        ))}
+              </Fragment>
+            );
+          })
+        )}
       </DropdownMenuContent>
     </DropdownMenu>
+  );
+}
+
+function SettingEntry(props: {
+  readonly setting: ConnectorMenuSetting;
+  /** The person comes back to it from its choices, and focus with them. */
+  readonly returned: boolean;
+  readonly onOpen: () => void;
+}): ReactNode {
+  const { setting, returned } = props;
+  const entry = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    if (returned) entry.current?.focus();
+  }, [returned]);
+  const inert = setting.choices === null || setting.saving;
+  return (
+    <DropdownMenuItem
+      ref={entry}
+      aria-disabled={inert || undefined}
+      onSelect={(event) => {
+        event.preventDefault();
+        if (!inert) props.onOpen();
+      }}
+    >
+      <span className="min-w-0 wrap-break-word">
+        {setting.label} · {setting.value}
+      </span>
+      {setting.saving ? <MutedAgentSpinner /> : null}
+    </DropdownMenuItem>
+  );
+}
+
+/** A setting's choices. A press takes one at once and goes back. */
+function SettingChoices(props: {
+  readonly label: string;
+  readonly choices: ConnectorMenuChoices;
+  readonly onBack: () => void;
+}): ReactNode {
+  const { label, choices, onBack } = props;
+  const list = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const items =
+      list.current?.querySelectorAll<HTMLElement>("[role^=menuitem]");
+    const chosen = list.current?.querySelector<HTMLElement>(
+      "[aria-checked=true]",
+    );
+    (chosen ?? items?.[0])?.focus();
+  }, []);
+  return (
+    <div ref={list}>
+      <DropdownMenuItem
+        onSelect={(event) => {
+          event.preventDefault();
+          onBack();
+        }}
+      >
+        {label}
+      </DropdownMenuItem>
+      <DropdownMenuRadioGroup value={choices.chosen} aria-label={label}>
+        {choices.options.map(({ id, name, mark }) => (
+          <DropdownMenuRadioItem
+            key={id}
+            value={id}
+            onSelect={(event) => {
+              event.preventDefault();
+              onBack();
+              if (id !== choices.chosen) choices.onChoose(id);
+            }}
+          >
+            {mark}
+            <span className="min-w-0 truncate">{name}</span>
+          </DropdownMenuRadioItem>
+        ))}
+      </DropdownMenuRadioGroup>
+    </div>
   );
 }
 
