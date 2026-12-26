@@ -2662,7 +2662,7 @@ describe("the carried skeleton through a void", () => {
     ).toEqual(["a", "b", "c", unplacedRowKey(3), unplacedRowKey(4)]);
   });
 
-  it("carries a partial replacement into a second void", () => {
+  it("keeps the last complete keys across an interrupted replacement", () => {
     const voided = reindexed(opened(["a", "b", "c"]), 2, 3);
     const partial = chunk(voided, 0, heterogeneous(["a"]), false);
     const second = reindexed(partial, 3, 3);
@@ -2675,7 +2675,7 @@ describe("the carried skeleton through a void", () => {
           oldHistory: null,
         }),
       ),
-    ).toEqual(["a", unplacedRowKey(1), unplacedRowKey(2)]);
+    ).toEqual(["a", "b", "c"]);
   });
 
   it("empties the list on a zero-row void and carries nothing past it", () => {

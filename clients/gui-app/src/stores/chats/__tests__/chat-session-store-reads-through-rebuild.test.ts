@@ -18,6 +18,7 @@ import {
   answerOldTurnAsks,
   createViewportHarnessOn,
   hostHeldAnswer,
+  hostAnswer,
   hostSkeleton,
   hostSnapshot,
   hostTranscript,
@@ -182,7 +183,36 @@ describe("a range read in flight while the index is rebuilt", () => {
     });
   });
 
-  it("seats a held answer when an index change completes the index", () => {
+  it.each([HELD_LINE, null])(
+    "seats only after this stream covers the turn and its neighbour on line %s",
+    (line) => {
+      withHarness(line, (harness) => {
+        const host = hostTranscript("none", OVER_ONE_FRAME);
+        const read = openAtSavedRow(harness, host);
+        reindexTo(harness, host, 2);
+        harness.deliverSnapshot(hostSnapshot(host, 2));
+        harness.deliverRange(
+          line === null
+            ? hostAnswer(host, read, read.epoch)
+            : hostHeldAnswer(host, read),
+        );
+        const edge = OLD_TURN_ROWS.toOrdinal;
+        harness.deliverSkeleton(
+          hostSkeleton(host, 2, { fromOrdinal: 0, toOrdinal: edge }),
+        );
+        expect(seatedOldTurn(harness, SAVED_ROW)).toBeUndefined();
+        harness.deliverSkeleton(
+          hostSkeleton(host, 2, { fromOrdinal: edge, toOrdinal: edge + 1 }),
+        );
+        expect(
+          harness.handle.store.getState().transcriptWindow.skeletonComplete,
+        ).toBe(false);
+        expect(seatedOldTurn(harness, SAVED_ROW)).toEqual(oldTurnOf(host));
+      });
+    },
+  );
+
+  it("seats the held answer before a later append completes the index", () => {
     withHarness(HELD_LINE, (harness) => {
       const host = hostTranscript("none", OVER_ONE_FRAME);
       const read = openAtSavedRow(harness, host);
@@ -193,7 +223,7 @@ describe("a range read in flight while the index is rebuilt", () => {
         hostSkeleton(host, 2, { fromOrdinal: 0, toOrdinal: last }),
       );
       harness.deliverRange(hostHeldAnswer(host, read));
-      expect(seatedOldTurn(harness, SAVED_ROW)).toBeUndefined();
+      expect(seatedOldTurn(harness, SAVED_ROW)).toEqual(oldTurnOf(host));
       harness.deliverIndexChanged(
         indexChanged({
           epoch: 2,
@@ -300,6 +330,24 @@ function rebuiltWindow(
 }
 
 describe("provenRangePart", () => {
+  it("does not prove a slice from the previous stream beyond a hole", () => {
+    withHarness(null, (harness) => {
+      const host = hostTranscript("none", OVER_ONE_FRAME);
+      const window = rebuiltWindow(harness, host);
+      const answer = wholeAnswer(host);
+      const hole = {
+        ...window,
+        skeletonComplete: false,
+        skeletonStreamCoveredThrough: SAVED_ROW + 1,
+      };
+      const proof = provenRangePart(hole, answer, null);
+      expect(proof.part?.rowIds).not.toContain(host.rows[SAVED_ROW].rowId);
+      expect(proof.part?.rowIds).toEqual(
+        answer.rowIds.slice(0, OLD_TURN_ROWS.fromOrdinal),
+      );
+    });
+  });
+
   it("takes the longest run around a turn the index rewrote", () => {
     withHarness(null, (harness) => {
       const window = rebuiltWindow(

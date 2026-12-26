@@ -1050,7 +1050,7 @@ describe("the carried skeleton", () => {
     expect(second.carriedSkeleton).toBe(held.skeleton);
   });
 
-  it("a second void after a partial replacement carries the partial skeleton", () => {
+  it("a second void after a partial replacement still names the drawn tail", () => {
     const voided = reindexed(windowWithSkeleton(4), { epoch: 2, rowCount: 5 });
     const partial = applySkeletonChunk(voided, {
       epoch: 2,
@@ -1060,11 +1060,26 @@ describe("the carried skeleton", () => {
     });
     const second = reindexed(partial, { epoch: 3, rowCount: 5 });
 
-    expect(second.carriedSkeleton).toBe(partial.skeleton);
-    expect(second.carriedSkeleton.map((entry) => entry?.rowId)).toEqual([
-      "row-new-0",
-      "row-new-1",
-    ]);
+    expect(second.carriedSkeleton).toBe(voided.carriedSkeleton);
+    expect(second.carriedSkeleton).toHaveLength(4);
+  });
+
+  it("does not lose the names of the last replies when thirteen rebuilds stop in the prefix", () => {
+    const count = 34_200;
+    const original = windowWithSkeleton(count);
+    let window = original;
+    for (let epoch = 8; epoch <= 20; epoch++) {
+      window = reindexed(window, { epoch, rowCount: count + 1 });
+      expect(window.skeleton[34195]).toBeUndefined();
+      expect(window.carriedSkeleton[34195]).toBe(original.skeleton[34195]);
+      expect(window.carriedSkeleton[34196]).toBe(original.skeleton[34196]);
+      window = applySkeletonChunk(window, {
+        epoch,
+        fromOrdinal: 0,
+        entries: [skeletonEntry("changed", 0)],
+        isFinal: false,
+      });
+    }
   });
 
   it("a zero-row void clears the carry", () => {

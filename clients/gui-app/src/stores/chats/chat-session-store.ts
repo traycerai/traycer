@@ -224,6 +224,7 @@ import {
   planPassiveFollowBodyRefresh,
   planTranscriptHydration,
   provenRangePart,
+  rangeCoveredByPrefix,
   reuseCachedRows,
   firstGapWithoutCarry,
   activeTurnOrdinalsOf,
@@ -13594,20 +13595,29 @@ function buildChatSessionStore(
       retiredReads.hold(answer);
     };
 
-    const indexIsComplete = (): boolean => {
-      const { skeletonComplete, invalidated } = get().transcriptWindow;
-      return skeletonComplete && !invalidated;
+    // A restart can merge chunks into a populated array. Only a contiguous
+    // prefix from this connection can prove a body before the final chunk.
+    // Keep the original answer pinned if its peer slices are still to come.
+    const canJudgeAnswer = (answer: HeldRangeAnswer): boolean => {
+      const window = get().transcriptWindow;
+      if (window.invalidated) return false;
+      if (window.skeletonComplete) return true;
+      const through = window.skeletonStreamCoveredThrough;
+      if (
+        !through ||
+        answer.range.epoch > window.epoch ||
+        answer.reason === "untracked" ||
+        answer.reason === "partial-rewrite"
+      )
+        return false;
+      return rangeCoveredByPrefix(window, answer.range);
     };
 
-    /**
-     * Seat the rows of an answer that the complete index proves current.
-     *
-     * Nothing the request recorded is used: its ordinals and its age belong to
-     * an index that was replaced.
-     */
+    /** Coverage is known. A digest mismatch is final for this answer. */
     const seatProvenRows = (answer: HeldRangeAnswer): void => {
+      const current = get().transcriptWindow;
       const { part, seated, writing } = provenRangePart(
-        get().transcriptWindow,
+        current,
         answer.range,
         writingTurnId(),
       );
@@ -13647,12 +13657,11 @@ function buildChatSessionStore(
           heldAnswerLogFields(answer),
         );
         keepServedRecords(answer.range, false);
-      } else if (indexIsComplete()) {
-        keepServedRecords(answer.range, false);
-        seatProvenRows(answer);
       } else {
-        holdRangeAnswer(answer);
+        const ready = canJudgeAnswer(answer);
+        if (!ready) holdRangeAnswer(answer);
         keepServedRecords(answer.range, false);
+        if (ready) seatProvenRows(answer);
       }
     };
 
@@ -13702,8 +13711,7 @@ function buildChatSessionStore(
      * rows whether it lands before, during or after a rebuild.
      */
     const seatHeldAnswers = (): void => {
-      if (!indexIsComplete()) return;
-      const answers = retiredReads.takeHeld();
+      const answers = retiredReads.takeHeld(canJudgeAnswer);
       if (answers.length === 0) return;
       for (const answer of answers) seatProvenRows(answer);
       settleRangeRecordCache(

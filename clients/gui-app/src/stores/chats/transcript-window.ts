@@ -489,9 +489,9 @@ export interface TranscriptWindow {
    * alone, so nothing a carried entry claims can validate a placement. Only an
    * authoritative `skeleton` ever fills it, so a synthetic key cannot enter it.
    *
-   * Written at the void - the outgoing skeleton when it names any row,
-   * otherwise the carry already held, so a second void during recovery cannot
-   * replace a useful carry with an empty one; a zero-row authority clears it.
+   * A replacement prefix cannot take the place of the last complete list.
+   * Before the first complete index we keep the first available prefix.
+   * A zero-row authority clears it.
    * Retired by authority: the moment `skeletonComplete` becomes true.
    */
   readonly carriedSkeleton: readonly (RowSkeletonEntry | undefined)[];
@@ -6620,11 +6620,9 @@ function voidedTranscriptWindow(
 }
 
 /**
- * What a fold that empties the skeleton carries into
- * {@link TranscriptWindow.carriedSkeleton}: the outgoing skeleton when it
- * names any row. One with no entry is itself a void still recovering, so it
- * keeps the carry already held rather than replacing it with nothing. A
- * zero-row authority means the rows are gone, so nothing is carried.
+ * Retain the display index through consecutive interruptions. A replacement
+ * prefix can stop thousands of rows before the reader. It cannot supply keys
+ * for those rows even though their records still live in the ledger.
  *
  * Both such folds call it - {@link voidedTranscriptWindow} and the rebase in
  * {@link applyWindowedSnapshot} - because the host's frames for one epoch bump
@@ -6637,9 +6635,10 @@ function displayCarryAcrossVoid(
 ): Pick<TranscriptWindow, "carriedSkeleton" | "interruptedSendOrdinals"> {
   if (rowCount === 0)
     return { carriedSkeleton: [], interruptedSendOrdinals: null };
-  const carriedSkeleton = window.skeleton.some((entry) => entry !== undefined)
-    ? window.skeleton
-    : window.carriedSkeleton;
+  const carriedSkeleton =
+    window.skeletonComplete || window.carriedSkeleton.length === 0
+      ? window.skeleton
+      : window.carriedSkeleton;
   if (window.skeletonComplete || records.messages.size === 0)
     return { carriedSkeleton, interruptedSendOrdinals: null };
 
@@ -6647,7 +6646,7 @@ function displayCarryAcrossVoid(
   // Keep only seats belonging to records we still hold. A later inline
   // tail can place a row even before the first skeleton chunk arrives.
   let interruptedSendOrdinals: Map<string, InterruptedSeat> | null = null;
-  const current = skeletonOrdinalByRowId(window.skeleton);
+  const current = skeletonOrdinalByRowId(carriedSkeleton);
   const turns = new Set<string>();
   for (const { record } of records.messages.values()) {
     if (record.role === "assistant") turns.add(assistantTurnKey(record));
@@ -6666,13 +6665,15 @@ function displayCarryAcrossVoid(
   if (window.interruptedSendOrdinals !== null) {
     for (const [id, seat] of window.interruptedSendOrdinals) remember(id, seat);
   }
-  if (carriedSkeleton !== window.carriedSkeleton) {
-    for (const [id, ordinal] of skeletonOrdinalByRowId(
-      window.carriedSkeleton,
-    )) {
+  const interrupted =
+    carriedSkeleton === window.carriedSkeleton
+      ? window.skeleton
+      : window.carriedSkeleton;
+  if (interrupted.length > 0) {
+    for (const [id, ordinal] of skeletonOrdinalByRowId(interrupted)) {
       remember(id, {
         ordinal,
-        createdAt: window.carriedSkeleton[ordinal]?.createdAt ?? null,
+        createdAt: interrupted[ordinal]?.createdAt ?? null,
       });
     }
   }
@@ -8487,8 +8488,62 @@ export interface ProvenRange {
   readonly writing: number;
 }
 
+/** Names proved by this stream, excluding inherited or out-of-order entries. */
+export function receivedOrdinals(
+  window: TranscriptWindow,
+): ReadonlyMap<string, number> {
+  const { skeleton, skeletonStreamCoveredThrough: through } = window;
+  if (window.skeletonComplete || through >= skeleton.length)
+    return skeletonOrdinalByRowId(skeleton);
+  const known = prefixOrdinals.get(skeleton);
+  if (known && known.through === through) return known.ordinals;
+  const ordinals = skeletonOrdinalByRowId(skeleton.slice(0, through));
+  prefixOrdinals.set(skeleton, { through, ordinals });
+  return ordinals;
+}
+const prefixOrdinals = new WeakMap<
+  TranscriptWindow["skeleton"],
+  { through: number; ordinals: ReadonlyMap<string, number> }
+>();
+
+/** A range can carry records for a turn much longer than the range. Wait
+ * for its last peer and the following entry before running the digest proof.
+ * Project each waiting answer once, even when a long rebuild takes many chunks.
+ */
+const answerPeers = new WeakMap<OpenChatRangeResponse, readonly string[]>();
+export function rangeCoveredByPrefix(
+  window: TranscriptWindow,
+  answer: OpenChatRangeResponse,
+): boolean {
+  const positions = receivedOrdinals(window);
+  if (
+    positions.size !== window.skeletonStreamCoveredThrough ||
+    !answer.rowIds.every((id) => positions.has(id))
+  )
+    return false;
+  let peers = answerPeers.get(answer);
+  if (!peers) {
+    peers = projectRangeRecordRows(answer.messages, answer.events).flatMap(
+      (row) =>
+        row.source.kind === "assistant-slice" || row.source.kind === "steer"
+          ? [row.rowId]
+          : [],
+    );
+    answerPeers.set(answer, peers);
+  }
+  return peers.every((id) => {
+    const at = positions.get(id);
+    return (
+      at !== undefined &&
+      Math.min(window.rowCount, at + 2) <= window.skeletonStreamCoveredThrough
+    );
+  });
+}
+
 /**
- * The part of an answer the window's complete index describes as current.
+ * The part of an answer this stream has proved current. A same-epoch
+ * restart leaves populated entries beyond the received prefix. Those entries
+ * can neither vouch for a row nor rule out another slice of the same turn.
  *
  * A rebuilt index moves rows and forgets what was in flight, so neither the
  * answer's ordinals nor its request say which of its rows still hold. Each row
@@ -8506,8 +8561,13 @@ export function provenRangePart(
   writingTurnId: string | null,
 ): ProvenRange {
   const answer = withSeatedMessages(window, response);
-  const ordinals = skeletonOrdinalByRowId(window.skeleton);
-  const isProven = rowProof(window, answer, ordinals, null);
+  const ordinals = receivedOrdinals(window);
+  const isProven = rowProof(
+    window,
+    answer,
+    ordinals,
+    window.skeletonComplete ? null : heldAssistantIds(window, [answer]),
+  );
   let seated = 0;
   let writing = 0;
   let best = { from: 0, to: 0 };
@@ -8758,6 +8818,8 @@ function rowProof(
     return (
       digest !== undefined &&
       ordinal !== undefined &&
+      (window.skeletonComplete ||
+        ordinal < window.skeletonStreamCoveredThrough) &&
       window.skeleton[ordinal]?.bodyDigest === digest
     );
   };
@@ -8785,6 +8847,7 @@ function rowProof(
         rowId,
         ordinal,
         servedRowsOnly: false,
+        allowPrefix: true,
       });
       provenTurns.set(turnKey, proven);
     }
@@ -8889,9 +8952,10 @@ function servedTurnMatchesIndex(
     readonly rowId: string;
     readonly ordinal: number;
     readonly servedRowsOnly: boolean;
+    readonly allowPrefix?: boolean;
   },
 ): boolean {
-  if (!window.skeletonComplete) return false;
+  if (!window.skeletonComplete && !turn.allowPrefix) return false;
   const { turnRows, rowId, ordinal, servedRowsOnly } = turn;
   const recordIds = new Set(
     turnRows.flatMap((row) => rowRecordIds(row.source).messageIds),
@@ -8908,6 +8972,14 @@ function servedTurnMatchesIndex(
   const fromOrdinal =
     ordinal - turnRows.findIndex((row) => row.rowId === rowId);
   const toOrdinal = fromOrdinal + turnRows.length;
+  // Read the neighbour too. Otherwise an unseen continuation of a turn
+  // could share the same records and invalidate every preceding slice.
+  if (
+    !window.skeletonComplete &&
+    Math.min(window.rowCount, toOrdinal + 1) >
+      window.skeletonStreamCoveredThrough
+  )
+    return false;
   // Seating part of a turn too large for one frame stops a later answer from
   // seating all of it, and every row left out downloads the turn again.
   if (

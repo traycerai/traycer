@@ -17,7 +17,7 @@ export interface RetiredRangeRead {
   readonly declaration: RangeDeclaration | null;
 }
 
-/** A complete answer waiting for a complete index to judge it by. */
+/** A complete answer waiting for its part of the new index. */
 export interface HeldRangeAnswer {
   readonly range: OpenChatRangeResponse;
   readonly awaited: boolean;
@@ -66,10 +66,16 @@ export function createRetiredRangeReads(maxHeldBytes: number) {
         total -= oldest.bytes;
       }
     },
-    /** Every held answer, oldest first; none is held afterwards. */
-    takeHeld: (): readonly HeldRangeAnswer[] => {
-      const taken = held.map(({ answer }) => answer);
-      held = [];
+    /** Leave answers beyond the current prefix pinned and in order. */
+    takeHeld: (
+      ready: (answer: HeldRangeAnswer) => boolean,
+    ): readonly HeldRangeAnswer[] => {
+      const taken: HeldRangeAnswer[] = [];
+      held = held.filter(({ answer }) => {
+        if (!ready(answer)) return true;
+        taken.push(answer);
+        return false;
+      });
       return taken;
     },
     /** The records these reads and answers keep in memory. */
