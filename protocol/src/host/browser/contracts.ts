@@ -4606,6 +4606,8 @@ function relayHandoffFrame<
     .strict();
 }
 
+const relayCommitSchema = lazySchema(() => relayHandoffFrame("relayCommit"));
+
 const browserScreencastServerFrameV215Schema = lazySchema(() =>
   z.discriminatedUnion("kind", [
     browserScreencastOfferSchema.extend({
@@ -4615,7 +4617,7 @@ const browserScreencastServerFrameV215Schema = lazySchema(() =>
     ...withoutArms(browserScreencastServerFrameV214Schema.options, [
       browserScreencastOfferSchema,
     ]),
-    relayHandoffFrame("relayCommit").extend({
+    relayCommitSchema.extend({
       // Remaining overlap before the serving relay's last-call margin.
       catchUpMs: z.number().int().min(0).max(45_000),
     }),
