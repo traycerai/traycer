@@ -322,6 +322,7 @@ function WideBox(props: {
 /**
  * `onTop`, then the environment's other tasks and bots this person can open,
  * whose name holds what is searched, a page at a time as the list is scrolled.
+ * Until a search is answered, the rows of the one before it stay.
  * The search answers the environment's own row too, which is not a box here.
  */
 function TaskAndBotBoxes(props: {
@@ -345,12 +346,16 @@ function TaskAndBotBoxes(props: {
     .flatMap((page) => page.rows)
     .flatMap((row) => taskOrBotOf(row) ?? [])
     .filter((place) => !keysOnTop.has(taskOrBotKey(place)));
-  if (others?.length === 0 && onTop.length === 0)
-    return query === "" ? null : (
-      <p role="status" className="px-2 text-muted-foreground">
-        No matches
-      </p>
-    );
+  if (others?.length === 0 && onTop.length === 0) {
+    if (query !== "")
+      return (
+        <p role="status" className="px-2 text-muted-foreground">
+          No matches
+        </p>
+      );
+    // A search that found nothing was cleared: the whole list is on its way.
+    return list.isPlaceholderData ? <Loading /> : null;
+  }
   const box = (place: TaskOrBotPlace) => (
     <PlaceBox
       key={taskOrBotKey(place)}
@@ -362,6 +367,8 @@ function TaskAndBotBoxes(props: {
   );
   return (
     <div
+      // Each search starts at the top, though the rows before it stay meanwhile.
+      key={query}
       onScroll={(event) => {
         // A failed page waits for its Retry rather than being asked again
         // on every scroll.

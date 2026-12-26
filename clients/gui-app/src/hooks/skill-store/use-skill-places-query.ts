@@ -1,6 +1,7 @@
 import { useEffect } from "react";
 import {
   infiniteQueryOptions,
+  keepPreviousData,
   useInfiniteQuery,
   useQueryClient,
   type InfiniteData,
@@ -20,10 +21,11 @@ export type SkillPlacesPages = InfiniteData<SkillPlacesAnswer, string | null>;
 /**
  * The search for the places skills apply to, as the person signed in: the
  * environments, tasks and bots whose name holds `search.query`, one page at a
- * time. It reads whenever it is mounted, so a caller mounts it only while its
- * list is shown. Nothing is kept once no list shows it: a task or bot removed
- * meanwhile, or one the person can no longer open, is never offered from an
- * earlier answer.
+ * time. While another search of the same list is on its way, the rows of the
+ * one before stay. It reads whenever it is mounted, so a caller mounts it only
+ * while its list is shown. Nothing is kept once no list shows it: a task or bot
+ * removed meanwhile, or one the person can no longer open, is never offered
+ * from an earlier opening's answer.
  */
 export function useSkillPlacesQuery(
   search: SkillPlacesSearch,
@@ -68,6 +70,7 @@ export function useSkillPlacesQuery(
         initialPageParam: null,
         getNextPageParam: (lastPage) => lastPage.nextCursor,
         enabled: auth !== null && userId !== null,
+        placeholderData: keepPreviousData,
         gcTime: 0,
       },
     ),
