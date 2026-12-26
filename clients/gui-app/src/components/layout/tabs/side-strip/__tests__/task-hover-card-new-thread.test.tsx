@@ -445,10 +445,20 @@ describe("the hover card's links to the task's column panels", () => {
     ).not.toBeNull();
   });
 
-  it("offers no Add a bot in the assistant task, and keeps the other links", () => {
-    assistant.task = true;
+  it("offers no Add a bot or New thread in the assistant task, and keeps the other links", () => {
     openTaskWithMoreBotsAndAThread();
     renderCard(OPEN_TASK);
+    expect(
+      screen.queryAllByRole("button", { name: "New thread" }),
+    ).not.toHaveLength(0);
+    cleanup();
+
+    assistant.task = true;
+    renderCard(OPEN_TASK);
+
+    expect(screen.queryAllByRole("button", { name: "New thread" }).length).toBe(
+      0,
+    );
 
     expect(screen.queryByRole("button", { name: "Add a bot" })).toBeNull();
     expect(

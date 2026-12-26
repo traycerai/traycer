@@ -18,17 +18,13 @@ import {
   resourceEpicTabIntent,
 } from "@/lib/tab-navigation";
 import { ensureSettingsTab } from "@/lib/commands/actions/open-system-tab";
-import { preservedTileRecordIsLive } from "@/lib/commands/actions/history-navigation";
+import {
+  preservedTileAwaitsChat,
+  preservedTileRecordIsLive,
+} from "@/lib/commands/actions/history-navigation";
 import { isOpenEpicChatPendingMove } from "@/lib/canvas/tile-open/open-tile";
 import { retireStaleTerminalTiles } from "@/lib/canvas/tile-open/retire-stale-terminal-tiles";
 import { isTileInstanceUnrestorable } from "@/lib/canvas/unrestorable-tile-instances";
-import { closeTileModal } from "@/lib/canvas/close-tile-modal";
-import { readAssistantTaskId } from "@/hooks/epic/use-is-assistant-task";
-import {
-  assistantChatRole,
-  type AssistantChatRole,
-} from "@/lib/bots-in-tasks/assistant-screen";
-import { tabTile } from "@/stores/epics/canvas/tile-modal";
 import type { SettingsSectionId } from "@/lib/settings-sections";
 import {
   findOpenArtifactInTab,
@@ -48,7 +44,9 @@ import {
 } from "@/stores/chats/chat-transcript-jump-store";
 import { selectWorktreeCleanupView } from "@/stores/settings/worktree-cleanup-view-store";
 import { carryViewedHostIntoSettingsScope } from "@/components/settings/host-scope/carry-viewed-host-into-settings";
+import { chatLookupVerdict } from "@/lib/chats/ensure-chats-held";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
+import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import { markOptionalFocusRequest } from "@/lib/optional-focus-requests";
 import { openA2aReviewQueue } from "@/lib/a2a-review/open-a2a-review-queue";
 import {
@@ -1060,7 +1058,10 @@ function routeTerminalNotification(
 ): void {
   const state = useEpicCanvasStore.getState();
   const tab = state.tabsById[payload.tabId];
-  const namedTile = tabTile(state, payload.tabId, payload.tileInstanceId);
+  const namedTile =
+    state.canvasByTabId[payload.tabId]?.tilesByInstanceId[
+      payload.tileInstanceId
+    ];
   const terminalOpen = namedTile?.type === "terminal";
   if (
     !terminalOpen &&
@@ -1069,7 +1070,7 @@ function routeTerminalNotification(
       { kind: "chat", epicId: payload.epicId, chatId: payload.terminalId },
       receivedAt,
       originHostId,
-    ) !== "none"
+    )
   ) {
     return;
   }
@@ -1113,20 +1114,37 @@ function routeTerminalNotification(
 
 /**
  * The content a terminal row asks its landing to open. A row recorded for a
- * terminal agent names the chat it became by the same id. Until the epic's
- * chat list has answered, a missing row says nothing about that id, so the
- * landing asks for it and waits; once it has, an absent chat is not asked for.
+ * terminal agent names the chat it became by the same id. The landing asks for
+ * that chat and waits, unless the epic's session already knows there is none.
  */
 function convertedChatFocus(
   payload: TerminalNotificationPayload,
 ): string | undefined {
   const session = getOpenEpicRegistry().peek(payload.epicId);
   if (session === null) return payload.terminalId;
-  const { chats, chatRecordListAuthoritative } = session.store.getState();
-  return !chatRecordListAuthoritative ||
-    Object.hasOwn(chats.byId, payload.terminalId)
+  const { chats } = session.store.getState();
+  return Object.hasOwn(chats.byId, payload.terminalId) ||
+    chatMayBeFound(session, payload.terminalId, session.hostId)
     ? payload.terminalId
     : undefined;
+}
+
+/**
+ * Whether a chat the epic's session holds no row of on `hostId` may still be
+ * found there: nothing says yet, or what was asked could not say.
+ */
+function chatMayBeFound(
+  session: OpenEpicStoreHandle,
+  chatId: string,
+  hostId: string,
+): boolean {
+  // A list still to answer may bring the chat on the host asked about, whatever
+  // row of the id is held now.
+  if (!session.store.getState().chatRecordListAuthoritative) return true;
+  const verdict = chatLookupVerdict(session, chatId, hostId);
+  return (
+    verdict === "unknown" || verdict === "undecided" || verdict === "failed"
+  );
 }
 
 interface ChatNotificationRouteContext {
@@ -1226,10 +1244,10 @@ function routeChatNotification(
  * - the chat, when the open task's chat list holds the id on that host: the
  *   chat route, with no probe for a same-id terminal tile, which is stale;
  * - else its terminal tile open on that host, focused;
- * - else the source task, opened explicitly. A conversion the chat list has
- *   not answered yet is asked for as an optional focus bound to that host, as
- *   a terminal row's is ({@link convertedChatFocus}), and lands on the task if
- *   no such chat appears there.
+ * - else the source task, opened explicitly. A chat that may still be found
+ *   there ({@link chatMayBeFound}) is asked for as an optional focus bound to
+ *   that host, as a terminal row's is ({@link convertedChatFocus}), and lands
+ *   on the task if none is.
  *
  * Never a chat tile for an id no chat holds: a closed terminal, or one on
  * another device, is not a chat. The task fallback is hostless, so it reports
@@ -1267,7 +1285,8 @@ function routeTerminalAgentNotification(
     return true;
   }
   const focusArtifactId =
-    chatList === null || !chatList.chatRecordListAuthoritative
+    session === null ||
+    chatMayBeFound(session, agentId, context.targetHostId ?? session.hostId)
       ? agentId
       : undefined;
   if (focusArtifactId !== undefined) {
@@ -1324,14 +1343,17 @@ function routeEpicChatNotification(
   ) {
     return true;
   }
-  const landing = routeOpenChatNotification(
-    navigate,
-    payload,
-    receivedAt,
-    context.targetHostId,
-  );
-  if (landing === "shown") parkChatTranscriptJump(payload, context);
-  if (landing !== "none") return true;
+  if (
+    routeOpenChatNotification(
+      navigate,
+      payload,
+      receivedAt,
+      context.targetHostId,
+    )
+  ) {
+    parkChatTranscriptJump(payload, context);
+    return true;
+  }
   if (
     context.requiresTargetHost &&
     routeChatOnTargetHost(navigate, payload, receivedAt, context.targetHostId)
@@ -1339,23 +1361,20 @@ function routeEpicChatNotification(
     parkChatTranscriptJump(payload, context);
     return true;
   }
-  const waitsForBot = waitsForAssistantBot(payload, context);
   // A fresh tile is opened through a hostless epic intent. Park its jump only
-  // when the window is already addressing the chat's target host, or the focus
-  // below is bound to it; a different-host tile with the same chat id must
-  // never consume the target.
+  // when the window is already addressing the chat's target host; a
+  // different-host tile with the same chat id must never consume the target.
   if (
     context.targetHostId !== null &&
-    (waitsForBot || context.targetHostId === context.effectiveHostId)
+    context.targetHostId === context.effectiveHostId
   ) {
     parkChatTranscriptJump(payload, context);
   }
-  // A confirmed chat (a review decision's sender), and a prompt that waits for
-  // the assistant's bot, keep their host through the hostless open below: the
-  // focus is bound to that host, so only that chat there answers it, never a
-  // same-id record of another host.
+  // A confirmed chat (a review decision's sender) keeps its host through the
+  // hostless open below: its focus is bound to that host, so only that chat
+  // there answers it, never a same-id record of another host.
   if (
-    (waitsForBot || context.confirmedChat) &&
+    context.confirmedChat &&
     context.targetHostId !== null &&
     payload.chatId !== undefined
   ) {
@@ -1393,21 +1412,6 @@ function routeEpicChatNotification(
 }
 
 /**
- * Whether the row's chat, on the one host that can answer it, is left to the
- * assistant task's address: that opens it once the task's bot is known.
- */
-function waitsForAssistantBot(
-  payload: ChatNotificationPayload,
-  context: ChatNotificationRouteContext,
-): boolean {
-  return (
-    context.requiresTargetHost &&
-    payload.chatId !== undefined &&
-    roleOnAssistantScreen(payload.epicId, payload.chatId) === "unknown"
-  );
-}
-
-/**
  * A row whose chat host is authoritative, with no tile of the chat bound to
  * that host on this device: opens the chat bound to it through the tile-open
  * seam, so the prompt lands on the host that can answer it whatever host the
@@ -1427,9 +1431,7 @@ function routeChatOnTargetHost(
   if (
     chatId === undefined ||
     targetHostId === null ||
-    isOpenEpicChatPendingMove(payload.epicId, chatId, targetHostId) ||
-    // `waitsForAssistantBot`: the task's address asks for it instead.
-    roleOnAssistantScreen(payload.epicId, chatId) === "unknown"
+    isOpenEpicChatPendingMove(payload.epicId, chatId, targetHostId)
   )
     return false;
   const bystander = findOtherHostChatTile(payload.epicId, chatId);
@@ -1466,16 +1468,6 @@ function routeChatOnTargetHost(
   return true;
 }
 
-/** What a chat is on the assistant's screen; `null` in any other task. */
-function roleOnAssistantScreen(
-  epicId: string,
-  chatId: string,
-): AssistantChatRole | null {
-  return epicId === readAssistantTaskId()
-    ? assistantChatRole(epicId, chatId)
-    : null;
-}
-
 /** An open chat or agent tile of `chatId` in this task, on any host. */
 function findOtherHostChatTile(
   epicId: string,
@@ -1497,29 +1489,19 @@ function findOtherHostChatTile(
   return null;
 }
 
-/**
- * What became of a notification for a chat open here: `declined` when the
- * person kept the comment the assistant's modal would have closed on.
- */
-type OpenChatLanding = "shown" | "declined" | "none";
-
 function routeOpenChatNotification(
   navigate: NotificationNavigate,
   payload: ChatNotificationPayload,
   receivedAt: number,
   targetHostId: string | null,
-): OpenChatLanding {
+): boolean {
   const chatId = payload.chatId;
-  if (chatId === undefined) return "none";
+  if (chatId === undefined) return false;
   // A pending agent is neither restored nor focused for a jump it cannot
   // serve; the fresh-tile route this falls back to meets the shared open gate.
   if (isOpenEpicChatPendingMove(payload.epicId, chatId, targetHostId)) {
-    return "none";
+    return false;
   }
-  // The assistant's canvas draws its bot's chat alone, so a tile of another
-  // chat there is not one to land on: the chat opens over the screen.
-  const role = roleOnAssistantScreen(payload.epicId, chatId);
-  if (role !== null && role !== "own") return "none";
   const state = useEpicCanvasStore.getState();
   const preferredTabId = state.resolveTabIdForEpic(payload.epicId);
   const candidateTabIds = [
@@ -1566,8 +1548,20 @@ function routeOpenChatNotification(
         return closed === undefined ? [] : [{ tabId, payload: closed }];
       })
       .at(0);
-    if (closedMatch === undefined) return "none";
+    if (closedMatch === undefined) return false;
     const node = closedMatch.payload.node;
+    // Whether the chat is gone is about to be known, so its closed tab is
+    // neither brought back nor dropped. The chat then opens as any the task's
+    // list leaves out.
+    if (
+      preservedTileAwaitsChat(
+        closedMatch.payload,
+        payload.epicId,
+        state.pendingCreateArtifactIds,
+      ) !== null
+    ) {
+      return false;
+    }
     if (
       !preservedTileRecordIsLive(
         closedMatch.payload,
@@ -1576,18 +1570,17 @@ function routeOpenChatNotification(
       )
     ) {
       state.discardClosedTilePayload(closedMatch.tabId, node.instanceId);
-      return "none";
+      return false;
     }
     state.restoreClosedTilePreview(closedMatch.tabId, null, node);
     const restored = findOpenTileInTab(closedMatch.tabId, {
       id: node.id,
       hostId: node.hostId,
     });
-    if (restored === null) return "none";
+    if (restored === null) return false;
     match = { tabId: closedMatch.tabId, ...restored };
   }
 
-  if (!closeTileModal(match.tabId)) return "declined";
   const nestedFocus = state.prepareSetActiveTileTabFocusTarget(
     match.tabId,
     match.paneId,
@@ -1609,7 +1602,7 @@ function routeOpenChatNotification(
     }),
     undefined,
   );
-  return "shown";
+  return true;
 }
 
 function routeLegacyTerminalNotification(

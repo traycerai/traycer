@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { assistantTaskIdFor } from "@traycer/protocol/host/epic/assistant-task";
 import {
   BROWSER_TILE_DND_TYPE,
@@ -104,9 +104,13 @@ function fileDrag(viewTabId: string) {
 
 /** What an "Open browser" row carries. */
 function browserDrag(viewTabId: string) {
+  return browserDragOf(EPIC_ID, viewTabId);
+}
+
+function browserDragOf(epicId: string, viewTabId: string) {
   return readDrag({
     kind: BROWSER_TILE_DND_TYPE,
-    epicId: EPIC_ID,
+    epicId,
     viewTabId,
     tile: makeBrowserSessionTileRef({
       hostId: "host-1",
@@ -243,46 +247,30 @@ describe("dropping one payload on the header tab strip twice", () => {
   });
 });
 
-describe("dropping on the assistant's screen", () => {
-  beforeEach(() => {
-    useAuthStore.setState({
-      contextMetadata: { userId: "user-1", username: "user-1" },
-    });
-    return () => useAuthStore.setState({ contextMetadata: null });
+describe("dropping from the assistant task on the header tab strip", () => {
+  afterEach(() => {
+    useAuthStore.setState(useAuthStore.getInitialState(), true);
   });
 
-  it("adds no tile to its canvas", () => {
-    const canvasStore = useEpicCanvasStore.getState();
-    const tabId = canvasStore.openEpicTab(
-      assistantTaskIdFor("user-1"),
-      "Tracy",
-    );
-    canvasStore.openTileInTab(tabId, CHAT_TILE);
-    const before = canvasFor(tabId);
-    const paneId = collectPanes(before.root)[0].id;
-    const navigateNested = vi.fn<NavigateNestedFocus>(
-      (_epicId, _tabId, prepare) => prepare(),
-    );
+  it("is refused and opens no second tab, where an ordinary task's opens one", () => {
+    useAuthStore.setState({
+      contextMetadata: { userId: "user-1", username: "User" },
+    });
+    const dropFrom = (epicId: string) => {
+      useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
+      const tabId = useEpicCanvasStore.getState().openEpicTab(epicId, "Task");
+      const opened = commitHeaderStripDrop(browserDragOf(epicId, tabId), 1);
+      const { tabsById } = useEpicCanvasStore.getState();
+      return {
+        refused: opened === null,
+        tabs: Object.keys(tabsById).length,
+      };
+    };
 
-    const committed = commitResolvedCanvasDrop(
-      {
-        source: diffDrag(tabId, changedFileDiff()),
-        target: {
-          kind: "artifact-tab-group-body",
-          viewTabId: tabId,
-          groupId: paneId,
-          tabCount: 1,
-        },
-        preview: {
-          kind: "artifact-tab-group-body",
-          groupId: paneId,
-          position: "center",
-        },
-      },
-      navigateNested,
-    );
-
-    expect(committed).toBe(false);
-    expect(canvasFor(tabId)).toBe(before);
+    expect(dropFrom(EPIC_ID)).toEqual({ refused: false, tabs: 2 });
+    expect(dropFrom(assistantTaskIdFor("user-1"))).toEqual({
+      refused: true,
+      tabs: 1,
+    });
   });
 });

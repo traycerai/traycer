@@ -7,7 +7,9 @@ import {
 } from "@/components/usage-analytics/__tests__/usage-summary-fixtures";
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
 import {
+  type SandboxRequest,
   type SandboxResponse,
+  accountAnswer,
   destroyedSandboxReport,
   fixture,
   resetSandboxPanelFixture,
@@ -15,12 +17,13 @@ import {
   renderPanel,
   openPane,
   renderSandboxes,
+  chargesTotal,
   findChargesTotal,
   chargesSection,
   SELECT_PROMPT,
   resourceAnswer,
 } from "@/components/usage-analytics/__tests__/usage-summary-panel-sandbox-harness";
-import { UNPAGED_SANDBOX_ANSWER } from "@/components/usage-analytics/__tests__/sandbox-usage-answers";
+import { sandboxUsageAnswer } from "@/components/usage-analytics/__tests__/sandbox-usage-answers";
 import userEvent from "@testing-library/user-event";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 
@@ -70,7 +73,55 @@ function chargedRow(
 function completeReport(
   sandboxes: SandboxResponse["sandboxes"],
 ): SandboxResponse {
-  return { ...UNPAGED_SANDBOX_ANSWER, coverage: "complete", sandboxes };
+  return accountAnswer({ coverage: "complete", sandboxes });
+}
+
+/** `count` sandboxes named `Box <n>`, sandbox `n` charged `n` tenths of a dollar. */
+function boxes(prefix: string, count: number): SandboxResponse["sandboxes"] {
+  const rows = Array.from({ length: count }, (_, index) =>
+    chargedRow(`${prefix}-${index + 1}`, (index + 1) * 100),
+  );
+  fixture.accountSandboxRows = [
+    ...fixture.accountSandboxRows,
+    ...rows.map((row, index) =>
+      sandboxSummaryFixture({
+        id: row.sandboxId,
+        displayName: `${prefix} ${index + 1}`,
+      }),
+    ),
+  ];
+  return rows;
+}
+
+/** The names of `boxes`, from `from` down to `to`. */
+function boxNames(prefix: string, from: number, to: number): string[] {
+  return Array.from(
+    { length: from - to + 1 },
+    (_, index) => `${prefix} ${from - index}`,
+  );
+}
+
+/** The server's answer to each page of an account holding `sandboxes`. */
+function pagesOf(sandboxes: SandboxResponse["sandboxes"]) {
+  return (request: SandboxRequest): SandboxResponse =>
+    sandboxUsageAnswer(request, {
+      window: { fromAtMs: 0, toAtMs: 1 },
+      coverage: "complete",
+      sandboxes,
+    });
+}
+
+function pageRead(environmentId: string, cursor: string | null) {
+  return {
+    epicId: null,
+    owner: { kind: "environment", environmentId },
+    page: { limit: 10, cursor, sortBy: "charge" },
+    sandboxId: null,
+  };
+}
+
+function showMore(): HTMLElement {
+  return screen.getByRole("button", { name: "Show more" });
 }
 
 /** Every resources read fails until a test sets another reply. */
@@ -221,39 +272,128 @@ describe("usage panel panes", () => {
     });
   });
 
-  it("draws ten sandboxes at a time, largest charge first and unknown last", async () => {
-    // Reported smallest first behind an unknown one, so the order drawn is
-    // the pane's own.
-    const ids = Array.from({ length: 20 }, (_, index) => String(index + 1));
-    fixture.accountSandboxRows = ["unknown", ...ids].map((id) =>
-      sandboxSummaryFixture({ id, displayName: `Box ${id}` }),
-    );
-    fixture.initialSandboxReply = completeReport([
-      chargedRow("unknown", null),
-      ...ids.map((id) => chargedRow(id, Number(id) * 100)),
-    ]);
-    const largestFirst = [
-      ...ids.toReversed().map((id) => `Box ${id}`),
-      "Box unknown",
-    ];
+  it("reads ten sandboxes at a time and totals all of them from the first page", async () => {
+    const sandboxes = boxes("Box", 23);
     const user = userEvent.setup();
-    await renderSandboxes();
+    const { sandboxRequests, setSandboxReply } = renderPanel(null);
+    setSandboxReply(pagesOf(sandboxes));
+    await openPane("Sandboxes");
 
-    await screen.findByRole("button", { name: "Box 20" });
-    expect(rowNames()).toEqual(largestFirst.slice(0, 10));
-    await user.click(screen.getByRole("button", { name: "Show more" }));
-    expect(rowNames()).toEqual(largestFirst.slice(0, 20));
-    await user.click(screen.getByRole("button", { name: "Show more" }));
-    expect(rowNames()).toEqual(largestFirst);
+    // 100 to 2,300 millicredits, 27,600 in all.
+    await screen.findByRole("button", { name: "Box 23" });
+    expect(rowNames()).toEqual(boxNames("Box", 23, 14));
+    expect(chargesTotal()).toBe("$27.60");
+
+    await user.click(showMore());
+    await screen.findByRole("button", { name: "Box 4" });
+    expect(rowNames()).toEqual(boxNames("Box", 23, 4));
+    expect(chargesTotal()).toBe("$27.60");
+
+    await user.click(showMore());
+    await screen.findByRole("button", { name: "Box 1" });
+    expect(rowNames()).toEqual(boxNames("Box", 23, 1));
+    expect(chargesTotal()).toBe("$27.60");
     expect(screen.queryByRole("button", { name: "Show more" })).toBeNull();
 
-    // Another owner's list starts at ten again.
+    expect(sandboxRequests).toMatchObject([
+      pageRead(PERSONAL_ID, null),
+      pageRead(PERSONAL_ID, "Box-14"),
+      pageRead(PERSONAL_ID, "Box-4"),
+    ]);
+  });
+
+  it("takes the figure from the report's totals, not from the rows read", async () => {
+    fixture.initialSandboxReply = {
+      ...completeReport([chargedRow("sandbox-a", 1250)]),
+      totals: { settledAmountMc: 99_000, sandboxCount: 40 },
+      nextCursor: "sandbox-a",
+    };
+    const { sandboxRequests } = await renderSandboxes();
+
+    await findChargesTotal("$99.00");
+    expect(rowNames()).toEqual(["Alpha"]);
+    expect(showMore()).toBeDefined();
+    expect(sandboxRequests).toMatchObject([pageRead(PERSONAL_ID, null)]);
+  });
+
+  it("keeps the rows and figure when a later page fails, and reads that page again", async () => {
+    const answer = pagesOf(boxes("Box", 12));
+    const user = userEvent.setup();
+    const { sandboxRequests, setSandboxReply } = renderPanel(null);
+    setSandboxReply((request) =>
+      request.page?.cursor === null
+        ? answer(request)
+        : Promise.reject(
+            new HostRpcError({
+              code: "RPC_ERROR",
+              message: "Sandbox usage is unavailable",
+              requestId: "sandbox-read",
+              method: "host.usage.sandboxSummary",
+              fatalDetails: null,
+            }),
+          ),
+    );
+    await openPane("Sandboxes");
+    await screen.findByRole("button", { name: "Box 12" });
+
+    await user.click(showMore());
+    expect((await screen.findByRole("alert")).textContent).toBe(
+      "Couldn't load more sandboxes.",
+    );
+    expect(rowNames()).toEqual(boxNames("Box", 12, 3));
+    expect(chargesTotal()).toBe("$7.80");
+    expect(screen.queryByText("Sandbox usage unavailable.")).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: "Retry sandbox usage" }),
+    ).toBeNull();
+
+    setSandboxReply(answer);
+    await user.click(showMore());
+    await screen.findByRole("button", { name: "Box 1" });
+    expect(rowNames()).toEqual(boxNames("Box", 12, 1));
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(sandboxRequests).toMatchObject([
+      pageRead(PERSONAL_ID, null),
+      pageRead(PERSONAL_ID, "Box-3"),
+      pageRead(PERSONAL_ID, "Box-3"),
+    ]);
+  });
+
+  it("starts again at the first page for another owner or period", async () => {
+    const personal = pagesOf(boxes("Mine", 12));
+    const team = pagesOf(boxes("Team", 12));
+    const week = pagesOf(boxes("Week", 12));
+    const user = userEvent.setup();
+    const { sandboxRequests, setSandboxReply } = renderPanel(null);
+    setSandboxReply((request) => {
+      if (request.windowDays === 7) return week(request);
+      return request.owner?.kind === "environment" &&
+        request.owner.environmentId === TEAM_ID
+        ? team(request)
+        : personal(request);
+    });
+    await openPane("Sandboxes");
+    await screen.findByRole("button", { name: "Mine 12" });
+    await user.click(showMore());
+    await screen.findByRole("button", { name: "Mine 1" });
+
     await user.click(screen.getByTestId("usage-owner-picker"));
     await user.click(
       await screen.findByTestId(`usage-owner-option-${TEAM_ID}`),
     );
-    await screen.findByRole("button", { name: "Box 20" });
-    expect(rowNames()).toEqual(largestFirst.slice(0, 10));
+    await screen.findByRole("button", { name: "Team 12" });
+    expect(rowNames()).toEqual(boxNames("Team", 12, 3));
+    expect(sandboxRequests.at(-1)).toMatchObject(pageRead(TEAM_ID, null));
+
+    await user.click(showMore());
+    await screen.findByRole("button", { name: "Team 1" });
+    await user.click(screen.getByTestId("usage-window-7"));
+    await screen.findByRole("button", { name: "Week 12" });
+    expect(rowNames()).toEqual(boxNames("Week", 12, 3));
+    expect(sandboxRequests.at(-1)).toMatchObject({
+      ...pageRead(TEAM_ID, null),
+      windowDays: 7,
+    });
   });
 
   it("opens on Models and keeps the computer filter and image actions there", async () => {

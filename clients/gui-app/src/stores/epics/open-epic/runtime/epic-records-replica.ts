@@ -1176,7 +1176,7 @@ export function createEpicRecordsReplica(
       publishRecordApply(
         chatTable,
         () => chatTable.applyConfirmedMutation(mutation),
-        (publication) => ({ chatRecords: publication.chatRecords }),
+        chatRecordPatch,
       );
     },
 

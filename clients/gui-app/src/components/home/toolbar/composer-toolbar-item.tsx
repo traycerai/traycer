@@ -7,6 +7,10 @@ import { ComposerAttachImageButton } from "@/components/home/toolbar/composer-at
 import { ComposerMicSlot } from "@/components/home/toolbar/composer-mic-button";
 import { ComposerModelPicker } from "@/components/home/toolbar/composer-model-picker";
 import { ToolbarLoadingButton } from "@/components/home/toolbar/toolbar-buttons";
+import {
+  ComposerCallButton,
+  SampleCallButton,
+} from "@/components/layout/voice/composer-call";
 import type { ComposerDictationControl } from "@/components/home/toolbar/composer-mic-button";
 import type { PermissionMode } from "@/components/home/data/landing-options";
 import type { DictationPreparingStatus } from "@/hooks/composer/use-dictation-availability";
@@ -15,7 +19,7 @@ import type { ProviderTerminalLoginSurface } from "@/lib/providers/provider-term
 import type { ToolbarRegionId } from "@/lib/layout/region-id";
 
 /**
- * Every prop any of the four toolbar items could need, in one shape: since an
+ * Every prop any of the toolbar items could need, in one shape: since an
  * item may sit in either cluster after a reorder, both `ComposerToolbarLeft`
  * and `ComposerToolbarRight` render through the same `renderToolbarItem`
  * and so both need the full set, not just the half each drew before the
@@ -85,5 +89,7 @@ export function renderToolbarItem(
           dictationPreparing={props.dictationPreparing}
         />
       );
+    case "call":
+      return props.presentation ? <SampleCallButton /> : <ComposerCallButton />;
   }
 }

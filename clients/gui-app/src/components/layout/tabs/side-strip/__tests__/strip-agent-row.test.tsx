@@ -1,95 +1,24 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, render, screen } from "@testing-library/react";
+import { afterEach, describe, expect, it } from "vitest";
+import { cleanup, render, screen, within } from "@testing-library/react";
 import { StripAgentRow } from "../strip-agent-row";
 import type { StripAgent } from "../strip-task-agents";
 
-const NOW = Date.UTC(2026, 8, 30, 12, 0, 0);
-const MINUTE_MS = 60_000;
-const HOUR_MS = 60 * MINUTE_MS;
+const WORKING_AGENT: StripAgent = {
+  id: "a1",
+  openId: "a1",
+  title: "Runs",
+  titleKind: "agent",
+  status: "turn",
+  marks: { activity: "working", needsYou: null, failed: false },
+  since: 0,
+  unread: false,
+};
 
-beforeEach(() => {
-  vi.useFakeTimers({ toFake: ["Date"] });
-  vi.setSystemTime(NOW);
-});
+afterEach(cleanup);
 
-afterEach(() => {
-  cleanup();
-  vi.useRealTimers();
-});
-
-function runningAgent(since: number): StripAgent {
-  return {
-    id: "a1",
-    title: "Runs",
-    titleKind: "agent",
-    status: "turn",
-    kind: "running",
-    since,
-    unread: false,
-  };
-}
-
-/** The row's name and, when it has one, its elapsed time: everything after the dot. */
-function shownAfterDot(since: number): ReadonlyArray<string | null> {
-  render(
-    <StripAgentRow
-      agent={runningAgent(since)}
-      onScreen={false}
-      onClick={undefined}
-      onHoverChange={undefined}
-    />,
-  );
-  return Array.from(screen.getByTestId("strip-agent-a1").children)
-    .slice(1)
-    .map((node) => node.textContent);
-}
-
-describe("StripAgentRow's elapsed time", () => {
-  it.each([
-    ["under a minute", 30_000, "<1m"],
-    ["minutes", 12 * MINUTE_MS, "12m"],
-    ["hours and minutes", 2 * HOUR_MS + 5 * MINUTE_MS, "2h 5m"],
-    ["a day, not 24 hours", 24 * HOUR_MS, "1d"],
-    ["days, the minutes dropped", 3 * 24 * HOUR_MS + 5 * HOUR_MS, "3d"],
-  ])("reads %s as %s", (_name, elapsedMs, expected) => {
-    expect(shownAfterDot(NOW - elapsedMs)).toEqual(["Runs", expected]);
-  });
-
-  it("shows no time when the agent has no start time, not an epoch's worth of hours", () => {
-    expect(shownAfterDot(0)).toEqual(["Runs"]);
-  });
-});
-
-describe("StripAgentRow's status dot", () => {
-  it.each([
-    ["running", "running"],
-    ["background", "background"],
-    ["failure", "failure"],
-    ["terminal-failure", "failure"],
-    ["interview", "interview"],
-    ["approval", "approval"],
-    ["done", "done"],
-  ] as const)("draws a %s agent with the %s dot", (kind, dot) => {
+describe("StripAgentRow's marks", () => {
+  function renderRow(agent: StripAgent): HTMLElement {
     render(
-      <StripAgentRow
-        agent={{ ...runningAgent(0), kind }}
-        onScreen={false}
-        onClick={undefined}
-        onHoverChange={undefined}
-      />,
-    );
-
-    expect(
-      screen
-        .getByTestId("strip-agent-a1")
-        .querySelector("[data-status-dot]")
-        ?.getAttribute("data-status-dot"),
-    ).toBe(dot);
-  });
-
-  it("bolds and names an unread agent, then clears only those cues when read", () => {
-    const agent = { ...runningAgent(0), unread: true };
-    const { rerender } = render(
       <StripAgentRow
         agent={agent}
         onScreen={false}
@@ -97,26 +26,77 @@ describe("StripAgentRow's status dot", () => {
         onHoverChange={undefined}
       />,
     );
+    return screen.getByTestId("strip-agent-a1");
+  }
 
-    const row = screen.getByTestId("strip-agent-a1");
-    const name = row.querySelector(".header-tab-title-text");
-    expect(row.getAttribute("aria-label")).toBe("Runs, unread, running");
-    expect(name?.className).toContain("font-bold");
-    expect(name?.className).not.toContain("font-semibold");
-    expect(row.dataset.status).toBe("turn");
+  it("says Working beside the typing dots for an agent in a turn", () => {
+    const row = renderRow(WORKING_AGENT);
 
-    rerender(
+    expect(within(row).getByTestId("bot-activity-word").textContent).toBe(
+      "Working",
+    );
+    expect(row.querySelector(".working-dots")).not.toBeNull();
+    expect(within(row).queryByTestId("bot-needs-you-label")).toBeNull();
+    expect(row.getAttribute("aria-label")).toBe("Runs, working");
+  });
+
+  it("draws the Needs you label for a waiting agent, without the word Reply", () => {
+    const row = renderRow({
+      ...WORKING_AGENT,
+      status: "waiting",
+      marks: { activity: "idle", needsYou: "reply", failed: false },
+    });
+
+    expect(
+      within(row).getByTestId("bot-needs-you-label").textContent,
+    ).toContain("Needs you");
+    expect(within(row).queryByText("Reply")).toBeNull();
+    expect(row.querySelector(".working-dots")).toBeNull();
+    expect(row.getAttribute("aria-label")).toBe(
+      "Runs, idle, needs you: a question",
+    );
+  });
+
+  it("draws the Failed mark for a failed agent", () => {
+    const row = renderRow({
+      ...WORKING_AGENT,
+      status: "failed",
+      marks: { activity: "idle", needsYou: null, failed: true },
+    });
+
+    expect(within(row).getByTestId("bot-failed-ping")).toBeTruthy();
+    expect(row.getAttribute("aria-label")).toBe("Runs, idle, failed");
+  });
+
+  it("bolds and names an unread agent, then clears only those cues when read", () => {
+    const { rerender } = render(
       <StripAgentRow
-        agent={runningAgent(0)}
+        agent={{ ...WORKING_AGENT, unread: true }}
         onScreen={false}
         onClick={undefined}
         onHoverChange={undefined}
       />,
     );
 
-    expect(row.getAttribute("aria-label")).toBe("Runs, running");
-    expect(name?.className).not.toContain("font-bold");
-    expect(name?.className).not.toContain("font-semibold");
+    const row = screen.getByTestId("strip-agent-a1");
+    const name = within(row).getByText("Runs");
+    expect(row.getAttribute("aria-label")).toBe("Runs, unread, working");
+    expect(name.className).toContain("font-bold");
+    expect(name.className).not.toContain("font-semibold");
+    expect(row.dataset.status).toBe("turn");
+
+    rerender(
+      <StripAgentRow
+        agent={WORKING_AGENT}
+        onScreen={false}
+        onClick={undefined}
+        onHoverChange={undefined}
+      />,
+    );
+
+    expect(row.getAttribute("aria-label")).toBe("Runs, working");
+    expect(name.className).not.toContain("font-bold");
+    expect(name.className).not.toContain("font-semibold");
     expect(row.dataset.status).toBe("turn");
   });
 });

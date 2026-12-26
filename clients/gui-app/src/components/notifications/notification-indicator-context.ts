@@ -305,7 +305,7 @@ function chatFailuresIn(
  * unread failure that is not a terminal outcome (first, as attention), or an
  * unread terminal one, the host's failed turn (last).
  */
-function showsFailureTone(state: NotificationIndicatorState): boolean {
+export function showsFailureTone(state: NotificationIndicatorState): boolean {
   return (
     hasUnreadNonTerminalFailure(state) ||
     terminalFailureTone(state, "gui") !== null

@@ -101,13 +101,6 @@ export interface TileOpenIntent {
    */
   readonly landsOnCanvas?: boolean;
   /**
-   * Set by the route for the tile its address asks for: a person followed a
-   * notification or a link to it. On a screen of one chat the open is theirs.
-   * `provenance` cannot say so, since a commit that claims the person retires
-   * the request the route is serving.
-   */
-  readonly followed?: boolean;
-  /**
    * Set by an open by address, to the owner the answer verified. A tile at
    * the address tagged with another owner is neither landed on nor opened
    * beside: such an open places nothing. The created ref stays untagged.
@@ -156,15 +149,6 @@ export interface MobileTileOpenSlots {
 }
 
 /**
- * An open on a screen that is one chat (the assistant's), decided for it.
- * `chat` is an open of that chat itself, `modal` one a person made of anything
- * else, `float` one of a browser tab, shown in the floating preview because a
- * modal cannot hold a live page, and `nothing` an open nobody asked for or that
- * the screen has no place for.
- */
-export type OneChatOpen = "chat" | "modal" | "float" | "nothing";
-
-/**
  * Where inside a pane an open lands: `mode` picks pinned / preview /
  * membership-only semantics and `index` the strip position (`null` appends).
  * One bag rather than two positional arguments - the pane openers already
@@ -210,8 +194,6 @@ export type TileOpenPlan =
       readonly mode: "preview" | "permanent";
     }
   | { readonly kind: "pip"; readonly tabId: string }
-  /** The tab's modal shows it, over a canvas that stays as it is. */
-  | { readonly kind: "show-in-modal"; readonly tabId: string }
   /**
    * The phone shell's second tile takes it, and the tile the person is reading
    * keeps the activation: `existingInstanceId` when the tile is on the canvas,

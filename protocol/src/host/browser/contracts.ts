@@ -2636,12 +2636,28 @@ export type BrowserSessionsServerFrameV211 = z.infer<
   typeof browserSessionsServerFrameV211Schema
 >;
 
-export const browserSessionsServerFrameSchema = lazySchema(() =>
+export const browserSessionsServerFrameV212Schema = lazySchema(() =>
   z.discriminatedUnion("kind", [
     browserCdpRequestFrameSchema.extend({ command: browserCdpCommandSchema }),
     ...withoutArms(browserSessionsServerFrameV211Schema.options, [
       browserCdpRequestV211FrameSchema,
     ]),
+  ]),
+);
+
+export const browserSessionsServerFrameSchema = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    // Answers one `electronTabSeedRequest`, on the connection that asked. The
+    // cookies the home holds for the address's own site, as a
+    // `createElectronTab` for it would carry them; `null` when it gives none.
+    z
+      .object({
+        kind: z.literal("electronTabSeedResult"),
+        ...requestFrameFields,
+        seedStorageState: browserStorageStateSchema.nullable(),
+      })
+      .strict(),
+    ...browserSessionsServerFrameV212Schema.options,
   ]),
 );
 export type BrowserSessionsServerFrame = z.infer<
@@ -2763,7 +2779,7 @@ export type BrowserSessionsClientFrameV212 = z.infer<
  */
 const justUsedField = { justUsed: z.boolean().default(false) };
 
-export const browserSessionsClientFrameSchema = lazySchema(() =>
+export const browserSessionsClientFrameV214Schema = lazySchema(() =>
   z.discriminatedUnion("kind", [
     electronTabStateFrameSchema.extend({
       // The person's last input to this page is less than a minute old. Sent
@@ -2792,6 +2808,31 @@ export const browserSessionsClientFrameSchema = lazySchema(() =>
       browserSessionsPrimaryProfileCapturedFrameV20Schema,
       browserSessionsLifecycleReadyOnDemandFrameV22Schema,
     ]),
+  ]),
+);
+
+export type BrowserSessionsClientFrameV214 = z.infer<
+  typeof browserSessionsClientFrameV214Schema
+>;
+
+// --- browser.sessions@2.15: saved logins for an address typed in a tab -----
+
+export const browserSessionsClientFrameSchema = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    // The person is taking a tab of theirs to `url` from the tile, and the
+    // desktop holds the load for the home's saved logins of that site. Only on
+    // a tab this connection holds; answered with `electronTabSeedResult`.
+    z
+      .object({
+        kind: z.literal("electronTabSeedRequest"),
+        ...requestFrameFields,
+        sessionId: z.string(),
+        tabId: z.string(),
+        registrationId: z.string(),
+        url: z.string(),
+      })
+      .strict(),
+    ...browserSessionsClientFrameV214Schema.options,
   ]),
 );
 export type BrowserSessionsClientFrame = z.infer<
@@ -2909,6 +2950,7 @@ function isV211OrLaterCdpCommand(
 export function projectBrowserSessionsServerFrameToV211(
   frame: BrowserSessionsServerFrame,
 ): BrowserSessionsServerFrameV211 | null {
+  if (frame.kind === "electronTabSeedResult") return null;
   if (frame.kind !== "cdpRequest") return frame;
   return frame.command.kind === "cdpResolveClosedRoot"
     ? null
@@ -2918,6 +2960,7 @@ export function projectBrowserSessionsServerFrameToV211(
 export function projectBrowserSessionsServerFrameToV210(
   frame: BrowserSessionsServerFrame,
 ): BrowserSessionsServerFrameV210 | null {
+  if (frame.kind === "electronTabSeedResult") return null;
   if (frame.kind === "cdpRequest") {
     return isV211OrLaterCdpCommand(frame.command)
       ? null
@@ -2936,6 +2979,7 @@ export const projectBrowserSessionsServerFrameToV29 =
 export function projectBrowserSessionsServerFrameToV28(
   live: BrowserSessionsServerFrame | BrowserSessionsServerFrameV210,
 ): BrowserSessionsServerFrameV28 | null {
+  if (live.kind === "electronTabSeedResult") return null;
   if (live.kind === "cdpRequest" && isV211OrLaterCdpCommand(live.command)) {
     return null;
   }
@@ -2994,14 +3038,23 @@ function projectSessionToV28(
     tabs: session.tabs.map(({ agentDriven: _agentDriven, ...tab }) => tab),
   };
 }
+/** A live client frame as a 2.14 peer may receive it: no `electronTabSeedRequest`. */
+export function projectBrowserSessionsClientFrameToV214(
+  frame: BrowserSessionsClientFrame,
+): BrowserSessionsClientFrameV214 | null {
+  return frame.kind === "electronTabSeedRequest" ? null : frame;
+}
+
 /**
  * A live client frame as a 2.12 or 2.13 peer may receive it: without the 2.14
  * fields. An app with no host of its own cannot say so on demand there, so it
  * reports itself ready as any other app without one does.
  */
 export function projectBrowserSessionsClientFrameToV212(
-  frame: BrowserSessionsClientFrame,
-): BrowserSessionsClientFrameV212 {
+  live: BrowserSessionsClientFrame,
+): BrowserSessionsClientFrameV212 | null {
+  const frame = projectBrowserSessionsClientFrameToV214(live);
+  if (frame === null) return null;
   switch (frame.kind) {
     case "electronTabState": {
       const { inUse: _inUse, ...rest } = frame;
@@ -3031,6 +3084,7 @@ export function projectBrowserSessionsClientFrameToV29(
   live: BrowserSessionsClientFrame,
 ): BrowserSessionsClientFrameV29 | null {
   const frame = projectBrowserSessionsClientFrameToV212(live);
+  if (frame === null) return null;
   if (frame.kind === "electronViewportResult") {
     return frame.result.ok
       ? {
@@ -3417,6 +3471,8 @@ export const BROWSER_SESSIONS_JAR_SERVER_FRAME_KINDS = [
   // primary jar's.
   "remotePartitionRemovalApplied",
   "primaryProfileRemovalApplied",
+  // 2.15: the saved logins for an address typed in a tab.
+  "electronTabSeedResult",
 ] as const;
 
 export type BrowserSessionsJarServerFrame = Extract<
@@ -3686,7 +3742,7 @@ export const browserSessionsV212 = defineStreamRpcContract({
     minor: BROWSER_SESSIONS_CLOSED_ROOT_MINOR,
   } as const,
   openRequestSchema: browserSessionsOpenRequestSchema,
-  serverFrameSchema: browserSessionsServerFrameSchema,
+  serverFrameSchema: browserSessionsServerFrameV212Schema,
   clientFrameSchema: browserSessionsClientFrameV212Schema,
 });
 
@@ -3703,7 +3759,7 @@ export const browserSessionsV213 = defineStreamRpcContract({
     minor: BROWSER_SESSIONS_PAIRED_TOUCH_MINOR,
   } as const,
   openRequestSchema: browserSessionsOpenRequestSchema,
-  serverFrameSchema: browserSessionsServerFrameSchema,
+  serverFrameSchema: browserSessionsServerFrameV212Schema,
   clientFrameSchema: browserSessionsClientFrameV212Schema,
 });
 
@@ -3718,6 +3774,23 @@ export const browserSessionsV214 = defineStreamRpcContract({
   schemaVersion: {
     major: 2,
     minor: BROWSER_SESSIONS_PERSON_USE_MINOR,
+  } as const,
+  openRequestSchema: browserSessionsOpenRequestSchema,
+  serverFrameSchema: browserSessionsServerFrameV212Schema,
+  clientFrameSchema: browserSessionsClientFrameV214Schema,
+});
+
+/**
+ * 2.15: before a desktop loads an address a person typed in a tab of theirs, it
+ * asks the home for the saved logins of that site (`electronTabSeedRequest`,
+ * `electronTabSeedResult`). Older peers load it at once, without them.
+ */
+export const BROWSER_SESSIONS_TYPED_ADDRESS_LOGINS_MINOR = 15;
+export const browserSessionsV215 = defineStreamRpcContract({
+  method: "browser.sessions",
+  schemaVersion: {
+    major: 2,
+    minor: BROWSER_SESSIONS_TYPED_ADDRESS_LOGINS_MINOR,
   } as const,
   openRequestSchema: browserSessionsOpenRequestSchema,
   serverFrameSchema: browserSessionsServerFrameSchema,

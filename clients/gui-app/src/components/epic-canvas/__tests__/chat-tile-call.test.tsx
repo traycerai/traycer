@@ -13,6 +13,7 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
+import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   CHAT_ARTIFACT,
@@ -30,21 +31,24 @@ import {
   setEvictedTileTabSelected,
 } from "./chat-tile-evicted-send-pane-visibility-state";
 import { TestRouterProvider } from "@/__tests__/with-test-router";
-import {
-  HeaderCallControl,
-  TileModalCallControl,
-} from "@/components/layout/voice/header-call-control";
+import { HeaderCallControl } from "@/components/layout/voice/header-call-control";
+import { LayoutFormHostContext } from "@/components/layout-editor/inspector/layout-form-host";
+import { SurfaceSection } from "@/components/layout-editor/inspector/surface-section";
 import { captureScreenSnapshot } from "@/components/layout/shell/screen-snapshot";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { findPaneById } from "@/stores/epics/canvas/tile-tree";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
-import { placeTileInModal } from "@/stores/epics/canvas/tile-modal";
-import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
 import { __resetTabNavigationControllerForTesting } from "@/lib/tab-navigation";
 import { installTabSyncCoordinator } from "@/lib/tab-sync/tab-sync-coordinator";
 import { createEpicSessionTestHarness } from "./test-epic-session-harness";
 import { listedChatRecord } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
+import { useLayoutEditorStore } from "@/stores/layout/layout-editor-store";
+import {
+  DEFAULT_LAYOUT_SNAPSHOT,
+  useLayoutSnapshot,
+  useLayoutStore,
+} from "@/stores/layout/layout-store";
 import {
   useVoiceSessionStore,
   type CallTarget,
@@ -191,42 +195,6 @@ async function openChrome(): Promise<void> {
   await screen.findByTestId("chrome");
 }
 
-/** The modal's title-row control and the header's, as they stand side by side. */
-async function openChromeWithModalRow(): Promise<void> {
-  render(
-    <TestRouterProvider>
-      <TooltipProvider>
-        <span data-testid="chrome" />
-        <TileModalCallControl />
-        <HeaderCallControl place="header" />
-      </TooltipProvider>
-    </TestRouterProvider>,
-  );
-  await screen.findByTestId("chrome");
-}
-
-const TAB_IN_USE = "tab-in-use";
-const OTHER_TAB = "tab-not-in-use";
-const PLAN_TILE: EpicCanvasTileRef = {
-  id: "plan",
-  instanceId: "inst-plan",
-  type: "spec",
-  name: "Plan",
-  hostId: CHAT_ARTIFACT.hostId,
-};
-
-/** Opens a modal showing `tile` in tab `tabId`, with `TAB_IN_USE` in use. */
-function openModal(tabId: string, tile: EpicCanvasTileRef): void {
-  act(() => {
-    useEpicCanvasStore.setState({
-      activeTabId: TAB_IN_USE,
-      modalCanvasByTabId: {
-        [tabId]: placeTileInModal(undefined, tile).canvas,
-      },
-    });
-  });
-}
-
 function headerControl(): HTMLElement | null {
   return screen.queryByTestId("header-call-control");
 }
@@ -272,7 +240,54 @@ function reconnectChat(): void {
   emitChatSnapshot(callbacks, "owner", []);
 }
 
+function ComposerRows(): ReactNode {
+  const snapshot = useLayoutSnapshot();
+  return (
+    <LayoutFormHostContext value="inspector">
+      <SurfaceSection
+        surface="composer"
+        snapshot={snapshot}
+        openRows={[]}
+        onToggleRow={() => {}}
+        onSelectRow={null}
+        selectedRow={null}
+      />
+    </LayoutFormHostContext>
+  );
+}
+
+/** The layout editor's Composer rows, in a session, beside the mounted tile. */
+function openEditor(): void {
+  act(() => {
+    useLayoutEditorStore.getState().beginSession({
+      entry: "keyboard",
+      source: "direct_ui",
+      startedAt: 0,
+      origin: { kind: "tab" },
+    });
+  });
+  render(
+    <TooltipProvider>
+      <ComposerRows />
+    </TooltipProvider>,
+  );
+}
+
+function pressCallDisplay(label: "Shown" | "Hidden"): void {
+  const control = screen.getByRole("radiogroup", { name: "Call display" });
+  fireEvent.click(within(control).getByRole("radio", { name: label }));
+}
+
+/** The button the person reaches just before Send. */
+function buttonBeforeSend(): HTMLElement | undefined {
+  const buttons = screen.getAllByRole("button");
+  return buttons[
+    buttons.indexOf(screen.getByRole("button", { name: "Send" })) - 1
+  ];
+}
+
 beforeEach(() => {
+  useLayoutStore.setState({ ...DEFAULT_LAYOUT_SNAPSHOT });
   resetQueueEditTileTest();
   hostState.spokenSendSupported = true;
   hostState.turnRunning = false;
@@ -286,6 +301,8 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  act(() => useLayoutEditorStore.getState().endSession());
+  useLayoutStore.setState({ ...DEFAULT_LAYOUT_SNAPSHOT });
   cleanUpQueueEditTileTest();
   taskRecords.teardown();
   setCourierDetailedView(CHAT_ARTIFACT.id, false);
@@ -304,9 +321,10 @@ describe("Call beside Send", () => {
       const call = await screen.findByRole("button", {
         name: `Call ${BOT_NAME}`,
       });
-      expect(
-        call.parentElement?.querySelector('[data-testid="toolbar-item-send"]'),
-      ).not.toBeNull();
+      expect(toolbarItems().slice(-2)).toEqual([
+        "toolbar-item-call",
+        "toolbar-item-send",
+      ]);
 
       fireEvent.focus(call);
       expect((await screen.findByRole("tooltip")).textContent).toBe(
@@ -361,6 +379,30 @@ describe("Call beside Send", () => {
     expect(callButton()).toBeNull();
   });
 
+  it.each([
+    { layoutName: "a desktop", phone: false },
+    { layoutName: "a phone", phone: true },
+  ])(
+    "leaves a bot's box on $layoutName when the editor hides it, and returns directly before Send",
+    async ({ phone }) => {
+      layout.phone = phone;
+      await openTile("bot");
+      await waitFor(() => expect(callButton()).not.toBeNull());
+      openEditor();
+
+      pressCallDisplay("Hidden");
+      expect(callButton()).toBeNull();
+
+      pressCallDisplay("Shown");
+      expect(callButton()).not.toBeNull();
+      expect(buttonBeforeSend()).toBe(callButton());
+      // The phone's row is in a fixed order and wraps no item.
+      expect(toolbarItems().slice(-2)).toEqual(
+        phone ? [] : ["toolbar-item-call", "toolbar-item-send"],
+      );
+    },
+  );
+
   it("calls this chat by the bot's name", async () => {
     await openTile("bot");
 
@@ -401,6 +443,23 @@ describe("The call bar", () => {
     expect(end).toHaveBeenCalledOnce();
     expect(screen.queryByTestId("composer-call-bar")).toBeNull();
     expect(toolbarItems()).toEqual(idleItems);
+  });
+
+  it("stays on the row for a running call while Call is hidden, then says how it went", async () => {
+    await openTile("bot");
+    end.mockImplementation(() => voice().sessionEnded("credits"));
+    dial(TARGET);
+    connect();
+
+    openEditor();
+    pressCallDisplay("Hidden");
+    expect(screen.getByTestId("composer-call-bar")).not.toBeNull();
+    fireEvent.click(screen.getByTestId("composer-call-end"));
+
+    expect(end).toHaveBeenCalledOnce();
+    expect(screen.getByTestId("voice-outcome")).not.toBeNull();
+    fireEvent.click(screen.getByTestId("voice-outcome-dismiss"));
+    expect(callButton()).toBeNull();
   });
 
   it("says it is calling, then listening, then muted", async () => {
@@ -683,74 +742,6 @@ describe("A swipe's picture of the screen, taken during a call", () => {
 });
 
 describe("The call in the app's chrome", () => {
-  afterEach(() => {
-    act(() => {
-      useEpicCanvasStore.setState({
-        activeTabId: null,
-        modalCanvasByTabId: {},
-      });
-    });
-  });
-
-  it("is drawn once, in the modal's title row, while a modal covers the tile's bar", async () => {
-    await openTile("bot");
-    await openChromeWithModalRow();
-    dial(TARGET);
-    connect();
-    expect(headerControl()).toBeNull();
-
-    openModal(TAB_IN_USE, PLAN_TILE);
-
-    expect(screen.getByTestId("composer-call-bar")).not.toBeNull();
-    expect(
-      screen
-        .getAllByTestId("header-call-control")
-        .map((control) => control.getAttribute("data-place")),
-    ).toEqual(["raised"]);
-
-    act(() => useEpicCanvasStore.getState().closeTileModal(TAB_IN_USE));
-
-    expect(headerControl()).toBeNull();
-  });
-
-  it("is drawn once, in the modal's title row, while no box for the chat is mounted", async () => {
-    await openChrome();
-    const modalRow = render(
-      <TestRouterProvider>
-        <TooltipProvider>
-          <TileModalCallControl />
-        </TooltipProvider>
-      </TestRouterProvider>,
-    );
-    const places = () =>
-      screen
-        .queryAllByTestId("header-call-control")
-        .map((control) => control.getAttribute("data-place"));
-
-    dial(TARGET);
-
-    await waitFor(() => expect(places()).toEqual(["raised"]));
-
-    modalRow.unmount();
-
-    expect(places()).toEqual(["header"]);
-  });
-
-  it.each<[string, string, EpicCanvasTileRef]>([
-    ["the modal shows that very chat", TAB_IN_USE, CHAT_ARTIFACT],
-    ["the modal is of a tab not in use", OTHER_TAB, PLAN_TILE],
-  ])("is not drawn while %s", async (_name, tabId, tile) => {
-    await openTile("bot");
-    await openChromeWithModalRow();
-    dial(TARGET);
-    connect();
-
-    openModal(tabId, tile);
-
-    expect(screen.getByTestId("composer-call-bar")).not.toBeNull();
-    expect(headerControl()).toBeNull();
-  });
-
   it("is not drawn without a call, or while the tile's bar is on screen", async () => {
     await openTile("bot");
     await openChrome();

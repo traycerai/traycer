@@ -28,11 +28,6 @@ export const LEADER_SCOPE_MODEL_PICKER = "model-picker";
  */
 export const LEADER_SCOPE_NEW_CONVERSATION_MODAL = "new-conversation-modal";
 /**
- * The modal a tile is shown in over its task's chat. It owns no digits: the
- * mark lets the app's shortcuts through its dialog, as over a tile in a pane.
- */
-export const LEADER_SCOPE_TILE_MODAL = "tile-modal";
-/**
  * The landing page's terminal panel. Owns `mod` digits for its tab strip while
  * the panel is open with at least one terminal - the landing analog of the
  * canvas-tabs scope, which is inactive without an active epic tab.

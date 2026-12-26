@@ -109,6 +109,10 @@ vi.mock("@/components/task-bots/task-panel/task-rail-scope", () => ({
 }));
 
 vi.mock("@/components/task-bots/task-panel/task-panel", () => ({
+  TaskCollapsedActionButtons: () => null,
+  TaskPanelDialogScope: (props: { children: ReactNode }) => (
+    <>{props.children}</>
+  ),
   TaskPanelMoreMenu: () => <div data-testid="task-panel-more-menu-stub" />,
 }));
 

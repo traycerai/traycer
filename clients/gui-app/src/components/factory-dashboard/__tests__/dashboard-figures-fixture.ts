@@ -26,7 +26,7 @@ import type {
   HostSandboxUsageSummaryRequest,
   HostSandboxUsageSummaryResponse,
 } from "@traycer/protocol/host/usage-analytics/schemas";
-import { taskSandboxUsageAnswer } from "@/components/usage-analytics/__tests__/sandbox-usage-answers";
+import { sandboxUsageAnswer } from "@/components/usage-analytics/__tests__/sandbox-usage-answers";
 import {
   response as usageSummaryAnswer,
   type UsageSummaryRequest,
@@ -716,7 +716,7 @@ export function agentsAnswer(
 export function sandboxesAnswer(
   request: HostSandboxUsageSummaryRequest,
 ): HostSandboxUsageSummaryResponse {
-  return taskSandboxUsageAnswer(request, {
+  return sandboxUsageAnswer(request, {
     window: { fromAtMs: TODAY_START - 6 * DAY_MS, toAtMs: DASHBOARD_NOW },
     coverage: "complete",
     sandboxes: [

@@ -70,6 +70,7 @@ import type {
 } from "@traycer/protocol/host/epic/subscribe";
 import type {
   ChatRecordHeadStamp,
+  ChatRecordSummaryV116,
   CompatibleChatRecordSummary,
 } from "@traycer/protocol/host/epic/chat-records";
 import {
@@ -1087,6 +1088,12 @@ export interface OpenEpicState {
     deltas: readonly ChatRecordDelta[],
     answeredForViewer: string | null,
   ) => void;
+  /**
+   * Takes chat rows a read by id brought, each for a chat the task holds no
+   * row of. They say nothing of any other chat. A public id the server could
+   * not state (`null`) is taken as not stated.
+   */
+  applyChatRowsReadById: (rows: readonly ChatRecordSummaryV116[]) => void;
   /** Reconcile an acknowledged mutation without manufacturing a host-stream event. */
   applyConfirmedChatMutation: (mutation: ConfirmedChatMutation) => void;
   /**
@@ -7192,6 +7199,8 @@ export function createOpenEpicStore(
         storeApi = api;
         const mainThreadRowWatermarks = new Map<string, number>();
         const mainThreadRemovalWatermarks = new Map<string, number>();
+        /** The chats this person's own confirmed deletes named, as the worker's table keeps them. */
+        const confirmedDeletedChatKeys = new Set<string>();
         const mainThreadOwnerChatWatermarks = new Map<string, number>();
         let mainThreadEvictedByKey = new Map<
           string,
@@ -7972,7 +7981,43 @@ export function createOpenEpicStore(
             );
             chatRecordListAnswerSequence.setState(answerSequence);
           },
+          applyChatRowsReadById: (read) => {
+            // The worker's table refuses these too, so neither side holds one.
+            const rows = read.filter(
+              (row) =>
+                !confirmedDeletedChatKeys.has(
+                  chatRecordKey(row.ownerUserId, row.originHostId, row.chatId),
+                ),
+            );
+            if (rows.length === 0) return;
+            writeStatePatch({
+              ...mainThreadRowsPatch(get(), rows, null),
+              chatRecordRefs: rows.reduce(
+                (refs, { ownerEpoch, ...row }) =>
+                  ownerEpoch === null
+                    ? refs
+                    : applyChatRecordRefUpsert(
+                        refs,
+                        { ...row, ownerEpoch },
+                        row.publicId !== null,
+                      ),
+                get().chatRecordRefs,
+              ),
+            });
+            for (const record of rows) {
+              get().applyConfirmedChatMutation({ kind: "upsert", record });
+            }
+          },
           applyConfirmedChatMutation: (mutation) => {
+            if (mutation.kind === "remove") {
+              confirmedDeletedChatKeys.add(
+                chatRecordKey(
+                  mutation.ownerUserId,
+                  mutation.originHostId,
+                  mutation.chatId,
+                ),
+              );
+            }
             chatCreationInputSeq += 1;
             runtime.command({
               kind: "apply-confirmed-chat-mutation",

@@ -67,11 +67,8 @@ export function useCanvasFullscreenSurface(
         element.querySelector(
           'dialog[open], [data-slot="anchored-draft-popover"]',
         ) !== null ||
-        // A dialog that holds the canvas is around it, not over it.
-        [
-          ...document.querySelectorAll(FULLSCREEN_NESTED_ESCAPE_OWNER),
-          ...openDialogSurfaces(),
-        ].some((layer) => !layer.contains(element))
+        document.querySelector(FULLSCREEN_NESTED_ESCAPE_OWNER) !== null ||
+        openDialogSurfaces().length > 0
       )
         return;
       event.preventDefault();

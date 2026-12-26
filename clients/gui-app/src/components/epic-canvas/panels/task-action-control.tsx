@@ -6,6 +6,7 @@ import {
   DropdownMenuShortcut,
 } from "@/components/ui/dropdown-menu";
 import { returnToMenuRow } from "@/components/ui/menu-row-control-keys";
+import { useColumnOverlayPlacement } from "@/components/layout/column-edge-context";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { setTaskTitleAction } from "@/lib/layout/arrangement-gestures";
 import type { TaskTitleActionId } from "@/lib/layout/layout-arrangement";
@@ -15,10 +16,14 @@ import { cn } from "@/lib/utils";
 
 /**
  * Where one of the task's actions is drawn: a row of the task's menu, the same
- * row with the pin that shows it beside the title, or the button beside the
- * title itself.
+ * row with the pin that shows it beside the title (or at the bottom of the
+ * collapsed strip), or the icon button itself.
  */
-export type TaskActionSurface = "menu" | "pinnable-menu" | "title";
+export type TaskActionSurface =
+  | "menu"
+  | "pinnable-menu"
+  | "title"
+  | "collapsed";
 
 interface TaskActionControlProps {
   readonly id: TaskTitleActionId;
@@ -48,7 +53,8 @@ export function TaskActionControl(
     case "pinnable-menu":
       return <PinnableTaskActionRow {...action} />;
     case "title":
-      return <TaskActionTitleButton {...action} />;
+    case "collapsed":
+      return <TaskActionButton {...action} surface={surface} />;
   }
 }
 
@@ -142,13 +148,18 @@ function PinnableTaskActionRow(props: TaskActionControlProps): ReactNode {
   );
 }
 
-function TaskActionTitleButton(props: TaskActionControlProps): ReactNode {
-  const { id, disabled, onSelect } = props;
+function TaskActionButton(
+  props: TaskActionControlProps & { readonly surface: "title" | "collapsed" },
+): ReactNode {
+  const { id, disabled, onSelect, surface } = props;
   const { label, icon: Icon } = TASK_TITLE_ACTIONS[id];
+  const besideColumn = useColumnOverlayPlacement("foot");
+  const tooltipSide =
+    surface === "collapsed" ? (besideColumn?.side ?? "right") : "bottom";
   return (
     <TooltipWrapper
       label={label}
-      side="bottom"
+      side={tooltipSide}
       sideOffset={undefined}
       align={undefined}
     >
@@ -162,7 +173,16 @@ function TaskActionTitleButton(props: TaskActionControlProps): ReactNode {
         aria-disabled={disabled || undefined}
         data-testid={`task-title-action-${id}`}
         className="aria-disabled:opacity-50"
-        onClick={disabled ? undefined : onSelect}
+        onClick={
+          disabled
+            ? undefined
+            : (event) => {
+                // WebKit pointer clicks do not focus buttons; focus before
+                // opening a dialog so closing it returns focus here.
+                event.currentTarget.focus();
+                onSelect();
+              }
+        }
       >
         <Icon />
       </Button>

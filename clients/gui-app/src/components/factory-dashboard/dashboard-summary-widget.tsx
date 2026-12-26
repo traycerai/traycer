@@ -10,7 +10,7 @@ import {
   FactoryWidgetFailed,
 } from "@/components/factory-dashboard/factory-widget-card";
 import { useDashboardSandboxes } from "@/hooks/factory-dashboard/use-dashboard-sandboxes";
-import { TASK_SANDBOX_PAGE_ROWS } from "@/hooks/usage-analytics/use-sandbox-usage-summary-query";
+import { SANDBOX_USAGE_PAGE_ROWS } from "@/hooks/usage-analytics/use-sandbox-usage-summary-query";
 import { useDashboardUsageQuery } from "@/hooks/factory-dashboard/use-dashboard-usage-query";
 import {
   useWorkSummary,
@@ -399,7 +399,7 @@ function SandboxesLine(): ReactNode {
   const { openerFor } = useDashboardTabScope();
   const { view, without, hasNone } = useDashboardSandboxes({
     sortBy: "charge",
-    limit: TASK_SANDBOX_PAGE_ROWS,
+    limit: SANDBOX_USAGE_PAGE_ROWS,
   });
   const charged = view?.chargedMc ?? null;
   if (charged === null)
