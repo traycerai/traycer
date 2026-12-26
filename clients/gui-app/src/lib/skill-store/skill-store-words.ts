@@ -201,7 +201,7 @@ export function authorWhere(author: Author): string | null {
  * with the one task or bot it applies to when it applies to only one.
  */
 interface RequestWords {
-  /** New skill, Change, Where it applies, Deletion, Restore, or a repository's Update. */
+  /** New skill, Change, Who gets it, Deletion, Restore, or a repository's Update. */
   readonly action: string;
   /**
    * Who asked, then "in <task>" or "for <bot>": "Release bot · for Docs bot".
@@ -237,11 +237,9 @@ export function requestAction(
   if (isNewSkill(skill)) return "New skill";
   if (change.gone) return "Deletion";
   if (isRestore(skill, change)) return "Restore";
-  // Where it applies only when that is all it changes: a change of both, or
+  // Who gets it only when that is all it changes: a change of both, or
   // of neither, reads as a Change.
-  return change.changes.places && !change.changes.text
-    ? "Where it applies"
-    : "Change";
+  return change.changes.places && !change.changes.text ? WHO_GETS_IT : "Change";
 }
 
 /** The bell's line under a waiting change's skill. */
@@ -283,7 +281,7 @@ function waitingRowPromptKind(
   if (change.gone) return "deletion";
   if (isRestore(skill, change)) return "restore";
   return change.changes.places && !change.changes.text
-    ? "where it applies"
+    ? "who gets it"
     : "change";
 }
 
@@ -352,6 +350,9 @@ export function reviewSelectedWaitingPrompt(
   return `Go through these skill changes waiting in ${environmentName} with me: ${listed}. Tell me what each one would change and what you would do with it. Wait for my go-ahead before you settle any of them.`;
 }
 
+/** What the page calls the places a skill applies: a column, a field, a filter. */
+export const WHO_GETS_IT = "Who gets it";
+
 export interface PlaceWords {
   readonly text: string;
   readonly tooltip: string;
@@ -363,10 +364,10 @@ export function ownerEnvironmentName(owner: SkillOwner): string {
 }
 
 /**
- * Where a skill applies, as its chip and "Applies to" say it: the whole of
- * `environment` (the one it belongs to), Everywhere (that team's and each
- * member's Personal), or only the tasks and bots it is given to, the first by
- * name and "+N" for the rest, which the tooltip names.
+ * Who gets a skill, as its chip and "Who gets it" say it: all of `environment`
+ * (the one it belongs to), that team and each member's Personal, or only the
+ * tasks and bots it is given to, the first by name and "+N" for the rest, which
+ * the tooltip names.
  */
 export function reachWords(
   places: SkillInUse["places"],
@@ -374,7 +375,7 @@ export function reachWords(
 ): PlaceWords {
   if (places.some((place) => place.kind === "all_users"))
     return {
-      text: "Everywhere",
+      text: `${environment} and Personal`,
       tooltip: `Every agent in ${environment}, and in each member's Personal.`,
     };
   if (

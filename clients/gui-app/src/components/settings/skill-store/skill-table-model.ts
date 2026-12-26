@@ -4,6 +4,9 @@ import {
   type SkillSetting,
 } from "@/lib/skill-store/skill-store-answers";
 import {
+  WHO_GETS_IT,
+  ownerEnvironmentName,
+  reachWords,
   skillModeLabel,
   type BotPlace,
   type TaskOrBotPlace,
@@ -11,11 +14,13 @@ import {
 import type { SkillsPickEnvironment } from "@/lib/skill-store/skills-pick";
 import {
   TRAYCER_SOURCE,
+  environmentOwner,
   ownedHere,
   placeKey,
   rowMatches,
   sourceKey,
   whoKeys,
+  type ListPlace,
   type ListRow,
 } from "./skill-list-model";
 import {
@@ -37,7 +42,7 @@ import {
 } from "./table-values";
 
 export const COLUMN_NAMES: Readonly<Record<ValueColumn, string>> = {
-  who: "Who gets it",
+  who: WHO_GETS_IT,
   from: "Inherited from",
   source: "Source",
   mode: "Mode",
@@ -87,24 +92,26 @@ function statusValue({ off }: ListRow): ColumnValue {
   return off === null ? ON : OFF;
 }
 
-/** A place a skill applies, `title` naming its kind too: "Bot · Release bot". */
+/** A place a skill applies. `title` names its kind too, "Bot · Release bot", or says who everyone is. */
 export interface PlaceValue extends ColumnValue {
   readonly title: string;
 }
 
 export function placeValue(
   environment: SkillsPickEnvironment,
-  place: SkillPlace,
+  place: ListPlace,
 ): PlaceValue {
   const key = placeKey(place);
   switch (place.kind) {
-    case "all_users":
+    case "all_users": {
+      const words = reachWords([place], ownerEnvironmentName(place.team));
       return {
         key,
-        label: "Everywhere",
-        title: "Everywhere",
-        mark: { kind: "everywhere" },
+        label: words.text,
+        title: words.tooltip,
+        mark: { kind: "everyone" },
       };
+    }
     case "environment":
     case "all_environments": {
       const label = `All of ${environment.name}`;
@@ -267,10 +274,13 @@ function valueColumns(table: TableContents): readonly ValueColumn[] {
 
 type TaskPlace = Extract<TaskOrBotPlace, { kind: "factory" }>;
 
-/** The whole environment, Everywhere, then each task by name, with its bots by name. */
+/**
+ * The whole environment, everyone of the team (in Personal of each team a skill
+ * comes from), then each task by name, with its bots by name.
+ */
 function whoValues(
   environment: SkillsPickEnvironment,
-  places: readonly SkillPlace[],
+  places: readonly ListPlace[],
 ): readonly TableValue[] {
   const tasks = new Map<
     string,
@@ -287,7 +297,17 @@ function whoValues(
       if (!task.bots.has(botKey)) task.bots.set(botKey, place);
     }
   }
-  const value = (place: SkillPlace, bots: readonly TableValue[]) => {
+  const everyone = new Map(
+    [
+      ...(environment.personal
+        ? []
+        : [
+            { kind: "all_users" as const, team: environmentOwner(environment) },
+          ]),
+      ...places.filter((place) => place.kind === "all_users"),
+    ].map((place) => [placeKey(place), place]),
+  );
+  const value = (place: ListPlace, bots: readonly TableValue[]) => {
     const { key, label, mark } = placeValue(environment, place);
     return {
       key,
@@ -299,7 +319,9 @@ function whoValues(
   };
   return [
     value({ kind: "environment" }, []),
-    value({ kind: "all_users" }, []),
+    ...[...everyone.values()]
+      .map((place) => value(place, []))
+      .sort((a, b) => a.label.localeCompare(b.label)),
     ...[...tasks.values()]
       .sort((a, b) => byName(a.place, b.place))
       .map(({ place, bots }) =>
@@ -330,7 +352,7 @@ function byName(a: TaskOrBotPlace, b: TaskOrBotPlace): number {
 }
 
 /**
- * The bot's own, its task, the environment and Everywhere, in that order. A
+ * The bot's own, its task, the environment and everyone, in that order. A
  * level no skill comes from is left out.
  */
 function fromValues(
@@ -361,7 +383,7 @@ export function fromValue(
 
 function inheritedValue(
   environment: SkillsPickEnvironment,
-  place: SkillPlace,
+  place: ListPlace,
 ): PlaceValue {
   const value = placeValue(environment, place);
   switch (place.kind) {
@@ -570,10 +592,10 @@ function changedAt(row: ListRow): number {
   return row.lastChange?.at ?? 0;
 }
 
-/** Everywhere is widest, then the whole environment, each task, each bot; a row counts as its widest place. */
+/** Everyone is widest, then the whole environment, each task, each bot; a row counts as its widest place. */
 function widthOf(who: readonly TableValue[]): (row: ListRow) => number {
   const order = [
-    placeKey({ kind: "all_users" }),
+    ...who.filter(isEveryone).map(({ key }) => key),
     placeKey({ kind: "environment" }),
     ...who.filter(isTask).map((task) => task.key),
     ...who
@@ -584,6 +606,10 @@ function widthOf(who: readonly TableValue[]): (row: ListRow) => number {
   const rank = new Map(order.map((key, index) => [key, index]));
   return (row) =>
     Math.min(...whoKeys(row).map((key) => rank.get(key) ?? order.length));
+}
+
+function isEveryone(value: TableValue): boolean {
+  return value.mark?.kind === "everyone";
 }
 
 function isTask(value: TableValue): boolean {
@@ -600,7 +626,7 @@ export interface RowGroup {
 
 /**
  * The headings with rows, in their column's order; under "Who gets it",
- * Everywhere comes last. There, while places are ticked, a row stands only
+ * everyone comes last. There, while places are ticked, a row stands only
  * under those: its other places are not what was asked for.
  */
 export function groupedRows(
@@ -611,10 +637,9 @@ export function groupedRows(
 ): readonly RowGroup[] {
   const values = table.values[column];
   const ticked = column === "who" ? ticks.who : NO_TICKS.who;
-  const everywhere = (value: TableValue) => value.mark?.kind === "everywhere";
   return [
-    ...values.filter((value) => !everywhere(value)),
-    ...values.filter(everywhere),
+    ...values.filter((value) => !isEveryone(value)),
+    ...values.filter(isEveryone),
   ].flatMap((value) => {
     const keys =
       ticked.size === 0
@@ -639,7 +664,7 @@ function howItComes(table: TableContents, value: TableValue): RowGroup["how"] {
 
 /**
  * A repository's heading starts folded, and in a bot's table the environment's
- * and Everywhere's, unless it is ticked.
+ * and everyone's, unless it is ticked.
  */
 export function isFolded(
   { value }: RowGroup,
@@ -652,7 +677,7 @@ export function isFolded(
   const kind = value.mark?.kind;
   return (
     kind === "repository" ||
-    (column === "from" && (kind === "environment" || kind === "everywhere"))
+    (column === "from" && (kind === "environment" || kind === "everyone"))
   );
 }
 
@@ -660,7 +685,7 @@ export function isFolded(
  * The rows that reach the bot, one that is off among them, with "not in use" as
  * this bot has it: of several skills with one name that are on it gets the
  * nearest, and of two equally near the lower id. The order is the store's own (`skill-precedence.ts` in the services'
- * repository), where Traycer's skills come after Everywhere's.
+ * repository), where Traycer's skills come after everyone's.
  */
 function rowsOfBot(
   bot: BotPlace,
@@ -685,13 +710,13 @@ function rowsOfBot(
 }
 
 /** The nearest of a skill's places that reaches the bot. */
-function nearestPlace(bot: BotPlace, { places }: ListRow): SkillPlace {
+function nearestPlace(bot: BotPlace, { places }: ListRow): ListPlace {
   return places.reduce((nearest, place) =>
     distanceTo(bot, place) < distanceTo(bot, nearest) ? place : nearest,
   );
 }
 
-/** How far a place is from the bot, from its own to Everywhere; infinite for one that does not reach it. */
+/** How far a place is from the bot, from its own to everyone; infinite for one that does not reach it. */
 function distanceTo(bot: BotPlace, place: SkillPlace): number {
   switch (place.kind) {
     case "bot":

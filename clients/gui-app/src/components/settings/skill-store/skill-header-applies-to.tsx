@@ -33,7 +33,7 @@ interface Narrowing {
 }
 
 /**
- * "Applies to" in an opened skill's header. The change is sent on the base
+ * "Who gets it" in an opened skill's header. The change is sent on the base
  * the skill stood on when the panel opened, so one made meanwhile makes it
  * stale. A choice that takes the skill from no agent is sent at once; one
  * that takes it from some asks once first, with the line saying who loses
@@ -126,7 +126,7 @@ function NarrowQuestion(props: {
         className="flex w-[min(92vw,28rem)] flex-col sm:max-w-md"
         onCloseAutoFocus={(event) => {
           // The panel's Apply that asked is gone by now; the keyboard goes
-          // back to the "Applies to" button, where the person was.
+          // back to the "Who gets it" button, where the person was.
           const button = props.trigger.current;
           if (button === null || !button.isConnected) return;
           event.preventDefault();

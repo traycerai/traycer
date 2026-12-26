@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { Bot, GitBranch, Globe, Layers, User, Users } from "lucide-react";
+import { Bot, GitBranch, Layers, User, Users } from "lucide-react";
 import { taskBadgeColor } from "@/components/layout/tabs/side-strip/task-list-grouping";
 import { FactoryBadge } from "@/components/task-bots/factory-badge";
 import { HarnessIcon } from "@/components/home/pickers/harness-icon";
@@ -34,9 +34,8 @@ function Drawn({ mark }: { readonly mark: ValueMark }): ReactNode {
     case "person":
       return <User className="size-3.5" />;
     case "team":
+    case "everyone":
       return <Users className="size-3.5" />;
-    case "everywhere":
-      return <Globe className="size-3.5" />;
     case "task":
       return <Layers className="size-3.5" />;
     case "factory":

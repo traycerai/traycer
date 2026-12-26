@@ -22,6 +22,7 @@ import {
   authorName,
   formatNaturalList,
   requestAction,
+  WHO_GETS_IT,
   reviewAttachedWaitingPrompt,
   skillsToReview,
 } from "@/lib/skill-store/skill-store-words";
@@ -158,7 +159,7 @@ function columnsIn(
     },
     {
       id: "who",
-      label: "Who gets it",
+      label: WHO_GETS_IT,
       valuesOf: ({ places }) =>
         places.length === 0
           ? [{ key: NOT_IN_USE, label: NOT_IN_USE, mark: null }]
@@ -297,7 +298,7 @@ function WaitingTable(props: {
                 }
               : null
           }
-          names={["Skill", "What", "From", "Who gets it", "When"]}
+          names={["Skill", "What", "From", WHO_GETS_IT, "When"]}
           actions={
             <>
               {review(chosen)}
@@ -321,7 +322,7 @@ function WaitingTable(props: {
           {head("name", "Skill")}
           {head("what", "What")}
           {head("from", "From")}
-          {head("who", "Who gets it")}
+          {head("who", WHO_GETS_IT)}
           {head("when", "When")}
         </TickableTableHeads>
         <TableRowsBody

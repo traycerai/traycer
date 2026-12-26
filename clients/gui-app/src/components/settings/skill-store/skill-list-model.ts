@@ -6,7 +6,6 @@ import {
   type DeletedSkill,
   type ListedSkill,
   type ListedSkillSource,
-  type SkillInUse,
   type SkillList,
   type SkillOwner,
   type SkillPlace,
@@ -104,7 +103,7 @@ export interface ListRow {
   readonly name: string;
   /** The description as one line: what the row draws and what search matches. */
   readonly descriptionLine: string;
-  readonly places: SkillInUse["places"];
+  readonly places: readonly ListPlace[];
   readonly owner: SkillOwner;
   /** The repository it was imported from, pinned ones included, or null. */
   readonly source: ListedSkillSource | null;
@@ -128,7 +127,7 @@ export interface ListRow {
 }
 
 /** Where every one of Traycer's skills applies: they are never narrowed. */
-const WHOLE_ENVIRONMENT: SkillInUse["places"] = [{ kind: "all_environments" }];
+const WHOLE_ENVIRONMENT: readonly ListPlace[] = [{ kind: "all_environments" }];
 
 /** Every row of the environment's list: its skills with a copy in use, and Traycer's skills, also those that are off. */
 export function listRows(
@@ -137,7 +136,15 @@ export function listRows(
 ): readonly ListRow[] {
   const owner = environmentOwner(environment);
   return [
-    ...list.skills.filter(hasCopy).map((skill) => rowInUse(skill, list.skills)),
+    ...list.skills
+      .filter(hasCopy)
+      .map((skill) =>
+        rowInUse(
+          skill,
+          list.skills,
+          environment.personal ? skill.owner : owner,
+        ),
+      ),
     ...list.traycerSkills.map((skill) => traycerRow(skill, owner)),
   ];
 }
@@ -149,6 +156,7 @@ function hasCopy(skill: ListedSkill): skill is SkillWithCopy {
 function rowInUse(
   skill: SkillWithCopy,
   skills: readonly ListedSkill[],
+  team: SkillOwner,
 ): ListRow {
   const { inUse } = skill;
   return {
@@ -157,7 +165,7 @@ function rowInUse(
     name: inUse.name,
     descriptionLine:
       inUse.description === null ? "" : collapseToSingleLine(inUse.description),
-    places: inUse.places,
+    places: listPlaces(inUse.places, team),
     owner: skill.owner,
     source: skill.source,
     setting: skillSettingOf(skill),
@@ -215,6 +223,23 @@ export function sourceKey(
   return row.source === null ? "here" : `repository:${row.source.label}`;
 }
 
+/**
+ * A place as a list shows it. Personal lists the skills of several teams, so
+ * one that everyone gets says of which team.
+ */
+export type ListPlace =
+  | Exclude<SkillPlace, { readonly kind: "all_users" }>
+  | { readonly kind: "all_users"; readonly team: SkillOwner };
+
+function listPlaces(
+  places: readonly SkillPlace[],
+  team: SkillOwner,
+): readonly ListPlace[] {
+  return places.map((place) =>
+    place.kind === "all_users" ? { ...place, team } : place,
+  );
+}
+
 /** Who gets a skill, a key for each of its places. */
 export function whoKeys(row: ListRow): readonly string[] {
   return [...new Set(row.places.map(placeKey))];
@@ -224,10 +249,10 @@ export function whoKeys(row: ListRow): readonly string[] {
  * The tasks this person cannot open share one key, and so do such bots of one
  * task: nothing tells them apart on screen.
  */
-export function placeKey(place: SkillPlace): string {
+export function placeKey(place: ListPlace): string {
   switch (place.kind) {
     case "all_users":
-      return "everywhere";
+      return `everyone:${place.team.environmentId ?? ""}`;
     case "environment":
     case "all_environments":
       return "environment";
@@ -244,7 +269,9 @@ function taskKey(taskId: string | null, name: string | null): string {
   return `task:${name === null || taskId === null ? "" : taskId}`;
 }
 
-function environmentOwner(environment: SkillsPickEnvironment): SkillOwner {
+export function environmentOwner(
+  environment: SkillsPickEnvironment,
+): SkillOwner {
   return environment.personal
     ? { kind: "user", name: null, environmentId: environment.environmentId }
     : {
@@ -296,7 +323,7 @@ export interface WaitingRow {
   /** One-line description for the row. */
   readonly descriptionLine: string;
   /** Where the skill or waiting change applies here, for the reach chip. */
-  readonly places: readonly SkillPlace[];
+  readonly places: readonly ListPlace[];
   /** Earliest waiting timestamp across `changes`, used for longest-waiting-first order. */
   readonly oldestAt: number;
   /** Newest waiting timestamp across `changes`, shown as the row's age. */
@@ -323,7 +350,10 @@ export function waitingRows(
           skill,
           changes,
           descriptionLine: waitingRowDescription(skill, changes),
-          places: waitingRowPlaces(skill, changes),
+          places: listPlaces(
+            waitingRowPlaces(skill, changes),
+            environmentOwner(environment),
+          ),
           oldestAt: Math.min(...changes.map((change) => change.at)),
           latestAt: first.at,
         },

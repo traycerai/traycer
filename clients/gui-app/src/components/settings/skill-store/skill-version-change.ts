@@ -192,7 +192,7 @@ function entryFileSide(version: SkillVersion | null): SkillFileRef | null {
     : { version: version.version, sha256: file.sha256 };
 }
 
-/** The version changes where the skill applies and no file, as "Applies to" does. */
+/** The version changes where the skill applies and no file, as "Who gets it" does. */
 export function movesOnly(change: VersionChange): boolean {
   return change.moved !== null && change.files.length === 0;
 }

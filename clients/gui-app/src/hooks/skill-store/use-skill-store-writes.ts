@@ -340,7 +340,7 @@ export interface ChangeableSkill {
 }
 
 /**
- * The skill as Remove, Applies to and Restore this version take it, or
+ * The skill as Remove, Who gets it and Restore this version take it, or
  * null where there is no version for them to build on. A change waiting on
  * the skill also stops them; the caller asks that of the skill, and says so.
  */
@@ -800,7 +800,7 @@ export interface SkillAppliesToWrite {
 }
 
 /**
- * "Applies to" on a skill with a copy in use, from its own environment. It
+ * "Who gets it" on a skill with a copy in use, from its own environment. It
  * sends the places the person chose on top of `base`, against which the server
  * resolves those the person cannot open. History's reason uses the places
  * shown when the person opened the panel.

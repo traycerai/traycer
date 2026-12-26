@@ -8,7 +8,7 @@ import { TraycerSkillSwitchAndBin } from "./skill-switch-and-bin";
 /**
  * One of Traycer's skills over the list: its text, and its switch. It always
  * has Traycer's latest text and applies to all of the environment, so it has no
- * mode, no History and nothing under "Applies to".
+ * mode, no History and nothing under "Who gets it".
  */
 export function TraycerSkillDialog(props: {
   readonly environmentId: string;

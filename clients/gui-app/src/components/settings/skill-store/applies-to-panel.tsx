@@ -47,6 +47,7 @@ import {
   type PlacesOfTask,
 } from "@/lib/skill-store/skill-applies-to";
 import {
+  WHO_GETS_IT,
   reachWords,
   type TaskOrBotPlace,
 } from "@/lib/skill-store/skill-store-words";
@@ -63,8 +64,8 @@ const SEARCH_DEBOUNCE_MS = 200;
 const NEXT_PAGE_MARGIN_PX = 36;
 
 /**
- * "Applies to" as a button with its words, opening the panel that changes
- * it: in an opened skill's header, after "Applies to" in muted words, and as
+ * "Who gets it" as a button with its words, opening the panel that changes
+ * it: in an opened skill's header, after "Who gets it" in muted words, and as
  * a field of Add skill, named by the field's label. The caller holds whether
  * it is open. The panel starts from `appliesTo`. `appliesNow` is where the
  * skill applies now, from which the panel says who loses it; null for a
@@ -126,7 +127,7 @@ export function AppliesToPopover({
             >
               {place === "header" ? (
                 <span className="font-normal text-muted-foreground">
-                  Applies to
+                  {WHO_GETS_IT}
                 </span>
               ) : null}
               <span id={wordsId} className="min-w-0 truncate">
@@ -159,7 +160,7 @@ export function AppliesToPopover({
   );
 }
 
-/** "Applies to" of a skill not added yet, in Add skill, beside its name `labelledBy`. */
+/** "Who gets it" of a skill not added yet, in Add skill, beside its name `labelledBy`. */
 export function NewSkillAppliesTo(props: {
   readonly environment: SkillsPickEnvironment;
   readonly labelledBy: string;
@@ -289,7 +290,7 @@ function AppliesToPanel(props: {
   );
 }
 
-/** "All of …" or Everywhere: a box, its words, and an information mark saying who gets the skill. */
+/** "All of …" or "… and Personal": a box, its words, and an information mark saying who that is. */
 function WideBox(props: {
   readonly box: Extract<
     AppliesTo,

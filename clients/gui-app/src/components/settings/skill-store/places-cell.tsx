@@ -1,9 +1,9 @@
 import type { ReactNode } from "react";
 import type { TaskKind } from "@traycer/protocol/host/epic/task-kind";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
-import type { SkillPlace } from "@/lib/skill-store/skill-store-answers";
 import type { SkillsPickEnvironment } from "@/lib/skill-store/skills-pick";
 import { cn } from "@/lib/utils";
+import type { ListPlace } from "./skill-list-model";
 import { placeValue, type PlaceValue } from "./skill-table-model";
 import { SkillValueMark } from "./skill-value-mark";
 
@@ -18,7 +18,7 @@ const PLACES_NAMED = 2;
  */
 export function PlacesCell(props: {
   readonly environment: SkillsPickEnvironment;
-  readonly places: readonly SkillPlace[];
+  readonly places: readonly ListPlace[];
   /** The heading over the row says it already. */
   readonly said: boolean;
   /** Its column of the table. */
@@ -71,14 +71,14 @@ const WHOLE_TASK_LABEL: Readonly<Record<TaskKind, string>> = {
 };
 
 /** Under a task's heading an empty cell would look as if nobody gets the skill. */
-function wholeTask(places: readonly SkillPlace[]): string | null {
+function wholeTask(places: readonly ListPlace[]): string | null {
   const [place] = places;
   if (place.kind !== "factory") return null;
   return WHOLE_TASK_LABEL[place.taskKind];
 }
 
 /** Told apart even where this person cannot open the places, which look the same. */
-function placeId(place: SkillPlace): string {
+function placeId(place: ListPlace): string {
   if (place.kind === "factory") return place.taskId;
   return place.kind === "bot"
     ? `${place.taskId ?? ""}:${place.chatId}`

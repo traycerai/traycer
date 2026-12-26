@@ -48,6 +48,7 @@ import {
   type WaitingChange,
 } from "@/lib/skill-store/skill-store-answers";
 import {
+  WHO_GETS_IT,
   NO_OWN_HOST_FOR_AGENT_REVIEW,
   WAITING_FOR_AN_ADMIN,
   authorName,
@@ -60,7 +61,6 @@ import {
 import { AuthorChatMark } from "./author-chat-mark";
 import {
   ACCEPTING_RESTORES,
-  APPLIES_TO,
   ONCE_ACCEPTED,
   READ_CHANGE_FAILED,
   REVIEW_DIFF_HEADINGS,
@@ -648,7 +648,7 @@ function CompetingNewSkillReview(props: {
             {places.length === 0 ? null : (
               <span className="flex min-w-0 items-center gap-1.5">
                 <span className="shrink-0 text-muted-foreground">
-                  {APPLIES_TO}
+                  {WHO_GETS_IT}
                 </span>
                 <SkillPlaceChip
                   places={[places[0], ...places.slice(1)]}
@@ -1129,7 +1129,9 @@ function NewSkillReviewSummary(props: {
       <div className="flex flex-wrap items-center gap-x-4 gap-y-2 pt-2">
         {props.places.length === 0 ? null : (
           <span className="flex min-w-0 items-center gap-1.5">
-            <span className="shrink-0 text-muted-foreground">{APPLIES_TO}</span>
+            <span className="shrink-0 text-muted-foreground">
+              {WHO_GETS_IT}
+            </span>
             <SkillPlaceChip
               places={[props.places[0], ...props.places.slice(1)]}
               owner={props.skill.owner}

@@ -67,7 +67,7 @@ export const NO_CHANGES = "No changes.";
 /** In place of a diff, under a move that changes no file. */
 export const NO_FILE_CHANGES = "No file changes.";
 
-/** The one question before "Applies to" narrows a skill; the line under it says who loses it. */
+/** The one question before "Who gets it" narrows a skill; the line under it says who loses it. */
 export function narrowTitle(name: string): string {
   return `Narrow ${name}?`;
 }
@@ -314,7 +314,7 @@ export const DERIVED_FROM_TOOLTIP = "Started as a copy of this skill.";
 
 export const READ_SKILL_FAILED = "Couldn't read this skill.";
 
-/** The tooltip on each control of a skill that a waiting change turns off: Applies to, Delete and Restore this version. */
+/** The tooltip on each control of a skill that a waiting change turns off: Who gets it, Delete and Restore this version. */
 export const UNAVAILABLE_WHILE_WAITING =
   "Unavailable while a change waits for approval.";
 
@@ -334,12 +334,12 @@ export interface DeletionQuestion {
 
 /**
  * What Delete asks, from the skill as the row shows it: a member's deletion of
- * a skill that holds changes waits whole, and one of an Everywhere skill stops
+ * a skill that holds changes waits whole, and one of a skill everyone gets stops
  * here and waits for the rest. The notice afterwards says what the store did.
  *
  * `team`: whose the skill is, when it is asked in Personal; null where the
  * skill is the page's own. A team's skill reaches Personal only as one that
- * applies Everywhere, so an admin takes it from everyone in the team. The
+ * everyone gets, so an admin takes it from everyone in the team. The
  * store refuses a `viewer` of the team.
  */
 export function deletionQuestion(
@@ -492,8 +492,7 @@ export function changeFrom(skill: ListedSkill, change: WaitingChange): string {
   return `Change from ${who}`;
 }
 
-/** The review of a new skill: where it would apply, and the mode it has once accepted. */
-export const APPLIES_TO = "Applies to";
+/** The review of a new skill: the mode it has once accepted. */
 export const ONCE_ACCEPTED = "Once accepted";
 
 export function whyLine(reason: string): string {
@@ -507,7 +506,7 @@ export function renamesTo(name: string): string {
   return `Renames it to ${name}.`;
 }
 
-/** A move of where the skill applies, in the words its chip uses: "Moves it from All of acme to Everywhere." */
+/** A move of where the skill applies, in the words its chip uses: "Moves it from All of acme to acme and Personal." */
 export function movesBetween(from: string, to: string): string {
   return `Moves it from ${from} to ${to}.`;
 }

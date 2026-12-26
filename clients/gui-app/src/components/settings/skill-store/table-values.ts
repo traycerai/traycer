@@ -4,7 +4,8 @@ import type { ProviderId } from "@traycer/protocol/host/provider-schemas";
 /** The picture before a value: who gets a skill, or where it is from. */
 export type ValueMark =
   | { readonly kind: "environment"; readonly personal: boolean }
-  | { readonly kind: "everywhere" }
+  /** A whole team and each member's Personal. */
+  | { readonly kind: "everyone" }
   | { readonly kind: "task" }
   | { readonly kind: "factory"; readonly appearance: TaskAppearance | null }
   | { readonly kind: "bot" }

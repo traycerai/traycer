@@ -249,7 +249,7 @@ export function runWords(run: ChangeRun): string {
         ...(change.text
           ? [by.source === null ? "Edited" : `Updated from ${by.source}`]
           : []),
-        ...(change.places ? ["Applies to changed"] : []),
+        ...(change.places ? ["Changed who gets it"] : []),
       ].join(" · ");
   }
 }

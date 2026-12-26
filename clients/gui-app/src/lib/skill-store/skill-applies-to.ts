@@ -1,5 +1,6 @@
 import type { SkillInUse, SkillPlace } from "./skill-store-answers";
 import {
+  WHO_GETS_IT,
   reachWords,
   taskOrBotName,
   type BotPlace,
@@ -8,8 +9,8 @@ import {
 import type { BotPick, SkillsPick } from "./skills-pick";
 
 /**
- * Where a person sets a skill to apply, in an opened skill's "Applies to" and
- * in Add skill: all of its environment; Everywhere, a team's environment and
+ * Where a person sets a skill to apply, in an opened skill's "Who gets it" and
+ * in Add skill: all of its environment; everyone, a team's environment and
  * each member's Personal; or only some of its tasks and bots. A task or bot
  * keeps the name the list or the search gave it, null for one this person
  * cannot open.
@@ -21,7 +22,7 @@ export type AppliesTo =
 
 type TaskOrBotPlaces = [TaskOrBotPlace, ...TaskOrBotPlace[]];
 
-/** One checkbox of the "Applies to" panel. */
+/** One checkbox of the "Who gets it" panel. */
 export type AppliesToBox =
   | { readonly kind: "environment" }
   | { readonly kind: "all_users" }
@@ -209,7 +210,7 @@ export function isTicked(
 
 /**
  * The panel's choice after a box is ticked or unticked. "All of …" and
- * Everywhere each stand alone: ticking either clears the tasks and bots, and
+ * everyone each stand alone: ticking either clears the tasks and bots, and
  * ticking a task or bot clears them. Unticking the last box leaves nothing
  * ticked, which Apply does not take.
  */
@@ -261,7 +262,7 @@ export function appliesToReason(
   environment: string,
 ): string {
   const after = appliesAfter(appliesTo, openedPlaces);
-  return `Applies to: ${reachWords(placesOf(after), environment).text}`;
+  return `${WHO_GETS_IT}: ${reachWords(placesOf(after), environment).text}`;
 }
 
 /** A task by its id and a bot by its task and chat, as a write names them: the server finds where each one is. */

@@ -165,7 +165,7 @@ export function SkillDialog(props: {
 }
 
 /**
- * "Applies to" of a skill with a copy in use, offered as Delete is; on a
+ * "Who gets it" of a skill with a copy in use, offered as Delete is; on a
  * followed skill, only to its reviewer. It is set from the skill's own
  * environment: a team's skill listed in Personal is still the team's.
  */
@@ -317,7 +317,7 @@ function DeletedLine(props: {
 export function SkillDialogFrame(props: {
   readonly name: string;
   readonly marks: SkillMarks;
-  /** "Applies to", beside the name; null where it cannot be changed. */
+  /** "Who gets it", beside the name; null where it cannot be changed. */
   readonly appliesTo: ReactNode;
   readonly controls: ReactNode;
   readonly lines: ReactNode;
