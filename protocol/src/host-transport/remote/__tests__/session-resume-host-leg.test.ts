@@ -2176,11 +2176,11 @@ describe("RemoteSession host-leg resume", () => {
       guardHostDispatch(signal, () => authorized);
 
       const socket = host.live().socket;
-      const before = socket.binarySends;
+      const sent = socket.waitForBinarySendAfter(socket.binarySends);
       host.live().dropInbound = true;
       const handedOver = track(callOn(session, signal));
-      await advanceUntil(() => socket.binarySends > before, 20_000);
-      await step(1_000);
+      await sent;
+      await host.settle();
 
       host.detach();
       const queued = track(callOn(session, signal));

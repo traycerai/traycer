@@ -10,10 +10,7 @@ import {
   hostClientUnavailableError,
   useHostMutation,
 } from "@/hooks/host/use-host-query";
-import {
-  epicIndexConfirmationOf,
-  subscribeToEpicIndexConfirmationLoss,
-} from "@/hooks/epic/use-epic-index-question";
+import { epicIndexConfirmationOf } from "@/hooks/epic/use-epic-index-question";
 import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
 import { isEditableRole } from "@/lib/epic-permissions";
 import type { HostRpcRegistry } from "@/lib/host";
@@ -178,13 +175,11 @@ type CreateArtifactVariables = CreateArtifactRequest & {
  * One press of Add on a task read through its index lane. The create goes out,
  * and is sent again after a lost answer, only while what it was pressed on
  * stands: the same index confirmation and client, a role that may edit, and
- * for a child the same parent, live under that confirmation.
+ * for a child no answer that its parent is gone or replaced.
  */
 interface PagedCreatePress {
   /** The key of the variables pressed with, which a press again with them keeps. */
   readonly writeKey: string;
-  /** Settles once the parent is answered, or no longer can be. */
-  readonly parentAnswered: Promise<void>;
   /** Read as the request leaves each queue, dial and retry it waits on. */
   readonly signal: AbortSignal;
   /** Whether the press's own check stopped the request. */
@@ -193,7 +188,6 @@ interface PagedCreatePress {
 }
 
 interface PressedParent {
-  readonly answered: Promise<void>;
   readonly stands: () => boolean;
   readonly release: () => void;
 }
@@ -241,42 +235,26 @@ function pressedIdentity(
 
 /**
  * Binds a child to the parent the press saw, and pins that parent for as long
- * as the create lasts: a tree row holds no pin, and a drawn row does not prove
- * its artifact is still there. A press that saw no parent never stands.
+ * as the create lasts: a tree row holds no pin. An answer that came under the
+ * confirmation in force stops the create where it shows the parent gone, or
+ * another artifact than the press saw. Nothing waits for one: the host checks
+ * the parent as it creates the child.
  */
 function pressParent(
   session: ArtifactIndexSession,
-  confirmation: string,
   parentId: string,
 ): PressedParent {
   const pressed = pressedIdentity(session, parentId);
-  if (pressed === null) {
-    return {
-      answered: Promise.resolve(),
-      stands: () => false,
-      release: () => undefined,
-    };
-  }
-  const releasePin = session.acquirePin(parentId, "row");
-  const ended = new AbortController();
-  const stopWatching = subscribeToEpicIndexConfirmationLoss(
-    session,
-    confirmation,
-    () => ended.abort(),
-  );
   return {
-    answered: session
-      .awaitPinAnswer(parentId, "row", ended.signal)
-      .then(() => undefined),
     stands: () => {
+      if (!session.pinAnswerConfirmed(parentId)) return true;
       const current = confirmedIdentity(session, parentId);
-      return current !== null && sameLaneIdentity(current, pressed);
+      return (
+        current !== null &&
+        (pressed === null || sameLaneIdentity(current, pressed))
+      );
     },
-    release: () => {
-      stopWatching();
-      ended.abort();
-      releasePin();
-    },
+    release: session.acquirePin(parentId, "row"),
   };
 }
 
@@ -312,7 +290,7 @@ function pressPagedCreate(
   const parent =
     session === null || confirmation === null || parentId === null
       ? null
-      : pressParent(session, confirmation, parentId);
+      : pressParent(session, parentId);
   const stands = (): boolean =>
     session !== null &&
     confirmation !== null &&
@@ -328,7 +306,6 @@ function pressPagedCreate(
   let stopped = false;
   return {
     writeKey: writeKeyForVariables(variables),
-    parentAnswered: parent?.answered ?? Promise.resolve(),
     signal: guardHostDispatch(new AbortController().signal, () => {
       const current = stands();
       if (!current) stopped = true;
@@ -362,14 +339,7 @@ export function useEpicCreateArtifact() {
       isMarkdownArtifactKind(variables.artifactType)
         ? null
         : { method: "epic.createArtifact", version: { major: 1, minor: 1 } },
-    // The submitted object itself: `prepareRequest` finds its press by it.
     mapVariables: (variables: CreateArtifactVariables) => variables,
-    // Before the dispatch checks the press's sign-in, never between that check
-    // and the send.
-    prepareRequest: async (request) => {
-      await pagedCreatePresses.get(request)?.parentAnswered;
-      return request;
-    },
     dispatchSignalFor: (variables) => pagedCreatePresses.get(variables)?.signal,
     // An abort is otherwise silent, as a person's own navigation. A create
     // stopped by its press's check reads as one with no client to send it.

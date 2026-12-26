@@ -38,25 +38,21 @@
  *   its own artifact live. That sighting rides the reply, so the queue judges
  *   the move on it too. A move not yet answered cannot undo one already
  *   committed.
- * - **The last check.** A move goes out only while current raw rows still
- *   show every link of its path: a live pin that matches, or, while the pin
- *   has no answer, a current listed row that matches. A write whose artifact
- *   is deleted or replaced, or whose authority the pins no longer answer for,
- *   does not go out either. The request names only the artifact's id, so the
- *   host applies it to whatever artifact holds the id when it lands: one
- *   that replaced the write's artifact after this check is renamed, restated
- *   or moved on the host, not just drawn so.
+ * - **The last check.** A write whose authority the pins no longer answer for
+ *   does not go out, nor one a current answer refutes: its artifact deleted,
+ *   no artifact's id or another artifact under it, or for a move a link of its
+ *   path gone, replaced or under another parent. Current means given under the
+ *   index confirmation that holds now; an earlier answer decides nothing, for
+ *   the write or against it, and neither does a listed row. No write waits for
+ *   an answer: the host judges it on what it holds. The request names only the
+ *   artifact's id, so the host applies it to whatever artifact holds the id
+ *   when it lands.
  * - **Standing.** A request can wait after that check: behind another in the
  *   host coordinator, on a dial, or before a transport retry. `standing` is
- *   read again as it leaves each of them. While the record mode or the index
- *   lane is not current the write is held, unsent. Once they are, it goes out
- *   only on an answer that came under the confirmation then current, or a
- *   current listed row where the pin has not answered yet, showing each
- *   artifact it names as it was: the same id, kind and creation time. An
- *   artifact deleted and restored with those unchanged reads as the same one.
- *   A write made on no known artifact has nothing to compare a row with, so it
- *   waits for its pin's own live answer. An answer that the id is deleted, or
- *   is no artifact's, refuses either write.
+ *   read again as it leaves each of them. While the record mode is not current
+ *   or the index is not confirmed the write is held, unsent. Once they are, the
+ *   last check decides. An artifact deleted and restored with its kind and
+ *   creation time unchanged reads as the same one.
  * - **Carried writes.** A write carried unsent from a replaced pool session
  *   keeps the evidence it was made on, in its intent, and executes under the
  *   authority this session bound it to as it was adopted: its hold, marks
@@ -541,15 +537,6 @@ export function createLaneWriteEvidence(
     return chain;
   }
 
-  function linkStands(link: LaneChainLink): boolean {
-    const row = rawRowOf(link.artifactId);
-    return (
-      row !== null &&
-      sameLaneIdentity(identityOf(row), link.identity) &&
-      row.parentId === link.parentId
-    );
-  }
-
   /**
    * Each carried write's verdict, judged once in queue order, so each write
    * reads its predecessors' verdicts rather than judging them again: up to
@@ -712,71 +699,29 @@ export function createLaneWriteEvidence(
   }
 
   /** Main's last check of a write made in this session. */
-  function passesLastCheck(
+  function isRefuted(
     intent: LaneWriteIntent,
     lane: LaneWriteAdmission,
   ): boolean {
-    if (records.authorityEpoch() !== lane.authorityEpoch) return false;
-    if (records.read(intent.artifactId)?.state === "deleted") return false;
-    // Another artifact under the id, as any current row shows it, whether
-    // the write's artifact came from its baseline or an earlier write.
-    const row = rawRowOf(intent.artifactId);
+    if (records.authorityEpoch() !== lane.authorityEpoch) return true;
+    // Made on no known artifact, it has none to compare a live one with.
+    const comparesNothing =
+      lane.identity === null && answerOf(intent.artifactId).state === "live";
     if (
-      row !== null &&
-      lane.identity !== null &&
-      !sameLaneIdentity(identityOf(row), lane.identity)
+      !comparesNothing &&
+      liveAnswerOf(intent.artifactId, lane.identity) === "refuted"
     ) {
-      return false;
+      return true;
     }
     return (
-      lane.destinationChain === null || lane.destinationChain.every(linkStands)
+      lane.destinationChain?.some(({ artifactId, identity, parentId }) => {
+        const answer = liveAnswerOf(artifactId, identity);
+        return (
+          answer === "refuted" ||
+          (answer !== "pending" && answer.parentId !== parentId)
+        );
+      }) === true
     );
-  }
-
-  /** Whether the artifact's pin has no answer, whatever a level lists. */
-  function isUnanswered(artifactId: string): boolean {
-    return (records.read(artifactId)?.state ?? "pending") === "pending";
-  }
-
-  /**
-   * Whether the lane still owes an answer for an artifact a write names: its
-   * pin's answer came under an earlier confirmation, or it has none and no
-   * current level lists the artifact.
-   */
-  function awaitsAnswer(artifactId: string): boolean {
-    return isUnanswered(artifactId)
-      ? records.listedArtifact(artifactId) === null
-      : !records.answerConfirmed(artifactId);
-  }
-
-  function awaitsWriteWitness(
-    artifactId: string,
-    lane: LaneWriteAdmission,
-  ): boolean {
-    const awaitsOwn =
-      lane.identity === null
-        ? !records.answerConfirmed(artifactId)
-        : awaitsAnswer(artifactId);
-    return (
-      awaitsOwn ||
-      lane.destinationChain?.some((link) => awaitsAnswer(link.artifactId)) ===
-        true
-    );
-  }
-
-  /**
-   * The verdict on a write made in this session once nothing it names is owed
-   * an answer. The last check alone reads an answer from before a reconnect as
-   * well, and an old `unknown` does not refute the write.
-   */
-  function verdictOnWitness(
-    intent: LaneWriteIntent,
-    lane: LaneWriteAdmission,
-  ): LaneWriteStanding {
-    return records.read(intent.artifactId)?.state !== "unknown" &&
-      passesLastCheck(intent, lane)
-      ? "send"
-      : "refuse";
   }
 
   function standingOf(
@@ -797,14 +742,19 @@ export function createLaneWriteEvidence(
     if (answersFor !== executesOn) return "refuse";
     // The queue settles a write whose record mode is gone for good.
     if (sources.scope()?.authorityEpoch !== executesOn) return "hold";
-    if (awaitsWriteWitness(intent.artifactId, lane)) return "hold";
-    if (!isCarried) return verdictOnWitness(intent, lane);
+    if (!records.indexConfirmed()) return "hold";
+    if (!isCarried) return isRefuted(intent, lane) ? "refuse" : "send";
     const proof = carriedVerdicts(commandId).get(commandId);
     if (proof === "pending") return "hold";
     return proof === "proven" ? "send" : "refuse";
   }
 
+  /**
+   * The answer the artifact's pin gave under the index confirmation that holds
+   * now. One kept from before is no answer: the lane is asked again.
+   */
   function answerOf(artifactId: string): PinAnswer {
+    if (!records.answerConfirmed(artifactId)) return { state: "unanswered" };
     const record = records.read(artifactId);
     if (record?.state === "deleted") return { state: "deleted" };
     if (record?.state === "unknown") return { state: "unknownId" };
@@ -1119,7 +1069,7 @@ export function createLaneWriteEvidence(
         (hold?.carried === true
           ? bound === null ||
             carriedVerdicts(commandId).get(commandId) !== "proven"
-          : !passesLastCheck(intent, lane))
+          : isRefuted(intent, lane))
       ) {
         return false;
       }

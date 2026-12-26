@@ -55,6 +55,11 @@ export interface ArtifactRecordPort {
   /** The authority the handle's index lane answers for, `null` before it states one. */
   readonly authorityEpoch: () => string | null;
   /**
+   * Whether the lane holds the task's index as confirmed now; `false` before
+   * it opens, or where the handle reads its projection.
+   */
+  readonly indexConfirmed: () => boolean;
+  /**
    * Whether the artifact's pin answer arrived under the index confirmation
    * that holds now (`ArtifactIndexSession.pinAnswerConfirmed`); `false` with
    * no answer, before the lane opens, or where the handle reads its

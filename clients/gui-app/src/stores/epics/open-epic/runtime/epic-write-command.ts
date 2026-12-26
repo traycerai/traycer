@@ -109,14 +109,15 @@ export interface LaneWriteAdmission {
    * The artifact the write is made on, decided once at enqueue for main and
    * the queue alike: the baseline's, else the one the latest earlier write
    * of the same field from this device, still held, was made on. `null`
-   * where neither: dispatch then waits for the pin to confirm a live row.
+   * where neither: the write is then refused only once its id is answered as
+   * deleted or no artifact's.
    */
   readonly identity: LaneArtifactIdentity | null;
   /**
    * A move's destination and each of its ancestors up to the root, as raw
    * rows showed them at enqueue, never the moved artifact; `[]` for a move to
-   * the root and `null` for any other write. Each send of the move is refused
-   * unless current rows still show every link.
+   * the root and `null` for any other write. A send of the move is refused
+   * once a current answer contradicts a link.
    */
   readonly destinationChain: readonly LaneChainLink[] | null;
 }
@@ -145,11 +146,11 @@ export function sightingShowsOwnArtifact(
 
 /**
  * Whether a write may go out as things stand now. `hold`: the task's record
- * mode, its index lane or this person's role is not current, or the lane has
- * not answered again for an artifact the write names, so nothing goes out and
- * the write stays queued. `refuse`: access was lost, or the lane answers for
- * another authority or shows an artifact gone or replaced, so the write never
- * goes out. A write made on no index lane always reads `send`.
+ * mode, its index lane or this person's role is not current, so nothing goes
+ * out and the write stays queued. `refuse`: access was lost, or the lane
+ * answers for another authority or shows an artifact gone, replaced or moved
+ * off the write's path, so the write never goes out. A write made on no index
+ * lane always reads `send`.
  */
 export type LaneWriteStanding = "send" | "hold" | "refuse";
 

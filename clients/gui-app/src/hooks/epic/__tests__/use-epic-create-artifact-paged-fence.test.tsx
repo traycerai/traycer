@@ -70,6 +70,7 @@ vi.mock("sonner", () => ({
 const EPIC = "epic-1";
 const PARENT = "parent";
 const BLOCKER = "blocker";
+const SECOND_BLOCKER = "second-blocker";
 const REFUSED_TOAST = "Couldn't create artifact.";
 
 interface Created {
@@ -83,6 +84,8 @@ type Outcome =
 interface HostScript {
   /** The first create applied stays unanswered until this resolves. */
   firstAnswer: Promise<void> | null;
+  /** Every create applied after the first stays unanswered until this resolves. */
+  laterAnswers: Promise<void> | null;
   /** Run as the first create is applied; its answer is then lost. */
   loseFirstAnswer: (() => void) | null;
 }
@@ -236,7 +239,7 @@ function openHost(script: HostScript): LocalHost {
         if (first !== undefined) return first;
         applied += 1;
         const created = { artifactId: `artifact-${String(applied)}` };
-        const held = applied === 1 ? script.firstAnswer : null;
+        const held = applied === 1 ? script.firstAnswer : script.laterAnswers;
         const answer = held === null ? created : held.then(() => created);
         if (key !== null) answers.set(key, answer);
         if (applied === 1 && script.loseFirstAnswer !== null) {
@@ -287,7 +290,7 @@ function openHost(script: HostScript): LocalHost {
 }
 
 function idleScript(): HostScript {
-  return { firstAnswer: null, loseFirstAnswer: null };
+  return { firstAnswer: null, laterAnswers: null, loseFirstAnswer: null };
 }
 
 async function openTask(options: RigOptions): Promise<Task> {
@@ -465,6 +468,19 @@ function expectRefused(outcome: Outcome): void {
   expect(toastMocks.toast).not.toHaveBeenCalled();
 }
 
+/** The press behind the blocker went out, keyed, after it. */
+function expectSentAfterBlocker(rig: Rig, outcome: Outcome): void {
+  expect(outcome).toEqual({
+    status: "created",
+    response: { artifactId: "artifact-2" },
+  });
+  expect(rig.host.arrivals).toHaveLength(2);
+  expect(keysOf(rig)[1]).not.toBeNull();
+  expect(keysOf(rig)[1]).not.toBe(BLOCKER);
+  expect(toastMocks.error).not.toHaveBeenCalled();
+  expect(toastMocks.toast).not.toHaveBeenCalled();
+}
+
 const PLACES = [
   { where: "at the root", parentId: null },
   { where: "under a parent", parentId: PARENT },
@@ -477,28 +493,6 @@ describe("a create on a paged task whose standing holds", () => {
     const outcome = await settled(pressAdd(rig.hook, parentId));
 
     expectSentOnce(rig, outcome);
-  });
-
-  it("is not sent under a parent before the parent's pin is answered", async () => {
-    const rig = await openRig(PAGED);
-    const scheduled = vi.spyOn(HostRequestCoordinator.prototype, "request");
-    rig.lane.mode = "queued";
-
-    const outcome = pressAdd(rig.hook, PARENT);
-    await vi.waitFor(() => {
-      expect(pinQueued(rig.lane)).toBe(true);
-      expect(rig.hook.result.current.isPending).toBe(true);
-    });
-
-    expect(scheduled).not.toHaveBeenCalled();
-    expect(rig.host.arrivals).toEqual([]);
-
-    act(() => {
-      rig.lane.flush();
-      rig.lane.mode = "sync";
-    });
-
-    expectSentOnce(rig, await settled(outcome));
   });
 
   it("is sent once when the parent is deleted and restored unchanged before the send", async () => {
@@ -515,30 +509,16 @@ describe("a create on a paged task whose standing holds", () => {
       expect(rig.session.pinAnswerConfirmed(PARENT)).toBe(true),
     );
 
-    const outcome = await waiting.release();
-
-    expect(outcome.status).toBe("created");
-    expect(rig.host.arrivals).toHaveLength(2);
-    expect(keysOf(rig)[1]).not.toBeNull();
-    expect(keysOf(rig)[1]).not.toBe(BLOCKER);
-    expect(toastMocks.error).not.toHaveBeenCalled();
-    expect(toastMocks.toast).not.toHaveBeenCalled();
+    expectSentAfterBlocker(rig, await waiting.release());
   });
 
   it("is still sent once after the hook unmounts before the send", async () => {
     const rig = await openRig(PAGED);
-    rig.lane.mode = "queued";
-    const outcome = pressAdd(rig.hook, PARENT);
-    await vi.waitFor(() => expect(pinQueued(rig.lane)).toBe(true));
-    expect(rig.host.arrivals).toEqual([]);
+    const waiting = await pressBehindBlocker(rig, variablesUnder(PARENT));
 
     rig.hook.unmount();
-    act(() => {
-      rig.lane.flush();
-      rig.lane.mode = "sync";
-    });
 
-    expectSentOnce(rig, await settled(outcome));
+    expectSentAfterBlocker(rig, await waiting.release());
   });
 
   it("releases the parent's pin once it is created", async () => {
@@ -683,6 +663,11 @@ const LOSSES: readonly StandingLoss[] = [
     lose: (rig) => rig.lane.remove([markerOf(PARENT)]),
   },
   {
+    loss: "the parent's id is no artifact's",
+    parentId: PARENT,
+    lose: (rig) => rig.lane.forget([PARENT]),
+  },
+  {
     loss: "the parent is replaced by one of another creation time",
     parentId: PARENT,
     lose: (rig) => rig.lane.upsert([entryOf(PARENT, { createdAt: 2 })]),
@@ -695,19 +680,17 @@ const LOSSES: readonly StandingLoss[] = [
 ];
 
 describe("a create on a paged task whose standing is lost before it leaves", () => {
-  it("is refused unsent, and settles, while it waits for the parent's answer", async () => {
+  it("is refused unsent with no answer about the parent", async () => {
     const rig = await openRig(PAGED);
     rig.lane.mode = "queued";
-    const outcome = pressAdd(rig.hook, PARENT);
-    await vi.waitFor(() => {
-      expect(pinQueued(rig.lane)).toBe(true);
-      expect(rig.hook.result.current.isPending).toBe(true);
-    });
+    const waiting = await pressBehindBlocker(rig, variablesUnder(PARENT));
+    await vi.waitFor(() => expect(pinQueued(rig.lane)).toBe(true));
+    expect(readArtifactPin(rig.session, PARENT, "row").state).toBe("pending");
 
     act(() => rig.lane.setIndexConfirmed(false));
 
-    expectRefused(await settled(outcome));
-    expect(rig.host.arrivals).toEqual([]);
+    expectRefused(await waiting.release());
+    expect(keysOf(rig)).toEqual([BLOCKER]);
   });
 
   it.each(LOSSES)(
@@ -725,52 +708,6 @@ describe("a create on a paged task whose standing is lost before it leaves", () 
 });
 
 describe("a create pressed on a paged task with nothing to stand on", () => {
-  it("is refused at once under a parent that nothing draws or pins", async () => {
-    const rig = await openRig({ ...PAGED, parentDrawn: false });
-
-    expectRefused(await settled(pressAdd(rig.hook, PARENT)));
-
-    expect(rig.host.arrivals).toEqual([]);
-    expect(
-      rig.lane.session.sentFrames.filter((frame) => frame.kind === "pin"),
-    ).toEqual([]);
-    // The lane would have answered: the press is what saw no parent.
-    const release = rig.session.acquirePin(PARENT, "row");
-    await vi.waitFor(() =>
-      expect(readArtifactPin(rig.session, PARENT, "row").state).toBe("live"),
-    );
-    release();
-  });
-
-  it("is refused under a parent whose only answer is from before the index confirmed again", async () => {
-    const rig = await openRig({ ...PAGED, parentDrawn: false });
-    // Another reader's pin, answered under the first confirmation.
-    disposals.push(rig.session.acquirePin(PARENT, "row"));
-    await vi.waitFor(() =>
-      expect(rig.session.pinAnswerConfirmed(PARENT)).toBe(true),
-    );
-    rig.lane.mode = "queued";
-    act(() => {
-      rig.lane.setIndexConfirmed(false);
-      rig.lane.setIndexConfirmed(true);
-    });
-    // The session asks for the pin again; the answer waits in the queue.
-    await vi.waitFor(() => expect(pinQueued(rig.lane)).toBe(true));
-    expect(epicIndexConfirmationOf(rig.session)).not.toBeNull();
-    expect(readArtifactPin(rig.session, PARENT, "row").state).toBe("live");
-    expect(rig.session.pinAnswerConfirmed(PARENT)).toBe(false);
-
-    const outcome = pressAdd(rig.hook, PARENT);
-    act(() => {
-      rig.lane.flush();
-      rig.lane.mode = "sync";
-    });
-
-    expectRefused(await settled(outcome));
-    expect(rig.session.pinAnswerConfirmed(PARENT)).toBe(true);
-    expect(rig.host.arrivals).toEqual([]);
-  });
-
   it.each(PLACES)(
     "is refused unsent $where while the index is not confirmed",
     async ({ parentId }) => {
@@ -796,24 +733,107 @@ describe("a create pressed on a paged task with nothing to stand on", () => {
   );
 });
 
-describe("a child create pressed on a drawn parent", () => {
-  it("is refused unsent when the parent's pin answers another creation time", async () => {
-    const rig = await openRig(PAGED);
-    rig.lane.mode = "queued";
-    const outcome = pressAdd(rig.hook, PARENT);
-    await vi.waitFor(() => expect(pinQueued(rig.lane)).toBe(true));
+const UNANSWERED_PARENTS = [
+  { parent: "a level draws", parentDrawn: true },
+  { parent: "nothing draws or pins", parentDrawn: false },
+];
 
-    act(() => {
-      rig.lane.upsert([entryOf(PARENT, { createdAt: 2 })]);
-      rig.lane.flush();
-      rig.lane.mode = "sync";
-    });
+interface StaleNegative {
+  readonly answer: string;
+  readonly change: (lane: FakeEpicIndexLane) => void;
+  /** The pin's view of that answer. */
+  readonly shown: object;
+}
 
-    expectRefused(await settled(outcome));
-    expect(rig.host.arrivals).toEqual([]);
+const STALE_NEGATIVES: readonly StaleNegative[] = [
+  {
+    answer: "the parent is deleted",
+    change: (lane) => lane.remove([markerOf(PARENT)]),
+    shown: { state: "deleted" },
+  },
+  {
+    answer: "the parent has another creation time",
+    change: (lane) => lane.upsert([entryOf(PARENT, { createdAt: 2 })]),
+    shown: { state: "live", row: { artifact: { createdAt: 2 } } },
+  },
+];
+
+describe("a child create and what is known of its parent", () => {
+  it.each(UNANSWERED_PARENTS)(
+    "is sent once, keyed, with no answer about a parent $parent",
+    async ({ parentDrawn }) => {
+      const rig = await openRig({ ...PAGED, parentDrawn });
+      // Holding the answer keeps the press, and so its pin, in place.
+      const answer = Promise.withResolvers<void>();
+      rig.script.firstAnswer = answer.promise;
+      rig.lane.mode = "queued";
+
+      const outcome = pressAdd(rig.hook, PARENT);
+      await vi.waitFor(() => {
+        expect(rig.host.arrivals).toHaveLength(1);
+        expect(pinQueued(rig.lane)).toBe(true);
+      });
+      expect(readArtifactPin(rig.session, PARENT, "row").state).toBe("pending");
+      answer.resolve();
+
+      expectSentOnce(rig, await settled(outcome));
+    },
+  );
+
+  it.each(STALE_NEGATIVES)(
+    "is sent once when the only answer that $answer is from before the index confirmed again",
+    async ({ change, shown }) => {
+      const rig = await openRig(PAGED);
+      // Another reader's pin, answered under the first confirmation.
+      disposals.push(rig.session.acquirePin(PARENT, "row"));
+      await vi.waitFor(() =>
+        expect(rig.session.pinAnswerConfirmed(PARENT)).toBe(true),
+      );
+      // The level's re-read waits, so it still draws the parent as it was.
+      rig.lane.mode = "queued";
+      act(() => change(rig.lane));
+      await vi.waitFor(() =>
+        expect(readArtifactPin(rig.session, PARENT, "row")).toMatchObject(
+          shown,
+        ),
+      );
+      expect(rig.session.pinAnswerConfirmed(PARENT)).toBe(true);
+      act(() => {
+        rig.lane.setIndexConfirmed(false);
+        rig.lane.setIndexConfirmed(true);
+      });
+      // The session asks for the pin again; the answer waits in the queue.
+      await vi.waitFor(() => expect(pinQueued(rig.lane)).toBe(true));
+      expect(epicIndexConfirmationOf(rig.session)).not.toBeNull();
+      expect(readArtifactPin(rig.session, PARENT, "row")).toMatchObject(shown);
+      expect(rig.session.pinAnswerConfirmed(PARENT)).toBe(false);
+
+      expectSentOnce(rig, await settled(pressAdd(rig.hook, PARENT)));
+
+      expect(rig.session.pinAnswerConfirmed(PARENT)).toBe(false);
+    },
+  );
+
+  it("is not compared with an identity learnt after a press that saw no parent", async () => {
+    const rig = await openRig({ ...PAGED, parentDrawn: false });
+    const waiting = await pressBehindBlocker(rig, variablesUnder(PARENT));
+    await vi.waitFor(() =>
+      expect(rig.session.pinAnswerConfirmed(PARENT)).toBe(true),
+    );
+    expect(readArtifactPin(rig.session, PARENT, "row").state).toBe("live");
+
+    act(() => rig.lane.upsert([entryOf(PARENT, { createdAt: 2 })]));
+    await vi.waitFor(() =>
+      expect(readArtifactPin(rig.session, PARENT, "row")).toMatchObject({
+        state: "live",
+        row: { artifact: { createdAt: 2 } },
+      }),
+    );
+
+    expectSentAfterBlocker(rig, await waiting.release());
   });
 
-  it("goes out once the pin confirms a row drawn from a range behind its level", async () => {
+  it("is refused when the pin answers another creation time than a row drawn behind its level", async () => {
     const rig = await openRig(PAGED);
     rig.lane.mode = "queued";
     // The level hears of its new revision; its re-read waits in the queue.
@@ -823,18 +843,21 @@ describe("a child create pressed on a drawn parent", () => {
         listedArtifactsOf(rig.session.store.getState(), PARENT),
       ).toHaveLength(0),
     );
-
-    const outcome = pressAdd(rig.hook, PARENT);
+    const waiting = await pressBehindBlocker(rig, variablesUnder(PARENT));
     await vi.waitFor(() => expect(pinQueued(rig.lane)).toBe(true));
-    expect(rig.host.arrivals).toEqual([]);
+
     act(() => {
+      rig.lane.upsert([entryOf(PARENT, { createdAt: 2 })]);
       for (const frame of rig.lane.session.queued.splice(0)) {
         if (frame.kind === "pin") rig.lane.answer(rig.lane.session, frame);
       }
     });
+    await vi.waitFor(() =>
+      expect(rig.session.pinAnswerConfirmed(PARENT)).toBe(true),
+    );
 
-    expectSentOnce(rig, await settled(outcome));
-    expect(listedArtifactsOf(rig.session.store.getState(), PARENT)).toEqual([]);
+    expectRefused(await waiting.release());
+    expect(keysOf(rig)).toEqual([BLOCKER]);
   });
 });
 
@@ -1096,38 +1119,42 @@ describe("two presses with the same variables object", () => {
     },
   );
 
-  it("keeps the second press's pin and wait when the first one settles", async () => {
+  it("keeps the second press's pin and check when the first one settles", async () => {
     const rig = await openRig(PAGED);
     const variables = variablesUnder(PARENT);
     const first = await pressBehindBlocker(rig, variables);
-    rig.lane.mode = "queued";
+    // Holds the second press in the queue after the first has settled.
+    const gate = Promise.withResolvers<void>();
+    rig.script.laterAnswers = gate.promise;
+    const secondBlocker = rig.host.requester.requestWithIdempotencyKey(
+      "epic.createArtifact",
+      variables,
+      SECOND_BLOCKER,
+    );
     act(() => {
       rig.lane.setIndexConfirmed(false);
       rig.lane.setIndexConfirmed(true);
     });
-    await vi.waitFor(() => expect(pinQueued(rig.lane)).toBe(true));
     const second = pressWith(rig.hook, variables);
+    await vi.waitFor(() => expect(first.scheduled).toHaveBeenCalledTimes(4));
 
     expectRefused(await first.release());
 
     expect(rig.lane.session.connection?.pins.has(PARENT)).toBe(true);
-    // A release would still be in the queue, not yet on the connection.
-    expect(
-      rig.lane.session.queued.filter((frame) => frame.kind === "unpin"),
-    ).toEqual([]);
-    expect(rig.host.arrivals).toHaveLength(1);
-
-    act(() => {
-      rig.lane.flush();
-      rig.lane.mode = "sync";
+    act(() => rig.lane.remove([markerOf(PARENT)]));
+    await vi.waitFor(() => {
+      expect(readArtifactPin(rig.session, PARENT, "row").state).toBe("deleted");
+      expect(rig.session.pinAnswerConfirmed(PARENT)).toBe(true);
     });
+    gate.resolve();
+    await secondBlocker;
 
-    expect(await settled(second)).toEqual({
-      status: "created",
-      response: { artifactId: "artifact-2" },
+    expect(await settled(second)).toMatchObject({
+      status: "failed",
+      error: { requestId: "client-unavailable" },
     });
-    expect(rig.host.arrivals).toHaveLength(2);
-    expect(toastMocks.error).toHaveBeenCalledTimes(1);
+    expect(keysOf(rig)).toEqual([BLOCKER, SECOND_BLOCKER]);
+    expect(toastMocks.error).toHaveBeenCalledTimes(2);
     expect(toastMocks.toast).not.toHaveBeenCalled();
   });
 
