@@ -115,6 +115,7 @@ function pairOfAB(events: ReadonlyArray<CommGraphEvent>): CommGraphPairRows {
     events,
     new Set(["a", "b"]),
     commGraphPairId("a", "b"),
+    commGraphForeignEndAmong(new Set(["a", "b"])),
   );
   if (pair === null) throw new Error("expected a pair");
   return pair;

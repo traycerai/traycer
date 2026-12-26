@@ -326,8 +326,11 @@ interface MutablePairEntry {
 export function aggregateCommGraphEdges(
   events: ReadonlyArray<CommGraphEvent>,
   agentIds: ReadonlySet<string>,
+  foreignEndOf: CommGraphForeignEndOf,
 ): ReadonlyArray<CommGraphAggregatedEdge> {
-  return aggregateEdges(events, agentIds, (event) => event);
+  return aggregateEdges(events, agentIds, (event) =>
+    commGraphLocalEnds(event, foreignEndOf),
+  );
 }
 
 /**
@@ -374,13 +377,17 @@ export function commGraphPairRows(
   events: ReadonlyArray<CommGraphEvent>,
   epicAgentIds: ReadonlySet<string>,
   pairId: string,
+  foreignEndOf: CommGraphForeignEndOf,
 ): CommGraphPairRows | null {
   const known = (id: string | null) =>
     id !== null && epicAgentIds.has(id) ? id : null;
-  return pairRows(events, pairId, (event) => ({
-    senderAgentId: known(event.senderAgentId),
-    receiverAgentId: known(event.receiverAgentId),
-  }));
+  return pairRows(events, pairId, (event) => {
+    const ends = commGraphLocalEnds(event, foreignEndOf);
+    return {
+      senderAgentId: known(ends.senderAgentId),
+      receiverAgentId: known(ends.receiverAgentId),
+    };
+  });
 }
 
 /** `commGraphPairRows` for a pair of the graph's nodes, stand-ins included. */
