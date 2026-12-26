@@ -5,7 +5,6 @@ const VIEWPORT_HEIGHT_PX = 700;
 const VIEWPORT_WIDTH_PX = 800;
 export const ITEM_HEIGHT_PX = 90;
 const SPACER_HEIGHT_PX = 40;
-const DAY_HEADING_HEIGHT_PX = 42;
 const LARGE_CONTENT_ROW_COUNT = 400;
 const BROWSER_FRAME_MS = 16;
 
@@ -17,6 +16,8 @@ const BROWSER_FRAME_MS = 16;
  * under the 1.5-viewport animated split). Call with `null` to restore default.
  */
 let scrollContainerScrollHeightOverridePx: number | null = null;
+// Uniform rows have no internal layout unless the scene supplies one.
+let dayHeadingHeightPx = 0;
 let messageRowHeightOverrides = new Map<string, number>();
 let syntheticScrollEventsEnabled = true;
 let legendListTestClockInstalled = false;
@@ -60,6 +61,13 @@ export function setLegendListScrollContainerScrollHeightOverride(
       scrollContainerScrollHeightOverridePx = null;
     });
   }
+}
+
+export function setLegendListDayHeadingHeight(heightPx: number): void {
+  dayHeadingHeightPx = heightPx;
+  onTestFinished(() => {
+    dayHeadingHeightPx = 0;
+  });
 }
 
 export function setLegendListMessageRowHeightOverrides(
@@ -165,9 +173,8 @@ function isEmptyBlock(element: HTMLElement): boolean {
 }
 
 function heightFor(element: HTMLElement): number {
-  // The day label is one line (16px) plus its top and bottom padding.
   if (element.hasAttribute("data-courier-day-heading"))
-    return DAY_HEADING_HEIGHT_PX;
+    return dayHeadingHeightPx;
   // An empty block anchor is display:none in the browser. Giving it a
   // viewport-sized box makes the reading line select a block from another part.
   if (element.classList.contains("empty:hidden") && !element.hasChildNodes()) {
@@ -184,8 +191,9 @@ function heightFor(element: HTMLElement): number {
       const override = messageRowHeightOverrides.get(messageId);
       if (override !== undefined) return override;
     }
-    return itemShell.querySelector("[data-courier-day-heading]")
-      ? ITEM_HEIGHT_PX + DAY_HEADING_HEIGHT_PX
+    return dayHeadingHeightPx > 0 &&
+      itemShell.querySelector("[data-courier-day-heading]")
+      ? ITEM_HEIGHT_PX + dayHeadingHeightPx
       : ITEM_HEIGHT_PX;
   }
   if (isSpacerShell(element)) {
@@ -208,14 +216,14 @@ function topFor(element: HTMLElement): number {
   if (!container || !rows || listItemShellFor(container) === null) return 0;
   let top = Number.parseFloat(container.style.top) || 0;
   // The message and its reading anchor start below the day label.
-  const row = element.closest("[data-row-key]");
+  const row = dayHeadingHeightPx > 0 ? element.closest("[data-row-key]") : null;
   if (
     row &&
     row !== element &&
     !element.hasAttribute("data-courier-day-heading") &&
     row.firstElementChild?.hasAttribute("data-courier-day-heading")
   )
-    top += DAY_HEADING_HEIGHT_PX;
+    top += dayHeadingHeightPx;
   let above = rows.previousElementSibling;
   while (above instanceof HTMLElement) {
     if (isSpacerShell(above)) top += SPACER_HEIGHT_PX;
