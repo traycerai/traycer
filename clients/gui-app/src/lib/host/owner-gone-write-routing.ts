@@ -13,6 +13,8 @@ import {
   type SurfacePinFleetView,
 } from "@/stores/host/surface-host-selection-store";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
+import { isListedSandboxAway } from "@/lib/sandboxes/sandbox-host-away";
+import { useListedSandboxStatesStore } from "@/stores/sandboxes/listed-sandbox-states-store";
 
 /**
  * Where an archive or delete goes when the host it belongs to is gone.
@@ -25,15 +27,17 @@ import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-st
  * receiving host does, from its own copy of the record - this only picks where
  * the call is sent.
  *
- * Both facts are the selection authority's LEASE, the vocabulary every status
+ * The facts are the selection authority's LEASE, the vocabulary every status
  * surface already derives from (`use-host-lease.ts`), read at the moment of the
- * write. There is no second liveness mechanism and nothing is stored.
+ * write, and for a sandbox the state its list gives it. Nothing is stored.
  *
  *  - "The owner cannot serve" is {@link isSurfacePinDeposed}: positive evidence
  *    only - a `dead` lease, or a host missing from a fleet the authority has
  *    already enumerated. Before the authority attaches, or while it has
  *    published no fleet, nothing is deposed and the write goes to the owner as
- *    it always has.
+ *    it always has. A sandbox listed as asleep or gone with no session up
+ *    ({@link isListedSandboxAway}) cannot serve either: its lease can read
+ *    `connecting` all the while.
  *  - "A host is live" is a `ready` or `degraded` lease: the host itself is up
  *    (`use-bounded-host-load.ts` reads the same two statuses the same way).
  *    `connecting` is the authority having no evidence yet and
@@ -148,7 +152,10 @@ export function routeOwnerGoneWrite(args: {
   readonly fallbackAccepts: (hostId: string) => boolean;
 }): OwnerGoneWriteRoute {
   const { ownerHostId, fleet } = args;
-  if (!isSurfacePinDeposed(ownerHostId, fleet)) {
+  if (
+    !isSurfacePinDeposed(ownerHostId, fleet) &&
+    !isListedSandboxAway(ownerHostId, fleet)
+  ) {
     return { hostId: ownerHostId, fellBack: false };
   }
   const liveHostId = pickLiveHostId(
@@ -195,12 +202,15 @@ export function routeRecordWrite(args: {
 
 /**
  * Fires when either input of {@link recordWriteServingHostId} can have
- * changed: the authority's fleet, or any host's negotiated manifest.
+ * changed: the authority's fleet, any host's negotiated manifest, or the state
+ * the list gives a sandbox.
  */
 export function subscribeRecordWriteRouting(listener: () => void): () => void {
   const unsubscribeFleet = useSelectionAuthorityStore.subscribe(listener);
   const unsubscribeManifests = subscribeNegotiatedManifests(listener);
+  const unsubscribeSandboxes = useListedSandboxStatesStore.subscribe(listener);
   return () => {
+    unsubscribeSandboxes();
     unsubscribeFleet();
     unsubscribeManifests();
   };

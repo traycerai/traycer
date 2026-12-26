@@ -1,4 +1,5 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { HostSandboxState } from "@traycer/protocol/host/host-status";
 import type { HostLeaseSnapshot } from "@traycer-clients/shared/host-selection/selection-authority-contract";
 import {
   recordNegotiatedHostManifest,
@@ -8,8 +9,13 @@ import {
   pickLiveHostId,
   recordWriteServingHostId,
   routeOwnerGoneWrite,
+  subscribeRecordWriteRouting,
 } from "@/lib/host/owner-gone-write-routing";
 import type { SurfacePinFleetView } from "@/stores/host/surface-host-selection-store";
+import {
+  forgetListedSandboxStates,
+  useListedSandboxStatesStore,
+} from "@/stores/sandboxes/listed-sandbox-states-store";
 
 function ready(hostId: string): HostLeaseSnapshot {
   return { hostId, status: "ready", dead: null };
@@ -156,6 +162,51 @@ describe("routeOwnerGoneWrite", () => {
         fallbackAccepts: acceptAny,
       }),
     ).toEqual({ hostId: "owner", fellBack: false });
+  });
+});
+
+describe("routeOwnerGoneWrite for a sandbox", () => {
+  function routeWith(
+    state: HostSandboxState,
+    ownerLease: HostLeaseSnapshot,
+  ): string {
+    useListedSandboxStatesStore.setState({ byHostId: { owner: state } });
+    return routeOwnerGoneWrite({
+      ownerHostId: "owner",
+      fleet: fleet(ownerLease, ready("session")),
+      preferredHostIds: () => ["session"],
+      fallbackAccepts: acceptAny,
+    }).hostId;
+  }
+
+  afterEach(() => {
+    forgetListedSandboxStates();
+  });
+
+  it.each(["suspended", "stopped", "destroyed"] as const)(
+    "goes past one listed as %s, whose lease only reads connecting",
+    (state) => {
+      expect(routeWith(state, connecting("owner"))).toBe("session");
+    },
+  );
+
+  it("waits for one that is awake or on its way up", () => {
+    for (const state of ["awake", "resuming", "starting"] as const)
+      expect(routeWith(state, connecting("owner"))).toBe("owner");
+  });
+
+  it("keeps one whose session is still up, whatever the list says", () => {
+    expect(routeWith("suspended", ready("owner"))).toBe("owner");
+  });
+
+  it("tells a gate when a sandbox falls asleep", () => {
+    const changed = vi.fn();
+    const stop = subscribeRecordWriteRouting(changed);
+    useListedSandboxStatesStore.setState({ byHostId: { owner: "suspended" } });
+    stop();
+    useListedSandboxStatesStore.setState({ byHostId: { owner: "awake" } });
+
+    expect(changed).toHaveBeenCalledOnce();
   });
 });
 

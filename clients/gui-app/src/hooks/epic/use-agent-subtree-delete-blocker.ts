@@ -1,4 +1,5 @@
 import { useCallback, useSyncExternalStore } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
 import {
@@ -15,6 +16,7 @@ export function useAgentSubtreeDeleteBlocker(
 ): string | null {
   const handle = useOpenEpicHandle();
   const sessionHostId = useEpicSessionHostId();
+  const queryClient = useQueryClient();
   const subscribe = useCallback(
     (notify: () => void) => {
       if (ids.length === 0) return () => undefined;
@@ -61,10 +63,13 @@ export function useAgentSubtreeDeleteBlocker(
     ids.length === 0
       ? null
       : agentSubtreeDeleteBlockedReason(
-          handle.store.getState(),
-          handle.epicId,
+          {
+            state: handle.store.getState(),
+            epicId: handle.epicId,
+            sessionHostId,
+            queryClient,
+          },
           ids,
-          sessionHostId,
         ),
   );
 }

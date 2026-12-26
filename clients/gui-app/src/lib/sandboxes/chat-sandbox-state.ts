@@ -383,6 +383,21 @@ export function footerReplacesBox(view: ChatSandboxView): boolean {
   );
 }
 
+/**
+ * Whether a pick in the message box over this line can move the chat: its
+ * sandbox rests, or runs where Traycer can't connect, so the chat's own
+ * session is not there to allow it.
+ */
+export function sandboxLineTakesMove(line: ChatSandboxLine | null): boolean {
+  if (line?.place !== "footer") return false;
+  const { state } = line;
+  return (
+    state.kind === "resting" ||
+    state.kind === "unreachable" ||
+    (state.kind === "connecting" && state.late)
+  );
+}
+
 /** The message held for a chat: none, one starting its sandbox, or one at rest. */
 export type HeldChatMessage = "none" | "starting" | "waiting";
 

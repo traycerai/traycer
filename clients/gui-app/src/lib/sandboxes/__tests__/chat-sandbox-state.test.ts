@@ -4,6 +4,7 @@ import {
   boxSandboxOf,
   footerReplacesBox,
   resolveChatSandbox,
+  sandboxLineTakesMove,
   sandboxSendRefusal,
   type ChatSandboxState,
   type ChatSandboxViewer,
@@ -345,5 +346,34 @@ describe("resolveChatSandbox", () => {
 
   it("refuses nothing where no box stands over a sandbox", () => {
     expect(sandboxSendRefusal(undefined, "waiting")).toBeNull();
+  });
+});
+
+describe("sandboxLineTakesMove", () => {
+  const unreachable: ChatSandboxState = {
+    kind: "unreachable",
+    sandbox: SANDBOX,
+    lastSeenAt: null,
+  };
+  const connecting = (late: boolean): ChatSandboxState => ({
+    kind: "connecting",
+    sandbox: SANDBOX,
+    configuration: PERSONAL,
+    late,
+    lastSeenAt: null,
+    otherwise: unreachable,
+  });
+
+  it.each([
+    ["at rest", resting(PERSONAL), true],
+    ["running but not connected", unreachable, true],
+    ["too long in connecting", connecting(true), true],
+    ["still connecting", connecting(false), false],
+    ["waking", moving("resuming", PERSONAL), false],
+    ["at rest with no box over it", resting(null), false],
+  ] as const)("over a sandbox %s", (_case, state, takes) => {
+    const { line } = resolveChatSandbox(state, roleOf("owner"));
+
+    expect(sandboxLineTakesMove(line)).toBe(takes);
   });
 });

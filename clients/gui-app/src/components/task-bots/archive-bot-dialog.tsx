@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { useMutation } from "@tanstack/react-query";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { TaskChatMark } from "@/components/task-bots/task-chat-mark-icon";
 import { ConfirmDestructiveDialog } from "@/components/ui/confirm-destructive-dialog";
@@ -20,6 +20,7 @@ import { useEpicRecordMutationClient } from "@/hooks/epic/use-epic-record-mutati
 import { mayCloseTiles } from "@/lib/canvas/may-close-tiles";
 import { displayTitle } from "@/lib/display-title";
 import { epicMutationKeys } from "@/lib/query-keys";
+import { isTaskSandboxEnded } from "@/lib/sandboxes/sandbox-host-away";
 import {
   getEpicAgentActivity,
   subscribeAgentActivity,
@@ -86,13 +87,17 @@ export function ArchiveBotDialog(props: {
     name: botName,
     isAgent: false,
   };
-  const busy = [self, ...threads, ...agents].filter((entry) =>
-    working.has(entry.id),
+  const queryClient = useQueryClient();
+  const hostOf = (entry: BotGroupMember): string => entry.hostId ?? hostId;
+  // What a destroyed sandbox ran has stopped, whatever was last heard of it.
+  const mayRun = (entry: GroupEntry): boolean =>
+    !isTaskSandboxEnded(queryClient, epicId, hostOf(entry));
+  const busy = [self, ...threads, ...agents].filter(
+    (entry) => working.has(entry.id) && mayRun(entry),
   );
   const handle = useOpenEpicHandle();
   const recordClient = useEpicRecordMutationClient();
   const archiveChats = useEpicArchiveChats();
-  const hostOf = (entry: BotGroupMember): string => entry.hostId ?? hostId;
   // Stops what is working, then archives the workers, the threads and the
   // bot, each step only once the one before it succeeded.
   const archiveBotAndGroup = async (): Promise<ArchiveBotResult> => {
@@ -118,7 +123,7 @@ export function ArchiveBotDialog(props: {
     }
     await whenIdle(
       epicId,
-      [self, ...threads, ...agents].map((entry) => entry.id),
+      [self, ...threads, ...agents].filter(mayRun).map((entry) => entry.id),
     );
     const archived = new Set<GroupEntry>();
     const archiveStep = async (

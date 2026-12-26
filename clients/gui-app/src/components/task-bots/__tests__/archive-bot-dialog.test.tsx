@@ -20,6 +20,8 @@ import {
 import { ArchiveBotDialog } from "@/components/task-bots/archive-bot-dialog";
 import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
 import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
+import type { ResponseOfMethod } from "@traycer-clients/shared/host-transport/host-messenger";
+import { hostQueryKeys } from "@/lib/query-keys";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import {
   EpicSessionContext,
@@ -109,10 +111,21 @@ afterEach(() => {
 });
 
 /** Returns the task's tab the dialog is in. */
-function mountDialog(working: ReadonlyArray<string>): string {
+function mountDialog(
+  working: ReadonlyArray<string>,
+  taskHosts: ResponseOfMethod<HostRpcRegistry, "epic.listTaskHosts">,
+): string {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
+  queryClient.setQueryData(
+    hostQueryKeys.method<HostRpcRegistry, "epic.listTaskHosts">(
+      HOST_ID,
+      "epic.listTaskHosts",
+      { taskId: TASK_ID },
+    ),
+    taskHosts,
+  );
   const spine = new HostClient<HostRpcRegistry>({
     registry: hostRpcRegistry,
     invalidator: createHostQueryInvalidator(queryClient),
@@ -193,7 +206,7 @@ function workingRow(name: string): HTMLElement {
 
 describe("<ArchiveBotDialog /> still-working rows", () => {
   it("keeps the spinner and draws the bot's mascot beside its name", () => {
-    mountDialog([BOT_ID]);
+    mountDialog([BOT_ID], { hosts: [] });
     const row = workingRow("Release helper");
     expect(row.querySelector('[data-testid^="bot-mascot-"]')).not.toBeNull();
     expect(within(row).getByTestId(`bot-mascot-${BOT_ID}`)).not.toBeNull();
@@ -201,7 +214,7 @@ describe("<ArchiveBotDialog /> still-working rows", () => {
   });
 
   it("draws a thread's mark and a worker's mark on their rows, each with its spinner", () => {
-    mountDialog([BOT_ID, THREAD_ID, WORKER_ID]);
+    mountDialog([BOT_ID, THREAD_ID, WORKER_ID], { hosts: [] });
     const thread = workingRow("Changelog thread");
     expect(within(thread).getByTestId("thread-mark")).not.toBeNull();
     expect(thread.querySelector(".working-dots")).not.toBeNull();
@@ -214,6 +227,33 @@ describe("<ArchiveBotDialog /> still-working rows", () => {
   });
 });
 
+describe("<ArchiveBotDialog /> for a bot whose sandbox is destroyed", () => {
+  it("has nothing to stop, though it was last heard of as working, and archives", async () => {
+    mountDialog([BOT_ID], {
+      hosts: [
+        {
+          hostId: HOST_ID,
+          label: "build-box",
+          principal: { kind: "user", id: "viewer" },
+          reach: "same_principal",
+          sandboxEnd: {
+            state: "destroyed",
+            destroyedAt: 1,
+            cause: "verb",
+            actor: "you",
+            idleMinutes: null,
+          },
+        },
+      ],
+    });
+
+    expect(screen.queryByTestId("archive-bot-working")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Archive" }));
+
+    await waitFor(() => expect(onArchived).toHaveBeenCalledOnce());
+  });
+});
+
 describe("<ArchiveBotDialog /> over a chat with a comment half written on one of its cards", () => {
   const WORDS = { type: "doc", content: [{ type: "text", text: "half" }] };
 
@@ -223,7 +263,7 @@ describe("<ArchiveBotDialog /> over a chat with a comment half written on one of
   ])(
     "asks before that chat's tile closes, and archives either way, on $answer",
     async ({ discard, left }) => {
-      const tabId = mountDialog([]);
+      const tabId = mountDialog([], { hosts: [] });
       for (const [instanceId, chatId] of [
         ["tile-bot", BOT_ID],
         ["tile-thread", THREAD_ID],

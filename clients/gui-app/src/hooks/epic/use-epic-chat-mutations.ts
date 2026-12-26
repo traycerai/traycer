@@ -50,9 +50,12 @@ import {
   type EpicRecordMutationContext,
 } from "@/hooks/epic/use-epic-record-mutation-client";
 import { useHostBinding } from "@/lib/host";
+import type { HostRuntimeBinding } from "@/providers/host-runtime-provider";
+import { isTaskSandboxEnded } from "@/lib/sandboxes/sandbox-host-away";
 import {
   recordOwnerHostLabel,
   toastRequestedRecordWrite,
+  type RequestedRecordWrite,
 } from "@/lib/epics/record-write-outcome-toast";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
 import { useBotRenameStore } from "@/stores/task-bots/bot-rename-store";
@@ -300,6 +303,27 @@ export type DeleteChatMutationOptions = Omit<
   >,
   "mutationFn"
 >;
+
+/** Says a write waits for its owner, unless that was a sandbox now destroyed. */
+function toastOwnerWillFinish(args: {
+  readonly queryClient: QueryClient;
+  readonly binding: HostRuntimeBinding<HostRpcRegistry> | null;
+  readonly epicId: string;
+  readonly write: RequestedRecordWrite;
+  readonly ownerHostId: string | null;
+}): void {
+  const { ownerHostId } = args;
+  if (
+    ownerHostId === null ||
+    isTaskSandboxEnded(args.queryClient, args.epicId, ownerHostId)
+  )
+    return;
+  toastRequestedRecordWrite({
+    write: args.write,
+    ownerHostId,
+    hostLabel: recordOwnerHostLabel(args.binding, ownerHostId),
+  });
+}
 
 /**
  * Resolve viewer state independently of the mutation's fixed destination.
@@ -1115,13 +1139,13 @@ function useEpicArchiveChatMutation(
         if (data.outcome === "requested") {
           // The owner did not enact it: there is no owner record to read back,
           // and viewers already see the cloud's value.
-          if (ownerHostId !== null) {
-            toastRequestedRecordWrite({
-              write: variables.archived ? "archive" : "unarchive",
-              ownerHostId,
-              hostLabel: recordOwnerHostLabel(binding, ownerHostId),
-            });
-          }
+          toastOwnerWillFinish({
+            queryClient,
+            binding,
+            epicId: variables.epicId,
+            write: variables.archived ? "archive" : "unarchive",
+            ownerHostId,
+          });
           return;
         }
         if (
@@ -1590,11 +1614,13 @@ function useEpicDeleteChatMutation(
           ctx,
           ownerHostId,
         );
-        if (data.outcome === "requested" && ownerHostId !== null) {
-          toastRequestedRecordWrite({
+        if (data.outcome === "requested") {
+          toastOwnerWillFinish({
+            queryClient,
+            binding,
+            epicId: variables.epicId,
             write: "remove",
             ownerHostId,
-            hostLabel: recordOwnerHostLabel(binding, ownerHostId),
           });
         }
       },

@@ -1813,6 +1813,7 @@ import {
   openMovedChatTab,
   personalBinding,
 } from "@/hooks/chats/__tests__/chat-move-hosts-fixture";
+import { useSandboxPageRequestStore } from "@/stores/sandboxes/sandbox-page-request-store";
 import {
   closeChangeHost,
   useChangeHostDialogStore,
@@ -12024,6 +12025,66 @@ describe("<ChatTile />", () => {
       return button;
     }
 
+    it("moves the chat by a pick in its message box, or by Change host under it", async () => {
+      openMovedChatTab({
+        tabId: CHAT_TILE_TAB_ID,
+        epicId: EPIC_ID,
+        chatId: CHAT_ARTIFACT.id,
+        hostId: HOST_ID,
+      });
+      const tile = await liveTile([hostUserMessage()], true);
+      await tile.fallAsleep();
+      onTestFinished(() => {
+        closeChangeHost(CHAT_TILE_TAB_ID);
+        useEpicCanvasStore.getState().discardTabState(CHAT_TILE_TAB_ID);
+      });
+
+      await waitFor(() =>
+        expect(workspaceSelectorTestState.moveToHost).not.toBeNull(),
+      );
+      act(() => workspaceSelectorTestState.moveToHost?.("host-next"));
+      expect(
+        useChangeHostDialogStore.getState().byTabId[CHAT_TILE_TAB_ID],
+      ).toMatchObject({
+        chat: { chatId: CHAT_ARTIFACT.id, sourceHostId: HOST_ID },
+        pickedHostId: "host-next",
+      });
+      act(() => closeChangeHost(CHAT_TILE_TAB_ID));
+
+      fireEvent.click(screen.getByRole("button", { name: "Change host" }));
+      expect(
+        useChangeHostDialogStore.getState().byTabId[CHAT_TILE_TAB_ID],
+      ).toMatchObject({
+        chat: { chatId: CHAT_ARTIFACT.id, sourceHostId: HOST_ID },
+        pickedHostId: null,
+      });
+    });
+
+    it("offers neither to someone who can't move the chat", async () => {
+      const tile = await liveTile([hostUserMessage()], false);
+      const epic = __getOpenEpicRegistryForTests().get(EPIC_ID);
+      if (epic === null) throw new Error("expected the task session");
+      act(() => {
+        epic.store.setState(({ chats }) => ({
+          chats: {
+            ...chats,
+            byId: {
+              ...chats.byId,
+              [CHAT_ARTIFACT.id]: {
+                ...chats.byId[CHAT_ARTIFACT.id],
+                ownedByViewer: false,
+              },
+            },
+          },
+        }));
+      });
+      workspaceSelectorTestState.moveToHost = null;
+      await tile.fallAsleep();
+
+      expect(workspaceSelectorTestState.moveToHost).toBeNull();
+      expect(screen.queryByRole("button", { name: "Change host" })).toBeNull();
+    });
+
     it.each([
       {
         offered: "a next step",
@@ -12703,7 +12764,7 @@ describe("<ChatTile />", () => {
     expect(screen.queryByText(/isn't available/)).toBeNull();
   });
 
-  it("keeps a resting footer to the state alone while the person's own environment is not known", async () => {
+  it("offers Change host and Details, and no wake, over a resting sandbox while the person's own environment is not known", async () => {
     taskSandboxTestState.sandboxes = [
       sandboxSummaryFixture({
         hostId: HOST_ID,
@@ -12724,6 +12785,12 @@ describe("<ChatTile />", () => {
       expect(document.body.textContent).toContain("resting-box is suspended");
     });
     expect(document.body.textContent).not.toContain("when you type");
+    expect(screen.queryByRole("button", { name: "Resume" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Change host" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Details" }));
+    expect(useSandboxPageRequestStore.getState().request?.sandboxId).toBe(
+      taskSandboxTestState.sandboxes[0].id,
+    );
   });
 
   it("keeps an ordinary host's reconnect status when the sandbox carrier is absent", async () => {

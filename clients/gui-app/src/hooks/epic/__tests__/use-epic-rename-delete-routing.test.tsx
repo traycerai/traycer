@@ -65,6 +65,11 @@ import {
   __resetAgentActivityStoreForTests,
   __setAgentActivityStateForTests,
 } from "@/stores/agent-activity-store";
+import { toast } from "sonner";
+import {
+  forgetListedSandboxStates,
+  useListedSandboxStatesStore,
+} from "@/stores/sandboxes/listed-sandbox-states-store";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import { hostQueryKeys } from "@/lib/query-keys";
 import {
@@ -298,6 +303,19 @@ function createRoutingFixture(): RoutingFixture {
           throw new Error("chat deletion failed");
         }
         const respond = () => {
+          const foreign = viewerForeign.findIndex(
+            (row) => row.chatId === request.chatId,
+          );
+          // A stand-in deletes the cloud row of a chat another host owns.
+          if (hostId === LOCAL.hostId && foreign >= 0) {
+            const [row] = viewerForeign.splice(foreign, 1);
+            return {
+              deleted: true,
+              publicationChatId: request.chatId,
+              outcome: "requested" as const,
+              ownerHostId: row.originHostId,
+            };
+          }
           const pool = hostId === REMOTE.hostId ? remoteRecords : localRecords;
           const index = pool.findIndex((row) => row.chatId === request.chatId);
           if (index < 0 || request.chatId === mutable.refusedDeleteId) {
@@ -427,6 +445,8 @@ beforeEach(() => {
     [],
   );
   fixture = createRoutingFixture();
+  forgetListedSandboxStates();
+  vi.mocked(toast.success).mockClear();
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
 });
 
@@ -493,6 +513,75 @@ function setSubtreeSelectionFleet(remoteIsDead: boolean): void {
         : { hostId: REMOTE.hostId, status: "ready", dead: null },
     ],
   }));
+}
+
+/** A bot and its worker on one remote host, which this computer can stand in for. */
+async function mountRemoteSubtree(remoteIsDead: boolean) {
+  seedSurvivingBot();
+  for (const [chatId, title, parentChatId] of [
+    [SUBTREE_PARENT_ID, "Parent chat", null],
+    [SUBTREE_CHILD_ID, "Child chat", SUBTREE_PARENT_ID],
+  ] as const) {
+    const row = record({
+      chatId,
+      title,
+      parentChatId,
+      parentKind: parentChatId === null ? "none" : "chat",
+      originHostId: REMOTE.hostId,
+    });
+    fixture.remoteRecords.push(row);
+    fixture.viewerForeign.push({ ...row, origin: "foreign" });
+  }
+  const mounted = mountSubtreeDelete(remoteIsDead);
+  await settleSubtreeLists();
+  recordNegotiatedHostManifest(LOCAL.hostId, {
+    "epic.deleteChat": { major: 1, minor: 2 },
+  });
+  return mounted;
+}
+
+function setRemoteLease(status: "connecting" | "dead"): void {
+  useSelectionAuthorityStore.setState((state) => ({
+    ...state,
+    leases: state.leases.map((lease) => {
+      if (lease.hostId !== REMOTE.hostId) return lease;
+      const { hostId } = lease;
+      return status === "dead"
+        ? { hostId, status, dead: { reason: "offline" } }
+        : { hostId, status, dead: null };
+    }),
+  }));
+}
+
+/** The task's hosts, as its panels last read them, with the remote destroyed. */
+function answerDestroyedSandbox(): void {
+  fixture.queryClient.setQueryData(
+    [
+      ...hostQueryKeys.method<HostRpcRegistry, "epic.listTaskHosts">(
+        LOCAL.hostId,
+        "epic.listTaskHosts",
+        { taskId: EPIC_ID },
+      ),
+      VIEWER_ID,
+    ],
+    {
+      hosts: [
+        {
+          hostId: REMOTE.hostId,
+          label: "build-box",
+          principal: { kind: "user", id: VIEWER_ID },
+          reach: "same_principal",
+          sandboxEnd: {
+            state: "destroyed",
+            destroyedAt: 1,
+            cause: "verb",
+            actor: "you",
+            idleMinutes: null,
+          },
+        },
+      ],
+    },
+  );
 }
 
 function mountSubtreeDelete(remoteIsDead: boolean) {
@@ -1009,6 +1098,75 @@ describe("useEpicDeleteAgentSubtree preflight and progress", () => {
     expect(fixture.deleteChatCalls).toEqual([]);
     await waitFor(() =>
       expect(result.current.mutation.error?.message).toContain("offline"),
+    );
+  });
+
+  it.each(["suspended", "destroyed"] as const)(
+    "deletes a whole subtree through this computer when its sandbox is %s",
+    async (state) => {
+      const { result } = await mountRemoteSubtree(false);
+      if (state === "destroyed") {
+        answerDestroyedSandbox();
+        // The last thing heard of it before it went.
+        __setAgentActivityStateForTests(
+          { [EPIC_ID]: { working: [SUBTREE_CHILD_ID], turn: [] } },
+          "local",
+          null,
+        );
+        act(() => setRemoteLease("dead"));
+      } else {
+        useListedSandboxStatesStore.setState({
+          byHostId: { [REMOTE.hostId]: state },
+        });
+        act(() => setRemoteLease("connecting"));
+      }
+
+      let complete: boolean | null = null;
+      await act(async () => {
+        const answer = await result.current.deleteSubtree(
+          SUBTREE_PARENT_ID,
+          [SUBTREE_CHILD_ID, SUBTREE_PARENT_ID],
+          null,
+        );
+        complete = answer.complete;
+      });
+
+      expect(result.current.mutation.error).toBeNull();
+      expect(complete).toBe(true);
+      expect(fixture.deleteChatCalls).toEqual(
+        [SUBTREE_CHILD_ID, SUBTREE_PARENT_ID].map((chatId) => ({
+          hostId: LOCAL.hostId,
+          params: { epicId: EPIC_ID, chatId },
+        })),
+      );
+      // A destroyed sandbox has no files left to speak of.
+      expect(vi.mocked(toast.success).mock.calls.length > 0).toBe(
+        state === "suspended",
+      );
+    },
+  );
+
+  it("says to connect a computer when none can delete for a sleeping sandbox", async () => {
+    const { result } = await mountRemoteSubtree(false);
+    resetNegotiatedManifests();
+    useListedSandboxStatesStore.setState({
+      byHostId: { [REMOTE.hostId]: "suspended" },
+    });
+    act(() => setRemoteLease("connecting"));
+
+    await act(async () => {
+      await result.current.deleteSubtree(
+        SUBTREE_PARENT_ID,
+        [SUBTREE_CHILD_ID, SUBTREE_PARENT_ID],
+        null,
+      );
+    });
+
+    expect(fixture.deleteChatCalls).toEqual([]);
+    await waitFor(() =>
+      expect(result.current.mutation.error?.message).toBe(
+        "No other computer is connected to delete “Child chat”. Connect one, then try again.",
+      ),
     );
   });
 
