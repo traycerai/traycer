@@ -54,12 +54,9 @@ function changedMiddle(
   const baseTo = base.length - tail;
   const to = side.length - tail;
   if (lead === baseTo && lead === to) return [];
-  const parts =
-    baseTo + to - 2 * lead > 4096
-      ? undefined
-      : diffArrays(base.slice(lead, baseTo), side.slice(lead, to), {
-          maxEditLength: 64,
-        });
+  const parts = diffArrays(base.slice(lead, baseTo), side.slice(lead, to), {
+    maxEditLength: 64,
+  });
   if (!parts) return [{ baseFrom: lead, baseTo, from: lead, to }];
   for (const part of parts) {
     const before: Hunk = open ?? {
@@ -218,7 +215,7 @@ class Join {
         {
           previous:
             at === 0 ? (this.base[base.from - 1] ?? null) : before[at - 1],
-          next: before[at],
+          next: this.base[base.from + at],
         },
       );
       savedAt += peer;
@@ -262,7 +259,10 @@ class Join {
       this.add(local.from, local.to);
       return;
     }
-    const newWords = place.previous !== null && isSpace(place.previous);
+    const newWords =
+      place.previous === null
+        ? place.next !== undefined
+        : isSpace(place.previous);
     const lettersOf = (run: readonly string[]): number => {
       const end = run.findIndex(isSpace);
       return isSpace(place.next) && !newWords && end !== -1 ? end : run.length;

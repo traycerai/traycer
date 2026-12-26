@@ -293,16 +293,81 @@ it("keeps distant changes on either side of a long marked passage separate", () 
 });
 
 it.each([
+  ["world", "hello world", "dear world", "dear hello world"],
+  [" world", "hello world", "dear world", "dear hello world"],
   ["say ", "say the", "say then", "say then the"],
   ["a b", "one two", "three four", "three four one two"],
 ])("keeps separate phrases typed over %s", (base, local, saved, expected) => {
-  const text = (value: string) => ({
-    type: "doc",
-    content: [{ type: "paragraph", content: [{ type: "text", text: value }] }],
-  });
   expect(
     plainText(
-      joinComposerEdits(text(base), text(local), null, text(saved)).content,
+      joinComposerEdits(textDoc(base), textDoc(local), null, textDoc(saved))
+        .content,
     ),
   ).toBe(expected);
 });
+
+function textDoc(text: string): JsonContent {
+  const content = text ? [{ type: "text", text }] : [];
+  return { type: "doc", content: [{ type: "paragraph", content }] };
+}
+
+it.each([0, 3, 220, 1100, 5000, "unbroken"] as const)(
+  "keeps word joins unchanged with %s words around and between edits",
+  (size) => {
+    const padding =
+      size === "unbroken" ? "a".repeat(5000) + " " : "note ".repeat(size);
+    const wrap = (text: string) =>
+      padding +
+      text +
+      (padding ? (text.endsWith(" ") ? "" : " ") + padding : "");
+    const join = (base: string, local: string, saved: string) =>
+      plainText(
+        joinComposerEdits(textDoc(base), textDoc(local), null, textDoc(saved))
+          .content,
+      );
+    for (const [base, local, saved, expected] of [
+      [
+        "start fox end",
+        "start lynx end",
+        "start wolf end",
+        "start wolf lynx end",
+      ],
+      ["fix teh bug", "fix the bug!", "fix the bug", "fix the bug!"],
+      [
+        "one two three",
+        "one two three!",
+        "one new two three",
+        "one new two three!",
+      ],
+      [
+        "cat middle end",
+        "cat middle ending",
+        "dog middle end",
+        "dog middle ending",
+      ],
+      ["a b", "one two", "three four", "three four one two"],
+      ["say ", "say the", "say then", "say then the"],
+    ]) {
+      expect(join(wrap(base), wrap(local), wrap(saved))).toBe(wrap(expected));
+    }
+    const start = wrap("start " + padding + "Monday " + padding + "end");
+    const phrase = start + " please finish writing the release notes";
+    expect(join(start, phrase, phrase + " now")).toBe(phrase + " now");
+    expect(join(start, phrase + " now", phrase)).toBe(phrase + " now");
+
+    const mine = "please " + start.replace("Monday", "Monday!") + " thanks";
+    const peer = start.replace("end", "Tuesday");
+    const expected = mine.replace("end", "Tuesday");
+    expect(join(start, mine, peer)).toBe(expected);
+    expect(join(start, peer, mine)).toBe(expected);
+    expect(join(start, mine, "")).toBe("please ! thanks");
+    for (const [before, after, leftover] of [
+      ["see you Monday", "see you Tuesday", "Tuesday"],
+      ["hello one", "hello two", "two"],
+      ["fix server", "fix worker", "worker"],
+      ["one two three", "one two three!", "!"],
+      ["d01 d02", "d04 d01 d02c05", "d04 c05"],
+    ])
+      expect(join(wrap(before), wrap(after), "")).toBe(leftover);
+  },
+);

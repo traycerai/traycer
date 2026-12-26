@@ -26,10 +26,9 @@ interface Unit {
 function units(
   doc: JsonContent,
   atoms: Map<string, string>,
-  cuts: number[],
+  matches: Map<number, number>,
 ): Unit[] {
   let at = 0;
-  let split = 0;
   const result: Unit[] = [];
   let position = 1;
   function addText(node: JsonContent) {
@@ -37,22 +36,22 @@ function units(
     const start = at;
     const end = start + text.length;
     while (at < end) {
-      while (split < cuts.length && cuts[split] <= at) split++;
-      const next = Math.min(cuts.at(split) ?? end, end);
-      const run = text.slice(at - start, next - start);
-      if (run.length > 32 && cuts.length) {
+      const next = matches.get(at);
+      if (next !== undefined) {
+        const run = text.slice(at - start, next - start);
+        const key = "text:" + run;
         const letter =
-          atoms.get(run) ?? String.fromCodePoint(0xf0000 + atoms.size);
-        atoms.set(run, letter);
+          atoms.get(key) ?? String.fromCodePoint(0xf0000 + atoms.size);
+        atoms.set(key, letter);
         result.push({ letter, run, node, position });
         position += run.length;
+        at = next;
       } else {
-        for (const letter of run) {
-          result.push({ letter, node, position });
-          position += letter.length;
-        }
+        const letter = String.fromCodePoint(text.codePointAt(at - start) ?? 0);
+        result.push({ letter, node, position });
+        position += letter.length;
+        at += letter.length;
       }
-      at = next;
     }
   }
   for (const [index, block] of (doc.content ?? []).entries()) {
@@ -385,10 +384,8 @@ function matchMiddle(
   const words = /[\p{L}\p{M}\p{N}\p{Pc}]+|[^\S\n]+|[\s\S]/gu;
   const lines = /[^\n]*\n|[^\n]+$/gu;
   for (const pattern of [words, lines]) {
-    const before = pieces(original, pattern);
-    if (!before) continue;
-    const after = pieces(inserted, pattern);
-    if (!after) continue;
+    const before = original.match(pattern) ?? [];
+    const after = inserted.match(pattern) ?? [];
     const start = runs.length;
     let base = offset;
     let side = offset;
@@ -406,15 +403,6 @@ function matchMiddle(
   }
 }
 
-function pieces(text: string, pattern: RegExp): string[] | null {
-  const parts: string[] = [];
-  for (const match of text.matchAll(pattern)) {
-    if (parts.length === 2048) return null;
-    parts.push(match[0]);
-  }
-  return parts;
-}
-
 function textLayout(doc: JsonContent) {
   const parts: string[] = [];
   const cuts = new Set<number>();
@@ -426,14 +414,40 @@ function textLayout(doc: JsonContent) {
       at += node.text.length;
       cuts.add(at);
     }
-  return { text: parts.join(""), cuts };
+  return { text: parts.join(""), cuts, spans: new Map<number, number>() };
 }
 
-function splitRuns(documents: JsonContent[]): number[][] {
-  if (documents.every((doc) => editorNodeSize(doc) <= 1024))
-    return [[], [], []];
-  const [base, ...sides] = documents.map(textLayout);
+// With no shared words, the result keeps both replacements in full.
+// Check the actual inserted text first. A shared beginning still needs
+// the normal boundary check, even if neither side kept any original word.
+function separateReplacements(texts: string[], matches: Match[][]) {
+  const [base, local, saved] = texts;
+  if (local.startsWith(saved) || saved.startsWith(local)) return false;
+  const end = base.trimEnd().length;
+  const trailing = base.slice(end);
+  if (
+    !texts.every(
+      (text) =>
+        /^\S/u.test(text) && text.slice(text.trimEnd().length) === trailing,
+    )
+  )
+    return false;
+  return matches.every((runs) => runs.every((run) => run.base >= end));
+}
+
+function splitRuns(documents: JsonContent[]) {
+  const layouts = documents.map(textLayout);
+  const [base, ...sides] = layouts;
   const matches = sides.map((side) => matchingRuns(base.text, side.text));
+  if (
+    layouts.every((layout) => layout.cuts.size === 1) &&
+    separateReplacements(
+      layouts.map((layout) => layout.text),
+      matches,
+    )
+  ) {
+    return layouts.map(({ text }) => new Map([[0, text.trimEnd().length]]));
+  }
   for (const [index, runs] of matches.entries()) {
     for (const { base: from, side, size } of runs) {
       base.cuts.add(from);
@@ -442,13 +456,72 @@ function splitRuns(documents: JsonContent[]): number[][] {
         if (cut > side && cut < side + size) base.cuts.add(from + cut - side);
     }
   }
-  for (const [index, runs] of matches.entries()) {
-    for (const { base: from, side, size } of runs)
-      for (const cut of base.cuts)
-        if (cut >= from && cut <= from + size)
-          sides[index].cuts.add(side + cut - from);
+  // Only fold complete, unchanged words. Leave both edges visible to
+  // the word join and compare insertions in full, including separators.
+  const cuts = [...base.cuts].sort((a, b) => a - b);
+  let start = 0;
+  for (const end of cuts) {
+    const text = base.text.slice(start, end);
+    const first = text.indexOf(" ");
+    const last = text.lastIndexOf(" ");
+    if (first >= 0 && last > first + 1) {
+      const left = start + first + 1;
+      const right = start + last;
+      for (const [index, runs] of matches.entries()) {
+        const match = runs.find(
+          (run) => run.base <= start && run.base + run.size >= end,
+        );
+        if (!match) continue;
+        const shift = match.side - match.base;
+        sides[index].spans.set(left + shift, right + shift);
+        base.spans.set(left, right);
+      }
+    }
+    start = end;
   }
-  return [base, ...sides].map(({ cuts }) => [...cuts].sort((a, b) => a - b));
+  return [base, ...sides].map(({ spans }) => spans);
+}
+
+// The punctuation rule in joinLetters needs no diff for unmarked text.
+// A paste can replace every word while the writer finishes the sentence.
+function appendPunctuation(
+  documents: JsonContent[],
+  selection: DraftSelection | null,
+) {
+  const [base, local, saved] = documents.map((doc) => {
+    const block = doc.content?.[0];
+    if (doc.content?.length !== 1 || block?.content?.length !== 1)
+      return undefined;
+    const node = block.content[0];
+    return node.type === "text" && !node.marks?.length ? node.text : undefined;
+  });
+  if (
+    !base ||
+    !local ||
+    !saved ||
+    saved.startsWith(base) ||
+    !local.startsWith(base)
+  )
+    return null;
+  const suffix = local.slice(base.length);
+  if (!/^\p{P}+$/u.test(suffix) || saved.endsWith(suffix)) return null;
+  const map = (pos: number) =>
+    pos > base.length
+      ? pos + saved.length - base.length
+      : Math.min(pos, saved.length + 1);
+  return {
+    content: {
+      ...documents[2],
+      content: documents[2].content?.map((block) => ({
+        ...block,
+        content: [{ type: "text", text: saved + suffix }],
+      })),
+    },
+    selection: selection && {
+      from: map(selection.from),
+      to: map(selection.to),
+    },
+  };
 }
 
 export function joinComposerEdits(
@@ -473,9 +546,11 @@ export function joinComposerEdits(
     }
     return joinBlocks(base, local, selection, saved);
   }
+  const punctuated = appendPunctuation(documents, selection);
+  if (punctuated) return punctuated;
   const atoms = new Map<string, string>();
-  const [original, ours, theirs] = splitRuns(documents).map((cuts, index) =>
-    units(documents[index], atoms, cuts),
+  const [original, ours, theirs] = splitRuns(documents).map((matches, index) =>
+    units(documents[index], atoms, matches),
   );
   const before = contentHasInput(saved)
     ? withSharedEdits(original, ours, theirs)
