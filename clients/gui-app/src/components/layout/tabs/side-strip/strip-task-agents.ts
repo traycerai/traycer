@@ -300,7 +300,7 @@ function stripRowStatuses(input: {
     );
     if (chat === null) continue;
     const rowId = input.owners.at(index);
-    // An archived worker's subtree is in no row, as in the Bots panel.
+    // An archived chat and the workers under it are in no row, as in the Bots panel.
     if (rowId === null || rowId === undefined) continue;
     const own = rowId === id;
     const held = rows.get(rowId);

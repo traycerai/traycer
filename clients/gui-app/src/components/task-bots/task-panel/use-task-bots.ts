@@ -494,9 +494,13 @@ export function useOpenTaskBots(epicId: string): ReadonlyArray<TaskBotSummary> {
  * failed (`TaskThreadSummary.failed`). Reads without meeting the task's
  * threads, so a row that only shows the task leaves its threads unread. A
  * failure does not depend on what runs or waits, so neither is read here: an
- * agent starting or stopping counts nothing again.
+ * agent starting or stopping counts nothing again. A bot or thread in `drawn`
+ * is left out: a row of its own shows its failure.
  */
-export function useOpenTaskFailedCount(epicId: string): number {
+export function useOpenTaskFailedCount(
+  epicId: string,
+  drawn: ReadonlySet<string>,
+): number {
   const rows = useOpenTaskChatRows();
   const failures = useTaskChatFailures(epicId, rows);
   const anyFailed = [...failures.values()].includes(true);
@@ -508,9 +512,9 @@ export function useOpenTaskFailedCount(epicId: string): number {
   });
   let count = 0;
   for (const bot of bots) {
-    if (bot.state.failed) count += 1;
+    if (bot.state.failed && !drawn.has(bot.chat.id)) count += 1;
     for (const thread of bot.threads) {
-      if (thread.failed) count += 1;
+      if (thread.failed && !drawn.has(thread.chat.id)) count += 1;
     }
   }
   return count;

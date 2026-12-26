@@ -13,3 +13,19 @@ export const FLAGGED_FAILURE: TaskFailures = { count: 1, counted: false };
 
 /** What a failure only flagged says, where a count would say "2 failed". */
 export const FAILED_WORDS = "Failed";
+
+/**
+ * The rows drawn under a task, which its own failure reading leaves out: a
+ * bot or thread drawn there shows its failure itself.
+ */
+export interface DrawnFailures {
+  /** The chats the drawn rows are of. */
+  readonly chats: ReadonlySet<string>;
+  /** A drawn row shows a failure, which answers a task's uncounted flag. */
+  readonly said: boolean;
+}
+
+export const NO_DRAWN_FAILURES: DrawnFailures = {
+  chats: new Set(),
+  said: false,
+};

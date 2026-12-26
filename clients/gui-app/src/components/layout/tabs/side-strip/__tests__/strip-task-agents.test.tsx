@@ -271,6 +271,25 @@ describe("useStripTaskAgents", () => {
     ).toEqual([{ id: "bot", status: "waiting", failed: false }]);
   });
 
+  it("gives an archived bot with an unread failure no row beside a live bot", () => {
+    warmEpic("epic-archived-bot", [
+      chatProjection("live", {}),
+      chatProjection("archived", { chatKind: "bot", archivedAt: 1 }),
+    ]);
+
+    const { result } = renderHook(
+      () => useStripTaskAgents("epic-archived-bot"),
+      {
+        wrapper: wrapperOf({
+          live: { ...NO_FLAGS, unreadFailure: true },
+          archived: { ...NO_FLAGS, unreadFailure: true },
+        }),
+      },
+    );
+
+    expect(result.current.agents.map(({ id }) => id)).toEqual(["live"]);
+  });
+
   it("leaves a worker its own row while the chat above it is not settled", () => {
     warmEpic("epic-unsettled", [
       chatProjection("parent", {
@@ -647,7 +666,7 @@ describe("useStripTaskGroup", () => {
     expect(result.current.group?.says.needsYou).toBe(4);
   });
 
-  it("says a bot row's failure, not an artifact chat row's, which the task does not count", () => {
+  it("says every drawn row's chat, and that one of them shows a failure", () => {
     warmEpic("epic-artifact-chat-failed", [
       chatProjection("bot", { title: "Builder", updatedAt: 20 }),
       chatProjection("artifact-chat", {
@@ -672,6 +691,9 @@ describe("useStripTaskGroup", () => {
       { id: "bot", failed: true },
       { id: "artifact-chat", failed: true },
     ]);
-    expect(result.current.group?.says.failed).toBe(1);
+    expect(result.current.group?.says.failed).toEqual({
+      chats: new Set(["bot", "artifact-chat"]),
+      said: true,
+    });
   });
 });

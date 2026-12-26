@@ -30,7 +30,7 @@ import { StripAgentGroup } from "@/components/layout/tabs/side-strip/strip-agent
 import { LiveAgentsListedContext } from "@/components/layout/tabs/side-strip/strip-agents-mode";
 import { StripNeedsYouScope } from "@/components/layout/tabs/side-strip/strip-needs-you-scope";
 import {
-  failuresSaidBy,
+  failuresDrawnIn,
   readingLeft,
   stripGroupSays,
   stripTaskRowId,
@@ -180,12 +180,9 @@ function DrawerTaskPings(props: {
     <TaskFailedRead
       taskId={props.epicId}
       fallback={hasUnreadNonTerminalFailure(indicator)}
+      drawn={says.failed}
     >
-      {(failed) =>
-        drawerPingsFor(needsYou)(
-          readingLeft(failed, says.failed, says.failed > 0),
-        )
-      }
+      {drawerPingsFor(needsYou)}
     </TaskFailedRead>
   );
 }
@@ -911,7 +908,7 @@ function useOpenTaskAgents(
       says: {
         needsYou: group.says.needsYou,
         needsYouSaid: waiting.length > 0,
-        failed: failuresSaidBy(waiting),
+        failed: failuresDrawnIn(waiting),
         working: false,
       },
     };

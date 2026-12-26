@@ -128,8 +128,7 @@ export function SideStripTabRow(props: {
     badge,
     agents: liveAgents,
   });
-  const rowFor = (read: TaskFailures | null): ReactNode => {
-    const failed = readingLeft(read, says.failed, says.failed > 0);
+  const rowFor = (failed: TaskFailures | null): ReactNode => {
     return (
       <StripTabContextMenu item={item} input={input}>
         <div className="contents">
@@ -251,7 +250,7 @@ export function SideStripTabRow(props: {
     return rowFor(flagged ? FLAGGED_FAILURE : null);
   }
   return (
-    <TaskFailedRead taskId={epicId} fallback={flagged}>
+    <TaskFailedRead taskId={epicId} fallback={flagged} drawn={says.failed}>
       {rowFor}
     </TaskFailedRead>
   );

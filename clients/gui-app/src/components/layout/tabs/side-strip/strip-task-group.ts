@@ -8,6 +8,7 @@ import {
 } from "@/stores/notifications/needs-you-items";
 import type { HeaderTab } from "@/stores/tabs/types";
 import { STRIP_AGENT_VISIBLE_MAX } from "./side-strip-tokens";
+import { NO_DRAWN_FAILURES, type DrawnFailures } from "./task-failures";
 import { useTaskNeedsYouSaid } from "./task-needs-you-counts";
 import { useBotsUnderTasks, useLiveAgentsInStrip } from "./strip-agents-mode";
 import { useStripTaskExpanded } from "./strip-disclosure";
@@ -49,8 +50,8 @@ export interface StripGroupSays {
   readonly needsYou: number;
   /** A drawn row says Needs you, which answers a task's uncounted flag. */
   readonly needsYouSaid: boolean;
-  /** The drawn rows that show a failure. */
-  readonly failed: number;
+  /** The drawn rows, whose failures the task's own reading leaves to them. */
+  readonly failed: DrawnFailures;
   /** Every working agent of the task has a drawn row, which says what it is doing. */
   readonly working: boolean;
 }
@@ -58,20 +59,18 @@ export interface StripGroupSays {
 const SAYS_NOTHING: StripGroupSays = {
   needsYou: 0,
   needsYouSaid: false,
-  failed: 0,
+  failed: NO_DRAWN_FAILURES,
   working: false,
 };
 
-/**
- * How many of a task's counted failures `rows` show: its failure count is of
- * its bots and threads alone, so an artifact chat's failed row takes none.
- */
-export function failuresSaidBy(rows: ReadonlyArray<StripGroupRow>): number {
-  return rows.filter(
-    (row) =>
-      row.agent.marks.failed &&
-      (row.agent.titleKind === "bot" || row.agent.titleKind === "thread"),
-  ).length;
+/** The failures `rows` show, for the task's own failure reading to leave out. */
+export function failuresDrawnIn(
+  rows: ReadonlyArray<StripGroupRow>,
+): DrawnFailures {
+  return {
+    chats: new Set(rows.map((row) => row.agent.id)),
+    said: rows.some((row) => row.agent.marks.failed),
+  };
 }
 
 /** What a task's row still says once the rows under it have spoken; `null` group says nothing. */
@@ -284,7 +283,7 @@ export function useStripTaskGroup(
     return {
       needsYou: saidNeedsYou,
       needsYouSaid: shown.some((r) => r.agent.marks.needsYou !== null),
-      failed: failuresSaidBy(shown),
+      failed: failuresDrawnIn(shown),
       working:
         expanded &&
         !unlistedWork &&

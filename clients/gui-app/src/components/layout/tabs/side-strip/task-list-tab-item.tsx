@@ -48,11 +48,14 @@ import { TaskHoverCard } from "./task-hover-card";
 import { TaskListRow, type TaskListRowPin } from "./task-list-row";
 import type { TaskListTabRow } from "./task-list-tab-rows";
 import { TaskCountWords } from "./count-ping";
-import { FLAGGED_FAILURE, type TaskFailures } from "./task-failures";
+import {
+  FLAGGED_FAILURE,
+  type DrawnFailures,
+  type TaskFailures,
+} from "./task-failures";
 import { TaskFailedRead, TaskSummaryIdleLine } from "./task-summary-bots";
 import { StripAgentGroup } from "./strip-agent-group";
 import {
-  readingLeft,
   stripGroupSays,
   stripTaskRowId,
   useStripTaskGroup,
@@ -269,7 +272,7 @@ function TaskListTabItemRow(
   const group = useStripTaskGroup(tab, props.isActive, null, "never");
   // Marks show on the bot rows alone: the task's row leaves out what they say.
   const says = stripGroupSays(group);
-  const withFailed = failedReadFor(tab, tabFailed);
+  const withFailed = failedReadFor(tab, tabFailed, says.failed);
   const title = row.draft ? row.title : item.displayName;
   const close = rowCloseOf(tab, title, item);
   const presentation = rowPresentationOf(
@@ -310,11 +313,7 @@ function TaskListTabItemRow(
             peopleMark={props.peopleMark}
             needsYouCount={Math.max(0, props.needsYouCount - says.needsYou)}
             agents={says.working ? NO_LIVE_AGENTS : agents}
-            withFailed={(draw) =>
-              withFailed((failed) =>
-                draw(readingLeft(failed, says.failed, says.failed > 0)),
-              )
-            }
+            withFailed={withFailed}
             panelExpanded={props.panelExpanded}
             onTogglePanel={props.onTogglePanel}
             idleLine={selectedIdleLineOf(tab, props.isActive, row.recentAt)}
@@ -579,9 +578,10 @@ function pairPreviewOf(side: MergeSide | null, title: string): ReactNode {
 function failedReadFor(
   tab: HeaderTab,
   tabFailed: boolean,
+  drawn: DrawnFailures,
 ): (draw: (failed: TaskFailures | null) => ReactNode) => ReactNode {
   return (draw) => (
-    <RowFailedRead tab={tab} tabFailed={tabFailed} draw={draw} />
+    <RowFailedRead tab={tab} tabFailed={tabFailed} drawn={drawn} draw={draw} />
   );
 }
 
@@ -589,13 +589,19 @@ function RowFailedRead(props: {
   readonly tab: HeaderTab;
   /** The task tab's own reading. */
   readonly tabFailed: boolean;
+  /** The rows drawn under the task, which show their own failures. */
+  readonly drawn: DrawnFailures;
   readonly draw: (failed: TaskFailures | null) => ReactNode;
 }): ReactNode {
   if (props.tab.kind !== "epic") {
     return props.draw(props.tabFailed ? FLAGGED_FAILURE : null);
   }
   return (
-    <TaskFailedRead taskId={props.tab.epicId} fallback={props.tabFailed}>
+    <TaskFailedRead
+      taskId={props.tab.epicId}
+      fallback={props.tabFailed}
+      drawn={props.drawn}
+    >
       {props.draw}
     </TaskFailedRead>
   );

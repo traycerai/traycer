@@ -51,22 +51,19 @@ export function workerOwnerForTask(taskId: string, chatId: string): string {
 }
 
 /**
- * Whether `chatId` is an archived worker of an open task, or a worker under
- * one: the task's lists leave such a worker out with everything under it.
+ * Whether `chatId` is archived in an open task, or a worker under an archived
+ * chat: the task's lists leave an archived bot, thread or worker out with
+ * everything under it.
  */
-function underArchivedWorker(taskId: string, chatId: string): boolean {
+function underArchivedChat(taskId: string, chatId: string): boolean {
   const handle = getOpenEpicRegistry().peek(taskId);
   if (handle === null) return false;
   const state = handle.store.getState();
   const seen = new Set<string>();
   let id: string | null = chatId;
-  while (
-    id !== null &&
-    Object.hasOwn(state.chats.byId, id) &&
-    chatTitleKindIn(state, id) === "agent" &&
-    !seen.has(id)
-  ) {
+  while (id !== null && Object.hasOwn(state.chats.byId, id) && !seen.has(id)) {
     if (state.chats.byId[id].archivedAt !== null) return true;
+    if (chatTitleKindIn(state, id) !== "agent") return false;
     seen.add(id);
     id = state.chats.byId[id].parentId;
   }
@@ -75,9 +72,9 @@ function underArchivedWorker(taskId: string, chatId: string): boolean {
 
 /**
  * The row each of `chatIds` is read into, in order: {@link workerOwnerForTask},
- * or `null` for a worker archived or under an archived worker, which no row
- * shows. Read again whenever the task's chats change: a worker's owner moves
- * once the chat above it settles.
+ * or `null` for an archived chat or a worker under one, which no row shows.
+ * Read again whenever the task's chats change: a worker's owner moves once the
+ * chat above it settles.
  */
 export function useWorkerOwnersForTask(
   taskId: string | null,
@@ -95,7 +92,7 @@ export function useWorkerOwnersForTask(
       JSON.stringify(
         chatIds.map((chatId) => {
           if (taskId === null) return chatId;
-          return underArchivedWorker(taskId, chatId)
+          return underArchivedChat(taskId, chatId)
             ? null
             : workerOwnerForTask(taskId, chatId);
         }),

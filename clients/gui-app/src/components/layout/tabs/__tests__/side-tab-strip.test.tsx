@@ -87,6 +87,7 @@ import {
   __resetAgentActivityStoreForTests,
   __setAgentActivityStateForTests,
 } from "@/stores/agent-activity-store";
+import { useAppLocalNotificationsStore } from "@/stores/notifications/app-local-notifications-store";
 import {
   __resetHostNotificationsStoreForTests,
   useHostNotificationsStore,
@@ -2559,6 +2560,10 @@ describe("<SideTabStrip />", () => {
       coolAllEpics();
       __resetAgentActivityStoreForTests();
       __resetHostNotificationsStoreForTests();
+      act(() => {
+        useAppLocalNotificationsStore.getState().reset();
+        useAppLocalNotificationsStore.getState().deactivateIdentity();
+      });
       useStripDisclosureStore.setState({ expanded: {} });
       indicatorState.value = { epics: {}, chats: {} };
       useLayoutStore.setState({ ...OPEN_SIDEBAR_SNAPSHOT });
@@ -2609,6 +2614,52 @@ describe("<SideTabStrip />", () => {
         });
       });
     }
+
+    it("counts on the desktop task's row only the failed bot behind Show more", async () => {
+      // Six failed bots, latest first, so c-6 is the one row past the cut.
+      const bots = [1, 2, 3, 4, 5, 6].map((n) => `c-${n}`);
+      openEpicTabs(["Alpha"]);
+      warmEpic(
+        "e-alpha",
+        bots.map((id, index) =>
+          chatProjection(id, { chatKind: "bot", updatedAt: 60 - index }),
+        ),
+      );
+      // Dropped connections: unread failures the rows and the count both read.
+      act(() => {
+        const local = useAppLocalNotificationsStore.getState();
+        local.activateIdentity("viewer");
+        for (const id of bots) {
+          local.upsert({
+            id: `failed-${id}`,
+            originHostId: "host-a",
+            updatedAt: 10,
+            readAt: null,
+            kind: "stream.transport.error",
+            sourceRef: null,
+            payload: { kind: "chat", epicId: "e-alpha", chatId: id },
+            message: "The connection to the chat dropped",
+            detail: null,
+          });
+        }
+      });
+      await renderStrip("/elsewhere", LEFT_STRIP);
+      // A complete chat list settles the reading, so the task counts its bots.
+      act(() => {
+        __getOpenEpicRegistryForTests()
+          .peek("e-alpha")
+          ?.store.setState({ chatRecordListAuthoritative: true });
+      });
+
+      expect(agentIds(screen.getByTestId("strip-agent-group"))).toEqual([
+        ...bots.slice(0, 5).map((id) => `strip-agent-${id}`),
+        "strip-agent-show-more",
+      ]);
+      const ping = within(taskListRowOf("e-alpha")).getByTestId(
+        "task-row-failed-ping",
+      );
+      expect(ping.textContent).toBe("11 failed");
+    });
 
     describe("in the phone shell's expanded strip", () => {
       it("nests nothing until bots and threads are chosen", async () => {

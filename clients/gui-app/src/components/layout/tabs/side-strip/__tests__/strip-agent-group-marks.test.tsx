@@ -39,6 +39,7 @@ vi.mock("@/components/epic-canvas/sidebar/use-chat-row-open-ref", () => ({
 }));
 
 import { StripAgentGroup } from "../strip-agent-group";
+import { NO_DRAWN_FAILURES } from "../task-failures";
 
 const EPIC_ID = "epic-strip-marks";
 const OWNER = "owner-1";
@@ -74,7 +75,12 @@ function groupOf(
     showAll: () => undefined,
     disclosure: null,
     undrawnNeedsYou: null,
-    says: { needsYou: 0, needsYouSaid: false, failed: 0, working: false },
+    says: {
+      needsYou: 0,
+      needsYouSaid: false,
+      failed: NO_DRAWN_FAILURES,
+      working: false,
+    },
   };
 }
 

@@ -60,6 +60,7 @@ import {
 import "@/lib/theme-applier";
 import "@/index.css";
 import { createPageQueryClient } from "./page-query-client";
+import { NO_DRAWN_FAILURES } from "@/components/layout/tabs/side-strip/task-failures";
 
 /**
  * THE MARKS ON LISTS, THE DOCK, REPLY QUOTES AND DIALOGS, in real Chrome.
@@ -420,7 +421,12 @@ function stripGroup(
     showAll: () => undefined,
     disclosure: null,
     undrawnNeedsYou: null,
-    says: { needsYou: 0, needsYouSaid: false, failed: 0, working: false },
+    says: {
+      needsYou: 0,
+      needsYouSaid: false,
+      failed: NO_DRAWN_FAILURES,
+      working: false,
+    },
   };
 }
 
