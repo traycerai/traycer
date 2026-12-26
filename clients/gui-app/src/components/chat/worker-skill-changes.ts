@@ -228,14 +228,14 @@ function emptySplitPiece(body: ChatMessage | undefined): boolean {
 function placeOf(
   entry: RowSkeletonEntry | ChatMessage | undefined,
   window: TranscriptWindow,
-  indexed: Set<string>,
+  indexed: Set<string> | null,
   loaded: ReadonlyMap<string, ChatMessage>,
 ) {
   if (!entry) return null;
   const rowId = "rowId" in entry ? entry.rowId : entry.id;
   // A moved row's old slot no longer tells us who is there.
-  if (indexed.has(rowId)) return null;
-  indexed.add(rowId);
+  if (indexed?.has(rowId)) return null;
+  indexed?.add(rowId);
   const hidden =
     "rowId" in entry
       ? takesNoPlace(entry, window.exchangePeers)
@@ -252,6 +252,17 @@ function placeOf(
   };
 }
 
+function focusedRowLookup(window: TranscriptWindow) {
+  // Reuse the complete index's row lookup while the reply streams.
+  // Only a mixed or incomplete index can name a moved row twice.
+  const positions = window.skeletonComplete
+    ? skeletonOrdinalByRowId(window.skeleton)
+    : null;
+  const indexed =
+    positions?.size === window.rowCount ? null : new Set<string>();
+  return { indexed, known: indexed ?? positions };
+}
+
 /**
  * Keep a break (null) for each unknown run. Two places across a break need
  * not be neighbours. A carried index can still supply them during a rebuild.
@@ -261,7 +272,7 @@ function placeOf(
 function focusedPlaces(rows: readonly ChatMessage[], window: TranscriptWindow) {
   const loaded = new Map(rows.map((row) => [row.id, row]));
   const entryAt = focusedEntryAt(window, loaded);
-  const indexed = new Set<string>();
+  const { indexed, known } = focusedRowLookup(window);
   const places: (FocusedPlace | null)[] = [];
   let start = Number.NEGATIVE_INFINITY;
   let at = start;
@@ -285,7 +296,7 @@ function focusedPlaces(rows: readonly ChatMessage[], window: TranscriptWindow) {
     places.push({ turnKey, rowId, at });
   }
   const running = rows.filter(
-    ({ id, runState }) => !indexed.has(id) && runState !== null,
+    ({ id, runState }) => runState !== null && !known?.has(id),
   );
   for (const { turnKey, startedAt } of loadedTurns(running)) {
     at = Math.max(at, startedAt);
