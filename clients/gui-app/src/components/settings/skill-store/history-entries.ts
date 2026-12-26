@@ -1,121 +1,575 @@
-import {
-  DELETED,
-  decidedBy,
-  decidedFrom,
-  decisionWords,
-  runWords,
-  type Happened,
-  type SkillRun,
-} from "@/lib/skill-store/skill-activity";
 import type {
   Author,
-  SkillDecision,
+  SkillHappened,
+  SkillLogEntry,
+  SkillLogLine,
+  SkillOwner,
+  SkillPlace,
+  SkillSetting,
+  SkillSettingChanged,
 } from "@/lib/skill-store/skill-store-answers";
-import { authorName } from "@/lib/skill-store/skill-store-words";
+import {
+  agentShown,
+  authorName,
+  authorNameInLine,
+  knownMaker,
+  ownerEnvironmentName,
+  personKey,
+  reachWords,
+  skillModeLabel,
+  taskOrBotName,
+  WHO_GETS_IT,
+} from "@/lib/skill-store/skill-store-words";
 import { authorValue } from "./author-value";
-import type { DeletedRow } from "./skill-list-model";
+import {
+  DECLINED_DIFF_HEADINGS,
+  HISTORY_DIFF_HEADINGS,
+  type DiffHeadings,
+} from "./skill-dialog-words";
 import type { ColumnValue } from "./table-values";
 import type { RowColumn } from "./use-table-rows";
 
-/** A deletion from before what the activity read goes back to. */
-interface OlderDeletion {
-  readonly at: number;
-  readonly deleted: DeletedRow;
+/** The two sides of a change; without `after`, only what was there before it. */
+export type ChangeView =
+  | { readonly before: string | null; readonly after: string }
+  | { readonly before: string; readonly after: null };
+
+/** A pull request, as the row that tells of it links to it. */
+export interface LinkedPullRequest {
+  readonly number: number;
+  readonly url: string;
 }
 
-/** One row of History. */
+type SkillLine = Extract<SkillLogLine, { readonly about: "skill" }>;
+type Deleted = Extract<SkillHappened, { readonly kind: "deleted" }>;
+
+/** What one press did to one skill. */
+export interface HistoryItem {
+  /** The skill, the same in every entry. */
+  readonly key: string;
+  readonly name: string;
+  /** Null for one of Traycer's, and for one that a pull request would add. */
+  readonly skill: {
+    readonly skillId: string;
+    readonly name: string;
+    readonly owner: SkillOwner;
+  } | null;
+  /** What happened, where the skill stands alone. */
+  readonly said: string;
+  /** What became of it, in the list of an entry about several. */
+  readonly among: string;
+  /** What an admin decided; null for anything else. */
+  readonly decided: "approved" | "declined" | null;
+  readonly kinds: readonly Kind[];
+  /** The change it made to the skill's text or to who gets it; null where neither did. */
+  readonly change: {
+    readonly view: ChangeView;
+    readonly headings: DiffHeadings;
+  } | null;
+  readonly pullRequest: LinkedPullRequest | null;
+  /** What Restore can do here; null for all but a deletion. */
+  readonly undo: Deleted["undo"] | null;
+}
+
+/** One row of History: a press, or several edits in a row. */
 export interface HistoryEntry {
   readonly key: string;
-  readonly happened: Happened | OlderDeletion;
-  /** The skill it deleted, while that is still deleted; else null. */
-  readonly stillDeleted: DeletedRow | null;
+  readonly at: number;
+  readonly by: Author;
+  /** The repository it was about; null where that is not one. */
+  readonly repository: string | null;
+  readonly said: string;
+  readonly kinds: readonly Kind[];
+  /** The skills it was about, none for a setting. */
+  readonly items: readonly HistoryItem[];
+}
+
+/** All of History, newest first. */
+export function historyEntries(
+  log: readonly SkillLogEntry[],
+): readonly HistoryEntry[] {
+  return editsInARow(log).map(entryOf);
+}
+
+/** `entries` with a row for each skill where one was about several. */
+export function entriesBySkill(
+  entries: readonly HistoryEntry[],
+): readonly HistoryEntry[] {
+  return entries.flatMap((entry) =>
+    entry.items.length === 0
+      ? [entry]
+      : entry.items.map((item) => ({
+          ...entry,
+          key: `${entry.key}:${item.key}`,
+          repository: null,
+          said: item.said,
+          kinds: item.kinds,
+          items: [item],
+        })),
+  );
+}
+
+/** One press of the log, or the edits that it stands for. */
+interface Told extends SkillLogEntry {
+  readonly edits: number;
 }
 
 /**
- * All of History, newest first: what `happened`, and under it every deletion
- * of a skill that is still deleted, also one from before. The last deletion of
- * such a skill is the one it can be restored from.
+ * The log with the edits that one bot or person made of one skill on one day,
+ * with nothing else done to it between them, as one: from before the first to
+ * after the last. It goes by the first one's id, which stays when another edit
+ * follows.
  */
-export function historyEntries(
-  happened: readonly Happened[],
-  deleted: readonly DeletedRow[],
-): readonly HistoryEntry[] {
-  const deletionOf = (row: DeletedRow) =>
-    happened.find((each) => deletedSkillOf(each) === row.skill.skillId);
-  const deletedBy = new Map(deleted.map((row) => [deletionOf(row), row]));
-  return [
-    ...happened.map((each) => ({
-      key: keyOf(each),
-      happened: each,
-      stillDeleted: deletedBy.get(each) ?? null,
-    })),
-    ...deleted
-      .filter((row) => deletionOf(row) === undefined)
-      .map((row) => ({
-        key: `deleted:${row.skill.skillId}`,
-        happened: { at: row.skill.deleted.at, deleted: row },
-        stillDeleted: row,
-      })),
-  ].sort((a, b) => b.happened.at - a.happened.at);
+function editsInARow(log: readonly SkillLogEntry[]): readonly Told[] {
+  const told: Told[] = [];
+  /** Where each skill's latest run of edits stands in `told`. */
+  const runs = new Map<string, number>();
+  for (const entry of log) {
+    const edit = editOf(entry);
+    const at = edit === null ? undefined : runs.get(edit.skillId);
+    const run = at === undefined ? undefined : told[at];
+    const later = run === undefined ? null : editOf(run);
+    if (
+      edit !== null &&
+      at !== undefined &&
+      run !== undefined &&
+      later !== null &&
+      isSameMakersDay(run, entry)
+    ) {
+      const { before } = edit.happened;
+      told[at] = {
+        ...run,
+        id: entry.id,
+        edits: run.edits + 1,
+        lines: [{ ...later, happened: { ...later.happened, before } }],
+      };
+      continue;
+    }
+    for (const line of entry.lines)
+      if ("skillId" in line && line.skillId !== null) runs.delete(line.skillId);
+    if (edit !== null) runs.set(edit.skillId, told.length);
+    told.push({ ...entry, edits: 1 });
+  }
+  return told;
 }
 
-/** The skill it deleted; null for anything else. */
-function deletedSkillOf(happened: Happened): string | null {
-  if ("saved" in happened) {
-    const { skill, run } = happened.saved;
-    return run[0].change.kind === "removed" ? skill.skillId : null;
+type Edit = SkillLine & {
+  readonly happened: Extract<SkillHappened, { readonly kind: "changed" }>;
+};
+
+/** The entry's edit of a skill's text, when that is all it was. */
+function editOf({ lines }: SkillLogEntry): Edit | null {
+  const [line] = lines;
+  if (lines.length > 1 || line.about !== "skill") return null;
+  const { happened } = line;
+  return happened.kind === "changed" &&
+    happened.what === "text" &&
+    !happened.restored
+    ? { ...line, happened }
+    : null;
+}
+
+function isSameMakersDay(
+  later: SkillLogEntry,
+  earlier: SkillLogEntry,
+): boolean {
+  const maker = knownMaker(later.by);
+  return (
+    maker !== null &&
+    maker === knownMaker(earlier.by) &&
+    new Date(later.at).toDateString() === new Date(earlier.at).toDateString()
+  );
+}
+
+/** A press on a repository, which words what became of each skill; null for any other. */
+type RepositoryPress =
+  | { readonly kind: "followed"; readonly repository: string }
+  | {
+      readonly kind: "imported";
+      readonly repository: string;
+      readonly mode: SkillSetting;
+    }
+  | {
+      readonly kind: "unfollowed";
+      readonly repository: string;
+      readonly skills: "kept" | "deleted";
+    };
+
+function entryOf(told: Told): HistoryEntry {
+  const { lines, by } = told;
+  const press = pressOf(told);
+  const items = [...Map.groupBy(lines.filter(isAboutASkill), keyOf)].map(
+    ([key, ofSkill]) => itemOf(key, ofSkill, told, press),
+  );
+  const settings = lines.flatMap((line) =>
+    line.about === "setting" ? [settingWords(line.change)] : [],
+  );
+  // One skill that was imported goes by its own name.
+  const ofRepository =
+    press?.kind === "imported" && items.length === 1 ? null : press;
+  return {
+    key: told.id,
+    at: told.at,
+    // An admin who decides is named, even when their agent carried it.
+    by:
+      items.length > 0 && items.every(({ decided }) => decided !== null)
+        ? { ...by, bot: null, agent: null }
+        : by,
+    repository: ofRepository?.repository ?? null,
+    said: [
+      ...(ofRepository === null
+        ? allSaid(items)
+        : [repositoryWords(ofRepository, items)]),
+      ...settings,
+    ].join(" · "),
+    kinds: [
+      ...new Set([
+        ...items.flatMap(({ kinds }) => kinds),
+        ...(ofRepository === null ? [] : [GITHUB]),
+        ...(settings.length === 0 ? [] : [SOURCES]),
+      ]),
+    ],
+    items,
+  };
+}
+
+type LineAboutASkill = Exclude<
+  SkillLogLine,
+  { readonly about: "followed" | "unfollowed" | "setting" }
+>;
+
+function isAboutASkill(line: SkillLogLine): line is LineAboutASkill {
+  return (
+    line.about === "skill" ||
+    line.about === "traycer_skill" ||
+    line.about === "pull_request"
+  );
+}
+
+function keyOf(line: LineAboutASkill): string {
+  if (line.about === "traycer_skill") return `traycer:${line.name}`;
+  return line.skillId ?? `named:${line.name}`;
+}
+
+function pressOf({ lines, by }: SkillLogEntry): RepositoryPress | null {
+  let imported: RepositoryPress | null = null;
+  for (const line of lines) {
+    if (line.about === "followed")
+      return { kind: "followed", repository: line.repository };
+    if (line.about === "unfollowed")
+      return {
+        kind: "unfollowed",
+        repository: line.repository,
+        skills: line.skills,
+      };
+    if (line.about !== "skill" || line.happened.kind !== "created") return null;
+    const { from, mode } = line.happened;
+    // What a repository adds by itself is its own doing.
+    if (from === null || by.source !== null) return null;
+    imported = { kind: "imported", repository: from, mode };
   }
-  if ("decision" in happened) {
-    const { kind, outcome, skillId } = happened.decision;
-    return kind === "removal" && outcome === "accepted" ? skillId : null;
+  return imported;
+}
+
+function repositoryWords(
+  press: RepositoryPress,
+  items: readonly HistoryItem[],
+): string {
+  const skills = skillCount(items.length);
+  if (press.kind === "unfollowed")
+    return items.length === 0
+      ? "Stopped following"
+      : `Stopped following, ${skills} ${press.skills}`;
+  if (press.kind === "imported")
+    return `${skills} imported as ${skillModeLabel(press.mode)}`;
+  const off = items.filter(({ among }) => among === OFF).length;
+  return [
+    "Followed",
+    ...(items.length === 0 ? [] : [skills]),
+    ...(off === 0 ? [] : [`${String(off)} off`]),
+  ].join(", ");
+}
+
+/** What happened to all of `items`, or each thing that did. */
+function allSaid(items: readonly HistoryItem[]): readonly string[] {
+  if (items.length > 1 && items.every(({ decided }) => decided !== null)) {
+    const decisions = new Set(items.map(({ decided }) => decided));
+    if (decisions.size > 1) return [DECIDED.label];
+    return [decisions.has("approved") ? "Approved" : "Declined"];
+  }
+  return [...new Set(items.map(({ said }) => said))];
+}
+
+export function skillCount(count: number): string {
+  return count === 1 ? "1 skill" : `${String(count)} skills`;
+}
+
+function itemOf(
+  key: string,
+  lines: readonly LineAboutASkill[],
+  { by, edits }: Told,
+  press: RepositoryPress | null,
+): HistoryItem {
+  const ofStore = lines.flatMap((line) =>
+    line.about === "skill" ? [line] : [],
+  );
+  const happened = ofStore.map((line) => line.happened);
+  const skill = ofStore.at(0) ?? null;
+  const said = lines.map((line) => lineWords(line, by, press)).join(" · ");
+  return {
+    key,
+    name: lines[0].name,
+    skill,
+    said: edits === 1 ? said : `Edited ${String(edits)} times`,
+    among: lines
+      .map((line) =>
+        line.about === "skill"
+          ? amongWords(line, by, press)
+          : lineWords(line, by, press),
+      )
+      .join(" · "),
+    decided: decidedOf(happened),
+    kinds: [...new Set(lines.flatMap((line) => kindsOf(line, by)))],
+    change: changeOf(happened),
+    pullRequest: pullRequestOf(lines),
+    undo:
+      happened.find((each): each is Deleted => each.kind === "deleted")?.undo ??
+      null,
+  };
+}
+
+function lineWords(
+  line: LineAboutASkill,
+  by: Author,
+  press: RepositoryPress | null,
+): string {
+  if (line.about === "traycer_skill") return turnedWords(line.on);
+  if (line.about === "pull_request")
+    return `Pull request #${String(line.number)} ${PULL_REQUEST_DID[line.did]}`;
+  return happenedWords(line, by, press);
+}
+
+const PULL_REQUEST_DID = {
+  raised: "opened",
+  added_to: "edited",
+  merged: "merged",
+  closed: "closed",
+  reopened: "reopened",
+} as const;
+
+const DELETED = "Deleted";
+const UPDATED_FROM_GITHUB = "Updated from GitHub";
+
+function turnedWords(on: boolean): string {
+  return on ? "Turned on" : "Turned off";
+}
+
+function happenedWords(
+  { happened, owner }: SkillLine,
+  by: Author,
+  press: RepositoryPress | null,
+): string {
+  switch (happened.kind) {
+    case "created":
+      return cameWords(happened, press);
+    case "changed":
+      return changedWords(happened, owner);
+    case "updated":
+      return UPDATED_FROM_GITHUB;
+    case "accepted":
+      return `${askedWords(happened, by)} approved`;
+    case "declined":
+      return `${askedWords(happened, by)} declined`;
+    case "deleted":
+      if (happened.askedBy !== null) return "Deletion approved";
+      return press?.kind === "unfollowed"
+        ? "Stopped following, deleted"
+        : DELETED;
+    case "restored":
+      return "Restored";
+    case "turned":
+      return turnedWords(happened.on);
+    case "mode":
+      return `Mode: ${skillModeLabel(happened.to)}`;
+    case "kept":
+      return `Stopped following, kept as ${skillModeLabel(happened.mode)}`;
+  }
+}
+
+function cameWords(
+  { from, on }: Extract<SkillHappened, { readonly kind: "created" }>,
+  press: RepositoryPress | null,
+): string {
+  if (from === null) return "Created";
+  if (press?.kind === "imported") return "Imported from GitHub";
+  return on ? "Added from GitHub" : "Added from GitHub, turned off";
+}
+
+function changedWords(
+  {
+    what,
+    places,
+    restored,
+  }: Extract<SkillHappened, { readonly kind: "changed" }>,
+  owner: SkillOwner,
+): string {
+  const edited = restored ? "Restored an earlier version" : "Edited";
+  if (places === null) return edited;
+  const moved = movedWords(places, owner);
+  return what === "both" ? `${edited} · ${moved}` : moved;
+}
+
+/** Who gets it since: all of an environment, or each task and bot by its name. */
+function movedWords(places: readonly SkillPlace[], owner: SkillOwner): string {
+  const named = places.filter(
+    (place) => place.kind === "factory" || place.kind === "bot",
+  );
+  const [first, ...rest] = places;
+  if (places.length === 0) return `${WHO_GETS_IT}: nobody here`;
+  return `${WHO_GETS_IT}: ${
+    named.length === places.length
+      ? named.map(taskOrBotName).join(", ")
+      : reachWords([first, ...rest], ownerEnvironmentName(owner)).text
+  }`;
+}
+
+const ON = "On";
+const OFF = "Off";
+
+/** What stands beside a skill in the list of an entry about several. */
+function amongWords(
+  line: SkillLine,
+  by: Author,
+  press: RepositoryPress | null,
+): string {
+  const { happened } = line;
+  switch (happened.kind) {
+    case "created":
+      if (press?.kind === "imported") return "";
+      if (press?.kind === "followed") return happened.on ? ON : OFF;
+      break;
+    case "accepted":
+    case "declined":
+      return askedWords(happened, by);
+    case "deleted":
+      return press?.kind === "unfollowed" ? "" : DELETED;
+    case "kept":
+      return skillModeLabel(happened.mode);
+    default:
+      break;
+  }
+  return happenedWords(line, by, press);
+}
+
+const ASKED = {
+  new: "New skill",
+  change: "Change",
+  removal: "Deletion",
+  restore: "Restore",
+} as const;
+
+/** What was decided on and whose it was, which goes unsaid of the admin's own. */
+function askedWords(
+  {
+    asked,
+    askedBy,
+  }: Extract<SkillHappened, { readonly kind: "accepted" | "declined" }>,
+  by: Author,
+): string {
+  if (asked === "update") return "Update from GitHub";
+  const admin = personKey(by);
+  const adminsOwn =
+    admin !== null &&
+    agentShown(askedBy) === null &&
+    admin === personKey(askedBy);
+  return adminsOwn
+    ? ASKED[asked]
+    : `${ASKED[asked]} from ${authorNameInLine(askedBy)}`;
+}
+
+/** Taking one of several changes turns down the others, so a skill with both was approved. */
+function decidedOf(happened: readonly SkillHappened[]): HistoryItem["decided"] {
+  if (
+    happened.some(
+      (each) =>
+        each.kind === "accepted" ||
+        (each.kind === "deleted" && each.askedBy !== null),
+    )
+  )
+    return "approved";
+  return happened.some(({ kind }) => kind === "declined") ? "declined" : null;
+}
+
+function changeOf(happened: readonly SkillHappened[]): HistoryItem["change"] {
+  for (const each of happened) {
+    const view = each.kind === "declined" ? null : viewOf(each);
+    if (view !== null) return { view, headings: HISTORY_DIFF_HEADINGS };
+  }
+  for (const each of happened) {
+    const view = viewOf(each);
+    if (view !== null) return { view, headings: DECLINED_DIFF_HEADINGS };
   }
   return null;
 }
 
-function keyOf(happened: Happened): string {
-  const at = String(happened.at);
-  if ("saved" in happened) return `${happened.saved.skill.skillId}:${at}`;
-  // A declined update can wait again and be decided on once more.
-  if ("decision" in happened) return `${happened.decision.request}:${at}`;
-  return `${happened.event.url}:${happened.event.kind}:${at}`;
+/** What it opens on; null for what changed no text and no place, as a deletion that was declined. */
+function viewOf(happened: SkillHappened): ChangeView | null {
+  if (happened.kind === "deleted")
+    return { before: happened.before, after: null };
+  if (!("version" in happened)) return null;
+  return {
+    before: "before" in happened ? happened.before : null,
+    after: happened.version,
+  };
 }
 
-/** The skill it happened to. A pull request's new skill has only a name. */
-export function skillOf({ happened }: HistoryEntry): {
-  readonly skillId: string | null;
-  readonly name: string;
-} {
-  if ("saved" in happened) return happened.saved.skill;
-  if ("decision" in happened) return happened.decision;
-  return "event" in happened ? happened.event : happened.deleted.skill;
+function pullRequestOf(
+  lines: readonly LineAboutASkill[],
+): LinkedPullRequest | null {
+  for (const line of lines) {
+    if (line.about === "pull_request") return line;
+    if (line.about === "skill" && line.happened.kind === "updated")
+      return line.happened.pullRequest;
+  }
+  return null;
 }
 
-/** Who did it: for a pull request, who proposed it. */
-function makerOf({ happened }: HistoryEntry): Author {
-  if ("saved" in happened) return happened.saved.run[0].by;
-  if ("decision" in happened) return decidedBy(happened.decision);
-  return "event" in happened
-    ? happened.event.by
-    : happened.deleted.skill.deleted.by;
+function settingWords(change: SkillSettingChanged): string {
+  switch (change.setting) {
+    case "agents_change_skills":
+      return change.on
+        ? "Agents can add and edit skills"
+        : "Agents can't add or edit skills";
+    case "new_skills": {
+      const { start } = change;
+      if (start.as !== "pull_request")
+        return `New skills from agents start as ${skillModeLabel(start.as)}`;
+      return start.folder === null
+        ? `New skills from agents start as Pull request in ${start.repository}`
+        : `Folder for new skills in ${start.repository}: ${start.folder}`;
+    }
+    case "later_traycer_skills":
+      return laterWords("New built-in skills", change.on);
+    case "later_repository_skills": {
+      const { to, repository } = change;
+      switch (to.set) {
+        case "applies_to":
+          return `Who gets new skills from ${repository} changed`;
+        case "agents_propose":
+          return `New skills from ${repository} start as ${skillModeLabel(to.agentsPropose ? "auto_update_proposing" : "auto_update")}`;
+        case "on":
+          return laterWords(`New skills from ${repository}`, to.on);
+      }
+    }
+  }
 }
 
-/** What the search looks in: the skill, what happened to it and who did it. */
-export function wordsOf(entry: HistoryEntry): string {
-  return [
-    skillOf(entry).name,
-    happenedWords(entry.happened),
-    authorName(makerOf(entry)),
-  ].join("\n");
+function laterWords(skills: string, on: boolean): string {
+  return on ? `${skills} are used right away` : `${skills} start as Turned off`;
 }
 
-function happenedWords(happened: HistoryEntry["happened"]): string {
-  if ("saved" in happened) return runWords(happened.saved.run);
-  if ("decision" in happened)
-    return `${decisionWords(happened.decision)} ${decidedFrom(happened.decision) ?? ""}`;
-  return "event" in happened
-    ? `Pull request #${String(happened.event.number)} ${happened.event.kind}`
-    : DELETED;
-}
+/** What a row was, as the filter names it. A row can be several. */
+type Kind = ColumnValue;
 
 function plain(key: string, label: string): ColumnValue {
   return { key, label, mark: null };
@@ -123,73 +577,121 @@ function plain(key: string, label: string): ColumnValue {
 
 const ADDED = plain("added", "Added");
 const CHANGED = plain("changed", "Changed");
-const DECIDED = plain("decided", "Accepted and declined");
-const GITHUB = plain("github", "From and to GitHub");
+const DECIDED = plain("decided", "Approved and declined");
+const GITHUB = plain("github", "GitHub");
 const GONE = plain("deleted", DELETED);
+const SOURCES = plain("sources", "Sources");
 
 /** In the order the filter lists them, whichever happened last. */
-const KINDS = [ADDED, CHANGED, DECIDED, GITHUB, GONE].map(({ key }) => key);
+const KINDS = [ADDED, CHANGED, DECIDED, GITHUB, GONE, SOURCES].map(
+  ({ key }) => key,
+);
 
-/** Every kind of thing it was: an update a repository brought changed the skill, and came from GitHub. */
-function kindsOf(happened: HistoryEntry["happened"]): readonly ColumnValue[] {
-  if ("saved" in happened) return savedKinds(happened.saved);
-  if ("decision" in happened) return decidedKinds(happened.decision);
-  return "event" in happened ? [GITHUB] : [GONE];
-}
-
-function savedKinds({ run }: SkillRun): readonly ColumnValue[] {
-  const [{ change, by }] = run;
-  const first = run[run.length - 1].change;
-  const did = [
-    ...(first.kind === "created" ? [ADDED] : []),
-    ...(change.kind === "changed" || change.kind === "restored"
-      ? [CHANGED]
-      : []),
-    ...(change.kind === "removed" ? [GONE] : []),
-  ];
-  return by.source === null ? did : [...did, GITHUB];
-}
-
-/** A decision, and when it was accepted what that did. */
-function decidedKinds({
-  kind,
-  outcome,
-}: SkillDecision): readonly ColumnValue[] {
-  if (outcome === "declined") return [DECIDED];
-  switch (kind) {
-    case "new":
-      return [DECIDED, ADDED];
-    case "change":
-    case "restore":
-      return [DECIDED, CHANGED];
-    case "removal":
-      return [DECIDED, GONE];
-    case "update":
-      return [DECIDED, CHANGED, GITHUB];
+function kindsOf(line: LineAboutASkill, by: Author): readonly Kind[] {
+  if (line.about === "traycer_skill") return [CHANGED];
+  if (line.about === "pull_request") return [GITHUB];
+  const { happened } = line;
+  switch (happened.kind) {
+    case "created":
+      return happened.from === null ? [ADDED] : [ADDED, GITHUB];
+    case "updated":
+      return [CHANGED, GITHUB];
+    case "accepted":
+      return [DECIDED, ...ACCEPTED_AS[happened.asked]];
+    case "declined":
+      return [DECIDED];
+    case "deleted":
+      return [
+        GONE,
+        ...(happened.askedBy === null ? [] : [DECIDED]),
+        ...(by.source === null ? [] : [GITHUB]),
+      ];
+    case "restored":
+      return [ADDED];
+    case "changed":
+    case "turned":
+    case "mode":
+    case "kept":
+      return [CHANGED];
   }
+}
+
+const ACCEPTED_AS = {
+  new: [ADDED],
+  change: [CHANGED],
+  restore: [ADDED],
+  update: [CHANGED, GITHUB],
+} as const;
+
+/** The entry is one skill's, so that it opens that skill's change and no list. */
+export function isAlone({ items, repository }: HistoryEntry): boolean {
+  return items.length === 1 && repository === null;
+}
+
+/** A deletion in the entry that nobody has undone and an admin could. */
+export function canBeRestored({ items }: HistoryEntry): boolean {
+  return items.some(isGone);
+}
+
+/** The skill is still deleted, and not by its repository. */
+export function isGone({ undo }: HistoryItem): boolean {
+  return undo?.state === "open" || undo?.state === "admins_only";
+}
+
+/**
+ * What a row is called: its repository, its skill, or how many it was about,
+ * with one that `search` looks for by its name.
+ */
+export function nameOf(
+  { repository, items }: HistoryEntry,
+  search: string,
+): string {
+  if (repository !== null) return repository;
+  if (items.length === 0) return SOURCES.label;
+  if (items.length === 1) return items[0].name;
+  const needle = search.trim().toLowerCase();
+  const hit =
+    needle === ""
+      ? undefined
+      : items.find(({ name }) => name.toLowerCase().includes(needle));
+  return hit === undefined
+    ? skillCount(items.length)
+    : `${hit.name} and ${String(items.length - 1)} more`;
+}
+
+/** What the search looks in: the skills, what happened to them and who did it. */
+export function wordsOf(entry: HistoryEntry): string {
+  return [
+    nameOf(entry, ""),
+    entry.said,
+    ...entry.items.flatMap(({ name, said }) => [name, said]),
+    authorName(entry.by),
+  ].join("\n");
 }
 
 const WHAT: RowColumn<HistoryEntry> = {
   id: "what",
   label: "What happened",
-  valuesOf: ({ happened }) => kindsOf(happened),
+  valuesOf: ({ kinds }) => kinds,
   inOrder: (a, b) => KINDS.indexOf(a) - KINDS.indexOf(b),
 };
 
 const WHO: RowColumn<HistoryEntry> = {
   id: "who",
   label: "Who",
-  valuesOf: (entry) => [authorValue(makerOf(entry))],
+  valuesOf: ({ by }) => [authorValue(by)],
   inOrder: null,
 };
 
+export const BY_SKILL = "skill";
+
+/** Over {@link entriesBySkill}, whose rows have one skill each. */
 const SKILL: RowColumn<HistoryEntry> = {
-  id: "skill",
+  id: BY_SKILL,
   label: "Skill",
-  valuesOf: (entry) => {
-    const { skillId, name } = skillOf(entry);
-    return [plain(skillId ?? `named:${name}`, name)];
-  },
+  valuesOf: (entry) => [
+    plain(entry.items.at(0)?.key ?? "none", nameOf(entry, "")),
+  ],
   inOrder: null,
 };
 
@@ -205,8 +707,8 @@ export function historyGroupings(
     {
       id: BY_DAY,
       label: "Day",
-      valuesOf: ({ happened }) => [
-        plain(new Date(happened.at).toDateString(), dayWords(happened.at, now)),
+      valuesOf: ({ at }) => [
+        plain(new Date(at).toDateString(), dayWords(at, now)),
       ],
       inOrder: null,
     },

@@ -32,11 +32,6 @@ export interface DeletedRow {
   readonly waiting: boolean;
 }
 
-export interface DeletedSkillsView {
-  readonly rows: readonly DeletedRow[] | undefined;
-  readonly failed: boolean;
-}
-
 /** Reconcile the two reads once for the Deleted rows, their count and what a decided review does next. */
 export function skillListsForActions(
   list: QueryState<SkillList | null> | undefined,
@@ -46,7 +41,8 @@ export function skillListsForActions(
   readonly status: SkillListsStatus;
   /** Deleted has a current answer: what is under it, or that this person may not read it. */
   readonly deletedRead: boolean;
-  readonly deletedView: DeletedSkillsView;
+  /** Undefined until read, and where this person may not. */
+  readonly deletedRows: readonly DeletedRow[] | undefined;
 } {
   const listData = list?.data;
   const deletedData = deleted?.data;
@@ -54,7 +50,7 @@ export function skillListsForActions(
     return {
       status: "failed",
       deletedRead: true,
-      deletedView: { rows: undefined, failed: true },
+      deletedRows: undefined,
     };
 
   const knownSkills = new Map(
@@ -67,20 +63,15 @@ export function skillListsForActions(
       (known.inUse === null && known.shared === row.deleted.version)
     );
   });
-  const listFailed = list?.status === "error";
-  const deletedFailed = deleted?.status === "error";
   return {
-    status: skillListsStatus(currentSkillRead(list), listFailed),
+    status: skillListsStatus(currentSkillRead(list), list?.status === "error"),
     deletedRead: currentSkillRead(deleted),
-    deletedView: {
-      failed: deletedFailed || (removedHere !== undefined && listFailed),
-      rows: removedHere?.map((skill) => ({
-        skill,
-        restore: skill.restore,
-        admin: listData?.reviewer ?? true,
-        waiting: (knownSkills.get(skill.skillId)?.waiting.length ?? 0) > 0,
-      })),
-    },
+    deletedRows: removedHere?.map((skill) => ({
+      skill,
+      restore: skill.restore,
+      admin: listData?.reviewer ?? true,
+      waiting: (knownSkills.get(skill.skillId)?.waiting.length ?? 0) > 0,
+    })),
   };
 }
 

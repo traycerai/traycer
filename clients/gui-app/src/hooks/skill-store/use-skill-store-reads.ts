@@ -18,13 +18,7 @@ import { startVisibleInterval } from "@/lib/dom/visible-interval";
 import { useHostBinding } from "@/lib/host";
 import { isSkillListOf, skillStoreQueryKeys } from "@/lib/query-keys";
 import {
-  LAST_30_DAYS,
-  SINCE_SEEN,
-  type SkillActivitySince,
-} from "@/lib/skill-store/skill-activity";
-import {
   deletedSkillsSchema,
-  skillActivitySchema,
   skillFilesSchema,
   skillHistorySchema,
   skillListSchema,
@@ -32,7 +26,6 @@ import {
   skillRepositoriesSchema,
   skillVersionSchema,
   type DeletedSkill,
-  type SkillActivity,
   type SkillFiles,
   type SkillHistory,
   type SkillList,
@@ -255,70 +248,6 @@ export function skillListQueryOptions(
     queryFn: () => {
       if (auth === null || userId === null) throw new Error();
       return readSkillList(auth, userId, environmentId);
-    },
-  });
-}
-
-/**
- * An activity read as the store answered it, or `null` when it refused the
- * person the environment, which replaces what it held as a list's refusal does.
- */
-export type SkillActivityAnswer = SkillActivity | null;
-
-function refusedActivity(answer: SkillActivityAnswer): boolean {
-  return answer === null;
-}
-
-async function readSkillActivity(
-  auth: SkillStoreAuth,
-  userId: string,
-  environmentId: string,
-  since: SkillActivitySince,
-): Promise<SkillActivityAnswer> {
-  try {
-    return await readSkillStore(
-      { auth, environmentId, userId },
-      "activity",
-      { since },
-      skillActivitySchema,
-    );
-  } catch (error) {
-    if (error instanceof SkillStoreNotAdmittedError) return null;
-    throw error;
-  }
-}
-
-/** What History shows of the environment, kept current while shown. */
-export function useSkillActivityQuery(
-  environmentId: string,
-): UseQueryResult<SkillActivityAnswer> {
-  return useSkillStoreRead(
-    (userId) =>
-      skillStoreQueryKeys.activity(userId, environmentId, LAST_30_DAYS),
-    (auth, userId) =>
-      readSkillActivity(auth, userId, environmentId, LAST_30_DAYS),
-    "changing",
-    refusedActivity,
-  );
-}
-
-/**
- * What changed after the person's seen moment, for the bell. Like the list's,
- * it sets no freshness of its own.
- */
-export function skillActivitySeenQueryOptions(
-  auth: SkillStoreAuth | null,
-  userId: string | null,
-  environmentId: string,
-) {
-  // `auth` only sends as the person the key already names.
-  // eslint-disable-next-line @tanstack/query/exhaustive-deps
-  return queryOptions({
-    queryKey: skillStoreQueryKeys.activity(userId, environmentId, SINCE_SEEN),
-    meta: signInReadMeta(userId, refusedActivity),
-    queryFn: () => {
-      if (auth === null || userId === null) throw new Error();
-      return readSkillActivity(auth, userId, environmentId, SINCE_SEEN);
     },
   });
 }

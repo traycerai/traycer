@@ -140,7 +140,7 @@ export function SkillsPage(props: {
     listState: lists.listState,
     waiting: read?.waiting,
     listStatus: lists.status,
-    deletedRows: lists.deletedView.rows,
+    deletedRows: lists.deletedRows,
     deletedRead: lists.deletedRead,
     setTab,
   });
@@ -286,9 +286,8 @@ export function SkillsPage(props: {
               key={pageOpen?.opens === "activity" ? pageOpen.id : null}
               environment={environment}
               rows={read?.rows}
-              deleted={lists.deletedView}
-              onRetryDeleted={lists.reread}
               onOpen={openManually}
+              onSources={() => moveToTab("sources")}
             />
           </TabsContent>
           {/* Its controls are the stops for Tab. The panel itself would be one that nothing shows. */}

@@ -278,8 +278,8 @@ export async function readWorkerSkillChanges(
 }
 
 /**
- * Moves the person's seen moment in the caller's environment to `upTo`, an
- * activity answer's `readAt`. The store never moves it back, so a late or
+ * Moves the person's seen moment in the caller's environment to `upTo`, a log
+ * answer's `readAt`. The store never moves it back, so a late or
  * repeated call changes nothing.
  */
 export async function writeSkillsSeen(

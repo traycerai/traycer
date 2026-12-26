@@ -22,7 +22,6 @@ export const SKILLS_ROUTES = [
   "later-traycer-skills",
   "traycer-files",
   "places",
-  "activity",
   "log",
   "seen",
   "settings",
