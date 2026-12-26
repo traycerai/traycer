@@ -1,3 +1,4 @@
+import { useTaskDrawerUnavailable } from "./use-task-drawer-unavailable";
 import { useMemo, useSyncExternalStore, type ReactNode } from "react";
 import {
   ChevronRight,
@@ -86,6 +87,7 @@ import { isChatVisibleToUser } from "@/stores/epics/open-epic/projection-helpers
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import { useNeedsYouPrompts } from "@/stores/task-bots/needs-you-prompts";
 import { chatFailureKey } from "@/stores/notifications/notification-indicator-state";
+import { usePausedService } from "@/stores/task-bots/paused-services-store";
 import { useThreadReadStore } from "@/stores/task-bots/thread-read-store";
 import { taskChatCensus } from "@/lib/bots-in-tasks/task-chat-census";
 
@@ -439,7 +441,8 @@ function TaskCardViewBody(props: TaskCardViewProps): ReactNode {
   ).length;
   const addBot = useAddBotAction(task.id);
   const assistantTask = useIsAssistantTask(task.id);
-  const botsReachable = useTaskPanelViewReachable("bots");
+  const drawerUnavailable = useTaskDrawerUnavailable(task.id, task.tabId);
+  const botsReachable = useTaskPanelViewReachable("bots") && !drawerUnavailable;
   const openPanel = (): void => {
     task.onOpen();
     showTaskPanel(task.id, "bots", null);
@@ -493,7 +496,7 @@ function TaskCardViewBody(props: TaskCardViewProps): ReactNode {
         return (
           <CardBotRow
             key={bot.chat.id}
-            taskId={props.task.id}
+            taskId={task.id}
             bot={bot}
             startsThreads={
               !assistantTask &&
@@ -645,6 +648,7 @@ function CardBotRow(props: {
   readonly onStartThread: () => void;
 }): ReactNode {
   const { bot } = props;
+  const pausedService = usePausedService(props.taskId, bot.chat.id);
   // With no hover in the phone's drawer, the + is always drawn.
   const inDrawer = useTaskListInDrawer();
   return (
@@ -689,6 +693,7 @@ function CardBotRow(props: {
           <BotStateMarks
             state={bot.state}
             activity={props.activity}
+            pausedService={pausedService}
             className="flex-1 justify-end"
           />
         )}

@@ -1,3 +1,4 @@
+import { usePausedService } from "@/stores/task-bots/paused-services-store";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { useNavigate } from "@tanstack/react-router";
 import { useChatRowOpenRef } from "@/components/epic-canvas/sidebar/use-chat-row-open-ref";
@@ -206,6 +207,7 @@ function OpenAgentRow(props: {
   readonly onNeedsYou: (row: MergedNotificationRow) => void;
 }): ReactNode {
   const { epicId, tabId, active, agent, prompt, onNeedsYou } = props;
+  const pausedService = usePausedService(epicId, agent.id);
   const refs = useMemo(
     () => [
       { epicId, agentId: agent.id },
@@ -243,6 +245,7 @@ function OpenAgentRow(props: {
   return (
     <StripAgentRow
       agent={agent}
+      pausedService={pausedService}
       onScreen={onScreen !== null || isOpeningBot(props.sent, agent, live)}
       onHoverChange={setHovering}
       leadMark={

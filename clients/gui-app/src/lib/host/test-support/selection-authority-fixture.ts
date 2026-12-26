@@ -92,6 +92,9 @@ export function publishTestSelectionAuthority(
     servingPeer: snapshot.servingPeer,
     noPeerPresentation: snapshot.noPeerPresentation,
     leases: snapshot.leases,
+    ...(snapshot.departedHostIds === undefined
+      ? {}
+      : { departedHostIds: snapshot.departedHostIds }),
     ...(snapshot.fleetMembership === undefined
       ? {}
       : { fleetMembership: snapshot.fleetMembership }),

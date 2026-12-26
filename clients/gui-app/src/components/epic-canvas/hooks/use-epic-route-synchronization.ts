@@ -23,7 +23,10 @@ import {
 import { v4 as uuidv4 } from "uuid";
 import { readOptionalFocusRequest } from "@/lib/optional-focus-requests";
 import { retireStaleTerminalTiles } from "@/lib/canvas/tile-open/retire-stale-terminal-tiles";
-import { observeOpenedAgentTile } from "@/components/chat/focus-loading-agent-tile";
+import {
+  observeOpenedAgentTile,
+  pendingAgentTileIn,
+} from "@/components/chat/focus-loading-agent-tile";
 import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import {
   useChatLookupRevision,
@@ -35,6 +38,7 @@ import { useLoadDeadline } from "@/hooks/host/use-load-deadline";
 import { CHAT_ANSWER_WAIT_MS } from "@/lib/chats/chat-answer-wait";
 import { chatFactClosesTab, chatGoneFact } from "@/lib/chats/ensure-chats-held";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
+import type { ReferencedAgent } from "@traycer/protocol/host/agent/reference";
 import {
   useActiveEpicArtifactId,
   useActiveEpicArtifactRef,
@@ -82,6 +86,7 @@ import {
 import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
 import {
   cloudChatListAuthorizesRecordSweep,
+  isCloudChatListSettled,
   useCloudChatHasCloudAuthorization,
   useCloudChatList,
   useCloudChatViewerId,
@@ -118,7 +123,10 @@ import {
   readChatOpenExpectation,
   useHeldChatOpenExpectation,
 } from "@/lib/chats/chat-open-expectations";
-import { TILE_NOT_PLACED } from "@/stores/epics/canvas/actions";
+import {
+  TILE_NOT_PLACED,
+  type TilePlacement,
+} from "@/stores/epics/canvas/actions";
 import { toast } from "sonner";
 import {
   listedAgentMatchIn,
@@ -178,7 +186,13 @@ import {
   type AutoOpenLanding,
   type AutoOpenLandingChats,
   type AutoOpenRecord,
+  type AutoOpenRequest,
 } from "@/lib/epic-auto-open";
+import {
+  hasChatLinkRequest,
+  takeChatLinkRequest,
+} from "@/lib/chat-link-requests";
+import { chatLinkMissingToast } from "@/lib/toast/channels";
 import {
   useLandingFirstOpenable,
   useLandingIndexArtifacts,
@@ -271,10 +285,19 @@ function useRestoredRouteFocus(
 ): {
   readonly namedFocus: string | undefined;
   readonly focusArtifactId: string | undefined;
+  /** The first id of a chat named by its second one is still being asked. */
+  readonly firstIdWaiting: boolean;
 } {
   const namedFocus = restoredFocus(epicId, routeFocus);
-  const firstId = useContinuedChatFirstId(handle, namedFocus ?? null);
-  return { namedFocus, focusArtifactId: firstId ?? namedFocus };
+  const { firstId, waiting } = useContinuedChatFirstId(
+    handle,
+    namedFocus ?? null,
+  );
+  return {
+    namedFocus,
+    focusArtifactId: firstId ?? namedFocus,
+    firstIdWaiting: waiting,
+  };
 }
 
 function focusRequestKeyOf(request: {
@@ -313,7 +336,7 @@ export function useEpicRouteSynchronization(
   const snapshotLoaded = useEpicSnapshotLoaded();
   // For back and forward, which need the canvas and no current records.
   const taskShown = useEpicShown();
-  const { namedFocus, focusArtifactId } = useRestoredRouteFocus(
+  const { namedFocus, focusArtifactId, firstIdWaiting } = useRestoredRouteFocus(
     handle,
     epicId,
     routeFocus,
@@ -456,6 +479,22 @@ export function useEpicRouteSynchronization(
     poolLandingAnswered: poolLanding?.answered,
   });
   const directory = useLandingDirectory();
+  const { requestableCloudChats, chatListsAnswered } = requestChatLists({
+    chatRecordListAuthoritative,
+    chatRecordListFailed,
+    armChatsSettled,
+    cloudChats,
+    cloudChatsCloudAuthorized,
+    cloudChatList,
+    poolServesTask,
+    poolChats: intent.poolChats,
+  });
+  const tellMissingLinkedChat = useMissingLinkedChatNotice({
+    chatListsAnswered,
+    firstIdWaiting,
+    cloudChats,
+    poolServesTask,
+  });
   // A chat a member creates on a team host is environment-owned, so its row
   // reaches this client only as the arm's published cloud row - never as a
   // record that would retire the stand-in filed under the creator. The arm
@@ -990,22 +1029,13 @@ export function useEpicRouteSynchronization(
     // artifact the index does not hold, the link waits unconsumed.
     if (type === undefined && landingIndex.readsIndex) return;
     lastDeepLinkRef.current = key;
-    if (type !== "html" && type !== "canvas") {
-      useLeftPanelStore.getState().revealCommentsPanel(tabId);
-      if (usesModalTaskPanel(tabId)) {
-        useLeftPanelStore.getState().setActivePanelId(tabId, "comments");
-        useMobileTaskPanelStore.getState().setOpen(tabId, true);
-      } else {
-        useLeftPanelStore
-          .getState()
-          .setActivePanelIdAndExpand(tabId, "comments");
-      }
-    }
-    useCommentThreadsStore.getState().setActiveThread(epicId, focusThreadId);
-    if (type === "html" || type === "canvas") {
-      useCommentThreadsStore.getState().setFlashThread(epicId, focusThreadId);
-      requestCommentThreadAnchorReveal(epicId, focusArtifactId, focusThreadId);
-    }
+    showRoutedComment({
+      epicId,
+      tabId,
+      artifactId: focusArtifactId,
+      threadId: focusThreadId,
+      inPlace: type === "html" || type === "canvas",
+    });
   }, [
     snapshotLoaded,
     focusThreadId,
@@ -1156,6 +1186,7 @@ export function useEpicRouteSynchronization(
       focusBoundHostId: requestedBoundHostId,
       persistedFocus,
       chats,
+      requestableCloudChats,
       session: {
         epicId,
         chats: epicState.chats,
@@ -1200,6 +1231,10 @@ export function useEpicRouteSynchronization(
       // of `openResolvedArtifact` only navigates once
       // `epic.resolveArtifactByPath` has confirmed one.
       //
+      // The one request that says so is a link's, once every list has
+      // answered without its chat. It stays pending like the others.
+      // Under the id the link named, which is how it is marked.
+      tellMissingLinkedChat(epicId, namedFocus, focusedAt);
       // A LANDING still spends its key on a null resolve, with the
       // exceptions `nullResolveSpendsKey` names.
       if (
@@ -1220,20 +1255,18 @@ export function useEpicRouteSynchronization(
       epicId,
       answer: agentAnswer,
       intent,
-      observeCreated: (answer: AgentFocusOpen, instanceId: string) =>
+      observeOpened: (answer: AgentFocusOpen, instanceId: string) =>
         observeOpenedAgentTile(
           handle,
-          {
-            identity: {
-              taskId: epicId,
-              chatId: answer.target.id,
-              ownerUserId: answer.ownerUserId,
-            },
-            ownerHostId: answer.target.hostId,
-            publicId: answer.publicId,
-            title: answer.target.name,
-          },
+          answeredAgentOf(epicId, answer),
           instanceId,
+        ),
+      readPendingTile: (answer: AgentFocusOpen): string | null =>
+        pendingAgentTileIn(
+          tabId,
+          answeredAgentOf(epicId, answer),
+          handle,
+          sessionHostId,
         ),
       // Read at install and at placement: a match the request's wait latched
       // since the answer was read stands over it, and a handle no longer
@@ -1359,12 +1392,15 @@ export function useEpicRouteSynchronization(
     landingAwaitsFirstRecords,
     chatRecordListAuthoritative,
     chatRecordListFailed,
+    requestableCloudChats,
+    tellMissingLinkedChat,
     landingChatsAnswered,
     hasLandingCandidate,
     cloudChatList,
     sessionHostId,
     directory,
     census,
+    namedFocus,
   ]);
 
   // After the landing above, which opens the bot on a canvas with no layout.
@@ -3005,6 +3041,8 @@ function routeAutoOpenTarget(args: {
   readonly focusBoundHostId: string | null;
   readonly persistedFocus: string | null;
   readonly chats: AutoOpenLandingChats<CloudChatSummary> | null;
+  /** The cloud's chats a request may name when no record answers it. */
+  readonly requestableCloudChats: readonly CloudChatSummaryV13[];
   readonly session: LandingSession;
 }): EpicCanvasTileRef | AutoOpenAwaitingIndex | null {
   if (args.agentTarget !== null) {
@@ -3034,9 +3072,154 @@ function routeAutoOpenTarget(args: {
           },
           args.index,
         );
-  if (landing === null) return null;
+  if (landing === null) {
+    const chat = requestedCloudChat(args.requestableCloudChats, request);
+    return chat === null
+      ? null
+      : landingTileRef({ kind: "cloud-chat", chat }, args.session);
+  }
   if (landing.kind === "awaiting-index") return landing;
   return landingTileRef(landing, args.session);
+}
+
+/**
+ * The chat a request names among those the cloud lists. A teammate's chat, or
+ * one of another computer's, never becomes a record of this one, so its row is
+ * all there is to open. The viewer's own row wins over another owner's chat of
+ * the same id.
+ */
+function requestedCloudChat(
+  chats: readonly CloudChatSummaryV13[],
+  request: AutoOpenRequest | null,
+): CloudChatSummaryV13 | null {
+  if (request === null) return null;
+  const named = chats.filter(
+    (chat) =>
+      chat.identity.chatId === request.artifactId &&
+      (request.boundHostId === null ||
+        chat.ownerHostId === request.boundHostId),
+  );
+  return named.find(cloudRowIsViewersOwn) ?? named.at(0) ?? null;
+}
+
+const NO_CLOUD_CHATS: readonly CloudChatSummaryV13[] = [];
+
+/**
+ * The cloud's chats a request may open, and whether every list that could hold
+ * the requested chat has answered.
+ */
+function requestChatLists(args: {
+  readonly chatRecordListAuthoritative: boolean;
+  readonly chatRecordListFailed: boolean;
+  readonly armChatsSettled: boolean;
+  readonly cloudChats: {
+    readonly isEnabled: boolean;
+    readonly isFetching: boolean;
+    readonly isSuccess: boolean;
+    readonly isError: boolean;
+  };
+  readonly cloudChatsCloudAuthorized: boolean;
+  readonly cloudChatList:
+    | { readonly chats: readonly CloudChatSummaryV13[] }
+    | undefined;
+  readonly poolServesTask: boolean;
+  readonly poolChats: readonly CloudChatSummary[] | null | undefined;
+}): {
+  readonly requestableCloudChats: readonly CloudChatSummaryV13[];
+  readonly chatListsAnswered: boolean;
+} {
+  // The person's own chat opens from its record, so the cloud's row waits
+  // until this computer has said which records it holds.
+  if (!args.chatRecordListAuthoritative && !args.chatRecordListFailed) {
+    return { requestableCloudChats: NO_CLOUD_CHATS, chatListsAnswered: false };
+  }
+  const { cloudChats, poolChats } = args;
+  const cloudAnswered =
+    isCloudChatListSettled(cloudChats, args.cloudChatsCloudAuthorized) &&
+    !cloudChats.isFetching;
+  const poolAnswered = poolChats !== null && poolChats !== undefined;
+  return {
+    requestableCloudChats: args.cloudChatList?.chats ?? NO_CLOUD_CHATS,
+    chatListsAnswered:
+      args.armChatsSettled &&
+      (args.poolServesTask ? poolAnswered : cloudAnswered),
+  };
+}
+
+/**
+ * Tells a person whose link named a chat that none of the lists hold. Nothing
+ * polls the cloud's list of an open task, so one read before the press is read
+ * again first: it may lack a chat made since, now and on every later press.
+ */
+function useMissingLinkedChatNotice(args: {
+  readonly firstIdWaiting: boolean;
+  readonly chatListsAnswered: boolean;
+  readonly cloudChats: {
+    readonly isEnabled: boolean;
+    readonly dataUpdatedAt: number;
+    readonly errorUpdatedAt: number;
+    readonly refetch: (options: {
+      readonly cancelRefetch: boolean;
+    }) => Promise<unknown>;
+  };
+  readonly poolServesTask: boolean;
+}): (
+  epicId: string,
+  chatId: string | undefined,
+  focusedAt: number | undefined,
+) => void {
+  const { chatListsAnswered, firstIdWaiting, poolServesTask } = args;
+  const { isEnabled, dataUpdatedAt, errorUpdatedAt, refetch } = args.cloudChats;
+  const readAt =
+    isEnabled && !poolServesTask
+      ? Math.max(dataUpdatedAt, errorUpdatedAt)
+      : null;
+  const reread = useRef<number | null>(null);
+  return useCallback(
+    (epicId, chatId, focusedAt) => {
+      // A chat named by its second id is missing only once that lookup is over.
+      if (!chatListsAnswered || firstIdWaiting) return;
+      if (chatId === undefined || focusedAt === undefined) return;
+      const request = { epicId, chatId, focusedAt };
+      if (!hasChatLinkRequest(request)) return;
+      if (readAt !== null && readAt < focusedAt) {
+        if (reread.current === focusedAt) return;
+        reread.current = focusedAt;
+        void refetch({ cancelRefetch: false });
+        return;
+      }
+      takeChatLinkRequest(request);
+      chatLinkMissingToast.info(
+        "This chat couldn't be found in the task. Try the link again.",
+      );
+    },
+    [chatListsAnswered, firstIdWaiting, readAt, refetch],
+  );
+}
+
+/** Shows the comment a route names: on its artifact, or in the task's panel. */
+function showRoutedComment(args: {
+  readonly epicId: string;
+  readonly tabId: string;
+  readonly artifactId: string;
+  readonly threadId: string;
+  readonly inPlace: boolean;
+}): void {
+  const { epicId, tabId, artifactId, threadId, inPlace } = args;
+  if (!inPlace) {
+    useLeftPanelStore.getState().revealCommentsPanel(tabId);
+    if (usesModalTaskPanel(tabId)) {
+      useLeftPanelStore.getState().setActivePanelId(tabId, "comments");
+      useMobileTaskPanelStore.getState().setOpen(tabId, true);
+    } else {
+      useLeftPanelStore.getState().setActivePanelIdAndExpand(tabId, "comments");
+    }
+  }
+  useCommentThreadsStore.getState().setActiveThread(epicId, threadId);
+  if (inPlace) {
+    useCommentThreadsStore.getState().setFlashThread(epicId, threadId);
+    requestCommentThreadAnchorReveal(epicId, artifactId, threadId);
+  }
 }
 
 /** The route's open, carrying the owner an agent answer verified. */
@@ -3067,7 +3250,8 @@ function checkRouteFocusReuse(
     })
   )
     return CHAT_OPEN_EXPECTATION_REFUSED;
-  if (answer.joinConnection) return CHAT_OPEN_EXPECTATION_UNCHANGED;
+  if (answer.joinConnection || answer.pendingInstanceId !== undefined)
+    return CHAT_OPEN_EXPECTATION_UNCHANGED;
   return answer.existingInstanceId !== undefined &&
     openTileExistingInstanceId(intent) === answer.existingInstanceId
     ? CHAT_OPEN_EXPECTATION_UNCHANGED
@@ -3095,6 +3279,12 @@ function installAnswerExpectation(
     chatId: answer.target.id,
     hostId: answer.target.hostId,
   };
+  if (answer.pendingInstanceId !== undefined) {
+    // One that shows its agent by now, or closed, is decided again.
+    return args.readPendingTile(answer) === answer.pendingInstanceId
+      ? checkRouteFocusReuse(address, answer, intent, readListed)
+      : "retry";
+  }
   if (answer.joinConnection)
     return checkRouteFocusReuse(address, answer, intent, readListed);
   if (
@@ -3120,6 +3310,23 @@ function installAnswerExpectation(
   );
 }
 
+/** The agent an answer opens, as the chip names one. */
+function answeredAgentOf(
+  epicId: string,
+  answer: AgentFocusOpen,
+): ReferencedAgent {
+  return {
+    identity: {
+      taskId: epicId,
+      chatId: answer.target.id,
+      ownerUserId: answer.ownerUserId,
+    },
+    ownerHostId: answer.target.hostId,
+    publicId: answer.publicId,
+    title: answer.target.name,
+  };
+}
+
 function listedRouteAgent(
   handle: OpenEpicStoreHandle,
   epicId: string,
@@ -3128,15 +3335,7 @@ function listedRouteAgent(
 ) {
   return listedAgentMatchIn(
     handle,
-    {
-      identity: {
-        taskId: epicId,
-        chatId: answer.target.id,
-        ownerUserId: answer.ownerUserId,
-      },
-      ownerHostId: answer.target.hostId,
-      publicId: answer.publicId,
-    },
+    answeredAgentOf(epicId, answer),
     sessionHostId,
   );
 }
@@ -3146,7 +3345,10 @@ interface RoutePlacementDecision {
   readonly answer: AgentFocusOpen | null;
   readonly intent: TileOpenIntent;
   readonly readListed: (answer: AgentFocusOpen) => ListedAgentMatch;
-  readonly observeCreated: (answer: AgentFocusOpen, instanceId: string) => void;
+  /** Judges what an opened tile shows against the agent, once it shows something. */
+  readonly observeOpened: (answer: AgentFocusOpen, instanceId: string) => void;
+  /** The agent's own tile open in this tab but showing no agent yet. */
+  readonly readPendingTile: (answer: AgentFocusOpen) => string | null;
 }
 
 function routePlacementRefusal({
@@ -3173,6 +3375,10 @@ function seededInstance(
   return getCurrentNestedFocusTarget(seeded)?.tileInstanceId ?? undefined;
 }
 
+function routeTargetOpened(placement: TilePlacement): boolean {
+  return placement.kind === "created" || placement.kind === "focused-existing";
+}
+
 function placeRouteAutoOpen(args: {
   readonly decision: RoutePlacementDecision;
   readonly tabId: string;
@@ -3197,22 +3403,31 @@ function placeRouteAutoOpen(args: {
   const intent = withRoutePlacementAuthority({ ...decision, install });
   if (alreadyActive) {
     const keepFocus = mayKeepRouteFocus(intent, tabId);
-    if (keepFocus) spend(decision.answer !== null);
+    if (keepFocus) {
+      spend(decision.answer !== null);
+      observePendingTile(decision);
+    }
     discardUnplacedChatOpenExpectation(install, TILE_NOT_PLACED);
     return seededInstance(tabId, args.previousCanvas);
   }
   if (decision.answer === null) spend(false);
   const { placement } = placeChatOpenTile(install, () => open(intent));
   if (placement.kind !== "authority-refused") {
-    spend(
-      decision.answer !== null &&
-        (placement.kind === "created" || placement.kind === "focused-existing"),
-    );
+    spend(decision.answer !== null && routeTargetOpened(placement));
   }
   if (decision.answer?.joinConnection === true && placement.kind === "created")
-    decision.observeCreated(decision.answer, placement.instanceId);
+    decision.observeOpened(decision.answer, placement.instanceId);
+  if (placement.kind === "focused-existing") observePendingTile(decision);
   discardUnplacedChatOpenExpectation(install, placement);
   return placement.kind === "created" ? placement.instanceId : undefined;
+}
+
+function observePendingTile({
+  answer,
+  observeOpened,
+}: RoutePlacementDecision): void {
+  if (answer?.pendingInstanceId === undefined) return;
+  observeOpened(answer, answer.pendingInstanceId);
 }
 
 function mayKeepRouteFocus(intent: TileOpenIntent, tabId: string): boolean {
@@ -3233,6 +3448,41 @@ function mayKeepRouteFocus(intent: TileOpenIntent, tabId: string): boolean {
   );
 }
 
+/**
+ * Lets the open select the agent's own tile, which shows no agent yet, and
+ * nothing else: no surface vouches for that tile, so it is judged once shown.
+ */
+function withPendingTileAuthority(
+  { epicId, intent, readListed, readPendingTile }: RoutePlacementDecision,
+  answer: AgentFocusOpen,
+  pendingInstanceId: string,
+): TileOpenIntent {
+  const address = {
+    epicId,
+    chatId: answer.target.id,
+    hostId: answer.target.hostId,
+  };
+  const token = answer.heldToken ?? null;
+  return {
+    ...intent,
+    addressAuthority: {
+      address,
+      token,
+      focusOnly: true,
+      isCurrent: () =>
+        (readChatOpenExpectation(address)?.token ?? null) === token,
+      allows: (_state, tabId, placement) =>
+        placement.kind === "focused-existing" &&
+        placement.instanceId === pendingInstanceId &&
+        "tabId" in intent.target &&
+        intent.target.tabId === tabId &&
+        canSpendAgentFocusAnswer(answer.viewerUserId) &&
+        readListed(answer) === "same" &&
+        readPendingTile(answer) === pendingInstanceId,
+    },
+  };
+}
+
 function withRoutePlacementAuthority(
   args: RoutePlacementDecision & {
     readonly install: ChatOpenExpectationInstall;
@@ -3240,6 +3490,9 @@ function withRoutePlacementAuthority(
 ): TileOpenIntent {
   const { epicId, answer, intent, install, readListed } = args;
   if (answer === null) return intent;
+  if (answer.pendingInstanceId !== undefined) {
+    return withPendingTileAuthority(args, answer, answer.pendingInstanceId);
+  }
   const existing =
     answer.existingInstanceId ?? openTileExistingInstanceId(intent);
   return {

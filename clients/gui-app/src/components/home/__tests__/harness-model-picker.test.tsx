@@ -148,6 +148,7 @@ import type {
   ServiceTier,
 } from "@/components/home/data/landing-options";
 import type { MaxModeContext } from "@/components/home/data/model-max-mode";
+import { ChatModelContext } from "@/components/chat/chat-model-label";
 import {
   PROVIDER_PROFILE_ACCENT_COLORS,
   type ProviderCliState,
@@ -215,6 +216,8 @@ const queryMock = vi.hoisted(() => ({
   // deletes its entry; a `refetch` of the slot is recorded and re-renders the
   // hook's caller, as a settled query does.
   refusedModelSlots: new Map<string, Error>(),
+  // Harnesses whose models are still to answer.
+  heldModelHarnesses: new Set<string>(),
   harnessesLoading: false,
   harnessesError: null as Error | null,
   catalogHarnessesLoading: false,
@@ -679,6 +682,15 @@ vi.mock("@/hooks/harnesses/use-gui-harness-catalog", () => ({
     // See `useGuiHarnessesQueryForClient` above: a `null` client is a
     // permanently-disabled query, never a default-host fallback.
     if (client === null) {
+      return {
+        data: undefined,
+        isPending: true,
+        isError: false,
+        error: null,
+        refetch: () => Promise.resolve({ data: undefined }),
+      };
+    }
+    if (queryMock.heldModelHarnesses.has(harnessId)) {
       return {
         data: undefined,
         isPending: true,
@@ -1451,6 +1463,7 @@ describe("<HarnessModelPicker />", () => {
     queryMock.modelsByClient = new Map();
     queryMock.selectedModelsByProfile = new Map();
     queryMock.refusedModelSlots = new Map();
+    queryMock.heldModelHarnesses.clear();
     queryMock.catalogHarnessesByClient = new Map();
     queryMock.unresolvedHostIds = new Set();
     queryMock.endpointAbsentHostIds = new Set();
@@ -6266,6 +6279,60 @@ describe("<HarnessModelPicker />", () => {
       const tooltipText = (await screen.findByRole("tooltip")).textContent;
       expect(tooltipText).toContain("Max Mode");
       expect(tooltipText).toContain(MAX_COPY);
+    });
+
+    it("marks the chip by what the chat's tab kept, and the opened picker only by the models themselves", async () => {
+      queryMock.heldModelHarnesses.add("cursor");
+      const selection: HarnessModelSelection = {
+        harnessId: "cursor",
+        modelSlug: "max-only",
+        profileId: null,
+      };
+      const look = {
+        key: "chat",
+        label: "Max Only",
+        model: {
+          ...maxOnlyModel(),
+          description: null,
+          deprecationNotice: null,
+        },
+      };
+      const picker = () => (
+        <ChatModelContext
+          value={{
+            key: look.key,
+            saved: look,
+            current: null,
+            stillAuthorized: () => true,
+            tabId: "tab",
+            instanceId: "tile",
+            chatId: "chat",
+            hostId: TEST_HOST_ID,
+            viewer: "me",
+            owner: "me",
+            harnessId: selection.harnessId,
+            profileId: selection.profileId,
+            slug: selection.modelSlug,
+          }}
+        >
+          {harness.element(false, undefined)}
+        </ChatModelContext>
+      );
+      const harness = pickerHarness({
+        selection,
+        runTargetHostId: TEST_HOST_ID,
+        maxModeContext: {
+          kind: "chat",
+          tuple: { reasoningEffort: null, serviceTier: null },
+        },
+      });
+      const { rerender } = render(picker());
+      await openPickerByTriggerName(/Max Only.*Max Mode/);
+      expect(screen.queryByTestId("model-max-mode-badge")).toBeNull();
+
+      queryMock.heldModelHarnesses.clear();
+      rerender(picker());
+      expect(screen.getByTestId("model-max-mode-badge")).not.toBeNull();
     });
 
     it("shows no chip marker or tooltip row in the none context or while the tuple is unknown", async () => {

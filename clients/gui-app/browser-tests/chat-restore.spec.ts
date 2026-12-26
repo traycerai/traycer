@@ -25,17 +25,22 @@ function launchCase(variant: string, hold: boolean) {
   const saved = variant.includes("saved");
   const typed = variant.includes("typing");
   const background = variant.includes("background");
+  const marks = variant.includes("every mark");
   const url =
     fixture("chat-unlabelled-closed") +
     "?restore" +
     (hold ? "&holdReads&known" : "") +
+    (marks ? "&personal&ultracode&auto" : "") +
     (background ? "&background" : "") +
     (typed ? "&typed&long" : "") +
     (saved ? "&saved&holdClaim" : "");
   let selector = "[data-message-id]";
   if (typed) selector = '[data-message-id="message-35"]';
   if (saved) selector = '[data-message-id="message-10"]';
-  return { saved, typed, background, url, selector };
+  const controls = marks
+    ? ["Sonnet, Thinking High, Fast on, Ultracode requested, Work", "Auto"]
+    : ["Sonnet", "Supervised"];
+  return { saved, typed, background, url, selector, controls };
 }
 
 for (const { width, variant, answers } of [
@@ -61,12 +66,22 @@ for (const { width, variant, answers } of [
     variant: " with late typing at a saved position",
     answers: ["directory", "models", "folders"],
   },
+  {
+    width: 960,
+    variant: " with every mark on the model",
+    answers: ["directory", "folders", "models"],
+  },
+  {
+    width: 390,
+    variant: " with every mark on the model",
+    answers: ["models", "directory", "folders"],
+  },
 ] as const) {
   test(`messages and controls arrive together at ${String(width)}px${variant}`, async ({
     page,
   }, info) => {
     await page.setViewportSize({ width, height: 740 });
-    const { saved, typed, background, url, selector } = launchCase(
+    const { saved, typed, background, url, selector, controls } = launchCase(
       variant,
       answers.length > 0,
     );
@@ -109,7 +124,8 @@ for (const { width, variant, answers } of [
               [
                 b.getAttribute("aria-label") ?? b.textContent,
                 b.matches(":disabled"),
-                ...bounds(b),
+                b instanceof HTMLElement ? b.innerText : "",
+                ...[b, ...b.querySelectorAll("span, svg")].flatMap(bounds),
               ].join(","),
             )
             .join("|"),
@@ -160,13 +176,7 @@ for (const { width, variant, answers } of [
     expect(last?.message).toBeTruthy();
     expect(last?.box).toBeTruthy();
     if (saved) await expect(message).toBeInViewport();
-    for (const label of [
-      "Sonnet",
-      "Supervised",
-      "This computer",
-      "project",
-      "Send",
-    ])
+    for (const label of [...controls, "This computer", "project", "Send"])
       expect(last?.controls).toContain(label);
     for (const frame of frames) {
       if (frame.message === null && frame.box === null) continue;
@@ -377,14 +387,57 @@ test("both chunks land at the saved caret and undo together", async ({
   await expect(input).toHaveText("abcd");
 });
 
-for (const action of ["click", "Enter", "control"]) {
+for (const { kept, page: option, before, moves } of [
+  {
+    kept: "the name alone",
+    page: "nameOnly",
+    before: "Sonnet, Thinking High, Fast on",
+    moves: false,
+  },
+  {
+    kept: "a row without the chat's effort and speed",
+    page: "olderRow",
+    before: "Sonnet, Thinking High, Fast on, Work",
+    moves: false,
+  },
+  {
+    kept: "another name for the effort and the account",
+    page: "stale",
+    before: "Sonnet, Thinking Highest, Fast on, Old name",
+    moves: true,
+  },
+]) {
+  test(`a tab that kept ${kept} takes the computer's answer`, async ({
+    page,
+  }) => {
+    await page.goto(
+      fixture("chat-unlabelled-closed") +
+        "?restore&personal&known&holdReads&" +
+        option,
+    );
+    await page.waitForFunction(() => window.__restoreChat !== undefined);
+    await page.evaluate(() => window.__restoreChat?.arrive());
+    await expect(page.getByText("An earlier message")).toBeVisible();
+    const chip = page.getByRole("button", { name: /^Sonnet/ });
+    await expect(chip).toHaveAccessibleName(before);
+    const drawn = await chip.boundingBox();
+    await page.evaluate(() => window.__restoreChat?.models());
+    await expect(chip).toHaveAccessibleName(
+      "Sonnet, Thinking High, Fast on, Work",
+    );
+    if (!moves) expect(await chip.boundingBox()).toEqual(drawn);
+  });
+}
+
+for (const action of ["click", "Enter", "kept look", "control"]) {
   test(
     "uses saved settings for " + action + " with the model list stalled",
     async ({ page }, info) => {
       await page.goto(
         fixture("chat-unlabelled-closed") +
           "?restore&typed&personal" +
-          (action === "control" ? "" : "&holdReads"),
+          (action === "control" ? "" : "&holdReads") +
+          (action === "kept look" ? "&known&olderRow" : ""),
       );
       await page.waitForFunction(() => window.__restoreChat !== undefined);
       await page.keyboard.type("Keep my settings");
@@ -394,7 +447,9 @@ for (const action of ["click", "Enter", "control"]) {
       });
       await page.screenshot({ path: info.outputPath("without-name.png") });
       await expect(page.locator("[data-chat-composer]")).toContainText(
-        action === "control" ? "Sonnet" : "claude-sonnet-4-5",
+        action === "control" || action === "kept look"
+          ? "Sonnet"
+          : "claude-sonnet-4-5",
       );
       if (action === "click")
         await page

@@ -635,6 +635,13 @@ export const PERSIST_STORES = [
     leaf: "team-continue-caution-seen",
     kind: "static",
   },
+  // The people whose Archive or Delete bot no longer asks first
+  // (`bot-rules-list-store.ts`).
+  {
+    camelName: "botRulesListHidden",
+    leaf: "bot-rules-list-hidden",
+    kind: "static",
+  },
   // Each claim notice is shown once per device.
   {
     camelName: "claimNoticesTold",
@@ -659,6 +666,20 @@ export const PERSIST_STORES = [
   {
     camelName: "chatGreetings",
     leaf: "chat-greetings",
+    kind: "static",
+  },
+  // The bot somebody is adding to Teams, by environment
+  // (`teams-adding-store.ts`).
+  {
+    camelName: "teamsAdding",
+    leaf: "teams-adding",
+    kind: "static",
+  },
+  // The bots whose removal from Jira somebody dismissed
+  // (`jira-removals-dismissed-store.ts`).
+  {
+    camelName: "jiraRemovalsDismissed",
+    leaf: "jira-removals-dismissed",
     kind: "static",
   },
 

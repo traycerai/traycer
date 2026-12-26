@@ -15,6 +15,10 @@ declare global {
   interface Window {
     readonly __resetTile: {
       start(): void;
+      startRunning(): void;
+      startSplit(): void;
+      acceptSteer(): void;
+      publishRunning(revision: 1 | 2 | 3 | 4): void;
       finish(delivery: Delivery): Promise<void>;
       retains(rowId: string): boolean;
       reset(): void;
@@ -553,3 +557,107 @@ for (const view of views) {
     checkStationary(frames, "running while reading", false);
   });
 }
+
+test("warm Focused chat keeps its visible rows through a bodyless running tail", async ({
+  page,
+}, info) => {
+  await page.goto(
+    fixture("courier-old-chat-eye") + "?held=1&history=new&resetRows=94",
+  );
+  await page.waitForFunction(() => "__resetTile" in window);
+  await page.evaluate(() => window.__resetTile.startRunning());
+  await ready(page, "focused");
+  async function publish(revision: 1 | 2 | 3 | 4) {
+    await page.evaluate(
+      (rev) => window.__resetTile.publishRunning(rev),
+      revision,
+    );
+    await nextFrames(page, 4);
+  }
+  // Start with one hydrated span crossing the later bodyless tail cut.
+  await publish(1);
+  await publish(2);
+  await page.evaluate(() => window.__resetTile.remount());
+  await ready(page, "focused");
+  const editor = page.locator('[contenteditable="true"]').first();
+  await editor.fill("Warm follow-up");
+  await nextFrames(page, 5);
+  const track = await record(page);
+  await nextFrames(page, 3);
+  // Leave range answers pending through both same-epoch updates.
+  await publish(3);
+  await publish(4);
+  await finish(page, "burst");
+  await nextFrames(page, 5);
+  const frames = await stop(track, info, "warm");
+  expect([...new Set(frames.map((f) => f.index[4]))]).toEqual([2, 3, 4]);
+  const replies = ["row-90", "assistant:row-91-turn", "row-92"];
+  for (const frame of frames) {
+    expect(frame.index.slice(0, 4)).toEqual([0, 94, false, true]);
+    expect(
+      frame.ordinals,
+      "placeholders at revision " + String(frame.index[4]),
+    ).toEqual([]);
+    expect(frame.visible.map((r) => r.id)).toEqual(
+      expect.arrayContaining(replies),
+    );
+  }
+  await expect(editor).toHaveText("Warm follow-up");
+});
+
+test("a split keeps the day and spacing of the first retained Focused row", async ({
+  page,
+}, info) => {
+  await page.setViewportSize({ width: 1100, height: 701 });
+  await page.goto(
+    fixture("courier-old-chat-eye") +
+      "?held=1&history=new&resetRows=177&suffix=1&splitAtEnd=1",
+  );
+  await page.waitForFunction(() => "__resetTile" in window);
+  await page.evaluate(() => window.__resetTile.startSplit());
+  await ready(page, "focused");
+  await park(page, "end");
+  const box = page.locator(scroll);
+  await page.evaluate(() => window.__resetTile.acceptSteer());
+  await expect(box.getByText("Incoming steer", { exact: true })).toBeVisible();
+  await park(page, "end");
+  // Measure even the rows just above the viewport. When one changes
+  // height the list can move the end for a frame as history comes back.
+  const sizes = () =>
+    box.locator("[data-row-key]").evaluateAll((nodes) =>
+      nodes
+        .map((n) => ({
+          key: n.getAttribute("data-row-key"),
+          height: n.getBoundingClientRect().height,
+          top: n.getBoundingClientRect().top,
+        }))
+        .sort((a, b) => a.top - b.top),
+    );
+  const before = await sizes();
+  const track = await record(page);
+  await nextFrames(page, 3);
+  await interrupt(page, "split");
+  const held = await sizes();
+  expect(await page.evaluate(() => window.__resetTile.state().index)).toEqual([
+    1,
+    178,
+    false,
+    true,
+    0,
+  ]);
+  await finish(page, "burst");
+  await park(page, "end");
+  const after = await sizes();
+  const frames = await stop(track, info, "split at the end");
+  expect(held.length).toBeLessThan(before.length);
+  const first = held[0];
+  expect(first.top).toBeLessThan(0);
+  const height = (rows: typeof held) =>
+    rows.find((r) => r.key === first.key)?.height;
+  expect(first.height, first.key ?? "").toBe(height(before));
+  expect(height(after)).toBe(first.height);
+  const end = frames.map((f) => f.visible.find((r) => r.id === "incoming")?.y);
+  expect(end).not.toContain(undefined);
+  for (const y of end)
+    expect(Math.abs((y ?? 0) - (end[0] ?? 0))).toBeLessThanOrEqual(1);
+});

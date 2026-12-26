@@ -3,6 +3,7 @@ import { hostStreamRpcRegistry } from "@traycer/protocol/host/index";
 import {
   chatSubscribeV172,
   chatSubscribeV173,
+  chatSubscribeV174,
   chatSubscribeWindowedServerFrameSchema,
   openChatSubscribeWindowedServerFrameSchema,
 } from "@traycer/protocol/host/agent/gui/subscribe";
@@ -87,14 +88,16 @@ function snapshotFrame(indexSuffix: unknown, indexRevision: number | null) {
 
 const live = [
   ["1.73", chatSubscribeV173.serverFrameSchema],
+  ["1.74", chatSubscribeV174.serverFrameSchema],
   ["live open", openChatSubscribeWindowedServerFrameSchema],
   ["live windowed", chatSubscribeWindowedServerFrameSchema],
 ] as const;
 
 describe("chat.subscribe@1.73", () => {
-  it("is the newest line, with 1.72's open and client frames", () => {
+  it("introduces the suffix with 1.72's open and client frames", () => {
     expect(CHAT_SUBSCRIBE_INDEX_SUFFIX_MINOR).toBe(73);
-    expect(line.latestMinor).toBe(73);
+    expect(line.latestMinor).toBe(74);
+    expect(line.versions[74].contract).toBe(chatSubscribeV174);
     expect(line.versions[73].contract).toBe(chatSubscribeV173);
     expect(line.versions[72].contract).toBe(chatSubscribeV172);
     expect(chatSubscribeV173.openRequestSchema).toBe(

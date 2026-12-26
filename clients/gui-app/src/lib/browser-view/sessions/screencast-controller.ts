@@ -724,6 +724,7 @@ export interface ScreencastController {
    * steals, exactly as it did before pre-arm existed.
    */
   readonly notePreArmDenied: () => void;
+  readonly noteTypingRefused: (armEpoch: number, seq: number) => void;
   /**
    * How far the host has consumed this epoch's input sequence. Once it covers
    * the last frame this client put on the mux, a pending DataChannel transport
@@ -1466,11 +1467,21 @@ export function createScreencastController(options: {
   readonly readHostIsMac: () => boolean | null;
   readonly refs: ScreencastSessionRefs;
   readonly sendFrame: (frame: BrowserScreencastClientFrame) => void;
+  readonly resizeAt?: (
+    x: number,
+    y: number,
+  ) => ScreencastPointerInput["resize"];
   readonly clearPictures?: () => void;
   readonly freezeStart?: (
     touchId: number,
     y: number,
     displayHeight: number,
+    valid: (arm: number) => boolean,
+  ) => FrozenTouch | null;
+  readonly freezeResize?: (
+    touchId: number,
+    start: MappedPointerFrame,
+    revision: number,
     valid: (arm: number) => boolean,
   ) => FrozenTouch | null;
   readonly changingVideoEpoch?: () => number | null;
@@ -1571,6 +1582,10 @@ export function createScreencastController(options: {
   let desiredArmEpoch: number | null = null;
   let activeArmEpoch: number | null = null;
   let inputSequence = 0;
+  // The dispatch queue and its stream deliver refusals in input order.
+  // A new field can issue many presses before an old refusal reaches us.
+  let refusedArm = 0;
+  let refusedThrough = -1;
   let presentedFrame: ScreencastPresentedFrame | null = null;
   let viewportEpoch: number | null = null;
   /**
@@ -7439,12 +7454,17 @@ export function createScreencastController(options: {
       deltaX: 0,
       deltaY: 0,
     });
+    const resize =
+      type === "touchStart" && !nativeTouches.size && mapped
+        ? options.resizeAt?.(mapped.frame.normalizedX, mapped.frame.normalizedY)
+        : undefined;
     return mapped === null
       ? null
       : {
           ...mapped,
           frame: {
             ...mapped.frame,
+            ...(resize ? { resize } : {}),
             viewportEpoch: changingEpoch() ?? mapped.frame.viewportEpoch,
             touchId,
             clientTimeMs: event.timeStamp,
@@ -7654,30 +7674,31 @@ export function createScreencastController(options: {
     sendNativeTouch(contact, start.frame, null);
     // An armed press has already left. For a locally held press freeze in
     // this event too, then attach the original sequence at admission.
-    if (first === undefined)
-      freezeContact(
-        contact,
-        touchId,
-        start.frame.normalizedY,
-        start.painted.height,
-      );
+    if (first === undefined) freezeContact(contact, touchId, start);
   };
   const freezeContact = (
     contact: NativeContact,
     touchId: number,
-    y: number,
-    height: number,
+    start: MappedPointerFrame,
   ): void => {
     if (!contact.cancelled && options.freezeStart) {
-      const frozen = options.freezeStart(
-        touchId,
-        y,
-        height,
-        (arm) =>
-          !contact.cancelled &&
-          !contact.secondFinger &&
-          (activeArmEpoch ?? desiredArmEpoch) === arm,
-      );
+      const valid = (arm: number) =>
+        !contact.cancelled &&
+        !contact.secondFinger &&
+        (activeArmEpoch ?? desiredArmEpoch) === arm;
+      const frozen = start.frame.resize
+        ? options.freezeResize?.(
+            touchId,
+            start,
+            start.frame.resize.revision,
+            valid,
+          )
+        : options.freezeStart(
+            touchId,
+            start.frame.normalizedY,
+            start.painted.height,
+            valid,
+          );
       if (frozen) {
         contact.picture = frozen;
         if (contact.sentStart)
@@ -8798,6 +8819,9 @@ export function createScreencastController(options: {
       };
     },
     noteStreamOpened: (focused) => {
+      // A replacement subscription starts with a new arm.
+      refusedArm = armEpochCounter;
+      refusedThrough = Number.MAX_SAFE_INTEGER;
       if (streamOpen) {
         failSentCopies(false);
         preserveFieldOnLoss = fieldIsFocused();
@@ -8981,6 +9005,20 @@ export function createScreencastController(options: {
     },
     notePreArmDenied: () => {
       preArmDenied = true;
+    },
+    noteTypingRefused: (armEpoch, seq) => {
+      if (
+        !streamOpen ||
+        armEpoch > armEpochCounter ||
+        (armEpoch === armEpochCounter && seq >= inputSequence) ||
+        armEpoch < refusedArm ||
+        (armEpoch === refusedArm && seq <= refusedThrough)
+      )
+        return;
+      refusedArm = armEpoch;
+      refusedThrough = seq;
+      if (fieldNoticeTimer === null) publishField(true, false);
+      else startFieldNotice();
     },
     noteInputAck: (armEpoch, lastSeq) => {
       if (armEpoch !== activeArmEpoch) return;

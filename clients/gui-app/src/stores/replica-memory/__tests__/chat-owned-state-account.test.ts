@@ -115,6 +115,8 @@ const PRIVATE_COLLECTION_DECISIONS = {
     "charged incrementally to ownedStateAccount via updateUnconfirmedColdWriteSize (keys, scalar metadata and pendingOrdinals); retired on post-write settlement, rebased hydrated-tail pruning or cap exhaustion (once no charged repair is in flight), and cleared on downgrade or disposal",
   unconfirmedColdTurns:
     "charged incrementally to ownedStateAccount via updateUnconfirmedColdWriteSize (keys, scalar metadata and pendingOrdinals); retired on post-write settlement, hydrated-tail pruning or cap exhaustion (once no charged repair is in flight), and cleared on downgrade or disposal",
+  releasedDeliveryRestoreHoldIds:
+    "at most one opening message ID per withdrawn delivery whose visible save-failure action took over; cleared on disposal",
 } as const;
 
 const IMAGE_WITNESS_COLLECTION_DECISIONS = {

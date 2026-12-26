@@ -108,14 +108,6 @@ interface BrowserViewEntryFactoryOptions {
     entry: BrowserViewEntry,
     trigger: BrowserViewDesktopInput,
   ) => void;
-  readonly observeGuestTouch: (
-    entry: BrowserViewEntry,
-    type:
-      | "touchStart"
-      | "touchCancel"
-      | "gestureScrollBegin"
-      | "gestureScrollEnd",
-  ) => void;
   /** The guest started to scroll, for the person or an injected command. */
   readonly observeGuestScroll: (
     entry: BrowserViewEntry,
@@ -195,7 +187,6 @@ export class BrowserViewEntryFactory {
     entry: BrowserViewEntry,
     trigger: BrowserViewDesktopInput,
   ) => void;
-  private readonly observeGuestTouch: BrowserViewEntryFactoryOptions["observeGuestTouch"];
   private readonly observeGuestScroll: (
     entry: BrowserViewEntry,
     phase: BrowserViewGuestScrollPhase,
@@ -240,7 +231,6 @@ export class BrowserViewEntryFactory {
     this.closeEntry = options.closeEntry;
     this.noteCrashedGuest = options.noteCrashedGuest;
     this.observeDesktopInput = options.observeDesktopInput;
-    this.observeGuestTouch = options.observeGuestTouch;
     this.observeGuestScroll = options.observeGuestScroll;
     this.observeGuestMouse = options.observeGuestMouse;
     this.takeGuestMouse = options.takeGuestMouse;
@@ -344,13 +334,6 @@ export class BrowserViewEntryFactory {
         },
         "input-event": (_event: Event, input: InputEvent): void => {
           this.agentFocus.handleGuestInput(entry, input);
-          if (
-            input.type === "touchStart" ||
-            input.type === "touchCancel" ||
-            input.type === "gestureScrollBegin" ||
-            input.type === "gestureScrollEnd"
-          )
-            this.observeGuestTouch(entry, input.type);
           const phase = scrollPhase(input.type);
           if (phase !== null) this.observeGuestScroll(entry, phase);
           switch (input.type) {
@@ -395,6 +378,7 @@ export class BrowserViewEntryFactory {
           processId: number,
           routingId: number,
         ): void => {
+          if (!isMainFrame) entry.pictureChildRevision = Symbol();
           this.throttling.pageArrived(entry);
           this.agentFocus.frameCommitted(
             entry,
@@ -427,6 +411,7 @@ export class BrowserViewEntryFactory {
           routingId: number,
         ): void => {
           if (isSameDocument) return;
+          if (!isMainFrame) entry.pictureChildRevision = Symbol();
           this.agentFocus.frameReadyToCommit(entry, { processId, routingId });
           if (isMainFrame) this.observeNavigation(entry, "ready");
         },
@@ -444,6 +429,7 @@ export class BrowserViewEntryFactory {
           isInPlace: boolean,
           isMainFrame: boolean,
         ): void => {
+          if (!isMainFrame && !isInPlace) entry.pictureChildRevision = Symbol();
           if (isMainFrame && !isInPlace) {
             cancelPress();
             this.agentFocus.navigationStarted(entry);
@@ -465,6 +451,7 @@ export class BrowserViewEntryFactory {
           processId: number,
           routingId: number,
         ): void => {
+          if (!isMainFrame) entry.pictureChildRevision = Symbol();
           this.throttling.pageArrived(entry);
           this.agentFocus.frameCommitted(
             entry,

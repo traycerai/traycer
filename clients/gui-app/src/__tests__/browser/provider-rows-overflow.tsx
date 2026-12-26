@@ -11,7 +11,6 @@ import type { AuthIdentityValidationResult } from "@traycer-clients/shared/auth/
 import type { HostOverrideRow } from "@traycer-clients/shared/environment/host-overrides";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
-import type { EnvironmentDirectoryResult } from "@traycer-clients/shared/host-client/environment-directory";
 import type { SkillsRequestResult } from "@traycer-clients/shared/host-client/skills-request";
 import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import type { LocalHostSnapshot } from "@traycer-clients/shared/platform/runner-host";
@@ -167,15 +166,6 @@ class RowsRunner extends ConnectorPageRunner {
     return Promise.resolve({ kind: "valid", user: TEAM_MEMBER });
   }
 
-  override listEnvironments(): Promise<EnvironmentDirectoryResult> {
-    return Promise.resolve({
-      kind: "ok",
-      list: {
-        environments: [{ ...SERVED_TEAM, kind: "team", providerHandle: null }],
-      },
-    });
-  }
-
   override skillsRequest(): Promise<SkillsRequestResult> {
     return Promise.resolve({
       kind: "answered",
@@ -220,6 +210,9 @@ const ENVIRONMENT_SERVERS = {
 
 const runner = new RowsRunner({
   localHost: LOCAL_HOST,
+  environments: [
+    { ...SERVED_TEAM, kind: "team", hostCount: 1, providerHandle: null },
+  ],
   onRequest: ({ url }) => {
     if (url.endsWith("/settings-summary")) {
       return { status: 200, text: JSON.stringify(SETTINGS_SUMMARY) };

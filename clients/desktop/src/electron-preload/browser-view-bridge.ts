@@ -19,7 +19,7 @@ import type {
   BrowserViewNativeTabStatusChange,
   BrowserViewGuestMountRequested,
   BrowserViewGuestReleaseRequested,
-  BrowserViewGuestViewportEvent,
+  BrowserViewGuestViewportRequested,
   BrowserViewGuestDrawHoldRequested,
   BrowserViewGuestDrawHoldReleased,
   BrowserViewGuestFrameRehideRequested,
@@ -260,7 +260,7 @@ export function buildBrowserViewBridge(): { browserView: BrowserViewBridge } {
           handler,
         ),
       onGuestViewportRequested: (handler) =>
-        subscribe<BrowserViewGuestViewportEvent>(
+        subscribe<BrowserViewGuestViewportRequested>(
           RunnerHostEvent.browserViewGuestViewportRequested,
           handler,
         ),

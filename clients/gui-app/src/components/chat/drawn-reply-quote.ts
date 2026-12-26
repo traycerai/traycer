@@ -67,24 +67,24 @@ interface AnswerPeople {
 }
 
 /**
- * {@link QuotedAnswerer} for an answer to a request settled `by` a role
- * (`ReplyQuoteIndex.answeredBy`). `none` too while the request, the viewer or
+ * {@link QuotedAnswerer} for an answer to a request, by how it was settled
+ * (`ReplyQuoteIndex.settlements`). `none` too while the request, the viewer or
  * the owner is not known: that says nothing of who answered, and the quote
  * holds the name it was sent with.
  */
 export function quotedAnswererOf(
-  by: ChatRequestSettlement["by"] | null | undefined,
+  settlement: ChatRequestSettlement | null | undefined,
   people: AnswerPeople,
 ): QuotedAnswerer {
   if (
-    by === undefined ||
-    by === null ||
+    settlement === undefined ||
+    settlement === null ||
     people.viewerUserId === null ||
     people.ownerUserId === null
   ) {
     return NO_QUOTED_ANSWERER;
   }
-  const memberId = otherAnswererOf(by, people);
+  const memberId = otherAnswererOf(settlement, people);
   if (memberId === null) return { kind: "author", author: null };
   return memberId.length === 0
     ? { kind: "author", author: "" }
@@ -152,7 +152,7 @@ function drawnReplyQuote(
     if (quote.quoted?.kind !== "message") return undefined;
     const { messageId } = quote.quoted;
     const answerer = quotedAnswererOf(
-      index.answeredBy.get(messageId),
+      index.settlements.get(messageId),
       reading.people,
     );
     switch (answerer.kind) {

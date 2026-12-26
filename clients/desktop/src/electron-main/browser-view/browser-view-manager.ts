@@ -3,11 +3,17 @@ import {
   CONNECTOR_GUEST_REFUSAL,
   guestVisibleUrl,
 } from "@traycer/protocol/host/browser/connector-guest-policy";
+import {
+  compareNativePicture,
+  type NativeTouchProof,
+} from "./manager/native-picture";
+import { observeEmbedResize, resizeTarget } from "./manager/resized-embeds";
 import { config } from "../../config";
 import { createHash } from "node:crypto";
 import { inheritInputDeadline } from "./manager/browser-input-turn";
 import type { BrowserWindowConstructorOptions, Point } from "electron";
 import type {
+  BrowserResizedEmbeds,
   BrowserCdpCommand,
   BrowserCdpResult,
   BrowserStorageState,
@@ -720,8 +726,6 @@ export class BrowserViewManager {
       observeDesktopInput: (entry, trigger) => {
         this.observePersonInput(entry, trigger);
       },
-      observeGuestTouch: (entry, type) =>
-        this.viewport.observeGuestTouch(entry, type),
       observeGuestScroll: (entry, phase) => {
         this.nativeCapture.observeGuestScroll(entry, phase);
       },
@@ -1091,13 +1095,21 @@ export class BrowserViewManager {
   }
 
   applyElectronTabViewport(
-    input: BrowserViewElectronViewport,
+    input: BrowserViewElectronViewport & {
+      readonly reportResize?: (notice: BrowserResizedEmbeds) => void;
+    },
   ): Promise<BrowserViewportGeometry> {
     const entry = this.findExactNativeEntry(input);
     if (entry === null)
       return Promise.reject(new Error("The browser tab is unavailable."));
+    const landed = observeEmbedResize(
+      entry,
+      input.revision,
+      input.reportResize,
+    );
     return this.userActivation.whileDriven(entry, "viewport", () =>
-      this.viewport.apply(entry, input).then((applied) => {
+      this.viewport.apply(entry, input).then(async (applied) => {
+        if (landed) await landed().catch(() => {});
         this.emitStatus(entry);
         return applied;
       }),
@@ -1344,6 +1356,59 @@ export class BrowserViewManager {
     );
     await Promise.all(closing.map((entry) => this.closeEntry(entry)));
     return closing.map(nativeCapabilityOf);
+  }
+
+  private readonly comparingPictures = new WeakSet<BrowserViewEntry>();
+
+  async checkNativePicture(
+    input: BrowserViewNativeTabCapability,
+    proof: NativeTouchProof,
+    signal: AbortSignal,
+  ): Promise<(() => boolean) | null> {
+    const entry = this.findExactNativeEntry(input);
+    if (!entry || this.comparingPictures.has(entry)) return null;
+    const guest = entry.webContents;
+    const root = guest.mainFrame;
+    const scale = this.viewport.effectiveSurfaceScale(entry);
+    const size = this.viewport.landedSize(entry);
+    const debug = entry.debugSession;
+    const reset = debug?.inputResetCount();
+    const childRevision = entry.pictureChildRevision;
+    const target =
+      proof.resizeRevision !== undefined
+        ? resizeTarget(entry, proof.resizeRevision, proof.x, proof.y)
+        : null;
+    const current = (): boolean => {
+      if (
+        this.findExactNativeEntry(input) !== entry ||
+        guest.isDestroyed() ||
+        !root ||
+        root.detached ||
+        guest.mainFrame !== root ||
+        entry.pictureChildRevision !== childRevision ||
+        (target !== null && !target()) ||
+        this.viewport.isRescaling(entry) ||
+        this.viewport.effectiveSurfaceScale(entry) !== scale ||
+        this.viewport.landedSize(entry) !== size ||
+        entry.debugSession !== debug ||
+        debug?.inputResetCount() !== reset
+      )
+        return false;
+      return true;
+    };
+    if (!current()) return null;
+    this.comparingPictures.add(entry);
+    try {
+      return (await compareNativePicture(
+        proof,
+        () => guest.capturePage(undefined, { stayHidden: true }),
+        signal,
+      )) && current()
+        ? current
+        : null;
+    } finally {
+      this.comparingPictures.delete(entry);
+    }
   }
 
   async dispatchElectronTabCdp(

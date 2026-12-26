@@ -1,5 +1,6 @@
-import { useCallback, useState, type ReactNode } from "react";
+import { use, useCallback, useState, type ReactNode } from "react";
 import {
+  EpicSurfaceArrivingContext,
   useEpicSurfaceActive,
   useEpicSurfaceAddress,
 } from "@/components/epic-tabs/epic-surface-route-context";
@@ -12,6 +13,7 @@ import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { seededOpenerPaneId } from "@/stores/epics/canvas/tile-tree";
 import { FirstLandingContext, LandingInstance } from "./first-landing-state";
 import { ChatWaitLine } from "./first-chat-wait";
+import { ScopeContext, usePanelWait } from "./first-chat-pending";
 
 export function FirstLanding(props: {
   readonly epicId: string;
@@ -55,6 +57,10 @@ export function FirstLanding(props: {
 
 // Reserve the same header space as the first chat, before we know its title.
 export function FirstLandingWait() {
+  // A task without a saved layout is still choosing its first tile. The
+  // selected chat takes over this hold, or the landing wait unmounts.
+  const scope = use(ScopeContext);
+  usePanelWait(scope?.epicId ?? "", scope?.tabId ?? "", scope !== null);
   const mobile = useIsMobileViewport();
   return (
     <div
@@ -71,6 +77,7 @@ function useInactiveLanding() {
   // History mounts the task before its route activates. A restored phone
   // or split pane may stay visible without ever mounting the route effects.
   const active = useEpicSurfaceActive();
+  const arriving = use(EpicSurfaceArrivingContext);
   const { visible } = useTabSurfaceActivity();
   const [wasActive, setWasActive] = useState(active);
   if (active && !wasActive) setWasActive(true);
@@ -78,5 +85,5 @@ function useInactiveLanding() {
     (state) => !active && visible && state.snapshotLoaded,
     false,
   );
-  return !active && (wasActive || live);
+  return !active && (wasActive || (live && !arriving));
 }

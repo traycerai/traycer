@@ -469,6 +469,11 @@ export function useScreencastSession(
   const waitingPageRef = useRef<number | null>(null);
   const fitPendingRef = useRef(false);
   const activeRoundRef = useRef<() => number | null>(() => null);
+  const resizedRef = useRef<{
+    notice: Extract<BrowserScreencastServerFrame, { kind: "resizedEmbeds" }>;
+    at: number;
+    readyAt: number[];
+  } | null>(null);
   const pictureSupportRef = useRef(false);
   const [pictures] = useState(() => new TouchPictures());
   const videoPlaneRef = useRef<VideoPlaneSession | null>(null);
@@ -630,7 +635,66 @@ export function useScreencastSession(
       // passive effect below: pointer events always land after that commit.
       changingVideoEpoch: () =>
         fitPendingRef.current ? null : waitingPageRef.current,
+      resizeAt: (x, y) => {
+        const state = resizedRef.current;
+        if (!state || !streamRef.current?.servesResizedEmbeds())
+          return undefined;
+        const now = performance.now();
+        if (
+          !state.notice.regions.some(
+            (b, i) =>
+              x >= b.left &&
+              x <= b.right &&
+              y >= b.top &&
+              y <= b.bottom &&
+              (b.ready ? now - state.readyAt[i] < 500 : now - state.at < 4500),
+          )
+        )
+          return undefined;
+        return { revision: state.notice.revision, elapsedMs: now - state.at };
+      },
       clearPictures: () => pictures.clear(),
+      freezeResize: (touchId, start, revision, valid) => {
+        const stream = streamRef.current;
+        const round = activeRoundRef.current();
+        const source = videoRef.current;
+        const media = source?.srcObject;
+        const y = start.frame.normalizedY;
+        const displayHeight = start.painted.height;
+        const live = videoActiveRef.current && videoDecodedRef.current;
+        const shown = live ? source : imageRef.current;
+        if (
+          !shown ||
+          !stream?.servesResizedEmbeds() ||
+          document.visibilityState !== "visible" ||
+          (live && (!media || round === null))
+        )
+          return null;
+        return pictures.freeze(shown, y, displayHeight, (token, sample) => {
+          if (
+            !valid(token.armEpoch) ||
+            stream !== streamRef.current ||
+            resizedRef.current?.notice.revision !== revision ||
+            document.visibilityState !== "visible" ||
+            (live &&
+              (activeRoundRef.current() !== round ||
+                source?.srcObject !== media))
+          )
+            return false;
+          return stream.sendTouchPicture(
+            {
+              kind: "touchPicture",
+              hasBinaryPayload: true,
+              ...token,
+              touchId,
+              negotiationId: live ? round : null,
+              displayHeight,
+              stripBytes: sample.stripBytes,
+            },
+            sample.bytes,
+          );
+        });
+      },
       freezeStart: (touchId, y, displayHeight, valid) => {
         const stream = streamRef.current;
         const round = activeRoundRef.current();
@@ -1115,6 +1179,7 @@ export function useScreencastSession(
       if (status !== "open" && continuity !== "held") {
         relay.reset();
         videoPlane.resetAttachment();
+        resizedRef.current = null;
         pictureSupportRef.current = false;
         logicalViewportRef.current = undefined;
         videoGeometryRef.current = null;
@@ -1225,6 +1290,12 @@ export function useScreencastSession(
       frame: BrowserScreencastServerFrame,
     ): boolean => {
       switch (frame.kind) {
+        case "typingPictureRequest":
+          // A 2.17 peer can still ask. This viewer never offers a typing picture.
+          return true;
+        case "typingRefused":
+          controller.noteTypingRefused(frame.armEpoch, frame.seq);
+          return true;
         case "textFieldReady":
           controller.noteTextFieldReady(frame.supported);
           return true;
@@ -1305,6 +1376,22 @@ export function useScreencastSession(
 
     const onPlaneFrame = (frame: BrowserScreencastServerFrame): void => {
       switch (frame.kind) {
+        case "resizedEmbeds": {
+          const prior = resizedRef.current;
+          const state =
+            prior?.notice.revision === frame.revision
+              ? prior
+              : {
+                  notice: frame,
+                  at: performance.now(),
+                  readyAt: new Array<number>(),
+                };
+          state.notice = frame;
+          for (const [i, b] of frame.regions.entries())
+            if (b.ready) state.readyAt[i] ??= performance.now();
+          resizedRef.current = state;
+          return;
+        }
         case "viewportEpoch":
           onViewportEpoch(frame);
           return;
@@ -1484,6 +1571,7 @@ export function useScreencastSession(
       controller.setCaptureMode("jpeg");
       relay.reset();
       setRelaySurfaces({ active: 0, prepare: null });
+      resizedRef.current = null;
       pictureSupportRef.current = false;
       activeRoundRef.current = () => null;
       waitingPageRef.current = null;
@@ -1836,7 +1924,9 @@ export function useScreencastSession(
   });
   useLayoutEffect(() => {
     fitPendingRef.current = presentation.awaitingOwnSize;
-    if (presentation.awaitingOwnSize) pictures.clear();
+    if (presentation.awaitingOwnSize) {
+      pictures.clear();
+    }
     controller.setOpening(presentation.presentation === "opening");
     inputHeldRef.current = presentation.pageInputAccess !== "all";
     controller.setInputAccess(presentation.pageInputAccess);

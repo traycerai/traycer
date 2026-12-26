@@ -32,7 +32,23 @@ function encode(c: CanvasRenderingContext2D): Promise<Blob | null> {
   }
 }
 
-export function readMiniature(
+function readMiniature(
+  source: VisiblePicture | HTMLCanvasElement,
+): Uint8Array | null {
+  const d = readColourMiniature(source);
+  if (!d) return null;
+  for (let i = 0; i < d.length; i += 4) {
+    const light = Math.round(
+      0.2126 * d[i] + 0.7152 * d[i + 1] + 0.0722 * d[i + 2],
+    );
+    d[i] = light;
+    d[i + 1] = light;
+    d[i + 2] = light;
+  }
+  return d;
+}
+
+function readColourMiniature(
   source: VisiblePicture | HTMLCanvasElement,
 ): Uint8Array | null {
   const mini = surface(50, 86);
@@ -41,14 +57,6 @@ export function readMiniature(
     mini.drawImage(source, 0, 0, 50, 86);
     const pixels = mini.getImageData(0, 0, 50, 86);
     const d = pixels.data;
-    for (let i = 0; i < d.length; i += 4) {
-      const light = Math.round(
-        0.2126 * d[i] + 0.7152 * d[i + 1] + 0.0722 * d[i + 2],
-      );
-      d[i] = light;
-      d[i + 1] = light;
-      d[i + 2] = light;
-    }
     return new Uint8Array(d.buffer, d.byteOffset, d.byteLength);
   } catch {
     return null;
@@ -57,9 +65,7 @@ export function readMiniature(
   }
 }
 
-export async function encodeMiniature(
-  sample: Uint8Array,
-): Promise<Blob | null> {
+async function encodeMiniature(sample: Uint8Array): Promise<Blob | null> {
   if (sample.length !== 50 * 86 * 4) return null;
   const mini = surface(50, 86);
   if (!mini) return null;

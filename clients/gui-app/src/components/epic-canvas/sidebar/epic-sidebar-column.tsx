@@ -337,7 +337,6 @@ function ColumnTaskHeader(props: {
   readonly sessionReady: boolean;
 }) {
   const { epicId, tabId } = props;
-  const handoff = useNewTaskHandoff(epicId);
   return (
     <div className="group/task-title @container/task-title flex min-w-0 shrink-0 items-center gap-0.5 pe-2">
       <div className="min-w-0 flex-1">
@@ -345,8 +344,9 @@ function ColumnTaskHeader(props: {
       </div>
       {props.sessionReady ? (
         <TaskPanelMoreMenu epicId={epicId} tabId={tabId} titleRow />
-      ) : null}
-      {!props.sessionReady && handoff !== null && <OpeningTaskMore />}
+      ) : (
+        <OpeningTaskMore />
+      )}
     </div>
   );
 }
@@ -429,7 +429,9 @@ function PanelTaskHeaderRow(props: {
             >
               <Pencil />
             </Button>
-          ) : null}
+          ) : (
+            <span aria-hidden className="h-6" />
+          )}
         </>
       }
     />

@@ -123,6 +123,20 @@ async function expectChipCountsLoaded(page: Page, sends: Sends): Promise<void> {
 }
 
 for (const view of ["bots", "detailed"]) {
+  test(`${view} recovers two unread replies when the task list still shows the receipt`, async ({
+    page,
+  }) => {
+    // The list stops after send 5. The opening transcript already includes
+    // sends 6 and 7, with the first above the viewport.
+    await page.goto(
+      `${fixture("chat-scroll-model")}?line=windowed&view=${view}&turns=20&exactUnread=1&botSends=8&botSendLines=14&unseenSends=2&listThrough=5`,
+    );
+    const above = page.locator('[data-chat-unread-chip="above"]');
+    await expect(above).toHaveText("2 new");
+    await above.click();
+    await expectLandedOnNewLine(page);
+  });
+
   test(`${view} opens at the newest reply and follows the end until a chip press`, async ({
     page,
   }) => {
@@ -139,6 +153,24 @@ for (const view of ["bots", "detailed"]) {
     await expect(chip(page)).toHaveCount(0);
   });
 }
+
+test("a press lands on the closed issue over the first unread reply, then New follows the reply when opened", async ({
+  page,
+}) => {
+  await open(page, TALL + "&foldFirstUnread=1");
+  await expect(chip(page)).toHaveText("5 new");
+  await chip(page).click();
+  await expectLandedOnNewLine(page);
+  const header = page.locator('[data-row-key="issue-2"]');
+  await expect(header.locator("[data-unread-divider]")).toBeVisible();
+  await header.getByTestId("outside-fold").getByRole("button").click();
+  await expect(
+    page.locator(
+      '[data-row-key="assistant:turn-bot-send-3"] [data-unread-divider]',
+    ),
+  ).toBeVisible();
+  await expect(page.locator("[data-unread-divider]")).toHaveCount(1);
+});
 
 test("new replies that fit on one screen leave the view at the end", async ({
   page,
@@ -791,6 +823,36 @@ test("switching views before the answer keeps the opening receipt", async ({
   ).toHaveCount(1);
 });
 
+for (const view of ["detailed", "bots"]) {
+  test(`a split reply keeps its unread count and destination in Detailed from ${view}`, async ({
+    page,
+  }) => {
+    // Two work paragraphs split each Detailed reply. Only the send remains
+    // in Focused. Hold the exact count while Detailed counts loaded replies.
+    await page.goto(
+      `${fixture("chat-scroll-model")}?line=windowed&view=${view}&turns=20&exactUnread=1&holdUnread=1&botSends=500&botWork=2&botSendLines=3&unseenSends=450&tailBytes=22000`,
+    );
+    await expect(chip(page)).toHaveText(/^\d+\+ new$/);
+    await page.waitForFunction(() => window.__unreadProbe.queued() === 1);
+    if (view === "bots") {
+      await page.evaluate(() => window.__burstProbe.setView("detailed"));
+    }
+    await expect(
+      page.locator('[data-row-key^="assistant:turn-bot-send-499#"]').first(),
+    ).toBeAttached();
+    await expectChipCountsLoaded(page, { first: 50, last: 499 });
+    await page.evaluate(() => window.__unreadProbe.answer(0));
+    await expect(chip(page)).toHaveText("450 new");
+    await chip(page).click();
+    await expectLandedOnNewLine(page);
+    await expect(
+      page.locator(
+        '[data-row-key^="assistant:turn-bot-send-50#"] [data-unread-divider]',
+      ),
+    ).toHaveCount(1);
+  });
+}
+
 test("reader motion cancels a press while the first unread row is loading", async ({
   page,
 }) => {
@@ -829,6 +891,7 @@ declare global {
       finishIndex(): void;
       reconnect(): void;
       queued(): number;
+      finishList(): void;
       answer(offset: number): void;
       held(): readonly number[];
       unavailable(): readonly string[];
@@ -839,6 +902,38 @@ declare global {
 const COLD_UNREAD =
   "exactUnread=1&focusedIndex=1&botSends=500&botSendLines=3&unseenSends=450&tailBytes=22000";
 const COLD_ROW = "assistant:turn-bot-send-50";
+
+test("a partially stale task row cannot hide the second opening reply", async ({
+  page,
+}) => {
+  await open(
+    page,
+    "exactUnread=1&botSends=8&botSendLines=14&unseenSends=2&listThrough=6",
+  );
+  await expect(chip(page)).toHaveText("2 new");
+});
+
+test("a press before the first list answers survives the corrected count", async ({
+  page,
+}) => {
+  await open(page, COLD_UNREAD + "&holdUnread=1&listThrough=498");
+  await page.getByTestId("chat-messages-scroll").waitFor();
+  await page.waitForFunction(() => window.__unreadProbe.queued() === 1);
+  await expect(chip(page)).toHaveText(/^\d+\+ new$/);
+  await settle(page, 12);
+  await chip(page).click();
+  await page.evaluate(() => window.__unreadProbe.finishList());
+  await page.waitForFunction(() => window.__unreadProbe.queued() === 2);
+  await page.evaluate(() => window.__unreadProbe.answer(1));
+  expect((await settle(page, 12)).fromEnd).toBeLessThanOrEqual(1);
+  await page.evaluate(() => window.__unreadProbe.answer(0));
+  await expectLandedOnNewLine(page);
+  await expect(
+    page.locator(
+      '[data-row-key="assistant:turn-bot-send-50"] [data-unread-divider]',
+    ),
+  ).toHaveCount(1);
+});
 
 test("a queued press survives reconnect and ignores the old stream's answer", async ({
   page,

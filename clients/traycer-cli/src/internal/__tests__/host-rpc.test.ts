@@ -81,8 +81,8 @@ import { worktreeListAllForHostResponseSchemaV16 } from "@traycer/protocol/host"
 import { browserScreencastServerFrameSchema } from "@traycer/protocol/host/browser/contracts";
 import { listTerminalsResponseSchemaV23 } from "@traycer/protocol/host/terminal/unary-schemas";
 import {
-  hostNotificationsCloudFeedSubscribeServerFrameSchemaV114,
-  hostNotificationsSubscribeServerFrameSchemaV111,
+  hostNotificationsCloudFeedSubscribeServerFrameSchemaV116,
+  hostNotificationsSubscribeServerFrameSchemaV112,
 } from "@traycer/protocol/host/notifications/host-notifications";
 import {
   simulatorSessionsServerFrameSchemaV11,
@@ -2875,19 +2875,19 @@ describe("canonical stream frame pairing (artifact stream)", () => {
 });
 
 describe("canonical stream frame pairing (notification feeds)", () => {
-  it("hostNotificationsSubscribeServerFrameSchemaV111 is the canonical serverFrameSchema for host.notifications.feed.subscribe", () => {
+  it("hostNotificationsSubscribeServerFrameSchemaV112 is the canonical serverFrameSchema for host.notifications.feed.subscribe", () => {
     expect(
       latestStreamServerFrameSchema(
         hostStreamRpcRegistry["host.notifications.feed.subscribe"],
       ),
-    ).toBe(hostNotificationsSubscribeServerFrameSchemaV111);
+    ).toBe(hostNotificationsSubscribeServerFrameSchemaV112);
   });
 
-  it("hostNotificationsCloudFeedSubscribeServerFrameSchemaV114 is the canonical serverFrameSchema for host.notifications.cloudFeed.subscribe", () => {
+  it("hostNotificationsCloudFeedSubscribeServerFrameSchemaV116 is the canonical serverFrameSchema for host.notifications.cloudFeed.subscribe", () => {
     expect(
       latestStreamServerFrameSchema(
         hostStreamRpcRegistry["host.notifications.cloudFeed.subscribe"],
       ),
-    ).toBe(hostNotificationsCloudFeedSubscribeServerFrameSchemaV114);
+    ).toBe(hostNotificationsCloudFeedSubscribeServerFrameSchemaV116);
   });
 });

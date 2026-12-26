@@ -291,19 +291,9 @@ export interface BrowserViewGuestViewportRequested {
   readonly intent: BrowserViewportIntent;
   readonly zoom: number;
   readonly remoteHolder: boolean;
-  /** A phone holds Fit, including when the display already has its density. */
-  readonly phoneFit?: boolean;
-  /** Guest box pixels per page pixel after accounting for window zoom. */
+  /** Guest-local surface density factor k > 1 while an active phone holds Fit. */
   readonly densityScale?: number;
 }
-
-export type BrowserViewGuestViewportEvent =
-  | BrowserViewGuestViewportRequested
-  | {
-      readonly registrationId: string;
-      readonly requestId: string;
-      readonly holdScale: boolean;
-    };
 
 export interface BrowserViewGuestViewportResult {
   readonly requestId: string;
@@ -312,8 +302,6 @@ export interface BrowserViewGuestViewportResult {
   readonly applied: boolean;
   /** How much the tile scales the page down to fit it; 1 at full size. */
   readonly squeeze: number;
-  /** A phone Fit drawn at page size with the excess outside the pane. */
-  readonly clipped?: boolean;
   /** Where the shown page is drawn, in the window's own CSS pixels. */
   readonly corner: { readonly x: number; readonly y: number } | null;
 }
@@ -1232,7 +1220,7 @@ export interface BrowserViewBridge {
     handler: (request: BrowserViewGuestReleaseRequested) => void,
   ): { dispose: () => void };
   onGuestViewportRequested(
-    handler: (request: BrowserViewGuestViewportEvent) => void,
+    handler: (request: BrowserViewGuestViewportRequested) => void,
   ): { dispose: () => void };
   reportGuestViewportResult(
     input: BrowserViewGuestViewportResult,
