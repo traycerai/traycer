@@ -208,10 +208,16 @@ export function createGptLiveEngine(deps: GptLiveEngineDeps): VoiceEngine {
         onStarted();
         return;
       case "session.input_transcript.delta":
-        events.onInputTranscriptDelta(transcriptDeltaOf(event));
+        events.onInputTranscriptDelta(
+          transcriptDeltaOf(event),
+          numberAt(event, "start_ms"),
+        );
         return;
       case "session.output_transcript.delta":
-        events.onOutputTranscriptDelta(transcriptDeltaOf(event));
+        events.onOutputTranscriptDelta(
+          transcriptDeltaOf(event),
+          numberAt(event, "end_ms"),
+        );
         return;
       case "session.delegation.created": {
         const id = stringAt(event, "delegation", "id");
