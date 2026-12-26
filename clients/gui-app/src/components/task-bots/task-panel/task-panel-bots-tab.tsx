@@ -49,7 +49,7 @@ import {
   UNREAD_NAME_CLASS,
 } from "@/components/layout/tabs/side-strip/side-strip-tokens";
 import { useUnreadReply } from "@/components/notifications/notification-indicator-context";
-import { StatusGlyph } from "@/components/notifications/status-glyph";
+import { LabelledStatusDot } from "@/components/notifications/status-dot";
 import {
   rowControlSize,
   SIDEBAR_REVEAL_HIGHLIGHT_CLASS,
@@ -192,7 +192,11 @@ import {
   TeammateTaskBotsContext,
   TeammateThreadsOfOwnBotsContext,
 } from "./use-teammate-task-bots";
-import { useDraftTaskBots, type DraftTaskBot } from "./use-draft-task-bots";
+import {
+  useDraftTaskBots,
+  useFrontSentBotId,
+  type DraftTaskBot,
+} from "./use-draft-task-bots";
 import { ManagedThreadRow } from "./thread-row-manage";
 import {
   RowPressMenuContext,
@@ -228,12 +232,13 @@ export function TaskPanelBotsTab(props: {
   readonly frontBotId: string | null;
 }): ReactNode {
   const { frontBotId, ...body } = props;
+  const sentBot = useFrontSentBotId(props.epicId, props.tabId, props.bots);
   const chatSharing = useChatSharingValue(props.epicId);
   const { open: openSkills } = useOpenBotSkills();
   return (
     <SidebarChatSharingContext.Provider value={chatSharing}>
       <OpenBotSkillsContext value={openSkills}>
-        <FrontBotContext value={frontBotId}>
+        <FrontBotContext value={frontBotId ?? sentBot}>
           <BotsTabBody {...body} />
         </FrontBotContext>
       </OpenBotSkillsContext>
@@ -2009,8 +2014,8 @@ function TaskThreadRow(props: {
 
 /**
  * A thread row's own marks (including its worker subtree): working dots or
- * background-waiting clock, needs-you dot or failed icon. An unread reply is
- * the row's bold name, not a mark.
+ * waiting ring, needs-you dot or failed icon. An unread reply is the row's
+ * bold name, not a mark.
  */
 function ThreadRowStateMarks(props: {
   readonly thread: TaskThreadSummary;
@@ -2032,21 +2037,11 @@ function ThreadRowStateMarks(props: {
         </TooltipWrapper>
       ) : null}
       {thread.activity === "waiting" ? (
-        <TooltipWrapper
+        <LabelledStatusDot
+          status="background"
           label="Waiting"
-          side="top"
-          sideOffset={undefined}
-          align={undefined}
-        >
-          <span data-testid="thread-waiting-glyph" className="flex shrink-0">
-            <StatusGlyph
-              status="background"
-              className="size-3.5"
-              testId={undefined}
-              label="Waiting"
-            />
-          </span>
-        </TooltipWrapper>
+          testId="thread-waiting-glyph"
+        />
       ) : null}
       {thread.needsYou === null ? null : (
         <PanelNeedsYouDot reason={thread.needsYou} />

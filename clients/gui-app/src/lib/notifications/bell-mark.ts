@@ -8,7 +8,7 @@ import {
 export type BellMark = "needsYou" | "attention" | "unknown" | "quietDot" | null;
 
 /**
- * The amber count of tasks needing the person; else the red count of what
+ * The amber count of bots and threads waiting on the person; else the red count of what
  * needs attention, failures among it; else the hollow
  * `unknown` dot; else the quiet dot for anything unread.
  */
@@ -33,7 +33,7 @@ export function bellMarkOf(
  * The bell's name for a screen reader, on every surface that draws it. When
  * its mark is the amber `count`, it says what needs the person. Like the
  * mark, it then leaves out the red count: an unread prompt is in both, as its
- * task in amber and its row in red. Else it says what the bell's state says.
+ * bot or thread in amber and its row in red. Else it says what the bell's state says.
  */
 export function bellAccessibleLabel(
   state: NotificationBellState,

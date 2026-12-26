@@ -33,30 +33,30 @@ import { act, cleanup, renderHook } from "@testing-library/react";
 const HOST_A = "host-a";
 const HOST_B = "host-b";
 
-it("ignores doing-only wire changes, reuses run fields, and reattests a replay", () => {
-  const frame = (working: string[], doing: string) => {
+it("ignores a repeated frame, reuses run fields, and reattests a replay", () => {
+  const frame = (working: string[]) => {
     __setHostAgentActivityStateForTests(
       HOST_A,
-      { epic: { working, turn: ["a"], doing: { a: doing } } },
+      { epic: { working, turn: ["a"] } },
       "local",
       null,
     );
   };
-  frame(["a"], "Reading");
+  frame(["a"]);
 
   const { result } = renderHook(() => useEpicAgentActivity("epic"));
   const selected = result.current;
   const original = getEpicAgentActivity("epic");
 
-  const stateBeforeDoingOnly = useAgentActivityStore.getState();
+  const stateBeforeRepeat = useAgentActivityStore.getState();
   act(() => {
-    frame(["a"], "Writing");
+    frame(["a"]);
   });
-  expect(useAgentActivityStore.getState()).toBe(stateBeforeDoingOnly);
+  expect(useAgentActivityStore.getState()).toBe(stateBeforeRepeat);
   expect(result.current).toBe(selected);
 
   act(() => {
-    frame(["a", "new"], "Writing");
+    frame(["a", "new"]);
   });
   const changedMembership = getEpicAgentActivity("epic");
   expect(result.current).not.toBe(selected);
@@ -70,7 +70,7 @@ it("ignores doing-only wire changes, reuses run fields, and reattests a replay",
   const host = () => useAgentActivityStore.getState().byHost.get(HOST_A);
   expect(host()?.stateFrameSeenThisEpoch).toBe(false);
   act(() => {
-    frame(["a", "new"], "Writing");
+    frame(["a", "new"]);
   });
   expect(host()?.stateFrameSeenThisEpoch).toBe(true);
   expect(getEpicAgentActivity("epic")).toBe(changedMembership);

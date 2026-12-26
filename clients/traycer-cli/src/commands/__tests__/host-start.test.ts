@@ -4405,6 +4405,32 @@ describe("runHostStart - a child ending during admission's own post-spawn await"
   // pending forever with the attempt lock held.
   const exec = "/opt/traycer/host/install/traycer-host";
 
+  it("forwards SIGTERM after spawn while admission is still pending", async () => {
+    const { child, recorded, deps } = makeRunStubs(sampleRecord(exec), null);
+    const kill = vi.spyOn(child, "kill");
+
+    await runUntilExit(
+      () =>
+        runHostStart(
+          { environment: "production", cwd: null },
+          {
+            ...deps,
+            admitHostStartSpawn: async (_environment, run) => {
+              const spawned = await run();
+              process.emit("SIGTERM");
+              // Settle even if the signal was lost so the assertion can report it.
+              child.emit("exit", null, "SIGTERM");
+              return { kind: "ran", result: spawned };
+            },
+          },
+        ),
+      recorded,
+    );
+
+    expect(kill.mock.calls).toEqual([["SIGTERM"]]);
+    expect(recorded.exited).toBe(0);
+  });
+
   it("settles a spawn-error emitted during admission's post-spawn await as a normal spawn failure", async () => {
     const { child, recorded, deps } = makeRunStubs(sampleRecord(exec), null);
     const admitWithPostSpawnGap: Partial<RunHostStartDeps> = {

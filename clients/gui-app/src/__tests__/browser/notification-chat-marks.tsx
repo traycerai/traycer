@@ -295,6 +295,7 @@ export function Page(): ReactNode {
               createdAt: NOW - 1_000,
             }}
             onActivate={() => undefined}
+            onDismiss={null}
           />
         </div>
       </div>

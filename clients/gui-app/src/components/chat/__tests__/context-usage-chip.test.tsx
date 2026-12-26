@@ -837,6 +837,45 @@ describe("ContextUsageChip", () => {
 });
 
 describe("ContextUsageChip indicator styles", () => {
+  it.each(["ring", "ring-only"] as const)(
+    "reserves only the %s track while the first reading is pending",
+    (style) => {
+      useLayoutStore.getState().setRegionValues("contextUsage", { style });
+      const { rerender } = render(
+        <ContextUsageChip usage={null} awaitingFirstUsage />,
+      );
+      const ring = screen.getByTestId("context-usage-ring");
+      expect(ring.getAttribute("aria-hidden")).toBe("true");
+      expect(ring.textContent).toBe("");
+      expect(screen.queryByTestId("context-usage-ring-arc")).toBeNull();
+      expect(screen.queryByRole("button")).toBeNull();
+      rerender(<ContextUsageChip usage={RELIABLE_USAGE} awaitingFirstUsage />);
+      expect(screen.getByTestId("context-usage-ring").className).toBe(
+        ring.className,
+      );
+      expect(
+        screen
+          .getByTestId("context-usage-ring-arc")
+          .getAttribute("data-percent-left"),
+      ).toBe("75");
+    },
+  );
+
+  it("keeps an empty track out of hidden, text and pinned layouts", () => {
+    for (const settings of [
+      { shown: "hidden" },
+      { shown: "shown", style: "text" },
+      { style: "ring", pinBreakdown: true },
+    ] as const) {
+      useLayoutStore.getState().setRegionValues("contextUsage", settings);
+      const { container, unmount } = render(
+        <ContextUsageChip usage={null} awaitingFirstUsage />,
+      );
+      expect(container.firstChild).toBeNull();
+      unmount();
+    }
+  });
+
   it("renders the sentence and the container-query meter in the text style", () => {
     useLayoutStore
       .getState()

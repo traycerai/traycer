@@ -79,6 +79,8 @@ import {
   epicMentionTicketsResponseSchema,
   finishArtifactImageRequestSchema,
   finishArtifactImageResponseSchema,
+  getArtifactShareRequestSchema,
+  getArtifactShareResponseSchema,
   grantEpicAccessRequestSchema,
   grantEpicAccessResponseSchema,
   listCommentThreadsRequestSchema,
@@ -139,6 +141,8 @@ import {
   setEpicPinnedRequestSchema,
   setEpicPinnedResponseSchema,
   setEpicPinnedResponseSchemaPre11,
+  updateArtifactShareRequestSchema,
+  updateArtifactShareResponseSchema,
   updateArtifactStatusRequestSchema,
   updateArtifactStatusResponseSchema,
   updateChatProfileRequestSchema,
@@ -1225,6 +1229,30 @@ export const epicRevokeCollaboratorUpgradeV10ToV11 = defineUpgradePath<
   to: epicRevokeCollaboratorV11.schemaVersion,
   upgradeRequest: (request) => request,
   upgradeResponse: upgradeCollaboratorListV10ToV11,
+});
+
+/**
+ * How one artifact is shared outside its task, asked of the cloud. Optional
+ * (non-floor): a host without it degrades `unsupported`, and the client offers
+ * no sharing.
+ */
+export const epicGetArtifactShareV10 = defineRpcContract({
+  method: "epic.getArtifactShare",
+  schemaVersion: { major: 1, minor: 0 } as const,
+  requestSchema: getArtifactShareRequestSchema,
+  responseSchema: getArtifactShareResponseSchema,
+});
+
+/**
+ * Changes one artifact's share and answers the share after it. For the owner
+ * of a personal task. A change that cannot be made is an `ARTIFACT_SHARE_*` or
+ * `TASK_CHANGED` error, and nothing was changed.
+ */
+export const epicUpdateArtifactShareV10 = defineRpcContract({
+  method: "epic.updateArtifactShare",
+  schemaVersion: { major: 1, minor: 0 } as const,
+  requestSchema: updateArtifactShareRequestSchema,
+  responseSchema: updateArtifactShareResponseSchema,
 });
 
 // Comment-thread mutations - gui-app authors threads against the same Y.Doc

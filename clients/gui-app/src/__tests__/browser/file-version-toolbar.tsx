@@ -32,8 +32,8 @@ import "@/index.css";
  *
  * The real `ImagePreview` and `DocumentPreviewToolbar` at a phone's width, and
  * the file viewer's own header a little wider. Each holds the viewer's actions
- * row with the real file version picker on an older version, beside the
- * Download and Share buttons a phone's shell gets.
+ * row with the real file version picker on an older version, beside Share link
+ * and the Download and Share buttons a phone's shell gets.
  */
 const PINNED: FileArtifactVersion = {
   id: "c".repeat(64),
@@ -79,6 +79,9 @@ function FileActions(): ReactElement {
   return (
     <FileArtifactActions>
       <FileArtifactVersionPicker version={version} />
+      <Button variant="outline" size="sm">
+        Share link
+      </Button>
       <Button variant="outline" size="sm">
         Download
       </Button>

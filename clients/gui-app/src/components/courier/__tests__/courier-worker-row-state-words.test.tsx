@@ -39,9 +39,6 @@ const COMMAND_WORKER = "command-worker";
 const FILE_WORKER = "file-worker";
 const TOOL_WORKER = "tool-worker";
 const WAITING_WORKER = "waiting-worker";
-const COMMAND = `zsh -lc "tail -n 16 'output.log'"`;
-const FILE = "Editing src/some-file.tsx";
-const TOOL = "mcp__github__create_issue";
 const WORKING_WORKERS = [COMMAND_WORKER, FILE_WORKER, TOOL_WORKER];
 const WORKERS = [...WORKING_WORKERS, WAITING_WORKER];
 
@@ -85,11 +82,6 @@ beforeEach(() => {
         [EPIC_ID]: {
           working: WORKERS,
           turn: WORKING_WORKERS,
-          doing: {
-            [COMMAND_WORKER]: COMMAND,
-            [FILE_WORKER]: FILE,
-            [TOOL_WORKER]: TOOL,
-          },
         },
       },
       "local",
@@ -114,7 +106,7 @@ async function flushUserEvent(operation: Promise<void>): Promise<void> {
 }
 
 describe("worker row state words", () => {
-  it("shows only Working or Waiting when the host reports command, file and tool activity", async () => {
+  it("shows only Working or Waiting, with no tooltip on the state", async () => {
     vi.useFakeTimers();
     const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
     showRows();
@@ -150,8 +142,5 @@ describe("worker row state words", () => {
       expect(row.querySelector("small")?.textContent).toBe("Working");
     }
     expect(rows[3].querySelector("small")?.textContent).toBe("Waiting");
-    expect(list.textContent).not.toContain(COMMAND);
-    expect(list.textContent).not.toContain(FILE);
-    expect(list.textContent).not.toContain(TOOL);
   });
 });

@@ -48,7 +48,7 @@ import {
   __resetHostNotificationsStoreForTests,
   useHostNotificationsStore,
 } from "@/stores/notifications/host-notifications-store";
-import { useNeedsYouTaskCountStore } from "@/stores/notifications/needs-you-task-count-store";
+import { holdWaitingPrompts } from "@/stores/notifications/__tests__/waiting-prompts-fixture";
 import { useNotificationsPopoverStore } from "@/stores/notifications/notifications-popover-store";
 import { DEFAULT_NOTIFICATION_NOTIFY } from "@/lib/notifications/notification-notify";
 import { useSettingsStore } from "@/stores/settings/settings-store";
@@ -174,7 +174,6 @@ function resetPlanes(): void {
   __resetHostNotificationsStoreForTests();
   __resetAppLocalNotificationsStoreForTests();
   useCloudNotificationsStore.getState().reset();
-  useNeedsYouTaskCountStore.setState({ count: 0 });
   resetSkillBell();
   useSettingsStore.setState({
     notificationNotify: DEFAULT_NOTIFICATION_NOTIFY,
@@ -278,6 +277,12 @@ function applyHostSummary(unreadCount: number, attentionCount: number): void {
     recent: { entries: [], nextCursor: null },
     summary: { unreadCount, attentionCount },
   });
+}
+
+/** `count` prompts waiting while the host summary's counts are unknown. */
+function holdWaitingWithUnknownSummary(count: number): void {
+  holdWaitingPrompts(count, { unreadCount: 0, attentionCount: 0 });
+  useHostNotificationsStore.getState().markSummaryUnknown();
 }
 
 function applyFailureFeed(): void {
@@ -505,22 +510,21 @@ describe("useAppIconBadge", () => {
     await expectPublished(counts, 0);
 
     act(() => {
-      useNeedsYouTaskCountStore.setState({ count: NEEDS_YOU });
+      holdWaitingWithUnknownSummary(NEEDS_YOU);
     });
     expect(renderedInteger("notifications-needs-you-count")).toBe(NEEDS_YOU);
     expect(screen.queryByTestId("notifications-unknown-indicator")).toBeNull();
     await expectPublished(counts, NEEDS_YOU);
 
     act(() => {
-      useNeedsYouTaskCountStore.setState({ count: 0 });
+      holdWaitingWithUnknownSummary(0);
     });
     expect(screen.getByTestId("notifications-unknown-indicator")).toBeTruthy();
     expectNoBellNumber();
     await expectPublished(counts, 0);
 
     act(() => {
-      applyHostSummary(0, 0);
-      useNeedsYouTaskCountStore.setState({ count: NEEDS_YOU });
+      holdWaitingPrompts(NEEDS_YOU, { unreadCount: 0, attentionCount: 0 });
     });
     expect(renderedInteger("notifications-needs-you-count")).toBe(NEEDS_YOU);
     expect(screen.queryByTestId("notifications-unknown-indicator")).toBeNull();
@@ -528,7 +532,6 @@ describe("useAppIconBadge", () => {
     await expectPublished(counts, NEEDS_YOU);
 
     act(() => {
-      useNeedsYouTaskCountStore.setState({ count: 0 });
       applyHostSummary(0, ATTENTION);
     });
     expect(renderedInteger("notifications-attention-count")).toBe(ATTENTION);
@@ -551,7 +554,7 @@ describe("useAppIconBadge", () => {
     await expectPublished(counts, 0);
   });
 
-  it("publishes the tasks alone while changed-without-approval lines wait, and nothing for the lines", async () => {
+  it("publishes the waiting prompts alone while changed-without-approval lines wait, and nothing for the lines", async () => {
     useSettingsStore.setState({
       notificationNotify: { ...DEFAULT_NOTIFICATION_NOTIFY, info: true },
     });
@@ -566,15 +569,14 @@ describe("useAppIconBadge", () => {
     });
 
     act(() => {
-      applyHostSummary(0, 0);
       seedSkillBell(SIGNED_IN_PROFILE.userId, { decisions: 0, notices: 2 });
-      useNeedsYouTaskCountStore.setState({ count: NEEDS_YOU });
+      holdWaitingPrompts(NEEDS_YOU, { unreadCount: 0, attentionCount: 0 });
     });
     expect(renderedInteger("notifications-needs-you-count")).toBe(NEEDS_YOU);
     await expectPublished(counts, NEEDS_YOU);
 
     act(() => {
-      useNeedsYouTaskCountStore.setState({ count: 0 });
+      applyHostSummary(0, 0);
     });
     // The lines are left: a dot, which the icon does not carry.
     expect(screen.getByTestId("notifications-quiet-dot")).toBeTruthy();
@@ -609,7 +611,7 @@ describe("useAppIconBadge", () => {
     await expectPublished(counts, 0);
   });
 
-  it("publishes zero for Needs-you tasks while Needs action is switched off", async () => {
+  it("publishes zero for waiting prompts while Needs action is switched off", async () => {
     const counts: number[] = [];
     useSettingsStore.setState({
       notificationNotify: {
@@ -626,8 +628,7 @@ describe("useAppIconBadge", () => {
       },
     });
     act(() => {
-      applyHostSummary(0, 0);
-      useNeedsYouTaskCountStore.setState({ count: NEEDS_YOU });
+      holdWaitingPrompts(NEEDS_YOU, { unreadCount: 0, attentionCount: 0 });
     });
     expect(screen.queryByTestId("notifications-needs-you-badge")).toBeNull();
     await expectPublished(counts, 0);
@@ -758,7 +759,7 @@ describe("useAppIconBadge", () => {
     await expectPublished(counts, 0);
 
     act(() => {
-      useNeedsYouTaskCountStore.setState({ count: NEEDS_YOU });
+      holdWaitingWithUnknownSummary(NEEDS_YOU);
     });
     expect(renderedInteger("notifications-needs-you-count")).toBe(NEEDS_YOU);
     expect(row.getAttribute("aria-label")).toBe(
@@ -769,7 +770,7 @@ describe("useAppIconBadge", () => {
     expect(counts.includes(NEEDS_YOU)).toBe(false);
 
     act(() => {
-      applyHostSummary(0, 0);
+      holdWaitingPrompts(NEEDS_YOU, { unreadCount: 0, attentionCount: 0 });
     });
     expect(renderedInteger("notifications-needs-you-count")).toBe(NEEDS_YOU);
     expect(row.getAttribute("aria-label")).toBe("Notifications");
@@ -779,7 +780,6 @@ describe("useAppIconBadge", () => {
     expect(counts.includes(NEEDS_YOU)).toBe(false);
 
     act(() => {
-      useNeedsYouTaskCountStore.setState({ count: 0 });
       applyHostSummary(0, ATTENTION);
     });
     expect(renderedInteger("notifications-attention-count")).toBe(ATTENTION);
@@ -789,7 +789,10 @@ describe("useAppIconBadge", () => {
     await expectPublished(counts, ATTENTION);
 
     act(() => {
-      useNeedsYouTaskCountStore.setState({ count: NEEDS_YOU });
+      holdWaitingPrompts(NEEDS_YOU, {
+        unreadCount: 0,
+        attentionCount: ATTENTION,
+      });
     });
     expect(renderedInteger("notifications-needs-you-count")).toBe(NEEDS_YOU);
     expect(screen.queryByTestId("notifications-attention-count")).toBeNull();
@@ -800,7 +803,6 @@ describe("useAppIconBadge", () => {
     expect(counts.includes(NEEDS_YOU)).toBe(false);
 
     act(() => {
-      useNeedsYouTaskCountStore.setState({ count: 0 });
       applyHostSummary(QUIET_UNREAD, 0);
     });
     expect(screen.getByTestId("notifications-quiet-dot")).toBeTruthy();
@@ -871,7 +873,8 @@ describe("useAppIconBadge", () => {
         copyVersion: 1,
       });
     });
-    expect(renderedInteger("notifications-attention-count")).toBe(1);
+    // The bell draws the waiting prompt in amber; the icon keeps its own count.
+    expect(renderedInteger("notifications-needs-you-count")).toBe(1);
     await expectPublished(counts, 1);
   });
 
@@ -935,7 +938,7 @@ describe("useAppIconBadge", () => {
   it("publishes 0 when the session signs out", async () => {
     const counts: number[] = [];
     act(() => {
-      useNeedsYouTaskCountStore.setState({ count: NEEDS_YOU });
+      holdWaitingPrompts(NEEDS_YOU, { unreadCount: 0, attentionCount: 0 });
     });
     await renderPublisher({
       countSource: "bell",

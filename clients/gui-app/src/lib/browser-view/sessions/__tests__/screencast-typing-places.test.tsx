@@ -127,6 +127,7 @@ function reopen(mounted: MountedController, snapshot: TextField): void {
 
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
   vi.restoreAllMocks();
 });
 
@@ -3290,8 +3291,10 @@ describe("a word the keyboard keeps typing into after its end was refused", () =
         tells: 1,
       },
     ] as const)("$name", ({ press, tells }) => {
+      vi.useFakeTimers();
       const world = playWorld(translatedTap, "honoured", emptyThenTyped);
       const toldBefore = timesTold(world.mounted.fieldConflicts);
+      vi.advanceTimersByTime(2_000);
       runSteps(world, [
         beginWordWith("か"),
         ...(press ? (["pressC", wordStep("かな")] as const) : []),

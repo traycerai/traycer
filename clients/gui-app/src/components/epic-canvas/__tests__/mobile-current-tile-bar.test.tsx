@@ -7,6 +7,7 @@ import {
   screen,
 } from "@testing-library/react";
 import type { ReactNode } from "react";
+import { assistantTaskIdFor } from "@traycer/protocol/host/epic/assistant-task";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MobileCurrentTileBar } from "@/components/epic-canvas/mobile/mobile-current-tile-bar";
@@ -37,6 +38,7 @@ import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-a
 import { mountWriteGateFleet } from "@/lib/host/test-support/write-gate-fleet";
 import { LONG_PRESS_MS } from "@/hooks/ui/use-long-press";
 import { useMobileHeaderStore } from "@/stores/layout/mobile-header-store";
+import { useAuthStore } from "@/stores/auth/auth-store";
 
 // The live tile icon is covered by the tab-strip tests; stub it here so this
 // test targets the bar's own composition (the title it reads).
@@ -355,6 +357,84 @@ describe("<MobileCurrentTileBar trailing={null} />", () => {
         },
       });
     }
+
+    describe("the assistant's own chat", () => {
+      const assistantId = assistantTaskIdFor("user-1");
+
+      beforeEach(() => {
+        useAuthStore
+          .getState()
+          .setSignedIn(
+            { userId: "user-1", userName: "Person", email: "p@example.test" },
+            { userId: "user-1", username: "Person" },
+            [],
+          );
+        seedOwnedChat();
+        mountWriteGateFleet({
+          servedBy: { computer: "host-A" },
+          computers: { "host-A": "ready" },
+        });
+      });
+      afterEach(() => {
+        useAuthStore.getState().setSignedOut();
+      });
+
+      function renderBar(epicId: string, onSwitch: (() => void) | null): void {
+        render(
+          <MobileCurrentTileBar
+            epicId={epicId}
+            tabId="tab-1"
+            inHeader={false}
+            tile={CHAT_TILE}
+            onSwitch={onSwitch}
+            trailing={null}
+          />,
+        );
+      }
+
+      function avatarButton(): HTMLElement {
+        return screen.getByRole("button", {
+          name: "Bot actions for Chat title",
+        });
+      }
+
+      function press(button: HTMLElement): void {
+        fireEvent.pointerDown(button, { button: 0, ctrlKey: false });
+        fireEvent.click(button);
+      }
+
+      it("has the avatar's menu in place of the icon, and still renames on a hold", () => {
+        renderBar("epic-1", null);
+        expect(
+          screen.getByTestId("bot-mascot-chat-1").closest("button"),
+        ).toBeNull();
+        cleanup();
+
+        renderBar(assistantId, null);
+        expect(screen.getByTestId("bot-mascot-chat-1").closest("button")).toBe(
+          avatarButton(),
+        );
+
+        press(avatarButton());
+        expect(
+          screen.getAllByRole("menuitem").map((item) => item.textContent),
+        ).toEqual(["Edit bot", "Skills"]);
+        fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
+
+        hold(screen.getByTestId("mobile-current-tile-title"));
+        expect(
+          screen.getByRole<HTMLInputElement>("textbox", { name: "Tab title" })
+            .value,
+        ).toBe("Chat title");
+        cleanup();
+
+        const onSwitch = vi.fn();
+        renderBar(assistantId, onSwitch);
+        press(avatarButton());
+        expect(screen.getByRole("menu")).toBeTruthy();
+        expect(onSwitch).not.toHaveBeenCalled();
+      });
+    });
 
     it("opens the title for editing on a hold, never on a tap", () => {
       seedOwnedChat();

@@ -751,43 +751,37 @@ describe("a bot's Failed, read as a classic chat reads its failure", () => {
     expect(task.bots()[1]).toBe(second);
   });
 
-  it("ignores doing and awaiting reply changes but responds to working changes", () => {
+  it("ignores repeated frames and awaiting reply changes but responds to working changes", () => {
     const writeActivity = (
       working: string[],
       turn: string[],
       awaitingReplies: string[],
-      doing: string,
     ) => {
       __setHostAgentActivityStateForTests(
         HOST_A,
         {
-          [EPIC_ID]: {
-            working,
-            turn,
-            awaitingReplies,
-            doing: { [CHAT_ID]: doing },
-          },
+          [EPIC_ID]: { working, turn, awaitingReplies },
         },
         "local",
         null,
       );
     };
-    writeActivity([CHAT_ID], [CHAT_ID], [], "Starting");
+    writeActivity([CHAT_ID], [CHAT_ID], []);
     const task = renderTask([bot(CHAT_ID, HOST_A)]);
     const bots = task.bots();
 
     act(() => {
-      writeActivity([CHAT_ID], [CHAT_ID], [], "Reading");
+      writeActivity([CHAT_ID], [CHAT_ID], []);
     });
     expect(task.bots()).toBe(bots);
 
     act(() => {
-      writeActivity([CHAT_ID], [CHAT_ID], [CHAT_ID], "Reading");
+      writeActivity([CHAT_ID], [CHAT_ID], [CHAT_ID]);
     });
     expect(task.bots()).toBe(bots);
 
     act(() => {
-      writeActivity([], [], [CHAT_ID], "");
+      writeActivity([], [], [CHAT_ID]);
     });
     expect(task.stateOf(CHAT_ID).activity).toBe("idle");
   });
