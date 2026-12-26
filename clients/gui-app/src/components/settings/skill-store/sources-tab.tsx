@@ -3,9 +3,7 @@ import type { UseQueryResult } from "@tanstack/react-query";
 import { skillRepositoriesReadFailed } from "@/components/settings/environment/mcp-skills-copy";
 import { TeamReadFailed } from "@/components/settings/environment/team-read-failed";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
-import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
-import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import {
   useLaterTraycerSkillsChange,
   useSkillsSwitch,
@@ -33,9 +31,7 @@ import { skillCount } from "./skill-count";
 import { SkillListRead } from "./skill-list-read";
 import { MADE_HERE, TRAYCER } from "./skill-table-model";
 import { TableBox } from "./skill-table-parts";
-import { Fact, SkillsFrom, SourceRow } from "./source-row";
-import { unavailableAria } from "./unavailable-aria";
-import { useViewerLock } from "./viewer-lock";
+import { SkillsFrom, SourceRow } from "./source-row";
 
 /** The Sources tab: where the environment's skills come from, a row for each source, and how new ones from there start. */
 export function SourcesTab(props: {
@@ -45,9 +41,6 @@ export function SourcesTab(props: {
   readonly onRetry: () => void;
   /** Shows the skills from these sources in Shared, by the keys of `sourceKey`. */
   readonly onShowSkills: (sources: readonly string[]) => void;
-  readonly canAdd: boolean;
-  /** Opens Add skill. */
-  readonly onAdd: () => void;
 }): ReactNode {
   const { environment, failed, onRetry } = props;
   const list = useSkillListQuery(environment.environmentId).data ?? null;
@@ -79,8 +72,6 @@ export function SourcesTab(props: {
             list={list}
             repositories={repositories.data ?? null}
             onShowSkills={props.onShowSkills}
-            canAdd={props.canAdd}
-            onAdd={props.onAdd}
           />
         </>
       )}
@@ -167,18 +158,14 @@ function SourcesTable(props: {
   /** Null while they cannot be read: what depends on them is not shown, and the rest stays. */
   readonly repositories: readonly SkillRepository[] | null;
   readonly onShowSkills: (sources: readonly string[]) => void;
-  readonly canAdd: boolean;
-  readonly onAdd: () => void;
 }): ReactNode {
   const { environment, list, onShowSkills } = props;
   const rows = listRows(environment, list);
   const rowsOf = (source: string): readonly ListRow[] =>
     rows.filter((row) => sourceKey(environment, row) === source);
   const repositories = props.repositories ?? [];
-  const noneYet = props.repositories !== null && repositories.length === 0;
-  const others = noneYet ? 1 : repositories.length;
   return (
-    <TableBox label="Sources" rowCount={others + 2}>
+    <TableBox label="Sources" rowCount={repositories.length + 2}>
       {/* The line over the first row goes under the box's own. */}
       <div role="rowgroup" className="-mt-px">
         <MadeHereRow
@@ -210,11 +197,8 @@ function SourcesTable(props: {
             />
           );
         })}
-        {noneYet ? (
-          <NoRepositoryRow canAdd={props.canAdd} onAdd={props.onAdd} />
-        ) : null}
         <TraycerRow
-          rowIndex={others + 2}
+          rowIndex={repositories.length + 2}
           environmentId={environment.environmentId}
           list={list}
           rows={rowsOf(TRAYCER.key)}
@@ -222,44 +206,6 @@ function SourcesTable(props: {
         />
       </div>
     </TableBox>
-  );
-}
-
-function NoRepositoryRow(props: {
-  readonly canAdd: boolean;
-  readonly onAdd: () => void;
-}): ReactNode {
-  const locked = useViewerLock();
-  return (
-    <SourceRow
-      rowIndex={2}
-      mark={{ kind: "repository" }}
-      name="GitHub"
-      facts={<Fact>No repository yet</Fact>}
-      newSkills={null}
-      end={
-        <TooltipWrapper
-          label={locked}
-          side="bottom"
-          sideOffset={undefined}
-          align="end"
-        >
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            disabled={locked === null && !props.canAdd}
-            {...unavailableAria(locked)}
-            className="aria-disabled:opacity-50"
-            onClick={() => {
-              if (locked === null) props.onAdd();
-            }}
-          >
-            Add repository
-          </Button>
-        </TooltipWrapper>
-      }
-    />
   );
 }
 
@@ -288,10 +234,12 @@ function TraycerRow(props: {
       }
       newSkills={
         <>
-          {on ? "New skills are " : "New skills stay "}
+          {on
+            ? "New skills from Traycer are "
+            : "New skills from Traycer stay "}
           <ChoiceSelect
             look="word"
-            label="What becomes of new built-in skills"
+            label="What becomes of new skills from Traycer"
             value={on ? "on" : "off"}
             choices={LATER_SKILLS_ON_OR_OFF}
             locked={list.reviewer ? null : LOCK_TOOLTIP_MEMBER}

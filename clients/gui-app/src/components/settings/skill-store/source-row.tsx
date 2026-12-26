@@ -21,7 +21,7 @@ export function SourceRow(props: {
   readonly name: string;
   /** Its `Fact`s. */
   readonly facts: ReactNode;
-  /** A sentence, in which the words one can change are pickers. Null for a source with nothing to say. */
+  /** A sentence, in which the words one can change are pickers. Null while it is not known. */
   readonly newSkills: ReactNode;
   readonly end: ReactNode;
 }): ReactNode {
@@ -57,12 +57,7 @@ export function SourceRow(props: {
       )}
       <span
         role="cell"
-        className={cn(
-          "col-start-2 row-start-1 flex justify-end",
-          props.newSkills === null
-            ? "@xl/skills:col-end-4"
-            : "@xl/skills:col-start-3",
-        )}
+        className="col-start-2 row-start-1 flex justify-end @xl/skills:col-start-3"
       >
         {props.end}
       </span>

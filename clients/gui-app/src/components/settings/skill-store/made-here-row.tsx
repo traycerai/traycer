@@ -151,12 +151,24 @@ function startsOf(
         value: sourceId,
         label: `Pull request in ${name}`,
         inText: `a pull request in ${name}`,
-        description: `Goes into the folder ${newSkillsPath(repository, folder)}/. Arrives once it merges.${repository.isPublic === true ? " The repository is public." : ""}`,
+        description: raisedWords(
+          newSkillsPath(repository, folder),
+          repository.isPublic === true,
+        ),
         off: false,
         start: { as: "pull_request", sourceId, folder: null },
       };
     }),
   ];
+}
+
+/** What a new skill becomes in a repository. `path` is where it goes there, empty for its top. */
+function raisedWords(path: string, isPublic: boolean): string {
+  const where =
+    path === ""
+      ? "Goes to the top of the repository."
+      : `Goes into the folder ${path}/.`;
+  return `${where} Arrives once it merges.${isPublic ? " The repository is public." : ""}`;
 }
 
 function madeInTraycer(as: NewSkillsMode, description: string): Start {
