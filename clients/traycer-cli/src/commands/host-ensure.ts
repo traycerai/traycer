@@ -1,6 +1,7 @@
 import { previousAccountHoldMayBePresent } from "../host/previous-account-probe";
 import { managedAccountNote } from "../internal/managed-host-auth";
 import {
+  rethrowTeamInstallError,
   withStagedTeamToken,
   withTeamTokenInstall,
   TEAM_INSTALL_RECEIPT_WAIT_MS,
@@ -159,8 +160,8 @@ export function buildHostEnsureCommand(args: HostEnsureArgs): CommandFn {
           },
           beforeLifecycleMutation: beginCommit,
         });
-        // An ensure that touched nothing leaves the host that was already
-        // running to take the stage, so it is past cancelling too.
+        // A no-op has no lifecycle mutation. End its pre-commit signal
+        // handling here before the receipt wait takes over.
         beginCommit();
         // (A deliberate downgrade through `host ensure --release X` records its
         // version hold inside `provisionHost`, at the committed-install boundary
@@ -242,7 +243,17 @@ export function buildHostEnsureCommand(args: HostEnsureArgs): CommandFn {
           args.team !== null &&
           preparedTeamToken !== null &&
           result.postSwapError === null;
-        if (waitingForTeamInstall) {
+        // Arm cancellation before announcing the wait. A caller can interrupt
+        // as soon as the progress line appears.
+        const receiptWait = waitingForTeamInstall
+          ? waitForTeamTokenInstall(
+              ctx.runtime.environment,
+              preparedTeamToken,
+              TEAM_INSTALL_RECEIPT_WAIT_MS,
+              args.team,
+            )
+          : null;
+        if (receiptWait !== null) {
           ctx.progress({
             stage: "host-team",
             message: "Waiting for this computer to join the team…",
@@ -252,14 +263,7 @@ export function buildHostEnsureCommand(args: HostEnsureArgs): CommandFn {
             workUnits: null,
           });
         }
-        const teamInstallReceipt = waitingForTeamInstall
-          ? await waitForTeamTokenInstall(
-              ctx.runtime.environment,
-              preparedTeamToken,
-              TEAM_INSTALL_RECEIPT_WAIT_MS,
-              args.team,
-            )
-          : null;
+        const teamInstallReceipt = await receiptWait;
         const running =
           result.running || teamInstallReceipt !== null || teamResult !== null;
         const held =
@@ -377,7 +381,7 @@ export function buildHostEnsureCommand(args: HostEnsureArgs): CommandFn {
             await warnIfTeamInstallSignInRemains(ctx, attended.session);
         }
       },
-    );
+    ).catch((error: unknown) => rethrowTeamInstallError(error, ctx.output));
   };
 }
 

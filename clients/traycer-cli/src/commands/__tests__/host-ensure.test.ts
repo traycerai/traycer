@@ -1,7 +1,13 @@
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, renameSync, rmSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import {
   readCredentialsFile,
   writeCredentialsFile,
@@ -1087,7 +1093,70 @@ describe("buildHostEnsureCommand", () => {
       expect(stagedTeamTokenFile()).toBeNull();
     }, 5_000);
 
-    it("leaves no signal listener installed while a no-op ensure waits for the team receipt", async () => {
+    it.each(["untouched", "attempted", "unreadable"])(
+      "handles Ctrl-C during the receipt wait with an %s stage",
+      async (state) => {
+        stubMintAnswer(mintedAnswer);
+        const ctx = fakeCtx();
+        const baseline = process.listenerCount("SIGINT");
+        const record = join(
+          dirname(hostTeamInstallTokenPath("production")),
+          "team-install-recovery-attempted.json",
+        );
+        const actual = await vi.importActual<
+          typeof import("../../host/team-install-token")
+        >("../../host/team-install-token");
+        mocks.ensureHostMock.mockResolvedValue(
+          baseEnsureResult({ running: false, serviceLifecycle: lifecycle({}) }),
+        );
+        mocks.waitForTeamTokenInstallMock.mockImplementation(
+          (
+            ...[environment, prepared, , team]: Parameters<
+              typeof actual.waitForTeamTokenInstall
+            >
+          ) => {
+            if (state !== "untouched") {
+              writeFileSync(
+                record,
+                state === "attempted" ? JSON.stringify(prepared) : "{",
+              );
+            }
+            return actual.waitForTeamTokenInstall(
+              environment,
+              prepared,
+              1_000,
+              team,
+            );
+          },
+        );
+
+        vi.mocked(ctx.progress).mockImplementation(({ stage }) => {
+          if (stage === "host-team") process.emit("SIGINT");
+        });
+        try {
+          await expect(
+            buildHostEnsureCommand(baseArgs({ team: "acme" }))(ctx),
+          ).rejects.toMatchObject({
+            name: "CommandCancelled",
+            signal: "SIGINT",
+          });
+          expect(process.listenerCount("SIGINT")).toBe(baseline);
+          if (state === "untouched") {
+            expect(stagedTeamTokenFile()).toBeNull();
+            expect(ctx.output.humanRequired).not.toHaveBeenCalled();
+          } else {
+            expect(stagedTeamTokenFile()).toBe(MINTED_TOKEN_FILE);
+            expect(ctx.output.humanRequired).toHaveBeenCalledWith(
+              "This computer may still join the team. Check the team's Computers list in Traycer before trying again.",
+            );
+          }
+        } finally {
+          rmSync(record, { force: true });
+        }
+      },
+    );
+
+    it("removes the pre-commit signal listeners before a no-op ensure enters the receipt wait", async () => {
       stubMintAnswer(mintedAnswer);
       const baseline = ["SIGINT", "SIGTERM", "SIGHUP"].map((signal) =>
         process.listenerCount(signal),
@@ -1175,15 +1244,7 @@ describe("buildHostEnsureCommand", () => {
     };
     const ctx = fakeCtx();
     mocks.teamTokenPreparationMock.mockResolvedValue(prepared);
-    mocks.waitForTeamTokenInstallMock.mockImplementation(async () => {
-      expect(ctx.progress).toHaveBeenCalledWith(
-        expect.objectContaining({
-          stage: "host-team",
-          message: "Waiting for this computer to join the team…",
-        }),
-      );
-      return receipt;
-    });
+    mocks.waitForTeamTokenInstallMock.mockResolvedValue(receipt);
     mocks.ensureHostMock.mockResolvedValue(
       baseEnsureResult({
         action: "started",
@@ -1201,6 +1262,12 @@ describe("buildHostEnsureCommand", () => {
       baseArgs({ team: "environment-acme" }),
     )(ctx);
 
+    expect(ctx.progress).toHaveBeenCalledWith(
+      expect.objectContaining({
+        stage: "host-team",
+        message: "Waiting for this computer to join the team…",
+      }),
+    );
     expect(mocks.callOrder).toEqual([
       "team-token-prepare",
       "ensure-enter",
