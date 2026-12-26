@@ -705,6 +705,7 @@ function CrewPreview(props: {
       taskId={TASK_ID}
       source={{
         treePath: "sprite-sheets/Space Crew",
+        entryPath: "index.html",
         manifest: {
           files: {
             "index.html": indexPage,
@@ -771,7 +772,7 @@ describe("a drafted sheet's preview page", () => {
     expect(held.added).toEqual([]);
   });
 
-  it("offers nothing for two sheets, a page outside the drafts folder, or another title's sheet", async () => {
+  it("offers nothing for two sheets, a page outside the drafts folder, another title's sheet, or a page other than the index", async () => {
     mounted = await mountTask({
       held: [],
       answer: { outcome: "saved" },
@@ -779,9 +780,14 @@ describe("a drafted sheet's preview page", () => {
     });
     const readSpan = contentReader();
     const image = pageFile("2".repeat(64));
-    const rejected: { treePath: string; files: ArtifactManifest["files"] }[] = [
+    const rejected: {
+      treePath: string;
+      entryPath: string;
+      files: ArtifactManifest["files"];
+    }[] = [
       {
         treePath: "sprite-sheets/robots",
+        entryPath: "index.html",
         files: {
           "robots.avatars-4x2.png": image,
           "robots.avatars-4x4.png": image,
@@ -789,21 +795,32 @@ describe("a drafted sheet's preview page", () => {
       },
       {
         treePath: "designs/robots",
+        entryPath: "index.html",
         files: { "robots.avatars-4x2.png": image },
       },
       {
         treePath: "sprite-sheets/machines",
+        entryPath: "index.html",
         files: { "robots.avatars-4x2.png": image },
+      },
+      {
+        treePath: "sprite-sheets/aliens",
+        entryPath: "notes.html",
+        files: {
+          "notes.html": indexPage,
+          "aliens.avatars-4x2.png": image,
+        },
       },
     ];
     render(
       <>
-        {rejected.map(({ treePath, files }) => (
+        {rejected.map(({ treePath, entryPath, files }) => (
           <SpriteSheetPreviewAction
             key={treePath}
             taskId={TASK_ID}
             source={{
               treePath,
+              entryPath,
               manifest: { files: { "index.html": indexPage, ...files } },
               readSpan,
             }}

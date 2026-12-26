@@ -2,6 +2,7 @@ import { ChevronDown } from "lucide-react";
 import type { ReactNode } from "react";
 import { SpriteSheetDraftMenuItems } from "@/components/task-bots/sprite-sheet-draft-menu";
 import { useSpriteSheetDraftMenu } from "@/components/task-bots/use-sprite-sheet-draft-menu";
+import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -23,12 +24,14 @@ import {
 export function SpriteSheetPreviewAction(props: {
   readonly taskId: string;
   readonly source: {
+    readonly entryPath: string;
     readonly treePath: string;
     readonly manifest: ArtifactManifest;
     readonly readSpan: ArtifactReadSpan;
   };
 }): ReactNode {
-  const { treePath, manifest, readSpan } = props.source;
+  const { entryPath, treePath, manifest, readSpan } = props.source;
+  if (entryPath !== "index.html") return null;
   const draft = spriteSheetPreviewDraft(treePath, manifest.files);
   if (draft === null) return null;
   const image = manifest.files[draft.fileName];
@@ -73,7 +76,15 @@ function PreviewMenu(props: {
             aria-label={`${action} avatar sheet ${draft.title}`}
           >
             {action}
-            <ChevronDown />
+            {menu.busy ? (
+              <AgentSpinningDots
+                className={undefined}
+                testId={undefined}
+                variant={undefined}
+              />
+            ) : (
+              <ChevronDown />
+            )}
           </Button>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end" className="w-max min-w-40">
