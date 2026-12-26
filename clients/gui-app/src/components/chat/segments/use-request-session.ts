@@ -458,8 +458,11 @@ function confirmDecisionInStore(
   requestId: string,
   decision: RequestDecision,
 ): Promise<RequestDecisionOutcome> {
-  const before = liveRequestState(store.getState(), requestId);
-  if (!before.open) {
+  const state = store.getState();
+  const before = liveRequestState(state, requestId);
+  // decideRequest reuses an in-flight id. Its ack could be for a different
+  // button, so only a fresh decision can confirm this press.
+  if (!before.open || existingRequestActionId(state, requestId) !== null) {
     return Promise.resolve({ kind: "rejected", settled: before.settled });
   }
   const actionId = store.getState().decideRequest(requestId, decision, null);

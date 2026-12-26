@@ -191,7 +191,7 @@ for (const width of WIDTHS) {
       await always.click();
       await expect
         .poll(() => sent(page))
-        .toEqual([`allow:public:12345:${"a".repeat(64)}`, "allowOnce"]);
+        .toEqual(["allowOnce", `allow:public:12345:${"a".repeat(64)}`]);
     });
 
     test("Tab reaches No, Always and Yes in that order", async ({ page }) => {

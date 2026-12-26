@@ -15,6 +15,8 @@ import {
   type Mock,
 } from "vitest";
 import type { ReactNode } from "react";
+import { toast } from "sonner";
+import { BotConnectorSettingsError } from "@/hooks/bot-connectors/bot-connector-settings-read";
 import type {
   ConnectorStandingAction,
   ConnectorStandingRow,
@@ -50,12 +52,14 @@ const standing = vi.hoisted<{
   status: BotStanding["status"];
   rows: ConnectorStandingRow[];
   pending: boolean;
+  verify: Mock<BotStanding["verify"]>;
   allow: Mock<BotStanding["allow"]>;
   askAgain: Mock<BotStanding["askAgain"]>;
 }>(() => ({
   status: "ready",
   rows: [],
   pending: false,
+  verify: vi.fn<BotStanding["verify"]>(),
   allow: vi.fn<BotStanding["allow"]>(),
   askAgain: vi.fn<BotStanding["askAgain"]>(),
 }));
@@ -81,6 +85,7 @@ vi.mock("@/hooks/bot-triggers/use-bot-standing", () => ({
     rows: bot === null ? [] : standing.rows,
     retry: null,
     pending: () => standing.pending,
+    verify: standing.verify,
     allow: standing.allow,
     askAgain: standing.askAgain,
   }),
@@ -125,6 +130,7 @@ beforeEach(() => {
   standing.status = "ready";
   standing.rows = [];
   standing.pending = false;
+  standing.verify.mockReset();
   standing.allow.mockReset().mockResolvedValue(undefined);
   standing.askAgain.mockReset().mockResolvedValue(undefined);
   openLink.mockClear();
@@ -383,59 +389,175 @@ describe("a Jira post customers can read", () => {
     },
   );
 
-  it("undoes a save when the card closes while Always is in flight", async () => {
-    const saved = Promise.withResolvers<void>();
-    standing.allow.mockReturnValue(saved.promise);
-    showPost(false);
-    press(label);
-    expect(standing.allow).toHaveBeenCalledExactlyOnceWith(key);
-    expect(decisions()).toEqual([]);
-    await act(async () => {
-      session.callbacks().onRequestFrame({
-        kind: "requestClosed",
-        hasBinaryPayload: false,
-        ...REQUEST_IDS,
-        requestId: REQUEST_ID,
-      });
-      saved.resolve();
-      await saved.promise;
-    });
-    expect(decisions()).toEqual([]);
-    expect(standing.askAgain).toHaveBeenCalledExactlyOnceWith(key);
+  beforeEach(() => {
+    vi.spyOn(toast, "error").mockReturnValue("error");
+    vi.spyOn(toast, "success").mockReturnValue("success");
   });
 
-  it("saves before allowing this post and takes it back when another window denied it", async () => {
-    const saved = Promise.withResolvers<void>();
-    standing.allow.mockReturnValue(saved.promise);
-    const post = showPost(true);
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  function pressAlways(): string {
     press(label);
-    expect(standing.allow).toHaveBeenCalledExactlyOnceWith(key);
-    expect(decisions()).toEqual([]);
-    await act(async () => {
-      saved.resolve();
-      await saved.promise;
-    });
     expect(decisions()).toEqual([
       expect.objectContaining({ decision: "allowOnce" }),
     ]);
-    const [{ clientActionId }] = decisions();
-    const undo = Promise.withResolvers<void>();
-    standing.askAgain.mockImplementationOnce(() => {
-      undo.resolve();
-      return undo.promise;
+    expect(standing.allow).not.toHaveBeenCalled();
+    return decisions()[0].clientActionId;
+  }
+
+  function answer(
+    post: PermissionRequest,
+    outcome: "allowedOnce" | "denied",
+  ): void {
+    session.callbacks().onRequestFrame({
+      kind: "requestChanged",
+      hasBinaryPayload: false,
+      ...REQUEST_IDS,
+      request: { ...post, settlement: settlement({ outcome }) },
     });
-    await act(async () => {
-      session.callbacks().onRequestFrame({
-        kind: "requestChanged",
-        hasBinaryPayload: false,
-        ...REQUEST_IDS,
-        request: { ...post, settlement: settlement({ outcome: "denied" }) },
+  }
+
+  function close(): void {
+    session.callbacks().onRequestFrame({
+      kind: "requestClosed",
+      hasBinaryPayload: false,
+      ...REQUEST_IDS,
+      requestId: REQUEST_ID,
+    });
+  }
+
+  async function deliver(frame: () => void): Promise<void> {
+    await act(() => Promise.resolve().then(frame));
+  }
+
+  it.each(["denied", "allowedOnce"] as const)(
+    "does not save or undo when another window won with %s",
+    async (outcome) => {
+      const post = showPost(true);
+      const id = pressAlways();
+      standing.askAgain.mockRejectedValue(new Error("offline"));
+      await deliver(() => {
+        answer(post, outcome);
+        close();
+        ackDecision(id, "rejected", "REQUEST_SETTLED");
       });
-      ackDecision(clientActionId, "rejected", "REQUEST_SETTLED");
-      await undo.promise;
+      expect(standing.allow).not.toHaveBeenCalled();
+      expect(standing.askAgain).not.toHaveBeenCalled();
+    },
+  );
+
+  it("never saves on a stale request", async () => {
+    showPost(false);
+    const id = pressAlways();
+    await deliver(() => {
+      ackDecision(id, "rejected", "REQUEST_NOT_FOUND");
     });
-    expect(standing.askAgain).toHaveBeenCalledExactlyOnceWith(key);
+    expect(standing.allow).not.toHaveBeenCalled();
   });
+
+  it("cannot reuse the acknowledgement of a No sent before the next render", async () => {
+    showPost(false);
+    const no = screen.getByRole("button", { name: "No" });
+    const always = screen.getByRole("button", { name: label });
+    await deliver(() => {
+      no.click();
+      always.click();
+      ackDecision(decisions()[0].clientActionId, "accepted", null);
+    });
+    expect(decisions()).toEqual([
+      expect.objectContaining({ decision: "deny" }),
+    ]);
+    expect(standing.allow).not.toHaveBeenCalled();
+  });
+
+  it("does not take a reconnect with allowedOnce as this window's acceptance", async () => {
+    const post = showPost(true);
+    pressAlways();
+    await deliver(() => {
+      session.callbacks().onConnectionStatus("reconnecting", null, null, null);
+      seatRequests(session, OWNER_ACCESS, [
+        { ...post, settlement: settlement({ outcome: "allowedOnce" }) },
+      ]);
+    });
+    expect(standing.allow).not.toHaveBeenCalled();
+  });
+
+  it("waits past close for its own accepted answer when Always wins", async () => {
+    const post = showPost(false);
+    const id = pressAlways();
+    act(() => {
+      answer(post, "allowedOnce");
+      close();
+    });
+    cleanup();
+    expect(standing.allow).not.toHaveBeenCalled();
+    await deliver(() => {
+      ackDecision(id, "accepted", null);
+    });
+    expect(standing.allow).toHaveBeenCalledExactlyOnceWith(key);
+    expect(standing.askAgain).not.toHaveBeenCalled();
+    expect(toast.success).toHaveBeenCalledWith("Saved", { description: label });
+  });
+
+  it("keeps the one approval and reports a refused grant after the card closes", async () => {
+    const saved = Promise.withResolvers<void>();
+    standing.allow.mockReturnValue(saved.promise);
+    const post = showPost(true);
+    const id = pressAlways();
+    await deliver(() => {
+      answer(post, "allowedOnce");
+      ackDecision(id, "accepted", null);
+    });
+    expect(standing.allow).toHaveBeenCalledExactlyOnceWith(key);
+    act(close);
+    cleanup();
+    await act(async () => {
+      saved.reject(new BotConnectorSettingsError({ kind: "forbidden" }));
+      await saved.promise.catch(() => undefined);
+    });
+    expect(standing.verify).not.toHaveBeenCalled();
+    expect(toast.error).toHaveBeenCalledWith("Couldn’t save Always allow", {
+      description: "Check Edit bot → Triggers → Without asking.",
+    });
+    expect(decisions()).toHaveLength(1);
+  });
+
+  it.each(["present", "absent", "unreadable"] as const)(
+    "checks a lost save reply after close with the grant %s",
+    async (result) => {
+      standing.allow.mockRejectedValue(
+        new BotConnectorSettingsError({ kind: "unavailable" }),
+      );
+      if (result === "unreadable")
+        standing.verify.mockRejectedValue(new Error("offline"));
+      else standing.verify.mockResolvedValue(result === "present");
+      const post = showPost(true);
+      const id = pressAlways();
+      await deliver(() => {
+        answer(post, "allowedOnce");
+        close();
+        ackDecision(id, "accepted", null);
+      });
+      expect(standing.verify).toHaveBeenCalledExactlyOnceWith(key);
+      expect(screen.queryByRole("button", { name: "No" })).toBeNull();
+      expect(decisions()).toHaveLength(1);
+      expect(standing.askAgain).not.toHaveBeenCalled();
+      if (result === "present") {
+        expect(toast.success).toHaveBeenCalledWith("Saved", {
+          description: label,
+        });
+        expect(toast.error).not.toHaveBeenCalled();
+      } else {
+        expect(toast.error).toHaveBeenCalledWith(
+          expect.stringContaining("may not"),
+          { description: "Check Edit bot → Triggers → Without asking." },
+        );
+        expect(toast.success).not.toHaveBeenCalled();
+      }
+    },
+  );
 });
 
 describe("the question before a change", () => {

@@ -1,10 +1,11 @@
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { focusManager, type QueryClient } from "@tanstack/react-query";
 import type { ReactNode } from "react";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ConnectorStandingRow } from "@traycer/protocol/environment/connector-bot-settings";
 import {
   BOT,
+  BOT_B,
   endTriggersTest,
   signIn,
   signOut,
@@ -71,6 +72,53 @@ const OP_OF = {
 } as const;
 
 describe("useBotStanding", () => {
+  const jira = {
+    provider: "jira",
+    action: `public:12345:${"a".repeat(64)}`,
+  } as const;
+
+  it("keeps the bot shown at the press when a different bot opens before approval", async () => {
+    const { result, rerender } = renderHook((bot) => useBotStanding(bot), {
+      initialProps: BOT,
+      wrapper,
+    });
+    await waitFor(() => expect(result.current.status).toBe("ready"));
+    const pressed = result.current;
+    rerender(BOT_B);
+    const sent = vi.spyOn(client, "send");
+    await settle(press(() => pressed.allow(jira)));
+    expect(sent).toHaveBeenCalledWith(
+      {
+        op: "standing.allow",
+        write: { ...BOT, ...jira },
+      },
+      expect.anything(),
+    );
+  });
+
+  it.each([true, false])(
+    "checks the exact action after unmount when the server saved it: %s",
+    async (taken) => {
+      server.rows = [
+        rowFor({ ...jira, action: `public:12345:${"b".repeat(64)}` }),
+      ];
+      const { result, unmount } = mount();
+      await waitFor(() => expect(result.current.status).toBe("ready"));
+      const pressed = result.current;
+      unmount();
+      server.fail("standing.allow", { kind: "unavailable" }, taken);
+      await expect(pressed.allow(jira)).rejects.toThrow(
+        BotConnectorSettingsError,
+      );
+      await expect(pressed.verify(jira)).resolves.toBe(taken);
+      expect(server.sent.map(({ op }) => op)).toEqual([
+        "standing.list",
+        "standing.allow",
+        "standing.list",
+      ]);
+    },
+  );
+
   it.each<Press>(["allow", "askAgain"])(
     "sends one write when two users press %s at once",
     async (kind) => {

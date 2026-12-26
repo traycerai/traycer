@@ -1,5 +1,8 @@
 import { useState, type ReactNode } from "react";
 import { ArrowUpRight, Check } from "lucide-react";
+import { toast } from "sonner";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import { isBotConnectorOutage } from "@/hooks/bot-connectors/bot-connector-settings-read";
 import { connectorProviderIdSchema } from "@traycer/protocol/environment/connector-bindings";
 import type {
   ChatRequestChange,
@@ -216,6 +219,7 @@ interface ChangeAlways {
   /** Saving or taking back is on its way, whichever surface it was pressed on. */
   readonly pending: boolean;
   readonly allow: () => Promise<void>;
+  readonly verify: () => Promise<boolean>;
   readonly askAgain: () => Promise<void>;
 }
 
@@ -244,26 +248,62 @@ function useChangeAlways(
     loading: standing.status === "loading",
     pending: standing.pending(key),
     allow: () => standing.allow(key),
+    verify: () => standing.verify(key),
     askAgain: () => standing.askAgain(key),
   };
 }
 
 type ChangeAnswer = "no" | "always" | "yes";
 
+/** A lost reply can mean the grant is already in effect. Never retry the PUT. */
+async function saveStandingPost(
+  standing: ChangeAlways,
+): Promise<"saved" | "refused" | "unknown"> {
+  try {
+    await standing.allow();
+    return "saved";
+  } catch (error) {
+    if (!isBotConnectorOutage(error)) return "refused";
+    return (await standing.verify().catch(() => false)) ? "saved" : "unknown";
+  }
+}
+
 /**
- * The three answers. "Always" is saved for the bot first and only then
- * answers yes, so a yes that could not be saved changes nothing; if another
- * window already settled the question another way, the standing yes this
- * press created is taken back in the same step.
+ * Only this window's accepted decision can authorize later posts. The card
+ * can be gone by then, so the result belongs in a notice.
  */
-function ChangeAnswers(props: {
+async function allowCustomerPost(
+  standing: ChangeAlways,
+  { session, requestId, onSavedAlways }: ChangeAnswersProps,
+): Promise<void> {
+  const viewer = useAuthStore.getState().contextMetadata?.userId;
+  const outcome = await session.confirmDecision(requestId, "allowOnce");
+  if (outcome.kind !== "accepted") return;
+  const result = await saveStandingPost(standing);
+  if (useAuthStore.getState().contextMetadata?.userId !== viewer) return;
+  if (result === "saved") {
+    onSavedAlways();
+    toast.success("Saved", { description: standing.label });
+  } else {
+    toast.error(
+      result === "unknown"
+        ? "Always may not have been saved"
+        : "Couldn’t save Always allow",
+      { description: "Check Edit bot → Triggers → Without asking." },
+    );
+  }
+}
+
+interface ChangeAnswersProps {
   readonly requestId: string;
   readonly change: ChatRequestChange;
   readonly settlement: ChatRequestSettlement | null;
   readonly session: RequestSession<"permission">;
   readonly always: ChangeAlways | null;
   readonly onSavedAlways: () => void;
-}): ReactNode {
+}
+
+function ChangeAnswers(props: ChangeAnswersProps): ReactNode {
   const { always, change, onSavedAlways, requestId, session, settlement } =
     props;
   const wrapLabel = change.provider === "jira";
@@ -292,11 +332,15 @@ function ChangeAnswers(props: {
     if (held) return;
     const release = saving.take("always");
     if (release === null) return;
+    setPressed("always");
+    setUnsaved(false);
+    if (change.provider === "jira" && change.acceptsAlways !== true) {
+      void allowCustomerPost(standing, props).finally(release);
+      return;
+    }
     const hadBefore = standing.granted;
     const decision =
       change.acceptsAlways === true ? "allowAlways" : "allowOnce";
-    setPressed("always");
-    setUnsaved(false);
     void standing
       .allow()
       .then(
