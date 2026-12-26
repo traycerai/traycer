@@ -28,9 +28,16 @@ interface Options {
   readonly userMessage: RecordFactory;
   readonly bubbleReply: RecordFactory;
   readonly assistantMessage: RecordFactory;
+  readonly show: (value: boolean) => void;
   readonly remount: () => void;
 }
 
+// A host with older bot rules serves the ordinary transcript even when
+// the tile requests Focused. Neither the snapshot nor the entries carry
+// any Focused metadata.
+const fullIndex = new URLSearchParams(location.search).has("fullIndex");
+const tailReplies = new URLSearchParams(location.search).get("quietTail");
+const quietTail = tailReplies !== null;
 function project(
   messages: Message[],
   chatId: string,
@@ -47,11 +54,28 @@ function project(
   const rows = buildRowSkeleton(input, transcriptPreviewProjection, null).map(
     (entry, i) => ({
       ...entry,
-      focusedClass: classes[i],
-      focusedExchangeAgentIds: exchangeAgentIds[i]?.slice(),
+      ...(fullIndex
+        ? {}
+        : {
+            focusedClass: classes[i],
+            focusedExchangeAgentIds: exchangeAgentIds[i]?.slice(),
+          }),
     }),
   );
   return { descriptors, rows };
+}
+
+// Large silent bodies leave seven in the opening tail and 29 in a
+// full range. A few short replies may fit below the silent run.
+function quietRow(options: Options, i: number, at: number) {
+  const distance = options.count - 1 - i;
+  const work = distance < 180 && distance >= Number(tailReplies);
+  const make = work ? options.assistantMessage : options.bubbleReply;
+  return make(
+    "row-" + String(i),
+    work ? "x".repeat(35000) : "Transcript line " + String(i),
+    at,
+  );
 }
 
 // The old part of the index is immutable. Avoid making the fixture spend
@@ -68,6 +92,7 @@ function history(
     // Focused can show dozens of ordinals in one screen because work
     // between sends appears only in Detailed.
     const distance = options.count - 1 - i;
+    if (quietTail) return quietRow(options, i, at + i * 100);
     let make = options.userMessage;
     // The worker case opens on a reply followed by the next question.
     if (workerSteer && distance < 286) {
@@ -107,7 +132,10 @@ export function createResetHost(options: Options) {
   const subscribers = new Map<ChatStreamCallbacks, boolean>();
   let epoch = 1;
   let stream = 0;
-  let blocked = false;
+  let blocked = quietTail;
+  const pages: number[][] = [];
+  let pending = 0;
+  let peak = 0;
   let turnNumber = 0;
   const trace: string[][] = [];
   function transcript() {
@@ -150,6 +178,7 @@ export function createResetHost(options: Options) {
     callbacks: ChatStreamCallbacks,
     request: ChatLoadRangeRequest,
   ) {
+    if (quietTail) pending--;
     if (!subscribers.has(callbacks)) return;
     if (request.epoch !== epoch) return;
     const slice = sliceTranscriptRange(descriptors, lookup, request, null);
@@ -196,6 +225,7 @@ export function createResetHost(options: Options) {
   // the last assistant and adds the already accepted person message.
   const suffixStart = splitAtEnd ? options.count - 1 : options.count;
   function tailSize(bridge: boolean) {
+    if (quietTail) return 7 + Number(tailReplies);
     if (params.has("workerSteer")) return 286;
     if (workerHistory) return 64;
     if (!splitAtEnd) return 4;
@@ -258,7 +288,7 @@ export function createResetHost(options: Options) {
               rowCount: rows.length,
               indexRevision: aux?.revision ?? (bridge ? 0 : null),
               ...suffix,
-              ...(focused
+              ...(focused && !fullIndex
                 ? { focusedIndex: { ruleVersion: BOTS_VIEW_RULE_VERSION } }
                 : {}),
               tail: {
@@ -266,7 +296,7 @@ export function createResetHost(options: Options) {
                 rowIds: [...tail.rowIds],
                 incompleteRowIds: [...tail.incompleteRowIds],
                 messages:
-                  aux && (aux.revision >= 2 || silent)
+                  aux && (aux.revision >= 2 || (silent && !fullIndex))
                     ? tail.messages.filter((m) => m.messageId !== "row-93")
                     : [...tail.messages],
                 events: [...tail.events],
@@ -638,7 +668,8 @@ export function createResetHost(options: Options) {
     if (silent) messages[93] = runningRow(93, 3);
     markRunning("row-93-turn", "row-92", runningAt + 93);
     replaceTail();
-    if (silent) rows[93] = { ...rows[93], focusedClass: "pending" };
+    if (silent && !fullIndex)
+      rows[93] = { ...rows[93], focusedClass: "pending" };
     driver.start();
   }
   function endSilent() {
@@ -718,8 +749,9 @@ export function createResetHost(options: Options) {
       assistant.timestamp,
     );
     replaceTail();
-    for (let i = options.count - 2; i < rows.length; i++)
-      rows[i] = { ...rows[i], focusedClass: "pending" };
+    if (!fullIndex)
+      for (let i = options.count - 2; i < rows.length; i++)
+        rows[i] = { ...rows[i], focusedClass: "pending" };
     if (!append) driver.start();
     else {
       if (params.has("livePiece"))
@@ -748,7 +780,8 @@ export function createResetHost(options: Options) {
     startRunning,
     endSilent,
     hideSilent() {
-      rows[93] = { ...rows[93], focusedClass: "none", byteLength: 0 };
+      if (!fullIndex)
+        rows[93] = { ...rows[93], focusedClass: "none", byteLength: 0 };
       updateRunning(93, 1);
     },
     startSplit,
@@ -772,12 +805,15 @@ export function createResetHost(options: Options) {
     },
     reset,
     finish,
+    show: options.show,
     remount: options.remount,
     state: () => ({
       epoch,
       through,
       count: rows.length,
       snapshotCount,
+      pages,
+      peak,
       held: requests.length,
       sentId,
       log,
@@ -811,6 +847,11 @@ export function createResetHost(options: Options) {
       actionId = frame.clientActionId;
     },
     range(cb: ChatStreamCallbacks, request: ChatLoadRangeRequest) {
+      if (quietTail) {
+        pages.push([request.fromOrdinal, request.toOrdinal]);
+        pending++;
+        peak = Math.max(peak, pending);
+      }
       if (blocked) {
         rangesHeld++;
         requests.push(() => answer(cb, request));

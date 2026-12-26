@@ -27,6 +27,7 @@ declare global {
       retains(rowId: string): boolean;
       reset(): void;
       reconnect(): void;
+      show(value: boolean): void;
       remount(): void;
       accept(): void;
       beginReply(): void;
@@ -39,6 +40,8 @@ declare global {
         through: number;
         count: number;
         snapshotCount: number;
+        pages: number[][];
+        peak: number;
         held: number;
         rangesHeld: number;
         sentId: string | null;
@@ -666,118 +669,183 @@ test("a split keeps the day and spacing of the first retained Focused row", asyn
     expect(Math.abs((y ?? 0) - (end[0] ?? 0))).toBeLessThanOrEqual(1);
 });
 
-test("worker changes keep their neighbours through a partial Focused index", async ({
-  page,
-}, info) => {
-  await page.goto(
-    fixture("courier-old-chat-eye") +
-      "?held=1&history=new&resetRows=40623&workerHistory=1",
-  );
-  await page.waitForFunction(() => "__resetTile" in window);
-  const track = await record(page);
-  await page.evaluate(() => window.__resetTile.start());
-  await ready(page, "focused");
-  await finish(page, "burst");
-  await interrupt(page, "beginReply");
-  await finish(page, "frame");
-  await interrupt(page, "providerKey");
-  await page.evaluate(() => window.__resetTile.remount());
-  await ready(page, "focused");
-  await finish(page, "burst");
-  const frames = await stop(track, info, "worker-lines");
-  const first = frames.findIndex(({ visible }) =>
-    visible.some((row) => row.text.includes("Updated")),
-  );
-  expect(first).toBeGreaterThanOrEqual(0);
-  const painted = frames.slice(first);
-  expect(
-    new Set(painted.filter((f) => f.index[3] === false).map((f) => f.epoch)),
-  ).toEqual(new Set([1, 2, 3]));
-  // Every frame, from the cold tail through both replacement streams:
-  // no old change borrowed this reply and the real one stayed below it.
-  const misplaced = painted.find(({ visible }) => {
-    const ordered = visible.toSorted((a, b) => a.y - b.y);
-    const index = ordered.findIndex(
-      (row) => row.id === "assistant:row-40559-turn",
-    );
-    return (
-      index < 0 ||
-      ordered.at(index + 1)?.id !== "row-40560" ||
-      !/^Transcript line 40559.*Updated\s+latest$/s.test(ordered[index].text) ||
-      ordered.some(
-        (row) => row.text.includes("old-") || row.text.includes("skills"),
-      )
-    );
-  });
-  expect(misplaced).toBeUndefined();
-});
-
-test("worker changes keep their place through a silent reply's empty answer", async ({
-  page,
-}, info) => {
-  await page.goto(
-    fixture("courier-old-chat-eye") +
-      "?held=1&history=new&resetRows=94&silentWorker=1",
-  );
-  await page.waitForFunction(() => "__resetTile" in window);
-  await page.evaluate(() => window.__resetTile.startRunning());
-  await ready(page, "focused");
-  const track = await record(page);
-  await nextFrames(page, 3);
-  await page.evaluate(() => window.__resetTile.endSilent());
-  await nextFrames(page, 4);
-  await page.evaluate(() => window.__resetTile.hideSilent());
-  await nextFrames(page, 4);
-  const frames = await stop(track, info, "silent-worker");
-  for (const { visible } of frames) {
-    const rows = visible.toSorted((a, b) => a.y - b.y);
-    const prompt = rows.findIndex((r) => r.id === "row-92");
-    expect(prompt).toBeGreaterThanOrEqual(0);
-    expect(rows.at(prompt + 1)?.text).toMatch(/Updated\s+during/);
-  }
-});
-
-for (const live of [true, false])
+for (const indexQuery of ["", "&fullIndex=1"]) {
   test(
-    "worker changes keep their place as a steer grows a second piece before its index entry, live delta " +
-      String(live),
+    "worker changes keep their neighbours through a partial Focused index" +
+      indexQuery,
     async ({ page }, info) => {
       await page.goto(
         fixture("courier-old-chat-eye") +
-          "?held=1&history=new&resetRows=20262&workerSteer=1" +
-          (live ? "&livePiece=1" : ""),
+          "?held=1&history=new&resetRows=40623&workerHistory=1" +
+          indexQuery,
       );
       await page.waitForFunction(() => "__resetTile" in window);
-      await page.evaluate(() => window.__resetTile.workerPiece(false));
+      const track = await record(page);
+      await page.evaluate(() => window.__resetTile.start());
       await ready(page, "focused");
       await finish(page, "burst");
-      await park(page, "end");
+      await interrupt(page, "beginReply");
+      await finish(page, "frame");
+      await interrupt(page, "providerKey");
+      await page.evaluate(() => window.__resetTile.remount());
+      await ready(page, "focused");
+      await finish(page, "burst");
+      const frames = await stop(track, info, "worker-lines");
+      const first = frames.findIndex(({ visible }) =>
+        visible.some((row) => row.text.includes("Updated")),
+      );
+      expect(first).toBeGreaterThanOrEqual(0);
+      const painted = frames.slice(first);
+      expect(
+        new Set(
+          painted.filter((f) => f.index[3] === false).map((f) => f.epoch),
+        ),
+      ).toEqual(new Set([1, 2, 3]));
+      // Every frame, from the cold tail through both replacement streams:
+      // no old change borrowed this reply and the real one stayed below it.
+      const misplaced = painted.find(({ visible }) => {
+        const ordered = visible.toSorted((a, b) => a.y - b.y);
+        const index = ordered.findIndex(
+          (row) => row.id === "assistant:row-40559-turn",
+        );
+        return (
+          index < 0 ||
+          ordered.at(index + 1)?.id !== "row-40560" ||
+          !/^Transcript line 40559.*Updated\s+latest$/s.test(
+            ordered[index].text,
+          ) ||
+          ordered.some(
+            (row) => row.text.includes("old-") || row.text.includes("skills"),
+          )
+        );
+      });
+      expect(misplaced).toBeUndefined();
+    },
+  );
+
+  test(
+    "worker changes keep their place through a silent reply's empty answer" +
+      indexQuery,
+    async ({ page }, info) => {
+      await page.goto(
+        fixture("courier-old-chat-eye") +
+          "?held=1&history=new&resetRows=94&silentWorker=1" +
+          indexQuery,
+      );
+      await page.waitForFunction(() => "__resetTile" in window);
+      await page.evaluate(() => window.__resetTile.startRunning());
+      await ready(page, "focused");
       const track = await record(page);
       await nextFrames(page, 3);
-      await page.evaluate(() => window.__resetTile.workerPiece(true));
+      await page.evaluate(() => window.__resetTile.endSilent());
       await nextFrames(page, 4);
-      await page.evaluate(() => window.__resetTile.indexPiece());
+      await page.evaluate(() => window.__resetTile.hideSilent());
       await nextFrames(page, 4);
-      const frames = await stop(track, info, "worker-steer");
-      expect(
-        frames.some((f) => f.index[1] === 20263 && f.index[3] === false),
-      ).toBe(true);
-      for (const frame of frames) {
-        const rows = frame.visible.toSorted((a, b) => a.y - b.y);
-        expect(
-          rows
-            .filter((r) => r.text.includes("Updated"))
-            .map((r) => r.text.trim()),
-        ).toEqual([
-          expect.stringMatching(/Updated\s+latest/),
-          expect.stringMatching(/Updated\s+during/),
-        ]);
-        expect(rows.at(-2)?.id).toBe("row-20261");
-        expect(rows.at(-1)?.id).toBe(
-          live && frame.index[1] === 20263
-            ? "assistant:row-20260-turn:part:1"
-            : "worker-skills:row-20261",
-        );
+      const frames = await stop(track, info, "silent-worker");
+      for (const { visible } of frames) {
+        const rows = visible.toSorted((a, b) => a.y - b.y);
+        const prompt = rows.findIndex((r) => r.id === "row-92");
+        expect(prompt).toBeGreaterThanOrEqual(0);
+        expect(rows.at(prompt + 1)?.text).toMatch(/Updated\s+during/);
       }
+    },
+  );
+
+  for (const live of [true, false])
+    test(
+      "worker changes keep their place as a steer grows a second piece before its index entry, live delta " +
+        String(live) +
+        indexQuery,
+      async ({ page }, info) => {
+        await page.goto(
+          fixture("courier-old-chat-eye") +
+            "?held=1&history=new&resetRows=20262&workerSteer=1" +
+            indexQuery +
+            (live ? "&livePiece=1" : ""),
+        );
+        await page.waitForFunction(() => "__resetTile" in window);
+        await page.evaluate(() => window.__resetTile.workerPiece(false));
+        await ready(page, "focused");
+        await finish(page, "burst");
+        await park(page, "end");
+        const track = await record(page);
+        await nextFrames(page, 3);
+        await page.evaluate(() => window.__resetTile.workerPiece(true));
+        await nextFrames(page, 4);
+        await page.evaluate(() => window.__resetTile.indexPiece());
+        await nextFrames(page, 4);
+        const frames = await stop(track, info, "worker-steer");
+        expect(
+          frames.some((f) => f.index[1] === 20263 && f.index[3] === false),
+        ).toBe(true);
+        for (const frame of frames) {
+          const rows = frame.visible.toSorted((a, b) => a.y - b.y);
+          expect(
+            rows
+              .filter((r) => r.text.includes("Updated"))
+              .map((r) => r.text.trim()),
+          ).toEqual([
+            expect.stringMatching(/Updated\s+latest/),
+            expect.stringMatching(/Updated\s+during/),
+          ]);
+          expect(rows.at(-2)?.id).toBe("row-20261");
+          expect(rows.at(-1)?.id).toBe(
+            live && frame.index[1] === 20263
+              ? "assistant:row-20260-turn:part:1"
+              : "worker-skills:row-20261",
+          );
+        }
+      },
+    );
+}
+
+test("Focused fills a silent tail on the full index one bounded page at a time and pauses when hidden", async ({
+  page,
+}) => {
+  await page.goto(
+    fixture("courier-old-chat-eye") +
+      "?held=1&history=new&resetRows=392&fullIndex=1&quietTail=0",
+  );
+  await page.waitForFunction(() => "__resetTile" in window);
+  await page.evaluate(() => window.__resetTile.start());
+  await page.waitForFunction(() => window.__resetTile.state().held > 0);
+  const state = () => page.evaluate(() => window.__resetTile.state());
+  expect((await state()).pages).toEqual([[356, 384]]);
+  await page.evaluate(() => window.__resetTile.show(false));
+  await nextFrames(page, 3);
+  await finish(page, "burst");
+  expect((await state()).pages).toEqual([[356, 384]]);
+  await page.evaluate(() => window.__resetTile.show(true));
+  await expect(
+    page.locator('[data-row-key="assistant:row-211-turn"]'),
+  ).toBeVisible();
+  await nextFrames(page, 6);
+  const { pages, peak } = await state();
+  expect(peak).toBe(1);
+  expect(pages.slice(0, 5)).toEqual(
+    Array.from({ length: 5 }, (_, i) => [356 - i * 29, 384 - i * 29]),
+  );
+  expect(pages.length).toBeLessThanOrEqual(8);
+  await nextFrames(page, 6);
+  expect((await state()).pages).toEqual(pages);
+});
+
+for (const replies of [1, 18])
+  test(
+    "Focused on a full index only reads past silent turns while a placeholder is visible, replies " +
+      String(replies),
+    async ({ page }) => {
+      await page.goto(
+        fixture("courier-old-chat-eye") +
+          "?held=1&history=new&resetRows=392&fullIndex=1&quietTail=" +
+          String(replies),
+      );
+      await page.waitForFunction(() => "__resetTile" in window);
+      await page.evaluate(() => window.__resetTile.start());
+      await ready(page, "focused");
+      await nextFrames(page, 4);
+      const { pages } = await page.evaluate(() => window.__resetTile.state());
+      if (replies === 1) expect(pages).toEqual([[355, 383]]);
+      else expect(pages).toEqual([]);
     },
   );

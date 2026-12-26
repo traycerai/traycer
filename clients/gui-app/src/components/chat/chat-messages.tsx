@@ -95,12 +95,15 @@ import {
   unplacedRowKey,
   type TranscriptRowView,
 } from "@/stores/chats/transcript-list-rows";
+import { TRANSCRIPT_RANGE_MAX_BYTES } from "@traycer/protocol/persistence/chat-transcript/read-range";
 import type { RowSkeletonEntry } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
 import {
   createChatTranscriptRowHeightMemory,
   type ChatTranscriptRowHeightMemory,
 } from "@/components/chat/chat-transcript-row-height-memory";
 import {
+  historyPageStart,
+  MAX_HISTORY_READ_ROWS,
   focusedIndexLeavesOut,
   planTranscriptHydration,
   skeletonOrdinalByRowId,
@@ -311,6 +314,7 @@ import type { ChatTranscriptReader } from "@/stores/chats/use-transcript-on-scre
 import type {
   ChatSessionState,
   ChatSessionStoreHandle,
+  ViewportRange,
   ConfirmedManualFallbackAction,
   UnattendedFallbackOutcome,
 } from "@/stores/chats/chat-session-store";
@@ -677,14 +681,74 @@ const EMPTY_DEPENDENT_OMITTED_ROW_IDS: ReadonlySet<string> = new Set();
 const NO_COURIER_ROWS: ReadonlyArray<ChatMessageModel> = [];
 
 function sameOrdinalRange(
-  left: OrdinalRange | null,
-  right: OrdinalRange | null,
+  left: ViewportRange | null,
+  right: ViewportRange | null,
 ): boolean {
   if (left === right) return true;
   if (left === null || right === null) return false;
   return (
-    left.fromOrdinal === right.fromOrdinal && left.toOrdinal === right.toOrdinal
+    left.fromOrdinal === right.fromOrdinal &&
+    left.toOrdinal === right.toOrdinal &&
+    left.readAheadFrom === right.readAheadFrom
   );
+}
+
+// The first visible gap may have one or more short replies below it.
+// Demand only a page ending at a proved omission, never one prompted by
+// the buffer or by stale indices from a different list.
+function visibleSilentGapEnd(
+  state: LegendListState | undefined,
+  rows: readonly TranscriptListRow[],
+  omitted: ReadonlySet<string>,
+  transcript: TranscriptWindow,
+): number | null {
+  if (
+    !state ||
+    state.start < 0 ||
+    state.start > state.end ||
+    state.data.length !== rows.length ||
+    state.end !== rows.length - 1 ||
+    state.keyAtIndex(state.start) !== rows[state.start].key ||
+    state.keyAtIndex(state.end) !== rows[state.end].key
+  )
+    return null;
+  for (let i = state.end; i >= state.start; i--) {
+    const row = rows[i];
+    if (row.kind !== "placeholder") continue;
+    const end = row.ordinal + 1;
+    const id = transcript.skeleton[end]?.rowId;
+    return !row.unavailable &&
+      id !== undefined &&
+      omitted.has(id) &&
+      state.keyAtIndex(i) === row.key
+      ? end
+      : null;
+  }
+  return null;
+}
+
+function pageAboveSilentTail(
+  range: OrdinalRange,
+  transcriptWindow: TranscriptWindow,
+  oldHistoryCutNow: OldHistoryCut | null,
+  end: number,
+): ViewportRange {
+  if (end <= range.fromOrdinal || end > range.toOrdinal) return range;
+  let start = historyPageStart(
+    transcriptWindow,
+    end,
+    MAX_HISTORY_READ_ROWS,
+    TRANSCRIPT_RANGE_MAX_BYTES,
+  );
+  if (oldHistoryCutNow?.kind === "fold") {
+    while (
+      start < range.fromOrdinal &&
+      (transcriptWindow.skeleton[start]?.createdAt ?? -Infinity) <
+        oldHistoryCutNow.before
+    )
+      start++;
+  }
+  return start < range.fromOrdinal ? { ...range, readAheadFrom: start } : range;
 }
 
 interface VisibleRowBoundaryKeys {
@@ -9655,7 +9719,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   // callback in the commit, while the stable callback avoids the slot race.
   const lastTimelineVisibleRowsRef = useRef<{
     readonly boundaryKeys: VisibleRowBoundaryKeys | null;
-    readonly published: OrdinalRange | null;
+    readonly published: ViewportRange | null;
     readonly extended: boolean;
   } | null>(null);
 
@@ -9709,6 +9773,59 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   }, [rememberScreen]);
   useLayoutEffect(rememberScreen, [rememberScreen]);
 
+  // In a Focused view on the ordinary index a whole page of work may
+  // disappear when its bodies arrive. Only the viewport, never the buffer
+  // alone, can ask to look further back. Keep the real eviction bounds.
+  const canFill =
+    projectBotRows &&
+    transcriptWindow?.focused === null &&
+    transcriptWindow.skeletonComplete &&
+    chatRows === projectedRows &&
+    rowView !== null &&
+    rowView.withheldRowIds.size > 0;
+  const fill = useCallback(
+    (range: OrdinalRange | null): ViewportRange | null => {
+      if (canFill && !visible) return null;
+      if (
+        !range ||
+        !canFill ||
+        scrollMode !== "following-end" ||
+        !isAtEndRef.current ||
+        isReattachSuppressed() ||
+        isFollowCorrectionSuppressed() ||
+        isTailOutsideList() ||
+        scrollRequestRef.current ||
+        pendingScrollRequestLandingRef.current
+      )
+        return range;
+      const end = visibleSilentGapEnd(
+        chatTimelineRef.current?.getState(),
+        listRows,
+        rowView.withheldRowIds,
+        transcriptWindow,
+      );
+      return end === null
+        ? range
+        : pageAboveSilentTail(range, transcriptWindow, oldHistoryCutNow, end);
+    },
+    [
+      canFill,
+      visible,
+      rowView,
+      scrollMode,
+      isFollowCorrectionSuppressed,
+      isReattachSuppressed,
+      isTailOutsideList,
+      listRows,
+      oldHistoryCutNow,
+      transcriptWindow,
+    ],
+  );
+  const fillRef = useRef(fill);
+  useInsertionEffect(() => {
+    fillRef.current = fill;
+  }, [fill]);
+
   const onChatTimelineVisibleRowsChange = useCallback(
     (fromIndex: number, toIndex: number): void => {
       const picture = heldScreenRef.current;
@@ -9727,7 +9844,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       rememberScreenRef.current();
       const currentRows = listRowsRef.current;
       const baseRange = visibleOrdinalRange(currentRows, fromIndex, toIndex);
-      const effectiveRange = extendVisibleOrdinalRangeForHydratedOmittedRows({
+      const demand = extendVisibleOrdinalRangeForHydratedOmittedRows({
         range: baseRange,
         nextDrawnOrdinal: nextDrawnOrdinal(
           chatRowsRef.current,
@@ -9743,6 +9860,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
         dependentOmittedRowIds: dependentOmittedRowIdsRef.current,
         exchangePeers: exchangePeersRef.current,
       });
+      const effectiveRange = fillRef.current(demand);
       lastTimelineVisibleRowsRef.current = {
         boundaryKeys: boundaryKeysForVisibleRows(
           currentRows,
@@ -9763,6 +9881,8 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   );
 
   const usedDrawnScreen = useRef(false);
+  const mayExtendRange =
+    canFill || dependentOmittedRowIds.size > 0 || lineEnds.size > 0;
   // When a newly hydrated row collapses into the last drawn row before it
   // (`joinSandboxesAcrossRows` / `joinCourierLinesAcrossRows` /
   // `joinIncidentsAcrossRows` / `joinFailuresAcrossRows` /
@@ -9783,8 +9903,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     }
     if (last === null) return;
     if (
-      dependentOmittedRowIds.size === 0 &&
-      lineEnds.size === 0 &&
+      !mayExtendRange &&
       !last.extended &&
       !wasHeld &&
       chatRows === projectedRows
@@ -9803,7 +9922,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       bounds.fromIndex,
       bounds.toIndex,
     );
-    const effectiveRange = extendVisibleOrdinalRangeForHydratedOmittedRows({
+    const demand = extendVisibleOrdinalRangeForHydratedOmittedRows({
       range: baseRange,
       nextDrawnOrdinal: nextDrawnOrdinal(
         chatRows,
@@ -9819,6 +9938,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       dependentOmittedRowIds,
       exchangePeers,
     });
+    const effectiveRange = fill(demand);
     const extended = !sameOrdinalRange(baseRange, effectiveRange);
     const boundaryKeys = boundaryKeysForVisibleRows(
       listRows,
@@ -9844,6 +9964,8 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     };
     onVisibleOrdinalRangeChange(effectiveRange);
   }, [
+    mayExtendRange,
+    fill,
     chatRows,
     projectedRows,
     heldScreen,

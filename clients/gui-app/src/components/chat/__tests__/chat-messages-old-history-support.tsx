@@ -101,8 +101,14 @@ function Scene(props: SceneProps): ReactElement {
         props.workerSkillChanges,
         props.messages,
         props.transcriptWindow,
+        props.courierSkin,
       ),
-    [props.messages, props.transcriptWindow, props.workerSkillChanges],
+    [
+      props.courierSkin,
+      props.messages,
+      props.transcriptWindow,
+      props.workerSkillChanges,
+    ],
   );
   const messages = useMemo(
     () =>
@@ -110,8 +116,14 @@ function Scene(props: SceneProps): ReactElement {
         props.messages,
         workerSkillChanges,
         props.transcriptWindow,
+        props.courierSkin,
       ),
-    [props.messages, props.transcriptWindow, workerSkillChanges],
+    [
+      props.courierSkin,
+      props.messages,
+      props.transcriptWindow,
+      workerSkillChanges,
+    ],
   );
   return (
     <CourierSkinContext value={props.courierSkin}>
