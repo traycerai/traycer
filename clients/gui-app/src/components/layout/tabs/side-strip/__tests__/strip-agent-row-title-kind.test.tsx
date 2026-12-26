@@ -11,6 +11,7 @@ function agentOf(
 ): StripAgent {
   return {
     id: "a1",
+    openId: "a1",
     title,
     titleKind,
     status: "turn",

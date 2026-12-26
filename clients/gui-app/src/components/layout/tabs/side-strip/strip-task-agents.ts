@@ -62,6 +62,11 @@ export type StripAgentStatus = "waiting" | "failed" | "turn" | "background";
  */
 export interface StripAgent {
   readonly id: string;
+  /**
+   * The chat a click opens when no filed request stands for the row: the
+   * worker under it that waits on the person, else the row's own chat.
+   */
+  readonly openId: string;
   /** `null` while the agent is untitled. */
   readonly title: string | null;
   /** What names it while untitled: "New bot", "New thread", "Untitled worker". */
@@ -418,7 +423,8 @@ export function useStripTaskAgents(epicId: string | null): StripTaskAgents {
   const agents = useMemo(
     () =>
       orderStripAgents(
-        statuses.flatMap(({ id, status, marks, askedAt, unread }, index) => {
+        statuses.flatMap((row, index) => {
+          const { id, status, marks, askedAt, unread } = row;
           const agent = named[index] ?? null;
           // A waiting agent's time is its prompt's; with none loaded, it has none.
           const since =
@@ -426,7 +432,16 @@ export function useStripTaskAgents(epicId: string | null): StripTaskAgents {
           if (agent === null || epicId === null) return [];
           const titleKind = chatTitleKindForTask(epicId, id);
           return [
-            { id, title: agent.title, titleKind, status, marks, since, unread },
+            {
+              id,
+              openId: status === "waiting" ? row.sourceId : id,
+              title: agent.title,
+              titleKind,
+              status,
+              marks,
+              since,
+              unread,
+            },
           ];
         }),
       ),

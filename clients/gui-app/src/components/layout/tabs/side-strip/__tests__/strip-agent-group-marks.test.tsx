@@ -4,16 +4,24 @@
  * to open the mark its notification's chat or sender gives it.
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, render, screen, within } from "@testing-library/react";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  within,
+} from "@testing-library/react";
 import type { StripAgent } from "../strip-task-agents";
 import type { StripGroupRow, StripTaskGroup } from "../strip-task-group";
 import type { MergedNotificationRow } from "@/stores/notifications/merged-notifications";
 import { StripAgentRow } from "../strip-agent-row";
 import { chatProjection, coolAllEpics, warmEpic } from "./warm-epic-fixture";
 
+const openTile = vi.hoisted(() => vi.fn());
+
 vi.mock("@tanstack/react-router", () => ({ useNavigate: () => vi.fn() }));
 vi.mock("@/hooks/epic/use-epic-tile-navigation", () => ({
-  useEpicTileNavigation: () => ({ openTile: vi.fn() }),
+  useEpicTileNavigation: () => ({ openTile }),
 }));
 vi.mock("../use-needs-you-activation", () => ({
   useNeedsYouActivation: () => vi.fn(),
@@ -22,7 +30,12 @@ vi.mock("../strip-agent-on-screen", () => ({
   useAgentOnScreen: () => null,
 }));
 vi.mock("@/components/epic-canvas/sidebar/use-chat-row-open-ref", () => ({
-  useChatRowOpenRef: () => () => ({ type: "chat" }),
+  useChatRowOpenRef:
+    (args: { readonly nodeId: string; readonly nodeName: string }) => () => ({
+      type: "chat",
+      id: args.nodeId,
+      name: args.nodeName,
+    }),
 }));
 
 import { StripAgentGroup } from "../strip-agent-group";
@@ -38,6 +51,7 @@ afterEach(() => {
 function agent(id: string, title: string): StripAgent {
   return {
     id,
+    openId: id,
     title,
     titleKind: "agent",
     status: "turn",
@@ -134,6 +148,27 @@ describe("an open task's nested agent row", () => {
   });
 });
 
+describe("a waiting row with no filed request", () => {
+  it("opens the worker it waits on, under the worker's name", () => {
+    warmKinds();
+    renderGroup(
+      groupOf(EPIC_ID, [
+        plainRow({
+          ...agent("bot-a", "bot-a"),
+          openId: "worker-a",
+          status: "waiting",
+        }),
+      ]),
+    );
+
+    fireEvent.click(screen.getByTestId("strip-agent-bot-a"));
+
+    expect(openTile.mock.calls).toMatchObject([
+      [{ node: { id: "worker-a", name: "worker-a" } }, "user"],
+    ]);
+  });
+});
+
 function promptNotification(chatId: string): MergedNotificationRow {
   return {
     feedId: `host:approval-${chatId}`,
@@ -166,6 +201,7 @@ function promptRow(notification: MergedNotificationRow): StripGroupRow {
   return {
     agent: {
       id: notification.feedId,
+      openId: notification.feedId,
       title: "Needs approval",
       titleKind: "agent",
       status: "waiting",

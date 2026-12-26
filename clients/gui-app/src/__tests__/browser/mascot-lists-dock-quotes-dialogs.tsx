@@ -393,6 +393,7 @@ function Item(props: {
 function stripAgent(id: string, title: string): StripAgent {
   return {
     id,
+    openId: id,
     title,
     titleKind: "agent",
     status: "turn",
@@ -473,6 +474,7 @@ function StripRows(): ReactNode {
               {
                 agent: {
                   id: PROMPT_FEED_ID,
+                  openId: PROMPT_FEED_ID,
                   title: "Needs approval",
                   titleKind: "agent",
                   status: "waiting",

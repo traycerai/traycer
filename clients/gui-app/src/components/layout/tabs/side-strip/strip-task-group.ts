@@ -179,6 +179,7 @@ export function useStripTaskGroup(
     const promptRow = (item: NeedsYouItem): StripGroupRow => ({
       agent: {
         id: item.row.feedId,
+        openId: item.row.feedId,
         title: item.agentTitle,
         titleKind: promptTitleKind(item),
         status: "waiting",

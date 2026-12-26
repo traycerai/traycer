@@ -530,6 +530,7 @@ function sampleLiveAgent(
 ): StripAgent {
   return {
     id: agent.id,
+    openId: agent.id,
     title: agent.title,
     // Sample rows are titled; the kind only names an untitled one.
     titleKind: "agent",

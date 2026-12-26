@@ -5,6 +5,7 @@ import type { StripAgent } from "../strip-task-agents";
 
 const WORKING_AGENT: StripAgent = {
   id: "a1",
+  openId: "a1",
   title: "Runs",
   titleKind: "agent",
   status: "turn",

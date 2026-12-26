@@ -196,6 +196,28 @@ describe("useStripTaskAgents", () => {
     ]);
   });
 
+  it("opens the waiting worker from its bot's row", () => {
+    warmEpic("epic-worker-waits", [
+      chatProjection("bot", { title: "Builder" }),
+      chatProjection("worker", { parentId: "bot" }),
+    ]);
+
+    const { result } = renderHook(
+      () => useStripTaskAgents("epic-worker-waits"),
+      {
+        wrapper: wrapperOf({ worker: { ...NO_FLAGS, pendingApproval: true } }),
+      },
+    );
+
+    expect(
+      result.current.agents.map(({ id, status, openId }) => ({
+        id,
+        status,
+        openId,
+      })),
+    ).toEqual([{ id: "bot", status: "waiting", openId: "worker" }]);
+  });
+
   it("marks a row failed when only its worker failed", () => {
     warmEpic("epic-worker-failed", [
       chatProjection("bot", { title: "Builder" }),
