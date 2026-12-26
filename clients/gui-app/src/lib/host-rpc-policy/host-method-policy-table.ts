@@ -66,6 +66,7 @@ type HostMethodPollPolicy<Method extends keyof HostRpcRegistry & string> =
       readonly intervalMs: number;
       readonly requiresWindowAttention?: true;
     }
+  | { readonly kind: "after-error"; readonly intervalMs: number }
   | ErasedConditionPollPolicy<Method>;
 
 type HostMethodScheduling<Method extends keyof HostRpcRegistry & string> = {
@@ -2986,9 +2987,12 @@ export const HOST_METHOD_POLL_TABLE = {
     joinResponseTimeoutMs: null,
     poll: null,
   },
-  // The user's team environments, cached by the host for the signed-in
-  // session; no GUI reads them yet.
-  "environment.list": { ...LATEST_SCHEDULING, poll: null },
+  // Some open cards have no Retry. Only those readers opt in, and a
+  // successful list needs no further reads on a timer.
+  "environment.list": {
+    ...LATEST_SCHEDULING,
+    poll: { kind: "after-error", intervalMs: 30 * SECOND_MS },
+  },
   "environment.host.read": { ...LATEST_SCHEDULING, poll: null },
   // Marks drawn from a sheet follow the hash its list gives it.
   "environment.configuration.spriteSheets.list": {

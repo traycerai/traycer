@@ -1,4 +1,8 @@
-import { act, screen, waitFor, within } from "@testing-library/react";
+import {
+  startEnvironmentListClock,
+  advanceEnvironmentTime,
+} from "@/hooks/environment/__tests__/environment-list-test-clock";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -152,6 +156,35 @@ async function settled(harness: TeamPageHarness): Promise<void> {
 }
 
 describe("the card of a skill an agent changed", () => {
+  it("opens a skill after the failed environment list answers on the same mount", async () => {
+    startEnvironmentListClock();
+    const shell = new SkillStoreShell();
+    shell.skills = [
+      listedSkill({
+        skillId: "recoverable-skill",
+        inUse: inUseNamed("recoverable-skill", "listed-name"),
+      }),
+    ];
+    const harness = prepareHarness(shell);
+    const reads = vi
+      .spyOn(harness.auth, "listEnvironments")
+      .mockRejectedValueOnce(new Error("offline"));
+    render(
+      <harness.Wrapper>
+        {card("recovering", change({ skillId: "recoverable-skill" }))}
+      </harness.Wrapper>,
+    );
+    await advanceEnvironmentTime(29_999);
+    expect(reads).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("button", { name: /^Open / })).toBeNull();
+    await advanceEnvironmentTime(1_000);
+    await vi.waitFor(() =>
+      expect(
+        screen.getByRole("button", { name: "Open listed-name" }),
+      ).toBeTruthy(),
+    );
+  });
+
   it("draws only what the change did from the stamp before the store answers: the name, the badge and a plain Skill kind line with no Review, and a delete made at once as Removed", async () => {
     const shell = new SkillStoreShell();
     const releaseList = shell.hold("list");

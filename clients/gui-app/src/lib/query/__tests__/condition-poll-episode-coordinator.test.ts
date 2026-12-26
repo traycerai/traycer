@@ -227,6 +227,47 @@ describe("condition-poll episode coordinator", () => {
     stamped.unsubscribe();
   });
 
+  it("keeps environment.list polling error-only and rejects a fixed interval", async () => {
+    const method = "environment.list";
+    const key = ["host", "authn", method, {}];
+    const listed = { environments: [] };
+    const read = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockResolvedValue(listed);
+    client.setQueryData(key, listed);
+    const options = {
+      queryKey: key,
+      queryFn: read,
+      meta: stampHostRpcMethod(undefined, method),
+      ...coordinator.pollOptionsFor(method, true),
+    };
+    const observer = new QueryObserver(client, options);
+    unsubscribes.push(observer.subscribe(() => undefined));
+    await observer.refetch();
+    await vi.advanceTimersByTimeAsync(10_000);
+    const peer = new QueryObserver(client, {
+      ...options,
+      refetchOnMount: false,
+    });
+    unsubscribes.push(peer.subscribe(() => undefined));
+    await vi.advanceTimersByTimeAsync(19_999);
+    expect(read).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(observer.getCurrentResult().isSuccess).toBe(true);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(read).toHaveBeenCalledTimes(2);
+
+    const fixed = new QueryObserver(client, {
+      ...options,
+      refetchInterval: 30_000,
+    });
+    expect(() => fixed.subscribe(() => undefined)).toThrow(
+      /must use its error-only interval/,
+    );
+  });
+
   it("throws for a host-prefixed polling observer without a hostRpcMethod stamp", () => {
     expect(() => {
       const observer = new QueryObserver(client, {

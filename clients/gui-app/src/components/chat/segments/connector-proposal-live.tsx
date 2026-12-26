@@ -85,6 +85,8 @@ import {
   type ConnectorServicesRenderedContinuation,
   type ConnectorServicesResult,
 } from "@/hooks/environment/use-connector-services";
+import { useOnScreenWhile } from "@/hooks/ui/use-on-screen";
+import { useTabBodySelected } from "@/components/epic-canvas/canvas/tab-body-selected-context";
 import { useAppReturn } from "@/hooks/use-app-return";
 import { useHostMethodSchemaVersion } from "@/hooks/host/use-host-supports-method";
 import { useConnectorServicesWatch } from "@/hooks/environment/use-connector-services-watch";
@@ -817,12 +819,10 @@ function showsRepositoryCard(
 }
 
 /**
- * While the card of a repository is open, reads again on every return to the
- * app what the card stands on: whoever gives the environment's GitHub user
- * access can be someone else, on another day. A read that failed leaves only the
- * card's title, so it is read again too.
+ * Returning to the app can restore an unread placement or list. A repository
+ * also needs fresh GitHub access, which someone else may have granted.
  */
-function useRepositoryReread(input: {
+function useProposalReread(input: {
   readonly repository: ProposedRepository | undefined;
   readonly view: ProposalCardView;
   readonly reader: ProposalReader;
@@ -838,17 +838,20 @@ function useRepositoryReread(input: {
   const { view, readOnly, environmentId, placement, environments } = input;
   const queryClient = useQueryClient();
   const viewerId = useCloudChatViewerId();
-  const shown =
-    input.reader === "answer" &&
-    view.kind !== "hidden" &&
-    showsRepositoryCard(input.repository, readOnly, view);
-  const unread = placement.failed || environments.isError;
-  useAppReturn(shown && (!readOnly || unread), async () => {
+  const selected = useTabBodySelected();
+  const shown = useOnScreenWhile(
+    selected && input.reader === "answer" && view.kind !== "hidden",
+  );
+  const repository = showsRepositoryCard(input.repository, readOnly, view);
+  const unread =
+    placement.failed || (environmentId !== null && environments.isError);
+  useAppReturn(shown && (unread || (repository && !readOnly)), async () => {
     if (placement.failed) placement.retry();
     // Several open cards return together: one read serves them all.
     const joined = { cancelRefetch: false };
-    if (environments.isError) await environments.refetch(joined);
     if (environmentId === null) return;
+    if (environments.isError) await environments.refetch(joined);
+    if (!repository) return;
     await Promise.all(
       [
         connectorServicesScopeKey(environmentId, viewerId),
@@ -1162,7 +1165,7 @@ function LiveCard(
     });
   // Nothing on the card connects or dismisses.
   const locked = access !== "full";
-  useRepositoryReread({
+  useProposalReread({
     repository: props.repository,
     view,
     reader,

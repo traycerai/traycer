@@ -83,6 +83,7 @@ import {
   PortalConcealmentProvider,
   usePortalConcealed,
 } from "@/components/ui/portal-concealment-context";
+import { EnvironmentListRecoveryContext } from "@/hooks/environment/use-environment-list-query";
 import { BotWindowPlaceContext } from "@/components/task-bots/bot-window-place";
 import {
   ConnectorTrip,
@@ -2097,22 +2098,30 @@ function BotSettingsForm(props: BotSettingsFormProps): ReactNode {
         {connectors === null ? (
           surface(null)
         ) : (
-          <ConnectorsKept
-            hostId={props.hostId}
-            name={chat.title}
-            tab={tab}
-            busy={busy}
-            connectors={connectors}
-            triggersOn={props.triggersOn}
-            connect={connect}
-            onLeave={requestClose}
-            onRename={() => {
-              nameWanted.current = true;
-              showTab("profile");
-            }}
+          <EnvironmentListRecoveryContext
+            value={
+              !concealed &&
+              !trip.aside &&
+              (tab === "channels" || tab === "triggers")
+            }
           >
-            {surface}
-          </ConnectorsKept>
+            <ConnectorsKept
+              hostId={props.hostId}
+              name={chat.title}
+              tab={tab}
+              busy={busy}
+              connectors={connectors}
+              triggersOn={props.triggersOn}
+              connect={connect}
+              onLeave={requestClose}
+              onRename={() => {
+                nameWanted.current = true;
+                showTab("profile");
+              }}
+            >
+              {surface}
+            </ConnectorsKept>
+          </EnvironmentListRecoveryContext>
         )}
       </PortalConcealmentProvider>
       <TripUnderWay
