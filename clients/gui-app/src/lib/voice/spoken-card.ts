@@ -22,6 +22,7 @@ import type {
 import type { OpenContentBlock } from "@traycer/protocol/persistence/epic/open-harness-records";
 import { questionAllowsCustomAnswer } from "@/components/chat/segments/interview-custom-answer";
 import { wereSaid } from "@/lib/voice/said-words";
+import { canBeHeardWhole } from "@/lib/voice/spoken-length";
 import { MORE_ON_SCREEN_LINE } from "@/lib/voice/spoken-reply";
 import {
   existingApprovalActionId,
@@ -223,9 +224,9 @@ function approvalCard(approval: ChatApprovalState): SpokenCard {
   });
 }
 
-/** An approval the voice has words for, or one that is only announced. */
+/** An approval that can be heard whole, or one that is only announced. */
 function sayableApproval(card: ApprovalCard): SpokenCard {
-  return HAS_WORDS_RE.test(card.asks)
+  return HAS_WORDS_RE.test(card.asks) && canBeHeardWhole(card.asks)
     ? card
     : { kind: "onScreen", key: card.key, line: APPROVAL_ON_SCREEN_LINE };
 }
@@ -425,7 +426,11 @@ const SCOPE_DECISIONS: Readonly<
 
 /** A question the voice can carry whole, or one that is only announced. */
 function questionCard(card: QuestionCard): SpokenCard {
-  return card.fields.length > 0 && card.fields.every(isSpeakable)
+  const canBeHeard = (_: CardField, index: number): boolean =>
+    canBeHeardWhole(cardReading(card, index).text);
+  return card.fields.length > 0 &&
+    card.fields.every(isSpeakable) &&
+    card.fields.every(canBeHeard)
     ? card
     : { kind: "onScreen", key: card.key, line: QUESTION_ON_SCREEN_LINE };
 }

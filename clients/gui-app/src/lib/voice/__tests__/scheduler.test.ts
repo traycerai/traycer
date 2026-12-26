@@ -1237,6 +1237,16 @@ describe("a handoff during a reading", () => {
     },
   );
 
+  it("goes again from its start when it only counts whole, though two sentences of it sounded", () => {
+    const text = `${BUILT} ${PASSED} Allow or deny?`;
+    scheduler.enqueue(item("a", { text, closing: "Allow or deny?" }));
+    voiceReads(`${BUILT} ${PASSED}`);
+
+    replaceEngine();
+
+    expect(appended.map((entry) => entry.text)).toEqual([text, text]);
+  });
+
   it.each([
     {
       sound: "its words came before any of its sound",
@@ -1932,6 +1942,17 @@ describe("the line owed for words said over a reading", () => {
     },
   );
 
+  it("is no item: the last one appended is still what was being read", () => {
+    scheduler.enqueue(item("a", { text: "The invoice migration is ready." }));
+    voiceReads("The invoice");
+    scheduler.noteInputTranscript();
+    scheduler.noteOutputLevel(false);
+    clock.advance(READING_PAUSE_MS);
+
+    expect(appended.map((entry) => entry.text)).toContain(LINE);
+    expect(scheduler.lastAppended()).toBe("a");
+  });
+
   it("is not asked for again by speech over it, only by speech over a later reading", () => {
     /** The voice is some words into its text when the person speaks. */
     function speakOver(opening: string): void {
@@ -2381,7 +2402,7 @@ describe("an item with a closing", () => {
 
     scheduler.noteOutputTranscript("Deploy to staging.");
     scheduler.noteOutputTranscript(" Allow or deny?");
-    scheduler.noteOutputTranscript(" Mm.");
+    scheduler.noteOutputTranscript(" Okay.");
     clock.advance(estimateSpeechMs(READING));
     expect(onDelivered).not.toHaveBeenCalled();
     scheduler.noteOutputLevel(false);
@@ -2498,9 +2519,9 @@ describe("an item with a closing", () => {
 });
 
 describe("an item with an ending, and its sound", () => {
-  // 17 letters and digits, at 53 ms each.
+  // 23 letters as it is said, "forty-two" and all, at 53 ms each.
   const TEXT = "File 42. Allow or deny?";
-  const ENOUGH_MS = 901;
+  const ENOUGH_MS = 23 * 53;
   /** How long after its sound ends a detector says so. */
   const HANGOVER_MS = 500;
 
@@ -2603,33 +2624,34 @@ describe("an item with an ending, and its sound", () => {
   );
 
   /** A reply read before the line, its sound over. */
-  function replyBefore(): void {
-    scheduler.enqueue(item("before", { text: "The build has finished." }));
+  function replyBefore(text: string, ms: number): void {
+    scheduler.enqueue(item("before", { text }));
     scheduler.noteOutputLevel(true);
-    scheduler.noteOutputTranscript("The build has finished.");
-    clock.advance(HANGOVER_MS + OUTPUT_HANGOVER_MS);
+    scheduler.noteOutputTranscript(text);
+    clock.advance(ms + HANGOVER_MS);
     scheduler.noteOutputLevel(false);
   }
 
-  // Beside the line's own 901 ms, each other letter or digit takes 84.
+  // Beside the line's own sound, each other letter takes 84 ms.
   it.each([
     {
       said: "an acknowledgement first",
       before: () => {},
       words: `Okay. ${TEXT}`,
-      ms: 901 + 4 * 84,
+      ms: ENOUGH_MS + 4 * 84,
     },
     {
       said: "the end of the text before first",
-      before: replyBefore,
+      // All 19 letters of it sound, so it owes the next text nothing.
+      before: () => replyBefore("The build has finished.", 19 * 84),
       words: `has finished. ${TEXT}`,
-      ms: 901 + 11 * 84,
+      ms: ENOUGH_MS + 11 * 84,
     },
     {
       said: "an acknowledgement after it",
       before: () => {},
       words: `${TEXT} Okay.`,
-      ms: 901 + 4 * 84,
+      ms: ENOUGH_MS + 4 * 84,
     },
   ])(
     "takes a line with $said as heard from $ms ms of sound, not one less",
@@ -2651,10 +2673,23 @@ describe("an item with an ending, and its sound", () => {
     },
   );
 
+  it("is not heard, however long it sounds, with words before it in a script that was never measured", () => {
+    replyBefore("빌드가 끝났습니다.", 3_000);
+    const onDelivered = reading();
+    clock.advance(1_000);
+
+    scheduler.noteOutputTranscript(`끝났습니다. ${TEXT}`);
+    sounds(10_000);
+    clock.advance(READING_PAUSE_MS);
+
+    expect(appended.map(({ text }) => text).slice(1)).toEqual([TEXT, TEXT]);
+    expect(onDelivered).not.toHaveBeenCalled();
+  });
+
   // "One moment." is 9 letters, at 84 ms each.
   it.each([
-    { sounded: 901 + 9 * 84 - 1, delivered: 0 },
-    { sounded: 901 + 9 * 84, delivered: 1 },
+    { sounded: ENOUGH_MS + 9 * 84 - 1, delivered: 0 },
+    { sounded: ENOUGH_MS + 9 * 84, delivered: 1 },
   ])(
     "counts a line transcribed before the append, its sound after it: $sounded ms, $delivered",
     ({ sounded, delivered }) => {
@@ -2676,8 +2711,10 @@ describe("an item with an ending, and its sound", () => {
       said: () => {
         scheduler.noteOutputLevel(true);
         scheduler.noteOutputTranscript("One moment.");
-        clock.advance(OUTPUT_HANGOVER_MS);
+        // Its whole sound, and then long enough that the next is another.
+        clock.advance(9 * 84 + HANGOVER_MS);
         scheduler.noteOutputLevel(false);
+        clock.advance(1_000);
       },
     },
     {
@@ -2762,6 +2799,94 @@ describe("an item with an ending, and its sound", () => {
     transcribed();
 
     expect(onDelivered).toHaveBeenCalledTimes(1);
+  });
+
+  // "One moment." is 9 letters, and 200 ms of it sounded.
+  it.each([
+    { gap: 999, owed: 9 * 84 - 200 },
+    { gap: 1_000, owed: 9 * 53 - 200 },
+    { gap: 2_999, owed: 9 * 53 - 200 },
+    { gap: 3_000, owed: 0 },
+  ])(
+    "gives $owed ms of a sound that begins $gap ms after a line's to that line",
+    ({ gap, owed }) => {
+      for (const { sounded, delivered } of [
+        { sounded: ENOUGH_MS + owed - 1, delivered: 0 },
+        { sounded: ENOUGH_MS + owed, delivered: 1 },
+      ]) {
+        scheduler.reset();
+        scheduler.setLevelDetection(true);
+        scheduler.setReady(true);
+        scheduler.noteOutputTranscript("One moment.");
+        scheduler.noteOutputLevel(true);
+        clock.advance(200 + HANGOVER_MS);
+        scheduler.noteOutputLevel(false);
+        const onDelivered = reading();
+        clock.advance(gap - HANGOVER_MS);
+        sounds(sounded);
+        transcribed();
+        expect(onDelivered).toHaveBeenCalledTimes(delivered);
+      }
+    },
+  );
+
+  it("gives a line in a script that was never measured a letter's sound for each of its own", () => {
+    // Eight syllables, and 100 ms of them sounded: 8 x 53 - 100 are left.
+    const owed = 324;
+    for (const { sounded, delivered } of [
+      { sounded: ENOUGH_MS + owed - 1, delivered: 0 },
+      { sounded: ENOUGH_MS + owed, delivered: 1 },
+    ]) {
+      scheduler.reset();
+      scheduler.setLevelDetection(true);
+      scheduler.setReady(true);
+      scheduler.noteOutputTranscript("빌드가 끝났습니다.");
+      sounds(100);
+      const onDelivered = reading();
+      clock.advance(1_000);
+      sounds(sounded);
+      transcribed();
+      expect(onDelivered).toHaveBeenCalledTimes(delivered);
+    }
+  });
+
+  /** Between the 45 ms a letter a reply takes and the 53 a card does. */
+  const PART_MS = 23 * 49;
+
+  it.each([
+    { how: "left alone", during: () => {} },
+    { how: "spoken over", during: () => scheduler.noteInputTranscript() },
+  ])(
+    "waits for the rest of a sound too short for a card, $how",
+    ({ during }) => {
+      const onDelivered = reading();
+      scheduler.noteOutputLevel(true);
+      during();
+      clock.advance(PART_MS + HANGOVER_MS);
+      scheduler.noteOutputLevel(false);
+      transcribed();
+      clock.advance(INPUT_ACTIVE_WINDOW_MS);
+
+      sounds(ENOUGH_MS - PART_MS);
+      clock.advance(CONFIRM_WINDOW_MS);
+
+      expect(onDelivered).toHaveBeenCalledTimes(1);
+      expect(appended).toHaveLength(1);
+    },
+  );
+
+  it("gives it again when the connection is lost after a sound too short for a card", () => {
+    const onDelivered = reading();
+    scheduler.noteOutputTranscript(TEXT);
+    clock.advance(500);
+    sounds(PART_MS);
+
+    scheduler.handoff();
+    scheduler.setLevelDetection(true);
+    scheduler.setReady(true);
+
+    expect(appended.map(({ text }) => text)).toEqual([TEXT, TEXT]);
+    expect(onDelivered).not.toHaveBeenCalled();
   });
 
   it("counts only what sounded since a lost detector came back", () => {
@@ -2874,6 +2999,81 @@ describe("an item cut short", () => {
     expect(heard).toEqual([READING, "silent", "audible", "reply b"]);
   });
 
+  // 26 letters: it takes 1,378 ms of sound to say, and others' up to 2,184.
+  it("stays silent through a pause of its reading and its last words, when its sound was short", () => {
+    reading();
+    // The transcript runs ahead: it has the whole line at the first sound.
+    starts(READING);
+    scheduler.cutShort("a");
+    clock.advance(500);
+    stops();
+    clock.advance(2_000);
+    expect(heard).toEqual([READING, "silent"]);
+
+    scheduler.noteOutputLevel(true);
+    clock.advance(900);
+    expect(heard).toEqual([READING, "silent"]);
+    stops();
+    clock.advance(1_000);
+
+    expect(heard).toEqual([READING, "silent", "audible", "reply b"]);
+  });
+
+  it("is audible 1 s after the sound of a text that sounded long enough", () => {
+    reading();
+    starts(READING);
+    scheduler.cutShort("a");
+    // 1,600 ms of sound in all.
+    clock.advance(1_100);
+    stops();
+
+    clock.advance(499);
+    expect(audible()).toBe(false);
+    clock.advance(1);
+
+    expect(heard).toEqual([READING, "silent", "audible", "reply b"]);
+  });
+
+  /*
+   * "Okay. I am here." is 11 letters, which 1,000 ms of sound covers. With a
+   * dot between its sentences it would be a half longer, with sound to come.
+   */
+  it.each([
+    {
+      between: "the append of the second",
+      says: (): void => {
+        scheduler.noteOutputTranscript("Okay.");
+        clock.advance(OUTPUT_HANGOVER_MS);
+        give("I am here.", null);
+        scheduler.cutShort("a");
+        starts("I am here.");
+        clock.advance(500);
+        stops();
+      },
+    },
+    {
+      between: "a sound that ends after the first",
+      says: (): void => {
+        give("I am here.", null);
+        scheduler.cutShort("a");
+        scheduler.noteOutputTranscript("Okay.");
+        scheduler.noteOutputLevel(true);
+        // Too little sound for its letters, so what comes next goes on with it.
+        clock.advance(100 + HANGOVER_MS);
+        stops();
+        clock.advance(100);
+        scheduler.noteOutputTranscript("I am here.");
+        scheduler.noteOutputLevel(true);
+        clock.advance(900 + HANGOVER_MS);
+        stops();
+      },
+    },
+  ])("does not run two lines into one word over $between", ({ says }) => {
+    says();
+
+    expect(audible()).toBe(true);
+  });
+
   it("counts the pause from when the voice was last heard, not from the tap", () => {
     reading();
     starts("Deploy to");
@@ -2976,6 +3176,7 @@ describe("an item cut short", () => {
       starts(READING);
       for (let tap = 0; tap < times; tap += 1) scheduler.cutShort("a");
       stops();
+      clock.advance(READING_PAUSE_MS);
 
       // The next one is cut short too, and goes on sounding past the first bound.
       scheduler.noteOutputLevel(true);
@@ -3188,6 +3389,24 @@ describe("an item with a closing, piece by piece", () => {
     expect(onDelivered).not.toHaveBeenCalled();
   });
 
+  it("goes again from its first piece when the line owed to the person was said between two", () => {
+    startScheduler("Okay.");
+    const { onDelivered } = longReading();
+    firstReadUnderSpeech();
+    clock.advance(OWED_LINE_QUIET_MS);
+    expect(texts()).toEqual([FIRST, "Okay."]);
+    says("Okay.", 400);
+
+    read(SECOND);
+    clock.advance(READING_PAUSE_MS);
+    expect(texts()).toEqual([FIRST, "Okay.", SECOND, FIRST]);
+    expect(onDelivered).not.toHaveBeenCalled();
+    read(FIRST);
+    read(SECOND);
+
+    expect(onDelivered).toHaveBeenCalledTimes(1);
+  });
+
   it("has a refused second piece go again in halves in its place, and is heard across them", () => {
     const { onDelivered } = longReading();
     const halves = chunkText(SECOND, SECOND.length / 2);
@@ -3373,8 +3592,8 @@ describe("an item with a closing, piece by piece", () => {
       after: "",
       afterMs: 0,
     },
-    // No word of this one proves anything by itself. "Mm" is 2 letters, at 84 ms.
-    { text: "Yes. Right?", closing: "Right?", after: " Mm.", afterMs: 168 },
+    // No word of this one proves anything by itself. "Okay" is 4 letters, at 84 ms.
+    { text: "Yes. Right?", closing: "Right?", after: " Okay.", afterMs: 336 },
   ])("takes $text said whole as heard at once", (row) => {
     const { text, closing, after, afterMs } = row;
     const onDelivered = vi.fn();

@@ -414,8 +414,11 @@ describe("a reading still being said when its session is replaced", () => {
       nextSessionExpiresIn(REMINT_BEFORE_EXPIRY_MS + DUE_MS);
       await raise([question("r1")]);
       await soon();
+      const whole = questionReading("r1");
       remoteSpeaking(true);
-      voiceSays(questionReading("r1").slice(0, 12));
+      // All but its last sentence, long since: a reply would go on from there.
+      voiceSays(whole.slice(0, whole.indexOf("Which one?")));
+      await advance(10_000);
 
       await replaced();
       expect(engines).toHaveLength(2);

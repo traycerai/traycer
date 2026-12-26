@@ -42,6 +42,7 @@ import {
   type QuestionCard,
   type SpokenCard,
 } from "@/lib/voice/spoken-card";
+import { canBeHeardWhole } from "@/lib/voice/spoken-length";
 import { askedToHear, yesOrNo } from "@/lib/voice/yes-or-no";
 import type { ChatSessionState } from "@/stores/chats/chat-session-store";
 
@@ -335,9 +336,9 @@ export function createCallCards(deps: CallCardsDeps): CallCards {
   };
 
   /**
-   * The voice was never heard to say it whole, and says where the card is.
-   * After an answer it says first that nothing was sent: the person may have
-   * heard only an "Okay" where the read-back was due.
+   * The voice was not heard to say it whole, or never can be, and says where the
+   * card is. After an answer it says first that nothing was sent: the person may
+   * have heard only an "Okay" where the read-back was due.
    */
   const leaveUnsaid = (held: Answerable): void => {
     tellAfter(
@@ -349,14 +350,22 @@ export function createCallCards(deps: CallCardsDeps): CallCards {
     release(held);
   };
 
-  /** Puts a question to the person, which only counts once it is heard whole. */
+  /**
+   * Puts a question to the person, which only counts once it is heard whole. One
+   * that never can be is not said at all.
+   */
   const ask = (
     held: Answerable,
     line: CardLine,
     lead: string,
     onHeard: (heard: Heard) => void,
   ): void => {
-    speak(held, lineText(line, lead), line.closing, {
+    const text = lineText(line, lead);
+    if (!canBeHeardWhole(text)) {
+      leaveUnsaid(held);
+      return;
+    }
+    speak(held, text, line.closing, {
       onHeard,
       onGivenUp: () => leaveUnsaid(held),
     });

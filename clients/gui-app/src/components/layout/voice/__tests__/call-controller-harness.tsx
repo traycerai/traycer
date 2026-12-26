@@ -52,12 +52,14 @@ import {
   __setChatStreamClientFactoryForTests,
   disposeAllChatSessions,
 } from "@/lib/registries/chat-session-registry";
+import { SPEAKING_HANGOVER_MS } from "@/lib/voice/audio-level";
 import type { VoiceEngineEvents } from "@/lib/voice/engine";
 import type { GptLivePeer } from "@/lib/voice/gpt-live-engine";
 import {
   OUTPUT_HANGOVER_WITHOUT_LEVEL_MS,
   estimateSpeechMs,
 } from "@/lib/voice/scheduler";
+import { spokenLength } from "@/lib/voice/spoken-length";
 import { LATE_WORD_WAIT_MS } from "@/lib/voice/utterance-boundary";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import type { ChatStreamClientHandle } from "@/stores/chats/chat-session-store";
@@ -1237,6 +1239,18 @@ export function remoteSpeaking(speaking: boolean): void {
   act(() => level.speaking(speaking));
 }
 
+/** The sound the probe's voice usually took for a letter of what it said. */
+const USUAL_SOUND_MS_PER_LETTER = 67.5;
+
+/** The time the voice takes to say `line` to its end. */
+export function readingMs(line: string): number {
+  return Math.max(
+    estimateSpeechMs(line),
+    spokenLength(line, line).letters * USUAL_SOUND_MS_PER_LETTER +
+      SPEAKING_HANGOVER_MS,
+  );
+}
+
 /**
  * The voice says `line` aloud to its end: it sounds for as long as a line of
  * that length takes, and its words come as the sound begins.
@@ -1245,7 +1259,7 @@ export async function voiceReads(line: string): Promise<void> {
   hearVoiceWithLevelDetection();
   remoteSpeaking(true);
   act(() => events().onOutputTranscriptDelta(line, sessionNow()));
-  await advance(estimateSpeechMs(line));
+  await advance(readingMs(line));
   remoteSpeaking(false);
 }
 

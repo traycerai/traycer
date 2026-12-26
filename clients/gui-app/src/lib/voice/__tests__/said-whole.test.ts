@@ -41,10 +41,10 @@ describe("what counts as a text said whole", () => {
     ["status !=5", "status is not five"],
     ["~5 minutes", "about five minutes"],
     ["1/2", "one slash two"],
-    // A dash with a space after it says nothing that must be said.
-    ["x - 5", "x five"],
+    // A long dash is never a minus.
     ["x \u20145", "x five"],
     ["Grow by 40%", "Grow by forty percent"],
+    ["40°", "forty degrees"],
     // Lines the voice acknowledges with may stand in front.
     ["5 replicas", "One moment. Five replicas."],
     ["Production", "Okay.Production."],
@@ -59,6 +59,36 @@ describe("what counts as a text said whole", () => {
       "1. Option A; 2. Option B. Which one?",
       "One, option A. Two, option B. Which one?",
     ],
+    // A "-" between a word and a number can be a hyphen, and of a full date.
+    ["TICKET-123", "ticket 123"],
+    ["gpt-4", "gpt four"],
+    ["covid-19", "covid nineteen"],
+    ["2026-12-25", "2026 12 25"],
+    ["Small - 2 CPUs", "Small, two CPUs"],
+    ["Small - 2 CPUs", "Small - 2 CPUs"],
+    // Elsewhere it is a minus, and is said.
+    ["1e-5", "one e minus five"],
+    ["n-1", "n minus one"],
+    ["GMT-5", "gmt minus five"],
+    ["5-3", "five minus three"],
+    ["x - 5", "x minus five"],
+    ["Adjust by -$500", "Adjust by minus five hundred dollars"],
+    ["Adjust by -$500", "Adjust by -$500"],
+    ["Adjust by $-500", "Adjust by negative five hundred dollars"],
+    ["Set gain to -.5", "Set gain to minus point five"],
+    // An amount goes before its currency.
+    ["Pay $500", "Pay five hundred dollars"],
+    ["Pay $1", "Pay one dollar"],
+    ["Pay €1,000", "Pay one thousand euros"],
+    ["Pay £2.50", "Pay two point five zero pounds"],
+    ["Pay 1,275,350 dollars", "Pay 1,275,350 dollars"],
+    ["Small - $500", "Small, five hundred dollars"],
+    ["Wait \u2013 5 replicas", "Wait, five replicas"],
+    ["10\u201320 seats", "ten twenty seats"],
+    // Nor is the "-" of a flag or at the end of a word.
+    ["Run it with --force", "run it with force"],
+    ["--depth=5", "depth equals 5"],
+    ["B-", "B"],
   ])("takes %j as said by %j", (text, transcript) => {
     expect(isSaid(transcript + CLOSING, text + CLOSING, "")).toBe(true);
   });
@@ -88,6 +118,7 @@ describe("what counts as a text said whole", () => {
     ["gain=-5", "gain equals dash five"],
     ["UTC-5", "UTC five"],
     ["x \u22125", "x five"],
+    ["x - 5", "x five"],
     ["depth=.5", "depth five"],
     ["<5 errors", "five errors"],
     ["<= 5", "five"],
@@ -110,6 +141,30 @@ describe("what counts as a text said whole", () => {
     ["Stop. Go", "Stop dot go"],
     // A number is not said from inside a word.
     ["Plan B 1", "Plan bone"],
+    // Not a hyphen: no date, a letter of one, a zone, a space before only.
+    ["2026-13-25", "2026 13 25"],
+    ["1e-5", "one e five"],
+    ["x-1", "x one"],
+    ["GMT-5", "gmt five"],
+    ["5-3", "five three"],
+    ["Plan B - 3 seats", "Plan B, 3 seats"],
+    ["10 - 5", "ten five"],
+    ["= - 5", "equals five"],
+    ["- 5", "five"],
+    ["x -5", "x five"],
+    ["Small -2 CPUs", "small 2 CPUs"],
+    ["UTC - 5", "UTC five"],
+    ["x \u2212 5", "x five"],
+    ["gain\u22125", "gain five"],
+    ["Set gain to -.5", "Set gain to point five"],
+    ["Set gain to \u2212.5", "Set gain to point five"],
+    ["Adjust by -$500", "Adjust by $500"],
+    ["Adjust by -$500", "Adjust by five hundred dollars"],
+    ["Pay -€1,000", "Pay one thousand euros"],
+    ["Pay $500", "Pay five hundred"],
+    ["Pay $500", "Pay five hundred euros"],
+    ["Pay $500", "Pay $5"],
+    ["Pay $5", "Pay five dollar"],
   ])("does not take %j as said by %j", (text, transcript) => {
     expect(isSaid(transcript + CLOSING, text + CLOSING, "")).toBe(false);
   });
@@ -126,6 +181,22 @@ describe("what counts as a text said whole", () => {
     },
   ])("does not take it as said where $how", ({ transcript }) => {
     expect(isSaid(transcript, `Production.${CLOSING}`, "")).toBe(false);
+  });
+});
+
+describe("what may stand after a text", () => {
+  const TEXT = `Production.${CLOSING}`;
+
+  it.each([
+    { after: " Okay.", isTaken: true },
+    { after: " Okay", isTaken: true },
+    { after: " Okay. Got it.", isTaken: true },
+    { after: " Sorry, I mean Staging.", isTaken: false },
+    { after: " Okay, Staging.", isTaken: false },
+    { after: ` ${TEXT}`, isTaken: false },
+    { after: " Mm.", isTaken: false },
+  ])("is taken as said before $after: $isTaken", ({ after, isTaken }) => {
+    expect(isSaid(TEXT + after, TEXT, "")).toBe(isTaken);
   });
 });
 

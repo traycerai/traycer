@@ -5,10 +5,10 @@ import {
   type SaidNumber,
 } from "@/lib/voice/said-number";
 
-/** What the voice may say for a sign. */
+/** What the voice may say for a sign, the usual name first. */
 const SIGN_NAMES: ReadonlyMap<string, ReadonlyArray<string>> = new Map([
-  ["&", ["ampersand", "and"]],
-  ["*", ["asterisk", "star", "times"]],
+  ["&", ["and", "ampersand"]],
+  ["*", ["star", "asterisk", "times"]],
   ["×", ["times", "by"]],
   ["÷", ["dividedby"]],
   ["^", ["caret", "tothepowerof"]],
@@ -34,16 +34,31 @@ const SIGN_NAMES: ReadonlyMap<string, ReadonlyArray<string>> = new Map([
   ["≥", ["greaterthanorequalto", "atleast"]],
   ["≠", ["notequalto", "doesnotequal", "isnot"]],
   ["_", ["underscore"]],
+  ["\u2013", ["dash"]],
+  ["\u00b0", ["degrees", "degree"]],
+  ["$", ["dollars"]],
+  ["\u20ac", ["euros"]],
+  ["\u00a3", ["pounds"]],
+]);
+const NAMES_AFTER_ONE: ReadonlyMap<string, ReadonlyArray<string>> = new Map([
+  ["$", ["dollar"]],
+  ["\u20ac", ["euro"]],
+  ["\u00a3", ["pound"]],
 ]);
 
-/** Before a number, a "-" that joins no word to it is never called a dash. */
-function namesOf(sign: string, isOfNumber: boolean): ReadonlyArray<string> {
+/** The minus of a number is never called a dash. */
+function namesOf(
+  sign: string,
+  isOfNumber: boolean,
+  digitsBefore: string,
+): ReadonlyArray<string> {
   if (sign === "-" && isOfNumber) return ["minus", "negative"];
-  return SIGN_NAMES.get(sign) ?? [];
+  const ofOne = digitsBefore === "1" ? NAMES_AFTER_ONE.get(sign) : undefined;
+  return ofOne ?? SIGN_NAMES.get(sign) ?? [];
 }
 
 /** One letter, one whole run of digits, or one sign of a text. Spaces are none. */
-interface Atom {
+export interface Atom {
   readonly kind: "letter" | "digits" | "sign";
   readonly value: string;
   /** Where it stands in the text, as {@link plainOf} has it. */
@@ -52,7 +67,7 @@ interface Atom {
   readonly opens: boolean;
   /**
    * For a sign without which the number beside it is another one, or no bound:
-   * "-5", "=-5", "3.5", ".5", "1/2", "40%", "<5". It is never left out.
+   * "-5", "1e-5", "3.5", ".5", "1/2", "40%", "<5". It is never left out.
    */
   readonly inNumber: boolean;
   /** For a sign that only marks how words belong together, and says nothing. */
@@ -63,8 +78,33 @@ interface Atom {
   readonly names: ReadonlyArray<string>;
 }
 
-const ATOM_RE =
-  /(?<inNumber>-(?=\d)|(?<![\p{L}\p{M}\p{N}.])\.(?=\d)|[<>≤≥≠≈±~](?=\s?\d)|(?<=\d\s?)[/*^×÷+](?=\s?\d)|(?<=\d)[.,](?=\d)|(?<=\d\s?)%)|(?<digits>\d+)|(?<letter>[\p{L}\p{M}\p{N}])|(?<sign>\S)/gu;
+/** Behind it, a word that a number can hang on by a hyphen; "UTC" is none. */
+const afterWord = (gap: string): string =>
+  String.raw`(?<=[\p{L}\p{M}]{2}${gap})(?<!(?<![\p{L}\p{M}])(?:utc|gmt)${gap})`;
+const MONTH = "(?:0[1-9]|1[0-2])";
+const DAY = String.raw`(?:0[1-9]|[12]\d|3[01])(?!\d)`;
+/**
+ * A "-" before a number that is no minus: of "gpt-4", between a word and a
+ * number with a space on both sides ("Small - 2 CPUs"), and of a full date.
+ */
+const HYPHEN = [
+  String.raw`${afterWord("")}-(?=\d)`,
+  String.raw`${afterWord(String.raw`\s+`)}-(?=\s)`,
+  String.raw`(?<=(?<![\d-])\d{4})-(?=${MONTH}-${DAY})`,
+  String.raw`(?<=(?<![\d-])\d{4}-${MONTH})-(?=${DAY})`,
+].join("|");
+const OF_NUMBER = [
+  String.raw`-(?=\s*\p{Sc}?\s*\.?\d)`,
+  String.raw`(?<![\p{L}\p{M}\p{N}.])\.(?=\d)`,
+  String.raw`[<>≤≥≠≈±~](?=\s?\d)`,
+  String.raw`(?<=\d\s?)[/*^×÷+](?=\s?\d)`,
+  String.raw`(?<=\d)[.,](?=\d)`,
+  String.raw`(?<=\d\s?)[%$€£]`,
+].join("|");
+const ATOM_RE = new RegExp(
+  String.raw`(?<hyphen>${HYPHEN})|(?<inNumber>${OF_NUMBER})|(?<digits>\d+)|(?<letter>[\p{L}\p{M}\p{N}])|(?<sign>\S)`,
+  "gu",
+);
 /** A mark with nothing right after it: it ends a phrase and has no sound. */
 const PHRASE_END_RE = /^[.,:;](?:\s|$)/u;
 const IN_WORD_RE = /[\p{L}\p{M}\p{N}]$/u;
@@ -73,25 +113,32 @@ const PUNCTUATION_RE = /^(?![#%&*/@\\_])\p{P}/u;
 /** A dash that ends a word, as in "B-": that is a minus. */
 const MINUS_RE = /[\p{L}\p{M}\p{N}]-(?![\p{L}\p{M}\p{N}])/u;
 
-/** A text in one spelling of what can be written in several. */
-function plainOf(text: string): string {
+/**
+ * A text in one spelling of what can be written in several. A minus sign is set
+ * apart from what is in front of its number, where "-" can be a hyphen, and an
+ * amount goes before its currency, as it is said.
+ */
+export function plainOf(text: string): string {
   return text
     .normalize("NFKC")
     .toLowerCase()
-    .replace(/\u200d|\ufe0f/gu, "")
-    .replace(/[\u2014\u2015]/gu, " - ")
-    .replace(/[\u2010-\u2013\u2212]/gu, "-")
+    .replace(/\u200d|\ufe0f|\u20e3/gu, "")
+    .replace(/[\u2012-\u2015]/gu, "\u2013")
+    .replace(/\u2212(?=\p{Sc}?\.?\d)/gu, " -")
+    .replace(/[\u2010\u2011\u2212]/gu, "-")
     .replaceAll("<=", "≤")
     .replaceAll(">=", "≥")
     .replaceAll("!=", "≠")
     .replace(/(?<![\d.,])\d{1,3}(?:,\d{3})+(?!\d)/gu, (grouped) =>
       grouped.replaceAll(",", ""),
-    );
+    )
+    .replace(/(-?)([$€£])\s?(-?\d*\.?\d+)/gu, " $1$3 $2");
 }
 
-function atomsOf(text: string): ReadonlyArray<Atom> {
+export function atomsOf(text: string): ReadonlyArray<Atom> {
   const plain = plainOf(text);
   let before: string | undefined;
+  let digitsBefore = "";
   return Array.from(plain.matchAll(ATOM_RE), ({ index, groups, 0: value }) => {
     const isDigits = groups?.digits !== undefined;
     const isSign = !isDigits && groups?.letter === undefined;
@@ -111,9 +158,10 @@ function atomsOf(text: string): ReadonlyArray<Atom> {
       isFraction: isDigits && before === ".",
       names: PHRASE_END_RE.test(plain.slice(index, index + 2))
         ? []
-        : namesOf(value, inNumber && !isJoined),
+        : namesOf(value, inNumber, digitsBefore),
     };
     before = groups?.inNumber;
+    digitsBefore = isDigits ? value : "";
     return atom;
   });
 }
@@ -275,39 +323,46 @@ export interface MayPrecede {
 
 const SENTENCE_END_RE = /(?<=[.!?。])/u;
 
+/** What was said without the whole sentences of it that are one of the lines. */
+function withoutLines(
+  said: string,
+  lines: ReadonlyArray<string>,
+): ReadonlyArray<Atom> {
+  const ofLines = lines.map(atomsOf);
+  const rest = said.split(SENTENCE_END_RE).filter((sentence) => {
+    const atoms = atomsOf(sentence);
+    return !ofLines.some((line) => isAllOf(line, 0, atoms));
+  });
+  return atomsOf(rest.join(""));
+}
+
 /** Whether `front` is whole sentences, all of them what may precede a text. */
 function canPrecede(front: string, { lines, text }: MayPrecede): boolean {
-  const sentences = front.trimEnd().split(SENTENCE_END_RE);
-  if (!/[.!?。]$/u.test(sentences.at(-1) ?? "")) return false;
-  const ofLines = lines.map(atomsOf);
-  const said = atomsOf(
-    sentences
-      .filter((sentence) => {
-        const atoms = atomsOf(sentence);
-        return !ofLines.some((line) => isAllOf(line, 0, atoms));
-      })
-      .join(""),
-  );
+  if (!/[.!?。]\s*$/u.test(front)) return false;
+  const said = withoutLines(front, lines);
   if (said.every(({ isMark }) => isMark)) return true;
   const before = atomsOf(text);
   return before.some(({ opens }, at) => opens && isAllOf(before, at, said));
 }
 
-/** What was said around a text. */
-interface Around {
+/** A text the voice has said whole, and what else it had said by then. */
+interface SaidWhole {
   readonly front: string;
+  /** The text as the voice said it. */
+  readonly own: string;
   readonly after: string;
 }
 
 /**
- * What else the voice had said, where it has said `text` whole; `null` where it
- * has not, or where anything stands in front that may not precede it.
+ * Where the voice has said `text` whole; `null` where it has not, where anything
+ * stands in front that may not precede it, or anything but its acknowledgements
+ * after it: that may take the text back.
  */
 export function aroundWhole(
   transcript: string,
   text: string,
   mayPrecede: MayPrecede,
-): Around | null {
+): SaidWhole | null {
   const due = atomsOf(text);
   const said = atomsOf(transcript);
   const plain = plainOf(transcript);
@@ -322,8 +377,12 @@ export function aroundWhole(
     const front = plain.slice(0, index);
     const isPartOfOne = at > 0 && said[at - 1].inNumber;
     if (isPartOfOne || (at > 0 && !canPrecede(front, mayPrecede))) continue;
-    const after = end < said.length ? plain.slice(said[end].index) : "";
-    return { front, after };
+    const endsAt = end < said.length ? said[end].index : plain.length;
+    const after = plain.slice(endsAt);
+    const rest = withoutLines(after, mayPrecede.lines);
+    if (rest.every(({ isMark }) => isMark)) {
+      return { front, own: plain.slice(index, endsAt), after };
+    }
   }
   return null;
 }

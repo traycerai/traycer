@@ -1,6 +1,7 @@
 import {
   advance,
   appendedTexts,
+  botSays,
   cardActions,
   dialLive,
   publish,
@@ -32,6 +33,7 @@ import {
   picked,
   WORDLESS_APPROVAL,
 } from "./call-controller-cards-support";
+import type { ChatApprovalState } from "@traycer/protocol/host/agent/gui/subscribe";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 beforeEach(setUpCall);
@@ -39,6 +41,9 @@ afterEach(tearDownCall);
 
 const NOT_SENT = "That couldn't be sent. It's still on screen.";
 const APPROVAL_ON_SCREEN = "There's something to approve on screen.";
+const QUESTION_ON_SCREEN = "There's a question for you on screen.";
+/** How long it is said cannot be told of Korean, and so not whether it was. */
+const KOREAN_QUESTION = fieldCard("Where", ["서울", "Busan"]);
 const SENT_NOTHING: ReadonlyArray<never> = [];
 
 /** Waits for the voice to be given its `count`th line, and returns it. */
@@ -64,6 +69,16 @@ async function allowTheMigration(): Promise<string> {
 /** A yes, which the route takes as one to the read-back. */
 async function sayYes(): Promise<void> {
   await answer("yes", { outcome: "confirm", yes: true });
+}
+
+/** `approval` waiting, and another one after it. */
+async function raiseBeforeAnother(approval: ChatApprovalState): Promise<void> {
+  await raiseApproval(approval);
+  bot().pendingApprovals = [
+    approval,
+    toolCall("approval-2", "git status", "git status"),
+  ];
+  publish(bot());
 }
 
 describe("a voice that does not say what it is given", () => {
@@ -126,14 +141,7 @@ describe("a voice that does not say what it is given", () => {
   it.each([
     {
       card: "an approval",
-      raised: async () => {
-        await raiseApproval(MIGRATION);
-        bot().pendingApprovals = [
-          MIGRATION,
-          toolCall("approval-2", "git status", "git status"),
-        ];
-        publish(bot());
-      },
+      raised: () => raiseBeforeAnother(MIGRATION),
       reading: MIGRATION_READING,
       partly: `Permission needed: ${MIGRATION_ASKS}`,
       line: APPROVAL_ON_SCREEN,
@@ -144,7 +152,7 @@ describe("a voice that does not say what it is given", () => {
       raised: () => raise([question("r1"), question("r2")]),
       reading: questionReading("r1"),
       partly: "Which one?",
-      line: "There's a question for you on screen.",
+      line: QUESTION_ON_SCREEN,
       next: questionReading("r2"),
     },
   ])(
@@ -176,20 +184,34 @@ describe("a voice that does not say what it is given", () => {
     {
       card: "a question",
       raised: () => raise([fieldCard("\u2014", ["Staging"]), question("r2")]),
-      line: "There's a question for you on screen.",
+      line: QUESTION_ON_SCREEN,
       partly: "There's a question",
       next: questionReading("r2"),
     },
     {
       card: "an approval with nothing to say",
-      raised: async () => {
-        await raiseApproval(WORDLESS_APPROVAL);
-        bot().pendingApprovals = [
-          WORDLESS_APPROVAL,
-          toolCall("approval-2", "git status", "git status"),
-        ];
-        publish(bot());
+      raised: () => raiseBeforeAnother(WORDLESS_APPROVAL),
+      line: APPROVAL_ON_SCREEN,
+      partly: "There's something",
+      next: "Permission needed: git status. Allow or deny?",
+    },
+    ...[
+      { card: "a question with an option in Korean", asked: KOREAN_QUESTION },
+      {
+        card: "a question with an arrow in an option",
+        asked: fieldCard("Move it", ["dev → prod", "Neither"]),
       },
+    ].map(({ card, asked }) => ({
+      card,
+      raised: () => raise([asked, question("r2")]),
+      line: QUESTION_ON_SCREEN,
+      partly: "There's a question",
+      next: questionReading("r2"),
+    })),
+    {
+      card: "an approval described in Korean",
+      raised: () =>
+        raiseBeforeAnother(toolCall("approval-1", "서울로 옮기기", "x")),
       line: APPROVAL_ON_SCREEN,
       partly: "There's something",
       next: "Permission needed: git status. Allow or deny?",
@@ -224,6 +246,28 @@ describe("a voice that does not say what it is given", () => {
       expect(await lineNumber(4)).toBe(next);
     },
   );
+
+  it("reads the next reply once a card it only announced was answered on screen", async () => {
+    await raise([KOREAN_QUESTION]);
+    await voiceReads(await lineNumber(1));
+
+    holdRequests([]);
+    botSays(bot(), "m1", "The build passed.");
+
+    expect(await lineNumber(2)).toBe("The build passed.");
+    expect(appendedTexts()).toEqual([QUESTION_ON_SCREEN, "The build passed."]);
+  });
+
+  it("says at once that an answer it could never hear back was not sent", async () => {
+    await raise([fieldCard("Notes", [])]);
+    await voiceReads(await lineNumber(1));
+    await advance(10_000);
+
+    await answer("서울로 옮겨요", picked([], "서울로 옮겨요", false));
+
+    expect(await lineNumber(2)).toBe(NOT_SENT);
+    expect(cardActions(bot())).toEqual(SENT_NOTHING);
+  });
 
   it.each([
     {

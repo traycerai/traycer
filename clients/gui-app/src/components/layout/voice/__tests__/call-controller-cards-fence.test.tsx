@@ -9,7 +9,9 @@ import {
   sentTexts,
   setUpCall,
   tearDownCall,
+  speak,
   voiceSays,
+  readingMs,
   utteranceCloses,
 } from "./call-controller-harness";
 import {
@@ -215,6 +217,36 @@ describe("the latest stamp on a reading's words holds the fence", () => {
     await utteranceCloses();
 
     expect(cardActions(bot())).toHaveLength(1);
+  });
+});
+
+describe("a yes the voice does not acknowledge by itself", () => {
+  it("is sent once, when the voice says the line it was handed for it", async () => {
+    await awaitingReadBack();
+    remoteSpeaking(true);
+    voiceSays(MIGRATION_READ_BACK);
+    await advance(readingMs(MIGRATION_READ_BACK) - 100);
+    // Blank deltas: the person is heard, over the reading and on, without a
+    // word, until "yes" begins well after it.
+    speak(" ");
+    await advance(100);
+    remoteSpeaking(false);
+    await advance(1_000);
+    speak(" ");
+    await advance(1_100);
+
+    routes(YES);
+    speak("yes");
+    await soon();
+    expect(appendedTexts().at(-1)).toBe("Okay.");
+    voiceSays("Okay.");
+    await utteranceCloses();
+    await soon();
+
+    expect(cardActions(bot())).toHaveLength(1);
+    expect(
+      appendedTexts().filter((line) => line === MIGRATION_READ_BACK),
+    ).toHaveLength(1);
   });
 });
 

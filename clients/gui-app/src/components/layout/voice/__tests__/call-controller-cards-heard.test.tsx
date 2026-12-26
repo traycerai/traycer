@@ -2,6 +2,7 @@ import {
   CALL,
   advance,
   appendedTexts,
+  botSays,
   cardActions,
   closeForGood,
   dialLive,
@@ -36,6 +37,7 @@ import {
   routes,
   soon,
   fieldCard,
+  toolCall,
 } from "./call-controller-cards-support";
 import { act } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -69,13 +71,36 @@ async function awaitingOptionB(): Promise<void> {
   expect(await hear()).toBe(OPTION_B);
 }
 
+/**
+ * The voice says `words` with `ms` of sound, the person says yes, and the
+ * route takes it as one.
+ */
+async function saysThenYes(words: string, ms: number): Promise<void> {
+  remoteSpeaking(true);
+  voiceSays(words);
+  // A detector reports the end of a sound half a second late.
+  await advance(ms + 500);
+  remoteSpeaking(false);
+  await advance(2_000);
+  await answer("yes", YES);
+  await soon();
+}
+
+/** How often the voice was given `line`. */
+function timesGiven(line: string): number {
+  return appendedTexts().filter((given) => given === line).length;
+}
+
 describe("a read-back that did not sound for long enough", () => {
   const SHORT = "Your answer is Production";
   // 121 letters with "Is that right?": 53 ms each is more than 6,040.
   const LONG =
     "Deploy the release candidate to the staging cluster, then promote it to production once every one of the smoke tests has passed";
 
-  // A detector reports the end of a sound half a second late.
+  const KANA = "日本語の設定を変更してから再起動する";
+  // The "Okay." before a read-back, not sounded yet, takes its sound first.
+  const OKAY_MS = 4 * 84;
+
   it.each([
     { label: SHORT, said: SHORT, sounded: 1_200, sends: 0, given: 2 },
     { label: SHORT, said: SHORT, sounded: 2_200, sends: 1, given: 1 },
@@ -89,6 +114,46 @@ describe("a read-back that did not sound for long enough", () => {
       sends: 0,
       given: 2,
     },
+    // Counted as it is said: each would pass on a count of its characters.
+    {
+      label: "Pay 1,275,350 dollars",
+      said: "Pay 1,275,350 dollars",
+      sounded: OKAY_MS + 1_485,
+      sends: 0,
+      given: 2,
+    },
+    {
+      label: "Pay 1,275,350 dollars",
+      said: "Pay 1,275,350 dollars",
+      sounded: OKAY_MS + 4_600,
+      sends: 1,
+      given: 1,
+    },
+    { label: KANA, said: KANA, sounded: OKAY_MS + 1_591, sends: 0, given: 2 },
+    { label: KANA, said: KANA, sounded: OKAY_MS + 3_600, sends: 1, given: 1 },
+    // A minus left out makes another amount.
+    {
+      label: "Adjust by -$500",
+      said: "Adjust by $500",
+      sounded: 4_000,
+      sends: 0,
+      given: 2,
+    },
+    {
+      label: "Adjust by -$500",
+      said: "Adjust by minus five hundred dollars",
+      sounded: 4_000,
+      sends: 1,
+      given: 1,
+    },
+    // A picture has no sound.
+    {
+      label: "✅ Approve",
+      said: "Approve",
+      sounded: 2_000,
+      sends: 1,
+      given: 1,
+    },
   ])(
     "takes a yes to $label heard as $said with $sounded ms of sound: $sends",
     async ({ label, said, sounded, sends, given }) => {
@@ -100,18 +165,108 @@ describe("a read-back that did not sound for long enough", () => {
       await soon();
       expect(appendedTexts().at(-1)).toBe(readBack);
 
+      await saysThenYes(`${said}. Is that right?`, sounded);
+
+      expect(cardActions(bot())).toHaveLength(sends);
+      expect(timesGiven(readBack)).toBe(given);
+    },
+  );
+
+  const PATH = "src/lib/voice/call.ts";
+  const PATH_EDIT = {
+    description: `Edit ${PATH}`,
+    written: PATH,
+    said: "src slash lib slash voice slash call dot ts",
+  };
+
+  it.each([
+    { ...PATH_EDIT, sounded: OKAY_MS + 1_962, sends: 0, given: 2 },
+    { ...PATH_EDIT, sounded: OKAY_MS + 5_700, sends: 1, given: 1 },
+    {
+      description: "Push with --force",
+      written: "--force",
+      said: "force",
+      sounded: 4_000,
+      sends: 1,
+      given: 1,
+    },
+  ])(
+    "takes a yes to an approval to $description, said with $said and $sounded ms of sound: $sends",
+    async ({ description, written, said, sounded, sends, given }) => {
+      // Not a shell's: nothing is said of a command behind the description.
+      await raiseApproval({
+        ...toolCall("approval-1", description, ""),
+        toolName: "editor",
+      });
+      await hear();
+      await answer("allow it", { outcome: "decision", decision: "allow" });
+      await soon();
+      const readBack = `Allow: ${description}. Is that right?`;
+      expect(appendedTexts().at(-1)).toBe(readBack);
+
+      await saysThenYes(readBack.replace(written, said), sounded);
+
+      expect(cardActions(bot())).toHaveLength(sends);
+      expect(timesGiven(readBack)).toBe(given);
+    },
+  );
+
+  it("is asked again where the voice takes its answer back after the question", async () => {
+    await raise([fieldCard("Where", ["Production", "Staging"])]);
+    await hear();
+    await answer("the first", picked(["1"], null, false));
+    await soon();
+    const readBack = "Production. Is that right?";
+
+    await saysThenYes(`${readBack} Sorry, I mean Staging.`, 5_000);
+
+    expect(cardActions(bot())).toEqual(SENT_NOTHING);
+    expect(timesGiven(readBack)).toBe(2);
+  });
+
+  /**
+   * The route decides about the question while a line that asks for it again is
+   * said, so the read-back is handed over in a pause of that line.
+   */
+  it.each([
+    { pause: 590, whose: "the line before", sends: 0 },
+    { pause: 1_300, whose: "its own", sends: 1 },
+  ])(
+    "takes sound that begins $pause ms after the line before as $whose: $sends",
+    async ({ pause, sends }) => {
+      await raise([fieldCard("Which", ["A", "B"])]);
+      await hear();
+      let decide: () => void = () => undefined;
+      world().answer.mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            decide = () =>
+              resolve({ kind: "ok", answer: picked(["2"], null, false) });
+          }),
+      );
+      await say("the second");
+      botSays(bot(), "m1", "I didn't get that. Can you say it again?");
+      await soon();
+      const before = appendedTexts().at(-1) ?? "";
       remoteSpeaking(true);
-      voiceSays(`${said}. Is that right?`);
-      await advance(sounded + 500);
+      voiceSays(before);
+      await advance(1_660 + 500);
+      decide();
+      await advance(0);
       remoteSpeaking(false);
-      await advance(2_000);
+      await advance(pause - 500);
+      const readBack = "B. Is that right?";
+      expect(appendedTexts().at(-1)).toBe(readBack);
+
+      remoteSpeaking(true);
+      voiceSays(readBack);
+      await advance(890 + 500);
+      remoteSpeaking(false);
+      await advance(4_000);
       await answer("yes", YES);
       await soon();
 
       expect(cardActions(bot())).toHaveLength(sends);
-      expect(appendedTexts().filter((line) => line === readBack)).toHaveLength(
-        given,
-      );
     },
   );
 });
