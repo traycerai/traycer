@@ -492,6 +492,11 @@ describe("the Artifacts header's Export on the index lane", () => {
       },
     };
     renderDrawer();
+    await waitFor(() =>
+      expect(
+        screen.getByTestId("epic-sidebar-item-a-1").closest("[inert]"),
+      ).toBeNull(),
+    );
 
     await openMoreActions();
     fireEvent.click(screen.getByRole("menuitem", { name: "Search artifacts" }));
