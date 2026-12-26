@@ -31,6 +31,7 @@ import {
   type Position,
 } from "@/lib/comm-graph/office/__tests__/office-scene-fixtures";
 import { OfficeScene } from "@/lib/comm-graph/office/office-scene";
+import { NO_SPARE_DESKS } from "@/lib/comm-graph/office/office-spare-desks";
 import {
   OFFICE_TILE,
   type OfficeAgentInput,
@@ -396,15 +397,19 @@ describe("Building view: rooms and the quiet stack follow the messages", () => {
 
   it("plans again for somebody back to a desk a waking agent took", () => {
     const { scene, plans } = sceneCounting(view);
-    // Enough quiet agents that waking them all fills every free desk.
+    // Enough quiet agents that waking them all fills every desk of no team.
     const sleepers = Array.from({ length: 30 }, (_, index) =>
       agent(`z${index}`, "hq", 40 + index),
     );
-    const everyone = [...EVERYONE, ...sleepers];
-    const picture: Picture = { ...PICTURE, agents: everyone };
+    const everyone = [...EVERYONE, agent("s", "hq", 35), ...sleepers];
+    const picture: Picture = {
+      ...PICTURE,
+      agents: everyone,
+      named: [...ALL_TEAMS_TALKING, "s"],
+    };
     scene.sync(inputOf(picture));
-    const gone = placesOf(scene, everyone).get("a2");
-    const stayed = everyone.filter((one) => one.id !== "a2");
+    const gone = placesOf(scene, everyone).get("s");
+    const stayed = everyone.filter((one) => one.id !== "s");
     scene.sync(inputOf({ ...picture, agents: stayed }));
     const woken: Picture = {
       ...picture,
@@ -417,14 +422,14 @@ describe("Building view: rooms and the quiet stack follow the messages", () => {
         placesOf(scene, [one]).get(one.id)?.x === gone?.x &&
         placesOf(scene, [one]).get(one.id)?.y === gone?.y,
     );
-    if (taker === undefined) throw new Error("expected a2's desk to be taken");
-    expect(plans()).toBe(1);
+    if (taker === undefined) throw new Error("expected s's desk to be taken");
+    const before = plans();
 
     scene.sync(inputOf({ ...woken, agents: everyone }));
 
-    expect(plans()).toBe(2);
+    expect(plans()).toBe(before + 1);
     const places = placesOf(scene, everyone);
-    expect(places.get("a2")).not.toEqual(places.get(taker.id));
+    expect(places.get("s")).not.toEqual(places.get(taker.id));
   });
 });
 
@@ -443,6 +448,7 @@ function planInput(
     atWork: new Set(),
     viewport: { width: 1040, height: 700 },
     previous,
+    draft: null,
   };
 }
 
@@ -484,22 +490,6 @@ describe("Mission control: who keeps which console", () => {
     expect(seatIdIn(next, "a2")).toBe(taken);
     const seatIds = [...next.desks.values()].map((desk) => desk.seatId);
     expect(new Set(seatIds).size).toBe(EVERYONE.length);
-  });
-});
-
-describe("a history source that is still behind", () => {
-  it("is planned for again once it has caught up", () => {
-    const { scene, plans } = sceneCounting(OFFICE_VIEWS.floor);
-    scene.sync(inputOf(PICTURE));
-    const grown: Picture = {
-      ...PICTURE,
-      agents: [...EVERYONE, agent("t", "hq", 30)],
-    };
-
-    scene.sync({ ...inputOf(grown), feedSettled: false });
-    scene.sync(inputOf(grown));
-
-    expect(plans()).toBe(3);
   });
 });
 
@@ -844,16 +834,12 @@ const THINNED = position(
 );
 const FEED = [EARLY, JOINED, FULL, THINNED];
 
-function feedInput(picture: Picture): OfficeSceneInput {
-  return { ...inputOf(picture), recordedAgents: FEED_AGENTS };
-}
-
 function sceneThrough(
   view: OfficeView,
   pictures: ReadonlyArray<Picture>,
 ): OfficeScene {
   const scene = new OfficeScene(view, null);
-  for (const picture of pictures) scene.sync(feedInput(picture));
+  for (const picture of pictures) scene.sync(inputOf(picture));
   return scene;
 }
 
@@ -954,11 +940,11 @@ describe.each(OFFICE_VIEW_IDS)(
         ),
       };
       const { scene, plans } = sceneCounting(OFFICE_VIEWS[viewId]);
-      scene.sync(feedInput(before));
+      scene.sync(inputOf(before));
       const desks = new Map(layoutOf(scene).desks);
       const signs = layoutOf(scene).signs;
 
-      scene.sync(feedInput(after));
+      scene.sync(inputOf(after));
 
       expect(plans()).toBe(1);
       expect(layoutOf(scene).desks).toEqual(desks);
@@ -1111,48 +1097,27 @@ describe.each(["towers", "mission-control", "city"] as const)(
     // would seat them ahead of people already at their desks.
     const olderSolo = agent("early", "hq", 2);
     const olderWorker = agent("a0", "a", 3);
-    const recorded = [...EVERYONE, olderSolo, olderWorker];
 
     function catchingUp(
       agents: ReadonlyArray<OfficeAgentInput>,
-      task: ReadonlyArray<OfficeAgentInput>,
       feedSettled: boolean,
     ): OfficeSceneInput {
-      return {
-        ...inputOf({ ...PICTURE, agents }),
-        // The store hands over a new list on every change, the same agents in
-        // it or not.
-        recordedAgents: [...task],
-        feedSettled,
-      };
+      return { ...inputOf({ ...PICTURE, agents }), feedSettled };
     }
 
     it.each([
-      ["a solo the task already had", olderSolo],
+      ["a solo", olderSolo],
       ["an older worker of a full team", olderWorker],
     ])("moves nobody for %s", (_who, joiner) => {
       const { scene } = sceneCounting(view);
-      scene.sync(catchingUp(EVERYONE, recorded, true));
+      scene.sync(catchingUp(EVERYONE, true));
       const before = placesOf(scene, EVERYONE);
-      scene.sync(catchingUp(EVERYONE, recorded, false));
-      scene.sync(catchingUp([...EVERYONE, joiner], recorded, false));
+      scene.sync(catchingUp(EVERYONE, false));
+      scene.sync(catchingUp([...EVERYONE, joiner], false));
 
-      scene.sync(catchingUp([...EVERYONE, joiner], recorded, true));
+      scene.sync(catchingUp([...EVERYONE, joiner], true));
 
       expect(placesOf(scene, EVERYONE)).toEqual(before);
-    });
-
-    it("plans from scratch once the task has gained an agent", () => {
-      const joined = [...EVERYONE, olderWorker];
-      const { scene } = sceneCounting(view);
-      scene.sync(catchingUp(EVERYONE, EVERYONE, true));
-      scene.sync(catchingUp(joined, joined, false));
-
-      scene.sync(catchingUp(joined, joined, true));
-
-      const opened = new OfficeScene(view, null);
-      opened.sync(catchingUp(joined, joined, true));
-      expect(placesOf(scene, joined)).toEqual(placesOf(opened, joined));
     });
   },
 );
@@ -1177,7 +1142,6 @@ describe("Floor view: cabin lettering follows who is at the desks", () => {
     const { scene, plans } = sceneCounting(OFFICE_VIEWS.floor);
     const showing = (agents: ReadonlyArray<OfficeAgentInput>) => ({
       ...inputOf({ ...PICTURE, agents, named: [] }),
-      recordedAgents: task,
     });
     scene.sync(showing(task));
     const planned = layoutOf(scene);
@@ -1263,9 +1227,11 @@ describe.each(["towers", "building", "mission-control", "city"] as const)(
         agents: [HQ, ...sleepers],
         named: [],
       };
-      const { scene } = sceneCounting(OFFICE_VIEWS[viewId]);
+      const { scene, drawnSeats } = sceneDrawing(OFFICE_VIEWS[viewId]);
       scene.sync(inputOf(before));
-      const headsPlace = placesOf(scene, [HQ]).get("hq");
+      const [headsSeat] = [...drawnSeats()].flatMap(([seatId, agentId]) =>
+        agentId === "hq" ? [seatId] : [],
+      );
       scene.sync(inputOf({ ...before, agents: sleepers }));
 
       scene.sync(
@@ -1276,9 +1242,11 @@ describe.each(["towers", "building", "mission-control", "city"] as const)(
         }),
       );
 
-      for (const place of placesOf(scene, sleepers).values()) {
-        expect(place).not.toEqual(headsPlace);
-      }
+      const drawn = drawnSeats();
+      expect([...drawn.values()].filter((id) => id !== null)).toHaveLength(
+        sleepers.length,
+      );
+      expect(drawn.get(headsSeat) ?? null).toBeNull();
     });
   },
 );
@@ -1316,7 +1284,7 @@ describe.each(["towers", "building"] as const)(
   (viewId) => {
     it("reads that computer's agents and is that HQ's", () => {
       const { scene } = sceneCounting(OFFICE_VIEWS[viewId]);
-      scene.sync(feedInput(FULL));
+      scene.sync(inputOf(FULL));
 
       const boards = layoutOf(scene).signs.filter(
         (sign) => sign.kind === "hq-board",
@@ -1395,13 +1363,14 @@ describe("Towers view: two groups in one room", () => {
     expect(signsIn(scene, ["plate", "board"])).toEqual([
       ["plate", "hq", "hq", 3, 2, 2],
       // Team a's longer run; its shorter one, past `a2`, has no plate.
-      ["plate", "a", "a", 3, 6, 4],
+      ["plate", "a", "a", 3, 6, 3],
+      ["board", "", "a", 6, 6, 1],
       ["plate", "x", "x", 7, 6, 2],
       ["plate", "b", "b", 10, 6, 5],
       ["board", "", "b", 15, 6, 1],
-      // Laid out for the solos, so theirs although `s` sits first.
-      ["plate", "Solo desks", null, 17, 6, 5],
-      ["board", "", null, 22, 6, 1],
+      // Laid out for the solos, so theirs although `s` sits first. There is only
+      // one of them left, who is no group to count.
+      ["plate", "Solo desks", null, 17, 6, 6],
     ]);
   });
 
@@ -1424,7 +1393,7 @@ describe("Towers view: two groups in one room", () => {
     expect(plans()).toBe(1);
     expect(signsIn(scene, ["plate"])).toEqual([
       ["plate", "hq", "hq", 3, 2, 2],
-      ["plate", "a", "a", 3, 6, 4],
+      ["plate", "a", "a", 3, 6, 3],
       ["plate", "Solo desks", null, 7, 6, 8],
     ]);
   });
@@ -1798,21 +1767,21 @@ describe("Towers view: a corner office with no head", () => {
 });
 
 describe("a history source that falls behind", () => {
-  it("is planned from scratch when an agent it had moves to another parent", () => {
+  it("keeps the places when an agent it had moves to another parent", () => {
     const moved = reparented(EVERYONE, { a2: "b" });
     const behind = (
       agents: ReadonlyArray<OfficeAgentInput>,
       feedSettled: boolean,
     ) => ({ ...inputOf(allNamed(agents)), feedSettled });
-    const { scene } = sceneCounting(OFFICE_VIEWS.towers);
+    const { scene, plans } = sceneCounting(OFFICE_VIEWS.towers);
     scene.sync(behind(EVERYONE, true));
     scene.sync(behind(moved, false));
+    const before = placesOf(scene, moved);
 
     scene.sync(behind(moved, true));
 
-    const opened = new OfficeScene(OFFICE_VIEWS.towers, null);
-    opened.sync(behind(moved, true));
-    expect(placesOf(scene, moved)).toEqual(placesOf(opened, moved));
+    expect(placesOf(scene, moved)).toEqual(before);
+    expect(plans()).toBe(2);
   });
 });
 
@@ -3102,11 +3071,7 @@ describe("Building view: somebody working out of the quiet stack", () => {
     // borrowed.
     const leaving: OfficeView = {
       ...view,
-      spareDesks: () => ({
-        seatIds: new Set([desk]),
-        letteredSeatIds: new Set(),
-        isShort: false,
-      }),
+      spareDesks: () => ({ ...NO_SPARE_DESKS, seatIds: new Set([desk]) }),
     };
     const opened = sceneDrawing(leaving);
     const played = sceneDrawing(leaving);
@@ -3147,11 +3112,7 @@ describe("Building view: somebody working out of the quiet stack", () => {
           .map((seat) => seat.seatId)
           .sort();
         chosen = free[free.length - 1];
-        return {
-          seatIds: new Set([chosen]),
-          letteredSeatIds: new Set(),
-          isShort: false,
-        };
+        return { ...NO_SPARE_DESKS, seatIds: new Set([chosen]) };
       },
     });
     scene.sync(inputAt(before, null));
@@ -3263,9 +3224,9 @@ describe("an empty desk that starts or stops saying reserve", () => {
         );
         const free = [...layout.seats.keys()].filter((id) => !taken.has(id));
         return {
+          ...NO_SPARE_DESKS,
           seatIds: new Set(free),
           letteredSeatIds: new Set(lettered),
-          isShort: false,
         };
       },
     });

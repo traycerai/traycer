@@ -22,9 +22,12 @@ import type { OfficeView } from "@/lib/comm-graph/office/views/office-view";
 
 /** The Floor's painter, wrapped around a plain layout function. */
 function testView(
-  plan: (agents: ReadonlyArray<OfficeAgentInput>) => OfficeLayout,
+  plan: (agents: ReadonlyArray<OfficeAgentInput>, before: null) => OfficeLayout,
 ): OfficeView {
-  return { ...OFFICE_VIEWS.floor, plan: (planInput) => plan(planInput.agents) };
+  return {
+    ...OFFICE_VIEWS.floor,
+    plan: (planInput) => plan(planInput.agents, null),
+  };
 }
 
 /** Large enough to hold every fixture in this file with room to spare. */
@@ -64,7 +67,6 @@ function input(overrides: Partial<OfficeSceneInput>): OfficeSceneInput {
   // nobody working in it.
   const statusById =
     overrides.statusById ?? new Map<string, OfficeAgentStatus>();
-  const recordedAgents = overrides.recordedAgents ?? agents;
   return {
     agents,
     visibleAgentIds: BOTH,
@@ -85,7 +87,6 @@ function input(overrides: Partial<OfficeSceneInput>): OfficeSceneInput {
     reducedMotion: false,
     feedSettled: false,
     ...overrides,
-    recordedAgents,
   };
 }
 
@@ -136,7 +137,7 @@ function onlyKinds(
   kinds: ReadonlyArray<string>,
 ): (agents: ReadonlyArray<OfficeAgentInput>) => OfficeLayout {
   return (agents) => {
-    const base = layoutOffice(agents);
+    const base = layoutOffice(agents, null);
     return {
       ...base,
       floors: base.floors.map((entry) => ({
@@ -157,7 +158,7 @@ function onlyKinds(
  */
 const BIN_CREW: ReadonlyArray<OfficeAgentInput> = [agent("alpha")];
 const BIN_IDS: ReadonlySet<string> = new Set(BIN_CREW.map((one) => one.id));
-const BIN_LAYOUT: OfficeLayout = layoutOffice(BIN_CREW);
+const BIN_LAYOUT: OfficeLayout = layoutOffice(BIN_CREW, null);
 
 function binCrewSeatedRect(agentId: string): OfficeRect {
   const desk = BIN_LAYOUT.desks.get(agentId);

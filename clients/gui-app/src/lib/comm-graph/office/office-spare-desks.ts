@@ -13,6 +13,7 @@ import {
   type OfficeHostPopulation,
   type OfficePopulation,
 } from "@/lib/comm-graph/office/office-population";
+import type { OfficePlate } from "@/lib/comm-graph/office/office-room-plates";
 import type {
   OfficeLayout,
   OfficeSeat,
@@ -24,6 +25,8 @@ export interface OfficeSpareDesks {
   readonly letteredSeatIds: ReadonlySet<string>;
   /** Whether the office has fewer than it should. */
   readonly isShort: boolean;
+  /** What each room says, where a desk can be in the room of a team. */
+  readonly plates: ReadonlyMap<string, ReadonlyArray<OfficePlate>>;
 }
 
 /** For a view that says nothing about them, or a layout it did not plan. */
@@ -31,6 +34,7 @@ export const NO_SPARE_DESKS: OfficeSpareDesks = {
   seatIds: new Set(),
   letteredSeatIds: new Set(),
   isShort: false,
+  plates: new Map(),
 };
 
 /** What one building of an office opened now has. */
@@ -127,6 +131,7 @@ export function chooseSpareDesks(
     seatIds: new Set(chosen.map((desk) => desk.seatId)),
     letteredSeatIds: new Set(lettered.flat()),
     isShort: [...left.values()].some((more) => more > 0),
+    plates: NO_SPARE_DESKS.plates,
   };
 }
 

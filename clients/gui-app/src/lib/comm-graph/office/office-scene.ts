@@ -88,7 +88,6 @@ import {
   type OfficeLayout,
   type OfficeLod,
   type OfficePipGlyph,
-  type OfficePlaceFacts,
   type OfficePoint,
   type OfficeRect,
   type OfficeRoad,
@@ -1029,7 +1028,7 @@ function fillerPoseOf(
  * deliberately absent: a rename must not restack the office. The HOST is not,
  * because it decides which storey the agent lives on.
  */
-function placeKeyOf(agent: OfficePlaceFacts): string {
+function placeKeyOf(agent: OfficeAgentInput): string {
   return `${agent.parentId ?? ""}\u0000${agent.createdAt}\u0000${agent.hostId ?? ""}`;
 }
 
@@ -1680,21 +1679,20 @@ export class OfficeScene {
    * as the feed was down. What it draws meanwhile is a partition of messages
    * that are still arriving, so few agents are named yet: their teams are
    * planned into the quiet cubbies, and what is planned later is only ever added
-   * to that first draft. Once the feed settles, the office is owed a plan made
-   * from scratch, and no OTHER trigger makes one.
+   * to that first draft. Once the feed settles, the office is owed a plan that
+   * seats everybody anew, and no OTHER trigger makes one.
    *
    * So settling is a trigger of its own (see `adoptLayout`), and it fires at
    * most ONCE per scene. A latch rather than an edge because the question is
    * "has this office ever been planned from a settled feed", which a
-   * reconnect's second replay does not re-open: re-shuffling a settled office
-   * because the transport blinked would be the same defect in reverse. A
+   * reconnect's second replay does not re-open, nor a computer whose messages
+   * come later: re-shuffling a settled office would be the same defect in
+   * reverse, and whoever they show belongs elsewhere is the view's to say. A
    * scene whose FIRST sync is already settled needs nothing extra - its
    * ordinary first plan is the settled one - so the latch sets and no second
    * plan is owed.
    */
   private feedSettled = false;
-  /** Every agent the task had at the last sync, with or without a place. */
-  private recordedAgents: ReadonlyArray<OfficePlaceFacts> = [];
   private pulse: CommGraphPulse | null = null;
   private lastPulseKey: string | null = null;
   private playing = false;
@@ -1906,6 +1904,7 @@ export class OfficeScene {
     this.clockMs = input.clockMs;
     this.pulse = input.pulse;
     this.partition = input.partition;
+    this.seats.noteWhoIsWho(input.partition);
     this.activityById = input.activityById;
     this.viewport = input.viewport;
     this.agentById = new Map(input.agents.map((agent) => [agent.id, agent]));
@@ -1918,10 +1917,6 @@ export class OfficeScene {
     // later position would keep people here from the desks they have.
     const unclaimed = rewound ? this.seats.dropClaims() : NO_IDS;
     this.seatEverybody(input, settling);
-    // A NEW history source that is still behind re-arms the settle latch, so
-    // its catch-up re-plans the provisional floor it forced. Extracted so the
-    // conditions do not push `sync` over its complexity ceiling.
-    this.reArmSettleForNewHistorySource(input);
     let reclaimed: ReadonlyArray<string> = NO_IDS;
     // A scrub back cannot replay the walks that led to today's claims, so it
     // does not try. A SETTLE cannot trust them: a wake claim made while the
@@ -1943,17 +1938,7 @@ export class OfficeScene {
     // scrub back off a reserve ends at the cubby rather than on a seat the
     // agent no longer holds.
     this.rehomeCharacters([...unclaimed, ...reclaimed]);
-    // RECEPTION, THEN ROOMS, THEN DESKS, and the order is the contract's.
-    //
-    // The counter goes first because `attention` is the one status that still
-    // wants a person rather than a room, and both passes below have to see a
-    // queue that is already settled. The civic pass goes before the wake pass
-    // because a cubby agent that crashed needs a bed, not a reserve desk -
-    // `updateSeatClaims` already declines to claim for an agent headed to the
-    // counter, and now declines for one holding a bed or a chair too.
-    this.updateReceptionQueue();
-    this.updateCivicClaims();
-    this.updateSeatClaims();
+    this.updateClaims(input.agents);
     this.seats.noteWhoIsThere(input.visibleAgentIds);
     // Again, because a desk that somebody has woken at or left counts among them.
     this.countSpareDesks(this.factsAbout(input.agents));
@@ -2794,6 +2779,25 @@ export class OfficeScene {
     return this.characters.has(agentId);
   }
 
+  private updateClaims(agents: ReadonlyArray<OfficeAgentInput>): void {
+    // RECEPTION, THEN ROOMS, THEN DESKS, and the order is the contract's.
+    //
+    // The counter goes first because `attention` is the one status that still
+    // wants a person rather than a room, and both passes below have to see a
+    // queue that is already settled. The civic pass goes before the wake pass
+    // because a cubby agent that crashed needs a bed, not a reserve desk -
+    // `updateSeatClaims` already declines to claim for an agent headed to the
+    // counter, and now declines for one holding a bed or a chair too.
+    this.updateReceptionQueue();
+    this.updateCivicClaims();
+    this.updateSeatClaims();
+    if (this.seats.needsCapacity().length === 0) return;
+    // Somebody works who has no desk to work at. They get one now: at a message
+    // that is only being looked at, no other sync need ever come.
+    this.adoptLayout(agents, false, false);
+    this.updateSeatClaims();
+  }
+
   /**
    * Whoever needs a person queues at their own floor's reception, in the order
    * they started needing one. Arrival order is kept as a list rather than
@@ -3072,9 +3076,11 @@ export class OfficeScene {
       const want = wantById.get(agentId);
       if (want === heldWant) continue;
       // An ordinary wake desk belongs to the wake pass, not to this one: only
-      // an agent that WANTS a civic seat is this loop's business. Without this
-      // the release would evict every woken agent on every sync.
-      if (want === undefined && heldWant === "desk") continue;
+      // an agent that WANTS a civic seat, or a person at the counter, is this
+      // loop's business. Without this the release would evict every woken agent
+      // on every sync.
+      const wantsElsewhere = want !== undefined || this.needsReception(agentId);
+      if (!wantsElsewhere && heldWant === "desk") continue;
       this.seats.endClaim(agentId);
       const character = this.characters.get(agentId);
       // NOBODY LEFT TO WALK HOME, so the seat is freed HERE. An archived agent
@@ -3458,35 +3464,6 @@ export class OfficeScene {
   }
 
   /**
-   * Re-arms the settle latch when a NEW history source (a host an agent just
-   * introduced) is behind. The fan-in adds the host with a null snapshot
-   * boundary, so `feedSettled` legitimately goes true -> false -> true; while
-   * it is false the new host's agents join the task and force a provisional
-   * plan from statuses still in flight. The latch, set by the earlier settle,
-   * would otherwise swallow the source's catch-up (`settling` never fires) and
-   * strand that provisional floor for the life of the mount - nobody arrives by
-   * then and a status flip never re-plans. Clearing it here makes the catch-up
-   * count as a settle and re-plan.
-   *
-   * Asked of the agents the TASK has and not of those with a place. A RECONNECT
-   * re-replays the same agents, and somebody the task already had comes into
-   * the picture just by playing on, so neither re-arms and the settled floor is
-   * not reshuffled - the regression the latch prevents.
-   */
-  private reArmSettleForNewHistorySource(input: OfficeSceneInput): void {
-    if (input.recordedAgents === this.recordedAgents) return;
-    const held = new Map(
-      this.recordedAgents.map((agent) => [agent.id, placeKeyOf(agent)]),
-    );
-    this.recordedAgents = input.recordedAgents;
-    if (input.feedSettled) return;
-    const joined = input.recordedAgents.some(
-      (agent) => held.get(agent.id) !== placeKeyOf(agent),
-    );
-    if (joined) this.feedSettled = false;
-  }
-
-  /**
    * Whoever here has no place in the plan in force, or one that was given for a
    * parent, a host or a time of creation that no longer holds.
    */
@@ -3588,26 +3565,24 @@ export class OfficeScene {
     this.planned = new Map(
       agents.map((agent) => [agent.id, placeKeyOf(agent)]),
     );
-    // A SETTLE IS A FIRST PLAN, and every other re-plan is not. Stability is
+    // A SETTLE SEATS EVERYBODY ANEW, and no other re-plan does. Stability is
     // the whole job of `previous`, `occupancy` and `needsCapacity` - the
     // contract is that a status flip planned with the previous layout
     // preserves seats - so a settle that passed them would ask the planner to
-    // preserve the very floor it exists to discard, and the planner would
-    // oblige. Nothing is lost by discarding it. A floor planned from messages
-    // that had not arrived is a first draft, nobody has been promised its
-    // seats, and the chip has been saying `Catching up…` over it the whole time.
+    // preserve the very floor it exists to replace, and the planner would
+    // oblige. A floor planned from messages that had not arrived is a first
+    // draft, nobody has been promised its seats, and the chip has been saying
+    // `Catching up…` over it the whole time. It also grew storey by storey
+    // under the people it had, so it is far taller than an office for all of
+    // them is. Only its size stays, as the least the new one has: `draft`.
     //
     // What that costs is a real re-layout: the seat book reports everyone the
     // new plan seats elsewhere and `rehomeCharacters` walks them there, which
-    // is the office filling in while the chip is still up. What it does NOT
-    // cost is the camera - the settled office is the provisional one grown,
-    // not moved (measured: same projected origin, taller extent), which is the
-    // growth case the camera already handles.
+    // is the office filling in while the chip is still up.
     const planned = this.view.plan({
       ...facts,
-      // THE FOUR STABILITY INPUTS, and a settle passes none of them -
-      // together they are exactly a first sync's input from the settled
-      // partition. All four matter: every view has its own layer that
+      // THE FOUR STABILITY INPUTS, and a settle passes none of them.
+      // All four matter: every view has its own layer that
       // honours what it is handed (the oblique recipe copies the previous
       // packing's assignments and skips whoever is already placed, City
       // honours `previous.seatIdByAgentId`, Mission control pins the previous
@@ -3624,7 +3599,8 @@ export class OfficeScene {
         agents.map(({ id }) => id).filter((id) => this.isAtWork(id)),
       ),
       needsCapacity: settling ? NO_IDS : shortfall,
-      previous: settling ? null : this.layoutOrNull,
+      previous: settling ? null : inForce,
+      draft: settling ? inForce : null,
     });
     // Both captured against the layout still in force: the chairs so a uniform
     // shift can be subtracted back out below, and the projector so a growth
@@ -3702,7 +3678,7 @@ export class OfficeScene {
     }
     const desks = this.view.spareDesks?.(layout, facts, lent) ?? NO_SPARE_DESKS;
     this.spare = { layout, partition, viewport, lent, desks };
-    this.seats.noteSpareDesks(desks.seatIds);
+    this.seats.noteSpareDesks(desks);
     return desks;
   }
 
@@ -7076,8 +7052,8 @@ export class OfficeScene {
           shortfall: "plan",
         });
       } else if (hot) {
-        // Headed for the counter: no claim yet, and no release either - one it
-        // already holds from an earlier wake is still its own.
+        // Headed for the counter, or out of room there: no claim yet, and the
+        // civic pass has let go of one from an earlier wake.
         continue;
       } else {
         this.releaseClaim(agentId, assigned);

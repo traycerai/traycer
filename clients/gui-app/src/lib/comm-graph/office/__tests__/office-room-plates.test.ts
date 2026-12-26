@@ -101,6 +101,7 @@ describe("relettering a layout", () => {
       atWork: new Set(),
       viewport: { width: 1040, height: 700 },
       previous: null,
+      draft: null,
     });
     return { ...planned, signs: [SIGN] };
   }
@@ -120,6 +121,7 @@ describe("relettering a layout", () => {
     { field: "width", sign: { ...SIGN, widthTiles: 5 } },
     { field: "column", sign: { ...SIGN, tile: { col: 3, row: 3 } } },
     { field: "row", sign: { ...SIGN, tile: { col: 2, row: 4 } } },
+    { field: "duty as a board", sign: { ...SIGN, isBoardToo: true } },
   ])("takes a sign whose $field alone changed", ({ sign }) => {
     const layout = lettered();
 

@@ -250,7 +250,6 @@ interface SceneSyncOptions {
 function buildSceneInput(options: SceneSyncOptions): OfficeSceneInput {
   return {
     agents: options.agents,
-    recordedAgents: options.agents,
     visibleAgentIds: new Set(options.agents.map((entry) => entry.id)),
     statusById: options.statusById,
     partition: shownOfficePopulation({

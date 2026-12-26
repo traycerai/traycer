@@ -449,6 +449,7 @@ function planOffice(args: {
     activityById: EMPTY_ACTIVITY,
     viewport: args.viewport,
     previous: args.previousLayout,
+    draft: null,
   };
   return {
     input,
@@ -1058,7 +1059,6 @@ const DESK_STATE: OfficeDeskState = {
 function sceneInputFor(input: OfficePlanInput): OfficeSceneInput {
   return {
     agents: input.agents,
-    recordedAgents: input.agents,
     partition: input.partition,
     activityById: input.activityById,
     viewport: input.viewport,
@@ -1168,6 +1168,7 @@ function grownFrom(
     activityById: input.activityById,
     viewport: input.viewport,
     previous,
+    draft: null,
   };
 }
 
@@ -1298,6 +1299,7 @@ function sceneAdvance(
     }),
     occupancy: occupancyOf(previous),
     previous,
+    draft: null,
   };
   scene.sync({ ...sceneInputFor(next), reducedMotion: true });
   return next;
@@ -2872,6 +2874,7 @@ describe("Mission control: whoever is not there yields the seat they had", () =>
       activityById: new Map(),
       viewport: VIEWPORT_WIDE,
       previous,
+      draft: null,
     });
   }
   /** The office of all three, and the plan after it with one still to come. */

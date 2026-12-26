@@ -10,6 +10,7 @@ import { busyAgentIds } from "@/lib/comm-graph/office/__tests__/busy-agent-ids";
 import { describe, expect, it } from "vitest";
 import { makeTestEpic } from "@/lib/comm-graph/office/office-test-epic";
 import { shownOfficePopulation } from "@/lib/comm-graph/office/__tests__/office-population-fixtures";
+import { officeLodForZoom } from "@/lib/comm-graph/office/office-lod";
 import {
   compareHeat,
   OFFICE_SIGN_FONT_PX,
@@ -232,6 +233,7 @@ function realObliqueSigns(viewId: "towers" | "building") {
     atWork: new Set(),
     viewport: { width: 1040, height: 700 },
     previous: null,
+    draft: null,
   });
   const names = new Map(
     epic.agents.map((person) => [person.id, `Name ${person.id}`]),
@@ -1289,6 +1291,7 @@ describe("officeFloorSignsToDraw - fixup 6 rule 1: one host label per building, 
         atWork: new Set(),
         viewport: { width: 1040, height: 700 },
         previous: null,
+        draft: null,
       });
       // An oblique storey stack: the shape the finding measured. Sixty floors
       // on Towers, twenty-eight on Building at this population - a two-digit
@@ -1371,6 +1374,7 @@ describe("officeFloorSignsToDraw - fixup 6 rule 1: one host label per building, 
       atWork: new Set(),
       viewport: { width: 1040, height: 700 },
       previous: null,
+      draft: null,
     });
     // The rule this case pins: Floor packs one floor PER HOST, so every group
     // in `officeFloorSignsToDraw`'s host map has exactly one member and the
@@ -1426,6 +1430,7 @@ describe("officeSignsToDraw - fixup 6 rule 3: bullpen and solo plates come down 
         atWork: new Set(),
         viewport: { width: 1040, height: 700 },
         previous: null,
+        draft: null,
       });
       const wideBullpens = layout.signs.filter(
         (sign) =>
@@ -1499,6 +1504,7 @@ describe("officeSignsToDraw - fixup 6 rule 3: bullpen and solo plates come down 
       atWork: new Set(),
       viewport: { width: 1040, height: 700 },
       previous: null,
+      draft: null,
     });
     const narrowBullpen = layout.signs.find(
       (sign) =>
@@ -1625,12 +1631,12 @@ describe("officeSignLetteredAt - fixture lettering waits for close-up", () => {
   it("draws no lettering at overview, whatever the kind, ownership or civic reading", () => {
     for (const kind of ALL_KINDS) {
       for (const ownerAgentId of [null, "agent-1"]) {
-        for (const civicReports of [false, true]) {
+        for (const reports of [false, true]) {
           expect(
             officeSignLetteredAt({
               sign: minimalSign({ kind, ownerAgentId }),
               lod: 0,
-              civicReports,
+              reports,
             }),
           ).toBe(false);
         }
@@ -1647,7 +1653,7 @@ describe("officeSignLetteredAt - fixture lettering waits for close-up", () => {
         officeSignLetteredAt({
           sign: minimalSign({ kind, ownerAgentId: null }),
           lod: 2,
-          civicReports: false,
+          reports: false,
         }),
       ).toBe(true);
     }
@@ -1659,7 +1665,7 @@ describe("officeSignLetteredAt - fixture lettering waits for close-up", () => {
         officeSignLetteredAt({
           sign: minimalSign({ kind, ownerAgentId: null }),
           lod: 1,
-          civicReports: false,
+          reports: false,
         }),
       ).toBe(true);
     }
@@ -1668,13 +1674,13 @@ describe("officeSignLetteredAt - fixture lettering waits for close-up", () => {
   it("letters a civic sign at office zoom only when its reading actually carries the room's counter", () => {
     const reporting = minimalSign({ kind: "civic", civicRoomId: "civic/1" });
     expect(
-      officeSignLetteredAt({ sign: reporting, lod: 1, civicReports: true }),
+      officeSignLetteredAt({ sign: reporting, lod: 1, reports: true }),
     ).toBe(true);
     // A counterless reading - the help desk, or a ward too narrow for its
     // own number here - is a fixture at this band: `FRONT DESK` said
     // nothing new on the first frame and says nothing new on this one.
     expect(
-      officeSignLetteredAt({ sign: reporting, lod: 1, civicReports: false }),
+      officeSignLetteredAt({ sign: reporting, lod: 1, reports: false }),
     ).toBe(false);
   });
 
@@ -1684,7 +1690,7 @@ describe("officeSignLetteredAt - fixture lettering waits for close-up", () => {
         officeSignLetteredAt({
           sign: minimalSign({ kind, ownerAgentId: "agent-1" }),
           lod: 1,
-          civicReports: false,
+          reports: false,
         }),
       ).toBe(true);
       // No owner: the plan's own written summary ("Solo desks", "Bullpen ·
@@ -1694,7 +1700,7 @@ describe("officeSignLetteredAt - fixture lettering waits for close-up", () => {
         officeSignLetteredAt({
           sign: minimalSign({ kind, ownerAgentId: null }),
           lod: 1,
-          civicReports: false,
+          reports: false,
         }),
       ).toBe(false);
     }
@@ -1705,7 +1711,7 @@ describe("officeSignLetteredAt - fixture lettering waits for close-up", () => {
       officeSignLetteredAt({
         sign: minimalSign({ kind: "area", ownerAgentId: null }),
         lod: 1,
-        civicReports: false,
+        reports: false,
       }),
     ).toBe(false);
   });
@@ -1874,6 +1880,7 @@ describe("officeCivicSignText - the civic counter ladder", () => {
       atWork: new Set(),
       viewport: { width: 1040, height: 700 },
       previous: null,
+      draft: null,
     });
     const desk = layout.floors[0].civic.find(
       (room) => room.kind === "help-desk",
@@ -1920,6 +1927,7 @@ describe("officeCivicSignText - the civic counter ladder", () => {
       atWork: new Set(),
       viewport: { width: 1040, height: 700 },
       previous: null,
+      draft: null,
     });
     const desk = layout.floors[0].civic.find(
       (room) => room.kind === "help-desk",
@@ -2468,6 +2476,7 @@ describe("officeSignsToDraw - a civic sign's mount follows its room's enclosure"
       atWork: new Set(),
       viewport: { width: 1040, height: 700 },
       previous: null,
+      draft: null,
     });
     // Every floor's own rooms, not just the first - Floor packs one floor
     // PER HOST, and nothing here assumes this fixture has only one.
@@ -2586,6 +2595,7 @@ describe("officeSignsToDraw - every non-civic sign kind mounts on a wall", () =>
       atWork: new Set(),
       viewport: { width: 1040, height: 700 },
       previous: null,
+      draft: null,
     });
     const floorRoom = floorLayout.signs.find((sign) => sign.kind === "room");
     const floorPod = floorLayout.signs.find((sign) => sign.kind === "pod");
@@ -2733,6 +2743,7 @@ describe("officeSignsToDraw - a floating civic sign's clearance is its room's ow
       atWork: new Set(),
       viewport: { width: 1040, height: 700 },
       previous: null,
+      draft: null,
     });
     const projector = OFFICE_VIEWS[viewId].painter.projector(layout);
     const civicRooms = layout.floors.flatMap((floor) => floor.civic);
@@ -2898,4 +2909,150 @@ describe("officeSignsToDraw - a floating civic sign's clearance is its room's ow
     // above would have passed over an empty set.
     expect(sawALiftedRoom).toBe(true);
   });
+});
+
+describe("officeSignsToDraw - a plate that is its group's board too", () => {
+  const EVERYONE = Array.from({ length: 13 }, (_unused, index) => `m${index}`);
+  const NAMES = new Map([["m0", "Ada King"]]);
+
+  interface Plate {
+    readonly ownerAgentId: string | null;
+    readonly isBoardToo: boolean;
+    /** Who the sign is about; only those `visible` are counted. */
+    readonly agentIds: ReadonlyArray<string>;
+    readonly visible: ReadonlyArray<string>;
+    readonly statusById: ReadonlyMap<string, OfficeAgentStatus>;
+  }
+  function plateOf(count: number): Plate {
+    const agentIds = EVERYONE.slice(0, count);
+    return {
+      ownerAgentId: "m0",
+      isBoardToo: true,
+      agentIds,
+      visible: agentIds,
+      statusById: new Map(),
+    };
+  }
+  /** What the plate over one desk, two tiles wide, reads at `zoom`. */
+  function plateReads(plate: Plate, zoom: number): string | null {
+    const solo = plate.ownerAgentId === null;
+    const drawn = officeSignsToDraw({
+      floors: [],
+      civicTally: NO_CIVIC_COUNTS,
+      clock: STILL_SIGN_CLOCK,
+      signs: [
+        {
+          kind: "plate",
+          tile: { col: 0, row: 0 },
+          widthTiles: 2,
+          text: solo ? "Bullpen" : "Ada King",
+          ownerAgentId: plate.ownerAgentId,
+          hostId: null,
+          agentIds: plate.agentIds,
+          civicRoomId: null,
+          rungs: solo ? ["Bullpen", "BP"] : "name",
+          isBoardToo: plate.isBoardToo,
+        },
+      ],
+      visibleAgentIds: new Set(plate.visible),
+      statusById: plate.statusById,
+      nameById: NAMES,
+      hostNameById: new Map(),
+      zoom,
+      measure,
+      projector: SHIFTED_PROJECTOR,
+      lod: officeLodForZoom(zoom),
+    });
+    return drawn.at(0)?.text ?? null;
+  }
+  /** What a board one tile wide says of the same people at `zoom`. */
+  function boardReads(plate: Plate, zoom: number): string | null {
+    const drawn = officeSignsToDraw({
+      floors: [],
+      civicTally: NO_CIVIC_COUNTS,
+      clock: STILL_SIGN_CLOCK,
+      signs: [boardSign({ agentIds: plate.agentIds, widthTiles: 1 })],
+      visibleAgentIds: new Set(plate.visible),
+      statusById: plate.statusById,
+      nameById: NAMES,
+      hostNameById: new Map(),
+      zoom,
+      measure,
+      projector: SHIFTED_PROJECTOR,
+      lod: officeLodForZoom(zoom),
+    });
+    return drawn.at(0)?.text ?? null;
+  }
+
+  it.each([
+    { zoom: 0.5, reads: null },
+    { zoom: 0.9, reads: "AK" },
+    { zoom: 1, reads: "2" },
+    { zoom: 1.2, reads: "AK 2" },
+    { zoom: 1.6, reads: "AK · 2" },
+    { zoom: 2, reads: "A King 2" },
+    { zoom: 2.4, reads: "Ada King 2" },
+    { zoom: 3, reads: "Ada King · 2" },
+  ])(
+    "reads $reads for a team of two at zoom $zoom: the count beside the longest name that fits",
+    ({ zoom, reads }) => {
+      expect(plateReads(plateOf(2), zoom)).toBe(reads);
+    },
+  );
+
+  it.each([
+    { zoom: 0.8, reads: null },
+    { zoom: 1, reads: "2" },
+    { zoom: 1.2, reads: "BP 2" },
+    { zoom: 1.55, reads: "BP · 2" },
+    { zoom: 2.2, reads: "Bullpen 2" },
+    { zoom: 2.6, reads: "Bullpen · 2" },
+  ])(
+    "reads $reads for two solos at zoom $zoom, from the office band on",
+    ({ zoom, reads }) => {
+      expect(plateReads({ ...plateOf(2), ownerAgentId: null }, zoom)).toBe(
+        reads,
+      );
+    },
+  );
+
+  it("says no count on a plate that is not a board, and keeps a solos' one for close-up", () => {
+    const plain = { ...plateOf(2), isBoardToo: false };
+
+    expect(plateReads(plain, 3)).toBe("Ada King");
+    expect(plateReads({ ...plain, ownerAgentId: null }, 1.2)).toBeNull();
+  });
+
+  it("says the plain name where a board that narrow says only that it has something", () => {
+    const twelve = plateOf(12);
+
+    expect(boardReads(twelve, 1)).toBe("…");
+    expect(plateReads(twelve, 1)).toBe("AK");
+    expect(plateReads(twelve, 1.4)).toBe("AK 12");
+  });
+
+  it("counts the people shown, not everybody the sign is about", () => {
+    const plate = { ...plateOf(3), visible: ["m0", "m1"] };
+
+    expect(plateReads(plate, 3)).toBe("Ada King · 2");
+  });
+
+  it.each([
+    { zoom: 4, people: 2, board: "1D 0W 1I", reads: "AK · 1D0W1I" },
+    { zoom: 6, people: 3, board: "1D 0W 1I 1A", reads: "AK 1D0W1I1A" },
+  ])(
+    "spells the states no longer than a board one tile wide does at zoom $zoom",
+    ({ zoom, people, board, reads }) => {
+      const plate = {
+        ...plateOf(people),
+        statusById: new Map<string, OfficeAgentStatus>([
+          ["m0", "working"],
+          ["m2", "archived"],
+        ]),
+      };
+
+      expect(boardReads(plate, zoom)).toBe(board);
+      expect(plateReads(plate, zoom)).toBe(reads);
+    },
+  );
 });

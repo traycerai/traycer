@@ -203,6 +203,7 @@ function planInputFor(args: {
     activityById: new Map<string, number>(),
     viewport: CANVAS,
     previous: null,
+    draft: null,
   };
 }
 
@@ -213,7 +214,6 @@ function sceneInputFor(args: {
   const { agents, statusById } = args;
   return {
     agents,
-    recordedAgents: agents,
     visibleAgentIds: new Set(agents.map((agent) => agent.id)),
     statusById,
     partition: shownOfficePopulation({

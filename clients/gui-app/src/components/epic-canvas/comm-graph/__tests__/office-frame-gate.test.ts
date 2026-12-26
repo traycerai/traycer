@@ -402,7 +402,6 @@ function input(
 ): OfficeSceneInput {
   return {
     agents,
-    recordedAgents: agents,
     statusById: statuses,
     partition: shownOfficePopulation({
       agents,

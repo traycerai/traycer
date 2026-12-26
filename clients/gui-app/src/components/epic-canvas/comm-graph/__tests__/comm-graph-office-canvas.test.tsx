@@ -580,7 +580,6 @@ function envelopeRect(visibleIds: ReadonlySet<string>): OfficeRect {
   const statusById = new Map<string, OfficeAgentStatus>();
   const base: OfficeSceneInput = {
     agents,
-    recordedAgents: agents,
     visibleAgentIds: visibleIds,
     statusById,
     partition: shownOfficePopulation({
@@ -633,7 +632,6 @@ function sceneWhereabouts(
   const ids = new Set(agents.map((agent) => agent.id));
   scene.sync({
     agents,
-    recordedAgents: agents,
     visibleAgentIds: ids,
     statusById,
     partition: shownOfficePopulation({
@@ -2491,7 +2489,6 @@ describe("CommGraphOfficeCanvas", () => {
     ]);
     scene.sync({
       agents,
-      recordedAgents: agents,
       visibleAgentIds: ids,
       statusById,
       partition: shownOfficePopulation({
@@ -3086,7 +3083,6 @@ describe("CommGraphOfficeCanvas", () => {
     const input = syncSpy.mock.lastCall?.[0];
     expect(input?.partition.members.get(ORCHESTRATOR.id)?.named).toBe(false);
     expect(input?.partition.members.get(REVIEWER.id)?.named).toBe(true);
-    expect(input?.recordedAgents).toEqual([ORCHESTRATOR, REVIEWER]);
     expect(input?.cursorMs).toBe(5_000);
     expect(input?.clockMs).toBe(5_000);
   });
@@ -5702,7 +5698,6 @@ describe("CommGraphOfficeCanvas fixups 1 and 2 - renderer projection, semantic z
     }): OfficeSceneInput {
       return {
         agents: args.agents,
-        recordedAgents: args.agents,
         visibleAgentIds: args.ids,
         statusById: new Map(),
         partition: shownOfficePopulation({
@@ -6664,7 +6659,6 @@ describe("CommGraphOfficeCanvas fixups 1 and 2 - renderer projection, semantic z
       const probeStatusById = new Map<string, OfficeAgentStatus>();
       probe.sync({
         agents,
-        recordedAgents: agents,
         visibleAgentIds: ids,
         statusById: probeStatusById,
         partition: shownOfficePopulation({
@@ -7364,7 +7358,6 @@ describe("CommGraphOfficeCanvas fixup 2 - real Towers semantic zoom", () => {
     const scene = new OfficeScene(OFFICE_VIEWS.towers, null);
     scene.sync({
       agents,
-      recordedAgents: agents,
       visibleAgentIds: new Set(agents.map((person) => person.id)),
       statusById,
       partition: shownOfficePopulation({
@@ -7622,7 +7615,6 @@ describe("CommGraphOfficeCanvas fixup 2 - real Towers semantic zoom", () => {
       const scene = new OfficeScene(OFFICE_VIEWS.towers, null);
       scene.sync({
         agents,
-        recordedAgents: agents,
         visibleAgentIds: new Set(agents.map((person) => person.id)),
         statusById,
         partition: shownOfficePopulation({
@@ -7964,6 +7956,7 @@ describe("CommGraphOfficeCanvas - Mission control ward beacon", () => {
         height: BOUNDING_RECT_STUB.height,
       },
       previous: null,
+      draft: null,
     });
   }
 

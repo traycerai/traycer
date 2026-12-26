@@ -64,7 +64,6 @@ export function partitionOf(picture: Picture): OfficePopulation {
 export function inputOf(picture: Picture): OfficeSceneInput {
   return {
     agents: picture.agents,
-    recordedAgents: picture.agents,
     visibleAgentIds: new Set(picture.agents.map((one) => one.id)),
     statusById: picture.statusById,
     partition: partitionOf(picture),

@@ -13,12 +13,12 @@ import {
   officeAgentIsShown,
   officeGroupOf,
   officePlateSpans,
+  officeRoomAdmits,
   officeRoomPlates,
   withOfficeLettering,
   type OfficeGroupId,
   type OfficeLettering,
   type OfficePlate,
-  type OfficePlateSpan,
   type OfficeRoomSeating,
 } from "@/lib/comm-graph/office/office-room-plates";
 import {
@@ -341,13 +341,23 @@ function levelsFor({ bins, wings }: BuildingSize): number {
 function desksIn({ bins, wings }: BuildingSize): number {
   return STOREY_DESKS * (2 * wings + bins.length);
 }
-/** Whom to build for: an office with nobody in it is one building. */
+function hostWithNobody(hostId: string | null): OfficeHostPopulation {
+  return { hostId, hqAgentId: null, teams: [], solos: [] };
+}
+/**
+ * Whom to build for: each computer, and any that has a building in the draft.
+ * An office with nobody in it is one building.
+ */
 function hostsToBuildFor(
-  partition: OfficePopulation,
+  { hosts }: OfficePopulation,
+  drafted: Iterable<string | null>,
 ): ReadonlyArray<OfficeHostPopulation> {
-  return partition.hosts.length > 0
-    ? partition.hosts
-    : [{ hostId: null, hqAgentId: null, teams: [], solos: [] }];
+  const peopled = new Set(hosts.map(({ hostId }) => hostId));
+  const all = [
+    ...hosts,
+    ...[...drafted].filter((id) => !peopled.has(id)).map(hostWithNobody),
+  ];
+  return all.length > 0 ? all : [hostWithNobody(null)];
 }
 interface StoreyPlacement {
   readonly wing: number;
@@ -439,15 +449,18 @@ function addBuilding(
   packing: ObliquePacking,
   host: OfficeHostPopulation,
   input: OfficePlanInput,
+  drafted: Building | undefined,
 ): void {
   const previousBuilding = packing.buildings.at(-1);
-  const size = sizeBuilding(
+  const sized = sizeBuilding(
     packing.mode,
     host,
     input.viewport,
     previousBuilding?.wings ?? null,
   );
-  const { bins, quiet, wings } = size;
+  const wings = Math.max(sized.wings, drafted?.wings ?? 0);
+  const size = { ...sized, wings };
+  const { bins, quiet } = size;
   const levels = levelsFor(size);
   const topOffset =
     (packing.storeys.find((storey) => storey.kind === "hq")?.row ?? 2) - 2;
@@ -461,7 +474,7 @@ function addBuilding(
     width: buildingWidth(packing.mode, wings),
     plazaRow: topOffset + 6 + 4 * levels,
     quietRows: 0,
-    residents: 0,
+    residents: drafted?.residents ?? 0,
   };
   const buildingIndex = packing.buildings.length;
   packing.buildings.push(building);
@@ -617,7 +630,6 @@ class ArrivalSeats {
   private readonly plain = new ArrivalSeatQueue();
   private readonly bySlotId = new Map<string, ArrivalSeat>();
   private nextStorey = 0;
-  private freeCount = 0;
 
   constructor(packing: ObliquePacking, growth: Growth, buildingIndex: number) {
     this.packing = packing;
@@ -633,8 +645,25 @@ class ArrivalSeats {
     this.indexNewStoreys();
   }
 
-  get availableCount(): number {
-    return this.freeCount;
+  /**
+   * Whether there are too few free desks for each of these agents to take one:
+   * in a room of their own group, or else outside every team's room.
+   */
+  isShortFor(agentIds: ReadonlyArray<string>): boolean {
+    const free = new Map<OfficeGroupId, number>();
+    for (const { slotIndex, storey, taken } of this.bySlotId.values()) {
+      if (taken) continue;
+      const { room } = storey.slots[slotIndex];
+      const group = room === null ? null : (this.groupByRoom.get(room) ?? null);
+      free.set(group, (free.get(group) ?? 0) + 1);
+    }
+    return !agentIds.every((agentId) => {
+      const own = officeGroupOf(this.partition, agentId) ?? null;
+      const group = (free.get(own) ?? 0) > 0 ? own : null;
+      const left = free.get(group) ?? 0;
+      free.set(group, left - 1);
+      return left > 0;
+    });
   }
 
   grow(): void {
@@ -739,14 +768,9 @@ class ArrivalSeats {
   }
 
   private sit(agentId: string, seat: ArrivalSeat): void {
-    this.take(seat);
+    seat.taken = true;
     this.assigned.add(seat.slot.id);
     this.packing.assignment.set(agentId, seat.slot.id);
-  }
-
-  private take(seat: ArrivalSeat): void {
-    seat.taken = true;
-    this.freeCount -= 1;
   }
 
   private putIn(room: Room, seat: ArrivalSeat): void {
@@ -756,7 +780,7 @@ class ArrivalSeats {
   /** Keeps a free desk for the next of a room, and no longer for anybody. */
   private setAside(room: Room, seat: ArrivalSeat): void {
     this.putIn(room, seat);
-    this.take(seat);
+    seat.taken = true;
     const slot = seat.storey.slots[seat.slotIndex];
     this.indexSlot(seat.storey, seat.slotIndex, slot);
   }
@@ -812,7 +836,6 @@ class ArrivalSeats {
     if (this.assigned.has(slot.id) || this.occupancy.has(slot.id)) return;
     const seat: ArrivalSeat = { storey, slotIndex, slot, taken: false };
     this.bySlotId.set(slot.id, seat);
-    this.freeCount += 1;
     if (slot.room === null) {
       this.plain.add(seat);
       return;
@@ -855,10 +878,20 @@ function hqStandsElsewhere(
       hqAgentId !== null && packing.assignment.get(hqAgentId) !== seatId,
   );
 }
+/** The computer whose building each seat is in. */
+function hostIdBySeat(
+  packing: ObliquePacking,
+): ReadonlyMap<string, string | null> {
+  return new Map(
+    packing.storeys.flatMap(({ building, slots }) =>
+      slots.map(({ id }) => [id, packing.buildings[building].hostId] as const),
+    ),
+  );
+}
 /**
- * Gives up the seats of everybody who left, who now belongs on the other side
- * of the quiet stack, or who has gained or lost the corner office. Everybody
- * else keeps theirs.
+ * Gives up the seats of everybody who left, who is on another computer now, who
+ * belongs on the other side of the quiet stack, or who has gained or lost the
+ * corner office. Everybody else keeps theirs.
  *
  * Answers the seats that are still spoken for.
  */
@@ -868,11 +901,14 @@ function releaseSeats(
   quiet: ReadonlySet<string>,
 ): Map<string, string> {
   const { members } = input.partition;
+  const hostIdOf = hostIdBySeat(packing);
   const corners = cornerSeats(packing, input.partition);
   const hqIds = new Set(corners.values());
   const spokenFor = new Map(input.occupancy);
   const keeps = (agentId: string, seatId: string): boolean => {
-    if (!members.has(agentId)) return false;
+    const member = members.get(agentId);
+    if (member === undefined) return false;
+    if (member.hostId !== hostIdOf.get(seatId)) return false;
     if (packing.cubby.get(agentId) !== quiet.has(agentId)) return false;
     if ((spokenFor.get(seatId) ?? agentId) !== agentId) return false;
     const hqAgentId = corners.get(seatId);
@@ -930,6 +966,7 @@ function placesAgain(
 ): PlacesBack {
   const placeOf = new Map<string, string>();
   const wakerAt = new Map<string, string>();
+  const hostIdOf = hostIdBySeat(packing);
   const holders = new Map(holdersOf(packing));
   const given = new Set<string>();
   const giveBack = (agentId: string, seatId: string): void => {
@@ -948,22 +985,22 @@ function placesAgain(
       partition,
       holdersSeen(holders, placesHad),
     );
-    const hasUseFor = (slot: Slot, isDesk: boolean, id: string): boolean => {
-      const agentClass = partition.classOf(id);
-      if (agentClass === null || agentClass === "hq") return false;
-      if (isDesk ? quiet.has(id) && !atWork.has(id) : !quiet.has(id)) {
-        return false;
-      }
-      const title = slot.room === null ? [] : (plates.get(slot.room) ?? []);
-      const team = title.at(0)?.group ?? null;
-      return team === null || team === officeGroupOf(partition, id);
+    const hasUseFor = ({ id, room }: Slot, agentId: string): boolean => {
+      const member = partition.members.get(agentId);
+      if (member === undefined || member.agentClass === "hq") return false;
+      if (member.hostId !== hostIdOf.get(id)) return false;
+      return officeRoomAdmits(plates, room, officeGroupOf(partition, agentId));
     };
     for (const { kind, slots } of packing.storeys) {
       const isDesk = kind !== "quiet";
+      const isWanted = (agentId: string): boolean =>
+        isDesk
+          ? !quiet.has(agentId) || atWork.has(agentId)
+          : quiet.has(agentId);
       for (const slot of slots.filter(({ id }) => !given.has(id))) {
         const agentId = placesHad
           .get(slot.id)
-          ?.find((had) => hasUseFor(slot, isDesk, had));
+          ?.find((had) => isWanted(had) && hasUseFor(slot, had));
         const holder = holders.get(slot.id);
         if (agentId === undefined || holder === agentId) continue;
         // Whoever is not there yields to somebody who is, and stays at it.
@@ -1076,7 +1113,7 @@ function growPacking(packing: ObliquePacking, input: OfficePlanInput): void {
     const index = buildingIndexByHost.get(host.hostId);
     if (index === undefined) {
       const addedIndex = packing.buildings.length;
-      addBuilding(packing, host, input);
+      addBuilding(packing, host, input, undefined);
       buildingIndexByHost.set(host.hostId, addedIndex);
       continue;
     }
@@ -1108,22 +1145,34 @@ function deskNeeds(
   }
   return needs;
 }
-/** Adds levels until no building has fewer desks than one opened now. */
+function desksOf(packing: ObliquePacking, buildingIndex: number): number {
+  const storeys = packing.storeys.filter(
+    ({ building, kind }) =>
+      building === buildingIndex && (kind === "live" || kind === "hq"),
+  );
+  return STOREY_DESKS * storeys.length;
+}
+/**
+ * Adds levels until no building has fewer desks than one opened now, or than it
+ * had in the draft.
+ */
 function growToSize(
   packing: ObliquePacking,
   { partition, viewport }: OfficeFacts,
+  draft: ObliquePacking | null,
 ): void {
   const toHave = desksToHave(partition, (hosts) =>
     deskNeeds(packing.mode, hosts, viewport),
   );
-  const isShort = (building: Building, index: number): boolean => {
-    const storeys = packing.storeys.filter(
-      ({ building: of, kind }) =>
-        of === index && (kind === "live" || kind === "hq"),
-    );
-    const desks = STOREY_DESKS * storeys.length;
-    return desks < (toHave.get(building.hostId) ?? 0);
-  };
+  const drafted = new Map(
+    draft?.buildings.map(({ hostId }, index) => [
+      hostId,
+      desksOf(draft, index),
+    ]),
+  );
+  const isShort = ({ hostId }: Building, index: number): boolean =>
+    desksOf(packing, index) <
+    Math.max(toHave.get(hostId) ?? 0, drafted.get(hostId) ?? 0);
   while (packing.buildings.some(isShort)) growLive(packing);
 }
 /** Notes how many people each building has had at once. */
@@ -1183,23 +1232,40 @@ function growHost(
   const [standingSolos, ...standingTeams] = arrivals.seatBack(standing);
   for (const team of standingTeams) arrivals.assignTeam(team);
   for (const agentId of standingSolos) arrivals.assignTeam([agentId]);
-  const shortage = input.needsCapacity.filter(
+  const short = input.needsCapacity.filter(
     (id) => input.partition.members.get(id)?.hostId === host.hostId,
-  ).length;
-  while (arrivals.availableCount < shortage) arrivals.grow();
+  );
+  while (arrivals.isShortFor(short)) arrivals.grow();
+}
+function packingOf(
+  layout: OfficeLayout | null,
+  mode: ObliqueMode,
+): ObliquePacking | null {
+  const packing = layout?.frozen;
+  return packing instanceof ObliquePacking && packing.mode === mode
+    ? packing
+    : null;
 }
 function recipe(input: OfficePlanInput, mode: ObliqueMode): ObliquePacking {
-  const previous = input.previous?.frozen;
-  const isLater = previous instanceof ObliquePacking && previous.mode === mode;
-  const packing = isLater ? copyPacking(previous) : new ObliquePacking(mode);
-  if (isLater) {
-    growPacking(packing, input);
-    growToSize(packing, input);
-  } else {
-    for (const host of hostsToBuildFor(input.partition)) {
-      addBuilding(packing, host, input);
+  const previous = packingOf(input.previous, mode);
+  const draft = packingOf(input.draft, mode);
+  const packing =
+    previous === null ? new ObliquePacking(mode) : copyPacking(previous);
+  if (previous === null) {
+    const drafted = new Map(
+      draft?.buildings
+        .filter(({ residents }) => residents > 0)
+        .map((building) => [building.hostId, building]),
+    );
+    for (const host of hostsToBuildFor(input.partition, drafted.keys())) {
+      addBuilding(packing, host, input, drafted.get(host.hostId));
     }
+  } else {
+    growPacking(packing, input);
   }
+  growToSize(packing, input, draft);
+  // Nothing has moved in an office that nobody has seen.
+  if (previous === null) packing.shift = 0;
   countResidents(packing, input.partition);
   return packing;
 }
@@ -2021,13 +2087,16 @@ function soloReadings(
   mode: ObliqueMode,
   count: number,
 ): readonly [string, ...string[]] {
-  if (mode === "towers") return ["Solo desks", "Solos", "SD"];
+  if (mode === "towers") return soloNames(mode);
   return [
     `Bullpen · ${count} live solos`,
     `Bullpen · ${count}`,
-    "Bullpen",
-    "BP",
+    ...soloNames(mode),
   ];
+}
+/** The words of it alone, for a plate that says the count another way. */
+function soloNames(mode: ObliqueMode): readonly [string, ...string[]] {
+  return mode === "towers" ? ["Solo desks", "Solos", "SD"] : ["Bullpen", "BP"];
 }
 /** Where a room stands on its storey: from its first desk to its last. */
 function roomColumns(
@@ -2080,8 +2149,40 @@ function dimmedSeats(
 interface StoreyFacts {
   readonly packing: ObliquePacking;
   readonly facts: OfficeFacts;
-  readonly holders: ReadonlyMap<string, string>;
   readonly names: ReadonlyMap<string, string>;
+  /** The teams that have two desks side by side somewhere, so a board there. */
+  readonly teamsWithRun: ReadonlySet<OfficeGroupId>;
+  /** How many solos have a desk in each building. */
+  readonly solosIn: ReadonlyMap<number, number>;
+}
+/** A plate of a room, and the desks of the room that it hangs over. */
+interface HungPlate {
+  readonly storey: Storey;
+  readonly plate: OfficePlate;
+  readonly slots: ReadonlyArray<Slot>;
+}
+function hangPlates(
+  packing: ObliquePacking,
+  partition: OfficePopulation,
+  plates: ReadonlyMap<string, ReadonlyArray<OfficePlate>>,
+): ReadonlyArray<HungPlate> {
+  const holders = holdersOf(packing);
+  return packing.storeys.flatMap((storey) =>
+    storey.rooms.flatMap((room) => {
+      const roomPlateList = plates.get(room.id);
+      if (roomPlateList === undefined) return [];
+      const slots = storey.slots.filter((slot) => slot.room === room.id);
+      return officePlateSpans(
+        roomPlateList,
+        slots.map((slot) => holders.get(slot.id) ?? null),
+        partition,
+      ).map(({ from, plate, until }) => ({
+        storey,
+        plate,
+        slots: slots.slice(from, until),
+      }));
+    }),
+  );
 }
 /** The HQ's board, which reads everybody there is in the building. */
 function hqBoardSign(
@@ -2111,65 +2212,61 @@ function plateText(
   if (group !== null) return names.get(group) ?? "Team";
   return soloReadings(packing.mode, agentIds.length)[0];
 }
-/** A plate over its people's desks, and their count where there is room for it. */
+/**
+ * Whether a group is due a board: where an office opened now has two desks side
+ * by side for it. That is a fact of who is here, whatever desks they have.
+ */
+function isDueBoard(
+  { facts, packing, solosIn }: StoreyFacts,
+  { plate, storey }: HungPlate,
+): boolean {
+  const { agentIds, group } = plate;
+  if (group === null) return (solosIn.get(storey.building) ?? 0) > 1;
+  if (facts.partition.classOf(group) === "hq") return false;
+  return agentIds.length + roomReserve(packing.mode) > 1;
+}
+/** A plate over its people's desks, and what a board says of them if one is due. */
 function plateSigns(
   storeyFacts: StoreyFacts,
-  storey: Storey,
-  span: OfficePlateSpan,
-  slots: ReadonlyArray<Slot>,
+  hung: HungPlate,
 ): ReadonlyArray<ObliqueSign> {
-  const { packing } = storeyFacts;
-  const { agentIds, group } = span.plate;
-  const { col } = slots[span.from];
-  const cols = slots[span.until - 1].col + 2 - col;
-  // A POD TOO NARROW TO LETTER BOTH ITS PLATE AND ITS BOARD CARRIES NO COUNT:
-  // the plate keeps the tile.
+  const { packing, teamsWithRun } = storeyFacts;
+  const { plate, slots, storey } = hung;
+  const { agentIds, group } = plate;
+  const { col } = slots[0];
+  const cols = slots[slots.length - 1].col + 2 - col;
+  // THE BOARD TAKES THE LAST TILE OF ITS OWN PEOPLE'S DESKS, and the plate stops
+  // short of it. The two are lettered on one row, so they can only stand side by
+  // side: a board hangs eight world pixels lower, which no zoom makes as much as
+  // the fourteen pixels a plate's backing is high.
   //
-  // The board stands on the pod's LAST tile, inside the plate's own span, so
-  // the two labels overlap horizontally in every pod whose name letters that
-  // far - and the only thing that ever separated them is vertical, the eight
-  // world pixels a `pod-plate` board hangs below a bare one. THAT CANNOT WORK
-  // AT ANY ZOOM: the separation scales with the camera and a plate's backing
-  // is a fixed fourteen pixels, so 8 world px is 12.8 at close-up and short by
-  // 1.2. Measured: 13 pairs in Towers at 309 and at 1,000, 2 at 12, 1 in
-  // Building - `TEAM-0-LEAD` printed 10.4 px into its own team's count.
-  //
-  // So the plate stops short of the tile its board letters, which is the rule
-  // already stated - a plate is its own arc segment wide - with the
-  // segment measured honestly: a board's tile is a FIXTURE's, like the
-  // partition beside it, not the plate's to letter over.
-  //
-  // And where that leaves the plate less than two tiles, the BOARD gives way
-  // instead: a two-desk pod cannot carry both readings, and a count on two
-  // desks is the fact those two desks already show, while a name cut to fit
-  // one tile comes out as manufactured initials (`A-ROOT` resolved to `AR`,
-  // measured) - which reads as wrong rather than as short, and is the rung
-  // removed from the HQ board's ladder for that reason. The board
-  // PROP stays either way: it is furniture, and only its lettering is what a
-  // narrow pod has no room for.
-  //
-  // The fixture stands on the room's last tile, so of a room's plates only the
-  // one that reaches it can have a count.
-  const boardLettered =
-    span.until === slots.length && cols - BOARD_PLATE_TILES >= PLATE_MIN_TILES;
+  // A SINGLE DESK HAS NO TILE FOR BOTH. One tile letters a name as its initials,
+  // which read as another name, so there the plate says the board's part too -
+  // unless the team has a board elsewhere, which counts the whole of it. A room
+  // of solos counts its own, so none of them speaks for another.
+  const isDue = isDueBoard(storeyFacts, hung);
+  const hasBoard = isDue && cols - BOARD_PLATE_TILES >= PLATE_MIN_TILES;
+  const isBoardToo = isDue && !hasBoard && !teamsWithRun.has(group);
+  const soloText = isBoardToo
+    ? soloNames(packing.mode)
+    : soloReadings(packing.mode, agentIds.length);
   const shared = {
     ownerAgentId: group,
     hostId: packing.buildings[storey.building].hostId,
     agentIds,
   };
-  const plate: ObliqueSign = {
+  const plateSign: ObliqueSign = {
     ...shared,
     kind: "plate",
     tile: { col, row: storey.row },
-    widthTiles: boardLettered ? cols - BOARD_PLATE_TILES : cols,
-    text: plateText(storeyFacts, span.plate),
-    // The pod's own width is the plate's budget, so a plate never reaches
-    // into the pod beside it - `cols` above is that width, and this is what
-    // makes the renderer honour it rather than centring whatever it is given.
-    rungs:
-      group === null ? soloReadings(packing.mode, agentIds.length) : "name",
+    widthTiles: hasBoard ? cols - BOARD_PLATE_TILES : cols,
+    text: plateText(storeyFacts, plate),
+    // The desks' own width is the plate's budget, so a plate never reaches over
+    // the ones beside them.
+    rungs: group === null ? soloText : "name",
+    isBoardToo,
   };
-  if (!boardLettered) return [plate];
+  if (!hasBoard) return [plateSign];
   const board: ObliqueSign = {
     ...shared,
     kind: "board",
@@ -2177,7 +2274,7 @@ function plateSigns(
     widthTiles: BOARD_PLATE_TILES,
     text: "",
   };
-  return [plate, board];
+  return [plateSign, board];
 }
 /** What the offices say at the play position, for the desks as they are. */
 function letteringOf(
@@ -2185,9 +2282,26 @@ function letteringOf(
   facts: OfficeFacts,
   plates: ReadonlyMap<string, ReadonlyArray<OfficePlate>>,
 ): OfficeLettering {
-  const holders = holdersOf(packing);
   const names = new Map(facts.agents.map((agent) => [agent.id, agent.name]));
-  const storeyFacts: StoreyFacts = { packing, facts, holders, names };
+  const hung = hangPlates(packing, facts.partition, plates);
+  const solosIn = new Map<number, number>();
+  for (const { plate, storey } of hung) {
+    if (plate.group !== null) continue;
+    const others = solosIn.get(storey.building) ?? 0;
+    solosIn.set(storey.building, others + plate.agentIds.length);
+  }
+  const teamsWithRun = new Set(
+    hung.flatMap(({ plate: { group }, slots }) =>
+      group !== null && slots.length > 1 ? [group] : [],
+    ),
+  );
+  const storeyFacts: StoreyFacts = {
+    packing,
+    facts,
+    names,
+    teamsWithRun,
+    solosIn,
+  };
   const rooms: OfficeRoom[] = [];
   const signs: OfficeSign[] = [];
   for (const storey of packing.storeys) {
@@ -2210,17 +2324,9 @@ function letteringOf(
         pods: [],
         visitTile: { col, row: aisle },
       });
-      const slots = storey.slots.filter((slot) => slot.room === room.id);
-      const spans = officePlateSpans(
-        roomPlateList,
-        slots.map((slot) => holders.get(slot.id) ?? null),
-        facts.partition,
-      );
-      for (const span of spans) {
-        for (const item of plateSigns(storeyFacts, storey, span, slots)) {
-          sign(signs, item);
-        }
-      }
+    }
+    for (const plate of hung.filter((item) => item.storey === storey)) {
+      for (const item of plateSigns(storeyFacts, plate)) sign(signs, item);
     }
   }
   return { rooms, signs };
@@ -2389,7 +2495,7 @@ function spareDesksOblique(
   const packing = layout.frozen;
   if (!(packing instanceof ObliquePacking)) return NO_SPARE_DESKS;
   const { partition, viewport } = facts;
-  return chooseSpareDesks(layout, partition, {
+  const spare = chooseSpareDesks(layout, partition, {
     desks: [...layout.seats.values()].filter((seat) => seat.kind === "desk"),
     lentSeatIds,
     needs: deskNeeds(packing.mode, officeHostsNow(partition), viewport),
@@ -2401,6 +2507,8 @@ function spareDesksOblique(
       return (slots[0].col + slots[slots.length - 1].col) / 2;
     },
   });
+  const plates = roomPlates(packing, partition, holdersOf(packing));
+  return { ...spare, plates };
 }
 function withDimmedSeats(
   layout: OfficeLayout,
@@ -2432,7 +2540,7 @@ export function planBuilding(input: OfficePlanInput): OfficeLayout {
 function measure(input: OfficePlanInput, mode: ObliqueMode): OfficeSize {
   // Auto measures fresh inputs: count room runs and cubby rows, without
   // allocating seats, signs, props, a walkability mask or a layout.
-  if (input.previous !== null) {
+  if (input.previous !== null || input.draft !== null) {
     const size = dimensions(recipe(input, mode));
     return {
       width: size.width * OFFICE_TILE,
@@ -2442,7 +2550,7 @@ function measure(input: OfficePlanInput, mode: ObliqueMode): OfficeSize {
   let width = 0;
   let height = 0;
   let previousWings: number | null = null;
-  for (const host of hostsToBuildFor(input.partition)) {
+  for (const host of hostsToBuildFor(input.partition, [])) {
     const size = sizeBuilding(mode, host, input.viewport, previousWings);
     const { quiet, wings } = size;
     width += buildingWidth(mode, wings) + (previousWings === null ? 0 : 4);

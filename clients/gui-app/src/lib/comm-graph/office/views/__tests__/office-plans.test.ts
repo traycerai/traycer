@@ -161,6 +161,7 @@ function planInputFor(args: {
     activityById: new Map<string, number>(),
     viewport: { width: 1040, height: 700 },
     previous: null,
+    draft: null,
     ...overrides,
   };
 }
@@ -173,7 +174,6 @@ function sceneInputFor(args: {
   const { agents, statusById, partition } = args;
   return {
     agents,
-    recordedAgents: agents,
     visibleAgentIds: new Set(agents.map((agent) => agent.id)),
     statusById,
     partition,
@@ -1744,6 +1744,7 @@ describe.each(["floor", "towers", "building"] as const)(
         activityById: new Map<string, number>(),
         viewport: { width: 1040, height: 700 },
         previous: null,
+        draft: null,
       });
 
       const wards = layout.floors.flatMap((floor) =>

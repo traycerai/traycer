@@ -53,6 +53,7 @@ const LAYOUT = planFloor({
   activityById: new Map(EPIC.agents.map((agent) => [agent.id, 0])),
   viewport: VIEWPORT,
   previous: null,
+  draft: null,
 } satisfies OfficePlanInput);
 /**
  * A narrowing THROUGH A FUNCTION, because a module-level `if (x === undefined)

@@ -59,6 +59,7 @@ function initialInput(
     activityById: new Map(epic.agents.map((agent) => [agent.id, 0])),
     viewport,
     previous: null,
+    draft: null,
   };
 }
 

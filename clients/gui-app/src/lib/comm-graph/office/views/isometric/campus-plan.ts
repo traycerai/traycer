@@ -189,6 +189,16 @@ interface CampusFrozen {
   readonly index: IsoPlanIndex;
   /** The group each room was laid out for, by the room's id. */
   readonly plannedFor: ReadonlyMap<string, OfficeGroupId>;
+  /** By computer, what the next plan makes no smaller. */
+  readonly shells: ReadonlyMap<string | null, CampusDistrictShell>;
+}
+
+/** What a district is never smaller than, however few people are in it. */
+interface CampusDistrictShell {
+  /** The most people there have been, whom its beds and benches are for. */
+  readonly residents: number;
+  readonly cols: number;
+  readonly rows: number;
 }
 
 /** A room, planned before it is placed. */
@@ -308,6 +318,7 @@ interface CampusDistrictPlan {
   readonly widthBudget: number;
   readonly cols: number;
   readonly rows: number;
+  readonly residents: number;
   /** The contract's own numbers for this host, from the one exported formula. */
   readonly beds: number;
   readonly chairs: number;
@@ -329,9 +340,11 @@ interface CampusDistrictPlan {
 function districtPlanFor(
   host: OfficeHostPopulation,
   agents: ReadonlyArray<OfficeAgentInput>,
+  shell: CampusDistrictShell | undefined,
 ): CampusDistrictPlan {
   const rooms = roomPlansFor(host, agents);
-  const { beds, chairs } = civicCapacityFor(agents.length);
+  const residents = Math.max(agents.length, shell?.residents ?? 0);
+  const { beds, chairs } = civicCapacityFor(residents);
   const blocks = [...amenityBlocksFor(chairs), ...rooms];
   const widthBudget = isoNearSquareWidth(blocks);
   const packed = isoShelfPack(blocks, widthBudget, 0, isoShelfStart(0, 0));
@@ -348,11 +361,18 @@ function districtPlanFor(
     hostId: host.hostId,
     rooms,
     widthBudget,
+    residents,
     beds,
     chairs,
     sickbayRow,
-    cols: Math.max(contentCols, sickbayCols(beds)) + ISO_DISTRICT_RING * 2,
-    rows: sickbayRow + SICKBAY_ROWS + ISO_DISTRICT_RING * 2,
+    cols: Math.max(
+      Math.max(contentCols, sickbayCols(beds)) + ISO_DISTRICT_RING * 2,
+      shell?.cols ?? 0,
+    ),
+    rows: Math.max(
+      sickbayRow + SICKBAY_ROWS + ISO_DISTRICT_RING * 2,
+      shell?.rows ?? 0,
+    ),
   };
 }
 
@@ -364,7 +384,11 @@ const EMPTY_HOST: OfficeHostPopulation = {
   solos: [],
 };
 
-function agentsByHost(input: OfficePlanInput): ReadonlyArray<{
+/** One group for each computer, and for any that has a district already. */
+function agentsByHost(
+  input: OfficePlanInput,
+  standing: Iterable<string | null>,
+): ReadonlyArray<{
   readonly host: OfficeHostPopulation;
   readonly agents: ReadonlyArray<OfficeAgentInput>;
 }> {
@@ -385,6 +409,11 @@ function agentsByHost(input: OfficePlanInput): ReadonlyArray<{
       agents: groups.get(isoHostKey(host.hostId)) ?? [],
     });
   }
+  const peopled = new Set(input.partition.hosts.map(({ hostId }) => hostId));
+  for (const hostId of standing) {
+    if (peopled.has(hostId)) continue;
+    ordered.push({ host: { ...EMPTY_HOST, hostId }, agents: [] });
+  }
   // An empty epic still gets one district: every consumer of `floors` assumes
   // there is at least one, and a campus with nobody on it is still a campus.
   if (ordered.length === 0) ordered.push({ host: EMPTY_HOST, agents: [] });
@@ -399,13 +428,17 @@ interface CampusWorld {
   >;
 }
 
-/** Districts take column bands in the partition's own host order. */
+/**
+ * Districts take column bands in the partition's own host order, and the ones
+ * with nobody in them any more come last.
+ */
 function planWorld(input: OfficePlanInput): CampusWorld {
+  const shells = shellsOf(input.previous ?? input.draft);
   const districts: Array<CampusDistrictPlan & { col: number }> = [];
   let col = 0;
   let rows = 0;
-  for (const group of agentsByHost(input)) {
-    const plan = districtPlanFor(group.host, group.agents);
+  for (const { agents, host } of agentsByHost(input, shells.keys())) {
+    const plan = districtPlanFor(host, agents, shells.get(host.hostId));
     districts.push({ ...plan, col });
     col += plan.cols + ISO_DISTRICT_GAP;
     rows = Math.max(rows, plan.rows);
@@ -1065,8 +1098,8 @@ export function planCampus(input: OfficePlanInput): OfficeLayout {
     lobbyTile: floors[0].lobbyTile,
     props,
     walkable: grid.walkable,
-    // NOT a packing: Campus carries nothing from one plan to the next. What is
-    // in there is about the layout this call just finished.
+    // NOT a packing: all that Campus carries from one plan to the next is how
+    // big it is. The rest is about the layout this call just finished.
     frozen: {
       kind: "campus",
       index: buildIsoIndex({
@@ -1079,6 +1112,14 @@ export function planCampus(input: OfficePlanInput): OfficeLayout {
         world.districts.flatMap((district) =>
           district.rooms.map((room) => [room.roomId, room.leadAgentId]),
         ),
+      ),
+      shells: new Map(
+        world.districts
+          .filter(({ residents }) => residents > 0)
+          .map(({ cols, hostId, residents, rows }) => [
+            hostId,
+            { residents, cols, rows },
+          ]),
       ),
     } satisfies CampusFrozen,
     shiftFromPrevious: null,
@@ -1094,6 +1135,10 @@ function isCampusFrozen(value: unknown): value is CampusFrozen {
     "kind" in value &&
     value.kind === "campus"
   );
+}
+
+function shellsOf(before: OfficeLayout | null): CampusFrozen["shells"] {
+  return isCampusFrozen(before?.frozen) ? before.frozen.shells : new Map();
 }
 
 /** Names every cabin after whoever is in it now. */

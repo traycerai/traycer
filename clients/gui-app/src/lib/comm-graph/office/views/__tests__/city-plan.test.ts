@@ -96,6 +96,7 @@ function inputFor(
     activityById,
     viewport,
     previous: null,
+    draft: null,
   };
 }
 
@@ -261,7 +262,6 @@ function sceneInputFor(
   const visibleAgentIds = new Set(agents.map((agent) => agent.id));
   return {
     agents,
-    recordedAgents: agents,
     visibleAgentIds,
     statusById,
     partition: shownOfficePopulation({
@@ -2012,6 +2012,7 @@ describe("planCity", () => {
       activityById: new Map<string, number>(),
       viewport: VIEWPORT_1280,
       previous: null,
+      draft: null,
     };
     const a = planCity(inputA);
 
@@ -3086,6 +3087,7 @@ describe("planCity's civic quarter", () => {
         activityById: new Map<string, number>(),
         viewport: VIEWPORT_1280,
         previous,
+        draft: null,
       });
     }
     if (previous === null) throw new Error("no grown layout");
@@ -3190,6 +3192,7 @@ describe("City: whoever is not there yields the seat they had", () => {
       activityById: new Map(),
       viewport: VIEWPORT_1280,
       previous,
+      draft: null,
     });
   }
   /** The office of all three, and the plan after it with one still to come. */

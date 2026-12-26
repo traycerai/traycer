@@ -648,9 +648,12 @@ interface Tiers {
   readonly fills: ReadonlyArray<SlotFill>;
 }
 
-/** The tiers that a new hall seats these people in. */
-function tiersFor(placements: ReadonlyArray<Placement>): Tiers {
-  const tierCounts = tiersToHold(placements.length);
+/** The tiers that a new hall seats these people in, for no fewer consoles. */
+function tiersFor(
+  placements: ReadonlyArray<Placement>,
+  consoles: number,
+): Tiers {
+  const tierCounts = tiersToHold(Math.max(placements.length, consoles));
   let centerCol = initialCenterCol(tierCounts);
   let slots = buildSlots(tierCounts, centerCol);
   let fills = emptyFills(slots.length);
@@ -671,7 +674,7 @@ function consoleNeeds(
   hosts: ReadonlyArray<OfficeHostPopulation>,
   hqId: string | null,
 ): OfficeDeskNeeds {
-  const { fills, slots } = tiersFor(placementsFor(partition, hosts, hqId));
+  const { fills, slots } = tiersFor(placementsFor(partition, hosts, hqId), 0);
   const withSpare = new Set(
     slots
       .filter((slot) => fills[slot.index].agentId === null)
@@ -691,17 +694,24 @@ function consolesToHave(
   return toHave.get(null) ?? 0;
 }
 
-function packFresh(input: OfficePlanInput): Packing {
+function packFresh(
+  input: OfficePlanInput,
+  draft: MissionControlFrozen | null,
+): Packing {
   const { agents, partition } = input;
   const hqId = podiumAgentId(partition, agentsById(agents));
-  const tiers = tiersFor(placementsFor(partition, partition.hosts, hqId));
+  const drafted = draft?.tierSeatCounts ?? [];
+  const tiers = tiersFor(
+    placementsFor(partition, partition.hosts, hqId),
+    drafted.reduce((sum, count) => sum + count, 0),
+  );
   const { centerCol, tierCounts } = tiers;
   return finishPacking({
     ...tiers,
     cols: colsFor(tierCounts, centerCol),
     rows: rowsFor(tierCounts.length),
     hqId,
-    residents: agents.length,
+    residents: Math.max(agents.length, draft?.residents ?? 0),
   });
 }
 
@@ -1262,7 +1272,7 @@ function finishPacking(request: {
 function pack(input: OfficePlanInput): Packing {
   const previous = frozenOf(input.previous);
   if (previous !== null) return packFromPrevious(input, previous);
-  return packFresh(input);
+  return packFresh(input, frozenOf(input.draft));
 }
 
 function inBounds(cols: number, rows: number, tile: OfficeTilePos): boolean {

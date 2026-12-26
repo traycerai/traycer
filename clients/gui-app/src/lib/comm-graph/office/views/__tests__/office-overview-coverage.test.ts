@@ -76,7 +76,6 @@ function sceneInputFor(
 ): OfficeSceneInput {
   return {
     agents,
-    recordedAgents: agents,
     visibleAgentIds: new Set(agents.map((agent) => agent.id)),
     statusById,
     partition: shownOfficePopulation({

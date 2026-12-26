@@ -95,6 +95,13 @@ export interface OfficePlanInput extends OfficeFacts {
   readonly needsCapacity: ReadonlyArray<string>;
   /** Exactly one layout back, never a chain. */
   readonly previous: OfficeLayout | null;
+  /**
+   * What was drawn while the first messages were still on their way, for the
+   * plan that replaces it. Nobody keeps a seat from it, but the office is as
+   * wide, has as many desks, beds and chairs, and stands on every computer that
+   * it did. `null` for every other plan.
+   */
+  readonly draft: OfficeLayout | null;
 }
 
 export type OfficePlanFn = (input: OfficePlanInput) => OfficeLayout;

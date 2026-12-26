@@ -1033,8 +1033,37 @@ interface FloorBuild {
    * widened for it.
    */
   readonly rooms: ReadonlyArray<RoomPlacement>;
-  /** How many agents this storey holds; the civic rooms' ids and sizes need it. */
-  readonly agents: number;
+  readonly residents: number;
+}
+
+/** What a storey is never smaller than, however few people it is packed for. */
+interface StoreyShell {
+  readonly hostId: string | null;
+  /** The most people there have been on it, whom its rooms are sized for. */
+  readonly residents: number;
+  readonly rows: number;
+}
+
+/** What the Floor carries from one packing to the next: how big it has been. */
+interface FloorShell {
+  readonly kind: "floor";
+  readonly cols: number;
+  readonly storeys: ReadonlyArray<StoreyShell>;
+}
+
+const NO_SHELL: FloorShell = { kind: "floor", cols: 0, storeys: [] };
+
+function isFloorShell(value: unknown): value is FloorShell {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    "kind" in value &&
+    value.kind === "floor"
+  );
+}
+
+function shellOf(before: OfficeLayout | null): FloorShell {
+  return isFloorShell(before?.frozen) ? before.frozen : NO_SHELL;
 }
 
 /**
@@ -1242,18 +1271,24 @@ function placeCabins(
 
 /**
  * Agents split into storeys, one per host, in host-id order with the
- * hostless group last.
+ * hostless group last. A storey that was there stays, with nobody on it or not.
  *
  * `null` is its OWN group rather than being folded into some arbitrary host:
  * a record that predates host binding is not evidence that it lived on the
  * alphabetically-first machine.
  */
-function groupByHost(agents: ReadonlyArray<OfficeAgentInput>): ReadonlyArray<{
+function groupByHost(
+  agents: ReadonlyArray<OfficeAgentInput>,
+  storeys: ReadonlyArray<StoreyShell>,
+): ReadonlyArray<{
   readonly hostId: string | null;
   readonly agents: ReadonlyArray<OfficeAgentInput>;
 }> {
   const byHost = new Map<string, OfficeAgentInput[]>();
   const hostless: OfficeAgentInput[] = [];
+  for (const { hostId } of storeys) {
+    if (hostId !== null) byHost.set(hostId, []);
+  }
   for (const agent of agents) {
     const hostId = agent.hostId;
     if (hostId === null) {
@@ -1273,15 +1308,25 @@ function groupByHost(agents: ReadonlyArray<OfficeAgentInput>): ReadonlyArray<{
     if (group === undefined) continue;
     groups.push({ hostId, agents: group });
   }
-  if (hostless.length > 0) groups.push({ hostId: null, agents: hostless });
+  const hadHostless = storeys.some(({ hostId }) => hostId === null);
+  if (hostless.length > 0 || hadHostless) {
+    groups.push({ hostId: null, agents: hostless });
+  }
   return groups;
 }
 
-/** Plans every storey in its own rows, then stacks them sharing a wall row. */
+/**
+ * Plans every storey in its own rows, then stacks them sharing a wall row. None
+ * has fewer rows or smaller rooms than it had in `shell`.
+ */
 function buildFloors(
   agents: ReadonlyArray<OfficeAgentInput>,
+  shell: FloorShell,
 ): ReadonlyArray<FloorBuild> {
-  const groups = groupByHost(agents);
+  const groups = groupByHost(agents, shell.storeys);
+  const shellByHost = new Map(
+    shell.storeys.map((storey) => [storey.hostId, storey]),
+  );
   const shapes =
     groups.length === 0
       ? [{ hostId: null, agents: [] as ReadonlyArray<OfficeAgentInput> }]
@@ -1293,6 +1338,8 @@ function buildFloors(
   const stairsRows = multiFloor ? STAIRS_TILES : 0;
   let originRow = 0;
   for (const group of shapes) {
+    const had = shellByHost.get(group.hostId);
+    const residents = Math.max(group.agents.length, had?.residents ?? 0);
     const forest = buildForest(group.agents);
     const cabins = placeCabins(
       cabinPlans(forest, group.agents),
@@ -1312,11 +1359,12 @@ function buildFloors(
     // is exactly where an empty floor reads as broken, so the storey is widened
     // AND deepened to fit its rooms whatever the cabins came to. Only the
     // EMPTY-epic room opts out - it has no floor to furnish.
-    const specs = cabins.length === 0 ? [] : roomSpecsFor(group.agents.length);
+    const specs = residents === 0 ? [] : roomSpecsFor(residents);
     const localRows =
-      cabins.length === 0
+      residents === 0
         ? EMPTY_ROOM_ROWS
         : Math.max(
+            had?.rows ?? 0,
             contentBottom + BUILDING_BOTTOM_MARGIN_TILES,
             // The cap, the wall face, the rooms, and the corridor row the
             // lowest room's door opens onto - plus the stairwell's rows, which
@@ -1341,7 +1389,7 @@ function buildFloors(
       stairsRows,
     );
     const localCols =
-      cabins.length === 0
+      residents === 0
         ? EMPTY_ROOM_COLS
         : Math.max(
             contentRight + BUILDING_RIGHT_MARGIN_TILES + packing.width,
@@ -1354,7 +1402,7 @@ function buildFloors(
       localRows,
       originRow,
       rooms: packing.placements,
-      agents: group.agents.length,
+      residents,
     });
     // The storey below reuses this one's bottom wall as its own cap, so the
     // two buildings read as one block rather than as a seam of dead rows.
@@ -3674,7 +3722,7 @@ function officeFamilies(
     if (block.isPod) leadIds.add(block.agent.id);
     for (const child of block.children) collect(child, rootId);
   };
-  for (const group of groupByHost(agents)) {
+  for (const group of groupByHost(agents, [])) {
     const forest = buildForest(group.agents);
     for (const { block, root } of cabinPlans(forest, group.agents)) {
       collect(block, root.id);
@@ -3755,15 +3803,15 @@ interface DecorationRequest {
   readonly placedFloors: ReadonlyArray<PlacedFloor>;
   readonly props: ReadonlyArray<OfficeProp>;
   readonly walkable: ReadonlyArray<ReadonlyArray<boolean>>;
+  readonly shell: FloorShell;
 }
 
 /**
  * The packed floor, given the vocabulary the contract puts on every layout.
  *
- * `frozen` is `null` and `shiftFromPrevious` is `null` because this plan is a
- * pure function of the agent set and carries nothing between runs, and `stable`
- * is `false` because it re-packs: a fifth child arriving moves the chairs
- * around it, and the scene has to walk whoever moved.
+ * `shiftFromPrevious` is `null` and `stable` is `false` because it re-packs: a
+ * fifth child arriving moves the chairs around it, and the scene has to walk
+ * whoever moved. All it carries to the next packing is how big it is.
  */
 function decorateFloorLayout(request: DecorationRequest): OfficeLayout {
   const { cols, rows, props, walkable } = request;
@@ -3826,14 +3874,15 @@ function decorateFloorLayout(request: DecorationRequest): OfficeLayout {
     lobbyTile: floors[0].lobbyTile,
     props,
     walkable,
-    frozen: null,
+    frozen: request.shell,
     shiftFromPrevious: null,
     stable: false,
   };
 }
 
 /**
- * The packed floors' bounding grid: widest floor, and the bottom of the last.
+ * The packed floors' bounding grid: widest floor there has been, and the bottom
+ * of the last.
  *
  * ONE COPY, called by both readers. This was written out twice - once in
  * `officeFloorGrid` and once inside `layoutOffice` - and the duplication was a
@@ -3842,12 +3891,15 @@ function decorateFloorLayout(request: DecorationRequest): OfficeLayout {
  * plan does not produce, and nothing would fail until a view was chosen for a
  * size the floor never has.
  */
-function gridOfBuilds(builds: ReadonlyArray<FloorBuild>): {
+function gridOfBuilds(
+  builds: ReadonlyArray<FloorBuild>,
+  shell: FloorShell,
+): {
   readonly cols: number;
   readonly rows: number;
 } {
   const last = builds[builds.length - 1];
-  let cols = 0;
+  let { cols } = shell;
   for (const build of builds) cols = Math.max(cols, build.localCols);
   return { cols, rows: last.originRow + last.localRows };
 }
@@ -3862,18 +3914,25 @@ function gridOfBuilds(builds: ReadonlyArray<FloorBuild>): {
  * the fold with the plan rather than restating it, because a measure that
  * disagreed with the plan would pick a view the plan then contradicts.
  */
-export function officeFloorGrid(agents: ReadonlyArray<OfficeAgentInput>): {
+export function officeFloorGrid(
+  agents: ReadonlyArray<OfficeAgentInput>,
+  before: OfficeLayout | null,
+): {
   readonly cols: number;
   readonly rows: number;
 } {
-  return gridOfBuilds(buildFloors(agents));
+  const shell = shellOf(before);
+  return gridOfBuilds(buildFloors(agents, shell), shell);
 }
 
+/** `before` is the floor these people come to, which this one is as big as. */
 export function layoutOffice(
   agents: ReadonlyArray<OfficeAgentInput>,
+  before: OfficeLayout | null,
 ): OfficeLayout {
-  const builds = buildFloors(agents);
-  const { cols, rows } = gridOfBuilds(builds);
+  const shell = shellOf(before);
+  const builds = buildFloors(agents, shell);
+  const { cols, rows } = gridOfBuilds(builds, shell);
   const doorCol = Math.floor((cols - 1) / 2);
 
   const desks = new Map<string, PlacedDesk>();
@@ -3907,6 +3966,14 @@ export function layoutOffice(
     placedFloors: floors,
     props: context.props,
     walkable,
+    shell: {
+      kind: "floor",
+      cols,
+      // The room of an empty epic is nobody's storey.
+      storeys: builds.flatMap(({ hostId, localRows, residents }) =>
+        residents === 0 ? [] : [{ hostId, residents, rows: localRows }],
+      ),
+    },
   });
   return letterOfficeFloor(layout, agents);
 }

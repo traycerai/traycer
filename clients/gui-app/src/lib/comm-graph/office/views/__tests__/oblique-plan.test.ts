@@ -1,3 +1,4 @@
+import { OFFICE_VIEWS } from "@/lib/comm-graph/office/views/office-view";
 import { partitionOfficePopulation } from "@/lib/comm-graph/office/office-population";
 import { busyAgentIds } from "@/lib/comm-graph/office/__tests__/busy-agent-ids";
 import { officeAgent } from "@/lib/comm-graph/office/__tests__/office-agent-fixtures";
@@ -135,6 +136,7 @@ function inputFor(
     activityById: new Map(epic.agents.map((agent) => [agent.id, 0])),
     viewport,
     previous: options.previous,
+    draft: null,
   };
 }
 
@@ -157,7 +159,6 @@ function sceneInputFor(args: {
 }): OfficeSceneInput {
   return {
     agents: args.agents,
-    recordedAgents: args.agents,
     visibleAgentIds: new Set(args.agents.map((agent) => agent.id)),
     statusById: args.statusById,
     partition: args.partition,
@@ -2395,6 +2396,7 @@ describe("oblique plans: whoever comes back", () => {
         activityById: new Map(),
         viewport: VIEWPORTS[0],
         previous: layouts.at(-1) ?? null,
+        draft: null,
       });
       book.adopt(layout, ids, "keep");
       book.noteWhoIsThere(ids);
@@ -2729,6 +2731,7 @@ describe("oblique plans: whoever comes back", () => {
         activityById: new Map(),
         viewport: VIEWPORTS[0],
         previous: before,
+        draft: null,
       });
       expectNobodyShares(layout);
       return layout;
@@ -2859,6 +2862,7 @@ describe("oblique plans: whoever comes back", () => {
         activityById: new Map(),
         viewport: VIEWPORTS[0],
         previous: before,
+        draft: null,
       });
 
       expect(seatsOf(after, [one, s1, s2])).toEqual([low, high.seatId, own]);
@@ -2931,6 +2935,7 @@ describe("Building: whoever is not there yields the seat they had", () => {
       activityById: new Map(),
       viewport: VIEWPORTS[0],
       previous,
+      draft: null,
     });
   }
   /** The office of them all, and the plan after it with one still to come. */
@@ -2976,4 +2981,212 @@ describe("Building: whoever is not there yields the seat they had", () => {
     expect(seats.stays).toBe(seats.other);
     expect(seats.coming).toBe(seats.theirs);
   });
+});
+
+describe("what a room's plate and board say", () => {
+  const hq = officeAgent({ id: "hq", parentId: null, createdAt: 1 });
+  function under(parentId: string, id: string, createdAt: number) {
+    return officeAgent({ id, parentId, createdAt });
+  }
+  /** Agents under the HQ with nobody under them, `s0` first. */
+  function soloists(count: number): ReadonlyArray<OfficeAgentInput> {
+    return Array.from({ length: count }, (_unused, index) =>
+      under("hq", `s${index}`, 10 + index),
+    );
+  }
+  /** Lead `a` under the HQ, with `size - 1` under them. */
+  function teamA(size: number): ReadonlyArray<OfficeAgentInput> {
+    return [
+      under("hq", "a", 2),
+      ...Array.from({ length: size - 1 }, (_unused, index) =>
+        under("a", `a${index + 1}`, 3 + index),
+      ),
+    ];
+  }
+  function factsOf(
+    agents: ReadonlyArray<OfficeAgentInput>,
+    shown: ReadonlyArray<OfficeAgentInput>,
+  ) {
+    const ids = new Set(agents.map((agent) => agent.id));
+    return {
+      agents,
+      partition: partitionOfficePopulation({
+        agents,
+        shownAgentIds: new Set(shown.map((agent) => agent.id)),
+        namedAgentIds: ids,
+        aheadAgentIds: ids,
+      }),
+      activityById: new Map<string, number>(),
+      viewport: VIEWPORTS[0],
+    };
+  }
+  function opened(
+    plan: (input: OfficePlanInput) => OfficeLayout,
+    agents: ReadonlyArray<OfficeAgentInput>,
+  ): OfficeLayout {
+    return plan({
+      ...factsOf(agents, agents),
+      occupancy: new Map(),
+      needsCapacity: [],
+      placesHad: new Map(),
+      atWork: new Set(),
+      previous: null,
+      draft: null,
+    });
+  }
+  /** Each plate and board: whose, where, how wide and how many people. */
+  function hung(layout: OfficeLayout): ReadonlyArray<string> {
+    return layout.signs
+      .filter((sign) => sign.kind === "plate" || sign.kind === "board")
+      .map(
+        ({ kind, ownerAgentId, tile, widthTiles, agentIds, isBoardToo }) =>
+          `${kind} ${ownerAgentId ?? "solos"} ${tile.col},${tile.row}+${widthTiles} of ${agentIds.length}${isBoardToo === true ? ", board too" : ""}`,
+      );
+  }
+  /** The readings of the plates that are boards too. */
+  function talliedReadings(layout: OfficeLayout) {
+    return layout.signs
+      .filter((sign) => sign.isBoardToo === true)
+      .map((sign) => sign.rungs);
+  }
+  const HQ_PLATE = "plate hq 3,2+2 of 1";
+
+  it.each([
+    {
+      count: 1,
+      expected: [HQ_PLATE, "plate solos 3,6+2 of 1"],
+      readings: [],
+    },
+    {
+      count: 10,
+      expected: [
+        HQ_PLATE,
+        "plate solos 3,6+17 of 9",
+        "board solos 20,6+1 of 9",
+        "plate solos 3,10+2 of 1, board too",
+      ],
+      readings: [["Bullpen", "BP"]],
+    },
+    {
+      count: 19,
+      expected: [
+        HQ_PLATE,
+        "plate solos 3,6+17 of 9",
+        "board solos 20,6+1 of 9",
+        "plate solos 26,6+17 of 9",
+        "board solos 43,6+1 of 9",
+        "plate solos 3,10+2 of 1, board too",
+      ],
+      readings: [["Bullpen", "BP"]],
+    },
+  ])(
+    "gives each room of $count solos in Building the board it is due",
+    ({ count, expected, readings }) => {
+      const layout = opened(planBuilding, [hq, ...soloists(count)]);
+
+      expect(hung(layout)).toEqual(expected);
+      expect(talliedReadings(layout)).toEqual(readings);
+    },
+  );
+
+  it.each([
+    {
+      others: "nine in the computer's other room",
+      stay: 9,
+      expected: [
+        HQ_PLATE,
+        "plate solos 3,6+17 of 9",
+        "board solos 20,6+1 of 9",
+        "plate solos 3,10+17 of 1",
+        "board solos 20,10+1 of 1",
+      ],
+    },
+    {
+      others: "nobody else",
+      stay: 0,
+      expected: [HQ_PLATE, "plate solos 3,10+18 of 1"],
+    },
+  ])(
+    "counts the last solo of a room for its board with $others",
+    ({ stay, expected }) => {
+      const all = [hq, ...soloists(18)];
+      const before = opened(planBuilding, all);
+
+      const after = OFFICE_VIEWS.building.redress(
+        before,
+        factsOf(all, [hq, ...soloists(stay), ...soloists(10).slice(9)]),
+      );
+
+      expect(hung(after)).toEqual(expected);
+    },
+  );
+
+  it("counts no solo of another computer for a room's board", () => {
+    const [first, second] = soloists(2);
+    const layout = opened(planBuilding, [
+      hq,
+      { ...first, hostId: "host-1" },
+      { ...second, hostId: "host-2" },
+    ]);
+
+    expect(hung(layout).filter((line) => line.startsWith("board"))).toEqual([]);
+    expect(talliedReadings(layout)).toEqual([]);
+  });
+
+  it("gives a team one board where it has two desks side by side, and none to its single desk", () => {
+    const layout = opened(planTowers, [hq, ...teamA(10)]);
+
+    expect(hung(layout)).toEqual([
+      HQ_PLATE,
+      "plate a 3,6+17 of 10",
+      "board a 20,6+1 of 10",
+      "plate a 3,10+2 of 10",
+    ]);
+  });
+
+  it("makes the plate of a team with only a single desk its board, and stands the others' board on their own last tile", () => {
+    const all = [hq, ...teamA(4)];
+    // The second and fourth desks of the team's room go to two solos.
+    const moved = all.map((agent) =>
+      agent.id === "a1" || agent.id === "a3"
+        ? { ...agent, parentId: "hq" }
+        : agent,
+    );
+
+    const after = OFFICE_VIEWS.building.redress(
+      opened(planBuilding, all),
+      factsOf(moved, moved),
+    );
+
+    expect(hung(after)).toEqual([
+      HQ_PLATE,
+      "plate a 3,6+2 of 2, board too",
+      "plate solos 9,6+3 of 2",
+      "board solos 12,6+1 of 2",
+    ]);
+    expect(talliedReadings(after)).toEqual(["name"]);
+  });
+
+  it.each([
+    {
+      view: "Building, whose room keeps a desk free",
+      plan: planBuilding,
+      expected: ["plate a 3,6+3 of 1", "board a 6,6+1 of 1"],
+    },
+    { view: "Towers", plan: planTowers, expected: ["plate a 3,6+2 of 1"] },
+  ])(
+    "gives a team of one on its computer a board in $view alone",
+    ({ plan, expected }) => {
+      const [lead, report] = teamA(2);
+      const layout = opened(plan, [
+        { ...hq, hostId: "host-1" },
+        { ...lead, hostId: "host-1" },
+        { ...report, hostId: "host-2" },
+      ]);
+
+      expect(hung(layout).filter((line) => line.includes(" a "))).toEqual(
+        expected,
+      );
+    },
+  );
 });

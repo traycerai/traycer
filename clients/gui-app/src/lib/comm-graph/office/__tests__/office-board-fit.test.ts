@@ -137,6 +137,7 @@ function realBoardPlanFor(viewId: OfficeViewId): RealBoardPlan {
     atWork: new Set(),
     viewport: { width: 1040, height: 700 },
     previous: null,
+    draft: null,
   });
   const boardSigns = layout.signs.filter(
     (sign) => sign.kind === "board" || sign.kind === "hq-board",

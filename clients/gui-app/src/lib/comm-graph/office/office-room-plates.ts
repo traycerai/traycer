@@ -126,6 +126,20 @@ function rosterOf(
   );
 }
 
+/**
+ * Whether somebody of this group may take a desk in this room. The room of a team
+ * that is there is for its own people, and every other desk is for anybody.
+ */
+export function officeRoomAdmits(
+  plates: ReadonlyMap<string, ReadonlyArray<OfficePlate>>,
+  roomId: string | null,
+  group: OfficeGroupId | undefined,
+): boolean {
+  const title = roomId === null ? undefined : plates.get(roomId)?.at(0);
+  const team = title?.group ?? null;
+  return team === null || team === group;
+}
+
 /** One plate and the desks it hangs over, from `from` up to `until`. */
 export interface OfficePlateSpan {
   readonly plate: OfficePlate;
@@ -218,6 +232,7 @@ function sameSign(left: OfficeSign, right: OfficeSign): boolean {
     left.text === right.text &&
     left.ownerAgentId === right.ownerAgentId &&
     left.widthTiles === right.widthTiles &&
+    left.isBoardToo === right.isBoardToo &&
     sameTile(left.tile, right.tile) &&
     sameList(left.agentIds, right.agentIds, (a, b) => a === b)
   );

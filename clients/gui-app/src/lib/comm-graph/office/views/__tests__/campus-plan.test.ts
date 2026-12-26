@@ -104,6 +104,7 @@ function inputFor(
     activityById,
     viewport,
     previous: null,
+    draft: null,
   };
 }
 
@@ -358,7 +359,6 @@ function sceneInputFor(
   const visibleAgentIds = new Set(agents.map((agent) => agent.id));
   return {
     agents,
-    recordedAgents: agents,
     visibleAgentIds,
     statusById,
     partition: shownOfficePopulation({
@@ -1640,6 +1640,7 @@ describe("planCampus", () => {
       activityById,
       viewport: VIEWPORT_1280,
       previous: null,
+      draft: null,
     };
   }
 

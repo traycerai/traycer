@@ -24,6 +24,15 @@
  * wanting it, `vacated` when it has actually left. Between the two the agent
  * is already walking home and the seat is still nobody else's.
  */
+import type { OfficePopulation } from "@/lib/comm-graph/office/office-population";
+import {
+  officeGroupOf,
+  officeRoomAdmits,
+} from "@/lib/comm-graph/office/office-room-plates";
+import {
+  NO_SPARE_DESKS,
+  type OfficeSpareDesks,
+} from "@/lib/comm-graph/office/office-spare-desks";
 import { isOfficeHotStatus } from "@/lib/comm-graph/office/office-status";
 import type {
   OfficeAgentStatus,
@@ -179,8 +188,10 @@ export class OfficeSeatBook {
    * is what keeps the two from drifting apart.
    */
   private seatIdsInOrder: ReadonlyArray<string> = [];
-  /** The desks that are drawn with nobody at them. */
-  private spareSeatIds: ReadonlySet<string> = new Set();
+  /** The desks that are drawn with nobody at them, and whose rooms they are in. */
+  private spare: OfficeSpareDesks = NO_SPARE_DESKS;
+  /** Who is who, and on which computer. */
+  private partition: OfficePopulation | null = null;
   /** Every agent the last `adopt` was told about, in canonical order. */
   private known: ReadonlyArray<string> = [];
   private knownIds: ReadonlySet<string> = new Set();
@@ -248,6 +259,7 @@ export class OfficeSeatBook {
     this.seatIdsInOrder = Array.from(layout.seats.keys()).sort(compareIds);
     this.known = [...agentIds].sort(compareIds);
     this.knownIds = wanted;
+    this.forgetPlacesElsewhere(layout);
     this.reassign(layout);
     this.dropStaleClaims(layout);
     this.refresh();
@@ -445,8 +457,13 @@ export class OfficeSeatBook {
   }
 
   /** Notes the desks that are drawn with nobody at them. */
-  noteSpareDesks(seatIds: ReadonlySet<string>): void {
-    this.spareSeatIds = seatIds;
+  noteSpareDesks(spare: OfficeSpareDesks): void {
+    this.spare = spare;
+  }
+
+  /** Notes who is who, before the plan that is to seat them is taken up. */
+  noteWhoIsWho(partition: OfficePopulation): void {
+    this.partition = partition;
   }
 
   /**
@@ -721,6 +738,40 @@ export class OfficeSeatBook {
   }
 
   /**
+   * Lets go of every seat and every place an agent has in the building of a
+   * computer it is no longer on. One hall for all of them is nobody's building.
+   */
+  private forgetPlacesElsewhere(layout: OfficeLayout): void {
+    const buildings = new Set(layout.floors.map(({ hostId }) => hostId));
+    for (const agentId of this.known) {
+      const member = this.partition?.members.get(agentId);
+      if (member === undefined || !buildings.has(member.hostId)) continue;
+      const isElsewhere = (seatId: string | undefined): boolean => {
+        const seat = layout.seats.get(seatId ?? "");
+        const floor = layout.floors.at(
+          seat?.floorIndex ?? layout.floors.length,
+        );
+        return floor !== undefined && floor.hostId !== member.hostId;
+      };
+      if (isElsewhere(this.seatIdOf.get(agentId))) {
+        this.seatIdOf.delete(agentId);
+      }
+      if (isElsewhere(this.claims.get(agentId)?.seatId)) {
+        this.claims.delete(agentId);
+      }
+      for (const had of [this.deskHad, this.cubbyHad]) {
+        const place = had.get(agentId);
+        if (place === undefined || !isElsewhere(place)) continue;
+        had.delete(agentId);
+        this.hadBySeat.set(
+          place,
+          (this.hadBySeat.get(place) ?? []).filter((id) => id !== agentId),
+        );
+      }
+    }
+  }
+
+  /**
    * Whoever stays put first, so an agent that stayed keeps its chair and an
    * arrival is the one that has to go somewhere else; then the desks the plan
    * gives out, to arrivals and to the agents it moved. An arrival whose desk is
@@ -873,7 +924,9 @@ export class OfficeSeatBook {
    * order and not the rule is what differs.
    *
    * A cubby is never a target either. It is where a cold agent waits, so
-   * waking into one would be a walk to nowhere.
+   * waking into one would be a walk to nowhere. Nor is a desk in the room of
+   * another team that is there, not even the one the agent had: a plan gives it
+   * to nobody else, and where no other is free the next one makes room.
    */
   private firstFreeSeat(
     layout: OfficeLayout,
@@ -883,6 +936,10 @@ export class OfficeSeatBook {
     const owner = this.owningHostOf(layout, agentId, preference);
     if (!owner.resolved) return null;
     const spoken = this.occupancy();
+    const group =
+      this.partition === null
+        ? undefined
+        : officeGroupOf(this.partition, agentId);
     const free: OfficeSeat[] = [];
     for (const seatId of this.seatIdsInOrder) {
       const seat = layout.seats.get(seatId);
@@ -894,6 +951,7 @@ export class OfficeSeatBook {
       // below would have preferred.
       if (wantOfSeat(seat) !== preference.wants) continue;
       if (!seatPoolAdmits(seat, owner.hostId, preference)) continue;
+      if (!officeRoomAdmits(this.spare.plates, seat.roomId, group)) continue;
       // Spoken for is spoken for, including by this agent: a renewed wake
       // reactivates its own reservation above and never reaches here.
       if (spoken.has(seatId)) continue;
@@ -919,6 +977,14 @@ export class OfficeSeatBook {
       if (onFloor !== undefined) return onFloor;
       return free[0] ?? null;
     }
+    return this.firstFreeDesk(free, agentId, preference);
+  }
+
+  private firstFreeDesk(
+    free: ReadonlyArray<OfficeSeat>,
+    agentId: string,
+    preference: OfficeSeatPreference,
+  ): OfficeSeat | null {
     const had = this.deskHad.get(agentId);
     const own = free.find((seat) => seat.seatId === had);
     if (own !== undefined) return own;
@@ -939,7 +1005,7 @@ export class OfficeSeatBook {
    * any other, else the first of all.
    */
   private drawnFirst(free: ReadonlyArray<OfficeSeat>): OfficeSeat | null {
-    const drawn = free.filter((seat) => this.spareSeatIds.has(seat.seatId));
+    const drawn = free.filter((seat) => this.spare.seatIds.has(seat.seatId));
     const wasNobodys = ({ seatId }: OfficeSeat): boolean =>
       this.hadBySeat.get(seatId)?.some((id) => this.knownIds.has(id)) !== true;
     return drawn.find(wasNobodys) ?? drawn.at(0) ?? free.at(0) ?? null;

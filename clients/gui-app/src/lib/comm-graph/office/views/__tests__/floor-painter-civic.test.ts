@@ -42,6 +42,7 @@ function planInputFor(epic: OfficeTestEpic): OfficePlanInput {
     activityById: new Map(epic.agents.map((agent) => [agent.id, 0])),
     viewport: VIEWPORT,
     previous: null,
+    draft: null,
   };
 }
 

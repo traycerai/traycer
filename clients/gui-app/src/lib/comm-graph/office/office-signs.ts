@@ -284,6 +284,38 @@ function lastResortRungs(total: number): ReadonlyArray<string> {
   return [`${total}`, BOARD_OVERFLOW_GLYPH, ""];
 }
 
+/**
+ * What a board says of a roster in this many pixels, spelled as tightly as it
+ * can be, or `null` where a board that wide says nothing.
+ */
+function boardTally(args: {
+  readonly counts: BoardCounts;
+  readonly available: number;
+  readonly measure: OfficePlateMeasure;
+}): string | null {
+  const { available, counts, measure } = args;
+  const { archived, doing, idle, waiting } = counts;
+  const total = `${doing + waiting + idle + archived}`;
+  const renderings = boardRenderings(counts);
+  const said = widestThatFits({ renderings, available, measure });
+  if (said === "" || said === BOARD_OVERFLOW_GLYPH) return null;
+  return said === total ? total : renderings[renderings.indexOf(total) - 1];
+}
+
+/**
+ * The readings of a plate that is its group's board too: the tally goes with
+ * the longest name there is room for, and stands alone where there is none.
+ */
+function talliedRungs(
+  names: ReadonlyArray<string>,
+  tally: string,
+): ReadonlyArray<string> {
+  return [
+    ...names.flatMap((name) => [`${name} · ${tally}`, `${name} ${tally}`]),
+    tally,
+  ];
+}
+
 interface FitRequest {
   /** The same reading at decreasing lengths, widest first. */
   readonly renderings: ReadonlyArray<string>;
@@ -645,14 +677,14 @@ export function officeSignLetteredAt(args: {
   readonly sign: OfficeSign;
   readonly lod: OfficeLod;
   /**
-   * For a `civic` sign: whether the reading that fits its room at this zoom
-   * actually carries the room's counter. A ward too narrow to say `2 of 3`
-   * here has nothing to report here, so it is a fixture like any other until
-   * the camera comes in. `false` for every other kind, which never counts.
+   * For a `civic` sign, and a plate that is its group's board too: whether the
+   * reading that fits at this zoom carries the counter. A ward too narrow to say
+   * `2 of 3` here has nothing to report here, so it is a fixture like any other
+   * until the camera comes in. `false` for every other kind, which never counts.
    */
-  readonly civicReports: boolean;
+  readonly reports: boolean;
 }): boolean {
-  const { civicReports, lod, sign } = args;
+  const { lod, reports, sign } = args;
   // NO LETTERING AT OVERVIEW. The block map carries the whole reading there.
   if (lod === 0) return false;
   if (lod >= OFFICE_FIXTURE_LETTERING_LOD) return true;
@@ -666,7 +698,7 @@ export function officeSignLetteredAt(args: {
     case "host":
       return true;
     case "civic":
-      return civicReports;
+      return reports;
     // A cabin sign, a pod plate: lettered at office zoom when it names a
     // person, silent when it names the furniture. `ownerAgentId` is what the
     // plan sets for a room with a lead and leaves `null` for a solo pod, whose
@@ -676,7 +708,7 @@ export function officeSignLetteredAt(args: {
     case "room":
     case "pod":
     case "plate":
-      return sign.ownerAgentId !== null;
+      return reports || sign.ownerAgentId !== null;
     // An amenity: the cafeteria is a cafeteria at every zoom.
     case "area":
       return false;
@@ -933,7 +965,7 @@ function civicSignToDraw(args: {
   // street for an ambulance to come down.
   if (
     sirenFrame === null &&
-    !officeSignLetteredAt({ sign, lod, civicReports: reading.reports })
+    !officeSignLetteredAt({ sign, lod, reports: reading.reports })
   ) {
     return null;
   }
@@ -1046,8 +1078,19 @@ export function officeSignsToDraw(args: {
       if (civic !== null) out.push(civic);
       continue;
     }
-    // Every other kind decides on the sign alone - only `civic` counts, so
-    // only `civic` has a reading to consult.
+    const tally =
+      sign.isBoardToo === true
+        ? boardTally({
+            counts: countRoster(
+              sign.agentIds.filter((agentId) => visibleAgentIds.has(agentId)),
+              statusById,
+            ),
+            available: officePlateWidthPx(1, zoom),
+            measure,
+          })
+        : null;
+    // Every other kind decides on the sign alone, save for a plate that has
+    // something to count.
     //
     // THIS DROPS THE BOARD TOO, not only the lettering. A sign that is not
     // lettered here gets no entry at all, and the renderer draws a sign's
@@ -1058,7 +1101,7 @@ export function officeSignsToDraw(args: {
     // cover the artwork", and a BLANK plaque covers exactly as much of it as
     // a lettered one. Leaving the board behind would answer the complaint by
     // deleting the only part of the sign that was doing any work.
-    if (!officeSignLetteredAt({ sign, lod, civicReports: false })) continue;
+    if (!officeSignLetteredAt({ sign, lod, reports: tally !== null })) continue;
     if (sign.kind === "board" || sign.kind === "hq-board") {
       const text = officeBoardText({
         sign,
@@ -1087,6 +1130,7 @@ export function officeSignsToDraw(args: {
       sign,
       owner,
       anchor,
+      tally,
       nameById,
       hostNameById,
       zoom,
@@ -1110,12 +1154,15 @@ function nameSignToDraw(args: {
   readonly sign: OfficeSign;
   readonly owner: string | null;
   readonly anchor: OfficePoint;
+  /** What a plate says for the board it stands in for, or `null`. */
+  readonly tally: string | null;
   readonly nameById: ReadonlyMap<string, string>;
   readonly hostNameById: ReadonlyMap<string, string>;
   readonly zoom: number;
   readonly measure: OfficePlateMeasure;
 }): OfficeSignToDraw | null {
-  const { anchor, hostNameById, measure, nameById, owner, sign, zoom } = args;
+  const { anchor, hostNameById, measure, nameById, owner, sign, tally, zoom } =
+    args;
   // A host sign carries no text of its own: the layout knows the id and the
   // directory knows what the machine is called. Everything else says what
   // the plan wrote, re-lettered from the owner's current name.
@@ -1136,7 +1183,7 @@ function nameSignToDraw(args: {
     };
   }
   const fitted = officePlateTextThatFits({
-    rungs,
+    rungs: tally === null ? rungs : talliedRungs(rungs, tally),
     widthTiles: sign.widthTiles,
     zoom,
     measure,

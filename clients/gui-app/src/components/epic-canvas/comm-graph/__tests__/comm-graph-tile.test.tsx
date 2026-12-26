@@ -2605,6 +2605,7 @@ describe("CommGraphTile", () => {
         activityById: last.activityById,
         viewport: last.viewport,
         previous: null,
+        draft: null,
       });
       expect(rendered.layout.desks.get(ARCHIVED_CHAT_ID)?.kind).toBe(
         settledPlan.desks.get(ARCHIVED_CHAT_ID)?.kind,

@@ -28,6 +28,7 @@ import {
   OfficeSeatBook,
   type OfficeSeatPreference,
 } from "@/lib/comm-graph/office/office-seat-book";
+import { NO_SPARE_DESKS } from "@/lib/comm-graph/office/office-spare-desks";
 import {
   makeTestEpic,
   outbreakScript,
@@ -76,12 +77,13 @@ import {
  * Wraps a plain `(agents) => OfficeLayout` function - what every fixture in
  * this file already is - in the Floor's own painter, so the scene has a real
  * view to draw with. The plan is the only thing under test in most of this
- * file; the painter is Floor's registered one, unchanged.
+ * file; the painter is Floor's registered one, unchanged. No plan here is told
+ * how big the office before it was.
  */
 function testView(
-  plan: (agents: ReadonlyArray<OfficeAgentInput>) => OfficeLayout,
+  plan: (agents: ReadonlyArray<OfficeAgentInput>, before: null) => OfficeLayout,
 ): OfficeView {
-  return { ...OFFICE_VIEWS.floor, plan: (input) => plan(input.agents) };
+  return { ...OFFICE_VIEWS.floor, plan: (input) => plan(input.agents, null) };
 }
 
 function leftThenVerticalRoad(
@@ -254,7 +256,6 @@ function sceneInput(
   // spreading an optional over a concrete one leaves the result optional -
   // which `OfficeSceneInput` does not accept for a required boolean.
   const feedSettled = overrides.feedSettled ?? false;
-  const recordedAgents = overrides.recordedAgents ?? agents;
   return {
     statusById,
     partition: shownOfficePopulation({
@@ -273,7 +274,6 @@ function sceneInput(
     playing: false,
     reducedMotion: false,
     ...overrides,
-    recordedAgents,
     feedSettled,
   };
 }
@@ -342,7 +342,7 @@ function hasBubbleAt(
  * layout is a pure function of its agents, so recomputing it per call answered
  * the same question at a cost that dominated the suite.
  */
-const AGENTS_LAYOUT: OfficeLayout = layoutOffice(AGENTS);
+const AGENTS_LAYOUT: OfficeLayout = layoutOffice(AGENTS, null);
 
 function seatedHead(agentId: string): OfficePoint {
   const desk = AGENTS_LAYOUT.desks.get(agentId);
@@ -466,7 +466,7 @@ const CREW_IDS: ReadonlySet<string> = new Set(
   IDLE_CREW.map((person) => person.id),
 );
 
-const CREW_LAYOUT: OfficeLayout = layoutOffice(IDLE_CREW);
+const CREW_LAYOUT: OfficeLayout = layoutOffice(IDLE_CREW, null);
 
 function crewSeatedRect(agentId: string): OfficeRect {
   const desk = CREW_LAYOUT.desks.get(agentId);
@@ -619,7 +619,7 @@ function onlyKinds(
   kinds: ReadonlyArray<string>,
 ): (input: ReadonlyArray<OfficeAgentInput>) => OfficeLayout {
   return (input) => {
-    const base = layoutOffice(input);
+    const base = layoutOffice(input, null);
     return {
       ...base,
       floors: base.floors.map((entry) => ({
@@ -1670,7 +1670,7 @@ describe("OfficeScene", () => {
     );
     const ids = new Set(crowd.map((person) => person.id));
     const oneSpot = (input: ReadonlyArray<OfficeAgentInput>): OfficeLayout => {
-      const base = layoutOffice(input);
+      const base = layoutOffice(input, null);
       return {
         ...base,
         floors: base.floors.map((entry) => ({
@@ -2122,7 +2122,7 @@ describe("OfficeScene", () => {
   });
 
   it("offers the stairwell only on a building with more than one floor", () => {
-    const single = layoutOffice(IDLE_CREW);
+    const single = layoutOffice(IDLE_CREW, null);
     expect(
       single.floors[0].errandSpots.some((spot) => spot.kind === "stairs"),
     ).toBe(false);
@@ -2131,7 +2131,7 @@ describe("OfficeScene", () => {
       agent({ id: "alpha", hostId: "host-a", createdAt: 1 }),
       agent({ id: "beta", hostId: "host-b", createdAt: 2 }),
     ];
-    const layout = layoutOffice(stacked);
+    const layout = layoutOffice(stacked, null);
     expect(layout.floors).toHaveLength(2);
     for (const floor of layout.floors) {
       const stairs = floor.errandSpots.filter((spot) => spot.kind === "stairs");
@@ -2254,7 +2254,7 @@ describe("OfficeScene", () => {
     // left to take. Otherwise this would be a test of how often the weighted
     // roll happens to land on one rather than of who it lands on.
     const spotless = (input: ReadonlyArray<OfficeAgentInput>): OfficeLayout => {
-      const base = layoutOffice(input);
+      const base = layoutOffice(input, null);
       return {
         ...base,
         floors: base.floors.map((entry) => ({ ...entry, errandSpots: [] })),
@@ -5038,9 +5038,17 @@ describe.each(OFFICE_VIEW_IDS)("%s view behaviour", (viewId) => {
     const assignedSeatIds = new Set(
       Array.from(coldLayout.desks.values()).map((desk) => desk.seatId),
     );
-    const reserves = Array.from(coldLayout.seats.values()).filter(
+    const free = Array.from(coldLayout.seats.values()).filter(
       (seat) => seat.kind === "desk" && !assignedSeatIds.has(seat.seatId),
     );
+    // The one beside the team is kept for the team, whoever wakes.
+    const spareOfTeam = (): OfficeSeat => {
+      const seat = free.find(({ roomId }) => roomId === requiredTeamRoom);
+      if (seat !== undefined) return seat;
+      throw new Error("expected the live team to have a desk to spare");
+    };
+    const teamReserve = spareOfTeam();
+    const reserves = free.filter((seat) => seat !== teamReserve);
     expect(reserves.length).toBeGreaterThan(0);
     const occupyOtherReserves = () => {
       const blockerStatus = new Map(cold);
@@ -5052,7 +5060,7 @@ describe.each(OFFICE_VIEW_IDS)("%s view behaviour", (viewId) => {
           !person.archived,
       );
       let freeReserves = reserves;
-      let teamRoomFiller: { agentId: string; seatId: string } | null = null;
+      let lastBlockerId = "";
       for (const blocker of blockers) {
         if (freeReserves.length === 0) break;
         blockerStatus.set(blocker.id, "working");
@@ -5065,31 +5073,13 @@ describe.each(OFFICE_VIEW_IDS)("%s view behaviour", (viewId) => {
             reducedMotion: false,
           }),
         );
-        const claimedReserve = reserves.find(
-          (seat) => currentOccupancy().get(seat.seatId) === blocker.id,
-        );
-        if (
-          claimedReserve !== undefined &&
-          claimedReserve.roomId === requiredTeamRoom
-        ) {
-          teamRoomFiller = {
-            agentId: blocker.id,
-            seatId: claimedReserve.seatId,
-          };
-        }
+        lastBlockerId = blocker.id;
         freeReserves = reserves.filter(
           (seat) => currentOccupancy().get(seat.seatId) === undefined,
         );
       }
-      if (teamRoomFiller === null) {
-        throw new Error(
-          "expected a filler to claim the live team room reserve",
-        );
-      }
-      const cooledStatus = new Map(blockerStatus).set(
-        teamRoomFiller.agentId,
-        "idle",
-      );
+      expect(freeReserves).toEqual([]);
+      const cooledStatus = new Map(blockerStatus).set(lastBlockerId, "idle");
       scene.sync(
         sceneInput({
           partition,
@@ -5099,7 +5089,7 @@ describe.each(OFFICE_VIEW_IDS)("%s view behaviour", (viewId) => {
           reducedMotion: true,
         }),
       );
-      expect(currentOccupancy().get(teamRoomFiller.seatId)).toBeUndefined();
+      expect(currentOccupancy().get(teamReserve.seatId)).toBeUndefined();
       freeReserves = reserves.filter(
         (seat) => currentOccupancy().get(seat.seatId) === undefined,
       );
@@ -5108,7 +5098,6 @@ describe.each(OFFICE_VIEW_IDS)("%s view behaviour", (viewId) => {
       if (remainingReserve === undefined) {
         throw new Error("expected one remaining reserve");
       }
-      expect(remainingReserve.roomId).toBe(requiredTeamRoom);
       expect(Array.from(layoutOf(scene).seats.keys())).toEqual(
         Array.from(coldLayout.seats.keys()),
       );
@@ -5206,7 +5195,7 @@ describe.each(OFFICE_VIEW_IDS)("%s view behaviour", (viewId) => {
       true,
     );
     expect(currentOccupancy().get(chosenReserve.seatId)).toBe(target.id);
-    expect(chosenReserve.roomId).toBe(requiredTeamRoom);
+    expect(chosenReserve).toBe(remainingReserve);
     const reservePath = findOfficePath(
       coldLayout,
       cubby.chairTile,
@@ -12929,9 +12918,9 @@ describe("OfficeScene fixup 1 - F8 unoccupied reserves reach the painter", () =>
       ...OFFICE_VIEWS.floor,
       plan: () => layout,
       spareDesks: () => ({
+        ...NO_SPARE_DESKS,
         seatIds: new Set([reserveSeatId]),
         letteredSeatIds: new Set([reserveSeatId]),
-        isShort: false,
       }),
       painter: {
         ...OFFICE_VIEWS.floor.painter,
@@ -13991,25 +13980,23 @@ describe("OfficeScene fixup 1 - F19 a waking cubby stays under its occupant", ()
     expect(calls.some((call) => call.seatId === cubbySeatId)).toBe(false);
   });
 
-  it("does not reopen the finished handover when the settled agent walks again", () => {
+  it("has its cubby again, and no desk, once it goes to the counter", () => {
     const { calls, cubbySeatId, scene, setStatus, sleeper, wake } =
       wakingCubby();
     wake();
     expect(settle(scene, sleeper)).toBe(true);
     calls.length = 0;
     scene.frame(1, WHOLE_WORLD);
-    // The handover is over and the cubby is gone. Everything below is about a
-    // LATER walk, which has nothing to do with it.
     expect(calls.some((call) => call.seatId === cubbySeatId)).toBe(false);
 
-    // Attention sends it to the counter - a real multi-tile queue-out, and it
-    // starts from the reserve it settled in, nowhere near the old cubby.
     setStatus("attention");
     expect(leave(scene, sleeper)).toBe(true);
 
     calls.length = 0;
     scene.frame(1, WHOLE_WORLD);
-    expect(calls.filter((call) => call.seatId === cubbySeatId)).toEqual([]);
+    expect(calls.filter((call) => call.agentId === sleeper)).toEqual([
+      { seatId: cubbySeatId, agentId: sleeper },
+    ]);
   });
 });
 
@@ -14205,6 +14192,7 @@ describe("OfficeScene fixup 8c - the plan the settled feed owes (P2)", () => {
       activityById: new Map<string, number>(),
       viewport: settled.viewport,
       previous: null,
+      draft: null,
     });
     const kindsOf = (layout: OfficeLayout): ReadonlyArray<string | undefined> =>
       team.memberAgentIds.map((id) => layout.desks.get(id)?.kind);
@@ -16739,6 +16727,7 @@ describe("towers: an archived agent leaves by its own building's records door", 
       activityById: new Map<string, number>(),
       viewport: { width: 1040, height: 700 },
       previous: null,
+      draft: null,
     });
     const archives: ArchiveDoor[] = [];
     for (const [floorIndex, floor] of layout.floors.entries()) {

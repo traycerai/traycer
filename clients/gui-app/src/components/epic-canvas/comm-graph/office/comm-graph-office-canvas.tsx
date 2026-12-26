@@ -3104,7 +3104,6 @@ export function CommGraphOfficeCanvas(props: CommGraphOfficeCanvasProps) {
   const sceneInput = useMemo<OfficeSceneInput>(
     () => ({
       agents: officeAgents,
-      recordedAgents: epicAgents,
       visibleAgentIds: agentIds,
       statusById,
       activityById,
@@ -3133,9 +3132,9 @@ export function CommGraphOfficeCanvas(props: CommGraphOfficeCanvasProps) {
       playing,
       reducedMotion,
       // The one input the scene reads as a TRANSITION rather than a value: it
-      // going true under a floor planned without it is what makes the scene
-      // re-plan once from the settled partition. Carried in the input so that
-      // the sync which brings the settled statuses is the same sync that
+      // going true under a floor planned without it is what makes the scene seat
+      // everybody anew, once, from the settled partition. Carried in the input
+      // so that the sync which brings the settled statuses is the same sync that
       // reports the settling.
       feedSettled: initialHistoryCaughtUp,
     }),
@@ -3143,7 +3142,6 @@ export function CommGraphOfficeCanvas(props: CommGraphOfficeCanvasProps) {
       activityById,
       agentIds,
       cursorMs,
-      epicAgents,
       initialHistoryCaughtUp,
       officeAgents,
       partition,
