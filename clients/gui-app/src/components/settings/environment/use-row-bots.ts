@@ -7,7 +7,6 @@ import {
   type ConnectorListing,
 } from "./connector-list-model";
 import { hasBotsInJira } from "./connector-selection";
-import { useLastUsage } from "./use-row-panel";
 
 /**
  * The bots a row counts and lists. Atlassian's takes in the ones that are in
@@ -15,14 +14,11 @@ import { useLastUsage } from "./use-row-panel";
  */
 export function useRowBots(
   service: ConnectorListing["service"],
-  page: {
-    readonly usage: ConnectorUsageRead;
-    readonly environmentId: string | null;
-  },
+  usage: ConnectorUsageRead,
+  currentEnvironmentId: string | null,
 ): ConnectorBots {
-  const usage = useLastUsage(page.usage);
   const shared = connectorBots(service, usage);
-  const environmentId = hasBotsInJira(service) ? page.environmentId : null;
+  const environmentId = hasBotsInJira(service) ? currentEnvironmentId : null;
   const { data, isError } = useJiraAppBotsQuery(environmentId);
   if (environmentId === null) return shared;
   // Half a count is a wrong one.

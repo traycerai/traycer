@@ -49,6 +49,7 @@ import {
   isPlacesRequest,
   type PlacesState,
 } from "@/components/task-bots/bot-channels/__tests__/bot-places-fixtures";
+import { mentionsAnswer } from "@/components/chat/segments/__tests__/connector-right-fixture";
 import { BotTriggersSection } from "@/components/task-bots/bot-triggers/bot-triggers-section";
 import {
   answerWebhookRequest,
@@ -489,6 +490,8 @@ export function createServer(init: Partial<ServerState>): Server {
           (row) => row.id !== request.query.bindingId,
         );
         return { kind: "ok", answer: { op: "bindings.remove" } };
+      case "mentions.list":
+        return mentionsAnswer(true);
       case "standing.list":
         // This server is older than the standing answers.
         return { kind: "not_found" };
@@ -707,6 +710,8 @@ export interface MountOptions {
   readonly shown?: boolean;
   readonly projectOff?: (binding: ConnectorBindingDetails) => boolean;
   readonly canEdit?: boolean;
+  /** Set for a person without the connector right. */
+  readonly noRight?: boolean;
   /** When set, this client is the session instead of `server.client`. */
   readonly client?: FakeClient;
 }
@@ -763,6 +768,7 @@ function Harness(props: MountOptions) {
         hostId={BOT_HOST}
         bot={props.bot}
         sandboxRemoved={props.sandboxRemoved}
+        noRight={props.noRight}
         shown={props.shown ?? true}
         projectOff={props.projectOff ?? (() => false)}
         onConnectors={props.onConnectors}

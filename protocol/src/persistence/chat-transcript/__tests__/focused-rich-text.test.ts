@@ -12,7 +12,7 @@
  * | --- | --- |
  * | root | its kind (`doc`, or none); its children |
  * | doc, within the root | children |
- * | paragraph, heading | inline children; a heading's `level` |
+ * | paragraph, heading | inline children; a heading's `level`; `triedEvent` on the paragraph a message leads with (`triedEventOf`) |
  * | text, or a node with no kind | its text; bold, italic, strike, underline and code marks; a link mark's `href` |
  * | hardBreak | nothing |
  * | bulletList, listItem | children |

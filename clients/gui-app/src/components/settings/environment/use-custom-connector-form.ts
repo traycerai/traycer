@@ -533,6 +533,7 @@ export function useCustomConnectorForm(
               catalogueId: null,
               name: stopped.name,
               environment,
+              connectorsUrl: null,
             }).line,
           },
     );

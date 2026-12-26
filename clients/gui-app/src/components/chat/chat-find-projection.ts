@@ -31,6 +31,10 @@ import {
   transcriptErrorText,
 } from "@/components/chat/segments/error-row-words";
 import {
+  pastEventFindUnitId,
+  pastEventsOf,
+} from "@/components/chat/segments/past-events";
+import {
   proposalFindText,
   proposalFindUnitId,
 } from "@/components/chat/segments/proposal-card-text";
@@ -53,7 +57,12 @@ import type { ThreadStartMessage } from "@traycer/protocol/host/epic/thread-star
 import type { BrowserAnnotationRecord } from "@traycer/protocol/persistence/epic/messages";
 import { externalBatchContent } from "@/components/chat/external-batch-content";
 import {
+  missedIncidentsOf,
+  type MissedIncidents,
+} from "@/components/chat/missed-incidents";
+import {
   drawnExternalEvent,
+  drawnTriedEvent,
   externalBatchLine,
   externalEventLines,
   externalHeadDetail,
@@ -62,6 +71,7 @@ import {
   isExternalNoteLine,
   omittedSlackFileNames,
   slackSenderName,
+  userMessageShownSentAt,
 } from "@/components/chat/external-sender-label";
 import { sentMessageParts } from "@/components/chat/sent-message-parts";
 import { mentionChipLabel } from "@/lib/composer/mentions/attachments";
@@ -98,6 +108,7 @@ import {
   namedExchangePeers,
 } from "@/components/courier/courier-bot-exchanges";
 import { courierDocumentsOf } from "@/components/courier/courier-documents";
+import { courierIncidentsOf } from "@/components/courier/courier-incidents";
 import {
   courierDocumentsLayout,
   documentsNamedIn,
@@ -113,7 +124,7 @@ import {
   connectorLineText,
   courierConnectorLineOf,
   drawnConnectorLine,
-  isTriggerConnectorLineOnly,
+  isConnectorLineOnly,
   type DrawnConnectorLine,
 } from "@/components/courier/courier-connector-lines";
 import { drawnPlaceLine } from "@/components/courier/courier-places";
@@ -765,6 +776,16 @@ function textCard(
     const text = uncheckedCommandOf(segment.message ?? null);
     return { cardId: unitId, texts: [{ unitId, text }] };
   }
+  const past = segment.kind === "tool" ? pastEventsOf(segment) : null;
+  if (past !== null) {
+    return {
+      cardId: segment.id,
+      texts: past.events.map((event) => ({
+        unitId: pastEventFindUnitId(segment.id, event.id),
+        text: searchableLine(event.title),
+      })),
+    };
+  }
   if (segment.kind === "tool" && segment.managedCommand !== null) {
     const { inputDetail, managedCommand } = segment;
     const commandUnitId = chatFindBackgroundCommandUnitId(segment.id);
@@ -908,6 +929,63 @@ function permissionAnswer(
   ];
 }
 
+/**
+ * The words of the card a message draws in place of its text, one line above
+ * the other: an event's, one the person has the bot try, or many incidents'.
+ */
+function eventCardText(message: ChatMessageModel): string | null {
+  const { externalMessage } = message;
+  // The facts of an event the person has the bot try name its day as seen now.
+  const tried = drawnTriedEvent(message);
+  if (tried !== null) return searchableLine(tried.title);
+  if (externalMessage === undefined) return null;
+  const incidents = courierIncidentsOf(message);
+  if (incidents !== null) {
+    return [
+      ...incidents.shown.flatMap(({ title, facts }) => [title, facts]),
+      incidents.more,
+    ].join("\n");
+  }
+  const event = drawnExternalEvent(message);
+  if (event === null) return null;
+  const { title, facts } = externalEventLines(
+    externalMessage.sender,
+    event,
+    userMessageShownSentAt(message),
+  );
+  return [title, facts].join("\n");
+}
+
+/** The open incidents' titles, the line of the resolved ones, and theirs under it. */
+function missedIncidentsUnits(
+  messageId: string,
+  missed: MissedIncidents,
+  reading: ChatFindReading,
+): ReadonlyArray<ChatFindUnit> {
+  const titles = (incidents: MissedIncidents["open"]) =>
+    incidents.map(({ id, title }) => ({
+      unitId: pastEventFindUnitId(messageId, id),
+      text: searchableLine(title),
+    }));
+  return [
+    ...compactUnits([
+      ...titles(missed.open).map((title) =>
+        chatFindUnit({ ...title, owningChain: [] }),
+      ),
+      chatFindUnit({
+        unitId: chatFindMessageSenderUnitId(messageId),
+        text: missed.resolvedLine ?? "",
+        owningChain: [],
+      }),
+    ]),
+    ...foldingCardUnits(
+      { cardId: messageId, texts: titles(missed.resolved) },
+      reading,
+      [],
+    ),
+  ];
+}
+
 /** A message drawn by `UserMessageBody`: its content, and what stands around it. */
 function personMessageSearchUnits(
   message: ChatMessageModel,
@@ -932,18 +1010,19 @@ function personMessageSearchUnits(
   // is on screen only at the message it answers.
   const replyQuote = rendering.drawnReplyQuote?.(message) ?? null;
   const { externalMessage, slackMessage } = message;
-  const event = drawnExternalEvent(message);
-  if (event !== null) {
-    // Its card alone (`ExternalEventCard`), one line above the other.
-    const { title, facts } = externalEventLines(event);
+  const cardText = eventCardText(message);
+  if (cardText !== null) {
     return compactUnits([
       chatFindUnit({
         unitId: chatFindMessageContentUnitId(message.id),
-        text: [title, facts].join("\n"),
+        text: cardText,
         owningChain: [],
       }),
     ]);
   }
+  const missed = missedIncidentsOf(message);
+  if (missed !== null)
+    return missedIncidentsUnits(message.id, missed, rendering);
   const batchLine = externalBatchLine(message);
   if (batchLine !== null) {
     return [
@@ -1561,8 +1640,8 @@ function toolSegmentSearchText(segment: ToolSegment): ReadonlyArray<string> {
   if (dashboardPreviewCall(segment) !== null) return [];
   // A place given to an agent names what others wrote or are called.
   if (drawnPlaceLine(segment.connectorLine) !== null) return [];
-  // A trigger's quiet line draws no tool card of its own; `connectorLineSearchUnit` counts the line.
-  if (isTriggerConnectorLineOnly(segment)) return [];
+  // A quiet line the computer wrote draws no tool card of its own; `connectorLineSearchUnit` counts the line.
+  if (isConnectorLineOnly(segment)) return [];
   // A page row paints nothing find can reach: its document is inside a
   // sandboxed frame, and the row's own chrome is `data-find-skip`.
   if (segment.artifact !== null) return [];

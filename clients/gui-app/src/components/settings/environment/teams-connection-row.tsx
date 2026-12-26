@@ -130,6 +130,7 @@ export function TeamsConnectionRow(props: TeamsRowProps): ReactNode {
             catalogueId={TEAMS}
             // Its own "Add to a bot" follows.
             canEdit={false}
+            adding={null}
           />
           {addsIn === null ? null : (
             <div className="flex min-w-0 justify-end border-t py-2">
@@ -159,6 +160,8 @@ function AddTeamsToBot(props: {
       environmentId={props.environmentId}
       catalogueId={TEAMS}
       triggersOn={null}
+      using={[]}
+      adding={null}
       variant={props.variant}
       size={props.size}
       held={props.held}
@@ -194,6 +197,7 @@ function CopyTeamsRequest({
         approved: request.approved,
         cannotAdd: null,
       })}
+      shown={false}
       label={COPY.copyRequest}
       describedBy={undefined}
     />
@@ -281,6 +285,7 @@ function AskForLess(props: {
       open={open}
       onOpenChange={setOpen}
       bots={bots}
+      taken={null}
       onPick={props.onPick}
       onNewBot={null}
     >

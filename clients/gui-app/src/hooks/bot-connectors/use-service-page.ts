@@ -99,6 +99,7 @@ export function useServicePage(
       refused: (_code, _serverId, attempt) =>
         tell(attempt === null ? "failed" : "attempt_failed"),
       ended: tell,
+      needsBots: true,
     }).finally(() => {
       if (returnView(connectorKey(environment, catalogueId, null)) === null)
         tell("failed");

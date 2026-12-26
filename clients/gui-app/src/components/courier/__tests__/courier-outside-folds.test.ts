@@ -282,6 +282,26 @@ describe("foldOutsideExchanges: a note beside a message", () => {
   });
 });
 
+describe("foldOutsideExchanges: a connection's note", () => {
+  it("leaves one in full beside the bot's answer to it", () => {
+    const changed = {
+      ...priya("changed", DAY_ONE),
+      note: { kind: "account_changed" as const, from: "acme", to: "globex" },
+    };
+
+    const drawn = draw(
+      [
+        outsideRow(changed),
+        turn("t1", DAY_ONE + 1, [words("a1", DAY_ONE + 1, "changed")]),
+      ],
+      [],
+      asListed,
+    );
+
+    expect(shape(drawn.rows)).toEqual(["changed", "assistant:t1"]);
+  });
+});
+
 describe("foldOutsideExchanges: what waits for the person", () => {
   const at = DAY_ONE + 1;
   const connectorProposal = {

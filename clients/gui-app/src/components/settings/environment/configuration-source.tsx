@@ -79,6 +79,20 @@ export function useCanEditConfiguration(): boolean {
 }
 
 /**
+ * Whether the person is known to be the team's Viewer, so somebody else can
+ * change it. A read-only page alone doesn't say so: Personal is one person's,
+ * and a role that couldn't be read may be an Editor's.
+ */
+export function useIsTeamViewer(): boolean {
+  const source = useConfigurationSource();
+  return (
+    source.kind === "pool" &&
+    source.configuration === "team" &&
+    source.effectiveRole === "viewer"
+  );
+}
+
+/**
  * `value` as it is when asked, for a write about to be sent: false once the
  * caller has unmounted, so a continuation that outlived its owner sends
  * nothing.
