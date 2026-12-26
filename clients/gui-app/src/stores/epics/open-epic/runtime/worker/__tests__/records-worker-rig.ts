@@ -66,14 +66,7 @@ function messageChannelWorker(): RuntimeWorkerLike {
   // returns. Each pair owns its own worker host, core and stream proxy.
   const { port1, port2 } = new MessageChannel();
   const host = startEpicRuntimeWorkerHost(createMessagePortTransport(port2));
-  // Fixtures that inject records before status exercise the older eager-open
-  // path. The boot probe below uses the shipped task selection.
-  installEpicRuntimeCore(host, (workerHost, facts) =>
-    buildProxiedRuntimeFactories(workerHost, {
-      ...facts,
-      taskStateSelectionSupported: false,
-    }),
-  );
+  installEpicRuntimeCore(host, buildProxiedRuntimeFactories);
   port1.start();
   return {
     postMessage: (message, transfers) => port1.postMessage(message, transfers),
@@ -88,6 +81,15 @@ function messageChannelWorker(): RuntimeWorkerLike {
     },
     onWorkerFault: () => {},
   };
+}
+
+/** The pair a status lead declares to select the `major` records line. */
+function defaultPair(
+  major: 1 | 2,
+  statusMinor: 3 | 4,
+): EpicArtifactPair | null {
+  if (major === 2) return "state2Index1";
+  return statusMinor === 4 ? "state1" : null;
 }
 
 function recordsWorkerTarget(bootProbe: true | undefined): RuntimeWorkerLike {
@@ -370,8 +372,15 @@ export async function openRecordsWorkerWith(
     await settle();
     const status = latest(STATUS);
     openOn(status, 1, statusMinor);
-    if (!options.waitForRecordsLead)
+    if (!options.waitForRecordsLead) {
+      // The shipped selection opens records only behind a status lead.
+      status.emitFrame(
+        statusSnapshot(EPOCH, defaultPair(major, statusMinor)),
+        null,
+      );
+      await settle();
       openOn(latest(RECORDS), major, major === 1 ? 7 : 0);
+    }
     return {
       handle,
       recording,

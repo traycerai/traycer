@@ -44,6 +44,7 @@ import {
   resumeState,
   refuseRecords,
   grantOwner,
+  type RecordsWorker,
 } from "./records-worker-rig";
 
 const BOOT_TIMEOUT_MS = 10_000;
@@ -127,6 +128,32 @@ function bootstrapFrame(protocolVersion: number): unknown {
   };
 }
 
+/**
+ * Delivers the status lead and opens the records stream it selects. No records
+ * stream exists before it.
+ */
+async function selectRecords(
+  rig: RecordsWorker,
+  authorityEpoch: string,
+  pair: "state1" | "state2Index1" | null,
+): Promise<RecordedSession> {
+  expect(rig.sessions(RECORDS)).toEqual([]);
+  rig.status.emitFrame(statusSnapshot(authorityEpoch, pair), null);
+  await rig.settle();
+  const records = rig.latest(RECORDS);
+  openCurrent(records, pair);
+  return records;
+}
+
+/** Opens a records stream on the line `pair` selects. */
+function openCurrent(
+  records: RecordedSession,
+  pair: "state1" | "state2Index1" | null,
+): void {
+  if (pair === "state2Index1") openOn(records, 2, 0);
+  else openOn(records, 1, 7);
+}
+
 describe("the runtime worker host in a worker realm", () => {
   it("answers the bootstrap handshake with ready over a real postMessage", async () => {
     const worker = bootProbeWorker();
@@ -205,14 +232,16 @@ describe("the runtime worker host in a worker realm", () => {
 
 describe("artifact record modes in the worker", () => {
   it("applies an exact-epoch state@2 lead only after a task selection", async () => {
-    const rig = await openRecordsWorker({ major: 2, statusMinor: 4 });
+    const rig = await openRecordsWorker({
+      major: 2,
+      statusMinor: 4,
+      waitForRecordsLead: true,
+    });
     try {
-      const first = rig.latest(RECORDS);
       rig.status.emitFrame(
         { ...statusSnapshot(EPOCH, null), permissionRole: null },
         null,
       );
-      first.emitFrame(stateSnapshot(EPOCH, "Before selection"), null);
       rig.status.emitFrame(
         {
           kind: "artifactPairSelected",
@@ -223,9 +252,9 @@ describe("artifact record modes in the worker", () => {
         null,
       );
       await rig.settle();
+      expect(rig.sessions(RECORDS)).toEqual([]);
       expect(rig.view().artifactRecordMode).toBeNull();
       expect(rig.view().accessLost).not.toBe(true);
-      expect(rig.view().epic?.title).not.toBe("Before selection");
 
       rig.status.emitFrame(
         {
@@ -237,10 +266,13 @@ describe("artifact record modes in the worker", () => {
         null,
       );
       await rig.settle();
+      // Selected, but the role is still unanswered.
+      expect(rig.sessions(RECORDS)).toEqual([]);
+
+      grantOwner(rig.status, 1);
+      await rig.settle();
       const selected = rig.latest(RECORDS);
-      expect(selected).not.toBe(first);
       openOn(selected, 2, 0);
-      first.emitFrame(stateSnapshot(EPOCH, "Superseded stream"), null);
       selected.emitFrame(stateSnapshot(OTHER, "Wrong epoch"), null);
       await rig.settle();
       expect(rig.view().artifactRecordMode).toBeNull();
@@ -266,17 +298,22 @@ describe("artifact record modes in the worker", () => {
   });
 
   it("keeps an old peer's complete state@1 artifact and tombstone projection", async () => {
-    const rig = await openRecordsWorker({ major: 1, statusMinor: 3 });
+    const rig = await openRecordsWorker({
+      major: 1,
+      statusMinor: 3,
+      waitForRecordsLead: true,
+    });
     try {
-      rig.status.emitFrame(statusSnapshot(EPOCH, null), null);
-      rig
-        .latest(RECORDS)
-        .emitFrame(
-          { ...stateSnapshot(EPOCH, "Legacy metadata"), ...LEGACY_ROWS },
-          null,
-        );
+      const records = await selectRecords(rig, EPOCH, null);
+      records.emitFrame(
+        { ...stateSnapshot(EPOCH, "Legacy metadata"), ...LEGACY_ROWS },
+        null,
+      );
       await rig.settle();
-      expect(rig.view().artifactRecordMode).toBeNull();
+      expect(rig.view().artifactRecordMode).toMatchObject({
+        pair: "state1",
+        authorityEpoch: EPOCH,
+      });
       expect(rig.view().artifacts?.allIds).toEqual(["artifact"]);
       expect(rig.view().deletedArtifacts?.allIds).toEqual(["retired"]);
       expect(rig.view().epic?.title).toBe("Legacy metadata");
@@ -286,10 +323,13 @@ describe("artifact record modes in the worker", () => {
   });
 
   it("offers a cold cursor when the selected major changes and replaces the old rows with the new snapshot's", async () => {
-    const rig = await openRecordsWorker({ major: 1, statusMinor: 4 });
+    const rig = await openRecordsWorker({
+      major: 1,
+      statusMinor: 4,
+      waitForRecordsLead: true,
+    });
     try {
-      const v1 = rig.latest(RECORDS);
-      rig.status.emitFrame(statusSnapshot(EPOCH, "state1"), null);
+      const v1 = await selectRecords(rig, EPOCH, "state1");
       v1.emitFrame(
         { ...stateSnapshot(EPOCH, "Whole tree"), ...LEGACY_ROWS },
         null,
@@ -303,7 +343,7 @@ describe("artifact record modes in the worker", () => {
       await rig.settle();
       const v2 = rig.latest(RECORDS);
       expect(v2).not.toBe(v1);
-      expect(v2.initialParams).toEqual({
+      expect(v2.readParams()).toEqual({
         epicId: "worker-records-task",
         resume: null,
       });
@@ -335,6 +375,10 @@ describe("artifact record modes in the worker", () => {
       await rig.settle();
       const awaitingState1 = rig.latest(RECORDS);
       openOn(awaitingState1, 2, 0);
+      // The stream's open read refuses a line the task did not select.
+      expect(() => awaitingState1.readParams()).toThrow(
+        "The transport changed the task's selected state line",
+      );
       awaitingState1.emitFrame(stateSnapshot(back, "Wrong major"), null);
       await rig.settle();
       expect(rig.view().artifactRecordMode).toBeNull();
@@ -343,8 +387,8 @@ describe("artifact record modes in the worker", () => {
       rig.recording.setMethodVersion(RECORDS, { major: 1, minor: 7 });
       awaitingState1.emitStatus("reconnecting", null);
       await rig.settle();
-      expect(awaitingState1.readParams()).toMatchObject({ resume: null });
       openOn(awaitingState1, 1, 7);
+      expect(awaitingState1.readParams()).toMatchObject({ resume: null });
       awaitingState1.emitFrame(
         { ...stateSnapshot(back, "Whole tree again"), ...LEGACY_ROWS },
         null,
@@ -361,10 +405,13 @@ describe("artifact record modes in the worker", () => {
   });
 
   it("holds the cycle across continuation and waits for a new lead on re-declare", async () => {
-    const rig = await openRecordsWorker({ major: 2, statusMinor: 4 });
+    const rig = await openRecordsWorker({
+      major: 2,
+      statusMinor: 4,
+      waitForRecordsLead: true,
+    });
     try {
-      const records = rig.latest(RECORDS);
-      rig.status.emitFrame(statusSnapshot(EPOCH, "state2Index1"), null);
+      const records = await selectRecords(rig, EPOCH, "state2Index1");
       records.emitFrame(stateSnapshot(EPOCH, "Read contract"), null);
       await rig.settle();
       const current = rig.view().artifactRecordMode;
@@ -418,10 +465,13 @@ describe("artifact record modes in the worker", () => {
   });
 
   it("reopens a gap from the last applied projected position", async () => {
-    const rig = await openRecordsWorker({ major: 2, statusMinor: 4 });
+    const rig = await openRecordsWorker({
+      major: 2,
+      statusMinor: 4,
+      waitForRecordsLead: true,
+    });
     try {
-      const records = rig.latest(RECORDS);
-      rig.status.emitFrame(statusSnapshot(EPOCH, "state2Index1"), null);
+      const records = await selectRecords(rig, EPOCH, "state2Index1");
       records.emitFrame(stateSnapshot(EPOCH, "Before gap"), null);
       await rig.settle();
       function sendDelta(
@@ -448,7 +498,7 @@ describe("artifact record modes in the worker", () => {
       await rig.settle();
       const replay = rig.latest(RECORDS);
       expect(replay).not.toBe(records);
-      expect(replay.initialParams).toMatchObject({
+      expect(replay.readParams()).toMatchObject({
         resume: projectedPosition(EPOCH, 4),
       });
       expect(rig.view().epic?.title).toBe("Before gap");
@@ -465,22 +515,27 @@ describe("artifact record modes in the worker", () => {
   });
 
   it("spends one refused attempt per selected epoch across equivalent snapshots", async () => {
-    const rig = await openRecordsWorker({ major: 2, statusMinor: 4 });
+    const rig = await openRecordsWorker({
+      major: 2,
+      statusMinor: 4,
+      waitForRecordsLead: true,
+    });
     try {
       rig.status.emitFrame(statusSnapshot(EPOCH, null), null);
-      refuseRecords(rig.latest(RECORDS));
+      await rig.settle();
+      expect(rig.sessions(RECORDS)).toEqual([]);
       rig.status.emitFrame(statusSnapshot(EPOCH, "state2Index1"), null);
       await rig.settle();
-      expect(rig.sessions(RECORDS)).toHaveLength(2);
+      expect(rig.sessions(RECORDS)).toHaveLength(1);
       refuseRecords(rig.latest(RECORDS));
       rig.status.emitFrame(statusSnapshot(EPOCH, "state2Index1"), null);
       rig.status.emitFrame(statusSnapshot(EPOCH, "state2Index1"), null);
       await rig.settle();
-      expect(rig.sessions(RECORDS)).toHaveLength(2);
+      expect(rig.sessions(RECORDS)).toHaveLength(1);
       expect(rig.view().artifactRecordMode).toBeNull();
       rig.status.emitFrame(statusSnapshot(OTHER, "state2Index1"), null);
       await rig.settle();
-      expect(rig.sessions(RECORDS)).toHaveLength(3);
+      expect(rig.sessions(RECORDS)).toHaveLength(2);
     } finally {
       rig.handle.dispose();
     }
@@ -489,10 +544,13 @@ describe("artifact record modes in the worker", () => {
 
 describe("fresh status and records on an open task", () => {
   it("reopens a same-epoch records lead that raced the fresh status answer", async () => {
-    const rig = await openRecordsWorker({ major: 2, statusMinor: 4 });
+    const rig = await openRecordsWorker({
+      major: 2,
+      statusMinor: 4,
+      waitForRecordsLead: true,
+    });
     try {
-      const initial = rig.latest(RECORDS);
-      rig.status.emitFrame(statusSnapshot(EPOCH, "state2Index1"), null);
+      const initial = await selectRecords(rig, EPOCH, "state2Index1");
       initial.emitFrame(stateSnapshot(EPOCH, "Initial metadata"), null);
       await rig.settle();
       // This re-declare starts while status is still current for EPOCH.
@@ -528,10 +586,13 @@ describe("fresh status and records on an open task", () => {
   });
 
   it("waits for the current status negotiation before applying an early state@1 lead", async () => {
-    const rig = await openRecordsWorker({ major: 1, statusMinor: 3 });
+    const rig = await openRecordsWorker({
+      major: 1,
+      statusMinor: 3,
+      waitForRecordsLead: true,
+    });
     try {
-      const records = rig.latest(RECORDS);
-      rig.status.emitFrame(statusSnapshot(EPOCH, null), null);
+      const records = await selectRecords(rig, EPOCH, null);
       records.emitFrame(
         { ...stateSnapshot(EPOCH, "Original metadata"), ...LEGACY_ROWS },
         null,
@@ -578,11 +639,10 @@ describe("fresh status and records on an open task", () => {
       const rig = await openRecordsWorker({
         major: 2,
         statusMinor: 4,
-        waitForRecordsLead: beforeLead,
+        waitForRecordsLead: true,
       });
       try {
-        const records = rig.latest(RECORDS);
-        rig.status.emitFrame(statusSnapshot(EPOCH, "state2Index1"), null);
+        const records = await selectRecords(rig, EPOCH, "state2Index1");
         if (!beforeLead)
           records.emitFrame(stateSnapshot(EPOCH, "Available"), null);
         await rig.settle();
@@ -616,10 +676,13 @@ describe("fresh status and records on an open task", () => {
   );
 
   it("keeps the indexed lanes on an editor to owner grant and drains after records continue", async () => {
-    const rig = await openRecordsWorker({ major: 2, statusMinor: 4 });
+    const rig = await openRecordsWorker({
+      major: 2,
+      statusMinor: 4,
+      waitForRecordsLead: true,
+    });
     try {
-      const records = rig.latest(RECORDS);
-      rig.status.emitFrame(statusSnapshot(EPOCH, "state2Index1"), null);
+      const records = await selectRecords(rig, EPOCH, "state2Index1");
       records.emitFrame(stateSnapshot(EPOCH, "Current title"), null);
       await rig.settle();
       const before = rig.view().artifactRecordMode?.cycle;
@@ -655,11 +718,14 @@ describe("fresh status and records on an open task", () => {
     }
   });
 
-  it("keeps a decided pre-open pair readable and waits for the granted role to send", async () => {
-    const rig = await openRecordsWorker({ major: 2, statusMinor: 4 });
+  it("keeps the task readable with records closed until the role is granted, then sends", async () => {
+    const rig = await openRecordsWorker({
+      major: 2,
+      statusMinor: 4,
+      waitForRecordsLead: true,
+    });
     try {
-      const records = rig.latest(RECORDS);
-      rig.status.emitFrame(statusSnapshot(EPOCH, "state2Index1"), null);
+      const records = await selectRecords(rig, EPOCH, "state2Index1");
       records.emitFrame(stateSnapshot(EPOCH, "Current title"), null);
       await rig.settle();
       rig.status.emitStatus("reconnecting", null);
@@ -687,12 +753,22 @@ describe("fresh status and records on an open task", () => {
         null,
       );
       await rig.settle();
-      expect(rig.view().artifactRecordMode?.pair).toBe("state2Index1");
+      expect(records.closeCount()).toBeGreaterThan(0);
+      expect(rig.sessions(RECORDS)).toHaveLength(1);
+      expect(rig.view().artifactRecordMode).toBeNull();
+      // The last known task stays, with the queued title over it.
+      expect(rig.view().epic?.title).toBe("Waiting for role");
       expect(rig.view().accessLost).not.toBe(true);
       expect(rig.writes).toEqual([]);
 
       grantOwner(rig.status, 1);
       await rig.settle();
+      const granted = rig.latest(RECORDS);
+      expect(granted).not.toBe(records);
+      openOn(granted, 2, 0);
+      granted.emitFrame(stateSnapshot(EPOCH, "Current title"), null);
+      await rig.settle();
+      expect(rig.view().artifactRecordMode?.pair).toBe("state2Index1");
       expect(rig.writes).toHaveLength(1);
     } finally {
       rig.handle.dispose();
@@ -706,13 +782,14 @@ describe("fresh status and records on an open task", () => {
         major,
         statusMinor: 4,
         hostId: POOL_HOST_ID,
+        waitForRecordsLead: true,
       });
       try {
         rig.handle.currentUser("worker-records-viewer", 1);
-        const records = rig.latest(RECORDS);
-        rig.status.emitFrame(
-          statusSnapshot(EPOCH, major === 1 ? "state1" : "state2Index1"),
-          null,
+        const records = await selectRecords(
+          rig,
+          EPOCH,
+          major === 1 ? "state1" : "state2Index1",
         );
         const original = stateSnapshot(EPOCH, "Original pool title");
         records.emitFrame(
@@ -774,7 +851,7 @@ describe("fresh status and records on an open task", () => {
         expect(rig.writes).toEqual([]);
         const full = rig.latest(RECORDS);
         expect(full).not.toBe(records);
-        expect(full.initialParams).toMatchObject({ resume: null });
+        expect(full.readParams()).toMatchObject({ resume: null });
         openOn(full, major, major === 1 ? 7 : 0);
         const peer = laterStateSnapshot(EPOCH, "Peer title");
         full.emitFrame(major === 1 ? { ...peer, ...LEGACY_ROWS } : peer, null);
@@ -789,10 +866,13 @@ describe("fresh status and records on an open task", () => {
 });
 
 it("waits for a whole records lead when a paired task re-declares to an older peer", async () => {
-  const rig = await openRecordsWorker({ major: 2, statusMinor: 4 });
+  const rig = await openRecordsWorker({
+    major: 2,
+    statusMinor: 4,
+    waitForRecordsLead: true,
+  });
   try {
-    const records = rig.latest(RECORDS);
-    rig.status.emitFrame(statusSnapshot(EPOCH, "state2Index1"), null);
+    const records = await selectRecords(rig, EPOCH, "state2Index1");
     records.emitFrame(stateSnapshot(EPOCH, "Indexed title"), null);
     await rig.settle();
     expect(rig.view().artifactRecordMode?.pair).toBe("state2Index1");
@@ -814,15 +894,19 @@ it("waits for a whole records lead when a paired task re-declares to an older pe
     rig.status.emitStatus("reconnecting", null);
     rig.recording.setMethodVersion(RECORDS, { major: 1, minor: 7 });
     await rig.settle();
-    expect(records.readParams()).toMatchObject({ resume: null });
-    openOn(records, 1, 7);
+    expect(records.closeCount()).toBeGreaterThan(0);
     openOn(rig.status, 1, 3);
     rig.status.emitFrame(statusSnapshot(EPOCH, null), null);
+    await rig.settle();
+    const whole = rig.latest(RECORDS);
+    expect(whole).not.toBe(records);
+    expect(whole.readParams()).toMatchObject({ resume: null });
+    openOn(whole, 1, 7);
     await rig.settle();
     expect(rig.view().artifactRecordMode).toBeNull();
     expect(rig.writes).toEqual([]);
 
-    records.emitFrame(
+    whole.emitFrame(
       { ...stateSnapshot(EPOCH, "Indexed title"), ...LEGACY_ROWS },
       null,
     );
@@ -833,12 +917,12 @@ it("waits for a whole records lead when a paired task re-declares to an older pe
     ).toHaveLength(1);
     expect(rig.view().artifacts?.allIds).toEqual(["artifact"]);
 
-    records.emitStatus("reconnecting", null);
+    whole.emitStatus("reconnecting", null);
     await rig.settle();
-    expect(records.readParams()).toMatchObject({
+    expect(whole.readParams()).toMatchObject({
       resume: { authorityEpoch: EPOCH, position: 4 },
     });
-    openOn(records, 1, 7);
+    openOn(whole, 1, 7);
     await expect(
       rig.handle.port.call(
         "command/enqueue",
@@ -854,7 +938,7 @@ it("waits for a whole records lead when a paired task re-declares to an older pe
     ).resolves.toMatchObject({ outcome: "enqueued" });
     await rig.settle();
     expect(rig.writes).toHaveLength(1);
-    resumeState(records, EPOCH, 4);
+    resumeState(whole, EPOCH, 4);
     await rig.settle();
     expect(
       rig.writes,
@@ -865,21 +949,25 @@ it("waits for a whole records lead when a paired task re-declares to an older pe
   }
 });
 
-it("keeps the speculative allowance when the opening relay reports no re-declaration", async () => {
+it("charges a refusal to the selected epoch when the opening relay reports no re-declaration", async () => {
   const rig = await openRecordsWorker({
     major: 2,
     statusMinor: 4,
     waitForRecordsLead: true,
   });
   try {
-    const records = rig.latest(RECORDS);
-    rig.status.emitFrame(statusSnapshot(EPOCH, "state2Index1"), null);
+    const records = await selectRecords(rig, EPOCH, "state2Index1");
     rig.status.emitContinuity("reconnecting", "held");
-    // A budget notice can reach an unanswered subscription without asking the
-    // socket for another open. The original speculative attempt is still live.
+    // A budget notice can reach the selected subscription before its lead
+    // without asking the socket for another open.
     records.emitStatus("reconnecting", null);
     rig.status.emitContinuity("open", "continued");
     refuseRecords(records);
+    rig.status.emitFrame(statusSnapshot(EPOCH, "state2Index1"), null);
+    await rig.settle();
+    expect(rig.sessions(RECORDS)).toHaveLength(1);
+
+    rig.status.emitFrame(statusSnapshot(OTHER, "state2Index1"), null);
     await rig.settle();
     expect(rig.sessions(RECORDS)).toHaveLength(2);
   } finally {
@@ -890,10 +978,13 @@ it("keeps the speculative allowance when the opening relay reports no re-declara
 it.each(["records first", "status first"] as const)(
   "lands the new epoch on a downgrade with %s",
   async (order) => {
-    const rig = await openRecordsWorker({ major: 2, statusMinor: 4 });
+    const rig = await openRecordsWorker({
+      major: 2,
+      statusMinor: 4,
+      waitForRecordsLead: true,
+    });
     try {
-      const records = rig.latest(RECORDS);
-      rig.status.emitFrame(statusSnapshot(EPOCH, "state2Index1"), null);
+      const records = await selectRecords(rig, EPOCH, "state2Index1");
       records.emitFrame(stateSnapshot(EPOCH, "Original index task"), null);
       await rig.settle();
       expect(rig.view().artifactRecordMode?.pair).toBe("state2Index1");
@@ -901,15 +992,15 @@ it.each(["records first", "status first"] as const)(
       records.emitStatus("reconnecting", null);
       rig.recording.setMethodVersion(RECORDS, { major: 1, minor: 7 });
       await rig.settle();
-      expect(records.readParams()).toMatchObject({ resume: null });
+      expect(records.closeCount()).toBeGreaterThan(0);
       openOn(rig.status, 1, 3);
-      openOn(records, 1, 7);
 
       const snapshot = {
         ...stateSnapshot(OTHER, "New whole task"),
         ...LEGACY_ROWS,
       };
       if (order === "records first") {
+        // Only the closed stream can answer ahead of status now.
         records.emitFrame(snapshot, null);
         await rig.settle();
         expect(rig.view().epic?.title).not.toBe("New whole task");
@@ -917,16 +1008,17 @@ it.each(["records first", "status first"] as const)(
       rig.status.emitFrame(statusSnapshot(OTHER, null), null);
       await rig.settle();
       const current = rig.latest(RECORDS);
-      if (order === "records first") {
-        expect(current).not.toBe(records);
-        expect(current.initialParams).toMatchObject({ resume: null });
-        openOn(current, 1, 7);
-      }
+      expect(current).not.toBe(records);
+      expect(current.readParams()).toMatchObject({ resume: null });
+      openOn(current, 1, 7);
       current.emitFrame(snapshot, null);
       await rig.settle();
       expect(rig.view().epic?.title).toBe("New whole task");
       expect(rig.view().artifacts?.allIds).toEqual(["artifact"]);
-      expect(rig.view().artifactRecordMode).toBeNull();
+      expect(rig.view().artifactRecordMode).toMatchObject({
+        pair: "state1",
+        authorityEpoch: OTHER,
+      });
     } finally {
       rig.handle.dispose();
     }
@@ -934,10 +1026,13 @@ it.each(["records first", "status first"] as const)(
 );
 
 it("keeps the downgraded lanes on an editor to owner grant and drains after records continue", async () => {
-  const rig = await openRecordsWorker({ major: 2, statusMinor: 4 });
+  const rig = await openRecordsWorker({
+    major: 2,
+    statusMinor: 4,
+    waitForRecordsLead: true,
+  });
   try {
-    const records = rig.latest(RECORDS);
-    rig.status.emitFrame(statusSnapshot(EPOCH, "state2Index1"), null);
+    const records = await selectRecords(rig, EPOCH, "state2Index1");
     records.emitFrame(stateSnapshot(EPOCH, "Task title"), null);
     await rig.settle();
     expect(rig.view().artifactRecordMode?.pair).toBe("state2Index1");
@@ -946,16 +1041,22 @@ it("keeps the downgraded lanes on an editor to owner grant and drains after reco
     records.emitStatus("reconnecting", null);
     rig.recording.setMethodVersion(RECORDS, { major: 1, minor: 7 });
     await rig.settle();
-    expect(records.readParams()).toMatchObject({ resume: null });
+    expect(records.closeCount()).toBeGreaterThan(0);
     openOn(rig.status, 1, 3);
-    openOn(records, 1, 7);
     rig.status.emitFrame(statusSnapshot(EPOCH, null), null);
-    const whole = { ...stateSnapshot(EPOCH, "Task title"), ...LEGACY_ROWS };
-    records.emitFrame(whole, null);
+    await rig.settle();
+    const whole = rig.latest(RECORDS);
+    expect(whole).not.toBe(records);
+    expect(whole.readParams()).toMatchObject({ resume: null });
+    openOn(whole, 1, 7);
+    whole.emitFrame(
+      { ...stateSnapshot(EPOCH, "Task title"), ...LEGACY_ROWS },
+      null,
+    );
     await rig.settle();
     expect(rig.view().artifacts?.allIds).toEqual(["artifact"]);
 
-    records.emitContinuity("reconnecting", "held");
+    whole.emitContinuity("reconnecting", "held");
     await expect(
       rig.handle.port.call(
         "command/enqueue",
@@ -972,10 +1073,10 @@ it("keeps the downgraded lanes on an editor to owner grant and drains after reco
     grantOwner(rig.status, 2);
     await rig.settle();
     expect(rig.latest(STATUS)).toBe(rig.status);
-    expect(rig.latest(RECORDS)).toBe(records);
+    expect(rig.latest(RECORDS)).toBe(whole);
     expect(rig.writes).toEqual([]);
 
-    records.emitContinuity("open", "continued");
+    whole.emitContinuity("open", "continued");
     await rig.settle();
     expect(rig.view().artifacts?.allIds).toEqual(["artifact"]);
     expect(rig.view().permissionRole).toBe("owner");
@@ -986,10 +1087,13 @@ it("keeps the downgraded lanes on an editor to owner grant and drains after reco
 });
 
 it("opens a legacy records subscription after a modern refusal when the status epoch changes", async () => {
-  const rig = await openRecordsWorker({ major: 2, statusMinor: 4 });
+  const rig = await openRecordsWorker({
+    major: 2,
+    statusMinor: 4,
+    waitForRecordsLead: true,
+  });
   try {
-    const records = rig.latest(RECORDS);
-    rig.status.emitFrame(statusSnapshot(EPOCH, "state2Index1"), null);
+    const records = await selectRecords(rig, EPOCH, "state2Index1");
     records.emitFrame(stateSnapshot(EPOCH, "Indexed task"), null);
     await rig.settle();
     expect(rig.view().artifactRecordMode?.pair).toBe("state2Index1");
@@ -1011,7 +1115,7 @@ it("opens a legacy records subscription after a modern refusal when the status e
     await rig.settle();
     const legacy = rig.latest(RECORDS);
     expect(legacy).not.toBe(records);
-    expect(legacy.initialParams).toMatchObject({ resume: null });
+    expect(legacy.readParams()).toMatchObject({ resume: null });
     openOn(legacy, 1, 7);
     legacy.emitFrame(
       { ...stateSnapshot(OTHER, "Legacy task"), ...LEGACY_ROWS },
