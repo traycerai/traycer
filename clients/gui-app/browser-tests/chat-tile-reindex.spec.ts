@@ -806,6 +806,32 @@ for (const indexQuery of ["", "&fullIndex=1"]) {
     );
 }
 
+async function expectNoMoreReads(page: Page, expected: number[][]) {
+  // A quiet store can still have a viewport replan due. Require its settled
+  // signal past VIEWPORT_SETTLE_MS on the same clock as chat-session-store.
+  const deadline = await page.evaluate(() => performance.now() + 100);
+  const settled = await page.evaluateHandle<() => boolean>(`
+    import("/src/lib/registries/chat-session-registry.ts").then(({ __getChatSessionRegistryForTests }) => {
+      const session = __getChatSessionRegistryForTests().peek(
+        "epic-old-chat-eye", "chat-old-chat-eye", "host-old-chat-eye",
+      );
+      const store = session.transcripts?.storeOf("focused") ?? session.store;
+      return () => store.getState().transcriptReadsSettled;
+    })
+  `);
+  await page.waitForFunction(
+    ({ count, deadline, settled }) =>
+      window.__resetTile.state().pages.length !== count ||
+      (performance.now() > deadline && settled()),
+    { count: expected.length, deadline, settled },
+  );
+  await settled.dispose();
+  await nextFrames(page, 2);
+  expect(await page.evaluate(() => window.__resetTile.state().pages)).toEqual(
+    expected,
+  );
+}
+
 test("Focused fills a silent tail on the full index one bounded page at a time and pauses when hidden", async ({
   page,
 }) => {
@@ -821,7 +847,7 @@ test("Focused fills a silent tail on the full index one bounded page at a time a
   await page.evaluate(() => window.__resetTile.show(false));
   await nextFrames(page, 3);
   await finish(page, "burst");
-  expect((await state()).pages).toEqual([[356, 384]]);
+  await expectNoMoreReads(page, [[356, 384]]);
   await page.evaluate(() => window.__resetTile.show(true));
   await expect(
     page.locator('[data-row-key="assistant:row-211-turn"]'),
@@ -833,8 +859,7 @@ test("Focused fills a silent tail on the full index one bounded page at a time a
     Array.from({ length: 5 }, (_, i) => [356 - i * 29, 384 - i * 29]),
   );
   expect(pages.length).toBeLessThanOrEqual(8);
-  await nextFrames(page, 6);
-  expect((await state()).pages).toEqual(pages);
+  await expectNoMoreReads(page, pages);
 });
 
 for (const replies of [1, 18])
@@ -850,9 +875,10 @@ for (const replies of [1, 18])
       await page.waitForFunction(() => "__resetTile" in window);
       await page.evaluate(() => window.__resetTile.start());
       await ready(page, "focused");
-      await nextFrames(page, 4);
-      const { pages } = await page.evaluate(() => window.__resetTile.state());
-      if (replies === 1) expect(pages).toEqual([[355, 383]]);
-      else expect(pages).toEqual([]);
+      if (replies === 1) {
+        await nextFrames(page, 4);
+        const { pages } = await page.evaluate(() => window.__resetTile.state());
+        expect(pages).toEqual([[355, 383]]);
+      } else await expectNoMoreReads(page, []);
     },
   );
