@@ -25,6 +25,7 @@ import {
 } from "@/lib/comm-graph/held-feed";
 import type { CommGraphTimeCursor } from "@/lib/comm-graph/comm-graph-timeline";
 import {
+  commGraphIsLogEmpty,
   commGraphIsShown,
   commGraphKnownPlace,
   commGraphPlaybackPace,
@@ -116,6 +117,17 @@ export function useCommGraphTransport(
     if (place === null || place === cursor) return;
     useCommGraphTimelineStore.getState().resolveFirstPosition(epicId, place);
   }, [cursor, epicId, place]);
+
+  // A task whose messages were all removed has no first one to go to: live is
+  // the only position it has, and nothing to play.
+  const hasNoFirst =
+    cursor === COMM_GRAPH_FIRST_POSITION && commGraphIsLogEmpty(held);
+  useEffect(() => {
+    if (!hasNoFirst) return;
+    const store = useCommGraphTimelineStore.getState();
+    store.setPlaying(epicId, false);
+    store.setCursor(epicId, null);
+  }, [epicId, hasNoFirst]);
 
   // The steps that waited are taken with the new one, or alone (`null`) when
   // messages come. A failed load drops them: trying again must lead to the

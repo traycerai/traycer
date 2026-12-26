@@ -389,6 +389,18 @@ export function commGraphKnownPlace(
   return first === undefined ? asked : commGraphCursorForEvent(first);
 }
 
+/** Whether the task is known to have no message at all. */
+export function commGraphIsLogEmpty(
+  held: Pick<CommGraphHeldFeed, "events" | "newer" | "older" | "state">,
+): boolean {
+  return (
+    held.state === "ready" &&
+    held.events.length === 0 &&
+    held.older === "end" &&
+    held.newer === "end"
+  );
+}
+
 /**
  * Whether what is drawn is the position asked for. The feed's own `ready` is
  * about the position it last heard of, and `asked` can already be another one.

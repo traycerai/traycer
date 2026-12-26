@@ -643,6 +643,47 @@ describe("comm-graph steps that wait for messages", () => {
     expect(asked()).toEqual(at(12));
   });
 
+  /** Home asked for and playing, with a step on waiting. */
+  function playFromHome() {
+    const view = mountTransport(MIDDLE);
+    act(() => view.result.current.goToFirst());
+    act(() => view.result.current.stepForward());
+    act(() => view.result.current.togglePlay());
+    return view;
+  }
+
+  const playing = () => readCommGraphTimelineEpicState(EPIC).playing;
+  const pending = () => readCommGraphTimelineEpicState(EPIC).pendingSteps;
+
+  it("goes live and stops when the task turns out to have no message", () => {
+    const { rerender } = playFromHome();
+    const jumpsBefore = jumps();
+
+    rerender(heldFeedOf({}));
+
+    expect(asked()).toBeNull();
+    expect(playing()).toBe(false);
+    expect(pending()).toEqual([]);
+    expect(jumps()).toBe(jumpsBefore);
+  });
+
+  it.each([
+    { feed: "still loading", empty: heldFeedOf({ state: "loading" }) },
+    { feed: "with older messages", empty: heldFeedOf({ older: "more" }) },
+    { feed: "with newer messages", empty: heldFeedOf({ newer: "more" }) },
+  ])(
+    "keeps asking for the first message of an empty feed $feed",
+    ({ empty }) => {
+      const { rerender } = playFromHome();
+
+      rerender(empty);
+
+      expect(asked()).toBe(COMM_GRAPH_FIRST_POSITION);
+      expect(playing()).toBe(true);
+      expect(pending()).toEqual([1]);
+    },
+  );
+
   const LOADING = { ...MIDDLE, state: "loading" as const };
 
   it.each(["failed", "unsupported", "unavailable"] as const)(
