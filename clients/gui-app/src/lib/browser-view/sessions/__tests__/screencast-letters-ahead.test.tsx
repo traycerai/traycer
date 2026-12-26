@@ -496,4 +496,38 @@ describe("letters that leave ahead of their answers", () => {
 
     expect(operations(sent.slice(typed))).toEqual(numberedLetter("e", 1));
   });
+
+  it.each([
+    { where: "another document", documentToken: "document-2", told: 1 },
+    { where: "the same field", documentToken: "document-1", told: 0 },
+  ])(
+    "for a refused letter sent ahead with the refusal on $where, tells $told time(s)",
+    ({ documentToken, told }) => {
+      const mounted = mirrored(true);
+      typeWord(mounted, "ab");
+
+      mounted.controller.noteTextField(
+        field({
+          documentToken,
+          text: "ab",
+          selectionStart: 2,
+          selectionEnd: 2,
+          appliedSeq: 1,
+          refusedSeq: 2,
+          sampleSeq: 2,
+        }),
+      );
+
+      expect(timesTold(mounted.fieldConflicts)).toBe(told);
+    },
+  );
+
+  it("tells nothing of a key's read still out when another document's field is shown", () => {
+    const mounted = mirrored(true);
+    typeWord(mounted, "a");
+
+    mounted.controller.noteTextField(field({ documentToken: "document-2" }));
+
+    expect(timesTold(mounted.fieldConflicts)).toBe(0);
+  });
 });

@@ -20,7 +20,7 @@ import type {
   BrowserDebugLease,
   BrowserDebugSession,
 } from "../debug/browser-debug-session";
-import { isViewerWheel } from "../debug/viewer-wheel";
+import { goesToPageBeingLeft } from "../debug/viewer-wheel";
 import type {
   BrowserViewDebugger,
   BrowserViewFocusedFrame,
@@ -399,6 +399,8 @@ const FROM_DEBUGGER = 1 << 23;
  */
 const BEGIN_ACK_DEADLINE_MS = 10_000;
 const FOCUS_WORLD_NAME = "traycer-agent-focus";
+/** How often input that waits for the page looks whether a load has started. */
+const PAGE_CHANGE_LOOK_MS = 50;
 /**
  * Gives the tab's frame tree a focused frame when it has none (a new
  * document, or a focused iframe removed), and leaves one alone. A move into
@@ -570,12 +572,8 @@ export class BrowserViewAgentFocus {
         session,
         refusal,
         beforeMove,
-        // The page would answer only once it is gone, and the finger or the
-        // wheel waits.
-        () =>
-          (command.kind === "cdpDispatchTouchEvent" ||
-            isViewerWheel(command)) &&
-          session.isPageChanging(),
+        // The page would answer only once it is gone, and the input waits.
+        () => goesToPageBeingLeft(command) && session.isPageChanging(),
       );
       const refusedAfterPrepare = beforeMove();
       if (refusedAfterPrepare !== null)
@@ -2964,14 +2962,18 @@ async function ensureFocusedFrame(
   const known =
     tab.focusWorld?.attachment === attachment ? tab.focusWorld.contextId : null;
   if (beforeMove() !== null) return false;
-  if (known !== null && (await evaluateIn(session, known)))
+  if (known !== null && (await evaluateIn(session, known, skipsPage)))
     return beforeMove() === null;
   if (beforeMove() !== null || session.attachment() !== attachment)
     return false;
   if (skipsPage()) return true;
-  const tree = await waitForInputBudget(budget, signal, () =>
-    session.sendCommand("Page.getFrameTree", {}, undefined),
+  const tree = await unlessPageChanges(
+    waitForInputBudget(budget, signal, () =>
+      session.sendCommand("Page.getFrameTree", {}, undefined),
+    ),
+    skipsPage,
   );
+  if (tree === null) return beforeMove() === null;
   if (
     tree.kind === "expired" ||
     beforeMove() !== null ||
@@ -2980,13 +2982,17 @@ async function ensureFocusedFrame(
     return false;
   const frameId = readMainFrameId(tree.value);
   if (frameId === null || skipsPage()) return true;
-  const world = await waitForInputBudget(budget, signal, () =>
-    session.sendCommand(
-      "Page.createIsolatedWorld",
-      { frameId, worldName: FOCUS_WORLD_NAME },
-      undefined,
+  const world = await unlessPageChanges(
+    waitForInputBudget(budget, signal, () =>
+      session.sendCommand(
+        "Page.createIsolatedWorld",
+        { frameId, worldName: FOCUS_WORLD_NAME },
+        undefined,
+      ),
     ),
+    skipsPage,
   );
+  if (world === null) return beforeMove() === null;
   if (
     world.kind === "expired" ||
     beforeMove() !== null ||
@@ -2997,20 +3003,44 @@ async function ensureFocusedFrame(
   if (contextId === null) return true;
   tab.focusWorld = { attachment, contextId };
   if (skipsPage()) return true;
-  await evaluateIn(session, contextId);
+  await evaluateIn(session, contextId, skipsPage);
   return beforeMove() === null;
+}
+
+/**
+ * The page's answer, or `null` once a load that started meanwhile holds it
+ * back. All that is asked here may still run late: it changes nothing in a
+ * page where something has focus.
+ */
+async function unlessPageChanges<T>(
+  answer: Promise<T>,
+  skipsPage: () => boolean,
+): Promise<T | null> {
+  const heldBack = Promise.withResolvers<null>();
+  const looking = setInterval(() => {
+    if (skipsPage()) heldBack.resolve(null);
+  }, PAGE_CHANGE_LOOK_MS);
+  try {
+    return await Promise.race([answer, heldBack.promise]);
+  } finally {
+    clearInterval(looking);
+  }
 }
 
 /** False when the context is gone with its document. */
 async function evaluateIn(
   session: BrowserDebugSession,
   contextId: number,
+  skipsPage: () => boolean,
 ): Promise<boolean> {
   try {
-    await session.sendMutatingCommand(
-      "Runtime.evaluate",
-      { expression: ENSURE_FOCUSED_FRAME, contextId },
-      undefined,
+    await unlessPageChanges(
+      session.sendMutatingCommand(
+        "Runtime.evaluate",
+        { expression: ENSURE_FOCUSED_FRAME, contextId },
+        undefined,
+      ),
+      skipsPage,
     );
     return true;
   } catch {
