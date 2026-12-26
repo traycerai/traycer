@@ -1,11 +1,13 @@
 import type { RequestContext } from "@traycer/protocol/auth/request-context";
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import { processReconnectEngine } from "@traycer-clients/shared/host-client/host-connection-reconnect-engine";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { readProcessHostRpcTierPlan } from "@traycer-clients/shared/host-client/host-rpc-routing";
 import {
   hasOpenRemoteSession,
   redialRemoteSessionsFor,
+  subscribeRemoteSessionReadiness,
 } from "@traycer-clients/shared/host-transport/remote/active-remote-sessions";
 import { poolSessionPresence } from "@traycer-clients/shared/host-transport/remote/pool-session-presence";
 import { resolvePoolTierHostClient } from "@/lib/host/binding-host-client";
@@ -89,4 +91,38 @@ export function recoverPoolSession(
   forgetKeptRefusalFor(POOL_HOST_ID);
   clearPoolSessionOpenState(hostClient.getRequestContext());
   openPoolSessionIfNeeded(hostClient);
+}
+
+/**
+ * A task waiting for its first serving peer has no session of its own to
+ * reconnect. A terminal close leaves the initial context marked open, so
+ * rebuild the pool on that edge. Ordinary drops keep an open session with
+ * its own reconnect schedule.
+ */
+export function watchClosedPoolSession(
+  hostClient: HostClient<HostRpcRegistry>,
+  userId: string,
+): () => void {
+  if (readProcessHostRpcTierPlan().pool === null) return () => undefined;
+  const pacer = processReconnectEngine().createRebuildPacer();
+  pacer.markBuilt(Date.now(), POOL_HOST_ID);
+  let timer: number | null = null;
+  const missing = () =>
+    !hasOpenRemoteSession(POOL_HOST_ID, userId) &&
+    !poolSessionPresence.refusesAppVersion(POOL_HOST_ID);
+  const check = (): void => {
+    if (timer !== null || !missing()) return;
+    timer = window.setTimeout(() => {
+      timer = null;
+      if (!missing()) return;
+      pacer.markBuilt(Date.now(), POOL_HOST_ID);
+      recoverPoolSession(hostClient, "pool-session-closed");
+    }, pacer.nextRebuildDelayMs(Date.now()));
+  };
+  const unsubscribe = subscribeRemoteSessionReadiness(check);
+  check();
+  return () => {
+    unsubscribe();
+    if (timer !== null) window.clearTimeout(timer);
+  };
 }
