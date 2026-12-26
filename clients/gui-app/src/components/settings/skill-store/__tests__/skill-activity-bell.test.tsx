@@ -565,7 +565,6 @@ describe("the bell's Changed without approval line", () => {
               changes: [
                 activityChange({
                   at: at(6),
-                  mine: true,
                   told: false,
                   by: byPerson("Dana"),
                 }),

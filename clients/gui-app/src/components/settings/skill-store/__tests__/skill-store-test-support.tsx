@@ -427,7 +427,6 @@ type ActivityChangeEntry = {
         readonly places: boolean;
       };
   readonly by: Author;
-  readonly mine: boolean;
   readonly told: boolean;
 };
 
@@ -443,7 +442,6 @@ export function activityChange(fields: {
   readonly text?: boolean;
   readonly places?: boolean;
   readonly by?: Author;
-  readonly mine?: boolean;
   readonly told?: boolean;
 }): ActivityChangeEntry {
   const kind = fields.kind ?? "changed";
@@ -458,7 +456,6 @@ export function activityChange(fields: {
         ? { kind, text: fields.text ?? true, places: fields.places ?? false }
         : { kind },
     by: fields.by ?? byBot("Integration head"),
-    mine: fields.mine ?? false,
     told: fields.told ?? true,
   };
 }
@@ -477,7 +474,6 @@ export function skillDecision(fields: {
   readonly version?: string | null;
   readonly by?: Author;
   readonly askedBy?: Author;
-  readonly mine?: boolean;
 }) {
   const held = fields.kind === "new" ? null : "before";
   // A removal has no text of its own, accepted or declined.
@@ -495,7 +491,6 @@ export function skillDecision(fields: {
     version: fields.version === undefined ? made : fields.version,
     by: fields.by ?? byPerson("Ada"),
     askedBy: fields.askedBy ?? byBot("Scout"),
-    mine: fields.mine ?? false,
   };
 }
 
@@ -507,9 +502,7 @@ export function pullRequestEvent(fields: {
   readonly skillId: string | null;
   readonly name: string;
   readonly by: Author;
-  readonly mine?: boolean;
 }): {
-  readonly mine?: boolean;
   readonly at: number;
   readonly kind: "raised" | "merged" | "closed";
   readonly number: number;
@@ -1344,6 +1337,9 @@ export async function tooltipOf(trigger: HTMLElement): Promise<string> {
 /** The words a control that a waiting change turned off says for itself. */
 export const UNAVAILABLE_WHILE_WAITING =
   "Unavailable while a change waits for approval.";
+
+/** What a deletion's Restore is called: a case that only presses it finds it by this. */
+export const RESTORE_NAME = "Restore";
 
 /** What the picker is called, and Add skill's field that opens it. */
 export const PICKER_NAME = "Who gets it";
