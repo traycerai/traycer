@@ -255,9 +255,12 @@ function isPinnedMarkdown(pin: ArtifactPinView | null): boolean {
  * that serves a task read through the index lane.
  */
 function LaneArtifactRowMenuItems(
-  props: RowMenuItemsProps & { readonly session: ArtifactIndexSession },
+  props: RowMenuItemsProps & {
+    readonly session: ArtifactIndexSession;
+    readonly renameIdentity: LaneArtifactIdentity | null;
+  },
 ) {
-  const { session, ...items } = props;
+  const { session, renameIdentity, ...items } = props;
   const active = useArtifactIndexSession() === session;
   const availability = useIndexArtifactExportAvailability(session);
   const { epicId, nodeId, markdown } = items.input;
@@ -267,11 +270,7 @@ function LaneArtifactRowMenuItems(
     session,
     open ? nodeId : null,
   );
-  const refused = useArtifactRenameRefused(
-    session,
-    nodeId,
-    items.input.renameIdentity ?? null,
-  );
+  const refused = useArtifactRenameRefused(session, nodeId, renameIdentity);
   const exportable = active && confirmed && isPinnedMarkdown(pin);
   const descendants = useEpicIndexSubtreeDescendants({
     session: active ? session : null,
@@ -319,6 +318,10 @@ export function ArtifactRowMenuItems(props: RowMenuItemsProps) {
   return session === null ? (
     <TreeArtifactRowMenuItems {...props} />
   ) : (
-    <LaneArtifactRowMenuItems {...props} session={session} />
+    <LaneArtifactRowMenuItems
+      {...props}
+      session={session}
+      renameIdentity={props.input.renameIdentity ?? null}
+    />
   );
 }

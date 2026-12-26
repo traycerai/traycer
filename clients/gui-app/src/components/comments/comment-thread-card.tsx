@@ -43,6 +43,7 @@ import { useCommentTargetStands } from "@/hooks/comments/use-comment-target-stan
 import {
   CommentComposer,
   type CommentComposerHandle,
+  type CommentComposerProps,
 } from "./comment-composer";
 import { threadQuotedText } from "@/lib/comments/thread-quoted-text";
 import { CommentThreadSendToChat } from "./comment-thread-send-to-chat";
@@ -473,15 +474,7 @@ export function CommentThreadCard(props: CommentThreadCardProps) {
                 submitLabel="Reply"
                 isPending={false}
                 submitBlocked={writesBlocked}
-                returned={
-                  returnedReply?.kind === "reply"
-                    ? {
-                        content: returnedReply.variables.content,
-                        onTaken: () =>
-                          discardPendingThreadChange(returnedReply),
-                      }
-                    : null
-                }
+                returned={returnedReplyDraft(returnedReply)}
                 onSubmit={handleReplySubmit}
                 onCancel={null}
                 leadingActions={null}
@@ -502,13 +495,7 @@ export function CommentThreadCard(props: CommentThreadCardProps) {
                 }
                 canManage={canManageThread}
                 resolved={thread.resolved}
-                resolveDisabled={
-                  writesBlocked ||
-                  changes.some(
-                    ({ kind, status }) =>
-                      kind === "resolve" && status === "saving",
-                  )
-                }
+                resolveDisabled={threadResolveDisabled(writesBlocked, changes)}
                 deleteDisabled={writesBlocked || deleteThreadMutation.isPending}
                 onResolve={handleToggleResolved}
                 onDelete={handleDeleteThread}
@@ -518,6 +505,29 @@ export function CommentThreadCard(props: CommentThreadCardProps) {
         </div>
       ) : null}
     </article>
+  );
+}
+
+function returnedReplyDraft(
+  change: PendingThreadChange | undefined,
+): CommentComposerProps["returned"] {
+  return change?.kind === "reply"
+    ? {
+        content: change.variables.content,
+        onTaken: () => discardPendingThreadChange(change),
+      }
+    : null;
+}
+
+function threadResolveDisabled(
+  writesBlocked: boolean,
+  changes: readonly PendingThreadChange[],
+): boolean {
+  return (
+    writesBlocked ||
+    changes.some(
+      ({ kind, status }) => kind === "resolve" && status === "saving",
+    )
   );
 }
 
