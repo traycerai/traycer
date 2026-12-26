@@ -29,6 +29,7 @@ import { TileFindOwnerBridge } from "@/components/epic-canvas/tile-find/tile-fin
 import { DiffWorkerPoolProvider } from "@/components/diff-worker-pool-provider";
 import { EpicSurface } from "@/components/epic-tabs/epic-surface";
 import { MobileAppHeader } from "@/components/layout/header/mobile-app-header";
+import { CallOutcomeNotice } from "@/components/layout/voice/call-outcome-notice";
 import { Toaster } from "@/components/ui/sonner";
 import { useHostBinding } from "@/lib/host";
 import {
@@ -504,10 +505,18 @@ declare global {
         readonly chatId: string;
         readonly kind: string;
       }>;
+      readonly botChat: {
+        readonly epicId: string;
+        readonly chatId: string;
+        readonly hostId: string;
+      };
     };
   }
 }
-window.__assistantScreenProbe = { sent: () => sentActions };
+window.__assistantScreenProbe = {
+  sent: () => sentActions,
+  botChat: { epicId: EPIC_ID, chatId: BOT_ID, hostId: HOST_ID },
+};
 
 const queryClient = createPageQueryClient();
 queryClient.setQueryData(
@@ -640,6 +649,7 @@ export function Page(): ReactNode {
                   </SnapshotLoadingProvider>
                 </div>
               </div>
+              <CallOutcomeNotice />
               <Toaster />
             </AppKeys>
           </RequestContext>

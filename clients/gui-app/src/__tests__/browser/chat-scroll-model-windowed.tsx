@@ -1,3 +1,4 @@
+import { ChatUnreadScope } from "@/components/courier/courier-thread-provider";
 import { isRecord } from "@/lib/editor/prosemirror-json";
 import { appLogger } from "@/lib/logger";
 import { __getChatSessionRegistryForTests } from "@/lib/registries/chat-session-registry";
@@ -30,6 +31,8 @@ import type {
   ChatRunSettings,
 } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { ChatLoadRangeRequest } from "@traycer/protocol/host/agent/gui/subscribe-windowed";
+import { BOTS_VIEW_RULE_VERSION } from "@traycer/protocol/persistence/chat-transcript/bots-view";
+import { focusedRowClasses } from "@traycer/protocol/persistence/chat-transcript/focused-classes";
 import type { RowSkeletonEntry } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
 import { accumulateEvent } from "@traycer/protocol/host/agent/gui/agent-runtime-accumulator";
 import {
@@ -547,8 +550,13 @@ const BOT_WORK = Number(params.get("botWork") ?? 0);
 /** `?botTurnSends=N`: N such sends in each of the bot's turns, for one. */
 const BOT_TURN_SENDS = Number(params.get("botTurnSends") ?? 1);
 
+// Mix runs of skill updates with uneven replies and day boundaries so a
+// page can join a lone skill to the run on the previous page.
+const MIXED_SENDS = params.has("mixedSends");
+
 function botSendAt(index: number): number {
-  return 1_000_000 + index * 10;
+  const days = MIXED_SENDS ? Math.floor(index / 16) : 0;
+  return 1_000_000 + index * 10 + days * DAY_MS;
 }
 
 const BOT_SEND_READING =
@@ -564,8 +572,30 @@ function botSendBlocks(
   name: string,
   timestamp: number,
 ): AssistantRecord["blocks"] {
+  const index = Number.parseInt(name, 10);
+  if (MIXED_SENDS && index % 12 < 5) {
+    const [tool] = toolBlocks(sendId, timestamp, null);
+    if (tool.type !== "tool_call") throw new Error("Expected a tool call");
+    return [
+      {
+        ...tool,
+        toolName: "traycer_save_skill",
+        skillChange: {
+          operation: "update",
+          environmentId: "env-1",
+          skillId: `skill-${name}`,
+          version: "v2",
+          name: `notes-${name}`,
+          waiting: false,
+        },
+      },
+    ];
+  }
+  const lines = MIXED_SENDS
+    ? [1, 3, 1, 9, 2, 1, 6, 2, 5, 1, 1, 4, 2][index % 13]
+    : BOT_SEND_LINES;
   const text = Array.from(
-    { length: BOT_SEND_LINES },
+    { length: lines },
     (_line, line) => `Update ${name}, line ${String(line + 1)}.`,
   ).join("\n\n");
   return [
@@ -704,7 +734,7 @@ class WindowedHostDouble {
   }
 
   private buildSkeleton(): readonly RowSkeletonEntry[] {
-    return buildRowSkeleton(
+    const skeleton = buildRowSkeleton(
       {
         messages: this.records,
         events: [],
@@ -714,6 +744,18 @@ class WindowedHostDouble {
       transcriptPreviewProjection,
       null,
     );
+    if (!params.has("focusedIndex")) return skeleton;
+    const { classes, exchangeAgentIds } = focusedRowClasses(
+      this.rows(),
+      this.records,
+      [],
+      null,
+    );
+    return skeleton.map((row, index) => ({
+      ...row,
+      focusedClass: classes[index],
+      focusedExchangeAgentIds: exchangeAgentIds[index]?.slice(),
+    }));
   }
 
   private activeTurn(): ChatActiveTurn | null {
@@ -788,6 +830,9 @@ class WindowedHostDouble {
         managedCommands: [],
         heldUpdates: [],
         portForwards: [],
+        ...(params.has("focusedIndex")
+          ? { focusedIndex: { ruleVersion: BOTS_VIEW_RULE_VERSION } }
+          : {}),
         transcriptEpoch: this.epoch,
         rowCount: rows.length,
         indexRevision: this.indexRevision,
@@ -2037,7 +2082,9 @@ export function WindowedFixture(): ReactElement {
       hostId={HOST_ID}
       reading={BOT_SEND_READING}
     >
-      {body}
+      <ChatUnreadScope chatId={TASK_ID} bot>
+        {body}
+      </ChatUnreadScope>
     </BotsViewProviders>
   ) : (
     body

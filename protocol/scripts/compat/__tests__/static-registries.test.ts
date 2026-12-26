@@ -36,7 +36,6 @@ import {
 const STATIC_REGISTRY_NAMES = [
   "hostRpcRegistry",
   "hostStreamRpcRegistry",
-  "desktopMainStreamRpcRegistry",
   "persistenceRecordRegistry",
   "chatSyncRecordRegistry",
   "authRecordRegistry",
@@ -206,13 +205,12 @@ describe("STATIC_REGISTRIES CI check", () => {
   // The one whole-registry validation in this package; the host registries
   // alone take about a second of CPU. A contract test elsewhere validates only
   // the lines it claims, and the planted tests below plant in a small registry.
-  it("names exactly the seven static registries and they all pass full validation", () => {
+  it("names exactly the six static registries and they all pass full validation", () => {
     expect(STATIC_REGISTRIES.map((entry) => entry.name)).toEqual([
       ...STATIC_REGISTRY_NAMES,
     ]);
     expect(STATIC_REGISTRIES.map((entry) => entry.kind)).toEqual([
       "unary-rpc",
-      "stream-rpc",
       "stream-rpc",
       "record",
       "record",

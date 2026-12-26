@@ -7,6 +7,7 @@ import {
   MANUAL_TILE_OPEN,
   openTileWithNavigation,
 } from "@/lib/canvas/tile-open/open-tile";
+import { replacePublishedCopyTabs } from "@/lib/canvas/tile-open/replace-published-copy-tabs";
 import { mayCloseTiles } from "@/lib/canvas/may-close-tiles";
 import type { MobileTileOpenTarget } from "@/lib/canvas/tile-open/mobile-tile-open-target-context";
 import {
@@ -21,6 +22,7 @@ import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
 import { subscribeToRegisteredEpics } from "@/lib/registries/subscribe-to-registered-epics";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { collectPanes, findPaneByRole } from "@/stores/epics/canvas/tile-tree";
+import { readEpicTabInTopLevelSplit } from "@/stores/tabs/tab-split-mode";
 import {
   isPublishedChatTileRef,
   type EpicCanvasTileRef,
@@ -313,8 +315,33 @@ export function openInSidePane(taskId: string, node: EpicCanvasTileRef): void {
   const store = useEpicCanvasStore.getState();
   const tabId = store.resolveTabIdForEpic(taskId);
   if (tabId === null) return;
-  const prepare = (): NestedFocusTarget | null =>
-    store.prepareOpenSidePaneTileFocusTarget(tabId, node);
+  const canvas = store.canvasByTabId[tabId];
+  // In side-by-side mode avoid creating a brand-new split pane when none
+  // exists yet; an existing threads pane still accepts the tab without
+  // mutating the tree structure.
+  if (
+    readEpicTabInTopLevelSplit(tabId) &&
+    findPaneByRole(canvas?.root ?? null, "threads") === null
+  ) {
+    openTileWithNavigation(
+      {
+        node,
+        target: { tabId },
+        gesture: "explicit",
+        modifiers: null,
+        placement: null,
+        dedupe: true,
+        source: "direct_ui",
+      },
+      readNestedFocusNavigation() ?? commitWithoutNavigation,
+      { ...MANUAL_TILE_OPEN, provenance: "user" },
+    );
+    return;
+  }
+  const prepare = (): NestedFocusTarget | null => {
+    replacePublishedCopyTabs(tabId, node);
+    return store.prepareOpenSidePaneTileFocusTarget(tabId, node);
+  };
   const navigate = readNestedFocusNavigation();
   if (navigate === null) {
     prepare();
@@ -339,8 +366,30 @@ export function openInBotsPaneOnLeft(
   const store = useEpicCanvasStore.getState();
   const tabId = store.resolveTabIdForEpic(taskId);
   if (tabId === null) return;
-  const prepare = (): NestedFocusTarget | null =>
-    store.prepareOpenBotsPaneTileFocusTarget(tabId, node);
+  const canvas = store.canvasByTabId[tabId];
+  if (
+    readEpicTabInTopLevelSplit(tabId) &&
+    findPaneByRole(canvas?.root ?? null, "bots") === null
+  ) {
+    openTileWithNavigation(
+      {
+        node,
+        target: { tabId },
+        gesture: "explicit",
+        modifiers: null,
+        placement: null,
+        dedupe: true,
+        source: "direct_ui",
+      },
+      readNestedFocusNavigation() ?? commitWithoutNavigation,
+      { ...MANUAL_TILE_OPEN, provenance: "user" },
+    );
+    return;
+  }
+  const prepare = (): NestedFocusTarget | null => {
+    replacePublishedCopyTabs(tabId, node);
+    return store.prepareOpenBotsPaneTileFocusTarget(tabId, node);
+  };
   const navigate = readNestedFocusNavigation();
   if (navigate === null) {
     prepare();

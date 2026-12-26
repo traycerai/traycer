@@ -28,11 +28,11 @@ const REPORT_DUE_MS = 100;
 /**
  * Runs in every frame of an embedded page, for the one around the finger's can
  * be the one that scrolls. It reports the finger's landing, that the page kept
- * the finger or Chromium took it, a scroll the finger can have caused, and that
- * the page keeps a pinch, by a script or by its style. Pages also scroll by
- * themselves, and one that handles the finger is never taken. A report about a
- * finger carries the stamp of its landing: a busy page still tells of the finger
- * before this one.
+ * the finger or Chromium took it, a scroll the finger can have caused or that
+ * none followed, and that the page keeps a pinch, by a script or by its style.
+ * Pages also scroll by themselves, and one that handles the finger is never
+ * taken. A report about a finger carries the stamp of its landing: a busy page
+ * still tells of the finger before this one.
  */
 const EMBED_SCROLL_SOURCE = `(() => {
   const report = globalThis.${EMBED_SCROLL_BINDING};
@@ -60,13 +60,12 @@ const EMBED_SCROLL_SOURCE = `(() => {
     finger.isKept = true;
     tell("fingerKept");
   };
-  // A turn is a message and not a timer: Chromium slows those of a covered page.
-  const { port1, port2 } = new MessageChannel();
+  // Goes before the page's own turns, or a busy page tells of it only after the
+  // fingers' next move. And Chromium slows the timers of a covered page.
   const heard = [];
-  port1.onmessage = () => heard.shift()?.();
   const ifRefused = (event, tellIt) => {
     heard.push(() => { if (event.defaultPrevented) tellIt(); });
-    port2.postMessage(0);
+    scheduler.postTask(() => heard.shift()?.(), { priority: "user-blocking" });
   };
   const isByFinger = (node) => {
     // A frame around the finger's own doesn't hear the finger.
@@ -170,6 +169,17 @@ const EMBED_SCROLL_SOURCE = `(() => {
     if (finger !== null) finger.takenWay = finger.way;
     told = false;
     tell("taken");
+    if (finger === null) return;
+    const { stamp } = finger;
+    // About 100 ms, but in frames: a busy page shows its scroll with a late one.
+    let frames = 6;
+    const look = () => {
+      if (told) return;
+      frames -= 1;
+      if (frames > 0) requestAnimationFrame(look);
+      else report("still " + stamp);
+    };
+    requestAnimationFrame(look);
   }, options);
 })();`;
 
@@ -263,9 +273,17 @@ interface SentLanding {
 }
 
 /** One step of the fingers as Chromium is to be told of it. */
-interface ToldStep {
+export interface ToldStep {
   readonly points: readonly DesktopTouchPoint[];
   readonly seconds: number | null;
+}
+
+/** Where in a step two fingers that go one way pass Chromium's slop. */
+export interface SlopPassing {
+  /** The share of the step's way that is gone by then. */
+  readonly share: number;
+  /** The number of the finger that passes it alone, or null when both do. */
+  readonly leader: number | null;
 }
 
 /**
@@ -279,6 +297,10 @@ interface ToldStep {
  * count too much. So where something under the finger has room, the page first
  * hears of a place just past Chromium's slop. The rest waits until it says who
  * has the finger, and goes divided once Chromium does, unless no scroll follows.
+ *
+ * Two fingers that go one way don't wait. Chromium scrolls with them past its
+ * slop, so from there they go divided. Should the page keep them after all, or
+ * nothing in it scroll, they are told where they are again.
  */
 export class EmbedScroll {
   private readonly send: SendCdp;
@@ -337,6 +359,10 @@ export class EmbedScroll {
   private answer: PromiseWithResolvers<boolean> | null = null;
   /** Until when a scroll has to follow that is only expected so far. */
   private scrollDueBy: number | null = null;
+  /** Whether two fingers go divided before the page has told of their scroll. */
+  private isAhead = false;
+  /** Where fingers are that were divided for nothing, until the next step. */
+  private owed: readonly DesktopTouchPoint[] | null = null;
 
   constructor(send: SendCdp, platform: NodeJS.Platform) {
     this.send = send;
@@ -427,6 +453,8 @@ export class EmbedScroll {
     this.dropWait();
     this.answer = null;
     this.scrollDueBy = null;
+    this.isAhead = false;
+    this.owed = null;
     if (asks) void this.learnWays(sessionId, under, this.ways);
   }
 
@@ -564,11 +592,6 @@ export class EmbedScroll {
     );
   }
 
-  /** The true places of the fingers that are down. */
-  places(): readonly DesktopTouchPoint[] {
-    return [...this.fingers.values()].map(({ at }) => at);
-  }
-
   /** Whether Chromium took the gesture's fingers from their page. */
   hasTaken(): boolean {
     return this.told === "taken" || this.told === "scrolling";
@@ -652,7 +675,8 @@ export class EmbedScroll {
       this.isKept = this.landed > 1;
       this.isUnseen = payload === "unseen";
       this.isRefused = this.isKept && payload === "refused";
-    }
+      if (this.isKept) this.giveBack();
+    } else if (payload === "still") this.giveBack();
     // A busy page can still be telling of the gesture before this one.
     if (payload === "landed") {
       this.told = "landed";
@@ -670,7 +694,10 @@ export class EmbedScroll {
       if (this.landed !== 1 || this.ways.open !== null)
         this.answer?.resolve(true);
     } else if (payload === "scroll") {
-      if (this.told === "taken") this.told = "scrolling";
+      if (this.told === "taken") {
+        this.told = "scrolling";
+        this.isAhead = false;
+      }
       this.scrollDueBy = null;
     }
   }
@@ -678,6 +705,28 @@ export class EmbedScroll {
   private expectScroll(): void {
     this.told = "scrolling";
     this.scrollDueBy = performance.now() + SCROLL_DUE_MS;
+  }
+
+  /**
+   * The page around has the scroll, which goes by the true way. What was left
+   * out of it stays so: told at once, it would throw that page.
+   */
+  noteAround(): void {
+    this.isAhead = false;
+  }
+
+  /** The two fingers scroll nothing: their page keeps them, or has no room. */
+  private giveBack(): void {
+    if (!this.isAhead) return;
+    this.isAhead = false;
+    const fingers = [...this.fingers.values()].map(({ at }) => at);
+    this.fingers = new Map(fingers.map((at) => [at.id, { at, told: at }]));
+    this.owed = fingers;
+  }
+
+  /** Where the fingers are, if a lift has to tell it before they leave. */
+  dueBeforeLift(): readonly DesktopTouchPoint[] | null {
+    return this.owed;
   }
 
   /** Whether it is certain that a lone finger's way scrolls something here. */
@@ -773,6 +822,48 @@ export class EmbedScroll {
     return goesOn;
   }
 
+  /**
+   * The step to tell before the one to `points`, with which two fingers pass
+   * Chromium's slop, or null if they go as they are. From there they go divided.
+   *
+   * Chromium leaves the slop out of the way of the finger that passes it, and
+   * then scrolls by half of what the other one goes. So the leader passes it
+   * alone. Told past it too, the other would put the page ahead of the fingers.
+   */
+  pass(
+    points: readonly DesktopTouchPoint[],
+    { share, leader }: SlopPassing,
+    seconds: number | null,
+    density: number,
+  ): ToldStep | null {
+    if (this.sessionId === undefined || this.isKept) return null;
+    if (this.told === "scrolling" || this.isAhead) return null;
+    this.isAhead = true;
+    const fingers = new Map(this.fingers);
+    const passed = points.map((point) => {
+      const last = fingers.get(point.id) ?? { at: point, told: point };
+      const at = {
+        id: point.id,
+        x: last.at.x + (point.x - last.at.x) * share,
+        y: last.at.y + (point.y - last.at.y) * share,
+      };
+      const told = leader === null || leader === point.id ? at : last.told;
+      fingers.set(point.id, { at, told });
+      return told;
+    });
+    this.fingers = fingers;
+    if (seconds === null || this.clock === null)
+      return { points: passed, seconds };
+    // As fast as they go from there on, but not later than they are.
+    const { at, told } = this.clock;
+    const gap = seconds - at;
+    const rest = (gap * (1 - share)) / density ** this.timePower;
+    const taken = gap * share * density ** (1 - this.timePower);
+    const toldSeconds = told + Math.min(taken, gap - rest);
+    this.clock = { at: at + gap * share, told: toldSeconds };
+    return { points: passed, seconds: toldSeconds };
+  }
+
   /** `points` carry Chromium's numbers and are places in the page. */
   tell(
     type: DesktopTouchEventType,
@@ -781,6 +872,7 @@ export class EmbedScroll {
     density: number,
   ): ToldStep {
     if (this.sessionId === undefined) return { points, seconds };
+    this.owed = null;
     if (type === "touchStart" && this.landing === null)
       this.noteLanding(this.sessionId, seconds);
     if (this.scrollDueBy !== null && performance.now() > this.scrollDueBy) {
@@ -788,7 +880,7 @@ export class EmbedScroll {
       this.told = "taken";
       this.scrollDueBy = null;
     }
-    const isScrolling = this.told === "scrolling";
+    const isScrolling = this.told === "scrolling" || this.isAhead;
     const isAnyScrolling = isScrolling || this.isScrollingAround();
     const fingers = new Map(this.fingers);
     const told = points.map((point) => {
@@ -834,10 +926,12 @@ export class EmbedScroll {
 
   /** Returns what puts the fingers back for a step Chromium refused. */
   undo(): () => void {
-    const { fingers, clock } = this;
+    const { fingers, clock, isAhead, owed } = this;
     return () => {
       this.fingers = fingers;
       this.clock = clock;
+      this.isAhead = isAhead;
+      this.owed = owed;
     };
   }
 }

@@ -3,6 +3,11 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { BrowserCdpTarget } from "@traycer/protocol/host/browser/contracts";
 import type { NativeCaptureTouchGestureReport } from "@traycer/protocol/host/browser/native-capture";
 import type { BrowserViewportGeometry } from "@traycer/protocol/host/browser/viewport";
+import {
+  FRAME_VIEW_CASES,
+  type FrameBoxCase,
+} from "@traycer/protocol/host/browser/__tests__/touch-frame-view-cases";
+import type { FrameView } from "@traycer/protocol/host/browser/touch-frame-view";
 import type {
   BrowserViewElectronViewport,
   BrowserViewNativeTabCapability,
@@ -17,6 +22,7 @@ import { BrowserViewViewport } from "../../manager/browser-view-viewport";
 import { BrowserViewDebugSessions } from "../../manager/debug-session-for";
 import { NativeBrowserViewLifecycle } from "../../manager/native-browser-view-lifecycle";
 import { BrowserDebugSession } from "../browser-debug-session";
+import type { DesktopTouchPlan } from "../desktop-touch-frames";
 import type { DesktopTouchGesturesObserverSink } from "../desktop-touch-gestures";
 import {
   FakeWebContents,
@@ -155,7 +161,12 @@ class FakeNode {
   clientTop = 0;
   clientWidth = 200;
   clientHeight = 32;
+  offsetWidth = 200;
   offsetHeight = 32;
+  /** Of a frame element, the window of the document in it. */
+  contentWindow: object | null = null;
+  /** Of a frame element, the window of the document it stands in. */
+  ownerDocument: { readonly defaultView: object } = { defaultView: {} };
   scrollHeight = 32;
   /** A right-to-left row is drawn mirrored in the box. */
   rightToLeft = false;
@@ -176,6 +187,10 @@ class FakeNode {
 
   hasAttribute(name: string): boolean {
     return name in this.attributes;
+  }
+
+  matches(): boolean {
+    return false;
   }
 
   getBoundingClientRect(): FakeRect & { readonly bottom: number } {
@@ -305,10 +320,23 @@ class TouchGesturesVmHarness {
     readonly element: FakeNode;
     readonly rows: readonly string[];
   } | null = null;
+  /**
+   * Object ids `closedHost()` answers with, in turn, each holding a closed root.
+   * The page's own script can't: its touches here have no places. Null leaves
+   * the question to it.
+   */
+  closedHosts: string[] | null = null;
   /** Boxes over the page's own ones, the topmost last. */
   layers: readonly FakeNode[] = [];
   private frames: ((now: number) => void)[] = [];
   private frameTime = 0;
+  /**
+   * Answers a command in place of the harness, where it gives one: the
+   * documents of an embed are only scripted.
+   */
+  scripted: ((command: RecordedCommand) => unknown) | null = null;
+  /** The roots the last caret lookup was given. */
+  caretShadowRoots: readonly unknown[] = [];
   /** How often the page was asked for the caret under a point. */
   caretAsks = 0;
   /** Something lies over the page from this x rightwards. */
@@ -590,6 +618,73 @@ class TouchGesturesVmHarness {
     });
   }
 
+  /** As the app does with a closed root the debugger resolved. */
+  enterClosedRoot(root: FakeNode): void {
+    const scope = this.ensureVm();
+    scope["closedRoot"] = root;
+    runInNewContext("traycerTouchGesture.enterClosedRoot(closedRoot)", scope);
+  }
+
+  /** A report from the script of a document this harness does not run. */
+  report(
+    payload: Record<string, unknown>,
+    contextId: number,
+    sessionId: string | undefined,
+  ): void {
+    this.webContents.debugger.emitMessage(
+      "Runtime.bindingCalled",
+      {
+        name: this.bindingName,
+        payload: JSON.stringify(payload),
+        executionContextId: contextId,
+      },
+      sessionId,
+    );
+  }
+
+  /**
+   * Puts this page in a frame that fills `outer`'s, as documents of one origin
+   * whose scripts reach each other. Set `embed` before `ready` on this one.
+   */
+  frameIn(outer: TouchGesturesVmHarness): void {
+    const scope = this.ensureVm();
+    const around = outer.ensureVm();
+    const frame = new FakeNode();
+    frame.localName = "iframe";
+    frame.offsetWidth = frame.rect.width;
+    frame.offsetHeight = frame.rect.height;
+    frame.clientWidth = frame.rect.width;
+    frame.clientHeight = frame.rect.height;
+    frame.ownerDocument = { defaultView: around };
+    frame.contentWindow = scope;
+    outer.layers = [frame];
+    scope["frameElement"] = frame;
+    scope["parent"] = around;
+  }
+
+  /** Where "Open" taps the link of this embed's menu `id`, or null. */
+  embeddedLinkPoint(id: number): unknown {
+    return runInNewContext(
+      `traycerTouchGesture.embeddedLinkPoint(${id}, false)`,
+      this.ensureVm(),
+    );
+  }
+
+  /** The true ends before the viewer hides any that are clipped. */
+  readSelection(): unknown {
+    return runInNewContext("traycerTouchGesture.read()", this.ensureVm());
+  }
+
+  /** How the page's script says the embed of `frame` is shown. */
+  viewOfEmbed(frame: FakeNode): unknown {
+    const scope = this.ensureVm();
+    scope["frameElementAsked"] = frame;
+    return runInNewContext(
+      "traycerTouchGesture.embedOf(frameElementAsked).view",
+      scope,
+    );
+  }
+
   setRangeSelection(start: number, end: number): void {
     this.activeElement = this.body;
     this.selAnchorNode = this.paragraphText;
@@ -632,6 +727,7 @@ class TouchGesturesVmHarness {
     readonly focusNode: FakeNode | null;
     readonly focusOffset: number;
     readonly getRangeAt: () => unknown;
+    readonly getComposedRanges: () => readonly never[];
     readonly setBaseAndExtent: (
       aNode: FakeNode,
       aOff: number,
@@ -745,6 +841,8 @@ class TouchGesturesVmHarness {
         return self.selFocusOffset;
       },
       getRangeAt: () => orderedRange(),
+      // None, so the page's script reads the mark from `getRangeAt`.
+      getComposedRanges: () => [],
       setBaseAndExtent: (
         aNode: FakeNode,
         aOff: number,
@@ -840,6 +938,8 @@ class TouchGesturesVmHarness {
     }
 
     const scope: Record<string, unknown> = {
+      Date,
+      performance: { now: () => Date.now() },
       setTimeout: (fn: (...args: unknown[]) => void, ms: number | undefined) =>
         setTimeout(fn, ms ?? 0),
       clearTimeout: (id: NodeJS.Timeout) => clearTimeout(id),
@@ -935,7 +1035,12 @@ class TouchGesturesVmHarness {
           docListeners.set(type, list);
         },
         elementFromPoint: (x: number, y: number) => self.hitResolver(x, y),
-        caretPositionFromPoint: (x: number, y: number) => {
+        caretPositionFromPoint: (
+          x: number,
+          y: number,
+          options: { readonly shadowRoots: readonly unknown[] } | undefined,
+        ) => {
+          self.caretShadowRoots = options?.shadowRoots ?? [];
           self.caretAsks += 1;
           if (self.caretUnderPoint !== undefined) return self.caretUnderPoint;
           if (x >= self.coveredFromX) {
@@ -1096,6 +1201,8 @@ class TouchGesturesVmHarness {
     const command: RecordedCommand = { method, params, sessionId };
     this.webContents.debugger.commands.push(command);
     this.webContents.debugger.onSendCommand?.(command);
+    const scripted = this.scripted?.(command);
+    if (scripted !== undefined) return scripted;
 
     if (method === "Page.getFrameTree") {
       return {
@@ -1143,6 +1250,15 @@ class TouchGesturesVmHarness {
       }
       const expression = params["expression"];
       if (
+        this.closedHosts !== null &&
+        String(expression).includes("?.closedHost()")
+      ) {
+        const objectId = this.closedHosts.shift();
+        return {
+          result: objectId === undefined ? { value: null } : { objectId },
+        };
+      }
+      if (
         typeof expression === "string" &&
         (expression.includes("traycerTouchGesture") ||
           expression.includes("traycerTouchGestureReport"))
@@ -1170,6 +1286,16 @@ class TouchGesturesVmHarness {
         return { result: { value } };
       }
       return { result: { value: null } };
+    }
+    if (method === "DOM.describeNode" && this.closedHosts !== null) {
+      return {
+        node: {
+          shadowRoots: [{ shadowRootType: "closed", backendNodeId: 7 }],
+        },
+      };
+    }
+    if (method === "DOM.resolveNode" && this.closedHosts !== null) {
+      return { object: { objectId: "closed-root" } };
     }
     if (method === "Input.dispatchTouchEvent") {
       const type = String(params["type"] ?? "");
@@ -2395,6 +2521,77 @@ describe("DesktopTouchGestures", () => {
     release();
   });
 
+  it("holds the long press until a closed root under the finger is open to the page's script", async () => {
+    vi.useFakeTimers();
+    const harness = new TouchGesturesVmHarness();
+    const release = await harness.ready();
+    harness.closedHosts = ["closed-host"];
+    const { commands } = harness.webContents.debugger;
+    commands.length = 0;
+    const described = harness.holdAnswer(
+      ({ method }) => method === "DOM.describeNode",
+    );
+
+    await dispatchTouch(harness.session, "touchStart", [
+      { id: 1, x: 40, y: 50 },
+    ]);
+    await vi.advanceTimersByTimeAsync(500);
+    await described.reached;
+    expect(harness.contextMenuClicks).toEqual([]);
+
+    described.release();
+    await vi.advanceTimersByTimeAsync(1);
+
+    expect(harness.contextMenuClicks).toHaveLength(1);
+    const prepare = commands.findIndex(({ params }) =>
+      String(params["expression"]).includes("?.prepareLongPress("),
+    );
+    const handed = commands.findIndex(
+      ({ method }) => method === "Runtime.callFunctionOn",
+    );
+    expect(handed).toBeGreaterThan(-1);
+    expect(handed).toBeLessThan(prepare);
+    expect(commands[handed]?.params).toMatchObject({
+      objectId: "closed-root",
+      functionDeclaration: expect.stringContaining("?.enterClosedRoot(this)"),
+    });
+    expect(
+      commands.find(({ method }) => method === "DOM.resolveNode")?.params,
+    ).toMatchObject({
+      executionContextId: commands[prepare]?.params["contextId"],
+    });
+    expect(
+      commands
+        .filter(({ method }) => method === "Runtime.releaseObject")
+        .map(({ params }) => params["objectId"]),
+    ).toEqual(["closed-host", "closed-root"]);
+    await dispatchTouch(harness.session, "touchEnd", []);
+    release();
+  });
+
+  it("still opens the long press's menu when the debugger fails to open a closed root", async () => {
+    vi.useFakeTimers();
+    const harness = new TouchGesturesVmHarness();
+    const release = await harness.ready();
+    harness.closedHosts = ["closed-host"];
+    let failures = 0;
+    harness.webContents.debugger.onSendCommand = ({ method }) => {
+      if (method !== "DOM.describeNode") return;
+      failures += 1;
+      throw new Error("No node with given id found");
+    };
+
+    await dispatchTouch(harness.session, "touchStart", [
+      { id: 1, x: 40, y: 50 },
+    ]);
+    await vi.advanceTimersByTimeAsync(500);
+
+    expect(failures).toBe(1);
+    expect(harness.contextMenuClicks).toHaveLength(1);
+    await dispatchTouch(harness.session, "touchEnd", []);
+    release();
+  });
+
   it("sends the context click under the reset count its finger went down with", async () => {
     vi.useFakeTimers();
     const harness = new TouchGesturesVmHarness();
@@ -3540,6 +3737,7 @@ describe("DesktopTouchGestures", () => {
     box.value = rows.join("");
     box.rect = { left: 20, top: 100, width, height };
     box.clientWidth = width;
+    box.offsetWidth = width;
     box.clientHeight = height;
     box.offsetHeight = height;
     box.scrollHeight = Math.max(height, rows.length * ROW_HEIGHT);
@@ -4508,7 +4706,158 @@ describe("DesktopTouchGestures", () => {
       expect(menusSince(harness, from)).toEqual([null, "text"]);
       release();
     });
+
+    it("scrolls no further once the scroll has left the component that holds the mark", async () => {
+      // The component's last row ends 46 px below the screen.
+      const harness = longPage(1150);
+      const { html, body, paragraph, paragraphText } = harness;
+      const component = new FakeNode();
+      component.parentElement = body;
+      const root = new FakeNode();
+      root.nodeType = 11;
+      root.host = component;
+      paragraph.parentElement = root;
+      paragraph.getRootNode = () => root;
+      paragraphText.getRootNode = () => root;
+      const after = new FakeNode();
+      after.parentElement = body;
+      after.rect = { left: 0, top: 890, width: 390, height: 2_000 };
+      harness.layers = [paragraph, after];
+      html.scrolled = [paragraph, after];
+      const release = await dragHandle(harness, "end", 60, NEAR_BOTTOM);
+      expect(markedTo(harness)).toBe(helloEnd(97));
+
+      harness.advanceFrames(6);
+      expect(html.scrollTop).toBe(1204);
+      expect(markedTo(harness)).toBe(helloEnd(99));
+
+      // The next step would put the text below the component under the finger.
+      harness.advanceFrames(10);
+      expect(html.scrollTop).toBe(1204);
+      expect(harness.selectionEnds().focusNode).toBe(paragraphText);
+      expect(markedTo(harness)).toBe(helloEnd(99));
+      expect(harness.selectionEnds().anchorOffset).toBe(helloStart(60));
+      release();
+    });
   });
+
+  describe("the report of a held finger", () => {
+    async function onComponent() {
+      vi.useFakeTimers();
+      const harness = new TouchGesturesVmHarness();
+      const release = await harness.ready();
+      // Every report taken asks the page for a host once; there is none.
+      harness.closedHosts = [];
+      // A first tap puts the script on the page; past DOUBLE_TAP_MS it is forgotten.
+      await dispatchTouch(harness.session, "touchStart", [
+        { id: 1, x: 40, y: 55 },
+      ]);
+      await dispatchTouch(harness.session, "touchEnd", []);
+      await vi.advanceTimersByTimeAsync(600);
+      harness.webContents.debugger.commands.length = 0;
+      const component = new FakeNode();
+      component.localName = "x-box";
+      component.parentElement = harness.body;
+      const land = (target: FakeNode): void => {
+        harness.emitGuestEvent("touchstart", {
+          touchCount: 1,
+          target,
+          path: [target, harness.body, harness.html],
+        });
+      };
+      const lift = (): void => {
+        harness.emitGuestEvent("touchend", { touchCount: 0 });
+      };
+      const asked = (): number =>
+        harness.webContents.debugger.commands.filter(({ params }) =>
+          String(params["expression"]).includes("?.closedHost()"),
+        ).length;
+      return { harness, release, component, land, lift, asked };
+    }
+
+    it("is not sent for a tap that lifts within 250 ms", async () => {
+      const { release, component, land, lift, asked } = await onComponent();
+      land(component);
+      await vi.advanceTimersByTimeAsync(249);
+      lift();
+      await vi.advanceTimersByTimeAsync(1_000);
+
+      expect(asked()).toBe(0);
+      release();
+    });
+
+    it("is sent once for a finger that rests 250 ms on what may hold a closed root", async () => {
+      const { release, component, land, asked } = await onComponent();
+      land(component);
+      await vi.advanceTimersByTimeAsync(249);
+      expect(asked()).toBe(0);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(asked()).toBe(1);
+      await vi.advanceTimersByTimeAsync(1_000);
+
+      expect(asked()).toBe(1);
+      release();
+    });
+
+    it("is not sent for a finger that another one followed within 250 ms", async () => {
+      const { harness, release, component, land, lift, asked } =
+        await onComponent();
+      land(component);
+      await vi.advanceTimersByTimeAsync(100);
+      lift();
+      land(harness.link);
+      await vi.advanceTimersByTimeAsync(1_000);
+
+      expect(asked()).toBe(0);
+      release();
+    });
+  });
+
+  it.each([
+    { where: "in the document", inside: false },
+    { where: "in that root", inside: true },
+  ])(
+    "names an opened closed root to the caret lookup of a dragged handle only for a mark $where",
+    async ({ inside }) => {
+      vi.useFakeTimers();
+      const harness = new TouchGesturesVmHarness();
+      const release = await harness.ready();
+      // A first tap puts the script on the page.
+      await dispatchTouch(harness.session, "touchStart", [
+        { id: 1, x: 40, y: 55 },
+      ]);
+      await dispatchTouch(harness.session, "touchEnd", []);
+      const { body, paragraph, paragraphText } = harness;
+      const component = new FakeNode();
+      component.parentElement = body;
+      const root = new FakeNode();
+      root.nodeType = 11;
+      root.host = component;
+      if (inside) {
+        paragraph.parentElement = root;
+        paragraph.getRootNode = () => root;
+        paragraphText.getRootNode = () => root;
+      }
+      harness.setRangeSelection(0, 5);
+      harness.enterClosedRoot(root);
+      const move = (phase: "start" | "move", x: number) =>
+        harness.webContents.debugger.sendCommand(
+          "Runtime.evaluate",
+          {
+            expression: `globalThis.traycerTouchGesture.moveHandle("end", "${phase}", ${x}, 53)`,
+          },
+          undefined,
+        );
+
+      // The end handle stands after "hello"; 48 px on is after "world".
+      await move("start", 60);
+      await move("move", 108);
+
+      expect(harness.selectionEnds().focusOffset).toBe(11);
+      expect(harness.caretShadowRoots).toEqual(inside ? [root] : []);
+      release();
+    },
+  );
 
   it("brings the menu back only with the new finger's lift when a slow page still ends the old one's mark", async () => {
     vi.useFakeTimers();
@@ -4678,6 +5027,74 @@ describe("DesktopTouchGestures", () => {
       release();
     });
 
+    it("copies the entire word while both ends are outside the textarea", async () => {
+      vi.useFakeTimers();
+      const harness = new TouchGesturesVmHarness();
+      drawTextarea(harness, {
+        rows: ["first row", "second row", "third row"],
+        width: 120,
+        height: 20,
+      });
+      const release = await pressSelection(harness, [0, 5], {
+        x: 28,
+        y: 110,
+      });
+
+      harness.input.scrollTop = 40;
+      await readAgain(harness);
+
+      expect(selections(harness).at(-1)).toEqual(
+        handles(-10_000, 60, 10_000, 60),
+      );
+      await expect(
+        harness.session.dispatch(ROOT_TARGET, {
+          kind: "cdpTouchMenuAction",
+          frameDocument: null,
+          action: "copy",
+          text: null,
+        }),
+      ).resolves.toEqual({
+        kind: "cdpTouchMenuAction",
+        ok: true,
+        outcome: { kind: "clipboard", text: "first" },
+      });
+      release();
+    });
+
+    it("restores a field end when it scrolls back into view", async () => {
+      vi.useFakeTimers();
+      const harness = new TouchGesturesVmHarness();
+      drawTextarea(harness, {
+        rows: ["hello there ", "wonderful world", "and more"],
+        width: 120,
+        height: 40,
+      });
+      const release = await pressSelection(harness, [0, 15], {
+        x: 28,
+        y: 110,
+      });
+      await harness.session.setViewportDensityOverride({
+        width: 160,
+        height: 400,
+        deviceScaleFactor: 1,
+        scale: 1,
+        boxScale: 1,
+      });
+
+      harness.input.scrollTop = ROW_HEIGHT;
+      await readAgain(harness);
+      expect(selections(harness).at(-1)).toEqual({
+        start: { x: -10_000, y: 100, width: 0, height: ROW_HEIGHT },
+        end: { x: 44, y: 100, width: 0, height: ROW_HEIGHT },
+        editable: true,
+      });
+
+      harness.input.scrollTop = 0;
+      await readAgain(harness);
+      expect(selections(harness).at(-1)).toEqual(handles(20, 100, 44, 120));
+      release();
+    });
+
     it.each([
       {
         what: "padding",
@@ -4759,20 +5176,22 @@ describe("DesktopTouchGestures", () => {
     // Only the first row shows: the end is on it, or hidden below the box.
     it.each([
       {
-        name: "puts the end handle below the textarea when a blank line follows the visible row",
+        name: "hides the end handle below the textarea when a blank line follows the visible row",
         rows: ["a\n", "\n", "b"],
         width: 120,
         selected: [0, 3],
         press: { x: 28, y: 110 },
         expected: handles(20, 100, 20, 140),
+        shown: false,
       },
       {
-        name: "puts the end handle below the textarea when a line break and a space follow the visible row",
+        name: "hides the end handle below the textarea when a line break and a space follow the visible row",
         rows: ["abc\n", " def"],
         width: 120,
         selected: [0, 5],
         press: { x: 36, y: 110 },
         expected: handles(20, 100, 28, 120),
+        shown: false,
       },
       {
         name: "keeps the end handle on the visible row when only its line break follows",
@@ -4781,26 +5200,34 @@ describe("DesktopTouchGestures", () => {
         selected: [0, 4],
         press: { x: 36, y: 110 },
         expected: handles(20, 100, 52, 100),
+        shown: true,
       },
       {
         // The space hangs past the box's right edge.
-        name: "keeps the end handle on the visible row when a space and its line break follow",
+        name: "hides the end beyond the right edge when a space and its line break follow",
         rows: ["abc \n", "def"],
         width: 24,
         selected: [0, 5],
         press: { x: 36, y: 110 },
         expected: handles(20, 100, 60, 100),
+        shown: false,
       },
-    ] as const)("$name", async ({ rows, width, selected, press, expected }) => {
-      vi.useFakeTimers();
-      const harness = new TouchGesturesVmHarness();
-      drawTextarea(harness, { rows, width, height: ROW_HEIGHT });
+    ] as const)(
+      "$name",
+      async ({ rows, width, selected, press, expected, shown }) => {
+        vi.useFakeTimers();
+        const harness = new TouchGesturesVmHarness();
+        drawTextarea(harness, { rows, width, height: ROW_HEIGHT });
 
-      const release = await pressSelection(harness, selected, press);
+        const release = await pressSelection(harness, selected, press);
 
-      expect(selections(harness).at(-1)).toEqual(expected);
-      release();
-    });
+        expect(harness.readSelection()).toMatchObject(expected);
+        expect(selections(harness).at(-1)).toEqual(
+          shown ? expected : handles(20, 100, 10_000, 100),
+        );
+        release();
+      },
+    );
 
     it("measures again once a font has loaded", async () => {
       vi.useFakeTimers();
@@ -4841,7 +5268,12 @@ describe("DesktopTouchGestures", () => {
       harness.input.rightToLeft = true;
       await readAgain(harness);
 
-      expect(selections(harness).at(-1)).toEqual(handles(100, 100, 124, 100));
+      expect(harness.readSelection()).toMatchObject(
+        handles(100, 100, 124, 100),
+      );
+      expect(selections(harness).at(-1)).toEqual(
+        handles(100, 100, 10_000, 100),
+      );
       release();
     });
 
@@ -4914,7 +5346,12 @@ describe("DesktopTouchGestures", () => {
         y: 130,
       });
 
-      expect(selections(harness).at(-1)).toEqual(handles(100, 100, 124, 100));
+      expect(harness.readSelection()).toMatchObject(
+        handles(100, 100, 124, 100),
+      );
+      expect(selections(harness).at(-1)).toEqual(
+        handles(100, 100, 10_000, 100),
+      );
       release();
     });
 
@@ -5032,9 +5469,10 @@ describe("DesktopTouchGestures", () => {
       });
       const box = harness.input;
       box.rightToLeft = rightToLeft;
-      box.style.paddingLeft = "8px";
-      box.style.paddingRight = "4px";
-      box.clientLeft = 2;
+      // The drawing starts at the left edge. A border there would clip
+      // the first two pixels of its letters.
+      box.style.paddingLeft = "10px";
+      box.style.paddingRight = "2px";
       const before = value.slice(0, start).split("\n");
       const across = 8 * before[before.length - 1].length;
       const press = {
@@ -5779,13 +6217,13 @@ describe("DesktopTouchGestures", () => {
         name: "no further than the box's edge",
         value: "ab\ncd",
         selected: [0, 3],
-        // The last letter ends 2 px short of the edge.
+        // The last letter ends at the edge.
         drawing: [
           [...Array<null>(23).fill(null), 0, 1],
           [3, 4],
         ],
         style: {},
-        expected: handles(204, 100, 222, 100),
+        expected: handles(204, 100, 220, 100),
       },
       {
         name: "a space past where an empty row begins",
@@ -5909,6 +6347,7 @@ describe("DesktopTouchGestures", () => {
         inner: { clientLeft: 2, clientWidth: 193 },
         drawing: [[...Array<null>(23).fill(null), 0, 1, 2]],
         expected: handles(204, 100, 215, 100),
+        shown: true,
       },
       {
         name: "holds a selected space that ends past the left edge of a right-to-left box",
@@ -5919,6 +6358,7 @@ describe("DesktopTouchGestures", () => {
         inner: { clientLeft: 13, clientWidth: 200 },
         drawing: [[2, 1, 0]],
         expected: handles(44, 100, 33, 100),
+        shown: true,
       },
       {
         name: "leaves a selected space past the edge of a box that doesn't wrap",
@@ -5929,6 +6369,7 @@ describe("DesktopTouchGestures", () => {
         inner: { clientLeft: 2, clientWidth: 193 },
         drawing: [[...Array<null>(23).fill(null), 0, 1, 2]],
         expected: handles(204, 100, 228, 100),
+        shown: false,
       },
       {
         name: "leaves a letter that isn't a space past the edge",
@@ -5939,6 +6380,7 @@ describe("DesktopTouchGestures", () => {
         inner: { clientLeft: 2, clientWidth: 193 },
         drawing: [[...Array<null>(23).fill(null), 0, 1, 2]],
         expected: handles(204, 100, 228, 100),
+        shown: false,
       },
       {
         name: "doesn't pull a selected break back to the edge from a line that ends past it",
@@ -5952,6 +6394,7 @@ describe("DesktopTouchGestures", () => {
           [3, 4],
         ],
         expected: handles(220, 100, 236, 100),
+        shown: false,
       },
     ] as const)(
       "$name",
@@ -5963,6 +6406,7 @@ describe("DesktopTouchGestures", () => {
         inner,
         drawing,
         expected,
+        shown,
       }) => {
         vi.useFakeTimers();
         const { harness, box, press } = textBox(value, rightToLeft, selected);
@@ -5972,7 +6416,10 @@ describe("DesktopTouchGestures", () => {
 
         const release = await pressSelection(harness, selected, press);
 
-        expect(selections(harness).at(-1)).toEqual(expected);
+        expect(harness.readSelection()).toMatchObject(expected);
+        expect(selections(harness).at(-1)).toEqual(
+          shown ? expected : handles(expected.start.x, 100, 10_000, 100),
+        );
         release();
       },
     );
@@ -5985,6 +6432,7 @@ describe("DesktopTouchGestures", () => {
         borderTopWidth: "1.5px",
         borderBottomWidth: "1.5px",
         borderLeftWidth: "1.5px",
+        paddingLeft: "8px",
         paddingTop: "3.3px",
         paddingBottom: "9.7px",
         lineHeight: "16px",
@@ -6203,6 +6651,863 @@ describe("DesktopTouchGestures", () => {
       release();
     });
   });
+});
+
+/** The frames of a case as elements, each in the window of the next one. */
+function frameElements(
+  frames: readonly FrameBoxCase[],
+  viewport: object,
+): FakeNode {
+  let around: object = { frameElement: null, visualViewport: viewport };
+  let element: FakeNode | null = null;
+  for (const frame of frames.toReversed()) {
+    element = new FakeNode();
+    element.localName = "iframe";
+    element.rect = frame.rect;
+    element.offsetWidth = frame.offsetWidth;
+    element.offsetHeight = frame.offsetHeight;
+    element.clientLeft = frame.clientLeft;
+    element.clientTop = frame.clientTop;
+    element.clientWidth = frame.clientWidth;
+    element.clientHeight = frame.clientHeight;
+    element.style = {
+      ...element.style,
+      paddingLeft: `${frame.padding.left}px`,
+      paddingTop: `${frame.padding.top}px`,
+      paddingRight: `${frame.padding.right}px`,
+      paddingBottom: `${frame.padding.bottom}px`,
+    };
+    element.ownerDocument = { defaultView: around };
+    around = { frameElement: element };
+  }
+  if (element === null) throw new Error("A case needs a frame.");
+  return element;
+}
+
+describe("how the page's script says an embed is shown", () => {
+  it.each(FRAME_VIEW_CASES)(
+    "answers for $name",
+    async ({ frames, viewport, expected }) => {
+      const harness = new TouchGesturesVmHarness();
+      const release = await harness.ready();
+      await dispatchTouch(harness.session, "touchStart", [
+        { id: 1, x: 10, y: 10 },
+      ]);
+      await dispatchTouch(harness.session, "touchEnd", []);
+
+      expect(harness.viewOfEmbed(frameElements(frames, viewport))).toEqual(
+        expected,
+      );
+      release();
+    },
+  );
+});
+
+describe("the menu of a finger held in an embed", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  /** Where the page shows the embed: at 100,200 of the tile, full size. */
+  const SHOWN: FrameView = { x: 100, y: 200, scale: 1, zoom: 1, clip: null };
+  const OWN: FrameView = { x: 0, y: 0, scale: 1, zoom: 1, clip: null };
+  /** The finger's place in the tile, and in the embed's own px. */
+  const FINGER = { id: 1, x: 140, y: 250 };
+  const PRESSED = { x: 40, y: 50 };
+  /** The worlds of the embed's document and of the one that shows it. */
+  const EMBED_CONTEXT = 500;
+  const OUTER_CONTEXT = 600;
+  const SCOPE = { armEpoch: 1, viewportEpoch: 1 };
+
+  type Process = "the page's own process" | "another process";
+
+  interface Embed {
+    /** How the document around it says it is shown. */
+    shown: FrameView | null;
+    /** What that document answers to whether a tap lands in it. */
+    faces: boolean;
+  }
+
+  async function onEmbed(where: Process) {
+    vi.useFakeTimers();
+    const harness = new TouchGesturesVmHarness();
+    const release = await harness.ready();
+    await dispatchTouch(harness.session, "touchStart", [
+      { id: 9, x: 10, y: 10 },
+    ]);
+    await dispatchTouch(harness.session, "touchEnd", []);
+    harness.webContents.debugger.commands.length = 0;
+    harness.gestureEvents.length = 0;
+    const sessionId = where === "another process" ? "child" : undefined;
+    const embed: Embed = { shown: SHOWN, faces: true };
+    const answer = (value: unknown) => ({ result: { value } });
+    const node = (objectId: string) => ({ result: { objectId } });
+    harness.scripted = ({ method, params }) => {
+      const objectId = params["objectId"];
+      if (method === "Runtime.evaluate") {
+        const contextId = params["contextId"];
+        if (contextId !== EMBED_CONTEXT && contextId !== OUTER_CONTEXT)
+          return undefined;
+        const expression = String(params["expression"]);
+        if (expression.includes("outermostElement()"))
+          return contextId === EMBED_CONTEXT
+            ? node("embed-root")
+            : answer(null);
+        if (expression.includes("embedView(")) return answer(embed.shown);
+        if (expression.includes("facesEmbed(")) return answer(embed.faces);
+        if (expression.includes("embeddedLinkPoint("))
+          return answer({ ...PRESSED, view: OWN });
+        return answer(null);
+      }
+      if (method === "DOM.describeNode")
+        return {
+          node: {
+            frameId: objectId === "embed-root" ? "embed-frame" : "root",
+          },
+        };
+      if (method === "DOM.getFrameOwner") return { backendNodeId: 11 };
+      if (method === "DOM.resolveNode")
+        return {
+          object: {
+            objectId:
+              params["executionContextId"] === undefined
+                ? "iframe"
+                : "iframe-in-world",
+          },
+        };
+      if (method === "Runtime.callFunctionOn")
+        return objectId === "iframe"
+          ? node("outer-root")
+          : answer({ number: 1, view: embed.shown });
+      if (method === "Page.createIsolatedWorld")
+        return { executionContextId: OUTER_CONTEXT };
+      return undefined;
+    };
+
+    const gestures = harness.session["touchGestures"];
+    const plan = (
+      previousContactCount: number,
+      nextContactCount: number,
+    ): DesktopTouchPlan => ({
+      recipient: { kind: "top" },
+      sessionId,
+      numbers: new Map(),
+      pageScale: 1,
+      viewport: null,
+      localPoints: null,
+      under: null,
+      rootFrameId: sessionId === undefined ? null : "embed-frame",
+      outerFrames:
+        sessionId === undefined
+          ? []
+          : [{ sessionId: undefined, ownerNodeId: 11, rootFrameId: null }],
+      previousContactCount,
+      nextContactCount,
+      isPlain: false,
+      isPaired: false,
+      commit: () => undefined,
+      rollback: () => undefined,
+    });
+    const step = async (
+      type: TouchCommand["type"],
+      points: Parameters<typeof touchCommand>[1],
+      contacts: readonly [number, number],
+    ): Promise<void> => {
+      const command = touchCommand(type, points);
+      gestures.touchArrived(command, null);
+      await gestures.beforeTouchDispatch(command, plan(...contacts), null);
+    };
+    const tell = (payload: Record<string, unknown>): void => {
+      harness.report(payload, EMBED_CONTEXT, sessionId);
+    };
+    /** The finger lands in the embed, whose script then raises its menu. */
+    const hold = async (
+      target: "text" | "link",
+      at: { readonly x: number; readonly y: number },
+    ): Promise<void> => {
+      await step("touchStart", [FINGER], [0, 1]);
+      tell({ type: "contact" });
+      tell({
+        type: "menu",
+        id: 1,
+        target,
+        href: target === "link" ? "https://example.test/a" : null,
+        linkText: target === "link" ? "A link" : null,
+        src: null,
+        rect: { x: 30, y: 40, width: 40, height: 20 },
+        view: OWN,
+        at,
+      });
+      await vi.advanceTimersByTimeAsync(0);
+    };
+    type Cut = {
+      readonly start: boolean;
+      readonly end: boolean;
+      readonly moving: "start" | "end" | null;
+    };
+    const mark = async (cut: Cut | undefined): Promise<void> => {
+      const caret = { y: 40, width: 0, height: 20 };
+      tell({
+        type: "selection",
+        selection: {
+          start: { x: 30, ...caret },
+          end: { x: 70, ...caret },
+          editable: false,
+          view: OWN,
+          ...(cut === undefined ? {} : { cut }),
+        },
+      });
+      await vi.advanceTimersByTimeAsync(0);
+    };
+    const menus = (): (string | null)[] =>
+      harness.gestureEvents.flatMap((event) =>
+        event.kind === "touchContextMenu" ? [event.menu?.target ?? null] : [],
+      );
+    const lastMarked = () =>
+      harness.gestureEvents.findLast(({ kind }) => kind === "touchSelection");
+    /** The documents asked for `call`, as their session and context. */
+    const askedIn = (call: string) =>
+      harness.webContents.debugger.commands
+        .filter(({ params }) => String(params["expression"]).includes(call))
+        .map(({ sessionId: session, params }) => [
+          session,
+          params["contextId"],
+        ]);
+    return {
+      harness,
+      release,
+      embed,
+      gestures,
+      step,
+      hold,
+      tell,
+      mark,
+      menus,
+      lastMarked,
+      askedIn,
+    };
+  }
+
+  const SHOWN_MARK = {
+    kind: "touchSelection",
+    selection: {
+      start: { x: 130, y: 240, width: 0, height: 20 },
+      end: { x: 170, y: 240, width: 0, height: 20 },
+      editable: false,
+    },
+  };
+
+  it("keeps crossed and held ends visible, then puts cut ends beside the picture on release", async () => {
+    const { harness, release, gestures, hold, mark, lastMarked } =
+      await onEmbed("another process");
+    await harness.session.setViewportDensityOverride({
+      width: 320,
+      height: 400,
+      deviceScaleFactor: 1,
+      scale: 1,
+      boxScale: 1,
+    });
+    await hold("text", PRESSED);
+    await mark(undefined);
+    await gestures.moveHandle("end", "start", 170, 250, SCOPE);
+    await mark({ start: true, end: true, moving: "start" });
+    await vi.advanceTimersByTimeAsync(20);
+    expect(lastMarked()).toEqual(SHOWN_MARK);
+
+    await gestures.moveHandle("end", "end", 170, 250, SCOPE);
+    await gestures.moveHandle("end", "start", 170, 250, SCOPE);
+    await mark({ start: true, end: true, moving: "end" });
+    await vi.advanceTimersByTimeAsync(20);
+    expect(lastMarked()).toEqual({
+      kind: "touchSelection",
+      selection: {
+        start: { x: 10_000, y: 240, width: 0, height: 20 },
+        end: { x: 170, y: 240, width: 0, height: 20 },
+        editable: false,
+      },
+    });
+
+    await gestures.moveHandle("end", "end", 170, 250, SCOPE);
+    await mark({ start: true, end: true, moving: null });
+    await vi.advanceTimersByTimeAsync(20);
+    expect(lastMarked()).toEqual({
+      kind: "touchSelection",
+      selection: {
+        start: { x: -10_000, y: 240, width: 0, height: 20 },
+        end: { x: 10_000, y: 240, width: 0, height: 20 },
+        editable: false,
+      },
+    });
+    release();
+  });
+
+  describe.each([false, true])("with the other end cut: %s", (peerCut) => {
+    // Edge, distance, true position, held position, hidden after lift, side of a hidden peer.
+    it.each([
+      ["left", 0, 0, 60, 0, 60, false, -10_000],
+      ["left", 1, -1, 60, 0, 60, false, -10_000],
+      ["left", 2, -2, 60, 0, 60, true, -10_000],
+      ["left", 400, -400, 60, 0, 60, true, -10_000],
+      ["right", 0, 300, 60, 300, 60, false, 10_000],
+      ["right", 1, 301, 60, 300, 60, false, 10_000],
+      ["right", 2, 302, 60, 300, 60, true, 10_000],
+      ["right", 400, 700, 60, 300, 60, true, 10_000],
+      ["top", 0, 80, -19, 80, -19, false, -10_000],
+      ["top", 1, 80, -20, 80, -19, false, -10_000],
+      ["top", 2, 80, -21, 80, -19, true, -10_000],
+      ["top", 400, 80, -419, 80, -19, true, -10_000],
+      ["bottom", 0, 80, 200, 80, 200, false, -10_000],
+      ["bottom", 1, 80, 201, 80, 200, false, -10_000],
+      ["bottom", 2, 80, 202, 80, 200, true, -10_000],
+      ["bottom", 400, 80, 600, 80, 200, true, -10_000],
+    ] as const)(
+      "keeps a drag at the %s edge %i px out, even after crossing",
+      async (_edge, _distance, rawX, rawY, x, y, hidden, besideX) => {
+        const view = {
+          ...OWN,
+          clip: { left: 0, top: 0, right: 300, bottom: 200 },
+        };
+        const {
+          release,
+          harness,
+          hold,
+          embed,
+          mark,
+          gestures,
+          lastMarked,
+          tell,
+        } = await onEmbed("another process");
+        await harness.session.setViewportDensityOverride({
+          width: 390,
+          height: 600,
+          deviceScaleFactor: 1,
+          scale: 1,
+          boxScale: 1,
+        });
+        await hold("text", PRESSED);
+        await mark(undefined);
+        embed.shown = view;
+        harness.report(
+          { type: "frameMoved", frame: 1, view },
+          OUTER_CONTEXT,
+          undefined,
+        );
+        const size = { width: 0, height: 19 };
+        const peer = { ...size, x: 40, y: peerCut ? -40 : 80 };
+        const raw = { ...size, x: rawX, y: rawY };
+        const clamped = { ...size, x, y };
+        const report = (start: typeof peer, end: typeof peer) => ({
+          kind: "touchSelection",
+          selection: { start, end, editable: false },
+        });
+        const markEnds = async (moving: "start" | "end" | null) => {
+          const start = moving === "start" ? raw : peer;
+          const end = moving === "start" ? peer : raw;
+          harness.gestureEvents.length = 0;
+          tell({
+            type: "selection",
+            selection: {
+              start,
+              end,
+              editable: false,
+              view: OWN,
+              ...(moving === null
+                ? {}
+                : { cut: { start: false, end: false, moving } }),
+            },
+          });
+          await vi.advanceTimersByTimeAsync(20);
+        };
+        await gestures.moveHandle("end", "start", 170, 250, SCOPE);
+        await markEnds("end");
+        expect(lastMarked()).toEqual(
+          report(peerCut ? { ...clamped, x: besideX } : peer, clamped),
+        );
+
+        await markEnds("start");
+        expect(lastMarked()).toEqual(
+          report(clamped, peerCut ? { ...peer, y: -19 } : peer),
+        );
+
+        await gestures.moveHandle("end", "end", 170, 250, SCOPE);
+        await markEnds(null);
+        const after = hidden
+          ? peerCut
+            ? report({ ...peer, x: -10_000 }, { ...raw, x: 10_000 })
+            : report(peer, { ...peer, x: -10_000 })
+          : report(peerCut ? { ...raw, x: besideX } : peer, raw);
+        expect(lastMarked()).toEqual(after);
+        release();
+      },
+    );
+  });
+  it("puts an end beside the picture when its embed frame cuts it off", async () => {
+    const { harness, release, embed, hold, mark, lastMarked } =
+      await onEmbed("another process");
+    await harness.session.setViewportDensityOverride({
+      width: 320,
+      height: 400,
+      deviceScaleFactor: 1,
+      scale: 1,
+      boxScale: 1,
+    });
+    embed.shown = {
+      ...SHOWN,
+      clip: { left: 135, top: 200, right: 320, bottom: 400 },
+    };
+    await hold("text", PRESSED);
+    await mark(undefined);
+
+    expect(lastMarked()).toEqual({
+      kind: "touchSelection",
+      selection: {
+        start: { x: 10_000, y: 240, width: 0, height: 20 },
+        end: { x: 170, y: 240, width: 0, height: 20 },
+        editable: false,
+      },
+    });
+    release();
+  });
+
+  type Sent = readonly [string, Record<string, unknown>, string | undefined];
+
+  it.each<{
+    readonly ending: string;
+    readonly where: Process;
+    readonly gone: Sent;
+    readonly others: readonly Sent[];
+  }>([
+    {
+      ending: "its context is destroyed",
+      where: "another process",
+      gone: [
+        "Runtime.executionContextDestroyed",
+        { executionContextId: EMBED_CONTEXT },
+        "child",
+      ],
+      others: [
+        [
+          "Runtime.executionContextDestroyed",
+          { executionContextId: 501 },
+          "child",
+        ],
+        [
+          "Runtime.executionContextDestroyed",
+          { executionContextId: EMBED_CONTEXT },
+          "other",
+        ],
+      ],
+    },
+    {
+      ending: "its session's contexts are cleared",
+      where: "another process",
+      gone: ["Runtime.executionContextsCleared", {}, "child"],
+      others: [["Runtime.executionContextsCleared", {}, "other"]],
+    },
+    {
+      ending: "its session is detached",
+      where: "another process",
+      gone: ["Target.detachedFromTarget", { sessionId: "child" }, undefined],
+      others: [
+        ["Target.detachedFromTarget", { sessionId: "other" }, undefined],
+      ],
+    },
+    {
+      ending: "its context is destroyed",
+      where: "the page's own process",
+      gone: [
+        "Runtime.executionContextDestroyed",
+        { executionContextId: EMBED_CONTEXT },
+        undefined,
+      ],
+      others: [
+        [
+          "Runtime.executionContextDestroyed",
+          { executionContextId: 501 },
+          undefined,
+        ],
+      ],
+    },
+  ])(
+    "takes the menu and handles back when $ending, in $where",
+    async ({ where, gone, others }) => {
+      const { harness, release, hold, mark, menus, lastMarked } =
+        await onEmbed(where);
+      await hold("text", PRESSED);
+      await mark(undefined);
+      expect(menus()).toEqual(["text"]);
+      expect(lastMarked()).toEqual(SHOWN_MARK);
+
+      for (const other of others)
+        harness.webContents.debugger.emitMessage(...other);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(menus()).toEqual(["text"]);
+      expect(lastMarked()).toEqual(SHOWN_MARK);
+
+      harness.webContents.debugger.emitMessage(...gone);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(menus()).toEqual(["text", null]);
+      expect(lastMarked()).toEqual({ kind: "touchSelection", selection: null });
+      release();
+    },
+  );
+
+  const world = { frameId: "root", worldName: "traycerTouchGesture" };
+
+  it.each<{
+    readonly where: Process;
+    readonly asked: readonly Sent[];
+  }>([
+    {
+      where: "the page's own process",
+      asked: [
+        ["DOM.describeNode", { objectId: "embed-root" }, undefined],
+        ["DOM.getFrameOwner", { frameId: "embed-frame" }, undefined],
+        ["DOM.resolveNode", { backendNodeId: 11 }, undefined],
+        ["DOM.describeNode", { objectId: "outer-root" }, undefined],
+        ["Page.createIsolatedWorld", world, undefined],
+        [
+          "DOM.resolveNode",
+          { backendNodeId: 11, executionContextId: OUTER_CONTEXT },
+          undefined,
+        ],
+      ],
+    },
+    {
+      where: "another process",
+      asked: [
+        ["DOM.describeNode", { objectId: "embed-root" }, "child"],
+        ["DOM.resolveNode", { backendNodeId: 11 }, undefined],
+        ["DOM.describeNode", { objectId: "outer-root" }, undefined],
+        ["Page.createIsolatedWorld", world, undefined],
+        [
+          "DOM.resolveNode",
+          { backendNodeId: 11, executionContextId: OUTER_CONTEXT },
+          undefined,
+        ],
+      ],
+    },
+  ])(
+    "finds the embed by its document's frame and shows the menu there, in $where",
+    async ({ where, asked }) => {
+      const { harness, release, hold } = await onEmbed(where);
+      const from = harness.webContents.debugger.commands.length;
+      await hold("text", PRESSED);
+
+      expect(
+        harness.webContents.debugger.commands
+          .slice(from)
+          .filter(({ method }) =>
+            /^(DOM\.|Page\.createIsolatedWorld)/.test(method),
+          )
+          .map(({ method, params, sessionId }) => [method, params, sessionId]),
+      ).toEqual(asked);
+      expect(
+        harness.gestureEvents.find(({ kind }) => kind === "touchContextMenu"),
+      ).toMatchObject({
+        menu: { rect: { x: 130, y: 240, width: 40, height: 20 } },
+      });
+      release();
+    },
+  );
+
+  type StepFn = (
+    type: TouchCommand["type"],
+    points: Parameters<typeof touchCommand>[1],
+    contacts: readonly [number, number],
+  ) => Promise<void>;
+
+  it.each<{
+    readonly meanwhile: string;
+    readonly run: (rig: { readonly step: StepFn }) => Promise<void>;
+    readonly shown: readonly string[];
+  }>([
+    {
+      meanwhile: "the finger has lifted",
+      run: ({ step }) => step("touchEnd", [], [1, 0]),
+      shown: ["text"],
+    },
+    {
+      meanwhile: "another finger has landed",
+      run: async ({ step }) => {
+        await step("touchEnd", [], [1, 0]);
+        await step("touchStart", [{ ...FINGER, id: 2 }], [0, 1]);
+      },
+      shown: [],
+    },
+    {
+      meanwhile: "the finger has moved 12 px",
+      run: ({ step }) =>
+        step("touchMove", [{ ...FINGER, x: FINGER.x + 12 }], [1, 1]),
+      shown: ["text"],
+    },
+    {
+      meanwhile: "the finger has moved 13 px",
+      run: ({ step }) =>
+        step("touchMove", [{ ...FINGER, x: FINGER.x + 13 }], [1, 1]),
+      shown: [],
+    },
+    {
+      meanwhile: "1000 ms have passed",
+      run: async () => {
+        await vi.advanceTimersByTimeAsync(1_000);
+      },
+      shown: ["text"],
+    },
+    {
+      meanwhile: "1001 ms have passed",
+      run: async () => {
+        await vi.advanceTimersByTimeAsync(1_001);
+      },
+      shown: [],
+    },
+  ])(
+    "shows a menu that waited for the embed's place, or not, once $meanwhile",
+    async ({ run, shown }) => {
+      const rig = await onEmbed("another process");
+      const place = rig.harness.holdAnswer(
+        ({ method }) => method === "Page.createIsolatedWorld",
+      );
+      await rig.hold("text", PRESSED);
+      await place.reached;
+      expect(rig.menus()).toEqual([]);
+
+      await run(rig);
+      place.release();
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(rig.menus()).toEqual(shown);
+      rig.release();
+    },
+  );
+
+  it.each([
+    { place: "24 px from the finger", x: 64, view: SHOWN, shown: ["text"] },
+    { place: "25 px from the finger", x: 65, view: SHOWN, shown: [] },
+    { place: "that nothing tells", x: 40, view: null, shown: [] },
+  ])(
+    "shows the menu of a place $place only if it is under the finger",
+    async ({ x, view, shown }) => {
+      const { release, embed, hold, menus } = await onEmbed("another process");
+      embed.shown = view;
+      await hold("text", { x, y: PRESSED.y });
+
+      expect(menus()).toEqual(shown);
+      release();
+    },
+  );
+
+  it("has the embed's page give up a dropped handle, not the tab's", async () => {
+    const { release, gestures, hold, mark, askedIn } =
+      await onEmbed("another process");
+    await hold("text", PRESSED);
+    await mark(undefined);
+    await gestures.moveHandle("end", "start", 170, 250, SCOPE);
+    expect(askedIn('?.moveHandle("end", "start"')).toEqual([
+      ["child", EMBED_CONTEXT],
+    ]);
+
+    gestures.dropHandleDrag();
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(askedIn("?.dropHandle(")).toEqual([["child", EMBED_CONTEXT]]);
+    release();
+  });
+
+  interface Opened {
+    readonly harness: TouchGesturesVmHarness;
+    readonly gestures: BrowserDebugSession["touchGestures"];
+  }
+
+  async function pressOpen(faces: boolean, stillValid: () => boolean) {
+    const rig = await onEmbed("another process");
+    const { harness, embed, gestures, hold } = rig;
+    embed.faces = faces;
+    await hold("link", PRESSED);
+    vi.spyOn(harness.session["frameRoutes"], "pageOf").mockReturnValue(
+      "embed-page",
+    );
+    const sent = vi.spyOn(harness.session["touchFrames"], "sendTapStep");
+    const opened = gestures.menuAction("openLink", null, stillValid);
+    await vi.advanceTimersByTimeAsync(2_000);
+    await opened;
+    return { ...rig, sent };
+  }
+
+  it("taps a link in an embed on that embed's own page", async () => {
+    const { release, sent, askedIn } = await pressOpen(true, () => true);
+
+    expect(askedIn("?.facesEmbed(1, 140, 250, 1)")).toEqual([
+      [undefined, OUTER_CONTEXT],
+    ]);
+    expect(
+      sent.mock.calls.map(([params, sessionId, page]) => [
+        params["type"],
+        sessionId,
+        page,
+      ]),
+    ).toEqual([
+      ["touchStart", "child", "embed-page"],
+      ["touchEnd", "child", "embed-page"],
+    ]);
+    release();
+  });
+
+  it("taps nothing when the embed is covered where its link is, and ends the guards", async () => {
+    const { release, sent, askedIn } = await pressOpen(false, () => true);
+
+    expect(sent).not.toHaveBeenCalled();
+    expect(askedIn("?.dropOpenGuard(1)")).toEqual([
+      [undefined, OUTER_CONTEXT],
+      ["child", EMBED_CONTEXT],
+    ]);
+    release();
+  });
+
+  it.each<{
+    readonly ending: string;
+    readonly end: (rig: Opened, invalidate: () => void) => void;
+  }>([
+    {
+      ending: "the embed goes to another page",
+      end: ({ harness }) => {
+        harness.webContents.debugger.emitMessage(
+          "Runtime.executionContextDestroyed",
+          { executionContextId: EMBED_CONTEXT },
+          "child",
+        );
+      },
+    },
+    {
+      ending: "the gestures are reset",
+      end: ({ gestures }) => {
+        gestures.reset();
+      },
+    },
+    {
+      ending: "Open is no longer valid when it aims again",
+      end: ({ harness }, invalidate) => {
+        invalidate();
+        harness.report(
+          { type: "openMissed", id: 1, around: true },
+          OUTER_CONTEXT,
+          undefined,
+        );
+      },
+    },
+  ])(
+    "ends the guards around the embed, with no new finger, once $ending",
+    async ({ end }) => {
+      let valid = true;
+      const rig = await pressOpen(true, () => valid);
+      rig.harness.webContents.debugger.commands.length = 0;
+
+      end(rig, () => {
+        valid = false;
+      });
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(rig.askedIn("?.dropOpenGuard(1)")).toEqual([
+        [undefined, OUTER_CONTEXT],
+        ["child", EMBED_CONTEXT],
+      ]);
+      rig.release();
+    },
+  );
+});
+
+describe("the guards Open leaves around a link in an embed of the page's own site", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  interface Aimed {
+    readonly clickLink: () => { readonly defaultPrevented: boolean };
+    readonly leaveEmbed: () => void;
+  }
+
+  /** A link's menu in the embed, and "Open" aimed at it: every page is guarded. */
+  async function aimedAtEmbeddedLink() {
+    vi.useFakeTimers();
+    const outer = new TouchGesturesVmHarness();
+    const inner = new TouchGesturesVmHarness();
+    inner.embed = { contextId: 77, left: 0, top: 0 };
+    const releaseOuter = await outer.ready();
+    const releaseInner = await inner.ready();
+    // The first finger brings the script into each page.
+    for (const { session } of [outer, inner]) {
+      await dispatchTouch(session, "touchStart", [{ id: 9, x: 10, y: 10 }]);
+      await dispatchTouch(session, "touchEnd", []);
+    }
+    inner.frameIn(outer);
+    const onLink = {
+      target: inner.link,
+      path: [inner.link, inner.body, inner.html],
+    };
+    inner.emitGuestEvent("touchstart", { ...onLink, touchCount: 1 });
+    inner.emitGuestEvent("contextmenu", onLink);
+    await vi.advanceTimersByTimeAsync(0);
+    inner.emitGuestEvent("touchend", { touchCount: 0 });
+    expect(inner.embeddedLinkPoint(1)).not.toBeNull();
+    const told = vi.spyOn(outer.webContents.debugger, "emitMessage");
+    return {
+      clickLink: () => inner.emitGuestEvent("click", onLink),
+      leaveEmbed: () => inner.emitGuestEvent("pagehide", undefined),
+      /** A person's tap on the page around: whether it lost its click. */
+      clickAround: () =>
+        outer.emitGuestEvent("click", { target: outer.paragraph })
+          .defaultPrevented,
+      told,
+      release: () => {
+        releaseInner();
+        releaseOuter();
+      },
+    };
+  }
+
+  const MISSED_AROUND = [
+    "Runtime.bindingCalled",
+    expect.objectContaining({
+      payload: JSON.stringify({ type: "openMissed", id: 1, around: true }),
+    }),
+    undefined,
+  ] as const;
+
+  it("takes a click on the page around until one of them is ended", async () => {
+    const { clickAround, told, release } = await aimedAtEmbeddedLink();
+
+    expect(clickAround()).toBe(true);
+    expect(told).toHaveBeenCalledWith(...MISSED_AROUND);
+    release();
+  });
+
+  it.each<{
+    readonly ending: string;
+    readonly end: (rig: Aimed) => void;
+  }>([
+    {
+      ending: "the tap lands on the link",
+      end: ({ clickLink }) => {
+        expect(clickLink().defaultPrevented).toBe(false);
+      },
+    },
+    {
+      ending: "the embed's page is left",
+      end: ({ leaveEmbed }) => {
+        leaveEmbed();
+      },
+    },
+  ])(
+    "leaves the next click on the page around alone once $ending",
+    async ({ end }) => {
+      const rig = await aimedAtEmbeddedLink();
+      end(rig);
+
+      expect(rig.clickAround()).toBe(false);
+      expect(rig.told).not.toHaveBeenCalledWith(...MISSED_AROUND);
+      rig.release();
+    },
+  );
 });
 
 describe("two fingers from a host that sends both in one step", () => {

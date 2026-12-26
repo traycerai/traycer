@@ -6,6 +6,8 @@ import {
   TRANSCRIPT_JUMP_TTL_MS,
 } from "@/components/epic-canvas/renderers/chat-tile-jump-logic";
 import {
+  currentChatStream,
+  type ChatReadPeer,
   useChatLocateRowAnswer,
   useFocusedLocate,
   type ChatLocateRowAnswer,
@@ -13,7 +15,10 @@ import {
 import type { HostRpcRegistry } from "@/lib/host";
 import type { TranscriptWindow } from "@/stores/chats/transcript-window";
 
-export interface ChatFindIndexReadArgs {
+export interface ChatFindIndexReadArgs extends Pick<
+  ChatReadPeer,
+  "poolStream"
+> {
   readonly client: HostClient<HostRpcRegistry> | null;
   readonly epicId: string;
   readonly chatId: string;
@@ -62,13 +67,16 @@ export function useChatFindIndexRead(args: ChatFindIndexReadArgs): void {
     epicId,
     onReadFailed,
     onReadHidden,
+    poolStream,
     read,
     requestFindReadOrdinal,
     transcriptWindow,
   } = args;
   // Keyed on the strings, not the object: a controller that rebuilds an equal
   // read per render must not restart the wait or re-request the row.
-  const messageId = read?.messageId ?? null;
+  const messageId = currentChatStream(poolStream)
+    ? (read?.messageId ?? null)
+    : null;
   const target = read?.target ?? null;
 
   const skeletonOrdinal = useMemo(
@@ -87,6 +95,7 @@ export function useChatFindIndexRead(args: ChatFindIndexReadArgs): void {
         ? null
         : { kind: "message", messageId },
     epoch: transcriptWindow?.epoch ?? 0,
+    ...(poolStream === undefined ? {} : { poolStream }),
     focused: useFocusedLocate(transcriptWindow, baselineEpoch),
   });
   const ordinal = skeletonOrdinal ?? readableOrdinalOf(located);
@@ -102,19 +111,27 @@ export function useChatFindIndexRead(args: ChatFindIndexReadArgs): void {
   useEffect(() => {
     if (messageId === null) return;
     return () => requestFindReadOrdinal(null);
-  }, [messageId, requestFindReadOrdinal]);
+  }, [messageId, poolStream, requestFindReadOrdinal]);
 
   useEffect(() => {
-    if (messageId === null || ordinal === null) return;
+    if (
+      messageId === null ||
+      ordinal === null ||
+      !currentChatStream(poolStream)
+    )
+      return;
     requestFindReadOrdinal(ordinal);
-  }, [messageId, ordinal, requestFindReadOrdinal]);
+  }, [messageId, ordinal, poolStream, requestFindReadOrdinal]);
 
   const failRead = useEffectEvent((failedMessageId: string): void => {
+    if (!currentChatStream(poolStream)) return;
     onReadFailed(failedMessageId);
     requestFindReadOrdinal(null);
   });
 
-  const hideRead = useEffectEvent(onReadHidden);
+  const hideRead = useEffectEvent((hiddenMessageId: string) => {
+    if (currentChatStream(poolStream)) onReadHidden(hiddenMessageId);
+  });
 
   useEffect(() => {
     if (messageId === null || !locateMissing) return;
@@ -137,5 +154,5 @@ export function useChatFindIndexRead(args: ChatFindIndexReadArgs): void {
       failRead(messageId);
     }, TRANSCRIPT_JUMP_TTL_MS);
     return () => window.clearTimeout(timer);
-  }, [locateHidden, locateMissing, messageId, target]);
+  }, [locateHidden, locateMissing, messageId, poolStream, target]);
 }

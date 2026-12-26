@@ -162,6 +162,15 @@ const AWAKE_POLL_ROUNDS = 16;
  */
 const SETTINGS_POLL_INTERVAL_MS = 500;
 const SETTINGS_POLL_WINDOW_MS = 45_000;
+
+/** While a held send waits for its agent, use the same short pauses as setup. */
+export function pendingProbePauseMs(elapsedMs: number): number | null {
+  if (elapsedMs < 0 || elapsedMs >= SETTINGS_POLL_WINDOW_MS) return null;
+  return elapsedMs < AWAKE_POLL_WINDOW_MS
+    ? AWAKE_POLL_INTERVAL_MS
+    : SETTINGS_POLL_INTERVAL_MS;
+}
+
 export interface StagedSandboxRunDeps {
   readonly readSettings: (
     hostId: string,

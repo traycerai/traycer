@@ -1,6 +1,6 @@
 import { useCallback } from "react";
 import type { CommentArtifactKind } from "@/lib/comments/artifact-comment-kind";
-import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
+import { useUsesModalTaskPanel } from "@/stores/tabs/tab-split-mode";
 import {
   requestCommentThreadAnchorReveal,
   revealCommentThreadAnchor,
@@ -69,20 +69,20 @@ function useOpenArtifactComments(
   target: ActivateCommentThreadTarget,
 ): () => void {
   const { epicId, artifactId, viewTabId } = target;
-  const mobile = useIsMobileViewport();
+  const usesModal = useUsesModalTaskPanel(viewTabId);
   return useCallback(() => {
     useCommentThreadsStore.getState().setCurrentArtifact(epicId, artifactId);
     const panels = useLeftPanelStore.getState();
     panels.revealCommentsPanel(viewTabId);
     // The drawer layers over everything the tile shows, a fullscreen board
-    // included - the sidebar panel alone is not mounted on a narrow
-    // viewport, so selecting it without the drawer would look like nothing
-    // happened.
-    if (!mobile) {
+    // included - the sidebar panel alone is not mounted on a narrow viewport
+    // or in side-by-side view, so selecting it without opening the drawer
+    // would look like nothing happened.
+    if (!usesModal) {
       panels.setActivePanelIdAndExpand(viewTabId, "comments");
       return;
     }
     panels.setActivePanelId(viewTabId, "comments");
     useMobileTaskPanelStore.getState().setOpen(viewTabId, true);
-  }, [epicId, artifactId, viewTabId, mobile]);
+  }, [epicId, artifactId, viewTabId, usesModal]);
 }

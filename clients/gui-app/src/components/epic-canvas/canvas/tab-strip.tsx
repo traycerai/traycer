@@ -31,6 +31,8 @@ import {
   EyeClosed,
   GitPullRequest,
   Lock,
+  PanelLeft,
+  PanelRight,
   Smartphone,
   SplitSquareHorizontal,
   SplitSquareVertical,
@@ -187,6 +189,7 @@ import {
   useBrowserTabPresentation,
   type BrowserTabPresentation,
 } from "@/components/epic-canvas/canvas/browser-tab-presentation";
+import { useArrangementValue } from "@/lib/layout-overrides";
 import { NotificationConsumptionContext } from "@/components/notifications/notification-consumption-context";
 
 /**
@@ -205,6 +208,14 @@ const EPIC_TAB_DROP_INDICATOR_TRANSITION = {
   ease: "easeOut",
 } as const;
 
+export interface MergedTabStripState {
+  readonly paneIdByInstanceId: ReadonlyMap<string, string>;
+  readonly indexInPaneByInstanceId: ReadonlyMap<string, number>;
+  readonly activeTabId: string | null;
+  readonly endPaneId: string;
+  readonly endPaneTabCount: number;
+}
+
 export interface TabStripProps {
   readonly epicId: string;
   readonly tabId: string;
@@ -216,8 +227,11 @@ export interface TabStripProps {
   readonly onSelectTab: (groupId: string, tabId: string) => void;
   readonly onCloseTab: (groupId: string, tabId: string) => void;
   readonly onPromotePreview: (groupId: string) => void;
-  readonly onSplit: (groupId: string, direction: SplitDirection) => void;
-  readonly onCloseGroup: (groupId: string) => void;
+  readonly onSplit:
+    | ((groupId: string, direction: SplitDirection) => void)
+    | null;
+  readonly onCloseGroup: ((groupId: string) => void) | null;
+  readonly onOpenTaskPanel?: (() => void) | null;
   readonly onOpenBlankTab: (groupId: string) => void;
   readonly canRenameTabs: boolean;
   /**
@@ -225,6 +239,11 @@ export interface TabStripProps {
    * button on the active tab. Absent on every other strip.
    */
   readonly taskPane?: boolean;
+  /**
+   * Present when this strip merges tabs from multiple underlying panes into
+   * one visual pane (desktop side-by-side view).
+   */
+  readonly merged?: MergedTabStripState;
   readonly menuHandlers: Pick<
     TabStripContextMenuProps,
     | "onClose"
@@ -286,8 +305,10 @@ export function TabStrip(props: TabStripProps) {
     onPromotePreview,
     onSplit,
     onCloseGroup,
+    onOpenTaskPanel,
     onOpenBlankTab,
     canRenameTabs,
+    merged,
     menuHandlers,
   } = props;
   const taskPane = props.taskPane === true;
@@ -298,17 +319,19 @@ export function TabStrip(props: TabStripProps) {
   });
   const handleWheel = useHorizontalWheelScroll();
   const { setTabRef, getTabElement } = useTabElementRegistry();
+  const stripEndGroupId = merged?.endPaneId ?? groupId;
+  const stripEndIndex = merged?.endPaneTabCount ?? tabs.length;
   const stripEndDropData = useMemo<EpicCanvasDropTargetData>(
     () => ({
       kind: "artifact-tab-strip-end",
       viewTabId: tabId,
-      groupId,
-      index: tabs.length,
+      groupId: stripEndGroupId,
+      index: stripEndIndex,
     }),
-    [groupId, tabId, tabs.length],
+    [stripEndGroupId, stripEndIndex, tabId],
   );
   const { setNodeRef: stripEndDropRef } = useDroppable({
-    id: getArtifactTabStripEndDropId(groupId),
+    id: getArtifactTabStripEndDropId(stripEndGroupId),
     data: stripEndDropData,
     disabled: readOnly,
   });
@@ -402,6 +425,14 @@ export function TabStrip(props: TabStripProps) {
           >
             <LayoutGroup id={`epic-tab-strip-${groupId}`}>
               {tabs.map((tab, index) => {
+                const owningGroupId =
+                  merged?.paneIdByInstanceId.get(tab.instanceId) ?? groupId;
+                const dropIndex =
+                  merged?.indexInPaneByInstanceId.get(tab.instanceId) ?? index;
+                const mergedSelected =
+                  merged === undefined
+                    ? null
+                    : merged.activeTabId === tab.instanceId;
                 return (
                   <TabItem
                     key={tab.instanceId}
@@ -409,9 +440,13 @@ export function TabStrip(props: TabStripProps) {
                     tab={tab}
                     epicId={epicId}
                     tabId={tabId}
-                    groupId={groupId}
+                    groupId={owningGroupId}
+                    dropIndex={dropIndex}
+                    mergedSelected={mergedSelected}
                     offsetX={tileOffsets.get(tab.instanceId) ?? 0}
-                    showDropIndicatorBefore={dndDropIndicator === index}
+                    showDropIndicatorBefore={
+                      merged === undefined && dndDropIndicator === index
+                    }
                     index={index}
                     onSelect={onSelectTab}
                     onClose={onCloseTab}
@@ -425,7 +460,9 @@ export function TabStrip(props: TabStripProps) {
               })}
               <TabStripEndDropIndicator
                 visible={
-                  dndDropIndicator !== null && dndDropIndicator >= tabs.length
+                  merged === undefined &&
+                  dndDropIndicator !== null &&
+                  dndDropIndicator >= tabs.length
                 }
               />
             </LayoutGroup>
@@ -444,6 +481,7 @@ export function TabStrip(props: TabStripProps) {
             groupId={groupId}
             onSplit={onSplit}
             onCloseGroup={onCloseGroup}
+            onOpenTaskPanel={onOpenTaskPanel ?? null}
           />
         </div>
       </div>
@@ -453,23 +491,68 @@ export function TabStrip(props: TabStripProps) {
 
 function TabStripTools(props: {
   readonly groupId: string;
-  readonly onSplit: (groupId: string, direction: SplitDirection) => void;
-  readonly onCloseGroup: (groupId: string) => void;
+  readonly onSplit:
+    | ((groupId: string, direction: SplitDirection) => void)
+    | null;
+  readonly onCloseGroup: ((groupId: string) => void) | null;
+  readonly onOpenTaskPanel: (() => void) | null;
 }): ReactNode {
   return (
     <>
-      <SplitGroupButton groupId={props.groupId} onSplit={props.onSplit} />
-      <Button
-        type="button"
-        variant="ghost"
-        size="icon-sm"
-        onClick={() => props.onCloseGroup(props.groupId)}
-        aria-label="Close group"
-        data-testid="tab-strip-close-group"
-      >
-        <X className="size-4" />
-      </Button>
+      {props.onOpenTaskPanel === null ? null : (
+        <OpenTaskPanelButton onOpen={props.onOpenTaskPanel} />
+      )}
+      {props.onSplit === null ? null : (
+        <SplitGroupButton groupId={props.groupId} onSplit={props.onSplit} />
+      )}
+      {props.onCloseGroup === null ? null : (
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon-sm"
+          onClick={() => props.onCloseGroup?.(props.groupId)}
+          aria-label="Close group"
+          data-testid="tab-strip-close-group"
+        >
+          <X className="size-4" />
+        </Button>
+      )}
     </>
+  );
+}
+
+function OpenTaskPanelButton(props: { readonly onOpen: () => void }) {
+  const sidebarSide = useArrangementValue("sidebarSide");
+  const sidebarToggleBinding = useShownChord("app.sidebar.toggle");
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon-sm"
+          onClick={props.onOpen}
+          aria-label="In this task"
+          data-testid="tab-strip-task-panel"
+        >
+          {sidebarSide === "left" ? (
+            <PanelLeft className="size-4" />
+          ) : (
+            <PanelRight className="size-4" />
+          )}
+        </Button>
+      </TooltipTrigger>
+      <TooltipContent side="bottom" sideOffset={4}>
+        <span className="flex items-center gap-2">
+          <span>In this task</span>
+          {sidebarToggleBinding === null ? null : (
+            <ShortcutHint>
+              <Kbd>{formatChordForDisplay(sidebarToggleBinding)}</Kbd>
+            </ShortcutHint>
+          )}
+        </span>
+      </TooltipContent>
+    </Tooltip>
   );
 }
 
@@ -747,6 +830,9 @@ interface TabItemProps {
   /** The view (canvas) tab id - scopes the per-tab activation selector. */
   readonly tabId: string;
   readonly groupId: string;
+  readonly dropIndex: number;
+  /** Non-null when rendered inside a merged side-by-side strip. */
+  readonly mergedSelected: boolean | null;
   readonly offsetX: number;
   readonly index: number;
   readonly showDropIndicatorBefore: boolean;
@@ -1029,6 +1115,43 @@ function useTabDropDisabled(isDragging: boolean): boolean {
   return isDragging || (presentation !== null && presentation.kind !== "ready");
 }
 
+function useTabItemResolvedState(args: {
+  readonly tabId: string;
+  readonly groupId: string;
+  readonly instanceId: string;
+  readonly dropIndex: number;
+  readonly mergedSelected: boolean | null;
+  readonly showDropIndicatorBefore: boolean;
+}) {
+  const {
+    tabId,
+    groupId,
+    instanceId,
+    dropIndex,
+    mergedSelected,
+    showDropIndicatorBefore,
+  } = args;
+  const activation = useTabActivation(tabId, groupId, instanceId);
+  const activePaneFlag = useIsActivePane(tabId, groupId);
+  const mergedDropIndex = useTabStripDropIndex(groupId);
+  if (mergedSelected !== null) {
+    return {
+      isActive: mergedSelected,
+      isPreview: activation.isPreview,
+      isGloballyActive: mergedSelected,
+      isActivePane: true,
+      showDropBefore: mergedDropIndex === dropIndex,
+    };
+  }
+  return {
+    isActive: activation.isActive,
+    isPreview: activation.isPreview,
+    isGloballyActive: activation.isGloballyActive,
+    isActivePane: activePaneFlag,
+    showDropBefore: showDropIndicatorBefore,
+  };
+}
+
 function TabItemBody(
   props: TabItemProps & {
     readonly terminalControl: TerminalTabControl | null;
@@ -1040,6 +1163,8 @@ function TabItemBody(
     epicId,
     tabId,
     groupId,
+    dropIndex,
+    mergedSelected,
     index,
     showDropIndicatorBefore,
     onSelect,
@@ -1051,13 +1176,21 @@ function TabItemBody(
     canCloseRight,
     setTabRef,
   } = props;
-  const { isActive, isPreview, isGloballyActive } = useTabActivation(
+  const {
+    isActive,
+    isPreview,
+    isGloballyActive,
+    isActivePane,
+    showDropBefore,
+  } = useTabItemResolvedState({
     tabId,
     groupId,
-    tab.instanceId,
-  );
+    instanceId: tab.instanceId,
+    dropIndex,
+    mergedSelected,
+    showDropIndicatorBefore,
+  });
   const stateMark = useChatTabMarkKind(tab);
-  const isActivePane = useIsActivePane(tabId, groupId);
   const leaderModifier = useCanvasTabLeaderModifierForIndex(
     index,
     isActivePane,
@@ -1089,9 +1222,9 @@ function TabItemBody(
       viewTabId: tabId,
       groupId,
       tabId: tab.instanceId,
-      index,
+      index: dropIndex,
     }),
-    [groupId, index, tab.instanceId, tabId],
+    [dropIndex, groupId, tab.instanceId, tabId],
   );
   const dropDisabled = useTabDropDisabled(isDragging);
   const { setNodeRef: dropRef } = useDroppable({
@@ -1253,7 +1386,7 @@ function TabItemBody(
                 "text-muted-foreground hover:bg-foreground/5 hover:text-foreground/90",
             )}
           >
-            <TabStripDropIndicator visible={showDropIndicatorBefore} />
+            <TabStripDropIndicator visible={showDropBefore} />
             {isGloballyActive ? (
               <DropLine
                 orientation="horizontal"

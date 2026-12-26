@@ -20,12 +20,11 @@
  */
 import { useMemo } from "react";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import { CHAT_SEARCH_MAX_QUERY_CHARS } from "@traycer/protocol/host/chat-search/schemas";
 import {
-  CHAT_SEARCH_MAX_QUERY_CHARS,
-  type ChatSearchRoleFilter,
-  type ChatSearchTier,
-} from "@traycer/protocol/host/chat-search/schemas";
-import { useChatSearchHost } from "@/hooks/chats/use-chat-search-host";
+  useChatSearchHost,
+  useChatSearchServesPersonView,
+} from "@/hooks/chats/use-chat-search-host";
 import { useComputerNeededFor } from "@/hooks/host/use-computer-needed";
 import {
   useChatSearchResults,
@@ -36,6 +35,7 @@ import { useDebouncedValue } from "@/hooks/ui/use-debounced-value";
 import {
   CHAT_SEARCH_BODY_MIN_QUERY_CHARS,
   CHAT_SEARCH_DEBOUNCE_MS,
+  conversationSearchFilters,
 } from "@/lib/chat-search/chat-search-results";
 import type { HostRpcRegistry } from "@/lib/host";
 
@@ -96,13 +96,11 @@ export function useChatSearchMessageHits(
 ): ChatSearchMessageHitsStatus {
   return useChatSearchMessageHitsIn({
     ...args,
-    tiers: null,
-    roleFilter: "any",
     lists: "both",
   }).status;
 }
 
-/** Message hits in `tiers`, and whether the host cannot search messages. */
+/** Conversation hits, and whether the host cannot search messages. */
 export interface ChatSearchMessageHitsIn {
   readonly status: ChatSearchMessageHitsStatus;
   /**
@@ -112,20 +110,14 @@ export interface ChatSearchMessageHitsIn {
   readonly unsupported: boolean;
 }
 
-/**
- * {@link useChatSearchMessageHits} for a surface that searches only some
- * kinds of text (`tiers`; `null` is the host's default corpus), only some
- * authors' (`roleFilter`) or no titles (`lists`), and says so when the host
- * cannot search messages at all.
- */
+/** The Bots panel requests messages alone and also reports unsupported hosts. */
 export function useChatSearchMessageHitsIn(
   args: MessageHitsArgs & {
-    readonly tiers: ReadonlyArray<ChatSearchTier> | null;
-    readonly roleFilter: ChatSearchRoleFilter;
     readonly lists: "both" | "messages";
   },
 ): ChatSearchMessageHitsIn {
-  const { client, hostId, lists, query, scope, tiers, roleFilter } = args;
+  const { client, hostId, lists, query, scope } = args;
+  const servesReplies = useChatSearchServesPersonView(hostId);
   const { hostReachable, methodUnsupported } = useChatSearchHost(
     hostId,
     client,
@@ -150,20 +142,12 @@ export function useChatSearchMessageHitsIn(
     return {
       query: debouncedQuery,
       scope,
-      tiers: tiers === null ? null : [...tiers],
-      roleFilter,
+      ...conversationSearchFilters(servesReplies, "any"),
       dateRange: null,
       harness: null,
       mode: "ranked",
     };
-  }, [
-    debouncedQuery,
-    hostReachable,
-    methodUnsupported,
-    roleFilter,
-    scope,
-    tiers,
-  ]);
+  }, [debouncedQuery, hostReachable, methodUnsupported, scope, servesReplies]);
   const { requestKey, showMoreChats, showMoreMessages, status } =
     useChatSearchResults({ client, hostId, base, lists });
 

@@ -838,16 +838,21 @@ function nodeOf(id: string): TreeNode {
 async function projectedTask(): Promise<LaneSeam> {
   const seam = await openLaneSeam(entries());
   rigs.push(seam);
-  seam.handle.store.setState({
-    artifacts: {
-      byId: { s: artifactOf("s"), b: artifactOf("b") },
-      allIds: ["s", "b"],
-    },
-    tree: {
-      rootIds: ["s", "b"],
-      childrenByParent: {},
-      nodeById: { s: nodeOf("s"), b: nodeOf("b") },
-    },
+  seam.handle.store.setState((state) => {
+    const mode = state.artifactRecordMode;
+    if (mode === null) throw new Error("expected a served task");
+    return {
+      artifactRecordMode: { ...mode, pair: "state1" },
+      artifacts: {
+        byId: { s: artifactOf("s"), b: artifactOf("b") },
+        allIds: ["s", "b"],
+      },
+      tree: {
+        rootIds: ["s", "b"],
+        childrenByParent: {},
+        nodeById: { s: nodeOf("s"), b: nodeOf("b") },
+      },
+    };
   });
   handleHostIds.set(seam.handle, HOST_B);
   place.session = null;

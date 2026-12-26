@@ -132,14 +132,15 @@ vi.mock(
     useRecordWriteServingHostId: (ownerHostId: string | null) => ownerHostId,
   }),
 );
-const archiveChats = vi.hoisted(() => ({
+const archiveChat = vi.hoisted(() => ({
+  mutate: vi.fn<(input: unknown) => void>(),
   mutateAsync: vi.fn<(input: unknown) => Promise<unknown>>(),
 }));
 vi.mock("@/hooks/epic/use-epic-chat-mutations", async (importOriginal) => ({
   ...(await importOriginal<
     typeof import("@/hooks/epic/use-epic-chat-mutations")
   >()),
-  useEpicArchiveChats: () => ({ mutateAsync: archiveChats.mutateAsync }),
+  useEpicArchiveChat: () => ({ ...archiveChat, isPending: false }),
 }));
 vi.mock("@/hooks/epics/use-collaborator-display-name", () => ({
   useCollaboratorDisplayName: () => "Dana",
@@ -297,8 +298,8 @@ async function loadStoredBlob(stored: {
 beforeEach(() => {
   resetBotsListBeforeEach();
   tileNavigation.openTile.mockReset();
-  archiveChats.mutateAsync.mockReset();
-  archiveChats.mutateAsync.mockResolvedValue([{ status: "fulfilled" }]);
+  archiveChat.mutate.mockReset();
+  archiveChat.mutateAsync.mockReset();
 });
 
 afterEach(() => {
@@ -971,7 +972,7 @@ describe("Show archived", () => {
     archived(worker("zw", "botZ", 40)),
   ];
 
-  it("lists an archived bot under Archived with Restore, and no archived worker, only while it is on", async () => {
+  it("lists an archived bot under Archived, and no archived worker, only while it is on", () => {
     mountBotsList(ARCHIVED);
     expect(headings()).toEqual([]);
 
@@ -984,73 +985,35 @@ describe("Show archived", () => {
     expect(archivedRow.textContent).not.toMatch(/worker/i);
     noWorkerIsDrawn();
 
-    await userEvent
-      .setup()
-      .click(within(archivedRow).getByRole("button", { name: "Restore" }));
-    expect(archiveChats.mutateAsync).toHaveBeenCalledWith(
-      expect.objectContaining({
-        archived: false,
-        chats: [expect.objectContaining({ chatId: "botZ" })],
-      }),
-    );
-
     setShowArchived(false);
     expect(headings()).toEqual([]);
   });
 
-  it("restores each archived thread on its own host", async () => {
-    const moved = (id: string, botId: string) => ({
-      ...archived(thread(id, botId, 60)),
-      hostId: "other-host",
-    });
+  it("opens an archived bot and an archived thread as they are, unarchiving neither", async () => {
     mountBotsList([
       ...SEED,
-      moved("th-a-moved", "botA"),
+      archived(thread("th-old", "botA", 60)),
       archived(bot("botZ", 50)),
-      moved("th-z-moved", "botZ"),
     ]);
     setShowArchived(true);
-    const restoredChats = () =>
-      archiveChats.mutateAsync.mock.calls.map(([input]) => input);
+    const openChatIds = () =>
+      Object.values(
+        useEpicCanvasStore.getState().canvasByTabId[botsListState.tabId]
+          ?.tilesByInstanceId ?? {},
+      ).map((tile) => tile?.id);
     const user = userEvent.setup();
+    const botRowEl = screen.getByTestId("task-panel-archived-bot-row");
 
     await user.click(
-      within(screen.getByTestId("task-panel-archived-threads-row")).getByRole(
-        "button",
-        { name: "Restore" },
-      ),
+      within(botRowEl).getByRole("button", { name: /^(?!Bot actions).*botZ/ }),
     );
-    expect(restoredChats()).toEqual([
-      expect.objectContaining({
-        chats: [
-          expect.objectContaining({
-            chatId: "th-a-moved",
-            hostId: "other-host",
-          }),
-        ],
-      }),
-    ]);
+    expect(openChatIds()).toContain("botZ");
+    expect(botRowEl.classList.contains("bg-foreground/6")).toBe(true);
 
-    archiveChats.mutateAsync.mockClear();
-    await user.click(
-      within(screen.getByTestId("task-panel-archived-bot-row")).getByRole(
-        "button",
-        { name: "Restore" },
-      ),
-    );
-    expect(restoredChats()).toEqual([
-      expect.objectContaining({
-        chats: [expect.objectContaining({ chatId: "botZ", hostId: HOST })],
-      }),
-      expect.objectContaining({
-        chats: [
-          expect.objectContaining({
-            chatId: "th-z-moved",
-            hostId: "other-host",
-          }),
-        ],
-      }),
-    ]);
+    await user.click(screen.getByTestId("task-panel-archived-thread-row"));
+    expect(openChatIds()).toContain("th-old");
+    expect(archiveChat.mutate).not.toHaveBeenCalled();
+    expect(archiveChat.mutateAsync).not.toHaveBeenCalled();
   });
 
   it("draws the Archived heading with its empty note while Show archived is on and none exist", () => {
@@ -1759,5 +1722,106 @@ describe("a bot's row reads what happens under it, with Show archived off and on
     const row = screen.getByTestId("task-panel-archived-bot-row");
     expect(row.textContent).toContain("1 thread");
     expect(row.textContent).not.toMatch(/worker/i);
+  });
+});
+
+describe("compact last-active time on thread rows", () => {
+  it("shows compact last-active time on an idle thread, yields to the menu on desktop, and stays visible in the drawer", () => {
+    const tenMinutesAgo = Date.now() - 10 * 60_000;
+    mountBotsList([
+      bot("botA", tenMinutesAgo),
+      thread("th1", "botA", tenMinutesAgo),
+    ]);
+
+    const row = screen.getByTestId("task-panel-thread-row");
+    const time = within(row).getByTestId("chat-row-idle-time");
+    expect(time.textContent).toBe("10m");
+    expect(time.parentElement?.getAttribute("aria-hidden")).toBe("true");
+    expect(time.parentElement?.className).toContain(
+      "group-hover/tree-item:hidden",
+    );
+    expect(time.parentElement?.className).toContain(
+      "group-focus-within/tree-item:hidden",
+    );
+    expect(time.parentElement?.className).toContain(
+      "group-has-[[data-row-menu-trigger][aria-expanded=true]]/tree-item:hidden",
+    );
+
+    cleanup();
+    botsListState.inDrawer = true;
+    mountBotsList([
+      bot("botA", tenMinutesAgo),
+      thread("th1", "botA", tenMinutesAgo),
+    ]);
+
+    const drawerTime = within(
+      screen.getByTestId("task-panel-thread-row"),
+    ).getByTestId("chat-row-idle-time");
+    expect(drawerTime.textContent).toBe("10m");
+    expect(drawerTime.parentElement?.className).not.toContain(
+      "group-hover/tree-item:hidden",
+    );
+  });
+
+  it("hides the idle time while a thread is working or waiting, and omits an unknown timestamp", () => {
+    const threeHoursAgo = Date.now() - 3 * 3_600_000;
+    mountBotsList([
+      bot("botA", threeHoursAgo),
+      thread("th1", "botA", threeHoursAgo),
+    ]);
+    const row = screen.getByTestId("task-panel-thread-row");
+    expect(within(row).getByTestId("chat-row-idle-time").textContent).toBe(
+      "3h",
+    );
+
+    setWorking(["th1"]);
+    expect(within(row).queryByTestId("chat-row-idle-time")).toBeNull();
+    expect(within(row).getByTestId("thread-working-glyph")).toBeTruthy();
+
+    setWorking([]);
+    setBackground(["th1"]);
+    expect(within(row).queryByTestId("chat-row-idle-time")).toBeNull();
+    expect(within(row).getByTestId("thread-waiting-glyph")).toBeTruthy();
+
+    cleanup();
+    mountBotsList([bot("botA", threeHoursAgo), thread("th-zero", "botA", 0)]);
+    expect(
+      within(screen.getByTestId("task-panel-thread-row")).queryByTestId(
+        "chat-row-idle-time",
+      ),
+    ).toBeNull();
+  });
+
+  it("shows compact last-active time on teammate threads and archived threads", () => {
+    const twoDaysAgo = Date.now() - 2 * 86_400_000;
+    const threeHoursAgo = Date.now() - 3 * 3_600_000;
+    const tb = cloudRow({ chatId: "tb", kind: "bot", parentId: null });
+    const tt: CloudChatSummaryV13 = {
+      ...cloudRow({ chatId: "tt", kind: "thread", parentId: "tb" }),
+      threadOf: "tb",
+      publishedAt: twoDaysAgo,
+      metadataUpdatedAt: twoDaysAgo,
+    };
+    botsListState.teammates = [{ ...teammateBot(tb), threads: [tt] }];
+    setShowArchived(true);
+    mountBotsList([
+      bot("botA", threeHoursAgo),
+      archived(thread("th-arch", "botA", threeHoursAgo)),
+    ]);
+    act(() => {
+      useTaskPanelStore.getState().setThreadFilter(botsListState.tabId, "all");
+    });
+
+    const teammateRow = screen.getByTestId("task-panel-teammate-thread-row");
+    const teammateTime = within(teammateRow).getByTestId("chat-row-idle-time");
+    expect(teammateTime.textContent).toBe("2d");
+    expect(teammateTime.parentElement?.className).not.toContain(
+      "group-hover/tree-item:hidden",
+    );
+
+    const archivedRow = screen.getByTestId("task-panel-archived-thread-row");
+    expect(
+      within(archivedRow).getByTestId("chat-row-idle-time").textContent,
+    ).toBe("3h");
   });
 });

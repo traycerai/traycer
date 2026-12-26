@@ -246,7 +246,7 @@ vi.mock("@/components/epic-canvas/renderers/chat-tile", async () => {
     // the tile renderer's import of it resolves.
     ChatTile: () => null,
     ChatTileSessionView: () => <div data-testid="chat-tile-session-view" />,
-    SandboxEndActions: () => null,
+    SandboxLineActions: () => null,
     ChatDeadTileBannerContainer: (props: {
       readonly hostLabel: string;
       readonly reason: ChatDeadTileBannerReason;

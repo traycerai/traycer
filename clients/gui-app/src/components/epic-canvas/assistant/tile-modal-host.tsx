@@ -12,6 +12,7 @@ import {
   useHasChildren,
 } from "@/components/epic-canvas/mobile/tile-foot";
 import { PanePortalContainerContext } from "@/components/epic-tabs/pane-visibility-context";
+import { TileModalCallControl } from "@/components/layout/voice/header-call-control";
 import { ContentMinimapButton } from "@/components/minimap/content-minimap-button";
 import { isHostSwitcherListInteraction } from "@/components/settings/host-scope/host-switcher-portal";
 import { Button } from "@/components/ui/button";
@@ -133,6 +134,7 @@ function TileModal(
                     </>
                   )}
                 </MobileTileLabel>
+                <TileModalCallControl />
                 <div
                   ref={setBarSlot}
                   className="flex shrink-0 items-center gap-1 empty:hidden"

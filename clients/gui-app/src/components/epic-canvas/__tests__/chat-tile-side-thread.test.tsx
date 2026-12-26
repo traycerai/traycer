@@ -261,18 +261,25 @@ it("keeps send callbacks across timestamp updates and starts /btw with the lates
   });
 });
 
-it("keeps the side-chat callback stable across rerenders and uses the current mutation", async () => {
+/** Draws the tile twice, with its chat as it was. */
+function dropAndRestoreConnection(): void {
+  const { onConnectionStatus } = chatHarness.callbacks();
+  act(() => onConnectionStatus("reconnecting", null, null, null));
+  act(() => onConnectionStatus("open", null, null, null));
+}
+
+it("keeps the side-chat callback stable across draws of the tile and uses the current mutation", async () => {
   const firstMutation = vi.fn(
     (_request: CreateChatMutationInput) =>
       new Promise<CreateChatResponseV12>(() => undefined),
   );
   createChatMutationTestState.mutateAsync = firstMutation;
 
-  const rerender = await mountSideChatTile("bot", 6, true);
+  await mountSideChatTile("bot", 6, true);
   const initialCallback = submitCapture.onSideChat;
   expect(initialCallback).not.toBeNull();
 
-  rerender();
+  dropAndRestoreConnection();
 
   expect(submitCapture.onSideChat).toBe(initialCallback);
 
@@ -282,7 +289,7 @@ it("keeps the side-chat callback stable across rerenders and uses the current mu
   );
   createChatMutationTestState.mutateAsync = currentMutation;
 
-  rerender();
+  dropAndRestoreConnection();
   mountComposer(TYPED).submit();
 
   expect(firstMutation).not.toHaveBeenCalled();

@@ -5,7 +5,6 @@
  * closed before another is opened.
  */
 import { act, cleanup, waitFor } from "@testing-library/react";
-import { vi } from "vitest";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { FakeEpicIndexLane } from "@traycer-clients/shared/epic-lanes/__testing__/fake-epic-index-lane";
 import { __syncEpicParkingOpenTabsForTests } from "@/lib/epics/epic-parking-open-tabs";
@@ -25,10 +24,6 @@ import {
   mountTestSelectionAuthority,
   type SelectionAuthorityFixture,
 } from "@/lib/host/test-support/selection-authority-fixture";
-
-vi.mock("@traycer-clients/shared/host-transport/task-state-selection", () => ({
-  TASK_STATE_SELECTION_SUPPORTED: true,
-}));
 
 const EPIC_ID = "epic-index-task-state";
 
