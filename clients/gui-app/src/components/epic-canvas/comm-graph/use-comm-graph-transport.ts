@@ -162,14 +162,13 @@ export function useCommGraphTransport(
         // The held rows end here but the task's do not: the cursor stops at the
         // last one, and the next tick waits until more are held.
         if (next === "unheld" || next === "end") break;
+        // Live is the next tick's: the newest message has not been drawn yet.
+        if (next.to === null && row > 0) break;
         landed = next.to;
-        if (landed === null) {
-          // Past the newest message: playback re-attaches to live rather than
-          // parking there, so the graph keeps evolving.
-          store.setPlaying(epicId, false);
-          break;
-        }
       }
+      // Past the newest message: playback re-attaches to live rather than
+      // parking there, so the graph keeps evolving.
+      if (landed === null) store.setPlaying(epicId, false);
       // ONE WRITE per tick, at the row the loop walked to: writing each
       // intermediate row would re-render (and re-plan) the whole graph for
       // states nobody is going to see.

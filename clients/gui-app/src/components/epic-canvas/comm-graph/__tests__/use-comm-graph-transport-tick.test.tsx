@@ -191,6 +191,55 @@ describe("the comm-graph playback tick", () => {
     expect(readCommGraphTimelineEpicState(EPIC).playing).toBe(false);
   });
 
+  it.each([8, FASTEST])(
+    "stops on the newest message before going live, at %sx",
+    (speed) => {
+      expect(commGraphPlaybackPace(speed).rowsPerTick).toBeGreaterThan(1);
+      const { result } = mountTransport(HELD);
+      act(() => result.current.moveTo(at(11)));
+      act(() => {
+        cycleTo(speed);
+        result.current.togglePlay();
+      });
+
+      tick(speed, 1);
+      expect(cursorId()).toBe(12);
+      expect(readCommGraphTimelineEpicState(EPIC).playing).toBe(true);
+
+      tick(speed, 1);
+      expect(cursorId()).toBeNull();
+      expect(readCommGraphTimelineEpicState(EPIC).playing).toBe(false);
+    },
+  );
+
+  it.each([
+    { speed: 1, stops: [2, 3, 4] },
+    {
+      speed: FASTEST,
+      stops: [1, 2].map(
+        (ticks) => 1 + ticks * commGraphPlaybackPace(FASTEST).rowsPerTick,
+      ),
+    },
+  ])(
+    "stops at rows $stops of one millisecond at $speed x",
+    ({ speed, stops }) => {
+      const burst = EVENTS.map((row) => ({ ...row, timestamp: 1_000 }));
+      const { result } = mountTransport(heldFeedOf({ events: burst }));
+      act(() => result.current.moveTo(commGraphCursorForEvent(burst[0])));
+      act(() => {
+        cycleTo(speed);
+        result.current.togglePlay();
+      });
+
+      const visited = stops.map(() => {
+        tick(speed, 1);
+        return cursorId();
+      });
+
+      expect(visited).toEqual(stops);
+    },
+  );
+
   it("moves the cursor ONCE per tick, not once per row it walked", () => {
     // Every cursor change re-renders and re-plans the whole graph. A multi-row
     // tick that wrote each row it passed would cost sixteen plans a tick at

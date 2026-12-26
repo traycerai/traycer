@@ -110,6 +110,11 @@ export interface CommGraphPlaybackPace {
  * already too short to watch anything cross a floor. What a reader is doing at
  * that speed is skimming to somewhere, and the graph still lands on every state
  * the moment they stop.
+ *
+ * THAT INCLUDES THE ROWS OF ONE MILLISECOND. A tick of one row, and the arrow
+ * keys at any speed, stop at each of them; a tick of several passes over some
+ * like over any others. What no tick passes over is the newest message: live is
+ * a step of its own after it.
  */
 export function commGraphPlaybackPace(speed: number): CommGraphPlaybackPace {
   const perRow = BASE_STEP_MS / Math.max(speed, Number.EPSILON);
