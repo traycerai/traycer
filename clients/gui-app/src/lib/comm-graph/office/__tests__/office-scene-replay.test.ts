@@ -9,7 +9,7 @@ import { busyAgentIds } from "@/lib/comm-graph/office/__tests__/busy-agent-ids";
 import { describe, expect, it } from "vitest";
 import { OfficeScene } from "@/lib/comm-graph/office/office-scene";
 import { layoutOffice } from "@/lib/comm-graph/office/office-layout";
-import { partitionOfficePopulation } from "@/lib/comm-graph/office/office-population";
+import { shownOfficePopulation } from "@/lib/comm-graph/office/__tests__/office-population-fixtures";
 import { OFFICE_VIEWS } from "@/lib/comm-graph/office/views/office-view";
 import type { OfficeView } from "@/lib/comm-graph/office/views/office-view";
 import {
@@ -82,7 +82,7 @@ function sceneInput(
   const recordedAgents = overrides.recordedAgents ?? agents;
   return {
     statusById,
-    partition: partitionOfficePopulation({
+    partition: shownOfficePopulation({
       agents,
       namedAgentIds: busyAgentIds(statusById),
     }),

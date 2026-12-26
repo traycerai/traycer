@@ -4,7 +4,7 @@ import type { CommGraphPulse } from "@/lib/comm-graph/comm-graph-timeline";
 import { agentAppearance } from "@/lib/comm-graph/office/office-appearance";
 import { officeSpriteSize } from "@/lib/comm-graph/office/office-pixel-art";
 import { findOfficePath } from "@/lib/comm-graph/office/office-path";
-import { partitionOfficePopulation } from "@/lib/comm-graph/office/office-population";
+import { shownOfficePopulation } from "@/lib/comm-graph/office/__tests__/office-population-fixtures";
 import {
   OfficeScene,
   OFFICE_CULL_MARGIN_PX,
@@ -76,7 +76,7 @@ function inputFor(
   viewport: OfficeSize,
 ): OfficePlanInput {
   const epic = makeTestEpic(shape, n, 1);
-  const partition = partitionOfficePopulation({
+  const partition = shownOfficePopulation({
     agents: epic.agents,
     namedAgentIds: busyAgentIds(epic.statusById),
   });
@@ -260,7 +260,7 @@ function sceneInputFor(
     recordedAgents: agents,
     visibleAgentIds,
     statusById,
-    partition: partitionOfficePopulation({
+    partition: shownOfficePopulation({
       agents,
       namedAgentIds: busyAgentIds(statusById),
     }),
@@ -1120,7 +1120,7 @@ describe("planCity", () => {
     const first = inputFor("triage", 309, VIEWPORT_1280);
     const a = planCity(first);
     const epic = makeTestEpic("triage", 310, 1);
-    const partition = partitionOfficePopulation({
+    const partition = shownOfficePopulation({
       agents: epic.agents,
       namedAgentIds: busyAgentIds(epic.statusById),
     });
@@ -1637,7 +1637,7 @@ describe("planCity", () => {
     const syncAt = (n: number): void => {
       const roster = agentsAt(n);
       const statusById = statusFor(roster);
-      const partition = partitionOfficePopulation({
+      const partition = shownOfficePopulation({
         agents: roster,
         namedAgentIds: busyAgentIds(statusById),
       });
@@ -1997,7 +1997,7 @@ describe("planCity", () => {
     const hostBAgents: ReadonlyArray<OfficeAgentInput> = first.agents.map(
       (agent) => ({ ...agent, hostId: "host-b" }),
     );
-    const partitionA = partitionOfficePopulation({
+    const partitionA = shownOfficePopulation({
       agents: hostBAgents,
       namedAgentIds: busyAgentIds(first.statusById),
     });
@@ -2033,7 +2033,7 @@ describe("planCity", () => {
     const agentsB = [...hostBAgents, extra];
     const statusById = new Map(first.statusById);
     statusById.set(extra.id, "idle");
-    const partitionB = partitionOfficePopulation({
+    const partitionB = shownOfficePopulation({
       agents: agentsB,
       namedAgentIds: busyAgentIds(statusById),
     });
@@ -3069,7 +3069,7 @@ describe("planCity's civic quarter", () => {
         ...agent,
         hostId: `host-${String(index % 2)}`,
       }));
-      const partition = partitionOfficePopulation({
+      const partition = shownOfficePopulation({
         agents,
         namedAgentIds: busyAgentIds(epic.statusById),
       });

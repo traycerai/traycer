@@ -11,10 +11,8 @@ import {
   officeSpriteOpaqueAt,
   officeSpriteSize,
 } from "@/lib/comm-graph/office/office-pixel-art";
-import {
-  partitionOfficePopulation,
-  type OfficePopulation,
-} from "@/lib/comm-graph/office/office-population";
+import { shownOfficePopulation } from "@/lib/comm-graph/office/__tests__/office-population-fixtures";
+import { type OfficePopulation } from "@/lib/comm-graph/office/office-population";
 import {
   MAX_CONCURRENT_ERRANDS,
   OFFICE_CULL_MARGIN_PX,
@@ -259,7 +257,7 @@ function sceneInput(
   const recordedAgents = overrides.recordedAgents ?? agents;
   return {
     statusById,
-    partition: partitionOfficePopulation({
+    partition: shownOfficePopulation({
       agents,
       namedAgentIds: busyAgentIds(statusById),
     }),
@@ -288,7 +286,7 @@ function partitionNaming(
   agents: ReadonlyArray<OfficeAgentInput>,
   talking: ReadonlyMap<string, OfficeAgentStatus>,
 ): OfficePopulation {
-  return partitionOfficePopulation({
+  return shownOfficePopulation({
     agents,
     namedAgentIds: busyAgentIds(talking),
   });
@@ -16459,7 +16457,7 @@ describe("towers: an archived agent leaves by its own building's records door", 
   function towersWithTwoHosts(): TwoHostTowers {
     const epic = makeTestEpic("two-hosts", 120, 11);
     const statusById = new Map(epic.statusById);
-    const partition = partitionOfficePopulation({
+    const partition = shownOfficePopulation({
       agents: epic.agents,
       namedAgentIds: busyAgentIds(statusById),
     });

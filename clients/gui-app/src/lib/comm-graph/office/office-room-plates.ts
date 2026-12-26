@@ -6,6 +6,9 @@
  * people SIT is not: they keep their desks while the picture moves on around
  * them. So what a room says is worked out from the facts each time, for the
  * desks as they are, and never remembered from the plan that laid them out.
+ *
+ * It says nothing about an agent who is not shown yet, whose desk reads as an
+ * empty one until then.
  */
 import type { OfficePopulation } from "@/lib/comm-graph/office/office-population";
 import type {
@@ -19,7 +22,10 @@ import type {
 /** A team or the HQ by the agent it is named after, and `null` for the solos. */
 export type OfficeGroupId = string | null;
 
-/** The group an agent is in, or `undefined` for one who is not here. */
+/**
+ * The group an agent has its desk with, or `undefined` for one who has no place
+ * here.
+ */
 export function officeGroupOf(
   partition: OfficePopulation,
   agentId: string,
@@ -28,6 +34,16 @@ export function officeGroupOf(
   if (member === undefined) return undefined;
   if (member.agentClass === "hq") return member.agentId;
   return member.agentClass === "team" ? member.teamId : null;
+}
+
+/** The group a room can name an agent in: the same, for one who is shown. */
+export function officeShownGroupOf(
+  partition: OfficePopulation,
+  agentId: string,
+): OfficeGroupId | undefined {
+  return partition.members.get(agentId)?.shown === true
+    ? officeGroupOf(partition, agentId)
+    : undefined;
 }
 
 export interface OfficeRoomSeating {
@@ -59,7 +75,7 @@ export function officeRoomPlates(
   const seated = rooms.flatMap((room) => {
     const groups = new Set<OfficeGroupId>();
     for (const agentId of room.agentIds) {
-      const group = officeGroupOf(partition, agentId);
+      const group = officeShownGroupOf(partition, agentId);
       if (group !== undefined) groups.add(group);
     }
     if (groups.size === 0) return [];
@@ -91,9 +107,15 @@ function rosterOf(
   seated: ReadonlyArray<string>,
 ): ReadonlyArray<string> {
   if (group === null) {
-    return seated.filter((agentId) => partition.classOf(agentId) === "solo");
+    return seated.filter(
+      (agentId) => officeShownGroupOf(partition, agentId) === null,
+    );
   }
-  return partition.teamOf(group)?.memberAgentIds ?? [group];
+  const team = partition.teamOf(group);
+  if (team === null) return [group];
+  return team.memberAgentIds.filter(
+    (agentId) => partition.members.get(agentId)?.shown === true,
+  );
 }
 
 /** One plate and the desks it hangs over, from `from` up to `until`. */
@@ -121,7 +143,7 @@ export function officePlateSpans(
   const longest = new Map<OfficePlate, OfficePlateSpan>();
   for (const [index, agentId] of desks.entries()) {
     const group =
-      agentId === null ? undefined : officeGroupOf(partition, agentId);
+      agentId === null ? undefined : officeShownGroupOf(partition, agentId);
     const plate = byGroup.get(group) ?? current;
     if (plate !== current) from = index;
     current = plate;

@@ -51,10 +51,7 @@ import {
   type SurfaceNotificationIndicators,
   type UnreadLocalFailures,
 } from "@/stores/notifications/notification-indicator-state";
-import {
-  useCommGraphCursor,
-  useCommGraphSpeed,
-} from "@/stores/epics/comm-graph-timeline-store";
+import { useCommGraphSpeed } from "@/stores/epics/comm-graph-timeline-store";
 import type { CommGraphCanvasProps } from "@/components/epic-canvas/comm-graph/comm-graph-canvas";
 import {
   aggregateCommGraphEdges,
@@ -2760,6 +2757,7 @@ export function CommGraphOfficeCanvas(props: CommGraphOfficeCanvasProps) {
     onRegisterFlush,
     placedEvents,
     playing,
+    position,
     pulse,
     pulseKey,
     ready,
@@ -2853,9 +2851,9 @@ export function CommGraphOfficeCanvas(props: CommGraphOfficeCanvasProps) {
   const { resolvedTheme } = useResolvedTheme();
   const themeRevision = useThemeRevision();
   const speed = useCommGraphSpeed(epicId);
-  // The cursor's capture time decides which agents read as archived AS OF the
-  // floor being shown, and what the wall clock says during replay.
-  const cursorMs = useCommGraphCursor(epicId)?.timestamp ?? null;
+  // The position's time decides which agents read as archived AS OF the floor
+  // being shown, and what the wall clock says during replay.
+  const cursorMs = position?.timestamp ?? null;
   const activityTiers = useEpicAgentActivityTiers();
   const reducedMotion = usePrefersReducedMotion();
 
@@ -3075,17 +3073,20 @@ export function CommGraphOfficeCanvas(props: CommGraphOfficeCanvasProps) {
 
   // HQ, teams, solos and who a message names, computed ONCE here and handed to
   // the plan and the boards, so nothing downstream can re-derive a different
-  // answer. It comes from the messages around the cursor alone, so it says the
-  // same however the cursor got there.
+  // answer. It comes from the messages of the picture alone, so it says the same
+  // however the cursor got there, and a message still ahead only gives whoever
+  // it names a desk to come to.
   const benchNamedAgentIds = officeBenchNamedAgentIds();
   const partition = useMemo(
     () =>
       partitionOfficePopulation({
         agents: officeAgents,
-        namedAgentIds:
+        shownAgentIds: agentIds,
+        namedAgentIds: benchNamedAgentIds ?? commGraphNamedAgentIds(events),
+        aheadAgentIds:
           benchNamedAgentIds ?? commGraphNamedAgentIds(placedEvents),
       }),
-    [benchNamedAgentIds, officeAgents, placedEvents],
+    [agentIds, benchNamedAgentIds, events, officeAgents, placedEvents],
   );
 
   const sceneInput = useMemo<OfficeSceneInput>(

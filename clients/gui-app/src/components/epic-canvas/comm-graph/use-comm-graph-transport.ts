@@ -28,6 +28,7 @@ import {
   commGraphCursorAtEnd,
   commGraphCursorIndex,
   commGraphPlaybackPace,
+  commGraphPositionOf,
 } from "@/lib/comm-graph/comm-graph-transport";
 import {
   readCommGraphTimelineEpicState,
@@ -54,7 +55,7 @@ export { BASE_STEP_MS } from "@/lib/comm-graph/comm-graph-transport";
 
 export interface CommGraphTransport {
   /** `null` = live: the cursor tracks the newest row as rows arrive. */
-  readonly cursor: CommGraphTimeCursor | null;
+  readonly position: CommGraphTimeCursor | null;
   readonly following: boolean;
   readonly playing: boolean;
   readonly speed: number;
@@ -103,6 +104,11 @@ export function useCommGraphTransport(
 
   const cursorIndex = useMemo(
     () => commGraphCursorIndex(events, cursor),
+    [cursor, events],
+  );
+
+  const position = useMemo(
+    () => commGraphPositionOf(events, cursor),
     [cursor, events],
   );
 
@@ -226,7 +232,7 @@ export function useCommGraphTransport(
   }, [epicId]);
 
   return {
-    cursor,
+    position,
     following: cursor === null,
     playing,
     speed,

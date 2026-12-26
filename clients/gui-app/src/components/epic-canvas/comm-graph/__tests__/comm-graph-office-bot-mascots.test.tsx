@@ -297,6 +297,7 @@ describe("CommGraphOfficeCanvas bot mascots", () => {
           <CommGraphOfficeCanvas
             epicId={EPIC_ID}
             tileInstanceId="comm-graph-office-bot-mascots"
+            position={null}
             agents={agents}
             epicAgents={agents}
             placedEvents={[]}

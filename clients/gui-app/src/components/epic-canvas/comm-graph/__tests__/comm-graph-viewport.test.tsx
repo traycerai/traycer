@@ -142,6 +142,7 @@ function graphCanvas(
       playing={options.playing}
       pulse={options.pulse}
       pulseKey={null}
+      position={null}
       modeToggle={null}
       view={view}
       onCameraChange={vi.fn()}
@@ -819,6 +820,7 @@ describe("CommGraphCanvas panels past the picture", () => {
             playing={false}
             pulse={null}
             pulseKey={null}
+            position={null}
             modeToggle={null}
             view={GRAPH_DEFAULT_VIEW}
             onCameraChange={vi.fn()}

@@ -167,6 +167,7 @@ function renderCanvasOf(
           playing={false}
           pulse={null}
           pulseKey={null}
+          position={null}
           modeToggle={null}
           view={DEFAULT_COMM_GRAPH_VIEW}
           onCameraChange={vi.fn()}

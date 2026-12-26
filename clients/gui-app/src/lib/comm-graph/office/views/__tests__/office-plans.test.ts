@@ -23,7 +23,7 @@ import {
   officeSignsToDraw,
 } from "@/lib/comm-graph/office/office-signs";
 import { OFFICE_LOD_CLOSEUP_ZOOM } from "@/lib/comm-graph/office/office-lod";
-import { partitionOfficePopulation } from "@/lib/comm-graph/office/office-population";
+import { shownOfficePopulation } from "@/lib/comm-graph/office/__tests__/office-population-fixtures";
 import { OfficeScene } from "@/lib/comm-graph/office/office-scene";
 import {
   ARCHIVE_SIGN_WIDTH_TILES,
@@ -150,7 +150,7 @@ function planInputFor(args: {
   const { agents, statusById, overrides } = args;
   return {
     agents,
-    partition: partitionOfficePopulation({
+    partition: shownOfficePopulation({
       agents,
       namedAgentIds: busyAgentIds(statusById),
     }),
@@ -1228,7 +1228,7 @@ describe.each(OFFICE_VIEW_IDS)("%s view", (viewId) => {
     if (target === undefined) throw new Error("expected a second agent");
     const hot = new Map(cold).set(target.id, "working");
 
-    const firstPartition = partitionOfficePopulation({
+    const firstPartition = shownOfficePopulation({
       agents: epic.agents,
       namedAgentIds: busyAgentIds(cold),
     });
@@ -1267,7 +1267,7 @@ describe.each(OFFICE_VIEW_IDS)("%s view", (viewId) => {
       },
     };
     const scene = new OfficeScene(countingView, null);
-    const coldPartition = partitionOfficePopulation({
+    const coldPartition = shownOfficePopulation({
       agents: epic.agents,
       namedAgentIds: busyAgentIds(cold),
     });
@@ -1334,7 +1334,7 @@ describe.each(OFFICE_VIEW_IDS)("%s view", (viewId) => {
 
   it("walks every character whose chair actually moved to its new seat, and leaves the rest exactly where they were, when growth reshapes an unstable layout", (context) => {
     const epic = makeTestEpic("triage", 30, 4);
-    const partition = partitionOfficePopulation({
+    const partition = shownOfficePopulation({
       agents: epic.agents,
       namedAgentIds: busyAgentIds(epic.statusById),
     });
@@ -1390,7 +1390,7 @@ describe.each(OFFICE_VIEW_IDS)("%s view", (viewId) => {
         createdAt: Number.MAX_SAFE_INTEGER - index,
       })),
     ];
-    const grownPartition = partitionOfficePopulation({
+    const grownPartition = shownOfficePopulation({
       agents: grown,
       namedAgentIds: busyAgentIds(epic.statusById),
     });
@@ -1510,7 +1510,7 @@ describe.each(OFFICE_VIEW_IDS)("%s view", (viewId) => {
 
   it("keeps every sprite the real painter draws CONTAINED in the projector's bounds", () => {
     const epic = makeTestEpic("triage", 60, 6);
-    const partition = partitionOfficePopulation({
+    const partition = shownOfficePopulation({
       agents: epic.agents,
       namedAgentIds: busyAgentIds(epic.statusById),
     });
@@ -1575,7 +1575,7 @@ describe.each(OFFICE_VIEW_IDS)("%s view", (viewId) => {
    */
   it("(g) rejects a real sprite the painter draws mostly outside the bounds, proving the containment check above is not just intersection", () => {
     const epic = makeTestEpic("triage", 60, 6);
-    const partition = partitionOfficePopulation({
+    const partition = shownOfficePopulation({
       agents: epic.agents,
       namedAgentIds: busyAgentIds(epic.statusById),
     });
@@ -1727,7 +1727,7 @@ describe.each(["floor", "towers", "building"] as const)(
   (viewId) => {
     it("leaves an agent at its desk when its own ward is full, beds free next door", () => {
       const epic = makeTestEpic("two-hosts", 120, 7);
-      const partition = partitionOfficePopulation({
+      const partition = shownOfficePopulation({
         agents: epic.agents,
         namedAgentIds: busyAgentIds(epic.statusById),
       });

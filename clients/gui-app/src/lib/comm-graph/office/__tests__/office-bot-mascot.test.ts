@@ -14,7 +14,7 @@ import {
   type OfficeBotMascotSizing,
   type RasterizedSprite,
 } from "@/lib/comm-graph/office/office-pixel-art";
-import { partitionOfficePopulation } from "@/lib/comm-graph/office/office-population";
+import { shownOfficePopulation } from "@/lib/comm-graph/office/__tests__/office-population-fixtures";
 import { OfficeScene } from "@/lib/comm-graph/office/office-scene";
 import {
   OFFICE_CHARACTER_HEIGHT,
@@ -253,7 +253,7 @@ function buildSceneInput(options: SceneSyncOptions): OfficeSceneInput {
     recordedAgents: options.agents,
     visibleAgentIds: new Set(options.agents.map((entry) => entry.id)),
     statusById: options.statusById,
-    partition: partitionOfficePopulation({
+    partition: shownOfficePopulation({
       agents: options.agents,
       namedAgentIds: busyAgentIds(options.statusById),
     }),

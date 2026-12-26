@@ -1116,6 +1116,150 @@ describe("CommGraphTile", () => {
     expect(archived.className).toContain("opacity-50");
   });
 
+  describe("at a held row", () => {
+    afterEach(() => {
+      cleanup();
+      useCommGraphTimelineStore.setState({ stateByEpicId: {} });
+      __resetCommGraphCloudRegistryForTests();
+    });
+
+    it("mutes an archived agent once the position alone passes the archiving", async () => {
+      await renderTile();
+      await waitFor(() => {
+        expect(openedByHost.has(HOST_A)).toBe(true);
+      });
+      // The same two agents talk, before `Researcher` was archived and after.
+      const before: EpicCommunicationGraphEvent = {
+        id: 1,
+        timestamp: 500,
+        kind: "a2a_message",
+        senderAgentId: TUI_ID,
+        receiverAgentId: CHAT_ID,
+        responseId: null,
+        inReplyTo: null,
+        expectReply: false,
+        messageText: "hi",
+        noticeReason: null,
+        originKind: null,
+        originChatId: null,
+        originRefId: null,
+        peerEpicId: null,
+      };
+      const after = { ...before, id: 2, timestamp: 1_000 };
+      const last = { ...before, id: 3, timestamp: 1_100 };
+      act(() => {
+        openedByHost.get(HOST_A)?.onSnapshot([before, after, last], 3);
+      });
+      const hold = (event: EpicCommunicationGraphEvent) => {
+        act(() => {
+          useCommGraphTimelineStore.getState().setCursor(
+            EPIC_ID,
+            commGraphCursorForEvent({
+              ...event,
+              hostId: HOST_A,
+              eventId: `${HOST_A}:${event.id}`,
+            }),
+          );
+        });
+      };
+      const archived = () =>
+        screen
+          .queryByTestId(`comm-graph-node-${ARCHIVED_CHAT_ID}`)
+          ?.getAttribute("data-archived");
+
+      hold(before);
+      await waitFor(() => {
+        expect(archived()).toBe("false");
+      });
+
+      hold(after);
+      await waitFor(() => {
+        expect(archived()).toBe("true");
+      });
+    });
+
+    it("says what the records say at the held newest row, and what they say now once live", async () => {
+      await renderTile();
+      await waitFor(() => {
+        expect(openedByHost.has(HOST_A)).toBe(true);
+      });
+      // Sent after `Orchestrator`, `Researcher` and `Reviewer` were made, before
+      // `Legacy` was and before `Researcher` was archived.
+      const message: EpicCommunicationGraphEvent = {
+        id: 1,
+        timestamp: 3,
+        kind: "a2a_message",
+        senderAgentId: TUI_ID,
+        receiverAgentId: CHAT_ID,
+        responseId: null,
+        inReplyTo: null,
+        expectReply: false,
+        messageText: "hi",
+        noticeReason: null,
+        originKind: null,
+        originChatId: null,
+        originRefId: null,
+        peerEpicId: null,
+      };
+      act(() => {
+        openedByHost.get(HOST_A)?.onSnapshot([message], 1);
+      });
+      const node = (chatId: string) =>
+        screen.queryByTestId(`comm-graph-node-${chatId}`);
+      await waitFor(() => {
+        expect(node(LEGACY_CHAT_ID)).not.toBeNull();
+      });
+      expect(node(ARCHIVED_CHAT_ID)?.getAttribute("data-archived")).toBe(
+        "true",
+      );
+
+      act(() => {
+        useCommGraphTimelineStore.getState().setCursor(
+          EPIC_ID,
+          commGraphCursorForEvent({
+            ...message,
+            hostId: HOST_A,
+            eventId: `${HOST_A}:1`,
+          }),
+        );
+      });
+      await waitFor(() => {
+        expect(node(LEGACY_CHAT_ID)).toBeNull();
+      });
+      expect(node(ARCHIVED_CHAT_ID)?.getAttribute("data-archived")).toBe(
+        "false",
+      );
+
+      // A row after both, which names neither.
+      act(() => {
+        openedByHost.get(HOST_A)?.onEvent({
+          ...message,
+          id: 2,
+          timestamp: 5_000,
+        });
+      });
+      await waitFor(() => {
+        expect(
+          screen.queryByTestId(`comm-graph-transport-marker-${HOST_A}:2`),
+        ).not.toBeNull();
+      });
+      expect(node(LEGACY_CHAT_ID)).toBeNull();
+      expect(node(ARCHIVED_CHAT_ID)?.getAttribute("data-archived")).toBe(
+        "false",
+      );
+
+      act(() => {
+        useCommGraphTimelineStore.getState().setCursor(EPIC_ID, null);
+      });
+      await waitFor(() => {
+        expect(node(LEGACY_CHAT_ID)).not.toBeNull();
+      });
+      expect(node(ARCHIVED_CHAT_ID)?.getAttribute("data-archived")).toBe(
+        "true",
+      );
+    });
+  });
+
   it("keeps a legacy chat's host unresolved and captions the node as such", async () => {
     harness.teardown();
     harness.install(EMPTY_SEED, "owner");

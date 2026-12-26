@@ -3,6 +3,7 @@ import {
   partitionOfficePopulation,
   type OfficePopulation,
 } from "@/lib/comm-graph/office/office-population";
+import { shownOfficePopulation } from "@/lib/comm-graph/office/__tests__/office-population-fixtures";
 import type { OfficeViewId } from "@/lib/comm-graph/office/office-view-vocabulary";
 import { officeAgent } from "@/lib/comm-graph/office/__tests__/office-agent-fixtures";
 import { OfficeScene } from "@/lib/comm-graph/office/office-scene";
@@ -59,7 +60,7 @@ const PICTURE: Picture = {
 };
 
 function partitionOf(picture: Picture): OfficePopulation {
-  return partitionOfficePopulation({
+  return shownOfficePopulation({
     agents: picture.agents,
     namedAgentIds: new Set(picture.named),
   });
@@ -1822,5 +1823,319 @@ describe("a history source that falls behind", () => {
     const opened = new OfficeScene(OFFICE_VIEWS.towers, null);
     opened.sync(behind(moved, true));
     expect(placesOf(scene, moved)).toEqual(placesOf(opened, moved));
+  });
+});
+
+/**
+ * The office at one position, on which EVERYONE is there and `newcomer` has
+ * been given a place by a message ahead, or has been reached by it.
+ */
+function inputAhead(
+  newcomer: OfficeAgentInput | null,
+  reached: boolean,
+): OfficeSceneInput {
+  const agents = newcomer === null ? EVERYONE : [...EVERYONE, newcomer];
+  const newcomerIds = newcomer === null ? [] : [newcomer.id];
+  const drawnIds = reached ? newcomerIds : [];
+  const shown = new Set([...EVERYONE.map((one) => one.id), ...drawnIds]);
+  const named = ["a1", "b1"];
+  return {
+    ...inputOf({ ...PICTURE, agents }),
+    visibleAgentIds: shown,
+    partition: partitionOfficePopulation({
+      agents,
+      shownAgentIds: shown,
+      namedAgentIds: new Set([...named, ...drawnIds]),
+      aheadAgentIds: new Set([...named, ...newcomerIds]),
+    }),
+  };
+}
+
+/** What the office says of anybody, to somebody looking at it. */
+function saidOfPeople(scene: OfficeScene, input: OfficeSceneInput) {
+  const layout = layoutOf(scene);
+  const city = readCityFrozen(layout);
+  const shown = input.visibleAgentIds;
+  return {
+    plates: layout.signs
+      .flatMap((sign) =>
+        sign.kind === "plate"
+          ? [`${sign.text}|${sign.ownerAgentId}|${sign.agentIds.join()}`]
+          : [],
+      )
+      .sort(),
+    // A board counts only those of its list who are there.
+    hqBoards: layout.signs
+      .flatMap((sign) => {
+        if (sign.kind !== "hq-board") return [];
+        const read = sign.agentIds.filter((id) => shown.has(id));
+        return read.length === 0 ? [] : [`${sign.text}|${read.join()}`];
+      })
+      .sort(),
+    people: EVERYONE.map((one) => {
+      const seatId = seatIdIn(layout, one.id);
+      return {
+        agentId: one.id,
+        desk: layout.desks.get(one.id)?.kind,
+        room: scene.whereabouts(one.id),
+        storeys: city?.storeysBySeatId.get(seatId),
+        spire: city?.spireSeatIds.has(seatId),
+      };
+    }),
+  };
+}
+
+function isDrawn(scene: OfficeScene, agentId: string): boolean {
+  return scene
+    .frame(2, EVERYWHERE)
+    .hitRegions.some((region) => region.agentId === agentId);
+}
+
+const NEWCOMERS = [
+  { who: "a child of a shown solo", newcomer: agent("kid", "s", 40) },
+  { who: "a member of a shown team", newcomer: agent("a3", "a", 41) },
+  { who: "a member of a quiet team", newcomer: agent("c2", "c", 42) },
+  {
+    who: "a root on a computer nobody is on yet",
+    newcomer: onHost("elsewhere", "far", null, 43),
+  },
+];
+
+describe.each(OFFICE_VIEW_IDS)(
+  "%s view: somebody only a message ahead names",
+  (viewId) => {
+    const view = OFFICE_VIEWS[viewId];
+
+    it.each(NEWCOMERS)(
+      "says nothing of $who until the message is reached",
+      ({ newcomer }) => {
+        const alone = inputAhead(null, false);
+        const ahead = inputAhead(newcomer, false);
+        const { scene } = sceneCounting(view);
+        scene.sync(alone);
+        const said = saidOfPeople(scene, alone);
+        const mounted = new OfficeScene(view, null);
+        mounted.sync(ahead);
+
+        scene.sync(ahead);
+
+        expect(saidOfPeople(scene, ahead)).toEqual(said);
+        expect(saidOfPeople(mounted, ahead)).toEqual(said);
+        expect(isDrawn(scene, newcomer.id)).toBe(false);
+        expect(isDrawn(mounted, newcomer.id)).toBe(false);
+        const kept = seatIdIn(layoutOf(scene), newcomer.id);
+
+        scene.sync(inputAhead(newcomer, true));
+
+        expect(isDrawn(scene, newcomer.id)).toBe(true);
+        // Where the HQ has a seat of its own, a root on an empty computer
+        // moves to it; a member of a team the Building had put away comes out
+        // of the quiet stack with it.
+        const movesWhenReached =
+          (newcomer.id === "far" &&
+            ["towers", "building", "city"].includes(viewId)) ||
+          (newcomer.id === "c2" && viewId === "building");
+        expect(seatIdIn(layoutOf(scene), newcomer.id) === kept).toBe(
+          !movesWhenReached,
+        );
+      },
+    );
+
+    it("keeps the very same layout for a newer message naming nobody new", () => {
+      const ahead = inputAhead(agent("a3", "a", 41), false);
+      const { scene } = sceneCounting(view);
+      scene.sync(ahead);
+      const before = layoutOf(scene);
+
+      scene.sync(inputAhead(agent("a3", "a", 41), false));
+
+      expect(layoutOf(scene)).toBe(before);
+    });
+  },
+);
+
+/** The office with `agents` given a place, of whom only `shownIds` are there. */
+function inputShowing(
+  agents: ReadonlyArray<OfficeAgentInput>,
+  shownIds: ReadonlyArray<string>,
+): OfficeSceneInput {
+  const shown = new Set(shownIds);
+  const named = new Set(agents.map((one) => one.id));
+  return {
+    ...inputOf({ ...PICTURE, agents }),
+    visibleAgentIds: shown,
+    partition: partitionOfficePopulation({
+      agents,
+      shownAgentIds: shown,
+      namedAgentIds: named,
+      aheadAgentIds: named,
+    }),
+  };
+}
+
+function idsOf(agents: ReadonlyArray<OfficeAgentInput>): string[] {
+  return agents.map((one) => one.id);
+}
+
+describe("Building view: a room for people who are all still to come", () => {
+  const joiners = ["a3", "a4", "a5"].map((id, index) =>
+    agent(id, "a", 30 + index),
+  );
+  const joined = [...EVERYONE, ...joiners];
+
+  it("keeps it through the next plan, and plates it when the first is shown", () => {
+    const { scene, plans } = sceneCounting(OFFICE_VIEWS.building);
+    scene.sync(inputShowing(EVERYONE, idsOf(EVERYONE)));
+    scene.sync(inputShowing(joined, idsOf(EVERYONE)));
+    const room = deskOf(scene, "a4").roomId;
+    expect(room).not.toBe(deskOf(scene, "a").roomId);
+    const plannedRooms = () =>
+      layoutOf(scene).rooms.map((one) => one.rootAgentId);
+    expect(plannedRooms()).not.toContain(room);
+    const loner = officeAgent({ id: "o", parentId: "nobody", createdAt: 40 });
+
+    scene.sync(inputShowing([...joined, loner], idsOf(EVERYONE)));
+
+    expect(plans()).toBe(3);
+    expect(deskOf(scene, "a4").roomId).toBe(room);
+
+    scene.sync(
+      inputShowing([...joined, loner], idsOf([...EVERYONE, ...joiners])),
+    );
+
+    expect(plans()).toBe(3);
+    expect(plannedRooms()).toContain(room);
+  });
+
+  it("still gives up a room that is empty", () => {
+    const { scene, plans } = sceneCounting(OFFICE_VIEWS.building);
+    scene.sync(inputShowing(EVERYONE, idsOf(EVERYONE)));
+    const room = deskOf(scene, "c").roomId;
+    const seatsInIt = () =>
+      [...layoutOf(scene).seats.values()].filter(
+        (seat) => seat.roomId === room,
+      );
+    expect(seatsInIt()).not.toEqual([]);
+    const left = [...without("c", "c1"), ...joiners];
+
+    scene.sync(inputShowing(left, idsOf(left)));
+
+    expect(plans()).toBe(2);
+    expect(layoutOf(scene).rooms.map((one) => one.rootAgentId)).not.toContain(
+      room,
+    );
+  });
+});
+
+describe("Mission control: a console kept for a member still to come", () => {
+  it.each(["a1", "a2"])(
+    "leaves the team's outline and plate as wide as they will be, without %s",
+    (coming) => {
+      const view = OFFICE_VIEWS["mission-control"];
+      const whole = new OfficeScene(view, null);
+      whole.sync(inputShowing(EVERYONE, idsOf(EVERYONE)));
+      const waiting = new OfficeScene(view, null);
+
+      waiting.sync(inputShowing(EVERYONE, idsOf(without(coming))));
+
+      const extents = (scene: OfficeScene) => ({
+        plates: layoutOf(scene).signs.flatMap((sign) =>
+          sign.kind === "plate"
+            ? [[sign.ownerAgentId, sign.tile, sign.widthTiles]]
+            : [],
+        ),
+        pods: layoutOf(scene).rooms.map((room) => room.pods),
+      });
+      expect(extents(waiting)).toEqual(extents(whole));
+    },
+  );
+});
+
+describe("Building view: desks kept while their area changes hands", () => {
+  it("stops dimming a solo left in a team's area, and dims it again with the team", () => {
+    const { scene, plans } = sceneCounting(OFFICE_VIEWS.building);
+    const named = { ...PICTURE, named: ["a1", "a2", "b1", "c1"] };
+    scene.sync(inputOf(named));
+    const dimming = () =>
+      ["a1", "a2", "b1"].map((id) => deskOf(scene, id).idleAlpha !== undefined);
+    expect(dimming()).toEqual([true, true, true]);
+
+    scene.sync(inputOf({ ...named, agents: without("a") }));
+
+    expect(dimming()).toEqual([false, false, true]);
+
+    scene.sync(inputOf(named));
+
+    expect(dimming()).toEqual([true, true, true]);
+    const seat = layoutOf(scene).seats.get(deskOf(scene, "a").seatId);
+    expect(seat?.idleAlpha).toBeDefined();
+    expect(plans()).toBe(1);
+  });
+
+  it("sends a solo to the quiet stack and back on messages alone, and nobody else", () => {
+    const { scene, plans } = sceneCounting(OFFICE_VIEWS.building);
+    const talking = { ...PICTURE, named: [...ALL_TEAMS_TALKING, "s"] };
+    const others = without("s");
+    scene.sync(inputOf(talking));
+    const places = placesOf(scene, others);
+    expect(deskOf(scene, "s").kind).toBe("desk");
+
+    scene.sync(inputOf(PICTURE));
+
+    expect(deskOf(scene, "s").kind).toBe("cubby");
+    expect(placesOf(scene, others)).toEqual(places);
+
+    scene.sync(inputOf(talking));
+
+    expect(deskOf(scene, "s").kind).toBe("desk");
+    expect(placesOf(scene, others)).toEqual(places);
+    expect(plans()).toBe(3);
+  });
+});
+
+describe("Building view: desks while a message ahead names somebody new", () => {
+  it.each(NEWCOMERS)(
+    "leaves everybody who is there in their seat for $who",
+    ({ newcomer }) => {
+      const { scene } = sceneCounting(OFFICE_VIEWS.building);
+      const seats = () =>
+        EVERYONE.map((one) => seatIdIn(layoutOf(scene), one.id));
+      scene.sync(inputAhead(null, false));
+      const before = seats();
+
+      scene.sync(inputAhead(newcomer, false));
+
+      expect(seats()).toEqual(before);
+    },
+  );
+});
+
+describe("Floor view: the names on the doors", () => {
+  // A lead under the HQ and a later root, each with a report, all still to come.
+  const coming = [
+    agent("d", "hq", 40),
+    agent("d1", "d", 41),
+    agent("r", null, 42),
+    agent("r1", "r", 43),
+  ];
+  const all = [...EVERYONE, ...coming];
+  const namedAfter = (scene: OfficeScene) =>
+    layoutOf(scene).signs.flatMap((sign) =>
+      sign.kind === "room" || sign.kind === "pod" ? [sign.ownerAgentId] : [],
+    );
+
+  it("names no room or pod after somebody still to come, until they are shown", () => {
+    const { scene } = sceneCounting(OFFICE_VIEWS.floor);
+
+    scene.sync(inputShowing(all, idsOf(EVERYONE)));
+
+    expect(namedAfter(scene)).toContain("a");
+    expect(namedAfter(scene)).not.toContain("d");
+    expect(namedAfter(scene)).not.toContain("r");
+
+    scene.sync(inputShowing(all, idsOf(all)));
+
+    expect(namedAfter(scene)).toContain("d");
+    expect(namedAfter(scene)).toContain("r");
   });
 });

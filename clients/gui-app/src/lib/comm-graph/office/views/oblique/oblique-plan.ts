@@ -793,18 +793,26 @@ function roomPlates(
   });
   return officeRoomPlates(seatings, partition);
 }
-/** Gives every room to whoever it is titled after, and gives up the empty ones. */
+/**
+ * Gives every room to whoever it is titled after, and gives up the empty ones.
+ * One that only somebody still to come has a desk in stays theirs.
+ */
 function settleRooms(
   packing: ObliquePacking,
   partition: OfficePopulation,
 ): void {
   const plates = roomPlates(packing, partition);
+  const holders = holdersOf(packing);
   for (const storey of packing.storeys) {
-    const corner = storey.slots.find((slot) => slot.manager)?.room;
+    const held = new Set(
+      storey.slots.flatMap((slot) =>
+        slot.manager || holders.has(slot.id) ? [slot.room] : [],
+      ),
+    );
     const rooms = storey.rooms.flatMap((room) => {
       const title = plates.get(room.id)?.at(0);
       if (title !== undefined) return [{ ...room, group: title.group }];
-      return room.id === corner ? [room] : [];
+      return held.has(room.id) ? [room] : [];
     });
     storey.rooms.splice(0, storey.rooms.length, ...rooms);
     const kept = new Set<string | null>(rooms.map((room) => room.id));

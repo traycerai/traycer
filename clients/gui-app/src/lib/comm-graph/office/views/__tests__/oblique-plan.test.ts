@@ -6,10 +6,8 @@ import { civicCapacityFor } from "@/lib/comm-graph/office/office-layout";
 import { findOfficePath } from "@/lib/comm-graph/office/office-path";
 import { officeSpriteSize } from "@/lib/comm-graph/office/office-pixel-art";
 import { OfficeScene } from "@/lib/comm-graph/office/office-scene";
-import {
-  partitionOfficePopulation,
-  type OfficePopulation,
-} from "@/lib/comm-graph/office/office-population";
+import { shownOfficePopulation } from "@/lib/comm-graph/office/__tests__/office-population-fixtures";
+import { type OfficePopulation } from "@/lib/comm-graph/office/office-population";
 import {
   OFFICE_SIGN_FONT_PX,
   OFFICE_SIGN_LETTER_SPACING_EM,
@@ -104,7 +102,7 @@ const VIEWPORTS: ReadonlyArray<OfficeSize> = [
 ];
 
 function populationFor(epic: OfficeTestEpic): OfficePopulation {
-  return partitionOfficePopulation({
+  return shownOfficePopulation({
     agents: epic.agents,
     namedAgentIds: busyAgentIds(epic.statusById),
   });
@@ -672,7 +670,7 @@ describe("Building packing", () => {
         ...agent,
         name: `renamed-${agent.id}`,
       }));
-      const renamedPartition = partitionOfficePopulation({
+      const renamedPartition = shownOfficePopulation({
         agents: renamedAgents,
         namedAgentIds: busyAgentIds(epic.statusById),
       });
@@ -743,7 +741,7 @@ describe("Building packing", () => {
         ...arrivals.map((agent) => [agent.id, "working"] as const),
       ]),
     };
-    const afterPartition = partitionOfficePopulation({
+    const afterPartition = shownOfficePopulation({
       agents: grown.agents,
       namedAgentIds: busyAgentIds(grown.statusById),
     });

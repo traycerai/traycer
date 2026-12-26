@@ -23,6 +23,10 @@
  * is where a character SITS, and that is the plan's business: it seats people
  * around the desks they already have. A status never enters here at all; it
  * changes boards and lights.
+ *
+ * IT IS AN ANSWER ABOUT WHO IS THERE. An agent that a message still ahead will
+ * bring has a desk kept for it and changes nothing else: it makes nobody a lead,
+ * heads no office, and wakes no quiet team.
  */
 import { compareByCreation } from "@/lib/comm-graph/office/office-layout";
 import type { OfficeAgentInput } from "@/lib/comm-graph/office/office-types";
@@ -51,7 +55,12 @@ export interface OfficePopulationMember {
    * `members.get(id).agentClass` says whether the agent also sits in the room.
    */
   readonly teamId: string | null;
-  /** A message in the stretch the office is planned from names this agent. */
+  /** There at this position, and not only given a desk to come to. */
+  readonly shown: boolean;
+  /**
+   * A message of the picture names this agent, or for one who is not shown yet
+   * a message just ahead does.
+   */
   readonly named: boolean;
 }
 
@@ -61,12 +70,16 @@ export interface OfficeTeam {
   readonly leadAgentId: string;
   readonly hostId: string | null;
   /**
-   * The lead first, then the rest in creation order. Only members on the
-   * team's OWN host: one that lives elsewhere is a solo over there, and a room
-   * cannot seat somebody who is in another building.
+   * The lead first, then the rest in creation order, with the ones who are not
+   * shown yet. Only members on the team's OWN host: one that lives elsewhere is
+   * a solo over there, and a room cannot seat somebody who is in another
+   * building.
    */
   readonly memberAgentIds: ReadonlyArray<string>;
-  /** Any member named. A live team gets a room; any other goes to the stack. */
+  /**
+   * Any member who is there is named. A live team gets a room; any other goes to
+   * the stack.
+   */
   readonly live: boolean;
 }
 
@@ -94,8 +107,12 @@ export interface OfficePopulation {
 export interface OfficePopulationInput {
   /** Every agent with a place in the office, as the plan sees them. */
   readonly agents: ReadonlyArray<OfficeAgentInput>;
-  /** The agents that messages in the planned stretch name. */
+  /** The ones of `agents` who are there at the position. */
+  readonly shownAgentIds: ReadonlySet<string>;
+  /** The agents that the picture's messages name. */
   readonly namedAgentIds: ReadonlySet<string>;
+  /** The agents that they or the messages just ahead of the position name. */
+  readonly aheadAgentIds: ReadonlySet<string>;
 }
 
 /** The lineage, canonically ordered, with the roots picked out. */
@@ -299,16 +316,59 @@ function strandCrossHostMembers(
   }
 }
 
+/**
+ * A desk for each agent who is not shown yet, beside its team where it comes to
+ * one that is there. Nobody else's draft changes for it.
+ */
+function draftArrivals(
+  agents: ReadonlyArray<OfficeAgentInput>,
+  shown: ReadonlyMap<string, Draft>,
+): ReadonlyMap<string, Draft> {
+  const byId = new Map(agents.map((agent) => [agent.id, agent]));
+  const drafts = new Map(shown);
+  for (const agent of agents) {
+    if (shown.has(agent.id)) continue;
+    const teamId = teamAbove(agent, byId, shown);
+    const inItsBuilding =
+      teamId !== null && byId.get(teamId)?.hostId === agent.hostId;
+    drafts.set(agent.id, {
+      agentClass: inItsBuilding ? "team" : "solo",
+      teamId,
+    });
+  }
+  return drafts;
+}
+
+/** The team of the nearest agent above this one who is there. */
+function teamAbove(
+  agent: OfficeAgentInput,
+  byId: ReadonlyMap<string, OfficeAgentInput>,
+  shown: ReadonlyMap<string, Draft>,
+): string | null {
+  // Reparenting can leave a cycle, which has nobody shown on it to stop at.
+  const passed = new Set<string>();
+  let { parentId } = agent;
+  while (parentId !== null && !passed.has(parentId)) {
+    const draft = shown.get(parentId);
+    if (draft !== undefined) return draft.teamId;
+    passed.add(parentId);
+    parentId = byId.get(parentId)?.parentId ?? null;
+  }
+  return null;
+}
+
 interface HostGroup {
   readonly key: string;
   readonly hostId: string | null;
 }
 
 /** Host-id order with the hostless group last: exactly how storeys stack. */
-function orderedHostKeys(lineage: Lineage): ReadonlyArray<HostGroup> {
+function orderedHostKeys(
+  agents: ReadonlyArray<OfficeAgentInput>,
+): ReadonlyArray<HostGroup> {
   const named = new Set<string>();
   let hostless = false;
-  for (const agent of lineage.ordered) {
+  for (const agent of agents) {
     if (agent.hostId === null) hostless = true;
     else named.add(agent.hostId);
   }
@@ -322,40 +382,43 @@ function orderedHostKeys(lineage: Lineage): ReadonlyArray<HostGroup> {
 
 /** The drafts as members, in creation order. */
 function sealMembers(
-  lineage: Lineage,
+  input: OfficePopulationInput,
   drafts: ReadonlyMap<string, Draft>,
-  namedAgentIds: ReadonlySet<string>,
 ): ReadonlyMap<string, OfficePopulationMember> {
   const members = new Map<string, OfficePopulationMember>();
-  for (const agent of lineage.ordered) {
+  for (const agent of [...input.agents].sort(compareByCreation)) {
     const draft = drafts.get(agent.id);
     if (draft === undefined) continue;
+    const shown = input.shownAgentIds.has(agent.id);
     members.set(agent.id, {
       agentId: agent.id,
       hostId: agent.hostId,
       agentClass: draft.agentClass,
       teamId: draft.teamId,
-      named: namedAgentIds.has(agent.id),
+      shown,
+      named: (shown ? input.namedAgentIds : input.aheadAgentIds).has(agent.id),
     });
   }
   return members;
 }
 
 /**
- * HQ, teams and solos for every host, from the same agent set every plan is
- * given.
+ * HQ, teams and solos for every host, from the agents who are there, with a
+ * place for each of the others that every plan is given.
  */
 export function partitionOfficePopulation(
   input: OfficePopulationInput,
 ): OfficePopulation {
-  const lineage = buildLineage(input.agents);
+  const lineage = buildLineage(
+    input.agents.filter((agent) => input.shownAgentIds.has(agent.id)),
+  );
   const hqs = hqIdsByHost(lineage);
   const drafts = draftClasses(lineage, hqs);
   strandCrossHostMembers(lineage, drafts);
-  const members = sealMembers(lineage, drafts, input.namedAgentIds);
+  const members = sealMembers(input, draftArrivals(input.agents, drafts));
   const teamsById = buildTeams(members);
   const hosts: OfficeHostPopulation[] = [];
-  for (const group of orderedHostKeys(lineage)) {
+  for (const group of orderedHostKeys(input.agents)) {
     const onHost = (hostId: string | null): boolean =>
       hostKey(hostId) === group.key;
     hosts.push({
@@ -409,7 +472,10 @@ function buildTeams(
       leadAgentId: teamId,
       hostId: members.get(teamId)?.hostId ?? null,
       memberAgentIds,
-      live: memberAgentIds.some((id) => members.get(id)?.named === true),
+      live: memberAgentIds.some((id) => {
+        const member = members.get(id);
+        return member?.shown === true && member.named;
+      }),
     });
   }
   return teams;

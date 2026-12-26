@@ -47,10 +47,8 @@ import {
   officeSpriteOpaqueAt,
   officeSpriteSize,
 } from "@/lib/comm-graph/office/office-pixel-art";
-import {
-  isOfficeHotStatus,
-  officeArchivedAsOf,
-} from "@/lib/comm-graph/office/office-status";
+import { commGraphArchivedAsOf } from "@/lib/comm-graph/comm-graph-picture";
+import { isOfficeHotStatus } from "@/lib/comm-graph/office/office-status";
 import { findOfficePath } from "@/lib/comm-graph/office/office-path";
 import { OfficeSeatBook } from "@/lib/comm-graph/office/office-seat-book";
 import type { OfficeSeatWant } from "@/lib/comm-graph/office/office-seat-book";
@@ -2368,7 +2366,7 @@ export class OfficeScene {
    * so a record archived after the cursor is still at its desk in that view.
    */
   private isArchivedAsOf(agent: OfficeAgentInput): boolean {
-    return officeArchivedAsOf(agent.archivedAt, this.cursorMs);
+    return commGraphArchivedAsOf(agent.archivedAt, this.cursorMs);
   }
 
   /**

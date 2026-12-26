@@ -557,6 +557,7 @@ export function CommGraphTile(props: CommGraphTileProps) {
     epicAgents,
     agents,
     agentIds: projection.visibleAgentIds,
+    position: projection.position,
     events: projection.drawnEvents,
     placedEvents: projection.placedEvents,
     asOfEvents: projection.asOfEvents,

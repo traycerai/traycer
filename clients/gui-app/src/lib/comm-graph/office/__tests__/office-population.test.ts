@@ -2,8 +2,8 @@ import { describe, expect, it } from "vitest";
 import {
   partitionOfficePopulation,
   type OfficePopulation,
-  type OfficePopulationInput,
 } from "@/lib/comm-graph/office/office-population";
+import { shownOfficePopulation } from "@/lib/comm-graph/office/__tests__/office-population-fixtures";
 import { officeAgent } from "@/lib/comm-graph/office/__tests__/office-agent-fixtures";
 import { isOfficeHotStatus } from "@/lib/comm-graph/office/office-status";
 import {
@@ -123,8 +123,11 @@ function assertPresentLeadsAreInTheirOwnRoster(
  * Every case partitions through here, so the placement, placement-host and
  * lead-in-roster invariants run on every partition this file builds.
  */
-function partitionVerified(input: OfficePopulationInput): OfficePopulation {
-  const result = partitionOfficePopulation(input);
+function partitionVerified(input: {
+  readonly agents: ReadonlyArray<OfficeAgentInput>;
+  readonly namedAgentIds: ReadonlySet<string>;
+}): OfficePopulation {
+  const result = shownOfficePopulation(input);
   assertEveryAgentPlacedExactlyOnce(input.agents, result);
   return result;
 }
@@ -378,6 +381,207 @@ describe("partitionOfficePopulation", () => {
       ["talking", true],
       ["quiet", false],
     ]);
+  });
+
+  describe("somebody who is not shown yet", () => {
+    function partitionShowing(
+      agents: ReadonlyArray<OfficeAgentInput>,
+      shownAgentIds: ReadonlyArray<string>,
+    ): OfficePopulation {
+      return partitionOfficePopulation({
+        agents,
+        shownAgentIds: new Set(shownAgentIds),
+        namedAgentIds: new Set(),
+        aheadAgentIds: new Set(),
+      });
+    }
+
+    function placeOf(partition: OfficePopulation, agentId: string) {
+      const member = partition.members.get(agentId);
+      return [member?.agentClass, member?.teamId];
+    }
+
+    it("makes no shown solo a lead", () => {
+      const partition = partitionShowing(
+        [
+          officeAgent({ id: "root", createdAt: 0 }),
+          officeAgent({ id: "alone", parentId: "root", createdAt: 1 }),
+          officeAgent({ id: "coming", parentId: "alone", createdAt: 2 }),
+        ],
+        ["root", "alone"],
+      );
+
+      expect(partition.hosts[0].teams).toEqual([]);
+      expect(placeOf(partition, "alone")).toEqual(["solo", null]);
+      expect(placeOf(partition, "coming")).toEqual(["solo", null]);
+    });
+
+    it.each([
+      { age: "older", createdAt: 0 },
+      { age: "younger", createdAt: 9 },
+    ])(
+      "does not take the HQ from a shown root when it is $age",
+      ({ createdAt }) => {
+        const partition = partitionShowing(
+          [
+            officeAgent({ id: "coming", createdAt }),
+            officeAgent({ id: "root", createdAt: 5 }),
+          ],
+          ["root"],
+        );
+
+        expect(partition.hosts[0].hqAgentId).toBe("root");
+        expect(placeOf(partition, "coming")).toEqual(["solo", null]);
+      },
+    );
+
+    it("does not claim an orphan", () => {
+      const partition = partitionShowing(
+        [
+          officeAgent({ id: "root", createdAt: 0 }),
+          officeAgent({ id: "coming", parentId: "root", createdAt: 1 }),
+          officeAgent({ id: "orphan", parentId: "coming", createdAt: 2 }),
+          officeAgent({ id: "under", parentId: "orphan", createdAt: 3 }),
+        ],
+        ["root", "orphan", "under"],
+      );
+
+      expect(partition.hosts[0].teams).toEqual([]);
+      expect(placeOf(partition, "orphan")).toEqual(["solo", null]);
+      expect(placeOf(partition, "under")).toEqual(["solo", null]);
+    });
+
+    it("does not wake a quiet team that it belongs to", () => {
+      const partition = partitionOfficePopulation({
+        agents: [
+          officeAgent({ id: "root", createdAt: 0 }),
+          officeAgent({ id: "lead", parentId: "root", createdAt: 1 }),
+          officeAgent({ id: "member", parentId: "lead", createdAt: 2 }),
+          officeAgent({ id: "coming", parentId: "lead", createdAt: 3 }),
+        ],
+        shownAgentIds: new Set(["root", "lead", "member"]),
+        namedAgentIds: new Set(),
+        aheadAgentIds: new Set(["coming"]),
+      });
+
+      expect(
+        partition.hosts[0].teams.map((team) => [
+          team.memberAgentIds,
+          team.live,
+        ]),
+      ).toEqual([[["lead", "member", "coming"], false]]);
+    });
+
+    it("is in the team of the nearest shown agent above it, two levels up as well", () => {
+      const partition = partitionShowing(
+        [
+          officeAgent({ id: "root", createdAt: 0 }),
+          officeAgent({ id: "lead", parentId: "root", createdAt: 1 }),
+          officeAgent({ id: "member", parentId: "lead", createdAt: 2 }),
+          officeAgent({ id: "between", parentId: "member", createdAt: 3 }),
+          officeAgent({ id: "below", parentId: "between", createdAt: 4 }),
+        ],
+        ["root", "lead", "member"],
+      );
+
+      expect(placeOf(partition, "between")).toEqual(["team", "lead"]);
+      expect(placeOf(partition, "below")).toEqual(["team", "lead"]);
+      expect(partition.hosts[0].teams[0].memberAgentIds).toEqual([
+        "lead",
+        "member",
+        "between",
+        "below",
+      ]);
+    });
+
+    it("is a solo with the team's id when it lives on another computer", () => {
+      const partition = partitionShowing(
+        [
+          officeAgent({ id: "root", createdAt: 0, hostId: "host-a" }),
+          officeAgent({
+            id: "lead",
+            parentId: "root",
+            createdAt: 1,
+            hostId: "host-a",
+          }),
+          officeAgent({
+            id: "member",
+            parentId: "lead",
+            createdAt: 2,
+            hostId: "host-a",
+          }),
+          officeAgent({
+            id: "away",
+            parentId: "lead",
+            createdAt: 3,
+            hostId: "host-b",
+          }),
+        ],
+        ["root", "lead", "member"],
+      );
+
+      expect(placeOf(partition, "away")).toEqual(["solo", "lead"]);
+      expect(partition.hosts[0].teams[0].memberAgentIds).toEqual([
+        "lead",
+        "member",
+      ]);
+      expect(soloIdsOf(partition, 1)).toEqual(["away"]);
+    });
+
+    it("is a solo when nobody above it is shown", () => {
+      const partition = partitionShowing(
+        [
+          officeAgent({ id: "root", createdAt: 0 }),
+          officeAgent({ id: "lead", createdAt: 1 }),
+          officeAgent({ id: "member", parentId: "lead", createdAt: 2 }),
+        ],
+        ["root"],
+      );
+
+      expect(partition.hosts[0].teams).toEqual([]);
+      expect(placeOf(partition, "lead")).toEqual(["solo", null]);
+      expect(placeOf(partition, "member")).toEqual(["solo", null]);
+    });
+
+    it("is a solo when the line above it is a cycle", () => {
+      const partition = partitionShowing(
+        [
+          officeAgent({ id: "root", createdAt: 0 }),
+          officeAgent({ id: "first", parentId: "second", createdAt: 1 }),
+          officeAgent({ id: "second", parentId: "first", createdAt: 2 }),
+          officeAgent({ id: "under", parentId: "first", createdAt: 3 }),
+        ],
+        ["root"],
+      );
+
+      expect(placeOf(partition, "under")).toEqual(["solo", null]);
+    });
+
+    it("is named by the messages ahead, and a shown agent by the picture's own", () => {
+      const partition = partitionOfficePopulation({
+        agents: [
+          officeAgent({ id: "shownNamed", createdAt: 0 }),
+          officeAgent({ id: "shownAhead", createdAt: 1 }),
+          officeAgent({ id: "comingNamed", createdAt: 2 }),
+          officeAgent({ id: "comingAhead", createdAt: 3 }),
+        ],
+        shownAgentIds: new Set(["shownNamed", "shownAhead"]),
+        namedAgentIds: new Set(["shownNamed", "comingNamed"]),
+        aheadAgentIds: new Set(["shownAhead", "comingAhead"]),
+      });
+
+      expect(
+        Array.from(partition.members.values(), (member) => [
+          member.agentId,
+          member.named,
+        ]),
+      ).toEqual([
+        ["shownNamed", true],
+        ["shownAhead", false],
+        ["comingNamed", false],
+        ["comingAhead", true],
+      ]);
+    });
   });
 
   /**

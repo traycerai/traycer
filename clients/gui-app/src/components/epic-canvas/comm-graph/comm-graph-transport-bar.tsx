@@ -132,7 +132,7 @@ export function CommGraphTransportBar(props: CommGraphTransportBarProps) {
     () => (track === null ? [] : commGraphTransportMarkers(events, track)),
     [events, track],
   );
-  const playhead = commGraphPlayheadFraction(events, transport.cursor, track);
+  const playhead = commGraphPlayheadFraction(events, transport.position, track);
 
   const seekToFraction = useCallback(
     (fraction: number) => {
@@ -623,7 +623,7 @@ function CommGraphCursorTime(props: {
   // Nothing captured: no reading to hold room for, and the Live badge beside
   // this is hidden for the same reason.
   if (events.length === 0) return null;
-  const cursor = transport.cursor;
+  const { position } = transport;
   return (
     <span
       // `shrink-0` against a track that is `flex-1 min-w-0`: the readout is a
@@ -637,12 +637,12 @@ function CommGraphCursorTime(props: {
       >
         {RESERVED_TIME_TEXT}
       </span>
-      {cursor === null ? null : (
+      {position === null ? null : (
         <span
           data-testid="comm-graph-transport-cursor-time"
           className="absolute inset-0 whitespace-nowrap"
         >
-          {cursorTimeText(cursor.timestamp)}
+          {cursorTimeText(position.timestamp)}
         </span>
       )}
     </span>

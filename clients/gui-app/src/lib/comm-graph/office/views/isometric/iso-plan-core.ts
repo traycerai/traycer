@@ -20,8 +20,8 @@
  */
 import { officeSpriteSize } from "@/lib/comm-graph/office/office-pixel-art";
 import {
-  officeGroupOf,
   officeRoomPlates,
+  officeShownGroupOf,
   withOfficeLettering,
   type OfficeGroupId,
   type OfficePlate,
@@ -169,7 +169,7 @@ export function isoLetterRooms(
       if (plate.group === null && !naming.platesSolos) continue;
       const own = (desksByRoom.get(room.rootAgentId) ?? []).filter(
         ({ agentId }) =>
-          officeGroupOf(facts.partition, agentId) === plate.group,
+          officeShownGroupOf(facts.partition, agentId) === plate.group,
       );
       signs.push({
         kind: "plate",

@@ -12,9 +12,10 @@
  * graph as of `t`; nothing here reads "now".
  */
 import type { GuiHarnessId } from "@traycer/protocol/persistence/epic/schemas";
-import type {
-  CommGraphEvent,
-  CommGraphEventEnds,
+import {
+  compareCommGraphSortKeys,
+  type CommGraphEvent,
+  type CommGraphEventEnds,
 } from "@/lib/comm-graph/comm-graph-events";
 
 export type CommGraphAgentKind = "chat";
@@ -236,49 +237,21 @@ export function commGraphEventForeignAgent(
  * Thread key: `responseId` scoped to its HOST.
  *
  * Response ids are host-local, so two hosts can hand out the same one for
- * unrelated threads. Scoping the key here is also what makes the row-id
- * ordering below sound: ids are monotonic PER HOST and meaningless across
- * hosts, so they may only ever be compared inside one of these buckets.
+ * unrelated threads.
  */
 function threadKey(hostId: string, responseId: string): string {
   return `${hostId} ${responseId}`;
 }
 
 /**
- * Thread key to the latest reply seen on it.
- *
- * Host-local rows use their monotonic row id as causal order. Cloud rows use
- * their canonical `(ingestVersion, eventId)` cursor instead: a restored host
- * can reuse an origin row id, while cloud ingestion remains append-only. The
- * wall clock is never causal order: a request, its reply and a re-opening
- * request routinely land in the same millisecond, and clocks can step backward.
- *
- * The merged array's DISPLAY sort is a separate concern and stays
- * `(timestamp, hostId, id)`: it orders unrelated events across hosts, where ids
- * genuinely are not comparable.
+ * Thread key to the latest reply on it, in the order the rows are shown: a
+ * waiting mark is part of what a person sees at a position, so a reply that
+ * reached the cloud before its request still answers it.
  *
  * A `responseId` is reused across a directed pair, so a thread can be answered,
  * reopened, and answered again; tracking the LATEST reply rather than mere
  * existence is what keeps a re-opened thread showing as open.
  */
-function compareThreadCausalOrder(
-  left: CommGraphEvent,
-  right: CommGraphEvent,
-): number {
-  if (
-    left.ingestVersion !== undefined &&
-    left.eventId !== undefined &&
-    right.ingestVersion !== undefined &&
-    right.eventId !== undefined
-  ) {
-    if (left.ingestVersion !== right.ingestVersion) {
-      return left.ingestVersion - right.ingestVersion;
-    }
-    return left.eventId.localeCompare(right.eventId);
-  }
-  return left.id - right.id;
-}
-
 function latestReplyByThread(
   events: ReadonlyArray<CommGraphEvent>,
 ): ReadonlyMap<string, CommGraphEvent> {
@@ -287,7 +260,7 @@ function latestReplyByThread(
     if (event.inReplyTo === null) continue;
     const key = threadKey(event.hostId, event.inReplyTo);
     const current = latest.get(key);
-    if (current === undefined || compareThreadCausalOrder(current, event) < 0) {
+    if (current === undefined || compareCommGraphSortKeys(current, event) < 0) {
       latest.set(key, event);
     }
   }
@@ -303,7 +276,7 @@ function isOpenRequest(
   if (event.responseId === null) return false;
   const reply = latestReply.get(threadKey(event.hostId, event.responseId));
   if (reply === undefined) return true;
-  return compareThreadCausalOrder(reply, event) < 0;
+  return compareCommGraphSortKeys(reply, event) < 0;
 }
 
 /**
