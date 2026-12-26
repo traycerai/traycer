@@ -592,6 +592,7 @@ interface BotConnectorForms {
   readonly mentions: BotMentionsForm;
   readonly channels: BotChannelsForm;
   readonly discord: UseQueryResult<DiscordRead>;
+  readonly mayChangeTriggers: boolean;
   readonly triggers: BotTriggersController;
   /** Written at once, or by a Save of their own: never by the window's. */
   readonly webhooks: BotWebhooksForm;
@@ -895,7 +896,7 @@ function ConnectorSections(props: {
             hostId={props.hostId}
             bot={channels.bot}
             sandboxRemoved={sandboxRemoved}
-            noRight={!mentions.canEdit}
+            noRight={!props.connectors.mayChangeTriggers}
             rightUnread={mentions.canEditUnread}
             shown={tab === "triggers"}
             projectOff={({ provider, scopeKey }) =>
@@ -975,19 +976,22 @@ function BotSettingsFormWithConnectors(
     removalsOnly: sandboxRemoved,
   });
   const discord = useBotDiscordQuery(bot);
+  // Both lists report the same write permission. Either can answer first.
+  const mayChangeTriggers =
+    mentions.canEdit && channels.channels.data?.mayChange !== false;
   const triggers = useBotTriggers({
     bot,
     services: [],
     now: () => new Date().toISOString(),
     newId: () => crypto.randomUUID(),
-    canEdit: canEdit && mentions.canEdit,
+    canEdit: canEdit && mayChangeTriggers,
     removalsOnly: sandboxRemoved,
   });
   const choosing = useLiveFlag(triggers.adding === "choose");
   const webhooks = useBotWebhooksForm({
     bot,
     hostId: props.hostId,
-    canEdit: canEdit && mentions.canEdit,
+    canEdit: canEdit && mayChangeTriggers,
     canEditUnread: mentions.canEditUnread,
     removalsOnly: sandboxRemoved,
     opening: webhook,
@@ -1003,6 +1007,7 @@ function BotSettingsFormWithConnectors(
       connectors={{
         channels,
         discord,
+        mayChangeTriggers,
         triggers,
         webhooks,
         mentions,

@@ -834,43 +834,49 @@ describe("the bot settings dialog's Triggers section", () => {
     expect(screen.getByRole("dialog")).toBeTruthy();
   });
 
-  it("lists stored triggers read only for a person who may not change the bot's connectors", async () => {
-    const server = createServer({
-      channels: [DISABLED_SLACK],
-      bindings: [LINEAR_ROW, { ...JIRA_ROW, scopeKey: "all" }],
-      descriptors: [UNCONNECTED_GITHUB, LINEAR_DESCRIPTOR, JIRA_DESCRIPTOR],
-      optionsClosed: ["J1"],
-      canEditMentions: false,
-      webhooks: webhookServer([ALERTS]),
-    });
-    openDialogAtTab(server, OWNER_ID, false, "triggers");
-    const region = within(
-      await screen.findByRole("region", { name: "Triggers" }),
-    );
+  it.each([
+    { source: "mentions", rights: { canEditMentions: false } },
+    { source: "channels", rights: { mayChange: false } },
+  ])(
+    "lists stored triggers read only when $source denies changes",
+    async ({ rights }) => {
+      const server = createServer({
+        channels: [DISABLED_SLACK],
+        bindings: [LINEAR_ROW, { ...JIRA_ROW, scopeKey: "all" }],
+        descriptors: [UNCONNECTED_GITHUB, LINEAR_DESCRIPTOR, JIRA_DESCRIPTOR],
+        optionsClosed: ["J1"],
+        ...rights,
+        webhooks: webhookServer([ALERTS]),
+      });
+      openDialogAtTab(server, OWNER_ID, false, "triggers");
+      const region = within(
+        await screen.findByRole("region", { name: "Triggers" }),
+      );
 
-    await waitFor(() => {
-      expect(opsOf(server, "mentions.list").length).toBeGreaterThan(0);
-      expect(dialogState.queryClient.isFetching()).toBe(0);
-    });
-    const list = await region.findByRole("list", { name: "Event triggers" });
-    expect(within(list).getByText(/1 repository/)).toBeTruthy();
-    expect(within(list).getByText(/All repositories/)).toBeTruthy();
-    expect(within(list).queryByText(/repo:1/)).toBeNull();
-    const webhook = await region.findByRole("region", { name: "Alerts" });
-    expect(within(webhook).queryAllByRole("button")).toEqual([]);
-    expect(region.queryByRole("button", { name: "Add by hand" })).toBeNull();
-    expect(region.queryByRole("button", { name: "Ask in chat" })).toBeNull();
-    expect(region.queryByRole("button", { name: /^Edit/ })).toBeNull();
-    expect(region.queryByRole("button", { name: "Connect Jira" })).toBeNull();
-    expect(region.queryByRole("switch")).toBeNull();
-    expect(region.queryByText(ASK_AN_ADMIN)).toBeNull();
-    // Channels reads Slack's own list; Triggers reads none.
-    expect(
-      opsOf(server, "options.list").filter(
-        (request) => request.query.provider !== "slack",
-      ),
-    ).toEqual([]);
-  });
+      await waitFor(() => {
+        expect(opsOf(server, "mentions.list").length).toBeGreaterThan(0);
+        expect(dialogState.queryClient.isFetching()).toBe(0);
+      });
+      const list = await region.findByRole("list", { name: "Event triggers" });
+      expect(within(list).getByText(/1 repository/)).toBeTruthy();
+      expect(within(list).getByText(/All repositories/)).toBeTruthy();
+      expect(within(list).queryByText(/repo:1/)).toBeNull();
+      const webhook = await region.findByRole("region", { name: "Alerts" });
+      expect(within(webhook).queryAllByRole("button")).toEqual([]);
+      expect(region.queryByRole("button", { name: "Add by hand" })).toBeNull();
+      expect(region.queryByRole("button", { name: "Ask in chat" })).toBeNull();
+      expect(region.queryByRole("button", { name: /^Edit/ })).toBeNull();
+      expect(region.queryByRole("button", { name: "Connect Jira" })).toBeNull();
+      expect(region.queryByRole("switch")).toBeNull();
+      expect(region.queryByText(ASK_AN_ADMIN)).toBeNull();
+      // Channels reads Slack's own list; Triggers reads none.
+      expect(
+        opsOf(server, "options.list").filter(
+          (request) => request.query.provider !== "slack",
+        ),
+      ).toEqual([]);
+    },
+  );
 
   // The answers a team bot's viewer gets: no service takes a mention.
   it("offers no control where no service takes mentions", async () => {
