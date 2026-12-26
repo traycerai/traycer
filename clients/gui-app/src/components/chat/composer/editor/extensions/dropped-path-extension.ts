@@ -1,6 +1,6 @@
 import { Extension, type Editor } from "@tiptap/core";
 import { Slice, type Node as ProseMirrorNode } from "@tiptap/pm/model";
-import { Plugin, PluginKey, type EditorState } from "@tiptap/pm/state";
+import { Plugin, PluginKey } from "@tiptap/pm/state";
 import { Transform, type Mapping } from "@tiptap/pm/transform";
 import type { EditorView } from "@tiptap/pm/view";
 import type { JsonContent } from "@traycer/protocol/common/registry";
@@ -81,7 +81,7 @@ export const DroppedPathExtension = Extension.create({
             : null;
         },
         props: {
-          transformCopied: (slice, view) => copiedSlice(slice, view.state),
+          transformCopied: copiedSlice,
           handleDOMEvents: {
             compositionend: (view) => {
               clearStaleRunsAfterComposition(view);
@@ -195,15 +195,16 @@ function withoutDroppedPaths<T extends Transform>(
 /**
  * What a copy, a cut or a drag takes out of the editor. Its HTML is there for
  * any app to read, so only a whole path that still names its file keeps it,
- * and none does while an edited one waits to be cleared.
+ * and none does while a word is composed or an edited path waits to be cleared.
  */
-function copiedSlice(slice: Slice, state: EditorState): Slice {
+function copiedSlice(slice: Slice, view: EditorView): Slice {
+  const { state } = view;
   const waiting = staleRunsKey.getState(state) ?? [];
   const copied = new Transform(
     state.schema.topNodeType.create(null, slice.content),
   );
   const stale =
-    waiting.length > 0
+    view.composing || waiting.length > 0
       ? codeRuns(copied.doc).filter(recordsDroppedPath)
       : staleRuns(copied.doc, []);
   if (stale.length === 0) return slice;

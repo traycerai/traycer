@@ -98,6 +98,33 @@ describe("a dropped path on the clipboard", () => {
       selection: { from: 1, to: 16 },
       copied: "data/orders.csv",
     },
+    {
+      name: "a copy of a whole path during a composition",
+      document: DROPPED_PATH,
+      edit: startComposition,
+      operation: "copy" as const,
+      selection: { from: 1, to: 16 },
+      copied: "data/orders.csv",
+    },
+    {
+      name: "a cut of a whole path during a composition",
+      document: DROPPED_PATH,
+      edit: startComposition,
+      operation: "cut" as const,
+      selection: { from: 1, to: 16 },
+      copied: "data/orders.csv",
+    },
+    {
+      name: "a copy of a whole path beside a word being composed",
+      document: droppedPathAfterCode(),
+      edit: (editor: Editor) => {
+        startComposition(editor);
+        compose(editor, (tr) => tr.insertText("x", 5));
+      },
+      operation: "copy" as const,
+      selection: { from: 4, to: 21 },
+      copied: "data/orders.csv",
+    },
   ])(
     "leaves its record out of $name",
     ({ document, edit, operation, selection, copied }) => {
@@ -557,6 +584,11 @@ function editorWith(document: JsonContent): Editor {
   const editor = makeEditor(createComposerPickerStore());
   editor.commands.setContent(document);
   return editor;
+}
+
+function startComposition(editor: Editor): void {
+  fireEvent.compositionStart(editor.view.dom);
+  expect(editor.view.composing).toBe(true);
 }
 
 /** An edit as an input method makes it. */
