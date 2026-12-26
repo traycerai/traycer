@@ -27,10 +27,44 @@ const WEIGHT_OF_SPELLED_LETTER = 3;
  */
 const LETTERS_PER_KANA = 1.5;
 const LETTERS_PER_KANJI = 3;
+/**
+ * What the number of an option in a list and the pause before it add, by the
+ * probe's 21 whole readings of the one list it had, of three options.
+ */
+const LETTERS_PER_OPTION = 4;
 
-const WORD_RE = /[\p{L}\p{M}]+(?:['’][\p{L}\p{M}]+)*/gu;
+const LATIN = String.raw`[\p{Script=Latin}\p{M}]`;
+/**
+ * A word, as far as it is in Latin letters or in none: "API" of "APIキー". Or
+ * letters that stand alone one after another: "A P I", "s-r-c".
+ */
+const WORD_RE = new RegExp(
+  [
+    String.raw`(?<alone>(?<![\p{L}\p{M}\p{N}])${LATIN}(?:[\s-]${LATIN})+(?![\p{L}\p{M}\p{N}]))`,
+    String.raw`${LATIN}+(?:['’]${LATIN}+)*`,
+    String.raw`(?:(?!${LATIN})\p{L}\p{M}*)+`,
+  ].join("|"),
+  "gu",
+);
 const VOWEL_RE = /[aeiouyæœøı]/u;
 const ORDINAL_END_RE = /^(?:st|nd|rd|th)$/u;
+/**
+ * Initials: the voice says "API" letter by letter as it does "src". The weight
+ * is carried over from "src" and "npm": the probe had no line with initials. A
+ * word made of them ("JSON") counts for more than it sounds.
+ */
+const INITIALS_RE = new RegExp(
+  String.raw`(?<!${LATIN})[A-Z]{2,5}(?=s?(?!${LATIN}))`,
+  "gu",
+);
+/** Words that capitals only stress. */
+const STRESSED = new Set(
+  "all and any not no yes ok or the now new old one two do go on off in out up to of is it if".split(
+    " ",
+  ),
+);
+/** The number of an option in a list: "The choices are: 1. Staging; 2. Production". */
+const OPTION_RE = /[:;]\s\d+\.\s/gu;
 const KANA_RE = /[\p{scx=Hira}\p{scx=Kana}]/u;
 /** A dash the voice names: of a flag or alone after one, not of "read-back". */
 const NAMED_DASH_RE = /(?<![\p{L}\p{M}\p{N}])-(?=[^\s\p{N}])|(?<=-)-(?!\S)/uy;
@@ -39,24 +73,34 @@ const NAMED_DOT_RE = /(?<=[\p{L}\p{M}\p{N}])\.(?=[\p{L}\p{M}\p{N}])/uy;
 const SCALES = ["", "thousand", "million", "billion", "trillion"];
 
 /**
- * The length of `said`. The names in it of signs that `text` is written with
- * count as such, where the transcript has "slash" and not "/".
+ * The length of `said`. What it has of `text`, the names of its signs and its
+ * initials, counts as `text` is written, where the transcript has "slash" and
+ * not "/". With an empty `text` it counts as it is written itself.
  */
 export function spokenLength(said: string, text: string): SpokenLength {
+  const written = text === "" ? said : text;
+  const initials = initialsIn(written);
   const plain = plainOf(said);
   const hasKana = KANA_RE.test(plain);
   const names = new Set(
     atomsOf(text).flatMap((atom) => (isSlow(atom) ? atom.names : [])),
   );
+  const lengthsOf = ({ 0: word, index, groups }: RegExpExecArray) => {
+    if (groups?.alone !== undefined) {
+      return [word.replace(/[\s-]/gu, "").length * WEIGHT_OF_SPELLED_LETTER];
+    }
+    if (names.has(word)) return [word.length * WEIGHT_IN_SIGN_NAME];
+    return (
+      lengthOfInitials(word, initials) ??
+      lengthsIn(word, plain.charAt(index - 1), hasKana)
+    );
+  };
   const lengths = [
-    ...Array.from(plain.matchAll(WORD_RE)).flatMap(({ 0: word, index }) =>
-      names.has(word)
-        ? [word.length * WEIGHT_IN_SIGN_NAME]
-        : lengthsIn(word, plain.charAt(index - 1), hasKana),
-    ),
+    ...Array.from(plain.matchAll(WORD_RE)).flatMap(lengthsOf),
     ...atomsOf(said).flatMap((atom) =>
       atom.kind === "letter" ? [] : [lengthOfSign(atom, plain)],
     ),
+    ...Array.from(written.matchAll(OPTION_RE), () => LETTERS_PER_OPTION),
   ];
   return {
     letters: lengths.reduce<number>((sum, length) => sum + (length ?? 1), 0),
@@ -67,6 +111,24 @@ export function spokenLength(said: string, text: string): SpokenLength {
 /** Whether it can be told that `text` was heard whole: only where its length is known. */
 export function canBeHeardWhole(text: string): boolean {
   return spokenLength(text, text).isKnown;
+}
+
+function initialsIn(text: string): ReadonlySet<string> {
+  return new Set(
+    Array.from(text.normalize("NFKC").matchAll(INITIALS_RE), ([word]) =>
+      word.toLowerCase(),
+    ).filter((word) => !STRESSED.has(word)),
+  );
+}
+
+/** Of initials, one or several of them ("APIs"); `null` for another word. */
+function lengthOfInitials(
+  word: string,
+  initials: ReadonlySet<string>,
+): ReadonlyArray<number> | null {
+  if (initials.has(word)) return [word.length * WEIGHT_OF_SPELLED_LETTER];
+  const one = word.replace(/['’]?s$/u, "");
+  return initials.has(one) ? [one.length * WEIGHT_OF_SPELLED_LETTER, 1] : null;
 }
 
 /** A sign the voice was measured to slow down at; "minus" and "percent" are plain words. */
@@ -94,7 +156,6 @@ function lengthsIn(
     return [letters.length * (isSpelled ? WEIGHT_OF_SPELLED_LETTER : 1)];
   }
   return letters.map((letter) => {
-    if (/\p{Script=Latin}/u.test(letter)) return 1;
     if (KANA_RE.test(letter)) return LETTERS_PER_KANA;
     return hasKana && /\p{Script=Han}/u.test(letter) ? LETTERS_PER_KANJI : null;
   });

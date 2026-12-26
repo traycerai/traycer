@@ -146,6 +146,12 @@ describe("a read-back that did not sound for long enough", () => {
       sends: 1,
       given: 1,
     },
+    // A minus by its own sign, by an en dash, and with a space after "by".
+    ...[
+      { label: "Adjust by − $500", said: "Adjust by $500" },
+      { label: "Set offset to –5", said: "Set offset to 5" },
+      { label: "Adjust by - $500", said: "Adjust by $500" },
+    ].map((row) => ({ ...row, sounded: 4_000, sends: 0, given: 2 })),
     // A picture has no sound.
     {
       label: "✅ Approve",
@@ -182,6 +188,17 @@ describe("a read-back that did not sound for long enough", () => {
   it.each([
     { ...PATH_EDIT, sounded: OKAY_MS + 1_962, sends: 0, given: 2 },
     { ...PATH_EDIT, sounded: OKAY_MS + 5_700, sends: 1, given: 1 },
+    // Initials take longer to say than a word of as many letters.
+    ...[
+      { description: "Delete the API key", short: 1_665, whole: 2_600 },
+      { description: "Call the AWS IAM API", short: 1_720, whole: 3_500 },
+    ].flatMap(({ description, short, whole }) => {
+      const inFull = { description, written: "API", said: "API" };
+      return [
+        { ...inFull, sounded: OKAY_MS + short, sends: 0, given: 2 },
+        { ...inFull, sounded: OKAY_MS + whole, sends: 1, given: 1 },
+      ];
+    }),
     {
       description: "Push with --force",
       written: "--force",
@@ -208,6 +225,33 @@ describe("a read-back that did not sound for long enough", () => {
 
       expect(cardActions(bot())).toHaveLength(sends);
       expect(timesGiven(readBack)).toBe(given);
+    },
+  );
+
+  // The numbers of the options add 12 letters to the list's 65: at 53 ms each,
+  // 4,081 ms of sound and not 3,445.
+  it.each([
+    { sounded: 3_750, sends: 0, given: 2 },
+    { sounded: 5_500, sends: 1, given: 1 },
+  ])(
+    "takes an exact answer to a list read with $sounded ms of sound: $sends",
+    async ({ sounded, sends, given }) => {
+      await raise([
+        fieldCard("Which", ["Development", "Staging", "Production"]),
+      ]);
+      await soon();
+      const reading = appendedTexts().at(-1) ?? "";
+      remoteSpeaking(true);
+      voiceSays(reading);
+      await advance(sounded + 500);
+      remoteSpeaking(false);
+      await advance(4_000);
+      expect(timesGiven(reading)).toBe(given);
+
+      await answer("number two", picked(["2"], null, true));
+      await soon();
+
+      expect(cardActions(bot())).toHaveLength(sends);
     },
   );
 

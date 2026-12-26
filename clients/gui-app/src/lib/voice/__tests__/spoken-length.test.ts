@@ -37,6 +37,27 @@ describe("how long a text is as it is said", () => {
     { text: "設定を変える", letters: 13.5 },
     // "ship"; a picture has no sound.
     { text: "ship 🚀", letters: 4 },
+    // the 3, API spelled 9, key 3.
+    { text: "the API key", letters: 15 },
+    // API 9 and its "s" 1, and 3, ID 6 and its "s" 1.
+    { text: "APIs and IDs", letters: 20 },
+    // Capitals that only stress: 2 + 3 + 4 + 2 + 3.
+    { text: "Do NOT turn it OFF", letters: 14 },
+    { text: "NO", letters: 2 },
+    { text: "ID", letters: 6 },
+    // Five capitals are initials, spelled; six are a word.
+    { text: "AUDIO", letters: 15 },
+    { text: "SCHEMA", letters: 6 },
+    // Nor is it five and the "s" of several.
+    { text: "STATUS", letters: 6 },
+    // API 9, and two kana at 1.5.
+    { text: "APIキー", letters: 12 },
+    { text: "ＡＰＩ", letters: 9 },
+    // the 3, choices 7, are 3, one 3, yes 3, two 3, no 2, which 5, one 3,
+    // and 4 for each number of an option.
+    { text: "The choices are: 1. Yes; 2. No. Which one?", letters: 40 },
+    // the 3, choices 7, are 3, yes 3, no 2, which 5, one 3.
+    { text: "The choices are: Yes; No. Which one?", letters: 26 },
     // Kanji with no kana near them, other scripts, and signs with no name.
     { text: "設定", letters: null },
     { text: "설정", letters: null },
@@ -51,12 +72,20 @@ describe("how long a text is as it is said", () => {
   // "src" is spelled, 3 at 3, and "lib" is 3.
   it.each([
     // "slash" is the name of a sign here, 5 at 1.9.
-    { text: "src/lib", letters: 21.5 },
-    { text: "src slash lib", letters: 17 },
+    { said: "src slash lib", text: "src/lib", letters: 21.5 },
+    { said: "src slash lib", text: "src slash lib", letters: 17 },
+    // the 3, API 9 and its "s" 1, key 3.
+    { said: "the API's key", text: "the API key", letters: 16 },
+    // Letters that stand alone, 3 at 3.
+    { said: "a p i", text: "API", letters: 9 },
+    { said: "a-p-i", text: "API", letters: 9 },
+    { said: "api", text: "the api", letters: 3 },
+    // With no text, what is said counts as it is written.
+    { said: "API", text: "", letters: 9 },
   ])(
-    'counts $letters for "src slash lib" said of $text',
-    ({ text, letters }) => {
-      expect(lettersSaid("src slash lib", text)).toBe(letters);
+    'counts $letters for "$said" said of "$text"',
+    ({ said, text, letters }) => {
+      expect(lettersSaid(said, text)).toBe(letters);
     },
   );
 });

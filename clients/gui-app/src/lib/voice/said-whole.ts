@@ -78,26 +78,32 @@ export interface Atom {
   readonly names: ReadonlyArray<string>;
 }
 
-/** Behind it, a word that a number can hang on by a hyphen; "UTC" is none. */
-const afterWord = (gap: string): string =>
-  String.raw`(?<=[\p{L}\p{M}]{2}${gap})(?<!(?<![\p{L}\p{M}])(?:utc|gmt)${gap})`;
+const ZONE =
+  "utc|gmt|est|edt|cst|cdt|mst|mdt|pst|pdt|akst|hst|cet|cest|eet|eest|wet|bst|ist|jst|kst|aest|aedt|nzst";
+const BEFORE_AMOUNT = "by|to|of|at|is|from|than|equals";
+/** Behind it, a word that a number can hang on by a hyphen, and none of `not`. */
+const afterWord = (gap: string, not: string): string =>
+  String.raw`(?<=[\p{L}\p{M}]{2}${gap})(?<!(?<![\p{L}\p{M}])(?:${not})${gap})`;
 const MONTH = "(?:0[1-9]|1[0-2])";
 const DAY = String.raw`(?:0[1-9]|[12]\d|3[01])(?!\d)`;
 /**
- * A "-" before a number that is no minus: of "gpt-4", between a word and a
- * number with a space on both sides ("Small - 2 CPUs"), and of a full date.
+ * A "-" before a number that is no minus: of "gpt-4" but not "UTC-5", with a
+ * space on both sides as in "Small - 2 CPUs" but not "Adjust by - 5", and of a
+ * full date.
  */
 const HYPHEN = [
-  String.raw`${afterWord("")}-(?=\d)`,
-  String.raw`${afterWord(String.raw`\s+`)}-(?=\s)`,
+  String.raw`${afterWord("", ZONE)}-(?=\d)`,
+  String.raw`${afterWord(String.raw`\s+`, `${ZONE}|${BEFORE_AMOUNT}`)}-(?=\s)`,
   String.raw`(?<=(?<![\d-])\d{4})-(?=${MONTH}-${DAY})`,
   String.raw`(?<=(?<![\d-])\d{4}-${MONTH})-(?=${DAY})`,
 ].join("|");
+/** The number after a sign, which can have a minus or a point of its own. */
+const NUMBER_AHEAD = String.raw`(?=\s?[-\u2212]?\.?\d)`;
 const OF_NUMBER = [
-  String.raw`-(?=\s*\p{Sc}?\s*\.?\d)`,
+  String.raw`\u2212|-(?=\s*\p{Sc}?\s*\.?\d)`,
   String.raw`(?<![\p{L}\p{M}\p{N}.])\.(?=\d)`,
-  String.raw`[<>≤≥≠≈±~](?=\s?\d)`,
-  String.raw`(?<=\d\s?)[/*^×÷+](?=\s?\d)`,
+  `[<>≤≥≠≈±~]${NUMBER_AHEAD}`,
+  String.raw`(?<=\d\s?)[/*^×÷+]${NUMBER_AHEAD}`,
   String.raw`(?<=\d)[.,](?=\d)`,
   String.raw`(?<=\d\s?)[%$€£]`,
 ].join("|");
@@ -114,32 +120,33 @@ const PUNCTUATION_RE = /^(?![#%&*/@\\_])\p{P}/u;
 const MINUS_RE = /[\p{L}\p{M}\p{N}]-(?![\p{L}\p{M}\p{N}])/u;
 
 /**
- * A text in one spelling of what can be written in several. A minus sign is set
- * apart from what is in front of its number, where "-" can be a hyphen, and an
- * amount goes before its currency, as it is said.
+ * A text in one spelling of what can be written in several. A minus sign stays
+ * one, where "-" can be a hyphen, and so is an en dash right before a number.
+ * An amount goes before its currency, as it is said.
  */
 export function plainOf(text: string): string {
   return text
     .normalize("NFKC")
     .toLowerCase()
     .replace(/\u200d|\ufe0f|\u20e3/gu, "")
+    .replace(/[\u2012\u2013](?=\p{Sc}?\.?\d)/gu, "\u2212")
     .replace(/[\u2012-\u2015]/gu, "\u2013")
-    .replace(/\u2212(?=\p{Sc}?\.?\d)/gu, " -")
-    .replace(/[\u2010\u2011\u2212]/gu, "-")
+    .replace(/[\u2010\u2011]/gu, "-")
     .replaceAll("<=", "≤")
     .replaceAll(">=", "≥")
     .replaceAll("!=", "≠")
     .replace(/(?<![\d.,])\d{1,3}(?:,\d{3})+(?!\d)/gu, (grouped) =>
       grouped.replaceAll(",", ""),
     )
-    .replace(/(-?)([$€£])\s?(-?\d*\.?\d+)/gu, " $1$3 $2");
+    .replace(/([-\u2212]?)([$€£])\s?([-\u2212]?\d*\.?\d+)/gu, " $1$3 $2");
 }
 
 export function atomsOf(text: string): ReadonlyArray<Atom> {
   const plain = plainOf(text);
   let before: string | undefined;
   let digitsBefore = "";
-  return Array.from(plain.matchAll(ATOM_RE), ({ index, groups, 0: value }) => {
+  return Array.from(plain.matchAll(ATOM_RE), ({ index, groups, 0: raw }) => {
+    const value = raw === "\u2212" ? "-" : raw;
     const isDigits = groups?.digits !== undefined;
     const isSign = !isDigits && groups?.letter === undefined;
     const inNumber = groups?.inNumber !== undefined;
@@ -234,7 +241,7 @@ function isSame(due: Atom, next: Atom): boolean {
   return (
     next.kind === due.kind &&
     next.value === due.value &&
-    next.inNumber === due.inNumber
+    next.isMark === due.isMark
   );
 }
 
