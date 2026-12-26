@@ -895,6 +895,21 @@ function requestTargetKey(
   );
 }
 
+/** Where the reader has had the New line in view, by the showing. Focused and
+ * Detailed each mount their own list over the same showing. */
+const seenUnreadLines = new WeakMap<
+  CourierUnreadLine["showing"],
+  CourierUnreadLine
+>();
+
+/** A long turn's row takes another key as its body loads and unloads, so the
+ * host's block says whether two lines stand at the same reply. */
+function sameUnreadReply(a: CourierUnreadLine, b: CourierUnreadLine): boolean {
+  if (a.rowKey === b.rowKey) return true;
+  const block = a.target?.firstBlockId ?? null;
+  return block !== null && block === b.target?.firstBlockId;
+}
+
 // A held screen contains only the bubbles still on screen. Compare the
 // counted reply with the confirmed replacement range, never with the
 // positions those bubbles used to occupy.
@@ -5235,12 +5250,12 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   const [unreadChipSide, setUnreadChipSide] = useState<UnreadLineSide | null>(
     null,
   );
-  // The chip is owed while the reader has not had the New line in view: from
-  // the line first being drawn, and again from the arrow's jump to the latest
-  // message, which leaves the line behind unread.
+  // The chip is owed until the reader has had the New line in view, and again
+  // only when the line moves to another reply.
   const unreadChipArmedRef = useRef(false);
-  // That jump starts from the line or passes it on the way down, which is not
-  // reading it: the line in view retires no chip until the jump has ended.
+  // The arrow's jump to the latest message can pass the line on the way down,
+  // which is not reading it: the line in view retires no chip until the jump
+  // has ended.
   const unreadChipHeldRef = useRef(false);
   // An end the owner sent the reader to retires the chip for the showing.
   const unreadChipRetiredRef = useRef(false);
@@ -5556,7 +5571,6 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       const list = chatTimelineRef.current;
       if (!list) return;
       if (cause === "pill" && unreadLineRef.current !== null) {
-        unreadChipArmedRef.current = true;
         unreadChipHeldRef.current = true;
       }
       const imperativeScrollGeneration =
@@ -6368,6 +6382,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
         : null);
     if (placement === "in-view" && !unreadChipHeldRef.current) {
       unreadChipArmedRef.current = false;
+      seenUnreadLines.set(line.showing, line);
     }
     setUnreadChipSide(
       placement === "above" || placement === "below" ? placement : null,
@@ -8481,7 +8496,10 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
 
       // A newly discovered earlier reply may put the divider above the
       // reader. Only a press on the chip ever navigates to it.
-      if (previous.rowKey !== rowKey && !unreadChipRetiredRef.current) {
+      if (
+        !sameUnreadReply(previous, unreadLine) &&
+        !unreadChipRetiredRef.current
+      ) {
         const rows = chatRowsRef.current;
         const was = rows.findIndex((row) => row.key === previous.rowKey);
         const now = rows.findIndex((row) => row.key === rowKey);
@@ -8502,6 +8520,9 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
         unreadLineRef.current?.showing !== unreadLine.showing ||
         unreadChipRetiredRef.current
       )
+        return;
+      const seen = seenUnreadLines.get(unreadLine.showing);
+      if (seen !== undefined && sameUnreadReply(seen, unreadLineRef.current))
         return;
       unreadChipArmedRef.current = true;
       syncUnreadChip();
