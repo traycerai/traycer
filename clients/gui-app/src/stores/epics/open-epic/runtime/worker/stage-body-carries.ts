@@ -575,6 +575,7 @@ function nativeSequence<Placement extends BodyCarryPlacement>(
       !(source instanceof SequentialRendererCut) ||
       carry.authored === undefined ||
       carry.isCurrent?.() === false ||
+      carry.work.wasPlaced(carry.sourceBinding, source.includedLocalSequence) ||
       carry.work !== first.work ||
       carry.sourceBinding !== first.sourceBinding ||
       (last !== undefined &&

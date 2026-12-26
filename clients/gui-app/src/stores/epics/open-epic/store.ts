@@ -4090,16 +4090,28 @@ export function createOpenEpicStore(
       }
     }
 
+    async function recordedCarry(
+      staged: StagedBodyCarries,
+      target: BodyTarget,
+    ) {
+      const receipts = staged.attempt?.note();
+      const written = receipts?.pending();
+      if (written) await written;
+      return () => prepareCurrent(target) && receipts?.current() !== false;
+    }
+
     async function prepareAndCommit(
       staged: StagedBodyCarries,
       target: BodyTarget,
     ): Promise<HeldCarryAttempt> {
       signal.addEventListener("abort", cancel, { once: true });
       try {
+        const current = await recordedCarry(staged, target);
+        if (!current()) return { kind: "wait", for: "proof" };
         let outcome = await requestPreparation();
         if (
           outcome === "failed" &&
-          prepareCurrent(target) &&
+          current() &&
           Y.equalSnapshots(
             Y.snapshot(resident),
             Y.decodeSnapshot(staged.seedSnapshot),
@@ -4113,7 +4125,7 @@ export function createOpenEpicStore(
           heldBodyCarryAttempts.set(artifactId, request.attemptId);
           outcome = await requestPreparation();
         }
-        if (outcome !== "admitted" || !prepareCurrent(target)) {
+        if (outcome !== "admitted" || !current()) {
           return {
             kind: "wait",
             for: isReadOnly() ? "admission" : "authority",
@@ -4231,6 +4243,12 @@ export function createOpenEpicStore(
         if (drainedTail !== null && drainedTail.length > 0) {
           const extended = managed?.extend(drainedTail, staged) ?? null;
           if (extended === null) {
+            bodyProgressDestinations.get(artifactId)?.onCaptureReady();
+            return { kind: "wait", for: "capture" };
+          }
+          // The synchronous editor drain can add translations after the
+          // journal wait. Keep the extended candidate for the next capture.
+          if (extended.attempt?.note().current() === false) {
             bodyProgressDestinations.get(artifactId)?.onCaptureReady();
             return { kind: "wait", for: "capture" };
           }
@@ -6064,6 +6082,19 @@ export function createOpenEpicStore(
             pendingBodyApplications.add(pending.promise);
             heldContext.work.pendingApplication = pending.promise;
             try {
+              const receipts = staged.attempt?.note();
+              const written = receipts?.pending();
+              if (written) {
+                await written;
+                if (
+                  !receipts?.current() ||
+                  !ownsPlacement() ||
+                  !isCurrent() ||
+                  writableCarryGeneration(artifactId, target.docGuid) !==
+                    generation
+                )
+                  return { kind: "wait", for: "proof" };
+              }
               const applied = await callOrNullOnTeardown(() =>
                 runtime.port.call(
                   "body/accept-carry",
