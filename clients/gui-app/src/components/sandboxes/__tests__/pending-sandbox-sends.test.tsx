@@ -3126,12 +3126,12 @@ describe("a send whose task may not exist yet", () => {
       ).toBeDefined();
       expect(useLandingDraftStore.getState().drafts).toEqual([]);
 
+      // The row must be seen before it disappears. A ready row can already
+      // deliver the message before the next listing.
       const row = sandboxSummaryFixture({
         id: SANDBOX_ID,
         hostId: SANDBOX_HOST,
-        state: "awake",
-        guestConfigured: true,
-        phase: "ready",
+        state: "creating",
       });
       mocks.listSandboxes.mockResolvedValue(listAnswers([row]));
       mocks.listReadSentAt = fresh + 2;
