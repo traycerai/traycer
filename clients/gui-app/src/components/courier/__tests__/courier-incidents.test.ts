@@ -3,7 +3,7 @@ import {
   INCIDENT,
   incidentMessage,
 } from "@/components/chat/__tests__/incident-fixtures";
-import { drawnChatBlock } from "@/components/chat/chat-messages-scroll-helpers";
+import { drawnChatBlock } from "@/components/chat/drawn-chat-block";
 import { externalEventName } from "@/components/chat/external-sender-label";
 import {
   courierIncidentsOf,
