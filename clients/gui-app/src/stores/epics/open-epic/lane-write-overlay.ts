@@ -222,10 +222,8 @@ export interface LaneWriteOverlay {
    * destination path raw rows do not show.
    */
   begin(intent: LaneWriteIntent): LaneWriteStart | null;
-  /** Pending moves that draw links this destination does not yet have from the index. */
-  destinationMoveDependencies(
-    intent: EpicWriteCommandIntent,
-  ): readonly string[];
+  /** Whether a drawn drop uses a link predicted by a still-pending move. */
+  dependsOnPendingMove(intent: EpicWriteCommandIntent): boolean;
   /**
    * Draws and holds a write carried unsent from a replaced pool session, from
    * the evidence it was made on, under `authorityEpoch`, the authority this
@@ -901,50 +899,44 @@ export function createLaneWriteOverlay(
     return answer === "refuted" ? null : answer;
   }
 
-  function destinationMoveDependencies(
-    intent: EpicWriteCommandIntent,
-  ): readonly string[] {
+  function dependsOnPendingMove(intent: EpicWriteCommandIntent): boolean {
     if (intent.kind !== "reparent-artifact" || intent.drawnMove === undefined) {
-      return [];
+      return false;
     }
-    const dependencies: string[] = [];
-    const moves = [...held].reverse();
+    const { sourcePath, destination } = intent.drawnMove;
+    const path = [...sourcePath, ...destination];
     const authorityEpoch = records.authorityEpoch();
-    for (const link of intent.drawnMove.destination) {
-      const predecessor = moves.find(
-        ([, write]) =>
-          write.authorityEpoch === authorityEpoch &&
-          write.mutation?.kind === "reparent" &&
-          write.mutation.nodeId === link.artifactId &&
-          write.identity !== null &&
-          sameLaneIdentity(write.identity, link.identity),
-      );
-      if (predecessor === undefined) continue;
-      const [commandId, { mutation, unknownOutcome }] = predecessor;
+    for (const {
+      authorityEpoch: authority,
+      identity,
+      mutation,
+      unknownOutcome,
+    } of held.values()) {
       if (
+        authority !== authorityEpoch ||
+        identity === null ||
         mutation?.kind !== "reparent" ||
-        mutation.parentId !== link.parentId ||
-        mutation.baseline === link.parentId ||
+        mutation.baseline === mutation.parentId ||
         (mutation.landed && !unknownOutcome)
-      ) {
+      )
         continue;
-      }
-      const answer = records.identityAnswer(link.artifactId, link.identity);
       if (
-        answer === null ||
-        answer === "refuted" ||
-        answer.parentId !== link.parentId
-      ) {
-        dependencies.push(commandId);
-      }
+        path.some(
+          (link) =>
+            mutation.nodeId === link.artifactId &&
+            mutation.parentId === link.parentId &&
+            sameLaneIdentity(identity, link.identity),
+        )
+      )
+        return true;
     }
-    return dependencies;
+    return false;
   }
 
   return {
-    destinationMoveDependencies,
+    dependsOnPendingMove,
     begin(intent) {
-      if (disposed) return null;
+      if (disposed || dependsOnPendingMove(intent)) return null;
       const pinned = records.pinnedRow(intent.artifactId);
       const openedOn =
         intent.kind === "rename-artifact" ? intent.openedOn : undefined;

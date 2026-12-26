@@ -394,86 +394,173 @@ async function settled(seam: LaneSeam): Promise<void> {
 }
 
 describe("a sidebar move on a task read through the index lane", () => {
-  it.each([
-    {
-      state: "rejected",
-      outcome: {
-        ok: false,
-        failure: {
-          kind: "rejected",
-          resolution: {
-            kind: "rejected",
-            code: "RPC_ERROR",
-            reason: "Earlier move refused",
-            retryable: false,
-          },
-        },
-      },
-      sent: ["p2"],
-    },
-    {
-      state: "committed",
-      outcome: COMMITTED_AT_SEAM,
-      sent: ["p2", "s"],
-    },
-  ] as const)(
-    "waits for the earlier move on a drawn destination link, then acts on its $state result",
-    async ({ state, outcome, sent }) => {
-      const { seam, sidebar } = await openTask();
-      const { lane, session } = seam.records;
-      seam.records.pin("p2");
-      const first = await seam.handle.store.getState().enqueueWriteCommand({
-        kind: "reparent-artifact",
-        artifactId: "p2",
-        parentId: "k",
-      });
-      if (first === null) throw new Error("the first move was not recorded");
-      await vi.waitFor(() => expect(seam.requests).toHaveLength(1));
+  async function queueMove(
+    seam: LaneSeam,
+    artifactId: string,
+    parentId: string,
+  ) {
+    seam.records.pin(artifactId);
+    const commandId = await seam.handle.store.getState().enqueueWriteCommand({
+      kind: "reparent-artifact",
+      artifactId,
+      parentId,
+    });
+    if (commandId === null) throw new Error("the predecessor was not recorded");
+    return commandId;
+  }
 
-      const subscription = lane.session;
-      const deliver = subscription.deliver.bind(subscription);
-      vi.spyOn(subscription, "deliver").mockImplementation((frame) => {
-        if (
-          frame.kind !== "pins" &&
-          frame.kind !== "range" &&
-          frame.kind !== "rangeUnchanged"
-        )
-          deliver(frame);
-      });
+  function drawMovesAfterHold(seam: LaneSeam, sidebar: Sidebar): void {
+    const { lane, session } = seam.records;
+    const subscription = lane.session;
+    const deliver = subscription.deliver.bind(subscription);
+    vi.spyOn(subscription, "deliver").mockImplementation((frame) => {
+      if (
+        frame.kind !== "pins" &&
+        frame.kind !== "range" &&
+        frame.kind !== "rangeUnchanged"
+      )
+        deliver(frame);
+    });
+    act(() => {
+      lane.setIndexConfirmed(false);
+      seam.records.settle();
+      lane.setIndexConfirmed(true);
+      seam.records.settle();
+    });
+    sidebar.draw(WHOLE);
+    expect(session.store.getState().indexConfirmed).toBe(true);
+    expect(session.pinAnswerConfirmed("p2")).toBe(false);
+    expect(confirmedLevelArtifact(session.store.getState(), "p2")).toBeNull();
+    expect(readArtifactPin(session, "p2", "row")).toMatchObject({
+      state: "live",
+      row: { artifact: { parentId: "p1" } },
+    });
+    expect(
+      readSidebarIndexRow({ tabId: TAB, session, artifactId: "p2" }),
+    ).toMatchObject({ artifact: { parentId: "k" } });
+  }
+
+  it.each([
+    { path: "destination", source: "kd", target: "b" },
+    { path: "source", source: "s", target: "e" },
+  ])(
+    "refuses a pending Move's link at drop admission on the $path path",
+    async ({ source, target }) => {
+      const { seam, sidebar } = await openTask();
+      const { lane } = seam.records;
+      const first = await queueMove(seam, "p2", "k");
+      await vi.waitFor(() => expect(seam.requests).toHaveLength(1));
+      drawMovesAfterHold(seam, sidebar);
+
+      commitSidebarReparentDrop(dropOf(source, target));
+      await settled(seam);
+      expect(seam.enqueued).toHaveLength(1);
+
       act(() => {
         lane.setIndexConfirmed(false);
         seam.records.settle();
         lane.setIndexConfirmed(true);
         seam.records.settle();
       });
-      sidebar.draw(WHOLE);
-      expect(session.store.getState().indexConfirmed).toBe(true);
-      expect(session.pinAnswerConfirmed("p2")).toBe(false);
-      expect(confirmedLevelArtifact(session.store.getState(), "p2")).toBeNull();
-      expect(readArtifactPin(session, "p2", "row")).toMatchObject({
-        state: "live",
-        row: { artifact: { parentId: "p1" } },
-      });
-      expect(
-        readSidebarIndexRow({ tabId: TAB, session, artifactId: "p2" }),
-      ).toMatchObject({ artifact: { parentId: "k" } });
-
-      commitSidebarReparentDrop(dropOf("s", "b"));
-      await settled(seam);
-      expect(seam.enqueued).toHaveLength(1);
-
-      seam.requests[0].answer(outcome);
+      seam.requests[0].answer(COMMITTED_AT_SEAM);
       expect(
         await seam.handle.store.getState().waitForWriteCommand(first),
-      ).toMatchObject({ state });
+      ).toMatchObject({ state: "committed" });
       await settled(seam);
 
-      expect(seam.enqueued).toHaveLength(sent.length);
-      expect(reparentRequests(seam)).toMatchObject(
-        sent.map((artifactId) => ({ kind: "reparent-artifact", artifactId })),
-      );
+      expect(reparentRequests(seam)).toMatchObject([{ artifactId: "p2" }]);
+      expect(seam.enqueued).toHaveLength(1);
     },
   );
+
+  it("leaves the source free after refusing a path drawn by pending Moves", async () => {
+    const { seam, sidebar } = await openTask();
+    const first = await queueMove(seam, "p2", "k");
+    await vi.waitFor(() => expect(seam.requests).toHaveLength(1));
+    await queueMove(seam, "k", "e");
+    await settled(seam);
+    sidebar.draw(WHOLE);
+    drawMovesAfterHold(seam, sidebar);
+    expect(
+      readSidebarIndexRow({
+        tabId: TAB,
+        session: seam.records.session,
+        artifactId: "k",
+      }),
+    ).toMatchObject({ artifact: { parentId: "e" } });
+
+    commitSidebarReparentDrop(dropOf("s", "b"));
+    expect(
+      seam.handle.store.getState().occupiedWriteFields["reparent:s"],
+    ).toBeUndefined();
+    await settled(seam);
+    expect(seam.enqueued).toHaveLength(2);
+    seam.requests[0].answer({
+      ok: false,
+      failure: {
+        kind: "rejected",
+        resolution: {
+          kind: "rejected",
+          code: "RPC_ERROR",
+          reason: "Earlier move refused",
+          retryable: false,
+        },
+      },
+    });
+    expect(
+      await seam.handle.store.getState().waitForWriteCommand(first),
+    ).toMatchObject({ state: "rejected" });
+    await settled(seam);
+    expect(reparentRequests(seam)).toMatchObject([
+      { artifactId: "p2" },
+      { artifactId: "k" },
+    ]);
+
+    const next = seam.handle.store.getState().submitWriteCommand({
+      kind: "reparent-artifact",
+      artifactId: "s",
+      parentId: null,
+    });
+    if (next === "busy")
+      throw new Error("the refused drop reserved the source");
+    expect(await next).not.toBeNull();
+    expect(seam.enqueued).toHaveLength(3);
+  });
+
+  it("uses the present pin before an independently refreshed level to admit a sidebar Move", async () => {
+    const { seam } = await openTask();
+    const { lane, session } = seam.records;
+    const drop = dropOf("s", "b");
+    holdPin(seam, "s");
+    const subscription = lane.session;
+    const deliver = subscription.deliver.bind(subscription);
+    vi.spyOn(subscription, "deliver").mockImplementation((frame) => {
+      if (frame.kind !== "pins") deliver(frame);
+    });
+    act(() => {
+      lane.upsert([entryOf("s", { parentId: "p2", createdAt: 2 })]);
+      seam.records.settle();
+    });
+
+    expect(
+      confirmedLevelArtifact(session.store.getState(), "s")?.createdAt,
+    ).toBe(2);
+    expect(session.pinAnswerConfirmed("s")).toBe(true);
+    expect(readArtifactPin(session, "s", "row")).toMatchObject({
+      state: "live",
+      row: { artifact: { createdAt: 1 } },
+    });
+    const drawn = readSidebarIndexRow({ tabId: TAB, session, artifactId: "s" });
+    if (drawn === null)
+      throw new Error("the sidebar no longer draws the source");
+    expect(drawn.artifact.createdAt).toBe(1);
+
+    commitSidebarReparentDrop(drop);
+    await settled(seam);
+    expect(reparentRequests(seam)).toMatchObject([
+      { kind: "reparent-artifact", artifactId: "s", parentId: "b" },
+    ]);
+  });
 
   it("lights the row, records the drop and sends one reparent request, with the projection empty", async () => {
     const { seam } = await openTask();

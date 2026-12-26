@@ -3271,38 +3271,6 @@ export function createOpenEpicStore(
     check();
   }
 
-  /** A drop that relies on an optimistic link waits for that move to apply. */
-  async function waitForDestinationMoves(
-    intent: EpicWriteCommandIntent,
-    dependencies: readonly string[],
-    waitForWriteCommand: OpenEpicState["waitForWriteCommand"],
-  ): Promise<boolean> {
-    const authorityEpoch = options.artifactRecords?.authorityEpoch();
-    try {
-      let pending = dependencies;
-      while (pending.length > 0) {
-        const results = await Promise.all(pending.map(waitForWriteCommand));
-        if (
-          results.some((command) => command.state !== "committed") ||
-          sessionEndedReason !== null ||
-          authorityEpoch !== options.artifactRecords?.authorityEpoch()
-        ) {
-          return false;
-        }
-        pending = laneWrites?.destinationMoveDependencies(intent) ?? [];
-      }
-      return true;
-    } catch (error: unknown) {
-      if (
-        error instanceof EpicSessionEndedError ||
-        error instanceof PoolReplacementAbandonedWriteError
-      ) {
-        return false;
-      }
-      throw error;
-    }
-  }
-
   /**
    * A rename, status change or move made while the task's artifact rows come
    * from the index lane, on the authority its pins answer for: its intent
@@ -7667,22 +7635,8 @@ export function createOpenEpicStore(
            * on the way here.
            */
           enqueueWriteCommand: async (intent) => {
-            const dependencies =
-              laneWrites?.destinationMoveDependencies(intent) ?? [];
-            const dependsOnMove = dependencies.length > 0;
-            if (
-              dependsOnMove &&
-              !(await waitForDestinationMoves(
-                intent,
-                dependencies,
-                get().waitForWriteCommand,
-              ))
-            ) {
-              return null;
-            }
             const lane = beginLaneWrite(intent);
-            if (lane === "refused" || (dependsOnMove && lane === null))
-              return null;
+            if (lane === "refused") return null;
             try {
               const answer = await callOrNullOnTeardown(() =>
                 runtime.port.call(
@@ -7706,6 +7660,9 @@ export function createOpenEpicStore(
             }
           },
           submitWriteCommand: (intent) => {
+            if (laneWrites?.dependsOnPendingMove(intent) === true) {
+              return Promise.resolve(null);
+            }
             const key = writeFieldKeyForIntent(intent);
             if (key === null) return get().enqueueWriteCommand(intent);
             if (sessionEndedReason !== null) return Promise.resolve(null);

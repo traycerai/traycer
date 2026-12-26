@@ -86,6 +86,7 @@ export interface SidebarIndexDrop {
 
 export interface SidebarIndexMove {
   readonly source: IndexedArtifactRow;
+  readonly sourcePath: readonly LaneChainLink[];
   readonly destination: readonly LaneChainLink[];
   readonly targetHasChildren: boolean;
 }
@@ -96,6 +97,28 @@ interface SidebarIndexDropInput {
   readonly panelId: RootCreatePanelId;
   readonly sourceId: string;
   readonly nextParent: string | null;
+}
+
+/** The drawn links from this row towards the root, stopping at any gap. */
+function drawnParentPath(
+  start: IndexedArtifactRow,
+  rowOf: (id: string) => IndexedArtifactRow | null,
+  seen: Set<string>,
+): LaneChainLink[] {
+  const path: LaneChainLink[] = [];
+  let next: IndexedArtifactRow | null = start;
+  while (next !== null) {
+    const artifact: IndexedArtifactRow["artifact"] = next.artifact;
+    if (seen.has(artifact.id)) break;
+    seen.add(artifact.id);
+    path.push({
+      artifactId: artifact.id,
+      identity: identityOf(artifact),
+      parentId: artifact.parentId,
+    });
+    next = artifact.parentId === null ? null : rowOf(artifact.parentId);
+  }
+  return path;
 }
 
 /**
@@ -114,32 +137,26 @@ export function readSidebarIndexMove(
   // Only an artifact row is drawn here, so a chat id finds nothing.
   const from = rowOf(sourceId);
   if (from === null || from.artifact.parentId === nextParent) return null;
-  if (nextParent === null)
-    return { source: from, destination: [], targetHasChildren: false };
+  const sourcePath = drawnParentPath(from, rowOf, new Set());
+  if (nextParent === null) {
+    return {
+      source: from,
+      sourcePath,
+      destination: [],
+      targetHasChildren: false,
+    };
+  }
   const target = rowOf(nextParent);
   if (target === null || target.artifact.layout === "file") return null;
-  const seen = new Set([sourceId]);
-  const destination: LaneChainLink[] = [];
-  let next: IndexedArtifactRow | null = target;
-  while (next !== null) {
-    const { id } = next.artifact;
-    const parentId: string | null = next.artifact.parentId;
-    if (seen.has(id)) return null;
-    seen.add(id);
-    destination.push({
-      artifactId: id,
-      identity: identityOf(next.artifact),
-      parentId,
-    });
-    if (parentId === null)
-      return {
+  const destination = drawnParentPath(target, rowOf, new Set([sourceId]));
+  return destination.at(-1)?.parentId === null
+    ? {
         source: from,
+        sourcePath,
         destination,
         targetHasChildren: target.childCount > 0,
-      };
-    next = rowOf(parentId);
-  }
-  return null;
+      }
+    : null;
 }
 
 export function readSidebarIndexDrop(

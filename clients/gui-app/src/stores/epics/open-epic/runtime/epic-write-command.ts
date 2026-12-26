@@ -205,6 +205,7 @@ export type EpicWriteCommandIntent =
       /** The source and destination as drawn by the sidebar at the drop. */
       readonly drawnMove?: {
         readonly source: LaneWriteBaseline;
+        readonly sourcePath: readonly LaneChainLink[];
         readonly destination: readonly LaneChainLink[];
       };
       readonly lane?: LaneWriteAdmission;

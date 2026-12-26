@@ -944,6 +944,7 @@ export function commitSidebarReparentDrop(
             identity: binding.identity,
             value: drop.source.artifact.parentId,
           },
+          sourcePath: drop.sourcePath,
           destination: drop.destination,
         }
       : undefined;

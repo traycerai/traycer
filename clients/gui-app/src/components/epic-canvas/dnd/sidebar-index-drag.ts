@@ -5,7 +5,7 @@ import {
   type EpicCanvasDragSourceData,
   type EpicCanvasSidebarNodeDragData,
 } from "@/components/epic-canvas/dnd/dnd";
-import { confirmedLevelArtifacts } from "@/stores/epics/artifact-index/artifact-index-store";
+import { readArtifactIdentity } from "@/lib/registries/artifact-record-port";
 import { projectionDisplaysArtifactRecords } from "@/lib/registries/artifact-index-seam";
 import { TASK_STATE_SELECTION_SUPPORTED } from "@traycer-clients/shared/host-transport/served-stream-majors";
 import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
@@ -159,33 +159,12 @@ export function sidebarDragBinding(drag: SidebarNodeDrag): SidebarDragBinding {
   return bindings.get(drag) ?? bindingNow(drag);
 }
 
-/** Present evidence may refute the creation the drag began on. */
-function heldAnswersName(
-  session: ArtifactIndexSession,
-  artifactId: string,
-  identity: LaneArtifactIdentity,
-): boolean {
-  const state = session.store.getState();
-  if (!state.indexConfirmed) return false;
-  const named = (artifact: EpicIndexArtifact): boolean =>
-    sameLaneIdentity(identityOf(artifact), identity);
-  if (session.pinAnswerConfirmed(artifactId)) {
-    const view = readArtifactPin(session, artifactId, "row");
-    if (view.state !== "live" || !named(view.row.artifact)) return false;
-  }
-  for (const row of confirmedLevelArtifacts(state)) {
-    if (row.id === artifactId && !named(row)) return false;
-  }
-  return true;
-}
-
 /**
  * The dragged row for an `index` binding, read now: the row the drag's own
  * tab draws for the bound session, while that tab still reads the bound
  * handle and session, the registry still serves that handle, and the row is
  * still the artifact the drag began on (its kind and creation time), as
- * no present answer refutes it (`heldAnswersName`). It
- * takes no pin. `null` otherwise.
+ * no present answer refutes it. It takes no pin. `null` otherwise.
  */
 export function boundSidebarRow(
   binding: Extract<SidebarDragBinding, { readonly kind: "index" }>,
@@ -196,7 +175,8 @@ export function boundSidebarRow(
     tab === null ||
     tab === "projection" ||
     tab.handle !== binding.handle ||
-    tab.session !== binding.session
+    tab.session !== binding.session ||
+    !binding.session.store.getState().indexConfirmed
   ) {
     return null;
   }
@@ -207,7 +187,8 @@ export function boundSidebarRow(
   });
   return row !== null &&
     sameLaneIdentity(identityOf(row.artifact), binding.identity) &&
-    heldAnswersName(binding.session, drag.nodeId, binding.identity)
+    readArtifactIdentity(binding.session, drag.nodeId, binding.identity) !==
+      "refuted"
     ? row
     : null;
 }
