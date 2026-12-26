@@ -11,604 +11,423 @@ import {
   writableRepository,
 } from "./skill-repository-world";
 import {
-  ADMINS_ONLY,
-  FROM_FOLLOWED,
-  NEW_SKILL,
-  NO_ANSWER,
+  NEW_FROM_AGENTS,
+  NEW_FROM_TRAYCER,
+  OFF_UNTIL,
   PROPOSING,
-  agentsBlock,
-  builtInSwitch,
-  button,
   changesAsked,
-  choose,
-  drawn,
-  isDisabled,
-  isOn,
-  onHover,
-  openFolderField,
+  newFrom,
+  offered,
   openSources,
-  queryChangeFolder,
-  querySelect,
-  select,
-  shellRaisingIn,
-  skillsSwitch,
-  typeFolder,
+  pick,
+  picker,
+  pressesSent,
+  settingsSent,
+  shellWith,
+  sourceRow,
 } from "./skill-settings-test-support";
 import {
-  SkillStoreShell,
-  findNotice,
+  ACME_PLACE,
+  PICKER_NAME,
+  botRow,
+  environmentRow,
   listedSkill,
-  modeValue,
   mountSkillsPage,
-  openSourcesTab,
-  optionsOf,
-  traycerSkill,
+  openPageTab,
   unmountSkillsPage,
   type RepositoryRow,
+  type SkillStoreShell,
 } from "./skill-store-test-support";
 
 afterEach(unmountSkillsPage);
 
-const UNREACHABLE = "Couldn't reach Traycer. Try again in a moment.";
-const AUTO_UPDATE = "Auto-update";
-/** What each way to start says of itself, as the list has it after its name. */
-const SUPERVISED_OPTION =
-  "SupervisedNo agent uses it until an admin accepts it. Later changes wait too.";
-const SELF_EVOLVING_OPTION =
-  "Self-evolvingAgents use it at once, and change it at once.";
-const RAISED_MEANS =
-  "Agents open a pull request there. Once it merges, the skill arrives here on Auto-update, agents propose.";
+const HANDLE = "acme/skills";
 
-/** What each change of the settings for new skills asked of the store, in order. */
-function newSkillsSent(shell: SkillStoreShell) {
-  return shell.callsTo("new-skills").map(({ body }) => ({
-    mode: body.mode,
-    createdIn: body.createdIn,
-    followedSkillsPropose: body.followedSkillsPropose,
-  }));
+/** The button that says who gets the skills that `name` adds later; null where it says nothing of who. */
+function queryReach(name: string): HTMLElement | null {
+  return within(sourceRow(name)).queryByRole("button", {
+    name: new RegExp(`^${PICKER_NAME}`),
+  });
 }
 
-describe("how new skills start", () => {
-  it.each([
+function reach(name: string): HTMLElement {
+  const button = queryReach(name);
+  if (button === null) throw new Error(`${name} says nothing of who gets it.`);
+  return button;
+}
+
+async function openReach(
+  user: UserEvent,
+  name: string,
+): Promise<HTMLElement> {
+  await user.click(reach(name));
+  return screen.findByRole("dialog", { name: PICKER_NAME });
+}
+
+describe("SO2: how agents' new skills start", () => {
+  it.each<{
+    readonly following: string;
+    readonly repositories: readonly RepositoryRow[];
+    /** The pull requests offered, by the name their repository goes by. */
+    readonly offers: readonly string[];
+  }>([
     {
-      followed: "nothing, in Personal",
-      environment: "personal" as const,
-      role: "owner" as const,
-      repositories: (): RepositoryRow[] => [],
-    },
-    {
-      followed: "one Traycer may only read",
-      environment: "team" as const,
-      role: "admin" as const,
-      repositories: (): RepositoryRow[] => [readOnlyRepository()],
-    },
-    {
-      followed: "one Traycer cannot see",
-      environment: "team" as const,
-      role: "admin" as const,
-      repositories: (): RepositoryRow[] => [unreadableRepository()],
-    },
-    {
-      followed: "none, only an import Traycer could write to",
-      environment: "team" as const,
-      role: "admin" as const,
-      repositories: (): RepositoryRow[] => [
+      following: "nothing Traycer can write to",
+      repositories: [
+        readOnlyRepository(),
+        unreadableRepository(),
         { ...importedRepository(), mayPropose: true },
+      ],
+      offers: [],
+    },
+    {
+      following:
+        "two it can write to, one only read, one with a gone branch and an import",
+      repositories: [
+        writableRepository(),
+        { ...folderRepository(), sourceId: "repo-playbooks" },
+        readOnlyRepository(),
+        { ...importedRepository(), mayPropose: true },
+        {
+          ...writableRepository(),
+          sourceId: "repo-gone",
+          repo: "gone",
+          failure: BRANCH_GONE,
+        },
+      ],
+      offers: ["acme/skills", "acme/playbooks"],
+    },
+    {
+      following: "two folders and two branches of one repository",
+      repositories: [
+        writableRepository(),
+        { ...writableRepository(), sourceId: "repo-next", ref: "next" },
+        { ...writableRepository(), sourceId: "repo-docs", subpath: "docs" },
+      ],
+      offers: [
+        "acme/skills · main",
+        "acme/skills · next",
+        "acme/skills/docs",
       ],
     },
   ])(
-    "offers two starts for a new skill and none for one of a followed repository, following $followed",
-    async ({ environment, role, repositories }) => {
-      const shell = new SkillStoreShell();
-      shell.repositories = repositories();
-      mountSkillsPage(shell, environment, role);
-      await openSourcesTab();
+    "offers Self-evolving, Supervised and a pull request in each repository Traycer can write to, following $following",
+    async ({ repositories, offers }) => {
+      await openSources(shellWith([...repositories]), "admin");
       const user = userEvent.setup();
 
-      expect(await optionsOf(user, select(NEW_SKILL))).toEqual([
-        environment === "personal"
-          ? SUPERVISED_OPTION.replace("an admin accepts", "you accept")
-          : SUPERVISED_OPTION,
-        SELF_EVOLVING_OPTION,
-      ]);
-      expect(querySelect(FROM_FOLLOWED)).toBeNull();
-      expect(queryChangeFolder()).toBeNull();
+      const options = await offered(user, NEW_FROM_AGENTS);
+
+      const [selfEvolving, supervised, ...rest] = options;
+      expect(selfEvolving.words).toMatch(/^Self-evolving/);
+      expect(supervised.words).toMatch(/^Supervised/);
+      if (offers.length === 0) {
+        // One in their place, which says what it needs.
+        expect(rest).toHaveLength(1);
+        expect(rest[0].words).toMatch(/^Pull request.*repository/);
+        expect(rest[0].off).toBe(true);
+        return;
+      }
+      expect(rest.map((option) => option.off)).toEqual(
+        offers.map(() => false),
+      );
+      for (const [index, name] of offers.entries())
+        expect(rest[index].words.startsWith(`Pull request in ${name}`)).toBe(
+          true,
+        );
     },
   );
 
-  it("offers a pull request only in a followed repository Traycer may write to, and then a start for the skills of one", async () => {
-    const shell = new SkillStoreShell();
-    const teamFolder = (team: string): RepositoryRow => ({
-      ...folderRepository(),
-      sourceId: `repo-${team}`,
-      repo: "monorepo",
-      subpath: `teams/${team}`,
-    });
-    shell.repositories = [
-      writableRepository(),
-      { ...folderRepository(), sourceId: "repo-playbooks" },
-      teamFolder("search"),
-      teamFolder("billing"),
-      // Not offered, so `acme/playbooks` still reads as one.
-      {
-        ...readOnlyRepository(),
-        sourceId: "repo-drafts",
-        repo: "playbooks",
-        subpath: "drafts",
-      },
-      readOnlyRepository(),
-      { ...importedRepository(), mayPropose: true },
-      unreadableRepository(),
-      {
-        ...writableRepository(),
-        sourceId: "repo-gone",
-        repo: "gone",
-        failure: BRANCH_GONE,
-      },
-    ];
-    await openSources(shell, "admin");
+  it("says in the offer that a public repository is public, and not of a private one", async () => {
+    await openSources(
+      shellWith([
+        { ...writableRepository(), isPublic: true },
+        { ...folderRepository(), sourceId: "repo-playbooks", isPublic: false },
+      ]),
+      "admin",
+    );
     const user = userEvent.setup();
 
-    expect(await optionsOf(user, select(NEW_SKILL))).toEqual([
-      SUPERVISED_OPTION,
-      SELF_EVOLVING_OPTION,
-      `Pull request in acme/skills${RAISED_MEANS}`,
-      `Pull request in acme/playbooks${RAISED_MEANS}`,
-      `Pull request in acme/monorepo/teams/search${RAISED_MEANS}`,
-      `Pull request in acme/monorepo/teams/billing${RAISED_MEANS}`,
-    ]);
-    expect(await optionsOf(user, select(FROM_FOLLOWED))).toEqual([
-      "Auto-updateAgents can't change it here.",
-      "Auto-update, agents proposeAn agent's change becomes a pull request.",
-    ]);
-    expect(queryChangeFolder()).toBeNull();
+    const [, , open, closed] = await offered(user, NEW_FROM_AGENTS);
+
+    expect(open.words).toContain("public");
+    expect(closed.words).not.toContain("public");
   });
 
-  it("names the branch only where two of one repository have the same folder", async () => {
-    const shell = new SkillStoreShell();
-    shell.repositories = [
-      writableRepository(),
-      { ...writableRepository(), sourceId: "repo-next", ref: "next" },
-      { ...writableRepository(), sourceId: "repo-docs", subpath: "docs" },
-    ];
-    await openSources(shell, "admin");
-    const user = userEvent.setup();
-
-    expect((await optionsOf(user, select(NEW_SKILL))).slice(2)).toEqual([
-      `Pull request in acme/skills · main${RAISED_MEANS}`,
-      `Pull request in acme/skills · next${RAISED_MEANS}`,
-      `Pull request in acme/skills/docs${RAISED_MEANS}`,
-    ]);
-  });
-
-  it("sends only what was picked of the settings for what comes later, and writes no skill that is here", async () => {
-    const shell = new SkillStoreShell();
+  it("sends the mode or the repository picked, one press each, and shows it, with no skill that is here touched", async () => {
+    const shell = shellWith([writableRepository()]);
     shell.skills = [listedSkill({ skillId: "notes" })];
-    shell.traycerSkills = [traycerSkill({ name: "plan" })];
-    shell.repositories = [writableRepository()];
     await openSources(shell, "admin");
     const user = userEvent.setup();
-    const held = () => ({
-      mode: shell.newSkillsMode,
-      createdIn: shell.newSkillsIn,
-      propose: shell.followedSkillsPropose,
-    });
-    const raised = { sourceId: "repo-writable", folder: null };
 
-    // Picking what is set already asks nothing.
-    await choose(user, NEW_SKILL, "Self-evolving");
-
-    await choose(user, NEW_SKILL, "Supervised");
-    await findNotice("A new skill starts as: Supervised");
-    expect(held()).toEqual({
-      mode: "supervised",
-      createdIn: null,
-      propose: false,
-    });
-    expect(queryChangeFolder()).toBeNull();
-
-    // It can be set whatever a new skill starts as.
-    await choose(user, FROM_FOLLOWED, PROPOSING);
-    await findNotice(
-      "A new skill from a followed repository starts as: Auto-update, agents propose",
-    );
-    expect(held()).toEqual({
-      mode: "supervised",
-      createdIn: null,
-      propose: true,
-    });
-
-    await choose(user, NEW_SKILL, "Pull request in acme/skills");
-    await findNotice("A new skill starts as: Pull request in acme/skills");
-    expect(held()).toEqual({
-      mode: "supervised",
-      createdIn: raised,
-      propose: true,
-    });
-    // Beside the skills already there until another folder is typed.
-    expect(within(agentsBlock()).getByText("skills/")).toBeTruthy();
-    expect(screen.queryByText(/Traycer can't write to/)).toBeNull();
-
-    await choose(user, FROM_FOLLOWED, AUTO_UPDATE);
-    await findNotice(
-      "A new skill from a followed repository starts as: Auto-update",
-    );
-    expect(held()).toEqual({
-      mode: "supervised",
-      createdIn: raised,
-      propose: false,
-    });
-
-    await openFolderField(user);
-    await typeFolder(user, "team/skills");
-    await user.keyboard("{Enter}");
-    await findNotice("Folder: team/skills/");
-    expect(held().createdIn).toEqual({ ...raised, folder: "team/skills" });
-
-    await user.click(builtInSwitch());
+    // What is set already asks nothing.
+    await pick(user, NEW_FROM_AGENTS, "Self-evolving");
+    await pick(user, NEW_FROM_AGENTS, "Supervised");
     await waitFor(() => {
-      expect(shell.laterTraycerSkillsOn).toBe(false);
+      expect(shell.newSkillsMode).toBe("supervised");
     });
-    await user.click(builtInSwitch());
+    await pick(user, NEW_FROM_AGENTS, "Pull request in acme/skills");
+
     await waitFor(() => {
-      expect(shell.laterTraycerSkillsOn).toBe(true);
+      expect(picker(NEW_FROM_AGENTS).textContent).toBe(
+        "a pull request in acme/skills",
+      );
     });
-
-    await choose(user, NEW_SKILL, "Self-evolving");
-    await findNotice("A new skill starts as: Self-evolving");
-    expect(held()).toEqual({
-      mode: "self_evolving",
-      createdIn: null,
-      propose: false,
+    await pick(user, NEW_FROM_AGENTS, "Self-evolving");
+    await waitFor(() => {
+      expect(shell.newSkillsIn).toBeNull();
     });
-    expect(queryChangeFolder()).toBeNull();
-    expect(querySelect(FROM_FOLLOWED)).toBeTruthy();
-
-    expect(changesAsked(shell)).toEqual([
-      "new-skills",
-      "new-skills",
-      "new-skills",
-      "new-skills",
-      "new-skills",
-      "later-traycer-skills",
-      "later-traycer-skills",
-      "new-skills",
+    expect(picker(NEW_FROM_AGENTS).textContent).toBe("Self-evolving");
+    expect(settingsSent(shell)).toEqual([
+      { setting: "new_skills", start: { as: "supervised" } },
+      {
+        setting: "new_skills",
+        start: {
+          as: "pull_request",
+          sourceId: "repo-writable",
+          folder: null,
+        },
+      },
+      { setting: "new_skills", start: { as: "self_evolving" } },
     ]);
-    expect(newSkillsSent(shell)).toEqual([
-      { mode: "supervised", createdIn: null },
-      { followedSkillsPropose: true },
-      { createdIn: raised },
-      { followedSkillsPropose: false },
-      { createdIn: { ...raised, folder: "team/skills" } },
-      { mode: "self_evolving", createdIn: null },
-    ]);
+    expect(new Set(pressesSent(shell)).size).toBe(3);
+    expect(changesAsked(shell)).toEqual(["settings", "settings", "settings"]);
   });
 
   it.each([
     {
       lost: "may no longer write there",
-      repository: (): RepositoryRow => ({
-        ...writableRepository(),
-        isPublic: true,
-        mayPropose: false,
-      }),
+      repository: { ...writableRepository(), mayPropose: false },
     },
     {
       lost: "can no longer see it",
-      repository: (): RepositoryRow => ({
+      repository: {
         ...writableRepository(),
-        isPublic: true,
         mayPropose: false,
         failure: unreadableRepository().failure,
-      }),
-    },
-    {
-      lost: "finds its branch gone",
-      repository: (): RepositoryRow => ({
-        ...writableRepository(),
-        isPublic: true,
-        failure: BRANCH_GONE,
-      }),
+      },
     },
   ])(
-    "keeps the pull request choice set when Traycer $lost and says so, until another is picked",
+    "keeps the pull request picked when Traycer $lost, and says new skills can't be saved",
     async ({ repository }) => {
-      const shell = shellRaisingIn(null);
-      shell.repositories = [repository()];
+      const shell = shellWith([repository]);
+      shell.newSkillsIn = { sourceId: "repo-writable" };
       await openSources(shell, "admin");
+
+      expect(picker(NEW_FROM_AGENTS).textContent).toBe(
+        "a pull request in acme/skills",
+      );
+      expect(
+        within(sourceRow("Made here")).getByText("New skills can't be saved"),
+      ).toBeTruthy();
+    },
+  );
+});
+
+describe("SO6: how the skills a followed repository adds later start", () => {
+  it.each([{ mayPropose: true }, { mayPropose: false }])(
+    "offers Auto-update, agents proposing and off, and agents proposing only where Traycer can open pull requests: $mayPropose",
+    async ({ mayPropose }) => {
+      await openSources(
+        shellWith([{ ...writableRepository(), mayPropose }]),
+        "admin",
+      );
       const user = userEvent.setup();
 
-      expect(modeValue(select(NEW_SKILL))).toBe("Pull request in acme/skills");
-      expect(
-        screen.getByText(
-          "Traycer can't write to acme/skills. New skills can't be saved.",
-        ),
-      ).toBeTruthy();
-      expect(screen.queryByText(/is public/)).toBeNull();
-      expect(queryChangeFolder()).toBeTruthy();
-      expect(querySelect(FROM_FOLLOWED)).toBeTruthy();
+      const [auto, proposing, off] = await offered(user, newFrom(HANDLE));
 
-      await choose(user, NEW_SKILL, "Supervised");
-
-      await waitFor(() => {
-        expect(querySelect(FROM_FOLLOWED)).toBeNull();
-      });
-      expect(queryChangeFolder()).toBeNull();
-      expect(screen.queryByText(/Traycer can't write to/)).toBeNull();
-      expect(await optionsOf(user, select(NEW_SKILL))).toEqual([
-        SUPERVISED_OPTION,
-        SELF_EVOLVING_OPTION,
+      expect(auto.words).toMatch(/^Auto-update(?!, agents)/);
+      expect(proposing.words.startsWith(PROPOSING)).toBe(true);
+      expect(off.words.startsWith(OFF_UNTIL)).toBe(true);
+      expect([auto.off, proposing.off, off.off]).toEqual([
+        false,
+        !mayPropose,
+        false,
       ]);
+      // Greyed, it says why, and which repository.
+      expect(proposing.words.includes("Traycer can't open pull requests")).toBe(
+        !mayPropose,
+      );
+      if (!mayPropose) expect(proposing.words).toContain(HANDLE);
     },
   );
 
-  it.each([
-    {
-      goTo: "a public repository",
-      isPublic: true,
-      chosen: true,
-      says: [`${RAISED_MEANS} acme/skills is public.`],
-    },
-    { goTo: "a private one", isPublic: false, chosen: true, says: [] },
-    {
-      goTo: "one not known to be either",
-      isPublic: null,
-      chosen: true,
-      says: [],
-    },
-    {
-      goTo: "Traycer, beside a public one",
-      isPublic: true,
-      chosen: false,
-      says: [],
-    },
-  ])(
-    "says that they are public only of new skills that go there: $goTo",
-    async ({ isPublic, chosen, says }) => {
-      const shell = new SkillStoreShell();
-      shell.repositories = [{ ...writableRepository(), isPublic }];
-      shell.newSkillsIn = chosen ? { sourceId: "repo-writable" } : null;
-
-      await openSources(shell, "admin");
-
-      expect(
-        within(agentsBlock())
-          .queryAllByText(/is public/)
-          .map((line) => line.textContent),
-      ).toEqual(says);
-    },
-  );
-
-  it("says beside the name what the start that is set means", async () => {
-    const shell = new SkillStoreShell();
-    shell.repositories = [writableRepository()];
+  it("sends a pick as one press, sends off alone, and changes no skill that is here", async () => {
+    const shell = shellWith([writableRepository()]);
+    shell.skills = [listedSkill({ skillId: "notes" })];
     await openSources(shell, "admin");
     const user = userEvent.setup();
-    const block = within(agentsBlock());
-    expect(
-      block.getByText("Agents use it at once, and change it at once."),
-    ).toBeTruthy();
+    const sent = (to: object) => ({
+      setting: "later_repository_skills",
+      sourceId: "repo-writable",
+      to,
+    });
+    const shows = async (words: string) => {
+      await waitFor(() => {
+        expect(picker(newFrom(HANDLE)).textContent).toBe(words);
+        expect(shell.calls.at(-1)?.route).not.toBe("settings");
+      });
+    };
 
-    await choose(user, NEW_SKILL, "Supervised");
-    expect(
-      await block.findByText(
-        "No agent uses it until an admin accepts it. Later changes wait too.",
-      ),
-    ).toBeTruthy();
+    await pick(user, newFrom(HANDLE), PROPOSING);
+    await shows("Auto-update, agents propose");
+    await pick(user, newFrom(HANDLE), OFF_UNTIL);
+    await shows("off until you turn them on");
+    await pick(user, newFrom(HANDLE), "Auto-update");
+    await shows("Auto-update");
 
-    await choose(user, NEW_SKILL, "Pull request in acme/skills");
-    expect(await block.findByText(RAISED_MEANS)).toBeTruthy();
-  });
-
-  it("shows a member every setting with its value, off to them", async () => {
-    const shell = shellRaisingIn("team/skills");
-    shell.reviewer = false;
-    shell.followedSkillsPropose = true;
-    shell.laterTraycerSkillsOn = false;
-    await openSources(shell, "editor");
-
-    expect(modeValue(select(NEW_SKILL))).toBe("Pull request in acme/skills");
-    expect(within(agentsBlock()).getByText("team/skills/")).toBeTruthy();
-    expect(modeValue(select(FROM_FOLLOWED))).toBe(
-      "Auto-update, agents propose",
+    expect(settingsSent(shell)).toEqual([
+      sent({ set: "agents_propose", agentsPropose: true }),
+      sent({ set: "on", on: true }),
+      sent({ set: "on", on: false }),
+      sent({ set: "agents_propose", agentsPropose: false }),
+      sent({ set: "on", on: true }),
+    ]);
+    const [first, second, third, fourth, fifth] = pressesSent(shell);
+    expect(second).toBe(first);
+    expect(fifth).toBe(fourth);
+    expect(new Set([first, third, fourth]).size).toBe(3);
+    expect(changesAsked(shell).filter((route) => route !== "settings")).toEqual(
+      [],
     );
-    expect(isOn(builtInSwitch())).toBe(false);
-    const off = [
-      select(NEW_SKILL),
-      button("Change the folder"),
-      select(FROM_FOLLOWED),
-      builtInSwitch(),
+  });
+});
+
+describe("SO9 and WG: who gets the skills a followed repository adds later", () => {
+  function shellWithBot(): SkillStoreShell {
+    const shell = shellWith([writableRepository()]);
+    shell.places = [
+      environmentRow(ACME_PLACE),
+      botRow("task-release", "chat-release", "Release bot", ACME_PLACE),
     ];
-    expect(off.filter((control) => !isDisabled(control))).toEqual([]);
-    for (const control of off) {
-      expect(await onHover(control)).toBe(ADMINS_ONLY);
-    }
+    return shell;
+  }
+
+  it("sends the pick, shows it, keeps it while they come in off, and counts for new ones only", async () => {
+    const shell = shellWithBot();
+    shell.skills = [listedSkill({ skillId: "notes" })];
+    await openSources(shell, "admin");
+    const user = userEvent.setup();
+    expect(reach(HANDLE).textContent).toContain("All of Acme");
+
+    const panel = await openReach(user, HANDLE);
+    await user.click(
+      within(panel).getByRole("radio", { name: "Only some tasks and bots" }),
+    );
+    await user.click(
+      await within(panel).findByRole("checkbox", { name: "Release bot" }),
+    );
+    await user.click(within(panel).getByRole("button", { name: "Apply" }));
+
+    await waitFor(() => {
+      expect(reach(HANDLE).textContent).toContain("Only Release bot");
+      expect(shell.calls.at(-1)?.route).not.toBe("settings");
+    });
+    expect(settingsSent(shell)).toEqual([
+      {
+        setting: "later_repository_skills",
+        sourceId: "repo-writable",
+        to: {
+          set: "applies_to",
+          appliesTo: {
+            kind: "only",
+            places: [
+              { kind: "bot", taskId: "task-release", chatId: "chat-release" },
+            ],
+          },
+        },
+      },
+    ]);
+
+    await pick(user, newFrom(HANDLE), OFF_UNTIL);
+    await waitFor(() => {
+      expect(queryReach(HANDLE)).toBeNull();
+    });
+    await pick(user, newFrom(HANDLE), "Auto-update");
+
+    await waitFor(() => {
+      expect(reach(HANDLE).textContent).toContain("Only Release bot");
+    });
+    // Picking off and on sent nothing of who gets them.
+    expect(
+      settingsSent(shell).filter((change) =>
+        JSON.stringify(change).includes("applies_to"),
+      ),
+    ).toHaveLength(1);
+    expect(shell.writes()).toEqual([]);
   });
 
-  it("sends two quick picks one after the other, in order, and the last one holds", async () => {
-    const shell = new SkillStoreShell();
-    shell.repositories = [writableRepository()];
-    const release = shell.hold("new-skills");
-    const { harness } = await openSources(shell, "admin");
+  it("offers the whole team, everyone's Personal too, or only some, keeps Apply off with nothing ticked, and Cancel and Escape send nothing", async () => {
+    const shell = shellWithBot();
+    await openSources(shell, "admin");
     const user = userEvent.setup();
 
-    await choose(user, NEW_SKILL, "Supervised");
-    await choose(user, NEW_SKILL, "Pull request in acme/skills");
-    // The second waits for the first.
-    expect(newSkillsSent(shell)).toEqual([
-      { mode: "supervised", createdIn: null },
-    ]);
+    const panel = await openReach(user, HANDLE);
+    expect(within(panel).getAllByRole("radio")).toHaveLength(3);
+    await user.click(
+      within(panel).getByRole("radio", { name: "Only some tasks and bots" }),
+    );
+    const apply = within(panel).getByRole("button", { name: "Apply" });
+    expect(apply.hasAttribute("disabled")).toBe(true);
+    await user.click(
+      await within(panel).findByRole("checkbox", { name: "Release bot" }),
+    );
+    expect(apply.hasAttribute("disabled")).toBe(false);
 
-    release();
+    await user.click(within(panel).getByRole("button", { name: "Cancel" }));
     await waitFor(() => {
-      expect(harness.queryClient.isMutating()).toBe(0);
+      expect(screen.queryByRole("dialog")).toBeNull();
     });
-    expect(newSkillsSent(shell)).toEqual([
-      { mode: "supervised", createdIn: null },
-      { createdIn: { sourceId: "repo-writable", folder: null } },
-    ]);
-    expect(modeValue(select(NEW_SKILL))).toBe("Pull request in acme/skills");
+    expect(document.activeElement).toBe(reach(HANDLE));
+
+    await openReach(user, HANDLE);
+    await user.keyboard("{Escape}");
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).toBeNull();
+    });
+    expect(document.activeElement).toBe(reach(HANDLE));
+    expect(settingsSent(shell)).toEqual([]);
   });
 
-  it.each([
-    {
-      setting: "new built-in skills",
-      route: "later-traycer-skills" as const,
-      there: (user: UserEvent) => user.click(builtInSwitch()),
-      back: (user: UserEvent) => user.click(builtInSwitch()),
-      shows: () => (isOn(builtInSwitch()) ? "on" : "off"),
-      before: "on",
-      pressed: "off",
-      sent: [{ enabled: false }, { enabled: true }],
-    },
-    {
-      setting: NEW_SKILL,
-      route: "new-skills" as const,
-      there: (user: UserEvent) => choose(user, NEW_SKILL, "Supervised"),
-      back: (user: UserEvent) => choose(user, NEW_SKILL, "Self-evolving"),
-      shows: () => modeValue(select(NEW_SKILL)),
-      before: "Self-evolving",
-      pressed: "Supervised",
-      sent: [{ mode: "supervised" }, { mode: "self_evolving" }],
-    },
-    {
-      setting: FROM_FOLLOWED,
-      route: "new-skills" as const,
-      there: (user: UserEvent) => choose(user, FROM_FOLLOWED, PROPOSING),
-      back: (user: UserEvent) => choose(user, FROM_FOLLOWED, AUTO_UPDATE),
-      shows: () => modeValue(select(FROM_FOLLOWED)),
-      before: "Auto-update",
-      pressed: "Auto-update, agents propose",
-      sent: [{ followedSkillsPropose: true }, { followedSkillsPropose: false }],
-    },
-    {
-      setting: "whether agents use the skills",
-      route: "switch" as const,
-      there: (user: UserEvent) => user.click(skillsSwitch()),
-      back: (user: UserEvent) => user.click(skillsSwitch()),
-      shows: () => (isOn(skillsSwitch()) ? "on" : "off"),
-      before: "on",
-      pressed: "off",
-      sent: [{ on: false }, { on: true }],
-    },
-  ])(
-    "shows what was pressed on $setting while it saves, so that a press back is sent after it",
-    async ({ route, there, back, shows, before, pressed, sent }) => {
-      const shell = new SkillStoreShell();
-      shell.repositories = [writableRepository()];
-      const { harness } = await openSources(shell, "admin");
-      const user = userEvent.setup();
-      const release = shell.hold(route);
+  it("offers two in Personal, where there is nobody else's Personal to reach", async () => {
+    const shell = shellWithBot();
+    mountSkillsPage(shell, "personal", "owner");
+    await openPageTab("Sources");
+    await screen.findByRole("table", { name: "Sources" });
+    const user = userEvent.setup();
 
-      await there(user);
-      await waitFor(() => {
-        expect(shows()).toBe(pressed);
-      });
-      await back(user);
-      await waitFor(() => {
-        expect(shows()).toBe(before);
-      });
-      // The second waits for the first.
-      expect(shell.callsTo(route)).toHaveLength(1);
+    const panel = await openReach(user, HANDLE);
 
-      release();
-      await waitFor(() => {
-        expect(harness.queryClient.isMutating()).toBe(0);
-      });
-      await drawn();
-      expect(shell.callsTo(route).map(({ body }) => body)).toMatchObject(sent);
-      expect(shows()).toBe(before);
+    expect(within(panel).getAllByRole("radio")).toHaveLength(2);
+  });
+});
 
-      // A save that fails brings the old value back.
-      shell.failing.set(route, NO_ANSWER);
-      const fail = shell.hold(route);
-      await there(user);
-      await waitFor(() => {
-        expect(shows()).toBe(pressed);
-      });
-      fail();
-      await waitFor(() => {
-        expect(shows()).toBe(before);
-      });
-    },
-  );
+describe("SO8: Traycer's later skills", () => {
+  it("says whether a new one is used right away or stays off, and sends what is picked", async () => {
+    const shell = shellWith([]);
+    await openSources(shell, "admin");
+    const user = userEvent.setup();
+    const cell = () => sourceRow("Traycer").textContent;
+    expect(cell()).toContain("New skills from Traycer are used right away");
 
-  it.each([
-    {
-      change: "turning skills off",
-      startsOn: true,
-      route: "switch" as const,
-      answer: NO_ANSWER,
-      act: (user: UserEvent) => user.click(skillsSwitch()),
-      holds: (shell: SkillStoreShell) => {
-        shell.skillsOn = false;
-      },
-      shows: () => !isOn(skillsSwitch()),
-      notice: "Couldn't turn skills off.",
-      cause: UNREACHABLE,
-    },
-    {
-      change: "turning skills on",
-      startsOn: false,
-      route: "switch" as const,
-      answer: {
-        kind: "answered" as const,
-        status: 403,
-        text: JSON.stringify({ code: "skill_reviewer_only" }),
-      },
-      act: (user: UserEvent) => user.click(skillsSwitch()),
-      holds: (shell: SkillStoreShell) => {
-        shell.skillsOn = false;
-      },
-      shows: () => !isOn(skillsSwitch()),
-      notice: "Couldn't turn skills on.",
-      cause: "Only an admin can do this.",
-    },
-    {
-      change: "new built-in skills",
-      startsOn: true,
-      route: "later-traycer-skills" as const,
-      answer: NO_ANSWER,
-      act: (user: UserEvent) => user.click(builtInSwitch()),
-      holds: (shell: SkillStoreShell) => {
-        shell.laterTraycerSkillsOn = false;
-      },
-      shows: () => !isOn(builtInSwitch()),
-      notice: "Couldn't turn new built-in skills off.",
-      cause: UNREACHABLE,
-    },
-    {
-      change: "how new skills start",
-      startsOn: true,
-      route: "new-skills" as const,
-      answer: NO_ANSWER,
-      act: (user: UserEvent) => choose(user, NEW_SKILL, "Supervised"),
-      holds: (shell: SkillStoreShell) => {
-        shell.newSkillsMode = "supervised";
-      },
-      shows: () => modeValue(select(NEW_SKILL)) === "Supervised",
-      notice: "Couldn't change how new skills start.",
-      cause: UNREACHABLE,
-    },
-  ])(
-    "says that changing $change failed, and why, then shows what the store holds",
-    async (failed) => {
-      const shell = new SkillStoreShell();
-      shell.skillsOn = failed.startsOn;
-      shell.failing.set(failed.route, failed.answer);
-      await openSources(shell, "admin");
-      const user = userEvent.setup();
-      // What the store holds by the time the change has failed, which only
-      // another read of it can show.
-      failed.holds(shell);
+    await pick(user, NEW_FROM_TRAYCER, "Off until");
 
-      await failed.act(user);
+    await waitFor(() => {
+      expect(cell()).toContain(
+        "New skills from Traycer stay off until you turn them on",
+      );
+    });
+    expect(settingsSent(shell)).toEqual([
+      { setting: "later_traycer_skills", on: false },
+    ]);
+    await pick(user, NEW_FROM_TRAYCER, "Used right away");
 
-      const notice = await findNotice(failed.notice);
-      expect(within(notice).getByText(failed.cause)).toBeTruthy();
-      await waitFor(() => {
-        expect(failed.shows()).toBe(true);
-      });
-    },
-  );
+    await waitFor(() => {
+      expect(cell()).toContain("New skills from Traycer are used right away");
+    });
+    expect(settingsSent(shell)[1]).toEqual({
+      setting: "later_traycer_skills",
+      on: true,
+    });
+  });
 });
