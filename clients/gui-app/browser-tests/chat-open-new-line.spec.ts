@@ -835,14 +835,7 @@ for (const when of ["before", "after"]) {
   });
 }
 
-async function moveFirstUnreadDuringJump(
-  page: Page,
-  view: string,
-): Promise<void> {
-  await page.goto(
-    `${fixture("chat-scroll-model")}?line=windowed&view=${view}&turns=20&exactUnread=1&botSends=500&botSendLines=3&unseenSends=450&tailBytes=22000${view === "bots" ? "&focusedIndex=1" : ""}`,
-  );
-  await expect(chip(page)).toHaveText("450 new");
+async function reindexWhileWaitingForReply(page: Page): Promise<void> {
   await settle(page, 12);
   await page.evaluate(() => window.__chatScrollProbe.holdRanges());
   await chip(page).click();
@@ -854,6 +847,17 @@ async function moveFirstUnreadDuringJump(
     (row) => window.__chatScrollProbe.ordinalOf(row) === 88,
     COLD_ROW,
   );
+}
+
+async function moveFirstUnreadDuringJump(
+  page: Page,
+  view: string,
+): Promise<void> {
+  await page.goto(
+    `${fixture("chat-scroll-model")}?line=windowed&view=${view}&turns=20&exactUnread=1&botSends=500&botSendLines=3&unseenSends=450&tailBytes=22000${view === "bots" ? "&focusedIndex=1" : ""}`,
+  );
+  await expect(chip(page)).toHaveText("450 new");
+  await reindexWhileWaitingForReply(page);
   await expect(chip(page)).toHaveText("450 new");
   await expect
     .poll(() => page.evaluate(() => window.__unreadProbe.held()))
@@ -891,4 +895,122 @@ test("cancelling after the ordinal changes releases the replacement hold", async
   const after = await settle(page, 12);
   expect(Math.abs(after.fromEnd - reader.fromEnd)).toBeLessThanOrEqual(1);
   await expect(chip(page)).toHaveText("450 new");
+});
+
+// Replies 50 through 60 are unread. Every loaded reply is newer than
+// the opening receipt, so there is no provisional line during a recount.
+async function recountWithoutDivider(page: Page, view: string): Promise<void> {
+  await page.goto(
+    `${fixture("chat-scroll-model")}?line=windowed&view=${view}&turns=20&exactUnread=1&holdUnread=1&botSends=500&botSendLines=3&unseenSends=450&unreadThrough=60&tailBytes=22000${view === "bots" ? "&focusedIndex=1" : ""}`,
+  );
+  await page.getByTestId("chat-messages-scroll").waitFor();
+  await page.waitForFunction(() => window.__unreadProbe.queued() === 1);
+  await page.evaluate(() => window.__unreadProbe.answer(0));
+  await expect(chip(page)).toHaveText("11 new");
+  await reindexWhileWaitingForReply(page);
+  await page.waitForFunction(() => window.__unreadProbe.queued() === 1);
+  await expect(chip(page)).toHaveCount(0);
+  await expect
+    .poll(() => page.evaluate(() => window.__unreadProbe.held()))
+    .toEqual([]);
+}
+
+test.describe("recount without a loaded unread reply", () => {
+  for (const view of ["bots", "detailed"]) {
+    test(`${view} keeps the press through a recount`, async ({ page }) => {
+      await recountWithoutDivider(page, view);
+      await page.evaluate(() => window.__unreadProbe.answer(0));
+      await expect(chip(page)).toHaveText("11 new");
+      await expect
+        .poll(() => page.evaluate(() => window.__unreadProbe.held()))
+        .toEqual([88]);
+      await page.evaluate(() => window.__chatScrollProbe.releaseRanges());
+      await expectLandedOnNewLine(page);
+      await expect(
+        page.locator(`[data-row-key="${COLD_ROW}"] [data-unread-divider]`),
+      ).toHaveCount(1);
+      await expect
+        .poll(() => page.evaluate(() => window.__unreadProbe.held()))
+        .toEqual([]);
+    });
+  }
+
+  test("reader input cancels the press", async ({ page }) => {
+    await recountWithoutDivider(page, "bots");
+    // Finish rebuilding the list so the reader can scroll a real tail.
+    // The independent count request remains held until after the gesture.
+    await page.evaluate(() => window.__chatScrollProbe.releaseRanges());
+    await page.waitForFunction(
+      () => window.__chatScrollProbe.windowState()?.skeletonComplete,
+    );
+    expect((await settle(page, 12)).fromEnd).toBeLessThanOrEqual(1);
+    await page.keyboard.press("PageUp");
+    const reader = await settle(page, 12);
+    expect(reader.fromEnd).toBeGreaterThan(1);
+    await page.evaluate(() => window.__unreadProbe.answer(0));
+    await expect(chip(page)).toHaveText("11 new");
+    const after = await settle(page, 12);
+    expect(Math.abs(after.fromEnd - reader.fromEnd)).toBeLessThanOrEqual(1);
+    expect(after.reading?.messageId).toEqual(reader.reading?.messageId);
+    expect(await page.evaluate(() => window.__unreadProbe.held())).toEqual([]);
+    expect(
+      await page.evaluate(() =>
+        window.__chatScrollProbe
+          .frameLog()
+          .some(
+            (line) => line.includes("loadRange ") && line.endsWith("[88,88]"),
+          ),
+      ),
+    ).toBe(false);
+  });
+
+  test("a definitive zero ends the jump", async ({ page }) => {
+    await recountWithoutDivider(page, "detailed");
+    // No replies remain in the interval. A later reindex must not revive
+    // this press even if the original reply becomes unread again.
+    await page.evaluate(() => window.__unreadProbe.answer(11));
+    await settle(page, 12);
+    await expect(chip(page)).toHaveCount(0);
+    await page.evaluate(() => window.__chatScrollProbe.dropTurn(1));
+    await page.waitForFunction(
+      (row) =>
+        window.__chatScrollProbe.ordinalOf(row) === 86 &&
+        window.__unreadProbe.queued() === 1,
+      COLD_ROW,
+    );
+    await page.evaluate(() => window.__unreadProbe.answer(0));
+    await expect(chip(page)).toHaveText("11 new");
+    expect(await page.evaluate(() => window.__unreadProbe.held())).toEqual([]);
+    await page.evaluate(() => window.__chatScrollProbe.releaseRanges());
+    expect((await settle(page, 12)).fromEnd).toBeLessThanOrEqual(1);
+  });
+
+  test("loading the row early still waits for confirmation", async ({
+    page,
+  }) => {
+    await recountWithoutDivider(page, "bots");
+    await page.evaluate(() => {
+      window.__chatScrollProbe.holdOrdinal(88);
+      window.__chatScrollProbe.releaseRanges();
+    });
+    await page.waitForFunction(() =>
+      window.__chatScrollProbe
+        .hydratedRange()
+        ?.spans.some((span) => span.fromOrdinal <= 88 && span.toOrdinal > 88),
+    );
+    expect((await settle(page, 12)).fromEnd).toBeLessThanOrEqual(1);
+    await page.evaluate(() => window.__unreadProbe.answer(0));
+    await expectLandedOnNewLine(page);
+    await page.evaluate(() => window.__chatScrollProbe.holdOrdinal(null));
+  });
+
+  test("a different first reply ends the jump", async ({ page }) => {
+    await recountWithoutDivider(page, "detailed");
+    await page.evaluate(() => window.__unreadProbe.answer(1));
+    await expect(chip(page)).toHaveText("10 new");
+    expect(await page.evaluate(() => window.__unreadProbe.held())).toEqual([]);
+    await page.evaluate(() => window.__chatScrollProbe.releaseRanges());
+    expect((await settle(page, 12)).fromEnd).toBeLessThanOrEqual(1);
+    await expect(chip(page)).toHaveText("10 new");
+  });
 });

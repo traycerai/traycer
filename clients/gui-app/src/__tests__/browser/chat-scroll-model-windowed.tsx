@@ -577,7 +577,10 @@ const BOT_SEND_READING =
     ? null
     : {
         lastSeenAt: botSendAt(BOT_SENDS - UNSEEN_SENDS) - 5,
-        updatedAt: botSendAt(BOT_SENDS - 1) + 5,
+        // Later sends can fill the entire loaded tail without belonging
+        // to the unread interval captured on opening.
+        updatedAt:
+          botSendAt(Number(params.get("unreadThrough") ?? BOT_SENDS - 1)) + 5,
       };
 
 function botSendBlocks(
@@ -2096,13 +2099,14 @@ async function firstUnread(
   const offset = params.has("holdUnread")
     ? await new Promise<number>((resolve) => unreadAnswers.push(resolve))
     : 0;
-  const start = Array.from({ length: BOT_SENDS }, (_, i) =>
-    botSendAt(i),
-  ).findIndex((at) => at > request.after && at <= request.upTo);
-  if (start === -1) return { count: 0, firstRowId: null, firstBlockId: null };
+  const times = Array.from({ length: BOT_SENDS }, (_, i) => botSendAt(i));
+  const start = times.findIndex((at) => at > request.after);
+  const end = times.findLastIndex((at) => at <= request.upTo);
   const first = start + offset;
+  if (start === -1 || first > end)
+    return { count: 0, firstRowId: null, firstBlockId: null };
   return {
-    count: (BOT_SENDS - first) * BOT_TURN_SENDS,
+    count: (end - first + 1) * BOT_TURN_SENDS,
     firstRowId: `assistant:turn-bot-send-${String(first)}`,
     firstBlockId: `bot-send-${String(first)}:tool`,
   };
