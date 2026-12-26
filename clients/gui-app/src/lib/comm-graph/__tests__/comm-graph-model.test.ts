@@ -5,7 +5,12 @@ import {
   commGraphPeerTaskFallbackLabel,
   commGraphPeerTaskStubs,
 } from "@/lib/comm-graph/comm-graph-model";
-import { layoutCommGraphNodes } from "@/lib/comm-graph/comm-graph-layout";
+import {
+  commGraphTopology,
+  layoutCommGraphNodes,
+  sameCommGraphTopology,
+  type CommGraphLayoutNode,
+} from "@/lib/comm-graph/comm-graph-layout";
 import type { CommGraphAgentNode } from "@/lib/comm-graph/comm-graph-model";
 
 function a2a(
@@ -600,6 +605,55 @@ describe("layoutCommGraphNodes", () => {
     );
 
     expect(positions.size).toBe(2);
+  });
+});
+
+describe("commGraphTopology", () => {
+  const ROOT: CommGraphLayoutNode = { id: "a", parentId: null, createdAt: 1 };
+  const CHILD: CommGraphLayoutNode = { id: "b", parentId: "a", createdAt: 2 };
+  const OTHER: CommGraphLayoutNode = { id: "c", parentId: null, createdAt: 3 };
+  const NODES = [ROOT, CHILD, OTHER];
+  const AB = a2a({ id: 1, timestamp: 10 });
+  const AC = a2a({ id: 2, timestamp: 20, receiverAgentId: "c" });
+  const BC = a2a({
+    id: 3,
+    timestamp: 30,
+    senderAgentId: "b",
+    receiverAgentId: "c",
+  });
+  const HELD = commGraphTopology(NODES, [AB, AC]);
+
+  it("names a pair's endpoints the same way whoever spoke first", () => {
+    const topology = commGraphTopology(NODES, [
+      a2a({ id: 1, timestamp: 10, senderAgentId: "b", receiverAgentId: "a" }),
+    ]);
+
+    expect(Array.from(topology.pairs)).toEqual([
+      ["a<->b", { agentAId: "a", agentBId: "b" }],
+    ]);
+  });
+
+  it("is the same for the same nodes and pairs in another order", () => {
+    const swapped = commGraphTopology([OTHER, CHILD, ROOT], [AC, AB]);
+
+    expect(sameCommGraphTopology(HELD, swapped)).toBe(true);
+  });
+
+  it.each([
+    [
+      "a changed parent",
+      commGraphTopology([ROOT, { ...CHILD, parentId: null }, OTHER], [AB, AC]),
+    ],
+    [
+      "a changed creation time",
+      commGraphTopology([ROOT, { ...CHILD, createdAt: 4 }, OTHER], [AB, AC]),
+    ],
+    ["a new pair", commGraphTopology(NODES, [AB, AC, BC])],
+    ["a pair gone", commGraphTopology(NODES, [AB])],
+    ["another pair in place of one", commGraphTopology(NODES, [AB, BC])],
+    ["a node gone", { nodes: [ROOT, CHILD], pairs: HELD.pairs }],
+  ])("differs on %s", (_change, next) => {
+    expect(sameCommGraphTopology(HELD, next)).toBe(false);
   });
 });
 

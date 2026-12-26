@@ -12,7 +12,8 @@
  * must not be labelled as either - an agent's turn is full of work that never
  * reaches this record.
  */
-import { useLayoutEffect, useRef, type ReactNode } from "react";
+import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { flushSync } from "react-dom";
 import { XIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
@@ -58,6 +59,72 @@ export interface CommGraphDetailPanelProps {
   readonly onClose: () => void;
 }
 
+/** Rows drawn when the panel opens, and added as the reader nears the oldest. */
+const DRAWN_ROWS_STEP = 100;
+
+/**
+ * Which rows the panel draws: `events` from `start` on.
+ *
+ * One agent can own most of a long feed, and a row costs far more to draw than
+ * to hold.
+ */
+interface DrawnRows {
+  readonly events: ReadonlyArray<CommGraphEvent>;
+  readonly start: number;
+  /** Whether the backlog behind `events` was in, or nothing was to come. */
+  readonly settled: boolean;
+  /** Rises each time the reader is to be taken to the newest row. */
+  readonly openings: number;
+}
+
+const NOTHING_DRAWN: DrawnRows = {
+  events: [],
+  start: 0,
+  settled: false,
+  openings: 0,
+};
+
+/**
+ * The panel opens at the newest rows once the backlog is in. From then on the
+ * oldest drawn row stays drawn, so later arrivals neither pull the reader away
+ * nor move what they see. Two changes open it again: the oldest drawn row left
+ * the list (a replay went back past it), and more rows came at once than one
+ * step (a replay returned to now).
+ */
+function nextDrawnRows(
+  held: DrawnRows,
+  events: ReadonlyArray<CommGraphEvent>,
+  initialHistoryCaughtUp: boolean,
+): DrawnRows {
+  // An authority handoff empties the list while its new source catches up, so
+  // its rows open the panel afresh. With rows held, a reconnect does not.
+  const settled = initialHistoryCaughtUp || (events.length > 0 && held.settled);
+  if (events === held.events && settled === held.settled) return held;
+  const newest = {
+    events,
+    settled,
+    start: Math.max(0, events.length - DRAWN_ROWS_STEP),
+    openings: held.openings,
+  };
+  if (!settled || events.length === 0) return newest;
+  const opened = { ...newest, openings: held.openings + 1 };
+  if (!held.settled) return opened;
+  const oldest = held.events.at(held.start);
+  const start =
+    oldest === undefined
+      ? 0
+      : events.findIndex(
+          (event) => commGraphEventKey(event) === commGraphEventKey(oldest),
+        );
+  const drawn = held.events.length - held.start;
+  if (start === -1 || events.length - start - drawn > DRAWN_ROWS_STEP) {
+    return opened;
+  }
+  // A row can sort in ahead of the rest. With every row drawn, so is that one.
+  const allDrawn = held.start === 0 && start <= DRAWN_ROWS_STEP;
+  return { ...newest, start: allDrawn ? 0 : start };
+}
+
 export function CommGraphDetailPanel(props: CommGraphDetailPanelProps) {
   const {
     actions,
@@ -81,33 +148,31 @@ export function CommGraphDetailPanel(props: CommGraphDetailPanelProps) {
   } = props;
   const panelWidthPx = useCommGraphPanelWidthPx();
   const eventListRef = useRef<HTMLDivElement | null>(null);
-  const hasPositionedInitialEventsRef = useRef(false);
+  const [held, setHeld] = useState(NOTHING_DRAWN);
+  const drawn = nextDrawnRows(held, events, initialHistoryCaughtUp);
+  if (drawn !== held) setHeld(drawn);
+
+  const drawOlder = () => {
+    const eventList = eventListRef.current;
+    const oldestRow = eventList?.firstElementChild ?? null;
+    if (eventList === null || oldestRow === null || drawn.start === 0) return;
+    if (eventList.scrollTop > eventList.clientHeight) return;
+    // Drawn at once, so the rows added above push nothing the reader sees:
+    // not every browser keeps the place by itself.
+    const top = oldestRow.getBoundingClientRect().top;
+    flushSync(() => {
+      setHeld({ ...drawn, start: Math.max(0, drawn.start - DRAWN_ROWS_STEP) });
+    });
+    eventList.scrollTop += oldestRow.getBoundingClientRect().top - top;
+  };
 
   // Chronology reads down the panel (oldest first), but the useful opening
-  // position is its newest row. A snapshot is bounded, so wait until the
-  // selected hosts have drained their initial backlog before positioning. This
-  // is deliberately a one-time position: later arrivals must not pull a reader
-  // away from older rows they intentionally scrolled back to.
+  // position is its newest row.
   useLayoutEffect(() => {
     const eventList = eventListRef.current;
-    if (events.length === 0) {
-      // An authority handoff is temporarily empty while its new source is
-      // still catching up, so its later rows need a fresh initial position.
-      // A genuinely caught-up empty panel has no initial rows to position;
-      // freeze it so later live rows do not become a false initial batch.
-      hasPositionedInitialEventsRef.current = initialHistoryCaughtUp;
-      return;
-    }
-    if (
-      eventList === null ||
-      !initialHistoryCaughtUp ||
-      hasPositionedInitialEventsRef.current
-    ) {
-      return;
-    }
+    if (eventList === null || drawn.openings === 0) return;
     eventList.scrollTop = eventList.scrollHeight;
-    hasPositionedInitialEventsRef.current = true;
-  }, [events.length, initialHistoryCaughtUp]);
+  }, [drawn.openings]);
 
   return (
     <aside
@@ -159,8 +224,9 @@ export function CommGraphDetailPanel(props: CommGraphDetailPanelProps) {
           ref={eventListRef}
           data-testid={`${testId}-events`}
           className="min-h-0 flex-1 overflow-y-auto"
+          onScroll={drawOlder}
         >
-          {events.map((event) => (
+          {drawn.events.slice(drawn.start).map((event) => (
             <CommGraphEventRow
               key={commGraphEventKey(event)}
               event={event}

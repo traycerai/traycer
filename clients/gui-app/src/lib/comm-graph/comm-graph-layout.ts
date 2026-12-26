@@ -19,8 +19,8 @@
  * dagre resolves any cycle between the two sets itself (it reverses edges
  * internally for ranking), so a child messaging its own parent is fine.
  *
- * Positions are recomputed from the node and pair sets on every data change and
- * are never persisted: an agent created, archived, or reparented would strand a
+ * Positions are recomputed when the node or pair set changes and are never
+ * persisted: an agent created, archived, or reparented would strand a
  * stored coordinate. Only the viewport is remembered (see
  * `CommGraphTileViewState`).
  *
@@ -28,6 +28,7 @@
  * surface itself stays fluid.
  */
 import dagre from "@dagrejs/dagre";
+import type { CommGraphEvent } from "@/lib/comm-graph/comm-graph-events";
 import {
   commGraphPairId,
   type CommGraphAgentNode,
@@ -59,6 +60,55 @@ export type CommGraphLayoutNode = Pick<
   CommGraphAgentNode,
   "id" | "parentId" | "createdAt"
 >;
+
+/** Everything the layout is a function of. */
+export interface CommGraphTopology {
+  readonly nodes: ReadonlyArray<CommGraphLayoutNode>;
+  /** One entry per pair that has talked, by `commGraphPairId`. */
+  readonly pairs: ReadonlyMap<string, CommGraphLayoutEdge>;
+}
+
+export function commGraphTopology(
+  nodes: ReadonlyArray<CommGraphLayoutNode>,
+  events: ReadonlyArray<CommGraphEvent>,
+): CommGraphTopology {
+  const known = new Set(nodes.map((node) => node.id));
+  const pairs = new Map<string, CommGraphLayoutEdge>();
+  for (const { senderAgentId, receiverAgentId } of events) {
+    if (senderAgentId === null || receiverAgentId === null) continue;
+    if (!known.has(senderAgentId) || !known.has(receiverAgentId)) continue;
+    const id = commGraphPairId(senderAgentId, receiverAgentId);
+    if (pairs.has(id)) continue;
+    // The endpoints in the id's own order: dagre ranks by direction, and which
+    // side spoke first must not decide a position.
+    const inOrder = senderAgentId < receiverAgentId;
+    pairs.set(id, {
+      agentAId: inOrder ? senderAgentId : receiverAgentId,
+      agentBId: inOrder ? receiverAgentId : senderAgentId,
+    });
+  }
+  return { nodes, pairs };
+}
+
+/** Whether both lay out alike. Order is not compared: the layout sorts. */
+export function sameCommGraphTopology(
+  held: CommGraphTopology,
+  next: CommGraphTopology,
+): boolean {
+  if (held.nodes.length !== next.nodes.length) return false;
+  if (held.pairs.size !== next.pairs.size) return false;
+  const heldById = new Map(held.nodes.map((node) => [node.id, node]));
+  return (
+    next.nodes.every((node) => {
+      const previous = heldById.get(node.id);
+      return (
+        previous !== undefined &&
+        previous.parentId === node.parentId &&
+        previous.createdAt === node.createdAt
+      );
+    }) && Array.from(next.pairs.keys()).every((id) => held.pairs.has(id))
+  );
+}
 
 /**
  * Insertion order decides dagre's tie-breaks, so it is pinned to

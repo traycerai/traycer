@@ -155,6 +155,7 @@ describe("CommGraphCanvas peer-task stand-in", () => {
         agents={[AGENT]}
         agentIds={new Set([AGENT.id])}
         events={[CROSS_TASK_EVENT, SAME_TASK_EVENT]}
+        allEvents={[CROSS_TASK_EVENT, SAME_TASK_EVENT]}
         hosts={[]}
         initialHistoryCaughtUp={false}
         playing={false}

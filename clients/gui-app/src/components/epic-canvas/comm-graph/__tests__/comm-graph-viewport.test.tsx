@@ -30,6 +30,8 @@ import {
   render,
   waitFor,
 } from "@testing-library/react";
+import dagre from "@dagrejs/dagre";
+import type { ReactElement } from "react";
 import { afterEach, describe, expect, it, vi, type Mock } from "vitest";
 import type {
   ReactFlowInstance,
@@ -43,7 +45,11 @@ import {
   COMM_GRAPH_NODE_HEIGHT,
   COMM_GRAPH_NODE_WIDTH,
 } from "@/lib/comm-graph/comm-graph-layout";
-import type { CommGraphAgentNode } from "@/lib/comm-graph/comm-graph-model";
+import type { CommGraphEvent } from "@/lib/comm-graph/comm-graph-events";
+import {
+  commGraphPairId,
+  type CommGraphAgentNode,
+} from "@/lib/comm-graph/comm-graph-model";
 import type { CommGraphPulse } from "@/lib/comm-graph/comm-graph-timeline";
 import type { TileFindAdapter } from "@/stores/tile-find";
 import { DEFAULT_COMM_GRAPH_VIEW } from "@/stores/epics/canvas/tile-schema/comm-graph-tile";
@@ -79,14 +85,40 @@ interface RenderCanvasOptions {
 
 const STATIC_CANVAS: RenderCanvasOptions = { playing: false, pulse: null };
 
+/** What the canvas draws from: the agents and the rows behind them. */
+interface CanvasGraph {
+  readonly agents: ReadonlyArray<CommGraphAgentNode>;
+  readonly agentIds: ReadonlySet<string>;
+  /** Rows up to the cursor. */
+  readonly events: ReadonlyArray<CommGraphEvent>;
+  /** Rows past the cursor too. */
+  readonly allEvents: ReadonlyArray<CommGraphEvent>;
+}
+
+const LONE_AGENT_GRAPH: CanvasGraph = {
+  agents: [AGENT],
+  agentIds: new Set([AGENT.id]),
+  events: [],
+  allEvents: [],
+};
+
 function canvas(view: CommGraphTileViewState, options: RenderCanvasOptions) {
+  return graphCanvas(view, options, LONE_AGENT_GRAPH);
+}
+
+function graphCanvas(
+  view: CommGraphTileViewState,
+  options: RenderCanvasOptions,
+  graph: CanvasGraph,
+) {
   return (
     <CommGraphCanvas
       epicId="epic-1"
       tileInstanceId="comm-graph-instance-1"
-      agents={[AGENT]}
-      agentIds={new Set([AGENT.id])}
-      events={[]}
+      agents={graph.agents}
+      agentIds={graph.agentIds}
+      events={graph.events}
+      allEvents={graph.allEvents}
       hosts={[]}
       initialHistoryCaughtUp={false}
       playing={options.playing}
@@ -384,5 +416,163 @@ describe("CommGraphCanvas viewport", () => {
     await waitFor(() => {
       expect(setCenter).toHaveBeenCalledTimes(1);
     });
+  });
+});
+
+const STEP_AGENTS: ReadonlyArray<CommGraphAgentNode> = ["a", "b", "c", "d"].map(
+  (id, index) => ({ ...AGENT, id, name: id, createdAt: index + 1 }),
+);
+
+function message(
+  id: number,
+  senderAgentId: string,
+  receiverAgentId: string,
+): CommGraphEvent {
+  return {
+    id,
+    timestamp: id * 10,
+    hostId: "host-1",
+    kind: "a2a_message",
+    senderAgentId,
+    receiverAgentId,
+    responseId: null,
+    inReplyTo: null,
+    expectReply: false,
+    messageText: "hi",
+    noticeReason: null,
+    originKind: null,
+    originChatId: null,
+    originRefId: null,
+    peerEpicId: null,
+  };
+}
+
+const FOREIGN_AGENT_ID = "foreign-agent";
+
+const CROSS_TASK_MESSAGE: CommGraphEvent = {
+  ...message(9, FOREIGN_AGENT_ID, "a"),
+  peerEpicId: "epic-peer",
+};
+
+/** The graph with the cursor after `events`, in a feed holding `allEvents`. */
+function stepGraph(
+  events: ReadonlyArray<CommGraphEvent>,
+  allEvents: ReadonlyArray<CommGraphEvent>,
+): CanvasGraph {
+  return {
+    agents: STEP_AGENTS,
+    agentIds: new Set(STEP_AGENTS.map((agent) => agent.id)),
+    events,
+    allEvents,
+  };
+}
+
+function stepCanvas(
+  graph: CanvasGraph,
+  pulse: CommGraphPulse | null,
+): ReactElement {
+  return graphCanvas(GRAPH_DEFAULT_VIEW, { playing: false, pulse }, graph);
+}
+
+function edgePulse(fromAgentId: string, toAgentId: string): CommGraphPulse {
+  return {
+    kind: "edge",
+    edgeId: commGraphPairId(fromAgentId, toAgentId),
+    pulseKind: "request",
+    fromAgentId,
+    toAgentId,
+  };
+}
+
+function drawnNodes(): ReadonlyMap<string, CommGraphAgentFlowNode> {
+  return new Map(
+    (latestReactFlowProps().nodes ?? []).map((node) => [node.id, node]),
+  );
+}
+
+function drawnEdges(): ReadonlyMap<string, CommGraphFlowEdge> {
+  return new Map(
+    (latestReactFlowProps().edges ?? []).map((edge) => [edge.id, edge]),
+  );
+}
+
+function positionsOf(ids: Iterable<string>) {
+  const nodes = drawnNodes();
+  return Array.from(ids, (id) => [id, nodes.get(id)?.position]);
+}
+
+describe("CommGraphCanvas playback steps", () => {
+  it("moves no drawn node when a step reveals a pair and a stand-in", () => {
+    const early = [message(1, "a", "b")];
+    const all = [...early, message(2, "a", "c"), CROSS_TASK_MESSAGE];
+    const result = render(stepCanvas(stepGraph(early, all), null));
+    const drawn = Array.from(drawnNodes().keys());
+    const before = positionsOf(drawn);
+
+    result.rerender(stepCanvas(stepGraph(all, all), null));
+
+    expect(drawnNodes().has(FOREIGN_AGENT_ID)).toBe(true);
+    expect(positionsOf(drawn)).toEqual(before);
+
+    // The premise: a layout of the early rows alone places these elsewhere.
+    result.rerender(stepCanvas(stepGraph(early, early), null));
+    expect(positionsOf(drawn)).not.toEqual(before);
+  });
+
+  it("replaces only the two edges the pulse moves between", () => {
+    const events = [
+      message(1, "a", "b"),
+      message(2, "b", "c"),
+      message(3, "c", "d"),
+    ];
+    const result = render(
+      stepCanvas(stepGraph(events, events), edgePulse("a", "b")),
+    );
+    const nodesBefore = drawnNodes();
+    const edgesBefore = drawnEdges();
+
+    // A step hands the canvas new containers, not only a new pulse.
+    result.rerender(
+      stepCanvas(stepGraph([...events], events), edgePulse("b", "c")),
+    );
+
+    const edgesAfter = drawnEdges();
+    for (const id of [commGraphPairId("a", "b"), commGraphPairId("b", "c")]) {
+      expect(edgesAfter.get(id)).toBeDefined();
+      expect(edgesAfter.get(id)).not.toBe(edgesBefore.get(id));
+    }
+    const untouched = commGraphPairId("c", "d");
+    expect(edgesBefore.get(untouched)).toBeDefined();
+    expect(edgesAfter.get(untouched)).toBe(edgesBefore.get(untouched));
+    expect(drawnNodes().size).toBe(STEP_AGENTS.length);
+    for (const [id, node] of drawnNodes()) {
+      expect(node).toBe(nodesBefore.get(id));
+    }
+  });
+
+  it("lays out again for a new pair, not for one more message", () => {
+    const layout = vi.spyOn(dagre, "layout");
+    const held = [message(1, "a", "b")];
+    const result = render(stepCanvas(stepGraph(held, held), null));
+    expect(layout).toHaveBeenCalled();
+    layout.mockClear();
+
+    const oneMore = [...held, message(2, "b", "a")];
+    result.rerender(stepCanvas(stepGraph(oneMore, oneMore), null));
+    expect(layout).not.toHaveBeenCalled();
+
+    const newPair = [...oneMore, message(3, "a", "c")];
+    result.rerender(stepCanvas(stepGraph(newPair, newPair), null));
+    expect(layout).toHaveBeenCalledTimes(1);
+  });
+
+  it("draws a stand-in only from its first message as of the cursor", () => {
+    const early = [message(1, "a", "b")];
+    const all = [...early, CROSS_TASK_MESSAGE];
+    const result = render(stepCanvas(stepGraph(early, all), null));
+    expect(drawnNodes().has(FOREIGN_AGENT_ID)).toBe(false);
+
+    result.rerender(stepCanvas(stepGraph(all, all), null));
+    expect(drawnNodes().has(FOREIGN_AGENT_ID)).toBe(true);
   });
 });
