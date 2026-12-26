@@ -27,9 +27,15 @@ const FIRST_SCREEN_WAIT_MS = 2_000;
  * What a store holds of the view that is to be drawn from it: the rows it opens
  * on, or some of them (`current`), its rows from before its stream ended
  * (`behind`), or none it can be told by yet (`unknown`). `held` rows are drawn
- * as they are, because no stream can bring others.
+ * as they are, because no stream can bring others. A `shared` window serving
+ * both views can be settled in Detailed while missing the Focused opening.
  */
-export type HeldRowsStanding = "current" | "behind" | "unknown" | "held";
+export type HeldRowsStanding =
+  | "current"
+  | "behind"
+  | "unknown"
+  | "held"
+  | "shared";
 
 /** The view to be drawn from a store. */
 export interface FirstScreenView {
@@ -114,7 +120,10 @@ export function useFirstScreenLoaded(
       ? oldestHeld
       : null;
   const waits =
-    standing !== "held" && (standing === "unknown" || settled?.store !== store);
+    standing !== "held" &&
+    (standing === "unknown" ||
+      settled?.store !== store ||
+      standing === "shared");
   const screen = useStoreWithEqualityFn(
     store,
     (state) => {

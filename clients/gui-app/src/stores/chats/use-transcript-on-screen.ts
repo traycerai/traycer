@@ -149,13 +149,23 @@ export function useTranscriptOnScreen(
     [opening],
   );
   useLateSwitch(handle, next, replaces, setDrawn);
-  const standing = standingOf({
-    held: heldOnly !== null,
-    known: known !== null,
-    behind,
-    replaces,
-    late,
-  });
+  const shared = useSyncExternalStore(
+    subscribe,
+    () =>
+      replaces &&
+      next === "focused" &&
+      views?.storeOf(next) === handle.store &&
+      views.ready(next),
+  );
+  const standing = shared
+    ? "shared"
+    : standingOf({
+        held: heldOnly !== null,
+        known: known !== null,
+        behind,
+        replaces,
+        late,
+      });
   const firstPresentation = firstLivePage({
     waitForFirstPage,
     onScreen,
@@ -219,7 +229,10 @@ function drawnFromHeld(input: {
   // While Focused waits for its own stream, it can only borrow the full
   // window if its own opening fits. Detailed may have needed fewer rows.
   const fallback =
-    input.late && next === "focused" && views.storeOf(next) === handle.store;
+    input.late &&
+    next === "focused" &&
+    !views.ready(next) &&
+    views.storeOf(next) === handle.store;
   if (!fallback && !views.outOfReach(next)) return null;
   const held = views.storeOf(next).getState();
   // The view being read stays, wherever in it the person is, and so does the
@@ -382,8 +395,10 @@ function mayReplace(
 ): boolean {
   // Nothing is on screen to keep.
   if (!views.storeOf(drawn).getState().snapshotLoaded) return true;
-  // One window serves both views for good, so both are drawn from the same rows.
+  // A shared full window can expand Focused rows into Detailed immediately.
+  // Going the other way may still require older rows above hidden work.
   return (
+    drawn === "focused" &&
     views.ready("focused") &&
     views.storeOf("detailed") === views.storeOf("focused")
   );

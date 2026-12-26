@@ -1,3 +1,4 @@
+import { useTranscriptOnScreen } from "../use-transcript-on-screen";
 import { createPublishedChatSessionHandle } from "@/lib/chats/published-chat-session";
 import {
   evictChatTabState,
@@ -176,25 +177,51 @@ describe("useFirstScreenLoaded", () => {
     return { ...frame, snapshot: { ...frame.snapshot, tail } };
   }
 
-  it("keeps Detailed while its loaded work would leave Focused empty", () => {
-    const harness = createHarness("detailed", true);
-    harnesses.push(harness);
-    const stream = streamAt(harness.session, 0);
-    answer(stream, silentTail());
-    const { result } = drawView(harness.handle.store, {
-      index: "focused",
-      opening: AT_THE_NEWEST,
-      replaces: true,
-    });
-    expect(result.current).toBe(false);
-    act(() =>
-      answerLastAsk(
-        stream,
-        chatOf(180, () => false),
-      ),
-    );
-    expect(result.current).toBe(true);
-  });
+  it.each([false, true])(
+    "keeps Detailed on a shared full window until Focused has rows (disconnect %s)",
+    (disconnect) => {
+      const harness = createHarness("detailed", false);
+      harnesses.push(harness);
+      const stream = streamAt(harness.session, 0);
+      answer(stream, silentTail());
+      const { result, rerender } = renderHook(
+        (wanted: TranscriptIndex) =>
+          useTranscriptOnScreen(harness.handle, wanted, null, {
+            opening: AT_THE_NEWEST,
+            newestFirst: false,
+          }),
+        { initialProps: "detailed" as TranscriptIndex },
+      );
+      expect(result.current).toMatchObject({ index: "detailed", loaded: true });
+      rerender("focused");
+      expect(result.current).toMatchObject({ index: "detailed", loaded: true });
+      expect(stream.ranges).toHaveLength(1);
+      act(() => {
+        vi.advanceTimersByTime(3_500);
+      });
+      expect(result.current).toMatchObject({ index: "detailed", loaded: true });
+      if (disconnect) {
+        act(() =>
+          stream.callbacks.onConnectionStatus("reconnecting", null, null, null),
+        );
+        expect(result.current).toMatchObject({
+          index: "detailed",
+          loaded: true,
+        });
+      } else {
+        act(() =>
+          answerLastAsk(
+            stream,
+            chatOf(180, () => false),
+          ),
+        );
+        expect(result.current).toMatchObject({
+          index: "focused",
+          loaded: true,
+        });
+      }
+    },
+  );
 
   it.each([false, true])(
     "reads above silent work before the first chunk and protects only the screen (heavy prefix %s)",
