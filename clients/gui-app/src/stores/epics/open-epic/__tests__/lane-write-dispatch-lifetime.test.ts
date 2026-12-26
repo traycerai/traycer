@@ -704,12 +704,7 @@ describe("a lane write's standing", () => {
     expect(write.standing()).toBe("hold");
 
     // The level, asked for first, is answered; the pin's frame stays queued.
-    const session = records.lane.session;
-    for (const frame of session.queued.splice(0)) {
-      if (frame.kind === "pin") session.queued.push(frame);
-      else records.lane.answer(session, frame);
-    }
-    records.settle();
+    answerAllButPins(records);
     expect(records.port.read(ARTIFACT)?.state).toBe("pending");
     expect(records.port.listedArtifact(ARTIFACT)).not.toBeNull();
     expect(write.standing()).toBe("hold");
@@ -717,6 +712,20 @@ describe("a lane write's standing", () => {
     records.lane.flush();
     records.settle();
 
+    expect(write.standing()).toBe("send");
+  });
+
+  it("sends a write made on a listed row while its artifact's pin has not answered", () => {
+    const records = openUnpinnedRecords([entryOf(ARTIFACT, { title: "base" })]);
+    records.lane.mode = "queued";
+    records.session.holdLevel(ROOT_LEVEL).setWindow({ start: 0, end: 10 });
+    records.settle();
+    answerAllButPins(records);
+    const write = openOverlay(records).admit(RENAME);
+
+    expect(write.lane.identity).not.toBeNull();
+    expect(records.port.read(ARTIFACT)?.state).toBe("pending");
+    expect(records.port.listedArtifact(ARTIFACT)).not.toBeNull();
     expect(write.standing()).toBe("send");
   });
 
@@ -791,6 +800,16 @@ describe("a lane write's standing", () => {
     },
   );
 });
+
+/** Answers every frame waiting in the lane but the pins', which stay queued. */
+function answerAllButPins(records: LaneRecords): void {
+  const session = records.lane.session;
+  for (const frame of session.queued.splice(0)) {
+    if (frame.kind === "pin") session.queued.push(frame);
+    else records.lane.answer(session, frame);
+  }
+  records.settle();
+}
 
 /** A rename of a shown artifact whose id the index then holds as no artifact's. */
 function admitThenForget() {
