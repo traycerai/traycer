@@ -196,6 +196,7 @@ export function reopenEnvironmentArms(teamId: string, taskId: string): void {
 
 type ChatsFrame = readonly CloudChatSummary[];
 interface ChatsState {
+  readonly interrupted?: boolean;
   /** The arm has answered: a snapshot arrived, or the arm ended. */
   readonly settled: boolean;
   readonly chats: readonly CloudChatSummary[];
@@ -247,6 +248,7 @@ export function useEnvironmentArmChatState(taskId: string): ChatsState {
               poolHostId: scope.poolHostId,
               client: scope.client,
               initial: NO_CHATS,
+              interrupted: { ...NO_CHATS, interrupted: true },
               ended: ENDED_CHATS,
               reopenedFromEnd: ENDED_CHATS,
               open: (client) =>
@@ -280,6 +282,9 @@ export function useEnvironmentArmChatState(taskId: string): ChatsState {
         taskId.length === 0 ||
         (!chatsPending && states.every((state) => state.settled)),
       chats: states.flatMap((state) => state.chats),
+      interrupted:
+        (chatsPending && states.length === 0) ||
+        states.some((state) => state.interrupted),
     }),
     [chatsPending, states, taskId],
   );

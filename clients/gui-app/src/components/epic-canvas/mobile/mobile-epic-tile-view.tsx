@@ -1,3 +1,4 @@
+import { useLandingHeader } from "../first-landing-state";
 import { useMobileEngagement } from "../first-chat-pending";
 import { FirstChatControls, FirstChatPane } from "../first-chat-wait";
 import { EpicSessionPresentationContext } from "@/lib/registries/epic-session-registry";
@@ -466,6 +467,7 @@ function MobileTilePane(props: {
   const { dockFillsScreen, barHidden, askForWholeScreen } = useWholeScreenOwner(
     { dockFilled, form, alone: props.alone },
   );
+  const headerProps = useLandingHeader(selection.ref.instanceId, readOnly);
   const [barSlot, setBarSlot] = useState<HTMLElement | null>(null);
   return (
     <div
@@ -486,7 +488,7 @@ function MobileTilePane(props: {
       <FirstChatControls instanceId={selection.ref.instanceId} inert={readOnly}>
         {children}
       </FirstChatControls>
-      <div inert={readOnly} hidden={barHidden}>
+      <div {...headerProps} hidden={barHidden}>
         <MobileCurrentTileBar
           epicId={epicId}
           tabId={tabId}

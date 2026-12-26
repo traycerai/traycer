@@ -1,3 +1,5 @@
+import { useFirstLanding } from "../first-landing-state";
+import { FirstLandingWait } from "../first-landing";
 import { layoutBesideFixedChat } from "./first-layout";
 import { FirstCanvasMounted } from "../first-chat-wait";
 import { FirstCanvasFallback } from "../first-canvas-fallback";
@@ -154,6 +156,7 @@ function TileCanvasBody(props: {
   readonly openingTask: boolean;
   readonly openingChat: boolean;
 }) {
+  const landing = useFirstLanding();
   if (props.snapshotFetchError !== null) {
     return (
       <SnapshotErrorBanner
@@ -162,6 +165,15 @@ function TileCanvasBody(props: {
       />
     );
   }
+  if (landing && !props.openingChat)
+    return (
+      <>
+        {props.renderLive ? (
+          <EmptyEpicRoot tabId={props.tabId} waiting />
+        ) : null}
+        <FirstLandingWait />
+      </>
+    );
   if (props.renderLive) {
     return (
       <>
@@ -306,7 +318,10 @@ function TileCanvasLive(
   return <BotTabStatesScope epicId={epicId}>{split}</BotTabStatesScope>;
 }
 
-function EmptyEpicRoot(props: { readonly tabId: string }) {
+function EmptyEpicRoot(props: {
+  readonly tabId: string;
+  readonly waiting?: boolean;
+}) {
   const ensureEmptyPaneInTab = useEpicCanvasStore(
     (s) => s.ensureEmptyPaneInTab,
   );
@@ -317,7 +332,7 @@ function EmptyEpicRoot(props: { readonly tabId: string }) {
     ensureEmptyPaneInTab(props.tabId);
   }, [ensureEmptyPaneInTab, props.tabId]);
 
-  return <CanvasSkeleton />;
+  return props.waiting ? null : <CanvasSkeleton />;
 }
 
 /**
