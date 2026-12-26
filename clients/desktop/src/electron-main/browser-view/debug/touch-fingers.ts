@@ -21,6 +21,13 @@ const NUDGE_PX = 0.5;
 const TINY_NUDGE_PX = 1 / 16;
 /** The longest way of two fingers in one step, below the 30 px of a pinch. */
 const PAIR_STEP_PX = 24;
+/**
+ * The longest time between two parts of a swipe. Chromium forgets the way before
+ * a pause of 40 ms, and would reckon the glide from the last few parts alone.
+ */
+const PAIR_STEP_MS = 33;
+/** Fingers that send nothing for longer than this rested before they moved. */
+const PAIR_REST_MS = 200;
 /** In the window, a little past Chromium's 15 from a landing to a scroll. */
 const SCROLL_STARTS_PX = 18;
 /** In the window, the way after that on which the fingers' true places return. */
@@ -270,11 +277,14 @@ export class TouchFingers {
    * begins the wrong way, as the other finger is misplaced meanwhile in a tab the
    * window draws smaller. An embedded page takes its move whole, and a page that
    * Chromium doesn't scroll for two fingers (`mayScroll`) hears it as it is.
+   * `spanMs` is the time since the step before, null when unknown. A slow link's
+   * steps are far apart, so they are cut by it too.
    */
   takeInParts(
     points: readonly DesktopTouchPoint[],
     isWhole: boolean,
     mayScroll: boolean,
+    spanMs: number | null,
   ): readonly DesktopTouchInput[] {
     const ways = points.map((point) => {
       const { x, y } = this.down.get(point.id)?.place ?? point;
@@ -285,7 +295,11 @@ export class TouchFingers {
       this.farthest >= SCROLL_STARTS_PX
         ? PAIR_STEP_PX
         : Math.min(PAIR_STEP_PX, MAX_MISPLACED_PX / Math.abs(1 - this.scale));
-    const count = isWhole ? 1 : Math.max(1, Math.ceil(longest / most));
+    const fewest =
+      mayScroll && longest > 0 && spanMs !== null && spanMs <= PAIR_REST_MS
+        ? Math.ceil(spanMs / PAIR_STEP_MS)
+        : 1;
+    const count = isWhole ? 1 : Math.max(1, fewest, Math.ceil(longest / most));
     const parts = Array.from({ length: count - 1 }, (_, index) => {
       const share = (index + 1) / count;
       return ways.map(({ id, x, y, dx, dy }) => ({
