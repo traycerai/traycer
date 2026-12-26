@@ -1,4 +1,8 @@
-import type { CommGraphEvent } from "@/lib/comm-graph/comm-graph-events";
+import {
+  commGraphAgentAt,
+  type CommGraphEnd,
+  type CommGraphEvent,
+} from "@/lib/comm-graph/comm-graph-events";
 import type { CommGraphHeldFeed } from "@/lib/comm-graph/held-feed";
 import type { StretchChat } from "@/lib/comm-graph/held-stretch";
 
@@ -52,26 +56,42 @@ export function stretchCardOf(
 }
 
 /**
- * The `endOf` and `chatOf` of a feed that holds `entries`. No message says
- * which of its ends is in another task.
+ * The `endOf` and `chatOf` of a feed of the task `taskId` that holds `entries`.
+ * An entry is found by its task and its id together, as two tasks can hold a
+ * chat with the same id. `peerEndOf` is which end a message between two tasks
+ * says is in the other one. Where it says none, neither end is known to be in
+ * either task, so only an entry without a task is found there.
  */
 export function heldChatsOf(
+  taskId: string,
   entries: ReadonlyArray<StretchChat>,
+  peerEndOf: (event: CommGraphEvent) => CommGraphEnd | null,
 ): Pick<CommGraphHeldFeed, "chatOf" | "endOf"> {
-  const byId = new Map(entries.map((entry) => [entry.chatId, entry]));
+  const keyOf = (ofTaskId: string | null, chatId: string): string =>
+    JSON.stringify([ofTaskId, chatId]);
+  const byKey = new Map(
+    entries.map((entry) => [keyOf(entry.taskId, entry.chatId), entry]),
+  );
+  const entryOf = (
+    ofTaskId: string | null,
+    chatId: string | null,
+  ): StretchChat | null =>
+    chatId === null ? null : (byKey.get(keyOf(ofTaskId, chatId)) ?? null);
   return {
     endOf: (event, end) => {
-      const chatId =
-        end === "sender" ? event.senderAgentId : event.receiverAgentId;
-      return {
-        isInOtherTask: event.peerEpicId === null ? false : null,
-        chat: chatId === null ? null : (byId.get(chatId) ?? null),
-      };
+      const chatId = commGraphAgentAt(event, end);
+      if (event.peerEpicId === null) {
+        return { isInOtherTask: false, chat: entryOf(taskId, chatId) };
+      }
+      const peerEnd = peerEndOf(event);
+      if (peerEnd === null) {
+        return { isInOtherTask: null, chat: entryOf(null, chatId) };
+      }
+      return end === peerEnd
+        ? { isInOtherTask: true, chat: entryOf(event.peerEpicId, chatId) }
+        : { isInOtherTask: false, chat: entryOf(taskId, chatId) };
     },
-    chatOf: (taskId, chatId) => {
-      const entry = byId.get(chatId);
-      return entry?.taskId === taskId ? entry : null;
-    },
+    chatOf: entryOf,
   };
 }
 

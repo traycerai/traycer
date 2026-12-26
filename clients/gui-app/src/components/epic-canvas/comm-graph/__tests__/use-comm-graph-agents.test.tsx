@@ -218,7 +218,7 @@ function heldNaming(
   entries: ReadonlyArray<StretchChat>,
 ): Pick<CommGraphHeldFeed, "chatOf" | "endOf" | "events"> {
   return {
-    ...heldChatsOf(entries),
+    ...heldChatsOf(EPIC_ID, entries, () => null),
     events: entries.map((entry, index) =>
       commGraphMessageOf({
         id: index + 1,
