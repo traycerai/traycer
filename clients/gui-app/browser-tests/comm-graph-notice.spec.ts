@@ -1,6 +1,7 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { isCut, meet, readGraphTile } from "./support/comm-graph-tile.ts";
 import { boxOf, fixture, type Box } from "./support/fixtures.ts";
+import { readTimeAndLive, switchFaults } from "./support/comm-graph-bar.ts";
 
 /**
  * What a person presses on the canvas. The agents are left out: they are its
@@ -226,6 +227,18 @@ async function openTile(page: Page, tile: Tile): Promise<void> {
     `${String(tile.font)}px`,
   );
   await expect(page.getByTestId("comm-graph-notice")).toBeVisible();
+}
+
+/** A press on the track, part of the way along it, which leaves live. */
+async function replayByTrack(page: Page): Promise<void> {
+  const slider = page.getByRole("slider", { name: "Event timeline" });
+  const track = await boxOf(slider);
+  await page.mouse.click(
+    track.x + track.width * 0.6,
+    track.y + track.height / 2,
+  );
+  await page.mouse.move(0, 700);
+  await expect(slider).toHaveAttribute("aria-valuetext", /^Event \d+, /);
 }
 
 const panel = (page: Page) => page.locator("[data-comm-graph-detail-panel]");
@@ -2207,5 +2220,41 @@ test.describe("the notice as the interface font changes", () => {
 
     await expectWholeLine(page);
     await expect(retryButton(page)).toBeFocused();
+  });
+});
+
+test.describe("the bar's time where the live button gives up its words", () => {
+  test.use({ locale: "en-US", timezoneId: "UTC" });
+
+  test("is whole on the button's line on both sides of the switch, in a wide font", async ({
+    page,
+  }) => {
+    await openPage(page, "width=640&height=384&font=16&family=mono&bar");
+    await expect(page.locator("body")).toHaveCSS("font-family", /Wide Mono/);
+    await replayByTrack(page);
+
+    expect(await switchFaults(page, 384)).toEqual([]);
+  });
+});
+
+test.describe("a time twice as wide", () => {
+  test.use({ locale: "fr-CA", timezoneId: "UTC" });
+
+  test("is whole and clear of the controls in a 240px tile with 20px text", async ({
+    page,
+  }) => {
+    await openPage(page, "width=240&height=384&font=20&bar");
+    await expect(page.locator("html")).toHaveCSS("font-size", "20px");
+    await replayByTrack(page);
+    await expect(
+      page.getByTestId("comm-graph-transport-cursor-time"),
+    ).toHaveText(/^\d\d h \d\d min \d\d s$/);
+
+    await expect
+      .poll(async () => {
+        const { isTimeWhole, meetsControl } = await readTimeAndLive(page);
+        return { isTimeWhole, meetsControl };
+      })
+      .toEqual({ isTimeWhole: true, meetsControl: false });
   });
 });

@@ -141,3 +141,40 @@ export function meet(a: Edges, b: Edges): boolean {
     Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > 1
   );
 }
+
+/** Resizes the tile as a person does, and waits until its layout stands still. */
+export async function resize(
+  page: Page,
+  size: { readonly width: number; readonly height: number },
+): Promise<void> {
+  await page.getByTestId("tile").evaluate(async (tile, next) => {
+    tile.style.width = `${String(next.width)}px`;
+    tile.style.height = `${String(next.height)}px`;
+    // The canvas's nodes are its picture, which a camera may still be moving.
+    const layout = (): string =>
+      JSON.stringify(
+        [...tile.querySelectorAll("*")]
+          .filter((element) => !element.closest(".react-flow__viewport"))
+          .map((element) => element.getBoundingClientRect()),
+      );
+    const isMoving = (): boolean =>
+      document
+        .getAnimations()
+        .some(
+          (animation) =>
+            animation.playState === "running" &&
+            animation.effect?.getComputedTiming().iterations !== Infinity,
+        );
+    let previous = "";
+    let still = 0;
+    // A measured layout answers within a few frames; this many is a fault.
+    for (let frame = 0; frame < 300; frame += 1) {
+      await new Promise((done) => requestAnimationFrame(done));
+      const current = layout();
+      still = current === previous && !isMoving() ? still + 1 : 0;
+      if (still === 3) return;
+      previous = current;
+    }
+    throw new Error("the tile's layout never stood still");
+  }, size);
+}

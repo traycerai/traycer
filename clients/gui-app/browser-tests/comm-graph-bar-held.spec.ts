@@ -319,7 +319,8 @@ test.describe("communication graph transport bar over part of a log", () => {
   const liveButton = (page: Page) =>
     page.getByTestId("comm-graph-transport-follow-live");
   const liveIcon = (page: Page) => liveButton(page).locator("svg.lucide-radio");
-  const liveLabel = (page: Page) => liveButton(page).locator(".truncate");
+  const liveLabel = (page: Page) =>
+    page.getByTestId("comm-graph-transport-live-label");
 
   test("a 240px bar with a 20px font keeps its controls in one row, with the live button an icon named on hover", async ({
     page,

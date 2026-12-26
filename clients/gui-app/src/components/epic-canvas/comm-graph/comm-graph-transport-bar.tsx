@@ -751,8 +751,9 @@ function CommGraphEmptyTrack(props: {
 
 /**
  * The time and the Live badge, which share what the other controls leave of a
- * row under a track of its own. The badge gives its label up before the time
- * finds no room.
+ * row under a track of its own. They stay side by side, and the badge's label is
+ * the one thing here that gives way. Where the time does not fit beside the
+ * badge's icon either, the two have a row of their own.
  *
  * Measured by copies of both texts that are always there, so the answer is the
  * same whichever of its two forms the badge has.
@@ -783,7 +784,7 @@ function CommGraphTimeAndLive(props: {
       const gap = Number.parseFloat(getComputedStyle(group).columnGap) || 0;
       const rest = widthOf(button) - widthOf(labelBox);
       const needed = widthOf(time) + gap + rest + widthOf(label);
-      setHasLabelRoom(widthOf(group) > needed - 0.5);
+      setHasLabelRoom(widthOf(group) >= needed);
     };
     read();
     const observer = new ResizeObserver(read);
@@ -793,7 +794,7 @@ function CommGraphTimeAndLive(props: {
   return (
     <div
       ref={groupRef}
-      className="flex shrink-0 items-center gap-2 @max-[24rem]:min-w-0 @max-[24rem]:flex-1 @max-[24rem]:gap-1"
+      className="flex shrink-0 items-center justify-between gap-2 @max-[24rem]:flex-1 @max-[24rem]:gap-1"
     >
       <CommGraphCursorTime cursorMs={transport.cursorMs} timeRef={timeRef} />
       <CommGraphFollowLiveButton
@@ -858,32 +859,26 @@ function CommGraphCursorTime(props: {
   const { cursorMs, timeRef } = props;
   return (
     <span
+      ref={timeRef}
       // `shrink-0` against a track that is `flex-1 min-w-0`: the readout is a
       // fixed handful of digits and the track is what should give up width.
-      //
-      // Under a track of its own it takes what the buttons leave of their row,
-      // and never a row more: a time that does not fit there wraps below the
-      // strut, where this one line cuts it off. So it is shown whole or not.
-      className="flex h-lh shrink-0 flex-wrap overflow-hidden text-ui-xs text-muted-foreground tabular-nums @max-[24rem]:min-w-0 @max-[24rem]:flex-1"
+      className="relative shrink-0 text-ui-xs whitespace-nowrap text-muted-foreground tabular-nums"
     >
-      <span aria-hidden className="h-full w-0" />
-      <span ref={timeRef} className="relative">
-        <span
-          aria-hidden
-          data-testid="comm-graph-transport-cursor-time-reserve"
-          className="invisible"
-        >
-          {RESERVED_TIME_TEXT}
-        </span>
-        {cursorMs === null ? null : (
-          <span
-            data-testid="comm-graph-transport-cursor-time"
-            className="absolute inset-0 whitespace-nowrap"
-          >
-            {cursorTimeText(cursorMs)}
-          </span>
-        )}
+      <span
+        aria-hidden
+        data-testid="comm-graph-transport-cursor-time-reserve"
+        className="invisible"
+      >
+        {RESERVED_TIME_TEXT}
       </span>
+      {cursorMs === null ? null : (
+        <span
+          data-testid="comm-graph-transport-cursor-time"
+          className="absolute inset-0"
+        >
+          {cursorTimeText(cursorMs)}
+        </span>
+      )}
     </span>
   );
 }
@@ -985,7 +980,7 @@ function CommGraphFollowLiveButton(props: {
       data-following={transport.following ? "true" : "false"}
       data-can-return={canReturn ? "true" : "false"}
       onClick={canReturn ? transport.returnToReplay : transport.followLive}
-      className="shrink-0"
+      className="shrink-0 @max-[24rem]:shrink"
     >
       <LivePulse
         size="xs"
@@ -1002,10 +997,21 @@ function CommGraphFollowLiveButton(props: {
         beside it holds its own: a drag that leaves live must not narrow the
         track under the pointer.
       */}
-      <span ref={labelBoxRef} className="relative flex min-w-0 items-center">
+      <span
+        ref={labelBoxRef}
+        // No narrower than the icon in either form, so that both ask for the
+        // same room beside the time.
+        className="relative flex min-w-3 items-center"
+      >
         <span
           ref={shownRef}
-          className={cn("truncate", !hasLabelRoom && "@max-[24rem]:sr-only")}
+          data-testid="comm-graph-transport-live-label"
+          // May break anywhere, so that it asks for no width of its own: it is
+          // cut off until the icon has its place.
+          className={cn(
+            "h-lh overflow-hidden break-all whitespace-normal",
+            !hasLabelRoom && "@max-[24rem]:sr-only",
+          )}
         >
           <ReservedText longest={FOLLOW_LIVE_LABEL}>{label}</ReservedText>
         </span>
