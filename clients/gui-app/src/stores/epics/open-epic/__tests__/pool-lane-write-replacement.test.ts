@@ -648,13 +648,14 @@ describe("a second replacement while the successor is still waiting", () => {
     expect(
       second.handle.store.getState().poolReplacementWriteEvidence,
     ).toMatchObject([{ command: { commandId: carried }, baseline: null }]);
+    const abandoned = expect(settled).rejects.toBeInstanceOf(
+      PoolReplacementAbandonedWriteError,
+    );
     swap(second, third, "already mounted");
     second.records.answerPins();
     await third.worker.settle();
 
-    await expect(settled).rejects.toBeInstanceOf(
-      PoolReplacementAbandonedWriteError,
-    );
+    await abandoned;
     expect(second.requests).toEqual([]);
     expect(third.requests).toEqual([]);
     expect(phasesPosted(second)).toEqual(["prepare"]);
