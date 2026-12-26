@@ -66,6 +66,12 @@ describe("what removing a bot from Jira stops", () => {
 });
 
 describe("what leaving Jira costs", () => {
+  it("counts triggers for a single bot too", () => {
+    expect(JIRA_APP_COPY.leaving(["Reviewer"], 1, 3)).toBe(
+      "Reviewer stops answering in Jira now, and 3 triggers stop. Its name stays in Jira's @ list until a Jira admin uninstalls it.",
+    );
+  });
+
   it.each([
     { names: ["Reviewer"], count: 1, line: `Reviewer ${ONE}` },
     {
@@ -85,7 +91,7 @@ describe("what leaving Jira costs", () => {
     },
     { names: [], count: 2, line: `2 bots ${MANY}` },
   ])("names $names of $count", ({ names, count, line }) => {
-    expect(JIRA_APP_COPY.leaving(names, count)).toBe(line);
+    expect(JIRA_APP_COPY.leaving(names, count, undefined)).toBe(line);
   });
 });
 

@@ -41,6 +41,7 @@ import {
 } from "@/components/chat/segments/request-question-card";
 import { RequestChangeCard } from "@/components/chat/segments/request-change-card";
 import {
+  changePost,
   denialNote,
   listeningAsk,
   permissionKind,
@@ -161,6 +162,7 @@ export function RequestPermissionCard(props: {
       <RequestChangeCard
         requestId={stamp.requestId}
         change={change}
+        post={changePost(change, subject)}
         line={
           props.subject.kind === "tool"
             ? props.subject.segment.connectorLine

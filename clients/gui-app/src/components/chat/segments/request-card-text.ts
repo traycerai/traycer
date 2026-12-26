@@ -213,10 +213,21 @@ export function permissionCardFindTexts(
   ];
 }
 
+/** A Jira change carries the standing offer. Only the approval has the full post. */
+export function changePost(
+  change: ChatRequestChange,
+  subject: PermissionSubject,
+): Extract<ToolPermissionText, { kind: "post" }> | null {
+  if (change.provider !== "jira" || subject.kind !== "tool") return null;
+  const text = toolPermissionText(subject.segment, null);
+  return text.kind === "post" && text.post.sends !== null ? text : null;
+}
+
 /** The question before a change in a service, as its card draws it. */
 export function changeCardFindTexts(
   requestId: string,
   change: ChatRequestChange,
+  subject: PermissionSubject,
 ): ReadonlyArray<FindUnitText> {
   return [
     {
@@ -225,7 +236,7 @@ export function changeCardFindTexts(
     },
     {
       unitId: requestCardFindUnitId(requestId, "details"),
-      text: change.subject,
+      text: changePost(change, subject)?.post.sends ?? change.subject,
     },
   ];
 }

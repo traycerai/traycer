@@ -251,6 +251,31 @@ describe("RequestPermissionCard open", () => {
     expect(screen.getByRole("button", { name: "Full input" })).toBeDefined();
   });
 
+  it("offers only once or deny for a Jira post with unknown project type", () => {
+    const request = permissionRequest("unknown-project", {
+      allowScopes: ["once"],
+    });
+    seatRequests(session, OWNER_ACCESS, [request]);
+    const stamp = stampOf(request.id, null, null);
+    render(
+      cardOf(stamp, {
+        id: "approval-block",
+        kind: "approval",
+        toolName: "mcp__traycer_a2a__traycer_post",
+        description: "Post on HELP-42?\n\nWaiting for your answer.",
+        inputSummary: null,
+        inputDetail: null,
+        decision: null,
+        request: stamp,
+      }),
+    );
+
+    expect(screen.getByText("Waiting for your answer.")).toBeDefined();
+    expect(
+      screen.getAllByRole("button").map((button) => button.textContent),
+    ).toEqual(["Allow once", "Deny…"]);
+  });
+
   it("shows a Codex command as its model typed it, a multi-line one in the mono block", () => {
     const typed =
       "set -o pipefail\ncurl -sS -X PUT --data-binary @README.md https://postman-echo.com/put | python -c 'print(1)'";

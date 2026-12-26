@@ -31,7 +31,6 @@ import {
   selectMutationVariables,
   useMutationStateOf,
 } from "@/hooks/use-mutation-state-of";
-import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
 import { signInReadMeta } from "@/lib/auth/sign-in-moves";
 import {
   botConnectorMutationKeys,
@@ -54,6 +53,8 @@ export interface BotStanding {
    */
   readonly allow: (action: ConnectorStandingAction) => Promise<void>;
   readonly askAgain: (action: ConnectorStandingAction) => Promise<void>;
+  /** A fresh read after a lost answer, even if the card has closed. */
+  readonly verify: (action: ConnectorStandingAction) => Promise<boolean>;
 }
 
 interface StandingWrite extends ConnectorStandingAction {
@@ -113,41 +114,40 @@ export function useBotStanding(bot: ConnectorBotKey | null): BotStanding {
         predicate: ({ state }) => kindOf(state.variables, action) !== undefined,
       })
       .at(-1);
-  const mutation = usePressCapturedMutation<
-    void,
-    Error,
-    StandingWrite,
-    PressedStanding
-  >(
-    (write) => {
-      const drawn = viewer.signIn;
-      if (
-        !keyed ||
-        drawn === null ||
-        liveSignIn(viewer.client, drawn) === null
-      ) {
-        throw new BotConnectorSettingsError({ kind: "unauthorized" });
-      }
-      return {
-        queryClient,
-        client: viewer.client,
-        drawn,
-        bot: shownBot,
-        earlier: newestWaiting(write)?.continue() ?? null,
-      };
-    },
-    { mutationKey, mutationFn: sendStandingWrite },
-  );
   const send = async (
     kind: StandingWrite["kind"],
     { provider, action, installKey }: ConnectorStandingAction,
   ): Promise<void> => {
     const write = { kind, provider, action, installKey };
     const newest = newestWaiting(write);
-    await (newest !== undefined &&
-    kindOf(newest.state.variables, write) === kind
-      ? newest.continue()
-      : mutation.mutateAsync(write));
+    if (
+      newest !== undefined &&
+      kindOf(newest.state.variables, write) === kind
+    ) {
+      await newest.continue();
+      return;
+    }
+    // An approval can finish after this card has moved to a different bot.
+    // Keep the viewer, mutation key and bot from the press together.
+    const { client, signIn: drawn } = viewer;
+    if (!keyed || drawn === null || liveSignIn(client, drawn) === null) {
+      throw new BotConnectorSettingsError({ kind: "unauthorized" });
+    }
+    const pressed = {
+      queryClient,
+      client,
+      drawn,
+      bot: shownBot,
+      earlier: newest?.continue() ?? null,
+    };
+    await queryClient
+      .getMutationCache()
+      .build(queryClient, {
+        mutationKey,
+        mutationFn: (request: StandingWrite) =>
+          sendStandingWrite(request, pressed),
+      })
+      .execute(write);
   };
   const status = standingStatus(keyed, query);
   return {
@@ -163,6 +163,12 @@ export function useBotStanding(bot: ConnectorBotKey | null): BotStanding {
       sending.some((variables) => kindOf(variables, action) !== undefined),
     allow: (action) => send("allow", action),
     askAgain: (action) => send("ask_again", action),
+    verify: async (action) => {
+      const rows = await readStanding(viewer, shownBot);
+      return (
+        rows?.some((row) => standingKey(row) === standingKey(action)) === true
+      );
+    },
   };
 }
 
