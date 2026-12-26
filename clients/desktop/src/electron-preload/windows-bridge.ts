@@ -1,4 +1,3 @@
-import type { LaunchPanel } from "../ipc-contracts/launch-panel";
 import { invokeRunnerHost } from "./runner-host-invoke";
 import {
   RunnerHostEvent,
@@ -36,11 +35,6 @@ import {
 export interface WindowsBridgeSurface {
   windows: {
     readonly windowId: string;
-    readonly launchPanel: LaunchPanel | null;
-    reportLaunchPanel(
-      admission: number,
-      panel: LaunchPanel | null,
-    ): Promise<void>;
     list(): Promise<readonly WindowSummary[]>;
     onChange(handler: Listener<readonly WindowSummary[]>): Disposable;
     requestNew(initialRoute: string | null): Promise<void>;
@@ -75,20 +69,10 @@ export interface WindowsBridgeSurface {
   };
 }
 
-export function buildWindowsBridge(
-  windowId: string,
-  launchPanel: LaunchPanel | null,
-): WindowsBridgeSurface {
+export function buildWindowsBridge(windowId: string): WindowsBridgeSurface {
   return {
     windows: {
       windowId,
-      launchPanel,
-      reportLaunchPanel: (admission, panel) =>
-        invokeRunnerHost(
-          RunnerHostInvoke.windowsReportLaunchPanel,
-          admission,
-          panel,
-        ) as Promise<void>,
       list: () =>
         invokeRunnerHost(RunnerHostInvoke.windowsList) as Promise<
           readonly WindowSummary[]

@@ -1,4 +1,3 @@
-import { PendingLaunch } from "@/components/host/host-boot-surface";
 import { useEffect, type ReactNode } from "react";
 import { useTabSurfaceActivity } from "@/components/layout/tab-surface-activity-hooks";
 import { DelayedRoutePendingScreen } from "@/components/loading/route-pending-screen";
@@ -13,18 +12,9 @@ export function EpicPage(props: {
   readonly tabId: string;
 }): ReactNode {
   const loaded = epicSurface.useLoaded();
-  const { visible, focused } = useTabSurfaceActivity();
   return (
     <>
-      {!loaded && visible && focused ? (
-        <PendingLaunch
-          key={JSON.stringify([props.epicId, props.tabId])}
-          target={props}
-          fallback={<DelayedRoutePendingScreen />}
-        />
-      ) : (
-        <PagePendingScreen loaded={loaded} />
-      )}
+      <PagePendingScreen loaded={loaded} />
       <epicSurface.Component epicId={props.epicId} tabId={props.tabId} />
     </>
   );
