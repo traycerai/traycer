@@ -650,8 +650,12 @@ function jiraUnreadRow(
 function drawsOtherChats(
   { form, discord, gitlab, mentions }: ChannelSectionProps,
   mentionsUnread: boolean,
+  linear: BotLinearApp,
+  telegram: TelegramChannel,
 ): boolean {
   return (
+    telegramDraws(telegram) ||
+    offersLinear(linear) ||
     discord.read.kind === "answered" ||
     discord.read.kind === "failed" ||
     gitlab.view.kind !== "none" ||
@@ -710,9 +714,7 @@ export function BotChannelsSection(props: ChannelSectionProps): ReactNode {
   // server said of this person still stands.
   const keepsTeams = form.teamsApp.own && channels.data !== undefined;
   if (
-    !drawsOtherChats(props, mentionsUnread) &&
-    !offersLinear(linearApp) &&
-    !telegramDraws(telegram) &&
+    !drawsOtherChats(props, mentionsUnread, linearApp, telegram) &&
     !keepsTeams &&
     (chats === null || offersNothing(form))
   )
