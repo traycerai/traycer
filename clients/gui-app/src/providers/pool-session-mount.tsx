@@ -4,7 +4,11 @@ import {
   clearPoolSessionOpenState,
   openPoolSessionIfNeeded,
   recoverPoolSession,
+  watchClosedPoolSession,
 } from "@/lib/host/pool-session-opener";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
+import { isMobileApp } from "@/lib/mobile-app";
 import { subscribeWakeSignals } from "@/lib/host/stream-wake-reconnect";
 import { onWakeReconnect } from "@/lib/host/wake-reconnect";
 import { useRunnerHostOrNull } from "@/providers/use-runner-host";
@@ -62,5 +66,21 @@ export function PoolSessionMount(): null {
       recoverPoolSession(hostClient, "wake-online");
     });
   }, [hostClient, runnerHost, authorized, userId, requestContext]);
+  const activeTask = useEpicCanvasStore(
+    (state) => isMobileApp() && state.activeTabId !== null,
+  );
+  const waitingForPeer = useSelectionAuthorityStore(
+    (state) => activeTask && state.servingPeer === null,
+  );
+  useEffect(() => {
+    if (
+      !waitingForPeer ||
+      !authorized ||
+      userId === null ||
+      requestContext === null
+    )
+      return;
+    return watchClosedPoolSession(hostClient, userId);
+  }, [waitingForPeer, authorized, userId, requestContext, hostClient]);
   return null;
 }
