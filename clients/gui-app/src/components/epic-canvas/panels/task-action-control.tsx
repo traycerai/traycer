@@ -173,7 +173,16 @@ function TaskActionButton(
         aria-disabled={disabled || undefined}
         data-testid={`task-title-action-${id}`}
         className="aria-disabled:opacity-50"
-        onClick={disabled ? undefined : onSelect}
+        onClick={
+          disabled
+            ? undefined
+            : (event) => {
+                // WebKit pointer clicks do not focus buttons; focus before
+                // opening a dialog so closing it returns focus here.
+                event.currentTarget.focus();
+                onSelect();
+              }
+        }
       >
         <Icon />
       </Button>

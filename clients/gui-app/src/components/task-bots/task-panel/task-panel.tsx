@@ -480,6 +480,9 @@ export function TaskPanelDialogScope(props: {
 }): ReactNode {
   const { epicId, tabId, active, children } = props;
   const [dialog, setDialog] = useState<TaskPanelDialog | null>(null);
+  if (!active && dialog !== null) {
+    setDialog(null);
+  }
   return (
     <TaskPanelDialogContext value={active ? setDialog : null}>
       {children}

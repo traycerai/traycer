@@ -11,6 +11,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   act,
   cleanup,
+  fireEvent,
   render,
   screen,
   waitFor,
@@ -366,6 +367,71 @@ describe("EpicSidebarColumn collapsed strip task menu", () => {
     renderColumn(handle);
 
     expect(screen.queryByTestId("epic-sidebar-collapsed-actions")).toBeNull();
+    handle.dispose();
+  });
+
+  it("does not reopen a collapsed-strip dialog after the session parks and returns", async () => {
+    const handle = buildSessionHandle();
+    act(() => {
+      setTaskTitleAction("dashboard", true);
+      useLeftPanelStore.getState().setMainCollapsed(TAB_ID, true);
+    });
+    const { rerender } = renderColumn(handle);
+    const user = userEvent.setup();
+
+    await user.click(
+      within(screen.getByTestId("epic-sidebar-collapsed-actions")).getByRole(
+        "button",
+        { name: "Dashboard" },
+      ),
+    );
+    await screen.findByTestId("dashboard-dialog");
+
+    rerender(
+      <TooltipProvider>
+        <EpicSessionContext.Provider value={null}>
+          <div className="flex">
+            <EpicSidebarColumn epicId={EPIC_ID} tabId={TAB_ID} side="left" />
+          </div>
+        </EpicSessionContext.Provider>
+      </TooltipProvider>,
+    );
+    expect(screen.queryByTestId("dashboard-dialog")).toBeNull();
+
+    rerender(
+      <TooltipProvider>
+        <EpicSessionContext.Provider value={handle}>
+          <div className="flex">
+            <EpicSidebarColumn epicId={EPIC_ID} tabId={TAB_ID} side="left" />
+          </div>
+        </EpicSessionContext.Provider>
+      </TooltipProvider>,
+    );
+    expect(screen.queryByTestId("dashboard-dialog")).toBeNull();
+    handle.dispose();
+  });
+
+  it("returns focus to a collapsed pinned button even when the click did not pre-focus it", async () => {
+    const handle = buildSessionHandle();
+    act(() => {
+      setTaskTitleAction("dashboard", true);
+      useLeftPanelStore.getState().setMainCollapsed(TAB_ID, true);
+    });
+    renderColumn(handle);
+
+    const more = screen.getByTestId("task-panel-more");
+    more.focus();
+    expect(document.activeElement).toBe(more);
+
+    const dashboard = within(
+      screen.getByTestId("epic-sidebar-collapsed-actions"),
+    ).getByRole("button", { name: "Dashboard" });
+    fireEvent.click(dashboard);
+    await screen.findByTestId("dashboard-dialog");
+
+    await userEvent.setup().keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(document.activeElement).toBe(dashboard);
     handle.dispose();
   });
 
