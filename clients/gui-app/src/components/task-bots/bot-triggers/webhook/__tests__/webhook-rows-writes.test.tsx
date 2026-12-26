@@ -141,7 +141,7 @@ describe("while a Test is under way", () => {
     await user.click(within(row).getByRole("switch"));
 
     expect(opsOf(server, "bindings.state")).toHaveLength(1);
-    expect(isOn(row)).toBe("false");
+    await waitFor(() => expect(isOn(row)).toBe("false"));
     answer();
     await settled();
     expect(announced(row)).toBe("");
@@ -175,11 +175,12 @@ describe("while a Test is under way", () => {
     hold(server, "webhooks.list");
 
     await user.click(within(row).getByRole("switch"));
-    await waitFor(() =>
+    await waitFor(() => {
       expect(
         within(row).getByRole("switch").getAttribute("aria-disabled"),
-      ).toBeNull(),
-    );
+      ).toBeNull();
+      expect(isOn(row)).toBe("false");
+    });
     // The answer is the webhook from before the pause, at an earlier version.
     server.state.webhooks.webhooks = [ALERTS];
     server.state.webhooks.writes = -10;
