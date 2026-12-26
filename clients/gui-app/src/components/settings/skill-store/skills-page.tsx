@@ -69,6 +69,7 @@ import { LOCK_TOOLTIP_VIEWER } from "./skill-dialog-words";
 import { SkillsOffNote } from "./skills-off-note";
 import { SkillsPageShell } from "./skills-page-shell";
 import { SourcesTab } from "./sources-tab";
+import { useComparedChangesReadAhead } from "./skill-version-change";
 import { TraycerSkillDialog } from "./traycer-skill-dialog";
 import { ViewerLock } from "./viewer-lock";
 import { useAskedPage } from "./use-asked-page";
@@ -77,11 +78,12 @@ import { useSkillWriteOnItsWay } from "@/hooks/skill-store/use-skill-store-write
 import { botPlaceOf } from "@/lib/skill-store/skill-applies-to";
 import { sayChangedWhileLooking } from "@/lib/skill-store/skill-store-words";
 import type { SkillsPickEnvironment } from "@/lib/skill-store/skills-pick";
-import type {
-  DeletedSkill,
-  SkillDerivation,
-  SkillList,
-  SkillOwner,
+import {
+  isNewSkill,
+  type DeletedSkill,
+  type SkillDerivation,
+  type SkillList,
+  type SkillOwner,
 } from "@/lib/skill-store/skill-store-answers";
 import {
   listRows,
@@ -450,6 +452,24 @@ function OpenedOverTabs(props: {
   const { environmentId } = environment;
   const { shown, steps, askCount, openManually, onDecided, close, clear } =
     props.selection;
+  // The arrows of the open review, and its decision, lead to one of these.
+  useComparedChangesReadAhead(
+    environmentId,
+    [steps?.next, steps?.previous].flatMap((step) => {
+      const row = read.waiting.find(
+        ({ skill }) => skill.skillId === step?.skillId,
+      );
+      if (row === undefined) return [];
+      const { skill, changes } = row;
+      return [
+        {
+          skillId: skill.skillId,
+          beforeVersion: isNewSkill(skill) ? null : skill.shared,
+          version: changes[0].version,
+        },
+      ];
+    }),
+  );
   return (
     <>
       {shown?.kind === "traycer-skill" ? (

@@ -151,8 +151,13 @@ export function SkillHistory(props: {
         );
   useComparedChangesReadAhead(
     props.environmentId,
-    props.skillId,
-    drawn?.entries.slice(0, ENTRIES_READ_AHEAD) ?? [],
+    (drawn?.entries.slice(0, ENTRIES_READ_AHEAD) ?? []).map(
+      ({ beforeVersion, version }) => ({
+        skillId: props.skillId,
+        beforeVersion,
+        version,
+      }),
+    ),
   );
   // Once History has drawn the entry asked for, it is brought into view: on
   // a long History it may sit far below the newest.
@@ -396,7 +401,7 @@ function EntryComparison(props: {
             : null
         }
         entryFileWhole
-        onDrawn={undefined}
+        onSettled={undefined}
       />
     </div>
   );
