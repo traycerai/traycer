@@ -265,6 +265,7 @@ function changedNotice(
         return "Sent for approval";
       case "raised":
       case "not_raised":
+      case "turned":
       case "mode_set":
         return null;
     }
@@ -787,6 +788,7 @@ function liveOrSentNotice(
         return "Sent for approval";
       case "raised":
       case "not_raised":
+      case "turned":
       case "mode_set":
         return null;
     }
