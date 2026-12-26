@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
-import { AuthService, SupersededAuthEraError } from "@/lib/auth/auth-service";
-import { profileResponse } from "@/components/settings/environment/__tests__/team-chat-auto-archive-test-support";
+import { AuthService } from "@/lib/auth/auth-service";
+import { profileResponse } from "@/lib/auth/__tests__/profile-response";
 import { useAuthStore } from "@/stores/auth/auth-store";
 
 type UserId = "user-a" | "user-b";
@@ -221,22 +221,5 @@ describe("the predicate's callers on A to B to A", () => {
     await adopt("user-a", jwt("fam-1", "1b"));
 
     expect(cloud.onOriginSignIn()).toBe(false);
-  });
-
-  it("refuses setTeamChatAutoArchive with a superseded era", async () => {
-    fixture = await createFixture(jwt("fam-1", "1"));
-    const { auth, adopt } = fixture;
-    const chosen = auth.chosenSignIn();
-
-    await adopt("user-b", jwt("fam-b", "1"));
-    await adopt("user-a", jwt("fam-1", "1b"));
-
-    await expect(
-      auth.setTeamChatAutoArchive(
-        "team-1",
-        { enabled: true, includeUserCreated: false, idleSeconds: 3600 },
-        chosen,
-      ),
-    ).rejects.toBeInstanceOf(SupersededAuthEraError);
   });
 });

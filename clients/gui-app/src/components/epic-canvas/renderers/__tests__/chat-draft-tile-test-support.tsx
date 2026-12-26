@@ -97,7 +97,7 @@ import {
   coolAllEpics,
   warmEpic,
 } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
-import { profileResponse } from "@/components/settings/environment/__tests__/team-chat-auto-archive-test-support";
+import { profileResponse } from "@/lib/auth/__tests__/profile-response";
 import { AuthService } from "@/lib/auth/auth-service";
 import { HostDirectoryService } from "@/lib/host/host-directory-service";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";

@@ -241,20 +241,6 @@ export const GENERAL = defineSettingsSection("general", {
     availableWhen: isAgentFeedbackRowAvailable,
     keywords: ["feedback", "suggestions", "telemetry", "privacy", "sentry"],
   },
-  // Gated on the SELECTED HOST (both `chatAutoArchive.*` methods advertised),
-  // which no shell-level predicate can decide, so it has no entry of its own:
-  // its label and keywords fold into the Agents group, a destination drawn in
-  // every shell (SETTINGS.md, "A result must land somewhere").
-  chatAutoArchive: {
-    kind: "row",
-    group: "agents",
-    search: { contributesTo: "agents" },
-    label: "Archive idle agents automatically",
-    description:
-      "Tidy up agents created by other agents once they go quiet. Applies on all your hosts.",
-    availableWhen: alwaysAvailable,
-    keywords: ["archive", "idle", "inactive", "auto", "cleanup", "timer"],
-  },
   beta: {
     kind: "group",
     search: { anchor: "general-beta" },

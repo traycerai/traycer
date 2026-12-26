@@ -12,7 +12,7 @@ import { legacyProfile } from "@/components/providers/__tests__/profile-pin-fixt
 import type { HostRpcRegistry } from "@/lib/host";
 import type { AuthService } from "@/lib/auth/auth-service";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import { profileResponse } from "@/components/settings/environment/__tests__/team-chat-auto-archive-test-support";
+import { profileResponse } from "@/lib/auth/__tests__/profile-response";
 import {
   createProfileRecordAuthFixture,
   type ProfileRecordAuthFixture,

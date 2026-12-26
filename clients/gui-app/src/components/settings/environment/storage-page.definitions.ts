@@ -58,22 +58,12 @@ export const STORAGE = defineSettingsSection("storage", {
     availableWhen: alwaysAvailable,
     keywords: ["archived", "archive"],
   },
-  // A team's own setting; Personal's is under General ▸ Agents.
-  chatAutoArchive: {
-    kind: "row",
-    group: "archivedChats",
-    search: { contributesTo: "page" },
-    label: "Archive idle agents automatically",
-    description: "Tidy up agents created by other agents once they go quiet.",
-    availableWhen: alwaysAvailable,
-    keywords: ["archive", "idle", "inactive", "auto", "cleanup", "timer"],
-  },
   archivedChatWindow: {
     kind: "row",
     group: "archivedChats",
     search: { contributesTo: "page" },
     label: "When",
-    description: "Counted in the conversation's last activity.",
+    description: "For bots and threads, counted from the last activity.",
     availableWhen: alwaysAvailable,
     keywords: ["archived", "archive", "hours", "days"],
   },

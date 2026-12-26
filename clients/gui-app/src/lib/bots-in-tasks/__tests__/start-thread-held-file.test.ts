@@ -37,7 +37,7 @@ import {
   type FakeStreamSession,
 } from "@traycer-clients/shared/host-transport/__testing__/fake-stream-client";
 import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
-import { profileResponse } from "@/components/settings/environment/__tests__/team-chat-auto-archive-test-support";
+import { profileResponse } from "@/lib/auth/__tests__/profile-response";
 import { useEpicSendChatDraft } from "@/hooks/epic/use-epic-chat-mutations";
 import { useTabHostClient } from "@/hooks/host/use-tab-host-client";
 import { AuthService } from "@/lib/auth/auth-service";

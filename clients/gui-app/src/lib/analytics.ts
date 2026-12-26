@@ -409,7 +409,6 @@ export type AnalyticsSetting =
   | "artifactIconColors"
   | "catalogProbeTimeout"
   | "catalogProbeTimeoutSameForAll"
-  | "chatAutoArchive"
   | "claudeSessionName"
   | "codeFontFamily"
   | "codeFontSize"
@@ -1567,7 +1566,6 @@ const ANALYTICS_SETTINGS = new Set<string>(
     artifactIconColors: true,
     catalogProbeTimeout: true,
     catalogProbeTimeoutSameForAll: true,
-    chatAutoArchive: true,
     claudeSessionName: true,
     codeFontFamily: true,
     codeFontSize: true,

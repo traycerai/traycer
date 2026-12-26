@@ -268,8 +268,8 @@ predicates; it never imports the assembled index or the search consumer.
 - **`details` is the row's full-width tail.** Options a row's control
   governs go in `details`, drawn on a line of their own under the label and
   the control, across the row's whole width; `null` / `false` draw nothing,
-  which is how a row hides its options while its switch is off. Archive idle
-  agents automatically is the caller.
+  which is how a row hides its options while its switch is off. Color icons by
+  type is a caller.
 - **Hand-built regions read the definition too.** The branch-prefix row keeps
   its bespoke layout (the input and its live preview share a line) and writes
   `data-settings-anchor={GENERAL.definitions.branchPrefix.anchor}` and its
@@ -2221,8 +2221,8 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
       the server stops offering stays the choice: the row says which voice
       speaks meanwhile, and so does the call.
   - **Agents** (anchor `general-agents`, `data-testid="settings-general-agents"`):
-    Prevent sleep while running, When you quit Traycer, Worktree branch prefix,
-    Agent feedback and Archive idle agents automatically. These were four groups of one setting each (Running
+    Prevent sleep while running, When you quit Traycer, Worktree branch prefix
+    and Agent feedback. These were four groups of one setting each (Running
     agents, When you quit Traycer, Worktrees, Experimental), which drew four
     headings and four borders around four settings. The rule now is the one
     under "Page shapes": a group holds at least two rows. Each row gates
@@ -2280,61 +2280,6 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
       inside the group's card. The label was "Default branch prefix" under a
       Worktrees heading; with the heading gone the label names worktrees
       itself.
-    - **Archive idle agents automatically** (`ChatAutoArchiveSettingsRow` in
-      `panels/chat-auto-archive-settings-row.tsx`, definition
-      `chatAutoArchive`): the ACCOUNT-wide chat auto-archive setting, read and
-      written through the peer that answers the account-wide pair
-      (`chatAutoArchive.get` / `.set`, hooks under `hooks/chat-auto-archive/`):
-      the computer serving the app when it negotiated them, Traycer cloud
-      otherwise, so it works with no computer. Both keep one cloud row every
-      computer the user runs applies. Rendered only when that peer
-      advertises BOTH methods (two `useHostMethodSupport` calls); otherwise
-      absent. Gated on that peer, so it has no search entry of its
-      own: its label and keywords (archive, idle, inactive, auto, cleanup,
-      timer) contribute to the Agents group. Controls: the main switch
-      (`enabled`), alone in the control slot. Its options sit in the row's
-      `details` slot, an inset group (`bg-foreground/3`, one option per line,
-      label and hint left, control right) drawn only while the policy has
-      loaded and the switch is on; closing it writes nothing. "Archive after"
-      is a preset picker (1 hour, 6 hours, 1 day, 3 days, 7 days, 30 days,
-      filtered to the host's `bounds`) that commits on pick, plus "Custom…",
-      which writes nothing and opens a number-and-unit field: minutes, hours
-      and days, with seconds listed only when the shown value needs them,
-      in the largest unit that states the shown seconds exactly (the shown
-      threshold is the newest save's while one is in flight, else the saved
-      one). A shown value that is no preset is Custom with the field open, and
-      picking a preset drops the field's draft. The presets and the custom
-      field are one value, so one action is one write: the custom value
-      commits on a unit pick, on Enter (not an Enter that confirms an IME
-      composition), and when focus leaves the whole threshold control -
-      moving between the number, the unit picker, the preset picker or
-      either portalled list is not leaving. A value outside `bounds` shows an
-      inline error and writes nothing, and a commit that matches the shown
-      threshold sends nothing. "Include chats I started" (`includeUserCreated`, off by
-      default) is the second line.
-      Under the group, a footnote: "Archived when a host next opens the task.
-      A new message brings a chat back." A never-saved account shows 3600
-      clamped into `bounds`, which is also what the switches write. Every
-      write sends all three fields. A failed read adds "Couldn't read the
-      auto-archive setting from this host." under the description, naming the
-      computer it could not reach only when a computer answers. Controls
-      stay disabled with no error until the viewer id resolves and the read
-      lands. While a save is pending they stay LIVE, unlike the usual
-      disabled-while-pending rule, with `AgentSpinningDots` beside the main
-      switch: saves queue in order (`chatAutoArchiveWriteScope`), the row
-      shows the newest save's policy, and a disabled switch would swallow the
-      click that lands right after the threshold field saved on its way out.
-      Every write is built at event time on the newest unsettled write the
-      row sent (a ref, cleared when that write settles), not on the rendered
-      policy: a touch tap delivers the field's leave-blur and the switch's
-      click in one task, before React has re-rendered. When the newest save
-      is rejected the row drops back to the saved policy; a rejected older
-      save does not, because the newer save queued behind it re-sends its
-      fields. The row body is keyed by the viewer, so an account switch with
-      Settings open drops the outgoing account's draft and stops following
-      its in-flight save. The client never schedules archiving: the
-      host's sweep does, and a task nothing holds open is swept when a host
-      next opens it, which is why the copy makes no wall-clock promise.
   - **Beta** (anchor `general-beta`): one row, **Tracy** (anchor
     `general-tracy`, `tracyEnabled` in `useSettingsStore`, per device, off by
     default). Off, her row is drawn only while a tab of hers is open
@@ -5858,28 +5803,12 @@ min`): "The judge didn't finish in time, so it's asking you instead."
         Options "When the disk is getting full" (no window), "After 7 days",
         "After 14 days", "After 30 days", "After 90 days". Disabled while
         Chats is off, since the window cleans only chats.
-    - **Archived chats**, a card of one row, two on a team:
-      - On a team only, first: **Archive idle agents automatically**
-        (`environment/team-chat-auto-archive-row.tsx`, definition
-        `STORAGE.chatAutoArchive`): "Tidy up chats
-        agents started once they go quiet." The team's own setting, read and saved by the app on
-        the person's sign-in (`GET` / `PUT
-/api/traycer/chat-auto-archive/teams/:teamId` on traycer-server,
-        through the runner host's `getTeamChatAutoArchive` /
-        `setTeamChatAutoArchive` and `hooks/chat-auto-archive/
-use-team-chat-auto-archive.ts`). The same controls as the account
-        row under General ▸ Agents (`ChatAutoArchiveRowView`), with the
-        include line reading "Include chats members started", and the
-        threshold bounded
-        to 1 second to 365 days, so no value outside the route is sent. A
-        team that never saved one shows it off. Anyone the configuration
-        gate does not let change it (`mayChangeConfiguration`) sees the value
-        with the controls greyed out. A failed read adds "Couldn't read this
-        setting." under the description, naming no host, since no computer is
-        in the path; a failed save shows the account row's save toast.
-      - **When**, a select: "Counted from the chat's last activity." Options
-        "Never", "After 4 hours", "After 1 day", "After 7 days", "After 30
-        days". It is independent of Chats, so the switch never disables it.
+    - **Archived chats**, a card of one row:
+      - **When**, a select: "For bots and threads, counted from the last
+        activity." Options "Never", "After 4 hours", "After 1 day", "After 7
+        days", "After 30 days". It is independent of Chats, so the switch
+        never disables it. An archived worker leaves the disk after 4 hours
+        whatever is chosen here.
         Under the card, while Chats is on: "A chat comes back when an agent
         continues it."
     - **File edit snapshots**, a card of one row:
@@ -5943,8 +5872,8 @@ use-team-chat-auto-archive.ts`). The same controls as the account
     drops back like any refused write.
   - The section draws nothing on a host that does not advertise the item
     write (`useHostSupportsMethod`, asked of the host the write goes
-    through). It is keyed by the viewer, like the auto-archive row, so a
-    pending save never outlives an account switch.
+    through). It is keyed by the viewer, so a pending save never outlives an
+    account switch.
   - Neither item changes anything a host reports (`UNREPORTED_ITEM_KINDS`),
     so neither counts toward a computer's settings card, like Sandboxes. Search
     folds every group and row into the Storage page entry
