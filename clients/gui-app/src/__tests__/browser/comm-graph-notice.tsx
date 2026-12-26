@@ -8,7 +8,6 @@ import { CommGraphViewModeToggle } from "@/components/epic-canvas/comm-graph/com
 import { CommGraphOfficeCanvas } from "@/components/epic-canvas/comm-graph/office/comm-graph-office-canvas";
 import { OfficeViewPicker } from "@/components/epic-canvas/comm-graph/office/office-view-picker";
 import { readDesktopHorizontalWheelOwnership } from "@/components/layout/shell/desktop-history-gesture-ownership";
-import { EmptyCommGraph } from "@/components/epic-canvas/renderers/comm-graph-tile";
 import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { SnapshotLoadingProvider } from "@/components/epic-canvas/snapshots/snapshot-loading-context";
 import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
@@ -53,8 +52,7 @@ import "@/index.css";
  * position to before Bot a was there and back; and a text box is there. More
  * buttons ask for the messages around a time, and set the feed loading, failed
  * or held. `?retry-loads` has Try again set it loading. Two buttons set the
- * interface font size. `?empty` puts the notice on the graph of a task without
- * agents, and one more button sets the feed unavailable.
+ * interface font size.
  *
  * `?names=pair` names a with 60 letters and b `Sam`, has the messages of
  * `?messages` go both ways, with a sender to scroll to in every other one, and
@@ -243,32 +241,25 @@ function NoticeOnCanvas(): ReactNode {
           )
         }
       >
-        {query.has("empty") ? (
-          <EmptyCommGraph
-            tileInstanceId="comm-graph-notice-tile"
-            notice={canvasProps.notice}
-          />
-        ) : (
-          <CommGraphTileLayout
-            bar={
-              hasBar ? (
-                <CommGraphTransportBar epicId={EPIC_ID} held={held} />
-              ) : null
-            }
-          >
-            {mode === "graph" ? (
-              <CommGraphCanvas {...canvasProps} />
-            ) : (
-              <CommGraphOfficeCanvas
-                {...canvasProps}
-                officeView={OFFICE_VIEWS[view]}
-                ready
-                onRegisterFlush={noop}
-                viewPicker={<OfficeViewPicker choice={view} onChoose={noop} />}
-              />
-            )}
-          </CommGraphTileLayout>
-        )}
+        <CommGraphTileLayout
+          bar={
+            hasBar ? (
+              <CommGraphTransportBar epicId={EPIC_ID} held={held} />
+            ) : null
+          }
+        >
+          {mode === "graph" ? (
+            <CommGraphCanvas {...canvasProps} />
+          ) : (
+            <CommGraphOfficeCanvas
+              {...canvasProps}
+              officeView={OFFICE_VIEWS[view]}
+              ready
+              onRegisterFlush={noop}
+              viewPicker={<OfficeViewPicker choice={view} onChoose={noop} />}
+            />
+          )}
+        </CommGraphTileLayout>
       </div>
       {[16, 20].map((size) => (
         <button
@@ -301,9 +292,6 @@ function NoticeOnCanvas(): ReactNode {
       </button>
       <button type="button" onClick={() => setFeedState("loading")}>
         Start loading
-      </button>
-      <button type="button" onClick={() => setFeedState("unavailable")}>
-        Make unavailable
       </button>
       <button type="button" onClick={() => setFeedState("failed")}>
         Fail to load

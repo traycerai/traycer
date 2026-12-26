@@ -110,6 +110,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
@@ -1077,6 +1078,108 @@ describe("CommGraphTile", () => {
       total: 0,
       exactHighlight: "none",
     });
+  });
+
+  describe("the focus on a notice as the last agent goes and the first comes", () => {
+    /** Whether the notice's line cuts off what it says. */
+    let isCut = true;
+
+    beforeEach(() => {
+      isCut = true;
+      // jsdom lays nothing out, so the line says it is cut here.
+      vi.spyOn(Element.prototype, "scrollWidth", "get").mockImplementation(
+        function (this: Element) {
+          return isCut && this.hasAttribute("data-comm-graph-notice-line")
+            ? 1
+            : 0;
+        },
+      );
+      harness.teardown();
+      harness.install(EMPTY_SEED, "owner");
+    });
+
+    async function removeChat(chatId: string): Promise<void> {
+      const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+      if (handle === null) throw new Error("the session did not open");
+      await act(async () => {
+        handle.store.getState().applyChatRecordDeltas([
+          {
+            kind: "remove",
+            epicId: EPIC_ID,
+            chatId,
+            ownerUserId: PROFILE.userId,
+            originHostId: HOST_A,
+            ownerEpoch: 0,
+            reason: "deleted",
+          },
+        ]);
+        await Promise.resolve();
+      });
+    }
+
+    /** What the notice says, a button where its line is cut. */
+    const noticeButton = () =>
+      within(screen.getByTestId("comm-graph-notice")).getByRole("button");
+
+    const emptied = async (): Promise<void> => {
+      await removeChat(CHAT_ID);
+      await screen.findByTestId("comm-graph-empty");
+    };
+    const filled = async (): Promise<void> => {
+      await pushResolvedChat(CHAT_ID, "Orchestrator", HOST_A);
+      await screen.findByTestId("comm-graph-canvas");
+    };
+
+    const nothing = async (): Promise<void> => {};
+
+    it.each([
+      {
+        change: "the last agent goes",
+        first: filled,
+        then: emptied,
+        isStillCut: true,
+        focused: noticeButton,
+      },
+      {
+        change: "the last agent goes, with room for the whole notice",
+        first: filled,
+        then: emptied,
+        isStillCut: false,
+        focused: () => screen.getByTestId("comm-graph-empty"),
+      },
+      {
+        change: "the first agent comes",
+        first: nothing,
+        then: filled,
+        isStillCut: true,
+        focused: noticeButton,
+      },
+      {
+        change: "the first agent comes, with room for the whole notice",
+        first: nothing,
+        then: filled,
+        isStillCut: false,
+        focused: () => screen.getByTestId("comm-graph-mode-graph"),
+      },
+    ])(
+      "stays in the graph as $change",
+      async ({ first, then, isStillCut, focused }) => {
+        await renderTile();
+        await screen.findByTestId("comm-graph-empty");
+        await first();
+        const button = noticeButton();
+        act(() => button.focus());
+        expect(document.activeElement).toBe(button);
+
+        isCut = isStillCut;
+        await then();
+
+        await waitFor(() => {
+          expect(document.activeElement).toBe(focused());
+        });
+        expect(button.isConnected).toBe(false);
+      },
+    );
   });
 
   it("owns horizontal swipes across the whole graph", async () => {

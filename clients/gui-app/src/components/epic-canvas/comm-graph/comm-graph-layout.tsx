@@ -28,6 +28,7 @@ export function CommGraphTileLayout(props: {
   return (
     <div
       ref={tileRef}
+      data-comm-graph-tile=""
       className="relative flex h-full min-h-0 w-full min-w-0 flex-col"
     >
       <div className="min-h-0 min-w-0 flex-1">

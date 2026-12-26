@@ -262,7 +262,7 @@ const EMPTY_COMM_GRAPH_FIND_RENDERER: CommGraphFindRenderer = {
   clear: () => undefined,
 };
 
-export function EmptyCommGraph(props: {
+function EmptyCommGraph(props: {
   readonly tileInstanceId: string;
   readonly notice: ReactNode;
 }) {
@@ -563,8 +563,14 @@ export function CommGraphTile(props: CommGraphTileProps) {
   );
 
   const notice = <CommGraphNotice epicId={node.epicId} held={held} />;
+  // In the same layout as the canvases, which stays as the last agent goes: the
+  // focus finds its way from the one to the other by it.
   if (agents.length === 0) {
-    return <EmptyCommGraph tileInstanceId={node.instanceId} notice={notice} />;
+    return (
+      <CommGraphTileLayout bar={null}>
+        <EmptyCommGraph tileInstanceId={node.instanceId} notice={notice} />
+      </CommGraphTileLayout>
+    );
   }
 
   // ONE props object for both renderings: they are two drawings of the same

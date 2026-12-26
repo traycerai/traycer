@@ -10,9 +10,12 @@ export function isHidden(element: Element): boolean {
   return display === "none" || visibility === "hidden";
 }
 
-/** The tile of the graph on whose canvas or in whose notice `element` stands. */
+/**
+ * The tile of the graph on whose canvas or in whose notice `element` stands. It
+ * stays as the graph gets its first agent or loses its last one.
+ */
 export function graphTileOf(element: Element): Element | null {
-  return element.closest("[data-comm-graph-frame]")?.parentElement ?? null;
+  return element.closest("[data-comm-graph-tile]");
 }
 
 /**

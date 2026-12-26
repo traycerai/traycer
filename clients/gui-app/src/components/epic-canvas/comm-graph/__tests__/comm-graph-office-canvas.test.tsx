@@ -155,6 +155,7 @@ import type {
   CommGraphTileViewState,
 } from "@/stores/epics/canvas/types";
 import type { TileFindAdapter } from "@/stores/tile-find";
+import { CommGraphTileLayout } from "@/components/epic-canvas/comm-graph/comm-graph-layout";
 import { CommGraphViewModeToggle } from "@/components/epic-canvas/comm-graph/comm-graph-view-mode-toggle";
 import type { CommGraphOfficeCanvasProps } from "@/components/epic-canvas/comm-graph/office/comm-graph-office-canvas";
 import { OfficeStaticLayer } from "@/components/epic-canvas/comm-graph/office/office-static-layer";
@@ -982,11 +983,17 @@ describe("CommGraphOfficeCanvas", () => {
   it("returns the focus to the view toggle from a panel that Find opened", async () => {
     render(
       withQueryClient(
-        officeElement(new Set([ORCHESTRATOR.id, REVIEWER.id]), STATIC_OFFICE, {
-          modeToggle: (
-            <CommGraphViewModeToggle mode="office" onModeChange={vi.fn()} />
-          ),
-        }),
+        <CommGraphTileLayout bar={null}>
+          {officeElement(
+            new Set([ORCHESTRATOR.id, REVIEWER.id]),
+            STATIC_OFFICE,
+            {
+              modeToggle: (
+                <CommGraphViewModeToggle mode="office" onModeChange={vi.fn()} />
+              ),
+            },
+          )}
+        </CommGraphTileLayout>,
       ),
     );
     setIntersecting(true);
