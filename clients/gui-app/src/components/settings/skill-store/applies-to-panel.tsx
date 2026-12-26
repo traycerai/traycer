@@ -210,7 +210,8 @@ function AppliesToPanel(props: {
   );
   const [onTop] = useState(() => placesByTask(props.start));
   const [search, setSearch] = useState("");
-  const query = useDebouncedValue(search.trim(), SEARCH_DEBOUNCE_MS);
+  const typed = search.trim();
+  const query = useDebouncedValue(typed, SEARCH_DEBOUNCE_MS);
   const line =
     selection === null || props.appliesNow === null
       ? null
@@ -255,6 +256,7 @@ function AppliesToPanel(props: {
       </InputGroup>
       <TaskAndBotBoxes
         environment={environment}
+        typed={typed}
         query={query}
         onTop={onTop}
         selection={selection}
@@ -322,12 +324,14 @@ function WideBox(props: {
 /**
  * The environment's tasks and bots this person can open, whose name holds what
  * is searched, a page at a time as the list is scrolled; with nothing searched,
- * `onTop` before them. Until a search is answered, the rows of the one before
- * stay in sight and cannot be used. The search answers the environment's own
- * row too, which is not a box here.
+ * `onTop` before them. Until what is typed is answered, the rows of the search
+ * before stay in sight and cannot be used. The search answers the environment's
+ * own row too, which is not a box here.
  */
 function TaskAndBotBoxes(props: {
   readonly environment: SkillsPickEnvironment;
+  /** What the search box holds, which `query` follows once typing pauses. */
+  readonly typed: string;
   readonly query: string;
   readonly onTop: readonly PlacesOfTask[];
   readonly selection: AppliesTo | null;
@@ -342,6 +346,7 @@ function TaskAndBotBoxes(props: {
   });
   /** The search whose rows these are. */
   const query = list.data?.pages[0].query ?? props.query;
+  const waits = query !== props.typed;
   const onTop = query === "" ? props.onTop : [];
   const keysOnTop = new Set(
     onTop.flatMap(({ places }) => places.map(taskOrBotKey)),
@@ -369,45 +374,53 @@ function TaskAndBotBoxes(props: {
     />
   );
   return (
-    <div
-      // Each search's rows start at the top.
-      key={query}
-      // A tick on a row of the search before could be on one the next answer
-      // no longer shows.
-      inert={list.isPlaceholderData}
-      onScroll={(event) => {
-        // A failed page waits for its Retry rather than being asked again
-        // on every scroll.
-        if (!list.hasNextPage || list.isFetchNextPageError) return;
-        const pane = event.currentTarget;
-        const left = pane.scrollHeight - pane.clientHeight - pane.scrollTop;
-        if (left <= NEXT_PAGE_MARGIN_PX)
-          void list.fetchNextPage({ cancelRefetch: false });
-      }}
-      className="max-h-60 min-h-0 overflow-y-auto overscroll-contain"
-    >
-      {onTop.map(({ under, places }) => (
-        // Apart, or a task with its own box reads as one of the task above.
-        <ul
-          key={taskOrBotKey(places[0])}
-          className="flex flex-col gap-px not-first:mt-2"
-        >
-          {under === null ? null : (
-            <li className="truncate px-2 pt-1 text-ui-xs text-muted-foreground">
-              {under}
-            </li>
-          )}
-          {places.map(box)}
-        </ul>
-      ))}
-      {onTop.length > 0 && others?.length !== 0 ? (
-        <Separator className="my-1" />
+    <>
+      <div
+        // Each search's rows start at the top.
+        key={query}
+        // A tick on one of these could be on a row the next answer no longer
+        // shows.
+        inert={waits}
+        onScroll={(event) => {
+          // A failed page waits for its Retry rather than being asked again
+          // on every scroll.
+          if (!list.hasNextPage || list.isFetchNextPageError) return;
+          const pane = event.currentTarget;
+          const left = pane.scrollHeight - pane.clientHeight - pane.scrollTop;
+          if (left <= NEXT_PAGE_MARGIN_PX)
+            void list.fetchNextPage({ cancelRefetch: false });
+        }}
+        className="max-h-60 min-h-0 overflow-y-auto overscroll-contain"
+      >
+        {onTop.map(({ under, places }) => (
+          // Apart, or a task with its own box reads as one of the task above.
+          <ul
+            key={taskOrBotKey(places[0])}
+            className="flex flex-col gap-px not-first:mt-2"
+          >
+            {under === null ? null : (
+              <li className="truncate px-2 pt-1 text-ui-xs text-muted-foreground">
+                {under}
+              </li>
+            )}
+            {places.map(box)}
+          </ul>
+        ))}
+        {onTop.length > 0 && others?.length !== 0 ? (
+          <Separator className="my-1" />
+        ) : null}
+        {others === undefined ? null : (
+          <ul className="flex flex-col gap-px">{others.map(box)}</ul>
+        )}
+        <ListEnd list={list} />
+      </div>
+      {waits ? (
+        // Said, not shown: the rows look the same while they wait.
+        <p role="status" className="sr-only">
+          Loading…
+        </p>
       ) : null}
-      {others === undefined ? null : (
-        <ul className="flex flex-col gap-px">{others.map(box)}</ul>
-      )}
-      <ListEnd list={list} />
-    </div>
+    </>
   );
 }
 
