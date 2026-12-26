@@ -2747,7 +2747,10 @@ describe("mission control: one empty console of a tier says reserve", () => {
     if (MISSION_CONTROL_VIEW.spareDesks === null) {
       throw new Error("expected Mission control to draw empty consoles");
     }
-    const spare = MISSION_CONTROL_VIEW.spareDesks(layout, input, new Set());
+    const spare = MISSION_CONTROL_VIEW.spareDesks(layout, input, {
+      lent: new Map(),
+      owed: new Map(),
+    });
     const drawnEmpty = [...layout.seats.values()].filter(
       (seat) => seat.kind === "console" && spare.seatIds.has(seat.seatId),
     );

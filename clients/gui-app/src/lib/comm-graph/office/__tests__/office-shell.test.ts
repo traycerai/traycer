@@ -1,13 +1,22 @@
 /**
- * The shell (size, beds, chairs, a capacity on a sign) only grows. One
- * exception, once per opened office: at the first settle, when the history is
- * whole for the first time, the office is laid out anew with the draft as its
- * minimum. It keeps every computer the draft had and is never narrower and never
- * has fewer desks, beds, chairs or civic seats; only its height (City: its
- * depth) may come down.
+ * The shell only grows: its size, its capacity for desks, beds, chairs and civic
+ * seats, and a capacity on a sign. Capacity is counted per computer (City: per
+ * district), whether or not a desk is drawn at the moment. One exception, once
+ * per opened office: at the first settle, when the history is whole for the
+ * first time, the office is laid out anew with the draft as its minimum. It
+ * keeps every computer, is never narrower and never has less capacity; only its
+ * height (City: depth) may come down. Floor and Campus draw no empty desk: the
+ * desks drawn follow the people shown, and size, beds, chairs and civic seats
+ * are held. Civic seats are the beds and the chairs.
  */
 import { describe, expect, it } from "vitest";
 import {
+  capacityOf,
+  type Tally,
+} from "@/lib/comm-graph/office/__tests__/office-drawn";
+import type { OfficeMeasure } from "@/lib/comm-graph/office/__tests__/office-drawn-kinds";
+import {
+  agent,
   HQ,
   inputAt,
   layoutOf,
@@ -37,7 +46,7 @@ interface Window {
 const WIDE: Window = { width: 1400, height: 820 };
 const NARROW: Window = { width: 500, height: 900 };
 
-/** Floor and Campus have one desk for each person, so desks are not shell. */
+/** Floor and Campus seat everybody anew and draw no empty desk. */
 function seatsEverybodyAnew(viewId: OfficeViewId): boolean {
   return viewId === "floor" || viewId === "campus";
 }
@@ -91,39 +100,47 @@ interface Shell {
   readonly cols: number;
   readonly rows: number;
   readonly computers: ReadonlyArray<string | null>;
-  readonly beds: number;
-  readonly chairs: number;
-  readonly civicSeats: number;
-  readonly desks: number;
+  /** By kind of seat, how many each computer has. */
+  readonly capacity: ReadonlyMap<OfficeMeasure, Tally>;
 }
 
 function shellOf(layout: OfficeLayout): Shell {
-  const seats = [...layout.seats.values()];
   return {
     cols: layout.cols,
     rows: layout.rows,
     computers: layout.floors.map((floor) => floor.hostId),
-    beds: seats.filter((seat) => seat.kind === "bed").length,
-    chairs: seats.filter((seat) => seat.kind === "lounge").length,
-    civicSeats: seats.filter((seat) => seat.civicRoomId !== null).length,
-    desks: seats.filter(
-      (seat) => seat.kind === "desk" || seat.kind === "console",
-    ).length,
+    capacity: capacityOf(layout),
   };
 }
 
-type Measure = "cols" | "rows" | "beds" | "chairs" | "civicSeats" | "desks";
+type Measure = "cols" | "rows" | OfficeMeasure;
 
 /** What no step may bring down, in this view. */
 function heldBy(viewId: OfficeViewId): ReadonlyArray<Measure> {
   const all: ReadonlyArray<Measure> = [
     "cols",
     "rows",
-    "beds",
-    "chairs",
-    "civicSeats",
+    "beds there are",
+    "chairs there are",
   ];
-  return seatsEverybodyAnew(viewId) ? all : [...all, "desks"];
+  return seatsEverybodyAnew(viewId) ? all : [...all, "desks there are"];
+}
+
+/** Where `after` has less of this than `before`. */
+function lossesOf(
+  before: Shell,
+  after: Shell,
+  measure: Measure,
+): ReadonlyArray<string> {
+  if (measure === "cols" || measure === "rows") {
+    return after[measure] < before[measure]
+      ? [`${measure} ${before[measure]} to ${after[measure]}`]
+      : [];
+  }
+  return [...(before.capacity.get(measure) ?? [])].flatMap(([host, count]) => {
+    const left = after.capacity.get(measure)?.get(host) ?? 0;
+    return left < count ? [`${measure} on ${host}: ${count} to ${left}`] : [];
+  });
 }
 
 /** The measures of `after` that are under `before`'s, and computers gone. */
@@ -133,13 +150,49 @@ function losses(
   measures: ReadonlyArray<Measure>,
 ): ReadonlyArray<string> {
   return [
-    ...measures
-      .filter((measure) => after[measure] < before[measure])
-      .map((measure) => `${measure} ${before[measure]} to ${after[measure]}`),
+    ...measures.flatMap((measure) => lossesOf(before, after, measure)),
     ...before.computers
       .filter((hostId) => !after.computers.includes(hostId))
       .map((hostId) => `computer ${String(hostId)} gone`),
   ];
+}
+
+/** How many of these people each computer has, keyed as the desks are. */
+function peopleOn(people: ReadonlyArray<OfficeAgentInput>): Tally {
+  const tally = new Map<string, number>();
+  for (const { hostId } of people) {
+    const key = JSON.stringify(hostId);
+    tally.set(key, (tally.get(key) ?? 0) + 1);
+  }
+  return tally;
+}
+
+/** The desks an office draws, and how many of them each computer has. */
+function drawnDesks(drawing: Drawing): Tally {
+  const layout = layoutOf(drawing.scene);
+  const tally = new Map<string, number>();
+  for (const seatId of drawing.drawnSeats().keys()) {
+    const seat = layout.seats.get(seatId);
+    if (seat?.kind !== "desk" || seat.civicRoomId !== null) continue;
+    const key = JSON.stringify(layout.floors[seat.floorIndex].hostId);
+    tally.set(key, (tally.get(key) ?? 0) + 1);
+  }
+  return tally;
+}
+
+interface Drawing {
+  readonly scene: OfficeScene;
+  readonly drawnSeats: () => ReadonlyMap<string, string | null>;
+}
+
+/** In Floor and Campus, a desk is drawn for each of the people and no other. */
+function expectDesksToFollow(
+  viewId: OfficeViewId,
+  drawing: Drawing,
+  people: ReadonlyArray<OfficeAgentInput>,
+): void {
+  if (!seatsEverybodyAnew(viewId)) return;
+  expect(drawnDesks(drawing)).toEqual(peopleOn(people));
 }
 
 /** `view`, counting the plans it is asked for. */
@@ -193,7 +246,8 @@ describe("an office after people come and go", () => {
     "$viewId at $window.width wide is never smaller after any step",
     ({ viewId, window }) => {
       const { view, count } = counting(OFFICE_VIEWS[viewId]);
-      const scene = new OfficeScene(view, null);
+      const drawing = sceneDrawing(view);
+      const { scene } = drawing;
       const lost: string[] = [];
       let before: Shell | null = null;
       let plansBeforeArrival = 0;
@@ -207,6 +261,7 @@ describe("an office after people come and go", () => {
           plansBeforeArrival = plans;
           plansAtArrival = count.plans;
         }
+        expectDesksToFollow(viewId, drawing, moment.people);
         const after = shellOf(layoutOf(scene));
         if (before !== null) {
           lost.push(
@@ -231,7 +286,8 @@ describe("a feed that falls behind and catches up", () => {
     "%s neither comes down nor moves anybody at the catch-up",
     (viewId) => {
       const { view, count } = counting(OFFICE_VIEWS[viewId]);
-      const { scene, drawnSeats } = sceneDrawing(view);
+      const drawing = sceneDrawing(view);
+      const { scene, drawnSeats } = drawing;
       const joined = [...HANDFUL, ...on("host-c", solos("n", 3, 500))];
       scene.sync(sceneInput(live(LARGE, WIDE)));
       scene.sync(sceneInput(live(HANDFUL, WIDE)));
@@ -244,6 +300,7 @@ describe("a feed that falls behind and catches up", () => {
       scene.sync(sceneInput(live(joined, WIDE)));
 
       expect(losses(small, shellOf(behind), heldBy(viewId))).toEqual([]);
+      expectDesksToFollow(viewId, drawing, joined);
       expect(drawnSeats()).toEqual(seated);
       expect(count.plans).toBe(plans);
       if (seatsEverybodyAnew(viewId)) expect(layoutOf(scene)).toBe(behind);
@@ -269,12 +326,13 @@ function settled(
   drafts: ReadonlyArray<OfficeSceneInput>,
   people: ReadonlyArray<OfficeAgentInput>,
 ) {
-  const scene = new OfficeScene(view, null);
+  const drawing = sceneDrawing(view);
+  const { scene } = drawing;
   drafts.forEach((input) => scene.sync(input));
   const draft = layoutOf(scene);
   scene.takeShift();
   scene.sync(sceneInput(live(people, WIDE)));
-  return { scene, draft, after: layoutOf(scene) };
+  return { ...drawing, draft, after: layoutOf(scene) };
 }
 
 const CROWD = solos("q", 198, 600);
@@ -297,11 +355,16 @@ describe("the first settle", () => {
         [...SOLOS_A, ...SOLOS_B, ...gone],
       );
 
-      const { draft, after } = settled(OFFICE_VIEWS[viewId], drafts, HANDFUL);
+      const office = settled(OFFICE_VIEWS[viewId], drafts, HANDFUL);
 
       expect(
-        losses(shellOf(draft), shellOf(after), keptAtFirstSettle(viewId)),
+        losses(
+          shellOf(office.draft),
+          shellOf(office.after),
+          keptAtFirstSettle(viewId),
+        ),
       ).toEqual([]);
+      expectDesksToFollow(viewId, office, HANDFUL);
     },
   );
 
@@ -348,6 +411,149 @@ describe("the first settle", () => {
       openedAt(OFFICE_VIEWS.building, live(BOSS, WIDE)).rows,
     );
     expect(scene.takeShift()).toBeNull();
+  });
+});
+
+describe("people leaving while the history is on its way", () => {
+  it.each(OFFICE_VIEW_IDS)(
+    "%s never comes down before the history is whole, nor narrows then",
+    (viewId) => {
+      const drawing = sceneDrawing(OFFICE_VIEWS[viewId]);
+      const { scene } = drawing;
+      const lost: string[] = [];
+      let before: Shell | null = null;
+      const onTheWay = [LARGE, ON_COMPUTERS, HANDFUL, OTHER_COMPUTER, []].map(
+        (people) => ({ ...live(people, WIDE), feedSettled: false }),
+      );
+
+      [...onTheWay, live(HANDFUL, WIDE)].forEach((moment) => {
+        scene.sync(sceneInput(moment));
+        expectDesksToFollow(viewId, drawing, moment.people);
+        const after = shellOf(layoutOf(scene));
+        const held = moment.feedSettled
+          ? keptAtFirstSettle(viewId)
+          : heldBy(viewId);
+        if (before !== null) lost.push(...losses(before, after, held));
+        before = after;
+      });
+
+      expect(lost).toEqual([]);
+    },
+  );
+});
+
+/** The head of each of two computers, and a chat under the first one. */
+const HEAD_1 = on("h1", [agent("head-1", null, 10)]);
+const HEAD_2 = on("h2", [agent("head-2", null, 11)]);
+const CHAT = on("h1", [agent("chat", "head-1", 12)]);
+
+/** Who is in the draft and at the settle, and the City's lots on h1 and h2. */
+const TWO_COMPUTERS = [
+  {
+    title: "a chat leaves",
+    drafted: [...HEAD_1, ...HEAD_2, ...CHAT],
+    whole: [...HEAD_1, ...HEAD_2],
+    lots: { drafted: [7, 5], whole: [7, 5] },
+  },
+  {
+    title: "the only one on a computer leaves",
+    drafted: [...HEAD_1, ...HEAD_2],
+    whole: HEAD_2,
+    lots: { drafted: [5, 5], whole: [6, 5] },
+  },
+  {
+    title: "the head of a computer and the chat there leave",
+    drafted: [...HEAD_1, ...HEAD_2, ...CHAT],
+    whole: HEAD_2,
+    lots: { drafted: [7, 5], whole: [9, 5] },
+  },
+  {
+    title: "both heads leave",
+    drafted: [...HEAD_1, ...HEAD_2],
+    whole: [],
+    lots: { drafted: [5, 5], whole: [6, 6] },
+  },
+  {
+    title: "a head arrives where there was none",
+    drafted: [...HEAD_2, ...CHAT],
+    whole: [...HEAD_1, ...HEAD_2, ...CHAT],
+    lots: { drafted: [6, 5], whole: [7, 5] },
+  },
+];
+
+function twoComputers(
+  view: OfficeView,
+  drafted: ReadonlyArray<OfficeAgentInput>,
+  whole: ReadonlyArray<OfficeAgentInput>,
+) {
+  const draft = { ...live(drafted, WIDE), feedSettled: false };
+  return settled(view, [sceneInput(draft)], whole);
+}
+
+function lotsOnBoth(layout: OfficeLayout): ReadonlyArray<number | undefined> {
+  const desks = capacityOf(layout).get("desks there are");
+  return ["h1", "h2"].map((hostId) => desks?.get(JSON.stringify(hostId)));
+}
+
+function hasCornerOffice(layout: OfficeLayout, agentId: string): boolean {
+  const desk = layout.desks.get(agentId);
+  return desk !== undefined && layout.seats.get(desk.seatId)?.manager === true;
+}
+
+describe("the first settle on two computers", () => {
+  it.each(
+    OFFICE_VIEW_IDS.flatMap((viewId) =>
+      TWO_COMPUTERS.map((variant) => ({ viewId, ...variant })),
+    ),
+  )(
+    "$viewId keeps what each computer had when $title",
+    ({ viewId, drafted, whole }) => {
+      const office = twoComputers(OFFICE_VIEWS[viewId], drafted, whole);
+
+      expect(
+        losses(
+          shellOf(office.draft),
+          shellOf(office.after),
+          keptAtFirstSettle(viewId),
+        ),
+      ).toEqual([]);
+      expectDesksToFollow(viewId, office, whole);
+    },
+  );
+
+  it.each(TWO_COMPUTERS)(
+    "City counts its lots when $title",
+    ({ drafted, whole, lots }) => {
+      const { draft, after } = twoComputers(OFFICE_VIEWS.city, drafted, whole);
+
+      expect(lotsOnBoth(draft)).toEqual(lots.drafted);
+      expect(lotsOnBoth(after)).toEqual(lots.whole);
+    },
+  );
+
+  it.each(OFFICE_VIEW_IDS)(
+    "%s has room again for a head who comes back later",
+    (viewId) => {
+      const both = [...HEAD_1, ...HEAD_2];
+      const office = twoComputers(OFFICE_VIEWS[viewId], both, HEAD_2);
+      const { after, scene } = office;
+
+      scene.sync(sceneInput(live(both, WIDE)));
+
+      const back = layoutOf(scene);
+      expect(losses(shellOf(after), shellOf(back), heldBy(viewId))).toEqual([]);
+      expect(back.desks.has("head-1")).toBe(true);
+      expectDesksToFollow(viewId, office, both);
+    },
+  );
+
+  it("gives the City's head who comes back a corner office", () => {
+    const both = [...HEAD_1, ...HEAD_2];
+    const { scene } = twoComputers(OFFICE_VIEWS.city, both, HEAD_2);
+
+    scene.sync(sceneInput(live(both, WIDE)));
+
+    expect(hasCornerOffice(layoutOf(scene), "head-1")).toBe(true);
   });
 });
 

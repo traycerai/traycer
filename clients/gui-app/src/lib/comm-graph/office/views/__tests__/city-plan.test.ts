@@ -3236,3 +3236,65 @@ describe("City: whoever is not there yields the seat they had", () => {
     expect(seats.coming).toBe(seats.theirs);
   });
 });
+
+describe("City: a draft with a corner office", () => {
+  const head = officeAgent({
+    id: "head",
+    hostId: "h1",
+    parentId: null,
+    createdAt: 1,
+  });
+  const chat = officeAgent({
+    id: "chat",
+    hostId: "h1",
+    parentId: "head",
+    createdAt: 2,
+  });
+
+  function inputOf(
+    agents: ReadonlyArray<OfficeAgentInput>,
+    draft: OfficeLayout | null,
+  ): OfficePlanInput {
+    return {
+      agents,
+      partition: shownOfficePopulation({
+        agents,
+        namedAgentIds: new Set(agents.map((agent) => agent.id)),
+      }),
+      occupancy: new Map(),
+      needsCapacity: [],
+      placesHad: new Map(),
+      atWork: new Set(),
+      activityById: new Map(),
+      viewport: VIEWPORT_1280,
+      previous: null,
+      draft,
+    };
+  }
+
+  function lotsOf(layout: OfficeLayout) {
+    const blocks = readCityFrozen(layout)?.blocks ?? [];
+    const count = (isCorner: boolean): number =>
+      blocks
+        .filter((block) => (block.kind === "hq") === isCorner)
+        .reduce((sum, block) => sum + block.capacity, 0);
+    return { corner: count(true), forAnybody: count(false) };
+  }
+
+  const drafted = planCity(inputOf([head, chat], null));
+
+  it.each([
+    { title: "gone", whole: [chat], corner: 0, forAnybody: 7 },
+    { title: "still there", whole: [head, chat], corner: 1, forAnybody: 6 },
+  ])(
+    "has as many lots as the draft with the head $title",
+    ({ whole, corner, forAnybody }) => {
+      expect(lotsOf(drafted)).toEqual({ corner: 1, forAnybody: 6 });
+
+      expect(lotsOf(planCity(inputOf(whole, drafted)))).toEqual({
+        corner,
+        forAnybody,
+      });
+    },
+  );
+});

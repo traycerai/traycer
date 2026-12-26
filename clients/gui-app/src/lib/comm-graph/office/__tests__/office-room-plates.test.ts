@@ -44,14 +44,46 @@ describe("a room and somebody who is not shown yet", () => {
     );
 
     expect(Array.from(plates)).toEqual([
-      ["team", [{ group: "a", agentIds: ["a", "a1"] }]],
-      ["open", [{ group: null, agentIds: ["s"] }]],
+      [
+        "team",
+        [{ group: "a", agentIds: ["a", "a1"], seatedAgentIds: ["a", "a1"] }],
+      ],
+      ["open", [{ group: null, agentIds: ["s"], seatedAgentIds: ["s"] }]],
+    ]);
+  });
+
+  it("gives each room of a team in two rooms its own people, out of the whole team", () => {
+    const plates = officeRoomPlates(
+      [
+        { roomId: "first", plannedFor: "a", agentIds: ["a"] },
+        { roomId: "second", plannedFor: "a", agentIds: ["a1", "s"] },
+      ],
+      PARTITION,
+    );
+
+    expect(Array.from(plates)).toEqual([
+      ["first", [{ group: "a", agentIds: ["a", "a1"], seatedAgentIds: ["a"] }]],
+      [
+        "second",
+        [
+          { group: "a", agentIds: ["a", "a1"], seatedAgentIds: ["a1"] },
+          { group: null, agentIds: ["s"], seatedAgentIds: ["s"] },
+        ],
+      ],
     ]);
   });
 
   it("leaves that desk with the plate before it", () => {
-    const first = { group: "a", agentIds: ["a", "a1"] };
-    const second = { group: "b", agentIds: ["b", "b1"] };
+    const first = {
+      group: "a",
+      agentIds: ["a", "a1"],
+      seatedAgentIds: ["a", "a1"],
+    };
+    const second = {
+      group: "b",
+      agentIds: ["b", "b1"],
+      seatedAgentIds: ["b", "b1"],
+    };
     const partition = partitionOfficePopulation({
       agents: [
         ...AGENTS,
@@ -121,7 +153,8 @@ describe("relettering a layout", () => {
     { field: "width", sign: { ...SIGN, widthTiles: 5 } },
     { field: "column", sign: { ...SIGN, tile: { col: 3, row: 3 } } },
     { field: "row", sign: { ...SIGN, tile: { col: 2, row: 4 } } },
-    { field: "duty as a board", sign: { ...SIGN, isBoardToo: true } },
+    { field: "board beside it", sign: { ...SIGN, boardTiles: 1 } },
+    { field: "people counted", sign: { ...SIGN, seatedAgentIds: ["a"] } },
   ])("takes a sign whose $field alone changed", ({ sign }) => {
     const layout = lettered();
 

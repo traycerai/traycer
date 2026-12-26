@@ -1,3 +1,4 @@
+import { OFFICE_SIGN_PLATE_MAX_CHARS } from "@/lib/comm-graph/office/office-signs";
 import { cleanup, renderHook } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 import { useCommGraphTimelineProjection } from "@/components/epic-canvas/comm-graph/use-comm-graph-timeline";
@@ -1424,8 +1425,34 @@ describe("Campus view: two groups in one room", () => {
       ["plate", "a", "a", 2, 13, 2],
       ["plate", "a", "a", 13, 13, 2],
       // At the solo's own desk, clear of the room's title.
-      ["plate", "Bullpen · 1 solos", null, 16, 15, 2],
+      ["plate", "Bullpen · 1", null, 16, 15, 2],
     ]);
+  });
+});
+
+describe("Campus view: a cabin of solos", () => {
+  function cabinNames(
+    steps: ReadonlyArray<ReadonlyArray<OfficeAgentInput>>,
+  ): ReadonlyArray<string> {
+    const { scene } = shownInTurn("campus", steps);
+    return layoutOf(scene).rooms.map((room) => room.name);
+  }
+
+  it.each([
+    { count: 1, name: "Bullpen · 1" },
+    { count: 10, name: "Bullpen · 10" },
+    { count: 120, name: "Bullpen 120" },
+  ])("is named with all of its $count solos", ({ count, name }) => {
+    const names = cabinNames([[HQ, ...solos("s", count, 100)]]);
+
+    expect(names).toContain(name);
+    expect(name.length).toBeLessThanOrEqual(OFFICE_SIGN_PLATE_MAX_CHARS);
+  });
+
+  it("is named for no number once its solos have gone", () => {
+    expect(cabinNames([[HQ, ...solos("s", 2, 100)], [HQ]])).toContain(
+      "Bullpen",
+    );
   });
 });
 
@@ -3166,14 +3193,17 @@ describe("an office with fewer desks than a new one would have", () => {
   const extra = solos("m", 60, 300);
   const crowd = [...EVERYONE, ...extra];
 
-  it("counts a lent desk among the ones to spare, wherever it was built", () => {
+  it("has one desk less to spare while one is lent, wherever that was built", () => {
     const layout = OFFICE_VIEWS.building.plan(
       planInput(allNamed(crowd), null, new Map()),
     );
     const { spareDesks } = OFFICE_VIEWS.building;
     if (spareDesks === null) throw new Error("expected Building to draw desks");
     const few = planInput(allNamed(EVERYONE), null, new Map());
-    const chosen = spareDesks(layout, few, new Set()).seatIds;
+    const chosen = spareDesks(layout, few, {
+      lent: new Map(),
+      owed: new Map(),
+    }).seatIds;
     const taken = new Set(
       [...layout.desks.values()].map((desk) => desk.seatId),
     );
@@ -3185,10 +3215,13 @@ describe("an office with fewer desks than a new one would have", () => {
     );
     const lent = left[left.length - 1].seatId;
 
-    const spare = spareDesks(layout, few, new Set([lent])).seatIds;
+    const spare = spareDesks(layout, few, {
+      lent: new Map([[lent, "held"]]),
+      owed: new Map(),
+    }).seatIds;
 
-    expect(spare).toContain(lent);
-    expect(spare.size).toBe(chosen.size);
+    expect(spare).not.toContain(lent);
+    expect(spare.size).toBe(chosen.size - 1);
   });
 
   it("offers no HQ lot in City, however many lots would be built", () => {
@@ -3203,7 +3236,7 @@ describe("an office with fewer desks than a new one would have", () => {
     const spare = spareDesks(
       layout,
       planInput(allNamed(left), null, new Map()),
-      new Set(),
+      { lent: new Map(), owed: new Map() },
     );
 
     expect(layout.seats.get(lot)?.manager).toBe(true);

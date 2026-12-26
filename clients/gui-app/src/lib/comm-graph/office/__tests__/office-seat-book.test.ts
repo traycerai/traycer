@@ -1334,7 +1334,7 @@ describe("OfficeSeatBook", () => {
     // `vacated` before `endClaim` answers a question that has not been asked
     // yet: the agent never said it wanted to leave, so its claim is still
     // held and the seat is still its effective one.
-    book.vacated("A");
+    expect(book.vacated("A")).toBe(false);
     expect(book.effectiveSeat("A")?.seatId).toBe("desk-1");
     expect(book.occupant("desk-1")).toBe("A");
     assertNoDoubleBooking(book);
@@ -1342,7 +1342,7 @@ describe("OfficeSeatBook", () => {
     // The normal path still works afterwards.
     book.endClaim("A");
     expect(book.effectiveSeat("A")?.seatId).toBe("cubby-a");
-    book.vacated("A");
+    expect(book.vacated("A")).toBe(true);
     expect(book.occupant("desk-1")).toBeNull();
     assertNoDoubleBooking(book);
   });
@@ -2407,11 +2407,13 @@ describe("OfficeSeatBook: the places people had", () => {
   it("says which desks are lent", () => {
     const book = new OfficeSeatBook();
     seat(book, { A: "cubby-1" });
-    expect(book.lentSeatIds()).toEqual(new Set());
+    expect(book.lentDesks()).toEqual(new Map());
 
     book.claim("A", wake(ROOM, 0));
+    expect(book.lentDesks()).toEqual(new Map([["desk-1", "held"]]));
 
-    expect(book.lentSeatIds()).toEqual(new Set(["desk-1"]));
+    book.endClaim("A");
+    expect(book.lentDesks()).toEqual(new Map([["desk-1", "releasing"]]));
   });
 
   it("seats somebody who woke at the very desk it has when a plan gives it that one", () => {
@@ -2517,7 +2519,7 @@ describe("OfficeSeatBook: somebody on another computer", () => {
 
     moveToTheSecond(book, "cubby-2");
 
-    expect(book.lentSeatIds()).toEqual(new Set());
+    expect(book.lentDesks()).toEqual(new Map());
     expect(book.effectiveSeat("x")?.seatId).toBe("cubby-2");
   });
 
@@ -2572,7 +2574,16 @@ describe("OfficeSeatBook: a desk in the room of a team that is there", () => {
     book.noteSpareDesks({
       ...NO_SPARE_DESKS,
       plates: new Map([
-        [ROOM, [{ group: lead.id, agentIds: [lead.id, member.id] }]],
+        [
+          ROOM,
+          [
+            {
+              group: lead.id,
+              agentIds: [lead.id, member.id],
+              seatedAgentIds: [lead.id, member.id],
+            },
+          ],
+        ],
       ]),
     });
 

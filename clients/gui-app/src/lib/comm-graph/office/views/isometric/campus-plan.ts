@@ -100,6 +100,7 @@ import {
   type IsoPlacedBlock,
   type IsoPlanIndex,
 } from "@/lib/comm-graph/office/views/isometric/iso-plan-core";
+import { OFFICE_SIGN_PLATE_MAX_CHARS } from "@/lib/comm-graph/office/office-signs";
 import type {
   OfficeFacts,
   OfficePlanInput,
@@ -1141,14 +1142,23 @@ function shellsOf(before: OfficeLayout | null): CampusFrozen["shells"] {
   return isCampusFrozen(before?.frozen) ? before.frozen.shells : new Map();
 }
 
+/**
+ * A bullpen and how many are in it, within the length a plate is cut to: cut, a
+ * number reads as another one.
+ */
+function bullpenName(solos: number): string {
+  if (solos === 0) return "Bullpen";
+  const full = `Bullpen · ${solos}`;
+  return full.length <= OFFICE_SIGN_PLATE_MAX_CHARS ? full : `Bullpen ${solos}`;
+}
+
 /** Names every cabin after whoever is in it now. */
 function letterCampus(layout: OfficeLayout, facts: OfficeFacts): OfficeLayout {
   const { frozen } = layout;
   if (!isCampusFrozen(frozen)) return layout;
   return isoLetterRooms(layout, facts, {
     plannedFor: frozen.plannedFor,
-    soloRoomName: (solos) =>
-      solos === 0 ? "Bullpen" : `Bullpen · ${solos} solos`,
+    soloRoomName: bullpenName,
     platesSolos: true,
   });
 }

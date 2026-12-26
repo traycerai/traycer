@@ -25,6 +25,7 @@ import {
   chooseSpareDesks,
   desksToHave,
   NO_SPARE_DESKS,
+  type OfficeDeskLoans,
   type OfficeDeskNeed,
   type OfficeDeskNeeds,
   type OfficeSpareDesks,
@@ -2232,22 +2233,22 @@ function plateSigns(
 ): ReadonlyArray<ObliqueSign> {
   const { packing, teamsWithRun } = storeyFacts;
   const { plate, slots, storey } = hung;
-  const { agentIds, group } = plate;
+  const { agentIds, group, seatedAgentIds } = plate;
   const { col } = slots[0];
   const cols = slots[slots.length - 1].col + 2 - col;
   // THE BOARD TAKES THE LAST TILE OF ITS OWN PEOPLE'S DESKS, and the plate stops
-  // short of it. The two are lettered on one row, so they can only stand side by
-  // side: a board hangs eight world pixels lower, which no zoom makes as much as
-  // the fourteen pixels a plate's backing is high.
+  // short of it. The two are lettered on one row, so they stand side by side: a
+  // plate hangs only eight world pixels lower, and its backing is fourteen screen
+  // pixels high, so they would cover each other until close-up.
   //
   // A SINGLE DESK HAS NO TILE FOR BOTH. One tile letters a name as its initials,
-  // which read as another name, so there the plate says the board's part too -
-  // unless the team has a board elsewhere, which counts the whole of it. A room
-  // of solos counts its own, so none of them speaks for another.
+  // which read as another name, so there the plate counts too - unless the team
+  // has a board elsewhere, which counts the whole of it. A room of solos counts
+  // its own, so none of them speaks for another.
   const isDue = isDueBoard(storeyFacts, hung);
   const hasBoard = isDue && cols - BOARD_PLATE_TILES >= PLATE_MIN_TILES;
-  const isBoardToo = isDue && !hasBoard && !teamsWithRun.has(group);
-  const soloText = isBoardToo
+  const isCounting = isDue && !hasBoard && !teamsWithRun.has(group);
+  const soloText = isCounting
     ? soloNames(packing.mode)
     : soloReadings(packing.mode, agentIds.length);
   const shared = {
@@ -2264,8 +2265,8 @@ function plateSigns(
     // The desks' own width is the plate's budget, so a plate never reaches over
     // the ones beside them.
     rungs: group === null ? soloText : "name",
-    isBoardToo,
   };
+  if (isCounting) return [{ ...plateSign, seatedAgentIds }];
   if (!hasBoard) return [plateSign];
   const board: ObliqueSign = {
     ...shared,
@@ -2274,7 +2275,7 @@ function plateSigns(
     widthTiles: BOARD_PLATE_TILES,
     text: "",
   };
-  return [plateSign, board];
+  return [{ ...plateSign, boardTiles: BOARD_PLATE_TILES }, board];
 }
 /** What the offices say at the play position, for the desks as they are. */
 function letteringOf(
@@ -2490,14 +2491,14 @@ function redressOblique(
 function spareDesksOblique(
   layout: OfficeLayout,
   facts: OfficeFacts,
-  lentSeatIds: ReadonlySet<string>,
+  loans: OfficeDeskLoans,
 ): OfficeSpareDesks {
   const packing = layout.frozen;
   if (!(packing instanceof ObliquePacking)) return NO_SPARE_DESKS;
   const { partition, viewport } = facts;
   const spare = chooseSpareDesks(layout, partition, {
     desks: [...layout.seats.values()].filter((seat) => seat.kind === "desk"),
-    lentSeatIds,
+    loans,
     needs: deskNeeds(packing.mode, officeHostsNow(partition), viewport),
     buildingOf: (desk) => desk.hostId,
     isBeside: (desk, peopled) =>

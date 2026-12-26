@@ -924,10 +924,16 @@ export interface OfficeSign {
    */
   readonly rungs?: OfficeSignRungs;
   /**
-   * A plate over a single desk, which has no tile to spare for the board its
-   * group is due: the plate says what the board would, beside the name.
+   * A plate with its group's board at its end: how many tiles that board has.
+   * A count that needs more takes it from the plate.
    */
-  readonly isBoardToo?: boolean;
+  readonly boardTiles?: number;
+  /**
+   * A plate over a single desk, which has no tile to spare for the board its
+   * group is due: whoever of the group sits in this room. The plate counts them
+   * beside the name, and the whole group too where some sit elsewhere.
+   */
+  readonly seatedAgentIds?: ReadonlyArray<string>;
 }
 
 /**

@@ -176,6 +176,7 @@ import {
   OFFICE_LABEL_HALO_PX,
   placeOfficeLabel,
   resetLabelSpace,
+  type OfficeLabelShift,
   type OfficeLabelSpace,
 } from "@/components/epic-canvas/comm-graph/office/office-label-space";
 import {
@@ -241,6 +242,8 @@ const HOVER_LABEL_FONT_PX = 11;
  * because this never varies. */
 const LABEL_FONT = `${LABEL_FONT_PX}px ${OFFICE_SIGN_MONOSPACE_STACK}`;
 const SIGN_PLATE_RADIUS = 3;
+/** What a plate as wide as it may be still keeps clear beside its letters. */
+const SIGN_PLATE_EDGE_PX = 1;
 /**
  * How solid a sign's plate is against the floor under it. See
  * {@link drawSignPlate}: enough to carry bold uppercase, little enough that
@@ -313,6 +316,14 @@ const SIGN_PLATE_HEIGHT_PX = OFFICE_SIGN_FONT_PX + OFFICE_SIGN_PADDING_Y * 2;
  * way round, since the name is the thing a reader is scanning for.
  */
 const FLOATING_SIGN_LIFT = { dy: -SIGN_PLATE_HEIGHT_PX, max: 2 } as const;
+/**
+ * How far the head's board gives way to the counts of the rooms on its storey.
+ *
+ * It is eight tiles wide and hangs on the wall that their plates and boards
+ * hang on. They have no other place, so it goes up. One line is enough: it is on
+ * the boards' line, and the plates hang below that.
+ */
+const HQ_BOARD_LIFT = { dy: -SIGN_PLATE_HEIGHT_PX, max: 1 } as const;
 /** The same escape for a storey's name, in the face that name is set in. */
 const FLOOR_SIGN_LIFT = {
   dy: -officeScreenLabelLineHeight(LABEL_FONT_PX),
@@ -1391,6 +1402,15 @@ function signPlateMeasure(ctx: CanvasRenderingContext2D): OfficePlateMeasure {
   };
 }
 
+/** What a plate says, where its text stands, and how wide it may be. */
+interface SignPlateLettering {
+  readonly text: string;
+  readonly screenX: number;
+  readonly screenY: number;
+  /** See {@link OfficeSignToDraw}. */
+  readonly maxWidthPx: number | null;
+}
+
 /**
  * THE BOX A PLATE FILLS, in screen pixels.
  *
@@ -1401,11 +1421,13 @@ function signPlateMeasure(ctx: CanvasRenderingContext2D): OfficePlateMeasure {
  */
 function signPlateBox(
   ctx: CanvasRenderingContext2D,
-  text: string,
-  screenX: number,
-  screenY: number,
+  plate: SignPlateLettering,
 ): { left: number; top: number; width: number; height: number } {
-  const width = ctx.measureText(text).width + OFFICE_SIGN_PADDING_X * 2;
+  const { maxWidthPx, screenX, screenY, text } = plate;
+  const width = Math.min(
+    ctx.measureText(text).width + OFFICE_SIGN_PADDING_X * 2,
+    maxWidthPx ?? Number.POSITIVE_INFINITY,
+  );
   const height = OFFICE_SIGN_FONT_PX + OFFICE_SIGN_PADDING_Y * 2;
   return {
     left: screenX - width / 2,
@@ -1427,24 +1449,15 @@ function signPlateBox(
  */
 function drawSignPlate(
   ctx: CanvasRenderingContext2D,
-  sign: {
-    readonly text: string;
-    readonly screenX: number;
-    readonly screenY: number;
-    readonly palette: OfficePalette;
-  },
+  plate: SignPlateLettering,
+  palette: OfficePalette,
 ): void {
-  const { palette, screenX, screenY, text } = sign;
+  const { maxWidthPx, screenX, screenY, text } = plate;
   ctx.save();
   applySignPlateFont(ctx);
   ctx.textAlign = "center";
   ctx.textBaseline = "alphabetic";
-  const { height, left, top, width } = signPlateBox(
-    ctx,
-    text,
-    screenX,
-    screenY,
-  );
+  const { height, left, top, width } = signPlateBox(ctx, plate);
   ctx.beginPath();
   if (typeof ctx.roundRect === "function") {
     ctx.roundRect(left, top, width, height, SIGN_PLATE_RADIUS);
@@ -1468,7 +1481,13 @@ function drawSignPlate(
   ctx.fill();
   ctx.globalAlpha = 1;
   ctx.fillStyle = palette.bright;
-  ctx.fillText(text, screenX, screenY);
+  if (maxWidthPx === null) {
+    ctx.fillText(text, screenX, screenY);
+  } else {
+    // The canvas narrows the letters only where they are wider than this, so
+    // the padding gives way before they do.
+    ctx.fillText(text, screenX, screenY, width - SIGN_PLATE_EDGE_PX * 2);
+  }
   ctx.restore();
 }
 
@@ -1912,18 +1931,25 @@ function drawSignArt(args: {
  * so the order is a statement about what a reader can least afford to lose: a
  * host's building before a civic room before an area before a cabin, and the
  * boards and pod plates - the smallest, most numerous lettering, and the only
- * kind whose subject is also named by a name tag underneath it - last.
+ * kind whose subject is also named by a name tag underneath it - after them.
+ * The head's board is last because it alone has somewhere else to go
+ * ({@link HQ_BOARD_LIFT}).
  */
 const SIGN_PLATE_RANK: Readonly<Record<OfficeSignKind, number>> = {
   host: 0,
   civic: 1,
   area: 2,
   room: 3,
-  "hq-board": 4,
-  board: 5,
-  pod: 6,
-  plate: 7,
+  board: 4,
+  pod: 5,
+  plate: 6,
+  "hq-board": 7,
 };
+
+function signLiftOf({ mount, sign }: OfficeSignToDraw): OfficeLabelShift {
+  if (mount.kind === "floating") return FLOATING_SIGN_LIFT;
+  return sign.kind === "hq-board" ? HQ_BOARD_LIFT : OFFICE_LABEL_FIXED;
+}
 
 /** Signs in the order their plates claim space, cheapest stable tiebreak last. */
 const signOrderScratch: OfficeSignToDraw[] = [];
@@ -1954,7 +1980,8 @@ function drawSignLabels(args: {
       entry.anchor.y +
       (name === null ? 0 : signArtOverhang(name)) +
       SIGN_LABEL_BASELINE;
-    const screenX = officeSignCenterX(entry) * camera.zoom + camera.x;
+    const screenX =
+      officeSignCenterX(entry) * camera.zoom + camera.x - entry.shiftLeftPx;
     const plateText = signPlateText(entry).toUpperCase();
     // A FLOATING SIGN HANGS ABOVE ITS ROOM rather than inside its first row.
     //
@@ -1981,11 +2008,18 @@ function drawSignLabels(args: {
     // hangs in air over its room by construction, which is exactly what
     // `OfficeSignMount` distinguishes - and a WALL plate may not, because the
     // board sprite it sits on went down in the world pass and cannot follow.
+    // The head's board has no such sprite, and gives way like a floating one.
     // Either way a plate with nowhere to go is dropped rather than painted
     // over the one already there.
     ctx.save();
     applySignPlateFont(ctx);
-    const offered = signPlateBox(ctx, plateText, screenX, anchorY);
+    const lettering: SignPlateLettering = {
+      text: plateText,
+      screenX,
+      screenY: anchorY,
+      maxWidthPx: entry.maxWidthPx,
+    };
+    const offered = signPlateBox(ctx, lettering);
     ctx.restore();
     const box = placeOfficeLabel(
       space,
@@ -1995,11 +2029,11 @@ function drawSignLabels(args: {
         top: offered.top,
         bottom: offered.top + offered.height,
       },
-      entry.mount.kind === "floating" ? FLOATING_SIGN_LIFT : OFFICE_LABEL_FIXED,
+      signLiftOf(entry),
     );
     if (box === null) continue;
     const screenY = anchorY + (box.top - offered.top);
-    drawSignPlate(ctx, { text: plateText, screenX, screenY, palette });
+    drawSignPlate(ctx, { ...lettering, screenY }, palette);
     // THE WARD'S BEACON, where a ward has one: Mission control's medbay, which
     // has no street for an ambulance to come down. Which frame is up is
     // the resolver's answer - it is the one place the room's occupancy and the
@@ -2044,7 +2078,13 @@ function drawSignLabels(args: {
     const subY = screenY + OFFICE_SIGN_FONT_PX + OFFICE_SIGN_PADDING_Y * 2;
     ctx.save();
     applySignPlateFont(ctx);
-    const subOffered = signPlateBox(ctx, subtext, screenX, subY);
+    const subLettering: SignPlateLettering = {
+      text: subtext,
+      screenX,
+      screenY: subY,
+      maxWidthPx: null,
+    };
+    const subOffered = signPlateBox(ctx, subLettering);
     ctx.restore();
     // FIXED, and dropped rather than moved. The claim reads as a second line of
     // the plate above it, so a line of air between them would read as a label
@@ -2060,7 +2100,7 @@ function drawSignLabels(args: {
       OFFICE_LABEL_FIXED,
     );
     if (subBox === null) continue;
-    drawSignPlate(ctx, { text: subtext, screenX, screenY: subY, palette });
+    drawSignPlate(ctx, subLettering, palette);
   }
 }
 

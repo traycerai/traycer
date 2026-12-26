@@ -19,7 +19,10 @@
  */
 import type { GuiHarnessId } from "@traycer/protocol/persistence/epic/foundation";
 import type { OfficePopulation } from "@/lib/comm-graph/office/office-population";
-import type { OfficeSpareDesks } from "@/lib/comm-graph/office/office-spare-desks";
+import type {
+  OfficeDeskLoans,
+  OfficeSpareDesks,
+} from "@/lib/comm-graph/office/office-spare-desks";
 import {
   TOWERS_VIEW,
   BUILDING_VIEW,
@@ -280,14 +283,13 @@ export interface OfficeView {
   /**
    * The desks to draw with nobody at them: as many as an office opened now would
    * have to spare for whoever is here, however large this one has grown.
-   * `lentSeatIds` are the desks that somebody who woke has borrowed. `null` for a
-   * view whose plan gives every desk to somebody.
+   * `null` for a view whose plan gives every desk to somebody.
    */
   readonly spareDesks:
     | ((
         layout: OfficeLayout,
         facts: OfficeFacts,
-        lentSeatIds: ReadonlySet<string>,
+        loans: OfficeDeskLoans,
       ) => OfficeSpareDesks)
     | null;
   readonly measure: OfficeMeasureFn;

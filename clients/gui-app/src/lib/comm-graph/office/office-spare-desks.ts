@@ -65,11 +65,25 @@ export function desksToHave(
   return desks;
 }
 
+/**
+ * The desks that somebody who woke has borrowed. One that is `releasing` has
+ * nobody at it already, though it is not anybody else's until they are home.
+ */
+export type OfficeLentDesks = ReadonlyMap<string, "held" | "releasing">;
+
+export interface OfficeDeskLoans {
+  readonly lent: OfficeLentDesks;
+  /**
+   * How many of each computer's people have work and no desk to do it at yet:
+   * one is still being left, or they are on their way from a bed.
+   */
+  readonly owed: ReadonlyMap<string | null, number>;
+}
+
 interface SpareDeskRule {
   /** Every desk that can stand empty, in the order they were built. */
   readonly desks: ReadonlyArray<OfficeSeat>;
-  /** The desks that somebody who woke has borrowed. */
-  readonly lentSeatIds: ReadonlySet<string>;
+  readonly loans: OfficeDeskLoans;
   readonly needs: OfficeDeskNeeds;
   readonly buildingOf: (desk: OfficeSeat) => string | null;
   /** Whether a free desk is one that somebody who is here has beside them. */
@@ -82,19 +96,22 @@ interface SpareDeskRule {
 }
 
 /**
- * The free desks to draw: the ones that are lent, which count among them, the
- * ones beside somebody who is here, and then any other, in the order they were
- * built.
+ * The free desks to draw: the ones just left, the ones beside somebody who is
+ * here, and then any other, in the order they were built. One that is still lent
+ * is drawn with its borrower, and counts as theirs.
  *
  * The desk of somebody still to come is as free as any. It is where they will
- * sit down, and to pass it over would tell of them before they are there.
+ * sit down, and to pass it over would tell of them before they are there. One
+ * that is owed to somebody who is here is as good as lent: it is drawn even where
+ * there are enough without it, and does not say that it is free.
  */
 export function chooseSpareDesks(
   layout: OfficeLayout,
   partition: OfficePopulation,
   rule: SpareDeskRule,
 ): OfficeSpareDesks {
-  const { buildingOf, desks, isBeside, lentSeatIds, middleOf, needs } = rule;
+  const { buildingOf, desks, isBeside, loans, middleOf, needs } = rule;
+  const { lent, owed } = loans;
   const holders = [...layout.desks.values()].filter(
     (desk) => partition.members.get(desk.agentId)?.shown === true,
   );
@@ -103,23 +120,34 @@ export function chooseSpareDesks(
   const left = new Map(
     Array.from(needs, ([building, need]) => [building, need.desks]),
   );
-  const takeOne = (desk: OfficeSeat): boolean => {
+  const waiting = new Map(owed);
+  const takeOne = (
+    from: Map<string | null, number>,
+    desk: OfficeSeat,
+  ): boolean => {
     const building = buildingOf(desk);
-    const more = left.get(building) ?? 0;
-    left.set(building, more - 1);
+    const more = from.get(building) ?? 0;
+    from.set(building, more - 1);
     return more > 0;
   };
-  const lent: OfficeSeat[] = [];
+  const justLeft: OfficeSeat[] = [];
   const beside: OfficeSeat[] = [];
   const others: OfficeSeat[] = [];
   for (const desk of desks) {
-    if (held.has(desk.seatId)) takeOne(desk);
-    else if (lentSeatIds.has(desk.seatId)) lent.push(desk);
+    const loan = lent.get(desk.seatId);
+    if (held.has(desk.seatId) || loan === "held") takeOne(left, desk);
+    else if (loan === "releasing") justLeft.push(desk);
     else if (isBeside(desk, peopledRoomIds)) beside.push(desk);
     else others.push(desk);
   }
-  const chosen = [...lent, ...beside, ...others].filter(takeOne);
-  const free = chosen.filter((desk) => !lentSeatIds.has(desk.seatId));
+  const chosen: OfficeSeat[] = [];
+  const free: OfficeSeat[] = [];
+  for (const desk of [...justLeft, ...beside, ...others]) {
+    const isNeeded = takeOne(left, desk);
+    const isOwed = takeOne(waiting, desk);
+    if (isNeeded || isOwed) chosen.push(desk);
+    if (isNeeded && !isOwed) free.push(desk);
+  }
   const lettered = Array.from(needs, ([building, { spareRows }]) =>
     spreadOverRows(
       free.filter((desk) => buildingOf(desk) === building),

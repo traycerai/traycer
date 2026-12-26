@@ -25,6 +25,7 @@ import {
   chooseSpareDesks,
   desksToHave,
   NO_SPARE_DESKS,
+  type OfficeDeskLoans,
   type OfficeDeskNeeds,
   type OfficeSpareDesks,
 } from "@/lib/comm-graph/office/office-spare-desks";
@@ -2582,7 +2583,7 @@ export function redressMissionControl(
 export function spareConsoles(
   layout: OfficeLayout,
   facts: OfficeFacts,
-  lentSeatIds: ReadonlySet<string>,
+  loans: OfficeDeskLoans,
 ): OfficeSpareDesks {
   const frozen = frozenOf(layout);
   if (frozen === null) return NO_SPARE_DESKS;
@@ -2591,7 +2592,7 @@ export function spareConsoles(
   const owners = reserveOwners(frozen.teamReserveSeatIds, partition);
   const spare = chooseSpareDesks(layout, partition, {
     desks: [...layout.seats.values()].filter((seat) => seat.kind === "console"),
-    lentSeatIds,
+    loans,
     needs: consoleNeeds(partition, officeHostsNow(partition), hqId),
     buildingOf: () => null,
     isBeside: (desk) => owners.has(desk.seatId),

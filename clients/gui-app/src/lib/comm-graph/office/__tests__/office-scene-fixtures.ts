@@ -9,6 +9,7 @@ import type {
   OfficeAgentInput,
   OfficeAgentStatus,
   OfficeLayout,
+  OfficeRect,
   OfficeSceneInput,
   OfficeSeat,
 } from "@/lib/comm-graph/office/office-types";
@@ -97,6 +98,12 @@ export function idsOf(agents: ReadonlyArray<OfficeAgentInput>): string[] {
   return agents.map((one) => one.id);
 }
 
+/** All that a scene draws, and a margin around it. */
+export function wholeOf(scene: OfficeScene): OfficeRect {
+  const { height, width } = scene.worldSize();
+  return { x: -500, y: -500, width: width + 1000, height: height + 1000 };
+}
+
 /** A scene of `view`, and which seats its painter is asked to draw. */
 export function sceneDrawing(view: OfficeView) {
   const asked = new Map<string, OfficeDeskState>();
@@ -113,9 +120,9 @@ export function sceneDrawing(view: OfficeView) {
     },
     null,
   );
-  const world = { x: -8000, y: -8000, width: 24000, height: 24000 };
   /** What the painter is told about each seat that is drawn, close up. */
   const states = (): ReadonlyMap<string, OfficeDeskState> => {
+    const world = wholeOf(scene);
     // A seat is only asked about again when its band or its state changes.
     scene.frame(1, world);
     asked.clear();
@@ -137,7 +144,7 @@ export function sceneDrawing(view: OfficeView) {
       return holder === null && seat?.civicRoomId === null ? [seat] : [];
     });
   const hoverable = () =>
-    scene.frame(2, world).hitRegions.map((region) => region.agentId);
+    scene.frame(2, wholeOf(scene)).hitRegions.map((region) => region.agentId);
   return { scene, states, drawnSeats, hoverable, lettered, emptyDesks };
 }
 

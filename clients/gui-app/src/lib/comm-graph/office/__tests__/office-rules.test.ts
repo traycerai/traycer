@@ -11,14 +11,34 @@
  * keeps the place they had, unless somebody shown really took it in between;
  * nobody is given a place another shown person or present team holds.
  * 4. Floor and Campus seat everybody anew on an arrival and draw no empty desk.
- * 5. The shell (size, beds, chairs, a capacity on a sign) only grows. One
- * exception, once per opened office: at the first settle, when the history is
- * whole for the first time, the office is laid out anew with the draft as its
- * minimum. It keeps every computer the draft had and is never narrower and never
- * has fewer desks, beds, chairs or civic seats; only its height (City: its
- * depth) may come down.
+ * 5. The shell only grows: its size, its capacity for desks, beds, chairs and
+ * civic seats, and a capacity on a sign. Capacity is counted per computer (City:
+ * per district), whether or not a desk is drawn at the moment. One exception,
+ * once per opened office: at the first settle the office is laid out anew with
+ * the draft as its minimum. It keeps every computer, is never narrower and never
+ * has less capacity; only its height (City: depth) may come down. In Floor and
+ * Campus, where rule 4 draws no empty desk, the desks drawn follow the people
+ * shown; rule 5 holds their size, beds, chairs and civic seats.
+ *
+ * `office-drawn-kinds.ts` has every kind of thing that is drawn and which rule
+ * holds it, and `office-drawn.test.ts` holds them to it.
  */
 import { describe, expect, it } from "vitest";
+import {
+  lettersAt,
+  openOffice,
+  type DrawnOffice,
+} from "@/lib/comm-graph/office/__tests__/office-drawn";
+import {
+  INDEXES,
+  inputFor,
+  POSITIONS,
+  seeded,
+  SIZES,
+  sizeName,
+  tripSizes,
+  USUAL,
+} from "@/lib/comm-graph/office/__tests__/office-positions";
 import {
   agent,
   HQ,
@@ -33,10 +53,6 @@ import {
   type Position,
 } from "@/lib/comm-graph/office/__tests__/office-scene-fixtures";
 import type { OfficeScene } from "@/lib/comm-graph/office/office-scene";
-import {
-  officeSignsToDraw,
-  type OfficeSignToDraw,
-} from "@/lib/comm-graph/office/office-signs";
 import type {
   OfficeAgentInput,
   OfficeLayout,
@@ -57,46 +73,9 @@ const GROWING_VIEWS = [
   "mission-control",
   "city",
 ] as const;
-type GrowingView = (typeof GROWING_VIEWS)[number];
 
-const USUAL: OfficeSize = { width: 1400, height: 820 };
 const WIDE: OfficeSize = { width: 1600, height: 350 };
 const TALL: OfficeSize = { width: 500, height: 900 };
-// Of the sweeps' sizes, `LOW` differs from `USUAL` in its height alone and from
-// `NARROW` in its width alone, and each of those changes how many desks stand
-// empty.
-const LOW: OfficeSize = { width: 1400, height: 350 };
-const NARROW: OfficeSize = { width: 500, height: 350 };
-const SIZES: ReadonlyArray<OfficeSize> = [USUAL, LOW, NARROW];
-
-const THREE = teamOf("a", 3, 20);
-const FOUR = teamOf("b", 4, 30);
-const SIX = teamOf("d", 6, 40);
-const LARGE = teamOf("big", 20, 60);
-const LONERS = solos("s", 9, 100);
-
-/** In the order they are reached; the last one is live. */
-const POSITIONS: ReadonlyArray<Position> = [
-  {
-    agents: [HQ, ...THREE, ...FOUR, ...LONERS.slice(0, 8)],
-    ahead: LONERS.slice(8),
-    quiet: [],
-  },
-  here(HQ, ...LONERS.slice(0, 3), ...SIX),
-  here(HQ, ...LARGE, ...LONERS.slice(0, 2)),
-  here(HQ, ...THREE, ...FOUR, ...LONERS),
-  {
-    agents: [HQ, ...THREE, ...FOUR, ...LONERS.slice(0, 3)],
-    ahead: [],
-    quiet: FOUR,
-  },
-  {
-    agents: [HQ, ...THREE, ...SIX.slice(0, 4), ...LONERS.slice(0, 6)],
-    ahead: SIX.slice(4),
-    quiet: [],
-  },
-];
-const INDEXES = POSITIONS.map((_position, index) => index);
 
 /** What these cases ask of a scene that was drawn. */
 interface Office {
@@ -107,149 +86,24 @@ interface Office {
   readonly emptyDesks: () => ReadonlyArray<OfficeSeat>;
 }
 
-function inputFor(at: number, size: OfficeSize): OfficeSceneInput {
-  const isLive = at === POSITIONS.length - 1;
-  return {
-    ...inputAt(POSITIONS[at], isLive ? null : (at + 1) * 1000),
-    viewport: size,
-  };
-}
-
 function openedAt(view: OfficeView, at: number, size: OfficeSize): Office {
   const office = sceneDrawing(view);
   office.scene.sync(inputFor(at, size));
   return office;
 }
 
-function sizeName({ width, height }: OfficeSize): string {
-  return `${width}x${height}`;
-}
-
-/** What is drawn, from one reading of the frame. */
-interface Seen {
-  /** Every seat that is drawn with who is at it, and the ones that say reserve. */
-  readonly picture: string;
-  /** How many desks stand empty and how many say so, building by building. */
-  readonly numbers: string;
-  /** What each board drawn close up counts: one entry a team, one a bullpen. */
-  readonly boards: string;
-  readonly plates: string;
-  /** Who is drawn. */
-  readonly people: string;
-}
-
-/** The signs the canvas draws at its closest. */
-function signsDrawn(
-  office: Office,
-  viewId: GrowingView,
-  input: OfficeSceneInput,
-): ReadonlyArray<OfficeSignToDraw> {
-  const layout = layoutOf(office.scene);
-  return officeSignsToDraw({
-    signs: layout.signs,
-    floors: layout.floors,
-    visibleAgentIds: input.visibleAgentIds,
-    statusById: input.statusById,
-    nameById: new Map(input.agents.map((one) => [one.id, one.name])),
-    hostNameById: new Map(),
-    civicTally: office.scene.civicTally(),
-    projector: OFFICE_VIEWS[viewId].painter.projector(layout),
-    lod: 2,
-    zoom: 2,
-    clock: { nowMs: 0, reducedMotion: true },
-    measure: (text) => text.length * 7,
-  });
-}
-
-/** How many each board that is drawn counts. */
-function boardsDrawn(
-  office: Office,
-  viewId: GrowingView,
-  input: OfficeSceneInput,
-): string {
-  const counted = new Map<string, Set<string>>();
-  for (const { sign } of signsDrawn(office, viewId, input)) {
-    const isBoard =
-      sign.kind === "board" ||
-      sign.kind === "hq-board" ||
-      (sign.kind === "plate" && sign.isBoardToo === true);
-    if (!isBoard) continue;
-    const of =
-      sign.kind === "hq-board"
-        ? "hq"
-        : (sign.ownerAgentId ?? `solos of ${sign.hostId}`);
-    const roster = counted.get(of) ?? new Set<string>();
-    for (const agentId of sign.agentIds) {
-      if (input.visibleAgentIds.has(agentId)) roster.add(agentId);
-    }
-    counted.set(of, roster);
-  }
-  return [...counted]
-    .map(([of, roster]) => `${of}:${roster.size}`)
-    .sort()
-    .join(" ");
-}
-
-function seen(
-  office: Office,
-  viewId: GrowingView,
-  input: OfficeSceneInput,
-): Seen {
+/** Who is at each seat that is drawn, and which of the empty ones say reserve. */
+function seatsDrawn(office: Office): string {
   const drawn = [...office.states()].sort(([one], [other]) =>
     one.localeCompare(other),
   );
-  const { seats, signs } = layoutOf(office.scene);
-  const counts = new Map<string, readonly [number, number]>();
-  for (const [seatId, state] of drawn) {
-    const seat = seats.get(seatId);
-    if (state.agentId !== null || seat?.civicRoomId !== null) continue;
-    // Mission control is one hall, whoever's computer a console is marked for.
-    const building = viewId === "mission-control" ? "hall" : `${seat.hostId}`;
-    const [empty, said] = counts.get(building) ?? [0, 0];
-    const says = state.saysReserve === true ? 1 : 0;
-    counts.set(building, [empty + 1, said + says]);
-  }
-  return {
-    boards: boardsDrawn(office, viewId, input),
-    picture: JSON.stringify(
-      drawn.map(([seatId, state]) => [
-        seatId,
-        state.agentId,
-        state.saysReserve === true,
-      ]),
-    ),
-    numbers: [...counts]
-      .sort()
-      .map(([building, [empty, said]]) => `${building}:${empty}+${said}`)
-      .join(" "),
-    plates: signs
-      .flatMap((sign) => (sign.kind === "plate" ? [sign.text] : []))
-      .sort()
-      .join("|"),
-    people: drawn
-      .flatMap(([, state]) => (state.agentId === null ? [] : [state.agentId]))
-      .sort()
-      .join(),
-  };
-}
-
-/** `seen` of an office opened at a position, each one opened once. */
-function openedSeen(
-  viewId: GrowingView,
-): (at: number, size: OfficeSize) => Seen {
-  const known = new Map<string, Seen>();
-  return (at, size) => {
-    const key = `${at} ${sizeName(size)}`;
-    const found =
-      known.get(key) ??
-      seen(
-        openedAt(OFFICE_VIEWS[viewId], at, size),
-        viewId,
-        inputFor(at, size),
-      );
-    known.set(key, found);
-    return found;
-  };
+  return JSON.stringify(
+    drawn.map(([seatId, state]) => [
+      seatId,
+      state.agentId,
+      state.saysReserve === true,
+    ]),
+  );
 }
 
 function differs(
@@ -284,47 +138,27 @@ function movedSince(
 
 describe.each(GROWING_VIEWS)("%s view: the rules", (viewId) => {
   const view = OFFICE_VIEWS[viewId];
-  const wanted = openedSeen(viewId);
-  const trips = INDEXES.flatMap((at) =>
-    INDEXES.filter((other) => other !== at).map((other) => ({
-      at,
-      other,
-      size: SIZES[(at + other) % SIZES.length],
-    })),
-  );
 
-  // Each trip starts opened at one position, so its first step is one reached
-  // from elsewhere and its second one gone back to.
-  it("draws what an office opened at a position draws, reached from elsewhere or gone back to", () => {
+  it("has everybody back at their seat, and the same desks empty, when gone back to", () => {
     const wrong: string[] = [];
-    for (const { at, other, size } of trips) {
-      const office = openedAt(view, at, size);
-      office.scene.sync(inputFor(other, size));
-      const reached = seen(office, viewId, inputFor(other, size));
-      const trip = `${at}-${other} at ${sizeName(size)}`;
-      differs(wrong, trip, reached.numbers, wanted(other, size).numbers);
-      differs(
-        wrong,
-        `${trip}, boards`,
-        reached.boards,
-        wanted(other, size).boards,
-      );
-      office.scene.sync(inputFor(at, size));
+    for (const at of INDEXES) {
+      for (const other of INDEXES.filter((index) => index !== at)) {
+        const size = SIZES[(at + other) % SIZES.length];
+        const office = openedAt(view, at, size);
+        const before = seatsDrawn(office);
 
-      const back = seen(office, viewId, inputFor(at, size));
-      differs(wrong, `${trip}-${at}`, back.picture, wanted(at, size).picture);
-      differs(
-        wrong,
-        `${trip}-${at}, boards`,
-        back.boards,
-        wanted(at, size).boards,
-      );
+        office.scene.sync(inputFor(other, size));
+        office.scene.sync(inputFor(at, size));
+
+        const trip = `${at}-${other}-${at} at ${sizeName(size)}`;
+        differs(wrong, trip, seatsDrawn(office), before);
+      }
     }
 
     expect(wrong).toEqual([]);
   });
 
-  it("counts for the window as it is after a resize, and moves nobody", () => {
+  it("moves nobody and takes no seat away when the window is resized", () => {
     const wrong: string[] = [];
     for (const at of INDEXES) {
       for (const from of SIZES) {
@@ -339,9 +173,6 @@ describe.each(GROWING_VIEWS)("%s view: the rules", (viewId) => {
 
           office.scene.sync({ ...input, viewport: to });
 
-          const got = seen(office, viewId, { ...input, viewport: to });
-          differs(wrong, trip, got.numbers, wanted(at, to).numbers);
-          differs(wrong, `${trip}, boards`, got.boards, wanted(at, to).boards);
           const after = layoutOf(office.scene).seats;
           const lost = shell.filter((id) => !after.has(id));
           if (lost.length > 0) wrong.push(`${trip}: lost ${lost.join()}`);
@@ -355,44 +186,34 @@ describe.each(GROWING_VIEWS)("%s view: the rules", (viewId) => {
 
   it("says nothing of people who are still to come", () => {
     const wrong: string[] = [];
+    const drawn = (office: DrawnOffice): string =>
+      JSON.stringify([
+        [...office.seated].sort(),
+        [...office.reserved].sort(),
+        lettersAt(office, 2)
+          .signs.map(({ text }) => text)
+          .sort(),
+      ]);
     for (const at of INDEXES) {
       const position: Position = { ...POSITIONS[at], ahead: [] };
-      const size = SIZES[at % SIZES.length];
-      const without = sceneDrawing(view);
-      without.scene.sync({ ...inputAt(position, 1000), viewport: size });
-      const drawn = (office: Office, input: OfficeSceneInput): string => {
-        const { picture, plates, boards } = seen(office, viewId, input);
-        return [picture, plates, boards].join();
-      };
+      const viewport = SIZES[at % SIZES.length];
+      const alone = { ...inputAt(position, 1000), viewport };
+      const without = drawn(openOffice(viewId)(alone));
       for (const [who, ahead] of aheadOf(position)) {
-        const input = {
-          ...inputAt({ ...position, ahead }, 1000),
-          viewport: size,
-        };
-        const opened = sceneDrawing(view);
-        opened.scene.sync(input);
-        differs(
-          wrong,
-          `${at}: ${who}, opened so`,
-          drawn(opened, input),
-          drawn(without, input),
-        );
-        const open = sceneDrawing(view);
-        open.scene.sync({ ...inputAt(position, 1000), viewport: size });
-        open.scene.sync(input);
-        differs(
-          wrong,
-          `${at}: ${who}, arriving`,
-          drawn(open, input),
-          drawn(without, input),
-        );
+        const input = { ...inputAt({ ...position, ahead }, 1000), viewport };
+        const opened = openOffice(viewId)(input);
+        differs(wrong, `${at}: ${who}, opened so`, drawn(opened), without);
+        const sync = openOffice(viewId);
+        sync(alone);
+        const arriving = drawn(sync(input));
+        differs(wrong, `${at}: ${who}, arriving`, arriving, without);
       }
     }
 
     expect(wrong).toEqual([]);
   });
 
-  it("holds the rules along longer trips with a resize on the way", () => {
+  it("draws everybody, at the place they had, along longer trips with a resize on the way", () => {
     const random = seeded(8192);
     const below = (count: number) => Math.floor(random() * count);
     const wrong: string[] = [];
@@ -401,7 +222,7 @@ describe.each(GROWING_VIEWS)("%s view: the rules", (viewId) => {
         below(POSITIONS.length),
       );
       const sizes = tripSizes(steps.length, below);
-      wrong.push(...wrongOnTheWay(viewId, wanted, steps, sizes));
+      wrong.push(...wrongOnTheWay(view, steps, sizes));
     }
 
     expect(wrong).toEqual([]);
@@ -423,28 +244,6 @@ function aheadOf(
     ["a new member of a team", joiner],
     ["a new team", teamOf("new", 5, 600)],
   ];
-}
-
-/** A small generator of the same numbers every run. */
-function seeded(seed: number): () => number {
-  let state = seed;
-  return () => {
-    state = (state + 0x6d2b79f5) | 0;
-    let mixed = Math.imul(state ^ (state >>> 15), 1 | state);
-    mixed ^= mixed + Math.imul(mixed ^ (mixed >>> 7), 61 | mixed);
-    return ((mixed ^ (mixed >>> 14)) >>> 0) / 4294967296;
-  };
-}
-
-/** One size for each step: the window is resized once on the way. */
-function tripSizes(
-  length: number,
-  below: (count: number) => number,
-): ReadonlyArray<OfficeSize> {
-  const from = SIZES[below(SIZES.length)];
-  const to = SIZES[below(SIZES.length)];
-  const at = 1 + below(length - 1);
-  return Array.from({ length }, (_unused, step) => (step < at ? from : to));
 }
 
 /** The last place each agent was shown at, by kind, and who was last at each. */
@@ -536,14 +335,12 @@ function movedWithoutCause(
   return moved;
 }
 
-/** Whether the rules are broken at any step of a trip, or at the end of it. */
+/** Whoever is not drawn or has lost their place at any step of a trip. */
 function wrongOnTheWay(
-  viewId: GrowingView,
-  wanted: (at: number, size: OfficeSize) => Seen,
+  view: OfficeView,
   steps: ReadonlyArray<number>,
   sizes: ReadonlyArray<OfficeSize>,
 ): ReadonlyArray<string> {
-  const view = OFFICE_VIEWS[viewId];
   const office = sceneDrawing(view);
   const places: Places = { of: new Map(), lastAt: new Map() };
   const wrong: string[] = [];
@@ -564,12 +361,6 @@ function wrongOnTheWay(
       wrong.push(`${trip}: ${moved}`);
     }
   }
-  const last = steps.length - 1;
-  const opened = wanted(steps[last], sizes[last]);
-  const got = seen(office, viewId, inputFor(steps[last], sizes[last]));
-  differs(wrong, name, got.numbers, opened.numbers);
-  differs(wrong, `${name}, boards`, got.boards, opened.boards);
-  differs(wrong, `${name}, people`, got.people, opened.people);
   return wrong;
 }
 
@@ -660,10 +451,7 @@ describe.each(["building", "towers"] as const)(
         return office;
       });
 
-      const input = inputAt(tenth, 2000);
-      expect(seen(withIt, viewId, input).picture).toBe(
-        seen(without, viewId, input).picture,
-      );
+      expect(seatsDrawn(withIt)).toBe(seatsDrawn(without));
       if (viewId === "building") {
         expect(emptyAndSaid(withIt)).toEqual([17, 2]);
       }
@@ -1115,9 +903,7 @@ describe.each(GROWING_VIEWS)(
       opened.scene.sync(input);
       expect(misplaced(office, input)).toEqual([]);
       expect([...office.drawnSeats().values()]).toContain("x");
-      expect(seen(office, viewId, input).numbers).toBe(
-        seen(opened, viewId, input).numbers,
-      );
+      expect(emptyAndSaid(office)).toEqual(emptyAndSaid(opened));
     }
 
     it.each([
@@ -1292,51 +1078,47 @@ describe("Building view: a borrowed desk and the counter", () => {
   });
 });
 
-describe.each([
-  { viewId: "building", oneSolo: "Bullpen 1" },
-  { viewId: "towers", oneSolo: "Solos · 1" },
-] as const)("$viewId view: boards", ({ viewId, oneSolo }) => {
-  const view = OFFICE_VIEWS[viewId];
-  const team = teamOf("a", 3, 20);
-  const loners = solos("s", 10, 100);
+describe.each(["building", "towers"] as const)("%s view: numbers", (viewId) => {
+  const [lead, member] = teamOf("a", 2, 20);
+  const loners = solos("s", 6, 100);
 
-  function boardsOf(agents: ReadonlyArray<OfficeAgentInput>): string {
-    const input = inputOfPeople(agents, USUAL);
-    return boardsDrawn(through(view, [agents]), viewId, input);
+  /** What is lettered of each team after a trip. */
+  function saidAfter(
+    steps: ReadonlyArray<ReadonlyArray<OfficeAgentInput>>,
+    zoom: number,
+    kind: "board" | "plate",
+  ): ReadonlyArray<string> {
+    const sync = openOffice(viewId);
+    const offices = steps.map((agents) => sync(inputOfPeople(agents, USUAL)));
+    return lettersAt(offices[offices.length - 1], zoom).signs.flatMap(
+      ({ sign, text }) =>
+        sign.kind === kind &&
+        sign.ownerAgentId !== null &&
+        sign.ownerAgentId !== HQ.id
+          ? [text]
+          : [],
+    );
   }
 
-  it("counts a lone solo on no board, and ten of them on their own", () => {
-    expect(boardsOf([HQ, ...team, loners[0]])).toBe("a:3 hq:5");
-    expect(boardsOf([HQ, ...team, ...loners])).toBe(
-      "a:3 hq:14 solos of null:10",
-    );
+  it("say on each plate of a team that sits in two rooms how many are in that room", () => {
+    const steps = [
+      [HQ, lead],
+      [HQ, lead, ...loners],
+      [HQ, lead, ...loners, member],
+    ];
+
+    expect(saidAfter(steps, 4, "plate")).toEqual(["a · 1/2", "a · 1/2"]);
   });
 
-  it("says on the plate of a single desk what its board would say", () => {
-    const all = [HQ, ...team, ...loners];
+  it("are there from the lowest zoom with any letters, for two people as for a hundred", () => {
+    const teams = [
+      ...teamOf("two", 2, 20),
+      ...teamOf("twelve", 12, 30),
+      ...teamOf("hundred", 100, 50),
+    ];
 
-    const drawn = signsDrawn(
-      through(view, [all]),
-      viewId,
-      inputOfPeople(all, USUAL),
-    );
-
-    expect(drawn.map(({ text }) => text)).toContain(oneSolo);
-  });
-});
-
-describe.each(GROWING_VIEWS)("%s view: boards after a trip", (viewId) => {
-  const view = OFFICE_VIEWS[viewId];
-
-  it("counts a team and solos whose desks are apart as an office opened there does", () => {
-    const [lead, member] = teamOf("a", 2, 20);
-    const loners = solos("s", 6, 100);
-    const all = [HQ, lead, ...loners, member];
-    const office = through(view, [[HQ, lead], [HQ, lead, ...loners], all]);
-    const input = inputOfPeople(all, USUAL);
-
-    expect(boardsDrawn(office, viewId, input)).toBe(
-      boardsDrawn(through(view, [all]), viewId, input),
+    expect(new Set(saidAfter([[HQ, ...teams]], 0.7, "board"))).toEqual(
+      new Set(["2", "12", "100"]),
     );
   });
 });

@@ -23,6 +23,7 @@ import {
   officeBoardWidthPx,
   officeCivicSignText,
   officeFloorSignsToDraw,
+  officePlateTextThatFits,
   officePlateWidthPx,
   officeSignCenterX,
   officeSignLetteredAt,
@@ -153,19 +154,13 @@ const NAME_LETTER_RUN = /[A-Za-z]{3,}/;
  * the same reason as `manufacturedInitialsOffense` above: every rung the new
  * ladder can produce either spells a name (a letter-run of three or more
  * characters), or says a number (a digit, from the counts or the bare-total
- * tail), or is the overflow glyph or the empty string the tail always ends
- * on. `null` when `text` satisfies that; a message quoting `text` otherwise.
+ * tail). `null` when `text` satisfies that; a message quoting `text` otherwise.
  */
 function unacceptableBoardRungReason(text: string): string | null {
-  if (
-    text === "" ||
-    text === "…" ||
-    NAME_LETTER_RUN.test(text) ||
-    /\d/.test(text)
-  ) {
+  if (NAME_LETTER_RUN.test(text) || /\d/.test(text)) {
     return null;
   }
-  return `"${text}" is neither a name, a number, the overflow glyph, nor empty`;
+  return `"${text}" is neither a name nor a number`;
 }
 
 /** A projector that shifts every projected x by +2048px - the F5 recipe. */
@@ -2911,148 +2906,364 @@ describe("officeSignsToDraw - a floating civic sign's clearance is its room's ow
   });
 });
 
-describe("officeSignsToDraw - a plate that is its group's board too", () => {
-  const EVERYONE = Array.from({ length: 13 }, (_unused, index) => `m${index}`);
-  const NAMES = new Map([["m0", "Ada King"]]);
+/** As many people as `count`, `m0` first. */
+function peopleIds(count: number): ReadonlyArray<string> {
+  return Array.from({ length: count }, (_unused, index) => `m${index}`);
+}
 
-  interface Plate {
-    readonly ownerAgentId: string | null;
-    readonly isBoardToo: boolean;
-    /** Who the sign is about; only those `visible` are counted. */
-    readonly agentIds: ReadonlyArray<string>;
-    readonly visible: ReadonlyArray<string>;
-    readonly statusById: ReadonlyMap<string, OfficeAgentStatus>;
-  }
-  function plateOf(count: number): Plate {
-    const agentIds = EVERYONE.slice(0, count);
-    return {
-      ownerAgentId: "m0",
-      isBoardToo: true,
-      agentIds,
-      visible: agentIds,
-      statusById: new Map(),
-    };
-  }
-  /** What the plate over one desk, two tiles wide, reads at `zoom`. */
-  function plateReads(plate: Plate, zoom: number): string | null {
-    const solo = plate.ownerAgentId === null;
-    const drawn = officeSignsToDraw({
-      floors: [],
-      civicTally: NO_CIVIC_COUNTS,
-      clock: STILL_SIGN_CLOCK,
-      signs: [
-        {
-          kind: "plate",
-          tile: { col: 0, row: 0 },
-          widthTiles: 2,
-          text: solo ? "Bullpen" : "Ada King",
-          ownerAgentId: plate.ownerAgentId,
-          hostId: null,
-          agentIds: plate.agentIds,
-          civicRoomId: null,
-          rungs: solo ? ["Bullpen", "BP"] : "name",
-          isBoardToo: plate.isBoardToo,
-        },
-      ],
-      visibleAgentIds: new Set(plate.visible),
-      statusById: plate.statusById,
-      nameById: NAMES,
-      hostNameById: new Map(),
-      zoom,
-      measure,
-      projector: SHIFTED_PROJECTOR,
-      lod: officeLodForZoom(zoom),
-    });
-    return drawn.at(0)?.text ?? null;
-  }
-  /** What a board one tile wide says of the same people at `zoom`. */
-  function boardReads(plate: Plate, zoom: number): string | null {
-    const drawn = officeSignsToDraw({
-      floors: [],
-      civicTally: NO_CIVIC_COUNTS,
-      clock: STILL_SIGN_CLOCK,
-      signs: [boardSign({ agentIds: plate.agentIds, widthTiles: 1 })],
-      visibleAgentIds: new Set(plate.visible),
-      statusById: plate.statusById,
-      nameById: NAMES,
-      hostNameById: new Map(),
-      zoom,
-      measure,
-      projector: SHIFTED_PROJECTOR,
-      lod: officeLodForZoom(zoom),
-    });
-    return drawn.at(0)?.text ?? null;
-  }
+/** The signs as drawn at `zoom`, with `visible` of the people there. */
+function drawnSigns(args: {
+  readonly signs: ReadonlyArray<OfficeSign>;
+  readonly visible: ReadonlyArray<string>;
+  readonly statusById: ReadonlyMap<string, OfficeAgentStatus>;
+  readonly zoom: number;
+}): ReadonlyArray<OfficeSignToDraw> {
+  const { signs, statusById, visible, zoom } = args;
+  return officeSignsToDraw({
+    floors: [],
+    civicTally: NO_CIVIC_COUNTS,
+    clock: STILL_SIGN_CLOCK,
+    signs,
+    visibleAgentIds: new Set(visible),
+    statusById,
+    nameById: new Map([
+      ["m0", "Ada King"],
+      ["a", "A"],
+    ]),
+    hostNameById: new Map(),
+    zoom,
+    measure,
+    projector: SHIFTED_PROJECTOR,
+    lod: officeLodForZoom(zoom),
+  });
+}
+
+/** A plate over `widthTiles`, owned by `m0` unless a case says otherwise. */
+function plateSign(overrides: Partial<OfficeSign>): OfficeSign {
+  return {
+    kind: "plate",
+    tile: { col: 0, row: 0 },
+    widthTiles: 2,
+    text: "Ada King",
+    ownerAgentId: "m0",
+    hostId: null,
+    agentIds: ["m0", "m1"],
+    civicRoomId: null,
+    rungs: "name",
+    ...overrides,
+  };
+}
+
+const NO_STATUSES: ReadonlyMap<string, OfficeAgentStatus> = new Map();
+
+/** The plate over one desk, counting `seated` of `team`, with everybody shown. */
+function countingPlate(
+  team: ReadonlyArray<string>,
+  seated: ReadonlyArray<string>,
+  zoom: number,
+): OfficeSignToDraw | undefined {
+  return drawnSigns({
+    signs: [
+      plateSign({
+        agentIds: team,
+        seatedAgentIds: seated,
+        ownerAgentId: team[0],
+        text: team[0],
+      }),
+    ],
+    visible: team,
+    statusById: NO_STATUSES,
+    zoom,
+  }).at(0);
+}
+
+/** The zoom at which a two-tile desk is exactly as wide as this reading. */
+function deskFits(text: string): number {
+  return measure(text) / (2 * OFFICE_TILE);
+}
+
+describe("officeSignsToDraw - a plate over one desk counts who sits there", () => {
+  const PAIR = peopleIds(2);
+  const SOLOS = plateSign({
+    ownerAgentId: null,
+    text: "Bullpen",
+    rungs: ["Bullpen", "BP"],
+    seatedAgentIds: PAIR,
+  });
 
   it.each([
-    { zoom: 0.5, reads: null },
-    { zoom: 0.9, reads: "AK" },
-    { zoom: 1, reads: "2" },
-    { zoom: 1.2, reads: "AK 2" },
-    { zoom: 1.6, reads: "AK · 2" },
-    { zoom: 2, reads: "A King 2" },
-    { zoom: 2.4, reads: "Ada King 2" },
-    { zoom: 3, reads: "Ada King · 2" },
+    { zoom: 0.5, reads: undefined },
+    { zoom: 0.7, reads: "2" },
+    { zoom: deskFits("AK 2") - 0.01, reads: "2" },
+    { zoom: deskFits("AK 2"), reads: "AK 2" },
+    { zoom: deskFits("AK · 2") - 0.01, reads: "AK 2" },
+    { zoom: deskFits("AK · 2"), reads: "AK · 2" },
+    { zoom: deskFits("A King 2") - 0.01, reads: "AK · 2" },
+    { zoom: deskFits("A King 2"), reads: "A King 2" },
+    { zoom: deskFits("Ada King 2") - 0.01, reads: "A King 2" },
+    { zoom: deskFits("Ada King 2"), reads: "Ada King 2" },
+    { zoom: deskFits("Ada King · 2") - 0.01, reads: "Ada King 2" },
+    { zoom: deskFits("Ada King · 2"), reads: "Ada King · 2" },
   ])(
     "reads $reads for a team of two at zoom $zoom: the count beside the longest name that fits",
     ({ zoom, reads }) => {
-      expect(plateReads(plateOf(2), zoom)).toBe(reads);
+      expect(countingPlate(PAIR, PAIR, zoom)?.text).toBe(reads);
     },
   );
 
   it.each([
-    { zoom: 0.8, reads: null },
-    { zoom: 1, reads: "2" },
-    { zoom: 1.2, reads: "BP 2" },
-    { zoom: 1.55, reads: "BP · 2" },
-    { zoom: 2.2, reads: "Bullpen 2" },
-    { zoom: 2.6, reads: "Bullpen · 2" },
+    { zoom: 0.7, reads: "2" },
+    { zoom: deskFits("BP 2"), reads: "BP 2" },
+    { zoom: deskFits("BP · 2"), reads: "BP · 2" },
+    { zoom: deskFits("Bullpen 2"), reads: "Bullpen 2" },
+    { zoom: deskFits("Bullpen · 2"), reads: "Bullpen · 2" },
   ])(
     "reads $reads for two solos at zoom $zoom, from the office band on",
     ({ zoom, reads }) => {
-      expect(plateReads({ ...plateOf(2), ownerAgentId: null }, zoom)).toBe(
-        reads,
-      );
+      const [drawn] = drawnSigns({
+        signs: [SOLOS],
+        visible: PAIR,
+        statusById: NO_STATUSES,
+        zoom,
+      });
+
+      expect(drawn.text).toBe(reads);
     },
   );
 
-  it("says no count on a plate that is not a board, and keeps a solos' one for close-up", () => {
-    const plain = { ...plateOf(2), isBoardToo: false };
+  it("says no count on a plate that counts nobody, and keeps a solos' one for close-up", () => {
+    const [named, ...rest] = drawnSigns({
+      signs: [plateSign({})],
+      visible: PAIR,
+      statusById: NO_STATUSES,
+      zoom: 3,
+    });
 
-    expect(plateReads(plain, 3)).toBe("Ada King");
-    expect(plateReads({ ...plain, ownerAgentId: null }, 1.2)).toBeNull();
-  });
-
-  it("says the plain name where a board that narrow says only that it has something", () => {
-    const twelve = plateOf(12);
-
-    expect(boardReads(twelve, 1)).toBe("…");
-    expect(plateReads(twelve, 1)).toBe("AK");
-    expect(plateReads(twelve, 1.4)).toBe("AK 12");
-  });
-
-  it("counts the people shown, not everybody the sign is about", () => {
-    const plate = { ...plateOf(3), visible: ["m0", "m1"] };
-
-    expect(plateReads(plate, 3)).toBe("Ada King · 2");
+    expect([named.text, rest.length]).toEqual(["Ada King", 0]);
+    expect(
+      drawnSigns({
+        signs: [{ ...SOLOS, seatedAgentIds: undefined }],
+        visible: PAIR,
+        statusById: NO_STATUSES,
+        zoom: 1.2,
+      }),
+    ).toEqual([]);
   });
 
   it.each([
-    { zoom: 4, people: 2, board: "1D 0W 1I", reads: "AK · 1D0W1I" },
-    { zoom: 6, people: 3, board: "1D 0W 1I 1A", reads: "AK 1D0W1I1A" },
+    { zoom: 0.7, seated: ["a"], reads: "1/2" },
+    { zoom: 1.4, seated: ["a"], reads: "A 1/2" },
+    { zoom: 2, seated: ["a"], reads: "A · 1/2" },
+    { zoom: 2, seated: ["a", "a1"], reads: "A · 2" },
   ])(
-    "spells the states no longer than a board one tile wide does at zoom $zoom",
-    ({ zoom, people, board, reads }) => {
-      const plate = {
-        ...plateOf(people),
-        statusById: new Map<string, OfficeAgentStatus>([
-          ["m0", "working"],
-          ["m2", "archived"],
-        ]),
-      };
-
-      expect(boardReads(plate, zoom)).toBe(board);
-      expect(plateReads(plate, zoom)).toBe(reads);
+    "reads $reads at zoom $zoom with $seated of a team of two at the desk",
+    ({ zoom, seated, reads }) => {
+      expect(countingPlate(["a", "a1"], seated, zoom)?.text).toBe(reads);
     },
   );
+
+  it.each([
+    { seated: ["m0", "m1"], shown: ["m0", "m2"], reads: "Ada King 1/2" },
+    { seated: ["m0", "m1"], shown: ["m0", "m1"], reads: "Ada King · 2" },
+  ])(
+    "counts $reads of four people, two of them at the desk, when only $shown are shown",
+    ({ seated, shown, reads }) => {
+      const [drawn] = drawnSigns({
+        signs: [
+          plateSign({
+            widthTiles: 8,
+            agentIds: peopleIds(4),
+            seatedAgentIds: seated,
+          }),
+        ],
+        visible: shown,
+        statusById: NO_STATUSES,
+        zoom: 3,
+      });
+
+      expect(drawn.text).toBe(reads);
+    },
+  );
+
+  it.each([
+    { seated: 1, total: 10, reads: "1/10" },
+    { seated: 10, total: 11, reads: "10/11" },
+    { seated: 10, total: 100, reads: "10/100" },
+    { seated: 100, total: 101, reads: "100/101" },
+  ])(
+    "still says $reads at the lowest lettered zoom, narrowed to its desk",
+    ({ seated, total, reads }) => {
+      const team = peopleIds(total);
+
+      const drawn = countingPlate(team, team.slice(0, seated), 0.7);
+
+      expect(drawn?.text).toBe(reads);
+      expect(measure(reads)).toBeGreaterThan(officePlateWidthPx(2, 0.7));
+      expect(drawn?.maxWidthPx).toBeCloseTo(officePlateWidthPx(2, 0.7));
+    },
+  );
+
+  it("limits only a counting plate to the width of its desk", () => {
+    const drawn = drawnSigns({
+      signs: [
+        plateSign({ seatedAgentIds: PAIR }),
+        plateSign({ tile: { col: 4, row: 0 } }),
+        boardSign({ agentIds: PAIR, widthTiles: 1 }),
+      ],
+      visible: PAIR,
+      statusById: NO_STATUSES,
+      zoom: 3,
+    });
+
+    expect(drawn.map((entry) => entry.maxWidthPx)).toEqual([96, null, null]);
+  });
+
+  it("never spells the states, however close the camera is", () => {
+    const statusById = new Map<string, OfficeAgentStatus>([
+      ["m0", "working"],
+      ["m2", "archived"],
+    ]);
+    const team = peopleIds(3);
+
+    const drawn = drawnSigns({
+      signs: [
+        plateSign({ agentIds: team, seatedAgentIds: team }),
+        boardSign({ agentIds: team, widthTiles: 1 }),
+      ],
+      visible: team,
+      statusById,
+      zoom: 6,
+    });
+
+    expect(drawn.map((entry) => entry.text)).toEqual([
+      "Ada King · 3",
+      "1D 0W 1I 1A",
+    ]);
+  });
+});
+
+/** Every board size a count can need, from one character to four. */
+const BOARD_COUNTS: ReadonlyArray<number> = [1, 9, 10, 99, 100, 999, 1000];
+
+/** The zooms a one-tile board of `people` is checked at. */
+function boardZooms(people: number): ReadonlyArray<number> {
+  const fits = measure(`${people}`) / OFFICE_TILE;
+  return [0.7, 1, 1.6, fits - 0.01, fits];
+}
+
+interface Span {
+  readonly text: string;
+  readonly left: number;
+  readonly right: number;
+}
+
+/** Where the backing of a drawn sign starts and ends on screen. */
+function spanOf(entry: OfficeSignToDraw, zoom: number): Span {
+  const centre =
+    (officeSignCenterX(entry) - SHIFTED_PROJECTOR.project(0, 0).x) * zoom -
+    entry.shiftLeftPx;
+  const half = measure(entry.text) / 2;
+  return { text: entry.text, left: centre - half, right: centre + half };
+}
+
+/** A lead's plate over `plateTiles` with the board of `people` at its end. */
+function plateAndBoard(
+  plateTiles: number,
+  people: number,
+  zoom: number,
+): ReadonlyArray<OfficeSignToDraw> {
+  const team = peopleIds(people);
+  return drawnSigns({
+    signs: [
+      plateSign({ widthTiles: plateTiles, agentIds: team, boardTiles: 1 }),
+      boardSign({
+        agentIds: team,
+        widthTiles: 1,
+        tile: { col: plateTiles, row: 0 },
+      }),
+    ],
+    visible: team,
+    statusById: NO_STATUSES,
+    zoom,
+  });
+}
+
+describe("officeSignsToDraw - a board one tile wide always says how many", () => {
+  it.each(BOARD_COUNTS)(
+    "says %i, standing left by half of what the number needs over its tile",
+    (people) => {
+      const team = peopleIds(people);
+      for (const zoom of boardZooms(people)) {
+        const [drawn] = drawnSigns({
+          signs: [boardSign({ agentIds: team, widthTiles: 1 })],
+          visible: team,
+          statusById: NO_STATUSES,
+          zoom,
+        });
+
+        expect([zoom, drawn.text]).toEqual([zoom, `${people}`]);
+        expect(drawn.shiftLeftPx).toBeCloseTo(
+          Math.max(0, measure(`${people}`) - OFFICE_TILE * zoom) / 2,
+        );
+      }
+    },
+  );
+
+  it.each([3, 9])(
+    "keeps the board and a plate of %i tiles within their desks, and off each other",
+    (plateTiles) => {
+      for (const people of BOARD_COUNTS) {
+        for (const zoom of boardZooms(people)) {
+          const spans = plateAndBoard(plateTiles, people, zoom).map((entry) =>
+            spanOf(entry, zoom),
+          );
+          const board = spans[spans.length - 1];
+          const at = `${people} at ${zoom}`;
+
+          expect([at, board.text]).toEqual([at, `${people}`]);
+          expect(spans[0].left, at).toBeGreaterThanOrEqual(-1e-9);
+          expect(board.right, at).toBeLessThanOrEqual(
+            (plateTiles + 1) * OFFICE_TILE * zoom + 1e-9,
+          );
+          if (spans.length === 2) {
+            expect(spans[0].right, at).toBeLessThanOrEqual(board.left + 1e-9);
+          }
+        }
+      }
+    },
+  );
+
+  it.each([
+    { plateTiles: 3, people: 9, zoom: 0.7, names: ["AK"] },
+    { plateTiles: 3, people: 100, zoom: 0.7, names: [] },
+    { plateTiles: 9, people: 1000, zoom: 0.7, names: ["Ada King"] },
+    { plateTiles: 3, people: 1, zoom: 1.5, names: ["Ada King"] },
+    { plateTiles: 3, people: 1000, zoom: 1.5, names: ["A King"] },
+  ])(
+    "names $names on a plate of $plateTiles tiles beside a board of $people at zoom $zoom",
+    ({ plateTiles, people, zoom, names }) => {
+      const drawn = plateAndBoard(plateTiles, people, zoom);
+
+      expect(drawn.map((entry) => entry.text)).toEqual([...names, `${people}`]);
+    },
+  );
+});
+
+describe("officePlateTextThatFits - what a board takes of the span", () => {
+  it.each([
+    { takenPx: 0, reads: "Ada King" },
+    { takenPx: 2, reads: "A King" },
+    { takenPx: 16, reads: "AK" },
+    { takenPx: 43, reads: null },
+  ])("names $reads with $takenPx px taken", ({ takenPx, reads }) => {
+    expect(
+      officePlateTextThatFits({
+        rungs: ["Ada King", "A King", "AK"],
+        widthTiles: 4,
+        takenPx,
+        zoom: 1,
+        measure,
+      }),
+    ).toBe(reads);
+  });
 });

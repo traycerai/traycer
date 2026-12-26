@@ -1,4 +1,10 @@
-import { sceneDrawing } from "@/lib/comm-graph/office/__tests__/office-scene-fixtures";
+import {
+  here,
+  HQ,
+  inputAt,
+  sceneDrawing,
+  solos,
+} from "@/lib/comm-graph/office/__tests__/office-scene-fixtures";
 import { busyAgentIds } from "@/lib/comm-graph/office/__tests__/busy-agent-ids";
 import { describe, expect, it, vi } from "vitest";
 import type { CommGraphPulse } from "@/lib/comm-graph/comm-graph-timeline";
@@ -14976,22 +14982,18 @@ describe("OfficeScene fixup 8d - the queue and the claim answer the right pool",
     return null;
   }
 
-  /**
-   * Ticks until `agentId` is home AND `seatId` has left `occupancy()` - the
-   * reservation ending at `vacated`, which is the thing 2b is about. Ticking
-   * grants nobody a seat: the civic pass lives inside `sync`.
-   */
-  function tickUntilSeatReleased(
+  /** Ticks until `seatId` is not `from`'s, answering whose it is on that tick. */
+  function tickUntilSeatPasses(
     scene: OfficeScene,
-    agentId: string,
     seatId: string,
-  ): boolean {
+    from: string,
+  ): string | undefined {
     for (let step = 0; step < 800; step += 1) {
       scene.tick(100);
-      const free = bookOf(scene).occupancy().get(seatId) === undefined;
-      if (free && !frameOf(scene).awayAgentIds.has(agentId)) return true;
+      const holder = bookOf(scene).occupancy().get(seatId);
+      if (holder !== from) return holder;
     }
-    return false;
+    return from;
   }
 
   /**
@@ -15208,19 +15210,12 @@ describe("OfficeScene fixup 8d - the queue and the claim answer the right pool",
     // is a bed and the want is now a lounge chair.
     expect(justAfterTransition.civicClaimOf(crasher)).toBeNull();
 
-    // Tick crasher all the way home. Ticking alone never grants anybody a
-    // seat - the civic pass lives inside `sync`, not `tick` - so
-    // `secondCrasher` stays unseated for however long this takes, no matter
-    // how many ticks pass without a sync.
-    expect(tickUntilSeatReleased(scene, crasher, bedSeatId)).toBe(true);
-    expect(bookOf(scene).civicClaimOf(secondCrasher)).toBeNull();
-
-    // Re-sync on the UNCHANGED statuses: this is the sync 2b moved the
-    // lounge claim to. `secondCrasher` keeps the place in `civicOrder` it
-    // was given on the transition sync above - it is not a fresh newcomer
-    // here, so its priority over anybody who started asking after it is
-    // exactly what it was before crasher ever started walking home.
-    scene.sync(sceneInput({ agents, visibleAgentIds, statusById: transition }));
+    // The bed stays crasher's for the whole walk home and is
+    // `secondCrasher`'s on the very tick on which crasher arrives, with no
+    // sync in between.
+    expect(tickUntilSeatPasses(scene, bedSeatId, crasher)).toBe(secondCrasher);
+    expect(bookOf(scene).civicClaimOf(secondCrasher)).toBe("bed");
+    expect(bookOf(scene).civicClaimOf(crasher)).toBe("lounge");
 
     let inLounge = false;
     for (let step = 0; step < 800 && !inLounge; step += 1) {
@@ -15240,12 +15235,93 @@ describe("OfficeScene fixup 8d - the queue and the claim answer the right pool",
     expect(layoutOf(scene).desks.get(crasher)?.seatId).toBe(
       originalDesk.seatId,
     );
-    // The bed is no longer crasher's in ANY sense - not `occupant`, not
-    // `occupancy()` - and it did not sit empty either: `secondCrasher`, who
-    // kept its queue place for exactly this, holds it now.
     expect(book.occupant(bedSeatId)).toBe(secondCrasher);
-    expect(book.occupancy().get(bedSeatId)).toBe(secondCrasher);
-    expect(book.civicClaimOf(secondCrasher)).toBe("bed");
+  });
+
+  it.each([
+    { way: "to the counter", status: "attention" as const, archivedAt: null },
+    { way: "out, archived", status: "failure" as const, archivedAt: 500 },
+  ])(
+    "gives a bed to whoever waits for it as its holder arrives after walking $way",
+    ({ status, archivedAt }) => {
+      const epic = makeTestEpic("one-team", 12, 9);
+      const crasher = epic.agents[2].id;
+      const filler = epic.agents[3].id;
+      const waiting = epic.agents[4].id;
+      const agents = epic.agents.map((one) =>
+        one.id === crasher ? { ...one, archivedAt } : one,
+      );
+      const visibleAgentIds = new Set(agents.map((one) => one.id));
+      const scene = new OfficeScene(OFFICE_VIEWS.floor, null);
+      const sync = (
+        statuses: ReadonlyArray<readonly [string, OfficeAgentStatus]>,
+        cursorMs: number,
+      ): void => {
+        scene.sync(
+          sceneInput({
+            agents,
+            visibleAgentIds,
+            statusById: new Map(statuses),
+            cursorMs,
+          }),
+        );
+      };
+      sync([], 100);
+      sync([[filler, "failure"]], 100);
+      sync(
+        [
+          [filler, "failure"],
+          [crasher, "failure"],
+        ],
+        100,
+      );
+      const bedSeatId = tickUntilBedded(scene, crasher);
+      if (bedSeatId === null) throw new Error("expected a bedded agent");
+
+      sync(
+        [
+          [filler, "failure"],
+          [crasher, status],
+          [waiting, "failure"],
+        ],
+        archivedAt === null ? 100 : 900,
+      );
+      expect(bookOf(scene).civicClaimOf(waiting)).toBeNull();
+
+      expect(tickUntilSeatPasses(scene, bedSeatId, crasher)).toBe(waiting);
+    },
+  );
+
+  it("gives a lounge chair to somebody without one as its holder gets back to their desk", () => {
+    const agents = makeTestEpic("one-team", 12, 9).agents;
+    const ids = agents.map((one) => one.id);
+    const visibleAgentIds = new Set(ids);
+    const scene = new OfficeScene(OFFICE_VIEWS.floor, null);
+    const sync = (waiting: ReadonlyArray<string>): void => {
+      scene.sync(
+        sceneInput({
+          agents,
+          visibleAgentIds,
+          statusById: new Map(waiting.map((id) => [id, "awaiting"])),
+        }),
+      );
+    };
+    sync([]);
+    sync(ids);
+    for (let step = 0; step < 800; step += 1) scene.tick(100);
+    const seated = ids.filter(
+      (id) => bookOf(scene).civicClaimOf(id) === "lounge",
+    );
+    const standing = ids.filter((id) => !seated.includes(id));
+    expect(standing).not.toEqual([]);
+    const [answered] = seated;
+    const chair = bookOf(scene).effectiveSeat(answered)?.seatId ?? "";
+
+    sync(ids.filter((id) => id !== answered));
+    const next = tickUntilSeatPasses(scene, chair, answered);
+
+    expect(standing).toContain(next);
+    expect(frameOf(scene).awayAgentIds.has(answered)).toBe(false);
   });
 
   /**
@@ -17397,5 +17473,231 @@ describe("OfficeScene evidence - a kind-switch joins the lounge queue at the bac
     expect(after.civicClaimOf(waiter)).toBe("lounge");
     expect(after.effectiveSeat(waiter)?.seatId).toBe(freedSeatId);
     expect(after.civicClaimOf(switcher)).toBeNull();
+  });
+});
+
+/** What a drawn office says about its empty desks. */
+interface Numbered {
+  readonly emptyDesks: () => ReadonlyArray<unknown>;
+  readonly lettered: () => ReadonlyArray<string>;
+}
+
+interface Ticking {
+  readonly scene: OfficeScene;
+  readonly drawnSeats: () => ReadonlyMap<string, string | null>;
+  readonly lettered: () => ReadonlyArray<string>;
+}
+
+describe("the empty desks as somebody arrives, in a live office", () => {
+  const view = OFFICE_VIEWS.building;
+  const loners = solos("c", 17, 100);
+  const [walker] = loners;
+
+  /** Everybody quiet, then woken: each works at a desk they borrowed. */
+  function borrowers(people: ReadonlyArray<OfficeAgentInput>) {
+    const base: OfficeSceneInput = {
+      ...inputAt({ ...here(HQ, ...people), quiet: people }, null),
+      reducedMotion: false,
+      playing: false,
+    };
+    const working = new Map<string, OfficeAgentStatus>(
+      people.map((one) => [one.id, "working"]),
+    );
+    const office = sceneDrawing(view);
+    office.scene.sync(base);
+    office.scene.sync({ ...base, statusById: working });
+    for (let step = 0; step < 100; step += 1) office.scene.tick(100);
+    return { office, base, working };
+  }
+
+  /** How many desks stand empty, and how many of them say reserve. */
+  function numbersOf(office: Numbered): readonly [number, number] {
+    return [office.emptyDesks().length, office.lettered().length];
+  }
+
+  it.each(["attention", null] as const)(
+    "counts them as an office opened then would, all the way there: %s",
+    (status) => {
+      const { office, base, working } = borrowers(loners);
+      const statusById = new Map(working);
+      if (status === null) statusById.delete(walker.id);
+      else statusById.set(walker.id, status);
+      const after: OfficeSceneInput = { ...base, statusById };
+      const opened = sceneDrawing(view);
+      opened.scene.sync(after);
+      const expected = numbersOf(opened);
+      expect(expected).toEqual([1, 1]);
+      const seatOfWalker = [...office.drawnSeats()].find(
+        ([, agentId]) => agentId === walker.id,
+      )?.[0];
+      expect(seatOfWalker).not.toBeUndefined();
+
+      office.scene.sync(after);
+
+      const seen = new Set([numbersOf(office).join()]);
+      for (let step = 0; step < 100; step += 1) {
+        office.scene.tick(100);
+        if (step % 5 === 0) seen.add(numbersOf(office).join());
+      }
+      expect([...seen]).toEqual([expected.join()]);
+      expect(office.drawnSeats().get(seatOfWalker ?? "")).not.toBe(walker.id);
+    },
+  );
+
+  it("counts no desk more while somebody leaves and every desk to spare is borrowed", () => {
+    const crowd = solos("c", 30, 100);
+    const [leaver] = crowd;
+    const { office, base, working } = borrowers(crowd);
+    const after: OfficeSceneInput = {
+      ...base,
+      statusById: working,
+      agents: base.agents.map((one) =>
+        one.id === leaver.id ? { ...one, archivedAt: 500 } : one,
+      ),
+      cursorMs: 900,
+    };
+    const opened = sceneDrawing(view);
+    opened.scene.sync(after);
+
+    office.scene.sync(after);
+
+    const seen = new Set([numbersOf(office).join()]);
+    for (let step = 0; step < 100; step += 1) {
+      office.scene.tick(100);
+      if (step % 3 === 0) seen.add(numbersOf(office).join());
+    }
+    expect([...seen]).toEqual([numbersOf(opened).join()]);
+  });
+
+  it("draws the same empty desks when told the same again after somebody is home", () => {
+    const { office, base, working } = borrowers(loners);
+    const statusById = new Map(working);
+    statusById.delete(walker.id);
+    office.scene.sync({ ...base, statusById });
+    for (let step = 0; step < 100; step += 1) office.scene.tick(100);
+    const drawn = [...office.drawnSeats().keys()].sort();
+
+    office.scene.sync({ ...base, statusById });
+
+    expect([...office.drawnSeats().keys()].sort()).toEqual(drawn);
+  });
+
+  /** How many desks are drawn, and how many of them say reserve. */
+  function desksAndLabels(office: Ticking): string {
+    const { seats } = layoutOf(office.scene);
+    const desks = [...office.drawnSeats().keys()].filter(
+      (seatId) => seats.get(seatId)?.kind === "desk",
+    );
+    return `${desks.length} desks, ${office.lettered().length} reserve`;
+  }
+
+  /** What `desksAndLabels` answers now and on each tick after. */
+  function onEveryTick(office: Ticking): ReadonlyArray<string> {
+    const seen = new Set([desksAndLabels(office)]);
+    for (let step = 0; step < 100; step += 1) {
+      office.scene.tick(100);
+      seen.add(desksAndLabels(office));
+    }
+    return [...seen];
+  }
+
+  it.each([
+    { how: "straight from the bed", between: false, elsewhere: 0 },
+    { how: "after setting off for the stack", between: true, elsewhere: 0 },
+    { how: "beside another computer", between: false, elsewhere: 5 },
+  ])(
+    "keeps a desk, without a word, for somebody who was ill: $how",
+    ({ between, elsewhere }) => {
+      const near = loners.map((one) => ({ ...one, hostId: "first" }));
+      const there = solos("d", elsewhere, 200).map((one) => ({
+        ...one,
+        hostId: "second",
+      }));
+      const second = {
+        ...agent({ id: "other", createdAt: 11 }),
+        hostId: "second",
+      };
+      const heads = [
+        { ...HQ, hostId: "first" },
+        ...(elsewhere === 0 ? [] : [second]),
+      ];
+      const sleepers = [...near, ...there];
+      const base: OfficeSceneInput = {
+        ...inputAt({ ...here(...heads, ...sleepers), quiet: sleepers }, null),
+        reducedMotion: false,
+        playing: false,
+      };
+      const working = new Map<string, OfficeAgentStatus>(
+        sleepers.map((one) => [one.id, "working"]),
+      );
+      const office = sceneDrawing(view);
+      office.scene.sync(base);
+      office.scene.sync({ ...base, statusById: working });
+      for (let step = 0; step < 100; step += 1) office.scene.tick(100);
+      office.scene.sync({
+        ...base,
+        statusById: new Map(working).set(walker.id, "failure"),
+      });
+      for (let step = 0; step < 100; step += 1) office.scene.tick(100);
+      if (between) {
+        const idle = new Map(working);
+        idle.delete(walker.id);
+        office.scene.sync({ ...base, statusById: idle });
+        office.scene.tick(100);
+      }
+      const opened = sceneDrawing(view);
+      opened.scene.sync({ ...base, statusById: working });
+
+      office.scene.sync({ ...base, statusById: working });
+
+      expect(onEveryTick(office)).toEqual([desksAndLabels(opened)]);
+    },
+  );
+
+  it("draws as many desks and words while one borrower goes quiet and another starts", () => {
+    const crowd = solos("c", 18, 100);
+    const late = crowd[crowd.length - 1];
+    const { office, base, working } = borrowers(crowd.slice(0, -1));
+    const all: OfficeSceneInput = {
+      ...base,
+      ...inputAt({ ...here(HQ, ...crowd), quiet: crowd }, null),
+      reducedMotion: false,
+      playing: false,
+    };
+    office.scene.sync({ ...all, statusById: working });
+    const statusById = new Map(working).set(late.id, "working");
+    statusById.delete(walker.id);
+    const opened = sceneDrawing(view);
+    opened.scene.sync({ ...all, statusById });
+
+    office.scene.sync({ ...all, statusById });
+
+    expect(onEveryTick(office)).toEqual([desksAndLabels(opened)]);
+  });
+
+  it("does no seating on a tick on which nobody arrives", () => {
+    const { office, base, working } = borrowers(loners);
+    const statusById = new Map(working).set(walker.id, "attention");
+    office.scene.sync({ ...base, statusById });
+    for (let step = 0; step < 100; step += 1) office.scene.tick(100);
+    const seating = vi.spyOn(OfficeSeatBook.prototype, "inWakingOrder");
+
+    office.scene.tick(100);
+
+    expect(seating).not.toHaveBeenCalled();
+    seating.mockRestore();
+  });
+
+  it("does no seating on the tick after a sync that seated everybody at once", () => {
+    const { office, base, working } = borrowers(loners);
+    const statusById = new Map(working);
+    statusById.delete(walker.id);
+    office.scene.sync({ ...base, reducedMotion: true, statusById });
+    const seating = vi.spyOn(OfficeSeatBook.prototype, "inWakingOrder");
+
+    office.scene.tick(100);
+
+    expect(seating).not.toHaveBeenCalled();
+    seating.mockRestore();
   });
 });

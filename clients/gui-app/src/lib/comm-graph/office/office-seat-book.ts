@@ -31,6 +31,7 @@ import {
 } from "@/lib/comm-graph/office/office-room-plates";
 import {
   NO_SPARE_DESKS,
+  type OfficeLentDesks,
   type OfficeSpareDesks,
 } from "@/lib/comm-graph/office/office-spare-desks";
 import { isOfficeHotStatus } from "@/lib/comm-graph/office/office-status";
@@ -452,8 +453,10 @@ export class OfficeSeatBook {
   }
 
   /** The desks that somebody who woke has, or has not walked out of yet. */
-  lentSeatIds(): ReadonlySet<string> {
-    return new Set(Array.from(this.claims.values(), (claim) => claim.seatId));
+  lentDesks(): OfficeLentDesks {
+    return new Map(
+      Array.from(this.claims.values(), ({ seatId, state }) => [seatId, state]),
+    );
   }
 
   /** Notes the desks that are drawn with nobody at them. */
@@ -620,12 +623,16 @@ export class OfficeSeatBook {
     return claimants;
   }
 
-  /** The character is out of the seat it was releasing: the seat is free now. */
-  vacated(agentId: string): void {
+  /**
+   * The character is out of the seat it was releasing: the seat is free now.
+   * Answers whether there was one.
+   */
+  vacated(agentId: string): boolean {
     const claim = this.claims.get(agentId);
-    if (claim === undefined || claim.state !== "releasing") return;
+    if (claim === undefined || claim.state !== "releasing") return false;
     this.claims.delete(agentId);
     this.refresh();
+    return true;
   }
 
   /**

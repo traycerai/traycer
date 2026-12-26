@@ -149,8 +149,16 @@ import {
   OFFICE_SIGN_PADDING_X,
   OFFICE_SIGN_PADDING_Y,
   OFFICE_SIREN_FRAME_MS,
+  officeSignCenterX,
   officeSignsToDraw,
+  type OfficeSignToDraw,
 } from "@/lib/comm-graph/office/office-signs";
+import * as OfficeSigns from "@/lib/comm-graph/office/office-signs";
+import {
+  agent as officeMember,
+  HQ,
+  solos,
+} from "@/lib/comm-graph/office/__tests__/office-scene-fixtures";
 import type {
   CommGraphTileCamera,
   CommGraphTileViewState,
@@ -6020,6 +6028,379 @@ describe("CommGraphOfficeCanvas fixups 1 and 2 - renderer projection, semantic z
     // same over an identical roster - the unfixed renderer gives both boards
     // the same officeBoardSummary text.
     expect(plateTexts[0]).not.toBe(plateTexts[1]);
+  });
+
+  interface PaintedPlate {
+    readonly text: unknown;
+    /** Where the middle of the text stands, on screen. */
+    readonly x: number;
+    readonly boxWidth: number;
+    /** The backing painted just before the text. */
+    readonly box: ScreenBox | null;
+    /** The arguments after the text and its place. */
+    readonly limit: ReadonlyArray<unknown>;
+  }
+
+  /** Each sign's text with the box painted just before it. */
+  function paintedPlates(): PaintedPlate[] {
+    const plates: PaintedPlate[] = [];
+    let box: ScreenBox | null = null;
+    for (const call of calls) {
+      if (call.method === "roundRect") box = cssBoxOf(call);
+      if (call.method !== "fillText") continue;
+      plates.push({
+        text: call.args[0],
+        x: cssOf(screenPointOf(call)).x,
+        boxWidth: box?.width ?? 0,
+        box,
+        limit: call.args.slice(3),
+      });
+    }
+    return plates;
+  }
+
+  describe("the head's board over the rooms of its storey", () => {
+    const LEADS = ["a", "b", "c"].map((lead, index) =>
+      officeMember(lead, "hq", 20 + index),
+    );
+    const SOLOS = solos("s", 4, 30);
+    const REPORTS = ["a", "b", "c"].map((lead, index) =>
+      officeMember(`${lead}1`, lead, 40 + index),
+    );
+    /** Who is there as the office opens, and after each arrival. */
+    const ARRIVALS = [
+      [HQ, LEADS[0]],
+      [HQ, LEADS[0], ...SOLOS],
+      [HQ, ...LEADS, ...SOLOS, ...REPORTS],
+    ].map((people) => people.map(canvasAgent));
+    /** A message to everybody, so that nobody is away from their desk. */
+    function messagesTo(
+      people: ReadonlyArray<CommGraphAgentNode>,
+    ): ReadonlyArray<CommGraphEvent> {
+      return people.map((person, index) => ({
+        ...REQUEST_EVENT,
+        id: index + 1,
+        senderAgentId: HQ.id,
+        receiverAgentId: person.id,
+      }));
+    }
+    const ZOOMS = [0.7, 1.1, 1.8, 2.6, 4];
+
+    interface PaintedSign {
+      readonly entry: OfficeSignToDraw;
+      /** The backing, on screen, or `null` where the sign was left out. */
+      readonly box: ScreenBox | null;
+    }
+
+    /** Every sign the canvas is given that `keep` lets through, as painted. */
+    function paintSigns(
+      viewId: "building" | "towers",
+      zoom: number,
+      keep: (sign: OfficeSign) => boolean,
+    ): ReadonlyArray<PaintedSign> {
+      cleanup();
+      calls.length = 0;
+      const resolve = OfficeSigns.officeSignsToDraw;
+      const spy = vi
+        .spyOn(OfficeSigns, "officeSignsToDraw")
+        .mockImplementation((args) =>
+          resolve({ ...args, signs: args.signs.filter(keep) }),
+        );
+      const officeOf = (people: ReadonlyArray<CommGraphAgentNode>) => {
+        const events = messagesTo(people);
+        return withQueryClient(
+          cloneElement(
+            officeElementWithView(
+              OFFICE_VIEWS[viewId],
+              new Set(people.map((person) => person.id)),
+              people,
+              { events, placedEvents: events },
+            ),
+            { view: { ...FIXED_CAMERA_VIEW, zoom } },
+          ),
+        );
+      };
+      const [opening, ...arrivals] = ARRIVALS;
+      const screen = render(officeOf(opening));
+      setIntersecting(true);
+      flushRaf(3);
+      for (const people of arrivals) {
+        calls.length = 0;
+        screen.rerender(officeOf(people));
+        flushRaf(3);
+      }
+      const last = spy.mock.results.at(-1);
+      spy.mockRestore();
+      if (last === undefined || last.type !== "return") {
+        throw new Error("expected the canvas to resolve its signs");
+      }
+      const written = paintedPlates();
+      return last.value.map((entry) => {
+        const x =
+          officeSignCenterX(entry) * zoom +
+          FIXED_CAMERA_VIEW.x -
+          entry.shiftLeftPx;
+        const at = written.findIndex(
+          (plate) =>
+            plate.text === entry.text.toUpperCase() &&
+            Math.abs(plate.x - x) < 0.001,
+        );
+        const box = at < 0 ? null : written[at].box;
+        if (at >= 0) written.splice(at, 1);
+        return { entry, box };
+      });
+    }
+
+    const VIEWS = ["building", "towers"] as const;
+
+    function everySign(): boolean {
+      return true;
+    }
+    function isHeadBoard(sign: OfficeSign): boolean {
+      return sign.kind === "hq-board";
+    }
+    function isNotHeadBoard(sign: OfficeSign): boolean {
+      return sign.kind !== "hq-board";
+    }
+
+    function overlap(one: ScreenBox, other: ScreenBox): boolean {
+      return (
+        other.left + other.width - one.left > 0.001 &&
+        one.left + one.width - other.left > 0.001 &&
+        other.top + other.height - one.top > 0.001 &&
+        one.top + one.height - other.top > 0.001
+      );
+    }
+
+    function writtenBoxes(
+      painted: ReadonlyArray<PaintedSign>,
+    ): ReadonlyArray<ScreenBox> {
+      return painted.flatMap(({ box }) => (box === null ? [] : [box]));
+    }
+
+    function headBoardOf(painted: ReadonlyArray<PaintedSign>): ScreenBox {
+      const box = painted.find(({ entry }) => isHeadBoard(entry.sign))?.box;
+      if (box === undefined || box === null) {
+        throw new Error("expected the head's board to be written");
+      }
+      return box;
+    }
+
+    it.each(VIEWS)(
+      "writes every board, every count and the head's board in %s, none over another",
+      (viewId) => {
+        for (const zoom of ZOOMS) {
+          const painted = paintSigns(viewId, zoom, everySign);
+          const owed = painted.filter(
+            ({ entry }) =>
+              entry.sign.kind === "board" ||
+              entry.sign.kind === "hq-board" ||
+              entry.sign.seatedAgentIds !== undefined,
+          );
+          const boxes = writtenBoxes(painted);
+          const covered = boxes.filter((box, index) =>
+            boxes.slice(index + 1).some((other) => overlap(box, other)),
+          );
+
+          expect(
+            owed
+              .filter(({ box }) => box === null)
+              .map(({ entry }) => entry.text),
+            `left out at ${zoom}`,
+          ).toEqual([]);
+          expect(covered, `overlapping at ${zoom}`).toEqual([]);
+          // Not vacuous: each kind of sign that is owed is in this office.
+          expect(new Set(owed.map(({ entry }) => entry.sign.kind))).toEqual(
+            new Set(["plate", "board", "hq-board"]),
+          );
+        }
+      },
+    );
+
+    it.each([
+      { viewId: "building", covered: [true, false] },
+      { viewId: "towers", covered: [true] },
+    ] as const)(
+      "raises the head's board only where a room's sign is under it, in $viewId",
+      ({ viewId, covered }) => {
+        const seen = ZOOMS.map((zoom) => {
+          const own = headBoardOf(paintSigns(viewId, zoom, isHeadBoard));
+          const painted = paintSigns(viewId, zoom, everySign);
+          const drawn = headBoardOf(painted);
+          const under = writtenBoxes(
+            painted.filter(({ entry }) => isNotHeadBoard(entry.sign)),
+          ).some((box) => overlap(box, own));
+          return {
+            zoom,
+            under,
+            raised: own.top - drawn.top > 0.001,
+            aside: drawn.left - own.left,
+          };
+        });
+
+        expect(seen).toEqual(
+          seen.map(({ zoom, under }) => ({
+            zoom,
+            under,
+            raised: under,
+            aside: 0,
+          })),
+        );
+        // Not vacuous: Building has zooms with and without a sign under it.
+        expect(new Set(seen.map(({ under }) => under))).toEqual(
+          new Set(covered),
+        );
+      },
+    );
+
+    it.each(VIEWS)(
+      "leaves the rooms' signs where they stand without a head's board, in %s",
+      (viewId) => {
+        for (const zoom of ZOOMS) {
+          const without = paintSigns(viewId, zoom, isNotHeadBoard);
+          const painted = paintSigns(viewId, zoom, everySign);
+
+          expect(
+            painted
+              .filter(({ entry }) => isNotHeadBoard(entry.sign))
+              .map(({ box }) => box),
+            `at ${zoom}`,
+          ).toEqual(without.map(({ box }) => box));
+        }
+      },
+    );
+  });
+
+  describe("a plate's count and a board wider than its tile", () => {
+    const TEAM_OF_ELEVEN = Array.from(
+      { length: 11 },
+      (_unused, index) => `eleven-${index}`,
+    );
+    const PAIR = ["pair-0", "pair-1"];
+    const HUNDRED = Array.from(
+      { length: 100 },
+      (_unused, index) => `hundred-${index}`,
+    );
+
+    /** A plate over `widthTiles` on its own row, owned by the first of them. */
+    function plateOn(
+      row: number,
+      widthTiles: number,
+      agentIds: ReadonlyArray<string>,
+    ): OfficeSign {
+      return {
+        kind: "plate",
+        tile: { col: 2, row },
+        widthTiles,
+        text: "Ada",
+        ownerAgentId: agentIds[0],
+        hostId: null,
+        agentIds,
+        civicRoomId: null,
+        rungs: "name",
+      };
+    }
+
+    const SIGNS: ReadonlyArray<OfficeSign> = [
+      {
+        ...plateOn(2, 2, TEAM_OF_ELEVEN),
+        seatedAgentIds: TEAM_OF_ELEVEN.slice(1),
+      },
+      { ...plateOn(6, 2, PAIR), seatedAgentIds: PAIR },
+      { ...plateOn(10, 6, PAIR), text: "Eve", ownerAgentId: PAIR[1] },
+      { ...plateOn(14, 3, HUNDRED), boardTiles: 1 },
+      {
+        kind: "board",
+        tile: { col: 5, row: 14 },
+        widthTiles: 1,
+        text: "",
+        ownerAgentId: null,
+        hostId: null,
+        agentIds: HUNDRED,
+        civicRoomId: null,
+      },
+    ];
+
+    function paint(): ReadonlyArray<PaintedPlate> {
+      const layout: OfficeLayout = {
+        view: "floor",
+        cols: 64,
+        rows: 64,
+        desks: new Map(),
+        seats: new Map(),
+        signs: SIGNS,
+        rooms: [],
+        floors: [emptyFloor()],
+        doorTile: { col: 0, row: 0 },
+        lobbyTile: { col: 0, row: 1 },
+        props: [],
+        walkable: allWalkable(64, 64),
+        frozen: null,
+        shiftFromPrevious: null,
+        stable: true,
+      };
+      const everyone = [...TEAM_OF_ELEVEN, ...PAIR, ...HUNDRED];
+      render(
+        withQueryClient(
+          officeElementWithView(
+            { ...OFFICE_VIEWS.floor, plan: () => layout },
+            new Set(everyone),
+            everyone.map((id) => agent(id, id === PAIR[1] ? "Eve" : "Ada")),
+            {},
+          ),
+        ),
+      );
+      setIntersecting(true);
+      flushRaf(3);
+      return paintedPlates();
+    }
+
+    /** Where the middle of a sign's own tiles is on screen, at this camera. */
+    function middleOf(col: number, widthTiles: number): number {
+      return (col + widthTiles / 2) * OFFICE_TILE + FIXED_CAMERA_VIEW.x;
+    }
+
+    /** A plate's face: bold 10px, tracked, with its padding. */
+    function widthOf(text: string): number {
+      return text.length * 6.8 + 8;
+    }
+
+    function platesSaying(text: string): ReadonlyArray<PaintedPlate> {
+      return paint().filter((plate) => plate.text === text);
+    }
+
+    it("narrows a count wider than its desk into a box as wide as the desk", () => {
+      const [plate] = platesSaying("10/11");
+
+      expect(widthOf("10/11")).toBeGreaterThan(2 * OFFICE_TILE);
+      expect(plate.boxWidth).toBeCloseTo(2 * OFFICE_TILE);
+      // One pixel clear on each side.
+      expect(plate.limit).toEqual([2 * OFFICE_TILE - 2]);
+    });
+
+    it("paints a count that fits as wide as its text", () => {
+      const [plate] = platesSaying("A 2");
+
+      expect(plate.boxWidth).toBeCloseTo(widthOf("A 2"));
+    });
+
+    it("sets no limit on the letters of a plate that only names", () => {
+      const [plate] = platesSaying("EVE");
+
+      expect(plate.limit).toEqual([]);
+    });
+
+    it("stands a board that needs more than its tile to the left, and the plate beside it with it", () => {
+      const painted = paint();
+      const [board] = painted.filter((plate) => plate.text === "100");
+      const [beside] = painted.filter(
+        (plate) => plate.text === "ADA" && plate.x < board.x,
+      );
+      const half = (widthOf("100") - OFFICE_TILE) / 2;
+
+      expect(board.x).toBeCloseTo(middleOf(5, 1) - half);
+      expect(beside.x).toBeCloseTo(middleOf(2, 3) - half);
+    });
   });
 
   it("letters a civic sign with the scene's live occupancy, not the bare word", () => {

@@ -2,6 +2,14 @@ import { OFFICE_VIEWS } from "@/lib/comm-graph/office/views/office-view";
 import { partitionOfficePopulation } from "@/lib/comm-graph/office/office-population";
 import { busyAgentIds } from "@/lib/comm-graph/office/__tests__/busy-agent-ids";
 import { officeAgent } from "@/lib/comm-graph/office/__tests__/office-agent-fixtures";
+import { openOffice } from "@/lib/comm-graph/office/__tests__/office-drawn";
+import {
+  agent,
+  here,
+  HQ,
+  inputAt,
+  solos,
+} from "@/lib/comm-graph/office/__tests__/office-scene-fixtures";
 import { describe, expect, it } from "vitest";
 import { agentAppearance } from "@/lib/comm-graph/office/office-appearance";
 import { OBLIQUE_CIVIC_KINDS } from "@/lib/comm-graph/office/__tests__/civic-rooms-expected";
@@ -38,6 +46,7 @@ import type {
   OfficeLod,
   OfficeRect,
   OfficeSeat,
+  OfficeSign,
   OfficeSceneInput,
   OfficeSize,
   OfficeTileRect,
@@ -1706,7 +1715,8 @@ describe("oblique plates: fixup 6 rule 2 - plates fit their pods and never overl
         projector: TOWERS_VIEW.painter.projector(layout),
         lod: 1,
       })[0]?.text;
-    expect(resolvedAt(0.7)).toBe("team-26");
+    // At 0.7 the team's count needs some of the plate's pixels for the board.
+    expect(resolvedAt(0.7)).toBe("t-26");
     expect(resolvedAt(0.92)).toBe("team-26");
     expect(resolvedAt(1.6)).toBe("team-26-lead");
   });
@@ -1720,7 +1730,10 @@ function spareDesksOf(
   if (BUILDING_VIEW.spareDesks === null) {
     throw new Error("expected Building to draw empty desks");
   }
-  return BUILDING_VIEW.spareDesks(layout, facts, new Set());
+  return BUILDING_VIEW.spareDesks(layout, facts, {
+    lent: new Map(),
+    owed: new Map(),
+  });
 }
 
 /** Nine empty desks on a storey would otherwise say the same word nine times. */
@@ -3039,14 +3052,24 @@ describe("what a room's plate and board say", () => {
     return layout.signs
       .filter((sign) => sign.kind === "plate" || sign.kind === "board")
       .map(
-        ({ kind, ownerAgentId, tile, widthTiles, agentIds, isBoardToo }) =>
-          `${kind} ${ownerAgentId ?? "solos"} ${tile.col},${tile.row}+${widthTiles} of ${agentIds.length}${isBoardToo === true ? ", board too" : ""}`,
+        (sign) =>
+          `${sign.kind} ${sign.ownerAgentId ?? "solos"} ${sign.tile.col},${sign.tile.row}+${sign.widthTiles} of ${sign.agentIds.length}${besideAndCounted(sign)}`,
       );
   }
-  /** The readings of the plates that are boards too. */
-  function talliedReadings(layout: OfficeLayout) {
+  /** The board at a plate's end, or whom a plate counts itself. */
+  function besideAndCounted(sign: OfficeSign): string {
+    const { boardTiles, seatedAgentIds } = sign;
+    const board = boardTiles === undefined ? "" : `, board ${boardTiles}`;
+    const counted =
+      seatedAgentIds === undefined
+        ? ""
+        : `, counts ${seatedAgentIds.join(" ")}`;
+    return `${board}${counted}`;
+  }
+  /** The readings of the plates that count. */
+  function countingReadings(layout: OfficeLayout) {
     return layout.signs
-      .filter((sign) => sign.isBoardToo === true)
+      .filter((sign) => sign.seatedAgentIds !== undefined)
       .map((sign) => sign.rungs);
   }
   const HQ_PLATE = "plate hq 3,2+2 of 1";
@@ -3061,9 +3084,9 @@ describe("what a room's plate and board say", () => {
       count: 10,
       expected: [
         HQ_PLATE,
-        "plate solos 3,6+17 of 9",
+        "plate solos 3,6+17 of 9, board 1",
         "board solos 20,6+1 of 9",
-        "plate solos 3,10+2 of 1, board too",
+        "plate solos 3,10+2 of 1, counts s9",
       ],
       readings: [["Bullpen", "BP"]],
     },
@@ -3071,11 +3094,11 @@ describe("what a room's plate and board say", () => {
       count: 19,
       expected: [
         HQ_PLATE,
-        "plate solos 3,6+17 of 9",
+        "plate solos 3,6+17 of 9, board 1",
         "board solos 20,6+1 of 9",
-        "plate solos 26,6+17 of 9",
+        "plate solos 26,6+17 of 9, board 1",
         "board solos 43,6+1 of 9",
-        "plate solos 3,10+2 of 1, board too",
+        "plate solos 3,10+2 of 1, counts s18",
       ],
       readings: [["Bullpen", "BP"]],
     },
@@ -3085,7 +3108,7 @@ describe("what a room's plate and board say", () => {
       const layout = opened(planBuilding, [hq, ...soloists(count)]);
 
       expect(hung(layout)).toEqual(expected);
-      expect(talliedReadings(layout)).toEqual(readings);
+      expect(countingReadings(layout)).toEqual(readings);
     },
   );
 
@@ -3095,9 +3118,9 @@ describe("what a room's plate and board say", () => {
       stay: 9,
       expected: [
         HQ_PLATE,
-        "plate solos 3,6+17 of 9",
+        "plate solos 3,6+17 of 9, board 1",
         "board solos 20,6+1 of 9",
-        "plate solos 3,10+17 of 1",
+        "plate solos 3,10+17 of 1, board 1",
         "board solos 20,10+1 of 1",
       ],
     },
@@ -3130,7 +3153,7 @@ describe("what a room's plate and board say", () => {
     ]);
 
     expect(hung(layout).filter((line) => line.startsWith("board"))).toEqual([]);
-    expect(talliedReadings(layout)).toEqual([]);
+    expect(countingReadings(layout)).toEqual([]);
   });
 
   it("gives a team one board where it has two desks side by side, and none to its single desk", () => {
@@ -3138,13 +3161,13 @@ describe("what a room's plate and board say", () => {
 
     expect(hung(layout)).toEqual([
       HQ_PLATE,
-      "plate a 3,6+17 of 10",
+      "plate a 3,6+17 of 10, board 1",
       "board a 20,6+1 of 10",
       "plate a 3,10+2 of 10",
     ]);
   });
 
-  it("makes the plate of a team with only a single desk its board, and stands the others' board on their own last tile", () => {
+  it("counts whoever of a team sits at its single desk on the plate there, and stands the others' board on their own last tile", () => {
     const all = [hq, ...teamA(4)];
     // The second and fourth desks of the team's room go to two solos.
     const moved = all.map((agent) =>
@@ -3160,18 +3183,18 @@ describe("what a room's plate and board say", () => {
 
     expect(hung(after)).toEqual([
       HQ_PLATE,
-      "plate a 3,6+2 of 2, board too",
-      "plate solos 9,6+3 of 2",
+      "plate a 3,6+2 of 2, counts a a2",
+      "plate solos 9,6+3 of 2, board 1",
       "board solos 12,6+1 of 2",
     ]);
-    expect(talliedReadings(after)).toEqual(["name"]);
+    expect(countingReadings(after)).toEqual(["name"]);
   });
 
   it.each([
     {
       view: "Building, whose room keeps a desk free",
       plan: planBuilding,
-      expected: ["plate a 3,6+3 of 1", "board a 6,6+1 of 1"],
+      expected: ["plate a 3,6+3 of 1, board 1", "board a 6,6+1 of 1"],
     },
     { view: "Towers", plan: planTowers, expected: ["plate a 3,6+2 of 1"] },
   ])(
@@ -3187,6 +3210,36 @@ describe("what a room's plate and board say", () => {
       expect(hung(layout).filter((line) => line.includes(" a "))).toEqual(
         expected,
       );
+    },
+  );
+});
+
+describe("a team with its two people in two rooms", () => {
+  it.each(["building", "towers"] as const)(
+    "has each single-desk plate count its own one of the team of two, in %s",
+    (viewId) => {
+      const open = openOffice(viewId);
+      const lead = agent("a", "hq", 11);
+      const six = solos("s", 6, 20);
+      open(inputAt(here(HQ, lead), null));
+      open(inputAt(here(HQ, lead, ...six), null));
+
+      const office = open(
+        inputAt(here(HQ, lead, ...six, agent("a1", "a", 40)), null),
+      );
+
+      expect(
+        office.layout.signs
+          .filter((sign) => sign.kind === "plate" && sign.ownerAgentId === "a")
+          .map(({ tile, agentIds, seatedAgentIds }) => ({
+            row: tile.row,
+            agentIds,
+            seatedAgentIds,
+          })),
+      ).toEqual([
+        { row: 2, agentIds: ["a", "a1"], seatedAgentIds: ["a1"] },
+        { row: 6, agentIds: ["a", "a1"], seatedAgentIds: ["a"] },
+      ]);
     },
   );
 });

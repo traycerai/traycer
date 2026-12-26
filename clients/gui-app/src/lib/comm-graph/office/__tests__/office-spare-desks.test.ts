@@ -10,6 +10,7 @@ import {
   chooseSpareDesks,
   desksToHave,
   type OfficeDeskNeeds,
+  type OfficeDeskLoans,
 } from "@/lib/comm-graph/office/office-spare-desks";
 import type {
   OfficeAgentInput,
@@ -91,13 +92,13 @@ interface Office {
   readonly desks: ReadonlyArray<OfficeSeat>;
   readonly holders: ReadonlyArray<OfficeDesk>;
   readonly partition: OfficePopulation;
-  readonly lent: ReadonlyArray<string>;
+  readonly loans: OfficeDeskLoans;
 }
 
 function chosen(office: Office, needs: OfficeDeskNeeds) {
   const spare = chooseSpareDesks(layoutWith(office.holders), office.partition, {
     desks: office.desks,
-    lentSeatIds: new Set(office.lent),
+    loans: office.loans,
     needs,
     buildingOf: (desk) => desk.hostId,
     isBeside: (desk, peopled) => peopled.has(desk.roomId),
@@ -120,7 +121,7 @@ describe("the desks that stand empty", () => {
     desks: [quietLate, quietEarly, beside, held],
     holders: [{ ...held, agentId: "h" }],
     partition: population(["h"], ["h"]),
-    lent: [],
+    loans: { lent: new Map(), owed: new Map() },
   };
 
   it("takes those beside somebody first, then the others in the order given, less the people at a desk", () => {
@@ -131,10 +132,37 @@ describe("the desks that stand empty", () => {
     ]);
   });
 
-  it("takes a lent desk before any other, as one of the number", () => {
-    const lent = { ...office, lent: ["quiet-early"] };
+  it("counts a desk that is lent like one with its holder at it", () => {
+    const lent: Office = {
+      ...office,
+      loans: { lent: new Map([["quiet-early", "held"]]), owed: new Map() },
+    };
 
-    expect(chosen(lent, needsOf(["one", 2, 0])).seats).toEqual(["quiet-early"]);
+    expect(chosen(lent, needsOf(["one", 2, 0])).seats).toEqual([]);
+    expect(chosen(lent, needsOf(["one", 3, 0])).seats).toEqual(["beside"]);
+  });
+
+  it("takes one that was just left where the desks still borrowed are not enough", () => {
+    const left = seat("left", at(10), "quiet-room", "one");
+    const stillOne = seat("still-one", at(12), "quiet-room", "one");
+    const stillTwo = seat("still-two", at(14), "quiet-room", "one");
+    const lent: Office = {
+      ...office,
+      desks: [beside, left, stillOne, stillTwo, held],
+      loans: {
+        lent: new Map([
+          ["left", "releasing"],
+          ["still-one", "held"],
+          ["still-two", "held"],
+        ]),
+        owed: new Map(),
+      },
+    };
+
+    expect(chosen(lent, needsOf(["one", 3, 3])).seats).toEqual([]);
+    const all = chosen(lent, needsOf(["one", 4, 3]));
+    expect(all.seats).toEqual(["left"]);
+    expect(all.lettered).toEqual(["left"]);
   });
 
   it("counts the desk of somebody known and not shown as free as any", () => {
@@ -191,7 +219,7 @@ describe("the empty desks that say reserve", () => {
     ],
     holders: [],
     partition: population([], []),
-    lent: [],
+    loans: { lent: new Map(), owed: new Map() },
   };
 
   it.each([
@@ -214,14 +242,100 @@ describe("the empty desks that say reserve", () => {
     expect(chosen(rows, needsOf(["one", 9, 20])).lettered).toHaveLength(9);
   });
 
-  it("never letters a lent desk", () => {
-    const lent = { ...rows, lent: ["a4", "b4"] };
+  it.each([
+    { state: "held" as const, lettered: ["a6", "b2", "c12"] },
+    { state: "releasing" as const, lettered: ["a12", "a4", "b2", "b4", "c12"] },
+  ])(
+    "letters a lent desk only once its borrower has left it: $state",
+    (row) => {
+      const lent: Office = {
+        ...rows,
+        loans: {
+          lent: new Map([
+            ["a4", row.state],
+            ["b4", row.state],
+          ]),
+          owed: new Map(),
+        },
+      };
+      const { lettered } = chosen(
+        lent,
+        needsOf(["one", 9, row.lettered.length]),
+      );
 
-    expect(chosen(lent, needsOf(["one", 9, 3])).lettered).toEqual([
-      "a6",
-      "b2",
-      "c12",
-    ]);
+      expect(lettered).toEqual(row.lettered);
+    },
+  );
+
+  /** The rows with `a4` just left, and `owed` of each computer's people. */
+  function justLeftA4(owed: ReadonlyArray<readonly [string, number]>): Office {
+    return {
+      ...rows,
+      loans: {
+        lent: new Map([["a4", "releasing"]]),
+        owed: new Map(owed),
+      },
+    };
+  }
+
+  it("says nothing at the desk just left when it is owed, and words the others as if it were not there", () => {
+    const without = {
+      ...rows,
+      desks: rows.desks.filter((desk) => desk.seatId !== "a4"),
+    };
+
+    const owed = chosen(justLeftA4([["one", 1]]), needsOf(["one", 9, 3]));
+
+    expect(owed.lettered).toEqual(
+      chosen(without, needsOf(["one", 8, 3])).lettered,
+    );
+  });
+
+  it("says nothing anywhere when more are owed than there are free desks", () => {
+    const owed = chosen(justLeftA4([["one", 12]]), needsOf(["one", 9, 3]));
+
+    expect(owed.lettered).toEqual([]);
+  });
+
+  it("draws the same desks where there is one to spare anyway, owed or not", () => {
+    const needs = needsOf(["one", 5, 3]);
+
+    const owed = chosen(justLeftA4([["one", 1]]), needs);
+
+    expect(owed.seats).toEqual(chosen(justLeftA4([]), needs).seats);
+  });
+
+  it("draws an owed desk, without words, where the desks needed are all taken", () => {
+    const full = (owed: number): Office => ({
+      ...rows,
+      loans: {
+        lent: new Map([
+          ["a4", "releasing"],
+          ["b4", "held"],
+          ["c12", "held"],
+        ]),
+        owed: new Map([["one", owed]]),
+      },
+    });
+    const needs = needsOf(["one", 2, 3]);
+
+    const none = chosen(full(0), needs);
+    const one = chosen(full(1), needs);
+
+    expect(none.seats).toEqual([]);
+    expect(one.seats).toEqual(["a4"]);
+    expect(one.lettered).toEqual([]);
+    expect([none.isShort, one.isShort]).toEqual([false, false]);
+  });
+
+  it("takes no word from a computer that owes nobody", () => {
+    const other = seat("other", { col: 4, row: 2, floorIndex: 2 }, null, "two");
+    const office = justLeftA4([["one", 9]]);
+    const two = { ...office, desks: [...office.desks, other] };
+
+    expect(chosen(two, needsOf(["one", 9, 1], ["two", 1, 1])).lettered).toEqual(
+      ["other"],
+    );
   });
 
   it("gives each building its own number", () => {

@@ -44,7 +44,6 @@ import { officeSeatClaims } from "@/lib/comm-graph/office/views/seat-claims";
 import {
   officeHostsNow,
   type OfficeHostPopulation,
-  type OfficePopulation,
 } from "@/lib/comm-graph/office/office-population";
 import {
   ARCHIVE_SIGN_WIDTH_TILES,
@@ -107,6 +106,7 @@ import type {
 import {
   chooseSpareDesks,
   desksToHave,
+  type OfficeDeskLoans,
   type OfficeDeskNeed,
   type OfficeDeskNeeds,
   type OfficeSpareDesks,
@@ -1105,25 +1105,28 @@ function lotNeeds(hosts: ReadonlyArray<OfficeHostPopulation>): OfficeDeskNeeds {
   );
 }
 
-/** How many lots there are in these blocks, the corner offices aside. */
 function lotsIn(blocks: ReadonlyArray<CityFrozenBlock>): number {
-  return blocks
-    .filter((block) => block.kind !== "hq")
-    .reduce((sum, block) => sum + block.capacity, 0);
+  return blocks.reduce((sum, block) => sum + block.capacity, 0);
 }
 
-/** How many lots each district has to have, no fewer than it had in the draft. */
-function lotsToHave(
-  partition: OfficePopulation,
+/**
+ * How many lots a district is short of: of the ones for anybody, and of all it
+ * had in the draft. The corner office of a head who has gone since is one of
+ * those, and becomes a lot for anybody.
+ */
+function lotsMissing(
+  { blocks, frozen }: PlacedDistrict,
+  toHave: ReadonlyMap<string | null, number>,
   draft: CityFrozen | null,
-): ReadonlyMap<string | null, number> {
-  const lots = desksToHave(partition, lotNeeds);
-  if (draft === null) return lots;
-  const drafted = draft.districts.map(({ hostId, hostKey }) => {
-    const had = lotsIn(draft.blocks.filter((one) => one.hostKey === hostKey));
-    return [hostId, Math.max(lots.get(hostId) ?? 0, had)] as const;
-  });
-  return new Map([...lots, ...drafted]);
+): number {
+  const forAnybody = lotsIn(blocks.filter((block) => block.kind !== "hq"));
+  const drafted = lotsIn(
+    (draft?.blocks ?? []).filter((block) => block.hostKey === frozen.hostKey),
+  );
+  return Math.max(
+    (toHave.get(frozen.hostId) ?? 0) - forAnybody,
+    drafted - lotsIn(blocks),
+  );
 }
 
 /**
@@ -1133,13 +1136,12 @@ function lotsToHave(
 function growDistricts(
   districts: ReadonlyArray<PlacedDistrict>,
   unseatedByHost: ReadonlyMap<string, ReadonlyArray<string>>,
-  toHave: ReadonlyMap<string | null, number>,
+  missingFrom: (district: PlacedDistrict) => number,
   ledger: LotLedger,
 ): ReadonlyArray<PlacedDistrict> {
   return districts.map((district) => {
     const mine = unseatedByHost.get(district.frozen.hostKey) ?? [];
-    const missing =
-      (toHave.get(district.frozen.hostId) ?? 0) - lotsIn(district.blocks);
+    const missing = missingFrom(district);
     if (missing <= 0) return district;
     const annexIndex = district.blocks.filter((block) =>
       block.blockId.includes("/annex/"),
@@ -1183,10 +1185,11 @@ function packCity(input: OfficePlanInput): CityPack {
   const placed = placeAllDistricts(input, previous, draft);
   const ledger = new LotLedger();
   honourExistingSeats(input, placed, previous, ledger);
+  const toHave = desksToHave(input.partition, lotNeeds);
   const districts = growDistricts(
     placed,
     seatArrivals(input, placed, ledger),
-    lotsToHave(input.partition, draft),
+    (district) => lotsMissing(district, toHave, draft),
     ledger,
   );
   const skyline = skylineOf(
@@ -1717,14 +1720,14 @@ function redressCity(layout: OfficeLayout, facts: OfficeFacts): OfficeLayout {
 function spareLots(
   layout: OfficeLayout,
   facts: OfficeFacts,
-  lentSeatIds: ReadonlySet<string>,
+  loans: OfficeDeskLoans,
 ): OfficeSpareDesks {
   const { partition } = facts;
   return chooseSpareDesks(layout, partition, {
     desks: [...layout.seats.values()].filter(
       (seat) => seat.civicRoomId === null && !seat.manager,
     ),
-    lentSeatIds,
+    loans,
     needs: lotNeeds(officeHostsNow(partition)),
     buildingOf: (desk) => desk.hostId,
     isBeside: (desk, peopled) => peopled.has(desk.roomId),

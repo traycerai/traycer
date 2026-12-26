@@ -58,6 +58,7 @@ import {
 } from "@/lib/comm-graph/office/office-population";
 import {
   NO_SPARE_DESKS,
+  type OfficeDeskLoans,
   type OfficeSpareDesks,
 } from "@/lib/comm-graph/office/office-spare-desks";
 import {
@@ -1514,9 +1515,18 @@ interface SpareDesksHere {
   readonly layout: OfficeLayout;
   readonly partition: OfficePopulation;
   readonly viewport: OfficeSize;
-  /** The desks that were lent to somebody who woke. */
-  readonly lent: ReadonlySet<string>;
+  readonly loans: OfficeDeskLoans;
   readonly desks: OfficeSpareDesks;
+}
+
+function sameEntries<K, V>(
+  one: ReadonlyMap<K, V>,
+  other: ReadonlyMap<K, V>,
+): boolean {
+  return (
+    one.size === other.size &&
+    [...one].every(([key, value]) => other.get(key) === value)
+  );
 }
 
 /** What a scene with no layout answers with: a frame of nothing, at no size. */
@@ -1627,6 +1637,8 @@ export class OfficeScene {
    * people it is about. Any other is drawn only with its holder at it.
    */
   private spare: SpareDesksHere | null = null;
+  /** Whether a borrowed seat came free since that was last seen to. */
+  private isSeatFreed = false;
   private partition: OfficePopulation | null = null;
   private activityById: ReadonlyMap<string, number> = new Map<string, number>();
   private viewport: OfficeSize = { width: 0, height: 0 };
@@ -1942,6 +1954,7 @@ export class OfficeScene {
     this.seats.noteWhoIsThere(input.visibleAgentIds);
     // Again, because a desk that somebody has woken at or left counts among them.
     this.countSpareDesks(this.factsAbout(input.agents));
+    this.isSeatFreed = false;
     // An errand ends on the sync that ends it, not on the tick after: playback
     // starting or an agent picking work back up are both seen here first.
     for (const character of this.characters.values()) {
@@ -2015,6 +2028,7 @@ export class OfficeScene {
     for (const character of this.characters.values()) {
       this.advanceCharacter(character, dtMs);
     }
+    if (this.isSeatFreed) this.settleFreedSeats();
     this.updateErrandStarts();
     this.advanceEnvelopes(dtMs);
     this.advanceVehicles(dtMs);
@@ -2660,7 +2674,7 @@ export class OfficeScene {
     // next input happens to arrive. `vacated` only acts on a claim already in
     // `releasing`, and a releasing claim means the chair just taken is the
     // agent's own assignment - so this cannot free a seat somebody is in.
-    this.seats.vacated(character.agentId);
+    this.leaveBorrowedSeat(character.agentId);
     // Wherever this chair is, the agent has arrived in one: the seat it left
     // is nobody's silhouette any more.
     this.handover.delete(character.agentId);
@@ -2748,7 +2762,23 @@ export class OfficeScene {
     // building. `endClaim` first because the claim may still be `held`:
     // `vacated` only releases one that is already on its way out.
     this.seats.endClaim(agentId);
-    this.seats.vacated(agentId);
+    this.leaveBorrowedSeat(agentId);
+  }
+
+  /** Out of the seat it had borrowed, which is free from here on. */
+  private leaveBorrowedSeat(agentId: string): void {
+    if (this.seats.vacated(agentId)) this.isSeatFreed = true;
+  }
+
+  /**
+   * Whoever waited for a seat that has come free takes it now, and a desk is one
+   * more to spare. No other sync need ever come to say so.
+   */
+  private settleFreedSeats(): void {
+    const agents = [...this.agentById.values()];
+    this.updateClaims(agents);
+    this.countSpareDesks(this.factsAbout(agents));
+    this.isSeatFreed = false;
   }
 
   // ---- Reception ------------------------------------------------------ //
@@ -3650,6 +3680,27 @@ export class OfficeScene {
     );
   }
 
+  /** Whether it is a desk they want, and not a bed, a chair or the counter. */
+  private wantsDesk(agentId: string): boolean {
+    return (
+      this.isAtWork(agentId) &&
+      this.civicWantOf(agentId) === null &&
+      !this.needsReception(agentId)
+    );
+  }
+
+  /** How many of each computer's people want a desk and have none yet. */
+  private desksOwed(): ReadonlyMap<string | null, number> {
+    const owed = new Map<string | null, number>();
+    for (const agentId of this.seats.knownAgentIds()) {
+      const home = this.seats.assignedSeat(agentId);
+      if (home?.kind !== "cubby" || !this.wantsDesk(agentId)) continue;
+      if (this.seats.heldClaimWant(agentId) === "desk") continue;
+      owed.set(home.hostId, (owed.get(home.hostId) ?? 0) + 1);
+    }
+    return owed;
+  }
+
   /** What the office has to say at this position, in this window. */
   private factsAbout(agents: ReadonlyArray<OfficeAgentInput>): OfficeFacts {
     return {
@@ -3664,20 +3715,21 @@ export class OfficeScene {
   private countSpareDesks(facts: OfficeFacts): OfficeSpareDesks {
     const layout = this.currentLayout;
     const { partition, viewport } = facts;
-    const lent = this.seats.lentSeatIds();
+    const loans = { lent: this.seats.lentDesks(), owed: this.desksOwed() };
     const here = this.spare;
     if (
       here?.layout === layout &&
       here.partition === partition &&
       here.viewport.width === viewport.width &&
       here.viewport.height === viewport.height &&
-      here.lent.size === lent.size &&
-      [...lent].every((seatId) => here.lent.has(seatId))
+      sameEntries(here.loans.lent, loans.lent) &&
+      sameEntries(here.loans.owed, loans.owed)
     ) {
       return here.desks;
     }
-    const desks = this.view.spareDesks?.(layout, facts, lent) ?? NO_SPARE_DESKS;
-    this.spare = { layout, partition, viewport, lent, desks };
+    const desks =
+      this.view.spareDesks?.(layout, facts, loans) ?? NO_SPARE_DESKS;
+    this.spare = { layout, partition, viewport, loans, desks };
     this.seats.noteSpareDesks(desks);
     return desks;
   }
@@ -5661,7 +5713,7 @@ export class OfficeScene {
       // same debt the `returning` arrival settles below, and safe for the same
       // reason: `vacated` acts only on a claim already in `releasing`, and a
       // character standing at the counter is by construction not in its bed.
-      this.seats.vacated(character.agentId);
+      this.leaveBorrowedSeat(character.agentId);
       return;
     }
     this.settleInChair(character);
@@ -7030,21 +7082,7 @@ export class OfficeScene {
       // where its status says it should be, and claiming a desk for it here
       // would hold a second seat empty for as long as it was in the ward.
       if (this.seats.civicClaimOf(agentId) !== null) continue;
-      // WANTING ONE IS ENOUGH - the wake pass is not for an agent the civic
-      // pass is handling, whether or not that pass found it a seat.
-      //
-      // Two things go wrong without this, and the second is the worse:
-      // an agent whose civic claim came back empty is the WARD being full,
-      // not the office being short of desks, so waking it here takes a desk
-      // shortfall and asks the planner to grow the storey on a status flip -
-      // which `shortfall: "none"` exists to prevent. And the release: the
-      // civic pass has just ended this agent's wake desk and started it
-      // walking home, so re-claiming that same desk here - on this very sync,
-      // since `claim` reactivates a releasing claim of the matching kind -
-      // undoes the release, and does it again on every sync. The agent never
-      // leaves the desk it is supposed to be leaving.
-      if (this.civicWantOf(agentId) !== null) continue;
-      if (hot && !this.needsReception(agentId)) {
+      if (this.wantsDesk(agentId)) {
         this.seats.claim(agentId, {
           roomId: assigned.roomId,
           floorIndex: assigned.floorIndex,
@@ -7052,8 +7090,22 @@ export class OfficeScene {
           shortfall: "plan",
         });
       } else if (hot) {
-        // Headed for the counter, or out of room there: no claim yet, and the
-        // civic pass has let go of one from an earlier wake.
+        // Headed for the counter or a ward, or out of room there: no claim yet,
+        // and the civic pass has let go of one from an earlier wake.
+        //
+        // WANTING A BED OR A CHAIR IS ENOUGH - the wake pass is not for an agent
+        // the civic pass is handling, whether or not that pass found it a seat.
+        //
+        // Two things go wrong without this, and the second is the worse:
+        // an agent whose civic claim came back empty is the WARD being full,
+        // not the office being short of desks, so waking it here takes a desk
+        // shortfall and asks the planner to grow the storey on a status flip -
+        // which `shortfall: "none"` exists to prevent. And the release: the
+        // civic pass has just ended this agent's wake desk and started it
+        // walking home, so re-claiming that same desk here - on this very sync,
+        // since `claim` reactivates a releasing claim of the matching kind -
+        // undoes the release, and does it again on every sync. The agent never
+        // leaves the desk it is supposed to be leaving.
         continue;
       } else {
         this.releaseClaim(agentId, assigned);
