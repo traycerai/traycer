@@ -167,10 +167,14 @@ const EDIT_BASE = Symbol("composerEditBase");
 // What the box had when this window began to type. That can be text of another
 // window, newer than the base. A save of exactly it is in the box already.
 const EDIT_START = Symbol("composerEditStart");
+// A sibling can receive the save first. It needs the writer's starting
+// text to join that echo, but its own next edit starts on the visible box.
+const PROJECTED_START = Symbol("projectedComposerEditStart");
 
 const editFrom = (content: JsonContent | undefined) => ({
   [EDIT_BASE]: content,
   [EDIT_START]: content,
+  [PROJECTED_START]: undefined,
 });
 
 // Every keystroke in an unsaved edit has the same immutable base. Strip
@@ -188,6 +192,7 @@ function savedEditBase(content: JsonContent): JsonContent {
 export interface DraftState {
   readonly [EDIT_BASE]?: JsonContent | undefined;
   readonly [EDIT_START]?: JsonContent | undefined;
+  readonly [PROJECTED_START]?: JsonContent | undefined;
   readonly [COMPOSER_HOST_REFRESH_EPOCH]?: number | undefined;
   readonly draftEditId?: string | undefined;
   readonly returnedDraftDeliveries?:
@@ -1825,12 +1830,18 @@ function projectDraftRow(key: string, row: DraftState | undefined): void {
 }
 
 function persistedDraftRow(draft: DraftState): DraftState {
+  const start = draft[EDIT_START] ?? draft[PROJECTED_START];
   return {
     ...draft,
     ...(draftHome.kind === "desktop" &&
-      draft.generation > draft.syncedGeneration &&
-      draft[EDIT_BASE] && {
-        desktopEditBase: savedEditBase(draft[EDIT_BASE]),
+      draft.generation > draft.syncedGeneration && {
+        ...(draft[EDIT_BASE] && {
+          desktopEditBase: savedEditBase(draft[EDIT_BASE]),
+        }),
+        ...(start &&
+          start !== draft[EDIT_BASE] && {
+            desktopEditStart: savedEditBase(start),
+          }),
       }),
     browserAnnotations: draft.browserAnnotations.filter(
       (record) => record.source.kind === "browser",
@@ -2044,9 +2055,13 @@ function parsePersistedComposerDrafts(
       savedGeneration === value.syncedGeneration;
     drafts[key] = {
       ...(draftHome.kind === "desktop" &&
-        !hostAcknowledged &&
-        isJsonContent(value.desktopEditBase, 0) && {
-          [EDIT_BASE]: value.desktopEditBase,
+        !hostAcknowledged && {
+          ...(isJsonContent(value.desktopEditBase, 0) && {
+            [EDIT_BASE]: value.desktopEditBase,
+          }),
+          ...(isJsonContent(value.desktopEditStart, 0) && {
+            [PROJECTED_START]: value.desktopEditStart,
+          }),
         }),
       content: value.content,
       selection: value.selection,
@@ -2388,7 +2403,10 @@ function touchLocalComposerDraft(
   const started =
     current.generation === current.syncedGeneration
       ? editFrom(current.content)
-      : { [EDIT_START]: current[EDIT_START] ?? current.content };
+      : {
+          [EDIT_START]: current[EDIT_START] ?? current.content,
+          [PROJECTED_START]: undefined,
+        };
   const edit = () =>
     useComposerDraftStore.setState((state) => {
       return {
@@ -2534,7 +2552,7 @@ function joinedComposerRow(
     | null,
 ): DraftState {
   const incoming = saved?.portable.content ?? EMPTY_COMPOSER_CONTENT;
-  const start = row[EDIT_START];
+  const start = row[EDIT_START] ?? row[PROJECTED_START];
   const startedOnSaved =
     saved !== null &&
     start !== undefined &&
