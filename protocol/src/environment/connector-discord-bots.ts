@@ -66,6 +66,18 @@ export const discordBotRefusalSchema = lazySchema(() =>
 );
 export type DiscordBotRefusal = z.infer<typeof discordBotRefusalSchema>;
 
+/**
+ * The word in a bot's name for which Discord refuses it as a sender, or null.
+ * Traycer then posts for the bot, with its name on the first line.
+ */
+export function discordRefusedSenderWord(
+  name: string,
+): "Discord" | "Clyde" | null {
+  const lower = name.toLowerCase();
+  if (lower.includes("discord")) return "Discord";
+  return lower.includes("clyde") ? "Clyde" : null;
+}
+
 /** A bot in one server. */
 export const discordBotSchema = lazySchema(() =>
   connectorBotKeySchema.extend({
