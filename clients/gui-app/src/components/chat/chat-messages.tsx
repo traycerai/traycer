@@ -950,21 +950,76 @@ function markUnreadLineSeen(line: CourierUnreadLine): void {
 }
 
 /**
- * Whether the line's own row draws the reply. A loaded reply's line can stand
- * above work that opens its turn, with the reply in a later part.
+ * The row that draws the reply a provisional line stands for. In Detailed the
+ * line stands over its whole turn, which can open with rows of work alone.
  */
-function lineRowDrawsReply(
+function loadedUnreadReplyRowKey(
   line: CourierUnreadLine,
-  row: Extract<TranscriptListRow, { readonly kind: "hydrated" }>,
-): boolean {
-  if (line.target !== null) return true;
+  rows: readonly TranscriptListRow[],
+): string | null {
   const blockId = line.loadedReply?.blockId;
-  const fold = row.outsideFold?.head ?? null;
+  const from = rows.findIndex((row) => row.key === line.rowKey);
+  if (blockId === undefined || from === -1) return null;
+  const first = rows[from];
+  if (first.kind !== "hydrated") return null;
+  const fold = first.outsideFold?.head ?? null;
   if (fold !== null && !fold.open)
-    return fold.sends.some((send) => send.blockId === blockId);
-  return assistantTurnPartSegments(row.model.segments, row.part).some(
-    (segment) => segment.id === blockId,
+    return fold.sends.some((send) => send.blockId === blockId)
+      ? first.key
+      : null;
+  for (let at = from; at < rows.length; at++) {
+    const row = rows[at];
+    if (row.kind !== "hydrated" || row.model.id !== first.model.id) return null;
+    if (
+      assistantTurnPartSegments(row.model.segments, row.part).some(
+        (segment) => segment.id === blockId,
+      )
+    )
+      return row.key;
+  }
+  return null;
+}
+
+/** Whether the line stands at its reply, not over work that opens the turn. */
+function lineStandsAtReply(
+  line: CourierUnreadLine,
+  rows: readonly TranscriptListRow[],
+): boolean {
+  return (
+    line.target !== null || loadedUnreadReplyRowKey(line, rows) === line.rowKey
   );
+}
+
+function movedToEarlierRow(
+  previous: CourierUnreadLine,
+  line: CourierUnreadLine,
+  rows: readonly TranscriptListRow[],
+): boolean {
+  if (previous.rowKey === line.rowKey) return false;
+  const was = rows.findIndex((row) => row.key === previous.rowKey);
+  const now = rows.findIndex((row) => row.key === line.rowKey);
+  return now >= 0 && (was < 0 || now < was);
+}
+
+/**
+ * A reply loaded above the seen one was not seen. Send times alone cannot
+ * tell: two replies can share one, and a computer's clock can be set back.
+ */
+function forgetSeenReplyBelow(
+  previous: CourierUnreadLine,
+  line: CourierUnreadLine,
+  rows: readonly TranscriptListRow[],
+): void {
+  const seen = seenUnreadReplies.get(line.showing);
+  if (
+    line.target === null &&
+    seen !== undefined &&
+    seen.at !== null &&
+    seen.blockId === previous.loadedReply?.blockId &&
+    seen.blockId !== line.loadedReply?.blockId &&
+    movedToEarlierRow(previous, line, rows)
+  )
+    seenUnreadReplies.delete(line.showing);
 }
 
 /** Whether a line that moved within its showing may bring the chip back. */
@@ -978,10 +1033,7 @@ function unreadLineRearmsChip(
   // Only the line has been in view, not the reply the host now names.
   if (line.target !== null)
     return previous.target?.firstBlockId !== line.target.firstBlockId;
-  if (previous.rowKey === line.rowKey) return false;
-  const was = rows.findIndex((row) => row.key === previous.rowKey);
-  const now = rows.findIndex((row) => row.key === line.rowKey);
-  return now >= 0 && (was < 0 || now < was);
+  return movedToEarlierRow(previous, line, rows);
 }
 
 // A held screen contains only the bubbles still on screen. Compare the
@@ -5411,6 +5463,13 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   // The chip is owed until the reader has had the New line in view, and again
   // only when the line moves to a reply they have not.
   const unreadChipArmedRef = useRef(false);
+  // The line has been in view over work that opens the reply's turn, and the
+  // reply itself not yet.
+  const unreadReplyOwedRef = useRef(false);
+  const isUnreadReplyWatched = useCallback(
+    (): boolean => unreadChipArmedRef.current || unreadReplyOwedRef.current,
+    [],
+  );
   // The arrow's jump to the latest message can pass the line on the way down,
   // which is not reading it: the line in view retires no chip until the jump
   // has ended.
@@ -6528,7 +6587,27 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     },
     [],
   );
+  // A reply below its line's row is seen once the top of its own row is.
+  const markUnreadReplyInView = useCallback((): void => {
+    if (!isUnreadReplyWatched() || unreadChipHeldRef.current) return;
+    const list = chatTimelineRef.current;
+    const line = unreadLineRef.current;
+    if (list === null || line === null || line.target !== null) return;
+    if (isUnreadLineSeen(line)) return;
+    const rowKey = loadedUnreadReplyRowKey(line, chatRowsRef.current);
+    if (rowKey === null || rowKey === line.rowKey) return;
+    const scrollNode = list.getScrollableNode();
+    const row = queryMountedChatRowRoot(scrollNode, rowKey);
+    if (row === null) return;
+    const view = scrollNode.getBoundingClientRect();
+    const { top } = row.getBoundingClientRect();
+    if (top < view.top || top >= view.bottom - committedEndInsetRef.current)
+      return;
+    markUnreadLineSeen(line);
+    unreadReplyOwedRef.current = false;
+  }, [isUnreadReplyWatched]);
   const syncUnreadChip = useCallback((): void => {
+    markUnreadReplyInView();
     const line = unreadLineRef.current;
     if (line !== null && unreadChipArmedRef.current && isUnreadLineSeen(line)) {
       unreadChipArmedRef.current = false;
@@ -6548,11 +6627,13 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       const row = chatRowsRef.current.find(({ key }) => key === line.rowKey);
       if (row?.kind === "hydrated") {
         unreadChipArmedRef.current = false;
-        if (lineRowDrawsReply(line, row)) markUnreadLineSeen(line);
+        if (lineStandsAtReply(line, chatRowsRef.current))
+          markUnreadLineSeen(line);
+        else unreadReplyOwedRef.current = true;
       }
     }
     setUnreadChipSide(placement === "in-view" ? null : placement);
-  }, [unreadLinePlacement]);
+  }, [markUnreadReplyInView, unreadLinePlacement]);
   const scheduleUnreadChipSync = useAnimationFrameThrottle(
     useCallback(
       (_: undefined): void => {
@@ -6664,10 +6745,11 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       timelineScrollModeRef.current === "following-end",
     );
     captureLastVisibleScrollSnapshot();
-    if (unreadChipArmedRef.current) scheduleUnreadChipSync(undefined);
+    if (isUnreadReplyWatched()) scheduleUnreadChipSync(undefined);
   }, [
     captureLastVisibleScrollSnapshot,
     checkRowSlice,
+    isUnreadReplyWatched,
     scheduleActiveViewportUpdate,
     scheduleUnreadChipSync,
     visible,
@@ -8681,6 +8763,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
         );
       }
 
+      forgetSeenReplyBelow(previous, unreadLine, chatRowsRef.current);
       // A newly discovered earlier reply may put the divider above the
       // reader. Only a press on the chip ever navigates to it.
       if (
@@ -8691,6 +8774,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       syncUnreadChip();
       return;
     }
+    unreadReplyOwedRef.current = false;
     unreadChipHeldRef.current = false;
     unreadChipRetiredRef.current = false;
     // A recycled row can stand inside the viewport before the list takes
@@ -9832,7 +9916,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     usedDrawnScreen.current = chatRows !== projectedRows;
     // The displayed rows can change, and a row under the line can load,
     // without a scroll or a new count.
-    if (unreadChipArmedRef.current) {
+    if (isUnreadReplyWatched()) {
       if (heldScreen || wasHeld) syncUnreadChip();
       else scheduleUnreadChipSync(undefined);
     }
@@ -9906,6 +9990,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     chatRows,
     projectedRows,
     heldScreen,
+    isUnreadReplyWatched,
     syncUnreadChip,
     scheduleUnreadChipSync,
     dependentOmittedRowIds,

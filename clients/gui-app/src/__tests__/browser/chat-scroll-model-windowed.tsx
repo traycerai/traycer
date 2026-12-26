@@ -580,7 +580,11 @@ function botSendAt(index: number): number {
   )
     return laterSends + index * 10;
   const days = MIXED_SENDS ? Math.floor(index / 16) : 0;
-  return 1_000_000 + index * 10 + days * DAY_MS;
+  // `?sameSendTime=1`: every unread send is stamped with one time.
+  const place = params.has("sameSendTime")
+    ? Math.min(index, BOT_SENDS - (UNSEEN_SENDS ?? 1))
+    : index;
+  return 1_000_000 + place * 10 + days * DAY_MS;
 }
 
 // `?staggerUnreadTurn=1`: the first unread turn opens with a send the person

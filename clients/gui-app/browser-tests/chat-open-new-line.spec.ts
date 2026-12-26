@@ -418,6 +418,65 @@ test("seeing only the work above an unread reply keeps its chip after a view swi
   await expect(chip(page)).toHaveText("5 new");
 });
 
+for (const { seenAt, work } of [
+  { seenAt: "with", work: 2 },
+  { seenAt: "after", work: 30 },
+]) {
+  test(`an unread reply seen ${seenAt} the line over its work keeps the chip gone once the count arrives`, async ({
+    page,
+  }) => {
+    await page.goto(
+      `${fixture("chat-scroll-model")}?line=windowed&view=detailed&turns=1&exactUnread=1&holdUnread=1&botSends=3&botSendLines=12&botWork=${String(work)}&unseenSends=2&tailBytes=400000`,
+    );
+    await expect(chip(page)).toHaveText(/^2\+? new$/);
+    await page.keyboard.press("Home");
+    await settle(page, 12);
+    expect(await scrollToNewLine(page, "below")).toBe(
+      "assistant:turn-bot-send-1",
+    );
+    const reply = page.getByText("Update 1, line 1.", { exact: true });
+    if (seenAt === "after") {
+      await expect(reply).not.toBeInViewport();
+      await expect(chip(page)).toHaveCount(0);
+      await expect(async () => {
+        await page.mouse.wheel(0, 300);
+        await settle(page, 2);
+        await expect(reply).toBeInViewport({ timeout: 1 });
+      }).toPass({ intervals: [0], timeout: 15_000 });
+      expect((await readNewLine(page))?.bottom ?? 0).toBeLessThanOrEqual(0);
+    }
+    await expect(reply).toBeInViewport();
+
+    await goToEnd(page);
+    await answerUnread(page);
+    await expect(chip(page)).toHaveCount(0);
+    expect(await scrollToNewLine(page, "above")).toContain(
+      "assistant:turn-bot-send-1#",
+    );
+  });
+}
+
+test("an earlier reply loaded above the seen one brings the chip back when both were sent at one time", async ({
+  page,
+}) => {
+  await open(page, `${LONG_CHAT}&sameSendTime=1`);
+  await page.waitForFunction(
+    () =>
+      "__chatScrollProbe" in window &&
+      window.__chatScrollProbe.windowState()?.skeletonComplete,
+  );
+  await page.evaluate(() => {
+    window.__chatScrollProbe.holdRanges();
+    window.__chatScrollProbe.mountNow();
+  });
+  expect((await settle(page, 12)).mode).toBe("following-end");
+  await chip(page).click();
+  await expectLandedOnNewLine(page);
+  await expect(chip(page)).toHaveCount(0);
+  await loadEarlierReplies(page, 1);
+  await expect(chip(page)).toBeVisible();
+});
+
 test("a reply seen before the count arrives stays seen when its row is unloaded", async ({
   page,
 }) => {
