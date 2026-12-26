@@ -1,4 +1,4 @@
-import { fixturePid } from "./windows-fixture-pid";
+import { fixturePid } from "./fixture-pid";
 import { existsSync } from "node:fs";
 import {
   mkdir,
