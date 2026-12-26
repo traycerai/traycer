@@ -662,17 +662,59 @@ describe("virtual Bots rows", () => {
     expect(store.getSnapshot().has(key)).toBe(false);
   });
 
-  it("tabs past archived bot rows that cannot be restored", async () => {
+  it("tabs to an archived bot row that cannot be restored, which still opens", async () => {
+    archiveSupport.enabled = false;
+    setShowArchived(true);
+    mountBotsList([archived(bot("archived-focus", 1))]);
+    expect(screen.queryByRole("button", { name: "Restore" })).toBeNull();
+    screen.getByRole("button", { name: "Add a bot" }).focus();
+    await userEvent.setup().tab();
+    expect(document.activeElement).toBe(
+      within(screen.getByTestId("task-panel-archived-bot-row")).getByRole(
+        "button",
+      ),
+    );
+  });
+
+  it("tabs past set-aside archived bot rows that cannot be restored", async () => {
     archiveSupport.enabled = false;
     taskPanelLayout.setViewport(240);
     setShowArchived(true);
-    mountBotsList(
-      Array.from({ length: 240 }, (_, index) =>
-        archived(
-          bot(`archived-focus-${String(index).padStart(3, "0")}`, 240 - index),
-        ),
-      ),
+    const chatIds = Array.from(
+      { length: 240 },
+      (_, index) => `archived-focus-${String(index).padStart(3, "0")}`,
     );
+    mountBotsList(chatIds.map((id, index) => archived(bot(id, 240 - index))));
+    const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+    if (handle === null) throw new Error(`${EPIC_ID} is not warm`);
+    act(() => {
+      handle.store.setState({
+        chatMigration: {
+          generation: "generation-1",
+          seq: 1,
+          result: {
+            runId: 1,
+            quiet: false,
+            outcome: "done",
+            reason: null,
+            kindlessAreUpdating: false,
+            chatCreateReadiness: "ready",
+            uncheckedChatIds: [],
+            setAsideChatIds: chatIds.map((chatId) => ({
+              ownerUserId: OWNER,
+              chatId,
+            })),
+            counts: {
+              labelled: 0,
+              unchecked: 0,
+              setAside: chatIds.length,
+              waiting: 0,
+            },
+          },
+          lastFinished: null,
+        },
+      });
+    });
     const region = screen.getByTestId("task-panel-bots");
     const parent = region.parentElement;
     if (parent === null) throw new Error("Bots region has no scroll parent");
