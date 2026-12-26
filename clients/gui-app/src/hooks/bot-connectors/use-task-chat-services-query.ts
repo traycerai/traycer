@@ -3,13 +3,17 @@ import {
   useQuery,
   type UseQueryResult,
 } from "@tanstack/react-query";
-import type { ChatServicesOfBot } from "@traycer/protocol/environment/connector-chat-services";
+import {
+  chatServicesEntryOf,
+  type ChatServicesOfBot,
+} from "@traycer/protocol/environment/connector-chat-services";
 import {
   retryBotConnectorRead,
   sendBotConnectorRead,
   useBotConnectorViewer,
 } from "@/hooks/bot-connectors/bot-connector-settings-read";
 import { PAUSED_POLL_MS } from "@/hooks/bot-connectors/use-bot-chat-services";
+import { mergeServices } from "@/hooks/bot-connectors/service-unread";
 import { signInReadMeta } from "@/lib/auth/sign-in-moves";
 import { botConnectorQueryKeys } from "@/lib/query-keys";
 
@@ -28,13 +32,24 @@ export function useTaskChatServicesQuery(
     queryOptions<ReadonlyArray<ChatServicesOfBot> | null>({
       queryKey: botConnectorQueryKeys.taskChatServices(viewer, taskId),
       meta: signInReadMeta(viewer.userId, null),
-      queryFn: async () =>
-        (
-          await sendBotConnectorRead(viewer, {
-            op: "chat-services.task",
-            taskId,
-          })
-        ).bots,
+      queryFn: async ({ client, queryKey }) => {
+        const { bots } = await sendBotConnectorRead(viewer, {
+          op: "chat-services.task",
+          taskId,
+        });
+        if (bots === null) return null;
+        const previous = client.getQueryData<
+          readonly ChatServicesOfBot[] | null
+        >(queryKey);
+        return bots.map((bot) => {
+          if (!bot.failed?.length) return bot;
+          const old = chatServicesEntryOf(previous ?? [], { ...bot, taskId });
+          return {
+            ...bot,
+            services: mergeServices(bot, bot.services, old?.services),
+          };
+        });
+      },
       enabled: viewer.ready,
       retry: retryBotConnectorRead,
       staleTime: 60 * 1_000,

@@ -18,6 +18,7 @@ import {
   useSlackPage,
   type SlackPage,
 } from "@/hooks/bot-connectors/use-slack-page";
+import { serviceUnread } from "@/hooks/bot-connectors/service-unread";
 import { useAppReturn } from "@/hooks/use-app-return";
 import { useOpenLink } from "@/lib/links/open-link";
 import {
@@ -44,6 +45,9 @@ export interface SlackRow {
   readonly press: (press: Exclude<SlackRowPress, "copy_request">) => void;
   /** Whether a press on Slack adds the bot, or tells whom to ask for that. */
   readonly canAdd: boolean;
+  readonly statusUnread: boolean;
+  readonly statusFetching: boolean;
+  readonly retryStatus: () => void;
   /** ✕: ends a wait, or clears a line. */
   readonly leave: () => void;
   /** Ends any open trip and any server wait or refusal, telling whether both are gone. */
@@ -168,7 +172,7 @@ export function useSlackRow(args: {
   /** Whether the ✕ pressed on the open trip ends the server's wait as well. */
   const leaving = useRef<boolean | null>(null);
   const { away, leave: goAway } = useAway(services);
-  const service = slackIn(services.data);
+  const service = slackIn(services.data?.services);
   const { attempt, finishFailed } = tripOfBot(page, service, trip, noPage);
   const { app } = slackApp;
   const asks = asked && needsConnection(service) !== null;
@@ -204,7 +208,7 @@ export function useSlackRow(args: {
       return slackApp.disconnect(currentApp.installKey);
     }
     const currentService = hadTrip
-      ? slackIn((await services.refetch()).data)
+      ? slackIn((await services.refetch()).data?.services)
       : latestService;
     if (knownToServer(currentService, latest.current)) {
       const ok = await chat
@@ -233,7 +237,7 @@ export function useSlackRow(args: {
       services.refetch(),
       slackApp.query.refetch(),
     ]);
-    if (endsWait && slackIn(data)?.waiting?.for === "workspace")
+    if (endsWait && slackIn(data?.services)?.waiting?.for === "workspace")
       await chat
         .mutateAsync({ provider: "slack", action: "dismiss" })
         .catch(() => null);
@@ -392,6 +396,9 @@ export function useSlackRow(args: {
     busy: ending || chat.isPending || slackApp.holder === "disconnect",
     press,
     canAdd: slackPressLeadsOn(canEdit, service),
+    statusUnread: services.isError || serviceUnread(services.data, "slack"),
+    statusFetching: services.isFetching,
+    retryStatus: () => void services.refetch(),
     leave: () => {
       if (!canEdit) {
         setAsked(false);

@@ -1,3 +1,5 @@
+import { serviceUnread } from "@/hooks/bot-connectors/service-unread";
+import type { BotChannelsRead } from "./use-bot-channels-query";
 import {
   useEffect,
   useLayoutEffect,
@@ -16,10 +18,7 @@ import {
   type UseQueryResult,
 } from "@tanstack/react-query";
 import { z } from "zod";
-import type {
-  BotChannel,
-  ConnectorBotKey,
-} from "@traycer/protocol/environment/connector-bot-settings";
+import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
 import {
   slackAppRefusalSchema,
   type SlackAppRefusal,
@@ -502,20 +501,25 @@ export interface BotSlackApp {
   readonly disconnect: (installKey: string) => Promise<boolean>;
 }
 
+function offersSlack(read: BotChannelsRead | undefined): boolean {
+  return (
+    serviceUnread(read, "slack") ||
+    read?.channels.some(({ provider }) => provider === "slack") === true
+  );
+}
+
 export function useBotSlackApp(args: {
   readonly bot: ConnectorBotKey;
   readonly botName: string;
   readonly stamp: string;
   readonly canEdit: boolean;
   /** The channels read. The app is asked for beside it, unless it has no Slack. */
-  readonly channels: ReadonlyArray<BotChannel> | undefined;
+  readonly channels: BotChannelsRead | undefined;
   /** Stores the bot's picture, which the new app starts with. Never fails. */
   readonly connectPicture: () => Promise<void>;
 }): BotSlackApp {
   const { bot, botName, stamp, canEdit, channels, connectPicture } = args;
-  const offered = Boolean(
-    channels?.some((entry) => entry.provider === "slack"),
-  );
+  const offered = offersSlack(channels);
   const slot = useSlackAppSlot(stamp);
   const renamed = useRecentBotRename(bot.taskId, bot.botChatId)?.title ?? null;
   const query = useBotSlackAppQuery({

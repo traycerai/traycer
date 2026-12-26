@@ -171,7 +171,7 @@ export interface BotChannelsForm {
   /** The bot is the person's to edit, whatever the server lets them connect. */
   readonly editsBot: boolean;
   /** The chat apps, without Slack where the bot has a Slack app of its own. */
-  readonly channels: UseQueryResult<ReadonlyArray<BotChannel>>;
+  readonly channels: UseQueryResult<BotChannelsRead>;
   readonly slackApp: BotSlackApp;
   readonly jiraApp: BotJiraApp;
   readonly teamsApp: BotTeamsApp;
@@ -256,7 +256,7 @@ function onlyRemovals(draft: Draft): Draft {
 /** What the held edits send, and whether that has to wait. */
 function channelsFormSave(args: {
   readonly canEdit: boolean;
-  readonly channels: UseQueryResult<ReadonlyArray<BotChannel>>;
+  readonly channels: UseQueryResult<BotChannelsRead>;
   readonly bindings: UseQueryResult<ReadonlyArray<ConnectorBindingDetails>>;
   readonly context: WriteContext;
   readonly slack: SlackConnectedChannel | null;
@@ -299,12 +299,14 @@ function channelsFormSave(args: {
 
 /** The list names a bot's own Slack app as a handle, for older apps. */
 function withoutOwnSlack(
-  channels: UseQueryResult<ReadonlyArray<BotChannel>>,
+  channels: UseQueryResult<BotChannelsRead>,
   slackApp: BotSlackApp,
-): UseQueryResult<ReadonlyArray<BotChannel>> {
+): UseQueryResult<BotChannelsRead> {
   if (!slackApp.own) return channels;
-  const others = (all: ReadonlyArray<BotChannel>) =>
-    all.filter((entry) => entry.provider !== "slack");
+  const others = (all: BotChannelsRead) => ({
+    ...all,
+    channels: all.channels.filter((entry) => entry.provider !== "slack"),
+  });
   if (channels.isSuccess) return { ...channels, data: others(channels.data) };
   if (channels.isRefetchError)
     return { ...channels, data: others(channels.data) };
@@ -359,7 +361,7 @@ export function useBotChannelsForm(args: {
     connectPicture,
   });
   const channels = withoutOwnSlack(offered, slackApp);
-  const slack = connectedSlack(channels.data);
+  const slack = connectedSlack(channels.data?.channels);
   const installKey = slack?.installKey ?? null;
   const bindings = useSlackChannelBindingsQuery(bot, installKey);
   // Not found offers no Retry, so coming back is what reads them again.
@@ -1338,7 +1340,7 @@ function installWrites(
 function useChannelDraft(
   viewer: BotConnectorViewer,
   stamp: string,
-  channels: UseQueryResult<readonly BotChannel[]>,
+  channels: UseQueryResult<BotChannelsRead>,
   mentionOpen: boolean,
 ) {
   const { client } = viewer;
@@ -1359,7 +1361,7 @@ function useChannelDraft(
     setHeld((current) => (owns(current) ? change(current) : current));
 
   const checked = reconcilePanel(
-    channels.isSuccess ? markUnavailable(draft, channels.data) : draft,
+    channels.isSuccess ? markUnavailable(draft, channels.data.channels) : draft,
     channels,
     mentionOpen,
   );
@@ -1381,7 +1383,7 @@ function useChannelDraft(
 // refresh restored for a held name edit, retires the channel menu.
 function reconcilePanel(
   draft: Draft,
-  channels: UseQueryResult<readonly BotChannel[]>,
+  channels: UseQueryResult<BotChannelsRead>,
   mentionOpen: boolean,
 ): Draft {
   const { panel } = draft;
@@ -1390,7 +1392,9 @@ function reconcilePanel(
   if (channels.isPending) return draft;
   if (channels.isError) return { ...draft, panel: null };
   const { provider, installKey } = panel;
-  const entry = channels.data.find((item) => item.provider === provider);
+  const entry = channels.data.channels.find(
+    (item) => item.provider === provider,
+  );
   if (
     entry === undefined ||
     (provider === "slack" && draft.unavailable.includes(provider))

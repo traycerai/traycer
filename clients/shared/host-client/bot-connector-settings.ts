@@ -4,6 +4,7 @@
 import { z } from "zod";
 import {
   CONNECTOR_CHANNELS_MAY_CHANGE_CAPABILITY,
+  CONNECTOR_FAILED_SERVICES_CAPABILITY,
   CONNECTOR_TRIGGER_ANSWERS_CAPABILITY,
   CONNECTOR_USAGE_APPEARANCE_CAPABILITY,
   CONNECTOR_USAGE_MORE_CAPABILITY,
@@ -92,7 +93,7 @@ import {
 } from "@traycer/protocol/environment/connector-in-use";
 import {
   chatServiceAnswerReaderSchema,
-  chatServicesOf,
+  chatServicesEntryOf,
   chatServicesResponseReaderSchema,
   chatServiceWriteSchema,
   waitingBotsResponseReaderSchema,
@@ -669,6 +670,7 @@ export type BotConnectorSettingsAnswer =
   | { readonly op: "standing.remove" }
   | {
       readonly op: "channels.list";
+      readonly failed?: readonly string[] | undefined;
       readonly channels: ReadonlyArray<BotChannel>;
       /** Absent from a server that doesn't say; only a refused write does then. */
       readonly mayChange?: boolean | undefined;
@@ -739,6 +741,7 @@ export type BotConnectorSettingsAnswer =
   | {
       readonly op: "chat-services.list";
       /** Null when this server does not serve them: rows draw from the channel list. */
+      readonly failed?: readonly string[] | undefined;
       readonly services: readonly ChatService[] | null;
     }
   | {
@@ -768,6 +771,7 @@ export type BotConnectorSettingsAnswer =
     }
   | {
       readonly op: "mentions.list";
+      readonly failed?: readonly string[] | undefined;
       readonly mentions: readonly ListedMentionChoice[];
       /** Null when this server's bots do not answer by name in chat. */
       readonly chatMentions: readonly ConnectorChatMention[] | null;
@@ -1833,12 +1837,13 @@ function answerOf(
     }
     case "chat-services.list": {
       const parsed = chatServicesResponseReaderSchema.safeParse(body);
-      return parsed.success
-        ? {
-            op: request.op,
-            services: chatServicesOf(parsed.data.bots, request.bot),
-          }
-        : null;
+      if (!parsed.success) return null;
+      const entry = chatServicesEntryOf(parsed.data.bots, request.bot);
+      return {
+        op: request.op,
+        services: entry?.services ?? [],
+        failed: entry?.failed,
+      };
     }
     case "chat-services.task": {
       const parsed = chatServicesResponseReaderSchema.safeParse(body);
@@ -1877,6 +1882,7 @@ function answerOf(
         mentions.length
         ? {
             op: request.op,
+            failed: parsed.data.failed,
             mentions: withScopeNames(mentions, scopeNames),
             chatMentions: chatMentions ?? null,
             waitingNames: waitingNames ?? [],
@@ -2293,7 +2299,15 @@ function capabilityOf(op: BotConnectorSettingsRequest["op"]): string | null {
         CONNECTOR_TRIGGER_ANSWERS_CAPABILITY,
       ].join(",");
     case "channels.list":
-      return CONNECTOR_CHANNELS_MAY_CHANGE_CAPABILITY;
+      return [
+        CONNECTOR_CHANNELS_MAY_CHANGE_CAPABILITY,
+        CONNECTOR_FAILED_SERVICES_CAPABILITY,
+      ].join(",");
+    case "descriptors.list":
+    case "mentions.list":
+    case "chat-services.list":
+    case "chat-services.task":
+      return CONNECTOR_FAILED_SERVICES_CAPABILITY;
     default:
       return null;
   }

@@ -8,6 +8,7 @@ import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bo
 import type { ConnectorTriggerDescriptors } from "@traycer/protocol/environment/connector-trigger-descriptors";
 import {
   mentionListing,
+  mergeMentionListing,
   mentionNamesFollow,
   mentionServices,
   type MentionListing,
@@ -17,6 +18,7 @@ import {
   useBotConnectorViewer,
   type BotConnectorViewer,
 } from "@/hooks/bot-connectors/bot-connector-settings-read";
+import { serviceUnread } from "@/hooks/bot-connectors/service-unread";
 import { signInReadMeta } from "@/lib/auth/sign-in-moves";
 import { botConnectorQueryKeys } from "@/lib/query-keys";
 import {
@@ -34,6 +36,25 @@ interface NamingRead {
   readonly bot: ConnectorBotKey;
   readonly rename: BotRename | null;
   readonly naming: boolean;
+}
+
+function waitingOnFailedName(
+  cached: MentionListing | undefined,
+  listing: MentionListing,
+  rename: BotRename | null,
+): boolean {
+  if (!cached || !listing.failed?.length) return false;
+  if (cached.waitingNames.some((provider) => serviceUnread(listing, provider)))
+    return true;
+  return (
+    rename !== null &&
+    [...cached.mentions, ...(cached.chatMentions ?? [])].some(
+      (choice) =>
+        serviceUnread(listing, choice.provider) &&
+        choice.state !== "removed" &&
+        choice.names?.some((name) => name.followsDisplayName === true),
+    )
+  );
 }
 
 /** One read: true once it is over, else when the reads began. */
@@ -60,6 +81,12 @@ async function readMentionsAgain(
     listing = mentionListing(
       await sendBotConnectorRead(viewer, { op: "mentions.list", bot }),
     );
+    if (waitingOnFailedName(cached, listing, rename))
+      throw new Error("Mention name unavailable");
+    listing = mergeMentionListing(
+      listing,
+      client.getQueryData<MentionListing>(mentionsKey),
+    );
   } catch (error) {
     // After a rename the new name is still to come: the reads go on.
     if (rename !== null || signal.aborted || cached === undefined) throw error;
@@ -71,7 +98,7 @@ async function readMentionsAgain(
   const descriptorsKey = botConnectorQueryKeys.descriptors(viewer, bot);
   const descriptors =
     client.getQueryData<ConnectorTriggerDescriptors>(descriptorsKey);
-  if (descriptors && mentionServices(descriptors.providers, listing) === null)
+  if (descriptors && mentionServices(descriptors, listing) === null)
     void client.invalidateQueries({ queryKey: descriptorsKey });
   if (listing.waitingNames.length > 0 && Date.now() - since >= NAMING_WAITED_MS)
     return stopNaming(listing);

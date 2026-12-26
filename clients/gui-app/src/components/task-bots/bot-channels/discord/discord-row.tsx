@@ -8,7 +8,6 @@ import { CopyDiscordAdminMessage } from "@/components/settings/environment/disco
 import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
 import type { DiscordAdminLinkCreate } from "@traycer/protocol/environment/connector-discord-pages";
 import type { ReturnView } from "@/components/settings/environment/connector-return-broker";
-import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import { ConfirmDestructiveDialog } from "@/components/ui/confirm-destructive-dialog";
 import { Input } from "@/components/ui/input";
@@ -92,38 +91,6 @@ export function DiscordChannel(
         <BotListeningPanel {...listening.panel} />
       )}
     </>
-  );
-}
-
-/** Nobody knows which servers the bot is in. */
-export function DiscordUnreadRow(props: {
-  readonly fetching: boolean;
-  readonly onRetry: () => void;
-}): ReactNode {
-  const phone = useBotEditorSheet();
-  return (
-    <ServiceRow
-      provider="discord"
-      status={{ text: "Couldn't load Discord.", tone: "failed" }}
-      menu={null}
-    >
-      <Button
-        type="button"
-        variant="outline"
-        size={phone ? "touch" : "sm"}
-        disabled={props.fetching}
-        onClick={props.onRetry}
-      >
-        Retry
-        {props.fetching ? (
-          <AgentSpinningDots
-            className="ml-1"
-            testId={undefined}
-            variant={undefined}
-          />
-        ) : null}
-      </Button>
-    </ServiceRow>
   );
 }
 

@@ -340,6 +340,20 @@ describe("Linear's row", () => {
       expect(reads(server)).toBe(settled);
     });
 
+    it("ends registration when the service being named alone fails", async () => {
+      const server = linearServer({ ...ADDED, choice: UNNAMED });
+      server.state.waitingNames = ["linear"];
+      await showOnFakeTime(server);
+      server.state.mentionsFailed = ["linear"];
+      server.state.mentions = [];
+      server.state.waitingNames = [];
+      await advance(1_100);
+      expect(screen.getByText("Name unavailable")).toBeTruthy();
+      const settled = reads(server);
+      await advance(20_000);
+      expect(reads(server)).toBe(settled);
+    });
+
     it("reads again for a name being registered right after a rename settled", async () => {
       const server = linearServer({ ...ADDED, choice: named("Reviewer") });
       const view = await showOnFakeTime(server);
@@ -949,6 +963,22 @@ describe("Linear, connected elsewhere while the bot's window is open", () => {
     connectElsewhere(server);
     comeBack();
 
+    await row();
+  });
+
+  it("drops a partial pair without retrying it as mismatched", async () => {
+    const { server } = await showWithJira();
+    connectElsewhere(server);
+    server.state.mentions = [EVERYWHERE];
+    server.state.mentionsFailed = ["jira"];
+    const before = reads(server);
+    comeBack();
+    await waitFor(() => expect(reads(server)).toBe(before + 1));
+    expect(await tile()).toHaveProperty("disabled", false);
+    expect(reads(server)).toBe(before + 1);
+    server.state.mentionsFailed = [];
+    connectElsewhere(server);
+    comeBack();
     await row();
   });
 

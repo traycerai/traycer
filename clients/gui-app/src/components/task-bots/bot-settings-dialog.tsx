@@ -691,11 +691,12 @@ function openingTab(
     reads.some((read) => read.isLoading)
   )
     return null;
-  const offered = slackApp.own || teamsApp.own || channels.data.length > 0;
+  const offered =
+    slackApp.own || teamsApp.own || channels.data.channels.length > 0;
   const inChats = [
     ownAppInService(connectors.channels),
     inDiscord,
-    inChatService(channels.data, mentions),
+    inChatService(channels.data.channels, mentions),
   ];
   return !offered || inChats.includes(true) ? "profile" : "channels";
 }

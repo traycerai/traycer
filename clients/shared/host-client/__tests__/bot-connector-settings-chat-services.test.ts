@@ -45,7 +45,12 @@ const OTHER_SERVICE: ChatService = { ...SERVICE, account: "Globex" };
 const SERVICES_OF_TWO_BOTS = {
   bots: [
     { botOwnerKey: "owner-2", botChatId: "chat-2", services: [OTHER_SERVICE] },
-    { botOwnerKey: "owner-1", botChatId: "chat-1", services: [SERVICE] },
+    {
+      botOwnerKey: "owner-1",
+      botChatId: "chat-1",
+      services: [SERVICE],
+      failed: ["linear"],
+    },
   ],
 };
 
@@ -132,9 +137,16 @@ describe("chat services through botConnectorSettingsViaHttp", () => {
     expect(sent[0].request.method).toBe("GET");
     expect(sent[0].url.pathname).toBe("/api/connector-bindings/chat-services");
     expect(queryOf(sent)).toEqual(BOT);
+    expect(sent[0].request.headers["x-traycer-host-capabilities"]).toBe(
+      "connector-failed-services",
+    );
     expect(result).toEqual({
       kind: "ok",
-      answer: { op: "chat-services.list", services: [SERVICE] },
+      answer: {
+        op: "chat-services.list",
+        services: [SERVICE],
+        failed: ["linear"],
+      },
     });
   });
 
@@ -146,6 +158,9 @@ describe("chat services through botConnectorSettingsViaHttp", () => {
 
     expect(sent[0].url.pathname).toBe("/api/connector-bindings/chat-services");
     expect(queryOf(sent)).toEqual({ taskId: BOT.taskId });
+    expect(sent[0].request.headers["x-traycer-host-capabilities"]).toBe(
+      "connector-failed-services",
+    );
     expect(result).toEqual({
       kind: "ok",
       answer: { op: "chat-services.task", ...SERVICES_OF_TWO_BOTS },
@@ -169,6 +184,9 @@ describe("chat services through botConnectorSettingsViaHttp", () => {
     expect(sent[0].request.method).toBe("GET");
     expect(sent[0].url.pathname).toBe("/api/connector-bindings/chat-services");
     expect(queryOf(sent)).toEqual({ environmentId: "env-1" });
+    expect(
+      sent[0].request.headers["x-traycer-host-capabilities"],
+    ).toBeUndefined();
     expect(result).toEqual({
       kind: "ok",
       answer: { op: "chat-services.waiting", bots: [waiting] },
@@ -186,6 +204,9 @@ describe("chat services through botConnectorSettingsViaHttp", () => {
     expect(sent[0].request.method).toBe("PUT");
     expect(sent[0].url.pathname).toBe("/api/connector-bindings/chat-services");
     expect(sent[0].request.body).toEqual(SERVICE_WRITE);
+    expect(
+      sent[0].request.headers["x-traycer-host-capabilities"],
+    ).toBeUndefined();
     expect(result).toEqual({
       kind: "ok",
       answer: { op: "chat-services.update", service: SERVICE, openUrl },

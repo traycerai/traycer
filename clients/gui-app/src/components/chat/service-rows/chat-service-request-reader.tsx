@@ -20,7 +20,7 @@ export function ChatServiceRequestReader({
   readonly provider: ChatService["provider"];
 }): ReactNode {
   const phone = useBotEditorSheet();
-  const service = useBotChatServicesQuery(bot, true).data?.find(
+  const service = useBotChatServicesQuery(bot, true).data?.services.find(
     (entry) => entry.provider === provider,
   );
   const line =

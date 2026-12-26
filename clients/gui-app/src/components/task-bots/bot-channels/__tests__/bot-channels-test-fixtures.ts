@@ -271,6 +271,11 @@ export function storedPicture(
 }
 
 interface ServerState extends PlacesState {
+  descriptorsFailed?: ConnectorTriggerDescriptor["provider"][];
+  mentionsFailed?: string[];
+  channelsFailed?: string[];
+  chatServicesFailed?: string[];
+  chatServicesFailure?: BotConnectorSettingsFailure;
   channels: BotChannel[];
   /** Undefined is a server that doesn't say. */
   mayChange: boolean | undefined;
@@ -988,6 +993,7 @@ function answerRead(
           answer: {
             op: "channels.list",
             channels: state.channels,
+            failed: state.channelsFailed,
             mayChange: state.mayChange,
           },
         }
@@ -1129,7 +1135,10 @@ function answerDescriptors(state: ServerState): BotConnectorSettingsResult {
       kind: "ok",
       answer: {
         op: "descriptors.list",
-        descriptors: { providers: state.descriptors },
+        descriptors: {
+          providers: state.descriptors,
+          failed: state.descriptorsFailed,
+        },
       },
     }
   );
@@ -1313,6 +1322,7 @@ function answerMentions(
           answer: {
             op: request.op,
             mentions: state.mentions,
+            failed: state.mentionsFailed,
             chatMentions: state.chatMentions,
             waitingNames: state.waitingNames,
             githubRemoved: state.githubRemoved,
@@ -1649,10 +1659,16 @@ function answerChatServices(
   >,
 ): BotConnectorSettingsResult {
   if (request.op === "chat-services.list") {
-    return {
-      kind: "ok",
-      answer: { op: request.op, services: state.chatServices },
-    };
+    return (
+      state.chatServicesFailure ?? {
+        kind: "ok",
+        answer: {
+          op: request.op,
+          services: state.chatServices,
+          failed: state.chatServicesFailed,
+        },
+      }
+    );
   }
   if (state.chatServiceUpdateFailure !== null) {
     return state.chatServiceUpdateFailure;

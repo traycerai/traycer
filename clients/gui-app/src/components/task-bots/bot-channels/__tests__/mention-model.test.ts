@@ -41,7 +41,7 @@ function servicesOf(
   mentions: readonly ConnectorMentionChoice[],
 ) {
   return mentionServices(
-    descriptors,
+    { providers: descriptors },
     mentionListing({
       mentions,
       chatMentions: null,
@@ -112,13 +112,16 @@ describe("mention workspace summaries", () => {
 
 describe("Teams and Discord mentions", () => {
   it("lists a Teams connection with nowhere to narrow to, and no Discord one", () => {
-    const services = mentionServices([], {
-      mentions: [],
-      chatMentions: [chatMention("discord"), chatMention("teams")],
-      waitingNames: [],
-      githubRemoved: false,
-      canEdit: true,
-    });
+    const services = mentionServices(
+      { providers: [] },
+      {
+        mentions: [],
+        chatMentions: [chatMention("discord"), chatMention("teams")],
+        waitingNames: [],
+        githubRemoved: false,
+        canEdit: true,
+      },
+    );
 
     expect(services).toMatchObject([
       {

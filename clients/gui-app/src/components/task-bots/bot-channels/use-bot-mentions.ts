@@ -18,6 +18,7 @@ import {
   useBotConnectorViewer,
   type BotConnectorViewer,
 } from "@/hooks/bot-connectors/bot-connector-settings-read";
+import { serviceUnread } from "@/hooks/bot-connectors/service-unread";
 import { useBotServiceRereads } from "@/hooks/bot-connectors/use-bot-service-rereads";
 import { useBotTriggerDescriptorsQuery } from "@/hooks/bot-connectors/use-bot-trigger-descriptors-query";
 import { useReadOnReturn } from "@/hooks/bot-connectors/use-read-on-return";
@@ -30,6 +31,7 @@ import {
 } from "@/stores/task-bots/bot-rename-store";
 import {
   mentionListing,
+  mergeMentionListing,
   mentionProviderOf,
   mentionServices,
   mentionWrite,
@@ -63,6 +65,8 @@ export interface BotMentionsForm {
   readonly active: MentionService | null;
   readonly names: MentionNames;
   readonly failed: boolean;
+  readonly unread: (provider: string) => boolean;
+  readonly retryService: (provider: string) => void;
   /** How the server turned the read down. Null where it did not. */
   readonly refusal: "forbidden" | "not_found" | null;
   readonly pending: boolean;
@@ -131,7 +135,7 @@ function configuredStaleTime(client: QueryClient): number {
  * be told apart, and `lastKnown` from whatever was last read.
  */
 function readServices(
-  providers: ConnectorTriggerDescriptors["providers"] | undefined,
+  providers: ConnectorTriggerDescriptors | undefined,
   listing: MentionListing | undefined,
   stands: boolean,
 ) {
@@ -163,10 +167,16 @@ export function botMentionsQueryOptions(
     meta: signInReadMeta(viewer.userId, null),
     enabled: viewer.ready && enabled,
     retry: retryBotConnectorRead,
-    queryFn: async (): Promise<MentionListing> =>
-      mentionListing(
-        await sendBotConnectorRead(viewer, { op: "mentions.list", bot }),
-      ),
+    queryFn: async ({ client, queryKey }): Promise<MentionListing> => {
+      const answer = await sendBotConnectorRead(viewer, {
+        op: "mentions.list",
+        bot,
+      });
+      return mergeMentionListing(
+        mentionListing(answer),
+        client.getQueryData<MentionListing>(queryKey),
+      );
+    },
   });
 }
 
@@ -220,7 +230,7 @@ export function useMentionReads(
   const descriptorKey = botConnectorQueryKeys.descriptors(viewer, bot);
   const queryKey = botConnectorQueryKeys.mentions(viewer, bot);
   const stamp = hashAppQueryKey(queryKey);
-  const supported =
+  const offered =
     descriptors.data?.providers.some(
       ({ provider, bindingSchema }) =>
         // GitLab has its own read, but whether it may be changed is read here.
@@ -237,8 +247,16 @@ export function useMentionReads(
   });
   useNotFoundOnReturn(descriptors, readsAgain);
   useNotFoundOnReturn(mentions, readsAgain);
+  const unread = (provider: string) =>
+    serviceUnread(descriptors.data, provider) ||
+    serviceUnread(mentions.data, provider);
+  const supported = [
+    offered,
+    Boolean(mentions.data?.chatMentions?.length),
+    ["github", "linear", "jira", "teams", "gitlab"].some(unread),
+  ].some(Boolean);
   const { rows, lastKnown } = readServices(
-    supported ? descriptors.data?.providers : undefined,
+    supported ? descriptors.data : undefined,
     mentions.data,
     descriptors.isSuccess && mentions.isSuccess,
   );
@@ -259,6 +277,11 @@ export function useMentionReads(
     queryKey,
     stamp,
     failed,
+    unread,
+    retryService: (provider: string) => {
+      if (serviceUnread(descriptors.data, provider)) void descriptors.refetch();
+      if (serviceUnread(mentions.data, provider)) void mentions.refetch();
+    },
     right: connectorRight(canEditUnread, mentions.data),
     facts: { ...factsOf(mentions.data), canEditUnread },
     refusal: botConnectorRefusal(descriptors.error ?? mentions.error),
@@ -328,6 +351,32 @@ function useMentionDraft(
   return { draft, update, valid, services, installed, active };
 }
 
+// Re-read both cache entries at the point of use. A write may have awaited
+// other writes, including writes that invalidate all connector reads.
+export function currentMentionRows(
+  client: QueryClient,
+  viewer: BotConnectorViewer,
+  bot: ConnectorBotKey,
+): MentionService[] {
+  const descriptorKey = botConnectorQueryKeys.descriptors(viewer, bot);
+  const queryKey = botConnectorQueryKeys.mentions(viewer, bot);
+  for (const key of [descriptorKey, queryKey]) {
+    const state = client.getQueryState(key);
+    if (
+      state?.status !== "success" ||
+      state.isInvalidated ||
+      state.fetchStatus !== "idle"
+    )
+      return [];
+  }
+  const current =
+    client.getQueryData<ConnectorTriggerDescriptors>(descriptorKey);
+  const listing = client.getQueryData<MentionListing>(queryKey);
+  return current && listing?.canEdit
+    ? (mentionServices(current, listing) ?? [])
+    : [];
+}
+
 export function useBotMentions(
   bot: ConnectorBotKey,
   canEdit: boolean,
@@ -337,10 +386,11 @@ export function useBotMentions(
   const {
     viewer,
     client,
-    descriptorKey,
     queryKey,
     stamp,
     failed,
+    unread,
+    retryService,
     facts,
     refusal,
     pending,
@@ -354,25 +404,7 @@ export function useBotMentions(
     removalsOnly,
   );
 
-  // Re-read both cache entries at the point of use. A write may have awaited
-  // other writes, including writes that invalidate all connector reads.
-  function currentRows() {
-    for (const key of [descriptorKey, queryKey]) {
-      const state = client.getQueryState(key);
-      if (
-        state?.status !== "success" ||
-        state.isInvalidated ||
-        state.fetchStatus !== "idle"
-      )
-        return [];
-    }
-    const current =
-      client.getQueryData<ConnectorTriggerDescriptors>(descriptorKey);
-    const listing = client.getQueryData<MentionListing>(queryKey);
-    return current && listing
-      ? (mentionServices(current.providers, listing) ?? [])
-      : [];
-  }
+  const currentRows = () => currentMentionRows(client, viewer, bot);
   const mayEdit = (identity: string) =>
     ready() && currentRows().some((row) => row.identity === identity);
   const names = useMentionNames({
@@ -532,6 +564,8 @@ export function useBotMentions(
     active,
     names,
     failed,
+    unread,
+    retryService,
     refusal,
     pending,
     unavailable,

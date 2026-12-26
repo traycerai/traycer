@@ -21,6 +21,7 @@ import {
   type BotConnectorViewer,
 } from "@/hooks/bot-connectors/bot-connector-settings-read";
 import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
+import { mergeServices } from "@/hooks/bot-connectors/service-unread";
 import { signInReadMeta } from "@/lib/auth/sign-in-moves";
 import {
   botConnectorMutationKeys,
@@ -32,10 +33,13 @@ const STALE_MS = 60_000;
 export const PAUSED_POLL_MS = 60_000;
 const ADMIN_POLL_MS = 15 * 60_000;
 
-type ChatServices = readonly ChatService[] | null;
+type ChatServices = {
+  readonly services: readonly ChatService[];
+  readonly failed?: readonly string[] | undefined;
+} | null;
 
 function changesOutside(services: ChatServices | undefined): boolean {
-  return (services ?? []).some(
+  return (services?.services ?? []).some(
     (service) =>
       service.waiting !== null ||
       service.permissions !== null ||
@@ -57,9 +61,18 @@ export function useBotChatServicesQuery(
     queryOptions<ChatServices>({
       queryKey: botConnectorQueryKeys.chatServices(viewer, bot),
       meta: signInReadMeta(viewer.userId, null),
-      queryFn: async () =>
-        (await sendBotConnectorRead(viewer, { op: "chat-services.list", bot }))
-          .services,
+      queryFn: async ({ client, queryKey }) => {
+        const answer = await sendBotConnectorRead(viewer, {
+          op: "chat-services.list",
+          bot,
+        });
+        if (answer.services === null) return null;
+        const previous = client.getQueryData<ChatServices>(queryKey);
+        return {
+          services: mergeServices(answer, answer.services, previous?.services),
+          failed: answer.failed,
+        };
+      },
       enabled: viewer.ready && enabled,
       retry: retryBotConnectorRead,
       staleTime: STALE_MS,
@@ -67,7 +80,7 @@ export function useBotChatServicesQuery(
         changesOutside(query.state.data) ? "always" : false,
       refetchInterval: (query) => {
         const { data } = query.state;
-        if (data?.some((service) => service.pausedSince !== null))
+        if (data?.services.some((service) => service.pausedSince !== null))
           return PAUSED_POLL_MS;
         return changesOutside(data) ? ADMIN_POLL_MS : false;
       },

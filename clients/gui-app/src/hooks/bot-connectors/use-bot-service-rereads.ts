@@ -43,8 +43,9 @@ export function useBotServiceRereads(
       sendBotConnectorRead(viewer, { op: "descriptors.list", bot }),
       sendBotConnectorRead(viewer, { op: "mentions.list", bot }),
     ]);
+    if (descriptors.failed?.length || answer.failed?.length) return false;
     const mentions = mentionListing(answer);
-    const fits = mentionServices(descriptors.providers, mentions) !== null;
+    const fits = mentionServices(descriptors, mentions) !== null;
     return fits ? { descriptors, mentions } : null;
   });
   const land = useEffectEvent(
@@ -72,8 +73,7 @@ export function useBotServiceRereads(
     void read()
       .then((answers) => answers ?? (current ? read() : null))
       .then((answers) => {
-        if (current && answers !== null)
-          land(answers.descriptors, answers.mentions);
+        if (current && answers) land(answers.descriptors, answers.mentions);
         settle();
       }, settle);
     return () => {

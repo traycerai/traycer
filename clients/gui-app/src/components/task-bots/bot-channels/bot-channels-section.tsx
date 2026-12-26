@@ -81,7 +81,8 @@ import type { GitlabChannel } from "./gitlab/use-gitlab-channel";
 import { ChannelSubmenu } from "./channel-submenu";
 import { AddServices, type AddableService } from "./add-services";
 import { DiscordServerDialog } from "./discord/discord-choice-dialog";
-import { DiscordChannel, DiscordUnreadRow } from "./discord/discord-row";
+import { UnreadServiceRow } from "./unread-service-row";
+import { DiscordChannel } from "./discord/discord-row";
 import type { DiscordRows } from "./discord/use-discord-rows";
 import { JiraAppChannel } from "./jira-app-channel";
 import { ServiceRow, ServiceRowButton } from "./service-row";
@@ -566,7 +567,7 @@ function ChannelsReadStatus(props: {
 
 function offersNothing(form: BotChannelsForm): boolean {
   const { channels, slackApp, teamsApp } = form;
-  return !slackApp.own && !teamsApp.own && channels.data?.length === 0;
+  return !slackApp.own && !teamsApp.own && channels.data?.channels.length === 0;
 }
 
 function jiraAppOutage({ query }: BotChannelsForm["jiraApp"]): boolean {
@@ -673,7 +674,7 @@ export function BotChannelsSection(props: ChannelSectionProps): ReactNode {
   });
   // Slack draws from the channels read, and the rest from reads of their own:
   // none hides another by failing.
-  const chats = channels.isError ? null : (channels.data ?? null);
+  const chats = channels.isSuccess ? channels.data.channels : null;
   const mentionsUnread =
     mentions.failed && !mentionsRefused(form, mentions, sandboxRemoved);
   // A bot's own Teams app keeps its row through a reload that fails: what the
@@ -1191,7 +1192,13 @@ function ChannelList(props: ChannelListProps): ReactNode {
     if (read.kind === "failed")
       return {
         provider: "discord",
-        row: <DiscordUnreadRow fetching={read.fetching} onRetry={read.retry} />,
+        row: (
+          <UnreadServiceRow
+            provider="discord"
+            fetching={read.fetching}
+            onRetry={read.retry}
+          />
+        ),
       };
     if (read.kind !== "answered") return null;
     if (rows.length === 0)

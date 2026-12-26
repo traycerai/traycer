@@ -523,7 +523,11 @@ describe("botConnectorSettingsViaHttp routes", () => {
   });
 
   it("lists channels by the bot's key", async () => {
-    const answer = { channels: [ENABLED_CHANNEL], mayChange: false };
+    const answer = {
+      channels: [ENABLED_CHANNEL],
+      mayChange: false,
+      failed: ["teams"],
+    };
     const { transport, sent } = transportAnswering(json(200, answer));
 
     const result = await call(transport, { op: "channels.list", bot: BOT });
@@ -533,7 +537,7 @@ describe("botConnectorSettingsViaHttp routes", () => {
       answer: { op: "channels.list", ...answer },
     });
     expect(sent[0]?.request.headers["x-traycer-host-capabilities"]).toBe(
-      "connector-channels-may-change",
+      "connector-channels-may-change,connector-failed-services",
     );
     expect(sent[0]?.request.method).toBe("GET");
     expect(sent[0]?.url.pathname).toBe("/api/connector-bindings/channels");
@@ -964,6 +968,7 @@ describe("botConnectorSettingsViaHttp headers", () => {
     expect(sent[0]?.request.headers).toEqual({
       Authorization: `Bearer ${BEARER}`,
       Accept: "application/json",
+      "x-traycer-host-capabilities": "connector-failed-services",
     });
   });
 
@@ -979,6 +984,7 @@ describe("botConnectorSettingsViaHttp headers", () => {
       Authorization: `Bearer ${BEARER}`,
       "Proxy-Authorization": `Bearer ${PROXY}`,
       Accept: "application/json",
+      "x-traycer-host-capabilities": "connector-failed-services",
     });
   });
 
@@ -1548,7 +1554,7 @@ describe("botConnectorSettingsViaHttp trigger descriptors", () => {
 
   it("lists the descriptors by the bot's key alone, with GET and no body, and drops what a newer answer adds", async () => {
     const { transport, sent } = transportAnswering(
-      json(200, { providers: [SLACK, GITHUB], extra: 1 }),
+      json(200, { providers: [SLACK, GITHUB], failed: ["jira"], extra: 1 }),
     );
 
     const result = await call(transport, request);
@@ -1557,10 +1563,13 @@ describe("botConnectorSettingsViaHttp trigger descriptors", () => {
       kind: "ok",
       answer: {
         op: "descriptors.list",
-        descriptors: { providers: [SLACK, GITHUB] },
+        descriptors: { providers: [SLACK, GITHUB], failed: ["jira"] },
       },
     });
     expect(sent[0]?.request.method).toBe("GET");
+    expect(sent[0]?.request.headers["x-traycer-host-capabilities"]).toBe(
+      "connector-failed-services",
+    );
     expect(sent[0]?.url.pathname).toBe("/api/connector-bindings/descriptors");
     expect(Object.fromEntries(sent[0]?.url.searchParams ?? [])).toEqual(
       BOT_QUERY,
@@ -1665,12 +1674,15 @@ describe("botConnectorSettingsViaHttp mentions and workspace names", () => {
         ],
       },
     ];
-    const { transport, sent } = transportAnswering(json(200, { mentions }));
+    const { transport, sent } = transportAnswering(
+      json(200, { mentions, failed: ["jira"] }),
+    );
 
     expect(await call(transport, { op: "mentions.list", bot: BOT })).toEqual({
       kind: "ok",
       answer: {
         op: "mentions.list",
+        failed: ["jira"],
         mentions,
         chatMentions: null,
         waitingNames: [],
@@ -1679,6 +1691,9 @@ describe("botConnectorSettingsViaHttp mentions and workspace names", () => {
       },
     });
     expect(sent[0]?.request.method).toBe("GET");
+    expect(sent[0]?.request.headers["x-traycer-host-capabilities"]).toBe(
+      "connector-failed-services",
+    );
     expect(sent[0]?.url.pathname).toBe("/api/connector-bindings/mentions");
     expect(Object.fromEntries(sent[0]?.url.searchParams ?? [])).toEqual(
       BOT_QUERY,
@@ -1856,6 +1871,9 @@ describe("botConnectorSettingsViaHttp mentions and workspace names", () => {
       answer: { op: "mentions.update", mention },
     });
     expect(sent[0]?.request.method).toBe("PUT");
+    expect(
+      sent[0]?.request.headers["x-traycer-host-capabilities"],
+    ).toBeUndefined();
     expect(sent[0]?.url.pathname).toBe("/api/connector-bindings/mentions");
     expect(sent[0]?.request.body).toEqual(write);
   });

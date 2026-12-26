@@ -13,6 +13,10 @@ import {
   connectorTeamsMentionText,
   normalizeConnectorMentionName,
 } from "@traycer/protocol/environment/connector-mention-text";
+import {
+  mergeServices,
+  serviceUnread,
+} from "@/hooks/bot-connectors/service-unread";
 import type { ConnectorTriggerDescriptors } from "@traycer/protocol/environment/connector-trigger-descriptors";
 
 /** GitLab knows each bot by a username of its own, so none has a name here. */
@@ -33,6 +37,7 @@ export interface MentionListing {
   readonly chatMentions: readonly ConnectorChatMention[] | null;
   /** The services where the bot's name is still being registered. */
   readonly waitingNames: readonly string[];
+  readonly failed?: readonly string[] | undefined;
   readonly githubRemoved: boolean;
   /** False for a bot's owner who may not change what it is connected to. */
   readonly canEdit: boolean;
@@ -76,6 +81,7 @@ export function mentionProviderOf(
 
 export function mentionListing(answer: {
   readonly mentions: readonly ListedMentionChoice[];
+  readonly failed?: readonly string[] | undefined;
   readonly githubRemoved: boolean;
   readonly waitingNames: readonly string[];
   readonly chatMentions: readonly ConnectorChatMention[] | null;
@@ -87,10 +93,37 @@ export function mentionListing(answer: {
   });
   return {
     mentions,
+    failed: answer.failed,
     chatMentions: answer.chatMentions,
     waitingNames: answer.waitingNames,
     githubRemoved: answer.githubRemoved,
     canEdit: answer.canEdit,
+  };
+}
+
+export function mergeMentionListing(
+  listing: MentionListing,
+  previous: MentionListing | undefined,
+): MentionListing {
+  if (!previous || !listing.failed?.length) return listing;
+  return {
+    ...listing,
+    mentions: mergeServices(listing, listing.mentions, previous.mentions),
+    chatMentions:
+      listing.chatMentions === null && !serviceUnread(listing, "teams")
+        ? null
+        : mergeServices(
+            listing,
+            listing.chatMentions ?? [],
+            previous.chatMentions,
+          ),
+    githubRemoved: serviceUnread(listing, "github")
+      ? previous.githubRemoved
+      : listing.githubRemoved,
+    waitingNames: [
+      ...listing.waitingNames,
+      ...previous.waitingNames.filter((name) => serviceUnread(listing, name)),
+    ],
   };
 }
 
@@ -135,16 +168,20 @@ function isOn(choice: MentionChoice | null): boolean {
 }
 
 export function mentionServices(
-  descriptors: ConnectorTriggerDescriptors["providers"],
+  descriptors: ConnectorTriggerDescriptors,
   listing: MentionListing,
 ): MentionService[] | null {
-  const choices = listing.mentions;
+  const unread = (provider: string) =>
+    serviceUnread(descriptors, provider) || serviceUnread(listing, provider);
+  const choices = listing.mentions.filter(({ provider }) => !unread(provider));
   const rows: MentionService[] = [];
   const byProvider = new Map(
     choices.map((choice) => [choice.provider, choice]),
   );
   if (byProvider.size !== choices.length) return null;
-  for (const descriptor of descriptors) {
+  for (const descriptor of descriptors.providers.filter(
+    ({ provider }) => !unread(provider),
+  )) {
     const provider = mentionProviderOf(descriptor.provider);
     const scope = descriptor.bindingSchema.mentionScope;
     if (provider === null || !scope) continue;
@@ -174,7 +211,11 @@ export function mentionServices(
     });
     byProvider.delete(provider);
   }
-  return byProvider.size === 0 ? withChats(rows, listing.chatMentions) : null;
+  if (byProvider.size !== 0) return null;
+  return withChats(
+    rows,
+    listing.chatMentions?.filter(({ provider }) => !unread(provider)) ?? null,
+  );
 }
 
 function withChats(

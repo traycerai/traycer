@@ -33,7 +33,7 @@ export function useLinearChannel(
   const services = useBotChatServicesQuery(bot, linear !== undefined);
   const [asked, setAsked] = useState(false);
   if (linear === undefined) return null;
-  const service = linearService(services.data);
+  const service = linearService(services.data?.services);
   const { choice } = linear;
   if (choice !== null && choice.state !== "removed")
     return {

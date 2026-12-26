@@ -14,11 +14,13 @@ import {
   type BotConnectorViewer,
 } from "@/hooks/bot-connectors/bot-connector-settings-read";
 import { useReadOnReturn } from "@/hooks/bot-connectors/use-read-on-return";
+import { mergeServices } from "@/hooks/bot-connectors/service-unread";
 import { signInReadMeta } from "@/lib/auth/sign-in-moves";
 import { botConnectorQueryKeys } from "@/lib/query-keys";
 
 /** What the server answers of a bot's channels, as every reader holds it. */
 export interface BotChannelsRead {
+  readonly failed?: readonly string[] | undefined;
   readonly channels: ReadonlyArray<BotChannel>;
   /** The server takes this person's changes, as far as it has said. */
   readonly mayChange: boolean;
@@ -31,22 +33,23 @@ function botChannelsQueryOptions(
   return queryOptions<BotChannelsRead>({
     queryKey: botConnectorQueryKeys.channels(viewer, bot),
     meta: signInReadMeta(viewer.userId, null),
-    queryFn: async () => {
-      const { channels, mayChange } = await sendBotConnectorRead(viewer, {
+    queryFn: async ({ client, queryKey }) => {
+      const answer = await sendBotConnectorRead(viewer, {
         op: "channels.list",
         bot,
       });
-      return { channels, mayChange: mayChange ?? true };
+      const previous = client.getQueryData<BotChannelsRead>(queryKey);
+      return {
+        failed: answer.failed,
+        channels: mergeServices(answer, answer.channels, previous?.channels),
+        mayChange: answer.mayChange ?? true,
+      };
     },
     enabled: viewer.ready,
     retry: retryBotConnectorRead,
     // Someone else may connect or remove a service meanwhile.
     staleTime: 0,
   });
-}
-
-function channelsOf({ channels }: BotChannelsRead): ReadonlyArray<BotChannel> {
-  return channels;
 }
 
 /**
@@ -65,17 +68,13 @@ export function useMayChangeBotChannels(bot: ConnectorBotKey): boolean {
 
 /**
  * `GET /api/connector-bindings/channels`: the chat platforms the server
- * offers this bot, at most one entry each. An empty list means none is
- * offered; the server answers an outage as one, never as a guessed state.
+ * offers this bot and the ones it could not answer for.
  */
 export function useBotChannelsQuery(
   bot: ConnectorBotKey,
-): UseQueryResult<ReadonlyArray<BotChannel>> {
+): UseQueryResult<BotChannelsRead> {
   const viewer = useBotConnectorViewer();
-  const query = useQuery({
-    ...botChannelsQueryOptions(viewer, bot),
-    select: channelsOf,
-  });
+  const query = useQuery(botChannelsQueryOptions(viewer, bot));
   useReadOnReturn(query.refetch, viewer.ready);
   return query;
 }
