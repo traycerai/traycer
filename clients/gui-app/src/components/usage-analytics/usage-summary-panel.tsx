@@ -840,7 +840,6 @@ function UsageSummaryPanelBody(props: {
         data-testid="usage-export-region"
       >
         <div className="flex flex-col gap-3">
-          <span className="text-ui-xs text-muted-foreground">Models</span>
           <UsageCostFigure
             totals={summary.totals}
             coverage={coverage}
