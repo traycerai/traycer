@@ -74,7 +74,7 @@ describe("<RootErrorBoundary />", () => {
     expect(Number.isFinite(telemetry.timestamp)).toBe(true);
   });
 
-  it("navigates home when Return to Home is clicked", () => {
+  it("navigates to the start page when Return to Start Page is clicked", () => {
     vi.spyOn(console, "error").mockImplementation(() => undefined);
     const navigateSpy = vi
       .spyOn(router, "navigate")
@@ -86,7 +86,9 @@ describe("<RootErrorBoundary />", () => {
       </RootErrorBoundary>,
     );
 
-    fireEvent.click(screen.getByRole("button", { name: /return to home/i }));
+    fireEvent.click(
+      screen.getByRole("button", { name: /return to start page/i }),
+    );
     expect(navigateSpy).toHaveBeenCalledWith({ to: "/" });
   });
 

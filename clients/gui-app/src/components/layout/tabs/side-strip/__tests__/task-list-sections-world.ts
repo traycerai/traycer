@@ -299,8 +299,6 @@ export function controller(): TabStripController {
     layoutItems: world.items.map(layoutItemOf),
     tabs: world.tabs,
     activeItemId: world.active,
-    homeTabDrawn: false,
-    homeIsActive: false,
     tracy: null,
     tracyItemIds: new Set(),
     isEmptyLanding: false,
@@ -314,7 +312,6 @@ export function controller(): TabStripController {
       chatScopes: [],
     },
     onNewTab: vi.fn(),
-    onHomeTab: vi.fn(),
     dialogs: null,
   };
 }

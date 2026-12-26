@@ -489,7 +489,6 @@ describe("GeneralSettingsPanel", () => {
     expect(
       screen.queryByRole("group", { name: "Resource chips on sidebar rows" }),
     ).toBeNull();
-    expect(screen.queryByRole("switch", { name: "Home tab" })).toBeNull();
     expect(screen.queryByText("Layout")).toBeNull();
   });
 

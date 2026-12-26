@@ -39,6 +39,7 @@ import {
 } from "@/components/courier/outside-events";
 import { assistantTurnPartSegments } from "@/stores/chats/assistant-turn-parts";
 import type {
+  BotSend,
   OutsideFoldHead,
   TranscriptListRow,
 } from "@/stores/chats/transcript-list-rows";
@@ -965,7 +966,7 @@ function drawGroup(
     ),
     ...(divider.requests ? { requests: true } : {}),
     open,
-    sentAt: group.flatMap(({ items }) => items.flatMap(sendTimes)),
+    sends: group.flatMap(({ items }) => items.flatMap(sendsOf)),
   };
   if (!open) {
     drawn.push({
@@ -999,10 +1000,11 @@ function drawGroup(
   }
 }
 
-function sendTimes(row: HydratedRow): ReadonlyArray<number> {
-  return rowSegments(row)
-    .map((segment) => courierReplyTime(segment, row.model))
-    .filter((at) => at !== null);
+function sendsOf(row: HydratedRow): ReadonlyArray<BotSend> {
+  return rowSegments(row).flatMap((segment) => {
+    const at = courierReplyTime(segment, row.model);
+    return at === null ? [] : [{ blockId: segment.id, at, rowKey: row.key }];
+  });
 }
 
 /** The rows of a webhook's open fold, in one box for each turn it stands for. */
