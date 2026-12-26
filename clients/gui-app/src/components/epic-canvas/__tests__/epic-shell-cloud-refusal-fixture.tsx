@@ -75,10 +75,7 @@ export interface PoolOnShell extends TaskOnShell {
    */
   readonly openTask: (ids: TaskIds) => TaskOnController;
   /** Sends the task's status and state snapshots on its own streams of `socket`. */
-  readonly serveTask: (
-    socket: PoolEndpointSocket,
-    ids: TaskIds,
-  ) => Promise<void>;
+  readonly serveTask: (socket: PoolEndpointSocket, ids: TaskIds) => void;
 }
 
 /** Opens the task on a pool that answers as `endpoint` scripts, under the real shell. */
@@ -138,7 +135,7 @@ export function openPoolTaskOnShell(
     authority,
     attempts: environment.attempts,
     openTask,
-    serveTask: async (socket, { epicId }) => {
+    serveTask: (socket, { epicId }) => {
       const streams = epicByStream.get(socket) ?? new Map<number, string>();
       const streamOf = (method: string): number => {
         const found = socket.subscriptions
@@ -150,22 +147,18 @@ export function openPoolTaskOnShell(
         assertTestFixture(found, `expected ${method} for ${epicId}`);
         return found.streamId;
       };
-      const status = await waitFor(() => streamOf("epic.status.subscribe"));
-      act(() =>
+      act(() => {
         socket.sendStreamFrame(
-          status,
+          streamOf("epic.status.subscribe"),
           poolStatusLaneSnapshot(`${epicId}-served`),
           null,
-        ),
-      );
-      const state = await waitFor(() => streamOf("epic.state.subscribe"));
-      act(() =>
+        );
         socket.sendStreamFrame(
-          state,
+          streamOf("epic.state.subscribe"),
           poolStateLaneSnapshot(`${epicId}-served`, "Task"),
           null,
-        ),
-      );
+        );
+      });
     },
     socketAt: (index) => {
       const socket = endpoint.sockets.at(index);
@@ -224,11 +217,11 @@ export async function servedTasksLoseTheirPoolFloor(
         shell
           .socketAt(0)
           .subscriptions.filter(
-            ({ method }) => method === "epic.status.subscribe",
+            ({ method }) => method === "epic.state.subscribe",
           ),
       ).toHaveLength(tasks.length),
     );
-    await shell.serveTask(shell.socketAt(0), ids);
+    shell.serveTask(shell.socketAt(0), ids);
     await waitFor(() =>
       expect(controllers[index].presentationKind()).toBe("ready"),
     );
